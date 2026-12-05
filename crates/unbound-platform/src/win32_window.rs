@@ -346,15 +346,31 @@ impl Window {
     }
 
     /// 获取窗口在非最大化普通状态下的外框矩形（Windows 下通过 `GetWindowPlacement` 查询）。
+    ///
+    /// 当窗口尚未可见或已处于最大化态且内部缓存持有显式记录的常规外框时，优先返回缓存，
+    /// 防止隐藏延迟最大化预置路径中的 `SetWindowPos(..., work_rect)` 污染还原几何；
+    /// 当窗口处于可见且非最大化态时，读取原生 `rcNormalPosition` 并同步刷新缓存。
     #[must_use]
     pub fn normal_bounds(&self) -> Option<ScreenRect> {
         #[cfg(windows)]
         {
-            win32::normal_bounds(self.hwnd)
+            let cached = self.normal_bounds_cache.get();
+            let visible = win32::is_visible(self.hwnd);
+            let maximized = win32::is_maximized(self.hwnd);
+            if (!visible || maximized) && cached.is_some() {
+                return cached;
+            }
+            let native = win32::normal_bounds(self.hwnd);
+            let (resolved, should_update_cache) =
+                resolve_normal_bounds(visible, maximized, cached, native);
+            if should_update_cache {
+                self.normal_bounds_cache.set(resolved);
+            }
+            resolved
         }
         #[cfg(not(windows))]
         {
-            None
+            self.normal_bounds_cache.get()
         }
     }
 
@@ -433,7 +449,7 @@ impl Window {
     /// 设置原生窗口的物理像素裁剪区域；传入 `None` 时清除裁剪并恢复完整窗口外形。
     pub fn set_window_region(&self, region: Option<&WindowRegion>) {
         #[cfg(windows)]
-        win32::set_window_region(self.hwnd, region);
+        win32::set_window_region(self.hwnd, self.decorated, region);
         #[cfg(not(windows))]
         let _ = region;
     }
@@ -696,8 +712,8 @@ pub(crate) mod win32 {
     use ::windows::Win32::Graphics::Gdi::{
         ALTERNATE, ClientToScreen, CombineRgn, CreatePolygonRgn, CreateRectRgn, DeleteObject,
         EnumDisplayMonitors, GetDC, GetDeviceCaps, GetMonitorInfoW, HDC, HGDIOBJ, HMONITOR, HRGN,
-        MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RGN_OR, ReleaseDC, SetWindowRgn,
-        VREFRESH,
+        InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, RGN_OR,
+        ReleaseDC, SetWindowRgn, VREFRESH,
     };
     use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use ::windows::Win32::UI::Input::Ime::{
@@ -988,15 +1004,52 @@ pub(crate) mod win32 {
         }
     }
 
-    /// 设置 Win32 窗口的原生 GDI 裁剪区域（`SetWindowRgn`）。
-    pub(crate) fn set_window_region(hwnd: isize, region: Option<&WindowRegion>) {
-        let hwnd = hwnd_from_isize(hwnd);
-        let Some(region) = region else {
-            unsafe {
-                let _ = SetWindowRgn(hwnd, Some(HRGN::default()), true);
+    /// 清除 Win32 窗口的原生 GDI 裁剪区域，并在无边框模式下重刷 DWM 帧属性后请求客户区重绘。
+    fn clear_window_region(raw_hwnd: isize, decorated: bool) {
+        if raw_hwnd == 0 {
+            return;
+        }
+        let plan = super::plan_clear_window_region(decorated);
+        let hwnd = hwnd_from_isize(raw_hwnd);
+        unsafe {
+            // 传入 `bRedraw = false`，避免在 DWM 帧属性刷新前同步触发 GDI 非客户区重绘。
+            let _ = SetWindowRgn(hwnd, None, plan.set_window_rgn_redraw);
+        }
+        match plan.frame_refresh {
+            super::RegionClearFrameRefresh::DecoratedFrameChanged => unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            },
+            super::RegionClearFrameRefresh::BorderlessDwmRefresh => {
+                crate::win32_frame::refresh_borderless_dwm_frame(raw_hwnd);
             }
+        }
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, plan.invalidate_erase_bg);
+        }
+    }
+
+    /// 设置 Win32 窗口的原生 GDI 裁剪区域（`SetWindowRgn`）。
+    pub(crate) fn set_window_region(
+        raw_hwnd: isize,
+        decorated: bool,
+        region: Option<&WindowRegion>,
+    ) {
+        if super::should_clear_window_region(region) {
+            clear_window_region(raw_hwnd, decorated);
+            return;
+        }
+        let Some(region) = region else {
             return;
         };
+        let hwnd = hwnd_from_isize(raw_hwnd);
 
         // `SetWindowRgn` 以窗口外框左上角为原点，而上游传入的裁剪形状基于客户区物理坐标；
         // 无边框/最大化窗口常存在 7–8px 不可见非客户区边框，先将客户区原点换算为窗口外框偏移。
@@ -1062,9 +1115,9 @@ pub(crate) mod win32 {
                     let _ = DeleteObject(HGDIOBJ(rgn.0));
                 }
             },
-            None => unsafe {
-                let _ = SetWindowRgn(hwnd, Some(HRGN::default()), true);
-            },
+            None => {
+                clear_window_region(raw_hwnd, decorated);
+            }
         }
     }
 
@@ -1627,6 +1680,79 @@ pub(crate) const fn translate_region_point(x: i32, y: i32, offset: (i32, i32)) -
     (x.saturating_add(offset.0), y.saturating_add(offset.1))
 }
 
+/// 解析窗口应上报的常规（非最大化）外框，并返回是否应将原生结果回写至缓存。
+///
+/// 隐藏延迟最大化预置路径会在显窗前调用 `SetWindowPos(..., work_rect)`，导致 Win32 内核
+/// 覆写 `WINDOWPLACEMENT.rcNormalPosition`。因此当窗口尚未可见或已处于最大化态、且缓存
+/// 已持有显式常规外框时优先返回缓存；仅在可见且非最大化态读取原生值并刷新缓存。
+#[cfg(any(windows, test))]
+#[must_use]
+#[inline]
+pub(crate) const fn resolve_normal_bounds(
+    visible: bool,
+    maximized: bool,
+    cached: Option<ScreenRect>,
+    native: Option<ScreenRect>,
+) -> (Option<ScreenRect>, bool) {
+    if (!visible || maximized) && cached.is_some() {
+        return (cached, false);
+    }
+    if native.is_some() {
+        return (native, true);
+    }
+    (cached, false)
+}
+
+/// `set_window_region(None)` 或空裁剪区域触发清理时的帧刷新策略。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg(any(windows, test))]
+pub(crate) enum RegionClearFrameRefresh {
+    /// 带原生系统装饰的窗口：通过 `SetWindowPos(..., SWP_FRAMECHANGED)` 通知系统重算非客户区。
+    DecoratedFrameChanged,
+    /// 无边框窗口：通过 `refresh_borderless_dwm_frame` 重刷 DWM 圆角、帧扩展与后景材质。
+    BorderlessDwmRefresh,
+}
+
+/// 清除原生 GDI 窗口裁剪区域的执行计划契约。
+///
+/// 回归护栏约束：
+/// - `set_window_rgn_redraw` 必须为 `false`，避免在刷新 DWM 帧属性前同步触发经典 GDI 非客户区绘制；
+/// - `invalidate_erase_bg` 必须为 `false`，仅请求客户区重绘而不执行 GDI 背景擦除。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg(any(windows, test))]
+pub(crate) struct WindowRegionClearPlan {
+    /// 传入 `SetWindowRgn(hwnd, None, bRedraw)` 的重绘标志。
+    pub(crate) set_window_rgn_redraw: bool,
+    /// 清除区域后的框架刷新路径（区分原生装饰窗口与无边框 DWM 窗口）。
+    pub(crate) frame_refresh: RegionClearFrameRefresh,
+    /// 传入 `InvalidateRect(Some(hwnd), None, bErase)` 的擦除背景标志。
+    pub(crate) invalidate_erase_bg: bool,
+}
+
+/// 生成清除窗口裁剪区域的执行计划。
+#[cfg(any(windows, test))]
+#[must_use]
+#[inline]
+pub(crate) const fn plan_clear_window_region(decorated: bool) -> WindowRegionClearPlan {
+    WindowRegionClearPlan {
+        set_window_rgn_redraw: false,
+        frame_refresh: if decorated {
+            RegionClearFrameRefresh::DecoratedFrameChanged
+        } else {
+            RegionClearFrameRefresh::BorderlessDwmRefresh
+        },
+        invalidate_erase_bg: false,
+    }
+}
+
+/// 判定给定裁剪区域是否为空或无有效图元（应走区域清除路径）。
+#[cfg(any(windows, test))]
+#[must_use]
+#[inline]
+pub(crate) fn should_clear_window_region(region: Option<&WindowRegion>) -> bool {
+    region.is_none_or(WindowRegion::is_empty)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1737,5 +1863,140 @@ mod tests {
             translate_region_point(i32::MAX - 2, i32::MIN + 2, (8, -8)),
             (i32::MAX, i32::MIN)
         );
+    }
+
+    #[test]
+    fn resolve_normal_bounds_protects_cached_bounds_across_all_state_combinations() {
+        let cached = ScreenRect::new(160, 90, 1280, 720);
+        let work_area = ScreenRect::new(0, 0, 2560, 1400);
+        let real_native = ScreenRect::new(220, 120, 1440, 900);
+
+        // 隐藏 + 最大化（延迟显窗预置）：必须返回缓存且不回写，防止整屏 work_area 污染常规外框。
+        assert_eq!(
+            resolve_normal_bounds(false, true, Some(cached), Some(work_area)),
+            (Some(cached), false)
+        );
+        // 隐藏 + 非最大化：尚未显窗时同样优先保留已记录缓存，不被中间定位覆写。
+        assert_eq!(
+            resolve_normal_bounds(false, false, Some(cached), Some(work_area)),
+            (Some(cached), false)
+        );
+        // 可见 + 最大化：保持缓存中的常规外框，不回写。
+        assert_eq!(
+            resolve_normal_bounds(true, true, Some(cached), Some(work_area)),
+            (Some(cached), false)
+        );
+        // 可见 + 非最大化：采用真实 native 外框并要求回写刷新缓存。
+        assert_eq!(
+            resolve_normal_bounds(true, false, Some(cached), Some(real_native)),
+            (Some(real_native), true)
+        );
+
+        // 缓存为空时，任意可见/最大化组合均回退至 native 并触发缓存回写。
+        for (visible, maximized) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert_eq!(
+                resolve_normal_bounds(visible, maximized, None, Some(real_native)),
+                (Some(real_native), true),
+                "cache=None must fall back to native for visible={visible}, maximized={maximized}"
+            );
+        }
+
+        // native 为空时，任意组合均回退至缓存且不覆写；两者皆空返回 (None, false)。
+        for (visible, maximized) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert_eq!(
+                resolve_normal_bounds(visible, maximized, Some(cached), None),
+                (Some(cached), false),
+                "native=None must keep cache for visible={visible}, maximized={maximized}"
+            );
+            assert_eq!(
+                resolve_normal_bounds(visible, maximized, None, None),
+                (None, false),
+                "both None must return (None, false) for visible={visible}, maximized={maximized}"
+            );
+        }
+    }
+
+    #[test]
+    fn window_normal_bounds_cache_and_null_region_clear_are_headless_safe() {
+        let make_window = |decorated: bool| {
+            Window::new(
+                0,
+                0,
+                decorated,
+                Arc::new(AtomicU32::new(CursorIcon::Default.to_u32())),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+            )
+        };
+
+        let borderless = make_window(false);
+        assert_eq!(borderless.normal_bounds(), None);
+
+        let initial = ScreenRect::new(100, 60, 1200, 800);
+        borderless.set_normal_bounds(initial);
+        assert_eq!(borderless.normal_bounds(), Some(initial));
+
+        let updated = ScreenRect::new(240, 140, 1080, 720);
+        borderless.set_normal_bounds(updated);
+        assert_eq!(borderless.normal_bounds(), Some(updated));
+
+        // 空句柄下清理裁剪区域在无边框与装饰窗口下均应安全无 panic。
+        borderless.set_window_region(None);
+        let decorated = make_window(true);
+        decorated.set_window_region(None);
+    }
+
+    #[test]
+    fn window_region_clear_plan_suppresses_gdi_redraw_and_routes_frame_refresh() {
+        // 无边框窗口清除区域必须禁用 SetWindowRgn/InvalidateRect 的 GDI 重绘并走 DWM 帧重刷。
+        assert_eq!(
+            plan_clear_window_region(false),
+            WindowRegionClearPlan {
+                set_window_rgn_redraw: false,
+                frame_refresh: RegionClearFrameRefresh::BorderlessDwmRefresh,
+                invalidate_erase_bg: false,
+            }
+        );
+        // 原生装饰窗口清除区域走 SWP_FRAMECHANGED，同时同样抑制前置 GDI 重绘与背景擦除。
+        assert_eq!(
+            plan_clear_window_region(true),
+            WindowRegionClearPlan {
+                set_window_rgn_redraw: false,
+                frame_refresh: RegionClearFrameRefresh::DecoratedFrameChanged,
+                invalidate_erase_bg: false,
+            }
+        );
+    }
+
+    #[test]
+    fn should_clear_window_region_handles_none_empty_and_valid_shapes() {
+        use crate::window::{WindowRegionPoint, WindowRegionRect, WindowRegionShape};
+
+        assert!(should_clear_window_region(None));
+        assert!(should_clear_window_region(Some(&WindowRegion::default())));
+
+        let degenerate_rects = WindowRegion::from_rects([
+            WindowRegionRect::new(0, 0, 0, 100),
+            WindowRegionRect::new(10, 20, 100, 0),
+        ]);
+        assert!(should_clear_window_region(Some(&degenerate_rects)));
+
+        let degenerate_polygon = WindowRegion::from_shapes([WindowRegionShape::Polygon(vec![
+            WindowRegionPoint::new(0, 0),
+            WindowRegionPoint::new(10, 10),
+        ])]);
+        assert!(should_clear_window_region(Some(&degenerate_polygon)));
+
+        let valid_rect = WindowRegion::from_rects([WindowRegionRect::new(0, 0, 320, 180)]);
+        assert!(!should_clear_window_region(Some(&valid_rect)));
+
+        let valid_polygon = WindowRegion::from_shapes([WindowRegionShape::Polygon(vec![
+            WindowRegionPoint::new(0, 0),
+            WindowRegionPoint::new(100, 0),
+            WindowRegionPoint::new(100, 100),
+        ])]);
+        assert!(!should_clear_window_region(Some(&valid_polygon)));
     }
 }

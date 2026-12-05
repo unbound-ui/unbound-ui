@@ -459,6 +459,40 @@ pub(crate) const fn win32_nchittest_passthrough(click_through: bool) -> Option<i
     if click_through { Some(-1) } else { None }
 }
 
+/// 无边框窗口对非客户区绘制/擦除/激活消息的 Win32 分发决策。
+///
+/// 用于防止 `DefWindowProcW` 在清除 `SetWindowRgn`、框架刷新或窗口激活切换时
+/// 向无边框窗口绘制 Win7 经典 GDI 标题栏、3D 边框或背景底框。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum BorderlessNcAction {
+    /// 直接返回指定 `LRESULT`，不调用 `DefWindowProcW`（如 `WM_NCPAINT -> 0`、`WM_ERASEBKGND -> 1`）。
+    Return(isize),
+    /// 将 `lparam` 改写为 `-1` 后交由 `DefWindowProcW` 处理（`WM_NCACTIVATE` 保留激活语义并禁绘 GDI 边框）。
+    DefWithSuppressedRedraw,
+    /// 原样透传给 `DefWindowProcW`（带系统原生装饰窗口或其他消息）。
+    PassThrough,
+}
+
+/// 根据消息类型与窗口装饰标志决定 `WM_NCPAINT` / `WM_ERASEBKGND` / `WM_NCACTIVATE` 的处理策略。
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn resolve_borderless_nc_action(
+    msg: u32,
+    decorations: bool,
+) -> BorderlessNcAction {
+    if decorations {
+        return BorderlessNcAction::PassThrough;
+    }
+    // Win32 标准常量：WM_ERASEBKGND = 0x0014, WM_NCPAINT = 0x0085, WM_NCACTIVATE = 0x0086。
+    match msg {
+        0x0085 => BorderlessNcAction::Return(0),
+        0x0014 => BorderlessNcAction::Return(1),
+        0x0086 => BorderlessNcAction::DefWithSuppressedRedraw,
+        _ => BorderlessNcAction::PassThrough,
+    }
+}
+
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn compute_window_style(config: &WindowConfig) -> u32 {
@@ -545,14 +579,15 @@ mod win32 {
         SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW,
         SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
         WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
-        WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST,
-        WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
-        WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE, WM_NCCREATE,
-        WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_QUIT,
-        WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SHOWWINDOW,
-        WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
-        WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST,
+        WM_ERASEBKGND, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY,
+        WM_IME_REQUEST, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
+        WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+        WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
+        WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
+        WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+        WM_SETFOCUS, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND,
+        WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW,
+        WS_EX_TOPMOST,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -1141,6 +1176,19 @@ mod win32 {
                     return LRESULT(0);
                 }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_NCPAINT | WM_ERASEBKGND | WM_NCACTIVATE => {
+                match resolve_borderless_nc_action(msg, data.decorations) {
+                    BorderlessNcAction::Return(code) => return LRESULT(code),
+                    BorderlessNcAction::DefWithSuppressedRedraw => {
+                        // 传入 LPARAM(-1) 阻止 DefWindowProcW 在激活切换或区域清除时重绘非客户区 GDI 边框，
+                        // 同时完整保留激活/失焦状态迁移与 WM_SETFOCUS/WM_KILLFOCUS 通知。
+                        return unsafe { DefWindowProcW(hwnd, msg, wparam, LPARAM(-1)) };
+                    }
+                    BorderlessNcAction::PassThrough => unsafe {
+                        DefWindowProcW(hwnd, msg, wparam, lparam)
+                    },
+                }
             }
             WM_NCHITTEST => {
                 if win32_nchittest_passthrough(data.click_through.load(Ordering::Acquire)).is_some()
@@ -3197,5 +3245,78 @@ mod style_tests {
             crate::floating::WindowRole::FloatingIsland,
             false
         ));
+    }
+
+    #[test]
+    fn borderless_nc_messages_suppress_gdi_frame_paint_while_decorated_passes_through() {
+        const WM_PAINT_RAW: u32 = 0x000F;
+        const WM_ERASEBKGND_RAW: u32 = 0x0014;
+        const WM_NCPAINT_RAW: u32 = 0x0085;
+        const WM_NCACTIVATE_RAW: u32 = 0x0086;
+
+        // 无边框窗口必须拦截 WM_NCPAINT/WM_ERASEBKGND 并为 WM_NCACTIVATE 抑制 GDI 重绘。
+        assert_eq!(
+            resolve_borderless_nc_action(WM_NCPAINT_RAW, false),
+            BorderlessNcAction::Return(0)
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_ERASEBKGND_RAW, false),
+            BorderlessNcAction::Return(1)
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_NCACTIVATE_RAW, false),
+            BorderlessNcAction::DefWithSuppressedRedraw
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_PAINT_RAW, false),
+            BorderlessNcAction::PassThrough
+        );
+
+        // 原生装饰窗口保留系统默认绘制，全部消息原样透传 DefWindowProcW。
+        for msg in [
+            WM_NCPAINT_RAW,
+            WM_ERASEBKGND_RAW,
+            WM_NCACTIVATE_RAW,
+            WM_PAINT_RAW,
+        ] {
+            assert_eq!(
+                resolve_borderless_nc_action(msg, true),
+                BorderlessNcAction::PassThrough,
+                "decorated windows must pass through msg=0x{msg:04X}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_nc_message_constants_match_borderless_nc_action_table() {
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT,
+        };
+
+        assert_eq!(
+            resolve_borderless_nc_action(WM_NCPAINT, false),
+            BorderlessNcAction::Return(0)
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_ERASEBKGND, false),
+            BorderlessNcAction::Return(1)
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_NCACTIVATE, false),
+            BorderlessNcAction::DefWithSuppressedRedraw
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_NCPAINT, true),
+            BorderlessNcAction::PassThrough
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_ERASEBKGND, true),
+            BorderlessNcAction::PassThrough
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_NCACTIVATE, true),
+            BorderlessNcAction::PassThrough
+        );
     }
 }
