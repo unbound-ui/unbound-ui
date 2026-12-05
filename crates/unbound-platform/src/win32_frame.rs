@@ -1959,9 +1959,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn win32_subclass_nc_constants_match_action_resolver() {
-        use ::windows::Win32::UI::WindowsAndMessaging::{
-            WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT,
-        };
+        use ::windows::Win32::UI::WindowsAndMessaging::{WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT};
 
         assert_eq!(
             resolve_subclass_nc_action(WM_NCPAINT, 0, false),

@@ -3290,9 +3290,7 @@ mod style_tests {
     #[cfg(windows)]
     #[test]
     fn win32_nc_message_constants_match_borderless_nc_action_table() {
-        use ::windows::Win32::UI::WindowsAndMessaging::{
-            WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT,
-        };
+        use ::windows::Win32::UI::WindowsAndMessaging::{WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT};
 
         assert_eq!(
             resolve_borderless_nc_action(WM_NCPAINT, false),
