@@ -425,7 +425,8 @@ mod win32 {
         GetClientRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTCLOSE, HTLEFT,
         HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsZoomed,
         NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetWindowPos, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SHOWWINDOW,
+        SetWindowPos, WM_ERASEBKGND, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
+        WM_NCPAINT, WM_SHOWWINDOW,
     };
     use ::windows::core::BOOL;
 
@@ -700,13 +701,20 @@ mod win32 {
                         FrameHitResult::Client => LRESULT(HTCLIENT as isize),
                     }
                 }
-                0x0086 /* WM_NCACTIVATE */ => {
-                    // 传入 LPARAM(-1) 阻止 DefWindowProc 重绘非客户区 GDI 边框/旧标题栏，
-                    // 同时保留窗口激活状态切换与 DWM 动画语义。
-                    if metrics.lock_mica_active.load(Ordering::Acquire) {
-                        return DefSubclassProc(hwnd, msg, WPARAM(1), LPARAM(-1));
+                WM_NCPAINT | WM_ERASEBKGND | WM_NCACTIVATE => {
+                    // 无边框窗口完全由自绘/GPU 表面绘制：拦截 WM_NCPAINT/WM_ERASEBKGND，
+                    // 并在 WM_NCACTIVATE 时传入 LPARAM(-1) 阻止非客户区 GDI 重绘。
+                    let lock_mica = metrics.lock_mica_active.load(Ordering::Acquire);
+                    match super::resolve_subclass_nc_action(msg, wparam.0, lock_mica) {
+                        super::SubclassNcAction::Return(code) => LRESULT(code),
+                        super::SubclassNcAction::DefSubclass {
+                            wparam: next_wparam,
+                            lparam: next_lparam,
+                        } => DefSubclassProc(hwnd, msg, WPARAM(next_wparam), LPARAM(next_lparam)),
+                        super::SubclassNcAction::Unhandled => {
+                            DefSubclassProc(hwnd, msg, wparam, lparam)
+                        }
                     }
-                    DefSubclassProc(hwnd, msg, wparam, LPARAM(-1))
                 }
                 WM_SHOWWINDOW => {
                     // 首次显示时重刷已启用的 DWM 后景扩展边距，避免显示前下发未生效。
@@ -725,19 +733,7 @@ mod win32 {
                     DefSubclassProc(hwnd, msg, wparam, lparam)
                 }
                 0x031E /* WM_DWMCOMPOSITIONCHANGED */ => {
-                    let cfg = borderless_dwm_config(hwnd.0 as isize);
-                    let extended = metrics.backdrop_extended.load(Ordering::Acquire);
-                    if extended {
-                        let _ = set_window_corner_preference(hwnd.0 as isize, cfg.corner_preference);
-                        refresh_dwm_backdrop(
-                            hwnd,
-                            metrics.backdrop_material_raw.load(Ordering::Acquire),
-                            true,
-                            cfg.borderless_shadow,
-                        );
-                    } else {
-                        apply_borderless_dwm_with_config(hwnd.0 as isize, cfg, false);
-                    }
+                    refresh_borderless_dwm_frame(hwnd.0 as isize);
                     DefSubclassProc(hwnd, msg, wparam, lparam)
                 }
                 WM_NCDESTROY => {
@@ -977,6 +973,33 @@ mod win32 {
     /// 按已记录的每窗配置为无边框窗口应用 DWM 圆角与阴影（未记录时沿用 [`BorderlessDwmConfig::default`]）。
     pub fn apply_borderless_dwm(hwnd: isize) {
         let cfg = borderless_dwm_config(hwnd);
+        apply_borderless_dwm_with_config(hwnd, cfg, false);
+    }
+
+    /// 重刷无边框窗口的 DWM 圆角、帧扩展（含活跃后景材质）与 `SWP_FRAMECHANGED`。
+    ///
+    /// 用于 `WM_DWMCOMPOSITIONCHANGED` 及清除 `SetWindowRgn` 后恢复现代 DWM 合成帧，
+    /// 绝不设置会破坏 Windows 11 Mica/Acrylic 材质与阴影的 `DWMNCRP_DISABLED`。
+    pub(crate) fn refresh_borderless_dwm_frame(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        let cfg = borderless_dwm_config(hwnd);
+        if let Some(metrics) =
+            subclass_metrics(hwnd).filter(|m| m.backdrop_extended.load(Ordering::Acquire))
+        {
+            let hwnd_ptr = hwnd_from_isize(hwnd);
+            let _ = set_window_corner_preference(hwnd, cfg.corner_preference);
+            let _ = unsafe {
+                refresh_dwm_backdrop(
+                    hwnd_ptr,
+                    metrics.backdrop_material_raw.load(Ordering::Acquire),
+                    true,
+                    cfg.borderless_shadow,
+                )
+            };
+            return;
+        }
         apply_borderless_dwm_with_config(hwnd, cfg, false);
     }
 
@@ -1314,6 +1337,51 @@ pub fn apply_borderless_dwm(hwnd: isize) {
     #[cfg(windows)]
     {
         win32::apply_borderless_dwm(hwnd)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+}
+
+/// 无边框子类化窗口过程对非客户区绘制/擦除/激活消息的处理决策。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum SubclassNcAction {
+    /// 直接返回指定 `LRESULT`，不进入 `DefSubclassProc`。
+    Return(isize),
+    /// 改写 `(wparam, lparam)` 后交由 `DefSubclassProc`（`WM_NCACTIVATE` 固定 `lparam = -1`）。
+    DefSubclass { wparam: usize, lparam: isize },
+    /// 未命中非客户区拦截，由调用方继续处理。
+    Unhandled,
+}
+
+/// 判定无边框子类化窗口过程对 `WM_NCPAINT` / `WM_ERASEBKGND` / `WM_NCACTIVATE` 的分发结果。
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn resolve_subclass_nc_action(
+    msg: u32,
+    wparam: usize,
+    lock_mica_active: bool,
+) -> SubclassNcAction {
+    // Win32 标准常量：WM_ERASEBKGND = 0x0014, WM_NCPAINT = 0x0085, WM_NCACTIVATE = 0x0086。
+    match msg {
+        0x0085 => SubclassNcAction::Return(0),
+        0x0014 => SubclassNcAction::Return(1),
+        0x0086 => SubclassNcAction::DefSubclass {
+            wparam: if lock_mica_active { 1 } else { wparam },
+            lparam: -1,
+        },
+        _ => SubclassNcAction::Unhandled,
+    }
+}
+
+/// 重刷无边框窗口的 DWM 圆角、帧扩展（含活跃后景材质）与 `SWP_FRAMECHANGED`。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn refresh_borderless_dwm_frame(hwnd: isize) {
+    #[cfg(windows)]
+    {
+        win32::refresh_borderless_dwm_frame(hwnd);
     }
     #[cfg(not(windows))]
     {
@@ -1829,6 +1897,91 @@ mod tests {
         assert_eq!(
             evaluate_frame_nchittest(&metrics, 500, 2, 1920, 1040, true, true),
             FrameHitResult::Client
+        );
+    }
+
+    #[test]
+    fn subclass_nc_action_intercepts_ncpaint_erasebkgnd_and_ncactivate() {
+        const WM_PAINT_RAW: u32 = 0x000F;
+        const WM_ERASEBKGND_RAW: u32 = 0x0014;
+        const WM_NCPAINT_RAW: u32 = 0x0085;
+        const WM_NCACTIVATE_RAW: u32 = 0x0086;
+
+        // WM_NCPAINT 固定返回 0，WM_ERASEBKGND 固定返回 1（不受 Mica 锁定标志影响）。
+        for lock_mica in [false, true] {
+            assert_eq!(
+                resolve_subclass_nc_action(WM_NCPAINT_RAW, 0, lock_mica),
+                SubclassNcAction::Return(0)
+            );
+            assert_eq!(
+                resolve_subclass_nc_action(WM_ERASEBKGND_RAW, 1, lock_mica),
+                SubclassNcAction::Return(1)
+            );
+        }
+
+        // WM_NCACTIVATE 固定将 lparam 改写为 -1，且在未锁定 Mica 时保留原激活标志。
+        assert_eq!(
+            resolve_subclass_nc_action(WM_NCACTIVATE_RAW, 0, false),
+            SubclassNcAction::DefSubclass {
+                wparam: 0,
+                lparam: -1,
+            }
+        );
+        assert_eq!(
+            resolve_subclass_nc_action(WM_NCACTIVATE_RAW, 1, false),
+            SubclassNcAction::DefSubclass {
+                wparam: 1,
+                lparam: -1,
+            }
+        );
+        // 锁定 Mica 活跃态时强制 wparam = 1，同时仍保持 lparam = -1 禁绘 GDI 边框。
+        assert_eq!(
+            resolve_subclass_nc_action(WM_NCACTIVATE_RAW, 0, true),
+            SubclassNcAction::DefSubclass {
+                wparam: 1,
+                lparam: -1,
+            }
+        );
+
+        // 其他消息不命中非客户区拦截。
+        assert_eq!(
+            resolve_subclass_nc_action(WM_PAINT_RAW, 0, false),
+            SubclassNcAction::Unhandled
+        );
+    }
+
+    #[test]
+    fn refresh_borderless_dwm_frame_is_headless_safe_for_null_hwnd() {
+        // 空句柄在任何平台下都必须安全早退，不得 panic。
+        refresh_borderless_dwm_frame(0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_subclass_nc_constants_match_action_resolver() {
+        use ::windows::Win32::UI::WindowsAndMessaging::{WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT};
+
+        assert_eq!(
+            resolve_subclass_nc_action(WM_NCPAINT, 0, false),
+            SubclassNcAction::Return(0)
+        );
+        assert_eq!(
+            resolve_subclass_nc_action(WM_ERASEBKGND, 0, false),
+            SubclassNcAction::Return(1)
+        );
+        assert_eq!(
+            resolve_subclass_nc_action(WM_NCACTIVATE, 0, false),
+            SubclassNcAction::DefSubclass {
+                wparam: 0,
+                lparam: -1,
+            }
+        );
+        assert_eq!(
+            resolve_subclass_nc_action(WM_NCACTIVATE, 0, true),
+            SubclassNcAction::DefSubclass {
+                wparam: 1,
+                lparam: -1,
+            }
         );
     }
 }

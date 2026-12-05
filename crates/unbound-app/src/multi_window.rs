@@ -543,6 +543,36 @@ impl<A: Application> WindowContext<A> {
         needs_redraw
     }
 
+    /// 同步 `PlatformEvent::Resized` 携带的最大化状态、物理视口、外框与非最大化常规外框。
+    ///
+    /// 在同步视口并触发应用层 `Resize` 事件前先更新 `window_maximized`，避免回调读到滞后一帧的状态；
+    /// 当平台返回 `native_normal` 时直接采信，否则仅在非最大化状态下用当前外框刷新 `normal_bounds`。
+    pub(crate) fn apply_resized_geometry(
+        &mut self,
+        width: u32,
+        height: u32,
+        os_scale: f32,
+        maximized: bool,
+        outer: ScreenRect,
+        native_normal: Option<ScreenRect>,
+    ) -> bool {
+        if width == 0 || height == 0 {
+            return false;
+        }
+        // 在同步视口与触发 on_resize 前先同步最大化状态，避免应用层读到滞后一帧的状态。
+        self.runtime.context_mut().window_maximized = maximized;
+        self.runtime
+            .sync_physical_viewport(Vec2::new(width as f32, height as f32), os_scale);
+        self.swapchain_dirty = true;
+        self.set_outer_bounds(outer);
+        if let Some(native_normal) = native_normal {
+            self.set_normal_bounds(Some(native_normal));
+        } else if !maximized {
+            self.set_normal_bounds(Some(outer));
+        }
+        true
+    }
+
     fn sync_os_scale(&mut self, window: &NativeWindow) -> f32 {
         sync_os_scale(&mut self.os_scale, window)
     }
@@ -5189,22 +5219,27 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
                 let size = window.inner_size();
                 if size.width > 0 && size.height > 0 {
-                    ctx.runtime.sync_physical_viewport(
-                        Vec2::new(size.width as f32, size.height as f32),
-                        os_scale,
-                    );
-                    ctx.swapchain_dirty = true;
+                    let maximized = window.is_maximized();
                     let client_screen = window.client_rect_on_screen();
                     let (outer_x, outer_y) = window
                         .outer_position()
                         .unwrap_or((client_screen.x, client_screen.y));
-                    ctx.set_outer_bounds(ScreenRect::new(
+                    let outer = ScreenRect::new(
                         outer_x,
                         outer_y,
                         client_screen.width.max(size.width).max(1),
                         client_screen.height.max(size.height).max(1),
-                    ));
-                    geometry_changed = true;
+                    );
+                    if ctx.apply_resized_geometry(
+                        size.width,
+                        size.height,
+                        os_scale,
+                        maximized,
+                        outer,
+                        window.normal_bounds(),
+                    ) {
+                        geometry_changed = true;
+                    }
                 }
             }
             PlatformEvent::RecreateSwapchain(_) => {
@@ -9049,5 +9084,155 @@ mod tests {
         coord.registry.set_visible(WindowId(1), true);
         assert!(!coord.has_pending_deferred_show());
         assert!(!coord.should_exit_windowless_now());
+    }
+
+    #[test]
+    fn resized_event_syncs_maximized_before_callback_and_preserves_normal_bounds() {
+        struct ResizeObserverApp {
+            observed_resizes: Vec<(Vec2, bool)>,
+        }
+
+        impl Application for ResizeObserverApp {
+            type State = ();
+
+            fn init(&mut self, _: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                event: crate::AppEvent,
+                ctx: &mut crate::AppContext,
+            ) -> EventOutcome {
+                if let crate::AppEvent::Resize { size } = event {
+                    self.observed_resizes.push((size, ctx.window_maximized));
+                    return EventOutcome::new(DirtyFlags::LAYOUT);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _: &Self::State, _: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut cfg = WindowConfig::default().with_title("Main");
+        cfg.width = 900;
+        cfg.height = 640;
+        let mut coord =
+            MultiWindowCoordinator::new(cfg.clone(), |_: WindowId, _: &WindowConfig| {
+                ResizeObserverApp {
+                    observed_resizes: Vec::new(),
+                }
+            });
+        let main_id = WindowId(1);
+        coord.register_headless_window(main_id, cfg);
+
+        // 1. 非最大化尺寸变化：同步视口前 window_maximized 为 false，且 normal_bounds 刷新为当前外框。
+        let normal_rect = ScreenRect::new(120, 80, 1024, 720);
+        let applied = coord
+            .registry_mut()
+            .get_mut(main_id)
+            .unwrap()
+            .apply_resized_geometry(1024, 720, 1.0, false, normal_rect, None);
+        assert!(applied);
+        {
+            let ctx = coord.registry().get(main_id).unwrap();
+            assert!(!ctx.runtime.context().window_maximized);
+            assert_eq!(ctx.outer_bounds(), normal_rect);
+            assert_eq!(ctx.normal_bounds(), Some(normal_rect));
+            assert!(ctx.swapchain_dirty);
+            assert_eq!(
+                ctx.runtime.app().observed_resizes.last().copied(),
+                Some((Vec2::new(1024.0, 720.0), false))
+            );
+        }
+
+        // 2. 最大化且平台未返回 native_normal：Resize 回调须即时观测到 window_maximized=true，
+        //    同时 normal_bounds 保持最大化前常规外框，绝不被整屏外框覆写。
+        let maximized_rect = ScreenRect::new(0, 0, 1920, 1040);
+        let applied = coord
+            .registry_mut()
+            .get_mut(main_id)
+            .unwrap()
+            .apply_resized_geometry(1920, 1040, 1.0, true, maximized_rect, None);
+        assert!(applied);
+        {
+            let ctx = coord.registry().get(main_id).unwrap();
+            assert!(ctx.runtime.context().window_maximized);
+            assert_eq!(ctx.outer_bounds(), maximized_rect);
+            assert_eq!(ctx.normal_bounds(), Some(normal_rect));
+            assert_eq!(
+                ctx.runtime.app().observed_resizes.last().copied(),
+                Some((Vec2::new(1920.0, 1040.0), true))
+            );
+        }
+
+        // 3. 最大化且平台返回显式 native_normal：直接采信平台返回的常规外框。
+        let native_preserved = ScreenRect::new(200, 110, 1100, 760);
+        let wide_maximized = ScreenRect::new(0, 0, 2560, 1400);
+        let applied = coord
+            .registry_mut()
+            .get_mut(main_id)
+            .unwrap()
+            .apply_resized_geometry(
+                2560,
+                1400,
+                1.0,
+                true,
+                wide_maximized,
+                Some(native_preserved),
+            );
+        assert!(applied);
+        {
+            let ctx = coord.registry().get(main_id).unwrap();
+            assert!(ctx.runtime.context().window_maximized);
+            assert_eq!(ctx.outer_bounds(), wide_maximized);
+            assert_eq!(ctx.normal_bounds(), Some(native_preserved));
+            assert_eq!(
+                ctx.runtime.app().observed_resizes.last().copied(),
+                Some((Vec2::new(2560.0, 1400.0), true))
+            );
+        }
+
+        // 4. 取消最大化还原：Resize 回调即时观测到 window_maximized=false，且 normal_bounds 恢复跟随外框更新。
+        let restored_rect = ScreenRect::new(240, 140, 1080, 700);
+        let applied = coord
+            .registry_mut()
+            .get_mut(main_id)
+            .unwrap()
+            .apply_resized_geometry(1080, 700, 1.0, false, restored_rect, None);
+        assert!(applied);
+        {
+            let ctx = coord.registry().get(main_id).unwrap();
+            assert!(!ctx.runtime.context().window_maximized);
+            assert_eq!(ctx.outer_bounds(), restored_rect);
+            assert_eq!(ctx.normal_bounds(), Some(restored_rect));
+            assert_eq!(
+                ctx.runtime.app().observed_resizes.last().copied(),
+                Some((Vec2::new(1080.0, 700.0), false))
+            );
+        }
+
+        // 5. 零宽/零高边界：直接忽略，不污染最大化状态、外框、常规外框与 swapchain_dirty。
+        coord
+            .registry_mut()
+            .get_mut(main_id)
+            .unwrap()
+            .swapchain_dirty = false;
+        let zero_w = coord
+            .registry_mut()
+            .get_mut(main_id)
+            .unwrap()
+            .apply_resized_geometry(0, 700, 1.0, true, maximized_rect, None);
+        let zero_h = coord
+            .registry_mut()
+            .get_mut(main_id)
+            .unwrap()
+            .apply_resized_geometry(1080, 0, 1.0, true, maximized_rect, None);
+        assert!(!zero_w);
+        assert!(!zero_h);
+        let ctx = coord.registry().get(main_id).unwrap();
+        assert!(!ctx.swapchain_dirty);
+        assert!(!ctx.runtime.context().window_maximized);
+        assert_eq!(ctx.outer_bounds(), restored_rect);
+        assert_eq!(ctx.normal_bounds(), Some(restored_rect));
     }
 }
