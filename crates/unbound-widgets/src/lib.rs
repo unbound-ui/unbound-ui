@@ -165,13 +165,15 @@ pub use draw_list::{
 };
 pub use font_icon::{FontIconDesc, emit_font_icon, emit_font_icon_with_shaper};
 pub use icon_renderer::{
-    SystemIconExtractor, emit_animated_icon_source, emit_icon_source, emit_icon_source_with_shaper,
+    IconDrawCommand, IconEmitContext, SymbolShaper, SystemIconExtractor, emit_animated_icon_source,
+    emit_icon_source, emit_icon_source_with_shaper, snap_icon_rect_to_physical_pixels,
 };
 pub use shell::{
-    AppBrandBadgeDesc, FeatureCardDesc, HeroBackdropDesc, IconButtonDesc, ShellIcon, ShellIconDesc,
-    WidgetIcon, emit_brand_badge, emit_duotone_preset_primitives, emit_feature_card,
-    emit_hero_backdrop, emit_icon_button, emit_shell_icon_primitives, emit_widget_icon_primitives,
+    AppBrandBadgeDesc, FeatureCardDesc, HeroBackdropDesc, IconButtonDesc, ShellIconDesc,
+    WidgetIcon, emit_brand_badge, emit_feature_card, emit_hero_backdrop, emit_icon_button,
+    push_widget_icon_command,
 };
+pub use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource, IconVariant};
 pub use surface_fill::{
     CheckerboardDesc, GradientDirection, GradientSurfaceDesc, checkerboard_cell_parity,
     emit_checkerboard, emit_gradient_surface,
@@ -1134,9 +1136,9 @@ pub use hover_card::{
     emit_hover_card,
 };
 pub use image::{
-    ExternalTextureFilter, IconDesc, ImageAssetResolver, ImageChannelMask, ImageDesc, ImageFit,
-    ImageSource, ImageWidget, NinePatchDesc, ObjectFit, ResolvedImage, emit_icon, emit_image,
-    emit_image_with_assets, emit_nine_patch, fit_image,
+    ExternalTextureFilter, ImageAssetResolver, ImageChannelMask, ImageDesc, ImageFit, ImageSource,
+    ImageWidget, NinePatchDesc, ObjectFit, ResolvedImage, emit_image, emit_image_with_assets,
+    emit_nine_patch, fit_image,
 };
 pub use marquee::{
     DEFAULT_MARQUEE_THRESHOLD_DP, FLUENT_MARQUEE_BORDER_WIDTH_DP, FLUENT_MARQUEE_CORNER_RADIUS_DP,
@@ -1692,6 +1694,8 @@ pub struct OverlaySurface {
     pub payloads: Vec<GpuPayload>,
     /// 浮层自身局部裁剪表（脱离祖先裁剪作用域）。
     pub clips: Vec<GpuClipNode>,
+    /// 浮层内延迟解析的统一图标指令（由宿主收集器经 [`IconEmitContext`] 统一解析）。
+    pub icons: Vec<IconDrawCommand>,
     /// 使用从 `0` 起算局部相对深度的命中热区（收集时强制抬升至 `PORTAL_LAYER`）。
     pub hits: smallvec::SmallVec<[HitRegion; 8]>,
     /// 浮层内子语义节点 `(child_key, A11yNode)`。
@@ -1713,6 +1717,7 @@ impl Default for OverlaySurface {
             primitives: Vec::new(),
             payloads: Vec::new(),
             clips: Vec::new(),
+            icons: Vec::new(),
             hits: smallvec::SmallVec::new(),
             a11y: smallvec::SmallVec::new(),
             focus_order: smallvec::SmallVec::new(),
@@ -1773,8 +1778,9 @@ impl OverlaySurface {
         self
     }
 
-    /// 合并子控件输出的图元、载荷与局部裁剪节点，并在拼接前自动重定位 `extra_payload_idx` 与 `clip_idx`。
+    /// 合并子控件输出的图元、载荷、局部裁剪节点与延迟图标指令，并在拼接前自动重定位索引。
     pub fn append_child_primitives(&mut self, child: WidgetOutput) {
+        let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
         relocate_and_append_primitives(
             &mut self.primitives,
             &mut self.payloads,
@@ -1783,6 +1789,7 @@ impl OverlaySurface {
             child.payloads,
             child.clips,
         );
+        relocate_and_append_icons(&mut self.icons, child.icons, clip_base, 0);
     }
 
     /// 合并子控件的完整 [`WidgetOutput`] 至当前浮层表面：
@@ -1792,6 +1799,7 @@ impl OverlaySurface {
             primitives,
             payloads,
             clips,
+            icons,
             hit,
             sub_hits,
             a11y,
@@ -1800,6 +1808,7 @@ impl OverlaySurface {
             sub_focus_order,
             ..
         } = child;
+        let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
         relocate_and_append_primitives(
             &mut self.primitives,
             &mut self.payloads,
@@ -1808,6 +1817,7 @@ impl OverlaySurface {
             payloads,
             clips,
         );
+        relocate_and_append_icons(&mut self.icons, icons, clip_base, 0);
         if let Some(h) = hit {
             self.hits.push(h);
         }
@@ -1836,11 +1846,15 @@ impl OverlaySurface {
             .primitives
             .iter()
             .map(GpuPrimitiveInstance::depth_u16)
+            .chain(output.icons.iter().map(|cmd| cmd.options.z))
             .min()
             .unwrap_or(0);
         for prim in &mut output.primitives {
             let rel_z = prim.depth_u16().saturating_sub(min_prim_z);
             prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(rel_z, prim.opacity());
+        }
+        for cmd in &mut output.icons {
+            cmd.options.z = cmd.options.z.saturating_sub(min_prim_z);
         }
         let mut hits = smallvec::SmallVec::with_capacity(
             output.sub_hits.len() + usize::from(output.hit.is_some()),
@@ -1872,6 +1886,7 @@ impl OverlaySurface {
             primitives: output.primitives,
             payloads: output.payloads,
             clips: output.clips,
+            icons: output.icons,
             hits,
             a11y,
             focus_order,
@@ -1925,6 +1940,8 @@ pub struct WidgetOutput {
     pub sub_focus_order: smallvec::SmallVec<[u64; 4]>,
     /// 控件通过独立浮层通道产出的弹出层表面（ADR-0060，收集时统一执行裁剪逃逸与 Z 域抬升）。
     pub overlays: smallvec::SmallVec<[OverlaySurface; 1]>,
+    /// 控件发射的延迟图标绘制指令（ADR-0078，收集时由宿主经共享 [`IconAtlas`] 统一解析）。
+    pub icons: Vec<IconDrawCommand>,
 }
 
 impl Default for WidgetOutput {
@@ -1943,6 +1960,7 @@ impl Default for WidgetOutput {
             focusable: false,
             sub_focus_order: smallvec::SmallVec::new(),
             overlays: smallvec::SmallVec::new(),
+            icons: Vec::new(),
         }
     }
 }
@@ -2093,6 +2111,7 @@ impl WidgetOutput {
         self.sub_focus_order.extend(other.sub_focus_order);
         self.scroll_areas.extend(other.scroll_areas);
         self.overlays.extend(other.overlays);
+        relocate_and_append_icons(&mut self.icons, other.icons, clip_base, transform_base);
     }
 
     /// 仅供目录静态缩略图预览（`catalog::emit_widget`）使用：将 `overlays` 拍平回常规图元列表，
@@ -2125,6 +2144,13 @@ impl WidgetOutput {
                     prim.clip_idx = prim.clip_idx.saturating_add(clip_base);
                 }
             }
+            for cmd in &mut ov.icons {
+                cmd.options.z = base_z
+                    .saturating_add(1)
+                    .saturating_add(cmd.options.z)
+                    .min(unbound_abi::ZBand::FLOW_MAX);
+            }
+            relocate_and_append_icons(&mut self.icons, ov.icons, clip_base, 0);
             self.primitives.extend(ov.primitives);
             self.payloads.extend(ov.payloads);
             self.clips.extend(ov.clips);
@@ -2138,8 +2164,9 @@ impl WidgetOutput {
         }
     }
 
-    /// 合并子控件输出的图元、载荷与局部裁剪节点，并在拼接前自动重定位 `extra_payload_idx` 与 `clip_idx`。
+    /// 合并子控件输出的图元、载荷、局部裁剪节点与延迟图标指令，并在拼接前自动重定位索引。
     pub fn append_child_primitives(&mut self, child: WidgetOutput) {
+        let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
         relocate_and_append_primitives(
             &mut self.primitives,
             &mut self.payloads,
@@ -2148,6 +2175,7 @@ impl WidgetOutput {
             child.payloads,
             child.clips,
         );
+        relocate_and_append_icons(&mut self.icons, child.icons, clip_base, 0);
     }
 }
 
@@ -2175,6 +2203,32 @@ fn relocate_and_append_primitives(
     dst_primitives.extend(src_primitives);
     dst_payloads.extend(src_payloads);
     dst_clips.extend(src_clips);
+}
+
+/// 合并子延迟图标指令表，并在拼接前自动重定位 `clip_idx` 与 `transform_idx`。
+fn relocate_and_append_icons(
+    dst_icons: &mut Vec<IconDrawCommand>,
+    mut src_icons: Vec<IconDrawCommand>,
+    clip_base: u32,
+    transform_base: u32,
+) {
+    if clip_base != 0 || transform_base != 0 {
+        for cmd in &mut src_icons {
+            if clip_base != 0 && cmd.clip_idx != CLIP_NONE {
+                cmd.clip_idx = cmd.clip_idx.saturating_add(clip_base);
+            }
+            if transform_base != 0 {
+                let raw_idx = cmd.transform_idx & unbound_gpu::data::TRANSFORM_INDEX_MASK;
+                if raw_idx != 0 {
+                    let anim_bit = cmd.transform_idx & unbound_gpu::TRANSFORM_ANIMATED_BIT;
+                    cmd.transform_idx = anim_bit
+                        | (raw_idx.saturating_add(transform_base)
+                            & unbound_gpu::data::TRANSFORM_INDEX_MASK);
+                }
+            }
+        }
+    }
+    dst_icons.extend(src_icons);
 }
 
 /// 将外层裁剪节点与控件局部裁剪节点求交，生成合并后的 [`GpuClipNode`]。

@@ -17,7 +17,9 @@ use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined};
-use crate::shell::{emit_shell_icon_primitives, ShellIcon};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+
+use crate::IconDrawCommand;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -91,7 +93,7 @@ pub struct SettingsCardDesc {
     /// 副标题描述文本（为空时按单行居中排版）。
     pub description: String,
     /// 左侧图标槽图标（可选）。
-    pub icon: Option<ShellIcon>,
+    pub icon: Option<FluentIcon>,
     /// 右侧内容槽辅助文本（如当前值、状态标签或快捷提示）。
     pub action_label: String,
     /// 是否启用整行可点击导航态（启用时悬停/按下变色并支持整行点击）。
@@ -150,7 +152,7 @@ impl SettingsCardDesc {
 
     /// 设置左侧图标槽图标。
     #[must_use]
-    pub fn with_icon(mut self, icon: ShellIcon) -> Self {
+    pub fn with_icon(mut self, icon: FluentIcon) -> Self {
         self.icon = Some(icon);
         self
     }
@@ -317,6 +319,7 @@ pub fn emit_settings_card(
     );
     let mut payloads =
         Vec::with_capacity(header_glyphs.len() + description_glyphs.len() + action_glyphs.len() + 8);
+    let mut icons = Vec::with_capacity(2);
 
     // 1. 卡片背景与 1px Win11 边框
     primitives.push(outlined(
@@ -336,34 +339,35 @@ pub fn emit_settings_card(
         Token::TEXT_PRIMARY
     };
     if let Some(icon) = desc.icon {
-        emit_shell_icon_primitives(
-            icon,
-            desc.icon_rect(),
-            icon_ink,
-            bg_token,
-            z + 1,
-            &mut primitives,
-            &mut payloads,
-        );
+        let icon_rect = desc.icon_rect();
+        let optical_size = icon_rect.width().min(icon_rect.height()).clamp(12.0, 20.0);
+        icons.push(IconDrawCommand::centered(
+            IconSource::fluent(icon),
+            icon_rect,
+            optical_size,
+            IconRenderOptions::new(icon_ink).with_z(z + 1),
+        ));
     }
 
-    // 3. 右侧导航箭头（始终保留固定图元槽位；非可点击/隐藏时使用透明 Token::NONE）
-    let chevron_ink = if !(desc.is_click_enabled && desc.is_action_icon_visible) {
-        Token::NONE
-    } else if disabled {
-        Token::TEXT_DISABLED
-    } else {
-        Token::TEXT_SECONDARY
-    };
-    emit_shell_icon_primitives(
-        ShellIcon::ChevronRight,
-        desc.chevron_rect(),
-        chevron_ink,
-        bg_token,
-        z + 1,
-        &mut primitives,
-        &mut payloads,
-    );
+    // 3. 右侧导航箭头（仅在可点击且显示操作图标时发射延迟图标指令）
+    if desc.is_click_enabled && desc.is_action_icon_visible {
+        let chevron_ink = if disabled {
+            Token::TEXT_DISABLED
+        } else {
+            Token::TEXT_SECONDARY
+        };
+        let chevron_rect = desc.chevron_rect();
+        let chevron_size = chevron_rect
+            .width()
+            .min(chevron_rect.height())
+            .clamp(12.0, 16.0);
+        icons.push(IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::ChevronRight),
+            chevron_rect,
+            chevron_size,
+            IconRenderOptions::new(chevron_ink).with_z(z + 1),
+        ));
+    }
 
     // 4. 文本字形（主标题 + 副标题描述 + 右侧内容文本）
     let header_ink = if disabled {
@@ -441,6 +445,7 @@ pub fn emit_settings_card(
     WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: desc.is_click_enabled && !disabled,

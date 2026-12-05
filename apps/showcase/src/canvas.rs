@@ -706,6 +706,46 @@ impl<'a> Canvas<'a> {
         }
         self.scene.payloads.extend(output.payloads.iter().copied());
         self.glyphs_emitted += output.payloads.len();
+        if !output.icons.is_empty() {
+            let mut icon_cmds = output.icons.clone();
+            let mut icon_prims = Vec::new();
+            let mut icon_payloads = Vec::new();
+            let scale = self.labels.raster_scale();
+            let labels = &mut *self.labels;
+            let mut text_ctx = unbound_widgets::TextCtx {
+                engine: &mut labels.engine,
+                cache: &mut labels.cache,
+                atlas_clock: 0,
+                raster_scale: scale,
+            };
+            let extractor = |kind: &unbound_icons::SystemIconKind, phys: u32| {
+                unbound_platform::extract_system_icon_rgba(kind, phys).map(|p| p.rgba)
+            };
+            let mut shaper = |glyph: &str, target: Rect, size: f32| {
+                text_ctx.shape_symbol_glyph(glyph, target, size)
+            };
+            let mut icon_ctx = unbound_widgets::IconEmitContext::new(&mut labels.icon_atlas, scale)
+                .with_system_extractor(&extractor)
+                .with_symbol_shaper(&mut shaper);
+            icon_ctx.resolve_commands(&mut icon_cmds, &mut icon_prims, &mut icon_payloads);
+            let icon_payload_base = self.scene.payloads.len() as u32;
+            for mut primitive in icon_prims {
+                primitive.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(self.next_z(), primitive.opacity());
+                if icon_payload_base != 0 {
+                    primitive.extra_payload_idx =
+                        primitive.extra_payload_idx.saturating_add(icon_payload_base);
+                }
+                if primitive.clip_idx == CLIP_NONE {
+                    primitive.clip_idx = outer_clip_idx;
+                } else if let Some(clip_base) = local_clip_base {
+                    primitive.clip_idx = primitive.clip_idx.saturating_add(clip_base);
+                }
+                self.scene.primitives.push(primitive);
+            }
+            self.glyphs_emitted += icon_payloads.len();
+            self.scene.payloads.extend(icon_payloads);
+        }
         if node != 0 {
             self.record_span(node, start);
         }
@@ -989,19 +1029,23 @@ impl<'a> Canvas<'a> {
         let mut out = WidgetOutput::default();
         options.z = 0;
         let scale = self.labels.raster_scale();
+        let labels = &mut *self.labels;
+        let mut text_ctx = unbound_widgets::TextCtx {
+            engine: &mut labels.engine,
+            cache: &mut labels.cache,
+            atlas_clock: 0,
+            raster_scale: scale,
+        };
         let extractor = |kind: &unbound_icons::SystemIconKind, phys: u32| {
             unbound_platform::extract_system_icon_rgba(kind, phys).map(|p| p.rgba)
         };
-        unbound_widgets::emit_icon_source(
-            source,
-            rect,
-            options,
-            scale,
-            &mut self.labels.icon_atlas,
-            Some(&extractor),
-            &mut out.primitives,
-            &mut out.payloads,
-        );
+        let mut shaper = |glyph: &str, target: Rect, size: f32| {
+            text_ctx.shape_symbol_glyph(glyph, target, size)
+        };
+        let mut icon_ctx = unbound_widgets::IconEmitContext::new(&mut labels.icon_atlas, scale)
+            .with_system_extractor(&extractor)
+            .with_symbol_shaper(&mut shaper);
+        icon_ctx.emit_icon(source, rect, options, &mut out.primitives, &mut out.payloads);
         self.control_output(0, &out);
     }
 
@@ -1015,16 +1059,19 @@ impl<'a> Canvas<'a> {
         let mut out = WidgetOutput::default();
         options.z = 0;
         let scale = self.labels.raster_scale();
-        unbound_widgets::emit_icon_source(
-            source,
-            rect,
-            options,
-            scale,
-            &mut self.labels.icon_atlas,
-            None,
-            &mut out.primitives,
-            &mut out.payloads,
-        );
+        let labels = &mut *self.labels;
+        let mut text_ctx = unbound_widgets::TextCtx {
+            engine: &mut labels.engine,
+            cache: &mut labels.cache,
+            atlas_clock: 0,
+            raster_scale: scale,
+        };
+        let mut shaper = |glyph: &str, target: Rect, size: f32| {
+            text_ctx.shape_symbol_glyph(glyph, target, size)
+        };
+        let mut icon_ctx = unbound_widgets::IconEmitContext::new(&mut labels.icon_atlas, scale)
+            .with_symbol_shaper(&mut shaper);
+        icon_ctx.emit_icon(source, rect, options, &mut out.primitives, &mut out.payloads);
         self.control_output(0, &out);
     }
 

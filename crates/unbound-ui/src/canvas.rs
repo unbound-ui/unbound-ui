@@ -11,7 +11,7 @@ use unbound_icons::{IconAtlas, IconRenderOptions, IconSource};
 use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::Token;
 use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface};
-use unbound_widgets::{TextCtx, WidgetOutput, emit_icon_source_with_shaper};
+use unbound_widgets::{IconEmitContext, TextCtx, WidgetOutput};
 
 use crate::text::TextSystem;
 
@@ -25,7 +25,7 @@ pub struct UiCanvas<'a> {
     next_depth: u16,
     scale: f32,
     text: &'a mut TextSystem,
-    icon_atlas: Option<&'a mut IconAtlas>,
+    icon_atlas: &'a mut IconAtlas,
 }
 
 impl std::fmt::Debug for UiCanvas<'_> {
@@ -33,14 +33,14 @@ impl std::fmt::Debug for UiCanvas<'_> {
         f.debug_struct("UiCanvas")
             .field("primitives", &self.primitives.len())
             .field("scale", &self.scale)
-            .field("has_icon_atlas", &self.icon_atlas.is_some())
+            .field("icon_atlas_stats", &self.icon_atlas.stats())
             .finish_non_exhaustive()
     }
 }
 
 impl<'a> UiCanvas<'a> {
-    /// 创建一帧的绘图画布（无持久化图标图集，适用于离线单测）。
-    pub fn new(text: &'a mut TextSystem, scale: f32) -> Self {
+    /// 创建绑定每窗持久化 [`IconAtlas`] 的绘图画布（编译期强制零私有图集不变式，ADR-0078）。
+    pub fn new(text: &'a mut TextSystem, icon_atlas: &'a mut IconAtlas, scale: f32) -> Self {
         Self {
             primitives: Vec::with_capacity(128),
             transforms: vec![GpuTransform::IDENTITY],
@@ -50,27 +50,17 @@ impl<'a> UiCanvas<'a> {
             next_depth: 10,
             scale: if scale > 0.0 { scale } else { 1.0 },
             text,
-            icon_atlas: None,
+            icon_atlas,
         }
     }
 
-    /// 创建绑定每窗持久化 [`IconAtlas`] 的绘图画布（支持物理像素图标光栅化与零重光栅化缓存）。
+    /// 创建绑定每窗持久化 [`IconAtlas`] 的绘图画布（[`Self::new`] 的兼容别名）。
     pub fn with_icon_atlas(
         text: &'a mut TextSystem,
         icon_atlas: &'a mut IconAtlas,
         scale: f32,
     ) -> Self {
-        Self {
-            primitives: Vec::with_capacity(128),
-            transforms: vec![GpuTransform::IDENTITY],
-            clips: Vec::new(),
-            payloads: Vec::new(),
-            clip_stack: Vec::new(),
-            next_depth: 10,
-            scale: if scale > 0.0 { scale } else { 1.0 },
-            text,
-            icon_atlas: Some(icon_atlas),
-        }
+        Self::new(text, icon_atlas, scale)
     }
 
     fn alloc_depth(&mut self) -> u16 {
@@ -189,36 +179,22 @@ impl<'a> UiCanvas<'a> {
         let clip = self.current_clip();
         let start = self.primitives.len();
         let scale = self.scale;
-        let text = &mut *self.text;
+        let mut text_ctx = self.text.text_ctx(scale);
         let extractor = |kind: &unbound_icons::SystemIconKind, phys: u32| {
             unbound_platform::extract_system_icon_rgba(kind, phys).map(|p| p.rgba)
         };
-        if let Some(atlas) = self.icon_atlas.as_deref_mut() {
-            emit_icon_source_with_shaper(
-                source,
-                rect,
-                options,
-                scale,
-                atlas,
-                Some(&extractor),
-                |glyph, origin, size| text.shape_line(glyph, origin, size, scale),
-                &mut self.primitives,
-                &mut self.payloads,
-            );
-        } else {
-            let mut local_atlas = IconAtlas::new();
-            emit_icon_source_with_shaper(
-                source,
-                rect,
-                options,
-                scale,
-                &mut local_atlas,
-                Some(&extractor),
-                |glyph, origin, size| text.shape_line(glyph, origin, size, scale),
-                &mut self.primitives,
-                &mut self.payloads,
-            );
-        }
+        let mut shaper =
+            |glyph: &str, target: Rect, size: f32| text_ctx.shape_symbol_glyph(glyph, target, size);
+        let mut icon_ctx = IconEmitContext::new(self.icon_atlas, scale)
+            .with_system_extractor(&extractor)
+            .with_symbol_shaper(&mut shaper);
+        icon_ctx.emit_icon(
+            source,
+            rect,
+            options,
+            &mut self.primitives,
+            &mut self.payloads,
+        );
         let mut max_z = z;
         for prim in &mut self.primitives[start..] {
             prim.clip_idx = clip;
@@ -274,8 +250,22 @@ impl<'a> UiCanvas<'a> {
         }
     }
 
-    /// 直接提交任意 `unbound-widgets` 控件产出的 `WidgetOutput`（自动重映射 payload、裁剪节点与深度）。
-    pub fn widget(&mut self, output: WidgetOutput) {
+    /// 直接提交任意 `unbound-widgets` 控件产出的 `WidgetOutput`（自动解析延迟图标指令并重映射 payload、裁剪节点与深度）。
+    pub fn widget(&mut self, mut output: WidgetOutput) {
+        if !output.icons.is_empty() || output.overlays.iter().any(|ov| !ov.icons.is_empty()) {
+            let scale = self.scale;
+            let mut text_ctx = self.text.text_ctx(scale);
+            let extractor = |kind: &unbound_icons::SystemIconKind, phys: u32| {
+                unbound_platform::extract_system_icon_rgba(kind, phys).map(|p| p.rgba)
+            };
+            let mut shaper = |glyph: &str, target: Rect, size: f32| {
+                text_ctx.shape_symbol_glyph(glyph, target, size)
+            };
+            let mut icon_ctx = IconEmitContext::new(self.icon_atlas, scale)
+                .with_system_extractor(&extractor)
+                .with_symbol_shaper(&mut shaper);
+            icon_ctx.resolve_widget_output(&mut output);
+        }
         let payload_offset = self.payloads.len() as u32;
         self.payloads.extend(output.payloads);
 
@@ -348,7 +338,9 @@ mod tests {
     #[test]
     fn canvas_renders_text_images_clips_and_widgets_without_gpu() {
         let mut text = TextSystem::new();
-        let mut canvas = UiCanvas::new(&mut text, 1.0);
+        let mut icon_atlas = IconAtlas::new();
+        icon_atlas.begin_frame(1);
+        let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
         canvas.rect(Rect::new(0.0, 0.0, 800.0, 600.0), 0.0, Token::SURFACE);
         canvas.push_clip(Rect::new(10.0, 40.0, 780.0, 540.0));
         canvas.image(Rect::new(20.0, 50.0, 64.0, 64.0), 48, 8.0, 0.8);
@@ -378,7 +370,9 @@ mod tests {
     #[test]
     fn widget_merges_local_clips_and_remaps_clip_indices() {
         let mut text = TextSystem::new();
-        let mut canvas = UiCanvas::new(&mut text, 1.0);
+        let mut icon_atlas = IconAtlas::new();
+        icon_atlas.begin_frame(1);
+        let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
         // 先在画布上压入一个外层裁剪区，验证子控件局部裁剪索引会按偏移重映射并与外层求交。
         canvas.push_clip(Rect::new(0.0, 0.0, 800.0, 600.0));
 
@@ -401,5 +395,33 @@ mod tests {
         assert_eq!(canvas.primitives[0].clip_idx, 1);
         assert_eq!(canvas.clips[1].aabb_clip, [10.0, 20.0, 260.0, 500.0]);
         assert_eq!(canvas.primitives[1].clip_idx, 0);
+    }
+
+    #[test]
+    fn widget_resolves_deferred_icons_into_shared_atlas_with_clip_remapping() {
+        let mut text = TextSystem::new();
+        let mut icon_atlas = IconAtlas::new();
+        icon_atlas.begin_frame(1);
+        let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.5);
+        canvas.push_clip(Rect::new(0.0, 0.0, 400.0, 300.0));
+
+        let mut output = WidgetOutput::default();
+        let local_clip = output.push_clip(GpuClipNode::from_aabb([10.0, 10.0, 120.0, 120.0]));
+        output.icons.push(
+            unbound_widgets::IconDrawCommand::centered(
+                IconSource::fluent(unbound_icons::FluentIcon::Settings),
+                Rect::new(16.0, 16.0, 24.0, 24.0),
+                16.0,
+                IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(2),
+            )
+            .with_clip(local_clip),
+        );
+
+        canvas.widget(output);
+        canvas.pop_clip();
+
+        assert_eq!(canvas.primitives.len(), 1);
+        assert_eq!(canvas.primitives[0].clip_idx, 1);
+        assert_eq!(icon_atlas.stats().rasterizations, 1);
     }
 }

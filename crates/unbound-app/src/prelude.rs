@@ -89,6 +89,7 @@ pub use unbound_abi::{
     Align, Dim, Display, FillColor, FlexDirection, Justify, NodeFlags, RawNodeDesc,
 };
 pub use unbound_canvas::{Handle, HandleDrag, SnapGuide};
+pub use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource, IconVariant};
 pub use unbound_gpu::{
     CustomViewportPass, ExternalTextureFilter, ImageChannelMask, TextureAddressMode,
     ViewportCamera3D, ViewportCameraConstraints, ViewportDepthMode, ViewportId, ViewportMsaa,
@@ -174,7 +175,7 @@ pub use unbound_widgets::{
     QueryCombinator, QueryRule, ReorderableListState, SchemaFieldKind, SchemaFieldSpec,
     SchemaFormDesc, SchemaFormEvent, SchemaFormRowLayout, SchemaFormState, SchemaLabelColumnConfig,
     SchemaValue, ScrollBarDesc, ScrollBarOutput, ScrollBarStyle, ScrollBarVisibility,
-    ScrollbarAxis, SelectDesc, SelectState, SeriesKind, Severity, ShellIcon, ShellIconDesc,
+    ScrollbarAxis, SelectDesc, SelectState, SeriesKind, Severity, ShellIconDesc,
     ShortcutBarDesc, ShortcutEntry, ShortcutManagerDesc, ShortcutManagerState, SliderDesc,
     SliderOrientation, SmoothWheel2D, SmoothWheelConfig, SmoothWheelHandler, SortDir,
     SortDirection, SplitButtonDesc, SplitButtonState, SplitPane, SplitPaneDesc, SplitPaneState,
@@ -203,7 +204,8 @@ pub use unbound_widgets::{
     emit_checkerboard, emit_column_header_bar, emit_column_header_bar_chrome,
     emit_column_header_bar_text_layer, emit_draw_list, emit_feature_card, emit_gizmo,
     emit_gradient_surface, emit_hero_backdrop, emit_icon_button, emit_procedural_grid,
-    emit_scrollbar, emit_shell_icon_primitives, emit_tiled_image, emit_widget_icon_primitives,
+    IconDrawCommand, IconEmitContext, emit_scrollbar, emit_tiled_image,
+    push_widget_icon_command,
     emit_window_caption_buttons, format_unnamed_nested_title, grip_rect_for, grip_rect_rotated,
     schema_form_trailing_action_node, scrollbar_thumb_node, scrollbar_track_node,
     synthesize_scrollable_area_scrollbars, tab_add_dropdown_node, tab_add_node, tab_close_node,

@@ -232,23 +232,23 @@ pub const fn control_origin_badge(origin: unbound_widgets::ControlOrigin) -> &'s
 #[must_use]
 pub const fn category_shell_icon(
     cat: unbound_widgets::ControlCategory,
-) -> unbound_widgets::ShellIcon {
+) -> unbound_icons::FluentIcon {
     match cat {
-        unbound_widgets::ControlCategory::BasicInput => unbound_widgets::ShellIcon::Snap,
-        unbound_widgets::ControlCategory::TextAndForm => unbound_widgets::ShellIcon::Layers,
-        unbound_widgets::ControlCategory::DateAndTime => unbound_widgets::ShellIcon::ChevronDown,
-        unbound_widgets::ControlCategory::CollectionsAndData => unbound_widgets::ShellIcon::Chart,
-        unbound_widgets::ControlCategory::LayoutAndContainers => unbound_widgets::ShellIcon::Grid,
-        unbound_widgets::ControlCategory::Navigation => unbound_widgets::ShellIcon::Layers,
+        unbound_widgets::ControlCategory::BasicInput => unbound_icons::FluentIcon::Snap,
+        unbound_widgets::ControlCategory::TextAndForm => unbound_icons::FluentIcon::Layers,
+        unbound_widgets::ControlCategory::DateAndTime => unbound_icons::FluentIcon::ChevronDown,
+        unbound_widgets::ControlCategory::CollectionsAndData => unbound_icons::FluentIcon::Chart,
+        unbound_widgets::ControlCategory::LayoutAndContainers => unbound_icons::FluentIcon::Grid,
+        unbound_widgets::ControlCategory::Navigation => unbound_icons::FluentIcon::Layers,
         unbound_widgets::ControlCategory::MenusAndToolbars => {
-            unbound_widgets::ShellIcon::ChevronDown
+            unbound_icons::FluentIcon::ChevronDown
         }
-        unbound_widgets::ControlCategory::DialogsAndOverlays => unbound_widgets::ShellIcon::Dot,
+        unbound_widgets::ControlCategory::DialogsAndOverlays => unbound_icons::FluentIcon::Dot,
         unbound_widgets::ControlCategory::StatusMediaAndScrolling => {
-            unbound_widgets::ShellIcon::Chart
+            unbound_icons::FluentIcon::Chart
         }
         unbound_widgets::ControlCategory::CanvasGraphAndDevTools => {
-            unbound_widgets::ShellIcon::Snap
+            unbound_icons::FluentIcon::Snap
         }
     }
 }

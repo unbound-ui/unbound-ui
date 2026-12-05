@@ -1345,7 +1345,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         let splash_frame = self.splash.frame_snapshot(now, active_splash_slot);
         self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
         self.icon_atlas.begin_frame(self.icon_frame_counter);
-        let mut canvas = UiCanvas::with_icon_atlas(&mut self.text, &mut self.icon_atlas, scale);
+        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale);
 
         match splash_phase {
             SplashPhase::Showing => {

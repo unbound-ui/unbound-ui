@@ -44,7 +44,7 @@ use unbound_widgets::primitive::glyphs as push_glyphs;
 use unbound_widgets::semantic_zoom::{
     SemanticZoomDesc, SemanticZoomView, emit_semantic_zoom_with_shaper,
 };
-use unbound_widgets::shell::ShellIcon;
+use unbound_icons::FluentIcon;
 use unbound_widgets::staggered_layout::{
     StaggeredLayoutDesc, StaggeredLayoutItem, emit_staggered_layout_with_shaper,
 };
@@ -281,7 +281,7 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
             "let desc = ItemsViewDesc::new(rect, 6).grid(3).selected(0);\nlet out = emit_items_view(node, &desc, state, &mut item_glyphs);",
         ),
         WidgetCatalogId::TreeView => Some(
-            "let desc = TreeViewDesc::new(rect)\n    .with_density(TreeViewDensity::Standard)\n    .with_indent_guides(true);\nlet out = emit_tree_row_with_icon(&desc, &row, TreeRowIcon::Vector(ShellIcon::FolderOpen), selected, state, &glyphs, TreeViewTokens::standard());",
+            "let desc = TreeViewDesc::new(rect)\n    .with_density(TreeViewDensity::Standard)\n    .with_indent_guides(true);\nlet out = emit_tree_row_with_icon(&desc, &row, TreeRowIcon::fluent(FluentIcon::FolderOpen), selected, state, &glyphs, TreeViewTokens::standard());",
         ),
         WidgetCatalogId::TreeTable => Some(
             "let desc = TreeTableDesc::new(rect, cols).with_rows(rows);\nlet mut s = TreeTableState::new();\ns.toggle_expand(0);\nlet out = emit_tree_table_with_glyphs(node, &desc, &s, state, &glyphs);",
@@ -641,20 +641,20 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 TreeViewTokens::standard()
             };
             let rh = desc.row_height;
-            let mut entries: Vec<(TreeRow, &str, TreeRowIcon, Option<ShellIcon>)> = vec![
+            let mut entries: Vec<(TreeRow, &str, TreeRowIcon, Option<FluentIcon>)> = vec![
                 (
                     TreeRow::new(1, 0, true).with_expanded(true),
                     "src/",
-                    TreeRowIcon::Vector(ShellIcon::FolderOpen),
+                    TreeRowIcon::fluent(FluentIcon::FolderOpen),
                     None,
                 ),
                 (
                     TreeRow::new(2, 1, true).with_expanded(expand_subfolders),
                     "render/",
-                    TreeRowIcon::Vector(if expand_subfolders {
-                        ShellIcon::FolderOpen
+                    TreeRowIcon::fluent(if expand_subfolders {
+                        FluentIcon::FolderOpen
                     } else {
-                        ShellIcon::Folder
+                        FluentIcon::Folder
                     }),
                     None,
                 ),
@@ -663,23 +663,23 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 entries.push((
                     TreeRow::new(3, 2, false),
                     "pipeline.rs",
-                    TreeRowIcon::Vector(ShellIcon::Documents),
-                    Some(ShellIcon::Pin),
+                    TreeRowIcon::fluent(FluentIcon::Documents),
+                    Some(FluentIcon::Pin),
                 ));
                 entries.push((
                     TreeRow::new(4, 2, false),
                     "atlas.rs",
-                    TreeRowIcon::Vector(ShellIcon::Documents),
+                    TreeRowIcon::fluent(FluentIcon::Documents),
                     None,
                 ));
             }
             entries.push((
                 TreeRow::new(5, 1, true).with_expanded(expand_subfolders),
                 "widgets/",
-                TreeRowIcon::Vector(if expand_subfolders {
-                    ShellIcon::FolderOpen
+                TreeRowIcon::fluent(if expand_subfolders {
+                    FluentIcon::FolderOpen
                 } else {
-                    ShellIcon::Folder
+                    FluentIcon::Folder
                 }),
                 None,
             ));
@@ -687,20 +687,20 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 entries.push((
                     TreeRow::new(6, 2, false),
                     "table.rs",
-                    TreeRowIcon::Vector(ShellIcon::Documents),
+                    TreeRowIcon::fluent(FluentIcon::Documents),
                     None,
                 ));
                 entries.push((
                     TreeRow::new(7, 2, false),
                     "tree_view.rs",
-                    TreeRowIcon::Vector(ShellIcon::Documents),
+                    TreeRowIcon::fluent(FluentIcon::Documents),
                     None,
                 ));
             }
             entries.push((
                 TreeRow::new(8, 0, false),
                 "Cargo.toml",
-                TreeRowIcon::Vector(ShellIcon::Documents),
+                TreeRowIcon::fluent(FluentIcon::Documents),
                 None,
             ));
 
@@ -745,7 +745,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     emit_tree_row_with_options(
                         &desc,
                         &tv_row,
-                        *icon,
+                        icon.clone(),
                         TreeRowOptions::new().with_trailing_icon(*trailing),
                         is_sel,
                         row_state,
@@ -753,7 +753,15 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                         tokens,
                     )
                 } else {
-                    emit_tree_row_with_icon(&desc, &tv_row, *icon, is_sel, row_state, &g, tokens)
+                    emit_tree_row_with_icon(
+                        &desc,
+                        &tv_row,
+                        icon.clone(),
+                        is_sel,
+                        row_state,
+                        &g,
+                        tokens,
+                    )
                 };
                 tree_out.sub_hits.push(HitRegion::new(
                     row_node,

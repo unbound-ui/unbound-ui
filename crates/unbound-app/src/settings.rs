@@ -19,8 +19,9 @@ use unbound_widgets::menu::{
 };
 use unbound_widgets::overlay::{PlacedPopup, Placement, place_anchored_popup};
 use unbound_widgets::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
+use unbound_icons::FluentIcon;
 use unbound_widgets::{
-    ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ControlState, ShellIcon, ShellIconDesc,
+    ButtonDesc, ButtonSize, ButtonTokens, ButtonVariant, ControlState, ShellIconDesc,
     TextCtx, UiWidget, WidgetOutput,
 };
 
@@ -157,7 +158,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
     pub fn settings_row_with_icon(
         &mut self,
         key: impl KeyDiscriminator,
-        icon: ShellIcon,
+        icon: FluentIcon,
         title: impl Into<String>,
         subtitle: impl Into<String>,
         control: impl FnOnce(&mut ViewBuilder<'_>, u64),
@@ -225,7 +226,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
     pub fn row_with_icon(
         &mut self,
         key: impl KeyDiscriminator,
-        icon: ShellIcon,
+        icon: FluentIcon,
         title: impl Into<String>,
         subtitle: impl Into<String>,
         control: impl FnOnce(&mut ViewBuilder<'_>, u64),
@@ -308,14 +309,14 @@ impl<'a> ViewBuilder<'a> {
     /// 声明与 [`SettingsCard`] 同视觉语汇的可折叠设置分组卡片（Win11 Expander）。
     ///
     /// - 头部行直接绑定 `key` 并标记为可交互命中区：包含左侧可选图标、标题/副标题与右侧
-    ///   [`ShellIcon::ChevronDown`]（展开）/[`ShellIcon::ChevronRight`]（折叠）矢量箭头；
+    ///   [`FluentIcon::ChevronDown`]（展开）/[`FluentIcon::ChevronRight`]（折叠）矢量箭头；
     ///   应用在 `reduce` 中监听 `AppEvent::Click { node, .. } if node == key` 即可切换 `expanded` 状态。
     /// - 当 `expanded == true` 时在 1px 分隔线下渲染 [`SettingsCard`] 主体内容；
     ///   当 `expanded == false` 时仅渲染头部行并隐藏主体内容。
     pub fn settings_expander(
         &mut self,
         key: u64,
-        icon: Option<ShellIcon>,
+        icon: Option<FluentIcon>,
         title: impl Into<String>,
         subtitle: impl Into<String>,
         expanded: bool,
@@ -344,9 +345,9 @@ impl<'a> ViewBuilder<'a> {
         let is_pressed = self.ctx.pressed == Some(effective_key);
         let is_hovered = self.ctx.hovered == Some(effective_key);
         let chevron = if expanded {
-            ShellIcon::ChevronDown
+            FluentIcon::ChevronDown
         } else {
-            ShellIcon::ChevronRight
+            FluentIcon::ChevronRight
         };
 
         let mut header_intent =
@@ -453,7 +454,7 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 渲染标准的 28×28px 行尾 `···` 矢量图标按钮（`ButtonVariant::Subtle` + [`ShellIcon::MoreHorizontal`]）。
+    /// 渲染标准的 28×28px 行尾 `···` 矢量图标按钮（`ButtonVariant::Subtle` + [`FluentIcon::MoreHorizontal`]）。
     ///
     /// - 点击该按钮将通过路由器精确命中 `trigger_key`（`AppEvent::Click { node, .. } if node == trigger_key`）；
     /// - 当 `tooltip_or_label` 非空时自动声明按钮的无障碍名称语义（`Role::Button`）。
@@ -461,7 +462,7 @@ impl<'a> ViewBuilder<'a> {
         let btn = ButtonDesc::label("")
             .variant(ButtonVariant::Subtle)
             .size(ButtonSize::Sm)
-            .shell_icon(ShellIcon::MoreHorizontal);
+            .shell_icon(FluentIcon::MoreHorizontal);
 
         let mut layout = RawNodeDesc::container();
         layout.width = Dim::px(OVERFLOW_TRIGGER_SIZE);

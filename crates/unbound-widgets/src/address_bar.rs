@@ -5,23 +5,23 @@ use std::ops::Deref;
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName};
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::icon_renderer::IconDrawCommand;
+use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::rich_text_line::RichTextLineDesc;
 use crate::search_box::{
     build_search_row_rich_text, reduce_search_box, CompletionMode, ResolvedSearchItem,
     SearchBoxDesc, SearchBoxEvent, SearchBoxKey, SearchBoxMode, SearchBoxState, SearchHistoryEntry,
     SearchItem, SearchSelectionMode, SearchSource,
 };
-use crate::shell::{
-    emit_shell_icon_primitives, emit_widget_icon_primitives, ShellIcon, WidgetIcon,
-};
+use crate::shell::{push_widget_icon_command, WidgetIcon};
 use crate::text_input::{
     floor_boundary, focus_underline, TextEditState, TextInputEvent, TextInputOutcome,
     TextInputVisual,
@@ -82,14 +82,14 @@ const BREADCRUMB_DROPDOWN_MIN_WIDTH: f32 = 220.0;
 const BREADCRUMB_DROPDOWN_MAX_WIDTH: f32 = 300.0;
 
 /// 面包屑路径分段描述。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PathSegment {
     /// 展示名称（如本地化名称或目录名）。
     pub label: String,
     /// 该段对应的完整规范路径。
     pub path: String,
     /// 可选图标（首段常用于标识根/驱动器）。
-    pub icon: Option<ShellIcon>,
+    pub icon: Option<FluentIcon>,
     /// 统一图标槽（支持内置矢量与外部彩色纹理，优先于 `icon`）。
     pub widget_icon: WidgetIcon,
     /// 是否存在子目录（决定是否渲染可点击的 `›` 箭头）。
@@ -111,7 +111,7 @@ impl PathSegment {
 
     /// 设置该分段的可选图标。
     #[must_use]
-    pub fn with_icon(mut self, icon: ShellIcon) -> Self {
+    pub fn with_icon(mut self, icon: FluentIcon) -> Self {
         self.icon = Some(icon);
         self
     }
@@ -125,13 +125,13 @@ impl PathSegment {
 
     /// 解析该分段实际生效的图标：优先返回 `widget_icon`，其次回退至 `icon`。
     #[must_use]
-    pub const fn effective_icon(&self) -> WidgetIcon {
-        match self.widget_icon {
+    pub fn effective_icon(&self) -> WidgetIcon {
+        match &self.widget_icon {
             WidgetIcon::None => match self.icon {
-                Some(shell_icon) => WidgetIcon::Vector(shell_icon),
+                Some(icon) => WidgetIcon::fluent(icon),
                 None => WidgetIcon::None,
             },
-            other => other,
+            other => other.clone(),
         }
     }
 
@@ -662,7 +662,7 @@ impl AddressBarDesc {
             acc.push_str(&label);
             let mut seg = PathSegment::new(label, acc.clone());
             if idx == 0 {
-                seg.icon = Some(ShellIcon::Folder);
+                seg.icon = Some(FluentIcon::Folder);
             }
             path_segments.push(seg);
         }
@@ -944,11 +944,11 @@ impl AddressBarDesc {
         self
     }
 
-    /// 解析地址栏左侧根图标：优先取首个分段的 [`PathSegment::effective_icon`]，未配置时回退 [`ShellIcon::Folder`]。
+    /// 解析地址栏左侧根图标：优先取首个分段的 [`PathSegment::effective_icon`]，未配置时回退 [`FluentIcon::Folder`]。
     #[must_use]
     pub fn root_icon(&self) -> WidgetIcon {
         match self.segments.first().map(PathSegment::effective_icon) {
-            Some(WidgetIcon::None) | None => WidgetIcon::Vector(ShellIcon::Folder),
+            Some(WidgetIcon::None) | None => WidgetIcon::fluent(FluentIcon::Folder),
             Some(icon) => icon,
         }
     }
@@ -1501,7 +1501,7 @@ impl AddressBarState {
             .take(DROPDOWN_MAX_VISIBLE_ITEMS)
             .map(|entry| ResolvedSearchItem {
                 item: SearchItem::new(entry.id.clone(), entry.title.clone())
-                    .with_leading_icon(ShellIcon::Refresh),
+                    .with_leading_icon(FluentIcon::Refresh),
                 title_char_ranges: Vec::new(),
                 score: 0,
                 is_history: true,
@@ -2810,95 +2810,6 @@ fn chord_to_text_event(chord: KeyChord) -> Option<TextInputEvent> {
     }
 }
 
-/// 绘制双左折线溢出图标 `«`（恒定 4 条线段）。
-fn emit_overflow_chevrons(
-    rect: Rect,
-    color: Token,
-    z: u16,
-    primitives: &mut Vec<GpuPrimitiveInstance>,
-    payloads: &mut Vec<GpuPayload>,
-) {
-    let c = rect.center();
-    for dx in [-2.8f32, 2.2] {
-        let cx = c.x + dx;
-        curve_stroke(
-            [cx + 2.0, c.y - 3.2],
-            [cx - 1.8, c.y],
-            1.4,
-            color,
-            z,
-            primitives,
-            payloads,
-        );
-        curve_stroke(
-            [cx - 1.8, c.y],
-            [cx + 2.0, c.y + 3.2],
-            1.4,
-            color,
-            z,
-            primitives,
-            payloads,
-        );
-    }
-}
-
-/// 绘制单个分段右侧子目录展开箭头 `›`（恒定 2 条线段）。
-fn emit_segment_chevron(
-    rect: Rect,
-    color: Token,
-    z: u16,
-    primitives: &mut Vec<GpuPrimitiveInstance>,
-    payloads: &mut Vec<GpuPayload>,
-) {
-    let c = rect.center();
-    curve_stroke(
-        [c.x - 1.8, c.y - 3.2],
-        [c.x + 2.0, c.y],
-        1.4,
-        color,
-        z,
-        primitives,
-        payloads,
-    );
-    curve_stroke(
-        [c.x + 2.0, c.y],
-        [c.x - 1.8, c.y + 3.2],
-        1.4,
-        color,
-        z,
-        primitives,
-        payloads,
-    );
-}
-
-fn emit_segment_chevron_down(
-    rect: Rect,
-    color: Token,
-    z: u16,
-    primitives: &mut Vec<GpuPrimitiveInstance>,
-    payloads: &mut Vec<GpuPayload>,
-) {
-    let c = rect.center();
-    curve_stroke(
-        [c.x - 3.2, c.y - 1.8],
-        [c.x, c.y + 2.0],
-        1.4,
-        color,
-        z,
-        primitives,
-        payloads,
-    );
-    curve_stroke(
-        [c.x, c.y + 2.0],
-        [c.x + 3.2, c.y - 1.8],
-        1.4,
-        color,
-        z,
-        primitives,
-        payloads,
-    );
-}
-
 /// 地址栏编辑态与内联搜索框的已测量文本视觉信息（光标、选区与 IME 预编辑下划线）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AddressBarTextVisual {
@@ -3272,8 +3183,9 @@ fn emit_address_bar_inner(
     let layout = compute_layout(desc);
     let z = desc.z;
     let total_glyphs = primary_glyphs.len() + placeholder_glyphs.len() + dropdown_glyphs.len();
-    let mut primitives = Vec::with_capacity(36 + layout.segments.len() * 4 + total_glyphs);
-    let mut payloads = Vec::with_capacity(20 + layout.segments.len() * 2 + total_glyphs);
+    let mut primitives = Vec::with_capacity(24 + layout.segments.len() * 2 + total_glyphs);
+    let mut payloads = Vec::with_capacity(total_glyphs);
+    let mut icons = Vec::with_capacity(10 + layout.segments.len());
 
     // 1. 左段：外部 4 枚导航按钮槽位（后退/前进/向上/刷新，位于地址框之外）
     let nav_slots: [(Option<Rect>, AddressBarHitKind, bool); 4] = [
@@ -3313,52 +3225,23 @@ fn emit_address_bar_inner(
             Token::TEXT_DISABLED
         };
         primitives.push(surface(btn_r, INNER_RADIUS, fill, z + 1));
-        match kind {
-            AddressBarHitKind::NavBack => {
-                emit_shell_icon_primitives(
-                    ShellIcon::ArrowLeft,
-                    btn_r,
-                    icon_color,
-                    fill,
-                    z + 2,
-                    &mut primitives,
-                    &mut payloads,
-                );
-            }
-            AddressBarHitKind::NavForward => {
-                emit_shell_icon_primitives(
-                    ShellIcon::ArrowRight,
-                    btn_r,
-                    icon_color,
-                    fill,
-                    z + 2,
-                    &mut primitives,
-                    &mut payloads,
-                );
-            }
-            AddressBarHitKind::NavUp => {
-                emit_shell_icon_primitives(
-                    ShellIcon::ArrowUp,
-                    btn_r,
-                    icon_color,
-                    fill,
-                    z + 2,
-                    &mut primitives,
-                    &mut payloads,
-                );
-            }
-            AddressBarHitKind::Refresh => {
-                emit_shell_icon_primitives(
-                    ShellIcon::Refresh,
-                    btn_r,
-                    icon_color,
-                    fill,
-                    z + 2,
-                    &mut primitives,
-                    &mut payloads,
-                );
-            }
-            _ => {}
+        let nav_icon = match kind {
+            AddressBarHitKind::NavBack => Some(FluentIcon::ArrowLeft),
+            AddressBarHitKind::NavForward => Some(FluentIcon::ArrowRight),
+            AddressBarHitKind::NavUp => Some(FluentIcon::ArrowUp),
+            AddressBarHitKind::Refresh => Some(FluentIcon::Refresh),
+            _ => None,
+        };
+        if let Some(icon) = nav_icon {
+            // 四枚导航按钮统一锁定 16px 光学尺寸居中绘制，彻底杜绝 Refresh 图标被放大至 32×32 容器尺寸。
+            icons.push(IconDrawCommand::centered(
+                IconSource::fluent(icon),
+                btn_r,
+                16.0,
+                IconRenderOptions::new(icon_color)
+                    .with_disabled(!active)
+                    .with_z(z + 2),
+            ));
         }
     }
 
@@ -3444,15 +3327,14 @@ fn emit_address_bar_inner(
         Token::TEXT_SECONDARY
     };
     if layout.root_icon_rect.width() > 0.0 && layout.root_icon_rect.height() > 0.0 {
-        emit_widget_icon_primitives(
-            root_icon,
+        push_widget_icon_command(
+            &root_icon,
             layout.root_icon_rect,
+            ROOT_ICON_SIZE,
             root_icon_color,
-            bg,
             control.disabled,
             z + 1,
-            &mut primitives,
-            &mut payloads,
+            &mut icons,
         );
     }
 
@@ -3483,11 +3365,19 @@ fn emit_address_bar_inner(
             Token::TEXT_SECONDARY
         };
         primitives.push(surface(rc_r, INNER_RADIUS, rc_fill, z + 1));
-        if rc_open {
-            emit_segment_chevron_down(rc_r, rc_color, z + 2, &mut primitives, &mut payloads);
-        } else {
-            emit_segment_chevron(rc_r, rc_color, z + 2, &mut primitives, &mut payloads);
-        }
+        icons.push(IconDrawCommand::centered(
+            IconSource::fluent(if rc_open {
+                FluentIcon::ChevronDown
+            } else {
+                FluentIcon::ChevronRight
+            }),
+            rc_r,
+            12.0,
+            IconRenderOptions::new(rc_color)
+                .with_opacity(if state.editing { 0.0 } else { 1.0 })
+                .with_disabled(control.disabled)
+                .with_z(z + 2),
+        ));
     }
 
     // 溢出折叠 `«` 按钮（编辑态置透明以保持图元数恒定）
@@ -3512,7 +3402,15 @@ fn emit_address_bar_inner(
             Token::TEXT_SECONDARY
         };
         primitives.push(surface(ov_r, INNER_RADIUS, ov_fill, z + 1));
-        emit_overflow_chevrons(ov_r, ov_color, z + 2, &mut primitives, &mut payloads);
+        icons.push(IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::ChevronsLeft),
+            ov_r,
+            12.0,
+            IconRenderOptions::new(ov_color)
+                .with_opacity(if state.editing { 0.0 } else { 1.0 })
+                .with_disabled(control.disabled)
+                .with_z(z + 2),
+        ));
     }
 
     // 面包屑分段胶囊与条件性 `›` 展开箭头（常态透明，悬停/按下呈现圆角高亮；编辑态隐藏但保持图元数恒定）
@@ -3558,17 +3456,19 @@ fn emit_address_bar_inner(
                 Token::TEXT_SECONDARY
             };
             primitives.push(surface(chev_r, INNER_RADIUS, chev_fill, z + 1));
-            if chev_open {
-                emit_segment_chevron_down(
-                    chev_r,
-                    chev_color,
-                    z + 2,
-                    &mut primitives,
-                    &mut payloads,
-                );
-            } else {
-                emit_segment_chevron(chev_r, chev_color, z + 2, &mut primitives, &mut payloads);
-            }
+            icons.push(IconDrawCommand::centered(
+                IconSource::fluent(if chev_open {
+                    FluentIcon::ChevronDown
+                } else {
+                    FluentIcon::ChevronRight
+                }),
+                chev_r,
+                12.0,
+                IconRenderOptions::new(chev_color)
+                    .with_opacity(if state.editing { 0.0 } else { 1.0 })
+                    .with_disabled(control.disabled)
+                    .with_z(z + 2),
+            ));
         }
     }
 
@@ -3594,15 +3494,14 @@ fn emit_address_bar_inner(
             Token::NONE
         };
         primitives.push(surface(clear_r, INNER_RADIUS, clear_fill, z + 1));
-        emit_shell_icon_primitives(
-            ShellIcon::Close,
+        icons.push(IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::Close),
             clear_r,
-            clear_color,
-            clear_fill,
-            z + 2,
-            &mut primitives,
-            &mut payloads,
-        );
+            12.0,
+            IconRenderOptions::new(clear_color)
+                .with_opacity(if show_edit_clear { 1.0 } else { 0.0 })
+                .with_z(z + 2),
+        ));
     }
 
     // 主地址框最右侧历史下拉箭头 `⌄` 按钮（仅历史路径非空时绘制）
@@ -3628,15 +3527,14 @@ fn emit_address_bar_inner(
             Token::TEXT_DISABLED
         };
         primitives.push(surface(hd_r, INNER_RADIUS, hd_fill, z + 1));
-        emit_shell_icon_primitives(
-            ShellIcon::ChevronDown,
+        icons.push(IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::ChevronDown),
             hd_r,
-            hd_color,
-            hd_fill,
-            z + 2,
-            &mut primitives,
-            &mut payloads,
-        );
+            12.0,
+            IconRenderOptions::new(hd_color)
+                .with_disabled(!active)
+                .with_z(z + 2),
+        ));
     }
 
     // 3. 右段：可选可折叠内联搜索框
@@ -3688,19 +3586,18 @@ fn emit_address_bar_inner(
             },
         ));
         if let Some(icon_r) = layout.search_icon_rect {
-            emit_shell_icon_primitives(
-                ShellIcon::Search,
+            icons.push(IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::Search),
                 icon_r,
-                if control.disabled {
+                16.0,
+                IconRenderOptions::new(if control.disabled {
                     Token::TEXT_DISABLED
                 } else {
                     Token::TEXT_SECONDARY
-                },
-                bg,
-                z + 2,
-                &mut primitives,
-                &mut payloads,
-            );
+                })
+                .with_disabled(control.disabled)
+                .with_z(z + 2),
+            ));
         }
         if let Some(clear_r) = layout.search_clear_rect {
             let show_clear = !control.disabled && !state.search_core.text().is_empty();
@@ -3722,15 +3619,14 @@ fn emit_address_bar_inner(
                 Token::NONE
             };
             primitives.push(surface(clear_r, INNER_RADIUS, clear_fill, z + 1));
-            emit_shell_icon_primitives(
-                ShellIcon::Close,
+            icons.push(IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::Close),
                 clear_r,
-                clear_color,
-                clear_fill,
-                z + 2,
-                &mut primitives,
-                &mut payloads,
-            );
+                12.0,
+                IconRenderOptions::new(clear_color)
+                    .with_opacity(if show_clear { 1.0 } else { 0.0 })
+                    .with_z(z + 2),
+            ));
         }
     }
 
@@ -3813,6 +3709,7 @@ fn emit_address_bar_inner(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit: (!control.disabled).then(|| {
             HitRegion::new(node, LAYER, u32::from(z), desc.rect).with_cursor(if state.editing {
                 CursorKind::Text
@@ -4093,15 +3990,12 @@ fn emit_address_bar_inner(
                         overlay
                             .primitives
                             .push(surface(del_rect, INNER_RADIUS, del_fill, 2));
-                        emit_shell_icon_primitives(
-                            ShellIcon::Close,
-                            del_rect.inflate(-3.0),
-                            Token::TEXT_SECONDARY,
-                            Token::OVERLAY_BG,
-                            3,
-                            &mut overlay.primitives,
-                            &mut overlay.payloads,
-                        );
+                        overlay.icons.push(IconDrawCommand::centered(
+                            IconSource::fluent(FluentIcon::Close),
+                            del_rect,
+                            12.0,
+                            IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(3),
+                        ));
                         let del_sub = address_bar_sub_node(node, del_kind);
                         overlay.with_sub_control(
                             del_sub,
@@ -4172,7 +4066,7 @@ mod tests {
             Rect::new(0.0, 0.0, 840.0, ADDRESS_BAR_HEIGHT),
             "C:/Workspace/Assets/Shaders",
             vec![
-                PathSegment::new("C:", "C:/").with_icon(ShellIcon::Folder),
+                PathSegment::new("C:", "C:/").with_icon(FluentIcon::Folder),
                 PathSegment::new("Workspace", "C:/Workspace"),
                 PathSegment::new("Assets", "C:/Workspace/Assets"),
                 PathSegment::new("Shaders", "C:/Workspace/Assets/Shaders").with_subfolders(false),
@@ -4892,34 +4786,36 @@ mod tests {
         let plain = PathSegment::new("Drive", "C:\\");
         assert_eq!(plain.effective_icon(), WidgetIcon::None);
 
-        let vec_only = PathSegment::new("Drive", "C:\\").with_icon(ShellIcon::Drive);
+        let vec_only = PathSegment::new("Drive", "C:\\").with_icon(FluentIcon::Drive);
         assert_eq!(
             vec_only.effective_icon(),
-            WidgetIcon::Vector(ShellIcon::Drive)
+            WidgetIcon::fluent(FluentIcon::Drive)
         );
 
         let overridden = vec_only
             .clone()
-            .with_widget_icon(WidgetIcon::ExternalTexture(64));
-        assert_eq!(overridden.effective_icon(), WidgetIcon::ExternalTexture(64));
+            .with_widget_icon(WidgetIcon::external_texture(64));
+        assert_eq!(
+            overridden.effective_icon(),
+            WidgetIcon::external_texture(64)
+        );
 
         let desc = AddressBarDesc::with_path_segments(
             Rect::new(0.0, 0.0, 520.0, ADDRESS_BAR_HEIGHT),
             "C:\\Users",
             vec![overridden, PathSegment::new("Users", "C:\\Users")],
         );
-        assert_eq!(desc.root_icon(), WidgetIcon::ExternalTexture(64));
+        assert_eq!(desc.root_icon(), WidgetIcon::external_texture(64));
 
         let state = AddressBarState::new();
         let enabled = emit_address_bar(1, &desc, &state, ControlState::default(), &[]);
-        let img = enabled
-            .primitives
+        let cmd = enabled
+            .icons
             .iter()
-            .find(|p| p.prim_type() == PrimType::Image)
-            .expect("address bar external root icon");
-        assert_eq!(img.fill_token_or_uv, u32::from(Token::NONE.raw()));
-        assert_eq!(img.border_token_or_tex, 64);
-        assert!((img.opacity() - 1.0).abs() < 0.01);
+            .find(|c| c.source == IconSource::external_texture(64))
+            .expect("address bar external root icon command");
+        assert_eq!(cmd.options.size, Some(ROOT_ICON_SIZE));
+        assert!(!cmd.options.disabled);
 
         let disabled = emit_address_bar(
             1,
@@ -4931,14 +4827,32 @@ mod tests {
             },
             &[],
         );
-        let disabled_img = disabled
-            .primitives
+        let disabled_cmd = disabled
+            .icons
             .iter()
-            .find(|p| p.prim_type() == PrimType::Image)
-            .expect("disabled address bar external root icon");
-        assert_eq!(disabled_img.fill_token_or_uv, u32::from(Token::NONE.raw()));
-        assert_eq!(disabled_img.border_token_or_tex, 64);
-        assert!((disabled_img.opacity() - crate::WINUI_DISABLED_OPACITY).abs() < 0.02);
+            .find(|c| c.source == IconSource::external_texture(64))
+            .expect("disabled address bar external root icon command");
+        assert_eq!(disabled_cmd.options.size, Some(ROOT_ICON_SIZE));
+        assert!(disabled_cmd.options.disabled);
+
+        // 回归校验：四枚导航按钮（ArrowLeft / ArrowRight / ArrowUp / Refresh）均严格使用 16.0px 光学尺寸。
+        for nav_icon in [
+            FluentIcon::ArrowLeft,
+            FluentIcon::ArrowRight,
+            FluentIcon::ArrowUp,
+            FluentIcon::Refresh,
+        ] {
+            let nav_cmd = enabled
+                .icons
+                .iter()
+                .find(|c| c.source == IconSource::fluent(nav_icon))
+                .expect("address bar nav icon draw command");
+            assert_eq!(
+                nav_cmd.options.size,
+                Some(16.0),
+                "nav icon {nav_icon:?} must lock optical size to 16.0"
+            );
+        }
     }
 
     #[test]
@@ -5206,7 +5120,7 @@ mod tests {
                 Rect::new(0.0, 0.0, width, ADDRESS_BAR_HEIGHT),
                 "C:/Workspace/Assets/Shaders",
                 vec![
-                    PathSegment::new("C:", "C:").with_icon(ShellIcon::Folder),
+                    PathSegment::new("C:", "C:").with_icon(FluentIcon::Folder),
                     PathSegment::new("Workspace", "C:/Workspace"),
                     PathSegment::new("Assets", "C:/Workspace/Assets"),
                     PathSegment::new("Shaders", "C:/Workspace/Assets/Shaders")

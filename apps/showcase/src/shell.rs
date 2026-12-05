@@ -27,10 +27,11 @@ use unbound_widgets::overlay::{Placement, place_anchored_popup};
 use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
 use unbound_widgets::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use unbound_widgets::scroll::{ScrollbarAxis, scrollbar_thumb_node, scrollbar_track_node};
+use unbound_icons::FluentIcon;
 use unbound_widgets::{
     CompletionMode, ControlState, OverlaySurface, ResolvedSearchItem, SEARCH_BOX_POPUP_PADDING,
     SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
-    SearchBoxVisual, SearchItem, SearchItemKind, ShellIcon, WidgetCatalogId, WidgetOutput,
+    SearchBoxVisual, SearchItem, SearchItemKind, WidgetCatalogId, WidgetOutput,
     WindowCaptionButtonControlStates, WindowCaptionButtons, WindowCaptionButtonsLayout,
     WindowCaptionFrameHitContract, build_search_row_rich_text, emit_search_box,
     emit_window_caption_buttons, reduce_search_box, search_box_clear_node, search_box_scroll_node,
@@ -6050,21 +6051,21 @@ const fn is_nav_item_node(node: u64) -> bool {
     )
 }
 
-/// 为每个页面分配稳定的 `ShellIcon`，用于 `Auto` 紧凑图标栏与展开导航树。
-const fn nav_page_icon(page: PageId) -> ShellIcon {
+/// 为每个页面分配稳定的 `FluentIcon`，用于 `Auto` 紧凑图标栏与展开导航树。
+const fn nav_page_icon(page: PageId) -> FluentIcon {
     match page {
-        PageId::Home => ShellIcon::Grid,
-        PageId::Components => ShellIcon::ChevronDown,
-        PageId::Telemetry => ShellIcon::Chart,
-        PageId::Settings => ShellIcon::Layers,
+        PageId::Home => FluentIcon::Grid,
+        PageId::Components => FluentIcon::ChevronDown,
+        PageId::Telemetry => FluentIcon::Chart,
+        PageId::Settings => FluentIcon::Layers,
         _ => match page.category() {
-            CategoryId::Design => ShellIcon::Layers,
-            CategoryId::Components => ShellIcon::Grid,
-            CategoryId::Layout => ShellIcon::Grid,
-            CategoryId::Collections => ShellIcon::Chart,
-            CategoryId::Motion => ShellIcon::Layers,
-            CategoryId::System => ShellIcon::Chart,
-            _ => ShellIcon::Snap,
+            CategoryId::Design => FluentIcon::Layers,
+            CategoryId::Components => FluentIcon::Grid,
+            CategoryId::Layout => FluentIcon::Grid,
+            CategoryId::Collections => FluentIcon::Chart,
+            CategoryId::Motion => FluentIcon::Layers,
+            CategoryId::System => FluentIcon::Chart,
+            _ => FluentIcon::Snap,
         },
     }
 }
@@ -6152,7 +6153,7 @@ fn build_navigation_view_desc(
             target::id(Target::NavPage(PageId::Home.index() as u8)),
             state.t("nav.home"),
         )
-        .with_icon(ShellIcon::Grid),
+        .with_icon(FluentIcon::Grid),
     ));
     menu_items.push(NavigationViewMenuItem::separator());
 
@@ -6165,7 +6166,7 @@ fn build_navigation_view_desc(
             target::id(Target::NavPage(PageId::Components.index() as u8)),
             PageId::Components.localized_info(state.locale).short,
         )
-        .with_icon(ShellIcon::Grid),
+        .with_icon(FluentIcon::Grid),
     ));
     match state.nav_tree_mode {
         crate::state::NavTreeMode::ByCategory => {
@@ -6178,7 +6179,7 @@ fn build_navigation_view_desc(
                                 target::id(Target::NavComponent(comp_id as u8)),
                                 pages::component_nav_label_localized(comp_id, state.locale),
                             )
-                            .with_icon(ShellIcon::Dot),
+                            .with_icon(FluentIcon::Dot),
                         )
                     })
                     .collect();
@@ -6193,7 +6194,7 @@ fn build_navigation_view_desc(
                                     target::id(Target::NavRoadmap(r_idx as u8)),
                                     format!("{} [Planned]", entry.canonical_name),
                                 )
-                                .with_icon(ShellIcon::Dot),
+                                .with_icon(FluentIcon::Dot),
                             ));
                         }
                     }
@@ -6225,7 +6226,7 @@ fn build_navigation_view_desc(
                                     target::id(Target::NavComponent(comp_id as u8)),
                                     pages::component_nav_label_localized(comp_id, state.locale),
                                 )
-                                .with_icon(ShellIcon::Dot),
+                                .with_icon(FluentIcon::Dot),
                             )
                         })
                         .collect();
@@ -6240,7 +6241,7 @@ fn build_navigation_view_desc(
                                     target::id(Target::NavRoadmap(r_idx as u8)),
                                     format!("{} [Planned]", entry.canonical_name),
                                 )
-                                .with_icon(ShellIcon::Dot),
+                                .with_icon(FluentIcon::Dot),
                             ));
                         }
                     }
@@ -6264,7 +6265,7 @@ fn build_navigation_view_desc(
                         target::id(Target::NavOrigin(o_idx as u8)),
                         group_label,
                     )
-                    .with_icon(ShellIcon::Layers)
+                    .with_icon(FluentIcon::Layers)
                     .with_children(children),
                 ));
             }
@@ -6297,14 +6298,14 @@ fn build_navigation_view_desc(
                 target::id(Target::Footer(0)),
                 state.t("nav.footer.telemetry"),
             )
-            .with_icon(ShellIcon::Chart),
+            .with_icon(FluentIcon::Chart),
         ),
         NavigationViewMenuItem::item(
             NavigationViewItem::new(
                 target::id(Target::Footer(1)),
                 state.t("nav.footer.settings"),
             )
-            .with_icon(ShellIcon::Layers),
+            .with_icon(FluentIcon::Layers),
         ),
     ];
 
@@ -7923,6 +7924,7 @@ fn emit_showcase_search_overlay(
         overlays: Default::default(),
         transforms: Vec::new(),
         pass_layer: Default::default(),
+        icons: overlay.icons,
     };
     if overlay.clip_to_bounds {
         canvas.begin_clip(final_bounds);

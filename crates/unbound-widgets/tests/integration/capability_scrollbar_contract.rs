@@ -35,7 +35,7 @@ use unbound_widgets::tree_view::{TreeViewDesc, TreeViewState, emit_tree_scrollba
 use unbound_widgets::virtual_grid::{
     GridColumnSizing, VirtualGridDesc, VirtualGridState, emit_virtual_grid,
 };
-use unbound_widgets::{ControlState, OverflowStrategy, ShellIcon, TextCtx, WidgetCatalogId};
+use unbound_widgets::{ControlState, OverflowStrategy, FluentIcon, TextCtx, WidgetCatalogId};
 use unbound_world::TreeRow;
 
 /// 单次滚动条契约探测的观测快照。
@@ -194,9 +194,9 @@ fn probe_navigation_view(owner_node: u64) -> (ScrollbarProbe, ScrollbarProbe) {
     };
 
     let short_items = vec![
-        NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home").with_icon(ShellIcon::Home)),
+        NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home").with_icon(FluentIcon::Home)),
         NavigationViewMenuItem::item(
-            NavigationViewItem::new(2, "Settings").with_icon(ShellIcon::Settings),
+            NavigationViewItem::new(2, "Settings").with_icon(FluentIcon::Settings),
         ),
     ];
     let short_rect = Rect::new(0.0, 0.0, 900.0, 480.0);
@@ -217,7 +217,7 @@ fn probe_navigation_view(owner_node: u64) -> (ScrollbarProbe, ScrollbarProbe) {
     let many_items: Vec<NavigationViewMenuItem> = (1..=14_u64)
         .map(|i| {
             NavigationViewMenuItem::item(
-                NavigationViewItem::new(i, format!("Section {i}")).with_icon(ShellIcon::Grid),
+                NavigationViewItem::new(i, format!("Section {i}")).with_icon(FluentIcon::Grid),
             )
         })
         .collect();

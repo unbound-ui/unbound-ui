@@ -1,16 +1,19 @@
-//! 按钮原生矢量图标槽（[`ShellIcon`]）单元测试。
+//! 按钮统一图标槽（[`FluentIcon`]）单元测试。
 //!
-//! 验证带有 `ShellIcon::Play` 与 `ShellIcon::MoreHorizontal` 的按钮在
-//! 默认、悬停、按下、聚焦与禁用态下图元数量保持恒定，前景色随状态切换，
-//! 且所有图标与标签图元均严格落在按钮矩形内、互不重叠。
+//! 验证带有 `FluentIcon::Play` 与 `FluentIcon::MoreHorizontal` 的按钮在
+//! 默认、悬停、按下、聚焦与禁用态下延迟图标指令与解析后图元数量保持恒定，
+//! 前景色随状态切换，且图标与标签均严格落在按钮矩形内、互不重叠。
 
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType, SubElement};
+use unbound_icons::IconAtlas;
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_widgets::button::{
     BUTTON_CONTENT_GAP, BUTTON_SHELL_ICON_SIZE, ButtonDesc, ButtonVariant, emit_button,
 };
-use unbound_widgets::{ControlState, PointerPhase, ShellIcon, WidgetOutput};
+use unbound_widgets::{
+    ControlState, FluentIcon, IconEmitContext, IconSource, PointerPhase, WidgetOutput,
+};
 
 fn sample_rect() -> Rect {
     Rect::new(20.0, 20.0, 160.0, 36.0)
@@ -72,16 +75,6 @@ fn is_glyph(primitive: &GpuPrimitiveInstance) -> bool {
     )
 }
 
-fn content_icon_primitives(output: &WidgetOutput) -> Vec<&GpuPrimitiveInstance> {
-    output
-        .primitives
-        .iter()
-        .filter(|primitive| {
-            sub_element(primitive) == SubElement::Content as u8 && !is_glyph(primitive)
-        })
-        .collect()
-}
-
 fn content_glyph_primitives(output: &WidgetOutput) -> Vec<&GpuPrimitiveInstance> {
     output
         .primitives
@@ -114,13 +107,41 @@ fn states() -> [ControlState; 5] {
     ]
 }
 
-fn assert_constant_count_and_non_overlapping(desc: &ButtonDesc) {
+fn assert_constant_count_and_non_overlapping(desc: &ButtonDesc, expected_icon: FluentIcon) {
     let tokens = desc.tokens();
     let mut expected_count: Option<usize> = None;
+    let mut atlas = IconAtlas::new();
+    let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
 
     for state in states() {
         let mut glyphs = sample_glyphs();
-        let output = emit_button(1, desc, state, &mut glyphs);
+        let mut output = emit_button(1, desc, state, &mut glyphs);
+
+        assert_eq!(
+            output.icons.len(),
+            1,
+            "button with FluentIcon must emit exactly 1 deferred icon command"
+        );
+        assert_eq!(output.icons[0].source, IconSource::fluent(expected_icon));
+
+        let expected_fg_token = if state.disabled {
+            tokens.label_disabled
+        } else {
+            tokens.label
+        };
+        assert_eq!(
+            output.icons[0].options.color, expected_fg_token,
+            "deferred icon command must use the button's state foreground token"
+        );
+
+        let label_glyph_count = content_glyph_primitives(&output).len();
+        assert_eq!(
+            label_glyph_count, 2,
+            "all label glyphs must be emitted in Content layer"
+        );
+        let prim_count_before_resolve = output.primitives.len();
+
+        icon_ctx.resolve_widget_output(&mut output);
 
         match expected_count {
             None => expected_count = Some(output.primitives.len()),
@@ -131,51 +152,39 @@ fn assert_constant_count_and_non_overlapping(desc: &ButtonDesc) {
             ),
         }
 
-        let icon_prims = content_icon_primitives(&output);
-        let glyph_prims = content_glyph_primitives(&output);
+        let resolved_icons = &output.primitives[prim_count_before_resolve..];
+        assert_eq!(
+            resolved_icons.len(),
+            1,
+            "FluentIcon must resolve to 1 physical-pixel Glyph primitive"
+        );
+        let icon_prim = &resolved_icons[0];
+        let icon_r = prim_rect(icon_prim);
         assert!(
-            !icon_prims.is_empty(),
-            "shell_icon button must emit content icon primitives"
+            contains_rect(desc.rect, icon_r),
+            "icon primitive {icon_r:?} must fall inside button rect {:?}",
+            desc.rect
         );
         assert_eq!(
-            glyph_prims.len(),
-            2,
-            "all label glyphs must be emitted in Content layer"
+            icon_prim.fill_token_or_uv as u16,
+            expected_fg_token.raw(),
+            "icon primitive must use the button's state foreground token"
         );
 
-        let expected_fg = if state.disabled {
-            tokens.label_disabled.raw()
-        } else {
-            tokens.label.raw()
-        };
-
-        for icon_prim in &icon_prims {
-            let icon_r = prim_rect(icon_prim);
-            assert!(
-                contains_rect(desc.rect, icon_r),
-                "icon primitive {icon_r:?} must fall inside button rect {:?}",
-                desc.rect
-            );
-            assert_eq!(
-                icon_prim.fill_token_or_uv as u16, expected_fg,
-                "icon primitive must use the button's state foreground token"
-            );
-        }
-
-        for glyph_prim in &glyph_prims {
+        for glyph_prim in &output.primitives[..prim_count_before_resolve] {
+            if sub_element(glyph_prim) != SubElement::Content as u8 || !is_glyph(glyph_prim) {
+                continue;
+            }
             let glyph_r = prim_rect(glyph_prim);
             assert!(
                 contains_rect(desc.rect, glyph_r),
                 "glyph primitive {glyph_r:?} must fall inside button rect {:?}",
                 desc.rect
             );
-            for icon_prim in &icon_prims {
-                let icon_r = prim_rect(icon_prim);
-                assert!(
-                    !rects_overlap(icon_r, glyph_r),
-                    "icon primitive {icon_r:?} must not overlap glyph primitive {glyph_r:?}"
-                );
-            }
+            assert!(
+                !rects_overlap(icon_r, glyph_r),
+                "icon primitive {icon_r:?} must not overlap glyph primitive {glyph_r:?}"
+            );
         }
     }
 }
@@ -184,16 +193,13 @@ fn assert_constant_count_and_non_overlapping(desc: &ButtonDesc) {
 fn play_shell_icon_has_constant_primitives_and_clean_layout() {
     let desc = ButtonDesc::new(sample_rect(), "Run")
         .with_variant(ButtonVariant::Primary)
-        .with_shell_icon(ShellIcon::Play);
+        .with_shell_icon(FluentIcon::Play);
 
-    assert_constant_count_and_non_overlapping(&desc);
+    assert_constant_count_and_non_overlapping(&desc, FluentIcon::Play);
 
     let mut glyphs = sample_glyphs();
     let output = emit_button(1, &desc, ControlState::default(), &mut glyphs);
-    let icon_max_x = content_icon_primitives(&output)
-        .into_iter()
-        .map(|p| prim_rect(p).max().x)
-        .fold(f32::NEG_INFINITY, f32::max);
+    let icon_max_x = output.icons[0].rect.max().x;
     let glyph_min_x = content_glyph_primitives(&output)
         .into_iter()
         .map(|p| prim_rect(p).origin.x)
@@ -209,25 +215,21 @@ fn play_shell_icon_has_constant_primitives_and_clean_layout() {
 fn more_horizontal_shell_icon_has_constant_primitives_and_supports_trailing() {
     let leading = ButtonDesc::new(sample_rect(), "More")
         .with_variant(ButtonVariant::Secondary)
-        .with_shell_icon(ShellIcon::MoreHorizontal);
-    assert_constant_count_and_non_overlapping(&leading);
+        .with_shell_icon(FluentIcon::MoreHorizontal);
+    assert_constant_count_and_non_overlapping(&leading, FluentIcon::MoreHorizontal);
 
     let trailing = leading.clone().with_shell_icon_trailing(true);
-    assert_constant_count_and_non_overlapping(&trailing);
+    assert_constant_count_and_non_overlapping(&trailing, FluentIcon::MoreHorizontal);
 
     let mut glyphs = sample_glyphs();
     let output = emit_button(2, &trailing, ControlState::default(), &mut glyphs);
-    let icon_prims = content_icon_primitives(&output);
+    assert_eq!(output.icons.len(), 1);
     assert_eq!(
-        icon_prims.len(),
-        3,
-        "MoreHorizontal must emit exactly 3 horizontal dots"
+        output.icons[0].source,
+        IconSource::fluent(FluentIcon::MoreHorizontal)
     );
 
-    let icon_min_x = icon_prims
-        .iter()
-        .map(|p| prim_rect(p).origin.x)
-        .fold(f32::INFINITY, f32::min);
+    let icon_min_x = output.icons[0].rect.origin.x;
     let glyph_max_x = content_glyph_primitives(&output)
         .into_iter()
         .map(|p| prim_rect(p).max().x)
@@ -244,25 +246,31 @@ fn icon_only_shell_icon_button_centers_within_rect() {
     let rect = Rect::new(10.0, 10.0, 32.0, 32.0);
     let desc = ButtonDesc::new(rect, "")
         .with_variant(ButtonVariant::Subtle)
-        .with_shell_icon(ShellIcon::MoreHorizontal);
+        .with_shell_icon(FluentIcon::MoreHorizontal);
 
     let mut glyphs = Vec::new();
-    let output = emit_button(3, &desc, ControlState::default(), &mut glyphs);
-    let icon_prims = content_icon_primitives(&output);
-    assert_eq!(icon_prims.len(), 3);
-
-    let mut min_x = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    for prim in &icon_prims {
-        let r = prim_rect(prim);
-        assert!(contains_rect(rect, r));
-        min_x = min_x.min(r.origin.x);
-        max_x = max_x.max(r.max().x);
-    }
-    let icon_center_x = (min_x + max_x) * 0.5;
+    let mut output = emit_button(3, &desc, ControlState::default(), &mut glyphs);
+    assert_eq!(output.icons.len(), 1);
+    let cmd_rect = output.icons[0].rect;
+    assert!(contains_rect(rect, cmd_rect));
     assert!(
-        (icon_center_x - rect.center().x).abs() < 0.01,
-        "icon-only button should center shell_icon horizontally (got {icon_center_x}, expected {})",
+        (cmd_rect.center().x - rect.center().x).abs() < 0.01,
+        "icon-only button should center icon horizontally (got {}, expected {})",
+        cmd_rect.center().x,
+        rect.center().x
+    );
+
+    let mut atlas = IconAtlas::new();
+    let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
+    let prim_before = output.primitives.len();
+    icon_ctx.resolve_widget_output(&mut output);
+    let icon_prim = &output.primitives[prim_before];
+    let icon_r = prim_rect(icon_prim);
+    assert!(contains_rect(rect, icon_r));
+    assert!(
+        (icon_r.center().x - rect.center().x).abs() < 0.51,
+        "resolved physical-pixel icon should stay centered (got {}, expected {})",
+        icon_r.center().x,
         rect.center().x
     );
     const { assert!(BUTTON_SHELL_ICON_SIZE > 0.0 && BUTTON_CONTENT_GAP > 0.0) };

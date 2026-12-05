@@ -23,7 +23,7 @@ use unbound_widgets::tag_input::{
     TAG_CLOSE, TAG_CLOSE_RIGHT_INSET, TagInputDesc, TagInputState, layout_tags,
 };
 use unbound_widgets::{
-    ControlState, OverlaySurface, ShellIcon, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
+    ControlState, OverlaySurface, FluentIcon, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
 };
 
 #[test]
@@ -106,9 +106,9 @@ fn overlay_append_child_primitives_relocates_payload_and_clip_indices() {
 #[test]
 fn search_box_dropdown_relocates_row_glyph_payloads_and_clips_rows() {
     let items = vec![
-        SearchItem::new("item-0", "Schema Form").with_leading_icon(ShellIcon::Search),
-        SearchItem::new("item-1", "Address Bar").with_leading_icon(ShellIcon::Folder),
-        SearchItem::new("item-2", "Calendar Date Picker").with_leading_icon(ShellIcon::Calendar),
+        SearchItem::new("item-0", "Schema Form").with_leading_icon(FluentIcon::Search),
+        SearchItem::new("item-1", "Address Bar").with_leading_icon(FluentIcon::Folder),
+        SearchItem::new("item-2", "Calendar Date Picker").with_leading_icon(FluentIcon::Calendar),
     ];
     let desc = SearchBoxDesc::new(Rect::new(20.0, 16.0, 320.0, 32.0))
         .with_mode(SearchBoxMode::DropdownSuggest)

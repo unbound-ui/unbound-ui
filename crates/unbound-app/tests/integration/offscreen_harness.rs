@@ -419,7 +419,7 @@ mod l3_offscreen {
         unbound_widgets::address_bar::AddressBarDesc,
         unbound_widgets::toolbar::ToolbarDesc,
     ) {
-        use unbound_widgets::ShellIcon;
+        use unbound_icons::FluentIcon;
         use unbound_widgets::address_bar::{ADDRESS_BAR_HEIGHT, AddressBarDesc, PathSegment};
         use unbound_widgets::tabs::{TabViewStyle, TabsDesc};
         use unbound_widgets::toolbar::{TOOLBAR_HEIGHT, ToolbarDesc, ToolbarItem};
@@ -432,7 +432,7 @@ mod l3_offscreen {
             Rect::new(12.0, 48.0, 936.0, ADDRESS_BAR_HEIGHT),
             "C:/Workspace/Assets/Shaders",
             vec![
-                PathSegment::new("C:", "C:").with_icon(ShellIcon::Folder),
+                PathSegment::new("C:", "C:").with_icon(FluentIcon::Folder),
                 PathSegment::new("Workspace", "C:/Workspace"),
                 PathSegment::new("Assets", "C:/Workspace/Assets"),
                 PathSegment::new("Shaders", "C:/Workspace/Assets/Shaders").with_subfolders(false),

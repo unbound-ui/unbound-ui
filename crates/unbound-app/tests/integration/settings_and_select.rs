@@ -55,7 +55,7 @@ impl Application for SettingsTestApp {
 
             card.settings_row_with_icon(
                 1020,
-                ShellIcon::Sliders,
+                FluentIcon::Sliders,
                 "主音量控制",
                 "全局音频通道输出音量",
                 |right, _rkey| {
@@ -69,7 +69,7 @@ impl Application for SettingsTestApp {
 
             card.settings_row_with_icon(
                 1030,
-                ShellIcon::Shield,
+                FluentIcon::Shield,
                 "安全增强防护",
                 "实时拦截危险钩子与冲突模块",
                 |right, _rkey| {
@@ -368,7 +368,7 @@ impl Application for ExpanderTestApp {
         view.readable_column(3999, 12.0, |col| {
             col.settings_expander(
                 4000,
-                Some(ShellIcon::Sliders),
+                Some(FluentIcon::Sliders),
                 "高级设置分组",
                 "展开查看可折叠子项",
                 state.expanded,
@@ -387,7 +387,7 @@ impl Application for ExpanderTestApp {
                     );
                     card.settings_row_with_icon(
                         4020,
-                        ShellIcon::Shield,
+                        FluentIcon::Shield,
                         "子设置项二",
                         "带图标与自动分隔线",
                         |right, _| {

@@ -54,10 +54,11 @@ pub use unbound_icons::{
 pub use unbound_math::{Rect, Vec2};
 pub use unbound_platform::{WindowCornerPreference, WindowIcon, WindowIconFrame};
 pub use unbound_theme::{Palette, ThemeKind, ThemeLut, ThemeSet, Token};
-pub use unbound_widgets::shell::ShellIcon;
 pub use unbound_widgets::title_bar::{TitleBarChrome, WindowCaptionButton, WindowCaptionKind};
 pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
-pub use unbound_widgets::{ControlState, PointerPhase, WidgetOutput};
+pub use unbound_widgets::{
+    ControlState, IconDrawCommand, IconEmitContext, PointerPhase, WidgetIcon, WidgetOutput,
+};
 
 pub use unbound_widgets::{
     DevToolsDockSide, DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsLocale,

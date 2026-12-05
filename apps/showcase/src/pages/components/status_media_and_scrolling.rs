@@ -380,8 +380,8 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
              let output = emit_image(node, &desc, state);",
         ),
         WidgetCatalogId::FontIcon => Some(
-            "let desc = IconDesc::new(rect, 1, Token::PRIMARY);\n\
-             let output = emit_icon(node, &desc, state);",
+            "let desc = ImageIconDesc::from_source(rect, IconSource::external_texture(1));\n\
+             let output = emit_image_icon(node, &desc, state);",
         ),
         WidgetCatalogId::ImageCropper => Some(
             "let desc = ImageCropperDesc::new(rect).with_inset(28.0);\n\

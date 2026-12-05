@@ -15,10 +15,11 @@ use unbound_input::{
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_theme::Token;
 
+use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{focus_ring, glyphs, instance, outlined};
-use crate::shell::{emit_shell_icon_primitives, ShellIcon};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -868,19 +869,18 @@ pub fn emit_toolbar_overflow(
     } else {
         tokens.item
     };
-    let mut primitives = Vec::with_capacity(5);
-    let mut payloads = Vec::with_capacity(4);
+    let mut primitives = Vec::with_capacity(1);
+    let mut icons = Vec::with_capacity(1);
     // WinUI `ControlCornerRadius` = 4。
     primitives.push(outlined(rect, 4.0, fill, Token::NONE, 0.0, 0.0, z));
-    emit_shell_icon_primitives(
-        ShellIcon::MoreHorizontal,
+    icons.push(IconDrawCommand::centered(
+        IconSource::fluent(FluentIcon::MoreHorizontal),
         rect,
-        tokens.icon,
-        fill,
-        z + 1,
-        &mut primitives,
-        &mut payloads,
-    );
+        16.0,
+        IconRenderOptions::new(tokens.icon)
+            .with_disabled(disabled)
+            .with_z(z + 1),
+    ));
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z), rect)
             .with_shape(Shape::Rounded { radii: [4.0; 4] })
@@ -888,7 +888,7 @@ pub fn emit_toolbar_overflow(
     });
     WidgetOutput {
         primitives,
-        payloads,
+        icons,
         hit,
         a11y: Some(
             A11yNode::new(Role::Button, "More tools", rect)

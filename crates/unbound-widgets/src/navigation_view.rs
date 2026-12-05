@@ -20,17 +20,18 @@ use unbound_input::{
     parse_shortcut_str, ClipRect, CommandId, CommandRegistry, CursorKind, HitRegion, KeyChord,
     KeyName, KeymapOverrides, ShortcutDisplaySpec,
 };
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
+use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{place_anchored_popup_detailed, BackdropRequest, Placement};
 use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
 use crate::scroll::{emit_scrollbar, ScrollBarDesc, ScrollBarVisibility, SCROLLBAR_HOLD};
 use crate::search_box::SearchBoxState;
-use crate::shell::{emit_shell_icon_primitives, ShellIcon};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     reduce_text_input, TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome,
@@ -212,17 +213,17 @@ pub enum NavigationViewOverflowLabelMode {
     NoLabel,
 }
 
-/// 导航项图标来源：支持矢量外壳图标或 Segoe Fluent Icons 字形。
+/// 导航项图标来源：支持内置 Fluent 图标或 Segoe Fluent Icons 字形。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NavigationViewIcon {
-    /// 引擎内置几何矢量图标。
-    Shell(ShellIcon),
+    /// 引擎内置 Fluent 图标。
+    Shell(FluentIcon),
     /// 字体图标字形字符串（如 Segoe Fluent Icons 的 `"\u{E80F}"`）。
     Glyph(String),
 }
 
-impl From<ShellIcon> for NavigationViewIcon {
-    fn from(icon: ShellIcon) -> Self {
+impl From<FluentIcon> for NavigationViewIcon {
+    fn from(icon: FluentIcon) -> Self {
         Self::Shell(icon)
     }
 }
@@ -2585,19 +2586,18 @@ pub fn emit_navigation_view(
         ));
         // WinUI 3 的返回键是纯 v 形箭头（参考图墨迹仅 6x10px，无长杆），
         // `\u{E72B}` 在多数图标字体里带长杆，字形与参考不符，故改画箭头几何。
-        emit_shell_icon_primitives(
-            ShellIcon::Back,
+        out.icons.push(IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::Back),
             back_r,
-            if back_enabled {
+            14.0,
+            IconRenderOptions::new(if back_enabled {
                 Token::TEXT_PRIMARY
             } else {
                 Token::TEXT_DISABLED
-            },
-            Token::NONE,
-            active_z + 1,
-            &mut out.primitives,
-            &mut out.payloads,
-        );
+            })
+            .with_disabled(!back_enabled)
+            .with_z(active_z + 1),
+        ));
         let key = navigation_view_row_node(node, NAVIGATION_VIEW_BACK_BUTTON_ID);
         let mut a11y = A11yNode::new(Role::Button, "Back", back_r)
             .with_actions(A11yActions::single(A11yAction::Click));
@@ -2724,22 +2724,20 @@ pub fn emit_navigation_view(
                 16.0,
                 16.0,
             );
-            let icon_start = out.primitives.len();
-            emit_shell_icon_primitives(
-                ShellIcon::Search,
+            let icon_opacity = if is_compact_icon { 1.0 } else { 1.0 - pane_t };
+            out.icons.push(IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::Search),
                 icon_r,
-                if disabled {
+                16.0,
+                IconRenderOptions::new(if disabled {
                     Token::TEXT_DISABLED
                 } else {
                     Token::TEXT_PRIMARY
-                },
-                Token::SURFACE_RAISED,
-                active_z + 1,
-                &mut out.primitives,
-                &mut out.payloads,
-            );
-            let icon_opacity = if is_compact_icon { 1.0 } else { 1.0 - pane_t };
-            apply_opacity_since(&mut out.primitives, icon_start, icon_opacity);
+                })
+                .with_opacity(icon_opacity)
+                .with_disabled(disabled)
+                .with_z(active_z + 1),
+            ));
         }
         if !is_compact_icon {
             let query_text = state.search_box.query();
@@ -2928,6 +2926,7 @@ pub fn emit_navigation_view(
             indicator_emitted = true;
         }
         let row_prim_start = out.primitives.len();
+        let row_icon_start = out.icons.len();
         let row_hit_clip =
             (!layout.is_top && is_main_menu_row).then_some(layout.menu_viewport_rect);
         emit_navigation_row(
@@ -2949,6 +2948,9 @@ pub fn emit_navigation_view(
             if let Some(clip_idx) = menu_clip_idx {
                 for prim in &mut out.primitives[row_prim_start..] {
                     prim.clip_idx = clip_idx;
+                }
+                for cmd in &mut out.icons[row_icon_start..] {
+                    cmd.clip_idx = clip_idx;
                 }
             }
         }
@@ -3015,19 +3017,18 @@ pub fn emit_navigation_view(
                     16.0,
                     16.0,
                 );
-                emit_shell_icon_primitives(
-                    ShellIcon::Ellipsis,
+                out.icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::Ellipsis),
                     icon_r,
-                    if disabled {
+                    16.0,
+                    IconRenderOptions::new(if disabled {
                         Token::TEXT_DISABLED
                     } else {
                         Token::TEXT_PRIMARY
-                    },
-                    Token::SURFACE_RAISED,
-                    active_z + 1,
-                    &mut out.primitives,
-                    &mut out.payloads,
-                );
+                    })
+                    .with_disabled(disabled)
+                    .with_z(active_z + 1),
+                ));
             }
             NavigationViewOverflowLabelMode::MoreLabel => {
                 let quads = text_ctx.shape_line_styled(
@@ -3345,7 +3346,7 @@ fn emit_navigation_row(
             );
         }
         NavigationViewRowKind::Settings => {
-            // 优先使用平台符号字体齿轮字形（U+E713），无符号字体时由 Glyph 分支优雅回退到 8 齿 ShellIcon::Settings。
+            // 优先使用平台符号字体齿轮字形（U+E713），无符号字体时由 Glyph 分支优雅回退到 FluentIcon::Settings。
             let settings_icon = NavigationViewIcon::Glyph("\u{E713}".into());
             emit_interactive_nav_item(
                 parent_node,
@@ -3373,24 +3374,24 @@ fn emit_navigation_row(
     }
 }
 
-/// 将常见 WinUI 3 符号字体 PUA 码点映射为内置矢量图标，供无符号字体环境（如 Linux）优雅回退。
-fn fallback_shell_icon_for_glyph(glyph: &str) -> Option<ShellIcon> {
+/// 将常见 WinUI 3 符号字体 PUA 码点映射为内置 Fluent 图标，供无符号字体环境（如 Linux）优雅回退。
+fn fallback_fluent_icon_for_glyph(glyph: &str) -> Option<FluentIcon> {
     match glyph {
-        "\u{E80F}" => Some(ShellIcon::Home),
-        "\u{E713}" => Some(ShellIcon::Settings),
-        "\u{E8F1}" => Some(ShellIcon::Layers),
-        "\u{E908}" | "\u{E9D2}" => Some(ShellIcon::Chart),
-        "\u{E8A5}" | "\u{E7C3}" => Some(ShellIcon::Documents),
-        "\u{E8B7}" => Some(ShellIcon::Folder),
-        "\u{E8E5}" => Some(ShellIcon::FolderOpen),
-        "\u{E787}" => Some(ShellIcon::Calendar),
-        "\u{E721}" => Some(ShellIcon::Search),
-        "\u{E74E}" => Some(ShellIcon::Save),
-        "\u{E74D}" => Some(ShellIcon::Delete),
-        "\u{E71D}" => Some(ShellIcon::AllApps),
-        "\u{E712}" | "\u{E10C}" => Some(ShellIcon::Ellipsis),
-        "\u{E762}" => Some(ShellIcon::DetailsView),
-        "\u{E7B8}" => Some(ShellIcon::Package),
+        "\u{E80F}" => Some(FluentIcon::Home),
+        "\u{E713}" => Some(FluentIcon::Settings),
+        "\u{E8F1}" => Some(FluentIcon::Layers),
+        "\u{E908}" | "\u{E9D2}" => Some(FluentIcon::Chart),
+        "\u{E8A5}" | "\u{E7C3}" => Some(FluentIcon::Documents),
+        "\u{E8B7}" => Some(FluentIcon::Folder),
+        "\u{E8E5}" => Some(FluentIcon::FolderOpen),
+        "\u{E787}" => Some(FluentIcon::Calendar),
+        "\u{E721}" => Some(FluentIcon::Search),
+        "\u{E74E}" => Some(FluentIcon::Save),
+        "\u{E74D}" => Some(FluentIcon::Delete),
+        "\u{E71D}" => Some(FluentIcon::AllApps),
+        "\u{E712}" | "\u{E10C}" => Some(FluentIcon::Ellipsis),
+        "\u{E762}" => Some(FluentIcon::DetailsView),
+        "\u{E7B8}" => Some(FluentIcon::Package),
         _ => None,
     }
 }
@@ -3457,30 +3458,28 @@ fn emit_interactive_nav_item(
             16.0,
         );
         match ic {
-            NavigationViewIcon::Shell(shell_icon) => {
-                emit_shell_icon_primitives(
-                    *shell_icon,
+            NavigationViewIcon::Shell(fluent_icon) => {
+                out.icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(*fluent_icon),
                     icon_r,
-                    ink,
-                    Token::SURFACE_RAISED,
-                    z + 1,
-                    &mut out.primitives,
-                    &mut out.payloads,
-                );
+                    16.0,
+                    IconRenderOptions::new(ink)
+                        .with_disabled(disabled)
+                        .with_z(z + 1),
+                ));
             }
             NavigationViewIcon::Glyph(glyph) => {
                 if let Some(quads) = text_ctx.shape_symbol_glyph(glyph, icon_r, 16.0) {
                     glyphs(&quads, ink, z + 1, &mut out.primitives, &mut out.payloads);
-                } else if let Some(fallback) = fallback_shell_icon_for_glyph(glyph) {
-                    emit_shell_icon_primitives(
-                        fallback,
+                } else if let Some(fallback) = fallback_fluent_icon_for_glyph(glyph) {
+                    out.icons.push(IconDrawCommand::centered(
+                        IconSource::fluent(fallback),
                         icon_r,
-                        ink,
-                        Token::SURFACE_RAISED,
-                        z + 1,
-                        &mut out.primitives,
-                        &mut out.payloads,
-                    );
+                        16.0,
+                        IconRenderOptions::new(ink)
+                            .with_disabled(disabled)
+                            .with_z(z + 1),
+                    ));
                 } else {
                     let quads = text_ctx.shape_line_styled(
                         glyph,
@@ -3521,25 +3520,23 @@ fn emit_interactive_nav_item(
             );
             if chevron_r.origin.x >= icon_x + 20.0 && chevron_r.max().x <= pane_right {
                 let chevron = if is_expanded {
-                    ShellIcon::ChevronUp
+                    FluentIcon::ChevronUp
                 } else {
-                    ShellIcon::ChevronDown
+                    FluentIcon::ChevronDown
                 };
-                let start = out.primitives.len();
-                emit_shell_icon_primitives(
-                    chevron,
+                out.icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(chevron),
                     chevron_r,
-                    if disabled {
+                    12.0,
+                    IconRenderOptions::new(if disabled {
                         Token::TEXT_DISABLED
                     } else {
                         Token::NAV_TEXT_MUTED
-                    },
-                    Token::SURFACE_RAISED,
-                    z + 1,
-                    &mut out.primitives,
-                    &mut out.payloads,
-                );
-                apply_opacity_since(&mut out.primitives, start, text_opacity);
+                    })
+                    .with_opacity(text_opacity)
+                    .with_disabled(disabled)
+                    .with_z(z + 1),
+                ));
             }
             right_edge -= 22.0;
         }
@@ -4015,12 +4012,12 @@ mod tests {
         let mut items = vec![
             NavigationViewMenuItem::header("Workspace Navigation Section"),
             NavigationViewMenuItem::item(
-                NavigationViewItem::new(1, "Home").with_icon(ShellIcon::Grid),
+                NavigationViewItem::new(1, "Home").with_icon(FluentIcon::Grid),
             ),
         ];
         for i in 2..=12_u64 {
             items.push(NavigationViewMenuItem::item(
-                NavigationViewItem::new(i, format!("Section {i}")).with_icon(ShellIcon::Layers),
+                NavigationViewItem::new(i, format!("Section {i}")).with_icon(FluentIcon::Layers),
             ));
         }
         let desc = NavigationViewDesc::new(rect, items)
@@ -4057,18 +4054,17 @@ mod tests {
                 .iter()
                 .find(|r| r.item_id() == Some(1))
                 .expect("Home row must exist");
-            let grid_cell = emitted
+            let grid_cmd = emitted
                 .output
-                .primitives
+                .icons
                 .iter()
-                .find(|p| {
-                    (p.size[0] - 5.6).abs() < 0.05
-                        && (p.size[1] - 5.6).abs() < 0.05
-                        && p.local_pos[1] >= home_row.rect.origin.y
-                        && p.local_pos[1] <= home_row.rect.max().y
+                .find(|c| {
+                    c.source == IconSource::fluent(FluentIcon::Grid)
+                        && c.rect.origin.y >= home_row.rect.origin.y
+                        && c.rect.origin.y <= home_row.rect.max().y
                 })
-                .expect("Home ShellIcon::Grid cell must exist");
-            let primary_icon_x = grid_cell.local_pos[0] - 1.5;
+                .expect("Home FluentIcon::Grid draw command must exist");
+            let primary_icon_x = grid_cmd.rect.origin.x;
             assert!(
                 (primary_icon_x - expected_icon_x).abs() < 1e-3,
                 "primary icon drifted at t={t}: got {primary_icon_x}, expected {expected_icon_x}"
@@ -4155,17 +4151,17 @@ mod tests {
         let mut items = vec![
             NavigationViewMenuItem::header("Workspace"),
             NavigationViewMenuItem::item(
-                NavigationViewItem::new(1, "Home").with_icon(ShellIcon::Home),
+                NavigationViewItem::new(1, "Home").with_icon(FluentIcon::Home),
             ),
             NavigationViewMenuItem::separator(),
         ];
         for i in 2..=12_u64 {
             items.push(NavigationViewMenuItem::item(
-                NavigationViewItem::new(i, format!("Section {i}")).with_icon(ShellIcon::Layers),
+                NavigationViewItem::new(i, format!("Section {i}")).with_icon(FluentIcon::Layers),
             ));
         }
         let footer = vec![NavigationViewMenuItem::item(
-            NavigationViewItem::new(900, "Account").with_icon(ShellIcon::Folder),
+            NavigationViewItem::new(900, "Account").with_icon(FluentIcon::Folder),
         )];
         let desc = NavigationViewDesc::new(rect, items)
             .footer_menu_items(footer)

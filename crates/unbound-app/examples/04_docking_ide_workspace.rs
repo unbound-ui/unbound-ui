@@ -309,7 +309,7 @@ impl WorkspaceDelegate for IdeWorkspaceDelegate {
             .unwrap_or_else(|| format!("untitled_{}.rs", content_id.raw()));
         let mut meta = WorkspaceTabMeta::new(title);
         if entry.is_some_and(|doc| doc.singleton) {
-            meta = meta.with_icon(ShellIcon::Settings).with_badge("Singleton");
+            meta = meta.with_icon(FluentIcon::Settings).with_badge("Singleton");
         }
         meta
     }

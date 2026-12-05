@@ -3,11 +3,11 @@
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags, PrimType, SubElement};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
-use unbound_theme::Token;
 use unbound_widgets::button::{
     self, BUTTON_LOADING_SIZE, ButtonDesc, ButtonSize, ButtonVariant, keyboard_activation,
 };
-use unbound_widgets::image::IconDesc;
+use unbound_icons::IconAtlas;
+use unbound_widgets::{IconEmitContext, WidgetIcon};
 use unbound_widgets::{ControlState, PointerPhase};
 
 fn desc() -> ButtonDesc {
@@ -115,8 +115,11 @@ fn a_keyboard_press_paints_the_pressed_surface() {
 
 #[test]
 fn an_icon_paints_its_atlas_layer() {
-    let icon = IconDesc::new(Rect::ZERO, 7, Token::PRIMARY);
-    let output = emit(&desc().with_icon(icon));
+    let icon = WidgetIcon::external_texture(7);
+    let mut output = emit(&desc().with_widget_icon(icon));
+    let mut atlas = IconAtlas::new();
+    let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
+    icon_ctx.resolve_widget_output(&mut output);
 
     let image = output
         .primitives
@@ -132,9 +135,13 @@ fn an_icon_paints_its_atlas_layer() {
 
 #[test]
 fn a_trailing_icon_sits_after_the_label() {
-    let icon = IconDesc::new(Rect::ZERO, 3, Token::PRIMARY);
-    let leading = emit_with_glyph(&desc().with_icon(icon.clone()));
-    let trailing = emit_with_glyph(&desc().with_icon(icon).with_icon_trailing(true));
+    let icon = WidgetIcon::external_texture(3);
+    let mut leading = emit_with_glyph(&desc().with_widget_icon(icon.clone()));
+    let mut trailing = emit_with_glyph(&desc().with_widget_icon(icon).with_icon_trailing(true));
+    let mut atlas = IconAtlas::new();
+    let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
+    icon_ctx.resolve_widget_output(&mut leading);
+    icon_ctx.resolve_widget_output(&mut trailing);
 
     let leading_image = image_x(&leading);
     let trailing_image = image_x(&trailing);

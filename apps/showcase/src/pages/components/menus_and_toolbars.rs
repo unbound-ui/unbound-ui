@@ -25,7 +25,7 @@ use unbound_widgets::menubar::{
     MENUBAR_HEIGHT, MenuBarDesc, MenuBarItem, MenuBarState, MenuBarTokens, emit_menubar,
     emit_menubar_item,
 };
-use unbound_widgets::shell::emit_shell_icon_primitives;
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_widgets::shortcut_bar::{
     ShortcutBarDesc, ShortcutBarState, ShortcutEntry, emit_shortcut_bar_with_state,
 };
@@ -42,7 +42,7 @@ use unbound_widgets::toolbar::{
     ToolbarState, ToolbarTokens, emit_status_bar, emit_status_segment, emit_toolbar,
     emit_toolbar_item, emit_toolbar_overflow, emit_toolbar_overflow_menu,
 };
-use unbound_widgets::{ControlState, PointerPhase, ShellIcon, WidgetCatalogId, WidgetIcon};
+use unbound_widgets::{ControlState, IconDrawCommand, PointerPhase, WidgetCatalogId, WidgetIcon};
 
 use crate::canvas::{AlignX, AlignY};
 use crate::pages::{DemoCtx, KnobSpec};
@@ -473,10 +473,10 @@ fn render_menu_bar(
             0 => vec![
                 MenuItem::action("New File")
                     .with_shortcut("Ctrl+N")
-                    .with_widget_icon(WidgetIcon::Vector(ShellIcon::Plus)),
+                    .with_widget_icon(WidgetIcon::fluent(FluentIcon::Plus)),
                 MenuItem::action("Open File...")
                     .with_shortcut("Ctrl+O")
-                    .with_widget_icon(WidgetIcon::Vector(ShellIcon::Layers)),
+                    .with_widget_icon(WidgetIcon::fluent(FluentIcon::Layers)),
                 MenuItem::action("Save").with_shortcut("Ctrl+S"),
                 MenuItem::separator(),
                 MenuItem::action("Export").with_shortcut("Ctrl+Shift+E"),
@@ -485,10 +485,10 @@ fn render_menu_bar(
             1 => vec![
                 MenuItem::action("Undo")
                     .with_shortcut("Ctrl+Z")
-                    .with_widget_icon(WidgetIcon::Vector(ShellIcon::Undo)),
+                    .with_widget_icon(WidgetIcon::fluent(FluentIcon::Undo)),
                 MenuItem::action("Redo")
                     .with_shortcut("Ctrl+Y")
-                    .with_widget_icon(WidgetIcon::Vector(ShellIcon::Redo)),
+                    .with_widget_icon(WidgetIcon::fluent(FluentIcon::Redo)),
                 MenuItem::separator(),
                 MenuItem::action("Cut").with_shortcut("Ctrl+X"),
                 MenuItem::action("Copy").with_shortcut("Ctrl+C"),
@@ -497,14 +497,14 @@ fn render_menu_bar(
             _ => vec![
                 MenuItem::action("Command Palette...")
                     .with_shortcut("Ctrl+Shift+P")
-                    .with_widget_icon(WidgetIcon::Vector(ShellIcon::Search)),
+                    .with_widget_icon(WidgetIcon::fluent(FluentIcon::Search)),
                 MenuItem::separator(),
                 MenuItem::action("Show Sidebar")
                     .with_shortcut("Ctrl+B")
                     .checked(true),
                 MenuItem::action("Toggle Terminal")
                     .with_shortcut("Ctrl+`")
-                    .with_widget_icon(WidgetIcon::Vector(ShellIcon::Terminal)),
+                    .with_widget_icon(WidgetIcon::fluent(FluentIcon::Terminal)),
                 MenuItem::action("Zoom In").with_shortcut("Ctrl+="),
             ],
         };
@@ -567,11 +567,11 @@ fn render_menu_flyout(
     let mut share_item = MenuItem::action("Share Link").with_shortcut("Ctrl+Shift+L");
     let mut delete_item = MenuItem::action("Delete").with_shortcut("Del").danger(true);
     if show_icons {
-        open_item = open_item.with_widget_icon(WidgetIcon::Vector(ShellIcon::Layers));
+        open_item = open_item.with_widget_icon(WidgetIcon::fluent(FluentIcon::Layers));
         save_item = save_item.checked(true);
-        rename_item = rename_item.with_widget_icon(WidgetIcon::Vector(ShellIcon::Code));
-        share_item = share_item.with_widget_icon(WidgetIcon::Vector(ShellIcon::Play));
-        delete_item = delete_item.with_widget_icon(WidgetIcon::Vector(ShellIcon::Close));
+        rename_item = rename_item.with_widget_icon(WidgetIcon::fluent(FluentIcon::Code));
+        share_item = share_item.with_widget_icon(WidgetIcon::fluent(FluentIcon::Play));
+        delete_item = delete_item.with_widget_icon(WidgetIcon::fluent(FluentIcon::Close));
     }
 
     let items = vec![
@@ -711,14 +711,14 @@ fn render_command_bar(
             ToolbarItem::button(6, "Share").with_width(74.0),
         ],
     );
-    let item_icons: [Option<ShellIcon>; 7] = [
-        Some(ShellIcon::Plus),
-        Some(ShellIcon::Undo),
-        Some(ShellIcon::Redo),
+    let item_icons: [Option<FluentIcon>; 7] = [
+        Some(FluentIcon::Plus),
+        Some(FluentIcon::Undo),
+        Some(FluentIcon::Redo),
         None,
-        Some(ShellIcon::Grid),
-        Some(ShellIcon::Play),
-        Some(ShellIcon::Layers),
+        Some(FluentIcon::Grid),
+        Some(FluentIcon::Play),
+        Some(FluentIcon::Layers),
     ];
 
     let mut tb_state = ToolbarState::new();
@@ -759,7 +759,7 @@ fn render_command_bar(
         };
         let mut item_out =
             emit_toolbar_item(&desc, &tb_state, idx, *item_r, item_state, &quads, tokens);
-        if let Some(shell_icon) = icon {
+        if let Some(fluent_icon) = icon {
             let icon_color = if disabled || base_state.disabled {
                 Token::TEXT_DISABLED
             } else if is_on {
@@ -773,15 +773,12 @@ fn render_command_bar(
                 14.0,
                 14.0,
             );
-            emit_shell_icon_primitives(
-                shell_icon,
+            item_out.icons.push(IconDrawCommand::centered(
+                IconSource::fluent(fluent_icon),
                 icon_r,
-                icon_color,
-                Token::NONE,
-                desc.z.saturating_add(1),
-                &mut item_out.primitives,
-                &mut item_out.payloads,
-            );
+                14.0,
+                IconRenderOptions::new(icon_color).with_z(desc.z.saturating_add(1)),
+            ));
         }
         if let Some(mut hit) = item_out.hit.clone() {
             hit.node = item_node;
@@ -915,10 +912,10 @@ fn render_app_bar_button(
     let radius = ctx.knob(2).clamp(0.0, 8.0);
 
     let (icon, label) = match action_idx {
-        1 => (ShellIcon::Play, "Run"),
-        2 => (ShellIcon::Undo, "Undo"),
-        3 => (ShellIcon::Search, "Search"),
-        _ => (ShellIcon::Plus, "Add"),
+        1 => (FluentIcon::Play, "Run"),
+        2 => (FluentIcon::Undo, "Undo"),
+        3 => (FluentIcon::Search, "Search"),
+        _ => (FluentIcon::Plus, "Add"),
     };
 
     let ab_r = Rect::new(
@@ -947,15 +944,12 @@ fn render_app_bar_button(
         16.0,
         16.0,
     );
-    emit_shell_icon_primitives(
-        icon,
+    out.icons.push(IconDrawCommand::centered(
+        IconSource::fluent(icon),
         icon_r,
-        icon_color,
-        Token::NONE,
-        desc.z.saturating_add(1),
-        &mut out.primitives,
-        &mut out.payloads,
-    );
+        16.0,
+        IconRenderOptions::new(icon_color).with_z(desc.z.saturating_add(1)),
+    ));
     ctx.canvas.widget_output(id, node, &out);
 
     let palette = *ctx.canvas.palette;
@@ -1058,30 +1052,24 @@ fn render_app_bar_separator(
         ControlState::default(),
         &mut empty_glyphs,
     );
-    emit_shell_icon_primitives(
-        ShellIcon::Undo,
+    left_out.icons.push(IconDrawCommand::centered(
+        IconSource::fluent(FluentIcon::Undo),
         Rect::new(left_r.origin.x + 8.0, left_r.origin.y + 8.0, 16.0, 16.0),
-        Token::TEXT_SECONDARY,
-        Token::NONE,
-        left_desc.z.saturating_add(1),
-        &mut left_out.primitives,
-        &mut left_out.payloads,
-    );
+        16.0,
+        IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(left_desc.z.saturating_add(1)),
+    ));
     let mut right_out = emit_app_bar_button(
         ctx.part(21),
         &right_desc,
         ControlState::default(),
         &mut empty_glyphs,
     );
-    emit_shell_icon_primitives(
-        ShellIcon::Layers,
+    right_out.icons.push(IconDrawCommand::centered(
+        IconSource::fluent(FluentIcon::Layers),
         Rect::new(right_r.origin.x + 8.0, right_r.origin.y + 8.0, 16.0, 16.0),
-        Token::TEXT_SECONDARY,
-        Token::NONE,
-        right_desc.z.saturating_add(1),
-        &mut right_out.primitives,
-        &mut right_out.payloads,
-    );
+        16.0,
+        IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(right_desc.z.saturating_add(1)),
+    ));
 
     let desc = AppBarSeparatorDesc::vertical(sep_r);
     let mut out = emit_app_bar_separator(&desc);

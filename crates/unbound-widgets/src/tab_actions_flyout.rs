@@ -24,9 +24,11 @@ use unbound_text::search::{
     SearchConfig, SearchField, SearchMatcher, SearchOutcome, build_highlight_spans,
 };
 use unbound_text::{TextSpan, TextStyle};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_theme::Token;
 use unbound_workspace::{ClosedEntry, ClosedTabHistory};
 
+use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, Placement};
 use crate::primitive::{glyphs, instance, surface};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc};
@@ -34,7 +36,6 @@ use crate::search_box::{
     SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
     SearchBoxOutcome, SearchBoxState, SearchBoxVisual, emit_search_box, reduce_search_box,
 };
-use crate::shell::{ShellIcon, emit_shell_icon_primitives};
 use crate::shortcut_hint::{ShortcutHintDesc, emit_shortcut_hint};
 use crate::text_input::TextInputVisual;
 use crate::workspace_chrome::WorkspaceTabColorGroupTag;
@@ -817,9 +818,9 @@ impl UiWidget for TabActionsFlyoutWidget {
                 TabActionsTopAction::ManageWorkspaces => "Manage workspaces",
             };
             let icon = match action {
-                TabActionsTopAction::ToggleVerticalTabs => ShellIcon::Layers,
-                TabActionsTopAction::OrganizeTabs => ShellIcon::Snap,
-                TabActionsTopAction::ManageWorkspaces => ShellIcon::Grid,
+                TabActionsTopAction::ToggleVerticalTabs => FluentIcon::Layers,
+                TabActionsTopAction::OrganizeTabs => FluentIcon::Snap,
+                TabActionsTopAction::ManageWorkspaces => FluentIcon::Grid,
             };
 
             let icon_rect = Rect::new(
@@ -828,15 +829,12 @@ impl UiWidget for TabActionsFlyoutWidget {
                 16.0,
                 16.0,
             );
-            emit_shell_icon_primitives(
-                icon,
+            overlay.icons.push(IconDrawCommand::centered(
+                IconSource::fluent(icon),
                 icon_rect,
-                Token::TEXT_PRIMARY,
-                Token::CONTROL_FILL,
-                2,
-                &mut overlay.primitives,
-                &mut overlay.payloads,
-            );
+                16.0,
+                IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(2),
+            ));
 
             let shortcut_reserve = if *action == TabActionsTopAction::ToggleVerticalTabs {
                 92.0
@@ -1009,6 +1007,7 @@ impl UiWidget for TabActionsFlyoutWidget {
         } else {
             let list_clip_idx = window.push_viewport_clip(&mut overlay);
             let list_prim_start = overlay.primitives.len();
+            let list_icon_start = overlay.icons.len();
             for (offset, row) in rows[window.visible_range()].iter().enumerate() {
                 let idx = window.first_visible + offset;
                 let row_rect = window.row_rect(idx);
@@ -1066,7 +1065,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                             highlighted == Some(idx),
                             None,
                             false,
-                            Some(ShellIcon::Undo),
+                            Some(FluentIcon::Undo),
                             text_ctx,
                             &mut overlay,
                         );
@@ -1079,7 +1078,7 @@ impl UiWidget for TabActionsFlyoutWidget {
                             highlighted == Some(idx),
                             entry.accent_rgba,
                             false,
-                            Some(ShellIcon::Layers),
+                            Some(FluentIcon::Layers),
                             text_ctx,
                             &mut overlay,
                         );
@@ -1087,6 +1086,13 @@ impl UiWidget for TabActionsFlyoutWidget {
                 }
             }
             window.apply_viewport_clip(&mut overlay, list_prim_start, list_clip_idx);
+            if let Some(icon_slice) = overlay.icons.get_mut(list_icon_start..) {
+                for cmd in icon_slice {
+                    if cmd.clip_idx == unbound_gpu::CLIP_NONE {
+                        cmd.clip_idx = list_clip_idx;
+                    }
+                }
+            }
         }
 
         out.overlays.push(overlay);
@@ -1110,7 +1116,7 @@ fn emit_result_row(
     is_highlighted: bool,
     dot_rgba: Option<[u8; 4]>,
     is_active: bool,
-    leading_icon: Option<ShellIcon>,
+    leading_icon: Option<FluentIcon>,
     text_ctx: &mut TextCtx<'_>,
     overlay: &mut OverlaySurface,
 ) {
@@ -1142,15 +1148,12 @@ fn emit_result_row(
             14.0,
             14.0,
         );
-        emit_shell_icon_primitives(
-            icon,
+        overlay.icons.push(IconDrawCommand::centered(
+            IconSource::fluent(icon),
             icon_rect,
-            Token::TEXT_SECONDARY,
-            Token::CONTROL_FILL,
-            2,
-            &mut overlay.primitives,
-            &mut overlay.payloads,
-        );
+            14.0,
+            IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(2),
+        ));
         text_left += 20.0;
     }
 

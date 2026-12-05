@@ -397,7 +397,7 @@ impl UiWidget for CalendarDatePickerDesc {
                 }
             }
         }
-        // 右侧日历图标优先通过平台感知符号字体塑形；不可用或被禁用时回退 ShellIcon::Calendar。
+        // 右侧日历图标优先通过平台感知符号字体塑形；不可用或被禁用时回退 FluentIcon::Calendar。
         let icon_glyphs = text_ctx
             .shape_symbol_glyph(
                 CALENDAR_DATE_PICKER_ICON_GLYPH,
@@ -429,7 +429,7 @@ pub const fn calendar_icon_node(node: u64) -> u64 {
     node ^ 0x4341_4C45_4E44
 }
 
-/// 输出日历日期选择器的图元、命中区域与语义节点（无符号字形时自动回退 [`crate::shell::ShellIcon::Calendar`]）。
+/// 输出日历日期选择器的图元、命中区域与语义节点（无符号字形时自动回退 [`unbound_icons::FluentIcon::Calendar`]）。
 #[must_use]
 pub fn emit_calendar_date_picker(
     node: u64,
@@ -486,6 +486,7 @@ fn emit_calendar_date_picker_with_icon(
 
     let mut primitives = Vec::with_capacity(9 + glyphs.len() + icon_glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len() + icon_glyphs.len() + 2);
+    let mut icons = Vec::new();
 
     primitives.push(surface(rect, desc.radius, fill, z));
     primitives.push(outlined(
@@ -525,19 +526,16 @@ fn emit_calendar_date_picker_with_icon(
         z + 1,
     ));
 
-    // 右侧日历图标：优先发射符号字体字形；无可用符号字体时回退校准后的 ShellIcon::Calendar。
+    // 右侧日历图标：优先发射符号字体字形；无可用符号字体时回退统一图标源 FluentIcon::Calendar。
     if !icon_glyphs.is_empty() {
         emit_glyphs(icon_glyphs, icon_ink, z + 2, &mut primitives, &mut payloads);
     } else {
-        crate::shell::emit_shell_icon_primitives(
-            crate::shell::ShellIcon::Calendar,
+        icons.push(crate::IconDrawCommand::centered(
+            unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::Calendar),
             icon,
-            icon_ink,
-            Token::SURFACE,
-            z + 2,
-            &mut primitives,
-            &mut payloads,
-        );
+            16.0,
+            unbound_icons::IconRenderOptions::new(icon_ink).with_z(z + 2),
+        ));
     }
 
     emit_glyphs(glyphs, ink, z + 2, &mut primitives, &mut payloads);
@@ -606,6 +604,7 @@ fn emit_calendar_date_picker_with_icon(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: !disabled,

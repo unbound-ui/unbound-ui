@@ -57,7 +57,8 @@ use unbound_widgets::toggle_split_button::{
     ToggleSplitButtonDesc, ToggleSplitButtonState, emit_toggle_split_button,
 };
 use unbound_widgets::token_view::{TokenViewDesc, emit_token_view_with_shaper};
-use unbound_widgets::{PointerPhase, ShellIcon, WidgetCatalogId, WidgetOutput};
+use unbound_icons::FluentIcon;
+use unbound_widgets::{PointerPhase, WidgetCatalogId, WidgetIcon, WidgetOutput};
 
 use crate::canvas::{AlignX, AlignY};
 use crate::pages::{DemoCtx, KnobSpec};
@@ -551,7 +552,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 let desc2 = ButtonDesc::new(btn2_r, "Apply")
                     .with_variant(ButtonVariant::Secondary)
                     .with_size(size)
-                    .with_shell_icon(ShellIcon::Check);
+                    .with_widget_icon(WidgetIcon::fluent(FluentIcon::Check));
                 let mut glyphs2 = shape_centered(ctx, "Apply", btn2_r, 13.0);
                 let out2 =
                     emit_button_with_tokens(node2, &desc2, state2, desc2.tokens(), &mut glyphs2);

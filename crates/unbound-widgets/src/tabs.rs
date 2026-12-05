@@ -8,16 +8,16 @@ use unbound_a11y::A11yNode;
 use unbound_anim::Spring;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{
     concave_corner_with_opacity, curve_stroke, focus_ring, glyphs, instance, outlined, surface,
 };
-use crate::shell::{
-    ShellIcon, WidgetIcon, emit_shell_icon_primitives, emit_widget_icon_primitives,
-};
+use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -212,14 +212,14 @@ pub struct TabDragSession {
 }
 
 /// 单个标签页。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TabItem {
     /// 稳定标识，同时用作该标签页的节点 ID。
     pub id: u64,
     /// 可见标题。
     pub title: String,
-    /// 可选前置矢量图标。
-    pub icon: Option<ShellIcon>,
+    /// 可选前置 Fluent 图标。
+    pub icon: Option<FluentIcon>,
     /// 统一前置图标槽（支持内置矢量与外部彩色纹理，优先于 `icon`）。
     pub widget_icon: WidgetIcon,
     /// 该标签页是否带有关闭按钮。
@@ -254,7 +254,7 @@ impl TabItem {
 
     /// 设置标签页前置图标。
     #[must_use]
-    pub fn with_icon(mut self, icon: ShellIcon) -> Self {
+    pub fn with_icon(mut self, icon: FluentIcon) -> Self {
         self.icon = Some(icon);
         self
     }
@@ -268,13 +268,13 @@ impl TabItem {
 
     /// 解析标签页实际生效的前置图标：优先返回 `widget_icon`，其次回退至 `icon`。
     #[must_use]
-    pub const fn effective_icon(&self) -> WidgetIcon {
-        match self.widget_icon {
+    pub fn effective_icon(&self) -> WidgetIcon {
+        match &self.widget_icon {
             WidgetIcon::None => match self.icon {
-                Some(shell_icon) => WidgetIcon::Vector(shell_icon),
+                Some(icon) => WidgetIcon::fluent(icon),
                 None => WidgetIcon::None,
             },
-            other => other,
+            other => other.clone(),
         }
     }
 
@@ -1379,21 +1379,17 @@ pub fn emit_tab(
         }
     };
 
+    let mut icons = Vec::new();
     let effective_icon = item.effective_icon();
     if let Some(icon_r) = desc.icon_rect(index, state.scroll_x) {
-        emit_widget_icon_primitives(
-            effective_icon,
+        push_widget_icon_command(
+            &effective_icon,
             icon_r,
+            16.0,
             text_token,
-            if active {
-                tokens.tab_active
-            } else {
-                Token::HEADER_BG
-            },
             disabled,
             desc.z,
-            &mut primitives,
-            &mut payloads,
+            &mut icons,
         );
     }
 
@@ -1420,6 +1416,7 @@ pub fn emit_tab(
     WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
@@ -1675,7 +1672,7 @@ pub fn emit_tabs_add(
     emit_tabs_add_scrolled(node, desc, 0.0, control, tokens)
 }
 
-/// 输出 `+ | v` 组合按钮的 `1px` 垂直细分隔线与右侧下拉菜单按钮（内绘 [`ShellIcon::ChevronDown`]）。
+/// 输出 `+ | v` 组合按钮的 `1px` 垂直细分隔线与右侧下拉菜单按钮（内绘 [`FluentIcon::ChevronDown`]）。
 #[must_use]
 pub fn emit_tabs_add_dropdown(
     node: u64,
@@ -1716,8 +1713,8 @@ pub fn emit_tabs_add_dropdown(
     } else {
         tokens.tab_text
     };
-    let mut primitives = Vec::with_capacity(6);
-    let mut payloads = Vec::with_capacity(2);
+    let mut primitives = Vec::with_capacity(3);
+    let mut icons = Vec::with_capacity(1);
 
     // 1. 组合按钮中间 1px × 16px 垂直细分隔线（居中）。
     let div_h = 16.0f32.min(rect.size.y);
@@ -1752,16 +1749,15 @@ pub fn emit_tabs_add_dropdown(
         desc.z,
     ));
 
-    // 3. 居中绘制 `ShellIcon::ChevronDown`。
-    emit_shell_icon_primitives(
-        ShellIcon::ChevronDown,
+    // 3. 居中绘制 `FluentIcon::ChevronDown`。
+    icons.push(IconDrawCommand::centered(
+        IconSource::fluent(FluentIcon::ChevronDown),
         rect,
-        color,
-        Token::NONE,
-        desc.z,
-        &mut primitives,
-        &mut payloads,
-    );
+        12.0,
+        IconRenderOptions::new(color)
+            .with_disabled(disabled)
+            .with_z(desc.z),
+    ));
 
     // 4. 键盘焦点环（始终发射以保持 24 态图元数恒定）。
     primitives.push(focus_ring(
@@ -1782,7 +1778,7 @@ pub fn emit_tabs_add_dropdown(
     });
     WidgetOutput {
         primitives,
-        payloads,
+        icons,
         hit,
         a11y: Some(
             A11yNode::new(Role::Button, "New tab options", rect)
@@ -1975,7 +1971,7 @@ mod tests {
         let items: Vec<TabItem> = (0..count)
             .map(|i| {
                 TabItem::new(i as u64 + 1, format!("Tab {}", i + 1))
-                    .with_icon(ShellIcon::Folder)
+                    .with_icon(FluentIcon::Folder)
                     .with_tooltip(format!("Path {}", i + 1))
             })
             .collect();
@@ -2369,16 +2365,16 @@ mod tests {
         let plain = TabItem::new(1, "Plain");
         assert_eq!(plain.effective_icon(), WidgetIcon::None);
 
-        let vec_tab = TabItem::new(2, "Docs").with_icon(ShellIcon::Folder);
+        let vec_tab = TabItem::new(2, "Docs").with_icon(FluentIcon::Folder);
         assert_eq!(
             vec_tab.effective_icon(),
-            WidgetIcon::Vector(ShellIcon::Folder)
+            WidgetIcon::fluent(FluentIcon::Folder)
         );
 
         let tex_tab = TabItem::new(3, "Preview")
-            .with_icon(ShellIcon::Folder)
-            .with_widget_icon(WidgetIcon::ExternalTexture(52));
-        assert_eq!(tex_tab.effective_icon(), WidgetIcon::ExternalTexture(52));
+            .with_icon(FluentIcon::Folder)
+            .with_widget_icon(WidgetIcon::external_texture(52));
+        assert_eq!(tex_tab.effective_icon(), WidgetIcon::external_texture(52));
 
         let desc = TabsDesc::new(Rect::new(0.0, 0.0, 480.0, TAB_STRIP_HEIGHT), &[])
             .with_items(vec![tex_tab]);
@@ -2387,14 +2383,13 @@ mod tests {
         let state = TabsState::new(0);
         let tokens = TabsTokens::standard();
         let out = emit_tab(&desc, &state, 0, ControlState::default(), &[], tokens);
-        let img = out
-            .primitives
-            .iter()
-            .find(|p| p.prim_type() == PrimType::Image)
-            .expect("tab external icon primitive");
-        assert_eq!(img.fill_token_or_uv, u32::from(Token::NONE.raw()));
-        assert_eq!(img.border_token_or_tex, 52);
-        assert!((img.opacity() - 1.0).abs() < 0.01);
+        let cmd = out
+            .icons
+            .first()
+            .expect("tab external icon draw command");
+        assert_eq!(cmd.source, IconSource::external_texture(52));
+        assert_eq!(cmd.options.size, Some(16.0));
+        assert!(!cmd.options.disabled);
     }
 
     #[test]
@@ -2468,8 +2463,8 @@ mod tests {
         let desc = TabsDesc::new(Rect::new(0.0, 0.0, 720.0, TAB_STRIP_HEIGHT), &[])
             .with_items(vec![
                 TabItem::new(1, "Alpha"),
-                TabItem::new(2, "Beta").with_icon(ShellIcon::Folder),
-                TabItem::new(3, "Gamma").with_widget_icon(WidgetIcon::ExternalTexture(52)),
+                TabItem::new(2, "Beta").with_icon(FluentIcon::Folder),
+                TabItem::new(3, "Gamma").with_widget_icon(WidgetIcon::external_texture(52)),
             ])
             .with_addable(true)
             .with_style(TabViewStyle::ShellChrome)
@@ -2490,7 +2485,6 @@ mod tests {
         let mut seen_payload_indices = std::collections::HashSet::new();
         let mut close_curve_count = 0usize;
         let mut glyph_count = 0usize;
-        let mut image_count = 0usize;
         for prim in &out.primitives {
             if WidgetOutput::primitive_uses_payload(prim) {
                 let idx = prim.extra_payload_idx as usize;
@@ -2520,14 +2514,10 @@ mod tests {
                     }
                 } else if matches!(prim.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
                     glyph_count += 1;
-                } else if prim.prim_type() == PrimType::Image {
-                    image_count += 1;
-                    assert_eq!(prim.fill_token_or_uv, u32::from(Token::NONE.raw()));
-                    assert_eq!(prim.border_token_or_tex, 52);
                 }
             }
         }
-        // 3 个标签页各含 2 条关闭叉号斜线（共 6 条）、多标签字形与 1 个外部纹理图标。
+        // 3 个标签页各含 2 条关闭叉号斜线（共 6 条）、多标签字形，以及 1 个内置图标 + 1 个外部纹理图标指令。
         assert_eq!(
             close_curve_count, 6,
             "expected 6 close curves across 3 tabs"
@@ -2536,7 +2526,18 @@ mod tests {
             glyph_count >= 3,
             "expected title glyphs across 3 tabs, got {glyph_count}"
         );
-        assert_eq!(image_count, 1, "expected 1 external texture icon primitive");
+        assert!(
+            out.icons
+                .iter()
+                .any(|c| c.source == IconSource::fluent(FluentIcon::Folder)),
+            "expected FluentIcon::Folder draw command"
+        );
+        assert!(
+            out.icons
+                .iter()
+                .any(|c| c.source == IconSource::external_texture(52)),
+            "expected external texture 52 draw command"
+        );
 
         // 校验子热区注册：3 个标签主体 + 3 个关闭按钮（更高 z 序）+ 1 个新建按钮。
         let item_hit_0 = out

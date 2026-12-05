@@ -307,7 +307,9 @@ mod tests {
         assert_eq!(shell.selected_id(), Some(2));
 
         let mut text = TextSystem::new();
-        let mut canvas = UiCanvas::new(&mut text, 1.0);
+        let mut icon_atlas = unbound_icons::IconAtlas::new();
+        icon_atlas.begin_frame(1);
+        let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
         let drawn_layout = shell.draw(bounds, &mut canvas);
         assert_eq!(drawn_layout.content_rect, shell.content_rect());
     }

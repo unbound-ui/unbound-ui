@@ -7,7 +7,9 @@ use unbound_math::Rect;
 use unbound_theme::Token;
 
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined};
-use crate::shell::{emit_shell_icon_primitives, ShellIcon};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+
+use crate::IconDrawCommand;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, TextCtx, WidgetOutput};
 
@@ -58,7 +60,7 @@ impl RatingDesc {
     }
 }
 
-/// 输出结构稳定的 5 星评分控件（使用 [`ShellIcon::StarFilled`] / [`ShellIcon::Star`] 矢量星形，
+/// 输出结构稳定的 5 星评分控件（使用 [`FluentIcon::StarFilled`] / [`FluentIcon::Star`] 矢量星形，
 /// 跨全部交互态保持图元数恒定）。
 #[must_use]
 pub fn emit_rating(node: u64, desc: &RatingDesc, state: ControlState) -> WidgetOutput {
@@ -66,7 +68,7 @@ pub fn emit_rating(node: u64, desc: &RatingDesc, state: ControlState) -> WidgetO
 }
 
 /// 输出结构稳定的 5 星评分控件，优先使用平台感知符号字体（`U+E735` / `U+E734`），
-/// 当无可用符号字体时自动回退 [`ShellIcon::StarFilled`] / [`ShellIcon::Star`] 矢量星形。
+/// 当无可用符号字体时自动回退 [`FluentIcon::StarFilled`] / [`FluentIcon::Star`] 矢量星形。
 #[must_use]
 pub fn render_rating_with_text(
     node: u64,
@@ -85,6 +87,7 @@ fn emit_rating_inner(
 ) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(64);
     let mut payloads = Vec::with_capacity(64);
+    let mut icons = Vec::with_capacity(MAX_STARS);
 
     let hovered = state.phase == PointerPhase::Hovered;
     // WinUI RatingControl 自身无实心面板，只在悬停时叠 SubtleFillColorSecondary。
@@ -142,19 +145,16 @@ fn emit_rating_inner(
             emit_glyphs(&quads, star_tok, desc.z + 1, &mut primitives, &mut payloads);
         } else {
             let icon = if filled {
-                ShellIcon::StarFilled
+                FluentIcon::StarFilled
             } else {
-                ShellIcon::Star
+                FluentIcon::Star
             };
-            emit_shell_icon_primitives(
-                icon,
+            icons.push(IconDrawCommand::centered(
+                IconSource::fluent(icon),
                 r,
-                star_tok,
-                Token::SURFACE,
-                desc.z + 1,
-                &mut primitives,
-                &mut payloads,
-            );
+                sz,
+                IconRenderOptions::new(star_tok).with_z(desc.z + 1),
+            ));
         }
     }
 
@@ -179,6 +179,7 @@ fn emit_rating_inner(
     WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: interactive,

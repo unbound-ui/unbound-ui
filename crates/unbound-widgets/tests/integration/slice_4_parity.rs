@@ -551,45 +551,36 @@ fn font_icon_falls_back_to_all_apps_when_symbol_font_disabled() {
         assert!(!text_ctx.has_symbol_font());
 
         let rect = Rect::new(0.0, 0.0, CANONICAL_FONT_ICON_SIZE, CANONICAL_FONT_ICON_SIZE);
-        let normal = emit_canonical_font_icon_fixture(rect, FixtureState::normal(), text_ctx, 100);
-        let disabled =
+        let mut normal =
+            emit_canonical_font_icon_fixture(rect, FixtureState::normal(), text_ctx, 100);
+        let mut disabled =
             emit_canonical_font_icon_fixture(rect, FixtureState::disabled(), text_ctx, 100);
 
-        let mut expected_prims = Vec::new();
-        let mut expected_payloads = Vec::new();
-        unbound_widgets::shell::emit_shell_icon_primitives(
-            unbound_widgets::shell::ShellIcon::AllApps,
-            rect,
-            Token::TEXT_PRIMARY,
-            Token::SURFACE,
-            101,
-            &mut expected_prims,
-            &mut expected_payloads,
+        assert_eq!(normal.output.icons.len(), 1);
+        assert_eq!(disabled.output.icons.len(), 1);
+        assert_eq!(
+            normal.output.icons[0].source,
+            unbound_widgets::IconSource::fluent(unbound_widgets::FluentIcon::AllApps),
+            "disabled symbol font must fall back to FluentIcon::AllApps"
         );
+        assert_eq!(normal.output.icons[0].options.color, Token::TEXT_PRIMARY);
+        assert_eq!(disabled.output.icons[0].options.color, Token::TEXT_DISABLED);
 
-        assert_eq!(normal.output.primitives.len(), expected_prims.len());
-        assert_eq!(disabled.output.primitives.len(), expected_prims.len());
-        assert!(
-            normal
-                .output
-                .primitives
-                .iter()
-                .all(|p| p.prim_type() != PrimType::Glyph),
-            "disabled symbol font must fall back to ShellIcon::AllApps vector geometry"
+        let mut atlas = unbound_icons::IconAtlas::new();
+        let mut icon_ctx = unbound_widgets::IconEmitContext::new(&mut atlas, 1.0);
+        icon_ctx.resolve_widget_output(&mut normal.output);
+        icon_ctx.resolve_widget_output(&mut disabled.output);
+
+        assert_eq!(normal.output.primitives.len(), 1);
+        assert_eq!(disabled.output.primitives.len(), 1);
+        assert_eq!(normal.output.primitives[0].prim_type(), PrimType::Glyph);
+        assert_eq!(
+            Token::new(normal.output.primitives[0].fill_token_or_uv as u16),
+            Token::TEXT_PRIMARY
         );
-        assert!(
-            normal
-                .output
-                .primitives
-                .iter()
-                .all(|p| Token::new(p.fill_token_or_uv as u16) == Token::TEXT_PRIMARY)
-        );
-        assert!(
-            disabled
-                .output
-                .primitives
-                .iter()
-                .all(|p| Token::new(p.fill_token_or_uv as u16) == Token::TEXT_DISABLED)
+        assert_eq!(
+            Token::new(disabled.output.primitives[0].fill_token_or_uv as u16),
+            Token::TEXT_DISABLED
         );
     });
 }

@@ -134,7 +134,7 @@ let color = IconSource::Image(
 let opts = IconRenderOptions::new(Token::TEXT_PRIMARY)
     .with_accent(Token::ACCENT);
 canvas.icon(rect, &src, opts);
-// Or in menus/buttons: WidgetIcon::Duotone(DuotonePreset::HiddenItems)"#,
+// Or in menus/buttons: WidgetIcon::duotone_source(DuotonePreset::HiddenItems)"#,
         "Interactive Windows 11 Explorer View menu preview with all 5 duotone menu items plus 3 extended presets and live zero-reraster counter.",
         &[
             KnobSpec::segmented("Accent", &["Accent", "Success", "Warning", "Danger"], 0),

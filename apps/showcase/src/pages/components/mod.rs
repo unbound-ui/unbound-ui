@@ -2489,17 +2489,17 @@ pub fn component(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
                     unbound_widgets::navigation_view::NavigationViewMenuItem::header("Workspace"),
                     unbound_widgets::navigation_view::NavigationViewMenuItem::item(
                         unbound_widgets::navigation_view::NavigationViewItem::new(1, "Home")
-                            .with_icon(unbound_widgets::ShellIcon::Grid),
+                            .with_icon(unbound_icons::FluentIcon::Grid),
                     ),
                     unbound_widgets::navigation_view::NavigationViewMenuItem::item(
                         unbound_widgets::navigation_view::NavigationViewItem::new(2, "Sessions")
-                            .with_icon(unbound_widgets::ShellIcon::Bolt)
+                            .with_icon(unbound_icons::FluentIcon::Bolt)
                             .with_info_badge("3"),
                     ),
                     unbound_widgets::navigation_view::NavigationViewMenuItem::separator(),
                     unbound_widgets::navigation_view::NavigationViewMenuItem::item(
                         unbound_widgets::navigation_view::NavigationViewItem::new(3, "Analytics")
-                            .with_icon(unbound_widgets::ShellIcon::Chart),
+                            .with_icon(unbound_icons::FluentIcon::Chart),
                     ),
                 ],
             )
@@ -2515,7 +2515,7 @@ pub fn component(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
             .footer_menu_items(vec![
                 unbound_widgets::navigation_view::NavigationViewMenuItem::item(
                     unbound_widgets::navigation_view::NavigationViewItem::new(9, "Account")
-                        .with_icon(unbound_widgets::ShellIcon::Sliders),
+                        .with_icon(unbound_icons::FluentIcon::Sliders),
                 ),
             ])
             .label("Component gallery NavigationView");
@@ -3020,7 +3020,7 @@ pub fn draw_control_tile(
         accent_bg,
     );
 
-    // 右上角收藏按钮：固定 24x24 点击热区，经 `emit_shell_icon_primitives` 渲染矢量星标
+    // 右上角收藏按钮：固定 24x24 点击热区，经统一图标指令渲染矢量星标
     let star_rect = Rect::new(rect.max().x - 32.0, rect.origin.y + 8.0, 24.0, 24.0);
     let starred = state.is_favorite(id);
     let star_node = crate::target::id(crate::target::Target::FavoriteToggle(id as u8));

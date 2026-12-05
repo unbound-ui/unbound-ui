@@ -11,11 +11,12 @@ use unbound_gpu::data::{
 };
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2, f16};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
+use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{curve_stroke, glyphs, instance, outlined, surface};
-use crate::shell::{ShellIcon, emit_shell_icon_primitives};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
 use crate::title_bar::{
     TITLE_BAR_CAPTION_Z, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH,
@@ -1812,15 +1813,14 @@ impl UiWidget for WorkspaceTabStripWidget {
             );
             act_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(act_z, opacity);
             out.primitives.push(act_prim);
-            emit_shell_icon_primitives(
-                ShellIcon::ChevronDown,
-                btn_rect.inflate(-5.0),
-                Token::TEXT_PRIMARY,
-                Token::CONTROL_FILL,
-                act_z.saturating_add(2),
-                &mut out.primitives,
-                &mut out.payloads,
-            );
+            out.icons.push(IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::ChevronDown),
+                btn_rect,
+                12.0,
+                IconRenderOptions::new(Token::TEXT_PRIMARY)
+                    .with_opacity(opacity)
+                    .with_z(act_z.saturating_add(2)),
+            ));
             if !self.interaction_blocked {
                 out.sub_hits.push(
                     HitRegion::new(act_key, hit_layer, u32::from(act_z), btn_rect)

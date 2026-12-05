@@ -995,9 +995,7 @@ impl GlyphCache {
         italic: bool,
         weight: u16,
     ) -> Option<crate::directwrite::RasterizedGlyph> {
-        if self.directwrite.is_none() {
-            return None;
-        }
+        self.directwrite.as_ref()?;
         let effective_weight = self.effective_face_weight(engine, face, weight);
         let key = {
             let info = engine.font_system_mut().db().face(face)?;

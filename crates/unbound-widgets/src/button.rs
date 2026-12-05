@@ -24,14 +24,15 @@ use unbound_input::{
     parse_shortcut_str, CommandId, CommandRegistry, CursorKind, HitRegion, KeymapOverrides,
     Shape, ShortcutDisplaySpec,
 };
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_math::{f16, Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 use unbound_world::{NodeId, UiWorld};
 
-use crate::image::IconDesc;
+use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::focus_ring;
-use crate::shell::{emit_widget_icon_primitives, ShellIcon, WidgetIcon};
+use crate::shell::{push_widget_icon_command, WidgetIcon};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
 /// 按钮标签字体大小。字形预热必须使用相同字号，否则数字会被光栅化两次。
@@ -54,10 +55,10 @@ pub const BUTTON_CONTENT_GAP: f32 = 8.0;
 /// 加载指示器直径。
 pub const BUTTON_LOADING_SIZE: f32 = 12.0;
 
-/// 按钮内原生矢量图标（[`ShellIcon`]）的标准占位边长（逻辑像素）。
+/// 按钮内原生矢量图标（[`FluentIcon`]）的标准占位边长（逻辑像素）。
 pub const BUTTON_SHELL_ICON_SIZE: f32 = 16.0;
 
-/// 按钮后置下拉箭头（[`ShellIcon::ChevronDown`]）的标准占位边长（逻辑像素）。
+/// 按钮后置下拉箭头（[`FluentIcon::ChevronDown`]）的标准占位边长（逻辑像素）。
 pub const BUTTON_DROPDOWN_CHEVRON_SIZE: f32 = 12.0;
 
 /// 按钮内容与后置下拉箭头之间的紧凑水平间距（逻辑像素）。
@@ -225,15 +226,13 @@ pub struct ButtonDesc {
     pub variant: ButtonVariant,
     /// 标准尺寸（28 / 36 / 44 px）。
     pub size: ButtonSize,
-    /// 绘制在标签旁的图标。
-    pub icon: Option<IconDesc>,
-    /// 绘制在标签旁的原生矢量图标（由解析几何图元绘制，零字体依赖）。
-    pub shell_icon: Option<ShellIcon>,
-    /// 统一图标槽（支持内置矢量与外部彩色纹理，优先于 `shell_icon` 与 `icon`）。
+    /// 绘制在标签旁的内置 Fluent 图标（统一经共享图标图集按物理像素光栅化）。
+    pub shell_icon: Option<FluentIcon>,
+    /// 统一图标槽（支持内置矢量与外部彩色纹理，优先于 `shell_icon`）。
     pub widget_icon: WidgetIcon,
     /// 将图标绘制在标签之后而非之前。
     pub icon_trailing: bool,
-    /// 是否在按钮右侧独立绘制 `12px` 下拉箭头（[`ShellIcon::ChevronDown`]）。
+    /// 是否在按钮右侧独立绘制 `12px` 下拉箭头（[`FluentIcon::ChevronDown`]）。
     pub dropdown_chevron: bool,
     /// 显示加载指示器并禁用交互。
     pub loading: bool,
@@ -276,7 +275,6 @@ impl ButtonDesc {
             z: 703,
             variant: ButtonVariant::default(),
             size: ButtonSize::default(),
-            icon: None,
             shell_icon: None,
             widget_icon: WidgetIcon::None,
             icon_trailing: false,
@@ -546,16 +544,9 @@ impl ButtonDesc {
         self
     }
 
-    /// 在标签旁附加图标的同款按钮。
+    /// 在标签旁附加内置 Fluent 图标（[`FluentIcon`]）的同款按钮。
     #[must_use]
-    pub fn with_icon(mut self, icon: IconDesc) -> Self {
-        self.icon = Some(icon);
-        self
-    }
-
-    /// 在标签旁附加原生矢量图标（[`ShellIcon`]）的同款按钮。
-    #[must_use]
-    pub fn with_shell_icon(mut self, icon: ShellIcon) -> Self {
+    pub fn with_shell_icon(mut self, icon: FluentIcon) -> Self {
         self.shell_icon = Some(icon);
         self
     }
@@ -569,13 +560,13 @@ impl ButtonDesc {
 
     /// 解析按钮实际生效的统一图标：优先返回 `widget_icon`，其次回退至 `shell_icon`。
     #[must_use]
-    pub const fn effective_widget_icon(&self) -> WidgetIcon {
-        match self.widget_icon {
+    pub fn effective_widget_icon(&self) -> WidgetIcon {
+        match &self.widget_icon {
             WidgetIcon::None => match self.shell_icon {
-                Some(shell_icon) => WidgetIcon::Vector(shell_icon),
+                Some(icon) => WidgetIcon::fluent(icon),
                 None => WidgetIcon::None,
             },
-            other => other,
+            other => other.clone(),
         }
     }
 
@@ -593,7 +584,7 @@ impl ButtonDesc {
         self
     }
 
-    /// 控制是否在按钮右侧独立绘制 `12px` 下拉箭头（[`ShellIcon::ChevronDown`]）。
+    /// 控制是否在按钮右侧独立绘制 `12px` 下拉箭头（[`FluentIcon::ChevronDown`]）。
     #[must_use]
     pub fn with_dropdown_chevron(mut self, enabled: bool) -> Self {
         self.dropdown_chevron = enabled;
@@ -771,12 +762,11 @@ pub fn emit_button_with_tokens(
     let z = desc.z;
     let effective_icon = desc.effective_widget_icon();
     let has_widget_icon = effective_icon != WidgetIcon::None;
-    let extra_icon_prims =
-        usize::from(has_widget_icon) * 6 + usize::from(desc.dropdown_chevron) * 4;
-    let extra_icon_payloads =
-        usize::from(has_widget_icon) * 4 + usize::from(desc.dropdown_chevron) * 2;
-    let mut primitives = Vec::with_capacity(8 + label.len() + extra_icon_prims);
-    let mut payloads = Vec::with_capacity(label.len() + extra_icon_payloads.max(1));
+    let mut primitives = Vec::with_capacity(8 + label.len());
+    let mut payloads = Vec::with_capacity(label.len());
+    let mut icons = Vec::with_capacity(
+        usize::from(has_widget_icon) + usize::from(desc.dropdown_chevron),
+    );
 
     // 加载中的按钮不是交互目标，也不显示焦点环：旋转指示器表示“请等待”，此时不应再接受第二次激活。
     let blocked = state.disabled || desc.loading;
@@ -835,28 +825,18 @@ pub fn emit_button_with_tokens(
     let shell_gap = if has_label { BUTTON_CONTENT_GAP } else { 0.0 };
     let leading_shell_icon = has_widget_icon && !desc.icon_trailing;
     let trailing_shell_icon = has_widget_icon && desc.icon_trailing;
-    let leading_icon = !leading_shell_icon && desc.icon.is_some() && !desc.icon_trailing;
-    let trailing_icon = !trailing_shell_icon && desc.icon.is_some() && desc.icon_trailing;
 
     let mut content_width = ink.map_or(0.0, |bounds| bounds.width());
     if desc.loading {
         content_width += BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP;
     } else if leading_shell_icon {
         content_width += BUTTON_SHELL_ICON_SIZE + shell_gap;
-    } else if leading_icon {
-        content_width += desc.font_size + BUTTON_CONTENT_GAP;
     }
     if trailing_shell_icon {
         content_width += BUTTON_SHELL_ICON_SIZE + shell_gap;
-    } else if trailing_icon {
-        content_width += desc.font_size + BUTTON_CONTENT_GAP;
     }
-    let has_preceding_content = desc.loading
-        || leading_shell_icon
-        || leading_icon
-        || has_label
-        || trailing_shell_icon
-        || trailing_icon;
+    let has_preceding_content =
+        desc.loading || leading_shell_icon || has_label || trailing_shell_icon;
     let chevron_gap = if has_preceding_content {
         BUTTON_DROPDOWN_CHEVRON_GAP
     } else {
@@ -887,31 +867,16 @@ pub fn emit_button_with_tokens(
         cursor += BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP;
     } else if leading_shell_icon {
         widget_icon_at(
-            effective_icon,
+            &effective_icon,
             cursor,
             rect.center().y,
             BUTTON_SHELL_ICON_SIZE,
             fg_token,
-            bg_token,
             blocked,
             z,
-            &mut primitives,
-            &mut payloads,
+            &mut icons,
         );
         cursor += BUTTON_SHELL_ICON_SIZE + shell_gap;
-    } else if leading_icon {
-        if let Some(icon) = &desc.icon {
-            icon_at(
-                icon,
-                cursor,
-                rect.center().y,
-                desc.font_size,
-                z,
-                &mut primitives,
-                &mut payloads,
-            );
-            cursor += desc.font_size + BUTTON_CONTENT_GAP;
-        }
     }
 
     // 标签：与按钮同 `z`，稍后通过 `SubElement::Content` 绘制。
@@ -965,31 +930,16 @@ pub fn emit_button_with_tokens(
 
     if trailing_shell_icon {
         widget_icon_at(
-            effective_icon,
+            &effective_icon,
             cursor + shell_gap,
             rect.center().y,
             BUTTON_SHELL_ICON_SIZE,
             fg_token,
-            bg_token,
             blocked,
             z,
-            &mut primitives,
-            &mut payloads,
+            &mut icons,
         );
         cursor += shell_gap + BUTTON_SHELL_ICON_SIZE;
-    } else if trailing_icon {
-        if let Some(icon) = &desc.icon {
-            icon_at(
-                icon,
-                cursor + BUTTON_CONTENT_GAP,
-                rect.center().y,
-                desc.font_size,
-                z,
-                &mut primitives,
-                &mut payloads,
-            );
-            cursor += BUTTON_CONTENT_GAP + desc.font_size;
-        }
     }
 
     if desc.dropdown_chevron {
@@ -999,18 +949,19 @@ pub fn emit_button_with_tokens(
         } else {
             cursor + chevron_gap
         };
-        widget_icon_at(
-            WidgetIcon::Vector(ShellIcon::ChevronDown),
-            chevron_x,
-            rect.center().y,
+        icons.push(IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::ChevronDown),
+            Rect::new(
+                chevron_x,
+                rect.center().y - BUTTON_DROPDOWN_CHEVRON_SIZE * 0.5,
+                BUTTON_DROPDOWN_CHEVRON_SIZE,
+                BUTTON_DROPDOWN_CHEVRON_SIZE,
+            ),
             BUTTON_DROPDOWN_CHEVRON_SIZE,
-            fg_token,
-            bg_token,
-            blocked,
-            z,
-            &mut primitives,
-            &mut payloads,
-        );
+            IconRenderOptions::new(fg_token)
+                .with_disabled(blocked)
+                .with_z(z),
+        ));
     }
 
     // 4. 边框：空心圆角矩形，属于独立子元素。
@@ -1108,6 +1059,7 @@ pub fn emit_button_with_tokens(
     WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: !blocked,
@@ -1115,72 +1067,20 @@ pub fn emit_button_with_tokens(
     }
 }
 
-/// 发射单个图标图元，锚定于 `left` 并垂直居中。
-#[allow(clippy::too_many_arguments)]
-fn icon_at(
-    icon: &IconDesc,
-    left: f32,
-    center_y: f32,
-    side: f32,
-    z: u16,
-    primitives: &mut Vec<GpuPrimitiveInstance>,
-    payloads: &mut Vec<GpuPayload>,
-) {
-    let icon_rect = Rect::new(left, center_y - side * 0.5, side, side);
-    let payload_idx = payloads.len() as u32;
-    payloads.push(GpuPayload {
-        p0: [0.0, 0.0],
-        p1: [1.0, 1.0],
-        p2: [0.0, 0.0],
-        line_width: 0.0,
-        extra: 0,
-        flags: 0,
-        _reserved: [0; 3],
-    });
-    let mut primitive = instance(
-        icon_rect,
-        [0.0; 4],
-        icon.tint,
-        Token::NONE,
-        0.0,
-        0.0,
-        PrimType::Image,
-        SubElement::Content,
-        z,
-    );
-    primitive.border_token_or_tex = icon.texture_layer;
-    primitive.extra_payload_idx = payload_idx;
-    primitives.push(primitive);
-}
-
-/// 发射单个统一图标（[`WidgetIcon`]），锚定于 `left` 并垂直居中，
-/// 所有产出图元统一归入 [`SubElement::Content`] 以保证与按钮背景/边框严格分层。
+/// 将单个统一图标（[`WidgetIcon`]）以延迟绘制指令形式锚定于 `left` 并垂直居中。
 #[allow(clippy::too_many_arguments)]
 fn widget_icon_at(
-    icon: WidgetIcon,
+    icon: &WidgetIcon,
     left: f32,
     center_y: f32,
     side: f32,
     fg_token: Token,
-    bg_token: Token,
     disabled: bool,
     z: u16,
-    primitives: &mut Vec<GpuPrimitiveInstance>,
-    payloads: &mut Vec<GpuPayload>,
+    icons: &mut Vec<IconDrawCommand>,
 ) {
     let icon_rect = Rect::new(left, center_y - side * 0.5, side, side);
-    let start_idx = primitives.len();
-    emit_widget_icon_primitives(
-        icon, icon_rect, fg_token, bg_token, disabled, z, primitives, payloads,
-    );
-    for primitive in &mut primitives[start_idx..] {
-        let (kind, blend, flags) =
-            GpuPrimitiveInstance::unpack_type(primitive.prim_type_and_flags);
-        let content_flags =
-            (flags & !PrimFlags::SUB_ELEMENT_MASK.0) | u16::from(SubElement::Content as u8);
-        primitive.prim_type_and_flags =
-            GpuPrimitiveInstance::pack_type(kind, blend, content_flags);
-    }
+    push_widget_icon_command(icon, icon_rect, side, fg_token, disabled, z, icons);
 }
 
 /// 状态绘制使用的填充槽位。
@@ -1439,7 +1339,7 @@ mod tests {
     fn dropdown_chevron_coexists_with_leading_shell_icon_and_keeps_24_state_count_constant() {
         let base_desc = desc()
             .with_variant(ButtonVariant::Subtle)
-            .with_shell_icon(ShellIcon::Folder);
+            .with_shell_icon(FluentIcon::Folder);
         let dropdown_desc = base_desc.clone().with_dropdown_chevron(true);
         assert!(!base_desc.dropdown_chevron);
         assert!(dropdown_desc.dropdown_chevron);
@@ -1462,10 +1362,20 @@ mod tests {
             ControlState::default(),
             &mut make_glyph(),
         );
-        // `ShellIcon::ChevronDown` 额外发射 2 条折线图元，不覆盖前置图标
-        assert_eq!(drop_out.primitives.len(), base_out.primitives.len() + 2);
+        // `FluentIcon::ChevronDown` 追加 1 条延迟图标指令，不覆盖前置图标
+        assert_eq!(drop_out.primitives.len(), base_out.primitives.len());
+        assert_eq!(drop_out.icons.len(), base_out.icons.len() + 1);
+        assert_eq!(
+            drop_out.icons.last().map(|c| &c.source),
+            Some(&IconSource::fluent(FluentIcon::ChevronDown))
+        );
+        assert_eq!(
+            drop_out.icons.last().and_then(|c| c.options.size),
+            Some(BUTTON_DROPDOWN_CHEVRON_SIZE)
+        );
 
         let expected_count = drop_out.primitives.len();
+        let expected_icons = drop_out.icons.len();
         for phase in [
             PointerPhase::Idle,
             PointerPhase::Hovered,
@@ -1486,6 +1396,11 @@ mod tests {
                             expected_count,
                             "dropdown_chevron button primitive count drifted for {st:?}"
                         );
+                        assert_eq!(
+                            out.icons.len(),
+                            expected_icons,
+                            "dropdown_chevron button icon count drifted for {st:?}"
+                        );
                     }
                 }
             }
@@ -1495,27 +1410,26 @@ mod tests {
     #[test]
     fn button_widget_icon_external_texture_and_precedence() {
         let base = ButtonDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), "Open")
-            .with_shell_icon(ShellIcon::Folder);
+            .with_shell_icon(FluentIcon::Folder);
         assert_eq!(
             base.effective_widget_icon(),
-            WidgetIcon::Vector(ShellIcon::Folder)
+            WidgetIcon::fluent(FluentIcon::Folder)
         );
 
-        let tex_desc = base.with_widget_icon(WidgetIcon::ExternalTexture(91));
+        let tex_desc = base.with_widget_icon(WidgetIcon::external_texture(91));
         assert_eq!(
             tex_desc.effective_widget_icon(),
-            WidgetIcon::ExternalTexture(91)
+            WidgetIcon::external_texture(91)
         );
 
         let enabled = emit_button(1, &tex_desc, ControlState::default(), &mut []);
-        let img = enabled
-            .primitives
-            .iter()
-            .find(|p| p.prim_type() == PrimType::Image)
-            .expect("button external texture primitive");
-        assert_eq!(img.fill_token_or_uv, u32::from(Token::NONE.raw()));
-        assert_eq!(img.border_token_or_tex, 91);
-        assert!((img.opacity() - 1.0).abs() < 0.01);
+        let cmd = enabled
+            .icons
+            .first()
+            .expect("button external texture icon command");
+        assert_eq!(cmd.source, IconSource::external_texture(91));
+        assert_eq!(cmd.options.size, Some(BUTTON_SHELL_ICON_SIZE));
+        assert!(!cmd.options.disabled);
 
         let disabled = emit_button(
             1,
@@ -1526,15 +1440,14 @@ mod tests {
             },
             &mut [],
         );
-        let disabled_img = disabled
-            .primitives
-            .iter()
-            .find(|p| p.prim_type() == PrimType::Image)
-            .expect("disabled button external texture primitive");
-        assert_eq!(disabled_img.fill_token_or_uv, u32::from(Token::NONE.raw()));
-        assert_eq!(disabled_img.border_token_or_tex, 91);
-        assert!((disabled_img.opacity() - crate::WINUI_DISABLED_OPACITY).abs() < 0.02);
+        let disabled_cmd = disabled
+            .icons
+            .first()
+            .expect("disabled button external texture icon command");
+        assert_eq!(disabled_cmd.source, IconSource::external_texture(91));
+        assert!(disabled_cmd.options.disabled);
         assert_eq!(enabled.primitives.len(), disabled.primitives.len());
+        assert_eq!(enabled.icons.len(), disabled.icons.len());
     }
 
     #[test]

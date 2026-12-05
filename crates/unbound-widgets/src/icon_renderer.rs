@@ -5,9 +5,11 @@
 //! - 单色 / 双色图层 → `u_atlas_r8[56..64]` + `PrimType::Glyph`（切换主题/Accent 零重光栅化）
 //! - 多色 SVG / 全彩位图 / 系统图标 → `u_atlas_rgba[40..48]` + `PrimType::Image`（`Token::NONE` + `Nearest`）
 //! - 动态矢量图标 → 解析曲线图元（零图集抖动，支持 `reduced_motion` 静态关键帧降级）
+//! - 延迟图标指令（[`IconDrawCommand`]）与统一上下文（[`IconEmitContext`]）确保全部控件与宿主共享单一 `IconAtlas` 并满足 1:1 物理像素对齐。
 
 use unbound_gpu::data::{
-    ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, ImageChannelMask, PrimType, SubElement,
+    CLIP_NONE, ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, ImageChannelMask, PrimType,
+    SubElement,
 };
 use unbound_icons::{
     AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, FluentIcon, FontIconSource,
@@ -22,14 +24,300 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::WINUI_DISABLED_OPACITY;
 use crate::primitive::{curve_stroke, glyphs as emit_glyphs, instance};
+use crate::{OverlaySurface, WINUI_DISABLED_OPACITY, WidgetOutput};
 
 /// 平台原生系统图标提取回调（Windows 运行时接入 `unbound_platform::extract_system_icon_rgba`）。
 pub type SystemIconExtractor<'a> = &'a dyn Fn(&SystemIconKind, u32) -> Option<Vec<u8>>;
 
+/// 系统符号字体塑形回调（供 `Symbol` / `Font` 优先使用 `TextCtx::shape_symbol_glyph`）。
+pub type SymbolShaper<'a> = &'a mut dyn FnMut(&str, Rect, f32) -> Option<Vec<GlyphQuad>>;
+
+/// 控件层发射的延迟图标绘制指令（ADR-0078）。
+///
+/// 控件发射器不直接持有 `IconAtlas` 或 `scale`，而是将图标意图记录为 [`IconDrawCommand`]
+/// 写入 [`WidgetOutput::icons`] 或 [`OverlaySurface::icons`]，由宿主收集器通过
+/// [`IconEmitContext`] 在共享 `IconAtlas` 上统一按物理像素光栅化并解析为 GPU 图元。
+#[derive(Clone, Debug, PartialEq)]
+pub struct IconDrawCommand {
+    /// 统一图标数据源。
+    pub source: IconSource,
+    /// 容器对齐框（逻辑像素）。
+    pub rect: Rect,
+    /// 渲染选项（颜色、光学尺寸、不透明度、禁用态、Z 序等）。
+    pub options: IconRenderOptions,
+    /// 局部裁剪节点索引（默认 [`CLIP_NONE`]）。
+    pub clip_idx: u32,
+    /// 局部变换节点索引（默认 `0`）。
+    pub transform_idx: u32,
+}
+
+impl IconDrawCommand {
+    /// 以默认无裁剪与单位变换构造延迟图标绘制指令。
+    #[must_use]
+    pub fn new(source: IconSource, rect: Rect, options: IconRenderOptions) -> Self {
+        Self {
+            source,
+            rect,
+            options,
+            clip_idx: CLIP_NONE,
+            transform_idx: 0,
+        }
+    }
+
+    /// 在 `container_rect` 内按显式光学尺寸 `optical_size` 居中构造延迟图标绘制指令。
+    #[must_use]
+    pub fn centered(
+        source: IconSource,
+        container_rect: Rect,
+        optical_size: f32,
+        mut options: IconRenderOptions,
+    ) -> Self {
+        options.size = Some(optical_size);
+        Self::new(source, container_rect, options)
+    }
+
+    /// 绑定局部裁剪节点索引。
+    #[must_use]
+    pub const fn with_clip(mut self, clip_idx: u32) -> Self {
+        self.clip_idx = clip_idx;
+        self
+    }
+
+    /// 绑定局部变换节点索引。
+    #[must_use]
+    pub const fn with_transform(mut self, transform_idx: u32) -> Self {
+        self.transform_idx = transform_idx;
+        self
+    }
+}
+
+/// 统一图标发射上下文（深模块，ADR-0078）。
+///
+/// 封装每窗共享的 [`IconAtlas`]、逻辑缩放比 `scale`、可选平台系统图标提取器与符号字体塑形回调，
+/// 统一负责 1:1 物理像素对齐、图集缓存光栅化与 [`WidgetOutput`] / [`OverlaySurface`] 延迟图标解析。
+pub struct IconEmitContext<'a> {
+    atlas: &'a mut IconAtlas,
+    scale: f32,
+    system_extractor: Option<SystemIconExtractor<'a>>,
+    symbol_shaper: Option<SymbolShaper<'a>>,
+}
+
+impl<'a> IconEmitContext<'a> {
+    /// 基于共享图标图集与当前 DPI 缩放比构造图标发射上下文。
+    #[must_use]
+    pub fn new(atlas: &'a mut IconAtlas, scale: f32) -> Self {
+        let normalized_scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        Self {
+            atlas,
+            scale: normalized_scale,
+            system_extractor: None,
+            symbol_shaper: None,
+        }
+    }
+
+    /// 注入平台原生系统图标提取回调（如 `unbound_platform::extract_system_icon_rgba`）。
+    #[must_use]
+    pub fn with_system_extractor(mut self, extractor: SystemIconExtractor<'a>) -> Self {
+        self.system_extractor = Some(extractor);
+        self
+    }
+
+    /// 注入系统符号字体塑形回调（如 `TextCtx::shape_symbol_glyph`）。
+    #[must_use]
+    pub fn with_symbol_shaper(mut self, shaper: SymbolShaper<'a>) -> Self {
+        self.symbol_shaper = Some(shaper);
+        self
+    }
+
+    /// 将单个 [`IconSource`] 发射为 GPU 图元与载荷（静止态光栅图标自动对齐 1:1 物理像素）。
+    pub fn emit_icon(
+        &mut self,
+        source: &IconSource,
+        rect: Rect,
+        options: IconRenderOptions,
+        primitives: &mut Vec<GpuPrimitiveInstance>,
+        payloads: &mut Vec<GpuPayload>,
+    ) {
+        let target = centered_icon_rect(rect, options.size);
+        if target.width() <= 0.0 || target.height() <= 0.0 || options.opacity <= 0.0 {
+            return;
+        }
+
+        match source {
+            IconSource::Fluent { icon, variant } => {
+                emit_fluent_icon(
+                    *icon,
+                    *variant,
+                    target,
+                    options,
+                    self.scale,
+                    self.atlas,
+                    primitives,
+                    payloads,
+                );
+            }
+            IconSource::Svg(svg) => {
+                emit_svg_icon(svg, target, options, self.scale, self.atlas, primitives, payloads);
+            }
+            IconSource::Path(path) => {
+                emit_path_icon_source(
+                    path,
+                    target,
+                    options,
+                    self.scale,
+                    self.atlas,
+                    primitives,
+                    payloads,
+                );
+            }
+            IconSource::Symbol(sym) => {
+                emit_symbol_icon_source(
+                    sym,
+                    target,
+                    options,
+                    self.scale,
+                    self.atlas,
+                    &mut self.symbol_shaper,
+                    primitives,
+                    payloads,
+                );
+            }
+            IconSource::Font(font) => {
+                emit_font_icon_source(
+                    font,
+                    target,
+                    options,
+                    self.scale,
+                    self.atlas,
+                    &mut self.symbol_shaper,
+                    primitives,
+                    payloads,
+                );
+            }
+            IconSource::Bitmap(bmp) => {
+                emit_bitmap_icon_source(
+                    bmp,
+                    target,
+                    options,
+                    self.scale,
+                    self.atlas,
+                    primitives,
+                    payloads,
+                );
+            }
+            IconSource::Image(img) => {
+                emit_image_icon_source(
+                    img,
+                    target,
+                    options,
+                    self.scale,
+                    self.atlas,
+                    primitives,
+                    payloads,
+                );
+            }
+            IconSource::Layered(layered) => {
+                emit_layered_icon_source(
+                    layered,
+                    target,
+                    options,
+                    self.scale,
+                    self.atlas,
+                    &mut self.symbol_shaper,
+                    primitives,
+                    payloads,
+                );
+            }
+            IconSource::System(sys) => {
+                emit_system_icon_source(
+                    sys,
+                    target,
+                    options,
+                    self.scale,
+                    self.atlas,
+                    self.system_extractor,
+                    primitives,
+                    payloads,
+                );
+            }
+            IconSource::Animated(anim) => {
+                emit_animated_icon_source(*anim, target, options, primitives, payloads);
+            }
+        }
+    }
+
+    /// 排空 `commands` 并将每条指令解析为 GPU 图元，严格保留各自的 `clip_idx` 与 `transform_idx`。
+    pub fn resolve_commands(
+        &mut self,
+        commands: &mut Vec<IconDrawCommand>,
+        primitives: &mut Vec<GpuPrimitiveInstance>,
+        payloads: &mut Vec<GpuPayload>,
+    ) {
+        if commands.is_empty() {
+            return;
+        }
+        for cmd in commands.drain(..) {
+            let start = primitives.len();
+            self.emit_icon(&cmd.source, cmd.rect, cmd.options, primitives, payloads);
+            for prim in &mut primitives[start..] {
+                prim.clip_idx = cmd.clip_idx;
+                prim.transform_idx = cmd.transform_idx;
+            }
+        }
+    }
+
+    /// 解析单个 [`OverlaySurface`] 中挂起的延迟图标指令。
+    pub fn resolve_overlay(&mut self, overlay: &mut OverlaySurface) {
+        self.resolve_commands(
+            &mut overlay.icons,
+            &mut overlay.primitives,
+            &mut overlay.payloads,
+        );
+    }
+
+    /// 解析 [`WidgetOutput`] 自身及其全部 [`OverlaySurface`] 中挂起的延迟图标指令。
+    pub fn resolve_widget_output(&mut self, output: &mut WidgetOutput) {
+        self.resolve_commands(
+            &mut output.icons,
+            &mut output.primitives,
+            &mut output.payloads,
+        );
+        for overlay in &mut output.overlays {
+            self.resolve_overlay(overlay);
+        }
+    }
+}
+
+/// 将静止态光栅图标的逻辑矩形在 CPU 侧对齐至 1:1 物理像素网格（ADR-0078）。
+///
+/// 原点按 `(origin * scale).round() / scale` 吸附到物理像素边界，宽高严格等于
+/// `phys_w / scale` 与 `phys_h / scale`，彻底消除 125% / 150% DPI 下的亚像素重采样模糊。
+#[must_use]
+pub fn snap_icon_rect_to_physical_pixels(
+    rect: Rect,
+    phys_w: u32,
+    phys_h: u32,
+    scale: f32,
+) -> Rect {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let x = (rect.origin.x * s).round() / s;
+    let y = (rect.origin.y * s).round() / s;
+    let w = phys_w as f32 / s;
+    let h = phys_h as f32 / s;
+    Rect::new(x, y, w, h)
+}
+
 /// 统一发射 [`IconSource`]（不注入外部字体塑形器，字体/符号图标自动走确定性内置矢量回退）。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn emit_icon_source(
     source: &IconSource,
     rect: Rect,
@@ -40,21 +328,15 @@ pub fn emit_icon_source(
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
 ) {
-    emit_icon_source_with_shaper(
-        source,
-        rect,
-        options,
-        scale,
-        atlas,
-        system_extractor,
-        |_, _, _| Vec::new(),
-        primitives,
-        payloads,
-    );
+    let mut ctx = IconEmitContext::new(atlas, scale);
+    if let Some(extractor) = system_extractor {
+        ctx = ctx.with_system_extractor(extractor);
+    }
+    ctx.emit_icon(source, rect, options, primitives, payloads);
 }
 
 /// 统一发射 [`IconSource`]，并允许宿主注入字体字形塑形回调（供 `Symbol` / `Font` 优先使用原生符号字体）。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn emit_icon_source_with_shaper<F>(
     source: &IconSource,
     rect: Rect,
@@ -68,81 +350,19 @@ pub fn emit_icon_source_with_shaper<F>(
 ) where
     F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
 {
-    let target = centered_icon_rect(rect, options.size);
-    if target.width() <= 0.0 || target.height() <= 0.0 || options.opacity <= 0.0 {
-        return;
+    let mut shaper = |glyph: &str, target: Rect, font_size: f32| -> Option<Vec<GlyphQuad>> {
+        let origin = Vec2::new(
+            target.origin.x + (target.width() - font_size).max(0.0) * 0.5,
+            target.origin.y + (target.height() - font_size).max(0.0) * 0.5,
+        );
+        let quads = shape_font(glyph, origin, font_size);
+        if quads.is_empty() { None } else { Some(quads) }
+    };
+    let mut ctx = IconEmitContext::new(atlas, scale).with_symbol_shaper(&mut shaper);
+    if let Some(extractor) = system_extractor {
+        ctx = ctx.with_system_extractor(extractor);
     }
-
-    match source {
-        IconSource::Fluent { icon, variant } => {
-            emit_fluent_icon(
-                *icon, *variant, target, options, scale, atlas, primitives, payloads,
-            );
-        }
-        IconSource::Svg(svg) => {
-            emit_svg_icon(svg, target, options, scale, atlas, primitives, payloads);
-        }
-        IconSource::Path(path) => {
-            emit_path_icon_source(path, target, options, scale, atlas, primitives, payloads);
-        }
-        IconSource::Symbol(sym) => {
-            emit_symbol_icon_source(
-                sym,
-                target,
-                options,
-                scale,
-                atlas,
-                &mut shape_font,
-                primitives,
-                payloads,
-            );
-        }
-        IconSource::Font(font) => {
-            emit_font_icon_source(
-                font,
-                target,
-                options,
-                scale,
-                atlas,
-                &mut shape_font,
-                primitives,
-                payloads,
-            );
-        }
-        IconSource::Bitmap(bmp) => {
-            emit_bitmap_icon_source(bmp, target, options, scale, atlas, primitives, payloads);
-        }
-        IconSource::Image(img) => {
-            emit_image_icon_source(img, target, options, scale, atlas, primitives, payloads);
-        }
-        IconSource::Layered(layered) => {
-            emit_layered_icon_source(
-                layered,
-                target,
-                options,
-                scale,
-                atlas,
-                &mut shape_font,
-                primitives,
-                payloads,
-            );
-        }
-        IconSource::System(sys) => {
-            emit_system_icon_source(
-                sys,
-                target,
-                options,
-                scale,
-                atlas,
-                system_extractor,
-                primitives,
-                payloads,
-            );
-        }
-        IconSource::Animated(anim) => {
-            emit_animated_icon_source(*anim, target, options, primitives, payloads);
-        }
-    }
+    ctx.emit_icon(source, rect, options, primitives, payloads);
 }
 
 /// 将图标对齐到容器中心，优先使用 `options.size`，否则取容器短边。
@@ -169,7 +389,7 @@ fn effective_color_opacity(options: IconRenderOptions) -> f32 {
 }
 
 /// 将单色 R8 图集槽位发射为 `PrimType::Glyph` 图元。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn push_r8_slot_prim(
     rect: Rect,
     layer: u32,
@@ -208,7 +428,7 @@ fn push_r8_slot_prim(
 }
 
 /// 将多色 RGBA8 图集槽位或外部纹理发射为 `PrimType::Image` 图元（自动 sRGB→Linear）。
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn push_rgba_slot_prim(
     rect: Rect,
     layer: u32,
@@ -246,7 +466,7 @@ fn push_rgba_slot_prim(
     primitives.push(prim);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn emit_fluent_icon(
     icon: FluentIcon,
     variant: IconVariant,
@@ -258,6 +478,7 @@ fn emit_fluent_icon(
     payloads: &mut Vec<GpuPayload>,
 ) {
     let phys = physical_icon_size(rect.width().min(rect.height()), scale);
+    let snapped = snap_icon_rect_to_physical_pixels(rect, phys, phys, scale);
     let mut h = hash_bytes_fnv1a64(b"fluent:v1:");
     h = hash_extend_fnv1a64(h, icon.name().as_bytes());
     h = hash_extend_fnv1a64(
@@ -278,7 +499,7 @@ fn emit_fluent_icon(
         rasterize_svg_r8(&svg, phys, phys)
     }) {
         push_r8_slot_prim(
-            rect,
+            snapped,
             slot.layer,
             slot.uv_rect,
             options.effective_color(),
@@ -290,7 +511,6 @@ fn emit_fluent_icon(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn emit_svg_icon(
     svg: &SvgIconSource,
     rect: Rect,
@@ -301,6 +521,7 @@ fn emit_svg_icon(
     payloads: &mut Vec<GpuPayload>,
 ) {
     let phys = physical_icon_size(rect.width().min(rect.height()), scale);
+    let snapped = snap_icon_rect_to_physical_pixels(rect, phys, phys, scale);
     let raw = svg.data.as_str();
     let base_hash = hash_extend_fnv1a64(hash_bytes_fnv1a64(b"svg:v1:"), raw.as_bytes());
 
@@ -314,7 +535,7 @@ fn emit_svg_icon(
             };
             if let Some(slot) = atlas.get_or_insert_r8(key, || rasterize_svg_r8(raw, phys, phys)) {
                 push_r8_slot_prim(
-                    rect,
+                    snapped,
                     slot.layer,
                     slot.uv_rect,
                     options.effective_color(),
@@ -336,7 +557,7 @@ fn emit_svg_icon(
                 atlas.get_or_insert_rgba8(key, || rasterize_svg_rgba8(raw, phys, phys))
             {
                 push_rgba_slot_prim(
-                    rect,
+                    snapped,
                     slot.layer,
                     slot.uv_rect,
                     Token::NONE,
@@ -371,7 +592,7 @@ fn emit_svg_icon(
                 atlas.get_or_insert_r8(key0, || rasterize_svg_r8(&layer0_svg, phys, phys))
             {
                 push_r8_slot_prim(
-                    rect,
+                    snapped,
                     slot0.layer,
                     slot0.uv_rect,
                     primary_tok,
@@ -392,7 +613,7 @@ fn emit_svg_icon(
                 atlas.get_or_insert_r8(key1, || rasterize_svg_r8(&layer1_svg, phys, phys))
             {
                 push_r8_slot_prim(
-                    rect,
+                    snapped,
                     slot1.layer,
                     slot1.uv_rect,
                     accent_tok,
@@ -417,7 +638,6 @@ fn hash_path_source(path: &PathIconSource) -> u64 {
     hash_extend_fnv1a64(h, paint_tag.as_bytes())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn emit_path_icon_source(
     path: &PathIconSource,
     rect: Rect,
@@ -428,6 +648,7 @@ fn emit_path_icon_source(
     payloads: &mut Vec<GpuPayload>,
 ) {
     let phys = physical_icon_size(rect.width().min(rect.height()), scale);
+    let snapped = snap_icon_rect_to_physical_pixels(rect, phys, phys, scale);
     let key = IconCacheKey {
         source_hash: hash_path_source(path),
         phys_w: phys as u16,
@@ -436,7 +657,7 @@ fn emit_path_icon_source(
     };
     if let Some(slot) = atlas.get_or_insert_r8(key, || rasterize_path_r8(path, phys, phys)) {
         push_r8_slot_prim(
-            rect,
+            snapped,
             slot.layer,
             slot.uv_rect,
             options.effective_color(),
@@ -448,29 +669,25 @@ fn emit_path_icon_source(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_symbol_icon_source<F>(
+#[expect(clippy::too_many_arguments)]
+fn emit_symbol_icon_source(
     sym: &SymbolIconSource,
     rect: Rect,
     options: IconRenderOptions,
     scale: f32,
     atlas: &mut IconAtlas,
-    shape_font: &mut F,
+    symbol_shaper: &mut Option<SymbolShaper<'_>>,
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
-) where
-    F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
-{
+) {
     let font_size = sym
         .font_size
         .unwrap_or_else(|| rect.width().min(rect.height()))
         .max(1.0);
-    let origin = Vec2::new(
-        rect.origin.x + (rect.width() - font_size).max(0.0) * 0.5,
-        rect.origin.y + (rect.height() - font_size).max(0.0) * 0.5,
-    );
-    let quads = shape_font(sym.symbol.glyph(), origin, font_size);
-    if !quads.is_empty() {
+    let quads = symbol_shaper
+        .as_deref_mut()
+        .and_then(|shaper| shaper(sym.symbol.glyph(), rect, font_size));
+    if let Some(quads) = quads.filter(|q| !q.is_empty()) {
         let start = primitives.len();
         emit_glyphs(
             &quads,
@@ -499,29 +716,25 @@ fn emit_symbol_icon_source<F>(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_font_icon_source<F>(
+#[expect(clippy::too_many_arguments)]
+fn emit_font_icon_source(
     font: &FontIconSource,
     rect: Rect,
     options: IconRenderOptions,
     scale: f32,
     atlas: &mut IconAtlas,
-    shape_font: &mut F,
+    symbol_shaper: &mut Option<SymbolShaper<'_>>,
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
-) where
-    F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
-{
+) {
     let font_size = font
         .font_size
         .unwrap_or_else(|| rect.width().min(rect.height()))
         .max(1.0);
-    let origin = Vec2::new(
-        rect.origin.x + (rect.width() - font_size).max(0.0) * 0.5,
-        rect.origin.y + (rect.height() - font_size).max(0.0) * 0.5,
-    );
-    let quads = shape_font(font.glyph.as_ref(), origin, font_size);
-    if !quads.is_empty() {
+    let quads = symbol_shaper
+        .as_deref_mut()
+        .and_then(|shaper| shaper(font.glyph.as_ref(), rect, font_size));
+    if let Some(quads) = quads.filter(|q| !q.is_empty()) {
         let start = primitives.len();
         emit_glyphs(
             &quads,
@@ -535,8 +748,10 @@ fn emit_font_icon_source<F>(
                 GpuPrimitiveInstance::pack_z_opacity(options.z, options.opacity.clamp(0.0, 1.0));
         }
         for (idx, overlay) in font.overlay_layers.iter().enumerate() {
-            let ov_quads = shape_font(overlay.glyph.as_ref(), origin, font_size);
-            if !ov_quads.is_empty() {
+            let ov_quads = symbol_shaper
+                .as_deref_mut()
+                .and_then(|shaper| shaper(overlay.glyph.as_ref(), rect, font_size));
+            if let Some(ov_quads) = ov_quads.filter(|q| !q.is_empty()) {
                 let ov_z = options.z.saturating_add(1 + idx as u16);
                 let ov_start = primitives.len();
                 emit_glyphs(
@@ -634,7 +849,6 @@ fn fit_icon_subrect(rect: Rect, natural_w: u32, natural_h: u32, fit: IconObjectF
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn emit_bitmap_icon_source(
     bmp: &BitmapIconSource,
     rect: Rect,
@@ -645,13 +859,16 @@ fn emit_bitmap_icon_source(
     payloads: &mut Vec<GpuPayload>,
 ) {
     if let IconImageData::ExternalTexture(slot) = bmp.data {
+        let phys_w = (rect.width() * scale).round().max(1.0) as u32;
+        let phys_h = (rect.height() * scale).round().max(1.0) as u32;
+        let snapped = snap_icon_rect_to_physical_pixels(rect, phys_w, phys_h, scale);
         let tint = if bmp.show_as_monochrome {
             options.effective_color()
         } else {
             Token::NONE
         };
         push_rgba_slot_prim(
-            rect,
+            snapped,
             slot as u32,
             [0.0, 0.0, 1.0, 1.0],
             tint,
@@ -665,6 +882,7 @@ fn emit_bitmap_icon_source(
     }
 
     let phys = physical_icon_size(rect.width().min(rect.height()), scale);
+    let snapped = snap_icon_rect_to_physical_pixels(rect, phys, phys, scale);
     let h = hash_image_data(&bmp.data);
     if bmp.show_as_monochrome {
         let key = IconCacheKey {
@@ -683,7 +901,7 @@ fn emit_bitmap_icon_source(
             Some(pack_rgba_alpha_mask_padded(&resized, phys, phys))
         }) {
             push_r8_slot_prim(
-                rect,
+                snapped,
                 slot.layer,
                 slot.uv_rect,
                 options.effective_color(),
@@ -710,7 +928,7 @@ fn emit_bitmap_icon_source(
             Some(pack_rgba_straight_padded_bleed(&resized, phys, phys))
         }) {
             push_rgba_slot_prim(
-                rect,
+                snapped,
                 slot.layer,
                 slot.uv_rect,
                 Token::NONE,
@@ -724,7 +942,6 @@ fn emit_bitmap_icon_source(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn emit_image_icon_source(
     img: &ImageIconSource,
     rect: Rect,
@@ -735,8 +952,11 @@ fn emit_image_icon_source(
     payloads: &mut Vec<GpuPayload>,
 ) {
     if let IconImageData::ExternalTexture(slot) = img.data {
+        let phys_w = (rect.width() * scale).round().max(1.0) as u32;
+        let phys_h = (rect.height() * scale).round().max(1.0) as u32;
+        let snapped = snap_icon_rect_to_physical_pixels(rect, phys_w, phys_h, scale);
         push_rgba_slot_prim(
-            rect,
+            snapped,
             slot as u32,
             [0.0, 0.0, 1.0, 1.0],
             Token::NONE,
@@ -762,6 +982,9 @@ fn emit_image_icon_source(
         }
         _ => rect,
     };
+    let phys_w = (fitted.width() * scale).round().max(1.0) as u32;
+    let phys_h = (fitted.height() * scale).round().max(1.0) as u32;
+    let snapped = snap_icon_rect_to_physical_pixels(fitted, phys_w, phys_h, scale);
     if let Some(slot) = atlas.get_or_insert_rgba8(key, || {
         let (sw, sh, rgba) = decode_image_data_rgba(&img.data)?;
         let resized = if sw == phys && sh == phys {
@@ -772,7 +995,7 @@ fn emit_image_icon_source(
         Some(pack_rgba_straight_padded_bleed(&resized, phys, phys))
     }) {
         push_rgba_slot_prim(
-            fitted,
+            snapped,
             slot.layer,
             slot.uv_rect,
             Token::NONE,
@@ -785,19 +1008,17 @@ fn emit_image_icon_source(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_layered_icon_source<F>(
+#[expect(clippy::too_many_arguments)]
+fn emit_layered_icon_source(
     layered: &LayeredIconSource,
     rect: Rect,
     options: IconRenderOptions,
     scale: f32,
     atlas: &mut IconAtlas,
-    shape_font: &mut F,
+    symbol_shaper: &mut Option<SymbolShaper<'_>>,
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
-) where
-    F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
-{
+) {
     for (idx, layer) in layered.layers.iter().enumerate() {
         let layer_scale = layer.scale.max(0.05);
         let w = rect.width() * layer_scale;
@@ -832,7 +1053,14 @@ fn emit_layered_icon_source<F>(
             }
             IconLayerSource::Font(font) => {
                 emit_font_icon_source(
-                    font, sub_rect, layer_opts, scale, atlas, shape_font, primitives, payloads,
+                    font,
+                    sub_rect,
+                    layer_opts,
+                    scale,
+                    atlas,
+                    symbol_shaper,
+                    primitives,
+                    payloads,
                 );
             }
             IconLayerSource::Bitmap(bmp) => {
@@ -862,7 +1090,7 @@ fn hash_system_kind(kind: &SystemIconKind) -> u64 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn emit_system_icon_source(
     sys: &SystemIconSource,
     rect: Rect,
@@ -874,6 +1102,7 @@ fn emit_system_icon_source(
     payloads: &mut Vec<GpuPayload>,
 ) {
     let phys = physical_icon_size(rect.width().min(rect.height()), scale);
+    let snapped = snap_icon_rect_to_physical_pixels(rect, phys, phys, scale);
     if let Some(extractor) = system_extractor {
         let key = IconCacheKey {
             source_hash: hash_system_kind(&sys.kind),
@@ -889,7 +1118,7 @@ fn emit_system_icon_source(
             Some(pack_rgba_straight_padded_bleed(&rgba, phys, phys))
         }) {
             push_rgba_slot_prim(
-                rect,
+                snapped,
                 slot.layer,
                 slot.uv_rect,
                 Token::NONE,
@@ -1181,5 +1410,65 @@ mod tests {
             &mut payloads,
         );
         assert!(prims.len() >= 10);
+    }
+
+    #[test]
+    fn snap_icon_rect_aligns_origin_and_size_to_physical_pixels() {
+        let rect = Rect::new(10.3, 20.7, 16.0, 16.0);
+        let snapped_125 = crate::icon_renderer::snap_icon_rect_to_physical_pixels(rect, 20, 20, 1.25);
+        assert!(((snapped_125.origin.x * 1.25) - (snapped_125.origin.x * 1.25).round()).abs() < 1e-4);
+        assert!(((snapped_125.origin.y * 1.25) - (snapped_125.origin.y * 1.25).round()).abs() < 1e-4);
+        assert!((snapped_125.width() * 1.25 - 20.0).abs() < 1e-4);
+        assert!((snapped_125.height() * 1.25 - 20.0).abs() < 1e-4);
+
+        let snapped_150 = crate::icon_renderer::snap_icon_rect_to_physical_pixels(rect, 24, 24, 1.5);
+        assert!((snapped_150.width() * 1.5 - 24.0).abs() < 1e-4);
+        assert!((snapped_150.height() * 1.5 - 24.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn icon_emit_context_resolves_widget_output_and_overlays_preserving_clip_and_transform() {
+        use crate::{OverlaySurface, WidgetOutput};
+        use crate::icon_renderer::{IconDrawCommand, IconEmitContext};
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+
+        let mut output = WidgetOutput::default();
+        output.icons.push(
+            IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::Search),
+                Rect::new(4.2, 6.7, 24.0, 24.0),
+                16.0,
+                IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(3),
+            )
+            .with_clip(7)
+            .with_transform(2),
+        );
+        let mut overlay = OverlaySurface::menu(42, Rect::new(0.0, 0.0, 120.0, 80.0));
+        overlay.icons.push(
+            IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::Settings),
+                Rect::new(8.0, 8.0, 20.0, 20.0),
+                16.0,
+                IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(5),
+            )
+            .with_clip(1),
+        );
+        output.overlays.push(overlay);
+
+        let mut ctx = IconEmitContext::new(&mut atlas, 1.5);
+        ctx.resolve_widget_output(&mut output);
+
+        assert!(output.icons.is_empty());
+        assert_eq!(output.primitives.len(), 1);
+        assert_eq!(output.primitives[0].clip_idx, 7);
+        assert_eq!(output.primitives[0].transform_idx, 2);
+        assert_eq!(output.primitives[0].depth_u16(), 3);
+
+        assert!(output.overlays[0].icons.is_empty());
+        assert_eq!(output.overlays[0].primitives.len(), 1);
+        assert_eq!(output.overlays[0].primitives[0].clip_idx, 1);
+        assert_eq!(output.overlays[0].primitives[0].depth_u16(), 5);
     }
 }

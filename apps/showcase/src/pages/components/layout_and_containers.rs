@@ -63,7 +63,7 @@ use unbound_widgets::settings_expander::{
     SETTINGS_EXPANDER_ITEM_HEIGHT, SettingsExpanderDesc, SettingsExpanderItem,
     shape_and_emit_settings_expander,
 };
-use unbound_widgets::shell::ShellIcon;
+use unbound_icons::FluentIcon;
 use unbound_widgets::split_pane::{
     SplitGripStyle, SplitPaneDesc, SplitPaneState, SplitPaneTokens, emit_split_pane,
     emit_split_pane_panes,
@@ -481,7 +481,7 @@ pub const fn code_for(id: WidgetCatalogId) -> Option<&'static str> {
             "let desc = FlipSideDesc::new(rect, \"Front Face\", \"Back Face\").with_flipped(flipped);\nemit_flip_side_with_shaper(node, &desc, state, &mut shape)",
         ),
         WidgetCatalogId::SettingsCard => Some(
-            "let desc = SettingsCardDesc::new(rect, \"Hardware Acceleration\").with_icon(ShellIcon::Grid).click_enabled(true);\nshape_and_emit_settings_card(node, &desc, state, &mut text_ctx)",
+            "let desc = SettingsCardDesc::new(rect, \"Hardware Acceleration\").with_icon(FluentIcon::Grid).click_enabled(true);\nshape_and_emit_settings_card(node, &desc, state, &mut text_ctx)",
         ),
         WidgetCatalogId::AspectRatioBox => Some(
             "let fit = AspectRatioBoxDesc { bounds: rect, ratio: 16.0 / 9.0 }.fit();\nemit_card(&CardDesc::new(fit), CardTokens::standard())",
@@ -887,7 +887,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             );
             let desc = SettingsExpanderDesc::new(se_r, "Graphics Pipeline")
                 .with_description("Expandable Win11 settings group with nested rows")
-                .with_icon(ShellIcon::Layers)
+                .with_icon(FluentIcon::Layers)
                 .expanded(expanded)
                 .with_items(items)
                 .disabled(disabled);
@@ -2169,7 +2169,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let sc_r = Rect::new(o.x, card_y, card_w, SETTINGS_CARD_MIN_HEIGHT);
             let desc = SettingsCardDesc::new(sc_r, "Hardware Acceleration")
                 .with_description("Use GPU rendering pipeline for Fluent materials and shadows")
-                .with_icon(ShellIcon::Grid)
+                .with_icon(FluentIcon::Grid)
                 .with_action_label(if checked { "Active" } else { "Enabled" })
                 .click_enabled(click_enabled)
                 .action_icon_visible(show_icon)

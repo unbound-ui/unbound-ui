@@ -22,7 +22,7 @@ use unbound_widgets::navigation_view::{
 };
 use unbound_widgets::pivot::{PIVOT_HEIGHT, PivotDesc};
 use unbound_widgets::shortcut_bar::{ShortcutBarDesc, ShortcutEntry, emit_shortcut_bar};
-use unbound_widgets::{ControlState, ShellIcon, TextCtx, UiWidget, WidgetInputEvent};
+use unbound_widgets::{ControlState, FluentIcon, TextCtx, UiWidget, WidgetInputEvent};
 
 /// 剥离 Rust 单行注释与块注释，返回当前行剩余的代码片段（用于静态门禁扫描）。
 fn strip_rust_comments(line: &str, in_block_comment: &mut bool) -> String {
@@ -166,7 +166,7 @@ fn navigation_view_clips_scrolled_out_menu_hits_against_footer() {
     let menu_items: Vec<NavigationViewMenuItem> = (1..=main_item_count)
         .map(|id| {
             NavigationViewMenuItem::item(
-                NavigationViewItem::new(id, format!("Section {id}")).with_icon(ShellIcon::Grid),
+                NavigationViewItem::new(id, format!("Section {id}")).with_icon(FluentIcon::Grid),
             )
         })
         .collect();
@@ -174,7 +174,7 @@ fn navigation_view_clips_scrolled_out_menu_hits_against_footer() {
     let desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 960.0, 320.0), menu_items)
         .pane_display_mode(NavigationViewPaneDisplayMode::Left)
         .footer_menu_items(vec![NavigationViewMenuItem::item(
-            NavigationViewItem::new(footer_id, "Account").with_icon(ShellIcon::Sliders),
+            NavigationViewItem::new(footer_id, "Account").with_icon(FluentIcon::Sliders),
         )])
         .selected_item(Some(1));
 

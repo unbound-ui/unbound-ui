@@ -1,30 +1,33 @@
 //! 矢量路径图标（`PathIcon`）。
 //!
-//! 对齐 WinUI 3 `PathIcon`：使用主题前景色渲染确定性矢量菱形与折线路径图元，
-//! 保持 24 态恒定图元数。
+//! 对齐 WinUI 3 `PathIcon`：通过统一图标渲染管线发射 [`IconDrawCommand`]，
+//! 支持自定义 [`PathIconSource`] 与确定性默认矢量路径，在 24 态下保持恒定图元与图标指令数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_icons::PathIconSource;
+use unbound_icons::{IconRenderOptions, IconSource, PathIconSource};
 use unbound_input::{HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, surface};
+use crate::icon_renderer::IconDrawCommand;
+use crate::primitive::{focus_ring, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 图标槽位圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const ICON_RADIUS: f32 = 4.0;
-/// 矢量路径描边线宽（逻辑像素）。
-const PATH_STROKE_WIDTH: f32 = 1.75;
+/// 默认对等展示用 24×24 视口 SVG 菱形与星芒矢量路径数据。
+const DEFAULT_PATH_DATA: &str = "M12 2L22 12L12 22L2 12ZM12 7L15 12L12 17L9 12Z";
+/// 默认矢量路径描边线宽（规范 24×24 视口坐标系）。
+const DEFAULT_PATH_STROKE_WIDTH: f32 = 1.75;
 
 /// 矢量路径图标描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathIconDesc {
     /// 图标外框矩形。
     pub rect: Rect,
-    /// 可选自定义 SVG 路径源（供图集渲染管线消费）。
+    /// 可选自定义 SVG 路径源（供统一图标渲染管线消费）。
     pub source: Option<PathIconSource>,
     /// 基础绘制顺序键。
     pub z: f32,
@@ -77,7 +80,13 @@ fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射矢量路径图标图元。
+/// 构造默认对等展示用 [`PathIconSource`]。
+fn default_path_source() -> PathIconSource {
+    PathIconSource::new(DEFAULT_PATH_DATA, Rect::new(0.0, 0.0, 24.0, 24.0))
+        .with_stroke(DEFAULT_PATH_STROKE_WIDTH)
+}
+
+/// 发射矢量路径图标图元与延迟图标绘制指令。
 #[must_use]
 pub fn emit_path_icon(node: u64, desc: &PathIconDesc, state: ControlState) -> WidgetOutput {
     let base_z = z_to_u16(desc.z);
@@ -104,56 +113,34 @@ pub fn emit_path_icon(node: u64, desc: &PathIconDesc, state: ControlState) -> Wi
         Token::TEXT_PRIMARY
     };
 
-    let cx = desc.rect.origin.x + desc.rect.width() * 0.5;
-    let cy = desc.rect.origin.y + desc.rect.height() * 0.5;
-    let half = desc.rect.width().min(desc.rect.height()).max(0.0) * 0.40625;
+    let optical_size = (desc.rect.width().min(desc.rect.height()) * 0.75).max(1.0);
+    let path_source = desc.source.clone().unwrap_or_else(default_path_source);
+    let opts = IconRenderOptions::new(fg)
+        .with_disabled(disabled)
+        .with_z(base_z.saturating_add(1));
 
-    let top = [cx, cy - half];
-    let right = [cx + half, cy];
-    let bottom = [cx, cy + half];
-    let left = [cx - half, cy];
-    let mid_left = [cx - half * 0.38, cy];
-    let mid_peak = [cx, cy - half * 0.38];
-    let mid_right = [cx + half * 0.38, cy];
-
-    let mut primitives = Vec::with_capacity(8);
-    let mut payloads = Vec::with_capacity(6);
-
-    primitives.push(surface(desc.rect, ICON_RADIUS, bg, base_z));
-
-    let path_z = base_z.saturating_add(1);
-    let segments = [
-        (top, right),
-        (right, bottom),
-        (bottom, left),
-        (left, top),
-        (mid_left, mid_peak),
-        (mid_peak, mid_right),
+    let primitives = vec![
+        surface(desc.rect, ICON_RADIUS, bg, base_z),
+        focus_ring(
+            desc.rect,
+            ICON_RADIUS,
+            Token::FOCUS_RING,
+            2.0,
+            base_z.saturating_add(2),
+            state.focused && !disabled,
+        ),
     ];
-    for (start, end) in segments {
-        curve_stroke(
-            start,
-            end,
-            PATH_STROKE_WIDTH,
-            fg,
-            path_z,
-            &mut primitives,
-            &mut payloads,
-        );
-    }
-
-    primitives.push(focus_ring(
+    let icons = vec![IconDrawCommand::centered(
+        IconSource::Path(path_source),
         desc.rect,
-        ICON_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(2),
-        state.focused && !disabled,
-    ));
+        optical_size,
+        opts,
+    )];
 
     WidgetOutput {
         primitives,
-        payloads,
+        payloads: Vec::new(),
+        icons,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect).with_shape(
                 Shape::Rounded {
@@ -169,23 +156,47 @@ pub fn emit_path_icon(node: u64, desc: &PathIconDesc, state: ControlState) -> Wi
 
 #[cfg(test)]
 mod tests {
+    use unbound_icons::{IconAtlas, IconSource, PathIconSource};
     use unbound_math::Rect;
+    use unbound_theme::Token;
 
-    use crate::path_icon::{emit_path_icon, PathIconDesc};
+    use crate::icon_renderer::IconEmitContext;
+    use crate::path_icon::{PathIconDesc, emit_path_icon};
     use crate::{ControlState, PointerPhase};
 
     #[test]
-    fn emits_vector_diamond_and_polyline_segments() {
-        let desc = PathIconDesc::default_parity(Rect::new(0.0, 0.0, 32.0, 32.0));
-        let output = emit_path_icon(1, &desc, ControlState::default());
-        assert_eq!(output.payloads.len(), 6);
-        assert_eq!(output.primitives.len(), 8);
+    fn emits_path_icon_command_and_resolves_to_gpu_primitive() {
+        let custom = PathIconSource::new("M4 12L20 12M12 4L12 20", Rect::new(0.0, 0.0, 24.0, 24.0))
+            .with_stroke(2.0);
+        let desc = PathIconDesc::from_source(Rect::new(0.0, 0.0, 32.0, 32.0), custom.clone());
+        let mut output = emit_path_icon(1, &desc, ControlState::default());
+
+        assert_eq!(output.primitives.len(), 2);
+        assert_eq!(output.icons.len(), 1);
+        let cmd = &output.icons[0];
+        assert_eq!(cmd.source, IconSource::Path(custom));
+        assert_eq!(cmd.options.size, Some(24.0));
+        assert!(!cmd.options.disabled);
+        assert_eq!(cmd.options.color, Token::TEXT_PRIMARY);
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let mut ctx = IconEmitContext::new(&mut atlas, 1.5);
+        ctx.resolve_widget_output(&mut output);
+        assert!(output.icons.is_empty());
+        assert_eq!(output.primitives.len(), 3);
+        assert_eq!(output.payloads.len(), 1);
     }
 
     #[test]
-    fn primitive_count_is_constant_across_24_states() {
+    fn disabled_and_default_parity_counts_are_constant_across_24_states() {
         let desc = PathIconDesc::default_parity(Rect::new(0.0, 0.0, 32.0, 32.0));
-        let mut counts = Vec::with_capacity(24);
+        let mut raw_prim_counts = Vec::with_capacity(24);
+        let mut icon_counts = Vec::with_capacity(24);
+        let mut resolved_prim_counts = Vec::with_capacity(24);
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+
         for phase in [
             PointerPhase::Idle,
             PointerPhase::Hovered,
@@ -200,12 +211,27 @@ mod tests {
                             disabled,
                             selected,
                         };
-                        counts.push(emit_path_icon(1, &desc, state).primitives.len());
+                        let mut out = emit_path_icon(1, &desc, state);
+                        assert_eq!(out.icons[0].options.disabled, disabled);
+                        if disabled {
+                            assert_eq!(out.icons[0].options.color, Token::TEXT_DISABLED);
+                        }
+                        raw_prim_counts.push(out.primitives.len());
+                        icon_counts.push(out.icons.len());
+
+                        let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
+                        ctx.resolve_widget_output(&mut out);
+                        resolved_prim_counts.push(out.primitives.len());
                     }
                 }
             }
         }
-        assert_eq!(counts.len(), 24);
-        assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+        assert_eq!(raw_prim_counts.len(), 24);
+        assert!(raw_prim_counts.windows(2).all(|w| w[0] == w[1]), "{raw_prim_counts:?}");
+        assert!(icon_counts.windows(2).all(|w| w[0] == w[1]), "{icon_counts:?}");
+        assert!(
+            resolved_prim_counts.windows(2).all(|w| w[0] == w[1]),
+            "{resolved_prim_counts:?}"
+        );
     }
 }

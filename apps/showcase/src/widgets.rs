@@ -769,29 +769,24 @@ pub fn badge_right_aligned(
     badge_sized(canvas, rect, label, fg, bg, size)
 }
 
+pub use unbound_icons::FluentIcon as Icon;
 pub use unbound_widgets::shell::{
-    AppBrandBadgeDesc, FeatureCardDesc, HeroBackdropDesc, IconButtonDesc, ShellIcon as Icon,
-    emit_shell_icon_primitives,
+    AppBrandBadgeDesc, FeatureCardDesc, HeroBackdropDesc, IconButtonDesc,
 };
 
 /// 将图标居中绘制在 `rect` 中。
-pub fn icon(canvas: &mut Canvas<'_>, kind: Icon, rect: Rect, color: u16, background: u16) {
-    let mut primitives = Vec::new();
-    let mut payloads = Vec::new();
-    emit_shell_icon_primitives(
-        kind,
-        rect,
-        Token::new(color),
-        Token::new(background),
-        canvas.z(),
-        &mut primitives,
-        &mut payloads,
-    );
+pub fn icon(canvas: &mut Canvas<'_>, kind: Icon, rect: Rect, color: u16, _background: u16) {
+    let optical_size = rect.width().min(rect.height()).max(1.0);
+    let options = unbound_icons::IconRenderOptions::new(Token::new(color)).with_z(canvas.z());
     canvas.control_output(
         0,
         &unbound_widgets::WidgetOutput {
-            primitives,
-            payloads,
+            icons: vec![unbound_widgets::IconDrawCommand::centered(
+                unbound_icons::IconSource::fluent(kind),
+                rect,
+                optical_size,
+                options,
+            )],
             ..Default::default()
         },
     );

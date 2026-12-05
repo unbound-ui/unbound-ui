@@ -1,17 +1,19 @@
 //! 字体图标（`FontIcon`）。
 //!
 //! 对齐 WinUI 3 `FontIcon`：独立于位图 `IconDesc`，支持系统符号字体（Windows 运行时
-//! DirectWrite `Segoe Fluent Icons`）、自定义字体族、双层叠色字形与确定性内置矢量回退，
-//! 在 24 态下维持恒定图元数。
+//! DirectWrite `Segoe Fluent Icons`）、自定义字体族、双层叠色字形与确定性内置矢量回退；
+//! 当外部字形塑形回调返回空时，通过统一图标渲染管线发射 [`IconDrawCommand`]，
+//! 在 24 态下维持恒定图元与图标指令数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_icons::{FluentIcon, FontIconSource, IconLayerColor};
+use unbound_icons::{FluentIcon, FontIconSource, IconLayerColor, IconRenderOptions, IconSource};
 use unbound_input::{HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -101,13 +103,13 @@ fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射字体图标图元（不含字形塑形回调，保持 24 态恒定图元数）。
+/// 发射字体图标图元（不含字形塑形回调，经统一图标渲染管线延迟解析）。
 #[must_use]
 pub fn emit_font_icon(node: u64, desc: &FontIconDesc, state: ControlState) -> WidgetOutput {
     emit_font_icon_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
-/// 发射字体图标图元，并通过外部字形塑形回调绘制主字形及叠加层。
+/// 发射字体图标图元，优先通过外部字形塑形回调绘制主字形及叠加层；若返回空则推入 [`IconDrawCommand`] 交由宿主统一回退。
 #[must_use]
 pub fn emit_font_icon_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     node: u64,
@@ -146,6 +148,7 @@ pub fn emit_font_icon_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
 
     let mut primitives = Vec::with_capacity(4);
     let mut payloads = Vec::new();
+    let mut icons = Vec::new();
 
     primitives.push(surface(desc.rect, ICON_RADIUS, bg, base_z));
 
@@ -155,34 +158,49 @@ pub fn emit_font_icon_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         desc.rect.origin.y + ((desc.rect.height() - font_size).max(0.0) * 0.5 - 2.0).max(0.0),
     );
     let quads = shape(desc.source.glyph.as_ref(), origin, font_size);
-    emit_glyphs(
-        &quads,
-        fg,
-        base_z.saturating_add(1),
-        &mut primitives,
-        &mut payloads,
-    );
-
-    for (idx, overlay) in desc.source.overlay_layers.iter().enumerate() {
-        let ov_quads = shape(overlay.glyph.as_ref(), origin, font_size);
-        let ov_color = match overlay.color {
-            IconLayerColor::Foreground => fg,
-            IconLayerColor::Accent => accent,
-            IconLayerColor::Token(tok) => {
-                if disabled {
-                    Token::TEXT_DISABLED
-                } else {
-                    tok
-                }
-            }
-        };
+    if quads.is_empty() {
+        let mut font_source = desc.source.clone();
+        font_source.font_size = Some(font_size);
+        let opts = IconRenderOptions::new(fg)
+            .with_accent(accent)
+            .with_disabled(disabled)
+            .with_z(base_z.saturating_add(1));
+        icons.push(IconDrawCommand::centered(
+            IconSource::Font(font_source),
+            desc.rect,
+            font_size,
+            opts,
+        ));
+    } else {
         emit_glyphs(
-            &ov_quads,
-            ov_color,
-            base_z.saturating_add(2 + idx as u16),
+            &quads,
+            fg,
+            base_z.saturating_add(1),
             &mut primitives,
             &mut payloads,
         );
+
+        for (idx, overlay) in desc.source.overlay_layers.iter().enumerate() {
+            let ov_quads = shape(overlay.glyph.as_ref(), origin, font_size);
+            let ov_color = match overlay.color {
+                IconLayerColor::Foreground => fg,
+                IconLayerColor::Accent => accent,
+                IconLayerColor::Token(tok) => {
+                    if disabled {
+                        Token::TEXT_DISABLED
+                    } else {
+                        tok
+                    }
+                }
+            };
+            emit_glyphs(
+                &ov_quads,
+                ov_color,
+                base_z.saturating_add(2 + idx as u16),
+                &mut primitives,
+                &mut payloads,
+            );
+        }
     }
 
     primitives.push(focus_ring(
@@ -197,6 +215,7 @@ pub fn emit_font_icon_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect).with_shape(
                 Shape::Rounded {
@@ -212,22 +231,46 @@ pub fn emit_font_icon_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
 
 #[cfg(test)]
 mod tests {
+    use unbound_icons::{IconAtlas, IconSource};
     use unbound_math::Rect;
+    use unbound_theme::Token;
 
     use crate::font_icon::{FontIconDesc, emit_font_icon};
+    use crate::icon_renderer::IconEmitContext;
     use crate::{ControlState, PointerPhase};
 
     #[test]
-    fn default_parity_uses_all_apps_glyph() {
+    fn default_parity_emits_font_command_and_falls_back_to_fluent_gpu_primitive() {
         let desc = FontIconDesc::default_parity(Rect::new(0.0, 0.0, 32.0, 32.0));
         assert_eq!(desc.source.glyph.as_ref(), "\u{E71D}");
         assert_eq!(desc.font_size, 20.0);
+
+        let mut output = emit_font_icon(1, &desc, ControlState::default());
+        assert_eq!(output.primitives.len(), 2);
+        assert_eq!(output.icons.len(), 1);
+        let cmd = &output.icons[0];
+        assert_eq!(cmd.source, IconSource::Font(desc.source.clone()));
+        assert_eq!(cmd.options.size, Some(20.0));
+        assert!(!cmd.options.disabled);
+        assert_eq!(cmd.options.color, Token::TEXT_PRIMARY);
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let mut ctx = IconEmitContext::new(&mut atlas, 1.5);
+        ctx.resolve_widget_output(&mut output);
+        assert!(output.icons.is_empty());
+        assert_eq!(output.primitives.len(), 3);
+        assert_eq!(output.payloads.len(), 1);
     }
 
     #[test]
-    fn primitive_count_is_constant_across_24_states() {
+    fn primitive_and_icon_counts_are_constant_across_24_states() {
         let desc = FontIconDesc::default_parity(Rect::new(0.0, 0.0, 32.0, 32.0));
-        let mut counts = Vec::with_capacity(24);
+        let mut raw_counts = Vec::with_capacity(24);
+        let mut resolved_counts = Vec::with_capacity(24);
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+
         for phase in [
             PointerPhase::Idle,
             PointerPhase::Hovered,
@@ -242,12 +285,26 @@ mod tests {
                             disabled,
                             selected,
                         };
-                        counts.push(emit_font_icon(1, &desc, state).primitives.len());
+                        let mut out = emit_font_icon(1, &desc, state);
+                        assert_eq!(out.icons.len(), 1);
+                        assert_eq!(out.icons[0].options.disabled, disabled);
+                        if disabled {
+                            assert_eq!(out.icons[0].options.color, Token::TEXT_DISABLED);
+                        }
+                        raw_counts.push(out.primitives.len());
+
+                        let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
+                        ctx.resolve_widget_output(&mut out);
+                        resolved_counts.push(out.primitives.len());
                     }
                 }
             }
         }
-        assert_eq!(counts.len(), 24);
-        assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+        assert_eq!(raw_counts.len(), 24);
+        assert!(raw_counts.windows(2).all(|w| w[0] == w[1]), "{raw_counts:?}");
+        assert!(
+            resolved_counts.windows(2).all(|w| w[0] == w[1]),
+            "{resolved_counts:?}"
+        );
     }
 }

@@ -3,7 +3,7 @@
 //! 原生支持：
 //! - 列标题左/中/右对齐；
 //! - 1px 列间竖分隔线与底部分隔线；
-//! - 独立矢量排序箭头（零字体依赖，基于 [`ShellIcon::ChevronUp`] / [`ShellIcon::ChevronDown`]）；
+//! - 独立矢量排序箭头（零字体依赖，基于 [`FluentIcon::ChevronUp`] / [`FluentIcon::ChevronDown`]）；
 //! - 列右边界 8px 调宽热区（`ResizeEastWest` 光标、`PointerDown/Drag/Up` 实时调宽、双击自适应事件）；
 //! - 每列末尾悬停/点击显示 `⌄` 下拉过滤子热区并派发带锚点矩形的列过滤请求事件；
 //! - 与下方数据列表共享横向滚动偏移 `scroll_x`。
@@ -17,7 +17,9 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{glyphs as emit_glyphs, instance, surface};
-use crate::shell::{ShellIcon, emit_shell_icon_primitives};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+
+use crate::IconDrawCommand;
 use crate::table::SortDir;
 use crate::{ControlState, WidgetOutput};
 
@@ -707,7 +709,8 @@ pub fn emit_column_header_bar_chrome(
     let layout = compute_column_header_layout(desc);
     let z = desc.z;
     let mut primitives = Vec::with_capacity(desc.columns.len() * 6 + 2);
-    let mut payloads = Vec::new();
+    let payloads = Vec::new();
+    let mut icons = Vec::new();
 
     let active_resize_col = state.resizing_column();
 
@@ -754,23 +757,20 @@ pub fn emit_column_header_bar_chrome(
         if let Some(arrow_rect) = cell.sort_arrow_rect {
             if let Some((_, dir)) = desc.sort {
                 let icon = match dir {
-                    SortDir::Ascending => ShellIcon::ChevronUp,
-                    SortDir::Descending => ShellIcon::ChevronDown,
+                    SortDir::Ascending => FluentIcon::ChevronUp,
+                    SortDir::Descending => FluentIcon::ChevronDown,
                 };
                 let arrow_color = if control.disabled {
                     Token::TEXT_DISABLED
                 } else {
                     Token::TEXT_PRIMARY
                 };
-                emit_shell_icon_primitives(
-                    icon,
+                icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(icon),
                     arrow_rect,
-                    arrow_color,
-                    Token::NONE,
-                    z + 2,
-                    &mut primitives,
-                    &mut payloads,
-                );
+                    12.0,
+                    IconRenderOptions::new(arrow_color).with_z(z + 2),
+                ));
             }
         }
 
@@ -803,15 +803,12 @@ pub fn emit_column_header_bar_chrome(
                 } else {
                     Token::TEXT_SECONDARY
                 };
-                emit_shell_icon_primitives(
-                    ShellIcon::ChevronDown,
+                icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::ChevronDown),
                     fr,
-                    chev_color,
-                    btn_bg,
-                    z + 2,
-                    &mut primitives,
-                    &mut payloads,
-                );
+                    12.0,
+                    IconRenderOptions::new(chev_color).with_z(z + 2),
+                ));
             }
         }
 
@@ -864,6 +861,7 @@ pub fn emit_column_header_bar_chrome(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit: (!control.disabled).then(|| HitRegion::new(node, LAYER, u32::from(z), desc.rect)),
         a11y: Some(
             A11yNode::new(Role::Row, "Column Header Bar", desc.rect).disabled(control.disabled),
@@ -1225,13 +1223,10 @@ mod tests {
             == column_header_sub_node(10, ColumnHeaderHitKind::FilterButton(1))
             && h.cursor == Some(CursorKind::Pointer)));
 
-        // 独立排序箭头（2 条曲线段）+ 悬停列过滤 `⌄`（2 条曲线段）均应作为矢量图元发射
-        let curve_count = out
-            .primitives
-            .iter()
-            .filter(|p| p.prim_type() == PrimType::Curve)
-            .count();
-        assert_eq!(curve_count, 4);
+        // 独立排序箭头 + 悬停列过滤 `⌄` 均应作为统一延迟图标指令发射
+        assert_eq!(out.icons.len(), 2);
+        assert_eq!(out.icons[0].source, IconSource::fluent(FluentIcon::ChevronUp));
+        assert_eq!(out.icons[1].source, IconSource::fluent(FluentIcon::ChevronDown));
 
         // 3 条 1px 竖分隔线 + 1 条底部分隔线 = 4 个 Border 子元素
         let border_count = out

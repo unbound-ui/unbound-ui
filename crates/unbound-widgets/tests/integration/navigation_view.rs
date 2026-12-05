@@ -16,39 +16,40 @@ use unbound_widgets::{
     NAVIGATION_VIEW_PANE_PADDING, NAVIGATION_VIEW_PANE_TOGGLE_ID, NAVIGATION_VIEW_SEARCH_BUTTON_ID,
     NAVIGATION_VIEW_SETTINGS_ID, NavigationViewBackButtonVisible, NavigationViewDesc,
     NavigationViewDisplayMode, NavigationViewEvent, NavigationViewItem, NavigationViewMenuItem,
-    NavigationViewPaneDisplayMode, NavigationViewState, PointerPhase, ShellIcon, TextCtx, UiWidget,
+    FluentIcon, IconSource, NavigationViewPaneDisplayMode, NavigationViewState, PointerPhase,
+    TextCtx, UiWidget,
     WidgetInputEvent, emit_navigation_view,
 };
 
 fn sample_desc(rect: Rect, mode: NavigationViewPaneDisplayMode) -> NavigationViewDesc {
     let menu = vec![
         NavigationViewMenuItem::header("Workspace"),
-        NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home").with_icon(ShellIcon::Grid)),
+        NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home").with_icon(FluentIcon::Grid)),
         NavigationViewMenuItem::item(
             NavigationViewItem::new(2, "Collections")
-                .with_icon(ShellIcon::Layers)
+                .with_icon(FluentIcon::Layers)
                 .selects_on_invoked(false)
                 .with_children(vec![
                     NavigationViewMenuItem::item(
-                        NavigationViewItem::new(21, "Notes").with_icon(ShellIcon::Code),
+                        NavigationViewItem::new(21, "Notes").with_icon(FluentIcon::Code),
                     ),
                     NavigationViewMenuItem::item(
                         NavigationViewItem::new(22, "Mail")
-                            .with_icon(ShellIcon::Bolt)
+                            .with_icon(FluentIcon::Bolt)
                             .with_info_badge("3"),
                     ),
                 ]),
         ),
         NavigationViewMenuItem::separator(),
         NavigationViewMenuItem::item(
-            NavigationViewItem::new(3, "Analytics").with_icon(ShellIcon::Chart),
+            NavigationViewItem::new(3, "Analytics").with_icon(FluentIcon::Chart),
         ),
     ];
 
     NavigationViewDesc::new(rect, menu)
         .pane_display_mode(mode)
         .footer_menu_items(vec![NavigationViewMenuItem::item(
-            NavigationViewItem::new(90, "Account").with_icon(ShellIcon::Sliders),
+            NavigationViewItem::new(90, "Account").with_icon(FluentIcon::Sliders),
         )])
         .selected_item(Some(1))
         .header("Home")
@@ -388,7 +389,7 @@ fn pane_collapse_and_expand_animation_keeps_icons_anchored_and_fades_text_monoto
         raster_scale: 1.0,
     };
 
-    // 辅助函数：提取 `Home` 项的 `ShellIcon::Grid` 首个 5.6x5.6 方块反算 `icon_x`，
+    // 辅助函数：提取 `Home` 项的 `FluentIcon::Grid` 延迟图标指令原点 `icon_x`，
     // 以及所有位于文字区（x >= expected_icon_x + 28.0 且在窗格内）的字形平均不透明度与最大右缘。
     let sample_frame = |state: &NavigationViewState, ctx: &mut TextCtx<'_>| {
         let emitted = emit_navigation_view(51, &desc, ControlState::default(), state, ctx);
@@ -400,35 +401,29 @@ fn pane_collapse_and_expand_animation_keeps_icons_anchored_and_fades_text_monoto
             .find(|r| r.item_id() == Some(1))
             .expect("Home row must exist");
 
-        let grid_cell = emitted
+        let grid_cmd = emitted
             .output
-            .primitives
+            .icons
             .iter()
-            .find(|p| {
-                (p.size[0] - 5.6).abs() < 0.05
-                    && (p.size[1] - 5.6).abs() < 0.05
-                    && p.local_pos[1] >= home_row.rect.origin.y
-                    && p.local_pos[1] <= home_row.rect.max().y
+            .find(|cmd| {
+                cmd.source == IconSource::fluent(FluentIcon::Grid)
+                    && cmd.rect.origin.y >= home_row.rect.origin.y
+                    && cmd.rect.origin.y <= home_row.rect.max().y
             })
-            .expect("Home ShellIcon::Grid primitive must be emitted");
-        // ShellIcon::Grid 左上角方块原点为 `c.x - 6.5 = (icon_x + 8.0) - 6.5 = icon_x + 1.5`。
-        let primary_icon_x = grid_cell.local_pos[0] - 1.5;
+            .expect("Home FluentIcon::Grid command must be emitted");
+        let primary_icon_x = grid_cmd.rect.origin.x;
 
         let search_icon_x = emitted.layout.search_rect.and_then(|sr| {
             emitted
                 .output
-                .primitives
+                .icons
                 .iter()
-                .find(|p| {
-                    (p.size[0] - 11.5).abs() < 0.05
-                        && (p.size[1] - 11.5).abs() < 0.05
-                        && p.local_pos[1] >= sr.origin.y
-                        && p.local_pos[1] <= sr.max().y
+                .find(|cmd| {
+                    cmd.source == IconSource::fluent(FluentIcon::Search)
+                        && cmd.rect.origin.y >= sr.origin.y
+                        && cmd.rect.origin.y <= sr.max().y
                 })
-                .map(|p| {
-                    // ShellIcon::Search 外圆原点为 `c.x - 7.5 = (icon_x + 8.0) - 7.5 = icon_x + 0.5`。
-                    p.local_pos[0] - 0.5
-                })
+                .map(|cmd| cmd.rect.origin.x)
         });
 
         let text_glyphs: Vec<(f32, f32)> = emitted
@@ -593,7 +588,7 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
     let many_items: Vec<NavigationViewMenuItem> = (1..=12_u64)
         .map(|i| {
             NavigationViewMenuItem::item(
-                NavigationViewItem::new(i, format!("Section {i}")).with_icon(ShellIcon::Grid),
+                NavigationViewItem::new(i, format!("Section {i}")).with_icon(FluentIcon::Grid),
             )
         })
         .collect();
@@ -768,7 +763,7 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
     let many_items: Vec<NavigationViewMenuItem> = (1..=12_u64)
         .map(|i| {
             NavigationViewMenuItem::item(
-                NavigationViewItem::new(i, format!("Item {i}")).with_icon(ShellIcon::Grid),
+                NavigationViewItem::new(i, format!("Item {i}")).with_icon(FluentIcon::Grid),
             )
         })
         .collect();

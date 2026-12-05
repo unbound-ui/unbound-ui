@@ -282,9 +282,7 @@ mod win32 {
     }
 
     pub fn pick_save(config: &FileDialogConfig) -> Option<PathBuf> {
-        let Some(_com) = ComScope::enter() else {
-            return None;
-        };
+        let _com = ComScope::enter()?;
         // SAFETY: COM 已在本线程初始化，创建系统标准 `FileSaveDialog` 对象。
         let dialog: IFileSaveDialog =
             unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL) }.ok()?;

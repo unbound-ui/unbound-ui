@@ -12,21 +12,20 @@ use unbound_input::{
     parse_shortcut_str, CommandId, CommandRegistry, CursorKind, HitRegion, KeyDisplayDialect,
     KeymapOverrides, ShortcutDisplaySpec, PORTAL_LAYER,
 };
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
-use crate::image::IconDesc;
+use crate::icon_renderer::IconDrawCommand;
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::overlay::OverlayEntry;
 use crate::primitive::{glyphs, instance, surface};
 use crate::scroll::{
     emit_scrollbar, ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc,
 };
-use crate::shell::{
-    emit_shell_icon_primitives, emit_widget_icon_primitives, ShellIcon, WidgetIcon,
-};
+use crate::shell::{push_widget_icon_command, WidgetIcon};
 use crate::shortcut_hint::{emit_shortcut_hint, OverflowPolicy, ShortcutHintDesc};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
@@ -198,7 +197,6 @@ pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) ->
     let has_icon_col = items.iter().any(|item| {
         !item.separator
             && (item.widget_icon != WidgetIcon::None
-                || item.icon.is_some()
                 || item.checked.is_some())
     });
     let base_horizontal = MENU_PANEL_PADDING * 2.0
@@ -345,8 +343,6 @@ pub struct MenuItem {
     pub selected: bool,
     /// 该行是否为危险操作项（使用 `Token::ERROR` 前景色）。
     pub danger: bool,
-    /// 前置图标（若有）。
-    pub icon: Option<IconDesc>,
     /// 统一前置图标槽（支持内置矢量与外部彩色纹理）。
     pub widget_icon: WidgetIcon,
     /// 可勾选行的勾选状态（`Some` 表示可勾选）。
@@ -379,7 +375,6 @@ impl MenuItem {
             separator: false,
             selected: false,
             danger: false,
-            icon: None,
             widget_icon: WidgetIcon::None,
             checked: None,
             is_switch: false,
@@ -404,7 +399,6 @@ impl MenuItem {
             separator: false,
             selected: false,
             danger: false,
-            icon: None,
             widget_icon: WidgetIcon::None,
             checked: Some(checked),
             is_switch: true,
@@ -434,7 +428,6 @@ impl MenuItem {
             separator: false,
             selected: false,
             danger: false,
-            icon: None,
             widget_icon: WidgetIcon::None,
             checked: None,
             is_switch: false,
@@ -459,7 +452,6 @@ impl MenuItem {
             separator: true,
             selected: false,
             danger: false,
-            icon: None,
             widget_icon: WidgetIcon::None,
             checked: None,
             is_switch: false,
@@ -566,13 +558,6 @@ impl MenuItem {
                 item.sync_shortcut(registry, overrides);
             }
         }
-    }
-
-    /// 附加前置图标。
-    #[must_use]
-    pub fn with_icon(mut self, icon: IconDesc) -> Self {
-        self.icon = Some(icon);
-        self
     }
 
     /// 附加统一前置图标（支持内置矢量或外部彩色纹理）。
@@ -883,7 +868,6 @@ impl MenuDesc {
         self.items.iter().any(|item| {
             !item.separator
                 && (item.widget_icon != WidgetIcon::None
-                    || item.icon.is_some()
                     || item.checked.is_some())
         })
     }
@@ -1406,12 +1390,6 @@ pub fn emit_menu_with_rows(
         } else {
             Token::TEXT_PRIMARY
         };
-        let row_bg = if pill_visible {
-            pill_fill
-        } else {
-            Token::OVERLAY_BG
-        };
-
         let label_glyphs = render_row.map_or(&[][..], |r| r.label_glyphs);
         let shortcut_glyphs = render_row.map_or(&[][..], |r| r.shortcut_glyphs);
 
@@ -1439,11 +1417,11 @@ pub fn emit_menu_with_rows(
         }
 
         // 统一前置图标（`16×16`，位于胶囊左侧内缩 10px 处垂直居中）；
-        // 若未设自定义图标且已勾选，则绘制 `ShellIcon::Check`。
+        // 若未设自定义图标且已勾选，则绘制 `FluentIcon::Check`。
         let effective_icon = if item.widget_icon != WidgetIcon::None {
-            item.widget_icon
+            item.widget_icon.clone()
         } else if item.checked == Some(true) {
-            WidgetIcon::Vector(ShellIcon::Check)
+            WidgetIcon::fluent(FluentIcon::Check)
         } else {
             WidgetIcon::None
         };
@@ -1454,15 +1432,14 @@ pub fn emit_menu_with_rows(
                 MENU_ICON_SIZE,
                 MENU_ICON_SIZE,
             );
-            emit_widget_icon_primitives(
-                effective_icon,
+            push_widget_icon_command(
+                &effective_icon,
                 icon_rect,
+                MENU_ICON_SIZE,
                 fg_color,
-                row_bg,
                 item_disabled,
                 row_z,
-                &mut primitives,
-                &mut payloads,
+                &mut out.icons,
             );
         }
 
@@ -1479,15 +1456,14 @@ pub fn emit_menu_with_rows(
             } else {
                 Token::SUBMENU_ARROW
             };
-            emit_shell_icon_primitives(
-                ShellIcon::ChevronRight,
+            out.icons.push(IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::ChevronRight),
                 chevron_rect,
-                arrow_color,
-                row_bg,
-                row_z,
-                &mut primitives,
-                &mut payloads,
-            );
+                MENU_SUBMENU_ARROW_SIZE,
+                IconRenderOptions::new(arrow_color)
+                    .with_disabled(item_disabled)
+                    .with_z(row_z),
+            ));
         } else if !shortcut_glyphs.is_empty() {
             let shortcut_color = if item_disabled {
                 Token::TEXT_DISABLED
@@ -1821,10 +1797,10 @@ mod tests {
         let desc = MenuDesc::new(
             Rect::new(100.0, 100.0, 220.0, 120.0),
             vec![
-                MenuItem::action("Open").with_widget_icon(WidgetIcon::ExternalTexture(61)),
+                MenuItem::action("Open").with_widget_icon(WidgetIcon::external_texture(61)),
                 MenuItem::action("Disabled")
                     .disabled()
-                    .with_widget_icon(WidgetIcon::ExternalTexture(62)),
+                    .with_widget_icon(WidgetIcon::external_texture(62)),
             ],
         );
         let idle = MenuState::new();
@@ -1834,22 +1810,23 @@ mod tests {
         let idle_out = emit_menu(1, 2, &desc, &idle, ControlState::default()).0;
         let hovered_out = emit_menu(1, 2, &desc, &hovered, ControlState::default()).0;
         assert_eq!(idle_out.primitives.len(), hovered_out.primitives.len());
+        assert_eq!(idle_out.icons.len(), hovered_out.icons.len());
 
         let img_enabled = idle_out
-            .primitives
+            .icons
             .iter()
-            .find(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 61)
+            .find(|c| c.source == IconSource::external_texture(61))
             .expect("enabled menu item external icon");
-        assert_eq!(img_enabled.fill_token_or_uv, u32::from(Token::NONE.raw()));
-        assert!((img_enabled.opacity() - 1.0).abs() < 0.01);
+        assert_eq!(img_enabled.options.size, Some(MENU_ICON_SIZE));
+        assert!(!img_enabled.options.disabled);
 
         let img_disabled = idle_out
-            .primitives
+            .icons
             .iter()
-            .find(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 62)
+            .find(|c| c.source == IconSource::external_texture(62))
             .expect("disabled menu item external icon");
-        assert_eq!(img_disabled.fill_token_or_uv, u32::from(Token::NONE.raw()));
-        assert!((img_disabled.opacity() - crate::WINUI_DISABLED_OPACITY).abs() < 0.02);
+        assert_eq!(img_disabled.options.size, Some(MENU_ICON_SIZE));
+        assert!(img_disabled.options.disabled);
     }
 
     #[test]
@@ -1905,7 +1882,7 @@ mod tests {
     fn emit_menu_with_rows_renders_win11_elements_sub_hits_and_constant_count() {
         let items = vec![
             MenuItem::action("Open")
-                .with_widget_icon(WidgetIcon::ExternalTexture(71))
+                .with_widget_icon(WidgetIcon::external_texture(71))
                 .with_shortcut("Ctrl+O"),
             MenuItem::separator(),
             MenuItem::action("Disabled")
@@ -2037,20 +2014,21 @@ mod tests {
                 && p.fill_token_or_uv == u32::from(Token::DIVIDER.raw())
         }));
         let ext_img = idle_out
-            .primitives
+            .icons
             .iter()
-            .find(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 71)
-            .expect("external icon image primitive");
-        assert_eq!(ext_img.fill_token_or_uv, u32::from(Token::NONE.raw()));
+            .find(|c| c.source == IconSource::external_texture(71))
+            .expect("external icon draw command");
+        assert_eq!(ext_img.options.size, Some(MENU_ICON_SIZE));
+        assert!(!ext_img.options.disabled);
     }
 
     #[test]
     fn context_menu_emits_acrylic_backdrop_and_strict_layer_ordering() {
         let items = vec![
-            MenuItem::action("Refresh").with_widget_icon(WidgetIcon::Vector(ShellIcon::Refresh)),
+            MenuItem::action("Refresh").with_widget_icon(WidgetIcon::fluent(FluentIcon::Refresh)),
             MenuItem::action("Settings")
                 .disabled()
-                .with_widget_icon(WidgetIcon::Vector(ShellIcon::Settings)),
+                .with_widget_icon(WidgetIcon::fluent(FluentIcon::Settings)),
         ];
         let mut desc = MenuDesc::context_menu(Rect::new(40.0, 60.0, 220.0, 0.0), items);
         desc.rect = Rect::new(40.0, 60.0, 220.0, desc.content_height());
@@ -2077,23 +2055,18 @@ mod tests {
             u32::from(SubElement::Background as u8)
         );
 
-        // 所有向量图标图元均处于 SubElement::Content 且 z >= row_pill.depth_u16()。
-        let icon_prims: Vec<_> = out
-            .primitives
-            .iter()
-            .filter(|p| {
-                p.fill_token_or_uv == u32::from(Token::TEXT_DISABLED.raw())
-                    || p.border_token_or_tex == u32::from(Token::TEXT_DISABLED.raw())
-            })
-            .collect();
-        assert!(!icon_prims.is_empty());
-        for prim in icon_prims {
-            assert!(prim.depth_u16() >= row_pill.depth_u16());
-            assert_eq!(
-                (prim.prim_type_and_flags >> 16) & 0x7,
-                u32::from(SubElement::Content as u8)
-            );
+        // 所有图标指令的 z 序均 >= row_pill.depth_u16()，且禁用项携带 disabled 标记与 TEXT_DISABLED 令牌。
+        assert_eq!(out.icons.len(), 2);
+        for cmd in &out.icons {
+            assert!(cmd.options.z >= row_pill.depth_u16());
         }
+        let disabled_icon = out
+            .icons
+            .iter()
+            .find(|c| c.source == IconSource::fluent(FluentIcon::Settings))
+            .expect("disabled menu icon command");
+        assert!(disabled_icon.options.disabled);
+        assert_eq!(disabled_icon.options.color, Token::TEXT_DISABLED);
     }
 
     #[test]

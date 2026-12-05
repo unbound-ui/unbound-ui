@@ -32,7 +32,7 @@ use crate::{
     DataColumnSpec, DatePickerDesc, DividerDesc, DividerTokens, DockTab, DockTokens, DockTree,
     DrawerDesc, DrawerSide, DrawerState, EmptyStateDesc, FileDropDesc, FileDropState, FormDesc,
     FormField, FormFieldDesc, GenericDataTableDesc, GenericDataTableState, GizmoDesc,
-    GradientEditorState, GraphNodeDesc, GraphWire, HoverCardDesc, IconDesc, ImageAssetResolver,
+    GradientEditorState, GraphNodeDesc, GraphWire, HoverCardDesc, ImageAssetResolver,
     ImageDesc, LoadingOverlayDesc, MenuBarDesc, MenuBarItem, MenuBarState, MenuBarTokens, MenuDesc,
     MenuItem, MenuState, MinimapDesc, MinimapItem, MinimapState, ModalDesc, NaiveDate,
     NinePatchDesc, NodeGraphState, NumberInputDesc, NumberInputState, PIVOT_HEIGHT,
@@ -138,10 +138,18 @@ fn merge_output(dst: &mut WidgetOutput, mut src: WidgetOutput) {
             }
         }
     }
+    if clip_base != 0 {
+        for cmd in &mut src.icons {
+            if cmd.clip_idx != unbound_gpu::data::CLIP_NONE {
+                cmd.clip_idx = cmd.clip_idx.saturating_add(clip_base);
+            }
+        }
+    }
     dst.primitives.extend(src.primitives);
     dst.payloads.extend(src.payloads);
     dst.clips.extend(src.clips);
     dst.overlays.extend(src.overlays);
+    dst.icons.extend(src.icons);
     if dst.hit.is_none() {
         dst.hit = src.hit;
     } else if let Some(hit) = src.hit {
@@ -488,7 +496,7 @@ where
                     Token::NAV_TEXT
                 };
                 let icon_x = row.rect.origin.x + 12.0 + indent;
-                if let Some(crate::navigation_view::NavigationViewIcon::Shell(shell_icon)) =
+                if let Some(crate::navigation_view::NavigationViewIcon::Shell(fluent_icon)) =
                     item.icon.as_ref()
                 {
                     let icon_r = Rect::new(
@@ -497,15 +505,12 @@ where
                         16.0,
                         16.0,
                     );
-                    crate::shell::emit_shell_icon_primitives(
-                        *shell_icon,
+                    out.icons.push(crate::IconDrawCommand::centered(
+                        unbound_icons::IconSource::fluent(*fluent_icon),
                         icon_r,
-                        ink,
-                        Token::SURFACE_RAISED,
-                        active_z + 1,
-                        &mut out.primitives,
-                        &mut out.payloads,
-                    );
+                        16.0,
+                        unbound_icons::IconRenderOptions::new(ink).with_z(active_z + 1),
+                    ));
                 }
 
                 let text_x = if item.icon.is_some() {
@@ -566,15 +571,12 @@ where
                     16.0,
                     16.0,
                 );
-                crate::shell::emit_shell_icon_primitives(
-                    crate::ShellIcon::Settings,
+                out.icons.push(crate::IconDrawCommand::centered(
+                    unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::Settings),
                     icon_r,
-                    ink,
-                    Token::SURFACE_RAISED,
-                    active_z + 1,
-                    &mut out.primitives,
-                    &mut out.payloads,
-                );
+                    16.0,
+                    unbound_icons::IconRenderOptions::new(ink).with_z(active_z + 1),
+                ));
                 let g =
                     shape_centered_y(shape, "Settings", row.rect, row.rect.origin.x + 40.0, 13.0);
                 push_glyphs(&mut out, &g, ink, active_z + 1);
@@ -1533,13 +1535,6 @@ where
             let resolver = ProbeImageResolver;
             let asset_out = crate::image::emit_image_with_assets(node, &desc, state, &resolver);
             merge_output(&mut out, asset_out);
-            let icon_desc = IconDesc::new(
-                Rect::new(o.x + 8.0, o.y + 8.0, 16.0, 16.0),
-                7,
-                Token::PRIMARY,
-            );
-            let icon_out = crate::image::emit_icon(node, &icon_desc, state);
-            merge_output(&mut out, icon_out);
             // 当无外部纹理图集绑定时，绘制矢量预览占位图以便展厅可见
             out.primitives.push(crate::primitive::outlined(
                 img_r,
@@ -2498,7 +2493,7 @@ where
             let root_out = crate::tree_view::emit_tree_row_with_icon(
                 &desc,
                 &root_row,
-                crate::tree_view::TreeRowIcon::Vector(crate::shell::ShellIcon::FolderOpen),
+                crate::tree_view::TreeRowIcon::fluent(unbound_icons::FluentIcon::FolderOpen),
                 true,
                 state,
                 &root_g,
@@ -2509,9 +2504,9 @@ where
             let child_out = crate::tree_view::emit_tree_row_with_options(
                 &desc,
                 &child_row,
-                crate::tree_view::TreeRowIcon::Vector(crate::shell::ShellIcon::Documents),
+                crate::tree_view::TreeRowIcon::fluent(unbound_icons::FluentIcon::Documents),
                 crate::tree_view::TreeRowOptions::new()
-                    .with_trailing_icon(Some(crate::shell::ShellIcon::Pin)),
+                    .with_trailing_icon(Some(unbound_icons::FluentIcon::Pin)),
                 false,
                 state,
                 &child_g,
@@ -3903,16 +3898,16 @@ where
                 vec![
                     crate::navigation_view::NavigationViewMenuItem::item(
                         crate::navigation_view::NavigationViewItem::new(1, "Home")
-                            .with_icon(crate::ShellIcon::Grid),
+                            .with_icon(unbound_icons::FluentIcon::Grid),
                     ),
                     crate::navigation_view::NavigationViewMenuItem::item(
                         crate::navigation_view::NavigationViewItem::new(2, "Sessions")
-                            .with_icon(crate::ShellIcon::Bolt)
+                            .with_icon(unbound_icons::FluentIcon::Bolt)
                             .with_info_badge("3"),
                     ),
                     crate::navigation_view::NavigationViewMenuItem::item(
                         crate::navigation_view::NavigationViewItem::new(3, "Analytics")
-                            .with_icon(crate::ShellIcon::Chart),
+                            .with_icon(unbound_icons::FluentIcon::Chart),
                     ),
                 ],
             )
@@ -3922,7 +3917,7 @@ where
             .selected_item(Some(selected_id))
             .footer_menu_items(vec![crate::navigation_view::NavigationViewMenuItem::item(
                 crate::navigation_view::NavigationViewItem::new(9, "Account")
-                    .with_icon(crate::ShellIcon::Sliders),
+                    .with_icon(unbound_icons::FluentIcon::Sliders),
             )])
             .label("Component gallery NavigationView");
             let mut nav_state = crate::navigation_view::NavigationViewState::from_desc(&desc);
@@ -4342,7 +4337,7 @@ where
             );
             let desc = crate::settings_card::SettingsCardDesc::new(sc_r, "SettingsCard")
                 .with_description("Configure application behavior and preferences")
-                .with_icon(crate::shell::ShellIcon::Grid)
+                .with_icon(unbound_icons::FluentIcon::Grid)
                 .with_action_label("Enabled")
                 .click_enabled(params.active || variant_idx % 2 == 0);
             let title_r = desc.text_area_rect();
@@ -4395,7 +4390,7 @@ where
             let desc =
                 crate::settings_expander::SettingsExpanderDesc::new(se_r, "SettingsExpander")
                     .with_description("Expandable group with nested setting rows")
-                    .with_icon(crate::shell::ShellIcon::Layers)
+                    .with_icon(unbound_icons::FluentIcon::Layers)
                     .expanded(expanded)
                     .with_items(items);
             let header_r = desc.header_rect();
@@ -4432,36 +4427,32 @@ where
                 0.0,
                 desc.z,
             ));
-            crate::shell::emit_shell_icon_primitives(
-                crate::shell::ShellIcon::Layers,
+            out.icons.push(crate::IconDrawCommand::centered(
+                unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::Layers),
                 desc.icon_rect(),
-                if state.disabled {
+                16.0,
+                unbound_icons::IconRenderOptions::new(if state.disabled {
                     Token::TEXT_DISABLED
                 } else {
                     Token::TEXT_PRIMARY
-                },
-                Token::CARD_BG,
-                desc.z + 1,
-                &mut out.primitives,
-                &mut out.payloads,
-            );
-            crate::shell::emit_shell_icon_primitives(
-                if desc.expanded {
-                    crate::shell::ShellIcon::ChevronUp
+                })
+                .with_z(desc.z + 1),
+            ));
+            out.icons.push(crate::IconDrawCommand::centered(
+                unbound_icons::IconSource::fluent(if desc.expanded {
+                    unbound_icons::FluentIcon::ChevronUp
                 } else {
-                    crate::shell::ShellIcon::ChevronDown
-                },
+                    unbound_icons::FluentIcon::ChevronDown
+                }),
                 desc.chevron_rect(),
-                if state.disabled {
+                12.0,
+                unbound_icons::IconRenderOptions::new(if state.disabled {
                     Token::TEXT_DISABLED
                 } else {
                     Token::TEXT_SECONDARY
-                },
-                Token::CARD_BG,
-                desc.z + 1,
-                &mut out.primitives,
-                &mut out.payloads,
-            );
+                })
+                .with_z(desc.z + 1),
+            ));
             crate::primitive::glyphs(
                 &h_glyphs,
                 if state.disabled {

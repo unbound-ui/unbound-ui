@@ -17,15 +17,16 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::search::{
     SearchCache, SearchConfig, SearchField, SearchMatcher, SearchOutcome, build_highlight_spans,
 };
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_text::{GlyphQuad, TextSpan, TextStyle};
 use unbound_theme::Token;
 
+use crate::icon_renderer::IconDrawCommand;
 use crate::kbd::{KbdDesc, KbdSize, emit_kbd};
 use crate::overlay::{PlacedPopup, Placement, place_anchored_popup};
-use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
-use crate::shell::{IconButtonDesc, ShellIcon, emit_icon_button, emit_shell_icon_primitives};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, TextInputVisual,
@@ -150,8 +151,8 @@ pub struct SearchItem {
     pub group: Option<String>,
     /// 可选右侧快捷键提示文案。
     pub shortcut_hint: Option<String>,
-    /// 可选前导矢量图标。
-    pub leading_icon: Option<ShellIcon>,
+    /// 可选前导 Fluent 图标。
+    pub leading_icon: Option<FluentIcon>,
     /// 是否禁用交互。
     pub disabled: bool,
     /// 候选条目类型。
@@ -224,7 +225,7 @@ impl SearchItem {
             keywords: None,
             group: None,
             shortcut_hint: None,
-            leading_icon: Some(ShellIcon::Plus),
+            leading_icon: Some(FluentIcon::Plus),
             disabled: false,
             kind: SearchItemKind::CustomAdd,
             recency: None,
@@ -259,9 +260,9 @@ impl SearchItem {
         self
     }
 
-    /// 设置前导矢量图标。
+    /// 设置前导 Fluent 图标。
     #[must_use]
-    pub const fn with_leading_icon(mut self, icon: ShellIcon) -> Self {
+    pub const fn with_leading_icon(mut self, icon: FluentIcon) -> Self {
         self.leading_icon = Some(icon);
         self
     }
@@ -741,7 +742,7 @@ impl SearchBoxState {
                 for entry in self.history.iter().take(desc.max_history_display) {
                     out.push(ResolvedSearchItem {
                         item: SearchItem::new(entry.id.clone(), entry.title.clone())
-                            .with_leading_icon(ShellIcon::Refresh),
+                            .with_leading_icon(FluentIcon::Refresh),
                         title_char_ranges: Vec::new(),
                         score: 0,
                         is_history: true,
@@ -1677,16 +1678,67 @@ pub fn emit_search_box(
         && state.edit.text().is_empty();
 
     if collapsed || auto_hidden_collapsed {
-        let icon_desc = IconButtonDesc::new(ShellIcon::Search, desc.label.clone())
-            .with_rect(desc.rect)
-            .radius(SEARCH_BOX_RADIUS);
-        let mut out = emit_icon_button(node, &icon_desc, control);
+        let fill = if control.disabled {
+            Token::NONE
+        } else {
+            match control.phase {
+                crate::PointerPhase::Hovered => Token::CONTROL_HOVER,
+                crate::PointerPhase::Pressed => Token::NAV_SELECTED,
+                crate::PointerPhase::Idle => {
+                    if control.selected {
+                        Token::NAV_SELECTED
+                    } else {
+                        Token::NONE
+                    }
+                }
+            }
+        };
+        let fg = if control.disabled {
+            Token::TEXT_DISABLED
+        } else if control.selected {
+            Token::PRIMARY
+        } else {
+            Token::TEXT_PRIMARY
+        };
+        let primitives = vec![
+            surface(desc.rect, SEARCH_BOX_RADIUS, fill, desc.z),
+            focus_ring(
+            desc.rect.inflate(1.0),
+            SEARCH_BOX_RADIUS + 1.0,
+            Token::FOCUS_RING,
+            2.0,
+            desc.z.saturating_add(2),
+            control.focused,
+        ),
+        ];
+        let icons = vec![IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::Search),
+            desc.rect,
+            16.0,
+            IconRenderOptions::new(fg)
+                .with_disabled(control.disabled)
+                .with_z(desc.z.saturating_add(1)),
+        )];
         let mut a11y = A11yNode::new(Role::ComboBox, desc.label.clone(), desc.rect)
             .clickable()
             .disabled(control.disabled);
         a11y.expanded = Some(false);
-        out.a11y = Some(a11y);
-        return out;
+        return WidgetOutput {
+            primitives,
+            icons,
+            hit: (!control.disabled).then(|| {
+                HitRegion::new(
+                    node,
+                    crate::button::BUTTON_LAYER,
+                    u32::from(desc.z),
+                    desc.rect,
+                )
+                .with_cursor(CursorKind::Pointer)
+            }),
+            a11y: Some(a11y),
+            focusable: !control.disabled,
+            ..Default::default()
+        };
     }
 
     let ti_desc = desc.text_input_desc();
@@ -1708,26 +1760,25 @@ pub fn emit_search_box(
     combo_a11y.expanded = Some(state.open);
     out.a11y = Some(combo_a11y);
 
-    // 左侧放大镜矢量图标。
+    // 左侧放大镜图标。
     let search_icon_rect = Rect::new(
         desc.rect.origin.x + 6.0,
         desc.rect.origin.y + (desc.rect.height() - 16.0) * 0.5,
         16.0,
         16.0,
     );
-    emit_shell_icon_primitives(
-        ShellIcon::Search,
+    out.icons.push(IconDrawCommand::centered(
+        IconSource::fluent(FluentIcon::Search),
         search_icon_rect,
-        if control.disabled {
+        16.0,
+        IconRenderOptions::new(if control.disabled {
             Token::TEXT_DISABLED
         } else {
             Token::TEXT_SECONDARY
-        },
-        Token::CONTROL_FILL,
-        desc.z.saturating_add(1),
-        &mut out.primitives,
-        &mut out.payloads,
-    );
+        })
+        .with_disabled(control.disabled)
+        .with_z(desc.z.saturating_add(1)),
+    ));
 
     // InlineGhost 幽灵后缀字形。
     if desc.completion == CompletionMode::InlineGhost && !visual.ghost_glyphs.is_empty() {
@@ -1740,19 +1791,16 @@ pub fn emit_search_box(
         );
     }
 
-    // 非空查询时渲染右侧清空按钮（ShellIcon::Close）。
+    // 非空查询时渲染右侧清空按钮（FluentIcon::Close）。
     if !state.edit.text().is_empty() && !control.disabled {
         let clear_rect = desc.clear_button_rect();
         let clear_key = search_box_clear_node(node);
-        emit_shell_icon_primitives(
-            ShellIcon::Close,
-            clear_rect.inflate(-4.0),
-            Token::TEXT_SECONDARY,
-            Token::CONTROL_FILL,
-            desc.z.saturating_add(2),
-            &mut out.primitives,
-            &mut out.payloads,
-        );
+        out.icons.push(IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::Close),
+            clear_rect,
+            12.0,
+            IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(desc.z.saturating_add(2)),
+        ));
         out.with_sub_control(
             clear_key,
             HitRegion::new(clear_key, CONTROL_LAYER, u32::from(desc.z) + 2, clear_rect)
@@ -1897,6 +1945,7 @@ fn emit_dropdown_overlay(
         list_viewport.max().y,
     ]));
     let list_prim_start = overlay.primitives.len();
+    let list_icon_start = overlay.icons.len();
 
     for (rel_idx, entry) in resolved[first_visible..last_visible].iter().enumerate() {
         let idx = first_visible + rel_idx;
@@ -1969,15 +2018,12 @@ fn emit_dropdown_overlay(
                 2,
             ));
             if selected {
-                emit_shell_icon_primitives(
-                    ShellIcon::Check,
-                    cb_rect.inflate(-2.0),
-                    Token::ON_PRIMARY,
-                    Token::PRIMARY,
-                    3,
-                    &mut overlay.primitives,
-                    &mut overlay.payloads,
-                );
+                overlay.icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::Check),
+                    cb_rect,
+                    12.0,
+                    IconRenderOptions::new(Token::ON_PRIMARY).with_z(3),
+                ));
             }
             text_left += CHECKBOX_SIZE + 8.0;
         }
@@ -1989,19 +2035,18 @@ fn emit_dropdown_overlay(
                 16.0,
                 16.0,
             );
-            emit_shell_icon_primitives(
-                icon,
+            overlay.icons.push(IconDrawCommand::centered(
+                IconSource::fluent(icon),
                 icon_rect,
-                if entry.item.disabled {
+                16.0,
+                IconRenderOptions::new(if entry.item.disabled {
                     Token::TEXT_DISABLED
                 } else {
                     Token::TEXT_SECONDARY
-                },
-                Token::OVERLAY_BG,
-                2,
-                &mut overlay.primitives,
-                &mut overlay.payloads,
-            );
+                })
+                .with_disabled(entry.item.disabled)
+                .with_z(2),
+            ));
             text_left += 22.0;
         }
 
@@ -2066,15 +2111,12 @@ fn emit_dropdown_overlay(
                 20.0,
             );
             let del_key = search_box_history_delete_node(node, idx);
-            emit_shell_icon_primitives(
-                ShellIcon::Close,
-                del_rect.inflate(-3.0),
-                Token::TEXT_SECONDARY,
-                Token::OVERLAY_BG,
-                3,
-                &mut overlay.primitives,
-                &mut overlay.payloads,
-            );
+            overlay.icons.push(IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::Close),
+                del_rect,
+                12.0,
+                IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(3),
+            ));
             overlay.with_sub_control(
                 del_key,
                 HitRegion::new(del_key, CONTROL_LAYER, 3, del_rect)
@@ -2091,6 +2133,11 @@ fn emit_dropdown_overlay(
     for prim in &mut overlay.primitives[list_prim_start..] {
         if prim.clip_idx == unbound_gpu::CLIP_NONE {
             prim.clip_idx = list_clip_idx;
+        }
+    }
+    for cmd in &mut overlay.icons[list_icon_start..] {
+        if cmd.clip_idx == unbound_gpu::CLIP_NONE {
+            cmd.clip_idx = list_clip_idx;
         }
     }
 

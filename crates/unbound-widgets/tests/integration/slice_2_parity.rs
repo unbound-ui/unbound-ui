@@ -24,7 +24,7 @@ use unbound_widgets::slot_fixture::{
 };
 use unbound_widgets::{
     ControlState, NavigationViewDesc, NavigationViewItem, NavigationViewMenuItem,
-    NavigationViewPaneDisplayMode, NavigationViewState, ShellIcon, TextCtx, emit_navigation_view,
+    NavigationViewPaneDisplayMode, NavigationViewState, FluentIcon, TextCtx, emit_navigation_view,
 };
 
 /// 构造供纯代码级测试使用的测量上下文。
@@ -359,10 +359,10 @@ fn navigation_view_normal_and_disabled_and_focused_states() {
             rect,
             vec![
                 NavigationViewMenuItem::item(
-                    NavigationViewItem::new(1, "Home").with_icon(ShellIcon::Grid),
+                    NavigationViewItem::new(1, "Home").with_icon(FluentIcon::Grid),
                 ),
                 NavigationViewMenuItem::item(
-                    NavigationViewItem::new(2, "Library").with_icon(ShellIcon::Layers),
+                    NavigationViewItem::new(2, "Library").with_icon(FluentIcon::Layers),
                 ),
             ],
         )

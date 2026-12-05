@@ -29,7 +29,8 @@ use unbound_widgets::tabs::{
 };
 use unbound_widgets::text_input::TextEditState;
 use unbound_widgets::title_bar_widget::{TitleBarWidgetDesc, emit_title_bar_widget_with_shaper};
-use unbound_widgets::{ControlState, PointerPhase, ShellIcon, WidgetCatalogId, WidgetOutput};
+use unbound_icons::FluentIcon;
+use unbound_widgets::{ControlState, PointerPhase, WidgetCatalogId, WidgetOutput};
 
 use crate::canvas::{AlignX, AlignY};
 use crate::pages::{DemoCtx, KnobSpec};
@@ -378,16 +379,16 @@ fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         vec![
             NavigationViewMenuItem::header("Workspace"),
             NavigationViewMenuItem::item(
-                NavigationViewItem::new(1, "Home").with_icon(ShellIcon::Grid),
+                NavigationViewItem::new(1, "Home").with_icon(FluentIcon::Grid),
             ),
             NavigationViewMenuItem::item(
                 NavigationViewItem::new(2, "Sessions")
-                    .with_icon(ShellIcon::Bolt)
+                    .with_icon(FluentIcon::Bolt)
                     .with_info_badge("3"),
             ),
             NavigationViewMenuItem::separator(),
             NavigationViewMenuItem::item(
-                NavigationViewItem::new(3, "Analytics").with_icon(ShellIcon::Chart),
+                NavigationViewItem::new(3, "Analytics").with_icon(FluentIcon::Chart),
             ),
         ],
     )
@@ -403,7 +404,7 @@ fn render_navigation_view(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     .selected_item(Some(selected_item_id))
     .hovered_item(hovered_item)
     .footer_menu_items(vec![NavigationViewMenuItem::item(
-        NavigationViewItem::new(9, "Account").with_icon(ShellIcon::Sliders),
+        NavigationViewItem::new(9, "Account").with_icon(FluentIcon::Sliders),
     )])
     .label("Component gallery NavigationView");
 

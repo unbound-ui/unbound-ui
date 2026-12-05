@@ -12,20 +12,20 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::{PrimType, SubElement};
 use unbound_gpu::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion, KeyDisplayDialect, Shape, ShortcutDisplaySpec};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 use unbound_world::virtualize::{TreeRow, VirtualTree, WindowUpdate};
 
 use crate::ergonomics::TextCtx;
+use crate::icon_renderer::IconDrawCommand;
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::primitive::{curve_stroke, focus_ring, glyphs, instance, outlined};
 use crate::scroll::{
     emit_scrollbar, ScrollBarDesc, ScrollBarOutput, ScrollPointerEvent, ScrollState, ScrollViewDesc,
 };
-use crate::shell::{
-    emit_shell_icon_primitives, emit_widget_icon_primitives, ShellIcon, WidgetIcon,
-};
+use crate::shell::{push_widget_icon_command, WidgetIcon};
 use crate::shortcut_hint::{
     emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
 };
@@ -76,8 +76,8 @@ const TREE_SHORTCUT_GAP: f32 = 8.0;
 /// 树形行节点级扩展展示选项（右侧尾缀图标槽、展开箭头显隐覆盖与行尾快捷键提示）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TreeRowOptions {
-    /// 可选右侧尾缀图标（例如固定快捷项的 [`ShellIcon::Pin`]）。
-    pub trailing_icon: Option<ShellIcon>,
+    /// 可选右侧尾缀图标（例如固定快捷项的 [`FluentIcon::Pin`]）。
+    pub trailing_icon: Option<FluentIcon>,
     /// 是否强制隐藏该节点的展开/折叠箭头（即使 `has_children == true` 也不渲染 `>` 箭头与切换热区）。
     pub hide_expand_chevron: bool,
     /// 可选行尾快捷键提示规格（默认 `None`，未设置时不渲染且不增加图元）。
@@ -100,7 +100,7 @@ impl TreeRowOptions {
 
     /// 配置右侧尾缀图标。
     #[must_use]
-    pub fn with_trailing_icon(mut self, icon: Option<ShellIcon>) -> Self {
+    pub fn with_trailing_icon(mut self, icon: Option<FluentIcon>) -> Self {
         self.trailing_icon = icon;
         self
     }
@@ -319,8 +319,8 @@ pub struct TreeViewState {
     pub pending_events: Vec<TreeViewEvent>,
     /// 按 `occurrence_key` 索引的行前置图标表。
     pub row_icons: FxHashMap<u64, TreeRowIcon>,
-    /// 按 `occurrence_key` 索引的行右侧尾缀图标表（例如固定项的 [`ShellIcon::Pin`]）。
-    pub row_trailing_icons: FxHashMap<u64, ShellIcon>,
+    /// 按 `occurrence_key` 索引的行右侧尾缀图标表（例如固定项的 [`FluentIcon::Pin`]）。
+    pub row_trailing_icons: FxHashMap<u64, FluentIcon>,
     /// 按 `occurrence_key` 索引的行尾快捷键提示规格表。
     pub row_shortcuts: FxHashMap<u64, ShortcutDisplaySpec>,
     /// 强制隐藏展开/折叠箭头的出现键集合。
@@ -402,12 +402,12 @@ impl TreeViewState {
     pub fn row_icon(&self, occurrence_key: u64) -> TreeRowIcon {
         self.row_icons
             .get(&occurrence_key)
-            .copied()
+            .cloned()
             .unwrap_or(TreeRowIcon::None)
     }
 
-    /// 设置或清除指定行的右侧尾缀图标（例如固定快捷项的 [`ShellIcon::Pin`]）。
-    pub fn set_row_trailing_icon(&mut self, occurrence_key: u64, icon: Option<ShellIcon>) {
+    /// 设置或清除指定行的右侧尾缀图标（例如固定快捷项的 [`FluentIcon::Pin`]）。
+    pub fn set_row_trailing_icon(&mut self, occurrence_key: u64, icon: Option<FluentIcon>) {
         if let Some(icon) = icon {
             self.row_trailing_icons.insert(occurrence_key, icon);
         } else {
@@ -417,7 +417,7 @@ impl TreeViewState {
 
     /// 查询指定行的右侧尾缀图标。
     #[must_use]
-    pub fn row_trailing_icon(&self, occurrence_key: u64) -> Option<ShellIcon> {
+    pub fn row_trailing_icon(&self, occurrence_key: u64) -> Option<FluentIcon> {
         self.row_trailing_icons.get(&occurrence_key).copied()
     }
 
@@ -1338,7 +1338,7 @@ pub fn emit_tree_row(
     )
 }
 
-/// 输出带前置图标槽的单行树节点（支持 `Vector(ShellIcon)` 与 `ExternalTexture(u64)` 双通道，
+/// 输出带前置图标槽的单行树节点（支持 `FluentIcon` 与 `ExternalTexture(u64)` 等统一图标源，
 /// 并在 24 态交互组合下保持图元数严格恒定）。
 #[must_use]
 pub fn emit_tree_row_with_icon(
@@ -1608,15 +1608,16 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     } else {
         tokens.text
     };
-    emit_widget_icon_primitives(
-        icon,
+    let mut icons = Vec::new();
+    let has_icon = icon != TreeRowIcon::None;
+    push_widget_icon_command(
+        &icon,
         icon_rect,
+        TREE_ICON_SIZE,
         icon_color,
-        fill,
         disabled,
         row_z,
-        &mut primitives,
-        &mut payloads,
+        &mut icons,
     );
 
     if let Some(trailing_icon) = options.trailing_icon {
@@ -1626,20 +1627,18 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         } else {
             tokens.arrow
         };
-        emit_shell_icon_primitives(
-            trailing_icon,
+        icons.push(IconDrawCommand::centered(
+            IconSource::fluent(trailing_icon),
             trailing_rect,
-            trailing_color,
-            fill,
-            row_z,
-            &mut primitives,
-            &mut payloads,
-        );
+            TREE_TRAILING_ICON_SIZE,
+            IconRenderOptions::new(trailing_color)
+                .with_disabled(disabled)
+                .with_z(row_z),
+        ));
     }
 
     let mut shortcut_a11y = String::new();
     if let Some(spec) = options.shortcut.as_ref().filter(|s| !s.is_empty()) {
-        let has_icon = icon != TreeRowIcon::None;
         let has_trailing = options.trailing_icon.is_some();
         let avail_w =
             tree_row_shortcut_available_width(desc, row.row.depth, has_icon, has_trailing);
@@ -1729,6 +1728,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
@@ -1881,7 +1881,6 @@ pub fn emit_tree_scrollbar(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::ShellIcon;
 
     fn root(id: u64) -> TreeRow {
         TreeRow::new(id, 0, true)
@@ -1908,11 +1907,11 @@ mod tests {
     #[test]
     fn tree_row_trailing_icon_and_hidden_expand_chevron_work_per_node() {
         let mut state = state();
-        state.set_row_trailing_icon(1, Some(ShellIcon::Pin));
+        state.set_row_trailing_icon(1, Some(FluentIcon::Pin));
         state.set_row_hide_expand_chevron(1, true);
 
         let opts1 = state.row_options(1);
-        assert_eq!(opts1.trailing_icon, Some(ShellIcon::Pin));
+        assert_eq!(opts1.trailing_icon, Some(FluentIcon::Pin));
         assert!(opts1.hide_expand_chevron);
         assert_eq!(state.row_options(2), TreeRowOptions::default());
 
@@ -1924,7 +1923,7 @@ mod tests {
         let pinned_out = emit_tree_row_with_options(
             &desc,
             &rows[0],
-            TreeRowIcon::Vector(ShellIcon::Folder),
+            TreeRowIcon::fluent(FluentIcon::Folder),
             opts1,
             false,
             ControlState::default(),
@@ -1948,11 +1947,13 @@ mod tests {
         assert!(trailing_rect.origin.x > rows[0].rect.center().x);
         assert!(trailing_rect.max().x <= rows[0].rect.max().x);
         assert!(
-            pinned_out.primitives.iter().any(|p| {
-                let cx = p.local_pos[0] + p.size[0] * 0.5;
-                cx >= trailing_rect.origin.x - 4.0 && cx <= trailing_rect.max().x + 4.0
+            pinned_out.icons.iter().any(|c| {
+                c.source == IconSource::fluent(FluentIcon::Pin)
+                    && c.options.size == Some(TREE_TRAILING_ICON_SIZE)
+                    && c.rect.center().x >= trailing_rect.origin.x - 1.0
+                    && c.rect.center().x <= trailing_rect.max().x + 1.0
             }),
-            "trailing Pin icon primitives must be emitted in the trailing icon rect"
+            "trailing Pin icon command must be emitted in the trailing icon rect"
         );
 
         // 存在尾缀图标时标签可用宽度应严格小于无尾缀图标
@@ -1964,7 +1965,7 @@ mod tests {
         let normal_out = emit_tree_row_with_options(
             &desc,
             &rows[1],
-            TreeRowIcon::Vector(ShellIcon::Folder),
+            TreeRowIcon::fluent(FluentIcon::Folder),
             state.row_options(2),
             false,
             ControlState::default(),
@@ -2245,8 +2246,8 @@ mod tests {
         assert!((desc.row_height - TREE_ROW_COMPACT).abs() < f32::EPSILON);
 
         let mut state = TreeViewState::new_with_density(TreeViewDensity::Compact);
-        state.set_row_icon(1, TreeRowIcon::Vector(ShellIcon::Folder));
-        state.set_row_icon(2, TreeRowIcon::ExternalTexture(77));
+        state.set_row_icon(1, TreeRowIcon::fluent(FluentIcon::Folder));
+        state.set_row_icon(2, TreeRowIcon::external_texture(77));
         state.rebuild(&[root(1), root(2)], children);
         let rows = state.rows(&desc);
         assert_eq!(rows.len(), 2);
@@ -2269,7 +2270,7 @@ mod tests {
             &[],
             TreeViewTokens::navigation_pane(),
         );
-        assert!(vec_out.primitives.len() > base_out.primitives.len());
+        assert!(vec_out.icons.len() > base_out.icons.len());
 
         let tex_out = emit_tree_row_with_icon(
             &desc,
@@ -2281,9 +2282,9 @@ mod tests {
             TreeViewTokens::navigation_pane(),
         );
         assert!(tex_out
-            .primitives
+            .icons
             .iter()
-            .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 77));
+            .any(|c| c.source == IconSource::external_texture(77)));
     }
 
     #[test]
@@ -2298,13 +2299,13 @@ mod tests {
         let tokens = TreeViewTokens::navigation_pane();
         for icon in [
             TreeRowIcon::None,
-            TreeRowIcon::Vector(ShellIcon::Folder),
-            TreeRowIcon::ExternalTexture(42),
+            TreeRowIcon::fluent(FluentIcon::Folder),
+            TreeRowIcon::external_texture(42),
         ] {
             let base = emit_tree_row_with_icon(
                 &desc,
                 &row,
-                icon,
+                icon.clone(),
                 false,
                 ControlState::default(),
                 &[],
@@ -2329,7 +2330,7 @@ mod tests {
                             let count = emit_tree_row_with_icon(
                                 &desc,
                                 &row,
-                                icon,
+                                icon.clone(),
                                 selected,
                                 control,
                                 &[],
@@ -2551,8 +2552,8 @@ mod tests {
 
     #[test]
     fn tree_row_icon_alias_uses_token_none_and_disabled_opacity_for_external_texture() {
-        let icon: TreeRowIcon = WidgetIcon::ExternalTexture(88);
-        assert_eq!(icon, TreeRowIcon::ExternalTexture(88));
+        let icon: TreeRowIcon = WidgetIcon::external_texture(88);
+        assert_eq!(icon, TreeRowIcon::external_texture(88));
 
         let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 140.0))
             .with_density(TreeViewDensity::Compact);
@@ -2566,7 +2567,7 @@ mod tests {
         let normal = emit_tree_row_with_icon(
             &desc,
             &row,
-            icon,
+            icon.clone(),
             false,
             ControlState::default(),
             &[],
@@ -2618,8 +2619,8 @@ mod tests {
         let row_out = emit_tree_row_with_options(
             &desc,
             &row,
-            TreeRowIcon::Vector(ShellIcon::FolderOpen),
-            TreeRowOptions::new().with_trailing_icon(Some(ShellIcon::Pin)),
+            TreeRowIcon::fluent(FluentIcon::FolderOpen),
+            TreeRowOptions::new().with_trailing_icon(Some(FluentIcon::Pin)),
             true,
             ControlState {
                 phase: PointerPhase::Hovered,
@@ -2643,6 +2644,10 @@ mod tests {
                 (prim.prim_type_and_flags >> 16) & 0x7,
                 u32::from(SubElement::Content as u8)
             );
+        }
+        assert_eq!(row_out.icons.len(), 2);
+        for cmd in &row_out.icons {
+            assert!(cmd.options.z >= capsule.depth_u16());
         }
     }
 

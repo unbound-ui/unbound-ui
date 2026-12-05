@@ -1222,11 +1222,10 @@ mod win32 {
             let mut len = buf.len() as u32;
             if unsafe { query_name(handle, 0, buf.as_mut_ptr(), &mut len) }.as_bool() && len > 0 {
                 let full = String::from_utf16_lossy(&buf[..len as usize]);
-                let file_name = std::path::Path::new(&full)
+                std::path::Path::new(&full)
                     .file_name()
                     .and_then(|s| s.to_str())
-                    .map(str::to_string);
-                file_name
+                    .map(str::to_string)
             } else {
                 None
             }

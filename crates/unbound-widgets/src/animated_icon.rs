@@ -1,23 +1,23 @@
 //! 动态矢量图标（`AnimatedIcon`）。
 //!
-//! 对齐 WinUI 3 `AnimatedIcon`：以静止关键帧形式呈现 3 条水平菜单/方向矢量线，
-//! 随交互状态切换主题色令牌，并在 24 态下维持恒定图元数。
+//! 对齐 WinUI 3 `AnimatedIcon`：通过统一图标渲染管线发射 [`IconDrawCommand`]，
+//! 按 [`AnimatedIconPreset`]、`progress` 与 `reduced_motion` 渲染解析曲线动态图标，
+//! 在 24 态下维持恒定图元与图标指令数。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_icons::{AnimatedIconPreset, AnimatedIconSource};
+use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, focus_ring, outlined};
+use crate::icon_renderer::IconDrawCommand;
+use crate::primitive::{focus_ring, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 图标容器圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const ICON_RADIUS: f32 = 4.0;
-/// 矢量线条粗细（逻辑像素）。
-const STROKE_THICKNESS: f32 = 1.75;
 
 /// 动态矢量图标描述符。
 #[derive(Clone, Debug, PartialEq)]
@@ -99,7 +99,7 @@ fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射动态矢量图标图元（3 条矢量线 + 背景容器 + 焦点环）。
+/// 发射动态矢量图标容器图元与延迟图标绘制指令。
 #[must_use]
 pub fn emit_animated_icon(
     node: u64,
@@ -111,26 +111,6 @@ pub fn emit_animated_icon(
     let hovered = !disabled && state.phase == PointerPhase::Hovered;
     let pressed = !disabled && state.phase == PointerPhase::Pressed;
 
-    let bg = if disabled {
-        Token::CONTROL_DISABLED_BG
-    } else if state.selected {
-        Token::PRIMARY_SOFT
-    } else if pressed {
-        Token::PRESSED
-    } else if hovered {
-        Token::CONTROL_HOVER
-    } else {
-        Token::CONTROL_FILL
-    };
-    let border = if disabled {
-        Token::CONTROL_DISABLED_BORDER
-    } else if state.selected {
-        Token::PRIMARY
-    } else if hovered || pressed {
-        Token::INPUT_BORDER_HOVER
-    } else {
-        Token::CONTROL_STROKE
-    };
     let stroke_color = if disabled {
         Token::TEXT_DISABLED
     } else if state.selected || pressed {
@@ -141,69 +121,47 @@ pub fn emit_animated_icon(
         Token::TEXT_PRIMARY
     };
 
-    let mut primitives = Vec::with_capacity(5);
-    let mut payloads = Vec::new();
+    let optical_size = (desc.rect.width().min(desc.rect.height()) * 0.75).max(1.0);
+    let anim_source = AnimatedIconSource {
+        preset: desc.preset,
+        progress: desc.progress.clamp(0.0, 1.0),
+        reduced_motion: desc.reduced_motion,
+    };
+    let opts = IconRenderOptions::new(stroke_color)
+        .with_disabled(disabled)
+        .with_reduced_motion(desc.reduced_motion)
+        .with_z(base_z.saturating_add(1));
 
-    let _ = (bg, border);
-    primitives.push(outlined(
+    let primitives = vec![
+        outlined(
+            desc.rect,
+            ICON_RADIUS,
+            Token::NONE,
+            Token::NONE,
+            0.0,
+            0.0,
+            base_z,
+        ),
+        focus_ring(
+            desc.rect,
+            ICON_RADIUS,
+            Token::FOCUS_RING,
+            2.0,
+            base_z.saturating_add(2),
+            state.focused && !disabled,
+        ),
+    ];
+    let icons = vec![IconDrawCommand::centered(
+        IconSource::Animated(anim_source),
         desc.rect,
-        ICON_RADIUS,
-        Token::NONE,
-        Token::NONE,
-        0.0,
-        0.0,
-        base_z,
-    ));
-
-    let cx = desc.rect.origin.x + desc.rect.width() * 0.5;
-    let cy = desc.rect.origin.y + desc.rect.height() * 0.5;
-    let half_w = (desc.rect.width() * 0.28).max(4.0);
-    let step_y = (desc.rect.height() * 0.18).max(3.0);
-    let eff = AnimatedIconSource::new(desc.preset, desc.progress).with_reduced_motion(desc.reduced_motion).effective_progress(false);
-    let shift = eff * (half_w * 0.35);
-    let glyph_z = base_z.saturating_add(1);
-
-    // 上、中、下 3 条水平菜单/方向矢量线，随关键帧进度微调端点。
-    curve_stroke(
-        [cx - half_w + shift, cy - step_y],
-        [cx + half_w, cy - step_y],
-        STROKE_THICKNESS,
-        stroke_color,
-        glyph_z,
-        &mut primitives,
-        &mut payloads,
-    );
-    curve_stroke(
-        [cx - half_w, cy],
-        [cx + half_w, cy],
-        STROKE_THICKNESS,
-        stroke_color,
-        glyph_z,
-        &mut primitives,
-        &mut payloads,
-    );
-    curve_stroke(
-        [cx - half_w + shift, cy + step_y],
-        [cx + half_w, cy + step_y],
-        STROKE_THICKNESS,
-        stroke_color,
-        glyph_z,
-        &mut primitives,
-        &mut payloads,
-    );
-
-    primitives.push(focus_ring(
-        desc.rect,
-        ICON_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(2),
-        state.focused && !disabled,
-    ));
+        optical_size,
+        opts,
+    )];
 
     WidgetOutput {
         primitives,
-        payloads,
+        payloads: Vec::new(),
+        icons,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect)
                 .with_shape(Shape::Rounded {
@@ -219,23 +177,53 @@ pub fn emit_animated_icon(
 
 #[cfg(test)]
 mod tests {
+    use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, IconAtlas, IconSource};
     use unbound_math::Rect;
+    use unbound_theme::Token;
 
-    use crate::animated_icon::{emit_animated_icon, AnimatedIconDesc};
+    use crate::animated_icon::{AnimatedIconDesc, emit_animated_icon};
+    use crate::icon_renderer::IconEmitContext;
     use crate::{ControlState, PointerPhase};
 
     #[test]
-    fn default_parity_emits_three_vector_lines() {
-        let desc = AnimatedIconDesc::default_parity(Rect::new(0.0, 0.0, 36.0, 36.0));
-        let output = emit_animated_icon(1, &desc, ControlState::default());
+    fn emits_animated_icon_command_and_resolves_to_curve_primitives() {
+        let desc = AnimatedIconDesc::default_parity(Rect::new(0.0, 0.0, 36.0, 36.0))
+            .with_preset(AnimatedIconPreset::MenuToBack)
+            .with_progress(0.5);
+        let mut output = emit_animated_icon(1, &desc, ControlState::default());
+
+        assert_eq!(output.primitives.len(), 2);
+        assert_eq!(output.icons.len(), 1);
+        let cmd = &output.icons[0];
+        assert_eq!(
+            cmd.source,
+            IconSource::Animated(AnimatedIconSource {
+                preset: AnimatedIconPreset::MenuToBack,
+                progress: 0.5,
+                reduced_motion: false,
+            })
+        );
+        assert_eq!(cmd.options.size, Some(27.0));
+        assert!(!cmd.options.disabled);
+        assert_eq!(cmd.options.color, Token::TEXT_PRIMARY);
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
+        ctx.resolve_widget_output(&mut output);
+        assert!(output.icons.is_empty());
         assert_eq!(output.primitives.len(), 5);
         assert_eq!(output.payloads.len(), 3);
     }
 
     #[test]
-    fn primitive_count_is_constant_across_24_states() {
+    fn primitive_and_icon_counts_are_constant_across_24_states() {
         let desc = AnimatedIconDesc::default_parity(Rect::new(0.0, 0.0, 36.0, 36.0));
-        let mut counts = Vec::with_capacity(24);
+        let mut raw_counts = Vec::with_capacity(24);
+        let mut resolved_counts = Vec::with_capacity(24);
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+
         for phase in [
             PointerPhase::Idle,
             PointerPhase::Hovered,
@@ -250,12 +238,26 @@ mod tests {
                             disabled,
                             selected,
                         };
-                        counts.push(emit_animated_icon(1, &desc, state).primitives.len());
+                        let mut out = emit_animated_icon(1, &desc, state);
+                        assert_eq!(out.icons.len(), 1);
+                        assert_eq!(out.icons[0].options.disabled, disabled);
+                        if disabled {
+                            assert_eq!(out.icons[0].options.color, Token::TEXT_DISABLED);
+                        }
+                        raw_counts.push(out.primitives.len());
+
+                        let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
+                        ctx.resolve_widget_output(&mut out);
+                        resolved_counts.push(out.primitives.len());
                     }
                 }
             }
         }
-        assert_eq!(counts.len(), 24);
-        assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+        assert_eq!(raw_counts.len(), 24);
+        assert!(raw_counts.windows(2).all(|w| w[0] == w[1]), "{raw_counts:?}");
+        assert!(
+            resolved_counts.windows(2).all(|w| w[0] == w[1]),
+            "{resolved_counts:?}"
+        );
     }
 }

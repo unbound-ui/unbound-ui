@@ -28,7 +28,8 @@ use unbound_widgets::checkbox::{CheckState, CheckboxDesc};
 use unbound_widgets::modal::{MODAL_ACTION_GAP, MODAL_BORDER_WIDTH, MODAL_RADIUS, MODAL_SHADOW};
 use unbound_widgets::overlay::OverlayEntry;
 use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
-use unbound_widgets::shell::{IconButtonDesc, ShellIcon};
+use unbound_icons::FluentIcon;
+use unbound_widgets::shell::IconButtonDesc;
 use unbound_widgets::{
     AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
 };
@@ -1730,7 +1731,7 @@ impl<'a> ViewBuilder<'a> {
                             hdr.spacer(mix_key(modal.key, 4));
                         }
                         if modal.show_close_button {
-                            let mut close_btn = IconButtonDesc::new(ShellIcon::Close, "Close")
+                            let mut close_btn = IconButtonDesc::new(FluentIcon::Close, "Close")
                                 .size(28.0)
                                 .radius(4.0);
                             close_btn.background = Token::OVERLAY_BG;

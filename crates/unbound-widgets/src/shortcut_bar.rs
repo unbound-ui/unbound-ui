@@ -23,7 +23,9 @@ use crate::ergonomics::{AlignX, AlignY, TextCtx, WidgetInputEvent};
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::overlay::{place_anchored_popup_detailed, Placement};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, outlined, surface};
-use crate::shell::{emit_shell_icon_primitives, ShellIcon};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+
+use crate::IconDrawCommand;
 use crate::shortcut_hint::{emit_shortcut_hint, ShortcutHintDesc, ShortcutHintLayout};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, OverlaySurface, PointerPhase, WidgetOutput};
@@ -1077,6 +1079,7 @@ fn emit_shortcut_bar_inner(
     let layout = desc.compute_layout(text_ctx.as_deref_mut());
     let mut primitives = Vec::with_capacity(8 + layout.visible_items.len() * 6);
     let mut payloads = Vec::new();
+    let mut icons = Vec::new();
     let mut sub_hits = Vec::new();
     let r = desc.rect;
     let z = desc.z;
@@ -1211,17 +1214,15 @@ fn emit_shortcut_bar_inner(
                 }
             }
             None => {
-                // 极窄 `Icon` 态：绘制矢量键盘图标。
+                // 极窄 `Icon` 态：绘制统一键盘图标。
                 let icon_box = ov_rect.inset(2.0);
-                emit_shell_icon_primitives(
-                    ShellIcon::Keyboard,
+                let optical_size = icon_box.width().min(icon_box.height()).clamp(12.0, 16.0);
+                icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::Keyboard),
                     icon_box,
-                    ov_fg,
-                    ov_bg,
-                    z + 2,
-                    &mut primitives,
-                    &mut payloads,
-                );
+                    optical_size,
+                    IconRenderOptions::new(ov_fg).with_z(z + 2),
+                ));
             }
         }
 
@@ -1307,6 +1308,7 @@ fn emit_shortcut_bar_inner(
     WidgetOutput {
         primitives,
         payloads,
+        icons,
         overlays: overlays.into(),
         hit: (!control.disabled)
             .then(|| HitRegion::new(node, LAYER, u32::from(z), r).with_cursor(CursorKind::Pointer)),

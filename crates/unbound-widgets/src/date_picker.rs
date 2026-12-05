@@ -18,7 +18,9 @@ use unbound_theme::Token;
 use crate::primitive::{
     curve_stroke, focus_ring, glyphs as emit_glyphs, instance, outlined, surface,
 };
-use crate::shell::{emit_shell_icon_primitives, ShellIcon};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+
+use crate::IconDrawCommand;
 use crate::switch::CONTROL_LAYER;
 use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput};
 
@@ -1582,7 +1584,7 @@ pub fn emit_calendar_view(
         &mut out.payloads,
     );
 
-    // 3. 右上角上下翻页按钮（ADR-0033：优先符号字体，不可用时回退 ShellIcon::ChevronUp / ChevronDown）
+    // 3. 右上角上下翻页按钮（ADR-0033：优先符号字体，不可用时回退 FluentIcon::ChevronUp / ChevronDown）
     let prev_rect = desc.prev_rect();
     let next_rect = desc.next_rect();
     let prev_enabled = !disabled && state.can_page_prev();
@@ -1593,14 +1595,14 @@ pub fn emit_calendar_view(
             prev_enabled,
             state.hovered_target == Some(CalendarHitTarget::PrevButton),
             CALENDAR_CHEVRON_UP_GLYPH,
-            ShellIcon::ChevronUp,
+            FluentIcon::ChevronUp,
         ),
         (
             next_rect,
             next_enabled,
             state.hovered_target == Some(CalendarHitTarget::NextButton),
             CALENDAR_CHEVRON_DOWN_GLYPH,
-            ShellIcon::ChevronDown,
+            FluentIcon::ChevronDown,
         ),
     ];
     for (btn_rect, enabled, hovered, glyph, fallback_icon) in nav_buttons {
@@ -1628,7 +1630,7 @@ pub fn emit_calendar_view(
         );
         // WinUI 3 翻页键是实心三角（不是细线 Chevron）。宿主提供符号字体时优先用
         // Unicode 实心三角；显式禁用符号字体时保持原有 Chevron → 矢量回退链。
-        let triangle = if fallback_icon == ShellIcon::ChevronUp {
+        let triangle = if fallback_icon == FluentIcon::ChevronUp {
             "\u{25B2}"
         } else {
             "\u{25BC}"
@@ -1651,15 +1653,12 @@ pub fn emit_calendar_view(
         } else if let Some(quads) = text.shape_symbol_glyph(glyph, icon_rect, 12.0) {
             emit_glyphs(&quads, ink, z + 2, &mut out.primitives, &mut out.payloads);
         } else {
-            emit_shell_icon_primitives(
-                fallback_icon,
+            out.icons.push(IconDrawCommand::centered(
+                IconSource::fluent(fallback_icon),
                 icon_rect,
-                ink,
-                Token::SURFACE,
-                z + 2,
-                &mut out.primitives,
-                &mut out.payloads,
-            );
+                icon_size,
+                IconRenderOptions::new(ink).with_z(z + 2),
+            ));
         }
     }
 
@@ -2250,15 +2249,15 @@ pub fn emit_calendar(
         z + 1,
     ));
 
-    // 使用 ShellIcon::ChevronUp / ChevronDown 矢量图标替代历史水平线段。
+    // 使用 FluentIcon::ChevronUp / ChevronDown 统一矢量图标替代历史水平线段。
     let nav_ink = if disabled {
         Token::TEXT_DISABLED
     } else {
         Token::TEXT_PRIMARY
     };
     for (btn_rect, icon) in [
-        (desc.prev_rect(), ShellIcon::ChevronUp),
-        (desc.next_rect(), ShellIcon::ChevronDown),
+        (desc.prev_rect(), FluentIcon::ChevronUp),
+        (desc.next_rect(), FluentIcon::ChevronDown),
     ] {
         let icon_size = (btn_rect.size.x.min(btn_rect.size.y) * 0.55).clamp(12.0, 16.0);
         let icon_rect = Rect::new(
@@ -2267,15 +2266,12 @@ pub fn emit_calendar(
             icon_size,
             icon_size,
         );
-        emit_shell_icon_primitives(
-            icon,
+        out.icons.push(IconDrawCommand::centered(
+            IconSource::fluent(icon),
             icon_rect,
-            nav_ink,
-            Token::SURFACE,
-            z + 2,
-            &mut out.primitives,
-            &mut out.payloads,
-        );
+            icon_size,
+            IconRenderOptions::new(nav_ink).with_z(z + 2),
+        ));
     }
 
     for (index, cell) in state.cells().iter().enumerate() {

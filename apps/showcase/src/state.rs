@@ -24,9 +24,10 @@ use unbound_platform::{
 use unbound_widgets::curve_editor::CurveEditorState;
 use unbound_widgets::progress::ProgressState;
 use unbound_widgets::text_input::TextEditState;
+use unbound_icons::FluentIcon;
 use unbound_widgets::{
     CalendarSelectionMode, CalendarState, ControlCategory, ControlClass, ControlOrigin,
-    ControlRoadmap, DatePickerDesc, NaiveDate, SearchBoxState, SearchItem, ShellIcon,
+    ControlRoadmap, DatePickerDesc, NaiveDate, SearchBoxState, SearchItem,
     WidgetCatalogId,
 };
 use unbound_world::virtualize::{VirtualList, WindowUpdate};
@@ -1657,7 +1658,7 @@ pub fn build_showcase_search_items(locale: Locale, component_prefix: &str) -> Ve
                 .with_subtitle(subtitle)
                 .with_keywords(keywords)
                 .with_group("Pages")
-                .with_leading_icon(ShellIcon::Layers),
+                .with_leading_icon(FluentIcon::Layers),
         );
     }
 
@@ -1674,7 +1675,7 @@ pub fn build_showcase_search_items(locale: Locale, component_prefix: &str) -> Ve
                 .with_subtitle(subtitle)
                 .with_keywords(keywords)
                 .with_group("Components")
-                .with_leading_icon(ShellIcon::Grid),
+                .with_leading_icon(FluentIcon::Grid),
         );
     }
     items
@@ -2364,13 +2365,13 @@ pub fn reduce_showcase_component(
                         ),
                         unbound_widgets::navigation_view::NavigationViewMenuItem::item(
                             unbound_widgets::navigation_view::NavigationViewItem::new(1, "Home")
-                                .with_icon(unbound_widgets::ShellIcon::Grid),
+                                .with_icon(FluentIcon::Grid),
                         ),
                         unbound_widgets::navigation_view::NavigationViewMenuItem::item(
                             unbound_widgets::navigation_view::NavigationViewItem::new(
                                 2, "Sessions",
                             )
-                            .with_icon(unbound_widgets::ShellIcon::Bolt)
+                            .with_icon(FluentIcon::Bolt)
                             .with_info_badge("3"),
                         ),
                         unbound_widgets::navigation_view::NavigationViewMenuItem::separator(),
@@ -2379,7 +2380,7 @@ pub fn reduce_showcase_component(
                                 3,
                                 "Analytics",
                             )
-                            .with_icon(unbound_widgets::ShellIcon::Chart),
+                            .with_icon(FluentIcon::Chart),
                         ),
                     ],
                 )
@@ -2393,7 +2394,7 @@ pub fn reduce_showcase_component(
                 .footer_menu_items(vec![
                     unbound_widgets::navigation_view::NavigationViewMenuItem::item(
                         unbound_widgets::navigation_view::NavigationViewItem::new(9, "Account")
-                            .with_icon(unbound_widgets::ShellIcon::Sliders),
+                            .with_icon(FluentIcon::Sliders),
                     ),
                 ]);
                 let mut nav_state =

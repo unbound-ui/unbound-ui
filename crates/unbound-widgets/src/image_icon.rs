@@ -1,30 +1,44 @@
 //! 全彩图像图标（`ImageIcon`）。
 //!
-//! 对齐 WinUI 3 `ImageIcon`：保留全彩图标底框与主题强调色层次标记，
-//! 以多色层级与单色 `BitmapIcon` 区分，保持 24 态恒定图元数。
+//! 对齐 WinUI 3 `ImageIcon`：保留外框、焦点环、命中区与 A11y，并通过统一图标渲染管线
+//! 发射 [`IconDrawCommand`] 渲染真实全彩 RGBA 图像，在 24 态下保持恒定图元与图标指令数。
+
+use std::sync::Arc;
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_icons::ImageIconSource;
+use unbound_icons::{
+    IconImageData, IconObjectFit, IconRenderOptions, IconSource, ImageIconSource,
+};
 use unbound_input::{HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, outlined, surface};
+use crate::icon_renderer::IconDrawCommand;
+use crate::primitive::{focus_ring, outlined};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 图标外框圆角半径（对齐 WinUI `ControlCornerRadius = 4.0`）。
 const ICON_RADIUS: f32 = 4.0;
-/// 内部彩色图层块圆角半径。
-const LAYER_RADIUS: f32 = 0.0;
+/// 默认内联 4×4 全彩 RGBA8 图像像素数据（天蓝底、暖阳与山峦配色，始终走原彩管线）。
+const DEFAULT_IMAGE_RGBA_4X4: [u8; 64] = [
+    // 第 0 行：暖黄太阳 + 天空蓝
+    255, 208, 64, 255, 110, 188, 250, 255, 92, 174, 246, 255, 78, 162, 242, 255,
+    // 第 1 行：天空蓝 + 云白
+    110, 188, 250, 255, 236, 246, 255, 255, 110, 188, 250, 255, 92, 174, 246, 255,
+    // 第 2 行：浅绿山坡 + 靛蓝远山
+    64, 178, 116, 255, 48, 162, 102, 255, 62, 112, 214, 255, 52, 98, 198, 255,
+    // 第 3 行：深绿前景 + 靛蓝山脚
+    36, 136, 86, 255, 48, 152, 96, 255, 42, 86, 182, 255, 34, 72, 164, 255,
+];
 
 /// 全彩图像图标描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageIconDesc {
     /// 图标外框矩形。
     pub rect: Rect,
-    /// 可选全彩图像数据源（供图集/纹理管线消费）。
+    /// 可选全彩图像数据源（供统一图标渲染管线消费）。
     pub source: Option<ImageIconSource>,
     /// 基础绘制顺序键。
     pub z: f32,
@@ -70,7 +84,19 @@ fn z_to_u16(z: f32) -> u16 {
     z.clamp(0.0, f32::from(u16::MAX)) as u16
 }
 
-/// 发射全彩图像图标图元。
+/// 构造默认确定性 4×4 全彩 RGBA8 图像数据源。
+fn default_image_source() -> ImageIconSource {
+    ImageIconSource {
+        data: IconImageData::InlineRgba {
+            width: 4,
+            height: 4,
+            pixels: Arc::from(DEFAULT_IMAGE_RGBA_4X4),
+        },
+        fit: IconObjectFit::Contain,
+    }
+}
+
+/// 发射全彩图像图标图元与延迟图标绘制指令。
 #[must_use]
 pub fn emit_image_icon(node: u64, desc: &ImageIconDesc, state: ControlState) -> WidgetOutput {
     let base_z = z_to_u16(desc.z);
@@ -98,21 +124,12 @@ pub fn emit_image_icon(node: u64, desc: &ImageIconDesc, state: ControlState) -> 
     } else {
         Token::CARD_BORDER
     };
-
-    let badge_color = if disabled {
-        Token::CONTROL_DISABLED_THUMB
-    } else {
-        Token::ACCENT
-    };
-    let primary_layer = if disabled {
-        Token::CONTROL_DISABLED_BORDER
-    } else {
-        Token::PRIMARY
-    };
-    let secondary_layer = if disabled {
+    let fg = if disabled {
         Token::TEXT_DISABLED
+    } else if state.selected {
+        Token::PRIMARY
     } else {
-        Token::SECONDARY
+        Token::TEXT_PRIMARY
     };
 
     let side = desc.rect.width().min(desc.rect.height()).max(0.0);
@@ -124,67 +141,49 @@ pub fn emit_image_icon(node: u64, desc: &ImageIconDesc, state: ControlState) -> 
     );
 
     let inset = (side * 0.14).max(2.0);
-    let inner_w = (side - inset * 2.0).max(0.0);
-    let inner_h = (side - inset * 2.0).max(0.0);
-    let ix = frame_rect.origin.x + inset;
-    let iy = frame_rect.origin.y + inset;
-
-    let sun_size = (inner_w * 0.28).max(0.0);
-    let sun_rect = Rect::new(ix + inner_w * 0.1, iy + inner_h * 0.08, sun_size, sun_size);
-
-    let left_band = Rect::new(
-        ix,
-        iy + inner_h * 0.54,
-        inner_w * 0.64,
-        inner_h * 0.46,
-    );
-    let right_band = Rect::new(
-        ix + inner_w * 0.42,
-        iy + inner_h * 0.4,
-        inner_w * 0.58,
-        inner_h * 0.6,
+    let inner_side = (side - inset * 2.0).max(1.0);
+    let inner_rect = Rect::new(
+        frame_rect.origin.x + (side - inner_side) * 0.5,
+        frame_rect.origin.y + (side - inner_side) * 0.5,
+        inner_side,
+        inner_side,
     );
 
-    let mut primitives = Vec::with_capacity(5);
-    primitives.push(outlined(
-        frame_rect,
-        ICON_RADIUS,
-        frame_bg,
-        frame_border,
-        1.0,
-        0.0,
-        base_z,
-    ));
-    primitives.push(surface(
-        sun_rect,
-        sun_size * 0.5,
-        badge_color,
-        base_z.saturating_add(1),
-    ));
-    primitives.push(surface(
-        left_band,
-        LAYER_RADIUS,
-        primary_layer,
-        base_z.saturating_add(1),
-    ));
-    primitives.push(surface(
-        right_band,
-        LAYER_RADIUS,
-        secondary_layer,
-        base_z.saturating_add(2),
-    ));
-    primitives.push(focus_ring(
-        desc.rect,
-        ICON_RADIUS,
-        Token::FOCUS_RING,
-        2.0,
-        base_z.saturating_add(3),
-        state.focused && !disabled,
-    ));
+    let image_source = desc.source.clone().unwrap_or_else(default_image_source);
+    let opts = IconRenderOptions::new(fg)
+        .with_disabled(disabled)
+        .with_z(base_z.saturating_add(1));
+
+    let primitives = vec![
+        outlined(
+            frame_rect,
+            ICON_RADIUS,
+            frame_bg,
+            frame_border,
+            1.0,
+            0.0,
+            base_z,
+        ),
+        focus_ring(
+            desc.rect,
+            ICON_RADIUS,
+            Token::FOCUS_RING,
+            2.0,
+            base_z.saturating_add(2),
+            state.focused && !disabled,
+        ),
+    ];
+    let icons = vec![IconDrawCommand::centered(
+        IconSource::Image(image_source),
+        inner_rect,
+        inner_side,
+        opts,
+    )];
 
     WidgetOutput {
         primitives,
         payloads: Vec::new(),
+        icons,
         hit: (!disabled).then(|| {
             HitRegion::new(node, CONTROL_LAYER, u32::from(base_z), desc.rect).with_shape(
                 Shape::Rounded {
@@ -200,34 +199,47 @@ pub fn emit_image_icon(node: u64, desc: &ImageIconDesc, state: ControlState) -> 
 
 #[cfg(test)]
 mod tests {
+    use unbound_gpu::data::PrimType;
+    use unbound_icons::{IconAtlas, IconSource, ImageIconSource};
     use unbound_math::Rect;
     use unbound_theme::Token;
 
-    use crate::image_icon::{emit_image_icon, ImageIconDesc};
+    use crate::icon_renderer::IconEmitContext;
+    use crate::image_icon::{ImageIconDesc, emit_image_icon};
     use crate::{ControlState, PointerPhase};
 
     #[test]
-    fn uses_distinct_accent_and_primary_tokens_for_layered_icon() {
-        let desc = ImageIconDesc::default_parity(Rect::new(0.0, 0.0, 32.0, 32.0));
-        let output = emit_image_icon(1, &desc, ControlState::default());
-        assert_eq!(
-            output.primitives[1].fill_token_or_uv,
-            u32::from(Token::ACCENT.raw())
-        );
-        assert_eq!(
-            output.primitives[2].fill_token_or_uv,
-            u32::from(Token::PRIMARY.raw())
-        );
-        assert_eq!(
-            output.primitives[3].fill_token_or_uv,
-            u32::from(Token::SECONDARY.raw())
-        );
+    fn emits_full_color_image_icon_command_and_resolves_to_image_primitive() {
+        let custom = ImageIconSource::external_texture(9);
+        let desc = ImageIconDesc::from_source(Rect::new(0.0, 0.0, 32.0, 32.0), custom.clone());
+        let mut output = emit_image_icon(1, &desc, ControlState::default());
+
+        assert_eq!(output.primitives.len(), 2);
+        assert_eq!(output.icons.len(), 1);
+        let cmd = &output.icons[0];
+        assert_eq!(cmd.source, IconSource::Image(custom));
+        assert!(cmd.options.size.is_some());
+        assert!(!cmd.options.disabled);
+        assert_eq!(cmd.options.color, Token::TEXT_PRIMARY);
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let mut ctx = IconEmitContext::new(&mut atlas, 1.0);
+        ctx.resolve_widget_output(&mut output);
+        assert!(output.icons.is_empty());
+        assert_eq!(output.primitives.len(), 3);
+        assert_eq!(output.primitives[2].prim_type(), PrimType::Image);
+        assert_eq!(output.primitives[2].border_token_or_tex, 9);
     }
 
     #[test]
-    fn primitive_count_is_constant_across_24_states() {
+    fn default_parity_resolves_and_keeps_counts_constant_across_24_states() {
         let desc = ImageIconDesc::default_parity(Rect::new(0.0, 0.0, 32.0, 32.0));
-        let mut counts = Vec::with_capacity(24);
+        let mut raw_counts = Vec::with_capacity(24);
+        let mut resolved_counts = Vec::with_capacity(24);
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+
         for phase in [
             PointerPhase::Idle,
             PointerPhase::Hovered,
@@ -242,12 +254,27 @@ mod tests {
                             disabled,
                             selected,
                         };
-                        counts.push(emit_image_icon(1, &desc, state).primitives.len());
+                        let mut out = emit_image_icon(1, &desc, state);
+                        assert_eq!(out.icons.len(), 1);
+                        assert_eq!(out.icons[0].options.disabled, disabled);
+                        if disabled {
+                            assert_eq!(out.icons[0].options.color, Token::TEXT_DISABLED);
+                        }
+                        raw_counts.push(out.primitives.len());
+
+                        let mut ctx = IconEmitContext::new(&mut atlas, 1.25);
+                        ctx.resolve_widget_output(&mut out);
+                        assert_eq!(out.primitives[2].prim_type(), PrimType::Image);
+                        resolved_counts.push(out.primitives.len());
                     }
                 }
             }
         }
-        assert_eq!(counts.len(), 24);
-        assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+        assert_eq!(raw_counts.len(), 24);
+        assert!(raw_counts.windows(2).all(|w| w[0] == w[1]), "{raw_counts:?}");
+        assert!(
+            resolved_counts.windows(2).all(|w| w[0] == w[1]),
+            "{resolved_counts:?}"
+        );
     }
 }

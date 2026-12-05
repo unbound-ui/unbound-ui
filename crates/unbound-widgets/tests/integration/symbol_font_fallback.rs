@@ -1,14 +1,13 @@
 //! 命令栏、应用栏、日历选择器与评分控件的符号字体回退与 24 态契约测试。
 //!
-//! 通过 [`unbound_text::SymbolFontPolicy::Disabled`] 在任意无头宿主上强制走矢量回退路径，
-//! 验证上述控件在无符号字体环境下零 panic、回退到校准后的 [`ShellIcon`] 轮廓，
-//! 并且保持跨 24 种 [`ControlState`] 的图元数量恒定不变量。
+//! 通过 [`unbound_text::SymbolFontPolicy::Disabled`] 在任意无头宿主上强制走统一矢量回退路径，
+//! 验证上述控件在无符号字体环境下零 panic、发射正确的 [`FluentIcon`] 延迟图标指令，
+//! 并在经 [`IconEmitContext`] 解析后保持跨 24 种 [`ControlState`] 的图元数量恒定不变量。
 
 use unbound_gpu::data::PrimType;
+use unbound_icons::IconAtlas;
 use unbound_math::Rect;
 use unbound_text::{GlyphCache, SymbolFontPolicy, TextEngine};
-use unbound_theme::Token;
-use unbound_widgets::shell::{ShellIcon, emit_shell_icon_primitives};
 use unbound_widgets::slot_fixture::{
     CANONICAL_APP_BAR_BUTTON_HEIGHT, CANONICAL_APP_BAR_BUTTON_WIDTH,
     CANONICAL_APP_BAR_TOGGLE_BUTTON_HEIGHT, CANONICAL_APP_BAR_TOGGLE_BUTTON_WIDTH, FixtureState,
@@ -17,9 +16,9 @@ use unbound_widgets::slot_fixture::{
 };
 use unbound_widgets::{
     CALENDAR_DATE_PICKER_HEIGHT, CalendarDatePickerDesc, CalendarDatePickerState,
-    CalendarSelectionMode, CalendarState, ControlState, DatePickerDesc, NaiveDate, PointerPhase,
-    RatingDesc, TextCtx, UiWidget, WidgetOutput, emit_calendar_view, emit_rating,
-    render_rating_with_text,
+    CalendarSelectionMode, CalendarState, ControlState, DatePickerDesc, FluentIcon,
+    IconEmitContext, IconSource, NaiveDate, PointerPhase, RatingDesc, TextCtx, UiWidget,
+    WidgetOutput, emit_calendar_view, emit_rating, render_rating_with_text,
 };
 
 /// 构造无头测试用的文本上下文。
@@ -80,22 +79,6 @@ fn assert_payload_indices_in_bounds(out: &WidgetOutput) {
     }
 }
 
-/// 统计单枚 [`ShellIcon`] 发出的图元数量。
-fn shell_icon_prim_count(icon: ShellIcon, rect: Rect) -> usize {
-    let mut prims = Vec::new();
-    let mut payloads = Vec::new();
-    emit_shell_icon_primitives(
-        icon,
-        rect,
-        Token::TEXT_PRIMARY,
-        Token::SURFACE,
-        100,
-        &mut prims,
-        &mut payloads,
-    );
-    prims.len()
-}
-
 #[test]
 fn command_bar_falls_back_to_save_folder_open_ellipsis_when_symbol_font_disabled() {
     with_test_ctx(|text_ctx| {
@@ -105,23 +88,25 @@ fn command_bar_falls_back_to_save_folder_open_ellipsis_when_symbol_font_disabled
         assert!(!text_ctx.has_symbol_font());
 
         let rect = Rect::new(0.0, 0.0, 320.0, 48.0);
-        let normal =
+        let mut normal =
             emit_canonical_command_bar_fixture(rect, FixtureState::normal(), text_ctx, 100);
-        let disabled =
+        let mut disabled =
             emit_canonical_command_bar_fixture(rect, FixtureState::disabled(), text_ctx, 100);
 
-        assert_payload_indices_in_bounds(&normal.output);
-        assert_payload_indices_in_bounds(&disabled.output);
-
-        // Save + FolderOpen + Ellipsis 三枚校准矢量图标，外加 1 枚竖向分隔线。
-        let unit = Rect::new(0.0, 0.0, 68.0, 44.0);
-        let expected_count = shell_icon_prim_count(ShellIcon::Save, unit)
-            + shell_icon_prim_count(ShellIcon::FolderOpen, unit)
-            + shell_icon_prim_count(ShellIcon::Ellipsis, unit)
-            + 1;
-
-        assert_eq!(normal.output.primitives.len(), expected_count);
-        assert_eq!(disabled.output.primitives.len(), expected_count);
+        // Save + FolderOpen + Ellipsis 三枚延迟矢量图标指令，外加 1 枚竖向分隔线图元。
+        assert_eq!(normal.output.icons.len(), 3);
+        assert_eq!(disabled.output.icons.len(), 3);
+        assert_eq!(normal.output.icons[0].source, IconSource::fluent(FluentIcon::Save));
+        assert_eq!(
+            normal.output.icons[1].source,
+            IconSource::fluent(FluentIcon::FolderOpen)
+        );
+        assert_eq!(
+            normal.output.icons[2].source,
+            IconSource::fluent(FluentIcon::Ellipsis)
+        );
+        assert_eq!(normal.output.primitives.len(), 1);
+        assert_eq!(disabled.output.primitives.len(), 1);
         assert!(
             normal
                 .output
@@ -130,6 +115,15 @@ fn command_bar_falls_back_to_save_folder_open_ellipsis_when_symbol_font_disabled
                 .all(|p| p.prim_type() != PrimType::Glyph && p.prim_type() != PrimType::GlyphColor),
             "CommandBar must not emit symbol glyphs when symbol font is disabled"
         );
+
+        let mut atlas = IconAtlas::new();
+        let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
+        icon_ctx.resolve_widget_output(&mut normal.output);
+        icon_ctx.resolve_widget_output(&mut disabled.output);
+        assert_payload_indices_in_bounds(&normal.output);
+        assert_payload_indices_in_bounds(&disabled.output);
+        assert_eq!(normal.output.primitives.len(), 4);
+        assert_eq!(disabled.output.primitives.len(), 4);
     });
 }
 
@@ -141,33 +135,37 @@ fn app_bar_button_and_toggle_fall_back_to_save_and_bold_when_symbol_font_disable
             .set_symbol_font_policy(SymbolFontPolicy::Disabled);
         assert!(!text_ctx.has_symbol_font());
 
+        let mut atlas = IconAtlas::new();
+        let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
+
         let btn_rect = Rect::new(
             0.0,
             0.0,
             CANONICAL_APP_BAR_BUTTON_WIDTH,
             CANONICAL_APP_BAR_BUTTON_HEIGHT,
         );
-        let btn_normal =
+        let mut btn_normal =
             emit_canonical_app_bar_button_fixture(btn_rect, FixtureState::normal(), text_ctx, 100);
-        let btn_disabled = emit_canonical_app_bar_button_fixture(
+        let mut btn_disabled = emit_canonical_app_bar_button_fixture(
             btn_rect,
             FixtureState::disabled(),
             text_ctx,
             100,
         );
+        assert_eq!(btn_normal.output.icons.len(), 1);
+        assert_eq!(
+            btn_normal.output.icons[0].source,
+            IconSource::fluent(FluentIcon::Save),
+            "AppBarButton must fall back to FluentIcon::Save"
+        );
+        assert_eq!(btn_disabled.output.icons.len(), 1);
+        icon_ctx.resolve_widget_output(&mut btn_normal.output);
+        icon_ctx.resolve_widget_output(&mut btn_disabled.output);
         assert_payload_indices_in_bounds(&btn_normal.output);
         assert_payload_indices_in_bounds(&btn_disabled.output);
-
-        let save_non_glyph = 1 + shell_icon_prim_count(ShellIcon::Save, btn_rect);
-        let actual_btn_non_glyph = btn_normal
-            .output
-            .primitives
-            .iter()
-            .filter(|p| p.prim_type() != PrimType::Glyph && p.prim_type() != PrimType::GlyphColor)
-            .count();
         assert_eq!(
-            actual_btn_non_glyph, save_non_glyph,
-            "AppBarButton must fall back to ShellIcon::Save"
+            btn_normal.output.primitives.len(),
+            btn_disabled.output.primitives.len()
         );
 
         let toggle_rect = Rect::new(
@@ -176,46 +174,51 @@ fn app_bar_button_and_toggle_fall_back_to_save_and_bold_when_symbol_font_disable
             CANONICAL_APP_BAR_TOGGLE_BUTTON_WIDTH,
             CANONICAL_APP_BAR_TOGGLE_BUTTON_HEIGHT,
         );
-        let toggle_normal = emit_canonical_app_bar_toggle_button_fixture(
+        let mut toggle_normal = emit_canonical_app_bar_toggle_button_fixture(
             toggle_rect,
             FixtureState::normal(),
             text_ctx,
             100,
         );
-        let toggle_checked = emit_canonical_app_bar_toggle_button_fixture(
+        let mut toggle_checked = emit_canonical_app_bar_toggle_button_fixture(
             toggle_rect,
             FixtureState::checked(),
             text_ctx,
             100,
         );
-        let toggle_disabled = emit_canonical_app_bar_toggle_button_fixture(
+        let mut toggle_disabled = emit_canonical_app_bar_toggle_button_fixture(
             toggle_rect,
             FixtureState::disabled(),
             text_ctx,
             100,
         );
-        assert_payload_indices_in_bounds(&toggle_normal.output);
-        assert_payload_indices_in_bounds(&toggle_checked.output);
-        assert_payload_indices_in_bounds(&toggle_disabled.output);
 
-        let bold_non_glyph = 1 + shell_icon_prim_count(ShellIcon::Bold, toggle_rect);
         for (name, out) in [
-            ("normal", &toggle_normal.output),
-            ("checked", &toggle_checked.output),
-            ("disabled", &toggle_disabled.output),
+            ("normal", &mut toggle_normal.output),
+            ("checked", &mut toggle_checked.output),
+            ("disabled", &mut toggle_disabled.output),
         ] {
-            let count = out
-                .primitives
-                .iter()
-                .filter(|p| {
-                    p.prim_type() != PrimType::Glyph && p.prim_type() != PrimType::GlyphColor
-                })
-                .count();
             assert_eq!(
-                count, bold_non_glyph,
-                "AppBarToggleButton ({name}) must fall back to ShellIcon::Bold"
+                out.icons.len(),
+                1,
+                "AppBarToggleButton ({name}) must emit 1 fallback icon command"
             );
+            assert_eq!(
+                out.icons[0].source,
+                IconSource::fluent(FluentIcon::Bold),
+                "AppBarToggleButton ({name}) must fall back to FluentIcon::Bold"
+            );
+            icon_ctx.resolve_widget_output(out);
+            assert_payload_indices_in_bounds(out);
         }
+        assert_eq!(
+            toggle_normal.output.primitives.len(),
+            toggle_checked.output.primitives.len()
+        );
+        assert_eq!(
+            toggle_normal.output.primitives.len(),
+            toggle_disabled.output.primitives.len()
+        );
     });
 }
 
@@ -227,16 +230,26 @@ fn calendar_date_picker_falls_back_to_calendar_icon_and_keeps_24_state_invariant
         let state = CalendarDatePickerState::with_date(
             NaiveDate::new(2024, 4, 15).expect("valid parity date"),
         );
+        let mut atlas = IconAtlas::new();
+        let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
 
-        // 1. 禁用符号字体路径：验证回退 ShellIcon::Calendar 与 24 态恒定图元数。
+        // 1. 禁用符号字体路径：验证回退 FluentIcon::Calendar 与 24 态恒定图元数。
         text_ctx
             .engine
             .set_symbol_font_policy(SymbolFontPolicy::Disabled);
-        let expected_non_glyph = 5 + shell_icon_prim_count(ShellIcon::Calendar, desc.icon_rect());
         let mut disabled_policy_counts = Vec::with_capacity(24);
         for control in all_control_states() {
-            let out = desc.emit_laid_out(1, rect, control, &state, text_ctx);
-            assert_payload_indices_in_bounds(&out);
+            let mut out = desc.emit_laid_out(1, rect, control, &state, text_ctx);
+            assert_eq!(
+                out.icons.len(),
+                1,
+                "CalendarDatePicker must emit 1 fallback icon command when symbol font is disabled"
+            );
+            assert_eq!(
+                out.icons[0].source,
+                IconSource::fluent(FluentIcon::Calendar),
+                "CalendarDatePicker must fall back to FluentIcon::Calendar"
+            );
             let non_glyph = out
                 .primitives
                 .iter()
@@ -244,10 +257,9 @@ fn calendar_date_picker_falls_back_to_calendar_icon_and_keeps_24_state_invariant
                     p.prim_type() != PrimType::Glyph && p.prim_type() != PrimType::GlyphColor
                 })
                 .count();
-            assert_eq!(
-                non_glyph, expected_non_glyph,
-                "CalendarDatePicker must fall back to ShellIcon::Calendar when symbol font is disabled"
-            );
+            assert_eq!(non_glyph, 5);
+            icon_ctx.resolve_widget_output(&mut out);
+            assert_payload_indices_in_bounds(&out);
             disabled_policy_counts.push(out.primitives.len());
         }
         assert!(
@@ -261,7 +273,8 @@ fn calendar_date_picker_falls_back_to_calendar_icon_and_keeps_24_state_invariant
             .set_symbol_font_policy(SymbolFontPolicy::Auto);
         let mut auto_policy_counts = Vec::with_capacity(24);
         for control in all_control_states() {
-            let out = desc.emit_laid_out(1, rect, control, &state, text_ctx);
+            let mut out = desc.emit_laid_out(1, rect, control, &state, text_ctx);
+            icon_ctx.resolve_widget_output(&mut out);
             assert_payload_indices_in_bounds(&out);
             auto_policy_counts.push(out.primitives.len());
         }
@@ -280,36 +293,41 @@ fn rating_emits_star_vectors_and_keeps_24_state_invariant() {
             .set_symbol_font_policy(SymbolFontPolicy::Disabled);
 
         let desc = RatingDesc::new(Rect::new(0.0, 0.0, 160.0, 32.0), 3.5);
-        let unit = Rect::new(0.0, 0.0, 16.0, 16.0);
-        // 3.5 分在 allow_half=true 下产生 4 枚实心星 + 1 枚空心星，外加底板与焦点环各 1 枚。
-        let expected_vector_prims = 2
-            + 4 * shell_icon_prim_count(ShellIcon::StarFilled, unit)
-            + shell_icon_prim_count(ShellIcon::Star, unit);
+        let mut atlas = IconAtlas::new();
+        let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
 
         let mut direct_counts = Vec::with_capacity(24);
         let mut with_text_counts = Vec::with_capacity(24);
         for control in all_control_states() {
-            let direct = emit_rating(1, &desc, control);
-            let with_text = render_rating_with_text(1, &desc, control, text_ctx);
+            let mut direct = emit_rating(1, &desc, control);
+            let mut with_text = render_rating_with_text(1, &desc, control, text_ctx);
+
+            // 3.5 分在 allow_half=true 下产生 4 枚实心星 + 1 枚空心星延迟图标指令，
+            // 外加底板与焦点环各 1 枚基础图元。
+            assert_eq!(direct.primitives.len(), 2);
+            assert_eq!(with_text.primitives.len(), 2);
+            assert_eq!(direct.icons.len(), 5);
+            assert_eq!(with_text.icons.len(), 5);
+            let filled_count = direct
+                .icons
+                .iter()
+                .filter(|cmd| cmd.source == IconSource::fluent(FluentIcon::StarFilled))
+                .count();
+            let outline_count = direct
+                .icons
+                .iter()
+                .filter(|cmd| cmd.source == IconSource::fluent(FluentIcon::Star))
+                .count();
+            assert_eq!(filled_count, 4);
+            assert_eq!(outline_count, 1);
+
+            icon_ctx.resolve_widget_output(&mut direct);
+            icon_ctx.resolve_widget_output(&mut with_text);
 
             assert_payload_indices_in_bounds(&direct);
             assert_payload_indices_in_bounds(&with_text);
-            assert_eq!(direct.primitives.len(), expected_vector_prims);
-            assert_eq!(with_text.primitives.len(), expected_vector_prims);
-            assert!(
-                direct
-                    .primitives
-                    .iter()
-                    .any(|p| p.prim_type() == PrimType::Curve),
-                "Rating must render star vector contours instead of rounded-square placeholders"
-            );
-            assert!(
-                with_text
-                    .primitives
-                    .iter()
-                    .all(|p| p.prim_type() != PrimType::Glyph),
-                "disabled symbol font must keep Rating on vector star fallback"
-            );
+            assert_eq!(direct.primitives.len(), 7);
+            assert_eq!(with_text.primitives.len(), 7);
 
             direct_counts.push(direct.primitives.len());
             with_text_counts.push(with_text.primitives.len());
@@ -329,14 +347,14 @@ fn calendar_view_falls_back_to_chevron_icons_and_keeps_24_state_invariant() {
         state.is_today_highlighted = false;
         state.select(fixed_date);
 
-        let unit = Rect::new(0.0, 0.0, 16.0, 16.0);
-        let chevron_prims = shell_icon_prim_count(ShellIcon::ChevronUp, unit)
-            + shell_icon_prim_count(ShellIcon::ChevronDown, unit);
+        let mut atlas = IconAtlas::new();
+        let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
+
         // 固定非字形基数：外框 2 + 头部分隔线 1 + 标题底板 1 + 上下翻页按钮底板 2 +
         // 42 格 × 4 恒定层（168）+ 外框焦点环 1 = 175。
-        let expected_fallback_non_glyph = 175 + chevron_prims;
+        let expected_base_non_glyph = 175;
 
-        // 1. 强制回退路径（Disabled）：上下翻页按钮回退至 ShellIcon::ChevronUp / ChevronDown，
+        // 1. 强制回退路径（Disabled）：上下翻页按钮回退至 FluentIcon::ChevronUp / ChevronDown，
         //    无缺字、载荷索引有效且 24 态图元数量恒定。
         text_ctx
             .engine
@@ -344,8 +362,20 @@ fn calendar_view_falls_back_to_chevron_icons_and_keeps_24_state_invariant() {
         assert!(!text_ctx.has_symbol_font());
         let mut disabled_policy_counts = Vec::with_capacity(24);
         for control in all_control_states() {
-            let out = emit_calendar_view(1, &desc, &state, control, text_ctx);
-            assert_payload_indices_in_bounds(&out);
+            let mut out = emit_calendar_view(1, &desc, &state, control, text_ctx);
+            assert_eq!(
+                out.icons.len(),
+                2,
+                "CalendarView must fall back to 2 chevron icon commands when symbol font is disabled"
+            );
+            assert_eq!(
+                out.icons[0].source,
+                IconSource::fluent(FluentIcon::ChevronUp)
+            );
+            assert_eq!(
+                out.icons[1].source,
+                IconSource::fluent(FluentIcon::ChevronDown)
+            );
             let non_glyph = out
                 .primitives
                 .iter()
@@ -353,19 +383,10 @@ fn calendar_view_falls_back_to_chevron_icons_and_keeps_24_state_invariant() {
                     p.prim_type() != PrimType::Glyph && p.prim_type() != PrimType::GlyphColor
                 })
                 .count();
-            let curve_count = out
-                .primitives
-                .iter()
-                .filter(|p| p.prim_type() == PrimType::Curve)
-                .count();
-            assert_eq!(
-                non_glyph, expected_fallback_non_glyph,
-                "CalendarView must fall back to ShellIcon::ChevronUp/ChevronDown when symbol font is disabled"
-            );
-            assert_eq!(
-                curve_count, chevron_prims,
-                "CalendarView must emit valid vector chevron curves for both nav buttons"
-            );
+            assert_eq!(non_glyph, expected_base_non_glyph);
+
+            icon_ctx.resolve_widget_output(&mut out);
+            assert_payload_indices_in_bounds(&out);
             disabled_policy_counts.push(out.primitives.len());
         }
         assert!(
@@ -373,7 +394,7 @@ fn calendar_view_falls_back_to_chevron_icons_and_keeps_24_state_invariant() {
             "CalendarView 24-state primitive count drifted under Disabled policy: {disabled_policy_counts:?}"
         );
 
-        // 2. 系统路径（Auto）：若宿主提供符号字体则走原生字形，否则无缝回退矢量轮廓，
+        // 2. 系统路径（Auto）：若宿主提供符号字体则走原生字形，否则无缝回退统一矢量图标，
         //    且双路径下均无缺字、载荷合法、24 态图元数量恒定。
         text_ctx
             .engine
@@ -381,13 +402,21 @@ fn calendar_view_falls_back_to_chevron_icons_and_keeps_24_state_invariant() {
         let has_sys_symbol = text_ctx.has_symbol_font();
         let mut auto_policy_counts = Vec::with_capacity(24);
         for control in all_control_states() {
-            let out = emit_calendar_view(1, &desc, &state, control, text_ctx);
+            let mut out = emit_calendar_view(1, &desc, &state, control, text_ctx);
+            if has_sys_symbol {
+                assert!(
+                    out.icons.is_empty(),
+                    "CalendarView should use system symbol glyphs when symbol font is available"
+                );
+            } else {
+                assert_eq!(
+                    out.icons.len(),
+                    2,
+                    "CalendarView must fall back to FluentIcon chevrons when system symbol font is unavailable"
+                );
+            }
+            icon_ctx.resolve_widget_output(&mut out);
             assert_payload_indices_in_bounds(&out);
-            let curve_count = out
-                .primitives
-                .iter()
-                .filter(|p| p.prim_type() == PrimType::Curve)
-                .count();
             let glyph_count = out
                 .primitives
                 .iter()
@@ -397,17 +426,6 @@ fn calendar_view_falls_back_to_chevron_icons_and_keeps_24_state_invariant() {
                 glyph_count > 0,
                 "CalendarView must always emit header and day text glyphs"
             );
-            if has_sys_symbol {
-                assert_eq!(
-                    curve_count, 0,
-                    "CalendarView should use system symbol glyphs when symbol font is available"
-                );
-            } else {
-                assert_eq!(
-                    curve_count, chevron_prims,
-                    "CalendarView must fall back to chevron vector curves when system symbol font is unavailable"
-                );
-            }
             auto_policy_counts.push(out.primitives.len());
         }
         assert!(

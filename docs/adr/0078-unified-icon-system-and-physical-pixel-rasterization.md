@@ -94,3 +94,16 @@
 - **正面**：彻底消除 2,575 行硬编码 `ShellIcon` 与 1,065 行占位图标代码；以零 GLSL 着色器改动实现全 DPI 1:1 像素锐利、主题/Accent 切换 `0 µs` 重光栅化与深底 `0 px` 暗边；一次性覆盖桌面应用 8 大主流图标形态并建立清晰的 MIT 与 OS 运行时合规边界。
 - **代价与约束**：引入 `resvg` + `tiny-skia` 增加约 4.49 s 一次性冷编译开销与 17 个纯 Rust 传递依赖；采用零兼容层直接替换，仓库内引用旧 `ShellIcon`/`IconId` 的控件与测试需在同系列切片中原子迁移。
 - **远期观察点**：若后续高分屏实测发现极细 1px 单色 SVG 线条受 `uber.frag` 中面向文本的 `glyph_alpha` 浅底加粗曲线影响偏粗，可在未来单独引入 `PrimFlags` 旁路位；一期直接复用 `PRIM_GLYPH` 保持与 Fluent 符号字形一致的视觉墨量。
+
+## 闭环落地补充（2026-12-05）
+
+在主干合入（#766 / #767–#771）的最终闭环阶段，结合全仓控件迁移实践补齐并固化了以下四项架构细节：
+
+1. **延迟指令与深模块上下文接缝（`IconDrawCommand` / `IconEmitContext`）**：
+   - 控件发射器保持无状态与零图集耦合，将图标意图以 `IconDrawCommand` 写入 `WidgetOutput::icons` 与 `OverlaySurface::icons`（携带各自的 `clip_idx` 与 `transform_idx`），统一由 `unbound-app`、`unbound-ui` 与 Showcase 宿主收集器通过 `IconEmitContext::resolve_widget_output` 在每窗共享 `IconAtlas` 上解析，彻底避免为控件签名渗透 `IconAtlas` / `scale` 参数。
+2. **CPU 侧 1:1 物理像素取整（`snap_icon_rect_to_physical_pixels`）**：
+   - 静止态光栅图标（单色 `PRIM_GLYPH` 与多色/系统 `PRIM_IMAGE`）在发射 GPU 实例前统一按 `(origin * scale).round() / scale` 对齐原点，并以 `phys_w / scale`、`phys_h / scale` 输出逻辑尺寸，确保在 `125%` / `150%` 等非整数 DPI 下 1:1 纹素与屏幕像素中心严格重合。
+3. **零私有图集不变式强化**：
+   - 严禁在控件层、组件页或临时辅助函数内局部实例化私有 `IconAtlas` 并在帧末丢弃；所有运行时路径均复用每窗唯一 `IconAtlas` 与统一上传通道，保障跨控件缓存命中率与显存预算可控。
+4. **旧 `ShellIcon` 与平行 `IconId` 体系彻底清退**：
+   - 彻底删除 `shell.rs` 中约 2,575 行旧 `ShellIcon` 及 `emit_shell_icon_primitives` / `emit_widget_icon_primitives` / `emit_duotone_preset_primitives`，将 `WidgetIcon` 严格收敛为两态单槽位 `WidgetIcon::{None, Source(IconSource)}`；同步删除 `image.rs` 中平行的 `IconId` / `IconPack` / `IconDesc` / `emit_icon` 及 `button.rs` / `menu.rs` 旧 `Option<IconDesc>` 字段，实现单一权威图标体系。

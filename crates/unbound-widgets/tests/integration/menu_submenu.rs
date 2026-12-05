@@ -5,7 +5,6 @@
 //!
 
 use unbound_math::{Rect, Vec2};
-use unbound_theme::Token;
 use unbound_widgets::ControlState;
 use unbound_widgets::menu::{MenuDesc, MenuItem, MenuState, emit_menu};
 
@@ -88,17 +87,13 @@ fn typeahead_selects_by_first_letter_and_skips_disabled_rows() {
 
 #[test]
 fn a_menu_item_carries_an_icon_a_check_state_and_a_submenu() {
-    let icon = unbound_widgets::image::IconDesc::new(
-        Rect::new(0.0, 0.0, 16.0, 16.0),
-        9,
-        Token::TEXT_PRIMARY,
-    );
+    let icon = unbound_widgets::WidgetIcon::external_texture(9);
     let item = MenuItem::action("Grid")
-        .with_icon(icon.clone())
+        .with_widget_icon(icon.clone())
         .checked(true)
         .with_submenu(vec![MenuItem::action("Compact")]);
 
-    assert_eq!(item.icon, Some(icon));
+    assert_eq!(item.widget_icon, icon);
     assert_eq!(item.checked, Some(true));
     assert!(item.has_submenu());
     assert_eq!(item.submenu.as_ref().map(Vec::len), Some(1));

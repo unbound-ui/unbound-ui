@@ -968,3 +968,11 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 **单趟 Alpha 外扩（1-Pass Alpha Bleeding）**：
 在多色与系统图标上传至 `u_atlas_rgba` 前，对带 `1px` 透明外框的反预乘直通 RGBA8 缓冲区执行的单趟 8-邻域 RGB 外扩处理（ADR-0078）：将邻域 `a > 0` 像素的 RGB 均值写入相邻 `a == 0` 透明像素的 RGB 通道并保持 `a = 0`。它确保动画态 `BILINEAR` 跨边缘采样时颜色连续、在深色背景上严格 `0 px` 暗边/黑晕，同时不影响静止态透明区不可见性。
 *避免使用*：纯黑透明 `[0,0,0,0]` 边缘填充、预乘纹理直接做直通混合
+
+**延迟图标绘制指令（IconDrawCommand）**：
+控件发射器写入 `WidgetOutput::icons` 或 `OverlaySurface::icons` 的纯数据图标绘制意图（包含 `IconSource`、逻辑对齐矩形、`IconRenderOptions` 及局部 `clip_idx`/`transform_idx`，ADR-0078）。控件层不直接持有或构造 `IconAtlas`，亦不感知 DPI 缩放比 `scale`；由宿主收集器统一排空并经 `IconEmitContext` 在每窗共享图集上按 1:1 物理像素光栅化为最终 GPU 图元。
+*避免使用*：在控件内临时创建私有 `IconAtlas::new()`、在控件发射器里硬编码几何曲线替代图标
+
+**图标发射上下文（IconEmitContext）**：
+由宿主或测试框架持有的深模块上下文（ADR-0078），封装每窗共享的 `&mut IconAtlas`、当前逻辑缩放比 `scale`、可选平台原生系统图标提取回调（`SystemIconExtractor`）及系统符号字体塑形回调（`SymbolShaper`）。提供 `emit_icon`、`resolve_commands`、`resolve_overlay` 与 `resolve_widget_output` 统一接缝，负责 CPU 侧 1:1 物理像素取整（`snap_icon_rect_to_physical_pixels`）与全部 8 大图标形态的光栅化合流。
+*避免使用*：把 `IconAtlas` 与 `scale` 裸透传至每个控件签名的散装参数列表

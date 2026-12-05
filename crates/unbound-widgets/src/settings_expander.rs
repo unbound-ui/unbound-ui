@@ -22,7 +22,9 @@ use crate::settings_card::{
     SETTINGS_CARD_ICON_SIZE, SETTINGS_CARD_MIN_HEIGHT, SETTINGS_CARD_PADDING_X,
     SETTINGS_CARD_PADDING_Y, SETTINGS_CARD_RADIUS,
 };
-use crate::shell::{emit_shell_icon_primitives, ShellIcon};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+
+use crate::IconDrawCommand;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -223,7 +225,7 @@ pub struct SettingsExpanderDesc {
     /// 头部卡片副标题描述。
     pub description: String,
     /// 头部左侧图标槽图标（可选）。
-    pub icon: Option<ShellIcon>,
+    pub icon: Option<FluentIcon>,
     /// 头部右侧辅助文本（可选）。
     pub action_label: String,
     /// 是否处于展开状态。
@@ -290,7 +292,7 @@ impl SettingsExpanderDesc {
 
     /// 设置头部左侧图标。
     #[must_use]
-    pub fn with_icon(mut self, icon: ShellIcon) -> Self {
+    pub fn with_icon(mut self, icon: FluentIcon) -> Self {
         self.icon = Some(icon);
         self
     }
@@ -481,6 +483,7 @@ pub fn shape_and_emit_settings_expander(
 
     let mut primitives = Vec::with_capacity(24 + desc.items.len() * 12);
     let mut payloads = Vec::with_capacity(64);
+    let mut icons = Vec::with_capacity(2);
 
     let progress = desc.effective_progress();
     let is_open = progress > 0.001 && !desc.items.is_empty();
@@ -506,37 +509,38 @@ pub fn shape_and_emit_settings_expander(
         Token::TEXT_PRIMARY
     };
     if let Some(icon) = desc.icon {
-        emit_shell_icon_primitives(
-            icon,
-            desc.icon_rect(),
-            icon_ink,
-            header_bg,
-            z + 1,
-            &mut primitives,
-            &mut payloads,
-        );
+        let icon_rect = desc.icon_rect();
+        let optical_size = icon_rect.width().min(icon_rect.height()).clamp(12.0, 20.0);
+        icons.push(IconDrawCommand::centered(
+            IconSource::fluent(icon),
+            icon_rect,
+            optical_size,
+            IconRenderOptions::new(icon_ink).with_z(z + 1),
+        ));
     }
 
     // 3. 头部右侧展开/收起指示箭头（展开时向上，收起时向下）
     let chevron_icon = if desc.expanded {
-        ShellIcon::ChevronUp
+        FluentIcon::ChevronUp
     } else {
-        ShellIcon::ChevronDown
+        FluentIcon::ChevronDown
     };
     let chevron_ink = if disabled {
         Token::TEXT_DISABLED
     } else {
         Token::TEXT_PRIMARY
     };
-    emit_shell_icon_primitives(
-        chevron_icon,
-        desc.chevron_rect(),
-        chevron_ink,
-        header_bg,
-        z + 1,
-        &mut primitives,
-        &mut payloads,
-    );
+    let chevron_rect = desc.chevron_rect();
+    let chevron_size = chevron_rect
+        .width()
+        .min(chevron_rect.height())
+        .clamp(12.0, 16.0);
+    icons.push(IconDrawCommand::centered(
+        IconSource::fluent(chevron_icon),
+        chevron_rect,
+        chevron_size,
+        IconRenderOptions::new(chevron_ink).with_z(z + 1),
+    ));
 
     // 4. 头部主标题、副标题描述与右侧辅助文本
     let text_left = desc.text_left_x();
@@ -852,6 +856,7 @@ pub fn shape_and_emit_settings_expander(
         primitives,
         payloads,
         clips,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: !disabled,

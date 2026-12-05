@@ -675,15 +675,12 @@ pub fn emit_canonical_path_fixture(
             // 分隔符实测取主文本色（浅色 core 55、深色 core 238），且禁用态不衰减。
             let sep_color = Token::TEXT_PRIMARY;
 
-            crate::shell::emit_shell_icon_primitives(
-                crate::shell::ShellIcon::ChevronRight,
+            out.icons.push(crate::IconDrawCommand::centered(
+                unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::ChevronRight),
                 sep_r,
-                sep_color,
-                Token::SURFACE,
-                z + 2,
-                &mut out.primitives,
-                &mut out.payloads,
-            );
+                12.0,
+                unbound_icons::IconRenderOptions::new(sep_color).with_z(z + 2),
+            ));
 
             // 参考图相邻条目起点逐级 +1px（66/123 对 65/121），故每个分隔槽多推进 1px。
             cur_x += sep_w + gap + 1.0;
@@ -1449,20 +1446,17 @@ pub fn emit_canonical_command_bar_fixture(
                 &mut out.payloads,
             );
         } else {
-            let shell_icon = if glyph == CANONICAL_COMMAND_ITEMS[0].0 {
-                crate::shell::ShellIcon::Save
+            let fluent_icon = if glyph == CANONICAL_COMMAND_ITEMS[0].0 {
+                unbound_icons::FluentIcon::Save
             } else {
-                crate::shell::ShellIcon::FolderOpen
+                unbound_icons::FluentIcon::FolderOpen
             };
-            crate::shell::emit_shell_icon_primitives(
-                shell_icon,
+            out.icons.push(crate::IconDrawCommand::centered(
+                unbound_icons::IconSource::fluent(fluent_icon),
                 btn_r,
-                icon_ink,
-                Token::SURFACE,
-                z + 2,
-                &mut out.primitives,
-                &mut out.payloads,
-            );
+                16.0,
+                unbound_icons::IconRenderOptions::new(icon_ink).with_z(z + 2),
+            ));
         }
 
         cur_x += btn_w;
@@ -1502,15 +1496,12 @@ pub fn emit_canonical_command_bar_fixture(
             &mut out.payloads,
         );
     } else {
-        crate::shell::emit_shell_icon_primitives(
-            crate::shell::ShellIcon::Ellipsis,
+        out.icons.push(crate::IconDrawCommand::centered(
+            unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::Ellipsis),
             more_r,
-            more_ink,
-            Token::SURFACE,
-            z + 2,
-            &mut out.primitives,
-            &mut out.payloads,
-        );
+            16.0,
+            unbound_icons::IconRenderOptions::new(more_ink).with_z(z + 2),
+        ));
     }
 
     CommandBarFixtureOutput {
@@ -1907,15 +1898,12 @@ pub fn emit_canonical_tab_view_fixture(
             16.0,
             t_content_r.height(),
         );
-        crate::shell::emit_shell_icon_primitives(
-            crate::shell::ShellIcon::Close,
+        out.icons.push(crate::IconDrawCommand::centered(
+            unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::Close),
             close_r,
-            close_ink,
-            Token::SURFACE,
-            z + 3,
-            &mut out.primitives,
-            &mut out.payloads,
-        );
+            12.0,
+            unbound_icons::IconRenderOptions::new(close_ink).with_z(z + 3),
+        ));
 
         cur_x += tab_item_w;
     }
@@ -2515,15 +2503,12 @@ pub fn emit_canonical_info_bar_fixture(
         16.0,
         16.0,
     );
-    crate::shell::emit_shell_icon_primitives(
-        crate::shell::ShellIcon::Close,
+    out.icons.push(crate::IconDrawCommand::centered(
+        unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::Close),
         close_r,
-        close_ink,
-        Token::SURFACE,
-        z + 2,
-        &mut out.primitives,
-        &mut out.payloads,
-    );
+        14.0,
+        unbound_icons::IconRenderOptions::new(close_ink).with_z(z + 2),
+    ));
 
     // 5. 焦点环
     if state.focused && !disabled {
@@ -2619,15 +2604,12 @@ pub fn emit_canonical_expander_fixture(
         16.0,
         16.0,
     );
-    crate::shell::emit_shell_icon_primitives(
-        crate::shell::ShellIcon::ChevronUp,
+    out.icons.push(crate::IconDrawCommand::centered(
+        unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::ChevronUp),
         chevron_r,
-        chevron_ink,
-        Token::SURFACE,
-        z + 2,
-        &mut out.primitives,
-        &mut out.payloads,
-    );
+        12.0,
+        unbound_icons::IconRenderOptions::new(chevron_ink).with_z(z + 2),
+    ));
 
     // 4. 分隔边框线
     out.primitives.push(primitive::surface(
@@ -3002,7 +2984,7 @@ pub fn emit_canonical_font_icon_fixture(
     let total_r = Rect::new(rect.origin.x, rect.origin.y, size, size);
     let disabled = state.disabled;
 
-    // 优先通过平台感知符号字体塑形发射原生字形；无可用符号字体时自动回退校准后的 ShellIcon::AllApps。
+    // 优先通过平台感知符号字体塑形发射原生字形；无可用符号字体时自动回退统一图标源 FluentIcon::AllApps。
     let text_ink = if disabled {
         Token::TEXT_DISABLED
     } else {
@@ -3021,15 +3003,12 @@ pub fn emit_canonical_font_icon_fixture(
             &mut out.payloads,
         );
     } else {
-        crate::shell::emit_shell_icon_primitives(
-            crate::shell::ShellIcon::AllApps,
+        out.icons.push(crate::IconDrawCommand::centered(
+            unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::AllApps),
             total_r,
-            text_ink,
-            Token::SURFACE,
-            z + 1,
-            &mut out.primitives,
-            &mut out.payloads,
-        );
+            CANONICAL_FONT_ICON_FONT_SIZE,
+            unbound_icons::IconRenderOptions::new(text_ink).with_z(z + 1),
+        ));
     }
 
     // disabled 态下 text_ink 已为 Token::TEXT_DISABLED，不再二次乘以 WINUI_DISABLED_OPACITY。
@@ -3457,15 +3436,12 @@ pub fn emit_canonical_app_bar_button_fixture(
             &mut out.payloads,
         );
     } else {
-        crate::shell::emit_shell_icon_primitives(
-            crate::shell::ShellIcon::Save,
+        out.icons.push(crate::IconDrawCommand::centered(
+            unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::Save),
             icon_r,
-            text_ink,
-            Token::SURFACE,
-            z + 2,
-            &mut out.primitives,
-            &mut out.payloads,
-        );
+            16.0,
+            unbound_icons::IconRenderOptions::new(text_ink).with_z(z + 2),
+        ));
     }
 
     // 3. 底部文字
@@ -3573,15 +3549,12 @@ pub fn emit_canonical_app_bar_toggle_button_fixture(
             &mut out.payloads,
         );
     } else {
-        crate::shell::emit_shell_icon_primitives(
-            crate::shell::ShellIcon::Bold,
+        out.icons.push(crate::IconDrawCommand::centered(
+            unbound_icons::IconSource::fluent(unbound_icons::FluentIcon::Bold),
             icon_r,
-            text_ink,
-            Token::SURFACE,
-            z + 2,
-            &mut out.primitives,
-            &mut out.payloads,
-        );
+            16.0,
+            unbound_icons::IconRenderOptions::new(text_ink).with_z(z + 2),
+        ));
     }
 
     // 3. 底部文字

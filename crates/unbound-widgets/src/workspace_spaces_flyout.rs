@@ -13,16 +13,17 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
 use unbound_math::{Rect, Vec2};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_theme::Token;
 use unbound_workspace::{TabGroupColor, WorkspaceSpaceIcon, WorkspaceSpaceId};
 
 use crate::color_swatch::{ColorSwatchDesc, emit_color_swatch};
+use crate::icon_renderer::IconDrawCommand;
 use crate::inline_editable_text::{
     EditTrigger, InlineEditableTextDesc, InlineEditableTextState, emit_inline_editable_text,
 };
 use crate::overlay::{AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, Placement};
 use crate::primitive::{glyphs, outlined, surface};
-use crate::shell::{ShellIcon, emit_shell_icon_primitives};
 use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput};
 
 /// 浮层默认宽度（逻辑像素）。
@@ -116,17 +117,17 @@ pub const fn workspace_spaces_flyout_color_node(base_key: u64, color_idx: usize)
     base_key ^ (0x5753_464C_6000_0000u64 + color_idx as u64)
 }
 
-/// 将 [`WorkspaceSpaceIcon`] 映射为对应的 [`ShellIcon`]。
+/// 将 [`WorkspaceSpaceIcon`] 映射为对应的 [`FluentIcon`]。
 #[must_use]
-pub const fn workspace_space_shell_icon(icon: WorkspaceSpaceIcon) -> ShellIcon {
+pub const fn workspace_space_shell_icon(icon: WorkspaceSpaceIcon) -> FluentIcon {
     match icon {
-        WorkspaceSpaceIcon::Default => ShellIcon::Layers,
-        WorkspaceSpaceIcon::Folder => ShellIcon::Folder,
-        WorkspaceSpaceIcon::Code => ShellIcon::Code,
-        WorkspaceSpaceIcon::Globe => ShellIcon::Link,
-        WorkspaceSpaceIcon::Sparkles => ShellIcon::Sparkles,
-        WorkspaceSpaceIcon::Layers => ShellIcon::Grid,
-        WorkspaceSpaceIcon::Bookmark => ShellIcon::Package,
+        WorkspaceSpaceIcon::Default => FluentIcon::Layers,
+        WorkspaceSpaceIcon::Folder => FluentIcon::Folder,
+        WorkspaceSpaceIcon::Code => FluentIcon::Code,
+        WorkspaceSpaceIcon::Globe => FluentIcon::Link,
+        WorkspaceSpaceIcon::Sparkles => FluentIcon::Sparkles,
+        WorkspaceSpaceIcon::Layers => FluentIcon::Grid,
+        WorkspaceSpaceIcon::Bookmark => FluentIcon::Package,
     }
 }
 
@@ -463,6 +464,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
 
         let list_clip_idx = window.push_viewport_clip(&mut overlay);
         let list_prim_start = overlay.primitives.len();
+        let list_icon_start = overlay.icons.len();
         for (offset, entry) in self.spaces[window.visible_range()].iter().enumerate() {
             let idx = window.first_visible + offset;
             let row_rect = window.row_rect_with_height(idx, row_h - 2.0);
@@ -497,15 +499,12 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 16.0,
                 16.0,
             );
-            emit_shell_icon_primitives(
-                workspace_space_shell_icon(entry.icon),
+            overlay.icons.push(IconDrawCommand::centered(
+                IconSource::fluent(workspace_space_shell_icon(entry.icon)),
                 icon_rect,
-                Token::TEXT_PRIMARY,
-                Token::CARD_BG,
-                3,
-                &mut overlay.primitives,
-                &mut overlay.payloads,
-            );
+                16.0,
+                IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(3),
+            ));
 
             // 右侧动作按钮布局（新窗打开 / 编辑 / 删除 + 激活勾选标记）。
             let btn_size = 22.0_f32;
@@ -515,15 +514,12 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 right_cursor -= btn_size;
                 let del_r = Rect::new(right_cursor, row_rect.origin.y + 7.0, btn_size, btn_size);
                 let del_node = workspace_spaces_flyout_delete_node(self.base_key, entry.id.raw());
-                emit_shell_icon_primitives(
-                    ShellIcon::Close,
-                    del_r.inflate(-5.0),
-                    Token::TEXT_SECONDARY,
-                    Token::CARD_BG,
-                    4,
-                    &mut overlay.primitives,
-                    &mut overlay.payloads,
-                );
+                overlay.icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::Close),
+                    del_r,
+                    12.0,
+                    IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(4),
+                ));
                 overlay.hits.push(
                     HitRegion::new(del_node, PORTAL_LAYER, 10, del_r)
                         .with_cursor(CursorKind::Pointer),
@@ -542,15 +538,12 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             right_cursor -= btn_size;
             let edit_r = Rect::new(right_cursor, row_rect.origin.y + 7.0, btn_size, btn_size);
             let edit_node = workspace_spaces_flyout_edit_node(self.base_key, entry.id.raw());
-            emit_shell_icon_primitives(
-                ShellIcon::Sliders,
-                edit_r.inflate(-4.0),
-                Token::TEXT_SECONDARY,
-                Token::CARD_BG,
-                4,
-                &mut overlay.primitives,
-                &mut overlay.payloads,
-            );
+            overlay.icons.push(IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::Sliders),
+                edit_r,
+                14.0,
+                IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(4),
+            ));
             overlay.hits.push(
                 HitRegion::new(edit_node, PORTAL_LAYER, 10, edit_r)
                     .with_cursor(CursorKind::Pointer),
@@ -568,15 +561,12 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             right_cursor -= btn_size;
             let win_r = Rect::new(right_cursor, row_rect.origin.y + 7.0, btn_size, btn_size);
             let win_node = workspace_spaces_flyout_new_win_node(self.base_key, entry.id.raw());
-            emit_shell_icon_primitives(
-                ShellIcon::ArrowRight,
-                win_r.inflate(-4.0),
-                Token::TEXT_SECONDARY,
-                Token::CARD_BG,
-                4,
-                &mut overlay.primitives,
-                &mut overlay.payloads,
-            );
+            overlay.icons.push(IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::ArrowRight),
+                win_r,
+                14.0,
+                IconRenderOptions::new(Token::TEXT_SECONDARY).with_z(4),
+            ));
             overlay.hits.push(
                 HitRegion::new(win_node, PORTAL_LAYER, 10, win_r).with_cursor(CursorKind::Pointer),
             );
@@ -592,15 +582,12 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
 
             if entry.is_active_in_current_window {
                 let check_r = Rect::new(right_cursor - 14.0, row_rect.origin.y + 11.0, 14.0, 14.0);
-                emit_shell_icon_primitives(
-                    ShellIcon::Check,
+                overlay.icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::Check),
                     check_r,
-                    Token::PRIMARY,
-                    Token::CARD_BG,
-                    4,
-                    &mut overlay.primitives,
-                    &mut overlay.payloads,
-                );
+                    14.0,
+                    IconRenderOptions::new(Token::PRIMARY).with_z(4),
+                ));
                 right_cursor -= 18.0;
             }
 
@@ -680,6 +667,13 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             overlay.focus_order.push(item_node);
         }
         window.apply_viewport_clip(&mut overlay, list_prim_start, list_clip_idx);
+        if let Some(icon_slice) = overlay.icons.get_mut(list_icon_start..) {
+            for cmd in icon_slice {
+                if cmd.clip_idx == unbound_gpu::CLIP_NONE {
+                    cmd.clip_idx = list_clip_idx;
+                }
+            }
+        }
 
         // 4. 可选内联新建/编辑区：复用 InlineEditableText + ColorSwatch。
         if let Some(editor_r) = geom.editor_rect {
@@ -748,15 +742,12 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                         4,
                     ));
                 }
-                emit_shell_icon_primitives(
-                    workspace_space_shell_icon(*icon),
-                    icon_btn_r.inflate(-4.0),
-                    Token::TEXT_PRIMARY,
-                    Token::CARD_BG,
-                    5,
-                    &mut overlay.primitives,
-                    &mut overlay.payloads,
-                );
+                overlay.icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(workspace_space_shell_icon(*icon)),
+                    icon_btn_r,
+                    16.0,
+                    IconRenderOptions::new(Token::TEXT_PRIMARY).with_z(5),
+                ));
                 let icon_node = workspace_spaces_flyout_icon_node(self.base_key, idx);
                 overlay.hits.push(
                     HitRegion::new(icon_node, PORTAL_LAYER, 8, icon_btn_r)
@@ -878,15 +869,12 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             16.0,
             16.0,
         );
-        emit_shell_icon_primitives(
-            ShellIcon::Plus,
+        overlay.icons.push(IconDrawCommand::centered(
+            IconSource::fluent(FluentIcon::Plus),
             plus_r,
-            Token::PRIMARY,
-            Token::CONTROL_FILL,
-            3,
-            &mut overlay.primitives,
-            &mut overlay.payloads,
-        );
+            16.0,
+            IconRenderOptions::new(Token::PRIMARY).with_z(3),
+        ));
         let new_label_r = Rect::new(
             geom.new_space_rect.origin.x + 34.0,
             geom.new_space_rect.origin.y,
