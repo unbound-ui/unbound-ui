@@ -1193,7 +1193,12 @@ impl Application for PrimitivesTestApp {
         // 2. 带偏移的宿主容器，内部通过 register_semantic_region 上报多个逻辑子区（零额外 Taffy 节点）
         let host_desc = RawNodeDesc::container()
             .size(300.0, 200.0)
-            .margin(unbound_abi::Edges::new(90.0, 0.0, 0.0, 40.0));
+            .margin(unbound_abi::Edges {
+                left: 40.0,
+                top: 90.0,
+                right: 0.0,
+                bottom: 0.0,
+            });
         ui.declare_semantics(
             CANVAS_HOST_KEY,
             SemanticIntent::new(Role::Group, "Custom Canvas Host"),
@@ -1579,7 +1584,7 @@ fn hover_and_resize_error_boundaries_enforce_zero_silent_skip() {
         "/hover",
         Some(&addr),
         Some(&auth),
-        Some(r#"{"target":{"kind":"rawWindowPoint","x":40.0,"y":40.0}}"#),
+        Some(r#"{"target":{"kind":"rawWindowPoint","window":1,"x":40.0,"y":40.0}}"#),
     );
     assert_eq!(
         st, 400,
@@ -1594,7 +1599,7 @@ fn hover_and_resize_error_boundaries_enforce_zero_silent_skip() {
         "/hover",
         Some(&addr),
         Some(&auth),
-        Some(r#"{"target":{"kind":"rawWindowPoint","x":40.0,"y":40.0},"allowRawCoords":true}"#),
+        Some(r#"{"target":{"kind":"rawWindowPoint","window":1,"x":40.0,"y":40.0},"allowRawCoords":true}"#),
     );
     assert_eq!(
         st, 200,

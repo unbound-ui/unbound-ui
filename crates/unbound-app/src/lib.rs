@@ -11157,14 +11157,14 @@ impl<A: Application> AppRuntime<A> {
                         let Some(data) = self.world.get(nid) else {
                             break;
                         };
-                        if data.key != 0
-                            && data.key != region.key
-                            && self.collector.has_semantic_node(data.key)
+                        if data.desc.key != 0
+                            && data.desc.key != region.key
+                            && self.collector.has_semantic_node(data.desc.key)
                         {
-                            found = data.key;
+                            found = data.desc.key;
                             break;
                         }
-                        cursor = (!data.parent.is_null()).then_some(data.parent);
+                        cursor = self.world.get(data.parent).map(|_| data.parent);
                     }
                     found
                 }

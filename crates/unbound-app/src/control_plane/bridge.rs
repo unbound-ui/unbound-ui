@@ -794,6 +794,9 @@ fn execute_bridge_command<A: Application>(
                 settle_runtime(runtime, false);
             }
             let (_frame, report) = runtime.inspect_geometry();
+            let layout_nodes = report.nodes;
+            let clean = report.is_clean();
+            let elapsed_us = report.elapsed_us() as u64;
             let tree = snapshot_tree(runtime.semantics());
             let diagnostics = report
                 .diagnostics
@@ -822,9 +825,9 @@ fn execute_bridge_command<A: Application>(
                 scale_factor: runtime.context().os_scale,
                 cursor: snapshot_cursor(runtime),
                 tree,
-                layout_nodes: report.nodes,
-                clean: report.is_clean(),
-                elapsed_us: report.elapsed_us() as u64,
+                layout_nodes,
+                clean,
+                elapsed_us,
                 diagnostics,
             })
         }

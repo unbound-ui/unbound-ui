@@ -1713,7 +1713,7 @@ fn parse_hover_args(args: &[String]) -> Result<HoverRequest, String> {
         Some(SemanticAnchorTarget::RawWindowPoint {
             x: px,
             y: py,
-            window: None,
+            window: 1,
         })
     } else if let Some(node) = node_id {
         Some(SemanticAnchorTarget::Node {
