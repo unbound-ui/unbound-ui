@@ -99,19 +99,13 @@ fn exclusive_controls_never_hardcode_colors_or_off_ladder_radii() {
                 || source.contains("Color::rgba")
                 || source.contains("Color::from_rgba")
             {
-                failures.push(format!(
-                    "{}: hardcoded color constructor",
-                    path.display()
-                ));
+                failures.push(format!("{}: hardcoded color constructor", path.display()));
             }
             for literal in radius_literals(source) {
                 // 统一补齐小数形式后比较：`0` 与 `0.0` 等价，`4.0` 与 `4` 等价。
                 let normalized = literal.trim_end_matches(".0");
                 if normalized != "0" && normalized != "4" && normalized != "8" {
-                    failures.push(format!(
-                        "{}: off-ladder radius {literal}",
-                        path.display()
-                    ));
+                    failures.push(format!("{}: off-ladder radius {literal}", path.display()));
                 }
             }
         }
