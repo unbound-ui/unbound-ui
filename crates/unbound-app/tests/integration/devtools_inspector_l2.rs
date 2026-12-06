@@ -727,9 +727,16 @@ fn devtools_policy_gates_hotkeys_and_shift_right_click_inspect() {
     rt.pointer_down(center, PointerButton::Right);
     assert!(!rt.inspector().enabled());
 
-    // 切换为 HotkeyOnly：热键与 Shift+右键恢复，但不向普通上下文菜单注入项。
+    // 切换为 HotkeyOnly：仅保留热键直达，不向普通上下文菜单注入项，也不拦截 Shift+右键。
     rt.set_devtools_policy(unbound_app::DevToolsPolicy::HotkeyOnly);
     assert!(!rt.devtools_policy().injects_context_menu_item());
+    assert!(!rt.devtools_policy().allows_shift_right_click());
+    rt.key(AppKey::Character('\0'), false, shift_mods);
+    rt.pointer_down(center, PointerButton::Right);
+    assert!(
+        !rt.inspector().enabled(),
+        "Shift+RightClick under HotkeyOnly policy must not open DevTools"
+    );
     rt.key_tap(AppKey::F(12), Modifiers::default());
     assert!(rt.inspector().enabled());
 }
