@@ -84,7 +84,7 @@ pub use crate::{
 };
 
 pub use accesskit::Role;
-pub use unbound_a11y::{A11yAction, SemanticIntent};
+pub use unbound_a11y::{A11yAction, SemanticIntent, SemanticRegion, SemanticRegionSpace};
 pub use unbound_abi::{
     Align, Dim, Display, FillColor, FlexDirection, Justify, NodeFlags, RawNodeDesc,
 };

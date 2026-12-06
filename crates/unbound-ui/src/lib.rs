@@ -40,6 +40,7 @@ pub use unbound_app::splash::{
 pub use unbound_app::{
     ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, OperationSilenceGuard,
     ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
+    SemanticRegion, SemanticRegionSpace,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{

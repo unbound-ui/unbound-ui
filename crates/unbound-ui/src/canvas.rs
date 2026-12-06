@@ -21,6 +21,7 @@ pub struct UiCanvas<'a> {
     pub(crate) transforms: Vec<GpuTransform>,
     pub(crate) clips: Vec<GpuClipNode>,
     pub(crate) payloads: Vec<GpuPayload>,
+    pub(crate) semantic_regions: Vec<unbound_app::SemanticRegion>,
     clip_stack: Vec<u32>,
     next_depth: u16,
     scale: f32,
@@ -46,6 +47,7 @@ impl<'a> UiCanvas<'a> {
             transforms: vec![GpuTransform::IDENTITY],
             clips: Vec::new(),
             payloads: Vec::new(),
+            semantic_regions: Vec::new(),
             clip_stack: Vec::new(),
             next_depth: 10,
             scale: if scale > 0.0 { scale } else { 1.0 },
@@ -88,6 +90,17 @@ impl<'a> UiCanvas<'a> {
     /// 弹出最近一次压入的裁剪矩形。
     pub fn pop_clip(&mut self) {
         let _ = self.clip_stack.pop();
+    }
+
+    /// 登记一个领域无关自绘语义区域（零布局节点增量、零 GPU 图元开销）。
+    pub fn register_semantic_region(&mut self, region: unbound_app::SemanticRegion) {
+        self.semantic_regions.push(region);
+    }
+
+    /// 只读访问本帧已登记的自绘语义区域列表。
+    #[must_use]
+    pub fn semantic_regions(&self) -> &[unbound_app::SemanticRegion] {
+        &self.semantic_regions
     }
 
     /// 绘制实心圆角矩形。
@@ -464,5 +477,35 @@ mod tests {
             uploads.iter().all(|u| !u.data.is_empty()),
             "every pending icon upload must carry non-empty rasterized pixel data"
         );
+    }
+}
+
+#[cfg(test)]
+mod semantic_region_tests {
+    use super::*;
+    use unbound_app::prelude::Role;
+    use unbound_app::{SemanticRegion, SemanticRegionSpace};
+
+    #[test]
+    fn ui_canvas_registers_semantic_regions_without_emitting_gpu_primitives() {
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
+        canvas.register_semantic_region(
+            SemanticRegion::new(
+                501,
+                Role::Document,
+                "Canvas Region",
+                Rect::new(4.0, 8.0, 200.0, 120.0),
+            )
+            .with_space(SemanticRegionSpace::Viewport)
+            .with_z_index(5)
+            .with_tag("custom-drawn"),
+        );
+        assert!(canvas.primitives.is_empty());
+        assert_eq!(canvas.semantic_regions().len(), 1);
+        assert_eq!(canvas.semantic_regions()[0].key, 501);
+        assert_eq!(canvas.semantic_regions()[0].z_index, 5);
+        assert_eq!(canvas.semantic_regions()[0].tags, vec!["custom-drawn"]);
     }
 }

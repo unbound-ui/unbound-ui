@@ -1113,3 +1113,606 @@ fn dnd_inject_drives_virtual_platform_dnd_and_release_mode_rejects_403() {
     drop(gw_rel);
     let _ = std::fs::remove_dir_all(dir_rel);
 }
+
+const CANVAS_HOST_KEY: u64 = 8100;
+const REGION_PAGE_KEY: u64 = 8101;
+const REGION_SELECTION_KEY: u64 = 8102;
+const REGION_BADGE_KEY: u64 = 8103;
+const CURSOR_GRAB_KEY: u64 = 8104;
+const TINY_INTERACTIVE_KEY: u64 = 8105;
+
+struct PrimitivesTestApp {
+    emit_tiny_violation: bool,
+    emit_semantic_regions: bool,
+}
+
+impl PrimitivesTestApp {
+    fn new(emit_tiny_violation: bool, emit_semantic_regions: bool) -> Self {
+        Self {
+            emit_tiny_violation,
+            emit_semantic_regions,
+        }
+    }
+}
+
+struct PrimitivesTestState {
+    last_resize: [f32; 2],
+}
+
+impl Application for PrimitivesTestApp {
+    type State = PrimitivesTestState;
+
+    fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+        PrimitivesTestState {
+            last_resize: [ctx.viewport.x, ctx.viewport.y],
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::Resize { size } => {
+                state.last_resize = [size.x, size.y];
+                EventOutcome::new(DirtyFlags::ALL)
+            }
+            AppEvent::PointerMove { .. } => {
+                if ctx.hovered == Some(CURSOR_GRAB_KEY) {
+                    ctx.cursor = unbound_input::CursorKind::Grab;
+                    EventOutcome::new(DirtyFlags::PAINT)
+                } else {
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+            }
+            _ => EventOutcome::new(DirtyFlags::NONE),
+        }
+    }
+
+    fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        use accesskit::Role;
+        use unbound_abi::RawNodeDesc;
+        use unbound_app::prelude::{SemanticIntent, SemanticRegion, SemanticRegionSpace};
+
+        // 1. 可悬停并触发 Grab 光标的交互节点
+        let grab_rect = Rect::new(24.0, 24.0, 160.0, 44.0);
+        let mut grab_btn = ButtonDesc::new(
+            grab_rect,
+            format!(
+                "Viewport {:.0}x{:.0}",
+                state.last_resize[0], state.last_resize[1]
+            ),
+        );
+        grab_btn.variant = ButtonVariant::Primary;
+        let ctrl = ui.ctx.control_state(CURSOR_GRAB_KEY, false, false);
+        let out = emit_button(CURSOR_GRAB_KEY, &grab_btn, ctrl, &mut []);
+        ui.push(CURSOR_GRAB_KEY, out);
+
+        // 2. 带偏移的宿主容器，内部通过 register_semantic_region 上报多个逻辑子区（零额外 Taffy 节点）
+        let host_desc = RawNodeDesc::container()
+            .size(300.0, 200.0)
+            .margin(unbound_abi::Edges {
+                left: 40.0,
+                top: 90.0,
+                right: 0.0,
+                bottom: 0.0,
+            });
+        ui.declare_semantics(
+            CANVAS_HOST_KEY,
+            SemanticIntent::new(Role::Group, "Custom Canvas Host"),
+        );
+        ui.container(CANVAS_HOST_KEY, host_desc, |canvas_ui| {
+            if self.emit_semantic_regions {
+                canvas_ui.register_semantic_region(
+                    SemanticRegion::new(
+                        REGION_PAGE_KEY,
+                        Role::Document,
+                        "Surface Layer 1",
+                        Rect::new(10.0, 12.0, 220.0, 140.0),
+                    )
+                    .with_value("125%")
+                    .with_z_index(10)
+                    .with_tag("surface")
+                    .with_tag("primary"),
+                );
+                canvas_ui.register_semantic_region(
+                    SemanticRegion::new(
+                        REGION_SELECTION_KEY,
+                        Role::Label,
+                        "Active Selection",
+                        Rect::new(24.0, 32.0, 100.0, 20.0),
+                    )
+                    .with_parent(REGION_PAGE_KEY)
+                    .with_value("Selected Text")
+                    .with_z_index(20)
+                    .with_tag("selection"),
+                );
+                canvas_ui.register_semantic_region(
+                    SemanticRegion::new(
+                        REGION_BADGE_KEY,
+                        Role::Status,
+                        "Viewport Overlay Badge",
+                        Rect::new(500.0, 16.0, 80.0, 24.0),
+                    )
+                    .with_space(SemanticRegionSpace::Viewport)
+                    .with_z_index(30)
+                    .with_tag("overlay"),
+                );
+            }
+        });
+
+        // 3. 可选触发无头几何规则断言失败的极小交互目标（< 24x24）
+        if self.emit_tiny_violation {
+            let tiny_desc = RawNodeDesc::container()
+                .size(12.0, 12.0)
+                .flags(unbound_abi::NodeFlags::INTERACTIVE);
+            ui.container(TINY_INTERACTIVE_KEY, tiny_desc, |_| {});
+        }
+    }
+}
+
+#[test]
+fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
+    let dir = temp_runtime_dir("five_primitives");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("five-primitives-app")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_headless(true)
+        .with_test_injectors(true)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+    let addr = gw.addr().to_string();
+    let token = gw.token().expect("token").to_owned();
+    let auth = format!("Bearer {token}");
+
+    let handle = gw.register_window(WindowSummary {
+        id: 1,
+        title: "Primitives Main".to_owned(),
+        is_main: true,
+        is_focused: true,
+        width: 800,
+        height: 600,
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_ui = Arc::clone(&stop);
+    let ui_thread = std::thread::spawn(move || {
+        let mut rt = AppRuntime::new(PrimitivesTestApp::new(false, true), Vec2::new(800.0, 600.0));
+        let _ = rt.frame(0.0);
+        while !stop_ui.load(Ordering::Relaxed) {
+            handle.drain(&mut rt, 1, None, None, None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    // 1. 初始 GET /cursor 应为 default
+    let (st, cur0_body) = raw_http_request(&addr, "GET", "/cursor", Some(&addr), Some(&auth), None);
+    assert_eq!(st, 200, "initial cursor failed: {cur0_body}");
+    let cur0: Value = serde_json::from_str(&cur0_body).expect("cursor json");
+    assert_eq!(cur0["kind"], json!("default"));
+
+    // 2. POST /hover 悬停到 CURSOR_GRAB_KEY（无按键、不启动手势），应切为 grab 光标并推进时钟
+    let (st, hover_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/hover",
+        Some(&addr),
+        Some(&auth),
+        Some(&format!(
+            r#"{{"node":{CURSOR_GRAB_KEY},"holdMs":64,"settle":true}}"#
+        )),
+    );
+    assert_eq!(st, 200, "hover failed: {hover_body}");
+    let hover_json: Value = serde_json::from_str(&hover_body).expect("hover json");
+    assert_eq!(hover_json["ok"], json!(true));
+    assert_eq!(hover_json["hoveredNode"], json!(CURSOR_GRAB_KEY));
+    assert_eq!(hover_json["cursor"]["kind"], json!("grab"));
+
+    // 验证手势状态仍为非活跃（hover 不依赖 gesture begin）
+    let (st, gstat_body) = raw_http_request(
+        &addr,
+        "GET",
+        "/gesture/status",
+        Some(&addr),
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st, 200);
+    let gstat: Value = serde_json::from_str(&gstat_body).expect("gesture status");
+    assert_eq!(gstat["active"], json!(false));
+
+    // GET /cursor 只读回读与 hover 一致
+    let (st, cur1_body) = raw_http_request(&addr, "GET", "/cursor", Some(&addr), Some(&auth), None);
+    assert_eq!(st, 200);
+    let cur1: Value = serde_json::from_str(&cur1_body).expect("cursor1 json");
+    assert_eq!(cur1["kind"], json!("grab"));
+    assert_eq!(cur1["hoveredNode"], json!(CURSOR_GRAB_KEY));
+
+    // 3. GET/POST /clipboard（读空 -> set -> get -> write -> clear -> 读空）
+    let (st, clip0_body) =
+        raw_http_request(&addr, "GET", "/clipboard", Some(&addr), Some(&auth), None);
+    assert_eq!(st, 200, "clipboard get failed: {clip0_body}");
+    let clip0: Value = serde_json::from_str(&clip0_body).expect("clip0");
+    assert_eq!(clip0["ok"], json!(true));
+    assert!(clip0.get("text").is_none() || clip0["text"].is_null());
+
+    let (st, clip1_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/clipboard",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"op":"set","text":"alpha beta 123"}"#),
+    );
+    assert_eq!(st, 200, "clipboard set failed: {clip1_body}");
+    let clip1: Value = serde_json::from_str(&clip1_body).expect("clip1");
+    assert_eq!(clip1["text"], json!("alpha beta 123"));
+
+    let (st, clip2_body) =
+        raw_http_request(&addr, "GET", "/clipboard", Some(&addr), Some(&auth), None);
+    assert_eq!(st, 200);
+    let clip2: Value = serde_json::from_str(&clip2_body).expect("clip2");
+    assert_eq!(clip2["text"], json!("alpha beta 123"));
+
+    let (st, clip3_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/clipboard",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"op":"clear"}"#),
+    );
+    assert_eq!(st, 200);
+    let clip3: Value = serde_json::from_str(&clip3_body).expect("clip3");
+    assert!(clip3.get("text").is_none() || clip3["text"].is_null());
+
+    // 4. POST /resize 动态修改尺寸与 scaleFactor，并验证 WindowSummary 立即同步
+    let (st, resize_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/resize",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"width":1024,"height":768,"scaleFactor":1.5,"settle":true}"#),
+    );
+    assert_eq!(st, 200, "resize failed: {resize_body}");
+    let resize_json: Value = serde_json::from_str(&resize_body).expect("resize json");
+    assert_eq!(resize_json["ok"], json!(true));
+    assert_eq!(resize_json["logicalSize"], json!([1024.0, 768.0]));
+    assert_eq!(resize_json["physicalSize"], json!([1536, 1152]));
+    assert_eq!(resize_json["scaleFactor"], json!(1.5));
+
+    let (st, win_body) = raw_http_request(&addr, "GET", "/windows", Some(&addr), Some(&auth), None);
+    assert_eq!(st, 200);
+    let wins: Value = serde_json::from_str(&win_body).expect("windows json");
+    assert_eq!(wins[0]["width"], json!(1536));
+    assert_eq!(wins[0]["height"], json!(1152));
+
+    // 5. GET /inspect 导出 7 条几何规则结果与全量语义树（含 register_semantic_region 节点）
+    let (st, inspect_body) =
+        raw_http_request(&addr, "GET", "/inspect", Some(&addr), Some(&auth), None);
+    assert_eq!(st, 200, "inspect failed: {inspect_body}");
+    let inspect_json: Value = serde_json::from_str(&inspect_body).expect("inspect json");
+    assert_eq!(inspect_json["windowId"], json!(1));
+    assert_eq!(inspect_json["viewport"], json!([1024.0, 768.0]));
+    assert_eq!(inspect_json["physicalViewport"], json!([1536.0, 1152.0]));
+    assert_eq!(inspect_json["scaleFactor"], json!(1.5));
+    assert_eq!(inspect_json["clean"], json!(true));
+    assert_eq!(
+        inspect_json["diagnostics"].as_array().map_or(99, Vec::len),
+        0
+    );
+
+    let nodes = inspect_json["tree"]["nodes"]
+        .as_array()
+        .expect("inspect tree nodes");
+    let page_node = nodes
+        .iter()
+        .find(|n| n["id"] == json!(REGION_PAGE_KEY))
+        .expect("REGION_PAGE_KEY visible in inspect");
+    assert_eq!(page_node["role"], json!("Document"));
+    assert_eq!(page_node["label"], json!("Surface Layer 1"));
+    assert_eq!(page_node["value"], json!("125%"));
+    assert_eq!(page_node["zIndex"], json!(10));
+    assert_eq!(page_node["tags"], json!(["surface", "primary"]));
+    // ParentLocal 坐标应已按宿主容器偏移 (40, 90) 平移至 (50, 102)
+    assert_eq!(page_node["bounds"][0], json!(50.0));
+    assert_eq!(page_node["bounds"][1], json!(102.0));
+    // 子区 REGION_SELECTION_KEY 应挂在 REGION_PAGE_KEY 之下
+    assert!(
+        page_node["children"]
+            .as_array()
+            .is_some_and(|c| c.contains(&json!(REGION_SELECTION_KEY)))
+    );
+
+    let badge_node = nodes
+        .iter()
+        .find(|n| n["id"] == json!(REGION_BADGE_KEY))
+        .expect("REGION_BADGE_KEY visible in inspect");
+    assert_eq!(badge_node["bounds"], json!([500.0, 16.0, 580.0, 40.0]));
+    assert_eq!(badge_node["zIndex"], json!(30));
+    assert_eq!(badge_node["tags"], json!(["overlay"]));
+
+    // 6. MCP tools/list 包含全部 5 个新工具，且 tools/call 全部打通
+    let (st, list_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"jsonrpc":"2.0","id":100,"method":"tools/list","params":{}}"#),
+    );
+    assert_eq!(st, 200);
+    let list_json: Value = serde_json::from_str(&list_body).expect("tools/list");
+    let tool_names: Vec<&str> = list_json["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for expected in ["hover", "cursor", "clipboard", "resize", "inspect"] {
+        assert!(
+            tool_names.contains(&expected),
+            "MCP tools/list missing `{expected}`"
+        );
+    }
+
+    let (st, mcp_clip) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        Some(&auth),
+        Some(
+            r#"{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"clipboard","arguments":{"op":"write","text":"mcp-payload"}}}"#,
+        ),
+    );
+    assert_eq!(st, 200);
+    assert!(
+        mcp_clip.contains("mcp-payload"),
+        "unexpected mcp clipboard: {mcp_clip}"
+    );
+
+    let (st, mcp_inspect) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        Some(&auth),
+        Some(
+            r#"{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"inspect","arguments":{}}}"#,
+        ),
+    );
+    assert_eq!(st, 200);
+    assert!(
+        mcp_inspect.contains("Surface Layer 1"),
+        "unexpected mcp inspect: {mcp_inspect}"
+    );
+
+    // 7. ctl CLI 子命令端到端验证（hover / cursor / clipboard / resize / inspect）
+    for cli_args in [
+        vec!["--addr", &addr, "--token", &token, "--json", "cursor"],
+        vec![
+            "--addr",
+            &addr,
+            "--token",
+            &token,
+            "--json",
+            "clipboard",
+            "set",
+            "cli-text",
+        ],
+        vec![
+            "--addr",
+            &addr,
+            "--token",
+            &token,
+            "--json",
+            "clipboard",
+            "get",
+        ],
+        vec![
+            "--addr", &addr, "--token", &token, "--json", "resize", "900", "640", "--scale", "1.0",
+        ],
+        vec!["--addr", &addr, "--token", &token, "--json", "inspect"],
+    ] {
+        let owned: Vec<String> = cli_args.into_iter().map(str::to_owned).collect();
+        unbound_app::ctl::run_ctl_args(&owned, None)
+            .unwrap_or_else(|e| panic!("ctl command {owned:?} failed: {e}"));
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    ui_thread.join().expect("join ui thread");
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn hover_and_resize_error_boundaries_enforce_zero_silent_skip() {
+    let dir = temp_runtime_dir("primitives_errors");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("primitives-errors-app")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_headless(true)
+        .with_test_injectors(true)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+    let addr = gw.addr().to_string();
+    let auth = format!("Bearer {}", gw.token().expect("token"));
+
+    let handle = gw.register_window(WindowSummary {
+        id: 1,
+        title: "Boundary Main".to_owned(),
+        is_main: true,
+        is_focused: true,
+        width: 800,
+        height: 600,
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_ui = Arc::clone(&stop);
+    let ui_thread = std::thread::spawn(move || {
+        let mut rt = AppRuntime::new(
+            PrimitivesTestApp::new(false, false),
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt.frame(0.0);
+        while !stop_ui.load(Ordering::Relaxed) {
+            handle.drain(&mut rt, 1, None, None, None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    // hover 缺少 node 与 target -> 必须显式报错
+    let (st, body) = raw_http_request(
+        &addr,
+        "POST",
+        "/hover",
+        Some(&addr),
+        Some(&auth),
+        Some("{}"),
+    );
+    assert_eq!(st, 400, "empty hover must fail: {body}");
+
+    // hover 原始坐标未开 allowRawCoords -> 必须显式报错
+    let (st, body) = raw_http_request(
+        &addr,
+        "POST",
+        "/hover",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"target":{"kind":"rawWindowPoint","window":1,"x":40.0,"y":40.0}}"#),
+    );
+    assert_eq!(
+        st, 400,
+        "raw coords without allowRawCoords must fail: {body}"
+    );
+    assert!(body.contains("allowRawCoords"), "unexpected error: {body}");
+
+    // hover 开启 allowRawCoords 后允许原始坐标
+    let (st, body) = raw_http_request(
+        &addr,
+        "POST",
+        "/hover",
+        Some(&addr),
+        Some(&auth),
+        Some(
+            r#"{"target":{"kind":"rawWindowPoint","window":1,"x":40.0,"y":40.0},"allowRawCoords":true}"#,
+        ),
+    );
+    assert_eq!(
+        st, 200,
+        "raw coords with allowRawCoords should succeed: {body}"
+    );
+
+    // hover 不存在的节点 -> 必须显式报错
+    let (st, body) = raw_http_request(
+        &addr,
+        "POST",
+        "/hover",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"node":99999999}"#),
+    );
+    assert_eq!(st, 400, "missing node hover must fail: {body}");
+
+    // resize 宽高为 0 或非法缩放因子 -> 必须显式报错
+    for bad_resize in [
+        r#"{"width":0,"height":600}"#,
+        r#"{"width":800,"height":0}"#,
+        r#"{"width":800,"height":600,"scaleFactor":0.0}"#,
+        r#"{"width":800,"height":600,"scaleFactor":12.0}"#,
+    ] {
+        let (st, body) = raw_http_request(
+            &addr,
+            "POST",
+            "/resize",
+            Some(&addr),
+            Some(&auth),
+            Some(bad_resize),
+        );
+        assert_eq!(st, 400, "bad resize {bad_resize} must fail: {body}");
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    ui_thread.join().expect("join ui thread");
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn semantic_region_zero_layout_overhead_and_inspect_detects_geometry_violations() {
+    // 1. 对比关闭 vs 开启 3 个 SemanticRegion：UiWorld 布局节点数必须严格相等（零 Taffy 重排增量）
+    let mut rt_without = AppRuntime::new(
+        PrimitivesTestApp::new(false, false),
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt_without.frame(0.0);
+    let (_, rep_without) = rt_without.inspect_geometry();
+
+    let mut rt_with = AppRuntime::new(PrimitivesTestApp::new(false, true), Vec2::new(800.0, 600.0));
+    let _ = rt_with.frame(0.0);
+    let (_, rep_with) = rt_with.inspect_geometry();
+
+    assert_eq!(
+        rep_without.nodes, rep_with.nodes,
+        "register_semantic_region must not allocate extra UiWorld/Taffy layout nodes"
+    );
+    assert!(rep_with.is_clean(), "expected clean geometry report");
+    assert!(rt_with.semantics().get(REGION_PAGE_KEY).is_some());
+    assert!(rt_with.semantics().get(REGION_SELECTION_KEY).is_some());
+    assert!(rt_with.semantics().get(REGION_BADGE_KEY).is_some());
+
+    // 2. 开启 12x12 极小交互目标，验证 GET /inspect 捕获 AssertInteractiveTargetSize 违规
+    let dir = temp_runtime_dir("inspect_violation");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("inspect-violation-app")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_headless(true)
+        .with_test_injectors(true)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+    let addr = gw.addr().to_string();
+    let auth = format!("Bearer {}", gw.token().expect("token"));
+
+    let handle = gw.register_window(WindowSummary {
+        id: 1,
+        title: "Violation Window".to_owned(),
+        is_main: true,
+        is_focused: true,
+        width: 800,
+        height: 600,
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_ui = Arc::clone(&stop);
+    let ui_thread = std::thread::spawn(move || {
+        let mut rt = AppRuntime::new(PrimitivesTestApp::new(true, true), Vec2::new(800.0, 600.0));
+        let _ = rt.frame(0.0);
+        while !stop_ui.load(Ordering::Relaxed) {
+            handle.drain(&mut rt, 1, None, None, None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    let (st, inspect_body) =
+        raw_http_request(&addr, "GET", "/inspect", Some(&addr), Some(&auth), None);
+    assert_eq!(st, 200, "inspect failed: {inspect_body}");
+    let inspect_json: Value = serde_json::from_str(&inspect_body).expect("inspect json");
+    assert_eq!(inspect_json["clean"], json!(false));
+    let diags = inspect_json["diagnostics"].as_array().expect("diagnostics");
+    assert!(
+        diags
+            .iter()
+            .any(|d| d["rule"] == json!("AssertInteractiveTargetSize")
+                && d["node"] == json!(TINY_INTERACTIVE_KEY)),
+        "expected AssertInteractiveTargetSize for tiny button, got: {diags:?}"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    ui_thread.join().expect("join ui thread");
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}

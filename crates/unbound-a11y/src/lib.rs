@@ -154,6 +154,10 @@ pub struct A11yNode {
     /// 标题层级或树深度；不适用时为 `0`。
     pub level: u32,
     pub actions: A11yActions,
+    /// 逻辑叠放/绘制 Z 序（默认 `0`）。
+    pub z_index: i32,
+    /// 领域无关自由标签列表（用于巡检、查询与诊断标注）。
+    pub tags: Vec<String>,
 }
 
 impl Default for A11yNode {
@@ -172,6 +176,8 @@ impl Default for A11yNode {
             focusable: false,
             level: 0,
             actions: A11yActions::NONE,
+            z_index: 0,
+            tags: Vec::new(),
         }
     }
 }
@@ -276,6 +282,27 @@ impl A11yNode {
     #[must_use]
     pub fn with_live(mut self, live: Live) -> Self {
         self.live = Some(live);
+        self
+    }
+
+    /// 设置逻辑叠放/绘制 Z 序。
+    #[must_use]
+    pub const fn with_z_index(mut self, z_index: i32) -> Self {
+        self.z_index = z_index;
+        self
+    }
+
+    /// 追加单个领域无关诊断标签。
+    #[must_use]
+    pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
+        self.tags.push(tag.into());
+        self
+    }
+
+    /// 追加一组领域无关诊断标签。
+    #[must_use]
+    pub fn with_tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags.extend(tags.into_iter().map(Into::into));
         self
     }
 
@@ -448,6 +475,160 @@ impl SemanticIntent {
         if let Some(actions) = self.actions {
             node.actions = actions;
         }
+    }
+}
+
+/// 自绘语义区域的坐标系语义。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SemanticRegionSpace {
+    /// 相对于宿主父节点 `world_rect.origin` 的局部逻辑坐标（默认）。
+    #[default]
+    ParentLocal,
+    /// 窗口逻辑视口绝对坐标。
+    Viewport,
+}
+
+/// 供自绘/批绘通道向唯一 AccessKit 语义树上报逻辑子区的领域无关描述符。
+///
+/// 该描述符在帧末直接写入语义树，不创建任何布局节点、不触发重排、不产生 GPU 图元开销。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SemanticRegion {
+    /// 稳定节点键（经当前 `KeyScope` 混入，避免碰撞）。
+    pub key: u64,
+    /// 可选语义父键；为 `None` 时自动挂载到当前宿主父节点的最近语义祖先（或语义根）。
+    pub parent_key: Option<u64>,
+    /// 语义角色。
+    pub role: Role,
+    /// 可读名称。
+    pub label: String,
+    /// 当前值。
+    pub value: String,
+    /// 补充说明。
+    pub description: String,
+    /// 区域包围盒（坐标系由 [`Self::space`] 指定）。
+    pub bounds: Rect,
+    /// 坐标系类型（默认 [`SemanticRegionSpace::ParentLocal`]）。
+    pub space: SemanticRegionSpace,
+    /// 逻辑绘制/叠放层级 Z 序（默认 `0`）。
+    pub z_index: i32,
+    /// 领域无关自由标签列表（用于巡检、查询与诊断标注）。
+    pub tags: Vec<String>,
+    /// 可用无障碍动作集合。
+    pub actions: A11yActions,
+    /// 是否选中。
+    pub selected: bool,
+    /// 是否禁用。
+    pub disabled: bool,
+}
+
+impl SemanticRegion {
+    /// 构造一个基础自绘语义区域描述符（默认采用 [`SemanticRegionSpace::ParentLocal`]）。
+    #[must_use]
+    pub fn new(key: u64, role: Role, label: impl Into<String>, bounds: Rect) -> Self {
+        Self {
+            key,
+            parent_key: None,
+            role,
+            label: label.into(),
+            value: String::new(),
+            description: String::new(),
+            bounds,
+            space: SemanticRegionSpace::ParentLocal,
+            z_index: 0,
+            tags: Vec::new(),
+            actions: A11yActions::NONE,
+            selected: false,
+            disabled: false,
+        }
+    }
+
+    /// 显式指定语义父节点键。
+    #[must_use]
+    pub const fn with_parent(mut self, parent_key: u64) -> Self {
+        self.parent_key = Some(parent_key);
+        self
+    }
+
+    /// 设置当前值。
+    #[must_use]
+    pub fn with_value(mut self, value: impl Into<String>) -> Self {
+        self.value = value.into();
+        self
+    }
+
+    /// 设置补充说明。
+    #[must_use]
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = description.into();
+        self
+    }
+
+    /// 指定区域包围盒坐标系。
+    #[must_use]
+    pub const fn with_space(mut self, space: SemanticRegionSpace) -> Self {
+        self.space = space;
+        self
+    }
+
+    /// 设置逻辑叠放层级 Z 序。
+    #[must_use]
+    pub const fn with_z_index(mut self, z_index: i32) -> Self {
+        self.z_index = z_index;
+        self
+    }
+
+    /// 追加单个领域无关诊断标签。
+    #[must_use]
+    pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
+        self.tags.push(tag.into());
+        self
+    }
+
+    /// 追加一组领域无关诊断标签。
+    #[must_use]
+    pub fn with_tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags.extend(tags.into_iter().map(Into::into));
+        self
+    }
+
+    /// 设置可用无障碍动作集合。
+    #[must_use]
+    pub const fn with_actions(mut self, actions: A11yActions) -> Self {
+        self.actions = actions;
+        self
+    }
+
+    /// 设置选中态。
+    #[must_use]
+    pub const fn with_selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// 设置禁用态。
+    #[must_use]
+    pub const fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// 按已解析的窗口视口逻辑坐标构造对应的 [`A11yNode`]。
+    #[must_use]
+    pub fn to_a11y_node(&self, resolved_bounds: Rect) -> A11yNode {
+        let role = if self.role == Role::Unknown {
+            Role::GenericContainer
+        } else {
+            self.role
+        };
+        let mut node = A11yNode::new(role, self.label.clone(), resolved_bounds);
+        node.value.clone_from(&self.value);
+        node.description.clone_from(&self.description);
+        node.actions = self.actions;
+        node.selected = self.selected;
+        node.disabled = self.disabled;
+        node.z_index = self.z_index;
+        node.tags.clone_from(&self.tags);
+        node
     }
 }
 
@@ -1210,5 +1391,48 @@ mod tests {
             .take_update()
             .expect("removing focused subtree must emit an update");
         assert_eq!(update.focus, NodeId(1));
+    }
+
+    #[test]
+    fn semantic_region_builder_preserves_geometry_z_index_and_tags() {
+        let region = SemanticRegion::new(
+            42,
+            Role::Document,
+            "Canvas Surface",
+            Rect::new(10.0, 20.0, 300.0, 400.0),
+        )
+        .with_parent(7)
+        .with_value("100%")
+        .with_description("Primary viewport region")
+        .with_space(SemanticRegionSpace::Viewport)
+        .with_z_index(12)
+        .with_tag("surface")
+        .with_tags(["interactive", "zoomable"])
+        .with_selected(true)
+        .with_disabled(false);
+
+        assert_eq!(region.space, SemanticRegionSpace::Viewport);
+        assert_eq!(region.parent_key, Some(7));
+        let node = region.to_a11y_node(Rect::new(10.0, 20.0, 300.0, 400.0));
+        assert_eq!(node.role, Role::Document);
+        assert_eq!(node.label, "Canvas Surface");
+        assert_eq!(node.value, "100%");
+        assert_eq!(node.description, "Primary viewport region");
+        assert_eq!(node.z_index, 12);
+        assert_eq!(node.tags, vec!["surface", "interactive", "zoomable"]);
+        assert!(node.selected);
+        assert!(!node.disabled);
+    }
+
+    #[test]
+    fn semantic_region_unknown_role_falls_back_to_generic_container() {
+        let region = SemanticRegion::new(
+            99,
+            Role::Unknown,
+            "Fallback",
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+        );
+        let node = region.to_a11y_node(region.bounds);
+        assert_eq!(node.role, Role::GenericContainer);
     }
 }
