@@ -327,6 +327,8 @@ pub struct Pipelines {
     pub dummy_rgba: DummyTexture,
     /// 真实的 Bindless 图集；在渲染器安装前为 `None`。
     pub atlases: Option<std::sync::Arc<crate::atlas::AtlasSet>>,
+    /// 最近一次同步到主描述符集的图集页分配代次。
+    synced_atlas_generation: u64,
 }
 
 impl core::fmt::Debug for Pipelines {
@@ -737,6 +739,7 @@ impl Pipelines {
             dummy_r8,
             dummy_rgba,
             atlases: None,
+            synced_atlas_generation: 0,
         };
         pipelines.bind_dummy_atlases(gpu)?;
 
@@ -788,18 +791,9 @@ impl Pipelines {
         self.sets[frame_slot % self.sets.len()]
     }
 
-    /// 安装真实图集并重绑 Bindless 描述符槽位。
-    ///
-    /// 调用此方法前，所有槽位均指向 1x1 占位纹理；调用后，binding 0/1 的第 `n` 个
-    /// 槽位分别指向 `R8`/`RGBA8` 图集的第 `n` 层。
-    ///
-    /// # Errors
-    /// 透传 Vulkan 调用错误。
-    pub fn install_atlases(
-        &mut self,
-        gpu: &Gpu,
-        atlases: std::sync::Arc<crate::atlas::AtlasSet>,
-    ) -> Result<(), GpuError> {
+    /// 将 `atlases` 中当前已分配的 R8/RGBA8 页写入所有主描述符集的 binding 0/1，
+    /// 未分配页槽位保持指向 1×1 占位纹理。
+    fn write_atlas_descriptors(&self, gpu: &Gpu, atlases: &crate::atlas::AtlasSet) {
         let r8: Vec<vk::DescriptorImageInfo> = (0..MAX_ATLAS_LAYERS)
             .map(|layer| {
                 vk::DescriptorImageInfo::default()
@@ -845,10 +839,44 @@ impl Pipelines {
                     .image_info(&rgba),
             );
         }
-        // SAFETY: 所有描述符均属于 `self.sets`，且只要持有 `Arc`，对应图像即保持存活。
+        // SAFETY: 所有描述符均属于 `self.sets`，且 binding 0/1 已启用 `UPDATE_AFTER_BIND`；
+        // 只要持有 `Arc<AtlasSet>`，对应已分配页的图像视图即保持存活。
         unsafe { gpu.device.update_descriptor_sets(&writes, &[]) };
+    }
+
+    /// 安装真实图集并重绑 Bindless 描述符槽位。
+    ///
+    /// 调用此方法前，所有槽位均指向 1x1 占位纹理；调用后，binding 0/1 的第 `n` 个
+    /// 槽位分别指向 `R8`/`RGBA8` 图集的第 `n` 层（尚未按需分配的层继续指向占位纹理）。
+    ///
+    /// # Errors
+    /// 透传 Vulkan 调用错误。
+    pub fn install_atlases(
+        &mut self,
+        gpu: &Gpu,
+        atlases: std::sync::Arc<crate::atlas::AtlasSet>,
+    ) -> Result<(), GpuError> {
+        let generation = atlases.binding_generation();
+        self.write_atlas_descriptors(gpu, &atlases);
+        self.synced_atlas_generation = generation;
         self.atlases = Some(atlases);
         Ok(())
+    }
+
+    /// 若已安装图集按需新分配了页，则刷新主描述符集的 binding 0/1 绑定。
+    ///
+    /// 返回本次调用是否实际触发了描述符刷新。
+    pub fn sync_atlas_bindings(&mut self, gpu: &Gpu) -> bool {
+        let Some(atlases) = self.atlases.as_ref() else {
+            return false;
+        };
+        let generation = atlases.binding_generation();
+        if generation == self.synced_atlas_generation {
+            return false;
+        }
+        self.write_atlas_descriptors(gpu, atlases);
+        self.synced_atlas_generation = generation;
+        true
     }
 
     /// 将指定外部 Bindless 槽位指向调用方持有的纹理。
