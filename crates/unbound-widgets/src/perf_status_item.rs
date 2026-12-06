@@ -803,9 +803,8 @@ where
 
     // 命中热区与无障碍按钮节点。
     if !state.disabled {
-        out.hit = Some(
-            HitRegion::new(node, LAYER, u32::from(z), rect).with_cursor(CursorKind::Pointer),
-        );
+        out.hit =
+            Some(HitRegion::new(node, LAYER, u32::from(z), rect).with_cursor(CursorKind::Pointer));
     }
     let a11y_label = format!("{}: {summary}", desc.labels.title);
     out.a11y = Some(A11yNode::new(Role::Button, a11y_label, rect).disabled(state.disabled));
@@ -1192,17 +1191,13 @@ mod tests {
     #[test]
     fn severity_merging_and_override_behave_consistently() {
         let good_snap = active_snapshot(4.0, 16.666_666, 120.0);
-        let desc = PerfStatusBarItemDesc::new(good_snap.clone())
-            .with_section(
-                PerfMetricSection::new("Pipeline")
-                    .with_item(
-                        CustomMetric::new("Cache", "92%").with_severity(PerfSeverity::Info),
-                    )
-                    .with_item(
-                        CustomMetric::new("Queue", "14 pending")
-                            .with_severity(PerfSeverity::Caution),
-                    ),
-            );
+        let desc = PerfStatusBarItemDesc::new(good_snap.clone()).with_section(
+            PerfMetricSection::new("Pipeline")
+                .with_item(CustomMetric::new("Cache", "92%").with_severity(PerfSeverity::Info))
+                .with_item(
+                    CustomMetric::new("Queue", "14 pending").with_severity(PerfSeverity::Caution),
+                ),
+        );
         assert_eq!(desc.effective_severity(), PerfSeverity::Caution);
 
         // `snapshot.custom_metrics` 中的 Critical 也必须向上归并。
@@ -1307,8 +1302,7 @@ mod tests {
                 PerfMetricSection::new("Services")
                     .with_item(CustomMetric::new("Worker", "4 active"))
                     .with_item(
-                        CustomMetric::new("Indexer", "Synced")
-                            .with_detail("0 pending tasks"),
+                        CustomMetric::new("Indexer", "Synced").with_detail("0 pending tasks"),
                     ),
             );
 
