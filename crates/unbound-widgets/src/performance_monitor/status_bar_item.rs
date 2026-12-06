@@ -21,7 +21,7 @@ use crate::overlay::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, BackdropRequest, Placement,
     acrylic_surface_primitives, place_anchored_popup_detailed,
 };
-use crate::performance_monitor::{CustomMetric, PerfSeverity, PerformanceSnapshot};
+use super::{CustomMetric, PerfSeverity, PerformanceSnapshot};
 use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, OverlaySurface, PointerPhase, WidgetOutput};
 
@@ -230,7 +230,8 @@ impl PerfStatusLabels {
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PerfStatusBarStyle {
     pub height: f32,
-    pub corner_radius: f32,
+    /// 可选显式圆角半径；为 `None` 时按 `height * 0.5` 自动计算完整胶囊圆角。
+    pub corner_radius: Option<f32>,
     pub padding_x: f32,
     pub gap: f32,
     pub dot_size: f32,
@@ -246,12 +247,12 @@ pub struct PerfStatusBarStyle {
 }
 
 impl PerfStatusBarStyle {
-    /// 默认紧凑胶囊预设（高度 `24.0`，圆角 `12.0`）。
+    /// 默认紧凑胶囊预设（高度 `24.0`，自动按 `height * 0.5` 计算胶囊圆角）。
     #[must_use]
     pub const fn pill() -> Self {
         Self {
             height: 24.0,
-            corner_radius: 12.0,
+            corner_radius: None,
             padding_x: 8.0,
             gap: 5.0,
             dot_size: 7.0,
@@ -271,9 +272,17 @@ impl PerfStatusBarStyle {
     #[must_use]
     pub const fn subtle() -> Self {
         Self {
-            corner_radius: 4.0,
+            corner_radius: Some(4.0),
             ..Self::pill()
         }
+    }
+
+    /// 解析最终生效的圆角半径：未显式指定时自动取 `height * 0.5` 胶囊圆角。
+    #[must_use]
+    pub fn resolved_corner_radius(&self) -> f32 {
+        self.corner_radius
+            .unwrap_or_else(|| self.height.max(0.0) * 0.5)
+            .max(0.0)
     }
 
     #[must_use]
@@ -284,7 +293,7 @@ impl PerfStatusBarStyle {
 
     #[must_use]
     pub const fn with_corner_radius(mut self, radius: f32) -> Self {
-        self.corner_radius = radius;
+        self.corner_radius = Some(radius);
         self
     }
 
@@ -617,7 +626,7 @@ impl PerfStatusBarItemDesc {
         let dot = display_sev.dot_token();
         let is_alert = matches!(display_sev, PerfSeverity::Caution | PerfSeverity::Critical);
 
-        let (base_bg, border, text) = if is_alert {
+        let (base_bg, mut border, text) = if is_alert {
             (
                 display_sev.soft_surface_token(),
                 display_sev.border_token(),
@@ -630,6 +639,10 @@ impl PerfStatusBarItemDesc {
                 self.style.normal_text,
             )
         };
+
+        if state.focused {
+            border = Token::FOCUS_RING;
+        }
 
         let bg = match state.phase {
             PointerPhase::Pressed => self.style.pressed_surface,
@@ -646,33 +659,34 @@ impl PerfStatusBarItemDesc {
         (dot, bg, border, text)
     }
 
-    /// 归并显式 `sections` 与 `snapshot.custom_metrics`（按 `CustomMetric::group` 自动分组）。
+    /// 归并显式 `sections` 与 `snapshot.custom_metrics`（按标题合并同名分组）。
     fn collect_display_sections(&self) -> Vec<PerfMetricSection> {
-        let mut out: Vec<PerfMetricSection> = self
-            .sections
-            .iter()
-            .filter(|s| !s.items.is_empty())
-            .cloned()
-            .collect();
+        let mut out: Vec<PerfMetricSection> = Vec::new();
 
-        if self.snapshot.custom_metrics.is_empty() {
-            return out;
+        for section in &self.sections {
+            if section.items.is_empty() {
+                continue;
+            }
+            if let Some(existing) = out.iter_mut().find(|s| s.title == section.title) {
+                existing.items.extend(section.items.iter().cloned());
+            } else {
+                out.push(section.clone());
+            }
         }
 
-        let mut grouped: Vec<PerfMetricSection> = Vec::new();
         for metric in &self.snapshot.custom_metrics {
             let group_title = metric
                 .group
                 .as_deref()
                 .filter(|g| !g.is_empty())
                 .unwrap_or(DEFAULT_CUSTOM_SECTION_TITLE);
-            if let Some(existing) = grouped.iter_mut().find(|s| s.title == group_title) {
+            if let Some(existing) = out.iter_mut().find(|s| s.title == group_title) {
                 existing.items.push(metric.clone());
             } else {
-                grouped.push(PerfMetricSection::new(group_title).with_item(metric.clone()));
+                out.push(PerfMetricSection::new(group_title).with_item(metric.clone()));
             }
         }
-        out.extend(grouped);
+
         out
     }
 
@@ -751,7 +765,7 @@ where
 
     let z = desc.z;
     let style = desc.style;
-    let radius = style.corner_radius.min(rect.size.y * 0.5).max(0.0);
+    let radius = style.resolved_corner_radius().min(rect.size.y * 0.5).max(0.0);
     let (dot_token, bg_token, border_token, text_token) = desc.resolved_pill_tokens(state);
     let border_w = if border_token == Token::NONE {
         0.0
@@ -835,6 +849,9 @@ where
     let overlay_key = perf_status_flyout_overlay_key(node);
     // 禁用外框自裁剪，确保亚克力投影完整渲染而不被硬切；浮层内文本由 shaper 省略裁切。
     let mut overlay = OverlaySurface::tooltip(overlay_key, flyout_rect).with_clip_to_bounds(false);
+    if flyout_rect.size.x <= 1.0 || flyout_rect.size.y <= 1.0 {
+        return overlay;
+    }
 
     if let Some(req) = BackdropRequest::acrylic(overlay_key, flyout_rect, desc.style.flyout_acrylic)
     {
@@ -849,6 +866,22 @@ where
         desc.style.flyout_acrylic,
         ACRYLIC_OVERLAY_SHADOW,
     ));
+
+    let content_x = flyout_rect.origin.x + FLYOUT_PAD_X;
+    let content_w = (flyout_rect.size.x - FLYOUT_PAD_X * 2.0).max(0.0);
+    if content_w <= 2.0 {
+        return overlay;
+    }
+
+    let inner_bottom = flyout_rect.max().y - FLYOUT_PAD_BOTTOM;
+    let has_footer = !desc.labels.footer_hint.is_empty();
+    let footer_reserved = if has_footer {
+        FLYOUT_DIVIDER_BLOCK + FLYOUT_FOOTER_HEIGHT
+    } else {
+        0.0
+    };
+    let content_max_y = (inner_bottom - footer_reserved).max(flyout_rect.origin.y);
+    let mut cursor_y = flyout_rect.origin.y + FLYOUT_PAD_TOP;
 
     let push_text = |overlay: &mut OverlaySurface,
                      shape: &mut F,
@@ -873,70 +906,82 @@ where
         );
     };
 
-    let content_x = flyout_rect.origin.x + FLYOUT_PAD_X;
-    let content_w = (flyout_rect.size.x - FLYOUT_PAD_X * 2.0).max(40.0);
-    let mut cursor_y = flyout_rect.origin.y + FLYOUT_PAD_TOP;
+    // 1. 顶部标题栏：真实严重度圆点 + 标题 + 右侧严重度徽章（严格钳制宽度，杜绝重叠溢出）。
+    if cursor_y + FLYOUT_HEADER_HEIGHT <= inner_bottom + 0.01 {
+        let effective_sev = desc.effective_severity();
+        let title_x = if content_w >= FLYOUT_HEADER_DOT_SIZE {
+            let header_dot = Rect::new(
+                content_x,
+                cursor_y + (FLYOUT_HEADER_HEIGHT - FLYOUT_HEADER_DOT_SIZE) * 0.5,
+                FLYOUT_HEADER_DOT_SIZE,
+                FLYOUT_HEADER_DOT_SIZE,
+            );
+            overlay.primitives.push(surface(
+                header_dot,
+                FLYOUT_HEADER_DOT_SIZE * 0.5,
+                effective_sev.dot_token(),
+                1,
+            ));
+            header_dot.max().x + 6.0
+        } else {
+            content_x
+        };
 
-    // 1. 顶部标题栏：真实严重度圆点 + 标题 + 右侧严重度徽章。
-    let effective_sev = desc.effective_severity();
-    let header_dot = Rect::new(
-        content_x,
-        cursor_y + (FLYOUT_HEADER_HEIGHT - FLYOUT_HEADER_DOT_SIZE) * 0.5,
-        FLYOUT_HEADER_DOT_SIZE,
-        FLYOUT_HEADER_DOT_SIZE,
-    );
-    overlay.primitives.push(surface(
-        header_dot,
-        FLYOUT_HEADER_DOT_SIZE * 0.5,
-        effective_sev.dot_token(),
-        1,
-    ));
+        let after_dot_w = (content_x + content_w - title_x).max(0.0);
+        let badge_text = desc.labels.severity_label(effective_sev);
+        let desired_badge_w = ((badge_text.chars().count() as f32) * 6.5 + 14.0).clamp(46.0, 96.0);
+        let max_badge_w = (after_dot_w * 0.5).min(96.0);
+        let badge_w = desired_badge_w.min(max_badge_w).max(0.0);
+        let show_badge = badge_w >= 20.0;
+        let header_gap = 8.0_f32.min(after_dot_w * 0.1);
 
-    let badge_text = desc.labels.severity_label(effective_sev);
-    let badge_w = ((badge_text.chars().count() as f32) * 6.5 + 14.0).clamp(46.0, 96.0);
-    let badge_rect = Rect::new(
-        content_x + content_w - badge_w,
-        cursor_y + (FLYOUT_HEADER_HEIGHT - FLYOUT_BADGE_HEIGHT) * 0.5,
-        badge_w,
-        FLYOUT_BADGE_HEIGHT,
-    );
-    overlay.primitives.push(outlined(
-        badge_rect,
-        FLYOUT_BADGE_RADIUS,
-        effective_sev.soft_surface_token(),
-        effective_sev.border_token(),
-        1.0,
-        0.0,
-        1,
-    ));
-    push_text(
-        &mut overlay,
-        shape,
-        badge_text,
-        badge_rect,
-        10.0,
-        600,
-        AlignX::Center,
-        AlignY::Middle,
-        effective_sev.text_token(),
-        2,
-    );
+        let title_w = if show_badge {
+            let badge_rect = Rect::new(
+                content_x + content_w - badge_w,
+                cursor_y + (FLYOUT_HEADER_HEIGHT - FLYOUT_BADGE_HEIGHT) * 0.5,
+                badge_w,
+                FLYOUT_BADGE_HEIGHT,
+            );
+            overlay.primitives.push(outlined(
+                badge_rect,
+                FLYOUT_BADGE_RADIUS,
+                effective_sev.soft_surface_token(),
+                effective_sev.border_token(),
+                1.0,
+                0.0,
+                1,
+            ));
+            push_text(
+                &mut overlay,
+                shape,
+                badge_text,
+                badge_rect,
+                10.0,
+                600,
+                AlignX::Center,
+                AlignY::Middle,
+                effective_sev.text_token(),
+                2,
+            );
+            (badge_rect.origin.x - title_x - header_gap).max(0.0)
+        } else {
+            after_dot_w
+        };
 
-    let title_x = header_dot.max().x + 6.0;
-    let title_w = (badge_rect.origin.x - title_x - 8.0).max(24.0);
-    push_text(
-        &mut overlay,
-        shape,
-        &desc.labels.title,
-        Rect::new(title_x, cursor_y, title_w, FLYOUT_HEADER_HEIGHT),
-        12.0,
-        600,
-        AlignX::Left,
-        AlignY::Middle,
-        Token::TEXT_PRIMARY,
-        2,
-    );
-    cursor_y += FLYOUT_HEADER_HEIGHT;
+        push_text(
+            &mut overlay,
+            shape,
+            &desc.labels.title,
+            Rect::new(title_x, cursor_y, title_w, FLYOUT_HEADER_HEIGHT),
+            12.0,
+            600,
+            AlignX::Left,
+            AlignY::Middle,
+            Token::TEXT_PRIMARY,
+            2,
+        );
+        cursor_y += FLYOUT_HEADER_HEIGHT;
+    }
 
     let push_divider = |overlay: &mut OverlaySurface, y: f32| {
         let line_y = y + (FLYOUT_DIVIDER_BLOCK - 1.0) * 0.5;
@@ -948,23 +993,29 @@ where
         ));
     };
 
-    // 2. 核心性能指标区（有有效采样时展示 Frame Time / FPS / Budget / CPU / GPU）。
-    if desc.has_core_samples() {
+    // 2. 核心性能指标区（有有效采样且纵向空间充足时展示 Frame Time / FPS / Budget / CPU / GPU）。
+    if desc.has_core_samples()
+        && cursor_y + FLYOUT_DIVIDER_BLOCK + FLYOUT_ROW_HEIGHT <= content_max_y + 0.01
+    {
         push_divider(&mut overlay, cursor_y);
         cursor_y += FLYOUT_DIVIDER_BLOCK;
 
         let snap = &desc.snapshot;
-        let fps_value = if snap.fps_1_percent_low > 0.0 {
-            format!("{:.0} (1% Low {:.0})", snap.fps, snap.fps_1_percent_low)
+        let fps = snap.fps.max(0.0);
+        let fps_low = snap.fps_1_percent_low.max(0.0);
+        let fps_value = if fps_low > 0.0 {
+            format!("{fps:.0} (1% Low {fps_low:.0})")
         } else {
-            format!("{:.0}", snap.fps)
+            format!("{fps:.0}")
         };
         let frame_value = format!("{:.2} ms", snap.frame_ms.max(0.0));
-        let budget_value = format!("{:.1} ms ({:.0}%)", snap.budget_ms, snap.budget_percent());
-        let cpu_value = format!("{:.2} ms", snap.cpu.total_ms());
-        let gpu_value = snap
-            .gpu
-            .map_or_else(|| "N/A".to_owned(), |g| format!("{:.2} ms", g.total_ms));
+        let budget_ms = snap.budget_ms.max(0.0);
+        let budget_value = format!("{budget_ms:.1} ms ({:.0}%)", snap.budget_percent().max(0.0));
+        let cpu_value = format!("{:.2} ms", snap.cpu.total_ms().max(0.0));
+        let gpu_value = snap.gpu.map_or_else(
+            || "N/A".to_owned(),
+            |g| format!("{:.2} ms", g.total_ms.max(0.0)),
+        );
 
         let core_rows = [
             (&desc.labels.frame_time_label, frame_value),
@@ -974,9 +1025,15 @@ where
             (&desc.labels.gpu_label, gpu_value),
         ];
 
+        let col_gap = 8.0_f32.min(content_w * 0.1);
+        let avail_w = (content_w - col_gap).max(0.0);
+        let label_w = (content_w * 0.44).min(avail_w);
+        let value_w = (avail_w - label_w).max(0.0);
+
         for (label, value) in core_rows {
-            let label_w = (content_w * 0.44).max(60.0);
-            let value_w = (content_w - label_w - 8.0).max(40.0);
+            if cursor_y + FLYOUT_ROW_HEIGHT > content_max_y + 0.01 {
+                break;
+            }
             push_text(
                 &mut overlay,
                 shape,
@@ -1012,7 +1069,12 @@ where
 
     // 3. 自定义指标分组区（显式 sections + 按 group 归并的 snapshot.custom_metrics）。
     let sections = desc.collect_display_sections();
-    for section in &sections {
+    'sections: for section in &sections {
+        if cursor_y + FLYOUT_DIVIDER_BLOCK + FLYOUT_SECTION_TITLE_HEIGHT + FLYOUT_ROW_HEIGHT
+            > content_max_y + 0.01
+        {
+            break;
+        }
         push_divider(&mut overlay, cursor_y);
         cursor_y += FLYOUT_DIVIDER_BLOCK;
 
@@ -1031,21 +1093,26 @@ where
         cursor_y += FLYOUT_SECTION_TITLE_HEIGHT;
 
         for item in &section.items {
+            if cursor_y + FLYOUT_ROW_HEIGHT > content_max_y + 0.01 {
+                break 'sections;
+            }
             let mut label_x = content_x;
             let value_color = if let Some(item_sev) = item.severity {
-                let item_dot = Rect::new(
-                    content_x,
-                    cursor_y + (FLYOUT_ROW_HEIGHT - FLYOUT_ITEM_DOT_SIZE) * 0.5,
-                    FLYOUT_ITEM_DOT_SIZE,
-                    FLYOUT_ITEM_DOT_SIZE,
-                );
-                overlay.primitives.push(surface(
-                    item_dot,
-                    FLYOUT_ITEM_DOT_SIZE * 0.5,
-                    item_sev.dot_token(),
-                    1,
-                ));
-                label_x = item_dot.max().x + 6.0;
+                if content_w >= FLYOUT_ITEM_DOT_SIZE {
+                    let item_dot = Rect::new(
+                        content_x,
+                        cursor_y + (FLYOUT_ROW_HEIGHT - FLYOUT_ITEM_DOT_SIZE) * 0.5,
+                        FLYOUT_ITEM_DOT_SIZE,
+                        FLYOUT_ITEM_DOT_SIZE,
+                    );
+                    overlay.primitives.push(surface(
+                        item_dot,
+                        FLYOUT_ITEM_DOT_SIZE * 0.5,
+                        item_sev.dot_token(),
+                        1,
+                    ));
+                    label_x = item_dot.max().x + 6.0;
+                }
                 if matches!(
                     item_sev,
                     PerfSeverity::Info | PerfSeverity::Caution | PerfSeverity::Critical
@@ -1058,9 +1125,11 @@ where
                 Token::TEXT_PRIMARY
             };
 
-            let remaining_w = (content_x + content_w - label_x).max(40.0);
-            let label_w = (remaining_w * 0.54).max(36.0);
-            let value_w = (remaining_w - label_w - 6.0).max(32.0);
+            let remaining_w = (content_x + content_w - label_x).max(0.0);
+            let col_gap = 6.0_f32.min(remaining_w * 0.1);
+            let avail_w = (remaining_w - col_gap).max(0.0);
+            let label_w = (remaining_w * 0.54).min(avail_w);
+            let value_w = (avail_w - label_w).max(0.0);
             push_text(
                 &mut overlay,
                 shape,
@@ -1093,26 +1162,28 @@ where
             cursor_y += FLYOUT_ROW_HEIGHT;
 
             if let Some(detail) = item.detail.as_deref().filter(|d| !d.is_empty()) {
-                let detail_w = (content_x + content_w - label_x).max(32.0);
-                push_text(
-                    &mut overlay,
-                    shape,
-                    detail,
-                    Rect::new(label_x, cursor_y, detail_w, FLYOUT_DETAIL_HEIGHT),
-                    10.0,
-                    400,
-                    AlignX::Left,
-                    AlignY::Middle,
-                    Token::TEXT_SECONDARY,
-                    2,
-                );
-                cursor_y += FLYOUT_DETAIL_HEIGHT;
+                if cursor_y + FLYOUT_DETAIL_HEIGHT <= content_max_y + 0.01 {
+                    let detail_w = (content_x + content_w - label_x).max(0.0);
+                    push_text(
+                        &mut overlay,
+                        shape,
+                        detail,
+                        Rect::new(label_x, cursor_y, detail_w, FLYOUT_DETAIL_HEIGHT),
+                        10.0,
+                        400,
+                        AlignX::Left,
+                        AlignY::Middle,
+                        Token::TEXT_SECONDARY,
+                        2,
+                    );
+                    cursor_y += FLYOUT_DETAIL_HEIGHT;
+                }
             }
         }
     }
 
-    // 4. 底部分割线与点击引导提示。
-    if !desc.labels.footer_hint.is_empty() {
+    // 4. 底部分割线与点击引导提示（严格受 `inner_bottom` 约束，绝不穿透底板）。
+    if has_footer && cursor_y + FLYOUT_DIVIDER_BLOCK + FLYOUT_FOOTER_HEIGHT <= inner_bottom + 0.01 {
         push_divider(&mut overlay, cursor_y);
         cursor_y += FLYOUT_DIVIDER_BLOCK;
         push_text(
@@ -1325,8 +1396,11 @@ mod tests {
     #[test]
     fn pill_tokens_and_presets_use_semantic_tokens() {
         let subtle = PerfStatusBarStyle::subtle();
-        assert_eq!(subtle.corner_radius, 4.0);
-        assert_eq!(PerfStatusBarStyle::pill().corner_radius, 12.0);
+        assert_eq!(subtle.corner_radius, Some(4.0));
+        assert_eq!(subtle.resolved_corner_radius(), 4.0);
+        let pill = PerfStatusBarStyle::pill();
+        assert_eq!(pill.corner_radius, None);
+        assert_eq!(pill.resolved_corner_radius(), pill.height * 0.5);
 
         let desc = PerfStatusBarItemDesc::new(PerformanceSnapshot::default()).with_style(subtle);
         let (dot_h, bg_h, _, _) = desc.resolved_pill_tokens(ControlState {
@@ -1363,5 +1437,256 @@ mod tests {
         assert_eq!(metric.detail.as_deref(), Some("Avg 1.2 ms"));
         assert_eq!(metric.severity, Some(PerfSeverity::Info));
         assert_eq!(metric.group.as_deref(), Some("Graphics"));
+    }
+
+    #[test]
+    fn all_24_control_states_keep_constant_primitive_count_and_apply_focus_ring() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let anchor = Rect::new(1120.0, 772.0, 110.0, 24.0);
+        let desc = PerfStatusBarItemDesc::new(PerformanceSnapshot::catalog_preview())
+            .with_rect(anchor)
+            .with_viewport(viewport);
+
+        let phases = [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ];
+        let mut expected_count = None;
+        let mut checked = 0usize;
+
+        for phase in phases {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let state = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        let out = emit_perf_status_bar_item(200, &desc, state);
+                        let count = out.primitives.len();
+                        if let Some(exp) = expected_count {
+                            assert_eq!(
+                                count, exp,
+                                "primitive count must stay constant across all 24 states (state={state:?})"
+                            );
+                        } else {
+                            expected_count = Some(count);
+                        }
+
+                        let (_, _, border, _) = desc.resolved_pill_tokens(state);
+                        if disabled {
+                            assert_eq!(border, Token::CONTROL_DISABLED_BORDER);
+                        } else if focused {
+                            assert_eq!(border, Token::FOCUS_RING);
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(checked, 24);
+        assert_eq!(expected_count, Some(2));
+    }
+
+    #[test]
+    fn empty_default_snapshot_emits_gracefully_with_no_samples_summary() {
+        let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let anchor = Rect::new(680.0, 572.0, 96.0, 24.0);
+        let desc = PerfStatusBarItemDesc::new(PerformanceSnapshot::default())
+            .with_rect(anchor)
+            .with_viewport(viewport)
+            .with_force_flyout_open(true);
+
+        assert_eq!(desc.resolved_summary(), desc.labels.no_samples_label);
+        assert_eq!(desc.effective_severity(), PerfSeverity::Idle);
+
+        let mut shaped_texts = Vec::new();
+        let out = emit_perf_status_bar_item_with_shaper(
+            201,
+            &desc,
+            ControlState::default(),
+            |text, _, _, _, _, _| {
+                shaped_texts.push(text.to_owned());
+                Vec::new()
+            },
+        );
+        assert_eq!(out.primitives.len(), 2);
+        assert_eq!(out.overlays.len(), 1);
+        assert!(shaped_texts.iter().any(|t| t == &desc.labels.title));
+        assert!(shaped_texts.iter().any(|t| t == &desc.labels.footer_hint));
+        assert!(!shaped_texts.iter().any(|t| t == &desc.labels.frame_time_label));
+    }
+
+    #[test]
+    fn zero_and_tiny_viewports_clamp_flyout_without_overflow_or_overlap() {
+        // 1) 空视口 `Rect::ZERO`：自动退化为安全正尺寸视口并正常发射。
+        let anchor = Rect::new(100.0, 100.0, 96.0, 24.0);
+        let zero_vp_desc = PerfStatusBarItemDesc::new(PerformanceSnapshot::catalog_preview())
+            .with_rect(anchor)
+            .with_viewport(Rect::ZERO)
+            .with_force_flyout_open(true);
+        let zero_rect = zero_vp_desc.compute_flyout_rect(anchor, Rect::ZERO);
+        assert!(zero_rect.size.x > 1.0 && zero_rect.size.y > 1.0);
+        let zero_out = emit_perf_status_bar_item(202, &zero_vp_desc, ControlState::default());
+        assert_eq!(zero_out.overlays.len(), 1);
+        assert!(!zero_out.overlays[0].primitives.is_empty());
+
+        // 2) 极小视口 `120×80`：所有文本绘制盒必须严格落在浮层边界内且互不重叠。
+        let tiny_vp = Rect::new(0.0, 0.0, 120.0, 80.0);
+        let tiny_anchor = Rect::new(20.0, 52.0, 96.0, 24.0);
+        let tiny_desc = PerfStatusBarItemDesc::new(PerformanceSnapshot::catalog_preview())
+            .with_rect(tiny_anchor)
+            .with_viewport(tiny_vp)
+            .with_section(
+                PerfMetricSection::new("Pipeline").with_item(
+                    CustomMetric::new("Worker Queue Depth", "128 items")
+                        .with_detail("Backpressure active")
+                        .with_severity(PerfSeverity::Caution),
+                ),
+            )
+            .with_force_flyout_open(true);
+
+        let mut flyout_boxes: Vec<(String, Rect)> = Vec::new();
+        let tiny_out = emit_perf_status_bar_item_with_shaper(
+            203,
+            &tiny_desc,
+            ControlState::default(),
+            |text, rect, _, _, _, _| {
+                // 仅收集浮层内文本盒（排除主胶囊摘要矩形）。
+                if rect.origin.y != tiny_anchor.origin.y || rect.size.y != tiny_anchor.size.y {
+                    flyout_boxes.push((text.to_owned(), rect));
+                }
+                Vec::new()
+            },
+        );
+        assert_eq!(tiny_out.overlays.len(), 1);
+        let flyout_rect = tiny_out.overlays[0].rect;
+        assert!(flyout_rect.size.x <= tiny_vp.size.x + 0.01);
+        assert!(flyout_rect.size.y <= tiny_vp.size.y + 0.01);
+
+        for (label, b) in &flyout_boxes {
+            assert!(
+                b.origin.x >= flyout_rect.origin.x - 0.01
+                    && b.max().x <= flyout_rect.max().x + 0.01
+                    && b.origin.y >= flyout_rect.origin.y - 0.01
+                    && b.max().y <= flyout_rect.max().y + 0.01,
+                "text box `{label}` ({b:?}) overflowed flyout rect ({flyout_rect:?})"
+            );
+        }
+        for i in 0..flyout_boxes.len() {
+            for j in (i + 1)..flyout_boxes.len() {
+                let a = flyout_boxes[i].1;
+                let b = flyout_boxes[j].1;
+                let overlap_x = a.origin.x < b.max().x - 0.01 && b.origin.x < a.max().x - 0.01;
+                let overlap_y = a.origin.y < b.max().y - 0.01 && b.origin.y < a.max().y - 0.01;
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "overlapping text boxes `{}` ({a:?}) and `{}` ({b:?})",
+                    flyout_boxes[i].0,
+                    flyout_boxes[j].0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn many_long_custom_sections_prevent_overflow_and_merge_same_title() {
+        let mut snap = PerformanceSnapshot::catalog_preview();
+        snap.fps = -12.0;
+        snap.fps_1_percent_low = -5.0;
+        snap.budget_ms = -16.0;
+        snap.custom_metrics.push(
+            CustomMetric::new("Snapshot Shared Metric", "42 ops/s")
+                .with_group("SharedGroup")
+                .with_severity(PerfSeverity::Info),
+        );
+
+        let viewport = Rect::new(0.0, 0.0, 320.0, 280.0);
+        let anchor = Rect::new(200.0, 252.0, 108.0, 24.0);
+        let mut desc = PerfStatusBarItemDesc::new(snap)
+            .with_rect(anchor)
+            .with_viewport(viewport)
+            .with_force_flyout_open(true)
+            .with_section(
+                PerfMetricSection::new("SharedGroup")
+                    .with_item(CustomMetric::new("Explicit Shared Metric", "99.9%")),
+            );
+
+        for s in 0..8 {
+            let mut section = PerfMetricSection::new(format!(
+                "Long Custom Metric Section Title Number {s} With Extra Descriptive Words"
+            ));
+            for i in 0..4 {
+                section = section.with_item(
+                    CustomMetric::new(
+                        format!("Very Long Metric Label {s}-{i} Exceeding Typical Column Width"),
+                        format!("999,999.{i} ms / 100.0%"),
+                    )
+                    .with_detail(format!(
+                        "Extended diagnostic detail line {s}-{i} explaining pipeline saturation"
+                    ))
+                    .with_severity(PerfSeverity::Caution),
+                );
+            }
+            desc = desc.with_section(section);
+        }
+
+        // 同名分组必须自动合并。
+        let merged = desc.collect_display_sections();
+        let shared_sections: Vec<_> = merged.iter().filter(|s| s.title == "SharedGroup").collect();
+        assert_eq!(shared_sections.len(), 1);
+        assert_eq!(shared_sections[0].items.len(), 2);
+
+        let mut flyout_boxes: Vec<(String, Rect)> = Vec::new();
+        let out = emit_perf_status_bar_item_with_shaper(
+            204,
+            &desc,
+            ControlState::default(),
+            |text, rect, _, _, _, _| {
+                if rect.origin.y != anchor.origin.y || rect.size.y != anchor.size.y {
+                    flyout_boxes.push((text.to_owned(), rect));
+                }
+                Vec::new()
+            },
+        );
+        assert_eq!(out.overlays.len(), 1);
+        let flyout_rect = out.overlays[0].rect;
+        assert!(flyout_rect.size.x <= viewport.size.x + 0.01);
+        assert!(flyout_rect.size.y <= viewport.size.y + 0.01);
+
+        // 底部提示必须保留且不被自定义分组穿透或覆盖。
+        assert!(
+            flyout_boxes.iter().any(|(t, _)| t == &desc.labels.footer_hint),
+            "footer hint should remain visible when custom sections are truncated"
+        );
+        // 负值防护：不应出现 `-12` 或 `-16.0 ms`。
+        assert!(!flyout_boxes.iter().any(|(t, _)| t.contains("-12") || t.contains("-16.0")));
+
+        for (label, b) in &flyout_boxes {
+            assert!(
+                b.origin.x >= flyout_rect.origin.x - 0.01
+                    && b.max().x <= flyout_rect.max().x + 0.01
+                    && b.origin.y >= flyout_rect.origin.y - 0.01
+                    && b.max().y <= flyout_rect.max().y + 0.01,
+                "text box `{label}` ({b:?}) overflowed flyout rect ({flyout_rect:?})"
+            );
+        }
+        for i in 0..flyout_boxes.len() {
+            for j in (i + 1)..flyout_boxes.len() {
+                let a = flyout_boxes[i].1;
+                let b = flyout_boxes[j].1;
+                let overlap_x = a.origin.x < b.max().x - 0.01 && b.origin.x < a.max().x - 0.01;
+                let overlap_y = a.origin.y < b.max().y - 0.01 && b.origin.y < a.max().y - 0.01;
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "overlapping text boxes `{}` ({a:?}) and `{}` ({b:?})",
+                    flyout_boxes[i].0,
+                    flyout_boxes[j].0
+                );
+            }
+        }
     }
 }

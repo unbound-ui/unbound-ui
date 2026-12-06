@@ -28,6 +28,13 @@ use crate::primitive::{
 };
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
+pub mod status_bar_item;
+pub use status_bar_item::{
+    PerfMetricSection, PerfStatusBarAction, PerfStatusBarItemDesc, PerfStatusBarItemState,
+    PerfStatusBarStyle, PerfStatusLabels, PerfStatusNoisePolicy, emit_perf_status_bar_item,
+    emit_perf_status_bar_item_with_shaper, perf_status_flyout_overlay_key,
+};
+
 /// 默认滑动历史窗口容量（帧）。
 pub const DEFAULT_PERF_HISTORY_CAP: usize = 120;
 /// 默认单帧目标预算（毫秒，对应 60 FPS）。

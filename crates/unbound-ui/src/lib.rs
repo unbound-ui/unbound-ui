@@ -58,7 +58,8 @@ pub use unbound_theme::{Palette, ThemeKind, ThemeLut, ThemeSet, Token};
 pub use unbound_widgets::title_bar::{TitleBarChrome, WindowCaptionButton, WindowCaptionKind};
 pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
 pub use unbound_widgets::{
-    ControlState, IconDrawCommand, IconEmitContext, PointerPhase, WidgetIcon, WidgetOutput,
+    AcrylicPreset, ControlState, IconDrawCommand, IconEmitContext, Placement, PointerPhase,
+    WidgetIcon, WidgetOutput,
 };
 
 pub use unbound_widgets::{

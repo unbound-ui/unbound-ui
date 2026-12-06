@@ -5813,8 +5813,8 @@ impl<'a> ViewBuilder<'a> {
         let (_, bg_token, border_token, _) = desc.resolved_pill_tokens(control);
         let mut layout = RawNodeDesc::container()
             .width(Dim::px(measured.x))
-            .height(Dim::px(desc.style.height))
-            .radius(desc.style.corner_radius)
+            .height(Dim::px(measured.y))
+            .radius(desc.style.resolved_corner_radius())
             .fill_token(u32::from(bg_token.raw()))
             .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
         if border_token != unbound_theme::Token::NONE {
