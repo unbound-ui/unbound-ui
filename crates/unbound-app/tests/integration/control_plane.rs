@@ -1245,11 +1245,10 @@ impl Application for PrimitivesTestApp {
 
         // 3. 可选触发无头几何规则断言失败的极小交互目标（< 24x24）
         if self.emit_tiny_violation {
-            let tiny_rect = Rect::new(24.0, 340.0, 12.0, 12.0);
-            let tiny_btn = ButtonDesc::new(tiny_rect, "Tiny");
-            let tiny_ctrl = ui.ctx.control_state(TINY_INTERACTIVE_KEY, false, false);
-            let tiny_out = emit_button(TINY_INTERACTIVE_KEY, &tiny_btn, tiny_ctrl, &mut []);
-            ui.push(TINY_INTERACTIVE_KEY, tiny_out);
+            let tiny_desc = RawNodeDesc::container()
+                .size(12.0, 12.0)
+                .flags(unbound_abi::NodeFlags::INTERACTIVE);
+            ui.container(TINY_INTERACTIVE_KEY, tiny_desc, |_| {});
         }
     }
 }
