@@ -3907,6 +3907,8 @@ mod tests {
 
     #[test]
     fn devtools_policy_capabilities_match_each_variant() {
+        use super::DevToolsPolicy;
+
         // Enabled 策略开启全部入口（热键、Shift+右键、上下文菜单注入与空白区右键兜底）。
         assert!(DevToolsPolicy::Enabled.allows_hotkeys());
         assert!(DevToolsPolicy::Enabled.allows_shift_right_click());
