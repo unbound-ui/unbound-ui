@@ -136,6 +136,7 @@ fn snapshot_empty_and_from_parts_enforce_default_bindless_capacity() {
     assert_eq!(empty.bc7_vram_bytes, 0);
     assert_eq!(empty.bc7_active_pages, 0);
     assert_eq!(empty.tile_atlas_vram_bytes, 0);
+    assert_eq!(empty.staging_buffer_bytes, 0);
     assert_eq!(empty.sampled_at, t0);
 
     // external_slots_capacity == 0 时自动回退为默认 512。
@@ -204,6 +205,7 @@ fn sampler_throttled_heartbeat_cache_vs_immediate_sample_is_deterministic() {
                 bc7_vram_bytes: 8 * 1024 * 1024,
                 bc7_active_pages: 1,
                 tile_atlas_vram_bytes: tile_vram,
+                staging_buffer_bytes: 12 * 1024 * 1024,
             },
         )
     };

@@ -256,6 +256,7 @@ pub struct AssetHub {
     video_surfaces: VideoSurfaceManager,
     bc7: Bc7AssetPool,
     tile_atlas: TileAtlasPool,
+    staging_trim_requested: bool,
 }
 
 impl std::fmt::Debug for AssetHub {
@@ -298,6 +299,7 @@ impl AssetHub {
             video_surfaces: VideoSurfaceManager::new(),
             bc7: Bc7AssetPool::new(),
             tile_atlas: TileAtlasPool::default(),
+            staging_trim_requested: false,
         }
     }
 
@@ -1004,6 +1006,27 @@ impl AssetHub {
     /// 在设备丢失恢复或销毁 Vulkan 上下文时清空全部固定格 RGBA8 瓦片图集页与槽位绑定。
     pub fn invalidate_all_tile_atlas(&mut self) {
         self.tile_atlas.invalidate_all();
+    }
+
+    /// 设置 BC7 空图集页冷页保留帧数阈值（默认 60 帧；`0` 表示变空当帧立即回收）。
+    pub fn set_bc7_cold_page_retain_frames(&mut self, frames: u64) {
+        self.bc7.set_cold_page_retain_frames(frames);
+    }
+
+    /// 查询当前 BC7 空图集页冷页保留帧数阈值。
+    #[must_use]
+    pub const fn bc7_cold_page_retain_frames(&self) -> u64 {
+        self.bc7.cold_page_retain_frames()
+    }
+
+    /// 请求窗口运行器在下一帧前主动裁剪各 GPU Staging 缓冲区至保底水位。
+    pub fn request_trim_staging(&mut self) {
+        self.staging_trim_requested = true;
+    }
+
+    /// 取出并清除待执行的 GPU Staging 缓冲区主动裁剪请求标记。
+    pub fn take_staging_trim_requested(&mut self) -> bool {
+        core::mem::take(&mut self.staging_trim_requested)
     }
 
     /// 当前已使用的共享 RGBA8 内部图集页数量（`0..=EXTERNAL_TEXTURE_BASE`）。

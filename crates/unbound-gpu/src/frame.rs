@@ -41,6 +41,7 @@ use crate::pipeline::{
 };
 use crate::pool::{PersistentPool, PoolHandle};
 use crate::ring::TransientRing;
+use crate::staging_policy::{AdaptiveStagingTracker, StagingDecision, StagingShrinkPolicy};
 use crate::tile_atlas::{TileAtlasConfig, TileAtlasLayout, TileAtlasManager};
 use crate::viewport_3d::Viewport3DManager;
 
@@ -461,6 +462,7 @@ pub struct Renderer {
     pool_buffer: Buffer,
     ring: TransientRing,
     ring_buffer: Buffer,
+    ring_tracker: AdaptiveStagingTracker,
     lut_buffer: Buffer,
     /// 单个主题 LUT 槽位的字节步长（按存储缓冲偏移与非一致原子尺寸对齐，至少 4096 字节）。
     lut_stride: u64,
@@ -883,6 +885,8 @@ impl Renderer {
         }
 
         let ring = TransientRing::new(ring_bytes as u32, gpu.frames_in_flight());
+        let ring_tracker =
+            AdaptiveStagingTracker::new(StagingShrinkPolicy::with_min_resident(ring_bytes));
         let bc7_atlas = Bc7AtlasManager::new(frames.len());
         let tile_atlas = TileAtlasManager::new(TileAtlasConfig::default(), frames.len());
 
@@ -896,6 +900,7 @@ impl Renderer {
             pool_buffer,
             ring,
             ring_buffer,
+            ring_tracker,
             lut_buffer,
             lut_stride,
             lut_entries: [[0u16; 4]; 512],
@@ -1242,7 +1247,38 @@ impl Renderer {
             .defer(self.frame_index, frames_in_flight, old_buffer);
         self.ring = TransientRing::new(new_total, frames_in_flight);
         self.ring.begin_frame(self.frame_index);
+        self.ring_tracker.reset();
         Ok(())
+    }
+
+    /// 将瞬态上传环缩容重建至 `target_total_bytes` 并将旧环推入延迟销毁队列，返回回收字节数。
+    fn shrink_ring_buffer(&mut self, target_total_bytes: u64) -> u64 {
+        let frames_in_flight = self.frames.len().max(1) as u32;
+        let min_total = self.ring_tracker.policy().min_resident_bytes;
+        let target = target_total_bytes.max(min_total);
+        if target >= self.ring_buffer.size {
+            return 0;
+        }
+        let Ok(target_u32) = u32::try_from(target) else {
+            return 0;
+        };
+        let Ok(new_buffer) = self.gpu.create_buffer(
+            target,
+            vk::BufferUsageFlags::STORAGE_BUFFER
+                | vk::BufferUsageFlags::TRANSFER_SRC
+                | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+            MemoryKind::HostVisible,
+            "transient-ring",
+        ) else {
+            return 0;
+        };
+        let old_size = self.ring_buffer.size;
+        let old_buffer = core::mem::replace(&mut self.ring_buffer, new_buffer);
+        self.deferred_ring_destroys
+            .defer(self.frame_index, frames_in_flight, old_buffer);
+        self.ring = TransientRing::new(target_u32, frames_in_flight);
+        self.ring.begin_frame(self.frame_index);
+        old_size.saturating_sub(target)
     }
 
     /// 离屏渲染单个图层 Pass 并返回帧统计信息。
@@ -1280,10 +1316,23 @@ impl Renderer {
             &self.pipelines,
             self.frame_index,
         )?;
-        self.bc7_atlas
-            .reclaim_deferred(&self.gpu, &mut self.external_slots, completed_generation);
-        self.tile_atlas
-            .reclaim_deferred(&self.gpu, &mut self.external_slots, completed_generation);
+        self.bc7_atlas.reclaim_deferred(
+            &self.gpu,
+            &mut self.external_slots,
+            completed_generation,
+            frame_slot,
+            self.frame_index,
+            frame_count,
+        );
+        self.tile_atlas.reclaim_deferred(
+            &self.gpu,
+            &self.pipelines,
+            &mut self.external_slots,
+            completed_generation,
+            frame_slot,
+            self.frame_index,
+            frame_count,
+        );
         self.sync_lut_slot(frame_slot)?;
         {
             let gpu = &self.gpu;
@@ -1385,6 +1434,20 @@ impl Renderer {
         // 帧已成功提交至 GPU：持久化池现已持有该版本场景，可确认提交版本号。
         self.generation.commit();
         self.frame_index += 1;
+
+        // 记录本帧瞬态上传环用量并在持续低水位时弹性缩容，旧环经 `deferred_ring_destroys` 安全回收。
+        let ring_usage = u64::from(upload.bytes).saturating_mul(u64::from(frame_count));
+        if ring_usage == 0 {
+            if let Some(target_bytes) = self.ring_tracker.record_idle_frame(self.ring_buffer.size) {
+                let _ = self.shrink_ring_buffer(target_bytes);
+            }
+        } else if let StagingDecision::Shrink { target_bytes } = self
+            .ring_tracker
+            .evaluate(self.ring_buffer.size, ring_usage)
+        {
+            let _ = self.shrink_ring_buffer(target_bytes);
+        }
+
         Ok(self.stats)
     }
 
@@ -2467,18 +2530,13 @@ impl Renderer {
             .stage_cell_subrect_rgba8(page_id, cell_index, x, y, width, height, rgba)
     }
 
-    /// 立即解除指定 RGBA8 瓦片图集页的 Bindless 绑定并将底层图像与槽位推入延迟销毁队列。
+    /// 将指定 RGBA8 瓦片图集页移入延迟销毁队列，待在飞帧围栏退役后再安全解绑并释放。
     ///
     /// # Errors
-    /// 当 `page_id` 不存在或解绑描述符失败时返回 [`GpuError`]。
+    /// 当 `page_id` 不存在时返回 [`GpuError::InvalidArgument`]。
     pub fn destroy_tile_atlas_page(&mut self, page_id: u32) -> Result<(), GpuError> {
-        self.tile_atlas.destroy_page(
-            &self.gpu,
-            &self.pipelines,
-            page_id,
-            self.frame_index,
-            self.frames.len() as u32,
-        )
+        self.tile_atlas
+            .destroy_page(page_id, self.frame_index, self.frames.len() as u32)
     }
 
     /// 当前活跃的 RGBA8 瓦片图集页数量。
@@ -2491,6 +2549,43 @@ impl Renderer {
     #[must_use]
     pub fn tile_atlas_vram_bytes(&self) -> u64 {
         self.tile_atlas.vram_bytes()
+    }
+
+    /// 当前渲染器各 Staging 上传环（瞬态环、瓦片图集、BC7、视频与同步图集）持有的宿主可见缓冲总字节数。
+    #[must_use]
+    pub fn staging_buffer_bytes(&self) -> u64 {
+        let atlas_staging = self
+            .atlases
+            .as_ref()
+            .map_or(0, |atlases| atlases.staging_bytes());
+        self.ring_buffer
+            .size
+            .saturating_add(self.tile_atlas.staging_bytes())
+            .saturating_add(self.bc7_atlas.staging_bytes())
+            .saturating_add(self.video.staging_bytes())
+            .saturating_add(atlas_staging)
+    }
+
+    /// 主动将所有超过保底水位的 Staging 缓冲区裁剪至保底容量（旧缓冲走延迟销毁），返回计划回收的总字节数。
+    pub fn trim_staging(&mut self) -> u64 {
+        let frames_in_flight = self.frames.len() as u32;
+        let mut reclaimed = 0u64;
+        if let Some(target) = self.ring_tracker.force_trim_target(self.ring_buffer.size) {
+            reclaimed = reclaimed.saturating_add(self.shrink_ring_buffer(target));
+        }
+        reclaimed = reclaimed.saturating_add(
+            self.tile_atlas
+                .trim_staging(self.frame_index, frames_in_flight),
+        );
+        reclaimed = reclaimed.saturating_add(
+            self.bc7_atlas
+                .trim_staging(self.frame_index, frames_in_flight),
+        );
+        reclaimed = reclaimed.saturating_add(self.video.trim_staging(&self.gpu));
+        if let Some(atlases) = &self.atlases {
+            reclaimed = reclaimed.saturating_add(atlases.trim_staging());
+        }
+        reclaimed
     }
 
     /// 将指定视口子矩形（`x, y, width, height`）内的离屏颜色缓冲像素回读为紧凑 BGRA8 字节数组。

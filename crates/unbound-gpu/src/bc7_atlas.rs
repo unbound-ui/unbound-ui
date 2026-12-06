@@ -18,6 +18,7 @@ use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
 use crate::frame::align_up;
 use crate::pipeline::{ExternalTextureSlots, Pipelines};
+use crate::staging_policy::{AdaptiveStagingTracker, StagingDecision, StagingShrinkPolicy};
 
 /// 单张 BC7 动态图集页的固定宽高（像素）。
 pub const BC7_PAGE_SIZE: u32 = 2048;
@@ -40,8 +41,8 @@ const BC7_PAGE_BYTES: usize = ((BC7_PAGE_SIZE / BC7_BLOCK_DIM) as usize)
     * ((BC7_PAGE_SIZE / BC7_BLOCK_DIM) as usize)
     * BC7_BLOCK_BYTES;
 
-/// 每个在飞帧槽位持久化 Staging 缓冲区的默认初始容量（8 MiB）。
-const DEFAULT_STAGING_SLOT_BYTES: u64 = 8 << 20;
+/// 每个在飞帧槽位持久化 Staging 缓冲区的最小常驻保底容量（2 MiB）。
+const DEFAULT_STAGING_MIN_RESIDENT_BYTES: u64 = 2 << 20;
 
 /// 校验 BC7 子区域坐标、尺寸的 4×4 块对齐约束以及压缩字节长度。
 ///
@@ -277,10 +278,29 @@ struct PendingBc7Upload {
 /// * 按 `frames_in_flight` 分槽的持久化异步 Staging 环（`staging_slots`）；
 /// * 按在飞帧代次对齐的延迟销毁队列（`deferred_images` / `deferred_staging`）。
 #[derive(Debug)]
+struct Bc7StagingSlot {
+    buffer: Option<Buffer>,
+    tracker: AdaptiveStagingTracker,
+    used_this_frame: bool,
+}
+
+impl Bc7StagingSlot {
+    fn new() -> Self {
+        Self {
+            buffer: None,
+            tracker: AdaptiveStagingTracker::new(StagingShrinkPolicy::with_min_resident(
+                DEFAULT_STAGING_MIN_RESIDENT_BYTES,
+            )),
+            used_this_frame: false,
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct Bc7AtlasManager {
     pages: HashMap<u32, Bc7Image>,
     external_images: HashMap<u32, Bc7Image>,
-    staging_slots: Vec<Option<Buffer>>,
+    staging_slots: Vec<Bc7StagingSlot>,
     pending_uploads: Vec<PendingBc7Upload>,
     deferred_images: DeferredDestroyQueue<Bc7Image>,
     deferred_staging: DeferredDestroyQueue<Buffer>,
@@ -292,7 +312,7 @@ impl Bc7AtlasManager {
         let slot_count = frames_in_flight.max(1);
         let mut staging_slots = Vec::with_capacity(slot_count);
         for _ in 0..slot_count {
-            staging_slots.push(None);
+            staging_slots.push(Bc7StagingSlot::new());
         }
         Self {
             pages: HashMap::new(),
@@ -543,37 +563,57 @@ impl Bc7AtlasManager {
             return Ok(());
         }
 
-        // 确保当前帧槽位拥有足够容量的持久化 Staging 缓冲区；超限时安全扩容并延迟销毁旧缓冲。
+        // 通过自适应策略决策当前帧槽位的 Staging 复用、扩缩容或 >= 32 MiB 一次性直通。
         let slot_idx = frame_slot % self.staging_slots.len().max(1);
-        let needs_alloc = self.staging_slots[slot_idx]
+        let mut oneshot_staging: Option<Buffer> = None;
+        let old_cap = self.staging_slots[slot_idx]
+            .buffer
             .as_ref()
-            .is_none_or(|buf| buf.size < cursor);
-        if needs_alloc {
-            let old_cap = self.staging_slots[slot_idx]
-                .as_ref()
-                .map_or(0, |buf| buf.size);
-            let new_cap = cursor
-                .max(DEFAULT_STAGING_SLOT_BYTES)
-                .max(old_cap.saturating_mul(2));
-            let new_buf = gpu.create_buffer(
-                new_cap,
-                vk::BufferUsageFlags::TRANSFER_SRC,
-                MemoryKind::HostVisible,
-                "bc7-async-staging",
-            )?;
-            if let Some(old_buf) = self.staging_slots[slot_idx].replace(new_buf) {
-                self.deferred_staging
-                    .defer(current_frame, frames_in_flight, old_buf);
+            .map_or(0, |buf| buf.size);
+        match self.staging_slots[slot_idx]
+            .tracker
+            .evaluate(old_cap, cursor)
+        {
+            StagingDecision::Reuse => {}
+            StagingDecision::Grow { target_bytes } | StagingDecision::Shrink { target_bytes } => {
+                let new_buf = gpu.create_buffer(
+                    target_bytes,
+                    vk::BufferUsageFlags::TRANSFER_SRC,
+                    MemoryKind::HostVisible,
+                    "bc7-async-staging",
+                )?;
+                if let Some(old_buf) = self.staging_slots[slot_idx].buffer.replace(new_buf) {
+                    self.deferred_staging
+                        .defer(current_frame, frames_in_flight, old_buf);
+                }
+            }
+            StagingDecision::OneShot { bytes } => {
+                let tmp_buf = gpu.create_buffer(
+                    bytes,
+                    vk::BufferUsageFlags::TRANSFER_SRC,
+                    MemoryKind::HostVisible,
+                    "bc7-oneshot-staging",
+                )?;
+                oneshot_staging = Some(tmp_buf);
             }
         }
 
         // 校验 Staging 槽位及全部写入偏移均存在有效主机映射指针后，再正式取出本批次上传任务。
         {
-            let staging = self.staging_slots[slot_idx]
-                .as_ref()
-                .ok_or_else(|| GpuError::Allocation("BC7 staging slot missing".into()))?;
+            let staging = if let Some(ref tmp) = oneshot_staging {
+                tmp
+            } else {
+                self.staging_slots[slot_idx]
+                    .buffer
+                    .as_ref()
+                    .ok_or_else(|| GpuError::Allocation("BC7 staging slot missing".into()))?
+            };
             for &(_, _, _, offset) in &planned {
                 if staging.host_ptr(offset).is_none() {
+                    if let Some(tmp) = oneshot_staging.take() {
+                        // SAFETY: 临时缓冲尚未提交给任何命令缓冲区。
+                        unsafe { gpu.destroy_buffer(&tmp) };
+                    }
                     return Err(GpuError::Allocation("BC7 staging buffer not mapped".into()));
                 }
             }
@@ -590,9 +630,15 @@ impl Bc7AtlasManager {
             }
         }
 
-        let staging = self.staging_slots[slot_idx]
-            .as_ref()
-            .ok_or_else(|| GpuError::Allocation("BC7 staging slot missing".into()))?;
+        self.staging_slots[slot_idx].used_this_frame = true;
+        let staging = if let Some(ref tmp) = oneshot_staging {
+            tmp
+        } else {
+            self.staging_slots[slot_idx]
+                .buffer
+                .as_ref()
+                .ok_or_else(|| GpuError::Allocation("BC7 staging slot missing".into()))?
+        };
 
         // 1. 将本批次全部 BC7 块数据顺序写入持久化 Staging 缓冲，并执行单次非一致内存刷写。
         // SAFETY: `frame_slot` 对应的前序帧围栏已退役，且 `staging.size >= cursor`。
@@ -785,15 +831,23 @@ impl Bc7AtlasManager {
             }
         }
 
+        if let Some(tmp_buf) = oneshot_staging {
+            self.deferred_staging
+                .defer(current_frame, frames_in_flight, tmp_buf);
+        }
+
         Ok(())
     }
 
-    /// 回收已完成全部在飞帧引用的延迟销毁 BC7 图像、旧 Staging 缓冲并归还 Bindless 槽位。
+    /// 回收已完成全部在飞帧引用的延迟销毁 BC7 图像、旧 Staging 缓冲并推进空闲帧弹性缩容。
     pub(crate) fn reclaim_deferred(
         &mut self,
         gpu: &Gpu,
         external_slots: &mut ExternalTextureSlots,
         completed_generation: u64,
+        frame_slot: usize,
+        current_frame: u64,
+        frames_in_flight: u32,
     ) {
         self.deferred_images
             .drain_ready_with(completed_generation, |image| {
@@ -807,6 +861,44 @@ impl Bc7AtlasManager {
                 // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该旧 Staging 缓冲。
                 unsafe { gpu.destroy_buffer(&buffer) };
             });
+
+        if !self.staging_slots.is_empty() {
+            let slot_idx = frame_slot % self.staging_slots.len();
+            let slot = &mut self.staging_slots[slot_idx];
+            if !slot.used_this_frame
+                && let Some(cap) = slot.buffer.as_ref().map(|b| b.size)
+                && slot.tracker.record_idle_frame(cap).is_some()
+                && let Some(old_buf) = slot.buffer.take()
+            {
+                self.deferred_staging
+                    .defer(current_frame, frames_in_flight, old_buf);
+            }
+            slot.used_this_frame = false;
+        }
+    }
+
+    /// 当前所有 BC7 Staging 环槽位持有的宿主可见缓冲总字节数。
+    #[must_use]
+    pub(crate) fn staging_bytes(&self) -> u64 {
+        self.staging_slots.iter().fold(0u64, |acc, slot| {
+            acc.saturating_add(slot.buffer.as_ref().map_or(0, |b| b.size))
+        })
+    }
+
+    /// 主动裁剪超过保底水位的 BC7 Staging 槽位缓冲并推入延迟销毁队列，返回计划回收的字节数。
+    pub(crate) fn trim_staging(&mut self, current_frame: u64, frames_in_flight: u32) -> u64 {
+        let mut reclaimed = 0u64;
+        for slot in &mut self.staging_slots {
+            if let Some(cap) = slot.buffer.as_ref().map(|b| b.size)
+                && slot.tracker.force_trim_target(cap).is_some()
+                && let Some(old_buf) = slot.buffer.take()
+            {
+                reclaimed = reclaimed.saturating_add(old_buf.size);
+                self.deferred_staging
+                    .defer(current_frame, frames_in_flight, old_buf);
+            }
+        }
+        reclaimed
     }
 
     /// 在设备空闲后排空并销毁全部活跃页、独立 BC7 纹理、延迟队列与 Staging 环缓冲。
@@ -832,10 +924,12 @@ impl Bc7AtlasManager {
             unsafe { gpu.destroy_buffer(&buffer) };
         });
         for slot in &mut self.staging_slots {
-            if let Some(buffer) = slot.take() {
+            if let Some(buffer) = slot.buffer.take() {
                 // SAFETY: 设备已空闲。
                 unsafe { gpu.destroy_buffer(&buffer) };
             }
+            slot.tracker.reset();
+            slot.used_this_frame = false;
         }
     }
 

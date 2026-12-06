@@ -22,6 +22,7 @@ use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
 use crate::frame::align_up;
 use crate::pipeline::{ExternalTextureSlots, Pipelines};
+use crate::staging_policy::{AdaptiveStagingTracker, StagingDecision, StagingShrinkPolicy};
 
 /// 默认瓦片有效内容边长（像素）。
 pub const DEFAULT_TILE_PX: u32 = 512;
@@ -44,8 +45,8 @@ pub const MAX_TILE_GRID_DIM: u32 = 16;
 /// 单页最大支持纹理边长（像素，保守兼容主流桌面 Vulkan `maxImageDimension2D`）。
 pub const MAX_TILE_PAGE_DIM: u32 = 16384;
 
-/// 每个在飞帧槽位持久化 Staging 缓冲区的默认初始容量（8 MiB）。
-const DEFAULT_STAGING_SLOT_BYTES: u64 = 8 << 20;
+/// 每个在飞帧槽位持久化 Staging 缓冲区的最小常驻保底容量（2 MiB）。
+const DEFAULT_STAGING_MIN_RESIDENT_BYTES: u64 = 2 << 20;
 
 /// 固定格 RGBA8 瓦片图集页预设规格。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -348,6 +349,15 @@ pub struct TileAllocOutcome<K = u64> {
     pub evicted: Option<K>,
 }
 
+/// 主动缩减最大图集页数上限时被驱逐的页号与驻留瓦片键集合。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TilePageTrimOutcome<K = u64> {
+    /// 按驱逐顺序排列的被移除逻辑图集页编号列表。
+    pub evicted_pages: Vec<u32>,
+    /// 随这些页一同被逐出的驻留瓦片键列表。
+    pub evicted_keys: Vec<K>,
+}
+
 /// 单页内的固定格占用位图与冷页时间戳状态。
 #[derive(Clone, Debug)]
 struct TilePageState<K> {
@@ -482,9 +492,66 @@ where
         self.max_pages
     }
 
-    /// 动态调整最大活跃页数上限（至少为 1）。
+    /// 动态调整最大活跃页数上限（至少为 1）；若当前页数超限则主动按 LRU 驱逐多余页。
     pub fn set_max_pages(&mut self, max_pages: usize) {
+        let _ = self.set_max_pages_and_evict(max_pages);
+    }
+
+    /// 动态调整最大活跃页数上限（至少为 1），并在当前页数超限时主动驱逐多余页。
+    ///
+    /// 驱逐优先级：
+    /// 1. 先驱逐空页（按 `page_id` 升序保持确定性）；
+    /// 2. 仍超限时按每页最热瓦片的 `(max_last_used_frame, max_lru_seq, page_id)` 升序
+    ///    选择最冷活跃页，移除整页并收集其被逐出的驻留键。
+    pub fn set_max_pages_and_evict(&mut self, max_pages: usize) -> TilePageTrimOutcome<K> {
         self.max_pages = max_pages.max(1);
+        let mut outcome = TilePageTrimOutcome {
+            evicted_pages: Vec::new(),
+            evicted_keys: Vec::new(),
+        };
+
+        while self.pages.len() > self.max_pages {
+            // 优先驱逐空页（按 page_id 升序）。
+            let empty_victim = self
+                .pages
+                .iter()
+                .filter(|(_, page)| page.is_empty())
+                .map(|(&page_id, _)| page_id)
+                .min();
+
+            let victim_page_id = if let Some(page_id) = empty_victim {
+                page_id
+            } else {
+                // 按每页最热瓦片的 (max_last_used_frame, max_lru_seq, page_id) 升序选择最冷活跃页。
+                let mut coldest: Option<(u64, u64, u32)> = None;
+                for (&page_id, page) in &self.pages {
+                    let mut max_frame = 0u64;
+                    let mut max_seq = 0u64;
+                    for owner in page.owners.iter().flatten() {
+                        if let Some(entry) = self.resident.get(owner)
+                            && (entry.last_used_frame, entry.lru_seq) > (max_frame, max_seq)
+                        {
+                            max_frame = entry.last_used_frame;
+                            max_seq = entry.lru_seq;
+                        }
+                    }
+                    let rank = (max_frame, max_seq, page_id);
+                    if coldest.is_none_or(|best| rank < best) {
+                        coldest = Some(rank);
+                    }
+                }
+                let Some((_, _, page_id)) = coldest else {
+                    break;
+                };
+                page_id
+            };
+
+            let evicted_keys = self.remove_page(victim_page_id);
+            outcome.evicted_pages.push(victim_page_id);
+            outcome.evicted_keys.extend(evicted_keys);
+        }
+
+        outcome
     }
 
     /// 返回冷页保留帧数阈值。
@@ -892,8 +959,8 @@ impl TileAtlasImage {
 /// 待上传的 RGBA8 瓦片数据来源。
 #[derive(Debug)]
 enum PendingTileUploadData {
-    /// 新建图集页的整页全透明黑清零（直接向持久化 Staging 环清零写入）。
-    ClearPageZero { byte_len: usize },
+    /// 新建图集页的整页全透明黑清零（直接经 `vkCmdClearColorImage` 清页，零 Staging 占用）。
+    ClearPageZero,
     /// 单个固定格的紧凑 RGBA8 像素副本（用于新格写入或满页 LRU 原地覆写）。
     Bytes(Vec<u8>),
 }
@@ -901,13 +968,13 @@ enum PendingTileUploadData {
 impl PendingTileUploadData {
     fn byte_len(&self) -> usize {
         match self {
-            Self::ClearPageZero { byte_len } => *byte_len,
+            Self::ClearPageZero => 0,
             Self::Bytes(bytes) => bytes.len(),
         }
     }
 
     fn is_clear(&self) -> bool {
-        matches!(self, Self::ClearPageZero { .. })
+        matches!(self, Self::ClearPageZero)
     }
 }
 
@@ -929,12 +996,31 @@ struct PendingTileUpload {
 /// * 每页仅占 1 个外部 Bindless 槽位；
 /// * 新页创建时异步整页清零，不调用任何阻塞式同步等待；
 /// * 瓦片写入与满页 LRU 淘汰均走 `vkCmdCopyBufferToImage` 子区域原地覆写；
-/// * 冷页销毁时立即解绑 Bindless 槽位并在 `frames_in_flight` 帧退役后回收显存与槽位。
+/// * 冷页销毁时先推入延迟队列，待在飞帧围栏退役后再按严格顺序解绑 Bindless 槽位、销毁图像并归还槽位。
+#[derive(Debug)]
+struct TileStagingSlot {
+    buffer: Option<Buffer>,
+    tracker: AdaptiveStagingTracker,
+    used_this_frame: bool,
+}
+
+impl TileStagingSlot {
+    fn new() -> Self {
+        Self {
+            buffer: None,
+            tracker: AdaptiveStagingTracker::new(StagingShrinkPolicy::with_min_resident(
+                DEFAULT_STAGING_MIN_RESIDENT_BYTES,
+            )),
+            used_this_frame: false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct TileAtlasManager {
     config: TileAtlasConfig,
     pages: HashMap<u32, TileAtlasImage>,
-    staging_slots: Vec<Option<Buffer>>,
+    staging_slots: Vec<TileStagingSlot>,
     pending_uploads: Vec<PendingTileUpload>,
     deferred_images: DeferredDestroyQueue<TileAtlasImage>,
     deferred_staging: DeferredDestroyQueue<Buffer>,
@@ -947,7 +1033,7 @@ impl TileAtlasManager {
         let slot_count = frames_in_flight.max(1);
         let mut staging_slots = Vec::with_capacity(slot_count);
         for _ in 0..slot_count {
-            staging_slots.push(None);
+            staging_slots.push(TileStagingSlot::new());
         }
         Self {
             config,
@@ -1026,18 +1112,13 @@ impl TileAtlasManager {
             return Err(err);
         }
         self.pages.insert(page_id, image);
-        let page_bytes = usize::try_from(layout.page_vram_bytes()).map_err(|_| {
-            GpuError::Allocation("RGBA8 tile atlas page byte size overflows usize".into())
-        })?;
         self.pending_uploads.push(PendingTileUpload {
             page_id,
             x: 0,
             y: 0,
             width: page_px,
             height: page_px,
-            data: PendingTileUploadData::ClearPageZero {
-                byte_len: page_bytes,
-            },
+            data: PendingTileUploadData::ClearPageZero,
         });
         Ok(slot)
     }
@@ -1191,14 +1272,16 @@ impl TileAtlasManager {
         Ok(())
     }
 
-    /// 立即解绑指定瓦片图集页的 Bindless 槽位并将底层图像推入延迟销毁队列。
+    /// 将指定瓦片图集页从活跃表移除并推入延迟销毁队列。
+    ///
+    /// 为规避在飞命令缓冲区引用同一描述符集时触发 `VUID-vkUpdateDescriptorSets-None-03047`，
+    /// 本方法不立即覆写描述符，而是留待 [`Self::reclaim_deferred`] 在对应围栏退役后按严格顺序
+    /// 解绑 Bindless 槽位、销毁底层图像并归还槽位。
     ///
     /// # Errors
-    /// 当 `page_id` 不存在或解绑描述符失败时返回 [`GpuError`]。
+    /// 当 `page_id` 不存在时返回 [`GpuError::InvalidArgument`]。
     pub fn destroy_page(
         &mut self,
-        gpu: &Gpu,
-        pipelines: &Pipelines,
         page_id: u32,
         current_frame: u64,
         frames_in_flight: u32,
@@ -1208,22 +1291,20 @@ impl TileAtlasManager {
                 "RGBA8 tile atlas page {page_id} does not exist"
             )));
         };
-        let slot = page.bindless_slot;
-        if let Err(err) = pipelines.unbind_external_texture(gpu, slot) {
-            self.pages.insert(page_id, page);
-            return Err(err);
-        }
         self.pending_uploads.retain(|u| u.page_id != page_id);
         self.deferred_images
             .defer(current_frame, frames_in_flight, page);
         Ok(())
     }
 
-    /// 将当前排队的所有瓦片上传任务写入 `frame_slot` 对应的持久化 Staging 环，
-    /// 并录制非阻塞屏障转换与按图像聚合的 `vkCmdCopyBufferToImage` 子区域拷贝命令。
+    /// 将当前排队的所有瓦片上传与清页任务录制到命令缓冲区。
+    ///
+    /// * 新页清零直接通过 `vkCmdClearColorImage` 完成，不分配 Staging 缓冲；
+    /// * 瓦片像素上传经由 [`AdaptiveStagingTracker`] 决策复用、扩缩容或 `>= 32 MiB` 一次性直通；
+    /// * 同步屏障遵循精确的 Synchronization2 阶段掩码（`CLEAR | COPY`、`CLEAR -> COPY`）。
     ///
     /// # Errors
-    /// 当 Staging 缓冲扩容或主机映射失败时返回 [`GpuError`]。
+    /// 当 Staging 缓冲分配或主机映射失败时返回 [`GpuError`]。
     pub fn record_pending_uploads(
         &mut self,
         gpu: &Gpu,
@@ -1250,13 +1331,18 @@ impl TileAtlasManager {
             let Some(page) = self.pages.get(&upload.page_id) else {
                 continue;
             };
-            let aligned_offset = align_up(cursor, copy_align);
             let byte_len = upload.data.byte_len() as u64;
-            let next_cursor = aligned_offset.checked_add(byte_len).ok_or_else(|| {
-                GpuError::Allocation("RGBA8 tile atlas staging batch size overflow".into())
-            })?;
-            planned.push((idx, upload.page_id, page.image, aligned_offset));
-            cursor = next_cursor;
+            let offset = if byte_len > 0 {
+                let aligned_offset = align_up(cursor, copy_align);
+                let next_cursor = aligned_offset.checked_add(byte_len).ok_or_else(|| {
+                    GpuError::Allocation("RGBA8 tile atlas staging batch size overflow".into())
+                })?;
+                cursor = next_cursor;
+                aligned_offset
+            } else {
+                0
+            };
+            planned.push((idx, upload.page_id, page.image, offset));
         }
 
         if planned.is_empty() {
@@ -1265,34 +1351,59 @@ impl TileAtlasManager {
         }
 
         let slot_idx = frame_slot % self.staging_slots.len().max(1);
-        let needs_alloc = self.staging_slots[slot_idx]
-            .as_ref()
-            .is_none_or(|buf| buf.size < cursor);
-        if needs_alloc {
+        let mut oneshot_staging: Option<Buffer> = None;
+
+        // 仅在存在真实像素拷贝（cursor > 0）时分配/复用 Staging 缓冲并校验映射指针；
+        // 仅有 ClearPageZero 时跳过 Staging 分配与刷写，继续录制清页与布局转换。
+        if cursor > 0 {
             let old_cap = self.staging_slots[slot_idx]
+                .buffer
                 .as_ref()
                 .map_or(0, |buf| buf.size);
-            let new_cap = cursor
-                .max(DEFAULT_STAGING_SLOT_BYTES)
-                .max(old_cap.saturating_mul(2));
-            let new_buf = gpu.create_buffer(
-                new_cap,
-                vk::BufferUsageFlags::TRANSFER_SRC,
-                MemoryKind::HostVisible,
-                "tile-atlas-async-staging",
-            )?;
-            if let Some(old_buf) = self.staging_slots[slot_idx].replace(new_buf) {
-                self.deferred_staging
-                    .defer(current_frame, frames_in_flight, old_buf);
+            match self.staging_slots[slot_idx]
+                .tracker
+                .evaluate(old_cap, cursor)
+            {
+                StagingDecision::Reuse => {}
+                StagingDecision::Grow { target_bytes }
+                | StagingDecision::Shrink { target_bytes } => {
+                    let new_buf = gpu.create_buffer(
+                        target_bytes,
+                        vk::BufferUsageFlags::TRANSFER_SRC,
+                        MemoryKind::HostVisible,
+                        "tile-atlas-async-staging",
+                    )?;
+                    if let Some(old_buf) = self.staging_slots[slot_idx].buffer.replace(new_buf) {
+                        self.deferred_staging
+                            .defer(current_frame, frames_in_flight, old_buf);
+                    }
+                }
+                StagingDecision::OneShot { bytes } => {
+                    let tmp_buf = gpu.create_buffer(
+                        bytes,
+                        vk::BufferUsageFlags::TRANSFER_SRC,
+                        MemoryKind::HostVisible,
+                        "tile-atlas-oneshot-staging",
+                    )?;
+                    oneshot_staging = Some(tmp_buf);
+                }
             }
-        }
 
-        {
-            let staging = self.staging_slots[slot_idx]
-                .as_ref()
-                .ok_or_else(|| GpuError::Allocation("tile atlas staging slot missing".into()))?;
-            for &(_, _, _, offset) in &planned {
-                if staging.host_ptr(offset).is_none() {
+            let staging = if let Some(ref tmp) = oneshot_staging {
+                tmp
+            } else {
+                self.staging_slots[slot_idx]
+                    .buffer
+                    .as_ref()
+                    .ok_or_else(|| GpuError::Allocation("tile atlas staging slot missing".into()))?
+            };
+            for &(idx, _, _, offset) in &planned {
+                if !self.pending_uploads[idx].data.is_clear() && staging.host_ptr(offset).is_none()
+                {
+                    if let Some(tmp) = oneshot_staging.take() {
+                        // SAFETY: 临时缓冲尚未提交给任何命令缓冲区。
+                        unsafe { gpu.destroy_buffer(&tmp) };
+                    }
                     return Err(GpuError::Allocation(
                         "tile atlas staging buffer not mapped".into(),
                     ));
@@ -1311,27 +1422,32 @@ impl TileAtlasManager {
             }
         }
 
-        let staging = self.staging_slots[slot_idx]
-            .as_ref()
-            .ok_or_else(|| GpuError::Allocation("tile atlas staging slot missing".into()))?;
+        let mut staging_raw = vk::Buffer::null();
+        if cursor > 0 {
+            self.staging_slots[slot_idx].used_this_frame = true;
+            let staging = if let Some(ref tmp) = oneshot_staging {
+                tmp
+            } else {
+                self.staging_slots[slot_idx]
+                    .buffer
+                    .as_ref()
+                    .ok_or_else(|| GpuError::Allocation("tile atlas staging slot missing".into()))?
+            };
+            staging_raw = staging.raw;
 
-        // 1. 将本批次全部清零与子区域像素顺序写入持久化 Staging 缓冲并执行单次非一致刷写。
-        // SAFETY: `frame_slot` 对应的前序帧围栏已退役，且 `staging.size >= cursor`。
-        unsafe {
-            for (_, _, upload, offset) in &resolved {
-                let ptr = staging.host_ptr(*offset).ok_or_else(|| {
-                    GpuError::Allocation("tile atlas staging buffer not mapped".into())
-                })?;
-                match &upload.data {
-                    PendingTileUploadData::ClearPageZero { byte_len } => {
-                        core::ptr::write_bytes(ptr, 0, *byte_len);
-                    }
-                    PendingTileUploadData::Bytes(bytes) => {
+            // 1. 将本批次全部子区域像素顺序写入 Staging 缓冲并执行单次非一致刷写。
+            // SAFETY: `frame_slot` 对应的前序帧围栏已退役（或为一次性新缓冲），且 `staging.size >= cursor`。
+            unsafe {
+                for (_, _, upload, offset) in &resolved {
+                    if let PendingTileUploadData::Bytes(bytes) = &upload.data {
+                        let ptr = staging.host_ptr(*offset).ok_or_else(|| {
+                            GpuError::Allocation("tile atlas staging buffer not mapped".into())
+                        })?;
                         core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
                     }
                 }
+                gpu.flush(staging, 0, cursor);
             }
-            gpu.flush(staging, 0, cursor);
         }
 
         // 2. 收集本批次涉及的去重目标页，批量发出 `old_layout -> TRANSFER_DST_OPTIMAL` 屏障。
@@ -1357,7 +1473,7 @@ impl TileAtlasManager {
                 vk::ImageMemoryBarrier2::default()
                     .src_stage_mask(src_stage)
                     .src_access_mask(src_access)
-                    .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+                    .dst_stage_mask(vk::PipelineStageFlags2::CLEAR | vk::PipelineStageFlags2::COPY)
                     .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
                     .old_layout(old_layout)
                     .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
@@ -1379,11 +1495,17 @@ impl TileAtlasManager {
             );
         }
 
-        // 3. 按目标 `VkImage` 聚合拷贝区域：先整页清零，若有同页后续更新则插入 `COPY -> COPY` 屏障。
-        let mut clear_groups: Vec<(vk::Image, Vec<vk::BufferImageCopy>)> = Vec::new();
+        // 3. 先执行 `vkCmdClearColorImage` 整页清零，若有同页后续上传则插入 `CLEAR -> COPY` 屏障。
+        let mut clear_images: Vec<vk::Image> = Vec::new();
         let mut update_groups: Vec<(vk::Image, Vec<vk::BufferImageCopy>)> = Vec::new();
 
         for (_, image, upload, offset) in &resolved {
+            if upload.data.is_clear() {
+                if !clear_images.contains(image) {
+                    clear_images.push(*image);
+                }
+                continue;
+            }
             let region = vk::BufferImageCopy::default()
                 .buffer_offset(*offset)
                 .buffer_row_length(0)
@@ -1406,52 +1528,59 @@ impl TileAtlasManager {
                     depth: 1,
                 });
 
-            let target_groups = if upload.data.is_clear() {
-                &mut clear_groups
-            } else {
-                &mut update_groups
-            };
-            if let Some((_, regions)) = target_groups.iter_mut().find(|(img, _)| *img == *image) {
+            if let Some((_, regions)) = update_groups.iter_mut().find(|(img, _)| *img == *image) {
                 regions.push(region);
             } else {
-                target_groups.push((*image, vec![region]));
+                update_groups.push((*image, vec![region]));
             }
         }
 
-        let has_overlap = clear_groups
+        let has_overlap = clear_images
             .iter()
-            .any(|(img, _)| update_groups.iter().any(|(u_img, _)| u_img == img));
+            .any(|img| update_groups.iter().any(|(u_img, _)| u_img == img));
 
-        // SAFETY: 所有目标图像均已转换至 `TRANSFER_DST_OPTIMAL`，拷贝区域已校验。
+        let clear_color = vk::ClearColorValue {
+            float32: [0.0, 0.0, 0.0, 0.0],
+        };
+        let clear_range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .base_mip_level(0)
+            .level_count(1)
+            .base_array_layer(0)
+            .layer_count(1);
+
+        // SAFETY: 所有目标图像均已转换至 `TRANSFER_DST_OPTIMAL`，清页与拷贝区域均已校验。
         unsafe {
-            for (image, regions) in &clear_groups {
-                gpu.device.cmd_copy_buffer_to_image(
+            for &image in &clear_images {
+                gpu.device.cmd_clear_color_image(
                     cmd,
-                    staging.raw,
-                    *image,
+                    image,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    regions,
+                    &clear_color,
+                    &[clear_range],
                 );
             }
             if has_overlap {
-                let copy_barrier = [vk::MemoryBarrier2::default()
-                    .src_stage_mask(vk::PipelineStageFlags2::COPY)
+                let clear_to_copy = [vk::MemoryBarrier2::default()
+                    .src_stage_mask(vk::PipelineStageFlags2::CLEAR)
                     .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
                     .dst_stage_mask(vk::PipelineStageFlags2::COPY)
                     .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)];
                 gpu.device.cmd_pipeline_barrier2(
                     cmd,
-                    &vk::DependencyInfo::default().memory_barriers(&copy_barrier),
+                    &vk::DependencyInfo::default().memory_barriers(&clear_to_copy),
                 );
             }
-            for (image, regions) in &update_groups {
-                gpu.device.cmd_copy_buffer_to_image(
-                    cmd,
-                    staging.raw,
-                    *image,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    regions,
-                );
+            if !update_groups.is_empty() {
+                for (image, regions) in &update_groups {
+                    gpu.device.cmd_copy_buffer_to_image(
+                        cmd,
+                        staging_raw,
+                        *image,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        regions,
+                    );
+                }
             }
         }
 
@@ -1460,7 +1589,7 @@ impl TileAtlasManager {
             .iter()
             .map(|&(_, image, _)| {
                 vk::ImageMemoryBarrier2::default()
-                    .src_stage_mask(vk::PipelineStageFlags2::COPY)
+                    .src_stage_mask(vk::PipelineStageFlags2::CLEAR | vk::PipelineStageFlags2::COPY)
                     .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
                     .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
                     .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
@@ -1476,7 +1605,7 @@ impl TileAtlasManager {
             })
             .collect();
 
-        // SAFETY: 所有拷贝命令均已录制，转换为片元着色器只读采样布局。
+        // SAFETY: 所有清页与拷贝命令均已录制，转换为片元着色器只读采样布局。
         unsafe {
             gpu.device.cmd_pipeline_barrier2(
                 cmd,
@@ -1490,20 +1619,36 @@ impl TileAtlasManager {
             }
         }
 
+        // 一次性临时大包缓冲录完即推入延迟销毁队列，待在飞帧退役后回收。
+        if let Some(tmp_buf) = oneshot_staging {
+            self.deferred_staging
+                .defer(current_frame, frames_in_flight, tmp_buf);
+        }
+
         Ok(())
     }
 
-    /// 回收已完成全部在飞帧引用的延迟销毁图集页、旧 Staging 缓冲并归还 Bindless 槽位。
+    /// 回收已完成全部在飞帧引用的延迟销毁图集页、旧 Staging 缓冲并推进空闲帧弹性缩容。
+    ///
+    /// 当延迟销毁图集页的在飞帧围栏退役后，严格按
+    /// `unbind_external_texture` → `image.destroy` → `external_slots.release` 顺序执行，
+    /// 确保不会触发 `VUID-vkUpdateDescriptorSets-None-03047`。
+    #[allow(clippy::too_many_arguments)]
     pub fn reclaim_deferred(
         &mut self,
         gpu: &Gpu,
+        pipelines: &Pipelines,
         external_slots: &mut ExternalTextureSlots,
         completed_generation: u64,
+        frame_slot: usize,
+        current_frame: u64,
+        frames_in_flight: u32,
     ) {
         self.deferred_images
             .drain_ready_with(completed_generation, |image| {
                 let slot = image.bindless_slot;
-                // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该图像。
+                let _ = pipelines.unbind_external_texture(gpu, slot);
+                // SAFETY: 对应在飞帧围栏已退役且描述符已解绑，GPU 不再引用该图像。
                 unsafe { image.destroy(gpu) };
                 external_slots.release(slot);
             });
@@ -1512,6 +1657,45 @@ impl TileAtlasManager {
                 // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该旧 Staging 缓冲。
                 unsafe { gpu.destroy_buffer(&buffer) };
             });
+
+        // 推进本退役帧槽位的空闲帧缩容统计。
+        if !self.staging_slots.is_empty() {
+            let slot_idx = frame_slot % self.staging_slots.len();
+            let slot = &mut self.staging_slots[slot_idx];
+            if !slot.used_this_frame
+                && let Some(cap) = slot.buffer.as_ref().map(|b| b.size)
+                && slot.tracker.record_idle_frame(cap).is_some()
+                && let Some(old_buf) = slot.buffer.take()
+            {
+                self.deferred_staging
+                    .defer(current_frame, frames_in_flight, old_buf);
+            }
+            slot.used_this_frame = false;
+        }
+    }
+
+    /// 当前所有 Staging 环槽位持有的宿主可见缓冲总字节数。
+    #[must_use]
+    pub fn staging_bytes(&self) -> u64 {
+        self.staging_slots.iter().fold(0u64, |acc, slot| {
+            acc.saturating_add(slot.buffer.as_ref().map_or(0, |b| b.size))
+        })
+    }
+
+    /// 主动裁剪超过保底水位的 Staging 槽位缓冲并推入延迟销毁队列，返回计划回收的字节数。
+    pub fn trim_staging(&mut self, current_frame: u64, frames_in_flight: u32) -> u64 {
+        let mut reclaimed = 0u64;
+        for slot in &mut self.staging_slots {
+            if let Some(cap) = slot.buffer.as_ref().map(|b| b.size)
+                && slot.tracker.force_trim_target(cap).is_some()
+                && let Some(old_buf) = slot.buffer.take()
+            {
+                reclaimed = reclaimed.saturating_add(old_buf.size);
+                self.deferred_staging
+                    .defer(current_frame, frames_in_flight, old_buf);
+            }
+        }
+        reclaimed
     }
 
     /// 在设备空闲后排空并销毁全部活跃页、延迟队列与 Staging 环缓冲。
@@ -1533,10 +1717,12 @@ impl TileAtlasManager {
             unsafe { gpu.destroy_buffer(&buffer) };
         });
         for slot in &mut self.staging_slots {
-            if let Some(buffer) = slot.take() {
+            if let Some(buffer) = slot.buffer.take() {
                 // SAFETY: 设备已空闲。
                 unsafe { gpu.destroy_buffer(&buffer) };
             }
+            slot.tracker.reset();
+            slot.used_this_frame = false;
         }
     }
 
@@ -1633,5 +1819,47 @@ mod tests {
             "subrect overflowing cell boundary must fail"
         );
         assert_eq!(manager.pending_upload_count(), 2);
+    }
+
+    #[test]
+    fn set_max_pages_and_evict_prefers_empty_pages_then_coldest_active_pages() {
+        let layout = TileAtlasLayout::custom(64, 0, 1).expect("1x1 cell per page");
+        let mut alloc: TileAtlasAllocator<u64> = TileAtlasAllocator::new(layout, 4, 60);
+
+        // 分配 4 个单格页：page 0 (key 10), page 1 (key 20), page 2 (key 30), page 3 (key 40)。
+        let o0 = alloc.allocate_or_evict(10).expect("page 0");
+        alloc.advance_frame();
+        let o1 = alloc.allocate_or_evict(20).expect("page 1");
+        alloc.advance_frame();
+        let o2 = alloc.allocate_or_evict(30).expect("page 2");
+        alloc.advance_frame();
+        let o3 = alloc.allocate_or_evict(40).expect("page 3");
+        assert_eq!(alloc.page_count(), 4);
+
+        // 释放 page 2 使其成为空页，并触摸 page 0 使其最热（比 page 1/3 更热）。
+        alloc.advance_frame();
+        assert!(alloc.release(&30).is_some());
+        assert!(alloc.touch(&10).is_some());
+
+        // 缩容到 2 页：必须先驱逐空页 page 2，再驱逐最冷活跃页 page 1（保留 page 0 与 page 3）。
+        let trim = alloc.set_max_pages_and_evict(2);
+        assert_eq!(trim.evicted_pages, vec![o2.location.page_id, o1.location.page_id]);
+        assert_eq!(trim.evicted_keys, vec![20]);
+        assert_eq!(alloc.page_count(), 2);
+        assert!(alloc.locate(&10).is_some());
+        assert!(alloc.locate(&40).is_some());
+        assert!(alloc.locate(&20).is_none());
+        assert_eq!(alloc.page_ids(), vec![o0.location.page_id, o3.location.page_id]);
+    }
+
+    #[test]
+    fn clear_page_zero_has_zero_staging_byte_len() {
+        let clear = PendingTileUploadData::ClearPageZero;
+        assert_eq!(clear.byte_len(), 0);
+        assert!(clear.is_clear());
+
+        let bytes = PendingTileUploadData::Bytes(vec![1, 2, 3, 4]);
+        assert_eq!(bytes.byte_len(), 4);
+        assert!(!bytes.is_clear());
     }
 }

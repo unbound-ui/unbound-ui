@@ -834,8 +834,13 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
         }
     }
 
-    /// 消费本帧瓦片图集页创建、单元格上传与页面销毁操作。
+    /// 消费本帧瓦片图集页创建、单元格上传、页面销毁与主动 Staging 裁剪请求。
     pub(crate) fn process_tile_atlas_ops(&mut self, ops: Vec<TileAtlasOp>, window: &NativeWindow) {
+        if self.runtime.asset_hub_mut().take_staging_trim_requested()
+            && let Some(renderer) = self.renderer.as_mut()
+        {
+            let _ = renderer.trim_staging();
+        }
         if ops.is_empty() {
             return;
         }
