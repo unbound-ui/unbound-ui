@@ -551,6 +551,10 @@ pub fn emit_preset_number_popup(
             (popup_r.width() - 8.0).max(24.0),
             28.0,
         );
+        // 矮视口收缩后跳过超出浮层底缘的预设项，防止越界绘制与误命中。
+        if row_r.max().y > popup_r.max().y - 4.0 + 0.5 {
+            break;
+        }
         let is_active = desc.active_preset == Some(idx);
         let fill = if is_active {
             Token::PRIMARY_SOFT

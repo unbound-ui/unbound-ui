@@ -169,6 +169,8 @@ pub struct ComboboxState {
     highlighted: Option<usize>,
     selected: Option<usize>,
     scroll_offset_y: f32,
+    /// 最近一次布局记录的列表视口高度（`max_visible: None` 时用于矮视口滚动范围计算）。
+    last_list_viewport_height: Option<f32>,
 }
 
 impl Default for ComboboxState {
@@ -181,6 +183,7 @@ impl Default for ComboboxState {
             highlighted: None,
             selected: None,
             scroll_offset_y: 0.0,
+            last_list_viewport_height: None,
         }
     }
 }
@@ -197,6 +200,7 @@ impl ComboboxState {
             highlighted: None,
             selected: None,
             scroll_offset_y: 0.0,
+            last_list_viewport_height: None,
         }
     }
 
@@ -257,16 +261,28 @@ impl ComboboxState {
         self.scroll_offset_y = offset.clamp(0.0, max_scroll);
     }
 
+    /// 记录最近一次弹出列表的实际视口高度（供自适应高度下的滚轮与键盘滚动复用）。
+    pub fn set_list_viewport_height(&mut self, height: f32) {
+        self.last_list_viewport_height = (height.is_finite() && height > 0.0).then_some(height);
+    }
+
     /// 按像素增量滚动下拉列表。
     pub fn scroll_by(&mut self, desc: &ComboboxDesc, delta_y: f32) {
         self.set_scroll_offset_y(desc, self.scroll_offset_y + delta_y);
     }
 
-    fn max_scroll_offset(&self, desc: &ComboboxDesc) -> f32 {
+    fn resolved_viewport_height(&self, desc: &ComboboxDesc) -> f32 {
+        if let Some(h) = self.last_list_viewport_height {
+            return h.max(COMBO_ROW);
+        }
         let visible_rows =
             desc.max_visible
                 .map_or(self.filtered.len().max(1), |limit| limit.max(1)) as f32;
-        let viewport_h = visible_rows * COMBO_ROW;
+        visible_rows * COMBO_ROW
+    }
+
+    fn max_scroll_offset(&self, desc: &ComboboxDesc) -> f32 {
+        let viewport_h = self.resolved_viewport_height(desc);
         let content_h = self.filtered.len() as f32 * COMBO_ROW;
         (content_h - viewport_h).max(0.0)
     }
@@ -280,10 +296,7 @@ impl ComboboxState {
         };
         let row_top = pos as f32 * COMBO_ROW;
         let row_bottom = row_top + COMBO_ROW;
-        let visible_rows =
-            desc.max_visible
-                .map_or(self.filtered.len().max(1), |limit| limit.max(1)) as f32;
-        let viewport_h = visible_rows * COMBO_ROW;
+        let viewport_h = self.resolved_viewport_height(desc);
         if row_top < self.scroll_offset_y {
             self.scroll_offset_y = row_top;
         } else if row_bottom > self.scroll_offset_y + viewport_h {
