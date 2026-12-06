@@ -190,12 +190,120 @@ pub struct PerformanceFrameSample {
     pub is_idle_wake: bool,
 }
 
+/// 性能状态严重度分级（用于状态栏指示灯、徽章与浮层语义着色）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PerfSeverity {
+    /// 空闲/静止态（按需重绘未活跃或尚无采样）。
+    #[default]
+    Idle,
+    /// 健康态（帧耗时远低于预算）。
+    Good,
+    /// 信息提示态（常规状态或轻度业务事件）。
+    Info,
+    /// 警戒态（接近帧预算或业务指标出现警告）。
+    Caution,
+    /// 严重告警态（超出帧预算或业务指标出现错误）。
+    Critical,
+}
+
+impl PerfSeverity {
+    /// 返回严重度单调排序权重（`Idle = 0` .. `Critical = 4`）。
+    #[must_use]
+    pub const fn rank(&self) -> u8 {
+        match self {
+            Self::Idle => 0,
+            Self::Good => 1,
+            Self::Info => 2,
+            Self::Caution => 3,
+            Self::Critical => 4,
+        }
+    }
+
+    /// 合并两个严重度并返回更高一级。
+    #[must_use]
+    pub const fn max_severity(self, other: Self) -> Self {
+        if self.rank() >= other.rank() {
+            self
+        } else {
+            other
+        }
+    }
+
+    /// 根据 [`PerformanceSnapshot`] 的空闲状态与帧预算占比派生严重度。
+    #[must_use]
+    pub fn from_snapshot(snapshot: &PerformanceSnapshot) -> Self {
+        if snapshot.is_idle {
+            return Self::Idle;
+        }
+        let ratio = snapshot.budget_ratio();
+        if ratio >= 1.0 {
+            Self::Critical
+        } else if ratio >= 0.75 {
+            Self::Caution
+        } else {
+            Self::Good
+        }
+    }
+
+    /// 状态圆点语义色令牌（Fluent 2）。
+    #[must_use]
+    pub const fn dot_token(&self) -> Token {
+        match self {
+            Self::Idle => Token::TEXT_SECONDARY,
+            Self::Good => Token::SUCCESS,
+            Self::Info => Token::INFO,
+            Self::Caution => Token::WARNING,
+            Self::Critical => Token::ERROR,
+        }
+    }
+
+    /// 柔和底板语义色令牌（用于告警胶囊或徽章背景）。
+    #[must_use]
+    pub const fn soft_surface_token(&self) -> Token {
+        match self {
+            Self::Idle => Token::SECONDARY_SOFT,
+            Self::Good => Token::SUCCESS_SOFT,
+            Self::Info => Token::INFO_SOFT,
+            Self::Caution => Token::WARNING_SOFT,
+            Self::Critical => Token::ERROR_SOFT,
+        }
+    }
+
+    /// 描边语义色令牌（Fluent 2）。
+    #[must_use]
+    pub const fn border_token(&self) -> Token {
+        match self {
+            Self::Idle => Token::CONTROL_STROKE_SUBTLE,
+            Self::Good => Token::SUCCESS,
+            Self::Info => Token::INFO,
+            Self::Caution => Token::WARNING,
+            Self::Critical => Token::ERROR,
+        }
+    }
+
+    /// 文本语义色令牌（Fluent 2）。
+    #[must_use]
+    pub const fn text_token(&self) -> Token {
+        match self {
+            Self::Idle => Token::TEXT_SECONDARY,
+            Self::Good => Token::SUCCESS,
+            Self::Info => Token::INFO,
+            Self::Caution => Token::WARNING,
+            Self::Critical => Token::ERROR,
+        }
+    }
+}
+
 /// 下游应用可追加注册的业务自定义指标项。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CustomMetric {
     pub label: String,
     pub value: String,
     pub detail: Option<String>,
+    /// 可选单条指标严重度（用于自动上浮状态栏严重度与浮层语义着色）。
+    pub severity: Option<PerfSeverity>,
+    /// 可选逻辑分组标题（未指定时归入默认自定义指标分组）。
+    pub group: Option<String>,
 }
 
 impl CustomMetric {
@@ -206,6 +314,8 @@ impl CustomMetric {
             label: label.into(),
             value: value.into(),
             detail: None,
+            severity: None,
+            group: None,
         }
     }
 
@@ -213,6 +323,20 @@ impl CustomMetric {
     #[must_use]
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// 设置该条指标的独立严重度分级。
+    #[must_use]
+    pub const fn with_severity(mut self, severity: PerfSeverity) -> Self {
+        self.severity = Some(severity);
+        self
+    }
+
+    /// 设置该条指标的逻辑分组标题。
+    #[must_use]
+    pub fn with_group(mut self, group: impl Into<String>) -> Self {
+        self.group = Some(group.into());
         self
     }
 }
@@ -784,18 +908,7 @@ pub fn format_bytes_compact(bytes: u32) -> String {
 /// 根据帧预算占比与空闲状态返回语义状态颜色令牌。
 #[must_use]
 pub fn status_token(snapshot: &PerformanceSnapshot) -> Token {
-    if snapshot.is_idle {
-        Token::TEXT_SECONDARY
-    } else {
-        let ratio = snapshot.budget_ratio();
-        if ratio >= 1.0 {
-            Token::ERROR
-        } else if ratio >= 0.75 {
-            Token::WARNING
-        } else {
-            Token::SUCCESS
-        }
-    }
+    PerfSeverity::from_snapshot(snapshot).dot_token()
 }
 
 /// 不带字体塑形器的发射入口（适用于无头几何、热区与可访问性契约测试）。

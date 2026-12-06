@@ -248,9 +248,11 @@ pub use unbound_widgets::{
     emit_tiled_image, position_drag_hud_rect, triangulate_polygon,
 };
 pub use unbound_widgets::{
-    CpuStageTiming, CustomMetric, GpuStageTiming, PerformanceChartMetric, PerformanceFrameSample,
-    PerformanceMonitorCorner, PerformanceMonitorDesc, PerformanceMonitorMode,
-    PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
+    CpuStageTiming, CustomMetric, GpuStageTiming, PerfMetricSection, PerfSeverity,
+    PerfStatusBarAction, PerfStatusBarItemDesc, PerfStatusBarItemState, PerfStatusBarStyle,
+    PerfStatusLabels, PerfStatusNoisePolicy, PerformanceChartMetric, PerformanceFrameSample,
+    PerformanceMonitorAction, PerformanceMonitorCorner, PerformanceMonitorDesc,
+    PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
 };
 pub use unbound_widgets::{
     DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsPerfStats, DevToolsPolicy,
@@ -5767,6 +5769,59 @@ impl<'a> ViewBuilder<'a> {
         snapshot: PerformanceSnapshot,
     ) -> NodeId {
         self.add(key, PerformanceMonitorDesc::embedded(rect, snapshot))
+    }
+
+    /// 声明式状态栏性能监视器快捷方式（Issue #799）。
+    ///
+    /// - 若 `desc.viewport` 为零，自动填充当前窗口逻辑视口矩形；
+    /// - 通过 [`unbound_widgets::TextCtx`] 精确测量胶囊宽度并设置不可收缩布局约束，
+    ///   同步写入 `fill`/`border_color` 令牌供外部布局与诊断检查可见；
+    /// - 支持链式调用 `bind_action(key, action)` 绑定点击跳转完整性能面板动作，
+    ///   鼠标悬停时自动展开鼠标穿透亚克力详情浮层，离开即隐藏且空载零自激重绘。
+    #[track_caller]
+    pub fn perf_status_bar_item(
+        &mut self,
+        key: u64,
+        mut desc: unbound_widgets::PerfStatusBarItemDesc,
+    ) -> NodeId {
+        if desc.viewport.width() <= 0.0 || desc.viewport.height() <= 0.0 {
+            desc.viewport = self.viewport_rect();
+        }
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
+        };
+        let phase = if self.ctx.pressed == Some(effective_key) {
+            unbound_widgets::PointerPhase::Pressed
+        } else if self.ctx.hovered == Some(effective_key) {
+            unbound_widgets::PointerPhase::Hovered
+        } else {
+            unbound_widgets::PointerPhase::Idle
+        };
+        let control = ControlState {
+            phase,
+            ..ControlState::default()
+        };
+        let mut text_ctx = unbound_widgets::TextCtx {
+            engine: self.text_engine,
+            cache: self.glyph_cache,
+            atlas_clock: self.atlas_clock,
+            raster_scale: self.ctx.effective_scale,
+        };
+        let measured = unbound_widgets::UiWidget::intrinsic_size(&desc, &mut text_ctx);
+        let (_, bg_token, border_token, _) = desc.resolved_pill_tokens(control);
+        let mut layout = RawNodeDesc::container()
+            .width(Dim::px(measured.x))
+            .height(Dim::px(desc.style.height))
+            .radius(desc.style.corner_radius)
+            .fill_token(u32::from(bg_token.raw()))
+            .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
+        if border_token != unbound_theme::Token::NONE {
+            layout = layout.border(u32::from(border_token.raw()), 1.0);
+        }
+        layout.flex_shrink = 0.0;
+        self.add_with_layout(key, layout, desc)
     }
 
     /// 声明式流水线阶段条快捷方式。

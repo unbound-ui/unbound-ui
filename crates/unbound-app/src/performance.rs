@@ -150,6 +150,8 @@ impl PerformanceCollector {
                 label,
                 value,
                 detail,
+                severity: None,
+                group: None,
             });
         }
         self.snapshot.custom_metrics = self.custom_metrics.clone();

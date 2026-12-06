@@ -29,6 +29,7 @@ pub mod ergonomics;
 pub mod icon_renderer;
 pub mod inventory;
 pub mod marquee;
+pub mod perf_status_item;
 pub mod primitive;
 pub mod procedural_grid;
 pub mod search_box;
@@ -963,10 +964,11 @@ pub use media_transport_controls::{
     emit_media_transport_controls, format_media_time, media_ratio_from_x,
     media_transport_part_node,
 };
+pub use perf_status_item::*;
 pub use performance_monitor::{
     COMPACT_HUD_SIZE, CpuStageTiming, CustomMetric, DEFAULT_PERF_BUDGET_MS,
     DEFAULT_PERF_HISTORY_CAP, DEFAULT_PERF_MARGIN, EXPANDED_PANEL_MIN_SIZE, GpuStageTiming,
-    PerformanceChartMetric, PerformanceFrameSample, PerformanceMonitorAction,
+    PerfSeverity, PerformanceChartMetric, PerformanceFrameSample, PerformanceMonitorAction,
     PerformanceMonitorCorner, PerformanceMonitorDesc, PerformanceMonitorMode,
     PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks, STANDARD_HUD_SIZE,
     copy_button_key, corner_button_key, emit_performance_monitor,

@@ -263,9 +263,11 @@ pub use crate::performance::{
     PerformanceCollector,
 };
 pub use unbound_widgets::{
-    CpuStageTiming, CustomMetric, GpuStageTiming, PerformanceChartMetric, PerformanceFrameSample,
-    PerformanceMonitorCorner, PerformanceMonitorDesc, PerformanceMonitorMode,
-    PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
+    CpuStageTiming, CustomMetric, GpuStageTiming, PerfMetricSection, PerfSeverity,
+    PerfStatusBarAction, PerfStatusBarItemDesc, PerfStatusBarItemState, PerfStatusBarStyle,
+    PerfStatusLabels, PerfStatusNoisePolicy, PerformanceChartMetric, PerformanceFrameSample,
+    PerformanceMonitorAction, PerformanceMonitorCorner, PerformanceMonitorDesc,
+    PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
 };
 
 pub use crate::win11_breadcrumb_segment_key;
