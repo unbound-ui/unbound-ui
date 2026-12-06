@@ -6822,15 +6822,16 @@ impl<'a> ViewBuilder<'a> {
         }
         let effective_key = self.scoped_key(key);
         let placed_desc = state.desc_at(desc, self.viewport_rect());
-        let anchor = state.target.map(|t| self.scoped_key(t));
+        let anchor_key = state.target.map(|t| self.scoped_key(t)).unwrap_or(0);
         let mut entry = unbound_widgets::overlay::OverlayEntry::menu(
             effective_key,
-            anchor.unwrap_or(0),
+            anchor_key,
             placed_desc.rect,
         );
-        entry.anchor = anchor;
+        // 指针定点右键菜单按点击坐标 `state.anchor` 定位，`state.target` 仅为语义目标元数据而非几何附着锚点；
+        // 清除 `entry.anchor` 避免右键命中悬停瞬态子节点后，指针移入菜单导致子节点卸载时被 `prune_anchors` 误裁。
+        entry.anchor = None;
         let menu_state = state.menu.clone();
-        let anchor_key = anchor.unwrap_or(0);
         self.overlay_layer(key, entry, |ov| {
             let menu_key = mix_key(effective_key, 0x4354_584D);
             let menu_node_desc = RawNodeDesc::container().absolute().bounds(
@@ -14334,7 +14335,8 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
-    /// 在视图构建完成后同步 [`OverlayManager`] 锚点裁剪并按浮层 Z 序重排延迟控件。
+    /// 在视图构建完成后同步 [`OverlayManager`] 锚点裁剪、按浮层 Z 序重排延迟控件，
+    /// 并对因锚点消失被裁剪的浮层统一派发 [`AppEvent::OverlayDismissed`]。
     fn finalize_declared_overlays(
         &mut self,
         declared_overlays: &FxHashSet<u64>,
@@ -14342,7 +14344,7 @@ impl<A: Application> AppRuntime<A> {
         workspace_pending_ranges: &[(usize, usize)],
     ) {
         self.tooltip_pending_indices.clear();
-        let _ = self.overlays.sync_declared_overlays(
+        let pruned_by_anchor = self.overlays.sync_declared_overlays(
             declared_overlays,
             &self.seen_keys,
             &self.hit_owners,
@@ -14350,85 +14352,86 @@ impl<A: Application> AppRuntime<A> {
         );
         let cull_workspace = self.window_content_overlay.is_occluding_background()
             && !workspace_pending_ranges.is_empty();
-        if overlay_pending_ranges.is_empty() && !cull_workspace {
-            return;
-        }
-        let mut is_overlay_idx = vec![false; self.pending.len()];
-        for &(_, _, start, end) in overlay_pending_ranges {
-            let end = end.min(self.pending.len());
-            for flag in is_overlay_idx.iter_mut().take(end).skip(start) {
-                *flag = true;
-            }
-        }
-        let mut is_culled_workspace_idx = vec![false; self.pending.len()];
-        if cull_workspace {
-            for &(start, end) in workspace_pending_ranges {
+        if !overlay_pending_ranges.is_empty() || cull_workspace {
+            let mut is_overlay_idx = vec![false; self.pending.len()];
+            for &(_, _, start, end) in overlay_pending_ranges {
                 let end = end.min(self.pending.len());
-                for flag in is_culled_workspace_idx.iter_mut().take(end).skip(start) {
+                for flag in is_overlay_idx.iter_mut().take(end).skip(start) {
                     *flag = true;
                 }
             }
-            self.window_content_overlay
-                .record_workspace_culled_post_build();
-        }
-        let old_pending = core::mem::take(&mut self.pending);
-        let mut base_pending = Vec::with_capacity(old_pending.len());
-        let mut slots: Vec<Option<PendingWidget>> = old_pending.into_iter().map(Some).collect();
-        for (idx, flag) in is_overlay_idx.iter().enumerate() {
-            if is_culled_workspace_idx[idx] {
-                if let Some(culled) = slots[idx].take() {
-                    if culled.key != 0 {
-                        self.seen_keys.remove(&culled.key);
-                        self.node_keys.remove(&culled.key);
-                    }
-                    if self.world.get(culled.node).is_some() {
-                        self.world.remove(culled.node);
+            let mut is_culled_workspace_idx = vec![false; self.pending.len()];
+            if cull_workspace {
+                for &(start, end) in workspace_pending_ranges {
+                    let end = end.min(self.pending.len());
+                    for flag in is_culled_workspace_idx.iter_mut().take(end).skip(start) {
+                        *flag = true;
                     }
                 }
-                continue;
+                self.window_content_overlay
+                    .record_workspace_culled_post_build();
             }
-            if !*flag {
-                if let Some(item) = slots[idx].take() {
-                    base_pending.push(item);
+            let old_pending = core::mem::take(&mut self.pending);
+            let mut base_pending = Vec::with_capacity(old_pending.len());
+            let mut slots: Vec<Option<PendingWidget>> = old_pending.into_iter().map(Some).collect();
+            for (idx, flag) in is_overlay_idx.iter().enumerate() {
+                if is_culled_workspace_idx[idx] {
+                    if let Some(culled) = slots[idx].take() {
+                        if culled.key != 0 {
+                            self.seen_keys.remove(&culled.key);
+                            self.node_keys.remove(&culled.key);
+                        }
+                        if self.world.get(culled.node).is_some() {
+                            self.world.remove(culled.node);
+                        }
+                    }
+                    continue;
+                }
+                if !*flag {
+                    if let Some(item) = slots[idx].take() {
+                        base_pending.push(item);
+                    }
                 }
             }
-        }
-        let mut surviving: Vec<(usize, usize, usize, bool)> = Vec::new();
-        for &(overlay_key, overlay_node, start, end) in overlay_pending_ranges {
-            if let Some(order) = self
-                .overlays
-                .stack()
-                .entries()
-                .iter()
-                .position(|e| e.node == overlay_key)
-            {
-                let is_tooltip = self
+            let mut surviving: Vec<(usize, usize, usize, bool)> = Vec::new();
+            for &(overlay_key, overlay_node, start, end) in overlay_pending_ranges {
+                if let Some(order) = self
                     .overlays
                     .stack()
                     .entries()
-                    .get(order)
-                    .is_some_and(|e| e.kind == unbound_widgets::overlay::OverlayKind::Tooltip);
-                surviving.push((order, start, end.min(slots.len()), is_tooltip));
-            } else {
-                self.seen_keys.remove(&overlay_key);
-                self.node_keys.remove(&overlay_key);
-                if self.world.get(overlay_node).is_some() {
-                    self.world.remove(overlay_node);
-                }
-            }
-        }
-        surviving.sort_by_key(|&(order, _, _, _)| order);
-        for (_, start, end, is_tooltip) in surviving {
-            for slot in slots.iter_mut().take(end).skip(start) {
-                if let Some(item) = slot.take() {
-                    if is_tooltip {
-                        self.tooltip_pending_indices.insert(base_pending.len());
+                    .iter()
+                    .position(|e| e.node == overlay_key)
+                {
+                    let is_tooltip =
+                        self.overlays.stack().entries().get(order).is_some_and(|e| {
+                            e.kind == unbound_widgets::overlay::OverlayKind::Tooltip
+                        });
+                    surviving.push((order, start, end.min(slots.len()), is_tooltip));
+                } else {
+                    self.seen_keys.remove(&overlay_key);
+                    self.node_keys.remove(&overlay_key);
+                    if self.world.get(overlay_node).is_some() {
+                        self.world.remove(overlay_node);
                     }
-                    base_pending.push(item);
                 }
             }
+            surviving.sort_by_key(|&(order, _, _, _)| order);
+            for (_, start, end, is_tooltip) in surviving {
+                for slot in slots.iter_mut().take(end).skip(start) {
+                    if let Some(item) = slot.take() {
+                        if is_tooltip {
+                            self.tooltip_pending_indices.insert(base_pending.len());
+                        }
+                        base_pending.push(item);
+                    }
+                }
+            }
+            self.pending = base_pending;
         }
-        self.pending = base_pending;
+        // 此时 `ViewBuilder` 已释放且浮层延迟队列与世界树清理完成，安全派发锚点裁剪回执。
+        for node in pruned_by_anchor {
+            let _ = self.dispatch(AppEvent::OverlayDismissed { node });
+        }
     }
 
     /// 检查当前活跃浮层是否越出主窗口客户区，并生成 `SyncNativePopup` / `CloseNativePopup` 命令。
@@ -21263,8 +21266,7 @@ mod tests {
                 EventOutcome::new(DirtyFlags::NONE)
             }
             fn view(&mut self, _: &(), v: &mut ViewBuilder<'_>) {
-                // 声明菜单锚点节点：ContextMenu 浮层按锚点存活，锚点缺失会被 prune_anchors 裁掉。
-                // 注意键不能取 1（语义根保留键），这里用 100。
+                // 声明右键目标按钮节点（仅作测试场景上下文；键不能取 1，因 1 为语义根保留键，这里用 100）。
                 v.button(
                     100,
                     unbound_widgets::ButtonDesc::new(Rect::new(0.0, 0.0, 80.0, 30.0), "Target"),
