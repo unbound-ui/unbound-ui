@@ -1153,23 +1153,26 @@ fn l3_offscreen_high_dpi_resize_after_settle_renders_full_physical_canvas() {
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            use unbound_abi::RawNodeDesc;
+
             let vp = ui.ctx.viewport;
-            // 整幅逻辑画布深色底板
-            let bg = ButtonDesc::new(Rect::new(0.0, 0.0, vp.x, vp.y), "")
+            let corner_w = 160.0_f32.min(vp.x);
+            let corner_h = 100.0_f32.min(vp.y);
+            let top_h = (vp.y - corner_h).max(0.0);
+            let left_w = (vp.x - corner_w).max(0.0);
+            // 上半区深色底板铺满整幅逻辑宽度
+            let bg_top = ButtonDesc::new(Rect::new(0.0, 0.0, vp.x, top_h), "")
                 .with_variant(ButtonVariant::Secondary);
-            ui.button(10, bg);
-            // 右下角锚定强调色块（位于逻辑画布最右下 160x100 区域）
-            let corner = ButtonDesc::new(
-                Rect::new(
-                    (vp.x - 160.0).max(0.0),
-                    (vp.y - 100.0).max(0.0),
-                    160.0,
-                    100.0,
-                ),
-                "Corner",
-            )
-            .with_variant(ButtonVariant::Primary);
-            ui.button(11, corner);
+            ui.button(10, bg_top);
+            // 底部行：左侧深色底板 + 右下角 160x100 强调色块（流式布局严格落于视口内）
+            ui.container(12, RawNodeDesc::container().row(), |row| {
+                let bg_left = ButtonDesc::new(Rect::new(0.0, 0.0, left_w, corner_h), "")
+                    .with_variant(ButtonVariant::Secondary);
+                row.button(13, bg_left);
+                let corner = ButtonDesc::new(Rect::new(0.0, 0.0, corner_w, corner_h), "Corner")
+                    .with_variant(ButtonVariant::Primary);
+                row.button(11, corner);
+            });
         }
     }
 
