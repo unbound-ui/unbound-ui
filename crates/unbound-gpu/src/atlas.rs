@@ -1316,7 +1316,7 @@ mod tests {
             y: 0,
             width: 2,
             height: 2,
-            data: vec![0x11, 0x22, 0x33, 0xFF].repeat(4),
+            data: [0x11, 0x22, 0x33, 0xFF].repeat(4),
         };
         atlases
             .upload(&gpu, &rgba_upload)
