@@ -62,12 +62,18 @@
 //                                       3=Bicubic, 4=Mitchell, 5=Lanczos2, 6=Lanczos3)
 //   bit  7     : IMAGE_FLAG_HALO_UV
 //   bit  8     : IMAGE_FLAG_ROTATE_CCW90
-#define IMAGE_CHANNEL_MASK       0x7u
-#define IMAGE_FLAG_DISABLE_ALPHA (1u << 3)
-#define IMAGE_FILTER_SHIFT       4u
-#define IMAGE_FILTER_MASK        0x7u
-#define IMAGE_FLAG_HALO_UV       (1u << 7)
-#define IMAGE_FLAG_ROTATE_CCW90  (1u << 8)
+//   bits 9..=10: TextureAddressMode (0=ClampToEdge, 1=Repeat, 2=MirroredRepeat)
+#define IMAGE_CHANNEL_MASK            0x7u
+#define IMAGE_FLAG_DISABLE_ALPHA      (1u << 3)
+#define IMAGE_FILTER_SHIFT            4u
+#define IMAGE_FILTER_MASK             0x7u
+#define IMAGE_FLAG_HALO_UV            (1u << 7)
+#define IMAGE_FLAG_ROTATE_CCW90       (1u << 8)
+#define IMAGE_ADDRESS_MODE_SHIFT      9u
+#define IMAGE_ADDRESS_MODE_MASK       0x3u
+#define IMAGE_ADDRESS_CLAMP_TO_EDGE   0u
+#define IMAGE_ADDRESS_REPEAT          1u
+#define IMAGE_ADDRESS_MIRRORED_REPEAT 2u
 
 #define IMAGE_FILTER_BILINEAR    0u
 #define IMAGE_FILTER_NEAREST     1u

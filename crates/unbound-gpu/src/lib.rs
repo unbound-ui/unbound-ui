@@ -65,11 +65,11 @@ pub use custom_pass::{
 pub use data::{
     BlendMode, CLIP_NONE, DrawIndirectCommand, FramePushConstants, GRADIENT_FLAG_DIRECT_RGBA,
     GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuScatterPatch, GpuTransform,
-    IMAGE_FILTER_MASK, IMAGE_FILTER_SHIFT, IMAGE_FLAG_DISABLE_ALPHA, IMAGE_FLAG_HALO_UV,
-    IMAGE_FLAG_ROTATE_CCW90, ImageChannelMask, PRIMITIVE_STRIDE, PassLayer, PrimFlags, PrimType,
-    PushConstants, SortedEntry, SubElement, TRANSFORM_ANIMATED_BIT, TRIANGLE_EDGE_AA_0,
-    TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2, TRIANGLE_EDGE_AA_ALL, TransformFlags, pack_rgba8,
-    unpack_rgba8,
+    IMAGE_ADDRESS_MODE_MASK, IMAGE_ADDRESS_MODE_SHIFT, IMAGE_FILTER_MASK, IMAGE_FILTER_SHIFT,
+    IMAGE_FLAG_DISABLE_ALPHA, IMAGE_FLAG_HALO_UV, IMAGE_FLAG_ROTATE_CCW90, ImageChannelMask,
+    PRIMITIVE_STRIDE, PassLayer, PrimFlags, PrimType, PushConstants, SortedEntry, SubElement,
+    TRANSFORM_ANIMATED_BIT, TRIANGLE_EDGE_AA_0, TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2,
+    TRIANGLE_EDGE_AA_ALL, TransformFlags, pack_rgba8, unpack_rgba8,
 };
 pub use debug::{
     RecoveryError, RecoveryPolicy, RenderDoc, VALIDATION, ValidationCounter, is_device_lost,

@@ -9,7 +9,8 @@
 
 use unbound_gpu::TextureAddressMode;
 use unbound_gpu::data::{
-    GpuClipNode, GpuPayload, GpuPrimitiveInstance, ImageChannelMask, PrimType, SubElement,
+    BlendMode, ExternalTextureFilter, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
+    ImageChannelMask, PrimFlags, PrimType, SubElement,
 };
 use unbound_math::{Affine2, Rect, Vec2};
 use unbound_theme::Token;
@@ -87,13 +88,24 @@ impl TilingMode {
 
     /// 是否允许走硬件 `REPEAT` 单图元零缝隙路径。
     ///
-    /// [`Self::Mirror`]（交替翻转 UV）与 [`Self::HalfBrick`]（奇数行半格错位）需走 GPU 实例化瓦片路径。
+    /// [`Self::Mirror`]（交替翻转 UV）需走硬件 `MIRRORED_REPEAT` 或实例化路径，
+    /// [`Self::HalfBrick`]（奇数行半格错位）需走 GPU 实例化瓦片路径。
     #[inline]
     #[must_use]
     pub const fn supports_hardware_repeat(self) -> bool {
         matches!(
             self,
             Self::FourWay | Self::HorizontalTwoWay | Self::VerticalTwoWay
+        )
+    }
+
+    /// 是否允许走硬件 `MIRRORED_REPEAT` 单图元零缝隙镜像平铺路径。
+    #[inline]
+    #[must_use]
+    pub const fn supports_hardware_mirror_repeat(self) -> bool {
+        matches!(
+            self,
+            Self::Mirror | Self::HorizontalTwoWayMirror | Self::VerticalTwoWayMirror
         )
     }
 }
@@ -297,10 +309,37 @@ pub struct TiledImageDesc {
     pub channel_mask: ImageChannelMask,
     /// 是否启用 Alpha 混合。
     pub enable_alpha: bool,
+    /// 7 档采样重建滤波模式（默认 [`ExternalTextureFilter::Bilinear`]）。
+    pub filter: ExternalTextureFilter,
+    /// 纹理底层像素是否以顺时针 90° 预旋转方式存储（默认 `false`）。
+    pub pre_rotated_cw90: bool,
     /// 整体不透明度。
     pub opacity: f32,
     /// 绘制顺序键。
     pub z: u16,
+}
+
+impl Default for TiledImageDesc {
+    fn default() -> Self {
+        Self {
+            tile_rect: Rect::ZERO,
+            viewport: Rect::ZERO,
+            texture_layer: 0,
+            tiling_mode: TilingMode::None,
+            address_mode: TextureAddressMode::ClampToEdge,
+            rotation: 0.0,
+            flip_x: false,
+            flip_y: false,
+            sample_uv: None,
+            tint: Token::NONE,
+            channel_mask: ImageChannelMask::Rgba,
+            enable_alpha: true,
+            filter: ExternalTextureFilter::Bilinear,
+            pre_rotated_cw90: false,
+            opacity: 1.0,
+            z: 690,
+        }
+    }
 }
 
 /// 发射无限平铺外部纹理的 GPU 图元集合，并同时返回需推入渲染收集器的局部旋转变换（若存在）。
@@ -336,13 +375,16 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
     ]));
 
     let has_rotation = desc.rotation.abs() > 1e-6 && desc.rotation.is_finite();
-    let use_hardware_repeat = desc.address_mode == TextureAddressMode::Repeat
-        && desc.sample_uv.is_none()
-        && desc.tiling_mode.supports_hardware_repeat();
+    let use_hardware_repeat = desc.sample_uv.is_none()
+        && !desc.pre_rotated_cw90
+        && ((desc.address_mode == TextureAddressMode::Repeat
+            && desc.tiling_mode.supports_hardware_repeat())
+            || (desc.address_mode == TextureAddressMode::MirroredRepeat
+                && desc.tiling_mode.supports_hardware_mirror_repeat()));
     let opacity = desc.opacity.clamp(0.0, 1.0);
 
     if use_hardware_repeat {
-        // 在基准瓦片的局部未旋转空间中扩展整个可见晶格区间，配合硬件 REPEAT 采样零缝隙覆盖。
+        // 在基准瓦片的局部未旋转空间中扩展整个可见晶格区间，配合硬件 REPEAT / MIRRORED_REPEAT 零缝隙覆盖。
         let span_x = range.count_x() as f32;
         let span_y = range.count_y() as f32;
         let expanded_rect = Rect::new(
@@ -351,22 +393,26 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
             span_x * desc.tile_rect.width(),
             span_y * desc.tile_rect.height(),
         );
+        // 锚定 `(0, 0)` 基准瓦片在任意起止晶格下恒精确映射至 `[0, 1]`（未翻转）或 `[1, 0]`（翻转）。
         let (u0, u1) = if desc.flip_x {
-            (range.max_x as f32 + 1.0, range.min_x as f32)
+            (1.0 - range.min_x as f32, -(range.max_x as f32))
         } else {
             (range.min_x as f32, range.max_x as f32 + 1.0)
         };
         let (v0, v1) = if desc.flip_y {
-            (range.max_y as f32 + 1.0, range.min_y as f32)
+            (1.0 - range.min_y as f32, -(range.max_y as f32))
         } else {
             (range.min_y as f32, range.max_y as f32 + 1.0)
         };
-        let payload = GpuPayload::image_with_channel(
+        let payload = GpuPayload::image_sampled(
             [u0, v0],
             [u1, v1],
             desc.channel_mask,
             desc.enable_alpha,
-        );
+            desc.filter,
+            false,
+        )
+        .with_image_address_mode(desc.address_mode);
         let mut prim = instance(
             expanded_rect,
             [0.0; 4],
@@ -412,37 +458,72 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
 
     if is_mirror {
         // 预建 4 组 UV 翻转组合：索引 = (flip_x as u32) | ((flip_y as u32) << 1)。
+        // 当 `pre_rotated_cw90` 置位时，片元着色器先执行 `vec2(1.0 - tile.y, tile.x)` 再 `mix(p0, p1)`，
+        // 故逻辑翻转 `(fx, fy)` 对应存储 UV 翻转 `(uv_flip_u = fy, uv_flip_v = fx)`。
         for fy in [false, true] {
             for fx in [false, true] {
-                let (pu0, pu1) = if fx { (u_max, u_min) } else { (u_min, u_max) };
-                let (pv0, pv1) = if fy { (v_max, v_min) } else { (v_min, v_max) };
-                output.payloads.push(GpuPayload::image_with_channel(
-                    [pu0, pv0],
-                    [pu1, pv1],
-                    desc.channel_mask,
-                    desc.enable_alpha,
-                ));
+                let (uv_flip_u, uv_flip_v) = if desc.pre_rotated_cw90 {
+                    (fy, fx)
+                } else {
+                    (fx, fy)
+                };
+                let (pu0, pu1) = if uv_flip_u {
+                    (u_max, u_min)
+                } else {
+                    (u_min, u_max)
+                };
+                let (pv0, pv1) = if uv_flip_v {
+                    (v_max, v_min)
+                } else {
+                    (v_min, v_max)
+                };
+                output.payloads.push(
+                    GpuPayload::image_sampled(
+                        [pu0, pv0],
+                        [pu1, pv1],
+                        desc.channel_mask,
+                        desc.enable_alpha,
+                        desc.filter,
+                        false,
+                    )
+                    .with_image_rotate_ccw90(desc.pre_rotated_cw90),
+                );
             }
         }
     } else {
-        let (u0, u1) = if desc.flip_x {
+        let (uv_flip_u, uv_flip_v) = if desc.pre_rotated_cw90 {
+            (desc.flip_y, desc.flip_x)
+        } else {
+            (desc.flip_x, desc.flip_y)
+        };
+        let (u0, u1) = if uv_flip_u {
             (u_max, u_min)
         } else {
             (u_min, u_max)
         };
-        let (v0, v1) = if desc.flip_y {
+        let (v0, v1) = if uv_flip_v {
             (v_max, v_min)
         } else {
             (v_min, v_max)
         };
-        output.payloads.push(GpuPayload::image_with_channel(
-            [u0, v0],
-            [u1, v1],
-            desc.channel_mask,
-            desc.enable_alpha,
-        ));
+        output.payloads.push(
+            GpuPayload::image_sampled(
+                [u0, v0],
+                [u1, v1],
+                desc.channel_mask,
+                desc.enable_alpha,
+                desc.filter,
+                false,
+            )
+            .with_image_rotate_ccw90(desc.pre_rotated_cw90),
+        );
     }
 
+    let tile_type_flags = GpuPrimitiveInstance::pack_type(
+        PrimType::Image,
+        BlendMode::Normal,
+        PrimFlags::with_sub(SubElement::Content, PrimFlags::NO_AA).bits(),
+    );
     let capped = range.total_tiles().min(MAX_TILING_INSTANCES);
     output.primitives.reserve(capped);
     let mut emitted = 0usize;
@@ -481,6 +562,7 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
                 SubElement::Content,
                 desc.z,
             );
+            prim.prim_type_and_flags = tile_type_flags;
             prim.border_token_or_tex = desc.texture_layer;
             prim.extra_payload_idx = payload_idx;
             prim.clip_idx = clip_idx;
@@ -569,6 +651,8 @@ mod tests {
             tint: Token::NONE,
             channel_mask: ImageChannelMask::Rgba,
             enable_alpha: true,
+            filter: ExternalTextureFilter::Bilinear,
+            pre_rotated_cw90: false,
             opacity: 1.0,
             z: 690,
         };
@@ -599,6 +683,8 @@ mod tests {
             tint: Token::NONE,
             channel_mask: ImageChannelMask::Rgba,
             enable_alpha: true,
+            filter: ExternalTextureFilter::Bilinear,
+            pre_rotated_cw90: false,
             opacity: 0.75,
             z: 500,
         };
@@ -626,6 +712,8 @@ mod tests {
             tint: Token::NONE,
             channel_mask: ImageChannelMask::Rgba,
             enable_alpha: true,
+            filter: ExternalTextureFilter::Bilinear,
+            pre_rotated_cw90: false,
             opacity: 1.0,
             z: 500,
         };
@@ -655,6 +743,8 @@ mod tests {
             tint: Token::NONE,
             channel_mask: ImageChannelMask::Rgba,
             enable_alpha: true,
+            filter: ExternalTextureFilter::Bilinear,
+            pre_rotated_cw90: false,
             opacity: 1.0,
             z: 500,
         };
@@ -700,6 +790,8 @@ mod tests {
             tint: Token::NONE,
             channel_mask: ImageChannelMask::Rgba,
             enable_alpha: true,
+            filter: ExternalTextureFilter::Bilinear,
+            pre_rotated_cw90: false,
             opacity: 1.0,
             z: 500,
         };
@@ -778,6 +870,8 @@ mod tests {
             tint: Token::NONE,
             channel_mask: ImageChannelMask::Rgba,
             enable_alpha: true,
+            filter: ExternalTextureFilter::Bilinear,
+            pre_rotated_cw90: false,
             opacity: 1.0,
             z: 500,
         };
@@ -832,6 +926,8 @@ mod tests {
                 tint: Token::NONE,
                 channel_mask: ImageChannelMask::Rgba,
                 enable_alpha: true,
+                filter: ExternalTextureFilter::Bilinear,
+                pre_rotated_cw90: false,
                 opacity: 1.0,
                 z: 690,
             };
@@ -874,6 +970,8 @@ mod tests {
                 tint: Token::NONE,
                 channel_mask: ImageChannelMask::Rgba,
                 enable_alpha: true,
+                filter: ExternalTextureFilter::Bilinear,
+                pre_rotated_cw90: false,
                 opacity: 1.0,
                 z: 690,
             };
@@ -912,6 +1010,8 @@ mod tests {
             tint: Token::NONE,
             channel_mask: ImageChannelMask::Rgba,
             enable_alpha: true,
+            filter: ExternalTextureFilter::Bilinear,
+            pre_rotated_cw90: false,
             opacity: 1.0,
             z: 690,
         };
@@ -930,5 +1030,150 @@ mod tests {
                 "clip[{i}]={actual} expected={exp}",
             );
         }
+    }
+
+    #[test]
+    fn mirrored_repeat_uses_single_quad_hardware_path_for_all_mirror_modes() {
+        assert!(TilingMode::Mirror.supports_hardware_mirror_repeat());
+        assert!(TilingMode::HorizontalTwoWayMirror.supports_hardware_mirror_repeat());
+        assert!(TilingMode::VerticalTwoWayMirror.supports_hardware_mirror_repeat());
+        assert!(!TilingMode::FourWay.supports_hardware_mirror_repeat());
+        assert!(!TilingMode::HalfBrick.supports_hardware_mirror_repeat());
+
+        for mode in [
+            TilingMode::Mirror,
+            TilingMode::HorizontalTwoWayMirror,
+            TilingMode::VerticalTwoWayMirror,
+        ] {
+            let desc = TiledImageDesc {
+                tile_rect: Rect::new(100.0, 100.0, 50.0, 50.0),
+                viewport: Rect::new(0.0, 0.0, 260.0, 220.0),
+                texture_layer: 75,
+                tiling_mode: mode,
+                address_mode: TextureAddressMode::MirroredRepeat,
+                filter: ExternalTextureFilter::Lanczos2,
+                ..TiledImageDesc::default()
+            };
+            let (out, tf) = emit_tiled_image(&desc);
+            assert!(tf.is_none());
+            assert_eq!(
+                out.primitives.len(),
+                1,
+                "mode={mode:?} should emit a single hardware-mirrored quad"
+            );
+            assert_eq!(out.payloads.len(), 1);
+            let pl = out.payloads[0];
+            assert_eq!(pl.image_filter(), ExternalTextureFilter::Lanczos2);
+            assert_eq!(pl.image_address_mode(), TextureAddressMode::MirroredRepeat);
+        }
+    }
+
+    #[test]
+    fn single_quad_flip_uv_anchors_origin_tile_across_even_and_odd_spans() {
+        // 构造不同起止晶格（奇数/偶数跨度），验证 `(0, 0)` 基准瓦片在翻转与未翻转下均精确锚定。
+        let cases = [
+            (
+                Rect::new(100.0, 100.0, 50.0, 50.0),
+                Rect::new(0.0, 0.0, 250.0, 200.0),
+            ),
+            (
+                Rect::new(150.0, 50.0, 50.0, 50.0),
+                Rect::new(0.0, 0.0, 300.0, 250.0),
+            ),
+        ];
+        for (tile_rect, viewport) in cases {
+            for (flip_x, flip_y) in [(false, false), (true, false), (false, true), (true, true)] {
+                let desc = TiledImageDesc {
+                    tile_rect,
+                    viewport,
+                    texture_layer: 76,
+                    tiling_mode: TilingMode::Mirror,
+                    address_mode: TextureAddressMode::MirroredRepeat,
+                    flip_x,
+                    flip_y,
+                    ..TiledImageDesc::default()
+                };
+                let (out, _) = emit_tiled_image(&desc);
+                assert_eq!(out.primitives.len(), 1);
+                let prim = out.primitives[0];
+                let pl = out.payloads[0];
+
+                let tx0 = (tile_rect.origin.x - prim.local_pos[0]) / prim.size[0];
+                let tx1 = (tile_rect.max().x - prim.local_pos[0]) / prim.size[0];
+                let u_left = pl.p0[0] + (pl.p1[0] - pl.p0[0]) * tx0;
+                let u_right = pl.p0[0] + (pl.p1[0] - pl.p0[0]) * tx1;
+
+                let ty0 = (tile_rect.origin.y - prim.local_pos[1]) / prim.size[1];
+                let ty1 = (tile_rect.max().y - prim.local_pos[1]) / prim.size[1];
+                let v_top = pl.p0[1] + (pl.p1[1] - pl.p0[1]) * ty0;
+                let v_bottom = pl.p0[1] + (pl.p1[1] - pl.p0[1]) * ty1;
+
+                let (exp_u0, exp_u1) = if flip_x { (1.0, 0.0) } else { (0.0, 1.0) };
+                let (exp_v0, exp_v1) = if flip_y { (1.0, 0.0) } else { (0.0, 1.0) };
+                assert!((u_left - exp_u0).abs() < 1e-4 && (u_right - exp_u1).abs() < 1e-4);
+                assert!((v_top - exp_v0).abs() < 1e-4 && (v_bottom - exp_v1).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn multi_quad_fallback_sets_no_aa_and_maps_prerotated_cw90_flip_axes() {
+        let desc = TiledImageDesc {
+            tile_rect: Rect::new(100.0, 100.0, 50.0, 50.0),
+            viewport: Rect::new(0.0, 0.0, 200.0, 200.0),
+            texture_layer: 77,
+            tiling_mode: TilingMode::Mirror,
+            address_mode: TextureAddressMode::MirroredRepeat,
+            sample_uv: Some(Rect::new(0.2, 0.1, 0.4, 0.3)),
+            filter: ExternalTextureFilter::Mitchell,
+            pre_rotated_cw90: true,
+            ..TiledImageDesc::default()
+        };
+        let (out, _) = emit_tiled_image(&desc);
+        // `sample_uv.is_some()` 且 `pre_rotated_cw90 == true` 必须走多 Quad 实例化路径。
+        assert!(out.primitives.len() > 1);
+        assert_eq!(out.payloads.len(), 4);
+
+        for prim in &out.primitives {
+            let (ty, _, flags) = GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
+            assert_eq!(ty, PrimType::Image);
+            assert_ne!(
+                flags & PrimFlags::NO_AA.bits(),
+                0,
+                "instanced tile primitives must set FLAG_NO_AA to prevent seam bleed"
+            );
+        }
+
+        // 载荷索引 `u32::from(fx) | (u32::from(fy) << 1)`：
+        // `pre_rotated_cw90` 下逻辑 `fx` 映射到 V 轴翻转，逻辑 `fy` 映射到 U 轴翻转。
+        let (u_min, u_max) = (0.2_f32, 0.6_f32);
+        let (v_min, v_max) = (0.1_f32, 0.4_f32);
+        let approx =
+            |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5;
+
+        for pl in &out.payloads {
+            assert_eq!(pl.image_filter(), ExternalTextureFilter::Mitchell);
+            assert!(pl.image_rotate_ccw90());
+        }
+        // idx 0: fx=false, fy=false -> u正向, v正向
+        assert!(
+            approx(out.payloads[0].p0, [u_min, v_min])
+                && approx(out.payloads[0].p1, [u_max, v_max])
+        );
+        // idx 1: fx=true, fy=false -> u正向, v翻转
+        assert!(
+            approx(out.payloads[1].p0, [u_min, v_max])
+                && approx(out.payloads[1].p1, [u_max, v_min])
+        );
+        // idx 2: fx=false, fy=true -> u翻转, v正向
+        assert!(
+            approx(out.payloads[2].p0, [u_max, v_min])
+                && approx(out.payloads[2].p1, [u_min, v_max])
+        );
+        // idx 3: fx=true, fy=true -> u翻转, v翻转
+        assert!(
+            approx(out.payloads[3].p0, [u_max, v_max])
+                && approx(out.payloads[3].p1, [u_min, v_min])
+        );
     }
 }

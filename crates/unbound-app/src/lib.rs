@@ -15251,6 +15251,73 @@ impl<A: Application> AppRuntime<A> {
                         desc.rect = rect;
                     }
                     desc.z = entry.z_base.saturating_add(desc.z);
+                    if desc.tiling_mode != unbound_widgets::TilingMode::None {
+                        let resolved = match desc.source {
+                            unbound_widgets::ImageSource::AtlasLayer {
+                                layer,
+                                natural_size,
+                            } => Some(unbound_widgets::ResolvedImage {
+                                layer,
+                                uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                                size: natural_size,
+                                rotate_ccw90: desc.pre_rotated_cw90,
+                            }),
+                            unbound_widgets::ImageSource::Asset(id) => {
+                                unbound_widgets::ImageAssetResolver::resolve(&self.asset_hub, id)
+                            }
+                        };
+                        if let Some(image) = resolved {
+                            let viewport = resolve_tiling_viewport(
+                                &self.world,
+                                entry.node,
+                                desc.rect,
+                                desc.tiling_viewport,
+                            );
+                            let tile_rect = resolve_tiling_viewport(
+                                &self.world,
+                                entry.node,
+                                desc.rect,
+                                desc.tile_rect,
+                            );
+                            let opacity = if desc.opacity.is_finite() {
+                                desc.opacity.clamp(0.0, 1.0)
+                            } else {
+                                1.0
+                            };
+                            let tiled_desc = unbound_widgets::TiledImageDesc {
+                                tile_rect,
+                                viewport,
+                                texture_layer: image.layer,
+                                tiling_mode: desc.tiling_mode,
+                                address_mode: unbound_gpu::TextureAddressMode::ClampToEdge,
+                                rotation: desc.rotation,
+                                flip_x: desc.flip_x,
+                                flip_y: desc.flip_y,
+                                sample_uv: Some(image.uv),
+                                tint: desc.tint,
+                                channel_mask: desc.channel_mask,
+                                enable_alpha: desc.enable_alpha,
+                                filter: desc.filter,
+                                pre_rotated_cw90: image.rotate_ccw90 || desc.pre_rotated_cw90,
+                                opacity,
+                                z: desc.z,
+                            };
+                            self.collector.push_tiled_image(entry.key, &tiled_desc);
+                            continue;
+                        }
+                    }
+                    let has_rotation =
+                        desc.rotation.abs() > f32::EPSILON && desc.rotation.is_finite();
+                    if has_rotation {
+                        let affine = unbound_math::Affine2::around(
+                            desc.rect.center(),
+                            Vec2::ONE,
+                            desc.rotation,
+                            Vec2::ZERO,
+                        );
+                        self.collector
+                            .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+                    }
                     let out = unbound_widgets::emit_image_with_assets(
                         entry.key,
                         &desc,
@@ -15265,6 +15332,9 @@ impl<A: Application> AppRuntime<A> {
                         &mut text_ctx,
                         raster_scale,
                     );
+                    if has_rotation {
+                        self.collector.pop_transform();
+                    }
                 }
                 WidgetSpec::ProceduralGrid(desc) => {
                     let mut desc = *desc;
@@ -15361,7 +15431,7 @@ impl<A: Application> AppRuntime<A> {
                         ))
                     });
                     if ext.tiling_mode != unbound_widgets::TilingMode::None {
-                        if ext.address_mode == unbound_gpu::TextureAddressMode::Repeat {
+                        if ext.address_mode != unbound_gpu::TextureAddressMode::ClampToEdge {
                             self.asset_hub.ensure_external_texture_sampler(
                                 ext.handle,
                                 ext.filter,
@@ -15394,6 +15464,8 @@ impl<A: Application> AppRuntime<A> {
                                 tint: ext.tint,
                                 channel_mask: ext.channel_mask,
                                 enable_alpha: ext.enable_alpha,
+                                filter: ext.filter,
+                                pre_rotated_cw90: false,
                                 opacity: ext.opacity.clamp(0.0, 1.0),
                                 z: entry.z_base.saturating_add(ext.z),
                             };
@@ -15616,6 +15688,8 @@ impl<A: Application> AppRuntime<A> {
                                 tint: desc.tint,
                                 channel_mask: desc.channel_mask,
                                 enable_alpha: desc.enable_alpha,
+                                filter: unbound_gpu::ExternalTextureFilter::Bilinear,
+                                pre_rotated_cw90: false,
                                 opacity: alpha,
                                 z,
                             };
