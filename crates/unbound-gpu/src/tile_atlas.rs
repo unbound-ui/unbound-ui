@@ -1620,9 +1620,14 @@ impl TileAtlasManager {
         }
 
         // 一次性临时大包缓冲录完即推入延迟销毁队列，待在飞帧退役后回收。
+        // `record_pending_uploads` 在当前帧 `frame_index` 尚未递增前录制，而 `reclaim_deferred`
+        // 接收 `completed_generation = frame_index + 1`，故须 `+1` 才与本帧围栏退役精确对齐。
         if let Some(tmp_buf) = oneshot_staging {
-            self.deferred_staging
-                .defer(current_frame, frames_in_flight, tmp_buf);
+            self.deferred_staging.defer(
+                current_frame.saturating_add(1),
+                frames_in_flight,
+                tmp_buf,
+            );
         }
 
         Ok(())
@@ -1861,5 +1866,32 @@ mod tests {
         let bytes = PendingTileUploadData::Bytes(vec![1, 2, 3, 4]);
         assert_eq!(bytes.byte_len(), 4);
         assert!(!bytes.is_clear());
+    }
+
+    #[test]
+    fn oneshot_staging_defer_generation_waits_full_frames_in_flight() {
+        let mut queue: DeferredDestroyQueue<&str> = DeferredDestroyQueue::new();
+        let frames_in_flight = 2u32;
+
+        // Frame 0（frame_index = 0）录制 OneShot 临时缓冲时以 current_frame + 1 入队。
+        let frame0_index = 0u64;
+        queue.defer(
+            frame0_index.saturating_add(1),
+            frames_in_flight,
+            "frame0-oneshot",
+        );
+
+        let mut reclaimed = Vec::new();
+        // Frame 1 开始回收时 completed_generation = frame_index(1) + 1 = 2：
+        // Frame 0 所在槽位围栏尚未退役，严禁提前销毁。
+        queue.drain_ready_with(2, |buf| reclaimed.push(buf));
+        assert!(reclaimed.is_empty());
+        assert_eq!(queue.len(), 1);
+
+        // Frame 2 开始回收时 completed_generation = frame_index(2) + 1 = 3：
+        // Frame 0 所在槽位围栏已退役，此时才安全释放。
+        queue.drain_ready_with(3, |buf| reclaimed.push(buf));
+        assert_eq!(reclaimed, vec!["frame0-oneshot"]);
+        assert!(queue.is_empty());
     }
 }

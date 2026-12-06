@@ -1179,11 +1179,11 @@ mod win32 {
             }
             WM_NCPAINT | WM_ERASEBKGND | WM_NCACTIVATE => {
                 match resolve_borderless_nc_action(msg, data.decorations) {
-                    BorderlessNcAction::Return(code) => return LRESULT(code),
+                    BorderlessNcAction::Return(code) => LRESULT(code),
                     BorderlessNcAction::DefWithSuppressedRedraw => {
                         // 传入 LPARAM(-1) 阻止 DefWindowProcW 在激活切换或区域清除时重绘非客户区 GDI 边框，
                         // 同时完整保留激活/失焦状态迁移与 WM_SETFOCUS/WM_KILLFOCUS 通知。
-                        return unsafe { DefWindowProcW(hwnd, msg, wparam, LPARAM(-1)) };
+                        unsafe { DefWindowProcW(hwnd, msg, wparam, LPARAM(-1)) }
                     }
                     BorderlessNcAction::PassThrough => unsafe {
                         DefWindowProcW(hwnd, msg, wparam, lparam)

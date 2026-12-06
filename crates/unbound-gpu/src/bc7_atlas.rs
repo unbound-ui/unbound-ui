@@ -831,9 +831,15 @@ impl Bc7AtlasManager {
             }
         }
 
+        // 一次性临时大包缓冲录完即推入延迟销毁队列，待在飞帧退役后回收。
+        // `record_pending_uploads` 在当前帧 `frame_index` 尚未递增前录制，而 `reclaim_deferred`
+        // 接收 `completed_generation = frame_index + 1`，故须 `+1` 才与本帧围栏退役精确对齐。
         if let Some(tmp_buf) = oneshot_staging {
-            self.deferred_staging
-                .defer(current_frame, frames_in_flight, tmp_buf);
+            self.deferred_staging.defer(
+                current_frame.saturating_add(1),
+                frames_in_flight,
+                tmp_buf,
+            );
         }
 
         Ok(())

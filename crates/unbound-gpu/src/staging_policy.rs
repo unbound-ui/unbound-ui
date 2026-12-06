@@ -206,6 +206,9 @@ impl AdaptiveStagingTracker {
     }
 
     /// 主动裁剪当前常驻容量：若当前容量高于 `min_resident_bytes`，重置计数并返回保底目标容量。
+    ///
+    /// 当 `min_resident_bytes == 0` 且当前容量大于 `0` 时返回 `Some(0)`，表示释放该 Staging 槽位
+    /// （置为 `None` 并延迟销毁旧缓冲），而非创建 0 字节 `VkBuffer`。
     pub fn force_trim_target(&mut self, current_capacity: u64) -> Option<u64> {
         self.low_water_streak = 0;
         self.peak_during_window = 0;
@@ -218,14 +221,15 @@ impl AdaptiveStagingTracker {
 
     fn compute_shrink_target(&self, current_capacity: u64, current_needed: u64) -> u64 {
         let floor = self.policy.min_resident_bytes;
+        if floor == 0 && self.peak_during_window == 0 && current_needed == 0 {
+            return 0;
+        }
         let peak_guard = self
             .peak_during_window
             .max(current_needed)
             .saturating_mul(2)
             .max(floor);
-        let peak_rounded = peak_guard
-            .checked_next_power_of_two()
-            .unwrap_or(peak_guard);
+        let peak_rounded = peak_guard.checked_next_power_of_two().unwrap_or(peak_guard);
         let halved = (current_capacity / 2).max(floor);
         halved.max(peak_rounded).min(current_capacity)
     }
@@ -347,5 +351,25 @@ mod tests {
         assert_eq!(tracker.low_water_streak(), 0);
         assert_eq!(tracker.force_trim_target(2 << 20), None);
         assert_eq!(tracker.force_trim_target(1 << 20), None);
+    }
+
+    #[test]
+    fn zero_min_resident_shrinks_idle_slot_directly_to_zero() {
+        let policy = StagingShrinkPolicy {
+            min_resident_bytes: 0,
+            oneshot_threshold_bytes: 32 << 20,
+            shrink_divisor: 4,
+            shrink_after_frames: 2,
+        };
+        let mut tracker = AdaptiveStagingTracker::new(policy);
+
+        // 连续 2 帧无上传且窗口峰值为 0 时直接返回 0（允许释放槽位为 None 而非缩到 1 字节）。
+        assert_eq!(tracker.record_idle_frame(4 << 20), None);
+        assert_eq!(tracker.record_idle_frame(4 << 20), Some(0));
+        assert_eq!(tracker.record_idle_frame(0), None);
+
+        // 主动裁剪同样返回 Some(0) 表示释放槽位。
+        assert_eq!(tracker.force_trim_target(4 << 20), Some(0));
+        assert_eq!(tracker.force_trim_target(0), None);
     }
 }

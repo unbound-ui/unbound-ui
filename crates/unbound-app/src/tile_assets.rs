@@ -405,6 +405,7 @@ impl TileAtlasPool {
                 status: TileRecordStatus::Resident,
             },
         );
+        self.evicted_handles.retain(|h| *h != handle);
         self.dirty = true;
         Ok(())
     }
@@ -659,5 +660,29 @@ mod tests {
         assert_eq!(pool.state(h0), Some(TileAtlasEntryState::Evicted));
         assert!(pool.resolve(h1).is_some());
         assert_eq!(pool.take_evicted_handles(), vec![h0]);
+    }
+
+    #[test]
+    fn update_tile_deduplicates_handle_from_pending_evicted_handles() {
+        let Ok(layout) = TileAtlasLayout::custom(64, 0, 1) else {
+            panic!("1x1 tile layout should be valid");
+        };
+        let page_bytes = layout.page_vram_bytes();
+        let mut pool = TileAtlasPool::with_layout(layout, page_bytes, 60);
+        let cell_bytes = vec![0x33u8; layout.cell_byte_len()];
+
+        let Ok(h0) = pool.upload_tile(cell_bytes.clone()) else {
+            panic!("tile 0 upload should succeed");
+        };
+        let _ = pool.advance_frame();
+        let Ok(h1) = pool.upload_tile(cell_bytes.clone()) else {
+            panic!("tile 1 upload should evict tile 0");
+        };
+        assert_eq!(pool.state(h0), Some(TileAtlasEntryState::Evicted));
+
+        // 上层尚未消费 take_evicted_handles() 前重新上传 h0，应从待通知淘汰列表中去重。
+        assert!(pool.update_tile(h0, cell_bytes).is_ok());
+        assert!(pool.resolve(h0).is_some());
+        assert_eq!(pool.take_evicted_handles(), vec![h1]);
     }
 }
