@@ -4123,6 +4123,34 @@ pub struct ActiveSelectPopup {
     pub option_keys: Vec<u64>,
 }
 
+/// 活跃地址栏及其一级下拉与二级快捷键悬停浮层的运行时追踪元数据。
+#[derive(Clone, Debug)]
+pub struct ActiveAddressBarOverlay {
+    /// 地址栏节点键。
+    pub bar_key: u64,
+    /// 地址栏本体矩形。
+    pub bar_rect: Rect,
+    /// 当前是否处于编辑态、搜索聚焦态或任意内置下拉展开态。
+    pub active: bool,
+    /// 一级历史/补全或面包屑下拉浮层矩形（未展开时为 `Rect::ZERO`）。
+    pub dropdown_rect: Rect,
+    /// Footer 右侧键盘图标触发的零闪烁二级快捷键悬停浮层状态机。
+    pub shortcut_popover: unbound_widgets::NestedHoverPopoverState,
+}
+
+/// 活跃搜索框下拉及其二级快捷键悬停浮层的运行时追踪元数据。
+#[derive(Clone, Debug)]
+pub struct ActiveSearchBoxOverlay {
+    /// 搜索框节点键。
+    pub box_key: u64,
+    /// 搜索框本体矩形。
+    pub box_rect: Rect,
+    /// 一级下拉浮层矩形。
+    pub dropdown_rect: Rect,
+    /// Footer 右侧键盘图标触发的零闪烁二级快捷键悬停浮层状态机。
+    pub shortcut_popover: unbound_widgets::NestedHoverPopoverState,
+}
+
 /// 托管工具提示的触发输入源（ADR-0035）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum TooltipTriggerSource {
@@ -6396,11 +6424,11 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
-    /// 计算声明式浮层在 `ZBand::Popup` 内的确定性基准绘制深度。
+    /// 计算声明式浮层的确定性基准绘制深度（严格对齐 [`ZBand`] 语义与 `SceneCollector::allocate_overlay_z`）。
     ///
-    /// `OverlayKind::Menu`（右键/上下文/下拉菜单）固定分配到高位子带（`25_000..=49_000`），
-    /// 严格高于 `Popover` / `Tooltip` 等非菜单浮层（`2_000..=24_000`），
-    /// 彻底避免非菜单悬浮内容因入栈先后顺序不同而覆盖在右键菜单之上。
+    /// * `OverlayKind::Tooltip` 统一映射至 `ZBand::TOP_MOST_BASE`（`60_000..=64_899`），绝不被 `Menu` 压制；
+    /// * `OverlayKind::Popover` 与 `OverlayKind::Menu` 共用 `ZBand::POPUP_BASE` 递进栈序，消除 `Menu` 硬压制子 `Popover` 的层级倒置；
+    /// * `OverlayKind::Modal` 映射至 `ZBand::MODAL_BASE`。
     #[must_use]
     pub(crate) fn overlay_layer_z(
         kind: unbound_widgets::overlay::OverlayKind,
@@ -6410,24 +6438,73 @@ impl<'a> ViewBuilder<'a> {
 
         // 同类浮层叠放步进（严格高于单层内控件最大局部 Z 偏移）。
         const LAYER_STRIDE: u16 = 1_000;
-        // 非菜单浮层（Popover / Tooltip 等）在 `ZBand::Popup` 内的低位子带上限（24_000）。
-        const POPUP_LOW_SUBBAND_MAX: u16 = ZBand::POPUP_BASE + 22 * LAYER_STRIDE;
-        // 菜单类浮层在 `ZBand::Popup` 内的高位子带起点（25_000）与上限（49_000）。
-        const MENU_SUBBAND_BASE: u16 = POPUP_LOW_SUBBAND_MAX + LAYER_STRIDE;
-        const MENU_SUBBAND_MAX: u16 = ZBand::POPUP_MAX.saturating_sub(LAYER_STRIDE - 1);
+        const POPUP_SUBBAND_MAX: u16 = ZBand::POPUP_MAX.saturating_sub(LAYER_STRIDE - 1);
         const MODAL_SUBBAND_MAX: u16 = ZBand::MODAL_MAX.saturating_sub(LAYER_STRIDE);
+        const TOPMOST_SUBBAND_MAX: u16 = ZBand::TOP_MOST_MAX.saturating_sub(100);
 
-        let idx = u16::try_from(stack_idx).unwrap_or(20).min(20);
+        let idx = u16::try_from(stack_idx).unwrap_or(40).min(40);
         match kind {
+            unbound_widgets::overlay::OverlayKind::Tooltip => ZBand::TOP_MOST_BASE
+                .saturating_add(idx.saturating_mul(ZBand::TOP_MOST_STRIDE))
+                .min(TOPMOST_SUBBAND_MAX),
             unbound_widgets::overlay::OverlayKind::Modal => ZBand::MODAL_BASE
                 .saturating_add(idx.min(8).saturating_mul(LAYER_STRIDE))
                 .min(MODAL_SUBBAND_MAX),
-            unbound_widgets::overlay::OverlayKind::Menu => MENU_SUBBAND_BASE
+            unbound_widgets::overlay::OverlayKind::Popover
+            | unbound_widgets::overlay::OverlayKind::Menu => ZBand::POPUP_BASE
                 .saturating_add(idx.saturating_mul(LAYER_STRIDE))
-                .min(MENU_SUBBAND_MAX),
-            _ => ZBand::POPUP_BASE
-                .saturating_add(idx.saturating_mul(LAYER_STRIDE))
-                .min(POPUP_LOW_SUBBAND_MAX),
+                .min(POPUP_SUBBAND_MAX),
+        }
+    }
+
+    /// 沿 `parent_overlay` 祖先链自顶向下迭代计算有效 Z 基准（最多 16 层防环），
+    /// 确保 3 层及以上嵌套（如 `Modal -> Popover A -> Popover B`）严格满足 `Z(B) > Z(A) > Z(Modal)`。
+    #[must_use]
+    pub(crate) fn effective_overlay_z(
+        entries: &[unbound_widgets::overlay::OverlayEntry],
+        index: usize,
+    ) -> u16 {
+        const MAX_PARENT_CHAIN: usize = 16;
+        const LAYER_STRIDE: u16 = 1_000;
+        let max_z = unbound_abi::ZBand::TOP_MOST_MAX.saturating_sub(100);
+        let Some(entry) = entries.get(index) else {
+            return 0;
+        };
+        let mut chain = [0usize; MAX_PARENT_CHAIN];
+        let mut chain_len = 0usize;
+        let mut cur_parent = entry.parent_overlay;
+        while let Some(parent_node) = cur_parent {
+            if chain_len >= MAX_PARENT_CHAIN {
+                break;
+            }
+            let Some(parent_idx) = entries.iter().position(|e| e.node == parent_node) else {
+                break;
+            };
+            if parent_idx == index || chain[..chain_len].contains(&parent_idx) {
+                break;
+            }
+            chain[chain_len] = parent_idx;
+            chain_len += 1;
+            cur_parent = entries[parent_idx].parent_overlay;
+        }
+        let mut effective_z = 0u16;
+        for &anc_idx in chain[..chain_len].iter().rev() {
+            let anc_base = Self::overlay_layer_z(entries[anc_idx].kind, anc_idx);
+            effective_z = if effective_z == 0 {
+                anc_base
+            } else if anc_base <= effective_z {
+                effective_z.saturating_add(LAYER_STRIDE).min(max_z)
+            } else {
+                anc_base
+            };
+        }
+        let own_base = Self::overlay_layer_z(entry.kind, index);
+        if chain_len == 0 {
+            own_base
+        } else if own_base <= effective_z {
+            effective_z.saturating_add(LAYER_STRIDE).min(max_z)
+        } else {
+            own_base
         }
     }
 
@@ -6441,19 +6518,26 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let effective_key = self.scoped_key(key);
         entry.node = effective_key;
+        if let Some(parent_node) = entry.parent_overlay {
+            let existing = self.overlays.stack().entries();
+            if !existing.iter().any(|e| e.node == parent_node) {
+                let scoped_parent = self.scoped_key(parent_node);
+                if existing.iter().any(|e| e.node == scoped_parent) {
+                    entry.parent_overlay = Some(scoped_parent);
+                }
+            }
+        }
         self.declared_overlays.insert(effective_key);
         if self.overlays.is_dismissed(effective_key) {
             return self.world.root();
         }
         let _ = self.overlays.open_declared(entry.clone(), self.focus);
-        let stack_idx = self
-            .overlays
-            .stack()
-            .entries()
+        let entries = self.overlays.stack().entries();
+        let stack_idx = entries
             .iter()
             .position(|e| e.node == effective_key)
             .unwrap_or(0);
-        let overlay_z = Self::overlay_layer_z(entry.kind, stack_idx);
+        let overlay_z = Self::effective_overlay_z(entries, stack_idx);
 
         let is_tooltip = entry.kind == unbound_widgets::overlay::OverlayKind::Tooltip;
         let parent_saved = core::mem::replace(&mut self.parent, self.world.root());
@@ -9941,6 +10025,10 @@ pub struct AppRuntime<A: Application> {
     form_bindings: FormBindingStore,
     registered_selects: Vec<(u64, unbound_widgets::SelectDesc)>,
     active_select_popups: Vec<ActiveSelectPopup>,
+    active_address_bars: Vec<ActiveAddressBarOverlay>,
+    active_search_boxes: Vec<ActiveSearchBoxOverlay>,
+    address_bar_hover_popovers: FxHashMap<u64, unbound_widgets::NestedHoverPopoverState>,
+    search_box_hover_popovers: FxHashMap<u64, unbound_widgets::NestedHoverPopoverState>,
     /// 本帧内已关闭但尚未触发下一帧重建的 `Select` 弹层容器键集合，防止浮层查询返回陈旧状态。
     dismissed_select_popups: FxHashSet<u64>,
     /// 本帧已挂载的上下文菜单项与级联子菜单面板表，用于悬停展开与点击反解。
@@ -10108,6 +10196,10 @@ impl<A: Application> AppRuntime<A> {
             form_bindings: FormBindingStore::new(),
             registered_selects: Vec::new(),
             active_select_popups: Vec::new(),
+            active_address_bars: Vec::new(),
+            active_search_boxes: Vec::new(),
+            address_bar_hover_popovers: FxHashMap::default(),
+            search_box_hover_popovers: FxHashMap::default(),
             dismissed_select_popups: FxHashSet::default(),
             active_context_menus: Vec::new(),
             context_menu_submenu_paths: FxHashMap::default(),
@@ -10627,19 +10719,33 @@ impl<A: Application> AppRuntime<A> {
     /// 距离下一个定时器触发的剩余时间，供 host 的 `ControlFlow` 使用。
     #[must_use]
     pub fn next_wake_in(&self) -> Option<Duration> {
+        let now_ms = self.now_ms();
         let timer_wake = self
             .timers
             .next_deadline_ms()
-            .map(|deadline| Duration::from_millis(deadline.saturating_sub(self.now_ms())));
+            .map(|deadline| Duration::from_millis(deadline.saturating_sub(now_ms)));
         let auto_scroll_wake = (self.is_auto_scrolling_moving()
             || self.is_edge_autoscroll_moving())
         .then_some(Duration::from_millis(8));
-        match (timer_wake, auto_scroll_wake) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        let nested_hover_wake = self
+            .active_address_bars
+            .iter()
+            .map(|bar| &bar.shortcut_popover)
+            .chain(
+                self.active_search_boxes
+                    .iter()
+                    .map(|sb| &sb.shortcut_popover),
+            )
+            .chain(self.address_bar_hover_popovers.values())
+            .chain(self.search_box_hover_popovers.values())
+            .filter(|state| state.open)
+            .filter_map(|state| state.close_deadline_ms)
+            .min()
+            .map(|deadline| Duration::from_millis(deadline.saturating_sub(now_ms)));
+        [timer_wake, auto_scroll_wake, nested_hover_wake]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// 归约后台任务投递的所有结果。
@@ -10649,6 +10755,48 @@ impl<A: Application> AppRuntime<A> {
             flags = flags.merge(self.dispatch(event));
         }
         flags
+    }
+
+    /// 推进地址栏与搜索框二级快捷键悬停浮层的宽限期计时器，超时关闭时标记重建与重绘。
+    fn poll_nested_hover_popovers(&mut self) -> DirtyFlags {
+        let now_ms = self.now_ms();
+        let mut changed = false;
+        for state in self.address_bar_hover_popovers.values_mut() {
+            if state.tick(now_ms) {
+                changed = true;
+            }
+        }
+        for bar in &mut self.active_address_bars {
+            if let Some(&synced) = self.address_bar_hover_popovers.get(&bar.bar_key) {
+                if bar.shortcut_popover.open != synced.open {
+                    changed = true;
+                }
+                bar.shortcut_popover = synced;
+            } else if bar.shortcut_popover.tick(now_ms) {
+                changed = true;
+            }
+        }
+        for state in self.search_box_hover_popovers.values_mut() {
+            if state.tick(now_ms) {
+                changed = true;
+            }
+        }
+        for sb in &mut self.active_search_boxes {
+            if let Some(&synced) = self.search_box_hover_popovers.get(&sb.box_key) {
+                if sb.shortcut_popover.open != synced.open {
+                    changed = true;
+                }
+                sb.shortcut_popover = synced;
+            } else if sb.shortcut_popover.tick(now_ms) {
+                changed = true;
+            }
+        }
+        if changed {
+            self.force_rebuild = true;
+            DirtyFlags::LAYOUT | DirtyFlags::PAINT
+        } else {
+            DirtyFlags::NONE
+        }
     }
 
     /// 归约当前时钟下到期的所有定时器。
@@ -10665,6 +10813,7 @@ impl<A: Application> AppRuntime<A> {
             }
             flags = flags.merge(self.dispatch(event));
         }
+        flags = flags.merge(self.poll_nested_hover_popovers());
         flags
     }
 
@@ -10686,15 +10835,52 @@ impl<A: Application> AppRuntime<A> {
             .then_some(owner)
     }
 
+    fn is_key_in_overlay_subtree(&self, key: u64, overlay_node: u64) -> bool {
+        let lookup_key = self.hit_owners.get(&key).copied().unwrap_or(key);
+        if key == overlay_node || lookup_key == overlay_node {
+            return true;
+        }
+        let Some(mut cur) = self
+            .node_keys
+            .get(&lookup_key)
+            .copied()
+            .or_else(|| self.world.find_key(lookup_key))
+        else {
+            return false;
+        };
+        for _ in 0..MAX_BUBBLE_DEPTH {
+            let Some(d) = self.world.get(cur) else {
+                break;
+            };
+            if d.desc.key == overlay_node {
+                return true;
+            }
+            if d.parent == cur {
+                break;
+            }
+            cur = d.parent;
+        }
+        false
+    }
+
+    fn has_tooltip_blocking_overlay_for_anchor(&self, anchor: Option<u64>) -> bool {
+        if !self.active_select_popups.is_empty() || !self.active_context_menus.is_empty() {
+            return true;
+        }
+        for entry in self.overlays.stack().entries() {
+            if entry.kind == unbound_widgets::overlay::OverlayKind::Tooltip {
+                continue;
+            }
+            if anchor.is_some_and(|a| self.is_key_in_overlay_subtree(a, entry.node)) {
+                continue;
+            }
+            return true;
+        }
+        false
+    }
+
     fn has_tooltip_blocking_overlay(&self) -> bool {
-        !self.active_select_popups.is_empty()
-            || !self.active_context_menus.is_empty()
-            || self
-                .overlays
-                .stack()
-                .entries()
-                .iter()
-                .any(|e| e.kind != unbound_widgets::overlay::OverlayKind::Tooltip)
+        self.has_tooltip_blocking_overlay_for_anchor(self.managed_tooltip.active_anchor)
     }
 
     fn handle_managed_tooltip_timer(&mut self, token: TimerToken) -> bool {
@@ -10735,7 +10921,10 @@ impl<A: Application> AppRuntime<A> {
         self.managed_tooltip.last_pointer_hover = hovered;
         let now_ms = self.now_ms();
         match hovered {
-            Some(anchor) if self.ctx.window_focused && !self.has_tooltip_blocking_overlay() => {
+            Some(anchor)
+                if self.ctx.window_focused
+                    && !self.has_tooltip_blocking_overlay_for_anchor(Some(anchor)) =>
+            {
                 let delay_ms = self
                     .managed_tooltip
                     .registered_anchors
@@ -10796,7 +10985,7 @@ impl<A: Application> AppRuntime<A> {
         match focus_anchor {
             Some(anchor)
                 if self.ctx.window_focused
-                    && !self.has_tooltip_blocking_overlay()
+                    && !self.has_tooltip_blocking_overlay_for_anchor(Some(anchor))
                     && self.managed_tooltip.suppressed_focus_anchor != Some(anchor) =>
             {
                 self.managed_tooltip.cancel_timer(&mut self.timers);
@@ -11485,6 +11674,30 @@ impl<A: Application> AppRuntime<A> {
         for hover_event in self.local_hover.update(pos, hovered_with_rect) {
             flags = flags.merge(self.dispatch(hover_event));
         }
+        let now_ms = self.now_ms();
+        let mut nested_hover_changed = false;
+        for bar in &mut self.active_address_bars {
+            if bar.shortcut_popover.update_pointer(host_pos, now_ms)
+                || bar.shortcut_popover.tick(now_ms)
+            {
+                nested_hover_changed = true;
+            }
+            self.address_bar_hover_popovers
+                .insert(bar.bar_key, bar.shortcut_popover);
+        }
+        for sb in &mut self.active_search_boxes {
+            if sb.shortcut_popover.update_pointer(host_pos, now_ms)
+                || sb.shortcut_popover.tick(now_ms)
+            {
+                nested_hover_changed = true;
+            }
+            self.search_box_hover_popovers
+                .insert(sb.box_key, sb.shortcut_popover);
+        }
+        if nested_hover_changed {
+            self.force_rebuild = true;
+            flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
         if self.update_managed_tooltip_pointer() {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
@@ -11606,17 +11819,81 @@ impl<A: Application> AppRuntime<A> {
                 flags = flags.merge(DirtyFlags::ALL);
             }
         }
+        if !self.active_address_bars.is_empty() || !self.active_search_boxes.is_empty() {
+            let host_pos = self.to_host_pointer(pos);
+            let mut dismissed_nodes: Vec<u64> = Vec::new();
+            let mut should_blur = false;
+            for bar in &mut self.active_address_bars {
+                if !bar.active {
+                    continue;
+                }
+                let inside_bar = !bar.bar_rect.is_empty() && bar.bar_rect.contains_point(host_pos);
+                let inside_dd =
+                    !bar.dropdown_rect.is_empty() && bar.dropdown_rect.contains_point(host_pos);
+                let inside_nested =
+                    bar.shortcut_popover.open && bar.shortcut_popover.contains_point(host_pos);
+                if inside_bar || inside_dd || inside_nested {
+                    continue;
+                }
+                bar.active = false;
+                bar.shortcut_popover.close();
+                self.address_bar_hover_popovers.remove(&bar.bar_key);
+                dismissed_nodes.push(bar.bar_key);
+                if let Some(focused) = self.focus.focused() {
+                    let focus_owner = self.hit_owners.get(&focused).copied().unwrap_or(focused);
+                    if focused == bar.bar_key || focus_owner == bar.bar_key {
+                        should_blur = true;
+                    }
+                }
+            }
+            self.active_search_boxes.retain(|sb| {
+                let inside_box = !sb.box_rect.is_empty() && sb.box_rect.contains_point(host_pos);
+                let inside_dd =
+                    !sb.dropdown_rect.is_empty() && sb.dropdown_rect.contains_point(host_pos);
+                let inside_nested =
+                    sb.shortcut_popover.open && sb.shortcut_popover.contains_point(host_pos);
+                if inside_box || inside_dd || inside_nested {
+                    return true;
+                }
+                self.search_box_hover_popovers.remove(&sb.box_key);
+                dismissed_nodes.push(sb.box_key);
+                if let Some(focused) = self.focus.focused() {
+                    let focus_owner = self.hit_owners.get(&focused).copied().unwrap_or(focused);
+                    if focused == sb.box_key || focus_owner == sb.box_key {
+                        should_blur = true;
+                    }
+                }
+                false
+            });
+            if !dismissed_nodes.is_empty() {
+                if should_blur {
+                    self.focus.blur();
+                    self.sync_focus_context();
+                }
+                self.force_rebuild = true;
+                flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                for node in dismissed_nodes {
+                    flags = flags.merge(self.dispatch(AppEvent::OverlayDismissed { node }));
+                }
+            }
+        }
         if button == PointerButton::Left
             && !select_popup_hit
             && !self.pointer_hits_top_light_dismiss_overlay_subtree(pos)
         {
-            if let Some(node) = self.overlays.handle_pointer_down(pos, &mut self.focus) {
-                self.context_menu_submenu_paths.remove(&node);
+            let closed_nodes = self
+                .overlays
+                .handle_pointer_down_cascade(pos, &mut self.focus);
+            if !closed_nodes.is_empty() {
+                for &node in &closed_nodes {
+                    self.context_menu_submenu_paths.remove(&node);
+                }
                 self.sync_focus_context();
                 self.sync_overlay_context();
-                flags = flags
-                    .merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
-                    .merge(self.dispatch(AppEvent::OverlayDismissed { node }));
+                flags = flags.merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT);
+                for node in closed_nodes {
+                    flags = flags.merge(self.dispatch(AppEvent::OverlayDismissed { node }));
+                }
             }
         }
         if let Some(hit) = self.router.pick(pos) {
@@ -14701,6 +14978,221 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 追踪活跃地址栏的一级下拉与二级快捷键悬停浮层几何，保持 `layout_pending` 栈帧紧凑。
+    #[inline(never)]
+    fn track_address_bar_overlay(
+        address_bar_hover_popovers: &mut rustc_hash::FxHashMap<
+            u64,
+            unbound_widgets::NestedHoverPopoverState,
+        >,
+        active_address_bars: &mut Vec<ActiveAddressBarOverlay>,
+        viewport: Vec2,
+        bar_key: u64,
+        desc: &unbound_widgets::AddressBarDesc,
+        layout: &unbound_widgets::AddressBarLayout,
+        effective_state: &mut unbound_widgets::AddressBarState,
+    ) {
+        let mut tracked_dropdown_rect = Rect::ZERO;
+        if let Some(dd) = layout.compute_dropdown_layout(
+            desc,
+            effective_state.editing,
+            effective_state.dropdown_open,
+        ) {
+            tracked_dropdown_rect = dd.popup_rect;
+            if let Some(footer) = desc.dropdown_footer.as_ref().filter(|f| f.is_active()) {
+                if !footer.shortcuts.is_empty() {
+                    let footer_h = unbound_widgets::INPUT_DROPDOWN_FOOTER_HEIGHT;
+                    let divider_y = (dd.popup_rect.max().y
+                        - footer_h
+                        - unbound_widgets::INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT)
+                        .max(dd.popup_rect.origin.y);
+                    let footer_rect = Rect::new(
+                        dd.popup_rect.origin.x,
+                        divider_y + unbound_widgets::INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT,
+                        dd.popup_rect.width(),
+                        footer_h,
+                    );
+                    let btn = unbound_widgets::INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE;
+                    let kb_rect = Rect::new(
+                        (footer_rect.max().x - btn - 6.0).max(footer_rect.origin.x + 4.0),
+                        footer_rect.origin.y + (footer_rect.height() - btn) * 0.5,
+                        btn,
+                        btn,
+                    );
+                    let vp = desc
+                        .viewport
+                        .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.x, viewport.y));
+                    let pop_rect =
+                        unbound_widgets::compute_shortcut_popover_rect(kb_rect, footer, vp);
+                    let mut hover_state = address_bar_hover_popovers
+                        .get(&bar_key)
+                        .copied()
+                        .unwrap_or(effective_state.dropdown_shortcut_popover);
+                    hover_state.set_geometry(kb_rect, pop_rect);
+                    effective_state.dropdown_footer_keyboard_rect = kb_rect;
+                    effective_state.dropdown_shortcut_popover = hover_state;
+                    address_bar_hover_popovers.insert(bar_key, hover_state);
+                }
+            }
+        } else if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout(
+            desc,
+            effective_state.breadcrumb_dropdown_anchor,
+            effective_state.breadcrumb_dropdown_scroll,
+            effective_state.editing,
+        ) {
+            tracked_dropdown_rect = bdd.popup_rect;
+        } else {
+            address_bar_hover_popovers.remove(&bar_key);
+        }
+        active_address_bars.push(ActiveAddressBarOverlay {
+            bar_key,
+            bar_rect: desc.rect,
+            active: effective_state.editing
+                || effective_state.search_focused
+                || effective_state.dropdown_open
+                || effective_state.is_breadcrumb_dropdown_open(),
+            dropdown_rect: tracked_dropdown_rect,
+            shortcut_popover: effective_state.dropdown_shortcut_popover,
+        });
+    }
+
+    /// 独立栈帧发射地址栏外框与带真实文本塑形的下拉 Footer / 二级快捷键浮层，避免撑大 `layout_pending` 栈帧。
+    #[inline(never)]
+    fn emit_address_bar_chrome_shaped(
+        bar_key: u64,
+        desc: &unbound_widgets::AddressBarDesc,
+        effective_state: &unbound_widgets::AddressBarState,
+        control: ControlState,
+        text_ctx: &mut unbound_widgets::TextCtx<'_>,
+    ) -> unbound_widgets::WidgetOutput {
+        unbound_widgets::emit_address_bar_chrome_with_shaper(
+            bar_key,
+            desc,
+            effective_state,
+            control,
+            |text, origin, size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(origin.x, origin.y, 1024.0, (size * 1.4).max(16.0)),
+                    size,
+                    400,
+                    unbound_widgets::AlignX::Left,
+                    unbound_widgets::AlignY::Top,
+                )
+            },
+        )
+    }
+
+    /// 追踪活跃独立 [`unbound_widgets::SearchBoxDesc`] 的一级下拉与二级快捷键悬停浮层几何，
+    /// 使宿主自定义挂载的搜索框完整接入悬停桥接、宽限期自动关闭与外部点击轻关闭闭环。
+    #[inline(never)]
+    pub fn track_search_box_overlay(
+        &mut self,
+        box_key: u64,
+        desc: &unbound_widgets::SearchBoxDesc,
+        state: &mut unbound_widgets::SearchBoxState,
+    ) {
+        if desc.mode != unbound_widgets::SearchBoxMode::DropdownSuggest
+            || !state.open
+            || desc.disabled
+        {
+            state.dropdown_footer_keyboard_rect = Rect::ZERO;
+            state.dropdown_shortcut_popover.close();
+            self.search_box_hover_popovers.remove(&box_key);
+            self.active_search_boxes
+                .retain(|item| item.box_key != box_key);
+            return;
+        }
+        let viewport = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
+        let resolved = state.resolve_items(desc);
+        let row_h = desc.row_height.max(1.0);
+        let footer_h =
+            unbound_widgets::compute_input_dropdown_footer_height(desc.dropdown_footer.as_ref());
+        let total_content_height = resolved.len() as f32 * row_h;
+        let single_row_popup_h = row_h + unbound_widgets::SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h;
+        let natural_popup_height =
+            (total_content_height + unbound_widgets::SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h)
+                .max(single_row_popup_h);
+        let popup_height = match desc.max_popup_height {
+            Some(limit) => natural_popup_height.min((limit + footer_h).max(single_row_popup_h)),
+            None => natural_popup_height,
+        };
+        let popup_width = desc.rect.width().max(desc.min_popup_width);
+        let popup_rect: Rect = unbound_widgets::place_anchored_popup(
+            desc.rect,
+            Vec2::new(popup_width, popup_height),
+            viewport,
+            unbound_widgets::Placement::BottomStart,
+        );
+
+        if let Some(footer) = desc.dropdown_footer.as_ref().filter(|f| f.is_active()) {
+            if !footer.shortcuts.is_empty() {
+                let fh = unbound_widgets::INPUT_DROPDOWN_FOOTER_HEIGHT;
+                let divider_y = (popup_rect.max().y
+                    - fh
+                    - unbound_widgets::INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT)
+                    .max(popup_rect.origin.y);
+                let footer_rect = Rect::new(
+                    popup_rect.origin.x,
+                    divider_y + unbound_widgets::INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT,
+                    popup_rect.width(),
+                    fh,
+                );
+                let btn = unbound_widgets::INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE;
+                let kb_rect = Rect::new(
+                    (footer_rect.max().x - btn - 6.0).max(footer_rect.origin.x + 4.0),
+                    footer_rect.origin.y + (footer_rect.height() - btn) * 0.5,
+                    btn,
+                    btn,
+                );
+                let pop_rect =
+                    unbound_widgets::compute_shortcut_popover_rect(kb_rect, footer, viewport);
+                let mut hover_state = self
+                    .search_box_hover_popovers
+                    .get(&box_key)
+                    .copied()
+                    .unwrap_or(state.dropdown_shortcut_popover);
+                hover_state.set_geometry(kb_rect, pop_rect);
+                state.dropdown_footer_keyboard_rect = kb_rect;
+                state.dropdown_shortcut_popover = hover_state;
+                self.search_box_hover_popovers.insert(box_key, hover_state);
+            } else {
+                state.dropdown_footer_keyboard_rect = Rect::ZERO;
+                state.dropdown_shortcut_popover.close();
+                self.search_box_hover_popovers.remove(&box_key);
+            }
+        } else {
+            state.dropdown_footer_keyboard_rect = Rect::ZERO;
+            state.dropdown_shortcut_popover.close();
+            self.search_box_hover_popovers.remove(&box_key);
+        }
+
+        let tracked = ActiveSearchBoxOverlay {
+            box_key,
+            box_rect: desc.rect,
+            dropdown_rect: popup_rect,
+            shortcut_popover: state.dropdown_shortcut_popover,
+        };
+        if let Some(existing) = self
+            .active_search_boxes
+            .iter_mut()
+            .find(|item| item.box_key == box_key)
+        {
+            *existing = tracked;
+        } else {
+            self.active_search_boxes.push(tracked);
+        }
+    }
+
+    /// 查询指定搜索框当前缓存的二级快捷键悬停浮层状态。
+    #[must_use]
+    pub fn search_box_hover_popover(
+        &self,
+        box_key: u64,
+    ) -> Option<unbound_widgets::NestedHoverPopoverState> {
+        self.search_box_hover_popovers.get(&box_key).copied()
+    }
+
     fn layout_pending(&mut self, layout_dirty: bool) {
         if self.pending.is_empty()
             && !self.world.topology_dirty()
@@ -14937,6 +15429,8 @@ impl<A: Application> AppRuntime<A> {
         self.viewport_3d_scale_dirty = false;
         let (hidden_node_ids, hidden_node_keys) =
             self.inspector.collect_hidden_subtree(&self.world);
+        self.active_address_bars.clear();
+        self.active_search_boxes.clear();
         let pending = core::mem::take(&mut self.pending);
         let mut active_transform_nodes: Vec<NodeId> = Vec::new();
         for (entry_idx, entry) in pending.iter().enumerate() {
@@ -16356,13 +16850,23 @@ impl<A: Application> AppRuntime<A> {
                     if effective_state.pressed_hit.is_none() {
                         effective_state.pressed_hit = resolve_sub_hit(self.ctx.pressed);
                     }
+                    Self::track_address_bar_overlay(
+                        &mut self.address_bar_hover_popovers,
+                        &mut self.active_address_bars,
+                        self.ctx.viewport,
+                        entry.key,
+                        &desc,
+                        &layout,
+                        &mut effective_state,
+                    );
 
-                    // 先发射地址栏外框、导航按钮、图标、子热区与无障碍节点（文本与光标/选区/IME 层在独立裁剪作用域内绘制，避免重复占位图元）
-                    let chrome_out = unbound_widgets::emit_address_bar_chrome(
+                    // 先发射地址栏外框、导航按钮、图标、子热区与无障碍节点，并为下拉 Footer 与二级快捷键浮层接入真实文本塑形（主文本与光标/选区/IME 层仍在独立裁剪作用域内绘制）
+                    let chrome_out = Self::emit_address_bar_chrome_shaped(
                         entry.key,
                         &desc,
                         &effective_state,
                         state,
+                        &mut text_ctx,
                     );
                     push_resolved_widget_output(
                         &mut self.collector,
@@ -20324,24 +20828,24 @@ mod tests {
     }
 
     #[test]
-    fn overlay_layer_menu_z_always_above_popover_and_tooltip_regardless_of_stack_order() {
+    fn overlay_layer_z_places_tooltip_in_topmost_and_shares_popup_stack_order() {
         use unbound_abi::ZBand;
         use unbound_widgets::overlay::OverlayKind;
 
         let menu_first = ViewBuilder::overlay_layer_z(OverlayKind::Menu, 0);
         let popover_later = ViewBuilder::overlay_layer_z(OverlayKind::Popover, 5);
-        let tooltip_later = ViewBuilder::overlay_layer_z(OverlayKind::Tooltip, 8);
+        let tooltip_any = ViewBuilder::overlay_layer_z(OverlayKind::Tooltip, 0);
 
         assert_eq!(ZBand::classify(menu_first), ZBand::Popup);
         assert_eq!(ZBand::classify(popover_later), ZBand::Popup);
-        assert_eq!(ZBand::classify(tooltip_later), ZBand::Popup);
+        assert_eq!(ZBand::classify(tooltip_any), ZBand::TopMost);
         assert!(
-            menu_first > popover_later,
-            "Menu(idx=0, z={menu_first}) must always sit above Popover(idx=5, z={popover_later})"
+            popover_later > menu_first,
+            "nested/later Popover(idx=5, z={popover_later}) must sit above earlier Menu(idx=0, z={menu_first})"
         );
         assert!(
-            menu_first > tooltip_later,
-            "Menu(idx=0, z={menu_first}) must always sit above Tooltip(idx=8, z={tooltip_later})"
+            tooltip_any > popover_later,
+            "Tooltip(z={tooltip_any}) must sit in TopMost strictly above Popover(z={popover_later})"
         );
     }
 

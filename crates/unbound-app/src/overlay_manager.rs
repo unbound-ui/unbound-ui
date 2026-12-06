@@ -169,6 +169,21 @@ impl OverlayManager {
         Some(closed)
     }
 
+    /// 处理 `point` 处的主指针按下事件，自栈顶向下多层级联关闭所有未命中的可轻关闭覆盖层。
+    pub fn handle_pointer_down_cascade(
+        &mut self,
+        point: Vec2,
+        focus: &mut FocusManager,
+    ) -> Vec<u64> {
+        let closed_nodes = self.stack.close_outside_cascade(point);
+        for &closed in &closed_nodes {
+            self.hub.unregister(closed);
+            self.dismissed.insert(closed);
+            self.restore_and_sync(closed, focus);
+        }
+        closed_nodes
+    }
+
     /// 处理 `Escape` 键：按默认 [`OverlayEscapeFilter::TransientOnly`] 过滤，
     /// 跳过常驻浮层（`Persistent`），关闭最顶层临时弹层并恢复焦点。
     pub fn handle_escape(&mut self, focus: &mut FocusManager) -> Option<u64> {

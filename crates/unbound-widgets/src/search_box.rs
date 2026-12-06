@@ -22,10 +22,14 @@ use unbound_text::{GlyphQuad, TextSpan, TextStyle};
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
+use crate::input_dropdown::{
+    InputDropdownFooter, compute_input_dropdown_footer_height,
+    emit_input_dropdown_footer_and_popover_with_shaper, emit_input_dropdown_row_highlight,
+};
 use crate::kbd::{KbdDesc, KbdSize, emit_kbd};
 use crate::overlay::{
-    ACRYLIC_SURFACE_GLAZE_OPACITY, AcrylicPreset, BackdropRequest, PlacedPopup, Placement,
-    TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
+    ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, BackdropRequest, NestedHoverPopoverState, PlacedPopup,
+    Placement, TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives, place_adaptive_popup,
 };
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
@@ -372,6 +376,10 @@ pub struct SearchBoxDesc {
     pub disabled: bool,
     /// 缓冲区最大字节长度。
     pub max_bytes: usize,
+    /// 下拉列表是否显示条目前置图标（默认 `true`）。
+    pub show_leading_icons: bool,
+    /// 可选底部 Footer 配置（运行时可动态开关，支持右侧键盘图标二级快捷键弹层）。
+    pub dropdown_footer: Option<InputDropdownFooter>,
     /// 正文字号。
     pub font_size: f32,
     /// 绘制深度键。
@@ -404,6 +412,8 @@ impl SearchBoxDesc {
             min_popup_width: 200.0,
             disabled: false,
             max_bytes: 1 << 20,
+            show_leading_icons: true,
+            dropdown_footer: None,
             font_size: 14.0,
             z: 720,
         }
@@ -542,6 +552,20 @@ impl SearchBoxDesc {
         self
     }
 
+    /// 设置是否显示下拉条目前置图标（默认 `true`）。
+    #[must_use]
+    pub const fn with_show_leading_icons(mut self, show: bool) -> Self {
+        self.show_leading_icons = show;
+        self
+    }
+
+    /// 配置下拉浮层底部 Footer（运行时传 `visible: false` 即可隐藏）。
+    #[must_use]
+    pub fn with_dropdown_footer(mut self, footer: InputDropdownFooter) -> Self {
+        self.dropdown_footer = Some(footer);
+        self
+    }
+
     /// 设置绘制深度键。
     #[must_use]
     pub const fn with_z(mut self, z: u16) -> Self {
@@ -631,6 +655,10 @@ pub struct SearchBoxState {
     pub history_cap: usize,
     /// 最近一次发射下拉浮层时的列表视口高度（供 `PageUp`/`PageDown` 与滚动追踪复用）。
     pub last_list_viewport_height: Option<f32>,
+    /// 下拉 Footer 右侧键盘图标触发的零闪烁二级快捷键悬停浮层状态机。
+    pub dropdown_shortcut_popover: NestedHoverPopoverState,
+    /// 最近一次发射记录的下拉 Footer 键盘图标按钮矩形。
+    pub dropdown_footer_keyboard_rect: Rect,
 }
 
 impl Default for SearchBoxState {
@@ -660,7 +688,33 @@ impl SearchBoxState {
             scroll_offset_y: 0.0,
             history_cap: SEARCH_BOX_DEFAULT_HISTORY_CAP,
             last_list_viewport_height: None,
+            dropdown_shortcut_popover: NestedHoverPopoverState::new(),
+            dropdown_footer_keyboard_rect: Rect::ZERO,
         }
+    }
+
+    /// 推进下拉 Footer 二级快捷键悬停浮层状态机，返回可见性是否变化。
+    pub fn update_dropdown_hover(&mut self, pos: Vec2, now_ms: u64) -> bool {
+        if !self.open {
+            if self.dropdown_shortcut_popover.open {
+                self.dropdown_shortcut_popover.close();
+                return true;
+            }
+            return false;
+        }
+        self.dropdown_shortcut_popover.update_pointer(pos, now_ms)
+    }
+
+    /// 判断点 `pos` 是否命中一级下拉浮层或展开中的二级快捷键浮层（含安全桥接区）。
+    #[must_use]
+    pub fn owns_popup_point(&self, popup_rect: Rect, pos: Vec2) -> bool {
+        if !self.open {
+            return false;
+        }
+        let in_popup = !popup_rect.is_empty() && popup_rect.contains_point(pos);
+        in_popup
+            || (self.dropdown_shortcut_popover.open
+                && self.dropdown_shortcut_popover.contains_point(pos))
     }
 
     /// 返回当前查询文本。
@@ -1131,6 +1185,7 @@ pub fn reduce_search_box(
         SearchBoxEvent::FocusLost => {
             state.focused = false;
             state.open = false;
+            state.dropdown_shortcut_popover.close();
             state.edit.cancel_composition();
             state.edit.set_cursor(state.edit.cursor(), false);
             SearchBoxOutcome {
@@ -1141,6 +1196,7 @@ pub fn reduce_search_box(
         SearchBoxEvent::OutsideDismiss { now_ms } => {
             state.open = false;
             state.focused = false;
+            state.dropdown_shortcut_popover.close();
             state.edit.cancel_composition();
             state.edit.set_cursor(state.edit.cursor(), false);
             state.last_outside_dismiss_ms = Some(*now_ms);
@@ -1451,6 +1507,7 @@ fn reduce_escape(desc: &SearchBoxDesc, state: &mut SearchBoxState) -> SearchBoxO
     // ③ 下拉面板仍展开 -> 收起下拉。
     if state.open {
         state.open = false;
+        state.dropdown_shortcut_popover.close();
         return SearchBoxOutcome {
             handled: true,
             escape_stage: Some(SearchBoxEscapeStage::DropdownClosed),
@@ -1574,6 +1631,7 @@ fn submit_at_index(
     }
     if desc.selection_mode == SearchSelectionMode::Single {
         state.open = false;
+        state.dropdown_shortcut_popover.close();
     }
     SearchBoxOutcome {
         handled: true,
@@ -1698,6 +1756,25 @@ pub fn emit_search_box(
     viewport: Rect,
     visual: &SearchBoxVisual<'_>,
 ) -> WidgetOutput {
+    emit_search_box_with_shaper(node, desc, state, control, viewport, visual, |_, _, _| {
+        Vec::new()
+    })
+}
+
+/// 发射完整搜索框，并通过 `shape` 回调为下拉 Footer 说明文案与二级快捷键浮层塑形真实文本字形。
+#[must_use]
+pub fn emit_search_box_with_shaper<F>(
+    node: u64,
+    desc: &SearchBoxDesc,
+    state: &mut SearchBoxState,
+    control: ControlState,
+    viewport: Rect,
+    visual: &SearchBoxVisual<'_>,
+    shape: F,
+) -> WidgetOutput
+where
+    F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
+{
     let collapsed = desc.is_collapsed_width() && !state.search_bar_expanded;
     let auto_hidden_collapsed = desc.visibility == SearchVisibility::AutoHidden
         && !state.search_bar_expanded
@@ -1882,31 +1959,36 @@ pub fn emit_search_box(
 
     // 仅 DropdownSuggest 且展开时发射锚定浮层。
     if desc.mode == SearchBoxMode::DropdownSuggest && state.open && !control.disabled {
-        emit_dropdown_overlay(node, desc, state, viewport, visual, &mut out);
+        emit_dropdown_overlay(node, desc, state, viewport, visual, &mut out, shape);
     }
 
     out
 }
 
-fn emit_dropdown_overlay(
+fn emit_dropdown_overlay<F>(
     node: u64,
     desc: &SearchBoxDesc,
     state: &mut SearchBoxState,
     viewport: Rect,
     visual: &SearchBoxVisual<'_>,
     out: &mut WidgetOutput,
-) {
+    shape: F,
+) where
+    F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
+{
     let resolved = state.resolve_items(desc);
     let row_h = desc.row_height.max(1.0);
+    let footer_h = compute_input_dropdown_footer_height(desc.dropdown_footer.as_ref());
     let total_content_height = resolved.len() as f32 * row_h;
-    let single_row_popup_h = row_h + SEARCH_BOX_POPUP_PADDING * 2.0;
+    let single_row_popup_h = row_h + SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h;
     let natural_popup_height =
-        (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0).max(single_row_popup_h);
+        (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h).max(single_row_popup_h);
     let capped_height = match desc.max_popup_height {
-        Some(limit) => natural_popup_height.min(limit.max(single_row_popup_h)),
+        Some(limit) => natural_popup_height.min((limit + footer_h).max(single_row_popup_h)),
         None => natural_popup_height,
     };
-    let min_popup_height = (row_h * 3.0 + SEARCH_BOX_POPUP_PADDING * 2.0).min(capped_height);
+    let min_popup_height =
+        (row_h * 3.0 + SEARCH_BOX_POPUP_PADDING * 2.0 + footer_h).min(capped_height);
     let popup_width = desc.rect.width().max(desc.min_popup_width);
 
     let placed: PlacedPopup = place_adaptive_popup(
@@ -1924,26 +2006,20 @@ fn emit_dropdown_overlay(
     overlay.backdrop = BackdropRequest::acrylic(overlay_key, popup_rect, AcrylicPreset::Transient)
         .map(|req| req.with_corner_radius(SEARCH_BOX_POPUP_RADIUS));
 
-    // 浮层底板釉面与描边（圆角 8.0，与 AcrylicPreset::Transient 一致）。
-    let mut popup_bg = surface(popup_rect, SEARCH_BOX_POPUP_RADIUS, Token::OVERLAY_BG, 0);
-    popup_bg.z_and_opacity =
-        unbound_gpu::GpuPrimitiveInstance::pack_z_opacity(0, ACRYLIC_SURFACE_GLAZE_OPACITY);
-    overlay.primitives.push(popup_bg);
-    overlay.primitives.push(outlined(
+    // 复用 Win11 Fluent 2 亚克力浮层底板与 1px 高光描边（圆角 8.0）。
+    overlay.primitives.extend(acrylic_surface_primitives(
         popup_rect,
         SEARCH_BOX_POPUP_RADIUS,
-        Token::NONE,
-        Token::FLYOUT_STROKE,
-        1.0,
-        0.0,
         0,
+        AcrylicPreset::Transient,
+        ACRYLIC_OVERLAY_SHADOW,
     ));
 
     let list_viewport = Rect::new(
         popup_rect.origin.x + SEARCH_BOX_POPUP_PADDING,
         popup_rect.origin.y + SEARCH_BOX_POPUP_PADDING,
         (popup_rect.width() - SEARCH_BOX_POPUP_PADDING * 2.0).max(0.0),
-        (popup_rect.height() - SEARCH_BOX_POPUP_PADDING * 2.0).max(0.0),
+        (popup_rect.height() - SEARCH_BOX_POPUP_PADDING * 2.0 - footer_h).max(0.0),
     );
     state.last_list_viewport_height = Some(list_viewport.height());
 
@@ -2015,14 +2091,7 @@ fn emit_dropdown_overlay(
         }
 
         let is_highlighted = state.highlighted_index == Some(idx);
-        let row_fill = if is_highlighted {
-            Token::NAV_SELECTED
-        } else {
-            Token::NONE
-        };
-        overlay
-            .primitives
-            .push(surface(row_rect, SEARCH_BOX_RADIUS, row_fill, 1));
+        emit_input_dropdown_row_highlight(&mut overlay, row_rect, is_highlighted, false, false, 1);
 
         let mut text_left = row_rect.origin.x + 8.0;
         if desc.selection_mode == SearchSelectionMode::Multiple
@@ -2063,26 +2132,28 @@ fn emit_dropdown_overlay(
             text_left += CHECKBOX_SIZE + 8.0;
         }
 
-        if let Some(icon) = entry.item.leading_icon {
-            let icon_rect = Rect::new(
-                text_left,
-                row_rect.origin.y + (row_h - 16.0) * 0.5,
-                16.0,
-                16.0,
-            );
-            overlay.icons.push(IconDrawCommand::centered(
-                IconSource::fluent(icon),
-                icon_rect,
-                16.0,
-                IconRenderOptions::new(if entry.item.disabled {
-                    Token::TEXT_DISABLED
-                } else {
-                    Token::TEXT_SECONDARY
-                })
-                .with_disabled(entry.item.disabled)
-                .with_z(2),
-            ));
-            text_left += 22.0;
+        if desc.show_leading_icons {
+            if let Some(icon) = entry.item.leading_icon {
+                let icon_rect = Rect::new(
+                    text_left,
+                    row_rect.origin.y + (row_h - 16.0) * 0.5,
+                    16.0,
+                    16.0,
+                );
+                overlay.icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(icon),
+                    icon_rect,
+                    16.0,
+                    IconRenderOptions::new(if entry.item.disabled {
+                        Token::TEXT_DISABLED
+                    } else {
+                        Token::TEXT_SECONDARY
+                    })
+                    .with_disabled(entry.item.disabled)
+                    .with_z(2),
+                ));
+                text_left += 22.0;
+            }
         }
 
         let text_rect = Rect::new(
@@ -2176,8 +2247,88 @@ fn emit_dropdown_overlay(
         }
     }
 
+    let overlay_insert_idx = out.overlays.len();
+    if let Some(footer) = desc.dropdown_footer.as_ref() {
+        emit_input_dropdown_footer_and_popover_with_shaper(
+            node,
+            &mut overlay,
+            popup_rect,
+            footer,
+            viewport,
+            &mut state.dropdown_shortcut_popover,
+            &mut state.dropdown_footer_keyboard_rect,
+            out,
+            shape,
+        );
+    } else {
+        state.dropdown_footer_keyboard_rect = Rect::ZERO;
+        state.dropdown_shortcut_popover.close();
+    }
+
     let mut list_a11y = A11yNode::new(Role::ListBox, desc.label.clone(), popup_rect);
     list_a11y.expanded = Some(true);
     overlay.a11y.push((overlay_key, list_a11y));
-    out.overlays.push(overlay);
+    out.overlays.insert(overlay_insert_idx, overlay);
+}
+
+#[cfg(test)]
+mod input_dropdown_integration_tests {
+    use super::*;
+    use crate::input_dropdown::InputDropdownShortcutItem;
+
+    #[test]
+    fn search_box_reuses_input_dropdown_footer_leading_icon_toggle_and_nested_popover() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let footer = InputDropdownFooter::new()
+            .with_caption("Search tips")
+            .with_shortcuts(vec![InputDropdownShortcutItem::new("Select", "Enter")]);
+        let desc = SearchBoxDesc::new(Rect::new(20.0, 20.0, 320.0, 32.0))
+            .with_items(vec![
+                SearchItem::new("a", "Alpha").with_leading_icon(FluentIcon::Folder),
+            ])
+            .with_show_leading_icons(true)
+            .with_dropdown_footer(footer);
+        let mut state = SearchBoxState {
+            open: true,
+            highlighted_index: Some(0),
+            ..SearchBoxState::new()
+        };
+
+        let out1 = emit_search_box(
+            77,
+            &desc,
+            &mut state,
+            ControlState::default(),
+            viewport,
+            &SearchBoxVisual::default(),
+        );
+        assert_eq!(out1.overlays.len(), 1);
+        assert!(!state.dropdown_footer_keyboard_rect.is_empty());
+
+        // 悬停键盘图标后应发射 Layer 2 nested_popover。
+        assert!(state.update_dropdown_hover(state.dropdown_footer_keyboard_rect.center(), 1000));
+        let out2 = emit_search_box(
+            77,
+            &desc,
+            &mut state,
+            ControlState::default(),
+            viewport,
+            &SearchBoxVisual::default(),
+        );
+        assert_eq!(out2.overlays.len(), 2);
+        assert_eq!(out2.overlays[0].nested_level, 0);
+        assert_eq!(out2.overlays[1].nested_level, 1);
+
+        // 关闭前置图标开关后，仅保留 Footer 键盘图标。
+        let desc_no_icons = desc.with_show_leading_icons(false);
+        let out3 = emit_search_box(
+            77,
+            &desc_no_icons,
+            &mut state,
+            ControlState::default(),
+            viewport,
+            &SearchBoxVisual::default(),
+        );
+        assert_eq!(out3.overlays[0].icons.len(), 1);
+    }
 }

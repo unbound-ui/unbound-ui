@@ -14,6 +14,16 @@ use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
+use crate::input_dropdown::{
+    INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT, INPUT_DROPDOWN_FOOTER_HEIGHT,
+    INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE, InputDropdownFooter, compute_input_dropdown_footer_height,
+    compute_shortcut_popover_rect, emit_input_dropdown_footer_and_popover_with_shaper,
+    emit_input_dropdown_row_highlight,
+};
+use crate::overlay::{
+    ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, BackdropRequest,
+    NestedHoverPopoverState, acrylic_surface_primitives,
+};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::rich_text_line::RichTextLineDesc;
 use crate::search_box::{
@@ -433,8 +443,11 @@ impl AddressBarLayout {
         if item_count == 0 {
             return None;
         }
-        let natural_h = item_count as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0;
-        let min_h = (DROPDOWN_ROW_HEIGHT * 3.0 + DROPDOWN_PADDING * 2.0).min(natural_h);
+        let footer_h = compute_input_dropdown_footer_height(desc.dropdown_footer.as_ref());
+        let natural_h =
+            item_count as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0 + footer_h;
+        let min_h =
+            (DROPDOWN_ROW_HEIGHT * 3.0 + DROPDOWN_PADDING * 2.0 + footer_h).min(natural_h);
         let popup_rect = if let Some(viewport) = desc.viewport {
             crate::overlay::place_adaptive_popup(
                 self.address_rect,
@@ -453,7 +466,8 @@ impl AddressBarLayout {
                 natural_h,
             )
         };
-        let visible_count = (((popup_rect.height() - DROPDOWN_PADDING * 2.0) / DROPDOWN_ROW_HEIGHT)
+        let visible_count = (((popup_rect.height() - DROPDOWN_PADDING * 2.0 - footer_h)
+            / DROPDOWN_ROW_HEIGHT)
             .floor()
             .max(1.0) as usize)
             .min(item_count);
@@ -657,6 +671,8 @@ pub struct AddressBarDesc {
     pub z: u16,
     /// 可选逻辑视口矩形（提供后内置下拉浮层自动执行视口边界钳制与贴底向上翻转）。
     pub viewport: Option<Rect>,
+    /// 可选历史/补全下拉浮层底部 Footer（运行时传 `None` 或 `visible: false` 即可隐藏）。
+    pub dropdown_footer: Option<InputDropdownFooter>,
 }
 
 impl AddressBarDesc {
@@ -701,6 +717,7 @@ impl AddressBarDesc {
             path_source: SearchSource::Local,
             z: DEFAULT_ADDRESS_BAR_Z,
             viewport: None,
+            dropdown_footer: None,
         }
     }
 
@@ -735,6 +752,7 @@ impl AddressBarDesc {
             path_source: SearchSource::Local,
             z: DEFAULT_ADDRESS_BAR_Z,
             viewport: None,
+            dropdown_footer: None,
         }
     }
 
@@ -785,6 +803,13 @@ impl AddressBarDesc {
     #[must_use]
     pub fn with_chrome_style(mut self, style: AddressBarChromeStyle) -> Self {
         self.chrome_style = style;
+        self
+    }
+
+    /// 配置历史/补全下拉浮层底部 Footer（运行时传 `visible: false` 即可动态关闭）。
+    #[must_use]
+    pub fn with_dropdown_footer(mut self, footer: InputDropdownFooter) -> Self {
+        self.dropdown_footer = Some(footer);
         self
     }
 
@@ -1270,6 +1295,10 @@ pub struct AddressBarState {
     pub inline_search: SearchBoxState,
     /// Q9 智能 `Enter` 标记：用户是否已通过方向键或指针主动选中建议项。
     pub user_selected_suggestion: bool,
+    /// 下拉 Footer 右侧键盘图标触发的零闪烁二级快捷键悬停浮层状态机。
+    pub dropdown_shortcut_popover: NestedHoverPopoverState,
+    /// 最近一次布局计算得到的下拉 Footer 键盘图标按钮矩形。
+    pub dropdown_footer_keyboard_rect: Rect,
     /// 最近一次从 `desc.history_paths` 同步的历史快照（避免重复覆写内存删除结果）。
     last_desc_history: Vec<String>,
 }
@@ -1589,9 +1618,9 @@ impl AddressBarState {
         true
     }
 
-    /// 收起当前展开的历史或补全下拉浮层。
+    /// 收起当前展开的历史或补全下拉浮层，并同步关闭二级快捷键悬停浮层。
     pub fn close_dropdown(&mut self) -> bool {
-        if !self.dropdown_open && !self.path_search.open {
+        if !self.dropdown_open && !self.path_search.open && !self.dropdown_shortcut_popover.open {
             return false;
         }
         self.dropdown_open = false;
@@ -1599,7 +1628,120 @@ impl AddressBarState {
         self.user_selected_suggestion = false;
         self.path_search.open = false;
         self.path_search.highlighted_index = None;
+        self.dropdown_shortcut_popover.close();
+        self.dropdown_footer_keyboard_rect = Rect::ZERO;
         true
+    }
+
+    /// 推进历史/补全下拉 Footer 二级快捷键悬停浮层状态机，返回二级浮层可见性是否变化。
+    pub fn update_dropdown_hover(&mut self, desc: &AddressBarDesc, pos: Vec2, now_ms: u64) -> bool {
+        if !self.dropdown_open {
+            if self.dropdown_shortcut_popover.open {
+                self.dropdown_shortcut_popover.close();
+                self.dropdown_footer_keyboard_rect = Rect::ZERO;
+                return true;
+            }
+            return false;
+        }
+        let Some(footer) = desc.dropdown_footer.as_ref().filter(|f| f.is_active()) else {
+            if self.dropdown_shortcut_popover.open {
+                self.dropdown_shortcut_popover.close();
+                self.dropdown_footer_keyboard_rect = Rect::ZERO;
+                return true;
+            }
+            return false;
+        };
+        if footer.shortcuts.is_empty() {
+            if self.dropdown_shortcut_popover.open {
+                self.dropdown_shortcut_popover.close();
+                self.dropdown_footer_keyboard_rect = Rect::ZERO;
+                return true;
+            }
+            return false;
+        }
+        let layout = compute_layout(desc);
+        let Some((dd_mode, dd_count)) = self.active_dropdown_info(desc) else {
+            if self.dropdown_shortcut_popover.open {
+                self.dropdown_shortcut_popover.close();
+                return true;
+            }
+            return false;
+        };
+        let Some(dd) =
+            layout.compute_dropdown_layout_for_count(desc, dd_mode, dd_count, self.dropdown_open)
+        else {
+            if self.dropdown_shortcut_popover.open {
+                self.dropdown_shortcut_popover.close();
+                return true;
+            }
+            return false;
+        };
+        let footer_h = INPUT_DROPDOWN_FOOTER_HEIGHT;
+        let divider_y = (dd.popup_rect.max().y - footer_h - INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT)
+            .max(dd.popup_rect.origin.y);
+        let footer_rect = Rect::new(
+            dd.popup_rect.origin.x,
+            divider_y + INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT,
+            dd.popup_rect.width(),
+            footer_h,
+        );
+        let btn = INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE;
+        let kb_rect = Rect::new(
+            (footer_rect.max().x - btn - 6.0).max(footer_rect.origin.x + 4.0),
+            footer_rect.origin.y + (footer_rect.height() - btn) * 0.5,
+            btn,
+            btn,
+        );
+        let viewport = desc
+            .viewport
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, 1280.0, 720.0));
+        let pop_rect = compute_shortcut_popover_rect(kb_rect, footer, viewport);
+        self.dropdown_footer_keyboard_rect = kb_rect;
+        self.dropdown_shortcut_popover
+            .set_geometry(kb_rect, pop_rect);
+        self.dropdown_shortcut_popover.update_pointer(pos, now_ms)
+    }
+
+    /// 推进二级快捷键悬停浮层宽限期超时关闭检查，超时关闭时返回 `true`。
+    pub fn tick_dropdown_hover(&mut self, now_ms: u64) -> bool {
+        self.dropdown_shortcut_popover.tick(now_ms)
+    }
+
+    /// 判断点 `pos` 是否命中地址栏当前展开的一级下拉浮层、面包屑下拉浮层或二级快捷键浮层（含安全桥接区）。
+    #[must_use]
+    pub fn owns_popup_point(&self, desc: &AddressBarDesc, pos: Vec2) -> bool {
+        if self.dropdown_shortcut_popover.open && self.dropdown_shortcut_popover.contains_point(pos)
+        {
+            return true;
+        }
+        let layout = compute_layout(desc);
+        if self.dropdown_open {
+            if let Some((dd_mode, dd_count)) = self.active_dropdown_info(desc) {
+                if let Some(dd) = layout.compute_dropdown_layout_for_count(
+                    desc,
+                    dd_mode,
+                    dd_count,
+                    self.dropdown_open,
+                ) {
+                    if dd.popup_rect.contains_point(pos) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if self.is_breadcrumb_dropdown_open() {
+            if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout(
+                desc,
+                self.breadcrumb_dropdown_anchor,
+                self.breadcrumb_dropdown_scroll,
+                self.editing,
+            ) {
+                if bdd.popup_rect.contains_point(pos) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// 外部点击一步关闭全部浮层并退出编辑态（含 Light-Dismiss 防重开时间戳记录）。
@@ -1607,6 +1749,7 @@ impl AddressBarState {
         let was_active = self.editing
             || self.search_focused
             || self.dropdown_open
+            || self.dropdown_shortcut_popover.open
             || self.breadcrumb_dropdown_anchor.is_some();
         let dummy_rect = Rect::new(0.0, 0.0, 320.0, ADDRESS_BAR_HEIGHT);
         let dummy_sb = SearchBoxDesc::new(dummy_rect);
@@ -1843,6 +1986,8 @@ impl AddressBarState {
             self.path_search.open = false;
             self.path_search.focused = false;
             self.path_search.highlighted_index = None;
+            self.dropdown_shortcut_popover.close();
+            self.dropdown_footer_keyboard_rect = Rect::ZERO;
             self.pending_events.push(AddressBarEvent::EditCancelled);
         }
     }
@@ -1859,6 +2004,8 @@ impl AddressBarState {
         self.path_search.open = false;
         self.path_search.focused = false;
         self.path_search.highlighted_index = None;
+        self.dropdown_shortcut_popover.close();
+        self.dropdown_footer_keyboard_rect = Rect::ZERO;
         self.close_breadcrumb_dropdown();
     }
 
@@ -3113,6 +3260,22 @@ pub fn emit_address_bar_chrome(
     state: &AddressBarState,
     control: ControlState,
 ) -> WidgetOutput {
+    emit_address_bar_chrome_with_shaper(node, desc, state, control, |_, _, _| Vec::new())
+}
+
+/// 发射双模复合地址栏外框、导航按钮、图标、子热区与无障碍节点，
+/// 并通过 `shape` 回调为下拉 Footer 辅助说明与二级快捷键浮层塑形真实文本字形。
+#[must_use]
+pub fn emit_address_bar_chrome_with_shaper<F>(
+    node: u64,
+    desc: &AddressBarDesc,
+    state: &AddressBarState,
+    control: ControlState,
+    shape: F,
+) -> WidgetOutput
+where
+    F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
+{
     emit_address_bar_inner(
         node,
         desc,
@@ -3123,6 +3286,7 @@ pub fn emit_address_bar_chrome(
         &[],
         &AddressBarTextVisual::default(),
         false,
+        shape,
     )
 }
 
@@ -3162,6 +3326,36 @@ pub fn emit_address_bar_with_dropdown(
     dropdown_glyphs: &[GlyphQuad],
     visual: &AddressBarTextVisual,
 ) -> WidgetOutput {
+    emit_address_bar_with_dropdown_and_shaper(
+        node,
+        desc,
+        state,
+        control,
+        primary_glyphs,
+        placeholder_glyphs,
+        dropdown_glyphs,
+        visual,
+        |_, _, _| Vec::new(),
+    )
+}
+
+/// 发射双模复合地址栏与下拉浮层，并通过 `shape` 回调为 Footer 说明文案与二级快捷键浮层塑形真实文本字形。
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn emit_address_bar_with_dropdown_and_shaper<F>(
+    node: u64,
+    desc: &AddressBarDesc,
+    state: &AddressBarState,
+    control: ControlState,
+    primary_glyphs: &[GlyphQuad],
+    placeholder_glyphs: &[GlyphQuad],
+    dropdown_glyphs: &[GlyphQuad],
+    visual: &AddressBarTextVisual,
+    shape: F,
+) -> WidgetOutput
+where
+    F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
+{
     emit_address_bar_inner(
         node,
         desc,
@@ -3172,11 +3366,12 @@ pub fn emit_address_bar_with_dropdown(
         dropdown_glyphs,
         visual,
         true,
+        shape,
     )
 }
 
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
-fn emit_address_bar_inner(
+fn emit_address_bar_inner<F>(
     node: u64,
     desc: &AddressBarDesc,
     state: &AddressBarState,
@@ -3186,7 +3381,11 @@ fn emit_address_bar_inner(
     dropdown_glyphs: &[GlyphQuad],
     visual: &AddressBarTextVisual,
     emit_text_overlays: bool,
-) -> WidgetOutput {
+    shape: F,
+) -> WidgetOutput
+where
+    F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
+{
     let layout = compute_layout(desc);
     let z = desc.z;
     let total_glyphs = primary_glyphs.len() + placeholder_glyphs.len() + dropdown_glyphs.len();
@@ -3935,14 +4134,17 @@ fn emit_address_bar_inner(
                     .map_or(&[][..], |(_, slice)| slice);
                 let overlay_key = address_bar_dropdown_overlay_key(node);
                 let mut overlay = crate::OverlaySurface::menu(overlay_key, dd.popup_rect);
-                overlay.primitives.push(outlined(
+                if let Some(backdrop) =
+                    BackdropRequest::acrylic(overlay_key, dd.popup_rect, AcrylicPreset::Transient)
+                {
+                    overlay.backdrop = Some(backdrop.with_corner_radius(ACRYLIC_OVERLAY_RADIUS));
+                }
+                overlay.primitives.extend(acrylic_surface_primitives(
                     dd.popup_rect,
-                    8.0,
-                    Token::OVERLAY_BG,
-                    Token::CARD_BORDER,
-                    1.0,
-                    6.0,
+                    ACRYLIC_OVERLAY_RADIUS,
                     0,
+                    AcrylicPreset::Transient,
+                    ACRYLIC_OVERLAY_SHADOW,
                 ));
                 overlay.hits.push(
                     HitRegion::new(overlay_key, LAYER, 0, dd.popup_rect)
@@ -3950,21 +4152,20 @@ fn emit_address_bar_inner(
                 );
                 for (idx, &row_r) in dd.item_rects.iter().enumerate() {
                     let item_kind = AddressBarHitKind::DropdownItem(idx);
-                    let row_fill = if state.pressed_hit == Some(item_kind)
+                    let is_pressed = state.pressed_hit == Some(item_kind)
                         || (state.hovered_hit == Some(item_kind)
-                            && control.phase == PointerPhase::Pressed)
-                    {
-                        Token::PRESSED
-                    } else if state.dropdown_highlighted == Some(idx) {
-                        Token::SELECTION
-                    } else if state.hovered_hit == Some(item_kind) {
-                        Token::HOVER
-                    } else {
-                        Token::NONE
-                    };
-                    overlay
-                        .primitives
-                        .push(surface(row_r, INNER_RADIUS, row_fill, 1));
+                            && control.phase == PointerPhase::Pressed);
+                    let is_selected = state.dropdown_highlighted == Some(idx);
+                    let is_hovered = state.hovered_hit == Some(item_kind);
+                    // 复用 InputDropdown 统一 Fluent 2 样式（4px 胶囊 + 左侧 3px 强调竖条，不显示前置图标）。
+                    emit_input_dropdown_row_highlight(
+                        &mut overlay,
+                        row_r,
+                        is_selected,
+                        is_hovered,
+                        is_pressed,
+                        1,
+                    );
                     let item_sub = address_bar_sub_node(node, item_kind);
                     let item_label = if use_mem_history {
                         state
@@ -4023,7 +4224,26 @@ fn emit_address_bar_inner(
                         &mut overlay.payloads,
                     );
                 }
-                out.overlays.push(overlay);
+                let overlay_insert_idx = out.overlays.len();
+                if let Some(footer) = desc.dropdown_footer.as_ref() {
+                    let mut hover_copy = state.dropdown_shortcut_popover;
+                    let mut kb_rect_copy = state.dropdown_footer_keyboard_rect;
+                    let viewport = desc
+                        .viewport
+                        .unwrap_or_else(|| Rect::new(0.0, 0.0, 1280.0, 720.0));
+                    emit_input_dropdown_footer_and_popover_with_shaper(
+                        node,
+                        &mut overlay,
+                        dd.popup_rect,
+                        footer,
+                        viewport,
+                        &mut hover_copy,
+                        &mut kb_rect_copy,
+                        &mut out,
+                        shape,
+                    );
+                }
+                out.overlays.insert(overlay_insert_idx, overlay);
             }
         }
 
@@ -5468,5 +5688,49 @@ mod tests {
         );
         assert_eq!(state.history_entries().len(), 1);
         assert_eq!(state.history_entries()[0].query, "E:/Archives");
+    }
+
+    #[test]
+    fn address_bar_outside_dismiss_closes_edit_dropdown_and_nested_shortcut_popover() {
+        use crate::input_dropdown::{InputDropdownFooter, InputDropdownShortcutItem};
+
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let footer = InputDropdownFooter::new()
+            .with_caption("Path history")
+            .with_shortcuts(vec![
+                InputDropdownShortcutItem::new("Focus address", "Ctrl+L"),
+                InputDropdownShortcutItem::new("Confirm", "Enter"),
+            ]);
+        let mut desc = sample_desc()
+            .with_history_paths(vec!["/home/user/docs".to_owned(), "/tmp".to_owned()])
+            .with_dropdown_footer(footer);
+        desc.viewport = Some(viewport);
+
+        let mut state = AddressBarState::new();
+        state.begin_edit("/home/user/docs");
+        assert!(state.editing);
+        assert!(state.dropdown_open);
+
+        // 先计算一次键盘热区并悬停，弹出二级快捷键浮层。
+        let _ = state.update_dropdown_hover(&desc, Vec2::new(0.0, 0.0), 1000);
+        let kb_center = state.dropdown_footer_keyboard_rect.center();
+        assert!(!state.dropdown_footer_keyboard_rect.is_empty());
+        assert!(state.update_dropdown_hover(&desc, kb_center, 1010));
+        assert!(state.dropdown_shortcut_popover.open);
+        assert!(
+            state.owns_popup_point(&desc, state.dropdown_shortcut_popover.popover_rect.center())
+        );
+
+        // 发射场景时应同时产出 Layer 1 下拉与 Layer 2 nested_popover。
+        let out = emit_address_bar_chrome(88, &desc, &state, ControlState::default());
+        assert_eq!(out.overlays.len(), 2);
+        assert_eq!(out.overlays[0].nested_level, 0);
+        assert_eq!(out.overlays[1].nested_level, 1);
+
+        // 外部点击 outside_dismiss 必须一步关闭编辑态、一级下拉与二级快捷键浮层。
+        assert!(state.outside_dismiss(1100));
+        assert!(!state.editing);
+        assert!(!state.dropdown_open);
+        assert!(!state.dropdown_shortcut_popover.open);
     }
 }
