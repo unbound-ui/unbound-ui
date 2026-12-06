@@ -1563,7 +1563,7 @@ mod tests {
             },
         );
         assert_eq!(tiny_out.overlays.len(), 1);
-        let flyout_rect = tiny_out.overlays[0].rect;
+        let flyout_rect = tiny_out.overlays[0].bounds;
         assert!(flyout_rect.size.x <= tiny_vp.size.x + 0.01);
         assert!(flyout_rect.size.y <= tiny_vp.size.y + 0.01);
 
@@ -1653,7 +1653,7 @@ mod tests {
             },
         );
         assert_eq!(out.overlays.len(), 1);
-        let flyout_rect = out.overlays[0].rect;
+        let flyout_rect = out.overlays[0].bounds;
         assert!(flyout_rect.size.x <= viewport.size.x + 0.01);
         assert!(flyout_rect.size.y <= viewport.size.y + 0.01);
 
