@@ -6172,8 +6172,10 @@ mod tests {
             .expect("segment trailing icon rect");
         assert!(seg_layout.text_rect().max().x <= ti_r.origin.x);
 
-        let mut state = AddressBarState::default();
-        state.breadcrumb_dropdown_anchor = Some(BreadcrumbDropdownAnchor::Segment(0));
+        let state = AddressBarState {
+            breadcrumb_dropdown_anchor: Some(BreadcrumbDropdownAnchor::Segment(0)),
+            ..AddressBarState::default()
+        };
         let out = emit_address_bar_chrome(100, &desc, &state, ControlState::default());
         assert_eq!(out.overlays.len(), 1);
         let bdd_icons = &out.overlays[0].icons;
