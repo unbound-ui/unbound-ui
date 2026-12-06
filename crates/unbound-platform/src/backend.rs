@@ -586,9 +586,9 @@ mod win32 {
         WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
         WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
         WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-        WM_SETFOCUS, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND,
-        WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW,
-        WS_EX_TOPMOST,
+        WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR,
+        WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
+        WS_EX_APPWINDOW, WS_EX_TOPMOST,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -1187,6 +1187,21 @@ mod win32 {
                     BorderlessNcAction::PassThrough => unsafe {
                         DefWindowProcW(hwnd, msg, wparam, lparam)
                     },
+                }
+            }
+            WM_SETTEXT | WM_SETICON => {
+                if !data.decorations {
+                    // 可见无边框窗口动态更新标题或图标时，DefWindowProcW 会绕过 WM_NCPAINT
+                    // 直接在顶部绘制经典标题栏文字或图标；临时剥离 WS_VISIBLE 后透传再立刻恢复，
+                    // 既同步任务栏与 Alt+Tab，又彻底避免经典标题栏绘制残留。
+                    unsafe {
+                        crate::win32_frame::win32::pass_through_without_visible_style(
+                            hwnd,
+                            || unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+                        )
+                    }
+                } else {
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
                 }
             }
             WM_NCHITTEST => {
