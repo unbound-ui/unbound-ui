@@ -8,11 +8,11 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{
-    parse_shortcut_str, CommandId, CommandRegistry, CursorKind, HitRegion, KeyDisplayDialect,
-    KeymapOverrides, ShortcutDisplaySpec, PORTAL_LAYER,
-};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+use unbound_input::{
+    CommandId, CommandRegistry, CursorKind, HitRegion, KeyDisplayDialect, KeymapOverrides,
+    PORTAL_LAYER, ShortcutDisplaySpec, parse_shortcut_str,
+};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -23,10 +23,10 @@ use crate::kbd::{KbdSize, KbdVariant};
 use crate::overlay::OverlayEntry;
 use crate::primitive::{glyphs, instance, surface};
 use crate::scroll::{
-    emit_scrollbar, ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc,
+    ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };
-use crate::shell::{push_widget_icon_command, WidgetIcon};
-use crate::shortcut_hint::{emit_shortcut_hint, OverflowPolicy, ShortcutHintDesc};
+use crate::shell::{WidgetIcon, push_widget_icon_command};
+use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
 /// 菜单的命中测试层级。
@@ -195,9 +195,7 @@ pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) ->
     let min_w = min_width.max(1.0);
     let max_w = max_width.max(min_w);
     let has_icon_col = items.iter().any(|item| {
-        !item.separator
-            && (item.widget_icon != WidgetIcon::None
-                || item.checked.is_some())
+        !item.separator && (item.widget_icon != WidgetIcon::None || item.checked.is_some())
     });
     let base_horizontal = MENU_PANEL_PADDING * 2.0
         + 24.0
@@ -866,9 +864,7 @@ impl MenuDesc {
     #[must_use]
     pub fn has_icon_column(&self) -> bool {
         self.items.iter().any(|item| {
-            !item.separator
-                && (item.widget_icon != WidgetIcon::None
-                    || item.checked.is_some())
+            !item.separator && (item.widget_icon != WidgetIcon::None || item.checked.is_some())
         })
     }
 
@@ -879,28 +875,89 @@ impl MenuDesc {
         self.panel_padding * 2.0 + rows_h
     }
 
-    /// 将菜单高度约束到视口范围内。
+    /// 按锚点与视口自适应定位菜单，并同步记录 `viewport` 与溢出滚动需求。
+    pub fn place_adaptive(
+        &mut self,
+        anchor: Rect,
+        viewport: Rect,
+        placement: crate::overlay::PopupPlacement,
+        margin: f32,
+    ) -> bool {
+        let content_h = self.content_height();
+        let width = self.rect.width().max(1.0);
+        let min_h = (self.item_height * 3.0 + self.panel_padding * 2.0).min(content_h);
+        let placed = crate::overlay::place_adaptive_popup(
+            anchor,
+            unbound_math::Vec2::new(width, content_h),
+            unbound_math::Vec2::new(width, min_h),
+            viewport,
+            placement,
+            margin,
+        );
+        self.rect = placed.rect;
+        self.viewport = Some(viewport);
+        content_h > self.rect.height() + f32::EPSILON
+    }
+
+    /// 将菜单高度自适应约束到视口安全范围内。
     ///
-    /// 返回行是否溢出（即是否需要滚动）。
-    /// 菜单保持顶边不变并向下收缩，符合锚定在输入框下方的下拉列表行为。
+    /// 返回行是否溢出（即是否需要滚动）：
+    /// - 视口充足时完整展开；
+    /// - 下方空间不足时优先在可用空间更大的一侧展开并保留安全边距。
     pub fn clamp_height(&mut self) -> bool {
-        let overflow = self.content_height() > self.rect.height() + f32::EPSILON;
+        let content_h = self.content_height();
+        let overflow = content_h > self.rect.height() + f32::EPSILON;
         let Some(viewport) = self.viewport else {
             return overflow;
         };
-        let available = (viewport.max().y - self.rect.origin.y)
-            .max(self.item_height.min(self.content_height()));
-        if self.content_height() > available + f32::EPSILON {
-            self.rect = Rect::new(
-                self.rect.origin.x,
-                self.rect.origin.y,
-                self.rect.width(),
-                available,
-            );
-            true
-        } else {
-            false
+        let margin =
+            if self.rect.origin.y >= viewport.origin.y + crate::overlay::TOOLTIP_VIEWPORT_MARGIN {
+                crate::overlay::TOOLTIP_VIEWPORT_MARGIN.min(viewport.height().max(0.0) * 0.5)
+            } else {
+                0.0
+            };
+        let safe_top = viewport.origin.y + margin;
+        let safe_bottom = (viewport.max().y - margin).max(safe_top);
+        let safe_h = (safe_bottom - safe_top).max(0.0);
+        let avail_below = (safe_bottom - self.rect.origin.y).max(0.0);
+        let avail_above = (self.rect.origin.y - safe_top).max(0.0);
+
+        if content_h <= avail_below + f32::EPSILON {
+            if self.rect.height() < content_h {
+                self.rect = Rect::new(
+                    self.rect.origin.x,
+                    self.rect.origin.y,
+                    self.rect.width(),
+                    content_h,
+                );
+            }
+            return false;
         }
+        if content_h <= avail_above + f32::EPSILON {
+            let y = (self.rect.origin.y - content_h).max(safe_top);
+            self.rect = Rect::new(self.rect.origin.x, y, self.rect.width(), content_h);
+            return false;
+        }
+        let min_h = self.item_height.min(content_h);
+        if avail_above > avail_below && avail_above >= min_h {
+            let h = avail_above.min(content_h);
+            let y = (self.rect.origin.y - h).max(safe_top);
+            self.rect = Rect::new(self.rect.origin.x, y, self.rect.width(), h);
+        } else if avail_below >= min_h {
+            let h = avail_below.min(content_h);
+            self.rect = Rect::new(self.rect.origin.x, self.rect.origin.y, self.rect.width(), h);
+        } else {
+            let h = safe_h
+                .min(content_h)
+                .max(min_h.min(viewport.height().max(0.0)));
+            let y = self
+                .rect
+                .origin
+                .y
+                .clamp(safe_top, (safe_bottom - h).max(safe_top));
+            self.rect = Rect::new(self.rect.origin.x, y, self.rect.width(), h);
+        }
+        content_h > self.rect.height() + f32::EPSILON
     }
 
     /// 沿着从根开始的 `path` 获取嵌套层级的行切片。
@@ -1977,24 +2034,30 @@ mod tests {
         assert!(idle_out.sub_hits.iter().all(|h| h.layer == MENU_LAYER));
 
         // 悬停与按压胶囊填充令牌正确切换。
-        assert!(hover_out
-            .primitives
-            .iter()
-            .any(|p| p.prim_type() == PrimType::RoundedRect
-                && p.fill_token_or_uv == u32::from(Token::HOVER.raw())
-                && p.opacity() > 0.9));
-        assert!(hover_out
-            .primitives
-            .iter()
-            .any(|p| p.prim_type() == PrimType::RoundedRect
-                && p.fill_token_or_uv == u32::from(Token::ERROR_SOFT.raw())
-                && p.opacity() > 0.9));
-        assert!(press_out
-            .primitives
-            .iter()
-            .any(|p| p.prim_type() == PrimType::RoundedRect
-                && p.fill_token_or_uv == u32::from(Token::PRESSED.raw())
-                && p.opacity() > 0.9));
+        assert!(
+            hover_out
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::RoundedRect
+                    && p.fill_token_or_uv == u32::from(Token::HOVER.raw())
+                    && p.opacity() > 0.9)
+        );
+        assert!(
+            hover_out
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::RoundedRect
+                    && p.fill_token_or_uv == u32::from(Token::ERROR_SOFT.raw())
+                    && p.opacity() > 0.9)
+        );
+        assert!(
+            press_out
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::RoundedRect
+                    && p.fill_token_or_uv == u32::from(Token::PRESSED.raw())
+                    && p.opacity() > 0.9)
+        );
 
         // 危险项字形使用 Token::ERROR，禁用项字形使用 Token::TEXT_DISABLED，快捷键使用 Token::TEXT_SECONDARY。
         assert!(idle_out.primitives.iter().any(|p| {
@@ -2072,8 +2135,8 @@ mod tests {
     #[test]
     fn menu_overlay_scrollbar_emits_only_when_overflowing_and_supports_drag_and_paging() {
         use crate::scroll::{
-            scrollbar_thumb_node, scrollbar_track_node, ScrollbarAxis, SCROLLBAR_THUMB_IDLE_WIDTH,
-            SCROLLBAR_THUMB_WIDTH,
+            SCROLLBAR_THUMB_IDLE_WIDTH, SCROLLBAR_THUMB_WIDTH, ScrollbarAxis, scrollbar_thumb_node,
+            scrollbar_track_node,
         };
         use unbound_math::Vec2;
 
@@ -2085,10 +2148,12 @@ mod tests {
         let short_desc = desc();
         let short_state = MenuState::new();
         let short_out = emit_menu(node, 1, &short_desc, &short_state, ControlState::default()).0;
-        assert!(!short_out
-            .sub_hits
-            .iter()
-            .any(|h| h.node == thumb_node || h.node == track_node));
+        assert!(
+            !short_out
+                .sub_hits
+                .iter()
+                .any(|h| h.node == thumb_node || h.node == track_node)
+        );
 
         // 溢出菜单：20 项（740px > 200px）在面板右缘发射 2 个稳定槽位与轨道/滑块命中区。
         let items: Vec<MenuItem> = (0..20)

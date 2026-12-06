@@ -210,26 +210,18 @@ fn thumb_length(track_length: f32, viewport: f32, content: f32) -> f32 {
 
 /// 把命中带内的滑块收窄成 WinUI 的可见宽度。
 ///
-/// 命中带保持 [`SCROLLBAR_WIDTH`] 全宽：
-/// - 展开态（6px 粗滑块）：沿垂直于滚动方向在轨道胶囊内居中；
-/// - 静止态（2px 细指示条）：贴紧轨道外右缘（垂直）或外底缘（水平），留 [`SCROLLBAR_EDGE_INSET`]（2px），
-///   避免在窄栏（如 48px 紧凑导航轨）内居中偏左靠近图标。
-fn visible_thumb_rect(thumb: Rect, width: f32, horizontal: bool, expanded: bool) -> Rect {
+/// 命中带保持 [`SCROLLBAR_WIDTH`] 全宽且贴齐容器边缘；
+/// 静止态（2px 细条）与展开态（6px 粗条）统一仅扣一次 [`SCROLLBAR_EDGE_INSET`]（2px），
+/// 垂直滚动条靠右对齐至 `track.max().x - SCROLLBAR_EDGE_INSET - visible`，
+/// 水平滚动条靠底对齐至 `track.max().y - SCROLLBAR_EDGE_INSET - height`。
+fn visible_thumb_rect(thumb: Rect, width: f32, horizontal: bool) -> Rect {
     if horizontal {
         let height = width.min(thumb.size.y);
-        let y = if expanded {
-            thumb.origin.y + (thumb.size.y - height) * 0.5
-        } else {
-            (thumb.max().y - SCROLLBAR_EDGE_INSET - height).max(thumb.origin.y)
-        };
+        let y = (thumb.max().y - SCROLLBAR_EDGE_INSET - height).max(thumb.origin.y);
         Rect::new(thumb.origin.x, y, thumb.size.x, height)
     } else {
         let visible = width.min(thumb.size.x);
-        let x = if expanded {
-            thumb.origin.x + (thumb.size.x - visible) * 0.5
-        } else {
-            (thumb.max().x - SCROLLBAR_EDGE_INSET - visible).max(thumb.origin.x)
-        };
+        let x = (thumb.max().x - SCROLLBAR_EDGE_INSET - visible).max(thumb.origin.x);
         Rect::new(x, thumb.origin.y, visible, thumb.size.y)
     }
 }
@@ -346,6 +338,8 @@ pub struct ScrollableArea {
     pub clip_idx: u32,
     /// 是否由运行时自动合成叠加滚动条图元与热区（离线路径已自行发射滚动条的控件设为 `false`）。
     pub synthesize_scrollbar: bool,
+    /// 可选滚动条锚定宿主外框矩形（如浮层外框；设置后垂直条右缘锚定至 `host.max().x`，水平条底缘锚定至 `host.max().y`）。
+    pub scrollbar_host_rect: Option<Rect>,
 }
 
 impl ScrollableArea {
@@ -371,6 +365,7 @@ impl ScrollableArea {
             layer: SCROLL_LAYER,
             clip_idx: unbound_gpu::CLIP_NONE,
             synthesize_scrollbar: true,
+            scrollbar_host_rect: None,
         }
     }
 
@@ -396,6 +391,7 @@ impl ScrollableArea {
             layer: SCROLL_LAYER,
             clip_idx: unbound_gpu::CLIP_NONE,
             synthesize_scrollbar: true,
+            scrollbar_host_rect: None,
         }
     }
 
@@ -421,6 +417,7 @@ impl ScrollableArea {
             layer: SCROLL_LAYER,
             clip_idx: unbound_gpu::CLIP_NONE,
             synthesize_scrollbar: true,
+            scrollbar_host_rect: None,
         }
     }
 
@@ -494,6 +491,13 @@ impl ScrollableArea {
         self
     }
 
+    /// 设置滚动条视觉与命中锚定的宿主外框矩形（如浮层面板外框）。
+    #[must_use]
+    pub const fn with_scrollbar_host_rect(mut self, rect: Rect) -> Self {
+        self.scrollbar_host_rect = Some(rect);
+        self
+    }
+
     /// 从既有 [`ScrollBarDesc`] 推导可滚动区域描述（默认 `synthesize_scrollbar = false`，供离线自绘滚动条的复合控件注册运行时交互）。
     #[must_use]
     pub fn from_scrollbar_desc(
@@ -530,6 +534,7 @@ impl ScrollableArea {
             layer: bar.layer,
             clip_idx: unbound_gpu::CLIP_NONE,
             synthesize_scrollbar: false,
+            scrollbar_host_rect: None,
         }
     }
 
@@ -542,6 +547,7 @@ impl ScrollableArea {
         desc.scrollbar_visibility = self.scrollbar_visibility;
         desc.scrollbar_style = self.scrollbar_style;
         desc.scrollbar_width = self.scrollbar_style.hit_width.max(1.0);
+        desc.scrollbar_host_rect = self.scrollbar_host_rect;
         desc
     }
 }
@@ -694,7 +700,8 @@ impl ScrollBarDesc {
 
     /// 滚动条轨道矩形（命中带与展开态轨道胶囊共用）。
     ///
-    /// 轨道距视口右沿 / 下沿 [`SCROLLBAR_EDGE_INSET`]（2px），对应 WinUI `ScrollBarThumbOffset`。
+    /// 轨道贴齐视口右边缘（垂直）与底边缘（水平），不额外内缩，
+    /// 保证鼠标甩到容器最边缘即可直接悬停或拖拽。
     #[must_use]
     pub fn track_rect(&self) -> Rect {
         match self.axis {
@@ -702,7 +709,7 @@ impl ScrollBarDesc {
                 let len = (self.viewport_rect.width() - self.end_inset).max(0.0);
                 Rect::new(
                     self.viewport_rect.origin.x,
-                    self.viewport_rect.max().y - self.width - SCROLLBAR_EDGE_INSET,
+                    self.viewport_rect.max().y - self.width,
                     len,
                     self.width,
                 )
@@ -710,7 +717,7 @@ impl ScrollBarDesc {
             ScrollbarAxis::Vertical => {
                 let len = (self.viewport_rect.height() - self.end_inset).max(0.0);
                 Rect::new(
-                    self.viewport_rect.max().x - self.width - SCROLLBAR_EDGE_INSET,
+                    self.viewport_rect.max().x - self.width,
                     self.viewport_rect.origin.y,
                     self.width,
                     len,
@@ -890,7 +897,7 @@ pub fn emit_scrollbar(owner_node: u64, desc: &ScrollBarDesc) -> ScrollBarOutput 
     } else {
         desc.idle_thumb_thickness.max(1.0)
     };
-    let visible_thumb = visible_thumb_rect(thumb, visible_width, horizontal, expanded);
+    let visible_thumb = visible_thumb_rect(thumb, visible_width, horizontal);
 
     let thumb_token = if desc.disabled {
         // WinUI `ScrollBarThumbFillDisabled` = `ControlStrongFillColorDisabledBrush`。
@@ -975,6 +982,8 @@ pub struct ScrollViewDesc {
     pub scrollbar_visibility: ScrollBarVisibility,
     /// 滚动条人机厚度与轨道交互样式配置。
     pub scrollbar_style: ScrollBarStyle,
+    /// 可选滚动条锚定宿主外框矩形（垂直条右缘锚定至 `host.max().x`，水平条底缘锚定至 `host.max().y`）。
+    pub scrollbar_host_rect: Option<Rect>,
 }
 
 impl ScrollViewDesc {
@@ -989,6 +998,7 @@ impl ScrollViewDesc {
             scrollbar_width: SCROLLBAR_WIDTH,
             scrollbar_visibility: ScrollBarVisibility::Auto,
             scrollbar_style: ScrollBarStyle::DEFAULT,
+            scrollbar_host_rect: None,
         }
     }
 
@@ -1049,8 +1059,21 @@ impl ScrollViewDesc {
             self.scrollbar_style.hit_width
         }
         .max(1.0);
+        let viewport_rect = match (self.scrollbar_host_rect, axis) {
+            (Some(host), ScrollbarAxis::Vertical) => {
+                let origin_x = self.rect.origin.x.min(host.max().x);
+                let width = (host.max().x - origin_x).max(0.0);
+                Rect::new(origin_x, self.rect.origin.y, width, self.rect.size.y)
+            }
+            (Some(host), ScrollbarAxis::Horizontal) => {
+                let origin_y = self.rect.origin.y.min(host.max().y);
+                let height = (host.max().y - origin_y).max(0.0);
+                Rect::new(self.rect.origin.x, origin_y, self.rect.size.x, height)
+            }
+            (None, _) => self.rect,
+        };
         ScrollBarDesc {
-            viewport_rect: self.rect,
+            viewport_rect,
             content_extent,
             scroll_offset,
             axis,
@@ -1071,7 +1094,7 @@ impl ScrollViewDesc {
 
     /// 单轴上的滚动条轨道矩形。
     ///
-    /// 轨道距视口右沿 / 下沿 2px，对应 WinUI 的 `ScrollBarThumbOffset` = 2。
+    /// 轨道贴齐视口（或 `scrollbar_host_rect`）右边缘 / 底边缘。
     #[must_use]
     pub fn track_rect(&self, horizontal: bool) -> Rect {
         let axis = if horizontal {
@@ -1681,6 +1704,7 @@ pub fn emit_scroll_view(
         layer: SCROLL_LAYER,
         clip_idx: unbound_gpu::CLIP_NONE,
         synthesize_scrollbar: false,
+        scrollbar_host_rect: desc.scrollbar_host_rect,
     });
     ScrollViewOutput {
         output: WidgetOutput {
@@ -1841,7 +1865,6 @@ pub fn scrollbar_thumb_primitive(
         desc.thumb_rect(offset, horizontal),
         SCROLLBAR_THUMB_WIDTH,
         horizontal,
-        true,
     );
     let mut primitive = surface(
         thumb,
@@ -3017,11 +3040,10 @@ mod tests {
             assert_eq!(track_capsule.size[0], SCROLLBAR_WIDTH);
             assert!((track_capsule.opacity() - SCROLLBAR_TRACK_CAPSULE_OPACITY).abs() < 0.02);
             assert_eq!(thumb_prim.size[0], SCROLLBAR_THUMB_WIDTH);
-            let expected_expanded_x =
-                track.origin.x + (track.width() - SCROLLBAR_THUMB_WIDTH) * 0.5;
+            let expected_expanded_x = track.max().x - SCROLLBAR_EDGE_INSET - SCROLLBAR_THUMB_WIDTH;
             assert!(
                 (thumb_prim.local_pos[0] - expected_expanded_x).abs() < 1e-3,
-                "expanded 6px thumb must stay centered in 12px track capsule"
+                "expanded 6px thumb must align flush right with single SCROLLBAR_EDGE_INSET"
             );
             assert!(thumb_prim.opacity() > 0.99);
             assert!(
@@ -3294,5 +3316,65 @@ mod tests {
             );
         }
         assert!((h.current - 500.0).abs() < 0.5, "got {}", h.current);
+    }
+
+    #[test]
+    fn scrollbar_track_is_flush_to_viewport_edge_and_thumb_uses_single_inset() {
+        let viewport = Rect::new(10.0, 20.0, 300.0, 200.0);
+
+        let mut vbar = ScrollBarDesc::vertical(viewport, 800.0, 0.0);
+        let v_track = vbar.track_rect();
+        assert!((v_track.max().x - viewport.max().x).abs() < 1e-3);
+        let v_idle = emit_scrollbar(101, &vbar)
+            .visible_thumb_rect
+            .expect("vertical idle thumb");
+        assert!((v_idle.max().x - (viewport.max().x - SCROLLBAR_EDGE_INSET)).abs() < 1e-3);
+        vbar.hovered = true;
+        let v_exp = emit_scrollbar(101, &vbar)
+            .visible_thumb_rect
+            .expect("vertical expanded thumb");
+        assert!((v_exp.max().x - (viewport.max().x - SCROLLBAR_EDGE_INSET)).abs() < 1e-3);
+        assert!((v_exp.width() - SCROLLBAR_THUMB_WIDTH).abs() < 1e-3);
+
+        let mut hbar = ScrollBarDesc::horizontal(viewport, 900.0, 0.0);
+        let h_track = hbar.track_rect();
+        assert!((h_track.max().y - viewport.max().y).abs() < 1e-3);
+        let h_idle = emit_scrollbar(102, &hbar)
+            .visible_thumb_rect
+            .expect("horizontal idle thumb");
+        assert!((h_idle.max().y - (viewport.max().y - SCROLLBAR_EDGE_INSET)).abs() < 1e-3);
+        hbar.hovered = true;
+        let h_exp = emit_scrollbar(102, &hbar)
+            .visible_thumb_rect
+            .expect("horizontal expanded thumb");
+        assert!((h_exp.max().y - (viewport.max().y - SCROLLBAR_EDGE_INSET)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn synthesize_scrollable_area_scrollbars_anchors_to_scrollbar_host_rect() {
+        let host = Rect::new(40.0, 50.0, 260.0, 300.0);
+        let viewport = Rect::new(48.0, 86.0, 244.0, 250.0);
+        let area = ScrollableArea::both(
+            9001,
+            viewport,
+            Vec2::new(600.0, 800.0),
+            ScrollPersistence::Ephemeral,
+        )
+        .with_scrollbar_host_rect(host);
+        let state = ScrollState::new();
+        let bars = synthesize_scrollable_area_scrollbars(&area, &state, None, None, Vec2::ZERO);
+        assert_eq!(bars.len(), 2);
+
+        let v_track = bars[0].track_rect.expect("vertical track");
+        assert!((v_track.max().x - host.max().x).abs() < 1e-3);
+        assert!((v_track.origin.y - viewport.origin.y).abs() < 1e-3);
+        let v_thumb = bars[0].visible_thumb_rect.expect("vertical thumb");
+        assert!((v_thumb.max().x - (host.max().x - SCROLLBAR_EDGE_INSET)).abs() < 1e-3);
+
+        let h_track = bars[1].track_rect.expect("horizontal track");
+        assert!((h_track.max().y - host.max().y).abs() < 1e-3);
+        assert!((h_track.origin.x - viewport.origin.x).abs() < 1e-3);
+        let h_thumb = bars[1].visible_thumb_rect.expect("horizontal thumb");
+        assert!((h_thumb.max().y - (host.max().y - SCROLLBAR_EDGE_INSET)).abs() < 1e-3);
     }
 }

@@ -1201,8 +1201,8 @@ pub use overlay::{
     ANCHORED_FLYOUT_DEFAULT_BLUR, ANCHORED_FLYOUT_DEFAULT_SURFACE_OPACITY, AcrylicPreset,
     AnchoredFlyoutFrame, AnchoredFlyoutStyle, BackdropRequest, FixedRowVirtualWindow, OverlayEntry,
     OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind, OverlayLayerKind, OverlayStack,
-    PlacedPopup, Placement, TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives,
-    place_anchored_popup, place_combo_popup, place_tooltip_in_window,
+    PlacedPopup, Placement, PopupPlacement, TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives,
+    place_adaptive_popup, place_anchored_popup, place_combo_popup, place_tooltip_in_window,
 };
 pub use pagination::{PaginationDesc, PaginationState, PaginationStyle, emit_pagination};
 pub use pin_input::{PinInputDesc, PinInputState, emit_pin_input};
@@ -2646,12 +2646,17 @@ impl SceneCollector {
 
     /// 注册一个由框架底层基础设施托管的可滚动区域（自动应用当前变换与裁剪上下文）。
     pub fn register_scroll_area(&mut self, mut desc: ScrollableArea) {
-        if let Some((_, affine)) = self.transform_stack.last().copied() {
-            desc.viewport = affine.transform_rect_bounds(&desc.viewport);
-        }
-        if desc.clip_idx == CLIP_NONE {
-            if let Some((clip_idx, _)) = self.clip_stack.last().copied() {
-                desc.clip_idx = clip_idx;
+        if desc.layer != unbound_input::PORTAL_LAYER {
+            if let Some((_, affine)) = self.transform_stack.last().copied() {
+                desc.viewport = affine.transform_rect_bounds(&desc.viewport);
+                if let Some(host) = desc.scrollbar_host_rect {
+                    desc.scrollbar_host_rect = Some(affine.transform_rect_bounds(&host));
+                }
+            }
+            if desc.clip_idx == CLIP_NONE {
+                if let Some((clip_idx, _)) = self.clip_stack.last().copied() {
+                    desc.clip_idx = clip_idx;
+                }
             }
         }
         self.scroll_areas.push(desc);
@@ -2943,24 +2948,36 @@ impl SceneCollector {
         if output.focusable {
             self.focus_order.push(span_key);
         }
-        for mut area in output.scroll_areas {
-            if let Some((_, affine)) = active_transform {
-                area.viewport = affine.transform_rect_bounds(&area.viewport);
-            }
-            if area.clip_idx == CLIP_NONE {
-                if let Some((clip_idx, _)) = active_clip {
-                    area.clip_idx = clip_idx;
-                }
-            } else if let Some(clip_base) = local_clip_base {
-                area.clip_idx = area.clip_idx.saturating_add(clip_base);
-            }
-            self.scroll_areas.push(area);
-        }
         for sub_focus in output.sub_focus_order {
             self.focus_order.push(sub_focus);
         }
+        let mut last_overlay_z = None;
         for overlay in output.overlays {
-            self.push_overlay_surface(owner_key, overlay, active_transform, active_opacity);
+            let oz =
+                self.push_overlay_surface(owner_key, overlay, active_transform, active_opacity);
+            last_overlay_z = Some(oz);
+        }
+        for mut area in output.scroll_areas {
+            if area.layer == unbound_input::PORTAL_LAYER {
+                if let Some(oz) = last_overlay_z {
+                    area.z = oz.saturating_add(100);
+                }
+            } else {
+                if let Some((_, affine)) = active_transform {
+                    area.viewport = affine.transform_rect_bounds(&area.viewport);
+                    if let Some(host) = area.scrollbar_host_rect {
+                        area.scrollbar_host_rect = Some(affine.transform_rect_bounds(&host));
+                    }
+                }
+                if area.clip_idx == CLIP_NONE {
+                    if let Some((clip_idx, _)) = active_clip {
+                        area.clip_idx = clip_idx;
+                    }
+                } else if let Some(clip_base) = local_clip_base {
+                    area.clip_idx = area.clip_idx.saturating_add(clip_base);
+                }
+            }
+            self.scroll_areas.push(area);
         }
     }
 
@@ -3039,7 +3056,7 @@ impl SceneCollector {
         mut overlay: OverlaySurface,
         active_transform: Option<(u32, unbound_math::Affine2)>,
         active_opacity: f32,
-    ) {
+    ) -> u16 {
         let overlay_z = self.allocate_overlay_z(overlay.key, overlay.kind);
 
         // 1. 屏幕空间锚定：若存在祖先变换，仅按锚点平移到屏幕空间并保持 `transform_idx = 0`（避免缩放扭曲弹层）。
@@ -3175,6 +3192,7 @@ impl SceneCollector {
         for sub_focus in overlay.focus_order {
             self.focus_order.push(sub_focus);
         }
+        overlay_z
     }
 
     /// 在当前激活的裁剪与变换作用域下注册独立命中区域（例如滚动条滑块），不拥有任何图元。

@@ -692,20 +692,23 @@ impl TabActionsFlyoutWidget {
         } else {
             row_count as f32 * TAB_ACTIONS_RESULT_ROW_HEIGHT
         };
-        let desired_h = (TAB_ACTIONS_FLYOUT_PADDING * 2.0
+        let natural_h = (TAB_ACTIONS_FLYOUT_PADDING * 2.0
             + top_h
             + divider_h
             + search_h
             + 8.0
             + list_natural_h)
-            .clamp(210.0, TAB_ACTIONS_FLYOUT_MAX_HEIGHT);
+            .max(210.0);
+        let min_h = 210.0_f32.min(natural_h);
 
         let popup_w = TAB_ACTIONS_FLYOUT_WIDTH.min((self.viewport.width() - 8.0).max(200.0));
-        let frame = AnchoredFlyoutFrame::place(
+        let frame = AnchoredFlyoutFrame::place_adaptive(
             self.anchor_rect,
-            Vec2::new(popup_w, desired_h),
+            Vec2::new(popup_w, natural_h),
+            Vec2::new(popup_w, min_h),
             self.viewport,
             Placement::BottomStart,
+            crate::overlay::TOOLTIP_VIEWPORT_MARGIN,
             tab_actions_flyout_style(),
         );
         let popup_rect = frame.popup_rect();
@@ -979,7 +982,7 @@ impl UiWidget for TabActionsFlyoutWidget {
         let window =
             FixedRowVirtualWindow::new(geom.list_viewport, row_h, rows.len(), self.state.scroll_y);
         let scroll_node = tab_actions_flyout_scroll_node(self.base_key);
-        window.register_ephemeral_scroll(scroll_node, &mut out);
+        window.register_popup_ephemeral_scroll(scroll_node, geom.popup_rect, &mut out);
         let highlighted = self.state.effective_highlighted_row(&rows);
 
         if rows.is_empty() {
