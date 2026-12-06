@@ -1599,7 +1599,9 @@ fn hover_and_resize_error_boundaries_enforce_zero_silent_skip() {
         "/hover",
         Some(&addr),
         Some(&auth),
-        Some(r#"{"target":{"kind":"rawWindowPoint","window":1,"x":40.0,"y":40.0},"allowRawCoords":true}"#),
+        Some(
+            r#"{"target":{"kind":"rawWindowPoint","window":1,"x":40.0,"y":40.0},"allowRawCoords":true}"#,
+        ),
     );
     assert_eq!(
         st, 200,
