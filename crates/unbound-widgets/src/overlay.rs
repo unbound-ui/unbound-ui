@@ -108,6 +108,9 @@ impl Placement {
     }
 }
 
+/// [`Placement`] 的语义别名，供自适应弹出层定位接口统一引用。
+pub type PopupPlacement = Placement;
+
 /// 已放置弹窗的几何信息。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PlacedPopup {
@@ -207,6 +210,118 @@ pub fn place_anchored_popup_detailed(
     let rect = Rect::new(origin.x, origin.y, width, height);
     let arrow_tip = compute_arrow_tip(anchor, rect, chosen);
 
+    PlacedPopup {
+        rect,
+        chosen_placement: chosen,
+        arrow_tip,
+    }
+}
+
+/// 将弹出层按窗口可用高度自适应定位在锚点旁，始终约束在 `viewport` 内缩 `margin` 后的安全区域内。
+///
+/// 定位策略：
+/// 1. `safe` 为 `viewport` 四周内缩 `margin` 后的安全矩形（小视口下自动安全钳制，避免负尺寸）；
+/// 2. 分别计算锚点下方可用高度 `space_below` 与上方可用高度 `space_above`（扣除 [`POPUP_GAP`]）；
+/// 3. 若首选侧能完整容纳 `natural_size.y`：直接放首选侧并全高展开（零滚动条）；
+/// 4. 否则若对侧能完整容纳 `natural_size.y`：翻转至对侧并全高展开（零滚动条）；
+/// 5. 否则：选可用空间更大的一侧；若该侧 `>= min_size.y.min(natural_size.y)`，按该侧最大可用高度展开；
+///    若两侧都很窄，则按 `safe.height().min(natural_size.y)` 在安全视口内展开以显示尽可能多的选项。
+#[must_use]
+pub fn place_adaptive_popup(
+    anchor: Rect,
+    natural_size: Vec2,
+    min_size: Vec2,
+    viewport: Rect,
+    placement: PopupPlacement,
+    margin: f32,
+) -> PlacedPopup {
+    let m = margin.max(0.0);
+    let vw = viewport.width().max(0.0);
+    let vh = viewport.height().max(0.0);
+    let inset_x = m.min(vw * 0.5);
+    let inset_y = m.min(vh * 0.5);
+    let safe = Rect::new(
+        viewport.origin.x + inset_x,
+        viewport.origin.y + inset_y,
+        (vw - inset_x * 2.0).max(0.0),
+        (vh - inset_y * 2.0).max(0.0),
+    );
+
+    let natural_w = natural_size.x.max(0.0);
+    let natural_h = natural_size.y.max(0.0);
+    let min_h = min_size.y.max(0.0).min(natural_h);
+    let width = natural_w.min(safe.width());
+
+    if !placement.vertical() {
+        let height = natural_h.min(safe.height());
+        return place_anchored_popup_detailed(anchor, Vec2::new(width, height), safe, placement);
+    }
+
+    let space_below = (safe.max().y - (anchor.max().y + POPUP_GAP)).max(0.0);
+    let space_above = ((anchor.origin.y - POPUP_GAP) - safe.origin.y).max(0.0);
+    let prefer_below = placement.below();
+    let (pref_space, opp_space) = if prefer_below {
+        (space_below, space_above)
+    } else {
+        (space_above, space_below)
+    };
+
+    let (chosen, height, raw_y) = if pref_space >= natural_h {
+        let h = natural_h;
+        let y = if prefer_below {
+            anchor.max().y + POPUP_GAP
+        } else {
+            anchor.origin.y - POPUP_GAP - h
+        };
+        (placement, h, y)
+    } else if opp_space >= natural_h {
+        let flipped = placement.flip();
+        let h = natural_h;
+        let y = if prefer_below {
+            anchor.origin.y - POPUP_GAP - h
+        } else {
+            anchor.max().y + POPUP_GAP
+        };
+        (flipped, h, y)
+    } else {
+        let best_below = if (space_below - space_above).abs() <= f32::EPSILON {
+            prefer_below
+        } else {
+            space_below > space_above
+        };
+        let best_space = if best_below { space_below } else { space_above };
+        let chosen_side = if best_below == prefer_below {
+            placement
+        } else {
+            placement.flip()
+        };
+        if best_space >= min_h {
+            let h = best_space.min(natural_h);
+            let y = if best_below {
+                anchor.max().y + POPUP_GAP
+            } else {
+                anchor.origin.y - POPUP_GAP - h
+            };
+            (chosen_side, h, y)
+        } else {
+            let h = safe.height().min(natural_h);
+            let y = if best_below {
+                anchor.max().y + POPUP_GAP
+            } else {
+                anchor.origin.y - POPUP_GAP - h
+            };
+            (chosen_side, h, y)
+        }
+    };
+
+    let cand_x = candidate_origin(anchor, Vec2::new(width, height), chosen, POPUP_GAP).x;
+    let max_x = (safe.max().x - width).max(safe.origin.x);
+    let max_y = (safe.max().y - height).max(safe.origin.y);
+    let x = cand_x.clamp(safe.origin.x, max_x);
+    let y = raw_y.clamp(safe.origin.y, max_y);
+
+    let rect = Rect::new(x, y, width, height);
+    let arrow_tip = compute_arrow_tip(anchor, rect, chosen);
     PlacedPopup {
         rect,
         chosen_placement: chosen,
@@ -586,8 +701,7 @@ pub fn acrylic_surface_primitives(
         z,
     );
     if !solid {
-        fill.z_and_opacity =
-            GpuPrimitiveInstance::pack_z_opacity(z, ACRYLIC_SURFACE_GLAZE_OPACITY);
+        fill.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, ACRYLIC_SURFACE_GLAZE_OPACITY);
     }
     vec![
         crate::primitive::instance(
@@ -717,6 +831,22 @@ impl AnchoredFlyoutFrame {
         Self::from_placed(placed, style)
     }
 
+    /// 基于锚点、自然尺寸与最小尺寸执行窗口自适应定位，构造标准锚定浮层壳。
+    #[must_use]
+    pub fn place_adaptive(
+        anchor: Rect,
+        natural_size: Vec2,
+        min_size: Vec2,
+        viewport: Rect,
+        placement: PopupPlacement,
+        margin: f32,
+        style: AnchoredFlyoutStyle,
+    ) -> Self {
+        let placed =
+            place_adaptive_popup(anchor, natural_size, min_size, viewport, placement, margin);
+        Self::from_placed(placed, style)
+    }
+
     /// 从既有弹窗边界矩形与样式构造浮层壳（适用于已先行计算 `popup_rect` 的发射阶段）。
     #[must_use]
     pub fn from_rect(popup_rect: Rect, style: AnchoredFlyoutStyle) -> Self {
@@ -758,7 +888,8 @@ impl AnchoredFlyoutFrame {
 
         let popup_rect = self.placed.rect;
         let mut overlay = crate::OverlaySurface::popover(overlay_key, popup_rect);
-        if let Some(backdrop) = BackdropRequest::new(overlay_key, popup_rect, self.style.blur_radius)
+        if let Some(backdrop) =
+            BackdropRequest::new(overlay_key, popup_rect, self.style.blur_radius)
         {
             overlay.backdrop = Some(backdrop.with_corner_radius(self.style.corner_radius));
         }
@@ -874,12 +1005,33 @@ impl FixedRowVirtualWindow {
 
     /// 向 [`crate::WidgetOutput`] 注册瞬态纵向滚动区域（显式声明 [`crate::scroll::ScrollPersistence::Ephemeral`]，ADR-0062）。
     pub fn register_ephemeral_scroll(&self, scroll_node: u64, out: &mut crate::WidgetOutput) {
-        out.scroll_areas.push(crate::scroll::ScrollableArea::vertical(
-            scroll_node,
-            self.viewport,
-            self.total_content_height,
-            crate::scroll::ScrollPersistence::Ephemeral,
-        ));
+        out.scroll_areas
+            .push(crate::scroll::ScrollableArea::vertical(
+                scroll_node,
+                self.viewport,
+                self.total_content_height,
+                crate::scroll::ScrollPersistence::Ephemeral,
+            ));
+    }
+
+    /// 向浮层 [`crate::WidgetOutput`] 注册贴靠外框右缘的门户层瞬态纵向滚动区域（ADR-0062）。
+    pub fn register_popup_ephemeral_scroll(
+        &self,
+        scroll_node: u64,
+        popup_rect: Rect,
+        out: &mut crate::WidgetOutput,
+    ) {
+        out.scroll_areas.push(
+            crate::scroll::ScrollableArea::vertical(
+                scroll_node,
+                self.viewport,
+                self.total_content_height,
+                crate::scroll::ScrollPersistence::Ephemeral,
+            )
+            .with_scrollbar_host_rect(popup_rect)
+            .with_layer(unbound_input::PORTAL_LAYER)
+            .with_z(unbound_abi::ZBand::POPUP_BASE + 100),
+        );
     }
 
     /// 在浮层局部裁剪表中登记列表视口 AABB 裁剪节点并返回其局部索引。
@@ -1981,5 +2133,82 @@ mod tests {
             overlay.clips[clip_idx as usize].aabb_clip,
             [16.0, 100.0, 336.0, 260.0]
         );
+    }
+
+    #[test]
+    fn adaptive_popup_expands_full_height_on_preferred_side_when_space_allows() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let anchor = Rect::new(100.0, 80.0, 220.0, 32.0);
+        let natural = Vec2::new(220.0, 480.0);
+        let placed = place_adaptive_popup(
+            anchor,
+            natural,
+            Vec2::new(220.0, 120.0),
+            viewport,
+            Placement::BottomStart,
+            8.0,
+        );
+        assert_eq!(placed.chosen_placement, Placement::BottomStart);
+        assert!((placed.rect.height() - 480.0).abs() < 1e-3);
+        assert!((placed.rect.origin.y - (anchor.max().y + POPUP_GAP)).abs() < 1e-3);
+        assert!(placed.rect.max().y <= viewport.max().y - 8.0 + 1e-3);
+    }
+
+    #[test]
+    fn adaptive_popup_flips_to_opposite_side_for_full_height_when_preferred_lacks_space() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 800.0);
+        let anchor = Rect::new(100.0, 680.0, 220.0, 32.0);
+        let natural = Vec2::new(220.0, 420.0);
+        let placed = place_adaptive_popup(
+            anchor,
+            natural,
+            Vec2::new(220.0, 120.0),
+            viewport,
+            Placement::BottomStart,
+            8.0,
+        );
+        assert_eq!(placed.chosen_placement, Placement::TopStart);
+        assert!((placed.rect.height() - 420.0).abs() < 1e-3);
+        assert!((placed.rect.max().y - (anchor.origin.y - POPUP_GAP)).abs() < 1e-3);
+        assert!(placed.rect.origin.y >= 8.0 - 1e-3);
+    }
+
+    #[test]
+    fn adaptive_popup_picks_larger_side_and_clamps_height_when_both_sides_overflow() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 600.0);
+        let anchor = Rect::new(100.0, 200.0, 220.0, 32.0);
+        let natural = Vec2::new(220.0, 900.0);
+        let placed = place_adaptive_popup(
+            anchor,
+            natural,
+            Vec2::new(220.0, 120.0),
+            viewport,
+            Placement::BottomStart,
+            8.0,
+        );
+        // 下方可用 600 - 8 - (232 + 4) = 356，上方可用 (200 - 4) - 8 = 188，应选下方按 356 展开。
+        assert_eq!(placed.chosen_placement, Placement::BottomStart);
+        assert!((placed.rect.height() - 356.0).abs() < 1e-3);
+        assert!((placed.rect.origin.y - (anchor.max().y + POPUP_GAP)).abs() < 1e-3);
+        assert!((placed.rect.max().y - (viewport.max().y - 8.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn adaptive_popup_uses_safe_viewport_height_when_both_sides_narrower_than_min() {
+        let viewport = Rect::new(0.0, 0.0, 800.0, 180.0);
+        let anchor = Rect::new(100.0, 80.0, 220.0, 32.0);
+        let natural = Vec2::new(220.0, 320.0);
+        let placed = place_adaptive_popup(
+            anchor,
+            natural,
+            Vec2::new(220.0, 120.0),
+            viewport,
+            Placement::BottomStart,
+            8.0,
+        );
+        // safe 高度 = 180 - 16 = 164；上下均 < 120，应按 safe.height() 展开并严格落在安全区内。
+        assert!((placed.rect.height() - 164.0).abs() < 1e-3);
+        assert!(placed.rect.origin.y >= 8.0 - 1e-3);
+        assert!(placed.rect.max().y <= viewport.max().y - 8.0 + 1e-3);
     }
 }

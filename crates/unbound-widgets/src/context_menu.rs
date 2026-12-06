@@ -6,11 +6,11 @@
 use unbound_math::{Rect, Vec2};
 
 use crate::menu::{
-    find_menu_item_by_id, find_menu_item_by_path, measure_menu_width, sanitize_menu_separators,
-    set_menu_item_checked_by_id, set_menu_item_segment_by_id, MenuDesc, MenuItem, MenuItemId,
-    MenuState,
+    MenuDesc, MenuItem, MenuItemId, MenuState, find_menu_item_by_id, find_menu_item_by_path,
+    measure_menu_width, sanitize_menu_separators, set_menu_item_checked_by_id,
+    set_menu_item_segment_by_id,
 };
-use crate::overlay::{place_anchored_popup, Placement};
+use crate::overlay::{Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
 
 /// 上下文菜单关闭的原因。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -573,24 +573,64 @@ impl ContextMenuState {
 
     /// 将指定尺寸的菜单放置在锚点旁。
     ///
-    /// 当菜单会超出视口时自动向上或向左翻转，从而避免屏幕边缘菜单被截断。
+    /// 当菜单会超出视口时自动向上或向左翻转；若上下两侧均无法完整容纳，
+    /// 则选择可用高度更大的一侧自适应收缩并保留视口安全边距。
     #[must_use]
     pub fn place(&self, size: Vec2, viewport: Rect) -> Rect {
         let max = viewport.max();
+        let width = size.x.max(0.0).min(viewport.size.x.max(0.0));
+        let natural_h = size.y.max(0.0);
+
         let mut x = self.anchor.x;
-        let mut y = self.anchor.y;
-        if x + size.x > max.x {
-            x = (self.anchor.x - size.x).max(viewport.origin.x);
+        if x + width > max.x {
+            x = (self.anchor.x - width).max(viewport.origin.x);
         }
-        if y + size.y > max.y {
-            y = (self.anchor.y - size.y).max(viewport.origin.y);
+        x = x.clamp(viewport.origin.x, (max.x - width).max(viewport.origin.x));
+
+        let fits_below = self.anchor.y + natural_h <= max.y;
+        let fits_above = self.anchor.y - natural_h >= viewport.origin.y;
+        if fits_below {
+            let y = self.anchor.y.clamp(
+                viewport.origin.y,
+                (max.y - natural_h).max(viewport.origin.y),
+            );
+            return Rect::new(x, y, width, natural_h);
         }
-        Rect::new(
-            x.clamp(viewport.origin.x, (max.x - size.x).max(viewport.origin.x)),
-            y.clamp(viewport.origin.y, (max.y - size.y).max(viewport.origin.y)),
-            size.x.min(viewport.size.x),
-            size.y.min(viewport.size.y),
-        )
+        if fits_above {
+            let y = (self.anchor.y - natural_h).clamp(
+                viewport.origin.y,
+                (max.y - natural_h).max(viewport.origin.y),
+            );
+            return Rect::new(x, y, width, natural_h);
+        }
+
+        let m = TOOLTIP_VIEWPORT_MARGIN.min(viewport.size.y.max(0.0) * 0.5);
+        let safe_top = viewport.origin.y + m;
+        let safe_bottom = (max.y - m).max(safe_top);
+        let safe_h = (safe_bottom - safe_top).max(0.0);
+        let space_below = (safe_bottom - self.anchor.y).max(0.0);
+        let space_above = (self.anchor.y - safe_top).max(0.0);
+        let min_h = (crate::menu::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0).min(natural_h);
+
+        let (y, height) = if space_below >= space_above && space_below >= min_h {
+            let h = space_below.min(natural_h);
+            (
+                self.anchor
+                    .y
+                    .clamp(safe_top, (safe_bottom - h).max(safe_top)),
+                h,
+            )
+        } else if space_above > space_below && space_above >= min_h {
+            let h = space_above.min(natural_h);
+            (
+                (self.anchor.y - h).clamp(safe_top, (safe_bottom - h).max(safe_top)),
+                h,
+            )
+        } else {
+            let h = safe_h.min(natural_h);
+            (safe_top, h)
+        };
+        Rect::new(x, y, width, height)
     }
 
     /// 用锚定后的矩形填充菜单描述符。
@@ -598,6 +638,7 @@ impl ContextMenuState {
     pub fn desc_at(&self, mut desc: MenuDesc, viewport: Rect) -> MenuDesc {
         let size = Vec2::new(desc.rect.size.x, desc.content_height());
         desc.rect = self.place(size, viewport);
+        desc.viewport = Some(viewport);
         desc
     }
 
@@ -613,18 +654,23 @@ impl ContextMenuState {
         let width = measure_menu_width(&desc.items, min_width, max_width);
         let size = Vec2::new(width, desc.content_height());
         desc.rect = self.place(size, viewport);
+        desc.viewport = Some(viewport);
         desc
     }
 
-    /// 通过通用浮层定位助手执行相同的放置逻辑。
+    /// 通过统一自适应浮层定位原语执行放置。
     #[must_use]
     pub fn placed(&self, size: Vec2, viewport: Rect) -> Rect {
-        place_anchored_popup(
+        let min_h = (crate::menu::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0).min(size.y.max(0.0));
+        place_adaptive_popup(
             Rect::new(self.anchor.x, self.anchor.y, 0.0, 0.0),
             size,
+            Vec2::new(size.x, min_h),
             viewport,
             Placement::BottomStart,
+            TOOLTIP_VIEWPORT_MARGIN,
         )
+        .rect
     }
 
     /// 归约单次按键。
@@ -720,9 +766,10 @@ mod tests {
     fn service_rejects_empty_or_separator_only_menus() {
         let mut svc = ContextMenuService::new();
         assert!(svc.open(Vec2::ZERO, 1, None, vec![]).is_none());
-        assert!(svc
-            .open(Vec2::ZERO, 1, None, vec![MenuItem::separator()])
-            .is_none());
+        assert!(
+            svc.open(Vec2::ZERO, 1, None, vec![MenuItem::separator()])
+                .is_none()
+        );
         assert!(!svc.is_open());
         assert_eq!(svc.session_token(), SessionToken(0));
     }
@@ -779,22 +826,24 @@ mod tests {
                 Vec2::new(12.0, 24.0),
                 7,
                 None,
-                vec![MenuItem::action("Generate")
-                    .with_id("gen")
-                    .with_submenu(vec![
-                        MenuItem::switch("gen.sub", "Include subfolders", false),
-                        MenuItem::segment(
-                            "gen.quality",
-                            "Quality",
-                            vec![
-                                SegmentOption::new("fast", "Fast"),
-                                SegmentOption::new("high", "High"),
-                            ],
-                            "fast",
-                        ),
-                        MenuItem::separator(),
-                        MenuItem::action("Run").with_id("gen.run"),
-                    ])],
+                vec![
+                    MenuItem::action("Generate")
+                        .with_id("gen")
+                        .with_submenu(vec![
+                            MenuItem::switch("gen.sub", "Include subfolders", false),
+                            MenuItem::segment(
+                                "gen.quality",
+                                "Quality",
+                                vec![
+                                    SegmentOption::new("fast", "Fast"),
+                                    SegmentOption::new("high", "High"),
+                                ],
+                                "fast",
+                            ),
+                            MenuItem::separator(),
+                            MenuItem::action("Run").with_id("gen.run"),
+                        ]),
+                ],
             )
             .expect("open submenu");
 

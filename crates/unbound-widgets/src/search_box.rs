@@ -23,7 +23,10 @@ use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
 use crate::kbd::{KbdDesc, KbdSize, emit_kbd};
-use crate::overlay::{PlacedPopup, Placement, place_anchored_popup};
+use crate::overlay::{
+    ACRYLIC_SURFACE_GLAZE_OPACITY, AcrylicPreset, BackdropRequest, PlacedPopup, Placement,
+    TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
+};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
@@ -355,8 +358,8 @@ pub struct SearchBoxDesc {
     pub validation_error: Option<String>,
     /// 窄宽自动折叠阈值（宽度低于该值时折叠为放大镜按钮）。
     pub collapse_below_width: Option<f32>,
-    /// 下拉浮层最大高度。
-    pub max_popup_height: f32,
+    /// 可选下拉浮层最大高度上限；为 `None` 时默认按窗口可用高度自适应展开。
+    pub max_popup_height: Option<f32>,
     /// 空查询时最多展示的历史记录条数。
     pub max_history_display: usize,
     /// 是否将提交记录写入内存 MRU 历史（隐私开关）。
@@ -394,7 +397,7 @@ impl SearchBoxDesc {
             allow_custom_input: false,
             validation_error: None,
             collapse_below_width: Some(SEARCH_BOX_DEFAULT_COLLAPSE_WIDTH),
-            max_popup_height: SEARCH_BOX_DEFAULT_MAX_POPUP_HEIGHT,
+            max_popup_height: None,
             max_history_display: 8,
             record_history: true,
             row_height: SEARCH_BOX_ROW_HEIGHT,
@@ -497,10 +500,17 @@ impl SearchBoxDesc {
         self
     }
 
-    /// 设置最大弹出高度。
+    /// 设置显式最大弹出高度上限。
     #[must_use]
     pub const fn with_max_popup_height(mut self, height: f32) -> Self {
-        self.max_popup_height = height;
+        self.max_popup_height = Some(height);
+        self
+    }
+
+    /// [`Self::with_max_popup_height`] 的简写别名，保持调用方兼容。
+    #[must_use]
+    pub const fn max_popup_height(mut self, height: f32) -> Self {
+        self.max_popup_height = Some(height);
         self
     }
 
@@ -619,6 +629,8 @@ pub struct SearchBoxState {
     pub scroll_offset_y: f32,
     /// 历史记录最大容量（默认 50）。
     pub history_cap: usize,
+    /// 最近一次发射下拉浮层时的列表视口高度（供 `PageUp`/`PageDown` 与滚动追踪复用）。
+    pub last_list_viewport_height: Option<f32>,
 }
 
 impl Default for SearchBoxState {
@@ -647,6 +659,7 @@ impl SearchBoxState {
             cache: SearchCache::new(),
             scroll_offset_y: 0.0,
             history_cap: SEARCH_BOX_DEFAULT_HISTORY_CAP,
+            last_list_viewport_height: None,
         }
     }
 
@@ -1267,8 +1280,15 @@ fn reduce_key(
         }
         SearchBoxKey::PageDown | SearchBoxKey::PageUp => {
             state.pointer_mode = false;
+            let effective_popup_h = state
+                .last_list_viewport_height
+                .or_else(|| {
+                    desc.max_popup_height
+                        .map(|h| (h - SEARCH_BOX_POPUP_PADDING * 2.0).max(desc.row_height.max(1.0)))
+                })
+                .unwrap_or(SEARCH_BOX_DEFAULT_MAX_POPUP_HEIGHT);
             let page_rows =
-                ((desc.max_popup_height / desc.row_height.max(1.0)).floor() as isize).max(1);
+                ((effective_popup_h / desc.row_height.max(1.0)).floor() as isize).max(1);
             let delta = if matches!(effective_key, SearchBoxKey::PageDown) {
                 page_rows
             } else {
@@ -1452,7 +1472,14 @@ fn reduce_escape(desc: &SearchBoxDesc, state: &mut SearchBoxState) -> SearchBoxO
 
 fn scroll_index_into_view(desc: &SearchBoxDesc, state: &mut SearchBoxState, idx: usize) {
     let row_h = desc.row_height.max(1.0);
-    let list_h = (desc.max_popup_height - SEARCH_BOX_POPUP_PADDING * 2.0).max(row_h);
+    let list_h = state
+        .last_list_viewport_height
+        .or_else(|| {
+            desc.max_popup_height
+                .map(|h| h - SEARCH_BOX_POPUP_PADDING * 2.0)
+        })
+        .unwrap_or(SEARCH_BOX_DEFAULT_MAX_POPUP_HEIGHT - SEARCH_BOX_POPUP_PADDING * 2.0)
+        .max(row_h);
     let item_top = idx as f32 * row_h;
     let item_bottom = item_top + row_h;
     if item_top < state.scroll_offset_y {
@@ -1872,37 +1899,41 @@ fn emit_dropdown_overlay(
     let resolved = state.resolve_items(desc);
     let row_h = desc.row_height.max(1.0);
     let total_content_height = resolved.len() as f32 * row_h;
-    let natural_popup_height = (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0)
-        .max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0);
-    let popup_height = natural_popup_height.min(
-        desc.max_popup_height
-            .max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0),
-    );
+    let single_row_popup_h = row_h + SEARCH_BOX_POPUP_PADDING * 2.0;
+    let natural_popup_height =
+        (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0).max(single_row_popup_h);
+    let capped_height = match desc.max_popup_height {
+        Some(limit) => natural_popup_height.min(limit.max(single_row_popup_h)),
+        None => natural_popup_height,
+    };
+    let min_popup_height = (row_h * 3.0 + SEARCH_BOX_POPUP_PADDING * 2.0).min(capped_height);
     let popup_width = desc.rect.width().max(desc.min_popup_width);
 
-    let placed: PlacedPopup = place_anchored_popup(
+    let placed: PlacedPopup = place_adaptive_popup(
         desc.rect,
-        Vec2::new(popup_width, popup_height),
+        Vec2::new(popup_width, capped_height),
+        Vec2::new(popup_width, min_popup_height),
         viewport,
         Placement::BottomStart,
+        TOOLTIP_VIEWPORT_MARGIN,
     );
     let popup_rect = placed.rect;
 
     let overlay_key = search_box_overlay_key(node);
     let mut overlay = OverlaySurface::popover(overlay_key, popup_rect);
+    overlay.backdrop = BackdropRequest::acrylic(overlay_key, popup_rect, AcrylicPreset::Transient)
+        .map(|req| req.with_corner_radius(SEARCH_BOX_POPUP_RADIUS));
 
-    // 浮层底板与描边（圆角 8.0）。
-    overlay.primitives.push(surface(
-        popup_rect,
-        SEARCH_BOX_POPUP_RADIUS,
-        Token::OVERLAY_BG,
-        0,
-    ));
+    // 浮层底板釉面与描边（圆角 8.0，与 AcrylicPreset::Transient 一致）。
+    let mut popup_bg = surface(popup_rect, SEARCH_BOX_POPUP_RADIUS, Token::OVERLAY_BG, 0);
+    popup_bg.z_and_opacity =
+        unbound_gpu::GpuPrimitiveInstance::pack_z_opacity(0, ACRYLIC_SURFACE_GLAZE_OPACITY);
+    overlay.primitives.push(popup_bg);
     overlay.primitives.push(outlined(
         popup_rect,
         SEARCH_BOX_POPUP_RADIUS,
         Token::NONE,
-        Token::CARD_BORDER,
+        Token::FLYOUT_STROKE,
         1.0,
         0.0,
         0,
@@ -1914,14 +1945,18 @@ fn emit_dropdown_overlay(
         (popup_rect.width() - SEARCH_BOX_POPUP_PADDING * 2.0).max(0.0),
         (popup_rect.height() - SEARCH_BOX_POPUP_PADDING * 2.0).max(0.0),
     );
+    state.last_list_viewport_height = Some(list_viewport.height());
 
-    // 显式声明 ScrollPersistence::Ephemeral，满足 ADR-0062 与 Non-Necessary-No-Scrollbar。
+    // 显式声明 ScrollPersistence::Ephemeral，并锚定滚动条到浮层外框右缘与门户层。
     let scroll_area = ScrollableArea::vertical(
         search_box_scroll_node(node),
         list_viewport,
         total_content_height,
         ScrollPersistence::Ephemeral,
-    );
+    )
+    .with_scrollbar_host_rect(popup_rect)
+    .with_layer(unbound_input::PORTAL_LAYER)
+    .with_z(unbound_abi::ZBand::POPUP_BASE + 100);
     out.scroll_areas.push(scroll_area);
 
     // 视口切片虚拟化：仅发射可见窗口内的行图元与热区。

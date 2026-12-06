@@ -11,15 +11,15 @@
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
-use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
+use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
 use unbound_theme::Token;
 
 use crate::menu::{MenuItem, MenuState};
+use crate::overlay::{Placement, place_adaptive_popup, place_combo_popup};
+use crate::primitive::{focus_ring, instance, surface};
 use crate::search_box::SearchBoxState;
 use crate::text_input::TextEditState;
-use crate::overlay::place_combo_popup;
-use crate::primitive::{focus_ring, instance, surface};
 use crate::{ControlState, WidgetDesc, WidgetOutput};
 
 /// 选择框的命中测试层。
@@ -164,15 +164,29 @@ impl SelectDesc {
             self.rect.width(),
             self.options.len() as f32 * SELECT_ROW_HEIGHT,
         );
-        let placed = place_combo_popup(
-            self.rect,
-            size,
-            SELECT_ROW_HEIGHT,
-            0.0,
-            state.selected,
-            viewport,
-            SELECT_POPUP_MARGIN,
-        );
+        let safe_h = (viewport.height() - SELECT_POPUP_MARGIN * 2.0).max(0.0);
+        let placed = if size.y <= safe_h + f32::EPSILON {
+            place_combo_popup(
+                self.rect,
+                size,
+                SELECT_ROW_HEIGHT,
+                0.0,
+                state.selected,
+                viewport,
+                SELECT_POPUP_MARGIN,
+            )
+        } else {
+            let min_h = (SELECT_ROW_HEIGHT * 3.0).min(size.y);
+            place_adaptive_popup(
+                self.rect,
+                size,
+                Vec2::new(size.x, min_h),
+                viewport,
+                Placement::BottomStart,
+                SELECT_POPUP_MARGIN,
+            )
+            .rect
+        };
         let mut menu = crate::menu::MenuDesc::new(
             placed,
             self.options
@@ -201,7 +215,10 @@ impl SelectDesc {
     /// * 当 `self.searchable == false` 或查询为空白时，按原始顺序返回全部选项。
     /// * 当查询非空且启用 `searchable` 时，按匹配得分降序排列（同分保持原顺序）。
     #[must_use]
-    pub fn filtered_options<'a>(&'a self, query: &str) -> Vec<(usize, &'a str, Option<SearchOutcome>)> {
+    pub fn filtered_options<'a>(
+        &'a self,
+        query: &str,
+    ) -> Vec<(usize, &'a str, Option<SearchOutcome>)> {
         self.filtered_options_with_config(query, SearchConfig::new())
     }
 
@@ -255,15 +272,29 @@ impl SelectDesc {
         let selected_pos = state
             .selected
             .and_then(|sel| filtered.iter().position(|(idx, _, _)| *idx == sel));
-        let placed = place_combo_popup(
-            self.rect,
-            size,
-            SELECT_ROW_HEIGHT,
-            0.0,
-            selected_pos,
-            viewport,
-            SELECT_POPUP_MARGIN,
-        );
+        let safe_h = (viewport.height() - SELECT_POPUP_MARGIN * 2.0).max(0.0);
+        let placed = if size.y <= safe_h + f32::EPSILON {
+            place_combo_popup(
+                self.rect,
+                size,
+                SELECT_ROW_HEIGHT,
+                0.0,
+                selected_pos,
+                viewport,
+                SELECT_POPUP_MARGIN,
+            )
+        } else {
+            let min_h = (SELECT_ROW_HEIGHT * 3.0).min(size.y);
+            place_adaptive_popup(
+                self.rect,
+                size,
+                Vec2::new(size.x, min_h),
+                viewport,
+                Placement::BottomStart,
+                SELECT_POPUP_MARGIN,
+            )
+            .rect
+        };
         let mut menu = crate::menu::MenuDesc::new(
             placed,
             filtered
@@ -366,7 +397,10 @@ impl SelectState {
         if indices.is_empty() {
             return;
         }
-        let next_pos = match self.highlighted.and_then(|h| indices.iter().position(|&i| i == h)) {
+        let next_pos = match self
+            .highlighted
+            .and_then(|h| indices.iter().position(|&i| i == h))
+        {
             Some(pos) => {
                 if forward {
                     (pos + 1) % indices.len()
@@ -436,7 +470,8 @@ impl SelectSearchState {
 
     /// 在当前过滤结果中移动高亮。
     pub fn step(&mut self, desc: &SelectDesc, forward: bool) {
-        self.select.step_filtered(desc, self.search.query(), forward);
+        self.select
+            .step_filtered(desc, self.search.query(), forward);
     }
 
     /// 提交当前高亮项并清空搜索词。

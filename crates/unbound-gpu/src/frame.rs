@@ -3318,17 +3318,21 @@ impl Renderer {
         let height = self.target.height;
         let row_bytes = u64::from(width) * 4;
         let size = row_bytes * u64::from(height);
-        // 暂存缓冲区大小固定，录制拷贝前先校验尺寸防止越界读取。
-        if size > self.staging.size {
-            return Err(GpuError::Allocation(format!(
-                "readback of {width}x{height} needs {size} bytes, the staging buffer holds {}",
-                self.staging.size
-            )));
-        }
-        let device = &self.gpu.device;
-        // SAFETY: `wait_idle` 后 GPU 已空闲，拷贝无数据竞争。
+        // SAFETY: `wait_idle` 后 GPU 已空闲，扩容暂存缓冲与像素拷贝均无数据竞争。
         unsafe {
             self.gpu.wait_idle();
+            if size > self.staging.size {
+                let grown_size = align_up(size, 4 << 20);
+                let new_staging = self.gpu.create_buffer(
+                    grown_size,
+                    vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST,
+                    MemoryKind::HostVisible,
+                    "staging",
+                )?;
+                let old_staging = core::mem::replace(&mut self.staging, new_staging);
+                self.gpu.destroy_buffer(&old_staging);
+            }
+            let device = &self.gpu.device;
             let barrier = [image_barrier(
                 self.target.color,
                 self.target.layout,

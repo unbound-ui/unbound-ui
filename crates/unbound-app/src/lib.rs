@@ -351,7 +351,10 @@ pub use unbound_widgets::{
     emit_media_transport_controls, format_media_time, media_ratio_from_x,
     media_transport_part_node,
 };
-pub use unbound_widgets::{ProceduralGridDesc, emit_procedural_grid};
+pub use unbound_widgets::{
+    PlacedPopup, Placement, PopupPlacement, ProceduralGridDesc, emit_procedural_grid,
+    place_adaptive_popup,
+};
 pub use unbound_workspace::{
     DEFAULT_TAB_REATTACH_MARGIN_DP, LiveDockIndicator, LiveTabDragAction, LiveTabDragError,
     LiveTabDragPhase, LiveTabDragSession, LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry,
@@ -6877,15 +6880,16 @@ impl<'a> ViewBuilder<'a> {
         }
         let effective_key = self.scoped_key(key);
         let placed_desc = state.desc_at(desc, self.viewport_rect());
-        let anchor = state.target.map(|t| self.scoped_key(t));
+        let anchor_key = state.target.map(|t| self.scoped_key(t)).unwrap_or(0);
         let mut entry = unbound_widgets::overlay::OverlayEntry::menu(
             effective_key,
-            anchor.unwrap_or(0),
+            anchor_key,
             placed_desc.rect,
         );
-        entry.anchor = anchor;
+        // 指针定点右键菜单按点击坐标 `state.anchor` 定位，`state.target` 仅为语义目标元数据而非几何附着锚点；
+        // 清除 `entry.anchor` 避免右键命中悬停瞬态子节点后，指针移入菜单导致子节点卸载时被 `prune_anchors` 误裁。
+        entry.anchor = None;
         let menu_state = state.menu.clone();
-        let anchor_key = anchor.unwrap_or(0);
         self.overlay_layer(key, entry, |ov| {
             let menu_key = mix_key(effective_key, 0x4354_584D);
             let menu_node_desc = RawNodeDesc::container().absolute().bounds(
@@ -8767,16 +8771,19 @@ impl<'a> ViewBuilder<'a> {
                 .widget_rect(select_key)
                 .unwrap_or(Rect::new(0.0, 0.0, 160.0, 32.0));
             let width = anchor.width().max(120.0);
-            let height = desc.options.len() as f32 * unbound_widgets::select::SELECT_ROW_HEIGHT;
-            let placed = unbound_widgets::place_combo_popup(
+            let total_content_height =
+                desc.options.len() as f32 * unbound_widgets::select::SELECT_ROW_HEIGHT;
+            let min_height =
+                (unbound_widgets::select::SELECT_ROW_HEIGHT * 3.0).min(total_content_height);
+            let placed = unbound_widgets::place_adaptive_popup(
                 anchor,
-                Vec2::new(width, height),
-                unbound_widgets::select::SELECT_ROW_HEIGHT,
-                0.0,
-                current_selected,
+                Vec2::new(width, total_content_height),
+                Vec2::new(width, min_height),
                 Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y),
+                unbound_widgets::Placement::BottomStart,
                 unbound_widgets::select::SELECT_POPUP_MARGIN,
-            );
+            )
+            .rect;
             let stack_overlay_z = self
                 .overlays
                 .stack()
@@ -8799,7 +8806,9 @@ impl<'a> ViewBuilder<'a> {
                 .min(i32::from(
                     unbound_abi::ZBand::TOP_MOST_BASE.saturating_sub(200),
                 ));
+            let popup_z_u16 = u16::try_from(popup_z.max(0)).unwrap_or(u16::MAX);
             let popup_key = select_popup_key(select_key);
+            let radius = unbound_widgets::ACRYLIC_OVERLAY_RADIUS;
             let mut popup_desc = RawNodeDesc::container()
                 .column()
                 .absolute()
@@ -8813,87 +8822,158 @@ impl<'a> ViewBuilder<'a> {
                 .portal_root()
                 .padding(unbound_abi::Edges::all(0.0))
                 .gap(0.0)
-                .radius(8.0)
-                .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
-                .border(u32::from(unbound_theme::Token::OUTLINE.raw()), 1.0);
-            popup_desc.shadow_blur = 24.0;
+                .radius(radius)
+                .border(u32::from(unbound_theme::Token::FLYOUT_STROKE.raw()), 1.0);
+            popup_desc.shadow_blur = unbound_widgets::ACRYLIC_OVERLAY_SHADOW;
 
+            let needs_scroll = total_content_height > placed.height() + 0.5;
             let mut option_keys = Vec::with_capacity(desc.options.len());
             let old_scope = self.key_scope;
+            let prev_z_base = self.z_base;
             self.key_scope = KeyScope::root();
-            self.container(popup_key, popup_desc, |popup| {
-                for (idx, label) in desc.options.iter().enumerate() {
-                    let is_selected = current_selected == Some(idx);
-                    let is_disabled = desc.option_disabled(idx);
-                    let option_key = select_option_key(select_key, idx);
-                    option_keys.push(option_key);
+            self.z_base = popup_z_u16;
+            let popup_node = self.container(popup_key, popup_desc, |popup| {
+                let mut emit_options = |list_host: &mut Self| {
+                    for (idx, label) in desc.options.iter().enumerate() {
+                        let is_selected = current_selected == Some(idx);
+                        let is_disabled = desc.option_disabled(idx);
+                        let option_key = select_option_key(select_key, idx);
+                        option_keys.push(option_key);
 
-                    let tokens = if is_selected {
-                        unbound_widgets::ButtonTokens {
-                            fill: unbound_theme::Token::HOVER,
-                            fill_hover: unbound_theme::Token::HOVER,
-                            fill_pressed: unbound_theme::Token::PRESSED,
-                            fill_disabled: unbound_theme::Token::NONE,
-                            border: unbound_theme::Token::NONE,
-                            label: unbound_theme::Token::TEXT_PRIMARY,
-                            label_disabled: unbound_theme::Token::ON_DISABLED,
-                            focus_ring: unbound_theme::Token::NONE,
-                        }
-                    } else {
-                        unbound_widgets::ButtonTokens {
-                            fill: unbound_theme::Token::NONE,
-                            fill_hover: unbound_theme::Token::CONTROL_HOVER,
-                            fill_pressed: unbound_theme::Token::SURFACE_SUNKEN,
-                            fill_disabled: unbound_theme::Token::NONE,
-                            border: unbound_theme::Token::NONE,
-                            label: if is_disabled {
-                                unbound_theme::Token::TEXT_DISABLED
-                            } else {
-                                unbound_theme::Token::TEXT_PRIMARY
-                            },
-                            label_disabled: unbound_theme::Token::ON_DISABLED,
-                            focus_ring: unbound_theme::Token::NONE,
-                        }
-                    };
+                        let tokens = if is_selected {
+                            unbound_widgets::ButtonTokens {
+                                fill: unbound_theme::Token::HOVER,
+                                fill_hover: unbound_theme::Token::HOVER,
+                                fill_pressed: unbound_theme::Token::PRESSED,
+                                fill_disabled: unbound_theme::Token::NONE,
+                                border: unbound_theme::Token::NONE,
+                                label: unbound_theme::Token::TEXT_PRIMARY,
+                                label_disabled: unbound_theme::Token::ON_DISABLED,
+                                focus_ring: unbound_theme::Token::NONE,
+                            }
+                        } else {
+                            unbound_widgets::ButtonTokens {
+                                fill: unbound_theme::Token::NONE,
+                                fill_hover: unbound_theme::Token::CONTROL_HOVER,
+                                fill_pressed: unbound_theme::Token::SURFACE_SUNKEN,
+                                fill_disabled: unbound_theme::Token::NONE,
+                                border: unbound_theme::Token::NONE,
+                                label: if is_disabled {
+                                    unbound_theme::Token::TEXT_DISABLED
+                                } else {
+                                    unbound_theme::Token::TEXT_PRIMARY
+                                },
+                                label_disabled: unbound_theme::Token::ON_DISABLED,
+                                focus_ring: unbound_theme::Token::NONE,
+                            }
+                        };
 
-                    let mut btn = ButtonDesc::label(label)
-                        .variant(unbound_widgets::ButtonVariant::Subtle)
-                        .left_align()
-                        .selected(is_selected)
-                        .with_font_size(14.0)
-                        .with_label_inset(unbound_widgets::select::SELECT_TEXT_INSET)
-                        .with_tokens(tokens);
-                    btn.radius = 4.0;
-                    btn.shadow = 0.0;
+                        let mut btn = ButtonDesc::label(label)
+                            .variant(unbound_widgets::ButtonVariant::Subtle)
+                            .left_align()
+                            .selected(is_selected)
+                            .with_font_size(14.0)
+                            .with_label_inset(unbound_widgets::select::SELECT_TEXT_INSET)
+                            .with_tokens(tokens);
+                        btn.radius = 4.0;
+                        btn.shadow = 0.0;
 
-                    popup.declare_semantics(
-                        option_key,
-                        SemanticIntent::new(Role::ListBoxOption, label.clone())
-                            .with_selected(is_selected),
-                    );
-
-                    let mut row_desc = RawNodeDesc::container().column();
-                    row_desc.width = Dim::percent(100.0);
-                    row_desc.height = Dim::px(unbound_widgets::select::SELECT_ROW_HEIGHT);
-                    row_desc.padding = unbound_abi::Edges::ltrb(
-                        unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X,
-                        unbound_widgets::select::SELECT_HIGHLIGHT_INSET_Y,
-                        unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X,
-                        unbound_widgets::select::SELECT_HIGHLIGHT_INSET_Y,
-                    );
-                    row_desc.flex_shrink = 0.0;
-                    let item_box_key = mix_key(popup_key, (idx as u64) + 1);
-                    popup.container(item_box_key, row_desc, |row| {
-                        let mut item_layout = RawNodeDesc::container();
-                        item_layout.width = Dim::percent(100.0);
-                        item_layout.height = Dim::px(
-                            unbound_widgets::select::SELECT_ROW_HEIGHT
-                                - 2.0 * unbound_widgets::select::SELECT_HIGHLIGHT_INSET_Y,
+                        list_host.declare_semantics(
+                            option_key,
+                            SemanticIntent::new(Role::ListBoxOption, label.clone())
+                                .with_selected(is_selected),
                         );
-                        row.add_with_layout(option_key, item_layout, btn);
+
+                        let mut row_desc = RawNodeDesc::container().column();
+                        row_desc.width = Dim::percent(100.0);
+                        row_desc.height = Dim::px(unbound_widgets::select::SELECT_ROW_HEIGHT);
+                        row_desc.padding = unbound_abi::Edges::ltrb(
+                            unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X,
+                            unbound_widgets::select::SELECT_HIGHLIGHT_INSET_Y,
+                            unbound_widgets::select::SELECT_HIGHLIGHT_INSET_X,
+                            unbound_widgets::select::SELECT_HIGHLIGHT_INSET_Y,
+                        );
+                        row_desc.flex_shrink = 0.0;
+                        let item_box_key = mix_key(popup_key, (idx as u64) + 1);
+                        list_host.container(item_box_key, row_desc, |row| {
+                            let mut item_layout = RawNodeDesc::container();
+                            item_layout.width = Dim::percent(100.0);
+                            item_layout.height = Dim::px(
+                                unbound_widgets::select::SELECT_ROW_HEIGHT
+                                    - 2.0 * unbound_widgets::select::SELECT_HIGHLIGHT_INSET_Y,
+                            );
+                            row.add_with_layout(option_key, item_layout, btn);
+                        });
+                    }
+                };
+
+                if needs_scroll {
+                    let scroll_key = mix_key(popup_key, 0x5343_524C);
+                    let scroll_desc = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::percent(100.0))
+                        .gap(0.0)
+                        .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
+                    let (effective_scroll_key, scroll_node) = popup.reconcile_node(
+                        scroll_key,
+                        scroll_desc,
+                        core::panic::Location::caller(),
+                    );
+                    let parent_saved = core::mem::replace(&mut popup.parent, scroll_node);
+                    let mut inner_desc = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .gap(0.0);
+                    inner_desc.flex_shrink = 0.0;
+                    let content_key = effective_scroll_key
+                        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                        .wrapping_add(17);
+                    let (_, content_node) = popup.reconcile_node(
+                        content_key,
+                        inner_desc,
+                        core::panic::Location::caller(),
+                    );
+                    popup.pending.push(PendingWidget {
+                        key: effective_scroll_key,
+                        node: scroll_node,
+                        spec: WidgetSpec::ScrollScopeBegin {
+                            scroll_key: effective_scroll_key,
+                            content_node,
+                            vertical: true,
+                            scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
+                            scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
+                        },
+                        z_base: popup_z_u16,
                     });
+                    popup.parent = content_node;
+                    let prev_depth = popup.depth;
+                    popup.depth = popup.depth.saturating_add(1);
+                    emit_options(popup);
+                    popup.depth = prev_depth;
+                    popup.pending.push(PendingWidget {
+                        key: effective_scroll_key
+                            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                            .wrapping_add(18),
+                        node: scroll_node,
+                        spec: WidgetSpec::ScrollScopeEnd,
+                        z_base: popup_z_u16,
+                    });
+                    popup.parent = parent_saved;
+                } else {
+                    emit_options(popup);
                 }
             });
+            self.pending.push(PendingWidget {
+                key: popup_key,
+                node: popup_node,
+                spec: WidgetSpec::AcrylicBackdrop {
+                    preset: unbound_theme::AcrylicPreset::Transient,
+                    radius,
+                },
+                z_base: popup_z_u16,
+            });
+            self.z_base = prev_z_base;
             self.key_scope = old_scope;
             self.active_select_popups.push(ActiveSelectPopup {
                 select_key,
@@ -9738,6 +9818,16 @@ pub struct AppRuntime<A: Application> {
     backdrops: Vec<BackdropRequest>,
     time: f64,
     frame_count: u64,
+    /// CPU 侧场景内容修订号：每次实际重建/变更场景时单调递增，供离屏与窗口宿主检测跨帧场景陈旧。
+    scene_revision: u64,
+    /// 无 GPU 消费方逻辑推进（如 `step_logic_frame` / `settle_runtime`）暂存的待上传图集批次。
+    deferred_atlas_uploads: Vec<AtlasUpload>,
+    /// 无 GPU 消费方逻辑推进暂存的外部纹理操作队列。
+    deferred_external_texture_ops: Vec<ExternalTextureOp>,
+    /// 无 GPU 消费方逻辑推进暂存的 BC7 图集操作队列。
+    deferred_bc7_ops: Vec<Bc7GpuOp>,
+    /// 无 GPU 消费方逻辑推进暂存的瓦片图集操作队列。
+    deferred_tile_atlas_ops: Vec<TileAtlasOp>,
     force_rebuild: bool,
     world: UiWorld,
     layout: LayoutEngine,
@@ -9938,6 +10028,11 @@ impl<A: Application> AppRuntime<A> {
             backdrops: Vec::new(),
             time: 0.0,
             frame_count: 0,
+            scene_revision: 0,
+            deferred_atlas_uploads: Vec::new(),
+            deferred_external_texture_ops: Vec::new(),
+            deferred_bc7_ops: Vec::new(),
+            deferred_tile_atlas_ops: Vec::new(),
             force_rebuild: true,
             world: UiWorld::new(),
             layout: LayoutEngine::new(),
@@ -12611,9 +12706,63 @@ impl<A: Application> AppRuntime<A> {
         self.icon_atlas.clear();
     }
 
-    /// 从资产中心与字形缓存排空待上传任务。
+    /// 返回当前 CPU 侧场景内容的单调递增修订号。
+    ///
+    /// 渲染宿主可将该修订号与上次成功上传至 GPU 的修订号比对；若控制面 `settle` 或
+    /// 逻辑推进在渲染前已消费过 `SceneDiff`，宿主仍能据此强制递增 `scene_generation`
+    /// 并上传最新图元/裁剪数据，杜绝离屏或高 DPI `resize` 后的陈旧画布裁切。
+    #[must_use]
+    pub const fn scene_revision(&self) -> u64 {
+        self.scene_revision
+    }
+
+    /// 执行无 GPU 消费方的逻辑帧推进（用于控制面 `settle`、虚拟时钟快进、手势分步等）。
+    ///
+    /// 与直接调用 [`Self::frame`] 不同，本方法会将本帧产生的字形/图标/资产图集上传批次
+    /// 及纹理 GPU 操作暂存回运行时，待下一次真正渲染帧统一排空并上传至 GPU，避免离屏或
+    /// 无头交互后出现文字缺失或纹理未上传问题。
+    pub fn step_logic_frame(&mut self, dt: f32) -> FrameReport {
+        let mut report = self.frame(dt);
+        if !report.atlas_uploads.is_empty() {
+            self.deferred_atlas_uploads
+                .append(&mut report.atlas_uploads);
+        }
+        if !report.external_texture_ops.is_empty() {
+            self.deferred_external_texture_ops
+                .append(&mut report.external_texture_ops);
+        }
+        if !report.bc7_ops.is_empty() {
+            self.deferred_bc7_ops.append(&mut report.bc7_ops);
+        }
+        if !report.tile_atlas_ops.is_empty() {
+            self.deferred_tile_atlas_ops
+                .append(&mut report.tile_atlas_ops);
+        }
+        report
+    }
+
+    fn take_external_texture_ops_merged(&mut self) -> Vec<ExternalTextureOp> {
+        let mut ops = core::mem::take(&mut self.deferred_external_texture_ops);
+        ops.extend(self.asset_hub.take_external_texture_ops());
+        ops
+    }
+
+    fn take_bc7_ops_merged(&mut self) -> Vec<Bc7GpuOp> {
+        let mut ops = core::mem::take(&mut self.deferred_bc7_ops);
+        ops.extend(self.asset_hub.take_bc7_ops());
+        ops
+    }
+
+    fn take_tile_atlas_ops_merged(&mut self) -> Vec<TileAtlasOp> {
+        let mut ops = core::mem::take(&mut self.deferred_tile_atlas_ops);
+        ops.extend(self.asset_hub.take_tile_atlas_ops());
+        ops
+    }
+
+    /// 从暂存队列、资产中心、字形缓存与图标图集排空全部待上传任务。
     fn collect_atlas_uploads(&mut self) -> Vec<AtlasUpload> {
-        let mut uploads = self.asset_hub.take_uploads();
+        let mut uploads = core::mem::take(&mut self.deferred_atlas_uploads);
+        uploads.extend(self.asset_hub.take_uploads());
         for update in self.glyph_cache.take_updates() {
             let kind = match update.target {
                 unbound_text::AtlasTarget::Coverage => unbound_gpu::atlas::AtlasKind::R8,
@@ -12744,7 +12893,7 @@ impl<A: Application> AppRuntime<A> {
                 aux_changed: false,
                 backdrops: self.backdrops.clone(),
                 atlas_uploads: self.collect_atlas_uploads(),
-                external_texture_ops: self.asset_hub.take_external_texture_ops(),
+                external_texture_ops: self.take_external_texture_ops_merged(),
                 video_surface_ops: Vec::new(),
                 texture_blurs: self.last_texture_blurs.clone(),
                 video_frame_upload_count: video_metrics.frame_upload_count,
@@ -12764,8 +12913,8 @@ impl<A: Application> AppRuntime<A> {
                 bc7_pending_uploads: self.asset_hub.bc7_pending_uploads(),
                 bc7_eviction_count: self.asset_hub.bc7_eviction_count(),
                 bc7_fallback_active: self.asset_hub.bc7_fallback_active(),
-                bc7_ops: self.asset_hub.take_bc7_ops(),
-                tile_atlas_ops: self.asset_hub.take_tile_atlas_ops(),
+                bc7_ops: self.take_bc7_ops_merged(),
+                tile_atlas_ops: self.take_tile_atlas_ops_merged(),
             };
         }
 
@@ -13422,6 +13571,9 @@ impl<A: Application> AppRuntime<A> {
         if self.asset_hub.finish_bc7_frame_lru() {
             self.dirty = self.dirty.merge(DirtyFlags::PAINT);
         }
+        if self.scene_revision == 0 || !matches!(diff, SceneDiff::Identical) || aux_changed {
+            self.scene_revision = self.scene_revision.wrapping_add(1).max(1);
+        }
 
         FrameReport {
             diff,
@@ -13431,7 +13583,7 @@ impl<A: Application> AppRuntime<A> {
             aux_changed,
             backdrops: self.backdrops.clone(),
             atlas_uploads: self.collect_atlas_uploads(),
-            external_texture_ops: self.asset_hub.take_external_texture_ops(),
+            external_texture_ops: self.take_external_texture_ops_merged(),
             video_surface_ops,
             texture_blurs: self.last_texture_blurs.clone(),
             video_frame_upload_count: video_metrics.frame_upload_count,
@@ -13451,8 +13603,8 @@ impl<A: Application> AppRuntime<A> {
             bc7_pending_uploads: self.asset_hub.bc7_pending_uploads(),
             bc7_eviction_count: self.asset_hub.bc7_eviction_count(),
             bc7_fallback_active: self.asset_hub.bc7_fallback_active(),
-            bc7_ops: self.asset_hub.take_bc7_ops(),
-            tile_atlas_ops: self.asset_hub.take_tile_atlas_ops(),
+            bc7_ops: self.take_bc7_ops_merged(),
+            tile_atlas_ops: self.take_tile_atlas_ops_merged(),
         }
     }
 
@@ -14389,7 +14541,8 @@ impl<A: Application> AppRuntime<A> {
         false
     }
 
-    /// 在视图构建完成后同步 [`OverlayManager`] 锚点裁剪并按浮层 Z 序重排延迟控件。
+    /// 在视图构建完成后同步 [`OverlayManager`] 锚点裁剪、按浮层 Z 序重排延迟控件，
+    /// 并对因锚点消失被裁剪的浮层统一派发 [`AppEvent::OverlayDismissed`]。
     fn finalize_declared_overlays(
         &mut self,
         declared_overlays: &FxHashSet<u64>,
@@ -14397,7 +14550,7 @@ impl<A: Application> AppRuntime<A> {
         workspace_pending_ranges: &[(usize, usize)],
     ) {
         self.tooltip_pending_indices.clear();
-        let _ = self.overlays.sync_declared_overlays(
+        let pruned_by_anchor = self.overlays.sync_declared_overlays(
             declared_overlays,
             &self.seen_keys,
             &self.hit_owners,
@@ -14405,85 +14558,90 @@ impl<A: Application> AppRuntime<A> {
         );
         let cull_workspace = self.window_content_overlay.is_occluding_background()
             && !workspace_pending_ranges.is_empty();
-        if overlay_pending_ranges.is_empty() && !cull_workspace {
-            return;
-        }
-        let mut is_overlay_idx = vec![false; self.pending.len()];
-        for &(_, _, start, end) in overlay_pending_ranges {
-            let end = end.min(self.pending.len());
-            for flag in is_overlay_idx.iter_mut().take(end).skip(start) {
-                *flag = true;
-            }
-        }
-        let mut is_culled_workspace_idx = vec![false; self.pending.len()];
-        if cull_workspace {
-            for &(start, end) in workspace_pending_ranges {
+        if !overlay_pending_ranges.is_empty() || cull_workspace {
+            let mut is_overlay_idx = vec![false; self.pending.len()];
+            for &(_, _, start, end) in overlay_pending_ranges {
                 let end = end.min(self.pending.len());
-                for flag in is_culled_workspace_idx.iter_mut().take(end).skip(start) {
+                for flag in is_overlay_idx.iter_mut().take(end).skip(start) {
                     *flag = true;
                 }
             }
-            self.window_content_overlay
-                .record_workspace_culled_post_build();
-        }
-        let old_pending = core::mem::take(&mut self.pending);
-        let mut base_pending = Vec::with_capacity(old_pending.len());
-        let mut slots: Vec<Option<PendingWidget>> = old_pending.into_iter().map(Some).collect();
-        for (idx, flag) in is_overlay_idx.iter().enumerate() {
-            if is_culled_workspace_idx[idx] {
-                if let Some(culled) = slots[idx].take() {
-                    if culled.key != 0 {
-                        self.seen_keys.remove(&culled.key);
-                        self.node_keys.remove(&culled.key);
-                    }
-                    if self.world.get(culled.node).is_some() {
-                        self.world.remove(culled.node);
+            let mut is_culled_workspace_idx = vec![false; self.pending.len()];
+            if cull_workspace {
+                for &(start, end) in workspace_pending_ranges {
+                    let end = end.min(self.pending.len());
+                    for flag in is_culled_workspace_idx.iter_mut().take(end).skip(start) {
+                        *flag = true;
                     }
                 }
-                continue;
+                self.window_content_overlay
+                    .record_workspace_culled_post_build();
             }
-            if !*flag {
-                if let Some(item) = slots[idx].take() {
-                    base_pending.push(item);
+            let old_pending = core::mem::take(&mut self.pending);
+            let mut base_pending = Vec::with_capacity(old_pending.len());
+            let mut slots: Vec<Option<PendingWidget>> = old_pending.into_iter().map(Some).collect();
+            for (idx, flag) in is_overlay_idx.iter().enumerate() {
+                if is_culled_workspace_idx[idx] {
+                    if let Some(culled) = slots[idx].take() {
+                        if culled.key != 0 {
+                            self.seen_keys.remove(&culled.key);
+                            self.node_keys.remove(&culled.key);
+                        }
+                        if self.world.get(culled.node).is_some() {
+                            self.world.remove(culled.node);
+                        }
+                    }
+                    continue;
+                }
+                if !*flag {
+                    if let Some(item) = slots[idx].take() {
+                        base_pending.push(item);
+                    }
                 }
             }
-        }
-        let mut surviving: Vec<(usize, usize, usize, bool)> = Vec::new();
-        for &(overlay_key, overlay_node, start, end) in overlay_pending_ranges {
-            if let Some(order) = self
-                .overlays
-                .stack()
-                .entries()
-                .iter()
-                .position(|e| e.node == overlay_key)
-            {
-                let is_tooltip = self
+            let mut surviving: Vec<(usize, usize, usize, bool)> = Vec::new();
+            for &(overlay_key, overlay_node, start, end) in overlay_pending_ranges {
+                if let Some(order) = self
                     .overlays
                     .stack()
                     .entries()
-                    .get(order)
-                    .is_some_and(|e| e.kind == unbound_widgets::overlay::OverlayKind::Tooltip);
-                surviving.push((order, start, end.min(slots.len()), is_tooltip));
-            } else {
-                self.seen_keys.remove(&overlay_key);
-                self.node_keys.remove(&overlay_key);
-                if self.world.get(overlay_node).is_some() {
-                    self.world.remove(overlay_node);
-                }
-            }
-        }
-        surviving.sort_by_key(|&(order, _, _, _)| order);
-        for (_, start, end, is_tooltip) in surviving {
-            for slot in slots.iter_mut().take(end).skip(start) {
-                if let Some(item) = slot.take() {
-                    if is_tooltip {
-                        self.tooltip_pending_indices.insert(base_pending.len());
+                    .iter()
+                    .position(|e| e.node == overlay_key)
+                {
+                    let is_tooltip =
+                        self.overlays.stack().entries().get(order).is_some_and(|e| {
+                            e.kind == unbound_widgets::overlay::OverlayKind::Tooltip
+                        });
+                    surviving.push((order, start, end.min(slots.len()), is_tooltip));
+                } else {
+                    self.seen_keys.remove(&overlay_key);
+                    self.node_keys.remove(&overlay_key);
+                    if self.world.get(overlay_node).is_some() {
+                        self.world.remove(overlay_node);
                     }
-                    base_pending.push(item);
                 }
             }
+            surviving.sort_by_key(|&(order, _, _, _)| order);
+            for (_, start, end, is_tooltip) in surviving {
+                for slot in slots.iter_mut().take(end).skip(start) {
+                    if let Some(item) = slot.take() {
+                        if is_tooltip {
+                            self.tooltip_pending_indices.insert(base_pending.len());
+                        }
+                        base_pending.push(item);
+                    }
+                }
+            }
+            self.pending = base_pending;
         }
-        self.pending = base_pending;
+        // 此时 `ViewBuilder` 已释放且浮层延迟队列与世界树清理完成，安全派发锚点裁剪回执；
+        // 保底标记 `PAINT`，避免应用在 `OverlayDismissed` 返回 `DirtyFlags::NONE` 时未调度下一帧清理 `dismissed`。
+        if !pruned_by_anchor.is_empty() {
+            for node in pruned_by_anchor {
+                let _ = self.dispatch(AppEvent::OverlayDismissed { node });
+            }
+            self.mark(DirtyFlags::PAINT);
+        }
     }
 
     /// 检查当前活跃浮层是否越出主窗口客户区，并生成 `SyncNativePopup` / `CloseNativePopup` 命令。
@@ -15148,6 +15306,73 @@ impl<A: Application> AppRuntime<A> {
                         desc.rect = rect;
                     }
                     desc.z = entry.z_base.saturating_add(desc.z);
+                    if desc.tiling_mode != unbound_widgets::TilingMode::None {
+                        let resolved = match desc.source {
+                            unbound_widgets::ImageSource::AtlasLayer {
+                                layer,
+                                natural_size,
+                            } => Some(unbound_widgets::ResolvedImage {
+                                layer,
+                                uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                                size: natural_size,
+                                rotate_ccw90: desc.pre_rotated_cw90,
+                            }),
+                            unbound_widgets::ImageSource::Asset(id) => {
+                                unbound_widgets::ImageAssetResolver::resolve(&self.asset_hub, id)
+                            }
+                        };
+                        if let Some(image) = resolved {
+                            let viewport = resolve_tiling_viewport(
+                                &self.world,
+                                entry.node,
+                                desc.rect,
+                                desc.tiling_viewport,
+                            );
+                            let tile_rect = resolve_tiling_viewport(
+                                &self.world,
+                                entry.node,
+                                desc.rect,
+                                desc.tile_rect,
+                            );
+                            let opacity = if desc.opacity.is_finite() {
+                                desc.opacity.clamp(0.0, 1.0)
+                            } else {
+                                1.0
+                            };
+                            let tiled_desc = unbound_widgets::TiledImageDesc {
+                                tile_rect,
+                                viewport,
+                                texture_layer: image.layer,
+                                tiling_mode: desc.tiling_mode,
+                                address_mode: unbound_gpu::TextureAddressMode::ClampToEdge,
+                                rotation: desc.rotation,
+                                flip_x: desc.flip_x,
+                                flip_y: desc.flip_y,
+                                sample_uv: Some(image.uv),
+                                tint: desc.tint,
+                                channel_mask: desc.channel_mask,
+                                enable_alpha: desc.enable_alpha,
+                                filter: desc.filter,
+                                pre_rotated_cw90: image.rotate_ccw90 || desc.pre_rotated_cw90,
+                                opacity,
+                                z: desc.z,
+                            };
+                            self.collector.push_tiled_image(entry.key, &tiled_desc);
+                            continue;
+                        }
+                    }
+                    let has_rotation =
+                        desc.rotation.abs() > f32::EPSILON && desc.rotation.is_finite();
+                    if has_rotation {
+                        let affine = unbound_math::Affine2::around(
+                            desc.rect.center(),
+                            Vec2::ONE,
+                            desc.rotation,
+                            Vec2::ZERO,
+                        );
+                        self.collector
+                            .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+                    }
                     let out = unbound_widgets::emit_image_with_assets(
                         entry.key,
                         &desc,
@@ -15162,6 +15387,9 @@ impl<A: Application> AppRuntime<A> {
                         &mut text_ctx,
                         raster_scale,
                     );
+                    if has_rotation {
+                        self.collector.pop_transform();
+                    }
                 }
                 WidgetSpec::ProceduralGrid(desc) => {
                     let mut desc = *desc;
@@ -15258,7 +15486,7 @@ impl<A: Application> AppRuntime<A> {
                         ))
                     });
                     if ext.tiling_mode != unbound_widgets::TilingMode::None {
-                        if ext.address_mode == unbound_gpu::TextureAddressMode::Repeat {
+                        if ext.address_mode != unbound_gpu::TextureAddressMode::ClampToEdge {
                             self.asset_hub.ensure_external_texture_sampler(
                                 ext.handle,
                                 ext.filter,
@@ -15291,6 +15519,8 @@ impl<A: Application> AppRuntime<A> {
                                 tint: ext.tint,
                                 channel_mask: ext.channel_mask,
                                 enable_alpha: ext.enable_alpha,
+                                filter: ext.filter,
+                                pre_rotated_cw90: false,
                                 opacity: ext.opacity.clamp(0.0, 1.0),
                                 z: entry.z_base.saturating_add(ext.z),
                             };
@@ -15513,6 +15743,8 @@ impl<A: Application> AppRuntime<A> {
                                 tint: desc.tint,
                                 channel_mask: desc.channel_mask,
                                 enable_alpha: desc.enable_alpha,
+                                filter: unbound_gpu::ExternalTextureFilter::Bilinear,
+                                pre_rotated_cw90: false,
                                 opacity: alpha,
                                 z,
                             };
@@ -16772,27 +17004,16 @@ impl<A: Application> AppRuntime<A> {
                     );
                 }
                 WidgetSpec::Popover { anchor_key, desc } => {
-                    let mut desc = desc.clone();
-                    desc.z = entry.z_base.saturating_add(desc.z.min(100));
-                    let mut pop =
-                        unbound_widgets::emit_popover(entry.key, *anchor_key, &desc, state);
-                    if pop.output.a11y.is_none() {
-                        pop.output.a11y = Some(A11yNode::new(Role::Dialog, "Popover", desc.rect()));
-                    }
-                    if let Some(hit) = pop.output.hit.as_mut() {
-                        hit.layer = unbound_input::PORTAL_LAYER;
-                        hit.z = hit.z.saturating_add(u32::from(entry.z_base));
-                    }
-                    if let Some(backdrop) = pop.backdrop {
-                        self.collector.backdrops.push(backdrop);
-                    }
-                    push_resolved_widget_output(
+                    emit_popover_widget_spec(
                         &mut self.collector,
-                        entry.key,
-                        pop.output,
                         &mut self.icon_atlas,
                         &mut text_ctx,
                         raster_scale,
+                        entry.key,
+                        entry.z_base,
+                        *anchor_key,
+                        desc,
+                        state,
                     );
                 }
                 WidgetSpec::TooltipShell {
@@ -17527,6 +17748,7 @@ impl<A: Application> AppRuntime<A> {
                     }
                     .with_visibility(*scrollbar_visibility)
                     .with_scrollbar_style(*scrollbar_style)
+                    .with_scrollbar_host_rect(rect)
                     .with_z(scroll_desc.z.saturating_add(1))
                     .with_layer(sv_layer)
                     .with_synthesize_scrollbar(false);
@@ -19554,6 +19776,43 @@ fn resolve_widget_output_icons(
 }
 
 /// 解析延迟图标指令后将 [`WidgetOutput`] 推入 [`SceneCollector`]。
+/// 独立发射 Popover 控件，避免在 `layout_pending` 中累积大型 `PopoverOutput` 栈帧。
+#[inline(never)]
+#[expect(clippy::too_many_arguments)]
+fn emit_popover_widget_spec(
+    collector: &mut SceneCollector,
+    icon_atlas: &mut unbound_icons::IconAtlas,
+    text_ctx: &mut unbound_widgets::TextCtx<'_>,
+    raster_scale: f32,
+    key: u64,
+    z_base: u16,
+    anchor_key: u64,
+    desc: &unbound_widgets::PopoverDesc,
+    state: unbound_widgets::ControlState,
+) {
+    let mut desc = desc.clone();
+    desc.z = z_base.saturating_add(desc.z.min(100));
+    let mut pop = unbound_widgets::emit_popover(key, anchor_key, &desc, state);
+    if pop.output.a11y.is_none() {
+        pop.output.a11y = Some(A11yNode::new(Role::Dialog, "Popover", desc.rect()));
+    }
+    if let Some(hit) = pop.output.hit.as_mut() {
+        hit.layer = unbound_input::PORTAL_LAYER;
+        hit.z = hit.z.saturating_add(u32::from(z_base));
+    }
+    if let Some(backdrop) = pop.backdrop {
+        collector.backdrops.push(backdrop);
+    }
+    push_resolved_widget_output(
+        collector,
+        key,
+        pop.output,
+        icon_atlas,
+        text_ctx,
+        raster_scale,
+    );
+}
+
 fn push_resolved_widget_output(
     collector: &mut SceneCollector,
     key: u64,
@@ -21318,8 +21577,7 @@ mod tests {
                 EventOutcome::new(DirtyFlags::NONE)
             }
             fn view(&mut self, _: &(), v: &mut ViewBuilder<'_>) {
-                // 声明菜单锚点节点：ContextMenu 浮层按锚点存活，锚点缺失会被 prune_anchors 裁掉。
-                // 注意键不能取 1（语义根保留键），这里用 100。
+                // 声明右键目标按钮节点（仅作测试场景上下文；键不能取 1，因 1 为语义根保留键，这里用 100）。
                 v.button(
                     100,
                     unbound_widgets::ButtonDesc::new(Rect::new(0.0, 0.0, 80.0, 30.0), "Target"),
@@ -23754,11 +24012,10 @@ mod tests {
         let _ = rt.frame(0.0);
         assert_eq!(rt.active_select_popups.len(), 1);
         let popup_bounds = rt.active_select_popups[0].bounds;
-        let expected_popup_y =
-            select_visual_rect.center().y - 0.5 * unbound_widgets::select::SELECT_ROW_HEIGHT;
+        let expected_popup_y = select_visual_rect.max().y + unbound_widgets::overlay::POPUP_GAP;
         assert!(
             (popup_bounds.origin.y - expected_popup_y).abs() < 2.0,
-            "popup_bounds {:?} should align selected row center with scrolled select {:?}",
+            "popup_bounds {:?} should anchor below scrolled select {:?}",
             popup_bounds,
             select_visual_rect
         );

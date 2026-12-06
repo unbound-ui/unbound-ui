@@ -733,9 +733,11 @@ pub(crate) mod win32 {
                         }
                     }
                 }
-                WM_SETTEXT | WM_SETICON => pass_through_without_visible_style(hwnd, || {
-                    DefSubclassProc(hwnd, msg, wparam, lparam)
-                }),
+                WM_SETTEXT | WM_SETICON => {
+                    pass_through_without_visible_style(hwnd, || {
+                        DefSubclassProc(hwnd, msg, wparam, lparam)
+                    })
+                }
                 WM_SHOWWINDOW => {
                     // 首次显示时重刷已启用的 DWM 后景扩展边距，避免显示前下发未生效。
                     if wparam.0 != 0

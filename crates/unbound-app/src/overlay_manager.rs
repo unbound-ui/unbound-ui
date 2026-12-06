@@ -87,6 +87,10 @@ impl OverlayManager {
     /// 避免残留幽灵浮层导致再次点击触发按钮时被误判为外部点击。
     pub fn open_declared(&mut self, entry: OverlayEntry, focus: &mut FocusManager) -> u64 {
         let node = entry.node;
+        // 已被关闭（含锚点裁剪）的声明式浮层在应用停止声明前不得静默复活。
+        if self.dismissed.contains(&node) {
+            return node;
+        }
         let is_first_declared = self.declarative.insert(node);
         if is_first_declared && !self.stack.contains(node) {
             self.newly_declared.insert(node);
@@ -102,12 +106,15 @@ impl OverlayManager {
         focus: &mut FocusManager,
     ) -> u64 {
         let node = entry.node;
+        // 已被关闭（含锚点裁剪）的声明式浮层在应用停止声明前不得静默复活。
+        if self.dismissed.contains(&node) {
+            return node;
+        }
         let layer_kind = OverlayLayerKind::from(entry.kind);
         let is_first_declared = self.declarative.insert(node);
         if is_first_declared && !self.stack.contains(node) {
             self.newly_declared.insert(node);
         }
-        self.dismissed.remove(&node);
         let prev = focus.focused();
         if !self.stack.contains(node) {
             self.return_focus.push((node, prev));
@@ -205,25 +212,30 @@ impl OverlayManager {
         None
     }
 
-    /// 清理锚点已不存在的覆盖层并更新焦点陷阱。
+    /// 清理锚点已不存在的覆盖层、标记为已关闭并更新焦点陷阱，返回所有被裁剪的浮层节点键。
     pub fn prune_anchors(
         &mut self,
         valid: impl FnMut(u64) -> bool,
         focus: &mut FocusManager,
-    ) -> usize {
+    ) -> Vec<u64> {
         let before_nodes: Vec<u64> = self.stack.entries().iter().map(|e| e.node).collect();
         let removed = self.stack.prune_anchors(valid);
+        let mut pruned = Vec::with_capacity(removed);
         if removed > 0 {
             for node in before_nodes {
                 if !self.stack.contains(node) {
                     self.hub.unregister(node);
+                    self.newly_declared.remove(&node);
+                    // 标记为已关闭，防止应用尚未收到 `OverlayDismissed` 回执前因锚点短暂重现引发振荡。
+                    self.dismissed.insert(node);
+                    pruned.push(node);
                 }
             }
             self.return_focus
                 .retain(|(node, _)| self.stack.contains(*node));
             self.sync_focus_trap(focus);
         }
-        removed
+        pruned
     }
 
     /// 将 [`FocusManager`] 焦点陷阱与 [`OverlayStack`] 中最顶层模态同步。
@@ -280,18 +292,19 @@ impl OverlayManager {
         closed
     }
 
-    /// 在单帧视图声明结束后同步声明式浮层状态：
+    /// 在单帧视图声明结束后同步声明式浮层状态，返回因锚点消失而被裁剪的浮层节点键列表：
     /// 1. 清理本帧不再声明的浮层的已关闭标记，便于下次重新打开；
-    /// 2. 裁剪锚点已不在本帧活跃节点集合中的浮层，并同步焦点陷阱；
-    ///    若锚点为控件生成的子热区键（例如标签页或树节点），会先经 `hit_owners`
-    ///    折算为其宿主控件键，再校验宿主键是否存活于 `seen_keys`。
+    /// 2. 移除本帧不再声明的过期声明式浮层并同步焦点陷阱；
+    /// 3. 裁剪锚点已不在本帧活跃节点集合中的浮层，标记为已关闭并返回其节点键以供派发
+    ///    `OverlayDismissed` 回执；若锚点为控件生成的子热区键（例如标签页或树节点），
+    ///    会先经 `hit_owners` 折算为其宿主控件键，再校验宿主键是否存活于 `seen_keys`。
     pub fn sync_declared_overlays(
         &mut self,
         declared: &FxHashSet<u64>,
         seen_keys: &FxHashSet<u64>,
         hit_owners: &FxHashMap<u64, u64>,
         focus: &mut FocusManager,
-    ) -> usize {
+    ) -> Vec<u64> {
         self.dismissed.retain(|node| declared.contains(node));
         let stale_declared: Vec<u64> = self
             .declarative
@@ -299,18 +312,18 @@ impl OverlayManager {
             .copied()
             .filter(|node| !declared.contains(node))
             .collect();
-        let mut removed = 0usize;
+        let mut removed_stale = false;
         for node in stale_declared {
             self.declarative.remove(&node);
             self.newly_declared.remove(&node);
             let closed_stack = self.stack.close(node);
             let closed_hub = self.hub.unregister(node);
             if closed_stack || closed_hub {
-                removed += 1;
+                removed_stale = true;
                 self.return_focus.retain(|(n, _)| *n != node);
             }
         }
-        if removed > 0 {
+        if removed_stale {
             self.sync_focus_trap(focus);
         }
         let anchor_alive = |anchor: u64| {
@@ -335,7 +348,7 @@ impl OverlayManager {
             }
         }
         self.newly_declared.clear();
-        removed + self.prune_anchors(anchor_alive, focus)
+        self.prune_anchors(anchor_alive, focus)
     }
 
     fn restore_and_sync(&mut self, closed: u64, focus: &mut FocusManager) {
@@ -382,15 +395,16 @@ mod tests {
 
         // 子热区键未直接出现在 seen_keys，但宿主键存活时不得被裁剪。
         let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
-        assert_eq!(pruned, 0);
+        assert!(pruned.is_empty());
         assert!(manager.stack().contains(MENU_KEY));
 
-        // 当宿主控件从本帧移除后，对应浮层应被正常裁剪。
+        // 当宿主控件从本帧移除后，对应浮层应被正常裁剪并标记为已关闭。
         seen_keys.remove(&HOST_TABS_KEY);
         let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
-        assert_eq!(pruned, 1);
+        assert_eq!(pruned, vec![MENU_KEY]);
         assert!(!manager.stack().contains(MENU_KEY));
         assert!(!manager.hub().contains(MENU_KEY));
+        assert!(manager.is_dismissed(MENU_KEY));
     }
 
     #[test]
@@ -493,25 +507,28 @@ mod tests {
             let seen_keys = FxHashSet::default();
             let hit_owners = FxHashMap::default();
 
-            // First frame: newly declared popover with unmounted anchor is pruned and emits one warning.
+            // 首帧：新声明的 Popover 锚点未挂载，被裁剪、标记已关闭且仅输出一次告警。
             manager.open_declared(
                 OverlayEntry::popover(POPOVER_KEY, UNMOUNTED_ANCHOR, bounds),
                 &mut focus,
             );
             let pruned =
                 manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
-            assert_eq!(pruned, 1);
+            assert_eq!(pruned, vec![POPOVER_KEY]);
             assert_eq!(warn_count.load(Ordering::Relaxed), 1);
             assert!(!manager.stack().contains(POPOVER_KEY));
+            assert!(manager.is_dismissed(POPOVER_KEY));
 
-            // Subsequent frame: repeated declaration still prunes without spamming extra warnings.
+            // 后续帧：应用尚未停止声明时，open_declared 被 dismissed 拦截，既不复活也不刷屏告警。
             manager.open_declared(
                 OverlayEntry::popover(POPOVER_KEY, UNMOUNTED_ANCHOR, bounds),
                 &mut focus,
             );
             let pruned_again =
                 manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
-            assert_eq!(pruned_again, 1);
+            assert!(pruned_again.is_empty());
+            assert!(!manager.stack().contains(POPOVER_KEY));
+            assert!(manager.is_dismissed(POPOVER_KEY));
             assert_eq!(warn_count.load(Ordering::Relaxed), 1);
         });
     }
@@ -540,18 +557,18 @@ mod tests {
             seen_keys.insert(ANCHOR_KEY);
             let hit_owners = FxHashMap::default();
 
-            // First frame: anchor is mounted, so popover stays open with zero warnings.
+            // 首帧：锚点已挂载，Popover 保持打开且零告警。
             manager.open_declared(
                 OverlayEntry::popover(POPOVER_KEY, ANCHOR_KEY, bounds),
                 &mut focus,
             );
             let pruned =
                 manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
-            assert_eq!(pruned, 0);
+            assert!(pruned.is_empty());
             assert_eq!(warn_count.load(Ordering::Relaxed), 0);
             assert!(manager.stack().contains(POPOVER_KEY));
 
-            // Second frame: anchor unmounts, so existing popover is pruned cleanly without warnings.
+            // 次帧：锚点卸载，既有 Popover 被干净裁剪并标记已关闭，不触发首帧告警。
             seen_keys.remove(&ANCHOR_KEY);
             manager.open_declared(
                 OverlayEntry::popover(POPOVER_KEY, ANCHOR_KEY, bounds),
@@ -559,9 +576,76 @@ mod tests {
             );
             let pruned =
                 manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
-            assert_eq!(pruned, 1);
+            assert_eq!(pruned, vec![POPOVER_KEY]);
             assert_eq!(warn_count.load(Ordering::Relaxed), 0);
             assert!(!manager.stack().contains(POPOVER_KEY));
+            assert!(manager.is_dismissed(POPOVER_KEY));
         });
+    }
+
+    #[test]
+    fn sync_declared_overlays_marks_anchor_pruned_overlay_dismissed_and_blocks_oscillation() {
+        const POPOVER_KEY: u64 = 3003;
+        const ANCHOR_KEY: u64 = 4003;
+
+        let mut manager = OverlayManager::new();
+        let mut focus = FocusManager::new(unbound_input::FocusConfig::default());
+        let bounds = Rect::new(24.0, 32.0, 180.0, 120.0);
+
+        let mut declared = FxHashSet::default();
+        declared.insert(POPOVER_KEY);
+        let mut seen_keys = FxHashSet::default();
+        seen_keys.insert(ANCHOR_KEY);
+        let hit_owners = FxHashMap::default();
+
+        // 1. 首帧：锚点存在，浮层正常打开。
+        manager.open_declared(
+            OverlayEntry::popover(POPOVER_KEY, ANCHOR_KEY, bounds),
+            &mut focus,
+        );
+        let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+        assert!(pruned.is_empty());
+        assert!(manager.stack().contains(POPOVER_KEY));
+        assert!(!manager.is_dismissed(POPOVER_KEY));
+
+        // 2. 次帧：锚点消失，sync_declared_overlays 返回被裁键并置 dismissed。
+        seen_keys.remove(&ANCHOR_KEY);
+        manager.open_declared(
+            OverlayEntry::popover(POPOVER_KEY, ANCHOR_KEY, bounds),
+            &mut focus,
+        );
+        let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+        assert_eq!(pruned, vec![POPOVER_KEY]);
+        assert!(!manager.stack().contains(POPOVER_KEY));
+        assert!(!manager.hub().contains(POPOVER_KEY));
+        assert!(manager.is_dismissed(POPOVER_KEY));
+
+        // 3. 第三帧：即使锚点短暂恢复，只要应用尚未停止声明，浮层不得静默复活。
+        seen_keys.insert(ANCHOR_KEY);
+        manager.open_declared(
+            OverlayEntry::popover(POPOVER_KEY, ANCHOR_KEY, bounds),
+            &mut focus,
+        );
+        let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+        assert!(pruned.is_empty());
+        assert!(!manager.stack().contains(POPOVER_KEY));
+        assert!(manager.is_dismissed(POPOVER_KEY));
+
+        // 4. 第四帧：应用响应 OverlayDismissed 停止声明后，dismissed 标记自动清除。
+        declared.remove(&POPOVER_KEY);
+        let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+        assert!(pruned.is_empty());
+        assert!(!manager.is_dismissed(POPOVER_KEY));
+
+        // 5. 第五帧：应用重新声明且锚点存在，浮层可正常再次打开。
+        declared.insert(POPOVER_KEY);
+        manager.open_declared(
+            OverlayEntry::popover(POPOVER_KEY, ANCHOR_KEY, bounds),
+            &mut focus,
+        );
+        let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+        assert!(pruned.is_empty());
+        assert!(manager.stack().contains(POPOVER_KEY));
+        assert!(!manager.is_dismissed(POPOVER_KEY));
     }
 }

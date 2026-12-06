@@ -33,8 +33,8 @@ use super::protocol::{
     ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
     CursorSnapshot, DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec,
     DndPayloadSpec, GestureOutcome, HoverOutcome, HoverRequest, InspectDiagnostic, InspectJson,
-    NodeQuerySpec, NodeSnapshot, ReproStep, ResizeOutcome, ResizeRequest, ScreenshotResult,
-    SemanticActionSpec, TreeSnapshot, WaitConditionSpec, encode_base64,
+    KeyOutcome, KeyRequest, NodeQuerySpec, NodeSnapshot, ReproStep, ResizeOutcome, ResizeRequest,
+    ScreenshotResult, SemanticActionSpec, TreeSnapshot, WaitConditionSpec, encode_base64,
 };
 
 /// 默认单次请求等待 UI 线程回执的超时时间。
@@ -93,6 +93,8 @@ pub(crate) enum BridgeCommand {
     Clipboard { request: ClipboardRequest },
     /// 运行期动态调整逻辑视口尺寸与 DPI 缩放比。
     Resize { request: ResizeRequest },
+    /// 顶层独立键盘按键注入（无需启动拖拽手势会话）。
+    Key { request: KeyRequest },
     /// 按需运行 `unbound-headless::Harness` 7 条几何规则并导出结构化体检快照。
     Inspect,
 }
@@ -122,6 +124,7 @@ pub(crate) enum BridgeResponse {
     Cursor(CursorSnapshot),
     Clipboard(ClipboardOutcome),
     Resize(ResizeOutcome),
+    Key(KeyOutcome),
     Inspect(InspectJson),
     Error(String),
 }
@@ -226,6 +229,7 @@ impl ControlBridgeHandle {
         }
 
         while let Ok(item) = self.rx.try_recv() {
+            let is_resize = matches!(item.command, BridgeCommand::Resize { .. });
             let mut state = self
                 .state
                 .lock()
@@ -245,6 +249,11 @@ impl ControlBridgeHandle {
             let _ = gestures.poll_lease(runtime, clock);
             drop(state);
             let _ = item.reply.send(response);
+            // 视口尺寸或缩放比变化后立即交还宿主循环，确保离屏渲染目标先完成重建与重绘，
+            // 再处理同一批次后续可能到达的 `Screenshot` 请求。
+            if is_resize {
+                break;
+            }
         }
     }
 
@@ -423,7 +432,7 @@ fn execute_bridge_command<A: Application>(
                 }
                 std::thread::sleep(Duration::from_millis(16));
                 let _ = runtime.tick(1.0 / 60.0);
-                let _ = runtime.frame(0.0);
+                let _ = runtime.step_logic_frame(0.0);
             }
         }
         BridgeCommand::ListCommands => {
@@ -627,7 +636,7 @@ fn execute_bridge_command<A: Application>(
             } = state;
             let report = clock.advance_ms_with(ms, |dt| {
                 let _ = runtime.tick(dt);
-                let _ = runtime.frame(0.0);
+                let _ = runtime.step_logic_frame(0.0);
             });
             let expired_gesture = gestures.poll_lease(runtime, clock);
             BridgeResponse::ClockAdvance(ClockAdvanceOutcome {
@@ -686,7 +695,7 @@ fn execute_bridge_command<A: Application>(
             if request.hold_ms > 0 {
                 let _ = state.clock.advance_ms_with(request.hold_ms, |dt| {
                     let _ = runtime.tick(dt);
-                    let _ = runtime.frame(0.0);
+                    let _ = runtime.step_logic_frame(0.0);
                 });
             }
             let settled_frames = if request.settle && !state.gestures.is_active() {
@@ -786,6 +795,35 @@ fn execute_bridge_command<A: Application>(
                 logical_size: [logical.x, logical.y],
                 physical_size: [phys_w, phys_h],
                 scale_factor: runtime.context().os_scale,
+                settled_frames,
+            })
+        }
+        BridgeCommand::Key { request } => {
+            let app_key = match crate::gesture::parse_gesture_key(&request.key) {
+                Ok(key) => key,
+                Err(err) => return BridgeResponse::Error(err),
+            };
+            if let Some(sink) = repro_sink {
+                let idx = sink.len();
+                sink.push(ReproStep {
+                    index: idx,
+                    kind: "key".to_owned(),
+                    payload: serde_json::to_value(&request).unwrap_or(serde_json::Value::Null),
+                    window_id,
+                });
+            }
+            let modifiers = request.modifiers.to_modifiers();
+            let _ = runtime.key(app_key, true, modifiers);
+            let _ = runtime.key(app_key, false, modifiers);
+            let settled_frames = if request.settle && !state.gestures.is_active() {
+                settle_runtime(runtime, true)
+            } else {
+                0
+            };
+            BridgeResponse::Key(KeyOutcome {
+                ok: true,
+                key: request.key,
+                modifiers: request.modifiers,
                 settled_frames,
             })
         }
@@ -1060,7 +1098,7 @@ pub fn settle_runtime<A: Application>(
     let dt = 1.0 / 60.0;
     if force_at_least_one {
         let _ = runtime.tick(dt);
-        let report = runtime.frame(0.0);
+        let report = runtime.step_logic_frame(0.0);
         frames += 1;
         if report.dirty == DirtyFlags::NONE {
             return frames;
@@ -1068,7 +1106,7 @@ pub fn settle_runtime<A: Application>(
     }
     while frames < MAX_SETTLE_FRAMES {
         let dirty = runtime.tick(dt);
-        let report = runtime.frame(0.0);
+        let report = runtime.step_logic_frame(0.0);
         frames += 1;
         if dirty == DirtyFlags::NONE && report.dirty == DirtyFlags::NONE {
             break;
@@ -1312,7 +1350,7 @@ fn perform_semantic_action<A: Application>(
             let center = require_enabled_center(runtime.semantics(), *node)?;
             click_point(runtime, center);
             let _ = runtime.tick(1.0 / 60.0);
-            let _ = runtime.frame(0.0);
+            let _ = runtime.step_logic_frame(0.0);
             let tree = snapshot_tree(runtime.semantics());
             let opt_node = tree
                 .nodes

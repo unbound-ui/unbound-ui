@@ -24,7 +24,7 @@ use unbound_widgets::navigation_view::{
     NavigationViewPaneDisplayMode, NavigationViewRowKind, NavigationViewState,
     NavigationViewTitleBarSync, emit_navigation_view, navigation_view_row_node,
 };
-use unbound_widgets::overlay::{Placement, place_anchored_popup};
+use unbound_widgets::overlay::Placement;
 use unbound_widgets::primitive::{glyphs as emit_glyphs, surface};
 use unbound_widgets::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use unbound_widgets::scroll::{ScrollbarAxis, scrollbar_thumb_node, scrollbar_track_node};
@@ -2438,7 +2438,7 @@ impl GalleryApp {
                     let desc = self.search_box_desc();
                     let total = self.state.search.inner.resolve_items(&desc).len();
                     let total_h = total as f32 * desc.row_height.max(1.0);
-                    let list_h = (desc.max_popup_height - SEARCH_BOX_POPUP_PADDING * 2.0)
+                    let list_h = (bounds.height() - SEARCH_BOX_POPUP_PADDING * 2.0)
                         .max(desc.row_height.max(1.0));
                     let max_scroll = (total_h - list_h).max(0.0);
                     let next =
@@ -7584,18 +7584,22 @@ fn emit_showcase_search_box(
         let resolved: Vec<ResolvedSearchItem> = state.search.inner.resolve_items(desc);
         let row_h = desc.row_height.max(1.0);
         let total_content_height = resolved.len() as f32 * row_h;
-        let natural_popup_height = (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0)
-            .max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0);
-        let popup_height = natural_popup_height.min(
-            desc.max_popup_height
-                .max(row_h + SEARCH_BOX_POPUP_PADDING * 2.0),
-        );
+        let single_row_h = row_h + SEARCH_BOX_POPUP_PADDING * 2.0;
+        let natural_popup_height =
+            (total_content_height + SEARCH_BOX_POPUP_PADDING * 2.0).max(single_row_h);
+        let popup_height = match desc.max_popup_height {
+            Some(limit) => natural_popup_height.min(limit.max(single_row_h)),
+            None => natural_popup_height,
+        };
+        let min_popup_height = (row_h * 3.0 + SEARCH_BOX_POPUP_PADDING * 2.0).min(popup_height);
         let popup_width = desc.rect.width().max(desc.min_popup_width);
-        let placed: unbound_widgets::PlacedPopup = place_anchored_popup(
+        let placed: unbound_widgets::PlacedPopup = unbound_widgets::place_adaptive_popup(
             desc.rect,
             Vec2::new(popup_width, popup_height),
+            Vec2::new(popup_width, min_popup_height),
             viewport,
             Placement::BottomStart,
+            unbound_widgets::TOOLTIP_VIEWPORT_MARGIN,
         );
         let list_viewport = Rect::new(
             placed.rect.origin.x + SEARCH_BOX_POPUP_PADDING,

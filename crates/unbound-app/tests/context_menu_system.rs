@@ -500,3 +500,294 @@ fn tree_view_row_and_toggle_right_click_keeps_context_menu_alive_and_dismisses_o
     assert!(!rt.overlays().stack().contains(TREE_ROW_MENU_KEY));
     assert!(!rt.app().menu_state.is_open());
 }
+
+const TRANSIENT_HOST_KEY: u64 = 0x7201;
+const TRANSIENT_CHILD_KEY: u64 = 0x7202;
+const TRANSIENT_MENU_KEY: u64 = 0x7203;
+
+struct TransientHoverMenuApp {
+    service: ContextMenuService,
+    last_context_node: Option<u64>,
+    dismissed_count: usize,
+    activated_count: usize,
+}
+
+impl TransientHoverMenuApp {
+    fn new() -> Self {
+        Self {
+            service: ContextMenuService::new(),
+            last_context_node: None,
+            dismissed_count: 0,
+            activated_count: 0,
+        }
+    }
+}
+
+impl Application for TransientHoverMenuApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) {}
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+        let show_transient = matches!(
+            view.ctx.hovered,
+            Some(TRANSIENT_HOST_KEY | TRANSIENT_CHILD_KEY)
+        );
+        view.button(
+            TRANSIENT_HOST_KEY,
+            ButtonDesc::new(Rect::new(20.0, 20.0, 220.0, 48.0), "Host"),
+        );
+        if show_transient {
+            view.button(
+                TRANSIENT_CHILD_KEY,
+                ButtonDesc::new(Rect::new(20.0, 76.0, 120.0, 32.0), "Transient"),
+            );
+        }
+        let viewport = view.viewport_rect();
+        if let Some(desc) = self.service.current_desc(200.0, 320.0, viewport) {
+            view.context_menu(TRANSIENT_MENU_KEY, desc, self.service.state());
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::ContextMenu { node, pos } => {
+                self.last_context_node = Some(node);
+                let items = vec![
+                    MenuItem::action("Inspect").with_id("transient.inspect"),
+                    MenuItem::action("Remove").with_id("transient.remove"),
+                ];
+                let _ = self.service.open(pos, node, None, items);
+                return EventOutcome::stopping(DirtyFlags::ALL);
+            }
+            AppEvent::ContextMenuAction { menu, path } if menu == TRANSIENT_MENU_KEY => {
+                let token = self.service.session_token();
+                if let Some(MenuInteraction::Activated { id, .. }) =
+                    self.service.activate_by_path(&path, token)
+                {
+                    if id.as_str() == "transient.inspect" {
+                        self.activated_count += 1;
+                    }
+                    return EventOutcome::stopping(DirtyFlags::ALL);
+                }
+            }
+            AppEvent::OverlayDismissed { node } if node == TRANSIENT_MENU_KEY => {
+                self.dismissed_count += 1;
+                let _ = self.service.dismiss(ContextMenuDismissReason::ClickOutside);
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            _ => {}
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+}
+
+#[test]
+fn transient_hover_child_right_click_context_menu_does_not_flicker_and_activates_item() {
+    let mut rt = AppRuntime::new(TransientHoverMenuApp::new(), Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
+
+    // 1. 初始未悬停时，瞬态子节点尚未挂载。
+    assert!(!rt.scene().node_spans.contains_key(&TRANSIENT_CHILD_KEY));
+
+    // 2. 悬停宿主按钮使瞬态子节点挂载。
+    let (host_start, _) = rt.scene().node_spans[&TRANSIENT_HOST_KEY];
+    let host_prim = rt.scene().primitives[host_start as usize];
+    let host_pos = Vec2::new(
+        host_prim.local_pos[0] + host_prim.size[0] * 0.5,
+        host_prim.local_pos[1] + host_prim.size[1] * 0.5,
+    );
+    rt.pointer_move(host_pos);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.router().hover(), Some(TRANSIENT_HOST_KEY));
+    assert!(
+        rt.scene().node_spans.contains_key(&TRANSIENT_CHILD_KEY),
+        "hovering host must mount transient child"
+    );
+
+    // 3. 移至瞬态子节点并右键打开上下文菜单。
+    let (child_start, _) = rt.scene().node_spans[&TRANSIENT_CHILD_KEY];
+    let child_prim = rt.scene().primitives[child_start as usize];
+    let child_pos = Vec2::new(
+        child_prim.local_pos[0] + child_prim.size[0] * 0.5,
+        child_prim.local_pos[1] + child_prim.size[1] * 0.5,
+    );
+    rt.pointer_move(child_pos);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.router().hover(), Some(TRANSIENT_CHILD_KEY));
+
+    rt.pointer_down(child_pos, PointerButton::Right);
+    rt.pointer_up(child_pos, PointerButton::Right);
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(rt.app().last_context_node, Some(TRANSIENT_CHILD_KEY));
+    assert!(rt.app().service.is_open());
+    assert!(rt.has_active_context_menu());
+    assert!(rt.overlays().stack().contains(TRANSIENT_MENU_KEY));
+    assert_eq!(rt.app().dismissed_count, 0);
+
+    let level_rects = rt.context_menu_level_rects(TRANSIENT_MENU_KEY);
+    assert!(
+        !level_rects.is_empty(),
+        "context menu must expose mounted level rect"
+    );
+    let menu_rect = level_rects[0];
+    let first_item_y = menu_rect.origin.y + 4.0 + 16.0;
+
+    // 4. 指针移入菜单项并连续推进多帧：瞬态子节点卸载，但菜单每帧稳定存活且零意外关闭。
+    for step in 0..5u32 {
+        let move_pos = Vec2::new(menu_rect.origin.x + 24.0 + step as f32 * 8.0, first_item_y);
+        rt.pointer_move(move_pos);
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+
+        assert!(
+            !rt.scene().node_spans.contains_key(&TRANSIENT_CHILD_KEY),
+            "transient child should unmount after pointer leaves host/child onto menu"
+        );
+        assert!(
+            rt.has_active_context_menu(),
+            "context menu must stay active without flickering on frame {step}"
+        );
+        assert!(
+            rt.overlays().stack().contains(TRANSIENT_MENU_KEY),
+            "context menu overlay must remain mounted on frame {step}"
+        );
+        assert!(
+            rt.app().service.is_open(),
+            "context menu service must stay open on frame {step}"
+        );
+        assert_eq!(
+            rt.app().dismissed_count,
+            0,
+            "context menu must not receive unexpected OverlayDismissed on frame {step}"
+        );
+    }
+
+    // 5. 点击首项可正常激活并收起菜单。
+    let click_pos = Vec2::new(menu_rect.origin.x + 60.0, first_item_y);
+    rt.pointer_move(click_pos);
+    rt.pointer_down(click_pos, PointerButton::Left);
+    rt.pointer_up(click_pos, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(rt.app().activated_count, 1);
+    assert!(!rt.app().service.is_open());
+    assert!(!rt.overlays().stack().contains(TRANSIENT_MENU_KEY));
+}
+
+const POPOVER_ANCHOR_KEY: u64 = 0x7301;
+const POPOVER_OVERLAY_KEY: u64 = 0x7302;
+const POPOVER_BODY_KEY: u64 = 0x7303;
+
+struct AnchoredPopoverApp {
+    show_anchor: bool,
+    popover_open: bool,
+    dismissed_nodes: Vec<u64>,
+}
+
+impl Application for AnchoredPopoverApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) {}
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+        if self.show_anchor {
+            view.button(
+                POPOVER_ANCHOR_KEY,
+                ButtonDesc::new(Rect::new(20.0, 20.0, 96.0, 32.0), "Anchor"),
+            );
+        }
+        if self.popover_open {
+            view.popover(
+                POPOVER_OVERLAY_KEY,
+                POPOVER_ANCHOR_KEY,
+                unbound_widgets::PopoverDesc::new(
+                    Rect::new(20.0, 20.0, 96.0, 32.0),
+                    view.viewport_rect(),
+                    Vec2::new(160.0, 90.0),
+                ),
+                |pop| {
+                    pop.spacer(POPOVER_BODY_KEY);
+                },
+            );
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        if let AppEvent::OverlayDismissed { node } = event {
+            self.dismissed_nodes.push(node);
+            if node == POPOVER_OVERLAY_KEY {
+                self.popover_open = false;
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+}
+
+#[test]
+fn anchored_popover_anchor_unmount_dispatches_overlay_dismissed_and_reopens_cleanly() {
+    let mut rt = AppRuntime::new(
+        AnchoredPopoverApp {
+            show_anchor: true,
+            popover_open: true,
+            dismissed_nodes: Vec::new(),
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    rt.frame(0.0);
+
+    assert!(rt.overlays().stack().contains(POPOVER_OVERLAY_KEY));
+    assert!(rt.app().popover_open);
+    assert!(rt.app().dismissed_nodes.is_empty());
+
+    // 卸载锚点后，Popover 应被裁剪并同步向应用派发 OverlayDismissed 回执。
+    rt.application_mut().show_anchor = false;
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    assert!(
+        !rt.overlays().stack().contains(POPOVER_OVERLAY_KEY),
+        "popover must be pruned when its anchor unmounts"
+    );
+    assert_eq!(
+        rt.app().dismissed_nodes,
+        vec![POPOVER_OVERLAY_KEY],
+        "anchor pruning must dispatch OverlayDismissed to keep app state synchronized"
+    );
+    assert!(
+        !rt.app().popover_open,
+        "app popover state must clear upon receiving OverlayDismissed"
+    );
+
+    // 推进一帧让应用停止声明后的同步流程清除 dismissed 标记，且不得重复派发回执。
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.overlays().is_dismissed(POPOVER_OVERLAY_KEY),
+        "dismissed flag must clear once app stops declaring the popover"
+    );
+    assert_eq!(rt.app().dismissed_nodes, vec![POPOVER_OVERLAY_KEY]);
+
+    // 锚点恢复并重新打开 Popover，验证未陷入僵尸态。
+    rt.application_mut().show_anchor = true;
+    rt.application_mut().popover_open = true;
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    assert!(
+        rt.overlays().stack().contains(POPOVER_OVERLAY_KEY),
+        "popover must reopen cleanly after anchor returns"
+    );
+    assert!(!rt.overlays().is_dismissed(POPOVER_OVERLAY_KEY));
+}

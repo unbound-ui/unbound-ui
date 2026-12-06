@@ -756,6 +756,34 @@ pub struct ResizeOutcome {
     pub settled_frames: u32,
 }
 
+/// 顶层独立键盘按键注入请求（`POST /key` 与 MCP `key`）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyRequest {
+    /// 按键名称（如 `"PageDown"`、`"Escape"`、`"Tab"`、`"Enter"`、`"a"`、`"F5"` 等）。
+    pub key: String,
+    /// 可选修饰键状态（默认全为 `false`）。
+    #[serde(default)]
+    pub modifiers: DragModifiersSnapshot,
+    /// 按键注入后是否执行 `settle` 帧稳定化（默认 `true`）。
+    #[serde(default = "default_true")]
+    pub settle: bool,
+}
+
+/// 顶层独立键盘按键注入回执（`POST /key` 与 MCP `key`）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyOutcome {
+    /// 是否执行成功。
+    pub ok: bool,
+    /// 已注入的按键名称。
+    pub key: String,
+    /// 生效的修饰键状态快照。
+    pub modifiers: DragModifiersSnapshot,
+    /// 稳定化推进帧数。
+    pub settled_frames: u32,
+}
+
 /// 单条无头布局几何断言违规诊断（`unbound-headless::Diagnostic` 的序列化投影）。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

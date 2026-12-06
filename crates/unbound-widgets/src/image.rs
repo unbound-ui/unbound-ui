@@ -8,12 +8,13 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_asset::AssetId;
 pub use unbound_gpu::data::{ExternalTextureFilter, ImageChannelMask};
-use unbound_gpu::data::{GpuPayload, PrimType, SubElement};
+use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::primitive::instance;
+use crate::tiling::TilingMode;
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
 /// 可点击图像的命中测试层级。
@@ -223,6 +224,20 @@ pub struct ImageDesc {
     /// 为 `true` 时，[`Self::natural_size`] 仍表示正向逻辑宽高，布局拟合均按逻辑宽高计算目标矩形，
     /// 并在发射图元时将逻辑采样区映射回存储 UV 空间、置位 `IMAGE_FLAG_ROTATE_CCW90` 由片元着色器零拷贝逆时针 90° 旋正。
     pub pre_rotated_cw90: bool,
+    /// 绕图元中心顺时针旋转角（弧度，默认 `0.0`）。
+    pub rotation: f32,
+    /// 水平镜像翻转标志（默认 `false`）。
+    pub flip_x: bool,
+    /// 垂直镜像翻转标志（默认 `false`）。
+    pub flip_y: bool,
+    /// 整体不透明度（范围 `0.0..=1.0`，默认 `1.0`）。
+    pub opacity: f32,
+    /// 无限平铺模式（默认 [`TilingMode::None`]）。
+    pub tiling_mode: TilingMode,
+    /// 可选平铺可见裁剪视口（`None` 时退化为图元自身包围盒）。
+    pub tiling_viewport: Option<Rect>,
+    /// 可选基准单瓦片矩形（`None` 时退化为图元自身包围盒）。
+    pub tile_rect: Option<Rect>,
 }
 
 impl ImageDesc {
@@ -251,6 +266,13 @@ impl ImageDesc {
             interactive: false,
             placeholder_when_unresolved: true,
             pre_rotated_cw90: false,
+            rotation: 0.0,
+            flip_x: false,
+            flip_y: false,
+            opacity: 1.0,
+            tiling_mode: TilingMode::None,
+            tiling_viewport: None,
+            tile_rect: None,
         }
     }
 
@@ -366,6 +388,55 @@ impl ImageDesc {
         self.pre_rotated_cw90 = pre_rotated;
         self
     }
+
+    /// 设置绕图元中心的顺时针旋转角（弧度）。
+    #[must_use]
+    pub fn with_rotation(mut self, rotation: f32) -> Self {
+        self.rotation = rotation;
+        self
+    }
+
+    /// 设置水平镜像翻转。
+    #[must_use]
+    pub fn with_flip_x(mut self, flip_x: bool) -> Self {
+        self.flip_x = flip_x;
+        self
+    }
+
+    /// 设置垂直镜像翻转。
+    #[must_use]
+    pub fn with_flip_y(mut self, flip_y: bool) -> Self {
+        self.flip_y = flip_y;
+        self
+    }
+
+    /// 设置整体不透明度（范围 `0.0..=1.0`）。
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
+    /// 设置无限平铺模式。
+    #[must_use]
+    pub fn with_tiling_mode(mut self, tiling_mode: TilingMode) -> Self {
+        self.tiling_mode = tiling_mode;
+        self
+    }
+
+    /// 设置平铺可见裁剪视口。
+    #[must_use]
+    pub fn with_tiling_viewport(mut self, viewport: Rect) -> Self {
+        self.tiling_viewport = Some(viewport);
+        self
+    }
+
+    /// 设置平铺基准单瓦片矩形。
+    #[must_use]
+    pub fn with_tile_rect(mut self, tile_rect: Rect) -> Self {
+        self.tile_rect = Some(tile_rect);
+        self
+    }
 }
 
 /// 绑定了身份标识的图像。
@@ -455,6 +526,28 @@ fn emit_image_inner(
                 mapped_sample.width() * image.uv.width(),
                 mapped_sample.height() * image.uv.height(),
             );
+            // `rotate_ccw90` 下着色器先做 `vec2(1.0 - tile.y, tile.x)` 再 `mix(p0, p1)`，
+            // 故逻辑水平/垂直翻转需交叉映射到存储 UV 的 V/U 轴。
+            let (uv_flip_u, uv_flip_v) = if rotate_ccw90 {
+                (desc.flip_y, desc.flip_x)
+            } else {
+                (desc.flip_x, desc.flip_y)
+            };
+            let (u0, u1) = if uv_flip_u {
+                (uv.max().x, uv.origin.x)
+            } else {
+                (uv.origin.x, uv.max().x)
+            };
+            let (v0, v1) = if uv_flip_v {
+                (uv.max().y, uv.origin.y)
+            } else {
+                (uv.origin.y, uv.max().y)
+            };
+            let opacity = if desc.opacity.is_finite() {
+                desc.opacity.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             let mut primitive = instance(
                 fit.rect,
                 desc.radius,
@@ -467,11 +560,12 @@ fn emit_image_inner(
                 desc.z,
             );
             primitive.border_token_or_tex = image.layer;
+            primitive.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(desc.z, opacity);
             primitives.push(primitive);
             payloads.push(
                 GpuPayload::image_sampled(
-                    [uv.origin.x, uv.origin.y],
-                    [uv.max().x, uv.max().y],
+                    [u0, v0],
+                    [u1, v1],
                     desc.channel_mask,
                     desc.enable_alpha,
                     desc.filter,
@@ -518,7 +612,12 @@ fn emit_image_inner(
 
     // 纹理图元将边框槽位用于传递纹理层索引，因此边框作为带相同圆角的独立描边绘制在上方。
     if desc.border_width > 0.0 && desc.border_color != Token::NONE {
-        primitives.push(instance(
+        let opacity = if desc.opacity.is_finite() {
+            desc.opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let mut border = instance(
             bounds,
             desc.radius,
             Token::NONE,
@@ -528,7 +627,9 @@ fn emit_image_inner(
             PrimType::RoundedRect,
             SubElement::Border,
             desc.z,
-        ));
+        );
+        border.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(desc.z, opacity);
+        primitives.push(border);
     }
 
     let hit = (desc.interactive && !state.disabled).then(|| {
@@ -878,7 +979,6 @@ mod tests {
         assert_eq!(output.payloads[0].p1, [0.5, 0.25]);
     }
 
-
     #[test]
     fn image_channel_mask_and_enable_alpha_encode_into_payload_flags() {
         let desc = ImageDesc::new(box_rect(), Vec2::new(64.0, 64.0), 3)
@@ -891,5 +991,44 @@ mod tests {
             output.payloads[0].flags,
             (ImageChannelMask::Alpha as u32) | unbound_gpu::data::IMAGE_FLAG_DISABLE_ALPHA
         );
+    }
+
+    #[test]
+    fn image_flip_and_opacity_encode_into_uv_and_z_opacity() {
+        let desc = ImageDesc::new(box_rect(), Vec2::new(100.0, 100.0), 4)
+            .with_fit(ObjectFit::Fill)
+            .with_flip_x(true)
+            .with_flip_y(false)
+            .with_opacity(0.5);
+        let out = emit_image(8, &desc, ControlState::default());
+        assert_eq!(out.primitives.len(), 1);
+        assert!((out.primitives[0].opacity() - 0.5).abs() < 1e-3);
+        assert_eq!(out.payloads[0].p0, [1.0, 0.0]);
+        assert_eq!(out.payloads[0].p1, [0.0, 1.0]);
+
+        // 顺时针 90° 预旋转纹理下，逻辑 `flip_x` 必须映射到 V 轴翻转，逻辑 `flip_y` 映射到 U 轴翻转。
+        let rotated_desc = ImageDesc::new(box_rect(), Vec2::new(100.0, 100.0), 4)
+            .with_fit(ObjectFit::Fill)
+            .with_pre_rotated_cw90(true)
+            .with_flip_x(true)
+            .with_flip_y(false)
+            .with_rotation(0.25)
+            .with_tiling_mode(TilingMode::Mirror)
+            .with_tiling_viewport(Rect::new(0.0, 0.0, 400.0, 300.0))
+            .with_tile_rect(Rect::new(10.0, 20.0, 80.0, 80.0));
+        assert_eq!(rotated_desc.rotation, 0.25);
+        assert_eq!(rotated_desc.tiling_mode, TilingMode::Mirror);
+        assert_eq!(
+            rotated_desc.tiling_viewport,
+            Some(Rect::new(0.0, 0.0, 400.0, 300.0))
+        );
+        assert_eq!(
+            rotated_desc.tile_rect,
+            Some(Rect::new(10.0, 20.0, 80.0, 80.0))
+        );
+        let out_rot = emit_image(9, &rotated_desc, ControlState::default());
+        assert!(out_rot.payloads[0].image_rotate_ccw90());
+        assert_eq!(out_rot.payloads[0].p0, [0.0, 1.0]);
+        assert_eq!(out_rot.payloads[0].p1, [1.0, 0.0]);
     }
 }

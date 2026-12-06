@@ -800,10 +800,10 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
         .cloned()
         .expect("expanded overflowing Left pane must emit track hit");
     assert!(
-        (track_hit.bounds.max().x - (active_pane.max().x - SCROLLBAR_EDGE_INSET)).abs() < 1e-3,
-        "scrollbar track right edge {} must align to active_pane.max().x - EDGE_INSET ({})",
+        (track_hit.bounds.max().x - active_pane.max().x).abs() < 1e-3,
+        "scrollbar track right edge {} must align to active_pane.max().x ({})",
         track_hit.bounds.max().x,
-        active_pane.max().x - SCROLLBAR_EDGE_INSET
+        active_pane.max().x
     );
     let exp_len = expanded_out.output.primitives.len();
     let idle_thumb_prim = &expanded_out.output.primitives[exp_len - 2];
@@ -827,11 +827,7 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
         .iter()
         .find(|h| h.node == track_node)
         .expect("mid-transition pane must still emit scrollbar track hit");
-    assert!(
-        (mid_track.bounds.max().x - (mid_out.layout.pane_rect.max().x - SCROLLBAR_EDGE_INSET))
-            .abs()
-            < 1e-3
-    );
+    assert!((mid_track.bounds.max().x - mid_out.layout.pane_rect.max().x).abs() < 1e-3);
 
     // 2. 紧凑折叠态（pane_expand_progress <= 0.01）：默认静止且未悬停时自动隐藏滚动条（0 命中区）。
     state.set_animations_enabled(false, &desc);
@@ -866,10 +862,7 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
         .cloned()
         .expect("hovering compact pane must reveal scrollbar track hit");
     assert!(
-        (compact_track.bounds.max().x
-            - (compact_pane_hov.layout.pane_rect.max().x - SCROLLBAR_EDGE_INSET))
-            .abs()
-            < 1e-3
+        (compact_track.bounds.max().x - compact_pane_hov.layout.pane_rect.max().x).abs() < 1e-3
     );
 
     // 悬停到紧凑折叠态滚动条热区：展开为 6px 粗滑块 + 半透明轨道胶囊。

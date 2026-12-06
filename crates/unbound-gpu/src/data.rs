@@ -531,6 +531,12 @@ pub const IMAGE_FLAG_HALO_UV: u32 = 1 << 7;
 /// [`GpuPayload::flags`] 第 8 位：置位时在片元着色器中对图像采样坐标执行逆时针 90° 还原（用于顺时针 90° 预旋转纹理）。
 pub const IMAGE_FLAG_ROTATE_CCW90: u32 = 1 << 8;
 
+/// [`GpuPayload::flags`] 第 9..=10 位：图像采样 UV 寻址模式位移（`0 = ClampToEdge`, `1 = Repeat`, `2 = MirroredRepeat`）。
+pub const IMAGE_ADDRESS_MODE_SHIFT: u32 = 9;
+
+/// [`GpuPayload::flags`] 第 9..=10 位：图像采样 UV 寻址模式掩码。
+pub const IMAGE_ADDRESS_MODE_MASK: u32 = 0x3 << IMAGE_ADDRESS_MODE_SHIFT;
+
 /// 统一 7 档图像采样重建滤波模式。
 ///
 /// 供 `unbound-gpu`、`ExternalTextureDesc` 与 `Draw2dCommand::ExternalImage` 共享，
@@ -919,6 +925,27 @@ impl GpuPayload {
     #[must_use]
     pub const fn image_rotate_ccw90(&self) -> bool {
         (self.flags & IMAGE_FLAG_ROTATE_CCW90) != 0
+    }
+
+    /// 为图像载荷写入 UV 寻址模式（用于片元着色器手动纹素采样与高阶重建核边界折叠）。
+    #[inline]
+    #[must_use]
+    pub const fn with_image_address_mode(
+        mut self,
+        mode: crate::pipeline::TextureAddressMode,
+    ) -> Self {
+        let bits = (mode.as_u8() as u32 & 0x3) << IMAGE_ADDRESS_MODE_SHIFT;
+        self.flags = (self.flags & !IMAGE_ADDRESS_MODE_MASK) | bits;
+        self
+    }
+
+    /// 解码图像载荷中的 UV 寻址模式。
+    #[inline]
+    #[must_use]
+    pub const fn image_address_mode(&self) -> crate::pipeline::TextureAddressMode {
+        crate::pipeline::TextureAddressMode::from_u8(
+            ((self.flags & IMAGE_ADDRESS_MODE_MASK) >> IMAGE_ADDRESS_MODE_SHIFT) as u8,
+        )
     }
 
     /// 构造程序化 SDF 网格载荷（次网格与主网格两级间距、线宽及颜色打包在同一 48B 载荷中）。
@@ -1624,6 +1651,52 @@ mod tests {
         assert!(!ExternalTextureFilter::Bilinear.is_shader_reconstructed());
         assert!(!ExternalTextureFilter::Nearest.is_shader_reconstructed());
         assert!(!ExternalTextureFilter::Trilinear.is_shader_reconstructed());
+    }
+
+    #[test]
+    fn image_address_mode_packs_into_payload_bits_9_to_10_without_crosstalk() {
+        use crate::pipeline::TextureAddressMode;
+
+        assert_eq!(IMAGE_ADDRESS_MODE_SHIFT, 9);
+        assert_eq!(IMAGE_ADDRESS_MODE_MASK, 0x3 << 9);
+        assert_eq!(IMAGE_ADDRESS_MODE_MASK & IMAGE_FILTER_MASK, 0);
+        assert_eq!(IMAGE_ADDRESS_MODE_MASK & IMAGE_FLAG_HALO_UV, 0);
+        assert_eq!(IMAGE_ADDRESS_MODE_MASK & IMAGE_FLAG_ROTATE_CCW90, 0);
+
+        let base = GpuPayload::image_sampled(
+            [0.0, 0.0],
+            [2.0, 2.0],
+            ImageChannelMask::Blue,
+            false,
+            ExternalTextureFilter::Lanczos3,
+            true,
+        )
+        .with_image_rotate_ccw90(true);
+        assert_eq!(base.image_address_mode(), TextureAddressMode::ClampToEdge);
+
+        for (mode, expected_bits) in [
+            (TextureAddressMode::ClampToEdge, 0u32),
+            (TextureAddressMode::Repeat, 1u32),
+            (TextureAddressMode::MirroredRepeat, 2u32),
+        ] {
+            let pl = base.with_image_address_mode(mode);
+            assert_eq!(
+                (pl.flags & IMAGE_ADDRESS_MODE_MASK) >> IMAGE_ADDRESS_MODE_SHIFT,
+                expected_bits
+            );
+            assert_eq!(pl.image_address_mode(), mode);
+            assert_eq!(pl.flags & 0x7, ImageChannelMask::Blue as u32);
+            assert_ne!(pl.flags & IMAGE_FLAG_DISABLE_ALPHA, 0);
+            assert_eq!(pl.image_filter(), ExternalTextureFilter::Lanczos3);
+            assert!(pl.image_has_halo_uv());
+            assert!(pl.image_rotate_ccw90());
+        }
+
+        // 覆盖已有寻址模式时应清除旧位而不残留脏位。
+        let overwritten = base
+            .with_image_address_mode(TextureAddressMode::MirroredRepeat)
+            .with_image_address_mode(TextureAddressMode::Repeat);
+        assert_eq!(overwritten.image_address_mode(), TextureAddressMode::Repeat);
     }
 
     #[test]
