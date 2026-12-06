@@ -733,7 +733,7 @@ pub(crate) mod win32 {
                         }
                     }
                 }
-                WM_SETTEXT | WM_SETICON => pass_through_without_visible_style(hwnd, || unsafe {
+                WM_SETTEXT | WM_SETICON => pass_through_without_visible_style(hwnd, || {
                     DefSubclassProc(hwnd, msg, wparam, lparam)
                 }),
                 WM_SHOWWINDOW => {

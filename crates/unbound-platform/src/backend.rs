@@ -1197,7 +1197,7 @@ mod win32 {
                     unsafe {
                         crate::win32_frame::win32::pass_through_without_visible_style(
                             hwnd,
-                            || unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+                            || DefWindowProcW(hwnd, msg, wparam, lparam),
                         )
                     }
                 } else {
