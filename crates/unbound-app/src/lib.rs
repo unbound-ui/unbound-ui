@@ -11171,7 +11171,9 @@ impl<A: Application> AppRuntime<A> {
             };
             let node = region.to_a11y_node(resolved_bounds);
             self.collector.upsert_semantic(region.key, node);
-            self.collector.semantics.reparent(region.key, resolved_parent);
+            self.collector
+                .semantics
+                .reparent(region.key, resolved_parent);
         }
     }
 

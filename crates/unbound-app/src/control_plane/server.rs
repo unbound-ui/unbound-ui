@@ -758,7 +758,12 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
                     return Ok(());
                 }
             };
-            dispatch_window_json(&mut stream, state, &target, BridgeCommand::Hover { request });
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::Hover { request },
+            );
         }
         ("GET", "/cursor") => {
             let target = match query_window.as_deref().map(WindowTarget::parse).transpose() {

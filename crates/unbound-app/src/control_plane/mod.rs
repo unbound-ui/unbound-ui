@@ -662,9 +662,15 @@ fn run_headless_offscreen_control_host<A: Application>(
         gateway.record_repro_steps(step_repro);
 
         let phys = harness.runtime().context().physical_viewport();
-        let next_phys = (phys.x.round().max(1.0) as u32, phys.y.round().max(1.0) as u32);
+        let next_phys = (
+            phys.x.round().max(1.0) as u32,
+            phys.y.round().max(1.0) as u32,
+        );
         if next_phys != current_phys_size {
-            if harness.resize_renderer_only(next_phys.0, next_phys.1).is_ok() {
+            if harness
+                .resize_renderer_only(next_phys.0, next_phys.1)
+                .is_ok()
+            {
                 current_phys_size = next_phys;
                 if let Ok(img) = harness.render_frame(0.0) {
                     if let Ok(mut guard) = latest_frame.lock() {

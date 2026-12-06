@@ -1395,16 +1395,21 @@ mod tests {
 
     #[test]
     fn semantic_region_builder_preserves_geometry_z_index_and_tags() {
-        let region = SemanticRegion::new(42, Role::Document, "Canvas Surface", Rect::new(10.0, 20.0, 300.0, 400.0))
-            .with_parent(7)
-            .with_value("100%")
-            .with_description("Primary viewport region")
-            .with_space(SemanticRegionSpace::Viewport)
-            .with_z_index(12)
-            .with_tag("surface")
-            .with_tags(["interactive", "zoomable"])
-            .with_selected(true)
-            .with_disabled(false);
+        let region = SemanticRegion::new(
+            42,
+            Role::Document,
+            "Canvas Surface",
+            Rect::new(10.0, 20.0, 300.0, 400.0),
+        )
+        .with_parent(7)
+        .with_value("100%")
+        .with_description("Primary viewport region")
+        .with_space(SemanticRegionSpace::Viewport)
+        .with_z_index(12)
+        .with_tag("surface")
+        .with_tags(["interactive", "zoomable"])
+        .with_selected(true)
+        .with_disabled(false);
 
         assert_eq!(region.space, SemanticRegionSpace::Viewport);
         assert_eq!(region.parent_key, Some(7));
@@ -1421,7 +1426,12 @@ mod tests {
 
     #[test]
     fn semantic_region_unknown_role_falls_back_to_generic_container() {
-        let region = SemanticRegion::new(99, Role::Unknown, "Fallback", Rect::new(0.0, 0.0, 10.0, 10.0));
+        let region = SemanticRegion::new(
+            99,
+            Role::Unknown,
+            "Fallback",
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+        );
         let node = region.to_a11y_node(region.bounds);
         assert_eq!(node.role, Role::GenericContainer);
     }

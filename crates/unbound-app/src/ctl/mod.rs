@@ -1799,9 +1799,7 @@ fn parse_resize_args(args: &[String]) -> Result<ResizeRequest, String> {
     }
 
     let (Some(width), Some(height)) = (width, height) else {
-        return Err(
-            "usage: ctl resize <width> <height> [--scale <f32>] [--no-settle]".to_owned(),
-        );
+        return Err("usage: ctl resize <width> <height> [--scale <f32>] [--no-settle]".to_owned());
     };
 
     Ok(ResizeRequest {

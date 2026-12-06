@@ -1114,7 +1114,6 @@ fn dnd_inject_drives_virtual_platform_dnd_and_release_mode_rejects_403() {
     let _ = std::fs::remove_dir_all(dir_rel);
 }
 
-
 const CANVAS_HOST_KEY: u64 = 8100;
 const REGION_PAGE_KEY: u64 = 8101;
 const REGION_SELECTION_KEY: u64 = 8102;
@@ -1181,7 +1180,10 @@ impl Application for PrimitivesTestApp {
         let grab_rect = Rect::new(24.0, 24.0, 160.0, 44.0);
         let mut grab_btn = ButtonDesc::new(
             grab_rect,
-            format!("Viewport {:.0}x{:.0}", state.last_resize[0], state.last_resize[1]),
+            format!(
+                "Viewport {:.0}x{:.0}",
+                state.last_resize[0], state.last_resize[1]
+            ),
         );
         grab_btn.variant = ButtonVariant::Primary;
         let ctrl = ui.ctx.control_state(CURSOR_GRAB_KEY, false, false);
@@ -1273,10 +1275,7 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_ui = Arc::clone(&stop);
     let ui_thread = std::thread::spawn(move || {
-        let mut rt = AppRuntime::new(
-            PrimitivesTestApp::new(false, true),
-            Vec2::new(800.0, 600.0),
-        );
+        let mut rt = AppRuntime::new(PrimitivesTestApp::new(false, true), Vec2::new(800.0, 600.0));
         let _ = rt.frame(0.0);
         while !stop_ui.load(Ordering::Relaxed) {
             handle.drain(&mut rt, 1, None, None, None);
@@ -1297,7 +1296,9 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
         "/hover",
         Some(&addr),
         Some(&auth),
-        Some(&format!(r#"{{"node":{CURSOR_GRAB_KEY},"holdMs":64,"settle":true}}"#)),
+        Some(&format!(
+            r#"{{"node":{CURSOR_GRAB_KEY},"holdMs":64,"settle":true}}"#
+        )),
     );
     assert_eq!(st, 200, "hover failed: {hover_body}");
     let hover_json: Value = serde_json::from_str(&hover_body).expect("hover json");
@@ -1306,8 +1307,14 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
     assert_eq!(hover_json["cursor"]["kind"], json!("grab"));
 
     // 验证手势状态仍为非活跃（hover 不依赖 gesture begin）
-    let (st, gstat_body) =
-        raw_http_request(&addr, "GET", "/gesture/status", Some(&addr), Some(&auth), None);
+    let (st, gstat_body) = raw_http_request(
+        &addr,
+        "GET",
+        "/gesture/status",
+        Some(&addr),
+        Some(&auth),
+        None,
+    );
     assert_eq!(st, 200);
     let gstat: Value = serde_json::from_str(&gstat_body).expect("gesture status");
     assert_eq!(gstat["active"], json!(false));
@@ -1389,7 +1396,10 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
     assert_eq!(inspect_json["physicalViewport"], json!([1536.0, 1152.0]));
     assert_eq!(inspect_json["scaleFactor"], json!(1.5));
     assert_eq!(inspect_json["clean"], json!(true));
-    assert_eq!(inspect_json["diagnostics"].as_array().map_or(99, Vec::len), 0);
+    assert_eq!(
+        inspect_json["diagnostics"].as_array().map_or(99, Vec::len),
+        0
+    );
 
     let nodes = inspect_json["tree"]["nodes"]
         .as_array()
@@ -1456,7 +1466,10 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
         ),
     );
     assert_eq!(st, 200);
-    assert!(mcp_clip.contains("mcp-payload"), "unexpected mcp clipboard: {mcp_clip}");
+    assert!(
+        mcp_clip.contains("mcp-payload"),
+        "unexpected mcp clipboard: {mcp_clip}"
+    );
 
     let (st, mcp_inspect) = raw_http_request(
         &addr,
@@ -1464,7 +1477,9 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
         "/mcp",
         Some(&addr),
         Some(&auth),
-        Some(r#"{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"inspect","arguments":{}}}"#),
+        Some(
+            r#"{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"inspect","arguments":{}}}"#,
+        ),
     );
     assert_eq!(st, 200);
     assert!(
@@ -1485,18 +1500,17 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
             "set",
             "cli-text",
         ],
-        vec!["--addr", &addr, "--token", &token, "--json", "clipboard", "get"],
         vec![
             "--addr",
             &addr,
             "--token",
             &token,
             "--json",
-            "resize",
-            "900",
-            "640",
-            "--scale",
-            "1.0",
+            "clipboard",
+            "get",
+        ],
+        vec![
+            "--addr", &addr, "--token", &token, "--json", "resize", "900", "640", "--scale", "1.0",
         ],
         vec!["--addr", &addr, "--token", &token, "--json", "inspect"],
     ] {
@@ -1548,7 +1562,14 @@ fn hover_and_resize_error_boundaries_enforce_zero_silent_skip() {
     });
 
     // hover 缺少 node 与 target -> 必须显式报错
-    let (st, body) = raw_http_request(&addr, "POST", "/hover", Some(&addr), Some(&auth), Some("{}"));
+    let (st, body) = raw_http_request(
+        &addr,
+        "POST",
+        "/hover",
+        Some(&addr),
+        Some(&auth),
+        Some("{}"),
+    );
     assert_eq!(st, 400, "empty hover must fail: {body}");
 
     // hover 原始坐标未开 allowRawCoords -> 必须显式报错
@@ -1560,7 +1581,10 @@ fn hover_and_resize_error_boundaries_enforce_zero_silent_skip() {
         Some(&auth),
         Some(r#"{"target":{"kind":"rawWindowPoint","x":40.0,"y":40.0}}"#),
     );
-    assert_eq!(st, 400, "raw coords without allowRawCoords must fail: {body}");
+    assert_eq!(
+        st, 400,
+        "raw coords without allowRawCoords must fail: {body}"
+    );
     assert!(body.contains("allowRawCoords"), "unexpected error: {body}");
 
     // hover 开启 allowRawCoords 后允许原始坐标
@@ -1572,7 +1596,10 @@ fn hover_and_resize_error_boundaries_enforce_zero_silent_skip() {
         Some(&auth),
         Some(r#"{"target":{"kind":"rawWindowPoint","x":40.0,"y":40.0},"allowRawCoords":true}"#),
     );
-    assert_eq!(st, 200, "raw coords with allowRawCoords should succeed: {body}");
+    assert_eq!(
+        st, 200,
+        "raw coords with allowRawCoords should succeed: {body}"
+    );
 
     // hover 不存在的节点 -> 必须显式报错
     let (st, body) = raw_http_request(
@@ -1619,10 +1646,7 @@ fn semantic_region_zero_layout_overhead_and_inspect_detects_geometry_violations(
     let _ = rt_without.frame(0.0);
     let (_, rep_without) = rt_without.inspect_geometry();
 
-    let mut rt_with = AppRuntime::new(
-        PrimitivesTestApp::new(false, true),
-        Vec2::new(800.0, 600.0),
-    );
+    let mut rt_with = AppRuntime::new(PrimitivesTestApp::new(false, true), Vec2::new(800.0, 600.0));
     let _ = rt_with.frame(0.0);
     let (_, rep_with) = rt_with.inspect_geometry();
 
@@ -1659,10 +1683,7 @@ fn semantic_region_zero_layout_overhead_and_inspect_detects_geometry_violations(
     let stop = Arc::new(AtomicBool::new(false));
     let stop_ui = Arc::clone(&stop);
     let ui_thread = std::thread::spawn(move || {
-        let mut rt = AppRuntime::new(
-            PrimitivesTestApp::new(true, true),
-            Vec2::new(800.0, 600.0),
-        );
+        let mut rt = AppRuntime::new(PrimitivesTestApp::new(true, true), Vec2::new(800.0, 600.0));
         let _ = rt.frame(0.0);
         while !stop_ui.load(Ordering::Relaxed) {
             handle.drain(&mut rt, 1, None, None, None);

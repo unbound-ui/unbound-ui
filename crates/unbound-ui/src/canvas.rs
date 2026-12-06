@@ -492,10 +492,15 @@ mod semantic_region_tests {
         let mut atlas = IconAtlas::new(256, 256);
         let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
         canvas.register_semantic_region(
-            SemanticRegion::new(501, Role::Document, "Canvas Region", Rect::new(4.0, 8.0, 200.0, 120.0))
-                .with_space(SemanticRegionSpace::Viewport)
-                .with_z_index(5)
-                .with_tag("custom-drawn"),
+            SemanticRegion::new(
+                501,
+                Role::Document,
+                "Canvas Region",
+                Rect::new(4.0, 8.0, 200.0, 120.0),
+            )
+            .with_space(SemanticRegionSpace::Viewport)
+            .with_z_index(5)
+            .with_tag("custom-drawn"),
         );
         assert!(canvas.primitives.is_empty());
         assert_eq!(canvas.semantic_regions().len(), 1);
