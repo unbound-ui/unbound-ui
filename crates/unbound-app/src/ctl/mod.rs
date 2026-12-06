@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 use crate::control_plane::{
     ClipboardOutcome, ClipboardRequest, ControlStatus, CursorSnapshot, DndInjectSpec,
     DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, HoverOutcome, HoverRequest,
-    InspectJson, InstanceManifest, NodeSnapshot, ResizeOutcome, ResizeRequest, TreeSnapshot,
-    WindowSummary, decode_base64, list_active_manifests, remove_manifest, resolve_instances_dir,
-    select_manifest_with_path,
+    InspectJson, InstanceManifest, KeyOutcome, KeyRequest, NodeSnapshot, ResizeOutcome,
+    ResizeRequest, TreeSnapshot, WindowSummary, decode_base64, list_active_manifests,
+    remove_manifest, resolve_instances_dir, select_manifest_with_path,
 };
 use crate::gesture::{
     DragDiagnosticsSnapshot, DragModifiersSnapshot, GesturePointerButton, SemanticAnchor,
@@ -575,6 +575,43 @@ fn execute_ctl_subcommand(
                     outcome.physical_size[1],
                     outcome.scale_factor,
                     outcome.settled_frames,
+                );
+            }
+        }
+        "key" => {
+            let req = parse_key_args(tail).map_err(CtlCallError::from)?;
+            let mut body =
+                serde_json::to_value(&req).map_err(|e| format!("serialize key request: {e}"))?;
+            if let Some(ref w) = opts.window {
+                body["window"] = json!(w);
+            }
+            let val = http_call(endpoint, "POST", "/key", Some(&body))?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let outcome: KeyOutcome = serde_json::from_value(val)
+                    .map_err(|e| format!("invalid key response: {e}"))?;
+                let mut mods = Vec::new();
+                if outcome.modifiers.ctrl {
+                    mods.push("ctrl");
+                }
+                if outcome.modifiers.shift {
+                    mods.push("shift");
+                }
+                if outcome.modifiers.alt {
+                    mods.push("alt");
+                }
+                if outcome.modifiers.meta {
+                    mods.push("meta");
+                }
+                let mods_str = if mods.is_empty() {
+                    "none".to_owned()
+                } else {
+                    mods.join("+")
+                };
+                println!(
+                    "ok key={} modifiers={} frames={}",
+                    outcome.key, mods_str, outcome.settled_frames,
                 );
             }
         }
@@ -1810,6 +1847,62 @@ fn parse_resize_args(args: &[String]) -> Result<ResizeRequest, String> {
     })
 }
 
+/// 解析顶层 `ctl key <key> [--modifiers ctrl,shift,alt,meta] [--no-settle]` 参数。
+pub fn parse_key_args(args: &[String]) -> Result<KeyRequest, String> {
+    let mut key: Option<String> = None;
+    let mut modifiers = DragModifiersSnapshot::default();
+    let mut settle = true;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--modifiers" | "--mod" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or("--modifiers requires comma-separated names (e.g. ctrl,shift,alt)")?;
+                for token in raw.split([',', '+']) {
+                    match token.trim().to_ascii_lowercase().as_str() {
+                        "" => {}
+                        "ctrl" | "control" => modifiers.ctrl = true,
+                        "shift" => modifiers.shift = true,
+                        "alt" | "option" => modifiers.alt = true,
+                        "meta" | "super" | "cmd" | "win" => modifiers.meta = true,
+                        other => {
+                            return Err(format!(
+                                "unknown modifier `{other}` (expected ctrl, shift, alt, meta)"
+                            ));
+                        }
+                    }
+                }
+            }
+            "--no-settle" => settle = false,
+            other if other.starts_with('-') => {
+                return Err(format!("unknown key flag `{other}`"));
+            }
+            other if key.is_none() => {
+                key = Some(other.to_owned());
+            }
+            other => {
+                return Err(format!("unexpected extra key argument `{other}`"));
+            }
+        }
+        i += 1;
+    }
+
+    let Some(key) = key else {
+        return Err(
+            "usage: ctl key <key> [--modifiers ctrl,shift,alt,meta] [--no-settle]".to_owned(),
+        );
+    };
+
+    Ok(KeyRequest {
+        key,
+        modifiers,
+        settle,
+    })
+}
+
 fn print_node_line(node: &NodeSnapshot) {
     let val_part = if node.value.is_empty() {
         String::new()
@@ -1844,7 +1937,7 @@ fn print_usage() {
          \x20 dnd <inject-enter|inject-move|inject-drop|inject-leave|interrupt> [flags...]\n\
          \x20 clock advance --ms <N>\n\
          \x20 hover (--node <id> | --x <f32> --y <f32> --allow-raw-coords) [--hold-ms <ms>]\n\
-         \x20 cursor | clipboard [get|set <text>|clear] | resize <w> <h> [--scale <f32>] | inspect\n\
+         \x20 cursor | clipboard [get|set <text>|clear] | resize <w> <h> [--scale <f32>] | key <key> [--modifiers ctrl,shift,alt] [--no-settle] | inspect\n\
          \x20 drag status\n\
          \x20 cmd list | cmd run <command-id>\n\
          \x20 ext <app.method> [json-params]\n\

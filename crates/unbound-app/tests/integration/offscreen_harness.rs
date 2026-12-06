@@ -1126,3 +1126,251 @@ fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear()
         );
     }
 }
+
+/// 回归测试（S0）：高 DPI `ctl resize 1440 900 --scale 1.5` 经 `settle_runtime` 后，
+/// 离屏画布必须全物理像素区域完整渲染，右侧与底部不得残留空白/裁切区域。
+#[cfg(feature = "offscreen-test")]
+#[test]
+fn l3_offscreen_high_dpi_resize_after_settle_renders_full_physical_canvas() {
+    use unbound_app::control_plane::settle_runtime;
+    use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
+    use unbound_theme::ThemeKind;
+
+    struct FullCanvasMarkerApp;
+
+    impl Application for FullCanvasMarkerApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            use unbound_abi::RawNodeDesc;
+
+            let vp = ui.ctx.viewport;
+            let corner_w = 160.0_f32.min(vp.x);
+            let corner_h = 100.0_f32.min(vp.y);
+            let top_h = (vp.y - corner_h).max(0.0);
+            let left_w = (vp.x - corner_w).max(0.0);
+            // 上半区深色底板铺满整幅逻辑宽度
+            let bg_top = ButtonDesc::new(Rect::new(0.0, 0.0, vp.x, top_h), "")
+                .with_variant(ButtonVariant::Secondary);
+            ui.button(10, bg_top);
+            // 底部行：左侧深色底板 + 右下角 160x100 强调色块（流式布局严格落于视口内）
+            ui.container(12, RawNodeDesc::container().row(), |row| {
+                let bg_left = ButtonDesc::new(Rect::new(0.0, 0.0, left_w, corner_h), "")
+                    .with_variant(ButtonVariant::Secondary);
+                row.button(13, bg_left);
+                let corner = ButtonDesc::new(Rect::new(0.0, 0.0, corner_w, corner_h), "Corner")
+                    .with_variant(ButtonVariant::Primary);
+                row.button(11, corner);
+            });
+        }
+    }
+
+    let mut harness = match OffscreenTestHarness::try_new(FullCanvasMarkerApp, 800, 600) {
+        Ok(h) => h.with_on_before_render(|rt| {
+            rt.set_theme(ThemeKind::Dark);
+        }),
+        Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+            eprintln!("skipping L3 high-DPI resize test: {reason}");
+            return;
+        }
+        Err(err) => panic!("unexpected L3 init error: {err}"),
+    };
+
+    // 首帧在 800x600 @ 1.0 渲染。
+    let initial = harness.render_frame(0.0).expect("render initial 800x600");
+    assert_eq!((initial.width, initial.height), (800, 600));
+
+    // 模拟控制面 `ctl resize 1440 900 --scale 1.5`：先同步物理视口并走 `settle_runtime`，
+    // 再调用 `resize_renderer_only(2160, 1350)` 与 `render_frame(0.0)`。
+    let _ = harness
+        .runtime_mut()
+        .sync_physical_viewport(Vec2::new(2160.0, 1350.0), 1.5);
+    let _ = settle_runtime(harness.runtime_mut(), true);
+    harness
+        .resize_renderer_only(2160, 1350)
+        .expect("resize renderer to 2160x1350");
+
+    let resized = harness
+        .render_frame(0.0)
+        .expect("render resized 2160x1350 frame");
+    assert_eq!((resized.width, resized.height), (2160, 1350));
+
+    // 右侧与底部边缘采样点必须呈现深色背景而非纯白未绘制空白。
+    let right_edge_px = resized.pixel(2050, 450);
+    let bottom_edge_px = resized.pixel(1080, 1280);
+    assert_eq!(right_edge_px[3], 255, "right edge alpha must be opaque");
+    assert_eq!(bottom_edge_px[3], 255, "bottom edge alpha must be opaque");
+    assert!(
+        right_edge_px[0] < 180 && right_edge_px[1] < 180 && right_edge_px[2] < 180,
+        "right edge pixel must not be white/unrendered: {right_edge_px:?}"
+    );
+    assert!(
+        bottom_edge_px[0] < 180 && bottom_edge_px[1] < 180 && bottom_edge_px[2] < 180,
+        "bottom edge pixel must not be white/unrendered: {bottom_edge_px:?}"
+    );
+
+    // 右下角锚定色块（物理像素 [1920..2160, 1200..1350]）必须真实绘制且与底板颜色有明显差异。
+    let corner_px = resized.pixel(2080, 1280);
+    let diff = corner_px[0]
+        .abs_diff(right_edge_px[0])
+        .max(corner_px[1].abs_diff(right_edge_px[1]))
+        .max(corner_px[2].abs_diff(right_edge_px[2]));
+    assert!(
+        diff > 25,
+        "bottom-right accent marker was clipped or missing: corner={corner_px:?}, bg={right_edge_px:?}"
+    );
+
+    // 右下象限包含底板与色块边界，不得为纯色空白。
+    assert!(
+        !resized.region_is_uniform(Rect::new(1600.0, 950.0, 550.0, 390.0)),
+        "bottom-right quadrant must not be uniform blank after high-DPI resize"
+    );
+}
+
+/// 回归测试（S0）：离屏渲染在经历 `settle_runtime` 与高 DPI `resize` 后，
+/// 标签页与按钮文字的字形图集批次不得丢失，文字区域必须具备清晰可见对比度像素。
+#[cfg(feature = "offscreen-test")]
+#[test]
+fn l3_offscreen_tab_and_button_text_visible_after_settle_and_dpi_resize() {
+    use unbound_app::control_plane::settle_runtime;
+    use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
+    use unbound_theme::ThemeKind;
+    use unbound_widgets::{TabItem, TabViewStyle, TabWidthMode, TabsDesc};
+
+    const TABS_KEY: u64 = 201;
+    const BUTTON_KEY: u64 = 202;
+
+    struct TextVisibilityApp;
+
+    impl Application for TextVisibilityApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let tabs = TabsDesc::new(Rect::new(16.0, 16.0, 360.0, 40.0), &[])
+                .with_items(vec![
+                    TabItem::new(1, "Overview"),
+                    TabItem::new(2, "Inspector"),
+                ])
+                .with_style(TabViewStyle::ShellChrome)
+                .with_width_mode(TabWidthMode::adaptive_default());
+            ui.tabs(TABS_KEY, tabs);
+
+            let btn = ButtonDesc::new(Rect::new(16.0, 80.0, 180.0, 40.0), "Apply Action")
+                .with_variant(ButtonVariant::Primary);
+            ui.button(BUTTON_KEY, btn);
+        }
+    }
+
+    let mut harness = match OffscreenTestHarness::try_new(TextVisibilityApp, 640, 240) {
+        Ok(h) => h.with_on_before_render(|rt| {
+            rt.set_theme(ThemeKind::Light);
+        }),
+        Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+            eprintln!("skipping L3 offscreen text visibility test: {reason}");
+            return;
+        }
+        Err(err) => panic!("unexpected L3 init error: {err}"),
+    };
+
+    // 在首次 GPU 渲染前故意先执行 `settle_runtime`（模拟控制面先查树/先操作再截图）；
+    // 修复前该调用会排空并丢弃全部首帧字形 `atlas_uploads`，导致文字全透明不可见。
+    let _ = settle_runtime(harness.runtime_mut(), true);
+    let first = harness.render_frame(0.0).expect("render first 1.0x frame");
+
+    let tabs_rect = harness
+        .runtime()
+        .widget_rect(TABS_KEY)
+        .expect("tabs widget rect");
+    let btn_rect = harness
+        .runtime()
+        .widget_rect(BUTTON_KEY)
+        .expect("button widget rect");
+
+    // 校验 1.0x 下标签栏与按钮内部存在清晰的文字像素对比度。
+    let tabs_inner = Rect::new(
+        tabs_rect.origin.x + 8.0,
+        tabs_rect.origin.y + 8.0,
+        (tabs_rect.width() - 16.0).max(40.0),
+        (tabs_rect.height() - 16.0).max(12.0),
+    );
+    let btn_inner = Rect::new(
+        btn_rect.origin.x + 12.0,
+        btn_rect.origin.y + 8.0,
+        (btn_rect.width() - 24.0).max(40.0),
+        (btn_rect.height() - 16.0).max(12.0),
+    );
+    assert!(
+        first.region_variance(tabs_inner) > 2.0,
+        "1.0x tab text must be visible (variance={})",
+        first.region_variance(tabs_inner)
+    );
+    assert!(
+        first.region_variance(btn_inner) > 2.0,
+        "1.0x button text must be visible (variance={})",
+        first.region_variance(btn_inner)
+    );
+
+    // 切换至 1.5x 高 DPI 并经 `settle_runtime` 后再次渲染，验证新缩放比光栅化的字形同样可见。
+    let _ = harness
+        .runtime_mut()
+        .sync_physical_viewport(Vec2::new(1440.0, 720.0), 1.5);
+    let _ = settle_runtime(harness.runtime_mut(), true);
+    harness
+        .resize_renderer_only(1440, 720)
+        .expect("resize to 1440x720 @ 1.5x");
+    let hidpi = harness.render_frame(0.0).expect("render 1.5x frame");
+    assert_eq!((hidpi.width, hidpi.height), (1440, 720));
+
+    let tabs_rect_hi = harness
+        .runtime()
+        .widget_rect(TABS_KEY)
+        .expect("hidpi tabs rect");
+    let btn_rect_hi = harness
+        .runtime()
+        .widget_rect(BUTTON_KEY)
+        .expect("hidpi button rect");
+    let tabs_phys = Rect::new(
+        (tabs_rect_hi.origin.x + 8.0) * 1.5,
+        (tabs_rect_hi.origin.y + 8.0) * 1.5,
+        ((tabs_rect_hi.width() - 16.0).max(40.0)) * 1.5,
+        ((tabs_rect_hi.height() - 16.0).max(12.0)) * 1.5,
+    );
+    let btn_phys = Rect::new(
+        (btn_rect_hi.origin.x + 12.0) * 1.5,
+        (btn_rect_hi.origin.y + 8.0) * 1.5,
+        ((btn_rect_hi.width() - 24.0).max(40.0)) * 1.5,
+        ((btn_rect_hi.height() - 16.0).max(12.0)) * 1.5,
+    );
+    assert!(
+        hidpi.region_variance(tabs_phys) > 2.0,
+        "1.5x tab text must be visible after settle+resize (variance={})",
+        hidpi.region_variance(tabs_phys)
+    );
+    assert!(
+        hidpi.region_variance(btn_phys) > 2.0,
+        "1.5x button text must be visible after settle+resize (variance={})",
+        hidpi.region_variance(btn_phys)
+    );
+}

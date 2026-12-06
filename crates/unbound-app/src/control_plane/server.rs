@@ -22,9 +22,9 @@ use super::bridge::{
 };
 use super::protocol::{
     ClipboardRequest, ControlStatus, DesktopScreenshotResult, DndInjectSpec, HoverRequest,
-    NodeQuerySpec, ReproBundle, ReproStep, ResizeRequest, ScreenshotResult, ScreenshotScope,
-    SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, WaitConditionSpec, WindowSummary,
-    WindowTarget, encode_base64,
+    KeyRequest, NodeQuerySpec, ReproBundle, ReproStep, ResizeRequest, ScreenshotResult,
+    ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, WaitConditionSpec,
+    WindowSummary, WindowTarget, encode_base64,
 };
 
 /// 网关级虚拟桌面全景合成截屏回调（返回 `(width, height, rgba8_bytes, metadata)`）。
@@ -860,6 +860,35 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
                 BridgeCommand::Resize { request },
             );
         }
+        ("POST", "/key") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let request: KeyRequest = match serde_json::from_value(body) {
+                Ok(r) => r,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid key request: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(&mut stream, state, &target, BridgeCommand::Key { request });
+        }
         ("GET", "/inspect") => {
             let target = match query_window.as_deref().map(WindowTarget::parse).transpose() {
                 Ok(t) => t.unwrap_or_default(),
@@ -947,6 +976,7 @@ fn execute_on_window(
             }
             Ok(serde_json::to_value(r).unwrap_or(Value::Null))
         }
+        BridgeResponse::Key(k) => Ok(serde_json::to_value(k).unwrap_or(Value::Null)),
         BridgeResponse::Inspect(i) => Ok(serde_json::to_value(i).unwrap_or(Value::Null)),
         BridgeResponse::Error(err) => Err(err),
     }
@@ -1207,6 +1237,28 @@ fn mcp_tools_schema() -> Value {
             }
         },
         {
+            "name": "key",
+            "description": "Inject a standalone keyboard key press and release (e.g. PageDown, Escape, Tab, Enter, a, F5) with optional modifiers without starting a gesture session",
+            "inputSchema": {
+                "type": "object",
+                "required": ["key"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "key": { "type": "string", "description": "Key name such as PageDown, Escape, Tab, Enter, Space, ArrowDown, F5, or single character" },
+                    "modifiers": {
+                        "type": "object",
+                        "properties": {
+                            "shift": { "type": "boolean" },
+                            "ctrl": { "type": "boolean" },
+                            "alt": { "type": "boolean" },
+                            "meta": { "type": "boolean" }
+                        }
+                    },
+                    "settle": { "type": "boolean" }
+                }
+            }
+        },
+        {
             "name": "inspect",
             "description": "Run the 7 pure headless layout geometry rules on the current frame and return InspectJson with diagnostics and active semantic nodes",
             "inputSchema": {
@@ -1388,6 +1440,11 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
             let request: ResizeRequest = serde_json::from_value(args)
                 .map_err(|e| (-32602, format!("invalid resize request: {e}")))?;
             mcp_window_call(state, &target, BridgeCommand::Resize { request })
+        }
+        "key" => {
+            let request: KeyRequest = serde_json::from_value(args)
+                .map_err(|e| (-32602, format!("invalid key request: {e}")))?;
+            mcp_window_call(state, &target, BridgeCommand::Key { request })
         }
         "inspect" => mcp_window_call(state, &target, BridgeCommand::Inspect),
         "export_repro" => {

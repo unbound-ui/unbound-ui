@@ -359,7 +359,7 @@ impl StagedGestureAction {
 
 /// 修饰键快照（纯值可序列化）。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct DragModifiersSnapshot {
     /// Alt 键状态。
     pub alt: bool,
