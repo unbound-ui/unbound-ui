@@ -1195,10 +1195,9 @@ mod win32 {
                     // 直接在顶部绘制经典标题栏文字或图标；临时剥离 WS_VISIBLE 后透传再立刻恢复，
                     // 既同步任务栏与 Alt+Tab，又彻底避免经典标题栏绘制残留。
                     unsafe {
-                        crate::win32_frame::win32::pass_through_without_visible_style(
-                            hwnd,
-                            || DefWindowProcW(hwnd, msg, wparam, lparam),
-                        )
+                        crate::win32_frame::win32::pass_through_without_visible_style(hwnd, || {
+                            DefWindowProcW(hwnd, msg, wparam, lparam)
+                        })
                     }
                 } else {
                     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
