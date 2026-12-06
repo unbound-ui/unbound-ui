@@ -2721,10 +2721,11 @@ mod tests {
         let tab = TabItem::new(1, "Work")
             .with_icon(FluentIcon::Folder)
             .with_opacity(0.5)
-            .with_icon_badge(Some((FluentIcon::LockClosed, Some(Token::ACCENT))));
+            .with_icon_badge(Some((FluentIcon::Lock, Some(Token::ACCENT))));
         assert!((tab.opacity - 0.5).abs() < 0.001);
 
-        let desc = TabsDesc::new(Rect::new(0.0, 0.0, 400.0, TAB_STRIP_HEIGHT), vec![tab]);
+        let desc =
+            TabsDesc::new(Rect::new(0.0, 0.0, 400.0, TAB_STRIP_HEIGHT), &[]).with_items(vec![tab]);
         let state = TabsState::default();
         let label = [GlyphQuad {
             rect: Rect::new(40.0, 12.0, 10.0, 12.0),
@@ -2732,8 +2733,9 @@ mod tests {
             layer: 0,
             msdf: false,
             color: false,
+            phase: 0,
         }];
-        let out = emit_tab_item(
+        let out = emit_tab(
             &desc,
             &state,
             0,

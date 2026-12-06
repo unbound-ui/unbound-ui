@@ -1279,7 +1279,7 @@ mod tests {
             &mut icons,
         );
         push_icon_badge_command(
-            Some((FluentIcon::LockClosed, Some(Token::ACCENT))),
+            Some((FluentIcon::Lock, Some(Token::ACCENT))),
             icon_rect,
             Token::TEXT_PRIMARY,
             false,

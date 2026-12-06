@@ -544,6 +544,7 @@ mod stroke_tests {
             layer: 0,
             msdf: false,
             color: false,
+            phase: 0,
         };
         let mut prims = Vec::new();
         let mut payloads = Vec::new();

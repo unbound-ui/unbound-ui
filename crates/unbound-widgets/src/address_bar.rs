@@ -6128,17 +6128,17 @@ mod tests {
     fn path_segment_and_dropdown_item_opacity_badge_and_layout() {
         let seg = PathSegment::new("Archive", "C:/Archive")
             .with_opacity(0.6)
-            .with_trailing_icon(Some((FluentIcon::LockClosed, Some(Token::ACCENT))));
+            .with_trailing_icon(Some((FluentIcon::Lock, Some(Token::ACCENT))));
         assert!((seg.opacity - 0.6).abs() < 0.001);
         assert_eq!(
             seg.trailing_icon,
-            Some((FluentIcon::LockClosed, Some(Token::ACCENT)))
+            Some((FluentIcon::Lock, Some(Token::ACCENT)))
         );
 
         let item = BreadcrumbDropdownItem::new("Docs", "C:/Docs")
             .with_widget_icon(WidgetIcon::fluent(FluentIcon::Folder))
             .with_opacity(0.5)
-            .with_icon_badge(Some((FluentIcon::LockClosed, Some(Token::ACCENT))))
+            .with_icon_badge(Some((FluentIcon::Lock, Some(Token::ACCENT))))
             .with_trailing_icon(Some((FluentIcon::Pin, None)));
         assert!((item.opacity - 0.5).abs() < 0.001);
 
@@ -6188,6 +6188,7 @@ mod tests {
             layer: 0,
             msdf: false,
             color: false,
+            phase: 0,
         };
         let runs_out = emit_address_bar_text_layer_with_runs(
             &[(&[q], 0.6)],

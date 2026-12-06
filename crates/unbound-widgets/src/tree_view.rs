@@ -3124,23 +3124,18 @@ mod tests {
         assert_eq!(state.row_icon_badge(1), None);
 
         state.set_row_opacity(1, 0.55);
-        state.set_row_icon_badge(1, Some((FluentIcon::LockClosed, Some(Token::ACCENT))));
+        state.set_row_icon_badge(1, Some((FluentIcon::Lock, Some(Token::ACCENT))));
         state.set_row_trailing_icon(1, Some(FluentIcon::Pin));
         let opts = state.row_options(1);
         assert!((opts.opacity - 0.55).abs() < 0.001);
         assert_eq!(
             opts.icon_badge,
-            Some((FluentIcon::LockClosed, Some(Token::ACCENT)))
+            Some((FluentIcon::Lock, Some(Token::ACCENT)))
         );
 
-        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 200.0), 28.0);
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 200.0));
         let row = TreeViewRow {
-            row: TreeRow {
-                id: 1,
-                depth: 0,
-                has_children: false,
-                expanded: false,
-            },
+            row: TreeRow::new(1, 0, false),
             item: 0,
             rect: Rect::new(0.0, 0.0, 260.0, 28.0),
         };
@@ -3150,6 +3145,7 @@ mod tests {
             layer: 0,
             msdf: false,
             color: false,
+            phase: 0,
         }];
         let out = emit_tree_row_with_options(
             &desc,

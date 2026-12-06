@@ -1239,10 +1239,7 @@ mod tests {
     fn vertical_tab_item_opacity_and_icon_badge_propagate() {
         let item = WorkspaceTabVisualItem::new(1, "Alpha")
             .with_opacity(0.45)
-            .with_icon_badge(Some((
-                unbound_icons::FluentIcon::LockClosed,
-                Some(Token::ACCENT),
-            )));
+            .with_icon_badge(Some((unbound_icons::FluentIcon::Lock, Some(Token::ACCENT))));
         assert!((item.opacity - 0.45).abs() < 0.001);
         let widget = VerticalTabStripWidget::new(201, vec![item]);
         let out = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 600.0));
