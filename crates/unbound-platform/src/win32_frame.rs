@@ -702,15 +702,18 @@ mod win32 {
                     }
                 }
                 WM_NCPAINT | WM_ERASEBKGND | WM_NCACTIVATE => {
-                    // 无边框窗口完全由自绘/GPU 表面绘制：拦截 WM_NCPAINT/WM_ERASEBKGND，
-                    // 并在 WM_NCACTIVATE 时传入 LPARAM(-1) 阻止非客户区 GDI 重绘。
+                    // 无边框窗口完全由自绘/GPU 表面绘制：
+                    // - WM_NCPAINT / WM_ERASEBKGND 直接返回拦截，避免 GDI 擦除与非客户区绘制；
+                    // - WM_NCACTIVATE 在非 Mica 锁定态下直接返回 LRESULT(1)（TRUE），绝不传入
+                    //   LPARAM(-1)（Windows 10/11 Visual Styles + DWM 下 LPARAM(-1) 无法禁绘非客户区
+                    //   反而触发经典标题栏 GDI 绘制残留），既阻止非客户区绘制又正常放行前后台焦点切换；
+                    // - 开启 Mica 激活态锁定时仅改写 wparam = 1 并原样透传原始 lparam 给 DefSubclassProc。
                     let lock_mica = metrics.lock_mica_active.load(Ordering::Acquire);
-                    match super::resolve_subclass_nc_action(msg, wparam.0, lock_mica) {
+                    match super::resolve_subclass_nc_action(msg, lock_mica) {
                         super::SubclassNcAction::Return(code) => LRESULT(code),
-                        super::SubclassNcAction::DefSubclass {
-                            wparam: next_wparam,
-                            lparam: next_lparam,
-                        } => DefSubclassProc(hwnd, msg, WPARAM(next_wparam), LPARAM(next_lparam)),
+                        super::SubclassNcAction::DefSubclassWithWParam(next_wparam) => {
+                            DefSubclassProc(hwnd, msg, WPARAM(next_wparam), lparam)
+                        }
                         super::SubclassNcAction::Unhandled => {
                             DefSubclassProc(hwnd, msg, wparam, lparam)
                         }
@@ -1350,8 +1353,9 @@ pub fn apply_borderless_dwm(hwnd: isize) {
 pub(crate) enum SubclassNcAction {
     /// 直接返回指定 `LRESULT`，不进入 `DefSubclassProc`。
     Return(isize),
-    /// 改写 `(wparam, lparam)` 后交由 `DefSubclassProc`（`WM_NCACTIVATE` 固定 `lparam = -1`）。
-    DefSubclass { wparam: usize, lparam: isize },
+    /// 仅改写 `wparam` 并原样透传原始 `lparam` 交由 `DefSubclassProc` 处理
+    /// （用于开启 Mica 激活态锁定时强制 `WM_NCACTIVATE` 的 `wparam = 1`）。
+    DefSubclassWithWParam(usize),
     /// 未命中非客户区拦截，由调用方继续处理。
     Unhandled,
 }
@@ -1361,17 +1365,23 @@ pub(crate) enum SubclassNcAction {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const fn resolve_subclass_nc_action(
     msg: u32,
-    wparam: usize,
     lock_mica_active: bool,
 ) -> SubclassNcAction {
     // Win32 标准常量：WM_ERASEBKGND = 0x0014, WM_NCPAINT = 0x0085, WM_NCACTIVATE = 0x0086。
+    // 在 Windows 10/11 Visual Styles + DWM 下，向 DefSubclassProc(WM_NCACTIVATE) 传入
+    // LPARAM(-1) 无法禁绘非客户区反而触发经典标题栏 GDI 绘制残留：
+    // - 非 Mica 锁定态直接返回 TRUE (1)，不进入 DefSubclassProc；
+    // - Mica 锁定态仅改写 wparam = 1 并原样透传原始 lparam。
     match msg {
         0x0085 => SubclassNcAction::Return(0),
         0x0014 => SubclassNcAction::Return(1),
-        0x0086 => SubclassNcAction::DefSubclass {
-            wparam: if lock_mica_active { 1 } else { wparam },
-            lparam: -1,
-        },
+        0x0086 => {
+            if lock_mica_active {
+                SubclassNcAction::DefSubclassWithWParam(1)
+            } else {
+                SubclassNcAction::Return(1)
+            }
+        }
         _ => SubclassNcAction::Unhandled,
     }
 }
@@ -1910,42 +1920,29 @@ mod tests {
         // WM_NCPAINT 固定返回 0，WM_ERASEBKGND 固定返回 1（不受 Mica 锁定标志影响）。
         for lock_mica in [false, true] {
             assert_eq!(
-                resolve_subclass_nc_action(WM_NCPAINT_RAW, 0, lock_mica),
+                resolve_subclass_nc_action(WM_NCPAINT_RAW, lock_mica),
                 SubclassNcAction::Return(0)
             );
             assert_eq!(
-                resolve_subclass_nc_action(WM_ERASEBKGND_RAW, 1, lock_mica),
+                resolve_subclass_nc_action(WM_ERASEBKGND_RAW, lock_mica),
                 SubclassNcAction::Return(1)
             );
         }
 
-        // WM_NCACTIVATE 固定将 lparam 改写为 -1，且在未锁定 Mica 时保留原激活标志。
+        // 未锁定 Mica 时 WM_NCACTIVATE 直接返回 TRUE (1)，绝不向 DefSubclassProc 传入 LPARAM(-1)。
         assert_eq!(
-            resolve_subclass_nc_action(WM_NCACTIVATE_RAW, 0, false),
-            SubclassNcAction::DefSubclass {
-                wparam: 0,
-                lparam: -1,
-            }
+            resolve_subclass_nc_action(WM_NCACTIVATE_RAW, false),
+            SubclassNcAction::Return(1)
         );
+        // 锁定 Mica 活跃态时仅改写 wparam = 1，并由调用方原样透传原始 lparam。
         assert_eq!(
-            resolve_subclass_nc_action(WM_NCACTIVATE_RAW, 1, false),
-            SubclassNcAction::DefSubclass {
-                wparam: 1,
-                lparam: -1,
-            }
-        );
-        // 锁定 Mica 活跃态时强制 wparam = 1，同时仍保持 lparam = -1 禁绘 GDI 边框。
-        assert_eq!(
-            resolve_subclass_nc_action(WM_NCACTIVATE_RAW, 0, true),
-            SubclassNcAction::DefSubclass {
-                wparam: 1,
-                lparam: -1,
-            }
+            resolve_subclass_nc_action(WM_NCACTIVATE_RAW, true),
+            SubclassNcAction::DefSubclassWithWParam(1)
         );
 
         // 其他消息不命中非客户区拦截。
         assert_eq!(
-            resolve_subclass_nc_action(WM_PAINT_RAW, 0, false),
+            resolve_subclass_nc_action(WM_PAINT_RAW, false),
             SubclassNcAction::Unhandled
         );
     }
@@ -1962,26 +1959,20 @@ mod tests {
         use ::windows::Win32::UI::WindowsAndMessaging::{WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT};
 
         assert_eq!(
-            resolve_subclass_nc_action(WM_NCPAINT, 0, false),
+            resolve_subclass_nc_action(WM_NCPAINT, false),
             SubclassNcAction::Return(0)
         );
         assert_eq!(
-            resolve_subclass_nc_action(WM_ERASEBKGND, 0, false),
+            resolve_subclass_nc_action(WM_ERASEBKGND, false),
             SubclassNcAction::Return(1)
         );
         assert_eq!(
-            resolve_subclass_nc_action(WM_NCACTIVATE, 0, false),
-            SubclassNcAction::DefSubclass {
-                wparam: 0,
-                lparam: -1,
-            }
+            resolve_subclass_nc_action(WM_NCACTIVATE, false),
+            SubclassNcAction::Return(1)
         );
         assert_eq!(
-            resolve_subclass_nc_action(WM_NCACTIVATE, 0, true),
-            SubclassNcAction::DefSubclass {
-                wparam: 1,
-                lparam: -1,
-            }
+            resolve_subclass_nc_action(WM_NCACTIVATE, true),
+            SubclassNcAction::DefSubclassWithWParam(1)
         );
     }
 }

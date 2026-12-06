@@ -462,14 +462,13 @@ pub(crate) const fn win32_nchittest_passthrough(click_through: bool) -> Option<i
 /// 无边框窗口对非客户区绘制/擦除/激活消息的 Win32 分发决策。
 ///
 /// 用于防止 `DefWindowProcW` 在清除 `SetWindowRgn`、框架刷新或窗口激活切换时
-/// 向无边框窗口绘制 Win7 经典 GDI 标题栏、3D 边框或背景底框。
+/// 向无边框窗口绘制经典 GDI 标题栏、3D 边框或背景底框。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum BorderlessNcAction {
-    /// 直接返回指定 `LRESULT`，不调用 `DefWindowProcW`（如 `WM_NCPAINT -> 0`、`WM_ERASEBKGND -> 1`）。
+    /// 直接返回指定 `LRESULT`，不调用 `DefWindowProcW`
+    /// （如 `WM_NCPAINT -> 0`、`WM_ERASEBKGND -> 1`、`WM_NCACTIVATE -> 1`）。
     Return(isize),
-    /// 将 `lparam` 改写为 `-1` 后交由 `DefWindowProcW` 处理（`WM_NCACTIVATE` 保留激活语义并禁绘 GDI 边框）。
-    DefWithSuppressedRedraw,
     /// 原样透传给 `DefWindowProcW`（带系统原生装饰窗口或其他消息）。
     PassThrough,
 }
@@ -485,10 +484,12 @@ pub(crate) const fn resolve_borderless_nc_action(
         return BorderlessNcAction::PassThrough;
     }
     // Win32 标准常量：WM_ERASEBKGND = 0x0014, WM_NCPAINT = 0x0085, WM_NCACTIVATE = 0x0086。
+    // 在 Windows 10/11 Visual Styles + DWM 下，向 DefWindowProcW(WM_NCACTIVATE) 传入
+    // LPARAM(-1) 无法禁绘非客户区反而触发经典标题栏 GDI 绘制残留；直接返回 LRESULT(1)
+    // 既阻止非客户区绘制，又正常放行前后台焦点切换。
     match msg {
         0x0085 => BorderlessNcAction::Return(0),
-        0x0014 => BorderlessNcAction::Return(1),
-        0x0086 => BorderlessNcAction::DefWithSuppressedRedraw,
+        0x0014 | 0x0086 => BorderlessNcAction::Return(1),
         _ => BorderlessNcAction::PassThrough,
     }
 }
@@ -1178,13 +1179,11 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_NCPAINT | WM_ERASEBKGND | WM_NCACTIVATE => {
+                // 在 Windows 10/11 Visual Styles + DWM 下，向 DefWindowProcW(WM_NCACTIVATE) 传入
+                // LPARAM(-1) 无法禁绘非客户区反而触发经典标题栏 GDI 绘制残留；无边框窗口直接返回
+                // LRESULT(1) 既阻止非客户区绘制，又正常放行前后台焦点切换。
                 match resolve_borderless_nc_action(msg, data.decorations) {
                     BorderlessNcAction::Return(code) => LRESULT(code),
-                    BorderlessNcAction::DefWithSuppressedRedraw => {
-                        // 传入 LPARAM(-1) 阻止 DefWindowProcW 在激活切换或区域清除时重绘非客户区 GDI 边框，
-                        // 同时完整保留激活/失焦状态迁移与 WM_SETFOCUS/WM_KILLFOCUS 通知。
-                        unsafe { DefWindowProcW(hwnd, msg, wparam, LPARAM(-1)) }
-                    }
                     BorderlessNcAction::PassThrough => unsafe {
                         DefWindowProcW(hwnd, msg, wparam, lparam)
                     },
@@ -3254,7 +3253,7 @@ mod style_tests {
         const WM_NCPAINT_RAW: u32 = 0x0085;
         const WM_NCACTIVATE_RAW: u32 = 0x0086;
 
-        // 无边框窗口必须拦截 WM_NCPAINT/WM_ERASEBKGND 并为 WM_NCACTIVATE 抑制 GDI 重绘。
+        // 无边框窗口必须直接拦截 WM_NCPAINT/WM_ERASEBKGND/WM_NCACTIVATE，避免触发经典标题栏 GDI 重绘。
         assert_eq!(
             resolve_borderless_nc_action(WM_NCPAINT_RAW, false),
             BorderlessNcAction::Return(0)
@@ -3265,7 +3264,7 @@ mod style_tests {
         );
         assert_eq!(
             resolve_borderless_nc_action(WM_NCACTIVATE_RAW, false),
-            BorderlessNcAction::DefWithSuppressedRedraw
+            BorderlessNcAction::Return(1)
         );
         assert_eq!(
             resolve_borderless_nc_action(WM_PAINT_RAW, false),
@@ -3302,7 +3301,7 @@ mod style_tests {
         );
         assert_eq!(
             resolve_borderless_nc_action(WM_NCACTIVATE, false),
-            BorderlessNcAction::DefWithSuppressedRedraw
+            BorderlessNcAction::Return(1)
         );
         assert_eq!(
             resolve_borderless_nc_action(WM_NCPAINT, true),
