@@ -40,6 +40,7 @@ pub mod ring;
 pub mod sdf;
 pub mod shader;
 pub mod sort;
+pub mod staging_policy;
 pub mod surface;
 pub mod surface_extensions;
 pub mod swapchain;
@@ -92,6 +93,10 @@ pub use quarantine::{EpochQuarantine, QuarantinedBlock};
 pub use ring::TransientRing;
 pub use sdf::SdfPipeline;
 pub use sort::SortKey;
+pub use staging_policy::{
+    AdaptiveStagingTracker, DEFAULT_MIN_RESIDENT_BYTES, DEFAULT_ONESHOT_THRESHOLD_BYTES,
+    DEFAULT_SHRINK_AFTER_FRAMES, DEFAULT_SHRINK_DIVISOR, StagingDecision, StagingShrinkPolicy,
+};
 pub use surface::{Surface, Swapchain};
 pub use swapchain::{PresentConfig, PresentMode, ResizeBehaviour, is_supported};
 pub use timing::{FrameTiming, TimestampRing, TimestampScope, TimestampSlotTracker};
@@ -115,7 +120,7 @@ pub use tile_atlas::{
     DEFAULT_CELL_PX, DEFAULT_COLD_PAGE_RETAIN_FRAMES, DEFAULT_TILE_HALO_PX, DEFAULT_TILE_PX,
     MAX_TILE_GRID_DIM, MAX_TILE_PAGE_DIM, RGBA8_BYTES_PER_PIXEL, TileAllocOutcome,
     TileAtlasAllocator, TileAtlasConfig, TileAtlasLayout, TileAtlasManager, TileAtlasPagePreset,
-    TileCellLocation, compute_tile_cell_uv, validate_tile_rgba8_bytes,
+    TileCellLocation, TilePageTrimOutcome, compute_tile_cell_uv, validate_tile_rgba8_bytes,
 };
 pub use video::{
     DEFAULT_HDR_PEAK_NITS, SDR_REFERENCE_WHITE_NITS, StagingRingScheduler, VideoAsyncStagingRing,

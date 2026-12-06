@@ -27,6 +27,10 @@ use crate::inspector::{
     EXTENDED_EXTERNAL_SLOTS, ExternalImageDesc, ExternalMemoryHandleKind, ExternalMemoryImporter,
 };
 use crate::pipeline::{ExternalTextureSlots, Pipelines};
+use crate::staging_policy::{AdaptiveStagingTracker, StagingDecision, StagingShrinkPolicy};
+
+/// 视频异步 Staging 槽位最小常驻保底容量（2 MiB）。
+const VIDEO_STAGING_MIN_RESIDENT_BYTES: u64 = 2 << 20;
 
 /// 默认 HDR 峰值亮度（单位：nits）。
 pub const DEFAULT_HDR_PEAK_NITS: f32 = 1000.0;
@@ -539,11 +543,13 @@ struct AsyncStagingSlot {
     command_buffer: vk::CommandBuffer,
     descriptor_set: vk::DescriptorSet,
     staging_buffer: Option<Buffer>,
+    staging_tracker: AdaptiveStagingTracker,
 }
 
 /// Tier 2 多槽持久映射异步 Staging 环形池与 Compute 提交执行器。
 ///
-/// 每个槽位拥有独立的命令缓冲区、描述符集与按需扩容的持久映射 `HostVisible` 暂存缓冲；
+/// 每个槽位拥有独立的命令缓冲区、描述符集与按需弹性扩缩容的持久映射 `HostVisible` 暂存缓冲；
+/// 单帧 `>= 32 MiB` 超大帧走一次性临时缓冲并在对应 Timeline 退役后延迟销毁；
 /// 提交时通过 [`Gpu::timeline`] 异步推进，严禁调用 `end_single_time` 或 `vkQueueWaitIdle`。
 #[derive(Debug)]
 pub struct VideoAsyncStagingRing {
@@ -551,6 +557,8 @@ pub struct VideoAsyncStagingRing {
     descriptor_pool: vk::DescriptorPool,
     slots: Vec<AsyncStagingSlot>,
     scheduler: StagingRingScheduler,
+    /// 等待对应 Timeline 信号值退役后销毁的旧 Staging 或一次性临时缓冲。
+    deferred_staging: Vec<(u64, Buffer)>,
 }
 
 impl VideoAsyncStagingRing {
@@ -625,6 +633,9 @@ impl VideoAsyncStagingRing {
                     command_buffer,
                     descriptor_set,
                     staging_buffer: None,
+                    staging_tracker: AdaptiveStagingTracker::new(
+                        StagingShrinkPolicy::with_min_resident(VIDEO_STAGING_MIN_RESIDENT_BYTES),
+                    ),
                 })
                 .collect();
 
@@ -633,6 +644,7 @@ impl VideoAsyncStagingRing {
                 descriptor_pool,
                 slots,
                 scheduler: StagingRingScheduler::new(slot_count),
+                deferred_staging: Vec::new(),
             })
         }
     }
@@ -659,34 +671,118 @@ impl VideoAsyncStagingRing {
         Ok(slot_idx)
     }
 
-    /// 确保目标槽位的持久映射 Staging 缓冲区容量不少于 `needed_bytes`。
+    /// 按自适应策略确保目标槽位拥有合适的 Staging 缓冲区；
+    /// 若单帧达到 `>= 32 MiB` 阈值，则返回一次性临时缓冲 `Some(Buffer)` 由调用方提交后推入延迟队列。
     fn ensure_slot_staging(
         &mut self,
         gpu: &Gpu,
         slot_idx: usize,
         needed_bytes: u64,
-    ) -> Result<(), GpuError> {
+    ) -> Result<Option<Buffer>, GpuError> {
         let needed = needed_bytes.max(64 * 1024);
-        let needs_realloc = self.slots[slot_idx]
+        let old_cap = self.slots[slot_idx]
             .staging_buffer
             .as_ref()
-            .is_none_or(|buf| buf.size < needed);
-        if !needs_realloc {
-            return Ok(());
+            .map_or(0, |buf| buf.size);
+        match self.slots[slot_idx]
+            .staging_tracker
+            .evaluate(old_cap, needed)
+        {
+            StagingDecision::Reuse => Ok(None),
+            StagingDecision::Grow { target_bytes } | StagingDecision::Shrink { target_bytes } => {
+                if let Some(old) = self.slots[slot_idx].staging_buffer.take() {
+                    // SAFETY: 当前槽位已通过 Timeline 退役，旧 Staging 缓冲不再被 GPU 引用。
+                    unsafe { gpu.destroy_buffer(&old) };
+                }
+                let buffer = gpu.create_buffer(
+                    target_bytes,
+                    vk::BufferUsageFlags::TRANSFER_SRC,
+                    MemoryKind::HostVisible,
+                    "video-async-staging",
+                )?;
+                self.slots[slot_idx].staging_buffer = Some(buffer);
+                Ok(None)
+            }
+            StagingDecision::OneShot { bytes } => {
+                let buffer = gpu.create_buffer(
+                    bytes,
+                    vk::BufferUsageFlags::TRANSFER_SRC,
+                    MemoryKind::HostVisible,
+                    "video-oneshot-staging",
+                )?;
+                Ok(Some(buffer))
+            }
         }
-        if let Some(old) = self.slots[slot_idx].staging_buffer.take() {
-            // SAFETY: 当前槽位已通过 Timeline 退役，旧 Staging 缓冲不再被 GPU 引用。
-            unsafe { gpu.destroy_buffer(&old) };
+    }
+
+    /// 回收已完成 Timeline 信号的延迟销毁 Staging 缓冲，并推进已退役槽位的空闲帧缩容。
+    pub fn reclaim_deferred(&mut self, gpu: &Gpu) {
+        // SAFETY: 读取共享时间线信号量当前完成值。
+        let completed = unsafe {
+            gpu.device
+                .get_semaphore_counter_value(gpu.timeline.semaphore)
+                .unwrap_or(0)
+        };
+        let mut idx = 0;
+        while idx < self.deferred_staging.len() {
+            if self.deferred_staging[idx].0 <= completed {
+                let (_, buf) = self.deferred_staging.swap_remove(idx);
+                // SAFETY: 对应 Timeline 信号已退役，GPU 不再引用该缓冲。
+                unsafe { gpu.destroy_buffer(&buf) };
+            } else {
+                idx += 1;
+            }
         }
-        let capacity = needed.next_power_of_two();
-        let buffer = gpu.create_buffer(
-            capacity,
-            vk::BufferUsageFlags::TRANSFER_SRC,
-            MemoryKind::HostVisible,
-            "video-async-staging",
-        )?;
-        self.slots[slot_idx].staging_buffer = Some(buffer);
-        Ok(())
+        for (slot_idx, slot) in self.slots.iter_mut().enumerate() {
+            if self.scheduler.slot_timeline(slot_idx) <= completed
+                && let Some(cap) = slot.staging_buffer.as_ref().map(|b| b.size)
+                && slot.staging_tracker.record_idle_frame(cap).is_some()
+                && let Some(old_buf) = slot.staging_buffer.take()
+            {
+                // SAFETY: 该槽位最近一次提交的 Timeline 已退役。
+                unsafe { gpu.destroy_buffer(&old_buf) };
+            }
+        }
+    }
+
+    /// 当前所有视频异步 Staging 槽位与延迟销毁队列持有的缓冲总字节数。
+    #[must_use]
+    pub fn staging_bytes(&self) -> u64 {
+        let resident = self.slots.iter().fold(0u64, |acc, slot| {
+            acc.saturating_add(slot.staging_buffer.as_ref().map_or(0, |b| b.size))
+        });
+        let deferred = self
+            .deferred_staging
+            .iter()
+            .fold(0u64, |acc, (_, b)| acc.saturating_add(b.size));
+        resident.saturating_add(deferred)
+    }
+
+    /// 主动裁剪超过保底水位的视频 Staging 槽位缓冲，返回计划回收的字节数。
+    pub fn trim_staging(&mut self, gpu: &Gpu) -> u64 {
+        // SAFETY: 读取共享时间线信号量当前完成值。
+        let completed = unsafe {
+            gpu.device
+                .get_semaphore_counter_value(gpu.timeline.semaphore)
+                .unwrap_or(0)
+        };
+        let mut reclaimed = 0u64;
+        for (slot_idx, slot) in self.slots.iter_mut().enumerate() {
+            if let Some(cap) = slot.staging_buffer.as_ref().map(|b| b.size)
+                && slot.staging_tracker.force_trim_target(cap).is_some()
+                && let Some(old_buf) = slot.staging_buffer.take()
+            {
+                reclaimed = reclaimed.saturating_add(old_buf.size);
+                let sig = self.scheduler.slot_timeline(slot_idx);
+                if sig <= completed {
+                    // SAFETY: 该槽位 Timeline 已退役。
+                    unsafe { gpu.destroy_buffer(&old_buf) };
+                } else {
+                    self.deferred_staging.push((sig, old_buf));
+                }
+            }
+        }
+        reclaimed
     }
 
     /// 更新指定槽位描述符集的 3 个源平面采样器与 1 个输出存储图像绑定。
@@ -781,14 +877,18 @@ impl VideoAsyncStagingRing {
         }
 
         let slot_idx = self.acquire_ready_slot(gpu)?;
-        self.ensure_slot_staging(gpu, slot_idx, total_bytes)?;
+        let mut oneshot_buf = self.ensure_slot_staging(gpu, slot_idx, total_bytes)?;
 
-        // 将源平面像素写入当前槽位持久映射 Staging 缓冲（支持任意行步长对齐）。
-        {
-            let staging = self.slots[slot_idx]
-                .staging_buffer
-                .as_ref()
-                .ok_or_else(|| GpuError::Allocation("video staging buffer missing".into()))?;
+        // 将源平面像素写入当前槽位 Staging 缓冲或一次性临时缓冲（支持任意行步长对齐）。
+        let write_result: Result<(), GpuError> = (|| {
+            let staging = if let Some(ref tmp) = oneshot_buf {
+                tmp
+            } else {
+                self.slots[slot_idx]
+                    .staging_buffer
+                    .as_ref()
+                    .ok_or_else(|| GpuError::Allocation("video staging buffer missing".into()))?
+            };
             for (i, plane) in planes.iter().enumerate() {
                 let row_bytes = plane_row_bytes[i];
                 let dst_base = plane_offsets[i];
@@ -835,6 +935,14 @@ impl VideoAsyncStagingRing {
                     }
                 }
             }
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            if let Some(tmp) = oneshot_buf.take() {
+                // SAFETY: 一次性缓冲尚未提交给任何命令缓冲区。
+                unsafe { gpu.destroy_buffer(&tmp) };
+            }
+            return Err(err);
         }
 
         let plane_views = [
@@ -849,14 +957,18 @@ impl VideoAsyncStagingRing {
         let push = VideoConvertPush::from_payload(frame, DEFAULT_HDR_PEAK_NITS);
         let cmd = self.slots[slot_idx].command_buffer;
         let set = self.slots[slot_idx].descriptor_set;
-        let staging_raw = self.slots[slot_idx]
-            .staging_buffer
-            .as_ref()
-            .map(|b| b.raw)
-            .ok_or_else(|| GpuError::Allocation("video staging buffer missing".into()))?;
+        let staging_raw = if let Some(ref tmp) = oneshot_buf {
+            tmp.raw
+        } else {
+            self.slots[slot_idx]
+                .staging_buffer
+                .as_ref()
+                .map(|b| b.raw)
+                .ok_or_else(|| GpuError::Allocation("video staging buffer missing".into()))?
+        };
 
         // SAFETY: 槽位已退役，命令缓冲与描述符集均由本次提交独占。
-        let signal_value = unsafe {
+        let submit_result: Result<u64, GpuError> = (|| unsafe {
             Self::update_descriptor_set(gpu, pipelines, set, plane_views, target_rgba.view);
 
             let device = &gpu.device;
@@ -1015,10 +1127,23 @@ impl VideoAsyncStagingRing {
                 .command_buffer_infos(&command_infos)
                 .signal_semaphore_infos(&signal_infos);
             gpu.submit_graphics_queue2(&[submit], vk::Fence::null())?;
-            signal_value
+            Ok(signal_value)
+        })();
+        let signal_value = match submit_result {
+            Ok(val) => val,
+            Err(err) => {
+                if let Some(tmp) = oneshot_buf.take() {
+                    // SAFETY: 提交失败，一次性缓冲未被 GPU 引用。
+                    unsafe { gpu.destroy_buffer(&tmp) };
+                }
+                return Err(err);
+            }
         };
 
         self.scheduler.mark_submitted(slot_idx, signal_value);
+        if let Some(tmp) = oneshot_buf {
+            self.deferred_staging.push((signal_value, tmp));
+        }
         Ok(())
     }
 
@@ -1160,10 +1285,14 @@ impl VideoAsyncStagingRing {
     /// # Safety
     /// 调用方须确保设备处于空闲状态。
     pub unsafe fn destroy(&mut self, gpu: &Gpu) {
+        for (_, buf) in self.deferred_staging.drain(..) {
+            gpu.destroy_buffer(&buf);
+        }
         for slot in &mut self.slots {
             if let Some(buf) = slot.staging_buffer.take() {
                 gpu.destroy_buffer(&buf);
             }
+            slot.staging_tracker.reset();
         }
         gpu.device
             .destroy_descriptor_pool(self.descriptor_pool, None);
@@ -1518,13 +1647,25 @@ impl VideoSurfaceManager {
         Ok(())
     }
 
-    /// 在渲染帧围栏退役后回收所有已安全退役的视频资源。
+    /// 在渲染帧围栏退役后回收所有已安全退役的视频资源与异步 Staging 缓冲。
     pub(crate) fn reclaim_deferred(&mut self, gpu: &Gpu, completed_generation: u64) {
         self.deferred_destroys
             .drain_ready_with(completed_generation, |res| {
                 // SAFETY: 对应在飞帧均已退役，GPU 不再引用该视频资源。
                 unsafe { res.destroy(gpu) };
             });
+        self.ring.reclaim_deferred(gpu);
+    }
+
+    /// 返回视频异步 Staging 环当前占用的宿主可见缓冲总字节数。
+    #[must_use]
+    pub(crate) fn staging_bytes(&self) -> u64 {
+        self.ring.staging_bytes()
+    }
+
+    /// 主动裁剪超过保底水位的视频 Staging 缓冲，返回计划回收的字节数。
+    pub(crate) fn trim_staging(&mut self, gpu: &Gpu) -> u64 {
+        self.ring.trim_staging(gpu)
     }
 
     /// 销毁全部活跃与延迟销毁的视频表面以及异步 Staging 环。

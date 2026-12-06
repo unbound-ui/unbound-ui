@@ -289,14 +289,35 @@ fn lru_eviction_enforces_1b_per_px_budget_protects_visible_and_reclaims_cold_pag
         "VRAM must drop to exact 1 B/px budget"
     );
     assert_eq!(
-        r_evict.bc7_active_pages, 1,
-        "empty cold page 0 must be reclaimed immediately"
+        r_evict.bc7_active_pages, 2,
+        "empty cold page 0 must be retained during 60-frame cooldown"
     );
     assert!(
-        r_evict.bc7_ops.iter().any(
+        !r_evict.bc7_ops.iter().any(
             |op| matches!(op, Bc7GpuOp::DestroyAtlasPage { page_id } if *page_id == AtlasPageId(0))
         ),
-        "reclaimed page 0 must emit DestroyAtlasPage"
+        "page 0 must not be destroyed immediately on frame 0"
+    );
+
+    // 推进 60 帧完成冷却后，空页 0 统一回收并发射 DestroyAtlasPage。
+    let mut destroyed_page0 = false;
+    let mut last_active_pages = r_evict.bc7_active_pages;
+    for _ in 0..60 {
+        let r_cool = rt.frame(0.0);
+        last_active_pages = r_cool.bc7_active_pages;
+        if r_cool.bc7_ops.iter().any(
+            |op| matches!(op, Bc7GpuOp::DestroyAtlasPage { page_id } if *page_id == AtlasPageId(0)),
+        ) {
+            destroyed_page0 = true;
+        }
+    }
+    assert!(
+        destroyed_page0,
+        "reclaimed page 0 must emit DestroyAtlasPage after 60-frame cooldown"
+    );
+    assert_eq!(
+        last_active_pages, 1,
+        "empty cold page 0 must be reclaimed after cooldown"
     );
 
     // 可见项受 touch 保护，仍正常渲染为 Image。

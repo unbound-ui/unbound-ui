@@ -37,6 +37,8 @@ pub struct ResourceTelemetrySnapshot {
     pub bc7_active_pages: u32,
     /// 瓦片图集池驻留显存字节数（预留字段，供后续瓦片池接入后实时填充）。
     pub tile_atlas_vram_bytes: u64,
+    /// 渲染器各 Staging 上传环当前持有的宿主可见缓冲总字节数。
+    pub staging_buffer_bytes: u64,
     /// 本次快照采集时的单调时钟时间戳。
     pub sampled_at: Instant,
 }
@@ -65,6 +67,7 @@ impl ResourceTelemetrySnapshot {
             bc7_vram_bytes: 0,
             bc7_active_pages: 0,
             tile_atlas_vram_bytes: 0,
+            staging_buffer_bytes: 0,
             sampled_at,
         }
     }
@@ -90,6 +93,7 @@ impl ResourceTelemetrySnapshot {
             bc7_vram_bytes: input.bc7_vram_bytes,
             bc7_active_pages: input.bc7_active_pages,
             tile_atlas_vram_bytes: input.tile_atlas_vram_bytes,
+            staging_buffer_bytes: input.staging_buffer_bytes,
             sampled_at,
         }
     }
@@ -112,6 +116,8 @@ pub struct ResourceTelemetryInput {
     pub bc7_active_pages: u32,
     /// 瓦片图集池驻留显存字节数（预留字段，默认 `0`）。
     pub tile_atlas_vram_bytes: u64,
+    /// 渲染器各 Staging 上传环当前持有的宿主可见缓冲总字节数（默认 `0`）。
+    pub staging_buffer_bytes: u64,
 }
 
 impl ResourceTelemetryInput {
@@ -144,7 +150,16 @@ impl ResourceTelemetryInput {
             bc7_vram_bytes,
             bc7_active_pages,
             tile_atlas_vram_bytes,
+            staging_buffer_bytes: 0,
         }
+    }
+
+    /// 附加渲染器当前 Staging 缓冲总字节数。
+    #[inline]
+    #[must_use]
+    pub const fn with_staging_buffer_bytes(mut self, staging_buffer_bytes: u64) -> Self {
+        self.staging_buffer_bytes = staging_buffer_bytes;
+        self
     }
 }
 

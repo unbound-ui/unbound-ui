@@ -174,6 +174,7 @@ pub struct TileAtlasPool {
     entries: FxHashMap<TileAtlasHandle, TileRecord>,
     page_slots: FxHashMap<u32, TilePageSlotState>,
     pending_ops: Vec<TileAtlasOp>,
+    evicted_handles: Vec<TileAtlasHandle>,
     eviction_count: u64,
     dirty: bool,
 }
@@ -212,6 +213,7 @@ impl TileAtlasPool {
             entries: FxHashMap::default(),
             page_slots: FxHashMap::default(),
             pending_ops: Vec::new(),
+            evicted_handles: Vec::new(),
             eviction_count: 0,
             dirty: false,
         }
@@ -251,11 +253,26 @@ impl TileAtlasPool {
         self.vram_budget_bytes
     }
 
-    /// 动态调整显存预算上限（字节）并同步更新最大允许活跃页数。
+    /// 动态调整显存预算上限（字节）并同步更新最大允许活跃页数；
+    /// 若当前活跃页数超出新上限，立即按 LRU 主动驱逐多余页并生成 [`TileAtlasOp::DestroyPage`]。
     pub fn set_vram_budget_bytes(&mut self, budget_bytes: u64) {
         self.vram_budget_bytes = budget_bytes;
         let max_pages = max_pages_for_budget(self.allocator.layout(), budget_bytes);
-        self.allocator.set_max_pages(max_pages);
+        let outcome = self.allocator.set_max_pages_and_evict(max_pages);
+        if !outcome.evicted_pages.is_empty() || !outcome.evicted_keys.is_empty() {
+            for page_id in outcome.evicted_pages {
+                self.page_slots.remove(&page_id);
+                self.pending_ops.push(TileAtlasOp::DestroyPage { page_id });
+            }
+            for handle in outcome.evicted_keys {
+                if let Some(record) = self.entries.get_mut(&handle) {
+                    record.status = TileRecordStatus::Evicted;
+                }
+                self.eviction_count = self.eviction_count.saturating_add(1);
+                self.evicted_handles.push(handle);
+            }
+            self.dirty = true;
+        }
     }
 
     /// 动态调整冷页保留帧数阈值。
@@ -367,6 +384,7 @@ impl TileAtlasPool {
                 evicted_record.status = TileRecordStatus::Evicted;
             }
             self.eviction_count = self.eviction_count.saturating_add(1);
+            self.evicted_handles.push(evicted_handle);
         }
 
         self.pending_ops.push(TileAtlasOp::UploadCell {
@@ -387,6 +405,7 @@ impl TileAtlasPool {
                 status: TileRecordStatus::Resident,
             },
         );
+        self.evicted_handles.retain(|h| *h != handle);
         self.dirty = true;
         Ok(())
     }
@@ -425,6 +444,11 @@ impl TileAtlasPool {
     /// 取出并清空当前累积的 GPU 操作列表。
     pub fn take_ops(&mut self) -> Vec<TileAtlasOp> {
         core::mem::take(&mut self.pending_ops)
+    }
+
+    /// 取出并清空最近因满页 LRU 淘汰或预算缩容被逐出的瓦片句柄列表。
+    pub fn take_evicted_handles(&mut self) -> Vec<TileAtlasHandle> {
+        core::mem::take(&mut self.evicted_handles)
     }
 
     /// 读取并清除脏标志（有新上传、淘汰、释放或槽位提交时为 `true`）。
@@ -518,6 +542,7 @@ impl TileAtlasPool {
         self.allocator.clear();
         self.page_slots.clear();
         self.pending_ops.clear();
+        self.evicted_handles.clear();
         for record in self.entries.values_mut() {
             if record.status == TileRecordStatus::Resident {
                 record.status = TileRecordStatus::Evicted;
@@ -572,5 +597,92 @@ impl TileAtlasPool {
     #[inline]
     fn fallback_page_slot(page_id: u32) -> u32 {
         EXTERNAL_TEXTURE_BASE + (page_id % EXTERNAL_TEXTURE_SLOTS)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_vram_budget_bytes_actively_evicts_cold_pages_and_records_evicted_handles() {
+        let layout = TileAtlasLayout::custom(64, 0, 1).expect("1x1 tile layout");
+        let page_bytes = layout.page_vram_bytes();
+        let mut pool = TileAtlasPool::with_layout(layout, page_bytes * 3, 60);
+        let cell_bytes = vec![0xCCu8; layout.cell_byte_len()];
+
+        let h0 = pool.upload_tile(cell_bytes.clone()).expect("tile 0");
+        let _ = pool.advance_frame();
+        let h1 = pool.upload_tile(cell_bytes.clone()).expect("tile 1");
+        let _ = pool.advance_frame();
+        let h2 = pool.upload_tile(cell_bytes).expect("tile 2");
+        let _ = pool.take_ops();
+        let _ = pool.take_dirty();
+
+        // 触摸 h0 使其比 h1 更热，缩容到 1 页后应驱逐 h1 与 h2 所在页。
+        let _ = pool.advance_frame();
+        assert!(pool.touch(h0));
+
+        pool.set_vram_budget_bytes(page_bytes);
+        assert_eq!(pool.page_count(), 1);
+        assert!(pool.take_dirty());
+        assert_eq!(pool.eviction_count(), 2);
+        assert_eq!(pool.state(h1), Some(TileAtlasEntryState::Evicted));
+        assert_eq!(pool.state(h2), Some(TileAtlasEntryState::Evicted));
+        assert!(pool.resolve(h0).is_some());
+        assert!(pool.resolve(h1).is_none());
+
+        let evicted = pool.take_evicted_handles();
+        assert_eq!(evicted, vec![h1, h2]);
+        assert!(pool.take_evicted_handles().is_empty());
+
+        let ops = pool.take_ops();
+        assert_eq!(
+            ops,
+            vec![
+                TileAtlasOp::DestroyPage { page_id: 1 },
+                TileAtlasOp::DestroyPage { page_id: 2 },
+            ]
+        );
+    }
+
+    #[test]
+    fn single_cell_lru_eviction_pushes_handle_to_evicted_handles() {
+        let layout = TileAtlasLayout::custom(64, 0, 1).expect("1x1 tile layout");
+        let page_bytes = layout.page_vram_bytes();
+        let mut pool = TileAtlasPool::with_layout(layout, page_bytes, 60);
+        let cell_bytes = vec![0x55u8; layout.cell_byte_len()];
+
+        let h0 = pool.upload_tile(cell_bytes.clone()).expect("tile 0");
+        let _ = pool.advance_frame();
+        let h1 = pool.upload_tile(cell_bytes).expect("tile 1 evicts tile 0");
+
+        assert_eq!(pool.state(h0), Some(TileAtlasEntryState::Evicted));
+        assert!(pool.resolve(h1).is_some());
+        assert_eq!(pool.take_evicted_handles(), vec![h0]);
+    }
+
+    #[test]
+    fn update_tile_deduplicates_handle_from_pending_evicted_handles() {
+        let Ok(layout) = TileAtlasLayout::custom(64, 0, 1) else {
+            panic!("1x1 tile layout should be valid");
+        };
+        let page_bytes = layout.page_vram_bytes();
+        let mut pool = TileAtlasPool::with_layout(layout, page_bytes, 60);
+        let cell_bytes = vec![0x33u8; layout.cell_byte_len()];
+
+        let Ok(h0) = pool.upload_tile(cell_bytes.clone()) else {
+            panic!("tile 0 upload should succeed");
+        };
+        let _ = pool.advance_frame();
+        let Ok(h1) = pool.upload_tile(cell_bytes.clone()) else {
+            panic!("tile 1 upload should evict tile 0");
+        };
+        assert_eq!(pool.state(h0), Some(TileAtlasEntryState::Evicted));
+
+        // 上层尚未消费 take_evicted_handles() 前重新上传 h0，应从待通知淘汰列表中去重。
+        assert!(pool.update_tile(h0, cell_bytes).is_ok());
+        assert!(pool.resolve(h0).is_some());
+        assert_eq!(pool.take_evicted_handles(), vec![h1]);
     }
 }

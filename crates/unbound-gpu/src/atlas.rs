@@ -10,7 +10,11 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 use crate::device::{Buffer, Gpu, GpuError, MemoryKind};
+use crate::staging_policy::{AdaptiveStagingTracker, StagingDecision, StagingShrinkPolicy};
 use ash::vk;
+
+/// 字形/图像同步图集持久化 Staging 缓冲区的最小常驻保底容量（256 KiB）。
+const ATLAS_STAGING_MIN_RESIDENT_BYTES: u64 = 256 << 10;
 
 /// 每个图集暴露的 Bindless 图层数量。
 ///
@@ -335,7 +339,24 @@ pub struct AtlasSet {
     ///
     /// 字形缓存经常在多帧中零星上传少量小字形；若每批都分配和释放 `VkBuffer` + `VkDeviceMemory`，
     /// 仅几千字节数据就要付出两次驱动往返开销。因此该缓冲区按需扩容并伴随图集集合整个生命周期。
-    staging: std::sync::Mutex<Option<StagingSlot>>,
+    staging: std::sync::Mutex<AtlasStagingState>,
+}
+
+/// 同步图集持久化 Staging 槽位与自适应缩容追踪状态。
+struct AtlasStagingState {
+    slot: Option<StagingSlot>,
+    tracker: AdaptiveStagingTracker,
+}
+
+impl AtlasStagingState {
+    fn new() -> Self {
+        Self {
+            slot: None,
+            tracker: AdaptiveStagingTracker::new(StagingShrinkPolicy::with_min_resident(
+                ATLAS_STAGING_MIN_RESIDENT_BYTES,
+            )),
+        }
+    }
 }
 
 /// 持久化暂存缓冲区持有的底层句柄。
@@ -391,7 +412,7 @@ impl AtlasSet {
         Ok(Self {
             r8: AtlasTexture::new(gpu, AtlasKind::R8, r8_layers)?,
             rgba: AtlasTexture::new(gpu, AtlasKind::Rgba8, rgba_layers)?,
-            staging: std::sync::Mutex::new(None),
+            staging: std::sync::Mutex::new(AtlasStagingState::new()),
         })
     }
 
@@ -412,8 +433,8 @@ impl AtlasSet {
         self.r8.free();
         self.rgba.free();
         // 暂存缓冲区归属于图集集合而非单个图集，因此也必须在此一并释放。
-        if let Ok(mut slot) = self.staging.lock() {
-            if let Some(staging) = slot.take() {
+        if let Ok(mut state) = self.staging.lock() {
+            if let Some(staging) = state.slot.take() {
                 if staging.lifetime.is_alive() {
                     // SAFETY: 设备仍存活且缓冲区属于该设备；调用方已等待设备空闲。
                     unsafe {
@@ -423,7 +444,44 @@ impl AtlasSet {
                     }
                 }
             }
+            state.tracker.reset();
         }
+    }
+
+    /// 返回当前持久化 Staging 缓冲区占用的宿主可见内存字节数。
+    #[must_use]
+    pub fn staging_bytes(&self) -> u64 {
+        self.staging
+            .lock()
+            .ok()
+            .and_then(|state| state.slot.as_ref().map(|s| s.size))
+            .unwrap_or(0)
+    }
+
+    /// 主动裁剪超过保底水位的持久化 Staging 缓冲区并立即释放，返回回收的字节数。
+    pub fn trim_staging(&self) -> u64 {
+        let Ok(mut state) = self.staging.lock() else {
+            return 0;
+        };
+        let Some(cap) = state.slot.as_ref().map(|s| s.size) else {
+            return 0;
+        };
+        if state.tracker.force_trim_target(cap).is_none() {
+            return 0;
+        }
+        let Some(old) = state.slot.take() else {
+            return 0;
+        };
+        let reclaimed = old.size;
+        if old.lifetime.is_alive() {
+            // SAFETY: 每批上传均以 `end_single_time` 同步等待完成，且当前持有 `self.staging` 互斥锁，无在飞拷贝引用。
+            unsafe {
+                let device = old.lifetime.device();
+                device.destroy_buffer(old.raw, None);
+                device.free_memory(old.memory, None);
+            }
+        }
+        reclaimed
     }
 
     /// 将单个矩形纹素区域上传到对应图集。
@@ -465,59 +523,94 @@ impl AtlasSet {
             return Ok(());
         }
 
-        // 按需扩容持久化暂存缓冲区，而非每批重新分配。整个上传过程持有互斥锁：
-        // 暂存区内容只需保持到 `end_single_time` 完成即可。
-        let mut slot = self
+        // 按自适应策略管理持久化暂存缓冲区：支持低水位缩容与 >= 32 MiB 一次性直通。
+        // 整个上传过程持有互斥锁：暂存区内容只需保持到 `end_single_time` 完成即可。
+        let mut state = self
             .staging
             .lock()
             .map_err(|_| GpuError::Allocation("atlas staging poisoned".into()))?;
-        let needs_grow = slot.as_ref().is_none_or(|buffer| buffer.size < total);
-        if needs_grow {
-            if let Some(old) = slot.take() {
-                if old.lifetime.is_alive() {
-                    // SAFETY: 每批均以 `end_single_time` 结束并等待队列空闲，因此没有拷贝操作仍引用旧缓冲区。
-                    unsafe {
-                        let device = old.lifetime.device();
-                        device.destroy_buffer(old.raw, None);
-                        device.free_memory(old.memory, None);
+        let old_cap = state.slot.as_ref().map_or(0, |buffer| buffer.size);
+        let mut oneshot_buffer: Option<Buffer> = None;
+        match state.tracker.evaluate(old_cap, total) {
+            StagingDecision::Reuse => {}
+            StagingDecision::Grow { target_bytes } | StagingDecision::Shrink { target_bytes } => {
+                if let Some(old) = state.slot.take() {
+                    if old.lifetime.is_alive() {
+                        // SAFETY: 每批均以 `end_single_time` 结束并等待队列空闲，因此没有拷贝操作仍引用旧缓冲区。
+                        unsafe {
+                            let device = old.lifetime.device();
+                            device.destroy_buffer(old.raw, None);
+                            device.free_memory(old.memory, None);
+                        }
                     }
                 }
+                let buffer = gpu.create_buffer(
+                    target_bytes,
+                    vk::BufferUsageFlags::TRANSFER_SRC,
+                    MemoryKind::HostVisible,
+                    "atlas-staging",
+                )?;
+                state.slot = Some(StagingSlot {
+                    raw: buffer.raw,
+                    memory: buffer.memory,
+                    size: buffer.size,
+                    allocation_size: buffer.allocation_size,
+                    mapped: buffer.mapped as usize,
+                    host_coherent: buffer.host_coherent,
+                    lifetime: gpu.lifetime.clone(),
+                });
             }
-            let buffer = gpu.create_buffer(
-                total,
-                vk::BufferUsageFlags::TRANSFER_SRC,
-                MemoryKind::HostVisible,
-                "atlas-staging",
-            )?;
-            *slot = Some(StagingSlot {
-                raw: buffer.raw,
-                memory: buffer.memory,
-                size: buffer.size,
-                allocation_size: buffer.allocation_size,
-                mapped: buffer.mapped as usize,
-                host_coherent: buffer.host_coherent,
-                lifetime: gpu.lifetime.clone(),
-            });
+            StagingDecision::OneShot { bytes } => {
+                let buffer = gpu.create_buffer(
+                    bytes,
+                    vk::BufferUsageFlags::TRANSFER_SRC,
+                    MemoryKind::HostVisible,
+                    "atlas-oneshot-staging",
+                )?;
+                oneshot_buffer = Some(buffer);
+            }
         }
-        let staging = slot
-            .as_ref()
-            .ok_or_else(|| GpuError::Allocation("atlas staging missing".into()))?;
         // 构造临时 `Buffer` 视图，以复用标准的刷写路径（对齐与一致性规则）而不重复代码。
-        let staging_view = Buffer {
-            raw: staging.raw,
-            memory: staging.memory,
-            size: staging.size,
-            allocation_size: staging.allocation_size,
-            address: 0,
-            mapped: staging.mapped as *mut u8,
-            host_visible: true,
-            host_coherent: staging.host_coherent,
+        let staging_view = if let Some(ref tmp) = oneshot_buffer {
+            Buffer {
+                raw: tmp.raw,
+                memory: tmp.memory,
+                size: tmp.size,
+                allocation_size: tmp.allocation_size,
+                address: tmp.address,
+                mapped: tmp.mapped,
+                host_visible: tmp.host_visible,
+                host_coherent: tmp.host_coherent,
+            }
+        } else {
+            let staging = state
+                .slot
+                .as_ref()
+                .ok_or_else(|| GpuError::Allocation("atlas staging missing".into()))?;
+            Buffer {
+                raw: staging.raw,
+                memory: staging.memory,
+                size: staging.size,
+                allocation_size: staging.allocation_size,
+                address: 0,
+                mapped: staging.mapped as *mut u8,
+                host_visible: true,
+                host_coherent: staging.host_coherent,
+            }
+        };
+        let staging_raw = staging_view.raw;
+        let base = match staging_view.host_ptr(0) {
+            Some(ptr) => ptr,
+            None => {
+                if let Some(tmp) = oneshot_buffer.take() {
+                    // SAFETY: 一次性缓冲尚未提交给任何命令缓冲区。
+                    unsafe { gpu.destroy_buffer(&tmp) };
+                }
+                return Err(GpuError::Allocation("atlas staging not mapped".into()));
+            }
         };
         // SAFETY: 在拷贝运行前暂存缓冲区由本批次独占。
         unsafe {
-            let base = staging_view
-                .host_ptr(0)
-                .ok_or_else(|| GpuError::Allocation("atlas staging not mapped".into()))?;
             for (index, upload) in updates.iter().enumerate() {
                 let Some(offset) = offsets[index] else {
                     continue;
@@ -534,7 +627,16 @@ impl AtlasSet {
             gpu.flush(&staging_view, 0, total);
         }
 
-        let cmd = gpu.begin_single_time()?;
+        let cmd = match gpu.begin_single_time() {
+            Ok(cmd) => cmd,
+            Err(err) => {
+                if let Some(tmp) = oneshot_buffer.take() {
+                    // SAFETY: 一次性缓冲尚未提交给任何命令缓冲区。
+                    unsafe { gpu.destroy_buffer(&tmp) };
+                }
+                return Err(err);
+            }
+        };
         // SAFETY: `cmd` 是属于本调用的新命令缓冲区。
         unsafe {
             let to_copy: Vec<vk::ImageMemoryBarrier2> = layers
@@ -577,7 +679,7 @@ impl AtlasSet {
                 let atlas = self.get(upload.kind);
                 gpu.device.cmd_copy_buffer_to_image(
                     *cmd,
-                    staging.raw,
+                    staging_raw,
                     atlas.image(),
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     &[vk::BufferImageCopy::default()
@@ -634,7 +736,12 @@ impl AtlasSet {
                 &vk::DependencyInfo::default().image_memory_barriers(&to_read),
             );
         }
-        gpu.end_single_time(cmd)?;
+        let end_res = gpu.end_single_time(cmd);
+        if let Some(tmp) = oneshot_buffer.take() {
+            // SAFETY: `end_single_time` 已等待队列空闲（或提交失败），一次性缓冲不再被 GPU 引用。
+            unsafe { gpu.destroy_buffer(&tmp) };
+        }
+        end_res?;
 
         // 至此所有图层均已处于着色器可读状态。
         for (kind, layer) in layers {

@@ -29,6 +29,9 @@ use crate::assets::AssetResidency;
 /// 默认 BC7 显存预算上限（128 MiB，按真实 1 B/px 记账）。
 pub const DEFAULT_BC7_VRAM_BUDGET_BYTES: u64 = 128 * 1024 * 1024;
 
+/// 默认 BC7 空图集页冷页保留帧数阈值（空置满 60 帧后再销毁，避免高频滚动反复建删图集页）。
+pub const DEFAULT_BC7_COLD_PAGE_RETAIN_FRAMES: u64 = 60;
+
 /// 无头 / 降级模拟模式下，图集页与独立大纹理在外部 Bindless 槽空间中的分界偏移。
 const FALLBACK_PAGE_SLOT_COUNT: u32 = EXTERNAL_TEXTURE_SLOTS / 2;
 
@@ -155,6 +158,8 @@ pub(crate) struct Bc7AssetPool {
     upload_queue: CompressedUploadQueue,
     entries: FxHashMap<AssetId, Bc7Entry>,
     page_slots: FxHashMap<AtlasPageId, Bc7PageSlotState>,
+    cold_page_retain_frames: u64,
+    empty_page_since: FxHashMap<AtlasPageId, u64>,
     pending_ops: Vec<Bc7GpuOp>,
     current_frame: u64,
     vram_bytes: u64,
@@ -196,6 +201,8 @@ impl Bc7AssetPool {
             upload_queue: CompressedUploadQueue::default(),
             entries: FxHashMap::default(),
             page_slots: FxHashMap::default(),
+            cold_page_retain_frames: DEFAULT_BC7_COLD_PAGE_RETAIN_FRAMES,
+            empty_page_since: FxHashMap::default(),
             pending_ops: Vec::new(),
             current_frame: 0,
             vram_bytes: 0,
@@ -257,6 +264,17 @@ impl Bc7AssetPool {
     /// 设置图集与独立外部槽的尺寸分流阈值（像素）。
     pub(crate) fn set_atlas_threshold(&mut self, threshold_px: u32) {
         self.atlas_threshold_px = threshold_px;
+    }
+
+    /// 设置空图集页冷页保留帧数阈值（`0` 表示变空当帧立即销毁）。
+    pub(crate) fn set_cold_page_retain_frames(&mut self, frames: u64) {
+        self.cold_page_retain_frames = frames;
+    }
+
+    /// 查询当前空图集页冷页保留帧数阈值。
+    #[must_use]
+    pub(crate) const fn cold_page_retain_frames(&self) -> u64 {
+        self.cold_page_retain_frames
     }
 
     /// 为指定 `AssetId` 提交 BC7 压缩载荷并排入节拍上传队列。
@@ -363,6 +381,7 @@ impl Bc7AssetPool {
             match route_compressed_texture(width, height, self.atlas_threshold_px) {
                 CompressedTextureRoute::AtlasPage => match self.allocator.allocate(width, height) {
                     Ok((alloc, created_page)) => {
+                        self.empty_page_since.remove(&alloc.page);
                         if created_page {
                             self.pending_ops.push(Bc7GpuOp::CreateAtlasPage {
                                 page_id: alloc.page,
@@ -468,6 +487,31 @@ impl Bc7AssetPool {
             }
         }
 
+        // 统一回收空置已满冷页保留帧数的空图集页（按 page_id 升序保持确定性）。
+        let mut expired_pages: Vec<AtlasPageId> = self
+            .empty_page_since
+            .iter()
+            .filter_map(|(&page_id, &since_frame)| {
+                if self.allocator.is_page_empty(page_id)
+                    && self.current_frame.saturating_sub(since_frame)
+                        >= self.cold_page_retain_frames
+                {
+                    Some(page_id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        expired_pages.sort_unstable_by_key(|page_id| page_id.0);
+        for page_id in expired_pages {
+            self.empty_page_since.remove(&page_id);
+            let _ = self.allocator.remove_empty_page(page_id);
+            self.page_slots.remove(&page_id);
+            self.pending_ops
+                .push(Bc7GpuOp::DestroyAtlasPage { page_id });
+            self.dirty = true;
+        }
+
         if core::mem::take(&mut self.dirty) {
             DirtyFlags::PAINT
         } else {
@@ -553,11 +597,18 @@ impl Bc7AssetPool {
                 self.vram_bytes = self.vram_bytes.saturating_sub(old_vram);
                 let _ = self.allocator.free(alloc);
                 if self.allocator.is_page_empty(alloc.page) {
-                    let _ = self.allocator.remove_empty_page(alloc.page);
-                    self.page_slots.remove(&alloc.page);
-                    self.pending_ops.push(Bc7GpuOp::DestroyAtlasPage {
-                        page_id: alloc.page,
-                    });
+                    if self.cold_page_retain_frames == 0 {
+                        let _ = self.allocator.remove_empty_page(alloc.page);
+                        self.page_slots.remove(&alloc.page);
+                        self.empty_page_since.remove(&alloc.page);
+                        self.pending_ops.push(Bc7GpuOp::DestroyAtlasPage {
+                            page_id: alloc.page,
+                        });
+                    } else {
+                        self.empty_page_since
+                            .entry(alloc.page)
+                            .or_insert(self.current_frame);
+                    }
                 }
                 true
             }
@@ -599,6 +650,7 @@ impl Bc7AssetPool {
             }
             Err(_) => {
                 *state = Bc7PageSlotState::Failed;
+                self.empty_page_since.remove(&page_id);
                 let _ = self.allocator.remove_page(page_id);
                 for entry in self.entries.values_mut() {
                     if matches!(entry.storage, Bc7EntryStorage::Atlas(alloc) if alloc.page == page_id)
@@ -649,6 +701,7 @@ impl Bc7AssetPool {
         self.pending_ops.clear();
         self.allocator.clear();
         self.page_slots.clear();
+        self.empty_page_since.clear();
         self.uploaded_this_frame.clear();
         self.newly_ready.clear();
         self.view_touched.borrow_mut().clear();
@@ -821,5 +874,128 @@ impl Bc7AssetPool {
         let slot = base + (self.next_fallback_standalone_offset % span);
         self.next_fallback_standalone_offset = self.next_fallback_standalone_offset.wrapping_add(1);
         slot
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unbound_gpu::BC7_MODE6_TRANSPARENT_BLACK;
+
+    fn make_bc7_payload(width: u32, height: u32) -> CompressedTexturePayload {
+        let blocks = ((width / 4) as usize) * ((height / 4) as usize);
+        let mut bytes = Vec::with_capacity(blocks * 16);
+        for _ in 0..blocks {
+            bytes.extend_from_slice(&BC7_MODE6_TRANSPARENT_BLACK);
+        }
+        CompressedTexturePayload::bc7_unorm(width, height, bytes).expect("valid BC7 payload")
+    }
+
+    #[test]
+    fn empty_page_waits_for_60_frame_cooldown_before_destruction() {
+        let mut pool = Bc7AssetPool::new();
+        assert_eq!(
+            pool.cold_page_retain_frames(),
+            DEFAULT_BC7_COLD_PAGE_RETAIN_FRAMES
+        );
+        pool.set_upload_pacing(UploadPacingBudget::unlimited());
+
+        let id = AssetId(1);
+        pool.submit_for(id, make_bc7_payload(256, 256))
+            .expect("submit bc7");
+        let _ = pool.poll_frame();
+        let _ = pool.take_ops();
+        assert_eq!(pool.active_pages(), 1);
+
+        // 预算降为 0，在帧末驱逐该离屏项使其所在页变空。
+        pool.set_vram_budget_bytes(0);
+        // 清空本帧刚上传保护集以允许在下一帧驱逐。
+        let _ = pool.poll_frame();
+        assert!(pool.finish_frame_lru());
+
+        // 0 帧不立即销毁空页。
+        assert_eq!(pool.active_pages(), 1);
+        assert!(pool.take_ops().is_empty());
+
+        // 推进 59 帧仍处于冷却期内。
+        for _ in 0..59 {
+            let _ = pool.poll_frame();
+            assert_eq!(pool.active_pages(), 1);
+            assert!(pool.take_ops().is_empty());
+        }
+
+        // 第 60 帧满冷却后统一销毁并发射 DestroyAtlasPage。
+        let _ = pool.poll_frame();
+        assert_eq!(pool.active_pages(), 0);
+        assert_eq!(
+            pool.take_ops(),
+            vec![Bc7GpuOp::DestroyAtlasPage {
+                page_id: AtlasPageId(0)
+            }]
+        );
+    }
+
+    #[test]
+    fn reallocating_into_cooling_empty_page_cancels_destruction() {
+        let mut pool = Bc7AssetPool::new();
+        pool.set_upload_pacing(UploadPacingBudget::unlimited());
+
+        let id1 = AssetId(10);
+        pool.submit_for(id1, make_bc7_payload(256, 256))
+            .expect("submit 1");
+        let _ = pool.poll_frame();
+        let _ = pool.take_ops();
+
+        pool.set_vram_budget_bytes(0);
+        let _ = pool.poll_frame();
+        assert!(pool.finish_frame_lru());
+        assert_eq!(pool.active_pages(), 1);
+
+        // 推进 30 帧后放宽预算并重新分配，复用冷却中的空页并取消冷却标记。
+        for _ in 0..30 {
+            let _ = pool.poll_frame();
+        }
+        pool.set_vram_budget_bytes(DEFAULT_BC7_VRAM_BUDGET_BYTES);
+        let id2 = AssetId(11);
+        pool.submit_for(id2, make_bc7_payload(256, 256))
+            .expect("submit 2");
+        let _ = pool.poll_frame();
+        let ops = pool.take_ops();
+        assert!(
+            !ops.iter()
+                .any(|op| matches!(op, Bc7GpuOp::DestroyAtlasPage { .. })),
+            "reused page must not be destroyed"
+        );
+
+        // 再推进 60 帧，由于页面已重新分配，不应再触发销毁。
+        for _ in 0..60 {
+            let _ = pool.poll_frame();
+        }
+        assert_eq!(pool.active_pages(), 1);
+        assert!(
+            !pool
+                .take_ops()
+                .iter()
+                .any(|op| matches!(op, Bc7GpuOp::DestroyAtlasPage { .. }))
+        );
+    }
+
+    #[test]
+    fn invalidate_all_pages_clears_empty_page_cooldown_map() {
+        let mut pool = Bc7AssetPool::new();
+        pool.set_upload_pacing(UploadPacingBudget::unlimited());
+
+        let id = AssetId(20);
+        pool.submit_for(id, make_bc7_payload(256, 256))
+            .expect("submit");
+        let _ = pool.poll_frame();
+        pool.set_vram_budget_bytes(0);
+        let _ = pool.poll_frame();
+        assert!(pool.finish_frame_lru());
+        assert!(!pool.empty_page_since.is_empty());
+
+        pool.invalidate_all_pages();
+        assert!(pool.empty_page_since.is_empty());
+        assert_eq!(pool.active_pages(), 0);
     }
 }
