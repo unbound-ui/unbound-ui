@@ -66,21 +66,53 @@ fn exclusive_controls_never_hardcode_colors_or_off_ladder_radii() {
 
     let mut failures = Vec::new();
     for module in modules {
-        let path = root.join(format!("{module}.rs"));
-        let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
-        let source = production_source(&source);
-        if source.contains("Color::rgb")
-            || source.contains("Color::rgba")
-            || source.contains("Color::from_rgba")
-        {
-            failures.push(format!("{module}: hardcoded color constructor"));
+        let file_path = root.join(format!("{module}.rs"));
+        let mut paths = Vec::new();
+        if file_path.exists() {
+            paths.push(file_path);
+        } else {
+            let dir_path = root.join(module);
+            let entries = std::fs::read_dir(&dir_path)
+                .unwrap_or_else(|error| panic!("failed to read {}: {error}", dir_path.display()));
+            for entry in entries {
+                let entry = entry.unwrap_or_else(|error| {
+                    panic!("failed to iterate {}: {error}", dir_path.display())
+                });
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+                    paths.push(path);
+                }
+            }
+            paths.sort();
+            assert!(
+                !paths.is_empty(),
+                "module directory {} contains no .rs files",
+                dir_path.display()
+            );
         }
-        for literal in radius_literals(source) {
-            // 统一补齐小数形式后比较：`0` 与 `0.0` 等价，`4.0` 与 `4` 等价。
-            let normalized = literal.trim_end_matches(".0");
-            if normalized != "0" && normalized != "4" && normalized != "8" {
-                failures.push(format!("{module}: off-ladder radius {literal}"));
+
+        for path in paths {
+            let source = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+            let source = production_source(&source);
+            if source.contains("Color::rgb")
+                || source.contains("Color::rgba")
+                || source.contains("Color::from_rgba")
+            {
+                failures.push(format!(
+                    "{}: hardcoded color constructor",
+                    path.display()
+                ));
+            }
+            for literal in radius_literals(source) {
+                // 统一补齐小数形式后比较：`0` 与 `0.0` 等价，`4.0` 与 `4` 等价。
+                let normalized = literal.trim_end_matches(".0");
+                if normalized != "0" && normalized != "4" && normalized != "8" {
+                    failures.push(format!(
+                        "{}: off-ladder radius {literal}",
+                        path.display()
+                    ));
+                }
             }
         }
     }
