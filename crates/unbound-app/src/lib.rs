@@ -14428,9 +14428,13 @@ impl<A: Application> AppRuntime<A> {
             }
             self.pending = base_pending;
         }
-        // 此时 `ViewBuilder` 已释放且浮层延迟队列与世界树清理完成，安全派发锚点裁剪回执。
-        for node in pruned_by_anchor {
-            let _ = self.dispatch(AppEvent::OverlayDismissed { node });
+        // 此时 `ViewBuilder` 已释放且浮层延迟队列与世界树清理完成，安全派发锚点裁剪回执；
+        // 保底标记 `PAINT`，避免应用在 `OverlayDismissed` 返回 `DirtyFlags::NONE` 时未调度下一帧清理 `dismissed`。
+        if !pruned_by_anchor.is_empty() {
+            for node in pruned_by_anchor {
+                let _ = self.dispatch(AppEvent::OverlayDismissed { node });
+            }
+            self.mark(DirtyFlags::PAINT);
         }
     }
 
