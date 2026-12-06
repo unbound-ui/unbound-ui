@@ -52,7 +52,8 @@ use crate::{
     VirtualRowTokens, WidgetCatalogId, WidgetOutput, WidgetShowcaseWitness, WrapDesc,
     address_bar_dropdown_overlay_key, emit_address_bar, emit_address_bar_chrome,
     emit_address_bar_chrome_with_shaper, emit_address_bar_dropdown_text_layer,
-    emit_address_bar_dropdown_text_overlay, emit_address_bar_text_layer,
+    emit_address_bar_dropdown_text_overlay, emit_address_bar_dropdown_text_overlay_runs,
+    emit_address_bar_text_layer, emit_address_bar_text_layer_with_runs,
     emit_address_bar_with_dropdown, emit_address_bar_with_dropdown_and_shaper,
     emit_address_bar_with_visual, emit_generic_data_table, emit_pipeline_view, emit_query_builder,
     emit_schema_form, emit_shortcut_bar, emit_task_hud, emit_tree_row_divider, layout_form,
@@ -3587,7 +3588,22 @@ where
                 desc.z,
             );
             let _dropdown_text_layer = emit_address_bar_dropdown_text_layer(&[], false, desc.z);
+            let _text_layer_runs = emit_address_bar_text_layer_with_runs(
+                &[],
+                &[],
+                &TextInputVisual::default(),
+                ab_state.editing,
+                false,
+                false,
+                desc.z,
+            );
             let _dropdown_text_overlay = emit_address_bar_dropdown_text_overlay(
+                address_bar_dropdown_overlay_key(node),
+                desc.rect,
+                &[],
+                false,
+            );
+            let _dropdown_text_overlay_runs = emit_address_bar_dropdown_text_overlay_runs(
                 address_bar_dropdown_overlay_key(node),
                 desc.rect,
                 &[],
