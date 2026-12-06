@@ -26,6 +26,8 @@ use crate::primitive::{glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, OverlaySurface, PointerPhase, WidgetOutput};
 
 const LAYER: u8 = 1;
+/// 默认状态栏性能监视器绘制与命中深度（高于 `unbound-app` 常规容器表面遮挡层 `<= 480`）。
+pub const DEFAULT_PERF_STATUS_Z: u16 = 690;
 const FLYOUT_OVERLAY_SALT: u64 = 0x5053_464C_0001;
 
 // 浮层内部版式常量（与 `compute_flyout_size` 及发射器严格共享，杜绝裁切与溢出）。
@@ -436,7 +438,7 @@ impl Default for PerfStatusBarItemDesc {
         Self {
             rect: Rect::ZERO,
             viewport: Rect::ZERO,
-            z: 1,
+            z: DEFAULT_PERF_STATUS_Z,
             snapshot: PerformanceSnapshot::default(),
             severity_override: None,
             summary_override: None,
