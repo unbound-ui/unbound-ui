@@ -835,11 +835,8 @@ impl Bc7AtlasManager {
         // `record_pending_uploads` 在当前帧 `frame_index` 尚未递增前录制，而 `reclaim_deferred`
         // 接收 `completed_generation = frame_index + 1`，故须 `+1` 才与本帧围栏退役精确对齐。
         if let Some(tmp_buf) = oneshot_staging {
-            self.deferred_staging.defer(
-                current_frame.saturating_add(1),
-                frames_in_flight,
-                tmp_buf,
-            );
+            self.deferred_staging
+                .defer(current_frame.saturating_add(1), frames_in_flight, tmp_buf);
         }
 
         Ok(())

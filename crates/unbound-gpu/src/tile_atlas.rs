@@ -1623,11 +1623,8 @@ impl TileAtlasManager {
         // `record_pending_uploads` 在当前帧 `frame_index` 尚未递增前录制，而 `reclaim_deferred`
         // 接收 `completed_generation = frame_index + 1`，故须 `+1` 才与本帧围栏退役精确对齐。
         if let Some(tmp_buf) = oneshot_staging {
-            self.deferred_staging.defer(
-                current_frame.saturating_add(1),
-                frames_in_flight,
-                tmp_buf,
-            );
+            self.deferred_staging
+                .defer(current_frame.saturating_add(1), frames_in_flight, tmp_buf);
         }
 
         Ok(())
@@ -1848,13 +1845,19 @@ mod tests {
 
         // 缩容到 2 页：必须先驱逐空页 page 2，再驱逐最冷活跃页 page 1（保留 page 0 与 page 3）。
         let trim = alloc.set_max_pages_and_evict(2);
-        assert_eq!(trim.evicted_pages, vec![o2.location.page_id, o1.location.page_id]);
+        assert_eq!(
+            trim.evicted_pages,
+            vec![o2.location.page_id, o1.location.page_id]
+        );
         assert_eq!(trim.evicted_keys, vec![20]);
         assert_eq!(alloc.page_count(), 2);
         assert!(alloc.locate(&10).is_some());
         assert!(alloc.locate(&40).is_some());
         assert!(alloc.locate(&20).is_none());
-        assert_eq!(alloc.page_ids(), vec![o0.location.page_id, o3.location.page_id]);
+        assert_eq!(
+            alloc.page_ids(),
+            vec![o0.location.page_id, o3.location.page_id]
+        );
     }
 
     #[test]
