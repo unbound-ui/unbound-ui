@@ -40,7 +40,7 @@ pub use unbound_app::splash::{
 pub use unbound_app::{
     ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, OperationSilenceGuard,
     ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
-    SemanticRegion, SemanticRegionSpace,
+    ResourceTelemetrySnapshot, SemanticRegion, SemanticRegionSpace,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{
@@ -58,9 +58,16 @@ pub use unbound_theme::{Palette, ThemeKind, ThemeLut, ThemeSet, Token};
 pub use unbound_widgets::title_bar::{TitleBarChrome, WindowCaptionButton, WindowCaptionKind};
 pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
 pub use unbound_widgets::{
-    ControlState, IconDrawCommand, IconEmitContext, PointerPhase, WidgetIcon, WidgetOutput,
+    AcrylicPreset, ControlState, IconDrawCommand, IconEmitContext, Placement, PointerPhase,
+    WidgetIcon, WidgetOutput,
 };
 
+pub use unbound_widgets::{
+    CpuStageTiming, CustomMetric, GpuStageTiming, PerfMetricSection, PerfSeverity,
+    PerfStatusBarAction, PerfStatusBarItemDesc, PerfStatusBarItemState, PerfStatusBarStyle,
+    PerfStatusLabels, PerfStatusNoisePolicy, PerformanceMonitorAction, PerformanceMonitorDesc,
+    PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
+};
 pub use unbound_widgets::{
     DevToolsDockSide, DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsLocale,
     DevToolsPerfStats, DevToolsPolicy, DevToolsStrings, DevToolsTab, DevToolsTargetWindow,

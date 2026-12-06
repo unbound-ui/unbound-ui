@@ -966,13 +966,16 @@ pub use media_transport_controls::{
 pub use performance_monitor::{
     COMPACT_HUD_SIZE, CpuStageTiming, CustomMetric, DEFAULT_PERF_BUDGET_MS,
     DEFAULT_PERF_HISTORY_CAP, DEFAULT_PERF_MARGIN, EXPANDED_PANEL_MIN_SIZE, GpuStageTiming,
+    PerfMetricSection, PerfSeverity, PerfStatusBarAction, PerfStatusBarItemDesc,
+    PerfStatusBarItemState, PerfStatusBarStyle, PerfStatusLabels, PerfStatusNoisePolicy,
     PerformanceChartMetric, PerformanceFrameSample, PerformanceMonitorAction,
     PerformanceMonitorCorner, PerformanceMonitorDesc, PerformanceMonitorMode,
     PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks, STANDARD_HUD_SIZE,
-    copy_button_key, corner_button_key, emit_performance_monitor,
+    copy_button_key, corner_button_key, emit_perf_status_bar_item,
+    emit_perf_status_bar_item_with_shaper, emit_performance_monitor,
     emit_performance_monitor_with_shaper, expand_button_key, format_bytes_compact,
-    metric_button_key, metric_tab_key, pause_button_key, place_performance_monitor, status_token,
-    toggle_button_key,
+    metric_button_key, metric_tab_key, pause_button_key, perf_status_flyout_overlay_key,
+    place_performance_monitor, status_token, toggle_button_key,
 };
 pub use pipeline_view::{
     PipelineStageItem, PipelineStageStatus, PipelineSubStep, PipelineViewDesc, PipelineViewState,
