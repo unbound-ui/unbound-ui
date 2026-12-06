@@ -181,6 +181,23 @@ pub trait PlatformApp {
     }
 }
 
+/// 比较最新修饰键与缓存状态：仅在发生变化时更新缓存并返回 [`PlatformEvent::ModifiersChanged`]。
+///
+/// 供 Win32 后端在键盘事件、鼠标按键事件及窗口获焦前按消息队列同步修饰键，
+/// 避免跨窗口切换期间修饰键变更导致的状态陈旧或粘滞。
+#[must_use]
+pub fn sync_modifiers_if_changed(
+    cached: &mut crate::window::Modifiers,
+    current: crate::window::Modifiers,
+) -> Option<PlatformEvent> {
+    if current != *cached {
+        *cached = current;
+        Some(PlatformEvent::ModifiersChanged(current))
+    } else {
+        None
+    }
+}
+
 /// 纯逻辑判定是否应拦截并抑制 `WM_MOUSELEAVE` / `WM_NCMOUSELEAVE` 假性离窗事件。
 ///
 /// 拖拽期或鼠标按键按下持有原生 `SetCapture` 时，指针快速移出窗口客户区会触发系统离窗通知；
@@ -839,6 +856,7 @@ mod win32 {
         status.is_ok() && data == 0
     }
 
+    /// 使用与当前线程消息队列同步的 `GetKeyState` 读取修饰键状态（严禁使用竞态的 `GetAsyncKeyState`）。
     fn current_modifiers() -> Modifiers {
         unsafe {
             Modifiers {
@@ -848,6 +866,15 @@ mod win32 {
                 meta: ((GetKeyState(i32::from(VK_LWIN.0)) as u16 & 0x8000) != 0)
                     || ((GetKeyState(i32::from(VK_RWIN.0)) as u16 & 0x8000) != 0),
             }
+        }
+    }
+
+    /// 刷新窗口缓存的修饰键并在变化时先于当前消息压入 `PlatformEvent::ModifiersChanged`。
+    fn refresh_modifiers(data: &WindowUserData) {
+        let mut cached = data.last_modifiers.get();
+        if let Some(event) = super::sync_modifiers_if_changed(&mut cached, current_modifiers()) {
+            data.last_modifiers.set(cached);
+            data.events.borrow_mut().push(event);
         }
     }
 
@@ -1420,6 +1447,7 @@ mod win32 {
                 LRESULT(0)
             }
             WM_SETFOCUS => {
+                refresh_modifiers(data);
                 data.events.borrow_mut().push(PlatformEvent::Focused(true));
                 LRESULT(0)
             }
@@ -1529,6 +1557,7 @@ mod win32 {
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
+                refresh_modifiers(data);
                 data.mouse_down_inside.set(true);
                 let _ = unsafe { SetCapture(hwnd) };
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
@@ -1538,6 +1567,7 @@ mod win32 {
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
+                refresh_modifiers(data);
                 data.mouse_down_inside.set(false);
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Released,
@@ -1553,6 +1583,7 @@ mod win32 {
                 LRESULT(0)
             }
             WM_RBUTTONDOWN => {
+                refresh_modifiers(data);
                 let _ = unsafe { SetCapture(hwnd) };
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Pressed,
@@ -1561,6 +1592,7 @@ mod win32 {
                 LRESULT(0)
             }
             WM_RBUTTONUP => {
+                refresh_modifiers(data);
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Released,
                     button: MouseButton::Right,
@@ -1573,6 +1605,7 @@ mod win32 {
                 LRESULT(0)
             }
             WM_MBUTTONDOWN => {
+                refresh_modifiers(data);
                 let _ = unsafe { SetCapture(hwnd) };
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Pressed,
@@ -1581,6 +1614,7 @@ mod win32 {
                 LRESULT(0)
             }
             WM_MBUTTONUP => {
+                refresh_modifiers(data);
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Released,
                     button: MouseButton::Middle,
@@ -1593,6 +1627,7 @@ mod win32 {
                 LRESULT(0)
             }
             WM_XBUTTONDOWN | WM_XBUTTONUP => {
+                refresh_modifiers(data);
                 let state = if msg == WM_XBUTTONDOWN {
                     ButtonState::Pressed
                 } else {
@@ -1622,13 +1657,7 @@ mod win32 {
                 LRESULT(0)
             }
             WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
-                let mods = current_modifiers();
-                if mods != data.last_modifiers.get() {
-                    data.last_modifiers.set(mods);
-                    data.events
-                        .borrow_mut()
-                        .push(PlatformEvent::ModifiersChanged(mods));
-                }
+                refresh_modifiers(data);
                 let pressed = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
                 let repeat = pressed && ((lparam.0 >> 30) & 1) != 0;
                 let scan_code = ((lparam.0 >> 16) & 0xFF) as u32;
@@ -3330,5 +3359,38 @@ mod style_tests {
             resolve_borderless_nc_action(WM_NCACTIVATE, true),
             BorderlessNcAction::PassThrough
         );
+    }
+
+    #[test]
+    fn sync_modifiers_emits_event_only_when_state_changes() {
+        let mut cached = crate::window::Modifiers::default();
+
+        // 修饰键未变化时不发射冗余事件。
+        assert_eq!(
+            sync_modifiers_if_changed(&mut cached, crate::window::Modifiers::default()),
+            None
+        );
+
+        // 跨窗口切回前按下 Shift：应立即更新缓存并发射 ModifiersChanged。
+        let shift_down = crate::window::Modifiers {
+            shift: true,
+            ..crate::window::Modifiers::default()
+        };
+        assert_eq!(
+            sync_modifiers_if_changed(&mut cached, shift_down),
+            Some(PlatformEvent::ModifiersChanged(shift_down))
+        );
+        assert_eq!(cached, shift_down);
+
+        // 相同状态重复同步保持幂等。
+        assert_eq!(sync_modifiers_if_changed(&mut cached, shift_down), None);
+
+        // 失焦期间松开 Shift 后再点击鼠标：应清除粘滞状态并发射重置事件。
+        let cleared = crate::window::Modifiers::default();
+        assert_eq!(
+            sync_modifiers_if_changed(&mut cached, cleared),
+            Some(PlatformEvent::ModifiersChanged(cleared))
+        );
+        assert_eq!(cached, cleared);
     }
 }

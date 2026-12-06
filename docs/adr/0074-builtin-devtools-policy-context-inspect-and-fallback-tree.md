@@ -17,7 +17,7 @@
 
 1. **三态策略 `DevToolsPolicy`**（默认 `Enabled`）：
    - `Enabled`：热键（`F12` / `Ctrl+Shift+I` / `Ctrl+Shift+C`）、上下文菜单自动追加分隔线与「Inspect Element」（保留语义 ID `devtools.inspect_element`）、以及 `Shift+右键` 直达全部开启。
-   - `HotkeyOnly`：保留热键与 `Shift+右键` 直达，不向业务上下文菜单注入条目，确保面向终端用户的日常菜单整洁。
+   - `HotkeyOnly`：仅保留热键（`F12` / `Ctrl+Shift+I` / `Ctrl+Shift+C`）直达，不向业务上下文菜单注入条目，也不拦截 `Shift+右键`，确保面向终端用户的日常菜单与鼠标修饰键交互不受干扰。
    - `Disabled`：关闭热键、`Shift+右键` 与上下文菜单注入，切换至此态时自动关闭已打开面板。
 2. **上下文菜单自动注入与零业务串扰**：
    - 运行时在发射 `WidgetSpec::ContextMenu` 时按 `DevToolsPolicy::injects_context_menu_item()` 自动追加保留项，记录右键触发坐标 `inspect_origin`；

@@ -138,8 +138,8 @@ pub enum DevToolsPolicy {
     /// 完整启用（框架默认）：热键、所有上下文菜单自动追加 Inspect Element 与空白区右键兜底均开启。
     #[default]
     Enabled,
-    /// 仅热键与 `Shift+右键` 启用：随时可按 `F12` / `Ctrl+Shift+I` / `Ctrl+Shift+C` 或 `Shift+右键` 直达，
-    /// 但不向普通业务上下文菜单注入条目，避免打扰日常使用。
+    /// 仅热键启用：随时可按 `F12` / `Ctrl+Shift+I` / `Ctrl+Shift+C` 开启或切换 DevTools，
+    /// 但不向普通业务上下文菜单注入条目，也不拦截 `Shift+右键`，避免干扰应用的鼠标修饰键交互。
     HotkeyOnly,
     /// 完全禁用：热键、上下文菜单注入与 `Shift+右键` 均不生效。
     Disabled,
@@ -152,10 +152,10 @@ impl DevToolsPolicy {
         matches!(self, Self::Enabled | Self::HotkeyOnly)
     }
 
-    /// 是否允许通过 `Shift+右键` 强制直达目标元素检查。
+    /// 是否允许通过 `Shift+右键` 强制直达目标元素检查（仅 `Enabled` 策略开启）。
     #[must_use]
     pub const fn allows_shift_right_click(self) -> bool {
-        matches!(self, Self::Enabled | Self::HotkeyOnly)
+        matches!(self, Self::Enabled)
     }
 
     /// 是否向常规上下文菜单自动追加分隔线与「Inspect Element」项。
@@ -3903,5 +3903,29 @@ mod tests {
         state.close_context_menu();
         assert!(!state.context_menu.open);
         assert!(state.context_menu.items.is_empty());
+    }
+
+    #[test]
+    fn devtools_policy_capabilities_match_each_variant() {
+        // Enabled 策略开启全部入口（热键、Shift+右键、上下文菜单注入与空白区右键兜底）。
+        assert!(DevToolsPolicy::Enabled.allows_hotkeys());
+        assert!(DevToolsPolicy::Enabled.allows_shift_right_click());
+        assert!(DevToolsPolicy::Enabled.injects_context_menu_item());
+        assert!(DevToolsPolicy::Enabled.allows_blank_right_click());
+        assert!(!DevToolsPolicy::Enabled.is_disabled());
+
+        // HotkeyOnly 仅保留全局热键，不拦截 Shift+右键，也不注入上下文菜单。
+        assert!(DevToolsPolicy::HotkeyOnly.allows_hotkeys());
+        assert!(!DevToolsPolicy::HotkeyOnly.allows_shift_right_click());
+        assert!(!DevToolsPolicy::HotkeyOnly.injects_context_menu_item());
+        assert!(!DevToolsPolicy::HotkeyOnly.allows_blank_right_click());
+        assert!(!DevToolsPolicy::HotkeyOnly.is_disabled());
+
+        // Disabled 关闭全部入口。
+        assert!(!DevToolsPolicy::Disabled.allows_hotkeys());
+        assert!(!DevToolsPolicy::Disabled.allows_shift_right_click());
+        assert!(!DevToolsPolicy::Disabled.injects_context_menu_item());
+        assert!(!DevToolsPolicy::Disabled.allows_blank_right_click());
+        assert!(DevToolsPolicy::Disabled.is_disabled());
     }
 }
