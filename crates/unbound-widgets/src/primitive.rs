@@ -156,10 +156,10 @@ pub fn focus_ring(
     ring
 }
 
-/// 已由调用方定位好的字形串。
+/// Emit positioned glyph quads with full opacity (`1.0`).
 ///
-/// 调用方使用自身的文本引擎（了解基线、光栅化缩放与图集）进行塑形，
-/// 因此输出器完全无需关心字体细节。
+/// Callers shape text with their own text engine so emitters remain decoupled
+/// from font and atlas details.
 pub fn glyphs(
     quads: &[GlyphQuad],
     color: Token,
@@ -167,6 +167,19 @@ pub fn glyphs(
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
 ) {
+    glyphs_with_opacity(quads, color, 1.0, z, primitives, payloads);
+}
+
+/// Emit positioned glyph quads with an explicit per-run opacity in `0.0..=1.0`.
+pub fn glyphs_with_opacity(
+    quads: &[GlyphQuad],
+    color: Token,
+    opacity: f32,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    let clamped_opacity = opacity.clamp(0.0, 1.0);
     for quad in quads {
         let payload_idx = payloads.len() as u32;
         payloads.push(GpuPayload {
@@ -193,12 +206,9 @@ pub fn glyphs(
             SubElement::Content,
             z,
         );
-        // 图集层级通过边框槽位传递（背景图元不使用该槽位）。
-        //
+        glyph.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, clamped_opacity);
         glyph.border_token_or_tex = quad.layer;
         glyph.extra_payload_idx = payload_idx;
-        // 距离场字形必须按距离场解码；该标志位于类型字的高半部分。
-        //
         if quad.msdf {
             glyph.prim_type_and_flags |= u32::from(PrimFlags::MSDF.bits()) << 16;
         }
@@ -524,5 +534,39 @@ mod stroke_tests {
         );
         assert_eq!(primitives.len() - before, 3);
         assert_eq!(primitives.len(), payloads.len());
+    }
+
+    #[test]
+    fn glyphs_with_opacity_packs_and_clamps_opacity() {
+        let quad = GlyphQuad {
+            rect: Rect::new(4.0, 6.0, 8.0, 12.0),
+            uv: [0.0, 0.0, 0.5, 0.5],
+            layer: 0,
+            msdf: false,
+            color: false,
+        };
+        let mut prims = Vec::new();
+        let mut payloads = Vec::new();
+        glyphs(&[quad], Token::TEXT_PRIMARY, 10, &mut prims, &mut payloads);
+        glyphs_with_opacity(
+            &[quad],
+            Token::TEXT_PRIMARY,
+            0.45,
+            10,
+            &mut prims,
+            &mut payloads,
+        );
+        glyphs_with_opacity(
+            &[quad],
+            Token::TEXT_PRIMARY,
+            1.5,
+            10,
+            &mut prims,
+            &mut payloads,
+        );
+        assert_eq!(prims.len(), 3);
+        assert!((prims[0].opacity() - 1.0).abs() < 0.01);
+        assert!((prims[1].opacity() - 0.45).abs() < 0.02);
+        assert!((prims[2].opacity() - 1.0).abs() < 0.01);
     }
 }

@@ -207,10 +207,11 @@ pub use unbound_widgets::{
     emit_gradient_surface, emit_hero_backdrop, emit_icon_button, emit_procedural_grid,
     emit_scrollbar, emit_tiled_image, emit_window_caption_buttons, format_unnamed_nested_title,
     grip_rect_for, grip_rect_rotated, place_adaptive_popup, push_widget_icon_command,
-    schema_form_trailing_action_node, scrollbar_thumb_node, scrollbar_track_node,
-    synthesize_scrollable_area_scrollbars, tab_add_dropdown_node, tab_add_node, tab_close_node,
-    tab_item_node, triangulate_polygon, workspace_overflow_item_node, workspace_tab_add_node,
-    workspace_tab_card_node, workspace_tab_close_node, workspace_tab_overflow_node,
+    push_widget_icon_command_with_opacity, schema_form_trailing_action_node, scrollbar_thumb_node,
+    scrollbar_track_node, synthesize_scrollable_area_scrollbars, tab_add_dropdown_node,
+    tab_add_node, tab_close_node, tab_item_node, triangulate_polygon, workspace_overflow_item_node,
+    workspace_tab_add_node, workspace_tab_card_node, workspace_tab_close_node,
+    workspace_tab_overflow_node,
 };
 pub use unbound_widgets::{
     CONTEXT_MENU_ITEM_HEIGHT, Command, CommandPaletteDesc, CommandPaletteState,

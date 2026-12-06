@@ -16,7 +16,8 @@ use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::icon_renderer::IconDrawCommand;
-use crate::primitive::{curve_stroke, glyphs, instance, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs, glyphs_with_opacity, instance, outlined, surface};
+use crate::shell::icon_badge_rect;
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
 use crate::title_bar::{
     TITLE_BAR_CAPTION_Z, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH,
@@ -433,31 +434,53 @@ pub struct WorkspaceTabColorGroupTag {
     pub collapsed: bool,
 }
 
-/// 单个工作区标签在标签条内的展示项描述。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Visual item descriptor for a single workspace tab in horizontal or vertical tab strips.
+#[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceTabVisualItem {
-    /// 对应 `unbound_workspace::SlotId` 的原始数值键。
+    /// Raw slot identifier corresponding to `unbound_workspace::SlotId`.
     pub slot_id: u64,
-    /// 标签显示标题。
+    /// Display title of the tab.
     pub title: String,
-    /// 是否处于激活选中态。
+    /// Whether this tab is active.
     pub active: bool,
-    /// 是否处于固定区（固定标签采用紧凑宽度、绘制图钉标识且不展示 `×` 关闭钮）。
+    /// Whether this tab is pinned.
     pub pinned: bool,
-    /// 是否允许关闭（展示 `×` 关闭钮）。
+    /// Whether this tab shows a close button.
     pub closable: bool,
-    /// 是否为嵌套工作台标签（渲染嵌套工作台专属标识）。
+    /// Whether this tab represents a nested workbench.
     pub is_nested: bool,
-    /// 是否标记有未保存修改圆点。
+    /// Whether this tab shows a dirty indicator dot.
     pub dirty: bool,
-    /// 可选紧凑角标文案（非空时在标签右侧渲染紧凑角标）。
+    /// Optional compact text badge on the right side of the tab.
     pub badge: Option<String>,
-    /// 可选标签色彩组展示元数据（默认 `None`）。
+    /// Optional tab color group metadata.
     pub color_group: Option<WorkspaceTabColorGroupTag>,
+    /// Per-tab content opacity (`0.0..=1.0`, default `1.0`).
+    pub opacity: f32,
+    /// Optional overlay icon badge rendered at full relative opacity (`1.0`).
+    pub icon_badge: Option<(FluentIcon, Option<Token>)>,
+}
+
+impl Default for WorkspaceTabVisualItem {
+    fn default() -> Self {
+        Self {
+            slot_id: 0,
+            title: String::new(),
+            active: false,
+            pinned: false,
+            closable: false,
+            is_nested: false,
+            dirty: false,
+            badge: None,
+            color_group: None,
+            opacity: 1.0,
+            icon_badge: None,
+        }
+    }
 }
 
 impl WorkspaceTabVisualItem {
-    /// 构造默认普通可关闭标签描述项。
+    /// Construct a default closable workspace tab item (`opacity: 1.0`, `icon_badge: None`).
     #[must_use]
     pub fn new(slot_id: u64, title: impl Into<String>) -> Self {
         Self {
@@ -470,20 +493,36 @@ impl WorkspaceTabVisualItem {
             dirty: false,
             badge: None,
             color_group: None,
+            opacity: 1.0,
+            icon_badge: None,
         }
     }
 
-    /// 链式设置可选紧凑角标。
+    /// Set optional compact text badge.
     #[must_use]
     pub fn with_badge(mut self, badge: Option<String>) -> Self {
         self.badge = badge;
         self
     }
 
-    /// 链式设置可选标签色彩组展示元数据。
+    /// Set optional tab color group metadata.
     #[must_use]
     pub fn with_color_group(mut self, color_group: Option<WorkspaceTabColorGroupTag>) -> Self {
         self.color_group = color_group;
+        self
+    }
+
+    /// Configure per-tab content opacity (`0.0..=1.0`).
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Configure an optional overlay icon badge rendered at full relative opacity.
+    #[must_use]
+    pub const fn with_icon_badge(mut self, badge: Option<(FluentIcon, Option<Token>)>) -> Self {
+        self.icon_badge = badge;
         self
     }
 }
@@ -1686,7 +1725,34 @@ impl UiWidget for WorkspaceTabStripWidget {
                 }
             }
 
-            // 标签标题文本。
+            let item_opacity = (opacity * item.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            if let Some((badge_icon, badge_color)) = item.icon_badge {
+                let anchor_rect = Rect::new(
+                    card_rect.origin.x + 6.0,
+                    card_rect.origin.y + (card_rect.size.y - 16.0).max(0.0) * 0.5,
+                    16.0_f32.min(card_rect.size.x.max(0.0)),
+                    16.0_f32.min(card_rect.size.y.max(0.0)),
+                );
+                let badge_rect = icon_badge_rect(anchor_rect);
+                if badge_rect.width() > 0.0 && badge_rect.height() > 0.0 {
+                    let color = badge_color.unwrap_or(if item.active {
+                        Token::TEXT_PRIMARY
+                    } else {
+                        Token::TEXT_SECONDARY
+                    });
+                    out.icons.push(IconDrawCommand::centered(
+                        IconSource::fluent(badge_icon),
+                        badge_rect,
+                        badge_rect.width(),
+                        IconRenderOptions::new(color)
+                            .with_accent(Token::ACCENT)
+                            .with_opacity(opacity)
+                            .with_z(text_z.saturating_add(1)),
+                    ));
+                }
+            }
+
+            // Tab title label.
             let label_rect = Rect::new(
                 content_left,
                 card_rect.origin.y,
@@ -1707,9 +1773,10 @@ impl UiWidget for WorkspaceTabStripWidget {
                     AlignX::Left,
                     AlignY::Middle,
                 );
-                glyphs(
+                glyphs_with_opacity(
                     &shaped,
                     text_token,
+                    item_opacity,
                     text_z,
                     &mut out.primitives,
                     &mut out.payloads,
@@ -2034,6 +2101,8 @@ mod tests {
                 dirty: false,
                 badge: None,
                 color_group: None,
+                opacity: 1.0,
+                icon_badge: None,
             },
             WorkspaceTabVisualItem {
                 slot_id: 2,
@@ -2045,6 +2114,8 @@ mod tests {
                 dirty: false,
                 badge: None,
                 color_group: None,
+                opacity: 1.0,
+                icon_badge: None,
             },
         ];
         let layout = compute_fused_title_bar_layout(
@@ -2160,6 +2231,8 @@ mod tests {
                 dirty: false,
                 badge: None,
                 color_group: None,
+                opacity: 1.0,
+                icon_badge: None,
             })
             .collect();
         let layout = WorkspaceTabStripLayout::compute(
@@ -2206,6 +2279,8 @@ mod tests {
                 dirty: true,
                 badge: None,
                 color_group: None,
+                opacity: 1.0,
+                icon_badge: None,
             },
             WorkspaceTabVisualItem {
                 slot_id: 2,
@@ -2217,6 +2292,8 @@ mod tests {
                 dirty: false,
                 badge: None,
                 color_group: None,
+                opacity: 1.0,
+                icon_badge: None,
             },
             WorkspaceTabVisualItem {
                 slot_id: 3,
@@ -2228,6 +2305,8 @@ mod tests {
                 dirty: false,
                 badge: Some("3".to_owned()),
                 color_group: None,
+                opacity: 1.0,
+                icon_badge: None,
             },
         ];
         let layout = WorkspaceTabStripLayout::compute(

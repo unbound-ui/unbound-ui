@@ -24,14 +24,17 @@ use crate::overlay::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, BackdropRequest,
     NestedHoverPopoverState, acrylic_surface_primitives,
 };
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{focus_ring, glyphs as emit_glyphs, glyphs_with_opacity, outlined, surface};
 use crate::rich_text_line::RichTextLineDesc;
 use crate::search_box::{
     CompletionMode, ResolvedSearchItem, SearchBoxDesc, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
     SearchBoxState, SearchHistoryEntry, SearchItem, SearchSelectionMode, SearchSource,
     build_search_row_rich_text, reduce_search_box,
 };
-use crate::shell::{WidgetIcon, push_widget_icon_command};
+use crate::shell::{
+    WidgetIcon, push_icon_badge_command, push_widget_icon_command,
+    push_widget_icon_command_with_opacity,
+};
 use crate::text_input::{
     TextEditState, TextInputEvent, TextInputOutcome, TextInputVisual, floor_boundary,
     focus_underline,
@@ -88,24 +91,38 @@ const DROPDOWN_FALLBACK_HISTORY_ITEMS: usize = 32;
 const BREADCRUMB_DROPDOWN_MIN_WIDTH: f32 = 220.0;
 /// 面包屑子目录/命名空间下拉浮层最大宽度（`300px`）。
 const BREADCRUMB_DROPDOWN_MAX_WIDTH: f32 = 300.0;
+/// Optical size (logical px) of an optional trailing icon inside a breadcrumb segment.
+const SEGMENT_TRAILING_ICON_SIZE: f32 = 12.0;
+/// Horizontal gap between segment label text and its optional trailing icon.
+const SEGMENT_TRAILING_ICON_GAP: f32 = 4.0;
+/// Optical size (logical px) of leading icons inside address bar dropdown rows.
+const DROPDOWN_ICON_SIZE: f32 = 16.0;
+/// Horizontal gap between dropdown icons and row text.
+const DROPDOWN_ICON_GAP: f32 = 6.0;
+/// Optical size (logical px) of trailing icons inside address bar dropdown rows.
+const DROPDOWN_TRAILING_ICON_SIZE: f32 = 12.0;
 
-/// 面包屑路径分段描述。
+/// Breadcrumb path segment descriptor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PathSegment {
-    /// 展示名称（如本地化名称或目录名）。
+    /// Display label for the segment.
     pub label: String,
-    /// 该段对应的完整规范路径。
+    /// Canonical path represented by this segment.
     pub path: String,
-    /// 可选图标（首段常用于标识根/驱动器）。
+    /// Optional built-in icon (commonly used for the root segment).
     pub icon: Option<FluentIcon>,
-    /// 统一图标槽（支持内置矢量与外部彩色纹理，优先于 `icon`）。
+    /// Unified icon slot (takes precedence over `icon`).
     pub widget_icon: WidgetIcon,
-    /// 是否存在子目录（决定是否渲染可点击的 `›` 箭头）。
+    /// Whether this segment has children (controls visibility of the `>` chevron).
     pub has_subfolders: bool,
+    /// Per-segment label opacity (`0.0..=1.0`, default `1.0`).
+    pub opacity: f32,
+    /// Optional trailing status icon with optional semantic color token.
+    pub trailing_icon: Option<(FluentIcon, Option<Token>)>,
 }
 
 impl PathSegment {
-    /// 创建带标签与规范路径的面包屑分段（默认 `has_subfolders = true`）。
+    /// Create a breadcrumb segment with `has_subfolders = true` and `opacity = 1.0`.
     #[must_use]
     pub fn new(label: impl Into<String>, path: impl Into<String>) -> Self {
         Self {
@@ -114,6 +131,8 @@ impl PathSegment {
             icon: None,
             widget_icon: WidgetIcon::None,
             has_subfolders: true,
+            opacity: 1.0,
+            trailing_icon: None,
         }
     }
 
@@ -143,10 +162,24 @@ impl PathSegment {
         }
     }
 
-    /// 设置该分段是否存在子目录（控制 `›` 箭头显隐）。
+    /// Configure whether this segment has children (controls `>` chevron visibility).
     #[must_use]
     pub fn with_subfolders(mut self, has_subfolders: bool) -> Self {
         self.has_subfolders = has_subfolders;
+        self
+    }
+
+    /// Configure per-segment label opacity (`0.0..=1.0`).
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Configure an optional trailing icon and color override for this segment.
+    #[must_use]
+    pub const fn with_trailing_icon(mut self, icon: Option<(FluentIcon, Option<Token>)>) -> Self {
+        self.trailing_icon = icon;
         self
     }
 }
@@ -185,32 +218,72 @@ pub enum BreadcrumbDropdownAnchor {
     Overflow,
 }
 
-/// 面包屑内置下拉浮层的单行条目描述。
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Structured row item for address bar breadcrumb, completion, and history dropdowns.
+#[derive(Clone, Debug, PartialEq)]
 pub struct BreadcrumbDropdownItem {
-    /// 展示标签文本。
+    /// Display label text.
     pub label: String,
-    /// 点击或回车选中后提交的规范目标路径。
+    /// Canonical target path submitted when activated.
     pub path: String,
-    /// 是否为当前路径中的直属下一级（展开时以加粗与高亮态突出显示）。
+    /// Whether this item represents the active direct child segment.
     pub is_current: bool,
+    /// Optional leading 16px widget icon (defaults to [`WidgetIcon::None`]).
+    pub widget_icon: WidgetIcon,
+    /// Per-item content opacity (`0.0..=1.0`, default `1.0`) applied to leading icon and label.
+    pub opacity: f32,
+    /// Optional bottom-right overlay badge rendered over the leading icon at full opacity (`1.0`).
+    pub icon_badge: Option<(FluentIcon, Option<Token>)>,
+    /// Optional trailing status icon with optional semantic color token.
+    pub trailing_icon: Option<(FluentIcon, Option<Token>)>,
 }
 
 impl BreadcrumbDropdownItem {
-    /// 构造默认未选中的面包屑下拉条目。
+    /// Construct a dropdown item with default opacity `1.0` and no icons or badges.
     #[must_use]
     pub fn new(label: impl Into<String>, path: impl Into<String>) -> Self {
         Self {
             label: label.into(),
             path: path.into(),
             is_current: false,
+            widget_icon: WidgetIcon::None,
+            opacity: 1.0,
+            icon_badge: None,
+            trailing_icon: None,
         }
     }
 
-    /// 标记该条目是否为当前路径的直属下一级。
+    /// Mark whether this item is the current direct child segment.
     #[must_use]
     pub fn with_current(mut self, is_current: bool) -> Self {
         self.is_current = is_current;
+        self
+    }
+
+    /// Configure the leading 16px widget icon.
+    #[must_use]
+    pub fn with_widget_icon(mut self, icon: WidgetIcon) -> Self {
+        self.widget_icon = icon;
+        self
+    }
+
+    /// Configure per-item content opacity (`0.0..=1.0`) for the leading icon and label text.
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Configure an optional bottom-right overlay badge for the leading icon.
+    #[must_use]
+    pub const fn with_icon_badge(mut self, badge: Option<(FluentIcon, Option<Token>)>) -> Self {
+        self.icon_badge = badge;
+        self
+    }
+
+    /// Configure an optional trailing icon and color override on the right side of the row.
+    #[must_use]
+    pub const fn with_trailing_icon(mut self, icon: Option<(FluentIcon, Option<Token>)>) -> Self {
+        self.trailing_icon = icon;
         self
     }
 }
@@ -302,12 +375,98 @@ pub enum AddressBarHitKind {
 /// 单个可见面包屑分段的排版矩形。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SegmentLayout {
-    /// 在 `desc.segments` 中的原始索引。
+    /// Original index inside `desc.segments`.
     pub index: usize,
-    /// 段名按钮矩形。
+    /// Full clickable segment button rect.
     pub label_rect: Rect,
-    /// 可选 `›` 子目录展开箭头矩形（仅 `has_subfolders == true` 时为 `Some`）。
+    /// Optional trailing status icon rect inside `label_rect`.
+    pub trailing_icon_rect: Option<Rect>,
+    /// Optional `>` subfolder chevron rect (present when `has_subfolders == true`).
     pub chevron_rect: Option<Rect>,
+}
+
+impl SegmentLayout {
+    /// Return the text-only region inside `label_rect`, excluding `trailing_icon_rect` if present.
+    #[must_use]
+    pub fn text_rect(&self) -> Rect {
+        if let Some(ti) = self.trailing_icon_rect {
+            let right = (ti.origin.x - SEGMENT_TRAILING_ICON_GAP).max(self.label_rect.origin.x);
+            Rect::new(
+                self.label_rect.origin.x,
+                self.label_rect.origin.y,
+                (right - self.label_rect.origin.x).max(0.0),
+                self.label_rect.height(),
+            )
+        } else {
+            self.label_rect
+        }
+    }
+}
+
+/// Inner content layout for a single address bar dropdown row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DropdownRowContentLayout {
+    /// Leading 16px icon slot (allocated whenever the dropdown list contains at least one icon).
+    pub icon_rect: Option<Rect>,
+    /// Horizontal region available for the row label text.
+    pub text_rect: Rect,
+    /// Optional right-aligned trailing icon slot.
+    pub trailing_icon_rect: Option<Rect>,
+}
+
+/// Compute leading icon, text, and trailing icon slots for an address bar dropdown row.
+///
+/// When `reserve_leading_icon` is `false`, the original 8px left inset is preserved with zero
+/// extra leading whitespace.
+#[must_use]
+pub fn compute_dropdown_row_content_layout(
+    row_rect: Rect,
+    reserve_leading_icon: bool,
+    has_trailing_icon: bool,
+    has_history_delete: bool,
+) -> DropdownRowContentLayout {
+    let left_pad = 8.0;
+    let (icon_rect, text_left) = if reserve_leading_icon {
+        let icon_r = Rect::new(
+            row_rect.origin.x + left_pad,
+            row_rect.origin.y + (row_rect.height() - DROPDOWN_ICON_SIZE) * 0.5,
+            DROPDOWN_ICON_SIZE,
+            DROPDOWN_ICON_SIZE,
+        );
+        (Some(icon_r), icon_r.max().x + DROPDOWN_ICON_GAP)
+    } else {
+        (None, row_rect.origin.x + left_pad)
+    };
+    let right_edge = if has_history_delete {
+        dropdown_history_delete_rect(row_rect).origin.x - 4.0
+    } else {
+        row_rect.max().x - 8.0
+    };
+    let (trailing_icon_rect, text_right) = if has_trailing_icon {
+        let ti_r = Rect::new(
+            (right_edge - DROPDOWN_TRAILING_ICON_SIZE).max(text_left),
+            row_rect.origin.y + (row_rect.height() - DROPDOWN_TRAILING_ICON_SIZE) * 0.5,
+            DROPDOWN_TRAILING_ICON_SIZE,
+            DROPDOWN_TRAILING_ICON_SIZE,
+        );
+        (
+            Some(ti_r),
+            (ti_r.origin.x - DROPDOWN_ICON_GAP).max(text_left),
+        )
+    } else {
+        (None, right_edge)
+    };
+    let text_rect = Rect::new(
+        text_left,
+        row_rect.origin.y,
+        (text_right - text_left).max(0.0),
+        row_rect.height().max(0.0),
+    );
+    DropdownRowContentLayout {
+        icon_rect,
+        text_rect,
+        trailing_icon_rect,
+    }
 }
 
 /// 地址栏三段式确定性几何布局（供绘制器与命中测试共用）。
@@ -652,10 +811,14 @@ pub struct AddressBarDesc {
     pub chrome_style: AddressBarChromeStyle,
     /// 搜索框放大镜图标置放位置（默认 [`SearchIconPlacement::Right`]）。
     pub search_icon_placement: SearchIconPlacement,
-    /// 最近访问的历史路径列表（非空时显示历史下拉按钮并支持编辑态/点击展开下拉浮层）。
+    /// Recent history paths (plain string API, backward-compatible).
     pub history_paths: Vec<String>,
-    /// 路径前缀自动补全建议列表（编辑态非空时优先展示于下拉浮层并支持 `Tab` 接受）。
+    /// Optional structured history dropdown items with icon, opacity, badge, and trailing icon.
+    pub history_items: Vec<BreadcrumbDropdownItem>,
+    /// Path prefix completion suggestions (plain string API, backward-compatible).
     pub completion_suggestions: Vec<String>,
+    /// Optional structured completion dropdown items with icon, opacity, badge, and trailing icon.
+    pub completion_items: Vec<BreadcrumbDropdownItem>,
     /// 可选单条行内自动补全建议槽位（支持次级色幽灵后缀展示与 `Tab` 接受）。
     pub completion_hint: Option<String>,
     /// 面包屑内置子目录/命名空间下拉浮层当前展示条目列表。
@@ -708,7 +871,9 @@ impl AddressBarDesc {
             chrome_style: AddressBarChromeStyle::BorderlessPill,
             search_icon_placement: SearchIconPlacement::Right,
             history_paths: Vec::new(),
+            history_items: Vec::new(),
             completion_suggestions: Vec::new(),
+            completion_items: Vec::new(),
             completion_hint: None,
             breadcrumb_dropdown_items: Vec::new(),
             breadcrumb_dropdown_empty_label: "No subfolders".to_owned(),
@@ -743,7 +908,9 @@ impl AddressBarDesc {
             chrome_style: AddressBarChromeStyle::BorderlessPill,
             search_icon_placement: SearchIconPlacement::Right,
             history_paths: Vec::new(),
+            history_items: Vec::new(),
             completion_suggestions: Vec::new(),
+            completion_items: Vec::new(),
             completion_hint: None,
             breadcrumb_dropdown_items: Vec::new(),
             breadcrumb_dropdown_empty_label: "No subfolders".to_owned(),
@@ -820,18 +987,53 @@ impl AddressBarDesc {
         self
     }
 
-    /// 设置最近访问的历史路径列表（用于历史下拉浮层）。
+    /// Set recent history paths as plain strings (backward-compatible).
     #[must_use]
     pub fn with_history_paths(mut self, history_paths: Vec<String>) -> Self {
         self.history_paths = history_paths;
+        self.history_items.clear();
         self
     }
 
-    /// 设置路径前缀自动补全建议列表（用于编辑态补全浮层与 `Tab` 接受）。
+    /// Set structured history dropdown items with optional icons, opacity, and badges.
+    #[must_use]
+    pub fn with_history_items(mut self, items: Vec<BreadcrumbDropdownItem>) -> Self {
+        self.history_paths = items.iter().map(|item| item.path.clone()).collect();
+        self.history_items = items;
+        self
+    }
+
+    /// Set completion suggestions as plain strings (backward-compatible).
     #[must_use]
     pub fn with_completion_suggestions(mut self, suggestions: Vec<String>) -> Self {
         self.completion_suggestions = suggestions;
+        self.completion_items.clear();
         self
+    }
+
+    /// Set structured completion dropdown items with optional icons, opacity, and badges.
+    #[must_use]
+    pub fn with_completion_items(mut self, items: Vec<BreadcrumbDropdownItem>) -> Self {
+        self.completion_suggestions = items.iter().map(|item| item.path.clone()).collect();
+        self.completion_items = items;
+        self
+    }
+
+    /// Return the structured dropdown items for `mode` if configured.
+    #[must_use]
+    pub fn active_dropdown_structured_items(
+        &self,
+        mode: AddressBarDropdownMode,
+    ) -> Option<&[BreadcrumbDropdownItem]> {
+        match mode {
+            AddressBarDropdownMode::Completion if !self.completion_items.is_empty() => {
+                Some(&self.completion_items)
+            }
+            AddressBarDropdownMode::History if !self.history_items.is_empty() => {
+                Some(&self.history_items)
+            }
+            _ => None,
+        }
     }
 
     /// 设置行内路径前缀自动补全建议槽位（用于幽灵后缀展示与 `Tab` 接受）。
@@ -1165,7 +1367,11 @@ pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
         .segments
         .iter()
         .map(|seg| {
-            let label_w = estimate_segment_label_width(&seg.label);
+            let mut label_w = estimate_segment_label_width(&seg.label);
+            if seg.trailing_icon.is_some() {
+                label_w =
+                    (label_w + SEGMENT_TRAILING_ICON_SIZE + SEGMENT_TRAILING_ICON_GAP).min(240.0);
+            }
             let chev_w = if seg.has_subfolders {
                 CHEVRON_WIDTH
             } else {
@@ -1206,6 +1412,21 @@ pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
         }
         let actual_label_w = label_w.min((max_w - chev_w).max(16.0));
         let label_rect = Rect::new(cursor_x, inner_y, actual_label_w, inner_h);
+        let trailing_icon_rect = if desc
+            .segments
+            .get(idx)
+            .is_some_and(|seg| seg.trailing_icon.is_some())
+            && actual_label_w >= SEGMENT_TRAILING_ICON_SIZE + 8.0
+        {
+            Some(Rect::new(
+                label_rect.max().x - SEGMENT_TRAILING_ICON_SIZE - 4.0,
+                label_rect.origin.y + (label_rect.height() - SEGMENT_TRAILING_ICON_SIZE) * 0.5,
+                SEGMENT_TRAILING_ICON_SIZE,
+                SEGMENT_TRAILING_ICON_SIZE,
+            ))
+        } else {
+            None
+        };
         cursor_x = label_rect.max().x;
         let chevron_rect = if chev_w > 0.0 && cursor_x + chev_w <= right_content_edge {
             let cr = Rect::new(cursor_x, inner_y, chev_w, inner_h);
@@ -1218,6 +1439,7 @@ pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
         segments.push(SegmentLayout {
             index: idx,
             label_rect,
+            trailing_icon_rect,
             chevron_rect,
         });
     }
@@ -3116,7 +3338,7 @@ fn push_caret_and_preedit_overlays(
     primitives.push(preedit);
 }
 
-/// 发射地址栏单个文本裁剪层（用于路径区或搜索区在独立 `push_clip` 作用域内绘制主文本、次级占位文本与光标/选区/IME）。
+/// Emit a clipped address bar text layer with full-opacity (`1.0`) primary glyphs.
 #[must_use]
 pub fn emit_address_bar_text_layer(
     primary_glyphs: &[GlyphQuad],
@@ -3127,22 +3349,51 @@ pub fn emit_address_bar_text_layer(
     disabled: bool,
     z: u16,
 ) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(3 + primary_glyphs.len() + placeholder_glyphs.len());
-    let mut payloads = Vec::with_capacity(primary_glyphs.len() + placeholder_glyphs.len());
+    emit_address_bar_text_layer_with_runs(
+        &[(primary_glyphs, 1.0)],
+        placeholder_glyphs,
+        visual,
+        active,
+        has_preedit,
+        disabled,
+        z,
+    )
+}
+
+/// Emit a clipped address bar text layer with per-run primary glyph opacities.
+#[must_use]
+pub fn emit_address_bar_text_layer_with_runs(
+    primary_runs: &[(&[GlyphQuad], f32)],
+    placeholder_glyphs: &[GlyphQuad],
+    visual: &TextInputVisual,
+    active: bool,
+    has_preedit: bool,
+    disabled: bool,
+    z: u16,
+) -> WidgetOutput {
+    let primary_count: usize = primary_runs.iter().map(|(quads, _)| quads.len()).sum();
+    let mut primitives = Vec::with_capacity(3 + primary_count + placeholder_glyphs.len());
+    let mut payloads = Vec::with_capacity(primary_count + placeholder_glyphs.len());
     let text_z = z.saturating_add(2);
 
     push_selection_overlay(visual, active, disabled, text_z, &mut primitives);
-    emit_glyphs(
-        primary_glyphs,
-        if disabled {
-            Token::TEXT_DISABLED
-        } else {
-            Token::TEXT_PRIMARY
-        },
-        text_z,
-        &mut primitives,
-        &mut payloads,
-    );
+    let primary_color = if disabled {
+        Token::TEXT_DISABLED
+    } else {
+        Token::TEXT_PRIMARY
+    };
+    for &(quads, opacity) in primary_runs {
+        if !quads.is_empty() {
+            glyphs_with_opacity(
+                quads,
+                primary_color,
+                opacity,
+                text_z,
+                &mut primitives,
+                &mut payloads,
+            );
+        }
+    }
     emit_glyphs(
         placeholder_glyphs,
         if disabled {
@@ -3170,11 +3421,7 @@ pub fn emit_address_bar_text_layer(
     }
 }
 
-/// 通过统一浮层通道（ADR-0060）发射地址栏下拉浮层的条目文本层。
-///
-/// 传入与下拉面板相同的 `overlay_key` 时，[`crate::SceneCollector`] 会自动复用同一
-/// `ZBand::Popup` 基准深度，使文本稳定绘制在面板（`+0`）与行高亮（`+1`）之上的 `+2` 层，
-/// 同时自动逃逸祖先裁剪作用域。
+/// Emit address bar dropdown text overlay with uniform full opacity (`1.0`).
 #[must_use]
 pub fn emit_address_bar_dropdown_text_overlay(
     overlay_key: u64,
@@ -3185,18 +3432,44 @@ pub fn emit_address_bar_dropdown_text_overlay(
     if dropdown_glyphs.is_empty() {
         return WidgetOutput::default();
     }
+    emit_address_bar_dropdown_text_overlay_runs(
+        overlay_key,
+        popup_rect,
+        &[(dropdown_glyphs, 1.0)],
+        disabled,
+    )
+}
+
+/// Emit address bar dropdown text overlay with per-row glyph opacities.
+#[must_use]
+pub fn emit_address_bar_dropdown_text_overlay_runs(
+    overlay_key: u64,
+    popup_rect: Rect,
+    runs: &[(&[GlyphQuad], f32)],
+    disabled: bool,
+) -> WidgetOutput {
+    let total_glyphs: usize = runs.iter().map(|(quads, _)| quads.len()).sum();
+    if total_glyphs == 0 {
+        return WidgetOutput::default();
+    }
     let mut overlay = crate::OverlaySurface::menu(overlay_key, popup_rect);
-    emit_glyphs(
-        dropdown_glyphs,
-        if disabled {
-            Token::TEXT_DISABLED
-        } else {
-            Token::TEXT_PRIMARY
-        },
-        2,
-        &mut overlay.primitives,
-        &mut overlay.payloads,
-    );
+    let color = if disabled {
+        Token::TEXT_DISABLED
+    } else {
+        Token::TEXT_PRIMARY
+    };
+    for &(quads, opacity) in runs {
+        if !quads.is_empty() {
+            glyphs_with_opacity(
+                quads,
+                color,
+                opacity,
+                2,
+                &mut overlay.primitives,
+                &mut overlay.payloads,
+            );
+        }
+    }
     let mut out = WidgetOutput::default();
     out.overlays.push(overlay);
     out
@@ -3634,6 +3907,30 @@ where
             Token::NONE
         };
         primitives.push(surface(seg.label_rect, INNER_RADIUS, seg_fill, z + 1));
+
+        if let (Some(ti_r), Some((ti_icon, ti_color))) = (
+            seg.trailing_icon_rect,
+            desc.segments
+                .get(seg.index)
+                .and_then(|segment| segment.trailing_icon),
+        ) {
+            let icon_color = if state.editing {
+                Token::NONE
+            } else if control.disabled {
+                Token::TEXT_DISABLED
+            } else {
+                ti_color.unwrap_or(Token::TEXT_SECONDARY)
+            };
+            icons.push(IconDrawCommand::centered(
+                IconSource::fluent(ti_icon),
+                ti_r,
+                SEGMENT_TRAILING_ICON_SIZE,
+                IconRenderOptions::new(icon_color)
+                    .with_opacity(if state.editing { 0.0 } else { 1.0 })
+                    .with_disabled(control.disabled)
+                    .with_z(z + 2),
+            ));
+        }
 
         if let Some(chev_r) = seg.chevron_rect {
             let chev_kind = AddressBarHitKind::SegmentChevron(seg.index);
@@ -4082,12 +4379,14 @@ where
                 HitRegion::new(overlay_key, LAYER, 0, bdd.popup_rect)
                     .with_cursor(CursorKind::Default),
             );
+            let bdd_has_any_icon = desc
+                .breadcrumb_dropdown_items
+                .iter()
+                .any(|item| item.widget_icon != WidgetIcon::None);
             for &(item_idx, row_r) in &bdd.visible_items {
                 let item_kind = AddressBarHitKind::BreadcrumbDropdownItem(item_idx);
-                let is_current = desc
-                    .breadcrumb_dropdown_items
-                    .get(item_idx)
-                    .is_some_and(|item| item.is_current);
+                let bdd_item = desc.breadcrumb_dropdown_items.get(item_idx);
+                let is_current = bdd_item.is_some_and(|item| item.is_current);
                 let row_fill = if state.pressed_hit == Some(item_kind)
                     || (state.hovered_hit == Some(item_kind)
                         && control.phase == PointerPhase::Pressed)
@@ -4103,6 +4402,49 @@ where
                 overlay
                     .primitives
                     .push(surface(row_r, INNER_RADIUS, row_fill, 1));
+                if let Some(item) = bdd_item {
+                    let row_layout = compute_dropdown_row_content_layout(
+                        row_r,
+                        bdd_has_any_icon,
+                        item.trailing_icon.is_some(),
+                        false,
+                    );
+                    if let Some(icon_r) = row_layout.icon_rect {
+                        if item.widget_icon != WidgetIcon::None {
+                            push_widget_icon_command_with_opacity(
+                                &item.widget_icon,
+                                icon_r,
+                                DROPDOWN_ICON_SIZE,
+                                Token::TEXT_PRIMARY,
+                                item.opacity,
+                                control.disabled,
+                                2,
+                                &mut overlay.icons,
+                            );
+                            push_icon_badge_command(
+                                item.icon_badge,
+                                icon_r,
+                                Token::TEXT_PRIMARY,
+                                control.disabled,
+                                2,
+                                &mut overlay.icons,
+                            );
+                        }
+                    }
+                    if let (Some(ti_r), Some((ti_icon, ti_color))) =
+                        (row_layout.trailing_icon_rect, item.trailing_icon)
+                    {
+                        overlay.icons.push(IconDrawCommand::centered(
+                            IconSource::fluent(ti_icon),
+                            ti_r,
+                            DROPDOWN_TRAILING_ICON_SIZE,
+                            IconRenderOptions::new(ti_color.unwrap_or(Token::TEXT_SECONDARY))
+                                .with_opacity(1.0)
+                                .with_disabled(control.disabled)
+                                .with_z(2),
+                        ));
+                    }
+                }
                 let item_sub = address_bar_sub_node(node, item_kind);
                 let item_label = desc
                     .breadcrumb_dropdown_items
@@ -4150,6 +4492,10 @@ where
                     HitRegion::new(overlay_key, LAYER, 0, dd.popup_rect)
                         .with_cursor(CursorKind::Default),
                 );
+                let structured_items = desc.active_dropdown_structured_items(dd_mode);
+                let dd_has_any_icon = structured_items.is_some_and(|list| {
+                    list.iter().any(|item| item.widget_icon != WidgetIcon::None)
+                });
                 for (idx, &row_r) in dd.item_rects.iter().enumerate() {
                     let item_kind = AddressBarHitKind::DropdownItem(idx);
                     let is_pressed = state.pressed_hit == Some(item_kind)
@@ -4157,7 +4503,8 @@ where
                             && control.phase == PointerPhase::Pressed);
                     let is_selected = state.dropdown_highlighted == Some(idx);
                     let is_hovered = state.hovered_hit == Some(item_kind);
-                    // 复用 InputDropdown 统一 Fluent 2 样式（4px 胶囊 + 左侧 3px 强调竖条，不显示前置图标）。
+                    // 复用 InputDropdown 统一 Fluent 2 样式（4px 胶囊 + 左侧 3px 强调竖条），
+                    // 并在结构化条目显式携带前置/尾随图标或叠标时按行布局发射图标。
                     emit_input_dropdown_row_highlight(
                         &mut overlay,
                         row_r,
@@ -4166,6 +4513,49 @@ where
                         is_pressed,
                         1,
                     );
+                    if let Some(item) = structured_items.and_then(|list| list.get(idx)) {
+                        let row_layout = compute_dropdown_row_content_layout(
+                            row_r,
+                            dd_has_any_icon,
+                            item.trailing_icon.is_some(),
+                            dd_mode == AddressBarDropdownMode::History,
+                        );
+                        if let Some(icon_r) = row_layout.icon_rect {
+                            if item.widget_icon != WidgetIcon::None {
+                                push_widget_icon_command_with_opacity(
+                                    &item.widget_icon,
+                                    icon_r,
+                                    DROPDOWN_ICON_SIZE,
+                                    Token::TEXT_PRIMARY,
+                                    item.opacity,
+                                    control.disabled,
+                                    2,
+                                    &mut overlay.icons,
+                                );
+                                push_icon_badge_command(
+                                    item.icon_badge,
+                                    icon_r,
+                                    Token::TEXT_PRIMARY,
+                                    control.disabled,
+                                    2,
+                                    &mut overlay.icons,
+                                );
+                            }
+                        }
+                        if let (Some(ti_r), Some((ti_icon, ti_color))) =
+                            (row_layout.trailing_icon_rect, item.trailing_icon)
+                        {
+                            overlay.icons.push(IconDrawCommand::centered(
+                                IconSource::fluent(ti_icon),
+                                ti_r,
+                                DROPDOWN_TRAILING_ICON_SIZE,
+                                IconRenderOptions::new(ti_color.unwrap_or(Token::TEXT_SECONDARY))
+                                    .with_opacity(1.0)
+                                    .with_disabled(control.disabled)
+                                    .with_z(2),
+                            ));
+                        }
+                    }
                     let item_sub = address_bar_sub_node(node, item_kind);
                     let item_label = if use_mem_history {
                         state
@@ -5732,5 +6122,87 @@ mod tests {
         assert!(!state.editing);
         assert!(!state.dropdown_open);
         assert!(!state.dropdown_shortcut_popover.open);
+    }
+
+    #[test]
+    fn path_segment_and_dropdown_item_opacity_badge_and_layout() {
+        let seg = PathSegment::new("Archive", "C:/Archive")
+            .with_opacity(0.6)
+            .with_trailing_icon(Some((FluentIcon::LockClosed, Some(Token::ACCENT))));
+        assert!((seg.opacity - 0.6).abs() < 0.001);
+        assert_eq!(
+            seg.trailing_icon,
+            Some((FluentIcon::LockClosed, Some(Token::ACCENT)))
+        );
+
+        let item = BreadcrumbDropdownItem::new("Docs", "C:/Docs")
+            .with_widget_icon(WidgetIcon::fluent(FluentIcon::Folder))
+            .with_opacity(0.5)
+            .with_icon_badge(Some((FluentIcon::LockClosed, Some(Token::ACCENT))))
+            .with_trailing_icon(Some((FluentIcon::Pin, None)));
+        assert!((item.opacity - 0.5).abs() < 0.001);
+
+        let row_rect = Rect::new(0.0, 0.0, 240.0, 30.0);
+        let no_icon_layout = compute_dropdown_row_content_layout(row_rect, false, false, false);
+        assert_eq!(no_icon_layout.icon_rect, None);
+        assert!((no_icon_layout.text_rect.origin.x - 8.0).abs() < 0.001);
+
+        let with_icon_layout = compute_dropdown_row_content_layout(row_rect, true, true, false);
+        let icon_r = with_icon_layout.icon_rect.expect("icon rect");
+        let trailing_r = with_icon_layout.trailing_icon_rect.expect("trailing rect");
+        assert!(with_icon_layout.text_rect.origin.x > icon_r.max().x);
+        assert!(with_icon_layout.text_rect.max().x < trailing_r.origin.x);
+
+        let desc = AddressBarDesc::with_path_segments(
+            Rect::new(0.0, 0.0, 640.0, ADDRESS_BAR_HEIGHT),
+            "C:/Archive",
+            vec![seg],
+        )
+        .with_breadcrumb_dropdown_items(vec![item.clone()])
+        .with_completion_items(vec![item.clone()])
+        .with_history_items(vec![item]);
+        assert_eq!(desc.completion_suggestions, vec!["C:/Docs".to_owned()]);
+        assert_eq!(desc.history_paths, vec!["C:/Docs".to_owned()]);
+
+        let layout = compute_layout(&desc);
+        assert_eq!(layout.segments.len(), 1);
+        let seg_layout = layout.segments[0];
+        let ti_r = seg_layout
+            .trailing_icon_rect
+            .expect("segment trailing icon rect");
+        assert!(seg_layout.text_rect().max().x <= ti_r.origin.x);
+
+        let mut state = AddressBarState::default();
+        state.breadcrumb_dropdown_anchor = Some(BreadcrumbDropdownAnchor::Segment(0));
+        let out = emit_address_bar_chrome(100, &desc, &state, ControlState::default());
+        assert_eq!(out.overlays.len(), 1);
+        let bdd_icons = &out.overlays[0].icons;
+        assert_eq!(bdd_icons.len(), 3);
+        assert!((bdd_icons[0].options.opacity - 0.5).abs() < 0.001);
+        assert!((bdd_icons[1].options.opacity - 1.0).abs() < 0.001);
+        assert!((bdd_icons[2].options.opacity - 1.0).abs() < 0.001);
+
+        let q = GlyphQuad {
+            rect: Rect::new(10.0, 4.0, 8.0, 12.0),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            msdf: false,
+            color: false,
+        };
+        let runs_out = emit_address_bar_text_layer_with_runs(
+            &[(&[q], 0.6)],
+            &[],
+            &TextInputVisual::default(),
+            false,
+            false,
+            false,
+            10,
+        );
+        let glyph = runs_out
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Glyph)
+            .expect("segment glyph");
+        assert!((glyph.opacity() - 0.6).abs() < 0.02);
     }
 }

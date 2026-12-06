@@ -170,9 +170,10 @@ pub use icon_renderer::{
     emit_icon_source, emit_icon_source_with_shaper, snap_icon_rect_to_physical_pixels,
 };
 pub use shell::{
-    AppBrandBadgeDesc, FeatureCardDesc, HeroBackdropDesc, IconButtonDesc, ShellIconDesc,
-    WidgetIcon, emit_brand_badge, emit_feature_card, emit_hero_backdrop, emit_icon_button,
-    push_widget_icon_command,
+    AppBrandBadgeDesc, FeatureCardDesc, HeroBackdropDesc, ICON_BADGE_SIZE, IconButtonDesc,
+    ShellIconDesc, WidgetIcon, emit_brand_badge, emit_feature_card, emit_hero_backdrop,
+    emit_icon_button, icon_badge_rect, push_icon_badge_command, push_widget_icon_command,
+    push_widget_icon_command_with_opacity,
 };
 pub use surface_fill::{
     CheckerboardDesc, GradientDirection, GradientSurfaceDesc, checkerboard_cell_parity,
@@ -781,12 +782,14 @@ pub use address_bar::{
     ADDRESS_BAR_FONT_SIZE, ADDRESS_BAR_HEIGHT, AddressBarChromeStyle, AddressBarDesc,
     AddressBarDropdownLayout, AddressBarDropdownMode, AddressBarEvent, AddressBarHitKind,
     AddressBarLayout, AddressBarState, AddressBarTextVisual, BreadcrumbDropdownAnchor,
-    BreadcrumbDropdownItem, BreadcrumbDropdownLayout, PathSegment, SearchIconPlacement,
-    SegmentLayout, address_bar_breadcrumb_dropdown_overlay_key, address_bar_dropdown_overlay_key,
-    address_bar_owns_node, address_bar_sub_node, compute_layout, compute_text_edit_visual,
+    BreadcrumbDropdownItem, BreadcrumbDropdownLayout, DropdownRowContentLayout, PathSegment,
+    SearchIconPlacement, SegmentLayout, address_bar_breadcrumb_dropdown_overlay_key,
+    address_bar_dropdown_overlay_key, address_bar_owns_node, address_bar_sub_node,
+    compute_dropdown_row_content_layout, compute_layout, compute_text_edit_visual,
     emit_address_bar, emit_address_bar_chrome, emit_address_bar_chrome_with_shaper,
     emit_address_bar_dropdown_text_layer, emit_address_bar_dropdown_text_overlay,
-    emit_address_bar_text_layer, emit_address_bar_with_dropdown,
+    emit_address_bar_dropdown_text_overlay_runs, emit_address_bar_text_layer,
+    emit_address_bar_text_layer_with_runs, emit_address_bar_with_dropdown,
     emit_address_bar_with_dropdown_and_shaper, emit_address_bar_with_visual,
     resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
 };

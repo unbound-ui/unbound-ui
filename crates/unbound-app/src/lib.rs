@@ -15596,12 +15596,42 @@ impl<A: Application> AppRuntime<A> {
                             .segments
                             .iter()
                             .any(|seg| seg.widget_icon.external_texture_slot().is_some())
+                            || addr_desc
+                                .breadcrumb_dropdown_items
+                                .iter()
+                                .any(|it| it.widget_icon.external_texture_slot().is_some())
+                            || addr_desc
+                                .history_items
+                                .iter()
+                                .any(|it| it.widget_icon.external_texture_slot().is_some())
+                            || addr_desc
+                                .completion_items
+                                .iter()
+                                .any(|it| it.widget_icon.external_texture_slot().is_some())
                         {
                             let mut resolved = addr_desc.clone();
                             for seg in &mut resolved.segments {
                                 seg.widget_icon = resolve_widget_icon(
                                     &self.asset_hub,
                                     core::mem::take(&mut seg.widget_icon),
+                                );
+                            }
+                            for item in &mut resolved.breadcrumb_dropdown_items {
+                                item.widget_icon = resolve_widget_icon(
+                                    &self.asset_hub,
+                                    core::mem::take(&mut item.widget_icon),
+                                );
+                            }
+                            for item in &mut resolved.history_items {
+                                item.widget_icon = resolve_widget_icon(
+                                    &self.asset_hub,
+                                    core::mem::take(&mut item.widget_icon),
+                                );
+                            }
+                            for item in &mut resolved.completion_items {
+                                item.widget_icon = resolve_widget_icon(
+                                    &self.asset_hub,
+                                    core::mem::take(&mut item.widget_icon),
                                 );
                             }
                             resolved.emit_laid_out_erased(
@@ -16779,6 +16809,24 @@ impl<A: Application> AppRuntime<A> {
                             core::mem::take(&mut seg.widget_icon),
                         );
                     }
+                    for item in &mut desc.breadcrumb_dropdown_items {
+                        item.widget_icon = resolve_widget_icon(
+                            &self.asset_hub,
+                            core::mem::take(&mut item.widget_icon),
+                        );
+                    }
+                    for item in &mut desc.history_items {
+                        item.widget_icon = resolve_widget_icon(
+                            &self.asset_hub,
+                            core::mem::take(&mut item.widget_icon),
+                        );
+                    }
+                    for item in &mut desc.completion_items {
+                        item.widget_icon = resolve_widget_icon(
+                            &self.asset_hub,
+                            core::mem::take(&mut item.widget_icon),
+                        );
+                    }
                     let layout = unbound_widgets::compute_layout(&desc);
                     // 按 `address_bar_sub_node(entry.key, kind)` 自动反解悬停与按压子热区，
                     // 兼顾业务层手动覆写的 `hovered_hit` / `pressed_hit`。
@@ -16877,8 +16925,10 @@ impl<A: Application> AppRuntime<A> {
                         raster_scale,
                     );
 
-                    // 路径区：施加独立 GPU 裁剪作用域；面包屑执行尾部省略，活动编辑态保留未省略原文并按 `scroll_x` 平移
+                    // Path region with independent GPU clip scope and per-segment opacity runs.
                     let mut addr_glyphs = Vec::new();
+                    let mut addr_segment_runs: Vec<(Vec<unbound_text::GlyphQuad>, f32)> =
+                        Vec::new();
                     let mut addr_ghost_glyphs = Vec::new();
                     let mut edit_visual =
                         unbound_widgets::AddressBarTextVisual::default().edit_visual;
@@ -16947,7 +16997,8 @@ impl<A: Application> AppRuntime<A> {
                     } else {
                         for seg_layout in &layout.segments {
                             if let Some(seg) = desc.segments.get(seg_layout.index) {
-                                let avail_w = (seg_layout.label_rect.width() - 8.0).max(0.0);
+                                let seg_text_rect = seg_layout.text_rect();
+                                let avail_w = (seg_text_rect.width() - 8.0).max(0.0);
                                 if avail_w > 0.0 && !seg.label.is_empty() {
                                     let elided = unbound_widgets::elide_text_with_measure(
                                         &seg.label,
@@ -16964,14 +17015,17 @@ impl<A: Application> AppRuntime<A> {
                                         },
                                     );
                                     if !elided.display.is_empty() {
-                                        addr_glyphs.extend(text_ctx.shape_line(
+                                        let shaped = text_ctx.shape_line(
                                             &elided.display,
-                                            seg_layout.label_rect,
+                                            seg_text_rect,
                                             unbound_widgets::ADDRESS_BAR_FONT_SIZE,
                                             400,
                                             unbound_widgets::AlignX::Center,
                                             unbound_widgets::AlignY::Middle,
-                                        ));
+                                        );
+                                        if !shaped.is_empty() {
+                                            addr_segment_runs.push((shaped, seg.opacity));
+                                        }
                                     }
                                 }
                             }
@@ -16984,15 +17038,31 @@ impl<A: Application> AppRuntime<A> {
                         layout.address_rect.max().y,
                     ]);
                     self.collector.push_clip(addr_clip, layout.address_rect);
-                    let addr_text_out = unbound_widgets::emit_address_bar_text_layer(
-                        &addr_glyphs,
-                        &addr_ghost_glyphs,
-                        &edit_visual,
-                        bar_state.editing,
-                        bar_state.edit_core.preedit().is_some(),
-                        state.disabled,
-                        desc.z,
-                    );
+                    let addr_text_out = if bar_state.editing {
+                        unbound_widgets::emit_address_bar_text_layer(
+                            &addr_glyphs,
+                            &addr_ghost_glyphs,
+                            &edit_visual,
+                            bar_state.editing,
+                            bar_state.edit_core.preedit().is_some(),
+                            state.disabled,
+                            desc.z,
+                        )
+                    } else {
+                        let run_slices: Vec<(&[unbound_text::GlyphQuad], f32)> = addr_segment_runs
+                            .iter()
+                            .map(|(quads, opacity)| (quads.as_slice(), *opacity))
+                            .collect();
+                        unbound_widgets::emit_address_bar_text_layer_with_runs(
+                            &run_slices,
+                            &addr_ghost_glyphs,
+                            &edit_visual,
+                            bar_state.editing,
+                            bar_state.edit_core.preedit().is_some(),
+                            state.disabled,
+                            desc.z,
+                        )
+                    };
                     push_resolved_widget_output(
                         &mut self.collector,
                         entry.key ^ 0x4142_5458_0001,
@@ -17011,7 +17081,7 @@ impl<A: Application> AppRuntime<A> {
                             effective_state.breadcrumb_dropdown_scroll,
                             effective_state.editing,
                         ) {
-                            let mut bdd_glyphs = Vec::new();
+                            let mut bdd_runs: Vec<(Vec<unbound_text::GlyphQuad>, f32)> = Vec::new();
                             if let Some(empty_r) = bdd.empty_rect {
                                 let text_r = Rect::new(
                                     empty_r.origin.x + 8.0,
@@ -17022,25 +17092,34 @@ impl<A: Application> AppRuntime<A> {
                                 if text_r.width() > 0.0
                                     && !desc.breadcrumb_dropdown_empty_label.is_empty()
                                 {
-                                    bdd_glyphs.extend(text_ctx.shape_line(
+                                    let shaped = text_ctx.shape_line(
                                         &desc.breadcrumb_dropdown_empty_label,
                                         text_r,
                                         unbound_widgets::ADDRESS_BAR_FONT_SIZE,
                                         400,
                                         unbound_widgets::AlignX::Left,
                                         unbound_widgets::AlignY::Middle,
-                                    ));
+                                    );
+                                    if !shaped.is_empty() {
+                                        bdd_runs.push((shaped, 1.0));
+                                    }
                                 }
                             } else {
+                                let bdd_has_any_icon =
+                                    desc.breadcrumb_dropdown_items.iter().any(|item| {
+                                        item.widget_icon != unbound_widgets::WidgetIcon::None
+                                    });
                                 for &(item_idx, row_r) in &bdd.visible_items {
                                     if let Some(item) = desc.breadcrumb_dropdown_items.get(item_idx)
                                     {
-                                        let text_r = Rect::new(
-                                            row_r.origin.x + 8.0,
-                                            row_r.origin.y,
-                                            (row_r.width() - 16.0).max(0.0),
-                                            row_r.height().max(0.0),
-                                        );
+                                        let row_layout =
+                                            unbound_widgets::compute_dropdown_row_content_layout(
+                                                row_r,
+                                                bdd_has_any_icon,
+                                                item.trailing_icon.is_some(),
+                                                false,
+                                            );
+                                        let text_r = row_layout.text_rect;
                                         if text_r.width() > 0.0 && !item.label.is_empty() {
                                             let weight = if item.is_current { 600 } else { 400 };
                                             let elided = unbound_widgets::elide_text_with_measure(
@@ -17058,26 +17137,33 @@ impl<A: Application> AppRuntime<A> {
                                                 },
                                             );
                                             if !elided.display.is_empty() {
-                                                bdd_glyphs.extend(text_ctx.shape_line(
+                                                let shaped = text_ctx.shape_line(
                                                     &elided.display,
                                                     text_r,
                                                     unbound_widgets::ADDRESS_BAR_FONT_SIZE,
                                                     weight,
                                                     unbound_widgets::AlignX::Left,
                                                     unbound_widgets::AlignY::Middle,
-                                                ));
+                                                );
+                                                if !shaped.is_empty() {
+                                                    bdd_runs.push((shaped, item.opacity));
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
+                            let bdd_run_slices: Vec<(&[unbound_text::GlyphQuad], f32)> = bdd_runs
+                                .iter()
+                                .map(|(quads, opacity)| (quads.as_slice(), *opacity))
+                                .collect();
                             let bdd_text_out =
-                                unbound_widgets::emit_address_bar_dropdown_text_overlay(
+                                unbound_widgets::emit_address_bar_dropdown_text_overlay_runs(
                                     unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(
                                         entry.key,
                                     ),
                                     bdd.popup_rect,
-                                    &bdd_glyphs,
+                                    &bdd_run_slices,
                                     state.disabled || bdd.empty_rect.is_some(),
                                 );
                             push_resolved_widget_output(
@@ -17098,18 +17184,42 @@ impl<A: Application> AppRuntime<A> {
                             effective_state.editing,
                             effective_state.dropdown_open,
                         ) {
-                            if let Some((_, items)) =
+                            if let Some((dd_mode, items)) =
                                 desc.active_dropdown_items(effective_state.editing)
                             {
-                                let mut dd_glyphs = Vec::new();
+                                let structured = desc.active_dropdown_structured_items(dd_mode);
+                                let dd_has_any_icon = structured.is_some_and(|list| {
+                                    list.iter().any(|item| {
+                                        item.widget_icon != unbound_widgets::WidgetIcon::None
+                                    })
+                                });
+                                let has_delete =
+                                    dd_mode == unbound_widgets::AddressBarDropdownMode::History;
+                                let mut dd_runs: Vec<(Vec<unbound_text::GlyphQuad>, f32)> =
+                                    Vec::new();
                                 for (idx, &row_r) in dd.item_rects.iter().enumerate() {
-                                    if let Some(label) = items.get(idx) {
-                                        let text_r = Rect::new(
-                                            row_r.origin.x + 8.0,
-                                            row_r.origin.y,
-                                            (row_r.width() - 16.0).max(0.0),
-                                            row_r.height().max(0.0),
-                                        );
+                                    let structured_item = structured.and_then(|list| list.get(idx));
+                                    let label_opt = structured_item
+                                        .map(|item| {
+                                            if item.label.is_empty() {
+                                                item.path.as_str()
+                                            } else {
+                                                item.label.as_str()
+                                            }
+                                        })
+                                        .or_else(|| items.get(idx).map(String::as_str));
+                                    if let Some(label) = label_opt {
+                                        let row_layout =
+                                            unbound_widgets::compute_dropdown_row_content_layout(
+                                                row_r,
+                                                dd_has_any_icon,
+                                                structured_item
+                                                    .is_some_and(|it| it.trailing_icon.is_some()),
+                                                has_delete,
+                                            );
+                                        let text_r = row_layout.text_rect;
+                                        let row_opacity =
+                                            structured_item.map_or(1.0, |item| item.opacity);
                                         if text_r.width() > 0.0 && !label.is_empty() {
                                             let elided = unbound_widgets::elide_text_with_measure(
                                                 label,
@@ -17126,25 +17236,32 @@ impl<A: Application> AppRuntime<A> {
                                                 },
                                             );
                                             if !elided.display.is_empty() {
-                                                dd_glyphs.extend(text_ctx.shape_line(
+                                                let shaped = text_ctx.shape_line(
                                                     &elided.display,
                                                     text_r,
                                                     unbound_widgets::ADDRESS_BAR_FONT_SIZE,
                                                     400,
                                                     unbound_widgets::AlignX::Left,
                                                     unbound_widgets::AlignY::Middle,
-                                                ));
+                                                );
+                                                if !shaped.is_empty() {
+                                                    dd_runs.push((shaped, row_opacity));
+                                                }
                                             }
                                         }
                                     }
                                 }
+                                let dd_run_slices: Vec<(&[unbound_text::GlyphQuad], f32)> = dd_runs
+                                    .iter()
+                                    .map(|(quads, opacity)| (quads.as_slice(), *opacity))
+                                    .collect();
                                 let dd_text_out =
-                                    unbound_widgets::emit_address_bar_dropdown_text_overlay(
+                                    unbound_widgets::emit_address_bar_dropdown_text_overlay_runs(
                                         unbound_widgets::address_bar_dropdown_overlay_key(
                                             entry.key,
                                         ),
                                         dd.popup_rect,
-                                        &dd_glyphs,
+                                        &dd_run_slices,
                                         state.disabled,
                                     );
                                 push_resolved_widget_output(
