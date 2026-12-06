@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashSet;
 use unbound_a11y::{A11yNode, Semantics};
-use unbound_input::{CommandId, TriggerPhase};
+use unbound_input::{CommandId, CursorKind, TriggerPhase};
 use unbound_math::Vec2;
 use unbound_platform::{
     PlatformDragInterrupt, PlatformDragPayload, PlatformDragProbe, ProcessElevationLevel,
@@ -23,16 +23,18 @@ use unbound_platform::{
 
 use crate::clock::{ClockMode, TestClock};
 use crate::gesture::{
-    DragDiagnosticsSnapshot, DragModifiersSnapshot, SemanticAnchorTarget, StagedGestureAction,
+    DragDiagnosticsSnapshot, DragModifiersSnapshot, SemanticAnchor, SemanticAnchorTarget,
+    StagedGestureAction,
 };
 use crate::gesture_session::{GestureSessionManager, GestureStepOutcome, GestureTermination};
 use crate::{AppEvent, AppKey, AppRuntime, Application, DirtyFlags, Modifiers};
 
 use super::protocol::{
-    ActionOutcome, ClockAdvanceOutcome, CommandInfo, DndInjectOutcome, DndInjectSpec,
-    DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, GestureOutcome, NodeQuerySpec,
-    NodeSnapshot, ReproStep, ScreenshotResult, SemanticActionSpec, TreeSnapshot, WaitConditionSpec,
-    encode_base64,
+    ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
+    CursorSnapshot, DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec,
+    DndPayloadSpec, GestureOutcome, HoverOutcome, HoverRequest, InspectDiagnostic, InspectJson,
+    NodeQuerySpec, NodeSnapshot, ReproStep, ResizeOutcome, ResizeRequest, ScreenshotResult,
+    SemanticActionSpec, TreeSnapshot, WaitConditionSpec, encode_base64,
 };
 
 /// 默认单次请求等待 UI 线程回执的超时时间。
@@ -83,6 +85,16 @@ pub(crate) enum BridgeCommand {
     DndInject { spec: DndInjectSpec },
     /// 在无头/测试模式下按固定帧步长推进确定性虚拟时钟。
     ClockAdvance { ms: u64 },
+    /// 无按键自由指针悬停/移动（不依赖拖拽手势会话）。
+    Hover { request: HoverRequest },
+    /// 只读查询当前帧解析出的逻辑光标样式。
+    Cursor,
+    /// 读写或清空运行时内存剪贴板。
+    Clipboard { request: ClipboardRequest },
+    /// 运行期动态调整逻辑视口尺寸与 DPI 缩放比。
+    Resize { request: ResizeRequest },
+    /// 按需运行 `unbound-headless::Harness` 7 条几何规则并导出结构化体检快照。
+    Inspect,
 }
 
 /// 内部控制面回执。
@@ -106,6 +118,11 @@ pub(crate) enum BridgeResponse {
     DragStatus(DragDiagnosticsSnapshot),
     DndInject(DndInjectOutcome),
     ClockAdvance(ClockAdvanceOutcome),
+    Hover(HoverOutcome),
+    Cursor(CursorSnapshot),
+    Clipboard(ClipboardOutcome),
+    Resize(ResizeOutcome),
+    Inspect(InspectJson),
     Error(String),
 }
 
@@ -624,6 +641,227 @@ fn execute_bridge_command<A: Application>(
                 expired_gesture,
             })
         }
+        BridgeCommand::Hover { request } => {
+            let resolved_target = match (request.target.clone(), request.node) {
+                (Some(t), _) => t,
+                (None, Some(node)) => SemanticAnchorTarget::Node {
+                    node,
+                    anchor: SemanticAnchor::Center,
+                    offset_dp: [0.0, 0.0],
+                    window: None,
+                },
+                (None, None) => {
+                    return BridgeResponse::Error(
+                        "hover requires either `node` or `target`".to_owned(),
+                    );
+                }
+            };
+            if matches!(resolved_target, SemanticAnchorTarget::RawWindowPoint { .. })
+                && !request.allow_raw_coords
+            {
+                return BridgeResponse::Error(
+                    "raw window coordinates require explicit `allowRawCoords: true`".to_owned(),
+                );
+            }
+            if !state.gestures.is_active() {
+                settle_runtime(runtime, false);
+            }
+            let pos = match state.gestures.resolve_target(&resolved_target, runtime) {
+                Ok(p) => p,
+                Err(err) => return BridgeResponse::Error(err.to_string()),
+            };
+            if !pos.x.is_finite() || !pos.y.is_finite() {
+                return BridgeResponse::Error("hover position must be finite".to_owned());
+            }
+            if let Some(sink) = repro_sink {
+                let idx = sink.len();
+                sink.push(ReproStep {
+                    index: idx,
+                    kind: "hover".to_owned(),
+                    payload: serde_json::to_value(&request).unwrap_or(serde_json::Value::Null),
+                    window_id,
+                });
+            }
+            let _ = runtime.pointer_move(pos);
+            if request.hold_ms > 0 {
+                let _ = state.clock.advance_ms_with(request.hold_ms, |dt| {
+                    let _ = runtime.tick(dt);
+                    let _ = runtime.frame(0.0);
+                });
+            }
+            let settled_frames = if request.settle && !state.gestures.is_active() {
+                settle_runtime(runtime, true)
+            } else {
+                0
+            };
+            BridgeResponse::Hover(HoverOutcome {
+                ok: true,
+                pointer: [pos.x, pos.y],
+                hovered_node: runtime.context().hovered,
+                cursor: snapshot_cursor(runtime),
+                settled_frames,
+            })
+        }
+        BridgeCommand::Cursor => {
+            // 严格只读：不触发 `settle`，手势期间亦可安全查询。
+            BridgeResponse::Cursor(snapshot_cursor(runtime))
+        }
+        BridgeCommand::Clipboard { request } => match request {
+            ClipboardRequest::Read => match runtime.try_clipboard_get() {
+                Ok(text) => BridgeResponse::Clipboard(ClipboardOutcome { ok: true, text }),
+                Err(err) => BridgeResponse::Error(err),
+            },
+            ClipboardRequest::Write { text } => {
+                if let Some(sink) = repro_sink {
+                    let idx = sink.len();
+                    sink.push(ReproStep {
+                        index: idx,
+                        kind: "clipboard_write".to_owned(),
+                        payload: serde_json::json!({ "op": "write", "text": text }),
+                        window_id,
+                    });
+                }
+                match runtime.try_clipboard_set(&text) {
+                    Ok(()) => BridgeResponse::Clipboard(ClipboardOutcome {
+                        ok: true,
+                        text: runtime.clipboard_get(),
+                    }),
+                    Err(err) => BridgeResponse::Error(err),
+                }
+            }
+            ClipboardRequest::Clear => {
+                if let Some(sink) = repro_sink {
+                    let idx = sink.len();
+                    sink.push(ReproStep {
+                        index: idx,
+                        kind: "clipboard_clear".to_owned(),
+                        payload: serde_json::json!({ "op": "clear" }),
+                        window_id,
+                    });
+                }
+                match runtime.try_clipboard_clear() {
+                    Ok(()) => BridgeResponse::Clipboard(ClipboardOutcome {
+                        ok: true,
+                        text: None,
+                    }),
+                    Err(err) => BridgeResponse::Error(err),
+                }
+            }
+        },
+        BridgeCommand::Resize { request } => {
+            if request.width == 0 || request.height == 0 {
+                return BridgeResponse::Error("resize dimensions must be >= 1".to_owned());
+            }
+            if let Some(sf) = request.scale_factor {
+                if !sf.is_finite() || !(0.25..=8.0).contains(&sf) {
+                    return BridgeResponse::Error(format!(
+                        "invalid scaleFactor `{sf}` (must be finite and within 0.25..=8.0)"
+                    ));
+                }
+            }
+            let sf = request
+                .scale_factor
+                .unwrap_or(runtime.context().os_scale)
+                .clamp(0.5, 4.0);
+            let phys_w = ((request.width as f32) * sf).round().max(1.0) as u32;
+            let phys_h = ((request.height as f32) * sf).round().max(1.0) as u32;
+            if let Some(sink) = repro_sink {
+                let idx = sink.len();
+                sink.push(ReproStep {
+                    index: idx,
+                    kind: "resize".to_owned(),
+                    payload: serde_json::to_value(&request).unwrap_or(serde_json::Value::Null),
+                    window_id,
+                });
+            }
+            let _ = runtime.sync_physical_viewport(Vec2::new(phys_w as f32, phys_h as f32), sf);
+            let settled_frames = if request.settle && !state.gestures.is_active() {
+                settle_runtime(runtime, true)
+            } else {
+                0
+            };
+            let logical = runtime.context().viewport;
+            BridgeResponse::Resize(ResizeOutcome {
+                ok: true,
+                logical_size: [logical.x, logical.y],
+                physical_size: [phys_w, phys_h],
+                scale_factor: runtime.context().os_scale,
+                settled_frames,
+            })
+        }
+        BridgeCommand::Inspect => {
+            if !state.gestures.is_active() {
+                settle_runtime(runtime, false);
+            }
+            let (_frame, report) = runtime.inspect_geometry();
+            let tree = snapshot_tree(runtime.semantics());
+            let diagnostics = report
+                .diagnostics
+                .into_iter()
+                .map(|diag| InspectDiagnostic {
+                    rule: diag.rule.name().to_owned(),
+                    node: diag.node,
+                    source: format!("{}:{}", diag.loc.file, diag.loc.line),
+                    path: diag.path,
+                    rect: [
+                        diag.rect.origin.x,
+                        diag.rect.origin.y,
+                        diag.rect.origin.x + diag.rect.size.x,
+                        diag.rect.origin.y + diag.rect.size.y,
+                    ],
+                    chain: diag.chain,
+                    message: diag.message,
+                })
+                .collect();
+            let vp = runtime.context().viewport;
+            let phys = runtime.context().physical_viewport();
+            BridgeResponse::Inspect(InspectJson {
+                window_id,
+                viewport: [vp.x, vp.y],
+                physical_viewport: [phys.x, phys.y],
+                scale_factor: runtime.context().os_scale,
+                cursor: snapshot_cursor(runtime),
+                tree,
+                layout_nodes: report.nodes,
+                clean: report.is_clean(),
+                elapsed_us: report.elapsed_us() as u64,
+                diagnostics,
+            })
+        }
+    }
+}
+
+/// 将 [`CursorKind`] 映射为稳定英文协议字符串及可选自定义光标 ID。
+#[must_use]
+pub const fn cursor_kind_name(kind: CursorKind) -> (&'static str, Option<u16>) {
+    match kind {
+        CursorKind::Default => ("default", None),
+        CursorKind::Pointer => ("pointer", None),
+        CursorKind::Text => ("text", None),
+        CursorKind::Grab => ("grab", None),
+        CursorKind::Grabbing => ("grabbing", None),
+        CursorKind::Crosshair => ("crosshair", None),
+        CursorKind::Move => ("move", None),
+        CursorKind::ResizeNorthSouth => ("resize-ns", None),
+        CursorKind::ResizeEastWest => ("resize-ew", None),
+        CursorKind::ResizeNorthWestSouthEast => ("resize-nwse", None),
+        CursorKind::ResizeNorthEastSouthWest => ("resize-nesw", None),
+        CursorKind::NotAllowed => ("not-allowed", None),
+        CursorKind::Hidden => ("hidden", None),
+        CursorKind::Custom(id) => ("custom", Some(id)),
+    }
+}
+
+/// 采集当前运行时的只读光标快照。
+#[must_use]
+pub fn snapshot_cursor<A: Application>(runtime: &AppRuntime<A>) -> CursorSnapshot {
+    let (kind, custom_id) = cursor_kind_name(runtime.cursor());
+    let ptr = runtime.context().pointer;
+    CursorSnapshot {
+        kind: kind.to_owned(),
+        custom_id,
+        pointer: [ptr.x, ptr.y],
+        hovered_node: runtime.context().hovered,
     }
 }
 
@@ -922,6 +1160,8 @@ fn node_to_snapshot(semantics: &Semantics, id: u64, node: &A11yNode) -> NodeSnap
         actions: node.actions.iter().map(|a| a.name().to_owned()).collect(),
         path: semantics.path(id),
         children: semantics.children_of(id).to_vec(),
+        z_index: node.z_index,
+        tags: node.tags.clone(),
     }
 }
 

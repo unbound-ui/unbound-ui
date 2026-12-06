@@ -453,6 +453,18 @@ impl<A: Application> OffscreenTestHarness<A> {
         renderer.resize(w, h).map_err(|e| e.to_string())
     }
 
+    /// 仅调整离屏 Vulkan 渲染目标物理像素尺寸，保留运行时既有逻辑视口与 `os_scale`。
+    pub fn resize_renderer_only(&mut self, width: u32, height: u32) -> Result<(), String> {
+        let w = width.max(1);
+        let h = height.max(1);
+        let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let renderer = self
+            .renderer
+            .as_mut()
+            .ok_or_else(|| "offscreen renderer already destroyed".to_string())?;
+        renderer.resize(w, h).map_err(|e| e.to_string())
+    }
+
     /// 推进并离屏渲染单帧，同步全部纹理/3D 视口资源并回读 RGBA8 像素。
     pub fn render_frame(&mut self, dt: f32) -> Result<RgbaImage, String> {
         if let Some(hook) = self.on_before_render.as_mut() {

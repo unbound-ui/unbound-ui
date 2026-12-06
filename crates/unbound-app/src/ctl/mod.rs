@@ -12,9 +12,11 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::control_plane::{
-    ControlStatus, DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec,
-    InstanceManifest, NodeSnapshot, TreeSnapshot, WindowSummary, decode_base64,
-    list_active_manifests, remove_manifest, resolve_instances_dir, select_manifest_with_path,
+    ClipboardOutcome, ClipboardRequest, ControlStatus, CursorSnapshot, DndInjectSpec,
+    DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, HoverOutcome, HoverRequest,
+    InspectJson, InstanceManifest, NodeSnapshot, ResizeOutcome, ResizeRequest, TreeSnapshot,
+    WindowSummary, decode_base64, list_active_manifests, remove_manifest, resolve_instances_dir,
+    select_manifest_with_path,
 };
 use crate::gesture::{
     DragDiagnosticsSnapshot, DragModifiersSnapshot, GesturePointerButton, SemanticAnchor,
@@ -476,6 +478,133 @@ fn execute_ctl_subcommand(
                         .map_or_else(|| "-".to_owned(), |id| id.to_string()),
                     snap.occluded_by_external,
                 );
+            }
+        }
+        "hover" => {
+            let req = parse_hover_args(tail).map_err(CtlCallError::from)?;
+            let mut body =
+                serde_json::to_value(&req).map_err(|e| format!("serialize hover request: {e}"))?;
+            if let Some(ref w) = opts.window {
+                body["window"] = json!(w);
+            }
+            let val = http_call(endpoint, "POST", "/hover", Some(&body))?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let outcome: HoverOutcome = serde_json::from_value(val)
+                    .map_err(|e| format!("invalid hover response: {e}"))?;
+                println!(
+                    "ok pointer=[{:.1},{:.1}] hovered={} cursor={} frames={}",
+                    outcome.pointer[0],
+                    outcome.pointer[1],
+                    outcome
+                        .hovered_node
+                        .map_or_else(|| "-".to_owned(), |id| id.to_string()),
+                    outcome.cursor.kind,
+                    outcome.settled_frames,
+                );
+            }
+        }
+        "cursor" => {
+            let path = with_window_query("/cursor", opts.window.as_deref());
+            let val = http_call(endpoint, "GET", &path, None)?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let snap: CursorSnapshot = serde_json::from_value(val)
+                    .map_err(|e| format!("invalid cursor response: {e}"))?;
+                let custom = snap
+                    .custom_id
+                    .map_or_else(String::new, |id| format!(" custom_id={id}"));
+                println!(
+                    "cursor={}{} pointer=[{:.1},{:.1}] hovered={}",
+                    snap.kind,
+                    custom,
+                    snap.pointer[0],
+                    snap.pointer[1],
+                    snap.hovered_node
+                        .map_or_else(|| "-".to_owned(), |id| id.to_string()),
+                );
+            }
+        }
+        "clipboard" => {
+            let req = parse_clipboard_args(tail).map_err(CtlCallError::from)?;
+            let val = match req {
+                ClipboardRequest::Read => {
+                    let path = with_window_query("/clipboard", opts.window.as_deref());
+                    http_call(endpoint, "GET", &path, None)?
+                }
+                other => {
+                    let mut body = serde_json::to_value(&other)
+                        .map_err(|e| format!("serialize clipboard request: {e}"))?;
+                    if let Some(ref w) = opts.window {
+                        body["window"] = json!(w);
+                    }
+                    http_call(endpoint, "POST", "/clipboard", Some(&body))?
+                }
+            };
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let outcome: ClipboardOutcome = serde_json::from_value(val)
+                    .map_err(|e| format!("invalid clipboard response: {e}"))?;
+                match outcome.text {
+                    Some(text) => println!("{text}"),
+                    None => println!("<empty>"),
+                }
+            }
+        }
+        "resize" => {
+            let req = parse_resize_args(tail).map_err(CtlCallError::from)?;
+            let mut body =
+                serde_json::to_value(&req).map_err(|e| format!("serialize resize request: {e}"))?;
+            if let Some(ref w) = opts.window {
+                body["window"] = json!(w);
+            }
+            let val = http_call(endpoint, "POST", "/resize", Some(&body))?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let outcome: ResizeOutcome = serde_json::from_value(val)
+                    .map_err(|e| format!("invalid resize response: {e}"))?;
+                println!(
+                    "ok logical={:.0}x{:.0} physical={}x{} scale={:.2} frames={}",
+                    outcome.logical_size[0],
+                    outcome.logical_size[1],
+                    outcome.physical_size[0],
+                    outcome.physical_size[1],
+                    outcome.scale_factor,
+                    outcome.settled_frames,
+                );
+            }
+        }
+        "inspect" => {
+            let path = with_window_query("/inspect", opts.window.as_deref());
+            let val = http_call(endpoint, "GET", &path, None)?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let report: InspectJson = serde_json::from_value(val)
+                    .map_err(|e| format!("invalid inspect response: {e}"))?;
+                println!(
+                    "window={} viewport={:.0}x{:.0} scale={:.2} cursor={} layout_nodes={} semantic_nodes={} clean={} diagnostics={} elapsed_us={}",
+                    report.window_id,
+                    report.viewport[0],
+                    report.viewport[1],
+                    report.scale_factor,
+                    report.cursor.kind,
+                    report.layout_nodes,
+                    report.tree.nodes.len(),
+                    report.clean,
+                    report.diagnostics.len(),
+                    report.elapsed_us,
+                );
+                for diag in &report.diagnostics {
+                    println!(
+                        "  [{}] node=#{} path={} {}",
+                        diag.rule, diag.node, diag.path, diag.message
+                    );
+                }
             }
         }
         "repro" => {
@@ -1518,13 +1647,191 @@ fn parse_wait_args(args: &[String]) -> Result<(Value, u64), String> {
     Ok((cond, timeout_ms))
 }
 
+fn parse_hover_args(args: &[String]) -> Result<HoverRequest, String> {
+    let mut node_id: Option<u64> = None;
+    let mut anchor = SemanticAnchor::Center;
+    let mut offset_dp = [0.0f32, 0.0f32];
+    let mut x: Option<f32> = None;
+    let mut y: Option<f32> = None;
+    let mut allow_raw_coords = false;
+    let mut hold_ms = 0u64;
+    let mut settle = true;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--node" => {
+                i += 1;
+                let v = args.get(i).ok_or("--node requires a node id")?;
+                node_id = Some(
+                    v.parse::<u64>()
+                        .map_err(|_| format!("invalid --node `{v}`"))?,
+                );
+            }
+            "--anchor" => {
+                i += 1;
+                let v = args.get(i).ok_or("--anchor requires a value")?;
+                anchor = SemanticAnchor::parse(v)?;
+            }
+            "--offset" => {
+                i += 1;
+                let v = args.get(i).ok_or("--offset requires `dx,dy`")?;
+                offset_dp = parse_f32_pair(v, "--offset")?;
+            }
+            "--x" => {
+                i += 1;
+                let v = args.get(i).ok_or("--x requires a number")?;
+                x = Some(v.parse::<f32>().map_err(|_| format!("invalid --x `{v}`"))?);
+            }
+            "--y" => {
+                i += 1;
+                let v = args.get(i).ok_or("--y requires a number")?;
+                y = Some(v.parse::<f32>().map_err(|_| format!("invalid --y `{v}`"))?);
+            }
+            "--allow-raw-coords" => allow_raw_coords = true,
+            "--hold-ms" => {
+                i += 1;
+                let v = args.get(i).ok_or("--hold-ms requires an integer")?;
+                hold_ms = v
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid --hold-ms `{v}`"))?;
+            }
+            "--no-settle" => settle = false,
+            other if node_id.is_none() && !other.starts_with('-') => {
+                node_id = Some(
+                    other
+                        .parse::<u64>()
+                        .map_err(|_| format!("invalid node id `{other}`"))?,
+                );
+            }
+            other => return Err(format!("unknown hover flag `{other}`")),
+        }
+        i += 1;
+    }
+
+    let target = if let (Some(px), Some(py)) = (x, y) {
+        Some(SemanticAnchorTarget::RawWindowPoint {
+            x: px,
+            y: py,
+            window: None,
+        })
+    } else if let Some(node) = node_id {
+        Some(SemanticAnchorTarget::Node {
+            node,
+            anchor,
+            offset_dp,
+            window: None,
+        })
+    } else {
+        return Err(
+            "usage: ctl hover (--node <id> | --x <f32> --y <f32> --allow-raw-coords) [--anchor <a>] [--offset <dx,dy>] [--hold-ms <ms>] [--no-settle]".to_owned(),
+        );
+    };
+
+    Ok(HoverRequest {
+        node: node_id,
+        target,
+        allow_raw_coords,
+        hold_ms,
+        settle,
+    })
+}
+
+fn parse_clipboard_args(args: &[String]) -> Result<ClipboardRequest, String> {
+    let sub = args.first().map(String::as_str).unwrap_or("get");
+    match sub {
+        "get" | "read" => Ok(ClipboardRequest::Read),
+        "set" | "write" => {
+            if args.len() < 2 {
+                return Err("usage: ctl clipboard <get|set <text>|clear>".to_owned());
+            }
+            Ok(ClipboardRequest::Write {
+                text: args[1..].join(" "),
+            })
+        }
+        "clear" => Ok(ClipboardRequest::Clear),
+        other => Err(format!(
+            "unknown clipboard subcommand `{other}` (expected `get`, `set`, or `clear`)"
+        )),
+    }
+}
+
+fn parse_resize_args(args: &[String]) -> Result<ResizeRequest, String> {
+    let mut width: Option<u32> = None;
+    let mut height: Option<u32> = None;
+    let mut scale_factor: Option<f32> = None;
+    let mut settle = true;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--scale" | "--scale-factor" => {
+                i += 1;
+                let v = args.get(i).ok_or("--scale requires a number")?;
+                scale_factor = Some(
+                    v.parse::<f32>()
+                        .map_err(|_| format!("invalid --scale `{v}`"))?,
+                );
+            }
+            "--no-settle" => settle = false,
+            other if other.starts_with('-') => {
+                return Err(format!("unknown resize flag `{other}`"));
+            }
+            other if width.is_none() => {
+                width = Some(
+                    other
+                        .parse::<u32>()
+                        .map_err(|_| format!("invalid width `{other}`"))?,
+                );
+            }
+            other if height.is_none() => {
+                height = Some(
+                    other
+                        .parse::<u32>()
+                        .map_err(|_| format!("invalid height `{other}`"))?,
+                );
+            }
+            other => {
+                return Err(format!("unexpected extra resize argument `{other}`"));
+            }
+        }
+        i += 1;
+    }
+
+    let (Some(width), Some(height)) = (width, height) else {
+        return Err(
+            "usage: ctl resize <width> <height> [--scale <f32>] [--no-settle]".to_owned(),
+        );
+    };
+
+    Ok(ResizeRequest {
+        width,
+        height,
+        scale_factor,
+        settle,
+    })
+}
+
 fn print_node_line(node: &NodeSnapshot) {
     let val_part = if node.value.is_empty() {
         String::new()
     } else {
         format!(" value={:?}", node.value)
     };
-    println!("#{} [{}] {:?}{}", node.id, node.role, node.label, val_part);
+    let z_part = if node.z_index == 0 {
+        String::new()
+    } else {
+        format!(" z={}", node.z_index)
+    };
+    let tags_part = if node.tags.is_empty() {
+        String::new()
+    } else {
+        format!(" tags=[{}]", node.tags.join(","))
+    };
+    println!(
+        "#{} [{}] {:?}{}{}{}",
+        node.id, node.role, node.label, val_part, z_part, tags_part
+    );
 }
 
 fn print_usage() {
@@ -1538,6 +1845,8 @@ fn print_usage() {
          \x20 gesture <begin|move|hover|modifier|key|wheel|commit|cancel|status> [flags...] [--dump-dir <dir>] [--desktop]\n\
          \x20 dnd <inject-enter|inject-move|inject-drop|inject-leave|interrupt> [flags...]\n\
          \x20 clock advance --ms <N>\n\
+         \x20 hover (--node <id> | --x <f32> --y <f32> --allow-raw-coords) [--hold-ms <ms>]\n\
+         \x20 cursor | clipboard [get|set <text>|clear] | resize <w> <h> [--scale <f32>] | inspect\n\
          \x20 drag status\n\
          \x20 cmd list | cmd run <command-id>\n\
          \x20 ext <app.method> [json-params]\n\

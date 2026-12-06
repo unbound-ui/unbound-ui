@@ -21,9 +21,10 @@ use super::bridge::{
     BridgeCommand, BridgeResponse, ControlBridge, DEFAULT_BRIDGE_TIMEOUT, encode_rgba_png,
 };
 use super::protocol::{
-    ControlStatus, DesktopScreenshotResult, DndInjectSpec, NodeQuerySpec, ReproBundle, ReproStep,
-    ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
-    WaitConditionSpec, WindowSummary, WindowTarget, encode_base64,
+    ClipboardRequest, ControlStatus, DesktopScreenshotResult, DndInjectSpec, HoverRequest,
+    NodeQuerySpec, ReproBundle, ReproStep, ResizeRequest, ScreenshotResult, ScreenshotScope,
+    SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, WaitConditionSpec, WindowSummary,
+    WindowTarget, encode_base64,
 };
 
 /// 网关级虚拟桌面全景合成截屏回调（返回 `(width, height, rgba8_bytes, metadata)`）。
@@ -730,6 +731,140 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
                 BridgeCommand::ClockAdvance { ms },
             );
         }
+        ("POST", "/hover") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let request: HoverRequest = match serde_json::from_value(body) {
+                Ok(r) => r,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid hover request: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(&mut stream, state, &target, BridgeCommand::Hover { request });
+        }
+        ("GET", "/cursor") => {
+            let target = match query_window.as_deref().map(WindowTarget::parse).transpose() {
+                Ok(t) => t.unwrap_or_default(),
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(&mut stream, state, &target, BridgeCommand::Cursor);
+        }
+        ("GET", "/clipboard") => {
+            let target = match query_window.as_deref().map(WindowTarget::parse).transpose() {
+                Ok(t) => t.unwrap_or_default(),
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::Clipboard {
+                    request: ClipboardRequest::Read,
+                },
+            );
+        }
+        ("POST", "/clipboard") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let request = match parse_clipboard_request(body) {
+                Ok(r) => r,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid clipboard request: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::Clipboard { request },
+            );
+        }
+        ("POST", "/resize") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let request: ResizeRequest = match serde_json::from_value(body) {
+                Ok(r) => r,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid resize request: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::Resize { request },
+            );
+        }
+        ("GET", "/inspect") => {
+            let target = match query_window.as_deref().map(WindowTarget::parse).transpose() {
+                Ok(t) => t.unwrap_or_default(),
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(&mut stream, state, &target, BridgeCommand::Inspect);
+        }
         _ => write_json(
             &mut stream,
             404,
@@ -795,6 +930,19 @@ fn execute_on_window(
         BridgeResponse::DragStatus(d) => Ok(serde_json::to_value(d).unwrap_or(Value::Null)),
         BridgeResponse::DndInject(d) => Ok(serde_json::to_value(d).unwrap_or(Value::Null)),
         BridgeResponse::ClockAdvance(c) => Ok(serde_json::to_value(c).unwrap_or(Value::Null)),
+        BridgeResponse::Hover(h) => Ok(serde_json::to_value(h).unwrap_or(Value::Null)),
+        BridgeResponse::Cursor(c) => Ok(serde_json::to_value(c).unwrap_or(Value::Null)),
+        BridgeResponse::Clipboard(c) => Ok(serde_json::to_value(c).unwrap_or(Value::Null)),
+        BridgeResponse::Resize(r) => {
+            if let Ok(mut guard) = state.windows.lock() {
+                if let Some(win) = guard.get_mut(&entry.summary.id) {
+                    win.summary.width = r.physical_size[0].max(1);
+                    win.summary.height = r.physical_size[1].max(1);
+                }
+            }
+            Ok(serde_json::to_value(r).unwrap_or(Value::Null))
+        }
+        BridgeResponse::Inspect(i) => Ok(serde_json::to_value(i).unwrap_or(Value::Null)),
         BridgeResponse::Error(err) => Err(err),
     }
 }
@@ -1004,6 +1152,64 @@ fn mcp_tools_schema() -> Value {
             }
         },
         {
+            "name": "hover",
+            "description": "Move the pointer without pressing any mouse button to inspect hover state and cursor changes",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string", "description": "main, focused, or numeric window id" },
+                    "node": { "type": "integer", "description": "Semantic node id to hover at center" },
+                    "target": { "type": "object", "description": "SemanticAnchorTarget (node, outsideWindow, or rawWindowPoint)" },
+                    "allowRawCoords": { "type": "boolean" },
+                    "holdMs": { "type": "integer" },
+                    "settle": { "type": "boolean" }
+                }
+            }
+        },
+        {
+            "name": "cursor",
+            "description": "Read the current logical cursor kind, pointer coordinates, and hovered node without settling",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            }
+        },
+        {
+            "name": "clipboard",
+            "description": "Read, write, or clear the runtime clipboard (uses in-memory clipboard in headless/test mode)",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "op": { "type": "string", "enum": ["read", "get", "write", "set", "clear"] },
+                    "text": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "resize",
+            "description": "Dynamically resize the logical viewport and optional DPI scale factor",
+            "inputSchema": {
+                "type": "object",
+                "required": ["width", "height"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "width": { "type": "integer", "minimum": 1 },
+                    "height": { "type": "integer", "minimum": 1 },
+                    "scaleFactor": { "type": "number" },
+                    "settle": { "type": "boolean" }
+                }
+            }
+        },
+        {
+            "name": "inspect",
+            "description": "Run the 7 pure headless layout geometry rules on the current frame and return InspectJson with diagnostics and active semantic nodes",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            }
+        },
+        {
             "name": "export_repro",
             "description": "Export recorded control plane actions as a minimal reproduction bundle",
             "inputSchema": { "type": "object", "properties": {} }
@@ -1162,6 +1368,23 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
             mcp_window_call(state, &target, BridgeCommand::ClockAdvance { ms })
         }
         "drag_status" => mcp_window_call(state, &target, BridgeCommand::DragStatus),
+        "hover" => {
+            let request: HoverRequest = serde_json::from_value(args)
+                .map_err(|e| (-32602, format!("invalid hover request: {e}")))?;
+            mcp_window_call(state, &target, BridgeCommand::Hover { request })
+        }
+        "cursor" => mcp_window_call(state, &target, BridgeCommand::Cursor),
+        "clipboard" => {
+            let request = parse_clipboard_request(args)
+                .map_err(|e| (-32602, format!("invalid clipboard request: {e}")))?;
+            mcp_window_call(state, &target, BridgeCommand::Clipboard { request })
+        }
+        "resize" => {
+            let request: ResizeRequest = serde_json::from_value(args)
+                .map_err(|e| (-32602, format!("invalid resize request: {e}")))?;
+            mcp_window_call(state, &target, BridgeCommand::Resize { request })
+        }
+        "inspect" => mcp_window_call(state, &target, BridgeCommand::Inspect),
         "export_repro" => {
             let steps = state
                 .repro_steps
@@ -1194,6 +1417,18 @@ fn mcp_window_call(
             "content": [{ "type": "text", "text": err }]
         })),
     }
+}
+
+fn parse_clipboard_request(body: Value) -> Result<ClipboardRequest, String> {
+    if body.get("op").is_none() {
+        if let Some(text) = body.get("text").and_then(Value::as_str) {
+            return Ok(ClipboardRequest::Write {
+                text: text.to_owned(),
+            });
+        }
+        return Ok(ClipboardRequest::Read);
+    }
+    serde_json::from_value(body).map_err(|e| e.to_string())
 }
 
 fn parse_json_body(bytes: &[u8]) -> Result<Value, String> {

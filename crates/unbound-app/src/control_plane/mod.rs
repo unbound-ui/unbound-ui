@@ -26,19 +26,21 @@ use crate::testing::{DesktopCompositeMetadata, VirtualDesktopHarness};
 use crate::{AppRuntime, Application};
 
 pub use bridge::{
-    ControlBridge, ControlBridgeHandle, ExtensionCallback, ScreenshotCallback, encode_rgba_png,
-    filter_nodes, settle_runtime, snapshot_tree,
+    ControlBridge, ControlBridgeHandle, ExtensionCallback, ScreenshotCallback, cursor_kind_name,
+    encode_rgba_png, filter_nodes, settle_runtime, snapshot_cursor, snapshot_tree,
 };
 pub use discovery::{
     InstanceManifest, list_active_manifests, remove_manifest, resolve_instances_dir,
     select_manifest, select_manifest_with_path, write_manifest,
 };
 pub use protocol::{
-    ActionOutcome, ClockAdvanceOutcome, CommandInfo, ControlStatus, DesktopScreenshotResult,
-    DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec,
-    GestureOutcome, GestureRequest, NodeQuerySpec, NodeSnapshot, ReproBundle, ReproStep,
-    ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
-    TreeSnapshot, WaitConditionSpec, WindowSummary, WindowTarget, decode_base64, encode_base64,
+    ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
+    ControlStatus, CursorSnapshot, DesktopScreenshotResult, DndInjectOutcome, DndInjectSpec,
+    DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, GestureOutcome, GestureRequest,
+    HoverOutcome, HoverRequest, InspectDiagnostic, InspectJson, NodeQuerySpec, NodeSnapshot,
+    ReproBundle, ReproStep, ResizeOutcome, ResizeRequest, ScreenshotResult, ScreenshotScope,
+    SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, TreeSnapshot, WaitConditionSpec,
+    WindowSummary, WindowTarget, decode_base64, encode_base64,
 };
 pub use server::DesktopScreenshotCallback;
 use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server};
@@ -546,6 +548,15 @@ pub fn run_headless_control_host<A: Application>(
             Some(&mut step_repro),
         );
         gateway.record_repro_steps(step_repro);
+        let phys = runtime.context().physical_viewport();
+        gateway.update_window(WindowSummary {
+            id: 1,
+            title: "Headless Main".to_owned(),
+            is_main: true,
+            is_focused: true,
+            width: phys.x.round().max(1.0) as u32,
+            height: phys.y.round().max(1.0) as u32,
+        });
         if !handle.has_active_gesture() {
             let _ = runtime.tick(1.0 / 60.0);
             let _ = runtime.frame(0.0);
@@ -617,6 +628,7 @@ fn run_headless_offscreen_control_host<A: Application>(
             .map_err(|_| "desktop screenshot request timed out".to_owned())?
     }));
 
+    let mut current_phys_size = (w, h);
     let mut ext = extension;
     let mut shot: Option<ScreenshotCallback<A>> = match screenshot {
         Some(custom) => Some(custom),
@@ -648,6 +660,27 @@ fn run_headless_offscreen_control_host<A: Application>(
         );
         let had_mutating_step = !step_repro.is_empty();
         gateway.record_repro_steps(step_repro);
+
+        let phys = harness.runtime().context().physical_viewport();
+        let next_phys = (phys.x.round().max(1.0) as u32, phys.y.round().max(1.0) as u32);
+        if next_phys != current_phys_size {
+            if harness.resize_renderer_only(next_phys.0, next_phys.1).is_ok() {
+                current_phys_size = next_phys;
+                if let Ok(img) = harness.render_frame(0.0) {
+                    if let Ok(mut guard) = latest_frame.lock() {
+                        *guard = img;
+                    }
+                }
+            }
+            gateway.update_window(WindowSummary {
+                id: 1,
+                title: "Headless Offscreen Main".to_owned(),
+                is_main: true,
+                is_focused: true,
+                width: next_phys.0,
+                height: next_phys.1,
+            });
+        }
 
         if !handle.has_active_gesture() {
             if let Ok(img) = harness.render_frame(1.0 / 60.0) {

@@ -6,7 +6,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::clock::ClockMode;
-use crate::gesture::{DragDiagnosticsSnapshot, DragModifiersSnapshot, StagedGestureAction};
+use crate::gesture::{
+    DragDiagnosticsSnapshot, DragModifiersSnapshot, SemanticAnchorTarget, StagedGestureAction,
+};
 use crate::gesture_session::GestureTermination;
 use crate::testing::DesktopCompositeMetadata;
 
@@ -45,6 +47,12 @@ pub struct NodeSnapshot {
     pub path: String,
     /// 直接子节点标识列表。
     pub children: Vec<u64>,
+    /// 逻辑叠放/绘制 Z 序（默认 `0`）。
+    #[serde(default)]
+    pub z_index: i32,
+    /// 领域无关诊断标签列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// 语义树快照。
@@ -628,6 +636,170 @@ pub struct ClockAdvanceOutcome {
     /// 若推进时钟触发活跃手势租约超时自动回滚，附带终止记录。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expired_gesture: Option<GestureTermination>,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// 当前帧解析出的逻辑指针光标快照（`GET /cursor` 与 `ui.cursor`）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorSnapshot {
+    /// 逻辑光标枚举名称（如 `"default"`、`"pointer"`、`"text"`、`"grab"`、`"grabbing"`、`"custom"`）。
+    pub kind: String,
+    /// 当 `kind == "custom"` 时返回自定义光标 ID。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_id: Option<u16>,
+    /// 当前窗口逻辑指针坐标 `[x, y]`。
+    pub pointer: [f32; 2],
+    /// 当前指针悬停命中的节点键（若无则为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hovered_node: Option<u64>,
+}
+
+/// 无按键自由指针悬停请求（`POST /hover` 与 `ui.hover`）。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HoverRequest {
+    /// 快捷语义节点 ID（未提供 `target` 时默认悬停于该节点中心）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<u64>,
+    /// 语义锚点或窗口坐标目标（`RawWindowPoint` 需显式设置 `allow_raw_coords: true`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<SemanticAnchorTarget>,
+    /// 是否显式允许 `RawWindowPoint` 原始窗口坐标。
+    #[serde(default)]
+    pub allow_raw_coords: bool,
+    /// 可选悬停保持毫秒数（大于 0 时通过确定性时钟推进虚拟帧，便于触发延迟悬停状态）。
+    #[serde(default)]
+    pub hold_ms: u64,
+    /// 悬停后是否执行 `settle` 帧稳定化（默认 `true`）。
+    #[serde(default = "default_true")]
+    pub settle: bool,
+}
+
+/// 无按键自由指针悬停回执（`POST /hover`）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HoverOutcome {
+    /// 是否执行成功。
+    pub ok: bool,
+    /// 最终悬停逻辑指针坐标 `[x, y]`。
+    pub pointer: [f32; 2],
+    /// 当前指针悬停命中的节点键。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hovered_node: Option<u64>,
+    /// 悬停后解析出的光标快照。
+    pub cursor: CursorSnapshot,
+    /// 稳定化推进帧数。
+    pub settled_frames: u32,
+}
+
+/// 运行时无头内存剪贴板操作请求（`GET/POST /clipboard` 与 `ui.clipboard`）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum ClipboardRequest {
+    /// 读取当前剪贴板文本（兼容 `"read"` 与 `"get"`）。
+    #[serde(alias = "get")]
+    Read,
+    /// 写入剪贴板文本（兼容 `"write"` 与 `"set"`）。
+    #[serde(alias = "set")]
+    Write {
+        /// 要写入的 UTF-8 文本。
+        text: String,
+    },
+    /// 清空剪贴板。
+    Clear,
+}
+
+/// 运行时剪贴板操作回执（`GET/POST /clipboard`）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardOutcome {
+    /// 是否执行成功。
+    pub ok: bool,
+    /// 操作完成后的剪贴板文本内容（为空时为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// 运行期动态调整逻辑视口尺寸与 DPI 缩放比请求（`POST /resize` 与 `ui.resize`）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResizeRequest {
+    /// 目标逻辑宽度（逻辑像素，必须 `>= 1`）。
+    pub width: u32,
+    /// 目标逻辑高度（逻辑像素，必须 `>= 1`）。
+    pub height: u32,
+    /// 可选 OS DPI 缩放比（如 `1.0`、`1.25`、`1.5`、`2.0`；省略时沿用当前 `os_scale`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_factor: Option<f32>,
+    /// 调整后是否执行 `settle` 帧稳定化（默认 `true`）。
+    #[serde(default = "default_true")]
+    pub settle: bool,
+}
+
+/// 运行期窗口视口调整回执（`POST /resize`）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResizeOutcome {
+    /// 是否执行成功。
+    pub ok: bool,
+    /// 生效后的逻辑视口尺寸 `[width, height]`。
+    pub logical_size: [f32; 2],
+    /// 生效后的物理渲染尺寸 `[width, height]`。
+    pub physical_size: [u32; 2],
+    /// 生效后的 OS DPI 缩放比。
+    pub scale_factor: f32,
+    /// 稳定化推进帧数。
+    pub settled_frames: u32,
+}
+
+/// 单条无头布局几何断言违规诊断（`unbound-headless::Diagnostic` 的序列化投影）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectDiagnostic {
+    /// 触发的几何规则名称。
+    pub rule: String,
+    /// 违规节点键。
+    pub node: u64,
+    /// 节点构造源码位置（`file:line`）。
+    pub source: String,
+    /// 自根节点起的节点路径。
+    pub path: String,
+    /// 节点屏幕矩形 `[left, top, right, bottom]`。
+    pub rect: [f32; 4],
+    /// 自根节点到当前节点的祖先键链。
+    pub chain: Vec<u64>,
+    /// 诊断说明文本。
+    pub message: String,
+}
+
+/// 单帧结构化体检快照（`GET /inspect` 与 `ui.inspect`）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectJson {
+    /// 所属窗口 ID。
+    pub window_id: u64,
+    /// 当前逻辑视口尺寸 `[width, height]`。
+    pub viewport: [f32; 2],
+    /// 当前物理视口尺寸 `[width, height]`。
+    pub physical_viewport: [f32; 2],
+    /// 当前 OS DPI 缩放比。
+    pub scale_factor: f32,
+    /// 当前光标快照。
+    pub cursor: CursorSnapshot,
+    /// 当前帧完整活跃语义树快照（含几何、Z 序与标签）。
+    pub tree: TreeSnapshot,
+    /// 本次参与 7 条无头几何规则检查的布局节点总数。
+    pub layout_nodes: usize,
+    /// 7 条纯函数几何规则是否全部通过（无违规）。
+    pub clean: bool,
+    /// 几何体检耗时（微秒）。
+    pub elapsed_us: u64,
+    /// 全部违规诊断列表（按 `(rule, node)` 确定性排序）。
+    pub diagnostics: Vec<InspectDiagnostic>,
 }
 
 /// 最小复现步骤记录。

@@ -29,6 +29,7 @@ use accesskit::Role;
 use crossbeam_channel::{Receiver, Sender};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yAction, A11yNode, SemanticIntent};
+pub use unbound_a11y::{SemanticRegion, SemanticRegionSpace};
 use unbound_abi::{Dim, NodeFlags, PORTAL_Z_BASE, RawNodeDesc};
 use unbound_gpu::atlas::AtlasUpload;
 use unbound_gpu::data::{
@@ -1455,6 +1456,35 @@ impl AppContext {
     /// 向当前激活的剪贴板提供者写入文本。
     pub fn clipboard_set(&self, text: &str) {
         let _ = self.clipboard.borrow_mut().write_text(text);
+    }
+
+    /// 清空当前激活的剪贴板提供者内容。
+    pub fn clipboard_clear(&self) {
+        let _ = self.clipboard.borrow_mut().clear();
+    }
+
+    /// 从当前激活的剪贴板提供者读取文本，并返回底层错误。
+    pub fn try_clipboard_get(&self) -> Result<Option<String>, String> {
+        self.clipboard
+            .borrow_mut()
+            .read_text()
+            .map_err(|err| err.to_string())
+    }
+
+    /// 向当前激活的剪贴板提供者写入文本，并返回底层错误。
+    pub fn try_clipboard_set(&self, text: &str) -> Result<(), String> {
+        self.clipboard
+            .borrow_mut()
+            .write_text(text)
+            .map_err(|err| err.to_string())
+    }
+
+    /// 清空当前激活的剪贴板提供者内容，并返回底层错误。
+    pub fn try_clipboard_clear(&self) -> Result<(), String> {
+        self.clipboard
+            .borrow_mut()
+            .clear()
+            .map_err(|err| err.to_string())
     }
 
     /// 节点键对应的局部状态。
@@ -4180,6 +4210,8 @@ pub struct ViewBuilder<'a> {
     ///
     /// 意图在布局求解之后才被写成语义节点，因此控件的最终矩形已确定。
     semantic_intents: &'a mut FxHashMap<u64, SemanticIntent>,
+    /// 本帧通过自绘/批绘通道上报的逻辑语义子区（零 Taffy 节点增量）。
+    semantic_regions: &'a mut Vec<(Option<NodeId>, SemanticRegion)>,
     /// 跨线程事件投递句柄：后台任务（如图片生成）完成后唤醒 UI 线程。
     event_sender: Option<AppEventSender>,
     depth: u16,
@@ -4571,6 +4603,17 @@ impl<'a> ViewBuilder<'a> {
     /// [`Self::declare_semantics`] 的简写形式。
     pub fn declare_semantic(&mut self, key: u64, role: Role, label: impl Into<String>) {
         self.declare_semantics(key, SemanticIntent::new(role, label));
+    }
+
+    /// 为自绘/批绘通道向唯一 AccessKit 语义树上报一个领域无关逻辑子区。
+    ///
+    /// 该子区在布局求解与世界树语义层级重建之后直接写入 `SceneCollector`，
+    /// 不新增任何 Taffy 布局节点，也不产生任何额外 GPU 绘制图元。
+    pub fn register_semantic_region(&mut self, mut region: SemanticRegion) {
+        if !self.key_scope.is_root() && region.key != 0 {
+            region.key = self.key_scope.key(region.key);
+        }
+        self.semantic_regions.push((Some(self.parent), region));
     }
 
     /// 在指定判别值的作用域命名空间下声明子视图。
@@ -9748,6 +9791,7 @@ pub struct AppRuntime<A: Application> {
     ///
     /// 复用同一张表，避免每帧重新分配；语义标注的规模通常远小于控件数量。
     semantic_intents: FxHashMap<u64, SemanticIntent>,
+    semantic_regions: Vec<(Option<NodeId>, SemanticRegion)>,
     /// 表单控件双向绑定集合。
     form_bindings: FormBindingStore,
     registered_selects: Vec<(u64, unbound_widgets::SelectDesc)>,
@@ -9910,6 +9954,7 @@ impl<A: Application> AppRuntime<A> {
             last_effective_scale: 1.0,
             applied_cjk_family: None,
             semantic_intents: FxHashMap::default(),
+            semantic_regions: Vec::new(),
             form_bindings: FormBindingStore::new(),
             registered_selects: Vec::new(),
             active_select_popups: Vec::new(),
@@ -10889,6 +10934,45 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.cursor
     }
 
+    /// 从当前激活的剪贴板提供者读取文本。
+    #[must_use]
+    pub fn clipboard_get(&self) -> Option<String> {
+        self.ctx.clipboard_get()
+    }
+
+    /// 向当前激活的剪贴板提供者写入文本。
+    pub fn clipboard_set(&self, text: &str) {
+        self.ctx.clipboard_set(text);
+    }
+
+    /// 清空当前激活的剪贴板提供者内容。
+    pub fn clipboard_clear(&self) {
+        self.ctx.clipboard_clear();
+    }
+
+    /// 从当前激活的剪贴板提供者读取文本并返回底层错误。
+    pub fn try_clipboard_get(&self) -> Result<Option<String>, String> {
+        self.ctx.try_clipboard_get()
+    }
+
+    /// 向当前激活的剪贴板提供者写入文本并返回底层错误。
+    pub fn try_clipboard_set(&self, text: &str) -> Result<(), String> {
+        self.ctx.try_clipboard_set(text)
+    }
+
+    /// 清空当前激活的剪贴板提供者内容并返回底层错误。
+    pub fn try_clipboard_clear(&self) -> Result<(), String> {
+        self.ctx.try_clipboard_clear()
+    }
+
+    /// 按需基于当前帧布局树执行 `unbound-headless` 7 条纯函数几何规则体检（零常态开销）。
+    #[must_use]
+    pub fn inspect_geometry(&self) -> (unbound_headless::Frame, unbound_headless::Report) {
+        let frame = inspector::capture_frame(&self.world, self.ctx.viewport);
+        let report = unbound_headless::Harness::run(&frame);
+        (frame, report)
+    }
+
     /// 可变访问应用上下文。
     ///
     /// 窗口 host 借此在每帧构建视图前同步窗口最大化状态等外部输入。
@@ -11027,6 +11111,67 @@ impl<A: Application> AppRuntime<A> {
             }
             node.bounds = rect;
             self.collector.upsert_semantic(key, node);
+        }
+    }
+
+    /// 将本帧通过 [`ViewBuilder::register_semantic_region`] 上报的自绘逻辑子区合流写入唯一语义树。
+    fn apply_semantic_regions(&mut self) {
+        if self.semantic_regions.is_empty() {
+            return;
+        }
+        let sem_root = self.collector.semantics.root();
+        for (host_node_id, region) in &self.semantic_regions {
+            if region.key == 0 || region.key == sem_root {
+                continue;
+            }
+            let resolved_bounds = match region.space {
+                SemanticRegionSpace::Viewport => region.bounds,
+                SemanticRegionSpace::ParentLocal => {
+                    let origin = host_node_id
+                        .and_then(|nid| self.world.get(nid))
+                        .map_or(Vec2::ZERO, |n| n.world_rect.origin);
+                    Rect::new(
+                        origin.x + region.bounds.origin.x,
+                        origin.y + region.bounds.origin.y,
+                        region.bounds.size.x,
+                        region.bounds.size.y,
+                    )
+                }
+            };
+            let resolved_parent = match region.parent_key {
+                Some(pk)
+                    if pk != region.key
+                        && (pk == sem_root || self.collector.semantics.get(pk).is_some()) =>
+                {
+                    pk
+                }
+                _ => {
+                    let mut cursor = *host_node_id;
+                    let mut found = sem_root;
+                    let mut guard = 0usize;
+                    while let Some(nid) = cursor {
+                        guard += 1;
+                        if guard > unbound_a11y::MAX_TREE_DEPTH {
+                            break;
+                        }
+                        let Some(data) = self.world.get(nid) else {
+                            break;
+                        };
+                        if data.key != 0
+                            && data.key != region.key
+                            && self.collector.has_semantic_node(data.key)
+                        {
+                            found = data.key;
+                            break;
+                        }
+                        cursor = (!data.parent.is_null()).then_some(data.parent);
+                    }
+                    found
+                }
+            };
+            let node = region.to_a11y_node(resolved_bounds);
+            self.collector.upsert_semantic(region.key, node);
+            self.collector.semantics.reparent(region.key, resolved_parent);
         }
     }
 
@@ -12581,6 +12726,7 @@ impl<A: Application> AppRuntime<A> {
             self.collector.reset(ROOT);
             self.pending.clear();
             self.semantic_intents.clear();
+            self.semantic_regions.clear();
             if convergence_pass == 0 {
                 self.widget_state.borrow_mut().begin_frame();
             }
@@ -12658,6 +12804,7 @@ impl<A: Application> AppRuntime<A> {
                 focus_groups: &mut focus_groups,
                 title_bar_bindings: &mut self.title_bar_bindings,
                 semantic_intents: &mut self.semantic_intents,
+                semantic_regions: &mut self.semantic_regions,
                 event_sender,
                 depth: 0,
                 z_base: 0,
@@ -12774,6 +12921,7 @@ impl<A: Application> AppRuntime<A> {
         self.apply_semantic_intents();
         // 语义层级依据世界树重建，使 Agent 看到的嵌套与界面视觉一致。
         self.collector.rebuild_semantic_hierarchy(&self.world);
+        self.apply_semantic_regions();
         self.dispatch_lifecycle();
 
         // 发布新的命中区域与焦点顺序。命中区域归属表与世界树同帧更新，
