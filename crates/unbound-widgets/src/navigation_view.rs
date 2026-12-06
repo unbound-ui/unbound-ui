@@ -16,25 +16,25 @@ use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_anim::{Spring, SpringPreset};
 use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{
-    parse_shortcut_str, ClipRect, CommandId, CommandRegistry, CursorKind, HitRegion, KeyChord,
-    KeyName, KeymapOverrides, ShortcutDisplaySpec,
-};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+use unbound_input::{
+    ClipRect, CommandId, CommandRegistry, CursorKind, HitRegion, KeyChord, KeyName,
+    KeymapOverrides, ShortcutDisplaySpec, parse_shortcut_str,
+};
 use unbound_math::{Rect, Vec2};
-use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
+use unbound_text::search::{SearchConfig, SearchMatcher, SearchOutcome};
 use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
 use crate::icon_renderer::IconDrawCommand;
-use crate::overlay::{place_anchored_popup_detailed, BackdropRequest, Placement};
+use crate::overlay::{BackdropRequest, Placement, place_anchored_popup_detailed};
 use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
-use crate::scroll::{emit_scrollbar, ScrollBarDesc, ScrollBarVisibility, SCROLLBAR_HOLD};
+use crate::scroll::{SCROLLBAR_HOLD, ScrollBarDesc, ScrollBarVisibility, emit_scrollbar};
 use crate::search_box::SearchBoxState;
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
-    reduce_text_input, TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome,
+    TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, reduce_text_input,
 };
 use crate::{ControlState, WidgetOutput};
 
@@ -3734,7 +3734,7 @@ impl UiWidget for NavigationViewDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scroll::{scrollbar_track_node, ScrollbarAxis, SCROLLBAR_EDGE_INSET};
+    use crate::scroll::{ScrollbarAxis, scrollbar_track_node};
     use unbound_gpu::data::CLIP_NONE;
     use unbound_text::{GlyphCache, SymbolFontPolicy, TextEngine};
 
@@ -3950,7 +3950,8 @@ mod tests {
             raster_scale: 1.0,
         };
 
-        let mut emitted = emit_navigation_view(202, &desc, ControlState::default(), &state, &mut ctx);
+        let mut emitted =
+            emit_navigation_view(202, &desc, ControlState::default(), &state, &mut ctx);
 
         let expected_fallbacks = [
             (1_u64, FluentIcon::Home),
@@ -4185,8 +4186,8 @@ mod tests {
                 let track =
                     track_hit.expect("overflowing expanding pane must emit scrollbar track");
                 assert!(
-                    (track.bounds.max().x - (pane_right - SCROLLBAR_EDGE_INSET)).abs() < 1e-3,
-                    "scrollbar track right {} must hug pane right {} - inset at t={t}",
+                    (track.bounds.max().x - pane_right).abs() < 1e-3,
+                    "scrollbar track right {} must hug pane right {} at t={t}",
                     track.bounds.max().x,
                     pane_right
                 );

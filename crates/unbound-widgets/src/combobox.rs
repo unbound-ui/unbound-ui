@@ -10,16 +10,16 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::{PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
-use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_text::GlyphQuad;
+use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_theme::Token;
 
-use crate::overlay::{place_anchored_popup, PlacedPopup, Placement};
+use crate::overlay::{Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, outlined, surface};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
-    reduce_text_input, TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome,
+    TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, reduce_text_input,
 };
 use crate::{ControlState, WidgetOutput};
 
@@ -80,8 +80,8 @@ pub struct ComboboxDesc {
     pub placeholder: String,
     /// 按模型顺序排列的全部选项。
     pub items: Vec<ComboItem>,
-    /// 弹出列表在滚动前最多显示的行数。
-    pub max_visible: usize,
+    /// 可选弹出列表最大可见行数上限；为 `None` 时默认按窗口可用高度自适应全展开。
+    pub max_visible: Option<usize>,
     /// 触发器是否禁用交互。
     pub disabled: bool,
     /// 绘制顺序键。
@@ -97,29 +97,44 @@ impl ComboboxDesc {
             label: String::new(),
             placeholder: String::new(),
             items,
-            max_visible: 8,
+            max_visible: None,
             disabled: false,
             z: 740,
         }
     }
 
-    /// 当前选项数量对应的弹出列表尺寸。
+    /// 显式设置弹出列表最多同时显示的可见行数（兼容调用方显式上限配置）。
+    #[must_use]
+    pub const fn max_visible(mut self, max_visible: usize) -> Self {
+        self.max_visible = Some(max_visible);
+        self
+    }
+
+    /// 当前选项数量对应的弹出列表自然尺寸（仅在显式指定 `max_visible` 时截断行数）。
     #[must_use]
     pub fn popup_size(&self) -> Vec2 {
-        let rows = self.items.len().min(self.max_visible.max(1)) as f32;
+        let count = match self.max_visible {
+            Some(limit) => self.items.len().min(limit.max(1)),
+            None => self.items.len(),
+        };
+        let rows = count as f32;
         Vec2::new(self.rect.size.x, rows * COMBO_ROW + COMBO_PADDING * 2.0)
     }
 
-    /// 将弹出列表置于触发器下方，并约束在 `viewport` 内。
+    /// 按窗口可用高度自适应放置弹出列表，并约束在 `viewport` 安全边距内。
     #[must_use]
     pub fn popup_rect(&self, viewport: Rect) -> Rect {
-        let placed: PlacedPopup = place_anchored_popup(
+        let natural = self.popup_size();
+        let min_h = (COMBO_ROW * 3.0 + COMBO_PADDING * 2.0).min(natural.y);
+        place_adaptive_popup(
             self.rect,
-            self.popup_size(),
+            natural,
+            Vec2::new(natural.x, min_h),
             viewport,
             Placement::BottomStart,
-        );
-        Rect::from(placed)
+            TOOLTIP_VIEWPORT_MARGIN,
+        )
+        .rect
     }
 }
 
@@ -154,6 +169,8 @@ pub struct ComboboxState {
     highlighted: Option<usize>,
     selected: Option<usize>,
     scroll_offset_y: f32,
+    /// 最近一次布局记录的列表视口高度（`max_visible: None` 时用于矮视口滚动范围计算）。
+    last_list_viewport_height: Option<f32>,
 }
 
 impl Default for ComboboxState {
@@ -166,6 +183,7 @@ impl Default for ComboboxState {
             highlighted: None,
             selected: None,
             scroll_offset_y: 0.0,
+            last_list_viewport_height: None,
         }
     }
 }
@@ -182,6 +200,7 @@ impl ComboboxState {
             highlighted: None,
             selected: None,
             scroll_offset_y: 0.0,
+            last_list_viewport_height: None,
         }
     }
 
@@ -242,14 +261,28 @@ impl ComboboxState {
         self.scroll_offset_y = offset.clamp(0.0, max_scroll);
     }
 
+    /// 记录最近一次弹出列表的实际视口高度（供自适应高度下的滚轮与键盘滚动复用）。
+    pub fn set_list_viewport_height(&mut self, height: f32) {
+        self.last_list_viewport_height = (height.is_finite() && height > 0.0).then_some(height);
+    }
+
     /// 按像素增量滚动下拉列表。
     pub fn scroll_by(&mut self, desc: &ComboboxDesc, delta_y: f32) {
         self.set_scroll_offset_y(desc, self.scroll_offset_y + delta_y);
     }
 
+    fn resolved_viewport_height(&self, desc: &ComboboxDesc) -> f32 {
+        if let Some(h) = self.last_list_viewport_height {
+            return h.max(COMBO_ROW);
+        }
+        let visible_rows =
+            desc.max_visible
+                .map_or(self.filtered.len().max(1), |limit| limit.max(1)) as f32;
+        visible_rows * COMBO_ROW
+    }
+
     fn max_scroll_offset(&self, desc: &ComboboxDesc) -> f32 {
-        let visible_rows = desc.max_visible.max(1) as f32;
-        let viewport_h = visible_rows * COMBO_ROW;
+        let viewport_h = self.resolved_viewport_height(desc);
         let content_h = self.filtered.len() as f32 * COMBO_ROW;
         (content_h - viewport_h).max(0.0)
     }
@@ -263,7 +296,7 @@ impl ComboboxState {
         };
         let row_top = pos as f32 * COMBO_ROW;
         let row_bottom = row_top + COMBO_ROW;
-        let viewport_h = desc.max_visible.max(1) as f32 * COMBO_ROW;
+        let viewport_h = self.resolved_viewport_height(desc);
         if row_top < self.scroll_offset_y {
             self.scroll_offset_y = row_top;
         } else if row_bottom > self.scroll_offset_y + viewport_h {
@@ -612,12 +645,7 @@ pub fn emit_combobox_popup(
         crate::overlay::AcrylicPreset::Transient,
     )
     .map(|b| b.with_corner_radius(COMBO_POPUP_RADIUS));
-    let mut cb_bg = surface(
-        popup,
-        COMBO_POPUP_RADIUS,
-        Token::OVERLAY_BG,
-        0,
-    );
+    let mut cb_bg = surface(popup, COMBO_POPUP_RADIUS, Token::OVERLAY_BG, 0);
     cb_bg.z_and_opacity = unbound_gpu::GpuPrimitiveInstance::pack_z_opacity(
         0,
         crate::overlay::ACRYLIC_SURFACE_GLAZE_OPACITY,
@@ -643,7 +671,11 @@ pub fn emit_combobox_popup(
     let max_scroll = (total_content_height - list_viewport.height()).max(0.0);
     let scroll_y = state.scroll_offset_y.clamp(0.0, max_scroll);
 
-    let visible_limit = desc.max_visible.max(1);
+    let fit_rows = ((list_viewport.height() / COMBO_ROW).ceil().max(1.0)) as usize;
+    let visible_limit = match desc.max_visible {
+        Some(limit) => fit_rows.min(limit.max(1)),
+        None => fit_rows,
+    };
     let first_visible = (scroll_y / COMBO_ROW).floor().max(0.0) as usize;
     let last_visible = first_visible
         .saturating_add(visible_limit)
@@ -653,12 +685,7 @@ pub fn emit_combobox_popup(
         let index = state.filtered[pos];
         let item = &desc.items[index];
         let y = list_viewport.origin.y + pos as f32 * COMBO_ROW - scroll_y;
-        let rect = Rect::new(
-            list_viewport.origin.x,
-            y,
-            list_viewport.size.x,
-            COMBO_ROW,
-        );
+        let rect = Rect::new(list_viewport.origin.x, y, list_viewport.size.x, COMBO_ROW);
         let fill = if state.highlighted == Some(index) {
             Token::NAV_SELECTED
         } else if hovered == Some(index) {
@@ -666,7 +693,9 @@ pub fn emit_combobox_popup(
         } else {
             Token::NONE
         };
-        overlay.primitives.push(surface(rect, COMBO_ITEM_RADIUS, fill, 1));
+        overlay
+            .primitives
+            .push(surface(rect, COMBO_ITEM_RADIUS, fill, 1));
         if item.disabled {
             overlay.primitives.push(surface(
                 Rect::new(
@@ -695,12 +724,17 @@ pub fn emit_combobox_popup(
     overlay.a11y.push((overlay_key, a11y));
     let mut out = WidgetOutput::default();
     if total_content_height > list_viewport.height() {
-        out.scroll_areas.push(ScrollableArea::vertical(
-            overlay_key ^ 0x5343_524C,
-            list_viewport,
-            total_content_height,
-            ScrollPersistence::Ephemeral,
-        ));
+        out.scroll_areas.push(
+            ScrollableArea::vertical(
+                overlay_key ^ 0x5343_524C,
+                list_viewport,
+                total_content_height,
+                ScrollPersistence::Ephemeral,
+            )
+            .with_scrollbar_host_rect(popup)
+            .with_layer(unbound_input::PORTAL_LAYER)
+            .with_z(unbound_abi::ZBand::POPUP_BASE + 100),
+        );
     }
     out.overlays.push(overlay);
     out
@@ -767,14 +801,19 @@ mod tests {
         let items: Vec<ComboItem> = (0..12)
             .map(|i| ComboItem::new(format!("k{i}"), format!("Option {i}")))
             .collect();
-        let mut d = ComboboxDesc::new(Rect::new(10.0, 10.0, 200.0, 34.0), items);
-        d.max_visible = 5;
+        let d = ComboboxDesc::new(Rect::new(10.0, 10.0, 200.0, 34.0), items).max_visible(5);
         let mut state = ComboboxState::new(&d);
         state.open(&d);
         let popup = d.popup_rect(Rect::new(0.0, 0.0, 800.0, 600.0));
         let out = emit_combobox_popup(&d, &state, popup, None, &mut []);
         assert_eq!(out.scroll_areas.len(), 1);
-        assert_eq!(out.scroll_areas[0].persistence, ScrollPersistence::Ephemeral);
+        assert_eq!(
+            out.scroll_areas[0].persistence,
+            ScrollPersistence::Ephemeral
+        );
+        assert_eq!(out.scroll_areas[0].scrollbar_host_rect, Some(popup));
+        assert_eq!(out.scroll_areas[0].layer, unbound_input::PORTAL_LAYER);
+        assert!(out.scroll_areas[0].z >= unbound_abi::ZBand::POPUP_BASE);
         assert!(out.scroll_areas[0].content_size.y > out.scroll_areas[0].viewport.height());
     }
 
@@ -872,5 +911,35 @@ mod tests {
         assert!(!state.key(&d, ComboboxKey::Enter).handled);
         state.open(&d);
         assert_eq!(state.highlighted(), Some(1));
+    }
+
+    #[test]
+    fn adaptive_popup_expands_all_rows_in_tall_viewport_and_scrolls_in_short_viewport() {
+        let items: Vec<ComboItem> = (0..16)
+            .map(|i| ComboItem::new(format!("k{i}"), format!("Option {i}")))
+            .collect();
+        let d = ComboboxDesc::new(Rect::new(10.0, 20.0, 200.0, 34.0), items);
+        assert_eq!(d.max_visible, None);
+        let mut state = ComboboxState::new(&d);
+        state.open(&d);
+
+        let tall_popup = d.popup_rect(Rect::new(0.0, 0.0, 800.0, 900.0));
+        let expected_natural_h = 16.0 * COMBO_ROW + COMBO_PADDING * 2.0;
+        assert!((tall_popup.height() - expected_natural_h).abs() < 1e-3);
+        let tall_out = emit_combobox_popup(&d, &state, tall_popup, None, &mut []);
+        assert!(
+            tall_out.scroll_areas.is_empty(),
+            "tall viewport fitting all 16 items must not emit scrollbar"
+        );
+
+        let short_popup = d.popup_rect(Rect::new(0.0, 0.0, 800.0, 300.0));
+        assert!(short_popup.height() < expected_natural_h);
+        assert!(short_popup.max().y <= 300.0 - TOOLTIP_VIEWPORT_MARGIN + 1e-3);
+        let short_out = emit_combobox_popup(&d, &state, short_popup, None, &mut []);
+        assert_eq!(short_out.scroll_areas.len(), 1);
+        assert_eq!(
+            short_out.scroll_areas[0].scrollbar_host_rect,
+            Some(short_popup)
+        );
     }
 }

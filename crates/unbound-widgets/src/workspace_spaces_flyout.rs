@@ -328,15 +328,16 @@ impl WorkspaceSpacesFlyoutWidget {
             + editor_h
             + WORKSPACE_SPACES_FOOTER_HEIGHT
             + 8.0;
-        let max_list_h = (WORKSPACE_SPACES_FLYOUT_MAX_HEIGHT - fixed_h).max(76.0);
-        let list_h = list_rows_h.min(max_list_h);
-        let desired_h = (fixed_h + list_h).min(WORKSPACE_SPACES_FLYOUT_MAX_HEIGHT);
+        let natural_h = fixed_h + list_rows_h;
+        let min_h = (fixed_h + WORKSPACE_SPACES_ROW_HEIGHT).min(natural_h);
 
-        let frame = AnchoredFlyoutFrame::place(
+        let frame = AnchoredFlyoutFrame::place_adaptive(
             self.anchor_rect,
-            Vec2::new(WORKSPACE_SPACES_FLYOUT_WIDTH, desired_h),
+            Vec2::new(WORKSPACE_SPACES_FLYOUT_WIDTH, natural_h),
+            Vec2::new(WORKSPACE_SPACES_FLYOUT_WIDTH, min_h),
             self.viewport,
             Placement::BottomStart,
+            crate::overlay::TOOLTIP_VIEWPORT_MARGIN,
             workspace_spaces_flyout_style(),
         );
         let popup_rect = frame.popup_rect();
@@ -460,7 +461,7 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
             self.state.scroll_y,
         );
         let scroll_node = workspace_spaces_flyout_scroll_node(self.base_key);
-        window.register_ephemeral_scroll(scroll_node, &mut out);
+        window.register_popup_ephemeral_scroll(scroll_node, geom.popup_rect, &mut out);
 
         let list_clip_idx = window.push_viewport_clip(&mut overlay);
         let list_prim_start = overlay.primitives.len();

@@ -1034,3 +1034,61 @@ fn responsive_collapse_width_pinyin_matching_and_rich_text_row_builder() {
     let rich = build_search_row_rich_text(Rect::new(0.0, 0.0, 280.0, 32.0), &resolved[0], 14.0, 10);
     assert!(!rich.spans.is_empty());
 }
+
+#[test]
+fn adaptive_popup_height_expands_without_hard_cap_and_anchors_acrylic_flush_scrollbar() {
+    let items: Vec<SearchItem> = (0..18)
+        .map(|i| SearchItem::new(format!("item_{i}"), format!("Item {i}")))
+        .collect();
+    let desc = SearchBoxDesc::new(base_rect())
+        .with_mode(SearchBoxMode::DropdownSuggest)
+        .with_row_height(32.0)
+        .with_items(items);
+    assert_eq!(desc.max_popup_height, None);
+
+    let mut state = SearchBoxState::new();
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::FocusGained { now_ms: 10 },
+    );
+    reduce_search_box(
+        &desc,
+        &mut state,
+        &SearchBoxEvent::ClickTrigger { now_ms: 20 },
+    );
+
+    // 高视口（800px）下 18 行（576 + 8 = 584px）完整展开，无需滚动溢出且具备亚克力背板与外框贴右锚定。
+    let tall_out = emit_default(&desc, &mut state);
+    assert_eq!(tall_out.overlays.len(), 1);
+    let tall_overlay = &tall_out.overlays[0];
+    assert!(tall_overlay.backdrop.is_some());
+    assert!(tall_overlay.bounds.height() > 500.0);
+    assert_eq!(tall_out.scroll_areas.len(), 1);
+    assert_eq!(
+        tall_out.scroll_areas[0].scrollbar_host_rect,
+        Some(tall_overlay.bounds)
+    );
+    assert!(
+        tall_out.scroll_areas[0].content_size.y
+            <= tall_out.scroll_areas[0].viewport.height() + 1e-3
+    );
+
+    // 矮视口（280px）下自动收缩至安全视口内并触发垂直溢出。
+    let visual = SearchBoxVisual::default();
+    let short_out = emit_search_box(
+        NODE_ID,
+        &desc,
+        &mut state,
+        ControlState::default(),
+        Rect::new(0.0, 0.0, 1280.0, 280.0),
+        &visual,
+    );
+    let short_overlay = &short_out.overlays[0];
+    assert!(short_overlay.bounds.max().y <= 280.0 - 8.0 + 1e-3);
+    assert_eq!(
+        short_out.scroll_areas[0].scrollbar_host_rect,
+        Some(short_overlay.bounds)
+    );
+    assert!(short_out.scroll_areas[0].content_size.y > short_out.scroll_areas[0].viewport.height());
+}

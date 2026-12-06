@@ -12,8 +12,10 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::number_input::{NumberInputDesc, NumberInputState, NUMBER_RADIUS};
-use crate::overlay::{place_anchored_popup_detailed, OverlayEntry, OverlayStack, Placement};
+use crate::number_input::{NUMBER_RADIUS, NumberInputDesc, NumberInputState};
+use crate::overlay::{
+    OverlayEntry, OverlayStack, Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
+};
 use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -144,12 +146,7 @@ impl PresetNumberInputState {
     /// 响应键盘按键：
     /// - 菜单打开时：`ArrowDown`/`ArrowUp` 循环高亮预设，`Enter` 选中高亮预设，`Escape` 关闭菜单；
     /// - 菜单关闭时：`ArrowUp`/`ArrowDown` 复用 `NumberInputState::step_by` 微调数值，`Alt+ArrowDown` 打开菜单。
-    pub fn handle_named_key(
-        &mut self,
-        key: &str,
-        alt: bool,
-        desc: &PresetNumberInputDesc,
-    ) -> bool {
+    pub fn handle_named_key(&mut self, key: &str, alt: bool, desc: &PresetNumberInputDesc) -> bool {
         if self.popup_open {
             let len = desc.presets.len();
             if len == 0 {
@@ -294,19 +291,28 @@ impl PresetNumberInputDesc {
     pub fn dropdown_button_rect(&self) -> Rect {
         let r = self.number.rect;
         let w = 28.0_f32.min(r.width() * 0.25).max(20.0);
-        Rect::new(r.max().x - w - 2.0, r.origin.y + 2.0, w, (r.height() - 4.0).max(16.0))
+        Rect::new(
+            r.max().x - w - 2.0,
+            r.origin.y + 2.0,
+            w,
+            (r.height() - 4.0).max(16.0),
+        )
     }
 
-    /// 计算预设下拉菜单在视口内的停靠矩形。
+    /// 按窗口可用高度自适应计算预设下拉菜单在视口内的停靠矩形。
     #[must_use]
     pub fn popup_rect(&self, viewport: Rect) -> Rect {
-        let rows = self.presets.len().clamp(1, 8) as f32;
-        let size = Vec2::new(self.number.rect.width().max(140.0), rows * 30.0 + 8.0);
-        place_anchored_popup_detailed(
+        let rows = self.presets.len().max(1) as f32;
+        let width = self.number.rect.width().max(140.0);
+        let natural_h = rows * 30.0 + 8.0;
+        let min_h = (3.0_f32 * 30.0 + 8.0).min(natural_h);
+        place_adaptive_popup(
             self.number.rect,
-            size,
+            Vec2::new(width, natural_h),
+            Vec2::new(width, min_h),
             viewport,
             Placement::Bottom,
+            TOOLTIP_VIEWPORT_MARGIN,
         )
         .rect
     }
@@ -341,7 +347,12 @@ pub fn emit_preset_number_input(
 
     // 聚焦底部强调线。
     let mut accent = surface(
-        Rect::new(r.origin.x + 1.0, r.max().y - 2.0, (r.width() - 2.0).max(0.0), 2.0),
+        Rect::new(
+            r.origin.x + 1.0,
+            r.max().y - 2.0,
+            (r.width() - 2.0).max(0.0),
+            2.0,
+        ),
         0.0,
         Token::PRIMARY,
         z + 1,
@@ -367,7 +378,15 @@ pub fn emit_preset_number_input(
     } else {
         Token::CONTROL_FILL
     };
-    primitives.push(outlined(btn_r, 4.0, btn_fill, Token::CONTROL_STROKE, 1.0, 0.0, z + 1));
+    primitives.push(outlined(
+        btn_r,
+        4.0,
+        btn_fill,
+        Token::CONTROL_STROKE,
+        1.0,
+        0.0,
+        z + 1,
+    ));
 
     let chevron_tok = if state.disabled {
         Token::TEXT_DISABLED
@@ -376,8 +395,24 @@ pub fn emit_preset_number_input(
     };
     let cx = btn_r.origin.x + btn_r.width() * 0.5;
     let cy = btn_r.origin.y + btn_r.height() * 0.5;
-    curve_stroke([cx - 3.5, cy - 1.5], [cx, cy + 2.0], 1.5, chevron_tok, z + 2, &mut primitives, &mut payloads);
-    curve_stroke([cx, cy + 2.0], [cx + 3.5, cy - 1.5], 1.5, chevron_tok, z + 2, &mut primitives, &mut payloads);
+    curve_stroke(
+        [cx - 3.5, cy - 1.5],
+        [cx, cy + 2.0],
+        1.5,
+        chevron_tok,
+        z + 2,
+        &mut primitives,
+        &mut payloads,
+    );
+    curve_stroke(
+        [cx, cy + 2.0],
+        [cx + 3.5, cy - 1.5],
+        1.5,
+        chevron_tok,
+        z + 2,
+        &mut primitives,
+        &mut payloads,
+    );
 
     // 内联胶囊预设行（仅 InlinePills 模式，数量由 desc.presets 决定，与 24 态无关）。
     let mut inline_pill_rects: Vec<Rect> = Vec::new();
@@ -500,9 +535,9 @@ pub fn emit_preset_number_popup(
         0,
     ));
     if !state.disabled {
-        overlay.hits.push(
-            HitRegion::new(node, CONTROL_LAYER, 0, popup_r).with_cursor(CursorKind::Default),
-        );
+        overlay
+            .hits
+            .push(HitRegion::new(node, CONTROL_LAYER, 0, popup_r).with_cursor(CursorKind::Default));
     }
     overlay.a11y.push((
         node,
@@ -516,6 +551,10 @@ pub fn emit_preset_number_popup(
             (popup_r.width() - 8.0).max(24.0),
             28.0,
         );
+        // 矮视口收缩后跳过超出浮层底缘的预设项，防止越界绘制与误命中。
+        if row_r.max().y > popup_r.max().y - 4.0 + 0.5 {
+            break;
+        }
         let is_active = desc.active_preset == Some(idx);
         let fill = if is_active {
             Token::PRIMARY_SOFT
@@ -582,7 +621,10 @@ mod tests {
         assert_eq!(st.highlighted_preset, Some(1));
 
         let mut stack = OverlayStack::new();
-        assert!(st.sync_overlay(&mut stack, 500, 10, &desc, viewport).is_some());
+        assert!(
+            st.sync_overlay(&mut stack, 500, 10, &desc, viewport)
+                .is_some()
+        );
         assert!(stack.contains(500));
 
         // ArrowDown -> 120 FPS -> Enter 选中并关闭弹出层。
@@ -592,7 +634,10 @@ mod tests {
         assert!(!st.popup_open);
         assert!((st.value() - 120.0).abs() < 1e-6);
 
-        assert!(st.sync_overlay(&mut stack, 500, 10, &desc, viewport).is_none());
+        assert!(
+            st.sync_overlay(&mut stack, 500, 10, &desc, viewport)
+                .is_none()
+        );
         assert!(!stack.contains(500));
     }
 
@@ -606,7 +651,11 @@ mod tests {
         assert_eq!(out.a11y.as_ref().unwrap().role, Role::ComboBox);
 
         let base = out.primitives.len();
-        for phase in [PointerPhase::Idle, PointerPhase::Hovered, PointerPhase::Pressed] {
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
             for focused in [false, true] {
                 for disabled in [false, true] {
                     for selected in [false, true] {

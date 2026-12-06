@@ -9,22 +9,22 @@ use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName};
 use unbound_math::{Rect, Vec2};
-use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
 use unbound_text::GlyphQuad;
+use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::rich_text_line::RichTextLineDesc;
 use crate::search_box::{
-    build_search_row_rich_text, reduce_search_box, CompletionMode, ResolvedSearchItem,
-    SearchBoxDesc, SearchBoxEvent, SearchBoxKey, SearchBoxMode, SearchBoxState, SearchHistoryEntry,
-    SearchItem, SearchSelectionMode, SearchSource,
+    CompletionMode, ResolvedSearchItem, SearchBoxDesc, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
+    SearchBoxState, SearchHistoryEntry, SearchItem, SearchSelectionMode, SearchSource,
+    build_search_row_rich_text, reduce_search_box,
 };
-use crate::shell::{push_widget_icon_command, WidgetIcon};
+use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::text_input::{
-    floor_boundary, focus_underline, TextEditState, TextInputEvent, TextInputOutcome,
-    TextInputVisual,
+    TextEditState, TextInputEvent, TextInputOutcome, TextInputVisual, floor_boundary,
+    focus_underline,
 };
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -72,10 +72,8 @@ const DROPDOWN_ROW_HEIGHT: f32 = 32.0;
 const DROPDOWN_PADDING: f32 = 4.0;
 /// 历史/补全下拉浮层与地址框之间的垂直间距（`4px`）。
 const DROPDOWN_GAP: f32 = 4.0;
-/// 历史/补全下拉浮层最大同时可见条目数。
-const DROPDOWN_MAX_VISIBLE_ITEMS: usize = 8;
-/// 面包屑子目录/命名空间下拉浮层最大同时可见条目数。
-const BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS: usize = 10;
+/// 无显式视口时的历史记录默认回退展示条目数（有视口时由 `place_adaptive_popup` 按窗口高度自适应）。
+const DROPDOWN_FALLBACK_HISTORY_ITEMS: usize = 32;
 /// 面包屑子目录/命名空间下拉浮层最小宽度（`220px`）。
 const BREADCRUMB_DROPDOWN_MIN_WIDTH: f32 = 220.0;
 /// 面包屑子目录/命名空间下拉浮层最大宽度（`300px`）。
@@ -432,17 +430,19 @@ impl AddressBarLayout {
         if !dropdown_open || self.address_rect.width() <= 0.0 {
             return None;
         }
-        let count = item_count.min(DROPDOWN_MAX_VISIBLE_ITEMS);
-        if count == 0 {
+        if item_count == 0 {
             return None;
         }
-        let popup_h = count as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0;
+        let natural_h = item_count as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0;
+        let min_h = (DROPDOWN_ROW_HEIGHT * 3.0 + DROPDOWN_PADDING * 2.0).min(natural_h);
         let popup_rect = if let Some(viewport) = desc.viewport {
-            crate::overlay::place_anchored_popup_detailed(
+            crate::overlay::place_adaptive_popup(
                 self.address_rect,
-                Vec2::new(self.address_rect.width(), popup_h),
+                Vec2::new(self.address_rect.width(), natural_h),
+                Vec2::new(self.address_rect.width(), min_h),
                 viewport,
                 crate::overlay::Placement::BottomStart,
+                crate::overlay::TOOLTIP_VIEWPORT_MARGIN,
             )
             .rect
         } else {
@@ -450,12 +450,16 @@ impl AddressBarLayout {
                 self.address_rect.origin.x,
                 self.address_rect.max().y + DROPDOWN_GAP,
                 self.address_rect.width(),
-                popup_h,
+                natural_h,
             )
         };
+        let visible_count = (((popup_rect.height() - DROPDOWN_PADDING * 2.0) / DROPDOWN_ROW_HEIGHT)
+            .floor()
+            .max(1.0) as usize)
+            .min(item_count);
         let row_w = (popup_rect.width() - DROPDOWN_PADDING * 2.0).max(16.0);
-        let mut item_rects = Vec::with_capacity(count);
-        for idx in 0..count {
+        let mut item_rects = Vec::with_capacity(visible_count);
+        for idx in 0..visible_count {
             item_rects.push(Rect::new(
                 popup_rect.origin.x + DROPDOWN_PADDING,
                 popup_rect.origin.y + DROPDOWN_PADDING + idx as f32 * DROPDOWN_ROW_HEIGHT,
@@ -506,7 +510,7 @@ impl AddressBarLayout {
         let popup_x = anchor_rect.origin.x.clamp(desc.rect.origin.x, max_x);
         let popup_y = self.address_rect.max().y + DROPDOWN_GAP;
 
-        let place_bdd_rect = |popup_h: f32| -> Rect {
+        let place_bdd_rect = |natural_h: f32| -> Rect {
             if let Some(viewport) = desc.viewport {
                 let anchor_box = Rect::new(
                     anchor_rect.origin.x,
@@ -514,15 +518,18 @@ impl AddressBarLayout {
                     anchor_rect.width().max(1.0),
                     self.address_rect.height().max(1.0),
                 );
-                crate::overlay::place_anchored_popup_detailed(
+                let min_h = (DROPDOWN_ROW_HEIGHT * 3.0 + DROPDOWN_PADDING * 2.0).min(natural_h);
+                crate::overlay::place_adaptive_popup(
                     anchor_box,
-                    Vec2::new(popup_w, popup_h),
+                    Vec2::new(popup_w, natural_h),
+                    Vec2::new(popup_w, min_h),
                     viewport,
                     crate::overlay::Placement::BottomStart,
+                    crate::overlay::TOOLTIP_VIEWPORT_MARGIN,
                 )
                 .rect
             } else {
-                Rect::new(popup_x, popup_y, popup_w, popup_h)
+                Rect::new(popup_x, popup_y, popup_w, natural_h)
             }
         };
 
@@ -544,11 +551,14 @@ impl AddressBarLayout {
             });
         }
 
-        let visible_count = total.min(BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS);
+        let natural_h = total as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0;
+        let popup_rect = place_bdd_rect(natural_h);
+        let visible_count = (((popup_rect.height() - DROPDOWN_PADDING * 2.0) / DROPDOWN_ROW_HEIGHT)
+            .floor()
+            .max(1.0) as usize)
+            .min(total);
         let max_scroll = total.saturating_sub(visible_count);
         let clamped_scroll = scroll_offset.min(max_scroll);
-        let popup_h = visible_count as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0;
-        let popup_rect = place_bdd_rect(popup_h);
         let row_w = (popup_w - DROPDOWN_PADDING * 2.0).max(16.0);
         let mut visible_items = Vec::with_capacity(visible_count);
         for row_idx in 0..visible_count {
@@ -915,7 +925,7 @@ impl AddressBarDesc {
             .with_search_config(self.search_config)
             .with_items(items)
             .with_record_history(self.record_history)
-            .with_max_history_display(DROPDOWN_MAX_VISIBLE_ITEMS)
+            .with_max_history_display(DROPDOWN_FALLBACK_HISTORY_ITEMS)
             .with_row_height(DROPDOWN_ROW_HEIGHT)
             .with_z(self.z)
     }
@@ -1327,11 +1337,7 @@ impl AddressBarState {
         if !self.path_search.delete_history_item(&entry.id) {
             return false;
         }
-        let remaining = self
-            .path_search
-            .history
-            .len()
-            .min(DROPDOWN_MAX_VISIBLE_ITEMS);
+        let remaining = self.path_search.history.len();
         if remaining == 0 {
             self.dropdown_highlighted = None;
             self.path_search.highlighted_index = None;
@@ -1455,7 +1461,6 @@ impl AddressBarState {
             {
                 let mut items = self.path_search.resolve_items(&sb_desc);
                 items.retain(|r| !r.is_history);
-                items.truncate(DROPDOWN_MAX_VISIBLE_ITEMS);
                 return (Some(AddressBarDropdownMode::Completion), items);
             }
             let trimmed = self.path_search.edit.text().trim();
@@ -1463,7 +1468,6 @@ impl AddressBarState {
             let items = desc
                 .completion_suggestions
                 .iter()
-                .take(DROPDOWN_MAX_VISIBLE_ITEMS)
                 .map(|suggestion| {
                     let (title_char_ranges, score) = if trimmed.is_empty() {
                         (Vec::new(), 0)
@@ -1498,7 +1502,6 @@ impl AddressBarState {
             .path_search
             .history
             .iter()
-            .take(DROPDOWN_MAX_VISIBLE_ITEMS)
             .map(|entry| ResolvedSearchItem {
                 item: SearchItem::new(entry.id.clone(), entry.title.clone())
                     .with_leading_icon(FluentIcon::Refresh),
@@ -1663,7 +1666,8 @@ impl AddressBarState {
             return false;
         }
         let total = desc.breadcrumb_dropdown_items.len();
-        let max_scroll = total.saturating_sub(BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS);
+        let visible_count = dd.visible_items.len().max(1);
+        let max_scroll = total.saturating_sub(visible_count);
         if max_scroll == 0 || delta_y.abs() < f32::EPSILON {
             return true;
         }
@@ -1693,10 +1697,18 @@ impl AddressBarState {
             }
         };
         self.breadcrumb_dropdown_highlighted = Some(next);
+        let visible_count = compute_layout(desc)
+            .compute_breadcrumb_dropdown_layout(
+                desc,
+                self.breadcrumb_dropdown_anchor,
+                self.breadcrumb_dropdown_scroll,
+                self.editing,
+            )
+            .map_or(total.max(1), |dd| dd.visible_items.len().max(1));
         if next < self.breadcrumb_dropdown_scroll {
             self.breadcrumb_dropdown_scroll = next;
-        } else if next >= self.breadcrumb_dropdown_scroll + BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS {
-            self.breadcrumb_dropdown_scroll = next + 1 - BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS;
+        } else if next >= self.breadcrumb_dropdown_scroll + visible_count {
+            self.breadcrumb_dropdown_scroll = next + 1 - visible_count;
         }
         true
     }
@@ -1760,12 +1772,9 @@ impl AddressBarState {
                     && !self.path_search.external_items.is_empty()))
         {
             let (_, items) = self.resolve_dropdown_items(desc);
-            items.len().min(DROPDOWN_MAX_VISIBLE_ITEMS)
+            items.len()
         } else {
-            self.path_search
-                .history
-                .len()
-                .min(DROPDOWN_MAX_VISIBLE_ITEMS)
+            self.path_search.history.len()
         };
         if visible_len == 0 {
             return false;
@@ -2706,9 +2715,7 @@ pub fn address_bar_owns_node(
         if candidate_node == address_bar_dropdown_overlay_key(root_node) {
             return true;
         }
-        let count = state
-            .active_dropdown_info(desc)
-            .map_or(0, |(_, len)| len.min(DROPDOWN_MAX_VISIBLE_ITEMS));
+        let count = state.active_dropdown_info(desc).map_or(0, |(_, len)| len);
         for idx in 0..count {
             if candidate_node
                 == address_bar_sub_node(root_node, AddressBarHitKind::DropdownItem(idx))
@@ -5208,7 +5215,8 @@ mod tests {
                 PathSegment::new("Folder 1", "C:/Work/Folder1").with_subfolders(true),
             ],
         )
-        .with_breadcrumb_dropdown_items(items);
+        .with_breadcrumb_dropdown_items(items)
+        .with_viewport(Rect::new(0.0, 0.0, 640.0, 320.0));
         let layout = compute_layout(&desc);
         let mut state = AddressBarState::new();
 
@@ -5225,7 +5233,7 @@ mod tests {
         );
         let _ = state.drain_events();
 
-        // 布局与滚轮滚动
+        // 布局与滚轮滚动（320px 矮视口下自适应收缩，不再硬截断固定 10 项）
         let bdd = layout
             .compute_breadcrumb_dropdown_layout(
                 &desc,
@@ -5234,10 +5242,8 @@ mod tests {
                 state.editing,
             )
             .expect("breadcrumb dropdown layout");
-        assert_eq!(
-            bdd.visible_items.len(),
-            BREADCRUMB_DROPDOWN_MAX_VISIBLE_ITEMS
-        );
+        assert!(bdd.visible_items.len() < 14);
+        assert!(bdd.popup_rect.max().y <= 320.0 - crate::overlay::TOOLTIP_VIEWPORT_MARGIN + 1e-3);
         assert!(state.handle_wheel(&desc, bdd.popup_rect.center(), -1.0));
         assert_eq!(state.breadcrumb_dropdown_scroll, 1);
 
