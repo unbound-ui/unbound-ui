@@ -37,10 +37,10 @@ pub use protocol::{
     ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
     ControlStatus, CursorSnapshot, DesktopScreenshotResult, DndInjectOutcome, DndInjectSpec,
     DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, GestureOutcome, GestureRequest,
-    HoverOutcome, HoverRequest, InspectDiagnostic, InspectJson, NodeQuerySpec, NodeSnapshot,
-    ReproBundle, ReproStep, ResizeOutcome, ResizeRequest, ScreenshotResult, ScreenshotScope,
-    SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, TreeSnapshot, WaitConditionSpec,
-    WindowSummary, WindowTarget, decode_base64, encode_base64,
+    HoverOutcome, HoverRequest, InspectDiagnostic, InspectJson, KeyOutcome, KeyRequest,
+    NodeQuerySpec, NodeSnapshot, ReproBundle, ReproStep, ResizeOutcome, ResizeRequest,
+    ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
+    TreeSnapshot, WaitConditionSpec, WindowSummary, WindowTarget, decode_base64, encode_base64,
 };
 pub use server::DesktopScreenshotCallback;
 use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server};
@@ -629,6 +629,7 @@ fn run_headless_offscreen_control_host<A: Application>(
     }));
 
     let mut current_phys_size = (w, h);
+    let mut current_scale_bits = harness.runtime().context().effective_scale().to_bits();
     let mut ext = extension;
     let mut shot: Option<ScreenshotCallback<A>> = match screenshot {
         Some(custom) => Some(custom),
@@ -666,12 +667,18 @@ fn run_headless_offscreen_control_host<A: Application>(
             phys.x.round().max(1.0) as u32,
             phys.y.round().max(1.0) as u32,
         );
-        if next_phys != current_phys_size {
-            if harness
-                .resize_renderer_only(next_phys.0, next_phys.1)
-                .is_ok()
-            {
+        let next_scale_bits = harness.runtime().context().effective_scale().to_bits();
+        if next_phys != current_phys_size || next_scale_bits != current_scale_bits {
+            let resize_ok = if next_phys != current_phys_size {
+                harness
+                    .resize_renderer_only(next_phys.0, next_phys.1)
+                    .is_ok()
+            } else {
+                true
+            };
+            if resize_ok {
                 current_phys_size = next_phys;
+                current_scale_bits = next_scale_bits;
                 if let Ok(img) = harness.render_frame(0.0) {
                     if let Ok(mut guard) = latest_frame.lock() {
                         *guard = img;
@@ -736,7 +743,9 @@ fn run_headless_offscreen_control_host<A: Application>(
         {
             break;
         }
-        std::thread::sleep(Duration::from_millis(8));
+        if !had_mutating_step {
+            std::thread::sleep(Duration::from_millis(8));
+        }
     }
 
     Ok(())

@@ -9683,6 +9683,16 @@ pub struct AppRuntime<A: Application> {
     backdrops: Vec<BackdropRequest>,
     time: f64,
     frame_count: u64,
+    /// CPU 侧场景内容修订号：每次实际重建/变更场景时单调递增，供离屏与窗口宿主检测跨帧场景陈旧。
+    scene_revision: u64,
+    /// 无 GPU 消费方逻辑推进（如 `step_logic_frame` / `settle_runtime`）暂存的待上传图集批次。
+    deferred_atlas_uploads: Vec<AtlasUpload>,
+    /// 无 GPU 消费方逻辑推进暂存的外部纹理操作队列。
+    deferred_external_texture_ops: Vec<ExternalTextureOp>,
+    /// 无 GPU 消费方逻辑推进暂存的 BC7 图集操作队列。
+    deferred_bc7_ops: Vec<Bc7GpuOp>,
+    /// 无 GPU 消费方逻辑推进暂存的瓦片图集操作队列。
+    deferred_tile_atlas_ops: Vec<TileAtlasOp>,
     force_rebuild: bool,
     world: UiWorld,
     layout: LayoutEngine,
@@ -9883,6 +9893,11 @@ impl<A: Application> AppRuntime<A> {
             backdrops: Vec::new(),
             time: 0.0,
             frame_count: 0,
+            scene_revision: 0,
+            deferred_atlas_uploads: Vec::new(),
+            deferred_external_texture_ops: Vec::new(),
+            deferred_bc7_ops: Vec::new(),
+            deferred_tile_atlas_ops: Vec::new(),
             force_rebuild: true,
             world: UiWorld::new(),
             layout: LayoutEngine::new(),
@@ -12556,9 +12571,63 @@ impl<A: Application> AppRuntime<A> {
         self.icon_atlas.clear();
     }
 
-    /// 从资产中心与字形缓存排空待上传任务。
+    /// 返回当前 CPU 侧场景内容的单调递增修订号。
+    ///
+    /// 渲染宿主可将该修订号与上次成功上传至 GPU 的修订号比对；若控制面 `settle` 或
+    /// 逻辑推进在渲染前已消费过 `SceneDiff`，宿主仍能据此强制递增 `scene_generation`
+    /// 并上传最新图元/裁剪数据，杜绝离屏或高 DPI `resize` 后的陈旧画布裁切。
+    #[must_use]
+    pub const fn scene_revision(&self) -> u64 {
+        self.scene_revision
+    }
+
+    /// 执行无 GPU 消费方的逻辑帧推进（用于控制面 `settle`、虚拟时钟快进、手势分步等）。
+    ///
+    /// 与直接调用 [`Self::frame`] 不同，本方法会将本帧产生的字形/图标/资产图集上传批次
+    /// 及纹理 GPU 操作暂存回运行时，待下一次真正渲染帧统一排空并上传至 GPU，避免离屏或
+    /// 无头交互后出现文字缺失或纹理未上传问题。
+    pub fn step_logic_frame(&mut self, dt: f32) -> FrameReport {
+        let mut report = self.frame(dt);
+        if !report.atlas_uploads.is_empty() {
+            self.deferred_atlas_uploads
+                .append(&mut report.atlas_uploads);
+        }
+        if !report.external_texture_ops.is_empty() {
+            self.deferred_external_texture_ops
+                .append(&mut report.external_texture_ops);
+        }
+        if !report.bc7_ops.is_empty() {
+            self.deferred_bc7_ops.append(&mut report.bc7_ops);
+        }
+        if !report.tile_atlas_ops.is_empty() {
+            self.deferred_tile_atlas_ops
+                .append(&mut report.tile_atlas_ops);
+        }
+        report
+    }
+
+    fn take_external_texture_ops_merged(&mut self) -> Vec<ExternalTextureOp> {
+        let mut ops = core::mem::take(&mut self.deferred_external_texture_ops);
+        ops.extend(self.asset_hub.take_external_texture_ops());
+        ops
+    }
+
+    fn take_bc7_ops_merged(&mut self) -> Vec<Bc7GpuOp> {
+        let mut ops = core::mem::take(&mut self.deferred_bc7_ops);
+        ops.extend(self.asset_hub.take_bc7_ops());
+        ops
+    }
+
+    fn take_tile_atlas_ops_merged(&mut self) -> Vec<TileAtlasOp> {
+        let mut ops = core::mem::take(&mut self.deferred_tile_atlas_ops);
+        ops.extend(self.asset_hub.take_tile_atlas_ops());
+        ops
+    }
+
+    /// 从暂存队列、资产中心、字形缓存与图标图集排空全部待上传任务。
     fn collect_atlas_uploads(&mut self) -> Vec<AtlasUpload> {
-        let mut uploads = self.asset_hub.take_uploads();
+        let mut uploads = core::mem::take(&mut self.deferred_atlas_uploads);
+        uploads.extend(self.asset_hub.take_uploads());
         for update in self.glyph_cache.take_updates() {
             let kind = match update.target {
                 unbound_text::AtlasTarget::Coverage => unbound_gpu::atlas::AtlasKind::R8,
@@ -12689,7 +12758,7 @@ impl<A: Application> AppRuntime<A> {
                 aux_changed: false,
                 backdrops: self.backdrops.clone(),
                 atlas_uploads: self.collect_atlas_uploads(),
-                external_texture_ops: self.asset_hub.take_external_texture_ops(),
+                external_texture_ops: self.take_external_texture_ops_merged(),
                 video_surface_ops: Vec::new(),
                 texture_blurs: self.last_texture_blurs.clone(),
                 video_frame_upload_count: video_metrics.frame_upload_count,
@@ -12709,8 +12778,8 @@ impl<A: Application> AppRuntime<A> {
                 bc7_pending_uploads: self.asset_hub.bc7_pending_uploads(),
                 bc7_eviction_count: self.asset_hub.bc7_eviction_count(),
                 bc7_fallback_active: self.asset_hub.bc7_fallback_active(),
-                bc7_ops: self.asset_hub.take_bc7_ops(),
-                tile_atlas_ops: self.asset_hub.take_tile_atlas_ops(),
+                bc7_ops: self.take_bc7_ops_merged(),
+                tile_atlas_ops: self.take_tile_atlas_ops_merged(),
             };
         }
 
@@ -13367,6 +13436,9 @@ impl<A: Application> AppRuntime<A> {
         if self.asset_hub.finish_bc7_frame_lru() {
             self.dirty = self.dirty.merge(DirtyFlags::PAINT);
         }
+        if self.scene_revision == 0 || !matches!(diff, SceneDiff::Identical) || aux_changed {
+            self.scene_revision = self.scene_revision.wrapping_add(1).max(1);
+        }
 
         FrameReport {
             diff,
@@ -13376,7 +13448,7 @@ impl<A: Application> AppRuntime<A> {
             aux_changed,
             backdrops: self.backdrops.clone(),
             atlas_uploads: self.collect_atlas_uploads(),
-            external_texture_ops: self.asset_hub.take_external_texture_ops(),
+            external_texture_ops: self.take_external_texture_ops_merged(),
             video_surface_ops,
             texture_blurs: self.last_texture_blurs.clone(),
             video_frame_upload_count: video_metrics.frame_upload_count,
@@ -13396,8 +13468,8 @@ impl<A: Application> AppRuntime<A> {
             bc7_pending_uploads: self.asset_hub.bc7_pending_uploads(),
             bc7_eviction_count: self.asset_hub.bc7_eviction_count(),
             bc7_fallback_active: self.asset_hub.bc7_fallback_active(),
-            bc7_ops: self.asset_hub.take_bc7_ops(),
-            tile_atlas_ops: self.asset_hub.take_tile_atlas_ops(),
+            bc7_ops: self.take_bc7_ops_merged(),
+            tile_atlas_ops: self.take_tile_atlas_ops_merged(),
         }
     }
 

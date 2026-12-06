@@ -1716,3 +1716,219 @@ fn semantic_region_zero_layout_overhead_and_inspect_detects_geometry_violations(
     drop(gw);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// 单元测试：`ctl key` 参数解析覆盖按键名、修饰键组合、`--no-settle` 与非法参数拒收。
+#[test]
+fn ctl_parse_key_args_supports_modifiers_and_no_settle() {
+    use unbound_app::ctl::parse_key_args;
+
+    let args: Vec<String> = vec!["PageDown".into()];
+    let req = parse_key_args(&args).expect("parse PageDown");
+    assert_eq!(req.key, "PageDown");
+    assert!(
+        !req.modifiers.ctrl && !req.modifiers.shift && !req.modifiers.alt && !req.modifiers.meta
+    );
+    assert!(req.settle);
+
+    let args: Vec<String> = vec![
+        "a".into(),
+        "--modifiers".into(),
+        "ctrl,shift,alt".into(),
+        "--no-settle".into(),
+    ];
+    let req = parse_key_args(&args).expect("parse combo with modifiers");
+    assert_eq!(req.key, "a");
+    assert!(req.modifiers.ctrl);
+    assert!(req.modifiers.shift);
+    assert!(req.modifiers.alt);
+    assert!(!req.modifiers.meta);
+    assert!(!req.settle);
+
+    let empty: Vec<String> = Vec::new();
+    assert!(parse_key_args(&empty).is_err(), "missing key must fail");
+
+    let bad_mod: Vec<String> = vec!["Escape".into(), "--modifiers".into(), "hyper".into()];
+    assert!(
+        parse_key_args(&bad_mod).is_err(),
+        "unknown modifier must fail"
+    );
+}
+
+/// 集成测试：顶层 `POST /key` 与 MCP `key` 原语无需启动 `gesture` 会话即可注入按键与修饰键，
+/// 并正确记录复现步骤与拒绝未知按键名。
+#[test]
+fn control_plane_top_level_key_http_and_mcp_dispatch_without_gesture() {
+    use std::sync::Mutex;
+    use unbound_app::{AppKey, Modifiers};
+
+    struct KeyRecorderApp {
+        log: Arc<Mutex<Vec<(AppKey, bool, Modifiers)>>>,
+    }
+
+    impl Application for KeyRecorderApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Key {
+                key,
+                pressed,
+                modifiers,
+            } = event
+            {
+                self.log
+                    .lock()
+                    .expect("key log lock")
+                    .push((key, pressed, modifiers));
+                return EventOutcome::new(DirtyFlags::PAINT);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
+    }
+
+    let log: Arc<Mutex<Vec<(AppKey, bool, Modifiers)>>> = Arc::new(Mutex::new(Vec::new()));
+    let app_log = Arc::clone(&log);
+
+    let dir = temp_runtime_dir("top_level_key");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("top-level-key-app")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_headless(true)
+        .with_test_injectors(true)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+    let addr = gw.addr().to_string();
+    let auth = format!("Bearer {}", gw.token().expect("token"));
+
+    let handle = gw.register_window(WindowSummary {
+        id: 1,
+        title: "Key Window".to_owned(),
+        is_main: true,
+        is_focused: true,
+        width: 800,
+        height: 600,
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_ui = Arc::clone(&stop);
+    let ui_thread = std::thread::spawn(move || {
+        let mut rt = AppRuntime::new(KeyRecorderApp { log: app_log }, Vec2::new(800.0, 600.0));
+        let _ = rt.frame(0.0);
+        while !stop_ui.load(Ordering::Relaxed) {
+            let mut steps = Vec::new();
+            handle.drain(&mut rt, 1, None, None, Some(&mut steps));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    // 1. HTTP POST /key：直接发送 PageDown（无 gesture 会话）
+    let (st, body) = raw_http_request(
+        &addr,
+        "POST",
+        "/key",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"key":"PageDown"}"#),
+    );
+    assert_eq!(st, 200, "POST /key PageDown failed: {body}");
+    let v: Value = serde_json::from_str(&body).expect("key outcome json");
+    assert_eq!(v["ok"], json!(true));
+    assert_eq!(v["key"], json!("PageDown"));
+
+    // 2. HTTP POST /key：发送带 ctrl+shift+alt 修饰键的 'a' 且关闭 settle
+    let (st, body) = raw_http_request(
+        &addr,
+        "POST",
+        "/key",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"key":"a","modifiers":{"ctrl":true,"shift":true,"alt":true},"settle":false}"#),
+    );
+    assert_eq!(st, 200, "POST /key combo failed: {body}");
+    let v: Value = serde_json::from_str(&body).expect("combo outcome json");
+    assert_eq!(v["ok"], json!(true));
+    assert_eq!(v["settledFrames"], json!(0));
+    assert_eq!(v["modifiers"]["ctrl"], json!(true));
+    assert_eq!(v["modifiers"]["shift"], json!(true));
+    assert_eq!(v["modifiers"]["alt"], json!(true));
+
+    // 3. HTTP POST /key：非法按键名返回错误
+    let (st, _body) = raw_http_request(
+        &addr,
+        "POST",
+        "/key",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"key":"NotARealKeyName"}"#),
+    );
+    assert_ne!(st, 200, "unsupported key name must fail");
+
+    // 4. MCP tools/list 包含 `key` 且 tools/call `key` 正常派发 Escape
+    let (st, list_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#),
+    );
+    assert_eq!(st, 200, "mcp tools/list failed: {list_body}");
+    let list_json: Value = serde_json::from_str(&list_body).expect("mcp list json");
+    let tools = list_json["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    assert!(
+        tools.iter().any(|t| t["name"] == json!("key")),
+        "MCP tools/list must expose top-level `key` tool"
+    );
+
+    let (st, call_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        Some(&auth),
+        Some(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"key","arguments":{"key":"Escape"}}}"#,
+        ),
+    );
+    assert_eq!(st, 200, "mcp key call failed: {call_body}");
+    let call_json: Value = serde_json::from_str(&call_body).expect("mcp call json");
+    assert!(
+        call_json["error"].is_null(),
+        "mcp key call returned error: {call_json}"
+    );
+
+    // 校验应用实际收到的按键事件序列（每次按键包含 pressed=true 与 pressed=false）
+    let events = log.lock().expect("read key log").clone();
+    assert_eq!(
+        events.len(),
+        6,
+        "expected 3 key taps (6 events), got {events:?}"
+    );
+    assert_eq!(events[0], (AppKey::PageDown, true, Modifiers::default()));
+    assert_eq!(events[1], (AppKey::PageDown, false, Modifiers::default()));
+    let combo_mods = Modifiers {
+        ctrl: true,
+        shift: true,
+        alt: true,
+        meta: false,
+    };
+    assert_eq!(events[2], (AppKey::Character('a'), true, combo_mods));
+    assert_eq!(events[3], (AppKey::Character('a'), false, combo_mods));
+    assert_eq!(events[4], (AppKey::Escape, true, Modifiers::default()));
+    assert_eq!(events[5], (AppKey::Escape, false, Modifiers::default()));
+
+    stop.store(true, Ordering::Relaxed);
+    ui_thread.join().expect("join ui thread");
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}

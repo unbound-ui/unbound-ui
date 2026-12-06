@@ -402,7 +402,7 @@ impl GestureSessionManager {
         dirty = dirty.merge(runtime.pointer_down(pos, ptr_button));
         let dt = clock.sample_delta_secs();
         dirty = dirty.merge(runtime.tick(dt));
-        let _ = runtime.frame(0.0);
+        let _ = runtime.step_logic_frame(0.0);
 
         let session_id = self.allocate_session_id();
         let now_ms = clock.now_ms();
@@ -456,7 +456,7 @@ impl GestureSessionManager {
             let dt = clock.sample_delta_secs();
             total_secs += f64::from(dt);
             dirty = dirty.merge(runtime.tick(dt));
-            let _ = runtime.frame(0.0);
+            let _ = runtime.step_logic_frame(0.0);
         }
 
         let now_ms = clock.now_ms();
@@ -493,7 +493,7 @@ impl GestureSessionManager {
         let mut dirty = DirtyFlags::NONE;
         let report = clock.advance_ms_with(ms, |dt| {
             dirty = dirty.merge(runtime.tick(dt));
-            let _ = runtime.frame(0.0);
+            let _ = runtime.step_logic_frame(0.0);
         });
 
         let now_ms = clock.now_ms();
@@ -535,7 +535,7 @@ impl GestureSessionManager {
         let mut dirty = runtime.pointer_move(pointer);
         let dt = clock.sample_delta_secs();
         dirty = dirty.merge(runtime.tick(dt));
-        let _ = runtime.frame(0.0);
+        let _ = runtime.step_logic_frame(0.0);
 
         let now_ms = clock.now_ms();
         let session_id = if let Some(session) = self.active.as_mut() {
@@ -582,7 +582,7 @@ impl GestureSessionManager {
         let mut dirty = runtime.key(app_key, pressed, modifiers);
         let dt = clock.sample_delta_secs();
         dirty = dirty.merge(runtime.tick(dt));
-        let _ = runtime.frame(0.0);
+        let _ = runtime.step_logic_frame(0.0);
 
         let now_ms = clock.now_ms();
         let session_id = if let Some(session) = self.active.as_mut() {
@@ -622,7 +622,7 @@ impl GestureSessionManager {
         let mut dirty = runtime.wheel(pointer, Vec2::new(dx, dy));
         let dt = clock.sample_delta_secs();
         dirty = dirty.merge(runtime.tick(dt));
-        let _ = runtime.frame(0.0);
+        let _ = runtime.step_logic_frame(0.0);
 
         let now_ms = clock.now_ms();
         let session_id = if let Some(session) = self.active.as_mut() {
@@ -683,7 +683,7 @@ impl GestureSessionManager {
         runtime.set_modifiers(Modifiers::default());
         let dt = clock.sample_delta_secs();
         dirty = dirty.merge(runtime.tick(dt));
-        let _ = runtime.frame(0.0);
+        let _ = runtime.step_logic_frame(0.0);
 
         let snapshot = self.drag_snapshot(runtime);
         Ok(GestureStepOutcome {
@@ -844,7 +844,7 @@ impl GestureSessionManager {
         runtime.set_modifiers(Modifiers::default());
         let dt = clock.sample_delta_secs();
         let _ = runtime.tick(dt);
-        let _ = runtime.frame(0.0);
+        let _ = runtime.step_logic_frame(0.0);
 
         let term = GestureTermination {
             session_id: session.session_id,

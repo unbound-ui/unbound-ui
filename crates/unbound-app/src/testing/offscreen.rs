@@ -276,6 +276,8 @@ pub struct OffscreenTestHarness<A: Application> {
     bc7_fallback_pages: FxHashMap<AtlasPageId, (u32, Vec<u8>)>,
     bc7_fallback_standalone: FxHashMap<AssetId, u32>,
     scene_generation: u64,
+    /// 最近一次已上传至 GPU 渲染器的 `AppRuntime::scene_revision` 修订号。
+    uploaded_scene_revision: Option<u64>,
     last_frame: Option<RgbaImage>,
     last_report: Option<FrameReport>,
     failure_dump_dir: Option<PathBuf>,
@@ -333,6 +335,7 @@ impl<A: Application> OffscreenTestHarness<A> {
             bc7_fallback_pages: FxHashMap::default(),
             bc7_fallback_standalone: FxHashMap::default(),
             scene_generation: 0,
+            uploaded_scene_revision: None,
             last_frame: None,
             last_report: None,
             failure_dump_dir: None,
@@ -445,6 +448,7 @@ impl<A: Application> OffscreenTestHarness<A> {
         let w = width.max(1);
         let h = height.max(1);
         self.runtime.resize(Vec2::new(w as f32, h as f32));
+        self.uploaded_scene_revision = None;
         let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let renderer = self
             .renderer
@@ -457,6 +461,7 @@ impl<A: Application> OffscreenTestHarness<A> {
     pub fn resize_renderer_only(&mut self, width: u32, height: u32) -> Result<(), String> {
         let w = width.max(1);
         let h = height.max(1);
+        self.uploaded_scene_revision = None;
         let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let renderer = self
             .renderer
@@ -536,7 +541,9 @@ impl<A: Application> OffscreenTestHarness<A> {
                 report = follow;
             }
 
-            if self.scene_generation == 0 || report.diff.bumps_generation() {
+            let current_revision = self.runtime.scene_revision();
+            let scene_stale = self.uploaded_scene_revision != Some(current_revision);
+            if self.scene_generation == 0 || report.diff.bumps_generation() || scene_stale {
                 self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
             }
             let (actual_w, actual_h) = renderer.size();
@@ -552,7 +559,7 @@ impl<A: Application> OffscreenTestHarness<A> {
                 canvas_camera,
                 self.scene_generation,
                 report.diff.ranges(),
-                report.aux_changed,
+                report.aux_changed || scene_stale,
             );
 
             let mut appearance = crate::appearance::WindowAppearance::new();
@@ -565,6 +572,7 @@ impl<A: Application> OffscreenTestHarness<A> {
             );
             renderer.set_clear_alpha(appearance.applied_clear_alpha());
             renderer.render(&scene).map_err(|e| e.to_string())?;
+            self.uploaded_scene_revision = Some(current_revision);
             let bgra = renderer.read_pixels().map_err(|e| e.to_string())?;
             let image = RgbaImage::from_bgra8(actual_w, actual_h, bgra);
             Ok((image, report))
@@ -1151,6 +1159,7 @@ impl<A: Application> InteractionDriver for OffscreenTestHarness<A> {
         let w = size.x.max(1.0).round() as u32;
         let h = size.y.max(1.0).round() as u32;
         let dirty = self.runtime.resize(size);
+        self.uploaded_scene_revision = None;
         let _guard = GPU_SUBMIT_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(renderer) = self.renderer.as_mut() {
             let _ = renderer.resize(w, h);
@@ -1183,6 +1192,7 @@ pub(crate) struct OffscreenSurface {
     atlases: Arc<AtlasSet>,
     theme_driver: ThemeTransitionDriver,
     scene_generation: u64,
+    uploaded_scene_revision: Option<u64>,
 }
 
 impl OffscreenSurface {
@@ -1235,6 +1245,7 @@ impl OffscreenSurface {
             atlases,
             theme_driver,
             scene_generation: 0,
+            uploaded_scene_revision: None,
         })
     }
 
@@ -1248,6 +1259,7 @@ impl OffscreenSurface {
             .as_mut()
             .ok_or_else(|| "offscreen surface already destroyed".to_string())?;
         if renderer.size() != (w, h) {
+            self.uploaded_scene_revision = None;
             renderer.resize(w, h).map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -1285,7 +1297,9 @@ impl OffscreenSurface {
                     .map_err(|e| e.to_string())?;
             }
 
-            if self.scene_generation == 0 || report.diff.bumps_generation() {
+            let current_revision = runtime.scene_revision();
+            let scene_stale = self.uploaded_scene_revision != Some(current_revision);
+            if self.scene_generation == 0 || report.diff.bumps_generation() || scene_stale {
                 self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
             }
             let (actual_w, actual_h) = renderer.size();
@@ -1301,7 +1315,7 @@ impl OffscreenSurface {
                 canvas_camera,
                 self.scene_generation,
                 report.diff.ranges(),
-                report.aux_changed,
+                report.aux_changed || scene_stale,
             );
 
             let mut appearance = crate::appearance::WindowAppearance::new();
@@ -1310,6 +1324,7 @@ impl OffscreenSurface {
             let _ = appearance.set_intent(runtime.backdrop_intent(), caps, runtime.context().theme);
             renderer.set_clear_alpha(appearance.applied_clear_alpha());
             renderer.render(&scene).map_err(|e| e.to_string())?;
+            self.uploaded_scene_revision = Some(current_revision);
             let bgra = renderer.read_pixels().map_err(|e| e.to_string())?;
             Ok(RgbaImage::from_bgra8(actual_w, actual_h, bgra))
         })();
