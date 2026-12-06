@@ -68,13 +68,16 @@ impl ExternalTextureFilter {
 }
 
 /// 外部纹理 UV 寻址模式。
+#[repr(u8)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TextureAddressMode {
     /// 超出 `[0, 1]` 的 UV 钳制到边缘纹素（默认）。
     #[default]
-    ClampToEdge,
+    ClampToEdge = 0,
     /// 超出 `[0, 1]` 的 UV 周期性重复平铺（零缝隙无限平铺）。
-    Repeat,
+    Repeat = 1,
+    /// 超出 `[0, 1]` 的 UV 周期性镜像重复平铺（相邻周期交替翻转，零缝隙镜像平铺）。
+    MirroredRepeat = 2,
 }
 
 impl TextureAddressMode {
@@ -85,6 +88,25 @@ impl TextureAddressMode {
         match self {
             Self::ClampToEdge => vk::SamplerAddressMode::CLAMP_TO_EDGE,
             Self::Repeat => vk::SamplerAddressMode::REPEAT,
+            Self::MirroredRepeat => vk::SamplerAddressMode::MIRRORED_REPEAT,
+        }
+    }
+
+    /// 返回对应的 2 位编码值（`0 = ClampToEdge`, `1 = Repeat`, `2 = MirroredRepeat`）。
+    #[inline]
+    #[must_use]
+    pub const fn as_u8(self) -> u8 {
+        self as u8
+    }
+
+    /// 从 2 位编码还原寻址模式（未知值回退至 [`Self::ClampToEdge`]）。
+    #[inline]
+    #[must_use]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Repeat,
+            2 => Self::MirroredRepeat,
+            _ => Self::ClampToEdge,
         }
     }
 }
@@ -323,6 +345,10 @@ pub struct Pipelines {
     pub sampler_linear_repeat: vk::Sampler,
     /// 最近邻过滤 + 无限重复采样器（`NEAREST` + `REPEAT`，高倍平铺检视用）。
     pub sampler_nearest_repeat: vk::Sampler,
+    /// 线性过滤 + 镜像重复采样器（`LINEAR` + `MIRRORED_REPEAT`，无缝镜像平铺用）。
+    pub sampler_linear_mirrored_repeat: vk::Sampler,
+    /// 最近邻过滤 + 镜像重复采样器（`NEAREST` + `MIRRORED_REPEAT`，高倍镜像平铺检视用）。
+    pub sampler_nearest_mirrored_repeat: vk::Sampler,
     pub dummy_r8: DummyTexture,
     pub dummy_rgba: DummyTexture,
     /// 真实的 Bindless 图集；在渲染器安装前为 `None`。
@@ -669,7 +695,7 @@ impl Pipelines {
             )
             .map_err(GpuError::from)?;
 
-        // 采样器矩阵（Linear/Nearest × ClampToEdge/Repeat）与占位纹理
+        // 采样器矩阵（Linear/Nearest × ClampToEdge/Repeat/MirroredRepeat）与占位纹理
         let create_tex_sampler = |filter: ExternalTextureFilter,
                                   address: TextureAddressMode|
          -> Result<vk::Sampler, GpuError> {
@@ -702,6 +728,14 @@ impl Pipelines {
             create_tex_sampler(ExternalTextureFilter::Linear, TextureAddressMode::Repeat)?;
         let sampler_nearest_repeat =
             create_tex_sampler(ExternalTextureFilter::Nearest, TextureAddressMode::Repeat)?;
+        let sampler_linear_mirrored_repeat = create_tex_sampler(
+            ExternalTextureFilter::Linear,
+            TextureAddressMode::MirroredRepeat,
+        )?;
+        let sampler_nearest_mirrored_repeat = create_tex_sampler(
+            ExternalTextureFilter::Nearest,
+            TextureAddressMode::MirroredRepeat,
+        )?;
 
         let dummy_r8 = create_dummy_texture(gpu, vk::Format::R8_UNORM)?;
         let dummy_rgba = create_dummy_texture(gpu, vk::Format::R8G8B8A8_UNORM)?;
@@ -736,6 +770,8 @@ impl Pipelines {
             sampler_nearest,
             sampler_linear_repeat,
             sampler_nearest_repeat,
+            sampler_linear_mirrored_repeat,
+            sampler_nearest_mirrored_repeat,
             dummy_r8,
             dummy_rgba,
             atlases: None,
@@ -901,8 +937,12 @@ impl Pipelines {
             (ExternalTextureFilter::Nearest, TextureAddressMode::Repeat) => {
                 self.sampler_nearest_repeat
             }
+            (ExternalTextureFilter::Nearest, TextureAddressMode::MirroredRepeat) => {
+                self.sampler_nearest_mirrored_repeat
+            }
             (_, TextureAddressMode::ClampToEdge) => self.sampler,
             (_, TextureAddressMode::Repeat) => self.sampler_linear_repeat,
+            (_, TextureAddressMode::MirroredRepeat) => self.sampler_linear_mirrored_repeat,
         }
     }
 
@@ -1162,6 +1202,8 @@ impl Pipelines {
         device.destroy_sampler(self.sampler_nearest, None);
         device.destroy_sampler(self.sampler_linear_repeat, None);
         device.destroy_sampler(self.sampler_nearest_repeat, None);
+        device.destroy_sampler(self.sampler_linear_mirrored_repeat, None);
+        device.destroy_sampler(self.sampler_nearest_mirrored_repeat, None);
         for tex in [&self.dummy_r8, &self.dummy_rgba] {
             device.destroy_image_view(tex.view, None);
             device.destroy_image(tex.image, None);
@@ -1638,6 +1680,10 @@ mod tests {
         assert_eq!(
             TextureAddressMode::Repeat.vk_address_mode(),
             vk::SamplerAddressMode::REPEAT
+        );
+        assert_eq!(
+            TextureAddressMode::MirroredRepeat.vk_address_mode(),
+            vk::SamplerAddressMode::MIRRORED_REPEAT
         );
     }
 }

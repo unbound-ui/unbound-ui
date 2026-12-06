@@ -111,19 +111,57 @@ float weight_lanczos(float d, float a) {
     return (sin(pix) / pix) * (sin(pix / a) / (pix / a));
 }
 
-// 按 7 档滤波模式采样 `u_atlas_rgba[layer]`；支持非 Halo 子区防渗色钳制与 Halo 瓦片物理边界钳制。
+// 按 UV 寻址模式将整数纹素索引折叠至有效范围 `[0, dim - 1]`。
+int wrap_texel_index(int idx, int dim, uint address_mode) {
+    if (dim <= 1) {
+        return 0;
+    }
+    if (address_mode == IMAGE_ADDRESS_REPEAT) {
+        int m = idx % dim;
+        return m < 0 ? (m + dim) : m;
+    }
+    if (address_mode == IMAGE_ADDRESS_MIRRORED_REPEAT) {
+        int period = dim * 2;
+        int m = idx % period;
+        if (m < 0) {
+            m += period;
+        }
+        return m >= dim ? (period - 1 - m) : m;
+    }
+    return clamp(idx, 0, dim - 1);
+}
+
+// 将整数纹素索引解析为归一化纹素中心坐标：重复/镜像模式按整张纹理周期折叠，钳制模式维持子区防渗色区间。
+float resolve_texel_uv(
+    int texel_idx,
+    int dim,
+    float inv_dim,
+    float clamp_lo,
+    float clamp_hi,
+    uint address_mode
+) {
+    if (address_mode != IMAGE_ADDRESS_CLAMP_TO_EDGE) {
+        int wrapped = wrap_texel_index(texel_idx, dim, address_mode);
+        return (float(wrapped) + 0.5) * inv_dim;
+    }
+    return clamp((float(texel_idx) + 0.5) * inv_dim, clamp_lo, clamp_hi);
+}
+
+// 按 7 档滤波模式与 UV 寻址模式采样 `u_atlas_rgba[layer]`；支持重复/镜像边界连续滤波与子区防渗色钳制。
 vec4 sample_image_filtered(
     uint layer,
     vec2 uv,
     vec2 uv_lo,
     vec2 uv_hi,
     uint filter_mode,
-    bool halo_uv
+    bool halo_uv,
+    uint address_mode
 ) {
     if (filter_mode == IMAGE_FILTER_BILINEAR || filter_mode == IMAGE_FILTER_TRILINEAR) {
         return texture(u_atlas_rgba[nonuniformEXT(layer)], uv);
     }
-    vec2 tex_size = max(vec2(textureSize(u_atlas_rgba[nonuniformEXT(layer)], 0)), vec2(1.0));
+    ivec2 tex_dim = max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], 0), ivec2(1));
+    vec2 tex_size = vec2(tex_dim);
     vec2 inv_tex = 1.0 / tex_size;
     vec2 half_texel = 0.5 * inv_tex;
     vec2 clamp_lo = halo_uv ? half_texel : (uv_lo + half_texel);
@@ -133,13 +171,15 @@ vec4 sample_image_filtered(
     clamp_hi = max(clamp_hi, mid_uv);
 
     if (filter_mode == IMAGE_FILTER_NEAREST) {
-        vec2 snapped = (floor(uv * tex_size) + 0.5) * inv_tex;
-        return textureLod(u_atlas_rgba[nonuniformEXT(layer)], clamp(snapped, clamp_lo, clamp_hi), 0.0);
+        ivec2 ti = ivec2(floor(uv * tex_size));
+        float sx = resolve_texel_uv(ti.x, tex_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode);
+        float sy = resolve_texel_uv(ti.y, tex_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode);
+        return textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), 0.0);
     }
 
     vec2 pos = uv * tex_size - 0.5;
-    vec2 base = floor(pos);
-    vec2 f = pos - base;
+    ivec2 base = ivec2(floor(pos));
+    vec2 f = pos - vec2(base);
 
     if (filter_mode == IMAGE_FILTER_LANCZOS3) {
         float wx[6];
@@ -152,10 +192,14 @@ vec4 sample_image_filtered(
         vec4 acc = vec4(0.0);
         float w_sum = 0.0;
         for (int j = 0; j < 6; ++j) {
-            float sy = clamp((base.y + float(j - 2) + 0.5) * inv_tex.y, clamp_lo.y, clamp_hi.y);
+            float sy = resolve_texel_uv(
+                base.y + j - 2, tex_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode
+            );
             float wj = wy[j];
             for (int i = 0; i < 6; ++i) {
-                float sx = clamp((base.x + float(i - 2) + 0.5) * inv_tex.x, clamp_lo.x, clamp_hi.x);
+                float sx = resolve_texel_uv(
+                    base.x + i - 2, tex_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode
+                );
                 float w = wx[i] * wj;
                 acc += textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), 0.0) * w;
                 w_sum += w;
@@ -184,10 +228,14 @@ vec4 sample_image_filtered(
     vec4 acc = vec4(0.0);
     float w_sum = 0.0;
     for (int j = 0; j < 4; ++j) {
-        float sy = clamp((base.y + float(j - 1) + 0.5) * inv_tex.y, clamp_lo.y, clamp_hi.y);
+        float sy = resolve_texel_uv(
+            base.y + j - 1, tex_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode
+        );
         float wj = wy[j];
         for (int i = 0; i < 4; ++i) {
-            float sx = clamp((base.x + float(i - 1) + 0.5) * inv_tex.x, clamp_lo.x, clamp_hi.x);
+            float sx = resolve_texel_uv(
+                base.x + i - 1, tex_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode
+            );
             float w = wx[i] * wj;
             acc += textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), 0.0) * w;
             w_sum += w;
@@ -219,8 +267,9 @@ void main() {
     // 字形四边形是图集矩形而非圆角框：覆盖率已存储在字形位图中，圆角矩形 SDF
     // 绝不可对其裁剪或淡化。跳过它还能省去每个字形片元上的 `fwidth`/SDF 计算。
     bool is_glyph = prim_type == PRIM_GLYPH || prim_type == PRIM_GLYPH_COLOR;
+    bool skip_edge_aa = is_glyph || (prim_type == PRIM_IMAGE && (flags & FLAG_NO_AA) != 0u);
     float sd = sd_rounded_box(p - center, half_size, v_radii);
-    float self_alpha = is_glyph ? 1.0 : coverage_from_sd(sd, aa);
+    float self_alpha = skip_edge_aa ? 1.0 : coverage_from_sd(sd, aa);
 
     // `InnerShadow` 子元素绘制在矩形内部，绝不可同时投射外部投影。
     uint sub_element = flags & SUB_ELEMENT_MASK;
@@ -300,9 +349,10 @@ void main() {
             if (prim_type == PRIM_IMAGE && (flags & FLAG_MSDF) == 0u) {
                 uint filter_mode = (pl.flags >> IMAGE_FILTER_SHIFT) & IMAGE_FILTER_MASK;
                 bool halo_uv = (pl.flags & IMAGE_FLAG_HALO_UV) != 0u;
+                uint address_mode = (pl.flags >> IMAGE_ADDRESS_MODE_SHIFT) & IMAGE_ADDRESS_MODE_MASK;
                 vec2 uv_lo = min(pl.p0, pl.p1);
                 vec2 uv_hi = max(pl.p0, pl.p1);
-                t = sample_image_filtered(layer, uv, uv_lo, uv_hi, filter_mode, halo_uv);
+                t = sample_image_filtered(layer, uv, uv_lo, uv_hi, filter_mode, halo_uv, address_mode);
             } else {
                 t = texture(u_atlas_rgba[nonuniformEXT(layer)], uv);
             }
