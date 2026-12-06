@@ -92,7 +92,7 @@ pub struct FrameHitMetrics {
     pub scale_permille: AtomicU32,
     /// 自定义边框钩子是否处于激活状态。
     pub active: AtomicBool,
-    /// 是否锁定 `WM_NCACTIVATE` 的 `wParam = TRUE`，防止窗口失焦时 Win11 云母/亚克力材质退化为纯色。
+    /// 兼容保留的 Mica 激活态锁定标志；无边框子类化现已统一拦截 `WM_NCACTIVATE` 并返回 `TRUE`。
     pub lock_mica_active: AtomicBool,
     /// Whether full-client-area DWM backdrop frame extension `(-1, -1, -1, -1)` is active.
     pub backdrop_extended: AtomicBool,
@@ -122,7 +122,7 @@ impl FrameHitMetrics {
         }
     }
 
-    /// 设置是否在窗口失焦时锁定云母/亚克力激活态（拦截 `WM_NCACTIVATE` 强制 `wParam = 1`）。
+    /// 记录云母/亚克力激活态锁定偏好（兼容保留 API；无边框子类化已统一拦截 `WM_NCACTIVATE` 返回 `TRUE`）。
     pub fn set_lock_mica_active(&self, lock: bool) {
         self.lock_mica_active.store(lock, Ordering::Release);
     }
@@ -403,7 +403,7 @@ pub fn evaluate_frame_nchittest(
 }
 
 #[cfg(windows)]
-mod win32 {
+pub(crate) mod win32 {
     use super::*;
     use core::ffi::c_void;
     use std::collections::HashMap;
@@ -422,11 +422,12 @@ mod win32 {
     use ::windows::Win32::UI::Controls::MARGINS;
     use ::windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTCLOSE, HTLEFT,
-        HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsZoomed,
-        NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetWindowPos, WM_ERASEBKGND, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
-        WM_NCPAINT, WM_SHOWWINDOW,
+        GWL_STYLE, GetClientRect, GetWindowLongPtrW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+        HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+        IsIconic, IsZoomed, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WM_ERASEBKGND, WM_NCACTIVATE,
+        WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_SETICON, WM_SETTEXT,
+        WM_SHOWWINDOW,
     };
     use ::windows::core::BOOL;
 
@@ -617,6 +618,25 @@ mod win32 {
         confirmed
     }
 
+    /// 在无边框窗口上安全透传 `WM_SETTEXT` / `WM_SETICON`：
+    /// 若当前 `GWL_STYLE` 包含 `WS_VISIBLE`，先临时剥离 `WS_VISIBLE` 再调用默认过程，
+    /// 完成后立即恢复原样式（严禁调用 `SetWindowPos` / `SWP_FRAMECHANGED`），
+    /// 防止 `DefWindowProcW` / `DefSubclassProc` 绕过 `WM_NCPAINT` 在窗口顶部绘制经典标题栏文字或图标。
+    pub(crate) unsafe fn pass_through_without_visible_style(
+        hwnd: HWND,
+        call_default: impl FnOnce() -> LRESULT,
+    ) -> LRESULT {
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+        if let Some(hidden_style) = super::strip_ws_visible_for_nc_text_icon(style as u32) {
+            let _ = unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, hidden_style as isize) };
+            let result = call_default();
+            let _ = unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, style) };
+            result
+        } else {
+            call_default()
+        }
+    }
+
     unsafe extern "system" fn custom_frame_subclass_proc(
         hwnd: HWND,
         msg: u32,
@@ -702,20 +722,20 @@ mod win32 {
                     }
                 }
                 WM_NCPAINT | WM_ERASEBKGND | WM_NCACTIVATE => {
-                    // 无边框窗口完全由自绘/GPU 表面绘制：拦截 WM_NCPAINT/WM_ERASEBKGND，
-                    // 并在 WM_NCACTIVATE 时传入 LPARAM(-1) 阻止非客户区 GDI 重绘。
-                    let lock_mica = metrics.lock_mica_active.load(Ordering::Acquire);
-                    match super::resolve_subclass_nc_action(msg, wparam.0, lock_mica) {
+                    // 无边框窗口完全由自绘/GPU 表面绘制：
+                    // - WM_NCPAINT / WM_ERASEBKGND 直接返回拦截，避免 GDI 擦除与非客户区绘制；
+                    // - WM_NCACTIVATE 统一直接返回 LRESULT(1)（TRUE），绝不向 DefSubclassProc 透传，
+                    //   既阻止非客户区绘制残留又正常放行前后台焦点切换。
+                    match super::resolve_subclass_nc_action(msg) {
                         super::SubclassNcAction::Return(code) => LRESULT(code),
-                        super::SubclassNcAction::DefSubclass {
-                            wparam: next_wparam,
-                            lparam: next_lparam,
-                        } => DefSubclassProc(hwnd, msg, WPARAM(next_wparam), LPARAM(next_lparam)),
                         super::SubclassNcAction::Unhandled => {
                             DefSubclassProc(hwnd, msg, wparam, lparam)
                         }
                     }
                 }
+                WM_SETTEXT | WM_SETICON => pass_through_without_visible_style(hwnd, || unsafe {
+                    DefSubclassProc(hwnd, msg, wparam, lparam)
+                }),
                 WM_SHOWWINDOW => {
                     // 首次显示时重刷已启用的 DWM 后景扩展边距，避免显示前下发未生效。
                     if wparam.0 != 0
@@ -1165,7 +1185,6 @@ mod win32 {
     pub fn set_window_icon(hwnd: isize, icon: &crate::window::WindowIcon) -> bool {
         use ::windows::Win32::UI::WindowsAndMessaging::{
             GetSystemMetrics, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON, SendMessageW,
-            WM_SETICON,
         };
 
         if hwnd == 0 || icon.is_empty() {
@@ -1344,14 +1363,30 @@ pub fn apply_borderless_dwm(hwnd: isize) {
     }
 }
 
+/// Win32 窗口可见样式位（`WS_VISIBLE = 0x1000_0000`）。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const WS_VISIBLE_RAW: u32 = 0x1000_0000;
+
+/// 若窗口样式包含 `WS_VISIBLE`，返回临时剥离该位后的样式掩码；否则返回 `None`。
+///
+/// 用于无边框窗口处理 `WM_SETTEXT` / `WM_SETICON`：仅在窗口可见时临时剥离 `WS_VISIBLE`
+/// 以阻止 `DefWindowProcW` / `DefSubclassProc` 绕过 `WM_NCPAINT` 直接绘制经典标题栏文字或图标。
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn strip_ws_visible_for_nc_text_icon(style: u32) -> Option<u32> {
+    if (style & WS_VISIBLE_RAW) != 0 {
+        Some(style & !WS_VISIBLE_RAW)
+    } else {
+        None
+    }
+}
+
 /// 无边框子类化窗口过程对非客户区绘制/擦除/激活消息的处理决策。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum SubclassNcAction {
     /// 直接返回指定 `LRESULT`，不进入 `DefSubclassProc`。
     Return(isize),
-    /// 改写 `(wparam, lparam)` 后交由 `DefSubclassProc`（`WM_NCACTIVATE` 固定 `lparam = -1`）。
-    DefSubclass { wparam: usize, lparam: isize },
     /// 未命中非客户区拦截，由调用方继续处理。
     Unhandled,
 }
@@ -1359,19 +1394,13 @@ pub(crate) enum SubclassNcAction {
 /// 判定无边框子类化窗口过程对 `WM_NCPAINT` / `WM_ERASEBKGND` / `WM_NCACTIVATE` 的分发结果。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) const fn resolve_subclass_nc_action(
-    msg: u32,
-    wparam: usize,
-    lock_mica_active: bool,
-) -> SubclassNcAction {
+pub(crate) const fn resolve_subclass_nc_action(msg: u32) -> SubclassNcAction {
     // Win32 标准常量：WM_ERASEBKGND = 0x0014, WM_NCPAINT = 0x0085, WM_NCACTIVATE = 0x0086。
+    // 无边框子类化对 WM_NCACTIVATE 统一直接返回 TRUE (1)，绝不向 DefSubclassProc 透传，
+    // 消除外部宿主窗口复发经典标题栏 GDI 绘制残留的隐患。
     match msg {
         0x0085 => SubclassNcAction::Return(0),
-        0x0014 => SubclassNcAction::Return(1),
-        0x0086 => SubclassNcAction::DefSubclass {
-            wparam: if lock_mica_active { 1 } else { wparam },
-            lparam: -1,
-        },
+        0x0014 | 0x0086 => SubclassNcAction::Return(1),
         _ => SubclassNcAction::Unhandled,
     }
 }
@@ -1907,47 +1936,48 @@ mod tests {
         const WM_NCPAINT_RAW: u32 = 0x0085;
         const WM_NCACTIVATE_RAW: u32 = 0x0086;
 
-        // WM_NCPAINT 固定返回 0，WM_ERASEBKGND 固定返回 1（不受 Mica 锁定标志影响）。
-        for lock_mica in [false, true] {
-            assert_eq!(
-                resolve_subclass_nc_action(WM_NCPAINT_RAW, 0, lock_mica),
-                SubclassNcAction::Return(0)
-            );
-            assert_eq!(
-                resolve_subclass_nc_action(WM_ERASEBKGND_RAW, 1, lock_mica),
-                SubclassNcAction::Return(1)
-            );
-        }
-
-        // WM_NCACTIVATE 固定将 lparam 改写为 -1，且在未锁定 Mica 时保留原激活标志。
+        // WM_NCPAINT 固定返回 0，WM_ERASEBKGND 与 WM_NCACTIVATE 统一直接返回 TRUE (1)。
         assert_eq!(
-            resolve_subclass_nc_action(WM_NCACTIVATE_RAW, 0, false),
-            SubclassNcAction::DefSubclass {
-                wparam: 0,
-                lparam: -1,
-            }
+            resolve_subclass_nc_action(WM_NCPAINT_RAW),
+            SubclassNcAction::Return(0)
         );
         assert_eq!(
-            resolve_subclass_nc_action(WM_NCACTIVATE_RAW, 1, false),
-            SubclassNcAction::DefSubclass {
-                wparam: 1,
-                lparam: -1,
-            }
+            resolve_subclass_nc_action(WM_ERASEBKGND_RAW),
+            SubclassNcAction::Return(1)
         );
-        // 锁定 Mica 活跃态时强制 wparam = 1，同时仍保持 lparam = -1 禁绘 GDI 边框。
         assert_eq!(
-            resolve_subclass_nc_action(WM_NCACTIVATE_RAW, 0, true),
-            SubclassNcAction::DefSubclass {
-                wparam: 1,
-                lparam: -1,
-            }
+            resolve_subclass_nc_action(WM_NCACTIVATE_RAW),
+            SubclassNcAction::Return(1)
         );
 
         // 其他消息不命中非客户区拦截。
         assert_eq!(
-            resolve_subclass_nc_action(WM_PAINT_RAW, 0, false),
+            resolve_subclass_nc_action(WM_PAINT_RAW),
             SubclassNcAction::Unhandled
         );
+    }
+
+    #[test]
+    fn strip_ws_visible_for_nc_text_icon_only_strips_visible_bit() {
+        const BORDERLESS_STYLE: u32 = 0x00C7_0000;
+        let visible_style = BORDERLESS_STYLE | WS_VISIBLE_RAW;
+
+        assert_eq!(
+            strip_ws_visible_for_nc_text_icon(visible_style),
+            Some(BORDERLESS_STYLE),
+            "visible window style must have only WS_VISIBLE stripped"
+        );
+        assert_eq!(
+            strip_ws_visible_for_nc_text_icon(WS_VISIBLE_RAW),
+            Some(0),
+            "bare WS_VISIBLE must strip cleanly to zero"
+        );
+        assert_eq!(
+            strip_ws_visible_for_nc_text_icon(BORDERLESS_STYLE),
+            None,
+            "hidden window style without WS_VISIBLE must pass through without restyling"
+        );
+        assert_eq!(strip_ws_visible_for_nc_text_icon(0), None);
     }
 
     #[test]
@@ -1959,29 +1989,22 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn win32_subclass_nc_constants_match_action_resolver() {
-        use ::windows::Win32::UI::WindowsAndMessaging::{WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT};
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT, WS_VISIBLE,
+        };
 
         assert_eq!(
-            resolve_subclass_nc_action(WM_NCPAINT, 0, false),
+            resolve_subclass_nc_action(WM_NCPAINT),
             SubclassNcAction::Return(0)
         );
         assert_eq!(
-            resolve_subclass_nc_action(WM_ERASEBKGND, 0, false),
+            resolve_subclass_nc_action(WM_ERASEBKGND),
             SubclassNcAction::Return(1)
         );
         assert_eq!(
-            resolve_subclass_nc_action(WM_NCACTIVATE, 0, false),
-            SubclassNcAction::DefSubclass {
-                wparam: 0,
-                lparam: -1,
-            }
+            resolve_subclass_nc_action(WM_NCACTIVATE),
+            SubclassNcAction::Return(1)
         );
-        assert_eq!(
-            resolve_subclass_nc_action(WM_NCACTIVATE, 0, true),
-            SubclassNcAction::DefSubclass {
-                wparam: 1,
-                lparam: -1,
-            }
-        );
+        assert_eq!(WS_VISIBLE.0, WS_VISIBLE_RAW);
     }
 }
