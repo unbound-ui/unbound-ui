@@ -76,10 +76,57 @@ impl WidgetIcon {
     }
 }
 
-/// 将 [`WidgetIcon`] 转换为延迟图标绘制指令并追加至 `icons`（ADR-0078）。
-///
-/// - [`WidgetIcon::None`]：不追加指令；
-/// - [`WidgetIcon::Source`]：透传任意 [`IconSource`]，并附带 `Token::ACCENT` 强调色与禁用态。
+/// Default optical size (logical px) for bottom-right overlay badges on 16px icons.
+pub const ICON_BADGE_SIZE: f32 = 9.0;
+
+/// Compute the bottom-right overlay badge rect strictly contained within `icon_rect`.
+#[must_use]
+pub fn icon_badge_rect(icon_rect: Rect) -> Rect {
+    let side = ICON_BADGE_SIZE
+        .min(icon_rect.width().max(0.0))
+        .min(icon_rect.height().max(0.0));
+    Rect::new(
+        icon_rect.max().x - side,
+        icon_rect.max().y - side,
+        side,
+        side,
+    )
+}
+
+/// Emit a full-opacity (`1.0`) overlay badge at the bottom-right corner of `icon_rect`.
+pub fn push_icon_badge_command(
+    badge: Option<(FluentIcon, Option<Token>)>,
+    icon_rect: Rect,
+    default_color: Token,
+    disabled: bool,
+    z: u16,
+    icons: &mut Vec<IconDrawCommand>,
+) {
+    let Some((badge_icon, badge_color)) = badge else {
+        return;
+    };
+    let badge_rect = icon_badge_rect(icon_rect);
+    if badge_rect.width() <= 0.0 || badge_rect.height() <= 0.0 {
+        return;
+    }
+    let color = if disabled {
+        Token::TEXT_DISABLED
+    } else {
+        badge_color.unwrap_or(default_color)
+    };
+    icons.push(IconDrawCommand::centered(
+        IconSource::fluent(badge_icon),
+        badge_rect,
+        badge_rect.width(),
+        IconRenderOptions::new(color)
+            .with_accent(Token::ACCENT)
+            .with_opacity(1.0)
+            .with_disabled(disabled)
+            .with_z(z.saturating_add(1)),
+    ));
+}
+
+/// Convert a [`WidgetIcon`] into a deferred icon draw command with full opacity (`1.0`).
 pub fn push_widget_icon_command(
     icon: &WidgetIcon,
     container_rect: Rect,
@@ -89,11 +136,36 @@ pub fn push_widget_icon_command(
     z: u16,
     icons: &mut Vec<IconDrawCommand>,
 ) {
+    push_widget_icon_command_with_opacity(
+        icon,
+        container_rect,
+        optical_size,
+        color,
+        1.0,
+        disabled,
+        z,
+        icons,
+    );
+}
+
+/// Convert a [`WidgetIcon`] into a deferred icon draw command with explicit opacity in `0.0..=1.0`.
+#[allow(clippy::too_many_arguments)]
+pub fn push_widget_icon_command_with_opacity(
+    icon: &WidgetIcon,
+    container_rect: Rect,
+    optical_size: f32,
+    color: Token,
+    opacity: f32,
+    disabled: bool,
+    z: u16,
+    icons: &mut Vec<IconDrawCommand>,
+) {
     let WidgetIcon::Source(source) = icon else {
         return;
     };
     let options = IconRenderOptions::new(color)
         .with_accent(Token::ACCENT)
+        .with_opacity(opacity.clamp(0.0, 1.0))
         .with_disabled(disabled)
         .with_z(z);
     icons.push(IconDrawCommand::centered(
@@ -1190,5 +1262,38 @@ mod tests {
             offenders.is_empty(),
             "runtime widgets must not hardcode Segoe Fluent Icons: {offenders:?}"
         );
+    }
+
+    #[test]
+    fn push_widget_icon_with_opacity_and_badge_bounds() {
+        let icon_rect = Rect::new(20.0, 10.0, 16.0, 16.0);
+        let mut icons = Vec::new();
+        push_widget_icon_command_with_opacity(
+            &WidgetIcon::fluent(FluentIcon::Folder),
+            icon_rect,
+            16.0,
+            Token::TEXT_PRIMARY,
+            0.5,
+            false,
+            100,
+            &mut icons,
+        );
+        push_icon_badge_command(
+            Some((FluentIcon::Lock, Some(Token::ACCENT))),
+            icon_rect,
+            Token::TEXT_PRIMARY,
+            false,
+            100,
+            &mut icons,
+        );
+        assert_eq!(icons.len(), 2);
+        assert!((icons[0].options.opacity - 0.5).abs() < 0.001);
+        assert!((icons[1].options.opacity - 1.0).abs() < 0.001);
+        assert_eq!(icons[1].options.color, Token::ACCENT);
+        assert_eq!(icons[1].options.z, 101);
+        assert!(icons[1].rect.min().x >= icon_rect.min().x);
+        assert!(icons[1].rect.max().x <= icon_rect.max().x);
+        assert!(icons[1].rect.min().y >= icon_rect.min().y);
+        assert!(icons[1].rect.max().y <= icon_rect.max().y);
     }
 }

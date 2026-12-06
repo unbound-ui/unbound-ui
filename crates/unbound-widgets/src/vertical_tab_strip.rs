@@ -6,14 +6,17 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
+use unbound_icons::{IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
+use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::BackdropRequest;
-use crate::primitive::{curve_stroke, glyphs, instance, outlined, surface};
+use crate::primitive::{curve_stroke, glyphs_with_opacity, instance, outlined, surface};
 use crate::scroll::{PersistKey, ScrollPersistence, ScrollableArea};
+use crate::shell::icon_badge_rect;
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_SHELL_CORNER_RADIUS};
 use crate::workspace_chrome::{
     ColorGroupHeaderLayout, WorkspaceTabVisualItem, WorkspaceZLayer,
@@ -533,6 +536,7 @@ impl VerticalTabStripWidget {
         layer: u8,
         primitives: &mut Vec<GpuPrimitiveInstance>,
         payloads: &mut Vec<GpuPayload>,
+        icons: &mut Vec<IconDrawCommand>,
         hits: &mut Vec<HitRegion>,
         a11y_children: &mut Vec<(u64, A11yNode)>,
         focus_order: &mut Vec<u64>,
@@ -560,6 +564,7 @@ impl VerticalTabStripWidget {
                     600,
                     AlignX::Left,
                     Token::TEXT_PRIMARY,
+                    opacity,
                     z + 2,
                     primitives,
                     payloads,
@@ -642,6 +647,7 @@ impl VerticalTabStripWidget {
                     600,
                     AlignX::Left,
                     Token::TEXT_PRIMARY,
+                    opacity,
                     z + 3,
                     primitives,
                     payloads,
@@ -688,16 +694,58 @@ impl VerticalTabStripWidget {
             card.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity);
             primitives.push(card);
 
+            let item_opacity = (opacity * item.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+            let default_badge_color = if item.active {
+                Token::TEXT_PRIMARY
+            } else {
+                Token::TEXT_SECONDARY
+            };
+            if let Some((badge_icon, badge_color)) = item.icon_badge {
+                let anchor_rect = if !item.pinned && !layout.collapsed_mode {
+                    Rect::new(
+                        rect.origin.x + 8.0,
+                        rect.origin.y + (rect.size.y - 16.0).max(0.0) * 0.5,
+                        16.0_f32.min(rect.size.x.max(0.0)),
+                        16.0_f32.min(rect.size.y.max(0.0)),
+                    )
+                } else {
+                    let side = 16.0_f32.min(rect.size.x.max(0.0)).min(rect.size.y.max(0.0));
+                    Rect::new(
+                        rect.origin.x + (rect.size.x - side) * 0.5,
+                        rect.origin.y + (rect.size.y - side) * 0.5,
+                        side,
+                        side,
+                    )
+                };
+                let badge_rect = icon_badge_rect(anchor_rect);
+                if badge_rect.width() > 0.0 && badge_rect.height() > 0.0 {
+                    icons.push(IconDrawCommand::centered(
+                        IconSource::fluent(badge_icon),
+                        badge_rect,
+                        badge_rect.width(),
+                        IconRenderOptions::new(badge_color.unwrap_or(default_badge_color))
+                            .with_accent(Token::ACCENT)
+                            .with_opacity(opacity)
+                            .with_z(z + 4),
+                    ));
+                }
+            }
+
             if !item.pinned && !layout.collapsed_mode {
                 let text_right_pad = if layout.close_rects[idx].is_some() {
                     26.0
                 } else {
                     8.0
                 };
+                let text_left_pad = if item.icon_badge.is_some() {
+                    28.0
+                } else {
+                    10.0
+                };
                 let text_r = Rect::new(
-                    rect.origin.x + 10.0,
+                    rect.origin.x + text_left_pad,
                     rect.origin.y,
-                    (rect.size.x - 10.0 - text_right_pad).max(4.0),
+                    (rect.size.x - text_left_pad - text_right_pad).max(4.0),
                     rect.size.y,
                 );
                 emit_vertical_text(
@@ -707,17 +755,14 @@ impl VerticalTabStripWidget {
                     12.5,
                     400,
                     AlignX::Left,
-                    if item.active {
-                        Token::TEXT_PRIMARY
-                    } else {
-                        Token::TEXT_SECONDARY
-                    },
+                    default_badge_color,
+                    item_opacity,
                     z + 3,
                     primitives,
                     payloads,
                 );
             } else if !item.title.is_empty() {
-                // 固定标签或折叠态窄条：居中显示首字母紧凑图标提示。
+                // Pinned tile or collapsed rail: show centered initial glyph.
                 let initial: String = item.title.chars().take(1).collect();
                 emit_vertical_text(
                     ui_ctx,
@@ -727,6 +772,7 @@ impl VerticalTabStripWidget {
                     600,
                     AlignX::Center,
                     Token::TEXT_PRIMARY,
+                    item_opacity,
                     z + 3,
                     primitives,
                     payloads,
@@ -790,6 +836,7 @@ impl VerticalTabStripWidget {
                     AlignX::Left
                 },
                 Token::TEXT_SECONDARY,
+                opacity,
                 z + 3,
                 primitives,
                 payloads,
@@ -870,6 +917,7 @@ impl UiWidget for VerticalTabStripWidget {
 
         let mut primitives = Vec::new();
         let mut payloads = Vec::new();
+        let mut icons = Vec::new();
         let mut hits = Vec::new();
         let mut a11y_children = Vec::new();
         let mut focus_order = Vec::new();
@@ -896,6 +944,7 @@ impl UiWidget for VerticalTabStripWidget {
             BUTTON_LAYER,
             &mut primitives,
             &mut payloads,
+            &mut icons,
             &mut hits,
             &mut a11y_children,
             &mut focus_order,
@@ -904,6 +953,7 @@ impl UiWidget for VerticalTabStripWidget {
         let mut out = WidgetOutput {
             primitives,
             payloads,
+            icons,
             sub_hits: hits.into(),
             sub_a11y: a11y_children.into(),
             sub_focus_order: focus_order.into(),
@@ -936,6 +986,7 @@ impl UiWidget for VerticalTabStripWidget {
 
             let mut ov_primitives = Vec::new();
             let mut ov_payloads = Vec::new();
+            let mut ov_icons = Vec::new();
             let mut ov_hits = Vec::new();
             let mut ov_a11y = Vec::new();
             let mut ov_focus = Vec::new();
@@ -959,6 +1010,7 @@ impl UiWidget for VerticalTabStripWidget {
                 unbound_input::PORTAL_LAYER,
                 &mut ov_primitives,
                 &mut ov_payloads,
+                &mut ov_icons,
                 &mut ov_hits,
                 &mut ov_a11y,
                 &mut ov_focus,
@@ -967,6 +1019,7 @@ impl UiWidget for VerticalTabStripWidget {
             let mut overlay = OverlaySurface::popover(flyout_key, flyout_rect);
             overlay.primitives = ov_primitives;
             overlay.payloads = ov_payloads;
+            overlay.icons = ov_icons;
             overlay.hits = ov_hits.into();
             overlay.a11y = ov_a11y.into();
             overlay.focus_order = ov_focus.into();
@@ -988,13 +1041,14 @@ fn emit_vertical_text(
     weight: u16,
     align_x: AlignX,
     color: Token,
+    opacity: f32,
     z: u16,
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<unbound_gpu::data::GpuPayload>,
 ) {
     let shaped =
         ui_ctx.shape_line_ellipsized(text, rect, font_size, weight, align_x, AlignY::Middle);
-    glyphs(&shaped, color, z, primitives, payloads);
+    glyphs_with_opacity(&shaped, color, opacity, z, primitives, payloads);
 }
 
 fn rgba_surface(
@@ -1179,5 +1233,18 @@ mod tests {
                 .iter()
                 .any(|p| (p.size[1] - 2.0).abs() < 0.01 && p.size[0] > 100.0)
         );
+    }
+
+    #[test]
+    fn vertical_tab_item_opacity_and_icon_badge_propagate() {
+        let item = WorkspaceTabVisualItem::new(1, "Alpha")
+            .with_opacity(0.45)
+            .with_icon_badge(Some((unbound_icons::FluentIcon::Lock, Some(Token::ACCENT))));
+        assert!((item.opacity - 0.45).abs() < 0.001);
+        let widget = VerticalTabStripWidget::new(201, vec![item]);
+        let out = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 600.0));
+        assert_eq!(out.icons.len(), 1);
+        assert!((out.icons[0].options.opacity - 1.0).abs() < 0.001);
+        assert_eq!(out.icons[0].options.color, Token::ACCENT);
     }
 }

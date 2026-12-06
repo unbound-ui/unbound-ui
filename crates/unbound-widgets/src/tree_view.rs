@@ -9,10 +9,10 @@
 use accesskit::Role;
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{PrimType, SubElement};
 use unbound_gpu::GpuPrimitiveInstance;
-use unbound_input::{CursorKind, HitRegion, KeyDisplayDialect, Shape, ShortcutDisplaySpec};
+use unbound_gpu::data::{PrimType, SubElement};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+use unbound_input::{CursorKind, HitRegion, KeyDisplayDialect, Shape, ShortcutDisplaySpec};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -21,13 +21,13 @@ use unbound_world::virtualize::{TreeRow, VirtualTree, WindowUpdate};
 use crate::ergonomics::TextCtx;
 use crate::icon_renderer::IconDrawCommand;
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::primitive::{curve_stroke, focus_ring, glyphs, instance, outlined};
+use crate::primitive::{curve_stroke, focus_ring, glyphs_with_opacity, instance, outlined};
 use crate::scroll::{
-    emit_scrollbar, ScrollBarDesc, ScrollBarOutput, ScrollPointerEvent, ScrollState, ScrollViewDesc,
+    ScrollBarDesc, ScrollBarOutput, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };
-use crate::shell::{push_widget_icon_command, WidgetIcon};
+use crate::shell::{WidgetIcon, push_icon_badge_command, push_widget_icon_command_with_opacity};
 use crate::shortcut_hint::{
-    emit_shortcut_hint, emit_shortcut_hint_with_shaper, OverflowPolicy, ShortcutHintDesc,
+    OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint, emit_shortcut_hint_with_shaper,
 };
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::TextEditState;
@@ -73,21 +73,31 @@ pub const TREE_MIN_LABEL_WIDTH: f32 = 64.0;
 /// 左侧行文案与行尾快捷键提示之间的最小水平间距（逻辑像素）。
 const TREE_SHORTCUT_GAP: f32 = 8.0;
 
-/// 树形行节点级扩展展示选项（右侧尾缀图标槽、展开箭头显隐覆盖与行尾快捷键提示）。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+/// Per-row visual and interaction options for [`TreeViewState`].
+#[derive(Clone, Debug, PartialEq)]
 pub struct TreeRowOptions {
-    /// 可选右侧尾缀图标（例如固定快捷项的 [`FluentIcon::Pin`]）。
+    /// Optional trailing icon on the right side of the row (e.g. [`FluentIcon::Pin`]).
     pub trailing_icon: Option<FluentIcon>,
-    /// 是否强制隐藏该节点的展开/折叠箭头（即使 `has_children == true` 也不渲染 `>` 箭头与切换热区）。
+    /// Force-hide the expand/collapse chevron even when `has_children` is true.
     pub hide_expand_chevron: bool,
-    /// 可选行尾快捷键提示规格（默认 `None`，未设置时不渲染且不增加图元）。
+    /// Optional trailing shortcut hint specification.
     pub shortcut: Option<ShortcutDisplaySpec>,
-    /// 是否为当前上下文菜单目标行（用于在菜单打开期间保持目标行柔和保活高亮）。
+    /// Whether this row is the active context-menu target.
     pub context_target: bool,
+    /// Per-row content opacity (`0.0..=1.0`, default `1.0`) applied to leading icon and label.
+    pub opacity: f32,
+    /// Optional bottom-right overlay badge rendered over the 16px leading icon at full opacity (`1.0`).
+    pub icon_badge: Option<(FluentIcon, Option<Token>)>,
+}
+
+impl Default for TreeRowOptions {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TreeRowOptions {
-    /// 创建默认行选项（无尾缀图标、不隐藏展开箭头、无行尾快捷键、非上下文目标行）。
+    /// Create default row options (`opacity: 1.0`, no badge/trailing icon/shortcut).
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -95,6 +105,8 @@ impl TreeRowOptions {
             hide_expand_chevron: false,
             shortcut: None,
             context_target: false,
+            opacity: 1.0,
+            icon_badge: None,
         }
     }
 
@@ -119,10 +131,24 @@ impl TreeRowOptions {
         self
     }
 
-    /// 配置该行是否为当前上下文菜单目标行（保活高亮）。
+    /// Configure whether this row is the active context-menu target.
     #[must_use]
     pub const fn with_context_target(mut self, context_target: bool) -> Self {
         self.context_target = context_target;
+        self
+    }
+
+    /// Configure per-row content opacity (`0.0..=1.0`) for the leading icon and label text.
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Configure an optional bottom-right overlay badge for the leading icon.
+    #[must_use]
+    pub const fn with_icon_badge(mut self, badge: Option<(FluentIcon, Option<Token>)>) -> Self {
+        self.icon_badge = badge;
         self
     }
 }
@@ -319,9 +345,13 @@ pub struct TreeViewState {
     pub pending_events: Vec<TreeViewEvent>,
     /// 按 `occurrence_key` 索引的行前置图标表。
     pub row_icons: FxHashMap<u64, TreeRowIcon>,
-    /// 按 `occurrence_key` 索引的行右侧尾缀图标表（例如固定项的 [`FluentIcon::Pin`]）。
+    /// Per-row trailing icons indexed by `occurrence_key`.
     pub row_trailing_icons: FxHashMap<u64, FluentIcon>,
-    /// 按 `occurrence_key` 索引的行尾快捷键提示规格表。
+    /// Per-row content opacity (`0.0..=1.0`) indexed by `occurrence_key`.
+    pub row_opacities: FxHashMap<u64, f32>,
+    /// Per-row bottom-right leading icon overlay badges indexed by `occurrence_key`.
+    pub row_icon_badges: FxHashMap<u64, (FluentIcon, Option<Token>)>,
+    /// Per-row trailing shortcut hints indexed by `occurrence_key`.
     pub row_shortcuts: FxHashMap<u64, ShortcutDisplaySpec>,
     /// 强制隐藏展开/折叠箭头的出现键集合。
     row_hidden_chevrons: FxHashSet<u64>,
@@ -362,6 +392,8 @@ impl TreeViewState {
             pending_events: Vec::new(),
             row_icons: FxHashMap::default(),
             row_trailing_icons: FxHashMap::default(),
+            row_opacities: FxHashMap::default(),
+            row_icon_badges: FxHashMap::default(),
             row_shortcuts: FxHashMap::default(),
             row_hidden_chevrons: FxHashSet::default(),
             row_labels: FxHashMap::default(),
@@ -462,7 +494,45 @@ impl TreeViewState {
         self.context_target
     }
 
-    /// 汇总指定行的节点级扩展展示选项（右侧尾缀图标、展开箭头显隐覆盖、行尾快捷键与上下文目标保活态）。
+    /// Set or reset per-row content opacity (`0.0..=1.0`) for `occurrence_key`.
+    pub fn set_row_opacity(&mut self, occurrence_key: u64, opacity: f32) {
+        let clamped = opacity.clamp(0.0, 1.0);
+        if (clamped - 1.0).abs() <= f32::EPSILON {
+            self.row_opacities.remove(&occurrence_key);
+        } else {
+            self.row_opacities.insert(occurrence_key, clamped);
+        }
+    }
+
+    /// Query per-row content opacity for `occurrence_key` (defaults to `1.0`).
+    #[must_use]
+    pub fn row_opacity(&self, occurrence_key: u64) -> f32 {
+        self.row_opacities
+            .get(&occurrence_key)
+            .copied()
+            .unwrap_or(1.0)
+    }
+
+    /// Set or clear the bottom-right leading icon overlay badge for `occurrence_key`.
+    pub fn set_row_icon_badge(
+        &mut self,
+        occurrence_key: u64,
+        badge: Option<(FluentIcon, Option<Token>)>,
+    ) {
+        if let Some(badge) = badge {
+            self.row_icon_badges.insert(occurrence_key, badge);
+        } else {
+            self.row_icon_badges.remove(&occurrence_key);
+        }
+    }
+
+    /// Query the bottom-right leading icon overlay badge for `occurrence_key`.
+    #[must_use]
+    pub fn row_icon_badge(&self, occurrence_key: u64) -> Option<(FluentIcon, Option<Token>)> {
+        self.row_icon_badges.get(&occurrence_key).copied()
+    }
+
+    /// Collect all per-row display options for `occurrence_key`.
     #[must_use]
     pub fn row_options(&self, occurrence_key: u64) -> TreeRowOptions {
         TreeRowOptions {
@@ -470,6 +540,8 @@ impl TreeViewState {
             hide_expand_chevron: self.is_row_expand_chevron_hidden(occurrence_key),
             shortcut: self.row_shortcut(occurrence_key).cloned(),
             context_target: self.context_target == Some(occurrence_key),
+            opacity: self.row_opacity(occurrence_key),
+            icon_badge: self.row_icon_badge(occurrence_key),
         }
     }
 
@@ -1610,15 +1682,27 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     };
     let mut icons = Vec::new();
     let has_icon = icon != TreeRowIcon::None;
-    push_widget_icon_command(
+    let row_opacity = options.opacity.clamp(0.0, 1.0);
+    push_widget_icon_command_with_opacity(
         &icon,
         icon_rect,
         TREE_ICON_SIZE,
         icon_color,
+        row_opacity,
         disabled,
         row_z,
         &mut icons,
     );
+    if has_icon {
+        push_icon_badge_command(
+            options.icon_badge,
+            icon_rect,
+            icon_color,
+            disabled,
+            row_z,
+            &mut icons,
+        );
+    }
 
     if let Some(trailing_icon) = options.trailing_icon {
         let trailing_rect = tree_row_trailing_icon_rect(rect);
@@ -1685,7 +1769,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         }
     }
 
-    glyphs(
+    glyphs_with_opacity(
         label,
         if disabled {
             Token::TEXT_DISABLED
@@ -1694,6 +1778,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         } else {
             tokens.text
         },
+        row_opacity,
         row_z,
         &mut primitives,
         &mut payloads,
@@ -1972,10 +2057,12 @@ mod tests {
             &[],
             tokens,
         );
-        assert!(normal_out
-            .sub_hits
-            .iter()
-            .any(|h| h.node == tree_toggle_node(rows[1].row.id)));
+        assert!(
+            normal_out
+                .sub_hits
+                .iter()
+                .any(|h| h.node == tree_toggle_node(rows[1].row.id))
+        );
         assert_eq!(
             normal_out.a11y.as_ref().and_then(|a| a.expanded),
             Some(false)
@@ -2281,10 +2368,12 @@ mod tests {
             &[],
             TreeViewTokens::navigation_pane(),
         );
-        assert!(tex_out
-            .icons
-            .iter()
-            .any(|c| c.source == IconSource::external_texture(77)));
+        assert!(
+            tex_out
+                .icons
+                .iter()
+                .any(|c| c.source == IconSource::external_texture(77))
+        );
     }
 
     #[test]
@@ -2722,8 +2811,8 @@ mod tests {
     #[test]
     fn tree_view_overlay_scrollbar_emits_only_on_overflow_and_supports_drag_and_paging() {
         use crate::scroll::{
-            scrollbar_thumb_node, scrollbar_track_node, ScrollbarAxis, SCROLLBAR_THUMB_IDLE_WIDTH,
-            SCROLLBAR_THUMB_WIDTH,
+            SCROLLBAR_THUMB_IDLE_WIDTH, SCROLLBAR_THUMB_WIDTH, ScrollbarAxis, scrollbar_thumb_node,
+            scrollbar_track_node,
         };
 
         let desc = TreeViewDesc::new(Rect::new(10.0, 20.0, 240.0, 180.0));
@@ -2744,14 +2833,18 @@ mod tests {
         assert_eq!(idle_bar.hits.len(), 2);
         assert_eq!(idle_bar.output.primitives[0].opacity(), 0.0);
         assert!((idle_bar.output.primitives[1].size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
-        assert!(idle_bar
-            .hits
-            .iter()
-            .any(|h| h.node == scrollbar_thumb_node(50, ScrollbarAxis::Vertical)));
-        assert!(idle_bar
-            .hits
-            .iter()
-            .any(|h| h.node == scrollbar_track_node(50, ScrollbarAxis::Vertical)));
+        assert!(
+            idle_bar
+                .hits
+                .iter()
+                .any(|h| h.node == scrollbar_thumb_node(50, ScrollbarAxis::Vertical))
+        );
+        assert!(
+            idle_bar
+                .hits
+                .iter()
+                .any(|h| h.node == scrollbar_track_node(50, ScrollbarAxis::Vertical))
+        );
         let track_rect = idle_bar.track_rect.expect("overflowing track rect");
         assert!(desc.rect.contains_rect(&track_rect));
 
@@ -2764,8 +2857,10 @@ mod tests {
 
         // 点击滑块下方轨道翻页。
         let track_bottom_click = Vec2::new(track_rect.center().x, track_rect.max().y - 4.0);
-        assert!(tall_state
-            .reduce_scrollbar_pointer(&desc, ScrollPointerEvent::Press(track_bottom_click)));
+        assert!(
+            tall_state
+                .reduce_scrollbar_pointer(&desc, ScrollPointerEvent::Press(track_bottom_click))
+        );
         assert!(tall_state.scroll.target().y > 0.0);
 
         // 拖拽滑块更新偏移量。
@@ -3020,5 +3115,65 @@ mod tests {
         assert_eq!(dis_bg.fill_token_or_uv, u32::from(tokens.row.raw()));
         assert_eq!(dis_bg.border_token_or_tex, u32::from(Token::NONE.raw()));
         assert_eq!(dis_bg.border_width, 0);
+    }
+
+    #[test]
+    fn tree_row_opacity_and_icon_badge_propagate_and_stay_in_bounds() {
+        let mut state = TreeViewState::new(28.0);
+        assert!((state.row_opacity(1) - 1.0).abs() < 0.001);
+        assert_eq!(state.row_icon_badge(1), None);
+
+        state.set_row_opacity(1, 0.55);
+        state.set_row_icon_badge(1, Some((FluentIcon::Lock, Some(Token::ACCENT))));
+        state.set_row_trailing_icon(1, Some(FluentIcon::Pin));
+        let opts = state.row_options(1);
+        assert!((opts.opacity - 0.55).abs() < 0.001);
+        assert_eq!(
+            opts.icon_badge,
+            Some((FluentIcon::Lock, Some(Token::ACCENT)))
+        );
+
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 200.0));
+        let row = TreeViewRow {
+            row: TreeRow::new(1, 0, false),
+            item: 0,
+            rect: Rect::new(0.0, 0.0, 260.0, 28.0),
+        };
+        let label = [GlyphQuad {
+            rect: Rect::new(50.0, 6.0, 12.0, 14.0),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            msdf: false,
+            color: false,
+            phase: 0,
+        }];
+        let out = emit_tree_row_with_options(
+            &desc,
+            &row,
+            TreeRowIcon::fluent(FluentIcon::Folder),
+            opts,
+            false,
+            ControlState::default(),
+            &label,
+            TreeViewTokens::standard(),
+        );
+        // Leading icon + overlay badge + trailing pin icon.
+        assert_eq!(out.icons.len(), 3);
+        let leading = &out.icons[0];
+        let badge = &out.icons[1];
+        let trailing = &out.icons[2];
+        assert!((leading.options.opacity - 0.55).abs() < 0.001);
+        assert!((badge.options.opacity - 1.0).abs() < 0.001);
+        assert_eq!(badge.options.color, Token::ACCENT);
+        assert!(badge.rect.min().x >= leading.rect.min().x);
+        assert!(badge.rect.max().x <= leading.rect.max().x);
+        assert!(badge.rect.max().x < trailing.rect.min().x);
+
+        let glyph_prim = out
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Glyph)
+            .expect("label glyph primitive");
+        assert!((glyph_prim.opacity() - 0.55).abs() < 0.02);
     }
 }

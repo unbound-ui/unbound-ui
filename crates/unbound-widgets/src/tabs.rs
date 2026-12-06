@@ -7,17 +7,18 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_anim::Spring;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{
-    concave_corner_with_opacity, curve_stroke, focus_ring, glyphs, instance, outlined, surface,
+    concave_corner_with_opacity, curve_stroke, focus_ring, glyphs_with_opacity, instance, outlined,
+    surface,
 };
-use crate::shell::{WidgetIcon, push_widget_icon_command};
+use crate::shell::{WidgetIcon, push_icon_badge_command, push_widget_icon_command_with_opacity};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -226,12 +227,16 @@ pub struct TabItem {
     pub closable: bool,
     /// 是否为固定标签页（固定标签不展示关闭按钮）。
     pub pinned: bool,
-    /// 可选悬停提示文案（常用于展示完整路径或长标题）。
+    /// Optional hover tooltip text.
     pub tooltip: Option<String>,
+    /// Per-tab content opacity (`0.0..=1.0`, default `1.0`) applied to leading icon and title.
+    pub opacity: f32,
+    /// Optional bottom-right overlay badge rendered over the leading icon at full opacity (`1.0`).
+    pub icon_badge: Option<(FluentIcon, Option<Token>)>,
 }
 
 impl TabItem {
-    /// 创建可关闭的标签页。
+    /// Create a closable tab with default opacity `1.0` and no icon badge.
     #[must_use]
     pub fn new(id: u64, title: impl Into<String>) -> Self {
         Self {
@@ -242,6 +247,8 @@ impl TabItem {
             closable: true,
             pinned: false,
             tooltip: None,
+            opacity: 1.0,
+            icon_badge: None,
         }
     }
 
@@ -286,10 +293,24 @@ impl TabItem {
         self
     }
 
-    /// 设置悬停提示文案。
+    /// Set optional hover tooltip text.
     #[must_use]
     pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {
         self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    /// Configure per-tab content opacity (`0.0..=1.0`) for the leading icon and title.
+    #[must_use]
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
+    /// Configure an optional bottom-right overlay badge for the leading icon.
+    #[must_use]
+    pub const fn with_icon_badge(mut self, badge: Option<(FluentIcon, Option<Token>)>) -> Self {
+        self.icon_badge = badge;
         self
     }
 }
@@ -1380,20 +1401,39 @@ pub fn emit_tab(
     };
 
     let mut icons = Vec::new();
+    let item_opacity = item.opacity.clamp(0.0, 1.0);
     let effective_icon = item.effective_icon();
     if let Some(icon_r) = desc.icon_rect(index, state.scroll_x) {
-        push_widget_icon_command(
+        push_widget_icon_command_with_opacity(
             &effective_icon,
             icon_r,
             16.0,
             text_token,
+            item_opacity,
             disabled,
             desc.z,
             &mut icons,
         );
+        if effective_icon != WidgetIcon::None {
+            push_icon_badge_command(
+                item.icon_badge,
+                icon_r,
+                text_token,
+                disabled,
+                desc.z,
+                &mut icons,
+            );
+        }
     }
 
-    glyphs(label, text_token, desc.z, &mut primitives, &mut payloads);
+    glyphs_with_opacity(
+        label,
+        text_token,
+        item_opacity,
+        desc.z,
+        &mut primitives,
+        &mut payloads,
+    );
     primitives.push(focus_ring(
         rect.inflate(1.0),
         2.0,
@@ -2383,10 +2423,7 @@ mod tests {
         let state = TabsState::new(0);
         let tokens = TabsTokens::standard();
         let out = emit_tab(&desc, &state, 0, ControlState::default(), &[], tokens);
-        let cmd = out
-            .icons
-            .first()
-            .expect("tab external icon draw command");
+        let cmd = out.icons.first().expect("tab external icon draw command");
         assert_eq!(cmd.source, IconSource::external_texture(52));
         assert_eq!(cmd.options.size, Some(16.0));
         assert!(!cmd.options.disabled);
@@ -2677,5 +2714,46 @@ mod tests {
             }
         }
         assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+    }
+
+    #[test]
+    fn tab_item_opacity_and_icon_badge_propagate() {
+        let tab = TabItem::new(1, "Work")
+            .with_icon(FluentIcon::Folder)
+            .with_opacity(0.5)
+            .with_icon_badge(Some((FluentIcon::Lock, Some(Token::ACCENT))));
+        assert!((tab.opacity - 0.5).abs() < 0.001);
+
+        let desc =
+            TabsDesc::new(Rect::new(0.0, 0.0, 400.0, TAB_STRIP_HEIGHT), &[]).with_items(vec![tab]);
+        let state = TabsState::default();
+        let label = [GlyphQuad {
+            rect: Rect::new(40.0, 12.0, 10.0, 12.0),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            msdf: false,
+            color: false,
+            phase: 0,
+        }];
+        let out = emit_tab(
+            &desc,
+            &state,
+            0,
+            ControlState::default(),
+            &label,
+            TabsTokens::standard(),
+        );
+        assert_eq!(out.icons.len(), 2);
+        assert!((out.icons[0].options.opacity - 0.5).abs() < 0.001);
+        assert!((out.icons[1].options.opacity - 1.0).abs() < 0.001);
+        assert!(out.icons[1].rect.min().x >= out.icons[0].rect.min().x);
+        assert!(out.icons[1].rect.max().x <= out.icons[0].rect.max().x);
+
+        let glyph = out
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == PrimType::Glyph)
+            .expect("tab glyph");
+        assert!((glyph.opacity() - 0.5).abs() < 0.02);
     }
 }
