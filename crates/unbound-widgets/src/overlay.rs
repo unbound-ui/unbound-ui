@@ -1117,6 +1117,8 @@ pub struct OverlayEntry {
     pub anchor_clipped: bool,
     /// 是否显式请求使用原生弹出窗宿主（默认 `false`，仅在越出主窗口客户区时自动启用）。
     pub prefer_native_popup: bool,
+    /// 可选父级浮层节点 ID（用于嵌套浮层层级排序保证与多层级联外部关闭）。
+    pub parent_overlay: Option<u64>,
 }
 
 impl OverlayEntry {
@@ -1131,6 +1133,7 @@ impl OverlayEntry {
             focus_scope: Vec::new(),
             anchor_clipped: false,
             prefer_native_popup: false,
+            parent_overlay: None,
         }
     }
 
@@ -1145,6 +1148,7 @@ impl OverlayEntry {
             focus_scope: Vec::new(),
             anchor_clipped: false,
             prefer_native_popup: false,
+            parent_overlay: None,
         }
     }
 
@@ -1159,6 +1163,7 @@ impl OverlayEntry {
             focus_scope: Vec::new(),
             anchor_clipped: false,
             prefer_native_popup: false,
+            parent_overlay: None,
         }
     }
 
@@ -1173,6 +1178,7 @@ impl OverlayEntry {
             focus_scope,
             anchor_clipped: false,
             prefer_native_popup: false,
+            parent_overlay: None,
         }
     }
 
@@ -1189,6 +1195,13 @@ impl OverlayEntry {
         self.prefer_native_popup = prefer;
         self
     }
+
+    /// 绑定父级浮层节点 ID，确保当前子浮层在排序键与渲染层级上严格位于父浮层之上。
+    #[must_use]
+    pub const fn with_parent_overlay(mut self, parent: u64) -> Self {
+        self.parent_overlay = Some(parent);
+        self
+    }
 }
 
 /// 弹窗栈。
@@ -1199,7 +1212,9 @@ impl OverlayEntry {
 #[derive(Clone, Debug, Default)]
 pub struct OverlayStack {
     entries: Vec<OverlayEntry>,
-    order: u32,
+    /// 与 `entries` 一一对应的单调递增入栈序号（避免所有条目共享全局序号导致排序键碰撞）。
+    entry_orders: Vec<u64>,
+    next_order: u64,
 }
 
 impl OverlayStack {
@@ -1210,17 +1225,18 @@ impl OverlayStack {
 
     /// 推入浮层并返回其排序键。
     ///
-    /// 若栈中已存在同 `node` 条目，则原地更新该条目并保持原索引与栈长不变，
+    /// 若栈中已存在同 `node` 条目，则原地更新该条目并保持原入栈序号与栈长不变，
     /// 避免声明式逐帧重建导致浮层栈与 Z 序持续膨胀。
     pub fn push(&mut self, entry: OverlayEntry) -> u64 {
         if let Some(index) = self.entries.iter().position(|e| e.node == entry.node) {
             self.entries[index] = entry;
-            return self.sort_key(index, self.order);
+            return self.key_of_index(index);
         }
-        self.order = self.order.wrapping_add(1);
-        let order = self.order;
+        self.next_order = self.next_order.wrapping_add(1);
+        let order = self.next_order;
         self.entries.push(entry);
-        self.sort_key(self.entries.len() - 1, order)
+        self.entry_orders.push(order);
+        self.key_of_index(self.entries.len() - 1)
     }
 
     /// 当前实际可见的最顶层条目。
@@ -1278,7 +1294,17 @@ impl OverlayStack {
     /// 按节点移除一个浮层，返回其此前是否打开。
     pub fn close(&mut self, node: u64) -> bool {
         let before = self.entries.len();
-        self.entries.retain(|entry| entry.node != node);
+        let mut idx = 0usize;
+        while idx < self.entries.len() {
+            if self.entries[idx].node == node {
+                self.entries.remove(idx);
+                if idx < self.entry_orders.len() {
+                    self.entry_orders.remove(idx);
+                }
+            } else {
+                idx += 1;
+            }
+        }
         before != self.entries.len()
     }
 
@@ -1316,15 +1342,57 @@ impl OverlayStack {
         Some(node)
     }
 
+    /// 处理多层级联外部点击：从栈顶向下连续关闭所有未包含 `point` 的可轻关闭浮层，
+    /// 直到遇到第一个包含 `point` 的交互式浮层或 `Modal` 为止。
+    ///
+    /// `OverlayKind::Tooltip` 不会截断下层 `Popover` / `Menu` 的级联轻关闭。
+    pub fn close_outside_cascade(&mut self, point: Vec2) -> Vec<u64> {
+        let mut closed = Vec::new();
+        while let Some(top_idx) = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| !entry.anchor_clipped)
+            .max_by_key(|(idx, _)| self.key_of_index(*idx))
+            .map(|(idx, _)| idx)
+        {
+            let entry = &self.entries[top_idx];
+            if entry.kind == OverlayKind::Tooltip {
+                let node = entry.node;
+                let _ = self.close(node);
+                closed.push(node);
+                continue;
+            }
+            if !entry.kind.light_dismiss() || entry.bounds.contains_point(point) {
+                break;
+            }
+            let node = entry.node;
+            let _ = self.close(node);
+            closed.push(node);
+        }
+        closed
+    }
+
     /// 移除锚点已不存在的浮层。
     ///
     /// 每帧重建场景后运行一次：触发器被移除时，其弹窗（及焦点陷阱）必须一并移除。
     pub fn prune_anchors(&mut self, mut valid: impl FnMut(u64) -> bool) -> usize {
         let before = self.entries.len();
-        self.entries.retain(|entry| match entry.anchor {
-            Some(anchor) => valid(anchor),
-            None => true,
-        });
+        let mut idx = 0usize;
+        while idx < self.entries.len() {
+            let keep = match self.entries[idx].anchor {
+                Some(anchor) => valid(anchor),
+                None => true,
+            };
+            if keep {
+                idx += 1;
+            } else {
+                self.entries.remove(idx);
+                if idx < self.entry_orders.len() {
+                    self.entry_orders.remove(idx);
+                }
+            }
+        }
         before - self.entries.len()
     }
 
@@ -1344,22 +1412,293 @@ impl OverlayStack {
         (order as u64) << 8
     }
 
-    /// 条目的完整排序键（渲染层优先）。
+    #[must_use]
+    const fn pass_layer_rank(layer: PassLayer) -> u64 {
+        match layer {
+            PassLayer::Canvas => 0,
+            PassLayer::Ui => 1,
+            PassLayer::Overlay => 2,
+            PassLayer::Modal => 3,
+            PassLayer::Debug => 255,
+        }
+    }
+
+    /// 计算 `index` 条目结合 `parent_overlay` 链的有效渲染层、有效单调序号与嵌套深度，
+    /// 保证子浮层沿祖先链继承最大 `PassLayer` 且排序键严格大于其父浮层。
+    #[must_use]
+    fn effective_order_and_depth(&self, index: usize) -> (u64, u64, u8) {
+        const MAX_PARENT_CHAIN: usize = 16;
+        let own_order = self
+            .entry_orders
+            .get(index)
+            .copied()
+            .unwrap_or(index as u64 + 1);
+        let Some(entry) = self.entries.get(index) else {
+            return (0, own_order, 0);
+        };
+        let mut effective_layer = Self::pass_layer_rank(entry.kind.layer());
+        // 收集从当前节点向上的父链索引，随后自顶向下累积保证子节点严格大于父节点。
+        let mut chain = [0usize; MAX_PARENT_CHAIN];
+        let mut chain_len = 0usize;
+        let mut cur_parent = entry.parent_overlay;
+        while let Some(parent_node) = cur_parent {
+            if chain_len >= MAX_PARENT_CHAIN {
+                break;
+            }
+            let Some(parent_idx) = self.entries.iter().position(|e| e.node == parent_node) else {
+                break;
+            };
+            if parent_idx == index || chain[..chain_len].contains(&parent_idx) {
+                break;
+            }
+            chain[chain_len] = parent_idx;
+            chain_len += 1;
+            cur_parent = self.entries[parent_idx].parent_overlay;
+        }
+        let mut effective = 0u64;
+        for &anc_idx in chain[..chain_len].iter().rev() {
+            let anc_layer = Self::pass_layer_rank(self.entries[anc_idx].kind.layer());
+            effective_layer = effective_layer.max(anc_layer);
+            let anc_order = self
+                .entry_orders
+                .get(anc_idx)
+                .copied()
+                .unwrap_or(anc_idx as u64 + 1);
+            effective = anc_order.max(effective.saturating_add(1));
+        }
+        let final_order = if chain_len == 0 {
+            own_order
+        } else {
+            own_order.max(effective.saturating_add(1))
+        };
+        let depth = u8::try_from(chain_len).unwrap_or(u8::MAX);
+        (effective_layer, final_order, depth)
+    }
+
+    #[must_use]
+    fn key_of_index(&self, index: usize) -> u64 {
+        if self.entries.get(index).is_none() {
+            return 0;
+        }
+        let (effective_layer, effective_order, depth) = self.effective_order_and_depth(index);
+        (effective_layer << 56)
+            | ((effective_order & 0x0000_FFFF_FFFF_FFFF) << 8)
+            | u64::from(depth)
+    }
+
+    /// 条目的完整排序键（渲染层优先，其次按独立入栈序号与 `parent_overlay` 链单调递增）。
     #[must_use]
     pub fn key_of(&self, entry: &OverlayEntry) -> u64 {
         let index = self
             .entries
             .iter()
             .position(|candidate| core::ptr::eq(candidate, entry))
+            .or_else(|| {
+                self.entries
+                    .iter()
+                    .position(|candidate| candidate.node == entry.node)
+            })
             .unwrap_or(0);
-        let layer = match entry.kind.layer() {
-            PassLayer::Canvas => 0u64,
-            PassLayer::Ui => 1,
-            PassLayer::Overlay => 2,
-            PassLayer::Modal => 3,
-            PassLayer::Debug => 255,
+        self.key_of_index(index)
+    }
+}
+
+/// 嵌套悬停二级浮层离开安全区后的默认关闭宽限期（毫秒）。
+pub const DEFAULT_NESTED_HOVER_GRACE_MS: u64 = 120;
+
+/// 嵌套悬停二级浮层触发区与弹层间安全桥接走廊容差（逻辑像素）。
+pub const NESTED_HOVER_BRIDGE_TOLERANCE: f32 = 6.0;
+
+/// 计算连接触发区 `trigger_rect` 与二级浮层 `popover_rect` 之间微小间隙的安全走廊矩形（含 6px 容差），
+/// 防止鼠标穿过 4px 间距时瞬时掉出触发闪烁。
+#[must_use]
+pub fn nested_hover_bridge_rect(trigger_rect: Rect, popover_rect: Rect) -> Rect {
+    if trigger_rect.is_empty() || popover_rect.is_empty() {
+        return Rect::ZERO;
+    }
+    let tol = NESTED_HOVER_BRIDGE_TOLERANCE;
+    if popover_rect.max().y <= trigger_rect.origin.y {
+        // 二级弹层位于触发区上方。
+        let min_x = trigger_rect.origin.x.min(popover_rect.origin.x) - tol;
+        let max_x = trigger_rect.max().x.max(popover_rect.max().x) + tol;
+        let min_y = popover_rect.max().y - tol;
+        let max_y = trigger_rect.origin.y + tol;
+        Rect::new(
+            min_x,
+            min_y,
+            (max_x - min_x).max(0.0),
+            (max_y - min_y).max(0.0),
+        )
+    } else if trigger_rect.max().y <= popover_rect.origin.y {
+        // 二级弹层位于触发区下方。
+        let min_x = trigger_rect.origin.x.min(popover_rect.origin.x) - tol;
+        let max_x = trigger_rect.max().x.max(popover_rect.max().x) + tol;
+        let min_y = trigger_rect.max().y - tol;
+        let max_y = popover_rect.origin.y + tol;
+        Rect::new(
+            min_x,
+            min_y,
+            (max_x - min_x).max(0.0),
+            (max_y - min_y).max(0.0),
+        )
+    } else if popover_rect.max().x <= trigger_rect.origin.x {
+        // 二级弹层位于触发区左侧。
+        let min_x = popover_rect.max().x - tol;
+        let max_x = trigger_rect.origin.x + tol;
+        let min_y = trigger_rect.origin.y.min(popover_rect.origin.y) - tol;
+        let max_y = trigger_rect.max().y.max(popover_rect.max().y) + tol;
+        Rect::new(
+            min_x,
+            min_y,
+            (max_x - min_x).max(0.0),
+            (max_y - min_y).max(0.0),
+        )
+    } else if trigger_rect.max().x <= popover_rect.origin.x {
+        // 二级弹层位于触发区右侧。
+        let min_x = trigger_rect.max().x - tol;
+        let max_x = popover_rect.origin.x + tol;
+        let min_y = trigger_rect.origin.y.min(popover_rect.origin.y) - tol;
+        let max_y = trigger_rect.max().y.max(popover_rect.max().y) + tol;
+        Rect::new(
+            min_x,
+            min_y,
+            (max_x - min_x).max(0.0),
+            (max_y - min_y).max(0.0),
+        )
+    } else {
+        Rect::ZERO
+    }
+}
+
+/// 通用零闪烁嵌套悬停二级浮层状态机。
+///
+/// 在触发图标与二级弹层之间维护安全桥接走廊及关闭宽限期，确保指针穿过微小间隙时绝不误关闭或闪烁。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct NestedHoverPopoverState {
+    /// 二级悬停弹层当前是否处于打开状态。
+    pub open: bool,
+    /// 触发图标或触发按钮矩形。
+    pub trigger_rect: Rect,
+    /// 二级浮层外框矩形。
+    pub popover_rect: Rect,
+    /// 指针当前是否悬停在触发区内。
+    pub hover_on_trigger: bool,
+    /// 指针当前是否悬停在二级浮层内。
+    pub hover_on_popover: bool,
+    /// 离开安全区后计划关闭的截止时间戳（毫秒）。
+    pub close_deadline_ms: Option<u64>,
+    /// 离开安全区后的关闭宽限期（毫秒，默认 `120`）。
+    pub grace_ms: u64,
+}
+
+impl Default for NestedHoverPopoverState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NestedHoverPopoverState {
+    /// 创建默认关闭的零闪烁嵌套悬停状态机（默认宽限期 `120ms`）。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            open: false,
+            trigger_rect: Rect::ZERO,
+            popover_rect: Rect::ZERO,
+            hover_on_trigger: false,
+            hover_on_popover: false,
+            close_deadline_ms: None,
+            grace_ms: DEFAULT_NESTED_HOVER_GRACE_MS,
+        }
+    }
+
+    /// 更新触发区与二级浮层几何矩形。
+    pub fn set_geometry(&mut self, trigger_rect: Rect, popover_rect: Rect) {
+        self.trigger_rect = trigger_rect;
+        self.popover_rect = popover_rect;
+    }
+
+    /// 判断点 `pos` 是否落入当前悬停安全区。
+    ///
+    /// 未打开时仅判断 `trigger_rect`；已打开时覆盖 `trigger_rect`、`popover_rect`
+    /// 以及两者之间的安全桥接走廊。
+    #[must_use]
+    pub fn contains_point(&self, pos: Vec2) -> bool {
+        let in_trigger = !self.trigger_rect.is_empty() && self.trigger_rect.contains_point(pos);
+        if !self.open {
+            return in_trigger;
+        }
+        let in_popover = !self.popover_rect.is_empty() && self.popover_rect.contains_point(pos);
+        if in_trigger || in_popover {
+            return true;
+        }
+        let bridge = nested_hover_bridge_rect(self.trigger_rect, self.popover_rect);
+        !bridge.is_empty() && bridge.contains_point(pos)
+    }
+
+    /// 按当前指针坐标与时间戳推进悬停状态机，返回 `open` 是否发生变化。
+    pub fn update_pointer(&mut self, pos: Vec2, now_ms: u64) -> bool {
+        let was_open = self.open;
+        let in_trigger = !self.trigger_rect.is_empty() && self.trigger_rect.contains_point(pos);
+        self.hover_on_trigger = in_trigger;
+        if in_trigger {
+            self.open = true;
+            self.close_deadline_ms = None;
+            self.hover_on_popover =
+                !self.popover_rect.is_empty() && self.popover_rect.contains_point(pos);
+            return self.open != was_open;
+        }
+        if self.open && self.contains_point(pos) {
+            self.hover_on_popover =
+                !self.popover_rect.is_empty() && self.popover_rect.contains_point(pos);
+            self.close_deadline_ms = None;
+            return false;
+        }
+        self.hover_on_popover = false;
+        if self.open {
+            if self.grace_ms == 0 {
+                self.open = false;
+                self.close_deadline_ms = None;
+            } else {
+                match self.close_deadline_ms {
+                    None => {
+                        self.close_deadline_ms = Some(now_ms.saturating_add(self.grace_ms));
+                    }
+                    Some(deadline) if now_ms >= deadline => {
+                        self.open = false;
+                        self.close_deadline_ms = None;
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        self.open != was_open
+    }
+
+    /// 按单调时间戳驱动宽限期到期检查，超时关闭时返回 `true`。
+    pub fn tick(&mut self, now_ms: u64) -> bool {
+        if !self.open {
+            return false;
+        }
+        let Some(deadline) = self.close_deadline_ms else {
+            return false;
         };
-        (layer << 56) | self.sort_key(index, self.order)
+        if now_ms >= deadline {
+            self.open = false;
+            self.hover_on_trigger = false;
+            self.hover_on_popover = false;
+            self.close_deadline_ms = None;
+            return true;
+        }
+        false
+    }
+
+    /// 强制关闭二级悬停浮层并清空宽限期计时。
+    pub fn close(&mut self) {
+        self.open = false;
+        self.hover_on_trigger = false;
+        self.hover_on_popover = false;
+        self.close_deadline_ms = None;
     }
 }
 
@@ -2210,5 +2549,112 @@ mod tests {
         assert!((placed.rect.height() - 164.0).abs() < 1e-3);
         assert!(placed.rect.origin.y >= 8.0 - 1e-3);
         assert!(placed.rect.max().y <= viewport.max().y - 8.0 + 1e-3);
+    }
+
+    #[test]
+    fn overlay_stack_parent_overlay_strictly_orders_child_above_parent() {
+        let mut stack = OverlayStack::new();
+        // 即便子浮层先于父浮层入栈，绑定 parent_overlay 后其排序键也必须严格大于父浮层。
+        stack.push(
+            OverlayEntry::popover(20, 1, Rect::new(200.0, 100.0, 120.0, 80.0))
+                .with_parent_overlay(10),
+        );
+        stack.push(OverlayEntry::menu(
+            10,
+            1,
+            Rect::new(20.0, 20.0, 240.0, 180.0),
+        ));
+
+        let parent_key = stack.key_of(&stack.entries()[1]);
+        let child_key = stack.key_of(&stack.entries()[0]);
+        assert!(
+            child_key > parent_key,
+            "child overlay key ({child_key}) must be strictly greater than parent ({parent_key})"
+        );
+        assert_eq!(stack.top().map(|e| e.node), Some(20));
+    }
+
+    #[test]
+    fn overlay_stack_close_outside_cascade_handles_nested_layers_tooltip_and_modal() {
+        let layer1 = Rect::new(20.0, 20.0, 240.0, 180.0);
+        let layer2 = Rect::new(264.0, 120.0, 180.0, 100.0);
+
+        let mut stack = OverlayStack::new();
+        stack.push(OverlayEntry::popover(1, 100, layer1));
+        stack.push(OverlayEntry::popover(2, 1, layer2).with_parent_overlay(1));
+
+        // 1. 点击 Layer 2 内部：两层均不关闭。
+        assert!(
+            stack
+                .close_outside_cascade(Vec2::new(300.0, 150.0))
+                .is_empty()
+        );
+        assert!(stack.contains(1));
+        assert!(stack.contains(2));
+
+        // 2. 点击 Layer 1 内部（但在 Layer 2 外部）：只关闭 Layer 2，保留 Layer 1。
+        assert_eq!(stack.close_outside_cascade(Vec2::new(50.0, 50.0)), vec![2]);
+        assert!(stack.contains(1));
+        assert!(!stack.contains(2));
+
+        // 3. 重新推入 Layer 2 与顶层 Tooltip，点击完全外部：三层一次性级联关闭。
+        stack.push(OverlayEntry::popover(2, 1, layer2).with_parent_overlay(1));
+        stack.push(OverlayEntry::tooltip(
+            3,
+            2,
+            Rect::new(400.0, 400.0, 100.0, 28.0),
+        ));
+        assert_eq!(
+            stack.close_outside_cascade(Vec2::new(450.0, 410.0)),
+            vec![3, 2, 1]
+        );
+        assert!(stack.is_empty());
+
+        // 4. 存在 Modal 底座时，外部点击级联至 Modal 即止，不关闭 Modal。
+        stack.push(OverlayEntry::modal(10, layer1, vec![101]));
+        stack.push(OverlayEntry::popover(11, 101, layer2).with_parent_overlay(10));
+        assert_eq!(
+            stack.close_outside_cascade(Vec2::new(800.0, 600.0)),
+            vec![11]
+        );
+        assert!(stack.contains(10));
+        assert!(!stack.contains(11));
+    }
+
+    #[test]
+    fn nested_hover_popover_state_keeps_open_across_bridge_gap_and_closes_after_grace() {
+        let trigger = Rect::new(260.0, 220.0, 28.0, 28.0);
+        let popover = Rect::new(120.0, 116.0, 168.0, 100.0); // 与 trigger 存在 4px 垂直间隙 (216..220)
+
+        let mut hover = NestedHoverPopoverState::new();
+        hover.set_geometry(trigger, popover);
+
+        // 1. 悬停触发图标：立即展开。
+        assert!(hover.update_pointer(trigger.center(), 1000));
+        assert!(hover.open);
+        assert!(hover.hover_on_trigger);
+
+        // 2. 穿过 4px 垂直间隙（安全桥接区）：保持展开且不启动关闭计时。
+        let gap_point = Vec2::new(trigger.center().x, 218.0);
+        assert!(hover.contains_point(gap_point));
+        assert!(!hover.update_pointer(gap_point, 1016));
+        assert!(hover.open);
+        assert_eq!(hover.close_deadline_ms, None);
+
+        // 3. 移入二级弹层：保持展开。
+        assert!(!hover.update_pointer(popover.center(), 1032));
+        assert!(hover.open);
+        assert!(hover.hover_on_popover);
+
+        // 4. 移出两者安全区：宽限期内保持打开，到期后通过 tick 自动关闭。
+        let outside = Vec2::new(10.0, 10.0);
+        assert!(!hover.update_pointer(outside, 1100));
+        assert!(hover.open);
+        assert_eq!(hover.close_deadline_ms, Some(1220));
+        assert!(!hover.tick(1200));
+        assert!(hover.open);
+        assert!(hover.tick(1220));
+        assert!(!hover.open);
+        assert_eq!(hover.close_deadline_ms, None);
     }
 }

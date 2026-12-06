@@ -27,6 +27,7 @@ pub mod drag_hud;
 pub mod draw_list;
 pub mod ergonomics;
 pub mod icon_renderer;
+pub mod input_dropdown;
 pub mod inventory;
 pub mod marquee;
 pub mod primitive;
@@ -783,10 +784,11 @@ pub use address_bar::{
     BreadcrumbDropdownItem, BreadcrumbDropdownLayout, PathSegment, SearchIconPlacement,
     SegmentLayout, address_bar_breadcrumb_dropdown_overlay_key, address_bar_dropdown_overlay_key,
     address_bar_owns_node, address_bar_sub_node, compute_layout, compute_text_edit_visual,
-    emit_address_bar, emit_address_bar_chrome, emit_address_bar_dropdown_text_layer,
-    emit_address_bar_dropdown_text_overlay, emit_address_bar_text_layer,
-    emit_address_bar_with_dropdown, emit_address_bar_with_visual, resolve_address_bar_segment_hit,
-    resolve_address_bar_sub_node,
+    emit_address_bar, emit_address_bar_chrome, emit_address_bar_chrome_with_shaper,
+    emit_address_bar_dropdown_text_layer, emit_address_bar_dropdown_text_overlay,
+    emit_address_bar_text_layer, emit_address_bar_with_dropdown,
+    emit_address_bar_with_dropdown_and_shaper, emit_address_bar_with_visual,
+    resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
 };
 pub use copy_button::{
     COPY_FEEDBACK_DURATION_MS, CopyButtonDesc, CopyButtonState, ReadOnlyInputDesc,
@@ -1143,6 +1145,20 @@ pub use image::{
     ImageWidget, NinePatchDesc, ObjectFit, ResolvedImage, emit_image, emit_image_with_assets,
     emit_nine_patch, fit_image,
 };
+pub use input_dropdown::{
+    INPUT_DROPDOWN_BODY_FONT_SIZE, INPUT_DROPDOWN_CAPTION_FONT_SIZE,
+    INPUT_DROPDOWN_DEFAULT_MAX_HEIGHT, INPUT_DROPDOWN_DEFAULT_MAX_VISIBLE_ROWS,
+    INPUT_DROPDOWN_DEFAULT_ROW_HEIGHT, INPUT_DROPDOWN_FOOTER_DIVIDER_HEIGHT,
+    INPUT_DROPDOWN_FOOTER_HEIGHT, INPUT_DROPDOWN_INDICATOR_HEIGHT, INPUT_DROPDOWN_INDICATOR_RADIUS,
+    INPUT_DROPDOWN_INDICATOR_WIDTH, INPUT_DROPDOWN_KEYBOARD_BUTTON_SIZE, INPUT_DROPDOWN_PADDING,
+    INPUT_DROPDOWN_POPOVER_SHADOW, INPUT_DROPDOWN_ROW_RADIUS, InputDropdownDesc,
+    InputDropdownFooter, InputDropdownItem, InputDropdownLayout, InputDropdownShortcutItem,
+    InputDropdownState, InputDropdownStyle, compute_input_dropdown_footer_height,
+    compute_input_dropdown_layout, compute_shortcut_popover_rect, emit_input_dropdown,
+    emit_input_dropdown_footer_and_popover_with_shaper, emit_input_dropdown_row_highlight,
+    emit_input_dropdown_with_shaper, input_dropdown_keyboard_node, input_dropdown_overlay_key,
+    input_dropdown_row_node, input_dropdown_scroll_node, input_dropdown_shortcut_popover_key,
+};
 pub use marquee::{
     DEFAULT_MARQUEE_THRESHOLD_DP, FLUENT_MARQUEE_BORDER_WIDTH_DP, FLUENT_MARQUEE_CORNER_RADIUS_DP,
     FLUENT_MARQUEE_FILL_ALPHA, MarqueeMode, MarqueePhase, MarqueeSession, emit_marquee_overlay,
@@ -1202,10 +1218,12 @@ pub use number_input::{
 pub use overlay::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, ACRYLIC_SURFACE_GLAZE_OPACITY,
     ANCHORED_FLYOUT_DEFAULT_BLUR, ANCHORED_FLYOUT_DEFAULT_SURFACE_OPACITY, AcrylicPreset,
-    AnchoredFlyoutFrame, AnchoredFlyoutStyle, BackdropRequest, FixedRowVirtualWindow, OverlayEntry,
+    AnchoredFlyoutFrame, AnchoredFlyoutStyle, BackdropRequest, DEFAULT_NESTED_HOVER_GRACE_MS,
+    FixedRowVirtualWindow, NESTED_HOVER_BRIDGE_TOLERANCE, NestedHoverPopoverState, OverlayEntry,
     OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind, OverlayLayerKind, OverlayStack,
     PlacedPopup, Placement, PopupPlacement, TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives,
-    place_adaptive_popup, place_anchored_popup, place_combo_popup, place_tooltip_in_window,
+    nested_hover_bridge_rect, place_adaptive_popup, place_anchored_popup, place_combo_popup,
+    place_tooltip_in_window,
 };
 pub use pagination::{PaginationDesc, PaginationState, PaginationStyle, emit_pagination};
 pub use pin_input::{PinInputDesc, PinInputState, emit_pin_input};
@@ -1266,8 +1284,9 @@ pub use search_box::{
     SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode, SearchBoxOutcome,
     SearchBoxState, SearchBoxVisual, SearchHistoryEntry, SearchItem, SearchItemKind,
     SearchSelectionMode, SearchSource, SearchVisibility, build_search_row_rich_text,
-    emit_search_box, reduce_search_box, search_box_clear_node, search_box_history_delete_node,
-    search_box_overlay_key, search_box_row_node, search_box_scroll_node,
+    emit_search_box, emit_search_box_with_shaper, reduce_search_box, search_box_clear_node,
+    search_box_history_delete_node, search_box_overlay_key, search_box_row_node,
+    search_box_scroll_node,
 };
 pub use segmented::{SegmentedDesc, SegmentedTokens};
 pub use select::{SelectDesc, SelectState, SelectWidget, emit_select};
@@ -1709,6 +1728,8 @@ pub struct OverlaySurface {
     pub backdrop: Option<crate::overlay::BackdropRequest>,
     /// 是否自动以 `bounds` 作为浮层内 `CLIP_NONE` 图元与热区的自裁剪边界（默认 `true`）。
     pub clip_to_bounds: bool,
+    /// 浮层嵌套层级（`0` 为常规一级浮层，`>= 1` 为二级及以上嵌套弹层，抬升至 `TOP_MOST` Z 域与 `PORTAL_LAYER + nested_level`）。
+    pub nested_level: u8,
 }
 
 impl Default for OverlaySurface {
@@ -1726,6 +1747,7 @@ impl Default for OverlaySurface {
             focus_order: smallvec::SmallVec::new(),
             backdrop: None,
             clip_to_bounds: true,
+            nested_level: 0,
         }
     }
 }
@@ -1753,6 +1775,22 @@ impl OverlaySurface {
     #[must_use]
     pub fn popover(key: u64, bounds: Rect) -> Self {
         Self::new(key, crate::overlay::OverlayKind::Popover, bounds)
+    }
+
+    /// 创建二级嵌套弹板浮层表面（分配高于常规 `Popover`/`Menu` 的 `TOP_MOST` Z 域与 `PORTAL_LAYER + 1` 命中层，
+    /// 防止一级浮层抢占悬停引发闪烁）。
+    #[must_use]
+    pub fn nested_popover(key: u64, bounds: Rect) -> Self {
+        let mut surface = Self::new(key, crate::overlay::OverlayKind::Popover, bounds);
+        surface.nested_level = 1;
+        surface
+    }
+
+    /// 显式设置浮层嵌套层级（`0` 为常规一级，`>= 1` 抬升至更高 Z 域与门户命中层）。
+    #[must_use]
+    pub const fn with_nested_level(mut self, nested_level: u8) -> Self {
+        self.nested_level = nested_level;
+        self
     }
 
     /// 创建模态对话框类浮层表面（落入 [`ZBand::Modal`]）。
@@ -1895,6 +1933,7 @@ impl OverlaySurface {
             focus_order,
             backdrop: None,
             clip_to_bounds: true,
+            nested_level: 0,
         }
     }
 
@@ -3006,14 +3045,31 @@ impl SceneCollector {
         self.overlay_z_alloc.get(&overlay_key).copied()
     }
 
-    /// 按语义类别与稳定键为浮层表面分配（或复用）符合 [`ZBand`] 契约的绝对深度基准。
-    fn allocate_overlay_z(&mut self, overlay_key: u64, kind: crate::overlay::OverlayKind) -> u16 {
+    /// 按语义类别、嵌套层级与稳定键为浮层表面分配（或复用）符合 [`ZBand`] 契约的绝对深度基准。
+    fn allocate_overlay_z(
+        &mut self,
+        overlay_key: u64,
+        kind: crate::overlay::OverlayKind,
+        nested_level: u8,
+    ) -> u16 {
         if overlay_key != 0 {
             if let Some(&existing) = self.overlay_z_alloc.get(&overlay_key) {
                 return existing;
             }
         }
         let z = match kind {
+            crate::overlay::OverlayKind::Menu | crate::overlay::OverlayKind::Popover
+                if nested_level > 0 =>
+            {
+                let slot = self.next_topmost_slot;
+                self.next_topmost_slot = self.next_topmost_slot.saturating_add(1);
+                let nested_offset = u16::from(nested_level.saturating_sub(1))
+                    .saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE);
+                unbound_abi::ZBand::TOP_MOST_BASE
+                    .saturating_add(nested_offset)
+                    .saturating_add(slot.saturating_mul(unbound_abi::ZBand::TOP_MOST_STRIDE))
+                    .min(unbound_abi::ZBand::TOP_MOST_MAX.saturating_sub(100))
+            }
             crate::overlay::OverlayKind::Menu | crate::overlay::OverlayKind::Popover => {
                 let slot = self.next_popup_slot;
                 self.next_popup_slot = self.next_popup_slot.saturating_add(1);
@@ -3060,7 +3116,7 @@ impl SceneCollector {
         active_transform: Option<(u32, unbound_math::Affine2)>,
         active_opacity: f32,
     ) -> u16 {
-        let overlay_z = self.allocate_overlay_z(overlay.key, overlay.kind);
+        let overlay_z = self.allocate_overlay_z(overlay.key, overlay.kind, overlay.nested_level);
 
         // 1. 屏幕空间锚定：若存在祖先变换，仅按锚点平移到屏幕空间并保持 `transform_idx = 0`（避免缩放扭曲弹层）。
         let delta = if let Some((_, affine)) = active_transform {
@@ -3169,7 +3225,9 @@ impl SceneCollector {
                     None => ClipRect::new(overlay.bounds),
                 });
             }
-            hit.layer = unbound_input::PORTAL_LAYER;
+            hit.layer = unbound_input::PORTAL_LAYER
+                .saturating_add(overlay.nested_level)
+                .min(unbound_input::DEBUG_LAYER.saturating_sub(1));
             hit.z = u32::from(overlay_z).saturating_add(hit.z);
             self.hit_owners.push((hit.node, owner_key));
             self.regions.push(hit);

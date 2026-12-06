@@ -39,6 +39,7 @@ fn main() {
         "draw_list",
         "ergonomics",
         "icon_renderer",
+        "input_dropdown",
         "inventory",
         "marquee",
         "primitive",
