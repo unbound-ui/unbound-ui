@@ -489,7 +489,7 @@ mod semantic_region_tests {
     #[test]
     fn ui_canvas_registers_semantic_regions_without_emitting_gpu_primitives() {
         let mut text = TextSystem::new();
-        let mut atlas = IconAtlas::new(256, 256);
+        let mut atlas = IconAtlas::new();
         let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
         canvas.register_semantic_region(
             SemanticRegion::new(

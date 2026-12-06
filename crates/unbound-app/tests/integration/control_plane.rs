@@ -1174,7 +1174,7 @@ impl Application for PrimitivesTestApp {
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
         use accesskit::Role;
         use unbound_abi::RawNodeDesc;
-        use unbound_app::{SemanticIntent, SemanticRegion, SemanticRegionSpace};
+        use unbound_app::prelude::{SemanticIntent, SemanticRegion, SemanticRegionSpace};
 
         // 1. 可悬停并触发 Grab 光标的交互节点
         let grab_rect = Rect::new(24.0, 24.0, 160.0, 44.0);
