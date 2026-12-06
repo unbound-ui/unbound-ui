@@ -1334,6 +1334,7 @@ impl Renderer {
             frame_count,
         );
         self.sync_lut_slot(frame_slot)?;
+        self.pipelines.sync_atlas_bindings(&self.gpu);
         {
             let gpu = &self.gpu;
             // SAFETY: 命令缓冲区归本渲染器独占，且前序提交围栏已等待完成。
@@ -2549,6 +2550,14 @@ impl Renderer {
     #[must_use]
     pub fn tile_atlas_vram_bytes(&self) -> u64 {
         self.tile_atlas.vram_bytes()
+    }
+
+    /// 当前已安装的同步字形/图像图集（`AtlasSet`）已分配页占用的估算显存字节数。
+    #[must_use]
+    pub fn atlas_vram_bytes(&self) -> u64 {
+        self.atlases
+            .as_ref()
+            .map_or(0, |atlases| atlases.vram_bytes())
     }
 
     /// 当前渲染器各 Staging 上传环（瞬态环、瓦片图集、BC7、视频与同步图集）持有的宿主可见缓冲总字节数。
