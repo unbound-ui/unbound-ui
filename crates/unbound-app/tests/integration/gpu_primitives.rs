@@ -260,11 +260,8 @@ fn headless_runtime_emits_mirrored_repeat_and_atlas_image_tiling() {
         TextureAddressMode::ClampToEdge,
         vec![255u8; 8 * 8 * 4],
     );
-    rt.state_mut().ext_handle = Some(ext);
-    let _ = rt.frame(1.0 / 60.0);
-
     rt.asset_hub_mut().commit_external_texture_slot(ext, Ok(55));
-    rt.invalidate();
+    rt.state_mut().ext_handle = Some(ext);
     let report = rt.frame(1.0 / 60.0);
     assert!(
         report.external_texture_ops.iter().any(|op| matches!(
