@@ -770,7 +770,7 @@ struct WaylandState {
     dnd_enter_surface_id: Option<u32>,
     dnd_offer_has_uri_list: bool,
     dnd_last_pos: Option<(f32, f32)>,
-    dnd_last_hover_state: Option<(Option<(f32, f32)>, Modifiers)>,
+    dnd_last_hover_state: Option<crate::drag_bridge::DragHoverSnapshot>,
 
     seat: Option<wl_seat::WlSeat>,
     themed_pointer: Option<ThemedPointer>,

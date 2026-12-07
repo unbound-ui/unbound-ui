@@ -974,10 +974,13 @@ pub const fn modifiers_from_ole_key_state(
     }
 }
 
+/// 单次拖拽悬停采样的逻辑坐标与修饰键快照，用于 `DragOver` 节流去重。
+pub type DragHoverSnapshot = (Option<(f32, f32)>, crate::window::Modifiers);
+
 /// 判断连续 `DragOver` 采样与上次派发相比是否坐标与修饰键均未实质变化，用于节流去重避免高频刷屏。
 #[must_use]
 pub fn should_dedup_drag_hover(
-    last: Option<(Option<(f32, f32)>, crate::window::Modifiers)>,
+    last: Option<DragHoverSnapshot>,
     pos: Option<(f32, f32)>,
     modifiers: crate::window::Modifiers,
 ) -> bool {
@@ -1506,7 +1509,7 @@ mod win32 {
         hwnd: HWND,
         sink: Box<dyn InboundDropSink>,
         hovering_payload: RefCell<Option<PlatformDragPayload>>,
-        last_hover_state: RefCell<Option<(Option<(f32, f32)>, crate::window::Modifiers)>>,
+        last_hover_state: RefCell<Option<super::DragHoverSnapshot>>,
     }
 
     impl IDropTarget_Impl for NativeOleDropTarget_Impl {

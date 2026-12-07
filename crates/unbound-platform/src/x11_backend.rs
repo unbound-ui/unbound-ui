@@ -1263,7 +1263,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     let mut exit_requested = false;
     let mut xdnd_source_window: Option<X11WindowId> = None;
     let mut xdnd_last_pos: Option<(f32, f32)> = None;
-    let mut xdnd_last_hover_state: Option<(Option<(f32, f32)>, Modifiers)> = None;
+    let mut xdnd_last_hover_state: Option<crate::drag_bridge::DragHoverSnapshot> = None;
     let mut cursor_cache = X11CursorCache::new(&conn);
     let mut active_resize: Option<X11ActiveResize> = None;
 
