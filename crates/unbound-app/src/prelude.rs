@@ -217,7 +217,7 @@ pub use unbound_widgets::{
     CONTEXT_MENU_ITEM_HEIGHT, Command, CommandPaletteDesc, CommandPaletteState,
     CommandPaletteTokens, ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuService,
     ContextMenuState, DockNode, DockPane, DockState, DockTab, DockTokens, DockTree, DockZone,
-    ImageDesc, ImageSource, MENU_ICON_SIZE, MENU_ITEM_RADIUS, MENU_PANEL_PADDING,
+    FixedVirtualList, ImageDesc, ImageSource, MENU_ICON_SIZE, MENU_ITEM_RADIUS, MENU_PANEL_PADDING,
     MENU_SEPARATOR_HEIGHT, MenuComposer, MenuContribution, MenuContributor, MenuDesc,
     MenuInteraction, MenuItem, MenuItemId, MenuItemRenderRow, MenuSection, MenuState, MinimapDesc,
     MinimapItem, MinimapState, ObjectFit, PopoverDesc, PopoverOutput, SegmentOption, SessionToken,

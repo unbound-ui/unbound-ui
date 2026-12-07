@@ -15,14 +15,196 @@
 //! 十万行累积的浮点误差也远低于一个物理像素。
 //!
 
+use std::ops::Range;
+
+use unbound_abi::Edges;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::WidgetOutput;
 use crate::primitive::{glyphs, surface};
 use crate::scroll::ScrollViewDesc;
-use crate::WidgetOutput;
+
+/// 固定行高虚拟列表的 O(1) 零堆分配几何模型。
+///
+/// 当列表所有条目共享相同高度与间距时，无需维护前缀和数组或树状结构，
+/// 通过常数时间算术即可计算内容总高度、可见索引区间、单行矩形与程序化滚动目标偏移。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FixedVirtualList {
+    count: usize,
+    row_height: f32,
+    gap: f32,
+    padding: Edges,
+}
+
+impl FixedVirtualList {
+    /// 创建包含 `count` 个条目、统一行高为 `row_height` 的固定行高虚拟列表。
+    #[must_use]
+    pub fn new(count: usize, row_height: f32) -> Self {
+        Self {
+            count,
+            row_height: row_height.max(1.0),
+            gap: 0.0,
+            padding: Edges::ZERO,
+        }
+    }
+
+    /// 设置相邻行之间的纵向间距（逻辑像素，负值将钳制为 `0.0`）。
+    #[must_use]
+    pub fn with_gap(mut self, gap: f32) -> Self {
+        self.gap = gap.max(0.0);
+        self
+    }
+
+    /// 设置内容区四边内边距（逻辑像素，负边将钳制为 `0.0`）。
+    #[must_use]
+    pub fn with_padding(mut self, padding: Edges) -> Self {
+        self.padding = Edges {
+            left: padding.left.max(0.0),
+            top: padding.top.max(0.0),
+            right: padding.right.max(0.0),
+            bottom: padding.bottom.max(0.0),
+        };
+        self
+    }
+
+    /// 列表总条目数。
+    #[must_use]
+    pub const fn count(&self) -> usize {
+        self.count
+    }
+
+    /// 列表是否为空。
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// 单行高度（逻辑像素）。
+    #[must_use]
+    pub const fn row_height(&self) -> f32 {
+        self.row_height
+    }
+
+    /// 行间距（逻辑像素）。
+    #[must_use]
+    pub const fn gap(&self) -> f32 {
+        self.gap
+    }
+
+    /// 内容区四边内边距（逻辑像素）。
+    #[must_use]
+    pub const fn padding(&self) -> Edges {
+        self.padding
+    }
+
+    /// 单行步长（行高 + 行间距）。
+    #[must_use]
+    pub fn stride(&self) -> f32 {
+        self.row_height.max(1.0) + self.gap.max(0.0)
+    }
+
+    /// 内容区总高度（逻辑像素）。
+    ///
+    /// 空列表返回 `padding.top + padding.bottom`；
+    /// 非空列表返回 `padding.top + padding.bottom + count * row_height + (count - 1) * gap`。
+    #[must_use]
+    pub fn total_height(&self) -> f32 {
+        let vertical_padding = self.padding.top + self.padding.bottom;
+        if self.count == 0 {
+            return vertical_padding;
+        }
+        let row_h = self.row_height.max(1.0);
+        let gap = self.gap.max(0.0);
+        vertical_padding + (self.count as f32) * row_h + ((self.count - 1) as f32) * gap
+    }
+
+    /// 计算与视口 `[scroll_y, scroll_y + viewport_height)` 相交的可见索引区间（含上下 `overscan` 行）。
+    #[must_use]
+    pub fn visible_range(
+        &self,
+        scroll_y: f32,
+        viewport_height: f32,
+        overscan: usize,
+    ) -> Range<usize> {
+        if self.count == 0 || !viewport_height.is_finite() || viewport_height <= 0.0 {
+            return 0..0;
+        }
+        let scroll_y = if scroll_y.is_finite() {
+            scroll_y.max(0.0)
+        } else {
+            0.0
+        };
+        let row_h = self.row_height.max(1.0);
+        let stride = self.stride();
+
+        let rel_bottom = scroll_y + viewport_height - self.padding.top;
+        if rel_bottom <= 0.0 {
+            return 0..0;
+        }
+
+        let rel_top = scroll_y - self.padding.top;
+        let raw_start = if rel_top <= 0.0 {
+            0
+        } else {
+            let start_f = (rel_top / stride).floor();
+            if start_f >= self.count as f32 {
+                return 0..0;
+            }
+            let idx = start_f.max(0.0) as usize;
+            let rem = rel_top - (idx as f32) * stride;
+            if rem >= row_h { idx + 1 } else { idx }
+        };
+        if raw_start >= self.count {
+            return 0..0;
+        }
+
+        let end_f = (rel_bottom / stride).ceil();
+        let raw_end = if end_f >= self.count as f32 {
+            self.count
+        } else {
+            end_f.max(0.0) as usize
+        };
+        if raw_end == 0 {
+            return 0..0;
+        }
+
+        let start = raw_start.saturating_sub(overscan);
+        let end = raw_end.saturating_add(overscan).min(self.count);
+        if start < end { start..end } else { 0..0 }
+    }
+
+    /// 计算指定索引条目在内容区坐标系下的布局矩形。
+    #[must_use]
+    pub fn item_rect(&self, index: usize, viewport_width: f32) -> Rect {
+        let x = self.padding.left;
+        let y = self.padding.top + (index as f32) * self.stride();
+        let w = (viewport_width - self.padding.left - self.padding.right).max(0.0);
+        let h = self.row_height.max(1.0);
+        Rect::new(x, y, w, h)
+    }
+
+    /// 计算将指定索引条目垂直居中于视口时的目标 `scroll_y`（钳制在合法滚动范围内）。
+    #[must_use]
+    pub fn scroll_offset_for_index(&self, index: usize, viewport_height: f32) -> f32 {
+        if self.count == 0 {
+            return 0.0;
+        }
+        let vh = if viewport_height.is_finite() {
+            viewport_height.max(0.0)
+        } else {
+            0.0
+        };
+        let clamped_index = index.min(self.count - 1);
+        let item_top = self.padding.top + (clamped_index as f32) * self.stride();
+        let item_center = item_top + self.row_height.max(1.0) * 0.5;
+        let centered = item_center - vh * 0.5;
+        let max_scroll = (self.total_height() - vh).max(0.0);
+        centered.clamp(0.0, max_scroll)
+    }
+}
 
 /// 可变高度列表的可见切片。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -449,5 +631,83 @@ mod tests {
         );
         assert_eq!(output.primitives.len(), 3);
         assert!(output.a11y.is_none());
+    }
+
+    #[test]
+    fn fixed_virtual_list_empty_and_single_item_geometry() {
+        let empty = FixedVirtualList::new(0, 32.0)
+            .with_gap(8.0)
+            .with_padding(Edges::trbl(10.0, 12.0, 14.0, 16.0));
+        assert_eq!(empty.count(), 0);
+        assert!(empty.is_empty());
+        assert_eq!(empty.row_height(), 32.0);
+        assert_eq!(empty.gap(), 8.0);
+        assert_eq!(empty.stride(), 40.0);
+        assert_eq!(empty.padding(), Edges::trbl(10.0, 12.0, 14.0, 16.0));
+        assert_eq!(empty.total_height(), 28.0);
+        assert_eq!(empty.visible_range(0.0, 400.0, 2), 0..0);
+        assert_eq!(empty.scroll_offset_for_index(0, 400.0), 0.0);
+
+        let single = FixedVirtualList::new(1, 32.0)
+            .with_gap(8.0)
+            .with_padding(Edges::trbl(10.0, 12.0, 14.0, 16.0));
+        assert_eq!(single.count(), 1);
+        assert!(!single.is_empty());
+        assert_eq!(single.total_height(), 60.0);
+        assert_eq!(single.visible_range(0.0, 400.0, 2), 0..1);
+        assert_eq!(
+            single.item_rect(0, 300.0),
+            Rect::new(10.0, 12.0, 276.0, 32.0)
+        );
+        assert_eq!(single.scroll_offset_for_index(0, 400.0), 0.0);
+    }
+
+    #[test]
+    fn fixed_virtual_list_hundred_thousand_items_visible_range_is_o1() {
+        let list = FixedVirtualList::new(100_000, 36.0)
+            .with_gap(4.0)
+            .with_padding(Edges::all(12.0));
+        assert_eq!(list.stride(), 40.0);
+        // 12 + 12 + 100_000 * 36 + 99_999 * 4 = 3_999_996 + 24 = 4_000_020
+        assert_eq!(list.total_height(), 4_000_020.0);
+
+        let range = list.visible_range(2_000_000.0, 800.0, 2);
+        assert_eq!(range, 49_997..50_022);
+
+        let rect = list.item_rect(50_000, 600.0);
+        assert_eq!(rect, Rect::new(12.0, 2_000_012.0, 576.0, 36.0));
+    }
+
+    #[test]
+    fn fixed_virtual_list_padding_gap_overscan_and_scroll_bounds() {
+        let list = FixedVirtualList::new(20, 40.0)
+            .with_gap(10.0)
+            .with_padding(Edges::trbl(8.0, 20.0, 12.0, 30.0));
+        // total = 20 + 30 + 20 * 40 + 19 * 10 = 1040
+        assert_eq!(list.total_height(), 1040.0);
+
+        // 负滚动偏移钳制到顶部，且 overscan 不越界
+        assert_eq!(list.visible_range(-50.0, 100.0, 3), 0..5);
+
+        // 滚动位置恰好落在第 0 行底部后的间隙 [60, 70) 内时，首可见项应跳过第 0 行
+        assert_eq!(list.visible_range(60.0, 100.0, 0), 1..3);
+
+        // 滚动到末尾附近时，overscan 上界钳制到 count
+        assert_eq!(list.visible_range(900.0, 200.0, 5), 12..20);
+
+        // 超大滚动偏移与零视口高度均返回空区间
+        assert_eq!(list.visible_range(10_000.0, 200.0, 2), 0..0);
+        assert_eq!(list.visible_range(0.0, 0.0, 2), 0..0);
+    }
+
+    #[test]
+    fn fixed_virtual_list_scroll_offset_for_index_centers_and_clamps() {
+        let list = FixedVirtualList::new(100, 40.0);
+        assert_eq!(list.scroll_offset_for_index(0, 400.0), 0.0);
+        // 第 50 行中心为 2020，视口半高 200，居中偏移为 1820
+        assert_eq!(list.scroll_offset_for_index(50, 400.0), 1820.0);
+        // 末尾与越界索引均钳制到最大合法滚动偏移 3600
+        assert_eq!(list.scroll_offset_for_index(99, 400.0), 3600.0);
+        assert_eq!(list.scroll_offset_for_index(500, 400.0), 3600.0);
     }
 }
