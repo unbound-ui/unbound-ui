@@ -2218,7 +2218,8 @@ mod tests {
     fn dummy_gateway_state() -> GatewayState {
         GatewayState {
             app_name: "test-app".to_owned(),
-            addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            addr: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
+            ipc_endpoint: None,
             token: None,
             headless: true,
             offscreen: false,
