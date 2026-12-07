@@ -554,9 +554,10 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
     let cfg = ControlPlaneConfig::default()
         .with_app_name("perf-suite-e2e")
         .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
         .with_runtime_dir(dir.clone());
     let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
-    let addr = gw.addr().to_string();
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
     let auth = format!("Bearer {}", gw.token().expect("gateway token"));
 
     let handle = gw.register_window(WindowSummary {
