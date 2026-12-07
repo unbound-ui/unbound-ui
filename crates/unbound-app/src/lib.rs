@@ -29209,15 +29209,15 @@ mod tests {
                 event: AppEvent,
                 _ctx: &mut AppContext,
             ) -> EventOutcome {
-                if let AppEvent::Custom(tab) = event {
+                if let AppEvent::Custom { id: tab, .. } = event {
                     *state = tab as usize;
                     return EventOutcome::stopping(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                 }
-                EventOutcome::ignored()
+                EventOutcome::new(DirtyFlags::NONE)
             }
             fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
                 if *state == 0 {
-                    view.register_scrollable_area(unbound_widgets::ScrollableArea::vertical(
+                    view.register_scroll_area(unbound_widgets::ScrollableArea::vertical(
                         PERSIST_SCROLL_KEY,
                         Rect::new(0.0, 0.0, 400.0, 300.0),
                         2000.0,
@@ -29225,7 +29225,7 @@ mod tests {
                             unbound_widgets::PersistKey::new("test.tab_a.scroll"),
                         ),
                     ));
-                    view.register_scrollable_area(unbound_widgets::ScrollableArea::vertical(
+                    view.register_scroll_area(unbound_widgets::ScrollableArea::vertical(
                         EPHEMERAL_SCROLL_KEY,
                         Rect::new(0.0, 0.0, 400.0, 300.0),
                         2000.0,
@@ -29247,7 +29247,10 @@ mod tests {
         assert!((rt.context().scroll_offset(EPHEMERAL_SCROLL_KEY).y - 240.0).abs() < 0.5);
 
         // 切离标签页 0 -> 1：持久化滚动区必须保留偏移，瞬态滚动区归零。
-        let _ = rt.dispatch(AppEvent::Custom(1));
+        let _ = rt.dispatch(AppEvent::Custom {
+            id: 1,
+            payload: String::new(),
+        });
         let _ = rt.frame(0.0);
         assert!(
             (rt.context().scroll_offset(PERSIST_SCROLL_KEY).y - 360.0).abs() < 0.5,
@@ -29259,7 +29262,10 @@ mod tests {
         );
 
         // 切回标签页 1 -> 0：持久化滚动区仍保持原位 360.0。
-        let _ = rt.dispatch(AppEvent::Custom(0));
+        let _ = rt.dispatch(AppEvent::Custom {
+            id: 0,
+            payload: String::new(),
+        });
         let _ = rt.frame(0.0);
         assert!(
             (rt.context().scroll_offset(PERSIST_SCROLL_KEY).y - 360.0).abs() < 0.5,

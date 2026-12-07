@@ -497,7 +497,7 @@ fn apply_settings_to_context_syncs_backdrop_scale_and_motion() {
         ctx.backdrop(),
         Some(unbound_platform::WindowBackdropMaterial::Tabbed)
     );
-    assert!((ctx.ui_scale() - 1.25).abs() < 1e-4);
+    assert!((ctx.ui_scale - 1.25).abs() < 1e-4);
     assert!((ctx.motion_policy().speed_scale - 1.5).abs() < 1e-4);
     assert!(!ctx.smooth_scrolling());
 

@@ -283,16 +283,9 @@ pub fn apply_settings_to_context(
         .to_window_backdrop(state.appearance.transparency_enabled);
     ctx.set_backdrop(Some(target_backdrop));
     let _ = ctx.set_ui_scale(state.display.clamped_ui_scale());
-    let reduced = match state.motion.reduced_motion {
-        unbound_theme::ReducedMotionMode::FollowSystem => {
-            unbound_platform::prefers_reduced_motion()
-        }
-        unbound_theme::ReducedMotionMode::AlwaysOn => true,
-        unbound_theme::ReducedMotionMode::AlwaysOff => false,
-    };
-    ctx.set_motion_policy(unbound_anim::MotionPolicy::new(
-        reduced,
-        state.motion.clamped_speed(),
-    ));
+    let os_reduced = unbound_platform::prefers_reduced_motion();
+    let reduced = state.motion.effective_reduced_motion(os_reduced);
+    let speed = state.motion.effective_speed_scale(os_reduced);
+    ctx.set_motion_policy(unbound_anim::MotionPolicy::new(reduced, speed));
     ctx.set_smooth_scrolling(state.motion.smooth_scrolling);
 }
