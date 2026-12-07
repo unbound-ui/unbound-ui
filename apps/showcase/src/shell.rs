@@ -3804,16 +3804,24 @@ impl GalleryApp {
                 self.state.bump();
             }
             Target::Theme(bit) => {
-                self.state.settings_state.appearance.theme = match bit {
-                    0 => ThemePreference::Light,
-                    1 => ThemePreference::Dark,
-                    2 => ThemePreference::System,
-                    _ => self
-                        .state
+                self.state.settings_state.appearance.theme = if self.layout.compact {
+                    self.state
                         .settings_state
                         .appearance
                         .theme
-                        .cycle_three_state(),
+                        .cycle_three_state()
+                } else {
+                    match bit {
+                        0 => ThemePreference::Light,
+                        1 => ThemePreference::Dark,
+                        2 => ThemePreference::System,
+                        _ => self
+                            .state
+                            .settings_state
+                            .appearance
+                            .theme
+                            .cycle_three_state(),
+                    }
                 };
                 pages::settings::sync_theme_from_preference(&mut self.state);
                 self.state.bump();
@@ -5437,7 +5445,7 @@ fn draw_top_bar(
     // 三态明暗主题切换：窄屏使用 ThemeModeToggle 图标按钮循环，宽屏使用三段式 Segmented 保证切肤零图元重传。
     if layout.compact {
         if layout.theme.size.x >= 24.0 {
-            let theme_node = target::id(Target::Theme(3));
+            let theme_node = target::id(Target::Theme(0));
             let control = canvas.control_state(theme_node, false, false);
             let resolved_kind = state.settings_state.effective_theme_kind(state.system_dark);
             let desc =
@@ -5837,17 +5845,8 @@ fn tooltip_target_of(
                 SegmentedDesc::new(layout.theme, &["", "", ""])
                     .segment_rect(usize::from(bit).min(2))
             };
-            let key = match bit {
-                0 => "tooltip.theme.to_light",
-                1 => "tooltip.theme.to_dark",
-                2 => {
-                    if state.system_dark {
-                        "tooltip.theme.cycle_system_dark"
-                    } else {
-                        "tooltip.theme.cycle_system_light"
-                    }
-                }
-                _ => match state.settings_state.appearance.theme {
+            let key = if layout.compact {
+                match state.settings_state.appearance.theme {
                     ThemePreference::Light => "tooltip.theme.cycle_light",
                     ThemePreference::Dark => "tooltip.theme.cycle_dark",
                     ThemePreference::System | ThemePreference::HighContrast => {
@@ -5857,7 +5856,19 @@ fn tooltip_target_of(
                             "tooltip.theme.cycle_system_light"
                         }
                     }
-                },
+                }
+            } else {
+                match bit {
+                    0 => "tooltip.theme.to_light",
+                    1 => "tooltip.theme.to_dark",
+                    _ => {
+                        if state.system_dark {
+                            "tooltip.theme.cycle_system_dark"
+                        } else {
+                            "tooltip.theme.cycle_system_light"
+                        }
+                    }
+                }
             };
             ShellTooltipTarget {
                 anchor,
