@@ -446,6 +446,146 @@ mod offscreen_pixel_gates {
         }
     }
 
+    struct FractionalTileSeamState {
+        tile_tex: Option<ExternalTextureHandle>,
+        uploaded: bool,
+    }
+
+    #[derive(Default)]
+    struct FractionalTileSeamApp;
+
+    impl Application for FractionalTileSeamApp {
+        type State = FractionalTileSeamState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            FractionalTileSeamState {
+                tile_tex: None,
+                uploaded: false,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            // 高对比度品红底色用于放大任何 1px 背景渗色或半透明接缝
+            ui.canvas_draw_list(
+                TILE_KEY,
+                Some(Vec2::new(200.0, 180.0)),
+                vec![Draw2dCommand::solid_rect_rgba(
+                    Rect::new(0.0, 0.0, 200.0, 180.0),
+                    [255, 0, 255, 255],
+                    0.0,
+                )],
+            );
+
+            if let Some(tex) = state.tile_tex {
+                let spec = TilePyramidSpec::new(128, 64, 64);
+                let halo_uv =
+                    spec.apply_halo_uv(Rect::new(0.0, 0.0, 1.0, 1.0), DEFAULT_TILE_HALO_PX);
+                let uv_arr = [
+                    halo_uv.min().x,
+                    halo_uv.min().y,
+                    halo_uv.max().x,
+                    halo_uv.max().y,
+                ];
+                // 1.37x 非整数缩放：竖缝精确落在像素中心 x = 100.50，横缝落在小数边界 y = 90.37
+                let tile_size = 56.0_f32 * 1.37_f32;
+                let x0 = 23.78_f32;
+                let y0 = 13.65_f32;
+                let tiles = vec![
+                    CanvasTileDraw::external(
+                        tex.0,
+                        Rect::new(x0, y0, tile_size, tile_size),
+                        uv_arr,
+                    )
+                    .with_halo_uv(true)
+                    .with_filter(ExternalTextureFilter::Bilinear),
+                    CanvasTileDraw::external(
+                        tex.0,
+                        Rect::new(x0 + tile_size, y0, tile_size, tile_size),
+                        uv_arr,
+                    )
+                    .with_halo_uv(true)
+                    .with_filter(ExternalTextureFilter::Bilinear),
+                    CanvasTileDraw::external(
+                        tex.0,
+                        Rect::new(x0, y0 + tile_size, tile_size, tile_size),
+                        uv_arr,
+                    )
+                    .with_halo_uv(true)
+                    .with_filter(ExternalTextureFilter::Lanczos3),
+                    CanvasTileDraw::external(
+                        tex.0,
+                        Rect::new(x0 + tile_size, y0 + tile_size, tile_size, tile_size),
+                        uv_arr,
+                    )
+                    .with_halo_uv(true)
+                    .with_filter(ExternalTextureFilter::Lanczos3),
+                ];
+                ui.canvas_tile_layer(tiles);
+            }
+        }
+    }
+
+    #[test]
+    fn canvas_tile_layer_fractional_boundary_has_no_background_bleed() {
+        let mut harness = match OffscreenTestHarness::try_new(FractionalTileSeamApp, 200, 180) {
+            Ok(h) => h.with_on_before_render(|rt| {
+                if !rt.state().uploaded {
+                    let tex = rt.asset_hub_mut().upload_external_rgba8(
+                        72,
+                        72,
+                        true,
+                        build_72x72_green_halo_tile(),
+                    );
+                    rt.state_mut().tile_tex = Some(tex);
+                    rt.state_mut().uploaded = true;
+                    rt.invalidate();
+                }
+            }),
+            Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                eprintln!("skipping offscreen fractional tile seam test: {reason}");
+                return;
+            }
+            Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+        };
+
+        let _ = harness
+            .render_frame(1.0 / 60.0)
+            .expect("render fractional tile seam");
+
+        // 竖缝（x = 100.50）与横缝（y = 90.37）以及十字交点附近不得出现任何品红背景渗色
+        for y in (20..160).step_by(2) {
+            for x in 98..=102 {
+                harness.assert_pixel_near(
+                    x,
+                    y,
+                    [40, 220, 80, 255],
+                    4,
+                    &format!("fractional_vertical_seam_{x}_{y}"),
+                );
+            }
+        }
+        for x in (30..170).step_by(2) {
+            for y in 88..=92 {
+                harness.assert_pixel_near(
+                    x,
+                    y,
+                    [40, 220, 80, 255],
+                    4,
+                    &format!("fractional_horizontal_seam_{x}_{y}"),
+                );
+            }
+        }
+    }
+
     // ------------------------------------------------------------------------
     // 4. PassLayer::Canvas + CanvasCamera2D 平移/缩放/旋转像素位置一致性
     // ------------------------------------------------------------------------
