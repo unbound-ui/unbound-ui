@@ -12,6 +12,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# 公开仓也可直接复用 `pengjiaxusz/pengj-templates/.github/workflows/gate-reusable.yml@main` 极简调用壳。
 # 本地提交钩子的服务端对应物。它不需要贡献者机器上的任何配置，所以即使作者从未安装 CLI，PR 一样会被校验。
 permissions:
   contents: read
@@ -33,7 +34,7 @@ jobs:
           # checkout 默认不检出子模块，路径依赖放在子模块里的项目连 workspace 都加载不了，而报错表现为「找不到依赖」而不是缺子模块。没有子模块的项目不受影响。
           submodules: true
 
-      # 保持 `gate` 在每次推送与 PR 上运行以确保必需状态检查永不挂起，但若本次改动仅涉及文档，则跳过 Rust 与代码检查步骤。
+      # 保持 `gate` 在每次推送与 PR 上运行以确保必需状态检查永不挂起，但若本次改动仅涉及文档或原型，则跳过 Rust 与代码检查步骤。
       - name: 探测代码变更
         id: changes
         env:
@@ -53,7 +54,7 @@ jobs:
           while IFS= read -r file; do
             [ -z "$file" ] && continue
             case "$file" in
-              docs/*|.agents/*|.github/pull_request_template.md|LICENSE*)
+              docs/*|.agents/*|prototypes/*|.github/pull_request_template.md|LICENSE*)
                 ;;
               */*)
                 code_changed=true
@@ -108,6 +109,24 @@ jobs:
           fi
           exit "$status"
 
+      - name: 校验 ADR 编号唯一性
+        run: |
+          set +e
+          output=$(pengj-templates-cli gate check-adr 2>&1)
+          status=$?
+          set -e
+          printf '%s\n' "$output"
+          if [ "$status" -ne 0 ]; then
+            {
+              echo "## 检测到重复的 ADR 编号"
+              echo ""
+              echo '```'
+              printf '%s\n' "$output"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
       - name: 运行代码语言守卫
         if: steps.changes.outputs.code_changed == 'true'
         run: |
@@ -154,4 +173,4 @@ jobs:
       # 本地 pre-commit 钩子会格式化暂存的 Rust 文件；没装 CLI 时这一步不会发生，所以由服务端补上。
       - name: 检查代码格式
         if: steps.changes.outputs.code_changed == 'true'
-        run: cargo fmt --check
+        run: cargo fmt --all -- --check
