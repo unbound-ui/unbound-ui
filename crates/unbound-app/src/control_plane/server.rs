@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -21,10 +21,10 @@ use super::bridge::{
     BridgeCommand, BridgeResponse, ControlBridge, DEFAULT_BRIDGE_TIMEOUT, encode_rgba_png,
 };
 use super::protocol::{
-    ClipboardRequest, ControlStatus, DesktopScreenshotResult, DndInjectSpec, HoverRequest,
-    KeyRequest, NodeQuerySpec, ReproBundle, ReproStep, ResizeRequest, ScreenshotResult,
-    ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, WaitConditionSpec,
-    WindowSummary, WindowTarget, encode_base64,
+    ClipboardRequest, CommandRisk, ControlCommandSpec, ControlStatus, DesktopScreenshotResult,
+    DndInjectSpec, HoverRequest, KeyRequest, NodeQuerySpec, ReproBundle, ReproStep, ResizeRequest,
+    ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
+    WaitConditionSpec, WindowSummary, WindowTarget, encode_base64,
 };
 
 /// 网关级虚拟桌面全景合成截屏回调（返回 `(width, height, rgba8_bytes, metadata)`）。
@@ -50,6 +50,7 @@ pub(crate) struct GatewayState {
     pub(crate) windows: Mutex<HashMap<u64, GatewayWindowEntry>>,
     pub(crate) waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     pub(crate) desktop_screenshot: Mutex<Option<DesktopScreenshotCallback>>,
+    pub(crate) custom_commands: Arc<RwLock<Vec<ControlCommandSpec>>>,
     pub(crate) repro_steps: Mutex<Vec<ReproStep>>,
     pub(crate) shutdown: AtomicBool,
 }
@@ -64,6 +65,13 @@ impl GatewayState {
         if let Some(cb) = self.waker.lock().ok().and_then(|g| g.clone()) {
             cb();
         }
+    }
+
+    pub(crate) fn custom_commands_snapshot(&self) -> Vec<ControlCommandSpec> {
+        self.custom_commands
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn windows_snapshot(&self) -> Vec<WindowSummary> {
@@ -223,6 +231,40 @@ fn is_valid_loopback_host(host_header: Option<&str>, expected_port: u16) -> bool
     raw == expected_ip || raw.eq_ignore_ascii_case(&expected_lh)
 }
 
+/// 校验 HTTP `Origin` 请求头是否属于本机回环源，防止浏览器跨站 CSRF/探测。
+///
+/// 仅允许 `http://127.0.0.1(:port)?`、`http://localhost(:port)?` 与 `http://[::1](:port)?`
+/// （忽略大小写，拒绝路径、用户信息或非数字端口）。
+#[must_use]
+pub fn is_origin_allowed(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("http://") else {
+        return false;
+    };
+    let port_part = if let Some(after) = rest.strip_prefix("127.0.0.1") {
+        after
+    } else if let Some(after) = rest.strip_prefix("localhost") {
+        after
+    } else if let Some(after) = rest.strip_prefix("[::1]") {
+        after
+    } else {
+        return false;
+    };
+    if port_part.is_empty() {
+        return true;
+    }
+    let Some(port_str) = port_part.strip_prefix(':') else {
+        return false;
+    };
+    !port_str.is_empty()
+        && port_str.bytes().all(|b| b.is_ascii_digit())
+        && port_str.parse::<u16>().is_ok()
+}
+
 /// 常量时间字节比较，防止时序侧信道泄露 Bearer 令牌。
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -273,6 +315,22 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
             403,
             "Forbidden",
             &json!({ "error": "invalid or missing Host header (DNS rebinding protection)" }),
+        );
+        return Ok(());
+    }
+
+    if req
+        .headers
+        .get("origin")
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .is_some_and(|origin| !is_origin_allowed(origin))
+    {
+        write_json(
+            &mut stream,
+            403,
+            "Forbidden",
+            &json!({ "error": "disallowed Origin header (cross-origin protection)" }),
         );
         return Ok(());
     }
@@ -494,7 +552,10 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
                     return Ok(());
                 }
             };
-            dispatch_window_json(&mut stream, state, &target, BridgeCommand::ListCommands);
+            match list_commands_with_custom(state, &target) {
+                Ok(val) => write_json(&mut stream, 200, "OK", &val),
+                Err(err) => write_json(&mut stream, 400, "Bad Request", &json!({ "error": err })),
+            }
         }
         ("POST", "/commands/run") => {
             let body: Value = match parse_json_body(&req.body) {
@@ -920,6 +981,31 @@ fn dnd_path_subaction_to_kind(sub: &str) -> Option<&'static str> {
     }
 }
 
+fn list_commands_with_custom(
+    state: &GatewayState,
+    target: &WindowTarget,
+) -> Result<Value, String> {
+    let mut val = execute_on_window(state, target, BridgeCommand::ListCommands)?;
+    let custom = state.custom_commands_snapshot();
+    if let Some(arr) = val.as_array_mut() {
+        for spec in custom {
+            arr.push(json!({
+                "id": spec.name,
+                "name": spec.name,
+                "title": spec.description,
+                "description": spec.description,
+                "group": "app",
+                "shortcut": Value::Null,
+                "context": Value::Null,
+                "source": "extension",
+                "risk": spec.risk,
+                "paramsSchema": spec.params_schema,
+            }));
+        }
+    }
+    Ok(val)
+}
+
 fn dispatch_window_json(
     stream: &mut TcpStream,
     state: &GatewayState,
@@ -1013,7 +1099,7 @@ fn handle_mcp_request(body: &[u8], state: &GatewayState) -> Option<Value> {
             }
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": mcp_tools_schema() })),
+        "tools/list" => Ok(json!({ "tools": mcp_tools_schema(state) })),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params
@@ -1035,8 +1121,8 @@ fn handle_mcp_request(body: &[u8], state: &GatewayState) -> Option<Value> {
     })
 }
 
-fn mcp_tools_schema() -> Value {
-    json!([
+fn mcp_tools_schema(state: &GatewayState) -> Value {
+    let mut tools = json!([
         {
             "name": "status",
             "description": "Get control plane status and active window list",
@@ -1271,7 +1357,27 @@ fn mcp_tools_schema() -> Value {
             "description": "Export recorded control plane actions as a minimal reproduction bundle",
             "inputSchema": { "type": "object", "properties": {} }
         }
-    ])
+    ]);
+    let custom = state.custom_commands_snapshot();
+    if let Some(arr) = tools.as_array_mut() {
+        for spec in custom {
+            let input_schema = if spec.params_schema.is_object() {
+                spec.params_schema
+            } else {
+                json!({ "type": "object", "properties": {} })
+            };
+            arr.push(json!({
+                "name": spec.name,
+                "description": format!("[risk: {}] {}", spec.risk.as_str(), spec.description),
+                "inputSchema": input_schema,
+                "annotations": {
+                    "readOnlyHint": spec.risk == CommandRisk::ReadOnly,
+                    "destructiveHint": spec.risk == CommandRisk::Destructive,
+                }
+            }));
+        }
+    }
+    tools
 }
 
 fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value, (i32, String)> {
@@ -1333,7 +1439,16 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
                 },
             )
         }
-        "list_commands" => mcp_window_call(state, &target, BridgeCommand::ListCommands),
+        "list_commands" => match list_commands_with_custom(state, &target) {
+            Ok(val) => {
+                let text = serde_json::to_string_pretty(&val).unwrap_or_default();
+                Ok(json!({ "content": [{ "type": "text", "text": text }] }))
+            }
+            Err(err) => Ok(json!({
+                "isError": true,
+                "content": [{ "type": "text", "text": err }]
+            })),
+        },
         "run_command" => {
             let id = args
                 .get("id")
@@ -1460,7 +1575,36 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
             let text = serde_json::to_string_pretty(&bundle).unwrap_or_default();
             Ok(json!({ "content": [{ "type": "text", "text": text }] }))
         }
-        other => Err((-32601, format!("unknown tool `{other}`"))),
+        other => {
+            let is_registered_custom = state
+                .custom_commands_snapshot()
+                .iter()
+                .any(|spec| spec.name == other);
+            if is_registered_custom {
+                let settle = args.get("settle").and_then(Value::as_bool).unwrap_or(true);
+                let params = if let Some(explicit_params) = args.get("params") {
+                    explicit_params.clone()
+                } else {
+                    let mut obj = args;
+                    if let Some(map) = obj.as_object_mut() {
+                        map.remove("window");
+                        map.remove("settle");
+                    }
+                    obj
+                };
+                mcp_window_call(
+                    state,
+                    &target,
+                    BridgeCommand::CallExtension {
+                        method: other.to_owned(),
+                        params,
+                        settle,
+                    },
+                )
+            } else {
+                Err((-32601, format!("unknown tool `{other}`")))
+            }
+        }
     }
 }
 

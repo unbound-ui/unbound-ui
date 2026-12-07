@@ -28,6 +28,7 @@ use unbound_widgets::ContextKey;
 use unbound_widgets::context_menu::ContextMenuState;
 
 use crate::appearance::WindowAppearance;
+#[cfg(feature = "control-plane")]
 use crate::control_plane::{
     ControlBridgeHandle, ControlPlaneConfig, ControlPlaneGateway, ExtensionCallback, WindowSummary,
 };
@@ -50,6 +51,81 @@ type FrameHook<A> = Box<dyn FnMut(&mut AppRuntime<A>) + Send>;
 /// 3D 视口自定义渲染通道工厂（用于在首次建窗与 GPU 设备恢复后重新注册通道）。
 pub type ViewportPassFactory =
     Box<dyn Fn() -> Box<dyn unbound_gpu::CustomViewportPass> + Send + Sync>;
+
+/// 复用 `Renderer` 内置独立离屏 `RenderTarget` 按需渲染当前帧并回读 RGBA8 像素（完全不依赖 Swapchain）。
+///
+/// 当窗口最小化或物理视口为 `0x0` 时，自动沿用 `fallback_size`（若有效）或回退 `1280x720`。
+#[cfg(all(feature = "control-plane", feature = "offscreen"))]
+pub(crate) fn capture_runtime_offscreen_rgba<A: Application>(
+    runtime: &mut AppRuntime<A>,
+    renderer: &mut Renderer,
+    scene_generation: &mut u64,
+    fallback_size: (u32, u32),
+    clear_alpha: f32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let phys = runtime.context().physical_viewport();
+    let (phys_w, phys_h) = (phys.x.round().max(0.0) as u32, phys.y.round().max(0.0) as u32);
+    let (w, h) = if phys_w > 0 && phys_h > 0 {
+        (phys_w, phys_h)
+    } else if fallback_size.0 > 0 && fallback_size.1 > 0 {
+        let os_scale = runtime.context().os_scale.max(0.25);
+        runtime.sync_physical_viewport(
+            Vec2::new(fallback_size.0 as f32, fallback_size.1 as f32),
+            os_scale,
+        );
+        fallback_size
+    } else {
+        let os_scale = runtime.context().os_scale.max(0.25);
+        runtime.sync_physical_viewport(Vec2::new(1280.0, 720.0), os_scale);
+        (1280, 720)
+    };
+    let effective_scale = runtime.context().effective_scale().max(0.25);
+    let report = runtime.frame(0.0);
+    if let Some(atlases) = renderer
+        .atlases()
+        .filter(|_| !report.atlas_uploads.is_empty())
+    {
+        atlases
+            .upload_batch(&renderer.gpu, &report.atlas_uploads)
+            .map_err(|e| format!("offscreen atlas upload failed: {e:?}"))?;
+    }
+    renderer
+        .resize(w, h)
+        .map_err(|e| format!("offscreen renderer resize failed: {e:?}"))?;
+    *scene_generation = scene_generation.wrapping_add(1).max(1);
+    let camera = Camera::ui((w as f32, h as f32), effective_scale);
+    let active_theme = runtime.context().theme;
+    let active_palette = runtime.active_palette();
+    let backdrops = crate::collect_backdrops_for_theme(
+        &report.backdrops,
+        effective_scale,
+        active_theme,
+        &active_palette,
+        true,
+    );
+    let canvas_camera = runtime.resolved_canvas_gpu_camera();
+    let scene_data = runtime.scene();
+    let scene = crate::scene_upload_with_canvas_camera(
+        scene_data,
+        &backdrops,
+        camera,
+        canvas_camera,
+        *scene_generation,
+        &[],
+        true,
+    );
+    renderer.set_clear_alpha(clear_alpha);
+    renderer
+        .render(&scene)
+        .map_err(|e| format!("offscreen render failed: {e:?}"))?;
+    let mut rgba = renderer
+        .read_pixels()
+        .map_err(|e| format!("offscreen read_pixels failed: {e:?}"))?;
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    Ok((w, h, rgba))
+}
 
 /// 判断当前运行时是否存在处于聚焦状态的文本输入控件或文本输入作用域。
 pub(crate) fn is_text_input_focused<A: Application>(runtime: &AppRuntime<A>) -> bool {
@@ -348,12 +424,16 @@ pub struct WindowedRunner<A: Application> {
     /// 缓存最近一次同步到原生窗口的 IME 允许状态，仅在变化时下发平台调用。
     ime_allowed: Option<bool>,
     /// 控制面网关配置。
+    #[cfg(feature = "control-plane")]
     control_config: ControlPlaneConfig,
     /// 原生托管的控制面网关实例（按安全策略按需启用）。
+    #[cfg(feature = "control-plane")]
     control_gateway: Option<ControlPlaneGateway>,
     /// 主窗口控制面接收句柄（每帧由 UI 线程自动排空）。
+    #[cfg(feature = "control-plane")]
     control_handle: Option<ControlBridgeHandle>,
     /// 宿主自定义 `app.*` 扩展处理器。
+    #[cfg(feature = "control-plane")]
     control_extension: Option<ExtensionCallback<A>>,
     /// 主窗口标题快照。
     control_title: String,
@@ -469,9 +549,13 @@ impl<A: Application> WindowedRunner<A> {
             deferred_reveal: crate::DeferredRevealState::new(),
             viewport_pass_factories: Vec::new(),
             ime_allowed: None,
+            #[cfg(feature = "control-plane")]
             control_config: ControlPlaneConfig::default(),
+            #[cfg(feature = "control-plane")]
             control_gateway: None,
+            #[cfg(feature = "control-plane")]
             control_handle: None,
+            #[cfg(feature = "control-plane")]
             control_extension: None,
             control_title: config.title.clone(),
             tray_menu_host: TrayCustomMenuHost::new(),
@@ -510,6 +594,7 @@ impl<A: Application> WindowedRunner<A> {
     }
 
     /// 覆盖控制面网关启动配置（如显式策略或测试隔离目录）。
+    #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_control_plane_config(mut self, config: ControlPlaneConfig) -> Self {
         self.control_config = config;
@@ -517,6 +602,7 @@ impl<A: Application> WindowedRunner<A> {
     }
 
     /// 注册宿主自定义 `app.*` 控制面扩展处理器。
+    #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_control_extension(
         mut self,
@@ -532,6 +618,7 @@ impl<A: Application> WindowedRunner<A> {
         self
     }
 
+    #[cfg(feature = "control-plane")]
     fn ensure_control_gateway_started(&mut self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
         if self.control_gateway.is_none() {
             if let Ok(Some(gw)) = ControlPlaneGateway::start_if_enabled(self.control_config.clone())
@@ -551,6 +638,48 @@ impl<A: Application> WindowedRunner<A> {
         }
         if let (Some(gw), Some(w)) = (&self.control_gateway, waker) {
             gw.set_waker(w);
+        }
+    }
+
+    /// 排空主窗口控制面请求；启用 `offscreen` 特性时提供不依赖交换链的按需离屏截图回调。
+    #[cfg(feature = "control-plane")]
+    fn drain_control_plane(&mut self) {
+        let Some(handle) = self.control_handle.as_ref() else {
+            return;
+        };
+        let mut step_repro = Vec::new();
+        #[cfg(feature = "offscreen")]
+        {
+            let fallback_size = self.committed_request;
+            let clear_alpha = self.appearance.applied_clear_alpha();
+            let renderer_slot = &mut self.renderer;
+            let scene_gen = &mut self.scene_generation;
+            let mut capture = |rt: &mut AppRuntime<A>| -> Result<(u32, u32, Vec<u8>), String> {
+                let Some(renderer) = renderer_slot.as_mut() else {
+                    return Err("offscreen screenshot renderer is not initialized".to_owned());
+                };
+                capture_runtime_offscreen_rgba(rt, renderer, scene_gen, fallback_size, clear_alpha)
+            };
+            handle.drain_with_screenshot(
+                &mut self.runtime,
+                1,
+                self.control_extension.as_mut(),
+                Some(&mut capture),
+                Some(&mut step_repro),
+            );
+        }
+        #[cfg(not(feature = "offscreen"))]
+        {
+            handle.drain(
+                &mut self.runtime,
+                1,
+                self.control_extension.as_mut(),
+                None,
+                Some(&mut step_repro),
+            );
+        }
+        if let Some(gw) = self.control_gateway.as_ref() {
+            gw.record_repro_steps(step_repro);
         }
     }
 
@@ -1647,6 +1776,7 @@ impl<A: Application> WindowedRunner<A> {
 
 impl<A: Application> PlatformApp for WindowedRunner<A> {
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
+        #[cfg(feature = "control-plane")]
         self.ensure_control_gateway_started(Some(Arc::clone(&waker)));
         self.runtime.set_waker(Arc::new(SignalWaker(waker)));
     }
@@ -2453,11 +2583,15 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             return Flow::Exit;
         }
         if self.should_skip_frame_for_throttle(state) || window.is_minimized() {
+            #[cfg(feature = "control-plane")]
+            self.drain_control_plane();
             let _ = self.finish_deferred_reveal(state, window, true);
             return Flow::Continue;
         }
         let size = window.inner_size();
         if size.width == 0 || size.height == 0 {
+            #[cfg(feature = "control-plane")]
+            self.drain_control_plane();
             let _ = self.finish_deferred_reveal(state, window, true);
             return Flow::Continue;
         }
@@ -2533,19 +2667,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         self.runtime.context_mut().window_fullscreen = window.is_fullscreen();
 
         // 3. 原生托管控制面网关与宿主帧回调先于运行时推进执行。
-        if let Some(handle) = self.control_handle.as_ref() {
-            let mut step_repro = Vec::new();
-            handle.drain(
-                &mut self.runtime,
-                1,
-                self.control_extension.as_mut(),
-                None,
-                Some(&mut step_repro),
-            );
-            if let Some(gw) = self.control_gateway.as_ref() {
-                gw.record_repro_steps(step_repro);
-            }
-        }
+        #[cfg(feature = "control-plane")]
+        self.drain_control_plane();
         if let Some(callback) = self.on_frame.as_mut() {
             callback(&mut self.runtime);
         }

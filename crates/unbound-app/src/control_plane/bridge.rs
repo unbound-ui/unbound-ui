@@ -213,8 +213,36 @@ impl ControlBridgeHandle {
         &self,
         runtime: &mut AppRuntime<A>,
         window_id: u64,
+        extension: Option<&mut ExtensionCallback<A>>,
+        screenshot: Option<&mut ScreenshotCallback<A>>,
+        repro_sink: Option<&mut Vec<ReproStep>>,
+    ) {
+        match screenshot {
+            Some(cb) => {
+                let mut adapter = |rt: &mut AppRuntime<A>| cb(rt);
+                self.drain_with_screenshot(
+                    runtime,
+                    window_id,
+                    extension,
+                    Some(&mut adapter),
+                    repro_sink,
+                );
+            }
+            None => {
+                self.drain_with_screenshot(runtime, window_id, extension, None, repro_sink);
+            }
+        }
+    }
+
+    /// 与 [`Self::drain`] 语义一致，但接受可借用当前帧宿主资源（如 `&mut Renderer`）的按需离屏截图闭包。
+    pub fn drain_with_screenshot<'s, A: Application>(
+        &self,
+        runtime: &mut AppRuntime<A>,
+        window_id: u64,
         mut extension: Option<&mut ExtensionCallback<A>>,
-        mut screenshot: Option<&mut ScreenshotCallback<A>>,
+        mut screenshot: Option<
+            &mut (dyn FnMut(&mut AppRuntime<A>) -> Result<(u32, u32, Vec<u8>), String> + 's),
+        >,
         mut repro_sink: Option<&mut Vec<ReproStep>>,
     ) {
         {
@@ -359,13 +387,15 @@ impl ControlBridgeHandle {
     }
 }
 
-fn execute_bridge_command<A: Application>(
+fn execute_bridge_command<'s, A: Application>(
     runtime: &mut AppRuntime<A>,
     window_id: u64,
     state: &mut ControlBridgeWindowState,
     command: BridgeCommand,
     extension: Option<&mut ExtensionCallback<A>>,
-    screenshot: Option<&mut ScreenshotCallback<A>>,
+    screenshot: Option<
+        &mut (dyn FnMut(&mut AppRuntime<A>) -> Result<(u32, u32, Vec<u8>), String> + 's),
+    >,
     repro_sink: Option<&mut Vec<ReproStep>>,
 ) -> BridgeResponse {
     match command {

@@ -13,7 +13,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[cfg(feature = "offscreen-test")]
+#[cfg(feature = "offscreen")]
 use rustc_hash::FxHashMap;
 use unbound_math::Vec2;
 use unbound_platform::{
@@ -39,11 +39,11 @@ use crate::{
     FrameReport, Modifiers, TabDragPhase,
 };
 
-#[cfg(feature = "offscreen-test")]
+#[cfg(feature = "offscreen")]
 use super::offscreen::{OffscreenInitError, OffscreenSurface, RgbaImage, shared_offscreen_gpu};
 
 /// 默认虚拟桌面背景色（深中性灰，便于区分透明幽灵窗与不透明主/副窗）。
-#[cfg(feature = "offscreen-test")]
+#[cfg(feature = "offscreen")]
 const DESKTOP_BACKDROP_RGBA: [u8; 4] = [18, 18, 22, 255];
 
 /// 默认主显示器物理尺寸（1920x1080，底部预留 40px 任务栏）。
@@ -177,7 +177,7 @@ pub struct DesktopCompositeMetadata {
 }
 
 /// 虚拟桌面全景 Z 序合成图（`offscreen-test` 特性下可用）。
-#[cfg(feature = "offscreen-test")]
+#[cfg(feature = "offscreen")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VirtualDesktopComposite {
     /// 按虚拟屏幕坐标系与真实 Z 序合成的全景 RGBA8 图像。
@@ -212,7 +212,7 @@ pub struct GestureEvidenceStage {
     /// 可序列化阶段元数据与诊断快照。
     pub metadata: GestureEvidenceStageMetadata,
     /// L3 离屏渲染捕获的 RGBA8 图像（L2 模式或未启用离屏时为 `None`）。
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     pub image: Option<RgbaImage>,
 }
 
@@ -271,7 +271,7 @@ impl GestureEvidenceBundle {
                 snapshot,
                 composite_metadata,
             },
-            #[cfg(feature = "offscreen-test")]
+            #[cfg(feature = "offscreen")]
             image: None,
         };
         self.stages.push(stage);
@@ -279,7 +279,7 @@ impl GestureEvidenceBundle {
     }
 
     /// 追加一个带 RGBA8 图像的 L3 取证阶段。
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     pub fn push_visual_stage(
         &mut self,
         label: impl Into<String>,
@@ -322,7 +322,7 @@ impl GestureEvidenceBundle {
             fs::write(&json_path, json_text).map_err(|e| e.to_string())?;
             written.push(json_path);
 
-            #[cfg(feature = "offscreen-test")]
+            #[cfg(feature = "offscreen")]
             if let Some(ref img) = stage.image {
                 let png_path = dir.join(format!("{stem}.png"));
                 img.save_png(&png_path)?;
@@ -458,7 +458,7 @@ const fn workspace_edge_name(edge: WorkspaceDockEdge, root: bool) -> &'static st
 }
 
 /// 按源覆盖（Porter-Duff Source-Over）将单张窗口离屏图像合成到虚拟桌面全景画布。
-#[cfg(feature = "offscreen-test")]
+#[cfg(feature = "offscreen")]
 pub fn composite_rgba_layers(
     origin: (i32, i32),
     canvas_size: (u32, u32),
@@ -559,9 +559,9 @@ pub struct VirtualDesktopHarness<A: Application> {
     hud_text_override: Option<String>,
     hud_position_override: Option<[f32; 2]>,
     evidence: GestureEvidenceBundle,
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     offscreen_enabled: bool,
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     offscreen_surfaces: FxHashMap<WindowId, OffscreenSurface>,
 }
 
@@ -594,9 +594,9 @@ impl<A: Application> VirtualDesktopHarness<A> {
             hud_text_override: None,
             hud_position_override: None,
             evidence: GestureEvidenceBundle::new(),
-            #[cfg(feature = "offscreen-test")]
+            #[cfg(feature = "offscreen")]
             offscreen_enabled: false,
-            #[cfg(feature = "offscreen-test")]
+            #[cfg(feature = "offscreen")]
             offscreen_surfaces: FxHashMap::default(),
         }
     }
@@ -620,7 +620,7 @@ impl<A: Application> VirtualDesktopHarness<A> {
     /// 尝试创建启用 L3 多窗离屏 Vulkan 渲染模式的虚拟桌面测试宿主。
     ///
     /// 复用进程级 `shared_offscreen_gpu()`；环境中无可用 Vulkan 硬件或软光栅设备时返回 `Err` 供测试跳过。
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     pub fn try_new_offscreen<F>(
         primary_config: WindowConfig,
         factory: F,
@@ -635,7 +635,7 @@ impl<A: Application> VirtualDesktopHarness<A> {
     }
 
     /// 创建启用 L3 多窗离屏 Vulkan 渲染模式的虚拟桌面测试宿主；无可用设备时直接 panic。
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     #[must_use]
     pub fn new_offscreen<F>(primary_config: WindowConfig, factory: F) -> Self
     where
@@ -646,7 +646,7 @@ impl<A: Application> VirtualDesktopHarness<A> {
     }
 
     /// 在已有宿主上按需开启 L3 多窗离屏 Vulkan 渲染模式。
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     pub fn enable_offscreen(&mut self) -> Result<(), OffscreenInitError> {
         let _ = shared_offscreen_gpu()?;
         self.offscreen_enabled = true;
@@ -654,7 +654,7 @@ impl<A: Application> VirtualDesktopHarness<A> {
     }
 
     /// 返回当前是否已启用 L3 多窗离屏 Vulkan 渲染模式。
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     #[must_use]
     pub const fn is_offscreen_enabled(&self) -> bool {
         self.offscreen_enabled
@@ -1793,7 +1793,7 @@ impl<A: Application> VirtualDesktopHarness<A> {
     }
 
     /// 在 L3 离屏 Vulkan 模式下渲染指定单窗并返回 RGBA8 图像（按需创建窗口独立离屏表面）。
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     pub fn render_window(&mut self, id: WindowId) -> Result<RgbaImage, String> {
         if !self.offscreen_enabled {
             self.enable_offscreen().map_err(|e| e.to_string())?;
@@ -1830,7 +1830,7 @@ impl<A: Application> VirtualDesktopHarness<A> {
     }
 
     /// 在 L3 离屏 Vulkan 模式下按虚拟屏幕坐标系与真实 Z 序合成全部可见窗口，返回全景图与元数据。
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     pub fn render_desktop_composite(&mut self) -> Result<VirtualDesktopComposite, String> {
         let metadata = self.desktop_composite_metadata();
         let mut rendered_layers: Vec<(RgbaImage, ScreenRect)> = Vec::new();
@@ -1873,7 +1873,7 @@ impl<A: Application> VirtualDesktopHarness<A> {
         let clock_ms = self.clock.now_ms();
         let snapshot = self.drag_snapshot();
 
-        #[cfg(feature = "offscreen-test")]
+        #[cfg(feature = "offscreen")]
         if self.offscreen_enabled {
             let composite = self.render_desktop_composite()?;
             return Ok(self.evidence.push_visual_stage(
@@ -1892,7 +1892,7 @@ impl<A: Application> VirtualDesktopHarness<A> {
     }
 
     /// 在 L3 离屏模式下捕获指定单窗图像与当前诊断快照并追加到手势取证包。
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     pub fn capture_window_stage(
         &mut self,
         window_id: WindowId,
@@ -2028,7 +2028,7 @@ impl<A: Application> VirtualDesktopHarness<A> {
     }
 
     fn prune_closed_window_state(&mut self) {
-        #[cfg(feature = "offscreen-test")]
+        #[cfg(feature = "offscreen")]
         {
             let alive: Vec<WindowId> = self.window_ids();
             self.offscreen_surfaces.retain(|id, _| alive.contains(id));
