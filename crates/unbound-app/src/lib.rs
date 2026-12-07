@@ -15790,7 +15790,26 @@ impl<A: Application> AppRuntime<A> {
                     } else {
                         widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
                     };
-                    let output = apply_z_base(raw_output, entry.z_base);
+                    let mut output = apply_z_base(raw_output, entry.z_base);
+                    if entry.key == WORKSPACE_CONTENT_OVERLAY_NODE_KEY
+                        && i32::from(entry.z_base) >= PORTAL_Z_BASE
+                    {
+                        // `WorkspaceContentOverlayScrim` 自带 L3 绝对深度（660）；挂载于 Portal 级
+                        // `window_content_overlay`（`z_base >= PORTAL_Z_BASE`）内时，若再与 `z_base`
+                        // 相加会跃升至 `1680` 并反向盖死同层 `InteractiveHit` 容器（`z_base + 80..=480`）。
+                        // 此处将其锚定在 `z_base + 1`（紧贴覆盖层底层遮罩之上、严守所有子交互容器之下）。
+                        let scrim_z = entry.z_base.saturating_add(1);
+                        for prim in &mut output.primitives {
+                            let op = prim.opacity();
+                            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(scrim_z, op);
+                        }
+                        if let Some(hit) = output.hit.as_mut() {
+                            hit.z = u32::from(scrim_z);
+                        }
+                        for sub_hit in &mut output.sub_hits {
+                            sub_hit.z = u32::from(scrim_z);
+                        }
+                    }
                     push_resolved_widget_output(
                         &mut self.collector,
                         entry.key,
@@ -25499,6 +25518,89 @@ mod tests {
             .map(|s| s.offset().y)
             .unwrap_or(0.0);
         assert!((jumped - 900.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn window_content_overlay_scrim_does_not_occlude_interactive_child_containers() {
+        const OVERLAY_KEY: u64 = 0x7710_0001;
+        const HANDLE_KEY: u64 = 0x7710_0002;
+
+        #[derive(Default)]
+        struct OverlayHandleApp {
+            last_pointer_down_target: Option<u64>,
+        }
+
+        impl Application for OverlayHandleApp {
+            type State = ();
+
+            fn init(&mut self, _: &mut AppContext) {}
+
+            fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
+                view.window_content_overlay(
+                    WindowContentOverlayDesc::new(OVERLAY_KEY)
+                        .full_window()
+                        .opaque_occludes_background(true),
+                    |ov, _| {
+                        let scrim_desc = RawNodeDesc::container()
+                            .absolute()
+                            .inset(unbound_abi::Edges::all(0.0))
+                            .width(Dim::percent(100.0))
+                            .height(Dim::percent(100.0));
+                        ov.add_with_layout(
+                            WORKSPACE_CONTENT_OVERLAY_NODE_KEY,
+                            scrim_desc,
+                            unbound_widgets::WorkspaceContentOverlayScrim { scrim_opacity: 0.0 },
+                        );
+                        let handle_desc = RawNodeDesc::container()
+                            .absolute()
+                            .bounds(100.0, 200.0, 40.0, 28.0)
+                            .cursor_icon(NodeCursorIcon::Grab)
+                            .flags(NodeFlags::INTERACTIVE);
+                        ov.container(HANDLE_KEY, handle_desc, |_| {});
+                    },
+                );
+            }
+
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                event: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::PointerDown { target, .. } = event {
+                    self.last_pointer_down_target = target;
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+
+        let mut rt = AppRuntime::new(OverlayHandleApp::default(), Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.0);
+
+        let handle_center = Vec2::new(120.0, 214.0);
+        let _ = rt.pointer_move(handle_center);
+        assert_eq!(
+            rt.context().hovered,
+            Some(HANDLE_KEY),
+            "Portal 覆盖层内的 WorkspaceContentOverlayScrim 不得遮挡子交互容器的悬停命中"
+        );
+        assert_eq!(rt.cursor(), CursorKind::Grab);
+
+        let _ = rt.pointer_down(handle_center, PointerButton::Left);
+        assert_eq!(
+            rt.app().last_pointer_down_target,
+            Some(HANDLE_KEY),
+            "点击 Portal 覆盖层内的交互把手必须命中把手本身而非底层 Scrim"
+        );
+        let _ = rt.pointer_up(handle_center, PointerButton::Left);
+
+        let empty_scrim_pos = Vec2::new(16.0, 16.0);
+        let _ = rt.pointer_move(empty_scrim_pos);
+        assert_eq!(
+            rt.context().hovered,
+            Some(WORKSPACE_CONTENT_OVERLAY_NODE_KEY),
+            "覆盖层空白处仍应由 WorkspaceContentOverlayScrim 兜底拦截"
+        );
     }
 
     #[test]
