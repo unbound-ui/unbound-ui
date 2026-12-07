@@ -321,6 +321,7 @@ pub struct ControlPlaneGateway {
     tcp_thread: Option<JoinHandle<()>>,
     ipc_thread: Option<JoinHandle<()>>,
     ipc_listener: Option<Arc<IpcListener>>,
+    ipc_stopped: Arc<AtomicBool>,
 }
 
 struct ManifestRegistrationGuard {
@@ -425,9 +426,16 @@ impl ControlPlaneGateway {
         let tcp_thread = tcp_listener
             .map(|listener| spawn_gateway_server(listener, Arc::clone(&state)))
             .transpose()?;
+        let ipc_stopped = Arc::new(AtomicBool::new(ipc_listener.is_none()));
         let ipc_thread = ipc_listener
             .as_ref()
-            .map(|listener| spawn_ipc_gateway_server(Arc::clone(listener), Arc::clone(&state)))
+            .map(|listener| {
+                spawn_ipc_gateway_server(
+                    Arc::clone(listener),
+                    Arc::clone(&state),
+                    Arc::clone(&ipc_stopped),
+                )
+            })
             .transpose()?;
 
         reg_guard.defuse();
@@ -439,6 +447,7 @@ impl ControlPlaneGateway {
             tcp_thread,
             ipc_thread,
             ipc_listener,
+            ipc_stopped,
         };
         gateway.sync_manifest()?;
         Ok(gateway)
@@ -666,9 +675,18 @@ fn unregister_active_manifest_path(path: &Path) {
 
 impl Drop for ControlPlaneGateway {
     fn drop(&mut self) {
-        self.state.shutdown.store(true, Ordering::Relaxed);
+        self.state.shutdown.store(true, Ordering::Release);
         if let Some(ref listener) = self.ipc_listener {
-            listener.wake_for_shutdown();
+            for _ in 0..200 {
+                if self.ipc_stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                listener.wake_for_shutdown();
+                if self.ipc_stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         remove_manifest(&self.manifest_path);
         unregister_active_manifest_path(&self.manifest_path);

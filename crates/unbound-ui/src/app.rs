@@ -1486,11 +1486,12 @@ impl<A: UnboundApp> RunnerHost<A> {
             return;
         }
         self.control_indicator_wake_deadline = Some(now + delay);
+        let sleep_delay = delay.saturating_add(Duration::from_millis(16));
         let wake = self.ctx.wake.clone();
         let _ = std::thread::Builder::new()
             .name(String::from("unbound-ctl-badge-timer"))
             .spawn(move || {
-                std::thread::sleep(delay);
+                std::thread::sleep(sleep_delay);
                 wake.wake();
             });
     }
@@ -2125,8 +2126,8 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             }
             #[cfg(feature = "control-plane")]
             if let Some(active_at) = self.last_control_activity {
-                let remaining = CONTROL_INDICATOR_TTL
-                    .saturating_sub(now.saturating_duration_since(active_at));
+                let remaining =
+                    CONTROL_INDICATOR_TTL.saturating_sub(now.saturating_duration_since(active_at));
                 self.schedule_control_indicator_expiry(now, remaining);
             }
         }

@@ -158,6 +158,7 @@ pub(crate) fn spawn_gateway_server(
 pub(crate) fn spawn_ipc_gateway_server(
     listener: Arc<IpcListener>,
     state: Arc<GatewayState>,
+    ipc_stopped: Arc<AtomicBool>,
 ) -> std::io::Result<JoinHandle<()>> {
     let server_state = Arc::clone(&state);
     let handle = std::thread::Builder::new()
@@ -169,13 +170,19 @@ pub(crate) fn spawn_ipc_gateway_server(
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                         let conn_state = Arc::clone(&server_state);
                         std::thread::spawn(move || {
-                            let _ =
-                                handle_connection(stream, TransportPeer::LocalIpc, &conn_state);
+                            let _ = handle_connection(stream, TransportPeer::LocalIpc, &conn_state);
                         });
                     }
-                    Ok(None) | Err(_) => break,
+                    Ok(None) => break,
+                    Err(_) => {
+                        if server_state.shutdown.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                 }
             }
+            ipc_stopped.store(true, Ordering::Release);
         })?;
     Ok(handle)
 }

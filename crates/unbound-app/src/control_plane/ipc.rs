@@ -4,7 +4,7 @@
 //! - Unix：基于 `std::os::unix::net::{UnixListener, UnixStream}`，目录 `0700`、socket 文件 `0600`，
 //!   遵守 `sun_path` 长度上限并在 `Drop` 时自动删除 `.sock` 文件；
 //! - Windows：基于最小 Win32 Named Pipe FFI（零额外依赖），使用当前所有者独占 SDDL
-//!   （`"D:(A;;GA;;;OW)"`）保护管道端点，并支持关闭时安全唤醒阻塞中的 `ConnectNamedPipe`。
+//!   （`"D:P(A;;GA;;;OW)"`）保护管道端点，并支持关闭时安全唤醒阻塞中的 `ConnectNamedPipe`。
 
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -160,8 +160,8 @@ mod imp {
             return s.to_owned();
         }
         let seed = format!("{}\0{}", runtime_dir.to_string_lossy(), stem);
-        let hash = fnv1a_64(seed.as_bytes());
-        format!("/tmp/ub-{pid}-{hash:016x}.sock")
+        let hash8 = (fnv1a_64(seed.as_bytes()) >> 32) as u32;
+        format!("/tmp/ub-{hash8:08x}/{pid}.sock")
     }
 
     pub(super) fn connect_ipc(endpoint: &str, timeout: Duration) -> io::Result<StreamInner> {
@@ -202,6 +202,7 @@ mod imp {
     const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
     const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
     const PIPE_WAIT: u32 = 0x0000_0000;
+    const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
     const PIPE_UNLIMITED_INSTANCES: u32 = 255;
     const PIPE_BUFFER_SIZE: u32 = 65_536;
     const DEFAULT_PIPE_TIMEOUT_MS: u32 = 5_000;
@@ -384,10 +385,11 @@ mod imp {
         } else {
             PIPE_ACCESS_DUPLEX
         };
-        let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT;
+        let pipe_mode =
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
 
-        // 构造仅允许当前所有者访问的 DACL；若转换失败则安全回退至默认安全描述符（NULL）。
-        let sddl = encode_wide("D:(A;;GA;;;OW)");
+        // 构造受保护且仅允许当前所有者访问的 DACL；转换失败时 fail-closed 返回错误，绝不回退 NULL。
+        let sddl = encode_wide("D:P(A;;GA;;;OW)");
         let mut sd: *mut c_void = ptr::null_mut();
         // SAFETY: 传入以 NUL 结尾的 UTF-16 SDDL 字符串与有效输出指针。
         let sd_ok = unsafe {
@@ -398,18 +400,16 @@ mod imp {
                 ptr::null_mut(),
             )
         };
+        if sd_ok == 0 || sd.is_null() {
+            return Err(io::Error::last_os_error());
+        }
         let mut sa = SecurityAttributes {
             n_length: core::mem::size_of::<SecurityAttributes>() as u32,
-            lp_security_descriptor: if sd_ok != 0 { sd } else { ptr::null_mut() },
+            lp_security_descriptor: sd,
             b_inherit_handle: 0,
         };
-        let sa_ptr = if sd_ok != 0 {
-            &mut sa as *mut SecurityAttributes
-        } else {
-            ptr::null_mut()
-        };
 
-        // SAFETY: wide_name 与可选 sa_ptr 均在调用期间有效。
+        // SAFETY: wide_name 与 sa 均在调用期间有效。
         let handle = unsafe {
             CreateNamedPipeW(
                 wide_name.as_ptr(),
@@ -419,7 +419,7 @@ mod imp {
                 PIPE_BUFFER_SIZE,
                 PIPE_BUFFER_SIZE,
                 DEFAULT_PIPE_TIMEOUT_MS,
-                sa_ptr,
+                ptr::from_mut(&mut sa),
             )
         };
         let last_err = if handle == INVALID_HANDLE_VALUE {
@@ -427,11 +427,9 @@ mod imp {
         } else {
             None
         };
-        if sd_ok != 0 && !sd.is_null() {
-            // SAFETY: sd 由 ConvertStringSecurityDescriptorToSecurityDescriptorW 分配，须由 LocalFree 释放。
-            unsafe {
-                let _ = LocalFree(sd);
-            }
+        // SAFETY: sd 由 ConvertStringSecurityDescriptorToSecurityDescriptorW 分配，须由 LocalFree 释放。
+        unsafe {
+            let _ = LocalFree(sd);
         }
 
         if let Some(err) = last_err {
@@ -491,38 +489,49 @@ mod imp {
         }
 
         pub(super) fn accept(&self, shutdown: &AtomicBool) -> io::Result<Option<StreamInner>> {
-            if shutdown.load(Ordering::Relaxed) {
-                return Ok(None);
-            }
-            let handle = {
-                let mut guard = self
-                    .pending
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.take()
-            };
-            let handle = match handle {
-                Some(h) => h,
-                None => create_pipe_instance(&self.wide_name, false)?,
-            };
-
-            // SAFETY: handle 为刚创建的有效服务端命名管道实例，采用同步阻塞等待连接。
-            let ok = unsafe { ConnectNamedPipe(handle.raw, ptr::null_mut()) };
-            let connected = if ok != 0 {
-                true
-            } else {
-                // SAFETY: 读取当前线程上一次 Win32 错误码。
-                let err = unsafe { GetLastError() };
-                if err == ERROR_PIPE_CONNECTED {
-                    true
-                } else {
-                    return Err(io::Error::from_raw_os_error(err as i32));
+            loop {
+                if shutdown.load(Ordering::Relaxed) {
+                    return Ok(None);
                 }
-            };
-            if connected && shutdown.load(Ordering::Relaxed) {
-                return Ok(None);
+                let handle = {
+                    let mut guard = self
+                        .pending
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard.take()
+                };
+                let handle = match handle {
+                    Some(h) => h,
+                    None => create_pipe_instance(&self.wide_name, false)?,
+                };
+
+                // SAFETY: handle 为刚创建的有效服务端命名管道实例，采用同步阻塞等待连接。
+                let ok = unsafe { ConnectNamedPipe(handle.raw, ptr::null_mut()) };
+                if ok == 0 {
+                    // SAFETY: 读取当前线程上一次 Win32 错误码。
+                    let err = unsafe { GetLastError() };
+                    if err == ERROR_NO_DATA || err == ERROR_BROKEN_PIPE {
+                        // 客户端在握手完成前已断开，丢弃当前实例并继续等待下一实例。
+                        drop(handle);
+                        continue;
+                    }
+                    if err != ERROR_PIPE_CONNECTED {
+                        return Err(io::Error::from_raw_os_error(err as i32));
+                    }
+                }
+                if shutdown.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                // 在移交已连接句柄前预先创建下一监听实例，保证内核中该命名管道实例数永不归零。
+                if let Ok(next_handle) = create_pipe_instance(&self.wide_name, false) {
+                    let mut guard = self
+                        .pending
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    *guard = Some(next_handle);
+                }
+                return Ok(Some(StreamInner { handle }));
             }
-            Ok(Some(StreamInner { handle }))
         }
 
         pub(super) fn wake_for_shutdown(&self) {

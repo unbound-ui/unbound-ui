@@ -175,11 +175,18 @@ fn execute_ctl_subcommand(
             } else {
                 let status: ControlStatus =
                     serde_json::from_value(val).map_err(|e| format!("invalid status: {e}"))?;
+                let ipc = status.ipc_endpoint.as_deref().filter(|s| !s.is_empty());
+                let addr = status.addr.as_str();
+                let endpoint_part = match ipc {
+                    Some(ep) if !addr.is_empty() => format!("ipc={ep} addr={addr}"),
+                    Some(ep) => format!("ipc={ep}"),
+                    None => format!("addr={addr}"),
+                };
                 println!(
-                    "app={} pid={} addr={} headless={} offscreen={} auth={} windows={} uptime_ms={}",
+                    "app={} pid={} {} headless={} offscreen={} auth={} windows={} uptime_ms={}",
                     status.app_name,
                     status.pid,
-                    status.addr,
+                    endpoint_part,
                     status.headless,
                     status.offscreen,
                     !status.no_auth,
@@ -1505,9 +1512,8 @@ fn http_call(
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
 
-    let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n"
-    );
+    let mut req =
+        format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n");
     if let Some(ref tok) = endpoint.token {
         req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
     }
