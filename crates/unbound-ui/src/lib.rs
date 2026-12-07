@@ -25,8 +25,6 @@ pub use app::{
 };
 pub use canvas::UiCanvas;
 pub use layout::{HStack, ScrollState, VStack, WidgetRouter};
-pub use unbound_widgets as widgets;
-pub use unbound_widgets::ergonomics::UiWidget;
 pub use navigation::{
     NAVIGATION_VIEW_SETTINGS_ID, NavigationShell, NavigationViewBackButtonVisible,
     NavigationViewDesc, NavigationViewDisplayMode, NavigationViewEvent, NavigationViewIcon,
@@ -40,6 +38,8 @@ pub use unbound_app::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, SplashTickResult,
     StartupHandle,
 };
+pub use unbound_widgets as widgets;
+pub use unbound_widgets::ergonomics::UiWidget;
 
 pub use unbound_app::{
     ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, OperationSilenceGuard,

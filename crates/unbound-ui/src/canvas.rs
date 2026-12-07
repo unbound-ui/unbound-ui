@@ -10,8 +10,8 @@ use unbound_gpu::data::{
 use unbound_icons::{IconAtlas, IconRenderOptions, IconSource};
 use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::Token;
-use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface};
 use unbound_widgets::ergonomics::UiWidget;
+use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface};
 use unbound_widgets::{ControlState, IconEmitContext, TextCtx, WidgetOutput};
 
 use crate::text::TextSystem;

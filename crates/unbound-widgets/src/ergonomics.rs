@@ -17,7 +17,6 @@ use crate::address_bar::{
 use crate::alert::{AlertDesc, Severity, emit_alert};
 use crate::badge::{BadgeDesc, emit_badge};
 use crate::banner::{BannerDesc, emit_banner};
-use crate::segmented::{SegmentedDesc, emit_segmented_with_shaper};
 use crate::button::{ButtonDesc, ButtonSize, ButtonVariant, emit_button};
 use crate::callout::{CalloutDesc, CalloutState, emit_callout_with_glyphs};
 use crate::catalog::{CatalogParams, emit_widget_with_shaper};
@@ -45,6 +44,7 @@ use crate::query_builder::{QueryBuilderDesc, emit_query_builder};
 use crate::schema_form::{
     LABEL_FONT_SIZE, SchemaFormDesc, SchemaFormEvent, SchemaFormState, emit_schema_form,
 };
+use crate::segmented::{SegmentedDesc, emit_segmented_with_shaper};
 use crate::select::{SelectDesc, SelectState, shape_and_emit_select};
 use crate::shortcut_bar::{ShortcutBarDesc, ShortcutBarState, emit_shortcut_bar_with_state};
 use crate::slider::{
@@ -5165,7 +5165,7 @@ mod tests {
     #[test]
     fn segmented_and_banner_implement_ui_widget_cleanly() {
         let mut engine = unbound_text::TextEngine::new();
-        let mut cache = unbound_text::GlyphCache::new(512, 512);
+        let mut cache = unbound_text::GlyphCache::new();
         let mut ctx = TextCtx {
             engine: &mut engine,
             cache: &mut cache,
@@ -5201,7 +5201,7 @@ mod tests {
     #[test]
     fn terminal_view_handles_empty_placeholder_and_scroll_offset() {
         let mut engine = unbound_text::TextEngine::new();
-        let mut cache = unbound_text::GlyphCache::new(512, 512);
+        let mut cache = unbound_text::GlyphCache::new();
         let mut ctx = TextCtx {
             engine: &mut engine,
             cache: &mut cache,
@@ -5235,20 +5235,15 @@ mod tests {
         let mut st = TerminalViewState::new();
         st.scroll_by(200.0, 30, rect.height());
         assert!(st.scroll_y > 0.0);
-        let scrolled_out = populated.emit_laid_out(
-            22,
-            rect,
-            ControlState::default(),
-            &st,
-            &mut ctx,
-        );
+        let scrolled_out =
+            populated.emit_laid_out(22, rect, ControlState::default(), &st, &mut ctx);
         assert!(scrolled_out.primitives.len() > empty_out.primitives.len());
     }
 
     #[test]
     fn descriptions_renders_more_than_three_items_and_multiple_columns() {
         let mut engine = unbound_text::TextEngine::new();
-        let mut cache = unbound_text::GlyphCache::new(512, 512);
+        let mut cache = unbound_text::GlyphCache::new();
         let mut ctx = TextCtx {
             engine: &mut engine,
             cache: &mut cache,
