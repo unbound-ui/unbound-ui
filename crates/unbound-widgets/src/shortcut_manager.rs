@@ -1387,21 +1387,27 @@ mod tests {
                 vec![
                     GlyphQuad {
                         rect: first_r,
-                        uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                        uv: [0.0, 0.0, 1.0, 1.0],
                         layer: 0,
-                        is_color: false,
+                        color: false,
+                        msdf: true,
+                        phase: 0,
                     },
                     GlyphQuad {
                         rect: second_r,
-                        uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                        uv: [0.0, 0.0, 1.0, 1.0],
                         layer: 0,
-                        is_color: false,
+                        color: false,
+                        msdf: true,
+                        phase: 0,
                     },
                     GlyphQuad {
                         rect: overflow_r,
-                        uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                        uv: [0.0, 0.0, 1.0, 1.0],
                         layer: 0,
-                        is_color: false,
+                        color: false,
+                        msdf: true,
+                        phase: 0,
                     },
                 ]
             },
@@ -1424,8 +1430,8 @@ mod tests {
         for r in &first_glyph_rects {
             assert!(
                 out.primitives.iter().any(|p| {
-                    (p.bounds[0] - r.origin.x).abs() < 0.05
-                        && (p.bounds[1] - r.origin.y).abs() < 0.05
+                    (p.local_pos[0] - r.origin.x).abs() < 0.05
+                        && (p.local_pos[1] - r.origin.y).abs() < 0.05
                 }),
                 "first glyph with negative MSDF bearing was clipped: {r:?}"
             );
@@ -1433,8 +1439,8 @@ mod tests {
         for r in &overflow_glyph_rects {
             assert!(
                 !out.primitives.iter().any(|p| {
-                    (p.bounds[0] - r.origin.x).abs() < 0.05
-                        && (p.bounds[1] - r.origin.y).abs() < 0.05
+                    (p.local_pos[0] - r.origin.x).abs() < 0.05
+                        && (p.local_pos[1] - r.origin.y).abs() < 0.05
                 }),
                 "far-right overflowing glyph must still be clipped: {r:?}"
             );
@@ -1443,9 +1449,8 @@ mod tests {
         // 验证透明底板模式下不发射占满整个 desc.rect 的不透明外层底板。
         assert!(
             !out.primitives.iter().any(|p| {
-                let w = p.bounds[2] - p.bounds[0];
-                let h = p.bounds[3] - p.bounds[1];
-                (w - desc.rect.width()).abs() < 0.5 && (h - desc.rect.height()).abs() < 0.5
+                (p.size[0] - desc.rect.width()).abs() < 0.5
+                    && (p.size[1] - desc.rect.height()).abs() < 0.5
             }),
             "transparent_surface=true must not emit opaque outer panel surface"
         );

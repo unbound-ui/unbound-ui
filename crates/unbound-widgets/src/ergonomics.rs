@@ -5320,35 +5320,43 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                 }
                 true
             }
-            WidgetInputEvent::TextInput(text) => crate::search_box::reduce_search_box(
-                &desc,
-                state,
-                &crate::search_box::SearchBoxEvent::Text(TextInputEvent::Insert(text.clone())),
-            )
-            .handled,
-            WidgetInputEvent::ImePreedit { text, cursor } => crate::search_box::reduce_search_box(
-                &desc,
-                state,
-                &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImePreedit {
-                    text: text.clone(),
-                    cursor: *cursor,
-                }),
-            )
-            .handled,
-            WidgetInputEvent::ImeCommit(text) => crate::search_box::reduce_search_box(
-                &desc,
-                state,
-                &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImeCommit {
-                    text: text.clone(),
-                }),
-            )
-            .handled,
-            WidgetInputEvent::ImeCancel => crate::search_box::reduce_search_box(
-                &desc,
-                state,
-                &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImeCancel),
-            )
-            .handled,
+            WidgetInputEvent::TextInput(text) => {
+                crate::search_box::reduce_search_box(
+                    &desc,
+                    state,
+                    &crate::search_box::SearchBoxEvent::Text(TextInputEvent::Insert(text.clone())),
+                )
+                .handled
+            }
+            WidgetInputEvent::ImePreedit { text, cursor } => {
+                crate::search_box::reduce_search_box(
+                    &desc,
+                    state,
+                    &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImePreedit {
+                        text: text.clone(),
+                        cursor: *cursor,
+                    }),
+                )
+                .handled
+            }
+            WidgetInputEvent::ImeCommit(text) => {
+                crate::search_box::reduce_search_box(
+                    &desc,
+                    state,
+                    &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImeCommit {
+                        text: text.clone(),
+                    }),
+                )
+                .handled
+            }
+            WidgetInputEvent::ImeCancel => {
+                crate::search_box::reduce_search_box(
+                    &desc,
+                    state,
+                    &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImeCancel),
+                )
+                .handled
+            }
             WidgetInputEvent::KeyDown(chord) => {
                 // 优先将搜索框导航/提交/四段式 Escape 按键交由 `reduce_search_box` 归约。
                 let nav_key = match chord.key {

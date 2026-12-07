@@ -85,7 +85,7 @@ impl Application for OverlayPanelApp {
         view.overlay_layer(OVERLAY_KEY, entry, |host| {
             host.floating_acrylic_column(
                 PANEL_KEY,
-                panel_rect,
+                Rect::new(0.0, 0.0, panel_rect.width(), panel_rect.height()),
                 Edges::all(12.0),
                 8.0,
                 AcrylicPreset::Transient,
@@ -157,7 +157,10 @@ fn floating_acrylic_overlay_scroll_view_scrolls_over_plain_text_without_leaking_
     );
 
     // 2. 点击浮层亚克力面板内边距留白区：不得穿透触发底层舞台点击。
-    let panel_padding_pt = Vec2::new(46.0, 38.0);
+    let panel_rect = rt
+        .widget_rect(PANEL_KEY)
+        .expect("PANEL_KEY rect must exist");
+    let panel_padding_pt = Vec2::new(panel_rect.origin.x + 6.0, panel_rect.origin.y + 20.0);
     rt.pointer_down(panel_padding_pt, PointerButton::Left);
     rt.pointer_up(panel_padding_pt, PointerButton::Left);
     rt.frame(0.016);
