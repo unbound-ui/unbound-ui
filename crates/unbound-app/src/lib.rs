@@ -19973,17 +19973,23 @@ impl<A: Application> AppRuntime<A> {
             if !stale_ids.is_empty() {
                 let mut store = self.widget_state.borrow_mut();
                 for stale_id in stale_ids {
-                    let persistence = self
-                        .managed_scroll_area_persistence
-                        .remove(&stale_id)
-                        .unwrap_or(unbound_widgets::ScrollPersistence::Ephemeral);
-                    if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(stale_id) {
-                        st.end_drag();
-                        // 仅瞬态（Ephemeral）滚动区在卸载时归零；持久化（Persist）滚动区在切换标签页或暂隐后必须保留原偏移。
-                        if matches!(persistence, unbound_widgets::ScrollPersistence::Ephemeral) {
+                    let is_ephemeral = matches!(
+                        self.managed_scroll_area_persistence.get(&stale_id),
+                        None | Some(unbound_widgets::ScrollPersistence::Ephemeral)
+                    );
+                    if is_ephemeral {
+                        self.managed_scroll_area_persistence.remove(&stale_id);
+                        if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(stale_id) {
+                            st.end_drag();
                             let zero = unbound_widgets::ScrollViewDesc::new(Rect::ZERO, Vec2::ZERO);
                             st.jump_to(&zero, Vec2::ZERO);
                         }
+                    } else {
+                        if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(stale_id) {
+                            st.end_drag();
+                        }
+                        // 持久化（Persist）滚动区在切换标签页或暂隐期间保留原偏移，防止帧末回收清空状态。
+                        store.retain_key(stale_id);
                     }
                 }
             }

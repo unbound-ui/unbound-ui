@@ -93,35 +93,37 @@ const KIND_SELECT_DROPDOWN: u16 = 0x0071;
 const KIND_EXPANDER_TOGGLE: u16 = 0x0072;
 
 /// 应用主题下拉选择框确定性键。
-pub const SETTINGS_SELECT_THEME_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 1);
+pub const SETTINGS_SELECT_THEME_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 1 << 16);
 /// 窗口后景材质下拉选择框确定性键。
-pub const SETTINGS_SELECT_BACKDROP_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 2);
+pub const SETTINGS_SELECT_BACKDROP_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 2 << 16);
 /// 强调色模式（跟随系统/手动）下拉选择框确定性键。
-pub const SETTINGS_SELECT_ACCENT_MODE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 3);
+pub const SETTINGS_SELECT_ACCENT_MODE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 3 << 16);
 /// 背景模式下拉选择框确定性键。
-pub const SETTINGS_SELECT_BG_MODE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 4);
+pub const SETTINGS_SELECT_BG_MODE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 4 << 16);
 /// 背景图片契合方式下拉选择框确定性键。
-pub const SETTINGS_SELECT_BG_FIT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 5);
+pub const SETTINGS_SELECT_BG_FIT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 5 << 16);
 /// 背景不透明度下拉选择框确定性键。
-pub const SETTINGS_SELECT_BG_OPACITY_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 6);
+pub const SETTINGS_SELECT_BG_OPACITY_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 6 << 16);
 /// 前景可读性薄纱下拉选择框确定性键。
-pub const SETTINGS_SELECT_BG_SCRIM_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 7);
+pub const SETTINGS_SELECT_BG_SCRIM_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 7 << 16);
 /// 幻灯片切换频率下拉选择框确定性键。
-pub const SETTINGS_SELECT_SLIDESHOW_INTERVAL_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 8);
+pub const SETTINGS_SELECT_SLIDESHOW_INTERVAL_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 8 << 16);
 /// 界面缩放下拉选择框确定性键。
-pub const SETTINGS_SELECT_UI_SCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 9);
+pub const SETTINGS_SELECT_UI_SCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 9 << 16);
 /// 界面字体族下拉选择框确定性键。
-pub const SETTINGS_SELECT_UI_FONT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 10);
+pub const SETTINGS_SELECT_UI_FONT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 10 << 16);
 /// 等宽字体族下拉选择框确定性键。
-pub const SETTINGS_SELECT_MONO_FONT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 11);
+pub const SETTINGS_SELECT_MONO_FONT_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 11 << 16);
 /// 文字缩放下拉选择框确定性键。
-pub const SETTINGS_SELECT_FONT_SCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 12);
+pub const SETTINGS_SELECT_FONT_SCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 12 << 16);
 /// 显示语言下拉选择框确定性键。
-pub const SETTINGS_SELECT_LOCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 13);
+pub const SETTINGS_SELECT_LOCALE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 13 << 16);
 /// 动画速度下拉选择框确定性键。
-pub const SETTINGS_SELECT_ANIM_SPEED_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 14);
+pub const SETTINGS_SELECT_ANIM_SPEED_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 14 << 16);
 /// 减弱动态效果下拉选择框确定性键。
-pub const SETTINGS_SELECT_REDUCED_MOTION_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 15);
+pub const SETTINGS_SELECT_REDUCED_MOTION_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 15 << 16);
 /// 强调色折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_ACCENT_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 1);
 

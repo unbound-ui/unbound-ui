@@ -498,10 +498,12 @@ fn test_settings_expander_collapse_expand_and_header_click_hit() {
         "主体第 2 行应位于第 1 行下方"
     );
 
-    // 3. 再次点击头部：切回折叠态，主体子节点应被卸载隐藏。
+    // 3. 再次点击头部：切回折叠态，推进收起动画完成后主体子节点应被卸载隐藏。
     let _ = runtime.pointer_down(center, PointerButton::Left);
     let _ = runtime.pointer_up(center, PointerButton::Left);
-    let _ = runtime.frame(0.016);
+    for _ in 0..15 {
+        let _ = runtime.frame(0.016);
+    }
 
     assert!(
         !runtime.state().expanded,
