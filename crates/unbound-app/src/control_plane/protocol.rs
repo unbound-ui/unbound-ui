@@ -4,6 +4,11 @@
 //! 严格遵守 ADR-0047 与 ADR-0052 寻址边界与「禁止第二套语义」原则。
 
 use serde::{Deserialize, Serialize};
+use unbound_gpu::{TlsfBlockState, TlsfTopologySnapshot};
+use unbound_widgets::{
+    FrameCaptureSnapshot, MetricAvailability, PerformanceDiffReport, PerformanceRecordingSummary,
+    RamLedger, TelemetryMode, VramLedgerSnapshot,
+};
 
 use crate::clock::ClockMode;
 use crate::gesture::{
@@ -910,6 +915,266 @@ pub struct ReproBundle {
     pub steps: Vec<ReproStep>,
 }
 
+/// 控制面只读性能快照响应（`GET /perf/snapshot` 与 MCP `perf_snapshot`）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfSnapshotResponse {
+    /// 当前三档按需性能采集模式（`off` / `live` / `recording`）。
+    pub telemetry_mode: TelemetryMode,
+    /// 当前是否处于显式录制会话中。
+    pub is_recording: bool,
+    /// 平滑显示帧率（FPS）。
+    pub fps: f32,
+    /// 滑动窗口活跃帧 1% Low 帧率（FPS）。
+    pub fps_1_percent_low: f32,
+    /// 滑动窗口活跃帧平均工作耗时（毫秒）。
+    pub avg_work_ms: f32,
+    /// 滑动窗口活跃帧 P95 工作耗时（毫秒）。
+    pub p95_work_ms: f32,
+    /// 按需非阻塞 GPU 总耗时（毫秒）；关闭或硬件不支持时为 `None`。
+    pub gpu_total_ms: Option<f32>,
+    /// 当前目标单帧预算（毫秒）。
+    pub budget_ms: f32,
+    /// 滑动窗口内工作耗时超过预算的活跃掉帧数。
+    pub dropped_frames: u32,
+    /// 经视口剔除后的可见图元数。
+    pub visible_primitives: u32,
+    /// 本帧录制的图形绘制调用数。
+    pub recorded_draw_calls: u32,
+    /// 跨 Pass 间接绘制运行批次数。
+    pub indirect_draw_runs: u32,
+    /// 进程工作集 / 常驻集字节数（Windows `WorkingSetSize`，Linux `VmRSS`）。
+    pub ram_working_set_bytes: Option<u64>,
+    /// 渲染器分类账追踪的互不重叠显存总字节数。
+    pub vram_tracked_bytes: u64,
+    /// 驱动显存预算采集可用性状态。
+    pub vram_availability: MetricAvailability,
+    /// 进程内存探针采集可用性状态。
+    pub ram_availability: MetricAvailability,
+}
+
+/// TLSF 持久缓冲池地址空间投影后的单个桶单元格 DTO。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfTlsfBucket {
+    /// 该桶内已分配字节占比（`0.0..=1.0`）。
+    pub allocated_ratio: f32,
+    /// 该桶内隔离待回收字节占比（`0.0..=1.0`）。
+    pub quarantined_ratio: f32,
+    /// 该桶内空闲字节占比（`0.0..=1.0`）。
+    pub free_ratio: f32,
+    /// 该桶中占比最高的主导状态（`"allocated"` / `"quarantined"` / `"free"`）。
+    pub dominant_state: String,
+}
+
+/// TLSF 持久缓冲池块级拓扑与桶投影汇总 DTO。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfTlsfSummary {
+    /// 拓扑单调版本号。
+    pub generation: u64,
+    /// 缓冲池总容量（字节）。
+    pub capacity_bytes: u64,
+    /// 处于活跃已分配状态的物理块总字节数。
+    pub used_bytes: u64,
+    /// 处于 Epoch 隔离等待退役状态的物理块总字节数。
+    pub quarantined_bytes: u64,
+    /// 处于空闲链表中的物理块总字节数。
+    pub free_bytes: u64,
+    /// 精确最大连续空闲块字节数。
+    pub largest_free_bytes: u64,
+    /// 物理块总数。
+    pub block_count: u32,
+    /// 空闲物理块总数。
+    pub free_block_count: u32,
+    /// 空闲碎片率（`0.0..=1.0`）。
+    pub fragmentation_ratio: f32,
+    /// 按地址空间投影后的固定桶数组。
+    pub buckets: Vec<PerfTlsfBucket>,
+}
+
+impl PerfTlsfSummary {
+    /// 将 `unbound-gpu` 导出的 [`TlsfTopologySnapshot`] 投影为指定桶数的控制面纯值 DTO。
+    #[must_use]
+    pub fn from_topology(snap: &TlsfTopologySnapshot, bucket_count: usize) -> Self {
+        let buckets = snap
+            .project_buckets(bucket_count)
+            .into_iter()
+            .map(|cell| PerfTlsfBucket {
+                allocated_ratio: cell.allocated_ratio,
+                quarantined_ratio: cell.quarantined_ratio,
+                free_ratio: cell.free_ratio,
+                dominant_state: match cell.dominant_state {
+                    TlsfBlockState::Allocated => "allocated".to_owned(),
+                    TlsfBlockState::Quarantined => "quarantined".to_owned(),
+                    TlsfBlockState::Free => "free".to_owned(),
+                },
+            })
+            .collect();
+        Self {
+            generation: snap.generation,
+            capacity_bytes: snap.capacity_bytes,
+            used_bytes: snap.used_bytes,
+            quarantined_bytes: snap.quarantined_bytes,
+            free_bytes: snap.free_bytes,
+            largest_free_bytes: snap.largest_free_bytes,
+            block_count: snap.block_count,
+            free_block_count: snap.free_block_count,
+            fragmentation_ratio: snap.fragmentation_ratio,
+            buckets,
+        }
+    }
+}
+
+/// 进程内存（RAM）、显存分类账（VRAM）与按需 TLSF 拓扑响应（`GET /perf/memory` 与 MCP `perf_memory`）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfMemoryResponse {
+    /// 跨平台进程内存与框架子系统账本。
+    pub ram: RamLedger,
+    /// GPU 显存分类账与驱动预算快照。
+    pub vram: VramLedgerSnapshot,
+    /// 可选 TLSF 持久缓冲池块级拓扑投影汇总（首次请求若尚未导出可能为 `None`）。
+    pub tlsf: Option<PerfTlsfSummary>,
+}
+
+/// 开始两段式性能录制请求（`POST /perf/record/start` 与 MCP `perf_record_start`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfRecordStartRequest {
+    /// 可选录制标签名称。
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// 开始两段式性能录制响应（`POST /perf/record/start` 与 MCP `perf_record_start`）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfRecordStartResponse {
+    /// 当前是否已处于录制状态。
+    pub recording: bool,
+    /// 录制开始时的单调时钟时间戳（毫秒）。
+    pub started_at_ms: f64,
+    /// 可选录制标签名称。
+    pub label: Option<String>,
+}
+
+/// 停止两段式性能录制响应（`POST /perf/record/stop` 与 MCP `perf_record_stop`）。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfRecordStopResponse {
+    /// 本次录制会话产出的结构化汇总报告；若此前未在录制则为 `None`。
+    pub summary: Option<PerformanceRecordingSummary>,
+}
+
+/// 单帧渲染解剖捕获响应（`POST /perf/capture-frame` 与 MCP `perf_capture_frame`）。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfCaptureFrameResponse {
+    /// 捕获到的纯 CPU 单帧渲染解剖快照；若尚未完成任何宿主渲染帧则为 `None`。
+    pub capture: Option<FrameCaptureSnapshot>,
+}
+
+/// 性能基线管理与增量对比显式动作。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PerfDiffAction {
+    /// 将当前实时性能指标保存为指定名称的基线。
+    SaveBaseline {
+        /// 基线名称。
+        name: String,
+    },
+    /// 将当前实时性能指标与已保存的指定基线计算增量对比报告。
+    CompareBaseline {
+        /// 已保存的基线名称。
+        name: String,
+    },
+}
+
+/// 性能基线保存或增量对比请求（`POST /perf/diff` 与 MCP `perf_diff`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfDiffRequest {
+    /// 要对照的已保存基线名称（当 `action` 为 `None` 时生效）。
+    #[serde(default)]
+    pub baseline_name: String,
+    /// 可选同时将当前指标保存为指定名称的基线。
+    #[serde(default)]
+    pub save_current_as: Option<String>,
+    /// 可选显式动作（`saveBaseline` 或 `compareBaseline`）；设置时优先按该动作语义执行。
+    #[serde(default)]
+    pub action: Option<PerfDiffAction>,
+}
+
+/// 性能基线保存或增量对比响应（`POST /perf/diff` 与 MCP `perf_diff`）。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfDiffResponse {
+    /// 本次请求保存的基线名称（若执行了保存）。
+    pub saved_baseline: Option<String>,
+    /// 与目标基线计算得到的全量增量对比报告（若目标基线存在且请求对比）。
+    pub report: Option<PerformanceDiffReport>,
+}
+
+/// DevTools 顶层一级面板导航目标。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DevToolsPanelTarget {
+    /// 元素检查器与语义树面板。
+    #[default]
+    Elements,
+    /// 性能剖析、显存与单帧解剖面板。
+    Performance,
+}
+
+/// DevTools Performance 面板内的子视图导航目标。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PerformanceSubViewTarget {
+    /// 实时帧耗时与录制时间线视图。
+    #[default]
+    Timeline,
+    /// RAM / VRAM 分类账与 TLSF 拓扑视图。
+    #[serde(alias = "memory_vram", alias = "memory-vram")]
+    MemoryVram,
+    /// 单帧渲染解剖与过度绘制热力图视图。
+    #[serde(alias = "frame_capture", alias = "frame-capture")]
+    FrameCapture,
+}
+
+/// DevTools 面板显隐与视图导航请求（`POST /devtools/navigate` 与 MCP `devtools_navigate`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevToolsNavigateRequest {
+    /// 可选显式设置 DevTools 面板开关状态。
+    #[serde(default)]
+    pub open: Option<bool>,
+    /// 可选切换顶层一级面板（`elements` / `performance`）。
+    #[serde(default)]
+    pub panel: Option<DevToolsPanelTarget>,
+    /// 可选切换性能面板子视图（`timeline` / `memoryVram` / `frameCapture`）。
+    #[serde(default)]
+    pub perf_view: Option<PerformanceSubViewTarget>,
+    /// 可选在 Elements 面板高亮并展开指定控件节点键。
+    #[serde(default)]
+    pub highlight_node_key: Option<u64>,
+    /// 可选在单帧解剖视图高亮指定宿主图元索引。
+    #[serde(default)]
+    pub highlight_primitive: Option<u32>,
+}
+
+/// DevTools 面板显隐与视图导航响应（`POST /devtools/navigate` 与 MCP `devtools_navigate`）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevToolsNavigateResponse {
+    /// 操作完成后的 DevTools 开关状态。
+    pub open: bool,
+    /// 当前生效的顶层一级面板。
+    pub panel: DevToolsPanelTarget,
+    /// 当前生效的性能面板子视图。
+    pub perf_view: PerformanceSubViewTarget,
+}
+
 /// 把二进制切片编码为标准 Base64 字符串。
 #[must_use]
 pub fn encode_base64(bytes: &[u8]) -> String {
@@ -967,4 +1232,194 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DevToolsNavigateRequest, DevToolsNavigateResponse, DevToolsPanelTarget,
+        PerfCaptureFrameResponse, PerfDiffAction, PerfDiffRequest, PerfDiffResponse,
+        PerfMemoryResponse, PerfRecordStartRequest, PerfRecordStartResponse,
+        PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfSummary, PerformanceSubViewTarget,
+    };
+    use unbound_gpu::{TlsfBlockSegment, TlsfBlockState, TlsfTopologySnapshot};
+    use unbound_widgets::{
+        FrameCaptureSnapshot, MetricAvailability, PerformanceDiffReport, PerformanceMetricDelta,
+        PerformanceRecordingSummary, RamLedger, TelemetryMode, VramLedgerSnapshot,
+    };
+
+    #[test]
+    fn perf_snapshot_and_memory_dtos_roundtrip_json() {
+        let snap = PerfSnapshotResponse {
+            telemetry_mode: TelemetryMode::Live,
+            is_recording: false,
+            fps: 59.8,
+            fps_1_percent_low: 54.2,
+            avg_work_ms: 4.5,
+            p95_work_ms: 8.1,
+            gpu_total_ms: Some(1.75),
+            budget_ms: 16.67,
+            dropped_frames: 1,
+            visible_primitives: 320,
+            recorded_draw_calls: 3,
+            indirect_draw_runs: 2,
+            ram_working_set_bytes: Some(128 * 1024 * 1024),
+            vram_tracked_bytes: 32 * 1024 * 1024,
+            vram_availability: MetricAvailability::Available,
+            ram_availability: MetricAvailability::Available,
+        };
+        let encoded = serde_json::to_string(&snap).expect("serialize PerfSnapshotResponse");
+        let decoded: PerfSnapshotResponse =
+            serde_json::from_str(&encoded).expect("deserialize PerfSnapshotResponse");
+        assert_eq!(decoded, snap);
+
+        let topo = TlsfTopologySnapshot {
+            generation: 7,
+            capacity_bytes: 1024,
+            used_bytes: 512,
+            quarantined_bytes: 256,
+            free_bytes: 256,
+            largest_free_bytes: 256,
+            block_count: 3,
+            free_block_count: 1,
+            fragmentation_ratio: 0.0,
+            segments: vec![
+                TlsfBlockSegment {
+                    offset: 0,
+                    size: 512,
+                    state: TlsfBlockState::Allocated,
+                },
+                TlsfBlockSegment {
+                    offset: 512,
+                    size: 256,
+                    state: TlsfBlockState::Quarantined,
+                },
+                TlsfBlockSegment {
+                    offset: 768,
+                    size: 256,
+                    state: TlsfBlockState::Free,
+                },
+            ],
+        };
+        let summary = PerfTlsfSummary::from_topology(&topo, 4);
+        assert_eq!(summary.buckets.len(), 4);
+        assert_eq!(summary.buckets[0].dominant_state, "allocated");
+        assert_eq!(summary.buckets[2].dominant_state, "quarantined");
+        assert_eq!(summary.buckets[3].dominant_state, "free");
+
+        let mem = PerfMemoryResponse {
+            ram: RamLedger::default(),
+            vram: VramLedgerSnapshot::default(),
+            tlsf: Some(summary),
+        };
+        let mem_json = serde_json::to_string(&mem).expect("serialize PerfMemoryResponse");
+        let mem_decoded: PerfMemoryResponse =
+            serde_json::from_str(&mem_json).expect("deserialize PerfMemoryResponse");
+        assert_eq!(mem_decoded, mem);
+    }
+
+    #[test]
+    fn perf_recording_capture_diff_and_devtools_dtos_roundtrip_json() {
+        let start_req = PerfRecordStartRequest {
+            label: Some("scroll-bench".to_owned()),
+        };
+        let start_req_rt: PerfRecordStartRequest = serde_json::from_str(
+            &serde_json::to_string(&start_req).expect("serialize PerfRecordStartRequest"),
+        )
+        .expect("deserialize PerfRecordStartRequest");
+        assert_eq!(start_req_rt, start_req);
+
+        let start_resp = PerfRecordStartResponse {
+            recording: true,
+            started_at_ms: 1234.5,
+            label: Some("scroll-bench".to_owned()),
+        };
+        let start_resp_rt: PerfRecordStartResponse = serde_json::from_str(
+            &serde_json::to_string(&start_resp).expect("serialize PerfRecordStartResponse"),
+        )
+        .expect("deserialize PerfRecordStartResponse");
+        assert_eq!(start_resp_rt, start_resp);
+
+        let stop_resp = PerfRecordStopResponse {
+            summary: Some(PerformanceRecordingSummary {
+                label: Some("scroll-bench".to_owned()),
+                frame_count: 120,
+                active_frame_count: 118,
+                dropped_frame_count: 2,
+                ..PerformanceRecordingSummary::default()
+            }),
+        };
+        let stop_resp_rt: PerfRecordStopResponse = serde_json::from_str(
+            &serde_json::to_string(&stop_resp).expect("serialize PerfRecordStopResponse"),
+        )
+        .expect("deserialize PerfRecordStopResponse");
+        assert_eq!(stop_resp_rt, stop_resp);
+
+        let capture_resp = PerfCaptureFrameResponse {
+            capture: Some(FrameCaptureSnapshot {
+                frame_id: 42,
+                viewport: [1280.0, 720.0],
+                total_primitives: 100,
+                visible_primitives: 88,
+                culled_primitives: 12,
+                ..FrameCaptureSnapshot::default()
+            }),
+        };
+        let capture_resp_rt: PerfCaptureFrameResponse = serde_json::from_str(
+            &serde_json::to_string(&capture_resp).expect("serialize PerfCaptureFrameResponse"),
+        )
+        .expect("deserialize PerfCaptureFrameResponse");
+        assert_eq!(capture_resp_rt, capture_resp);
+
+        let diff_req = PerfDiffRequest {
+            baseline_name: "before-opt".to_owned(),
+            save_current_as: Some("after-opt".to_owned()),
+            action: Some(PerfDiffAction::CompareBaseline {
+                name: "before-opt".to_owned(),
+            }),
+        };
+        let diff_req_rt: PerfDiffRequest = serde_json::from_str(
+            &serde_json::to_string(&diff_req).expect("serialize PerfDiffRequest"),
+        )
+        .expect("deserialize PerfDiffRequest");
+        assert_eq!(diff_req_rt, diff_req);
+
+        let diff_resp = PerfDiffResponse {
+            saved_baseline: Some("after-opt".to_owned()),
+            report: Some(PerformanceDiffReport {
+                baseline_name: "before-opt".to_owned(),
+                fps: PerformanceMetricDelta::compute(60.0, 120.0),
+                ..PerformanceDiffReport::default()
+            }),
+        };
+        let diff_resp_rt: PerfDiffResponse = serde_json::from_str(
+            &serde_json::to_string(&diff_resp).expect("serialize PerfDiffResponse"),
+        )
+        .expect("deserialize PerfDiffResponse");
+        assert_eq!(diff_resp_rt, diff_resp);
+
+        let nav_req = DevToolsNavigateRequest {
+            open: Some(true),
+            panel: Some(DevToolsPanelTarget::Performance),
+            perf_view: Some(PerformanceSubViewTarget::MemoryVram),
+            highlight_node_key: Some(99),
+            highlight_primitive: Some(7),
+        };
+        let nav_req_rt: DevToolsNavigateRequest = serde_json::from_str(
+            &serde_json::to_string(&nav_req).expect("serialize DevToolsNavigateRequest"),
+        )
+        .expect("deserialize DevToolsNavigateRequest");
+        assert_eq!(nav_req_rt, nav_req);
+
+        let nav_resp = DevToolsNavigateResponse {
+            open: true,
+            panel: DevToolsPanelTarget::Performance,
+            perf_view: PerformanceSubViewTarget::FrameCapture,
+        };
+        let nav_resp_rt: DevToolsNavigateResponse = serde_json::from_str(
+            &serde_json::to_string(&nav_resp).expect("serialize DevToolsNavigateResponse"),
+        )
+        .expect("deserialize DevToolsNavigateResponse");
+        assert_eq!(nav_resp_rt, nav_resp);
+    }
 }

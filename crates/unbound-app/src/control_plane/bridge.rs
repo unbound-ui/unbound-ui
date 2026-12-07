@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use rustc_hash::FxHashSet;
 use unbound_a11y::{A11yNode, Semantics};
+use unbound_gpu::FrameStats;
 use unbound_input::{CommandId, CursorKind, TriggerPhase};
 use unbound_math::Vec2;
 use unbound_platform::{
@@ -27,14 +28,19 @@ use crate::gesture::{
     StagedGestureAction,
 };
 use crate::gesture_session::{GestureSessionManager, GestureStepOutcome, GestureTermination};
+use crate::performance::TelemetryConsumer;
 use crate::{AppEvent, AppKey, AppRuntime, Application, DirtyFlags, Modifiers};
 
 use super::protocol::{
     ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
-    CursorSnapshot, DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec,
-    DndPayloadSpec, GestureOutcome, HoverOutcome, HoverRequest, InspectDiagnostic, InspectJson,
-    KeyOutcome, KeyRequest, NodeQuerySpec, NodeSnapshot, ReproStep, ResizeOutcome, ResizeRequest,
-    ScreenshotResult, SemanticActionSpec, TreeSnapshot, WaitConditionSpec, encode_base64,
+    CursorSnapshot, DevToolsNavigateRequest, DevToolsNavigateResponse, DevToolsPanelTarget,
+    DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec,
+    GestureOutcome, HoverOutcome, HoverRequest, InspectDiagnostic, InspectJson, KeyOutcome,
+    KeyRequest, NodeQuerySpec, NodeSnapshot, PerfCaptureFrameResponse, PerfDiffAction,
+    PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartResponse,
+    PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfSummary, PerformanceSubViewTarget,
+    ReproStep, ResizeOutcome, ResizeRequest, ScreenshotResult, SemanticActionSpec, TreeSnapshot,
+    WaitConditionSpec, encode_base64,
 };
 
 /// 默认单次请求等待 UI 线程回执的超时时间。
@@ -97,6 +103,20 @@ pub(crate) enum BridgeCommand {
     Key { request: KeyRequest },
     /// 按需运行 `unbound-headless::Harness` 7 条几何规则并导出结构化体检快照。
     Inspect,
+    /// 只读查询当前性能快照（绝不触发 `settle` 重绘）。
+    PerfSnapshot,
+    /// 只读查询 RAM/VRAM 账本与按需 TLSF 桶投影拓扑（绝不触发 `settle` 重绘）。
+    PerfMemory { include_tlsf_buckets: Option<usize> },
+    /// 非阻塞开启两段式性能录制并自动激活 `ControlPlane` 遥测消费者。
+    PerfRecordStart { label: Option<String> },
+    /// 结束当前两段式性能录制并返回结构化汇总报告。
+    PerfRecordStop,
+    /// 立即基于当前冻结宿主场景或按需请求捕获单帧渲染解剖快照。
+    PerfCaptureFrame,
+    /// 保存命名性能基线或与已保存基线计算增量 Diff 报告。
+    PerfDiff(PerfDiffRequest),
+    /// 控制 DevTools 显隐、面板页签切换与节点/图元高亮导航。
+    DevToolsNavigate(DevToolsNavigateRequest),
 }
 
 /// 内部控制面回执。
@@ -126,6 +146,13 @@ pub(crate) enum BridgeResponse {
     Resize(ResizeOutcome),
     Key(KeyOutcome),
     Inspect(InspectJson),
+    PerfSnapshot(PerfSnapshotResponse),
+    PerfMemory(Box<PerfMemoryResponse>),
+    PerfRecordStart(PerfRecordStartResponse),
+    PerfRecordStop(Box<PerfRecordStopResponse>),
+    PerfCaptureFrame(Box<PerfCaptureFrameResponse>),
+    PerfDiff(Box<PerfDiffResponse>),
+    DevToolsNavigate(DevToolsNavigateResponse),
     Error(String),
 }
 
@@ -1171,7 +1198,229 @@ fn execute_bridge_command<'s, A: Application>(
                 diagnostics,
             })
         }
+        BridgeCommand::PerfSnapshot => {
+            // 只读查询：绝不调用 `settle_runtime`，保护按需重绘静止零功耗。
+            let perf = runtime.performance();
+            let snap = perf.snapshot();
+            let ram = perf.latest_ram_ledger();
+            let vram = perf.latest_vram_ledger();
+            let dropped_frames = u32::try_from(
+                snap.history
+                    .iter()
+                    .filter(|s| !s.is_idle_wake && s.work_ms > snap.budget_ms)
+                    .count(),
+            )
+            .unwrap_or(u32::MAX);
+            let indirect_draw_runs = perf
+                .latest_frame_capture()
+                .map_or(0, |capture| capture.indirect_draw_runs);
+            BridgeResponse::PerfSnapshot(PerfSnapshotResponse {
+                telemetry_mode: perf.mode(),
+                is_recording: perf.is_recording(),
+                fps: snap.fps,
+                fps_1_percent_low: snap.fps_1_percent_low,
+                avg_work_ms: snap.frame_ms_avg,
+                p95_work_ms: snap.frame_ms_p95,
+                gpu_total_ms: snap.gpu.map(|g| g.total_ms),
+                budget_ms: snap.budget_ms,
+                dropped_frames,
+                visible_primitives: snap.visible_primitives,
+                recorded_draw_calls: snap.draw_calls,
+                indirect_draw_runs,
+                ram_working_set_bytes: ram.working_set_bytes,
+                vram_tracked_bytes: vram.tracked_total_bytes(),
+                vram_availability: vram.availability.clone(),
+                ram_availability: ram.process_availability.clone(),
+            })
+        }
+        BridgeCommand::PerfMemory {
+            include_tlsf_buckets,
+        } => {
+            // 只读查询：绝不调用 `settle_runtime`；若尚未导出 TLSF 拓扑则登记按需请求供下一帧导出。
+            let bucket_count = include_tlsf_buckets.unwrap_or(64).min(1024);
+            let ram = if runtime
+                .performance()
+                .latest_ram_ledger()
+                .process_availability
+                .is_available()
+            {
+                runtime.performance().latest_ram_ledger().clone()
+            } else {
+                runtime.collect_ram_ledger()
+            };
+            let vram = runtime.performance().latest_vram_ledger().clone();
+            let tlsf = runtime
+                .performance()
+                .latest_tlsf_topology()
+                .map(|topo| PerfTlsfSummary::from_topology(topo, bucket_count));
+            if tlsf.is_none() {
+                runtime.performance_mut().request_tlsf_topology();
+            }
+            BridgeResponse::PerfMemory(Box::new(PerfMemoryResponse { ram, vram, tlsf }))
+        }
+        BridgeCommand::PerfRecordStart { label } => {
+            let now_ms = state.clock.now_ms() as f64;
+            let perf = runtime.performance_mut();
+            perf.set_consumer_active(TelemetryConsumer::ControlPlane, true);
+            perf.start_recording(label.clone(), now_ms);
+            BridgeResponse::PerfRecordStart(PerfRecordStartResponse {
+                recording: perf.is_recording(),
+                started_at_ms: now_ms,
+                label,
+            })
+        }
+        BridgeCommand::PerfRecordStop => {
+            let now_ms = state.clock.now_ms() as f64;
+            let summary = runtime.performance_mut().stop_recording(now_ms);
+            BridgeResponse::PerfRecordStop(Box::new(PerfRecordStopResponse { summary }))
+        }
+        BridgeCommand::PerfCaptureFrame => {
+            let capture = if runtime.host_primitive_count() > 0 {
+                let perf = runtime.performance();
+                let snap = perf.snapshot();
+                let ledger = perf.latest_vram_ledger().ledger;
+                let submitted =
+                    u32::try_from(runtime.host_primitive_count()).unwrap_or(u32::MAX);
+                let gpu_stats = FrameStats {
+                    submitted,
+                    visible: snap.visible_primitives,
+                    draw_calls: snap.draw_calls,
+                    recorded_draw_calls: snap.draw_calls,
+                    indirect_draw_runs: perf
+                        .latest_frame_capture()
+                        .map_or(0, |c| c.indirect_draw_runs),
+                    bytes_uploaded: snap.upload_bytes,
+                    ..FrameStats::default()
+                };
+                let captured = runtime.capture_current_frame(
+                    gpu_stats,
+                    None,
+                    snap.incremental_upload,
+                    ledger,
+                );
+                runtime.performance_mut().store_frame_capture(captured.clone());
+                Some(captured)
+            } else {
+                let existing = runtime.performance().latest_frame_capture().cloned();
+                if existing.is_none() {
+                    runtime.performance_mut().request_frame_capture();
+                }
+                existing
+            };
+            BridgeResponse::PerfCaptureFrame(Box::new(PerfCaptureFrameResponse { capture }))
+        }
+        BridgeCommand::PerfDiff(request) => {
+            let mut saved_baseline = None;
+            let mut report = None;
+            if let Some(action) = request.action {
+                match action {
+                    PerfDiffAction::SaveBaseline { name } => {
+                        if name.trim().is_empty() {
+                            return BridgeResponse::Error(
+                                "baseline name must not be empty".to_owned(),
+                            );
+                        }
+                        runtime.performance_mut().save_baseline(name.clone());
+                        saved_baseline = Some(name);
+                    }
+                    PerfDiffAction::CompareBaseline { name } => {
+                        if name.trim().is_empty() {
+                            return BridgeResponse::Error(
+                                "baseline name must not be empty".to_owned(),
+                            );
+                        }
+                        report = runtime.performance().diff_against_baseline(&name);
+                        if let Some(save_name) = request
+                            .save_current_as
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            runtime.performance_mut().save_baseline(save_name.clone());
+                            saved_baseline = Some(save_name);
+                        }
+                    }
+                }
+            } else {
+                let has_baseline = !request.baseline_name.trim().is_empty();
+                let save_name = request
+                    .save_current_as
+                    .filter(|s| !s.trim().is_empty());
+                if !has_baseline && save_name.is_none() {
+                    return BridgeResponse::Error(
+                        "perf diff requires `action`, `baselineName`, or `saveCurrentAs`"
+                            .to_owned(),
+                    );
+                }
+                if has_baseline {
+                    report = runtime
+                        .performance()
+                        .diff_against_baseline(&request.baseline_name);
+                }
+                if let Some(name) = save_name {
+                    runtime.performance_mut().save_baseline(name.clone());
+                    saved_baseline = Some(name);
+                }
+            }
+            BridgeResponse::PerfDiff(Box::new(PerfDiffResponse {
+                saved_baseline,
+                report,
+            }))
+        }
+        BridgeCommand::DevToolsNavigate(request) => {
+            if let Some(want_open) = request.open {
+                if runtime.inspector().is_open() != want_open {
+                    let _ = runtime.toggle_devtools();
+                }
+                if want_open {
+                    runtime
+                        .performance_mut()
+                        .set_consumer_active(TelemetryConsumer::ControlPlane, true);
+                } else {
+                    runtime
+                        .performance_mut()
+                        .set_consumer_active(TelemetryConsumer::DevToolsPerf, false);
+                }
+            }
+            if let Some(node_key) = request.highlight_node_key {
+                let viewport = runtime.full_viewport();
+                runtime
+                    .inspector_mut()
+                    .select_node_and_expand(node_key, viewport);
+                runtime.invalidate_paint();
+            }
+            let (panel, perf_view) = apply_devtools_navigate_targets(
+                runtime,
+                request.panel,
+                request.perf_view,
+                request.highlight_primitive,
+            );
+            BridgeResponse::DevToolsNavigate(DevToolsNavigateResponse {
+                open: runtime.inspector().is_open(),
+                panel,
+                perf_view,
+            })
+        }
     }
+}
+
+/// 将控制面导航请求中的顶层面板页签、性能子视图与图元高亮目标同步至 DevTools 状态。
+///
+/// TODO(#881+#882): 合并 #881 后在此处接通 `DevToolsState::active_panel`、
+/// `DevToolsState::active_perf_view` 与单帧图元高亮索引，并返回 `DevToolsState` 当前生效值。
+fn apply_devtools_navigate_targets<A: Application>(
+    runtime: &mut AppRuntime<A>,
+    panel: Option<DevToolsPanelTarget>,
+    perf_view: Option<PerformanceSubViewTarget>,
+    highlight_primitive: Option<u32>,
+) -> (DevToolsPanelTarget, PerformanceSubViewTarget) {
+    let _ = highlight_primitive;
+    let resolved_panel = panel.unwrap_or(DevToolsPanelTarget::Elements);
+    let resolved_perf_view = perf_view.unwrap_or(PerformanceSubViewTarget::Timeline);
+    let perf_active = runtime.inspector().is_open()
+        && matches!(resolved_panel, DevToolsPanelTarget::Performance);
+    runtime
+        .performance_mut()
+        .set_consumer_active(TelemetryConsumer::DevToolsPerf, perf_active);
+    (resolved_panel, resolved_perf_view)
 }
 
 /// 将 [`CursorKind`] 映射为稳定英文协议字符串及可选自定义光标 ID。
