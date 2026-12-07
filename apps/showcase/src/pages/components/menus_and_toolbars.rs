@@ -2,7 +2,7 @@
 //! lang-allow: bilingual showcase labels and widget API snippets
 
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CommandRegistry, KeyDisplayDialect, KeymapOverrides};
+use unbound_input::{CommandRegistry, HitRegion, KeyDisplayDialect, KeymapOverrides};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::app_bar::{
@@ -892,11 +892,67 @@ fn render_command_bar_flyout(
         glyphs.extend(q);
     }
 
+    let active_idx = ctx.state.sandbox.get_selected(id) % item_count;
+    let expanded = ctx.state.sandbox.get_toggle(id);
+    let clicks = ctx.state.sandbox.get_clicks(id);
     let control = ControlState {
         disabled: disabled || base_state.disabled,
+        selected: expanded,
         ..base_state
     };
-    let out = emit_command_bar_flyout(node, &desc, control, &mut glyphs);
+    let mut out = emit_command_bar_flyout(node, &desc, control, &mut glyphs);
+    for index in 0..item_count {
+        let item_r = desc.item_rect(index);
+        if item_r.width() > 0.0 {
+            if clicks > 0 && index == active_idx {
+                out.primitives.push(unbound_widgets::primitive::surface(
+                    item_r,
+                    4.0,
+                    Token::PRIMARY_SOFT,
+                    desc.z + 1,
+                ));
+            }
+            out.sub_hits
+                .push(HitRegion::new(ctx.part(10 + index as u16), 0, 0, item_r));
+        }
+    }
+    if show_more {
+        out.sub_hits
+            .push(HitRegion::new(ctx.part(20), 0, 0, desc.more_rect()));
+    }
+    let action_names = ["Bold", "Italic", "Underline", "Strike", "Code"];
+    let status_text = if clicks > 0 || expanded {
+        format!(
+            "Action: {} · {} (×{})",
+            action_names[active_idx],
+            if expanded { "Overflow Open" } else { "Compact" },
+            clicks
+        )
+    } else {
+        "Click an action or '...' to toggle overflow".to_owned()
+    };
+    let status_r = Rect::new(
+        cb_r.origin.x,
+        cb_r.max().y + 10.0,
+        (stage.size.x - 16.0).max(120.0),
+        20.0,
+    );
+    if status_r.max().y <= stage.max().y {
+        let (sq, _) =
+            ctx.canvas
+                .layout_text(&status_text, status_r, 11.5, AlignX::Start, AlignY::Center);
+        unbound_widgets::primitive::glyphs(
+            &sq,
+            if expanded {
+                Token::PRIMARY
+            } else {
+                Token::TEXT_SECONDARY
+            },
+            desc.z + 2,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+    }
     ctx.canvas.widget_output(id, node, &out);
 }
 
@@ -1085,19 +1141,35 @@ fn render_command_palette(
     stage: Rect,
     base_state: ControlState,
 ) {
-    let is_open = ctx.knob_on(0);
+    let is_open = ctx
+        .state
+        .sandbox
+        .toggles
+        .get(&(id as u8))
+        .copied()
+        .unwrap_or_else(|| ctx.knob_on(0));
     let filter_idx = knob_usize(ctx, 1);
     let max_rows = knob_usize(ctx, 2).clamp(2, 6);
+    let cmd_titles = [
+        "Open File...",
+        "Save Workspace",
+        "Format Document",
+        "Rebuild Workspace",
+        "Run Test Suite",
+        "Toggle Sidebar",
+        "Toggle Terminal",
+        "Git: Commit Staged",
+    ];
 
     let mut palette = CommandPaletteState::new(vec![
-        Command::new(1, "Open File...", "File").with_shortcut("Ctrl+O"),
-        Command::new(2, "Save Workspace", "File").with_shortcut("Ctrl+S"),
-        Command::new(3, "Format Document", "Edit").with_shortcut("Shift+Alt+F"),
-        Command::new(4, "Rebuild Workspace", "Build").with_shortcut("Ctrl+Shift+B"),
-        Command::new(5, "Run Test Suite", "Build").with_shortcut("Ctrl+Shift+T"),
-        Command::new(6, "Toggle Sidebar", "View").with_shortcut("Ctrl+B"),
-        Command::new(7, "Toggle Terminal", "View").with_shortcut("Ctrl+`"),
-        Command::new(8, "Git: Commit Staged", "Git").with_shortcut("Ctrl+Enter"),
+        Command::new(1, cmd_titles[0], "File").with_shortcut("Ctrl+O"),
+        Command::new(2, cmd_titles[1], "File").with_shortcut("Ctrl+S"),
+        Command::new(3, cmd_titles[2], "Edit").with_shortcut("Shift+Alt+F"),
+        Command::new(4, cmd_titles[3], "Build").with_shortcut("Ctrl+Shift+B"),
+        Command::new(5, cmd_titles[4], "Build").with_shortcut("Ctrl+Shift+T"),
+        Command::new(6, cmd_titles[5], "View").with_shortcut("Ctrl+B"),
+        Command::new(7, cmd_titles[6], "View").with_shortcut("Ctrl+`"),
+        Command::new(8, cmd_titles[7], "Git").with_shortcut("Ctrl+Enter"),
     ]);
     if is_open {
         palette.open();
@@ -1134,16 +1206,32 @@ fn render_command_palette(
         panel_h,
     ));
     desc.max_rows = max_rows;
-    palette.selected = 0;
+    let exec_count = ctx.state.sandbox.get_clicks(id);
+    palette.selected = if visible.is_empty() {
+        0
+    } else {
+        ctx.state.sandbox.get_selected(id) % visible.len()
+    };
 
     let tokens = CommandPaletteTokens::standard();
     let mut out = emit_command_palette(&desc, &palette, tokens);
+    if out.hit.is_none() {
+        out.hit = Some(HitRegion::new(node, 0, 0, desc.rect));
+    }
 
     let input_r = desc.input_rect();
-    let input_text = if palette.query().is_empty() {
-        desc.placeholder.as_str()
-    } else {
+    let last_run_title = visible
+        .get(palette.selected)
+        .and_then(|&idx| cmd_titles.get(idx))
+        .copied()
+        .unwrap_or(cmd_titles[0]);
+    let last_run_display = format!("Last run: {last_run_title} (×{exec_count})");
+    let input_text = if !palette.query().is_empty() {
         palette.query()
+    } else if exec_count > 0 {
+        last_run_display.as_str()
+    } else {
+        desc.placeholder.as_str()
     };
     let input_text_rect = Rect::new(
         input_r.origin.x + 12.0,
@@ -1457,15 +1545,50 @@ fn render_split_menu_flyout_item(
         desc = desc.with_shortcut_str("Ctrl+Shift+E");
     }
 
+    let clicks = ctx.state.sandbox.get_clicks(id);
+    let submenu_open = ctx.state.sandbox.get_toggle(id);
     let control = ControlState {
         disabled: disabled || base_state.disabled,
-        selected,
+        selected: selected || submenu_open,
         ..base_state
     };
-    let out =
+    let mut out =
         emit_split_menu_flyout_item_with_shaper(node, &desc, control, |text, origin, size| {
             ctx.canvas.shape(text, origin, size)
         });
+    out.sub_hits
+        .push(HitRegion::new(ctx.part(10), 0, 0, desc.main_rect()));
+    out.sub_hits
+        .push(HitRegion::new(ctx.part(11), 0, 0, desc.trigger_rect()));
+    let feedback = if submenu_open {
+        format!("Submenu Open: PNG · SVG · PDF  (Primary ×{clicks})")
+    } else if clicks > 0 {
+        format!("Primary Export triggered ×{clicks}")
+    } else {
+        "Click label to run Export, or chevron to open submenu".to_owned()
+    };
+    let fb_r = Rect::new(
+        item_r.origin.x,
+        item_r.max().y + 10.0,
+        (stage.size.x - 16.0).max(160.0),
+        20.0,
+    );
+    if fb_r.max().y <= stage.max().y {
+        let (fq, _) =
+            ctx.canvas
+                .layout_text(&feedback, fb_r, 11.5, AlignX::Start, AlignY::Center);
+        unbound_widgets::primitive::glyphs(
+            &fq,
+            if submenu_open {
+                Token::PRIMARY
+            } else {
+                Token::TEXT_SECONDARY
+            },
+            10,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+    }
     ctx.canvas.widget_output(id, node, &out);
 }
 
@@ -1477,7 +1600,13 @@ fn render_tabbed_command_bar(
     base_state: ControlState,
 ) {
     let disabled = ctx.knob_on(0);
-    let active_tab = knob_usize(ctx, 1).min(2);
+    let active_tab = ctx
+        .state
+        .sandbox
+        .selected_indices
+        .get(&(id as u8))
+        .copied()
+        .map_or_else(|| knob_usize(ctx, 1).min(2), |i| i % 3);
     let selected_border = ctx.knob_on(2);
 
     let tcb_r = Rect::new(
@@ -1525,9 +1654,20 @@ fn render_tabbed_command_bar(
         selected: selected_border,
         ..base_state
     };
-    let out = emit_tabbed_command_bar_with_shaper(node, &desc, control, |text, origin, size| {
+    let mut out = emit_tabbed_command_bar_with_shaper(node, &desc, control, |text, origin, size| {
         ctx.canvas.shape(text, origin, size)
     });
+    let tab_w = (tcb_r.size.x / 3.0).max(40.0);
+    for tab_idx in 0..3 {
+        let tab_r = Rect::new(
+            tcb_r.origin.x + tab_idx as f32 * tab_w,
+            tcb_r.origin.y,
+            tab_w,
+            32.0_f32.min(tcb_r.size.y),
+        );
+        out.sub_hits
+            .push(HitRegion::new(ctx.part(10 + tab_idx as u16), 0, 0, tab_r));
+    }
     ctx.canvas.widget_output(id, node, &out);
 }
 

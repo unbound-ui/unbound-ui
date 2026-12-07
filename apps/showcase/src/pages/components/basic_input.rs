@@ -1152,7 +1152,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::ColorPickerButton => {
             let palette_hex = ["#0078D4", "#107C10", "#D83B01", "#8764B8"];
-            let hex = palette_hex[knob_index(ctx, 1) % palette_hex.len()];
+            let color_idx = ctx
+                .state
+                .sandbox
+                .selected_indices
+                .get(&(id as u8))
+                .copied()
+                .unwrap_or_else(|| knob_index(ctx, 1))
+                % palette_hex.len();
+            let hex = palette_hex[color_idx];
+            let palette_open = ctx.state.sandbox.get_toggle(id);
             let show_label = ctx.knob_on(2);
             let cpb_r = Rect::new(
                 o.x,
@@ -1169,12 +1178,41 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             });
             ctx.canvas.widget_output(id, node, &out);
 
-            format!("{} • {hex}", id.module_name())
+            if palette_open && cpb_r.max().y + 8.0 + SWATCH_SIZE <= stage.max().y {
+                for (sw_idx, &sw_hex) in palette_hex.iter().enumerate() {
+                    let sw_r = Rect::new(
+                        o.x + sw_idx as f32 * (SWATCH_SIZE + 8.0),
+                        cpb_r.max().y + 8.0,
+                        SWATCH_SIZE,
+                        SWATCH_SIZE,
+                    );
+                    let sw_node = ctx.part(10 + sw_idx as u16);
+                    let sw_desc = ColorSwatchDesc::new(sw_r, Token::accent_swatch(sw_idx), sw_hex)
+                        .selected(sw_idx == color_idx);
+                    let sw_ctrl = ctx.canvas.control_state(sw_node, disabled, sw_idx == color_idx);
+                    let sw_out = emit_color_swatch(sw_node, &sw_desc, sw_ctrl);
+                    ctx.canvas.widget_output(id, sw_node, &sw_out);
+                }
+            }
+
+            if palette_open {
+                format!("{} • {hex} • Palette", id.module_name())
+            } else {
+                format!("{} • {hex}", id.module_name())
+            }
         }
 
         WidgetCatalogId::Eyedropper => {
             let samples = ["#0078D4", "#E74856", "#00CC6A", "#FFB900"];
-            let hex = samples[knob_index(ctx, 1) % samples.len()];
+            let sample_idx = ctx
+                .state
+                .sandbox
+                .selected_indices
+                .get(&(id as u8))
+                .copied()
+                .unwrap_or_else(|| knob_index(ctx, 1))
+                % samples.len();
+            let hex = samples[sample_idx];
             let eye_r = Rect::new(o.x, o.y, stage.size.x.min(136.0), stage.size.y.min(124.0));
             let desc = EyedropperDesc::new(eye_r, hex);
             let out = emit_eyedropper_with_shaper(node, &desc, state, |t, p, s| {
