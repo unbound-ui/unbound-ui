@@ -21,11 +21,12 @@ pub use unbound_app::splash;
 #[cfg(feature = "control-plane")]
 pub use app::ControlPlaneConfig;
 pub use app::{
-    AppConfig, AppContext, BackdropPreference, CONTROL_ACTION_COMMAND, CONTROL_INSPECT_COMMAND,
-    CommandRisk, ControlCommandSpec, ControlPlanePolicy, CustomControlInfo,
-    DEFAULT_TITLE_BAR_HEIGHT, ThemePreference, TitleBarConfig, TitleBarHit, TitleBarRegions,
-    UnboundApp, WakeHandle, WorkspaceConfig, collect_app_control_commands,
-    dispatch_app_control_command, hit_test_title_bar, run_app,
+    AppConfig, AppContext, BackdropPreference, CONTROL_ACTION_COMMAND, CONTROL_INDICATOR_TTL,
+    CONTROL_INSPECT_COMMAND, CommandRisk, ControlCommandSpec, ControlPlanePolicy,
+    ControlPlaneTransport, CustomControlInfo, DEFAULT_TITLE_BAR_HEIGHT, ThemePreference,
+    TitleBarConfig, TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle, WorkspaceConfig,
+    collect_app_control_commands, dispatch_app_control_command, hit_test_title_bar,
+    is_control_indicator_visible, run_app,
 };
 pub use canvas::UiCanvas;
 pub use layout::{HStack, ScrollState, VStack, WidgetRouter};

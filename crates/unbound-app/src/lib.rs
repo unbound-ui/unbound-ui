@@ -71,6 +71,7 @@ pub mod canvas_camera;
 pub mod clock;
 #[cfg(feature = "control-plane")]
 pub mod control_plane;
+pub mod control_plane_types;
 pub mod crash;
 #[cfg(feature = "control-plane")]
 pub mod ctl;
@@ -154,8 +155,9 @@ pub use backdrop::{
 pub use bc7_assets::{Bc7GpuOp, CompressedAssetState, DEFAULT_BC7_VRAM_BUDGET_BYTES};
 pub use canvas_camera::CanvasCamera2D;
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
-#[cfg(feature = "control-plane")]
-pub use control_plane::{CommandRisk, ControlCommandSpec, CustomControlInfo};
+pub use control_plane_types::{
+    CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
+};
 pub use crash::{
     CrashBreadcrumb, CrashBreadcrumbRing, CrashReportCallback, CrashReportConfig,
     DEFAULT_GPU_RECOVERY_MAX_FAILURES, DEFAULT_GPU_RECOVERY_WINDOW_SECS, GpuRecoveryBreaker,

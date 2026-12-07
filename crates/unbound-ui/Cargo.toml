@@ -14,7 +14,6 @@ offscreen = ["unbound-app/offscreen"]
 
 [dependencies]
 raw-window-handle.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 unbound-app = { workspace = true, default-features = false }
 unbound-gpu.workspace = true
