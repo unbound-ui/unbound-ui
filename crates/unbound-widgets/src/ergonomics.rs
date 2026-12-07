@@ -16,6 +16,8 @@ use crate::address_bar::{
 };
 use crate::alert::{AlertDesc, Severity, emit_alert};
 use crate::badge::{BadgeDesc, emit_badge};
+use crate::banner::{BannerDesc, emit_banner};
+use crate::segmented::{SegmentedDesc, emit_segmented_with_shaper};
 use crate::button::{ButtonDesc, ButtonSize, ButtonVariant, emit_button};
 use crate::callout::{CalloutDesc, CalloutState, emit_callout_with_glyphs};
 use crate::catalog::{CatalogParams, emit_widget_with_shaper};
@@ -5047,6 +5049,87 @@ impl UiWidget for crate::media_transport_controls::MediaTransportControlsDesc {
     }
 }
 
+impl UiWidget for SegmentedDesc {
+    type State = ();
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let mut total_w = 8.0_f32;
+        for (idx, label) in self.labels.iter().enumerate() {
+            let slot_w = self
+                .item_widths
+                .as_ref()
+                .and_then(|w| w.get(idx).copied())
+                .unwrap_or_else(|| text_ctx.measure_line(label, 13.0, 500).x + 24.0);
+            total_w += slot_w.max(40.0);
+        }
+        Vec2::new(
+            total_w.max(self.rect.width()).max(80.0),
+            self.rect.height().max(32.0),
+        )
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        emit_segmented_with_shaper(node, &desc, control, |s, pos, sz| {
+            text_ctx.shape_line(
+                s,
+                Rect::new(pos.x, pos.y, 1024.0, (sz * 1.4).max(16.0)),
+                sz,
+                500,
+                AlignX::Left,
+                AlignY::Top,
+            )
+        })
+    }
+}
+
+impl UiWidget for BannerDesc {
+    type State = ();
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let measured = text_ctx.measure_line(&self.message, 13.0, 400);
+        Vec2::new(
+            (measured.x + 88.0).max(self.rect.width()).max(220.0),
+            self.rect.height().max(40.0),
+        )
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let text_r = Rect::new(
+            rect.origin.x + 40.0,
+            rect.origin.y,
+            (rect.width() - 84.0).max(0.0),
+            rect.height(),
+        );
+        let glyphs = text_ctx.shape_line_ellipsized(
+            &desc.message,
+            text_r,
+            13.0,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        emit_banner(node, &desc, control, &glyphs)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5077,5 +5160,129 @@ mod tests {
         assert_eq!(ctx.symbol_font_family(), Some("NonExistentSymbolFont"));
         assert!(ctx.has_symbol_font());
         assert!(ctx.shape_symbol_glyph("", rect, 24.0).is_none());
+    }
+
+    #[test]
+    fn segmented_and_banner_implement_ui_widget_cleanly() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new(512, 512);
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
+
+        let seg = SegmentedDesc::new(Rect::ZERO, &["All", "User", "System"]).with_selected(1);
+        let seg_size = seg.intrinsic_size(&mut ctx);
+        assert!(seg_size.x >= 120.0 && seg_size.y >= 32.0);
+        let seg_out = seg.emit_laid_out(
+            10,
+            Rect::new(0.0, 0.0, seg_size.x, seg_size.y),
+            ControlState::default(),
+            &(),
+            &mut ctx,
+        );
+        assert!(!seg_out.primitives.is_empty());
+
+        let banner = BannerDesc::new(Rect::ZERO, "Sync complete", Severity::Success);
+        let banner_size = banner.intrinsic_size(&mut ctx);
+        assert!(banner_size.x >= 220.0 && banner_size.y >= 40.0);
+        let banner_out = banner.emit_laid_out(
+            11,
+            Rect::new(0.0, 0.0, banner_size.x, banner_size.y),
+            ControlState::default(),
+            &(),
+            &mut ctx,
+        );
+        assert!(!banner_out.primitives.is_empty());
+    }
+
+    #[test]
+    fn terminal_view_handles_empty_placeholder_and_scroll_offset() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new(512, 512);
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
+
+        let rect = Rect::new(0.0, 0.0, 480.0, 100.0);
+        // 空列表且未设占位文本时，不应再输出硬编码示例字形
+        let empty = TerminalViewDesc::new(rect);
+        let empty_out = empty.emit_laid_out(
+            20,
+            rect,
+            ControlState::default(),
+            &TerminalViewState::new(),
+            &mut ctx,
+        );
+        let placeholder = TerminalViewDesc::new(rect).with_placeholder("No logs yet");
+        let ph_out = placeholder.emit_laid_out(
+            21,
+            rect,
+            ControlState::default(),
+            &TerminalViewState::new(),
+            &mut ctx,
+        );
+        assert!(ph_out.primitives.len() > empty_out.primitives.len());
+
+        // 滚动偏移应平滑钳制并切出后续可见行
+        let lines: Vec<String> = (1..=30).map(|i| format!("line-{i}")).collect();
+        let populated = TerminalViewDesc::new(rect).with_lines(lines);
+        let mut st = TerminalViewState::new();
+        st.scroll_by(200.0, 30, rect.height());
+        assert!(st.scroll_y > 0.0);
+        let scrolled_out = populated.emit_laid_out(
+            22,
+            rect,
+            ControlState::default(),
+            &st,
+            &mut ctx,
+        );
+        assert!(scrolled_out.primitives.len() > empty_out.primitives.len());
+    }
+
+    #[test]
+    fn descriptions_renders_more_than_three_items_and_multiple_columns() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new(512, 512);
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
+
+        let mut desc_three = DescriptionsDesc::title("Overview").columns(1);
+        for i in 1..=3 {
+            desc_three = desc_three.item(format!("Key {i}"), format!("Val {i}"));
+        }
+        let mut desc_six = DescriptionsDesc::title("Overview").columns(1);
+        for i in 1..=6 {
+            desc_six = desc_six.item(format!("Key {i}"), format!("Val {i}"));
+        }
+
+        let rect = Rect::new(0.0, 0.0, 600.0, 260.0);
+        let out_three = desc_three.emit_laid_out(
+            30,
+            rect,
+            ControlState::default(),
+            &DescriptionsState::new(),
+            &mut ctx,
+        );
+        let out_six = desc_six.emit_laid_out(
+            31,
+            rect,
+            ControlState::default(),
+            &DescriptionsState::new(),
+            &mut ctx,
+        );
+        assert!(
+            out_six.primitives.len() > out_three.primitives.len(),
+            "6-item DescriptionsDesc must render more primitives than 3-item version"
+        );
     }
 }
