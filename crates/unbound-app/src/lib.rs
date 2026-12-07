@@ -11118,7 +11118,7 @@ impl<A: Application> AppRuntime<A> {
     /// 返回当前字形图集（R8 + RGBA8）占用字节数。
     #[must_use]
     pub fn glyph_atlas_bytes(&self) -> u32 {
-        u32::try_from(self.glyph_cache.report().total_bytes).unwrap_or(u32::MAX)
+        u32::try_from(self.glyph_cache.atlas_memory_bytes()).unwrap_or(u32::MAX)
     }
 
     /// 返回最近一帧测量的 CPU 分阶段耗时（`render_ms` 由渲染运行器在提交后补齐）。
@@ -11134,7 +11134,7 @@ impl<A: Application> AppRuntime<A> {
         // 每节点含 ABI 描述、文本与布局缓存估算开销。
         let ui_world_bytes = node_count.saturating_mul(256);
         let layout_cache_bytes = node_count.saturating_mul(128);
-        let glyph_cache_bytes = self.glyph_cache.report().total_bytes;
+        let glyph_cache_bytes = self.glyph_cache.atlas_memory_bytes();
         let scene_buffer_bytes = (self.collector.primitives.capacity() as u64
             + self.previous_primitives.capacity() as u64)
             .saturating_mul(core::mem::size_of::<GpuPrimitiveInstance>() as u64)
@@ -11225,7 +11225,7 @@ impl<A: Application> AppRuntime<A> {
     ///   并按需响应一次性 `TlsfTopologySnapshot` 与 `FrameCaptureSnapshot` 采集请求。
     pub fn finish_gpu_frame_telemetry(
         &mut self,
-        renderer: &unbound_gpu::Renderer,
+        renderer: &mut unbound_gpu::Renderer,
         swapchain_vram_bytes: u64,
         render_ms: f32,
         incremental_upload: bool,
