@@ -421,12 +421,26 @@ pub struct PerformanceMetricDelta {
 }
 
 impl PerformanceMetricDelta {
-    /// 由前后数值确定性计算增量与变化百分比。
+    /// 由前后数值确定性计算增量与变化百分比；非有限输入安全回退为零值。
     #[must_use]
     pub fn compute(before: f64, after: f64) -> Self {
-        let delta = after - before;
+        if !before.is_finite() || !after.is_finite() {
+            return Self {
+                before: 0.0,
+                after: 0.0,
+                delta: 0.0,
+                delta_percent: None,
+            };
+        }
+        let raw_delta = after - before;
+        let delta = if raw_delta.is_finite() {
+            raw_delta
+        } else {
+            0.0
+        };
         let delta_percent = if before.abs() > 1e-9 {
-            Some((delta / before) * 100.0)
+            let pct = (delta / before) * 100.0;
+            pct.is_finite().then_some(pct)
         } else {
             None
         };

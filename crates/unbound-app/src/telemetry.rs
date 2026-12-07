@@ -453,7 +453,10 @@ impl ResourceTelemetrySampler {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        AllocatorStatsProvider, AllocatorStatsSnapshot, FrameworkRamBreakdown, MetricAvailability,
+        collect_ram_ledger, sample_process_ram,
+    };
 
     struct MockAllocatorProvider;
 

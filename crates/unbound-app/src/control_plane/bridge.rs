@@ -1261,7 +1261,6 @@ fn execute_bridge_command<'s, A: Application>(
         BridgeCommand::PerfRecordStart { label } => {
             let now_ms = state.clock.now_ms() as f64;
             let perf = runtime.performance_mut();
-            perf.set_consumer_active(TelemetryConsumer::ControlPlane, true);
             perf.start_recording(label.clone(), now_ms);
             BridgeResponse::PerfRecordStart(PerfRecordStartResponse {
                 recording: perf.is_recording(),
@@ -1360,19 +1359,10 @@ fn execute_bridge_command<'s, A: Application>(
             }))
         }
         BridgeCommand::DevToolsNavigate(request) => {
-            if let Some(want_open) = request.open {
-                if runtime.inspector().is_open() != want_open {
-                    let _ = runtime.toggle_devtools();
-                }
-                if want_open {
-                    runtime
-                        .performance_mut()
-                        .set_consumer_active(TelemetryConsumer::ControlPlane, true);
-                } else {
-                    runtime
-                        .performance_mut()
-                        .set_consumer_active(TelemetryConsumer::DevToolsPerf, false);
-                }
+            if let Some(want_open) = request.open
+                && runtime.inspector().is_open() != want_open
+            {
+                let _ = runtime.toggle_devtools();
             }
             if let Some(node_key) = request.highlight_node_key {
                 let viewport = runtime.full_viewport();

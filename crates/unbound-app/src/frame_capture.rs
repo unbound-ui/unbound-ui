@@ -415,7 +415,13 @@ fn find_owner_node_key(sorted_spans: &[(u32, u32, u64)], index: u32) -> Option<u
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use rustc_hash::FxHashMap;
+    use unbound_gpu::{FrameStats, GpuMemoryLedger, GpuPrimitiveInstance};
+    use unbound_world::UiWorld;
+
+    use super::{
+        CapturedPrimitive, FrameCaptureInput, capture_frame_snapshot, compute_overdraw_summary,
+    };
 
     fn rect_prim(x: f32, y: f32, w: f32, h: f32) -> GpuPrimitiveInstance {
         GpuPrimitiveInstance {

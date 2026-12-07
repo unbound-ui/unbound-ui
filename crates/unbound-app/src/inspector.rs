@@ -26,10 +26,10 @@ use unbound_math::color::{Color, linear_to_srgb};
 use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::{ThemeLut, Token};
 use unbound_widgets::{
-    A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem, DevToolsPanelLayout,
-    DevToolsSelectableSpan, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState,
-    EventTraceEntry, PerfSummary, PerformanceSnapshot, SceneCollector, StyleProperty,
-    StylePropertyGroup, TelemetryMode, ViolationEntry, is_devtools_key,
+    A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem, DevToolsPanel,
+    DevToolsPanelLayout, DevToolsSelectableSpan, DevToolsSelectedDetail, DevToolsSnapshot,
+    DevToolsState, EventTraceEntry, PerfSummary, PerformanceSnapshot, SceneCollector,
+    StyleProperty, StylePropertyGroup, TelemetryMode, ViolationEntry, is_devtools_key,
 };
 use unbound_world::{NodeDebugMeta, NodeId, UiWorld};
 
@@ -743,6 +743,7 @@ impl Inspector {
             .map(|r| r.bounds)
             .collect();
 
+        let perf_panel_active = self.devtools.active_panel == DevToolsPanel::Performance;
         let (
             telemetry_mode,
             is_recording,
@@ -752,15 +753,28 @@ impl Inspector {
             frame_capture,
             last_recording,
         ) = if let Some(collector) = performance {
-            (
-                collector.mode(),
-                collector.is_recording(),
-                Some(collector.latest_ram_ledger().clone()),
-                Some(collector.latest_vram_ledger().clone()),
-                collector.latest_tlsf_topology().cloned(),
-                collector.latest_frame_capture().cloned(),
-                collector.last_recording_summary().cloned(),
-            )
+            if perf_panel_active {
+                (
+                    collector.mode(),
+                    collector.is_recording(),
+                    Some(collector.latest_ram_ledger().clone()),
+                    Some(collector.latest_vram_ledger().clone()),
+                    collector.latest_tlsf_topology().cloned(),
+                    collector.latest_frame_capture().cloned(),
+                    collector.last_recording_summary().cloned(),
+                )
+            } else {
+                // 处于 Elements 面板时跳过重型性能快照深拷贝，保持零拷贝。
+                (
+                    collector.mode(),
+                    collector.is_recording(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
         } else {
             (TelemetryMode::Off, false, None, None, None, None, None)
         };
@@ -2319,6 +2333,28 @@ mod tests {
 
         let mut inspector = Inspector::new();
         inspector.set_enabled(true);
+        // Elements 面板默认保持重型性能快照字段为 None，避免每帧深拷贝。
+        let elements_snap = inspector.build_snapshot(
+            &world,
+            &collector.semantics,
+            &collector,
+            &theme_lut,
+            perf_collector.snapshot(),
+            Some(&perf_collector),
+            &layout_stats,
+            Vec2::new(800.0, 600.0),
+            &i18n,
+        );
+        assert_eq!(elements_snap.telemetry_mode, TelemetryMode::Recording);
+        assert!(elements_snap.is_recording);
+        assert!(elements_snap.ram_ledger.is_none());
+        assert!(elements_snap.vram_ledger.is_none());
+        assert!(elements_snap.tlsf_topology.is_none());
+        assert!(elements_snap.frame_capture.is_none());
+        assert!(elements_snap.last_recording.is_none());
+
+        // 切换至 Performance 面板后填充完整性能快照。
+        inspector.devtools_mut().active_panel = DevToolsPanel::Performance;
         let snap = inspector.build_snapshot(
             &world,
             &collector.semantics,

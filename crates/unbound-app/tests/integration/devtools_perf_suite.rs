@@ -688,6 +688,14 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
     assert_eq!(summary.label.as_deref(), Some("suite-bench"));
     assert!(summary.frame_count >= 3);
 
+    // 停止录制后无其它消费者激活，采集模式必须干净回落至 `Off`。
+    let (status, body) = raw_http_request(&addr, "GET", "/perf/snapshot", &addr, &auth, None);
+    assert_eq!(status, 200);
+    let stopped_snap: PerfSnapshotResponse =
+        serde_json::from_str(&body).expect("deserialize post-stop PerfSnapshotResponse");
+    assert_eq!(stopped_snap.telemetry_mode, TelemetryMode::Off);
+    assert!(!stopped_snap.is_recording);
+
     // 4. PerfCaptureFrame：通过控制面触发单帧渲染解剖并校验 Pass / 图元 / Overdraw 一致性。
     let (status, body) = raw_http_request(
         &addr,

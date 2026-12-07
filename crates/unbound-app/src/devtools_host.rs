@@ -2240,6 +2240,9 @@ fn apply_devtools_wheel_to_state(
     }
 
     let step_y = -delta.y * 44.0;
+    if !step_y.is_finite() {
+        return true;
+    }
     if devtools.active_panel == unbound_widgets::DevToolsPanel::Performance {
         if layout.detail_rect.contains_point(pos) {
             let max_scroll = (detail_content_height - layout.detail_rect.size.y).max(0.0);

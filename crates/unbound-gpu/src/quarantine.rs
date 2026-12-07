@@ -163,14 +163,6 @@ impl EpochQuarantine {
         self.dropped
     }
 
-    /// 检查指定载荷偏移是否正处于隔离等待退役状态。
-    #[must_use]
-    pub fn contains_payload(&self, payload: u32) -> bool {
-        self.pending
-            .iter()
-            .any(|(_, bucket)| bucket.iter().any(|block| block.payload == payload))
-    }
-
     /// 只读遍历当前处于隔离队列中的所有待退役内存块。
     pub fn iter_parked(&self) -> impl Iterator<Item = &QuarantinedBlock> {
         self.pending.iter().flat_map(|(_, bucket)| bucket.iter())

@@ -3498,7 +3498,7 @@ impl Renderer {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn record_graphics(
         &mut self,
         cmd: vk::CommandBuffer,

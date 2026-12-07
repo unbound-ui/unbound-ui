@@ -1859,11 +1859,23 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
         "inspect" => mcp_window_call(state, &target, BridgeCommand::Inspect),
         "perf_snapshot" => mcp_window_call(state, &target, BridgeCommand::PerfSnapshot),
         "perf_memory" => {
-            let include_tlsf_buckets = args
+            let include_tlsf_buckets = match args
                 .get("includeTlsfBuckets")
                 .or_else(|| args.get("buckets"))
-                .and_then(Value::as_u64)
-                .and_then(|v| usize::try_from(v).ok());
+            {
+                None | Some(Value::Null) => None,
+                Some(raw) => Some(
+                    raw.as_u64()
+                        .and_then(|v| usize::try_from(v).ok())
+                        .ok_or_else(|| {
+                            (
+                                -32602,
+                                "invalid `includeTlsfBuckets`: expected non-negative integer"
+                                    .to_owned(),
+                            )
+                        })?,
+                ),
+            };
             mcp_window_call(
                 state,
                 &target,

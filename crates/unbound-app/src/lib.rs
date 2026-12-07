@@ -10456,6 +10456,8 @@ pub struct AppRuntime<A: Application> {
     host_primitive_count: usize,
     /// 本帧冻结的纯宿主字形实例数量（不含诊断覆盖层）。
     host_glyph_count: u32,
+    /// 本帧已应用到宿主图元坐标的停靠偏移量（左侧停靠时非零，供单帧解剖归约回宿主内容坐标系）。
+    last_host_offset: Vec2,
     /// 最近一帧测量的 CPU 分阶段耗时（`tick_ms` / `view_ms` / `layout_ms` / `upload_ms`）。
     last_frame_cpu_timing: CpuStageTiming,
     /// 宿主可选注入的堆分配器统计提供者。
@@ -10663,6 +10665,7 @@ impl<A: Application> AppRuntime<A> {
             performance: PerformanceCollector::new(),
             host_primitive_count: 0,
             host_glyph_count: 0,
+            last_host_offset: Vec2::ZERO,
             last_frame_cpu_timing: CpuStageTiming::default(),
             allocator_stats_provider: None,
             debug_sanitizers: false,
@@ -11178,10 +11181,29 @@ impl<A: Application> AppRuntime<A> {
         incremental_upload: bool,
         memory_ledger: unbound_gpu::GpuMemoryLedger,
     ) -> FrameCaptureSnapshot {
+        let raw_primitives = self.host_primitives();
+        let offset = self.last_host_offset;
+        let normalized_primitives;
+        let primitives = if offset.x.abs() > 1e-4 || offset.y.abs() > 1e-4 {
+            // 左侧停靠下 `collector.primitives` 已平移 `+host_offset`，先归约回宿主内容坐标系
+            // `[0..ctx.viewport.x, 0..ctx.viewport.y]` 再执行剔除与 Overdraw 统计，避免后续高亮双重平移。
+            normalized_primitives = raw_primitives
+                .iter()
+                .map(|prim| {
+                    let mut adjusted = *prim;
+                    adjusted.local_pos[0] -= offset.x;
+                    adjusted.local_pos[1] -= offset.y;
+                    adjusted
+                })
+                .collect::<Vec<_>>();
+            normalized_primitives.as_slice()
+        } else {
+            raw_primitives
+        };
         capture_frame_snapshot(FrameCaptureInput {
             frame_id: self.frame_count,
             viewport: [self.ctx.viewport.x, self.ctx.viewport.y],
-            primitives: self.host_primitives(),
+            primitives,
             canvas_primitive_count: self.collector.canvas_primitive_count as usize,
             node_spans: &self.collector.node_spans,
             world: &self.world,
@@ -11192,11 +11214,6 @@ impl<A: Application> AppRuntime<A> {
             memory_ledger,
             max_primitives: DEFAULT_MAX_CAPTURED_PRIMITIVES,
         })
-    }
-
-    /// `Off` 态轻量记录帧时间戳（零分配、零快照克隆、零 OS/GPU 探测）。
-    pub fn note_idle_frame_timestamp(&mut self, now_ms: f64) {
-        self.performance.note_frame_timestamp(now_ms);
     }
 
     /// 将单帧真实遥测数据记录到采集器并同步至 [`AppContext`] 只读快照。
@@ -11244,12 +11261,12 @@ impl<A: Application> AppRuntime<A> {
         let work_ms = cpu.total_ms();
 
         let mut gpu_stats = renderer.last_stats();
-        // 观察者效应硬隔离：仅上报纯宿主图元基线计数，防止停靠 DevTools 与 F9 浮层污染宿主指标。
+        // 观察者效应硬隔离：无条件上报纯宿主图元基线计数，并对退役可见计数做上界钳位，
+        // 防止空宿主场景下停靠 DevTools 与 F9 浮层污染宿主指标或出现 visible > submitted。
         let host_submitted = u32::try_from(self.host_primitive_count).unwrap_or(u32::MAX);
-        if host_submitted > 0 {
-            gpu_stats.submitted = host_submitted;
-        }
-        let (visible_primitives, retired_draw_calls) = renderer.retired_draw_stats();
+        gpu_stats.submitted = host_submitted;
+        let (retired_visible_primitives, retired_draw_calls) = renderer.retired_draw_stats();
+        let visible_primitives = retired_visible_primitives.min(host_submitted);
         let gpu_timing = renderer.last_retired_gpu_timing();
         let gpu_watermark = renderer.memory_watermark();
         let glyph_count = self.host_glyph_count;
@@ -14159,6 +14176,11 @@ impl<A: Application> AppRuntime<A> {
         // 裁剪矩形、后景区域与热区矩形统一平移 `+content_vp.origin`，使宿主完整内容自然落在面板右侧。
         let host_content_vp = self.devtools_content_viewport();
         let host_offset = host_content_vp.origin;
+        self.last_host_offset = if host_offset.x.abs() > 1e-4 || host_offset.y.abs() > 1e-4 {
+            host_offset
+        } else {
+            Vec2::ZERO
+        };
         if host_offset.x.abs() > 1e-4 || host_offset.y.abs() > 1e-4 {
             for prim in &mut self.collector.primitives {
                 prim.local_pos[0] += host_offset.x;

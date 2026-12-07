@@ -231,13 +231,13 @@ impl RecordingSession {
         let mut active_works: Vec<f32> = self
             .samples
             .iter()
-            .filter(|s| !s.is_idle_wake)
+            .filter(|s| !s.is_idle_wake && s.work_ms.is_finite())
             .map(|s| s.work_ms)
             .collect();
         let mut active_intervals: Vec<f32> = self
             .samples
             .iter()
-            .filter(|s| !s.is_idle_wake && s.interval_ms > 0.05)
+            .filter(|s| !s.is_idle_wake && s.interval_ms.is_finite() && s.interval_ms > 0.05)
             .map(|s| s.interval_ms)
             .collect();
         let gpu_samples: Vec<f32> = self

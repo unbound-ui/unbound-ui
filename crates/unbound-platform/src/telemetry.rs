@@ -243,16 +243,29 @@ fn query_platform_memory_bytes() -> (u64, u64, u64) {
 
 #[cfg(target_os = "linux")]
 fn query_platform_process_ram_detailed() -> Result<ProcessRamSample, &'static str> {
-    use std::io::Read;
+    use std::io::{ErrorKind, Read};
 
     let mut file =
         std::fs::File::open("/proc/self/status").map_err(|_| "proc_self_status_open_failed")?;
     let mut buf = [0u8; 4096];
-    let n = file
-        .read(&mut buf)
-        .map_err(|_| "proc_self_status_read_failed")?;
-    if n < buf.len() {
-        let text = core::str::from_utf8(&buf[..n]).map_err(|_| "proc_self_status_invalid_utf8")?;
+    let mut filled = 0usize;
+    let mut reached_eof = false;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => {
+                reached_eof = true;
+                break;
+            }
+            Ok(n) => {
+                filled += n;
+            }
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return Err("proc_self_status_read_failed"),
+        }
+    }
+    if reached_eof {
+        let text =
+            core::str::from_utf8(&buf[..filled]).map_err(|_| "proc_self_status_invalid_utf8")?;
         return parse_proc_status_detailed(text).ok_or("proc_self_status_parse_failed");
     }
     let text =
@@ -272,7 +285,7 @@ fn query_platform_process_ram_detailed() -> Result<ProcessRamSample, &'static st
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::parse_proc_status_detailed;
 
     #[test]
     fn parse_proc_status_detailed_extracts_all_fields() {
