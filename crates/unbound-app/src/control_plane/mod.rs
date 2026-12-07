@@ -26,8 +26,9 @@ use crate::testing::{DesktopCompositeMetadata, VirtualDesktopHarness};
 use crate::{AppRuntime, Application};
 
 pub use bridge::{
-    ControlBridge, ControlBridgeHandle, ExtensionCallback, ScreenshotCallback, cursor_kind_name,
-    encode_rgba_png, filter_nodes, settle_runtime, snapshot_cursor, snapshot_tree,
+    ControlBridge, ControlBridgeHandle, ExtensionCallback, FacadeControlHost, ScreenshotCallback,
+    cursor_kind_name, encode_rgba_png, filter_nodes, settle_runtime, snapshot_cursor,
+    snapshot_tree,
 };
 pub use discovery::{
     InstanceManifest, list_active_manifests, remove_manifest, resolve_instances_dir,
