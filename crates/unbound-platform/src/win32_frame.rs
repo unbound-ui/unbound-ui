@@ -422,12 +422,11 @@ pub(crate) mod win32 {
     use ::windows::Win32::UI::Controls::MARGINS;
     use ::windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE, GetClientRect, GetWindowLongPtrW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-        HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-        IsIconic, IsZoomed, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WM_ERASEBKGND, WM_NCACTIVATE,
-        WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_SETICON, WM_SETTEXT,
-        WM_SHOWWINDOW,
+        GetClientRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTCLOSE, HTLEFT,
+        HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsZoomed,
+        NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SetWindowPos, WM_ERASEBKGND, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
+        WM_NCPAINT, WM_SETICON, WM_SHOWWINDOW,
     };
     use ::windows::core::BOOL;
 
@@ -618,25 +617,6 @@ pub(crate) mod win32 {
         confirmed
     }
 
-    /// 在无边框窗口上安全透传 `WM_SETTEXT` / `WM_SETICON`：
-    /// 若当前 `GWL_STYLE` 包含 `WS_VISIBLE`，先临时剥离 `WS_VISIBLE` 再调用默认过程，
-    /// 完成后立即恢复原样式（严禁调用 `SetWindowPos` / `SWP_FRAMECHANGED`），
-    /// 防止 `DefWindowProcW` / `DefSubclassProc` 绕过 `WM_NCPAINT` 在窗口顶部绘制经典标题栏文字或图标。
-    pub(crate) unsafe fn pass_through_without_visible_style(
-        hwnd: HWND,
-        call_default: impl FnOnce() -> LRESULT,
-    ) -> LRESULT {
-        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
-        if let Some(hidden_style) = super::strip_ws_visible_for_nc_text_icon(style as u32) {
-            let _ = unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, hidden_style as isize) };
-            let result = call_default();
-            let _ = unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, style) };
-            result
-        } else {
-            call_default()
-        }
-    }
-
     unsafe extern "system" fn custom_frame_subclass_proc(
         hwnd: HWND,
         msg: u32,
@@ -658,26 +638,22 @@ pub(crate) mod win32 {
 
             match msg {
                 WM_NCCALCSIZE => {
-                    if IsIconic(hwnd).as_bool() {
-                        // 最小化图标态放行默认非客户区计算，防止无边框窗口上报图标框尺寸为客户区。
+                    if IsIconic(hwnd).as_bool() || wparam.0 == 0 {
+                        // 最小化图标态或 wparam == 0 时交还默认非客户区计算，符合 Win32 WM_NCCALCSIZE 规范。
                         return DefSubclassProc(hwnd, msg, wparam, lparam);
                     }
-                    if wparam.0 != 0 {
-                        let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
-                        if IsZoomed(hwnd).as_bool() {
-                            // 最大化模式：钳制到显示器工作区以消除 8px 溢出
-                            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                            let mut mi = MONITORINFO {
-                                cbSize: core::mem::size_of::<MONITORINFO>() as u32,
-                                ..Default::default()
-                            };
-                            if GetMonitorInfoW(monitor, &mut mi).as_bool() {
-                                params.rgrc[0] = mi.rcWork;
-                            }
+                    let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                    if IsZoomed(hwnd).as_bool() {
+                        // 最大化模式：钳制到显示器工作区以消除 8px 溢出
+                        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                        let mut mi = MONITORINFO {
+                            cbSize: core::mem::size_of::<MONITORINFO>() as u32,
+                            ..Default::default()
+                        };
+                        if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+                            params.rgrc[0] = mi.rcWork;
                         }
                     }
-                    // 无论 wparam 为 0 还是非 0，均直接返回 0，使客户区完全填满整个窗口矩形，
-                    // 避免 WS_THICKFRAME 在首次移动或样式刷新时被默认过程扣减非客户区边框。
                     LRESULT(0)
                 }
                 WM_NCHITTEST => {
@@ -732,11 +708,6 @@ pub(crate) mod win32 {
                             DefSubclassProc(hwnd, msg, wparam, lparam)
                         }
                     }
-                }
-                WM_SETTEXT | WM_SETICON => {
-                    pass_through_without_visible_style(hwnd, || {
-                        DefSubclassProc(hwnd, msg, wparam, lparam)
-                    })
                 }
                 WM_SHOWWINDOW => {
                     // 首次显示时重刷已启用的 DWM 后景扩展边距，避免显示前下发未生效。
@@ -954,7 +925,9 @@ pub(crate) mod win32 {
         }
         register_borderless_dwm_config(hwnd, config);
         let hwnd_ptr = hwnd_from_isize(hwnd);
-        let corner_pref = to_dwm_corner_preference(config.corner_preference);
+        let effective_corner =
+            super::resolve_borderless_corner_preference(config.corner_preference);
+        let corner_pref = to_dwm_corner_preference(effective_corner);
         unsafe {
             let _ = DwmSetWindowAttribute(
                 hwnd_ptr,
@@ -1011,14 +984,22 @@ pub(crate) mod win32 {
             subclass_metrics(hwnd).filter(|m| m.backdrop_extended.load(Ordering::Acquire))
         {
             let hwnd_ptr = hwnd_from_isize(hwnd);
-            let _ = set_window_corner_preference(hwnd, cfg.corner_preference);
+            let material_raw = metrics.backdrop_material_raw.load(Ordering::Acquire);
+            let effective_corner =
+                if material_raw == WindowBackdropMaterial::Transparent.dwm_backdrop_type_raw() {
+                    crate::window::WindowCornerPreference::DoNotRound
+                } else {
+                    super::resolve_borderless_corner_preference(cfg.corner_preference)
+                };
+            let corner_pref = to_dwm_corner_preference(effective_corner);
             let _ = unsafe {
-                refresh_dwm_backdrop(
+                let _ = DwmSetWindowAttribute(
                     hwnd_ptr,
-                    metrics.backdrop_material_raw.load(Ordering::Acquire),
-                    true,
-                    cfg.borderless_shadow,
-                )
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&raw const corner_pref).cast::<c_void>(),
+                    core::mem::size_of_val(&corner_pref) as u32,
+                );
+                refresh_dwm_backdrop(hwnd_ptr, material_raw, true, cfg.borderless_shadow)
             };
             return;
         }
@@ -1365,24 +1346,6 @@ pub fn apply_borderless_dwm(hwnd: isize) {
     }
 }
 
-/// Win32 窗口可见样式位（`WS_VISIBLE = 0x1000_0000`）。
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) const WS_VISIBLE_RAW: u32 = 0x1000_0000;
-
-/// 若窗口样式包含 `WS_VISIBLE`，返回临时剥离该位后的样式掩码；否则返回 `None`。
-///
-/// 用于无边框窗口处理 `WM_SETTEXT` / `WM_SETICON`：仅在窗口可见时临时剥离 `WS_VISIBLE`
-/// 以阻止 `DefWindowProcW` / `DefSubclassProc` 绕过 `WM_NCPAINT` 直接绘制经典标题栏文字或图标。
-#[must_use]
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) const fn strip_ws_visible_for_nc_text_icon(style: u32) -> Option<u32> {
-    if (style & WS_VISIBLE_RAW) != 0 {
-        Some(style & !WS_VISIBLE_RAW)
-    } else {
-        None
-    }
-}
-
 /// 无边框子类化窗口过程对非客户区绘制/擦除/激活消息的处理决策。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1492,10 +1455,29 @@ pub const fn backdrop_dwm_frame_margins_with_shadow(
     }
 }
 
+/// 将无边框窗口的圆角偏好解析为实际写入 `DWMWA_WINDOW_CORNER_PREFERENCE` 的显式策略。
+///
+/// 在无边框窗口上将 [`crate::window::WindowCornerPreference::Default`] 显式解析为
+/// [`crate::window::WindowCornerPreference::Round`]（`DWMWCP_ROUND`），避免 DWM 在
+/// `WM_NCCALCSIZE` 归零或 `SetWindowRgn` 清除后按默认启发式退化为直角；
+/// 其他显式偏好值（`Round` / `RoundSmall` / `DoNotRound`）原样返回。
+#[must_use]
+pub(crate) const fn resolve_borderless_corner_preference(
+    preferred: crate::window::WindowCornerPreference,
+) -> crate::window::WindowCornerPreference {
+    match preferred {
+        crate::window::WindowCornerPreference::Default => {
+            crate::window::WindowCornerPreference::Round
+        }
+        explicit => explicit,
+    }
+}
+
 /// 解析给定后景材质下应写入 `DWMWA_WINDOW_CORNER_PREFERENCE` 的圆角偏好。
 ///
-/// [`WindowBackdropMaterial::Transparent`] 强制使用 [`WindowCornerPreference::DoNotRound`]
-/// 避免 DWM 系统圆角遮罩裁切透明异形窗口；切回其他材质时自动恢复窗口配置的原始圆角偏好。
+/// [`WindowBackdropMaterial::Transparent`] 强制使用 [`crate::window::WindowCornerPreference::DoNotRound`]
+/// 避免 DWM 系统圆角遮罩裁切透明异形窗口；切回其他材质时通过
+/// [`resolve_borderless_corner_preference`] 恢复无边框窗口的显式圆角策略。
 #[must_use]
 pub const fn resolve_backdrop_corner_preference(
     material: WindowBackdropMaterial,
@@ -1507,7 +1489,7 @@ pub const fn resolve_backdrop_corner_preference(
         | WindowBackdropMaterial::Mica
         | WindowBackdropMaterial::Tabbed
         | WindowBackdropMaterial::Acrylic
-        | WindowBackdropMaterial::None => configured,
+        | WindowBackdropMaterial::None => resolve_borderless_corner_preference(configured),
     }
 }
 
@@ -1686,13 +1668,34 @@ mod tests {
             "Transparent must keep full client area DWM frame extension"
         );
         assert_eq!(
-            resolve_backdrop_corner_preference(
-                WindowBackdropMaterial::Transparent,
-                WindowCornerPreference::Round,
-            ),
-            WindowCornerPreference::DoNotRound,
-            "Transparent must force DWMWCP_DONOTROUND"
+            resolve_borderless_corner_preference(WindowCornerPreference::Default),
+            WindowCornerPreference::Round,
+            "borderless Default corner preference must resolve explicitly to DWMWCP_ROUND"
         );
+        assert_eq!(
+            resolve_borderless_corner_preference(WindowCornerPreference::Round),
+            WindowCornerPreference::Round
+        );
+        assert_eq!(
+            resolve_borderless_corner_preference(WindowCornerPreference::RoundSmall),
+            WindowCornerPreference::RoundSmall
+        );
+        assert_eq!(
+            resolve_borderless_corner_preference(WindowCornerPreference::DoNotRound),
+            WindowCornerPreference::DoNotRound
+        );
+        for preferred in [
+            WindowCornerPreference::Default,
+            WindowCornerPreference::Round,
+            WindowCornerPreference::RoundSmall,
+            WindowCornerPreference::DoNotRound,
+        ] {
+            assert_eq!(
+                resolve_backdrop_corner_preference(WindowBackdropMaterial::Transparent, preferred),
+                WindowCornerPreference::DoNotRound,
+                "Transparent must always force DWMWCP_DONOTROUND regardless of {preferred:?}"
+            );
+        }
         for non_transparent in [
             WindowBackdropMaterial::None,
             WindowBackdropMaterial::System,
@@ -1701,9 +1704,33 @@ mod tests {
             WindowBackdropMaterial::Acrylic,
         ] {
             assert_eq!(
+                resolve_backdrop_corner_preference(
+                    non_transparent,
+                    WindowCornerPreference::Default,
+                ),
+                WindowCornerPreference::Round,
+                "{non_transparent:?} with Default must resolve to DWMWCP_ROUND"
+            );
+            assert_eq!(
                 resolve_backdrop_corner_preference(non_transparent, WindowCornerPreference::Round),
                 WindowCornerPreference::Round,
-                "{non_transparent:?} must restore configured corner preference"
+                "{non_transparent:?} must preserve explicit Round"
+            );
+            assert_eq!(
+                resolve_backdrop_corner_preference(
+                    non_transparent,
+                    WindowCornerPreference::RoundSmall,
+                ),
+                WindowCornerPreference::RoundSmall,
+                "{non_transparent:?} must preserve explicit RoundSmall"
+            );
+            assert_eq!(
+                resolve_backdrop_corner_preference(
+                    non_transparent,
+                    WindowCornerPreference::DoNotRound,
+                ),
+                WindowCornerPreference::DoNotRound,
+                "{non_transparent:?} must preserve explicit DoNotRound"
             );
         }
     }
@@ -1960,29 +1987,6 @@ mod tests {
     }
 
     #[test]
-    fn strip_ws_visible_for_nc_text_icon_only_strips_visible_bit() {
-        const BORDERLESS_STYLE: u32 = 0x00C7_0000;
-        let visible_style = BORDERLESS_STYLE | WS_VISIBLE_RAW;
-
-        assert_eq!(
-            strip_ws_visible_for_nc_text_icon(visible_style),
-            Some(BORDERLESS_STYLE),
-            "visible window style must have only WS_VISIBLE stripped"
-        );
-        assert_eq!(
-            strip_ws_visible_for_nc_text_icon(WS_VISIBLE_RAW),
-            Some(0),
-            "bare WS_VISIBLE must strip cleanly to zero"
-        );
-        assert_eq!(
-            strip_ws_visible_for_nc_text_icon(BORDERLESS_STYLE),
-            None,
-            "hidden window style without WS_VISIBLE must pass through without restyling"
-        );
-        assert_eq!(strip_ws_visible_for_nc_text_icon(0), None);
-    }
-
-    #[test]
     fn refresh_borderless_dwm_frame_is_headless_safe_for_null_hwnd() {
         // 空句柄在任何平台下都必须安全早退，不得 panic。
         refresh_borderless_dwm_frame(0);
@@ -1991,9 +1995,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn win32_subclass_nc_constants_match_action_resolver() {
-        use ::windows::Win32::UI::WindowsAndMessaging::{
-            WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT, WS_VISIBLE,
-        };
+        use ::windows::Win32::UI::WindowsAndMessaging::{WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT};
 
         assert_eq!(
             resolve_subclass_nc_action(WM_NCPAINT),
@@ -2007,6 +2009,135 @@ mod tests {
             resolve_subclass_nc_action(WM_NCACTIVATE),
             SubclassNcAction::Return(1)
         );
-        assert_eq!(WS_VISIBLE.0, WS_VISIBLE_RAW);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_real_hwnd_borderless_sysmenu_round_and_region_roundtrip() {
+        use core::ffi::c_void;
+
+        use ::windows::Win32::Foundation::HWND;
+        use ::windows::Win32::Graphics::Dwm::{
+            DWM_WINDOW_CORNER_PREFERENCE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+            DWMWCP_ROUND, DwmGetWindowAttribute,
+        };
+        use ::windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HGDIOBJ, SetWindowRgn};
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, GWL_STYLE, GetWindowLongPtrW, WINDOW_EX_STYLE,
+            WINDOW_STYLE, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
+            WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+        };
+        use ::windows::core::w;
+
+        struct TestWindowGuard(HWND);
+
+        impl Drop for TestWindowGuard {
+            fn drop(&mut self) {
+                unregister_borderless_dwm_config(self.0.0 as isize);
+                // SAFETY: 销毁测试专用隐藏窗口，确保退出或断言失败时零残留。
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+
+        let style_bits = crate::backend::compute_window_style(&crate::window::WindowConfig {
+            decorations: false,
+            ..Default::default()
+        });
+        // SAFETY: 使用系统内置 STATIC 类创建隐藏无焦点测试窗口，并立即交由 TestWindowGuard 托管释放。
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0),
+                w!("STATIC"),
+                w!("unbound-borderless-frame-regression"),
+                WINDOW_STYLE(style_bits),
+                0,
+                0,
+                320,
+                240,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("CreateWindowExW must create hidden borderless test window");
+        let _guard = TestWindowGuard(hwnd);
+        let raw_hwnd = hwnd.0 as isize;
+
+        let read_style = || -> u32 {
+            // SAFETY: `hwnd` 在 `_guard` 存活期内始终有效。
+            unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 }
+        };
+        let read_corner_pref = || -> DWM_WINDOW_CORNER_PREFERENCE {
+            let mut pref = DWM_WINDOW_CORNER_PREFERENCE::default();
+            // SAFETY: `hwnd` 有效，`pref` 位于当前栈帧且长度与属性一致。
+            unsafe {
+                DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&raw mut pref).cast::<c_void>(),
+                    core::mem::size_of_val(&pref) as u32,
+                )
+            }
+            .expect("DwmGetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE) must succeed");
+            pref
+        };
+
+        let expected_style =
+            WS_SYSMENU.0 | WS_CAPTION.0 | WS_THICKFRAME.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
+
+        apply_borderless_dwm_with_config(raw_hwnd, BorderlessDwmConfig::default(), true);
+        let _ = set_window_backdrop(raw_hwnd, WindowBackdropMaterial::Tabbed);
+
+        assert_eq!(
+            read_style() & expected_style,
+            expected_style,
+            "borderless standard window must retain WS_SYSMENU | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX"
+        );
+        assert_eq!(
+            read_corner_pref().0,
+            DWMWCP_ROUND.0,
+            "borderless default corner preference must write explicit DWMWCP_ROUND"
+        );
+
+        // 模拟进入透明裁剪态：切至 Transparent 后景并施加 GDI 裁剪区域。
+        let _ = set_window_backdrop(raw_hwnd, WindowBackdropMaterial::Transparent);
+        // SAFETY: 创建临时矩形区域并在 SetWindowRgn 失败时手动释放。
+        let rgn = unsafe { CreateRectRgn(0, 0, 160, 120) };
+        assert!(!rgn.is_invalid(), "CreateRectRgn must return a valid HRGN");
+        // SAFETY: `hwnd` 与 `rgn` 均有效；成功时由系统接管 `rgn` 所有权。
+        if unsafe { SetWindowRgn(hwnd, Some(rgn), false) } == 0 {
+            // SAFETY: `SetWindowRgn` 失败，手动释放未移交的 GDI 区域句柄。
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(rgn.0));
+            }
+            panic!("SetWindowRgn(Some(rgn)) must succeed");
+        }
+        assert_eq!(
+            read_corner_pref().0,
+            DWMWCP_DONOTROUND.0,
+            "Transparent clipped state must switch DWM corner preference to DWMWCP_DONOTROUND"
+        );
+
+        // 模拟退出透明裁剪态：清除区域、恢复 Tabbed 后景并重刷无边框 DWM 帧。
+        // SAFETY: 清除测试窗口的 GDI 裁剪区域。
+        unsafe {
+            let _ = SetWindowRgn(hwnd, None, false);
+        }
+        let _ = set_window_backdrop(raw_hwnd, WindowBackdropMaterial::Tabbed);
+        refresh_borderless_dwm_frame(raw_hwnd);
+
+        assert_eq!(
+            read_corner_pref().0,
+            DWMWCP_ROUND.0,
+            "exiting Transparent clipped state must restore explicit DWMWCP_ROUND"
+        );
+        assert_ne!(
+            read_style() & WS_SYSMENU.0,
+            0,
+            "GWL_STYLE must still retain WS_SYSMENU after region roundtrip"
+        );
     }
 }

@@ -525,20 +525,13 @@ pub(crate) fn compute_window_style(config: &WindowConfig) -> u32 {
     if config.role == crate::floating::WindowRole::Ghost {
         return WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
     }
-    if config.decorations {
-        if config.resizable {
-            WS_OVERLAPPEDWINDOW
-        } else {
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
-        }
-    } else if config.resizable {
-        // 无边框自绘标题栏窗口保留 WS_CAPTION / WS_THICKFRAME / WS_MINIMIZEBOX / WS_MAXIMIZEBOX
-        // 以维持 Win11 圆角、阴影、系统动画与 Snap Layouts，但显式移除 WS_SYSMENU，
-        // 避免 DwmExtendFrameIntoClientArea(-1) 开启 Mica/Tabbed 后景时 DWM 在扩展帧中绘制原生
-        // 最小化/最大化/关闭按钮而与自绘 WindowCaptionButtons 重叠。
-        WS_OVERLAPPED | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+    // 标准窗口（含无边框模式）统一保留 WS_SYSMENU 与完整重叠窗口样式位，
+    // 确保 Win11 DWM 维持圆角、阴影、系统过渡动画、系统菜单与 Snap Layouts；
+    // 无边框模式的非客户区由 WM_NCCALCSIZE(wparam != 0) 裁切归零。
+    if config.resizable {
+        WS_OVERLAPPEDWINDOW
     } else {
-        WS_OVERLAPPED | WS_CAPTION | WS_MINIMIZEBOX
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
     }
 }
 
@@ -610,9 +603,9 @@ mod win32 {
         WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE,
         WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
         WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-        WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW,
-        WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN,
-        WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
+        WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR,
+        WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
+        WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -1195,8 +1188,8 @@ mod win32 {
                     // 系统级真全屏铺满完整 `rcMonitor`，不裁切至 `rcWork`。
                     return LRESULT(0);
                 }
-                if !data.decorations {
-                    if wparam.0 != 0 && unsafe { IsZoomed(hwnd) }.as_bool() {
+                if !data.decorations && wparam.0 != 0 {
+                    if unsafe { IsZoomed(hwnd) }.as_bool() {
                         let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
                         let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
                         let mut mi = MONITORINFO {
@@ -1207,7 +1200,8 @@ mod win32 {
                             params.rgrc[0] = mi.rcWork;
                         }
                     }
-                    // 无边框窗口将非客户区边框裁切为 0，同时保留 WS_THICKFRAME 缩放能力
+                    // 仅在 wparam != 0 时将非客户区边框裁切为 0，保留 WS_THICKFRAME 缩放能力；
+                    // wparam == 0 时交还 DefWindowProcW，符合 Win32 WM_NCCALCSIZE 规范。
                     return LRESULT(0);
                 }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1221,20 +1215,6 @@ mod win32 {
                     BorderlessNcAction::PassThrough => unsafe {
                         DefWindowProcW(hwnd, msg, wparam, lparam)
                     },
-                }
-            }
-            WM_SETTEXT | WM_SETICON => {
-                if !data.decorations {
-                    // 可见无边框窗口动态更新标题或图标时，DefWindowProcW 会绕过 WM_NCPAINT
-                    // 直接在顶部绘制经典标题栏文字或图标；临时剥离 WS_VISIBLE 后透传再立刻恢复，
-                    // 既同步任务栏与 Alt+Tab，又彻底避免经典标题栏绘制残留。
-                    unsafe {
-                        crate::win32_frame::win32::pass_through_without_visible_style(hwnd, || {
-                            DefWindowProcW(hwnd, msg, wparam, lparam)
-                        })
-                    }
-                } else {
-                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
                 }
             }
             WM_NCHITTEST => {
@@ -3107,27 +3087,33 @@ mod style_tests {
 
     #[test]
     fn borderless_windows_keep_overlapped_caption_for_dwm_animations() {
-        // 无边框可缩放窗口必须保留 WS_CAPTION 与 WS_THICKFRAME（不使用 WS_POPUP），
-        // 确保 DWM 保留最小化/最大化系统动画、阴影与 HTTOP 双击全高，非客户区由 WM_NCCALCSIZE 归零。
+        // 无边框可缩放窗口必须使用完整的 WS_OVERLAPPEDWINDOW（保留 WS_CAPTION、WS_SYSMENU 与 WS_THICKFRAME，
+        // 不使用 WS_POPUP），确保 DWM 保留最小化/最大化系统动画、阴影、Win11 圆角与 Snap Layouts，
+        // 非客户区由 WM_NCCALCSIZE 归零。
         let resizable_style = compute_window_style(&config(false, true));
+        assert_eq!(resizable_style, WS_OVERLAPPEDWINDOW);
         assert_ne!(resizable_style & WS_CAPTION, 0);
         assert_ne!(resizable_style & WS_THICKFRAME, 0);
         assert_eq!(resizable_style & WS_POPUP, 0);
         assert_ne!(resizable_style & WS_MINIMIZEBOX, 0);
         assert_ne!(resizable_style & WS_MAXIMIZEBOX, 0);
-        assert_eq!(
+        assert_ne!(
             resizable_style & WS_SYSMENU,
             0,
-            "borderless window must omit WS_SYSMENU so DWM does not draw duplicate caption buttons over extended Mica/Tabbed frames"
+            "borderless standard window must keep WS_SYSMENU for DWM frame, system menu, and Win11 rounded corners"
         );
 
-        // 不可缩放的无边框窗口保留 WS_CAPTION 以维持系统动画，去掉 WS_THICKFRAME、WS_MAXIMIZEBOX 与 WS_SYSMENU。
+        // 不可缩放的无边框窗口保留 WS_CAPTION、WS_SYSMENU 与 WS_MINIMIZEBOX，去掉 WS_THICKFRAME 与 WS_MAXIMIZEBOX。
         let fixed_style = compute_window_style(&config(false, false));
+        assert_eq!(
+            fixed_style,
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+        );
         assert_ne!(fixed_style & WS_CAPTION, 0);
         assert_eq!(fixed_style & WS_THICKFRAME, 0);
         assert_eq!(fixed_style & WS_MAXIMIZEBOX, 0);
         assert_eq!(fixed_style & WS_POPUP, 0);
-        assert_eq!(fixed_style & WS_SYSMENU, 0);
+        assert_ne!(fixed_style & WS_SYSMENU, 0);
     }
 
     #[test]
