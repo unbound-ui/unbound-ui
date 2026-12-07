@@ -124,33 +124,23 @@ impl BackdropPreference {
     }
 }
 
-/// 应用主题偏好。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ThemePreference {
-    /// 自动跟随操作系统深色 / 浅色主题（默认值；动态响应 `PlatformEvent::ThemeChanged`）。
-    #[default]
-    System,
-    /// 固定深色主题。
-    Dark,
-    /// 固定浅色主题。
-    Light,
-    /// 固定高对比度主题。
-    HighContrast,
-}
+/// 统一复用 `unbound-theme` 三态主题偏好（零兼容壳）。
+pub use unbound_theme::ThemePreference;
 
-impl ThemePreference {
-    /// 根据系统当前深浅色探测结果与兜底主题解析生效的 [`ThemeKind`]。
-    #[must_use]
-    pub const fn resolve(self, system_dark: Option<bool>, fallback: ThemeKind) -> ThemeKind {
-        match self {
-            Self::System => match system_dark {
-                Some(true) => ThemeKind::Dark,
-                Some(false) => ThemeKind::Light,
-                None => fallback,
-            },
-            Self::Dark => ThemeKind::Dark,
-            Self::Light => ThemeKind::Light,
-            Self::HighContrast => ThemeKind::HighContrast,
+/// 结合系统深浅色探测结果与回退主题解析生效的 [`ThemeKind`]。
+#[must_use]
+const fn resolve_theme_preference(
+    preference: ThemePreference,
+    system_dark: Option<bool>,
+    fallback: ThemeKind,
+) -> ThemeKind {
+    match preference {
+        ThemePreference::System => match system_dark {
+            Some(dark) => preference.resolve(dark),
+            None => fallback,
+        },
+        ThemePreference::Dark | ThemePreference::Light | ThemePreference::HighContrast => {
+            preference.resolve(false)
         }
     }
 }
@@ -462,6 +452,8 @@ pub struct AppContext {
     cursor: Vec2,
     scale: f32,
     theme: ThemeKind,
+    system_accent: Option<unbound_math::Color>,
+    transparency_enabled: bool,
     title_bar_height: f32,
     backdrop_active: bool,
     window_focused: bool,
@@ -511,6 +503,18 @@ impl AppContext {
     #[must_use]
     pub const fn is_backdrop_active(&self) -> bool {
         self.backdrop_active
+    }
+
+    /// 最近一次从操作系统收到的系统强调色（若尚未收到变更事件则为 `None`）。
+    #[must_use]
+    pub const fn system_accent(&self) -> Option<unbound_math::Color> {
+        self.system_accent
+    }
+
+    /// 操作系统当前的透明效果开关状态（默认为 `true`）。
+    #[must_use]
+    pub const fn transparency_enabled(&self) -> bool {
+        self.transparency_enabled
     }
 
     /// 当前窗口是否处于激活聚焦态。
@@ -1961,6 +1965,30 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 }
                 Flow::Continue
             }
+            PlatformEvent::SystemAccentChanged { color } => {
+                self.ctx.system_accent = Some(unbound_math::Color::from_srgb8(
+                    color[0], color[1], color[2], color[3],
+                ));
+                self.ctx.dirty = true;
+                state.pacer.request_immediate(Instant::now());
+                window.request_redraw();
+                Flow::Continue
+            }
+            PlatformEvent::TransparencyChanged { enabled } => {
+                if self.ctx.transparency_enabled != enabled {
+                    self.ctx.transparency_enabled = enabled;
+                    self.ctx.dirty = true;
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                }
+                Flow::Continue
+            }
+            PlatformEvent::WallpaperChanged => {
+                self.ctx.dirty = true;
+                state.pacer.request_immediate(Instant::now());
+                window.request_redraw();
+                Flow::Continue
+            }
             PlatformEvent::CursorMoved { x, y } => {
                 let pos = Vec2::new(x as f32, y as f32);
                 self.ctx.cursor = pos;
@@ -2314,9 +2342,11 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 /// 窗口创建失败或 Vulkan 渲染后端初始化失败时返回人类可读错误说明。
 pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
     let resolved_icon = config.icon.unwrap_or_else(AppIcon::framework_default);
-    let resolved_theme = config
-        .theme_preference
-        .resolve(system_prefers_dark_mode(), config.initial_theme);
+    let resolved_theme = resolve_theme_preference(
+        config.theme_preference,
+        system_prefers_dark_mode(),
+        config.initial_theme,
+    );
     let wants_backdrop = config.backdrop.to_window_backdrop();
 
     let mut title_bar = config.title_bar;
@@ -2429,6 +2459,8 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
             cursor: Vec2::ZERO,
             scale: 1.0,
             theme: resolved_theme,
+            system_accent: None,
+            transparency_enabled: true,
             title_bar_height,
             backdrop_active: false,
             window_focused: true,
@@ -2538,21 +2570,23 @@ mod tests {
     #[test]
     fn theme_preference_resolves_system_and_explicit_modes() {
         assert_eq!(
-            ThemePreference::System.resolve(Some(true), ThemeKind::Light),
+            resolve_theme_preference(ThemePreference::System, Some(true), ThemeKind::Light),
             ThemeKind::Dark
         );
         assert_eq!(
-            ThemePreference::System.resolve(Some(false), ThemeKind::Dark),
+            resolve_theme_preference(ThemePreference::System, Some(false), ThemeKind::Dark),
             ThemeKind::Light
         );
         assert_eq!(
-            ThemePreference::System.resolve(None, ThemeKind::Dark),
+            resolve_theme_preference(ThemePreference::System, None, ThemeKind::Dark),
             ThemeKind::Dark
         );
         assert_eq!(
-            ThemePreference::Light.resolve(Some(true), ThemeKind::Dark),
+            resolve_theme_preference(ThemePreference::Light, Some(true), ThemeKind::Dark),
             ThemeKind::Light
         );
+        assert_eq!(ThemePreference::System.resolve(true), ThemeKind::Dark);
+        assert_eq!(ThemePreference::System.resolve(false), ThemeKind::Light);
     }
 
     #[test]

@@ -14,7 +14,9 @@ use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_theme::Token;
 
 use crate::overlay::{Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
-use crate::primitive::{chevron_down_strokes, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{
+    chevron_down_strokes, focus_ring, glyphs as emit_glyphs, outlined, surface,
+};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{

@@ -5168,6 +5168,22 @@ Paragraph with [Link](https://example.com).",
     outputs.push(crate::markdown_text_block::emit_markdown_text_block(
         9014, &md_desc, &md_state, state, &glyphs,
     ));
+    let preview_desc = crate::settings_preview_card::SettingsPreviewCardDesc::default();
+    outputs.push(crate::settings_preview_card::emit_settings_preview_card(
+        &preview_desc,
+        Rect::new(0.0, 0.0, 264.0, 148.0),
+    ));
+    let theme_toggle_desc = crate::theme_mode_toggle::ThemeModeToggleDesc::new(
+        unbound_theme::ThemePreference::System,
+        unbound_theme::ThemeKind::Dark,
+    )
+    .with_state(state);
+    outputs.push(crate::theme_mode_toggle::emit_theme_mode_toggle(
+        9016,
+        &theme_toggle_desc,
+        Rect::new(0.0, 0.0, 32.0, 32.0),
+        None,
+    ));
     outputs
 }
 

@@ -18,6 +18,7 @@ pub mod input;
 pub mod layout;
 pub mod motion;
 pub mod parity_report;
+pub mod settings;
 pub mod systems;
 pub mod text_render;
 
@@ -419,7 +420,7 @@ impl PageId {
             Self::Springs => motion::SPRINGS_INFO,
             Self::A11y => motion::A11Y_INFO,
             Self::Telemetry => motion::TELEMETRY_INFO,
-            Self::Settings => motion::SETTINGS_INFO,
+            Self::Settings => settings::SETTINGS_INFO,
             Self::Components => components::COMPONENTS_INFO,
             Self::Systems => systems::SYSTEMS_INFO,
             Self::I18n => i18n::I18N_INFO,
@@ -549,9 +550,9 @@ impl PageId {
                 "实时监测帧耗时、图元数、绘制调用、上传字节数与帧率上限，与顶栏 HUD 同源驱动。",
             ),
             Self::Settings => (
-                "设置、双拼方案与关于",
-                "设置与关于",
-                "展台本身即兼容性基准：主题、缩放、像素吸附、帧率上限与双拼方案均支持运行时即时切换。",
+                "设置与个性化",
+                "设置",
+                "基于框架级模块化 Win11 设置系统：覆盖外观、三态主题跟随、背景材质、显示缩放、多语言、动效与自定义扩展模块。",
             ),
             Self::Components => (
                 "109 款标准组件展厅",
@@ -619,7 +620,7 @@ impl PageId {
             Self::Springs => motion::SPRING_EXAMPLES,
             Self::A11y => motion::A11Y_EXAMPLES,
             Self::Telemetry => motion::TELEMETRY_EXAMPLES,
-            Self::Settings => motion::SETTINGS_EXAMPLES,
+            Self::Settings => settings::SETTINGS_EXAMPLES,
             Self::Components => components::COMPONENT_EXAMPLES,
             Self::Systems => systems::SYSTEMS_EXAMPLES,
             Self::I18n => i18n::I18N_EXAMPLES,

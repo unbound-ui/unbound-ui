@@ -17,6 +17,12 @@
 
 use unbound_math::clamp;
 
+/// 应用 UI 缩放比例允许的下限（25%）。
+pub const MIN_APP_ZOOM: f32 = 0.25;
+
+/// 应用 UI 缩放比例允许的上限（500%）。
+pub const MAX_APP_ZOOM: f32 = 5.0;
+
 /// 严格正交的三层缩放模型。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ZoomLayers {
@@ -117,10 +123,10 @@ impl ZoomLayers {
         physical / self.canvas_scale()
     }
 
-    /// 应用缩放比例，钳制在用户界面允许的范围内。
+    /// 应用缩放比例，钳制在用户界面允许的范围内（25% … 500%）。
     #[must_use]
     pub fn clamped_app_zoom(&self) -> f32 {
-        clamp(self.app_zoom, 0.25, 4.0)
+        clamp(self.app_zoom, MIN_APP_ZOOM, MAX_APP_ZOOM)
     }
 
     /// 画布缩放倍率，钳制在画布支持的范围内。
@@ -144,7 +150,7 @@ fn positive(value: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{MAX_APP_ZOOM, MIN_APP_ZOOM, ZoomLayers};
 
     #[test]
     fn the_three_layers_stay_orthogonal() {
@@ -184,9 +190,11 @@ mod tests {
     #[test]
     fn user_zoom_is_clamped_to_a_usable_range() {
         let layers = ZoomLayers::new(1.0, 100.0, 1000.0);
-        assert_eq!(layers.clamped_app_zoom(), 4.0);
+        assert_eq!(layers.clamped_app_zoom(), MAX_APP_ZOOM);
+        assert_eq!(layers.clamped_app_zoom(), 5.0);
         assert_eq!(layers.clamped_canvas_zoom(), 64.0);
         let small = ZoomLayers::new(1.0, 0.01, 0.001);
+        assert_eq!(small.clamped_app_zoom(), MIN_APP_ZOOM);
         assert_eq!(small.clamped_app_zoom(), 0.25);
         assert_eq!(small.clamped_canvas_zoom(), 0.1);
     }

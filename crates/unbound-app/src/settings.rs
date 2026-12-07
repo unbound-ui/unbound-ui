@@ -234,6 +234,122 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         self.settings_row_with_icon(key, icon, title, subtitle, control)
     }
 
+    /// 带可选搜索定位高亮边框的设置行（无图标）。
+    pub fn row_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
+        control: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        if !highlighted {
+            return self.settings_row(key, title, subtitle, control);
+        }
+        let raw_key = key.into_u64();
+        self.auto_divider(raw_key);
+        let title = title.into();
+        let subtitle = subtitle.into();
+
+        let mut row_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .padding(unbound_abi::Edges::ltrb(
+                unbound_theme::typography::geometry::SETTINGS_ROW_TEXT_INSET,
+                12.0,
+                16.0,
+                12.0,
+            ))
+            .gap(2.0)
+            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .border(u32::from(unbound_theme::Token::PRIMARY.raw()), 1.5);
+        row_desc.flex_shrink = 0.0;
+
+        self.view.container(raw_key, row_desc, |row| {
+            row.row_between(mix_key(raw_key, 0x1), |r| {
+                r.col_grow(mix_key(raw_key, 0x2), 2.0, |left| {
+                    left.text_primary(
+                        mix_key(raw_key, 0x3),
+                        title,
+                        unbound_theme::typography::font_size::BODY,
+                        unbound_theme::typography::weight::SEMIBOLD,
+                    );
+                    if !subtitle.is_empty() {
+                        left.text_muted(
+                            mix_key(raw_key, 0x4),
+                            subtitle,
+                            unbound_theme::typography::font_size::CAPTION,
+                        );
+                    }
+                });
+                r.row_center(mix_key(raw_key, 0x5), 8.0, |right| control(right, raw_key));
+            });
+        })
+    }
+
+    /// 带可选搜索定位高亮边框的前置图标设置行。
+    pub fn row_with_icon_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon: FluentIcon,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
+        control: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        if !highlighted {
+            return self.settings_row_with_icon(key, icon, title, subtitle, control);
+        }
+        let raw_key = key.into_u64();
+        self.auto_divider(raw_key);
+        let title = title.into();
+        let subtitle = subtitle.into();
+
+        let mut row_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .padding(unbound_abi::Edges::ltrb(
+                unbound_theme::typography::geometry::SETTINGS_ROW_ICON_INSET,
+                12.0,
+                16.0,
+                12.0,
+            ))
+            .gap(2.0)
+            .radius(unbound_theme::typography::geometry::CARD_RADIUS)
+            .border(u32::from(unbound_theme::Token::PRIMARY.raw()), 1.5);
+        row_desc.flex_shrink = 0.0;
+
+        self.view.container(raw_key, row_desc, |row| {
+            row.row_start(
+                mix_key(raw_key, 0x1),
+                unbound_theme::typography::geometry::SETTINGS_ROW_ICON_GAP,
+                |r| {
+                    r.shell_icon(
+                        mix_key(raw_key, 0x2),
+                        ShellIconDesc::new(icon)
+                            .size(unbound_theme::typography::geometry::SETTINGS_ROW_ICON_SIZE),
+                    );
+                    r.col_grow(mix_key(raw_key, 0x3), 2.0, |left| {
+                        left.text_primary(
+                            mix_key(raw_key, 0x4),
+                            title,
+                            unbound_theme::typography::font_size::BODY,
+                            unbound_theme::typography::weight::SEMIBOLD,
+                        );
+                        if !subtitle.is_empty() {
+                            left.text_muted(
+                                mix_key(raw_key, 0x5),
+                                subtitle,
+                                unbound_theme::typography::font_size::CAPTION,
+                            );
+                        }
+                    });
+                    r.row_center(mix_key(raw_key, 0x6), 8.0, |right| control(right, raw_key));
+                },
+            );
+        })
+    }
+
     /// 声明带有自动分割线管理的自定义卡片行容器。
     pub fn custom_row(
         &mut self,

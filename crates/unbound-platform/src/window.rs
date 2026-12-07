@@ -893,6 +893,12 @@ pub enum PlatformEvent {
     Minimized(bool),
     /// 系统的浅色 / 深色主题偏好发生变化。
     ThemeChanged { dark: bool },
+    /// 操作系统主题强调色发生变化（sRGB8 RGBA）。
+    SystemAccentChanged { color: [u8; 4] },
+    /// 操作系统透明效果开关发生变化（如 Windows `EnableTransparency`）。
+    TransparencyChanged { enabled: bool },
+    /// 操作系统桌面壁纸发生变化（如 Windows `SPI_SETDESKWALLPAPER`）。
+    WallpaperChanged,
     /// 有文件正在窗口上方拖拽。
     FileHover(std::path::PathBuf),
     /// 有文件被拖放到窗口中。
@@ -1201,6 +1207,15 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
         }
         PlatformEvent::ThemeChanged { dark } => {
             out.push(PlatformEvent::ThemeChanged { dark: *dark });
+        }
+        PlatformEvent::SystemAccentChanged { color } => {
+            out.push(PlatformEvent::SystemAccentChanged { color: *color });
+        }
+        PlatformEvent::TransparencyChanged { enabled } => {
+            out.push(PlatformEvent::TransparencyChanged { enabled: *enabled });
+        }
+        PlatformEvent::WallpaperChanged => {
+            out.push(PlatformEvent::WallpaperChanged);
         }
         PlatformEvent::FileHover(path) => out.push(PlatformEvent::FileHover(path.clone())),
         PlatformEvent::FileDrop(path) => out.push(PlatformEvent::FileDrop(path.clone())),
@@ -1932,5 +1947,26 @@ mod tests {
         ]);
         assert!(!mixed_shapes.is_empty());
         assert_eq!(mixed_shapes.shapes.len(), 3);
+    }
+
+    #[test]
+    fn apply_forwards_accent_transparency_and_wallpaper_events() {
+        let cfg = WindowConfig::default();
+        let mut state = PlatformState::new(
+            &cfg,
+            Extent::new(800, 600),
+            PresentWaitPolicy::from_extensions(&[]),
+        );
+        let now = Instant::now();
+        let accent = PlatformEvent::SystemAccentChanged {
+            color: [0x00, 0x78, 0xD4, 0xFF],
+        };
+        assert_eq!(apply(&mut state, &accent, now), vec![accent]);
+
+        let trans = PlatformEvent::TransparencyChanged { enabled: false };
+        assert_eq!(apply(&mut state, &trans, now), vec![trans]);
+
+        let wall = PlatformEvent::WallpaperChanged;
+        assert_eq!(apply(&mut state, &wall, now), vec![wall]);
     }
 }
