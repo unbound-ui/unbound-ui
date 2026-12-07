@@ -12,13 +12,11 @@ use unbound_platform::{
 use unbound_text::{AtlasTarget, GlyphCache, TextEngine};
 use unbound_theme::typography::font_size;
 use unbound_widgets::context_menu::{ContextClose, ContextKey, ContextMenuState};
-use unbound_widgets::kbd::KbdSize;
 use unbound_widgets::menu::{
-    CONTEXT_MENU_ITEM_HEIGHT, MENU_ICON_SIZE, MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT, MenuDesc,
-    MenuItem, emit_menu_with_text_ctx,
+    CONTEXT_MENU_ITEM_HEIGHT, MENU_PANEL_PADDING, MENU_SEPARATOR_HEIGHT, MenuDesc, MenuItem,
+    emit_menu_with_text_ctx, measure_menu_width,
 };
 use unbound_widgets::shell::WidgetIcon;
-use unbound_widgets::shortcut_hint::ShortcutHintDesc;
 use unbound_widgets::{ControlState, PointerPhase, TextCtx};
 
 use crate::tray::ManagedTrayHost;
@@ -214,56 +212,15 @@ pub fn build_tray_menu_tree(model: &TrayMenuModel) -> TrayMappedMenu {
     TrayMappedMenu { items, nodes }
 }
 
-/// 估算单行文本的逻辑像素宽度（ASCII 与宽字符分别加权）。
-fn estimate_text_width(text: &str, ascii_advance: f32, wide_advance: f32) -> f32 {
-    let mut width = 0.0;
-    for ch in text.chars() {
-        if ch.is_ascii() {
-            width += ascii_advance;
-        } else {
-            width += wide_advance;
-        }
-    }
-    width
-}
-
 /// 计算给定 [`MenuItem`] 列表对应的逻辑菜单尺寸（dp）。
 fn measure_items_logical_size(items: &[MenuItem]) -> Vec2 {
-    let has_icon_col = items.iter().any(|item| {
-        !item.separator && (item.widget_icon != WidgetIcon::None || item.checked.is_some())
-    });
-    let base_horizontal = MENU_PANEL_PADDING * 2.0
-        + 24.0
-        + if has_icon_col {
-            MENU_ICON_SIZE + 8.0
-        } else {
-            0.0
-        };
-
-    let mut max_width = TRAY_MENU_MIN_WIDTH;
+    let width = measure_menu_width(items, TRAY_MENU_MIN_WIDTH, TRAY_MENU_MAX_WIDTH);
     let mut rows_height = 0.0;
     for item in items {
         if item.separator {
             rows_height += MENU_SEPARATOR_HEIGHT;
-            continue;
-        }
-        rows_height += CONTEXT_MENU_ITEM_HEIGHT;
-        let label_w = estimate_text_width(&item.label, 7.6, 14.0);
-        let trailing_w = if item.has_submenu() {
-            28.0
-        } else if let Some(spec) = item.effective_shortcut_spec() {
-            let layout = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
-                .with_size(KbdSize::Xs)
-                .compute_layout(None);
-            24.0 + layout.bounds.width()
-        } else if !item.shortcut.is_empty() {
-            24.0 + estimate_text_width(&item.shortcut, 6.8, 12.0)
         } else {
-            8.0
-        };
-        let row_w = base_horizontal + label_w + trailing_w;
-        if row_w > max_width {
-            max_width = row_w;
+            rows_height += CONTEXT_MENU_ITEM_HEIGHT;
         }
     }
 
@@ -273,10 +230,7 @@ fn measure_items_logical_size(items: &[MenuItem]) -> Vec2 {
         MENU_PANEL_PADDING * 2.0 + CONTEXT_MENU_ITEM_HEIGHT
     };
 
-    Vec2::new(
-        max_width.clamp(TRAY_MENU_MIN_WIDTH, TRAY_MENU_MAX_WIDTH),
-        total_height,
-    )
+    Vec2::new(width, total_height)
 }
 
 /// 归一化显示器 DPI 缩放因子（非有限或小于等于 `0.25` 时回退至 `1.0`）。

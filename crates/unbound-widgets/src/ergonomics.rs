@@ -32,7 +32,9 @@ use crate::generic_data_table::{
     GenericDataTableDesc, GenericDataTableState, emit_generic_data_table,
 };
 use crate::multi_split::{MultiSplitDesc, MultiSplitState, emit_multi_split};
-use crate::pagination::{PaginationDesc, PaginationState, emit_pagination};
+use crate::pagination::{
+    PAGINATION_TOTAL_SLOTS, PaginationDesc, PaginationState, PaginationStyle, emit_pagination,
+};
 use crate::performance_monitor::{
     COMPACT_HUD_SIZE, EXPANDED_PANEL_MIN_SIZE, PerformanceMonitorDesc, PerformanceMonitorMode,
     PerformanceMonitorState, STANDARD_HUD_SIZE, emit_performance_monitor_with_shaper,
@@ -44,7 +46,10 @@ use crate::query_builder::{QueryBuilderDesc, emit_query_builder};
 use crate::schema_form::{
     LABEL_FONT_SIZE, SchemaFormDesc, SchemaFormEvent, SchemaFormState, emit_schema_form,
 };
-use crate::segmented::{SegmentedDesc, emit_segmented_with_shaper};
+use crate::segmented::{
+    SegmentedDesc, SegmentedKey, SegmentedState, reduce_segmented_key,
+    shape_and_emit_segmented_with_state,
+};
 use crate::select::{SelectDesc, SelectState, shape_and_emit_select};
 use crate::shortcut_bar::{ShortcutBarDesc, ShortcutBarState, emit_shortcut_bar_with_state};
 use crate::slider::{
@@ -65,7 +70,7 @@ use crate::terminal_view::{
 };
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, TextInputVisual, emit_text_input,
-    reduce_text_input,
+    reduce_text_input, text_input_horizontal_padding,
 };
 use crate::timeline_track::{TimelineTrackDesc, TimelineTrackState, emit_timeline_track};
 use crate::toggle_button::{ToggleButtonDesc, ToggleButtonState, emit_toggle_button_with_glyphs};
@@ -308,9 +313,7 @@ impl TextCtx<'_> {
                 span
             })
             .collect();
-        let shaped = self
-            .engine
-            .shape_rich(text, &scaled_base, &scaled_spans, None);
+        let shaped = shape_rich_cached(self.engine, text, &scaled_base, &scaled_spans);
         Vec2::new(shaped.width / scale, (shaped.height / scale).max(min_h))
     }
 
@@ -347,9 +350,7 @@ impl TextCtx<'_> {
             })
             .collect();
 
-        let shaped = self
-            .engine
-            .shape_rich(&desc.text, &scaled_base, &scaled_spans, None);
+        let shaped = shape_rich_cached(self.engine, &desc.text, &scaled_base, &scaled_spans);
         let logical_w = (shaped.width / scale).ceil();
         let logical_h = (shaped.height / scale).max(effective_base.font_size);
         let x = match desc.align_x {
@@ -693,6 +694,12 @@ impl TextInputDesc {
     #[must_use]
     pub fn label(self, label: impl Into<String>) -> Self {
         self.with_label(label)
+    }
+
+    /// 设置文本水平对齐方式（例如窄页码输入框使用 [`AlignX::Center`]）。
+    #[must_use]
+    pub const fn text_align(self, align: AlignX) -> Self {
+        self.with_text_align(align)
     }
 }
 
@@ -1303,14 +1310,19 @@ impl UiWidget for TextInputDesc {
     }
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let sample = if !self.label.is_empty() {
-            self.label.as_str()
+        let width = if self.rect.width() > 0.0 {
+            self.rect.width()
         } else {
-            self.placeholder.as_str()
+            let sample = if !self.label.is_empty() {
+                self.label.as_str()
+            } else {
+                self.placeholder.as_str()
+            };
+            let measured = text_ctx.measure_line(sample, self.font_size, 400);
+            (measured.x + 28.0).max(160.0)
         };
-        let measured = text_ctx.measure_line(sample, self.font_size, 400);
         Vec2::new(
-            (measured.x + 28.0).max(self.rect.width()).max(160.0),
+            width,
             // WinUI `TextBox` 与 `ComboBox` 同高：32px。旧实现的 34px 会被
             // 参考边界掩盖，只有在自由维度固有尺寸门禁开启后才会暴露。
             self.rect
@@ -1346,8 +1358,18 @@ impl UiWidget for TextInputDesc {
                 if *click_count >= 2 {
                     state.select_all();
                 } else {
-                    let rel_x = (pos.x - (rect.origin.x + 11.0)).max(0.0);
+                    let pad_x = text_input_horizontal_padding(rect.width());
                     let approx_char_w = (self.font_size * 0.56).max(6.0);
+                    let inner_w = (rect.width() - pad_x * 2.0).max(0.0);
+                    let approx_text_w = state.text().chars().count() as f32 * approx_char_w;
+                    let text_start_x = match self.text_align {
+                        AlignX::Left => rect.origin.x + pad_x,
+                        AlignX::Center => {
+                            rect.origin.x + pad_x + ((inner_w - approx_text_w) * 0.5).max(0.0)
+                        }
+                        AlignX::Right => rect.origin.x + pad_x + (inner_w - approx_text_w).max(0.0),
+                    };
+                    let rel_x = (pos.x - text_start_x).max(0.0);
                     let target_chars = (rel_x / approx_char_w).round() as usize;
                     let byte_idx = state
                         .text()
@@ -1460,12 +1482,13 @@ impl UiWidget for TextInputDesc {
         } else {
             desc.placeholder.clone()
         };
-        // WinUI `TextControlThemePadding` 左内边距 11px：参考截图的字形墨迹
-        // 从控件左沿 +11 开始（旧值 10 会让整行文字左移 1px）。
+        // 常规宽度对齐 WinUI `TextControlThemePadding` 左内边距 11px；
+        // 窄宽度（`< 96.0`）自动收缩至 6px，保证短文本/页码与左右圆角边框完整清晰。
+        let pad_x = text_input_horizontal_padding(rect.width());
         let text_r = Rect::new(
-            rect.origin.x + 11.0,
+            rect.origin.x + pad_x,
             rect.origin.y + 2.0,
-            (rect.width() - 22.0).max(0.0),
+            (rect.width() - pad_x * 2.0).max(0.0),
             (rect.height() - 4.0).max(0.0),
         );
         let mut glyphs = text_ctx.shape_line(
@@ -1473,22 +1496,33 @@ impl UiWidget for TextInputDesc {
             text_r,
             desc.font_size,
             400,
-            AlignX::Left,
+            desc.text_align,
             AlignY::Middle,
         );
-        let caret_x = if state.text().is_empty() || state.cursor() == 0 {
-            text_r.origin.x
+        let empty_caret_x = match desc.text_align {
+            AlignX::Left => text_r.origin.x,
+            AlignX::Center => text_r.origin.x + text_r.width() * 0.5,
+            AlignX::Right => text_r.max().x,
+        };
+        let caret_x = if state.text().is_empty() {
+            empty_caret_x
+        } else if state.cursor() == 0 {
+            glyphs
+                .first()
+                .map_or(empty_caret_x, |g| g.rect.origin.x.max(text_r.origin.x))
         } else {
             let cursor_byte = state.cursor().min(state.text().len());
             let char_idx = state.text()[..cursor_byte].chars().count();
             if char_idx == 0 {
-                text_r.origin.x
+                glyphs
+                    .first()
+                    .map_or(empty_caret_x, |g| g.rect.origin.x.max(text_r.origin.x))
             } else if let Some(g) = glyphs.get(char_idx - 1) {
                 g.rect.max().x.max(text_r.origin.x)
             } else {
                 glyphs
                     .last()
-                    .map_or(text_r.origin.x, |g| g.rect.max().x.max(text_r.origin.x))
+                    .map_or(empty_caret_x, |g| g.rect.max().x.max(text_r.origin.x))
             }
         };
         let visual = TextInputVisual {
@@ -2088,32 +2122,31 @@ impl UiWidget for PaginationDesc {
         PaginationState::new(self.current_page)
     }
 
+    fn sync_state(&self, state: &mut Self::State) {
+        let target = self.current_page.clamp(1, self.total_pages.max(1));
+        if state.page != target {
+            state.page = target;
+        }
+    }
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(260.0), self.rect.height().max(36.0))
     }
 
     fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
         if let WidgetInputEvent::PointerDown { pos, .. } = event {
-            let total_slots = 9usize;
-            let gap = 4.0;
-            let pad = 4.0;
-            let slot_w = ((rect.width() - pad * 2.0 - gap * (total_slots - 1) as f32)
-                / total_slots as f32)
-                .max(18.0);
-            let slot_h = (rect.height() - pad * 2.0).max(18.0);
+            let total_slots = PAGINATION_TOTAL_SLOTS;
             let mut desc = self.clone();
             desc.rect = rect;
             if state.page >= 1 {
-                desc.current_page = state.page;
+                desc.current_page = state.page.clamp(1, desc.total_pages.max(1));
             }
             let slots = desc.visible_slots();
             for idx in 0..total_slots {
-                let r = Rect::new(
-                    rect.origin.x + pad + idx as f32 * (slot_w + gap),
-                    rect.origin.y + pad,
-                    slot_w,
-                    slot_h,
-                );
+                if !desc.is_slot_visible(idx) {
+                    continue;
+                }
+                let r = desc.slot_rect(idx);
                 if r.contains_point(*pos) {
                     if idx == 0 {
                         state.page = desc.current_page.saturating_sub(1).max(1);
@@ -2142,34 +2175,35 @@ impl UiWidget for PaginationDesc {
         let mut desc = self.clone();
         desc.rect = rect;
         if state.page >= 1 {
-            desc.current_page = state.page;
+            desc.current_page = state.page.clamp(1, desc.total_pages.max(1));
         }
-        let slots = desc.visible_slots();
-        let total_slots = 9usize;
-        let gap = 4.0;
-        let pad = 4.0;
-        let slot_w = ((rect.width() - pad * 2.0 - gap * (total_slots - 1) as f32)
-            / total_slots as f32)
-            .max(18.0);
-        let slot_h = (rect.height() - pad * 2.0).max(18.0);
         let mut glyphs = Vec::new();
-        for idx in 0..total_slots {
-            let r = Rect::new(
-                rect.origin.x + pad + idx as f32 * (slot_w + gap),
-                rect.origin.y + pad,
-                slot_w,
-                slot_h,
-            );
-            let txt = if idx == 0 {
-                "<".to_string()
-            } else if idx == total_slots - 1 {
-                ">".to_string()
-            } else if let Some(p) = slots[idx - 1] {
-                p.to_string()
-            } else {
-                "...".to_string()
-            };
-            glyphs.extend(text_ctx.shape_line(&txt, r, 12.0, 500, AlignX::Center, AlignY::Middle));
+        if desc.style == PaginationStyle::Numbers {
+            let slots = desc.visible_slots();
+            let total_slots = PAGINATION_TOTAL_SLOTS;
+            for idx in 0..total_slots {
+                if !desc.is_slot_visible(idx) {
+                    continue;
+                }
+                let r = desc.slot_rect(idx);
+                let txt = if idx == 0 {
+                    "<".to_string()
+                } else if idx == total_slots - 1 {
+                    ">".to_string()
+                } else if let Some(p) = slots[idx - 1] {
+                    p.to_string()
+                } else {
+                    "...".to_string()
+                };
+                glyphs.extend(text_ctx.shape_line(
+                    &txt,
+                    r,
+                    12.0,
+                    500,
+                    AlignX::Center,
+                    AlignY::Middle,
+                ));
+            }
         }
         emit_pagination(node, &desc, control, &glyphs)
     }
@@ -5050,7 +5084,31 @@ impl UiWidget for crate::media_transport_controls::MediaTransportControlsDesc {
 }
 
 impl UiWidget for SegmentedDesc {
-    type State = ();
+    type State = SegmentedState;
+
+    fn initial_state(&self) -> Self::State {
+        SegmentedState::new(self.selected.min(self.count().saturating_sub(1)))
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        let count = self.count();
+        let clamped = self.selected.min(count.saturating_sub(1));
+        if state.selected != clamped {
+            state.selected = clamped;
+        }
+        if state
+            .hovered_slot
+            .is_some_and(|idx| idx >= count || self.is_disabled(idx))
+        {
+            state.hovered_slot = None;
+        }
+        if state
+            .pressed_slot
+            .is_some_and(|idx| idx >= count || self.is_disabled(idx))
+        {
+            state.pressed_slot = None;
+        }
+    }
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let mut total_w = 8.0_f32;
@@ -5068,26 +5126,63 @@ impl UiWidget for SegmentedDesc {
         )
     }
 
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        match event {
+            WidgetInputEvent::PointerMove { pos } => {
+                let next_hover = desc
+                    .slot_index_at(*pos)
+                    .filter(|&idx| !desc.is_disabled(idx));
+                if state.hovered_slot != next_hover {
+                    state.hovered_slot = next_hover;
+                    true
+                } else {
+                    false
+                }
+            }
+            WidgetInputEvent::PointerDown { pos, .. } => {
+                let Some(idx) = desc.slot_index_at(*pos) else {
+                    return false;
+                };
+                if desc.is_disabled(idx) {
+                    return false;
+                }
+                state.pressed_slot = Some(idx);
+                state.hovered_slot = Some(idx);
+                state.selected = idx;
+                true
+            }
+            WidgetInputEvent::PointerUp { .. } => state.pressed_slot.take().is_some(),
+            WidgetInputEvent::KeyDown(chord) => {
+                let key = match chord.key {
+                    KeyName::Named("ArrowLeft") => SegmentedKey::ArrowLeft,
+                    KeyName::Named("ArrowRight") => SegmentedKey::ArrowRight,
+                    _ => return false,
+                };
+                let next = reduce_segmented_key(&desc, state.selected, key);
+                if next != state.selected && !desc.is_disabled(next) {
+                    state.selected = next;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
     fn emit_laid_out(
         &self,
         node: u64,
         rect: Rect,
         control: ControlState,
-        _state: &Self::State,
+        state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        emit_segmented_with_shaper(node, &desc, control, |s, pos, sz| {
-            text_ctx.shape_line(
-                s,
-                Rect::new(pos.x, pos.y, 1024.0, (sz * 1.4).max(16.0)),
-                sz,
-                500,
-                AlignX::Left,
-                AlignY::Top,
-            )
-        })
+        shape_and_emit_segmented_with_state(node, &desc, control, state, text_ctx)
     }
 }
 
@@ -5128,6 +5223,113 @@ impl UiWidget for BannerDesc {
         );
         emit_banner(node, &desc, control, &glyphs)
     }
+}
+
+/// `shape_rich_line` 与 `measure_rich_line` 共享的帧间塑形缓存容量（仅缓存与图集页无关的 `ShapedText`）。
+const RICH_LINE_SHAPE_CACHE_CAPACITY: usize = 256;
+
+#[derive(Clone)]
+struct RichLineShapeCacheEntry {
+    fingerprint: u64,
+    text: String,
+    base: unbound_text::TextStyle,
+    spans: Vec<unbound_text::TextSpan>,
+    shaped: std::sync::Arc<unbound_text::ShapedText>,
+}
+
+fn hash_text_style(h: &mut u64, style: &unbound_text::TextStyle) {
+    const PRIME: u64 = 0x1000_0000_01B3;
+    let mix = |acc: &mut u64, v: u64| {
+        *acc ^= v;
+        *acc = acc.wrapping_mul(PRIME);
+    };
+    mix(h, u64::from(style.font_size.to_bits()));
+    mix(h, u64::from(style.line_height.to_bits()));
+    mix(h, u64::from(style.weight));
+    mix(h, u64::from(style.italic));
+    mix(h, u64::from(style.letter_spacing.to_bits()));
+    if let Some(family) = &style.family {
+        for &b in family.as_bytes() {
+            mix(h, u64::from(b));
+        }
+    }
+}
+
+fn rich_line_fingerprint(
+    text: &str,
+    base: &unbound_text::TextStyle,
+    spans: &[unbound_text::TextSpan],
+) -> u64 {
+    const PRIME: u64 = 0x1000_0000_01B3;
+    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+    for &b in text.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(PRIME);
+    }
+    hash_text_style(&mut h, base);
+    h ^= spans.len() as u64;
+    h = h.wrapping_mul(PRIME);
+    for span in spans {
+        h ^= span.range.start as u64;
+        h = h.wrapping_mul(PRIME);
+        h ^= span.range.end as u64;
+        h = h.wrapping_mul(PRIME);
+        hash_text_style(&mut h, &span.style);
+    }
+    h
+}
+
+fn shape_rich_cached(
+    engine: &mut unbound_text::TextEngine,
+    text: &str,
+    scaled_base: &unbound_text::TextStyle,
+    scaled_spans: &[unbound_text::TextSpan],
+) -> std::sync::Arc<unbound_text::ShapedText> {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    thread_local! {
+        static CACHE: RefCell<VecDeque<RichLineShapeCacheEntry>> =
+            RefCell::new(VecDeque::with_capacity(RICH_LINE_SHAPE_CACHE_CAPACITY));
+    }
+    let fp = rich_line_fingerprint(text, scaled_base, scaled_spans);
+    if let Some(hit) = CACHE.with(|cell| {
+        let mut queue = cell.borrow_mut();
+        let pos = queue.iter().position(|entry| {
+            entry.fingerprint == fp
+                && entry.text == text
+                && entry.base == *scaled_base
+                && entry.spans.len() == scaled_spans.len()
+                && entry
+                    .spans
+                    .iter()
+                    .zip(scaled_spans.iter())
+                    .all(|(a, b)| a.range == b.range && a.style == b.style)
+        });
+        pos.and_then(|idx| {
+            let entry = queue.remove(idx)?;
+            let shaped = std::sync::Arc::clone(&entry.shaped);
+            queue.push_back(entry);
+            Some(shaped)
+        })
+    }) {
+        return hit;
+    }
+
+    let shaped = engine.shape_rich(text, scaled_base, scaled_spans, None);
+    CACHE.with(|cell| {
+        let mut queue = cell.borrow_mut();
+        if queue.len() >= RICH_LINE_SHAPE_CACHE_CAPACITY {
+            queue.pop_front();
+        }
+        queue.push_back(RichLineShapeCacheEntry {
+            fingerprint: fp,
+            text: text.to_owned(),
+            base: scaled_base.clone(),
+            spans: scaled_spans.to_vec(),
+            shaped: std::sync::Arc::clone(&shaped),
+        });
+    });
+    shaped
 }
 
 #[cfg(test)]
@@ -5176,11 +5378,12 @@ mod tests {
         let seg = SegmentedDesc::new(Rect::ZERO, &["All", "User", "System"]).with_selected(1);
         let seg_size = seg.intrinsic_size(&mut ctx);
         assert!(seg_size.x >= 120.0 && seg_size.y >= 32.0);
+        let seg_state = seg.initial_state();
         let seg_out = seg.emit_laid_out(
             10,
             Rect::new(0.0, 0.0, seg_size.x, seg_size.y),
             ControlState::default(),
-            &(),
+            &seg_state,
             &mut ctx,
         );
         assert!(!seg_out.primitives.is_empty());
@@ -5279,5 +5482,120 @@ mod tests {
             out_six.primitives.len() > out_three.primitives.len(),
             "6-item DescriptionsDesc must render more primitives than 3-item version"
         );
+    }
+
+    #[test]
+    fn narrow_text_input_respects_explicit_width_and_supports_center_alignment() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
+
+        // 显式传入窄宽度时，intrinsic_size 必须尊重 rect.width()，不得强抬至 160.0。
+        let narrow = TextInputDesc::new(Rect::new(0.0, 0.0, 52.0, 28.0))
+            .with_label("12")
+            .with_text_align(AlignX::Center);
+        let narrow_size = narrow.intrinsic_size(&mut ctx);
+        assert!((narrow_size.x - 52.0).abs() < 1e-4);
+
+        // 未指定宽度时仍保持 160.0 的默认下限，不误伤常规输入框。
+        let default_input = TextInputDesc::text("12");
+        let default_size = default_input.intrinsic_size(&mut ctx);
+        assert!(default_size.x >= 160.0);
+
+        // 窄框居中排版：字形和空态光标应落在窄内边距区间内且居中。
+        let rect = Rect::new(0.0, 0.0, 52.0, 28.0);
+        let empty_state = TextEditState::new();
+        let out = narrow.emit_laid_out(40, rect, ControlState::default(), &empty_state, &mut ctx);
+        // primitives[4] 为光标槽位，空态居中时位于中心 x = 26.0。
+        assert!((out.primitives[4].local_pos[0] - 26.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn segmented_widget_reduce_switches_enabled_slots_and_blocks_disabled_slots() {
+        let rect = Rect::new(0.0, 0.0, 240.0, 32.0);
+        let desc = SegmentedDesc::new(rect, &["A", "B", "C"])
+            .with_selected(0)
+            .with_disabled(1, true);
+        let mut state = desc.initial_state();
+        assert_eq!(state.selected, 0);
+
+        // 点击禁用槽位 1：必须被拦截且不改变状态。
+        let clicked_disabled = desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                pos: Vec2::new(120.0, 16.0),
+                click_count: 1,
+            },
+        );
+        assert!(!clicked_disabled);
+        assert_eq!(state.selected, 0);
+
+        // 点击可用槽位 2：准确切换。
+        let clicked_enabled = desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                pos: Vec2::new(200.0, 16.0),
+                click_count: 1,
+            },
+        );
+        assert!(clicked_enabled);
+        assert_eq!(state.selected, 2);
+
+        // sync_state 应同步外部变更并清理禁用槽位悬停态。
+        state.hovered_slot = Some(1);
+        let updated = desc.with_selected(0);
+        updated.sync_state(&mut state);
+        assert_eq!(state.selected, 0);
+        assert_eq!(state.hovered_slot, None);
+    }
+
+    #[test]
+    fn pagination_widget_syncs_external_page_and_skips_ghost_ellipsis_under_seven_pages() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
+
+        let rect = Rect::new(0.0, 0.0, 320.0, 36.0);
+        let desc_three = PaginationDesc::new(rect, 3, 1);
+        let mut state = desc_three.initial_state();
+        assert_eq!(state.page, 1);
+
+        // 外部变更 current_page 后 sync_state 必须同步。
+        let desc_page3 = PaginationDesc::new(rect, 3, 3);
+        desc_page3.sync_state(&mut state);
+        assert_eq!(state.page, 3);
+
+        // 3 页模式不得在 4..7 空槽位渲染鬼影省略号；对比 20 页带省略号模式，字形图元数应明显更少。
+        let out_three =
+            desc_page3.emit_laid_out(50, rect, ControlState::default(), &state, &mut ctx);
+        let desc_twenty = PaginationDesc::new(rect, 20, 10);
+        let state_twenty = desc_twenty.initial_state();
+        let out_twenty =
+            desc_twenty.emit_laid_out(51, rect, ControlState::default(), &state_twenty, &mut ctx);
+        assert!(out_three.primitives.len() < out_twenty.primitives.len());
+        // 3 页模式下点击槽位 2（页码 2）应使用统一 gap 命中并切换到第 2 页。
+        let slot2_center = desc_page3.slot_rect(2).center();
+        let changed = desc_page3.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                pos: slot2_center,
+                click_count: 1,
+            },
+        );
+        assert!(changed);
+        assert_eq!(state.page, 2);
     }
 }

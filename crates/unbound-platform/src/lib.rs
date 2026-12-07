@@ -67,8 +67,8 @@ pub use a11y_linux::{A11yWindowBounds, LinuxA11y};
 pub use a11y_platform::PlatformA11y;
 pub use a11y_win32::Win32A11y;
 pub use backend::{
-    Flow, PlatformApp, PlatformWindow, apply_floating_live_sync, should_suppress_mouse_leave,
-    should_swallow_sys_command, should_swallow_sys_key_up,
+    Flow, PlatformApp, PlatformWindow, apply_floating_live_sync, is_alt_space_sys_command,
+    should_suppress_mouse_leave, should_swallow_sys_command, should_swallow_sys_key_up,
 };
 pub use clipboard::{
     ClipboardError, ClipboardFileDropEffect, ClipboardProvider, GNOME_COPIED_FILES_MIME,

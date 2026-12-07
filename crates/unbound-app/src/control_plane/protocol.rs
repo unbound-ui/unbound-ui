@@ -202,6 +202,8 @@ pub enum WaitConditionSpec {
     Settled,
 }
 
+pub use crate::control_plane_types::{CommandRisk, ControlCommandSpec, CustomControlInfo};
+
 /// `CommandRegistry` 命令条目信息。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -366,8 +368,12 @@ pub struct ControlStatus {
     pub pid: u32,
     /// 应用名称。
     pub app_name: String,
-    /// 回环监听地址。
+    /// 回环 TCP 监听地址（纯本地 IPC 模式下为空串）。
+    #[serde(default)]
     pub addr: String,
+    /// 本地无端口 IPC 端点（Unix `.sock` 路径或 Windows `\\.\pipe\...`；纯 TCP 模式下为 `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipc_endpoint: Option<String>,
     /// 是否以无头后台模式运行。
     pub headless: bool,
     /// 是否启用无窗离屏 Vulkan 渲染模式。

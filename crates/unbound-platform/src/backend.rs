@@ -253,6 +253,13 @@ pub const fn should_swallow_sys_command(wparam_raw: usize) -> bool {
     ((wparam_raw & 0xFFF0) as u32) == 0xF100
 }
 
+/// 纯逻辑判定 `WM_SYSCOMMAND` 是否为 `Alt+Space` 触发的系统窗口菜单请求
+/// （`SC_KEYMENU = 0xF100` 且 `lparam == VK_SPACE (0x20)`）。
+#[must_use]
+pub const fn is_alt_space_sys_command(wparam_raw: usize, lparam_raw: isize) -> bool {
+    ((wparam_raw & 0xFFF0) as u32) == 0xF100 && lparam_raw == 0x20
+}
+
 /// 平台窗口：持有初始窗口配置与原生 Win32 事件循环。
 pub struct PlatformWindow {
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -518,20 +525,13 @@ pub(crate) fn compute_window_style(config: &WindowConfig) -> u32 {
     if config.role == crate::floating::WindowRole::Ghost {
         return WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
     }
-    if config.decorations {
-        if config.resizable {
-            WS_OVERLAPPEDWINDOW
-        } else {
-            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
-        }
-    } else if config.resizable {
-        // 无边框自绘标题栏窗口保留 WS_CAPTION / WS_THICKFRAME / WS_MINIMIZEBOX / WS_MAXIMIZEBOX
-        // 以维持 Win11 圆角、阴影、系统动画与 Snap Layouts，但显式移除 WS_SYSMENU，
-        // 避免 DwmExtendFrameIntoClientArea(-1) 开启 Mica/Tabbed 后景时 DWM 在扩展帧中绘制原生
-        // 最小化/最大化/关闭按钮而与自绘 WindowCaptionButtons 重叠。
-        WS_OVERLAPPED | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+    // 标准窗口（含无边框模式）统一保留 WS_SYSMENU 与完整重叠窗口样式位，
+    // 确保 Win11 DWM 维持圆角、阴影、系统过渡动画、系统菜单与 Snap Layouts；
+    // 无边框模式的非客户区由 WM_NCCALCSIZE(wparam != 0) 裁切归零。
+    if config.resizable {
+        WS_OVERLAPPEDWINDOW
     } else {
-        WS_OVERLAPPED | WS_CAPTION | WS_MINIMIZEBOX
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
     }
 }
 
@@ -587,25 +587,25 @@ mod win32 {
     use ::windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
     use ::windows::Win32::UI::WindowsAndMessaging::{
         CREATESTRUCTW, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
-        DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect,
+        DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_STYLE, GWLP_USERDATA, GetClientRect,
         GetCursorPos, GetWindowLongPtrW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
         HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
         HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsIconic, IsZoomed, LoadCursorW, MA_NOACTIVATE,
         MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, NCCALCSIZE_PARAMS,
-        PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassExW, SIZE_MAXIMIZED,
-        SIZE_MINIMIZED, SIZE_RESTORED, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-        SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW,
-        SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-        WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
-        WM_ERASEBKGND, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY,
-        WM_IME_REQUEST, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP,
-        WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
-        WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
-        WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-        WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-        WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR,
+        PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassExW, SC_KEYMENU,
+        SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+        SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+        WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+        WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
+        WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+        WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE,
+        WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+        WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR,
         WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
-        WS_EX_APPWINDOW, WS_EX_TOPMOST,
+        WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -1217,8 +1217,8 @@ mod win32 {
                     // 系统级真全屏铺满完整 `rcMonitor`，不裁切至 `rcWork`。
                     return LRESULT(0);
                 }
-                if !data.decorations {
-                    if wparam.0 != 0 && unsafe { IsZoomed(hwnd) }.as_bool() {
+                if !data.decorations && wparam.0 != 0 {
+                    if unsafe { IsZoomed(hwnd) }.as_bool() {
                         let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
                         let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
                         let mut mi = MONITORINFO {
@@ -1229,7 +1229,8 @@ mod win32 {
                             params.rgrc[0] = mi.rcWork;
                         }
                     }
-                    // 无边框窗口将非客户区边框裁切为 0，同时保留 WS_THICKFRAME 缩放能力
+                    // 仅在 wparam != 0 时将非客户区边框裁切为 0，保留 WS_THICKFRAME 缩放能力；
+                    // wparam == 0 时交还 DefWindowProcW，符合 Win32 WM_NCCALCSIZE 规范。
                     return LRESULT(0);
                 }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1243,20 +1244,6 @@ mod win32 {
                     BorderlessNcAction::PassThrough => unsafe {
                         DefWindowProcW(hwnd, msg, wparam, lparam)
                     },
-                }
-            }
-            WM_SETTEXT | WM_SETICON => {
-                if !data.decorations {
-                    // 可见无边框窗口动态更新标题或图标时，DefWindowProcW 会绕过 WM_NCPAINT
-                    // 直接在顶部绘制经典标题栏文字或图标；临时剥离 WS_VISIBLE 后透传再立刻恢复，
-                    // 既同步任务栏与 Alt+Tab，又彻底避免经典标题栏绘制残留。
-                    unsafe {
-                        crate::win32_frame::win32::pass_through_without_visible_style(hwnd, || {
-                            DefWindowProcW(hwnd, msg, wparam, lparam)
-                        })
-                    }
-                } else {
-                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
                 }
             }
             WM_NCHITTEST => {
@@ -1766,8 +1753,31 @@ mod win32 {
                     physical_key,
                 });
                 // 吞掉 WM_SYSKEYUP(VK_MENU / VK_LMENU / VK_RMENU)，防止裸 Alt 激活系统菜单劫持焦点；
+                // 无边框窗口按下 Alt+Space（lparam bit 29 置位表示 Alt 处于按下态）时显式转发
+                // WM_SYSCOMMAND(SC_KEYMENU, VK_SPACE) 以唤起原生系统窗口菜单；
                 // 其余系统键（如 Alt+F4 -> SC_CLOSE -> WM_CLOSE）继续交由 DefWindowProcW 处理。
                 if msg == WM_SYSKEYUP && should_swallow_sys_key_up(vk) {
+                    return LRESULT(0);
+                }
+                if msg == WM_SYSKEYDOWN
+                    && vk == VK_SPACE.0
+                    && !repeat
+                    && (lparam.0 & (1 << 29)) != 0
+                {
+                    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+                    if (style & WS_SYSMENU.0) == 0 {
+                        // 无边框窗口未设置 WS_SYSMENU，直接弹出动态构建的系统菜单。
+                        crate::win32_window::show_system_menu_for_hwnd(hwnd, Some((0.0, 0.0)));
+                    } else {
+                        let _ = unsafe {
+                            PostMessageW(
+                                Some(hwnd),
+                                WM_SYSCOMMAND,
+                                WPARAM(SC_KEYMENU as usize),
+                                LPARAM(VK_SPACE.0 as isize),
+                            )
+                        };
+                    }
                     return LRESULT(0);
                 }
                 if msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP {
@@ -1776,14 +1786,21 @@ mod win32 {
                 LRESULT(0)
             }
             WM_SYSCOMMAND => {
-                if should_swallow_sys_command(wparam.0) {
+                if should_swallow_sys_command(wparam.0)
+                    && !is_alt_space_sys_command(wparam.0, lparam.0)
+                {
                     return LRESULT(0);
                 }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_CHAR | WM_SYSCHAR => {
-                // Alt+F4 等系统字符交由 DefWindowProcW
+                // 无边框窗口（不含 WS_SYSMENU）按下 Alt+Space 后吞掉对应的 WM_SYSCHAR(VK_SPACE)
+                // 以消除系统提示音；其余系统字符（如 Alt+F4）继续交由 DefWindowProcW 处理。
                 if msg == WM_SYSCHAR {
+                    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+                    if (style & WS_SYSMENU.0) == 0 && wparam.0 == usize::from(VK_SPACE.0) {
+                        return LRESULT(0);
+                    }
                     return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
                 }
                 LRESULT(0)
@@ -3145,27 +3162,33 @@ mod style_tests {
 
     #[test]
     fn borderless_windows_keep_overlapped_caption_for_dwm_animations() {
-        // 无边框可缩放窗口必须保留 WS_CAPTION 与 WS_THICKFRAME（不使用 WS_POPUP），
-        // 确保 DWM 保留最小化/最大化系统动画、阴影与 HTTOP 双击全高，非客户区由 WM_NCCALCSIZE 归零。
+        // 无边框可缩放窗口必须使用完整的 WS_OVERLAPPEDWINDOW（保留 WS_CAPTION、WS_SYSMENU 与 WS_THICKFRAME，
+        // 不使用 WS_POPUP），确保 DWM 保留最小化/最大化系统动画、阴影、Win11 圆角与 Snap Layouts，
+        // 非客户区由 WM_NCCALCSIZE 归零。
         let resizable_style = compute_window_style(&config(false, true));
+        assert_eq!(resizable_style, WS_OVERLAPPEDWINDOW);
         assert_ne!(resizable_style & WS_CAPTION, 0);
         assert_ne!(resizable_style & WS_THICKFRAME, 0);
         assert_eq!(resizable_style & WS_POPUP, 0);
         assert_ne!(resizable_style & WS_MINIMIZEBOX, 0);
         assert_ne!(resizable_style & WS_MAXIMIZEBOX, 0);
-        assert_eq!(
+        assert_ne!(
             resizable_style & WS_SYSMENU,
             0,
-            "borderless window must omit WS_SYSMENU so DWM does not draw duplicate caption buttons over extended Mica/Tabbed frames"
+            "borderless standard window must keep WS_SYSMENU for DWM frame, system menu, and Win11 rounded corners"
         );
 
-        // 不可缩放的无边框窗口保留 WS_CAPTION 以维持系统动画，去掉 WS_THICKFRAME、WS_MAXIMIZEBOX 与 WS_SYSMENU。
+        // 不可缩放的无边框窗口保留 WS_CAPTION、WS_SYSMENU 与 WS_MINIMIZEBOX，去掉 WS_THICKFRAME 与 WS_MAXIMIZEBOX。
         let fixed_style = compute_window_style(&config(false, false));
+        assert_eq!(
+            fixed_style,
+            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+        );
         assert_ne!(fixed_style & WS_CAPTION, 0);
         assert_eq!(fixed_style & WS_THICKFRAME, 0);
         assert_eq!(fixed_style & WS_MAXIMIZEBOX, 0);
         assert_eq!(fixed_style & WS_POPUP, 0);
-        assert_eq!(fixed_style & WS_SYSMENU, 0);
+        assert_ne!(fixed_style & WS_SYSMENU, 0);
     }
 
     #[test]
@@ -3282,6 +3305,11 @@ mod style_tests {
         // SC_CLOSE (0xF060) / SC_MINIMIZE (0xF020) 放行
         assert!(!should_swallow_sys_command(0xF060));
         assert!(!should_swallow_sys_command(0xF020));
+
+        // Alt+Space 对应的 SC_KEYMENU + VK_SPACE(0x20) 必须被识别为系统菜单请求并放行
+        assert!(is_alt_space_sys_command(0xF100, 0x20));
+        assert!(!is_alt_space_sys_command(0xF100, 0));
+        assert!(!is_alt_space_sys_command(0xF060, 0x20));
     }
 
     #[cfg(windows)]

@@ -21,7 +21,9 @@ use unbound_world::virtualize::{TreeRow, VirtualTree, WindowUpdate};
 use crate::ergonomics::TextCtx;
 use crate::icon_renderer::IconDrawCommand;
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::primitive::{curve_stroke, focus_ring, glyphs_with_opacity, instance, outlined};
+use crate::primitive::{
+    curve_stroke, focus_ring, glyphs_with_opacity, instance, outlined, surface,
+};
 use crate::scroll::{
     ScrollBarDesc, ScrollBarOutput, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };
@@ -88,6 +90,12 @@ pub struct TreeRowOptions {
     pub opacity: f32,
     /// Optional bottom-right overlay badge rendered over the 16px leading icon at full opacity (`1.0`).
     pub icon_badge: Option<(FluentIcon, Option<Token>)>,
+    /// 行尾图标的可选语义颜色令牌（为空时沿用默认色）。
+    pub trailing_icon_color: Option<Token>,
+    /// 行外缘的可选 `1.5px` 圆角高亮描边颜色令牌。
+    pub border_highlight: Option<Token>,
+    /// 行背景叠加的可选低透明度语义微底色令牌。
+    pub tint_fill: Option<Token>,
 }
 
 impl Default for TreeRowOptions {
@@ -107,6 +115,9 @@ impl TreeRowOptions {
             context_target: false,
             opacity: 1.0,
             icon_badge: None,
+            trailing_icon_color: None,
+            border_highlight: None,
+            tint_fill: None,
         }
     }
 
@@ -149,6 +160,27 @@ impl TreeRowOptions {
     #[must_use]
     pub const fn with_icon_badge(mut self, badge: Option<(FluentIcon, Option<Token>)>) -> Self {
         self.icon_badge = badge;
+        self
+    }
+
+    /// 配置行尾图标的可选语义颜色令牌。
+    #[must_use]
+    pub const fn with_trailing_icon_color(mut self, color: Option<Token>) -> Self {
+        self.trailing_icon_color = color;
+        self
+    }
+
+    /// 配置行外缘的可选高亮描边颜色令牌。
+    #[must_use]
+    pub const fn with_border_highlight(mut self, border: Option<Token>) -> Self {
+        self.border_highlight = border;
+        self
+    }
+
+    /// 配置行背景叠加的可选低透明度语义微底色令牌。
+    #[must_use]
+    pub const fn with_tint_fill(mut self, tint: Option<Token>) -> Self {
+        self.tint_fill = tint;
         self
     }
 }
@@ -351,6 +383,12 @@ pub struct TreeViewState {
     pub row_opacities: FxHashMap<u64, f32>,
     /// Per-row bottom-right leading icon overlay badges indexed by `occurrence_key`.
     pub row_icon_badges: FxHashMap<u64, (FluentIcon, Option<Token>)>,
+    /// 按 `occurrence_key` 索引的行尾图标语义颜色表。
+    pub row_trailing_icon_colors: FxHashMap<u64, Token>,
+    /// 按 `occurrence_key` 索引的行外缘高亮描边颜色表。
+    pub row_border_highlights: FxHashMap<u64, Token>,
+    /// 按 `occurrence_key` 索引的行背景语义微底色表。
+    pub row_tint_fills: FxHashMap<u64, Token>,
     /// Per-row trailing shortcut hints indexed by `occurrence_key`.
     pub row_shortcuts: FxHashMap<u64, ShortcutDisplaySpec>,
     /// 强制隐藏展开/折叠箭头的出现键集合。
@@ -394,6 +432,9 @@ impl TreeViewState {
             row_trailing_icons: FxHashMap::default(),
             row_opacities: FxHashMap::default(),
             row_icon_badges: FxHashMap::default(),
+            row_trailing_icon_colors: FxHashMap::default(),
+            row_border_highlights: FxHashMap::default(),
+            row_tint_fills: FxHashMap::default(),
             row_shortcuts: FxHashMap::default(),
             row_hidden_chevrons: FxHashSet::default(),
             row_labels: FxHashMap::default(),
@@ -532,6 +573,51 @@ impl TreeViewState {
         self.row_icon_badges.get(&occurrence_key).copied()
     }
 
+    /// 设置或清除指定行的尾缀图标语义颜色令牌。
+    pub fn set_row_trailing_icon_color(&mut self, occurrence_key: u64, color: Option<Token>) {
+        if let Some(color) = color {
+            self.row_trailing_icon_colors.insert(occurrence_key, color);
+        } else {
+            self.row_trailing_icon_colors.remove(&occurrence_key);
+        }
+    }
+
+    /// 查询指定行的尾缀图标语义颜色令牌。
+    #[must_use]
+    pub fn row_trailing_icon_color(&self, occurrence_key: u64) -> Option<Token> {
+        self.row_trailing_icon_colors.get(&occurrence_key).copied()
+    }
+
+    /// 设置或清除指定行的外缘高亮描边颜色令牌。
+    pub fn set_row_border_highlight(&mut self, occurrence_key: u64, border: Option<Token>) {
+        if let Some(border) = border {
+            self.row_border_highlights.insert(occurrence_key, border);
+        } else {
+            self.row_border_highlights.remove(&occurrence_key);
+        }
+    }
+
+    /// 查询指定行的外缘高亮描边颜色令牌。
+    #[must_use]
+    pub fn row_border_highlight(&self, occurrence_key: u64) -> Option<Token> {
+        self.row_border_highlights.get(&occurrence_key).copied()
+    }
+
+    /// 设置或清除指定行的低透明度语义微底色令牌。
+    pub fn set_row_tint_fill(&mut self, occurrence_key: u64, tint: Option<Token>) {
+        if let Some(tint) = tint {
+            self.row_tint_fills.insert(occurrence_key, tint);
+        } else {
+            self.row_tint_fills.remove(&occurrence_key);
+        }
+    }
+
+    /// 查询指定行的低透明度语义微底色令牌。
+    #[must_use]
+    pub fn row_tint_fill(&self, occurrence_key: u64) -> Option<Token> {
+        self.row_tint_fills.get(&occurrence_key).copied()
+    }
+
     /// Collect all per-row display options for `occurrence_key`.
     #[must_use]
     pub fn row_options(&self, occurrence_key: u64) -> TreeRowOptions {
@@ -542,6 +628,9 @@ impl TreeViewState {
             context_target: self.context_target == Some(occurrence_key),
             opacity: self.row_opacity(occurrence_key),
             icon_badge: self.row_icon_badge(occurrence_key),
+            trailing_icon_color: self.row_trailing_icon_color(occurrence_key),
+            border_highlight: self.row_border_highlight(occurrence_key),
+            tint_fill: self.row_tint_fill(occurrence_key),
         }
     }
 
@@ -1547,7 +1636,9 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
     };
     // 右键上下文目标保活态：叠加 1.5px 柔和主题/聚焦描边；未选中时使用 row_hover 且不显示左侧 3px 选中指示条，
     // 已选中时保留选中背景与选中条并叠加描边，确保与选中态视觉正交且图元数严格恒定。
-    let (border, border_width) = if context_target {
+    let (border, border_width) = if let Some(highlight) = options.border_highlight {
+        (highlight, 1.5)
+    } else if context_target {
         (tokens.focus_ring, 1.5)
     } else {
         (Token::NONE, 0.0)
@@ -1572,6 +1663,11 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         0.0,
         row_z,
     ));
+    if let Some(tint_token) = options.tint_fill {
+        let mut tint = surface(background, 4.0, tint_token, row_z);
+        tint.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, 0.10);
+        primitives.push(tint);
+    }
 
     if desc.selection_indicator {
         // 左侧选中强调指示条（未选中时透明度为 0，保持图元数恒定）
@@ -1709,7 +1805,7 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         let trailing_color = if disabled {
             Token::TEXT_DISABLED
         } else {
-            tokens.arrow
+            options.trailing_icon_color.unwrap_or(tokens.arrow)
         };
         icons.push(IconDrawCommand::centered(
             IconSource::fluent(trailing_icon),
@@ -3175,5 +3271,47 @@ mod tests {
             .find(|p| p.prim_type() == PrimType::Glyph)
             .expect("label glyph primitive");
         assert!((glyph_prim.opacity() - 0.55).abs() < 0.02);
+    }
+
+    #[test]
+    fn tree_row_trailing_color_border_highlight_and_tint_fill_emit() {
+        let mut state = TreeViewState::new(28.0);
+        state.set_row_trailing_icon(1, Some(FluentIcon::Pin));
+        state.set_row_trailing_icon_color(1, Some(Token::ACCENT));
+        state.set_row_border_highlight(1, Some(Token::PRIMARY));
+        state.set_row_tint_fill(1, Some(Token::ACCENT));
+
+        let opts = state.row_options(1);
+        assert_eq!(opts.trailing_icon_color, Some(Token::ACCENT));
+        assert_eq!(opts.border_highlight, Some(Token::PRIMARY));
+        assert_eq!(opts.tint_fill, Some(Token::ACCENT));
+
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 260.0, 200.0));
+        let row = TreeViewRow {
+            row: TreeRow::new(1, 0, false),
+            item: 0,
+            rect: Rect::new(0.0, 0.0, 260.0, 28.0),
+        };
+        let out = emit_tree_row_with_options(
+            &desc,
+            &row,
+            TreeRowIcon::None,
+            opts,
+            false,
+            ControlState::default(),
+            &[],
+            TreeViewTokens::standard(),
+        );
+        assert_eq!(out.icons.len(), 1);
+        assert_eq!(out.icons[0].options.color, Token::ACCENT);
+        assert!(out.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
+        }));
+        assert!(out.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == u32::from(Token::ACCENT.raw())
+                && (p.opacity() - 0.10).abs() < 0.02
+        }));
     }
 }

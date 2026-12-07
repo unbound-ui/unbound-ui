@@ -18,21 +18,21 @@ use slotmap::Key as _;
 use unbound_a11y::A11yNode;
 use unbound_abi::{NodeFlags, RawNodeDesc};
 use unbound_gpu::data::{
-    BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, CLIP_NONE,
-};
-use unbound_input::{
-    parse_shortcut_str, CommandId, CommandRegistry, CursorKind, HitRegion, KeymapOverrides,
-    Shape, ShortcutDisplaySpec,
+    BlendMode, CLIP_NONE, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
 };
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_math::{f16, Rect, Vec2};
+use unbound_input::{
+    CommandId, CommandRegistry, CursorKind, HitRegion, KeymapOverrides, Shape, ShortcutDisplaySpec,
+    parse_shortcut_str,
+};
+use unbound_math::{Rect, Vec2, f16};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 use unbound_world::{NodeId, UiWorld};
 
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::focus_ring;
-use crate::shell::{push_widget_icon_command, WidgetIcon};
+use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
 /// 按钮标签字体大小。字形预热必须使用相同字号，否则数字会被光栅化两次。
@@ -93,8 +93,8 @@ impl ButtonSize {
 /// 按钮命中区域所在的 UI 层级（`0` 画布、`1` UI、`2..` 浮层）。
 pub const BUTTON_LAYER: u8 = 1;
 
-/// 解析后阴影的模糊半径。`PrimType::Shadow` 仅绘制阴影，不绘制填充。
-const BUTTON_SHADOW: f32 = 16.0;
+/// 默认按钮阴影模糊半径（Win11 Fluent 扁平按钮默认无阴影）。
+const BUTTON_SHADOW: f32 = 0.0;
 
 /// 焦点环向按钮外侧延伸的距离。
 const FOCUS_RING_GAP: f32 = 3.0;
@@ -342,7 +342,9 @@ impl ButtonDesc {
         if let Some(cmd_id) = &self.shortcut_command {
             return registry.display_spec_for(cmd_id, overrides);
         }
-        self.tooltip_shortcut.clone().filter(|spec| !spec.is_empty())
+        self.tooltip_shortcut
+            .clone()
+            .filter(|spec| !spec.is_empty())
     }
 
     /// 将标签设为左对齐。
@@ -776,9 +778,8 @@ pub fn emit_button_with_tokens(
     let has_widget_icon = effective_icon != WidgetIcon::None;
     let mut primitives = Vec::with_capacity(8 + label.len());
     let mut payloads = Vec::with_capacity(label.len());
-    let mut icons = Vec::with_capacity(
-        usize::from(has_widget_icon) + usize::from(desc.dropdown_chevron),
-    );
+    let mut icons =
+        Vec::with_capacity(usize::from(has_widget_icon) + usize::from(desc.dropdown_chevron));
 
     // 加载中的按钮不是交互目标，也不显示焦点环：旋转指示器表示“请等待”，此时不应再接受第二次激活。
     let blocked = state.disabled || desc.loading;
@@ -1303,11 +1304,13 @@ mod tests {
         let mut harness = WidgetHarness::new(widget, Vec::new());
         harness.focus();
         assert!(harness.state().focused);
-        assert!(harness
-            .output
-            .primitives
-            .iter()
-            .any(|primitive| primitive.prim_type() == PrimType::Stroke));
+        assert!(
+            harness
+                .output
+                .primitives
+                .iter()
+                .any(|primitive| primitive.prim_type() == PrimType::Stroke)
+        );
     }
 
     #[test]
@@ -1483,7 +1486,9 @@ mod tests {
         assert!(!has_left_accent_bar(&plain));
 
         // 显式开启指示条或导航/列表项预设仍保留左侧 3px 强调条
-        assert!(has_left_accent_bar(&plain.clone().with_selection_indicator(true)));
+        assert!(has_left_accent_bar(
+            &plain.clone().with_selection_indicator(true)
+        ));
         let mut nav = ButtonDesc::nav_item("Home", true);
         nav.rect = Rect::new(0.0, 0.0, 160.0, 32.0);
         assert!(has_left_accent_bar(&nav));
@@ -1502,5 +1507,32 @@ mod tests {
         assert_eq!(desc().compact().radius, 4.0);
         assert_eq!(ButtonDesc::icon_btn("X").radius, 4.0);
         assert_eq!(ButtonDesc::pill_filter("All", true).radius, 11.0);
+    }
+
+    #[test]
+    fn default_buttons_emit_zero_shadow_across_all_variants() {
+        let variants = [
+            ButtonVariant::Primary,
+            ButtonVariant::Secondary,
+            ButtonVariant::Subtle,
+            ButtonVariant::Icon,
+            ButtonVariant::OnHero,
+            ButtonVariant::Danger,
+        ];
+        for variant in variants {
+            let d = desc().with_variant(variant);
+            assert_eq!(d.shadow, 0.0, "{variant:?} default shadow must be 0.0");
+            let out = emit_button(1, &d, ControlState::default(), &mut []);
+            let shadow_prim = out
+                .primitives
+                .iter()
+                .find(|p| p.prim_type() == PrimType::Shadow)
+                .expect("button keeps stable shadow slot");
+            assert_eq!(
+                shadow_prim.shadow_blur(),
+                0.0,
+                "{variant:?} emitted shadow blur must be 0.0"
+            );
+        }
     }
 }

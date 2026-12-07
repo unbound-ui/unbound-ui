@@ -1,6 +1,6 @@
 //! L3 控制面网关离屏截图与 `settle` 像素/语义树一致性集成测试。
 
-#![cfg(feature = "offscreen-test")]
+#![cfg(all(feature = "control-plane", feature = "offscreen-test"))]
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -148,9 +148,10 @@ fn control_plane_settle_keeps_tree_and_offscreen_screenshot_consistent() {
     let cfg = ControlPlaneConfig::default()
         .with_app_name("l3-visual-app")
         .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
         .with_runtime_dir(dir.clone());
     let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
-    let addr = gw.addr().to_string();
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
     let auth = format!("Bearer {}", gw.token().expect("token"));
 
     let handle = gw.register_window(WindowSummary {
@@ -325,6 +326,7 @@ fn headless_offscreen_single_window_staged_gesture_and_ctl_screenshots() {
     let host = std::thread::spawn(move || {
         let cfg = ControlPlaneConfig::default()
             .with_app_name("l3-headless-single")
+            .with_http_loopback(true)
             .with_runtime_dir(dir_host)
             .with_offscreen(true);
         run_headless_control_host(VisualToggleApp, cfg, 320, 260, None, None, Some(stop_host))
@@ -500,6 +502,7 @@ fn headless_offscreen_multi_window_virtual_desktop_composite_screenshot() {
         };
         let cfg = ControlPlaneConfig::default()
             .with_app_name("l3-headless-multi")
+            .with_http_loopback(true)
             .with_runtime_dir(dir_host)
             .with_offscreen(true);
         run_headless_multi_window_control_host(

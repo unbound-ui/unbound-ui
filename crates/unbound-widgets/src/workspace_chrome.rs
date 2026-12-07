@@ -459,6 +459,8 @@ pub struct WorkspaceTabVisualItem {
     pub opacity: f32,
     /// Optional overlay icon badge rendered at full relative opacity (`1.0`).
     pub icon_badge: Option<(FluentIcon, Option<Token>)>,
+    /// 标签卡片外缘的可选 `1.5px` 语义高亮描边颜色令牌。
+    pub border_highlight: Option<Token>,
 }
 
 impl Default for WorkspaceTabVisualItem {
@@ -475,6 +477,7 @@ impl Default for WorkspaceTabVisualItem {
             color_group: None,
             opacity: 1.0,
             icon_badge: None,
+            border_highlight: None,
         }
     }
 }
@@ -495,6 +498,7 @@ impl WorkspaceTabVisualItem {
             color_group: None,
             opacity: 1.0,
             icon_badge: None,
+            border_highlight: None,
         }
     }
 
@@ -523,6 +527,13 @@ impl WorkspaceTabVisualItem {
     #[must_use]
     pub const fn with_icon_badge(mut self, badge: Option<(FluentIcon, Option<Token>)>) -> Self {
         self.icon_badge = badge;
+        self
+    }
+
+    /// 配置标签卡片外缘的可选语义高亮描边颜色令牌。
+    #[must_use]
+    pub const fn with_border_highlight(mut self, border: Option<Token>) -> Self {
+        self.border_highlight = border;
         self
     }
 }
@@ -1573,16 +1584,19 @@ impl UiWidget for WorkspaceTabStripWidget {
             } else {
                 [4.0, 4.0, 0.0, 0.0]
             };
+            let (card_border, card_border_w) = if let Some(highlight) = item.border_highlight {
+                (highlight, 1.5)
+            } else if item.active {
+                (Token::DIVIDER, 1.0)
+            } else {
+                (Token::NONE, 0.0)
+            };
             let mut card_prim = instance(
                 card_rect,
                 radii,
                 card_bg,
-                if item.active {
-                    Token::DIVIDER
-                } else {
-                    Token::NONE
-                },
-                if item.active { 1.0 } else { 0.0 },
+                card_border,
+                card_border_w,
                 0.0,
                 PrimType::RoundedRect,
                 SubElement::Background,
@@ -2103,6 +2117,7 @@ mod tests {
                 color_group: None,
                 opacity: 1.0,
                 icon_badge: None,
+                border_highlight: None,
             },
             WorkspaceTabVisualItem {
                 slot_id: 2,
@@ -2116,6 +2131,7 @@ mod tests {
                 color_group: None,
                 opacity: 1.0,
                 icon_badge: None,
+                border_highlight: None,
             },
         ];
         let layout = compute_fused_title_bar_layout(
@@ -2233,6 +2249,7 @@ mod tests {
                 color_group: None,
                 opacity: 1.0,
                 icon_badge: None,
+                border_highlight: None,
             })
             .collect();
         let layout = WorkspaceTabStripLayout::compute(
@@ -2281,6 +2298,7 @@ mod tests {
                 color_group: None,
                 opacity: 1.0,
                 icon_badge: None,
+                border_highlight: None,
             },
             WorkspaceTabVisualItem {
                 slot_id: 2,
@@ -2294,6 +2312,7 @@ mod tests {
                 color_group: None,
                 opacity: 1.0,
                 icon_badge: None,
+                border_highlight: None,
             },
             WorkspaceTabVisualItem {
                 slot_id: 3,
@@ -2307,6 +2326,7 @@ mod tests {
                 color_group: None,
                 opacity: 1.0,
                 icon_badge: None,
+                border_highlight: None,
             },
         ];
         let layout = WorkspaceTabStripLayout::compute(
@@ -2482,5 +2502,33 @@ mod tests {
             workspace_color_group_header_node(42, 10),
             workspace_tab_card_node(42, 10)
         );
+    }
+
+    #[test]
+    fn workspace_tab_border_highlight_propagates_to_card_primitive() {
+        let item =
+            WorkspaceTabVisualItem::new(9, "Focus").with_border_highlight(Some(Token::PRIMARY));
+        assert_eq!(item.border_highlight, Some(Token::PRIMARY));
+
+        let widget = WorkspaceTabStripWidget::embedded(77, vec![item]);
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+        };
+        let out = widget.emit_laid_out(
+            0,
+            Rect::new(0.0, 0.0, 600.0, 40.0),
+            ControlState::default(),
+            &(),
+            &mut ctx,
+        );
+        assert!(out.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
+        }));
     }
 }

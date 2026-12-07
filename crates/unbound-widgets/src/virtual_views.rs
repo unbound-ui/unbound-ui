@@ -106,19 +106,122 @@ impl FixedVirtualList {
         self.row_height.max(1.0) + self.gap.max(0.0)
     }
 
+    /// 内容区总高度（`f64` 高精度逻辑像素，千万行规模下无 `f32` 尾数精度塌陷）。
+    #[must_use]
+    pub fn total_height_f64(&self) -> f64 {
+        let vertical_padding = f64::from(self.padding.top) + f64::from(self.padding.bottom);
+        if self.count == 0 {
+            return vertical_padding;
+        }
+        let row_h = f64::from(self.row_height.max(1.0));
+        let gap = f64::from(self.gap.max(0.0));
+        vertical_padding + (self.count as f64) * row_h + ((self.count - 1) as f64) * gap
+    }
+
     /// 内容区总高度（逻辑像素）。
     ///
     /// 空列表返回 `padding.top + padding.bottom`；
     /// 非空列表返回 `padding.top + padding.bottom + count * row_height + (count - 1) * gap`。
     #[must_use]
     pub fn total_height(&self) -> f32 {
-        let vertical_padding = self.padding.top + self.padding.bottom;
-        if self.count == 0 {
-            return vertical_padding;
+        self.total_height_f64() as f32
+    }
+
+    /// 计算与视口 `[scroll_y, scroll_y + viewport_height)` 相交的可见索引区间（`f64` 高精度，含上下 `overscan` 行）。
+    #[must_use]
+    pub fn visible_range_f64(
+        &self,
+        scroll_y: f64,
+        viewport_height: f64,
+        overscan: usize,
+    ) -> Range<usize> {
+        if self.count == 0 || !viewport_height.is_finite() || viewport_height <= 0.0 {
+            return 0..0;
         }
-        let row_h = self.row_height.max(1.0);
-        let gap = self.gap.max(0.0);
-        vertical_padding + (self.count as f32) * row_h + ((self.count - 1) as f32) * gap
+        let scroll_y = if scroll_y.is_finite() {
+            scroll_y.max(0.0)
+        } else {
+            0.0
+        };
+        let row_h = f64::from(self.row_height.max(1.0));
+        let stride = row_h + f64::from(self.gap.max(0.0));
+        let pad_top = f64::from(self.padding.top);
+
+        let rel_bottom = scroll_y + viewport_height - pad_top;
+        if rel_bottom <= 0.0 {
+            return 0..0;
+        }
+
+        let rel_top = scroll_y - pad_top;
+        let raw_start = if rel_top <= 0.0 {
+            0
+        } else {
+            let start_f = (rel_top / stride).floor();
+            if start_f >= self.count as f64 {
+                return 0..0;
+            }
+            let idx = start_f.max(0.0) as usize;
+            let rem = rel_top - (idx as f64) * stride;
+            if rem >= row_h { idx + 1 } else { idx }
+        };
+        if raw_start >= self.count {
+            return 0..0;
+        }
+
+        let end_f = (rel_bottom / stride).ceil();
+        let raw_end = if end_f >= self.count as f64 {
+            self.count
+        } else {
+            end_f.max(0.0) as usize
+        };
+        if raw_end == 0 {
+            return 0..0;
+        }
+
+        let start = raw_start.saturating_sub(overscan);
+        let end = raw_end.saturating_add(overscan).min(self.count);
+        if start < end { start..end } else { 0..0 }
+    }
+
+    /// 计算指定索引条目顶部在内容区坐标系下的 `f64` 高精度纵向偏移。
+    #[must_use]
+    pub fn item_offset_f64(&self, index: usize) -> f64 {
+        let stride = f64::from(self.row_height.max(1.0)) + f64::from(self.gap.max(0.0));
+        f64::from(self.padding.top) + (index as f64) * stride
+    }
+
+    /// 计算将指定索引条目垂直居中于视口时的目标 `f64` 纵向滚动偏移。
+    #[must_use]
+    pub fn scroll_offset_for_index_f64(&self, index: usize, viewport_height: f64) -> f64 {
+        if self.count == 0 {
+            return 0.0;
+        }
+        let vh = if viewport_height.is_finite() {
+            viewport_height.max(0.0)
+        } else {
+            0.0
+        };
+        let clamped_index = index.min(self.count - 1);
+        let item_top = self.item_offset_f64(clamped_index);
+        let item_center = item_top + f64::from(self.row_height.max(1.0)) * 0.5;
+        let centered = item_center - vh * 0.5;
+        let max_scroll = (self.total_height_f64() - vh).max(0.0);
+        centered.clamp(0.0, max_scroll)
+    }
+
+    /// 按归一化滚动比例 `ratio ∈ [0.0, 1.0]` 计算高精度目标 `f64` 滚动偏移。
+    #[must_use]
+    pub fn scroll_offset_for_ratio_f64(&self, ratio: f64, viewport_height: f64) -> f64 {
+        if self.count == 0 || !ratio.is_finite() {
+            return 0.0;
+        }
+        let vh = if viewport_height.is_finite() {
+            viewport_height.max(0.0)
+        } else {
+            0.0
+        };
+        let max_scroll = (self.total_height_f64() - vh).max(0.0);
+        ratio.clamp(0.0, 1.0) * max_scroll
     }
 
     /// 计算与视口 `[scroll_y, scroll_y + viewport_height)` 相交的可见索引区间（含上下 `overscan` 行）。
@@ -233,12 +336,12 @@ impl VariableWindow {
     }
 }
 
-/// 维护行高的树状数组。
+/// 维护行高的高精度树状数组（内部采用 `f64` 累积，避免超大规模列表的 `f32` 前缀和漂移）。
 #[derive(Clone, Debug, Default)]
 pub struct VariableVirtualList {
     heights: Vec<f32>,
-    tree: Vec<f32>,
-    total: f32,
+    tree: Vec<f64>,
+    total: f64,
 }
 
 impl VariableVirtualList {
@@ -285,16 +388,28 @@ impl VariableVirtualList {
         self.heights.get(row).copied().unwrap_or(0.0)
     }
 
+    /// 内容总高度（`f64` 高精度逻辑像素）。
+    #[must_use]
+    pub fn total_height_f64(&self) -> f64 {
+        self.total
+    }
+
     /// 内容总高度。
     #[must_use]
     pub fn total_height(&self) -> f32 {
-        self.total
+        self.total as f32
+    }
+
+    /// 指定行前导边缘的 `f64` 高精度 y 偏移量。
+    #[must_use]
+    pub fn offset_of_f64(&self, row: usize) -> f64 {
+        self.prefix_f64(row.min(self.heights.len()))
     }
 
     /// 指定行前导边缘的 y 偏移量。
     #[must_use]
     pub fn offset_of(&self, row: usize) -> f32 {
-        self.prefix(row.min(self.heights.len()))
+        self.offset_of_f64(row) as f32
     }
 
     /// 设置单行高度，仅更新 O(log n) 个计数器。
@@ -302,9 +417,13 @@ impl VariableVirtualList {
         if row >= self.heights.len() {
             return;
         }
-        let height = height.max(1.0);
-        let delta = height - self.heights[row];
-        if delta.abs() <= f32::EPSILON {
+        let height = if height.is_finite() {
+            height.max(1.0)
+        } else {
+            1.0
+        };
+        let delta = f64::from(height) - f64::from(self.heights[row]);
+        if delta.abs() <= f64::from(f32::EPSILON) {
             return;
         }
         self.heights[row] = height;
@@ -323,10 +442,14 @@ impl VariableVirtualList {
         self.rebuild();
     }
 
-    /// 与 `offset` 相交的首个行索引。
+    /// 与 `offset` 相交的首个行索引（`f64` 高精度版本）。
     #[must_use]
-    pub fn first_visible(&self, offset: f32) -> usize {
-        let offset = offset.max(0.0);
+    pub fn first_visible_f64(&self, offset: f64) -> usize {
+        let offset = if offset.is_finite() {
+            offset.max(0.0)
+        } else {
+            0.0
+        };
         if self.heights.is_empty() || offset >= self.total {
             return self.heights.len().saturating_sub(1);
         }
@@ -345,29 +468,42 @@ impl VariableVirtualList {
         index.min(self.heights.len().saturating_sub(1))
     }
 
-    /// 与 `[offset, offset + viewport)` 相交的行窗口。
+    /// 与 `offset` 相交的首个行索引。
     #[must_use]
-    pub fn window(&self, offset: f32, viewport: f32, overscan: usize) -> VariableWindow {
-        if self.is_empty() || viewport <= 0.0 {
-            return VariableWindow {
-                first: 0,
-                last: 0,
-                offset,
-                total: self.total,
-            };
+    pub fn first_visible(&self, offset: f32) -> usize {
+        self.first_visible_f64(f64::from(offset))
+    }
+
+    /// 与 `[offset, offset + viewport)` 相交的可见行索引区间（`f64` 高精度版本）。
+    #[must_use]
+    pub fn window_range_f64(&self, offset: f64, viewport: f64, overscan: usize) -> Range<usize> {
+        if self.is_empty() || !viewport.is_finite() || viewport <= 0.0 {
+            return 0..0;
         }
-        let first = self.first_visible(offset).saturating_sub(overscan);
-        let bottom = offset.max(0.0) + viewport;
+        let safe_offset = if offset.is_finite() {
+            offset.max(0.0)
+        } else {
+            0.0
+        };
+        let first = self.first_visible_f64(safe_offset).saturating_sub(overscan);
+        let bottom = safe_offset + viewport;
         let mut last = first;
-        while last < self.heights.len() && self.offset_of(last) < bottom {
+        while last < self.heights.len() && self.offset_of_f64(last) < bottom {
             last += 1;
         }
         let last = (last + overscan).min(self.heights.len());
+        first..last
+    }
+
+    /// 与 `[offset, offset + viewport)` 相交的行窗口。
+    #[must_use]
+    pub fn window(&self, offset: f32, viewport: f32, overscan: usize) -> VariableWindow {
+        let range = self.window_range_f64(f64::from(offset), f64::from(viewport), overscan);
         VariableWindow {
-            first,
-            last,
+            first: range.start,
+            last: range.end,
             offset,
-            total: self.total,
+            total: self.total as f32,
         }
     }
 
@@ -385,11 +521,11 @@ impl VariableVirtualList {
     /// 该列表对应的滚动视图描述符。
     #[must_use]
     pub fn scroll_view(&self, viewport: Rect) -> ScrollViewDesc {
-        ScrollViewDesc::new(viewport, Vec2::new(viewport.size.x, self.total))
+        ScrollViewDesc::new(viewport, Vec2::new(viewport.size.x, self.total as f32))
     }
 
-    fn prefix(&self, count: usize) -> f32 {
-        let mut sum = 0.0;
+    fn prefix_f64(&self, count: usize) -> f64 {
+        let mut sum = 0.0_f64;
         let mut index = count;
         while index > 0 {
             sum += self.tree[index];
@@ -399,13 +535,14 @@ impl VariableVirtualList {
     }
 
     fn rebuild(&mut self) {
-        self.tree = vec![0.0; self.heights.len() + 1];
-        self.total = 0.0;
+        self.tree = vec![0.0_f64; self.heights.len() + 1];
+        self.total = 0.0_f64;
         for (index, height) in self.heights.iter().copied().enumerate() {
-            self.total += height;
+            let h = f64::from(height);
+            self.total += h;
             let mut slot = index + 1;
             while slot < self.tree.len() {
-                self.tree[slot] += height;
+                self.tree[slot] += h;
                 slot += slot & slot.wrapping_neg();
             }
         }
@@ -709,5 +846,25 @@ mod tests {
         // 末尾与越界索引均钳制到最大合法滚动偏移 3600
         assert_eq!(list.scroll_offset_for_index(99, 400.0), 3600.0);
         assert_eq!(list.scroll_offset_for_index(500, 400.0), 3600.0);
+    }
+
+    #[test]
+    fn fixed_virtual_list_f64_preserves_precision_at_ten_million_rows() {
+        let list = FixedVirtualList::new(10_000_000, 20.0);
+        assert!((list.total_height_f64() - 200_000_000.0).abs() < 1e-6);
+        let offset = list.item_offset_f64(9_999_995);
+        assert!((offset - 199_999_900.0).abs() < 1e-6);
+        let range = list.visible_range_f64(offset, 100.0, 0);
+        assert_eq!(range, 9_999_995..10_000_000);
+        let ratio_end = list.scroll_offset_for_ratio_f64(1.0, 100.0);
+        assert!((ratio_end - 199_999_900.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn variable_virtual_list_f64_avoids_prefix_drift_for_large_lists() {
+        let list = VariableVirtualList::new(1_000_000, 20.0);
+        assert!((list.total_height_f64() - 20_000_000.0).abs() < 1e-6);
+        assert!((list.offset_of_f64(999_999) - 19_999_980.0).abs() < 1e-6);
+        assert_eq!(list.first_visible_f64(19_999_980.0), 999_999);
     }
 }

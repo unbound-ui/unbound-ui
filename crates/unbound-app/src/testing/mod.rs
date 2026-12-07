@@ -1,16 +1,16 @@
 //! L2 无头交互与 L3 离屏渲染共用的统一测试驱动模块。
 
-#[cfg(feature = "offscreen-test")]
+#[cfg(feature = "offscreen")]
 mod offscreen;
 mod virtual_desktop;
 
-#[cfg(feature = "offscreen-test")]
+#[cfg(feature = "offscreen")]
 pub use offscreen::{OffscreenInitError, OffscreenTestHarness, RgbaImage, shared_offscreen_gpu};
 pub use virtual_desktop::{
     DesktopCompositeMetadata, DesktopWindowCompositeEntry, GestureEvidenceBundle,
     GestureEvidenceStage, GestureEvidenceStageMetadata, VirtualDesktopHarness, VirtualMonitor,
 };
-#[cfg(feature = "offscreen-test")]
+#[cfg(feature = "offscreen")]
 pub use virtual_desktop::{VirtualDesktopComposite, composite_rgba_layers};
 
 use unbound_input::PointerButton;

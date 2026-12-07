@@ -6,9 +6,9 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -20,11 +20,12 @@ use crate::testing::{DesktopCompositeMetadata, DesktopWindowCompositeEntry};
 use super::bridge::{
     BridgeCommand, BridgeResponse, ControlBridge, DEFAULT_BRIDGE_TIMEOUT, encode_rgba_png,
 };
+use super::ipc::IpcListener;
 use super::protocol::{
-    ClipboardRequest, ControlStatus, DesktopScreenshotResult, DndInjectSpec, HoverRequest,
-    KeyRequest, NodeQuerySpec, ReproBundle, ReproStep, ResizeRequest, ScreenshotResult,
-    ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, WaitConditionSpec,
-    WindowSummary, WindowTarget, encode_base64,
+    ClipboardRequest, CommandRisk, ControlCommandSpec, ControlStatus, DesktopScreenshotResult,
+    DndInjectSpec, HoverRequest, KeyRequest, NodeQuerySpec, ReproBundle, ReproStep, ResizeRequest,
+    ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
+    WaitConditionSpec, WindowSummary, WindowTarget, encode_base64,
 };
 
 /// 网关级虚拟桌面全景合成截屏回调（返回 `(width, height, rgba8_bytes, metadata)`）。
@@ -38,10 +39,20 @@ pub(crate) struct GatewayWindowEntry {
     pub(crate) bridge: ControlBridge,
 }
 
+/// 连接来源传输类型，用于区分 TCP DNS Rebinding 校验与本地无端口 IPC 校验。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TransportPeer {
+    /// 回环 TCP 监听端口。
+    Tcp(u16),
+    /// 本地无端口 IPC（Unix Domain Socket / Windows Named Pipe）。
+    LocalIpc,
+}
+
 /// 网关共享状态（多窗口路由、令牌、测试注入开关、唤醒器与复现记录）。
 pub(crate) struct GatewayState {
     pub(crate) app_name: String,
-    pub(crate) addr: SocketAddr,
+    pub(crate) addr: Option<SocketAddr>,
+    pub(crate) ipc_endpoint: Option<String>,
     pub(crate) token: Option<String>,
     pub(crate) headless: bool,
     pub(crate) offscreen: bool,
@@ -50,6 +61,7 @@ pub(crate) struct GatewayState {
     pub(crate) windows: Mutex<HashMap<u64, GatewayWindowEntry>>,
     pub(crate) waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     pub(crate) desktop_screenshot: Mutex<Option<DesktopScreenshotCallback>>,
+    pub(crate) custom_commands: Arc<RwLock<Vec<ControlCommandSpec>>>,
     pub(crate) repro_steps: Mutex<Vec<ReproStep>>,
     pub(crate) shutdown: AtomicBool,
 }
@@ -64,6 +76,13 @@ impl GatewayState {
         if let Some(cb) = self.waker.lock().ok().and_then(|g| g.clone()) {
             cb();
         }
+    }
+
+    pub(crate) fn custom_commands_snapshot(&self) -> Vec<ControlCommandSpec> {
+        self.custom_commands
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn windows_snapshot(&self) -> Vec<WindowSummary> {
@@ -108,6 +127,7 @@ pub(crate) fn spawn_gateway_server(
     listener: TcpListener,
     state: Arc<GatewayState>,
 ) -> std::io::Result<JoinHandle<()>> {
+    let port = listener.local_addr()?.port();
     listener.set_nonblocking(true)?;
 
     let server_state = Arc::clone(&state);
@@ -117,9 +137,11 @@ pub(crate) fn spawn_gateway_server(
             while !server_state.shutdown.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _peer)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                         let conn_state = Arc::clone(&server_state);
                         std::thread::spawn(move || {
-                            let _ = handle_connection(stream, &conn_state);
+                            let _ =
+                                handle_connection(stream, TransportPeer::Tcp(port), &conn_state);
                         });
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -132,6 +154,39 @@ pub(crate) fn spawn_gateway_server(
     Ok(handle)
 }
 
+/// 启动本地无端口 IPC 监听线程并返回后台线程句柄。
+pub(crate) fn spawn_ipc_gateway_server(
+    listener: Arc<IpcListener>,
+    state: Arc<GatewayState>,
+    ipc_stopped: Arc<AtomicBool>,
+) -> std::io::Result<JoinHandle<()>> {
+    let server_state = Arc::clone(&state);
+    let handle = std::thread::Builder::new()
+        .name("unbound-ctl-ipc-gateway".to_owned())
+        .spawn(move || {
+            while !server_state.shutdown.load(Ordering::Relaxed) {
+                match listener.accept(&server_state.shutdown) {
+                    Ok(Some(stream)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let conn_state = Arc::clone(&server_state);
+                        std::thread::spawn(move || {
+                            let _ = handle_connection(stream, TransportPeer::LocalIpc, &conn_state);
+                        });
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        if server_state.shutdown.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+            }
+            ipc_stopped.store(true, Ordering::Release);
+        })?;
+    Ok(handle)
+}
+
 struct HttpRequest {
     method: String,
     target: String,
@@ -139,10 +194,7 @@ struct HttpRequest {
     body: Vec<u8>,
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .map_err(|e| e.to_string())?;
+fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, String> {
     let mut reader = BufReader::new(stream);
     let mut request_line = String::new();
     let n = reader
@@ -198,7 +250,7 @@ fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
     })
 }
 
-fn write_http_response(stream: &mut TcpStream, status: u16, reason: &str, body: &[u8]) {
+fn write_http_response<W: Write>(stream: &mut W, status: u16, reason: &str, body: &[u8]) {
     let header = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
         body.len()
@@ -208,7 +260,7 @@ fn write_http_response(stream: &mut TcpStream, status: u16, reason: &str, body: 
     let _ = stream.flush();
 }
 
-fn write_json(stream: &mut TcpStream, status: u16, reason: &str, value: &Value) {
+fn write_json<W: Write>(stream: &mut W, status: u16, reason: &str, value: &Value) {
     let bytes = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
     write_http_response(stream, status, reason, &bytes);
 }
@@ -221,6 +273,52 @@ fn is_valid_loopback_host(host_header: Option<&str>, expected_port: u16) -> bool
     let expected_ip = format!("127.0.0.1:{expected_port}");
     let expected_lh = format!("localhost:{expected_port}");
     raw == expected_ip || raw.eq_ignore_ascii_case(&expected_lh)
+}
+
+/// 校验本地 IPC 请求的 `Host` 请求头（允许 `localhost`、`127.0.0.1`、`unbound-ipc`，免 TCP 端口校验）。
+fn is_valid_ipc_host(host_header: Option<&str>) -> bool {
+    let Some(raw) = host_header else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    let host_only = trimmed.split(':').next().unwrap_or(trimmed);
+    host_only.eq_ignore_ascii_case("localhost")
+        || host_only == "127.0.0.1"
+        || host_only.eq_ignore_ascii_case("unbound-ipc")
+}
+
+/// 校验 HTTP `Origin` 请求头是否属于本机回环源，防止浏览器跨站 CSRF/探测。
+///
+/// 仅允许 `http://127.0.0.1(:port)?`、`http://localhost(:port)?` 与 `http://[::1](:port)?`
+/// （忽略大小写，拒绝路径、用户信息或非数字端口）。
+#[must_use]
+pub fn is_origin_allowed(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("http://") else {
+        return false;
+    };
+    let port_part = if let Some(after) = rest.strip_prefix("127.0.0.1") {
+        after
+    } else if let Some(after) = rest.strip_prefix("localhost") {
+        after
+    } else if let Some(after) = rest.strip_prefix("[::1]") {
+        after
+    } else {
+        return false;
+    };
+    if port_part.is_empty() {
+        return true;
+    }
+    let Some(port_str) = port_part.strip_prefix(':') else {
+        return false;
+    };
+    !port_str.is_empty()
+        && port_str.bytes().all(|b| b.is_ascii_digit())
+        && port_str.parse::<u16>().is_ok()
 }
 
 /// 常量时间字节比较，防止时序侧信道泄露 Bearer 令牌。
@@ -255,7 +353,11 @@ fn is_test_injector_path(path: &str) -> bool {
     path == "/dnd" || path.starts_with("/dnd/") || path == "/clock" || path.starts_with("/clock/")
 }
 
-fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), String> {
+fn handle_connection<S: Read + Write>(
+    mut stream: S,
+    peer: TransportPeer,
+    state: &GatewayState,
+) -> Result<(), String> {
     let req = match read_http_request(&mut stream) {
         Ok(r) => r,
         Err(err) => {
@@ -264,15 +366,32 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
         }
     };
 
-    if !is_valid_loopback_host(
-        req.headers.get("host").map(String::as_str),
-        state.addr.port(),
-    ) {
+    let host_header = req.headers.get("host").map(String::as_str);
+    let host_valid = match peer {
+        TransportPeer::Tcp(port) => is_valid_loopback_host(host_header, port),
+        TransportPeer::LocalIpc => is_valid_ipc_host(host_header),
+    };
+    if !host_valid {
         write_json(
             &mut stream,
             403,
             "Forbidden",
             &json!({ "error": "invalid or missing Host header (DNS rebinding protection)" }),
+        );
+        return Ok(());
+    }
+
+    if req
+        .headers
+        .get("origin")
+        .map(String::as_str)
+        .is_some_and(|origin| !is_origin_allowed(origin))
+    {
+        write_json(
+            &mut stream,
+            403,
+            "Forbidden",
+            &json!({ "error": "disallowed Origin header (cross-origin protection)" }),
         );
         return Ok(());
     }
@@ -321,7 +440,8 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
             let status = ControlStatus {
                 pid: std::process::id(),
                 app_name: state.app_name.clone(),
-                addr: state.addr.to_string(),
+                addr: state.addr.map(|a| a.to_string()).unwrap_or_default(),
+                ipc_endpoint: state.ipc_endpoint.clone(),
                 headless: state.headless,
                 offscreen: state.offscreen,
                 no_auth: state.token.is_none(),
@@ -494,7 +614,10 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
                     return Ok(());
                 }
             };
-            dispatch_window_json(&mut stream, state, &target, BridgeCommand::ListCommands);
+            match list_commands_with_custom(state, &target) {
+                Ok(val) => write_json(&mut stream, 200, "OK", &val),
+                Err(err) => write_json(&mut stream, 400, "Bad Request", &json!({ "error": err })),
+            }
         }
         ("POST", "/commands/run") => {
             let body: Value = match parse_json_body(&req.body) {
@@ -920,8 +1043,30 @@ fn dnd_path_subaction_to_kind(sub: &str) -> Option<&'static str> {
     }
 }
 
-fn dispatch_window_json(
-    stream: &mut TcpStream,
+fn list_commands_with_custom(state: &GatewayState, target: &WindowTarget) -> Result<Value, String> {
+    let mut val = execute_on_window(state, target, BridgeCommand::ListCommands)?;
+    let custom = state.custom_commands_snapshot();
+    if let Some(arr) = val.as_array_mut() {
+        for spec in custom {
+            arr.push(json!({
+                "id": spec.name,
+                "name": spec.name,
+                "title": spec.description,
+                "description": spec.description,
+                "group": "app",
+                "shortcut": Value::Null,
+                "context": Value::Null,
+                "source": "extension",
+                "risk": spec.risk,
+                "paramsSchema": spec.params_schema,
+            }));
+        }
+    }
+    Ok(val)
+}
+
+fn dispatch_window_json<W: Write>(
+    stream: &mut W,
     state: &GatewayState,
     target: &WindowTarget,
     command: BridgeCommand,
@@ -1013,7 +1158,7 @@ fn handle_mcp_request(body: &[u8], state: &GatewayState) -> Option<Value> {
             }
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": mcp_tools_schema() })),
+        "tools/list" => Ok(json!({ "tools": mcp_tools_schema(state) })),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params
@@ -1035,8 +1180,8 @@ fn handle_mcp_request(body: &[u8], state: &GatewayState) -> Option<Value> {
     })
 }
 
-fn mcp_tools_schema() -> Value {
-    json!([
+fn mcp_tools_schema(state: &GatewayState) -> Value {
+    let mut tools = json!([
         {
             "name": "status",
             "description": "Get control plane status and active window list",
@@ -1271,7 +1416,27 @@ fn mcp_tools_schema() -> Value {
             "description": "Export recorded control plane actions as a minimal reproduction bundle",
             "inputSchema": { "type": "object", "properties": {} }
         }
-    ])
+    ]);
+    let custom = state.custom_commands_snapshot();
+    if let Some(arr) = tools.as_array_mut() {
+        for spec in custom {
+            let input_schema = if spec.params_schema.is_object() {
+                spec.params_schema
+            } else {
+                json!({ "type": "object", "properties": {} })
+            };
+            arr.push(json!({
+                "name": spec.name,
+                "description": format!("[risk: {}] {}", spec.risk.as_str(), spec.description),
+                "inputSchema": input_schema,
+                "annotations": {
+                    "readOnlyHint": spec.risk == CommandRisk::ReadOnly,
+                    "destructiveHint": spec.risk == CommandRisk::Destructive,
+                }
+            }));
+        }
+    }
+    tools
 }
 
 fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value, (i32, String)> {
@@ -1281,7 +1446,8 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
             let status = ControlStatus {
                 pid: std::process::id(),
                 app_name: state.app_name.clone(),
-                addr: state.addr.to_string(),
+                addr: state.addr.map(|a| a.to_string()).unwrap_or_default(),
+                ipc_endpoint: state.ipc_endpoint.clone(),
                 headless: state.headless,
                 offscreen: state.offscreen,
                 no_auth: state.token.is_none(),
@@ -1333,7 +1499,16 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
                 },
             )
         }
-        "list_commands" => mcp_window_call(state, &target, BridgeCommand::ListCommands),
+        "list_commands" => match list_commands_with_custom(state, &target) {
+            Ok(val) => {
+                let text = serde_json::to_string_pretty(&val).unwrap_or_default();
+                Ok(json!({ "content": [{ "type": "text", "text": text }] }))
+            }
+            Err(err) => Ok(json!({
+                "isError": true,
+                "content": [{ "type": "text", "text": err }]
+            })),
+        },
         "run_command" => {
             let id = args
                 .get("id")
@@ -1460,8 +1635,61 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
             let text = serde_json::to_string_pretty(&bundle).unwrap_or_default();
             Ok(json!({ "content": [{ "type": "text", "text": text }] }))
         }
-        other => Err((-32601, format!("unknown tool `{other}`"))),
+        other => {
+            let custom_spec = state
+                .custom_commands_snapshot()
+                .into_iter()
+                .find(|spec| spec.name == other);
+            if let Some(spec) = custom_spec {
+                let has_settle_prop = schema_declares_property(&spec.params_schema, "settle");
+                let has_window_prop = schema_declares_property(&spec.params_schema, "window");
+                let has_params_prop = schema_declares_property(&spec.params_schema, "params");
+                let settle = if has_settle_prop {
+                    true
+                } else {
+                    args.get("settle").and_then(Value::as_bool).unwrap_or(true)
+                };
+                let is_envelope_only = args.as_object().is_some_and(|map| {
+                    map.contains_key("params")
+                        && map
+                            .keys()
+                            .all(|k| k == "params" || k == "window" || k == "settle")
+                });
+                let params = if !has_params_prop && is_envelope_only {
+                    args.get("params").cloned().unwrap_or(Value::Null)
+                } else {
+                    let mut obj = args;
+                    if let Some(map) = obj.as_object_mut() {
+                        if !has_window_prop {
+                            map.remove("window");
+                        }
+                        if !has_settle_prop {
+                            map.remove("settle");
+                        }
+                    }
+                    obj
+                };
+                mcp_window_call(
+                    state,
+                    &target,
+                    BridgeCommand::CallExtension {
+                        method: other.to_owned(),
+                        params,
+                        settle,
+                    },
+                )
+            } else {
+                Err((-32601, format!("unknown tool `{other}`")))
+            }
+        }
     }
+}
+
+fn schema_declares_property(schema: &Value, key: &str) -> bool {
+    schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|props| props.contains_key(key))
 }
 
 fn mcp_window_call(

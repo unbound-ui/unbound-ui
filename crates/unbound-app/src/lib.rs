@@ -69,8 +69,11 @@ pub mod backdrop;
 pub mod bc7_assets;
 pub mod canvas_camera;
 pub mod clock;
+#[cfg(feature = "control-plane")]
 pub mod control_plane;
+pub mod control_plane_types;
 pub mod crash;
+#[cfg(feature = "control-plane")]
 pub mod ctl;
 mod dialogs;
 pub use dialogs::{
@@ -153,6 +156,9 @@ pub use backdrop::{
 pub use bc7_assets::{Bc7GpuOp, CompressedAssetState, DEFAULT_BC7_VRAM_BUDGET_BYTES};
 pub use canvas_camera::CanvasCamera2D;
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
+pub use control_plane_types::{
+    CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
+};
 pub use crash::{
     CrashBreadcrumb, CrashBreadcrumbRing, CrashReportCallback, CrashReportConfig,
     DEFAULT_GPU_RECOVERY_MAX_FAILURES, DEFAULT_GPU_RECOVERY_WINDOW_SECS, GpuRecoveryBreaker,
@@ -232,7 +238,7 @@ pub use telemetry::{
     ResourceTelemetrySnapshot,
 };
 pub use testing::{HeadlessTestHarness, InteractionDriver};
-#[cfg(feature = "offscreen-test")]
+#[cfg(feature = "offscreen")]
 pub use testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use theme_driver::{
     ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver, make_theme_snapshot_key,
@@ -1203,6 +1209,10 @@ pub struct AppContext {
     window_backdrop: Option<WindowBackdropMaterial>,
     /// 应用通过 [`Self::set_backdrop`] 排队等待运行时同步至外观意图账本的材质变更。
     pending_backdrop: Option<Option<WindowBackdropMaterial>>,
+    /// 当前原生窗口的系统后景材质（如 Mica / Acrylic）是否实际激活（由窗口运行器自动同步）。
+    pub backdrop_active: bool,
+    /// 本帧主标题栏的实际逻辑高度（每帧根据主标题栏绑定自动刷新，未注册时为 `0.0`）。
+    pub active_title_bar_height: f32,
     /// 当前原生窗口是否处于系统级真全屏状态（由窗口运行器自动同步）。
     pub window_fullscreen: bool,
     /// 当前原生窗口是否被完全遮挡或虚拟桌面隐藏（由窗口运行器自动同步）。
@@ -1354,6 +1364,12 @@ impl AppContext {
         self.canvas_camera
     }
 
+    /// 返回本帧主标题栏的实际逻辑高度（未注册标题栏时返回 `0.0`）。
+    #[must_use]
+    pub const fn title_bar_height(&self) -> f32 {
+        self.active_title_bar_height
+    }
+
     fn new(viewport: Vec2) -> Self {
         Self {
             viewport,
@@ -1389,6 +1405,8 @@ impl AppContext {
             window_always_on_top: false,
             window_backdrop: None,
             pending_backdrop: None,
+            backdrop_active: false,
+            active_title_bar_height: 0.0,
             window_fullscreen: false,
             window_occluded: false,
             os_scale: 1.0,
@@ -1739,6 +1757,17 @@ impl AppContext {
         self.widget_state
             .borrow_mut()
             .insert_state(key, unbound_widgets::TextEditState::with_text(text));
+    }
+
+    /// 读取指定 `PathPickerDesc` 控件键当前的路径文本。
+    #[must_use]
+    pub fn path_picker_value(&self, key: u64) -> Option<String> {
+        self.text_input_value(unbound_widgets::PathPickerDesc::input_key(key))
+    }
+
+    /// 写入指定 `PathPickerDesc` 控件键的路径文本。
+    pub fn set_path_picker_value(&self, key: u64, path: impl Into<String>) {
+        self.set_text_input_value(unbound_widgets::PathPickerDesc::input_key(key), path);
     }
 
     /// 若指定输入框当前持有键盘焦点且文本发生变化，将局部状态同步回字段。
@@ -3265,6 +3294,10 @@ pub struct ViewContext {
     pub window_always_on_top: bool,
     /// 窗口当前是否处于系统级真全屏状态。
     pub window_fullscreen: bool,
+    /// 当前原生窗口的系统后景材质是否实际激活（与 [`AppContext::backdrop_active`] 同步）。
+    pub backdrop_active: bool,
+    /// 当前生效的主标题栏逻辑高度（与 [`AppContext::active_title_bar_height`] 同步）。
+    pub active_title_bar_height: f32,
     /// 当前激活的标准语言区域。
     pub locale: Locale,
     /// 当前激活区域的阅读布局方向（LTR / RTL）。
@@ -3286,6 +3319,12 @@ impl ViewContext {
     #[must_use]
     pub const fn is_always_on_top(&self) -> bool {
         self.window_always_on_top
+    }
+
+    /// 返回当前生效的主标题栏逻辑高度（未注册标题栏时返回 `0.0`）。
+    #[must_use]
+    pub const fn title_bar_height(&self) -> f32 {
+        self.active_title_bar_height
     }
 
     /// 基于悬停 / 按下 / 聚焦解析出的键控控件状态。
@@ -3847,6 +3886,16 @@ fn raw_transform_to_affine(m: [f32; 6]) -> Option<unbound_math::Affine2> {
     }
 }
 
+/// 声明式单行文本溢出策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextOverflow {
+    /// 保持原始宽度不收缩，由父容器裁剪（默认，兼容存量布局）。
+    #[default]
+    Clip,
+    /// 允许随父容器弹性收缩（`flex_shrink = 1.0`, `min_width = 0`），超出部分以省略号（`…`）截断。
+    Ellipsis,
+}
+
 #[derive(Clone, Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum WidgetSpec {
@@ -3861,7 +3910,7 @@ pub enum WidgetSpec {
         /// 文本整形样式。
         style: TextStyle,
     },
-    /// 单行自适应宽度的行内文本标签（带语义颜色令牌）。
+    /// 单行自适应宽度的行内文本标签（带语义颜色令牌与溢出策略）。
     TextInline {
         /// 文本内容。
         text: String,
@@ -3869,7 +3918,11 @@ pub enum WidgetSpec {
         style: TextStyle,
         /// 文本颜色令牌。
         color: unbound_theme::Token,
+        /// 单行溢出策略（默认 [`TextOverflow::Clip`]）。
+        overflow: TextOverflow,
     },
+    /// 标题栏非空紧缩插槽的非拖拽吸收热区（零图元、无无障碍节点、不可聚焦，仅吸收插槽内间隙命中）。
+    TitleBarSlotShield,
     /// Single-line colored `TextSpan` rich text widget.
     RichTextLine(unbound_widgets::RichTextLineDesc),
     /// 容器或卡片表面背景、边框与阴影图元（支持主题令牌或任意 RGBA8 填充）。
@@ -4098,10 +4151,12 @@ pub struct PendingWidget {
 /// 标题栏插槽的构建闭包：接收插槽容器并在其中声明自定义控件。
 pub type TitleBarSlot<'a> = Box<dyn for<'b> FnOnce(&mut ViewBuilder<'b>) + 'a>;
 
-/// 标题栏三段式自定义插槽（`left` / `center` / `actions`）。
+/// 标题栏多段式自定义插槽（`leading` / `left` / `center` / `actions`）。
 #[derive(Default)]
 pub struct TitleBarSlots<'a> {
-    /// 标题栏左侧自定义控件区（如导航折叠按钮、应用图标、面包屑）。
+    /// 标题栏最左侧前置控件区（位于内建标题之前，如汉堡按钮、返回键或品牌图标）。
+    pub leading: Option<TitleBarSlot<'a>>,
+    /// 标题栏左侧自定义控件区（位于内建标题之后，如面包屑、工作区切换器）。
     pub left: Option<TitleBarSlot<'a>>,
     /// 标题栏中间自定义控件区（如全局搜索框 / 命令面板入口）。
     pub center: Option<TitleBarSlot<'a>>,
@@ -4110,6 +4165,13 @@ pub struct TitleBarSlots<'a> {
 }
 
 impl<'a> TitleBarSlots<'a> {
+    /// 设置标题栏最左侧前置插槽（位于内建标题之前）。
+    #[must_use]
+    pub fn leading(mut self, f: impl FnOnce(&mut ViewBuilder<'_>) + 'a) -> Self {
+        self.leading = Some(Box::new(f));
+        self
+    }
+
     #[must_use]
     pub fn left(mut self, f: impl FnOnce(&mut ViewBuilder<'_>) + 'a) -> Self {
         self.left = Some(Box::new(f));
@@ -4253,6 +4315,8 @@ pub struct ViewBuilder<'a> {
     ephemeral_nodes: &'a mut Vec<NodeId>,
     focus_groups: &'a mut Vec<FocusGroup>,
     title_bar_bindings: &'a mut FxHashMap<u64, TitleBarBinding>,
+    title_bar_binding_seq: &'a mut u64,
+    title_bar_slot_shields: &'a mut FxHashSet<u64>,
     /// 本帧声明的语义标注：控件键 → 标注意图。
     ///
     /// 意图在布局求解之后才被写成语义节点，因此控件的最终矩形已确定。
@@ -4808,35 +4872,43 @@ impl<'a> ViewBuilder<'a> {
         self.title_bar_custom(desc, TitleBarSlots::default())
     }
 
-    /// 声明支持三段式自定义插槽（`left` / `center` / `actions`）的无边框窗口标题栏。
+    /// 声明支持多段式自定义插槽（`leading` / `left` / `center` / `actions`）的无边框窗口标题栏。
     ///
     /// 右上角固定渲染与 Showcase 一致的贴边几何窗口控制按钮（最小化 / 最大化 / 关闭），
-    /// 并自动同步 `AppContext::window_maximized` 状态；其余控件通过插槽注入，空白区域自动
-    /// 回落为系统原生拖拽与双击最大化。
+    /// 并自动同步 `AppContext::window_maximized` 与 `AppContext::backdrop_active` 状态；
+    /// 其余控件通过插槽注入，空白区域自动回落为系统原生拖拽、双击最大化与右键系统菜单。
     #[track_caller]
     pub fn title_bar_custom(
         &mut self,
         desc: unbound_widgets::TitleBarDesc,
         slots: TitleBarSlots<'_>,
     ) -> NodeId {
+        let is_maximized = desc.resolve_maximized(self.ctx.window_maximized);
         let focused = self.ctx.window_focused;
-        let caption = desc.caption_buttons(focused);
+        let backdrop_active = self.ctx.backdrop_active;
+        let caption = desc
+            .caption_buttons(focused)
+            .maximized(is_maximized)
+            .labels(desc.caption_labels);
         let root_key = desc.id;
-        self.title_bar_bindings.insert(
+        self.register_title_bar_binding_with_meta(
             root_key,
-            TitleBarBinding {
-                minimize_id: desc.minimize_id,
-                maximize_id: desc.maximize_id,
-                close_id: desc.close_id,
-                software_drag: desc.software_drag,
-            },
+            desc.minimize_id,
+            desc.maximize_id,
+            desc.close_id,
+            desc.software_drag,
+            i32::from(unbound_widgets::title_bar::TITLE_BAR_CHROME_Z),
+            desc.height,
         );
-        let bar_desc = RawNodeDesc::container()
+        let mut bar_desc = RawNodeDesc::container()
             .row()
             .width(Dim::percent(100.0))
             .height(Dim::px(desc.height))
             .align(unbound_abi::Align::Center)
             .gap(8.0);
+        // 禁止标题栏在 `column` + `fr(1.0)` 弹性布局下被压扁。
+        bar_desc.flex_shrink = 0.0;
+        bar_desc.min_height = Dim::px(desc.height);
         self.container(root_key, bar_desc, |bar| {
             bar.world.set_debug_meta_if_absent(
                 bar.parent,
@@ -4848,16 +4920,22 @@ impl<'a> ViewBuilder<'a> {
                 .inset(unbound_abi::Edges::all(0.0))
                 .width(Dim::percent(100.0))
                 .height(Dim::px(desc.height));
+            let theme_lut = unbound_theme::ThemeLut::from_palette(
+                unbound_theme::ThemeSet::default_set().palette(bar.ctx.theme),
+            );
             bar.add_with_layout(
                 mix_key(root_key, 1),
                 chrome_desc,
-                unbound_widgets::TitleBarChrome::from_desc(&desc, focused),
+                unbound_widgets::TitleBarChrome::from_desc_with_backdrop(
+                    &desc,
+                    focused,
+                    backdrop_active,
+                )
+                .with_theme_lut(&theme_lut),
             );
-            // 左区为可压缩的等权伸缩容器（`flex_grow = 1` + `min_width = 0`）：
+            // 左区为可压缩的等权伸缩容器（`flex_grow = 1` + `min_width = 68`）：
             // 空间充足时它与右区等分留白，使 `center` 插槽保持视觉居中；
             // 空间不足时先压缩左侧留白，绝不挤走上方的窗口控制按钮。
-            // 标题文本本身无法省略号截断（框架尚未提供 `TextOverflow`），
-            // 因此打开裁剪，超长标题在左区边界被切断而不是压到搜索框与关闭按钮上。
             let mut left_desc = RawNodeDesc::container()
                 .row()
                 .align(unbound_abi::Align::Center)
@@ -4868,18 +4946,65 @@ impl<'a> ViewBuilder<'a> {
             // 保留左侧最小安全宽度（容纳导航折叠按钮与品牌徽标），超出部分由 `CLIP` 裁剪。
             left_desc.min_width = Dim::px(68.0);
             bar.container(mix_key(root_key, 2), left_desc, |left| {
-                if desc.show_title && !desc.title.is_empty() {
-                    let mut style = TextStyle::sized(13.0);
-                    style.weight = 600;
-                    let tone = if focused {
-                        unbound_theme::Token::TEXT_PRIMARY
-                    } else {
-                        unbound_theme::Token::TEXT_SECONDARY
-                    };
-                    left.text_inline(mix_key(root_key, 3), desc.title, style, tone);
+                if let Some(build_leading) = slots.leading {
+                    let mut leading_desc = RawNodeDesc::container()
+                        .row()
+                        .align(unbound_abi::Align::Center)
+                        .gap(8.0);
+                    leading_desc.flex_shrink = 0.0;
+                    let leading_key = mix_key(root_key, 9);
+                    left.container(leading_key, leading_desc, |slot_ui| {
+                        slot_ui.attach_title_bar_slot_shield(leading_key);
+                        build_leading(slot_ui);
+                    });
+                }
+                if desc.show_title {
+                    if !desc.title.is_empty() {
+                        let mut style = TextStyle::sized(13.0);
+                        style.weight = 600;
+                        let tone = if focused {
+                            unbound_theme::Token::TEXT_PRIMARY
+                        } else {
+                            unbound_theme::Token::TEXT_DISABLED
+                        };
+                        left.text_inline_with_overflow_shrink(
+                            mix_key(root_key, 3),
+                            desc.title,
+                            style,
+                            tone,
+                            TextOverflow::Ellipsis,
+                            1.0,
+                        );
+                    }
+                    if let Some(subtitle) = desc.subtitle.filter(|s| !s.is_empty()) {
+                        let style = TextStyle::sized(11.5);
+                        let tone = if focused {
+                            unbound_theme::Token::TEXT_SECONDARY
+                        } else {
+                            unbound_theme::Token::TEXT_DISABLED
+                        };
+                        left.text_inline_with_overflow_shrink(
+                            mix_key(root_key, 8),
+                            subtitle,
+                            style,
+                            tone,
+                            TextOverflow::Ellipsis,
+                            2.0,
+                        );
+                    }
                 }
                 if let Some(build_left) = slots.left {
-                    build_left(left);
+                    let mut left_slot_desc = RawNodeDesc::container()
+                        .row()
+                        .align(unbound_abi::Align::Center)
+                        .gap(8.0)
+                        .flags(unbound_abi::NodeFlags::CLIP);
+                    left_slot_desc.min_width = Dim::px(0.0);
+                    let left_slot_key = mix_key(root_key, 10);
+                    left.container(left_slot_key, left_slot_desc, |slot_ui| {
+                        slot_ui.attach_title_bar_slot_shield(left_slot_key);
+                        build_left(slot_ui);
+                    });
                 }
             });
             if let Some(build_center) = slots.center {
@@ -4889,7 +5014,11 @@ impl<'a> ViewBuilder<'a> {
                     .gap(8.0)
                     .flags(unbound_abi::NodeFlags::CLIP);
                 center_desc.min_width = Dim::px(0.0);
-                bar.container(mix_key(root_key, 4), center_desc, build_center);
+                let center_key = mix_key(root_key, 4);
+                bar.container(center_key, center_desc, |slot_ui| {
+                    slot_ui.attach_title_bar_slot_shield(center_key);
+                    build_center(slot_ui);
+                });
             }
             let caption_min_w = caption.total_width();
             let mut right_desc = RawNodeDesc::container()
@@ -4907,10 +5036,128 @@ impl<'a> ViewBuilder<'a> {
                         .gap(8.0)
                         .flags(unbound_abi::NodeFlags::CLIP);
                     actions_desc.min_width = Dim::px(0.0);
-                    right.container(mix_key(root_key, 6), actions_desc, build_actions);
+                    let actions_key = mix_key(root_key, 6);
+                    right.container(actions_key, actions_desc, |slot_ui| {
+                        slot_ui.attach_title_bar_slot_shield(actions_key);
+                        build_actions(slot_ui);
+                    });
                 }
                 right.window_caption_buttons(mix_key(root_key, 7), caption);
             });
+        })
+    }
+
+    /// 为当前非空紧缩插槽容器挂载非拖拽吸收热区，避免子控件间隙误触标题栏拖拽或系统菜单。
+    fn attach_title_bar_slot_shield(&mut self, fallback_key: u64) {
+        let node = self.parent;
+        let effective_key = self
+            .world
+            .get(node)
+            .map(|data| data.desc.key)
+            .filter(|&k| k != 0)
+            .unwrap_or(fallback_key);
+        self.title_bar_slot_shields.insert(effective_key);
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node,
+            spec: WidgetSpec::TitleBarSlotShield,
+            z_base: self.z_base,
+        });
+    }
+
+    /// 声明全窗覆盖层顶栏原语（零跳变复用主标题栏高度、空白拖拽区与系统三键）。
+    ///
+    /// 默认继承当前生效主标题栏高度（`self.ctx.title_bar_height()`，未注册时回退至
+    /// [`unbound_widgets::TITLE_BAR_HEIGHT`]），采用透明背景、无底边线，并以高 Z 序
+    /// （`WorkspaceZLayer::TitleBarControls.z_base()` = 704）登记主标题栏绑定。
+    #[track_caller]
+    pub fn title_bar_overlay(&mut self, height: Option<f32>) -> NodeId {
+        let current_frame_height = self
+            .title_bar_bindings
+            .values()
+            .max_by_key(|b| (b.z_order, b.seq))
+            .map(|b| b.height)
+            .filter(|&h| h > 0.0);
+        let inherited = current_frame_height.unwrap_or_else(|| self.ctx.title_bar_height());
+        let fallback_height = if inherited > 0.0 {
+            inherited
+        } else {
+            unbound_widgets::TITLE_BAR_HEIGHT
+        };
+        let resolved_height = height.unwrap_or(fallback_height);
+        let overlay_root = mix_key(unbound_widgets::TITLE_BAR_DRAG_ID, 0x4F56_4C59);
+        let desc = unbound_widgets::TitleBarDesc::new("")
+            .id(overlay_root)
+            .height(resolved_height)
+            .show_title(false)
+            .show_bottom_divider(false)
+            .backdrop_mode(unbound_widgets::TitleBarBackdropMode::Transparent)
+            .minimize_id(mix_key(overlay_root, 0x11))
+            .maximize_id(mix_key(overlay_root, 0x12))
+            .close_id(mix_key(overlay_root, 0x13));
+        self.title_bar_overlay_with(desc)
+    }
+
+    /// 使用自定义 [`unbound_widgets::TitleBarDesc`] 声明覆盖层顶栏（支持定制三键显隐与高度）。
+    #[track_caller]
+    pub fn title_bar_overlay_with(&mut self, mut desc: unbound_widgets::TitleBarDesc) -> NodeId {
+        desc.show_bottom_divider = false;
+        desc.backdrop_mode = unbound_widgets::TitleBarBackdropMode::Transparent;
+        if desc.id == unbound_widgets::TITLE_BAR_DRAG_ID {
+            let overlay_root = mix_key(unbound_widgets::TITLE_BAR_DRAG_ID, 0x4F56_4C59);
+            desc.id = overlay_root;
+            if desc.minimize_id == unbound_widgets::TITLE_BAR_MINIMIZE_ID {
+                desc.minimize_id = mix_key(overlay_root, 0x11);
+            }
+            if desc.maximize_id == unbound_widgets::TITLE_BAR_MAXIMIZE_ID {
+                desc.maximize_id = mix_key(overlay_root, 0x12);
+            }
+            if desc.close_id == unbound_widgets::TITLE_BAR_CLOSE_ID {
+                desc.close_id = mix_key(overlay_root, 0x13);
+            }
+        }
+        let is_maximized = desc.resolve_maximized(self.ctx.window_maximized);
+        let focused = self.ctx.window_focused;
+        let caption = desc
+            .caption_buttons(focused)
+            .maximized(is_maximized)
+            .labels(desc.caption_labels);
+        let root_key = desc.id;
+        let overlay_z = i32::from(unbound_widgets::WorkspaceZLayer::TitleBarControls.z_base());
+        self.register_title_bar_binding_with_meta(
+            root_key,
+            desc.minimize_id,
+            desc.maximize_id,
+            desc.close_id,
+            desc.software_drag,
+            overlay_z,
+            desc.height,
+        );
+        let mut bar_desc = RawNodeDesc::container()
+            .row()
+            .width(Dim::percent(100.0))
+            .height(Dim::px(desc.height))
+            .align(unbound_abi::Align::Center)
+            .justify(unbound_abi::Justify::FlexEnd)
+            .gap(0.0);
+        bar_desc.flex_shrink = 0.0;
+        bar_desc.min_height = Dim::px(desc.height);
+        self.container(root_key, bar_desc, |bar| {
+            bar.world.set_debug_meta_if_absent(
+                bar.parent,
+                NodeDebugMeta::new("TitleBarOverlay").with_role_name("TitleBar"),
+            );
+            let chrome_desc = RawNodeDesc::container()
+                .absolute()
+                .inset(unbound_abi::Edges::all(0.0))
+                .width(Dim::percent(100.0))
+                .height(Dim::px(desc.height));
+            bar.add_with_layout(
+                mix_key(root_key, 1),
+                chrome_desc,
+                unbound_widgets::TitleBarChrome::from_desc_with_backdrop(&desc, focused, true),
+            );
+            bar.window_caption_buttons(mix_key(root_key, 7), caption);
         })
     }
 
@@ -5383,6 +5630,7 @@ impl<'a> ViewBuilder<'a> {
             WidgetSpec::Dock { .. }
             | WidgetSpec::Text { .. }
             | WidgetSpec::TextInline { .. }
+            | WidgetSpec::TitleBarSlotShield
             | WidgetSpec::RichTextLine(_)
             | WidgetSpec::BoxSurface { .. }
             | WidgetSpec::InteractiveHit { .. }
@@ -5540,6 +5788,111 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
+    /// 声明式通用路径/文件夹选择输入组件（左侧可编辑输入框 + 右侧紧凑 `...` 浏览按钮 + 校验提示）。
+    ///
+    /// 内部输入框与浏览按钮分别使用确定性派生键 [`unbound_widgets::PathPickerDesc::input_key`]
+    /// 与 [`unbound_widgets::PathPickerDesc::browse_key`]，应用既可在 `reduce()` 中按派生键响应，
+    /// 也可直接使用 [`Self::path_picker_bound`] / [`Self::path_picker_action`] 进行强类型绑定。
+    #[track_caller]
+    pub fn path_picker(&mut self, key: u64, desc: unbound_widgets::PathPickerDesc) -> NodeId {
+        let input_key = unbound_widgets::PathPickerDesc::input_key(key);
+        let browse_key = unbound_widgets::PathPickerDesc::browse_key(key);
+        let helper_key = unbound_widgets::PathPickerDesc::helper_key(key);
+        let effective_input_key = if !self.key_scope.is_root() && input_key != 0 {
+            self.key_scope.key(input_key)
+        } else {
+            input_key
+        };
+        let stored_text = self
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::TextEditState>(effective_input_key)
+            .map(|st| st.text().to_owned());
+        let effective_text = if self.ctx.focused == Some(effective_input_key) {
+            stored_text.unwrap_or_else(|| desc.value.clone())
+        } else if !desc.value.is_empty() {
+            desc.value.clone()
+        } else {
+            stored_text.unwrap_or_default()
+        };
+
+        let (validation, message) = desc.effective_validation(&effective_text);
+        let input_desc = desc.text_input_desc(&effective_text);
+        let browse_desc = desc.browse_button_desc();
+        let row_gap = desc.gap;
+        let browse_width = desc.browse_button_width;
+        let input_height = unbound_theme::typography::geometry::INPUT_HEIGHT;
+
+        let col_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .gap(4.0);
+        self.container(key, col_desc, |col| {
+            let row_desc = RawNodeDesc::container()
+                .row()
+                .width(Dim::percent(100.0))
+                .align(unbound_abi::Align::Center)
+                .gap(row_gap);
+            col.container(mix_key(key, 1), row_desc, |row| {
+                let mut input_layout = RawNodeDesc::container()
+                    .height(Dim::px(input_height))
+                    .flex_grow(1.0);
+                input_layout.min_width = Dim::px(0.0);
+                row.add_with_layout(input_key, input_layout, input_desc);
+
+                let mut btn_layout = RawNodeDesc::container()
+                    .width(Dim::px(browse_width))
+                    .height(Dim::px(input_height));
+                btn_layout.flex_shrink = 0.0;
+                row.add_with_layout(browse_key, btn_layout, browse_desc);
+            });
+
+            if let Some(msg) = message {
+                let tone = match validation {
+                    unbound_widgets::text_input::ValidationState::Error => {
+                        unbound_theme::Token::ERROR
+                    }
+                    unbound_widgets::text_input::ValidationState::Warning => {
+                        unbound_theme::Token::WARNING
+                    }
+                    unbound_widgets::text_input::ValidationState::None => {
+                        unbound_theme::Token::TEXT_SECONDARY
+                    }
+                };
+                col.text_inline(helper_key, msg, TextStyle::sized(12.0), tone);
+            }
+        })
+    }
+
+    /// 声明式双向绑定路径选择器：自动将输入框文本变更写回应用状态 `&mut S`。
+    #[track_caller]
+    pub fn path_picker_bound<S: 'static>(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::PathPickerDesc,
+        on_change: impl FnMut(&mut S, &str) + 'static,
+    ) -> NodeId {
+        let input_key = unbound_widgets::PathPickerDesc::input_key(key);
+        self.bind_text::<S>(input_key, on_change);
+        self.path_picker(key, desc)
+    }
+
+    /// 声明式路径选择器（双向文本绑定 + 右侧 `...` 浏览按钮强类型 Action 绑定）。
+    #[track_caller]
+    pub fn path_picker_action<S: 'static, A: Clone + Send + Sync + 'static>(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::PathPickerDesc,
+        on_change: impl FnMut(&mut S, &str) + 'static,
+        browse_action: A,
+    ) -> NodeId {
+        let input_key = unbound_widgets::PathPickerDesc::input_key(key);
+        let browse_key = unbound_widgets::PathPickerDesc::browse_key(key);
+        self.bind_text::<S>(input_key, on_change);
+        self.bind_action(browse_key, browse_action);
+        self.path_picker(key, desc)
+    }
+
     /// 声明式双向绑定滑块快捷方式。
     ///
     /// 渲染滑块的同时建立与应用状态的双向写回绑定。当滑块拖拽或点击改变数值时，
@@ -5634,6 +5987,45 @@ impl<'a> ViewBuilder<'a> {
             for idx in 0..option_count {
                 let opt_key = select_option_key(effective_key, idx);
                 ui.bind_action(opt_key, action_fn(idx));
+            }
+        });
+        node
+    }
+
+    /// 声明式分段选择控件快捷方式。
+    #[track_caller]
+    pub fn segmented(&mut self, key: u64, desc: unbound_widgets::SegmentedDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式 Action 绑定分段选择控件快捷方式。
+    ///
+    /// 为分段控件的每个可用槽位预绑定派生 Action；禁用槽位跳过绑定并清理残留 Action，
+    /// 点击禁用槽位不会触发任何状态变更。
+    #[track_caller]
+    pub fn segmented_action<A: Clone + Send + Sync + 'static>(
+        &mut self,
+        key: impl KeyDiscriminator,
+        desc: unbound_widgets::SegmentedDesc,
+        action_fn: impl Fn(usize) -> A + 'static,
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let slot_count = desc.count();
+        let disabled_mask = desc.disabled_mask;
+        let node = self.segmented(raw_key, desc);
+        let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
+        // `effective_key` 已包含当前 `KeyScope` 加盐，且 `SegmentedDesc::emit_laid_out`
+        // 直接以 `segmented_slot_node(effective_key, idx)` 注册子控件命中热区；
+        // 因此在根作用域下绑定 Action，避免 `bind_action` 再次叠加当前 `key_scope`。
+        self.unscoped(|ui| {
+            for idx in 0..slot_count {
+                let slot_key = unbound_widgets::segmented_slot_node(effective_key, idx);
+                let slot_disabled = idx < u64::BITS as usize && ((disabled_mask >> idx) & 1) == 1;
+                if slot_disabled {
+                    ui.widget_state.borrow_mut().remove_state::<A>(slot_key);
+                } else {
+                    ui.bind_action(slot_key, action_fn(idx));
+                }
             }
         });
         node
@@ -8746,6 +9138,7 @@ impl<'a> ViewBuilder<'a> {
                     text,
                     style,
                     color: unbound_theme::Token::TEXT_PRIMARY,
+                    overflow: TextOverflow::Clip,
                 },
                 z_base: self.z_base,
             });
@@ -8762,15 +9155,69 @@ impl<'a> ViewBuilder<'a> {
         style: TextStyle,
         color: unbound_theme::Token,
     ) -> NodeId {
+        self.text_inline_with_overflow(key, text, style, color, TextOverflow::Clip)
+    }
+
+    /// 放置带语义颜色令牌与显式溢出策略的单行文本标签。
+    ///
+    /// - [`TextOverflow::Clip`]：保持 `flex_shrink = 0.0`，不随父容器收缩；
+    /// - [`TextOverflow::Ellipsis`]：启用 `flex_shrink = 1.0` 与 `min_width = 0`，超出可用宽度时以省略号截断。
+    #[track_caller]
+    pub fn text_inline_with_overflow(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        style: TextStyle,
+        color: unbound_theme::Token,
+        overflow: TextOverflow,
+    ) -> NodeId {
+        let flex_shrink = if overflow == TextOverflow::Ellipsis {
+            1.0
+        } else {
+            0.0
+        };
+        self.text_inline_with_overflow_shrink(key, text, style, color, overflow, flex_shrink)
+    }
+
+    /// 放置支持单行省略号截断（[`TextOverflow::Ellipsis`]）的语义颜色文本标签。
+    #[track_caller]
+    pub fn text_elided(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        style: TextStyle,
+        color: unbound_theme::Token,
+    ) -> NodeId {
+        self.text_inline_with_overflow(key, text, style, color, TextOverflow::Ellipsis)
+    }
+
+    #[track_caller]
+    fn text_inline_with_overflow_shrink(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        style: TextStyle,
+        color: unbound_theme::Token,
+        overflow: TextOverflow,
+        flex_shrink: f32,
+    ) -> NodeId {
         let text = text.into();
         let mut desc = RawNodeDesc::container().key(key);
-        desc.flex_shrink = 0.0;
+        desc.flex_shrink = flex_shrink;
+        if overflow == TextOverflow::Ellipsis {
+            desc.min_width = Dim::px(0.0);
+        }
         let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
         self.world.set_text(node, text.clone());
         self.pending.push(PendingWidget {
             key: effective_key,
             node,
-            spec: WidgetSpec::TextInline { text, style, color },
+            spec: WidgetSpec::TextInline {
+                text,
+                style,
+                color,
+                overflow,
+            },
             z_base: self.z_base,
         });
         node
@@ -8987,7 +9434,8 @@ impl<'a> ViewBuilder<'a> {
     /// 注册自定义标题栏冒泡兜底绑定（供 [`WorkspaceWindowShell`] 壳层融合标题栏使用）。
     ///
     /// 注册后，未消费的空白拖动区双击将自动发出 `WindowCommand::ToggleMaximize`，
-    /// 按压拖动发出 `WindowCommand::StartDrag`，点击对应控制钮发出最小化/最大化/关闭命令。
+    /// 按压拖动发出 `WindowCommand::StartDrag`，右键弹出系统菜单，
+    /// 点击对应控制钮发出最小化/最大化/关闭命令。
     pub fn register_title_bar_binding(
         &mut self,
         root_key: u64,
@@ -8996,6 +9444,34 @@ impl<'a> ViewBuilder<'a> {
         close_id: u64,
         software_drag: bool,
     ) {
+        self.register_title_bar_binding_with_meta(
+            root_key,
+            minimize_id,
+            maximize_id,
+            close_id,
+            software_drag,
+            0,
+            unbound_widgets::TITLE_BAR_HEIGHT,
+        );
+    }
+
+    /// 注册带 Z 序与高度元数据的自定义标题栏冒泡兜底绑定。
+    ///
+    /// 运行时按 `(z_order, seq)` 最大值确定性选取当前帧的主标题栏，
+    /// 同步 Win11 Snap Layout 热区与 `AppContext::active_title_bar_height`。
+    #[expect(clippy::too_many_arguments)]
+    pub fn register_title_bar_binding_with_meta(
+        &mut self,
+        root_key: u64,
+        minimize_id: u64,
+        maximize_id: u64,
+        close_id: u64,
+        software_drag: bool,
+        z_order: i32,
+        height: f32,
+    ) {
+        *self.title_bar_binding_seq = self.title_bar_binding_seq.saturating_add(1);
+        let seq = *self.title_bar_binding_seq;
         self.title_bar_bindings.insert(
             root_key,
             TitleBarBinding {
@@ -9003,6 +9479,9 @@ impl<'a> ViewBuilder<'a> {
                 maximize_id,
                 close_id,
                 software_drag,
+                z_order,
+                seq,
+                height: height.max(0.0),
             },
         );
     }
@@ -9612,6 +10091,11 @@ pub enum WindowCommand {
     ToggleMaximize,
     /// 请求关闭窗口。
     Close,
+    /// 在指定逻辑坐标处弹出系统原生窗口菜单（Win32 系统菜单，供标题栏空白区右键使用）。
+    ShowSystemMenu {
+        /// 客户区逻辑像素坐标；`None` 时由平台回落至当前光标位置。
+        pos: Option<(f32, f32)>,
+    },
     /// 请求平台启动 Win32 OLE 向外文件拖出操作。
     BeginExternalFileDrag(unbound_platform::OutboundFileDragRequest),
     /// 同步（创建或重定位）越界无焦点原生弹出窗。
@@ -9780,12 +10264,15 @@ pub enum WindowCommand {
     },
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 struct TitleBarBinding {
     minimize_id: u64,
     maximize_id: u64,
     close_id: u64,
     software_drag: bool,
+    pub z_order: i32,
+    pub seq: u64,
+    pub height: f32,
 }
 
 /// 事件是否继续沿命中路径向上冒泡。
@@ -10185,6 +10672,10 @@ pub struct AppRuntime<A: Application> {
     last_pointer_down_path: Vec<u64>,
     /// 本帧注册的标题栏根容器及其控制按钮映射。
     title_bar_bindings: FxHashMap<u64, TitleBarBinding>,
+    /// 本帧标题栏绑定的单调递增登记序号（用于同 Z 序下确定性选取后登记者）。
+    title_bar_binding_seq: u64,
+    /// 本帧注册的标题栏非空紧缩插槽吸收热区键集合（用于阻止插槽间隙误触拖拽/系统菜单）。
+    title_bar_slot_shields: FxHashSet<u64>,
     /// 冒泡终点兜底产出的待执行窗口命令队列。
     window_commands: Vec<WindowCommand>,
     /// 上一帧生效的总缩放比（`os_scale * ui_scale`），用于检测 `reduce` 内缩放变更并同帧重排。
@@ -10363,6 +10854,8 @@ impl<A: Application> AppRuntime<A> {
             suppress_context_menu_on_up: false,
             last_pointer_down_path: Vec::new(),
             title_bar_bindings: FxHashMap::default(),
+            title_bar_binding_seq: 0,
+            title_bar_slot_shields: FxHashSet::default(),
             window_commands: Vec::new(),
             last_effective_scale: 1.0,
             applied_cjk_family: None,
@@ -13402,6 +13895,8 @@ impl<A: Application> AppRuntime<A> {
             );
 
             self.title_bar_bindings.clear();
+            self.title_bar_binding_seq = 0;
+            self.title_bar_slot_shields.clear();
             self.form_bindings.clear();
             self.registered_selects.clear();
             self.active_select_popups.clear();
@@ -13421,6 +13916,8 @@ impl<A: Application> AppRuntime<A> {
                 window_focused: self.ctx.window_focused,
                 window_always_on_top: self.ctx.window_always_on_top,
                 window_fullscreen: self.ctx.window_fullscreen,
+                backdrop_active: self.ctx.backdrop_active,
+                active_title_bar_height: self.ctx.active_title_bar_height,
                 locale: self.ctx.i18n.borrow().active_locale_enum(),
                 direction: self.ctx.i18n.borrow().direction(),
                 os_scale: self.ctx.os_scale,
@@ -13461,6 +13958,8 @@ impl<A: Application> AppRuntime<A> {
                 ephemeral_nodes: &mut self.ephemeral_nodes,
                 focus_groups: &mut focus_groups,
                 title_bar_bindings: &mut self.title_bar_bindings,
+                title_bar_binding_seq: &mut self.title_bar_binding_seq,
+                title_bar_slot_shields: &mut self.title_bar_slot_shields,
                 semantic_intents: &mut self.semantic_intents,
                 semantic_regions: &mut self.semantic_regions,
                 event_sender,
@@ -13502,6 +14001,7 @@ impl<A: Application> AppRuntime<A> {
             let canvas_camera_override = view.canvas_camera_override;
             let devtools_top_inset_hint = view.devtools_top_inset_hint;
             drop(view);
+            self.ctx.active_title_bar_height = self.active_title_bar_height();
             if let Some(cam_opt) = canvas_camera_override {
                 self.ctx.canvas_camera = cam_opt;
             }
@@ -14924,13 +15424,26 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.window_fullscreen
     }
 
-    /// 返回当前激活标题栏的（最小化、最大化、关闭）按钮节点键，供平台同步原生热区。
+    /// 按 `(z_order, seq)` 最大值确定性选取当前帧的主标题栏绑定。
     #[must_use]
-    pub fn primary_title_bar_buttons(&self) -> Option<(u64, u64, u64)> {
+    fn primary_title_bar_binding(&self) -> Option<TitleBarBinding> {
         self.title_bar_bindings
             .values()
-            .next()
+            .max_by_key(|b| (b.z_order, b.seq))
+            .copied()
+    }
+
+    /// 返回当前激活主标题栏的（最小化、最大化、关闭）按钮节点键，供平台同步原生热区。
+    #[must_use]
+    pub fn primary_title_bar_buttons(&self) -> Option<(u64, u64, u64)> {
+        self.primary_title_bar_binding()
             .map(|b| (b.minimize_id, b.maximize_id, b.close_id))
+    }
+
+    /// 返回当前帧主标题栏的逻辑高度（未注册标题栏时返回 `0.0`）。
+    #[must_use]
+    pub fn active_title_bar_height(&self) -> f32 {
+        self.primary_title_bar_binding().map_or(0.0, |b| b.height)
     }
 
     /// 应用实例本身，供测试与调试覆盖层检查。
@@ -15368,6 +15881,65 @@ impl<A: Application> AppRuntime<A> {
         self.search_box_hover_popovers.get(&box_key).copied()
     }
 
+    /// 仅对包含实际交互命中区的标题栏紧缩插槽发射低优先级吸收热区（独立栈帧以减轻 `layout_pending` 栈占用）。
+    ///
+    /// 纯展示插槽（如仅含徽章、图标或文本）不发射吸收热区，保留点击冒泡至标题栏拖拽的行为。
+    #[inline(never)]
+    fn finalize_title_bar_slot_shields(&mut self, candidates: &[(u64, unbound_math::Rect)]) {
+        if candidates.is_empty() {
+            return;
+        }
+        let candidate_keys: FxHashSet<u64> = candidates.iter().map(|(k, _)| *k).collect();
+        let mut active_shields: FxHashSet<u64> = FxHashSet::default();
+        for region in &self.collector.regions {
+            if !region.receive_events {
+                continue;
+            }
+            let start_key = region.node;
+            if candidate_keys.contains(&start_key) {
+                continue;
+            }
+            let owner_key = self
+                .collector
+                .hit_owners
+                .iter()
+                .rev()
+                .find_map(|&(sub, owner)| (sub == start_key).then_some(owner));
+            let Some(mut curr_id) = self
+                .node_keys
+                .get(&start_key)
+                .copied()
+                .or_else(|| owner_key.and_then(|k| self.node_keys.get(&k).copied()))
+                .or_else(|| self.world.find_key(start_key))
+                .or_else(|| owner_key.and_then(|k| self.world.find_key(k)))
+            else {
+                continue;
+            };
+            for _ in 0..MAX_BUBBLE_DEPTH {
+                let Some(data) = self.world.get(curr_id) else {
+                    break;
+                };
+                if data.desc.key != 0 && candidate_keys.contains(&data.desc.key) {
+                    active_shields.insert(data.desc.key);
+                }
+                let parent_id = data.parent;
+                if parent_id == curr_id {
+                    break;
+                }
+                curr_id = parent_id;
+            }
+        }
+        for &(key, rect) in candidates {
+            if active_shields.contains(&key) && rect.width() > 0.0 && rect.height() > 0.0 {
+                self.collector
+                    .regions
+                    .push(unbound_input::HitRegion::new(key, 0, 1, rect));
+            } else {
+                self.title_bar_slot_shields.remove(&key);
+            }
+        }
+    }
+
     fn layout_pending(&mut self, layout_dirty: bool) {
         if self.pending.is_empty()
             && !self.world.topology_dirty()
@@ -15525,6 +16097,7 @@ impl<A: Application> AppRuntime<A> {
                         | WidgetSpec::Text { .. }
                         | WidgetSpec::BoxSurface { .. }
                         | WidgetSpec::InteractiveHit { .. }
+                        | WidgetSpec::TitleBarSlotShield
                         | WidgetSpec::ClipScopeBegin { .. }
                         | WidgetSpec::ClipScopeEnd
                         | WidgetSpec::ScrollScopeBegin { .. }
@@ -15608,6 +16181,7 @@ impl<A: Application> AppRuntime<A> {
         self.active_search_boxes.clear();
         let pending = core::mem::take(&mut self.pending);
         let mut active_transform_nodes: Vec<NodeId> = Vec::new();
+        let mut pending_slot_shields: Vec<(u64, Rect)> = Vec::new();
         for (entry_idx, entry) in pending.iter().enumerate() {
             let is_scope_entry = matches!(
                 entry.spec,
@@ -15854,7 +16428,26 @@ impl<A: Application> AppRuntime<A> {
                     } else {
                         widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
                     };
-                    let output = apply_z_base(raw_output, entry.z_base);
+                    let mut output = apply_z_base(raw_output, entry.z_base);
+                    if entry.key == WORKSPACE_CONTENT_OVERLAY_NODE_KEY
+                        && i32::from(entry.z_base) >= PORTAL_Z_BASE
+                    {
+                        // `WorkspaceContentOverlayScrim` 自带 L3 绝对深度（660）；挂载于 Portal 级
+                        // `window_content_overlay`（`z_base >= PORTAL_Z_BASE`）内时，若再与 `z_base`
+                        // 相加会跃升至 `1680` 并反向盖死同层 `InteractiveHit` 容器（`z_base + 80..=480`）。
+                        // 此处将其锚定在 `z_base + 1`（紧贴覆盖层底层遮罩之上、严守所有子交互容器之下）。
+                        let scrim_z = entry.z_base.saturating_add(1);
+                        for prim in &mut output.primitives {
+                            let op = prim.opacity();
+                            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(scrim_z, op);
+                        }
+                        if let Some(hit) = output.hit.as_mut() {
+                            hit.z = u32::from(scrim_z);
+                        }
+                        for sub_hit in &mut output.sub_hits {
+                            sub_hit.z = u32::from(scrim_z);
+                        }
+                    }
                     push_resolved_widget_output(
                         &mut self.collector,
                         entry.key,
@@ -18686,16 +19279,31 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                 }
-                WidgetSpec::TextInline { text, style, color } => {
+                WidgetSpec::TextInline {
+                    text,
+                    style,
+                    color,
+                    overflow,
+                } => {
                     if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
-                        let quads = text_ctx.shape_line(
-                            text,
-                            rect,
-                            style.font_size,
-                            style.weight,
-                            unbound_widgets::AlignX::Left,
-                            unbound_widgets::AlignY::Middle,
-                        );
+                        let quads = match overflow {
+                            TextOverflow::Clip => text_ctx.shape_line(
+                                text,
+                                rect,
+                                style.font_size,
+                                style.weight,
+                                unbound_widgets::AlignX::Left,
+                                unbound_widgets::AlignY::Middle,
+                            ),
+                            TextOverflow::Ellipsis => text_ctx.shape_line_ellipsized(
+                                text,
+                                rect,
+                                style.font_size,
+                                style.weight,
+                                unbound_widgets::AlignX::Left,
+                                unbound_widgets::AlignY::Middle,
+                            ),
+                        };
                         let mut primitives = Vec::with_capacity(quads.len());
                         let mut payloads = Vec::with_capacity(quads.len());
                         let z = entry.z_base.saturating_add(705);
@@ -18712,9 +19320,8 @@ impl<A: Application> AppRuntime<A> {
                             WidgetOutput {
                                 primitives,
                                 payloads,
-                                // 只读文本同样进入语义树：屏幕阅读器要靠它朗读内容，
-                                // Agent 要靠它读到界面上的数值与状态。缺少文本节点的
-                                // 界面在这两者眼里都是空的。
+                                // 只读文本同样进入语义树：始终绑定完整原文（即使视觉已省略截断），
+                                // 确保屏幕阅读器与 Agent 读到完整语义文本。
                                 a11y: Some(A11yNode::static_text(text.clone(), rect)),
                                 ..Default::default()
                             },
@@ -18723,6 +19330,9 @@ impl<A: Application> AppRuntime<A> {
                             raster_scale,
                         );
                     }
+                }
+                WidgetSpec::TitleBarSlotShield => {
+                    pending_slot_shields.push((entry.key, rect));
                 }
                 WidgetSpec::RichTextLine(desc) => {
                     if !desc.text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
@@ -18814,6 +19424,7 @@ impl<A: Application> AppRuntime<A> {
                 self.collector.focus_order.truncate(focus_before);
             }
         }
+        self.finalize_title_bar_slot_shields(&pending_slot_shields);
         // 统一收口本帧全部 `ScrollableArea`（涵盖 `WidgetOutput`、壳层显式注册与声明式容器）。
         let collected_areas = self.collector.take_scroll_areas();
         for area in collected_areas {
@@ -19697,10 +20308,14 @@ impl<A: Application> AppRuntime<A> {
         let mut flags = DirtyFlags::NONE;
         let mut stopped_at: Option<u64> = None;
         let mut hit_title_bar: Option<u64> = None;
+        let mut hit_slot_shield = false;
         for node in path {
             trace.visit(node);
             if self.title_bar_bindings.contains_key(&node) {
                 hit_title_bar = Some(node);
+            }
+            if self.title_bar_slot_shields.contains(&node) {
+                hit_slot_shield = true;
             }
             self.ctx.event_target = Some(node);
             let outcome = self.dispatch_outcome(make_event(node));
@@ -19713,7 +20328,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         self.ctx.event_target = None;
-        if stopped_at.is_none() {
+        if stopped_at.is_none() && !hit_slot_shield {
             if let Some(tb_root) = hit_title_bar {
                 if let Some(binding) = self.title_bar_bindings.get(&tb_root).copied() {
                     match make_event(tb_root) {
@@ -19727,6 +20342,13 @@ impl<A: Application> AppRuntime<A> {
                             } else if !binding.software_drag {
                                 self.window_commands.push(WindowCommand::StartDrag);
                             }
+                        }
+                        AppEvent::ContextMenu { pos, .. }
+                            if target == tb_root || target == mix_key(tb_root, 1) =>
+                        {
+                            self.window_commands.push(WindowCommand::ShowSystemMenu {
+                                pos: Some((pos.x, pos.y)),
+                            });
                         }
                         AppEvent::Click { .. } => {
                             if target == binding.minimize_id {
@@ -25568,6 +26190,89 @@ mod tests {
     }
 
     #[test]
+    fn window_content_overlay_scrim_does_not_occlude_interactive_child_containers() {
+        const OVERLAY_KEY: u64 = 0x7710_0001;
+        const HANDLE_KEY: u64 = 0x7710_0002;
+
+        #[derive(Default)]
+        struct OverlayHandleApp {
+            pointer_down_targets: Vec<Option<u64>>,
+        }
+
+        impl Application for OverlayHandleApp {
+            type State = ();
+
+            fn init(&mut self, _: &mut AppContext) {}
+
+            fn view(&mut self, _: &Self::State, view: &mut ViewBuilder<'_>) {
+                view.window_content_overlay(
+                    WindowContentOverlayDesc::new(OVERLAY_KEY)
+                        .full_window()
+                        .opaque_occludes_background(true),
+                    |ov, _| {
+                        let scrim_desc = RawNodeDesc::container()
+                            .absolute()
+                            .inset(unbound_abi::Edges::all(0.0))
+                            .width(Dim::percent(100.0))
+                            .height(Dim::percent(100.0));
+                        ov.add_with_layout(
+                            WORKSPACE_CONTENT_OVERLAY_NODE_KEY,
+                            scrim_desc,
+                            unbound_widgets::WorkspaceContentOverlayScrim { scrim_opacity: 0.0 },
+                        );
+                        let handle_desc = RawNodeDesc::container()
+                            .absolute()
+                            .bounds(100.0, 200.0, 40.0, 28.0)
+                            .cursor_icon(NodeCursorIcon::Grab)
+                            .flags(NodeFlags::INTERACTIVE);
+                        ov.container(HANDLE_KEY, handle_desc, |_| {});
+                    },
+                );
+            }
+
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                event: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::PointerDown { target, .. } = event {
+                    self.pointer_down_targets.push(target);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+
+        let mut rt = AppRuntime::new(OverlayHandleApp::default(), Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.0);
+
+        let handle_center = Vec2::new(120.0, 214.0);
+        let _ = rt.pointer_move(handle_center);
+        assert_eq!(
+            rt.context().hovered,
+            Some(HANDLE_KEY),
+            "Portal 覆盖层内的 WorkspaceContentOverlayScrim 不得遮挡子交互容器的悬停命中"
+        );
+        assert_eq!(rt.cursor(), CursorKind::Grab);
+
+        let _ = rt.pointer_down(handle_center, PointerButton::Left);
+        assert_eq!(
+            rt.app().pointer_down_targets.first().copied(),
+            Some(Some(HANDLE_KEY)),
+            "点击 Portal 覆盖层内的交互把手必须首先命中把手本身而非底层 Scrim"
+        );
+        let _ = rt.pointer_up(handle_center, PointerButton::Left);
+
+        let empty_scrim_pos = Vec2::new(16.0, 16.0);
+        let _ = rt.pointer_move(empty_scrim_pos);
+        assert_eq!(
+            rt.context().hovered,
+            Some(WORKSPACE_CONTENT_OVERLAY_NODE_KEY),
+            "覆盖层空白处仍应由 WorkspaceContentOverlayScrim 兜底拦截"
+        );
+    }
+
+    #[test]
     fn scroll_view_scrollbar_expands_on_hover_and_collapses_on_leave() {
         const SCROLL_KEY: u64 = 0x5C01_1B4A;
 
@@ -27599,6 +28304,402 @@ mod tests {
         assert!(
             !rt.app().double_clicks.contains(&STAGE_KEY),
             "DoubleClick must not bubble to ancestor stage after child consumed Click with Propagation::Stop"
+        );
+    }
+
+    #[test]
+    fn primary_title_bar_buttons_arbitrates_by_z_order_then_seq_and_syncs_height() {
+        struct MultiBindingApp {
+            include_overlay: bool,
+        }
+
+        impl Application for MultiBindingApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::default()
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                // 同 Z 序先后登记两个标题栏：后登记者（seq 更大）应胜出。
+                ui.register_title_bar_binding_with_meta(
+                    0x9001, 0x9101, 0x9102, 0x9103, false, 100, 32.0,
+                );
+                ui.register_title_bar_binding_with_meta(
+                    0x9002, 0x9201, 0x9202, 0x9203, false, 100, 36.0,
+                );
+                if self.include_overlay {
+                    // 高 Z 序覆盖层标题栏无论顺序如何都应确定性胜出。
+                    ui.register_title_bar_binding_with_meta(
+                        0x9003, 0x9301, 0x9302, 0x9303, false, 704, 48.0,
+                    );
+                }
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            MultiBindingApp {
+                include_overlay: false,
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt.frame(0.016);
+        assert_eq!(
+            rt.primary_title_bar_buttons(),
+            Some((0x9201, 0x9202, 0x9203)),
+            "same z_order bindings must deterministically pick the higher seq"
+        );
+        assert_eq!(rt.active_title_bar_height(), 36.0);
+        assert_eq!(rt.context().title_bar_height(), 36.0);
+
+        let mut rt_overlay = AppRuntime::new(
+            MultiBindingApp {
+                include_overlay: true,
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt_overlay.frame(0.016);
+        assert_eq!(
+            rt_overlay.primary_title_bar_buttons(),
+            Some((0x9301, 0x9302, 0x9303)),
+            "higher z_order title bar binding must deterministically win"
+        );
+        assert_eq!(rt_overlay.active_title_bar_height(), 48.0);
+        assert_eq!(rt_overlay.context().title_bar_height(), 48.0);
+    }
+
+    #[test]
+    fn title_bar_overlay_inherits_height_and_blank_right_click_emits_system_menu() {
+        struct OverlayTitleBarApp {
+            with_overlay: bool,
+        }
+
+        impl Application for OverlayTitleBarApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::default()
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.column(ui_key!("root_col"), |col| {
+                    col.title_bar_custom(
+                        unbound_widgets::TitleBarDesc::new("Main Window")
+                            .subtitle("Workspace")
+                            .height_preset(unbound_widgets::TitleBarHeight::Tall),
+                        TitleBarSlots::default().actions(|act| {
+                            act.button(
+                                ui_key!("tb_action_btn"),
+                                unbound_widgets::ButtonDesc::new(
+                                    unbound_math::Rect::ZERO,
+                                    "Action",
+                                ),
+                            );
+                        }),
+                    );
+                    if self.with_overlay {
+                        col.title_bar_overlay(None);
+                    }
+                });
+            }
+        }
+
+        // 1. 验证空白拖拽区在右键抬起（未消费 ContextMenu）时触发 ShowSystemMenu，
+        //    而在按下阶段、控制按钮或插槽子按钮上右键均不会误弹系统菜单。
+        let mut rt = AppRuntime::new(
+            OverlayTitleBarApp {
+                with_overlay: false,
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt.frame(0.016);
+        assert_eq!(
+            rt.active_title_bar_height(),
+            unbound_widgets::TITLE_BAR_FUSED_HEIGHT
+        );
+
+        let drag_pt = Vec2::new(300.0, 20.0);
+        let _ = rt.pointer_move(drag_pt);
+        let _ = rt.pointer_down(drag_pt, PointerButton::Right);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "right pointer_down must not prematurely emit ShowSystemMenu before ContextMenu"
+        );
+        let _ = rt.pointer_up(drag_pt, PointerButton::Right);
+        let cmds = rt.drain_window_commands();
+        assert_eq!(
+            cmds,
+            vec![WindowCommand::ShowSystemMenu {
+                pos: Some((drag_pt.x, drag_pt.y)),
+            }],
+            "right-clicking blank title bar drag area must emit ShowSystemMenu on ContextMenu"
+        );
+
+        let action_rect = rt
+            .widget_rect(ui_key!("tb_action_btn"))
+            .expect("title bar action button must have a laid-out rect");
+        let _ = rt.pointer_move(action_rect.center());
+        let _ = rt.pointer_down(action_rect.center(), PointerButton::Right);
+        let _ = rt.pointer_up(action_rect.center(), PointerButton::Right);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "right-clicking a child widget inside title bar slots must not emit ShowSystemMenu"
+        );
+
+        let close_rect = rt
+            .widget_rect(unbound_widgets::TITLE_BAR_CLOSE_ID)
+            .expect("close button must have a laid-out rect");
+        let _ = rt.pointer_move(close_rect.center());
+        let _ = rt.pointer_down(close_rect.center(), PointerButton::Right);
+        let _ = rt.pointer_up(close_rect.center(), PointerButton::Right);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "right-clicking caption button must not emit ShowSystemMenu"
+        );
+
+        // 2. 验证 title_bar_overlay(None) 自动继承 48px 高度并以高 Z 序胜出主绑定。
+        let mut rt_ov = AppRuntime::new(
+            OverlayTitleBarApp { with_overlay: true },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt_ov.frame(0.016);
+        assert_eq!(
+            rt_ov.active_title_bar_height(),
+            unbound_widgets::TITLE_BAR_FUSED_HEIGHT
+        );
+        assert_ne!(
+            rt_ov.primary_title_bar_buttons(),
+            Some((
+                unbound_widgets::TITLE_BAR_MINIMIZE_ID,
+                unbound_widgets::TITLE_BAR_MAXIMIZE_ID,
+                unbound_widgets::TITLE_BAR_CLOSE_ID,
+            )),
+            "overlay title bar must supersede base title bar as primary binding"
+        );
+    }
+
+    #[test]
+    fn text_elided_shrinks_and_ellipsizes_while_text_inline_stays_fixed() {
+        const ELIDED_KEY: u64 = 0x7E01;
+        const CLIP_KEY: u64 = 0x7E02;
+        const LONG_LABEL: &str =
+            "Super Long Declarative Title Bar Label That Must Ellipsize Cleanly";
+
+        struct OverflowTestApp;
+
+        impl Application for OverflowTestApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::default()
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.column(ui_key!("overflow_root"), |col| {
+                    let narrow_row = RawNodeDesc::container()
+                        .row()
+                        .width(Dim::px(120.0))
+                        .height(Dim::px(32.0))
+                        .flags(unbound_abi::NodeFlags::CLIP);
+                    col.container(ui_key!("row_elided"), narrow_row, |row| {
+                        row.text_elided(
+                            ELIDED_KEY,
+                            LONG_LABEL,
+                            TextStyle::sized(13.0),
+                            unbound_theme::Token::TEXT_PRIMARY,
+                        );
+                    });
+                    col.container(ui_key!("row_clip"), narrow_row, |row| {
+                        row.text_inline(
+                            CLIP_KEY,
+                            LONG_LABEL,
+                            TextStyle::sized(13.0),
+                            unbound_theme::Token::TEXT_PRIMARY,
+                        );
+                    });
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(OverflowTestApp, Vec2::new(600.0, 200.0));
+        let _ = rt.frame(0.016);
+
+        let elided_node = *rt
+            .node_keys
+            .get(&ELIDED_KEY)
+            .expect("elided text node must be reconciled");
+        let clip_node = *rt
+            .node_keys
+            .get(&CLIP_KEY)
+            .expect("clip text node must be reconciled");
+
+        let elided_desc = rt.world.get(elided_node).expect("elided node data").desc;
+        let clip_desc = rt.world.get(clip_node).expect("clip node data").desc;
+        assert_eq!(elided_desc.flex_shrink, 1.0);
+        assert_eq!(elided_desc.min_width, Dim::px(0.0));
+        assert_eq!(clip_desc.flex_shrink, 0.0);
+
+        let elided_rect = rt.widget_rect(ELIDED_KEY).expect("elided layout rect");
+        let clip_rect = rt.widget_rect(CLIP_KEY).expect("clip layout rect");
+        assert!(
+            elided_rect.width() <= 120.5,
+            "text_elided must shrink within narrow 120px row, got {}",
+            elided_rect.width()
+        );
+        assert!(
+            clip_rect.width() > 120.0,
+            "text_inline with default Clip must keep intrinsic width > 120px, got {}",
+            clip_rect.width()
+        );
+        assert!(
+            elided_rect.width() < clip_rect.width(),
+            "elided text width ({}) must be strictly narrower than fixed text width ({})",
+            elided_rect.width(),
+            clip_rect.width()
+        );
+    }
+
+    #[test]
+    fn title_bar_slot_gap_absorbs_drag_while_blank_area_and_buttons_work() {
+        const BTN_A: u64 = 0x7A01;
+        const BTN_B: u64 = 0x7A02;
+
+        struct SlotShieldApp {
+            clicked: Vec<u64>,
+        }
+
+        impl Application for SlotShieldApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Click { node, .. } = event {
+                    self.clicked.push(node);
+                }
+                EventOutcome::default()
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.column(ui_key!("shield_root"), |col| {
+                    col.title_bar_custom(
+                        unbound_widgets::TitleBarDesc::new("Shield Test"),
+                        TitleBarSlots::default().actions(|act| {
+                            act.button(
+                                BTN_A,
+                                unbound_widgets::ButtonDesc::new(unbound_math::Rect::ZERO, "One"),
+                            );
+                            act.button(
+                                BTN_B,
+                                unbound_widgets::ButtonDesc::new(unbound_math::Rect::ZERO, "Two"),
+                            );
+                        }),
+                    );
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            SlotShieldApp {
+                clicked: Vec::new(),
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt.frame(0.016);
+
+        let rect_a = rt.widget_rect(BTN_A).expect("BTN_A must be laid out");
+        let rect_b = rt.widget_rect(BTN_B).expect("BTN_B must be laid out");
+        assert!(
+            rect_b.origin.x > rect_a.max().x + 2.0,
+            "actions buttons must have a gap between them"
+        );
+        let gap_pt = Vec2::new((rect_a.max().x + rect_b.origin.x) * 0.5, rect_a.center().y);
+
+        // 1. 点击两枚 actions 按钮之间的 8px 缝隙：既不触发 StartDrag 也不触发 ShowSystemMenu。
+        let _ = rt.pointer_move(gap_pt);
+        let _ = rt.pointer_down(gap_pt, PointerButton::Left);
+        let _ = rt.pointer_up(gap_pt, PointerButton::Left);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "left-clicking the 8px gap inside actions slot must not emit StartDrag"
+        );
+
+        let _ = rt.pointer_move(gap_pt);
+        let _ = rt.pointer_down(gap_pt, PointerButton::Right);
+        let _ = rt.pointer_up(gap_pt, PointerButton::Right);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "right-clicking the 8px gap inside actions slot must not emit ShowSystemMenu"
+        );
+
+        // 2. 点击标题栏空白伸缩带：单击触发 StartDrag，双击触发 ToggleMaximize，右键触发 ShowSystemMenu。
+        let blank_pt = Vec2::new(260.0, 16.0);
+        let _ = rt.pointer_move(blank_pt);
+        let _ = rt.pointer_down(blank_pt, PointerButton::Left);
+        assert_eq!(
+            rt.drain_window_commands(),
+            vec![WindowCommand::StartDrag],
+            "left-clicking blank title bar area must emit StartDrag"
+        );
+        let _ = rt.pointer_up(blank_pt, PointerButton::Left);
+        let _ = rt.frame(0.05);
+        let _ = rt.pointer_down(blank_pt, PointerButton::Left);
+        assert_eq!(
+            rt.drain_window_commands(),
+            vec![WindowCommand::ToggleMaximize],
+            "double-clicking blank title bar area must emit ToggleMaximize"
+        );
+        let _ = rt.pointer_up(blank_pt, PointerButton::Left);
+
+        let _ = rt.pointer_move(blank_pt);
+        let _ = rt.pointer_down(blank_pt, PointerButton::Right);
+        let _ = rt.pointer_up(blank_pt, PointerButton::Right);
+        assert_eq!(
+            rt.drain_window_commands(),
+            vec![WindowCommand::ShowSystemMenu {
+                pos: Some((blank_pt.x, blank_pt.y)),
+            }],
+            "right-clicking blank title bar area must emit ShowSystemMenu"
+        );
+
+        // 3. 点击按钮本身：正常触发 Click 且不发射窗口拖拽命令。
+        let btn_pt = rect_a.center();
+        let _ = rt.pointer_move(btn_pt);
+        let _ = rt.pointer_down(btn_pt, PointerButton::Left);
+        let _ = rt.pointer_up(btn_pt, PointerButton::Left);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "clicking actions button must not emit window commands"
+        );
+        assert!(
+            rt.app().clicked.contains(&BTN_A),
+            "clicking actions button must still deliver AppEvent::Click"
         );
     }
 }

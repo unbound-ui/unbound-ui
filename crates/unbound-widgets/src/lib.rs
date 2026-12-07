@@ -30,6 +30,7 @@ pub mod icon_renderer;
 pub mod input_dropdown;
 pub mod inventory;
 pub mod marquee;
+pub mod path_picker;
 pub mod primitive;
 pub mod procedural_grid;
 pub mod search_box;
@@ -196,10 +197,10 @@ pub use tiling::{
 pub use title_bar::{
     TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
     TITLE_BAR_HEIGHT, TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID,
-    TitleBarChrome, TitleBarDesc, WindowCaptionButton, WindowCaptionButtonControlStates,
-    WindowCaptionButtonEntry, WindowCaptionButtons, WindowCaptionButtonsLayout,
-    WindowCaptionButtonsOutput, WindowCaptionFrameHitContract, WindowCaptionKind,
-    emit_window_caption_buttons,
+    TitleBarBackdropMode, TitleBarChrome, TitleBarDesc, TitleBarHeight, WindowCaptionButton,
+    WindowCaptionButtonControlStates, WindowCaptionButtonEntry, WindowCaptionButtons,
+    WindowCaptionButtonsLayout, WindowCaptionButtonsOutput, WindowCaptionFrameHitContract,
+    WindowCaptionKind, WindowCaptionLabels, emit_window_caption_buttons,
 };
 pub use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource, IconVariant};
 pub use vertical_tab_strip::{
@@ -866,7 +867,9 @@ pub use metadata_control::{
 pub use rich_suggest_box::{
     RichSuggestBoxDesc, emit_rich_suggest_box, emit_rich_suggest_box_with_shaper,
 };
-pub use segmented::{emit_segmented, emit_segmented_with_shaper};
+pub use segmented::{
+    emit_segmented, emit_segmented_with_shaper, shape_and_emit_segmented_with_state,
+};
 pub use staggered_layout::{
     StaggeredLayoutDesc, StaggeredLayoutItem, emit_staggered_layout,
     emit_staggered_layout_with_shaper, solve_staggered_layout,
@@ -1230,7 +1233,10 @@ pub use overlay::{
     nested_hover_bridge_rect, place_adaptive_popup, place_anchored_popup, place_combo_popup,
     place_tooltip_in_window,
 };
-pub use pagination::{PaginationDesc, PaginationState, PaginationStyle, emit_pagination};
+pub use pagination::{
+    PAGINATION_MAX_PAGE_SLOTS, PAGINATION_SLOT_GAP, PAGINATION_SLOT_PAD, PAGINATION_TOTAL_SLOTS,
+    PaginationDesc, PaginationState, PaginationStyle, emit_pagination,
+};
 pub use pin_input::{PinInputDesc, PinInputState, emit_pin_input};
 pub use popconfirm::{PopconfirmDesc, emit_popconfirm};
 pub use popover::{PopoverDesc, PopoverOutput, PopoverWidget, emit_popover};
@@ -1293,7 +1299,9 @@ pub use search_box::{
     search_box_history_delete_node, search_box_overlay_key, search_box_row_node,
     search_box_scroll_node,
 };
-pub use segmented::{SegmentedDesc, SegmentedTokens};
+pub use segmented::{
+    SegmentedDesc, SegmentedKey, SegmentedState, SegmentedTokens, segmented_slot_node,
+};
 pub use select::{SelectDesc, SelectState, SelectWidget, emit_select};
 pub use skeleton::{SKELETON_PERIOD, SKELETON_SHIMMER, SkeletonDesc, SkeletonState, emit_skeleton};
 pub use slider::{Orientation, SliderDesc, SliderOrientation, SliderTokens};
@@ -1456,6 +1464,11 @@ pub use media_player_element::{
 };
 pub use parallax_view::{ParallaxViewDesc, emit_parallax_view, emit_parallax_view_with_shaper};
 pub use path_icon::{PathIconDesc, emit_path_icon};
+pub use path_picker::{
+    PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_GAP, PathPickerDesc, PathPickerMode,
+    PathValidationError, PathValidationStatus, append_subdir_if_missing, evaluate_path_status,
+    validate_path,
+};
 pub use popup::{PopupDesc, emit_popup, emit_popup_with_shaper};
 pub use radio_buttons::{RadioButtonsDesc, emit_radio_buttons, emit_radio_buttons_with_shaper};
 pub use relative_panel::{

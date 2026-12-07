@@ -17,7 +17,7 @@ use unbound_theme::Token;
 
 use crate::menu::{MenuItem, MenuState};
 use crate::overlay::{Placement, place_adaptive_popup, place_combo_popup};
-use crate::primitive::{focus_ring, instance, surface};
+use crate::primitive::{chevron_down_strokes, focus_ring, instance, surface};
 use crate::search_box::SearchBoxState;
 use crate::text_input::TextEditState;
 use crate::{ControlState, WidgetDesc, WidgetOutput};
@@ -615,17 +615,17 @@ pub fn emit_select_with_glyphs(
     //
     // Win11 的 ComboBox 箭头不会随展开/收起翻转——实测展开态下它仍是向下的
     // 「⌄」。翻转是 WinForms/WPF 的老习惯，WinUI 没有沿用。
-    let apex_y = CHEVRON_HALF_HEIGHT;
     let center = Vec2::new(rect.max().x - 20.0, rect.origin.y + rect.height() * 0.5);
-    let left = Vec2::new(center.x - CHEVRON_HALF_WIDTH, center.y - apex_y);
-    let apex = Vec2::new(center.x, center.y + apex_y);
-    let right = Vec2::new(center.x + CHEVRON_HALF_WIDTH, center.y - apex_y);
-    for (a, b) in [(left, apex), (apex, right)] {
-        let (mut primitive, payload) = chevron_segment(a, b, Token::TEXT_SECONDARY, desc.z);
-        primitive.extra_payload_idx = payloads.len() as u32;
-        primitives.push(primitive);
-        payloads.push(payload);
-    }
+    chevron_down_strokes(
+        center,
+        CHEVRON_HALF_WIDTH,
+        CHEVRON_HALF_HEIGHT,
+        CHEVRON_STROKE,
+        Token::TEXT_SECONDARY,
+        desc.z,
+        &mut primitives,
+        &mut payloads,
+    );
 
     let ink = desc.text_token(state, control);
     for quad in glyphs {
@@ -718,31 +718,6 @@ pub fn emit_select_with_glyphs(
         focusable: !control.disabled,
         ..Default::default()
     }
-}
-
-/// 展开箭头的单条二次曲线描边。
-fn chevron_segment(a: Vec2, b: Vec2, color: Token, z: u16) -> (GpuPrimitiveInstance, GpuPayload) {
-    let pad = (CHEVRON_STROKE * 0.5 + 1.5).ceil();
-    let origin = Vec2::new(a.x.min(b.x) - pad, a.y.min(b.y) - pad);
-    let size = Vec2::new((a.x - b.x).abs() + pad * 2.0, (a.y - b.y).abs() + pad * 2.0);
-    let primitive = instance(
-        Rect::new(origin.x, origin.y, size.x, size.y),
-        [0.0; 4],
-        color,
-        Token::NONE,
-        0.0,
-        0.0,
-        PrimType::Curve,
-        SubElement::Content,
-        z,
-    );
-    let payload = GpuPayload::curve(
-        [a.x - origin.x, a.y - origin.y],
-        [(a.x + b.x) * 0.5 - origin.x, (a.y + b.y) * 0.5 - origin.y],
-        [b.x - origin.x, b.y - origin.y],
-        CHEVRON_STROKE,
-    );
-    (primitive, payload)
 }
 
 #[cfg(test)]
@@ -862,5 +837,28 @@ mod tests {
         assert_eq!(state.commit(), Some(2));
         assert_eq!(state.select.selected, Some(2));
         assert!(state.search.query().is_empty());
+    }
+
+    #[test]
+    fn chevron_strokes_share_bbox_and_are_horizontally_symmetric() {
+        let d = SelectDesc::new(
+            Rect::new(20.3, 20.7, 200.5, 35.0),
+            vec!["One".into(), "Two".into()],
+        );
+        let out = emit_select(1, &d, &SelectState::new(), ControlState::default());
+        let curves: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Curve)
+            .collect();
+        assert_eq!(curves.len(), 2);
+        assert_eq!(curves[0].local_pos, curves[1].local_pos);
+        assert_eq!(curves[0].size, curves[1].size);
+        let p_left = out.payloads[curves[0].extra_payload_idx as usize];
+        let p_right = out.payloads[curves[1].extra_payload_idx as usize];
+        assert_eq!(p_left.line_width, p_right.line_width);
+        assert_eq!(p_left.p2, p_right.p0, "both legs meet at exact shared apex");
+        assert!((p_left.p0[0] + p_right.p2[0] - curves[0].size[0]).abs() < 1e-4);
+        assert!((p_left.p0[1] - p_right.p2[1]).abs() < 1e-4);
     }
 }

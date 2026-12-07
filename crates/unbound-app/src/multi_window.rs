@@ -34,6 +34,7 @@ use unbound_theme::ThemeSet;
 use unbound_widgets::context_menu::ContextMenuState;
 
 use crate::appearance::WindowAppearance;
+#[cfg(feature = "control-plane")]
 use crate::control_plane::{
     ControlBridgeHandle, ControlPlaneConfig, ControlPlaneGateway, ExtensionCallback, WindowSummary,
 };
@@ -655,6 +656,7 @@ impl<A: Application> WindowContext<A> {
             applied_icon_dark: &mut self.applied_icon_dark,
         }
         .sync_appearance(&self.runtime, &self.theme_driver, window);
+        self.runtime.context_mut().backdrop_active = self.appearance.applied_clear_alpha() < 0.999;
     }
 
     fn process_external_texture_ops(
@@ -1032,12 +1034,16 @@ pub struct MultiWindowCoordinator<A: Application> {
     /// 数据拖拽悬停未激活 Tab 的 500ms 自动切页计时器。
     tab_hover_timer: unbound_workspace::TabHoverActivateTimer,
     /// 多窗口共享的控制面网关配置。
+    #[cfg(feature = "control-plane")]
     control_config: ControlPlaneConfig,
     /// 多窗口共享的控制面网关实例。
+    #[cfg(feature = "control-plane")]
     control_gateway: Option<ControlPlaneGateway>,
     /// 各窗口对应的控制面接收句柄。
+    #[cfg(feature = "control-plane")]
     control_handles: FxHashMap<WindowId, ControlBridgeHandle>,
     /// 宿主自定义 `app.*` 扩展处理器。
+    #[cfg(feature = "control-plane")]
     control_extension: Option<ExtensionCallback<A>>,
     /// 自绘 Fluent 托盘上下文菜单宿主状态机。
     tray_menu_host: TrayCustomMenuHost,
@@ -1147,9 +1153,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
             active_tear_out_snapshot: None,
             window_opacities: FxHashMap::default(),
             tab_hover_timer: unbound_workspace::TabHoverActivateTimer::new(),
+            #[cfg(feature = "control-plane")]
             control_config: ControlPlaneConfig::default(),
+            #[cfg(feature = "control-plane")]
             control_gateway: None,
+            #[cfg(feature = "control-plane")]
             control_handles: FxHashMap::default(),
+            #[cfg(feature = "control-plane")]
             control_extension: None,
             tray_menu_host: TrayCustomMenuHost::new(),
             tray_menu_surface: None,
@@ -1196,6 +1206,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
     }
 
     /// 覆盖多窗口控制面网关启动配置。
+    #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_control_plane_config(mut self, config: ControlPlaneConfig) -> Self {
         self.control_config = config;
@@ -1203,6 +1214,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
     }
 
     /// 注册多窗口共享的 `app.*` 控制面扩展处理器。
+    #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn with_control_extension(
         mut self,
@@ -1219,6 +1231,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
     }
 
     /// 确保多窗口控制面网关按策略启动并注册指定窗口。
+    #[cfg(feature = "control-plane")]
     pub fn register_control_window(
         &mut self,
         id: WindowId,
@@ -1250,7 +1263,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
     }
 
-    /// 排空指定窗口的控制面请求。
+    /// 排空指定窗口的控制面请求；启用 `offscreen` 特性时提供不依赖交换链的按需离屏截图回调。
+    #[cfg(feature = "control-plane")]
     pub fn drain_control_window(&mut self, id: WindowId) {
         let Some(handle) = self.control_handles.get(&id) else {
             return;
@@ -1259,19 +1273,49 @@ impl<A: Application> MultiWindowCoordinator<A> {
             return;
         };
         let mut step_repro = Vec::new();
-        handle.drain(
-            &mut ctx.runtime,
-            id.0,
-            self.control_extension.as_mut(),
-            None,
-            Some(&mut step_repro),
-        );
+        #[cfg(feature = "offscreen")]
+        {
+            let fallback_size = ctx.committed_request;
+            let clear_alpha = ctx.appearance.applied_clear_alpha();
+            let renderer_slot = &mut ctx.renderer;
+            let scene_gen = &mut ctx.scene_generation;
+            let mut capture = |rt: &mut AppRuntime<A>| -> Result<(u32, u32, Vec<u8>), String> {
+                let Some(renderer) = renderer_slot.as_mut() else {
+                    return Err("offscreen screenshot renderer is not initialized".to_owned());
+                };
+                crate::window_runner::capture_runtime_offscreen_rgba(
+                    rt,
+                    renderer,
+                    scene_gen,
+                    fallback_size,
+                    clear_alpha,
+                )
+            };
+            handle.drain_with_screenshot(
+                &mut ctx.runtime,
+                id.0,
+                self.control_extension.as_mut(),
+                Some(&mut capture),
+                Some(&mut step_repro),
+            );
+        }
+        #[cfg(not(feature = "offscreen"))]
+        {
+            handle.drain(
+                &mut ctx.runtime,
+                id.0,
+                self.control_extension.as_mut(),
+                None,
+                Some(&mut step_repro),
+            );
+        }
         if let Some(ref gw) = self.control_gateway {
             gw.record_repro_steps(step_repro);
         }
     }
 
     /// 返回当前多窗口共享的控制面网关（若已启用）。
+    #[cfg(feature = "control-plane")]
     #[must_use]
     pub fn control_gateway(&self) -> Option<&ControlPlaneGateway> {
         self.control_gateway.as_ref()
@@ -1302,23 +1346,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
         id: WindowId,
         dt: f32,
     ) -> Option<(DirtyFlags, crate::FrameReport)> {
+        #[cfg(feature = "control-plane")]
         self.drain_control_window(id);
         let ctx = self.registry.get_mut(id)?;
         if ctx.should_skip_frame_for_throttle() {
             return None;
-        }
-        if let Some(handle) = self.control_handles.get(&id) {
-            let mut step_repro = Vec::new();
-            handle.drain(
-                &mut ctx.runtime,
-                id.0,
-                self.control_extension.as_mut(),
-                None,
-                Some(&mut step_repro),
-            );
-            if let Some(ref gw) = self.control_gateway {
-                gw.record_repro_steps(step_repro);
-            }
         }
         let before_render_dirty = Self::invoke_before_render(&mut self.on_before_render, id, ctx);
 
@@ -3618,6 +3650,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 WindowCommand::StartDrag
                 | WindowCommand::Minimize
                 | WindowCommand::ToggleMaximize
+                | WindowCommand::ShowSystemMenu { .. }
                 | WindowCommand::BeginExternalFileDrag(_)
                 | WindowCommand::SetImeCursorArea { .. }
                 | WindowCommand::ActivateForeground
@@ -4192,6 +4225,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     }
                     WindowCommand::Close => {
                         close_self = true;
+                    }
+                    WindowCommand::ShowSystemMenu { pos } => {
+                        let os_scale = (window.scale_factor() as f32).max(0.5);
+                        let ui_scale =
+                            (ctx.runtime.context().effective_scale() / os_scale).max(0.5);
+                        let os_logical_pos = pos.map(|(x, y)| (x * ui_scale, y * ui_scale));
+                        window.show_system_menu(os_logical_pos);
                     }
                     WindowCommand::SetThrottlePolicy(policy) => {
                         ctx.pacer.set_throttle_policy(policy);
@@ -5669,6 +5709,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 return Flow::Continue;
             }
         }
+        #[cfg(feature = "control-plane")]
+        self.drain_control_window(id);
         let Some(ctx) = self.registry.get_mut(id) else {
             return Flow::Continue;
         };
@@ -6234,6 +6276,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
             }
             return Flow::Continue;
+        }
+
+        if let Some(metrics) = &ctx.frame_metrics {
+            crate::window_runner::sync_caption_hit_contract(&ctx.runtime, metrics, os_scale);
         }
 
         let pointer_local = ctx.pointer;

@@ -22,12 +22,15 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yNode};
-use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement, CLIP_NONE};
+use unbound_gpu::data::{
+    CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimType, SubElement,
+};
 use unbound_input::{CursorKind, HitRegion, Shape};
-use unbound_math::{f16, Rect, Vec2};
+use unbound_math::{Rect, Vec2, f16};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::ergonomics::AlignX;
 use crate::primitive::{focus_ring, instance, outlined, surface};
 use crate::{ControlState, WidgetDesc, WidgetOutput};
 
@@ -42,6 +45,21 @@ pub const TEXT_INPUT_RADIUS: f32 = 4.0;
 /// 对齐 WinUI `TextControlThemePadding = 10,5,6,6`：左边 10，右边 6
 /// （右侧 6 为滚动条与内嵌按钮预留），顶部 5、底部 6 让文字基线略偏上。
 pub const TEXT_INPUT_PADDING: f32 = 10.0;
+/// 窄输入框自适应收缩水平内边距的宽度阈值（逻辑像素）。
+pub const TEXT_INPUT_NARROW_WIDTH_THRESHOLD: f32 = 96.0;
+/// 窄输入框（宽度 `< 96.0`）的水平内边距（逻辑像素）。
+pub const TEXT_INPUT_NARROW_PADDING: f32 = 6.0;
+
+/// 根据输入框实际绘制宽度计算水平内边距：
+/// 常规宽度保持 WinUI 的 `11.0px` 左内边距，窄宽度（`< 96.0`）收缩至 `6.0px` 以避免文字与圆角边框裁切。
+#[must_use]
+pub const fn text_input_horizontal_padding(width: f32) -> f32 {
+    if width < TEXT_INPUT_NARROW_WIDTH_THRESHOLD {
+        TEXT_INPUT_NARROW_PADDING
+    } else {
+        11.0
+    }
+}
 /// 聚焦态底部强调条的厚度。对齐 WinUI `TextControlBorderThemeThicknessFocused = 1,1,1,2`。
 const FOCUS_BAR_HEIGHT: f32 = 2.0;
 /// 内嵌按钮（清除/复制）的宽度。对齐 WinUI TextBox 模板的 `Width = 30`。
@@ -123,10 +141,7 @@ pub enum TextInputEvent {
 impl TextInputEvent {
     /// 将统一命令目录的文本命令映射为组件内部事件（保留原有手动事件兼容）。
     #[must_use]
-    pub fn from_command(
-        id: &unbound_input::CommandId,
-        clipboard: Option<&str>,
-    ) -> Option<Self> {
+    pub fn from_command(id: &unbound_input::CommandId, clipboard: Option<&str>) -> Option<Self> {
         match id.as_str() {
             unbound_input::builtin_commands::TEXT_COPY => Some(Self::Copy),
             unbound_input::builtin_commands::TEXT_CUT => Some(Self::Cut),
@@ -206,6 +221,8 @@ pub struct TextInputDesc {
     pub radius: f32,
     /// 字号（供调用方塑形时使用）。
     pub font_size: f32,
+    /// 文本水平对齐方式（默认左对齐；窄输入框如页码输入可设为居中）。
+    pub text_align: AlignX,
 }
 
 impl TextInputDesc {
@@ -227,7 +244,15 @@ impl TextInputDesc {
             z: 720,
             radius: TEXT_INPUT_RADIUS,
             font_size: TEXT_INPUT_FONT_SIZE,
+            text_align: AlignX::Left,
         }
+    }
+
+    /// 设置文本水平对齐方式。
+    #[must_use]
+    pub const fn with_text_align(mut self, text_align: AlignX) -> Self {
+        self.text_align = text_align;
+        self
     }
 
     /// 设置占位文本。
@@ -1100,17 +1125,23 @@ pub fn emit_text_input(
         z,
     ));
 
+    // 局部圆角裁剪节点：供聚焦态 2px 强调底线与常态 1px 强描边底线共用，
+    // 使底线铺满全宽并在左下/右下圆角处沿控件外轮廓平滑裁切贴合。
+    let mut clips = Vec::with_capacity(1);
+    let corner_clip_idx = clips.len() as u32;
+    clips.push(rounded_clip_node(rect, desc.radius));
+
     // 聚焦态底部 2px 强调条（`TextControlBorderThemeThicknessFocused = 1,1,1,2`）。
     // 始终写入图元池，仅调整不透明度，避免聚焦时重建图元索引。
-    primitives.push(focus_underline(
+    primitives.push(focus_underline_clipped(
         rect,
-        desc.radius,
         z,
         if state.focused && !state.disabled && desc.validation == ValidationState::None {
             1.0
         } else {
             0.0
         },
+        corner_clip_idx,
     ));
 
     // 选区槽位始终存在；通过不透明度控制可见性。
@@ -1258,14 +1289,8 @@ pub fn emit_text_input(
     } else {
         Token::CONTROL_STROKE_STRONG
     };
-    let inset = desc.radius.min(rect.size.x * 0.5);
-    primitives.push(instance(
-        Rect::new(
-            rect.origin.x + inset,
-            rect.max().y - 1.0,
-            (rect.size.x - inset * 2.0).max(0.0),
-            1.0,
-        ),
+    let mut bottom_stroke = instance(
+        Rect::new(rect.origin.x, rect.max().y - 1.0, rect.size.x.max(0.0), 1.0),
         [0.0; 4],
         underline,
         Token::NONE,
@@ -1274,7 +1299,9 @@ pub fn emit_text_input(
         PrimType::RoundedRect,
         SubElement::Border,
         z,
-    ));
+    );
+    bottom_stroke.clip_idx = corner_clip_idx;
+    primitives.push(bottom_stroke);
 
     primitives.push(focus_ring(
         rect.inflate(FOCUS_RING_GAP),
@@ -1300,6 +1327,7 @@ pub fn emit_text_input(
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        clips,
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
@@ -1329,27 +1357,81 @@ fn set_opacity(primitive: &mut GpuPrimitiveInstance, opacity: f32) {
     primitive.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), opacity);
 }
 
-/// WinUI 聚焦态底部强调条。
+/// 构造与输入框外框圆角一致的局部圆角裁剪节点。
 ///
-/// 官方 `TextControlBorderThemeThicknessFocused = 1,1,1,2` 只把底边加粗到 2px，
-/// 而圆角矩形描边只能四边同宽，因此这里单独叠一条 2px 强调色底边还原该观感。
-/// 两端按圆角半径内缩，避免溢出圆角轮廓。
+/// 供聚焦态 2px 强调底线与常态 1px 强描边底线共用，使底线可铺满控件全宽并沿
+/// 左下/右下圆角自然裁切，既不提前断开也不溢出圆角轮廓。
+pub(crate) fn rounded_clip_node(rect: Rect, radius: f32) -> GpuClipNode {
+    let mut node = GpuClipNode::from_aabb(rect.to_min_max_array());
+    node.rounded_clip_0 = rect.to_center_half();
+    node.radii_0 = [f16::f32_to_f16(radius.max(0.0)); 4];
+    node
+}
+
+/// 绑定控件圆角裁剪索引的 WinUI 聚焦态底部 2px 强调条。
+///
+/// 官方 `TextControlBorderThemeThicknessFocused = 1,1,1,2` 只把底边加粗到 2px；
+/// 此函数以控件全宽发射 2px 强调色底条并绑定外框圆角裁剪，保证底线在左下与右下
+/// 圆角处与边框无缝贴合。
+pub(crate) fn focus_underline_clipped(
+    rect: Rect,
+    z: u16,
+    opacity: f32,
+    clip_idx: u32,
+) -> GpuPrimitiveInstance {
+    let mut bar = instance(
+        Rect::new(
+            rect.origin.x,
+            rect.max().y - FOCUS_BAR_HEIGHT,
+            rect.size.x.max(0.0),
+            FOCUS_BAR_HEIGHT,
+        ),
+        [0.0; 4],
+        Token::PRIMARY,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::RoundedRect,
+        SubElement::Border,
+        z,
+    );
+    bar.clip_idx = clip_idx;
+    set_opacity(&mut bar, opacity);
+    bar
+}
+
+/// WinUI 聚焦态底部强调条（无外部圆角裁剪时的弦长内缩回退版本）。
+///
+/// 在调用方未额外压入圆角裁剪节点时，按 `y = rect.max().y - FOCUS_BAR_HEIGHT` 处
+/// 圆弧弦点计算最小安全内缩并仅保留下侧圆角，最大化贴合左下与右下圆角且不溢出。
 pub(crate) fn focus_underline(
     rect: Rect,
     radius: f32,
     z: u16,
     opacity: f32,
 ) -> GpuPrimitiveInstance {
-    let inset = radius.min(rect.size.y * 0.5);
-    let mut bar = surface(
+    let r = radius.clamp(0.0, (rect.size.y * 0.5).min(rect.size.x * 0.5));
+    let inset = if r > FOCUS_BAR_HEIGHT {
+        let dy = r - FOCUS_BAR_HEIGHT;
+        (r - (r * r - dy * dy).max(0.0).sqrt()).max(0.0)
+    } else {
+        0.0
+    };
+    let bottom_r = r.min(FOCUS_BAR_HEIGHT);
+    let mut bar = instance(
         Rect::new(
             rect.origin.x + inset,
             rect.max().y - FOCUS_BAR_HEIGHT,
             (rect.size.x - inset * 2.0).max(0.0),
             FOCUS_BAR_HEIGHT,
         ),
-        1.0,
+        [0.0, 0.0, bottom_r, bottom_r],
         Token::PRIMARY,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::RoundedRect,
+        SubElement::Border,
         z,
     );
     set_opacity(&mut bar, opacity);
@@ -1859,5 +1941,34 @@ mod tests {
         edit.insert("123456", 6);
         assert_eq!(edit.text(), "ab12YZ");
         assert_eq!(edit.cursor(), 4);
+    }
+
+    #[test]
+    fn focus_underline_spans_full_width_and_clips_to_input_rounded_corners() {
+        let d = desc();
+        let edit = TextEditState::with_text("hello");
+        let visual = TextInputVisual::default();
+        let focused = ControlState {
+            focused: true,
+            ..Default::default()
+        };
+        let out = emit_text_input(1, &d, focused, &edit, &visual, &mut []);
+        assert_eq!(out.clips.len(), 1);
+        assert_eq!(out.clips[0].aabb_clip, d.rect.to_min_max_array());
+        assert_eq!(out.clips[0].rounded_clip_0, d.rect.to_center_half());
+
+        let bar = out.primitives[2];
+        assert_eq!(bar.fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
+        assert_eq!(
+            bar.local_pos,
+            [d.rect.origin.x, d.rect.max().y - FOCUS_BAR_HEIGHT]
+        );
+        assert_eq!(bar.size, [d.rect.size.x, FOCUS_BAR_HEIGHT]);
+        assert_eq!(bar.clip_idx, 0);
+        assert_eq!(bar.opacity(), 1.0);
+
+        let unfocused = emit_text_input(1, &d, ControlState::default(), &edit, &visual, &mut []);
+        assert_eq!(unfocused.primitives[2].opacity(), 0.0);
+        assert_eq!(unfocused.clips.len(), out.clips.len());
     }
 }

@@ -8,9 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use unbound_app::control_plane::{
-    ControlPlaneConfig, ControlPlaneGateway, ControlPlanePolicy, ExtensionCallback,
-    ScreenshotCallback, TEST_INJECTORS_DISABLED_CODE, WindowSummary, resolve_enabled_policy,
-    run_headless_control_host, select_manifest,
+    ControlPlaneConfig, ControlPlaneGateway, ControlPlanePolicy, ControlPlaneTransport,
+    ExtensionCallback, InstanceManifest, ScreenshotCallback, TEST_INJECTORS_DISABLED_CODE,
+    WindowSummary, resolve_enabled_policy, run_headless_control_host, select_manifest,
 };
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
@@ -207,10 +207,11 @@ fn gateway_enforces_loopback_host_and_bearer_auth_with_private_manifest() {
     let cfg = ControlPlaneConfig::default()
         .with_app_name("test-auth-app")
         .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
         .with_no_auth(false)
         .with_runtime_dir(dir.clone());
     let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
-    assert!(gw.addr().ip().is_loopback());
+    assert!(gw.tcp_addr().expect("tcp addr").ip().is_loopback());
     let token = gw.token().expect("token must be generated").to_owned();
     assert!(token.len() >= 64);
     assert!(gw.manifest_path().exists());
@@ -226,7 +227,7 @@ fn gateway_enforces_loopback_host_and_bearer_auth_with_private_manifest() {
         assert_eq!(mode, 0o600);
     }
 
-    let addr = gw.addr().to_string();
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
     let (status_no_host, _) = raw_http_request(&addr, "GET", "/health", None, None, None);
     assert_eq!(status_no_host, 403);
 
@@ -274,9 +275,10 @@ fn gateway_multi_window_routing_commands_extensions_settle_and_mcp() {
     let cfg = ControlPlaneConfig::default()
         .with_app_name("multiwin-app")
         .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
         .with_runtime_dir(dir.clone());
     let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
-    let addr = gw.addr().to_string();
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
     let auth = format!("Bearer {}", gw.token().expect("token"));
 
     let handle_main = gw.register_window(WindowSummary {
@@ -489,6 +491,7 @@ fn headless_control_host_serves_and_cleans_manifest_on_shutdown() {
     let host_thread = std::thread::spawn(move || {
         let cfg = ControlPlaneConfig::default()
             .with_app_name("headless-test-app")
+            .with_http_loopback(true)
             .with_runtime_dir(dir_bg);
         run_headless_control_host(
             ControlTestApp::new("Headless"),
@@ -554,6 +557,7 @@ fn stale_manifest_pruned_on_closed_port_even_with_live_pid() {
         app_name: "stale-test-app".to_owned(),
         pid: std::process::id(), // 故意使用当前存活 PID 模拟 OS PID 复用
         addr: format!("127.0.0.1:{closed_port}"),
+        ipc_endpoint: None,
         token: Some("stale-token".to_owned()),
         no_auth: false,
         headless: false,
@@ -573,6 +577,7 @@ fn stale_manifest_pruned_on_closed_port_even_with_live_pid() {
     let gw = ControlPlaneGateway::start(ControlPlaneConfig {
         app_name: "stale-test-app".to_owned(),
         policy: unbound_app::control_plane::ControlPlanePolicy::Enabled,
+        transport: unbound_app::control_plane::ControlPlaneTransport::LoopbackHttp,
         no_auth: false,
         offscreen: false,
         headless: false,
@@ -584,7 +589,7 @@ fn stale_manifest_pruned_on_closed_port_even_with_live_pid() {
     // list_active_manifests 与 select_manifest 必须自动清理陈旧清单，且只选中唯一存活实例
     let selected = select_manifest(&instances_dir, Some("stale-test-app"), None)
         .expect("should auto-prune stale manifest and select live instance");
-    assert_eq!(selected.addr, gw.addr().to_string());
+    assert_eq!(selected.addr, gw.tcp_addr().expect("tcp addr").to_string());
     assert!(!stale_path.exists(), "stale manifest file must be deleted");
 
     drop(gw);
@@ -597,6 +602,7 @@ fn same_process_duplicate_manifest_path_rejected() {
     let gw1 = ControlPlaneGateway::start(ControlPlaneConfig {
         app_name: "dup-app".to_owned(),
         policy: unbound_app::control_plane::ControlPlanePolicy::Enabled,
+        transport: unbound_app::control_plane::ControlPlaneTransport::LocalIpc,
         no_auth: true,
         offscreen: false,
         headless: false,
@@ -608,6 +614,7 @@ fn same_process_duplicate_manifest_path_rejected() {
     let err = ControlPlaneGateway::start(ControlPlaneConfig {
         app_name: "dup-app".to_owned(),
         policy: unbound_app::control_plane::ControlPlanePolicy::Enabled,
+        transport: unbound_app::control_plane::ControlPlaneTransport::LocalIpc,
         no_auth: true,
         offscreen: false,
         headless: false,
@@ -623,6 +630,7 @@ fn same_process_duplicate_manifest_path_rejected() {
     let gw2 = ControlPlaneGateway::start(ControlPlaneConfig {
         app_name: "dup-app".to_owned(),
         policy: unbound_app::control_plane::ControlPlanePolicy::Enabled,
+        transport: unbound_app::control_plane::ControlPlaneTransport::LocalIpc,
         no_auth: true,
         offscreen: false,
         headless: false,
@@ -640,10 +648,11 @@ fn staged_gesture_transient_protection_and_mcp_tools() {
     let cfg = ControlPlaneConfig::default()
         .with_app_name("gesture-mcp-app")
         .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
         .with_test_injectors(true)
         .with_runtime_dir(dir.clone());
     let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
-    let addr = gw.addr().to_string();
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
     let auth = format!("Bearer {}", gw.token().expect("token"));
 
     let handle = gw.register_window(WindowSummary {
@@ -824,10 +833,11 @@ fn gesture_lease_timeout_auto_rolls_back_and_physical_preempts() {
     let cfg = ControlPlaneConfig::default()
         .with_app_name("lease-preempt-app")
         .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
         .with_test_injectors(true)
         .with_runtime_dir(dir.clone());
     let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
-    let addr = gw.addr().to_string();
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
     let auth = format!("Bearer {}", gw.token().expect("token"));
 
     let handle = gw.register_window(WindowSummary {
@@ -981,10 +991,11 @@ fn dnd_inject_drives_virtual_platform_dnd_and_release_mode_rejects_403() {
     let cfg_ok = ControlPlaneConfig::default()
         .with_app_name("dnd-ok-app")
         .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
         .with_test_injectors(true)
         .with_runtime_dir(dir_ok.clone());
     let gw_ok = ControlPlaneGateway::start(cfg_ok).expect("start ok gateway");
-    let addr_ok = gw_ok.addr().to_string();
+    let addr_ok = gw_ok.tcp_addr().expect("tcp addr").to_string();
     let auth_ok = format!("Bearer {}", gw_ok.token().expect("token"));
 
     let handle_ok = gw_ok.register_window(WindowSummary {
@@ -1058,13 +1069,14 @@ fn dnd_inject_drives_virtual_platform_dnd_and_release_mode_rejects_403() {
     let cfg_rel = ControlPlaneConfig::default()
         .with_app_name("release-guard-app")
         .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
         .with_headless(false)
         .with_test_injectors(false)
         .with_runtime_dir(dir_rel.clone());
     assert!(!cfg_rel.test_injectors_enabled());
     let gw_rel = ControlPlaneGateway::start(cfg_rel).expect("start release gateway");
     assert!(!gw_rel.test_injectors_enabled());
-    let addr_rel = gw_rel.addr().to_string();
+    let addr_rel = gw_rel.tcp_addr().expect("tcp addr").to_string();
     let auth_rel = format!("Bearer {}", gw_rel.token().expect("token"));
 
     for (path, body) in [
@@ -1259,11 +1271,12 @@ fn hover_cursor_clipboard_resize_inspect_http_and_mcp_roundtrip() {
     let cfg = ControlPlaneConfig::default()
         .with_app_name("five-primitives-app")
         .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
         .with_headless(true)
         .with_test_injectors(true)
         .with_runtime_dir(dir.clone());
     let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
-    let addr = gw.addr().to_string();
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
     let token = gw.token().expect("token").to_owned();
     let auth = format!("Bearer {token}");
 
@@ -1535,11 +1548,12 @@ fn hover_and_resize_error_boundaries_enforce_zero_silent_skip() {
     let cfg = ControlPlaneConfig::default()
         .with_app_name("primitives-errors-app")
         .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
         .with_headless(true)
         .with_test_injectors(true)
         .with_runtime_dir(dir.clone());
     let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
-    let addr = gw.addr().to_string();
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
     let auth = format!("Bearer {}", gw.token().expect("token"));
 
     let handle = gw.register_window(WindowSummary {
@@ -1670,11 +1684,12 @@ fn semantic_region_zero_layout_overhead_and_inspect_detects_geometry_violations(
     let cfg = ControlPlaneConfig::default()
         .with_app_name("inspect-violation-app")
         .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
         .with_headless(true)
         .with_test_injectors(true)
         .with_runtime_dir(dir.clone());
     let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
-    let addr = gw.addr().to_string();
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
     let auth = format!("Bearer {}", gw.token().expect("token"));
 
     let handle = gw.register_window(WindowSummary {
@@ -1801,11 +1816,12 @@ fn control_plane_top_level_key_http_and_mcp_dispatch_without_gesture() {
     let cfg = ControlPlaneConfig::default()
         .with_app_name("top-level-key-app")
         .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
         .with_headless(true)
         .with_test_injectors(true)
         .with_runtime_dir(dir.clone());
     let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
-    let addr = gw.addr().to_string();
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
     let auth = format!("Bearer {}", gw.token().expect("token"));
 
     let handle = gw.register_window(WindowSummary {
@@ -1929,6 +1945,813 @@ fn control_plane_top_level_key_http_and_mcp_dispatch_without_gesture() {
 
     stop.store(true, Ordering::Relaxed);
     ui_thread.join().expect("join ui thread");
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn raw_http_request_with_origin(
+    addr: &str,
+    method: &str,
+    path: &str,
+    host: Option<&str>,
+    origin: Option<&str>,
+    auth_header: Option<&str>,
+    body: Option<&str>,
+) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).expect("connect loopback gateway");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set read timeout");
+    let body_bytes = body.unwrap_or("").as_bytes();
+    let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+    if let Some(h) = host {
+        req.push_str(&format!("Host: {h}\r\n"));
+    }
+    if let Some(o) = origin {
+        req.push_str(&format!("Origin: {o}\r\n"));
+    }
+    if let Some(a) = auth_header {
+        req.push_str(&format!("Authorization: {a}\r\n"));
+    }
+    if !body_bytes.is_empty() || method == "POST" {
+        req.push_str("Content-Type: application/json\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).expect("write header");
+    if !body_bytes.is_empty() {
+        stream.write_all(body_bytes).expect("write body");
+    }
+    stream.flush().expect("flush");
+
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).expect("read response");
+    let (head, resp_body) = raw.split_once("\r\n\r\n").expect("http separator");
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .expect("http status code");
+    (status, resp_body.to_owned())
+}
+
+#[test]
+fn kill_switch_priority_matrix_overrides_enabled_and_auto_policies() {
+    use unbound_app::control_plane::{is_kill_switch_active, resolve_effective_enabled};
+
+    // 1. Kill Switch 激活等价类（UNBOUND_CONTROL_PLANE 与 UNBOUND_CTL，含大小写与空白边界）
+    for off_val in ["off", "0", "false", "OFF", " False ", " 0 "] {
+        assert!(
+            is_kill_switch_active(Some(off_val), None),
+            "UNBOUND_CONTROL_PLANE={off_val:?} must activate kill switch"
+        );
+        assert!(
+            is_kill_switch_active(Some(off_val), Some("1")),
+            "UNBOUND_CONTROL_PLANE={off_val:?} must win even when UNBOUND_CTL=1"
+        );
+    }
+    for off_val in ["0", "false", "off", "FALSE", " off "] {
+        assert!(
+            is_kill_switch_active(None, Some(off_val)),
+            "UNBOUND_CTL={off_val:?} must activate kill switch"
+        );
+        assert!(
+            is_kill_switch_active(Some("1"), Some(off_val)),
+            "UNBOUND_CTL={off_val:?} must win even when UNBOUND_CONTROL_PLANE=1"
+        );
+        assert!(
+            is_kill_switch_active(Some("on"), Some(off_val)),
+            "UNBOUND_CTL={off_val:?} must win even when UNBOUND_CONTROL_PLANE=on"
+        );
+    }
+
+    // 2. Kill Switch 非激活等价类
+    for (cp, ctl) in [
+        (None, None),
+        (Some("1"), None),
+        (Some("on"), Some("1")),
+        (Some("true"), Some("true")),
+        (Some(""), None),
+        (Some("auto"), Some("enabled")),
+    ] {
+        assert!(
+            !is_kill_switch_active(cp, ctl),
+            "({cp:?}, {ctl:?}) must not activate kill switch"
+        );
+    }
+
+    // 3. Kill Switch 压过 ControlPlanePolicy::Enabled 与 ControlPlanePolicy::Auto（含 Debug + --ctl）
+    let empty_args: Vec<String> = vec!["my-app".to_owned()];
+    let ctl_args: Vec<String> = vec!["my-app".to_owned(), "--ctl".to_owned()];
+    for policy in [ControlPlanePolicy::Enabled, ControlPlanePolicy::Auto] {
+        for is_debug in [false, true] {
+            for args in [&empty_args, &ctl_args] {
+                for off_val in ["off", "0", "false", "OFF"] {
+                    assert!(
+                        !resolve_effective_enabled(policy, is_debug, args, Some(off_val), None),
+                        "UNBOUND_CONTROL_PLANE={off_val} must override {policy:?}"
+                    );
+                }
+                for off_val in ["0", "false", "off"] {
+                    assert!(
+                        !resolve_effective_enabled(policy, is_debug, args, None, Some(off_val)),
+                        "UNBOUND_CTL={off_val} must override {policy:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // 4. 未设置或设为 `1` 时按策略正常放行
+    assert!(resolve_effective_enabled(
+        ControlPlanePolicy::Enabled,
+        false,
+        &empty_args,
+        None,
+        None,
+    ));
+    assert!(resolve_effective_enabled(
+        ControlPlanePolicy::Enabled,
+        false,
+        &empty_args,
+        Some("1"),
+        Some("1"),
+    ));
+    assert!(!resolve_effective_enabled(
+        ControlPlanePolicy::Auto,
+        false,
+        &empty_args,
+        None,
+        None,
+    ));
+    assert!(resolve_effective_enabled(
+        ControlPlanePolicy::Auto,
+        true,
+        &empty_args,
+        None,
+        None,
+    ));
+    assert!(resolve_effective_enabled(
+        ControlPlanePolicy::Auto,
+        false,
+        &empty_args,
+        Some("1"),
+        None,
+    ));
+    assert!(resolve_effective_enabled(
+        ControlPlanePolicy::Auto,
+        false,
+        &empty_args,
+        None,
+        Some("1"),
+    ));
+    // Disabled 策略即使设置了正向环境变量或 --ctl 也不应开启
+    assert!(!resolve_effective_enabled(
+        ControlPlanePolicy::Disabled,
+        true,
+        &ctl_args,
+        Some("1"),
+        Some("1"),
+    ));
+    assert!(!resolve_effective_enabled(
+        ControlPlanePolicy::Disabled,
+        true,
+        &ctl_args,
+        Some("on"),
+        Some("true"),
+    ));
+}
+
+#[test]
+fn origin_validator_unit_matrix_allows_loopback_and_rejects_cross_origin() {
+    use unbound_app::control_plane::is_origin_allowed;
+
+    // 合法回环 Origin
+    for allowed in [
+        "http://127.0.0.1:8080",
+        "http://localhost:3000",
+        "http://[::1]:9000",
+        "http://LOCALHOST",
+        "http://127.0.0.1",
+        "http://[::1]",
+        "  HTTP://127.0.0.1:65535  ",
+    ] {
+        assert!(
+            is_origin_allowed(allowed),
+            "loopback origin `{allowed}` must be allowed"
+        );
+    }
+
+    // 跨站、欺骗前缀、空值与非法协议/端口必须拒绝
+    for rejected in [
+        "https://evil.example",
+        "http://127.0.0.1.evil.com",
+        "http://localhost.evil.com:3000",
+        "null",
+        "file://",
+        "file:///tmp/index.html",
+        "https://127.0.0.1:8080",
+        "http://127.0.0.1:8080/path",
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1:",
+        "http://127.0.0.1:abc",
+        "",
+        "   ",
+    ] {
+        assert!(
+            !is_origin_allowed(rejected),
+            "non-loopback or malformed origin `{rejected}` must be rejected"
+        );
+    }
+}
+
+#[test]
+fn gateway_enforces_origin_cross_site_protection_end_to_end() {
+    let dir = temp_runtime_dir("origin_guard");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("origin-guard-app")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
+        .with_no_auth(false)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+    let tcp_addr = gw.tcp_addr().expect("tcp addr");
+    let addr = tcp_addr.to_string();
+    let port = tcp_addr.port();
+    let auth = format!("Bearer {}", gw.token().expect("token"));
+
+    // 即使携带合法 Host 与 Bearer Token，跨站 Origin 也必须返回 403 Forbidden
+    for evil_origin in [
+        "https://evil.example",
+        "http://127.0.0.1.evil.com",
+        "null",
+        "file://",
+    ] {
+        let (st, body) = raw_http_request_with_origin(
+            &addr,
+            "GET",
+            "/health",
+            Some(&addr),
+            Some(evil_origin),
+            Some(&auth),
+            None,
+        );
+        assert_eq!(
+            st, 403,
+            "evil Origin `{evil_origin}` must return 403 Forbidden, got {st}: {body}"
+        );
+        assert!(
+            body.contains("Origin"),
+            "403 body should explain Origin rejection, got: {body}"
+        );
+    }
+
+    // POST /mcp 同样受 Origin 跨站防护约束
+    let (st_mcp_evil, _) = raw_http_request_with_origin(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        Some("https://evil.example"),
+        Some(&auth),
+        Some(r#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}"#),
+    );
+    assert_eq!(st_mcp_evil, 403);
+
+    // 合法回环 Origin（含当前监听端口）放行返回 200 OK
+    let loopback_origin = format!("http://127.0.0.1:{port}");
+    let (st_ok_origin, body_ok_origin) = raw_http_request_with_origin(
+        &addr,
+        "GET",
+        "/health",
+        Some(&addr),
+        Some(&loopback_origin),
+        Some(&auth),
+        None,
+    );
+    assert_eq!(
+        st_ok_origin, 200,
+        "loopback Origin failed: {body_ok_origin}"
+    );
+    assert!(body_ok_origin.contains("\"ok\":true"));
+
+    // 无 Origin 头（CLI / 本地工具直连）放行返回 200 OK
+    let (st_no_origin, body_no_origin) = raw_http_request_with_origin(
+        &addr,
+        "GET",
+        "/health",
+        Some(&addr),
+        None,
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st_no_origin, 200, "missing Origin failed: {body_no_origin}");
+    assert!(body_no_origin.contains("\"ok\":true"));
+
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn custom_commands_introspection_and_mcp_roundtrip() {
+    use unbound_app::control_plane::{CommandRisk, ControlCommandSpec};
+
+    let dir = temp_runtime_dir("custom_cmds_mcp");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("custom-cmds-app")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_http_loopback(true)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
+    let auth = format!("Bearer {}", gw.token().expect("token"));
+
+    let stats_schema = json!({
+        "type": "object",
+        "properties": {}
+    });
+    let set_note_schema = json!({
+        "type": "object",
+        "properties": {
+            "note": { "type": "string", "description": "Updated note text" }
+        },
+        "required": ["note"]
+    });
+    let reset_schema = json!({
+        "type": "object",
+        "properties": {
+            "confirm": { "type": "boolean" }
+        }
+    });
+
+    gw.register_custom_commands(vec![
+        ControlCommandSpec {
+            name: "app.get_stats".to_owned(),
+            description: "Read current app counters and note".to_owned(),
+            risk: CommandRisk::ReadOnly,
+            params_schema: stats_schema.clone(),
+        },
+        ControlCommandSpec {
+            name: "app.set_note".to_owned(),
+            description: "Update the extension note".to_owned(),
+            risk: CommandRisk::Mutating,
+            params_schema: set_note_schema.clone(),
+        },
+        ControlCommandSpec {
+            name: "app.reset_all".to_owned(),
+            description: "Reset all counters and note state".to_owned(),
+            risk: CommandRisk::Destructive,
+            params_schema: reset_schema.clone(),
+        },
+    ]);
+    assert_eq!(gw.custom_commands().len(), 3);
+
+    let handle = gw.register_window(WindowSummary {
+        id: 1,
+        title: "Custom Cmd Window".to_owned(),
+        is_main: true,
+        is_focused: true,
+        width: 800,
+        height: 600,
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_ui = Arc::clone(&stop);
+    let ui_thread = std::thread::spawn(move || {
+        let mut rt = AppRuntime::new(ControlTestApp::new("Custom"), Vec2::new(800.0, 600.0));
+        let _ = rt.frame(0.0);
+
+        let mut ext: ExtensionCallback<ControlTestApp> =
+            Box::new(|rt, method, params| match method {
+                "app.get_stats" => Ok(json!({
+                    "clicks": rt.state().clicks,
+                    "note": rt.state().ext_note,
+                })),
+                "app.set_note" => {
+                    let note = params
+                        .get("note")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "missing required `note` string".to_owned())?
+                        .to_owned();
+                    rt.state_mut().ext_note = note.clone();
+                    rt.invalidate();
+                    Ok(json!({ "note": note }))
+                }
+                "app.reset_all" => {
+                    rt.state_mut().clicks = 0;
+                    rt.state_mut().ext_note = "reset".to_owned();
+                    rt.invalidate();
+                    Ok(json!({ "reset": true }))
+                }
+                other => Err(format!("unknown custom command `{other}`")),
+            });
+
+        while !stop_ui.load(Ordering::Relaxed) {
+            handle.drain(&mut rt, 1, Some(&mut ext), None, None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    // 1. GET /commands 动态包含全部自定义命令（含风险分级与 paramsSchema）
+    let (st, cmds_body) =
+        raw_http_request(&addr, "GET", "/commands", Some(&addr), Some(&auth), None);
+    assert_eq!(st, 200, "GET /commands failed: {cmds_body}");
+    let cmds: Value = serde_json::from_str(&cmds_body).expect("commands json");
+    let cmds_arr = cmds.as_array().expect("commands array");
+
+    let find_cmd = |name: &str| {
+        cmds_arr
+            .iter()
+            .find(|c| c["name"] == json!(name))
+            .unwrap_or_else(|| panic!("GET /commands missing `{name}`: {cmds_body}"))
+    };
+    let stats_cmd = find_cmd("app.get_stats");
+    assert_eq!(stats_cmd["risk"], json!("read_only"));
+    assert_eq!(stats_cmd["source"], json!("extension"));
+    assert_eq!(stats_cmd["paramsSchema"], stats_schema);
+
+    let set_note_cmd = find_cmd("app.set_note");
+    assert_eq!(set_note_cmd["risk"], json!("mutating"));
+    assert_eq!(set_note_cmd["paramsSchema"], set_note_schema);
+
+    let reset_cmd = find_cmd("app.reset_all");
+    assert_eq!(reset_cmd["risk"], json!("destructive"));
+    assert_eq!(reset_cmd["paramsSchema"], reset_schema);
+
+    // 2. POST /mcp (tools/list) 动态投影为带 inputSchema 与 annotations 的 MCP Tool
+    let (st, mcp_list_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        Some(&auth),
+        Some(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#),
+    );
+    assert_eq!(st, 200, "mcp tools/list failed: {mcp_list_body}");
+    let mcp_list: Value = serde_json::from_str(&mcp_list_body).expect("mcp list json");
+    let tools = mcp_list["result"]["tools"]
+        .as_array()
+        .expect("mcp tools array");
+
+    let find_tool = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t["name"] == json!(name))
+            .unwrap_or_else(|| panic!("MCP tools/list missing `{name}`"))
+    };
+    let stats_tool = find_tool("app.get_stats");
+    assert_eq!(stats_tool["inputSchema"], stats_schema);
+    assert_eq!(stats_tool["annotations"]["readOnlyHint"], json!(true));
+    assert_eq!(stats_tool["annotations"]["destructiveHint"], json!(false));
+
+    let set_note_tool = find_tool("app.set_note");
+    assert_eq!(set_note_tool["inputSchema"], set_note_schema);
+    assert_eq!(set_note_tool["annotations"]["readOnlyHint"], json!(false));
+    assert_eq!(
+        set_note_tool["annotations"]["destructiveHint"],
+        json!(false)
+    );
+
+    let reset_tool = find_tool("app.reset_all");
+    assert_eq!(reset_tool["inputSchema"], reset_schema);
+    assert_eq!(reset_tool["annotations"]["readOnlyHint"], json!(false));
+    assert_eq!(reset_tool["annotations"]["destructiveHint"], json!(true));
+
+    // 3. POST /mcp (tools/call) 经 ControlBridge 往返调用自定义 app.* 工具
+    let parse_mcp_tool_payload = |body: &str| -> Value {
+        let rpc: Value = serde_json::from_str(body).expect("mcp rpc json");
+        assert!(rpc["error"].is_null(), "unexpected mcp rpc error: {rpc}");
+        assert!(
+            rpc["result"]["isError"].is_null(),
+            "unexpected mcp tool error: {rpc}"
+        );
+        let text = rpc["result"]["content"][0]["text"]
+            .as_str()
+            .expect("mcp text content");
+        serde_json::from_str(text).expect("mcp tool json payload")
+    };
+
+    let (st, set_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        Some(&auth),
+        Some(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"app.set_note","arguments":{"note":"mcp-roundtrip"}}}"#,
+        ),
+    );
+    assert_eq!(st, 200, "mcp app.set_note failed: {set_body}");
+    let set_payload = parse_mcp_tool_payload(&set_body);
+    assert_eq!(set_payload["ok"], json!(true));
+    assert_eq!(set_payload["result"]["note"], json!("mcp-roundtrip"));
+
+    let (st, get_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        Some(&auth),
+        Some(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"app.get_stats","arguments":{}}}"#,
+        ),
+    );
+    assert_eq!(st, 200, "mcp app.get_stats failed: {get_body}");
+    let get_payload = parse_mcp_tool_payload(&get_body);
+    assert_eq!(get_payload["ok"], json!(true));
+    assert_eq!(get_payload["result"]["note"], json!("mcp-roundtrip"));
+
+    let (st, reset_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        Some(&auth),
+        Some(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"app.reset_all","arguments":{"confirm":true}}}"#,
+        ),
+    );
+    assert_eq!(st, 200, "mcp app.reset_all failed: {reset_body}");
+    let reset_payload = parse_mcp_tool_payload(&reset_body);
+    assert_eq!(reset_payload["ok"], json!(true));
+    assert_eq!(reset_payload["result"]["reset"], json!(true));
+
+    // 未注册的自定义工具必须返回 JSON-RPC -32601 Method Not Found
+    let (st, missing_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        Some(&auth),
+        Some(
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"app.unregistered","arguments":{}}}"#,
+        ),
+    );
+    assert_eq!(st, 200);
+    let missing_rpc: Value = serde_json::from_str(&missing_body).expect("missing rpc json");
+    assert_eq!(missing_rpc["error"]["code"], json!(-32601));
+
+    stop.store(true, Ordering::Relaxed);
+    ui_thread.join().expect("join ui thread");
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn raw_ipc_http_request(
+    endpoint: &str,
+    method: &str,
+    path: &str,
+    host: Option<&str>,
+    origin: Option<&str>,
+    auth_header: Option<&str>,
+    body: Option<&str>,
+) -> (u16, String) {
+    let mut stream = unbound_app::control_plane::ipc::connect_ipc(endpoint, Duration::from_secs(2))
+        .expect("connect local ipc gateway");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set ipc read timeout");
+    let body_bytes = body.unwrap_or("").as_bytes();
+    let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+    if let Some(h) = host {
+        req.push_str(&format!("Host: {h}\r\n"));
+    }
+    if let Some(o) = origin {
+        req.push_str(&format!("Origin: {o}\r\n"));
+    }
+    if let Some(a) = auth_header {
+        req.push_str(&format!("Authorization: {a}\r\n"));
+    }
+    if !body_bytes.is_empty() || method == "POST" {
+        req.push_str("Content-Type: application/json\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).expect("write ipc header");
+    if !body_bytes.is_empty() {
+        stream.write_all(body_bytes).expect("write ipc body");
+    }
+    stream.flush().expect("flush ipc stream");
+
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).expect("read ipc response");
+    let (head, resp_body) = raw.split_once("\r\n\r\n").expect("ipc http separator");
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .expect("ipc http status code");
+    (status, resp_body.to_owned())
+}
+
+#[test]
+fn default_local_ipc_binds_no_tcp_port_and_serves_http_and_mcp_over_ipc() {
+    assert_eq!(
+        ControlPlaneTransport::default(),
+        ControlPlaneTransport::LocalIpc
+    );
+    let dir = temp_runtime_dir("default_local_ipc");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("local-ipc-default")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::LocalIpc)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start local ipc gateway");
+
+    assert!(
+        gw.tcp_addr().is_none(),
+        "default LocalIpc mode must not bind any TCP port"
+    );
+    let endpoint = gw
+        .ipc_endpoint()
+        .expect("default LocalIpc mode must expose ipc_endpoint")
+        .to_owned();
+    assert!(!endpoint.trim().is_empty());
+
+    let manifest_path = gw.manifest_path().to_path_buf();
+    assert!(manifest_path.exists());
+    let manifest_bytes = std::fs::read(&manifest_path).expect("read ipc manifest");
+    let manifest: InstanceManifest =
+        serde_json::from_slice(&manifest_bytes).expect("parse ipc manifest");
+    assert_eq!(manifest.ipc_endpoint.as_deref(), Some(endpoint.as_str()));
+    assert!(
+        manifest.addr.is_empty(),
+        "LocalIpc manifest addr must be empty string"
+    );
+
+    let handle = gw.register_window(WindowSummary {
+        id: 1,
+        title: "IPC Main".to_owned(),
+        is_main: true,
+        is_focused: true,
+        width: 640,
+        height: 480,
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_ui = Arc::clone(&stop);
+    let ui_thread = std::thread::spawn(move || {
+        let mut rt = AppRuntime::new(ControlTestApp::new("Ipc"), Vec2::new(640.0, 480.0));
+        rt.register_command(
+            CommandMeta::new("test.increment", "Increment", "Test")
+                .with_source(CommandSource::Host),
+        );
+        let _ = rt.frame(0.0);
+        while !stop_ui.load(Ordering::Relaxed) {
+            handle.drain(&mut rt, 1, None, None, None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    let token = gw.token().expect("token must be generated").to_owned();
+    let auth = format!("Bearer {token}");
+
+    let (st_health, body_health) = raw_ipc_http_request(
+        &endpoint,
+        "GET",
+        "/health",
+        Some("localhost"),
+        None,
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st_health, 200, "GET /health over IPC failed: {body_health}");
+    assert!(body_health.contains("\"ok\":true"));
+
+    let (st_cmds, body_cmds) = raw_ipc_http_request(
+        &endpoint,
+        "GET",
+        "/commands",
+        Some("localhost"),
+        None,
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st_cmds, 200, "GET /commands over IPC failed: {body_cmds}");
+    assert!(body_cmds.contains("test.increment"));
+
+    let (st_mcp_list, body_mcp_list) = raw_ipc_http_request(
+        &endpoint,
+        "POST",
+        "/mcp",
+        Some("localhost"),
+        None,
+        Some(&auth),
+        Some(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#),
+    );
+    assert_eq!(
+        st_mcp_list, 200,
+        "POST /mcp tools/list over IPC failed: {body_mcp_list}"
+    );
+    assert!(body_mcp_list.contains("perform_action"));
+    assert!(body_mcp_list.contains("run_command"));
+
+    let (st_mcp_call, body_mcp_call) = raw_ipc_http_request(
+        &endpoint,
+        "POST",
+        "/mcp",
+        Some("localhost"),
+        None,
+        Some(&auth),
+        Some(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_tree","arguments":{}}}"#,
+        ),
+    );
+    assert_eq!(
+        st_mcp_call, 200,
+        "POST /mcp tools/call over IPC failed: {body_mcp_call}"
+    );
+    assert!(body_mcp_call.contains("Ipc Action 0"));
+
+    // 安全防护：无 Bearer Token 返回 401，跨站 Origin 返回 403
+    let (st_no_auth, _) = raw_ipc_http_request(
+        &endpoint,
+        "GET",
+        "/health",
+        Some("localhost"),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(st_no_auth, 401);
+
+    let (st_evil_origin, _) = raw_ipc_http_request(
+        &endpoint,
+        "GET",
+        "/health",
+        Some("localhost"),
+        Some("https://evil.example"),
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st_evil_origin, 403);
+
+    stop.store(true, Ordering::Relaxed);
+    ui_thread.join().expect("join ui thread");
+    drop(gw);
+
+    assert!(
+        !manifest_path.exists(),
+        "manifest file must be removed on gateway drop"
+    );
+    #[cfg(unix)]
+    assert!(
+        !std::path::Path::new(&endpoint).exists(),
+        "unix ipc socket file must be removed on gateway drop"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn dual_transport_exposes_both_ipc_and_loopback_http() {
+    let dir = temp_runtime_dir("dual_transport");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("dual-transport-app")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::Dual)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start dual gateway");
+
+    let endpoint = gw
+        .ipc_endpoint()
+        .expect("Dual transport must bind ipc_endpoint")
+        .to_owned();
+    let tcp_addr = gw
+        .tcp_addr()
+        .expect("Dual transport must bind loopback tcp_addr")
+        .to_string();
+    let auth = format!("Bearer {}", gw.token().expect("token"));
+
+    let manifest_bytes = std::fs::read(gw.manifest_path()).expect("read dual manifest");
+    let manifest: InstanceManifest =
+        serde_json::from_slice(&manifest_bytes).expect("parse dual manifest");
+    assert_eq!(manifest.ipc_endpoint.as_deref(), Some(endpoint.as_str()));
+    assert_eq!(manifest.addr, tcp_addr);
+
+    let (st_ipc, body_ipc) = raw_ipc_http_request(
+        &endpoint,
+        "GET",
+        "/health",
+        Some("localhost"),
+        None,
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st_ipc, 200, "GET /health over IPC failed: {body_ipc}");
+    assert!(body_ipc.contains("\"ok\":true"));
+
+    let (st_tcp, body_tcp) = raw_http_request(
+        &tcp_addr,
+        "GET",
+        "/health",
+        Some(&tcp_addr),
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st_tcp, 200, "GET /health over TCP failed: {body_tcp}");
+    assert!(body_tcp.contains("\"ok\":true"));
+
     drop(gw);
     let _ = std::fs::remove_dir_all(dir);
 }

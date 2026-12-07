@@ -14,12 +14,23 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use raw_window_handle::HasDisplayHandle;
+#[cfg(feature = "control-plane")]
+pub use unbound_app::control_plane::ControlPlaneConfig;
+#[cfg(feature = "control-plane")]
+use unbound_app::control_plane::{
+    ControlBridgeHandle, ControlPlaneGateway, FacadeControlHost, ResizeOutcome, ResizeRequest,
+    WindowSummary,
+};
 use unbound_app::icon::AppIcon;
 pub use unbound_app::splash::WakeHandle;
 use unbound_app::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, StartupHandle,
 };
+pub use unbound_app::{
+    CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
+};
 use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
+use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform};
 use unbound_gpu::frame::ManagedExternalTextureDesc;
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
@@ -37,8 +48,8 @@ use unbound_platform::{
 use unbound_theme::{ThemeKind, ThemeLut, ThemeSet, Token};
 use unbound_widgets::title_bar::{
     TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID, TITLE_BAR_HEIGHT,
-    TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID, TitleBarChrome,
-    WindowCaptionButton, WindowCaptionKind,
+    TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID, TitleBarBackdropMode,
+    TitleBarChrome, TitleBarHeight, WindowCaptionButton, WindowCaptionKind,
 };
 use unbound_widgets::{ControlState, PointerPhase, UiWidget};
 
@@ -55,6 +66,30 @@ const TITLE_BAR_ICON_SIZE: f32 = 16.0;
 const TITLE_BAR_LEFT_PADDING: f32 = 12.0;
 /// 图标与标题文本间距。
 const TITLE_BAR_ICON_GAP: f32 = 8.0;
+/// 内置只读自定义控件自省控制面命令名称。
+pub const CONTROL_INSPECT_COMMAND: &str = "app.control.inspect";
+/// 内置自定义控件语义动作控制面命令名称。
+pub const CONTROL_ACTION_COMMAND: &str = "app.control.action";
+/// 外部控制面活动微提示徽章的自动淡出保留时长（收到外部指令后维持显示 3 秒）。
+pub const CONTROL_INDICATOR_TTL: Duration = Duration::from_secs(3);
+/// 门面主窗口在控制面网关中的固定窗口 ID。
+#[cfg(feature = "control-plane")]
+const MAIN_WINDOW_ID: u64 = 1;
+
+/// 判定当前时刻是否应当显示窗口右下角的外部控制面微提示徽章。
+///
+/// 仅当开关已启用、存在最近一次外部控制面活动时间戳且距今严格小于 [`CONTROL_INDICATOR_TTL`] 时返回 `true`。
+#[must_use]
+pub fn is_control_indicator_visible(
+    enabled: bool,
+    last_activity: Option<Instant>,
+    now: Instant,
+) -> bool {
+    if !enabled {
+        return false;
+    }
+    last_activity.is_some_and(|at| now.saturating_duration_since(at) < CONTROL_INDICATOR_TTL)
+}
 
 /// 窗口后景材质偏好。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -137,6 +172,122 @@ impl Default for WorkspaceConfig {
     }
 }
 
+/// 高层自绘标题栏声明式配置（高度档位、图标、副标题、三键显隐与后景材质模式）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TitleBarConfig {
+    /// 是否启用框架自绘无边框标题栏（默认 `true`）。
+    pub enabled: bool,
+    /// 标题栏高度预设或自定义逻辑像素高度（默认 [`TitleBarHeight::Compact`] = 32px）。
+    pub height: TitleBarHeight,
+    /// 是否在标题栏左侧显示 16px 应用图标（默认 `true`）。
+    pub show_icon: bool,
+    /// 可选静态副标题文本（当 [`UnboundApp::subtitle`] 为空时生效）。
+    pub subtitle: Option<String>,
+    /// 是否显示最小化按钮（默认 `true`）。
+    pub show_minimize: bool,
+    /// 是否显示最大化/还原按钮并启用双击最大化与 Win11 Snap Layout（默认 `true`）。
+    pub show_maximize: bool,
+    /// 是否显示关闭按钮（默认 `true`）。
+    pub show_close: bool,
+    /// 标题栏背景材质填充模式（默认 [`TitleBarBackdropMode::Auto`]）。
+    pub backdrop_mode: TitleBarBackdropMode,
+}
+
+impl Default for TitleBarConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TitleBarConfig {
+    /// 创建默认自绘标题栏配置（紧凑 32px、三键全开、自动跟随系统后景）。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            enabled: true,
+            height: TitleBarHeight::Compact,
+            show_icon: true,
+            subtitle: None,
+            show_minimize: true,
+            show_maximize: true,
+            show_close: true,
+            backdrop_mode: TitleBarBackdropMode::Auto,
+        }
+    }
+
+    /// 设置是否启用自绘无边框标题栏。
+    #[must_use]
+    pub const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// 设置标题栏高度档位。
+    #[must_use]
+    pub const fn height(mut self, height: TitleBarHeight) -> Self {
+        self.height = height;
+        self
+    }
+
+    /// 设置是否显示左侧 16px 应用图标。
+    #[must_use]
+    pub const fn show_icon(mut self, show: bool) -> Self {
+        self.show_icon = show;
+        self
+    }
+
+    /// 设置标题栏静态副标题文本。
+    #[must_use]
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// 设置是否显示最小化按钮。
+    #[must_use]
+    pub const fn show_minimize(mut self, show: bool) -> Self {
+        self.show_minimize = show;
+        self
+    }
+
+    /// 设置是否显示最大化/还原按钮。
+    #[must_use]
+    pub const fn show_maximize(mut self, show: bool) -> Self {
+        self.show_maximize = show;
+        self
+    }
+
+    /// 设置是否显示关闭按钮。
+    #[must_use]
+    pub const fn show_close(mut self, show: bool) -> Self {
+        self.show_close = show;
+        self
+    }
+
+    /// 设置标题栏背景填充模式。
+    #[must_use]
+    pub const fn backdrop_mode(mut self, mode: TitleBarBackdropMode) -> Self {
+        self.backdrop_mode = mode;
+        self
+    }
+
+    /// 解析标题栏生效逻辑像素高度（禁用时为 `0.0`）。
+    #[must_use]
+    pub fn resolved_height(&self) -> f32 {
+        if self.enabled { self.height.px() } else { 0.0 }
+    }
+
+    /// 根据当前后景填充模式与窗口系统后景激活态解析标题栏是否保持透明。
+    #[must_use]
+    pub const fn resolve_transparent(&self, backdrop_active: bool) -> bool {
+        match self.backdrop_mode {
+            TitleBarBackdropMode::Auto => backdrop_active,
+            TitleBarBackdropMode::Transparent => true,
+            TitleBarBackdropMode::SolidSurface => false,
+        }
+    }
+}
+
 /// 窗口启动配置（默认启用无边框自绘标题栏、Mica 云母后景、跟随系统主题、框架默认图标与启动画面）。
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -162,6 +313,8 @@ pub struct AppConfig {
     pub icon: Option<AppIcon>,
     /// 是否在自绘标题栏左侧显示 16px 应用图标（默认开启 `true`）。
     pub show_title_bar_icon: bool,
+    /// 自绘标题栏细粒度配置（高度档位、副标题、三键显隐与后景材质模式）。
+    pub title_bar: TitleBarConfig,
     /// 单窗口同宿启动画面配置（默认开启）。
     pub splash: SplashConfig,
     /// 工作区、垂直标签栏与命名工作空间开关配置（默认保持单视图向后兼容）。
@@ -172,6 +325,14 @@ pub struct AppConfig {
     pub corner_preference: WindowCornerPreference,
     /// 无边框窗口是否启用 1px 顶边 DWM 阴影扩展（默认 `true`）。
     pub borderless_shadow: bool,
+    /// 内置控制面网关启用策略（默认 [`ControlPlanePolicy::Enabled`]，对齐 `devtools_policy`）。
+    pub control_plane_policy: ControlPlanePolicy,
+    /// 控制面实例发现清单使用的应用名覆盖（默认 `None`，启动时自动从 `title` 或可执行文件名派生合法 slug）。
+    pub control_plane_app_name: Option<String>,
+    /// 控制面网关传输模式（默认 [`ControlPlaneTransport::LocalIpc`] 本地无端口 IPC）。
+    pub control_plane_transport: ControlPlaneTransport,
+    /// 收到外部控制面指令时是否在窗口右下角显示非侵入式微提示徽章（默认 `true`）。
+    pub show_control_indicator: bool,
 }
 
 impl Default for AppConfig {
@@ -188,16 +349,30 @@ impl Default for AppConfig {
             custom_title_bar: true,
             icon: None,
             show_title_bar_icon: true,
+            title_bar: TitleBarConfig::default(),
             splash: SplashConfig::default(),
             workspace: WorkspaceConfig::default(),
             devtools_policy: unbound_widgets::DevToolsPolicy::Enabled,
             corner_preference: WindowCornerPreference::Default,
             borderless_shadow: true,
+            control_plane_policy: ControlPlanePolicy::Enabled,
+            control_plane_app_name: None,
+            control_plane_transport: ControlPlaneTransport::LocalIpc,
+            show_control_indicator: true,
         }
     }
 }
 
 impl AppConfig {
+    /// 配置自绘标题栏高度、副标题、按钮显隐与材质策略。
+    #[must_use]
+    pub fn with_title_bar(mut self, title_bar: TitleBarConfig) -> Self {
+        self.custom_title_bar = title_bar.enabled;
+        self.show_title_bar_icon = title_bar.show_icon;
+        self.title_bar = title_bar;
+        self
+    }
+
     /// 配置工作区、垂直标签栏与命名工作空间开关。
     #[must_use]
     pub const fn with_workspace(mut self, workspace: WorkspaceConfig) -> Self {
@@ -231,6 +406,41 @@ impl AppConfig {
     #[must_use]
     pub const fn with_workspace_spaces(mut self, enabled: bool) -> Self {
         self.workspace.workspace_spaces = enabled;
+        self
+    }
+
+    /// 设置内置控制面网关启用策略（`Auto` / `Enabled` / `Disabled`）。
+    #[must_use]
+    pub const fn with_control_plane_policy(mut self, policy: ControlPlanePolicy) -> Self {
+        self.control_plane_policy = policy;
+        self
+    }
+
+    /// 显式关闭内置控制面网关。
+    #[must_use]
+    pub const fn disable_control_plane(mut self) -> Self {
+        self.control_plane_policy = ControlPlanePolicy::Disabled;
+        self
+    }
+
+    /// 显式指定控制面实例发现清单的应用名称（将规范化为合法 slug）。
+    #[must_use]
+    pub fn with_control_plane_app_name(mut self, name: impl Into<String>) -> Self {
+        self.control_plane_app_name = Some(name.into());
+        self
+    }
+
+    /// 设置控制面网关传输模式（默认 [`ControlPlaneTransport::LocalIpc`] 本地无端口 IPC）。
+    #[must_use]
+    pub const fn with_control_plane_transport(mut self, transport: ControlPlaneTransport) -> Self {
+        self.control_plane_transport = transport;
+        self
+    }
+
+    /// 设置收到外部控制面指令时是否显示右下角微提示徽章（默认 `true`）。
+    #[must_use]
+    pub const fn with_control_indicator(mut self, show: bool) -> Self {
+        self.show_control_indicator = show;
         self
     }
 }
@@ -394,6 +604,168 @@ pub trait UnboundApp {
 
     /// 每次唤醒且准备绘制前的状态同步钩子（应保持非阻塞！）。
     fn poll_updates(&mut self, _ctx: &mut AppContext) {}
+
+    /// 声明本应用暴露给控制面（`GET /commands` 与 `/mcp`）的自定义业务命令列表。
+    fn control_commands(&self) -> Vec<ControlCommandSpec> {
+        Vec::new()
+    }
+
+    /// 在 GUI 主线程执行应用自定义控制面业务命令（`app.*`）。
+    fn on_control_command(
+        &mut self,
+        method: &str,
+        _params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        Err(format!("unknown control command: {method}"))
+    }
+
+    /// 返回本应用自绘或业务自定义控件的只读语义状态列表（供内置 `app.control.inspect` 返回）。
+    fn inspect_controls(&self) -> Vec<CustomControlInfo> {
+        Vec::new()
+    }
+
+    /// 在 GUI 主线程执行自定义控件语义动作（由内置 `app.control.action` 路由调用）。
+    fn on_custom_control_action(
+        &mut self,
+        control_id: &str,
+        action: &str,
+        _params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        Err(format!(
+            "unknown custom control action: {control_id}.{action}"
+        ))
+    }
+}
+
+/// 汇总应用对外暴露的控制面命令目录（含内置 `app.control.inspect`、`app.control.action` 与业务自定义命令）。
+#[must_use]
+pub fn collect_app_control_commands<A: UnboundApp>(app: &A) -> Vec<ControlCommandSpec> {
+    let mut commands = vec![
+        ControlCommandSpec {
+            name: CONTROL_INSPECT_COMMAND.to_owned(),
+            description: "Inspect custom controls exposed by the application".to_owned(),
+            risk: CommandRisk::ReadOnly,
+            params_schema: serde_json::json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        ControlCommandSpec {
+            name: CONTROL_ACTION_COMMAND.to_owned(),
+            description: "Invoke a semantic action on a custom control exposed by the application"
+                .to_owned(),
+            risk: CommandRisk::Mutating,
+            params_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "control_id": { "type": "string", "description": "Target custom control ID" },
+                    "action": { "type": "string", "description": "Semantic action name" },
+                    "params": { "description": "Optional JSON action parameters" }
+                },
+                "required": ["control_id", "action"]
+            }),
+        },
+    ];
+    for spec in app.control_commands() {
+        if let Some(existing) = commands.iter_mut().find(|c| c.name == spec.name) {
+            *existing = spec;
+        } else {
+            commands.push(spec);
+        }
+    }
+    commands
+}
+
+/// 双轨控制面命令路由器：统一分发内置 `app.control.inspect`、`app.control.action` 与其他 `app.*` 业务命令。
+pub fn dispatch_app_control_command<A: UnboundApp>(
+    app: &mut A,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    match method {
+        CONTROL_INSPECT_COMMAND => serde_json::to_value(app.inspect_controls())
+            .map_err(|err| format!("failed to serialize custom controls: {err}")),
+        CONTROL_ACTION_COMMAND => {
+            let control_id = params
+                .get("control_id")
+                .or_else(|| params.get("controlId"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    String::from(
+                        "app.control.action requires non-empty `control_id` (or `controlId`)",
+                    )
+                })?;
+            let action = params
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| String::from("app.control.action requires non-empty `action`"))?;
+            let action_params = params
+                .get("params")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            app.on_custom_control_action(control_id, action, action_params)
+        }
+        _ => app.on_control_command(method, params),
+    }
+}
+
+#[cfg(any(feature = "control-plane", test))]
+fn sanitize_app_slug(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if ch == '_' {
+            if !out.is_empty() {
+                out.push('_');
+                prev_dash = false;
+            }
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches(|c| c == '-' || c == '_').to_owned()
+}
+
+#[cfg(any(feature = "control-plane", test))]
+fn derive_control_plane_app_name(explicit: Option<&str>, title: &str) -> String {
+    if let Some(name) = explicit {
+        let slug = sanitize_app_slug(name);
+        if !slug.is_empty() {
+            return slug;
+        }
+    }
+    let title_slug = sanitize_app_slug(title);
+    if !title_slug.is_empty() {
+        return title_slug;
+    }
+    if let Some(exe_slug) = std::env::current_exe()
+        .ok()
+        .and_then(|p| {
+            p.file_stem()
+                .and_then(|s| s.to_str())
+                .map(sanitize_app_slug)
+        })
+        .filter(|s| !s.is_empty())
+    {
+        return exe_slug;
+    }
+    String::from("unbound-ui-app")
+}
+
+#[cfg(feature = "control-plane")]
+fn is_control_plane_strict() -> bool {
+    std::env::var("UNBOUND_CONTROL_STRICT").is_ok_and(|v| {
+        let trimmed = v.trim();
+        trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+    })
 }
 
 /// 自绘标题栏几何计算（严格对齐 Win11 `46×32` 贴边三键与最小 `48px` 拖拽区）。
@@ -423,26 +795,64 @@ impl TitleBarRegions {
     /// 按是否展示左侧 16px 应用图标计算标题栏各区域几何。
     #[must_use]
     pub fn compute_with_icon(width: f32, height: f32, show_icon: bool) -> Self {
+        Self::compute_with_buttons(width, height, show_icon, true, true, true)
+    }
+
+    /// 按 [`TitleBarConfig`] 与启动画面状态计算标题栏各区域几何。
+    #[must_use]
+    pub fn compute_for_config(width: f32, config: &TitleBarConfig, splash_showing: bool) -> Self {
+        Self::compute_with_buttons(
+            width,
+            config.height.px(),
+            config.show_icon && !splash_showing,
+            config.show_minimize,
+            config.show_maximize,
+            config.show_close,
+        )
+    }
+
+    /// 按自定义按钮显隐与高度计算标题栏各区域几何（隐藏按钮宽度归零，其余按钮贴齐右缘）。
+    #[must_use]
+    pub fn compute_with_buttons(
+        width: f32,
+        height: f32,
+        show_icon: bool,
+        show_minimize: bool,
+        show_maximize: bool,
+        show_close: bool,
+    ) -> Self {
         let w = width.max(0.0);
         let h = height.max(24.0);
         let bar = Rect::new(0.0, 0.0, w, h);
 
         let btn_w = TITLE_BAR_CAPTION_WIDTH;
-        let close_btn = Rect::new((w - btn_w).max(0.0), 0.0, btn_w.min(w), h);
-        let max_btn = Rect::new(
-            (close_btn.origin.x - btn_w).max(0.0),
-            0.0,
-            btn_w.min(close_btn.origin.x),
-            h,
-        );
-        let min_btn = Rect::new(
-            (max_btn.origin.x - btn_w).max(0.0),
-            0.0,
-            btn_w.min(max_btn.origin.x),
-            h,
-        );
+        let mut cursor_x = w;
+        let close_btn = if show_close {
+            let bx = (cursor_x - btn_w).max(0.0);
+            let bw = (cursor_x - bx).max(0.0);
+            cursor_x = bx;
+            Rect::new(bx, 0.0, bw, h)
+        } else {
+            Rect::new(cursor_x, 0.0, 0.0, h)
+        };
+        let max_btn = if show_maximize {
+            let bx = (cursor_x - btn_w).max(0.0);
+            let bw = (cursor_x - bx).max(0.0);
+            cursor_x = bx;
+            Rect::new(bx, 0.0, bw, h)
+        } else {
+            Rect::new(cursor_x, 0.0, 0.0, h)
+        };
+        let min_btn = if show_minimize {
+            let bx = (cursor_x - btn_w).max(0.0);
+            let bw = (cursor_x - bx).max(0.0);
+            cursor_x = bx;
+            Rect::new(bx, 0.0, bw, h)
+        } else {
+            Rect::new(cursor_x, 0.0, 0.0, h)
+        };
 
-        let caption_total = btn_w * 3.0;
+        let caption_total = (w - cursor_x).max(0.0);
         let drag_w = (w - caption_total)
             .max(TITLE_BAR_MIN_DRAG_WIDTH.min(w))
             .min(w);
@@ -537,11 +947,17 @@ impl Drop for GpuResources {
     }
 }
 
+struct BuiltFrameScene {
+    primitives: Vec<GpuPrimitiveInstance>,
+    transforms: Vec<GpuTransform>,
+    clips: Vec<GpuClipNode>,
+    payloads: Vec<GpuPayload>,
+}
+
 struct RunnerHost<A: UnboundApp> {
     app: A,
     ctx: AppContext,
-    custom_title_bar: bool,
-    show_title_bar_icon: bool,
+    title_bar: TitleBarConfig,
     backdrop_preference: BackdropPreference,
     theme_preference: ThemePreference,
     app_icon: AppIcon,
@@ -565,6 +981,18 @@ struct RunnerHost<A: UnboundApp> {
     scene_generation: u64,
     swapchain_dirty: bool,
     last_title_press: Option<(Instant, Vec2)>,
+    show_control_indicator: bool,
+    last_control_activity: Option<Instant>,
+    #[cfg(feature = "control-plane")]
+    control_indicator_wake_deadline: Option<Instant>,
+    #[cfg(feature = "control-plane")]
+    control_handle: Option<ControlBridgeHandle>,
+    #[cfg(feature = "control-plane")]
+    control_gateway: Option<ControlPlaneGateway>,
+    #[cfg(feature = "control-plane")]
+    fallback_physical_size: (u32, u32),
+    #[cfg(feature = "control-plane")]
+    control_offscreen_size_override: Option<(u32, u32)>,
 }
 
 impl<A: UnboundApp> RunnerHost<A> {
@@ -608,19 +1036,21 @@ impl<A: UnboundApp> RunnerHost<A> {
     }
 
     fn sync_frame_hit_metrics(&self) {
-        if !self.custom_title_bar {
+        if !self.title_bar.enabled {
             return;
         }
-        let regions = TitleBarRegions::compute_with_icon(
+        let regions = TitleBarRegions::compute_for_config(
             self.ctx.viewport.size.x,
-            self.ctx.title_bar_height,
-            self.show_title_bar_icon,
+            &self.title_bar,
+            self.splash.is_showing(),
         );
-        self.frame_metrics.apply_caption_hit_contract(
-            Some(regions.max_btn),
-            self.ctx.scale,
-            self.ctx.scale,
-        );
+        let max_rect = if self.title_bar.show_maximize && regions.max_btn.size.x > 0.0 {
+            Some(regions.max_btn)
+        } else {
+            None
+        };
+        self.frame_metrics
+            .apply_caption_hit_contract(max_rect, self.ctx.scale, self.ctx.scale);
     }
 
     fn spawn_splash_wake_timer(&mut self) {
@@ -716,11 +1146,12 @@ impl<A: UnboundApp> RunnerHost<A> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn draw_title_bar(
         ctx: &AppContext,
         app: &A,
-        show_title_bar_icon: bool,
+        title_bar: &TitleBarConfig,
+        theme_lut: &ThemeLut,
         title_icon_slot: Option<u32>,
         hovered_caption: Option<TitleBarHit>,
         pressed_caption: Option<TitleBarHit>,
@@ -728,14 +1159,13 @@ impl<A: UnboundApp> RunnerHost<A> {
         splash_showing: bool,
         canvas: &mut UiCanvas<'_>,
     ) {
-        let regions = TitleBarRegions::compute_with_icon(
-            ctx.viewport.size.x,
-            ctx.title_bar_height,
-            show_title_bar_icon && !splash_showing,
-        );
+        let regions =
+            TitleBarRegions::compute_for_config(ctx.viewport.size.x, title_bar, splash_showing);
+        let transparent = title_bar.resolve_transparent(ctx.backdrop_active);
         let chrome = TitleBarChrome::new(ctx.window_focused)
-            .transparent_background(ctx.backdrop_active)
-            .show_bottom_divider(!ctx.backdrop_active && !splash_showing);
+            .transparent_background(transparent)
+            .show_bottom_divider(!transparent && !splash_showing)
+            .with_theme_lut(theme_lut);
         let chrome_out = {
             let mut text_ctx = canvas.text_ctx();
             chrome.emit_laid_out(
@@ -756,7 +1186,12 @@ impl<A: UnboundApp> RunnerHost<A> {
                 text_x = icon_rect.max().x + TITLE_BAR_ICON_GAP;
             }
 
-            let text_right = regions.min_btn.origin.x - 12.0;
+            let caption_left = [regions.min_btn, regions.max_btn, regions.close_btn]
+                .into_iter()
+                .filter(|r| r.size.x > 0.0)
+                .map(|r| r.origin.x)
+                .fold(regions.bar.size.x, f32::min);
+            let text_right = (caption_left - 12.0).max(0.0);
             let avail_w = (text_right - text_x).max(0.0);
             if avail_w > 16.0 {
                 let title_color = if ctx.window_focused {
@@ -765,7 +1200,12 @@ impl<A: UnboundApp> RunnerHost<A> {
                     Token::TEXT_DISABLED
                 };
                 let title = app.title();
-                let subtitle = app.subtitle();
+                let app_sub = app.subtitle();
+                let subtitle = if !app_sub.is_empty() {
+                    app_sub
+                } else {
+                    title_bar.subtitle.as_deref().unwrap_or("")
+                };
                 let combined = if subtitle.is_empty() {
                     title.to_owned()
                 } else {
@@ -776,7 +1216,7 @@ impl<A: UnboundApp> RunnerHost<A> {
             }
         }
 
-        // 三枚独立 46×32 贴边窗口控制按钮（逐键独立 hover / press 状态）。
+        // 按配置显隐绘制贴边窗口控制按钮（逐键独立 hover / press 状态）。
         let buttons = [
             (
                 TITLE_BAR_MINIMIZE_ID,
@@ -801,6 +1241,9 @@ impl<A: UnboundApp> RunnerHost<A> {
         ];
 
         for (node_id, rect, kind, hit_kind) in buttons {
+            if rect.size.x <= 0.0 {
+                continue;
+            }
             let btn =
                 WindowCaptionButton::new(kind, regions.bar.size.y).focused(ctx.window_focused);
             let phase = if pressed_caption == Some(hit_kind) {
@@ -821,10 +1264,377 @@ impl<A: UnboundApp> RunnerHost<A> {
             canvas.widget(out);
         }
     }
+
+    fn build_frame_scene(&mut self, now: Instant, window_maximized: bool) -> BuiltFrameScene {
+        let scale = self.ctx.scale;
+        let splash_phase = self.splash.phase();
+        let splash_showing = matches!(splash_phase, SplashPhase::Showing);
+        let is_dark = self.ctx.theme == ThemeKind::Dark;
+        let active_splash_slot = if is_dark {
+            self.splash_icon_dark_slot.or(self.splash_icon_slot)
+        } else {
+            self.splash_icon_slot
+        };
+        let active_title_slot = if is_dark {
+            self.title_icon_dark_slot.or(self.title_icon_slot)
+        } else {
+            self.title_icon_slot
+        };
+        let splash_frame = self.splash.frame_snapshot(now, active_splash_slot);
+        self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
+        self.icon_atlas.begin_frame(self.icon_frame_counter);
+        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale);
+
+        match splash_phase {
+            SplashPhase::Showing => {
+                let custom = self.app.draw_splash(&self.ctx, &splash_frame, &mut canvas);
+                if !custom {
+                    Self::draw_default_splash(
+                        &self.ctx,
+                        self.splash.config(),
+                        &splash_frame,
+                        &mut canvas,
+                    );
+                }
+            }
+            SplashPhase::FadingOut => {
+                self.app.draw(&self.ctx, &mut canvas);
+                let custom = self.app.draw_splash(&self.ctx, &splash_frame, &mut canvas);
+                if !custom {
+                    Self::draw_default_splash(
+                        &self.ctx,
+                        self.splash.config(),
+                        &splash_frame,
+                        &mut canvas,
+                    );
+                }
+            }
+            SplashPhase::Done => {
+                self.app.draw(&self.ctx, &mut canvas);
+            }
+        }
+
+        if self.title_bar.enabled {
+            let theme_lut = ThemeLut::from_palette(self.theme_set.palette(self.ctx.theme));
+            Self::draw_title_bar(
+                &self.ctx,
+                &self.app,
+                &self.title_bar,
+                &theme_lut,
+                active_title_slot,
+                self.hovered_caption,
+                self.pressed_caption,
+                window_maximized,
+                splash_showing,
+                &mut canvas,
+            );
+        }
+
+        if is_control_indicator_visible(
+            self.show_control_indicator,
+            self.last_control_activity,
+            now,
+        ) {
+            Self::draw_control_plane_badge(&self.ctx, &mut canvas);
+        }
+
+        BuiltFrameScene {
+            primitives: canvas.primitives,
+            transforms: canvas.transforms,
+            clips: canvas.clips,
+            payloads: canvas.payloads,
+        }
+    }
+
+    fn draw_control_plane_badge(ctx: &AppContext, canvas: &mut UiCanvas<'_>) {
+        let vp = ctx.viewport;
+        let pill_w = 54.0_f32;
+        let pill_h = 22.0_f32;
+        let margin = 12.0_f32;
+        if vp.size.x < pill_w + margin || vp.size.y < pill_h + margin {
+            return;
+        }
+        let pill_x = vp.origin.x + (vp.size.x - pill_w - margin).max(0.0);
+        let pill_y = vp.origin.y + (vp.size.y - pill_h - margin).max(0.0);
+        let pill_rect = Rect::new(pill_x, pill_y, pill_w, pill_h);
+        canvas.outlined(
+            pill_rect,
+            pill_h * 0.5,
+            Token::SURFACE_RAISED,
+            Token::CARD_BORDER,
+            1.0,
+        );
+
+        let dot = 6.0_f32;
+        let dot_x = pill_x + 9.0;
+        let dot_y = pill_y + (pill_h - dot) * 0.5;
+        let dot_rect = Rect::new(dot_x, dot_y, dot, dot);
+        canvas.rect(dot_rect, dot * 0.5, Token::ACCENT);
+
+        let label_x = dot_x + dot + 6.0;
+        let label_w = (pill_x + pill_w - label_x - 6.0).max(0.0);
+        let label_rect = Rect::new(label_x, pill_y, label_w, pill_h);
+        canvas.text_elided(label_rect, "CTL", 11.0, Token::TEXT_SECONDARY);
+    }
+
+    #[cfg(feature = "control-plane")]
+    fn sync_control_window_summary(&self, width: u32, height: u32) {
+        if let Some(gw) = self.control_gateway.as_ref() {
+            gw.update_window(WindowSummary {
+                id: MAIN_WINDOW_ID,
+                title: self.app.title().to_owned(),
+                is_main: true,
+                is_focused: self.ctx.window_focused,
+                width,
+                height,
+            });
+        }
+    }
+
+    /// 复用 `Renderer` 内置独立 `RenderTarget` 按需离屏渲染并回读 RGBA8 像素（完全不依赖 Swapchain）。
+    #[cfg(all(feature = "control-plane", feature = "offscreen"))]
+    fn capture_offscreen_rgba(
+        &mut self,
+        window: &NativeWindow,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        if self.gpu.is_none() {
+            return Err(String::from(
+                "offscreen screenshot renderer is not initialized",
+            ));
+        }
+        let size = window.inner_size();
+        let (w, h) = if let Some((ow, oh)) = self.control_offscreen_size_override {
+            (ow.max(1), oh.max(1))
+        } else if size.width > 0 && size.height > 0 {
+            self.fallback_physical_size = (size.width, size.height);
+            (size.width, size.height)
+        } else if self.fallback_physical_size.0 > 0 && self.fallback_physical_size.1 > 0 {
+            self.fallback_physical_size
+        } else {
+            (1120, 720)
+        };
+
+        let scale = self.ctx.scale.max(0.5);
+        let saved_viewport = self.ctx.viewport;
+        if self.ctx.viewport.size.x <= 0.0 || self.ctx.viewport.size.y <= 0.0 {
+            self.ctx.viewport = Rect::new(0.0, 0.0, w as f32 / scale, h as f32 / scale);
+        }
+
+        if self.ctx.theme_dirty {
+            if let Some(renderer) = self.gpu.as_mut().and_then(|g| g.renderer.as_mut()) {
+                let lut = ThemeLut::from_palette(self.theme_set.palette(self.ctx.theme));
+                if let Err(err) = renderer.write_theme_lut(&lut) {
+                    eprintln!("warning: failed to write theme LUT before offscreen capture: {err}");
+                }
+                self.ctx.theme_dirty = false;
+            }
+        }
+
+        let scene_data = self.build_frame_scene(Instant::now(), window.is_maximized());
+        self.upload_pending_glyphs();
+        self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
+
+        let result = {
+            let Some(renderer) = self.gpu.as_mut().and_then(|g| g.renderer.as_mut()) else {
+                if saved_viewport.size.x > 0.0 && saved_viewport.size.y > 0.0 {
+                    self.ctx.viewport = saved_viewport;
+                }
+                return Err(String::from(
+                    "offscreen screenshot renderer is not initialized",
+                ));
+            };
+            renderer
+                .resize(w, h)
+                .map_err(|err| format!("offscreen renderer resize failed: {err}"))?;
+            let upload = SceneUpload {
+                primitives: &scene_data.primitives,
+                transforms: &scene_data.transforms,
+                clips: &scene_data.clips,
+                payloads: &scene_data.payloads,
+                generation: self.scene_generation,
+                camera: Camera::ui((w as f32, h as f32), scale),
+                key_prefix: (PassLayer::Ui as u64) << 56,
+                dirty_ranges: &[],
+                aux_changed: true,
+                backdrops: &[],
+                canvas_camera: None,
+                canvas_primitive_count: 0,
+            };
+            renderer
+                .render(&upload)
+                .map_err(|err| format!("offscreen render failed: {err}"))?;
+            let mut rgba = renderer
+                .read_pixels()
+                .map_err(|err| format!("offscreen read_pixels failed: {err}"))?;
+            for px in rgba.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            Ok((w, h, rgba))
+        };
+
+        if saved_viewport.size.x > 0.0 && saved_viewport.size.y > 0.0 {
+            self.ctx.viewport = saved_viewport;
+        }
+        result
+    }
+
+    #[cfg(feature = "control-plane")]
+    fn schedule_control_indicator_expiry(&mut self, now: Instant, delay: Duration) {
+        if !self.show_control_indicator || delay.is_zero() {
+            return;
+        }
+        if self
+            .control_indicator_wake_deadline
+            .is_some_and(|deadline| deadline > now)
+        {
+            return;
+        }
+        self.control_indicator_wake_deadline = Some(now + delay);
+        let sleep_delay = delay.saturating_add(Duration::from_millis(16));
+        let wake = self.ctx.wake.clone();
+        let _ = std::thread::Builder::new()
+            .name(String::from("unbound-ctl-badge-timer"))
+            .spawn(move || {
+                std::thread::sleep(sleep_delay);
+                wake.wake();
+            });
+    }
+
+    #[cfg(feature = "control-plane")]
+    fn drain_control_plane(&mut self, state: &mut PlatformState, window: &NativeWindow) {
+        let Some(handle) = self.control_handle.take() else {
+            return;
+        };
+        let mut step_repro = Vec::new();
+        let (drained, mutated) = {
+            let mut facade = RunnerFacadeHost {
+                runner: self,
+                window,
+                mutated: false,
+            };
+            let drained = handle.drain_facade(MAIN_WINDOW_ID, &mut facade, Some(&mut step_repro));
+            (drained, facade.mutated)
+        };
+        self.control_handle = Some(handle);
+        if let Some(gw) = self.control_gateway.as_ref() {
+            gw.record_repro_steps(step_repro);
+        }
+        if drained > 0 {
+            let now = Instant::now();
+            self.last_control_activity = Some(now);
+            self.schedule_control_indicator_expiry(now, CONTROL_INDICATOR_TTL);
+        }
+        if mutated || (drained > 0 && self.show_control_indicator) {
+            self.ctx.dirty = true;
+            state.pacer.request_immediate(Instant::now());
+            window.request_redraw();
+        }
+    }
+}
+
+#[cfg(feature = "control-plane")]
+struct RunnerFacadeHost<'a, A: UnboundApp> {
+    runner: &'a mut RunnerHost<A>,
+    window: &'a NativeWindow,
+    mutated: bool,
+}
+
+#[cfg(feature = "control-plane")]
+impl<A: UnboundApp> FacadeControlHost for RunnerFacadeHost<'_, A> {
+    fn viewport_logical(&self) -> [f32; 2] {
+        [
+            self.runner.ctx.viewport.size.x,
+            self.runner.ctx.viewport.size.y,
+        ]
+    }
+
+    fn viewport_physical(&self) -> [u32; 2] {
+        if let Some((w, h)) = self.runner.control_offscreen_size_override {
+            return [w.max(1), h.max(1)];
+        }
+        let size = self.window.inner_size();
+        if size.width > 0 && size.height > 0 {
+            [size.width, size.height]
+        } else {
+            [
+                self.runner.fallback_physical_size.0,
+                self.runner.fallback_physical_size.1,
+            ]
+        }
+    }
+
+    fn scale_factor(&self) -> f32 {
+        self.runner.ctx.scale
+    }
+
+    fn cursor_position(&self) -> [f32; 2] {
+        [self.runner.ctx.cursor.x, self.runner.ctx.cursor.y]
+    }
+
+    fn call_extension(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let result = dispatch_app_control_command(&mut self.runner.app, method, params)?;
+        if method != CONTROL_INSPECT_COMMAND {
+            self.mutated = true;
+        }
+        Ok(result)
+    }
+
+    fn capture_screenshot(&mut self) -> Result<(u32, u32, Vec<u8>), String> {
+        #[cfg(feature = "offscreen")]
+        {
+            self.runner.capture_offscreen_rgba(self.window)
+        }
+        #[cfg(not(feature = "offscreen"))]
+        {
+            Err(String::from(
+                "offscreen screenshot readback requires the `offscreen` feature",
+            ))
+        }
+    }
+
+    fn resize(&mut self, request: ResizeRequest) -> Result<ResizeOutcome, String> {
+        let sf = request
+            .scale_factor
+            .unwrap_or(self.runner.ctx.scale)
+            .clamp(0.5, 4.0);
+        let phys_w = ((request.width as f32) * sf).round().max(1.0) as u32;
+        let phys_h = ((request.height as f32) * sf).round().max(1.0) as u32;
+        self.runner.ctx.scale = sf;
+        self.runner.ctx.viewport = Rect::new(0.0, 0.0, request.width as f32, request.height as f32);
+        self.runner.fallback_physical_size = (phys_w, phys_h);
+        self.runner.control_offscreen_size_override = Some((phys_w, phys_h));
+        self.runner.sync_frame_hit_metrics();
+        self.runner.swapchain_dirty = true;
+        self.runner.sync_control_window_summary(phys_w, phys_h);
+        self.mutated = true;
+        Ok(ResizeOutcome {
+            ok: true,
+            logical_size: [request.width as f32, request.height as f32],
+            physical_size: [phys_w, phys_h],
+            scale_factor: sf,
+            settled_frames: u32::from(request.settle),
+        })
+    }
+
+    fn hover_raw(&mut self, x: f32, y: f32) {
+        self.runner.ctx.cursor = Vec2::new(x, y);
+        if !self.runner.splash.is_showing() {
+            self.runner.app.on_pointer_move(&mut self.runner.ctx, x, y);
+        }
+        self.mutated = true;
+    }
 }
 
 impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
+        #[cfg(feature = "control-plane")]
+        if let Some(gateway) = self.control_gateway.as_ref() {
+            gateway.set_waker(Arc::clone(&waker));
+        }
         self.ctx.wake.set(waker);
         self.app.attach_wakeup(self.ctx.wake.clone());
         self.app.attach_startup(self.startup_handle.clone());
@@ -835,7 +1645,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             return;
         }
 
-        if self.custom_title_bar {
+        if self.title_bar.enabled {
             let _ = window.install_custom_frame(Arc::clone(&self.frame_metrics));
         }
 
@@ -893,6 +1703,12 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 
         let size = window.inner_size();
         let (width, height) = (size.width.max(1), size.height.max(1));
+        #[cfg(feature = "control-plane")]
+        {
+            self.fallback_physical_size = (width, height);
+            self.control_offscreen_size_override = None;
+            self.sync_control_window_summary(width, height);
+        }
         self.ctx.scale = (window.scale_factor() as f32).max(0.5);
         self.ctx.viewport = Rect::new(
             0.0,
@@ -1072,6 +1888,12 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                         extent.width as f32 / self.ctx.scale,
                         extent.height as f32 / self.ctx.scale,
                     );
+                    #[cfg(feature = "control-plane")]
+                    {
+                        self.fallback_physical_size = (extent.width, extent.height);
+                        self.control_offscreen_size_override = None;
+                        self.sync_control_window_summary(extent.width, extent.height);
+                    }
                     self.sync_frame_hit_metrics();
                     self.swapchain_dirty = true;
                     self.ctx.dirty = true;
@@ -1103,6 +1925,16 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     if !focused {
                         self.hovered_caption = None;
                         self.pressed_caption = None;
+                    }
+                    #[cfg(feature = "control-plane")]
+                    {
+                        let (w, h) = self.fallback_physical_size;
+                        self.sync_control_window_summary(w, h);
+                        if focused {
+                            if let Some(gw) = self.control_gateway.as_ref() {
+                                gw.set_focused_window(MAIN_WINDOW_ID);
+                            }
+                        }
                     }
                     self.ctx.dirty = true;
                     state.pacer.request_immediate(Instant::now());
@@ -1162,11 +1994,11 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 self.ctx.cursor = pos;
 
                 let mut caption_changed = false;
-                if self.custom_title_bar {
-                    let regions = TitleBarRegions::compute_with_icon(
+                if self.title_bar.enabled {
+                    let regions = TitleBarRegions::compute_for_config(
                         self.ctx.viewport.size.x,
-                        self.ctx.title_bar_height,
-                        self.show_title_bar_icon && !self.splash.is_showing(),
+                        &self.title_bar,
+                        self.splash.is_showing(),
                     );
                     let new_hover = hit_test_title_bar(regions, pos.x, pos.y)
                         .filter(|hit| hit.is_caption_button());
@@ -1189,14 +2021,33 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             }
             PlatformEvent::MouseInput {
                 state: ButtonState::Pressed,
+                button: MouseButton::Right,
+            } => {
+                let pos = self.ctx.cursor;
+                if self.title_bar.enabled {
+                    let regions = TitleBarRegions::compute_for_config(
+                        self.ctx.viewport.size.x,
+                        &self.title_bar,
+                        self.splash.is_showing(),
+                    );
+                    if hit_test_title_bar(regions, pos.x, pos.y) == Some(TitleBarHit::Drag) {
+                        let scale = self.ctx.scale.max(1.0);
+                        window.show_system_menu(Some((pos.x / scale, pos.y / scale)));
+                        return Flow::Continue;
+                    }
+                }
+                Flow::Continue
+            }
+            PlatformEvent::MouseInput {
+                state: ButtonState::Pressed,
                 button: MouseButton::Left,
             } => {
                 let pos = self.ctx.cursor;
-                if self.custom_title_bar {
-                    let regions = TitleBarRegions::compute_with_icon(
+                if self.title_bar.enabled {
+                    let regions = TitleBarRegions::compute_for_config(
                         self.ctx.viewport.size.x,
-                        self.ctx.title_bar_height,
-                        self.show_title_bar_icon && !self.splash.is_showing(),
+                        &self.title_bar,
+                        self.splash.is_showing(),
                     );
                     if let Some(hit) = hit_test_title_bar(regions, pos.x, pos.y) {
                         match hit {
@@ -1211,8 +2062,8 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                             }
                             TitleBarHit::Drag => {
                                 let now = Instant::now();
-                                let is_double =
-                                    self.last_title_press.is_some_and(|(prev_t, prev_p)| {
+                                let is_double = self.title_bar.show_maximize
+                                    && self.last_title_press.is_some_and(|(prev_t, prev_p)| {
                                         now.duration_since(prev_t) <= Duration::from_millis(400)
                                             && (pos - prev_p).length() <= 6.0
                                     });
@@ -1248,10 +2099,10 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 if let Some(pressed) = self.pressed_caption.take() {
                     self.ctx.dirty = true;
                     let pos = self.ctx.cursor;
-                    let regions = TitleBarRegions::compute_with_icon(
+                    let regions = TitleBarRegions::compute_for_config(
                         self.ctx.viewport.size.x,
-                        self.ctx.title_bar_height,
-                        self.show_title_bar_icon && !self.splash.is_showing(),
+                        &self.title_bar,
+                        self.splash.is_showing(),
                     );
                     let released_hit = hit_test_title_bar(regions, pos.x, pos.y);
                     if released_hit == Some(pressed) {
@@ -1282,10 +2133,32 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             }
         }
 
+        // 优先排空控制面通道请求（含最小化、零尺寸或静止零功耗状态，确保离屏截图与命令永不阻塞）。
+        #[cfg(feature = "control-plane")]
+        self.drain_control_plane(state, window);
+
         // 让应用同步检查后台线程推送的脏状态（非阻塞）。
         self.app.poll_updates(&mut self.ctx);
 
         let now = Instant::now();
+        if let Some(last_at) = self.last_control_activity {
+            if !is_control_indicator_visible(self.show_control_indicator, Some(last_at), now) {
+                self.last_control_activity = None;
+                #[cfg(feature = "control-plane")]
+                {
+                    self.control_indicator_wake_deadline = None;
+                }
+                if self.show_control_indicator {
+                    self.ctx.dirty = true;
+                }
+            }
+            #[cfg(feature = "control-plane")]
+            if let Some(active_at) = self.last_control_activity {
+                let remaining =
+                    CONTROL_INDICATOR_TTL.saturating_sub(now.saturating_duration_since(active_at));
+                self.schedule_control_indicator_expiry(now, remaining);
+            }
+        }
         let splash_tick = self.splash.tick(
             now,
             self.startup_handle.is_ready(),
@@ -1357,71 +2230,15 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 
         // 在借用 GPU 之前构建本帧场景并光栅化所需字形。
         let scale = self.ctx.scale;
-        let splash_phase = self.splash.phase();
-        let splash_showing = matches!(splash_phase, SplashPhase::Showing);
-        let is_dark = self.ctx.theme == ThemeKind::Dark;
-        let active_splash_slot = if is_dark {
-            self.splash_icon_dark_slot.or(self.splash_icon_slot)
-        } else {
-            self.splash_icon_slot
-        };
-        let active_title_slot = if is_dark {
-            self.title_icon_dark_slot.or(self.title_icon_slot)
-        } else {
-            self.title_icon_slot
-        };
-        let splash_frame = self.splash.frame_snapshot(now, active_splash_slot);
-        self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
-        self.icon_atlas.begin_frame(self.icon_frame_counter);
-        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale);
-
-        match splash_phase {
-            SplashPhase::Showing => {
-                let custom = self.app.draw_splash(&self.ctx, &splash_frame, &mut canvas);
-                if !custom {
-                    Self::draw_default_splash(
-                        &self.ctx,
-                        self.splash.config(),
-                        &splash_frame,
-                        &mut canvas,
-                    );
-                }
-            }
-            SplashPhase::FadingOut => {
-                self.app.draw(&self.ctx, &mut canvas);
-                let custom = self.app.draw_splash(&self.ctx, &splash_frame, &mut canvas);
-                if !custom {
-                    Self::draw_default_splash(
-                        &self.ctx,
-                        self.splash.config(),
-                        &splash_frame,
-                        &mut canvas,
-                    );
-                }
-            }
-            SplashPhase::Done => {
-                self.app.draw(&self.ctx, &mut canvas);
-            }
+        let BuiltFrameScene {
+            primitives,
+            transforms,
+            clips,
+            payloads,
+        } = self.build_frame_scene(now, window.is_maximized());
+        if self.title_bar.enabled {
+            self.sync_frame_hit_metrics();
         }
-
-        if self.custom_title_bar {
-            Self::draw_title_bar(
-                &self.ctx,
-                &self.app,
-                self.show_title_bar_icon,
-                active_title_slot,
-                self.hovered_caption,
-                self.pressed_caption,
-                window.is_maximized(),
-                splash_showing,
-                &mut canvas,
-            );
-        }
-
-        let primitives = canvas.primitives;
-        let transforms = canvas.transforms;
-        let clips = canvas.clips;
-        let payloads = canvas.payloads;
 
         // 批量上传新光栅化的字形到 GPU AtlasSet。
         self.upload_pending_glyphs();
@@ -1532,12 +2349,85 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
     );
     let wants_backdrop = config.backdrop.to_window_backdrop();
 
+    let mut title_bar = config.title_bar;
+    if !config.custom_title_bar {
+        title_bar.enabled = false;
+    }
+    if !config.show_title_bar_icon {
+        title_bar.show_icon = false;
+    }
+
+    #[cfg(feature = "control-plane")]
+    let (control_gateway, control_handle) = {
+        let no_auth = std::env::var("UNBOUND_CTL_NO_AUTH")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let offscreen = std::env::var("UNBOUND_OFFSCREEN")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let enable_http = std::env::var("UNBOUND_CTL_HTTP").is_ok_and(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        });
+        let transport = if enable_http {
+            match config.control_plane_transport {
+                ControlPlaneTransport::LoopbackHttp => ControlPlaneTransport::LoopbackHttp,
+                ControlPlaneTransport::LocalIpc | ControlPlaneTransport::Dual => {
+                    ControlPlaneTransport::Dual
+                }
+            }
+        } else {
+            config.control_plane_transport
+        };
+        let runtime_dir = std::env::var("UNBOUND_RUNTIME_DIR")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from);
+        let ctl_cfg = ControlPlaneConfig {
+            policy: config.control_plane_policy,
+            transport,
+            no_auth,
+            app_name: derive_control_plane_app_name(
+                config.control_plane_app_name.as_deref(),
+                &config.title,
+            ),
+            runtime_dir,
+            headless: false,
+            offscreen,
+            allow_test_injectors: cfg!(debug_assertions),
+        };
+        if ctl_cfg.should_enable_from_env_only() {
+            match ControlPlaneGateway::start(ctl_cfg) {
+                Ok(gateway) => {
+                    gateway.register_custom_commands(collect_app_control_commands(&app));
+                    let handle = gateway.register_window(WindowSummary {
+                        id: MAIN_WINDOW_ID,
+                        title: config.title.clone(),
+                        is_main: true,
+                        is_focused: true,
+                        width: config.width,
+                        height: config.height,
+                    });
+                    (Some(gateway), Some(handle))
+                }
+                Err(err) => {
+                    if is_control_plane_strict() {
+                        return Err(format!("failed to start control plane gateway: {err}"));
+                    }
+                    eprintln!("warning: control plane gateway failed to start (bypassed): {err}");
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        }
+    };
+
     let win_cfg = WindowConfig {
         title: config.title,
         width: config.width,
         height: config.height,
         resizable: true,
-        decorations: !config.custom_title_bar,
+        decorations: !title_bar.enabled,
         min_width: config.min_width,
         min_height: config.min_height,
         // 零白屏首帧保护：初始隐藏窗口，待 DWM 属性设置与首帧呈现完成后自动显示。
@@ -1558,11 +2448,7 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
     let window =
         PlatformWindow::new(&win_cfg).map_err(|err| format!("failed to open window: {err}"))?;
 
-    let title_bar_height = if config.custom_title_bar {
-        DEFAULT_TITLE_BAR_HEIGHT
-    } else {
-        0.0
-    };
+    let title_bar_height = title_bar.resolved_height();
     let wake = WakeHandle::new();
     let startup_handle = StartupHandle::new(wake.clone());
     let init_error = Arc::new(Mutex::new(None));
@@ -1583,8 +2469,7 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
             animation_requested: false,
             wake,
         },
-        custom_title_bar: config.custom_title_bar,
-        show_title_bar_icon: config.show_title_bar_icon,
+        title_bar,
         backdrop_preference: config.backdrop,
         theme_preference: config.theme_preference,
         app_icon: resolved_icon,
@@ -1608,6 +2493,18 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         scene_generation: 0,
         swapchain_dirty: false,
         last_title_press: None,
+        show_control_indicator: config.show_control_indicator,
+        last_control_activity: None,
+        #[cfg(feature = "control-plane")]
+        control_indicator_wake_deadline: None,
+        #[cfg(feature = "control-plane")]
+        control_handle,
+        #[cfg(feature = "control-plane")]
+        control_gateway,
+        #[cfg(feature = "control-plane")]
+        fallback_physical_size: (config.width.max(1), config.height.max(1)),
+        #[cfg(feature = "control-plane")]
+        control_offscreen_size_override: None,
     };
 
     window
@@ -1699,5 +2596,243 @@ mod tests {
             Some(WindowBackdropMaterial::Transparent)
         );
         assert_eq!(BackdropPreference::None.to_window_backdrop(), None);
+    }
+
+    #[test]
+    fn title_bar_config_defaults_and_builders() {
+        let default_cfg = TitleBarConfig::default();
+        assert!(default_cfg.enabled);
+        assert_eq!(default_cfg.height, TitleBarHeight::Compact);
+        assert!(default_cfg.show_icon);
+        assert!(default_cfg.subtitle.is_none());
+        assert!(default_cfg.show_minimize);
+        assert!(default_cfg.show_maximize);
+        assert!(default_cfg.show_close);
+        assert_eq!(default_cfg.backdrop_mode, TitleBarBackdropMode::Auto);
+        assert_eq!(default_cfg.resolved_height(), 32.0);
+        assert!(default_cfg.resolve_transparent(true));
+        assert!(!default_cfg.resolve_transparent(false));
+
+        let custom_cfg = TitleBarConfig::new()
+            .height(TitleBarHeight::Tall)
+            .subtitle("Workspace Preview")
+            .show_icon(false)
+            .show_minimize(false)
+            .show_maximize(false)
+            .show_close(true)
+            .backdrop_mode(TitleBarBackdropMode::SolidSurface);
+        assert_eq!(custom_cfg.height, TitleBarHeight::Tall);
+        assert_eq!(custom_cfg.subtitle.as_deref(), Some("Workspace Preview"));
+        assert!(!custom_cfg.show_icon);
+        assert!(!custom_cfg.show_minimize);
+        assert!(!custom_cfg.show_maximize);
+        assert!(custom_cfg.show_close);
+        assert_eq!(custom_cfg.resolved_height(), 48.0);
+        assert!(!custom_cfg.resolve_transparent(true));
+
+        let disabled_cfg = TitleBarConfig::new().enabled(false);
+        assert_eq!(disabled_cfg.resolved_height(), 0.0);
+    }
+
+    #[test]
+    fn title_bar_regions_respect_button_visibility_and_height() {
+        let cfg = TitleBarConfig::new()
+            .height(TitleBarHeight::Tall)
+            .show_maximize(false);
+        let regions = TitleBarRegions::compute_for_config(1000.0, &cfg, false);
+        assert_eq!(regions.bar.size.y, 48.0);
+        assert_eq!(regions.close_btn, Rect::new(954.0, 0.0, 46.0, 48.0));
+        assert_eq!(regions.max_btn.size.x, 0.0);
+        assert_eq!(regions.min_btn, Rect::new(908.0, 0.0, 46.0, 48.0));
+        assert_eq!(regions.drag.size.x, 908.0);
+        assert_eq!(
+            hit_test_title_bar(regions, 930.0, 24.0),
+            Some(TitleBarHit::Minimize)
+        );
+        assert_eq!(
+            hit_test_title_bar(regions, 970.0, 24.0),
+            Some(TitleBarHit::Close)
+        );
+        assert_eq!(
+            hit_test_title_bar(regions, 500.0, 24.0),
+            Some(TitleBarHit::Drag)
+        );
+
+        let close_only = TitleBarConfig::new()
+            .height(TitleBarHeight::Custom(40.0))
+            .show_minimize(false)
+            .show_maximize(false)
+            .show_close(true);
+        let close_regions = TitleBarRegions::compute_for_config(800.0, &close_only, false);
+        assert_eq!(close_regions.bar.size.y, 40.0);
+        assert_eq!(close_regions.close_btn, Rect::new(754.0, 0.0, 46.0, 40.0));
+        assert_eq!(close_regions.max_btn.size.x, 0.0);
+        assert_eq!(close_regions.min_btn.size.x, 0.0);
+        assert_eq!(close_regions.drag.size.x, 754.0);
+    }
+
+    #[test]
+    fn app_config_defaults_enable_control_plane_and_support_builders() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.control_plane_policy, ControlPlanePolicy::Enabled);
+        assert!(cfg.control_plane_app_name.is_none());
+
+        let auto_cfg = AppConfig::default()
+            .with_control_plane_policy(ControlPlanePolicy::Auto)
+            .with_control_plane_app_name("Demo Studio");
+        assert_eq!(auto_cfg.control_plane_policy, ControlPlanePolicy::Auto);
+        assert_eq!(
+            auto_cfg.control_plane_app_name.as_deref(),
+            Some("Demo Studio")
+        );
+
+        let disabled_cfg = AppConfig::default().disable_control_plane();
+        assert_eq!(
+            disabled_cfg.control_plane_policy,
+            ControlPlanePolicy::Disabled
+        );
+    }
+
+    #[test]
+    fn control_plane_app_name_derives_valid_slug() {
+        assert_eq!(
+            derive_control_plane_app_name(Some("My Custom App!"), "Ignored"),
+            "my-custom-app"
+        );
+        assert_eq!(
+            derive_control_plane_app_name(None, "Hello Unbound UI"),
+            "hello-unbound-ui"
+        );
+        assert_eq!(
+            derive_control_plane_app_name(Some("   "), "Tool_v2.0"),
+            "tool_v2-0"
+        );
+    }
+
+    struct TestControlApp {
+        counter: i64,
+        last_action: Option<String>,
+    }
+
+    impl UnboundApp for TestControlApp {
+        fn title(&self) -> &str {
+            "Test Control App"
+        }
+
+        fn draw(&mut self, _ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {}
+
+        fn control_commands(&self) -> Vec<ControlCommandSpec> {
+            vec![ControlCommandSpec {
+                name: String::from("app.increment"),
+                description: String::from("Increment counter"),
+                risk: CommandRisk::Mutating,
+                params_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": { "delta": { "type": "integer" } }
+                }),
+            }]
+        }
+
+        fn on_control_command(
+            &mut self,
+            method: &str,
+            params: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            if method == "app.increment" {
+                let delta = params
+                    .get("delta")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(1);
+                self.counter += delta;
+                Ok(serde_json::json!({ "counter": self.counter }))
+            } else {
+                Err(format!("unknown control command: {method}"))
+            }
+        }
+
+        fn inspect_controls(&self) -> Vec<CustomControlInfo> {
+            vec![CustomControlInfo {
+                control_id: String::from("main-canvas"),
+                role: String::from("canvas"),
+                label: String::from("Main Canvas"),
+                state: serde_json::json!({ "counter": self.counter }),
+                actions: vec![String::from("reset"), String::from("zoom")],
+            }]
+        }
+
+        fn on_custom_control_action(
+            &mut self,
+            control_id: &str,
+            action: &str,
+            params: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            if control_id == "main-canvas" && action == "reset" {
+                self.counter = 0;
+                self.last_action = Some(format!("{control_id}.{action}:{params}"));
+                Ok(serde_json::json!({ "ok": true, "counter": self.counter }))
+            } else {
+                Err(format!(
+                    "unknown custom control action: {control_id}.{action}"
+                ))
+            }
+        }
+    }
+
+    #[test]
+    fn dual_track_control_command_collection_and_dispatch() {
+        let mut app = TestControlApp {
+            counter: 3,
+            last_action: None,
+        };
+
+        let cmds = collect_app_control_commands(&app);
+        assert!(cmds.iter().any(|c| c.name == CONTROL_INSPECT_COMMAND));
+        assert!(cmds.iter().any(|c| c.name == CONTROL_ACTION_COMMAND));
+        assert!(cmds.iter().any(|c| c.name == "app.increment"));
+
+        let inc = dispatch_app_control_command(
+            &mut app,
+            "app.increment",
+            serde_json::json!({ "delta": 4 }),
+        )
+        .expect("app.increment should succeed");
+        assert_eq!(inc["counter"], 7);
+
+        let inspected = dispatch_app_control_command(
+            &mut app,
+            CONTROL_INSPECT_COMMAND,
+            serde_json::Value::Null,
+        )
+        .expect("app.control.inspect should succeed");
+        let list = inspected.as_array().expect("controls should be an array");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["controlId"], "main-canvas");
+        assert_eq!(list[0]["state"]["counter"], 7);
+
+        // 兼容 camelCase `controlId` 与 snake_case `control_id`。
+        let act = dispatch_app_control_command(
+            &mut app,
+            CONTROL_ACTION_COMMAND,
+            serde_json::json!({
+                "controlId": "main-canvas",
+                "action": "reset",
+                "params": { "reason": "test" }
+            }),
+        )
+        .expect("app.control.action should succeed");
+        assert_eq!(act["counter"], 0);
+        assert!(app.last_action.is_some());
+
+        assert!(
+            dispatch_app_control_command(
+                &mut app,
+                CONTROL_ACTION_COMMAND,
+                serde_json::json!({ "action": "reset" })
+            )
+            .is_err()
+        );
+        assert!(
+            dispatch_app_control_command(&mut app, "app.missing", serde_json::Value::Null).is_err()
+        );
     }
 }

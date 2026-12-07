@@ -15,18 +15,18 @@ use unbound_a11y::{A11yAction, A11yNode};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
-use unbound_text::selection::RoundedSlot;
 use unbound_text::GlyphQuad;
+use unbound_text::selection::RoundedSlot;
 use unbound_theme::Token;
 
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, outlined, surface};
 use crate::scroll::{
-    emit_scrollbar, ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc,
+    ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
-    floor_boundary, focus_underline, reduce_text_input, TextEditState, TextInputDesc,
-    TextInputEvent,
+    TextEditState, TextInputDesc, TextInputEvent, floor_boundary, focus_underline,
+    reduce_text_input,
 };
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -284,16 +284,22 @@ impl TextAreaState {
         let Some(current) = Self::line_index(lines, cursor) else {
             return false;
         };
-        let line = lines[current];
+        let Some(&line) = lines.get(current) else {
+            return false;
+        };
         let column = self
             .preferred_column
             .unwrap_or_else(|| cursor.saturating_sub(line.start));
         self.preferred_column = Some(column);
-        let target = (current as isize + delta).clamp(0, lines.len() as isize - 1) as usize;
+        let target = current
+            .saturating_add_signed(delta)
+            .min(lines.len().saturating_sub(1));
         if target == current {
             return false;
         }
-        let target_line = lines[target];
+        let Some(&target_line) = lines.get(target) else {
+            return false;
+        };
         let offset = floor_boundary(
             self.edit.text(),
             (target_line.start + column).min(target_line.end),
@@ -732,8 +738,8 @@ mod tests {
     #[test]
     fn text_area_overlay_scrollbar_emits_only_on_overflow_and_supports_drag_and_paging() {
         use crate::scroll::{
-            scrollbar_thumb_node, scrollbar_track_node, ScrollbarAxis, SCROLLBAR_THUMB_IDLE_WIDTH,
-            SCROLLBAR_THUMB_WIDTH,
+            SCROLLBAR_THUMB_IDLE_WIDTH, SCROLLBAR_THUMB_WIDTH, ScrollbarAxis, scrollbar_thumb_node,
+            scrollbar_track_node,
         };
 
         let desc = desc();

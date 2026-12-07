@@ -7,10 +7,15 @@ license.workspace = true
 repository.workspace = true
 description = "Unified high-level desktop application facade for Unbound UI"
 
+[features]
+default = ["control-plane", "offscreen"]
+control-plane = ["unbound-app/control-plane"]
+offscreen = ["unbound-app/offscreen"]
+
 [dependencies]
 raw-window-handle.workspace = true
 serde_json.workspace = true
-unbound-app.workspace = true
+unbound-app = { workspace = true, default-features = false }
 unbound-gpu.workspace = true
 unbound-headless.workspace = true
 unbound-icons.workspace = true

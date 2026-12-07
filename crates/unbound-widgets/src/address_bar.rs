@@ -119,6 +119,12 @@ pub struct PathSegment {
     pub opacity: f32,
     /// Optional trailing status icon with optional semantic color token.
     pub trailing_icon: Option<(FluentIcon, Option<Token>)>,
+    /// 分段前置图标右下角的可选叠标图标及语义颜色令牌。
+    pub icon_badge: Option<(FluentIcon, Option<Token>)>,
+    /// 分段胶囊外缘的可选 `1.5px` 圆角高亮描边颜色令牌。
+    pub border_highlight: Option<Token>,
+    /// 分段胶囊背景叠加的可选低透明度语义微底色令牌。
+    pub tint_fill: Option<Token>,
 }
 
 impl PathSegment {
@@ -133,6 +139,9 @@ impl PathSegment {
             has_subfolders: true,
             opacity: 1.0,
             trailing_icon: None,
+            icon_badge: None,
+            border_highlight: None,
+            tint_fill: None,
         }
     }
 
@@ -180,6 +189,27 @@ impl PathSegment {
     #[must_use]
     pub const fn with_trailing_icon(mut self, icon: Option<(FluentIcon, Option<Token>)>) -> Self {
         self.trailing_icon = icon;
+        self
+    }
+
+    /// 配置分段前置图标右下角的可选叠标图标与颜色令牌。
+    #[must_use]
+    pub const fn with_icon_badge(mut self, badge: Option<(FluentIcon, Option<Token>)>) -> Self {
+        self.icon_badge = badge;
+        self
+    }
+
+    /// 配置分段胶囊外缘的可选高亮描边颜色令牌。
+    #[must_use]
+    pub const fn with_border_highlight(mut self, border: Option<Token>) -> Self {
+        self.border_highlight = border;
+        self
+    }
+
+    /// 配置分段胶囊背景叠加的可选低透明度语义微底色令牌。
+    #[must_use]
+    pub const fn with_tint_fill(mut self, tint: Option<Token>) -> Self {
+        self.tint_fill = tint;
         self
     }
 }
@@ -235,6 +265,10 @@ pub struct BreadcrumbDropdownItem {
     pub icon_badge: Option<(FluentIcon, Option<Token>)>,
     /// Optional trailing status icon with optional semantic color token.
     pub trailing_icon: Option<(FluentIcon, Option<Token>)>,
+    /// 下拉条目外缘的可选 `1.5px` 圆角高亮描边颜色令牌。
+    pub border_highlight: Option<Token>,
+    /// 下拉条目背景叠加的可选低透明度语义微底色令牌。
+    pub tint_fill: Option<Token>,
 }
 
 impl BreadcrumbDropdownItem {
@@ -249,6 +283,8 @@ impl BreadcrumbDropdownItem {
             opacity: 1.0,
             icon_badge: None,
             trailing_icon: None,
+            border_highlight: None,
+            tint_fill: None,
         }
     }
 
@@ -284,6 +320,20 @@ impl BreadcrumbDropdownItem {
     #[must_use]
     pub const fn with_trailing_icon(mut self, icon: Option<(FluentIcon, Option<Token>)>) -> Self {
         self.trailing_icon = icon;
+        self
+    }
+
+    /// 配置下拉条目外缘的可选高亮描边颜色令牌。
+    #[must_use]
+    pub const fn with_border_highlight(mut self, border: Option<Token>) -> Self {
+        self.border_highlight = border;
+        self
+    }
+
+    /// 配置下拉条目背景叠加的可选低透明度语义微底色令牌。
+    #[must_use]
+    pub const fn with_tint_fill(mut self, tint: Option<Token>) -> Self {
+        self.tint_fill = tint;
         self
     }
 }
@@ -603,10 +653,8 @@ impl AddressBarLayout {
             return None;
         }
         let footer_h = compute_input_dropdown_footer_height(desc.dropdown_footer.as_ref());
-        let natural_h =
-            item_count as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0 + footer_h;
-        let min_h =
-            (DROPDOWN_ROW_HEIGHT * 3.0 + DROPDOWN_PADDING * 2.0 + footer_h).min(natural_h);
+        let natural_h = item_count as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0 + footer_h;
+        let min_h = (DROPDOWN_ROW_HEIGHT * 3.0 + DROPDOWN_PADDING * 2.0 + footer_h).min(natural_h);
         let popup_rect = if let Some(viewport) = desc.viewport {
             crate::overlay::place_adaptive_popup(
                 self.address_rect,
@@ -3815,6 +3863,16 @@ where
             z + 1,
             &mut icons,
         );
+        if let Some(first_badge) = desc.segments.first().and_then(|seg| seg.icon_badge) {
+            push_icon_badge_command(
+                Some(first_badge),
+                layout.root_icon_rect,
+                root_icon_color,
+                control.disabled,
+                z + 1,
+                &mut icons,
+            );
+        }
     }
 
     // 根图标后置 `›` 分隔箭头（支持独立悬停/按压与展开态反馈；编辑态置透明以保持图元数恒定）
@@ -3895,6 +3953,7 @@ where
     // 面包屑分段胶囊与条件性 `›` 展开箭头（常态透明，悬停/按下呈现圆角高亮；编辑态隐藏但保持图元数恒定）
     for seg in &layout.segments {
         let seg_kind = AddressBarHitKind::Segment(seg.index);
+        let seg_desc = desc.segments.get(seg.index);
         let seg_fill = if state.editing || control.disabled {
             Token::NONE
         } else if state.pressed_hit == Some(seg_kind)
@@ -3906,7 +3965,50 @@ where
         } else {
             Token::NONE
         };
-        primitives.push(surface(seg.label_rect, INNER_RADIUS, seg_fill, z + 1));
+        let seg_border = if state.editing || control.disabled {
+            None
+        } else {
+            seg_desc.and_then(|segment| segment.border_highlight)
+        };
+        if let Some(highlight) = seg_border {
+            primitives.push(outlined(
+                seg.label_rect,
+                INNER_RADIUS,
+                seg_fill,
+                highlight,
+                1.5,
+                0.0,
+                z + 1,
+            ));
+        } else {
+            primitives.push(surface(seg.label_rect, INNER_RADIUS, seg_fill, z + 1));
+        }
+        if !state.editing && !control.disabled {
+            if let Some(tint_token) = seg_desc.and_then(|segment| segment.tint_fill) {
+                let mut tint = surface(seg.label_rect, INNER_RADIUS, tint_token, z + 1);
+                tint.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, 0.10);
+                primitives.push(tint);
+            }
+            if seg.index > 0 {
+                if let Some(seg_badge) = seg_desc.and_then(|segment| segment.icon_badge) {
+                    let badge_anchor = Rect::new(
+                        seg.label_rect.origin.x + 2.0,
+                        seg.label_rect.origin.y
+                            + (seg.label_rect.height() - ROOT_ICON_SIZE).max(0.0) * 0.5,
+                        ROOT_ICON_SIZE.min(seg.label_rect.width().max(0.0)),
+                        ROOT_ICON_SIZE.min(seg.label_rect.height().max(0.0)),
+                    );
+                    push_icon_badge_command(
+                        Some(seg_badge),
+                        badge_anchor,
+                        Token::TEXT_SECONDARY,
+                        control.disabled,
+                        z + 1,
+                        &mut icons,
+                    );
+                }
+            }
+        }
 
         if let (Some(ti_r), Some((ti_icon, ti_color))) = (
             seg.trailing_icon_rect,
@@ -4399,9 +4501,26 @@ where
                 } else {
                     Token::NONE
                 };
-                overlay
-                    .primitives
-                    .push(surface(row_r, INNER_RADIUS, row_fill, 1));
+                if let Some(highlight) = bdd_item.and_then(|item| item.border_highlight) {
+                    overlay.primitives.push(outlined(
+                        row_r,
+                        INNER_RADIUS,
+                        row_fill,
+                        highlight,
+                        1.5,
+                        0.0,
+                        1,
+                    ));
+                } else {
+                    overlay
+                        .primitives
+                        .push(surface(row_r, INNER_RADIUS, row_fill, 1));
+                }
+                if let Some(tint_token) = bdd_item.and_then(|item| item.tint_fill) {
+                    let mut tint = surface(row_r, INNER_RADIUS, tint_token, 1);
+                    tint.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(1, 0.10);
+                    overlay.primitives.push(tint);
+                }
                 if let Some(item) = bdd_item {
                     let row_layout = compute_dropdown_row_content_layout(
                         row_r,
@@ -4514,6 +4633,22 @@ where
                         1,
                     );
                     if let Some(item) = structured_items.and_then(|list| list.get(idx)) {
+                        if let Some(tint_token) = item.tint_fill {
+                            let mut tint = surface(row_r, INNER_RADIUS, tint_token, 1);
+                            tint.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(1, 0.10);
+                            overlay.primitives.push(tint);
+                        }
+                        if let Some(highlight) = item.border_highlight {
+                            overlay.primitives.push(outlined(
+                                row_r,
+                                INNER_RADIUS,
+                                Token::NONE,
+                                highlight,
+                                1.5,
+                                0.0,
+                                1,
+                            ));
+                        }
                         let row_layout = compute_dropdown_row_content_layout(
                             row_r,
                             dd_has_any_icon,
@@ -6207,5 +6342,64 @@ mod tests {
             .find(|p| p.prim_type() == PrimType::Glyph)
             .expect("segment glyph");
         assert!((glyph.opacity() - 0.6).abs() < 0.02);
+    }
+
+    #[test]
+    fn path_segment_and_dropdown_item_visual_highlights_emit() {
+        let seg = PathSegment::new("Archive", "C:/Archive")
+            .with_icon_badge(Some((FluentIcon::Lock, Some(Token::ACCENT))))
+            .with_border_highlight(Some(Token::PRIMARY))
+            .with_tint_fill(Some(Token::ACCENT));
+        assert_eq!(
+            seg.icon_badge,
+            Some((FluentIcon::Lock, Some(Token::ACCENT)))
+        );
+        assert_eq!(seg.border_highlight, Some(Token::PRIMARY));
+        assert_eq!(seg.tint_fill, Some(Token::ACCENT));
+
+        let item = BreadcrumbDropdownItem::new("Docs", "C:/Docs")
+            .with_border_highlight(Some(Token::PRIMARY))
+            .with_tint_fill(Some(Token::ACCENT));
+        assert_eq!(item.border_highlight, Some(Token::PRIMARY));
+        assert_eq!(item.tint_fill, Some(Token::ACCENT));
+
+        let desc = AddressBarDesc::with_path_segments(
+            Rect::new(0.0, 0.0, 640.0, ADDRESS_BAR_HEIGHT),
+            "C:/Archive",
+            vec![seg],
+        )
+        .with_breadcrumb_dropdown_items(vec![item]);
+
+        let state = AddressBarState {
+            breadcrumb_dropdown_anchor: Some(BreadcrumbDropdownAnchor::Segment(0)),
+            ..AddressBarState::default()
+        };
+        let out = emit_address_bar_chrome(101, &desc, &state, ControlState::default());
+
+        assert!(out.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
+        }));
+        assert!(out.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == u32::from(Token::ACCENT.raw())
+                && (p.opacity() - 0.10).abs() < 0.02
+        }));
+        assert!(
+            out.icons
+                .iter()
+                .any(|cmd| cmd.options.color == Token::ACCENT)
+        );
+
+        let overlay = &out.overlays[0];
+        assert!(overlay.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
+        }));
+        assert!(overlay.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == u32::from(Token::ACCENT.raw())
+                && (p.opacity() - 0.10).abs() < 0.02
+        }));
     }
 }

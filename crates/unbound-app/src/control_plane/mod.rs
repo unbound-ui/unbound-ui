@@ -6,6 +6,7 @@
 
 pub mod bridge;
 pub mod discovery;
+pub mod ipc;
 pub mod protocol;
 pub mod server;
 
@@ -13,7 +14,7 @@ use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -25,13 +26,22 @@ use crate::multi_window::MultiWindowFactory;
 use crate::testing::{DesktopCompositeMetadata, VirtualDesktopHarness};
 use crate::{AppRuntime, Application};
 
+pub use crate::control_plane_types::{
+    CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
+};
+
 pub use bridge::{
-    ControlBridge, ControlBridgeHandle, ExtensionCallback, ScreenshotCallback, cursor_kind_name,
-    encode_rgba_png, filter_nodes, settle_runtime, snapshot_cursor, snapshot_tree,
+    ControlBridge, ControlBridgeHandle, ExtensionCallback, FacadeControlHost,
+    ScopedScreenshotCallback, ScreenshotCallback, cursor_kind_name, encode_rgba_png, filter_nodes,
+    settle_runtime, snapshot_cursor, snapshot_tree,
 };
 pub use discovery::{
     InstanceManifest, list_active_manifests, remove_manifest, resolve_instances_dir,
     select_manifest, select_manifest_with_path, write_manifest,
+};
+pub use ipc::{
+    IpcListener, IpcStream, build_ipc_endpoint, cleanup_stale_ipc_endpoint, connect_ipc,
+    is_ipc_endpoint_reachable,
 };
 pub use protocol::{
     ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
@@ -42,26 +52,16 @@ pub use protocol::{
     ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
     TreeSnapshot, WaitConditionSpec, WindowSummary, WindowTarget, decode_base64, encode_base64,
 };
-pub use server::DesktopScreenshotCallback;
-use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server};
-
-/// 控制面启用策略。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ControlPlanePolicy {
-    /// 自动策略：Release 默认关闭，除非存在 `--ctl`、`UNBOUND_CTL=1`；Debug/测试默认开启（除非 `--no-ctl` 或 `UNBOUND_CTL=0`）。
-    #[default]
-    Auto,
-    /// 强制开启控制面网关。
-    Enabled,
-    /// 强制关闭控制面网关。
-    Disabled,
-}
+pub use server::{DesktopScreenshotCallback, is_origin_allowed};
+use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server, spawn_ipc_gateway_server};
 
 /// 控制面网关启动配置。
 #[derive(Clone, Debug)]
 pub struct ControlPlaneConfig {
     /// 启用策略。
     pub policy: ControlPlanePolicy,
+    /// 传输层模式（默认 [`ControlPlaneTransport::LocalIpc`] 本地无端口 IPC）。
+    pub transport: ControlPlaneTransport,
     /// 是否显式关闭本地 Bearer 令牌鉴权（仅建议开发调试期使用）。
     pub no_auth: bool,
     /// 应用名称（默认取可执行文件 stem）。
@@ -70,7 +70,7 @@ pub struct ControlPlaneConfig {
     pub runtime_dir: Option<PathBuf>,
     /// 是否处于无头后台宿主模式。
     pub headless: bool,
-    /// 是否启用无窗离屏 Vulkan 渲染模式（需启用 `offscreen-test` 特性；无硬件 GPU 时自动回退 Lavapipe/SwiftShader）。
+    /// 是否启用无窗离屏 Vulkan 渲染模式（需启用 `offscreen` 特性；无硬件 GPU 时自动回退 Lavapipe/SwiftShader）。
     pub offscreen: bool,
     /// 是否允许测试注入接口（`/dnd/*` 与 `/clock/*`）。
     ///
@@ -92,8 +92,17 @@ impl Default for ControlPlaneConfig {
         let offscreen = args.iter().any(|a| a == "--offscreen")
             || std::env::var("UNBOUND_OFFSCREEN")
                 .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let enable_http = args.iter().any(|a| a == "--ctl-http")
+            || std::env::var("UNBOUND_CTL_HTTP")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let transport = if enable_http {
+            ControlPlaneTransport::Dual
+        } else {
+            ControlPlaneTransport::LocalIpc
+        };
         Self {
             policy: ControlPlanePolicy::Auto,
+            transport,
             no_auth,
             app_name,
             runtime_dir: None,
@@ -116,6 +125,32 @@ impl ControlPlaneConfig {
     #[must_use]
     pub const fn with_policy(mut self, policy: ControlPlanePolicy) -> Self {
         self.policy = policy;
+        self
+    }
+
+    /// 指定传输模式（默认 [`ControlPlaneTransport::LocalIpc`]）。
+    #[must_use]
+    pub const fn with_transport(mut self, transport: ControlPlaneTransport) -> Self {
+        self.transport = transport;
+        self
+    }
+
+    /// 便捷开关：启用或关闭回环 HTTP 监听。
+    ///
+    /// 传入 `true` 时在默认 `LocalIpc` 下升级为 [`ControlPlaneTransport::Dual`]（保留 `LoopbackHttp` 不变）；
+    /// 传入 `false` 时切回纯本地无端口 [`ControlPlaneTransport::LocalIpc`]。
+    #[must_use]
+    pub const fn with_http_loopback(mut self, enabled: bool) -> Self {
+        self.transport = if enabled {
+            match self.transport {
+                ControlPlaneTransport::LoopbackHttp => ControlPlaneTransport::LoopbackHttp,
+                ControlPlaneTransport::LocalIpc | ControlPlaneTransport::Dual => {
+                    ControlPlaneTransport::Dual
+                }
+            }
+        } else {
+            ControlPlaneTransport::LocalIpc
+        };
         self
     }
 
@@ -164,14 +199,73 @@ impl ControlPlaneConfig {
     #[must_use]
     pub fn should_enable(&self) -> bool {
         let args: Vec<String> = std::env::args().collect();
-        let env_val = std::env::var("UNBOUND_CTL").ok();
-        resolve_enabled_policy(
+        let env_control_plane = std::env::var("UNBOUND_CONTROL_PLANE").ok();
+        let env_ctl = std::env::var("UNBOUND_CTL").ok();
+        resolve_effective_enabled(
             self.policy,
             cfg!(debug_assertions),
             &args,
-            env_val.as_deref(),
+            env_control_plane.as_deref(),
+            env_ctl.as_deref(),
         )
     }
+
+    /// 不读取进程命令行参数（仅依据策略、编译模式与 `UNBOUND_*` 环境变量）判定是否启动控制面网关。
+    #[must_use]
+    pub fn should_enable_from_env_only(&self) -> bool {
+        let env_control_plane = std::env::var("UNBOUND_CONTROL_PLANE").ok();
+        let env_ctl = std::env::var("UNBOUND_CTL").ok();
+        resolve_effective_enabled(
+            self.policy,
+            cfg!(debug_assertions),
+            &[],
+            env_control_plane.as_deref(),
+            env_ctl.as_deref(),
+        )
+    }
+}
+
+/// 判定用户级全局 Kill Switch 是否激活。
+///
+/// 当 `UNBOUND_CONTROL_PLANE` 为 `off` / `0` / `false`（忽略大小写与首尾空白）
+/// 或 `UNBOUND_CTL` 为 `0` / `false` / `off`（忽略大小写与首尾空白）时返回 `true`。
+#[must_use]
+pub fn is_kill_switch_active(env_control_plane: Option<&str>, env_ctl: Option<&str>) -> bool {
+    let is_off_value = |val: &str| {
+        let trimmed = val.trim();
+        trimmed == "0"
+            || trimmed.eq_ignore_ascii_case("off")
+            || trimmed.eq_ignore_ascii_case("false")
+    };
+    env_control_plane.is_some_and(is_off_value) || env_ctl.is_some_and(is_off_value)
+}
+
+/// 纯函数判定控制面最终是否启用（综合策略、编译模式、命令行参数、环境变量与全局 Kill Switch）。
+///
+/// 用户级 Kill Switch（`UNBOUND_CONTROL_PLANE=off|0|false` 或 `UNBOUND_CTL=0|false|off`）
+/// 优先级最高，即使 `policy == ControlPlanePolicy::Enabled` 也会无条件返回 `false`。
+#[must_use]
+pub fn resolve_effective_enabled(
+    policy: ControlPlanePolicy,
+    is_debug: bool,
+    args: &[String],
+    env_control_plane: Option<&str>,
+    env_ctl: Option<&str>,
+) -> bool {
+    if is_kill_switch_active(env_control_plane, env_ctl) {
+        return false;
+    }
+    if let Some(val) = env_control_plane {
+        let trimmed = val.trim();
+        if (trimmed == "1"
+            || trimmed.eq_ignore_ascii_case("on")
+            || trimmed.eq_ignore_ascii_case("true"))
+            && policy != ControlPlanePolicy::Disabled
+        {
+            return true;
+        }
+    }
+    resolve_enabled_policy(policy, is_debug, args, env_ctl)
 }
 
 /// 纯函数判定控制面是否开启（便于单测独立验证 Release 默认关闭策略）。
@@ -224,14 +318,84 @@ pub struct ControlPlaneGateway {
     manifest_path: PathBuf,
     instances_dir: PathBuf,
     started_at_ms: u64,
-    server_thread: Option<JoinHandle<()>>,
+    tcp_thread: Option<JoinHandle<()>>,
+    ipc_thread: Option<JoinHandle<()>>,
+    ipc_listener: Option<Arc<IpcListener>>,
+    ipc_stopped: Arc<AtomicBool>,
+}
+
+struct ManifestRegistrationGuard {
+    path: Option<PathBuf>,
+}
+
+impl ManifestRegistrationGuard {
+    fn acquire(path: &Path) -> std::io::Result<Self> {
+        register_active_manifest_path(path)?;
+        Ok(Self {
+            path: Some(path.to_path_buf()),
+        })
+    }
+
+    fn defuse(mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for ManifestRegistrationGuard {
+    fn drop(&mut self) {
+        if let Some(ref path) = self.path {
+            unregister_active_manifest_path(path);
+        }
+    }
 }
 
 impl ControlPlaneGateway {
-    /// 按配置启动控制面网关：绑定 `127.0.0.1:0`、生成令牌并写入发现清单。
+    /// 按配置启动控制面网关：按 `config.transport` 绑定本地 IPC 与/或 `127.0.0.1:0`、生成令牌并写入发现清单。
+    ///
+    /// 若用户级全局 Kill Switch（`UNBOUND_CONTROL_PLANE=off|0|false` 或 `UNBOUND_CTL=0|false|off`）
+    /// 已激活，则直接返回 `PermissionDenied`，绝不监听端口或写入清单。
     pub fn start(config: ControlPlaneConfig) -> std::io::Result<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let addr = listener.local_addr()?;
+        let env_control_plane = std::env::var("UNBOUND_CONTROL_PLANE").ok();
+        let env_ctl = std::env::var("UNBOUND_CTL").ok();
+        if is_kill_switch_active(env_control_plane.as_deref(), env_ctl.as_deref()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "control plane disabled by user kill switch (UNBOUND_CONTROL_PLANE / UNBOUND_CTL)",
+            ));
+        }
+
+        let instances_dir = resolve_instances_dir(config.runtime_dir.as_deref());
+        let pid = std::process::id();
+        let manifest_path = discovery::manifest_path(&instances_dir, &config.app_name, pid);
+        let reg_guard = ManifestRegistrationGuard::acquire(&manifest_path)?;
+
+        let want_ipc = matches!(
+            config.transport,
+            ControlPlaneTransport::LocalIpc | ControlPlaneTransport::Dual
+        );
+        let want_tcp = matches!(
+            config.transport,
+            ControlPlaneTransport::LoopbackHttp | ControlPlaneTransport::Dual
+        );
+
+        let ipc_listener = if want_ipc {
+            let endpoint = build_ipc_endpoint(&instances_dir, &config.app_name, pid);
+            Some(Arc::new(IpcListener::bind(&endpoint)?))
+        } else {
+            None
+        };
+        let tcp_listener = if want_tcp {
+            Some(TcpListener::bind("127.0.0.1:0")?)
+        } else {
+            None
+        };
+
+        let addr = tcp_listener
+            .as_ref()
+            .map(TcpListener::local_addr)
+            .transpose()?;
+        let ipc_endpoint = ipc_listener.as_ref().map(|l| l.endpoint().to_owned());
+
         let token = if config.no_auth {
             None
         } else {
@@ -245,6 +409,7 @@ impl ControlPlaneGateway {
         let state = Arc::new(GatewayState {
             app_name: config.app_name.clone(),
             addr,
+            ipc_endpoint,
             token,
             headless: config.headless,
             offscreen: config.offscreen,
@@ -253,22 +418,36 @@ impl ControlPlaneGateway {
             windows: Mutex::new(HashMap::new()),
             waker: Mutex::new(None),
             desktop_screenshot: Mutex::new(None),
+            custom_commands: Arc::new(RwLock::new(Vec::new())),
             repro_steps: Mutex::new(Vec::new()),
             shutdown: AtomicBool::new(false),
         });
 
-        let server_thread = spawn_gateway_server(listener, Arc::clone(&state))?;
-        let instances_dir = resolve_instances_dir(config.runtime_dir.as_deref());
-        let manifest_path =
-            discovery::manifest_path(&instances_dir, &config.app_name, std::process::id());
-        register_active_manifest_path(&manifest_path)?;
+        let tcp_thread = tcp_listener
+            .map(|listener| spawn_gateway_server(listener, Arc::clone(&state)))
+            .transpose()?;
+        let ipc_stopped = Arc::new(AtomicBool::new(ipc_listener.is_none()));
+        let ipc_thread = ipc_listener
+            .as_ref()
+            .map(|listener| {
+                spawn_ipc_gateway_server(
+                    Arc::clone(listener),
+                    Arc::clone(&state),
+                    Arc::clone(&ipc_stopped),
+                )
+            })
+            .transpose()?;
 
+        reg_guard.defuse();
         let gateway = Self {
             state,
             manifest_path,
             instances_dir,
             started_at_ms,
-            server_thread: Some(server_thread),
+            tcp_thread,
+            ipc_thread,
+            ipc_listener,
+            ipc_stopped,
         };
         gateway.sync_manifest()?;
         Ok(gateway)
@@ -282,10 +461,16 @@ impl ControlPlaneGateway {
         Self::start(config).map(Some)
     }
 
-    /// 返回实际监听的回环地址。
+    /// 返回实际监听的回环 TCP 地址（纯本地 IPC 模式下返回 `None`）。
     #[must_use]
-    pub fn addr(&self) -> SocketAddr {
+    pub fn tcp_addr(&self) -> Option<SocketAddr> {
         self.state.addr
+    }
+
+    /// 返回实际绑定的本地无端口 IPC 端点（纯回环 TCP 模式下返回 `None`）。
+    #[must_use]
+    pub fn ipc_endpoint(&self) -> Option<&str> {
+        self.state.ipc_endpoint.as_deref()
     }
 
     /// 返回本地 Bearer 令牌（若开启了鉴权）。
@@ -324,6 +509,27 @@ impl ControlPlaneGateway {
         if let Ok(mut guard) = self.state.desktop_screenshot.lock() {
             *guard = Some(callback);
         }
+    }
+
+    /// 注册或更新应用级自定义控制面业务命令元信息（供 `GET /commands` 与 `/mcp` 动态自省暴露）。
+    ///
+    /// 同名命令会按名称覆盖更新，其余命令按注册顺序保留。
+    pub fn register_custom_commands(&self, commands: Vec<ControlCommandSpec>) {
+        if let Ok(mut guard) = self.state.custom_commands.write() {
+            for cmd in commands {
+                if let Some(existing) = guard.iter_mut().find(|c| c.name == cmd.name) {
+                    *existing = cmd;
+                } else {
+                    guard.push(cmd);
+                }
+            }
+        }
+    }
+
+    /// 读取当前已注册的自定义控制面业务命令元信息快照。
+    #[must_use]
+    pub fn custom_commands(&self) -> Vec<ControlCommandSpec> {
+        self.state.custom_commands_snapshot()
     }
 
     /// 注册一个受管窗口并返回其 UI 线程接收句柄。
@@ -424,7 +630,8 @@ impl ControlPlaneGateway {
             pid: std::process::id(),
             app_name: self.state.app_name.clone(),
             executable,
-            addr: self.state.addr.to_string(),
+            addr: self.state.addr.map(|a| a.to_string()).unwrap_or_default(),
+            ipc_endpoint: self.state.ipc_endpoint.clone(),
             token: self.state.token.clone(),
             no_auth: self.state.token.is_none(),
             headless: self.state.headless,
@@ -468,18 +675,34 @@ fn unregister_active_manifest_path(path: &Path) {
 
 impl Drop for ControlPlaneGateway {
     fn drop(&mut self) {
-        self.state.shutdown.store(true, Ordering::Relaxed);
+        self.state.shutdown.store(true, Ordering::Release);
+        if let Some(ref listener) = self.ipc_listener {
+            for _ in 0..200 {
+                if self.ipc_stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                listener.wake_for_shutdown();
+                if self.ipc_stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         remove_manifest(&self.manifest_path);
         unregister_active_manifest_path(&self.manifest_path);
-        if let Some(handle) = self.server_thread.take() {
+        if let Some(handle) = self.tcp_thread.take() {
             let _ = handle.join();
         }
+        if let Some(handle) = self.ipc_thread.take() {
+            let _ = handle.join();
+        }
+        let _ = self.ipc_listener.take();
     }
 }
 
 /// 在无窗口后台宿主模式下运行 [`Application`] 并托管控制面网关（`<app> --headless --ctl`）。
 ///
-/// 当 `config.offscreen == true` 且启用 `offscreen-test` 特性时，自动在无 OS 窗口与交换链的条件下
+/// 当 `config.offscreen == true` 且启用 `offscreen` 特性时，自动在无 OS 窗口与交换链的条件下
 /// 复用离屏 Vulkan 渲染管线（无硬件 GPU 时自动回退 Lavapipe/SwiftShader），响应单窗与 `--desktop` 截屏。
 pub fn run_headless_control_host<A: Application>(
     app: A,
@@ -491,7 +714,7 @@ pub fn run_headless_control_host<A: Application>(
     stop_signal: Option<Arc<AtomicBool>>,
 ) -> std::io::Result<()> {
     if config.offscreen {
-        #[cfg(feature = "offscreen-test")]
+        #[cfg(feature = "offscreen")]
         {
             return run_headless_offscreen_control_host(
                 app,
@@ -503,11 +726,11 @@ pub fn run_headless_control_host<A: Application>(
                 stop_signal,
             );
         }
-        #[cfg(not(feature = "offscreen-test"))]
+        #[cfg(not(feature = "offscreen"))]
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
-                "offscreen rendering requires the `offscreen-test` feature",
+                "offscreen rendering requires the `offscreen` feature",
             ));
         }
     }
@@ -574,8 +797,8 @@ pub fn run_headless_control_host<A: Application>(
     Ok(())
 }
 
-/// 单窗无头离屏 Vulkan 控制面宿主实现（`offscreen-test` 特性下启用）。
-#[cfg(feature = "offscreen-test")]
+/// 单窗无头离屏 Vulkan 控制面宿主实现（`offscreen` 特性下启用）。
+#[cfg(feature = "offscreen")]
 fn run_headless_offscreen_control_host<A: Application>(
     app: A,
     config: ControlPlaneConfig,
@@ -753,7 +976,7 @@ fn run_headless_offscreen_control_host<A: Application>(
 
 /// 在无窗口多窗协调器宿主模式下运行 [`Application`] 并托管控制面网关。
 ///
-/// 当 `config.offscreen == true` 且启用 `offscreen-test` 特性时，复用 [`VirtualDesktopHarness`]
+/// 当 `config.offscreen == true` 且启用 `offscreen` 特性时，复用 [`VirtualDesktopHarness`]
 /// 在不创建任何 OS 窗口与交换链的情况下真实渲染单窗 RGBA/PNG 与多窗 Z 序虚拟桌面合成图
 /// （无硬件 GPU 时自动走 Lavapipe/SwiftShader 回退）。
 #[allow(clippy::type_complexity)]
@@ -768,18 +991,18 @@ where
     A: Application,
     F: MultiWindowFactory<A> + 'static,
 {
-    #[cfg(not(feature = "offscreen-test"))]
+    #[cfg(not(feature = "offscreen"))]
     if config.offscreen {
         return Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "offscreen rendering requires the `offscreen-test` feature",
+            "offscreen rendering requires the `offscreen` feature",
         ));
     }
 
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     let offscreen_enabled = config.offscreen;
 
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     let mut harness = if offscreen_enabled {
         VirtualDesktopHarness::try_new_offscreen(primary_config, factory)
             .map_err(|err| std::io::Error::other(err.to_string()))?
@@ -787,7 +1010,7 @@ where
         VirtualDesktopHarness::new(primary_config, factory)
     };
 
-    #[cfg(not(feature = "offscreen-test"))]
+    #[cfg(not(feature = "offscreen"))]
     let mut harness = VirtualDesktopHarness::new(primary_config, factory);
 
     if let Some(ref mut setup) = on_harness_ready {
@@ -821,11 +1044,11 @@ where
     }));
 
     let mut handles: HashMap<u64, ControlBridgeHandle> = HashMap::new();
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     let mut cached_frames: HashMap<u64, Arc<Mutex<crate::testing::RgbaImage>>> = HashMap::new();
 
     sync_virtual_desktop_windows(&gateway, &harness, &mut handles);
-    #[cfg(feature = "offscreen-test")]
+    #[cfg(feature = "offscreen")]
     if offscreen_enabled {
         refresh_virtual_desktop_frames(&mut harness, &mut cached_frames);
     }
@@ -847,7 +1070,7 @@ where
             };
             let mut step_repro = Vec::new();
 
-            #[cfg(feature = "offscreen-test")]
+            #[cfg(feature = "offscreen")]
             let mut shot_cb: Option<ScreenshotCallback<A>> = if offscreen_enabled {
                 cached_frames.get(&win_id.0).map(|frame_ref| {
                     let frame_clone = Arc::clone(frame_ref);
@@ -862,7 +1085,7 @@ where
                 None
             };
 
-            #[cfg(not(feature = "offscreen-test"))]
+            #[cfg(not(feature = "offscreen"))]
             let mut shot_cb: Option<ScreenshotCallback<A>> = None;
 
             if let Some(runtime) = harness.runtime_mut(*win_id) {
@@ -891,15 +1114,15 @@ where
             sync_virtual_desktop_windows(&gateway, &harness, &mut handles);
         }
 
-        #[cfg(feature = "offscreen-test")]
+        #[cfg(feature = "offscreen")]
         if offscreen_enabled && (!any_active_gesture || had_mutating_step) {
             refresh_virtual_desktop_frames(&mut harness, &mut cached_frames);
         }
-        #[cfg(not(feature = "offscreen-test"))]
+        #[cfg(not(feature = "offscreen"))]
         let _ = had_mutating_step;
 
         while let Ok(reply_tx) = desktop_rx.try_recv() {
-            #[cfg(feature = "offscreen-test")]
+            #[cfg(feature = "offscreen")]
             let res = if offscreen_enabled {
                 harness.render_desktop_composite().map(|comp| {
                     (
@@ -915,10 +1138,9 @@ where
                         .to_owned(),
                 )
             };
-            #[cfg(not(feature = "offscreen-test"))]
+            #[cfg(not(feature = "offscreen"))]
             let res: Result<(u32, u32, Vec<u8>, DesktopCompositeMetadata), String> = Err(
-                "desktop screenshot requires the `offscreen-test` feature and offscreen mode"
-                    .to_owned(),
+                "desktop screenshot requires the `offscreen` feature and offscreen mode".to_owned(),
             );
             let _ = reply_tx.send(res);
         }
@@ -980,7 +1202,7 @@ fn sync_virtual_desktop_windows<A: Application>(
 }
 
 /// 在离屏模式下刷新所有存活窗口的缓存 RGBA 帧，供单窗 `/screenshot` 零等待回读。
-#[cfg(feature = "offscreen-test")]
+#[cfg(feature = "offscreen")]
 fn refresh_virtual_desktop_frames<A: Application>(
     harness: &mut VirtualDesktopHarness<A>,
     cached_frames: &mut HashMap<u64, Arc<Mutex<crate::testing::RgbaImage>>>,

@@ -107,6 +107,15 @@ static HEADLESS_FILE_LOOPBACK: std::sync::OnceLock<
     std::sync::Mutex<Option<HeadlessFileClipboard>>,
 > = std::sync::OnceLock::new();
 
+static CLIPBOARD_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[inline]
+fn bump_clipboard_sequence() -> u64 {
+    CLIPBOARD_SEQUENCE
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+        .saturating_add(1)
+}
+
 /// Enable or disable the in-memory file clipboard loopback for headless and test environments.
 pub fn set_headless_clipboard_loopback(enabled: bool) {
     let lock = HEADLESS_FILE_LOOPBACK.get_or_init(|| std::sync::Mutex::new(None));
@@ -304,6 +313,54 @@ impl SystemClipboard {
         }
     }
 
+    /// 返回当前系统剪贴板的单调变更序号。
+    ///
+    /// - 无头测试回环启用时返回内部原子递增序号（保证无头测试确定性）；
+    /// - Windows 原生环境下直接调用 Win32 `GetClipboardSequenceNumber`；
+    /// - 非 Windows 平台返回内部维护的单调原子序号。
+    #[must_use]
+    pub fn sequence_number() -> u64 {
+        if is_headless_clipboard_loopback_enabled() {
+            return CLIPBOARD_SEQUENCE.load(std::sync::atomic::Ordering::Acquire);
+        }
+        #[cfg(windows)]
+        {
+            win32::sequence_number()
+        }
+        #[cfg(not(windows))]
+        {
+            CLIPBOARD_SEQUENCE.load(std::sync::atomic::Ordering::Acquire)
+        }
+    }
+
+    /// 清空系统剪贴板内容（跨平台）。
+    ///
+    /// - 无头测试回环启用时清空内存回环数据并递增变更序号；
+    /// - Windows 原生环境下调用 `OpenClipboard` + `EmptyClipboard` + `CloseClipboard`；
+    /// - 非 Windows 平台尝试清空平台剪贴板并递增变更序号。
+    pub fn clear() -> bool {
+        if let Some(lock) = HEADLESS_FILE_LOOPBACK.get() {
+            if let Ok(mut guard) = lock.lock() {
+                if let Some(loopback) = guard.as_mut() {
+                    loopback.paths.clear();
+                    loopback.effect = ClipboardFileDropEffect::Copy;
+                    let _ = bump_clipboard_sequence();
+                    return true;
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            win32::clear()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = crate::wayland_logic::write_wayland_clipboard_text("");
+            let _ = bump_clipboard_sequence();
+            true
+        }
+    }
+
     /// 从剪贴板读取文件路径列表（例如从文件资源管理器复制的文件）。
     pub fn read_file_paths(&self) -> Result<Vec<std::path::PathBuf>, ClipboardError> {
         if let Some(lock) = HEADLESS_FILE_LOOPBACK.get() {
@@ -366,6 +423,7 @@ impl SystemClipboard {
                 if let Some(loopback) = guard.as_mut() {
                     loopback.paths = paths.to_vec();
                     loopback.effect = effect;
+                    let _ = bump_clipboard_sequence();
                     return Ok(());
                 }
             }
@@ -390,6 +448,7 @@ impl SystemClipboard {
                 &uri_list,
                 &gnome_payload,
             ) {
+                let _ = bump_clipboard_sequence();
                 Ok(())
             } else {
                 Err(ClipboardError::Unavailable)
@@ -437,8 +496,8 @@ mod win32 {
     use ::windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
     use ::windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
     use ::windows::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
-        OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+        CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+        IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
     use ::windows::Win32::System::Memory::{
         GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -449,6 +508,21 @@ mod win32 {
     const CF_DIB: u32 = 8;
     const CF_UNICODETEXT: u32 = 13;
     const CF_HDROP: u32 = 15;
+
+    pub(super) fn sequence_number() -> u64 {
+        u64::from(unsafe { GetClipboardSequenceNumber() })
+    }
+
+    pub(super) fn clear() -> bool {
+        unsafe {
+            if OpenClipboard(None).is_err() {
+                return false;
+            }
+            let cleared = EmptyClipboard().is_ok();
+            let _ = CloseClipboard();
+            cleared
+        }
+    }
 
     pub(super) fn read(max_bytes: usize) -> Result<Option<String>, super::ClipboardError> {
         unsafe {
@@ -866,6 +940,7 @@ impl ClipboardProvider for SystemClipboard {
                 });
             }
             if crate::wayland_logic::write_wayland_clipboard_text(text) {
+                let _ = bump_clipboard_sequence();
                 Ok(())
             } else {
                 Err(ClipboardError::Unavailable)
@@ -874,7 +949,22 @@ impl ClipboardProvider for SystemClipboard {
     }
 
     fn clear(&mut self) -> Result<(), ClipboardError> {
-        self.write_text("")
+        if is_headless_clipboard_loopback_enabled() {
+            let _ = Self::clear();
+            return Ok(());
+        }
+        #[cfg(windows)]
+        {
+            if win32::clear() {
+                Ok(())
+            } else {
+                Err(ClipboardError::Unavailable)
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            self.write_text("")
+        }
     }
 }
 
@@ -957,9 +1047,10 @@ mod tests {
         );
     }
 
+    static LOOPBACK_TEST_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn system_clipboard_headless_loopback_round_trips_file_paths() {
-        static LOOPBACK_TEST_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _guard = LOOPBACK_TEST_GUARD.lock().unwrap();
         set_headless_clipboard_loopback(true);
         assert!(is_headless_clipboard_loopback_enabled());
@@ -1052,5 +1143,36 @@ mod tests {
             ClipboardFileDropEffect::from_win32_drop_effect_mask(0),
             None
         );
+    }
+
+    #[test]
+    fn system_clipboard_sequence_number_and_clear_in_headless_loopback() {
+        let _guard = LOOPBACK_TEST_GUARD.lock().unwrap();
+        set_headless_clipboard_loopback(true);
+        assert!(is_headless_clipboard_loopback_enabled());
+
+        let clipboard = SystemClipboard::new();
+        let seq0 = SystemClipboard::sequence_number();
+        let files = vec![std::path::PathBuf::from("/workspace/sample.txt")];
+        clipboard
+            .write_file_paths(&files, ClipboardFileDropEffect::Copy)
+            .unwrap();
+        let seq1 = SystemClipboard::sequence_number();
+        assert!(seq1 > seq0);
+
+        clipboard
+            .write_file_paths(&files, ClipboardFileDropEffect::Move)
+            .unwrap();
+        let seq2 = SystemClipboard::sequence_number();
+        assert!(seq2 > seq1);
+
+        assert!(SystemClipboard::clear());
+        let seq3 = SystemClipboard::sequence_number();
+        assert!(seq3 > seq2);
+        assert_eq!(clipboard.read_file_paths(), Ok(Vec::new()));
+        assert_eq!(clipboard.read_file_drop_effect(), Ok(None));
+
+        set_headless_clipboard_loopback(false);
+        assert!(!is_headless_clipboard_loopback_enabled());
     }
 }
