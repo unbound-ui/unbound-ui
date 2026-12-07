@@ -392,6 +392,10 @@ pub struct GalleryApp {
     pub(crate) tray_rescue_resume: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 零锁托盘急救回调「强制退出」武装开关（仅真实桌面窗口模式启用，无头测试保持关闭）。
     pub(crate) tray_rescue_force_exit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 进程内多窗口独立演示共享协调中心（由多窗口宿主注入，无头单窗模式下为 `None`）。
+    demo_hub: Option<std::sync::Arc<crate::standalone_demo::DemoSessionHub>>,
+    /// 待由 `GalleryApp::reduce` 转为 `WindowCommand::OpenWindow` 的独立演示窗口队列。
+    pending_standalone_launches: Vec<crate::standalone_demo::StandaloneDemoKind>,
 }
 
 /// 等待宿主执行的剪贴板动作。
@@ -549,7 +553,41 @@ impl GalleryApp {
             tray_rescue_counter: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
             tray_rescue_resume: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             tray_rescue_force_exit: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            demo_hub: None,
+            pending_standalone_launches: Vec::new(),
         }
+    }
+
+    /// 注入进程内多窗口独立演示共享协调中心。
+    pub fn set_demo_hub(&mut self, hub: std::sync::Arc<crate::standalone_demo::DemoSessionHub>) {
+        self.demo_hub = Some(hub);
+    }
+
+    /// 读取已注入的进程内多窗口独立演示共享协调中心。
+    #[must_use]
+    pub fn demo_hub(&self) -> Option<&std::sync::Arc<crate::standalone_demo::DemoSessionHub>> {
+        self.demo_hub.as_ref()
+    }
+
+    /// 请求以独立多窗口形式打开指定旗舰演示（入队 [`DemoSessionHub`] 并在 `reduce` 中发射 `OpenWindow`）。
+    pub fn request_standalone_demo(&mut self, kind: crate::standalone_demo::StandaloneDemoKind) {
+        if let Some(hub) = &self.demo_hub {
+            let req = crate::standalone_demo::StandaloneDemoRequest::new(
+                kind,
+                self.state.locale,
+                self.state.theme.is_dark(),
+            );
+            hub.enqueue_launch(req);
+        }
+        self.pending_standalone_launches.push(kind);
+        self.state.bump();
+    }
+
+    /// 排空待发射 `WindowCommand::OpenWindow` 的独立演示窗口队列。
+    pub fn take_pending_standalone_launches(
+        &mut self,
+    ) -> Vec<crate::standalone_demo::StandaloneDemoKind> {
+        core::mem::take(&mut self.pending_standalone_launches)
     }
 
     /// 武装或解除托盘急救菜单「强制退出」回调的真实进程退出行为。
@@ -4219,6 +4257,13 @@ impl GalleryApp {
                 5 => {
                     if let Some(&id) = WidgetCatalogId::ALL.get(part as usize) {
                         self.state.toggle_favorite(id);
+                    }
+                }
+                6 => {
+                    if let Some(kind) =
+                        crate::standalone_demo::StandaloneDemoKind::from_index(part as usize)
+                    {
+                        self.request_standalone_demo(kind);
                     }
                 }
                 _ => {}
