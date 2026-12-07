@@ -5607,7 +5607,14 @@ mod tests {
 
     #[test]
     fn empty_label_checkbox_uses_box_size_intrinsic_width() {
-        let mut text_ctx = TextCtx::noop();
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
         let bare = CheckboxDesc::new(Rect::new(0.0, 0.0, 20.0, 20.0), "");
         let bare_size = bare.intrinsic_size(&mut text_ctx);
         assert!(

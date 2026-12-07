@@ -7660,7 +7660,7 @@ impl<'a> ViewBuilder<'a> {
             spec: WidgetSpec::ScrollScopeBegin {
                 scroll_key: effective_key,
                 content_node,
-                vertical: true,
+                axis: unbound_widgets::ScrollAxis::Vertical,
                 scrollbar_visibility,
                 scrollbar_style,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,

@@ -3317,16 +3317,17 @@ mod tests {
 
     #[test]
     fn tree_view_with_section_dividers_drags_and_track_clicks_to_exact_bottom() {
-        let mut state = TreeViewState::new(28.0);
-        let rows: Vec<TreeRow> = (1..=30).map(|i| TreeRow::new(i, 0, false)).collect();
-        state.sync(rows);
+        let mut state = TreeViewState::new(TREE_ROW);
+        let roots: Vec<TreeRow> = (1..=30).map(|i| TreeRow::new(i, 0, false)).collect();
+        state.rebuild(&roots, |_| Vec::new());
         // 插入多个独立分区分隔行（每条占 TREE_DIVIDER_HEIGHT = 14px）。
         for id in [5_u64, 12, 20, 26] {
             state.set_row_divider_before(id, true);
         }
-        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 240.0, 200.0)).with_row_height(28.0);
-        let expected_max = state.content_height_with_row_height(28.0) - 200.0;
-        assert!(expected_max > 30.0 * 28.0 - 200.0 + 40.0);
+        let mut desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 240.0, 200.0));
+        desc.row_height = TREE_ROW;
+        let expected_max = state.content_height_with_row_height(TREE_ROW) - 200.0;
+        assert!(expected_max > 30.0 * TREE_ROW - 200.0 + 40.0);
 
         // 1. 滑块拖拽到底部：必须能精确到达含分隔行高度在内的完整最大偏移量。
         let bar = state.scrollbar_desc(&desc);

@@ -815,7 +815,7 @@ mod tests {
         ));
         assert!(tall_state.scroll.target().y > 0.0);
 
-        let cur_thumb = tall_state.scrollbar_desc(&desc, content_h).thumb_rect();
+        let cur_thumb = tall_state.scrollbar_desc(&desc).thumb_rect();
         let drag_start = cur_thumb.center();
         assert!(tall_state.reduce_scrollbar_pointer(
             &desc,
