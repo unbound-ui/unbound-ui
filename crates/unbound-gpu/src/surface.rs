@@ -1050,6 +1050,25 @@ impl Swapchain {
         self.extent
     }
 
+    /// 当前交换链持有的图像数量。
+    #[must_use]
+    pub fn image_count(&self) -> u32 {
+        u32::try_from(self.images.len()).unwrap_or(u32::MAX)
+    }
+
+    /// 当前交换链全部图像占用的估算显存字节数（`width × height × bpp × image_count`）。
+    #[must_use]
+    pub fn estimated_vram_bytes(&self) -> u64 {
+        let bpp: u64 = match self.format {
+            vk::Format::R16G16B16A16_SFLOAT | vk::Format::R16G16B16A16_UNORM => 8,
+            _ => 4,
+        };
+        u64::from(self.extent.0)
+            .saturating_mul(u64::from(self.extent.1))
+            .saturating_mul(bpp)
+            .saturating_mul(u64::from(self.image_count()))
+    }
+
     /// 是否已启用 `VK_EXT_swapchain_maintenance1` 及其特性。
     ///
     /// 启用后可向操作系统提交呈现围栏并指定呈现缩放行为。

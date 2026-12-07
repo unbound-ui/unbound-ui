@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use unbound_gpu::device::{Gpu, GpuVramTelemetry};
+use unbound_gpu::device::{Gpu, GpuVramTelemetry, VramBudgetAvailability};
 use unbound_gpu::pipeline::EXTERNAL_TEXTURE_SLOTS;
 use unbound_platform::{HostMemoryTelemetry, query_host_memory_telemetry};
 
@@ -60,6 +60,8 @@ impl ResourceTelemetrySnapshot {
                 usage_bytes: 0,
                 supports_memory_budget_ext: false,
                 max_image_dimension_2d: 0,
+                is_software_rasterizer: false,
+                availability: VramBudgetAvailability::ExtensionUnsupported,
             },
             external_slots_used: 0,
             external_slots_capacity: EXTERNAL_TEXTURE_SLOTS,

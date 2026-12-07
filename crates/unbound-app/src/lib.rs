@@ -335,6 +335,7 @@ pub use unbound_asset::{
 };
 pub use unbound_gpu::device::{
     CompressedTextureBackend, CompressedTextureCapabilities, GpuVramTelemetry,
+    VramBudgetAvailability,
 };
 pub use unbound_gpu::{
     ExternalTextureFilter, ImageChannelMask, TextureAddressMode, VideoUploadTier,

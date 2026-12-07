@@ -381,6 +381,8 @@ struct VideoImage {
     width: u32,
     height: u32,
     format: vk::Format,
+    /// 驱动实际分配的设备本地显存字节数（`requirements.size`）。
+    allocation_bytes: u64,
 }
 
 impl VideoImage {
@@ -469,6 +471,7 @@ impl VideoImage {
                 width,
                 height,
                 format,
+                allocation_bytes: requirements.size,
             })
         }
     }
@@ -511,6 +514,15 @@ struct VideoSurface {
 }
 
 impl VideoSurface {
+    #[must_use]
+    fn vram_bytes(&self) -> u64 {
+        let planes = self
+            .source_planes
+            .iter()
+            .fold(0u64, |acc, img| acc.saturating_add(img.allocation_bytes));
+        self.target_rgba.allocation_bytes.saturating_add(planes)
+    }
+
     unsafe fn destroy(self, gpu: &Gpu) {
         self.target_rgba.destroy(gpu);
         for plane in self.source_planes {
@@ -1655,6 +1667,30 @@ impl VideoSurfaceManager {
                 unsafe { res.destroy(gpu) };
             });
         self.ring.reclaim_deferred(gpu);
+    }
+
+    /// 返回当前活跃的视频表面数量。
+    #[must_use]
+    pub(crate) fn active_surface_count(&self) -> usize {
+        self.surfaces.len()
+    }
+
+    /// 返回当前活跃及延迟销毁队列中所有视频表面占用的显存总字节数。
+    #[must_use]
+    pub(crate) fn vram_bytes(&self) -> u64 {
+        let active = self
+            .surfaces
+            .values()
+            .fold(0u64, |acc, surface| acc.saturating_add(surface.vram_bytes()));
+        let deferred = self.deferred_destroys.iter().fold(0u64, |acc, res| {
+            let bytes = match res {
+                VideoDeferredResource::Surface(surface) => surface.vram_bytes(),
+                #[cfg(windows)]
+                VideoDeferredResource::Imported(_) => 0,
+            };
+            acc.saturating_add(bytes)
+        });
+        active.saturating_add(deferred)
     }
 
     /// 返回视频异步 Staging 环当前占用的宿主可见缓冲总字节数。

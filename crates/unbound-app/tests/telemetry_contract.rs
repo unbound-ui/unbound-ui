@@ -198,6 +198,8 @@ fn sampler_throttled_heartbeat_cache_vs_immediate_sample_is_deterministic() {
                     usage_bytes: 512 * 1024 * 1024,
                     supports_memory_budget_ext: true,
                     max_image_dimension_2d: 16_384,
+                    is_software_rasterizer: false,
+                    availability: unbound_gpu::VramBudgetAvailability::Available,
                 },
                 external_slots_used: slots_used,
                 external_slots_capacity: EXTERNAL_TEXTURE_SLOTS,

@@ -124,6 +124,8 @@ struct Bc7Image {
     height: u32,
     bindless_slot: u32,
     layout: vk::ImageLayout,
+    /// 驱动实际分配的设备本地显存字节数（`requirements.size`）。
+    allocation_bytes: u64,
 }
 
 impl Bc7Image {
@@ -208,6 +210,7 @@ impl Bc7Image {
                 height,
                 bindless_slot,
                 layout: vk::ImageLayout::UNDEFINED,
+                allocation_bytes: requirements.size,
             })
         }
     }
@@ -946,6 +949,30 @@ impl Bc7AtlasManager {
     #[must_use]
     pub(crate) fn deferred_destroy_count(&self) -> usize {
         self.deferred_images.len()
+    }
+
+    /// 当前活跃的独立 BC7 纹理数量。
+    #[must_use]
+    pub(crate) fn external_image_count(&self) -> usize {
+        self.external_images.len()
+    }
+
+    /// 当前所有活跃页、独立纹理与延迟销毁队列中 BC7 图像占用的显存总字节数。
+    #[must_use]
+    pub(crate) fn vram_bytes(&self) -> u64 {
+        let pages = self
+            .pages
+            .values()
+            .fold(0u64, |acc, img| acc.saturating_add(img.allocation_bytes));
+        let externals = self
+            .external_images
+            .values()
+            .fold(0u64, |acc, img| acc.saturating_add(img.allocation_bytes));
+        let deferred = self
+            .deferred_images
+            .iter()
+            .fold(0u64, |acc, img| acc.saturating_add(img.allocation_bytes));
+        pages.saturating_add(externals).saturating_add(deferred)
     }
 }
 

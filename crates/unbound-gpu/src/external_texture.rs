@@ -119,6 +119,8 @@ struct ManagedExternalTexture {
     memory: vk::DeviceMemory,
     view: vk::ImageView,
     storage_capable: bool,
+    /// 驱动实际分配的设备本地显存字节数（`requirements.size`）。
+    allocation_bytes: u64,
 }
 
 impl ManagedExternalTexture {
@@ -248,6 +250,7 @@ fn create_managed_external_image_with_usage(
             memory,
             view,
             storage_capable,
+            allocation_bytes: requirements.size,
         })
     }
 }
@@ -389,6 +392,26 @@ impl ExternalTextureManager {
     #[must_use]
     pub(crate) fn pending_destroys(&self) -> usize {
         self.deferred_destroys.len()
+    }
+
+    /// 当前活跃的托管外部纹理数量。
+    #[must_use]
+    pub(crate) fn active_count(&self) -> usize {
+        self.managed.len()
+    }
+
+    /// 当前活跃及延迟销毁队列中所有托管外部纹理占用的显存总字节数。
+    #[must_use]
+    pub(crate) fn vram_bytes(&self) -> u64 {
+        let active = self
+            .managed
+            .values()
+            .fold(0u64, |acc, tex| acc.saturating_add(tex.allocation_bytes));
+        let deferred = self
+            .deferred_destroys
+            .iter()
+            .fold(0u64, |acc, tex| acc.saturating_add(tex.allocation_bytes));
+        active.saturating_add(deferred)
     }
 
     /// 上传 RGBA8 像素并由管理器全权托管该外部 Bindless 纹理槽。

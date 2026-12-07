@@ -177,6 +177,8 @@ struct BlurTexture {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    /// 驱动实际分配的设备本地显存字节数（`requirements.size`）。
+    allocation_bytes: u64,
 }
 
 /// 待在当前帧命令缓冲区中录制的零拷贝纹理模糊任务。
@@ -197,6 +199,8 @@ struct BackdropScratch {
     memory: vk::DeviceMemory,
     view: vk::ImageView,
     layout: vk::ImageLayout,
+    /// 驱动实际分配的设备本地显存字节数（`requirements.size`）。
+    allocation_bytes: u64,
 }
 
 impl BackdropScratch {
@@ -204,8 +208,8 @@ impl BackdropScratch {
         let w = width.max(1);
         let h = height.max(1);
         // SAFETY: 仅创建带 SAMPLED 与 TRANSFER_SRC 用途的离屏颜色缓冲，供外接交换链含背板模糊时使用。
-        let (image, memory, view) = unsafe {
-            RenderTarget::create_image(
+        let (image, memory, view, allocation_bytes) = unsafe {
+            RenderTarget::create_image_sized(
                 gpu,
                 w,
                 h,
@@ -224,6 +228,7 @@ impl BackdropScratch {
             memory,
             view,
             layout: vk::ImageLayout::UNDEFINED,
+            allocation_bytes,
         })
     }
 
@@ -347,8 +352,8 @@ impl BlurTargets {
             unbound_graph::TextureFormat::R8 => vk::Format::R8_UNORM,
         };
         // SAFETY: 仅创建资源；所有权存入对应槽位。
-        let (image, memory, view) = unsafe {
-            RenderTarget::create_image(
+        let (image, memory, view, allocation_bytes) = unsafe {
+            RenderTarget::create_image_sized(
                 gpu,
                 desc.width,
                 desc.height,
@@ -362,6 +367,7 @@ impl BlurTargets {
             image,
             memory,
             view,
+            allocation_bytes,
         });
         Ok((view, image, true))
     }
@@ -439,6 +445,34 @@ impl BackdropBlurPipeline {
     #[must_use]
     pub(crate) fn pool_creation_count(&self) -> u64 {
         self.blur.pool.creation_count()
+    }
+
+    /// 当前背景虚化池、中转颜色附件与延迟销毁队列占用的显存总字节数。
+    #[must_use]
+    pub(crate) fn vram_bytes(&self) -> u64 {
+        let pool_active = self
+            .blur
+            .textures
+            .iter()
+            .flatten()
+            .fold(0u64, |acc, tex| acc.saturating_add(tex.allocation_bytes));
+        let pool_deferred = self
+            .blur
+            .deferred_destroys
+            .iter()
+            .fold(0u64, |acc, tex| acc.saturating_add(tex.allocation_bytes));
+        let scratch_active = self
+            .backdrop_scratch
+            .as_ref()
+            .map_or(0, |s| s.allocation_bytes);
+        let scratch_deferred = self
+            .deferred_scratch_destroys
+            .iter()
+            .fold(0u64, |acc, s| acc.saturating_add(s.allocation_bytes));
+        pool_active
+            .saturating_add(pool_deferred)
+            .saturating_add(scratch_active)
+            .saturating_add(scratch_deferred)
     }
 
     /// 在每帧录制开始时重置描述符集游标并按需启用离屏中转颜色缓冲。
@@ -1427,6 +1461,7 @@ impl BackdropBlurPipeline {
             device.cmd_end_rendering(cmd);
         }
         stats.draw_calls += 1;
+        stats.recorded_draw_calls += 1;
         if self.using_backdrop_scratch {
             if let Some(scratch) = &mut self.backdrop_scratch {
                 scratch.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;

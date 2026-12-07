@@ -62,7 +62,7 @@ unsafe fn create_viewport_image(
     samples: vk::SampleCountFlags,
     usage: vk::ImageUsageFlags,
     is_depth: bool,
-) -> Result<(vk::Image, vk::DeviceMemory, vk::ImageView), GpuError> {
+) -> Result<(vk::Image, vk::DeviceMemory, vk::ImageView, u64), GpuError> {
     let device = &gpu.device;
     // SAFETY: 顺序创建图像、显存与视图，任何步骤失败都会销毁已创建资源防止泄漏。
     unsafe {
@@ -139,7 +139,7 @@ unsafe fn create_viewport_image(
                 return Err(GpuError::from(err));
             }
         };
-        Ok((image, memory, view))
+        Ok((image, memory, view, requirements.size))
     }
 }
 
@@ -161,6 +161,8 @@ struct ViewportAttachments {
     depth_image: vk::Image,
     depth_memory: vk::DeviceMemory,
     depth_view: vk::ImageView,
+    /// 本视口全部附件（Resolve + 可选 4x MSAA + 深度）的实际显存总字节数。
+    allocation_bytes: u64,
 }
 
 impl ViewportAttachments {
@@ -174,19 +176,20 @@ impl ViewportAttachments {
     ) -> Result<Self, GpuError> {
         // SAFETY: 顺序创建各附件图像；任意步骤失败立即销毁已创建资源防止泄漏。
         unsafe {
-            let (resolve_image, resolve_memory, resolve_view) = create_viewport_image(
-                gpu,
-                width,
-                height,
-                VIEWPORT_COLOR_FORMAT,
-                vk::SampleCountFlags::TYPE_1,
-                vk::ImageUsageFlags::COLOR_ATTACHMENT
-                    | vk::ImageUsageFlags::SAMPLED
-                    | vk::ImageUsageFlags::TRANSFER_SRC,
-                false,
-            )?;
+            let (resolve_image, resolve_memory, resolve_view, resolve_bytes) =
+                create_viewport_image(
+                    gpu,
+                    width,
+                    height,
+                    VIEWPORT_COLOR_FORMAT,
+                    vk::SampleCountFlags::TYPE_1,
+                    vk::ImageUsageFlags::COLOR_ATTACHMENT
+                        | vk::ImageUsageFlags::SAMPLED
+                        | vk::ImageUsageFlags::TRANSFER_SRC,
+                    false,
+                )?;
 
-            let msaa_color = if sample_count == ViewportMsaa::X4 {
+            let (msaa_color, msaa_bytes) = if sample_count == ViewportMsaa::X4 {
                 match create_viewport_image(
                     gpu,
                     width,
@@ -196,7 +199,7 @@ impl ViewportAttachments {
                     vk::ImageUsageFlags::COLOR_ATTACHMENT,
                     false,
                 ) {
-                    Ok(msaa) => Some(msaa),
+                    Ok((img, mem, view, bytes)) => (Some((img, mem, view)), bytes),
                     Err(err) => {
                         gpu.device.destroy_image_view(resolve_view, None);
                         gpu.device.destroy_image(resolve_image, None);
@@ -205,10 +208,10 @@ impl ViewportAttachments {
                     }
                 }
             } else {
-                None
+                (None, 0)
             };
 
-            let (depth_image, depth_memory, depth_view) = match create_viewport_image(
+            let (depth_image, depth_memory, depth_view, depth_bytes) = match create_viewport_image(
                 gpu,
                 width,
                 height,
@@ -244,6 +247,9 @@ impl ViewportAttachments {
                 depth_image,
                 depth_memory,
                 depth_view,
+                allocation_bytes: resolve_bytes
+                    .saturating_add(msaa_bytes)
+                    .saturating_add(depth_bytes),
             })
         }
     }
@@ -485,6 +491,27 @@ impl Viewport3DManager {
     #[must_use]
     pub(crate) fn pending_destroys(&self) -> usize {
         self.deferred_destroys.len()
+    }
+
+    /// 当前活跃、挂起与延迟销毁队列中所有 3D 视口附件占用的显存总字节数。
+    #[must_use]
+    pub(crate) fn vram_bytes(&self) -> u64 {
+        let active = self.passes.values().fold(0u64, |acc, entry| {
+            let cur = entry
+                .attachments
+                .as_ref()
+                .map_or(0, |a| a.allocation_bytes);
+            let pending = entry
+                .pending_attachments
+                .as_ref()
+                .map_or(0, |a| a.allocation_bytes);
+            acc.saturating_add(cur).saturating_add(pending)
+        });
+        let deferred = self
+            .deferred_destroys
+            .iter()
+            .fold(0u64, |acc, att| acc.saturating_add(att.allocation_bytes));
+        active.saturating_add(deferred)
     }
 
     /// 将指定 3D 视口的解析后离屏颜色图像回读为紧凑 RGBA8 像素数组。

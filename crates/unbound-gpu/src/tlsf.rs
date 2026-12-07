@@ -44,7 +44,7 @@ struct BlockHeader {
     _pad: [u32; 11],
 }
 
-const HEADER_SIZE: u32 = 64;
+pub(crate) const HEADER_SIZE: u32 = 64;
 const FLAG_FREE: u32 = 1;
 
 /// 分配失败原因。
@@ -112,6 +112,153 @@ impl TlsfStats {
         } else {
             self.allocated as f32 / self.capacity as f32
         }
+    }
+}
+
+/// TLSF 物理内存块在持久缓冲池视角下的三态归属。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum TlsfBlockState {
+    /// 已被活跃槽位占用。
+    Allocated,
+    /// 已调用释放但仍在 Epoch 隔离队列中等待 GPU 退役。
+    Quarantined,
+    /// 位于 TLSF 空闲链表中可立即复用。
+    #[default]
+    Free,
+}
+
+/// TLSF 连续地址空间中的单个物理块拓扑段。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TlsfBlockSegment {
+    /// 物理块起始字节偏移（含 64B 内联块头）。
+    pub offset: u32,
+    /// 物理块总字节大小（含 64B 内联块头）。
+    pub size: u32,
+    /// 当前块归属状态（已分配 / 隔离待回收 / 空闲）。
+    pub state: TlsfBlockState,
+}
+
+/// 拓扑地址空间投影到固定宽度单元格后的聚合占比与主导状态。
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct TlsfBucketCell {
+    /// 该单元格内已分配字节占比（`0.0..=1.0`）。
+    pub allocated_ratio: f32,
+    /// 该单元格内隔离待回收字节占比（`0.0..=1.0`）。
+    pub quarantined_ratio: f32,
+    /// 该单元格内空闲字节占比（`0.0..=1.0`）。
+    pub free_ratio: f32,
+    /// 该单元格中占比最高的主导状态。
+    pub dominant_state: TlsfBlockState,
+}
+
+/// TLSF 持久缓冲池块级拓扑快照（纯值类型，可直接跨线程或交由 UI 渲染）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TlsfTopologySnapshot {
+    /// 拓扑单调版本号；仅当块分配、隔离、回收或池重置时递增。
+    pub generation: u64,
+    /// 缓冲池总容量（字节）。
+    pub capacity_bytes: u64,
+    /// 处于活跃已分配状态的物理块总字节数（含块头）。
+    pub used_bytes: u64,
+    /// 处于 Epoch 隔离等待退役状态的物理块总字节数（含块头）。
+    pub quarantined_bytes: u64,
+    /// 处于空闲链表中的物理块总字节数（含块头）。
+    pub free_bytes: u64,
+    /// 精确最大连续空闲块字节数（遍历实测，无同桶低估误差）。
+    pub largest_free_bytes: u64,
+    /// 物理块总数。
+    pub block_count: u32,
+    /// 空闲物理块总数。
+    pub free_block_count: u32,
+    /// 空闲碎片率：`1 - largest_free_bytes / free_bytes`（无空闲时为 `0.0`）。
+    pub fragmentation_ratio: f32,
+    /// 按物理地址严格递增排列的全部块段明细。
+    pub segments: Vec<TlsfBlockSegment>,
+}
+
+impl TlsfTopologySnapshot {
+    /// 将任意数量的物理块按地址区间确定性投影为固定格子数 `bucket_count`。
+    ///
+    /// 使用 `u128` 整数缩放区间计算精确重叠长度，避免 `capacity_bytes` 不可被
+    /// `bucket_count` 整除时的边界舍入漂移，时间复杂度为 `O(segments.len() + bucket_count)`。
+    #[must_use]
+    pub fn project_buckets(&self, bucket_count: usize) -> Vec<TlsfBucketCell> {
+        if bucket_count == 0 {
+            return Vec::new();
+        }
+        if self.capacity_bytes == 0 || self.segments.is_empty() {
+            return vec![
+                TlsfBucketCell {
+                    allocated_ratio: 0.0,
+                    quarantined_ratio: 0.0,
+                    free_ratio: 1.0,
+                    dominant_state: TlsfBlockState::Free,
+                };
+                bucket_count
+            ];
+        }
+
+        let cap = u128::from(self.capacity_bytes);
+        let n = bucket_count as u128;
+        let denom = cap as f32;
+        let mut cells = Vec::with_capacity(bucket_count);
+        let mut seg_idx = 0usize;
+
+        for bucket in 0..bucket_count {
+            let b_start = (bucket as u128).saturating_mul(cap);
+            let b_end = ((bucket + 1) as u128).saturating_mul(cap);
+            let mut alloc_w = 0u128;
+            let mut quar_w = 0u128;
+            let mut free_w = 0u128;
+
+            while seg_idx < self.segments.len() {
+                let seg = self.segments[seg_idx];
+                let s_start = u128::from(seg.offset).saturating_mul(n);
+                let s_end = u128::from(seg.offset)
+                    .saturating_add(u128::from(seg.size))
+                    .saturating_mul(n);
+                if s_end <= b_start {
+                    seg_idx += 1;
+                    continue;
+                }
+                if s_start >= b_end {
+                    break;
+                }
+                let overlap_start = s_start.max(b_start);
+                let overlap_end = s_end.min(b_end);
+                let overlap = overlap_end.saturating_sub(overlap_start);
+                match seg.state {
+                    TlsfBlockState::Allocated => alloc_w = alloc_w.saturating_add(overlap),
+                    TlsfBlockState::Quarantined => quar_w = quar_w.saturating_add(overlap),
+                    TlsfBlockState::Free => free_w = free_w.saturating_add(overlap),
+                }
+                if s_end <= b_end {
+                    seg_idx += 1;
+                } else {
+                    break;
+                }
+            }
+
+            let allocated_ratio = (alloc_w as f32 / denom).clamp(0.0, 1.0);
+            let quarantined_ratio = (quar_w as f32 / denom).clamp(0.0, 1.0);
+            let free_ratio = (free_w as f32 / denom).clamp(0.0, 1.0);
+            let dominant_state = if alloc_w >= quar_w && alloc_w >= free_w && alloc_w > 0 {
+                TlsfBlockState::Allocated
+            } else if quar_w >= free_w && quar_w > 0 {
+                TlsfBlockState::Quarantined
+            } else {
+                TlsfBlockState::Free
+            };
+
+            cells.push(TlsfBucketCell {
+                allocated_ratio,
+                quarantined_ratio,
+                free_ratio,
+                dominant_state,
+            });
+        }
+
+        cells
     }
 }
 
@@ -301,12 +448,17 @@ fn largest_free(arena: &[u8], lists: &FreeLists) -> u32 {
         return 0;
     }
     let sl = 31 - sl_map.leading_zeros();
-    let off = lists.heads[fl as usize][sl as usize];
-    if off == NONE {
-        0
-    } else {
-        read_header(arena, off).size
+    // 任意低桶内的块均严格小于最高非空桶下界，因此只需遍历最高非空桶链表即可获得精确全局最大值。
+    let mut off = lists.heads[fl as usize][sl as usize];
+    let mut max_size = 0u32;
+    while off != NONE {
+        let h = read_header(arena, off);
+        if h.size > max_size {
+            max_size = h.size;
+        }
+        off = h.next_free;
     }
+    max_size
 }
 
 /// 将 `off` 分割出精确 `want` 字节的块，并将剩余部分作为空闲块返回。
@@ -351,6 +503,8 @@ pub struct Tlsf {
     len: u32,
     lists: FreeLists,
     stats: TlsfStats,
+    /// 块拓扑单调代次：每次成功分配、释放或重置时递增。
+    topology_generation: u64,
 }
 
 impl core::fmt::Debug for Tlsf {
@@ -358,6 +512,7 @@ impl core::fmt::Debug for Tlsf {
         f.debug_struct("Tlsf")
             .field("capacity", &self.len)
             .field("stats", &self.stats)
+            .field("topology_generation", &self.topology_generation)
             .finish()
     }
 }
@@ -401,6 +556,7 @@ impl Tlsf {
                     free_block_count: 1,
                     ..Default::default()
                 },
+                topology_generation: 0,
             }
         }
     }
@@ -414,6 +570,12 @@ impl Tlsf {
     #[must_use]
     pub fn capacity(&self) -> u32 {
         self.len
+    }
+
+    /// 返回当前块拓扑单调代次（每次成功分配、释放或重置时递增）。
+    #[must_use]
+    pub const fn topology_generation(&self) -> u64 {
+        self.topology_generation
     }
 
     /// 遍历块链重新计算并返回分配器统计信息。
@@ -431,6 +593,7 @@ impl Tlsf {
             let mut block_count = 0u32;
             let mut free_block_count = 0u32;
             let mut free_bytes = 0u32;
+            let mut max_free = 0u32;
             while (off as usize) + HEADER_SIZE as usize <= arena.len() {
                 let h = read_header(arena, off);
                 if h.size == 0 {
@@ -440,15 +603,13 @@ impl Tlsf {
                 if h.flags & FLAG_FREE != 0 {
                     free_block_count += 1;
                     free_bytes += h.size;
+                    if h.size > max_free {
+                        max_free = h.size;
+                    }
                 }
                 off += h.size;
             }
-            (
-                block_count,
-                free_block_count,
-                free_bytes,
-                largest_free(arena, &self.lists),
-            )
+            (block_count, free_block_count, free_bytes, max_free)
         };
         self.stats.block_count = block_count;
         self.stats.free_block_count = free_block_count;
@@ -564,6 +725,7 @@ impl Tlsf {
         match result {
             Ok(p) => {
                 self.stats.successful_allocations += 1;
+                self.topology_generation = self.topology_generation.wrapping_add(1);
                 Ok(p)
             }
             Err(e) => {
@@ -629,6 +791,7 @@ impl Tlsf {
         }
 
         list_insert(arena, lists, cur);
+        self.topology_generation = self.topology_generation.wrapping_add(1);
         true
     }
 
@@ -643,20 +806,25 @@ impl Tlsf {
         h.size.saturating_sub(HEADER_SIZE)
     }
 
-    /// 调试辅助方法：以 `(offset, size, is_free)` 形式返回所有块。
-    #[must_use]
-    pub fn blocks(&self) -> Vec<(u32, u32, bool)> {
+    /// 零分配遍历物理块链，按地址升序向回调提供 `(offset, size, is_free)`。
+    pub(crate) fn for_each_block(&self, mut f: impl FnMut(u32, u32, bool)) {
         let arena = self.bytes();
-        let mut out = Vec::new();
         let mut off = 0u32;
         while (off as usize) + HEADER_SIZE as usize <= arena.len() {
             let h = read_header(arena, off);
             if h.size == 0 {
                 break;
             }
-            out.push((off, h.size, h.flags & FLAG_FREE != 0));
+            f(off, h.size, h.flags & FLAG_FREE != 0);
             off += h.size;
         }
+    }
+
+    /// 调试辅助方法：以 `(offset, size, is_free)` 形式返回所有块。
+    #[must_use]
+    pub fn blocks(&self) -> Vec<(u32, u32, bool)> {
+        let mut out = Vec::new();
+        self.for_each_block(|off, size, is_free| out.push((off, size, is_free)));
         out
     }
 
@@ -700,6 +868,7 @@ impl Tlsf {
                 failed_allocations: failed,
             };
         }
+        self.topology_generation = self.topology_generation.wrapping_add(1);
     }
 }
 
@@ -1007,5 +1176,114 @@ mod tests {
             assert!(t.deallocate(alloc));
         }
         assert!(t.deallocate(first));
+    }
+
+    #[test]
+    fn topology_generation_increments_on_alloc_free_and_reset() {
+        let mut t = Tlsf::new(4096);
+        assert_eq!(t.topology_generation(), 0);
+        let a = t.allocate(128).expect("alloc a");
+        assert_eq!(t.topology_generation(), 1);
+        let b = t.allocate(128).expect("alloc b");
+        assert_eq!(t.topology_generation(), 2);
+        // 分配失败不得递增拓扑代次。
+        assert!(t.allocate(8192).is_err());
+        assert_eq!(t.topology_generation(), 2);
+        assert!(t.deallocate(a));
+        assert_eq!(t.topology_generation(), 3);
+        assert!(t.deallocate(b));
+        assert_eq!(t.topology_generation(), 4);
+        t.reset();
+        assert_eq!(t.topology_generation(), 5);
+    }
+
+    #[test]
+    fn largest_free_is_exact_even_with_unordered_blocks_in_same_bucket() {
+        // 构造落在同一 (fl, sl) 桶内但尺寸不同的两个空闲块：较小块后释放从而位于桶表头。
+        let mut t = Tlsf::new(64 * 1024);
+        let a = t.allocate(16_384).expect("alloc a");
+        let guard1 = t.allocate(64).expect("guard1");
+        let b = t.allocate(17_000).expect("alloc b");
+        let guard2 = t.allocate(64).expect("guard2");
+        // 占满剩余空间，使仅剩 a 与 b 所在空洞可作为最高桶候选。
+        let tail = t.allocate(24 * 1024).expect("tail");
+
+        let size_a = t.usable_size(a) + HEADER_SIZE;
+        let size_b = t.usable_size(b) + HEADER_SIZE;
+        assert_eq!(mapping(size_a), mapping(size_b), "must share same TLSF bucket");
+        assert!(size_b > size_a);
+
+        // 先释放较大块 b，再释放较小块 a（a 成为链表头）。
+        assert!(t.deallocate(b));
+        assert!(t.deallocate(a));
+
+        let stats = t.stats();
+        assert_eq!(
+            stats.largest_free, size_b,
+            "largest_free must report exact maximum in bucket, not bucket head"
+        );
+        // OOM 错误也应报告精确最大空闲块。
+        match t.allocate(32 * 1024) {
+            Err(AllocError::OutOfMemory { largest_free, .. }) => {
+                assert_eq!(largest_free, size_b);
+            }
+            other => panic!("expected OutOfMemory, got {other:?}"),
+        }
+
+        assert!(t.deallocate(guard1));
+        assert!(t.deallocate(guard2));
+        assert!(t.deallocate(tail));
+    }
+
+    #[test]
+    fn project_buckets_maps_segments_deterministically() {
+        let snap = TlsfTopologySnapshot {
+            generation: 3,
+            capacity_bytes: 1000,
+            used_bytes: 500,
+            quarantined_bytes: 250,
+            free_bytes: 250,
+            largest_free_bytes: 250,
+            block_count: 3,
+            free_block_count: 1,
+            fragmentation_ratio: 0.0,
+            segments: vec![
+                TlsfBlockSegment {
+                    offset: 0,
+                    size: 500,
+                    state: TlsfBlockState::Allocated,
+                },
+                TlsfBlockSegment {
+                    offset: 500,
+                    size: 250,
+                    state: TlsfBlockState::Quarantined,
+                },
+                TlsfBlockSegment {
+                    offset: 750,
+                    size: 250,
+                    state: TlsfBlockState::Free,
+                },
+            ],
+        };
+
+        assert!(snap.project_buckets(0).is_empty());
+
+        let four = snap.project_buckets(4);
+        assert_eq!(four.len(), 4);
+        assert_eq!(four[0].dominant_state, TlsfBlockState::Allocated);
+        assert!((four[0].allocated_ratio - 1.0).abs() < 1e-5);
+        assert_eq!(four[1].dominant_state, TlsfBlockState::Allocated);
+        assert_eq!(four[2].dominant_state, TlsfBlockState::Quarantined);
+        assert!((four[2].quarantined_ratio - 1.0).abs() < 1e-5);
+        assert_eq!(four[3].dominant_state, TlsfBlockState::Free);
+        assert!((four[3].free_ratio - 1.0).abs() < 1e-5);
+
+        // 投影到不能整除的格子数时，每格三态占比之和仍应严格逼近 1.0。
+        let three = snap.project_buckets(3);
+        assert_eq!(three.len(), 3);
+        for cell in &three {
+            let sum = cell.allocated_ratio + cell.quarantined_ratio + cell.free_ratio;
+            assert!((sum - 1.0).abs() < 1e-4, "bucket ratios must sum to 1.0, got {sum}");
+        }
     }
 }

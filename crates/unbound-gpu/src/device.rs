@@ -145,12 +145,25 @@ pub struct CompressedTextureCapabilities {
     pub active_backend: CompressedTextureBackend,
 }
 
+/// GPU 显存预算遥测的显式可用性状态。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum VramBudgetAvailability {
+    /// 硬件 GPU 且驱动已启用 `VK_EXT_memory_budget`，预算与占用来自真实驱动查询。
+    Available,
+    /// 驱动不支持 `VK_EXT_memory_budget` 扩展（或尚未附着有效 GPU 设备）。
+    #[default]
+    ExtensionUnsupported,
+    /// 当前设备为 CPU 软光栅实现（如 Mesa Lavapipe / SwiftShader），其堆由系统内存模拟。
+    SoftwareRasterizer,
+}
+
 /// GPU 设备本地显存预算、实际占用与单张 2D 纹理尺寸上限遥测快照。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct GpuVramTelemetry {
     /// 所有 `DEVICE_LOCAL` 显存堆的总容量（字节）。
     pub device_local_total_bytes: u64,
-    /// 驱动报告的当前可用显存预算（字节）；不支持 `VK_EXT_memory_budget` 时回退为 `device_local_total_bytes`。
+    /// 驱动报告的当前可用显存预算（字节，已按单堆 `heap_budget.min(heap.size)` 钳位）；
+    /// 不支持 `VK_EXT_memory_budget` 时回退为 `device_local_total_bytes`。
     pub budget_bytes: u64,
     /// 驱动报告的当前进程显存占用（字节）；不支持 `VK_EXT_memory_budget` 时回退为调用方传入的 `tracked_vram_bytes`。
     pub usage_bytes: u64,
@@ -158,6 +171,38 @@ pub struct GpuVramTelemetry {
     pub supports_memory_budget_ext: bool,
     /// 物理设备支持的单张 2D 纹理最大边长（`limits.maxImageDimension2D`，像素）。
     pub max_image_dimension_2d: u32,
+    /// 当前设备是否为 CPU 软光栅实现（如 Lavapipe / SwiftShader）。
+    pub is_software_rasterizer: bool,
+    /// 驱动显存预算遥测的显式可用性状态（绝不将不可用静默伪造为真实硬件 `0`）。
+    pub availability: VramBudgetAvailability,
+}
+
+impl GpuVramTelemetry {
+    /// 计算剩余可用显存预算（字节），采用饱和减法避免 `usage_bytes > budget_bytes` 时下溢。
+    #[must_use]
+    pub const fn remaining_budget_bytes(&self) -> u64 {
+        self.budget_bytes.saturating_sub(self.usage_bytes)
+    }
+
+    /// 仅当硬件设备启用 `VK_EXT_memory_budget` 且可用时返回驱动实时预算字节数。
+    #[must_use]
+    pub const fn driver_budget_bytes(&self) -> Option<u64> {
+        if matches!(self.availability, VramBudgetAvailability::Available) {
+            Some(self.budget_bytes)
+        } else {
+            None
+        }
+    }
+
+    /// 仅当硬件设备启用 `VK_EXT_memory_budget` 且可用时返回驱动实时占用字节数。
+    #[must_use]
+    pub const fn driver_usage_bytes(&self) -> Option<u64> {
+        if matches!(self.availability, VramBudgetAvailability::Available) {
+            Some(self.usage_bytes)
+        } else {
+            None
+        }
+    }
 }
 
 /// 统计物理设备内存属性中所有 `DEVICE_LOCAL` 显存堆的总容量（字节）。
@@ -176,7 +221,8 @@ pub fn sum_device_local_heap_bytes(memory_properties: &vk::PhysicalDeviceMemoryP
 
 /// 依据显存堆属性与可选的 `VK_EXT_memory_budget` 原始数组构建 [`GpuVramTelemetry`]。
 ///
-/// 当 `heap_budget` 与 `heap_usage` 均提供时，仅累加 `DEVICE_LOCAL` 堆对应的预算与占用；
+/// 当 `heap_budget` 与 `heap_usage` 均提供时，仅累加 `DEVICE_LOCAL` 堆对应的预算与占用，
+/// 并对单堆预算执行 `heap_budget.min(heap.size)` 钳位以防范驱动违约上报；
 /// 否则回退为 `budget_bytes = device_local_total_bytes` 与 `usage_bytes = tracked_vram_bytes`。
 #[must_use]
 pub fn build_gpu_vram_telemetry(
@@ -186,14 +232,44 @@ pub fn build_gpu_vram_telemetry(
     tracked_vram_bytes: u64,
     max_image_dimension_2d: u32,
 ) -> GpuVramTelemetry {
+    build_gpu_vram_telemetry_with_device_kind(
+        memory_properties,
+        heap_budget,
+        heap_usage,
+        tracked_vram_bytes,
+        max_image_dimension_2d,
+        false,
+    )
+}
+
+/// 带软光栅设备标记的 [`GpuVramTelemetry`] 构建入口。
+///
+/// 对每个 `DEVICE_LOCAL` 堆执行 `heap_budget.min(heap.size)` 钳位，并根据设备类型与扩展状态
+/// 显式填写 [`VramBudgetAvailability`]。
+#[must_use]
+pub fn build_gpu_vram_telemetry_with_device_kind(
+    memory_properties: &vk::PhysicalDeviceMemoryProperties,
+    heap_budget: Option<&[u64]>,
+    heap_usage: Option<&[u64]>,
+    tracked_vram_bytes: u64,
+    max_image_dimension_2d: u32,
+    is_software_rasterizer: bool,
+) -> GpuVramTelemetry {
     let device_local_total_bytes = sum_device_local_heap_bytes(memory_properties);
     let Some((budgets, usages)) = heap_budget.zip(heap_usage) else {
+        let availability = if is_software_rasterizer {
+            VramBudgetAvailability::SoftwareRasterizer
+        } else {
+            VramBudgetAvailability::ExtensionUnsupported
+        };
         return GpuVramTelemetry {
             device_local_total_bytes,
             budget_bytes: device_local_total_bytes,
             usage_bytes: tracked_vram_bytes,
             supports_memory_budget_ext: false,
             max_image_dimension_2d,
+            is_software_rasterizer,
+            availability,
         };
     };
 
@@ -208,10 +284,18 @@ pub fn build_gpu_vram_telemetry(
         .enumerate()
     {
         if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
-            budget_bytes = budget_bytes.saturating_add(budgets[index]);
+            // 防范驱动违约上报 `heapBudget > heap.size` 导致预算大于物理堆容量。
+            let clamped_budget = budgets[index].min(heap.size);
+            budget_bytes = budget_bytes.saturating_add(clamped_budget);
             usage_bytes = usage_bytes.saturating_add(usages[index]);
         }
     }
+
+    let availability = if is_software_rasterizer {
+        VramBudgetAvailability::SoftwareRasterizer
+    } else {
+        VramBudgetAvailability::Available
+    };
 
     GpuVramTelemetry {
         device_local_total_bytes,
@@ -219,6 +303,8 @@ pub fn build_gpu_vram_telemetry(
         usage_bytes,
         supports_memory_budget_ext: true,
         max_image_dimension_2d,
+        is_software_rasterizer,
+        availability,
     }
 }
 
@@ -2101,20 +2187,22 @@ impl Gpu {
                 }
                 mem_props2.memory_properties
             };
-            build_gpu_vram_telemetry(
+            build_gpu_vram_telemetry_with_device_kind(
                 &memory_properties,
                 Some(&budget_props.heap_budget),
                 Some(&budget_props.heap_usage),
                 tracked_vram_bytes,
                 self.max_image_dimension_2d,
+                self.is_software_rasterizer(),
             )
         } else {
-            build_gpu_vram_telemetry(
+            build_gpu_vram_telemetry_with_device_kind(
                 &self.memory_properties,
                 None,
                 None,
                 tracked_vram_bytes,
                 self.max_image_dimension_2d,
+                self.is_software_rasterizer(),
             )
         }
     }
@@ -3134,5 +3222,66 @@ mod tests {
         );
         assert_eq!(TestGpuMode::parse("Cpu").unwrap(), TestGpuMode::Cpu);
         assert!(TestGpuMode::parse("bogus").is_err());
+    }
+
+    #[test]
+    fn vram_telemetry_clamps_heap_budget_and_reports_availability() {
+        let mut props = vk::PhysicalDeviceMemoryProperties::default();
+        props.memory_heap_count = 2;
+        props.memory_heaps[0] = vk::MemoryHeap {
+            size: 4 * 1024 * 1024 * 1024,
+            flags: vk::MemoryHeapFlags::DEVICE_LOCAL,
+        };
+        props.memory_heaps[1] = vk::MemoryHeap {
+            size: 16 * 1024 * 1024 * 1024,
+            flags: vk::MemoryHeapFlags::empty(),
+        };
+
+        // 模拟驱动违约上报 `heapBudget > heap.size` 且 `heapUsage > clamped_budget`。
+        let budgets = [6 * 1024 * 1024 * 1024, 10 * 1024 * 1024 * 1024];
+        let usages = [5 * 1024 * 1024 * 1024, 1024];
+        let hw = build_gpu_vram_telemetry_with_device_kind(
+            &props,
+            Some(&budgets),
+            Some(&usages),
+            123,
+            16_384,
+            false,
+        );
+        assert_eq!(hw.budget_bytes, 4 * 1024 * 1024 * 1024);
+        assert_eq!(hw.usage_bytes, 5 * 1024 * 1024 * 1024);
+        assert_eq!(hw.remaining_budget_bytes(), 0);
+        assert_eq!(hw.availability, VramBudgetAvailability::Available);
+        assert!(!hw.is_software_rasterizer);
+        assert_eq!(hw.driver_budget_bytes(), Some(4 * 1024 * 1024 * 1024));
+        assert_eq!(hw.driver_usage_bytes(), Some(5 * 1024 * 1024 * 1024));
+
+        // 软光栅设备必须显式标记 `SoftwareRasterizer`，不伪装为硬件可用预算。
+        let sw = build_gpu_vram_telemetry_with_device_kind(
+            &props,
+            Some(&budgets),
+            Some(&usages),
+            123,
+            8192,
+            true,
+        );
+        assert!(sw.is_software_rasterizer);
+        assert_eq!(sw.availability, VramBudgetAvailability::SoftwareRasterizer);
+        assert_eq!(sw.driver_budget_bytes(), None);
+        assert_eq!(sw.driver_usage_bytes(), None);
+
+        // 缺少扩展时标记 `ExtensionUnsupported`。
+        let no_ext =
+            build_gpu_vram_telemetry_with_device_kind(&props, None, None, 4096, 8192, false);
+        assert_eq!(
+            no_ext.availability,
+            VramBudgetAvailability::ExtensionUnsupported
+        );
+        assert_eq!(no_ext.driver_budget_bytes(), None);
+        assert_eq!(no_ext.usage_bytes, 4096);
+        assert_eq!(
+            no_ext.remaining_budget_bytes(),
+            (4 * 1024 * 1024 * 1024) - 4096
+        );
     }
 }
