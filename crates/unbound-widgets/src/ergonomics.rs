@@ -5255,6 +5255,346 @@ impl UiWidget for BannerDesc {
     }
 }
 
+impl UiWidget for crate::search_box::SearchBoxDesc {
+    type State = crate::search_box::SearchBoxState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::search_box::SearchBoxState::new()
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let width = if self.rect.width() > 0.0 {
+            self.rect.width()
+        } else {
+            let measured = text_ctx.measure_line(&self.placeholder, self.font_size, 400);
+            (measured.x + 64.0).max(180.0)
+        };
+        Vec2::new(
+            width,
+            self.rect
+                .height()
+                .max(unbound_theme::typography::geometry::INPUT_HEIGHT),
+        )
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        if self.disabled {
+            return false;
+        }
+        let mut desc = self.clone();
+        desc.rect = rect;
+        match event {
+            WidgetInputEvent::PointerDown { pos, click_count } => {
+                if !state.edit.text().is_empty() && desc.clear_button_rect().contains_point(*pos) {
+                    let out = crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::ClickClear,
+                    );
+                    state.focused = true;
+                    return out.handled || out.query_changed;
+                }
+                if !rect.contains_point(*pos) {
+                    return false;
+                }
+                state.focused = true;
+                let _ = crate::search_box::reduce_search_box(
+                    &desc,
+                    state,
+                    &crate::search_box::SearchBoxEvent::ClickTrigger { now_ms: 0 },
+                );
+                if *click_count >= 2 {
+                    state.edit.select_all();
+                } else {
+                    let text_start_x = rect.origin.x + 28.0;
+                    let approx_char_w = (self.font_size * 0.56).max(6.0);
+                    let rel_x = (pos.x - text_start_x).max(0.0);
+                    let target_chars = (rel_x / approx_char_w).round() as usize;
+                    let byte_idx = state
+                        .edit
+                        .text()
+                        .char_indices()
+                        .nth(target_chars)
+                        .map_or_else(|| state.edit.text().len(), |(idx, _)| idx);
+                    state.edit.set_cursor(byte_idx, false);
+                }
+                true
+            }
+            WidgetInputEvent::TextInput(text) => {
+                crate::search_box::reduce_search_box(
+                    &desc,
+                    state,
+                    &crate::search_box::SearchBoxEvent::Text(TextInputEvent::Insert(text.clone())),
+                )
+                .handled
+            }
+            WidgetInputEvent::ImePreedit { text, cursor } => {
+                crate::search_box::reduce_search_box(
+                    &desc,
+                    state,
+                    &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImePreedit {
+                        text: text.clone(),
+                        cursor: *cursor,
+                    }),
+                )
+                .handled
+            }
+            WidgetInputEvent::ImeCommit(text) => {
+                crate::search_box::reduce_search_box(
+                    &desc,
+                    state,
+                    &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImeCommit {
+                        text: text.clone(),
+                    }),
+                )
+                .handled
+            }
+            WidgetInputEvent::ImeCancel => {
+                crate::search_box::reduce_search_box(
+                    &desc,
+                    state,
+                    &crate::search_box::SearchBoxEvent::Text(TextInputEvent::ImeCancel),
+                )
+                .handled
+            }
+            WidgetInputEvent::KeyDown(chord) => {
+                // 优先将搜索框导航/提交/四段式 Escape 按键交由 `reduce_search_box` 归约。
+                let nav_key = match chord.key {
+                    KeyName::Named("Escape") => Some(crate::search_box::SearchBoxKey::Escape),
+                    KeyName::Named("Enter") => Some(crate::search_box::SearchBoxKey::Enter),
+                    KeyName::Named("ArrowDown") => Some(crate::search_box::SearchBoxKey::ArrowDown),
+                    KeyName::Named("ArrowUp") => Some(crate::search_box::SearchBoxKey::ArrowUp),
+                    KeyName::Named("PageDown") => Some(crate::search_box::SearchBoxKey::PageDown),
+                    KeyName::Named("PageUp") => Some(crate::search_box::SearchBoxKey::PageUp),
+                    KeyName::Named("Tab") => Some(crate::search_box::SearchBoxKey::Tab),
+                    KeyName::Named("ArrowRight")
+                        if self.completion == crate::search_box::CompletionMode::InlineGhost
+                            && state.edit.cursor() == state.edit.text().len() =>
+                    {
+                        Some(crate::search_box::SearchBoxKey::ArrowRight)
+                    }
+                    _ => None,
+                };
+                if let Some(sb_key) = nav_key {
+                    let out = crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Key {
+                            key: sb_key,
+                            ctrl: chord.ctrl,
+                            alt: chord.alt,
+                            shift: chord.shift,
+                        },
+                    );
+                    if out.handled {
+                        return true;
+                    }
+                }
+                let text_ev = match chord.key {
+                    KeyName::Named("Backspace") => {
+                        if chord.ctrl {
+                            Some(TextInputEvent::DeleteWordBack)
+                        } else {
+                            Some(TextInputEvent::Backspace)
+                        }
+                    }
+                    KeyName::Named("Delete") => {
+                        if chord.ctrl {
+                            Some(TextInputEvent::DeleteWordForward)
+                        } else {
+                            Some(TextInputEvent::Delete)
+                        }
+                    }
+                    KeyName::Named("ArrowLeft") => {
+                        if chord.ctrl {
+                            Some(TextInputEvent::MoveWordLeft {
+                                extend: chord.shift,
+                            })
+                        } else {
+                            Some(TextInputEvent::MoveLeft {
+                                extend: chord.shift,
+                            })
+                        }
+                    }
+                    KeyName::Named("ArrowRight") => {
+                        if chord.ctrl {
+                            Some(TextInputEvent::MoveWordRight {
+                                extend: chord.shift,
+                            })
+                        } else {
+                            Some(TextInputEvent::MoveRight {
+                                extend: chord.shift,
+                            })
+                        }
+                    }
+                    KeyName::Named("Home") => Some(TextInputEvent::Home {
+                        extend: chord.shift,
+                    }),
+                    KeyName::Named("End") => Some(TextInputEvent::End {
+                        extend: chord.shift,
+                    }),
+                    KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
+                        Some(TextInputEvent::SelectAll)
+                    }
+                    KeyName::Char('z' | 'Z')
+                        if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
+                    {
+                        Some(TextInputEvent::Undo)
+                    }
+                    KeyName::Char('z' | 'Z')
+                        if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
+                    {
+                        Some(TextInputEvent::Redo)
+                    }
+                    KeyName::Char('y' | 'Y') if chord.ctrl && !chord.alt && !chord.meta => {
+                        Some(TextInputEvent::Redo)
+                    }
+                    _ => None,
+                };
+                if let Some(ev) = text_ev {
+                    crate::search_box::reduce_search_box(
+                        &desc,
+                        state,
+                        &crate::search_box::SearchBoxEvent::Text(ev),
+                    )
+                    .handled
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let mut emit_state = state.clone();
+        emit_state.focused = control.focused;
+
+        let display = if !emit_state.edit.text().is_empty() {
+            emit_state.edit.text()
+        } else {
+            desc.placeholder.as_str()
+        };
+        // 左侧预留放大镜图标槽（28dp），右侧按需预留清空按钮或快捷键徽章空间。
+        let left_pad = 28.0;
+        let right_pad = if !emit_state.edit.text().is_empty() && !control.disabled {
+            34.0
+        } else if let Some(badge) = desc.shortcut_badge.as_deref() {
+            crate::kbd::KbdSize::Sm.measure_key_width(badge) + 12.0
+        } else {
+            10.0
+        };
+        let text_r = Rect::new(
+            rect.origin.x + left_pad,
+            rect.origin.y + 2.0,
+            (rect.width() - left_pad - right_pad).max(0.0),
+            (rect.height() - 4.0).max(0.0),
+        );
+        let input_glyphs = text_ctx.shape_line_ellipsized(
+            display,
+            text_r,
+            desc.font_size,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        let caret_x = if emit_state.edit.text().is_empty() {
+            text_r.origin.x
+        } else if emit_state.edit.cursor() == 0 {
+            input_glyphs
+                .first()
+                .map_or(text_r.origin.x, |g| g.rect.origin.x.max(text_r.origin.x))
+        } else {
+            let cursor_byte = emit_state.edit.cursor().min(emit_state.edit.text().len());
+            let char_idx = emit_state.edit.text()[..cursor_byte].chars().count();
+            if char_idx == 0 {
+                input_glyphs
+                    .first()
+                    .map_or(text_r.origin.x, |g| g.rect.origin.x.max(text_r.origin.x))
+            } else if let Some(g) = input_glyphs.get(char_idx - 1) {
+                g.rect.max().x.max(text_r.origin.x)
+            } else {
+                input_glyphs
+                    .last()
+                    .map_or(text_r.origin.x, |g| g.rect.max().x.max(text_r.origin.x))
+            }
+        };
+        let shortcut_glyphs = if emit_state.edit.text().is_empty() {
+            if let Some(badge) = desc.shortcut_badge.as_deref() {
+                let kbd_size = crate::kbd::KbdSize::Sm;
+                let kbd_w = kbd_size.measure_key_width(badge);
+                let kbd_h = kbd_size.height();
+                let kbd_rect = Rect::new(
+                    (rect.max().x - kbd_w - 6.0).max(rect.origin.x + left_pad),
+                    rect.origin.y + (rect.height() - kbd_h) * 0.5,
+                    kbd_w,
+                    kbd_h,
+                );
+                text_ctx.shape_line(
+                    badge,
+                    kbd_rect,
+                    kbd_size.font_size(),
+                    500,
+                    AlignX::Center,
+                    AlignY::Middle,
+                )
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let visual = crate::search_box::SearchBoxVisual {
+            text_visual: TextInputVisual {
+                caret: Rect::new(
+                    caret_x,
+                    rect.origin.y + 6.0,
+                    1.5,
+                    (rect.height() - 12.0).max(1.0),
+                ),
+                caret_visible: control.focused && !self.disabled,
+                ..TextInputVisual::default()
+            },
+            input_glyphs: &input_glyphs,
+            shortcut_glyphs: &shortcut_glyphs,
+            ..crate::search_box::SearchBoxVisual::default()
+        };
+        let viewport = Rect::new(
+            0.0,
+            0.0,
+            (rect.max().x + 400.0).max(1280.0),
+            (rect.max().y + 400.0).max(800.0),
+        );
+        crate::search_box::emit_search_box_with_shaper(
+            node,
+            &desc,
+            &mut emit_state,
+            control,
+            viewport,
+            &visual,
+            |text, pos, size| {
+                text_ctx.shape_line(
+                    text,
+                    Rect::new(pos.x, pos.y, 240.0, size + 4.0),
+                    size,
+                    400,
+                    AlignX::Left,
+                    AlignY::Top,
+                )
+            },
+        )
+    }
+}
+
 /// `shape_rich_line` 与 `measure_rich_line` 共享的帧间塑形缓存容量（仅缓存与图集页无关的 `ShapedText`）。
 const RICH_LINE_SHAPE_CACHE_CAPACITY: usize = 256;
 
