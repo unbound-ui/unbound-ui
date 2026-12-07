@@ -1260,8 +1260,8 @@ mod tests {
 
     #[test]
     fn vertical_tab_item_border_highlight_propagates() {
-        let item = WorkspaceTabVisualItem::new(2, "Highlight")
-            .with_border_highlight(Some(Token::PRIMARY));
+        let item =
+            WorkspaceTabVisualItem::new(2, "Highlight").with_border_highlight(Some(Token::PRIMARY));
         assert_eq!(item.border_highlight, Some(Token::PRIMARY));
         let widget = VerticalTabStripWidget::new(202, vec![item]);
         let out = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 600.0));
