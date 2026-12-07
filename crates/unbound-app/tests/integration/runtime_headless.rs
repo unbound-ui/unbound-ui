@@ -659,7 +659,7 @@ struct FileDropCoordsState {
 impl Application for FileDropCoordsApp {
     type State = FileDropCoordsState;
 
-    fn init(&mut self) -> Self::State {
+    fn init(&mut self, _ctx: &mut unbound_app::AppContext) -> Self::State {
         Self::State::default()
     }
 
@@ -701,13 +701,12 @@ impl Application for FileDropCoordsApp {
 fn runtime_and_driver_file_hover_drop_at_forward_coords_and_modifiers() {
     use unbound_app::InteractionDriver;
 
-    let mut harness =
-        unbound_app::HeadlessTestHarness::new(FileDropCoordsApp, Vec2::new(800.0, 600.0));
+    let mut harness = unbound_app::HeadlessTestHarness::new(FileDropCoordsApp, 800, 600);
     let mods = unbound_app::Modifiers {
         ctrl: true,
         shift: true,
         alt: false,
-        super_key: false,
+        meta: false,
     };
     let batch = vec![
         std::path::PathBuf::from("one.png"),

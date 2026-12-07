@@ -9464,7 +9464,7 @@ mod tests {
     impl crate::Application for BatchDropObserverApp {
         type State = BatchDropObserverState;
 
-        fn init(&mut self) -> Self::State {
+        fn init(&mut self, _ctx: &mut crate::AppContext) -> Self::State {
             Self::State::default()
         }
 
@@ -9566,7 +9566,9 @@ mod tests {
         let started = coord
             .drag_arbitrator
             .try_begin(unbound_workspace::ActiveDragKind::TabDrag {
-                source_window: main_id.0,
+                source_window: unbound_workspace::WindowId(main_id.0),
+                slot_id: unbound_workspace::SlotId(1),
+                duplicate: false,
             });
         assert!(started.is_ok());
         assert!(coord.is_internal_drag_active());
@@ -9580,7 +9582,9 @@ mod tests {
         let _ = coord
             .drag_arbitrator
             .end(unbound_workspace::ActiveDragKind::TabDrag {
-                source_window: main_id.0,
+                source_window: unbound_workspace::WindowId(main_id.0),
+                slot_id: unbound_workspace::SlotId(1),
+                duplicate: false,
             });
         assert!(!coord.is_internal_drag_active());
     }

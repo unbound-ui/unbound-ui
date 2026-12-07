@@ -1149,11 +1149,25 @@ impl PlatformApp for Showcase {
                     .transparency_enabled = enabled;
                 self.app.invalidate();
             }
-            PlatformEvent::FileHover(path) => {
-                self.app.file_hover(vec![path]);
+            PlatformEvent::FileHover(ev) => {
+                let pos = ev.pos.map(|(x, y)| unbound_math::Vec2::new(x, y));
+                let mods = unbound_app::Modifiers {
+                    shift: ev.modifiers.shift,
+                    ctrl: ev.modifiers.control,
+                    alt: ev.modifiers.alt,
+                    meta: ev.modifiers.meta,
+                };
+                self.app.file_hover_with(ev.paths, pos, mods);
             }
-            PlatformEvent::FileDrop(path) => {
-                self.app.file_drop(vec![path]);
+            PlatformEvent::FileDrop(ev) => {
+                let pos = ev.pos.map(|(x, y)| unbound_math::Vec2::new(x, y));
+                let mods = unbound_app::Modifiers {
+                    shift: ev.modifiers.shift,
+                    ctrl: ev.modifiers.control,
+                    alt: ev.modifiers.alt,
+                    meta: ev.modifiers.meta,
+                };
+                self.app.file_drop_with(ev.paths, pos, mods);
             }
             PlatformEvent::FileHoverCancelled => {
                 self.app.file_hover_cancelled();
