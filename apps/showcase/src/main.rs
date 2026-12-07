@@ -1789,7 +1789,7 @@ fn run_gallery(options: GalleryOptions) {
         );
         let mut primary_created = false;
         let factory_hub = Arc::clone(&hub);
-        if let Err(error) = run_multi_window_with_config(mw_config, move |_id, _cfg| {
+        if let Err(error) = run_multi_window_with_config(mw_config, move |_id: unbound_platform::WindowId, _cfg: &WindowConfig| {
             let req = if !primary_created {
                 primary_created = true;
                 StandaloneDemoRequest::new(kind, Locale::EnUs, false)
@@ -1846,7 +1846,7 @@ fn run_gallery(options: GalleryOptions) {
 
     let mut primary_created = false;
     let factory_hub = Arc::clone(&hub);
-    if let Err(error) = run_multi_window_with_config(mw_config, move |_id, _cfg| {
+    if let Err(error) = run_multi_window_with_config(mw_config, move |_id: unbound_platform::WindowId, _cfg: &WindowConfig| {
         if !primary_created {
             primary_created = true;
             let mut app = GalleryRuntime::new();
