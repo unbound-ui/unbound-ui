@@ -25527,7 +25527,7 @@ mod tests {
 
         #[derive(Default)]
         struct OverlayHandleApp {
-            last_pointer_down_target: Option<u64>,
+            pointer_down_targets: Vec<Option<u64>>,
         }
 
         impl Application for OverlayHandleApp {
@@ -25568,7 +25568,7 @@ mod tests {
                 _: &mut AppContext,
             ) -> EventOutcome {
                 if let AppEvent::PointerDown { target, .. } = event {
-                    self.last_pointer_down_target = target;
+                    self.pointer_down_targets.push(target);
                 }
                 EventOutcome::new(DirtyFlags::NONE)
             }
@@ -25588,9 +25588,9 @@ mod tests {
 
         let _ = rt.pointer_down(handle_center, PointerButton::Left);
         assert_eq!(
-            rt.app().last_pointer_down_target,
-            Some(HANDLE_KEY),
-            "点击 Portal 覆盖层内的交互把手必须命中把手本身而非底层 Scrim"
+            rt.app().pointer_down_targets.first().copied(),
+            Some(Some(HANDLE_KEY)),
+            "点击 Portal 覆盖层内的交互把手必须首先命中把手本身而非底层 Scrim"
         );
         let _ = rt.pointer_up(handle_center, PointerButton::Left);
 
