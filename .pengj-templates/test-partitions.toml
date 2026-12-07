@@ -39,7 +39,7 @@ fallback_partition = "foundation"
 
 [[partition]]
 name = "foundation"
-description = "Core pure-CPU foundational crates (math, abi, asset, graph, workspace, backdrop, vector, canvas, theme, world, a11y, anim, host, kpi, uipi-probe)"
+description = "Core pure-CPU foundational crates (math, abi, asset, graph, workspace, backdrop, vector, icons, canvas, theme, world, a11y, anim, host, kpi, uipi-probe)"
 packages = [
     "unbound-math",
     "unbound-abi",
@@ -48,6 +48,7 @@ packages = [
     "unbound-workspace",
     "unbound-backdrop",
     "unbound-vector",
+    "unbound-icons",
     "unbound-canvas",
     "unbound-theme",
     "unbound-world",
@@ -87,14 +88,25 @@ packages = ["unbound-widgets"]
 
 [[partition]]
 name = "app"
-description = "Application runtime, L3 offscreen harness, showcase unit tests and agent crate"
+description = "Application runtime, L3 offscreen harness and guest cdylib integration tests"
 packages = [
     "unbound-app",
-    "showcase",
-    "unbound-agent",
 ]
 features = ["unbound-app/offscreen-test"]
 prebuild_packages = ["app-guest"]
+apt_packages = ["mesa-vulkan-drivers", "libvulkan1"]
+
+[partition.env]
+UNBOUND_L3_REQUIRED = "1"
+
+[[partition]]
+name = "showcase"
+description = "Showcase gallery, high-level facade and agent semantic/offscreen verification suite"
+packages = [
+    "showcase",
+    "unbound-agent",
+    "unbound-ui",
+]
 apt_packages = ["mesa-vulkan-drivers", "libvulkan1"]
 
 [partition.env]
