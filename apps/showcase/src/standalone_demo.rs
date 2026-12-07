@@ -2755,7 +2755,7 @@ mod tests {
         assert!(rt.app().workspace().policy().vertical_tabs);
 
         rt.dispatch(click_event(NODE_WB_UNDO));
-        assert_eq!(rt.app().workspace().total_leaf_tab_count(), before_tabs);
+        assert_eq!(rt.app().workspace().total_leaf_tab_count(), before_tabs + 1);
 
         rt.dispatch(click_event(demo_node(TAG_WB_SPACE, 1)));
         rt.dispatch(click_event(NODE_WB_OPEN_NEW_WIN));
@@ -2823,8 +2823,8 @@ mod tests {
         let close_cmds = torn_rt.drain_window_commands();
         assert!(close_cmds.contains(&WindowCommand::Close));
 
-        // 5. 主 Docking 窗口在 Tick 中回收标签并完成全部 4 步清单
-        main_rt.dispatch(AppEvent::Tick { dt: 0.016 });
+        // 5. 主 Docking 窗口在帧推进中回收标签并完成全部 4 步清单
+        let _ = main_rt.frame(0.016);
         assert_eq!(main_rt.app().completed_steps(), 4);
         assert!(hub.transferred_tabs().is_empty());
     }

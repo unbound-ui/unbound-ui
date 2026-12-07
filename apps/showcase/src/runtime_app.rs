@@ -70,7 +70,25 @@ impl Application for ShowcaseWindowApp {
         ctx: &mut AppContext,
     ) -> EventOutcome {
         match self {
-            Self::Gallery(app) => app.reduce(state, event, ctx),
+            Self::Gallery(app) => {
+                let outcome = app.reduce(state, event, ctx);
+                // 仅在多窗口协调器托管的 `ShowcaseWindowApp` 路径下排空三键命令，
+                // 保持单测直接调用 `GalleryApp::take_window_command()` 的既有契约。
+                if let Some(cmd) = app.take_window_command() {
+                    match cmd {
+                        ShellWindowCommand::Minimize => {
+                            ctx.push_window_command(RuntimeWindowCommand::Minimize);
+                        }
+                        ShellWindowCommand::ToggleMaximize => {
+                            ctx.push_window_command(RuntimeWindowCommand::ToggleMaximize);
+                        }
+                        ShellWindowCommand::Close => {
+                            ctx.push_window_command(RuntimeWindowCommand::Close);
+                        }
+                    }
+                }
+                outcome
+            }
             Self::Standalone(app) => app.reduce(state, event, ctx),
         }
     }
@@ -84,7 +102,10 @@ impl Application for ShowcaseWindowApp {
 
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
         match self {
-            Self::Gallery(app) => app.view(state, view),
+            Self::Gallery(app) => {
+                app.window_maximized = view.ctx.window_maximized;
+                app.view(state, view);
+            }
             Self::Standalone(app) => app.view(state, view),
         }
     }
@@ -372,20 +393,6 @@ impl Application for GalleryApp {
             self.state.show_devtools = ctx.devtools_open;
             self.state.bump();
         }
-        // 排空自绘标题栏三键产生的窗口命令并转发给多窗口协调器。
-        if let Some(cmd) = self.take_window_command() {
-            match cmd {
-                ShellWindowCommand::Minimize => {
-                    ctx.push_window_command(RuntimeWindowCommand::Minimize);
-                }
-                ShellWindowCommand::ToggleMaximize => {
-                    ctx.push_window_command(RuntimeWindowCommand::ToggleMaximize);
-                }
-                ShellWindowCommand::Close => {
-                    ctx.push_window_command(RuntimeWindowCommand::Close);
-                }
-            }
-        }
         // 排空独立旗舰演示窗口启动队列，经 `WindowCommand::OpenWindow` 触发真实新窗。
         for kind in self.take_pending_standalone_launches() {
             ctx.push_window_command(RuntimeWindowCommand::OpenWindow(
@@ -405,7 +412,6 @@ impl Application for GalleryApp {
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
         // 上报展厅自绘标题栏高度，确保右侧停靠的 UI DevTools 抽屉避让右上角窗口控制三键。
         view.set_devtools_top_inset(crate::layout_tree::TOP_BAR_HEIGHT);
-        self.window_maximized = view.ctx.window_maximized;
         let live_rescue = self.tray_rescue_atomic_count();
         if live_rescue != self.state.tray.rescue_trigger_count {
             self.state.tray.rescue_trigger_count = live_rescue;
