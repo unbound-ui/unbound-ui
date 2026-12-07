@@ -1678,10 +1678,9 @@ impl VideoSurfaceManager {
     /// 返回当前活跃及延迟销毁队列中所有视频表面占用的显存总字节数。
     #[must_use]
     pub(crate) fn vram_bytes(&self) -> u64 {
-        let active = self
-            .surfaces
-            .values()
-            .fold(0u64, |acc, surface| acc.saturating_add(surface.vram_bytes()));
+        let active = self.surfaces.values().fold(0u64, |acc, surface| {
+            acc.saturating_add(surface.vram_bytes())
+        });
         let deferred = self.deferred_destroys.iter().fold(0u64, |acc, res| {
             let bytes = match res {
                 VideoDeferredResource::Surface(surface) => surface.vram_bytes(),

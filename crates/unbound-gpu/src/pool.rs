@@ -781,18 +781,21 @@ mod tests {
         );
         assert!(snap.used_bytes > 0);
         assert!(snap.quarantined_bytes >= 8192);
-        assert!(snap
-            .segments
-            .iter()
-            .any(|seg| seg.state == TlsfBlockState::Quarantined));
-        assert!(snap
-            .segments
-            .iter()
-            .any(|seg| seg.state == TlsfBlockState::Allocated));
-        assert!(snap
-            .segments
-            .iter()
-            .any(|seg| seg.state == TlsfBlockState::Free));
+        assert!(
+            snap.segments
+                .iter()
+                .any(|seg| seg.state == TlsfBlockState::Quarantined)
+        );
+        assert!(
+            snap.segments
+                .iter()
+                .any(|seg| seg.state == TlsfBlockState::Allocated)
+        );
+        assert!(
+            snap.segments
+                .iter()
+                .any(|seg| seg.state == TlsfBlockState::Free)
+        );
 
         // 投影为 16 个格子，校验三态占比合法且存在隔离态占比。
         let buckets = snap.project_buckets(16);

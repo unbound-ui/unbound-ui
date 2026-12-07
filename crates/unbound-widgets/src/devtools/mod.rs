@@ -579,7 +579,10 @@ impl DevToolsPerfStats {
             return;
         }
         self.frame_time_history_ms.clear();
-        let skip = snapshot.history.len().saturating_sub(Self::MAX_HISTORY_FRAMES);
+        let skip = snapshot
+            .history
+            .len()
+            .saturating_sub(Self::MAX_HISTORY_FRAMES);
         let mut max_work = 0.0_f32;
         for sample in snapshot.history.iter().skip(skip) {
             let safe_ms = if sample.work_ms.is_finite() {
@@ -1352,9 +1355,9 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
         KIND_EVENT_JUMP_TARGET => Some(DevToolsHitTarget::EventJumpTargetButton(payload as usize)),
         KIND_CAPTURE_PASS => Some(DevToolsHitTarget::CapturePassRow(payload as usize)),
         KIND_CAPTURE_PRIMITIVE => Some(DevToolsHitTarget::CapturePrimitiveRow(payload as u32)),
-        KIND_CAPTURE_PRIMITIVE_JUMP => {
-            Some(DevToolsHitTarget::CapturePrimitiveJumpButton(payload as u32))
-        }
+        KIND_CAPTURE_PRIMITIVE_JUMP => Some(DevToolsHitTarget::CapturePrimitiveJumpButton(
+            payload as u32,
+        )),
         _ => None,
     }
 }
@@ -3435,21 +3438,22 @@ mod tests {
         DevToolsNodeItem, DevToolsPanel, DevToolsPerfStats, DevToolsSnapshot, DevToolsState,
         DevToolsTab, DevToolsTargetWindow, EventTraceEntry, PerformanceSubView, PseudoStateKind,
         decode_devtools_key, devtools_capture_pass_row_key, devtools_capture_primitive_jump_key,
-        devtools_capture_primitive_row_key, devtools_clear_overrides_key, devtools_close_button_key, devtools_copy_source_key,
-        devtools_detail_scroll_key, devtools_dock_menu_key, devtools_dock_option_key,
-        devtools_dock_toggle_key, devtools_event_filter_key, devtools_event_jump_key,
-        devtools_event_row_key, devtools_events_clear_key, devtools_events_pause_key,
-        devtools_force_state_toggle_key, devtools_forced_pseudo_state_key, devtools_panel_key,
-        devtools_panel_tab_key, devtools_perf_capture_frame_key, devtools_perf_record_key,
-        devtools_perf_refresh_tlsf_key, devtools_perf_scroll_key, devtools_perf_subview_key,
-        devtools_pick_button_key, devtools_resize_handle_key, devtools_search_box_key,
-        devtools_search_clear_key, devtools_search_next_key, devtools_search_prev_key,
-        devtools_splitter_handle_key, devtools_style_filter_box_key, devtools_tab_key,
-        devtools_target_window_button_key, devtools_target_window_item_key,
-        devtools_target_window_menu_key, devtools_toggle_box_model_key,
-        devtools_toggle_hit_regions_key, devtools_toggle_layout_bounds_key,
-        devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_scroll_key,
-        devtools_tree_toggle_key, devtools_violation_row_key, encode_devtools_key, is_devtools_key,
+        devtools_capture_primitive_row_key, devtools_clear_overrides_key,
+        devtools_close_button_key, devtools_copy_source_key, devtools_detail_scroll_key,
+        devtools_dock_menu_key, devtools_dock_option_key, devtools_dock_toggle_key,
+        devtools_event_filter_key, devtools_event_jump_key, devtools_event_row_key,
+        devtools_events_clear_key, devtools_events_pause_key, devtools_force_state_toggle_key,
+        devtools_forced_pseudo_state_key, devtools_panel_key, devtools_panel_tab_key,
+        devtools_perf_capture_frame_key, devtools_perf_record_key, devtools_perf_refresh_tlsf_key,
+        devtools_perf_scroll_key, devtools_perf_subview_key, devtools_pick_button_key,
+        devtools_resize_handle_key, devtools_search_box_key, devtools_search_clear_key,
+        devtools_search_next_key, devtools_search_prev_key, devtools_splitter_handle_key,
+        devtools_style_filter_box_key, devtools_tab_key, devtools_target_window_button_key,
+        devtools_target_window_item_key, devtools_target_window_menu_key,
+        devtools_toggle_box_model_key, devtools_toggle_hit_regions_key,
+        devtools_toggle_layout_bounds_key, devtools_toggle_violations_key, devtools_tree_row_key,
+        devtools_tree_scroll_key, devtools_tree_toggle_key, devtools_violation_row_key,
+        encode_devtools_key, is_devtools_key,
     };
     use crate::scroll::ScrollPersistence;
     use rustc_hash::FxHashSet;
@@ -4318,7 +4322,10 @@ mod tests {
         for panel in DevToolsPanel::ALL {
             let key = devtools_panel_tab_key(panel);
             assert!(is_devtools_key(key));
-            assert_eq!(decode_devtools_key(key), Some(DevToolsHitTarget::PanelTab(panel)));
+            assert_eq!(
+                decode_devtools_key(key),
+                Some(DevToolsHitTarget::PanelTab(panel))
+            );
             assert_eq!(encode_devtools_key(DevToolsHitTarget::PanelTab(panel)), key);
         }
         for view in PerformanceSubView::ALL {
@@ -4368,7 +4375,10 @@ mod tests {
         assert_eq!(state.active_perf_view, PerformanceSubView::Timeline);
 
         state.pick_mode = true;
-        state.apply_action(DevToolsAction::SelectPanel(DevToolsPanel::Performance), viewport);
+        state.apply_action(
+            DevToolsAction::SelectPanel(DevToolsPanel::Performance),
+            viewport,
+        );
         assert_eq!(state.active_panel, DevToolsPanel::Performance);
         assert!(!state.pick_mode);
 

@@ -1210,7 +1210,11 @@ mod tests {
 
         let size_a = t.usable_size(a) + HEADER_SIZE;
         let size_b = t.usable_size(b) + HEADER_SIZE;
-        assert_eq!(mapping(size_a), mapping(size_b), "must share same TLSF bucket");
+        assert_eq!(
+            mapping(size_a),
+            mapping(size_b),
+            "must share same TLSF bucket"
+        );
         assert!(size_b > size_a);
 
         // 先释放较大块 b，再释放较小块 a（a 成为链表头）。
@@ -1283,7 +1287,10 @@ mod tests {
         assert_eq!(three.len(), 3);
         for cell in &three {
             let sum = cell.allocated_ratio + cell.quarantined_ratio + cell.free_ratio;
-            assert!((sum - 1.0).abs() < 1e-4, "bucket ratios must sum to 1.0, got {sum}");
+            assert!(
+                (sum - 1.0).abs() < 1e-4,
+                "bucket ratios must sum to 1.0, got {sum}"
+            );
         }
     }
 }

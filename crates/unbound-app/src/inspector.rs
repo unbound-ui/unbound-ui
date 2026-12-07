@@ -2298,7 +2298,8 @@ mod tests {
         let i18n = I18nBundle::new("en-US");
 
         let mut perf_collector = PerformanceCollector::new();
-        perf_collector.set_consumer_active(crate::performance::TelemetryConsumer::DevToolsPerf, true);
+        perf_collector
+            .set_consumer_active(crate::performance::TelemetryConsumer::DevToolsPerf, true);
         perf_collector.start_recording(Some("trace".to_owned()), 100.0);
         perf_collector.store_tlsf_topology(unbound_gpu::TlsfTopologySnapshot {
             generation: 7,

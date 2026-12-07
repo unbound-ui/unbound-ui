@@ -1279,8 +1279,7 @@ fn execute_bridge_command<'s, A: Application>(
                 let perf = runtime.performance();
                 let snap = perf.snapshot();
                 let ledger = perf.latest_vram_ledger().ledger;
-                let submitted =
-                    u32::try_from(runtime.host_primitive_count()).unwrap_or(u32::MAX);
+                let submitted = u32::try_from(runtime.host_primitive_count()).unwrap_or(u32::MAX);
                 let gpu_stats = FrameStats {
                     submitted,
                     visible: snap.visible_primitives,
@@ -1292,13 +1291,11 @@ fn execute_bridge_command<'s, A: Application>(
                     bytes_uploaded: snap.upload_bytes,
                     ..FrameStats::default()
                 };
-                let captured = runtime.capture_current_frame(
-                    gpu_stats,
-                    None,
-                    snap.incremental_upload,
-                    ledger,
-                );
-                runtime.performance_mut().store_frame_capture(captured.clone());
+                let captured =
+                    runtime.capture_current_frame(gpu_stats, None, snap.incremental_upload, ledger);
+                runtime
+                    .performance_mut()
+                    .store_frame_capture(captured.clone());
                 Some(captured)
             } else {
                 let existing = runtime.performance().latest_frame_capture().cloned();
@@ -1330,9 +1327,8 @@ fn execute_bridge_command<'s, A: Application>(
                             );
                         }
                         report = runtime.performance().diff_against_baseline(&name);
-                        if let Some(save_name) = request
-                            .save_current_as
-                            .filter(|s| !s.trim().is_empty())
+                        if let Some(save_name) =
+                            request.save_current_as.filter(|s| !s.trim().is_empty())
                         {
                             runtime.performance_mut().save_baseline(save_name.clone());
                             saved_baseline = Some(save_name);
@@ -1341,9 +1337,7 @@ fn execute_bridge_command<'s, A: Application>(
                 }
             } else {
                 let has_baseline = !request.baseline_name.trim().is_empty();
-                let save_name = request
-                    .save_current_as
-                    .filter(|s| !s.trim().is_empty());
+                let save_name = request.save_current_as.filter(|s| !s.trim().is_empty());
                 if !has_baseline && save_name.is_none() {
                     return BridgeResponse::Error(
                         "perf diff requires `action`, `baselineName`, or `saveCurrentAs`"
@@ -1419,9 +1413,7 @@ fn apply_devtools_navigate_targets<A: Application>(
         }
         if let Some(target_view) = perf_view {
             state.active_perf_view = match target_view {
-                PerformanceSubViewTarget::Timeline => {
-                    unbound_widgets::PerformanceSubView::Timeline
-                }
+                PerformanceSubViewTarget::Timeline => unbound_widgets::PerformanceSubView::Timeline,
                 PerformanceSubViewTarget::MemoryVram => {
                     unbound_widgets::PerformanceSubView::MemoryVram
                 }
@@ -1442,17 +1434,15 @@ fn apply_devtools_navigate_targets<A: Application>(
         };
         let view_out = match state.active_perf_view {
             unbound_widgets::PerformanceSubView::Timeline => PerformanceSubViewTarget::Timeline,
-            unbound_widgets::PerformanceSubView::MemoryVram => {
-                PerformanceSubViewTarget::MemoryVram
-            }
+            unbound_widgets::PerformanceSubView::MemoryVram => PerformanceSubViewTarget::MemoryVram,
             unbound_widgets::PerformanceSubView::FrameCapture => {
                 PerformanceSubViewTarget::FrameCapture
             }
         };
         (panel_out, view_out)
     };
-    let perf_active = runtime.inspector().is_open()
-        && matches!(resolved_panel, DevToolsPanelTarget::Performance);
+    let perf_active =
+        runtime.inspector().is_open() && matches!(resolved_panel, DevToolsPanelTarget::Performance);
     runtime
         .performance_mut()
         .set_consumer_active(TelemetryConsumer::DevToolsPerf, perf_active);

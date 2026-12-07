@@ -1794,7 +1794,9 @@ fn parse_perf_diff_args(args: &[String]) -> Result<PerfDiffRequest, String> {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| baseline_name.clone());
             if name.trim().is_empty() {
-                return Err("`--action save` requires `--save <name>` or `--baseline <name>`".to_owned());
+                return Err(
+                    "`--action save` requires `--save <name>` or `--baseline <name>`".to_owned(),
+                );
             }
             Some(PerfDiffAction::SaveBaseline { name })
         }
@@ -1928,9 +1930,7 @@ fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateReque
                 idx += 2;
             }
             other => {
-                return Err(format!(
-                    "unknown devtools navigate flag `{other}`"
-                ));
+                return Err(format!("unknown devtools navigate flag `{other}`"));
             }
         }
     }

@@ -497,10 +497,7 @@ impl Viewport3DManager {
     #[must_use]
     pub(crate) fn vram_bytes(&self) -> u64 {
         let active = self.passes.values().fold(0u64, |acc, entry| {
-            let cur = entry
-                .attachments
-                .as_ref()
-                .map_or(0, |a| a.allocation_bytes);
+            let cur = entry.attachments.as_ref().map_or(0, |a| a.allocation_bytes);
             let pending = entry
                 .pending_attachments
                 .as_ref()

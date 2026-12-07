@@ -131,8 +131,10 @@ fn accumulate_overdraw_rect(
     let c0 = ((x0 * col_scale).floor() as i64).clamp(0, i64::from(cols) - 1) as u32;
     let r0 = ((y0 * row_scale).floor() as i64).clamp(0, i64::from(rows) - 1) as u32;
     // 右/下边界贴齐网格线时不越界多算一格。
-    let c1 = (((x1 * col_scale).ceil() as i64) - 1).clamp(i64::from(c0), i64::from(cols) - 1) as u32;
-    let r1 = (((y1 * row_scale).ceil() as i64) - 1).clamp(i64::from(r0), i64::from(rows) - 1) as u32;
+    let c1 =
+        (((x1 * col_scale).ceil() as i64) - 1).clamp(i64::from(c0), i64::from(cols) - 1) as u32;
+    let r1 =
+        (((y1 * row_scale).ceil() as i64) - 1).clamp(i64::from(r0), i64::from(rows) - 1) as u32;
 
     let cols_usize = cols as usize;
     for row in r0..=r1 {
@@ -347,9 +349,7 @@ pub fn capture_frame_snapshot(input: FrameCaptureInput<'_>) -> FrameCaptureSnaps
     };
     let indirect_draw_runs = input.gpu_stats.indirect_draw_runs;
     let gpu_total_ms = input.gpu_timing.map(|t| t.total_ms.max(0.0));
-    let gpu_graphics_ms = input
-        .gpu_timing
-        .map(|t| t.stage_durations_ms().4.max(0.0));
+    let gpu_graphics_ms = input.gpu_timing.map(|t| t.stage_durations_ms().4.max(0.0));
 
     let non_empty_pass_count = layer_counts.iter().filter(|&&c| c > 0).count() as u32;
     let mut passes = Vec::new();

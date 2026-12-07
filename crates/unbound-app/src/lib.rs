@@ -170,6 +170,12 @@ pub use floating_host::{
     FloatingWindowSpec, compute_drag_proxy_rect, effective_policy,
 };
 pub use form::{FormBindingStore, FormMutator, WidgetValue};
+pub use frame_capture::{
+    CapturedPass, CapturedPrimitive, CapturedResourcePreview, DEFAULT_MAX_CAPTURED_PRIMITIVES,
+    DEFAULT_OVERDRAW_GRID_COLS, DEFAULT_OVERDRAW_GRID_ROWS, FrameCaptureInput,
+    FrameCaptureSnapshot, OverdrawSummary, capture_frame_snapshot, classify_primitive_layer,
+    compute_overdraw_summary, prim_type_name,
+};
 pub use gesture::{
     DEFAULT_GESTURE_LEASE_TIMEOUT_MS, DockCandidateSnapshot, DragDiagnosticsSnapshot,
     DragModifiersSnapshot, DragWindowSummary, DropNegotiationSnapshot, GestureCancelReason,
@@ -197,12 +203,6 @@ pub use multi_window::{
     run_multi_window_with_config,
 };
 pub use overlay_manager::OverlayManager;
-pub use frame_capture::{
-    CapturedPass, CapturedPrimitive, CapturedResourcePreview, DEFAULT_MAX_CAPTURED_PRIMITIVES,
-    DEFAULT_OVERDRAW_GRID_COLS, DEFAULT_OVERDRAW_GRID_ROWS, FrameCaptureInput,
-    FrameCaptureSnapshot, OverdrawSummary, capture_frame_snapshot, classify_primitive_layer,
-    compute_overdraw_summary, prim_type_name,
-};
 pub use performance::{
     DISPLAY_THROTTLE_MS, DroppedFrameSpike, FrameTelemetryInput, IDLE_WAKE_THRESHOLD_MS,
     MANAGED_PERF_MONITOR_KEY, MAX_RECORDING_SAMPLES, MAX_RECORDING_SPIKES,

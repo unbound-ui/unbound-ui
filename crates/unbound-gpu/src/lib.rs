@@ -80,11 +80,11 @@ pub use device::{
     Buffer, CompressedTextureBackend, CompressedTextureCapabilities, DeviceExtensionResolution,
     Gpu, GpuConfig, GpuError, GpuFeatures, GpuInitDiagnostics, GpuVramTelemetry,
     InstanceExtensionResolution, MemoryKind, TestGpuMode, Timeline, VramBudgetAvailability,
-    build_gpu_vram_telemetry, build_gpu_vram_telemetry_with_device_kind,
-    create_headless_gpu, explain_vk_result, filter_instance_extensions,
-    is_13_backport_device_extension, is_l3_required_from_env, is_optional_device_extension,
-    is_optional_instance_extension, last_init_diagnostics, resolve_device_extensions,
-    sum_device_local_heap_bytes, try_headless_gpu,
+    build_gpu_vram_telemetry, build_gpu_vram_telemetry_with_device_kind, create_headless_gpu,
+    explain_vk_result, filter_instance_extensions, is_13_backport_device_extension,
+    is_l3_required_from_env, is_optional_device_extension, is_optional_instance_extension,
+    last_init_diagnostics, resolve_device_extensions, sum_device_local_heap_bytes,
+    try_headless_gpu,
 };
 pub use frame::{
     Camera, FrameStats, GpuMemoryLedger, GpuMemoryWatermark, ManagedExternalTextureDesc, Renderer,

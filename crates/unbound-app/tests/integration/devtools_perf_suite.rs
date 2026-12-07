@@ -480,8 +480,8 @@ fn frame_capture_passes_primitives_and_overdraw_consistency() {
     assert!(capture.visible_primitives > 0);
 
     // 校验纯 CPU 过度绘制（Overdraw）瓦片网格尺寸、均值与峰值热点坐标一致性。
-    let expected_cells = (capture.overdraw.grid_cols as usize)
-        .saturating_mul(capture.overdraw.grid_rows as usize);
+    let expected_cells =
+        (capture.overdraw.grid_cols as usize).saturating_mul(capture.overdraw.grid_rows as usize);
     assert_eq!(capture.overdraw.cells.len(), expected_cells);
     assert!(capture.overdraw.max_overdraw >= 1);
     assert!(capture.overdraw.avg_overdraw > 0.0);
@@ -677,14 +677,8 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
     assert_eq!(recording_snap.telemetry_mode, TelemetryMode::Recording);
     assert!(recording_snap.is_recording);
 
-    let (status, body) = raw_http_request(
-        &addr,
-        "POST",
-        "/perf/record/stop",
-        &addr,
-        &auth,
-        Some("{}"),
-    );
+    let (status, body) =
+        raw_http_request(&addr, "POST", "/perf/record/stop", &addr, &auth, Some("{}"));
     assert_eq!(status, 200, "POST /perf/record/stop failed: {body}");
     let stop_resp: PerfRecordStopResponse =
         serde_json::from_str(&body).expect("deserialize PerfRecordStopResponse");
@@ -722,7 +716,8 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
         ..PerfDiffRequest::default()
     })
     .expect("serialize save PerfDiffRequest");
-    let (status, body) = raw_http_request(&addr, "POST", "/perf/diff", &addr, &auth, Some(&save_req));
+    let (status, body) =
+        raw_http_request(&addr, "POST", "/perf/diff", &addr, &auth, Some(&save_req));
     assert_eq!(status, 200, "POST /perf/diff save failed: {body}");
     let save_resp: PerfDiffResponse =
         serde_json::from_str(&body).expect("deserialize save PerfDiffResponse");
@@ -736,8 +731,14 @@ fn control_plane_perf_observability_and_devtools_navigate_roundtrip() {
         ..PerfDiffRequest::default()
     })
     .expect("serialize compare PerfDiffRequest");
-    let (status, body) =
-        raw_http_request(&addr, "POST", "/perf/diff", &addr, &auth, Some(&compare_req));
+    let (status, body) = raw_http_request(
+        &addr,
+        "POST",
+        "/perf/diff",
+        &addr,
+        &auth,
+        Some(&compare_req),
+    );
     assert_eq!(status, 200, "POST /perf/diff compare failed: {body}");
     let compare_resp: PerfDiffResponse =
         serde_json::from_str(&body).expect("deserialize compare PerfDiffResponse");

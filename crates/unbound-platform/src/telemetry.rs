@@ -252,12 +252,11 @@ fn query_platform_process_ram_detailed() -> Result<ProcessRamSample, &'static st
         .read(&mut buf)
         .map_err(|_| "proc_self_status_read_failed")?;
     if n < buf.len() {
-        let text =
-            core::str::from_utf8(&buf[..n]).map_err(|_| "proc_self_status_invalid_utf8")?;
+        let text = core::str::from_utf8(&buf[..n]).map_err(|_| "proc_self_status_invalid_utf8")?;
         return parse_proc_status_detailed(text).ok_or("proc_self_status_parse_failed");
     }
-    let text = std::fs::read_to_string("/proc/self/status")
-        .map_err(|_| "proc_self_status_read_failed")?;
+    let text =
+        std::fs::read_to_string("/proc/self/status").map_err(|_| "proc_self_status_read_failed")?;
     parse_proc_status_detailed(&text).ok_or("proc_self_status_parse_failed")
 }
 

@@ -1573,11 +1573,7 @@ impl Renderer {
         max_z: u32,
         emit_marks: bool,
     ) -> Result<usize, GpuError> {
-        let pass_index = self
-            .frame_pass_counts
-            .get(frame_slot)
-            .copied()
-            .unwrap_or(0) as usize;
+        let pass_index = self.frame_pass_counts.get(frame_slot).copied().unwrap_or(0) as usize;
         if let Some(slot_passes) = self.frame_pass_counts.get_mut(frame_slot) {
             *slot_passes = slot_passes.saturating_add(1);
         }
@@ -2795,10 +2791,8 @@ impl Renderer {
     #[must_use]
     pub fn memory_ledger(&self, swapchain_bytes: u64) -> GpuMemoryLedger {
         let pool_stats = self.pool.stats();
-        let (glyph_atlas_bytes, image_atlas_bytes, atlas_staging) = self
-            .atlases
-            .as_ref()
-            .map_or((0, 0, 0), |atlases| {
+        let (glyph_atlas_bytes, image_atlas_bytes, atlas_staging) =
+            self.atlases.as_ref().map_or((0, 0, 0), |atlases| {
                 (
                     atlases.get(AtlasKind::R8).vram_bytes(),
                     atlases.get(AtlasKind::Rgba8).vram_bytes(),
@@ -3162,18 +3156,12 @@ impl Renderer {
 
     /// 聚合读回指定已退役帧槽位下所有 Pass 的 `(visible_primitives, indirect_draw_runs)`。
     fn read_frame_counters(&self, frame_slot: usize) -> (u32, u32) {
-        let pass_count = self
-            .frame_pass_counts
-            .get(frame_slot)
-            .copied()
-            .unwrap_or(0) as usize;
+        let pass_count = self.frame_pass_counts.get(frame_slot).copied().unwrap_or(0) as usize;
         let passes = pass_count.min(MAX_PASSES_PER_FRAME);
         let mut total_visible = 0u32;
         let mut total_runs = 0u32;
         for pass_idx in 0..passes {
-            let offset = self
-                .frame_slices
-                .counters_pass_offset(frame_slot, pass_idx);
+            let offset = self.frame_slices.counters_pass_offset(frame_slot, pass_idx);
             if let Some(ptr) = self.counters.host_ptr(offset) {
                 // SAFETY: 缓冲区在渲染器全生命周期内保持映射，且目标槽位帧已退役。
                 let counters = unsafe { core::slice::from_raw_parts(ptr.cast::<u32>(), 4) };
@@ -5361,7 +5349,9 @@ mod tests {
         assert_eq!(slices.counters_pass_offset(0, 0), slices.counters_offset(0));
         assert!(slices.counters_pass_offset(0, 1) >= slices.counters_pass_offset(0, 0) + 64);
         assert_eq!(slices.counters_pass_offset(0, 1) % 256, 0);
-        assert!(slices.counters_pass_offset(0, MAX_PASSES_PER_FRAME - 1) < slices.counters_offset(1));
+        assert!(
+            slices.counters_pass_offset(0, MAX_PASSES_PER_FRAME - 1) < slices.counters_offset(1)
+        );
         assert_eq!(
             slices.counters_pass_offset(0, MAX_PASSES_PER_FRAME + 4),
             slices.counters_pass_offset(0, MAX_PASSES_PER_FRAME - 1)

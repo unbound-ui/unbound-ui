@@ -285,10 +285,7 @@ impl RecordingSession {
         } else {
             let sum: f32 = gpu_samples.iter().copied().sum();
             let avg = sum / gpu_samples.len() as f32;
-            let max_v = gpu_samples
-                .iter()
-                .copied()
-                .fold(0.0_f32, f32::max);
+            let max_v = gpu_samples.iter().copied().fold(0.0_f32, f32::max);
             (Some(avg), Some(max_v))
         };
 
@@ -963,7 +960,11 @@ mod tests {
         assert_eq!(collector.mode(), TelemetryMode::Live);
         assert!(collector.is_active());
         assert!(!collector.is_overlay_visible());
-        assert!(collector.consumers().contains(TelemetryConsumers::DEVTOOLS_PERF));
+        assert!(
+            collector
+                .consumers()
+                .contains(TelemetryConsumers::DEVTOOLS_PERF)
+        );
         assert!(collector.should_sample_memory(100.0));
 
         // 叠加 Control Plane 消费者后关闭 DevTools -> 仍保持 Live。

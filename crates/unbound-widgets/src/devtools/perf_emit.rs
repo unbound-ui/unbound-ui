@@ -246,7 +246,12 @@ pub(super) fn emit_perf_sub_toolbar(
             out.primitives
                 .push(surface(tab_rect, 3.0, Token::SURFACE, z_bg + 2));
             out.primitives.push(surface(
-                Rect::new(tab_rect.origin.x + 4.0, bar_rect.max().y - 2.5, (tab_w - 8.0).max(2.0), 2.0),
+                Rect::new(
+                    tab_rect.origin.x + 4.0,
+                    bar_rect.max().y - 2.5,
+                    (tab_w - 8.0).max(2.0),
+                    2.0,
+                ),
                 1.0,
                 Token::PRIMARY,
                 z_bg + 3,
@@ -394,13 +399,22 @@ fn emit_timeline_subview(
                 "-".to_owned()
             },
         ),
-        (strings.perf_p95_work, format!("{:.2} ms", stats.p95_frame_ms)),
+        (
+            strings.perf_p95_work,
+            format!("{:.2} ms", stats.p95_frame_ms),
+        ),
         (strings.perf_avg_work, format!("{avg_work:.2} ms")),
         (strings.perf_gpu_total, gpu_text),
     ];
 
     // 1. 顶部 KPI 指标卡行（宽屏 5 列横排，窄栏自动折为 2 列）。
-    let cols = if wide { 5 } else if w >= 320.0 { 3 } else { 2 };
+    let cols = if wide {
+        5
+    } else if w >= 320.0 {
+        3
+    } else {
+        2
+    };
     let kpi_gap = 6.0;
     let kpi_h = 46.0;
     let kpi_w = ((w - kpi_gap * ((cols - 1) as f32)) / (cols as f32)).max(40.0);
@@ -517,7 +531,12 @@ fn emit_timeline_charts_and_stages(
         emitter.push_plain(
             out,
             strings.perf_frame_chart,
-            Rect::new(x + CARD_PAD, y + CARD_PAD, (w - CARD_PAD * 2.0).max(0.0), HEADER_H),
+            Rect::new(
+                x + CARD_PAD,
+                y + CARD_PAD,
+                (w - CARD_PAD * 2.0).max(0.0),
+                HEADER_H,
+            ),
             11.0,
             600,
             AlignX::Left,
@@ -573,7 +592,13 @@ fn emit_timeline_charts_and_stages(
                 } else {
                     BAR_BAD_RGBA
                 };
-                push_rgba_rect(&mut out.primitives, Rect::new(bx, by, bar_w, bh), rgba, 0.0, z_base + 2);
+                push_rgba_rect(
+                    &mut out.primitives,
+                    Rect::new(bx, by, bar_w, bh),
+                    rgba,
+                    0.0,
+                    z_base + 2,
+                );
             }
 
             // 目标预算红线。
@@ -701,7 +726,12 @@ fn emit_stage_breakdown_card(
         emitter.push_plain(
             out,
             &header_title,
-            Rect::new(x + CARD_PAD, y + CARD_PAD, (w - CARD_PAD * 2.0).max(0.0), HEADER_H),
+            Rect::new(
+                x + CARD_PAD,
+                y + CARD_PAD,
+                (w - CARD_PAD * 2.0).max(0.0),
+                HEADER_H,
+            ),
             11.0,
             600,
             AlignX::Left,
@@ -815,7 +845,10 @@ fn emit_last_recording_card(
             ("Duration", format!("{:.0} ms", rec.duration_ms)),
             (
                 "Frames",
-                format!("{} active / {} total", rec.active_frame_count, rec.frame_count),
+                format!(
+                    "{} active / {} total",
+                    rec.active_frame_count, rec.frame_count
+                ),
             ),
             (
                 "Dropped",
@@ -827,7 +860,10 @@ fn emit_last_recording_card(
             ),
             (
                 "Avg / P95 / Max",
-                format!("{:.2} / {:.2} / {:.2} ms", rec.avg_work_ms, rec.p95_work_ms, rec.max_work_ms),
+                format!(
+                    "{:.2} / {:.2} / {:.2} ms",
+                    rec.avg_work_ms, rec.p95_work_ms, rec.max_work_ms
+                ),
             ),
             ("Avg GPU", gpu_avg),
             (
@@ -860,7 +896,12 @@ fn emit_last_recording_card(
         emitter.push_plain(
             out,
             strings.perf_last_recording,
-            Rect::new(x + CARD_PAD, y + CARD_PAD, (w - CARD_PAD * 2.0).max(0.0), HEADER_H),
+            Rect::new(
+                x + CARD_PAD,
+                y + CARD_PAD,
+                (w - CARD_PAD * 2.0).max(0.0),
+                HEADER_H,
+            ),
             11.0,
             600,
             AlignX::Left,
@@ -1033,7 +1074,10 @@ fn emit_ram_card(
             strings.perf_working_set,
             format_opt_bytes(ram.working_set_bytes),
         ));
-        rows.push((strings.perf_private_bytes, format_opt_bytes(ram.private_bytes)));
+        rows.push((
+            strings.perf_private_bytes,
+            format_opt_bytes(ram.private_bytes),
+        ));
         rows.push((
             strings.perf_peak_bytes,
             format_opt_bytes(ram.peak_working_set_bytes),
@@ -1079,7 +1123,12 @@ fn emit_ram_card(
         emitter.push_plain(
             out,
             strings.perf_process_ram,
-            Rect::new(x + CARD_PAD, y + CARD_PAD, (w - CARD_PAD * 2.0).max(0.0), HEADER_H),
+            Rect::new(
+                x + CARD_PAD,
+                y + CARD_PAD,
+                (w - CARD_PAD * 2.0).max(0.0),
+                HEADER_H,
+            ),
             11.0,
             600,
             AlignX::Left,
@@ -1150,7 +1199,10 @@ fn emit_vram_card(
             format_bytes(ledger.persistent_pool_bytes)
         ),
     ));
-    rows.push((strings.perf_quarantined, format_bytes(ledger.quarantined_bytes)));
+    rows.push((
+        strings.perf_quarantined,
+        format_bytes(ledger.quarantined_bytes),
+    ));
     rows.push((
         "Transient Ring",
         format!(
@@ -1183,7 +1235,11 @@ fn emit_vram_card(
     ));
     rows.push(("Tracked Total", format_bytes(snap.tracked_total_bytes())));
 
-    let sw_banner_h = if snap.is_software_rasterizer { 24.0 } else { 0.0 };
+    let sw_banner_h = if snap.is_software_rasterizer {
+        24.0
+    } else {
+        0.0
+    };
     let card_h =
         CARD_PAD * 2.0 + HEADER_H + 6.0 + sw_banner_h + (rows.len() as f32) * (ROW_H + ROW_GAP);
     let card = Rect::new(x, y, w, card_h);
@@ -1200,7 +1256,12 @@ fn emit_vram_card(
         emitter.push_plain(
             out,
             strings.perf_gpu_vram,
-            Rect::new(x + CARD_PAD, y + CARD_PAD, (w - CARD_PAD * 2.0).max(0.0), HEADER_H),
+            Rect::new(
+                x + CARD_PAD,
+                y + CARD_PAD,
+                (w - CARD_PAD * 2.0).max(0.0),
+                HEADER_H,
+            ),
             11.0,
             600,
             AlignX::Left,
@@ -1224,7 +1285,12 @@ fn emit_vram_card(
             emitter.push_plain(
                 out,
                 strings.perf_software_rasterizer,
-                Rect::new(banner.origin.x + 6.0, banner.origin.y, (banner.size.x - 12.0).max(0.0), 20.0),
+                Rect::new(
+                    banner.origin.x + 6.0,
+                    banner.origin.y,
+                    (banner.size.x - 12.0).max(0.0),
+                    20.0,
+                ),
                 9.5,
                 600,
                 AlignX::Left,
@@ -1285,7 +1351,12 @@ fn emit_tlsf_grid_card(
             emitter.push_plain(
                 out,
                 strings.perf_tlsf_map,
-                Rect::new(x + CARD_PAD, y + CARD_PAD, (w - CARD_PAD * 2.0).max(0.0), HEADER_H),
+                Rect::new(
+                    x + CARD_PAD,
+                    y + CARD_PAD,
+                    (w - CARD_PAD * 2.0).max(0.0),
+                    HEADER_H,
+                ),
                 11.0,
                 600,
                 AlignX::Left,
@@ -1375,7 +1446,12 @@ fn emit_tlsf_grid_card(
         ),
         (
             strings.perf_fragmentation,
-            format!("{:.1}% ({} free / {} blocks)", tlsf.fragmentation_ratio * 100.0, tlsf.free_block_count, tlsf.block_count),
+            format!(
+                "{:.1}% ({} free / {} blocks)",
+                tlsf.fragmentation_ratio * 100.0,
+                tlsf.free_block_count,
+                tlsf.block_count
+            ),
         ),
     ];
 
@@ -1403,7 +1479,12 @@ fn emit_tlsf_grid_card(
         emitter.push_plain(
             out,
             &title,
-            Rect::new(x + CARD_PAD, y + CARD_PAD, (w - CARD_PAD * 2.0).max(0.0), HEADER_H),
+            Rect::new(
+                x + CARD_PAD,
+                y + CARD_PAD,
+                (w - CARD_PAD * 2.0).max(0.0),
+                HEADER_H,
+            ),
             11.0,
             600,
             AlignX::Left,
@@ -1674,7 +1755,10 @@ fn emit_capture_summary_card(
         ),
         (
             "Draw Calls / Indirect",
-            format!("{} / {}", capture.recorded_draw_calls, capture.indirect_draw_runs),
+            format!(
+                "{} / {}",
+                capture.recorded_draw_calls, capture.indirect_draw_runs
+            ),
         ),
         (
             "CPU / GPU Time",
@@ -1704,7 +1788,12 @@ fn emit_capture_summary_card(
         emitter.push_plain(
             out,
             strings.perf_capture_summary,
-            Rect::new(x + CARD_PAD, y + CARD_PAD, (w - CARD_PAD * 2.0).max(0.0), HEADER_H),
+            Rect::new(
+                x + CARD_PAD,
+                y + CARD_PAD,
+                (w - CARD_PAD * 2.0).max(0.0),
+                HEADER_H,
+            ),
             11.0,
             600,
             AlignX::Left,
@@ -1769,7 +1858,12 @@ fn emit_capture_passes_card(
         emitter.push_plain(
             out,
             &title,
-            Rect::new(x + CARD_PAD, y + CARD_PAD, (w - CARD_PAD * 2.0).max(0.0), HEADER_H),
+            Rect::new(
+                x + CARD_PAD,
+                y + CARD_PAD,
+                (w - CARD_PAD * 2.0).max(0.0),
+                HEADER_H,
+            ),
             11.0,
             600,
             AlignX::Left,
@@ -1779,7 +1873,12 @@ fn emit_capture_passes_card(
         );
         let mut cur_y = y + CARD_PAD + HEADER_H + 6.0;
         for (idx, pass) in capture.passes.iter().enumerate() {
-            let row_rect = Rect::new(x + CARD_PAD, cur_y, (w - CARD_PAD * 2.0).max(0.0), pass_row_h);
+            let row_rect = Rect::new(
+                x + CARD_PAD,
+                cur_y,
+                (w - CARD_PAD * 2.0).max(0.0),
+                pass_row_h,
+            );
             let selected = state.selected_capture_pass == Some(idx);
             if rect_intersects_y(row_rect, *viewport) {
                 out.primitives.push(outlined(
@@ -1806,7 +1905,12 @@ fn emit_capture_passes_card(
                 emitter.push_plain(
                     out,
                     &text,
-                    Rect::new(row_rect.origin.x + 6.0, row_rect.origin.y, (row_rect.size.x - 12.0).max(0.0), pass_row_h),
+                    Rect::new(
+                        row_rect.origin.x + 6.0,
+                        row_rect.origin.y,
+                        (row_rect.size.x - 12.0).max(0.0),
+                        pass_row_h,
+                    ),
                     10.0,
                     if selected { 600 } else { 400 },
                     AlignX::Left,
@@ -1882,14 +1986,28 @@ fn emit_capture_primitives_card(
             z_base,
         ));
         let title = if let Some(layer) = filter_layer {
-            format!("{} [{layer}] ({})", strings.perf_primitives_list, filtered.len())
+            format!(
+                "{} [{layer}] ({})",
+                strings.perf_primitives_list,
+                filtered.len()
+            )
         } else {
-            format!("{} ({}/{})", strings.perf_primitives_list, filtered.len(), capture.primitives.len())
+            format!(
+                "{} ({}/{})",
+                strings.perf_primitives_list,
+                filtered.len(),
+                capture.primitives.len()
+            )
         };
         emitter.push_plain(
             out,
             &title,
-            Rect::new(x + CARD_PAD, y + CARD_PAD, (w - CARD_PAD * 2.0).max(0.0), HEADER_H),
+            Rect::new(
+                x + CARD_PAD,
+                y + CARD_PAD,
+                (w - CARD_PAD * 2.0).max(0.0),
+                HEADER_H,
+            ),
             11.0,
             600,
             AlignX::Left,
@@ -1933,9 +2051,7 @@ fn emit_capture_primitives_card(
                 } else {
                     String::new()
                 };
-                let key_tag = prim
-                    .node_key
-                    .map_or_else(String::new, |k| format!(" #{k}"));
+                let key_tag = prim.node_key.map_or_else(String::new, |k| format!(" #{k}"));
                 let line = format!(
                     "#{} {} [{}]{key_tag}{culled_tag}",
                     prim.index, prim.prim_type, prim.layer
@@ -1944,7 +2060,12 @@ fn emit_capture_primitives_card(
                 emitter.push_plain(
                     out,
                     &short_line,
-                    Rect::new(row_rect.origin.x + 6.0, row_rect.origin.y, label_w, prim_row_h),
+                    Rect::new(
+                        row_rect.origin.x + 6.0,
+                        row_rect.origin.y,
+                        label_w,
+                        prim_row_h,
+                    ),
                     10.0,
                     if selected { 600 } else { 400 },
                     AlignX::Left,
@@ -2055,7 +2176,12 @@ fn emit_capture_resources_card(
         emitter.push_plain(
             out,
             &title,
-            Rect::new(x + CARD_PAD, y + CARD_PAD, (w - CARD_PAD * 2.0).max(0.0), HEADER_H),
+            Rect::new(
+                x + CARD_PAD,
+                y + CARD_PAD,
+                (w - CARD_PAD * 2.0).max(0.0),
+                HEADER_H,
+            ),
             11.0,
             600,
             AlignX::Left,
