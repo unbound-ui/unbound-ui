@@ -2955,7 +2955,16 @@ impl UiWidget for AddressBarDesc {
         desc.rect = rect;
         match event {
             WidgetInputEvent::PointerDown { pos, .. } => state.handle_click(&desc, *pos),
-            WidgetInputEvent::KeyDown(chord) => state.handle_key(&desc, *chord),
+            WidgetInputEvent::KeyDown(chord) => {
+                // 普通可打印字符统一由 `WidgetInputEvent::TextInput` 插入（保留 Shift 大小写与符号），
+                // `KeyDown` 仅处理导航、编辑控制键与 Ctrl/Alt 快捷键，避免 `KeyChord` 归一化小写。
+                if matches!(chord.key, KeyName::Char(_)) && !chord.ctrl && !chord.alt && !chord.meta
+                {
+                    false
+                } else {
+                    state.handle_key(&desc, *chord)
+                }
+            }
             WidgetInputEvent::TextInput(text) => {
                 state
                     .handle_text_event(&desc, &TextInputEvent::Insert(text.clone()))

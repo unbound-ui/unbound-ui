@@ -271,7 +271,16 @@ impl UiWidget for PasswordBoxDesc {
                 state.insert_text(text);
                 true
             }
-            WidgetInputEvent::KeyDown(chord) => state.handle_key(chord),
+            WidgetInputEvent::KeyDown(chord) => {
+                // 普通可打印字符统一由 `WidgetInputEvent::TextInput` 插入（保留 Shift 大小写与符号），
+                // 避免 `KeyChord` 归一化小写吞掉大写字母或与桌面文本投递产生重复插入。
+                if matches!(chord.key, KeyName::Char(_)) && !chord.ctrl && !chord.alt && !chord.meta
+                {
+                    false
+                } else {
+                    state.handle_key(chord)
+                }
+            }
             _ => false,
         }
     }
