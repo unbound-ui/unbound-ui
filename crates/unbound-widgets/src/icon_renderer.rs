@@ -24,7 +24,9 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{chevron_strokes_shared_bbox, curve_stroke, glyphs as emit_glyphs, instance};
+use crate::primitive::{
+    chevron_strokes_shared_bbox, curve_stroke, glyphs as emit_glyphs, instance,
+};
 use crate::{OverlaySurface, WINUI_DISABLED_OPACITY, WidgetOutput};
 
 /// 平台原生系统图标提取回调（Windows 运行时接入 `unbound_platform::extract_system_icon_rgba`）。

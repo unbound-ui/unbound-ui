@@ -52,9 +52,7 @@ impl PathValidationError {
             Self::Empty => "Path cannot be empty".to_owned(),
             Self::ControlCharacter => "Path contains control characters".to_owned(),
             Self::InvalidCharacter(ch) => format!("Path contains invalid character '{ch}'"),
-            Self::TrailingDotOrSpace => {
-                "Path segment cannot end with a space or period".to_owned()
-            }
+            Self::TrailingDotOrSpace => "Path segment cannot end with a space or period".to_owned(),
             Self::ReservedDeviceName(name) => {
                 format!("Path contains reserved device name '{name}'")
             }
@@ -573,19 +571,28 @@ mod tests {
             r"C:\Program Files\myapp"
         );
         assert_eq!(append_subdir_if_missing(r"C:\", "MyApp"), r"C:\MyApp");
-        assert_eq!(append_subdir_if_missing("/opt/apps", "MyApp"), "/opt/apps/MyApp");
-        assert_eq!(append_subdir_if_missing("/opt/apps/MyApp/", "MyApp"), "/opt/apps/MyApp");
+        assert_eq!(
+            append_subdir_if_missing("/opt/apps", "MyApp"),
+            "/opt/apps/MyApp"
+        );
+        assert_eq!(
+            append_subdir_if_missing("/opt/apps/MyApp/", "MyApp"),
+            "/opt/apps/MyApp"
+        );
         assert_eq!(append_subdir_if_missing("/", "MyApp"), "/MyApp");
         assert_eq!(append_subdir_if_missing("", "MyApp"), "");
     }
 
     #[test]
     fn desc_effective_validation_and_compact_browse_button() {
-        let picker = PathPickerDesc::directory(r"C:\Apps\Demo")
-            .with_helper_text("Install destination");
+        let picker =
+            PathPickerDesc::directory(r"C:\Apps\Demo").with_helper_text("Install destination");
         assert_eq!(
             picker.effective_validation(r"C:\Apps\Demo"),
-            (ValidationState::None, Some("Install destination".to_owned()))
+            (
+                ValidationState::None,
+                Some("Install destination".to_owned())
+            )
         );
         let (state, msg) = picker.effective_validation(r"C:\Bad*Dir");
         assert_eq!(state, ValidationState::Error);
