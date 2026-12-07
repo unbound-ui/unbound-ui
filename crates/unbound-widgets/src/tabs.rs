@@ -233,6 +233,8 @@ pub struct TabItem {
     pub opacity: f32,
     /// Optional bottom-right overlay badge rendered over the leading icon at full opacity (`1.0`).
     pub icon_badge: Option<(FluentIcon, Option<Token>)>,
+    /// 标签卡片外缘的可选 `1.5px` 语义高亮描边颜色令牌。
+    pub border_highlight: Option<Token>,
 }
 
 impl TabItem {
@@ -249,6 +251,7 @@ impl TabItem {
             tooltip: None,
             opacity: 1.0,
             icon_badge: None,
+            border_highlight: None,
         }
     }
 
@@ -311,6 +314,13 @@ impl TabItem {
     #[must_use]
     pub const fn with_icon_badge(mut self, badge: Option<(FluentIcon, Option<Token>)>) -> Self {
         self.icon_badge = badge;
+        self
+    }
+
+    /// 配置标签卡片外缘的可选语义高亮描边颜色令牌。
+    #[must_use]
+    pub const fn with_border_highlight(mut self, border: Option<Token>) -> Self {
+        self.border_highlight = border;
         self
     }
 }
@@ -1244,12 +1254,16 @@ pub fn emit_tab(
             } else {
                 tokens.tab
             };
+            let (border, border_width) = match item.border_highlight {
+                Some(highlight) => (highlight, 1.5),
+                None => (Token::NONE, 0.0),
+            };
             primitives.push(outlined(
                 rect,
                 TAB_RADIUS,
                 fill,
-                Token::NONE,
-                0.0,
+                border,
+                border_width,
                 0.0,
                 desc.z,
             ));
@@ -1271,12 +1285,16 @@ pub fn emit_tab(
                 tokens.tab
             };
             // 1. 标签卡片底板（选中时为顶圆角 8px + 底直角 0px，填充 SURFACE_RAISED）。
+            let (card_border, card_border_width) = match item.border_highlight {
+                Some(highlight) => (highlight, 1.5),
+                None => (Token::NONE, 0.0),
+            };
             primitives.push(instance(
                 rect,
                 radii,
                 fill,
-                Token::NONE,
-                0.0,
+                card_border,
+                card_border_width,
                 0.0,
                 PrimType::RoundedRect,
                 SubElement::Background,
@@ -2755,5 +2773,43 @@ mod tests {
             .find(|p| p.prim_type() == PrimType::Glyph)
             .expect("tab glyph");
         assert!((glyph.opacity() - 0.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn tab_item_border_highlight_propagates_in_standard_and_shell_styles() {
+        let tab = TabItem::new(7, "Pinned").with_border_highlight(Some(Token::PRIMARY));
+        assert_eq!(tab.border_highlight, Some(Token::PRIMARY));
+
+        let std_desc = TabsDesc::new(Rect::new(0.0, 0.0, 400.0, TAB_STRIP_HEIGHT), &[])
+            .with_items(vec![tab.clone()]);
+        let state = TabsState::default();
+        let std_out = emit_tab(
+            &std_desc,
+            &state,
+            0,
+            ControlState::default(),
+            &[],
+            TabsTokens::standard(),
+        );
+        assert!(std_out.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
+        }));
+
+        let shell_desc = TabsDesc::new(Rect::new(0.0, 0.0, 400.0, TAB_STRIP_HEIGHT), &[])
+            .with_style(TabViewStyle::ShellChrome)
+            .with_items(vec![tab]);
+        let shell_out = emit_tab(
+            &shell_desc,
+            &state,
+            0,
+            ControlState::default(),
+            &[],
+            TabsTokens::standard(),
+        );
+        assert!(shell_out.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
+        }));
     }
 }
