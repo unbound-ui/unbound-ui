@@ -18,7 +18,10 @@ use unbound_asset::{
 use unbound_gpu::atlas::{AtlasKind, AtlasUpload, PAGE_SIZE};
 use unbound_gpu::device::CompressedTextureCapabilities;
 use unbound_gpu::pipeline::EXTERNAL_TEXTURE_BASE;
-use unbound_gpu::{ExternalTextureFilter, TextureAddressMode, TextureBlurParams, VideoUploadTier};
+use unbound_gpu::{
+    ExternalTextureFilter, MAX_SUB_REGION_BLUR_SLOTS, TextureAddressMode, TextureBlurParams,
+    TextureBlurSourceKey, VideoUploadTier,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextEngine;
 use unbound_widgets::{ImageAssetResolver, ResolvedImage};
@@ -104,19 +107,31 @@ pub enum ExternalTextureOp {
     },
 }
 
-/// 单帧中请求对外部纹理或视频表面执行零拷贝 GPU 高斯模糊的任务条目。
+/// 单帧中请求对外部纹理、视频表面或图集子区域执行零拷贝 GPU 高斯模糊的任务条目。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TextureBlurRequest {
-    /// 源纹理 Bindless 槽位（托管外部纹理槽位或视频表面槽位）。
+    /// 源纹理 Bindless 槽位（托管外部纹理槽位、视频表面槽位或 BC7 图集页槽位）。
     pub source_slot: u32,
-    /// 源纹理像素宽度。
+    /// 源纹理归一化裁剪区域 `[u, v, w, h]`（全幅纹理为 `[0.0, 0.0, 1.0, 1.0]`）。
+    pub source_uv_rect: [f32; 4],
+    /// 源纹理或子区域逻辑像素宽度。
     pub width: u32,
-    /// 源纹理像素高度。
+    /// 源纹理或子区域逻辑像素高度。
     pub height: u32,
+    /// 可选子区域逻辑像素尺寸（供 GPU 按子区域尺寸规划模糊输出分辨率；全幅纹理为 `None`）。
+    pub logical_size: Option<(u32, u32)>,
     /// 源纹理内容代次（像素更新或新视频帧提交时递增，驱动模糊缓存原地刷新）。
     pub source_generation: u64,
     /// 归一化后的模糊参数（保证 `!params.is_passthrough()`）。
     pub params: TextureBlurParams,
+}
+
+impl TextureBlurRequest {
+    /// 返回该模糊请求对应的归一化源缓存键。
+    #[must_use]
+    pub fn source_key(&self) -> TextureBlurSourceKey {
+        TextureBlurSourceKey::sub_rect(self.source_slot, self.source_uv_rect)
+    }
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -251,7 +266,8 @@ pub struct AssetHub {
     external_ops: Vec<ExternalTextureOp>,
     next_external_id: u64,
     external_dirty: bool,
-    blurred_slots: FxHashMap<u32, u32>,
+    blurred_slots: FxHashMap<TextureBlurSourceKey, u32>,
+    blurred_region_lru: Vec<TextureBlurSourceKey>,
     slot_generations: FxHashMap<u32, u64>,
     video_surfaces: VideoSurfaceManager,
     bc7: Bc7AssetPool,
@@ -295,6 +311,7 @@ impl AssetHub {
             next_external_id: 1,
             external_dirty: false,
             blurred_slots: FxHashMap::default(),
+            blurred_region_lru: Vec::new(),
             slot_generations: FxHashMap::default(),
             video_surfaces: VideoSurfaceManager::new(),
             bc7: Bc7AssetPool::new(),
@@ -640,7 +657,7 @@ impl AssetHub {
         let was_failed = record.state == ExternalTextureState::Failed;
         record.state = ExternalTextureState::Released;
         if let Some(slot) = prev_slot {
-            self.blurred_slots.remove(&slot);
+            self.remove_blurred_slots_for_source(slot);
             self.slot_generations.remove(&slot);
         }
         if !had_pending_upload && !was_failed {
@@ -716,6 +733,7 @@ impl AssetHub {
     pub fn invalidate_all_external_textures(&mut self) {
         self.external_ops.clear();
         self.blurred_slots.clear();
+        self.blurred_region_lru.clear();
         self.slot_generations.clear();
         for record in self.external_textures.values_mut() {
             match record.state {
@@ -803,7 +821,7 @@ impl AssetHub {
             .video_surfaces
             .commit_slot(handle, slot, width, height, format, vram_bytes);
         if let Some(stale) = old {
-            self.blurred_slots.remove(&stale);
+            self.remove_blurred_slots_for_source(stale);
             self.slot_generations.remove(&stale);
         }
         let generation = self.slot_generations.entry(slot).or_insert(0);
@@ -823,26 +841,82 @@ impl AssetHub {
             .video_surfaces
             .mark_upload_failed(handle, width, height, format);
         if let Some(slot) = stale {
-            self.blurred_slots.remove(&slot);
+            self.remove_blurred_slots_for_source(slot);
             self.slot_generations.remove(&slot);
         }
         stale
     }
 
+    fn remove_blurred_slots_for_source(&mut self, source_slot: u32) {
+        self.blurred_slots
+            .retain(|key, _| key.source_slot != source_slot);
+        self.blurred_region_lru
+            .retain(|key| key.source_slot != source_slot);
+    }
+
     /// 查询源纹理槽位（外部纹理或视频表面）当前绑定的零拷贝模糊输出槽位。
     #[must_use]
     pub fn blurred_texture_slot(&self, source_slot: u32) -> Option<u32> {
-        self.blurred_slots.get(&source_slot).copied()
+        self.blurred_texture_region_slot(source_slot, TextureBlurSourceKey::FULL_UV_RECT)
+    }
+
+    /// 查询指定源纹理槽位及归一化子区域当前绑定的零拷贝模糊输出槽位。
+    #[must_use]
+    pub fn blurred_texture_region_slot(
+        &self,
+        source_slot: u32,
+        source_uv_rect: [f32; 4],
+    ) -> Option<u32> {
+        let key = TextureBlurSourceKey::sub_rect(source_slot, source_uv_rect);
+        self.blurred_slots.get(&key).copied()
+    }
+
+    /// 按完整 [`TextureBlurSourceKey`] 查询当前绑定的零拷贝模糊输出槽位。
+    #[must_use]
+    pub fn blurred_texture_slot_for_key(&self, key: TextureBlurSourceKey) -> Option<u32> {
+        self.blurred_slots.get(&key).copied()
     }
 
     /// 由 GPU 渲染运行器回写或清除源纹理槽位对应的模糊输出槽位。
     pub fn commit_blurred_texture_slot(&mut self, source_slot: u32, output_slot: Option<u32>) {
+        let _ = self.commit_blurred_texture_region_slot(
+            source_slot,
+            TextureBlurSourceKey::FULL_UV_RECT,
+            output_slot,
+        );
+    }
+
+    /// 由 GPU 渲染运行器回写或清除指定源纹理子区域对应的模糊输出槽位。
+    ///
+    /// 当子区域缓存超过 [`MAX_SUB_REGION_BLUR_SLOTS`] 时按 LRU 淘汰最久未使用条目，
+    /// 并返回被淘汰的输出槽位供调用方释放。
+    pub fn commit_blurred_texture_region_slot(
+        &mut self,
+        source_slot: u32,
+        source_uv_rect: [f32; 4],
+        output_slot: Option<u32>,
+    ) -> Option<u32> {
+        let key = TextureBlurSourceKey::sub_rect(source_slot, source_uv_rect);
         match output_slot {
             Some(out) => {
-                self.blurred_slots.insert(source_slot, out);
+                self.blurred_slots.insert(key, out);
+                if !key.is_full() {
+                    if let Some(pos) = self.blurred_region_lru.iter().position(|k| *k == key) {
+                        self.blurred_region_lru.remove(pos);
+                    }
+                    self.blurred_region_lru.push(key);
+                    if self.blurred_region_lru.len() > MAX_SUB_REGION_BLUR_SLOTS {
+                        let evicted_key = self.blurred_region_lru.remove(0);
+                        return self.blurred_slots.remove(&evicted_key);
+                    }
+                }
+                None
             }
             None => {
-                self.blurred_slots.remove(&source_slot);
+                if !key.is_full() {
+                    self.blurred_region_lru.retain(|k| *k != key);
+                }
+                self.blurred_slots.remove(&key)
             }
         }
     }
@@ -873,6 +947,7 @@ impl AssetHub {
     pub fn invalidate_all_video_surfaces(&mut self) {
         self.video_surfaces.invalidate_all();
         self.blurred_slots.clear();
+        self.blurred_region_lru.clear();
         self.slot_generations.clear();
     }
 
@@ -975,6 +1050,8 @@ impl AssetHub {
     /// 在设备丢失恢复（`recover_gpu`）或销毁 Vulkan 上下文时失效清空全部 BC7 页与独立槽。
     pub fn invalidate_all_bc7_pages(&mut self) {
         self.bc7.invalidate_all_pages();
+        self.blurred_slots.clear();
+        self.blurred_region_lru.clear();
     }
 
     /// 只读访问内置固定格 RGBA8 瓦片图集池。

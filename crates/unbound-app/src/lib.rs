@@ -3872,7 +3872,7 @@ fn resolve_tiling_viewport(
     local_vp.translate(container_origin)
 }
 
-/// 记录或合并本帧对指定源纹理槽位的零拷贝 GPU 高斯模糊请求。
+/// 记录或合并本帧对指定全幅源纹理槽位的零拷贝 GPU 高斯模糊请求。
 fn record_texture_blur_request(
     requests: &mut Vec<TextureBlurRequest>,
     source_slot: u32,
@@ -3881,27 +3881,259 @@ fn record_texture_blur_request(
     source_generation: u64,
     params: unbound_gpu::TextureBlurParams,
 ) {
+    record_texture_region_blur_request(
+        requests,
+        source_slot,
+        unbound_gpu::TextureBlurSourceKey::FULL_UV_RECT,
+        (width, height),
+        None,
+        source_generation,
+        params,
+    );
+}
+
+/// 记录或合并本帧对指定源纹理槽位及图集子区域的零拷贝 GPU 高斯模糊请求。
+#[allow(clippy::too_many_arguments)]
+/// `WidgetSpec::Image` 启用模糊/暗化时的预解析结果。
+struct ImageBlurEmissionPlan {
+    has_resolved_image: bool,
+    darken_bounds: Rect,
+    pre_resolved_slot: Option<u32>,
+    pending_key: Option<unbound_gpu::TextureBlurSourceKey>,
+    full_uv: ([f32; 2], [f32; 2]),
+}
+
+#[inline(never)]
+fn prepare_image_blur_emission(
+    desc: &unbound_widgets::ImageDesc,
+    asset_hub: &AssetHub,
+    texture_blurs: &mut Vec<TextureBlurRequest>,
+) -> ImageBlurEmissionPlan {
+    let resolved_image = if !desc.blur.is_passthrough() || desc.blur.has_darken() {
+        match desc.source {
+            unbound_widgets::ImageSource::AtlasLayer {
+                layer,
+                natural_size,
+            } => Some(unbound_widgets::ResolvedImage {
+                layer,
+                uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                size: natural_size,
+                rotate_ccw90: desc.pre_rotated_cw90,
+            }),
+            unbound_widgets::ImageSource::Asset(id) => {
+                unbound_widgets::ImageAssetResolver::resolve(asset_hub, id)
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut plan = ImageBlurEmissionPlan {
+        has_resolved_image: resolved_image.is_some(),
+        darken_bounds: desc.rect,
+        pre_resolved_slot: None,
+        pending_key: None,
+        full_uv: ([0.0, 0.0], [1.0, 1.0]),
+    };
+
+    if let Some(image) = resolved_image {
+        let rotate_ccw90 = image.rotate_ccw90 || desc.pre_rotated_cw90;
+        let fit = unbound_widgets::fit_image(desc.rect, image.size, desc.fit);
+        plan.darken_bounds = fit.rect;
+        if !desc.blur.is_passthrough() {
+            let source_uv_rect = [
+                image.uv.origin.x,
+                image.uv.origin.y,
+                image.uv.size.x,
+                image.uv.size.y,
+            ];
+            let blur_key = unbound_gpu::TextureBlurSourceKey::sub_rect(image.layer, source_uv_rect);
+            // 预旋转存储时图集内像素宽高与逻辑宽高互换，按存储尺寸规划模糊分辨率以保持长宽比。
+            let (stored_w, stored_h) = if rotate_ccw90 {
+                (
+                    image.size.y.round().max(1.0) as u32,
+                    image.size.x.round().max(1.0) as u32,
+                )
+            } else {
+                (
+                    image.size.x.round().max(1.0) as u32,
+                    image.size.y.round().max(1.0) as u32,
+                )
+            };
+            let generation = asset_hub.source_slot_generation(image.layer);
+            let logical_size = (!blur_key.is_full()).then_some((stored_w, stored_h));
+            record_texture_region_blur_request(
+                texture_blurs,
+                image.layer,
+                source_uv_rect,
+                (stored_w, stored_h),
+                logical_size,
+                generation,
+                desc.blur,
+            );
+            let sample = desc
+                .sample_uv
+                .map_or(fit.uv, unbound_widgets::image::clamp_unit_uv);
+            let mapped_sample = if rotate_ccw90 {
+                Rect::new(
+                    1.0 - sample.max().y,
+                    sample.origin.x,
+                    sample.height(),
+                    sample.width(),
+                )
+            } else {
+                sample
+            };
+            let (uv_flip_u, uv_flip_v) = if rotate_ccw90 {
+                (desc.flip_y, desc.flip_x)
+            } else {
+                (desc.flip_x, desc.flip_y)
+            };
+            let (u0, u1) = if uv_flip_u {
+                (mapped_sample.max().x, mapped_sample.origin.x)
+            } else {
+                (mapped_sample.origin.x, mapped_sample.max().x)
+            };
+            let (v0, v1) = if uv_flip_v {
+                (mapped_sample.max().y, mapped_sample.origin.y)
+            } else {
+                (mapped_sample.origin.y, mapped_sample.max().y)
+            };
+            plan.full_uv = ([u0, v0], [u1, v1]);
+            if let Some(blurred_slot) =
+                asset_hub.blurred_texture_region_slot(image.layer, source_uv_rect)
+            {
+                plan.pre_resolved_slot = Some(blurred_slot);
+            } else {
+                plan.pending_key = Some(blur_key);
+            }
+        }
+    }
+
+    plan
+}
+
+/// 非平铺 `WidgetSpec::Image` 发射上下文（避免在巨型 `layout_pending` 栈帧内联大局部量）。
+struct ImageEmitCtx<'a, 't> {
+    collector: &'a mut SceneCollector,
+    asset_hub: &'a AssetHub,
+    icon_atlas: &'a mut unbound_icons::IconAtlas,
+    text_ctx: &'a mut unbound_widgets::TextCtx<'t>,
+    texture_blurs: &'a mut Vec<TextureBlurRequest>,
+    blur_targets: &'a mut Vec<BlurPrimitiveTarget>,
+    raster_scale: f32,
+}
+
+#[inline(never)]
+fn emit_non_tiled_image_widget(
+    ctx: &mut ImageEmitCtx<'_, '_>,
+    key: u64,
+    desc: &unbound_widgets::ImageDesc,
+    state: unbound_widgets::ControlState,
+) {
+    let blur_plan = prepare_image_blur_emission(desc, ctx.asset_hub, ctx.texture_blurs);
+    let has_rotation = desc.rotation.abs() > f32::EPSILON && desc.rotation.is_finite();
+    if has_rotation {
+        let affine =
+            unbound_math::Affine2::around(desc.rect.center(), Vec2::ONE, desc.rotation, Vec2::ZERO);
+        ctx.collector
+            .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+    }
+    let mut out = unbound_widgets::emit_image_with_assets(key, desc, state, ctx.asset_hub);
+    apply_image_blur_to_output(&mut out, desc, &blur_plan);
+    let prim_start = ctx.collector.primitives.len();
+    push_resolved_widget_output(
+        ctx.collector,
+        key,
+        out,
+        ctx.icon_atlas,
+        ctx.text_ctx,
+        ctx.raster_scale,
+    );
+    if let Some(blur_key) = blur_plan.pending_key {
+        for idx in prim_start..ctx.collector.primitives.len() {
+            if ctx.collector.primitives[idx].prim_type() == PrimType::Image {
+                ctx.blur_targets
+                    .push((idx, blur_key, Some(blur_plan.full_uv)));
+            }
+        }
+    }
+    if has_rotation {
+        ctx.collector.pop_transform();
+    }
+}
+
+#[inline(never)]
+fn apply_image_blur_to_output(
+    out: &mut unbound_widgets::WidgetOutput,
+    desc: &unbound_widgets::ImageDesc,
+    blur_plan: &ImageBlurEmissionPlan,
+) {
+    if let Some(blurred_slot) = blur_plan.pre_resolved_slot {
+        let (p0, p1) = blur_plan.full_uv;
+        for primitive in &mut out.primitives {
+            if primitive.prim_type() == PrimType::Image {
+                primitive.border_token_or_tex = blurred_slot;
+                if let Some(payload) = out.payloads.get_mut(primitive.extra_payload_idx as usize) {
+                    payload.p0 = p0;
+                    payload.p1 = p1;
+                }
+            }
+        }
+    }
+    if blur_plan.has_resolved_image {
+        let img_alpha = if desc.opacity.is_finite() {
+            desc.opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if let Some(darken) = make_blur_darken_primitive(
+            blur_plan.darken_bounds,
+            desc.radius,
+            desc.blur,
+            desc.z.saturating_add(1),
+            img_alpha,
+        ) {
+            out.primitives.push(darken);
+        }
+    }
+}
+
+fn record_texture_region_blur_request(
+    requests: &mut Vec<TextureBlurRequest>,
+    source_slot: u32,
+    source_uv_rect: [f32; 4],
+    size: (u32, u32),
+    logical_size: Option<(u32, u32)>,
+    source_generation: u64,
+    params: unbound_gpu::TextureBlurParams,
+) {
+    let (width, height) = size;
     let norm = params.normalized();
     if norm.is_passthrough() || width == 0 || height == 0 {
         return;
     }
-    if let Some(existing) = requests.iter_mut().find(|r| r.source_slot == source_slot) {
+    let key = unbound_gpu::TextureBlurSourceKey::sub_rect(source_slot, source_uv_rect);
+    if let Some(existing) = requests.iter_mut().find(|r| r.source_key() == key) {
         existing.width = width;
         existing.height = height;
+        existing.logical_size = logical_size;
         existing.source_generation = existing.source_generation.max(source_generation);
         existing.params = norm;
     } else {
         requests.push(TextureBlurRequest {
             source_slot,
+            source_uv_rect: key.uv_rect(),
             width,
             height,
+            logical_size,
             source_generation,
             params: norm,
         });
     }
 }
 
-/// 在 GPU 渲染前执行本帧零拷贝外部纹理/视频表面模糊 Pass，并缓存复用输出槽位。
+/// 在 GPU 渲染前执行本帧零拷贝外部纹理/视频表面/图集子区域模糊 Pass，并缓存复用输出槽位。
 ///
 /// 返回 `true` 表示至少有一个源槽位绑定的模糊输出槽位发生变化（需要重建场景以采样新槽位）。
 pub(crate) fn process_texture_blurs(
@@ -3915,26 +4147,31 @@ pub(crate) fn process_texture_blurs(
         if req.params.is_passthrough() {
             continue;
         }
+        let key = req.source_key();
         let current_gen = asset_hub
             .source_slot_generation(req.source_slot)
             .max(req.source_generation);
-        match blur_tracker.evaluate(
-            req.source_slot,
-            req.width,
-            req.height,
-            current_gen,
-            req.params,
-        ) {
+        match blur_tracker.evaluate_region(key, req.width, req.height, current_gen, req.params) {
             unbound_gpu::TextureBlurSyncDecision::Passthrough { .. } => {}
             unbound_gpu::TextureBlurSyncDecision::Cached { output_slot } => {
-                if asset_hub.blurred_texture_slot(req.source_slot) != Some(output_slot) {
-                    asset_hub.commit_blurred_texture_slot(req.source_slot, Some(output_slot));
+                blur_tracker.touch_region(key);
+                if asset_hub.blurred_texture_slot_for_key(key) != Some(output_slot) {
+                    if let Some(evicted) = asset_hub.commit_blurred_texture_region_slot(
+                        req.source_slot,
+                        req.source_uv_rect,
+                        Some(output_slot),
+                    ) && evicted != output_slot
+                    {
+                        let _ = renderer.destroy_external_texture(evicted);
+                    }
                     slot_changed = true;
                 }
             }
             unbound_gpu::TextureBlurSyncDecision::ReuseAndBlur { output_slot, .. } => {
-                match renderer.blur_external_texture_zero_copy(
+                match renderer.blur_external_texture_region_zero_copy(
                     req.source_slot,
+                    req.source_uv_rect,
+                    req.logical_size,
                     Some(output_slot),
                     req.params,
                 ) {
@@ -3943,17 +4180,35 @@ pub(crate) fn process_texture_blurs(
                             let _ = renderer.destroy_external_texture(output_slot);
                             slot_changed = true;
                         }
-                        blur_tracker.commit(
-                            req.source_slot,
+                        let evicted = blur_tracker.commit_region(
+                            key,
                             actual_slot,
                             req.width,
                             req.height,
                             current_gen,
                             req.params,
                         );
-                        if asset_hub.blurred_texture_slot(req.source_slot) != Some(actual_slot) {
-                            asset_hub
-                                .commit_blurred_texture_slot(req.source_slot, Some(actual_slot));
+                        for (evicted_key, evicted_slot) in evicted {
+                            let _ = asset_hub.commit_blurred_texture_region_slot(
+                                evicted_key.source_slot,
+                                evicted_key.uv_rect(),
+                                None,
+                            );
+                            if evicted_slot != actual_slot {
+                                let _ = renderer.destroy_external_texture(evicted_slot);
+                            }
+                        }
+                        if asset_hub.blurred_texture_slot_for_key(key) != Some(actual_slot) {
+                            if let Some(evicted_slot) = asset_hub
+                                .commit_blurred_texture_region_slot(
+                                    req.source_slot,
+                                    req.source_uv_rect,
+                                    Some(actual_slot),
+                                )
+                                && evicted_slot != actual_slot
+                            {
+                                let _ = renderer.destroy_external_texture(evicted_slot);
+                            }
                             slot_changed = true;
                         }
                     }
@@ -3971,17 +4226,40 @@ pub(crate) fn process_texture_blurs(
                 if let Some(stale) = stale_output_slot {
                     let _ = renderer.destroy_external_texture(stale);
                 }
-                match renderer.blur_external_texture_zero_copy(req.source_slot, None, req.params) {
+                match renderer.blur_external_texture_region_zero_copy(
+                    req.source_slot,
+                    req.source_uv_rect,
+                    req.logical_size,
+                    None,
+                    req.params,
+                ) {
                     Ok(new_slot) => {
-                        blur_tracker.commit(
-                            req.source_slot,
+                        let evicted = blur_tracker.commit_region(
+                            key,
                             new_slot,
                             req.width,
                             req.height,
                             current_gen,
                             req.params,
                         );
-                        asset_hub.commit_blurred_texture_slot(req.source_slot, Some(new_slot));
+                        for (evicted_key, evicted_slot) in evicted {
+                            let _ = asset_hub.commit_blurred_texture_region_slot(
+                                evicted_key.source_slot,
+                                evicted_key.uv_rect(),
+                                None,
+                            );
+                            if evicted_slot != new_slot {
+                                let _ = renderer.destroy_external_texture(evicted_slot);
+                            }
+                        }
+                        if let Some(evicted_slot) = asset_hub.commit_blurred_texture_region_slot(
+                            req.source_slot,
+                            req.source_uv_rect,
+                            Some(new_slot),
+                        ) && evicted_slot != new_slot
+                        {
+                            let _ = renderer.destroy_external_texture(evicted_slot);
+                        }
                         slot_changed = true;
                     }
                     Err(error) => {
@@ -10834,6 +11112,13 @@ pub struct DevToolsUndockedFrame {
     pub atlas_uploads: Vec<AtlasUpload>,
 }
 
+/// 帧内零拷贝模糊图元回填目标：`(primitive_index, blur_source_key, optional_full_uv_p0_p1)`。
+type BlurPrimitiveTarget = (
+    usize,
+    unbound_gpu::TextureBlurSourceKey,
+    Option<([f32; 2], [f32; 2])>,
+);
+
 pub struct AppRuntime<A: Application> {
     app: A,
     state: A::State,
@@ -11025,7 +11310,7 @@ pub struct AppRuntime<A: Application> {
     /// 最近一帧活跃的 3D 视口同步条目快照。
     viewport_3d_last_entries: Vec<Viewport3DFrameEntry>,
     last_texture_blurs: Vec<TextureBlurRequest>,
-    last_blur_primitive_targets: Vec<(usize, u32)>,
+    last_blur_primitive_targets: Vec<BlurPrimitiveTarget>,
     /// 窗口运行器上报的待结算 3D 视口通道派发次数。
     viewport_3d_pending_dispatches: u32,
     /// 运行时动态覆写的 3D 视口渲染倍率表（不触发布局脏标志）。
@@ -12586,14 +12871,23 @@ impl<A: Application> AppRuntime<A> {
         &mut self.collector
     }
 
-    /// 在本帧生成新模糊输出槽位后，将对应场景图元的采样槽位原地回填，消除首帧未模糊闪现。
+    /// 在本帧生成新模糊输出槽位后，将对应场景图元的采样槽位（及图集子区域的独立 UV）原地回填，
+    /// 消除首帧未模糊闪现。
     pub(crate) fn backfill_blurred_texture_slots(&mut self) {
-        for &(idx, source_slot) in &self.last_blur_primitive_targets {
-            if let Some(blurred_slot) = self.asset_hub.blurred_texture_slot(source_slot) {
-                if let Some(prim) = self.collector.primitives.get_mut(idx) {
-                    if prim.prim_type() == PrimType::Image {
-                        prim.border_token_or_tex = blurred_slot;
-                    }
+        for &(idx, blur_key, full_uv) in &self.last_blur_primitive_targets {
+            if let Some(blurred_slot) = self.asset_hub.blurred_texture_slot_for_key(blur_key)
+                && let Some(prim) = self.collector.primitives.get_mut(idx)
+                && prim.prim_type() == PrimType::Image
+            {
+                prim.border_token_or_tex = blurred_slot;
+                if let Some((p0, p1)) = full_uv
+                    && let Some(payload) = self
+                        .collector
+                        .payloads
+                        .get_mut(prim.extra_payload_idx as usize)
+                {
+                    payload.p0 = p0;
+                    payload.p1 = p1;
                 }
             }
         }
@@ -15180,7 +15474,7 @@ impl<A: Application> AppRuntime<A> {
         let canvas_count = self.collector.finalize_canvas_layer() as usize;
         self.host_primitive_count = host_ui_primitive_count.saturating_add(canvas_count);
         if canvas_count > 0 {
-            for (idx, _) in &mut self.last_blur_primitive_targets {
+            for (idx, _, _) in &mut self.last_blur_primitive_targets {
                 *idx += canvas_count;
             }
         }
@@ -17388,35 +17682,16 @@ impl<A: Application> AppRuntime<A> {
                             continue;
                         }
                     }
-                    let has_rotation =
-                        desc.rotation.abs() > f32::EPSILON && desc.rotation.is_finite();
-                    if has_rotation {
-                        let affine = unbound_math::Affine2::around(
-                            desc.rect.center(),
-                            Vec2::ONE,
-                            desc.rotation,
-                            Vec2::ZERO,
-                        );
-                        self.collector
-                            .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
-                    }
-                    let out = unbound_widgets::emit_image_with_assets(
-                        entry.key,
-                        &desc,
-                        state,
-                        &self.asset_hub,
-                    );
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        out,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
+                    let mut emit_ctx = ImageEmitCtx {
+                        collector: &mut self.collector,
+                        asset_hub: &self.asset_hub,
+                        icon_atlas: &mut self.icon_atlas,
+                        text_ctx: &mut text_ctx,
+                        texture_blurs: &mut self.last_texture_blurs,
+                        blur_targets: &mut self.last_blur_primitive_targets,
                         raster_scale,
-                    );
-                    if has_rotation {
-                        self.collector.pop_transform();
-                    }
+                    };
+                    emit_non_tiled_image_widget(&mut emit_ctx, entry.key, &desc, state);
                 }
                 WidgetSpec::ProceduralGrid(desc) => {
                     let mut desc = *desc;
@@ -17556,7 +17831,11 @@ impl<A: Application> AppRuntime<A> {
                             if !ext.blur.is_passthrough() {
                                 if let Some((src_slot, _, _)) = resolved_slot {
                                     for idx in prim_start..self.collector.primitives.len() {
-                                        self.last_blur_primitive_targets.push((idx, src_slot));
+                                        self.last_blur_primitive_targets.push((
+                                            idx,
+                                            unbound_gpu::TextureBlurSourceKey::full(src_slot),
+                                            None,
+                                        ));
                                     }
                                 }
                             }
@@ -17640,7 +17919,11 @@ impl<A: Application> AppRuntime<A> {
                     if !ext.blur.is_passthrough() {
                         if let Some((src_slot, _, _)) = resolved_slot {
                             for idx in prim_start..self.collector.primitives.len() {
-                                self.last_blur_primitive_targets.push((idx, src_slot));
+                                self.last_blur_primitive_targets.push((
+                                    idx,
+                                    unbound_gpu::TextureBlurSourceKey::full(src_slot),
+                                    None,
+                                ));
                             }
                         }
                     }
@@ -17779,7 +18062,11 @@ impl<A: Application> AppRuntime<A> {
                             self.collector.push_tiled_image(entry.key, &tiled_desc);
                             if !desc.blur.is_passthrough() {
                                 for idx in prim_start..self.collector.primitives.len() {
-                                    self.last_blur_primitive_targets.push((idx, slot));
+                                    self.last_blur_primitive_targets.push((
+                                        idx,
+                                        unbound_gpu::TextureBlurSourceKey::full(slot),
+                                        None,
+                                    ));
                                 }
                             }
                             continue;
@@ -17935,7 +18222,11 @@ impl<A: Application> AppRuntime<A> {
                             self.asset_hub.video_surface_slot(desc.handle)
                         {
                             for idx in prim_start..self.collector.primitives.len() {
-                                self.last_blur_primitive_targets.push((idx, src_slot));
+                                self.last_blur_primitive_targets.push((
+                                    idx,
+                                    unbound_gpu::TextureBlurSourceKey::full(src_slot),
+                                    None,
+                                ));
                             }
                         }
                     }
@@ -26608,6 +26899,110 @@ mod tests {
                 .iter()
                 .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 48)
         );
+    }
+
+    #[test]
+    fn image_asset_with_blur_emits_region_request_darken_and_backfills_uv_for_prerotated() {
+        struct ImageBlurApp {
+            asset_id: Option<unbound_asset::AssetId>,
+        }
+        impl Application for ImageBlurApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                if let Some(asset_id) = self.asset_id {
+                    let desc = unbound_widgets::ImageDesc::new(
+                        Rect::new(0.0, 0.0, 120.0, 240.0),
+                        Vec2::new(128.0, 256.0),
+                        0,
+                    )
+                    .with_asset(asset_id)
+                    .with_fit(unbound_widgets::ObjectFit::Contain)
+                    .with_pre_rotated_cw90(true)
+                    .with_blur_radius(20.0)
+                    .with_blur_darken(0.35, [0, 0, 0, 255]);
+                    ui.image(0x5604_0001, desc);
+                }
+            }
+        }
+
+        let mut rt = AppRuntime::new(ImageBlurApp { asset_id: None }, Vec2::new(400.0, 300.0));
+        rt.asset_hub_mut().set_bc7_gpu_backed(true);
+        rt.asset_hub_mut()
+            .set_bc7_capabilities(unbound_gpu::CompressedTextureCapabilities {
+                supports_bc7: true,
+                active_backend: unbound_gpu::CompressedTextureBackend::NativeBc7,
+            });
+        let block_count = (256 / 4) * (128 / 4);
+        let mut bytes = Vec::with_capacity(block_count * 16);
+        for _ in 0..block_count {
+            bytes.extend_from_slice(&unbound_gpu::BC7_MODE6_TRANSPARENT_BLACK);
+        }
+        let payload = unbound_asset::CompressedTexturePayload::bc7_unorm(256, 128, bytes)
+            .expect("valid BC7 payload");
+        let asset_id = rt
+            .asset_hub_mut()
+            .submit_compressed_bc7(payload)
+            .expect("submit BC7 asset");
+        rt.application_mut().asset_id = Some(asset_id);
+
+        // 首帧推进 BC7 节拍队列，取出建页操作并回写图集页 Bindless 槽位 52。
+        let init_report = rt.frame(0.0);
+        let page_id = init_report
+            .bc7_ops
+            .iter()
+            .find_map(|op| match op {
+                crate::Bc7GpuOp::CreateAtlasPage { page_id } => Some(*page_id),
+                _ => None,
+            })
+            .expect("expected CreateAtlasPage op for BC7 atlas asset");
+        rt.asset_hub_mut().commit_bc7_page_slot(page_id, Ok(52));
+        rt.invalidate();
+
+        // 资产就绪后的首帧：发射图集子区域模糊请求、暗化层图元，原图元暂采图集槽 52 与子区域 UV。
+        let report = rt.frame(0.0);
+        assert_eq!(report.texture_blurs.len(), 1);
+        let req = report.texture_blurs[0];
+        assert_eq!(req.source_slot, 52);
+        assert!(req.source_uv_rect[2] > 0.0 && req.source_uv_rect[2] < 1.0);
+        assert!(req.source_uv_rect[3] > 0.0 && req.source_uv_rect[3] < 1.0);
+        assert!((req.params.radius - 20.0).abs() < 1e-4);
+
+        let img_idx = rt
+            .scene()
+            .primitives
+            .iter()
+            .position(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 52)
+            .expect("expected initial image primitive sampling BC7 atlas slot 52");
+        let initial_payload =
+            rt.scene().payloads[rt.scene().primitives[img_idx].extra_payload_idx as usize];
+        assert!(initial_payload.image_rotate_ccw90());
+        assert!(initial_payload.p1[0] < 1.0 && initial_payload.p1[1] < 1.0);
+        assert!(rt.scene().primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.depth_u16() == rt.scene().primitives[img_idx].depth_u16().saturating_add(1)
+        }));
+
+        // 模拟 GPU 模糊完成后回写子区域模糊槽位 60 并执行原地回填：槽位与独立 [0, 1] UV 同步更新。
+        let _ =
+            rt.asset_hub_mut()
+                .commit_blurred_texture_region_slot(52, req.source_uv_rect, Some(60));
+        rt.backfill_blurred_texture_slots();
+
+        let updated_prim = rt.scene().primitives[img_idx];
+        assert_eq!(updated_prim.border_token_or_tex, 60);
+        let updated_payload = rt.scene().payloads[updated_prim.extra_payload_idx as usize];
+        assert!(updated_payload.image_rotate_ccw90());
+        assert_eq!(updated_payload.p0, [0.0, 0.0]);
+        assert_eq!(updated_payload.p1, [1.0, 1.0]);
     }
 
     #[test]

@@ -21,6 +21,62 @@ pub const MAX_KAWASE_ROUNDS: u32 = 3;
 /// 单轮启用双级金字塔（half + quarter）所需的最小源纹理边长（像素）。
 pub const MIN_TWO_LEVEL_EXTENT: u32 = 8;
 
+/// 图集子区域零拷贝模糊缓存默认最大常驻槽位数（超出按 LRU 淘汰旧子区域输出槽位）。
+pub const MAX_SUB_REGION_BLUR_SLOTS: usize = 8;
+
+fn normalize_uv_bits(value: f32) -> u32 {
+    let cleaned = if value == 0.0 || !value.is_finite() {
+        0.0
+    } else {
+        value
+    };
+    cleaned.to_bits()
+}
+
+/// 零拷贝模糊源纹理缓存键：区分整张纹理槽位与图集页内的不同归一化 UV 子区域。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TextureBlurSourceKey {
+    /// 源纹理 Bindless 槽位索引。
+    pub source_slot: u32,
+    /// 归一化源区域 `[u, v, w, h]` 的 IEEE-754 位模式（`-0.0` 已归一化为 `0.0`）。
+    pub uv_rect_bits: [u32; 4],
+}
+
+impl TextureBlurSourceKey {
+    /// 全幅归一化 UV 矩形常量 `[0.0, 0.0, 1.0, 1.0]`。
+    pub const FULL_UV_RECT: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+    /// 构造整张纹理（全幅 `[0.0, 0.0, 1.0, 1.0]`）对应的模糊缓存键。
+    #[must_use]
+    pub fn full(source_slot: u32) -> Self {
+        Self {
+            source_slot,
+            uv_rect_bits: Self::FULL_UV_RECT.map(f32::to_bits),
+        }
+    }
+
+    /// 构造指定图集子区域对应的模糊缓存键（自动将 `-0.0` 与非有限值归一化为 `0.0`）。
+    #[must_use]
+    pub fn sub_rect(source_slot: u32, uv_rect: [f32; 4]) -> Self {
+        Self {
+            source_slot,
+            uv_rect_bits: uv_rect.map(normalize_uv_bits),
+        }
+    }
+
+    /// 当前键是否指向全幅 `[0.0, 0.0, 1.0, 1.0]` 源纹理。
+    #[must_use]
+    pub fn is_full(&self) -> bool {
+        self.uv_rect_bits == Self::FULL_UV_RECT.map(f32::to_bits)
+    }
+
+    /// 还原归一化源区域 `[u, v, w, h]`。
+    #[must_use]
+    pub fn uv_rect(&self) -> [f32; 4] {
+        self.uv_rect_bits.map(f32::from_bits)
+    }
+}
+
 /// 外部纹理与视频表面的 GPU 高斯模糊及暗化叠加参数。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TextureBlurParams {
@@ -365,25 +421,46 @@ struct BlurredSlotEntry {
     height: u32,
     source_generation: u64,
     params: TextureBlurParams,
+    last_used_seq: u64,
 }
 
-/// 源纹理槽位与模糊输出槽位映射跟踪器。
+/// 源纹理槽位（及图集子区域）与模糊输出槽位映射跟踪器。
 ///
 /// 当外部纹理或 `VideoSurfaceHandle` 对应的 GPU 槽位逐帧原地更新（`source_generation` 递增）时，
-/// 跟踪器自动决定原地复用同一份模糊输出 GPU 显存纹理，实现零重新分配、零拷贝同步。
-#[derive(Debug, Default)]
+/// 跟踪器自动决定原地复用同一份模糊输出 GPU 显存纹理，实现零重新分配、零拷贝同步；
+/// 针对图集子区域提供有界 LRU 淘汰机制，避免外部模糊输出槽位无限增长。
+#[derive(Debug)]
 pub struct TextureBlurSlotTracker {
-    entries: HashMap<u32, BlurredSlotEntry>,
+    entries: HashMap<TextureBlurSourceKey, BlurredSlotEntry>,
+    sub_region_limit: usize,
+    access_seq: u64,
+}
+
+impl Default for TextureBlurSlotTracker {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            sub_region_limit: MAX_SUB_REGION_BLUR_SLOTS,
+            access_seq: 0,
+        }
+    }
 }
 
 impl TextureBlurSlotTracker {
-    /// 创建空的模糊槽位跟踪器。
+    /// 创建空的模糊槽位跟踪器（默认子区域上限为 [`MAX_SUB_REGION_BLUR_SLOTS`]）。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// 评估指定源槽位在当前帧的零拷贝同步决策。
+    /// 自定义图集子区域 LRU 缓存上限（最小为 `1`）。
+    #[must_use]
+    pub fn with_sub_region_limit(mut self, limit: usize) -> Self {
+        self.sub_region_limit = limit.max(1);
+        self
+    }
+
+    /// 评估指定全幅源槽位在当前帧的零拷贝同步决策。
     #[must_use]
     pub fn evaluate(
         &self,
@@ -393,12 +470,33 @@ impl TextureBlurSlotTracker {
         source_generation: u64,
         params: TextureBlurParams,
     ) -> TextureBlurSyncDecision {
+        self.evaluate_region(
+            TextureBlurSourceKey::full(source_slot),
+            width,
+            height,
+            source_generation,
+            params,
+        )
+    }
+
+    /// 评估指定源槽位及图集子区域键在当前帧的零拷贝同步决策。
+    #[must_use]
+    pub fn evaluate_region(
+        &self,
+        key: TextureBlurSourceKey,
+        width: u32,
+        height: u32,
+        source_generation: u64,
+        params: TextureBlurParams,
+    ) -> TextureBlurSyncDecision {
         let norm = params.normalized();
         let plan = TextureBlurPlan::compute(width, height, norm);
         if plan.passthrough {
-            return TextureBlurSyncDecision::Passthrough { source_slot };
+            return TextureBlurSyncDecision::Passthrough {
+                source_slot: key.source_slot,
+            };
         }
-        if let Some(entry) = self.entries.get(&source_slot) {
+        if let Some(entry) = self.entries.get(&key) {
             if entry.width == width && entry.height == height {
                 if entry.source_generation == source_generation && entry.params == norm {
                     return TextureBlurSyncDecision::Cached {
@@ -421,7 +519,16 @@ impl TextureBlurSlotTracker {
         }
     }
 
-    /// 在 GPU 模糊 Pass 成功提交后记录源槽位与输出槽位的同步状态。
+    /// 刷新已缓存条目的最近使用序号，避免活跃子区域被 LRU 误淘汰。
+    pub fn touch_region(&mut self, key: TextureBlurSourceKey) {
+        self.access_seq = self.access_seq.saturating_add(1);
+        let seq = self.access_seq;
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.last_used_seq = seq;
+        }
+    }
+
+    /// 在 GPU 模糊 Pass 成功提交后记录全幅源槽位与输出槽位的同步状态。
     pub fn commit(
         &mut self,
         source_slot: u32,
@@ -431,31 +538,103 @@ impl TextureBlurSlotTracker {
         source_generation: u64,
         params: TextureBlurParams,
     ) {
+        let _ = self.commit_region(
+            TextureBlurSourceKey::full(source_slot),
+            output_slot,
+            width,
+            height,
+            source_generation,
+            params,
+        );
+    }
+
+    /// 在 GPU 模糊 Pass 成功提交后记录源子区域与输出槽位的同步状态。
+    ///
+    /// 若子区域缓存数量超过 `sub_region_limit`，按 LRU 淘汰最久未使用的子区域并返回
+    /// 被淘汰的 `(key, output_slot)` 列表供调用方释放外部输出纹理槽位。
+    pub fn commit_region(
+        &mut self,
+        key: TextureBlurSourceKey,
+        output_slot: u32,
+        width: u32,
+        height: u32,
+        source_generation: u64,
+        params: TextureBlurParams,
+    ) -> Vec<(TextureBlurSourceKey, u32)> {
+        self.access_seq = self.access_seq.saturating_add(1);
+        let seq = self.access_seq;
         self.entries.insert(
-            source_slot,
+            key,
             BlurredSlotEntry {
                 output_slot,
                 width,
                 height,
                 source_generation,
                 params: params.normalized(),
+                last_used_seq: seq,
             },
         );
+        if key.is_full() {
+            return Vec::new();
+        }
+        let mut evicted = Vec::new();
+        while self.sub_region_len() > self.sub_region_limit {
+            let victim = self
+                .entries
+                .iter()
+                .filter(|(k, _)| !k.is_full() && **k != key)
+                .min_by_key(|(_, entry)| entry.last_used_seq)
+                .map(|(k, _)| *k);
+            let Some(victim_key) = victim else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&victim_key) {
+                evicted.push((victim_key, removed.output_slot));
+            }
+        }
+        evicted
     }
 
-    /// 查询源槽位当前绑定的模糊输出槽位。
+    /// 查询全幅源槽位当前绑定的模糊输出槽位。
     #[must_use]
     pub fn output_slot_for(&self, source_slot: u32) -> Option<u32> {
+        self.output_slot_for_region(TextureBlurSourceKey::full(source_slot))
+    }
+
+    /// 查询指定源子区域键当前绑定的模糊输出槽位。
+    #[must_use]
+    pub fn output_slot_for_region(&self, key: TextureBlurSourceKey) -> Option<u32> {
+        self.entries.get(&key).map(|entry| entry.output_slot)
+    }
+
+    /// 移除指定全幅源槽位的映射并返回需要延迟销毁的模糊输出槽位。
+    pub fn remove_source(&mut self, source_slot: u32) -> Option<u32> {
         self.entries
-            .get(&source_slot)
+            .remove(&TextureBlurSourceKey::full(source_slot))
             .map(|entry| entry.output_slot)
     }
 
-    /// 移除指定源槽位的映射并返回需要延迟销毁的模糊输出槽位。
-    pub fn remove_source(&mut self, source_slot: u32) -> Option<u32> {
-        self.entries
-            .remove(&source_slot)
-            .map(|entry| entry.output_slot)
+    /// 移除指定源槽位下的全部全幅及子区域映射，并返回全部待销毁的模糊输出槽位。
+    pub fn remove_all_for_source(&mut self, source_slot: u32) -> Vec<u32> {
+        let keys: Vec<TextureBlurSourceKey> = self
+            .entries
+            .keys()
+            .copied()
+            .filter(|k| k.source_slot == source_slot)
+            .collect();
+        let mut removed = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some(entry) = self.entries.remove(&key) {
+                removed.push(entry.output_slot);
+            }
+        }
+        removed
+    }
+
+    /// 当前活跃的子区域模糊输出槽位数量。
+    #[must_use]
+    pub fn sub_region_len(&self) -> usize {
+        self.entries.keys().filter(|k| !k.is_full()).count()
     }
 
     /// 当前活跃的模糊输出槽位映射数量。
@@ -623,5 +802,98 @@ mod tests {
         // 6. 释放源槽位时返回对应模糊输出槽位。
         assert_eq!(tracker.remove_source(48), Some(49));
         assert!(tracker.is_empty());
+    }
+
+    #[test]
+    fn source_key_normalizes_negative_zero_and_isolates_sub_rects() {
+        let full = TextureBlurSourceKey::full(50);
+        let neg_zero_full = TextureBlurSourceKey::sub_rect(50, [-0.0, -0.0, 1.0, 1.0]);
+        assert_eq!(full, neg_zero_full);
+        assert!(full.is_full());
+        assert_eq!(full.uv_rect(), TextureBlurSourceKey::FULL_UV_RECT);
+
+        let region_a = TextureBlurSourceKey::sub_rect(50, [0.0, 0.0, 0.25, 0.25]);
+        let region_b = TextureBlurSourceKey::sub_rect(50, [0.25, 0.0, 0.25, 0.25]);
+        assert!(!region_a.is_full());
+        assert_ne!(region_a, region_b);
+        assert_ne!(region_a, full);
+
+        let mut tracker = TextureBlurSlotTracker::new();
+        let params = TextureBlurParams::new(16.0);
+        assert!(matches!(
+            tracker.evaluate_region(region_a, 256, 256, 1, params),
+            TextureBlurSyncDecision::AllocateAndBlur {
+                stale_output_slot: None,
+                ..
+            }
+        ));
+        assert!(
+            tracker
+                .commit_region(region_a, 60, 256, 256, 1, params)
+                .is_empty()
+        );
+
+        // 同槽位不同子区域互不冲突，需独立分配模糊输出槽位。
+        assert!(matches!(
+            tracker.evaluate_region(region_b, 256, 256, 1, params),
+            TextureBlurSyncDecision::AllocateAndBlur {
+                stale_output_slot: None,
+                ..
+            }
+        ));
+        assert!(
+            tracker
+                .commit_region(region_b, 61, 256, 256, 1, params)
+                .is_empty()
+        );
+
+        // 相同子区域命中缓存复用。
+        assert_eq!(
+            tracker.evaluate_region(region_a, 256, 256, 1, params),
+            TextureBlurSyncDecision::Cached { output_slot: 60 }
+        );
+        assert_eq!(
+            tracker.evaluate_region(region_b, 256, 256, 1, params),
+            TextureBlurSyncDecision::Cached { output_slot: 61 }
+        );
+    }
+
+    #[test]
+    fn sub_region_tracker_evicts_least_recently_used_slots_beyond_limit() {
+        let mut tracker = TextureBlurSlotTracker::new().with_sub_region_limit(2);
+        let params = TextureBlurParams::new(12.0);
+
+        // 全幅槽位不受子区域 LRU 上限影响。
+        tracker.commit(48, 59, 512, 512, 1, params);
+
+        let key_a = TextureBlurSourceKey::sub_rect(50, [0.0, 0.0, 0.25, 0.25]);
+        let key_b = TextureBlurSourceKey::sub_rect(50, [0.25, 0.0, 0.25, 0.25]);
+        let key_c = TextureBlurSourceKey::sub_rect(50, [0.5, 0.0, 0.25, 0.25]);
+
+        assert!(
+            tracker
+                .commit_region(key_a, 60, 256, 256, 1, params)
+                .is_empty()
+        );
+        assert!(
+            tracker
+                .commit_region(key_b, 61, 256, 256, 1, params)
+                .is_empty()
+        );
+        // 刷新 key_a 的访问序，使 key_b 成为最久未使用的子区域。
+        tracker.touch_region(key_a);
+
+        let evicted = tracker.commit_region(key_c, 62, 256, 256, 1, params);
+        assert_eq!(evicted, vec![(key_b, 61)]);
+        assert_eq!(tracker.sub_region_len(), 2);
+        assert_eq!(tracker.output_slot_for(48), Some(59));
+        assert_eq!(tracker.output_slot_for_region(key_a), Some(60));
+        assert_eq!(tracker.output_slot_for_region(key_b), None);
+        assert_eq!(tracker.output_slot_for_region(key_c), Some(62));
+
+        let mut removed = tracker.remove_all_for_source(50);
+        removed.sort_unstable();
+        assert_eq!(removed, vec![60, 62]);
+        assert_eq!(tracker.output_slot_for(48), Some(59));
     }
 }

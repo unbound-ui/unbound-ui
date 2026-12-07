@@ -153,6 +153,21 @@ impl Camera {
 
 /// 向上对齐至 `align` 的整数倍（用于满足存储缓冲与非一致显存刷写对齐要求）。
 #[inline]
+/// 清理模糊裁剪 UV 矩形中的非有限值与越界坐标，退化时回落至全幅 `[0.0, 0.0, 1.0, 1.0]`。
+fn sanitize_blur_uv_rect(uv_rect: [f32; 4]) -> [f32; 4] {
+    if !uv_rect.iter().all(|v| v.is_finite()) {
+        return crate::texture_blur::TextureBlurSourceKey::FULL_UV_RECT;
+    }
+    let left = uv_rect[0].clamp(0.0, 1.0);
+    let top = uv_rect[1].clamp(0.0, 1.0);
+    let right = (uv_rect[0] + uv_rect[2]).clamp(0.0, 1.0);
+    let bottom = (uv_rect[1] + uv_rect[3]).clamp(0.0, 1.0);
+    if right <= left || bottom <= top {
+        return crate::texture_blur::TextureBlurSourceKey::FULL_UV_RECT;
+    }
+    [left, top, right - left, bottom - top]
+}
+
 pub(crate) const fn align_up(value: u64, align: u64) -> u64 {
     let a = if align == 0 { 1 } else { align };
     let rem = value % a;
@@ -1807,6 +1822,7 @@ impl Renderer {
             &mut self.pipelines,
             &self.external_textures,
             &self.video,
+            &self.bc7_atlas,
             &mut self.stats,
             cmd,
             frame_slot,
@@ -2382,14 +2398,50 @@ impl Renderer {
         output_slot: Option<u32>,
         params: crate::texture_blur::TextureBlurParams,
     ) -> Result<u32, GpuError> {
-        let (width, height) = if let Some(desc) = self.external_textures.desc(source_slot) {
+        self.blur_external_texture_region_zero_copy(
+            source_slot,
+            crate::texture_blur::TextureBlurSourceKey::FULL_UV_RECT,
+            None,
+            output_slot,
+            params,
+        )
+    }
+
+    /// 对指定外部纹理、视频表面或 BC7 图集子区域执行零拷贝 GPU 高斯模糊，返回模糊输出槽位。
+    ///
+    /// * `source_uv_rect` 指定源纹理中的归一化裁剪子区域 `[u, v, w, h]`（全幅为 `[0.0, 0.0, 1.0, 1.0]`）；
+    /// * `logical_size` 为可选子区域逻辑像素尺寸；为 `None` 时按源图尺寸与 `source_uv_rect.zw` 推导；
+    /// * 其余语义与 [`Self::blur_external_texture_zero_copy`] 保持一致。
+    ///
+    /// # Errors
+    /// 当 `source_slot` 无效或外部纹理槽位耗尽时返回 [`GpuError`]。
+    pub fn blur_external_texture_region_zero_copy(
+        &mut self,
+        source_slot: u32,
+        source_uv_rect: [f32; 4],
+        logical_size: Option<(u32, u32)>,
+        output_slot: Option<u32>,
+        params: crate::texture_blur::TextureBlurParams,
+    ) -> Result<u32, GpuError> {
+        let (atlas_w, atlas_h) = if let Some(desc) = self.external_textures.desc(source_slot) {
             (desc.width, desc.height)
         } else if let Some((_, w, h)) = self.video.slot_view_and_size(source_slot) {
             (w, h)
+        } else if let Some((_, w, h)) = self.bc7_atlas.slot_view_and_size(source_slot) {
+            (w, h)
         } else {
             return Err(GpuError::InvalidArgument(format!(
-                "source bindless slot {source_slot} is neither a managed external texture nor a video surface"
+                "source bindless slot {source_slot} is not a managed external texture, video surface, or BC7 atlas"
             )));
+        };
+
+        let uv_rect = sanitize_blur_uv_rect(source_uv_rect);
+        let (width, height) = match logical_size {
+            Some((w, h)) if w > 0 && h > 0 => (w, h),
+            _ => (
+                (atlas_w as f32 * uv_rect[2]).round().max(1.0) as u32,
+                (atlas_h as f32 * uv_rect[3]).round().max(1.0) as u32,
+            ),
         };
 
         let (dst_w, dst_h) = capped_blur_output_extent(width, height);
@@ -2406,8 +2458,13 @@ impl Renderer {
             dst_w,
             dst_h,
         )?;
-        self.backdrop_blur
-            .enqueue_texture_blur(source_slot, dst_slot, plan, dst_newly_created);
+        self.backdrop_blur.enqueue_texture_blur(
+            source_slot,
+            uv_rect,
+            dst_slot,
+            plan,
+            dst_newly_created,
+        );
 
         Ok(dst_slot)
     }

@@ -7,6 +7,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_asset::AssetId;
+pub use unbound_gpu::TextureBlurParams;
 pub use unbound_gpu::data::{ExternalTextureFilter, ImageChannelMask};
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{HitRegion, Shape};
@@ -238,6 +239,8 @@ pub struct ImageDesc {
     pub tiling_viewport: Option<Rect>,
     /// 可选基准单瓦片矩形（`None` 时退化为图元自身包围盒）。
     pub tile_rect: Option<Rect>,
+    /// 零拷贝 GPU 高斯模糊与暗化层参数（默认 [`TextureBlurParams::NONE`] 直通）。
+    pub blur: TextureBlurParams,
 }
 
 impl ImageDesc {
@@ -273,6 +276,7 @@ impl ImageDesc {
             tiling_mode: TilingMode::None,
             tiling_viewport: None,
             tile_rect: None,
+            blur: TextureBlurParams::NONE,
         }
     }
 
@@ -443,6 +447,28 @@ impl ImageDesc {
     #[must_use]
     pub fn with_tile_rect(mut self, tile_rect: Rect) -> Self {
         self.tile_rect = Some(tile_rect);
+        self
+    }
+
+    /// 设置零拷贝 GPU 高斯模糊与暗化层参数。
+    #[must_use]
+    pub const fn with_blur(mut self, blur: TextureBlurParams) -> Self {
+        self.blur = blur;
+        self
+    }
+
+    /// 仅设置 GPU 高斯模糊半径（`<= 0.0` 时零拷贝直通原纹理）。
+    #[must_use]
+    pub const fn with_blur_radius(mut self, radius: f32) -> Self {
+        self.blur.radius = radius;
+        self
+    }
+
+    /// 设置模糊结果之上的暗化层不透明度与 RGBA8 颜色。
+    #[must_use]
+    pub const fn with_blur_darken(mut self, alpha: f32, color: [u8; 4]) -> Self {
+        self.blur.darken_alpha = alpha;
+        self.blur.darken_color = color;
         self
     }
 }
@@ -1065,5 +1091,27 @@ mod tests {
         let out_y = emit_image(11, &reset, ControlState::default());
         assert_eq!(out_y.payloads[0].p0, [0.0, 1.0]);
         assert_eq!(out_y.payloads[0].p1, [1.0, 0.0]);
+    }
+
+    #[test]
+    fn image_blur_builders_configure_radius_and_darken_symmetrically() {
+        let default_desc = ImageDesc::new(box_rect(), Vec2::new(100.0, 100.0), 1);
+        assert_eq!(default_desc.blur, TextureBlurParams::NONE);
+        assert!(default_desc.blur.is_passthrough());
+
+        let via_params = ImageDesc::new(box_rect(), Vec2::new(100.0, 100.0), 1)
+            .with_blur(TextureBlurParams::new(24.0).with_darken(0.4, [12, 18, 24, 255]));
+        assert!((via_params.blur.radius - 24.0).abs() < 1e-6);
+        assert!((via_params.blur.darken_alpha - 0.4).abs() < 1e-6);
+        assert_eq!(via_params.blur.darken_color, [12, 18, 24, 255]);
+
+        let via_chain = ImageDesc::new(box_rect(), Vec2::new(100.0, 100.0), 1)
+            .with_blur_radius(18.0)
+            .with_blur_darken(0.35, [8, 10, 12, 200]);
+        assert!((via_chain.blur.radius - 18.0).abs() < 1e-6);
+        assert!((via_chain.blur.darken_alpha - 0.35).abs() < 1e-6);
+        assert_eq!(via_chain.blur.darken_color, [8, 10, 12, 200]);
+        assert!(!via_chain.blur.is_passthrough());
+        assert!(via_chain.blur.has_darken());
     }
 }

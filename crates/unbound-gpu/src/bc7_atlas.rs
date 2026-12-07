@@ -518,6 +518,18 @@ impl Bc7AtlasManager {
         self.external_images.contains_key(&slot)
     }
 
+    /// 按 Bindless 槽位查询托管 BC7 图集页或独立大图的视图与像素尺寸。
+    #[must_use]
+    pub(crate) fn slot_view_and_size(&self, slot: u32) -> Option<(vk::ImageView, u32, u32)> {
+        if let Some(image) = self.external_images.get(&slot) {
+            return Some((image.view, image.width, image.height));
+        }
+        self.pages
+            .values()
+            .find(|page| page.bindless_slot == slot)
+            .map(|page| (page.view, page.width, page.height))
+    }
+
     /// 将当前排队的所有 BC7 异步上传任务写入 `frame_slot` 对应的持久化 Staging 环，
     /// 并录制非阻塞屏障转换与按图像聚合的 `vkCmdCopyBufferToImage` 命令。
     pub(crate) fn record_pending_uploads(
