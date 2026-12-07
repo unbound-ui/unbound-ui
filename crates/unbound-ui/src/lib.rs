@@ -44,7 +44,7 @@ pub use unbound_widgets::ergonomics::UiWidget;
 pub use unbound_app::{
     ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, OperationSilenceGuard,
     ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
-    ResourceTelemetrySnapshot, SemanticRegion, SemanticRegionSpace,
+    ResourceTelemetrySnapshot, SemanticRegion, SemanticRegionSpace, TextOverflow,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{

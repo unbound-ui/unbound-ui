@@ -3856,6 +3856,16 @@ fn raw_transform_to_affine(m: [f32; 6]) -> Option<unbound_math::Affine2> {
     }
 }
 
+/// 声明式单行文本溢出策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextOverflow {
+    /// 保持原始宽度不收缩，由父容器裁剪（默认，兼容存量布局）。
+    #[default]
+    Clip,
+    /// 允许随父容器弹性收缩（`flex_shrink = 1.0`, `min_width = 0`），超出部分以省略号（`…`）截断。
+    Ellipsis,
+}
+
 #[derive(Clone, Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum WidgetSpec {
@@ -3870,7 +3880,7 @@ pub enum WidgetSpec {
         /// 文本整形样式。
         style: TextStyle,
     },
-    /// 单行自适应宽度的行内文本标签（带语义颜色令牌）。
+    /// 单行自适应宽度的行内文本标签（带语义颜色令牌与溢出策略）。
     TextInline {
         /// 文本内容。
         text: String,
@@ -3878,7 +3888,11 @@ pub enum WidgetSpec {
         style: TextStyle,
         /// 文本颜色令牌。
         color: unbound_theme::Token,
+        /// 单行溢出策略（默认 [`TextOverflow::Clip`]）。
+        overflow: TextOverflow,
     },
+    /// 标题栏非空紧缩插槽的非拖拽吸收热区（零图元、无无障碍节点、不可聚焦，仅吸收插槽内间隙命中）。
+    TitleBarSlotShield,
     /// Single-line colored `TextSpan` rich text widget.
     RichTextLine(unbound_widgets::RichTextLineDesc),
     /// 容器或卡片表面背景、边框与阴影图元（支持主题令牌或任意 RGBA8 填充）。
@@ -4271,6 +4285,7 @@ pub struct ViewBuilder<'a> {
     focus_groups: &'a mut Vec<FocusGroup>,
     title_bar_bindings: &'a mut FxHashMap<u64, TitleBarBinding>,
     title_bar_binding_seq: &'a mut u64,
+    title_bar_slot_shields: &'a mut FxHashSet<u64>,
     /// 本帧声明的语义标注：控件键 → 标注意图。
     ///
     /// 意图在布局求解之后才被写成语义节点，因此控件的最终矩形已确定。
@@ -4901,7 +4916,16 @@ impl<'a> ViewBuilder<'a> {
             left_desc.min_width = Dim::px(68.0);
             bar.container(mix_key(root_key, 2), left_desc, |left| {
                 if let Some(build_leading) = slots.leading {
-                    build_leading(left);
+                    let mut leading_desc = RawNodeDesc::container()
+                        .row()
+                        .align(unbound_abi::Align::Center)
+                        .gap(8.0);
+                    leading_desc.flex_shrink = 0.0;
+                    let leading_key = mix_key(root_key, 9);
+                    left.container(leading_key, leading_desc, |slot_ui| {
+                        slot_ui.attach_title_bar_slot_shield(leading_key);
+                        build_leading(slot_ui);
+                    });
                 }
                 if desc.show_title {
                     if !desc.title.is_empty() {
@@ -4912,7 +4936,14 @@ impl<'a> ViewBuilder<'a> {
                         } else {
                             unbound_theme::Token::TEXT_DISABLED
                         };
-                        left.text_inline(mix_key(root_key, 3), desc.title, style, tone);
+                        left.text_inline_with_overflow_shrink(
+                            mix_key(root_key, 3),
+                            desc.title,
+                            style,
+                            tone,
+                            TextOverflow::Ellipsis,
+                            1.0,
+                        );
                     }
                     if let Some(subtitle) = desc.subtitle.filter(|s| !s.is_empty()) {
                         let style = TextStyle::sized(11.5);
@@ -4921,7 +4952,14 @@ impl<'a> ViewBuilder<'a> {
                         } else {
                             unbound_theme::Token::TEXT_DISABLED
                         };
-                        left.text_inline(mix_key(root_key, 8), subtitle, style, tone);
+                        left.text_inline_with_overflow_shrink(
+                            mix_key(root_key, 8),
+                            subtitle,
+                            style,
+                            tone,
+                            TextOverflow::Ellipsis,
+                            2.0,
+                        );
                     }
                 }
                 if let Some(build_left) = slots.left {
@@ -4935,7 +4973,11 @@ impl<'a> ViewBuilder<'a> {
                     .gap(8.0)
                     .flags(unbound_abi::NodeFlags::CLIP);
                 center_desc.min_width = Dim::px(0.0);
-                bar.container(mix_key(root_key, 4), center_desc, build_center);
+                let center_key = mix_key(root_key, 4);
+                bar.container(center_key, center_desc, |slot_ui| {
+                    slot_ui.attach_title_bar_slot_shield(center_key);
+                    build_center(slot_ui);
+                });
             }
             let caption_min_w = caption.total_width();
             let mut right_desc = RawNodeDesc::container()
@@ -4953,11 +4995,33 @@ impl<'a> ViewBuilder<'a> {
                         .gap(8.0)
                         .flags(unbound_abi::NodeFlags::CLIP);
                     actions_desc.min_width = Dim::px(0.0);
-                    right.container(mix_key(root_key, 6), actions_desc, build_actions);
+                    let actions_key = mix_key(root_key, 6);
+                    right.container(actions_key, actions_desc, |slot_ui| {
+                        slot_ui.attach_title_bar_slot_shield(actions_key);
+                        build_actions(slot_ui);
+                    });
                 }
                 right.window_caption_buttons(mix_key(root_key, 7), caption);
             });
         })
+    }
+
+    /// 为当前非空紧缩插槽容器挂载非拖拽吸收热区，避免子控件间隙误触标题栏拖拽或系统菜单。
+    fn attach_title_bar_slot_shield(&mut self, fallback_key: u64) {
+        let node = self.parent;
+        let effective_key = self
+            .world
+            .get(node)
+            .map(|data| data.desc.key)
+            .filter(|&k| k != 0)
+            .unwrap_or(fallback_key);
+        self.title_bar_slot_shields.insert(effective_key);
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node,
+            spec: WidgetSpec::TitleBarSlotShield,
+            z_base: self.z_base,
+        });
     }
 
     /// 声明全窗覆盖层顶栏原语（零跳变复用主标题栏高度、空白拖拽区与系统三键）。
@@ -5525,6 +5589,7 @@ impl<'a> ViewBuilder<'a> {
             WidgetSpec::Dock { .. }
             | WidgetSpec::Text { .. }
             | WidgetSpec::TextInline { .. }
+            | WidgetSpec::TitleBarSlotShield
             | WidgetSpec::RichTextLine(_)
             | WidgetSpec::BoxSurface { .. }
             | WidgetSpec::InteractiveHit { .. }
@@ -8839,6 +8904,7 @@ impl<'a> ViewBuilder<'a> {
                     text,
                     style,
                     color: unbound_theme::Token::TEXT_PRIMARY,
+                    overflow: TextOverflow::Clip,
                 },
                 z_base: self.z_base,
             });
@@ -8855,15 +8921,69 @@ impl<'a> ViewBuilder<'a> {
         style: TextStyle,
         color: unbound_theme::Token,
     ) -> NodeId {
+        self.text_inline_with_overflow(key, text, style, color, TextOverflow::Clip)
+    }
+
+    /// 放置带语义颜色令牌与显式溢出策略的单行文本标签。
+    ///
+    /// - [`TextOverflow::Clip`]：保持 `flex_shrink = 0.0`，不随父容器收缩；
+    /// - [`TextOverflow::Ellipsis`]：启用 `flex_shrink = 1.0` 与 `min_width = 0`，超出可用宽度时以省略号截断。
+    #[track_caller]
+    pub fn text_inline_with_overflow(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        style: TextStyle,
+        color: unbound_theme::Token,
+        overflow: TextOverflow,
+    ) -> NodeId {
+        let flex_shrink = if overflow == TextOverflow::Ellipsis {
+            1.0
+        } else {
+            0.0
+        };
+        self.text_inline_with_overflow_shrink(key, text, style, color, overflow, flex_shrink)
+    }
+
+    /// 放置支持单行省略号截断（[`TextOverflow::Ellipsis`]）的语义颜色文本标签。
+    #[track_caller]
+    pub fn text_elided(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        style: TextStyle,
+        color: unbound_theme::Token,
+    ) -> NodeId {
+        self.text_inline_with_overflow(key, text, style, color, TextOverflow::Ellipsis)
+    }
+
+    #[track_caller]
+    fn text_inline_with_overflow_shrink(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        style: TextStyle,
+        color: unbound_theme::Token,
+        overflow: TextOverflow,
+        flex_shrink: f32,
+    ) -> NodeId {
         let text = text.into();
         let mut desc = RawNodeDesc::container().key(key);
-        desc.flex_shrink = 0.0;
+        desc.flex_shrink = flex_shrink;
+        if overflow == TextOverflow::Ellipsis {
+            desc.min_width = Dim::px(0.0);
+        }
         let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
         self.world.set_text(node, text.clone());
         self.pending.push(PendingWidget {
             key: effective_key,
             node,
-            spec: WidgetSpec::TextInline { text, style, color },
+            spec: WidgetSpec::TextInline {
+                text,
+                style,
+                color,
+                overflow,
+            },
             z_base: self.z_base,
         });
         node
@@ -10319,6 +10439,8 @@ pub struct AppRuntime<A: Application> {
     title_bar_bindings: FxHashMap<u64, TitleBarBinding>,
     /// 本帧标题栏绑定的单调递增登记序号（用于同 Z 序下确定性选取后登记者）。
     title_bar_binding_seq: u64,
+    /// 本帧注册的标题栏非空紧缩插槽吸收热区键集合（用于阻止插槽间隙误触拖拽/系统菜单）。
+    title_bar_slot_shields: FxHashSet<u64>,
     /// 冒泡终点兜底产出的待执行窗口命令队列。
     window_commands: Vec<WindowCommand>,
     /// 上一帧生效的总缩放比（`os_scale * ui_scale`），用于检测 `reduce` 内缩放变更并同帧重排。
@@ -10498,6 +10620,7 @@ impl<A: Application> AppRuntime<A> {
             last_pointer_down_path: Vec::new(),
             title_bar_bindings: FxHashMap::default(),
             title_bar_binding_seq: 0,
+            title_bar_slot_shields: FxHashSet::default(),
             window_commands: Vec::new(),
             last_effective_scale: 1.0,
             applied_cjk_family: None,
@@ -13538,6 +13661,7 @@ impl<A: Application> AppRuntime<A> {
 
             self.title_bar_bindings.clear();
             self.title_bar_binding_seq = 0;
+            self.title_bar_slot_shields.clear();
             self.form_bindings.clear();
             self.registered_selects.clear();
             self.active_select_popups.clear();
@@ -13600,6 +13724,7 @@ impl<A: Application> AppRuntime<A> {
                 focus_groups: &mut focus_groups,
                 title_bar_bindings: &mut self.title_bar_bindings,
                 title_bar_binding_seq: &mut self.title_bar_binding_seq,
+                title_bar_slot_shields: &mut self.title_bar_slot_shields,
                 semantic_intents: &mut self.semantic_intents,
                 semantic_regions: &mut self.semantic_regions,
                 event_sender,
@@ -15678,6 +15803,7 @@ impl<A: Application> AppRuntime<A> {
                         | WidgetSpec::Text { .. }
                         | WidgetSpec::BoxSurface { .. }
                         | WidgetSpec::InteractiveHit { .. }
+                        | WidgetSpec::TitleBarSlotShield
                         | WidgetSpec::ClipScopeBegin { .. }
                         | WidgetSpec::ClipScopeEnd
                         | WidgetSpec::ScrollScopeBegin { .. }
@@ -18857,16 +18983,31 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                 }
-                WidgetSpec::TextInline { text, style, color } => {
+                WidgetSpec::TextInline {
+                    text,
+                    style,
+                    color,
+                    overflow,
+                } => {
                     if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
-                        let quads = text_ctx.shape_line(
-                            text,
-                            rect,
-                            style.font_size,
-                            style.weight,
-                            unbound_widgets::AlignX::Left,
-                            unbound_widgets::AlignY::Middle,
-                        );
+                        let quads = match overflow {
+                            TextOverflow::Clip => text_ctx.shape_line(
+                                text,
+                                rect,
+                                style.font_size,
+                                style.weight,
+                                unbound_widgets::AlignX::Left,
+                                unbound_widgets::AlignY::Middle,
+                            ),
+                            TextOverflow::Ellipsis => text_ctx.shape_line_ellipsized(
+                                text,
+                                rect,
+                                style.font_size,
+                                style.weight,
+                                unbound_widgets::AlignX::Left,
+                                unbound_widgets::AlignY::Middle,
+                            ),
+                        };
                         let mut primitives = Vec::with_capacity(quads.len());
                         let mut payloads = Vec::with_capacity(quads.len());
                         let z = entry.z_base.saturating_add(705);
@@ -18883,10 +19024,30 @@ impl<A: Application> AppRuntime<A> {
                             WidgetOutput {
                                 primitives,
                                 payloads,
-                                // 只读文本同样进入语义树：屏幕阅读器要靠它朗读内容，
-                                // Agent 要靠它读到界面上的数值与状态。缺少文本节点的
-                                // 界面在这两者眼里都是空的。
+                                // 只读文本同样进入语义树：始终绑定完整原文（即使视觉已省略截断），
+                                // 确保屏幕阅读器与 Agent 读到完整语义文本。
                                 a11y: Some(A11yNode::static_text(text.clone(), rect)),
+                                ..Default::default()
+                            },
+                            &mut self.icon_atlas,
+                            &mut text_ctx,
+                            raster_scale,
+                        );
+                    }
+                }
+                WidgetSpec::TitleBarSlotShield => {
+                    if rect.width() > 0.0 && rect.height() > 0.0 {
+                        let hit = Some(unbound_input::HitRegion::new(
+                            entry.key,
+                            1,
+                            u32::from(unbound_widgets::title_bar::TITLE_BAR_CHROME_Z) + 1,
+                            rect,
+                        ));
+                        push_resolved_widget_output(
+                            &mut self.collector,
+                            entry.key,
+                            WidgetOutput {
+                                hit,
                                 ..Default::default()
                             },
                             &mut self.icon_atlas,
@@ -19868,10 +20029,14 @@ impl<A: Application> AppRuntime<A> {
         let mut flags = DirtyFlags::NONE;
         let mut stopped_at: Option<u64> = None;
         let mut hit_title_bar: Option<u64> = None;
+        let mut hit_slot_shield = false;
         for node in path {
             trace.visit(node);
             if self.title_bar_bindings.contains_key(&node) {
                 hit_title_bar = Some(node);
+            }
+            if self.title_bar_slot_shields.contains(&node) {
+                hit_slot_shield = true;
             }
             self.ctx.event_target = Some(node);
             let outcome = self.dispatch_outcome(make_event(node));
@@ -19884,7 +20049,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         self.ctx.event_target = None;
-        if stopped_at.is_none() {
+        if stopped_at.is_none() && !hit_slot_shield {
             if let Some(tb_root) = hit_title_bar {
                 if let Some(binding) = self.title_bar_bindings.get(&tb_root).copied() {
                     match make_event(tb_root) {
@@ -28044,6 +28209,211 @@ mod tests {
                 unbound_widgets::TITLE_BAR_CLOSE_ID,
             )),
             "overlay title bar must supersede base title bar as primary binding"
+        );
+    }
+
+    #[test]
+    fn text_elided_shrinks_and_ellipsizes_while_text_inline_stays_fixed() {
+        const ELIDED_KEY: u64 = 0x7E01;
+        const CLIP_KEY: u64 = 0x7E02;
+        const LONG_LABEL: &str =
+            "Super Long Declarative Title Bar Label That Must Ellipsize Cleanly";
+
+        struct OverflowTestApp;
+
+        impl Application for OverflowTestApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> DirtyFlags {
+                DirtyFlags::NONE
+            }
+
+            fn view(&self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.column(ui_key("overflow_root"), |col| {
+                    let narrow_row = RawNodeDesc::container()
+                        .row()
+                        .width(Dim::px(120.0))
+                        .height(Dim::px(32.0))
+                        .flags(unbound_abi::NodeFlags::CLIP);
+                    col.container(ui_key("row_elided"), narrow_row, |row| {
+                        row.text_elided(
+                            ELIDED_KEY,
+                            LONG_LABEL,
+                            TextStyle::sized(13.0),
+                            unbound_theme::Token::TEXT_PRIMARY,
+                        );
+                    });
+                    col.container(ui_key("row_clip"), narrow_row, |row| {
+                        row.text_inline(
+                            CLIP_KEY,
+                            LONG_LABEL,
+                            TextStyle::sized(13.0),
+                            unbound_theme::Token::TEXT_PRIMARY,
+                        );
+                    });
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(OverflowTestApp, Vec2::new(600.0, 200.0));
+        let _ = rt.frame(0.016);
+
+        let elided_node = *rt
+            .node_keys
+            .get(&ELIDED_KEY)
+            .expect("elided text node must be reconciled");
+        let clip_node = *rt
+            .node_keys
+            .get(&CLIP_KEY)
+            .expect("clip text node must be reconciled");
+
+        let elided_desc = rt.world.get(elided_node).expect("elided node data").desc;
+        let clip_desc = rt.world.get(clip_node).expect("clip node data").desc;
+        assert_eq!(elided_desc.flex_shrink, 1.0);
+        assert_eq!(elided_desc.min_width, Dim::px(0.0));
+        assert_eq!(clip_desc.flex_shrink, 0.0);
+
+        let elided_rect = rt.widget_rect(ELIDED_KEY).expect("elided layout rect");
+        let clip_rect = rt.widget_rect(CLIP_KEY).expect("clip layout rect");
+        assert!(
+            elided_rect.width() <= 120.5,
+            "text_elided must shrink within narrow 120px row, got {}",
+            elided_rect.width()
+        );
+        assert!(
+            clip_rect.width() > 120.0,
+            "text_inline with default Clip must keep intrinsic width > 120px, got {}",
+            clip_rect.width()
+        );
+        assert!(
+            elided_rect.width() < clip_rect.width(),
+            "elided text width ({}) must be strictly narrower than fixed text width ({})",
+            elided_rect.width(),
+            clip_rect.width()
+        );
+    }
+
+    #[test]
+    fn title_bar_slot_gap_absorbs_drag_while_blank_area_and_buttons_work() {
+        const BTN_A: u64 = 0x7A01;
+        const BTN_B: u64 = 0x7A02;
+
+        struct SlotShieldApp {
+            clicked: Vec<u64>,
+        }
+
+        impl Application for SlotShieldApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> DirtyFlags {
+                if let AppEvent::Click { node, .. } = event {
+                    self.clicked.push(node);
+                }
+                DirtyFlags::NONE
+            }
+
+            fn view(&self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.column(ui_key("shield_root"), |col| {
+                    col.title_bar_custom(
+                        unbound_widgets::TitleBarDesc::new("Shield Test"),
+                        TitleBarSlots::default().actions(|act| {
+                            act.button(BTN_A, unbound_widgets::ButtonDesc::new("One"));
+                            act.button(BTN_B, unbound_widgets::ButtonDesc::new("Two"));
+                        }),
+                    );
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            SlotShieldApp {
+                clicked: Vec::new(),
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt.frame(0.016);
+
+        let rect_a = rt.widget_rect(BTN_A).expect("BTN_A must be laid out");
+        let rect_b = rt.widget_rect(BTN_B).expect("BTN_B must be laid out");
+        assert!(
+            rect_b.origin.x > rect_a.max().x + 2.0,
+            "actions buttons must have a gap between them"
+        );
+        let gap_pt = Vec2::new((rect_a.max().x + rect_b.origin.x) * 0.5, rect_a.center().y);
+
+        // 1. 点击两枚 actions 按钮之间的 8px 缝隙：既不触发 StartDrag 也不触发 ShowSystemMenu。
+        let _ = rt.pointer_move(gap_pt);
+        let _ = rt.pointer_down(gap_pt, PointerButton::Left);
+        let _ = rt.pointer_up(gap_pt, PointerButton::Left);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "left-clicking the 8px gap inside actions slot must not emit StartDrag"
+        );
+
+        let _ = rt.pointer_move(gap_pt);
+        let _ = rt.pointer_down(gap_pt, PointerButton::Right);
+        let _ = rt.pointer_up(gap_pt, PointerButton::Right);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "right-clicking the 8px gap inside actions slot must not emit ShowSystemMenu"
+        );
+
+        // 2. 点击标题栏空白伸缩带：单击触发 StartDrag，双击触发 ToggleMaximize，右键触发 ShowSystemMenu。
+        let blank_pt = Vec2::new(260.0, 16.0);
+        let _ = rt.pointer_move(blank_pt);
+        let _ = rt.pointer_down(blank_pt, PointerButton::Left);
+        assert_eq!(
+            rt.drain_window_commands(),
+            vec![WindowCommand::StartDrag],
+            "left-clicking blank title bar area must emit StartDrag"
+        );
+        let _ = rt.pointer_up(blank_pt, PointerButton::Left);
+        let _ = rt.frame(0.05);
+        let _ = rt.pointer_down(blank_pt, PointerButton::Left);
+        assert_eq!(
+            rt.drain_window_commands(),
+            vec![WindowCommand::ToggleMaximize],
+            "double-clicking blank title bar area must emit ToggleMaximize"
+        );
+        let _ = rt.pointer_up(blank_pt, PointerButton::Left);
+
+        let _ = rt.pointer_move(blank_pt);
+        let _ = rt.pointer_down(blank_pt, PointerButton::Right);
+        let _ = rt.pointer_up(blank_pt, PointerButton::Right);
+        assert_eq!(
+            rt.drain_window_commands(),
+            vec![WindowCommand::ShowSystemMenu {
+                pos: Some((blank_pt.x, blank_pt.y)),
+            }],
+            "right-clicking blank title bar area must emit ShowSystemMenu"
+        );
+
+        // 3. 点击按钮本身：正常触发 Click 且不发射窗口拖拽命令。
+        let btn_pt = rect_a.center();
+        let _ = rt.pointer_move(btn_pt);
+        let _ = rt.pointer_down(btn_pt, PointerButton::Left);
+        let _ = rt.pointer_up(btn_pt, PointerButton::Left);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "clicking actions button must not emit window commands"
+        );
+        assert!(
+            rt.app().clicked.contains(&BTN_A),
+            "clicking actions button must still deliver AppEvent::Click"
         );
     }
 }
