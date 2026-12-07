@@ -209,7 +209,7 @@ impl ShowcaseSettingsHooks {
                     mix_key(row_key, 0x2),
                     title,
                     typography::font_size::BODY,
-                    typography::weight::MEDIUM,
+                    typography::weight::SEMIBOLD,
                 );
                 col.text_muted(
                     mix_key(row_key, 0x3),
@@ -437,7 +437,7 @@ fn nearest_zoom_step(scale: f32) -> usize {
 const fn map_backdrop_material(kind: BackdropPreferenceKind) -> MaterialKind {
     match kind {
         BackdropPreferenceKind::Mica => MaterialKind::Mica,
-        BackdropPreferenceKind::Tabbed => MaterialKind::Tabbed,
+        BackdropPreferenceKind::Tabbed => MaterialKind::MicaAlt,
         BackdropPreferenceKind::Acrylic => MaterialKind::Acrylic,
         BackdropPreferenceKind::None => MaterialKind::None,
     }
