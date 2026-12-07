@@ -1365,7 +1365,8 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                         self.splash.is_showing(),
                     );
                     if hit_test_title_bar(regions, pos.x, pos.y) == Some(TitleBarHit::Drag) {
-                        window.show_system_menu(Some((pos.x, pos.y)));
+                        let scale = self.ctx.scale.max(1.0);
+                        window.show_system_menu(Some((pos.x / scale, pos.y / scale)));
                         return Flow::Continue;
                     }
                 }

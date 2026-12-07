@@ -4196,7 +4196,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         close_self = true;
                     }
                     WindowCommand::ShowSystemMenu { pos } => {
-                        window.show_system_menu(pos);
+                        let os_scale = (window.scale_factor() as f32).max(0.5);
+                        let ui_scale =
+                            (ctx.runtime.context().effective_scale() / os_scale).max(0.5);
+                        let os_logical_pos = pos.map(|(x, y)| (x * ui_scale, y * ui_scale));
+                        window.show_system_menu(os_logical_pos);
                     }
                     WindowCommand::SetThrottlePolicy(policy) => {
                         ctx.pacer.set_throttle_policy(policy);

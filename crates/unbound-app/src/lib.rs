@@ -4874,6 +4874,9 @@ impl<'a> ViewBuilder<'a> {
                 .inset(unbound_abi::Edges::all(0.0))
                 .width(Dim::percent(100.0))
                 .height(Dim::px(desc.height));
+            let theme_lut = unbound_theme::ThemeLut::from_palette(
+                unbound_theme::ThemeSet::default_set().palette(bar.ctx.theme),
+            );
             bar.add_with_layout(
                 mix_key(root_key, 1),
                 chrome_desc,
@@ -4881,7 +4884,8 @@ impl<'a> ViewBuilder<'a> {
                     &desc,
                     focused,
                     backdrop_active,
-                ),
+                )
+                .with_theme_lut(&theme_lut),
             );
             // 左区为可压缩的等权伸缩容器（`flex_grow = 1` + `min_width = 68`）：
             // 空间充足时它与右区等分留白，使 `center` 插槽保持视觉居中；
@@ -4995,9 +4999,7 @@ impl<'a> ViewBuilder<'a> {
     pub fn title_bar_overlay_with(&mut self, mut desc: unbound_widgets::TitleBarDesc) -> NodeId {
         desc.show_bottom_divider = false;
         desc.backdrop_mode = unbound_widgets::TitleBarBackdropMode::Transparent;
-        if desc.id == unbound_widgets::TITLE_BAR_DRAG_ID
-            && self.title_bar_bindings.contains_key(&desc.id)
-        {
+        if desc.id == unbound_widgets::TITLE_BAR_DRAG_ID {
             let overlay_root = mix_key(unbound_widgets::TITLE_BAR_DRAG_ID, 0x4F56_4C59);
             desc.id = overlay_root;
             if desc.minimize_id == unbound_widgets::TITLE_BAR_MINIMIZE_ID {
@@ -19769,11 +19771,9 @@ impl<A: Application> AppRuntime<A> {
                                 self.window_commands.push(WindowCommand::StartDrag);
                             }
                         }
-                        AppEvent::PointerDown {
-                            button: PointerButton::Right,
-                            pos,
-                            ..
-                        } => {
+                        AppEvent::ContextMenu { pos, .. }
+                            if target == tb_root || target == mix_key(tb_root, 1) =>
+                        {
                             self.window_commands.push(WindowCommand::ShowSystemMenu {
                                 pos: Some((pos.x, pos.y)),
                             });
@@ -27652,7 +27652,9 @@ mod tests {
                         unbound_widgets::TitleBarDesc::new("Main Window")
                             .subtitle("Workspace")
                             .height_preset(unbound_widgets::TitleBarHeight::Tall),
-                        TitleBarSlots::default(),
+                        TitleBarSlots::default().actions(|act| {
+                            act.button(ui_key("tb_action_btn"), unbound_widgets::ButtonDesc::new("Action"));
+                        }),
                     );
                     if self.with_overlay {
                         col.title_bar_overlay(None);
@@ -27661,7 +27663,8 @@ mod tests {
             }
         }
 
-        // 1. 验证空白拖拽区右键触发 ShowSystemMenu，而控制按钮右键不被抢占。
+        // 1. 验证空白拖拽区在右键抬起（未消费 ContextMenu）时触发 ShowSystemMenu，
+        //    而在按下阶段、控制按钮或插槽子按钮上右键均不会误弹系统菜单。
         let mut rt = AppRuntime::new(
             OverlayTitleBarApp {
                 with_overlay: false,
@@ -27672,20 +27675,39 @@ mod tests {
         assert_eq!(rt.active_title_bar_height(), unbound_widgets::TITLE_BAR_FUSED_HEIGHT);
 
         let drag_pt = Vec2::new(300.0, 20.0);
+        let _ = rt.pointer_move(drag_pt);
         let _ = rt.pointer_down(drag_pt, PointerButton::Right);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "right pointer_down must not prematurely emit ShowSystemMenu before ContextMenu"
+        );
+        let _ = rt.pointer_up(drag_pt, PointerButton::Right);
         let cmds = rt.drain_window_commands();
         assert_eq!(
             cmds,
             vec![WindowCommand::ShowSystemMenu {
                 pos: Some((drag_pt.x, drag_pt.y)),
             }],
-            "right-clicking blank title bar drag area must emit ShowSystemMenu"
+            "right-clicking blank title bar drag area must emit ShowSystemMenu on ContextMenu"
+        );
+
+        let action_rect = rt
+            .widget_rect(ui_key("tb_action_btn"))
+            .expect("title bar action button must have a laid-out rect");
+        let _ = rt.pointer_move(action_rect.center());
+        let _ = rt.pointer_down(action_rect.center(), PointerButton::Right);
+        let _ = rt.pointer_up(action_rect.center(), PointerButton::Right);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "right-clicking a child widget inside title bar slots must not emit ShowSystemMenu"
         );
 
         let close_rect = rt
             .widget_rect(unbound_widgets::TITLE_BAR_CLOSE_ID)
             .expect("close button must have a laid-out rect");
+        let _ = rt.pointer_move(close_rect.center());
         let _ = rt.pointer_down(close_rect.center(), PointerButton::Right);
+        let _ = rt.pointer_up(close_rect.center(), PointerButton::Right);
         assert!(
             rt.drain_window_commands().is_empty(),
             "right-clicking caption button must not emit ShowSystemMenu"

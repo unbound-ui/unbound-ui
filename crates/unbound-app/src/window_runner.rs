@@ -907,7 +907,10 @@ impl<A: Application> WindowedRunner<A> {
                     return (Flow::Exit, explicit_visible);
                 }
                 crate::WindowCommand::ShowSystemMenu { pos } => {
-                    window.show_system_menu(pos);
+                    let os_scale = (window.scale_factor() as f32).max(0.5);
+                    let ui_scale = (self.runtime.context().effective_scale() / os_scale).max(0.5);
+                    let os_logical_pos = pos.map(|(x, y)| (x * ui_scale, y * ui_scale));
+                    window.show_system_menu(os_logical_pos);
                 }
                 crate::WindowCommand::SetThrottlePolicy(policy) => {
                     state.pacer.set_throttle_policy(policy);
@@ -2899,7 +2902,6 @@ pub fn run_windowed_with_hooks<A: Application + 'static>(
         .with_frame_callback(on_frame);
     PlatformWindow::new(&config)?.run(runner)
 }
-
 
 /// 将当前主标题栏最大化按钮矩形同步至平台热区契约（Win11 Snap Layout `HTMAXBUTTON`）。
 ///

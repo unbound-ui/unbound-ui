@@ -638,7 +638,7 @@ impl Window {
     /// 当 `logical_pos` 为 `None` 时回退至当前鼠标屏幕位置（若查询失败则回退至客户区左上角）。
     pub fn show_system_menu(&self, logical_pos: Option<(f32, f32)>) {
         #[cfg(windows)]
-        win32::show_system_menu(self.hwnd, logical_pos);
+        show_system_menu_for_hwnd(win32::hwnd_from_isize(self.hwnd), logical_pos);
         #[cfg(not(windows))]
         let _ = logical_pos;
     }
@@ -709,6 +709,9 @@ impl HasDisplayHandle for Window {
 }
 
 #[cfg(windows)]
+pub(crate) use win32::show_system_menu_for_hwnd;
+
+#[cfg(windows)]
 pub(crate) mod win32 {
     use super::*;
     use crate::floating::{
@@ -735,12 +738,13 @@ pub(crate) mod win32 {
         GetCapture, GetFocus, ReleaseCapture, SetCapture,
     };
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, CreateCaret, DestroyCaret, EnableMenuItem, GWL_EXSTYLE, GWL_STYLE,
-        GetClientRect, GetCursorPos, GetSystemMenu, GetWindowLongPtrW, GetWindowPlacement,
-        GetWindowRect, HCURSOR, HTCAPTION, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW,
-        IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
-        IDC_SIZEWE, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW, MF_BYCOMMAND, MF_ENABLED,
-        MF_GRAYED, MONITORINFOF_PRIMARY, PostMessageW, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE,
+        AppendMenuW, BringWindowToTop, CreateCaret, CreatePopupMenu, DestroyCaret, DestroyMenu,
+        EnableMenuItem, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetSystemMenu,
+        GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, HCURSOR, HTCAPTION, HWND_NOTOPMOST,
+        HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL,
+        IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IsIconic, IsWindowVisible, IsZoomed,
+        LoadCursorW, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+        MONITORINFOF_PRIMARY, PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE,
         SC_RESTORE, SC_SIZE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
         SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCaretPos, SetCursor,
@@ -750,7 +754,7 @@ pub(crate) mod win32 {
         WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WS_EX_TOPMOST,
         WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
     };
-    use ::windows::core::{BOOL, PCWSTR};
+    use ::windows::core::{BOOL, PCWSTR, w};
 
     #[inline]
     pub(crate) fn hwnd_from_isize(raw: isize) -> HWND {
@@ -1433,41 +1437,83 @@ pub(crate) mod win32 {
         }
     }
 
-    /// 在指定逻辑坐标处弹出 Win32 原生系统窗口菜单并转发选中命令至 `WM_SYSCOMMAND`。
-    pub(crate) fn show_system_menu(hwnd_raw: isize, logical_pos: Option<(f32, f32)>) {
-        if hwnd_raw == 0 {
+    /// 在指定逻辑坐标处为目标 `HWND` 弹出原生系统窗口菜单并转发选中命令至 `WM_SYSCOMMAND`。
+    ///
+    /// 若窗口带有 `WS_SYSMENU`，直接复用 `GetSystemMenu` 返回的系统菜单；
+    /// 若为无边框窗口（显式移除 `WS_SYSMENU` 以防止 DWM 绘制重复系统按钮），
+    /// 则动态创建临时 `CreatePopupMenu` 填充标准系统命令并在关闭后销毁，不改动窗口样式位。
+    pub(crate) fn show_system_menu_for_hwnd(hwnd: HWND, logical_pos: Option<(f32, f32)>) {
+        if hwnd.0.is_null() {
             return;
         }
-        let hwnd = hwnd_from_isize(hwnd_raw);
         unsafe {
-            let hmenu = GetSystemMenu(hwnd, false);
-            if hmenu.is_invalid() {
-                return;
-            }
             let is_zoomed = IsZoomed(hwnd).as_bool();
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
             let can_resize = (style & WS_THICKFRAME.0) != 0;
             let can_maximize = (style & WS_MAXIMIZEBOX.0) != 0;
             let can_minimize = (style & WS_MINIMIZEBOX.0) != 0;
 
-            let menu_flag = |enabled: bool| {
-                MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED }
+            let sys_menu = GetSystemMenu(hwnd, false);
+            let (hmenu, owned_popup) = if !sys_menu.is_invalid() {
+                let menu_flag = |enabled: bool| {
+                    MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED }
+                };
+                let _ = EnableMenuItem(sys_menu, SC_RESTORE, menu_flag(is_zoomed));
+                let _ = EnableMenuItem(sys_menu, SC_MOVE, menu_flag(!is_zoomed));
+                let _ = EnableMenuItem(sys_menu, SC_SIZE, menu_flag(!is_zoomed && can_resize));
+                let _ = EnableMenuItem(sys_menu, SC_MINIMIZE, menu_flag(can_minimize));
+                let _ = EnableMenuItem(sys_menu, SC_MAXIMIZE, menu_flag(!is_zoomed && can_maximize));
+                (sys_menu, false)
+            } else {
+                let Ok(popup) = CreatePopupMenu() else {
+                    return;
+                };
+                let item_flags = |enabled: bool| {
+                    MF_STRING | if enabled { MF_ENABLED } else { MF_GRAYED }
+                };
+                let _ = AppendMenuW(popup, item_flags(is_zoomed), SC_RESTORE as usize, w!("&Restore"));
+                let _ = AppendMenuW(popup, item_flags(!is_zoomed), SC_MOVE as usize, w!("&Move"));
+                let _ = AppendMenuW(
+                    popup,
+                    item_flags(!is_zoomed && can_resize),
+                    SC_SIZE as usize,
+                    w!("&Size"),
+                );
+                let _ = AppendMenuW(
+                    popup,
+                    item_flags(can_minimize),
+                    SC_MINIMIZE as usize,
+                    w!("Mi&nimize"),
+                );
+                let _ = AppendMenuW(
+                    popup,
+                    item_flags(!is_zoomed && can_maximize),
+                    SC_MAXIMIZE as usize,
+                    w!("Ma&ximize"),
+                );
+                let _ = AppendMenuW(popup, MF_SEPARATOR, 0, PCWSTR::null());
+                let _ = AppendMenuW(
+                    popup,
+                    MF_STRING | MF_ENABLED,
+                    SC_CLOSE as usize,
+                    w!("&Close\tAlt+F4"),
+                );
+                (popup, true)
             };
-            let _ = EnableMenuItem(hmenu, SC_RESTORE, menu_flag(is_zoomed));
-            let _ = EnableMenuItem(hmenu, SC_MOVE, menu_flag(!is_zoomed));
-            let _ = EnableMenuItem(hmenu, SC_SIZE, menu_flag(!is_zoomed && can_resize));
-            let _ = EnableMenuItem(hmenu, SC_MINIMIZE, menu_flag(can_minimize));
-            let _ = EnableMenuItem(hmenu, SC_MAXIMIZE, menu_flag(!is_zoomed && can_maximize));
 
             let mut pt = POINT::default();
-            if let Some((lx, ly)) = logical_pos {
-                let scale = scale_factor(hwnd_raw);
+            let positioned = if let Some((lx, ly)) = logical_pos {
+                let scale = scale_factor(hwnd.0 as isize);
                 pt.x = (f64::from(lx) * scale).round() as i32;
                 pt.y = (f64::from(ly) * scale).round() as i32;
-                if !ClientToScreen(hwnd, &mut pt).as_bool() {
-                    return;
+                ClientToScreen(hwnd, &mut pt).as_bool()
+            } else {
+                GetCursorPos(&mut pt).is_ok() || ClientToScreen(hwnd, &mut pt).as_bool()
+            };
+            if !positioned {
+                if owned_popup {
+                    let _ = DestroyMenu(hmenu);
                 }
-            } else if GetCursorPos(&mut pt).is_err() && !ClientToScreen(hwnd, &mut pt).as_bool() {
                 return;
             }
 
@@ -1475,6 +1521,9 @@ pub(crate) mod win32 {
             let flags = (TPM_RETURNCMD | TPM_RIGHTBUTTON).0;
             let cmd = TrackPopupMenuEx(hmenu, flags, pt.x, pt.y, hwnd, None);
             let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            if owned_popup {
+                let _ = DestroyMenu(hmenu);
+            }
             if cmd.0 > 0 {
                 let _ = PostMessageW(
                     Some(hwnd),

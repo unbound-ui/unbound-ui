@@ -594,7 +594,7 @@ mod win32 {
     use ::windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
     use ::windows::Win32::UI::WindowsAndMessaging::{
         CREATESTRUCTW, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
-        DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect,
+        DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_STYLE, GWLP_USERDATA, GetClientRect,
         GetCursorPos, GetWindowLongPtrW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
         HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
         HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsIconic, IsZoomed, LoadCursorW, MA_NOACTIVATE,
@@ -613,7 +613,7 @@ mod win32 {
         WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
         WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR,
         WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
-        WS_EX_APPWINDOW, WS_EX_TOPMOST,
+        WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -1724,14 +1724,20 @@ mod win32 {
                     && !repeat
                     && (lparam.0 & (1 << 29)) != 0
                 {
-                    let _ = unsafe {
-                        PostMessageW(
-                            Some(hwnd),
-                            WM_SYSCOMMAND,
-                            WPARAM(SC_KEYMENU as usize),
-                            LPARAM(VK_SPACE.0 as isize),
-                        )
-                    };
+                    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+                    if (style & WS_SYSMENU.0) == 0 {
+                        // 无边框窗口未设置 WS_SYSMENU，直接弹出动态构建的系统菜单。
+                        crate::win32_window::show_system_menu_for_hwnd(hwnd, Some((0.0, 0.0)));
+                    } else {
+                        let _ = unsafe {
+                            PostMessageW(
+                                Some(hwnd),
+                                WM_SYSCOMMAND,
+                                WPARAM(SC_KEYMENU as usize),
+                                LPARAM(VK_SPACE.0 as isize),
+                            )
+                        };
+                    }
                     return LRESULT(0);
                 }
                 if msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP {
@@ -1748,8 +1754,13 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_CHAR | WM_SYSCHAR => {
-                // Alt+F4 等系统字符交由 DefWindowProcW
+                // 无边框窗口（不含 WS_SYSMENU）按下 Alt+Space 后吞掉对应的 WM_SYSCHAR(VK_SPACE)
+                // 以消除系统提示音；其余系统字符（如 Alt+F4）继续交由 DefWindowProcW 处理。
                 if msg == WM_SYSCHAR {
+                    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+                    if (style & WS_SYSMENU.0) == 0 && wparam.0 == usize::from(VK_SPACE.0) {
+                        return LRESULT(0);
+                    }
                     return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
                 }
                 LRESULT(0)
