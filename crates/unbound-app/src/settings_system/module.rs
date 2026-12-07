@@ -1,0 +1,711 @@
+//! lang-allow: 内置中英双语设置元数据与语种自称
+//! 模块化设置注册表与开放扩展契约。
+//!
+//! 提供五大内置设置模块（Appearance、Background、Display、Language、Motion）的
+//! 标准化描述符、开放多语种列表 [`LocaleOption`]，以及允许宿主应用一行裁剪内置模块、
+//! 注册自定义业务模块、重排导航顺序或向内置模块追加可搜索行插槽的 [`SettingsRegistry`]。
+
+use serde::{Deserialize, Serialize};
+use unbound_icons::FluentIcon;
+
+use crate::i18n::Locale;
+
+use super::i18n::SettingsStrings;
+
+/// 五大内置设置模块枚举。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BuiltinSettingsModule {
+    /// 外观与主题（主题模式、透明效果、强调色、后景材质）。
+    Appearance,
+    /// 个性化背景（壁纸、纯色、幻灯片与可读性薄纱）。
+    Background,
+    /// 显示与字体（UI 缩放、界面字体、等宽字体、字号缩放）。
+    Display,
+    /// 语言与区域（开放式 BCP-47 语种选择器）。
+    Language,
+    /// 动效与滚动（动画速度、减弱动态效果、平滑滚动）。
+    Motion,
+}
+
+impl BuiltinSettingsModule {
+    /// 全部五大内置模块的默认注册顺序。
+    pub const ALL: [Self; 5] = [
+        Self::Appearance,
+        Self::Background,
+        Self::Display,
+        Self::Language,
+        Self::Motion,
+    ];
+
+    /// 返回稳定的小写模块标识符。
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Appearance => "appearance",
+            Self::Background => "background",
+            Self::Display => "display",
+            Self::Language => "language",
+            Self::Motion => "motion",
+        }
+    }
+
+    /// 返回该内置模块在侧边导航中使用的矢量图标。
+    #[must_use]
+    pub const fn icon(self) -> FluentIcon {
+        match self {
+            Self::Appearance => FluentIcon::Palette,
+            Self::Background => FluentIcon::Image,
+            Self::Display => FluentIcon::Desktop,
+            Self::Language => FluentIcon::Globe,
+            Self::Motion => FluentIcon::Sparkles,
+        }
+    }
+
+    /// 按字符串标识符匹配内置模块。
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "appearance" => Some(Self::Appearance),
+            "background" => Some(Self::Background),
+            "display" => Some(Self::Display),
+            "language" => Some(Self::Language),
+            "motion" => Some(Self::Motion),
+            _ => None,
+        }
+    }
+}
+
+/// 统一设置模块标识（内置模块或宿主注册的自定义模块）。
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SettingsModuleId {
+    /// 框架内置五大标准模块之一。
+    Builtin(BuiltinSettingsModule),
+    /// 宿主应用扩展的自定义模块标识。
+    Custom(String),
+}
+
+impl Default for SettingsModuleId {
+    fn default() -> Self {
+        Self::Builtin(BuiltinSettingsModule::Appearance)
+    }
+}
+
+impl SettingsModuleId {
+    /// 返回模块的稳定字符串标识。
+    #[must_use]
+    pub fn id_str(&self) -> &str {
+        match self {
+            Self::Builtin(builtin) => builtin.id(),
+            Self::Custom(custom) => custom.as_str(),
+        }
+    }
+
+    /// 若为内置模块则返回对应的 [`BuiltinSettingsModule`]。
+    #[must_use]
+    pub const fn as_builtin(&self) -> Option<BuiltinSettingsModule> {
+        match self {
+            Self::Builtin(builtin) => Some(*builtin),
+            Self::Custom(_) => None,
+        }
+    }
+}
+
+impl From<BuiltinSettingsModule> for SettingsModuleId {
+    fn from(module: BuiltinSettingsModule) -> Self {
+        Self::Builtin(module)
+    }
+}
+
+impl From<&str> for SettingsModuleId {
+    fn from(id: &str) -> Self {
+        match BuiltinSettingsModule::from_id(id) {
+            Some(builtin) => Self::Builtin(builtin),
+            None => Self::Custom(id.to_owned()),
+        }
+    }
+}
+
+impl From<String> for SettingsModuleId {
+    fn from(id: String) -> Self {
+        match BuiltinSettingsModule::from_id(&id) {
+            Some(builtin) => Self::Builtin(builtin),
+            None => Self::Custom(id),
+        }
+    }
+}
+
+/// 可选语种元数据项（支持宿主任意替换或扩展多语种列表）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocaleOption {
+    /// 标准 BCP-47 语言标签（例如 `"en-US"`、`"zh-CN"`、`"ja-JP"`）。
+    pub tag: String,
+    /// 语言自称显示名（例如 `"English"`、`"简体中文"`）。
+    pub native_name: String,
+    /// 英文标准名称（例如 `"English (United States)"`、`"Simplified Chinese"`）。
+    pub english_name: String,
+    /// 可选区域或补充说明副标题。
+    pub subtitle: Option<String>,
+}
+
+impl LocaleOption {
+    /// 构造一个语种选项。
+    #[must_use]
+    pub fn new(
+        tag: impl Into<String>,
+        native_name: impl Into<String>,
+        english_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            tag: tag.into(),
+            native_name: native_name.into(),
+            english_name: english_name.into(),
+            subtitle: None,
+        }
+    }
+
+    /// 附加可选副标题说明。
+    #[must_use]
+    pub fn with_subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// 返回内置默认语种列表（`en-US` 与 `zh-CN`）；下游可通过
+    /// [`SettingsRegistry::set_locales`] 自由替换或扩展至任意语种集合。
+    #[must_use]
+    pub fn default_locales() -> Vec<Self> {
+        vec![
+            Self::new("en-US", "English", "English (United States)").with_subtitle("United States"),
+            Self::new("zh-CN", "简体中文", "Simplified Chinese")
+                .with_subtitle("Chinese (Simplified)"),
+        ]
+    }
+}
+
+/// 单个可搜索设置项的元数据（供全局搜索索引与跳转高亮定位）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsItemMeta {
+    /// 设置项稳定唯一键（如 `"appearance.backdrop"`）。
+    pub item_id: String,
+    /// 所属模块标识。
+    pub module_id: SettingsModuleId,
+    /// 可选所属子页面标识（用于面包屑钻入跳转）。
+    pub subpage_id: Option<String>,
+    /// 英文标题。
+    pub title_en: String,
+    /// 简体中文标题。
+    pub title_zh: String,
+    /// 英文说明。
+    pub description_en: String,
+    /// 简体中文说明。
+    pub description_zh: String,
+    /// 中英双语检索关键词（无论当前界面语种如何，均参与搜索匹配）。
+    pub keywords: Vec<String>,
+}
+
+impl SettingsItemMeta {
+    /// 为设置项绑定所属子页面标识（用于面包屑钻入定位）。
+    #[must_use]
+    pub fn with_subpage(mut self, subpage_id: impl Into<String>) -> Self {
+        self.subpage_id = Some(subpage_id.into());
+        self
+    }
+
+    /// 按当前界面语言返回对应标题。
+    #[must_use]
+    pub fn title_for(&self, locale: Locale) -> &str {
+        locale.pick(&self.title_en, &self.title_zh)
+    }
+
+    /// 按当前界面语言返回对应说明文本。
+    #[must_use]
+    pub fn description_for(&self, locale: Locale) -> &str {
+        locale.pick(&self.description_en, &self.description_zh)
+    }
+}
+
+/// 单个设置模块的完整注册描述符。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsModuleDescriptor {
+    /// 模块唯一标识。
+    pub id: SettingsModuleId,
+    /// 英文模块标题。
+    pub title_en: String,
+    /// 简体中文模块标题。
+    pub title_zh: String,
+    /// 英文模块简介。
+    pub description_en: String,
+    /// 简体中文模块简介。
+    pub description_zh: String,
+    /// 模块侧边栏矢量图标。
+    pub icon: FluentIcon,
+    /// 该模块下可供全局搜索索引的设置项清单。
+    pub items: Vec<SettingsItemMeta>,
+}
+
+impl SettingsModuleDescriptor {
+    /// 按当前界面语言返回对应模块标题。
+    #[must_use]
+    pub fn title_for(&self, locale: Locale) -> &str {
+        locale.pick(&self.title_en, &self.title_zh)
+    }
+
+    /// 按当前界面语言返回对应模块简介。
+    #[must_use]
+    pub fn description_for(&self, locale: Locale) -> &str {
+        locale.pick(&self.description_en, &self.description_zh)
+    }
+}
+
+/// 模块化设置系统核心注册表与统筹管理器。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsRegistry {
+    modules: Vec<SettingsModuleDescriptor>,
+    locales: Vec<LocaleOption>,
+    search_enabled: bool,
+}
+
+impl Default for SettingsRegistry {
+    fn default() -> Self {
+        Self::with_default_modules()
+    }
+}
+
+impl SettingsRegistry {
+    /// 创建默认配置：开启全部 5 大内置模块、启用全局搜索、注册默认语种表与全部内置可搜索设置项。
+    #[must_use]
+    pub fn with_default_modules() -> Self {
+        let modules = BuiltinSettingsModule::ALL
+            .into_iter()
+            .map(builtin_module_descriptor)
+            .collect();
+        Self {
+            modules,
+            locales: LocaleOption::default_locales(),
+            search_enabled: true,
+        }
+    }
+
+    /// 移除指定模块（支持传入 [`BuiltinSettingsModule`]、[`SettingsModuleId`] 或 `&str`）。
+    pub fn without_module(&mut self, id: impl Into<SettingsModuleId>) -> &mut Self {
+        let target = id.into();
+        self.modules.retain(|module| module.id != target);
+        self
+    }
+
+    /// 注册或覆盖一个设置模块；若同 `id` 模块已存在则原地替换，否则追加至末尾并自动纳入全局搜索。
+    pub fn register_module(&mut self, desc: SettingsModuleDescriptor) -> &mut Self {
+        if let Some(existing) = self.modules.iter_mut().find(|m| m.id == desc.id) {
+            *existing = desc;
+        } else {
+            self.modules.push(desc);
+        }
+        self
+    }
+
+    /// 在指定下标位置插入设置模块（若已存在同 `id` 则先移除，越界下标自动夹紧至末尾）。
+    pub fn insert_module_at(&mut self, index: usize, desc: SettingsModuleDescriptor) -> &mut Self {
+        self.modules.retain(|m| m.id != desc.id);
+        let clamped = index.min(self.modules.len());
+        self.modules.insert(clamped, desc);
+        self
+    }
+
+    /// 按指定顺序重排已注册模块；未出现在 `order` 中的模块保持原相对顺序排在末尾。
+    pub fn reorder_modules(&mut self, order: &[SettingsModuleId]) -> &mut Self {
+        let mut remaining = core::mem::take(&mut self.modules);
+        let mut reordered = Vec::with_capacity(remaining.len());
+        for id in order {
+            if let Some(pos) = remaining.iter().position(|m| &m.id == id) {
+                reordered.push(remaining.remove(pos));
+            }
+        }
+        reordered.extend(remaining);
+        self.modules = reordered;
+        self
+    }
+
+    /// 向指定已注册模块追加额外可搜索设置项（供宿主向内置模块注入扩展行插槽时同步纳入搜索）。
+    pub fn register_extra_items(
+        &mut self,
+        module_id: impl Into<SettingsModuleId>,
+        items: Vec<SettingsItemMeta>,
+    ) -> &mut Self {
+        let target = module_id.into();
+        if let Some(module) = self.modules.iter_mut().find(|m| m.id == target) {
+            for mut item in items {
+                item.module_id = target.clone();
+                if let Some(existing) = module
+                    .items
+                    .iter_mut()
+                    .find(|existing| existing.item_id == item.item_id)
+                {
+                    *existing = item;
+                } else {
+                    module.items.push(item);
+                }
+            }
+        }
+        self
+    }
+
+    /// 替换可选语种列表（支持下游扩展至任意多语种）。
+    pub fn set_locales(&mut self, locales: Vec<LocaleOption>) -> &mut Self {
+        self.locales = locales;
+        self
+    }
+
+    /// 启用或禁用内置全局设置搜索框。
+    pub fn set_search_enabled(&mut self, enabled: bool) -> &mut Self {
+        self.search_enabled = enabled;
+        self
+    }
+
+    /// 返回当前已注册模块列表（按展示顺序排列）。
+    #[must_use]
+    pub fn modules(&self) -> &[SettingsModuleDescriptor] {
+        &self.modules
+    }
+
+    /// 按模块标识查找已注册模块描述符。
+    #[must_use]
+    pub fn find_module(&self, id: &SettingsModuleId) -> Option<&SettingsModuleDescriptor> {
+        self.modules.iter().find(|m| &m.id == id)
+    }
+
+    /// 返回当前可选语种列表。
+    #[must_use]
+    pub fn locales(&self) -> &[LocaleOption] {
+        &self.locales
+    }
+
+    /// 返回是否启用了全局设置搜索。
+    #[must_use]
+    pub const fn search_enabled(&self) -> bool {
+        self.search_enabled
+    }
+}
+
+/// 构造单个内置设置项元数据的内部辅助函数。
+fn builtin_item(
+    module: BuiltinSettingsModule,
+    item_id: &str,
+    title_en: &str,
+    title_zh: &str,
+    description_en: &str,
+    description_zh: &str,
+    keywords: &[&str],
+) -> SettingsItemMeta {
+    SettingsItemMeta {
+        item_id: item_id.to_owned(),
+        module_id: SettingsModuleId::Builtin(module),
+        subpage_id: None,
+        title_en: title_en.to_owned(),
+        title_zh: title_zh.to_owned(),
+        description_en: description_en.to_owned(),
+        description_zh: description_zh.to_owned(),
+        keywords: keywords.iter().map(|&kw| kw.to_owned()).collect(),
+    }
+}
+
+/// 为五大内置模块构建标准描述符与完整双语搜索元数据。
+fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDescriptor {
+    let en = SettingsStrings::EN;
+    let zh = SettingsStrings::ZH;
+
+    match module {
+        BuiltinSettingsModule::Appearance => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            title_en: en.appearance_title.to_owned(),
+            title_zh: zh.appearance_title.to_owned(),
+            description_en: en.appearance_description.to_owned(),
+            description_zh: zh.appearance_description.to_owned(),
+            icon: module.icon(),
+            items: vec![
+                builtin_item(
+                    module,
+                    "appearance.theme",
+                    "App theme",
+                    "应用主题",
+                    "Choose light, dark, high contrast, or follow system appearance",
+                    "选择浅色、深色、高对比度或跟随系统外观",
+                    &[
+                        "theme",
+                        "dark",
+                        "light",
+                        "system",
+                        "high contrast",
+                        "主题",
+                        "深色",
+                        "浅色",
+                        "暗黑",
+                        "跟随系统",
+                        "高对比度",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "appearance.transparency",
+                    "Transparency effects",
+                    "透明效果",
+                    "Make surfaces and backdrops translucent",
+                    "让窗口表面与后景呈现半透明层次感",
+                    &["transparency", "translucent", "blur", "透明", "毛玻璃"],
+                ),
+                builtin_item(
+                    module,
+                    "appearance.accent",
+                    "Accent color",
+                    "强调色",
+                    "Follow system accent, pick an OKLCH brand preset, or enter a custom hex color",
+                    "跟随系统强调色、选择 OKLCH 品牌预设或输入自定义十六进制颜色",
+                    &[
+                        "accent",
+                        "color",
+                        "palette",
+                        "hex",
+                        "brand",
+                        "oklch",
+                        "强调色",
+                        "主题色",
+                        "颜色",
+                        "色板",
+                        "自定义颜色",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "appearance.backdrop",
+                    "Window backdrop material",
+                    "窗口后景材质",
+                    "Switch between Mica, Tabbed, Acrylic, or solid surface",
+                    "在云母、Tabbed、亚克力或纯色表面之间切换",
+                    &[
+                        "backdrop",
+                        "mica",
+                        "tabbed",
+                        "acrylic",
+                        "material",
+                        "云母",
+                        "亚克力",
+                        "材质",
+                        "后景",
+                        "背景材质",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "appearance.title_bar_accent",
+                    "Show accent color on title bar",
+                    "在标题栏显示强调色",
+                    "Tint window title bars and borders with the active accent color",
+                    "使用当前强调色为窗口标题栏与边框着色",
+                    &["title bar", "border", "tint", "标题栏", "边框", "强调色"],
+                ),
+            ],
+        },
+        BuiltinSettingsModule::Background => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            title_en: en.background_title.to_owned(),
+            title_zh: zh.background_title.to_owned(),
+            description_en: en.background_description.to_owned(),
+            description_zh: zh.background_description.to_owned(),
+            icon: module.icon(),
+            items: vec![
+                builtin_item(
+                    module,
+                    "background.mode",
+                    "Background mode",
+                    "背景模式",
+                    "Follow desktop backdrop or choose picture, solid color, or slideshow",
+                    "跟随桌面后景，或选择自定义图片、纯色或幻灯片放映",
+                    &[
+                        "background",
+                        "wallpaper",
+                        "picture",
+                        "solid",
+                        "slideshow",
+                        "背景",
+                        "壁纸",
+                        "图片",
+                        "纯色",
+                        "幻灯片",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "background.picture",
+                    "Background picture",
+                    "背景图片",
+                    "Pick an image file or choose from recent pictures",
+                    "浏览选择图片文件或从最近使用图片中切换",
+                    &[
+                        "picture", "image", "photo", "browse", "图片", "壁纸", "浏览",
+                    ],
+                )
+                .with_subpage("picture"),
+                builtin_item(
+                    module,
+                    "background.fit",
+                    "Choose a fit for your background",
+                    "选择背景契合方式",
+                    "Adjust how background images fill, fit, stretch, tile, center, or span",
+                    "调整背景图片的填充、适应、拉伸、平铺、居中或跨区方式",
+                    &[
+                        "fit", "fill", "stretch", "tile", "center", "span", "契合", "填充", "适应",
+                        "拉伸", "平铺", "居中",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "background.scrim",
+                    "Readability scrim & opacity",
+                    "可读性薄纱与不透明度",
+                    "Balance custom wallpaper visibility with foreground text contrast",
+                    "调节自定义壁纸不透明度与前景文字可读性保护薄纱强度",
+                    &[
+                        "scrim",
+                        "opacity",
+                        "contrast",
+                        "readability",
+                        "薄纱",
+                        "遮罩",
+                        "不透明度",
+                        "对比度",
+                        "可读性",
+                    ],
+                ),
+            ],
+        },
+        BuiltinSettingsModule::Display => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            title_en: en.display_title.to_owned(),
+            title_zh: zh.display_title.to_owned(),
+            description_en: en.display_description.to_owned(),
+            description_zh: zh.display_description.to_owned(),
+            icon: module.icon(),
+            items: vec![
+                builtin_item(
+                    module,
+                    "display.ui_scale",
+                    "UI scale",
+                    "界面缩放",
+                    "Scale interface controls and layout density between 25% and 500%",
+                    "在 25% 至 500% 范围内缩放界面控件与布局密度",
+                    &[
+                        "scale", "zoom", "dpi", "size", "缩放", "比例", "放大", "缩小",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "display.ui_font",
+                    "Interface font family",
+                    "界面字体",
+                    "Override the default sans-serif interface typeface",
+                    "自定义界面主字体族或跟随系统默认字体",
+                    &["font", "typeface", "ui font", "字体", "界面字体", "排版"],
+                ),
+                builtin_item(
+                    module,
+                    "display.mono_font",
+                    "Monospace font family",
+                    "等宽字体",
+                    "Choose the font family used for code blocks and numeric readouts",
+                    "选择用于代码块与等宽数值显示的字体族",
+                    &[
+                        "mono",
+                        "monospace",
+                        "code font",
+                        "等宽",
+                        "代码字体",
+                        "等宽字体",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "display.font_scale",
+                    "Text size scale",
+                    "文字缩放",
+                    "Adjust global text size multiplier from 75% to 200%",
+                    "在 75% 至 200% 范围内调整全局文字大小倍率",
+                    &["text size", "font scale", "字号", "文字大小", "字体缩放"],
+                ),
+            ],
+        },
+        BuiltinSettingsModule::Language => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            title_en: en.language_title.to_owned(),
+            title_zh: zh.language_title.to_owned(),
+            description_en: en.language_description.to_owned(),
+            description_zh: zh.language_description.to_owned(),
+            icon: module.icon(),
+            items: vec![builtin_item(
+                module,
+                "language.locale",
+                None,
+                "Display language",
+                "显示语言",
+                "Select the language used for menus, labels, and formatting",
+                "选择界面菜单、标签与区域格式所使用的显示语言",
+                &[
+                    "language",
+                    "locale",
+                    "i18n",
+                    "english",
+                    "chinese",
+                    "region",
+                    "语言",
+                    "中文",
+                    "英文",
+                    "区域",
+                    "国际化",
+                ],
+            )],
+        },
+        BuiltinSettingsModule::Motion => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            title_en: en.motion_title.to_owned(),
+            title_zh: zh.motion_title.to_owned(),
+            description_en: en.motion_description.to_owned(),
+            description_zh: zh.motion_description.to_owned(),
+            icon: module.icon(),
+            items: vec![
+                builtin_item(
+                    module,
+                    "motion.animation_speed",
+                    "Animation speed",
+                    "动画速度",
+                    "Control transition speed multiplier or disable animations",
+                    "调节过渡动画速度倍率或关闭动画",
+                    &["animation", "speed", "transition", "动画", "速度", "动效"],
+                ),
+                builtin_item(
+                    module,
+                    "motion.reduced_motion",
+                    "Reduced motion",
+                    "减弱动态效果",
+                    "Follow system accessibility preference or force reduced motion",
+                    "跟随系统无障碍设置或始终开启/关闭减弱动态效果",
+                    &[
+                        "reduced motion",
+                        "accessibility",
+                        "a11y",
+                        "motion",
+                        "减弱动态效果",
+                        "无障碍",
+                        "减少动画",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "motion.smooth_scrolling",
+                    "Smooth scrolling",
+                    "平滑滚动",
+                    "Enable smooth wheel deceleration and animated scroll transitions",
+                    "启用平滑滚轮减速与惯性滚动过渡",
+                    &["scroll", "smooth", "wheel", "滚动", "平滑滚动", "滚轮"],
+                ),
+            ],
+        },
+    }
+}
