@@ -1167,6 +1167,24 @@ impl<A: Application> InteractionDriver for OffscreenTestHarness<A> {
         dirty
     }
 
+    fn file_hover_at(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        pos: Vec2,
+        modifiers: Modifiers,
+    ) -> DirtyFlags {
+        self.runtime.file_hover_at(paths, pos, modifiers)
+    }
+
+    fn file_drop_at(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        pos: Vec2,
+        modifiers: Modifiers,
+    ) -> DirtyFlags {
+        self.runtime.file_drop_at(paths, pos, modifiers)
+    }
+
     fn step_frames(&mut self, count: usize, dt: f32) {
         for _ in 0..count {
             let _ = self.render_frame(dt);

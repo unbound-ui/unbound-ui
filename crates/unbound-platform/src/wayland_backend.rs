@@ -150,6 +150,8 @@ enum WaylandCommand {
     FilesDropped {
         surface_id: u32,
         paths: Vec<std::path::PathBuf>,
+        pos: Option<(f32, f32)>,
+        modifiers: Modifiers,
     },
     StartOutboundFileDrag {
         uri_list: String,
@@ -767,6 +769,8 @@ struct WaylandState {
     dnd_outbound_action: DndAction,
     dnd_enter_surface_id: Option<u32>,
     dnd_offer_has_uri_list: bool,
+    dnd_last_pos: Option<(f32, f32)>,
+    dnd_last_hover_state: Option<(Option<(f32, f32)>, Modifiers)>,
 
     seat: Option<wl_seat::WlSeat>,
     themed_pointer: Option<ThemedPointer>,
@@ -1304,10 +1308,17 @@ impl WaylandState {
                         .push(PlatformEvent::SystemAccentChanged { color });
                 }
             }
-            WaylandCommand::FilesDropped { surface_id, paths } => {
-                if let Some(entry) = self.window_by_surface_mut(surface_id) {
-                    for path in paths {
-                        entry.pending_events.push(PlatformEvent::FileDrop(path));
+            WaylandCommand::FilesDropped {
+                surface_id,
+                paths,
+                pos,
+                modifiers,
+            } => {
+                if !paths.is_empty() {
+                    if let Some(entry) = self.window_by_surface_mut(surface_id) {
+                        entry.pending_events.push(PlatformEvent::FileDrop(
+                            crate::window::PlatformFileDropEvent::new(paths, pos, modifiers),
+                        ));
                     }
                 }
             }
@@ -2099,13 +2110,17 @@ impl DataDeviceHandler for WaylandState {
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _data_device: &wayland_client::protocol::wl_data_device::WlDataDevice,
-        _x: f64,
-        _y: f64,
+        x: f64,
+        y: f64,
         wl_surface: &wl_surface::WlSurface,
     ) {
         let proto_id = wl_surface.id().protocol_id();
+        let pos = Some((x as f32, y as f32));
+        let modifiers = self.modifiers;
         self.dnd_enter_surface_id = Some(proto_id);
         self.dnd_offer_has_uri_list = false;
+        self.dnd_last_pos = pos;
+        self.dnd_last_hover_state = None;
         if let Some(dd) = &self.data_device {
             if let Some(offer) = dd.data().drag_offer() {
                 let has_uri = offer.with_mime_types(|mimes| {
@@ -2113,15 +2128,16 @@ impl DataDeviceHandler for WaylandState {
                 });
                 if has_uri {
                     self.dnd_offer_has_uri_list = true;
+                    self.dnd_last_hover_state = Some((pos, modifiers));
                     offer.accept_mime_type(
                         offer.serial,
                         Some(crate::linux_dnd::URI_LIST_MIME.to_owned()),
                     );
                     offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Copy);
                     if let Some(entry) = self.window_by_surface_mut(proto_id) {
-                        entry
-                            .pending_events
-                            .push(PlatformEvent::FileHover(std::path::PathBuf::new()));
+                        entry.pending_events.push(PlatformEvent::FileHover(
+                            crate::window::PlatformFileDropEvent::new(Vec::new(), pos, modifiers),
+                        ));
                     }
                 }
             }
@@ -2141,15 +2157,35 @@ impl DataDeviceHandler for WaylandState {
             }
         }
         self.dnd_offer_has_uri_list = false;
+        self.dnd_last_pos = None;
+        self.dnd_last_hover_state = None;
     }
     fn motion(
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
         _data_device: &wayland_client::protocol::wl_data_device::WlDataDevice,
-        _x: f64,
-        _y: f64,
+        x: f64,
+        y: f64,
     ) {
+        let pos = Some((x as f32, y as f32));
+        self.dnd_last_pos = pos;
+        if !self.dnd_offer_has_uri_list {
+            return;
+        }
+        let Some(proto_id) = self.dnd_enter_surface_id else {
+            return;
+        };
+        let modifiers = self.modifiers;
+        if crate::drag_bridge::should_dedup_drag_hover(self.dnd_last_hover_state, pos, modifiers) {
+            return;
+        }
+        self.dnd_last_hover_state = Some((pos, modifiers));
+        if let Some(entry) = self.window_by_surface_mut(proto_id) {
+            entry.pending_events.push(PlatformEvent::FileHover(
+                crate::window::PlatformFileDropEvent::new(Vec::new(), pos, modifiers),
+            ));
+        }
     }
     fn selection(
         &mut self,
@@ -2203,7 +2239,10 @@ impl DataDeviceHandler for WaylandState {
             return;
         };
         let has_uri = self.dnd_offer_has_uri_list;
+        let drop_pos = self.dnd_last_pos.take();
+        let drop_modifiers = self.modifiers;
         self.dnd_offer_has_uri_list = false;
+        self.dnd_last_hover_state = None;
         if !has_uri {
             return;
         }
@@ -2220,7 +2259,12 @@ impl DataDeviceHandler for WaylandState {
                                 let paths = crate::linux_dnd::decode_uri_list(&raw);
                                 if !paths.is_empty()
                                     && tx
-                                        .send(WaylandCommand::FilesDropped { surface_id, paths })
+                                        .send(WaylandCommand::FilesDropped {
+                                            surface_id,
+                                            paths,
+                                            pos: drop_pos,
+                                            modifiers: drop_modifiers,
+                                        })
                                         .is_ok()
                                 {
                                     wake.signal();
@@ -2471,6 +2515,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         dnd_outbound_action: DndAction::empty(),
         dnd_enter_surface_id: None,
         dnd_offer_has_uri_list: false,
+        dnd_last_pos: None,
+        dnd_last_hover_state: None,
         seat: None,
         themed_pointer: None,
         keyboard: None,

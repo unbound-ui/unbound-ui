@@ -388,10 +388,10 @@ impl Application for PlatformBridgeApp {
         _ctx: &mut unbound_app::AppContext,
     ) -> EventOutcome {
         match event {
-            AppEvent::FileHover(paths) => {
+            AppEvent::FileHover { paths, .. } => {
                 state.hovered = paths;
             }
-            AppEvent::FileDrop(paths) => {
+            AppEvent::FileDrop { paths, .. } => {
                 state.dropped = paths;
             }
             AppEvent::FileHoverCancelled
@@ -633,5 +633,119 @@ fn address_bar_automatically_tracks_sub_hit_hover_press_and_outer_border() {
     assert_eq!(
         rc_pressed.fill_token_or_uv,
         u32::from(unbound_theme::Token::PRESSED.raw())
+    );
+}
+
+#[derive(Default)]
+struct FileDropCoordsApp;
+
+#[derive(Default)]
+struct FileDropCoordsState {
+    hovers: Vec<(
+        Vec<std::path::PathBuf>,
+        Option<Vec2>,
+        unbound_app::Modifiers,
+    )>,
+    drops: Vec<(
+        Vec<std::path::PathBuf>,
+        Option<Vec2>,
+        unbound_app::Modifiers,
+    )>,
+    payloads: Vec<(unbound_platform::PlatformDragPayload, bool)>,
+    elevated_hovers: Vec<(bool, Option<Vec2>, (i32, i32))>,
+    feedbacks: Vec<unbound_platform::ExternalDragFeedback>,
+}
+
+impl Application for FileDropCoordsApp {
+    type State = FileDropCoordsState;
+
+    fn init(&mut self) -> Self::State {
+        Self::State::default()
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut unbound_app::AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::FileHover {
+                paths,
+                pos,
+                modifiers,
+            } => state.hovers.push((paths, pos, modifiers)),
+            AppEvent::FileDrop {
+                paths,
+                pos,
+                modifiers,
+            } => state.drops.push((paths, pos, modifiers)),
+            AppEvent::InboundDragPayload { payload, dropped } => {
+                state.payloads.push((payload, dropped));
+            }
+            AppEvent::ElevatedDragHover {
+                hovering,
+                pos,
+                cursor_screen,
+            } => state.elevated_hovers.push((hovering, pos, cursor_screen)),
+            AppEvent::ExternalDragFeedback(fb) => state.feedbacks.push(fb),
+            _ => {}
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+
+    fn view(&mut self, _state: &Self::State, _view: &mut unbound_app::ViewBuilder) {}
+}
+
+#[test]
+fn runtime_and_driver_file_hover_drop_at_forward_coords_and_modifiers() {
+    use unbound_app::InteractionDriver;
+
+    let mut harness =
+        unbound_app::HeadlessTestHarness::new(FileDropCoordsApp, Vec2::new(800.0, 600.0));
+    let mods = unbound_app::Modifiers {
+        ctrl: true,
+        shift: true,
+        alt: false,
+        super_key: false,
+    };
+    let batch = vec![
+        std::path::PathBuf::from("one.png"),
+        std::path::PathBuf::from("two.png"),
+    ];
+
+    let _ = harness.file_hover_at(batch.clone(), Vec2::new(120.5, 240.25), mods);
+    let _ = harness.file_drop_at(batch.clone(), Vec2::new(180.0, 310.0), mods);
+
+    let payload = unbound_platform::PlatformDragPayload {
+        files: batch.clone(),
+        text: Some("dropped".to_string()),
+        url: Some("https://example.com".to_string()),
+        ..Default::default()
+    };
+    let _ = harness
+        .runtime_mut()
+        .notify_inbound_drag_payload(payload.clone(), true);
+    let _ = harness.runtime_mut().notify_elevated_drag_hover(
+        true,
+        Some(Vec2::new(64.0, 96.0)),
+        (164, 196),
+    );
+
+    let st = harness.runtime().state();
+    assert_eq!(st.hovers.len(), 1);
+    assert_eq!(st.hovers[0].0, batch);
+    assert_eq!(st.hovers[0].1, Some(Vec2::new(120.5, 240.25)));
+    assert_eq!(st.hovers[0].2, mods);
+
+    assert_eq!(st.drops.len(), 1);
+    assert_eq!(st.drops[0].0, batch);
+    assert_eq!(st.drops[0].1, Some(Vec2::new(180.0, 310.0)));
+    assert_eq!(st.drops[0].2, mods);
+
+    assert_eq!(st.payloads, vec![(payload, true)]);
+    assert_eq!(
+        st.elevated_hovers,
+        vec![(true, Some(Vec2::new(64.0, 96.0)), (164, 196))]
     );
 }

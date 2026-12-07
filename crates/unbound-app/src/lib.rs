@@ -933,12 +933,44 @@ pub enum AppEvent {
     Tick { dt: f32 },
     /// 通过 [`AppContext::set_timeout`] 调度的定时器触发。
     Timer { token: TimerToken },
-    /// 系统文件正在窗口上方悬停。
-    FileHover(Vec<std::path::PathBuf>),
+    /// 系统文件正在窗口上方悬停或移动。
+    FileHover {
+        /// 当前悬停的文件路径列表（部分平台悬停阶段可能尚未解析路径，允许为空）。
+        paths: Vec<std::path::PathBuf>,
+        /// 相对窗口客户区的逻辑坐标（DPI 缩放后）；无法获取时为 `None`。
+        pos: Option<Vec2>,
+        /// 悬停时的键盘修饰键状态。
+        modifiers: Modifiers,
+    },
     /// 系统文件已拖放至窗口。
-    FileDrop(Vec<std::path::PathBuf>),
+    FileDrop {
+        /// 原子批量投递的完整文件路径列表。
+        paths: Vec<std::path::PathBuf>,
+        /// 相对窗口客户区的逻辑坐标（DPI 缩放后）；无法获取时为 `None`。
+        pos: Option<Vec2>,
+        /// 放下时的键盘修饰键状态。
+        modifiers: Modifiers,
+    },
     /// 系统文件拖拽离开窗口且未放下。
     FileHoverCancelled,
+    /// 收到跨程序拖入的多形态标准载荷（含 `Files` / `Text` / `Url`）。
+    InboundDragPayload {
+        /// 结构化跨程序拖拽载荷。
+        payload: unbound_platform::PlatformDragPayload,
+        /// `false` 表示悬停进入/更新，`true` 表示释放投递。
+        dropped: bool,
+    },
+    /// 管理员降级模式下 30ms 非侵入式悬停轮询上报的外部拖拽悬停状态。
+    ElevatedDragHover {
+        /// 当前光标是否正按住左键悬停在本窗口上方。
+        hovering: bool,
+        /// 换算后的窗口客户区逻辑坐标；无法换算时为 `None`。
+        pos: Option<Vec2>,
+        /// 原始屏幕物理像素坐标。
+        cursor_screen: (i32, i32),
+    },
+    /// 原生外拖期间 30ms 节流采样回传的外部目标反馈（目标进程名、`IDC_NO` 与 UIPI 禁止原因）。
+    ExternalDragFeedback(unbound_platform::ExternalDragFeedback),
     /// 请求创建的浮窗/幽灵窗已完成原生创建并分配真实 [`unbound_platform::WindowId`]。
     FloatingWindowCreated {
         tag: u64,
@@ -2509,6 +2541,12 @@ impl AppContext {
     ) {
         self.pending_window_commands
             .push(WindowCommand::BeginExternalFileDrag(request));
+    }
+
+    /// 请求平台启动支持多形态载荷与 30ms 外部目标反馈回调的原生外拖操作。
+    pub fn request_external_drag(&mut self, request: unbound_platform::OutboundDragRequest) {
+        self.pending_window_commands
+            .push(WindowCommand::BeginExternalDrag(request));
     }
 
     /// 动态更新窗口运行器的自适应帧节流策略。
@@ -10123,6 +10161,8 @@ pub enum WindowCommand {
     },
     /// 请求平台启动 Win32 OLE 向外文件拖出操作。
     BeginExternalFileDrag(unbound_platform::OutboundFileDragRequest),
+    /// 请求平台启动支持多形态载荷与 30ms 反馈探测的原生外拖操作。
+    BeginExternalDrag(unbound_platform::OutboundDragRequest),
     /// 同步（创建或重定位）越界无焦点原生弹出窗。
     SyncNativePopup {
         /// 弹出窗逻辑标识（对应浮层节点键）。
@@ -13565,20 +13605,68 @@ impl<A: Application> AppRuntime<A> {
         self.dispatch(AppEvent::Ime { update })
     }
 
-    /// 系统文件悬停在窗口上方。
+    /// 系统文件悬停在窗口上方（无坐标与默认修饰键的便捷封装）。
     pub fn file_hover(&mut self, paths: Vec<std::path::PathBuf>) -> DirtyFlags {
-        if self.window_content_overlay.blocks_workspace_file_drop() {
-            return DirtyFlags::NONE;
-        }
-        self.dispatch(AppEvent::FileHover(paths))
+        self.file_hover_with(paths, None, Modifiers::default())
     }
 
-    /// 系统文件拖放至窗口。
-    pub fn file_drop(&mut self, paths: Vec<std::path::PathBuf>) -> DirtyFlags {
+    /// 系统文件在指定客户区逻辑坐标与修饰键下悬停于窗口上方。
+    pub fn file_hover_at(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        pos: Vec2,
+        modifiers: Modifiers,
+    ) -> DirtyFlags {
+        self.file_hover_with(paths, Some(pos), modifiers)
+    }
+
+    /// 系统文件在可选客户区逻辑坐标与修饰键下悬停于窗口上方。
+    pub fn file_hover_with(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        pos: Option<Vec2>,
+        modifiers: Modifiers,
+    ) -> DirtyFlags {
         if self.window_content_overlay.blocks_workspace_file_drop() {
             return DirtyFlags::NONE;
         }
-        self.dispatch(AppEvent::FileDrop(paths))
+        self.dispatch(AppEvent::FileHover {
+            paths,
+            pos,
+            modifiers,
+        })
+    }
+
+    /// 系统文件拖放至窗口（无坐标与默认修饰键的便捷封装）。
+    pub fn file_drop(&mut self, paths: Vec<std::path::PathBuf>) -> DirtyFlags {
+        self.file_drop_with(paths, None, Modifiers::default())
+    }
+
+    /// 系统文件在指定客户区逻辑坐标与修饰键下原子批量拖放至窗口。
+    pub fn file_drop_at(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        pos: Vec2,
+        modifiers: Modifiers,
+    ) -> DirtyFlags {
+        self.file_drop_with(paths, Some(pos), modifiers)
+    }
+
+    /// 系统文件在可选客户区逻辑坐标与修饰键下原子批量拖放至窗口。
+    pub fn file_drop_with(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        pos: Option<Vec2>,
+        modifiers: Modifiers,
+    ) -> DirtyFlags {
+        if self.window_content_overlay.blocks_workspace_file_drop() {
+            return DirtyFlags::NONE;
+        }
+        self.dispatch(AppEvent::FileDrop {
+            paths,
+            pos,
+            modifiers,
+        })
     }
 
     /// 系统文件悬停已取消。
@@ -13587,6 +13675,39 @@ impl<A: Application> AppRuntime<A> {
             return DirtyFlags::NONE;
         }
         self.dispatch(AppEvent::FileHoverCancelled)
+    }
+
+    /// 将跨程序拖入的多形态标准载荷回灌给应用运行时。
+    pub fn notify_inbound_drag_payload(
+        &mut self,
+        payload: unbound_platform::PlatformDragPayload,
+        dropped: bool,
+    ) -> DirtyFlags {
+        if self.window_content_overlay.blocks_workspace_file_drop() {
+            return DirtyFlags::NONE;
+        }
+        let flags = self.dispatch(AppEvent::InboundDragPayload { payload, dropped });
+        self.mark(flags);
+        flags
+    }
+
+    /// 将管理员降级模式下 30ms 非侵入式悬停轮询状态回灌给应用运行时。
+    pub fn notify_elevated_drag_hover(
+        &mut self,
+        hovering: bool,
+        pos: Option<Vec2>,
+        cursor_screen: (i32, i32),
+    ) -> DirtyFlags {
+        if self.window_content_overlay.blocks_workspace_file_drop() {
+            return DirtyFlags::NONE;
+        }
+        let flags = self.dispatch(AppEvent::ElevatedDragHover {
+            hovering,
+            pos,
+            cursor_screen,
+        });
+        self.mark(flags);
+        flags
     }
 
     /// 在运行时上下文中安装平台剪贴板提供者。
@@ -15298,6 +15419,12 @@ impl<A: Application> AppRuntime<A> {
             .push(WindowCommand::BeginExternalFileDrag(request));
     }
 
+    /// 请求平台启动支持多形态载荷与 30ms 外部目标反馈探测的原生外拖操作。
+    pub fn request_external_drag(&mut self, request: unbound_platform::OutboundDragRequest) {
+        self.window_commands
+            .push(WindowCommand::BeginExternalDrag(request));
+    }
+
     /// 动态更新窗口运行器的自适应帧节流策略。
     pub fn set_throttle_policy(&mut self, policy: unbound_platform::RenderThrottlePolicy) {
         self.window_commands
@@ -15625,6 +15752,16 @@ impl<A: Application> AppRuntime<A> {
         outcome: unbound_platform::OutboundFileDragOutcome,
     ) -> DirtyFlags {
         let flags = self.dispatch(AppEvent::ExternalFileDragFinished(outcome));
+        self.mark(flags);
+        flags
+    }
+
+    /// 将原生外拖期间 30ms 节流采样得到的外部目标反馈回灌给应用运行时。
+    pub fn notify_external_drag_feedback(
+        &mut self,
+        feedback: unbound_platform::ExternalDragFeedback,
+    ) -> DirtyFlags {
+        let flags = self.dispatch(AppEvent::ExternalDragFeedback(feedback));
         self.mark(flags);
         flags
     }

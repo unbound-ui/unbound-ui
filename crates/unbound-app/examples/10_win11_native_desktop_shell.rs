@@ -40,7 +40,7 @@ impl Application for Win11ShellApp {
                 state.is_maximized = !state.is_maximized;
                 EventOutcome::new(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
             }
-            AppEvent::FileDrop(paths) => {
+            AppEvent::FileDrop { paths, .. } => {
                 state.dropped_files += paths.len();
                 EventOutcome::new(DirtyFlags::PAINT)
             }

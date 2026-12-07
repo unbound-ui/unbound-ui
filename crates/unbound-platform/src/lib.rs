@@ -103,7 +103,9 @@ pub use drag_bridge::{
     current_process_elevation, current_process_integrity, decode_cf_unicodetext,
     decode_uniform_resource_locator_w, encode_cf_unicodetext, encode_uniform_resource_locator_w,
     evaluate_drag_interrupt, extract_url_with_text_fallback, looks_like_url,
-    probe_external_drag_feedback, sample_elevated_drag_hover, select_inbound_drop_strategy,
+    modifiers_from_ole_key_state, physical_client_to_logical, probe_external_drag_feedback,
+    sample_elevated_drag_hover, screen_physical_to_client_logical, select_inbound_drop_strategy,
+    should_dedup_drag_hover,
 };
 pub use floating::{
     EdgeSnapResult, FloatingLiveSync, FloatingPlacementStrategy, FloatingWindowCapabilities,
@@ -205,10 +207,11 @@ pub use win32_window::{
 };
 pub use window::{
     ButtonState, DisplayWorkArea, GhostPurpose, ImeEvent, ImeState, Modifiers, MouseButton,
-    PlatformError, PlatformEvent, PlatformKey, PlatformState, ScreenRect, SurfaceAlpha,
-    WindowConfig, WindowCornerPreference, WindowIcon, WindowIconFrame, WindowLaunchToken,
-    WindowPlacement, WindowPosition, WindowRegion, WindowRegionPoint, WindowRegionRect,
-    WindowRegionShape, apply, enumerate_monitor_work_areas, resolve_window_placement,
+    PlatformError, PlatformEvent, PlatformFileDropEvent, PlatformKey, PlatformState, ScreenRect,
+    SurfaceAlpha, WindowConfig, WindowCornerPreference, WindowIcon, WindowIconFrame,
+    WindowLaunchToken, WindowPlacement, WindowPosition, WindowRegion, WindowRegionPoint,
+    WindowRegionRect, WindowRegionShape, apply, enumerate_monitor_work_areas,
+    resolve_window_placement,
 };
 pub use windows::{WindowId, WindowRegistry, WindowSlot};
 pub use windows_build::windows_build;

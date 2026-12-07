@@ -64,6 +64,22 @@ pub trait InteractionDriver {
     /// 调整测试视口逻辑尺寸（像素）。
     fn resize(&mut self, size: Vec2) -> DirtyFlags;
 
+    /// 在指定客户区逻辑坐标与修饰键下模拟系统文件悬停。
+    fn file_hover_at(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        pos: Vec2,
+        modifiers: Modifiers,
+    ) -> DirtyFlags;
+
+    /// 在指定客户区逻辑坐标与修饰键下模拟系统文件原子批量拖放。
+    fn file_drop_at(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        pos: Vec2,
+        modifiers: Modifiers,
+    ) -> DirtyFlags;
+
     /// 连续推进并渲染/重建 `count` 帧，每帧步进 `dt` 秒。
     fn step_frames(&mut self, count: usize, dt: f32);
 }
@@ -113,6 +129,24 @@ impl<A: Application> InteractionDriver for AppRuntime<A> {
 
     fn resize(&mut self, size: Vec2) -> DirtyFlags {
         AppRuntime::resize(self, size)
+    }
+
+    fn file_hover_at(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        pos: Vec2,
+        modifiers: Modifiers,
+    ) -> DirtyFlags {
+        AppRuntime::file_hover_at(self, paths, pos, modifiers)
+    }
+
+    fn file_drop_at(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        pos: Vec2,
+        modifiers: Modifiers,
+    ) -> DirtyFlags {
+        AppRuntime::file_drop_at(self, paths, pos, modifiers)
     }
 
     fn step_frames(&mut self, count: usize, dt: f32) {
@@ -374,6 +408,24 @@ impl<A: Application> InteractionDriver for HeadlessTestHarness<A> {
 
     fn resize(&mut self, size: Vec2) -> DirtyFlags {
         self.runtime.resize(size)
+    }
+
+    fn file_hover_at(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        pos: Vec2,
+        modifiers: Modifiers,
+    ) -> DirtyFlags {
+        self.runtime.file_hover_at(paths, pos, modifiers)
+    }
+
+    fn file_drop_at(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        pos: Vec2,
+        modifiers: Modifiers,
+    ) -> DirtyFlags {
+        self.runtime.file_drop_at(paths, pos, modifiers)
     }
 
     fn step_frames(&mut self, count: usize, dt: f32) {

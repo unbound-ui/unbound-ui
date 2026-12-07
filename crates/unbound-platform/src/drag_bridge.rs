@@ -927,15 +927,89 @@ pub fn sample_elevated_drag_hover(filter: &ZOrderProbeFilter) -> (bool, Option<i
     }
 }
 
+/// 将窗口客户区物理像素坐标按窗口 DPI 缩放比换算为逻辑坐标。
+///
+/// 缩放比非有限或 `<= 0.0` 时安全回退为 `1.0`。
+#[must_use]
+pub fn physical_client_to_logical(client_x: i32, client_y: i32, scale_factor: f64) -> (f32, f32) {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    (
+        (f64::from(client_x) / scale) as f32,
+        (f64::from(client_y) / scale) as f32,
+    )
+}
+
+/// 将屏幕物理像素坐标相对于窗口客户区原点换算为窗口逻辑坐标。
+#[must_use]
+pub fn screen_physical_to_client_logical(
+    screen_x: i32,
+    screen_y: i32,
+    client_origin_x: i32,
+    client_origin_y: i32,
+    scale_factor: f64,
+) -> (f32, f32) {
+    physical_client_to_logical(
+        screen_x.saturating_sub(client_origin_x),
+        screen_y.saturating_sub(client_origin_y),
+        scale_factor,
+    )
+}
+
+/// 将 Win32 OLE `grfKeyState` 位掩码（`MK_SHIFT` / `MK_CONTROL` / `MK_ALT`）映射为 [`crate::window::Modifiers`]。
+#[must_use]
+pub const fn modifiers_from_ole_key_state(
+    key_state: u32,
+    meta_pressed: bool,
+) -> crate::window::Modifiers {
+    // Win32 常量：MK_SHIFT = 0x0004, MK_CONTROL = 0x0008, MK_ALT = 0x0020。
+    crate::window::Modifiers {
+        shift: (key_state & 0x0004) != 0,
+        control: (key_state & 0x0008) != 0,
+        alt: (key_state & 0x0020) != 0,
+        meta: meta_pressed,
+    }
+}
+
+/// 判断连续 `DragOver` 采样与上次派发相比是否坐标与修饰键均未实质变化，用于节流去重避免高频刷屏。
+#[must_use]
+pub fn should_dedup_drag_hover(
+    last: Option<(Option<(f32, f32)>, crate::window::Modifiers)>,
+    pos: Option<(f32, f32)>,
+    modifiers: crate::window::Modifiers,
+) -> bool {
+    match last {
+        Some((last_pos, last_mods)) if last_mods == modifiers => match (last_pos, pos) {
+            (Some((lx, ly)), Some((x, y))) => (lx - x).abs() < 0.25 && (ly - y).abs() < 0.25,
+            (None, None) => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// 窗口级跨程序拖入事件回调接口（供 Win32 OLE `IDropTarget` 回传事件到 `WindowUserData`）。
 #[cfg(windows)]
 pub(crate) trait InboundDropSink: 'static {
-    /// 外部载荷悬停进入或移动时回调。
-    fn on_hover(&self, payload: PlatformDragPayload);
+    /// 外部载荷悬停进入或移动时回调（携带客户区逻辑坐标与修饰键）。
+    fn on_hover(
+        &self,
+        payload: PlatformDragPayload,
+        pos: Option<(f32, f32)>,
+        modifiers: crate::window::Modifiers,
+    );
     /// 外部载荷离开窗口时回调。
     fn on_leave(&self);
-    /// 外部载荷释放投递时回调。
-    fn on_drop(&self, payload: PlatformDragPayload);
+    /// 外部载荷释放投递时回调（携带客户区逻辑坐标与修饰键）。
+    fn on_drop(
+        &self,
+        payload: PlatformDragPayload,
+        pos: Option<(f32, f32)>,
+        modifiers: crate::window::Modifiers,
+    );
 }
 
 /// 窗口已安装的跨程序拖入桥接句柄。
@@ -966,6 +1040,7 @@ mod win32 {
     use std::cell::RefCell;
 
     use ::windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT, POINTL};
+    use ::windows::Win32::Graphics::Gdi::ScreenToClient;
     use ::windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
     use ::windows::Win32::System::DataExchange::RegisterClipboardFormatW;
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -975,7 +1050,9 @@ mod win32 {
         IDropTarget, IDropTarget_Impl, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
     };
     use ::windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS};
-    use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, GetKeyState, VK_LBUTTON, VK_LWIN, VK_RWIN,
+    };
     use ::windows::Win32::UI::Shell::DragAcceptFiles;
     use ::windows::Win32::UI::WindowsAndMessaging::{
         CURSORINFO, ChangeWindowMessageFilterEx, GetCursorInfo, GetCursorPos, IDC_NO, LoadCursorW,
@@ -988,7 +1065,8 @@ mod win32 {
         InboundDropSink, InboundDropStrategy, PlatformDragPayload, ProcessElevationLevel,
         ProcessIntegrityLevel, UNIFORM_RESOURCE_LOCATOR_W_FORMAT_NAME, WM_COPYGLOBALDATA,
         classify_external_drag_feedback, decode_cf_unicodetext, extract_url_with_text_fallback,
-        select_inbound_drop_strategy,
+        modifiers_from_ole_key_state, physical_client_to_logical, select_inbound_drop_strategy,
+        should_dedup_drag_hover,
     };
     use crate::ole_drag::parse_cf_hdrop_payload;
     use crate::overlay_host::FileDragEffect;
@@ -1404,10 +1482,31 @@ mod win32 {
         }
     }
 
+    fn ole_point_to_logical(hwnd: HWND, pt: &POINTL) -> Option<(f32, f32)> {
+        let mut client_pt = POINT { x: pt.x, y: pt.y };
+        // SAFETY: `hwnd` 为已注册 `IDropTarget` 的有效窗口句柄，`client_pt` 指向有效栈内存。
+        if unsafe { ScreenToClient(hwnd, &mut client_pt) }.as_bool() {
+            let scale = crate::win32_window::win32::scale_factor(hwnd.0 as isize);
+            Some(physical_client_to_logical(client_pt.x, client_pt.y, scale))
+        } else {
+            None
+        }
+    }
+
+    fn ole_modifiers(grfkeystate: MODIFIERKEYS_FLAGS) -> crate::window::Modifiers {
+        // SAFETY: `GetKeyState` 为只读虚拟键状态查询。
+        let meta_pressed = unsafe {
+            (GetKeyState(i32::from(VK_LWIN.0)) < 0) || (GetKeyState(i32::from(VK_RWIN.0)) < 0)
+        };
+        modifiers_from_ole_key_state(grfkeystate.0, meta_pressed)
+    }
+
     #[implement(IDropTarget)]
     struct NativeOleDropTarget {
+        hwnd: HWND,
         sink: Box<dyn InboundDropSink>,
         hovering_payload: RefCell<Option<PlatformDragPayload>>,
+        last_hover_state: RefCell<Option<(Option<(f32, f32)>, crate::window::Modifiers)>>,
     }
 
     impl IDropTarget_Impl for NativeOleDropTarget_Impl {
@@ -1415,7 +1514,7 @@ mod win32 {
             &self,
             pdataobj: Ref<'_, IDataObject>,
             grfkeystate: MODIFIERKEYS_FLAGS,
-            _pt: &POINTL,
+            pt: &POINTL,
             pdweffect: *mut DROPEFFECT,
         ) -> windows_core::Result<()> {
             let payload = pdataobj
@@ -1424,10 +1523,14 @@ mod win32 {
                 .unwrap_or_default();
             let has_payload = !payload.is_empty();
             if has_payload {
+                let pos = ole_point_to_logical(self.hwnd, pt);
+                let modifiers = ole_modifiers(grfkeystate);
                 *self.hovering_payload.borrow_mut() = Some(payload.clone());
-                self.sink.on_hover(payload);
+                *self.last_hover_state.borrow_mut() = Some((pos, modifiers));
+                self.sink.on_hover(payload, pos, modifiers);
             } else {
                 *self.hovering_payload.borrow_mut() = None;
+                *self.last_hover_state.borrow_mut() = None;
             }
             if !pdweffect.is_null() {
                 // SAFETY: 按 COM `IDropTarget::DragEnter` 契约读写输出效果指针。
@@ -1441,10 +1544,20 @@ mod win32 {
         fn DragOver(
             &self,
             grfkeystate: MODIFIERKEYS_FLAGS,
-            _pt: &POINTL,
+            pt: &POINTL,
             pdweffect: *mut DROPEFFECT,
         ) -> windows_core::Result<()> {
-            let has_payload = self.hovering_payload.borrow().is_some();
+            let payload_opt = self.hovering_payload.borrow().clone();
+            let has_payload = payload_opt.is_some();
+            if let Some(payload) = payload_opt {
+                let pos = ole_point_to_logical(self.hwnd, pt);
+                let modifiers = ole_modifiers(grfkeystate);
+                let last = *self.last_hover_state.borrow();
+                if !should_dedup_drag_hover(last, pos, modifiers) {
+                    *self.last_hover_state.borrow_mut() = Some((pos, modifiers));
+                    self.sink.on_hover(payload, pos, modifiers);
+                }
+            }
             if !pdweffect.is_null() {
                 // SAFETY: 按 COM `IDropTarget::DragOver` 契约读写输出效果指针。
                 unsafe {
@@ -1455,6 +1568,7 @@ mod win32 {
         }
 
         fn DragLeave(&self) -> windows_core::Result<()> {
+            *self.last_hover_state.borrow_mut() = None;
             if self.hovering_payload.borrow_mut().take().is_some() {
                 self.sink.on_leave();
             }
@@ -1465,9 +1579,10 @@ mod win32 {
             &self,
             pdataobj: Ref<'_, IDataObject>,
             grfkeystate: MODIFIERKEYS_FLAGS,
-            _pt: &POINTL,
+            pt: &POINTL,
             pdweffect: *mut DROPEFFECT,
         ) -> windows_core::Result<()> {
+            *self.last_hover_state.borrow_mut() = None;
             let cached = self.hovering_payload.borrow_mut().take();
             let payload = pdataobj
                 .as_ref()
@@ -1477,7 +1592,9 @@ mod win32 {
                 .unwrap_or_default();
             let has_payload = !payload.is_empty();
             if has_payload {
-                self.sink.on_drop(payload);
+                let pos = ole_point_to_logical(self.hwnd, pt);
+                let modifiers = ole_modifiers(grfkeystate);
+                self.sink.on_drop(payload, pos, modifiers);
             }
             if !pdweffect.is_null() {
                 // SAFETY: 按 COM `IDropTarget::Drop` 契约读写输出效果指针。
@@ -1515,8 +1632,10 @@ mod win32 {
             }
             InboundDropStrategy::NativeOleDropTarget => {
                 let target: IDropTarget = NativeOleDropTarget {
+                    hwnd,
                     sink: Box::new(sink),
                     hovering_payload: RefCell::new(None),
+                    last_hover_state: RefCell::new(None),
                 }
                 .into();
                 // SAFETY: 当前线程已处于 OLE STA 套间，`hwnd` 为有效窗口句柄。
@@ -1831,5 +1950,58 @@ mod tests {
             ElevatedHoverTransition::HoverLeft { previous_hwnd: 10 }
         );
         assert_eq!(poller.active_hover_hwnd(), None);
+    }
+
+    #[test]
+    fn high_dpi_ole_and_wm_dropfiles_coords_convert_to_logical() {
+        // 覆盖 1.25 / 1.5 / 2.0 高 DPI 下 WM_DROPFILES 客户区物理像素换算
+        let (x125, y125) = physical_client_to_logical(250, 500, 1.25);
+        assert!((x125 - 200.0).abs() < 1e-4);
+        assert!((y125 - 400.0).abs() < 1e-4);
+
+        let (x150, y150) = physical_client_to_logical(300, 450, 1.5);
+        assert!((x150 - 200.0).abs() < 1e-4);
+        assert!((y150 - 300.0).abs() < 1e-4);
+
+        let (x200, y200) = physical_client_to_logical(640, 360, 2.0);
+        assert!((x200 - 320.0).abs() < 1e-4);
+        assert!((y200 - 180.0).abs() < 1e-4);
+
+        // 覆盖 OLE POINTL / 管理员轮询屏幕物理坐标相对窗口原点的逻辑坐标换算
+        let (sx125, sy125) = screen_physical_to_client_logical(450, 700, 200, 200, 1.25);
+        assert!((sx125 - 200.0).abs() < 1e-4);
+        assert!((sy125 - 400.0).abs() < 1e-4);
+
+        let (sx150, sy150) = screen_physical_to_client_logical(450, 600, 150, 150, 1.5);
+        assert!((sx150 - 200.0).abs() < 1e-4);
+        assert!((sy150 - 300.0).abs() < 1e-4);
+
+        let (sx200, sy200) = screen_physical_to_client_logical(1040, 560, 400, 200, 2.0);
+        assert!((sx200 - 320.0).abs() < 1e-4);
+        assert!((sy200 - 180.0).abs() < 1e-4);
+
+        // 非法缩放比回退 1.0
+        assert_eq!(physical_client_to_logical(100, 200, 0.0), (100.0, 200.0));
+        assert_eq!(
+            physical_client_to_logical(100, 200, f64::NAN),
+            (100.0, 200.0)
+        );
+    }
+
+    #[test]
+    fn ole_key_state_and_drag_hover_dedup_work_accurately() {
+        let mods = modifiers_from_ole_key_state(0x0004 | 0x0008 | 0x0020, true);
+        assert!(mods.shift);
+        assert!(mods.control);
+        assert!(mods.alt);
+        assert!(mods.meta);
+
+        let plain = modifiers_from_ole_key_state(0, false);
+        assert_eq!(plain, crate::window::Modifiers::default());
+
+        let last = Some((Some((100.0_f32, 200.0_f32)), plain));
+        assert!(should_dedup_drag_hover(last, Some((100.1, 200.1)), plain));
+        assert!(!should_dedup_drag_hover(last, Some((101.0, 200.0)), plain));
+        assert!(!should_dedup_drag_hover(last, Some((100.0, 200.0)), mods));
     }
 }
