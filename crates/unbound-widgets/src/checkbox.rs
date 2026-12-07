@@ -130,6 +130,8 @@ pub struct CheckboxDesc {
     pub gap: f32,
     /// 绘制顺序键。
     pub z: u16,
+    /// 是否处于禁用状态（置灰且不响应点击与聚焦）。
+    pub disabled: bool,
 }
 
 impl CheckboxDesc {
@@ -143,6 +145,7 @@ impl CheckboxDesc {
             box_size: CHECKBOX_BOX,
             gap: CHECKBOX_GAP,
             z: 700,
+            disabled: false,
         }
     }
 
@@ -163,6 +166,13 @@ impl CheckboxDesc {
     #[must_use]
     pub fn with_state(mut self, state: CheckState) -> Self {
         self.state = state;
+        self
+    }
+
+    /// 设置复选框禁用状态（置灰并忽略交互命中）。
+    #[must_use]
+    pub const fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -206,7 +216,7 @@ pub fn emit_checkbox(
     let mut payloads = Vec::with_capacity(label.len());
     let z = desc.z;
     let box_rect = desc.box_rect();
-    let disabled = state.disabled;
+    let disabled = state.disabled || desc.disabled;
 
     let fill = if disabled {
         tokens.box_disabled
@@ -301,20 +311,18 @@ fn check_mark(
     let y = box_rect.origin.y;
     let w = box_rect.size.x;
     let h = box_rect.size.y;
-    // 参考截图中勾选标记是一条无抗锯齿折线（由 Composition 几何绘制，
-    // 覆盖率只有 0 或 1）：折点按实测像素取方框 0.25/0.5 → 0.4/0.65 →
-    // 0.7/0.35，并偏移半像素使线心穿过像素中心。左臂实测约 2px 宽、
-    // 右臂约 1px 宽，开启抗锯齿会把折线糊成 2–3px 的灰边。
-    let start = [x + w * 0.25 + 0.5, y + h * 0.5 + 0.5];
-    let elbow = [x + w * 0.4 + 0.5, y + h * 0.65 + 0.5];
-    let tip = [x + w * 0.7 + 0.5, y + h * 0.35 + 0.5];
+    // 两臂采用等宽 1.5px 抗锯齿描边，避免左粗右细与 45° 斜线断续像素点。
+    const CHECK_STROKE_WIDTH: f32 = 1.5;
+    let start = [x + w * 0.24, y + h * 0.52];
+    let elbow = [x + w * 0.42, y + h * 0.70];
+    let tip = [x + w * 0.76, y + h * 0.32];
     curve_stroke(
         [
             start,
             [(start[0] + elbow[0]) * 0.5, (start[1] + elbow[1]) * 0.5],
             elbow,
         ],
-        1.5,
+        CHECK_STROKE_WIDTH,
         color,
         z,
         primitives,
@@ -326,7 +334,7 @@ fn check_mark(
             [(elbow[0] + tip[0]) * 0.5, (elbow[1] + tip[1]) * 0.5],
             tip,
         ],
-        1.0,
+        CHECK_STROKE_WIDTH,
         color,
         z,
         primitives,
@@ -376,9 +384,6 @@ fn curve_stroke(
         z,
     );
     primitive.extra_payload_idx = payload_idx;
-    // 勾选标记按无抗锯齿折线绘制，与 WinUI 的 Composition 几何一致。
-    primitive.prim_type_and_flags |=
-        u32::from(unbound_gpu::data::PrimFlags::NO_AA.bits()) << 16;
     primitives.push(primitive);
 }
 
@@ -517,5 +522,51 @@ mod tests {
         );
         assert!(output.hit.is_none());
         assert!(!output.focusable);
+    }
+
+    #[test]
+    fn checked_mark_arms_are_symmetric_and_antialiased() {
+        let tokens = CheckboxTokens::standard();
+        let output = emit_checkbox(
+            1,
+            &desc().with_checked(true),
+            ControlState::default(),
+            &[],
+            &[],
+            tokens,
+        );
+        let curves: Vec<&GpuPrimitiveInstance> = output
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Curve)
+            .collect();
+        assert_eq!(curves.len(), 2);
+        let no_aa_bit = u32::from(unbound_gpu::data::PrimFlags::NO_AA.bits()) << 16;
+        for curve in &curves {
+            assert_eq!(curve.prim_type_and_flags & no_aa_bit, 0);
+        }
+        let w0 = output.payloads[curves[0].extra_payload_idx as usize].line_width;
+        let w1 = output.payloads[curves[1].extra_payload_idx as usize].line_width;
+        assert!((w0 - w1).abs() < 1e-4, "left={w0}, right={w1}");
+        assert!((w0 - 1.5).abs() < 1e-4, "expected 1.5, got {w0}");
+    }
+
+    #[test]
+    fn desc_with_disabled_disables_checkbox_and_uses_disabled_tokens() {
+        let tokens = CheckboxTokens::standard();
+        let output = emit_checkbox(
+            1,
+            &desc().with_checked(true).with_disabled(true),
+            ControlState::default(),
+            &[],
+            &[],
+            tokens,
+        );
+        assert!(output.hit.is_none());
+        assert!(!output.focusable);
+        assert_eq!(
+            output.primitives[0].fill_token_or_uv,
+            tokens.box_disabled.raw() as u32
+        );
     }
 }
