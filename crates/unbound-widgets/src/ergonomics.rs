@@ -308,9 +308,7 @@ impl TextCtx<'_> {
                 span
             })
             .collect();
-        let shaped = self
-            .engine
-            .shape_rich(text, &scaled_base, &scaled_spans, None);
+        let shaped = shape_rich_cached(self.engine, text, &scaled_base, &scaled_spans);
         Vec2::new(shaped.width / scale, (shaped.height / scale).max(min_h))
     }
 
@@ -347,9 +345,7 @@ impl TextCtx<'_> {
             })
             .collect();
 
-        let shaped = self
-            .engine
-            .shape_rich(&desc.text, &scaled_base, &scaled_spans, None);
+        let shaped = shape_rich_cached(self.engine, &desc.text, &scaled_base, &scaled_spans);
         let logical_w = (shaped.width / scale).ceil();
         let logical_h = (shaped.height / scale).max(effective_base.font_size);
         let x = match desc.align_x {
@@ -5128,6 +5124,113 @@ impl UiWidget for BannerDesc {
         );
         emit_banner(node, &desc, control, &glyphs)
     }
+}
+
+/// `shape_rich_line` 与 `measure_rich_line` 共享的帧间塑形缓存容量（仅缓存与图集页无关的 `ShapedText`）。
+const RICH_LINE_SHAPE_CACHE_CAPACITY: usize = 256;
+
+#[derive(Clone)]
+struct RichLineShapeCacheEntry {
+    fingerprint: u64,
+    text: String,
+    base: unbound_text::TextStyle,
+    spans: Vec<unbound_text::TextSpan>,
+    shaped: std::sync::Arc<unbound_text::ShapedText>,
+}
+
+fn hash_text_style(h: &mut u64, style: &unbound_text::TextStyle) {
+    const PRIME: u64 = 0x1000_0000_01B3;
+    let mix = |acc: &mut u64, v: u64| {
+        *acc ^= v;
+        *acc = acc.wrapping_mul(PRIME);
+    };
+    mix(h, u64::from(style.font_size.to_bits()));
+    mix(h, u64::from(style.line_height.to_bits()));
+    mix(h, u64::from(style.weight));
+    mix(h, u64::from(style.italic));
+    mix(h, u64::from(style.letter_spacing.to_bits()));
+    if let Some(family) = &style.family {
+        for &b in family.as_bytes() {
+            mix(h, u64::from(b));
+        }
+    }
+}
+
+fn rich_line_fingerprint(
+    text: &str,
+    base: &unbound_text::TextStyle,
+    spans: &[unbound_text::TextSpan],
+) -> u64 {
+    const PRIME: u64 = 0x1000_0000_01B3;
+    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+    for &b in text.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(PRIME);
+    }
+    hash_text_style(&mut h, base);
+    h ^= spans.len() as u64;
+    h = h.wrapping_mul(PRIME);
+    for span in spans {
+        h ^= span.range.start as u64;
+        h = h.wrapping_mul(PRIME);
+        h ^= span.range.end as u64;
+        h = h.wrapping_mul(PRIME);
+        hash_text_style(&mut h, &span.style);
+    }
+    h
+}
+
+fn shape_rich_cached(
+    engine: &mut unbound_text::TextEngine,
+    text: &str,
+    scaled_base: &unbound_text::TextStyle,
+    scaled_spans: &[unbound_text::TextSpan],
+) -> std::sync::Arc<unbound_text::ShapedText> {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    thread_local! {
+        static CACHE: RefCell<VecDeque<RichLineShapeCacheEntry>> =
+            RefCell::new(VecDeque::with_capacity(RICH_LINE_SHAPE_CACHE_CAPACITY));
+    }
+    let fp = rich_line_fingerprint(text, scaled_base, scaled_spans);
+    if let Some(hit) = CACHE.with(|cell| {
+        let mut queue = cell.borrow_mut();
+        let pos = queue.iter().position(|entry| {
+            entry.fingerprint == fp
+                && entry.text == text
+                && entry.base == *scaled_base
+                && entry.spans.len() == scaled_spans.len()
+                && entry
+                    .spans
+                    .iter()
+                    .zip(scaled_spans.iter())
+                    .all(|(a, b)| a.range == b.range && a.style == b.style)
+        });
+        pos.and_then(|idx| {
+            let entry = queue.remove(idx)?;
+            let shaped = std::sync::Arc::clone(&entry.shaped);
+            queue.push_back(entry);
+            Some(shaped)
+        })
+    }) {
+        return hit;
+    }
+
+    let shaped = engine.shape_rich(text, scaled_base, scaled_spans, None);
+    CACHE.with(|cell| {
+        let mut queue = cell.borrow_mut();
+        if queue.len() >= RICH_LINE_SHAPE_CACHE_CAPACITY {
+            queue.pop_front();
+        }
+        queue.push_back(RichLineShapeCacheEntry {
+            fingerprint: fp,
+            text: text.to_owned(),
+            base: scaled_base.clone(),
+            spans: scaled_spans.to_vec(),
+            shaped: std::sync::Arc::clone(&shaped),
+        });
+    });
+    shaped
 }
 
 #[cfg(test)]

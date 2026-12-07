@@ -754,12 +754,20 @@ impl NinePatchDesc {
 
     /// 三列与三行的 `(position, length)` 区间。
     fn spans(&self) -> ([Span; 3], [Span; 3]) {
-        let width = self.rect.width();
-        let height = self.rect.height();
+        let width = if self.rect.width().is_finite() {
+            self.rect.width().max(0.0)
+        } else {
+            0.0
+        };
+        let height = if self.rect.height().is_finite() {
+            self.rect.height().max(0.0)
+        } else {
+            0.0
+        };
         let left = self.patch[0].clamp(0.0, width);
         let top = self.patch[1].clamp(0.0, height);
-        let right = self.patch[2].clamp(0.0, width - left);
-        let bottom = self.patch[3].clamp(0.0, height - top);
+        let right = self.patch[2].clamp(0.0, (width - left).max(0.0));
+        let bottom = self.patch[3].clamp(0.0, (height - top).max(0.0));
         let middle = (width - left - right).max(0.0);
         let middle_h = (height - top - bottom).max(0.0);
         let x0 = self.rect.origin.x;
