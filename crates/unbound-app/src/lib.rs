@@ -5754,9 +5754,15 @@ impl<'a> ViewBuilder<'a> {
 
             if let Some(msg) = message {
                 let tone = match validation {
-                    ValidationState::Error => unbound_theme::Token::ERROR,
-                    ValidationState::Warning => unbound_theme::Token::WARNING,
-                    ValidationState::None => unbound_theme::Token::TEXT_SECONDARY,
+                    unbound_widgets::text_input::ValidationState::Error => {
+                        unbound_theme::Token::ERROR
+                    }
+                    unbound_widgets::text_input::ValidationState::Warning => {
+                        unbound_theme::Token::WARNING
+                    }
+                    unbound_widgets::text_input::ValidationState::None => {
+                        unbound_theme::Token::TEXT_SECONDARY
+                    }
                 };
                 col.text_inline(helper_key, msg, TextStyle::sized(12.0), tone);
             }
