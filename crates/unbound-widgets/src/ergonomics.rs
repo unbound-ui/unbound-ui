@@ -5126,8 +5126,7 @@ impl UiWidget for BannerDesc {
     }
 }
 
-
-/// `shape_rich_line` 与 `measure_rich_line` 共享的帧间塑形缓存容量（仅缓存与图集页无关的 `ShapedLine`）。
+/// `shape_rich_line` 与 `measure_rich_line` 共享的帧间塑形缓存容量（仅缓存与图集页无关的 `ShapedText`）。
 const RICH_LINE_SHAPE_CACHE_CAPACITY: usize = 256;
 
 #[derive(Clone)]
@@ -5136,7 +5135,7 @@ struct RichLineShapeCacheEntry {
     text: String,
     base: unbound_text::TextStyle,
     spans: Vec<unbound_text::TextSpan>,
-    shaped: std::sync::Arc<unbound_text::ShapedLine>,
+    shaped: std::sync::Arc<unbound_text::ShapedText>,
 }
 
 fn hash_text_style(h: &mut u64, style: &unbound_text::TextStyle) {
@@ -5149,7 +5148,7 @@ fn hash_text_style(h: &mut u64, style: &unbound_text::TextStyle) {
     mix(h, u64::from(style.line_height.to_bits()));
     mix(h, u64::from(style.weight));
     mix(h, u64::from(style.italic));
-    mix(h, u64::from(style.monospace));
+    mix(h, u64::from(style.letter_spacing.to_bits()));
     if let Some(family) = &style.family {
         for &b in family.as_bytes() {
             mix(h, u64::from(b));
@@ -5186,7 +5185,7 @@ fn shape_rich_cached(
     text: &str,
     scaled_base: &unbound_text::TextStyle,
     scaled_spans: &[unbound_text::TextSpan],
-) -> std::sync::Arc<unbound_text::ShapedLine> {
+) -> std::sync::Arc<unbound_text::ShapedText> {
     use std::cell::RefCell;
     use std::collections::VecDeque;
     thread_local! {
@@ -5217,7 +5216,7 @@ fn shape_rich_cached(
         return hit;
     }
 
-    let shaped = std::sync::Arc::new(engine.shape_rich(text, scaled_base, scaled_spans, None));
+    let shaped = engine.shape_rich(text, scaled_base, scaled_spans, None);
     CACHE.with(|cell| {
         let mut queue = cell.borrow_mut();
         if queue.len() >= RICH_LINE_SHAPE_CACHE_CAPACITY {

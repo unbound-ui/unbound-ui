@@ -839,7 +839,7 @@ mod tests {
     fn undo_stack_is_bounded_by_snapshot_count_and_bytes() {
         let mut state = CodeEditorState::new("seed");
         for i in 0..(CODE_EDITOR_MAX_UNDO_SNAPSHOTS + 40) {
-            state.insert_str(&format!("x{i}"));
+            state.insert_text(&format!("x{i}"));
         }
         assert!(state.undo_stack.len() <= CODE_EDITOR_MAX_UNDO_SNAPSHOTS);
         let total_bytes: usize = state.undo_stack.iter().map(|s| s.source.len()).sum();
@@ -865,9 +865,9 @@ mod tests {
 
     #[test]
     fn emit_code_editor_handles_narrow_and_nan_scroll_without_panic() {
-        let mut desc = CodeEditorDesc::new(Rect::new(0.0, 0.0, 8.0, 12.0), "let a = 1;", 1);
+        let mut desc = CodeEditorDesc::new(Rect::new(0.0, 0.0, 8.0, 12.0), 1, 0);
         desc.scroll = Vec2::new(f32::NAN, 0.0);
-        let out = emit_code_editor(WidgetKey::from_raw(77), &desc, &[], ControlState::default());
+        let out = emit_code_editor(77, &desc, ControlState::default(), &[]);
         assert!(!out.primitives.is_empty());
     }
 }
