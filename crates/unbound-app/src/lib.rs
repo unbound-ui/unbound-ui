@@ -15664,7 +15664,9 @@ impl<A: Application> AppRuntime<A> {
         rect: unbound_math::Rect,
     ) {
         if rect.width() > 0.0 && rect.height() > 0.0 {
-            collector.regions.push(unbound_input::HitRegion::new(key, 0, 1, rect));
+            collector
+                .regions
+                .push(unbound_input::HitRegion::new(key, 0, 1, rect));
         }
     }
 
