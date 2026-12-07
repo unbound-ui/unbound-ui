@@ -208,10 +208,11 @@ pub fn emit_title_bar_widget_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
             subtitle_x,
             desc.rect.origin.y + (desc.rect.height() - SUBTITLE_FONT_SIZE).max(0.0) * 0.5,
         );
-        let subtitle_quads: Vec<GlyphQuad> = shape(&desc.subtitle, subtitle_origin, SUBTITLE_FONT_SIZE)
-            .into_iter()
-            .filter(|q| q.rect.max().x <= subtitle_max_x)
-            .collect();
+        let subtitle_quads: Vec<GlyphQuad> =
+            shape(&desc.subtitle, subtitle_origin, SUBTITLE_FONT_SIZE)
+                .into_iter()
+                .filter(|q| q.rect.max().x <= subtitle_max_x)
+                .collect();
         emit_glyphs(
             &subtitle_quads,
             subtitle_color,
@@ -369,8 +370,8 @@ mod tests {
         // 极窄宽度下：副标题字形绝不得越过三键左沿减去安全边距（caption_left - 12px）。
         let narrow_rect = Rect::new(0.0, 0.0, 220.0, 36.0);
         let narrow_desc = TitleBarWidgetDesc::new(narrow_rect, "App", "Long Subtitle Text");
-        let caption_left = narrow_rect.origin.x
-            + (narrow_rect.size.x - TITLE_BAR_CAPTION_WIDTH * 3.0).max(0.0);
+        let caption_left =
+            narrow_rect.origin.x + (narrow_rect.size.x - TITLE_BAR_CAPTION_WIDTH * 3.0).max(0.0);
         let subtitle_max_x = caption_left - SUBTITLE_RIGHT_MARGIN;
         let narrow_out = emit_title_bar_widget_with_shaper(
             1,

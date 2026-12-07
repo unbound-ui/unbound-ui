@@ -37,14 +37,6 @@ pub const TELEMETRY_INFO: PageInfo = PageInfo {
     keywords: "telemetry kpi gpu frame time draw calls uploads tlsf memory hud",
 };
 
-pub const SETTINGS_INFO: PageInfo = PageInfo {
-    title: "Settings & about",
-    short: "Settings",
-    description: "The gallery itself is the compatibility test: theme, zoom, snapping and telemetry preferences are all live.",
-    crates: &["unbound-platform", "unbound-theme"],
-    keywords: "settings about preferences version build theme zoom",
-};
-
 pub const SPRING_EXAMPLES: &[ExampleDef] = &[
     ExampleDef::new(
         "Spring lab",
@@ -139,46 +131,6 @@ emit_chart(node, &desc, &ChartState::new(), &[], control);"#,
             KnobSpec::toggle("Budget line", true),
         ],
         DemoKind::Telemetry { graph: true },
-    )
-    .with_height(280.0),
-];
-
-pub const SETTINGS_EXAMPLES: &[ExampleDef] = &[
-    ExampleDef::new(
-        "About this build",
-        "Unbound UI is a Rust workspace: GPU renderer, text stack, layout, input, world, canvas and a headless verifier. This gallery is its flagship application.",
-        &["unbound-platform", "unbound-headless"],
-        r#"Showcase::new()
-    .theme(ThemeMode::Dark)
-    .zoom(1.0)
-    .pixel_snap(true)
-    .run()"#,
-        "A definition list of build facts plus the version heading.",
-        &[
-            KnobSpec::toggle("Telemetry opt-in", true),
-            KnobSpec::segmented("Motion", &["Full", "Reduced"], 0),
-        ],
-        DemoKind::About,
-    )
-    .with_height(348.0),
-    ExampleDef::new(
-        "Pinyin & Shuangpin runtime config",
-        "Full 20,992 CJK ideographs + polyphones with Full Pinyin, 6 Shuangpin schemes (Xiaohe enabled by default), and Full/Shuangpin initials. Switch schemes at runtime below.",
-        &["unbound-text/src/pinyin.rs"],
-        r#"set_global_shuangpin_scheme(ShuangpinScheme::Xiaohe);
-let matcher = PinyinMatcher::new();
-let hit = matcher.match_text("着色器管线", "voseqi");"#,
-        "Interactive Shuangpin scheme selector and live CJK query matcher with character highlight ranges.",
-        &[
-            KnobSpec::segmented(
-                "Scheme",
-                &["Xiaohe", "Natural", "Microsoft", "Sogou", "Ziguang", "SmartABC"],
-                0,
-            ),
-            KnobSpec::toggle("Shuangpin", true),
-            KnobSpec::toggle("Initials", true),
-        ],
-        DemoKind::PinyinEngine,
     )
     .with_height(280.0),
 ];

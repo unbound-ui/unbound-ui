@@ -6,6 +6,7 @@
 
 pub mod bridge;
 pub mod discovery;
+pub mod ipc;
 pub mod protocol;
 pub mod server;
 
@@ -25,6 +26,10 @@ use crate::multi_window::MultiWindowFactory;
 use crate::testing::{DesktopCompositeMetadata, VirtualDesktopHarness};
 use crate::{AppRuntime, Application};
 
+pub use crate::control_plane_types::{
+    CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
+};
+
 pub use bridge::{
     ControlBridge, ControlBridgeHandle, ExtensionCallback, FacadeControlHost,
     ScopedScreenshotCallback, ScreenshotCallback, cursor_kind_name, encode_rgba_png, filter_nodes,
@@ -34,36 +39,29 @@ pub use discovery::{
     InstanceManifest, list_active_manifests, remove_manifest, resolve_instances_dir,
     select_manifest, select_manifest_with_path, write_manifest,
 };
+pub use ipc::{
+    IpcListener, IpcStream, build_ipc_endpoint, cleanup_stale_ipc_endpoint, connect_ipc,
+    is_ipc_endpoint_reachable,
+};
 pub use protocol::{
     ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
-    CommandRisk, ControlCommandSpec, ControlStatus, CursorSnapshot, CustomControlInfo,
-    DesktopScreenshotResult, DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec,
-    DndInterruptSpec, DndPayloadSpec, GestureOutcome, GestureRequest, HoverOutcome, HoverRequest,
-    InspectDiagnostic, InspectJson, KeyOutcome, KeyRequest, NodeQuerySpec, NodeSnapshot,
-    ReproBundle, ReproStep, ResizeOutcome, ResizeRequest, ScreenshotResult, ScreenshotScope,
-    SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, TreeSnapshot, WaitConditionSpec,
-    WindowSummary, WindowTarget, decode_base64, encode_base64,
+    ControlStatus, CursorSnapshot, DesktopScreenshotResult, DndInjectOutcome, DndInjectSpec,
+    DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, GestureOutcome, GestureRequest,
+    HoverOutcome, HoverRequest, InspectDiagnostic, InspectJson, KeyOutcome, KeyRequest,
+    NodeQuerySpec, NodeSnapshot, ReproBundle, ReproStep, ResizeOutcome, ResizeRequest,
+    ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
+    TreeSnapshot, WaitConditionSpec, WindowSummary, WindowTarget, decode_base64, encode_base64,
 };
 pub use server::{DesktopScreenshotCallback, is_origin_allowed};
-use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server};
-
-/// 控制面启用策略。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ControlPlanePolicy {
-    /// 自动策略：Release 默认关闭，除非存在 `--ctl`、`UNBOUND_CTL=1`；Debug/测试默认开启（除非 `--no-ctl` 或 `UNBOUND_CTL=0`）。
-    #[default]
-    Auto,
-    /// 强制开启控制面网关。
-    Enabled,
-    /// 强制关闭控制面网关。
-    Disabled,
-}
+use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server, spawn_ipc_gateway_server};
 
 /// 控制面网关启动配置。
 #[derive(Clone, Debug)]
 pub struct ControlPlaneConfig {
     /// 启用策略。
     pub policy: ControlPlanePolicy,
+    /// 传输层模式（默认 [`ControlPlaneTransport::LocalIpc`] 本地无端口 IPC）。
+    pub transport: ControlPlaneTransport,
     /// 是否显式关闭本地 Bearer 令牌鉴权（仅建议开发调试期使用）。
     pub no_auth: bool,
     /// 应用名称（默认取可执行文件 stem）。
@@ -94,8 +92,17 @@ impl Default for ControlPlaneConfig {
         let offscreen = args.iter().any(|a| a == "--offscreen")
             || std::env::var("UNBOUND_OFFSCREEN")
                 .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let enable_http = args.iter().any(|a| a == "--ctl-http")
+            || std::env::var("UNBOUND_CTL_HTTP")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let transport = if enable_http {
+            ControlPlaneTransport::Dual
+        } else {
+            ControlPlaneTransport::LocalIpc
+        };
         Self {
             policy: ControlPlanePolicy::Auto,
+            transport,
             no_auth,
             app_name,
             runtime_dir: None,
@@ -118,6 +125,32 @@ impl ControlPlaneConfig {
     #[must_use]
     pub const fn with_policy(mut self, policy: ControlPlanePolicy) -> Self {
         self.policy = policy;
+        self
+    }
+
+    /// 指定传输模式（默认 [`ControlPlaneTransport::LocalIpc`]）。
+    #[must_use]
+    pub const fn with_transport(mut self, transport: ControlPlaneTransport) -> Self {
+        self.transport = transport;
+        self
+    }
+
+    /// 便捷开关：启用或关闭回环 HTTP 监听。
+    ///
+    /// 传入 `true` 时在默认 `LocalIpc` 下升级为 [`ControlPlaneTransport::Dual`]（保留 `LoopbackHttp` 不变）；
+    /// 传入 `false` 时切回纯本地无端口 [`ControlPlaneTransport::LocalIpc`]。
+    #[must_use]
+    pub const fn with_http_loopback(mut self, enabled: bool) -> Self {
+        self.transport = if enabled {
+            match self.transport {
+                ControlPlaneTransport::LoopbackHttp => ControlPlaneTransport::LoopbackHttp,
+                ControlPlaneTransport::LocalIpc | ControlPlaneTransport::Dual => {
+                    ControlPlaneTransport::Dual
+                }
+            }
+        } else {
+            ControlPlaneTransport::LocalIpc
+        };
         self
     }
 
@@ -285,11 +318,39 @@ pub struct ControlPlaneGateway {
     manifest_path: PathBuf,
     instances_dir: PathBuf,
     started_at_ms: u64,
-    server_thread: Option<JoinHandle<()>>,
+    tcp_thread: Option<JoinHandle<()>>,
+    ipc_thread: Option<JoinHandle<()>>,
+    ipc_listener: Option<Arc<IpcListener>>,
+    ipc_stopped: Arc<AtomicBool>,
+}
+
+struct ManifestRegistrationGuard {
+    path: Option<PathBuf>,
+}
+
+impl ManifestRegistrationGuard {
+    fn acquire(path: &Path) -> std::io::Result<Self> {
+        register_active_manifest_path(path)?;
+        Ok(Self {
+            path: Some(path.to_path_buf()),
+        })
+    }
+
+    fn defuse(mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for ManifestRegistrationGuard {
+    fn drop(&mut self) {
+        if let Some(ref path) = self.path {
+            unregister_active_manifest_path(path);
+        }
+    }
 }
 
 impl ControlPlaneGateway {
-    /// 按配置启动控制面网关：绑定 `127.0.0.1:0`、生成令牌并写入发现清单。
+    /// 按配置启动控制面网关：按 `config.transport` 绑定本地 IPC 与/或 `127.0.0.1:0`、生成令牌并写入发现清单。
     ///
     /// 若用户级全局 Kill Switch（`UNBOUND_CONTROL_PLANE=off|0|false` 或 `UNBOUND_CTL=0|false|off`）
     /// 已激活，则直接返回 `PermissionDenied`，绝不监听端口或写入清单。
@@ -302,8 +363,39 @@ impl ControlPlaneGateway {
                 "control plane disabled by user kill switch (UNBOUND_CONTROL_PLANE / UNBOUND_CTL)",
             ));
         }
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let addr = listener.local_addr()?;
+
+        let instances_dir = resolve_instances_dir(config.runtime_dir.as_deref());
+        let pid = std::process::id();
+        let manifest_path = discovery::manifest_path(&instances_dir, &config.app_name, pid);
+        let reg_guard = ManifestRegistrationGuard::acquire(&manifest_path)?;
+
+        let want_ipc = matches!(
+            config.transport,
+            ControlPlaneTransport::LocalIpc | ControlPlaneTransport::Dual
+        );
+        let want_tcp = matches!(
+            config.transport,
+            ControlPlaneTransport::LoopbackHttp | ControlPlaneTransport::Dual
+        );
+
+        let ipc_listener = if want_ipc {
+            let endpoint = build_ipc_endpoint(&instances_dir, &config.app_name, pid);
+            Some(Arc::new(IpcListener::bind(&endpoint)?))
+        } else {
+            None
+        };
+        let tcp_listener = if want_tcp {
+            Some(TcpListener::bind("127.0.0.1:0")?)
+        } else {
+            None
+        };
+
+        let addr = tcp_listener
+            .as_ref()
+            .map(TcpListener::local_addr)
+            .transpose()?;
+        let ipc_endpoint = ipc_listener.as_ref().map(|l| l.endpoint().to_owned());
+
         let token = if config.no_auth {
             None
         } else {
@@ -317,6 +409,7 @@ impl ControlPlaneGateway {
         let state = Arc::new(GatewayState {
             app_name: config.app_name.clone(),
             addr,
+            ipc_endpoint,
             token,
             headless: config.headless,
             offscreen: config.offscreen,
@@ -330,18 +423,31 @@ impl ControlPlaneGateway {
             shutdown: AtomicBool::new(false),
         });
 
-        let server_thread = spawn_gateway_server(listener, Arc::clone(&state))?;
-        let instances_dir = resolve_instances_dir(config.runtime_dir.as_deref());
-        let manifest_path =
-            discovery::manifest_path(&instances_dir, &config.app_name, std::process::id());
-        register_active_manifest_path(&manifest_path)?;
+        let tcp_thread = tcp_listener
+            .map(|listener| spawn_gateway_server(listener, Arc::clone(&state)))
+            .transpose()?;
+        let ipc_stopped = Arc::new(AtomicBool::new(ipc_listener.is_none()));
+        let ipc_thread = ipc_listener
+            .as_ref()
+            .map(|listener| {
+                spawn_ipc_gateway_server(
+                    Arc::clone(listener),
+                    Arc::clone(&state),
+                    Arc::clone(&ipc_stopped),
+                )
+            })
+            .transpose()?;
 
+        reg_guard.defuse();
         let gateway = Self {
             state,
             manifest_path,
             instances_dir,
             started_at_ms,
-            server_thread: Some(server_thread),
+            tcp_thread,
+            ipc_thread,
+            ipc_listener,
+            ipc_stopped,
         };
         gateway.sync_manifest()?;
         Ok(gateway)
@@ -355,10 +461,16 @@ impl ControlPlaneGateway {
         Self::start(config).map(Some)
     }
 
-    /// 返回实际监听的回环地址。
+    /// 返回实际监听的回环 TCP 地址（纯本地 IPC 模式下返回 `None`）。
     #[must_use]
-    pub fn addr(&self) -> SocketAddr {
+    pub fn tcp_addr(&self) -> Option<SocketAddr> {
         self.state.addr
+    }
+
+    /// 返回实际绑定的本地无端口 IPC 端点（纯回环 TCP 模式下返回 `None`）。
+    #[must_use]
+    pub fn ipc_endpoint(&self) -> Option<&str> {
+        self.state.ipc_endpoint.as_deref()
     }
 
     /// 返回本地 Bearer 令牌（若开启了鉴权）。
@@ -518,7 +630,8 @@ impl ControlPlaneGateway {
             pid: std::process::id(),
             app_name: self.state.app_name.clone(),
             executable,
-            addr: self.state.addr.to_string(),
+            addr: self.state.addr.map(|a| a.to_string()).unwrap_or_default(),
+            ipc_endpoint: self.state.ipc_endpoint.clone(),
             token: self.state.token.clone(),
             no_auth: self.state.token.is_none(),
             headless: self.state.headless,
@@ -562,12 +675,28 @@ fn unregister_active_manifest_path(path: &Path) {
 
 impl Drop for ControlPlaneGateway {
     fn drop(&mut self) {
-        self.state.shutdown.store(true, Ordering::Relaxed);
+        self.state.shutdown.store(true, Ordering::Release);
+        if let Some(ref listener) = self.ipc_listener {
+            for _ in 0..200 {
+                if self.ipc_stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                listener.wake_for_shutdown();
+                if self.ipc_stopped.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         remove_manifest(&self.manifest_path);
         unregister_active_manifest_path(&self.manifest_path);
-        if let Some(handle) = self.server_thread.take() {
+        if let Some(handle) = self.tcp_thread.take() {
             let _ = handle.join();
         }
+        if let Some(handle) = self.ipc_thread.take() {
+            let _ = handle.join();
+        }
+        let _ = self.ipc_listener.take();
     }
 }
 

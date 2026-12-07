@@ -8,7 +8,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::code_block::{highlight_line, CodeSpan, CODE_LINE_HEIGHT};
+use crate::code_block::{CODE_LINE_HEIGHT, CodeSpan, highlight_line};
 use crate::primitive::{focus_ring, glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -191,7 +191,9 @@ impl CodeEditorState {
             let (target, len) = {
                 let lines = self.split_lines();
                 let target = (self.cursor_line - 1).min(lines.len().saturating_sub(1));
-                let len = lines.get(target).map_or(0, |line| Self::line_char_len(line));
+                let len = lines
+                    .get(target)
+                    .map_or(0, |line| Self::line_char_len(line));
                 (target, len)
             };
             self.cursor_line = target;
@@ -499,7 +501,11 @@ impl CodeEditorState {
     /// 从当前交互状态构造渲染描述符。
     #[must_use]
     pub fn to_desc(&self, rect: Rect) -> CodeEditorDesc {
-        let lines: Vec<String> = self.split_lines().into_iter().map(ToOwned::to_owned).collect();
+        let lines: Vec<String> = self
+            .split_lines()
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
         let single_line_sel = self.selection.and_then(|(a, b)| {
             let (s, e) = if a <= b { (a, b) } else { (b, a) };
             if s.0 == self.cursor_line && e.0 == self.cursor_line {
@@ -774,7 +780,8 @@ mod tests {
 
     #[test]
     fn code_editor_cursor_selection_find_undo_redo_and_read_only() {
-        let mut ed = CodeEditorState::new("fn main() {\n    let x = foo(1);\n    let y = foo(2);\n}");
+        let mut ed =
+            CodeEditorState::new("fn main() {\n    let x = foo(1);\n    let y = foo(2);\n}");
 
         // 括号匹配。
         ed.cursor_line = 0;

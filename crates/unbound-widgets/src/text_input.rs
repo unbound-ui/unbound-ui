@@ -1959,7 +1959,10 @@ mod tests {
 
         let bar = out.primitives[2];
         assert_eq!(bar.fill_token_or_uv, u32::from(Token::PRIMARY.raw()));
-        assert_eq!(bar.local_pos, [d.rect.origin.x, d.rect.max().y - FOCUS_BAR_HEIGHT]);
+        assert_eq!(
+            bar.local_pos,
+            [d.rect.origin.x, d.rect.max().y - FOCUS_BAR_HEIGHT]
+        );
         assert_eq!(bar.size, [d.rect.size.x, FOCUS_BAR_HEIGHT]);
         assert_eq!(bar.clip_idx, 0);
         assert_eq!(bar.opacity(), 1.0);

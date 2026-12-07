@@ -24,7 +24,7 @@ use unbound_input::FocusCause;
 use unbound_platform::{
     Modifiers, PlatformKey, TrayConfig, TrayEvent, TrayNotificationSeverity, TrayThemeMode,
 };
-use unbound_theme::ThemeKind;
+use unbound_theme::{ThemeKind, ThemePreference};
 
 use unbound_input::PointerButton;
 use unbound_math::Vec2;
@@ -205,6 +205,10 @@ impl Application for GalleryApp {
                     if let Some(target) = target::decode(node) {
                         self.triple_click_editor(target);
                     }
+                } else if self.state.active_page == PageId::Settings
+                    && crate::pages::settings::handle_settings_click(node, &mut self.state, ctx)
+                {
+                    self.sync_backdrop_plan();
                 } else {
                     self.click(node, pos);
                 }
@@ -328,6 +332,11 @@ impl Application for GalleryApp {
             AppEvent::Tray(tray_event) => {
                 self.handle_tray_event(tray_event, ctx);
             }
+        }
+
+        // 当处于模块化设置页时，同步设置视图内搜索框与 Hex 颜色输入框的实时缓冲文本。
+        if self.state.active_page == PageId::Settings {
+            let _ = crate::pages::settings::sync_settings_text_inputs(ctx, &mut self.state);
         }
 
         // 轮询零锁急救回调信号；若状态、待发通知或隐藏请求发生变更，立即同步托管托盘后端。
@@ -514,6 +523,18 @@ impl Application for GalleryApp {
         for area in self.scroll_areas() {
             view.register_scroll_area(area);
         }
+        // 当激活模块化设置页时，在主内容视口内通过 `ViewBuilder::settings_system` 声明式渲染完整设置界面。
+        if self.state.active_page == PageId::Settings
+            && self.layout.content.size.x > 0.0
+            && self.layout.content.size.y > 0.0
+        {
+            crate::pages::settings::render_settings_page(
+                view,
+                self.layout.content,
+                &mut self.state,
+            );
+        }
+
         // 将展厅自持的演示资产纹理、字形缓存与图标图集待上传批次统一汇入 `FrameReport::atlas_uploads`，
         // 由 `MultiWindowCoordinator` 自动分窗口提交至共享设备上的对应 `AtlasSet`。
         let demo_uploads = self.state.demo.take_asset_uploads();
@@ -785,11 +806,13 @@ impl GalleryApp {
                         }
                     }
                     crate::tray::MENU_THEME_LIGHT => {
+                        self.state.settings_state.appearance.theme = ThemePreference::Light;
                         self.state.theme = ThemeMode::Light;
                         ctx.theme = ThemeKind::Light;
                         self.state.tray.push_log("Menu: Theme -> Light");
                     }
                     crate::tray::MENU_THEME_DARK => {
+                        self.state.settings_state.appearance.theme = ThemePreference::Dark;
                         self.state.theme = ThemeMode::Dark;
                         ctx.theme = ThemeKind::Dark;
                         self.state.tray.push_log("Menu: Theme -> Dark");

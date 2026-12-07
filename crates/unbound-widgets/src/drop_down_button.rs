@@ -13,7 +13,9 @@ use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{chevron_down_strokes, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::primitive::{
+    chevron_down_strokes, focus_ring, glyphs as emit_glyphs, outlined, surface,
+};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
@@ -242,7 +244,10 @@ pub fn emit_drop_down_button(
     }
 
     // 固定右侧 Chevron：共享包围盒的对称下行描边。
-    let center = Vec2::new(rect.max().x - DROP_DOWN_BUTTON_CHEVRON_INSET, rect.center().y);
+    let center = Vec2::new(
+        rect.max().x - DROP_DOWN_BUTTON_CHEVRON_INSET,
+        rect.center().y,
+    );
     chevron_down_strokes(
         center,
         4.0,

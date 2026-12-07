@@ -71,6 +71,7 @@ pub mod canvas_camera;
 pub mod clock;
 #[cfg(feature = "control-plane")]
 pub mod control_plane;
+pub mod control_plane_types;
 pub mod crash;
 #[cfg(feature = "control-plane")]
 pub mod ctl;
@@ -106,6 +107,7 @@ pub mod router;
 pub mod scene_upload;
 pub mod scheduler;
 pub mod settings;
+pub mod settings_system;
 pub(crate) mod shell_context_menu;
 pub mod splash;
 pub mod state_store;
@@ -156,8 +158,9 @@ pub use backdrop::{
 pub use bc7_assets::{Bc7GpuOp, CompressedAssetState, DEFAULT_BC7_VRAM_BUDGET_BYTES};
 pub use canvas_camera::CanvasCamera2D;
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
-#[cfg(feature = "control-plane")]
-pub use control_plane::{CommandRisk, ControlCommandSpec, CustomControlInfo};
+pub use control_plane_types::{
+    CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
+};
 pub use crash::{
     CrashBreadcrumb, CrashBreadcrumbRing, CrashReportCallback, CrashReportConfig,
     DEFAULT_GPU_RECOVERY_MAX_FAILURES, DEFAULT_GPU_RECOVERY_WINDOW_SECS, GpuRecoveryBreaker,
@@ -219,6 +222,18 @@ pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
     SettingsCard, overflow_menu_item_key, overflow_menu_popup_key, select_option_key,
     select_popup_key,
+};
+pub use settings_system::{
+    AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule,
+    CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB,
+    DEFAULT_LOCALE_TAG, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH,
+    DisplaySettings, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
+    NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SETTINGS_ACCENT_HEX_INPUT_KEY,
+    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SettingsActionDecoder, SettingsEvent,
+    SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
+    SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
+    SettingsViewConfig, SettingsViewState, apply_event, decode_action_key, encode_action_key,
+    format_hex_rgb, parse_hex_rgb, render_settings_view,
 };
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use telemetry::{
@@ -3959,6 +3974,7 @@ pub enum WidgetSpec {
         vertical: bool,
         scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
         scrollbar_style: unbound_widgets::ScrollBarStyle,
+        persistence: unbound_widgets::ScrollPersistence,
     },
     /// 关闭滚动裁剪与平移作用域。
     ScrollScopeEnd,
@@ -7500,6 +7516,7 @@ impl<'a> ViewBuilder<'a> {
                 vertical: true,
                 scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
                 scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
+                persistence: unbound_widgets::ScrollPersistence::Ephemeral,
             },
             z_base: self.z_base,
         });
@@ -7589,6 +7606,7 @@ impl<'a> ViewBuilder<'a> {
                 vertical: true,
                 scrollbar_visibility,
                 scrollbar_style,
+                persistence: unbound_widgets::ScrollPersistence::Ephemeral,
             },
             z_base: self.z_base,
         });
@@ -7757,6 +7775,7 @@ impl<'a> ViewBuilder<'a> {
                 vertical: true,
                 scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
                 scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
+                persistence: unbound_widgets::ScrollPersistence::Ephemeral,
             },
             z_base: self.z_base,
         });
@@ -8873,15 +8892,60 @@ impl<'a> ViewBuilder<'a> {
         )
     }
 
+    /// 使用自定义外部布局描述符并显式透传 ADR-0062 滚动持久化策略声明滚动视图容器。
+    #[track_caller]
+    pub fn scroll_view_with_persistence(
+        &mut self,
+        key: u64,
+        desc: RawNodeDesc,
+        vertical: bool,
+        persistence: unbound_widgets::ScrollPersistence,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.scroll_view_with_visibility_and_persistence(
+            key,
+            desc,
+            vertical,
+            unbound_widgets::ScrollBarVisibility::Auto,
+            unbound_widgets::ScrollBarStyle::DEFAULT,
+            persistence,
+            build,
+        )
+    }
+
     /// 使用自定义布局描述符、滚动条可见性策略与人机厚度样式声明滚动视图容器。
     #[track_caller]
     pub fn scroll_view_with_visibility(
+        &mut self,
+        key: u64,
+        desc: RawNodeDesc,
+        vertical: bool,
+        scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
+        scrollbar_style: unbound_widgets::ScrollBarStyle,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.scroll_view_with_visibility_and_persistence(
+            key,
+            desc,
+            vertical,
+            scrollbar_visibility,
+            scrollbar_style,
+            unbound_widgets::ScrollPersistence::Ephemeral,
+            build,
+        )
+    }
+
+    /// 使用完整布局描述符、滚动条样式与持久化策略声明滚动视图容器。
+    #[allow(clippy::too_many_arguments)]
+    #[track_caller]
+    pub fn scroll_view_with_visibility_and_persistence(
         &mut self,
         key: u64,
         mut desc: RawNodeDesc,
         vertical: bool,
         scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
         scrollbar_style: unbound_widgets::ScrollBarStyle,
+        persistence: unbound_widgets::ScrollPersistence,
         build: impl FnOnce(&mut Self),
     ) -> NodeId {
         if vertical {
@@ -8922,6 +8986,7 @@ impl<'a> ViewBuilder<'a> {
                 vertical,
                 scrollbar_visibility,
                 scrollbar_style,
+                persistence,
             },
             z_base: self.z_base,
         });
@@ -9626,6 +9691,7 @@ impl<'a> ViewBuilder<'a> {
                             vertical: true,
                             scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
                             scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
+                            persistence: unbound_widgets::ScrollPersistence::Ephemeral,
                         },
                         z_base: popup_z_u16,
                     });
@@ -19032,6 +19098,7 @@ impl<A: Application> AppRuntime<A> {
                     vertical,
                     scrollbar_visibility,
                     scrollbar_style,
+                    persistence,
                 } => {
                     let content_size = self
                         .world
@@ -19071,14 +19138,14 @@ impl<A: Application> AppRuntime<A> {
                             *scroll_key,
                             rect,
                             content_size.y,
-                            unbound_widgets::ScrollPersistence::Ephemeral,
+                            persistence.clone(),
                         )
                     } else {
                         unbound_widgets::ScrollableArea::horizontal(
                             *scroll_key,
                             rect,
                             content_size.x,
-                            unbound_widgets::ScrollPersistence::Ephemeral,
+                            persistence.clone(),
                         )
                     }
                     .with_visibility(*scrollbar_visibility)
@@ -20603,9 +20670,10 @@ impl<A: Application> AppRuntime<A> {
                 }
                 if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
-                        let skip_non_left_tabs = *button != PointerButton::Left
-                            && widget.as_any().is::<unbound_widgets::TabsDesc>();
-                        if !skip_non_left_tabs {
+                        let skip_non_left_widget = *button != PointerButton::Left
+                            && (widget.as_any().is::<unbound_widgets::TabsDesc>()
+                                || widget.as_any().is::<unbound_widgets::ThemeModeToggleDesc>());
+                        if !skip_non_left_widget {
                             let w_evt = unbound_widgets::WidgetInputEvent::PointerDown {
                                 pos: *pos,
                                 click_count: *click_count,

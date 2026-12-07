@@ -15,9 +15,7 @@ use std::time::{Duration, Instant};
 
 use raw_window_handle::HasDisplayHandle;
 #[cfg(feature = "control-plane")]
-pub use unbound_app::control_plane::{
-    CommandRisk, ControlCommandSpec, ControlPlaneConfig, ControlPlanePolicy, CustomControlInfo,
-};
+pub use unbound_app::control_plane::ControlPlaneConfig;
 #[cfg(feature = "control-plane")]
 use unbound_app::control_plane::{
     ControlBridgeHandle, ControlPlaneGateway, FacadeControlHost, ResizeOutcome, ResizeRequest,
@@ -27,6 +25,9 @@ use unbound_app::icon::AppIcon;
 pub use unbound_app::splash::WakeHandle;
 use unbound_app::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, StartupHandle,
+};
+pub use unbound_app::{
+    CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
 };
 use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
 use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform};
@@ -69,81 +70,25 @@ const TITLE_BAR_ICON_GAP: f32 = 8.0;
 pub const CONTROL_INSPECT_COMMAND: &str = "app.control.inspect";
 /// 内置自定义控件语义动作控制面命令名称。
 pub const CONTROL_ACTION_COMMAND: &str = "app.control.action";
+/// 外部控制面活动微提示徽章的自动淡出保留时长（收到外部指令后维持显示 3 秒）。
+pub const CONTROL_INDICATOR_TTL: Duration = Duration::from_secs(3);
 /// 门面主窗口在控制面网关中的固定窗口 ID。
 #[cfg(feature = "control-plane")]
 const MAIN_WINDOW_ID: u64 = 1;
 
-/// 控制面启用策略（`--no-default-features` 下的轻量等价定义，确保业务代码零 `#[cfg]` 污染）。
-#[cfg(not(feature = "control-plane"))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ControlPlanePolicy {
-    /// 自动策略：Release 默认关闭，Debug/测试默认开启。
-    #[default]
-    Auto,
-    /// 强制开启控制面网关。
-    Enabled,
-    /// 强制关闭控制面网关。
-    Disabled,
-}
-
-/// 自定义控制面业务命令的风险分级（`--no-default-features` 下的轻量等价定义）。
-#[cfg(not(feature = "control-plane"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CommandRisk {
-    /// 只读查询，不修改应用或外部持久化状态。
-    ReadOnly,
-    /// 修改应用内存或工作区状态，但无不可逆破坏性副作用。
-    Mutating,
-    /// 具有破坏性或不可逆副作用（如删除数据、重置配置、外部提交）。
-    Destructive,
-}
-
-#[cfg(not(feature = "control-plane"))]
-impl CommandRisk {
-    /// 返回与 `serde(rename_all = "snake_case")` 一致的稳定风险标识字符串。
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ReadOnly => "read_only",
-            Self::Mutating => "mutating",
-            Self::Destructive => "destructive",
-        }
+/// 判定当前时刻是否应当显示窗口右下角的外部控制面微提示徽章。
+///
+/// 仅当开关已启用、存在最近一次外部控制面活动时间戳且距今严格小于 [`CONTROL_INDICATOR_TTL`] 时返回 `true`。
+#[must_use]
+pub fn is_control_indicator_visible(
+    enabled: bool,
+    last_activity: Option<Instant>,
+    now: Instant,
+) -> bool {
+    if !enabled {
+        return false;
     }
-}
-
-/// 应用注册的自定义业务命令自省描述（`--no-default-features` 下的轻量等价定义）。
-#[cfg(not(feature = "control-plane"))]
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ControlCommandSpec {
-    /// 命令名称（建议以 `app.` 开头，例如 `app.export_scene`）。
-    pub name: String,
-    /// 面向 AI Agent 与人类开发者的简明语义说明。
-    pub description: String,
-    /// 命令风险分级。
-    pub risk: CommandRisk,
-    /// 参数 JSON Schema（对象模式，例如 `{"type":"object","properties":{...}}`）。
-    #[serde(alias = "params_schema")]
-    pub params_schema: serde_json::Value,
-}
-
-/// 应用自绘或业务自定义控件的只读语义状态描述（`--no-default-features` 下的轻量等价定义）。
-#[cfg(not(feature = "control-plane"))]
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CustomControlInfo {
-    /// 自定义控件唯一稳定标识。
-    #[serde(alias = "control_id")]
-    pub control_id: String,
-    /// 控件角色（如 `"canvas"`, `"timeline"`, `"node_graph"`）。
-    pub role: String,
-    /// 面向人类与 Agent 的可读标签。
-    pub label: String,
-    /// 控件当前结构化状态快照。
-    pub state: serde_json::Value,
-    /// 该控件支持的语义动作名称列表（供 `app.control.action` 调用）。
-    pub actions: Vec<String>,
+    last_activity.is_some_and(|at| now.saturating_duration_since(at) < CONTROL_INDICATOR_TTL)
 }
 
 /// 窗口后景材质偏好。
@@ -179,33 +124,23 @@ impl BackdropPreference {
     }
 }
 
-/// 应用主题偏好。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ThemePreference {
-    /// 自动跟随操作系统深色 / 浅色主题（默认值；动态响应 `PlatformEvent::ThemeChanged`）。
-    #[default]
-    System,
-    /// 固定深色主题。
-    Dark,
-    /// 固定浅色主题。
-    Light,
-    /// 固定高对比度主题。
-    HighContrast,
-}
+/// 统一复用 `unbound-theme` 三态主题偏好（零兼容壳）。
+pub use unbound_theme::ThemePreference;
 
-impl ThemePreference {
-    /// 根据系统当前深浅色探测结果与兜底主题解析生效的 [`ThemeKind`]。
-    #[must_use]
-    pub const fn resolve(self, system_dark: Option<bool>, fallback: ThemeKind) -> ThemeKind {
-        match self {
-            Self::System => match system_dark {
-                Some(true) => ThemeKind::Dark,
-                Some(false) => ThemeKind::Light,
-                None => fallback,
-            },
-            Self::Dark => ThemeKind::Dark,
-            Self::Light => ThemeKind::Light,
-            Self::HighContrast => ThemeKind::HighContrast,
+/// 结合系统深浅色探测结果与回退主题解析生效的 [`ThemeKind`]。
+#[must_use]
+const fn resolve_theme_preference(
+    preference: ThemePreference,
+    system_dark: Option<bool>,
+    fallback: ThemeKind,
+) -> ThemeKind {
+    match preference {
+        ThemePreference::System => match system_dark {
+            Some(dark) => preference.resolve(dark),
+            None => fallback,
+        },
+        ThemePreference::Dark | ThemePreference::Light | ThemePreference::HighContrast => {
+            preference.resolve(false)
         }
     }
 }
@@ -394,6 +329,10 @@ pub struct AppConfig {
     pub control_plane_policy: ControlPlanePolicy,
     /// 控制面实例发现清单使用的应用名覆盖（默认 `None`，启动时自动从 `title` 或可执行文件名派生合法 slug）。
     pub control_plane_app_name: Option<String>,
+    /// 控制面网关传输模式（默认 [`ControlPlaneTransport::LocalIpc`] 本地无端口 IPC）。
+    pub control_plane_transport: ControlPlaneTransport,
+    /// 收到外部控制面指令时是否在窗口右下角显示非侵入式微提示徽章（默认 `true`）。
+    pub show_control_indicator: bool,
 }
 
 impl Default for AppConfig {
@@ -418,6 +357,8 @@ impl Default for AppConfig {
             borderless_shadow: true,
             control_plane_policy: ControlPlanePolicy::Enabled,
             control_plane_app_name: None,
+            control_plane_transport: ControlPlaneTransport::LocalIpc,
+            show_control_indicator: true,
         }
     }
 }
@@ -488,6 +429,20 @@ impl AppConfig {
         self.control_plane_app_name = Some(name.into());
         self
     }
+
+    /// 设置控制面网关传输模式（默认 [`ControlPlaneTransport::LocalIpc`] 本地无端口 IPC）。
+    #[must_use]
+    pub const fn with_control_plane_transport(mut self, transport: ControlPlaneTransport) -> Self {
+        self.control_plane_transport = transport;
+        self
+    }
+
+    /// 设置收到外部控制面指令时是否显示右下角微提示徽章（默认 `true`）。
+    #[must_use]
+    pub const fn with_control_indicator(mut self, show: bool) -> Self {
+        self.show_control_indicator = show;
+        self
+    }
 }
 
 /// 传递给业务应用的只读/交互上下文。
@@ -497,6 +452,8 @@ pub struct AppContext {
     cursor: Vec2,
     scale: f32,
     theme: ThemeKind,
+    system_accent: Option<unbound_math::Color>,
+    transparency_enabled: bool,
     title_bar_height: f32,
     backdrop_active: bool,
     window_focused: bool,
@@ -546,6 +503,18 @@ impl AppContext {
     #[must_use]
     pub const fn is_backdrop_active(&self) -> bool {
         self.backdrop_active
+    }
+
+    /// 最近一次从操作系统收到的系统强调色（若尚未收到变更事件则为 `None`）。
+    #[must_use]
+    pub const fn system_accent(&self) -> Option<unbound_math::Color> {
+        self.system_accent
+    }
+
+    /// 操作系统当前的透明效果开关状态（默认为 `true`）。
+    #[must_use]
+    pub const fn transparency_enabled(&self) -> bool {
+        self.transparency_enabled
     }
 
     /// 当前窗口是否处于激活聚焦态。
@@ -1012,6 +981,10 @@ struct RunnerHost<A: UnboundApp> {
     scene_generation: u64,
     swapchain_dirty: bool,
     last_title_press: Option<(Instant, Vec2)>,
+    show_control_indicator: bool,
+    last_control_activity: Option<Instant>,
+    #[cfg(feature = "control-plane")]
+    control_indicator_wake_deadline: Option<Instant>,
     #[cfg(feature = "control-plane")]
     control_handle: Option<ControlBridgeHandle>,
     #[cfg(feature = "control-plane")]
@@ -1357,12 +1330,51 @@ impl<A: UnboundApp> RunnerHost<A> {
             );
         }
 
+        if is_control_indicator_visible(
+            self.show_control_indicator,
+            self.last_control_activity,
+            now,
+        ) {
+            Self::draw_control_plane_badge(&self.ctx, &mut canvas);
+        }
+
         BuiltFrameScene {
             primitives: canvas.primitives,
             transforms: canvas.transforms,
             clips: canvas.clips,
             payloads: canvas.payloads,
         }
+    }
+
+    fn draw_control_plane_badge(ctx: &AppContext, canvas: &mut UiCanvas<'_>) {
+        let vp = ctx.viewport;
+        let pill_w = 54.0_f32;
+        let pill_h = 22.0_f32;
+        let margin = 12.0_f32;
+        if vp.size.x < pill_w + margin || vp.size.y < pill_h + margin {
+            return;
+        }
+        let pill_x = vp.origin.x + (vp.size.x - pill_w - margin).max(0.0);
+        let pill_y = vp.origin.y + (vp.size.y - pill_h - margin).max(0.0);
+        let pill_rect = Rect::new(pill_x, pill_y, pill_w, pill_h);
+        canvas.outlined(
+            pill_rect,
+            pill_h * 0.5,
+            Token::SURFACE_RAISED,
+            Token::CARD_BORDER,
+            1.0,
+        );
+
+        let dot = 6.0_f32;
+        let dot_x = pill_x + 9.0;
+        let dot_y = pill_y + (pill_h - dot) * 0.5;
+        let dot_rect = Rect::new(dot_x, dot_y, dot, dot);
+        canvas.rect(dot_rect, dot * 0.5, Token::ACCENT);
+
+        let label_x = dot_x + dot + 6.0;
+        let label_w = (pill_x + pill_w - label_x - 6.0).max(0.0);
+        let label_rect = Rect::new(label_x, pill_y, label_w, pill_h);
+        canvas.text_elided(label_rect, "CTL", 11.0, Token::TEXT_SECONDARY);
     }
 
     #[cfg(feature = "control-plane")]
@@ -1467,25 +1479,52 @@ impl<A: UnboundApp> RunnerHost<A> {
     }
 
     #[cfg(feature = "control-plane")]
+    fn schedule_control_indicator_expiry(&mut self, now: Instant, delay: Duration) {
+        if !self.show_control_indicator || delay.is_zero() {
+            return;
+        }
+        if self
+            .control_indicator_wake_deadline
+            .is_some_and(|deadline| deadline > now)
+        {
+            return;
+        }
+        self.control_indicator_wake_deadline = Some(now + delay);
+        let sleep_delay = delay.saturating_add(Duration::from_millis(16));
+        let wake = self.ctx.wake.clone();
+        let _ = std::thread::Builder::new()
+            .name(String::from("unbound-ctl-badge-timer"))
+            .spawn(move || {
+                std::thread::sleep(sleep_delay);
+                wake.wake();
+            });
+    }
+
+    #[cfg(feature = "control-plane")]
     fn drain_control_plane(&mut self, state: &mut PlatformState, window: &NativeWindow) {
         let Some(handle) = self.control_handle.take() else {
             return;
         };
         let mut step_repro = Vec::new();
-        let mutated = {
+        let (drained, mutated) = {
             let mut facade = RunnerFacadeHost {
                 runner: self,
                 window,
                 mutated: false,
             };
-            handle.drain_facade(MAIN_WINDOW_ID, &mut facade, Some(&mut step_repro));
-            facade.mutated
+            let drained = handle.drain_facade(MAIN_WINDOW_ID, &mut facade, Some(&mut step_repro));
+            (drained, facade.mutated)
         };
         self.control_handle = Some(handle);
         if let Some(gw) = self.control_gateway.as_ref() {
             gw.record_repro_steps(step_repro);
         }
-        if mutated {
+        if drained > 0 {
+            let now = Instant::now();
+            self.last_control_activity = Some(now);
+            self.schedule_control_indicator_expiry(now, CONTROL_INDICATOR_TTL);
+        }
+        if mutated || (drained > 0 && self.show_control_indicator) {
             self.ctx.dirty = true;
             state.pacer.request_immediate(Instant::now());
             window.request_redraw();
@@ -1926,6 +1965,30 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 }
                 Flow::Continue
             }
+            PlatformEvent::SystemAccentChanged { color } => {
+                self.ctx.system_accent = Some(unbound_math::Color::from_srgb8(
+                    color[0], color[1], color[2], color[3],
+                ));
+                self.ctx.dirty = true;
+                state.pacer.request_immediate(Instant::now());
+                window.request_redraw();
+                Flow::Continue
+            }
+            PlatformEvent::TransparencyChanged { enabled } => {
+                if self.ctx.transparency_enabled != enabled {
+                    self.ctx.transparency_enabled = enabled;
+                    self.ctx.dirty = true;
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                }
+                Flow::Continue
+            }
+            PlatformEvent::WallpaperChanged => {
+                self.ctx.dirty = true;
+                state.pacer.request_immediate(Instant::now());
+                window.request_redraw();
+                Flow::Continue
+            }
             PlatformEvent::CursorMoved { x, y } => {
                 let pos = Vec2::new(x as f32, y as f32);
                 self.ctx.cursor = pos;
@@ -2078,6 +2141,24 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         self.app.poll_updates(&mut self.ctx);
 
         let now = Instant::now();
+        if let Some(last_at) = self.last_control_activity {
+            if !is_control_indicator_visible(self.show_control_indicator, Some(last_at), now) {
+                self.last_control_activity = None;
+                #[cfg(feature = "control-plane")]
+                {
+                    self.control_indicator_wake_deadline = None;
+                }
+                if self.show_control_indicator {
+                    self.ctx.dirty = true;
+                }
+            }
+            #[cfg(feature = "control-plane")]
+            if let Some(active_at) = self.last_control_activity {
+                let remaining =
+                    CONTROL_INDICATOR_TTL.saturating_sub(now.saturating_duration_since(active_at));
+                self.schedule_control_indicator_expiry(now, remaining);
+            }
+        }
         let splash_tick = self.splash.tick(
             now,
             self.startup_handle.is_ready(),
@@ -2261,9 +2342,11 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 /// 窗口创建失败或 Vulkan 渲染后端初始化失败时返回人类可读错误说明。
 pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
     let resolved_icon = config.icon.unwrap_or_else(AppIcon::framework_default);
-    let resolved_theme = config
-        .theme_preference
-        .resolve(system_prefers_dark_mode(), config.initial_theme);
+    let resolved_theme = resolve_theme_preference(
+        config.theme_preference,
+        system_prefers_dark_mode(),
+        config.initial_theme,
+    );
     let wants_backdrop = config.backdrop.to_window_backdrop();
 
     let mut title_bar = config.title_bar;
@@ -2280,6 +2363,20 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         let offscreen = std::env::var("UNBOUND_OFFSCREEN")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let enable_http = std::env::var("UNBOUND_CTL_HTTP").is_ok_and(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        });
+        let transport = if enable_http {
+            match config.control_plane_transport {
+                ControlPlaneTransport::LoopbackHttp => ControlPlaneTransport::LoopbackHttp,
+                ControlPlaneTransport::LocalIpc | ControlPlaneTransport::Dual => {
+                    ControlPlaneTransport::Dual
+                }
+            }
+        } else {
+            config.control_plane_transport
+        };
         let runtime_dir = std::env::var("UNBOUND_RUNTIME_DIR")
             .ok()
             .map(|v| v.trim().to_owned())
@@ -2287,6 +2384,7 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
             .map(std::path::PathBuf::from);
         let ctl_cfg = ControlPlaneConfig {
             policy: config.control_plane_policy,
+            transport,
             no_auth,
             app_name: derive_control_plane_app_name(
                 config.control_plane_app_name.as_deref(),
@@ -2361,6 +2459,8 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
             cursor: Vec2::ZERO,
             scale: 1.0,
             theme: resolved_theme,
+            system_accent: None,
+            transparency_enabled: true,
             title_bar_height,
             backdrop_active: false,
             window_focused: true,
@@ -2393,6 +2493,10 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         scene_generation: 0,
         swapchain_dirty: false,
         last_title_press: None,
+        show_control_indicator: config.show_control_indicator,
+        last_control_activity: None,
+        #[cfg(feature = "control-plane")]
+        control_indicator_wake_deadline: None,
         #[cfg(feature = "control-plane")]
         control_handle,
         #[cfg(feature = "control-plane")]
@@ -2466,21 +2570,23 @@ mod tests {
     #[test]
     fn theme_preference_resolves_system_and_explicit_modes() {
         assert_eq!(
-            ThemePreference::System.resolve(Some(true), ThemeKind::Light),
+            resolve_theme_preference(ThemePreference::System, Some(true), ThemeKind::Light),
             ThemeKind::Dark
         );
         assert_eq!(
-            ThemePreference::System.resolve(Some(false), ThemeKind::Dark),
+            resolve_theme_preference(ThemePreference::System, Some(false), ThemeKind::Dark),
             ThemeKind::Light
         );
         assert_eq!(
-            ThemePreference::System.resolve(None, ThemeKind::Dark),
+            resolve_theme_preference(ThemePreference::System, None, ThemeKind::Dark),
             ThemeKind::Dark
         );
         assert_eq!(
-            ThemePreference::Light.resolve(Some(true), ThemeKind::Dark),
+            resolve_theme_preference(ThemePreference::Light, Some(true), ThemeKind::Dark),
             ThemeKind::Light
         );
+        assert_eq!(ThemePreference::System.resolve(true), ThemeKind::Dark);
+        assert_eq!(ThemePreference::System.resolve(false), ThemeKind::Light);
     }
 
     #[test]

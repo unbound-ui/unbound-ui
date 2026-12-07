@@ -29,6 +29,12 @@ pub use crate::settings::{
     SettingsCard, overflow_menu_item_key, overflow_menu_popup_key, select_option_key,
     select_popup_key,
 };
+pub use crate::settings_system::{
+    AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule, DisplaySettings,
+    LanguageSettings, LocaleOption, SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor,
+    SettingsModuleId, SettingsRegistry, SettingsSearchHit, SettingsSearchIndex, SettingsState,
+    SettingsStrings, SettingsViewState, apply_event,
+};
 pub use crate::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, SplashTickResult,
     StartupHandle, WakeHandle,
