@@ -18533,14 +18533,14 @@ impl<A: Application> AppRuntime<A> {
                             *scroll_key,
                             rect,
                             content_size.y,
-                            *persistence,
+                            persistence.clone(),
                         )
                     } else {
                         unbound_widgets::ScrollableArea::horizontal(
                             *scroll_key,
                             rect,
                             content_size.x,
-                            *persistence,
+                            persistence.clone(),
                         )
                     }
                     .with_visibility(*scrollbar_visibility)

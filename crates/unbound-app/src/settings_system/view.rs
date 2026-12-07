@@ -900,7 +900,7 @@ fn render_sidebar(
             view_state.nav_scroll.id,
             nav_scroll_desc,
             true,
-            view_state.nav_scroll.persistence,
+            view_state.nav_scroll.persistence.clone(),
             |nav| {
                 for (idx, module) in registry.modules().iter().enumerate() {
                     let selected = view_state.active_module == module.id;
@@ -953,7 +953,7 @@ fn render_content_pane(
         view_state.content_scroll.id,
         scroll_desc,
         true,
-        view_state.content_scroll.persistence,
+        view_state.content_scroll.persistence.clone(),
         |scroll| {
             let mut center_desc = RawNodeDesc::container()
                 .column()
