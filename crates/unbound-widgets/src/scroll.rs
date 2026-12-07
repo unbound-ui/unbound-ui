@@ -789,6 +789,32 @@ impl ScrollBarDesc {
         (start_offset + delta).clamp(0.0, max_scroll)
     }
 
+    /// 点击滑块之外的轨道区域时，直接计算将滑块中心跳转至点击位置的目标偏移量。
+    ///
+    /// 若未溢出、点击落在滑块内或轨道外则返回 `None`。
+    #[must_use]
+    pub fn jump_offset_for_track_click(&self, click_pos: Vec2) -> Option<f32> {
+        if !self.is_overflowing() {
+            return None;
+        }
+        let track = self.track_rect();
+        if !track.contains_point(click_pos) {
+            return None;
+        }
+        let thumb = self.thumb_rect();
+        if thumb.contains_point(click_pos) {
+            return None;
+        }
+        let (track_origin, track_len, thumb_len, cursor) = if self.axis.horizontal() {
+            (track.origin.x, track.width(), thumb.width(), click_pos.x)
+        } else {
+            (track.origin.y, track.height(), thumb.height(), click_pos.y)
+        };
+        let travel = (track_len - thumb_len).max(1.0);
+        let ratio = ((cursor - track_origin - thumb_len * 0.5) / travel).clamp(0.0, 1.0);
+        Some((ratio * self.max_offset()).clamp(0.0, self.max_offset()))
+    }
+
     /// 点击滑块之外的轨道区域时，按一页视口长度计算翻页后的目标偏移量。
     ///
     /// 若未溢出、点击落在滑块内或轨道外则返回 `None`。
@@ -1525,7 +1551,7 @@ impl ScrollState {
                 if desc.scrollbar_style.intercept_track_click {
                     return false;
                 }
-                self.page_at_track_click(desc, pos)
+                self.jump_to_track_position(desc, pos)
             }
             ScrollPointerEvent::Drag(pos) => {
                 let Some(axis) = self.dragging() else {
@@ -2955,14 +2981,28 @@ mod tests {
     }
 
     #[test]
-    fn reduce_pointer_pages_on_a_track_click() {
+    fn reduce_pointer_jumps_directly_on_a_track_click() {
         let desc = desc();
         let mut state = ScrollState::new();
         let track = desc.track_rect(false);
-        let below = Vec2::new(track.center().x, track.max().y - 2.0);
-        assert!(state.reduce_pointer(&desc, ScrollPointerEvent::Press(below)));
-        assert_eq!(state.target().y, desc.rect.height());
+        let near_bottom = Vec2::new(track.center().x, track.max().y - 2.0);
+        assert!(state.reduce_pointer(&desc, ScrollPointerEvent::Press(near_bottom)));
+        assert!(
+            (state.offset().y - desc.max_offset().y).abs() < 1e-3,
+            "clicking near bottom of track must jump directly to max_offset, got {}",
+            state.offset().y
+        );
         assert!(state.dragging().is_none(), "a track click does not capture");
+
+        // 点击轨道中点应直接跳转到中段位置。
+        let mid = Vec2::new(track.center().x, track.center().y);
+        assert!(state.reduce_pointer(&desc, ScrollPointerEvent::Press(mid)));
+        let expected_mid = desc.max_offset().y * 0.5;
+        assert!(
+            (state.offset().y - expected_mid).abs() < 2.0,
+            "clicking track center must jump to midpoint ({expected_mid}), got {}",
+            state.offset().y
+        );
     }
 
     #[test]

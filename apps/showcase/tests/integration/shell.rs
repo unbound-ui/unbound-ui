@@ -3569,7 +3569,8 @@ fn nav_view_scrollbar_supports_hover_expand_track_page_thumb_drag_and_compact_au
 
     // 3. 点击滑块下方轨道立即翻页，且不误触发下方导航行页面切换。
     let page_before = app.state.active_page;
-    let below_thumb = Vec2::new(track_rect.center().x, track_rect.max().y - 4.0);
+    // 点击轨道中点直接跳转到中段，随后仍可继续向下拖拽到底。
+    let below_thumb = Vec2::new(track_rect.center().x, track_rect.center().y);
     app.pointer_down(below_thumb, 1.0);
     app.pointer_up(below_thumb, 1.1);
     app.sync(VIEWPORT);

@@ -666,12 +666,8 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
             click_count: 1,
         }
     ));
-    let expected_page = idle
-        .layout
-        .menu_viewport_rect
-        .height()
-        .min(state.scroll_max);
-    assert!((state.scroll_offset - expected_page).abs() < 0.5);
+    // 点击轨道底端直接跳转至底部最大偏移。
+    assert!((state.scroll_offset - state.scroll_max).abs() < 0.5);
 
     let above_thumb = Vec2::new(track_hit.bounds.center().x, track_hit.bounds.origin.y + 2.0);
     assert!(overflow_desc.reduce(
