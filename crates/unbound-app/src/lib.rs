@@ -19929,6 +19929,9 @@ impl<A: Application> AppRuntime<A> {
                         &scroll_state,
                         sb_control,
                     );
+                    // `ScrollScopeBegin` 上文已按完整 `persistence`、`sv_layer` 与 `scrollbar_host_rect`
+                    // 注册 `sv_area`，此处移除 `emit_scroll_view` 默认生成的 Ephemeral 区域，避免覆盖持久化策略。
+                    sv_out.output.scroll_areas.clear();
                     if i32::from(entry.z_base) >= PORTAL_Z_BASE {
                         // `scroll_desc.z` 已加上 `entry.z_base`，此处仅提升命中层至 PORTAL_LAYER，
                         // 不再二次叠加 `entry.z_base`，确保视口 `hit.z == entry.z_base` 低于内部控件。
@@ -20178,8 +20181,17 @@ impl<A: Application> AppRuntime<A> {
         self.finalize_title_bar_slot_shields(&pending_slot_shields);
         // 统一收口本帧全部 `ScrollableArea`（涵盖 `WidgetOutput`、壳层显式注册与声明式容器）。
         let collected_areas = self.collector.take_scroll_areas();
-        for area in collected_areas {
+        for mut area in collected_areas {
             if let Some(existing) = self.scroll_areas.iter_mut().find(|a| a.id == area.id) {
+                if matches!(
+                    existing.persistence,
+                    unbound_widgets::ScrollPersistence::Persist(_)
+                ) && matches!(
+                    area.persistence,
+                    unbound_widgets::ScrollPersistence::Ephemeral
+                ) {
+                    area.persistence = existing.persistence.clone();
+                }
                 *existing = area;
             } else {
                 self.scroll_areas.push(area);
@@ -29593,6 +29605,87 @@ mod tests {
         assert!(
             (rt.context().scroll_offset(PERSIST_SCROLL_KEY).y - 360.0).abs() < 0.5,
             "persisted scroll area must remain at 360.0 after returning to tab"
+        );
+    }
+
+    #[test]
+    fn declarative_scroll_view_with_persistence_keeps_offset_across_tab_switch() {
+        const SCROLL_KEY: u64 = 0x5c20_2201;
+
+        struct DeclTabApp;
+        impl Application for DeclTabApp {
+            type State = usize;
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                0
+            }
+            fn reduce(
+                &mut self,
+                state: &mut Self::State,
+                event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Custom { id: tab, .. } = event {
+                    *state = tab as usize;
+                    return EventOutcome::stopping(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+                if *state == 0 {
+                    let desc = RawNodeDesc::container()
+                        .width(Dim::px(400.0))
+                        .height(Dim::px(240.0));
+                    view.scroll_view_with_persistence(
+                        SCROLL_KEY,
+                        desc,
+                        true,
+                        unbound_widgets::ScrollPersistence::persist("decl.tab0.content"),
+                        |sv| {
+                            sv.container(
+                                mix_key(SCROLL_KEY, 1),
+                                RawNodeDesc::container()
+                                    .width(Dim::px(380.0))
+                                    .height(Dim::px(1200.0)),
+                                |_| {},
+                            );
+                        },
+                    );
+                } else {
+                    view.container(
+                        0x5c20_2299,
+                        RawNodeDesc::container()
+                            .width(Dim::px(400.0))
+                            .height(Dim::px(240.0)),
+                        |_| {},
+                    );
+                }
+            }
+        }
+
+        let mut rt = AppRuntime::new(DeclTabApp, Vec2::new(480.0, 320.0));
+        let _ = rt.frame(0.016);
+        rt.context_mut()
+            .set_scroll_offset(SCROLL_KEY, Vec2::new(0.0, 300.0));
+        rt.invalidate();
+        let _ = rt.frame(0.016);
+        let before = rt.context().scroll_offset(SCROLL_KEY).y;
+        assert!((before - 300.0).abs() < 1.0, "expected ~300, got {before}");
+
+        // 切离到无滚动区的标签页再切回
+        let _ = rt.dispatch(AppEvent::Custom {
+            id: 1,
+            payload: String::new(),
+        });
+        let _ = rt.frame(0.016);
+        let _ = rt.dispatch(AppEvent::Custom {
+            id: 0,
+            payload: String::new(),
+        });
+        let _ = rt.frame(0.016);
+        let after = rt.context().scroll_offset(SCROLL_KEY).y;
+        assert!(
+            (after - before).abs() < 1.0,
+            "declarative scroll_view_with_persistence must retain offset across tab switch: before={before}, after={after}"
         );
     }
 }
