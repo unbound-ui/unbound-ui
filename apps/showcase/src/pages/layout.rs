@@ -7,10 +7,7 @@ use unbound_layout::LayoutEngine;
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::overlay::Placement;
 use unbound_widgets::tooltip::TooltipDesc;
-use unbound_workspace::{
-    ContentId, TabGroupColor, WindowId, Workspace, WorkspacePolicy, WorkspaceSpaceIcon,
-    WorkspaceSpaceManager,
-};
+use unbound_widgets::{workspace_space_color_label, workspace_space_swatch_token};
 use unbound_world::UiWorld;
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
@@ -1047,46 +1044,39 @@ pub fn drag_drop(ctx: &mut DemoCtx<'_, '_>) {
     }
 }
 
+/// `workspace_spaces` 演示交互部件 ID：切换垂直/水平标签栏。
+pub const WS_PART_TOGGLE_ORIENTATION: u16 = 1;
+/// `workspace_spaces` 演示交互部件 ID：点击 `+` 在当前空间新建标签。
+pub const WS_PART_ADD_TAB: u16 = 2;
+/// `workspace_spaces` 演示交互部件 ID：打开真实独立工作台演示窗口。
+pub const WS_PART_LAUNCH_WORKBENCH: u16 = 3;
+/// `workspace_spaces` 演示交互部件 ID 基准：点击切换标签（`10..30`）。
+pub const WS_PART_TAB_BASE: u16 = 10;
+/// `workspace_spaces` 演示交互部件 ID 基准：点击切换工作空间（`30..40`）。
+pub const WS_PART_SPACE_BASE: u16 = 30;
+
 /// 垂直标签栏、标签色彩组、右键菜单与命名工作空间单活切换演示。
 pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
     let rect = ctx.rect;
     let palette = *ctx.canvas.palette;
-    let vertical_tabs = ctx.knob(0) >= 0.5;
-    let active_space_idx = (ctx.knob(1) as usize).min(2);
     let show_flyout = ctx.knob_on(2);
     let locale = ctx.state.locale;
 
-    let policy = WorkspacePolicy::default();
-    let mut base_ws = Workspace::new(WindowId::new(1), true, ContentId::new(1), policy.clone());
-    let gid = base_ws.focused_group_id();
-    let _ = base_ws.add_tab(gid, ContentId::new(2), false);
-    let _ = base_ws.add_tab(gid, ContentId::new(3), false);
-
-    let mut mgr = WorkspaceSpaceManager::new(WindowId::new(1), &base_ws);
-    let _ = mgr.create_space_with_default_tab(
-        "Design",
-        WorkspaceSpaceIcon::Sparkles,
-        TabGroupColor::Purple,
-        ContentId::new(20),
-        &policy,
-    );
-    let _ = mgr.create_space_with_default_tab(
-        "Backend",
-        WorkspaceSpaceIcon::Code,
-        TabGroupColor::Teal,
-        ContentId::new(30),
-        &policy,
-    );
-    let spaces = mgr.spaces();
-    let active_space = &spaces[active_space_idx.min(spaces.len().saturating_sub(1))];
+    let ws_demo = &ctx.state.demo.workspace_spaces;
+    let vertical_tabs = ws_demo.vertical_tabs;
+    let spaces = ws_demo.manager.spaces();
+    let active_space_idx = ws_demo.active_space.min(spaces.len().saturating_sub(1));
+    let active_space = &spaces[active_space_idx];
+    let tabs = ws_demo.current_tabs();
+    let active_tab_idx = ws_demo.current_active_tab();
 
     let frame = rect.inflate(-8.0);
     ctx.canvas
         .rect(frame, 10.0, palette.stage_bg, palette.card_border, 1.0, 6.0);
 
-    // 1. 标签栏（垂直或水平）+ 色彩组徽标。
+    // 1. 标签栏（垂直或水平）+ 色彩组着色徽标 + 方向切换与 `+` 新建标签按钮。
     let (strip_r, content_r) = if vertical_tabs {
-        let strip_w = 176.0_f32.min(frame.size.x * 0.34);
+        let strip_w = 186.0_f32.min(frame.size.x * 0.34);
         (
             Rect::new(
                 frame.origin.x + 6.0,
@@ -1107,13 +1097,13 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
                 frame.origin.x + 6.0,
                 frame.origin.y + 6.0,
                 frame.size.x - 12.0,
-                38.0,
+                40.0,
             ),
             Rect::new(
                 frame.origin.x + 6.0,
-                frame.origin.y + 50.0,
+                frame.origin.y + 52.0,
                 frame.size.x - 12.0,
-                (frame.size.y - 56.0).max(100.0),
+                (frame.size.y - 58.0).max(100.0),
             ),
         )
     };
@@ -1121,28 +1111,74 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
     ctx.canvas
         .rect(strip_r, 8.0, palette.card_bg, palette.card_border, 1.0, 0.0);
 
-    let tab_labels = [
-        ("Overview", TabGroupColor::Blue),
-        ("API Spec", TabGroupColor::Purple),
-        ("Runtime", TabGroupColor::Teal),
-    ];
-    for (idx, (label, group_color)) in tab_labels.iter().enumerate() {
+    // 顶部/左侧控制按钮：垂直/水平切换 + 新建标签 `+`。
+    let (orient_r, add_r) = if vertical_tabs {
+        let btn_h = 24.0;
+        let add_w = 28.0;
+        let orient_w = (strip_r.size.x - 18.0 - add_w).max(64.0);
+        (
+            Rect::new(strip_r.origin.x + 6.0, strip_r.origin.y + 6.0, orient_w, btn_h),
+            Rect::new(
+                strip_r.origin.x + 6.0 + orient_w + 6.0,
+                strip_r.origin.y + 6.0,
+                add_w,
+                btn_h,
+            ),
+        )
+    } else {
+        (
+            Rect::new(strip_r.origin.x + 6.0, strip_r.origin.y + 7.0, 62.0, 26.0),
+            Rect::new(strip_r.max().x - 34.0, strip_r.origin.y + 7.0, 28.0, 26.0),
+        )
+    };
+    let orient_label = if vertical_tabs {
+        locale.pick("Vert", "垂直")
+    } else {
+        locale.pick("Horiz", "水平")
+    };
+    let orient_node = ctx.part(WS_PART_TOGGLE_ORIENTATION);
+    widgets::button(
+        ctx.canvas,
+        orient_node,
+        orient_r,
+        orient_label,
+        ButtonVariant::Secondary,
+        true,
+    );
+    let add_node = ctx.part(WS_PART_ADD_TAB);
+    widgets::button(
+        ctx.canvas,
+        add_node,
+        add_r,
+        "+",
+        ButtonVariant::Secondary,
+        true,
+    );
+
+    // 绘制当前空间下的持久化标签列表，并按真实 `TabGroupColor` 着色显示色彩组条/徽章。
+    let visible_tabs = if vertical_tabs {
+        ((strip_r.size.y - 42.0) / 30.0).floor().max(1.0) as usize
+    } else {
+        ((strip_r.size.x - 116.0) / 106.0).floor().max(1.0) as usize
+    };
+    for (idx, tab) in tabs.iter().take(visible_tabs).enumerate() {
         let item_r = if vertical_tabs {
             Rect::new(
                 strip_r.origin.x + 6.0,
-                strip_r.origin.y + 34.0 + idx as f32 * 30.0,
+                strip_r.origin.y + 36.0 + idx as f32 * 30.0,
                 strip_r.size.x - 12.0,
                 26.0,
             )
         } else {
             Rect::new(
-                strip_r.origin.x + 36.0 + idx as f32 * 112.0,
-                strip_r.origin.y + 5.0,
-                106.0,
+                strip_r.origin.x + 74.0 + idx as f32 * 106.0,
+                strip_r.origin.y + 6.0,
+                100.0,
                 28.0,
             )
         };
-        let is_active = idx == active_space_idx % tab_labels.len();
+        let is_active = idx == active_tab_idx;
+        let group_token = workspace_space_swatch_token(tab.group_color).raw();
         ctx.canvas.rect(
             item_r,
             6.0,
@@ -1151,26 +1187,28 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
             } else {
                 palette.stage_bg
             },
-            palette.card_border,
-            if is_active { 1.2 } else { 0.0 },
+            if is_active {
+                group_token
+            } else {
+                palette.card_border
+            },
+            if is_active { 1.4 } else { 0.6 },
             0.0,
         );
-        let _ = group_color;
-        ctx.canvas.rect(
-            Rect::new(item_r.origin.x + 6.0, item_r.origin.y + 8.0, 4.0, 10.0),
-            2.0,
-            palette.primary,
-            0,
-            0.0,
-            0.0,
-        );
+        // 真实标签色彩组顶条（水平）或左侧竖条（垂直）。
+        let badge_r = if vertical_tabs {
+            Rect::new(item_r.origin.x + 5.0, item_r.origin.y + 5.0, 4.0, 16.0)
+        } else {
+            Rect::new(item_r.origin.x + 8.0, item_r.origin.y + 2.0, item_r.size.x - 16.0, 3.0)
+        };
+        ctx.canvas.rect(badge_r, 2.0, group_token, 0, 0.0, 0.0);
         ctx.canvas.text(
-            label,
+            &tab.title,
             Rect::new(
-                item_r.origin.x + 16.0,
-                item_r.origin.y,
-                (item_r.size.x - 20.0).max(20.0),
-                item_r.size.y,
+                item_r.origin.x + if vertical_tabs { 15.0 } else { 8.0 },
+                item_r.origin.y + if vertical_tabs { 0.0 } else { 3.0 },
+                (item_r.size.x - if vertical_tabs { 20.0 } else { 14.0 }).max(20.0),
+                item_r.size.y - if vertical_tabs { 0.0 } else { 3.0 },
             ),
             10.5,
             palette.text,
@@ -1178,15 +1216,15 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
             AlignY::Center,
         );
         ctx.control(
-            10 + idx as u16,
+            WS_PART_TAB_BASE + idx as u16,
             item_r,
             Role::Tab,
-            &format!("Tab {label}"),
-            false,
+            &format!("Tab {}", tab.title),
+            is_active,
         );
     }
 
-    // 2. 主内容区：当前空间摘要 + 右键菜单预览。
+    // 2. 主内容区：当前空间摘要、活动标签色彩组详情与独立工作台窗口入口按钮。
     ctx.canvas.rect(
         content_r,
         8.0,
@@ -1195,62 +1233,118 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         1.0,
         0.0,
     );
+    let active_tab_title = tabs
+        .get(active_tab_idx)
+        .map(|t| t.title.as_str())
+        .unwrap_or("Empty");
+    let active_tab_color = tabs
+        .get(active_tab_idx)
+        .map(|t| workspace_space_color_label(t.group_color))
+        .unwrap_or("Blue");
     let summary = format!(
-        "{}: {} ({} tabs, single-active)",
+        "{}: {} ({} tabs) · {}: {} [{}]",
         locale.pick("Space", "工作空间"),
         active_space.name,
-        active_space.tab_count()
+        tabs.len(),
+        locale.pick("Tab", "标签"),
+        active_tab_title,
+        active_tab_color,
     );
     ctx.canvas.text(
         &summary,
         Rect::new(
             content_r.origin.x + 12.0,
             content_r.origin.y + 10.0,
-            content_r.size.x - 24.0,
-            24.0,
+            (content_r.size.x - 24.0).max(80.0),
+            22.0,
         ),
-        12.0,
+        11.5,
         palette.text,
         AlignX::Start,
         AlignY::Center,
     );
 
-    // 3. 可选左上角工作空间切换浮层与右键菜单预览。
+    let feedback = format!(
+        "{}: {}",
+        locale.pick("Last action", "最近动作"),
+        ws_demo.last_action
+    );
+    ctx.canvas.text(
+        &feedback,
+        Rect::new(
+            content_r.origin.x + 12.0,
+            content_r.origin.y + 32.0,
+            (content_r.size.x - 24.0).max(80.0),
+            18.0,
+        ),
+        10.5,
+        palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+
+    // 底部醒目直达按钮：启动真实独立工作台演示窗口（StandaloneDemoKind::Workbench）。
+    let launch_w = 232.0_f32.min((content_r.size.x - 24.0).max(120.0));
+    let launch_h = 30.0;
+    let launch_r = Rect::new(
+        content_r.origin.x + 12.0,
+        content_r.max().y - launch_h - 10.0,
+        launch_w,
+        launch_h,
+    );
+    let launch_node = ctx.part(WS_PART_LAUNCH_WORKBENCH);
+    widgets::button(
+        ctx.canvas,
+        launch_node,
+        launch_r,
+        locale.pick("Launch Workbench Window", "打开独立工作台窗口"),
+        ButtonVariant::Primary,
+        true,
+    );
+
+    // 3. 可选工作空间单活切换浮层列表（每个空间圆点使用真实 `accent_color` 着色）。
     if show_flyout {
+        let flyout_top = content_r.origin.y + 54.0;
+        let max_flyout_h = (launch_r.origin.y - flyout_top - 8.0).max(40.0);
         let flyout_r = Rect::new(
             content_r.origin.x + 12.0,
-            content_r.origin.y + 42.0,
-            210.0_f32.min(content_r.size.x - 24.0),
-            (spaces.len() as f32 * 30.0 + 36.0).min(content_r.size.y - 52.0),
+            flyout_top,
+            220.0_f32.min((content_r.size.x - 24.0).max(100.0)),
+            (spaces.len() as f32 * 30.0 + 16.0).min(max_flyout_h),
         );
         ctx.canvas
-            .rect(flyout_r, 8.0, palette.stage_bg, palette.primary, 1.2, 10.0);
+            .rect(flyout_r, 8.0, palette.stage_bg, palette.primary, 1.2, 8.0);
         for (idx, sp) in spaces.iter().enumerate() {
-            let row_r = Rect::new(
-                flyout_r.origin.x + 8.0,
-                flyout_r.origin.y + 8.0 + idx as f32 * 30.0,
-                flyout_r.size.x - 16.0,
-                26.0,
-            );
+            let row_y = flyout_r.origin.y + 8.0 + idx as f32 * 30.0;
+            if row_y + 24.0 > flyout_r.max().y {
+                break;
+            }
+            let row_r = Rect::new(flyout_r.origin.x + 8.0, row_y, flyout_r.size.x - 16.0, 26.0);
             let is_cur = sp.id == active_space.id;
             if is_cur {
                 ctx.canvas
                     .rect(row_r, 5.0, palette.primary_soft, 0, 0.0, 0.0);
             }
+            let swatch_token = workspace_space_swatch_token(sp.accent_color).raw();
             ctx.canvas.rect(
                 Rect::new(row_r.origin.x + 6.0, row_r.origin.y + 9.0, 8.0, 8.0),
                 4.0,
-                palette.primary,
+                swatch_token,
                 0,
                 0.0,
                 0.0,
             );
+            let count_for_space = ws_demo
+                .space_tabs
+                .get(idx)
+                .map_or(sp.tab_count(), Vec::len);
+            let row_text = format!("{} ({count_for_space})", sp.name);
             ctx.canvas.text(
-                &sp.name,
+                &row_text,
                 Rect::new(
                     row_r.origin.x + 20.0,
                     row_r.origin.y,
-                    row_r.size.x - 26.0,
+                    (row_r.size.x - 26.0).max(20.0),
                     26.0,
                 ),
                 11.0,
@@ -1259,11 +1353,11 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
                 AlignY::Center,
             );
             ctx.control(
-                30 + idx as u16,
+                WS_PART_SPACE_BASE + idx as u16,
                 row_r,
                 Role::MenuItem,
                 &format!("Workspace {}", sp.name),
-                false,
+                is_cur,
             );
         }
     }

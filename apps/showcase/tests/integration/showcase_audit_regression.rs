@@ -9,9 +9,18 @@
 //! 6. 右侧可调参数面板高度自动满足所有旋钮行，不发生底部裁剪。
 
 use showcase::layout_tree::ShellTree;
+use showcase::pages::components::COMPONENTS_INFO;
+use showcase::pages::layout::{
+    WS_PART_ADD_TAB, WS_PART_LAUNCH_WORKBENCH, WS_PART_SPACE_BASE, WS_PART_TAB_BASE,
+    WS_PART_TOGGLE_ORIENTATION,
+};
 use showcase::pages::{DemoKind, PageId};
 use showcase::shell::GalleryApp;
-use showcase::state::{ComponentSandboxState, GalleryState, reduce_showcase_component};
+use showcase::standalone_demo::StandaloneDemoKind;
+use showcase::state::{
+    COMPONENT_PART_LAUNCH_DEMO_BASE, ComponentSandboxState, GalleryState, reduce_showcase_component,
+};
+use showcase::target::{Target, id as target_id};
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{Modifiers, PlatformKey};
 use unbound_widgets::WidgetCatalogId;
@@ -319,4 +328,303 @@ fn component_knob_panels_never_clip_bottom_controls() {
             );
         }
     }
+}
+
+#[test]
+fn components_info_description_matches_catalog_count() {
+    let expected = format!("All {} standard components", WidgetCatalogId::COUNT);
+    assert!(
+        COMPONENTS_INFO.description.contains(&expected),
+        "COMPONENTS_INFO.description must report exact WidgetCatalogId::COUNT ({}): {}",
+        WidgetCatalogId::COUNT,
+        COMPONENTS_INFO.description
+    );
+}
+
+#[test]
+fn workspace_spaces_card_supports_tab_space_switch_add_and_workbench_launch() {
+    let mut app = GalleryApp::new();
+    app.navigate(PageId::DragDrop);
+
+    let page_idx = PageId::DragDrop.index() as u8;
+    let initial_tabs = app.state.demo.workspace_spaces.current_tabs().len();
+    assert_eq!(app.state.demo.workspace_spaces.active_space, 0);
+    assert_eq!(app.state.demo.workspace_spaces.current_active_tab(), 0);
+    assert!(app.state.demo.workspace_spaces.vertical_tabs);
+
+    // 1. 点击第二个标签切换活动标签。
+    app.click(
+        target_id(Target::Demo(page_idx, 1, WS_PART_TAB_BASE + 1)),
+        Vec2::ZERO,
+    );
+    assert_eq!(app.state.demo.workspace_spaces.current_active_tab(), 1);
+
+    // 2. 点击 `+` 新建持久化标签并自动激活。
+    app.click(
+        target_id(Target::Demo(page_idx, 1, WS_PART_ADD_TAB)),
+        Vec2::ZERO,
+    );
+    assert_eq!(
+        app.state.demo.workspace_spaces.current_tabs().len(),
+        initial_tabs + 1
+    );
+    assert_eq!(
+        app.state.demo.workspace_spaces.current_active_tab(),
+        initial_tabs
+    );
+
+    // 3. 点击垂直/水平切换按钮。
+    app.click(
+        target_id(Target::Demo(page_idx, 1, WS_PART_TOGGLE_ORIENTATION)),
+        Vec2::ZERO,
+    );
+    assert!(!app.state.demo.workspace_spaces.vertical_tabs);
+
+    // 4. 点击工作空间列表切换到 Design（索引 1）。
+    app.click(
+        target_id(Target::Demo(page_idx, 1, WS_PART_SPACE_BASE + 1)),
+        Vec2::ZERO,
+    );
+    assert_eq!(app.state.demo.workspace_spaces.active_space, 1);
+
+    // 5. 点击「打开独立工作台窗口」按钮触发 StandaloneDemoKind::Workbench。
+    app.click(
+        target_id(Target::Demo(page_idx, 1, WS_PART_LAUNCH_WORKBENCH)),
+        Vec2::ZERO,
+    );
+    assert_eq!(
+        app.take_pending_standalone_launches(),
+        vec![StandaloneDemoKind::Workbench]
+    );
+}
+
+#[test]
+fn priority_s0_s1_controls_are_interactive_and_launch_standalone_demos() {
+    let stage = Rect::new(0.0, 0.0, 480.0, 260.0);
+    let mut sandbox = ComponentSandboxState::default();
+
+    // 1. Dock: 切换标签、切换停靠预览方向、切换右侧分屏与启动独立 Dock 窗口。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Dock,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        12,
+    ));
+    assert_eq!(sandbox.dock_active_tab, 2);
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Dock,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        32,
+    ));
+    assert_eq!(sandbox.dock_preview_zone, 2);
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Dock,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        34,
+    ));
+    assert!(sandbox.dock_split_right);
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Dock,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        COMPONENT_PART_LAUNCH_DEMO_BASE + StandaloneDemoKind::Docking.index() as u16,
+    ));
+    assert_eq!(
+        sandbox.take_pending_standalone_demo(),
+        Some(StandaloneDemoKind::Docking)
+    );
+
+    // 2. AppWindow: 切换材质主题、三键状态与启动多窗口协作演示。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::AppWindow,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        43,
+    ));
+    assert_eq!(sandbox.app_window_theme_idx, 1);
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::AppWindow,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        45,
+    ));
+    assert_eq!(sandbox.app_window_caption_state, 2);
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::AppWindow,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        COMPONENT_PART_LAUNCH_DEMO_BASE + StandaloneDemoKind::MultiWindow.index() as u16,
+    ));
+    assert_eq!(
+        sandbox.take_pending_standalone_demo(),
+        Some(StandaloneDemoKind::MultiWindow)
+    );
+
+    // 3. SplitPane: 快捷比例预设实时持久化。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::SplitPane,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        50,
+    ));
+    assert!((sandbox.split_pane_ratio - 0.30).abs() < 1e-4);
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::SplitPane,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        52,
+    ));
+    assert!((sandbox.split_pane_ratio - 0.70).abs() < 1e-4);
+
+    // 4. MultiSplit: 快捷比例预设实时改变分栏权重。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::MultiSplit,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        61,
+    ));
+    assert_eq!(sandbox.multi_split_preset, 1);
+    assert!((sandbox.multi_split_weights_for_count(3)[1] - 0.60).abs() < 1e-4);
+
+    // 5. TitleBar: 标题栏按钮状态反馈与启动 WindowChrome 窗口。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::TitleBar,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        72,
+    ));
+    assert!(sandbox.title_bar_maximized);
+    assert_eq!(sandbox.title_bar_last_action, "Maximized");
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::TitleBar,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        COMPONENT_PART_LAUNCH_DEMO_BASE + StandaloneDemoKind::WindowChrome.index() as u16,
+    ));
+    assert_eq!(
+        sandbox.take_pending_standalone_demo(),
+        Some(StandaloneDemoKind::WindowChrome)
+    );
+
+    // 6. AlertDialog: 区分 Confirm / Cancel 并支持重新触发打开。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::AlertDialog,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        82,
+    ));
+    assert!(!sandbox.alert_dialog_open);
+    assert_eq!(sandbox.alert_dialog_result, "Confirmed");
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::AlertDialog,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        80,
+    ));
+    assert!(sandbox.alert_dialog_open);
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::AlertDialog,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        81,
+    ));
+    assert!(!sandbox.alert_dialog_open);
+    assert_eq!(sandbox.alert_dialog_result, "Cancelled");
+
+    // 7. Popconfirm: 区分 Confirm / Cancel 并支持触发切换。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Popconfirm,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        85,
+    ));
+    assert!(!sandbox.popconfirm_open);
+    assert_eq!(sandbox.popconfirm_result, "Confirmed");
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Popconfirm,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        83,
+    ));
+    assert!(sandbox.popconfirm_open);
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Popconfirm,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        84,
+    ));
+    assert!(!sandbox.popconfirm_open);
+    assert_eq!(sandbox.popconfirm_result, "Cancelled");
+
+    // 8. Toast: 支持触发、动作确认与关闭。
+    let initial_toast_count = sandbox.toast_count;
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Toast,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        88,
+    ));
+    assert!(!sandbox.toast_visible);
+    assert_eq!(sandbox.toast_last_action, "Dismissed");
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Toast,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        86,
+    ));
+    assert!(sandbox.toast_visible);
+    assert_eq!(sandbox.toast_count, initial_toast_count + 1);
+    assert_eq!(sandbox.toast_last_action, "Triggered");
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Toast,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        87,
+    ));
+    assert_eq!(sandbox.toast_last_action, "Action Confirmed");
+}
+
+#[test]
+fn gallery_app_routes_component_card_standalone_launch_button() {
+    let mut app = GalleryApp::new();
+    app.navigate_to_component(WidgetCatalogId::Dock);
+    let card_idx = PageId::Components
+        .examples()
+        .iter()
+        .position(|e| matches!(e.demo, DemoKind::Component { id } if id == WidgetCatalogId::Dock))
+        .expect("Dock component card index") as u8;
+    let page_idx = PageId::Components.index() as u8;
+    let launch_part =
+        COMPONENT_PART_LAUNCH_DEMO_BASE + StandaloneDemoKind::Docking.index() as u16;
+    app.click(
+        target_id(Target::Demo(page_idx, card_idx, launch_part)),
+        Vec2::ZERO,
+    );
+    assert_eq!(
+        app.take_pending_standalone_launches(),
+        vec![StandaloneDemoKind::Docking]
+    );
 }

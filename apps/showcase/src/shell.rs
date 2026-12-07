@@ -4382,6 +4382,45 @@ impl GalleryApp {
                 }
                 _ => {}
             },
+            PageId::DragDrop if card == 1 => {
+                use pages::layout::{
+                    WS_PART_ADD_TAB, WS_PART_LAUNCH_WORKBENCH, WS_PART_SPACE_BASE,
+                    WS_PART_TAB_BASE, WS_PART_TOGGLE_ORIENTATION,
+                };
+                match part {
+                    WS_PART_TOGGLE_ORIENTATION => {
+                        self.state.demo.workspace_spaces.toggle_orientation();
+                        let knob_v = if self.state.demo.workspace_spaces.vertical_tabs {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        self.state.set_knob(PageId::DragDrop, 1, 0, knob_v);
+                    }
+                    WS_PART_ADD_TAB => {
+                        self.state.demo.workspace_spaces.add_tab();
+                        self.state.bump();
+                    }
+                    WS_PART_LAUNCH_WORKBENCH => {
+                        self.request_standalone_demo(
+                            crate::standalone_demo::StandaloneDemoKind::Workbench,
+                        );
+                    }
+                    p if (WS_PART_TAB_BASE..WS_PART_SPACE_BASE).contains(&p) => {
+                        self.state
+                            .demo
+                            .workspace_spaces
+                            .select_tab((p - WS_PART_TAB_BASE) as usize);
+                        self.state.bump();
+                    }
+                    p if (WS_PART_SPACE_BASE..WS_PART_SPACE_BASE + 16).contains(&p) => {
+                        let idx = (p - WS_PART_SPACE_BASE) as usize;
+                        self.state.demo.workspace_spaces.select_space(idx);
+                        self.state.set_knob(PageId::DragDrop, 1, 1, idx as f32);
+                    }
+                    _ => {}
+                }
+            }
             PageId::A11y => {
                 if (10..=12).contains(&part) {
                     self.state.demo.a11y_focus = (part - 10) as usize;
@@ -4399,6 +4438,11 @@ impl GalleryApp {
                             stage_rect,
                             part,
                         ) {
+                            if let Some(kind) =
+                                self.state.sandbox.take_pending_standalone_demo()
+                            {
+                                self.request_standalone_demo(kind);
+                            }
                             if id == WidgetCatalogId::CalendarView {
                                 let dm = match self.state.sandbox.calendar_view.display_mode {
                                     unbound_widgets::CalendarDisplayMode::Month => 0.0,
@@ -4407,6 +4451,10 @@ impl GalleryApp {
                                 };
                                 self.state
                                     .set_knob(PageId::Components, card as usize, 1, dm);
+                            } else if id == WidgetCatalogId::SplitPane {
+                                let ratio = self.state.sandbox.split_pane_ratio;
+                                self.state
+                                    .set_knob(PageId::Components, card as usize, 1, ratio);
                             }
                             self.state.bump();
                         }
