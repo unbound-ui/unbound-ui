@@ -29,10 +29,18 @@ use crate::primitive::{
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 pub mod status_bar_item;
+pub mod telemetry_types;
 pub use status_bar_item::{
     PerfMetricSection, PerfStatusBarAction, PerfStatusBarItemDesc, PerfStatusBarItemState,
     PerfStatusBarStyle, PerfStatusLabels, PerfStatusNoisePolicy, emit_perf_status_bar_item,
     emit_perf_status_bar_item_with_shaper, perf_status_flyout_overlay_key,
+};
+pub use telemetry_types::{
+    AllocatorStatsSnapshot, CapturedPass, CapturedPrimitive, CapturedResourcePreview,
+    DEFAULT_MAX_CAPTURED_PRIMITIVES, DEFAULT_OVERDRAW_GRID_COLS, DEFAULT_OVERDRAW_GRID_ROWS,
+    DroppedFrameSpike, FrameCaptureSnapshot, MetricAvailability, OverdrawSummary,
+    PerformanceBaselineSample, PerformanceDiffReport, PerformanceMetricDelta,
+    PerformanceRecordingSummary, RamLedger, TelemetryMode, VramLedgerSnapshot,
 };
 
 /// 默认滑动历史窗口容量（帧）。

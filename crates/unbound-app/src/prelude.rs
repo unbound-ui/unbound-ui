@@ -261,9 +261,22 @@ pub use unbound_widgets::{
     media_transport_part_node,
 };
 
+pub use crate::frame_capture::{
+    CapturedPass, CapturedPrimitive, CapturedResourcePreview, DEFAULT_MAX_CAPTURED_PRIMITIVES,
+    DEFAULT_OVERDRAW_GRID_COLS, DEFAULT_OVERDRAW_GRID_ROWS, FrameCaptureInput,
+    FrameCaptureSnapshot, OverdrawSummary, capture_frame_snapshot, compute_overdraw_summary,
+};
 pub use crate::performance::{
-    DISPLAY_THROTTLE_MS, FrameTelemetryInput, IDLE_WAKE_THRESHOLD_MS, MANAGED_PERF_MONITOR_KEY,
-    PerformanceCollector,
+    DISPLAY_THROTTLE_MS, DroppedFrameSpike, FrameTelemetryInput, IDLE_WAKE_THRESHOLD_MS,
+    MANAGED_PERF_MONITOR_KEY, MAX_RECORDING_SAMPLES, MAX_RECORDING_SPIKES,
+    PerformanceBaselineSample, PerformanceCollector, PerformanceDiffReport, PerformanceMetricDelta,
+    PerformanceRecordingSummary, TelemetryConsumer, TelemetryConsumers, TelemetryMode,
+    compute_performance_diff,
+};
+pub use crate::telemetry::{
+    AllocatorStatsProvider, AllocatorStatsSnapshot, DEFAULT_RAM_SAMPLE_INTERVAL,
+    DEFAULT_RAM_SAMPLE_INTERVAL_MS, FrameworkRamBreakdown, MetricAvailability, ProcessRamSampler,
+    RamLedger, VramLedgerSnapshot, collect_ram_ledger, sample_process_ram,
 };
 pub use unbound_widgets::{
     CpuStageTiming, CustomMetric, GpuStageTiming, PerfMetricSection, PerfSeverity,

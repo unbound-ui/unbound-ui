@@ -525,6 +525,59 @@ impl DevToolsPerfStats {
         self.recompute_summary();
     }
 
+    /// 从 [`crate::PerformanceSnapshot`] 单一事实源投影同步历史与汇总统计。
+    ///
+    /// 当快照已含采集器滑动历史时，直接投影过滤空闲唤醒后的工作耗时序列及 P95/Avg/Max，
+    /// 彻底消除 `DevToolsPerfStats` 与 `PerformanceCollector` 的重复统计与口径分叉；
+    /// 当处于无头单元测试尚未推入采集器历史时，安全回退为单帧记录以兼容既有测试。
+    pub fn sync_from_snapshot(
+        &mut self,
+        snapshot: &crate::PerformanceSnapshot,
+        layout_us: u64,
+        render_us: u64,
+        hit_region_count: usize,
+        glyph_count: usize,
+    ) {
+        if snapshot.history.is_empty() {
+            self.record_frame(
+                snapshot.frame_ms,
+                layout_us,
+                render_us,
+                hit_region_count,
+                glyph_count,
+            );
+            return;
+        }
+        self.frame_time_history_ms.clear();
+        let skip = snapshot.history.len().saturating_sub(Self::MAX_HISTORY_FRAMES);
+        let mut max_work = 0.0_f32;
+        for sample in snapshot.history.iter().skip(skip) {
+            let safe_ms = if sample.work_ms.is_finite() {
+                sample.work_ms.max(0.0)
+            } else {
+                0.0
+            };
+            self.frame_time_history_ms.push_back(safe_ms);
+            if !sample.is_idle_wake && safe_ms > max_work {
+                max_work = safe_ms;
+            }
+        }
+        if self.layout_time_history_us.len() >= Self::MAX_HISTORY_FRAMES {
+            self.layout_time_history_us.pop_front();
+        }
+        self.layout_time_history_us.push_back(layout_us);
+        if self.render_time_history_us.len() >= Self::MAX_HISTORY_FRAMES {
+            self.render_time_history_us.pop_front();
+        }
+        self.render_time_history_us.push_back(render_us);
+        self.last_render_us = render_us;
+        self.hit_region_count = hit_region_count;
+        self.glyph_count = glyph_count;
+        self.avg_frame_ms = snapshot.frame_ms_avg;
+        self.p95_frame_ms = snapshot.frame_ms_p95;
+        self.max_frame_ms = max_work.max(snapshot.frame_ms_p95);
+    }
+
     /// 清空全部帧耗时历史与统计缓存。
     pub fn clear(&mut self) {
         self.frame_time_history_ms.clear();
@@ -2370,6 +2423,24 @@ impl DevToolsState {
     ) {
         self.perf_stats.record_frame(
             frame_ms,
+            layout_us,
+            render_us,
+            hit_region_count,
+            glyph_count,
+        );
+    }
+
+    /// 从 [`crate::PerformanceSnapshot`] 单一事实源投影同步 DevTools 性能统计。
+    pub fn sync_perf_from_snapshot(
+        &mut self,
+        snapshot: &crate::PerformanceSnapshot,
+        layout_us: u64,
+        render_us: u64,
+        hit_region_count: usize,
+        glyph_count: usize,
+    ) {
+        self.perf_stats.sync_from_snapshot(
+            snapshot,
             layout_us,
             render_us,
             hit_region_count,

@@ -6045,6 +6045,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             None
                         };
 
+                        let render_started = Instant::now();
                         let scene_data = ctx.runtime.scene();
                         let render_result = if let Some((
                             (s_prims, s_transforms, s_clips, s_payloads),
@@ -6078,6 +6079,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                     scene_data.canvas_primitive_count
                                 },
                             };
+                            let _ = renderer
+                                .set_timing_enabled(ctx.runtime.is_performance_monitor_active());
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
                             renderer.render_into_swapchain(
                                 &splash_scene,
@@ -6095,6 +6098,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 dirty_ranges,
                                 report.aux_changed,
                             );
+                            let _ = renderer
+                                .set_timing_enabled(ctx.runtime.is_performance_monitor_active());
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
                             renderer.render_into_swapchain(&scene, &image, actual_w, actual_h)
                         };
@@ -6114,6 +6119,15 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             false
                         } else {
                             ctx.frame_dropped = false;
+                            let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
+                            let incremental_upload =
+                                !matches!(report.diff, crate::SceneDiff::Whole);
+                            ctx.runtime.finish_gpu_frame_telemetry(
+                                renderer,
+                                swapchain.estimated_vram_bytes(),
+                                render_ms,
+                                incremental_upload,
+                            );
                             true
                         };
                         if render_ok && !device_lost {

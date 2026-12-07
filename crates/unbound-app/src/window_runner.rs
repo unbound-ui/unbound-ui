@@ -2801,31 +2801,14 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         } else {
                             self.frame_dropped = false;
                             let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
-                            let gpu_stats = renderer.last_stats();
-                            let (visible_primitives, retired_draw_calls) =
-                                renderer.retired_draw_stats();
-                            let gpu_timing = renderer.last_retired_gpu_timing();
-                            let gpu_watermark = renderer.memory_watermark();
                             let incremental_upload =
                                 !matches!(report.diff, crate::SceneDiff::Whole);
-                            let now_ms = self.runtime.context().time * 1000.0;
-                            self.runtime
-                                .record_frame_telemetry(crate::FrameTelemetryInput {
-                                    now_ms,
-                                    work_ms: render_ms,
-                                    cpu: crate::CpuStageTiming {
-                                        render_ms,
-                                        ..crate::CpuStageTiming::default()
-                                    },
-                                    gpu_timing,
-                                    gpu_stats,
-                                    visible_primitives,
-                                    retired_draw_calls,
-                                    glyph_count: 0,
-                                    incremental_upload,
-                                    gpu_watermark,
-                                    glyph_atlas_bytes: 0,
-                                });
+                            self.runtime.finish_gpu_frame_telemetry(
+                                renderer,
+                                swapchain.estimated_vram_bytes(),
+                                render_ms,
+                                incremental_upload,
+                            );
                             true
                         };
 

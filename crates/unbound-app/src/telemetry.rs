@@ -1,9 +1,10 @@
-//! 框架统一硬件与渲染资源只读遥测快照及节流采样器。
+//! 框架统一硬件与渲染资源只读遥测快照、跨平台 RAM/VRAM 账本与节流采样器。
 //!
-//! 聚合以下四类观测面，供上层应用进行内存水位展示、动态缓存预算控制与故障诊断：
+//! 聚合以下观测面，供上层应用与 DevTools 进行内存水位展示、动态缓存预算控制与故障诊断：
 //!
 //! * 宿主机物理内存、当前进程常驻集（RSS）与逻辑 CPU 核心数（[`HostMemoryTelemetry`]）；
-//! * GPU 设备本地显存总量、驱动预算/占用与单张 2D 纹理最大边长（[`GpuVramTelemetry`]）；
+//! * 跨平台零重依赖进程 RAM 账本（[`RamLedger`] + [`sample_process_ram`] + [`AllocatorStatsProvider`]）；
+//! * GPU 设备本地显存总量、驱动预算/占用与显存分类账（[`GpuVramTelemetry`] / [`VramLedgerSnapshot`]）；
 //! * Bindless 外部纹理槽位使用量与总容量（`external_slots_used / external_slots_capacity`）；
 //! * 资产与图集驻留明细：RGBA8 内部图集页数、BC7 缩略图显存与页数，以及瓦片池显存预留字段。
 
@@ -11,12 +12,168 @@ use std::time::{Duration, Instant};
 
 use unbound_gpu::device::{Gpu, GpuVramTelemetry, VramBudgetAvailability};
 use unbound_gpu::pipeline::EXTERNAL_TEXTURE_SLOTS;
-use unbound_platform::{HostMemoryTelemetry, query_host_memory_telemetry};
+use unbound_platform::{
+    HostMemoryTelemetry, query_host_memory_telemetry, query_process_ram_detailed,
+};
+
+pub use unbound_widgets::{
+    AllocatorStatsSnapshot, MetricAvailability, RamLedger, VramLedgerSnapshot,
+};
 
 use crate::assets::AssetHub;
 
 /// 低频心跳遥测采样的默认节流间隔（`1.5 s`，位于 1~2 秒低频心跳区间内）。
 pub const DEFAULT_TELEMETRY_SAMPLE_INTERVAL: Duration = Duration::from_millis(1500);
+/// 活跃性能监测态下 RAM/VRAM 水位探测的默认节流间隔（`250 ms`）。
+pub const DEFAULT_RAM_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
+/// 活跃性能监测态下 RAM/VRAM 水位探测的默认节流间隔（毫秒）。
+pub const DEFAULT_RAM_SAMPLE_INTERVAL_MS: f64 = 250.0;
+
+/// 宿主可选注入的堆分配器统计提供者。
+///
+/// 框架库严禁声明 `#[global_allocator]` 或强绑 `mimalloc`；仅当宿主二进制自行安装支持统计的
+/// 分配器时，通过此 trait 注入只读统计回调。未注入时默认报告 `Unavailable`。
+pub trait AllocatorStatsProvider: Send + Sync {
+    /// 采集一次堆分配器内部统计快照。
+    fn sample_allocator_stats(&self) -> AllocatorStatsSnapshot;
+}
+
+/// 框架可控子系统的 CPU 内存估算拆账（字节）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrameworkRamBreakdown {
+    /// `UiWorld` 节点树估算占用字节数。
+    pub ui_world_bytes: u64,
+    /// 布局引擎缓存估算占用字节数。
+    pub layout_cache_bytes: u64,
+    /// 字形图集与排版缓存估算占用字节数。
+    pub glyph_cache_bytes: u64,
+    /// CPU 侧场景收集与 diff 缓冲估算占用字节数。
+    pub scene_buffer_bytes: u64,
+    /// 资产中心与资源缓存估算占用字节数。
+    pub resource_cache_bytes: u64,
+}
+
+/// 零重依赖跨平台进程内存（RAM）单次采样入口。
+///
+/// * **Windows**：经 `unbound-platform` 调用 `GetProcessMemoryInfo` + `PROCESS_MEMORY_COUNTERS_EX`
+///   采集 `working_set_bytes`、`peak_working_set_bytes`、`private_bytes`；
+/// * **Linux**：经 `unbound-platform` 读取 `/proc/self/status`（严禁读 `smaps`）解析
+///   `VmRSS`、`VmHWM`、`VmSize`、`RssAnon`、`RssFile`；
+/// * **其他平台或探测失败**：返回 `MetricAvailability::Unavailable { reason }`，绝不将不可用伪造为 `0`。
+#[must_use]
+pub fn sample_process_ram() -> RamLedger {
+    match query_process_ram_detailed() {
+        Ok(sample) => RamLedger {
+            process_availability: MetricAvailability::Available,
+            working_set_bytes: Some(sample.working_set_bytes),
+            peak_working_set_bytes: Some(sample.peak_working_set_bytes),
+            private_bytes: sample.private_bytes,
+            virtual_bytes: sample.virtual_bytes,
+            rss_file_bytes: sample.rss_file_bytes,
+            ui_world_bytes: 0,
+            layout_cache_bytes: 0,
+            glyph_cache_bytes: 0,
+            scene_buffer_bytes: 0,
+            resource_cache_bytes: 0,
+            allocator: AllocatorStatsSnapshot::default(),
+        },
+        Err(reason) => RamLedger {
+            process_availability: MetricAvailability::unavailable(reason),
+            working_set_bytes: None,
+            peak_working_set_bytes: None,
+            private_bytes: None,
+            virtual_bytes: None,
+            rss_file_bytes: None,
+            ui_world_bytes: 0,
+            layout_cache_bytes: 0,
+            glyph_cache_bytes: 0,
+            scene_buffer_bytes: 0,
+            resource_cache_bytes: 0,
+            allocator: AllocatorStatsSnapshot::default(),
+        },
+    }
+}
+
+/// 组合跨平台进程 RAM 探针、框架可控子系统账本与宿主可选分配器统计，构造完整 [`RamLedger`]。
+#[must_use]
+pub fn collect_ram_ledger(
+    framework: FrameworkRamBreakdown,
+    allocator: Option<&dyn AllocatorStatsProvider>,
+) -> RamLedger {
+    let mut ledger = sample_process_ram();
+    ledger.ui_world_bytes = framework.ui_world_bytes;
+    ledger.layout_cache_bytes = framework.layout_cache_bytes;
+    ledger.glyph_cache_bytes = framework.glyph_cache_bytes;
+    ledger.scene_buffer_bytes = framework.scene_buffer_bytes;
+    ledger.resource_cache_bytes = framework.resource_cache_bytes;
+    if let Some(provider) = allocator {
+        ledger.allocator = provider.sample_allocator_stats();
+    }
+    ledger
+}
+
+/// 带默认 `250 ms` 节流窗口的进程 RAM 账本采样器。
+#[derive(Clone, Debug)]
+pub struct ProcessRamSampler {
+    interval: Duration,
+    last_sampled_at: Option<Instant>,
+    cached: Option<RamLedger>,
+}
+
+impl Default for ProcessRamSampler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProcessRamSampler {
+    /// 以默认 `250 ms` 节流间隔创建采样器。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self::with_interval(DEFAULT_RAM_SAMPLE_INTERVAL)
+    }
+
+    /// 以自定义节流间隔创建采样器。
+    #[must_use]
+    pub const fn with_interval(interval: Duration) -> Self {
+        Self {
+            interval,
+            last_sampled_at: None,
+            cached: None,
+        }
+    }
+
+    /// 返回当前节流间隔。
+    #[must_use]
+    pub const fn interval(&self) -> Duration {
+        self.interval
+    }
+
+    /// 查看最近一次缓存的 [`RamLedger`]。
+    #[must_use]
+    pub const fn cached(&self) -> Option<&RamLedger> {
+        self.cached.as_ref()
+    }
+
+    /// 节流采集进程 RAM 与框架子系统账本；在节流窗口内直接复用缓存避免 OS 系统调用。
+    #[must_use]
+    pub fn sample_throttled(
+        &mut self,
+        now: Instant,
+        framework: FrameworkRamBreakdown,
+        allocator: Option<&dyn AllocatorStatsProvider>,
+    ) -> RamLedger {
+        if let (Some(last), Some(cached)) = (self.last_sampled_at, self.cached.as_ref()) {
+            if now.saturating_duration_since(last) < self.interval {
+                return cached.clone();
+            }
+        }
+        let ledger = collect_ram_ledger(framework, allocator);
+        self.last_sampled_at = Some(now);
+        self.cached = Some(ledger.clone());
+        ledger
+    }
+}
 
 /// 框架统一硬件与渲染资源只读遥测快照。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -291,5 +448,67 @@ impl ResourceTelemetrySampler {
         let snapshot = ResourceTelemetrySnapshot::from_parts(host, input, now);
         self.cached = Some(snapshot);
         snapshot
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockAllocatorProvider;
+
+    impl AllocatorStatsProvider for MockAllocatorProvider {
+        fn sample_allocator_stats(&self) -> AllocatorStatsSnapshot {
+            AllocatorStatsSnapshot {
+                availability: MetricAvailability::Available,
+                allocator_name: Some("mock_mimalloc".to_owned()),
+                allocated_bytes: Some(16 * 1024 * 1024),
+                committed_bytes: Some(24 * 1024 * 1024),
+                peak_allocated_bytes: Some(32 * 1024 * 1024),
+            }
+        }
+    }
+
+    #[test]
+    fn sample_process_ram_reports_valid_availability_on_current_platform() {
+        let ledger = sample_process_ram();
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            assert_eq!(ledger.process_availability, MetricAvailability::Available);
+            assert!(ledger.working_set_bytes.is_some_and(|b| b > 0));
+            assert!(ledger.peak_working_set_bytes.is_some_and(|b| b > 0));
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            assert!(matches!(
+                ledger.process_availability,
+                MetricAvailability::Unavailable { .. }
+            ));
+            assert!(ledger.working_set_bytes.is_none());
+        }
+        assert!(!ledger.allocator.availability.is_available());
+    }
+
+    #[test]
+    fn collect_ram_ledger_combines_framework_breakdown_and_optional_allocator() {
+        let breakdown = FrameworkRamBreakdown {
+            ui_world_bytes: 1024,
+            layout_cache_bytes: 2048,
+            glyph_cache_bytes: 4096,
+            scene_buffer_bytes: 8192,
+            resource_cache_bytes: 16_384,
+        };
+        let without_alloc = collect_ram_ledger(breakdown, None);
+        assert_eq!(without_alloc.framework_tracked_total_bytes(), 31_744);
+        assert!(!without_alloc.allocator.availability.is_available());
+
+        let provider = MockAllocatorProvider;
+        let with_alloc = collect_ram_ledger(breakdown, Some(&provider));
+        assert!(with_alloc.allocator.availability.is_available());
+        assert_eq!(
+            with_alloc.allocator.allocator_name.as_deref(),
+            Some("mock_mimalloc")
+        );
+        assert_eq!(with_alloc.allocator.allocated_bytes, Some(16 * 1024 * 1024));
     }
 }
