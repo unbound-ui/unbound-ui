@@ -633,6 +633,16 @@ impl Window {
         }
     }
 
+    /// 在指定逻辑坐标处弹出 Win32 原生系统窗口菜单（还原 / 移动 / 大小 / 最小化 / 最大化 / 关闭）。
+    ///
+    /// 当 `logical_pos` 为 `None` 时回退至当前鼠标屏幕位置（若查询失败则回退至客户区左上角）。
+    pub fn show_system_menu(&self, logical_pos: Option<(f32, f32)>) {
+        #[cfg(windows)]
+        win32::show_system_menu(self.hwnd, logical_pos);
+        #[cfg(not(windows))]
+        let _ = logical_pos;
+    }
+
     /// 启用或禁用输入法（IME）组合输入。
     pub fn set_ime_allowed(&self, allowed: bool) {
         if self.ime_allowed.get() == Some(allowed) {
@@ -725,17 +735,20 @@ pub(crate) mod win32 {
         GetCapture, GetFocus, ReleaseCapture, SetCapture,
     };
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, CreateCaret, DestroyCaret, GWL_EXSTYLE, GWL_STYLE, GetClientRect,
-        GetCursorPos, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, HCURSOR, HTCAPTION,
-        HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO,
-        IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IsIconic, IsWindowVisible,
-        IsZoomed, LoadCursorW, MONITORINFOF_PRIMARY, PostMessageW, SC_SIZE, SW_HIDE, SW_MINIMIZE,
-        SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-        SetCaretPos, SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPlacement,
-        SetWindowPos, SetWindowTextW, ShowWindow, WINDOWPLACEMENT, WM_CLOSE, WM_NCLBUTTONDOWN,
-        WM_SYSCOMMAND, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT,
-        WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WS_EX_TOPMOST,
+        BringWindowToTop, CreateCaret, DestroyCaret, EnableMenuItem, GWL_EXSTYLE, GWL_STYLE,
+        GetClientRect, GetCursorPos, GetSystemMenu, GetWindowLongPtrW, GetWindowPlacement,
+        GetWindowRect, HCURSOR, HTCAPTION, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW,
+        IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
+        IDC_SIZEWE, IsIconic, IsWindowVisible, IsZoomed, LoadCursorW, MF_BYCOMMAND, MF_ENABLED,
+        MF_GRAYED, MONITORINFOF_PRIMARY, PostMessageW, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE,
+        SC_RESTORE, SC_SIZE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED,
+        SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetCaretPos, SetCursor,
+        SetForegroundWindow, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, SetWindowTextW,
+        ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOWPLACEMENT, WM_CLOSE,
+        WM_NCLBUTTONDOWN, WM_NULL, WM_SYSCOMMAND, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT,
+        WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT, WMSZ_TOPRIGHT, WS_EX_TOPMOST,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
     };
     use ::windows::core::{BOOL, PCWSTR};
 
@@ -1417,6 +1430,59 @@ pub(crate) mod win32 {
                 WPARAM((SC_SIZE as usize) + (wmsz as usize)),
                 lparam,
             );
+        }
+    }
+
+    /// 在指定逻辑坐标处弹出 Win32 原生系统窗口菜单并转发选中命令至 `WM_SYSCOMMAND`。
+    pub(crate) fn show_system_menu(hwnd_raw: isize, logical_pos: Option<(f32, f32)>) {
+        if hwnd_raw == 0 {
+            return;
+        }
+        let hwnd = hwnd_from_isize(hwnd_raw);
+        unsafe {
+            let hmenu = GetSystemMenu(hwnd, false);
+            if hmenu.is_invalid() {
+                return;
+            }
+            let is_zoomed = IsZoomed(hwnd).as_bool();
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let can_resize = (style & WS_THICKFRAME.0) != 0;
+            let can_maximize = (style & WS_MAXIMIZEBOX.0) != 0;
+            let can_minimize = (style & WS_MINIMIZEBOX.0) != 0;
+
+            let menu_flag = |enabled: bool| {
+                MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED }
+            };
+            let _ = EnableMenuItem(hmenu, SC_RESTORE, menu_flag(is_zoomed));
+            let _ = EnableMenuItem(hmenu, SC_MOVE, menu_flag(!is_zoomed));
+            let _ = EnableMenuItem(hmenu, SC_SIZE, menu_flag(!is_zoomed && can_resize));
+            let _ = EnableMenuItem(hmenu, SC_MINIMIZE, menu_flag(can_minimize));
+            let _ = EnableMenuItem(hmenu, SC_MAXIMIZE, menu_flag(!is_zoomed && can_maximize));
+
+            let mut pt = POINT::default();
+            if let Some((lx, ly)) = logical_pos {
+                let scale = scale_factor(hwnd_raw);
+                pt.x = (f64::from(lx) * scale).round() as i32;
+                pt.y = (f64::from(ly) * scale).round() as i32;
+                if !ClientToScreen(hwnd, &mut pt).as_bool() {
+                    return;
+                }
+            } else if GetCursorPos(&mut pt).is_err() && !ClientToScreen(hwnd, &mut pt).as_bool() {
+                return;
+            }
+
+            let _ = SetForegroundWindow(hwnd);
+            let flags = (TPM_RETURNCMD | TPM_RIGHTBUTTON).0;
+            let cmd = TrackPopupMenuEx(hmenu, flags, pt.x, pt.y, hwnd, None);
+            let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            if cmd.0 > 0 {
+                let _ = PostMessageW(
+                    Some(hwnd),
+                    WM_SYSCOMMAND,
+                    WPARAM(cmd.0 as u32 as usize),
+                    LPARAM(0),
+                );
+            }
         }
     }
 

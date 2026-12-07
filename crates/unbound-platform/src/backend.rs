@@ -253,6 +253,13 @@ pub const fn should_swallow_sys_command(wparam_raw: usize) -> bool {
     ((wparam_raw & 0xFFF0) as u32) == 0xF100
 }
 
+/// 纯逻辑判定 `WM_SYSCOMMAND` 是否为 `Alt+Space` 触发的系统窗口菜单请求
+/// （`SC_KEYMENU = 0xF100` 且 `lparam == VK_SPACE (0x20)`）。
+#[must_use]
+pub const fn is_alt_space_sys_command(wparam_raw: usize, lparam_raw: isize) -> bool {
+    ((wparam_raw & 0xFFF0) as u32) == 0xF100 && lparam_raw == 0x20
+}
+
 /// 平台窗口：持有初始窗口配置与原生 Win32 事件循环。
 pub struct PlatformWindow {
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -592,7 +599,8 @@ mod win32 {
         HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
         HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsIconic, IsZoomed, LoadCursorW, MA_NOACTIVATE,
         MINMAXINFO, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, NCCALCSIZE_PARAMS,
-        PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassExW, SIZE_MAXIMIZED,
+        PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassExW, SC_KEYMENU,
+        SIZE_MAXIMIZED,
         SIZE_MINIMIZED, SIZE_RESTORED, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
         SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowLongPtrW,
         SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
@@ -1705,8 +1713,25 @@ mod win32 {
                     physical_key,
                 });
                 // 吞掉 WM_SYSKEYUP(VK_MENU / VK_LMENU / VK_RMENU)，防止裸 Alt 激活系统菜单劫持焦点；
+                // 无边框窗口按下 Alt+Space（lparam bit 29 置位表示 Alt 处于按下态）时显式转发
+                // WM_SYSCOMMAND(SC_KEYMENU, VK_SPACE) 以唤起原生系统窗口菜单；
                 // 其余系统键（如 Alt+F4 -> SC_CLOSE -> WM_CLOSE）继续交由 DefWindowProcW 处理。
                 if msg == WM_SYSKEYUP && should_swallow_sys_key_up(vk) {
+                    return LRESULT(0);
+                }
+                if msg == WM_SYSKEYDOWN
+                    && vk == VK_SPACE.0
+                    && !repeat
+                    && (lparam.0 & (1 << 29)) != 0
+                {
+                    let _ = unsafe {
+                        PostMessageW(
+                            Some(hwnd),
+                            WM_SYSCOMMAND,
+                            WPARAM(SC_KEYMENU as usize),
+                            LPARAM(VK_SPACE.0 as isize),
+                        )
+                    };
                     return LRESULT(0);
                 }
                 if msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP {
@@ -1715,7 +1740,9 @@ mod win32 {
                 LRESULT(0)
             }
             WM_SYSCOMMAND => {
-                if should_swallow_sys_command(wparam.0) {
+                if should_swallow_sys_command(wparam.0)
+                    && !is_alt_space_sys_command(wparam.0, lparam.0)
+                {
                     return LRESULT(0);
                 }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -3207,6 +3234,11 @@ mod style_tests {
         // SC_CLOSE (0xF060) / SC_MINIMIZE (0xF020) 放行
         assert!(!should_swallow_sys_command(0xF060));
         assert!(!should_swallow_sys_command(0xF020));
+
+        // Alt+Space 对应的 SC_KEYMENU + VK_SPACE(0x20) 必须被识别为系统菜单请求并放行
+        assert!(is_alt_space_sys_command(0xF100, 0x20));
+        assert!(!is_alt_space_sys_command(0xF100, 0));
+        assert!(!is_alt_space_sys_command(0xF060, 0x20));
     }
 
     #[cfg(windows)]

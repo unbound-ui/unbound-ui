@@ -619,6 +619,8 @@ pub struct WorkspaceWindowShell {
     workspace_spaces_flyout: WorkspaceSpacesFlyoutState,
     /// 按 `SlotId` 维护的当前空间业务页轻快照。
     content_snapshots: BTreeMap<SlotId, String>,
+    /// 当前进程中存活的工作区窗口总数（用于自动切换 OS 原生移动与多窗软件拖拽）。
+    live_window_count: usize,
 }
 
 impl WorkspaceWindowShell {
@@ -672,6 +674,7 @@ impl WorkspaceWindowShell {
             space_manager,
             workspace_spaces_flyout: WorkspaceSpacesFlyoutState::new(),
             content_snapshots: BTreeMap::new(),
+            live_window_count: 1,
         }
     }
 
@@ -1313,6 +1316,23 @@ impl WorkspaceWindowShell {
         live_window_count: usize,
     ) -> MultiWindowTitleBarDragMode {
         resolve_title_bar_drag_mode(live_window_count)
+    }
+
+    /// 同步当前进程中存活的工作区窗口总数（`>= 2` 时标题栏自动启用软件拖拽接管）。
+    pub fn set_live_window_count(&mut self, live_window_count: usize) {
+        self.live_window_count = live_window_count.max(1);
+    }
+
+    /// 返回当前记录的存活工作区窗口总数。
+    #[must_use]
+    pub const fn live_window_count(&self) -> usize {
+        self.live_window_count
+    }
+
+    /// 返回当前窗口总数下标题栏是否应启用软件拖拽接管。
+    #[must_use]
+    pub const fn uses_software_drag(&self) -> bool {
+        resolve_title_bar_drag_mode(self.live_window_count).uses_software_drag()
     }
 
     /// 将整窗停靠提交（`SecondaryWindowDock`）按 Q3 打包规则应用到当前工作区：
@@ -3030,12 +3050,14 @@ impl WorkspaceWindowShell {
                                 right_col_desc,
                                 |right_ui| {
                                     let right_w = (viewport.width() - v_strip_w).max(1.0);
-                                    right_ui.register_title_bar_binding(
+                                    right_ui.register_title_bar_binding_with_meta(
                                         TITLE_BAR_DRAG_ID,
                                         caption.minimize_id,
                                         caption.maximize_id,
                                         caption.close_id,
-                                        false,
+                                        self.uses_software_drag(),
+                                        i32::from(unbound_widgets::title_bar::TITLE_BAR_CHROME_Z),
+                                        effective_bar_h,
                                     );
                                     let mut bar_desc = RawNodeDesc::container()
                                         .row()
@@ -3115,6 +3137,7 @@ impl WorkspaceWindowShell {
                     tb_desc.minimize_id = caption.minimize_id;
                     tb_desc.maximize_id = caption.maximize_id;
                     tb_desc.close_id = caption.close_id;
+                    tb_desc.software_drag = self.uses_software_drag();
                     root_ui.title_bar_with(tb_desc);
 
                     let mut split_row_desc = RawNodeDesc::container()
@@ -3247,13 +3270,15 @@ impl WorkspaceWindowShell {
                         self.last_fused_layout = Some(fused_layout);
                         self.strip_rects.insert(root_group.id, bar_rect);
 
-                        // 注册标题栏冒泡兜底：双击空白拖动带触发 `ToggleMaximize`，按压拖动触发 `StartDrag`。
-                        root_ui.register_title_bar_binding(
+                        // 注册标题栏冒泡兜底：双击空白拖动带触发 `ToggleMaximize`，按压拖动按多窗态切换原生或软件拖拽。
+                        root_ui.register_title_bar_binding_with_meta(
                             TITLE_BAR_DRAG_ID,
                             caption.minimize_id,
                             caption.maximize_id,
                             caption.close_id,
-                            false,
+                            self.uses_software_drag(),
+                            i32::from(unbound_widgets::title_bar::TITLE_BAR_CHROME_Z),
+                            effective_bar_h,
                         );
 
                         let mut fused_bar_desc = RawNodeDesc::container()
@@ -3325,6 +3350,7 @@ impl WorkspaceWindowShell {
                     tb_desc.minimize_id = caption.minimize_id;
                     tb_desc.maximize_id = caption.maximize_id;
                     tb_desc.close_id = caption.close_id;
+                    tb_desc.software_drag = self.uses_software_drag();
                     root_ui.title_bar_with(tb_desc);
                 }
 

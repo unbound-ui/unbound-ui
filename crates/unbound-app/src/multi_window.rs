@@ -655,6 +655,7 @@ impl<A: Application> WindowContext<A> {
             applied_icon_dark: &mut self.applied_icon_dark,
         }
         .sync_appearance(&self.runtime, &self.theme_driver, window);
+        self.runtime.context_mut().backdrop_active = self.appearance.applied_clear_alpha() < 0.999;
     }
 
     fn process_external_texture_ops(
@@ -3618,6 +3619,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 WindowCommand::StartDrag
                 | WindowCommand::Minimize
                 | WindowCommand::ToggleMaximize
+                | WindowCommand::ShowSystemMenu { .. }
                 | WindowCommand::BeginExternalFileDrag(_)
                 | WindowCommand::SetImeCursorArea { .. }
                 | WindowCommand::ActivateForeground
@@ -4192,6 +4194,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     }
                     WindowCommand::Close => {
                         close_self = true;
+                    }
+                    WindowCommand::ShowSystemMenu { pos } => {
+                        window.show_system_menu(pos);
                     }
                     WindowCommand::SetThrottlePolicy(policy) => {
                         ctx.pacer.set_throttle_policy(policy);
@@ -6234,6 +6239,10 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
             }
             return Flow::Continue;
+        }
+
+        if let Some(metrics) = &ctx.frame_metrics {
+            crate::window_runner::sync_caption_hit_contract(&ctx.runtime, metrics, os_scale);
         }
 
         let pointer_local = ctx.pointer;

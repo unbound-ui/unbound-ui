@@ -6,11 +6,11 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::HitRegion;
+use unbound_input::{HitRegion, KeyName};
 use unbound_math::{Rect, Vec2};
-use unbound_theme::Token;
+use unbound_theme::{ThemeLut, Token};
 
-use crate::primitive::instance;
+use crate::primitive::{focus_ring, instance};
 use crate::{ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput};
 
 /// 默认标题栏高度（逻辑像素）。
@@ -66,6 +66,115 @@ pub const TITLE_BAR_CAPTION_GLYPH_Z: u16 = 706;
 /// 无法这样读取。
 pub const TITLE_BAR_DRAG_ID: u64 = 0xFFFF_FF00;
 
+/// 标题栏预设高度枚举。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum TitleBarHeight {
+    /// WinUI 3 紧凑标准高度（32px）。
+    #[default]
+    Compact,
+    /// WinUI 3 扩展/融合高度（48px）。
+    Tall,
+    /// 自定义高度（最小钳制至 24px）。
+    Custom(f32),
+}
+
+impl TitleBarHeight {
+    /// 解析为逻辑像素高度（自定义高度自动钳制至不小于 `24.0`）。
+    #[must_use]
+    pub fn px(self) -> f32 {
+        match self {
+            Self::Compact => TITLE_BAR_HEIGHT,
+            Self::Tall => TITLE_BAR_FUSED_HEIGHT,
+            Self::Custom(h) => h.max(24.0),
+        }
+    }
+}
+
+/// 标题栏背景填充模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TitleBarBackdropMode {
+    /// 自动感知窗口后景：Mica/系统后景生效时透明透出，否则绘制实底。
+    #[default]
+    Auto,
+    /// 强制透明（用于全窗覆盖层或自绘后景）。
+    Transparent,
+    /// 强制绘制不透明表面底色。
+    SolidSurface,
+}
+
+/// 窗口控制按钮（最小化 / 最大化 / 还原 / 关闭）的无障碍文案集合。
+///
+/// 默认提供英文标准文案，可通过构建器覆盖为应用目标语言（静态字符串切片以保持零分配与 `Copy`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowCaptionLabels {
+    /// 最小化按钮无障碍名称。
+    pub minimize: &'static str,
+    /// 最大化按钮无障碍名称。
+    pub maximize: &'static str,
+    /// 还原按钮无障碍名称。
+    pub restore: &'static str,
+    /// 关闭按钮无障碍名称。
+    pub close: &'static str,
+}
+
+impl Default for WindowCaptionLabels {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WindowCaptionLabels {
+    /// 构造默认英文窗口控制按钮无障碍文案。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            minimize: "Minimize window",
+            maximize: "Maximize window",
+            restore: "Restore window",
+            close: "Close window",
+        }
+    }
+
+    /// 覆盖最小化按钮无障碍文案。
+    #[must_use]
+    pub const fn minimize(mut self, label: &'static str) -> Self {
+        self.minimize = label;
+        self
+    }
+
+    /// 覆盖最大化按钮无障碍文案。
+    #[must_use]
+    pub const fn maximize(mut self, label: &'static str) -> Self {
+        self.maximize = label;
+        self
+    }
+
+    /// 覆盖还原按钮无障碍文案。
+    #[must_use]
+    pub const fn restore(mut self, label: &'static str) -> Self {
+        self.restore = label;
+        self
+    }
+
+    /// 覆盖关闭按钮无障碍文案。
+    #[must_use]
+    pub const fn close(mut self, label: &'static str) -> Self {
+        self.close = label;
+        self
+    }
+
+    /// 根据按钮类型返回对应的无障碍文案。
+    #[must_use]
+    pub const fn label_for(&self, kind: WindowCaptionKind) -> &'static str {
+        match kind {
+            WindowCaptionKind::Minimize => self.minimize,
+            WindowCaptionKind::Maximize { maximized: true } => self.restore,
+            WindowCaptionKind::Maximize { maximized: false } => self.maximize,
+            WindowCaptionKind::Close => self.close,
+        }
+    }
+}
+
 /// 默认标题栏的背景表面与底部分隔线。
 ///
 /// 与 showcase 的 `draw_top_bar` 保持一致的视觉约定：`HEADER_BG` 铺满整条
@@ -79,8 +188,10 @@ pub struct TitleBarChrome {
     pub focused: bool,
     /// 是否显示底部 1px 分隔线（壳层融合态设为 `false`，由 `TabView` 统一绘制）。
     pub show_bottom_divider: bool,
-    /// 是否启用透明背景（Mica 等窗口级后景生效时设为 `true`，不铺实心 `HEADER_BG`）。
+    /// 是否启用透明背景（Mica 等窗口级后景生效时设为 `true`，不铺实底）。
     pub transparent_background: bool,
+    /// 非透明态使用的背景令牌（默认 `Token::SURFACE`；可通过 [`Self::with_theme_lut`] 按当前主题 `HEADER_BG` 透明度动态解析）。
+    pub solid_background_token: Token,
     /// 左侧固定非拖拽内容槽预留宽度（逻辑像素）。
     pub left_reserved_width: f32,
     /// 右侧自定义全局操作槽预留宽度（不含三枚系统窗口控制按钮，逻辑像素）。
@@ -105,6 +216,7 @@ impl TitleBarChrome {
             focused,
             show_bottom_divider: true,
             transparent_background: false,
+            solid_background_token: Token::SURFACE,
             left_reserved_width: 0.0,
             right_reserved_width: 0.0,
             caption_reserved_width: TITLE_BAR_CAPTION_RESERVE,
@@ -115,16 +227,47 @@ impl TitleBarChrome {
     /// 从 [`TitleBarDesc`] 构造同步配置的背景装饰控件，并将拖拽命中键对齐到 `desc.id`。
     #[must_use]
     pub fn from_desc(desc: &TitleBarDesc, focused: bool) -> Self {
+        Self::from_desc_with_backdrop(desc, focused, false)
+    }
+
+    /// 从 [`TitleBarDesc`] 结合当前窗口后景激活态构造背景装饰控件。
+    #[must_use]
+    pub fn from_desc_with_backdrop(
+        desc: &TitleBarDesc,
+        focused: bool,
+        backdrop_active: bool,
+    ) -> Self {
         let caption = desc.caption_buttons(focused);
         Self {
             focused,
             show_bottom_divider: desc.show_bottom_divider,
-            transparent_background: false,
+            transparent_background: desc.resolve_transparent(backdrop_active),
+            solid_background_token: Token::SURFACE,
             left_reserved_width: desc.left_reserved_width.max(0.0),
             right_reserved_width: desc.right_reserved_width.max(0.0),
             caption_reserved_width: caption.total_width(),
             drag_hit_id: Some(desc.id),
         }
+    }
+
+    /// 按当前主题 LUT 解析非透明标题栏应使用的背景令牌。
+    ///
+    /// 优先采用 `Token::HEADER_BG`；若当前主题中 `HEADER_BG` 为全透明（`a <= 0.001`，
+    /// 例如默认 Mica 主题），自动回退为不透明的 `Token::SURFACE`，避免无系统后景时露出纯黑条。
+    #[must_use]
+    pub fn resolve_solid_background_token(lut: &ThemeLut) -> Token {
+        if lut.color(Token::HEADER_BG).a <= 0.001 {
+            Token::SURFACE
+        } else {
+            Token::HEADER_BG
+        }
+    }
+
+    /// 结合当前主题 LUT 同步非透明背景令牌（`HEADER_BG` 透明时自动回退为 `Token::SURFACE`）。
+    #[must_use]
+    pub fn with_theme_lut(mut self, lut: &ThemeLut) -> Self {
+        self.solid_background_token = Self::resolve_solid_background_token(lut);
+        self
     }
 
     /// 显式指定拖拽命中区域归属的逻辑节点键（使 `DragStart` 等单目标事件直达标题栏根键）。
@@ -203,14 +346,15 @@ impl UiWidget for TitleBarChrome {
         _text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
         let mut output = WidgetOutput::default();
+        let bg_token = if self.transparent_background {
+            Token::NONE
+        } else {
+            self.solid_background_token
+        };
         let mut bg_prim = instance(
             rect,
             [0.0; 4],
-            if self.transparent_background {
-                Token::NONE
-            } else {
-                Token::HEADER_BG
-            },
+            bg_token,
             Token::NONE,
             0.0,
             0.0,
@@ -249,6 +393,7 @@ impl UiWidget for TitleBarChrome {
         let drag = self.drag_rect(rect);
         let hit_node = self.drag_hit_id.unwrap_or(node);
         output.hit = Some(HitRegion::new(hit_node, 0, 0, drag));
+        output.a11y = Some(A11yNode::new(Role::TitleBar, "Title bar", rect));
         output
     }
 }
@@ -270,6 +415,8 @@ pub struct WindowCaptionButton {
     pub kind: WindowCaptionKind,
     pub height: f32,
     pub focused: bool,
+    /// 窗口控制按钮无障碍文案集合（支持本地化覆盖）。
+    pub labels: WindowCaptionLabels,
 }
 
 impl WindowCaptionButton {
@@ -279,13 +426,21 @@ impl WindowCaptionButton {
             kind,
             height: height.max(24.0),
             focused: true,
+            labels: WindowCaptionLabels::new(),
         }
     }
 
-    /// 设置窗口是否处于激活聚焦状态（失焦时降低图标fg对比度）。
+    /// 设置窗口是否处于激活聚焦状态（失焦时降低图标前景对比度）。
     #[must_use]
     pub const fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
+        self
+    }
+
+    /// 覆盖窗口控制按钮无障碍文案集合。
+    #[must_use]
+    pub const fn labels(mut self, labels: WindowCaptionLabels) -> Self {
+        self.labels = labels;
         self
     }
 }
@@ -298,8 +453,15 @@ impl UiWidget for WindowCaptionButton {
     }
 
     fn reduce(&self, _state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
-        // 消费 PointerDown 以阻止按压控制按钮时事件继续冒泡到标题栏根容器触发窗口拖拽。
-        matches!(event, WidgetInputEvent::PointerDown { .. })
+        match event {
+            // 消费 PointerDown 以阻止按压控制按钮时事件继续冒泡到标题栏根容器触发窗口拖拽。
+            WidgetInputEvent::PointerDown { .. } => true,
+            // 键盘聚焦态按下裸 Enter / Space 时消费并激活（不拦截带 Alt 修饰的 Alt+Space）。
+            WidgetInputEvent::KeyDown(chord) if !chord.ctrl && !chord.alt && !chord.meta => {
+                matches!(chord.key, KeyName::Named("Enter") | KeyName::Named("Space"))
+            }
+            _ => false,
+        }
     }
 
     fn emit_laid_out(
@@ -469,19 +631,33 @@ impl UiWidget for WindowCaptionButton {
                 }
             }
         }
-        let label = match self.kind {
-            WindowCaptionKind::Minimize => "Minimize window",
-            WindowCaptionKind::Maximize { maximized: true } => "Restore window",
-            WindowCaptionKind::Maximize { maximized: false } => "Maximize window",
-            WindowCaptionKind::Close => "Close window",
-        };
+        if control.focused {
+            // 标题栏按钮贴边零圆角排布，键盘焦点环向内缩进 2px 以避免被窗口顶部或右侧边缘裁切；
+            // 框架仅在 `focus_visible == true`（键盘导航）时置位 `control.focused`，鼠标点击不会误显焦点环。
+            let ring_rect = Rect::new(
+                rect.origin.x + 2.0,
+                rect.origin.y + 2.0,
+                (rect.size.x - 4.0).max(0.0),
+                (rect.size.y - 4.0).max(0.0),
+            );
+            output.primitives.push(focus_ring(
+                ring_rect,
+                2.0,
+                Token::FOCUS_RING,
+                2.0,
+                TITLE_BAR_CAPTION_GLYPH_Z,
+                true,
+            ));
+        }
+        let label = self.labels.label_for(self.kind);
         output.hit = Some(HitRegion::new(
             node,
             crate::button::BUTTON_LAYER,
             u32::from(TITLE_BAR_CAPTION_Z),
             rect,
         ));
-        output.a11y = Some(A11yNode::new(Role::Button, label.to_owned(), rect));
+        output.a11y = Some(A11yNode::new(Role::Button, label, rect).clickable());
+        output.focusable = true;
         output
     }
 }
@@ -523,6 +699,8 @@ pub struct WindowCaptionButtons {
     pub maximize_id: u64,
     /// 关闭按钮节点键。
     pub close_id: u64,
+    /// 窗口控制按钮无障碍文案集合（支持本地化覆盖）。
+    pub labels: WindowCaptionLabels,
 }
 
 impl Default for WindowCaptionButtons {
@@ -546,6 +724,7 @@ impl WindowCaptionButtons {
             minimize_id: TITLE_BAR_MINIMIZE_ID,
             maximize_id: TITLE_BAR_MAXIMIZE_ID,
             close_id: TITLE_BAR_CLOSE_ID,
+            labels: WindowCaptionLabels::new(),
         }
     }
 
@@ -619,6 +798,13 @@ impl WindowCaptionButtons {
         self
     }
 
+    /// 覆盖窗口控制按钮无障碍文案集合。
+    #[must_use]
+    pub const fn labels(mut self, labels: WindowCaptionLabels) -> Self {
+        self.labels = labels;
+        self
+    }
+
     /// 解析当前生效的窗口最大化状态。
     #[must_use]
     pub const fn resolve_maximized(&self, window_maximized: bool) -> bool {
@@ -655,21 +841,24 @@ impl WindowCaptionButtons {
             list.push((
                 self.minimize_id,
                 WindowCaptionButton::new(WindowCaptionKind::Minimize, self.height)
-                    .focused(self.focused),
+                    .focused(self.focused)
+                    .labels(self.labels),
             ));
         }
         if self.show_maximize {
             list.push((
                 self.maximize_id,
                 WindowCaptionButton::new(WindowCaptionKind::Maximize { maximized }, self.height)
-                    .focused(self.focused),
+                    .focused(self.focused)
+                    .labels(self.labels),
             ));
         }
         if self.show_close {
             list.push((
                 self.close_id,
                 WindowCaptionButton::new(WindowCaptionKind::Close, self.height)
-                    .focused(self.focused),
+                    .focused(self.focused)
+                    .labels(self.labels),
             ));
         }
         list
@@ -840,7 +1029,9 @@ pub fn emit_window_caption_buttons(
 
     if let Some(rect) = layout.minimize_rect {
         let kind = WindowCaptionKind::Minimize;
-        let widget = WindowCaptionButton::new(kind, rect.size.y).focused(desc.focused);
+        let widget = WindowCaptionButton::new(kind, rect.size.y)
+            .focused(desc.focused)
+            .labels(desc.labels);
         let output = widget.emit_laid_out(desc.minimize_id, rect, states.minimize, &(), text_ctx);
         entries.push(WindowCaptionButtonEntry {
             node: desc.minimize_id,
@@ -851,7 +1042,9 @@ pub fn emit_window_caption_buttons(
     }
     if let Some(rect) = layout.maximize_rect {
         let kind = WindowCaptionKind::Maximize { maximized };
-        let widget = WindowCaptionButton::new(kind, rect.size.y).focused(desc.focused);
+        let widget = WindowCaptionButton::new(kind, rect.size.y)
+            .focused(desc.focused)
+            .labels(desc.labels);
         let output = widget.emit_laid_out(desc.maximize_id, rect, states.maximize, &(), text_ctx);
         entries.push(WindowCaptionButtonEntry {
             node: desc.maximize_id,
@@ -862,7 +1055,9 @@ pub fn emit_window_caption_buttons(
     }
     if let Some(rect) = layout.close_rect {
         let kind = WindowCaptionKind::Close;
-        let widget = WindowCaptionButton::new(kind, rect.size.y).focused(desc.focused);
+        let widget = WindowCaptionButton::new(kind, rect.size.y)
+            .focused(desc.focused)
+            .labels(desc.labels);
         let output = widget.emit_laid_out(desc.close_id, rect, states.close, &(), text_ctx);
         entries.push(WindowCaptionButtonEntry {
             node: desc.close_id,
@@ -886,12 +1081,16 @@ pub struct TitleBarDesc {
     pub id: u64,
     /// 显示在标题栏左侧的窗口标题。
     pub title: String,
+    /// 显示在主标题旁的副标题文本（可选）。
+    pub subtitle: Option<String>,
     /// 标题栏高度（逻辑像素）。
     pub height: f32,
-    /// 窗口当前是否处于最大化状态（用于切换最大化/还原图标）。
-    pub is_maximized: bool,
-    /// 显式覆盖最大化状态（`None` 时自动跟随 `ViewContext::window_maximized`）。
-    pub maximized_override: Option<bool>,
+    /// 显式覆盖最大化状态（`None` 表示由运行时自动同步 `ctx.window_maximized`）。
+    pub maximized: Option<bool>,
+    /// 标题栏背景填充模式（默认 [`TitleBarBackdropMode::Auto`]）。
+    pub backdrop_mode: TitleBarBackdropMode,
+    /// 窗口控制按钮无障碍文案集合（支持本地化覆盖）。
+    pub caption_labels: WindowCaptionLabels,
     /// 是否显示最小化按钮。
     pub show_minimize: bool,
     /// 是否显示最大化/还原按钮。
@@ -912,10 +1111,7 @@ pub struct TitleBarDesc {
     pub left_reserved_width: f32,
     /// 右侧自定义全局操作槽预留宽度（逻辑像素，不含三枚窗口按钮）。
     pub right_reserved_width: f32,
-    /// When enabled, left-button press on the title bar drag region does not emit
-    /// `WindowCommand::StartDrag`; instead pointer and drag events flow to the app so it
-    /// can drive window movement via `WindowCommand::SetOuterPosition` without blocking
-    /// the event loop. Defaults to `false` for backward compatibility.
+    /// 启用后左键按压标题栏拖拽区不发射 `WindowCommand::StartDrag`，交由应用通过软件拖拽驱动窗口移动。
     pub software_drag: bool,
 }
 
@@ -932,9 +1128,11 @@ impl TitleBarDesc {
         Self {
             id: TITLE_BAR_DRAG_ID,
             title: title.into(),
+            subtitle: None,
             height: TITLE_BAR_HEIGHT,
-            is_maximized: false,
-            maximized_override: None,
+            maximized: None,
+            backdrop_mode: TitleBarBackdropMode::Auto,
+            caption_labels: WindowCaptionLabels::new(),
             show_minimize: true,
             show_maximize: true,
             show_close: true,
@@ -949,10 +1147,24 @@ impl TitleBarDesc {
         }
     }
 
-    /// 设置标题栏高度（逻辑像素）。
+    /// 设置副标题文本。
+    #[must_use]
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// 设置标题栏高度（逻辑像素，最小钳制至 `24.0`）。
     #[must_use]
     pub fn height(mut self, height: f32) -> Self {
         self.height = height.max(24.0);
+        self
+    }
+
+    /// 按预设高度档位设置标题栏高度。
+    #[must_use]
+    pub fn height_preset(mut self, preset: TitleBarHeight) -> Self {
+        self.height = preset.px();
         self
     }
 
@@ -960,6 +1172,32 @@ impl TitleBarDesc {
     #[must_use]
     pub fn with_fused_height(mut self, height: f32) -> Self {
         self.height = height.max(24.0);
+        self
+    }
+
+    /// 设置标题栏背景填充模式。
+    #[must_use]
+    pub fn backdrop_mode(mut self, mode: TitleBarBackdropMode) -> Self {
+        self.backdrop_mode = mode;
+        self
+    }
+
+    /// 便捷切换标题栏是否强制透明背景（`true` 映射为 [`TitleBarBackdropMode::Transparent`]，
+    /// `false` 映射为 [`TitleBarBackdropMode::SolidSurface`]）。
+    #[must_use]
+    pub fn transparent_background(mut self, transparent: bool) -> Self {
+        self.backdrop_mode = if transparent {
+            TitleBarBackdropMode::Transparent
+        } else {
+            TitleBarBackdropMode::SolidSurface
+        };
+        self
+    }
+
+    /// 覆盖窗口控制按钮无障碍文案集合。
+    #[must_use]
+    pub fn caption_labels(mut self, labels: WindowCaptionLabels) -> Self {
+        self.caption_labels = labels;
         self
     }
 
@@ -985,12 +1223,30 @@ impl TitleBarDesc {
         self
     }
 
-    /// 显式设置窗口最大化状态（影响按钮显示符号）。
+    /// 显式覆盖窗口最大化状态（传值后覆盖运行时 `ctx.window_maximized`）。
     #[must_use]
     pub fn maximized(mut self, maximized: bool) -> Self {
-        self.is_maximized = maximized;
-        self.maximized_override = Some(maximized);
+        self.maximized = Some(maximized);
         self
+    }
+
+    /// 解析当前生效的窗口最大化状态（`self.maximized` 为 `None` 时自动采用 `ctx_maximized`）。
+    #[must_use]
+    pub const fn resolve_maximized(&self, ctx_maximized: bool) -> bool {
+        match self.maximized {
+            Some(value) => value,
+            None => ctx_maximized,
+        }
+    }
+
+    /// 根据当前后景模式与窗口系统后景激活态解析标题栏是否应保持透明。
+    #[must_use]
+    pub const fn resolve_transparent(&self, backdrop_active: bool) -> bool {
+        match self.backdrop_mode {
+            TitleBarBackdropMode::Auto => backdrop_active,
+            TitleBarBackdropMode::Transparent => true,
+            TitleBarBackdropMode::SolidSurface => false,
+        }
     }
 
     /// 设置是否显示最小化按钮。
@@ -1042,7 +1298,7 @@ impl TitleBarDesc {
         self
     }
 
-    /// Enables or disables software-driven drag takeover on the title bar drag region.
+    /// 开关标题栏拖拽区的软件拖拽接管模式。
     #[must_use]
     pub fn software_drag(mut self, enabled: bool) -> Self {
         self.software_drag = enabled;
@@ -1063,8 +1319,9 @@ impl TitleBarDesc {
             .show_close(self.show_close)
             .minimize_id(self.minimize_id)
             .maximize_id(self.maximize_id)
-            .close_id(self.close_id);
-        if let Some(maximized) = self.maximized_override {
+            .close_id(self.close_id)
+            .labels(self.caption_labels);
+        if let Some(maximized) = self.maximized {
             buttons = buttons.maximized(maximized);
         }
         buttons
@@ -1074,10 +1331,8 @@ impl TitleBarDesc {
     #[must_use]
     pub fn with_caption_buttons(mut self, buttons: WindowCaptionButtons) -> Self {
         self.height = buttons.height;
-        self.maximized_override = buttons.maximized_override;
-        if let Some(maximized) = buttons.maximized_override {
-            self.is_maximized = maximized;
-        }
+        self.maximized = buttons.maximized_override;
+        self.caption_labels = buttons.labels;
         self.show_minimize = buttons.show_minimize;
         self.show_maximize = buttons.show_maximize;
         self.show_close = buttons.show_close;
@@ -1112,8 +1367,8 @@ mod tests {
             .show_minimize(false);
         assert_eq!(desc.title, "My App");
         assert_eq!(desc.height, 42.0);
-        assert!(desc.is_maximized);
-        assert_eq!(desc.maximized_override, Some(true));
+        assert_eq!(desc.maximized, Some(true));
+        assert!(desc.resolve_maximized(false));
         assert!(!desc.show_minimize);
         assert!(desc.show_maximize);
         assert!(desc.show_close);
@@ -1143,7 +1398,9 @@ mod tests {
     fn title_bar_desc_id_and_maximized_override_default_to_follow_context() {
         // 未显式调用 `.maximized()` 时保持 `None`，由 `ViewContext::window_maximized` 决定。
         let desc = TitleBarDesc::new("Multi");
-        assert_eq!(desc.maximized_override, None);
+        assert_eq!(desc.maximized, None);
+        assert!(desc.resolve_maximized(true));
+        assert!(!desc.resolve_maximized(false));
         // 多标题栏场景必须能用 `.id()` 隔离根容器键空间。
         let custom = desc.clone().id(0x1234_5678);
         assert_eq!(custom.id, 0x1234_5678);
@@ -1624,5 +1881,177 @@ mod tests {
         );
         let hit = out.hit.expect("drag region");
         assert_eq!(hit.node, custom_root);
+    }
+
+    #[test]
+    fn title_bar_height_presets_and_backdrop_mode_resolution() {
+        assert_eq!(TitleBarHeight::Compact.px(), TITLE_BAR_HEIGHT);
+        assert_eq!(TitleBarHeight::Tall.px(), TITLE_BAR_FUSED_HEIGHT);
+        assert_eq!(TitleBarHeight::Custom(40.0).px(), 40.0);
+        assert_eq!(TitleBarHeight::Custom(12.0).px(), 24.0);
+
+        let auto_desc = TitleBarDesc::new("Auto")
+            .subtitle("Preview")
+            .height_preset(TitleBarHeight::Tall);
+        assert_eq!(auto_desc.subtitle.as_deref(), Some("Preview"));
+        assert_eq!(auto_desc.height, TITLE_BAR_FUSED_HEIGHT);
+        assert_eq!(auto_desc.backdrop_mode, TitleBarBackdropMode::Auto);
+        assert!(auto_desc.resolve_transparent(true));
+        assert!(!auto_desc.resolve_transparent(false));
+
+        let forced_transparent = auto_desc.clone().transparent_background(true);
+        assert_eq!(
+            forced_transparent.backdrop_mode,
+            TitleBarBackdropMode::Transparent
+        );
+        assert!(forced_transparent.resolve_transparent(false));
+        assert!(forced_transparent.resolve_transparent(true));
+
+        let forced_solid = auto_desc.clone().transparent_background(false);
+        assert_eq!(
+            forced_solid.backdrop_mode,
+            TitleBarBackdropMode::SolidSurface
+        );
+        assert!(!forced_solid.resolve_transparent(false));
+        assert!(!forced_solid.resolve_transparent(true));
+
+        let explicit_mode = auto_desc.backdrop_mode(TitleBarBackdropMode::SolidSurface);
+        assert!(!explicit_mode.resolve_transparent(true));
+    }
+
+    #[test]
+    fn title_bar_desc_resolve_maximized_follows_context_or_explicit_override() {
+        let auto = TitleBarDesc::new("Auto");
+        assert_eq!(auto.maximized, None);
+        assert!(!auto.resolve_maximized(false));
+        assert!(auto.resolve_maximized(true));
+
+        let forced_true = TitleBarDesc::new("ForcedMax").maximized(true);
+        assert_eq!(forced_true.maximized, Some(true));
+        assert!(forced_true.resolve_maximized(false));
+        assert!(forced_true.resolve_maximized(true));
+
+        let forced_false = TitleBarDesc::new("ForcedNormal").maximized(false);
+        assert_eq!(forced_false.maximized, Some(false));
+        assert!(!forced_false.resolve_maximized(true));
+    }
+
+    #[test]
+    fn title_bar_chrome_falls_back_to_surface_when_header_bg_is_transparent_and_emits_a11y() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut font = text_ctx(&mut engine, &mut cache);
+        let rect = Rect::new(0.0, 0.0, 900.0, TITLE_BAR_HEIGHT);
+
+        // 标准深色主题中 HEADER_BG 的 alpha 为 0，非透明标题栏必须回退为 Token::SURFACE。
+        let theme_set = unbound_theme::ThemeSet::standard();
+        let dark_lut = ThemeLut::from_palette(theme_set.palette(unbound_theme::ThemeKind::Dark));
+        assert!(dark_lut.color(Token::HEADER_BG).a <= 0.001);
+        assert_eq!(
+            TitleBarChrome::resolve_solid_background_token(&dark_lut),
+            Token::SURFACE
+        );
+
+        let dark_chrome = TitleBarChrome::new(true).with_theme_lut(&dark_lut);
+        let dark_out =
+            dark_chrome.emit_laid_out(1, rect, ControlState::default(), &(), &mut font);
+        assert_eq!(
+            dark_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::SURFACE.raw())
+        );
+        assert_eq!(dark_out.primitives[0].opacity(), 1.0);
+
+        // 标题栏必须发射 Role::TitleBar 无障碍节点以便辅助技术与 Agent 发现。
+        let a11y = dark_out
+            .a11y
+            .as_ref()
+            .expect("TitleBarChrome must emit an accessibility node");
+        assert_eq!(a11y.role, Role::TitleBar);
+        assert_eq!(a11y.bounds, rect);
+
+        // 高对比度主题中 HEADER_BG 不透明（a > 0.001），保留 Token::HEADER_BG。
+        let hc_lut =
+            ThemeLut::from_palette(theme_set.palette(unbound_theme::ThemeKind::HighContrast));
+        assert!(hc_lut.color(Token::HEADER_BG).a > 0.001);
+        assert_eq!(
+            TitleBarChrome::resolve_solid_background_token(&hc_lut),
+            Token::HEADER_BG
+        );
+        let hc_chrome = TitleBarChrome::new(true).with_theme_lut(&hc_lut);
+        let hc_out = hc_chrome.emit_laid_out(1, rect, ControlState::default(), &(), &mut font);
+        assert_eq!(
+            hc_out.primitives[0].fill_token_or_uv,
+            u32::from(Token::HEADER_BG.raw())
+        );
+    }
+
+    #[test]
+    fn window_caption_button_supports_keyboard_focus_activation_and_localized_labels() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut font = text_ctx(&mut engine, &mut cache);
+        let rect = Rect::new(0.0, 0.0, TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_HEIGHT);
+
+        let labels = WindowCaptionLabels::new()
+            .minimize("Shrink window")
+            .maximize("Expand window")
+            .restore("Unmaximize window")
+            .close("Dismiss window");
+        let button = WindowCaptionButton::new(WindowCaptionKind::Close, TITLE_BAR_HEIGHT)
+            .labels(labels);
+
+        // 键盘 Enter / Space 激活应被消费；带 Alt 修饰的 Alt+Space 不得被吞掉。
+        let mut state = ();
+        assert!(button.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Enter"))
+        ));
+        assert!(button.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::KeyDown(unbound_input::KeyChord::named("Space"))
+        ));
+        let mut alt_space = unbound_input::KeyChord::named("Space");
+        alt_space.alt = true;
+        assert!(!button.reduce(&mut state, rect, &WidgetInputEvent::KeyDown(alt_space)));
+
+        // 无键盘焦点时：focusable 为 true、不绘制焦点环、无障碍节点含 Click/Focus 与自定义标签。
+        let idle = button.emit_laid_out(3, rect, ControlState::default(), &(), &mut font);
+        assert!(idle.focusable);
+        assert_eq!(idle.primitives.len(), 3);
+        let a11y = idle.a11y.as_ref().expect("caption button a11y");
+        assert_eq!(a11y.role, Role::Button);
+        assert_eq!(a11y.label, "Dismiss window");
+        assert!(a11y.focusable);
+        assert!(a11y.actions.contains(unbound_a11y::A11yAction::Click));
+        assert!(a11y.actions.contains(unbound_a11y::A11yAction::Focus));
+
+        // 键盘焦点可见（control.focused = true）时追加焦点环图元。
+        let kb_focused = button.emit_laid_out(
+            3,
+            rect,
+            ControlState {
+                focused: true,
+                ..ControlState::default()
+            },
+            &(),
+            &mut font,
+        );
+        assert_eq!(kb_focused.primitives.len(), 4);
+        assert_eq!(
+            kb_focused.primitives[3].border_token_or_tex,
+            u32::from(Token::FOCUS_RING.raw())
+        );
+        assert_eq!(kb_focused.primitives[3].opacity(), 1.0);
+
+        // TitleBarDesc 应将 caption_labels 透传至 WindowCaptionButtons。
+        let desc = TitleBarDesc::new("Localized").caption_labels(labels);
+        let caps = desc.caption_buttons(true);
+        assert_eq!(caps.labels, labels);
+        let btns = caps.buttons(true);
+        assert_eq!(btns[0].1.labels.minimize, "Shrink window");
+        assert_eq!(btns[1].1.labels.restore, "Unmaximize window");
+        assert_eq!(btns[2].1.labels.close, "Dismiss window");
     }
 }
