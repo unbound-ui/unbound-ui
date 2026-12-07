@@ -1951,12 +1951,9 @@ mod tests {
 
     #[test]
     fn apply_forwards_accent_transparency_and_wallpaper_events() {
-        let mut state = PlatformState::new(
-            Extent::new(800, 600),
-            1.0,
-            std::time::Duration::from_millis(16),
-            PresentSync::NoPresentWait,
-        );
+        let cfg = WindowConfig::default();
+        let mut state =
+            PlatformState::new(&cfg, Extent::new(800, 600), PresentWaitPolicy::Disabled);
         let now = Instant::now();
         let accent = PlatformEvent::SystemAccentChanged {
             color: [0x00, 0x78, 0xD4, 0xFF],
