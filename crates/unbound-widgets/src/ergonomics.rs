@@ -2557,9 +2557,11 @@ impl UiWidget for DescriptionsDesc {
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let m = text_ctx.measure_line(&self.title, 16.0, 600);
+        let cols = self.columns.max(1);
+        let data_rows = self.items.len().div_ceil(cols).max(1);
         Vec2::new(
             (m.x + 120.0).max(360.0),
-            (32.0 * (self.items.len().max(2) as f32) + 40.0).max(120.0),
+            DESCRIPTION_ROW_HEIGHT * (data_rows + 1) as f32,
         )
     }
 
@@ -2573,14 +2575,15 @@ impl UiWidget for DescriptionsDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        let row_h = DESCRIPTION_ROW_HEIGHT.min((rect.height() / 4.0).max(1.0));
+        let cols = desc.columns.max(1);
+        let row_h = DESCRIPTION_ROW_HEIGHT.min(rect.height().max(1.0));
         let title_r = Rect::new(
             rect.origin.x + 12.0,
             rect.origin.y,
             (rect.width() - 24.0).max(0.0),
             row_h,
         );
-        let mut glyphs = text_ctx.shape_line(
+        let mut glyphs = text_ctx.shape_line_ellipsized(
             &desc.title,
             title_r,
             13.5,
@@ -2588,16 +2591,24 @@ impl UiWidget for DescriptionsDesc {
             AlignX::Left,
             AlignY::Middle,
         );
-        for (idx, item) in desc.items.iter().take(3).enumerate() {
-            let y = rect.origin.y + (idx + 1) as f32 * row_h;
-            let key_r = Rect::new(rect.origin.x + 12.0, y, rect.width() * 0.4, row_h);
+        let col_w = (rect.width() / cols as f32).max(1.0);
+        for (idx, item) in desc.items.iter().enumerate() {
+            let row_idx = idx / cols;
+            let col_idx = idx % cols;
+            let y = rect.origin.y + (row_idx + 1) as f32 * row_h;
+            if y + row_h * 0.5 > rect.max().y {
+                break;
+            }
+            let cell_x = rect.origin.x + col_idx as f32 * col_w;
+            let key_w = (col_w * 0.36).max(16.0);
+            let key_r = Rect::new(cell_x + 12.0, y, (key_w - 16.0).max(0.0), row_h);
             let val_r = Rect::new(
-                rect.origin.x + rect.width() * 0.42,
+                cell_x + key_w + 4.0,
                 y,
-                (rect.width() * 0.58 - 12.0).max(0.0),
+                (col_w - key_w - 16.0).max(0.0),
                 row_h,
             );
-            glyphs.extend(text_ctx.shape_line(
+            glyphs.extend(text_ctx.shape_line_ellipsized(
                 &item.label,
                 key_r,
                 12.5,
@@ -2605,7 +2616,7 @@ impl UiWidget for DescriptionsDesc {
                 AlignX::Left,
                 AlignY::Middle,
             ));
-            glyphs.extend(text_ctx.shape_line(
+            glyphs.extend(text_ctx.shape_line_ellipsized(
                 &item.value,
                 val_r,
                 12.5,
@@ -2720,40 +2731,59 @@ impl UiWidget for TerminalViewDesc {
         let gutter_w = 40.0_f32.min(rect.width() * 0.25);
         let line_h = TERMINAL_LINE_HEIGHT.min((rect.height() - 8.0).max(4.0));
         let max_lines = ((rect.height() - 12.0) / line_h).floor().max(1.0) as usize;
-        let lines: Vec<&str> = if desc.lines.is_empty() {
-            vec![
-                "$ cargo test --workspace",
-                "test result: ok. 142 passed; 0 failed",
-            ]
-        } else {
-            desc.lines.iter().map(String::as_str).collect()
-        };
         let mut glyphs = Vec::new();
-        for (idx, line) in lines.into_iter().take(max_lines).enumerate() {
-            let y = rect.origin.y + 8.0 + idx as f32 * line_h;
-            let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
-            let txt_r = Rect::new(
-                rect.origin.x + gutter_w + 8.0,
-                y,
-                (rect.width() - gutter_w - 16.0).max(16.0),
-                line_h,
-            );
-            glyphs.extend(text_ctx.shape_line(
-                &format!("{}", idx + 1),
-                num_r,
-                12.0,
-                400,
-                AlignX::Right,
-                AlignY::Middle,
-            ));
-            glyphs.extend(text_ctx.shape_line(
-                line,
-                txt_r,
-                12.5,
-                400,
-                AlignX::Left,
-                AlignY::Middle,
-            ));
+        if desc.lines.is_empty() {
+            if let Some(placeholder) = desc.placeholder.as_deref() {
+                let txt_r = Rect::new(
+                    rect.origin.x + gutter_w + 8.0,
+                    rect.origin.y + 8.0,
+                    (rect.width() - gutter_w - 16.0).max(16.0),
+                    line_h,
+                );
+                glyphs.extend(text_ctx.shape_line_ellipsized(
+                    placeholder,
+                    txt_r,
+                    12.5,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+        } else {
+            let start_line = ((state.scroll_y.max(0.0) / line_h).floor() as usize)
+                .min(desc.lines.len().saturating_sub(1));
+            for (idx, line) in desc
+                .lines
+                .iter()
+                .skip(start_line)
+                .take(max_lines)
+                .enumerate()
+            {
+                let y = rect.origin.y + 8.0 + idx as f32 * line_h;
+                let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
+                let txt_r = Rect::new(
+                    rect.origin.x + gutter_w + 8.0,
+                    y,
+                    (rect.width() - gutter_w - 16.0).max(16.0),
+                    line_h,
+                );
+                glyphs.extend(text_ctx.shape_line(
+                    &format!("{}", start_line + idx + 1),
+                    num_r,
+                    12.0,
+                    400,
+                    AlignX::Right,
+                    AlignY::Middle,
+                ));
+                glyphs.extend(text_ctx.shape_line_ellipsized(
+                    line,
+                    txt_r,
+                    12.5,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
         }
         emit_terminal_view_with_glyphs(node, &desc, state, control, &glyphs)
     }

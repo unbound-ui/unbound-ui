@@ -114,16 +114,23 @@ pub fn emit_descriptions_with_glyphs(
         z,
     ));
 
-    // 2. 固定 3 行分隔线以维持固定形状（限制在容器高度内）
-    let row_h = DESCRIPTION_ROW_HEIGHT.min((rect.height() / 4.0).max(1.0));
-    for r_idx in 0..3 {
-        let y = (rect.origin.y + (r_idx + 1) as f32 * row_h).min(rect.max().y - 1.0);
+    // 2. 按实际条目数与列数动态绘制行分隔线（严格限制在容器高度内，绝不越界）
+    let cols = desc.columns.max(1);
+    let data_rows = desc.items.len().div_ceil(cols).max(1);
+    let max_visible_rows = ((rect.height() / DESCRIPTION_ROW_HEIGHT).floor() as usize).max(1);
+    let visible_dividers = data_rows.min(max_visible_rows.saturating_sub(1));
+    let row_h = DESCRIPTION_ROW_HEIGHT.min(rect.height().max(1.0));
+    for r_idx in 0..visible_dividers {
+        let y = rect.origin.y + (r_idx + 1) as f32 * row_h;
+        if y >= rect.max().y - 1.0 {
+            break;
+        }
         let line_rect = Rect::new(rect.origin.x, y, rect.width(), 1.0);
         out.primitives.push(surface(
             line_rect,
             0.0,
             Token::DIVIDER, // DividerStrokeColorDefault
-            z + 1 + r_idx as u16,
+            z + 1,
         ));
     }
 
