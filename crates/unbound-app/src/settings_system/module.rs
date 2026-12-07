@@ -642,7 +642,6 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
             items: vec![builtin_item(
                 module,
                 "language.locale",
-                None,
                 "Display language",
                 "显示语言",
                 "Select the language used for menus, labels, and formatting",

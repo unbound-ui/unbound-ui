@@ -13,6 +13,7 @@ pub mod app;
 pub mod canvas;
 pub mod layout;
 pub mod navigation;
+pub mod settings;
 pub mod text;
 
 pub use unbound_app::icon;
@@ -31,6 +32,16 @@ pub use navigation::{
     NavigationViewItem, NavigationViewItemHeader, NavigationViewItemSeparator,
     NavigationViewLayout, NavigationViewMenuItem, NavigationViewPaneDisplayMode,
     NavigationViewState,
+};
+pub use settings::{
+    AccentBrand, AccentMode, AppearanceSettings, BackdropPreferenceKind, BackgroundFit,
+    BackgroundMode, BackgroundSettings, BuiltinSettingsModule, DisplaySettings, FontSettings,
+    JsonSettingsStore, LanguageSettings, Locale, LocaleOption, MotionSettings, NoopSettingsHooks,
+    ReducedMotionMode, SettingsActionDecoder, SettingsCanvasView, SettingsEvent, SettingsItemMeta,
+    SettingsModuleDescriptor, SettingsModuleId, SettingsPreviewCardDesc, SettingsRegistry,
+    SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
+    SettingsViewConfig, SettingsViewState, ThemeModeToggleDesc, WIN11_ACCENT_PALETTE,
+    WIN11_SOLID_BACKGROUND_PALETTE, apply_event, compute_readability_scrim,
 };
 pub use text::TextSystem;
 pub use unbound_app::icon::AppIcon;

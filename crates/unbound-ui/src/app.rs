@@ -89,33 +89,23 @@ impl BackdropPreference {
     }
 }
 
-/// 应用主题偏好。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ThemePreference {
-    /// 自动跟随操作系统深色 / 浅色主题（默认值；动态响应 `PlatformEvent::ThemeChanged`）。
-    #[default]
-    System,
-    /// 固定深色主题。
-    Dark,
-    /// 固定浅色主题。
-    Light,
-    /// 固定高对比度主题。
-    HighContrast,
-}
+/// 统一复用 `unbound-theme` 三态主题偏好（零兼容壳）。
+pub use unbound_theme::ThemePreference;
 
-impl ThemePreference {
-    /// 根据系统当前深浅色探测结果与兜底主题解析生效的 [`ThemeKind`]。
-    #[must_use]
-    pub const fn resolve(self, system_dark: Option<bool>, fallback: ThemeKind) -> ThemeKind {
-        match self {
-            Self::System => match system_dark {
-                Some(true) => ThemeKind::Dark,
-                Some(false) => ThemeKind::Light,
-                None => fallback,
-            },
-            Self::Dark => ThemeKind::Dark,
-            Self::Light => ThemeKind::Light,
-            Self::HighContrast => ThemeKind::HighContrast,
+/// 结合系统深浅色探测结果与回退主题解析生效的 [`ThemeKind`]。
+#[must_use]
+const fn resolve_theme_preference(
+    preference: ThemePreference,
+    system_dark: Option<bool>,
+    fallback: ThemeKind,
+) -> ThemeKind {
+    match preference {
+        ThemePreference::System => match system_dark {
+            Some(dark) => preference.resolve(dark),
+            None => fallback,
+        },
+        ThemePreference::Dark | ThemePreference::Light | ThemePreference::HighContrast => {
+            preference.resolve(false)
         }
     }
 }
@@ -1497,9 +1487,11 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 /// 窗口创建失败或 Vulkan 渲染后端初始化失败时返回人类可读错误说明。
 pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
     let resolved_icon = config.icon.unwrap_or_else(AppIcon::framework_default);
-    let resolved_theme = config
-        .theme_preference
-        .resolve(system_prefers_dark_mode(), config.initial_theme);
+    let resolved_theme = resolve_theme_preference(
+        config.theme_preference,
+        system_prefers_dark_mode(),
+        config.initial_theme,
+    );
     let wants_backdrop = config.backdrop.to_window_backdrop();
 
     let win_cfg = WindowConfig {
@@ -1641,21 +1633,23 @@ mod tests {
     #[test]
     fn theme_preference_resolves_system_and_explicit_modes() {
         assert_eq!(
-            ThemePreference::System.resolve(Some(true), ThemeKind::Light),
+            resolve_theme_preference(ThemePreference::System, Some(true), ThemeKind::Light),
             ThemeKind::Dark
         );
         assert_eq!(
-            ThemePreference::System.resolve(Some(false), ThemeKind::Dark),
+            resolve_theme_preference(ThemePreference::System, Some(false), ThemeKind::Dark),
             ThemeKind::Light
         );
         assert_eq!(
-            ThemePreference::System.resolve(None, ThemeKind::Dark),
+            resolve_theme_preference(ThemePreference::System, None, ThemeKind::Dark),
             ThemeKind::Dark
         );
         assert_eq!(
-            ThemePreference::Light.resolve(Some(true), ThemeKind::Dark),
+            resolve_theme_preference(ThemePreference::Light, Some(true), ThemeKind::Dark),
             ThemeKind::Light
         );
+        assert_eq!(ThemePreference::System.resolve(true), ThemeKind::Dark);
+        assert_eq!(ThemePreference::System.resolve(false), ThemeKind::Light);
     }
 
     #[test]

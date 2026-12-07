@@ -217,10 +217,14 @@ pub use settings::{
 pub use settings_system::{
     AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule,
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB,
-    DEFAULT_LOCALE_TAG, DisplaySettings, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
-    NAV_SCROLL_PERSIST_KEY, SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor,
-    SettingsModuleId, SettingsRegistry, SettingsSearchHit, SettingsSearchIndex, SettingsState,
-    SettingsStrings, SettingsViewState, apply_event,
+    DEFAULT_LOCALE_TAG, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH,
+    DisplaySettings, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
+    NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SETTINGS_ACCENT_HEX_INPUT_KEY,
+    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SettingsActionDecoder, SettingsEvent,
+    SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
+    SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
+    SettingsViewConfig, SettingsViewState, apply_event, decode_action_key, encode_action_key,
+    format_hex_rgb, parse_hex_rgb, render_settings_view,
 };
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use telemetry::{
