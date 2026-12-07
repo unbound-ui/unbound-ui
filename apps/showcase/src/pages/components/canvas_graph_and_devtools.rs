@@ -604,7 +604,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::Minimap => {
             let state = ctx.canvas.control_state(node, false, selected);
-            let (cam_x, cam_y) = match ctx.state.sandbox.selected_indices.get(&(id as u8)).copied() {
+            let (cam_x, cam_y) = match ctx.state.sandbox.selected_indices.get(&(id as u8)).copied()
+            {
                 Some(anchor_idx) => match anchor_idx % 5 {
                     1 => (560.0_f32, 60.0_f32),
                     2 => (560.0_f32, 660.0_f32),
@@ -1286,7 +1287,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             };
             let wireframe = ctx.state.sandbox.get_toggle(id);
             let shade_label = if wireframe { "Wireframe" } else { "Shaded" };
-            let eff_border_w = if wireframe { border_w.max(2.0) } else { border_w };
+            let eff_border_w = if wireframe {
+                border_w.max(2.0)
+            } else {
+                border_w
+            };
             let eff_border_tok = if wireframe {
                 Token::PRIMARY
             } else {

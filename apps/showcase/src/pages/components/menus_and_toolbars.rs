@@ -1574,9 +1574,9 @@ fn render_split_menu_flyout_item(
         20.0,
     );
     if fb_r.max().y <= stage.max().y {
-        let (fq, _) =
-            ctx.canvas
-                .layout_text(&feedback, fb_r, 11.5, AlignX::Start, AlignY::Center);
+        let (fq, _) = ctx
+            .canvas
+            .layout_text(&feedback, fb_r, 11.5, AlignX::Start, AlignY::Center);
         unbound_widgets::primitive::glyphs(
             &fq,
             if submenu_open {
@@ -1654,9 +1654,10 @@ fn render_tabbed_command_bar(
         selected: selected_border,
         ..base_state
     };
-    let mut out = emit_tabbed_command_bar_with_shaper(node, &desc, control, |text, origin, size| {
-        ctx.canvas.shape(text, origin, size)
-    });
+    let mut out =
+        emit_tabbed_command_bar_with_shaper(node, &desc, control, |text, origin, size| {
+            ctx.canvas.shape(text, origin, size)
+        });
     let tab_w = (tcb_r.size.x / 3.0).max(40.0);
     for tab_idx in 0..3 {
         let tab_r = Rect::new(

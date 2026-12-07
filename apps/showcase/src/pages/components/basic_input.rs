@@ -1189,7 +1189,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     let sw_node = ctx.part(10 + sw_idx as u16);
                     let sw_desc = ColorSwatchDesc::new(sw_r, Token::accent_swatch(sw_idx), sw_hex)
                         .selected(sw_idx == color_idx);
-                    let sw_ctrl = ctx.canvas.control_state(sw_node, disabled, sw_idx == color_idx);
+                    let sw_ctrl = ctx
+                        .canvas
+                        .control_state(sw_node, disabled, sw_idx == color_idx);
                     let sw_out = emit_color_swatch(sw_node, &sw_desc, sw_ctrl);
                     ctx.canvas.widget_output(id, sw_node, &sw_out);
                 }

@@ -1538,9 +1538,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 },
                 desc.z + 5,
             );
-            out.sub_hits.push(HitRegion::new(ctx.part(10), 0, 0, skip_r));
-            out.sub_hits.push(HitRegion::new(ctx.part(11), 0, 0, prev_r));
-            out.sub_hits.push(HitRegion::new(ctx.part(12), 0, 0, next_r));
+            out.sub_hits
+                .push(HitRegion::new(ctx.part(10), 0, 0, skip_r));
+            out.sub_hits
+                .push(HitRegion::new(ctx.part(11), 0, 0, prev_r));
+            out.sub_hits
+                .push(HitRegion::new(ctx.part(12), 0, 0, next_r));
             if out.hit.is_none() {
                 out.hit = Some(HitRegion::new(node, 0, 0, tr_r));
             }
