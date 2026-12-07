@@ -409,8 +409,20 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
     match id {
         WidgetCatalogId::NodeGraph => {
-            let sel_mode = ctx.knob(0).round().max(0.0) as usize;
-            let active_wire = ctx.knob_on(1);
+            let sel_mode = ctx
+                .state
+                .sandbox
+                .selected_indices
+                .get(&(id as u8))
+                .copied()
+                .unwrap_or_else(|| ctx.knob(0).round().max(0.0) as usize);
+            let active_wire = ctx
+                .state
+                .sandbox
+                .toggles
+                .get(&(id as u8))
+                .copied()
+                .unwrap_or_else(|| ctx.knob_on(1));
             let flow_pin = ctx.knob_on(2);
 
             let node_w = ((stage.size.x - 110.0) * 0.5).clamp(132.0, 200.0);
@@ -592,8 +604,17 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::Minimap => {
             let state = ctx.canvas.control_state(node, false, selected);
-            let cam_x = ctx.knob(0).clamp(0.0, 620.0);
-            let cam_y = ctx.knob(1).clamp(0.0, 720.0);
+            let (cam_x, cam_y) = match ctx.state.sandbox.selected_indices.get(&(id as u8)).copied()
+            {
+                Some(anchor_idx) => match anchor_idx % 5 {
+                    1 => (560.0_f32, 60.0_f32),
+                    2 => (560.0_f32, 660.0_f32),
+                    3 => (60.0_f32, 660.0_f32),
+                    4 => (310.0_f32, 360.0_f32),
+                    _ => (60.0_f32, 60.0_f32),
+                },
+                None => (ctx.knob(0).clamp(0.0, 620.0), ctx.knob(1).clamp(0.0, 720.0)),
+            };
             let mm_w = stage.size.x.min(340.0);
             let mm_h = stage.size.y.min(220.0);
             let mm_rect = Rect::new(
@@ -630,7 +651,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 },
             ];
             let mut mm_state = MinimapState::new();
-            if ctx.knob_on(2) {
+            if ctx.knob_on(2) || ctx.state.sandbox.selected_indices.contains_key(&(id as u8)) {
                 mm_state.begin();
             }
             let (mut out, hit) = emit_minimap(node, &desc, &items, &mm_state, state);
@@ -642,12 +663,26 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::Gizmo => {
             let state = ctx.canvas.control_state(node, false, selected);
-            let rot_deg = ctx.knob(0);
+            let gizmo_mode = ctx.state.sandbox.get_selected(id) % 3;
+            let mode_label = match gizmo_mode {
+                1 => "Rotate",
+                2 => "Scale",
+                _ => "Translate",
+            };
+            let base_rot = ctx.knob(0);
+            let rot_deg = if gizmo_mode == 1 && base_rot.abs() < 1.0 {
+                15.0
+            } else {
+                base_rot
+            };
             let show_size = ctx.knob_on(1);
             let zoom = ctx.knob(2).max(0.5);
+            let scale_mul = if gizmo_mode == 2 { 1.12 } else { 1.0 };
             let gizmo_bounds = if stage.size.x > 160.0 && stage.size.y > 140.0 {
-                let box_w = (stage.size.x - 140.0).clamp(110.0, 176.0);
-                let box_h = (stage.size.y - 120.0).clamp(64.0, 108.0);
+                let box_w = ((stage.size.x - 140.0).clamp(110.0, 176.0) * scale_mul)
+                    .min(stage.size.x - 48.0);
+                let box_h = ((stage.size.y - 120.0).clamp(64.0, 108.0) * scale_mul)
+                    .min(stage.size.y - 48.0);
                 Rect::new(
                     stage.center().x - box_w * 0.5,
                     stage.center().y - box_h * 0.5 - 6.0,
@@ -661,8 +696,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             if !show_size {
                 desc = desc.without_size();
             }
-            let bubble_text = format!("{:.0} x {:.0}", gizmo_bounds.width(), gizmo_bounds.height());
-            let bubble_r = desc.size_bubble_rect(96.0);
+            let bubble_text = format!(
+                "{mode_label} · {:.0} x {:.0}",
+                gizmo_bounds.width(),
+                gizmo_bounds.height()
+            );
+            let bubble_r = desc.size_bubble_rect(144.0);
             let (glyphs, _) = ctx.canvas.layout_text(
                 &bubble_text,
                 bubble_r,
@@ -1240,25 +1279,53 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 vp_w,
                 vp_h,
             );
+            let step = ctx.state.sandbox.get_selected(id) % 6;
+            let cam_label = match step % 3 {
+                1 => "Front",
+                2 => "Top",
+                _ => "Perspective",
+            };
+            let wireframe = ctx.state.sandbox.get_toggle(id);
+            let shade_label = if wireframe { "Wireframe" } else { "Shaded" };
+            let eff_border_w = if wireframe {
+                border_w.max(2.0)
+            } else {
+                border_w
+            };
+            let eff_border_tok = if wireframe {
+                Token::PRIMARY
+            } else {
+                Token::OUTLINE
+            };
             let desc = Viewport3DDesc::new(ViewportId::new(1))
                 .with_size(vp_rect.size)
                 .with_opacity(opacity)
-                .with_border(border_w, Token::OUTLINE)
+                .with_border(eff_border_w, eff_border_tok)
                 .with_interactive(interactive)
                 .with_alt("3D viewport");
             let mut out = emit_viewport_3d(node, vp_rect, &desc, state);
+            if out.hit.is_none() {
+                out.hit = Some(HitRegion::new(node, 0, 0, vp_rect));
+            }
             let mode = if interactive {
                 "Orbit / Pan / Zoom"
             } else {
                 "Static"
             };
-            let label = format!("Viewport3D · {:.0}% · {mode}", opacity * 100.0);
+            let label = format!(
+                "Viewport3D · {cam_label} · {shade_label} · {:.0}% · {mode}",
+                opacity * 100.0
+            );
             let (g, _) =
                 ctx.canvas
                     .layout_text(&label, vp_rect, 12.5, AlignX::Center, AlignY::Center);
             push_glyphs(
                 &g,
-                Token::TEXT_SECONDARY,
+                if wireframe {
+                    Token::PRIMARY
+                } else {
+                    Token::TEXT_SECONDARY
+                },
                 desc.z + 2,
                 &mut out.primitives,
                 &mut out.payloads,
@@ -1299,11 +1366,23 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             if disabled {
                 state.phase = PointerPhase::Idle;
             }
-            let tool_idx = (ctx.knob(0).round().max(0.0) as usize).min(2);
-            let label = match tool_idx {
+            let tool_idx = ctx
+                .state
+                .sandbox
+                .selected_indices
+                .get(&(id as u8))
+                .copied()
+                .map_or_else(|| (ctx.knob(0).round().max(0.0) as usize).min(2), |i| i % 3);
+            let strokes = ctx.state.sandbox.get_clicks(id);
+            let tool_name = match tool_idx {
                 1 => "Highlighter",
                 2 => "Eraser",
                 _ => "Ink Pen",
+            };
+            let label = if strokes > 0 {
+                format!("{tool_name} · {strokes} strokes")
+            } else {
+                tool_name.to_owned()
             };
             let ink_w = stage.size.x.min(520.0);
             let ink_h = stage.size.y.clamp(160.0, 248.0);
@@ -1314,9 +1393,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 ink_h,
             );
             let desc = InkCanvasDesc::new(ink_rect, label).with_active_tool(tool_idx);
-            let out = emit_ink_canvas_with_shaper(node, &desc, state, |txt, org, sz| {
+            let mut out = emit_ink_canvas_with_shaper(node, &desc, state, |txt, org, sz| {
                 ctx.canvas.shape(txt, org, sz)
             });
+            if out.hit.is_none() {
+                out.hit = Some(HitRegion::new(node, 0, 0, ink_rect));
+            }
             ctx.canvas.widget_output(id, node, &out);
         }
 

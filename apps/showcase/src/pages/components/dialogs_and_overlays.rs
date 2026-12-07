@@ -1405,7 +1405,13 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             );
         }
         WidgetCatalogId::Tour => {
-            let step_idx = knob_index(ctx, 0) % 3;
+            let step_idx = ctx
+                .state
+                .sandbox
+                .selected_indices
+                .get(&(id as u8))
+                .copied()
+                .map_or_else(|| knob_index(ctx, 0) % 3, |i| i % 3);
             let disabled = ctx.knob_on(1);
             let state = ctx.canvas.control_state(node, disabled, selected);
             let step_header = format!("Step {} / 3", step_idx + 1);
@@ -1532,6 +1538,15 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 },
                 desc.z + 5,
             );
+            out.sub_hits
+                .push(HitRegion::new(ctx.part(10), 0, 0, skip_r));
+            out.sub_hits
+                .push(HitRegion::new(ctx.part(11), 0, 0, prev_r));
+            out.sub_hits
+                .push(HitRegion::new(ctx.part(12), 0, 0, next_r));
+            if out.hit.is_none() {
+                out.hit = Some(HitRegion::new(node, 0, 0, tr_r));
+            }
             ctx.canvas.widget_output(id, node, &out);
         }
         WidgetCatalogId::NotificationCenter => {
@@ -1565,16 +1580,31 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     read: false,
                 },
             ];
-            let items: Vec<NotificationItem> = all_items
-                .into_iter()
-                .filter(|item| match filter_idx {
-                    1 => !item.read,
-                    2 => item.severity == Severity::Error,
-                    _ => true,
-                })
-                .collect();
+            let nc_mode = ctx.state.sandbox.get_selected(id) % 3;
+            let items: Vec<NotificationItem> = if nc_mode == 2 {
+                Vec::new()
+            } else {
+                all_items
+                    .into_iter()
+                    .map(|mut item| {
+                        if nc_mode == 1 {
+                            item.read = true;
+                        }
+                        item
+                    })
+                    .filter(|item| match filter_idx {
+                        1 => !item.read,
+                        2 => item.severity == Severity::Error,
+                        _ => true,
+                    })
+                    .collect()
+            };
             let unread = items.iter().filter(|it| !it.read).count();
-            let status = format!("{} items • {} unread", items.len(), unread);
+            let status = match nc_mode {
+                1 => format!("{} items • 0 unread (All Read)", items.len()),
+                2 => "0 items • 0 unread (Cleared — click to restore)".to_owned(),
+                _ => format!("{} items • {} unread", items.len(), unread),
+            };
             draw_stage_header(ctx, id, Some(&status));
 
             let nc_w = stage.size.x.min(440.0);
@@ -1590,7 +1620,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 let mut text_ctx = ctx.canvas.text_ctx(1);
                 desc.shape_item_glyphs(&mut text_ctx, 12.5, 400)
             };
-            let out = emit_notification_center(node, &desc, state, &glyphs);
+            let mut out = emit_notification_center(node, &desc, state, &glyphs);
+            if out.hit.is_none() {
+                out.hit = Some(HitRegion::new(node, 0, 0, nc_r));
+            }
             ctx.canvas.widget_output(id, node, &out);
         }
         WidgetCatalogId::Overlay => {

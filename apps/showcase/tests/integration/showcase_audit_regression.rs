@@ -627,3 +627,310 @@ fn gallery_app_routes_component_card_standalone_launch_button() {
         vec![StandaloneDemoKind::Docking]
     );
 }
+
+#[test]
+fn targeted_21_high_value_controls_have_real_interaction() {
+    let stage = Rect::new(0.0, 0.0, 480.0, 260.0);
+    let mut sandbox = ComponentSandboxState::default();
+
+    // 1. NodeGraph: 循环切换选中节点并同步激活连线高亮。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::NodeGraph,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        1,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::NodeGraph), 1);
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::NodeGraph,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        1,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::NodeGraph), 2);
+    assert!(sandbox.get_toggle(WidgetCatalogId::NodeGraph));
+
+    // 2. Minimap: 切换视口框锚定区域（4 象限 + 中心）。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Minimap,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        1,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::Minimap), 1);
+
+    // 3. Gizmo: 循环切换 Translate / Rotate / Scale 操纵轴模式。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Gizmo,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        1,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::Gizmo), 1);
+
+    // 4. Viewport3D: 切换预设机位与线框/着色模式。
+    for _ in 0..3 {
+        assert!(reduce_showcase_component(
+            WidgetCatalogId::Viewport3D,
+            &mut sandbox,
+            Some(stage.center()),
+            Some(stage),
+            1,
+        ));
+    }
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::Viewport3D), 3);
+    assert!(sandbox.get_toggle(WidgetCatalogId::Viewport3D));
+
+    // 5. InkCanvas: 切换笔刷工具并更新笔画预览计数。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::InkCanvas,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        1,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::InkCanvas), 1);
+    assert_eq!(sandbox.get_clicks(WidgetCatalogId::InkCanvas), 1);
+
+    // 6. MapControl: 切换选中地标点与缩放档位。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::MapControl,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        1,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::MapControl), 1);
+    assert_eq!(sandbox.get_clicks(WidgetCatalogId::MapControl), 1);
+
+    // 7. MediaTransportControls: 切换播放/暂停、静音状态并更新进度。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::MediaTransportControls,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        1,
+    ));
+    assert!(sandbox.get_toggle(WidgetCatalogId::MediaTransportControls));
+    assert!(
+        sandbox
+            .slider_values
+            .get(&(WidgetCatalogId::MediaTransportControls as u8))
+            .is_some_and(|&v| v > 35.0)
+    );
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::MediaTransportControls,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        11,
+    ));
+    assert_eq!(
+        sandbox.get_selected(WidgetCatalogId::MediaTransportControls),
+        1
+    );
+
+    // 8. MediaPlayerElement: 切换播放/暂停态并步进进度。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::MediaPlayerElement,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        1,
+    ));
+    assert!(sandbox.get_toggle(WidgetCatalogId::MediaPlayerElement));
+
+    // 9. ScrollViewer: 切换滚动偏移位置（Top / Mid / Bottom）。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::ScrollViewer,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        1,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::ScrollViewer), 1);
+    assert_eq!(
+        sandbox
+            .slider_values
+            .get(&(WidgetCatalogId::ScrollViewer as u8))
+            .copied(),
+        Some(50.0)
+    );
+
+    // 10. AnnotatedScrollBar: 切换高亮章节并同步滚动位置。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::AnnotatedScrollBar,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        12,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::AnnotatedScrollBar), 2);
+    assert_eq!(
+        sandbox
+            .slider_values
+            .get(&(WidgetCatalogId::AnnotatedScrollBar as u8))
+            .copied(),
+        Some(50.0)
+    );
+
+    // 11. CommandPalette: 选中/执行命令并切换展开状态。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::CommandPalette,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        12,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::CommandPalette), 2);
+    assert_eq!(sandbox.get_clicks(WidgetCatalogId::CommandPalette), 1);
+
+    // 12. CommandBarFlyout: 触发动作项并切换溢出菜单展开状态。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::CommandBarFlyout,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        11,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::CommandBarFlyout), 1);
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::CommandBarFlyout,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        20,
+    ));
+    assert!(sandbox.get_toggle(WidgetCatalogId::CommandBarFlyout));
+
+    // 13. SplitMenuFlyoutItem: 区分主动作触发与子菜单展开状态。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::SplitMenuFlyoutItem,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        10,
+    ));
+    assert_eq!(sandbox.get_clicks(WidgetCatalogId::SplitMenuFlyoutItem), 1);
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::SplitMenuFlyoutItem,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        11,
+    ));
+    assert!(sandbox.get_toggle(WidgetCatalogId::SplitMenuFlyoutItem));
+
+    // 14. TabbedCommandBar: 切换顶部命令标签页。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::TabbedCommandBar,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        12,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::TabbedCommandBar), 2);
+
+    // 15. StepBarWizard: 推进向导当前步骤（0..=3）。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::StepBarWizard,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        1,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::StepBarWizard), 1);
+
+    // 16. Tour: 推进引导卡片步骤与重置。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Tour,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        12,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::Tour), 1);
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Tour,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        10,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::Tour), 0);
+
+    // 17. ExcelColumnFilterTable: 切换排序方向与列筛选激活态。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::ExcelColumnFilterTable,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        10,
+    ));
+    assert_eq!(
+        sandbox.get_selected(WidgetCatalogId::ExcelColumnFilterTable),
+        1
+    );
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::ExcelColumnFilterTable,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        11,
+    ));
+    assert!(sandbox.get_toggle(WidgetCatalogId::ExcelColumnFilterTable));
+
+    // 18. PropertyGrid: 切换选中属性行并翻转布尔属性值。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::PropertyGrid,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        13,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::PropertyGrid), 3);
+    assert!(sandbox.get_toggle(WidgetCatalogId::PropertyGrid));
+
+    // 19. ColorPickerButton: 切换预设色板与色值索引。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::ColorPickerButton,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        1,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::ColorPickerButton), 1);
+    assert!(sandbox.get_toggle(WidgetCatalogId::ColorPickerButton));
+
+    // 20. Eyedropper: 切换取色采样点。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::Eyedropper,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        1,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::Eyedropper), 1);
+
+    // 21. NotificationCenter: 标记已读 / 清空 / 恢复示例通知。
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::NotificationCenter,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        1,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::NotificationCenter), 1);
+    assert!(reduce_showcase_component(
+        WidgetCatalogId::NotificationCenter,
+        &mut sandbox,
+        Some(stage.center()),
+        Some(stage),
+        1,
+    ));
+    assert_eq!(sandbox.get_selected(WidgetCatalogId::NotificationCenter), 2);
+}

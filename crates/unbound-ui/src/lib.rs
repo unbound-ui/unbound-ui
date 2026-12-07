@@ -8,6 +8,9 @@
 //! - [`NavigationShell`]：开箱即用的 Win11 透明云母导航轨 + 右侧圆角内容区高层壳层；
 //! - [`UiCanvas`] + [`TextSystem`]：开箱即用的圆角矩形、图像、文本塑形与 `unbound-widgets` 渲染；
 //! - [`unbound_headless`] / [`unbound_theme`] / [`unbound_widgets`] 重导出。
+//!
+//! 如需多标签、垂直标签栏、分屏停靠与命名工作空间，请直接使用 `unbound-app` 的
+//! `WorkspaceWindowShell` + `WorkspaceDelegate` + `MultiWindowCoordinator`。
 
 pub mod app;
 pub mod canvas;
@@ -25,7 +28,7 @@ pub use app::{
     AppConfig, AppContext, BackdropPreference, CONTROL_ACTION_COMMAND, CONTROL_INDICATOR_TTL,
     CONTROL_INSPECT_COMMAND, CommandRisk, ControlCommandSpec, ControlPlanePolicy,
     ControlPlaneTransport, CustomControlInfo, DEFAULT_TITLE_BAR_HEIGHT, ThemePreference,
-    TitleBarConfig, TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle, WorkspaceConfig,
+    TitleBarConfig, TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle,
     collect_app_control_commands, dispatch_app_control_command, hit_test_title_bar,
     is_control_indicator_visible, run_app,
 };
