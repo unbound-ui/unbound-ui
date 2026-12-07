@@ -3226,8 +3226,10 @@ mod tests {
 
     #[test]
     fn vram_telemetry_clamps_heap_budget_and_reports_availability() {
-        let mut props = vk::PhysicalDeviceMemoryProperties::default();
-        props.memory_heap_count = 2;
+        let mut props = vk::PhysicalDeviceMemoryProperties {
+            memory_heap_count: 2,
+            ..Default::default()
+        };
         props.memory_heaps[0] = vk::MemoryHeap {
             size: 4 * 1024 * 1024 * 1024,
             flags: vk::MemoryHeapFlags::DEVICE_LOCAL,
