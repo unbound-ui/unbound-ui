@@ -19,7 +19,7 @@ use unbound_app::{
 use unbound_gpu::atlas::{AtlasKind, AtlasUpload};
 use unbound_icons::{FluentIcon, IconAtlasFormat};
 use unbound_input::{CursorKind, HitRegion, PointerButton};
-use unbound_math::{Rect, Vec2};
+use unbound_math::Rect;
 use unbound_platform::WindowConfig;
 use unbound_theme::ThemeKind;
 use unbound_workspace::{
@@ -1146,7 +1146,7 @@ impl StandaloneDemoApp {
 
     fn rebuild_scene(&mut self, viewport: (f32, f32), view: &ViewBuilder<'_>) {
         self.last_viewport = viewport;
-        let mut labels = self.labels.take().unwrap_or_else(Labels::new);
+        let mut labels = self.labels.take().unwrap_or_default();
         labels.set_raster_scale(self.effective_scale);
         labels.begin_icon_frame();
         let pal = palette();
@@ -2338,28 +2338,26 @@ impl Application for StandaloneDemoApp {
             } => {
                 if self.kind == StandaloneDemoKind::Workbench && modifiers.ctrl {
                     match key {
-                        AppKey::Character('z' | 'Z') | AppKey::Undo => {
-                            if self.workspace.undo_topology().is_ok() {
-                                self.complete_step(3);
-                                self.push_log("Shortcut: Topology Undo");
-                                dirty = DirtyFlags::LAYOUT;
-                            }
+                        AppKey::Character('z' | 'Z') | AppKey::Undo
+                            if self.workspace.undo_topology().is_ok() =>
+                        {
+                            self.complete_step(3);
+                            self.push_log("Shortcut: Topology Undo");
+                            dirty = DirtyFlags::LAYOUT;
                         }
-                        AppKey::Character('y' | 'Y') | AppKey::Redo => {
-                            if self.workspace.redo_topology().is_ok() {
-                                self.complete_step(3);
-                                self.push_log("Shortcut: Topology Redo");
-                                dirty = DirtyFlags::LAYOUT;
-                            }
+                        AppKey::Character('y' | 'Y') | AppKey::Redo
+                            if self.workspace.redo_topology().is_ok() =>
+                        {
+                            self.complete_step(3);
+                            self.push_log("Shortcut: Topology Redo");
+                            dirty = DirtyFlags::LAYOUT;
                         }
                         _ => {}
                     }
                 }
             }
-            AppEvent::Tick { .. } => {
-                if self.poll_hub_sync() {
-                    dirty = DirtyFlags::LAYOUT;
-                }
+            AppEvent::Tick { .. } if self.poll_hub_sync() => {
+                dirty = DirtyFlags::LAYOUT;
             }
             _ => {}
         }
