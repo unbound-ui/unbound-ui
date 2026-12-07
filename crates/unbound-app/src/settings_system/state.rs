@@ -100,6 +100,25 @@ pub enum BackdropPreferenceKind {
     None,
 }
 
+impl BackdropPreferenceKind {
+    /// 结合全局透明开关解析对应的平台窗口后景材质。
+    #[must_use]
+    pub const fn to_window_backdrop(
+        self,
+        transparency_enabled: bool,
+    ) -> unbound_platform::WindowBackdropMaterial {
+        if !transparency_enabled {
+            return unbound_platform::WindowBackdropMaterial::None;
+        }
+        match self {
+            Self::Mica => unbound_platform::WindowBackdropMaterial::Mica,
+            Self::Tabbed => unbound_platform::WindowBackdropMaterial::Tabbed,
+            Self::Acrylic => unbound_platform::WindowBackdropMaterial::Acrylic,
+            Self::None => unbound_platform::WindowBackdropMaterial::None,
+        }
+    }
+}
+
 /// 外观与主题设置。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

@@ -46,6 +46,60 @@ const OVERFLOW_ITEM_INSET_Y: f32 = 2.0;
 /// 溢出菜单弹出浮层的 Portal Z 基准（高于 `PORTAL_Z_BASE` 与下拉框浮层）。
 const OVERFLOW_POPUP_Z: i32 = 1260;
 
+/// `ViewBuilder::settings_expander` 展开/收起过渡时长（秒，对齐 Win11 180ms 规范）。
+const SETTINGS_EXPANDER_ANIM_DURATION_S: f32 = 0.18;
+
+/// `ViewBuilder::settings_expander` 运行时展开/收起动画状态（存储于 `WidgetStateStore`）。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SettingsExpanderAnimState {
+    /// 目标展开状态。
+    pub(crate) target_expanded: bool,
+    /// 线性归一化进度 `[0.0, 1.0]`。
+    pub(crate) linear_progress: f32,
+    /// 缓动后的视觉展开进度 `[0.0, 1.0]`。
+    pub(crate) progress: f32,
+    /// 最近一帧测得的内容区自然高度（用于平滑裁切过渡）。
+    pub(crate) measured_body_height: f32,
+}
+
+impl SettingsExpanderAnimState {
+    #[must_use]
+    pub(crate) fn new(expanded: bool) -> Self {
+        let initial = if expanded { 1.0 } else { 0.0 };
+        Self {
+            target_expanded: expanded,
+            linear_progress: initial,
+            progress: initial,
+            measured_body_height: 0.0,
+        }
+    }
+
+    /// 按帧步长与全局 [`unbound_anim::MotionPolicy`] 推进展开/收起进度；返回视觉进度是否变化。
+    pub(crate) fn step(&mut self, dt: f32, policy: unbound_anim::MotionPolicy) -> bool {
+        let target = if self.target_expanded {
+            1.0_f32
+        } else {
+            0.0_f32
+        };
+        let prev = self.progress;
+        if policy.reduced_motion || policy.speed_scale <= 0.0 {
+            self.linear_progress = target;
+            self.progress = target;
+            return (self.progress - prev).abs() > 1e-4;
+        }
+        let delta = (dt.max(0.0) * policy.speed_scale) / SETTINGS_EXPANDER_ANIM_DURATION_S;
+        if self.linear_progress < target {
+            self.linear_progress = (self.linear_progress + delta).min(target);
+        } else if self.linear_progress > target {
+            self.linear_progress = (self.linear_progress - delta).max(target);
+        }
+        let t = self.linear_progress.clamp(0.0, 1.0);
+        // 平滑 Hermite 缓动，展开与收起双向自然柔和。
+        self.progress = t * t * (3.0 - 2.0 * t);
+        (self.progress - prev).abs() > 1e-4
+    }
+}
+
 /// 派生指定下拉选择框的选项键。
 #[must_use]
 pub fn select_option_key(select_key: u64, index: usize) -> u64 {
@@ -460,7 +514,37 @@ impl<'a> ViewBuilder<'a> {
         };
         let is_pressed = self.ctx.pressed == Some(effective_key);
         let is_hovered = self.ctx.hovered == Some(effective_key);
-        let chevron = if expanded {
+        let body_inner_key = mix_key(key, 0xe49a_b0d7);
+        let body_clip_key = mix_key(key, 0xe49a_c119);
+        let measured_now = self
+            .widget_rect(body_inner_key)
+            .map(|r| r.size.y)
+            .filter(|&h| h > 1.0);
+        let (anim_progress, measured_height) = {
+            let mut store = self.widget_state.borrow_mut();
+            let anim =
+                store.use_state_or_init(effective_key, || SettingsExpanderAnimState::new(expanded));
+            if let Some(h) = measured_now {
+                anim.measured_body_height = h;
+            }
+            if anim.target_expanded != expanded {
+                anim.target_expanded = expanded;
+                if self.ctx.motion_policy.reduced_motion
+                    || self.ctx.motion_policy.speed_scale <= 0.0
+                {
+                    let snap = if expanded { 1.0 } else { 0.0 };
+                    anim.linear_progress = snap;
+                    anim.progress = snap;
+                }
+            }
+            (anim.progress, anim.measured_body_height)
+        };
+        self.active_settings_expanders
+            .borrow_mut()
+            .push(effective_key);
+
+        let show_body = expanded || anim_progress > 0.001;
+        let chevron = if anim_progress >= 0.5 {
             FluentIcon::ChevronDown
         } else {
             FluentIcon::ChevronRight
@@ -488,7 +572,7 @@ impl<'a> ViewBuilder<'a> {
                 .flags(NodeFlags::INTERACTIVE);
             header_desc.min_height = Dim::px(48.0);
             header_desc.flex_shrink = 0.0;
-            header_desc.radius = if expanded {
+            header_desc.radius = if show_body {
                 [card_radius, card_radius, 0.0, 0.0]
             } else {
                 [card_radius, card_radius, card_radius, card_radius]
@@ -562,10 +646,30 @@ impl<'a> ViewBuilder<'a> {
                 }
             });
 
-            if expanded {
+            if show_body {
                 ui.divider(mix_key(key, 0xe49a_d171), DividerDesc::rule());
-                let mut card = SettingsCard::new(ui, card_key);
-                build_body(&mut card);
+                let mut clip_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .padding(unbound_abi::Edges::all(0.0))
+                    .gap(0.0)
+                    .flags(NodeFlags::CLIP);
+                clip_desc.flex_shrink = 0.0;
+                if anim_progress < 0.999 && measured_height > 1.0 {
+                    clip_desc.height = Dim::px((measured_height * anim_progress).max(1.0));
+                }
+                let mut inner_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .padding(unbound_abi::Edges::all(0.0))
+                    .gap(0.0);
+                inner_desc.flex_shrink = 0.0;
+                ui.container(body_clip_key, clip_desc, |clip_ui| {
+                    clip_ui.container(body_inner_key, inner_desc, |body_ui| {
+                        let mut card = SettingsCard::new(body_ui, card_key);
+                        build_body(&mut card);
+                    });
+                });
             }
         })
     }

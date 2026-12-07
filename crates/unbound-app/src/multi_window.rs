@@ -210,7 +210,10 @@ impl<A: Application> WindowContext<A> {
         };
         let mut runtime = AppRuntime::new(app, viewport);
         runtime.set_window_outer_bounds(initial_outer_bounds);
-        runtime.set_backdrop(config.backdrop);
+        // 若应用在 init() 中已通过 ctx.set_backdrop 显式指定后景材质，则以应用偏好为准，不再被 config.backdrop 覆写。
+        if runtime.backdrop().is_none() && config.backdrop.is_some() {
+            runtime.set_backdrop(config.backdrop);
+        }
         runtime.set_clipboard(Box::new(unbound_platform::SystemClipboard::new()));
         let ctx = runtime.context();
         let theme_driver = ThemeTransitionDriver::new(
@@ -221,7 +224,7 @@ impl<A: Application> WindowContext<A> {
             ),
             ctx.theme,
         );
-        let surface_alpha = match config.backdrop {
+        let surface_alpha = match runtime.backdrop().or(config.backdrop) {
             Some(material) if material != WindowBackdropMaterial::None => {
                 SurfaceAlpha::PreMultiplied
             }
@@ -3834,6 +3837,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
         };
         let os_scale = ctx.sync_os_scale(window);
         let composite_alpha = resolve_composite_alpha(ctx.surface_alpha, &surface, &gpu);
+        ctx.runtime
+            .set_premultiplied_surface(composite_alpha == CompositeAlphaMode::PreMultiplied);
         let present = PresentConfig::from_capabilities(&gpu.enabled_device_extensions, false)
             .with_composite_alpha(composite_alpha);
         let swapchain = match Swapchain::new(&gpu, &surface, width, height, &present) {

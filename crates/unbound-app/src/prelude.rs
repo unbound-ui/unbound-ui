@@ -33,7 +33,8 @@ pub use crate::settings_system::{
     AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule, DisplaySettings,
     LanguageSettings, LocaleOption, SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor,
     SettingsModuleId, SettingsRegistry, SettingsSearchHit, SettingsSearchIndex, SettingsState,
-    SettingsStrings, SettingsViewState, apply_event,
+    SettingsStrings, SettingsViewState, apply_event, apply_settings_to_context,
+    render_builtin_module_cards,
 };
 pub use crate::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, SplashTickResult,

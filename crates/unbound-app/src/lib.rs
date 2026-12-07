@@ -242,8 +242,9 @@ pub use settings_system::{
     SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SettingsActionDecoder, SettingsEvent,
     SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
     SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
-    SettingsViewConfig, SettingsViewState, apply_event, decode_action_key, encode_action_key,
-    format_hex_rgb, parse_hex_rgb, render_settings_view,
+    SettingsViewConfig, SettingsViewState, apply_event, apply_settings_to_context,
+    decode_action_key, encode_action_key, format_hex_rgb, parse_hex_rgb,
+    render_builtin_module_cards, render_settings_view,
 };
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use telemetry::{
@@ -1245,6 +1246,8 @@ pub struct AppContext {
     pub system_accent: Option<unbound_math::Color>,
     /// 全局动效治理策略（默认同步平台 `prefers_reduced_motion()`，支持宿主与无头测试覆写）。
     pub motion_policy: unbound_anim::MotionPolicy,
+    /// 是否启用框架级平滑滚动（默认 `true`；关闭时程序化平滑滚动自动退化为瞬时跳转）。
+    pub smooth_scrolling: bool,
     /// 框架级主题过渡配置（默认 240ms ease-out，设为 `0` 关闭过渡）。
     pub theme_transition: unbound_theme::ThemeTransitionConfig,
     /// 当前进行中的前景主题过渡剩余时长（秒，由运行器逐帧同步，供自绘后景叠化继承）。
@@ -1448,6 +1451,7 @@ impl AppContext {
                 unbound_platform::prefers_reduced_motion(),
                 1.0,
             ),
+            smooth_scrolling: true,
             theme_transition: unbound_theme::ThemeTransitionConfig::default(),
             theme_transition_remaining_secs: 0.0,
             window_maximized: false,
@@ -2306,6 +2310,17 @@ impl AppContext {
     pub fn set_motion_speed_scale(&mut self, speed_scale: f32) {
         self.motion_policy =
             unbound_anim::MotionPolicy::new(self.motion_policy.reduced_motion, speed_scale);
+    }
+
+    /// 返回当前是否启用框架级平滑滚动。
+    #[must_use]
+    pub const fn smooth_scrolling(&self) -> bool {
+        self.smooth_scrolling
+    }
+
+    /// 设置是否启用框架级平滑滚动。
+    pub fn set_smooth_scrolling(&mut self, enabled: bool) {
+        self.smooth_scrolling = enabled;
     }
 
     /// 返回最近一帧汇总的只读性能快照（ADR-0071）。
@@ -4362,6 +4377,7 @@ pub struct ViewBuilder<'a> {
     pending: &'a mut Vec<PendingWidget>,
     widget_state: Rc<RefCell<WidgetStateStore>>,
     scroll_areas: Rc<RefCell<Vec<unbound_widgets::ScrollableArea>>>,
+    active_settings_expanders: Rc<RefCell<Vec<u64>>>,
     pointer: Vec2,
     i18n: Rc<RefCell<I18nBundle>>,
     node_keys: &'a mut FxHashMap<u64, NodeId>,
@@ -10719,7 +10735,8 @@ pub struct AppRuntime<A: Application> {
     overlays: OverlayManager,
     window_content_overlay: WindowContentOverlayState,
     scroll_areas: Vec<unbound_widgets::ScrollableArea>,
-    managed_scroll_area_ids: FxHashSet<u64>,
+    managed_scroll_area_persistence: FxHashMap<u64, unbound_widgets::ScrollPersistence>,
+    active_settings_expanders: Rc<RefCell<Vec<u64>>>,
     scroll_persistence: ScrollPersistenceManager,
     auto_scroll: Option<AutoScrollSession>,
     auto_scroll_disabled: FxHashSet<u64>,
@@ -10915,7 +10932,8 @@ impl<A: Application> AppRuntime<A> {
             overlays: OverlayManager::new(),
             window_content_overlay: WindowContentOverlayState::new(),
             scroll_areas: Vec::new(),
-            managed_scroll_area_ids: FxHashSet::default(),
+            managed_scroll_area_persistence: FxHashMap::default(),
+            active_settings_expanders: Rc::new(RefCell::new(Vec::new())),
             scroll_persistence: ScrollPersistenceManager::new(),
             auto_scroll: None,
             auto_scroll_disabled: FxHashSet::default(),
@@ -14012,6 +14030,27 @@ impl<A: Application> AppRuntime<A> {
                 self.mark(DirtyFlags::PAINT);
             }
         }
+        if step > 0.0 && !self.active_settings_expanders.borrow().is_empty() {
+            let policy = self.ctx.motion_policy;
+            let keys: Vec<u64> = self.active_settings_expanders.borrow().clone();
+            let mut expander_changed = false;
+            {
+                let mut store = self.widget_state.borrow_mut();
+                for key in keys {
+                    if let Some(anim) =
+                        store.get_mut::<crate::settings::SettingsExpanderAnimState>(key)
+                    {
+                        if anim.step(step, policy) {
+                            expander_changed = true;
+                        }
+                    }
+                }
+            }
+            if expander_changed {
+                self.force_rebuild = true;
+                self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
+        }
     }
 
     /// 返回当前窗口专属物理像素图标图集的可变引用（ADR-0078）。
@@ -14322,6 +14361,7 @@ impl<A: Application> AppRuntime<A> {
             let active_managed_tooltip_anchor = self.managed_tooltip.visible_anchor();
             self.glyph_cache.begin_frame(self.frame_count);
             let _ = self.flush_scroll_commands();
+            self.active_settings_expanders.borrow_mut().clear();
             let mut view = ViewBuilder {
                 collector: &mut self.collector,
                 ctx: view_ctx,
@@ -14331,6 +14371,7 @@ impl<A: Application> AppRuntime<A> {
                 pending: &mut self.pending,
                 widget_state: Rc::clone(&self.widget_state),
                 scroll_areas: Rc::clone(&self.ctx.scroll_areas),
+                active_settings_expanders: Rc::clone(&self.active_settings_expanders),
                 pointer: self.ctx.pointer,
                 i18n: Rc::clone(&self.ctx.i18n),
                 node_keys: &mut self.node_keys,
@@ -15308,7 +15349,11 @@ impl<A: Application> AppRuntime<A> {
                         unbound_widgets::ScrollState::new,
                     );
                     let before = st.offset();
-                    if immediate {
+                    let effective_immediate = immediate
+                        || !self.ctx.smooth_scrolling
+                        || self.ctx.motion_policy.reduced_motion
+                        || self.ctx.motion_policy.speed_scale <= 0.0;
+                    if effective_immediate {
                         st.jump_to(&desc, offset);
                     } else {
                         st.scroll_to(&desc, offset);
@@ -15330,7 +15375,11 @@ impl<A: Application> AppRuntime<A> {
                             unbound_widgets::ScrollState::new,
                         );
                         let before = st.offset();
-                        if immediate {
+                        let effective_immediate = immediate
+                            || !self.ctx.smooth_scrolling
+                            || self.ctx.motion_policy.reduced_motion
+                            || self.ctx.motion_policy.speed_scale <= 0.0;
+                        if effective_immediate {
                             st.scroll_by_immediate(&desc, delta);
                         } else {
                             st.scroll_by(&desc, delta);
@@ -19877,7 +19926,8 @@ impl<A: Application> AppRuntime<A> {
         let areas_snapshot = self.scroll_areas.clone();
         for area in &areas_snapshot {
             active_ids.insert(area.id);
-            self.managed_scroll_area_ids.insert(area.id);
+            self.managed_scroll_area_persistence
+                .insert(area.id, area.persistence.clone());
             let desc = area.to_scroll_view_desc();
             let state_snapshot = {
                 let mut store = self.widget_state.borrow_mut();
@@ -19915,19 +19965,25 @@ impl<A: Application> AppRuntime<A> {
         }
         if !self.window_content_overlay.is_occluding_background() {
             let stale_ids: Vec<u64> = self
-                .managed_scroll_area_ids
-                .iter()
+                .managed_scroll_area_persistence
+                .keys()
                 .copied()
                 .filter(|id| !active_ids.contains(id))
                 .collect();
             if !stale_ids.is_empty() {
                 let mut store = self.widget_state.borrow_mut();
                 for stale_id in stale_ids {
-                    self.managed_scroll_area_ids.remove(&stale_id);
+                    let persistence = self
+                        .managed_scroll_area_persistence
+                        .remove(&stale_id)
+                        .unwrap_or(unbound_widgets::ScrollPersistence::Ephemeral);
                     if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(stale_id) {
                         st.end_drag();
-                        let zero = unbound_widgets::ScrollViewDesc::new(Rect::ZERO, Vec2::ZERO);
-                        st.jump_to(&zero, Vec2::ZERO);
+                        // 仅瞬态（Ephemeral）滚动区在卸载时归零；持久化（Persist）滚动区在切换标签页或暂隐后必须保留原偏移。
+                        if matches!(persistence, unbound_widgets::ScrollPersistence::Ephemeral) {
+                            let zero = unbound_widgets::ScrollViewDesc::new(Rect::ZERO, Vec2::ZERO);
+                            st.jump_to(&zero, Vec2::ZERO);
+                        }
                     }
                 }
             }
@@ -29133,6 +29189,81 @@ mod tests {
         assert!(
             rt.app().clicked.contains(&BTN_A),
             "clicking actions button must still deliver AppEvent::Click"
+        );
+    }
+
+    #[test]
+    fn persisted_scroll_area_keeps_offset_across_tab_switch_while_ephemeral_resets() {
+        const PERSIST_SCROLL_KEY: u64 = 0x5c20_1101;
+        const EPHEMERAL_SCROLL_KEY: u64 = 0x5c20_1102;
+
+        struct TabScrollApp;
+        impl Application for TabScrollApp {
+            type State = usize;
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                0
+            }
+            fn reduce(
+                &mut self,
+                state: &mut Self::State,
+                event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Custom(tab) = event {
+                    *state = tab as usize;
+                    return EventOutcome::stopping(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                }
+                EventOutcome::ignored()
+            }
+            fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+                if *state == 0 {
+                    view.register_scrollable_area(unbound_widgets::ScrollableArea::vertical(
+                        PERSIST_SCROLL_KEY,
+                        Rect::new(0.0, 0.0, 400.0, 300.0),
+                        2000.0,
+                        unbound_widgets::ScrollPersistence::Persist(
+                            unbound_widgets::PersistKey::new("test.tab_a.scroll"),
+                        ),
+                    ));
+                    view.register_scrollable_area(unbound_widgets::ScrollableArea::vertical(
+                        EPHEMERAL_SCROLL_KEY,
+                        Rect::new(0.0, 0.0, 400.0, 300.0),
+                        2000.0,
+                        unbound_widgets::ScrollPersistence::Ephemeral,
+                    ));
+                }
+            }
+        }
+
+        let mut rt = AppRuntime::new(TabScrollApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+        rt.context_mut()
+            .set_scroll_offset(PERSIST_SCROLL_KEY, Vec2::new(0.0, 360.0));
+        rt.context_mut()
+            .set_scroll_offset(EPHEMERAL_SCROLL_KEY, Vec2::new(0.0, 240.0));
+        rt.invalidate();
+        let _ = rt.frame(0.0);
+        assert!((rt.context().scroll_offset(PERSIST_SCROLL_KEY).y - 360.0).abs() < 0.5);
+        assert!((rt.context().scroll_offset(EPHEMERAL_SCROLL_KEY).y - 240.0).abs() < 0.5);
+
+        // 切离标签页 0 -> 1：持久化滚动区必须保留偏移，瞬态滚动区归零。
+        let _ = rt.dispatch(AppEvent::Custom(1));
+        let _ = rt.frame(0.0);
+        assert!(
+            (rt.context().scroll_offset(PERSIST_SCROLL_KEY).y - 360.0).abs() < 0.5,
+            "persisted scroll area must keep offset when tab is switched away"
+        );
+        assert!(
+            rt.context().scroll_offset(EPHEMERAL_SCROLL_KEY).y.abs() < 0.5,
+            "ephemeral scroll area should reset to 0 when unmounted"
+        );
+
+        // 切回标签页 1 -> 0：持久化滚动区仍保持原位 360.0。
+        let _ = rt.dispatch(AppEvent::Custom(0));
+        let _ = rt.frame(0.0);
+        assert!(
+            (rt.context().scroll_offset(PERSIST_SCROLL_KEY).y - 360.0).abs() < 0.5,
+            "persisted scroll area must remain at 360.0 after returning to tab"
         );
     }
 }

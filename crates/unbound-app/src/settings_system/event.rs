@@ -254,3 +254,45 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         }
     }
 }
+
+/// 将 [`SettingsState`] 中的主题、强调色、窗口后景材质、界面缩放、动效速度、减弱动态效果
+/// 与平滑滚动统一同步到 [`crate::AppContext`]，作为框架级标准同步入口。
+pub fn apply_settings_to_context(
+    state: &SettingsState,
+    ctx: &mut crate::AppContext,
+    system_dark: bool,
+    system_accent: Option<unbound_math::Color>,
+) {
+    ctx.follow_system_theme = state.appearance.theme == ThemePreference::System;
+    ctx.theme = state.effective_theme_kind(system_dark);
+    match state.appearance.accent_mode {
+        AccentMode::System => {
+            ctx.set_system_accent(system_accent);
+        }
+        AccentMode::Brand(brand) => {
+            ctx.set_theme_preset(ctx.preset, brand);
+            ctx.set_system_accent(None);
+        }
+        AccentMode::Custom(rgb) => {
+            ctx.set_system_accent(Some(unbound_math::Color::from_hex(rgb & 0x00FF_FFFF)));
+        }
+    }
+    let target_backdrop = state
+        .appearance
+        .backdrop
+        .to_window_backdrop(state.appearance.transparency_enabled);
+    ctx.set_backdrop(Some(target_backdrop));
+    let _ = ctx.set_ui_scale(state.display.clamped_ui_scale());
+    let reduced = match state.motion.reduced_motion {
+        unbound_theme::ReducedMotionMode::FollowSystem => {
+            unbound_platform::prefers_reduced_motion()
+        }
+        unbound_theme::ReducedMotionMode::AlwaysOn => true,
+        unbound_theme::ReducedMotionMode::AlwaysOff => false,
+    };
+    ctx.set_motion_policy(unbound_anim::MotionPolicy::new(
+        reduced,
+        state.motion.clamped_speed(),
+    ));
+    ctx.set_smooth_scrolling(state.motion.smooth_scrolling);
+}
