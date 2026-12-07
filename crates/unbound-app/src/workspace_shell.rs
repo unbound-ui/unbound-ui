@@ -4177,6 +4177,7 @@ impl WorkspaceWindowShell {
                             color_group,
                             opacity: 1.0,
                             icon_badge: None,
+                            border_highlight: None,
                         }
                     }
                     TabSlotKind::Nested(sub_tree) => {
@@ -4203,6 +4204,7 @@ impl WorkspaceWindowShell {
                             color_group,
                             opacity: 1.0,
                             icon_badge: None,
+                            border_highlight: None,
                         }
                     }
                 }

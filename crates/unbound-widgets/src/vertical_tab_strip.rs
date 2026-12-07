@@ -678,7 +678,17 @@ impl VerticalTabStripWidget {
             } else {
                 Token::CARD_BG
             };
-            let mut card = if item.active {
+            let mut card = if let Some(highlight) = item.border_highlight {
+                outlined(
+                    rect,
+                    TAB_SHELL_CORNER_RADIUS,
+                    fill,
+                    highlight,
+                    1.5,
+                    0.0,
+                    z + 2,
+                )
+            } else if item.active {
                 outlined(
                     rect,
                     TAB_SHELL_CORNER_RADIUS,
@@ -1246,5 +1256,18 @@ mod tests {
         assert_eq!(out.icons.len(), 1);
         assert!((out.icons[0].options.opacity - 1.0).abs() < 0.001);
         assert_eq!(out.icons[0].options.color, Token::ACCENT);
+    }
+
+    #[test]
+    fn vertical_tab_item_border_highlight_propagates() {
+        let item = WorkspaceTabVisualItem::new(2, "Highlight")
+            .with_border_highlight(Some(Token::PRIMARY));
+        assert_eq!(item.border_highlight, Some(Token::PRIMARY));
+        let widget = VerticalTabStripWidget::new(202, vec![item]);
+        let out = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 600.0));
+        assert!(out.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
+        }));
     }
 }
