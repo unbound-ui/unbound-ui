@@ -167,7 +167,7 @@ impl Application for GalleryApp {
             } => {
                 // 对齐 Chrome / ADR-0056：普通左键热区不吞中键按下，让运行时 `AutoscrollController`
                 // 统一接管侧边栏、组件页与列表卡片的中键自动滚动。
-                if button == PointerButton::Primary
+                if button == PointerButton::Left
                     && target.is_none()
                     && pos.y < crate::layout_tree::TOP_BAR_HEIGHT
                 {
