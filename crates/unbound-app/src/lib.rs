@@ -230,8 +230,8 @@ pub use scene_upload::{
 };
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
-    SettingsCard, overflow_menu_item_key, overflow_menu_popup_key, select_option_key,
-    select_popup_key,
+    SettingsCard, SettingsCardDensity, overflow_menu_item_key, overflow_menu_popup_key,
+    select_option_key, select_popup_key,
 };
 pub use settings_system::{
     AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule,
@@ -6062,6 +6062,28 @@ impl<'a> ViewBuilder<'a> {
         // `effective_key` 已包含当前 `KeyScope` 加盐，且 `render_open_select_popups`
         // 在根作用域下以 `select_option_key(effective_key, idx)` 挂载选项按钮；
         // 因此需在根作用域下绑定 Action，避免 `bind_action` 再次叠加当前 `key_scope`。
+        self.unscoped(|ui| {
+            for idx in 0..option_count {
+                let opt_key = select_option_key(effective_key, idx);
+                ui.bind_action(opt_key, action_fn(idx));
+            }
+        });
+        node
+    }
+
+    /// 声明式 Action 绑定下拉选择框快捷方式（带自定义节点布局，如统一最小宽度）。
+    #[track_caller]
+    pub fn select_action_with_layout<A: Clone + Send + Sync + 'static>(
+        &mut self,
+        key: impl KeyDiscriminator,
+        layout: RawNodeDesc,
+        desc: unbound_widgets::SelectDesc,
+        action_fn: impl Fn(usize) -> A + 'static,
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let option_count = desc.options.len();
+        let node = self.add_with_layout(raw_key, layout, desc);
+        let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
         self.unscoped(|ui| {
             for idx in 0..option_count {
                 let opt_key = select_option_key(effective_key, idx);

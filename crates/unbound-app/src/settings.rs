@@ -124,21 +124,45 @@ pub fn overflow_menu_popup_key(trigger_key: u64) -> u64 {
     mix_key(trigger_key, 0x0f10_ffff_f100u64)
 }
 
+/// 设置卡片与可折叠设置分组的排版密度模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsCardDensity {
+    /// Win11 全页设置标准密度（57px 文本左缩进、48px 折叠头高度、12px 行上下内边距）。
+    #[default]
+    Standard,
+    /// Win11 紧凑浮层/侧栏密度（16px 统一左右内边距、40px 折叠头高度、10px 行上下内边距、`REGULAR` 二级标签）。
+    Compact,
+}
+
 /// 包含自动分割线与行排版管理的 Win11 规范设置卡片构建器。
 pub struct SettingsCard<'a, 'b> {
     pub view: &'b mut ViewBuilder<'a>,
     pub card_key: u64,
     pub row_count: usize,
+    /// 当前设置卡片的行排版密度模式。
+    pub density: SettingsCardDensity,
 }
 
 impl<'a, 'b> SettingsCard<'a, 'b> {
-    /// 创建新的设置卡片包装器。
+    /// 创建新的标准密度设置卡片包装器。
     #[must_use]
     pub fn new(view: &'b mut ViewBuilder<'a>, card_key: u64) -> Self {
         Self {
             view,
             card_key,
             row_count: 0,
+            density: SettingsCardDensity::Standard,
+        }
+    }
+
+    /// 创建紧凑弹层/侧栏密度设置卡片包装器（16px 统一左右内边距、10px 上下内边距与常规字重标签）。
+    #[must_use]
+    pub fn new_compact(view: &'b mut ViewBuilder<'a>, card_key: u64) -> Self {
+        Self {
+            view,
+            card_key,
+            row_count: 0,
+            density: SettingsCardDensity::Compact,
         }
     }
 
@@ -174,26 +198,31 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         let title = title.into();
         let subtitle = subtitle.into();
 
+        let (left_inset, pad_y, title_weight) = match self.density {
+            SettingsCardDensity::Standard => (
+                unbound_theme::typography::geometry::SETTINGS_ROW_TEXT_INSET,
+                12.0,
+                unbound_theme::typography::weight::SEMIBOLD,
+            ),
+            SettingsCardDensity::Compact => {
+                (16.0, 10.0, unbound_theme::typography::weight::REGULAR)
+            }
+        };
         let mut row_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
-            .padding(unbound_abi::Edges::ltrb(
-                unbound_theme::typography::geometry::SETTINGS_ROW_TEXT_INSET,
-                12.0,
-                16.0,
-                12.0,
-            ))
+            .padding(unbound_abi::Edges::ltrb(left_inset, pad_y, 16.0, pad_y))
             .gap(2.0);
         row_desc.flex_shrink = 0.0;
 
         self.view.container(raw_key, row_desc, |row| {
-            row.row_between(mix_key(raw_key, 0x1), |r| {
+            row.row_space_between_safe(mix_key(raw_key, 0x1), 12.0, |r| {
                 r.col_grow(mix_key(raw_key, 0x2), 2.0, |left| {
                     left.text_primary(
                         mix_key(raw_key, 0x3),
                         title,
                         unbound_theme::typography::font_size::BODY,
-                        unbound_theme::typography::weight::SEMIBOLD,
+                        title_weight,
                     );
                     if !subtitle.is_empty() {
                         left.text_muted(
@@ -412,10 +441,15 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
     ) -> NodeId {
         let raw_key = key.into_u64();
         self.auto_divider(raw_key);
+        let (pad_y, gap) = match self.density {
+            SettingsCardDensity::Standard => (12.0, 0.0),
+            SettingsCardDensity::Compact => (10.0, 6.0),
+        };
         let mut row_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
-            .padding(unbound_abi::Edges::ltrb(16.0, 12.0, 16.0, 12.0));
+            .padding(unbound_abi::Edges::ltrb(16.0, pad_y, 16.0, pad_y))
+            .gap(gap);
         row_desc.flex_shrink = 0.0;
         self.view.container(raw_key, row_desc, build)
     }
@@ -492,6 +526,53 @@ impl<'a> ViewBuilder<'a> {
         expanded: bool,
         build_body: impl FnOnce(&mut SettingsCard<'_, '_>),
     ) -> NodeId {
+        self.settings_expander_with_density(
+            key,
+            icon,
+            title,
+            subtitle,
+            expanded,
+            SettingsCardDensity::Standard,
+            build_body,
+        )
+    }
+
+    /// 声明适用于紧凑浮层/侧栏（320~420dp）的可折叠设置分组卡片。
+    ///
+    /// 与 [`Self::settings_expander`] 共享展开动画与 WinUI 3 `ExpanderContentBackground` 表面层次，
+    /// 头部采用 40px 紧凑高度与 14px 水平内边距，展开体内部 [`SettingsCard`] 自动启用
+    /// [`SettingsCardDensity::Compact`]（16px 统一左右内边距与常规字重二级标签）。
+    pub fn settings_expander_compact(
+        &mut self,
+        key: u64,
+        icon: Option<FluentIcon>,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        expanded: bool,
+        build_body: impl FnOnce(&mut SettingsCard<'_, '_>),
+    ) -> NodeId {
+        self.settings_expander_with_density(
+            key,
+            icon,
+            title,
+            subtitle,
+            expanded,
+            SettingsCardDensity::Compact,
+            build_body,
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn settings_expander_with_density(
+        &mut self,
+        key: u64,
+        icon: Option<FluentIcon>,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        expanded: bool,
+        density: SettingsCardDensity,
+        build_body: impl FnOnce(&mut SettingsCard<'_, '_>),
+    ) -> NodeId {
         let title = title.into();
         let subtitle = subtitle.into();
         let card_key = mix_key(key, 0xe49a_ca2d);
@@ -558,19 +639,30 @@ impl<'a> ViewBuilder<'a> {
         self.declare_semantics(key, header_intent);
 
         self.container(card_key, card_desc, |ui| {
-            let left_inset = if icon.is_some() {
-                unbound_theme::typography::geometry::SETTINGS_ROW_ICON_INSET
-            } else {
-                unbound_theme::typography::geometry::SETTINGS_ROW_TEXT_INSET
+            let (left_inset, pad_y, pad_right, min_height, icon_gap) = match density {
+                SettingsCardDensity::Standard => (
+                    if icon.is_some() {
+                        unbound_theme::typography::geometry::SETTINGS_ROW_ICON_INSET
+                    } else {
+                        unbound_theme::typography::geometry::SETTINGS_ROW_TEXT_INSET
+                    },
+                    12.0,
+                    16.0,
+                    48.0,
+                    unbound_theme::typography::geometry::SETTINGS_ROW_ICON_GAP,
+                ),
+                SettingsCardDensity::Compact => (14.0, 9.0, 14.0, 40.0, 10.0),
             };
             let mut header_desc = RawNodeDesc::container()
                 .column()
                 .width(Dim::percent(100.0))
                 .justify(unbound_abi::Justify::Center)
-                .padding(unbound_abi::Edges::ltrb(left_inset, 12.0, 16.0, 12.0))
+                .padding(unbound_abi::Edges::ltrb(
+                    left_inset, pad_y, pad_right, pad_y,
+                ))
                 .gap(2.0)
                 .flags(NodeFlags::INTERACTIVE);
-            header_desc.min_height = Dim::px(48.0);
+            header_desc.min_height = Dim::px(min_height);
             header_desc.flex_shrink = 0.0;
             header_desc.radius = if show_body {
                 [card_radius, card_radius, 0.0, 0.0]
@@ -586,39 +678,34 @@ impl<'a> ViewBuilder<'a> {
 
             ui.container(key, header_desc, |header| {
                 if let Some(ic) = icon {
-                    header.row_start(
-                        mix_key(key, 0x1),
-                        unbound_theme::typography::geometry::SETTINGS_ROW_ICON_GAP,
-                        |r| {
-                            r.shell_icon(
-                                mix_key(key, 0x2),
-                                ShellIconDesc::new(ic).size(
-                                    unbound_theme::typography::geometry::SETTINGS_ROW_ICON_SIZE,
-                                ),
+                    header.row_start(mix_key(key, 0x1), icon_gap, |r| {
+                        r.shell_icon(
+                            mix_key(key, 0x2),
+                            ShellIconDesc::new(ic)
+                                .size(unbound_theme::typography::geometry::SETTINGS_ROW_ICON_SIZE),
+                        );
+                        r.col_grow(mix_key(key, 0x3), 2.0, |left| {
+                            left.text_primary(
+                                mix_key(key, 0x4),
+                                title,
+                                unbound_theme::typography::font_size::BODY,
+                                unbound_theme::typography::weight::SEMIBOLD,
                             );
-                            r.col_grow(mix_key(key, 0x3), 2.0, |left| {
-                                left.text_primary(
-                                    mix_key(key, 0x4),
-                                    title,
-                                    unbound_theme::typography::font_size::BODY,
-                                    unbound_theme::typography::weight::SEMIBOLD,
+                            if !subtitle.is_empty() {
+                                left.text_muted(
+                                    mix_key(key, 0x5),
+                                    subtitle,
+                                    unbound_theme::typography::font_size::CAPTION,
                                 );
-                                if !subtitle.is_empty() {
-                                    left.text_muted(
-                                        mix_key(key, 0x5),
-                                        subtitle,
-                                        unbound_theme::typography::font_size::CAPTION,
-                                    );
-                                }
-                            });
-                            r.row_center(mix_key(key, 0x6), 8.0, |right| {
-                                right.shell_icon(
-                                    mix_key(key, 0x7),
-                                    ShellIconDesc::new(chevron).size(12.0),
-                                );
-                            });
-                        },
-                    );
+                            }
+                        });
+                        r.row_center(mix_key(key, 0x6), 8.0, |right| {
+                            right.shell_icon(
+                                mix_key(key, 0x7),
+                                ShellIconDesc::new(chevron).size(12.0),
+                            );
+                        });
+                    });
                 } else {
                     header.row_between(mix_key(key, 0x1), |r| {
                         r.col_grow(mix_key(key, 0x2), 2.0, |left| {
@@ -653,7 +740,9 @@ impl<'a> ViewBuilder<'a> {
                     .width(Dim::percent(100.0))
                     .padding(unbound_abi::Edges::all(0.0))
                     .gap(0.0)
+                    .fill_token(u32::from(unbound_theme::Token::EXPANDER_CONTENT_BG.raw()))
                     .flags(NodeFlags::CLIP);
+                clip_desc.radius = [0.0, 0.0, card_radius, card_radius];
                 clip_desc.flex_shrink = 0.0;
                 if anim_progress < 0.999 && measured_height > 1.0 {
                     clip_desc.height = Dim::px((measured_height * anim_progress).max(1.0));
@@ -666,7 +755,12 @@ impl<'a> ViewBuilder<'a> {
                 inner_desc.flex_shrink = 0.0;
                 ui.container(body_clip_key, clip_desc, |clip_ui| {
                     clip_ui.container(body_inner_key, inner_desc, |body_ui| {
-                        let mut card = SettingsCard::new(body_ui, card_key);
+                        let mut card = match density {
+                            SettingsCardDensity::Standard => SettingsCard::new(body_ui, card_key),
+                            SettingsCardDensity::Compact => {
+                                SettingsCard::new_compact(body_ui, card_key)
+                            }
+                        };
                         build_body(&mut card);
                     });
                 });
@@ -970,5 +1064,130 @@ impl UiWidget for OverflowShortcutHintWidget {
         desc.rect = rect;
         desc.available_width = Some(rect.width().max(0.0));
         emit_shortcut_hint(node, &desc, control, Some(text_ctx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+    use unbound_widgets::SelectDesc;
+
+    #[test]
+    fn settings_expander_compact_applies_compact_padding_bg_and_regular_row_weight() {
+        const EXPANDER_KEY: u64 = 0x9010_0001;
+        const ROW_KEY: u64 = 0x9010_0002;
+        const CUSTOM_KEY: u64 = 0x9010_0003;
+
+        struct CompactExpanderApp;
+        impl Application for CompactExpanderApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.settings_expander_compact(
+                    EXPANDER_KEY,
+                    Some(FluentIcon::Settings),
+                    "紧凑分组",
+                    "",
+                    true,
+                    |card| {
+                        card.settings_row(ROW_KEY, "紧凑开关项", "", |r, _| {
+                            r.text_muted(0x9010_0010, "开", 12.0);
+                        });
+                        card.custom_row(CUSTOM_KEY, |r| {
+                            r.text_primary(0x9010_0011, "自定义行", 13.0, 400);
+                        });
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(CompactExpanderApp, Vec2::new(380.0, 400.0));
+        let _ = rt.frame(0.0);
+
+        let header_id = rt
+            .world
+            .find_key(EXPANDER_KEY)
+            .expect("紧凑分组头部节点应已挂载");
+        let header = rt.world.get(header_id).expect("紧凑分组头部数据应存在");
+        assert_eq!(header.desc.min_height, Dim::px(40.0));
+        assert_eq!(header.desc.padding.left, 14.0);
+        assert_eq!(header.desc.padding.right, 14.0);
+
+        let body_clip_id = rt
+            .world
+            .find_key(mix_key(EXPANDER_KEY, 0xe49a_c119))
+            .expect("展开体裁剪容器应已挂载");
+        let body_clip = rt
+            .world
+            .get(body_clip_id)
+            .expect("展开体裁剪容器数据应存在");
+        assert_eq!(
+            body_clip.desc.fill,
+            u32::from(unbound_theme::Token::EXPANDER_CONTENT_BG.raw())
+        );
+
+        let row_id = rt.world.find_key(ROW_KEY).expect("紧凑设置行容器应已挂载");
+        let row = rt.world.get(row_id).expect("紧凑设置行数据应存在");
+        assert_eq!(row.desc.padding.left, 16.0);
+        assert_eq!(row.desc.padding.right, 16.0);
+        assert_eq!(row.desc.padding.top, 10.0);
+
+        let custom_id = rt
+            .world
+            .find_key(CUSTOM_KEY)
+            .expect("紧凑自定义行容器应已挂载");
+        let custom = rt.world.get(custom_id).expect("紧凑自定义行数据应存在");
+        assert_eq!(custom.desc.padding.left, 16.0);
+        assert_eq!(custom.desc.padding.right, 16.0);
+        assert_eq!(custom.desc.padding.top, 10.0);
+        assert_eq!(custom.desc.gap_row, 6.0);
+    }
+
+    #[test]
+    fn select_action_with_layout_respects_custom_min_width() {
+        const SELECT_KEY: u64 = 0x9010_0020;
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct Pick(usize);
+
+        struct SelectLayoutApp;
+        impl Application for SelectLayoutApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut layout = RawNodeDesc::container();
+                layout.min_width = Dim::px(136.0);
+                let mut desc = SelectDesc::new(Rect::ZERO, vec!["横向".into(), "纵向".into()]);
+                desc.initial_selection = Some(0);
+                ui.select_action_with_layout(SELECT_KEY, layout, desc, Pick);
+            }
+        }
+
+        let mut rt = AppRuntime::new(SelectLayoutApp, Vec2::new(380.0, 200.0));
+        let _ = rt.frame(0.0);
+
+        let node_id = rt
+            .world
+            .find_key(SELECT_KEY)
+            .expect("带自定义布局的下拉选择节点应已挂载");
+        let node = rt.world.get(node_id).expect("下拉选择节点数据应存在");
+        assert_eq!(node.desc.min_width, Dim::px(136.0));
     }
 }

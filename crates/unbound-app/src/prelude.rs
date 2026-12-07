@@ -26,8 +26,8 @@ pub use crate::multi_window::{
 pub use crate::router::{RouteEntry, RouterStack, TransitionDirection};
 pub use crate::scheduler::{AppWaker, TimerRequest, TimerToken};
 pub use crate::settings::{
-    SettingsCard, overflow_menu_item_key, overflow_menu_popup_key, select_option_key,
-    select_popup_key,
+    SettingsCard, SettingsCardDensity, overflow_menu_item_key, overflow_menu_popup_key,
+    select_option_key, select_popup_key,
 };
 pub use crate::settings_system::{
     AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule, DisplaySettings,
