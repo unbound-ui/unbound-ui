@@ -16,6 +16,7 @@ use crate::address_bar::{
 };
 use crate::alert::{AlertDesc, Severity, emit_alert};
 use crate::badge::{BadgeDesc, emit_badge};
+use crate::banner::{BannerDesc, emit_banner};
 use crate::button::{ButtonDesc, ButtonSize, ButtonVariant, emit_button};
 use crate::callout::{CalloutDesc, CalloutState, emit_callout_with_glyphs};
 use crate::catalog::{CatalogParams, emit_widget_with_shaper};
@@ -43,6 +44,7 @@ use crate::query_builder::{QueryBuilderDesc, emit_query_builder};
 use crate::schema_form::{
     LABEL_FONT_SIZE, SchemaFormDesc, SchemaFormEvent, SchemaFormState, emit_schema_form,
 };
+use crate::segmented::{SegmentedDesc, emit_segmented_with_shaper};
 use crate::select::{SelectDesc, SelectState, shape_and_emit_select};
 use crate::shortcut_bar::{ShortcutBarDesc, ShortcutBarState, emit_shortcut_bar_with_state};
 use crate::slider::{
@@ -2557,9 +2559,11 @@ impl UiWidget for DescriptionsDesc {
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let m = text_ctx.measure_line(&self.title, 16.0, 600);
+        let cols = self.columns.max(1);
+        let data_rows = self.items.len().div_ceil(cols).max(1);
         Vec2::new(
             (m.x + 120.0).max(360.0),
-            (32.0 * (self.items.len().max(2) as f32) + 40.0).max(120.0),
+            DESCRIPTION_ROW_HEIGHT * (data_rows + 1) as f32,
         )
     }
 
@@ -2573,14 +2577,15 @@ impl UiWidget for DescriptionsDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        let row_h = DESCRIPTION_ROW_HEIGHT.min((rect.height() / 4.0).max(1.0));
+        let cols = desc.columns.max(1);
+        let row_h = DESCRIPTION_ROW_HEIGHT.min(rect.height().max(1.0));
         let title_r = Rect::new(
             rect.origin.x + 12.0,
             rect.origin.y,
             (rect.width() - 24.0).max(0.0),
             row_h,
         );
-        let mut glyphs = text_ctx.shape_line(
+        let mut glyphs = text_ctx.shape_line_ellipsized(
             &desc.title,
             title_r,
             13.5,
@@ -2588,16 +2593,24 @@ impl UiWidget for DescriptionsDesc {
             AlignX::Left,
             AlignY::Middle,
         );
-        for (idx, item) in desc.items.iter().take(3).enumerate() {
-            let y = rect.origin.y + (idx + 1) as f32 * row_h;
-            let key_r = Rect::new(rect.origin.x + 12.0, y, rect.width() * 0.4, row_h);
+        let col_w = (rect.width() / cols as f32).max(1.0);
+        for (idx, item) in desc.items.iter().enumerate() {
+            let row_idx = idx / cols;
+            let col_idx = idx % cols;
+            let y = rect.origin.y + (row_idx + 1) as f32 * row_h;
+            if y + row_h * 0.5 > rect.max().y {
+                break;
+            }
+            let cell_x = rect.origin.x + col_idx as f32 * col_w;
+            let key_w = (col_w * 0.36).max(16.0);
+            let key_r = Rect::new(cell_x + 12.0, y, (key_w - 16.0).max(0.0), row_h);
             let val_r = Rect::new(
-                rect.origin.x + rect.width() * 0.42,
+                cell_x + key_w + 4.0,
                 y,
-                (rect.width() * 0.58 - 12.0).max(0.0),
+                (col_w - key_w - 16.0).max(0.0),
                 row_h,
             );
-            glyphs.extend(text_ctx.shape_line(
+            glyphs.extend(text_ctx.shape_line_ellipsized(
                 &item.label,
                 key_r,
                 12.5,
@@ -2605,7 +2618,7 @@ impl UiWidget for DescriptionsDesc {
                 AlignX::Left,
                 AlignY::Middle,
             ));
-            glyphs.extend(text_ctx.shape_line(
+            glyphs.extend(text_ctx.shape_line_ellipsized(
                 &item.value,
                 val_r,
                 12.5,
@@ -2720,40 +2733,59 @@ impl UiWidget for TerminalViewDesc {
         let gutter_w = 40.0_f32.min(rect.width() * 0.25);
         let line_h = TERMINAL_LINE_HEIGHT.min((rect.height() - 8.0).max(4.0));
         let max_lines = ((rect.height() - 12.0) / line_h).floor().max(1.0) as usize;
-        let lines: Vec<&str> = if desc.lines.is_empty() {
-            vec![
-                "$ cargo test --workspace",
-                "test result: ok. 142 passed; 0 failed",
-            ]
-        } else {
-            desc.lines.iter().map(String::as_str).collect()
-        };
         let mut glyphs = Vec::new();
-        for (idx, line) in lines.into_iter().take(max_lines).enumerate() {
-            let y = rect.origin.y + 8.0 + idx as f32 * line_h;
-            let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
-            let txt_r = Rect::new(
-                rect.origin.x + gutter_w + 8.0,
-                y,
-                (rect.width() - gutter_w - 16.0).max(16.0),
-                line_h,
-            );
-            glyphs.extend(text_ctx.shape_line(
-                &format!("{}", idx + 1),
-                num_r,
-                12.0,
-                400,
-                AlignX::Right,
-                AlignY::Middle,
-            ));
-            glyphs.extend(text_ctx.shape_line(
-                line,
-                txt_r,
-                12.5,
-                400,
-                AlignX::Left,
-                AlignY::Middle,
-            ));
+        if desc.lines.is_empty() {
+            if let Some(placeholder) = desc.placeholder.as_deref() {
+                let txt_r = Rect::new(
+                    rect.origin.x + gutter_w + 8.0,
+                    rect.origin.y + 8.0,
+                    (rect.width() - gutter_w - 16.0).max(16.0),
+                    line_h,
+                );
+                glyphs.extend(text_ctx.shape_line_ellipsized(
+                    placeholder,
+                    txt_r,
+                    12.5,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+        } else {
+            let start_line = ((state.scroll_y.max(0.0) / line_h).floor() as usize)
+                .min(desc.lines.len().saturating_sub(1));
+            for (idx, line) in desc
+                .lines
+                .iter()
+                .skip(start_line)
+                .take(max_lines)
+                .enumerate()
+            {
+                let y = rect.origin.y + 8.0 + idx as f32 * line_h;
+                let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
+                let txt_r = Rect::new(
+                    rect.origin.x + gutter_w + 8.0,
+                    y,
+                    (rect.width() - gutter_w - 16.0).max(16.0),
+                    line_h,
+                );
+                glyphs.extend(text_ctx.shape_line(
+                    &format!("{}", start_line + idx + 1),
+                    num_r,
+                    12.0,
+                    400,
+                    AlignX::Right,
+                    AlignY::Middle,
+                ));
+                glyphs.extend(text_ctx.shape_line_ellipsized(
+                    line,
+                    txt_r,
+                    12.5,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
         }
         emit_terminal_view_with_glyphs(node, &desc, state, control, &glyphs)
     }
@@ -5017,6 +5049,87 @@ impl UiWidget for crate::media_transport_controls::MediaTransportControlsDesc {
     }
 }
 
+impl UiWidget for SegmentedDesc {
+    type State = ();
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let mut total_w = 8.0_f32;
+        for (idx, label) in self.labels.iter().enumerate() {
+            let slot_w = self
+                .item_widths
+                .as_ref()
+                .and_then(|w| w.get(idx).copied())
+                .unwrap_or_else(|| text_ctx.measure_line(label, 13.0, 500).x + 24.0);
+            total_w += slot_w.max(40.0);
+        }
+        Vec2::new(
+            total_w.max(self.rect.width()).max(80.0),
+            self.rect.height().max(32.0),
+        )
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        emit_segmented_with_shaper(node, &desc, control, |s, pos, sz| {
+            text_ctx.shape_line(
+                s,
+                Rect::new(pos.x, pos.y, 1024.0, (sz * 1.4).max(16.0)),
+                sz,
+                500,
+                AlignX::Left,
+                AlignY::Top,
+            )
+        })
+    }
+}
+
+impl UiWidget for BannerDesc {
+    type State = ();
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let measured = text_ctx.measure_line(&self.message, 13.0, 400);
+        Vec2::new(
+            (measured.x + 88.0).max(self.rect.width()).max(220.0),
+            self.rect.height().max(40.0),
+        )
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let text_r = Rect::new(
+            rect.origin.x + 40.0,
+            rect.origin.y,
+            (rect.width() - 84.0).max(0.0),
+            rect.height(),
+        );
+        let glyphs = text_ctx.shape_line_ellipsized(
+            &desc.message,
+            text_r,
+            13.0,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        emit_banner(node, &desc, control, &glyphs)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5047,5 +5160,124 @@ mod tests {
         assert_eq!(ctx.symbol_font_family(), Some("NonExistentSymbolFont"));
         assert!(ctx.has_symbol_font());
         assert!(ctx.shape_symbol_glyph("", rect, 24.0).is_none());
+    }
+
+    #[test]
+    fn segmented_and_banner_implement_ui_widget_cleanly() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
+
+        let seg = SegmentedDesc::new(Rect::ZERO, &["All", "User", "System"]).with_selected(1);
+        let seg_size = seg.intrinsic_size(&mut ctx);
+        assert!(seg_size.x >= 120.0 && seg_size.y >= 32.0);
+        let seg_out = seg.emit_laid_out(
+            10,
+            Rect::new(0.0, 0.0, seg_size.x, seg_size.y),
+            ControlState::default(),
+            &(),
+            &mut ctx,
+        );
+        assert!(!seg_out.primitives.is_empty());
+
+        let banner = BannerDesc::new(Rect::ZERO, "Sync complete", Severity::Success);
+        let banner_size = banner.intrinsic_size(&mut ctx);
+        assert!(banner_size.x >= 220.0 && banner_size.y >= 40.0);
+        let banner_out = banner.emit_laid_out(
+            11,
+            Rect::new(0.0, 0.0, banner_size.x, banner_size.y),
+            ControlState::default(),
+            &(),
+            &mut ctx,
+        );
+        assert!(!banner_out.primitives.is_empty());
+    }
+
+    #[test]
+    fn terminal_view_handles_empty_placeholder_and_scroll_offset() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
+
+        let rect = Rect::new(0.0, 0.0, 480.0, 100.0);
+        // 空列表且未设占位文本时，不应再输出硬编码示例字形
+        let empty = TerminalViewDesc::new(rect);
+        let empty_out = empty.emit_laid_out(
+            20,
+            rect,
+            ControlState::default(),
+            &TerminalViewState::new(),
+            &mut ctx,
+        );
+        let placeholder = TerminalViewDesc::new(rect).with_placeholder("No logs yet");
+        let ph_out = placeholder.emit_laid_out(
+            21,
+            rect,
+            ControlState::default(),
+            &TerminalViewState::new(),
+            &mut ctx,
+        );
+        assert!(ph_out.primitives.len() > empty_out.primitives.len());
+
+        // 滚动偏移应平滑钳制并切出后续可见行
+        let lines: Vec<String> = (1..=30).map(|i| format!("line-{i}")).collect();
+        let populated = TerminalViewDesc::new(rect).with_lines(lines);
+        let mut st = TerminalViewState::new();
+        st.scroll_by(200.0, 30, rect.height());
+        assert!(st.scroll_y > 0.0);
+        let scrolled_out =
+            populated.emit_laid_out(22, rect, ControlState::default(), &st, &mut ctx);
+        assert!(scrolled_out.primitives.len() > empty_out.primitives.len());
+    }
+
+    #[test]
+    fn descriptions_renders_more_than_three_items_and_multiple_columns() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
+
+        let mut desc_three = DescriptionsDesc::title("Overview").columns(1);
+        for i in 1..=3 {
+            desc_three = desc_three.item(format!("Key {i}"), format!("Val {i}"));
+        }
+        let mut desc_six = DescriptionsDesc::title("Overview").columns(1);
+        for i in 1..=6 {
+            desc_six = desc_six.item(format!("Key {i}"), format!("Val {i}"));
+        }
+
+        let rect = Rect::new(0.0, 0.0, 600.0, 260.0);
+        let out_three = desc_three.emit_laid_out(
+            30,
+            rect,
+            ControlState::default(),
+            &DescriptionsState::new(),
+            &mut ctx,
+        );
+        let out_six = desc_six.emit_laid_out(
+            31,
+            rect,
+            ControlState::default(),
+            &DescriptionsState::new(),
+            &mut ctx,
+        );
+        assert!(
+            out_six.primitives.len() > out_three.primitives.len(),
+            "6-item DescriptionsDesc must render more primitives than 3-item version"
+        );
     }
 }

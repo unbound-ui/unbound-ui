@@ -20,6 +20,8 @@ pub const TERMINAL_LINE_HEIGHT: f32 = 20.0;
 pub struct TerminalViewDesc {
     pub rect: Rect,
     pub lines: Vec<String>,
+    /// 空日志列表时可选显示的柔和占位提示文本（`None` 表示留空）。
+    pub placeholder: Option<String>,
     pub follow_tail: bool,
     pub radius: f32,
 }
@@ -30,6 +32,7 @@ impl TerminalViewDesc {
         Self {
             rect,
             lines: Vec::new(),
+            placeholder: None,
             follow_tail: true,
             // 圆角对齐 WinUI `ControlCornerRadius`（4），与代码块容器一致。
             radius: 4.0,
@@ -46,6 +49,13 @@ impl TerminalViewDesc {
     #[must_use]
     pub fn with_lines(mut self, lines: Vec<String>) -> Self {
         self.lines = lines;
+        self
+    }
+
+    /// 设置空列表时的占位提示文本。
+    #[must_use]
+    pub fn with_placeholder(mut self, placeholder: impl Into<String>) -> Self {
+        self.placeholder = Some(placeholder.into());
         self
     }
 }
@@ -67,6 +77,13 @@ impl TerminalViewState {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 按垂直增量更新滚动偏移并自动钳制在合法内容范围内。
+    pub fn scroll_by(&mut self, delta_y: f32, total_lines: usize, viewport_height: f32) {
+        let content_h = (total_lines as f32) * TERMINAL_LINE_HEIGHT + 16.0;
+        let max_scroll = (content_h - viewport_height).max(0.0);
+        self.scroll_y = (self.scroll_y + delta_y).clamp(0.0, max_scroll);
     }
 }
 

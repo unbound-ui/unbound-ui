@@ -115,6 +115,8 @@ pub enum ButtonVariant {
     Icon,
     /// 绘制在主视觉渐变背景上的按钮。
     OnHero,
+    /// 破坏性或高风险确认操作：错误语义实心填充。
+    Danger,
 }
 
 impl ButtonVariant {
@@ -177,6 +179,16 @@ impl ButtonVariant {
                 label: Token::ON_HERO,
                 label_disabled: Token::ON_HERO,
                 focus_ring: Token::ON_HERO,
+            },
+            ButtonVariant::Danger => ButtonTokens {
+                fill: Token::ERROR,
+                fill_hover: Token::CAPTION_CLOSE_HOVER,
+                fill_pressed: Token::CAPTION_CLOSE_PRESSED,
+                fill_disabled: Token::DISABLED,
+                border: Token::ERROR,
+                label: Token::ON_ERROR,
+                label_disabled: Token::ON_DISABLED,
+                focus_ring: Token::FOCUS_RING,
             },
         }
     }
@@ -628,7 +640,7 @@ impl ButtonDesc {
         let mut t = self.variant.tokens();
         if self.active_selected {
             match self.variant {
-                ButtonVariant::Primary => {}
+                ButtonVariant::Primary | ButtonVariant::Danger => {}
                 // Win11 工具栏幽灵切换态：中性薄纱填充且不强加亮蓝 `PRIMARY` 边框
                 ButtonVariant::Subtle | ButtonVariant::Icon => {
                     t.fill = Token::NAV_SELECTED;
@@ -1217,6 +1229,7 @@ mod tests {
             ButtonVariant::Subtle,
             ButtonVariant::Icon,
             ButtonVariant::OnHero,
+            ButtonVariant::Danger,
         ];
         let mut seen: Vec<ButtonTokens> = Vec::new();
         for variant in variants {
@@ -1238,6 +1251,7 @@ mod tests {
             ButtonVariant::Subtle,
             ButtonVariant::Icon,
             ButtonVariant::OnHero,
+            ButtonVariant::Danger,
         ] {
             let tokens = variant.tokens();
             assert_ne!(
