@@ -42,6 +42,7 @@ fn main() {
         "input_dropdown",
         "inventory",
         "marquee",
+        "path_picker",
         "primitive",
         "procedural_grid",
         "search_box",

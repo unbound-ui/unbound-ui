@@ -7,7 +7,6 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -15,7 +14,7 @@ use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_theme::Token;
 
 use crate::overlay::{Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, outlined, surface};
+use crate::primitive::{chevron_down_strokes, focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
@@ -569,23 +568,19 @@ pub fn emit_combobox_trigger(
         desc.z,
     ));
 
-    // 使用两条描边绘制展开箭头，因此框架无需依赖字形。
+    // 使用共享包围盒的对称曲线描边绘制向下展开箭头。
     // WinUI 的下拉图标是 12×12、Margin 右 14px，故中心在右沿内 20px。
-    let cx = rect.max().x - 20.0;
-    let cy = rect.center().y;
-    for (dx, dy) in [(-4.0, -1.0), (4.0, 1.0)] {
-        primitives.push(instance(
-            Rect::new(cx + dx - 3.0, cy + dy - 0.75, 6.0, 1.5),
-            [0.0; 4],
-            Token::TEXT_SECONDARY,
-            Token::NONE,
-            0.0,
-            0.0,
-            PrimType::Line,
-            SubElement::Content,
-            desc.z,
-        ));
-    }
+    let center = Vec2::new(rect.max().x - 20.0, rect.center().y);
+    chevron_down_strokes(
+        center,
+        4.0,
+        1.5,
+        1.0,
+        Token::TEXT_SECONDARY,
+        desc.z,
+        &mut primitives,
+        &mut payloads,
+    );
 
     let ink = if control.disabled {
         Token::TEXT_DISABLED
@@ -911,6 +906,26 @@ mod tests {
         assert!(!state.key(&d, ComboboxKey::Enter).handled);
         state.open(&d);
         assert_eq!(state.highlighted(), Some(1));
+    }
+
+    #[test]
+    fn trigger_chevron_is_symmetric_curve_pair() {
+        let desc = desc();
+        let state = ComboboxState::new(&desc);
+        let out = emit_combobox_trigger(3, &desc, &state, ControlState::default(), &mut []);
+        let curves: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == unbound_gpu::data::PrimType::Curve)
+            .collect();
+        assert_eq!(curves.len(), 2);
+        assert_eq!(curves[0].local_pos, curves[1].local_pos);
+        assert_eq!(curves[0].size, curves[1].size);
+        let p_left = out.payloads[curves[0].extra_payload_idx as usize];
+        let p_right = out.payloads[curves[1].extra_payload_idx as usize];
+        assert_eq!(p_left.line_width, p_right.line_width);
+        assert_eq!(p_left.p2, p_right.p0);
+        assert!((p_left.p0[0] + p_right.p2[0] - curves[0].size[0]).abs() < 1e-4);
     }
 
     #[test]
