@@ -91,6 +91,7 @@ pub mod guest_bridge;
 pub mod i18n;
 pub mod icon;
 pub mod idle_auto_hide;
+pub mod input_arbiter;
 pub mod inspector;
 pub mod key_scope;
 pub mod layer_transition;
@@ -116,6 +117,7 @@ pub mod tray;
 pub mod tray_menu_host;
 pub mod video;
 pub mod window_content_overlay;
+pub mod window_geometry_debouncer;
 mod window_host_core;
 pub mod window_runner;
 pub mod workspace_delegate;
@@ -182,6 +184,7 @@ pub use gesture_session::{
 };
 pub use guest_bridge::GuestAppAdapter;
 pub use i18n::{I18nBundle, LayoutDirection, Locale, global_locale, set_global_locale};
+pub use input_arbiter::{InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision};
 pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};
 pub use key_scope::KeyScope;
 pub use layer_transition::{
@@ -273,6 +276,7 @@ pub use window_content_overlay::{
     ActiveWindowContentOverlay, OcclusionCullingStats, WINDOW_CONTENT_OVERLAY_Z_BASE,
     WindowContentOverlayDesc, WindowContentOverlayMode, WindowContentOverlayState,
 };
+pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 
 /// 非 Portal 全悬浮亚克力浮岛（`floating_acrylic_row`/`floating_acrylic_column` 及独立 `acrylic_flyout`）的默认基准绘制深度。
 ///

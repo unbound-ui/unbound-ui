@@ -19,6 +19,7 @@ use crate::docking::{
 use crate::error::WorkspaceError;
 use crate::events::WorkspaceLifecycleEvent;
 use crate::id::{ColorGroupId, ContentId, NodeId, SlotId, WindowId};
+use crate::persistence::WorkAreaRect;
 use crate::policy::DragPolicy;
 use crate::tree::{
     LayoutNode, SplitOrientation, TabColorGroup, TabGroupNode, TabSlot, TabSlotKind,
@@ -1867,6 +1868,102 @@ fn replace_group_with_split(
     }
 }
 
+/// 标签撕出独立窗口时的默认相对源窗口缩放比例。
+pub const DEFAULT_TEAR_OUT_SIZE_RATIO: f32 = 0.85;
+
+/// 标签撕出独立窗口时的默认最小逻辑尺寸（宽 × 高，单位：dp）。
+pub const DEFAULT_TEAR_OUT_MIN_SIZE: (f32, f32) = (480.0, 360.0);
+
+/// 标签撕出独立窗口时的尺寸计算规格。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TearOutWindowSizeSpec {
+    /// 相对源窗口尺寸的缩放比例（非有限或非正值时回退为 `1.0`）。
+    pub ratio: f32,
+    /// 撕出独立窗口允许的最小逻辑尺寸 `(width, height)`。
+    pub min_size: (f32, f32),
+}
+
+impl Default for TearOutWindowSizeSpec {
+    fn default() -> Self {
+        Self {
+            ratio: DEFAULT_TEAR_OUT_SIZE_RATIO,
+            min_size: DEFAULT_TEAR_OUT_MIN_SIZE,
+        }
+    }
+}
+
+impl TearOutWindowSizeSpec {
+    /// 构造撕出独立窗口尺寸计算规格。
+    #[must_use]
+    pub const fn new(ratio: f32, min_size: (f32, f32)) -> Self {
+        Self { ratio, min_size }
+    }
+
+    /// 按当前规格、源窗口尺寸与目标显示器工作区计算撕出窗口的逻辑尺寸。
+    #[must_use]
+    pub fn compute(self, source_window_size: (f32, f32), work_area: WorkAreaRect) -> (f32, f32) {
+        compute_tear_out_window_size(source_window_size, work_area, self.min_size, self.ratio)
+    }
+}
+
+/// 按源窗口比例计算撕出独立窗口尺寸，并安全钳制到显示器工作区与最小尺寸范围内。
+///
+/// 边界处理规则：
+/// - `ratio` 为 `NaN`、无穷大或非正值时回退为 `1.0`；
+/// - `min_size` 分量为 `NaN`、无穷大或非正值时清洗为 `1.0`；
+/// - `source_window_size` 分量为 `NaN`、无穷大或非正值时回退至对应最小尺寸；
+/// - 当显示器工作区有效（宽或高 `> 0`）且工作区本身小于 `min_size`（极小工作区）时，
+///   优先保证结果不超过工作区尺寸，避免窗口溢出屏幕或触发 `clamp` 异常。
+#[must_use]
+pub fn compute_tear_out_window_size(
+    source_window_size: (f32, f32),
+    work_area: WorkAreaRect,
+    min_size: (f32, f32),
+    ratio: f32,
+) -> (f32, f32) {
+    let effective_ratio = if ratio.is_finite() && ratio > 0.0 {
+        ratio
+    } else {
+        1.0
+    };
+    let max_w = (work_area.width > 0).then_some(work_area.width as f32);
+    let max_h = (work_area.height > 0).then_some(work_area.height as f32);
+
+    let width = clamp_tear_out_axis(source_window_size.0, min_size.0, max_w, effective_ratio);
+    let height = clamp_tear_out_axis(source_window_size.1, min_size.1, max_h, effective_ratio);
+    (width, height)
+}
+
+fn clamp_tear_out_axis(
+    source_extent: f32,
+    min_extent: f32,
+    work_area_max: Option<f32>,
+    ratio: f32,
+) -> f32 {
+    let safe_min = if min_extent.is_finite() && min_extent > 0.0 {
+        min_extent
+    } else {
+        1.0
+    };
+
+    let scaled = if source_extent.is_finite() && source_extent > 0.0 {
+        let product = source_extent * ratio;
+        if product.is_finite() {
+            product
+        } else {
+            work_area_max.unwrap_or(safe_min)
+        }
+    } else {
+        safe_min
+    };
+
+    match work_area_max {
+        Some(max_extent) if max_extent < safe_min => max_extent,
+        Some(max_extent) => scaled.clamp(safe_min, max_extent),
+        None => scaled.max(safe_min),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2580,5 +2677,58 @@ mod tests {
         let main_ws = &session.window(WindowId::new(1)).unwrap().workspace;
         assert!(matches!(main_ws.root(), crate::tree::LayoutNode::Split(_)));
         assert_eq!(main_ws.root().top_level_slot_count(), 3);
+    }
+
+    #[test]
+    fn compute_tear_out_window_size_scales_and_clamps_normally() {
+        let work_area = WorkAreaRect::new(0, 0, 1920, 1040);
+        let size = compute_tear_out_window_size((1200.0, 800.0), work_area, (480.0, 360.0), 0.75);
+        assert_eq!(size, (900.0, 600.0));
+
+        // 缩放后低于最小尺寸时，抬升至 min_size。
+        let small = compute_tear_out_window_size((500.0, 400.0), work_area, (480.0, 360.0), 0.5);
+        assert_eq!(small, (480.0, 360.0));
+
+        // 超过工作区时，钳制到工作区边界。
+        let oversized =
+            compute_tear_out_window_size((2400.0, 1500.0), work_area, (480.0, 360.0), 0.9);
+        assert_eq!(oversized, (1920.0, 1040.0));
+
+        let spec = TearOutWindowSizeSpec::default();
+        assert_eq!(spec.compute((1000.0, 800.0), work_area), (850.0, 680.0));
+    }
+
+    #[test]
+    fn compute_tear_out_window_size_handles_nan_negative_and_tiny_work_area() {
+        // 极小工作区（小于 min_size）必须钳制到工作区大小而不触发 panic。
+        let tiny_work_area = WorkAreaRect::new(0, 0, 320, 240);
+        let tiny_size =
+            compute_tear_out_window_size((1200.0, 800.0), tiny_work_area, (480.0, 360.0), 0.8);
+        assert_eq!(tiny_size, (320.0, 240.0));
+
+        // NaN、负值、无穷大输入均应安全清洗为有限正值。
+        let normal_work_area = WorkAreaRect::new(-1920, 0, 1920, 1080);
+        let sanitized = compute_tear_out_window_size(
+            (f32::NAN, -200.0),
+            normal_work_area,
+            (-10.0, f32::INFINITY),
+            f32::NAN,
+        );
+        assert_eq!(sanitized, (1.0, 1.0));
+
+        // 负比例回退为 1.0，超大源窗口溢出时钳制到工作区。
+        let overflowed = compute_tear_out_window_size(
+            (f32::MAX, 600.0),
+            normal_work_area,
+            (480.0, 360.0),
+            -0.5,
+        );
+        assert_eq!(overflowed, (1920.0, 600.0));
+
+        // 无效工作区（非正宽高）时回落到 min_size 下限约束。
+        let invalid_work_area = WorkAreaRect::new(0, 0, 0, -100);
+        let fallback =
+            compute_tear_out_window_size((1000.0, 200.0), invalid_work_area, (480.0, 360.0), 0.8);
+        assert_eq!(fallback, (800.0, 360.0));
     }
 }

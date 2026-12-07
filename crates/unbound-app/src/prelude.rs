@@ -17,6 +17,7 @@ pub use crate::idle_auto_hide::{
     DEFAULT_IDLE_MOVE_DEADZONE_DP, IdleAutoHideConfig, IdleAutoHideController, IdleAutoHidePhase,
     IdleAutoHideSuppressors,
 };
+pub use crate::input_arbiter::{InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision};
 pub use crate::multi_window::{
     BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState, MultiWindowConfig,
     MultiWindowCoordinator, MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry,
@@ -43,6 +44,7 @@ pub use crate::tray::{
     TrayMenuPresentationPolicy, TrayMenuRenderFrame, TrayMenuRequestId, build_tray_menu_tree,
     compute_tray_menu_popup_rect,
 };
+pub use crate::window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 pub use crate::window_runner::{
     ViewportPassFactory, WindowedRunner, run_windowed, run_windowed_with_hwnd,
 };
