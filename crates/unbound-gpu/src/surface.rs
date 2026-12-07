@@ -729,6 +729,8 @@ pub struct Swapchain {
     /// 用户拖拽窗口边缘时，合成器常会丢弃旧交换链的呈现请求；若每次阻塞 50 ms
     /// 会卡死消息循环。因此重建后的首帧呈现不执行等待。
     skip_present_wait_once: bool,
+    /// 本交换链是否已向图形/呈现队列提交过获取或呈现操作；销毁前须确保队列引用全部退役。
+    used_on_queue: bool,
 }
 
 impl core::fmt::Debug for Swapchain {
@@ -1021,6 +1023,7 @@ impl Swapchain {
             present_timeouts: 0,
             consecutive_timeouts: 0,
             skip_present_wait_once: false,
+            used_on_queue: false,
         })
     }
 
@@ -1103,7 +1106,9 @@ impl Swapchain {
         let mut replacement = Self::with_old(gpu, surface, width, height, config, self.swapchain)?;
         // 窗口仍在拖拽期间合成器可能丢弃呈现请求，下一帧不得阻塞等待。
         replacement.skip_present_wait_once = true;
-        let old = core::mem::replace(self, replacement);
+        let mut old = core::mem::replace(self, replacement);
+        // 上方 `gpu.wait_idle()` 已确保旧交换链队列引用全部退役，避免在 `destroy` 中重复等待。
+        old.mark_queue_idled();
         old.destroy(gpu);
         Ok(())
     }
@@ -1155,6 +1160,7 @@ impl Swapchain {
                 self.next_semaphore = (self.next_semaphore + 1) % self.acquire_semaphores.len();
                 self.next_index = index;
                 self.acquired = Some(index);
+                self.used_on_queue = true;
                 let view = self.views[index as usize];
                 // 该信号量绑定于此图像：仅当同一图像再次被获取后才会重新触发。
                 let slot = render_finished_slot(index, self.render_finished_semaphores.len());
@@ -1239,6 +1245,7 @@ impl Swapchain {
             _marker: core::marker::PhantomData,
         };
         // SAFETY: 交换链与图像均属于当前设备；持图形队列互斥锁避免与共享设备上的提交并发竞争。
+        self.used_on_queue = true;
         let result = unsafe {
             let _queue_guard = gpu.lock_graphics_queue();
             self.khr_swapchain
@@ -1305,9 +1312,28 @@ impl Swapchain {
         Ok(outcome)
     }
 
-    /// 销毁交换链及其所有图像视图。
+    /// 声明调用方已显式完成图形/呈现队列空闲等待，后续 [`Self::destroy`] 无需重复阻塞。
+    pub const fn mark_queue_idled(&mut self) {
+        self.used_on_queue = false;
+    }
+
+    /// 判断销毁交换链前是否仍需主动等待图形/呈现队列空闲。
+    #[must_use]
+    pub const fn needs_queue_wait_on_destroy(&self) -> bool {
+        self.used_on_queue
+    }
+
+    /// 销毁交换链及其所有图像视图与同步信号量。
+    ///
+    /// 若本交换链已参与过队列获取或呈现且调用方尚未同步队列空闲，此处自动执行
+    /// [`Gpu::wait_graphics_queue_idle`]，从根本上杜绝在队列仍引用信号量或交换链图像时
+    /// 销毁资源（`VUID-vkDestroySemaphore-semaphore-05149` /
+    /// `VUID-vkDestroySwapchainKHR-swapchain-01282`）。
     pub fn destroy(self, gpu: &Gpu) {
-        // SAFETY: 视图与交换链均属于当前设备。
+        if self.used_on_queue {
+            gpu.wait_graphics_queue_idle();
+        }
+        // SAFETY: 图形/呈现队列已空闲，视图、信号量与交换链均不再被任何队列批次引用。
         unsafe {
             for semaphore in &self.acquire_semaphores {
                 gpu.device.destroy_semaphore(*semaphore, None);

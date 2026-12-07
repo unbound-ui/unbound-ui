@@ -211,8 +211,9 @@ pub(crate) type ExternalGpuSlotMap = FxHashMap<
 pub(crate) enum VulkanWaitStrategy {
     /// 单窗口销毁路径：等待整个队列空闲后再销毁交换链与表面。
     DeviceWaitIdle,
-    /// 多窗口共享设备销毁路径：仅等待本窗口在飞帧围栏退役并释放独立 `AtlasSet`，
-    /// 严禁调用全局 `vkDeviceWaitIdle` 阻塞共享 `VkDevice` 上的其他存活窗口。
+    /// 多窗口共享设备销毁路径：等待本窗口全部在飞帧围栏退役并同步图形/呈现队列空闲
+    /// （确保 `vkQueuePresentKHR` 对信号量与 `VkSwapchainKHR` 的队列引用以及无围栏异步上传全部退役），
+    /// 同时释放本窗口独立 `AtlasSet`，避免调用全局 `vkDeviceWaitIdle` 阻塞专用传输队列。
     PerWindowFenceAndFreeAtlases,
 }
 
@@ -932,18 +933,24 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
         let renderer = self.renderer.take();
         let swapchain = swapchain.take();
         let surface = surface.take();
-        if let Some(mut renderer) = renderer {
+        if let Some(renderer) = renderer {
             match strategy {
                 VulkanWaitStrategy::DeviceWaitIdle => {
-                    // 必须先等待队列空闲，确保在途帧信号量与交换链图像全部退役后再销毁。
+                    // 必须先等待设备空闲，确保在途帧信号量与交换链图像全部退役后再销毁。
                     renderer.gpu.wait_idle();
                 }
                 VulkanWaitStrategy::PerWindowFenceAndFreeAtlases => {
-                    // 仅等待本窗口自身在飞帧围栏退役，禁止调用全局 `vkDeviceWaitIdle` 阻塞共享 `VkDevice` 上的其他存活窗口。
-                    let _ = renderer.wait_for_previous_frame();
+                    // 1. 等待本窗口全部在飞帧围栏退役：`wait_for_previous_frame()` 仅等最旧槽位，
+                    //    会遗漏刚提交的最新在飞帧；
+                    // 2. 等待图形/呈现队列空闲：渲染围栏不覆盖 `vkQueuePresentKHR` 对
+                    //    `render_finished` 信号量与 `VkSwapchainKHR` 的队列引用，以及无围栏异步视频上传。
+                    renderer.wait_all_in_flight_fences();
+                    renderer.gpu.wait_graphics_queue_idle();
                 }
             }
-            if let Some(swapchain) = swapchain {
+            if let Some(mut swapchain) = swapchain {
+                // 上方已完成设备或图形队列空闲同步，避免在 `Swapchain::destroy` 中重复等待。
+                swapchain.mark_queue_idled();
                 swapchain.destroy(&renderer.gpu);
             }
             if let Some(surface) = surface {
