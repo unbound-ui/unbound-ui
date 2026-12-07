@@ -325,6 +325,24 @@ pub struct DevToolsStrings {
     pub perf_culled: &'static str,
     /// Frame Capture 按钮：跳转至 Elements。
     pub perf_jump_element: &'static str,
+    /// 工具提示：拾取页面元素。
+    pub tooltip_pick: &'static str,
+    /// 工具提示：切换盒模型叠层。
+    pub tooltip_box_model: &'static str,
+    /// 工具提示：切换几何体检。
+    pub tooltip_health: &'static str,
+    /// 工具提示：切换停靠位置。
+    pub tooltip_dock: &'static str,
+    /// 工具提示：选择目标窗口。
+    pub tooltip_target_window: &'static str,
+    /// 工具提示：关闭 DevTools。
+    pub tooltip_close: &'static str,
+    /// 工具提示：上一个搜索匹配。
+    pub tooltip_search_prev: &'static str,
+    /// 工具提示：下一个搜索匹配。
+    pub tooltip_search_next: &'static str,
+    /// 工具提示：清除搜索过滤。
+    pub tooltip_search_clear: &'static str,
 }
 
 impl DevToolsStrings {
@@ -472,6 +490,15 @@ impl DevToolsStrings {
         perf_resources: "Intermediate Resources",
         perf_culled: "Culled",
         perf_jump_element: "Inspect",
+        tooltip_pick: "Pick element (Ctrl+Shift+C)",
+        tooltip_box_model: "Toggle box model overlay",
+        tooltip_health: "Toggle layout health audit",
+        tooltip_dock: "Dock side",
+        tooltip_target_window: "Select target window",
+        tooltip_close: "Close (F12)",
+        tooltip_search_prev: "Previous match (Shift+Enter)",
+        tooltip_search_next: "Next match (Enter)",
+        tooltip_search_clear: "Clear filter",
     };
 
     /// 简体中文文案表。
@@ -618,6 +645,15 @@ impl DevToolsStrings {
         perf_resources: "中间显存资源",
         perf_culled: "已剔除",
         perf_jump_element: "定位元素",
+        tooltip_pick: "拾取元素 (Ctrl+Shift+C)",
+        tooltip_box_model: "切换盒模型叠层",
+        tooltip_health: "切换几何体检",
+        tooltip_dock: "停靠位置",
+        tooltip_target_window: "选择目标窗口",
+        tooltip_close: "关闭 (F12)",
+        tooltip_search_prev: "上一个匹配 (Shift+Enter)",
+        tooltip_search_next: "下一个匹配 (Enter)",
+        tooltip_search_clear: "清除过滤",
     };
 
     /// 根据面板语言返回对应的静态本地化文案表引用。

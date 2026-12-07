@@ -14,12 +14,13 @@ use core::ops::Range;
 use unbound_gpu::data::{
     BlendMode, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::WidgetOutput;
+use crate::{IconDrawCommand, WidgetOutput};
 use crate::ergonomics::{AlignX, AlignY};
 use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 
@@ -58,9 +59,13 @@ pub const DEVTOOLS_PANEL_Z_MAX: u16 = 65_535;
 /// 抽屉边缘拖拽缩放手柄厚度（逻辑像素）。
 const RESIZE_HANDLE_THICKNESS: f32 = 6.0;
 /// 顶部工具栏高度（逻辑像素）。
-const TOOLBAR_HEIGHT: f32 = 32.0;
+const TOOLBAR_HEIGHT: f32 = 36.0;
 /// 内联过滤搜索栏高度（逻辑像素）。
-const SEARCH_BAR_HEIGHT: f32 = 28.0;
+const SEARCH_BAR_HEIGHT: f32 = 32.0;
+/// 工具栏下拉菜单单行高度（逻辑像素）。
+const DROPDOWN_ITEM_H: f32 = 28.0;
+/// 工具栏下拉菜单上下内边距（逻辑像素）。
+const DROPDOWN_PAD_Y: f32 = 4.0;
 /// 树区与详情区之间的分隔拖拽条厚度（逻辑像素）。
 const SPLITTER_THICKNESS: f32 = 6.0;
 /// 详情区标签栏高度（逻辑像素）。
@@ -668,7 +673,8 @@ where
     // 2. 边缘拖拽调宽/调高手柄（Undocked 模式下不发射）。
     emit_resize_handle(&layout, state, z_handle, &mut out);
 
-    // 3. 顶部工具栏（顶层 Elements / Performance Tab + 工具按钮 + Close）。
+    // 3. 顶部工具栏（Pick + 顶层 Elements / Performance Tab + 右侧工具图标组 + Close）。
+    let mut tooltip_targets: Vec<(u64, Rect, &'static str)> = Vec::new();
     let (dock_btn_rect, target_btn_rect) = emit_toolbar(
         &layout.toolbar_rect,
         snapshot,
@@ -677,6 +683,7 @@ where
         z_chrome_text,
         &mut out,
         &mut emitter,
+        &mut tooltip_targets,
     );
 
     // Performance 顶层面板独立主工作区路径。
@@ -734,6 +741,19 @@ where
                 &mut out,
                 &mut emitter,
             );
+        } else if !state.context_menu.open
+            && let Some(hovered_key) = state.hovered_key
+            && let Some(&(_, anchor_rect, label)) =
+                tooltip_targets.iter().find(|(k, _, _)| *k == hovered_key)
+        {
+            emit_devtools_tooltip(
+                anchor_rect,
+                label,
+                layout.panel_rect,
+                z_handle + 30,
+                &mut out,
+                &mut emitter,
+            );
         }
 
         return DevToolsPanelOutput {
@@ -763,7 +783,7 @@ where
         detail_content_height,
     ));
 
-    // 4. 内联节点过滤搜索框（含匹配计数、▲/▼ 跳转与 × 清空按钮）。
+    // 4. 内联节点过滤搜索框（前置搜索图标 + 匹配计数 + 上/下/清除 Subtle 图标按钮）。
     emit_search_bar(
         &layout.search_rect,
         snapshot,
@@ -772,6 +792,7 @@ where
         z_chrome_text,
         &mut out,
         &mut emitter,
+        &mut tooltip_targets,
     );
 
     // 5. 树区背景底板（非滚动区本身）。
@@ -879,6 +900,24 @@ where
         } else {
             (Rect::ZERO, Vec::new())
         };
+
+    // 14. 轻量 Fluent 2 浮动 Tooltip（仅在无下拉/右键菜单展开且悬停顶栏或搜索栏图标按钮时显示）。
+    if !state.dock_menu_open
+        && !state.target_menu_open
+        && !state.context_menu.open
+        && let Some(hovered_key) = state.hovered_key
+        && let Some(&(_, anchor_rect, label)) =
+            tooltip_targets.iter().find(|(k, _, _)| *k == hovered_key)
+    {
+        emit_devtools_tooltip(
+            anchor_rect,
+            label,
+            layout.panel_rect,
+            z_handle + 30,
+            &mut out,
+            &mut emitter,
+        );
+    }
 
     DevToolsPanelOutput {
         output: out,
@@ -1368,9 +1407,72 @@ fn emit_resize_handle(
     );
 }
 
-/// 发射顶部工具栏（Pick / Dock 下拉 / 多窗口目标选择器 / Box / Health / 复制反馈胶囊 / Close）。
+/// 向 `WidgetOutput::icons` 发射一枚按光学尺寸居中的 `FluentIcon` 延迟绘制指令。
+pub(super) fn push_fluent_icon(
+    out: &mut WidgetOutput,
+    icon: FluentIcon,
+    container_rect: Rect,
+    optical_size: f32,
+    color: Token,
+    z: u16,
+) {
+    out.icons.push(IconDrawCommand::centered(
+        IconSource::fluent(icon),
+        container_rect,
+        optical_size,
+        IconRenderOptions::new(color).with_z(z),
+    ));
+}
+
+/// 返回停靠方向对应的 Fluent 2 图标。
+const fn dock_side_icon(side: DevToolsDockSide) -> FluentIcon {
+    match side {
+        DevToolsDockSide::Right => FluentIcon::PanelRight,
+        DevToolsDockSide::Bottom => FluentIcon::PanelBottom,
+        DevToolsDockSide::Left => FluentIcon::PanelLeft,
+        DevToolsDockSide::Undocked => FluentIcon::Window,
+    }
+}
+
+/// 发射一枚无边框 Fluent 2 Subtle 风格图标按钮，并注册热区与 Tooltip 锚点。
+#[expect(clippy::too_many_arguments)]
+fn emit_toolbar_icon_button(
+    key: u64,
+    rect: Rect,
+    icon: FluentIcon,
+    icon_size: f32,
+    active: bool,
+    menu_open: bool,
+    hovered: bool,
+    tooltip: &'static str,
+    z_bg: u16,
+    z_icon: u16,
+    out: &mut WidgetOutput,
+    tooltip_targets: &mut Vec<(u64, Rect, &'static str)>,
+) {
+    let icon_color = if active {
+        out.primitives
+            .push(surface(rect, 4.0, Token::PRIMARY_SOFT, z_bg + 2));
+        Token::PRIMARY
+    } else if menu_open || hovered {
+        out.primitives
+            .push(surface(rect, 4.0, Token::CONTROL_HOVER, z_bg + 2));
+        Token::TEXT_PRIMARY
+    } else {
+        Token::TEXT_SECONDARY
+    };
+    push_fluent_icon(out, icon, rect, icon_size, icon_color, z_icon);
+    out.sub_hits.push(
+        HitRegion::new(key, DEBUG_LAYER, u32::from(z_icon + 1), rect)
+            .with_cursor(CursorKind::Pointer),
+    );
+    tooltip_targets.push((key, rect, tooltip));
+}
+
+/// 发射 Fluent 2 风格顶部工具栏（左侧 Pick + 顶层面板 Tab，右侧 Subtle 工具图标组 + Close）。
 ///
 /// 返回 `(dock_btn_rect, target_btn_rect)` 供后续在顶层定位下拉菜单。
+#[expect(clippy::too_many_arguments)]
 fn emit_toolbar(
     toolbar_rect: &Rect,
     snapshot: &DevToolsSnapshot,
@@ -1379,12 +1481,15 @@ fn emit_toolbar(
     z_text: u16,
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_>,
+    tooltip_targets: &mut Vec<(u64, Rect, &'static str)>,
 ) -> (Rect, Rect) {
     if toolbar_rect.size.x <= 2.0 || toolbar_rect.size.y <= 2.0 {
         return (Rect::ZERO, Rect::ZERO);
     }
+
+    // 顶栏底板（SURFACE_RAISED）与底边 1px 分隔线。
     out.primitives
-        .push(surface(*toolbar_rect, 0.0, Token::HEADER_BG, z_bg));
+        .push(surface(*toolbar_rect, 0.0, Token::SURFACE_RAISED, z_bg));
     out.primitives.push(surface(
         Rect::new(
             toolbar_rect.origin.x,
@@ -1397,126 +1502,396 @@ fn emit_toolbar(
         z_bg + 1,
     ));
 
-    let pad_x = 6.0;
-    let gap = 4.0;
-    let btn_h = (toolbar_rect.size.y - 8.0).clamp(16.0, 24.0);
-    let btn_y = toolbar_rect.origin.y + (toolbar_rect.size.y - btn_h) * 0.5;
-    let close_w = 42.0_f32.min((toolbar_rect.size.x * 0.2).max(24.0));
-    let close_rect = Rect::new(
-        (toolbar_rect.max().x - pad_x - close_w).max(toolbar_rect.origin.x),
-        btn_y,
-        close_w,
-        btn_h,
-    );
-
     let strings = DevToolsStrings::for_locale(state.locale);
-    let dock_label = format!("{} v", state.dock.short_label(strings));
-    let health_label = if snapshot.violations.is_empty() {
-        strings.health.to_owned()
+    let ultra_narrow = toolbar_rect.size.x < 280.0;
+    let pad_x = if ultra_narrow { 4.0 } else { 6.0 };
+    let gap = if ultra_narrow { 2.0 } else { 3.0 };
+    let icon_btn_w = if ultra_narrow { 22.0 } else { 26.0 };
+    let icon_btn_h = (toolbar_rect.size.y - 10.0).clamp(20.0, 26.0);
+    let btn_y = toolbar_rect.origin.y + (toolbar_rect.size.y - icon_btn_h) * 0.5;
+    let is_hovered = |key: u64| state.hovered_key == Some(key);
+
+    // ── 右侧工具图标组（自右向左紧凑排布，确保窄宽 240px 下零重叠、零丢弃） ──
+    let mut right_cursor = toolbar_rect.max().x - pad_x;
+
+    // 1. Close 关闭按钮（无边框 Subtle 图标按钮）。
+    let close_rect = Rect::new(
+        (right_cursor - icon_btn_w).max(toolbar_rect.origin.x),
+        btn_y,
+        icon_btn_w,
+        icon_btn_h,
+    );
+    emit_toolbar_icon_button(
+        devtools_close_button_key(),
+        close_rect,
+        FluentIcon::Close,
+        14.0,
+        false,
+        false,
+        is_hovered(devtools_close_button_key()),
+        strings.tooltip_close,
+        z_bg,
+        z_text,
+        out,
+        tooltip_targets,
+    );
+    right_cursor = close_rect.origin.x - gap;
+
+    // 2. Dock 停靠菜单按钮（当前停靠方向图标 + 小号 ChevronDown，彻底移除 ASCII " v"）。
+    let show_dock_chevron = !ultra_narrow;
+    let dock_w = if show_dock_chevron { 34.0 } else { 24.0 };
+    let dock_btn_rect = Rect::new(
+        (right_cursor - dock_w).max(toolbar_rect.origin.x),
+        btn_y,
+        dock_w,
+        icon_btn_h,
+    );
+    let dock_key = devtools_dock_toggle_key();
+    let dock_hovered = is_hovered(dock_key);
+    let dock_fg = if state.dock_menu_open || dock_hovered {
+        out.primitives
+            .push(surface(dock_btn_rect, 4.0, Token::CONTROL_HOVER, z_bg + 2));
+        Token::TEXT_PRIMARY
     } else {
-        format!("{} ({})", strings.health, snapshot.violations.len())
+        Token::TEXT_SECONDARY
     };
+    if show_dock_chevron {
+        let main_icon_rect = Rect::new(
+            dock_btn_rect.origin.x + 3.0,
+            dock_btn_rect.origin.y,
+            16.0,
+            dock_btn_rect.size.y,
+        );
+        let chev_rect = Rect::new(
+            dock_btn_rect.max().x - 13.0,
+            dock_btn_rect.origin.y,
+            11.0,
+            dock_btn_rect.size.y,
+        );
+        push_fluent_icon(
+            out,
+            dock_side_icon(state.dock),
+            main_icon_rect,
+            14.0,
+            dock_fg,
+            z_text,
+        );
+        push_fluent_icon(out, FluentIcon::ChevronDown, chev_rect, 10.0, dock_fg, z_text);
+    } else {
+        push_fluent_icon(
+            out,
+            dock_side_icon(state.dock),
+            dock_btn_rect,
+            14.0,
+            dock_fg,
+            z_text,
+        );
+    }
+    out.sub_hits.push(
+        HitRegion::new(dock_key, DEBUG_LAYER, u32::from(z_text + 1), dock_btn_rect)
+            .with_cursor(CursorKind::Pointer),
+    );
+    tooltip_targets.push((dock_key, dock_btn_rect, strings.tooltip_dock));
+    right_cursor = dock_btn_rect.origin.x - gap;
+
+    // 3. 多窗口 Target Window 按钮（窄态紧凑图标，宽态图标 + 短标签 + ChevronDown）。
     let show_target_selector =
         state.target_windows.len() > 1 || state.dock == DevToolsDockSide::Undocked;
-    let target_label = if let Some(win) = state.active_target_window() {
-        let short = truncate_ascii_or_chars(&win.title, 14);
-        format!("{short} v")
-    } else {
-        format!("{} v", strings.target_window)
-    };
-
-    let mut left_buttons: Vec<(u64, String, bool, bool)> =
-        if state.active_panel == DevToolsPanel::Performance {
-            vec![(
-                devtools_dock_toggle_key(),
-                dock_label,
-                state.dock_menu_open,
-                false,
-            )]
-        } else {
-            vec![
-                (
-                    devtools_pick_button_key(),
-                    strings.pick.to_owned(),
-                    state.pick_mode,
-                    false,
-                ),
-                (
-                    devtools_dock_toggle_key(),
-                    dock_label,
-                    state.dock_menu_open,
-                    false,
-                ),
-                (
-                    devtools_toggle_box_model_key(),
-                    strings.box_model.to_owned(),
-                    state.show_box_model,
-                    false,
-                ),
-                (
-                    devtools_toggle_violations_key(),
-                    health_label,
-                    state.show_violations,
-                    !snapshot.violations.is_empty(),
-                ),
-            ]
-        };
+    let mut target_btn_rect = Rect::ZERO;
     if show_target_selector {
-        left_buttons.push((
-            devtools_target_window_button_key(),
-            target_label,
-            state.target_menu_open,
-            false,
-        ));
+        let target_key = devtools_target_window_button_key();
+        let target_hovered = is_hovered(target_key);
+        let wide_target = toolbar_rect.size.x >= 480.0;
+        let target_label = if let Some(win) = state.active_target_window() {
+            truncate_ascii_or_chars(&win.title, 12)
+        } else {
+            strings.target_window.to_owned()
+        };
+        let target_w = if wide_target {
+            (target_label.chars().count() as f32 * 6.4 + 34.0).clamp(72.0, 142.0)
+        } else if ultra_narrow {
+            22.0
+        } else {
+            32.0
+        };
+        target_btn_rect = Rect::new(
+            (right_cursor - target_w).max(toolbar_rect.origin.x),
+            btn_y,
+            target_w,
+            icon_btn_h,
+        );
+        let target_fg = if state.target_menu_open || target_hovered {
+            out.primitives.push(surface(
+                target_btn_rect,
+                4.0,
+                Token::CONTROL_HOVER,
+                z_bg + 2,
+            ));
+            Token::TEXT_PRIMARY
+        } else {
+            Token::TEXT_SECONDARY
+        };
+        if wide_target {
+            let icon_rect = Rect::new(
+                target_btn_rect.origin.x + 5.0,
+                target_btn_rect.origin.y,
+                14.0,
+                target_btn_rect.size.y,
+            );
+            let chev_rect = Rect::new(
+                target_btn_rect.max().x - 14.0,
+                target_btn_rect.origin.y,
+                10.0,
+                target_btn_rect.size.y,
+            );
+            let label_rect = Rect::new(
+                icon_rect.max().x + 4.0,
+                target_btn_rect.origin.y,
+                (chev_rect.origin.x - icon_rect.max().x - 6.0).max(0.0),
+                target_btn_rect.size.y,
+            );
+            push_fluent_icon(out, FluentIcon::Window, icon_rect, 13.0, target_fg, z_text);
+            emitter.push_plain(
+                out,
+                &target_label,
+                label_rect,
+                11.0,
+                500,
+                AlignX::Left,
+                AlignY::Middle,
+                target_fg,
+                z_text,
+            );
+            push_fluent_icon(
+                out,
+                FluentIcon::ChevronDown,
+                chev_rect,
+                10.0,
+                target_fg,
+                z_text,
+            );
+        } else if ultra_narrow {
+            push_fluent_icon(
+                out,
+                FluentIcon::Window,
+                target_btn_rect,
+                14.0,
+                target_fg,
+                z_text,
+            );
+        } else {
+            let icon_rect = Rect::new(
+                target_btn_rect.origin.x + 3.0,
+                target_btn_rect.origin.y,
+                15.0,
+                target_btn_rect.size.y,
+            );
+            let chev_rect = Rect::new(
+                target_btn_rect.max().x - 12.0,
+                target_btn_rect.origin.y,
+                10.0,
+                target_btn_rect.size.y,
+            );
+            push_fluent_icon(out, FluentIcon::Window, icon_rect, 14.0, target_fg, z_text);
+            push_fluent_icon(
+                out,
+                FluentIcon::ChevronDown,
+                chev_rect,
+                10.0,
+                target_fg,
+                z_text,
+            );
+        }
+        out.sub_hits.push(
+            HitRegion::new(
+                target_key,
+                DEBUG_LAYER,
+                u32::from(z_text + 1),
+                target_btn_rect,
+            )
+            .with_cursor(CursorKind::Pointer),
+        );
+        tooltip_targets.push((target_key, target_btn_rect, strings.tooltip_target_window));
+        right_cursor = target_btn_rect.origin.x - gap;
     }
 
-    let mut right_edge = close_rect.origin.x;
-    if let Some((msg, ttl)) = state.copy_feedback.as_ref() {
-        if *ttl > 0 && !msg.is_empty() {
-            let pill_w = (msg.chars().count() as f32 * 8.0 + 14.0).clamp(44.0, 96.0);
-            let pill_x = close_rect.origin.x - gap - pill_w;
-            if pill_x > toolbar_rect.origin.x + pad_x + 120.0 {
-                let pill_rect = Rect::new(pill_x, btn_y, pill_w, btn_h);
-                out.primitives.push(outlined(
-                    pill_rect,
-                    4.0,
-                    Token::SUCCESS_SOFT,
-                    Token::SUCCESS,
-                    1.0,
-                    0.0,
-                    z_bg + 2,
-                ));
-                emitter.push_plain(
-                    out,
-                    msg,
-                    pill_rect,
-                    10.5,
-                    600,
-                    AlignX::Center,
-                    AlignY::Middle,
-                    Token::SUCCESS,
-                    z_text,
-                );
-                right_edge = pill_rect.origin.x;
-            }
+    // 4. 仅在 Elements 面板下显示：竖向细分隔线 + 几何体检（带违规红点）+ 盒模型切换。
+    if state.active_panel == DevToolsPanel::Elements {
+        let div_margin = if ultra_narrow { 2.0 } else { 3.0 };
+        let div_x = right_cursor - div_margin;
+        let div_h = 14.0_f32.min(icon_btn_h);
+        let div_y = toolbar_rect.origin.y + (toolbar_rect.size.y - div_h) * 0.5;
+        out.primitives.push(surface(
+            Rect::new(div_x, div_y, 1.0, div_h),
+            0.0,
+            Token::DIVIDER,
+            z_bg + 2,
+        ));
+        right_cursor = div_x - div_margin - 1.0;
+
+        // Health / Audit 几何体检切换按钮。
+        let health_key = devtools_toggle_violations_key();
+        let health_rect = Rect::new(
+            (right_cursor - icon_btn_w).max(toolbar_rect.origin.x),
+            btn_y,
+            icon_btn_w,
+            icon_btn_h,
+        );
+        emit_toolbar_icon_button(
+            health_key,
+            health_rect,
+            FluentIcon::Shield,
+            15.0,
+            state.show_violations,
+            false,
+            is_hovered(health_key),
+            strings.tooltip_health,
+            z_bg,
+            z_text,
+            out,
+            tooltip_targets,
+        );
+        if !snapshot.violations.is_empty() {
+            let dot = Rect::new(
+                health_rect.max().x - 7.0,
+                health_rect.origin.y + 2.0,
+                6.0,
+                6.0,
+            );
+            out.primitives
+                .push(surface(dot, 3.0, Token::ERROR, z_text + 1));
+        }
+        right_cursor = health_rect.origin.x - gap;
+
+        // Box Model 盒模型高亮切换按钮。
+        let box_key = devtools_toggle_box_model_key();
+        let box_rect = Rect::new(
+            (right_cursor - icon_btn_w).max(toolbar_rect.origin.x),
+            btn_y,
+            icon_btn_w,
+            icon_btn_h,
+        );
+        emit_toolbar_icon_button(
+            box_key,
+            box_rect,
+            FluentIcon::Layers,
+            15.0,
+            state.show_box_model,
+            false,
+            is_hovered(box_key),
+            strings.tooltip_box_model,
+            z_bg,
+            z_text,
+            out,
+            tooltip_targets,
+        );
+        right_cursor = box_rect.origin.x - gap;
+    }
+
+    // 5. 瞬态 Copied 提示胶囊（紧凑柔和主色，有足够弹性空间时显示）。
+    if let Some((msg, ttl)) = state.copy_feedback.as_ref()
+        && *ttl > 0
+        && !msg.is_empty()
+    {
+        let pill_w = (msg.chars().count() as f32 * 6.8 + 14.0).clamp(44.0, 88.0);
+        let pill_x = right_cursor - pill_w;
+        if pill_x > toolbar_rect.origin.x + pad_x + 150.0 {
+            let pill_h = (icon_btn_h - 4.0).max(16.0);
+            let pill_y = toolbar_rect.origin.y + (toolbar_rect.size.y - pill_h) * 0.5;
+            let pill_rect = Rect::new(pill_x, pill_y, pill_w, pill_h);
+            out.primitives
+                .push(surface(pill_rect, 4.0, Token::PRIMARY_SOFT, z_bg + 2));
+            emitter.push_plain(
+                out,
+                msg,
+                pill_rect,
+                10.5,
+                600,
+                AlignX::Center,
+                AlignY::Middle,
+                Token::PRIMARY,
+                z_text,
+            );
+            right_cursor = pill_rect.origin.x - gap;
         }
     }
 
-    let left_limit = (right_edge - gap).max(toolbar_rect.origin.x + pad_x);
+    // ── 左侧主导航区：Pick 拾取按钮 + 竖分隔线 + 顶层面板 Tab（Elements / Performance） ──
+    let left_limit = right_cursor.max(toolbar_rect.origin.x + pad_x);
     let mut cur_x = toolbar_rect.origin.x + pad_x;
 
-    // Chrome 风格顶层面板 Tab 栏（Elements | Performance），当前选中态带底边主题强调条。
-    let narrow_toolbar = toolbar_rect.size.x < 440.0;
-    for panel in DevToolsPanel::ALL {
+    // 1. Pick 拾取图标按钮（FluentIcon::Inspect）。
+    let pick_key = devtools_pick_button_key();
+    let pick_rect = Rect::new(cur_x, btn_y, icon_btn_w, icon_btn_h);
+    emit_toolbar_icon_button(
+        pick_key,
+        pick_rect,
+        FluentIcon::Inspect,
+        15.0,
+        state.pick_mode,
+        false,
+        is_hovered(pick_key),
+        strings.tooltip_pick,
+        z_bg,
+        z_text,
+        out,
+        tooltip_targets,
+    );
+    cur_x = pick_rect.max().x;
+
+    // 2. 竖向细分隔线（1px × 16px）。
+    let sep_pad = if ultra_narrow { 2.0 } else { 4.0 };
+    if cur_x + sep_pad * 2.0 + 1.0 < left_limit {
+        let sep_h = 16.0_f32.min(icon_btn_h);
+        let sep_y = toolbar_rect.origin.y + (toolbar_rect.size.y - sep_h) * 0.5;
+        out.primitives.push(surface(
+            Rect::new(cur_x + sep_pad, sep_y, 1.0, sep_h),
+            0.0,
+            Token::DIVIDER,
+            z_bg + 2,
+        ));
+        cur_x += sep_pad * 2.0 + 1.0;
+    }
+
+    // 3. Chrome / Fluent 2 无边框顶层面板 Tab（极窄 < 300px 自动省略图标，确保双 Tab 永不截断/丢弃）。
+    let show_tab_icons = toolbar_rect.size.x >= 300.0;
+    let tab_gap = 2.0;
+    let avail_tabs = (left_limit - cur_x).max(0.0);
+    let tab_count = DevToolsPanel::ALL.len();
+    let desired_widths: Vec<f32> = DevToolsPanel::ALL
+        .iter()
+        .map(|panel| {
+            let label = panel.localized_label(strings);
+            let text_w = label.chars().count() as f32 * 6.8;
+            if show_tab_icons {
+                (text_w + 34.0).clamp(64.0, 118.0)
+            } else {
+                (text_w + 14.0).clamp(40.0, 82.0)
+            }
+        })
+        .collect();
+    let total_desired: f32 =
+        desired_widths.iter().sum::<f32>() + tab_gap * (tab_count.saturating_sub(1)) as f32;
+    let uniform_cap = if tab_count > 0 {
+        ((avail_tabs - tab_gap * (tab_count.saturating_sub(1)) as f32) / tab_count as f32)
+            .max(20.0)
+    } else {
+        0.0
+    };
+
+    for (idx, panel) in DevToolsPanel::ALL.iter().copied().enumerate() {
         let label = panel.localized_label(strings);
-        let desired_w = (label.chars().count() as f32 * 6.5 + 14.0).clamp(
-            if narrow_toolbar { 46.0 } else { 58.0 },
-            if narrow_toolbar { 72.0 } else { 96.0 },
-        );
-        let tab_w = desired_w.min((left_limit - cur_x).max(0.0));
+        let desired_w = desired_widths[idx];
+        let tab_w = if total_desired > avail_tabs {
+            desired_w.min(uniform_cap)
+        } else {
+            desired_w
+        }
+        .min((left_limit - cur_x).max(0.0));
         if tab_w < 16.0 {
             break;
         }
+        let tab_key = devtools_panel_tab_key(panel);
         let tab_rect = Rect::new(
             cur_x,
             toolbar_rect.origin.y + 1.0,
@@ -1524,14 +1899,22 @@ fn emit_toolbar(
             (toolbar_rect.size.y - 2.0).max(0.0),
         );
         let active = state.active_panel == panel;
+        let hovered = is_hovered(tab_key);
+
+        if hovered && !active {
+            out.primitives.push(surface(
+                Rect::new(tab_rect.origin.x, btn_y, tab_w, icon_btn_h),
+                4.0,
+                Token::CONTROL_HOVER,
+                z_bg + 2,
+            ));
+        }
         if active {
-            out.primitives
-                .push(surface(tab_rect, 3.0, Token::SURFACE, z_bg + 2));
             out.primitives.push(surface(
                 Rect::new(
-                    tab_rect.origin.x + 3.0,
+                    tab_rect.origin.x + 4.0,
                     toolbar_rect.max().y - 2.5,
-                    (tab_w - 6.0).max(2.0),
+                    (tab_w - 8.0).max(4.0),
                     2.0,
                 ),
                 1.0,
@@ -1539,133 +1922,74 @@ fn emit_toolbar(
                 z_bg + 3,
             ));
         }
-        emitter.push_plain(
-            out,
-            label,
-            tab_rect,
-            11.0,
-            if active { 600 } else { 500 },
-            AlignX::Center,
-            AlignY::Middle,
-            if active {
-                Token::PRIMARY
-            } else {
-                Token::TEXT_SECONDARY
-            },
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_panel_tab_key(panel),
-                DEBUG_LAYER,
-                u32::from(z_text + 1),
-                tab_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
-        );
-        cur_x += tab_w + 2.0;
-    }
 
-    // 顶层 Tab 与右侧工具按钮之间的 1px 竖分隔线。
-    if cur_x + 6.0 < left_limit {
-        out.primitives.push(surface(
-            Rect::new(cur_x + 2.0, btn_y + 2.0, 1.0, (btn_h - 4.0).max(4.0)),
-            0.0,
-            Token::DIVIDER,
-            z_bg + 2,
-        ));
-        cur_x += 7.0;
-    }
-
-    let avail_left = (left_limit - cur_x).max(0.0);
-    let btn_count = left_buttons.len() as f32;
-    let total_gaps = gap * (btn_count - 1.0).max(0.0);
-    let max_btn_w = ((avail_left - total_gaps) / btn_count.max(1.0)).max(0.0);
-
-    let mut dock_btn_rect = Rect::ZERO;
-    let mut target_btn_rect = Rect::ZERO;
-    for (key, label, active, warn_dot) in &left_buttons {
-        let is_target = *key == devtools_target_window_button_key();
-        let desired_w = (label.chars().count() as f32 * 6.8 + 14.0)
-            .clamp(38.0, if is_target { 132.0 } else { 84.0 });
-        let btn_w = desired_w
-            .min(max_btn_w.max(32.0))
-            .min((left_limit - cur_x).max(0.0));
-        if btn_w < 8.0 {
-            break;
-        }
-        let btn_rect = Rect::new(cur_x, btn_y, btn_w, btn_h);
-        if *key == devtools_dock_toggle_key() {
-            dock_btn_rect = btn_rect;
-        } else if is_target {
-            target_btn_rect = btn_rect;
-        }
-        let (fill, border, fg) = if *active {
-            (Token::PRIMARY, Token::PRIMARY, Token::ON_PRIMARY)
+        let text_color = if active || hovered {
+            Token::TEXT_PRIMARY
         } else {
-            (Token::SURFACE_RAISED, Token::OUTLINE, Token::TEXT_PRIMARY)
+            Token::TEXT_SECONDARY
         };
-        out.primitives
-            .push(outlined(btn_rect, 4.0, fill, border, 1.0, 0.0, z_bg + 2));
-        if *warn_dot && !*active && btn_w > 18.0 {
-            let dot = Rect::new(btn_rect.max().x - 8.0, btn_rect.origin.y + 3.0, 5.0, 5.0);
-            out.primitives
-                .push(surface(dot, 2.5, Token::ERROR, z_bg + 3));
+        let icon_color = if active {
+            Token::PRIMARY
+        } else if hovered {
+            Token::TEXT_PRIMARY
+        } else {
+            Token::TEXT_SECONDARY
+        };
+        let tab_icon = match panel {
+            DevToolsPanel::Elements => FluentIcon::Code,
+            DevToolsPanel::Performance => FluentIcon::Pulse,
+        };
+
+        if show_tab_icons && tab_w >= 54.0 {
+            let icon_rect = Rect::new(
+                tab_rect.origin.x + 8.0,
+                tab_rect.origin.y,
+                14.0,
+                tab_rect.size.y,
+            );
+            let label_rect = Rect::new(
+                icon_rect.max().x + 5.0,
+                tab_rect.origin.y,
+                (tab_rect.max().x - icon_rect.max().x - 10.0).max(0.0),
+                tab_rect.size.y,
+            );
+            push_fluent_icon(out, tab_icon, icon_rect, 14.0, icon_color, z_text);
+            emitter.push_plain(
+                out,
+                label,
+                label_rect,
+                11.5,
+                if active { 600 } else { 500 },
+                AlignX::Left,
+                AlignY::Middle,
+                text_color,
+                z_text,
+            );
+        } else {
+            emitter.push_plain(
+                out,
+                label,
+                tab_rect,
+                11.0,
+                if active { 600 } else { 500 },
+                AlignX::Center,
+                AlignY::Middle,
+                text_color,
+                z_text,
+            );
         }
-        emitter.push_plain(
-            out,
-            label,
-            btn_rect,
-            11.0,
-            if *active { 600 } else { 500 },
-            AlignX::Center,
-            AlignY::Middle,
-            fg,
-            z_text,
-        );
+
         out.sub_hits.push(
-            HitRegion::new(*key, DEBUG_LAYER, u32::from(z_text), btn_rect)
+            HitRegion::new(tab_key, DEBUG_LAYER, u32::from(z_text + 1), tab_rect)
                 .with_cursor(CursorKind::Pointer),
         );
-        cur_x += btn_w + gap;
-    }
-
-    if close_rect.size.x >= 8.0 {
-        out.primitives.push(outlined(
-            close_rect,
-            4.0,
-            Token::SURFACE_RAISED,
-            Token::OUTLINE,
-            1.0,
-            0.0,
-            z_bg + 2,
-        ));
-        emitter.push_plain(
-            out,
-            strings.close,
-            close_rect,
-            11.0,
-            500,
-            AlignX::Center,
-            AlignY::Middle,
-            Token::TEXT_PRIMARY,
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_close_button_key(),
-                DEBUG_LAYER,
-                u32::from(z_text),
-                close_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
-        );
+        cur_x += tab_w + tab_gap;
     }
 
     (dock_btn_rect, target_btn_rect)
 }
 
-/// 发射工具栏停靠模式下拉菜单（Undock / Left / Bottom / Right）。
+/// 发射工具栏停靠模式下拉菜单（Undock / Left / Bottom / Right，使用主题语义 Token 与矢量图标）。
 fn emit_dock_dropdown_menu(
     state: &DevToolsState,
     anchor: Vec2,
@@ -1675,22 +1999,23 @@ fn emit_dock_dropdown_menu(
     emitter: &mut SpanTextEmitter<'_>,
 ) {
     let strings = DevToolsStrings::for_locale(state.locale);
-    let items: Vec<(u64, String, bool)> = DevToolsDockSide::ALL
+    let items: Vec<(u64, String, bool, Option<FluentIcon>)> = DevToolsDockSide::ALL
         .iter()
         .copied()
         .map(|side| {
             let active = state.dock == side;
-            let prefix = if active { "* " } else { "  " };
             (
                 devtools_dock_option_key(side),
-                format!("{prefix}{}", side.menu_label(strings)),
+                side.menu_label(strings).to_owned(),
                 active,
+                Some(dock_side_icon(side)),
             )
         })
         .collect();
     emit_toolbar_dropdown_list(
         devtools_dock_menu_key(),
         &items,
+        state.hovered_key,
         anchor,
         viewport,
         z_menu,
@@ -1699,7 +2024,7 @@ fn emit_dock_dropdown_menu(
     );
 }
 
-/// 发射多窗口目标选择器下拉菜单。
+/// 发射多窗口目标选择器下拉菜单（使用主题语义 Token 与矢量图标）。
 fn emit_target_window_dropdown_menu(
     state: &DevToolsState,
     anchor: Vec2,
@@ -1710,13 +2035,12 @@ fn emit_target_window_dropdown_menu(
 ) {
     let strings = DevToolsStrings::for_locale(state.locale);
     let active_id = state.active_target_window().map(|w| w.id);
-    let items: Vec<(u64, String, bool)> = state
+    let items: Vec<(u64, String, bool, Option<FluentIcon>)> = state
         .target_windows
         .iter()
         .enumerate()
         .map(|(idx, win)| {
             let selected = active_id == Some(win.id);
-            let prefix = if selected { "* " } else { "  " };
             let mut suffix = String::new();
             if win.is_active {
                 suffix.push_str(&format!(" [{}]", strings.target_active_tag));
@@ -1726,14 +2050,16 @@ fn emit_target_window_dropdown_menu(
             }
             (
                 devtools_target_window_item_key(idx),
-                format!("{prefix}{}{suffix}", win.title),
+                format!("{}{suffix}", win.title),
                 selected,
+                Some(FluentIcon::Window),
             )
         })
         .collect();
     emit_toolbar_dropdown_list(
         devtools_target_window_menu_key(),
         &items,
+        state.hovered_key,
         anchor,
         viewport,
         z_menu,
@@ -1742,10 +2068,12 @@ fn emit_target_window_dropdown_menu(
     );
 }
 
-/// 通用工具栏深色下拉菜单发射器（自动做视口边界夹紧）。
+/// 通用 Fluent 2 工具栏下拉菜单发射器（自动适配明暗主题与视口边界夹紧）。
+#[expect(clippy::too_many_arguments)]
 fn emit_toolbar_dropdown_list(
     bg_key: u64,
-    items: &[(u64, String, bool)],
+    items: &[(u64, String, bool, Option<FluentIcon>)],
+    hovered_key: Option<u64>,
     anchor: Vec2,
     viewport: Vec2,
     z_menu: u16,
@@ -1767,80 +2095,163 @@ fn emit_toolbar_dropdown_list(
     };
     let max_chars = items
         .iter()
-        .map(|(_, label, _)| label.chars().count())
+        .map(|(_, label, _, _)| label.chars().count())
         .max()
         .unwrap_or(14);
-    let menu_w = (max_chars as f32 * 7.2 + 24.0)
-        .clamp(176.0, 280.0)
+    let menu_w = (max_chars as f32 * 7.2 + 58.0)
+        .clamp(184.0, 292.0)
         .min((vw - 8.0).max(120.0));
-    let menu_h = CONTEXT_MENU_PAD_Y * 2.0 + (items.len() as f32) * CONTEXT_MENU_ITEM_H;
+    let menu_h = DROPDOWN_PAD_Y * 2.0 + (items.len() as f32) * DROPDOWN_ITEM_H;
     let max_x = (vw - menu_w - 4.0).max(4.0);
     let max_y = (vh - menu_h - 4.0).max(4.0);
     let ax = if anchor.x.is_finite() { anchor.x } else { 4.0 };
     let ay = if anchor.y.is_finite() { anchor.y } else { 4.0 };
     let menu_rect = Rect::new(ax.clamp(4.0, max_x), ay.clamp(4.0, max_y), menu_w, menu_h);
 
-    push_rgba_rect(
-        &mut out.primitives,
+    out.primitives.push(outlined(
         menu_rect,
-        CONTEXT_MENU_BG_RGBA,
         6.0,
-        z_menu,
-    );
-    push_rgba_outline(
-        &mut out.primitives,
-        menu_rect,
-        CONTEXT_MENU_BORDER_RGBA,
+        Token::OVERLAY_BG,
+        Token::CARD_BORDER,
         1.0,
-        z_menu + 1,
-    );
+        8.0,
+        z_menu,
+    ));
     out.sub_hits.push(
         HitRegion::new(bg_key, DEBUG_LAYER, u32::from(z_menu), menu_rect)
             .with_cursor(CursorKind::Default),
     );
 
-    let mut cur_y = menu_rect.origin.y + CONTEXT_MENU_PAD_Y;
-    for (item_key, label, active) in items {
+    let mut cur_y = menu_rect.origin.y + DROPDOWN_PAD_Y;
+    for (item_key, label, active, icon) in items {
         let item_rect = Rect::new(
             menu_rect.origin.x + 4.0,
             cur_y,
             (menu_rect.size.x - 8.0).max(0.0),
-            CONTEXT_MENU_ITEM_H,
+            DROPDOWN_ITEM_H,
+        );
+        if hovered_key == Some(*item_key) {
+            out.primitives
+                .push(surface(item_rect, 4.0, Token::HOVER, z_menu + 2));
+        }
+
+        // 左侧选中勾选列（FluentIcon::Check）。
+        let check_rect = Rect::new(
+            item_rect.origin.x + 6.0,
+            item_rect.origin.y,
+            14.0,
+            DROPDOWN_ITEM_H,
         );
         if *active {
-            push_rgba_rect(
-                &mut out.primitives,
-                item_rect,
-                CONTEXT_MENU_HOVER_RGBA,
-                4.0,
-                z_menu + 2,
+            push_fluent_icon(
+                out,
+                FluentIcon::Check,
+                check_rect,
+                13.0,
+                Token::PRIMARY,
+                z_menu + 4,
             );
         }
+
+        let mut text_x = check_rect.max().x + 6.0;
+        if let Some(leading_icon) = *icon {
+            let icon_rect = Rect::new(text_x, item_rect.origin.y, 16.0, DROPDOWN_ITEM_H);
+            push_fluent_icon(
+                out,
+                leading_icon,
+                icon_rect,
+                14.0,
+                if *active {
+                    Token::PRIMARY
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                z_menu + 4,
+            );
+            text_x = icon_rect.max().x + 6.0;
+        }
+
         emitter.push_plain(
             out,
             label,
             Rect::new(
-                item_rect.origin.x + 6.0,
+                text_x,
                 item_rect.origin.y,
-                (item_rect.size.x - 12.0).max(0.0),
+                (item_rect.max().x - text_x - 8.0).max(0.0),
                 item_rect.size.y,
             ),
-            11.0,
+            11.5,
             if *active { 600 } else { 400 },
             AlignX::Left,
             AlignY::Middle,
-            Token::HUD_TEXT,
+            Token::TEXT_PRIMARY,
             z_menu + 4,
         );
         out.sub_hits.push(
             HitRegion::new(*item_key, DEBUG_LAYER, u32::from(z_menu + 4), item_rect)
                 .with_cursor(CursorKind::Pointer),
         );
-        cur_y += CONTEXT_MENU_ITEM_H;
+        cur_y += DROPDOWN_ITEM_H;
     }
 }
 
-/// 发射内联搜索过滤框（右侧显示实时匹配计数 `cur/total`、`▲`/`▼` 导航与 `×` 清空按钮）。
+/// 发射轻量 Fluent 2 浮动 Tooltip（鼠标穿透，自动夹紧至面板边界内）。
+fn emit_devtools_tooltip(
+    anchor_rect: Rect,
+    label: &str,
+    bounds: Rect,
+    z_tip: u16,
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_>,
+) {
+    if label.is_empty() || anchor_rect.size.x <= 0.0 || anchor_rect.size.y <= 0.0 {
+        return;
+    }
+    let char_w = label
+        .chars()
+        .map(|c| if c.is_ascii() { 6.6 } else { 11.5 })
+        .sum::<f32>();
+    let tip_w = (char_w + 16.0)
+        .clamp(48.0, 240.0)
+        .min((bounds.size.x - 8.0).max(48.0));
+    let tip_h = 24.0;
+    let min_x = bounds.origin.x + 4.0;
+    let max_x = (bounds.max().x - tip_w - 4.0).max(min_x);
+    let min_y = bounds.origin.y + 4.0;
+    let max_y = (bounds.max().y - tip_h - 4.0).max(min_y);
+    let raw_x = anchor_rect.center().x - tip_w * 0.5;
+    let raw_y = anchor_rect.max().y + 4.0;
+    let tip_rect = Rect::new(
+        raw_x.clamp(min_x, max_x),
+        raw_y.clamp(min_y, max_y),
+        tip_w,
+        tip_h,
+    );
+
+    out.primitives.push(outlined(
+        tip_rect,
+        4.0,
+        Token::OVERLAY_BG,
+        Token::CARD_BORDER,
+        1.0,
+        4.0,
+        z_tip,
+    ));
+    emitter.push_plain(
+        out,
+        label,
+        tip_rect,
+        11.5,
+        400,
+        AlignX::Center,
+        AlignY::Middle,
+        Token::TEXT_PRIMARY,
+        z_tip + 2,
+    );
+}
+
+/// 发射 Fluent 2 内联搜索过滤栏（前置搜索图标 + 聚焦底边强调线 + Subtle 上/下/清除图标按钮）。
+#[expect(clippy::too_many_arguments)]
 fn emit_search_bar(
     search_rect: &Rect,
     snapshot: &DevToolsSnapshot,
@@ -1849,124 +2260,149 @@ fn emit_search_bar(
     z_text: u16,
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_>,
+    tooltip_targets: &mut Vec<(u64, Rect, &'static str)>,
 ) {
     if search_rect.size.x <= 4.0 || search_rect.size.y <= 4.0 {
         return;
     }
     out.primitives
         .push(surface(*search_rect, 0.0, Token::SURFACE, z_bg));
+    out.primitives.push(surface(
+        Rect::new(
+            search_rect.origin.x,
+            search_rect.max().y - 1.0,
+            search_rect.size.x,
+            1.0,
+        ),
+        0.0,
+        Token::DIVIDER,
+        z_bg + 1,
+    ));
 
+    let pad_x = 8.0;
+    let pad_y = 4.0;
     let input_rect = Rect::new(
-        search_rect.origin.x + 6.0,
-        search_rect.origin.y + 3.0,
-        (search_rect.size.x - 12.0).max(0.0),
-        (search_rect.size.y - 6.0).max(0.0),
+        search_rect.origin.x + pad_x,
+        search_rect.origin.y + pad_y,
+        (search_rect.size.x - pad_x * 2.0).max(0.0),
+        (search_rect.size.y - pad_y * 2.0).max(0.0),
     );
     if input_rect.size.x <= 2.0 || input_rect.size.y <= 2.0 {
         return;
     }
 
-    let (border, border_w) = if state.search_focused {
-        (Token::FOCUS_RING, 2.0)
+    let input_hovered = matches!(
+        state.hovered_key,
+        Some(k)
+            if k == devtools_search_box_key()
+                || k == devtools_search_prev_key()
+                || k == devtools_search_next_key()
+                || k == devtools_search_clear_key()
+    );
+    let border_token = if state.search_focused || input_hovered {
+        Token::INPUT_BORDER_HOVER
     } else {
-        (Token::OUTLINE, 1.0)
+        Token::CONTROL_STROKE_SUBTLE
     };
     out.primitives.push(outlined(
         input_rect,
         4.0,
-        Token::SURFACE_SUNKEN,
-        border,
-        border_w,
+        Token::INPUT_BG,
+        border_token,
+        1.0,
         0.0,
         z_bg + 2,
     ));
+    if state.search_focused {
+        // Fluent 2 聚焦态底部 2px 强调底线。
+        out.primitives.push(surface(
+            Rect::new(
+                input_rect.origin.x + 2.0,
+                input_rect.max().y - 2.0,
+                (input_rect.size.x - 4.0).max(0.0),
+                2.0,
+            ),
+            1.0,
+            Token::PRIMARY,
+            z_bg + 3,
+        ));
+    }
 
+    // 左侧前置搜索图标（FluentIcon::Search）。
+    let search_icon_rect = Rect::new(
+        input_rect.origin.x + 6.0,
+        input_rect.origin.y,
+        14.0,
+        input_rect.size.y,
+    );
+    push_fluent_icon(
+        out,
+        FluentIcon::Search,
+        search_icon_rect,
+        13.0,
+        if state.search_focused {
+            Token::PRIMARY
+        } else {
+            Token::TEXT_SECONDARY
+        },
+        z_text,
+    );
+
+    let strings = DevToolsStrings::for_locale(state.locale);
     let has_query = !state.search_query.trim().is_empty();
     let mut right_edge = input_rect.max().x - 3.0;
     if has_query && input_rect.size.x > 110.0 {
-        let btn_w = 18.0;
-        let btn_h = (input_rect.size.y - 4.0).max(12.0);
-        let btn_y = input_rect.origin.y + (input_rect.size.y - btn_h) * 0.5;
+        let btn_size = 20.0_f32.min((input_rect.size.y - 2.0).max(16.0));
+        let btn_y = input_rect.origin.y + (input_rect.size.y - btn_size) * 0.5;
+        let is_hovered = |key: u64| state.hovered_key == Some(key);
 
-        // 清空按钮 (×)
-        let clear_rect = Rect::new(right_edge - btn_w, btn_y, btn_w, btn_h);
-        out.primitives
-            .push(surface(clear_rect, 3.0, Token::SURFACE_RAISED, z_bg + 3));
-        emitter.push_plain(
-            out,
-            "×",
-            clear_rect,
-            11.0,
-            600,
-            AlignX::Center,
-            AlignY::Middle,
-            Token::TEXT_SECONDARY,
-            z_text + 1,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
+        let search_buttons = [
+            (
                 devtools_search_clear_key(),
-                DEBUG_LAYER,
-                u32::from(z_text + 2),
-                clear_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
-        );
-        right_edge = clear_rect.origin.x - 2.0;
-
-        // 下一个匹配按钮 (▼)
-        let next_rect = Rect::new(right_edge - btn_w, btn_y, btn_w, btn_h);
-        out.primitives
-            .push(surface(next_rect, 3.0, Token::SURFACE_RAISED, z_bg + 3));
-        emitter.push_plain(
-            out,
-            "▼",
-            next_rect,
-            9.0,
-            600,
-            AlignX::Center,
-            AlignY::Middle,
-            Token::TEXT_SECONDARY,
-            z_text + 1,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
+                FluentIcon::Close,
+                strings.tooltip_search_clear,
+            ),
+            (
                 devtools_search_next_key(),
-                DEBUG_LAYER,
-                u32::from(z_text + 2),
-                next_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
-        );
-        right_edge = next_rect.origin.x - 2.0;
-
-        // 上一个匹配按钮 (▲)
-        let prev_rect = Rect::new(right_edge - btn_w, btn_y, btn_w, btn_h);
-        out.primitives
-            .push(surface(prev_rect, 3.0, Token::SURFACE_RAISED, z_bg + 3));
-        emitter.push_plain(
-            out,
-            "▲",
-            prev_rect,
-            9.0,
-            600,
-            AlignX::Center,
-            AlignY::Middle,
-            Token::TEXT_SECONDARY,
-            z_text + 1,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
+                FluentIcon::ChevronDown,
+                strings.tooltip_search_next,
+            ),
+            (
                 devtools_search_prev_key(),
-                DEBUG_LAYER,
-                u32::from(z_text + 2),
-                prev_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
-        );
-        right_edge = prev_rect.origin.x - 4.0;
+                FluentIcon::ChevronUp,
+                strings.tooltip_search_prev,
+            ),
+        ];
 
-        // 实时匹配计数（例如 "2/15" 或 "0/0"）
+        for (btn_key, icon, tip) in search_buttons {
+            let btn_rect = Rect::new(right_edge - btn_size, btn_y, btn_size, btn_size);
+            let hovered = is_hovered(btn_key);
+            if hovered {
+                out.primitives
+                    .push(surface(btn_rect, 4.0, Token::CONTROL_HOVER, z_bg + 3));
+            }
+            push_fluent_icon(
+                out,
+                icon,
+                btn_rect,
+                12.0,
+                if hovered {
+                    Token::TEXT_PRIMARY
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                z_text + 1,
+            );
+            out.sub_hits.push(
+                HitRegion::new(btn_key, DEBUG_LAYER, u32::from(z_text + 2), btn_rect)
+                    .with_cursor(CursorKind::Pointer),
+            );
+            tooltip_targets.push((btn_key, btn_rect, tip));
+            right_edge = btn_rect.origin.x - 2.0;
+        }
+        right_edge -= 2.0;
+
+        // 实时匹配计数（例如 "2/15" 或 "0/0"）。
         let match_count = state.matching_node_indices(&snapshot.nodes).len();
         let count_label = if match_count == 0 {
             "0/0".to_owned()
@@ -1975,7 +2411,7 @@ fn emit_search_bar(
             format!("{cur}/{match_count}")
         };
         let count_w = (count_label.len() as f32 * 6.4 + 6.0).clamp(28.0, 52.0);
-        if right_edge - count_w > input_rect.origin.x + 40.0 {
+        if right_edge - count_w > search_icon_rect.max().x + 28.0 {
             let count_rect = Rect::new(
                 right_edge - count_w,
                 input_rect.origin.y,
@@ -1986,7 +2422,7 @@ fn emit_search_bar(
                 out,
                 &count_label,
                 count_rect,
-                10.0,
+                10.5,
                 500,
                 AlignX::Right,
                 AlignY::Middle,
@@ -2001,16 +2437,16 @@ fn emit_search_bar(
         }
     }
 
-    let strings = DevToolsStrings::for_locale(state.locale);
     let (display_text, color) = if state.search_query.is_empty() {
         (strings.search_placeholder, Token::TEXT_SECONDARY)
     } else {
         (state.search_query.as_str(), Token::TEXT_PRIMARY)
     };
+    let text_x = search_icon_rect.max().x + 4.0;
     let text_rect = Rect::new(
-        input_rect.origin.x + 8.0,
+        text_x,
         input_rect.origin.y,
-        (right_edge - (input_rect.origin.x + 8.0)).max(0.0),
+        (right_edge - text_x).max(0.0),
         input_rect.size.y,
     );
     emitter.push_plain(
@@ -5037,9 +5473,12 @@ fn shorten_source_loc(loc: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use unbound_gpu::data::{GpuPrimitiveInstance, PrimFlags};
+    use unbound_icons::{FluentIcon, IconSource};
     use unbound_input::DEBUG_LAYER;
     use unbound_math::{Rect, Vec2};
     use unbound_text::GlyphQuad;
+    use unbound_theme::{ThemeKind, ThemeSet, Token};
 
     use super::{
         DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
@@ -5047,10 +5486,15 @@ mod tests {
         emit_devtools_highlight_overlay, emit_devtools_panel, emit_devtools_panel_with_shaper,
     };
     use crate::devtools::{
-        A11yNodeInfo, BoxModelMetrics, DevToolsDockSide, DevToolsEventFilter, DevToolsHitTarget,
-        DevToolsNodeItem, DevToolsPanel, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState,
-        DevToolsTab, DevToolsTargetWindow, EventTraceEntry, PerfSummary, PerformanceSubView,
-        PseudoStateKind, StyleProperty, StylePropertyGroup, ViolationEntry, decode_devtools_key,
+        A11yNodeInfo, BoxModelMetrics, DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsDockSide,
+        DevToolsEventFilter, DevToolsHitTarget, DevToolsLocale, DevToolsNodeItem, DevToolsPanel,
+        DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsStrings, DevToolsTab,
+        DevToolsTargetWindow, EventTraceEntry, PerfSummary, PerformanceSubView, PseudoStateKind,
+        StyleProperty, StylePropertyGroup, ViolationEntry, decode_devtools_key,
+        devtools_close_button_key, devtools_dock_menu_key, devtools_dock_option_key,
+        devtools_dock_toggle_key, devtools_panel_tab_key, devtools_pick_button_key,
+        devtools_search_box_key, devtools_search_clear_key, devtools_search_next_key,
+        devtools_search_prev_key, devtools_toggle_box_model_key, devtools_toggle_violations_key,
         is_devtools_key,
     };
     use crate::ergonomics::AlignX;
@@ -5671,5 +6115,471 @@ mod tests {
         );
         assert!(hl.hit.is_none());
         assert!(hl.sub_hits.is_empty());
+    }
+
+    fn rect_inside(inner: Rect, outer: Rect) -> bool {
+        const EPS: f32 = 1e-3;
+        inner.origin.x >= outer.origin.x - EPS
+            && inner.origin.y >= outer.origin.y - EPS
+            && inner.max().x <= outer.max().x + EPS
+            && inner.max().y <= outer.max().y + EPS
+    }
+
+    fn prim_rect(prim: &GpuPrimitiveInstance) -> Rect {
+        Rect::new(
+            prim.local_pos[0],
+            prim.local_pos[1],
+            prim.size[0],
+            prim.size[1],
+        )
+    }
+
+    fn prim_matches_rect(prim: &GpuPrimitiveInstance, rect: Rect) -> bool {
+        const EPS: f32 = 0.5;
+        (prim.local_pos[0] - rect.origin.x).abs() < EPS
+            && (prim.local_pos[1] - rect.origin.y).abs() < EPS
+            && (prim.size[0] - rect.size.x).abs() < EPS
+            && (prim.size[1] - rect.size.y).abs() < EPS
+    }
+
+    fn prim_has_direct_rgba_fill(prim: &GpuPrimitiveInstance) -> bool {
+        let (_, _, flags) = GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
+        PrimFlags(flags).contains(PrimFlags::DIRECT_RGBA_FILL)
+    }
+
+    fn fluent_icon_of(source: &IconSource) -> Option<FluentIcon> {
+        match source {
+            IconSource::Fluent { icon, .. } => Some(*icon),
+            _ => None,
+        }
+    }
+
+    fn find_hit_rect(emitted: &super::DevToolsPanelOutput, key: u64) -> Rect {
+        emitted
+            .output
+            .sub_hits
+            .iter()
+            .find(|h| h.node == key)
+            .map(|h| h.rect)
+            .unwrap_or_else(|| panic!("expected hit region for key {key:#x}"))
+    }
+
+    #[test]
+    fn toolbar_and_search_emit_vector_icons_within_panel_z_and_without_ascii_dropdown_markers() {
+        let snapshot = make_rich_snapshot(8);
+        let target_windows = vec![
+            DevToolsTargetWindow {
+                id: 1,
+                title: "Main".to_owned(),
+                is_active: true,
+                is_ghost: false,
+            },
+            DevToolsTargetWindow {
+                id: 2,
+                title: "InspectorTarget".to_owned(),
+                is_active: false,
+                is_ghost: false,
+            },
+        ];
+
+        for panel in DevToolsPanel::ALL {
+            let mut state = DevToolsState::new();
+            state.open = true;
+            state.active_panel = panel;
+            state.dock = DevToolsDockSide::Right;
+            state.panel_size = 520.0;
+            state.search_query = "Item".to_owned();
+            state.dock_menu_open = true;
+            state.target_windows = target_windows.clone();
+
+            let mut texts = Vec::new();
+            let emitted = emit_devtools_panel_with_shaper(&snapshot, &state, |t, _, _, _, _, _| {
+                texts.push(t.to_owned());
+                Vec::new()
+            });
+
+            assert!(
+                !emitted.output.icons.is_empty(),
+                "panel {panel:?} must emit vector icon commands"
+            );
+            for icon_cmd in &emitted.output.icons {
+                assert!(
+                    (DEVTOOLS_PANEL_Z_BASE..=DEVTOOLS_PANEL_Z_MAX).contains(&icon_cmd.options.z),
+                    "icon z={} in {panel:?} must stay within DEVTOOLS_PANEL_Z_BASE..=MAX",
+                    icon_cmd.options.z
+                );
+                assert!(
+                    icon_cmd.rect.size.x > 0.0 && icon_cmd.rect.size.y > 0.0,
+                    "icon rect {:?} in {panel:?} must have positive dimensions",
+                    icon_cmd.rect
+                );
+            }
+
+            // 严禁残留旧版 ASCII 下拉箭头 " v" 或星号前缀 "* "。
+            for text in &texts {
+                assert!(
+                    !text.ends_with(" v"),
+                    "panel {panel:?} emitted legacy ASCII dropdown marker in {text:?}"
+                );
+                assert!(
+                    !text.starts_with("* "),
+                    "panel {panel:?} emitted legacy ASCII check prefix in {text:?}"
+                );
+            }
+
+            let emitted_icons: Vec<FluentIcon> = emitted
+                .output
+                .icons
+                .iter()
+                .filter_map(|cmd| fluent_icon_of(&cmd.source))
+                .collect();
+            assert!(emitted_icons.contains(&FluentIcon::Inspect));
+            assert!(emitted_icons.contains(&FluentIcon::Close));
+            if panel == DevToolsPanel::Elements {
+                assert!(emitted_icons.contains(&FluentIcon::Search));
+                assert!(emitted_icons.contains(&FluentIcon::Layers));
+                assert!(emitted_icons.contains(&FluentIcon::Shield));
+            } else {
+                assert!(emitted_icons.contains(&FluentIcon::Dot));
+                assert!(emitted_icons.contains(&FluentIcon::Image));
+                assert!(emitted_icons.contains(&FluentIcon::Refresh));
+            }
+        }
+    }
+
+    #[test]
+    fn toolbar_narrow_240px_preserves_all_seven_core_hits_without_overlap_or_clipping() {
+        let snapshot = make_rich_snapshot(6);
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.dock = DevToolsDockSide::Right;
+        state.panel_size = DEVTOOLS_MIN_RIGHT_WIDTH;
+        state.active_panel = DevToolsPanel::Elements;
+
+        let emitted = emit_devtools_panel(&snapshot, &state);
+        let toolbar = emitted.layout.toolbar_rect;
+        assert!(
+            toolbar.size.x <= DEVTOOLS_MIN_RIGHT_WIDTH + 1e-3,
+            "toolbar width {} should not exceed DEVTOOLS_MIN_RIGHT_WIDTH",
+            toolbar.size.x
+        );
+
+        let core_keys = [
+            ("pick", devtools_pick_button_key()),
+            ("elements_tab", devtools_panel_tab_key(DevToolsPanel::Elements)),
+            (
+                "performance_tab",
+                devtools_panel_tab_key(DevToolsPanel::Performance),
+            ),
+            ("box_model", devtools_toggle_box_model_key()),
+            ("violations", devtools_toggle_violations_key()),
+            ("dock", devtools_dock_toggle_key()),
+            ("close", devtools_close_button_key()),
+        ];
+
+        let mut rects: Vec<(&str, Rect)> = Vec::with_capacity(core_keys.len());
+        for (name, key) in core_keys {
+            let rect = find_hit_rect(&emitted, key);
+            assert!(
+                rect.size.x >= 18.0,
+                "narrow 240px toolbar hit '{name}' width {} must be >= 18.0",
+                rect.size.x
+            );
+            assert!(
+                rect_inside(rect, toolbar),
+                "narrow 240px toolbar hit '{name}' ({rect:?}) must stay inside toolbar {toolbar:?}"
+            );
+            rects.push((name, rect));
+        }
+
+        // 按水平起点排序并断言所有相邻热区水平区间零重叠。
+        rects.sort_by(|a, b| a.1.origin.x.total_cmp(&b.1.origin.x));
+        for pair in rects.windows(2) {
+            let (left_name, left_rect) = pair[0];
+            let (right_name, right_rect) = pair[1];
+            assert!(
+                left_rect.max().x <= right_rect.origin.x + 1e-3,
+                "hits '{left_name}' and '{right_name}' overlap: {left_rect:?} / {right_rect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn toolbar_active_states_use_soft_primary_fill_and_violation_dot_indicator() {
+        let snapshot = make_rich_snapshot(6);
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.dock = DevToolsDockSide::Right;
+        state.panel_size = 420.0;
+        state.pick_mode = true;
+        state.show_box_model = true;
+        state.show_violations = true;
+
+        let emitted = emit_devtools_panel(&snapshot, &state);
+        let primary_raw = u32::from(Token::PRIMARY.raw());
+        let primary_soft_raw = u32::from(Token::PRIMARY_SOFT.raw());
+        let error_raw = u32::from(Token::ERROR.raw());
+
+        for (name, key) in [
+            ("pick", devtools_pick_button_key()),
+            ("box_model", devtools_toggle_box_model_key()),
+            ("violations", devtools_toggle_violations_key()),
+        ] {
+            let rect = find_hit_rect(&emitted, key);
+            let bg_prims: Vec<&GpuPrimitiveInstance> = emitted
+                .output
+                .primitives
+                .iter()
+                .filter(|p| prim_matches_rect(p, rect) && !prim_has_direct_rgba_fill(p))
+                .collect();
+            assert!(
+                !bg_prims.iter().any(|p| p.fill_token_or_uv == primary_raw),
+                "active toolbar button '{name}' must not use solid Token::PRIMARY background"
+            );
+            assert!(
+                bg_prims.iter().any(|p| p.fill_token_or_uv == primary_soft_raw),
+                "active toolbar button '{name}' must use Token::PRIMARY_SOFT soft highlight"
+            );
+        }
+
+        // 存在违规项时，体检按钮右上角必须发射 Token::ERROR 提示圆点。
+        let health_rect = find_hit_rect(&emitted, devtools_toggle_violations_key());
+        let has_error_dot = emitted.output.primitives.iter().any(|p| {
+            !prim_has_direct_rgba_fill(p)
+                && p.fill_token_or_uv == error_raw
+                && p.size[0] <= 8.0
+                && p.size[1] <= 8.0
+                && rect_inside(prim_rect(p), health_rect)
+        });
+        assert!(
+            has_error_dot,
+            "violations button must show an error indicator dot when violations exist"
+        );
+
+        // 清空违规项后不应再发射错误提示圆点。
+        let mut clean_snapshot = snapshot;
+        clean_snapshot.violations.clear();
+        let clean_emitted = emit_devtools_panel(&clean_snapshot, &state);
+        let clean_health_rect = find_hit_rect(&clean_emitted, devtools_toggle_violations_key());
+        let clean_has_dot = clean_emitted.output.primitives.iter().any(|p| {
+            !prim_has_direct_rgba_fill(p)
+                && p.fill_token_or_uv == error_raw
+                && p.size[0] <= 8.0
+                && p.size[1] <= 8.0
+                && rect_inside(prim_rect(p), clean_health_rect)
+        });
+        assert!(
+            !clean_has_dot,
+            "violations button must omit error dot when no violations exist"
+        );
+    }
+
+    #[test]
+    fn dock_dropdown_menu_adapts_to_theme_overlay_bg_and_emits_check_and_side_icons() {
+        let snapshot = make_rich_snapshot(4);
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.dock = DevToolsDockSide::Right;
+        state.dock_menu_open = true;
+
+        let emitted = emit_devtools_panel(&snapshot, &state);
+        let menu_rect = find_hit_rect(&emitted, devtools_dock_menu_key());
+
+        let menu_bg = emitted
+            .output
+            .primitives
+            .iter()
+            .find(|p| prim_matches_rect(p, menu_rect))
+            .expect("dock dropdown must emit background surface primitive");
+        assert!(
+            !prim_has_direct_rgba_fill(menu_bg),
+            "dock dropdown background must use semantic theme token instead of hardcoded RGBA"
+        );
+        assert_eq!(
+            menu_bg.fill_token_or_uv,
+            u32::from(Token::OVERLAY_BG.raw()),
+            "dock dropdown background must bind to Token::OVERLAY_BG"
+        );
+
+        // 明/暗两套主题解析 Token::OVERLAY_BG 必须产出不同底色。
+        let theme_set = ThemeSet::default_set();
+        let light_bg = theme_set.palette(ThemeKind::Light).color(Token::OVERLAY_BG);
+        let dark_bg = theme_set.palette(ThemeKind::Dark).color(Token::OVERLAY_BG);
+        assert_ne!(
+            light_bg, dark_bg,
+            "Token::OVERLAY_BG must resolve to distinct colors in Light and Dark themes"
+        );
+
+        // 四项停靠热区全部位于菜单内。
+        for side in DevToolsDockSide::ALL {
+            let item_rect = find_hit_rect(&emitted, devtools_dock_option_key(side));
+            assert!(
+                rect_inside(item_rect, menu_rect),
+                "dock menu option {side:?} ({item_rect:?}) must lie inside menu {menu_rect:?}"
+            );
+        }
+
+        // 菜单内发射 1 枚当前选中 Check 图标与 4 枚停靠方向图标。
+        let menu_icons: Vec<FluentIcon> = emitted
+            .output
+            .icons
+            .iter()
+            .filter(|cmd| rect_inside(cmd.rect, menu_rect))
+            .filter_map(|cmd| fluent_icon_of(&cmd.source))
+            .collect();
+        let check_count = menu_icons
+            .iter()
+            .filter(|&&icon| icon == FluentIcon::Check)
+            .count();
+        assert_eq!(
+            check_count,
+            1,
+            "active dock side must emit exactly 1 Check icon"
+        );
+        assert!(menu_icons.contains(&FluentIcon::Window));
+        assert!(menu_icons.contains(&FluentIcon::PanelLeft));
+        assert!(menu_icons.contains(&FluentIcon::PanelBottom));
+        assert!(menu_icons.contains(&FluentIcon::PanelRight));
+    }
+
+    #[test]
+    fn toolbar_and_search_tooltips_follow_hover_locale_bounds_and_suppress_when_menu_open() {
+        let snapshot = make_rich_snapshot(6);
+
+        let emit_texts = |state: &DevToolsState| -> (Rect, Vec<(String, Rect)>) {
+            let mut texts = Vec::new();
+            let emitted =
+                emit_devtools_panel_with_shaper(&snapshot, state, |t, rect, _, _, _, _| {
+                    texts.push((t.to_owned(), rect));
+                    Vec::new()
+                });
+            (emitted.layout.panel_rect, texts)
+        };
+
+        for locale in [DevToolsLocale::EnUs, DevToolsLocale::ZhCn] {
+            let strings = DevToolsStrings::for_locale(locale);
+            let hover_cases = [
+                (devtools_pick_button_key(), strings.tooltip_pick),
+                (devtools_dock_toggle_key(), strings.tooltip_dock),
+                (devtools_close_button_key(), strings.tooltip_close),
+                (devtools_search_clear_key(), strings.tooltip_search_clear),
+            ];
+
+            for (target_key, expected_tip) in hover_cases {
+                let mut state = DevToolsState::new();
+                state.open = true;
+                state.locale = locale;
+                state.search_query = "Item".to_owned();
+                state.hovered_key = Some(target_key);
+
+                let (panel_rect, texts) = emit_texts(&state);
+                let tip_rect = texts
+                    .iter()
+                    .find(|(text, _)| text == expected_tip)
+                    .map(|(_, rect)| *rect)
+                    .unwrap_or_else(|| {
+                        panic!("expected tooltip {expected_tip:?} for locale {locale:?}")
+                    });
+                assert!(
+                    rect_inside(tip_rect, panel_rect),
+                    "tooltip {expected_tip:?} rect {tip_rect:?} must stay inside {panel_rect:?}"
+                );
+            }
+        }
+
+        // 下拉菜单展开时自动抑制 Tooltip。
+        let mut dock_open_state = DevToolsState::new();
+        dock_open_state.open = true;
+        dock_open_state.dock_menu_open = true;
+        dock_open_state.hovered_key = Some(devtools_pick_button_key());
+        let en = DevToolsStrings::for_locale(DevToolsLocale::EnUs);
+        let (_, dock_texts) = emit_texts(&dock_open_state);
+        assert!(
+            !dock_texts.iter().any(|(t, _)| t == en.tooltip_pick),
+            "tooltip must be suppressed while dock_menu_open is true"
+        );
+
+        // 右键菜单展开时自动抑制 Tooltip。
+        let mut ctx_open_state = DevToolsState::new();
+        ctx_open_state.open = true;
+        ctx_open_state.context_menu.open = true;
+        ctx_open_state.hovered_key = Some(devtools_pick_button_key());
+        let (_, ctx_texts) = emit_texts(&ctx_open_state);
+        assert!(
+            !ctx_texts.iter().any(|(t, _)| t == en.tooltip_pick),
+            "tooltip must be suppressed while context_menu.open is true"
+        );
+    }
+
+    #[test]
+    fn search_bar_toggles_navigation_buttons_by_query_presence() {
+        let snapshot = make_rich_snapshot(8);
+
+        // 1. 无查询词（空串或纯空白）时仅发射搜索框与前置 Search 图标，不发射 prev/next/clear。
+        for empty_query in ["", "   "] {
+            let mut state = DevToolsState::new();
+            state.open = true;
+            state.search_query = empty_query.to_owned();
+            let emitted = emit_devtools_panel(&snapshot, &state);
+            let search_rect = emitted.layout.search_rect;
+
+            assert!(
+                emitted
+                    .output
+                    .sub_hits
+                    .iter()
+                    .any(|h| h.node == devtools_search_box_key()),
+                "search box hit must be present when query is {empty_query:?}"
+            );
+            for hidden_key in [
+                devtools_search_prev_key(),
+                devtools_search_next_key(),
+                devtools_search_clear_key(),
+            ] {
+                assert!(
+                    !emitted.output.sub_hits.iter().any(|h| h.node == hidden_key),
+                    "search hit {hidden_key:#x} must be omitted for query {empty_query:?}"
+                );
+            }
+            assert!(
+                emitted.output.icons.iter().any(|cmd| {
+                    rect_inside(cmd.rect, search_rect)
+                        && fluent_icon_of(&cmd.source) == Some(FluentIcon::Search)
+                }),
+                "leading Search icon must always be emitted in search bar"
+            );
+        }
+
+        // 2. 有查询词时发射前置 Search 图标与右侧 prev/next/clear 3 枚按钮热区及矢量图标。
+        let mut active_state = DevToolsState::new();
+        active_state.open = true;
+        active_state.search_query = "Item".to_owned();
+        let emitted = emit_devtools_panel(&snapshot, &active_state);
+        let search_rect = emitted.layout.search_rect;
+
+        for expected_key in [
+            devtools_search_box_key(),
+            devtools_search_prev_key(),
+            devtools_search_next_key(),
+            devtools_search_clear_key(),
+        ] {
+            let hit_rect = find_hit_rect(&emitted, expected_key);
+            assert!(
+                rect_inside(hit_rect, search_rect),
+                "search hit {expected_key:#x} ({hit_rect:?}) must stay inside {search_rect:?}"
+            );
+        }
+
+        let search_icons: Vec<FluentIcon> = emitted
+            .output
+            .icons
+            .iter()
+            .filter(|cmd| rect_inside(cmd.rect, search_rect))
+            .filter_map(|cmd| fluent_icon_of(&cmd.source))
+            .collect();
+        assert!(search_icons.contains(&FluentIcon::Search));
+        assert!(search_icons.contains(&FluentIcon::ChevronUp));
+        assert!(search_icons.contains(&FluentIcon::ChevronDown));
+        assert!(search_icons.contains(&FluentIcon::Close));
     }
 }

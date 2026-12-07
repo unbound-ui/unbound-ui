@@ -14837,10 +14837,23 @@ impl<A: Application> AppRuntime<A> {
                 // 2. 仅在停靠模式下于宿主窗口发射可交互 DevTools 面板（Z 65_200..=65_535）；
                 //    `Undocked` 独立窗口模式下宿主窗口仅渲染高亮叠层，面板由独立原生窗口负责渲染。
                 if docked {
-                    let panel_out = unbound_widgets::emit_devtools_panel_with_shaper(
+                    let mut panel_out = unbound_widgets::emit_devtools_panel_with_shaper(
                         &snapshot,
                         self.inspector.devtools(),
                         &mut shape_text,
+                    );
+                    drop(shape_text);
+                    let mut text_ctx = unbound_widgets::TextCtx {
+                        engine: text_engine,
+                        cache: glyph_cache,
+                        atlas_clock: self.atlas_clock,
+                        raster_scale: scale,
+                    };
+                    resolve_widget_output_icons(
+                        &mut panel_out.output,
+                        &mut self.icon_atlas,
+                        &mut text_ctx,
+                        scale,
                     );
                     let tree_clip_idx = if panel_out.tree_clip_rect.size.x > 0.0
                         && panel_out.tree_clip_rect.size.y > 0.0

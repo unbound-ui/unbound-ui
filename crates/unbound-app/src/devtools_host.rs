@@ -435,6 +435,11 @@ impl<A: Application> AppRuntime<A> {
                         .last_snapshot()
                         .and_then(|snap| snap.nodes.get(node_idx).map(|n| n.key))
                 });
+                let next_hover_key = hit_devtools.map(|(key, _)| key);
+                let ctrl_hover_changed = self.inspector.devtools().hovered_key != next_hover_key;
+                if ctrl_hover_changed {
+                    self.inspector.devtools_mut().hovered_key = next_hover_key;
+                }
                 let hover_changed = self.inspector.devtools().hovered_tree_key != next_tree_hover;
                 if hover_changed {
                     let viewport = self.full_viewport;
@@ -443,7 +448,7 @@ impl<A: Application> AppRuntime<A> {
                         viewport,
                     );
                 }
-                return Some(if hover_changed || pick_cleared {
+                return Some(if hover_changed || ctrl_hover_changed || pick_cleared {
                     self.mark_devtools_paint()
                 } else {
                     DirtyFlags::NONE
@@ -451,11 +456,16 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 4. 指针离开面板区域（或处于独立窗口模式）：清空树行悬停高亮；若处于 Pick 模式则执行页面拾取并短路。
+        // 4. 指针离开面板区域（或处于独立窗口模式）：清空树行与通用控件悬停高亮；若处于 Pick 模式则执行页面拾取并短路。
         let tree_hover_cleared = docked && self.inspector.devtools().hovered_tree_key.is_some();
         if tree_hover_cleared {
             self.inspector.devtools_mut().hovered_tree_key = None;
         }
+        let ctrl_hover_cleared = docked && self.inspector.devtools().hovered_key.is_some();
+        if ctrl_hover_cleared {
+            self.inspector.devtools_mut().hovered_key = None;
+        }
+        let any_hover_cleared = tree_hover_cleared || ctrl_hover_cleared;
         if self.inspector.devtools().pick_mode {
             let host_pos = self.to_host_pointer(pos);
             let pick_changed =
@@ -463,14 +473,14 @@ impl<A: Application> AppRuntime<A> {
                     .update_for_page_pick(&self.world, self.router.regions(), host_pos);
             self.ctx.hovered = None;
             self.ctx.cursor = CursorKind::Crosshair;
-            return Some(if pick_changed || tree_hover_cleared {
+            return Some(if pick_changed || any_hover_cleared {
                 self.mark_devtools_paint()
             } else {
                 DirtyFlags::NONE
             });
         }
 
-        if tree_hover_cleared {
+        if any_hover_cleared {
             self.force_rebuild = true;
         }
         None
@@ -1781,6 +1791,25 @@ impl<A: Application> AppRuntime<A> {
         text_engine: &mut TextEngine,
         glyph_cache: &mut GlyphCache,
     ) -> DevToolsUndockedFrame {
+        let mut icon_atlas = unbound_icons::IconAtlas::new();
+        self.render_undocked_devtools_frame_with_icons(
+            devtools_viewport,
+            scale,
+            text_engine,
+            glyph_cache,
+            &mut icon_atlas,
+        )
+    }
+
+    /// 在独立 DevTools 窗口中以指定逻辑视口与专属 [`unbound_icons::IconAtlas`] 发射完整渲染帧数据包。
+    pub fn render_undocked_devtools_frame_with_icons(
+        &mut self,
+        devtools_viewport: Vec2,
+        scale: f32,
+        text_engine: &mut TextEngine,
+        glyph_cache: &mut GlyphCache,
+        icon_atlas: &mut unbound_icons::IconAtlas,
+    ) -> DevToolsUndockedFrame {
         if !self.inspector.enabled() {
             self.devtools_undocked_router.set_regions(Vec::new());
             return DevToolsUndockedFrame::default();
@@ -1838,10 +1867,23 @@ impl<A: Application> AppRuntime<A> {
             quads
         };
 
-        let panel_out = unbound_widgets::emit_devtools_panel_with_shaper(
+        let mut panel_out = unbound_widgets::emit_devtools_panel_with_shaper(
             &snapshot,
             self.inspector.devtools(),
             &mut shape_text,
+        );
+        drop(shape_text);
+        let mut text_ctx = unbound_widgets::TextCtx {
+            engine: text_engine,
+            cache: glyph_cache,
+            atlas_clock: self.atlas_clock,
+            raster_scale: safe_scale,
+        };
+        crate::resolve_widget_output_icons(
+            &mut panel_out.output,
+            icon_atlas,
+            &mut text_ctx,
+            safe_scale,
         );
 
         let mut clips = Vec::new();
@@ -1904,7 +1946,7 @@ impl<A: Application> AppRuntime<A> {
         );
         self.inspector.devtools_mut().decay_copy_feedback_on_frame();
 
-        let atlas_uploads = glyph_cache
+        let mut atlas_uploads: Vec<AtlasUpload> = glyph_cache
             .take_updates()
             .into_iter()
             .map(|update| {
@@ -1923,6 +1965,21 @@ impl<A: Application> AppRuntime<A> {
                 }
             })
             .collect();
+        for upload in icon_atlas.take_pending_uploads() {
+            let kind = match upload.format {
+                unbound_icons::IconAtlasFormat::R8 => unbound_gpu::atlas::AtlasKind::R8,
+                unbound_icons::IconAtlasFormat::Rgba8 => unbound_gpu::atlas::AtlasKind::Rgba8,
+            };
+            atlas_uploads.push(AtlasUpload {
+                kind,
+                layer: upload.layer,
+                x: upload.x,
+                y: upload.y,
+                width: upload.width,
+                height: upload.height,
+                data: upload.data,
+            });
+        }
         DevToolsUndockedFrame {
             primitives,
             payloads: panel_out.output.payloads,
@@ -2009,6 +2066,10 @@ impl<A: Application> AppRuntime<A> {
                     }
                     return changed;
                 }
+                let ctrl_hover_changed = self.inspector.devtools().hovered_key != hit;
+                if ctrl_hover_changed {
+                    self.inspector.devtools_mut().hovered_key = hit;
+                }
                 let next_tree_hover = hit.and_then(|key| {
                     let unbound_widgets::DevToolsHitTarget::TreeRow(node_idx) =
                         unbound_widgets::decode_devtools_key(key)?
@@ -2028,7 +2089,7 @@ impl<A: Application> AppRuntime<A> {
                     self.force_rebuild = true;
                     self.dirty |= DirtyFlags::PAINT;
                 }
-                changed
+                changed || ctrl_hover_changed
             }
             unbound_platform::PlatformEvent::MouseInput { state, button } => {
                 let ptr_btn = match button {
@@ -2162,9 +2223,21 @@ impl<A: Application> AppRuntime<A> {
             unbound_platform::PlatformEvent::Ime(unbound_platform::ImeEvent::Commit(text)) => self
                 .handle_devtools_text(text)
                 .is_some_and(|flags| flags != DirtyFlags::NONE),
+            unbound_platform::PlatformEvent::Focused(false) => {
+                let dt = self.inspector.devtools_mut();
+                let hover_cleared = dt.hovered_key.take().is_some();
+                let tree_cleared = dt.hovered_tree_key.take().is_some();
+                if tree_cleared {
+                    self.force_rebuild = true;
+                    self.dirty |= DirtyFlags::PAINT;
+                }
+                hover_cleared || tree_cleared
+            }
             unbound_platform::PlatformEvent::CaptureLost => {
                 self.inspector.cancel_drags();
-                if let Some(sel) = self.inspector.devtools_mut().text_selection.as_mut() {
+                let dt = self.inspector.devtools_mut();
+                dt.hovered_key = None;
+                if let Some(sel) = dt.text_selection.as_mut() {
                     sel.dragging = false;
                 }
                 true

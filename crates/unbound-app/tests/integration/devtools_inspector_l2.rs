@@ -1749,3 +1749,142 @@ fn devtools_layout_snapshot_roundtrip_persists_dock_size_tab_and_overlays() {
     let ctx_snap = rt.context().devtools_layout_snapshot();
     assert_eq!(ctx_snap, restored);
 }
+
+#[test]
+fn devtools_docked_toolbar_hover_updates_key_deduplicates_redraws_and_clears_on_exit() {
+    use unbound_widgets::{devtools_close_button_key, devtools_pick_button_key};
+
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+    rt.key_tap(AppKey::F(12), Modifiers::default());
+    let _ = rt.frame(1.0 / 60.0);
+    assert_eq!(rt.devtools_state().hovered_key, None);
+
+    // 1. 指针首次移入顶栏 Pick 按钮：更新 hovered_key 并触发重绘。
+    let pick_pos = devtools_hit_center(&rt, devtools_pick_button_key());
+    let first_dirty = rt.pointer_move(pick_pos);
+    assert_ne!(
+        first_dirty,
+        DirtyFlags::NONE,
+        "entering a toolbar button must request paint for hover/tooltip state"
+    );
+    assert_eq!(
+        rt.devtools_state().hovered_key,
+        Some(devtools_pick_button_key())
+    );
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 2. 在同一按钮热区内微动：不产生冗余重绘，hovered_key 保持不变。
+    let stay_dirty = rt.pointer_move(Vec2::new(pick_pos.x + 1.0, pick_pos.y));
+    assert_eq!(
+        stay_dirty,
+        DirtyFlags::NONE,
+        "staying on the same toolbar button must not trigger redundant redraw"
+    );
+    assert_eq!(
+        rt.devtools_state().hovered_key,
+        Some(devtools_pick_button_key())
+    );
+
+    // 3. 移入另一顶栏按钮（Close）：切换到新的 hovered_key 并触发重绘。
+    let close_pos = devtools_hit_center(&rt, devtools_close_button_key());
+    let switch_dirty = rt.pointer_move(close_pos);
+    assert_ne!(
+        switch_dirty,
+        DirtyFlags::NONE,
+        "switching hover to another toolbar button must request paint"
+    );
+    assert_eq!(
+        rt.devtools_state().hovered_key,
+        Some(devtools_close_button_key())
+    );
+    let _ = rt.frame(1.0 / 60.0);
+
+    // 4. 指针移出 DevTools 面板回到宿主区域：清空 hovered_key。
+    let _ = rt.pointer_move(Vec2::new(40.0, 40.0));
+    assert_eq!(
+        rt.devtools_state().hovered_key,
+        None,
+        "leaving the docked DevTools panel must clear hovered_key"
+    );
+}
+
+#[test]
+fn devtools_undocked_frame_with_icons_resolves_icons_and_uploads_icon_atlas() {
+    let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+    rt.key_tap(AppKey::F(12), Modifiers::default());
+    let full_vp = rt.full_viewport();
+    rt.devtools_state_mut().apply_action(
+        unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Undocked),
+        full_vp,
+    );
+    let _ = rt.frame(1.0 / 60.0);
+
+    let mut text_engine = unbound_text::TextEngine::new();
+    let mut glyph_cache = unbound_text::GlyphCache::new();
+    let mut icon_atlas = unbound_icons::IconAtlas::new();
+    let dt_vp = Vec2::new(960.0, 640.0);
+
+    // 1. 首帧独立窗口渲染：必须解析 DevTools 矢量图标并产生图标图集纹理上传。
+    icon_atlas.begin_frame(1);
+    let frame1 = rt.render_undocked_devtools_frame_with_icons(
+        dt_vp,
+        1.0,
+        &mut text_engine,
+        &mut glyph_cache,
+        &mut icon_atlas,
+    );
+    assert!(
+        !frame1.primitives.is_empty(),
+        "undocked DevTools frame must emit primitives"
+    );
+    assert!(
+        !frame1.atlas_uploads.is_empty(),
+        "undocked DevTools frame must emit atlas uploads for icons and glyphs"
+    );
+    let r8_icon_layers = unbound_icons::ICON_R8_BASE_LAYER
+        ..(unbound_icons::ICON_R8_BASE_LAYER + unbound_icons::ICON_R8_MAX_PAGES);
+    assert!(
+        frame1
+            .atlas_uploads
+            .iter()
+            .any(|upload| r8_icon_layers.contains(&upload.layer)),
+        "undocked DevTools frame must upload rasterized icons into dedicated R8 icon atlas layers"
+    );
+    let stats_after_first = icon_atlas.stats();
+    assert!(
+        stats_after_first.r8_entries > 0 && stats_after_first.rasterizations > 0,
+        "undocked IconAtlas must populate R8 icon entries on first frame, got {stats_after_first:?}"
+    );
+
+    // 2. 第二帧复用同一 IconAtlas：命中缓存且零重复光栅化。
+    icon_atlas.begin_frame(2);
+    let frame2 = rt.render_undocked_devtools_frame_with_icons(
+        dt_vp,
+        1.0,
+        &mut text_engine,
+        &mut glyph_cache,
+        &mut icon_atlas,
+    );
+    assert!(!frame2.primitives.is_empty());
+    let stats_after_second = icon_atlas.stats();
+    assert!(
+        stats_after_second.cache_hits > stats_after_first.cache_hits,
+        "second undocked frame must reuse cached DevTools icons"
+    );
+    assert_eq!(
+        stats_after_second.rasterizations, stats_after_first.rasterizations,
+        "second undocked frame must not re-rasterize unchanged DevTools icons"
+    );
+
+    // 3. 独立窗口失焦时清空 hovered_key。
+    rt.devtools_state_mut().hovered_key = Some(devtools_dock_toggle_key());
+    let changed = rt.handle_undocked_devtools_window_event(
+        &unbound_platform::PlatformEvent::Focused(false),
+        dt_vp,
+    );
+    assert!(changed);
+    assert_eq!(rt.devtools_state().hovered_key, None);
+}
+
