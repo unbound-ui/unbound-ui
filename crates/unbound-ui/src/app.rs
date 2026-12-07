@@ -37,8 +37,8 @@ use unbound_platform::{
 use unbound_theme::{ThemeKind, ThemeLut, ThemeSet, Token};
 use unbound_widgets::title_bar::{
     TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID, TITLE_BAR_HEIGHT,
-    TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID, TitleBarChrome,
-    WindowCaptionButton, WindowCaptionKind,
+    TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID, TitleBarBackdropMode,
+    TitleBarChrome, TitleBarHeight, WindowCaptionButton, WindowCaptionKind,
 };
 use unbound_widgets::{ControlState, PointerPhase, UiWidget};
 
@@ -147,6 +147,122 @@ impl Default for WorkspaceConfig {
     }
 }
 
+/// 高层自绘标题栏声明式配置（高度档位、图标、副标题、三键显隐与后景材质模式）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TitleBarConfig {
+    /// 是否启用框架自绘无边框标题栏（默认 `true`）。
+    pub enabled: bool,
+    /// 标题栏高度预设或自定义逻辑像素高度（默认 [`TitleBarHeight::Compact`] = 32px）。
+    pub height: TitleBarHeight,
+    /// 是否在标题栏左侧显示 16px 应用图标（默认 `true`）。
+    pub show_icon: bool,
+    /// 可选静态副标题文本（当 [`UnboundApp::subtitle`] 为空时生效）。
+    pub subtitle: Option<String>,
+    /// 是否显示最小化按钮（默认 `true`）。
+    pub show_minimize: bool,
+    /// 是否显示最大化/还原按钮并启用双击最大化与 Win11 Snap Layout（默认 `true`）。
+    pub show_maximize: bool,
+    /// 是否显示关闭按钮（默认 `true`）。
+    pub show_close: bool,
+    /// 标题栏背景材质填充模式（默认 [`TitleBarBackdropMode::Auto`]）。
+    pub backdrop_mode: TitleBarBackdropMode,
+}
+
+impl Default for TitleBarConfig {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TitleBarConfig {
+    /// 创建默认自绘标题栏配置（紧凑 32px、三键全开、自动跟随系统后景）。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            enabled: true,
+            height: TitleBarHeight::Compact,
+            show_icon: true,
+            subtitle: None,
+            show_minimize: true,
+            show_maximize: true,
+            show_close: true,
+            backdrop_mode: TitleBarBackdropMode::Auto,
+        }
+    }
+
+    /// 设置是否启用自绘无边框标题栏。
+    #[must_use]
+    pub const fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// 设置标题栏高度档位。
+    #[must_use]
+    pub const fn height(mut self, height: TitleBarHeight) -> Self {
+        self.height = height;
+        self
+    }
+
+    /// 设置是否显示左侧 16px 应用图标。
+    #[must_use]
+    pub const fn show_icon(mut self, show: bool) -> Self {
+        self.show_icon = show;
+        self
+    }
+
+    /// 设置标题栏静态副标题文本。
+    #[must_use]
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    /// 设置是否显示最小化按钮。
+    #[must_use]
+    pub const fn show_minimize(mut self, show: bool) -> Self {
+        self.show_minimize = show;
+        self
+    }
+
+    /// 设置是否显示最大化/还原按钮。
+    #[must_use]
+    pub const fn show_maximize(mut self, show: bool) -> Self {
+        self.show_maximize = show;
+        self
+    }
+
+    /// 设置是否显示关闭按钮。
+    #[must_use]
+    pub const fn show_close(mut self, show: bool) -> Self {
+        self.show_close = show;
+        self
+    }
+
+    /// 设置标题栏背景填充模式。
+    #[must_use]
+    pub const fn backdrop_mode(mut self, mode: TitleBarBackdropMode) -> Self {
+        self.backdrop_mode = mode;
+        self
+    }
+
+    /// 解析标题栏生效逻辑像素高度（禁用时为 `0.0`）。
+    #[must_use]
+    pub fn resolved_height(&self) -> f32 {
+        if self.enabled { self.height.px() } else { 0.0 }
+    }
+
+    /// 根据当前后景填充模式与窗口系统后景激活态解析标题栏是否保持透明。
+    #[must_use]
+    pub const fn resolve_transparent(&self, backdrop_active: bool) -> bool {
+        match self.backdrop_mode {
+            TitleBarBackdropMode::Auto => backdrop_active,
+            TitleBarBackdropMode::Transparent => true,
+            TitleBarBackdropMode::SolidSurface => false,
+        }
+    }
+}
+
 /// 窗口启动配置（默认启用无边框自绘标题栏、Mica 云母后景、跟随系统主题、框架默认图标与启动画面）。
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -172,6 +288,8 @@ pub struct AppConfig {
     pub icon: Option<AppIcon>,
     /// 是否在自绘标题栏左侧显示 16px 应用图标（默认开启 `true`）。
     pub show_title_bar_icon: bool,
+    /// 自绘标题栏细粒度配置（高度档位、副标题、三键显隐与后景材质模式）。
+    pub title_bar: TitleBarConfig,
     /// 单窗口同宿启动画面配置（默认开启）。
     pub splash: SplashConfig,
     /// 工作区、垂直标签栏与命名工作空间开关配置（默认保持单视图向后兼容）。
@@ -198,6 +316,7 @@ impl Default for AppConfig {
             custom_title_bar: true,
             icon: None,
             show_title_bar_icon: true,
+            title_bar: TitleBarConfig::default(),
             splash: SplashConfig::default(),
             workspace: WorkspaceConfig::default(),
             devtools_policy: unbound_widgets::DevToolsPolicy::Enabled,
@@ -208,6 +327,15 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// 配置自绘标题栏高度、副标题、按钮显隐与材质策略。
+    #[must_use]
+    pub fn with_title_bar(mut self, title_bar: TitleBarConfig) -> Self {
+        self.custom_title_bar = title_bar.enabled;
+        self.show_title_bar_icon = title_bar.show_icon;
+        self.title_bar = title_bar;
+        self
+    }
+
     /// 配置工作区、垂直标签栏与命名工作空间开关。
     #[must_use]
     pub const fn with_workspace(mut self, workspace: WorkspaceConfig) -> Self {
@@ -419,26 +547,64 @@ impl TitleBarRegions {
     /// 按是否展示左侧 16px 应用图标计算标题栏各区域几何。
     #[must_use]
     pub fn compute_with_icon(width: f32, height: f32, show_icon: bool) -> Self {
+        Self::compute_with_buttons(width, height, show_icon, true, true, true)
+    }
+
+    /// 按 [`TitleBarConfig`] 与启动画面状态计算标题栏各区域几何。
+    #[must_use]
+    pub fn compute_for_config(width: f32, config: &TitleBarConfig, splash_showing: bool) -> Self {
+        Self::compute_with_buttons(
+            width,
+            config.height.px(),
+            config.show_icon && !splash_showing,
+            config.show_minimize,
+            config.show_maximize,
+            config.show_close,
+        )
+    }
+
+    /// 按自定义按钮显隐与高度计算标题栏各区域几何（隐藏按钮宽度归零，其余按钮贴齐右缘）。
+    #[must_use]
+    pub fn compute_with_buttons(
+        width: f32,
+        height: f32,
+        show_icon: bool,
+        show_minimize: bool,
+        show_maximize: bool,
+        show_close: bool,
+    ) -> Self {
         let w = width.max(0.0);
         let h = height.max(24.0);
         let bar = Rect::new(0.0, 0.0, w, h);
 
         let btn_w = TITLE_BAR_CAPTION_WIDTH;
-        let close_btn = Rect::new((w - btn_w).max(0.0), 0.0, btn_w.min(w), h);
-        let max_btn = Rect::new(
-            (close_btn.origin.x - btn_w).max(0.0),
-            0.0,
-            btn_w.min(close_btn.origin.x),
-            h,
-        );
-        let min_btn = Rect::new(
-            (max_btn.origin.x - btn_w).max(0.0),
-            0.0,
-            btn_w.min(max_btn.origin.x),
-            h,
-        );
+        let mut cursor_x = w;
+        let close_btn = if show_close {
+            let bx = (cursor_x - btn_w).max(0.0);
+            let bw = (cursor_x - bx).max(0.0);
+            cursor_x = bx;
+            Rect::new(bx, 0.0, bw, h)
+        } else {
+            Rect::new(cursor_x, 0.0, 0.0, h)
+        };
+        let max_btn = if show_maximize {
+            let bx = (cursor_x - btn_w).max(0.0);
+            let bw = (cursor_x - bx).max(0.0);
+            cursor_x = bx;
+            Rect::new(bx, 0.0, bw, h)
+        } else {
+            Rect::new(cursor_x, 0.0, 0.0, h)
+        };
+        let min_btn = if show_minimize {
+            let bx = (cursor_x - btn_w).max(0.0);
+            let bw = (cursor_x - bx).max(0.0);
+            cursor_x = bx;
+            Rect::new(bx, 0.0, bw, h)
+        } else {
+            Rect::new(cursor_x, 0.0, 0.0, h)
+        };
 
-        let caption_total = btn_w * 3.0;
+        let caption_total = (w - cursor_x).max(0.0);
         let drag_w = (w - caption_total)
             .max(TITLE_BAR_MIN_DRAG_WIDTH.min(w))
             .min(w);
@@ -536,8 +702,7 @@ impl Drop for GpuResources {
 struct RunnerHost<A: UnboundApp> {
     app: A,
     ctx: AppContext,
-    custom_title_bar: bool,
-    show_title_bar_icon: bool,
+    title_bar: TitleBarConfig,
     backdrop_preference: BackdropPreference,
     theme_preference: ThemePreference,
     app_icon: AppIcon,
@@ -604,19 +769,21 @@ impl<A: UnboundApp> RunnerHost<A> {
     }
 
     fn sync_frame_hit_metrics(&self) {
-        if !self.custom_title_bar {
+        if !self.title_bar.enabled {
             return;
         }
-        let regions = TitleBarRegions::compute_with_icon(
+        let regions = TitleBarRegions::compute_for_config(
             self.ctx.viewport.size.x,
-            self.ctx.title_bar_height,
-            self.show_title_bar_icon,
+            &self.title_bar,
+            self.splash.is_showing(),
         );
-        self.frame_metrics.apply_caption_hit_contract(
-            Some(regions.max_btn),
-            self.ctx.scale,
-            self.ctx.scale,
-        );
+        let max_rect = if self.title_bar.show_maximize && regions.max_btn.size.x > 0.0 {
+            Some(regions.max_btn)
+        } else {
+            None
+        };
+        self.frame_metrics
+            .apply_caption_hit_contract(max_rect, self.ctx.scale, self.ctx.scale);
     }
 
     fn spawn_splash_wake_timer(&mut self) {
@@ -712,11 +879,12 @@ impl<A: UnboundApp> RunnerHost<A> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn draw_title_bar(
         ctx: &AppContext,
         app: &A,
-        show_title_bar_icon: bool,
+        title_bar: &TitleBarConfig,
+        theme_lut: &ThemeLut,
         title_icon_slot: Option<u32>,
         hovered_caption: Option<TitleBarHit>,
         pressed_caption: Option<TitleBarHit>,
@@ -724,14 +892,13 @@ impl<A: UnboundApp> RunnerHost<A> {
         splash_showing: bool,
         canvas: &mut UiCanvas<'_>,
     ) {
-        let regions = TitleBarRegions::compute_with_icon(
-            ctx.viewport.size.x,
-            ctx.title_bar_height,
-            show_title_bar_icon && !splash_showing,
-        );
+        let regions =
+            TitleBarRegions::compute_for_config(ctx.viewport.size.x, title_bar, splash_showing);
+        let transparent = title_bar.resolve_transparent(ctx.backdrop_active);
         let chrome = TitleBarChrome::new(ctx.window_focused)
-            .transparent_background(ctx.backdrop_active)
-            .show_bottom_divider(!ctx.backdrop_active && !splash_showing);
+            .transparent_background(transparent)
+            .show_bottom_divider(!transparent && !splash_showing)
+            .with_theme_lut(theme_lut);
         let chrome_out = {
             let mut text_ctx = canvas.text_ctx();
             chrome.emit_laid_out(
@@ -752,7 +919,12 @@ impl<A: UnboundApp> RunnerHost<A> {
                 text_x = icon_rect.max().x + TITLE_BAR_ICON_GAP;
             }
 
-            let text_right = regions.min_btn.origin.x - 12.0;
+            let caption_left = [regions.min_btn, regions.max_btn, regions.close_btn]
+                .into_iter()
+                .filter(|r| r.size.x > 0.0)
+                .map(|r| r.origin.x)
+                .fold(regions.bar.size.x, f32::min);
+            let text_right = (caption_left - 12.0).max(0.0);
             let avail_w = (text_right - text_x).max(0.0);
             if avail_w > 16.0 {
                 let title_color = if ctx.window_focused {
@@ -761,7 +933,12 @@ impl<A: UnboundApp> RunnerHost<A> {
                     Token::TEXT_DISABLED
                 };
                 let title = app.title();
-                let subtitle = app.subtitle();
+                let app_sub = app.subtitle();
+                let subtitle = if !app_sub.is_empty() {
+                    app_sub
+                } else {
+                    title_bar.subtitle.as_deref().unwrap_or("")
+                };
                 let combined = if subtitle.is_empty() {
                     title.to_owned()
                 } else {
@@ -772,7 +949,7 @@ impl<A: UnboundApp> RunnerHost<A> {
             }
         }
 
-        // 三枚独立 46×32 贴边窗口控制按钮（逐键独立 hover / press 状态）。
+        // 按配置显隐绘制贴边窗口控制按钮（逐键独立 hover / press 状态）。
         let buttons = [
             (
                 TITLE_BAR_MINIMIZE_ID,
@@ -797,6 +974,9 @@ impl<A: UnboundApp> RunnerHost<A> {
         ];
 
         for (node_id, rect, kind, hit_kind) in buttons {
+            if rect.size.x <= 0.0 {
+                continue;
+            }
             let btn =
                 WindowCaptionButton::new(kind, regions.bar.size.y).focused(ctx.window_focused);
             let phase = if pressed_caption == Some(hit_kind) {
@@ -831,7 +1011,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             return;
         }
 
-        if self.custom_title_bar {
+        if self.title_bar.enabled {
             let _ = window.install_custom_frame(Arc::clone(&self.frame_metrics));
         }
 
@@ -1134,11 +1314,11 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 self.ctx.cursor = pos;
 
                 let mut caption_changed = false;
-                if self.custom_title_bar {
-                    let regions = TitleBarRegions::compute_with_icon(
+                if self.title_bar.enabled {
+                    let regions = TitleBarRegions::compute_for_config(
                         self.ctx.viewport.size.x,
-                        self.ctx.title_bar_height,
-                        self.show_title_bar_icon && !self.splash.is_showing(),
+                        &self.title_bar,
+                        self.splash.is_showing(),
                     );
                     let new_hover = hit_test_title_bar(regions, pos.x, pos.y)
                         .filter(|hit| hit.is_caption_button());
@@ -1161,14 +1341,33 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             }
             PlatformEvent::MouseInput {
                 state: ButtonState::Pressed,
+                button: MouseButton::Right,
+            } => {
+                let pos = self.ctx.cursor;
+                if self.title_bar.enabled {
+                    let regions = TitleBarRegions::compute_for_config(
+                        self.ctx.viewport.size.x,
+                        &self.title_bar,
+                        self.splash.is_showing(),
+                    );
+                    if hit_test_title_bar(regions, pos.x, pos.y) == Some(TitleBarHit::Drag) {
+                        let scale = self.ctx.scale.max(1.0);
+                        window.show_system_menu(Some((pos.x / scale, pos.y / scale)));
+                        return Flow::Continue;
+                    }
+                }
+                Flow::Continue
+            }
+            PlatformEvent::MouseInput {
+                state: ButtonState::Pressed,
                 button: MouseButton::Left,
             } => {
                 let pos = self.ctx.cursor;
-                if self.custom_title_bar {
-                    let regions = TitleBarRegions::compute_with_icon(
+                if self.title_bar.enabled {
+                    let regions = TitleBarRegions::compute_for_config(
                         self.ctx.viewport.size.x,
-                        self.ctx.title_bar_height,
-                        self.show_title_bar_icon && !self.splash.is_showing(),
+                        &self.title_bar,
+                        self.splash.is_showing(),
                     );
                     if let Some(hit) = hit_test_title_bar(regions, pos.x, pos.y) {
                         match hit {
@@ -1183,8 +1382,8 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                             }
                             TitleBarHit::Drag => {
                                 let now = Instant::now();
-                                let is_double =
-                                    self.last_title_press.is_some_and(|(prev_t, prev_p)| {
+                                let is_double = self.title_bar.show_maximize
+                                    && self.last_title_press.is_some_and(|(prev_t, prev_p)| {
                                         now.duration_since(prev_t) <= Duration::from_millis(400)
                                             && (pos - prev_p).length() <= 6.0
                                     });
@@ -1220,10 +1419,10 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 if let Some(pressed) = self.pressed_caption.take() {
                     self.ctx.dirty = true;
                     let pos = self.ctx.cursor;
-                    let regions = TitleBarRegions::compute_with_icon(
+                    let regions = TitleBarRegions::compute_for_config(
                         self.ctx.viewport.size.x,
-                        self.ctx.title_bar_height,
-                        self.show_title_bar_icon && !self.splash.is_showing(),
+                        &self.title_bar,
+                        self.splash.is_showing(),
                     );
                     let released_hit = hit_test_title_bar(regions, pos.x, pos.y);
                     if released_hit == Some(pressed) {
@@ -1376,11 +1575,13 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             }
         }
 
-        if self.custom_title_bar {
+        if self.title_bar.enabled {
+            let theme_lut = ThemeLut::from_palette(self.theme_set.palette(self.ctx.theme));
             Self::draw_title_bar(
                 &self.ctx,
                 &self.app,
-                self.show_title_bar_icon,
+                &self.title_bar,
+                &theme_lut,
                 active_title_slot,
                 self.hovered_caption,
                 self.pressed_caption,
@@ -1394,6 +1595,9 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         let transforms = canvas.transforms;
         let clips = canvas.clips;
         let payloads = canvas.payloads;
+        if self.title_bar.enabled {
+            self.sync_frame_hit_metrics();
+        }
 
         // 批量上传新光栅化的字形到 GPU AtlasSet。
         self.upload_pending_glyphs();
@@ -1502,12 +1706,20 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         .resolve(system_prefers_dark_mode(), config.initial_theme);
     let wants_backdrop = config.backdrop.to_window_backdrop();
 
+    let mut title_bar = config.title_bar;
+    if !config.custom_title_bar {
+        title_bar.enabled = false;
+    }
+    if !config.show_title_bar_icon {
+        title_bar.show_icon = false;
+    }
+
     let win_cfg = WindowConfig {
         title: config.title,
         width: config.width,
         height: config.height,
         resizable: true,
-        decorations: !config.custom_title_bar,
+        decorations: !title_bar.enabled,
         min_width: config.min_width,
         min_height: config.min_height,
         // 零白屏首帧保护：初始隐藏窗口，待 DWM 属性设置与首帧呈现完成后自动显示。
@@ -1528,11 +1740,7 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
     let window =
         PlatformWindow::new(&win_cfg).map_err(|err| format!("failed to open window: {err}"))?;
 
-    let title_bar_height = if config.custom_title_bar {
-        DEFAULT_TITLE_BAR_HEIGHT
-    } else {
-        0.0
-    };
+    let title_bar_height = title_bar.resolved_height();
     let wake = WakeHandle::new();
     let startup_handle = StartupHandle::new(wake.clone());
     let init_error = Arc::new(Mutex::new(None));
@@ -1551,8 +1759,7 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
             animation_requested: false,
             wake,
         },
-        custom_title_bar: config.custom_title_bar,
-        show_title_bar_icon: config.show_title_bar_icon,
+        title_bar,
         backdrop_preference: config.backdrop,
         theme_preference: config.theme_preference,
         app_icon: resolved_icon,
@@ -1665,5 +1872,78 @@ mod tests {
             Some(WindowBackdropMaterial::Transparent)
         );
         assert_eq!(BackdropPreference::None.to_window_backdrop(), None);
+    }
+
+    #[test]
+    fn title_bar_config_defaults_and_builders() {
+        let default_cfg = TitleBarConfig::default();
+        assert!(default_cfg.enabled);
+        assert_eq!(default_cfg.height, TitleBarHeight::Compact);
+        assert!(default_cfg.show_icon);
+        assert!(default_cfg.subtitle.is_none());
+        assert!(default_cfg.show_minimize);
+        assert!(default_cfg.show_maximize);
+        assert!(default_cfg.show_close);
+        assert_eq!(default_cfg.backdrop_mode, TitleBarBackdropMode::Auto);
+        assert_eq!(default_cfg.resolved_height(), 32.0);
+        assert!(default_cfg.resolve_transparent(true));
+        assert!(!default_cfg.resolve_transparent(false));
+
+        let custom_cfg = TitleBarConfig::new()
+            .height(TitleBarHeight::Tall)
+            .subtitle("Workspace Preview")
+            .show_icon(false)
+            .show_minimize(false)
+            .show_maximize(false)
+            .show_close(true)
+            .backdrop_mode(TitleBarBackdropMode::SolidSurface);
+        assert_eq!(custom_cfg.height, TitleBarHeight::Tall);
+        assert_eq!(custom_cfg.subtitle.as_deref(), Some("Workspace Preview"));
+        assert!(!custom_cfg.show_icon);
+        assert!(!custom_cfg.show_minimize);
+        assert!(!custom_cfg.show_maximize);
+        assert!(custom_cfg.show_close);
+        assert_eq!(custom_cfg.resolved_height(), 48.0);
+        assert!(!custom_cfg.resolve_transparent(true));
+
+        let disabled_cfg = TitleBarConfig::new().enabled(false);
+        assert_eq!(disabled_cfg.resolved_height(), 0.0);
+    }
+
+    #[test]
+    fn title_bar_regions_respect_button_visibility_and_height() {
+        let cfg = TitleBarConfig::new()
+            .height(TitleBarHeight::Tall)
+            .show_maximize(false);
+        let regions = TitleBarRegions::compute_for_config(1000.0, &cfg, false);
+        assert_eq!(regions.bar.size.y, 48.0);
+        assert_eq!(regions.close_btn, Rect::new(954.0, 0.0, 46.0, 48.0));
+        assert_eq!(regions.max_btn.size.x, 0.0);
+        assert_eq!(regions.min_btn, Rect::new(908.0, 0.0, 46.0, 48.0));
+        assert_eq!(regions.drag.size.x, 908.0);
+        assert_eq!(
+            hit_test_title_bar(regions, 930.0, 24.0),
+            Some(TitleBarHit::Minimize)
+        );
+        assert_eq!(
+            hit_test_title_bar(regions, 970.0, 24.0),
+            Some(TitleBarHit::Close)
+        );
+        assert_eq!(
+            hit_test_title_bar(regions, 500.0, 24.0),
+            Some(TitleBarHit::Drag)
+        );
+
+        let close_only = TitleBarConfig::new()
+            .height(TitleBarHeight::Custom(40.0))
+            .show_minimize(false)
+            .show_maximize(false)
+            .show_close(true);
+        let close_regions = TitleBarRegions::compute_for_config(800.0, &close_only, false);
+        assert_eq!(close_regions.bar.size.y, 40.0);
+        assert_eq!(close_regions.close_btn, Rect::new(754.0, 0.0, 46.0, 40.0));
+        assert_eq!(close_regions.max_btn.size.x, 0.0);
+        assert_eq!(close_regions.min_btn.size.x, 0.0);
+        assert_eq!(close_regions.drag.size.x, 754.0);
     }
 }

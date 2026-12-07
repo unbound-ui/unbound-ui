@@ -557,6 +557,19 @@ impl NativeWindow {
         }
     }
 
+    /// 在指定逻辑坐标处弹出系统原生窗口菜单（Win32 弹出系统菜单，其他平台安全无操作）。
+    ///
+    /// 当 `logical_pos` 为 `None` 时，Win32 后端自动定位至当前鼠标屏幕位置或客户区左上角。
+    pub fn show_system_menu(&self, logical_pos: Option<(f32, f32)>) {
+        match &self.inner {
+            NativeWindowInner::Win32(w) => w.show_system_menu(logical_pos),
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            NativeWindowInner::Wayland(_) | NativeWindowInner::X11(_) => {
+                let _ = logical_pos;
+            }
+        }
+    }
+
     /// 启用或禁用输入法组合。
     pub fn set_ime_allowed(&self, allowed: bool) {
         match &self.inner {

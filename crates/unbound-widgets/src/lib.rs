@@ -196,10 +196,10 @@ pub use tiling::{
 pub use title_bar::{
     TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
     TITLE_BAR_HEIGHT, TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID,
-    TitleBarChrome, TitleBarDesc, WindowCaptionButton, WindowCaptionButtonControlStates,
-    WindowCaptionButtonEntry, WindowCaptionButtons, WindowCaptionButtonsLayout,
-    WindowCaptionButtonsOutput, WindowCaptionFrameHitContract, WindowCaptionKind,
-    emit_window_caption_buttons,
+    TitleBarBackdropMode, TitleBarChrome, TitleBarDesc, TitleBarHeight, WindowCaptionButton,
+    WindowCaptionButtonControlStates, WindowCaptionButtonEntry, WindowCaptionButtons,
+    WindowCaptionButtonsLayout, WindowCaptionButtonsOutput, WindowCaptionFrameHitContract,
+    WindowCaptionKind, WindowCaptionLabels, emit_window_caption_buttons,
 };
 pub use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource, IconVariant};
 pub use vertical_tab_strip::{

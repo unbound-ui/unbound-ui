@@ -760,7 +760,7 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
-    /// 将外观意图账本同步至窗口与渲染器。
+    /// 将外观意图账本同步至窗口与渲染器，并同步当前后景激活态至 `AppContext`。
     fn sync_appearance(&mut self, window: &NativeWindow) {
         WindowAppearanceHost {
             appearance: &mut self.appearance,
@@ -772,6 +772,7 @@ impl<A: Application> WindowedRunner<A> {
             applied_icon_dark: &mut self.applied_icon_dark,
         }
         .sync_appearance(&self.runtime, &self.theme_driver, window);
+        self.runtime.context_mut().backdrop_active = self.appearance.applied_clear_alpha() < 0.999;
     }
 
     /// 判断给定平台窗口是否为原生弹出窗并返回其业务浮层 ID。
@@ -904,6 +905,12 @@ impl<A: Application> WindowedRunner<A> {
                 crate::WindowCommand::Close => {
                     self.destroy_vulkan();
                     return (Flow::Exit, explicit_visible);
+                }
+                crate::WindowCommand::ShowSystemMenu { pos } => {
+                    let os_scale = (window.scale_factor() as f32).max(0.5);
+                    let ui_scale = (self.runtime.context().effective_scale() / os_scale).max(0.5);
+                    let os_logical_pos = pos.map(|(x, y)| (x * ui_scale, y * ui_scale));
+                    window.show_system_menu(os_logical_pos);
                 }
                 crate::WindowCommand::SetThrottlePolicy(policy) => {
                     state.pacer.set_throttle_policy(policy);
@@ -2769,19 +2776,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         }
 
         if let Some(metrics) = &self.frame_metrics {
-            let effective_scale = self.runtime.context().effective_scale();
-            // 统一遵循 ADR-0029 热区契约：仅提交最大化按钮矩形供 Win11 Snap Layout
-            //（`HTMAXBUTTON`），最小化与关闭清零留给框架 UI 事件层分发。
-            let (_, max_id, _) = self.runtime.primary_title_bar_buttons().unwrap_or((
-                unbound_widgets::TITLE_BAR_MINIMIZE_ID,
-                unbound_widgets::TITLE_BAR_MAXIMIZE_ID,
-                unbound_widgets::TITLE_BAR_CLOSE_ID,
-            ));
-            metrics.apply_caption_hit_contract(
-                self.runtime.widget_rect(max_id),
-                effective_scale,
-                os_scale,
-            );
+            sync_caption_hit_contract(&self.runtime, metrics, os_scale);
         }
 
         self.sync_devtools_window_lifecycle();
@@ -2906,6 +2901,23 @@ pub fn run_windowed_with_hooks<A: Application + 'static>(
         .with_hwnd_callback(on_hwnd)
         .with_frame_callback(on_frame);
     PlatformWindow::new(&config)?.run(runner)
+}
+
+/// 将当前主标题栏最大化按钮矩形同步至平台热区契约（Win11 Snap Layout `HTMAXBUTTON`）。
+///
+/// 统一遵循 ADR-0029 热区契约：仅提交最大化按钮矩形，最小化与关闭清零留给框架 UI 事件层分发。
+pub(crate) fn sync_caption_hit_contract<A: crate::Application>(
+    runtime: &crate::AppRuntime<A>,
+    metrics: &unbound_platform::FrameHitMetrics,
+    os_scale: f32,
+) {
+    let effective_scale = runtime.context().effective_scale();
+    let (_, max_id, _) = runtime.primary_title_bar_buttons().unwrap_or((
+        unbound_widgets::TITLE_BAR_MINIMIZE_ID,
+        unbound_widgets::TITLE_BAR_MAXIMIZE_ID,
+        unbound_widgets::TITLE_BAR_CLOSE_ID,
+    ));
+    metrics.apply_caption_hit_contract(runtime.widget_rect(max_id), effective_scale, os_scale);
 }
 
 #[cfg(test)]

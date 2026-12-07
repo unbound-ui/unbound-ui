@@ -20,8 +20,8 @@ pub use unbound_app::splash;
 
 pub use app::{
     AppConfig, AppContext, BackdropPreference, DEFAULT_TITLE_BAR_HEIGHT, ThemePreference,
-    TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle, WorkspaceConfig, hit_test_title_bar,
-    run_app,
+    TitleBarConfig, TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle, WorkspaceConfig,
+    hit_test_title_bar, run_app,
 };
 pub use canvas::UiCanvas;
 pub use layout::{HStack, ScrollState, VStack, WidgetRouter};
@@ -59,7 +59,11 @@ pub use unbound_icons::{
 pub use unbound_math::{Rect, Vec2};
 pub use unbound_platform::{WindowCornerPreference, WindowIcon, WindowIconFrame};
 pub use unbound_theme::{Palette, ThemeKind, ThemeLut, ThemeSet, Token};
-pub use unbound_widgets::title_bar::{TitleBarChrome, WindowCaptionButton, WindowCaptionKind};
+pub use unbound_widgets::title_bar::{
+    TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TitleBarBackdropMode, TitleBarChrome, TitleBarDesc,
+    TitleBarHeight, WindowCaptionButton, WindowCaptionButtons, WindowCaptionKind,
+    WindowCaptionLabels,
+};
 pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
 pub use unbound_widgets::{
     AcrylicPreset, ControlState, IconDrawCommand, IconEmitContext, InputDropdownDesc,

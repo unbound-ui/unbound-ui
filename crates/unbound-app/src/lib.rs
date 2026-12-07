@@ -1190,6 +1190,10 @@ pub struct AppContext {
     window_backdrop: Option<WindowBackdropMaterial>,
     /// 应用通过 [`Self::set_backdrop`] 排队等待运行时同步至外观意图账本的材质变更。
     pending_backdrop: Option<Option<WindowBackdropMaterial>>,
+    /// 当前原生窗口的系统后景材质（如 Mica / Acrylic）是否实际激活（由窗口运行器自动同步）。
+    pub backdrop_active: bool,
+    /// 本帧主标题栏的实际逻辑高度（每帧根据主标题栏绑定自动刷新，未注册时为 `0.0`）。
+    pub active_title_bar_height: f32,
     /// 当前原生窗口是否处于系统级真全屏状态（由窗口运行器自动同步）。
     pub window_fullscreen: bool,
     /// 当前原生窗口是否被完全遮挡或虚拟桌面隐藏（由窗口运行器自动同步）。
@@ -1341,6 +1345,12 @@ impl AppContext {
         self.canvas_camera
     }
 
+    /// 返回本帧主标题栏的实际逻辑高度（未注册标题栏时返回 `0.0`）。
+    #[must_use]
+    pub const fn title_bar_height(&self) -> f32 {
+        self.active_title_bar_height
+    }
+
     fn new(viewport: Vec2) -> Self {
         Self {
             viewport,
@@ -1376,6 +1386,8 @@ impl AppContext {
             window_always_on_top: false,
             window_backdrop: None,
             pending_backdrop: None,
+            backdrop_active: false,
+            active_title_bar_height: 0.0,
             window_fullscreen: false,
             window_occluded: false,
             os_scale: 1.0,
@@ -3252,6 +3264,10 @@ pub struct ViewContext {
     pub window_always_on_top: bool,
     /// 窗口当前是否处于系统级真全屏状态。
     pub window_fullscreen: bool,
+    /// 当前原生窗口的系统后景材质是否实际激活（与 [`AppContext::backdrop_active`] 同步）。
+    pub backdrop_active: bool,
+    /// 当前生效的主标题栏逻辑高度（与 [`AppContext::active_title_bar_height`] 同步）。
+    pub active_title_bar_height: f32,
     /// 当前激活的标准语言区域。
     pub locale: Locale,
     /// 当前激活区域的阅读布局方向（LTR / RTL）。
@@ -3273,6 +3289,12 @@ impl ViewContext {
     #[must_use]
     pub const fn is_always_on_top(&self) -> bool {
         self.window_always_on_top
+    }
+
+    /// 返回当前生效的主标题栏逻辑高度（未注册标题栏时返回 `0.0`）。
+    #[must_use]
+    pub const fn title_bar_height(&self) -> f32 {
+        self.active_title_bar_height
     }
 
     /// 基于悬停 / 按下 / 聚焦解析出的键控控件状态。
@@ -4084,10 +4106,12 @@ pub struct PendingWidget {
 /// 标题栏插槽的构建闭包：接收插槽容器并在其中声明自定义控件。
 pub type TitleBarSlot<'a> = Box<dyn for<'b> FnOnce(&mut ViewBuilder<'b>) + 'a>;
 
-/// 标题栏三段式自定义插槽（`left` / `center` / `actions`）。
+/// 标题栏多段式自定义插槽（`leading` / `left` / `center` / `actions`）。
 #[derive(Default)]
 pub struct TitleBarSlots<'a> {
-    /// 标题栏左侧自定义控件区（如导航折叠按钮、应用图标、面包屑）。
+    /// 标题栏最左侧前置控件区（位于内建标题之前，如汉堡按钮、返回键或品牌图标）。
+    pub leading: Option<TitleBarSlot<'a>>,
+    /// 标题栏左侧自定义控件区（位于内建标题之后，如面包屑、工作区切换器）。
     pub left: Option<TitleBarSlot<'a>>,
     /// 标题栏中间自定义控件区（如全局搜索框 / 命令面板入口）。
     pub center: Option<TitleBarSlot<'a>>,
@@ -4096,6 +4120,13 @@ pub struct TitleBarSlots<'a> {
 }
 
 impl<'a> TitleBarSlots<'a> {
+    /// 设置标题栏最左侧前置插槽（位于内建标题之前）。
+    #[must_use]
+    pub fn leading(mut self, f: impl FnOnce(&mut ViewBuilder<'_>) + 'a) -> Self {
+        self.leading = Some(Box::new(f));
+        self
+    }
+
     #[must_use]
     pub fn left(mut self, f: impl FnOnce(&mut ViewBuilder<'_>) + 'a) -> Self {
         self.left = Some(Box::new(f));
@@ -4239,6 +4270,7 @@ pub struct ViewBuilder<'a> {
     ephemeral_nodes: &'a mut Vec<NodeId>,
     focus_groups: &'a mut Vec<FocusGroup>,
     title_bar_bindings: &'a mut FxHashMap<u64, TitleBarBinding>,
+    title_bar_binding_seq: &'a mut u64,
     /// 本帧声明的语义标注：控件键 → 标注意图。
     ///
     /// 意图在布局求解之后才被写成语义节点，因此控件的最终矩形已确定。
@@ -4794,35 +4826,43 @@ impl<'a> ViewBuilder<'a> {
         self.title_bar_custom(desc, TitleBarSlots::default())
     }
 
-    /// 声明支持三段式自定义插槽（`left` / `center` / `actions`）的无边框窗口标题栏。
+    /// 声明支持多段式自定义插槽（`leading` / `left` / `center` / `actions`）的无边框窗口标题栏。
     ///
     /// 右上角固定渲染与 Showcase 一致的贴边几何窗口控制按钮（最小化 / 最大化 / 关闭），
-    /// 并自动同步 `AppContext::window_maximized` 状态；其余控件通过插槽注入，空白区域自动
-    /// 回落为系统原生拖拽与双击最大化。
+    /// 并自动同步 `AppContext::window_maximized` 与 `AppContext::backdrop_active` 状态；
+    /// 其余控件通过插槽注入，空白区域自动回落为系统原生拖拽、双击最大化与右键系统菜单。
     #[track_caller]
     pub fn title_bar_custom(
         &mut self,
         desc: unbound_widgets::TitleBarDesc,
         slots: TitleBarSlots<'_>,
     ) -> NodeId {
+        let is_maximized = desc.resolve_maximized(self.ctx.window_maximized);
         let focused = self.ctx.window_focused;
-        let caption = desc.caption_buttons(focused);
+        let backdrop_active = self.ctx.backdrop_active;
+        let caption = desc
+            .caption_buttons(focused)
+            .maximized(is_maximized)
+            .labels(desc.caption_labels);
         let root_key = desc.id;
-        self.title_bar_bindings.insert(
+        self.register_title_bar_binding_with_meta(
             root_key,
-            TitleBarBinding {
-                minimize_id: desc.minimize_id,
-                maximize_id: desc.maximize_id,
-                close_id: desc.close_id,
-                software_drag: desc.software_drag,
-            },
+            desc.minimize_id,
+            desc.maximize_id,
+            desc.close_id,
+            desc.software_drag,
+            i32::from(unbound_widgets::title_bar::TITLE_BAR_CHROME_Z),
+            desc.height,
         );
-        let bar_desc = RawNodeDesc::container()
+        let mut bar_desc = RawNodeDesc::container()
             .row()
             .width(Dim::percent(100.0))
             .height(Dim::px(desc.height))
             .align(unbound_abi::Align::Center)
             .gap(8.0);
+        // 禁止标题栏在 `column` + `fr(1.0)` 弹性布局下被压扁。
+        bar_desc.flex_shrink = 0.0;
+        bar_desc.min_height = Dim::px(desc.height);
         self.container(root_key, bar_desc, |bar| {
             bar.world.set_debug_meta_if_absent(
                 bar.parent,
@@ -4834,16 +4874,22 @@ impl<'a> ViewBuilder<'a> {
                 .inset(unbound_abi::Edges::all(0.0))
                 .width(Dim::percent(100.0))
                 .height(Dim::px(desc.height));
+            let theme_lut = unbound_theme::ThemeLut::from_palette(
+                unbound_theme::ThemeSet::default_set().palette(bar.ctx.theme),
+            );
             bar.add_with_layout(
                 mix_key(root_key, 1),
                 chrome_desc,
-                unbound_widgets::TitleBarChrome::from_desc(&desc, focused),
+                unbound_widgets::TitleBarChrome::from_desc_with_backdrop(
+                    &desc,
+                    focused,
+                    backdrop_active,
+                )
+                .with_theme_lut(&theme_lut),
             );
-            // 左区为可压缩的等权伸缩容器（`flex_grow = 1` + `min_width = 0`）：
+            // 左区为可压缩的等权伸缩容器（`flex_grow = 1` + `min_width = 68`）：
             // 空间充足时它与右区等分留白，使 `center` 插槽保持视觉居中；
             // 空间不足时先压缩左侧留白，绝不挤走上方的窗口控制按钮。
-            // 标题文本本身无法省略号截断（框架尚未提供 `TextOverflow`），
-            // 因此打开裁剪，超长标题在左区边界被切断而不是压到搜索框与关闭按钮上。
             let mut left_desc = RawNodeDesc::container()
                 .row()
                 .align(unbound_abi::Align::Center)
@@ -4854,15 +4900,29 @@ impl<'a> ViewBuilder<'a> {
             // 保留左侧最小安全宽度（容纳导航折叠按钮与品牌徽标），超出部分由 `CLIP` 裁剪。
             left_desc.min_width = Dim::px(68.0);
             bar.container(mix_key(root_key, 2), left_desc, |left| {
-                if desc.show_title && !desc.title.is_empty() {
-                    let mut style = TextStyle::sized(13.0);
-                    style.weight = 600;
-                    let tone = if focused {
-                        unbound_theme::Token::TEXT_PRIMARY
-                    } else {
-                        unbound_theme::Token::TEXT_SECONDARY
-                    };
-                    left.text_inline(mix_key(root_key, 3), desc.title, style, tone);
+                if let Some(build_leading) = slots.leading {
+                    build_leading(left);
+                }
+                if desc.show_title {
+                    if !desc.title.is_empty() {
+                        let mut style = TextStyle::sized(13.0);
+                        style.weight = 600;
+                        let tone = if focused {
+                            unbound_theme::Token::TEXT_PRIMARY
+                        } else {
+                            unbound_theme::Token::TEXT_DISABLED
+                        };
+                        left.text_inline(mix_key(root_key, 3), desc.title, style, tone);
+                    }
+                    if let Some(subtitle) = desc.subtitle.filter(|s| !s.is_empty()) {
+                        let style = TextStyle::sized(11.5);
+                        let tone = if focused {
+                            unbound_theme::Token::TEXT_SECONDARY
+                        } else {
+                            unbound_theme::Token::TEXT_DISABLED
+                        };
+                        left.text_inline(mix_key(root_key, 8), subtitle, style, tone);
+                    }
                 }
                 if let Some(build_left) = slots.left {
                     build_left(left);
@@ -4897,6 +4957,102 @@ impl<'a> ViewBuilder<'a> {
                 }
                 right.window_caption_buttons(mix_key(root_key, 7), caption);
             });
+        })
+    }
+
+    /// 声明全窗覆盖层顶栏原语（零跳变复用主标题栏高度、空白拖拽区与系统三键）。
+    ///
+    /// 默认继承当前生效主标题栏高度（`self.ctx.title_bar_height()`，未注册时回退至
+    /// [`unbound_widgets::TITLE_BAR_HEIGHT`]），采用透明背景、无底边线，并以高 Z 序
+    /// （`WorkspaceZLayer::TitleBarControls.z_base()` = 704）登记主标题栏绑定。
+    #[track_caller]
+    pub fn title_bar_overlay(&mut self, height: Option<f32>) -> NodeId {
+        let current_frame_height = self
+            .title_bar_bindings
+            .values()
+            .max_by_key(|b| (b.z_order, b.seq))
+            .map(|b| b.height)
+            .filter(|&h| h > 0.0);
+        let inherited = current_frame_height.unwrap_or_else(|| self.ctx.title_bar_height());
+        let fallback_height = if inherited > 0.0 {
+            inherited
+        } else {
+            unbound_widgets::TITLE_BAR_HEIGHT
+        };
+        let resolved_height = height.unwrap_or(fallback_height);
+        let overlay_root = mix_key(unbound_widgets::TITLE_BAR_DRAG_ID, 0x4F56_4C59);
+        let desc = unbound_widgets::TitleBarDesc::new("")
+            .id(overlay_root)
+            .height(resolved_height)
+            .show_title(false)
+            .show_bottom_divider(false)
+            .backdrop_mode(unbound_widgets::TitleBarBackdropMode::Transparent)
+            .minimize_id(mix_key(overlay_root, 0x11))
+            .maximize_id(mix_key(overlay_root, 0x12))
+            .close_id(mix_key(overlay_root, 0x13));
+        self.title_bar_overlay_with(desc)
+    }
+
+    /// 使用自定义 [`unbound_widgets::TitleBarDesc`] 声明覆盖层顶栏（支持定制三键显隐与高度）。
+    #[track_caller]
+    pub fn title_bar_overlay_with(&mut self, mut desc: unbound_widgets::TitleBarDesc) -> NodeId {
+        desc.show_bottom_divider = false;
+        desc.backdrop_mode = unbound_widgets::TitleBarBackdropMode::Transparent;
+        if desc.id == unbound_widgets::TITLE_BAR_DRAG_ID {
+            let overlay_root = mix_key(unbound_widgets::TITLE_BAR_DRAG_ID, 0x4F56_4C59);
+            desc.id = overlay_root;
+            if desc.minimize_id == unbound_widgets::TITLE_BAR_MINIMIZE_ID {
+                desc.minimize_id = mix_key(overlay_root, 0x11);
+            }
+            if desc.maximize_id == unbound_widgets::TITLE_BAR_MAXIMIZE_ID {
+                desc.maximize_id = mix_key(overlay_root, 0x12);
+            }
+            if desc.close_id == unbound_widgets::TITLE_BAR_CLOSE_ID {
+                desc.close_id = mix_key(overlay_root, 0x13);
+            }
+        }
+        let is_maximized = desc.resolve_maximized(self.ctx.window_maximized);
+        let focused = self.ctx.window_focused;
+        let caption = desc
+            .caption_buttons(focused)
+            .maximized(is_maximized)
+            .labels(desc.caption_labels);
+        let root_key = desc.id;
+        let overlay_z = i32::from(unbound_widgets::WorkspaceZLayer::TitleBarControls.z_base());
+        self.register_title_bar_binding_with_meta(
+            root_key,
+            desc.minimize_id,
+            desc.maximize_id,
+            desc.close_id,
+            desc.software_drag,
+            overlay_z,
+            desc.height,
+        );
+        let mut bar_desc = RawNodeDesc::container()
+            .row()
+            .width(Dim::percent(100.0))
+            .height(Dim::px(desc.height))
+            .align(unbound_abi::Align::Center)
+            .justify(unbound_abi::Justify::FlexEnd)
+            .gap(0.0);
+        bar_desc.flex_shrink = 0.0;
+        bar_desc.min_height = Dim::px(desc.height);
+        self.container(root_key, bar_desc, |bar| {
+            bar.world.set_debug_meta_if_absent(
+                bar.parent,
+                NodeDebugMeta::new("TitleBarOverlay").with_role_name("TitleBar"),
+            );
+            let chrome_desc = RawNodeDesc::container()
+                .absolute()
+                .inset(unbound_abi::Edges::all(0.0))
+                .width(Dim::percent(100.0))
+                .height(Dim::px(desc.height));
+            bar.add_with_layout(
+                mix_key(root_key, 1),
+                chrome_desc,
+                unbound_widgets::TitleBarChrome::from_desc_with_backdrop(&desc, focused, true),
+            );
+            bar.window_caption_buttons(mix_key(root_key, 7), caption);
         })
     }
 
@@ -8924,7 +9080,8 @@ impl<'a> ViewBuilder<'a> {
     /// 注册自定义标题栏冒泡兜底绑定（供 [`WorkspaceWindowShell`] 壳层融合标题栏使用）。
     ///
     /// 注册后，未消费的空白拖动区双击将自动发出 `WindowCommand::ToggleMaximize`，
-    /// 按压拖动发出 `WindowCommand::StartDrag`，点击对应控制钮发出最小化/最大化/关闭命令。
+    /// 按压拖动发出 `WindowCommand::StartDrag`，右键弹出系统菜单，
+    /// 点击对应控制钮发出最小化/最大化/关闭命令。
     pub fn register_title_bar_binding(
         &mut self,
         root_key: u64,
@@ -8933,6 +9090,34 @@ impl<'a> ViewBuilder<'a> {
         close_id: u64,
         software_drag: bool,
     ) {
+        self.register_title_bar_binding_with_meta(
+            root_key,
+            minimize_id,
+            maximize_id,
+            close_id,
+            software_drag,
+            0,
+            unbound_widgets::TITLE_BAR_HEIGHT,
+        );
+    }
+
+    /// 注册带 Z 序与高度元数据的自定义标题栏冒泡兜底绑定。
+    ///
+    /// 运行时按 `(z_order, seq)` 最大值确定性选取当前帧的主标题栏，
+    /// 同步 Win11 Snap Layout 热区与 `AppContext::active_title_bar_height`。
+    #[expect(clippy::too_many_arguments)]
+    pub fn register_title_bar_binding_with_meta(
+        &mut self,
+        root_key: u64,
+        minimize_id: u64,
+        maximize_id: u64,
+        close_id: u64,
+        software_drag: bool,
+        z_order: i32,
+        height: f32,
+    ) {
+        *self.title_bar_binding_seq = self.title_bar_binding_seq.saturating_add(1);
+        let seq = *self.title_bar_binding_seq;
         self.title_bar_bindings.insert(
             root_key,
             TitleBarBinding {
@@ -8940,6 +9125,9 @@ impl<'a> ViewBuilder<'a> {
                 maximize_id,
                 close_id,
                 software_drag,
+                z_order,
+                seq,
+                height: height.max(0.0),
             },
         );
     }
@@ -9548,6 +9736,11 @@ pub enum WindowCommand {
     ToggleMaximize,
     /// 请求关闭窗口。
     Close,
+    /// 在指定逻辑坐标处弹出系统原生窗口菜单（Win32 系统菜单，供标题栏空白区右键使用）。
+    ShowSystemMenu {
+        /// 客户区逻辑像素坐标；`None` 时由平台回落至当前光标位置。
+        pos: Option<(f32, f32)>,
+    },
     /// 请求平台启动 Win32 OLE 向外文件拖出操作。
     BeginExternalFileDrag(unbound_platform::OutboundFileDragRequest),
     /// 同步（创建或重定位）越界无焦点原生弹出窗。
@@ -9716,12 +9909,15 @@ pub enum WindowCommand {
     },
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 struct TitleBarBinding {
     minimize_id: u64,
     maximize_id: u64,
     close_id: u64,
     software_drag: bool,
+    pub z_order: i32,
+    pub seq: u64,
+    pub height: f32,
 }
 
 /// 事件是否继续沿命中路径向上冒泡。
@@ -10121,6 +10317,8 @@ pub struct AppRuntime<A: Application> {
     last_pointer_down_path: Vec<u64>,
     /// 本帧注册的标题栏根容器及其控制按钮映射。
     title_bar_bindings: FxHashMap<u64, TitleBarBinding>,
+    /// 本帧标题栏绑定的单调递增登记序号（用于同 Z 序下确定性选取后登记者）。
+    title_bar_binding_seq: u64,
     /// 冒泡终点兜底产出的待执行窗口命令队列。
     window_commands: Vec<WindowCommand>,
     /// 上一帧生效的总缩放比（`os_scale * ui_scale`），用于检测 `reduce` 内缩放变更并同帧重排。
@@ -10299,6 +10497,7 @@ impl<A: Application> AppRuntime<A> {
             suppress_context_menu_on_up: false,
             last_pointer_down_path: Vec::new(),
             title_bar_bindings: FxHashMap::default(),
+            title_bar_binding_seq: 0,
             window_commands: Vec::new(),
             last_effective_scale: 1.0,
             applied_cjk_family: None,
@@ -13338,6 +13537,7 @@ impl<A: Application> AppRuntime<A> {
             );
 
             self.title_bar_bindings.clear();
+            self.title_bar_binding_seq = 0;
             self.form_bindings.clear();
             self.registered_selects.clear();
             self.active_select_popups.clear();
@@ -13357,6 +13557,8 @@ impl<A: Application> AppRuntime<A> {
                 window_focused: self.ctx.window_focused,
                 window_always_on_top: self.ctx.window_always_on_top,
                 window_fullscreen: self.ctx.window_fullscreen,
+                backdrop_active: self.ctx.backdrop_active,
+                active_title_bar_height: self.ctx.active_title_bar_height,
                 locale: self.ctx.i18n.borrow().active_locale_enum(),
                 direction: self.ctx.i18n.borrow().direction(),
                 os_scale: self.ctx.os_scale,
@@ -13397,6 +13599,7 @@ impl<A: Application> AppRuntime<A> {
                 ephemeral_nodes: &mut self.ephemeral_nodes,
                 focus_groups: &mut focus_groups,
                 title_bar_bindings: &mut self.title_bar_bindings,
+                title_bar_binding_seq: &mut self.title_bar_binding_seq,
                 semantic_intents: &mut self.semantic_intents,
                 semantic_regions: &mut self.semantic_regions,
                 event_sender,
@@ -13438,6 +13641,7 @@ impl<A: Application> AppRuntime<A> {
             let canvas_camera_override = view.canvas_camera_override;
             let devtools_top_inset_hint = view.devtools_top_inset_hint;
             drop(view);
+            self.ctx.active_title_bar_height = self.active_title_bar_height();
             if let Some(cam_opt) = canvas_camera_override {
                 self.ctx.canvas_camera = cam_opt;
             }
@@ -14860,13 +15064,26 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.window_fullscreen
     }
 
-    /// 返回当前激活标题栏的（最小化、最大化、关闭）按钮节点键，供平台同步原生热区。
+    /// 按 `(z_order, seq)` 最大值确定性选取当前帧的主标题栏绑定。
     #[must_use]
-    pub fn primary_title_bar_buttons(&self) -> Option<(u64, u64, u64)> {
+    fn primary_title_bar_binding(&self) -> Option<TitleBarBinding> {
         self.title_bar_bindings
             .values()
-            .next()
+            .max_by_key(|b| (b.z_order, b.seq))
+            .copied()
+    }
+
+    /// 返回当前激活主标题栏的（最小化、最大化、关闭）按钮节点键，供平台同步原生热区。
+    #[must_use]
+    pub fn primary_title_bar_buttons(&self) -> Option<(u64, u64, u64)> {
+        self.primary_title_bar_binding()
             .map(|b| (b.minimize_id, b.maximize_id, b.close_id))
+    }
+
+    /// 返回当前帧主标题栏的逻辑高度（未注册标题栏时返回 `0.0`）。
+    #[must_use]
+    pub fn active_title_bar_height(&self) -> f32 {
+        self.primary_title_bar_binding().map_or(0.0, |b| b.height)
     }
 
     /// 应用实例本身，供测试与调试覆盖层检查。
@@ -19662,6 +19879,13 @@ impl<A: Application> AppRuntime<A> {
                             } else if !binding.software_drag {
                                 self.window_commands.push(WindowCommand::StartDrag);
                             }
+                        }
+                        AppEvent::ContextMenu { pos, .. }
+                            if target == tb_root || target == mix_key(tb_root, 1) =>
+                        {
+                            self.window_commands.push(WindowCommand::ShowSystemMenu {
+                                pos: Some((pos.x, pos.y)),
+                            });
                         }
                         AppEvent::Click { .. } => {
                             if target == binding.minimize_id {
@@ -27533,6 +27757,191 @@ mod tests {
         assert!(
             !rt.app().double_clicks.contains(&STAGE_KEY),
             "DoubleClick must not bubble to ancestor stage after child consumed Click with Propagation::Stop"
+        );
+    }
+
+    #[test]
+    fn primary_title_bar_buttons_arbitrates_by_z_order_then_seq_and_syncs_height() {
+        struct MultiBindingApp {
+            include_overlay: bool,
+        }
+
+        impl Application for MultiBindingApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::default()
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                // 同 Z 序先后登记两个标题栏：后登记者（seq 更大）应胜出。
+                ui.register_title_bar_binding_with_meta(
+                    0x9001, 0x9101, 0x9102, 0x9103, false, 100, 32.0,
+                );
+                ui.register_title_bar_binding_with_meta(
+                    0x9002, 0x9201, 0x9202, 0x9203, false, 100, 36.0,
+                );
+                if self.include_overlay {
+                    // 高 Z 序覆盖层标题栏无论顺序如何都应确定性胜出。
+                    ui.register_title_bar_binding_with_meta(
+                        0x9003, 0x9301, 0x9302, 0x9303, false, 704, 48.0,
+                    );
+                }
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            MultiBindingApp {
+                include_overlay: false,
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt.frame(0.016);
+        assert_eq!(
+            rt.primary_title_bar_buttons(),
+            Some((0x9201, 0x9202, 0x9203)),
+            "same z_order bindings must deterministically pick the higher seq"
+        );
+        assert_eq!(rt.active_title_bar_height(), 36.0);
+        assert_eq!(rt.context().title_bar_height(), 36.0);
+
+        let mut rt_overlay = AppRuntime::new(
+            MultiBindingApp {
+                include_overlay: true,
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt_overlay.frame(0.016);
+        assert_eq!(
+            rt_overlay.primary_title_bar_buttons(),
+            Some((0x9301, 0x9302, 0x9303)),
+            "higher z_order title bar binding must deterministically win"
+        );
+        assert_eq!(rt_overlay.active_title_bar_height(), 48.0);
+        assert_eq!(rt_overlay.context().title_bar_height(), 48.0);
+    }
+
+    #[test]
+    fn title_bar_overlay_inherits_height_and_blank_right_click_emits_system_menu() {
+        struct OverlayTitleBarApp {
+            with_overlay: bool,
+        }
+
+        impl Application for OverlayTitleBarApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::default()
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.column(ui_key!("root_col"), |col| {
+                    col.title_bar_custom(
+                        unbound_widgets::TitleBarDesc::new("Main Window")
+                            .subtitle("Workspace")
+                            .height_preset(unbound_widgets::TitleBarHeight::Tall),
+                        TitleBarSlots::default().actions(|act| {
+                            act.button(
+                                ui_key!("tb_action_btn"),
+                                unbound_widgets::ButtonDesc::new(
+                                    unbound_math::Rect::ZERO,
+                                    "Action",
+                                ),
+                            );
+                        }),
+                    );
+                    if self.with_overlay {
+                        col.title_bar_overlay(None);
+                    }
+                });
+            }
+        }
+
+        // 1. 验证空白拖拽区在右键抬起（未消费 ContextMenu）时触发 ShowSystemMenu，
+        //    而在按下阶段、控制按钮或插槽子按钮上右键均不会误弹系统菜单。
+        let mut rt = AppRuntime::new(
+            OverlayTitleBarApp {
+                with_overlay: false,
+            },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt.frame(0.016);
+        assert_eq!(
+            rt.active_title_bar_height(),
+            unbound_widgets::TITLE_BAR_FUSED_HEIGHT
+        );
+
+        let drag_pt = Vec2::new(300.0, 20.0);
+        let _ = rt.pointer_move(drag_pt);
+        let _ = rt.pointer_down(drag_pt, PointerButton::Right);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "right pointer_down must not prematurely emit ShowSystemMenu before ContextMenu"
+        );
+        let _ = rt.pointer_up(drag_pt, PointerButton::Right);
+        let cmds = rt.drain_window_commands();
+        assert_eq!(
+            cmds,
+            vec![WindowCommand::ShowSystemMenu {
+                pos: Some((drag_pt.x, drag_pt.y)),
+            }],
+            "right-clicking blank title bar drag area must emit ShowSystemMenu on ContextMenu"
+        );
+
+        let action_rect = rt
+            .widget_rect(ui_key!("tb_action_btn"))
+            .expect("title bar action button must have a laid-out rect");
+        let _ = rt.pointer_move(action_rect.center());
+        let _ = rt.pointer_down(action_rect.center(), PointerButton::Right);
+        let _ = rt.pointer_up(action_rect.center(), PointerButton::Right);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "right-clicking a child widget inside title bar slots must not emit ShowSystemMenu"
+        );
+
+        let close_rect = rt
+            .widget_rect(unbound_widgets::TITLE_BAR_CLOSE_ID)
+            .expect("close button must have a laid-out rect");
+        let _ = rt.pointer_move(close_rect.center());
+        let _ = rt.pointer_down(close_rect.center(), PointerButton::Right);
+        let _ = rt.pointer_up(close_rect.center(), PointerButton::Right);
+        assert!(
+            rt.drain_window_commands().is_empty(),
+            "right-clicking caption button must not emit ShowSystemMenu"
+        );
+
+        // 2. 验证 title_bar_overlay(None) 自动继承 48px 高度并以高 Z 序胜出主绑定。
+        let mut rt_ov = AppRuntime::new(
+            OverlayTitleBarApp { with_overlay: true },
+            Vec2::new(800.0, 600.0),
+        );
+        let _ = rt_ov.frame(0.016);
+        assert_eq!(
+            rt_ov.active_title_bar_height(),
+            unbound_widgets::TITLE_BAR_FUSED_HEIGHT
+        );
+        assert_ne!(
+            rt_ov.primary_title_bar_buttons(),
+            Some((
+                unbound_widgets::TITLE_BAR_MINIMIZE_ID,
+                unbound_widgets::TITLE_BAR_MAXIMIZE_ID,
+                unbound_widgets::TITLE_BAR_CLOSE_ID,
+            )),
+            "overlay title bar must supersede base title bar as primary binding"
         );
     }
 }
