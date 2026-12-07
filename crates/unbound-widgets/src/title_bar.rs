@@ -216,7 +216,7 @@ impl TitleBarChrome {
             focused,
             show_bottom_divider: true,
             transparent_background: false,
-            solid_background_token: Token::SURFACE,
+            solid_background_token: Token::HEADER_BG,
             left_reserved_width: 0.0,
             right_reserved_width: 0.0,
             caption_reserved_width: TITLE_BAR_CAPTION_RESERVE,
