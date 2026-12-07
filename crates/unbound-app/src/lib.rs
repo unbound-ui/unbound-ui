@@ -1740,6 +1740,17 @@ impl AppContext {
             .insert_state(key, unbound_widgets::TextEditState::with_text(text));
     }
 
+    /// 读取指定 `PathPickerDesc` 控件键当前的路径文本。
+    #[must_use]
+    pub fn path_picker_value(&self, key: u64) -> Option<String> {
+        self.text_input_value(unbound_widgets::PathPickerDesc::input_key(key))
+    }
+
+    /// 写入指定 `PathPickerDesc` 控件键的路径文本。
+    pub fn set_path_picker_value(&self, key: u64, path: impl Into<String>) {
+        self.set_text_input_value(unbound_widgets::PathPickerDesc::input_key(key), path);
+    }
+
     /// 若指定输入框当前持有键盘焦点且文本发生变化，将局部状态同步回字段。
     ///
     /// 返回 `true` 表示字段被修改。
@@ -5680,6 +5691,104 @@ impl<'a> ViewBuilder<'a> {
         let effective_key = self.world.get(node).map_or(key, |n| n.desc.key);
         self.form_bindings.insert_text::<S>(effective_key, setter);
         node
+    }
+
+    /// 声明式通用路径/文件夹选择输入组件（左侧可编辑输入框 + 右侧紧凑 `...` 浏览按钮 + 校验提示）。
+    ///
+    /// 内部输入框与浏览按钮分别使用确定性派生键 [`unbound_widgets::PathPickerDesc::input_key`]
+    /// 与 [`unbound_widgets::PathPickerDesc::browse_key`]，应用既可在 `reduce()` 中按派生键响应，
+    /// 也可直接使用 [`Self::path_picker_bound`] / [`Self::path_picker_action`] 进行强类型绑定。
+    #[track_caller]
+    pub fn path_picker(&mut self, key: u64, desc: unbound_widgets::PathPickerDesc) -> NodeId {
+        let input_key = unbound_widgets::PathPickerDesc::input_key(key);
+        let browse_key = unbound_widgets::PathPickerDesc::browse_key(key);
+        let helper_key = unbound_widgets::PathPickerDesc::helper_key(key);
+        let effective_input_key = if !self.key_scope.is_root() && input_key != 0 {
+            self.key_scope.key(input_key)
+        } else {
+            input_key
+        };
+        let effective_text = if self.ctx.focused == Some(effective_input_key) {
+            self.ctx
+                .text_input_value(effective_input_key)
+                .unwrap_or_else(|| desc.value.clone())
+        } else if !desc.value.is_empty() {
+            desc.value.clone()
+        } else {
+            self.ctx
+                .text_input_value(effective_input_key)
+                .unwrap_or_default()
+        };
+
+        let (validation, message) = desc.effective_validation(&effective_text);
+        let input_desc = desc.text_input_desc(&effective_text);
+        let browse_desc = desc.browse_button_desc();
+        let row_gap = desc.gap;
+        let browse_width = desc.browse_button_width;
+        let input_height = unbound_theme::typography::geometry::INPUT_HEIGHT;
+
+        let col_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .gap(4.0);
+        self.container(key, col_desc, |col| {
+            let row_desc = RawNodeDesc::container()
+                .row()
+                .width(Dim::percent(100.0))
+                .align(unbound_abi::Align::Center)
+                .gap(row_gap);
+            col.container(mix_key(key, 1), row_desc, |row| {
+                let mut input_layout = RawNodeDesc::container()
+                    .height(Dim::px(input_height))
+                    .flex_grow(1.0);
+                input_layout.min_width = Dim::px(0.0);
+                row.add_with_layout(input_key, input_layout, input_desc);
+
+                let mut btn_layout = RawNodeDesc::container()
+                    .width(Dim::px(browse_width))
+                    .height(Dim::px(input_height));
+                btn_layout.flex_shrink = 0.0;
+                row.add_with_layout(browse_key, btn_layout, browse_desc);
+            });
+
+            if let Some(msg) = message {
+                let tone = match validation {
+                    unbound_widgets::ValidationState::Error => unbound_theme::Token::ERROR,
+                    unbound_widgets::ValidationState::Warning => unbound_theme::Token::WARNING,
+                    unbound_widgets::ValidationState::None => unbound_theme::Token::TEXT_SECONDARY,
+                };
+                col.text_inline(helper_key, msg, TextStyle::sized(12.0), tone);
+            }
+        })
+    }
+
+    /// 声明式双向绑定路径选择器：自动将输入框文本变更写回应用状态 `&mut S`。
+    #[track_caller]
+    pub fn path_picker_bound<S: 'static>(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::PathPickerDesc,
+        on_change: impl FnMut(&mut S, &str) + 'static,
+    ) -> NodeId {
+        let input_key = unbound_widgets::PathPickerDesc::input_key(key);
+        self.bind_text::<S>(input_key, on_change);
+        self.path_picker(key, desc)
+    }
+
+    /// 声明式路径选择器（双向文本绑定 + 右侧 `...` 浏览按钮强类型 Action 绑定）。
+    #[track_caller]
+    pub fn path_picker_action<S: 'static, A: Clone + Send + Sync + 'static>(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::PathPickerDesc,
+        on_change: impl FnMut(&mut S, &str) + 'static,
+        browse_action: A,
+    ) -> NodeId {
+        let input_key = unbound_widgets::PathPickerDesc::input_key(key);
+        let browse_key = unbound_widgets::PathPickerDesc::browse_key(key);
+        self.bind_text::<S>(input_key, on_change);
+        self.bind_action(browse_key, browse_action);
+        self.path_picker(key, desc)
     }
 
     /// 声明式双向绑定滑块快捷方式。

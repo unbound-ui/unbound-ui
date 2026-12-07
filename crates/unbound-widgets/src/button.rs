@@ -93,8 +93,8 @@ impl ButtonSize {
 /// 按钮命中区域所在的 UI 层级（`0` 画布、`1` UI、`2..` 浮层）。
 pub const BUTTON_LAYER: u8 = 1;
 
-/// 解析后阴影的模糊半径。`PrimType::Shadow` 仅绘制阴影，不绘制填充。
-const BUTTON_SHADOW: f32 = 16.0;
+/// 默认按钮阴影模糊半径（Win11 Fluent 扁平按钮默认无阴影）。
+const BUTTON_SHADOW: f32 = 0.0;
 
 /// 焦点环向按钮外侧延伸的距离。
 const FOCUS_RING_GAP: f32 = 3.0;
@@ -1502,5 +1502,32 @@ mod tests {
         assert_eq!(desc().compact().radius, 4.0);
         assert_eq!(ButtonDesc::icon_btn("X").radius, 4.0);
         assert_eq!(ButtonDesc::pill_filter("All", true).radius, 11.0);
+    }
+
+    #[test]
+    fn default_buttons_emit_zero_shadow_across_all_variants() {
+        let variants = [
+            ButtonVariant::Primary,
+            ButtonVariant::Secondary,
+            ButtonVariant::Subtle,
+            ButtonVariant::Icon,
+            ButtonVariant::OnHero,
+            ButtonVariant::Danger,
+        ];
+        for variant in variants {
+            let d = desc().with_variant(variant);
+            assert_eq!(d.shadow, 0.0, "{variant:?} default shadow must be 0.0");
+            let out = emit_button(1, &d, ControlState::default());
+            let shadow_prim = out
+                .primitives
+                .iter()
+                .find(|p| p.prim_type() == PrimType::Shadow)
+                .expect("button keeps stable shadow slot");
+            assert_eq!(
+                shadow_prim.shadow_blur(),
+                0.0,
+                "{variant:?} emitted shadow blur must be 0.0"
+            );
+        }
     }
 }

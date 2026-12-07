@@ -24,7 +24,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{curve_stroke, glyphs as emit_glyphs, instance};
+use crate::primitive::{chevron_strokes_shared_bbox, curve_stroke, glyphs as emit_glyphs, instance};
 use crate::{OverlaySurface, WINUI_DISABLED_OPACITY, WidgetOutput};
 
 /// 平台原生系统图标提取回调（Windows 运行时接入 `unbound_platform::extract_system_icon_rgba`）。
@@ -1202,8 +1202,7 @@ pub fn emit_animated_icon_source(
             let left = rot(-half, -depth * 0.5);
             let mid = rot(0.0, depth);
             let right = rot(half, -depth * 0.5);
-            curve_stroke(left, mid, stroke, color, z, primitives, payloads);
-            curve_stroke(mid, right, stroke, color, z, primitives, payloads);
+            chevron_strokes_shared_bbox(left, mid, right, stroke, color, z, primitives, payloads);
         }
         AnimatedIconPreset::CheckmarkDraw => {
             let p0 = [cx - side * 0.28, cy + side * 0.02];

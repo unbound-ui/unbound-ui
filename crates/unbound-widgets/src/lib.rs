@@ -30,6 +30,7 @@ pub mod icon_renderer;
 pub mod input_dropdown;
 pub mod inventory;
 pub mod marquee;
+pub mod path_picker;
 pub mod primitive;
 pub mod procedural_grid;
 pub mod search_box;
@@ -1454,6 +1455,11 @@ pub use media_player_element::{
 };
 pub use parallax_view::{ParallaxViewDesc, emit_parallax_view, emit_parallax_view_with_shaper};
 pub use path_icon::{PathIconDesc, emit_path_icon};
+pub use path_picker::{
+    PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_GAP, PathPickerDesc, PathPickerMode,
+    PathValidationError, PathValidationStatus, append_subdir_if_missing, evaluate_path_status,
+    validate_path,
+};
 pub use popup::{PopupDesc, emit_popup, emit_popup_with_shaper};
 pub use radio_buttons::{RadioButtonsDesc, emit_radio_buttons, emit_radio_buttons_with_shaper};
 pub use relative_panel::{

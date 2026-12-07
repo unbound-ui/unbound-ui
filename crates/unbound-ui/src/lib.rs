@@ -64,6 +64,11 @@ pub use unbound_widgets::title_bar::{
     TitleBarHeight, WindowCaptionButton, WindowCaptionButtons, WindowCaptionKind,
     WindowCaptionLabels,
 };
+pub use unbound_widgets::path_picker::{
+    PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_GAP, PathPickerDesc, PathPickerMode,
+    PathValidationError, PathValidationStatus, append_subdir_if_missing, evaluate_path_status,
+    validate_path,
+};
 pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
 pub use unbound_widgets::{
     AcrylicPreset, ControlState, IconDrawCommand, IconEmitContext, InputDropdownDesc,
