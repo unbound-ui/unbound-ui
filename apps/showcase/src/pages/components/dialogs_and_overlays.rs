@@ -24,6 +24,7 @@ use unbound_widgets::{
 
 use crate::canvas::{AlignX, AlignY, Canvas};
 use crate::pages::{DemoCtx, KnobSpec};
+use crate::widgets::{self, ButtonVariant};
 
 /// `TextStyle::sized` 对应的默认行高系数。
 const TEXT_LINE_HEIGHT_RATIO: f32 = 1.4;
@@ -569,22 +570,25 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let destructive = tone_idx % 2 == 1;
             let radius = ctx.knob(1).clamp(0.0, 16.0);
             let disabled = ctx.knob_on(2);
+            let is_open = ctx.state.sandbox.alert_dialog_open;
+            let last_result = ctx.state.sandbox.alert_dialog_result;
+            let locale = ctx.state.locale;
             let state = ctx.canvas.control_state(node, disabled, selected);
-            draw_stage_header(
-                ctx,
-                id,
-                Some(if destructive {
+            let header = format!(
+                "{} · {last_result}",
+                if destructive {
                     "Destructive"
                 } else {
                     "Primary"
-                }),
+                }
             );
+            draw_stage_header(ctx, id, Some(&header));
 
             let w = stage.size.x.min(420.0);
-            let h = stage.size.y.min(212.0);
+            let h = (stage.size.y - 36.0).clamp(132.0, 198.0);
             let card_rect = Rect::new(
                 o.x + (stage.size.x - w) * 0.5,
-                o.y + (stage.size.y - h) * 0.5,
+                o.y + ((stage.size.y - 36.0 - h) * 0.5).max(0.0),
                 w,
                 h,
             );
@@ -612,43 +616,105 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             desc.radius = radius;
 
             let layout = desc.layout();
-            let mut dlg_glyphs = shape_centered_y(
-                ctx.canvas,
-                &desc.title,
-                layout.title,
-                layout.title.origin.x,
-                14.5,
-            );
-            dlg_glyphs.extend(ctx.canvas.shape(
-                msg_line1,
-                Vec2::new(layout.message.origin.x, layout.message.origin.y + 4.0),
-                12.5,
-            ));
-            dlg_glyphs.extend(ctx.canvas.shape(
-                msg_line2,
-                Vec2::new(layout.message.origin.x, layout.message.origin.y + 24.0),
-                12.5,
-            ));
-            dlg_glyphs.extend(shape_centered(
-                ctx.canvas,
-                &desc.cancel_label,
-                layout.cancel,
-                12.5,
-            ));
-            let confirm_glyphs =
-                shape_centered(ctx.canvas, &desc.confirm_label, layout.confirm, 12.5);
-            let mut out = emit_alert_dialog(node, stage, &desc, &dlg_glyphs, state).output;
-            push_glyphs(
-                &mut out,
-                &confirm_glyphs,
-                if disabled {
-                    Token::TEXT_DISABLED
-                } else {
-                    Token::ON_PRIMARY
-                },
-                desc.z + 2,
-            );
-            ctx.canvas.widget_output(id, node, &out);
+            if is_open {
+                let mut dlg_glyphs = shape_centered_y(
+                    ctx.canvas,
+                    &desc.title,
+                    layout.title,
+                    layout.title.origin.x,
+                    14.5,
+                );
+                dlg_glyphs.extend(ctx.canvas.shape(
+                    msg_line1,
+                    Vec2::new(layout.message.origin.x, layout.message.origin.y + 4.0),
+                    12.5,
+                ));
+                dlg_glyphs.extend(ctx.canvas.shape(
+                    msg_line2,
+                    Vec2::new(layout.message.origin.x, layout.message.origin.y + 24.0),
+                    12.5,
+                ));
+                dlg_glyphs.extend(shape_centered(
+                    ctx.canvas,
+                    &desc.cancel_label,
+                    layout.cancel,
+                    12.5,
+                ));
+                let confirm_glyphs =
+                    shape_centered(ctx.canvas, &desc.confirm_label, layout.confirm, 12.5);
+                let mut out = emit_alert_dialog(node, stage, &desc, &dlg_glyphs, state).output;
+                push_glyphs(
+                    &mut out,
+                    &confirm_glyphs,
+                    if disabled {
+                        Token::TEXT_DISABLED
+                    } else {
+                        Token::ON_PRIMARY
+                    },
+                    desc.z + 2,
+                );
+                ctx.canvas.widget_output(id, node, &out);
+                // 为 Cancel / Confirm 按钮注册独立点击热区，区分确认与取消决策。
+                ctx.control(81, layout.cancel, Role::Button, "Cancel AlertDialog", false);
+                ctx.control(
+                    82,
+                    layout.confirm,
+                    Role::Button,
+                    &format!("Confirm {confirm_label}"),
+                    false,
+                );
+            } else {
+                let empty_out = WidgetOutput::default();
+                ctx.canvas.widget_output(id, node, &empty_out);
+                let palette = *ctx.canvas.palette;
+                let summary_r = Rect::new(
+                    o.x + (stage.size.x - 320.0_f32.min(stage.size.x)) * 0.5,
+                    o.y + (stage.size.y - 96.0) * 0.5,
+                    320.0_f32.min(stage.size.x),
+                    96.0,
+                );
+                ctx.canvas.rect(
+                    summary_r,
+                    8.0,
+                    palette.card_bg,
+                    palette.card_border,
+                    1.0,
+                    4.0,
+                );
+                let feedback = format!(
+                    "{}: {last_result}",
+                    locale.pick("Last decision", "最近操作结果")
+                );
+                ctx.canvas.text(
+                    &feedback,
+                    Rect::new(
+                        summary_r.origin.x + 12.0,
+                        summary_r.origin.y + 12.0,
+                        summary_r.size.x - 24.0,
+                        24.0,
+                    ),
+                    12.5,
+                    palette.text,
+                    AlignX::Center,
+                    AlignY::Center,
+                );
+                let trig_w = 172.0_f32.min(summary_r.size.x - 24.0);
+                let trig_r = Rect::new(
+                    summary_r.center().x - trig_w * 0.5,
+                    summary_r.max().y - 40.0,
+                    trig_w,
+                    30.0,
+                );
+                let trig_node = ctx.part(80);
+                widgets::button(
+                    ctx.canvas,
+                    trig_node,
+                    trig_r,
+                    locale.pick("Show AlertDialog", "触发 AlertDialog"),
+                    ButtonVariant::Primary,
+                    !disabled,
+                );
+            }
         }
         WidgetCatalogId::Flyout => {
             let open = ctx.knob_on(0) ^ toggled;
@@ -1124,6 +1190,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         WidgetCatalogId::Popconfirm => {
             let action_idx = knob_index(ctx, 0);
             let disabled = ctx.knob_on(1);
+            let is_open = ctx.state.sandbox.popconfirm_open;
+            let last_result = ctx.state.sandbox.popconfirm_result;
             let state = ctx.canvas.control_state(node, disabled, selected);
 
             let (title, detail, confirm_label, trigger_label) = match action_idx % 3 {
@@ -1146,91 +1214,91 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     "Reset defaults",
                 ),
             };
-            draw_stage_header(ctx, id, Some(confirm_label));
+            let header = format!("{confirm_label} · {last_result}");
+            draw_stage_header(ctx, id, Some(&header));
 
             let pc_w = 304.0_f32.min(stage.size.x);
             let pc_h = 104.0_f32.min((stage.size.y - 48.0).max(84.0));
             let total_h = pc_h + 10.0 + 34.0;
             let top_y = o.y + ((stage.size.y - total_h) * 0.5).max(0.0);
             let pc_r = Rect::new(o.x + (stage.size.x - pc_w) * 0.5, top_y, pc_w, pc_h);
-            let mut desc = PopconfirmDesc::new(pc_r, title);
-            desc.confirm_label = confirm_label.to_owned();
-
-            let mut glyphs = ctx.canvas.shape(
-                title,
-                Vec2::new(pc_r.origin.x + 14.0, pc_r.origin.y + 12.0),
-                13.0,
-            );
-            glyphs.extend(ctx.canvas.shape(
-                detail,
-                Vec2::new(pc_r.origin.x + 14.0, pc_r.origin.y + 34.0),
-                11.5,
-            ));
             let btn_w = 56.0_f32.min((pc_r.width() - 24.0) * 0.45);
             let btn_h = 32.0_f32.min(pc_r.height() * 0.4);
             let btn_y = pc_r.max().y - btn_h - 8.0;
             let confirm_r = Rect::new(pc_r.max().x - btn_w - 8.0, btn_y, btn_w, btn_h);
             let cancel_r = Rect::new(confirm_r.origin.x - btn_w - 8.0, btn_y, btn_w, btn_h);
-            glyphs.extend(shape_centered(ctx.canvas, "Cancel", cancel_r, 11.5));
-            let confirm_g = shape_centered(ctx.canvas, confirm_label, confirm_r, 11.5);
-            let mut out = emit_popconfirm(node, &desc, state, &glyphs);
-            push_glyphs(
-                &mut out,
-                &confirm_g,
-                if disabled {
-                    Token::TEXT_DISABLED
-                } else {
-                    Token::ON_PRIMARY
-                },
-                desc.z + 3,
-            );
 
-            // 锚定触发按钮，呈现 Popconfirm 相对于目标按钮的真实气泡上下文。
-            let trig_w = 132.0_f32.min(stage.size.x * 0.5);
+            let trig_w = 148.0_f32.min(stage.size.x * 0.55);
             let trig_r = Rect::new(
                 o.x + (stage.size.x - trig_w) * 0.5,
                 pc_r.max().y + 10.0,
                 trig_w,
                 34.0,
             );
-            out.primitives.insert(
-                0,
-                outlined(
-                    trig_r,
-                    4.0,
+
+            if is_open {
+                let mut desc = PopconfirmDesc::new(pc_r, title);
+                desc.confirm_label = confirm_label.to_owned();
+                let mut glyphs = ctx.canvas.shape(
+                    title,
+                    Vec2::new(pc_r.origin.x + 14.0, pc_r.origin.y + 12.0),
+                    13.0,
+                );
+                glyphs.extend(ctx.canvas.shape(
+                    detail,
+                    Vec2::new(pc_r.origin.x + 14.0, pc_r.origin.y + 34.0),
+                    11.5,
+                ));
+                glyphs.extend(shape_centered(ctx.canvas, "Cancel", cancel_r, 11.5));
+                let confirm_g = shape_centered(ctx.canvas, confirm_label, confirm_r, 11.5);
+                let mut out = emit_popconfirm(node, &desc, state, &glyphs);
+                push_glyphs(
+                    &mut out,
+                    &confirm_g,
                     if disabled {
-                        Token::CONTROL_DISABLED_BG
+                        Token::TEXT_DISABLED
                     } else {
-                        Token::SURFACE_RAISED
+                        Token::ON_PRIMARY
                     },
-                    if disabled {
-                        Token::CONTROL_DISABLED_BORDER
-                    } else {
-                        Token::CONTROL_STROKE
-                    },
-                    1.0,
-                    0.0,
-                    desc.z.saturating_sub(1),
-                ),
+                    desc.z + 3,
+                );
+                ctx.canvas.widget_output(id, node, &out);
+                ctx.control(84, cancel_r, Role::Button, "Cancel Popconfirm", false);
+                ctx.control(85, confirm_r, Role::Button, "Confirm Popconfirm", false);
+            } else {
+                let empty_out = WidgetOutput::default();
+                ctx.canvas.widget_output(id, node, &empty_out);
+                let palette = *ctx.canvas.palette;
+                ctx.canvas.text(
+                    &format!("Last action: {last_result}"),
+                    Rect::new(o.x, pc_r.center().y - 12.0, stage.size.x, 24.0),
+                    12.0,
+                    palette.text_muted,
+                    AlignX::Center,
+                    AlignY::Center,
+                );
+            }
+
+            // 锚定触发按钮始终可点击，用于展开或收起 Popconfirm 气泡。
+            let trig_node = ctx.part(83);
+            widgets::button(
+                ctx.canvas,
+                trig_node,
+                trig_r,
+                trigger_label,
+                ButtonVariant::Secondary,
+                !disabled,
             );
-            let trig_g = shape_centered(ctx.canvas, trigger_label, trig_r, 12.0);
-            push_glyphs(
-                &mut out,
-                &trig_g,
-                if disabled {
-                    Token::TEXT_DISABLED
-                } else {
-                    Token::TEXT_PRIMARY
-                },
-                desc.z,
-            );
-            ctx.canvas.widget_output(id, node, &out);
         }
         WidgetCatalogId::Toast => {
             let sev = severity_from_idx(knob_index(ctx, 0));
             let show_action = ctx.knob_on(1);
             let opacity = ctx.knob(2).clamp(0.2, 1.0);
             let disabled = ctx.knob_on(3);
+            let visible = ctx.state.sandbox.toast_visible;
+            let count = ctx.state.sandbox.toast_count;
+            let last_action = ctx.state.sandbox.toast_last_action;
+            let locale = ctx.state.locale;
             let state = ctx.canvas.control_state(node, disabled, selected);
             let (sev_label, title, message, action_label) = match sev {
                 Severity::Info => (
@@ -1258,41 +1326,83 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     "Retry",
                 ),
             };
-            draw_stage_header(ctx, id, Some(sev_label));
+            let header = format!("{sev_label} · #{count} ({last_action})");
+            draw_stage_header(ctx, id, Some(&header));
 
             let toast_w = stage.size.x.min(392.0);
-            let toast_h = 80.0_f32.min(stage.size.y);
+            let toast_h = 80.0_f32.min((stage.size.y - 44.0).max(60.0));
             let toast_r = Rect::new(
                 o.x + (stage.size.x - toast_w) * 0.5,
-                o.y + (stage.size.y - toast_h) * 0.5,
+                o.y + ((stage.size.y - 40.0 - toast_h) * 0.5).max(0.0),
                 toast_w,
                 toast_h,
             );
-            let mut entry = ToastEntry::new(1, title, sev).with_message(message);
-            if show_action {
-                entry = entry.with_action(action_label);
-            }
-            entry.y_spring.value = 0.0;
-            entry.opacity_spring.value = opacity;
+            if visible {
+                let mut entry = ToastEntry::new(u64::from(count), title, sev).with_message(message);
+                if show_action {
+                    entry = entry.with_action(action_label);
+                }
+                entry.y_spring.value = 0.0;
+                entry.opacity_spring.value = opacity;
 
-            let content = entry.content_rect(toast_r);
-            let mut glyphs = ctx.canvas.shape(
-                &entry.title,
-                Vec2::new(content.origin.x, content.origin.y),
-                13.0,
-            );
-            glyphs.extend(ctx.canvas.shape(
-                &entry.message,
-                Vec2::new(content.origin.x, content.origin.y + 22.0),
-                12.0,
-            ));
-            if let (Some(act_r), Some(act_text)) =
-                (entry.action_rect(toast_r), entry.action_label.as_deref())
-            {
-                glyphs.extend(shape_centered(ctx.canvas, act_text, act_r, 12.0));
+                let content = entry.content_rect(toast_r);
+                let mut glyphs = ctx.canvas.shape(
+                    &entry.title,
+                    Vec2::new(content.origin.x, content.origin.y),
+                    13.0,
+                );
+                glyphs.extend(ctx.canvas.shape(
+                    &entry.message,
+                    Vec2::new(content.origin.x, content.origin.y + 22.0),
+                    12.0,
+                ));
+                let act_rect = entry.action_rect(toast_r);
+                if let (Some(act_r), Some(act_text)) = (act_rect, entry.action_label.as_deref()) {
+                    glyphs.extend(shape_centered(ctx.canvas, act_text, act_r, 12.0));
+                }
+                let out = emit_toast(node, &entry, toast_r, &glyphs, state).output;
+                ctx.canvas.widget_output(id, node, &out);
+                if let Some(act_r) = act_rect {
+                    ctx.control(87, act_r, Role::Button, "Toast Action", false);
+                }
+                let close_r = entry.close_rect(toast_r);
+                ctx.control(88, close_r, Role::Button, "Dismiss Toast", false);
+            } else {
+                let empty_out = WidgetOutput::default();
+                ctx.canvas.widget_output(id, node, &empty_out);
+                let palette = *ctx.canvas.palette;
+                ctx.canvas.text(
+                    &format!("Toast dismissed ({last_action})"),
+                    toast_r,
+                    12.0,
+                    palette.text_muted,
+                    AlignX::Center,
+                    AlignY::Center,
+                );
             }
-            let out = emit_toast(node, &entry, toast_r, &glyphs, state).output;
-            ctx.canvas.widget_output(id, node, &out);
+
+            // 底部控制条：支持随时重新触发 Toast 或一键关闭。
+            let bar_y = stage.max().y - 32.0;
+            let show_r = Rect::new(o.x + (stage.size.x - 246.0) * 0.5, bar_y, 128.0, 28.0);
+            let dismiss_r = Rect::new(show_r.max().x + 10.0, bar_y, 108.0, 28.0);
+            let show_node = ctx.part(86);
+            widgets::button(
+                ctx.canvas,
+                show_node,
+                show_r,
+                locale.pick("Show Toast", "触发 Toast"),
+                ButtonVariant::Primary,
+                !disabled,
+            );
+            let dismiss_node = ctx.part(88);
+            widgets::button(
+                ctx.canvas,
+                dismiss_node,
+                dismiss_r,
+                locale.pick("Dismiss", "关闭通知"),
+                ButtonVariant::Secondary,
+                !disabled && visible,
+            );
         }
         WidgetCatalogId::Tour => {
             let step_idx = knob_index(ctx, 0) % 3;

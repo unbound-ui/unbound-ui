@@ -984,3 +984,21 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 - **背景个性化与明暗可读性薄纱（BackgroundSettings & Readability Scrim）**：支持跟随桌面壁纸（`FollowDesktop`）、图片（`Picture`）、纯色（`SolidColor`）与幻灯片放映（`Slideshow`）四种背景模式及六种适应模式（`Fill`/`Fit`/`Stretch`/`Tile`/`Center`/`Span`），并通过 `compute_readability_scrim` 与后景材质（Mica/Tabbed/Acrylic/None）及透明开关协同保障前景文字可读性。
 - **设置模块注册表（SettingsRegistry）**：默认装配外观与颜色、背景与材质、显示与字体、语言与区域、动效与辅助五大内置模块并开启全局双语设置搜索（`SettingsSearchIndex`），允许下游应用自由裁剪内置模块、注册自定义业务模块或向内置模块注入行级插槽。
 - **零磁盘 I/O 状态契约**：核心层 `SettingsState` 与 `SettingsEvent` 严格遵守 ADR-0062 不执行磁盘 I/O；可选文件持久化适配器仅由 `unbound-ui` 高层门面按需提供。
+
+## 多窗口独立演示与工作台基础设施
+
+**独立演示实例（Standalone Demo）**：
+以独立操作系统窗口运行于 `MultiWindowCoordinator` 之上、由 `DemoSessionHub` 统一协调生命周期的 Showcase 旗舰交互演示（含 `MultiWindow`、`Workbench`、`Docking`、`WindowChrome`），用于真实展示跨窗协作、多空间工作台、拖拽停靠与原生窗口材质，而非在画廊卡片内塞入缩小版静态替身。
+*避免使用*：画廊内联假窗、静态窗口预览图
+
+**桌面工作台（Workbench）**：
+基于 `unbound-workspace` 构建的多空间、多窗格、多标签桌面容器壳层，融合自定义无边框标题栏、水平/垂直标签栏、Fluent 2 标签色彩组、N 路展平分屏与跨窗停靠能力；它负责工作区布局与槽位调度，业务页面仅通过 `WorkspaceDelegate` 接入内容与快照。
+*避免使用*：业务层硬编码多标签壳、单窗固定分栏页
+
+**输入与模态仲裁器（Input Arbiter）**：
+统一协调顶层模态浮层、菜单/弹出层、热区指针捕获与底层工作区输入分发的运行时仲裁原语，确保任意时刻至多一个模态会话拥有独占输入权并按层级正确拦截或轻闭（Light Dismiss），避免底层控件在浮层打开时被误触或状态串扰。
+*避免使用*：散落各页面的 `if modal_open { return }` 守卫、手工布尔遮罩拦截
+
+**单实例页面迁移（Singleton Migration）**：
+当用户在另一窗格或另一工作空间/窗口中打开已声明为单实例（Singleton）的业务页面时，工作区引擎自动将已有实例原子迁移至目标窗格并激活（同时保留其页面状态与滚动位置），而非重复创建第二个冲突实例或静默报错。
+*避免使用*：重复创建同页实例、销毁重建单例页

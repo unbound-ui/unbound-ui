@@ -114,6 +114,7 @@ pub const EXAMPLES: &[ExampleDef] = &[ExampleDef::new(
 const HERO_HEIGHT: f32 = 196.0;
 const SECTION_GAP: f32 = 24.0;
 const SECTION_HEAD_H: f32 = 30.0;
+const STANDALONE_CARD_H: f32 = 88.0;
 const CAP_CARD_H: f32 = 76.0;
 const QUICK_CARD_H: f32 = 74.0;
 const CAT_CARD_H: f32 = 82.0;
@@ -172,7 +173,23 @@ pub fn landing_height(width: f32, state: &GalleryState) -> f32 {
     let cat_h =
         SECTION_HEAD_H + c_rows as f32 * CAT_CARD_H + (c_rows.saturating_sub(1)) as f32 * GRID_GAP;
 
-    HERO_HEIGHT + SECTION_GAP + cap_h + SECTION_GAP + quick_h + SECTION_GAP + cat_h + 16.0
+    let standalone_rows = crate::standalone_demo::StandaloneDemoKind::ALL
+        .len()
+        .div_ceil(cap_cols);
+    let standalone_h = SECTION_HEAD_H
+        + standalone_rows as f32 * STANDALONE_CARD_H
+        + (standalone_rows.saturating_sub(1)) as f32 * GRID_GAP;
+
+    HERO_HEIGHT
+        + SECTION_GAP
+        + standalone_h
+        + SECTION_GAP
+        + cap_h
+        + SECTION_GAP
+        + quick_h
+        + SECTION_GAP
+        + cat_h
+        + 16.0
 }
 
 /// 返回首页快捷访问区当前展示的控件列表。
@@ -197,6 +214,114 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
     let hero_rect = Rect::new(body.origin.x, y, width, HERO_HEIGHT);
     draw_landing_hero(canvas, state, hero_rect, zh);
     y += HERO_HEIGHT + SECTION_GAP;
+
+    // 1.5 Standalone Window Demos（独立窗口旗舰演示一键启动区）
+    draw_section_heading(
+        canvas,
+        Rect::new(body.origin.x, y, width, SECTION_HEAD_H),
+        if zh {
+            "独立窗口旗舰演示"
+        } else {
+            "Standalone Window Demos"
+        },
+        if zh {
+            "点击即在 MultiWindowCoordinator 下弹出真实可交互独立窗口"
+        } else {
+            "Click to launch real interactive multi-window demos on the shared VkDevice"
+        },
+    );
+    y += SECTION_HEAD_H;
+    let demo_cols = if width >= 760.0 {
+        4
+    } else if width >= 440.0 {
+        2
+    } else {
+        1
+    };
+    let demo_w = (width - GRID_GAP * (demo_cols - 1) as f32) / demo_cols as f32;
+    let demo_palette = *canvas.palette;
+    for (index, kind) in crate::standalone_demo::StandaloneDemoKind::ALL
+        .iter()
+        .copied()
+        .enumerate()
+    {
+        let col = index % demo_cols;
+        let row = index / demo_cols;
+        let cell = Rect::new(
+            body.origin.x + col as f32 * (demo_w + GRID_GAP),
+            y + row as f32 * (STANDALONE_CARD_H + GRID_GAP),
+            demo_w,
+            STANDALONE_CARD_H,
+        );
+        let node = target::id(Target::Demo(PageId::Home.index() as u8, 6, index as u16));
+        let visual = canvas.visual(node, false);
+        let bg = if visual.is_pressed() || visual.is_hovered() {
+            demo_palette.primary_soft
+        } else {
+            demo_palette.card_bg
+        };
+        let border = if visual.is_hovered() {
+            demo_palette.primary
+        } else {
+            demo_palette.card_border
+        };
+        canvas.rect(cell, 10.0, bg, border, 1.0, 0.0);
+        canvas.begin_clip(cell);
+        let (accent_fg, accent_bg) = category_accent(demo_palette, index);
+        let icon_box = Rect::new(cell.origin.x + 12.0, cell.origin.y + 12.0, 34.0, 34.0);
+        canvas.rect(icon_box, 8.0, accent_bg, 0, 0.0, 0.0);
+        widgets::icon(canvas, kind.icon(), icon_box, accent_fg, accent_bg);
+
+        let launch_badge = if zh { "新窗体验" } else { "Open Window" };
+        let badge_rect = widgets::badge_right_aligned(
+            canvas,
+            cell.max().x - 10.0,
+            cell.origin.y + 12.0,
+            18.0,
+            launch_badge,
+            demo_palette.primary,
+            demo_palette.primary_soft,
+            9.5,
+        );
+        let title_x = icon_box.max().x + 10.0;
+        let title_w = (badge_rect.origin.x - title_x - 6.0).max(40.0);
+        let title = kind.title(state.locale);
+        canvas.text_elided(
+            title,
+            Rect::new(title_x, cell.origin.y + 12.0, title_w, 18.0),
+            12.5,
+            demo_palette.text,
+            AlignX::Start,
+            AlignY::Top,
+        );
+        canvas.text_wrapped(
+            kind.summary(state.locale),
+            Rect::new(
+                title_x,
+                cell.origin.y + 34.0,
+                (cell.max().x - title_x - 10.0).max(60.0),
+                44.0,
+            ),
+            10.5,
+            demo_palette.text_muted,
+        );
+        canvas.end_clip();
+        canvas.control(
+            node,
+            cell,
+            Role::Button,
+            title,
+            CursorKind::Pointer,
+            false,
+            false,
+        );
+    }
+    let demo_rows = crate::standalone_demo::StandaloneDemoKind::ALL
+        .len()
+        .div_ceil(demo_cols);
+    y += demo_rows as f32 * STANDALONE_CARD_H
+        + (demo_rows.saturating_sub(1)) as f32 * GRID_GAP
+        + SECTION_GAP;
 
     // 2. Engine Highlights（4 张引擎能力横卡）
     draw_section_heading(

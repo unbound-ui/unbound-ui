@@ -36,6 +36,8 @@ pub mod runtime_app;
 pub mod shell;
 /// PNG 读写（展厅截图与差分器共用）。
 pub mod shot;
+/// 独立多窗口旗舰演示体系（Multi-Window / Workbench / Docking / Window Chrome）。
+pub mod standalone_demo;
 /// 导航、旋钮（knob）与演示状态。
 pub mod state;
 /// 稳定的控件标识。

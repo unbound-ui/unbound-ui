@@ -92,6 +92,7 @@ pub mod guest_bridge;
 pub mod i18n;
 pub mod icon;
 pub mod idle_auto_hide;
+pub mod input_arbiter;
 pub mod inspector;
 pub mod key_scope;
 pub mod layer_transition;
@@ -118,6 +119,7 @@ pub mod tray;
 pub mod tray_menu_host;
 pub mod video;
 pub mod window_content_overlay;
+pub mod window_geometry_debouncer;
 mod window_host_core;
 pub mod window_runner;
 pub mod workspace_delegate;
@@ -185,6 +187,7 @@ pub use gesture_session::{
 };
 pub use guest_bridge::GuestAppAdapter;
 pub use i18n::{I18nBundle, LayoutDirection, Locale, global_locale, set_global_locale};
+pub use input_arbiter::{InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision};
 pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};
 pub use key_scope::KeyScope;
 pub use layer_transition::{
@@ -288,6 +291,7 @@ pub use window_content_overlay::{
     ActiveWindowContentOverlay, OcclusionCullingStats, WINDOW_CONTENT_OVERLAY_Z_BASE,
     WindowContentOverlayDesc, WindowContentOverlayMode, WindowContentOverlayState,
 };
+pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 
 /// 非 Portal 全悬浮亚克力浮岛（`floating_acrylic_row`/`floating_acrylic_column` 及独立 `acrylic_flyout`）的默认基准绘制深度。
 ///
@@ -4359,6 +4363,8 @@ pub struct ViewBuilder<'a> {
     canvas_camera_override: Option<Option<CanvasCamera2D>>,
     /// 本帧由自绘标题栏外壳上报的 DevTools 右侧停靠顶部避让高度。
     devtools_top_inset_hint: Option<f32>,
+    /// 本帧由应用自持图集缓存（如独立字形/图标/演示资产）追加的上传批次，自动汇入 `FrameReport::atlas_uploads`。
+    extra_atlas_uploads: &'a mut Vec<AtlasUpload>,
 }
 
 impl<'a> ViewBuilder<'a> {
@@ -4370,6 +4376,11 @@ impl<'a> ViewBuilder<'a> {
         if inset.is_finite() {
             self.devtools_top_inset_hint = Some(inset.max(0.0));
         }
+    }
+
+    /// 将应用自持图集缓存（字形、图标或演示纹理）产出的上传批次汇入本帧 `FrameReport::atlas_uploads`。
+    pub fn push_atlas_uploads(&mut self, uploads: impl IntoIterator<Item = AtlasUpload>) {
+        self.extra_atlas_uploads.extend(uploads);
     }
 
     /// 获取当前激活的标准语言区域枚举。
@@ -13986,6 +13997,7 @@ impl<A: Application> AppRuntime<A> {
                 atlas_clock: self.frame_count,
                 canvas_camera_override: None,
                 devtools_top_inset_hint: None,
+                extra_atlas_uploads: &mut self.deferred_atlas_uploads,
             };
             crate::crash::record_breadcrumb(
                 self.frame_count,

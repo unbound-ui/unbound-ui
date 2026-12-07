@@ -393,6 +393,10 @@ pub struct GalleryApp {
     pub(crate) tray_rescue_resume: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 零锁托盘急救回调「强制退出」武装开关（仅真实桌面窗口模式启用，无头测试保持关闭）。
     pub(crate) tray_rescue_force_exit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 进程内多窗口独立演示共享协调中心（由多窗口宿主注入，无头单窗模式下为 `None`）。
+    demo_hub: Option<std::sync::Arc<crate::standalone_demo::DemoSessionHub>>,
+    /// 待由 `GalleryApp::reduce` 转为 `WindowCommand::OpenWindow` 的独立演示窗口队列。
+    pending_standalone_launches: Vec<crate::standalone_demo::StandaloneDemoKind>,
 }
 
 /// 等待宿主执行的剪贴板动作。
@@ -550,7 +554,41 @@ impl GalleryApp {
             tray_rescue_counter: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)),
             tray_rescue_resume: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             tray_rescue_force_exit: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            demo_hub: None,
+            pending_standalone_launches: Vec::new(),
         }
+    }
+
+    /// 注入进程内多窗口独立演示共享协调中心。
+    pub fn set_demo_hub(&mut self, hub: std::sync::Arc<crate::standalone_demo::DemoSessionHub>) {
+        self.demo_hub = Some(hub);
+    }
+
+    /// 读取已注入的进程内多窗口独立演示共享协调中心。
+    #[must_use]
+    pub fn demo_hub(&self) -> Option<&std::sync::Arc<crate::standalone_demo::DemoSessionHub>> {
+        self.demo_hub.as_ref()
+    }
+
+    /// 请求以独立多窗口形式打开指定旗舰演示（入队 [`DemoSessionHub`] 并在 `reduce` 中发射 `OpenWindow`）。
+    pub fn request_standalone_demo(&mut self, kind: crate::standalone_demo::StandaloneDemoKind) {
+        if let Some(hub) = &self.demo_hub {
+            let req = crate::standalone_demo::StandaloneDemoRequest::new(
+                kind,
+                self.state.locale,
+                self.state.theme.is_dark(),
+            );
+            hub.enqueue_launch(req);
+        }
+        self.pending_standalone_launches.push(kind);
+        self.state.bump();
+    }
+
+    /// 排空待发射 `WindowCommand::OpenWindow` 的独立演示窗口队列。
+    pub fn take_pending_standalone_launches(
+        &mut self,
+    ) -> Vec<crate::standalone_demo::StandaloneDemoKind> {
+        core::mem::take(&mut self.pending_standalone_launches)
     }
 
     /// 武装或解除托盘急救菜单「强制退出」回调的真实进程退出行为。
@@ -4244,6 +4282,13 @@ impl GalleryApp {
                         self.state.toggle_favorite(id);
                     }
                 }
+                6 => {
+                    if let Some(kind) =
+                        crate::standalone_demo::StandaloneDemoKind::from_index(part as usize)
+                    {
+                        self.request_standalone_demo(kind);
+                    }
+                }
                 _ => {}
             },
             PageId::Buttons => {
@@ -4360,6 +4405,45 @@ impl GalleryApp {
                 }
                 _ => {}
             },
+            PageId::DragDrop if card == 1 => {
+                use pages::layout::{
+                    WS_PART_ADD_TAB, WS_PART_LAUNCH_WORKBENCH, WS_PART_SPACE_BASE,
+                    WS_PART_TAB_BASE, WS_PART_TOGGLE_ORIENTATION,
+                };
+                match part {
+                    WS_PART_TOGGLE_ORIENTATION => {
+                        self.state.demo.workspace_spaces.toggle_orientation();
+                        let knob_v = if self.state.demo.workspace_spaces.vertical_tabs {
+                            1.0
+                        } else {
+                            0.0
+                        };
+                        self.state.set_knob(PageId::DragDrop, 1, 0, knob_v);
+                    }
+                    WS_PART_ADD_TAB => {
+                        self.state.demo.workspace_spaces.add_tab();
+                        self.state.bump();
+                    }
+                    WS_PART_LAUNCH_WORKBENCH => {
+                        self.request_standalone_demo(
+                            crate::standalone_demo::StandaloneDemoKind::Workbench,
+                        );
+                    }
+                    p if (WS_PART_TAB_BASE..WS_PART_SPACE_BASE).contains(&p) => {
+                        self.state
+                            .demo
+                            .workspace_spaces
+                            .select_tab((p - WS_PART_TAB_BASE) as usize);
+                        self.state.bump();
+                    }
+                    p if (WS_PART_SPACE_BASE..WS_PART_SPACE_BASE + 16).contains(&p) => {
+                        let idx = (p - WS_PART_SPACE_BASE) as usize;
+                        self.state.demo.workspace_spaces.select_space(idx);
+                        self.state.set_knob(PageId::DragDrop, 1, 1, idx as f32);
+                    }
+                    _ => {}
+                }
+            }
             PageId::A11y => {
                 if (10..=12).contains(&part) {
                     self.state.demo.a11y_focus = (part - 10) as usize;
@@ -4377,6 +4461,9 @@ impl GalleryApp {
                             stage_rect,
                             part,
                         ) {
+                            if let Some(kind) = self.state.sandbox.take_pending_standalone_demo() {
+                                self.request_standalone_demo(kind);
+                            }
                             if id == WidgetCatalogId::CalendarView {
                                 let dm = match self.state.sandbox.calendar_view.display_mode {
                                     unbound_widgets::CalendarDisplayMode::Month => 0.0,
@@ -4385,6 +4472,10 @@ impl GalleryApp {
                                 };
                                 self.state
                                     .set_knob(PageId::Components, card as usize, 1, dm);
+                            } else if id == WidgetCatalogId::SplitPane {
+                                let ratio = self.state.sandbox.split_pane_ratio;
+                                self.state
+                                    .set_knob(PageId::Components, card as usize, 1, ratio);
                             }
                             self.state.bump();
                         }
