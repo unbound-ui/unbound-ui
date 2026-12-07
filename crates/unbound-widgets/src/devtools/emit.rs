@@ -20,9 +20,9 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::{IconDrawCommand, WidgetOutput};
 use crate::ergonomics::{AlignX, AlignY};
 use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
+use crate::{IconDrawCommand, WidgetOutput};
 
 use super::perf_emit::{PERF_SUB_TOOLBAR_HEIGHT, emit_perf_sub_toolbar, emit_perf_workspace};
 use super::{
@@ -741,7 +741,11 @@ where
                 &mut out,
                 &mut emitter,
             );
-        } else if !state.context_menu.open
+        }
+
+        if !state.dock_menu_open
+            && !state.target_menu_open
+            && !state.context_menu.open
             && let Some(hovered_key) = state.hovered_key
             && let Some(&(_, anchor_rect, label)) =
                 tooltip_targets.iter().find(|(k, _, _)| *k == hovered_key)
@@ -1576,7 +1580,14 @@ fn emit_toolbar(
             dock_fg,
             z_text,
         );
-        push_fluent_icon(out, FluentIcon::ChevronDown, chev_rect, 10.0, dock_fg, z_text);
+        push_fluent_icon(
+            out,
+            FluentIcon::ChevronDown,
+            chev_rect,
+            10.0,
+            dock_fg,
+            z_text,
+        );
     } else {
         push_fluent_icon(
             out,
@@ -1727,7 +1738,7 @@ fn emit_toolbar(
             Token::DIVIDER,
             z_bg + 2,
         ));
-        right_cursor = div_x - div_margin - 1.0;
+        right_cursor = div_x - div_margin;
 
         // Health / Audit 几何体检切换按钮。
         let health_key = devtools_toggle_violations_key();
@@ -1873,8 +1884,7 @@ fn emit_toolbar(
     let total_desired: f32 =
         desired_widths.iter().sum::<f32>() + tab_gap * (tab_count.saturating_sub(1)) as f32;
     let uniform_cap = if tab_count > 0 {
-        ((avail_tabs - tab_gap * (tab_count.saturating_sub(1)) as f32) / tab_count as f32)
-            .max(20.0)
+        ((avail_tabs - tab_gap * (tab_count.saturating_sub(1)) as f32) / tab_count as f32).max(20.0)
     } else {
         0.0
     };
@@ -6160,7 +6170,7 @@ mod tests {
             .sub_hits
             .iter()
             .find(|h| h.node == key)
-            .map(|h| h.rect)
+            .map(|h| h.bounds)
             .unwrap_or_else(|| panic!("expected hit region for key {key:#x}"))
     }
 
@@ -6266,7 +6276,10 @@ mod tests {
 
         let core_keys = [
             ("pick", devtools_pick_button_key()),
-            ("elements_tab", devtools_panel_tab_key(DevToolsPanel::Elements)),
+            (
+                "elements_tab",
+                devtools_panel_tab_key(DevToolsPanel::Elements),
+            ),
             (
                 "performance_tab",
                 devtools_panel_tab_key(DevToolsPanel::Performance),
@@ -6337,7 +6350,9 @@ mod tests {
                 "active toolbar button '{name}' must not use solid Token::PRIMARY background"
             );
             assert!(
-                bg_prims.iter().any(|p| p.fill_token_or_uv == primary_soft_raw),
+                bg_prims
+                    .iter()
+                    .any(|p| p.fill_token_or_uv == primary_soft_raw),
                 "active toolbar button '{name}' must use Token::PRIMARY_SOFT soft highlight"
             );
         }
@@ -6432,8 +6447,7 @@ mod tests {
             .filter(|&&icon| icon == FluentIcon::Check)
             .count();
         assert_eq!(
-            check_count,
-            1,
+            check_count, 1,
             "active dock side must emit exactly 1 Check icon"
         );
         assert!(menu_icons.contains(&FluentIcon::Window));

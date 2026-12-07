@@ -1876,7 +1876,7 @@ impl<A: Application> AppRuntime<A> {
         let mut text_ctx = unbound_widgets::TextCtx {
             engine: text_engine,
             cache: glyph_cache,
-            atlas_clock: self.atlas_clock,
+            atlas_clock: self.frame_count,
             raster_scale: safe_scale,
         };
         crate::resolve_widget_output_icons(

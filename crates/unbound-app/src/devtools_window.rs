@@ -112,7 +112,7 @@ impl DevToolsWindowSurface {
                 return Err(format!("devtools window renderer creation failed: {err:?}"));
             }
         };
-        let atlases = match AtlasSet::new(&renderer.gpu, 16) {
+        let atlases = match AtlasSet::new(&renderer.gpu, 64) {
             Ok(a) => Arc::new(a),
             Err(err) => {
                 swapchain.destroy(&renderer.gpu);
@@ -232,7 +232,11 @@ impl DevToolsWindowSurface {
         let next_gen = self.scene_generation.wrapping_add(1);
         self.glyph_cache.begin_frame(next_gen);
         self.icon_atlas.begin_frame(next_gen);
-        (&mut self.text_engine, &mut self.glyph_cache, &mut self.icon_atlas)
+        (
+            &mut self.text_engine,
+            &mut self.glyph_cache,
+            &mut self.icon_atlas,
+        )
     }
 
     /// 将单帧独立 DevTools 渲染数据包提交至独立 Vulkan 交换链并呈现。

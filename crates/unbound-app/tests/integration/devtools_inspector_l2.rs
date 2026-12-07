@@ -1887,4 +1887,3 @@ fn devtools_undocked_frame_with_icons_resolves_icons_and_uploads_icon_atlas() {
     assert!(changed);
     assert_eq!(rt.devtools_state().hovered_key, None);
 }
-
