@@ -242,7 +242,7 @@ fn state_theme_resolution_accent_recent_colors_and_event_reducer() {
     assert_eq!(state.resolve_accent_color(None), Color::from_hex(0x10_0007));
 
     // 重复色应提至首位且不增加数量。
-    state.appearance.push_recent_accent(0xFF_10_0004);
+    state.appearance.push_recent_accent(0xFF10_0004);
     assert_eq!(
         state.appearance.recent_accent_colors.len(),
         MAX_RECENT_ACCENT_COLORS

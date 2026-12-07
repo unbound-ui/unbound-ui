@@ -29,8 +29,10 @@ pub use state::{
     DEFAULT_LOCALE_TAG, DisplaySettings, LanguageSettings, MAX_RECENT_ACCENT_COLORS, SettingsState,
 };
 pub use view::{
-    DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, NoopSettingsHooks,
-    SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY,
-    SettingsActionDecoder, SettingsRenderHooks, SettingsViewConfig, decode_action_key,
+    ANIMATION_SPEED_PRESETS, BG_OPACITY_PRESETS, BG_SCRIM_PRESETS,
+    DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, FONT_SCALE_PRESETS,
+    MONO_FONT_PRESETS, NoopSettingsHooks, SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY,
+    SETTINGS_SEARCH_INPUT_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
+    SettingsRenderHooks, SettingsViewConfig, UI_FONT_PRESETS, UI_SCALE_PRESETS, decode_action_key,
     encode_action_key, format_hex_rgb, parse_hex_rgb, render_settings_view,
 };

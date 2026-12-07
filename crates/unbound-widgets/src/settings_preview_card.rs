@@ -49,6 +49,8 @@ pub struct SettingsPreviewCardDesc {
     pub solid_color: Color,
     /// 是否开启透明/薄纱预览效果。
     pub transparency_enabled: bool,
+    /// 前景可读性保护薄纱强度（`0.0..=1.0`，默认 [`DEFAULT_BACKGROUND_SCRIM_STRENGTH`]）。
+    pub scrim_strength: f32,
     /// 可选无障碍与后景标签描述（为空时使用默认英文标签）。
     pub backdrop_label: Option<String>,
     /// 预览卡固有宽度（默认 `264.0`）。
@@ -67,6 +69,7 @@ impl Default for SettingsPreviewCardDesc {
             background_mode: BackgroundMode::FollowDesktop,
             solid_color: Color::from_hex(DEFAULT_SOLID_BACKGROUND_COLOR),
             transparency_enabled: true,
+            scrim_strength: DEFAULT_BACKGROUND_SCRIM_STRENGTH,
             backdrop_label: None,
             width: SETTINGS_PREVIEW_CARD_WIDTH,
             height: SETTINGS_PREVIEW_CARD_HEIGHT,
@@ -104,6 +107,17 @@ impl SettingsPreviewCardDesc {
     #[must_use]
     pub const fn with_transparency(mut self, enabled: bool) -> Self {
         self.transparency_enabled = enabled;
+        self
+    }
+
+    /// 设置前景可读性保护薄纱强度（非有限值将安全回退至默认值）。
+    #[must_use]
+    pub fn with_scrim_strength(mut self, strength: f32) -> Self {
+        self.scrim_strength = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_BACKGROUND_SCRIM_STRENGTH
+        };
         self
     }
 
@@ -402,11 +416,13 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
     let accent_rgba = color_to_srgb8(desc.accent_color.with_alpha(1.0));
     let (bg_start, bg_end, bloom_rgba, ridge_rgba, deco_opacity) =
         resolve_backdrop_palette(desc, accent_rgba);
-    let (scrim_color, scrim_alpha) = compute_readability_scrim(
-        desc.theme_kind,
-        desc.transparency_enabled,
-        DEFAULT_BACKGROUND_SCRIM_STRENGTH,
-    );
+    let scrim_strength = if desc.scrim_strength.is_finite() {
+        desc.scrim_strength.clamp(0.0, 1.0)
+    } else {
+        DEFAULT_BACKGROUND_SCRIM_STRENGTH
+    };
+    let (scrim_color, scrim_alpha) =
+        compute_readability_scrim(desc.theme_kind, desc.transparency_enabled, scrim_strength);
     let scrim_rgba = color_to_srgb8(scrim_color.with_alpha(1.0));
 
     let mut primitives = Vec::with_capacity(14);

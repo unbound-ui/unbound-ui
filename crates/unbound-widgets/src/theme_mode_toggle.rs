@@ -365,6 +365,7 @@ impl UiWidget for ThemeModeToggleDesc {
             return false;
         }
         match event {
+            // `WidgetInputEvent::PointerDown` 仅携带位置与连击数，主键过滤由 `unbound-app` 派发层保证。
             WidgetInputEvent::PointerDown { .. } => {
                 *state = state.cycle_three_state();
                 true

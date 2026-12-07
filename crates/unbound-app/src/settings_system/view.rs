@@ -93,17 +93,17 @@ pub const DEFAULT_SETTINGS_SIDEBAR_WIDTH: f32 = 248.0;
 pub const DEFAULT_SETTINGS_MAX_SEARCH_RESULTS: usize = 8;
 
 /// 常用 UI 缩放快捷档位。
-const UI_SCALE_PRESETS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
+pub const UI_SCALE_PRESETS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
 /// 常用文字缩放倍率档位。
-const FONT_SCALE_PRESETS: [f32; 6] = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5];
+pub const FONT_SCALE_PRESETS: [f32; 6] = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5];
 /// 常用动画速度倍率档位。
-const ANIMATION_SPEED_PRESETS: [f32; 5] = [0.0, 0.5, 1.0, 1.5, 2.0];
+pub const ANIMATION_SPEED_PRESETS: [f32; 5] = [0.0, 0.5, 1.0, 1.5, 2.0];
 /// 常用背景不透明度档位。
-const BG_OPACITY_PRESETS: [f32; 4] = [0.4, 0.6, 0.8, 1.0];
+pub const BG_OPACITY_PRESETS: [f32; 4] = [0.4, 0.6, 0.8, 1.0];
 /// 常用可读性薄纱强度档位。
-const BG_SCRIM_PRESETS: [f32; 4] = [0.25, 0.55, 0.75, 0.9];
+pub const BG_SCRIM_PRESETS: [f32; 4] = [0.25, 0.55, 0.75, 0.9];
 /// 幻灯片切换频率预设（秒，对应 1 分钟 / 10 分钟 / 30 分钟 / 1 小时 / 6 小时 / 1 天）。
-const SLIDESHOW_INTERVAL_PRESETS: [(u64, &str); 6] = [
+pub const SLIDESHOW_INTERVAL_PRESETS: [(u64, &str); 6] = [
     (60, "1 min"),
     (600, "10 min"),
     (1800, "30 min"),
@@ -112,14 +112,14 @@ const SLIDESHOW_INTERVAL_PRESETS: [(u64, &str); 6] = [
     (86_400, "1 day"),
 ];
 /// 常用界面字体族预设（`None` 表示跟随系统默认）。
-const UI_FONT_PRESETS: [Option<&str>; 4] = [
+pub const UI_FONT_PRESETS: [Option<&str>; 4] = [
     None,
     Some("Segoe UI Variable"),
     Some("Inter"),
     Some("Noto Sans"),
 ];
 /// 常用等宽字体族预设（`None` 表示跟随系统默认）。
-const MONO_FONT_PRESETS: [Option<&str>; 4] = [
+pub const MONO_FONT_PRESETS: [Option<&str>; 4] = [
     None,
     Some("Cascadia Code"),
     Some("JetBrains Mono"),
@@ -314,13 +314,20 @@ impl SettingsActionDecoder {
                 view_state.search_dropdown_open = !view_state.search_query.trim().is_empty();
             }
         }
-        if let Some(hex) = ctx.text_input_value(SETTINGS_ACCENT_HEX_INPUT_KEY) {
-            if view_state.hex_input != hex {
-                view_state.hex_input = hex;
+        let active_hex_key = match view_state.active_module {
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Background) => {
+                Some(SETTINGS_BG_HEX_INPUT_KEY)
             }
-        } else if let Some(hex) = ctx.text_input_value(SETTINGS_BG_HEX_INPUT_KEY) {
-            if view_state.hex_input != hex {
-                view_state.hex_input = hex;
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance) => {
+                Some(SETTINGS_ACCENT_HEX_INPUT_KEY)
+            }
+            _ => None,
+        };
+        if let Some(hex_key) = active_hex_key {
+            if let Some(hex) = ctx.text_input_value(hex_key) {
+                if view_state.hex_input != hex {
+                    view_state.hex_input = hex;
+                }
             }
         }
     }
@@ -837,7 +844,7 @@ fn render_sidebar(
                 );
             });
 
-            if !view_state.search_query.trim().is_empty() {
+            if view_state.search_dropdown_open && !view_state.search_query.trim().is_empty() {
                 let hits = SettingsSearchIndex::search(
                     registry,
                     &view_state.search_query,
@@ -889,25 +896,31 @@ fn render_sidebar(
         nav_scroll_desc.flex_grow = 1.0;
         nav_scroll_desc.min_height = Dim::px(0.0);
 
-        sb.scroll_view_with(view_state.nav_scroll.id, nav_scroll_desc, true, |nav| {
-            for (idx, module) in registry.modules().iter().enumerate() {
-                let selected = view_state.active_module == module.id;
-                let item_key = encode_action_key(KIND_NAV_MODULE, idx as u32);
-                let nav_ev = SettingsEvent::ModuleNavigated {
-                    module_id: module.id.clone(),
-                    subpage_id: None,
-                };
-                nav.unscoped(|ui| {
-                    ui.bind_action(item_key, nav_ev);
-                    ui.win11_nav_sidebar_item(
-                        item_key,
-                        Some(module.icon),
-                        module.title_for(config.locale),
-                        selected,
-                    );
-                });
-            }
-        });
+        sb.scroll_view_with_persistence(
+            view_state.nav_scroll.id,
+            nav_scroll_desc,
+            true,
+            view_state.nav_scroll.persistence,
+            |nav| {
+                for (idx, module) in registry.modules().iter().enumerate() {
+                    let selected = view_state.active_module == module.id;
+                    let item_key = encode_action_key(KIND_NAV_MODULE, idx as u32);
+                    let nav_ev = SettingsEvent::ModuleNavigated {
+                        module_id: module.id.clone(),
+                        subpage_id: None,
+                    };
+                    nav.unscoped(|ui| {
+                        ui.bind_action(item_key, nav_ev);
+                        ui.win11_nav_sidebar_item(
+                            item_key,
+                            Some(module.icon),
+                            module.title_for(config.locale),
+                            selected,
+                        );
+                    });
+                }
+            },
+        );
     });
 }
 
@@ -936,74 +949,90 @@ fn render_content_pane(
     scroll_desc.min_width = Dim::px(0.0);
     scroll_desc.min_height = Dim::px(0.0);
 
-    root.scroll_view_with(view_state.content_scroll.id, scroll_desc, true, |scroll| {
-        let mut center_desc = RawNodeDesc::container()
-            .column()
-            .width(Dim::percent(100.0))
-            .align(Align::Center);
-        center_desc.flex_shrink = 0.0;
+    root.scroll_view_with_persistence(
+        view_state.content_scroll.id,
+        scroll_desc,
+        true,
+        view_state.content_scroll.persistence,
+        |scroll| {
+            let mut center_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .align(Align::Center);
+            center_desc.flex_shrink = 0.0;
 
-        scroll.container(mix_key(root_key, 0xc017_ee11), center_desc, |center| {
-            center.readable_column_with_max_width(
-                mix_key(root_key, 0xc017_c010),
-                config.max_content_width,
-                16.0,
-                |col| {
-                    render_module_header(col, root_key, config, view_state, registry, strings);
+            scroll.container(mix_key(root_key, 0xc017_ee11), center_desc, |center| {
+                center.readable_column_with_max_width(
+                    mix_key(root_key, 0xc017_c010),
+                    config.max_content_width,
+                    16.0,
+                    |col| {
+                        render_module_header(col, root_key, config, view_state, registry, strings);
 
-                    match &view_state.active_module {
-                        SettingsModuleId::Builtin(builtin) => {
-                            match builtin {
-                                BuiltinSettingsModule::Appearance => {
-                                    render_appearance_module(col, root_key, config, state, strings);
+                        match &view_state.active_module {
+                            SettingsModuleId::Builtin(builtin) => {
+                                match builtin {
+                                    BuiltinSettingsModule::Appearance => {
+                                        render_appearance_module(
+                                            col, root_key, config, state, view_state, strings,
+                                        );
+                                    }
+                                    BuiltinSettingsModule::Background => {
+                                        render_background_module(
+                                            col, root_key, config, state, view_state, strings,
+                                        );
+                                    }
+                                    BuiltinSettingsModule::Display => {
+                                        render_display_module(
+                                            col, root_key, state, view_state, strings,
+                                        );
+                                    }
+                                    BuiltinSettingsModule::Language => {
+                                        render_language_module(
+                                            col, root_key, state, view_state, registry, strings,
+                                        );
+                                    }
+                                    BuiltinSettingsModule::Motion => {
+                                        render_motion_module(
+                                            col, root_key, state, view_state, strings,
+                                        );
+                                    }
                                 }
-                                BuiltinSettingsModule::Background => {
-                                    render_background_module(col, root_key, config, state, strings);
-                                }
-                                BuiltinSettingsModule::Display => {
-                                    render_display_module(col, root_key, state, strings);
-                                }
-                                BuiltinSettingsModule::Language => {
-                                    render_language_module(col, root_key, state, registry, strings);
-                                }
-                                BuiltinSettingsModule::Motion => {
-                                    render_motion_module(col, root_key, state, strings);
-                                }
-                            }
 
-                            hooks.render_module_extra(col, *builtin);
+                                hooks.render_module_extra(col, *builtin);
 
-                            // 模块底部重置本页默认设置按钮。
-                            let reset_key = encode_action_key(
-                                KIND_RESET_MODULE,
-                                builtin_module_index(*builtin),
-                            );
-                            let reset_ev = SettingsEvent::ResetRequested(Some(*builtin));
-                            col.row_start(mix_key(root_key, 0x2e5e_7001), 8.0, |row| {
-                                row.unscoped(|ui| {
-                                    ui.button_action(
-                                        reset_key,
-                                        ButtonDesc::label(strings.reset_module)
-                                            .variant(ButtonVariant::Subtle)
-                                            .size(ButtonSize::Sm)
-                                            .shell_icon(FluentIcon::Refresh),
-                                        reset_ev,
-                                    );
+                                // 模块底部重置本页默认设置按钮。
+                                let reset_key = encode_action_key(
+                                    KIND_RESET_MODULE,
+                                    builtin_module_index(*builtin),
+                                );
+                                let reset_ev = SettingsEvent::ResetRequested(Some(*builtin));
+                                col.row_start(mix_key(root_key, 0x2e5e_7001), 8.0, |row| {
+                                    row.unscoped(|ui| {
+                                        ui.button_action(
+                                            reset_key,
+                                            ButtonDesc::label(strings.reset_module)
+                                                .variant(ButtonVariant::Subtle)
+                                                .size(ButtonSize::Sm)
+                                                .shell_icon(FluentIcon::Refresh),
+                                            reset_ev,
+                                        );
+                                    });
                                 });
-                            });
+                            }
+                            SettingsModuleId::Custom(custom_id) => {
+                                hooks.render_custom_module(
+                                    col,
+                                    custom_id,
+                                    view_state.current_subpage(),
+                                );
+                            }
                         }
-                        SettingsModuleId::Custom(custom_id) => {
-                            hooks.render_custom_module(
-                                col,
-                                custom_id,
-                                view_state.current_subpage(),
-                            );
-                        }
-                    }
-                },
-            );
-        });
-    });
+                    },
+                );
+            });
+        },
+    );
 }
 
 /// 渲染页面标题与面包屑返回头。
@@ -1042,13 +1071,23 @@ fn render_module_header(
         } else {
             hdr.row_start(mix_key(header_key, 0x3), 10.0, |row| {
                 let back_key = encode_action_key(KIND_NAV_BACK, 0);
+                let prev_subpage = if view_state.subpage_stack.len() >= 2 {
+                    Some(view_state.subpage_stack[view_state.subpage_stack.len() - 2].clone())
+                } else {
+                    None
+                };
+                let back_ev = SettingsEvent::ModuleNavigated {
+                    module_id: view_state.active_module.clone(),
+                    subpage_id: prev_subpage,
+                };
                 row.unscoped(|ui| {
-                    ui.button(
+                    ui.button_action(
                         back_key,
                         ButtonDesc::label(strings.back)
                             .variant(ButtonVariant::Subtle)
                             .size(ButtonSize::Sm)
                             .shell_icon(FluentIcon::Back),
+                        back_ev,
                     );
                 });
                 let crumb = format!(
@@ -1078,6 +1117,7 @@ fn build_preview_card(
         .with_background_mode(state.background.mode)
         .with_solid_color(Color::from_hex(state.background.solid_color))
         .with_transparency(state.appearance.transparency_enabled)
+        .with_scrim_strength(state.background.clamped_scrim_strength())
 }
 
 /// 渲染「外观与颜色（Appearance）」内置模块。
@@ -1086,18 +1126,21 @@ fn render_appearance_module(
     root_key: u64,
     config: &SettingsViewConfig<'_>,
     state: &SettingsState,
+    view_state: &SettingsViewState,
     strings: &SettingsStrings,
 ) {
     let mod_key = mix_key(root_key, 0xa99e_a200);
+    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     col.add(mix_key(mod_key, 0x1), build_preview_card(config, state));
 
     // 主题模式、透明效果与窗口后景材质核心卡片。
     col.settings_card(mix_key(mod_key, 0x10), |card| {
-        card.row_with_icon(
+        card.row_with_icon_highlighted(
             mix_key(mod_key, 0x11),
             FluentIcon::Palette,
             strings.theme_label,
             "",
+            hl("appearance.theme"),
             |right, _| {
                 let options = [
                     (0u32, ThemePreference::System, strings.theme_system),
@@ -1123,10 +1166,11 @@ fn render_appearance_module(
             },
         );
 
-        card.row(
+        card.row_highlighted(
             mix_key(mod_key, 0x12),
             strings.transparency_label,
             "",
+            hl("appearance.transparency"),
             |right, _| {
                 let k = encode_action_key(KIND_TRANSPARENCY, 0);
                 let next = !state.appearance.transparency_enabled;
@@ -1137,10 +1181,11 @@ fn render_appearance_module(
             },
         );
 
-        card.row(
+        card.row_highlighted(
             mix_key(mod_key, 0x13),
             strings.backdrop_label,
             "",
+            hl("appearance.backdrop"),
             |right, _| {
                 let options = [
                     (0u32, BackdropPreferenceKind::Mica, strings.backdrop_mica),
@@ -1174,10 +1219,11 @@ fn render_appearance_module(
     // 强调色分组。
     col.settings_group_header(mix_key(mod_key, 0x20), strings.accent_label);
     col.settings_card(mix_key(mod_key, 0x21), |card| {
-        card.row(
+        card.row_highlighted(
             mix_key(mod_key, 0x22),
             strings.accent_label,
             "",
+            hl("appearance.accent"),
             |right, _| {
                 let is_system = matches!(state.appearance.accent_mode, AccentMode::System);
                 let sys_key = encode_action_key(KIND_ACCENT_SYSTEM, 0);
@@ -1283,21 +1329,29 @@ fn render_appearance_module(
                         SETTINGS_ACCENT_HEX_INPUT_KEY,
                         TextInputDesc::new(Rect::ZERO).placeholder("#0078D4"),
                     );
-                    ui.button(
-                        encode_action_key(KIND_ACCENT_HEX_APPLY, 0),
-                        ButtonDesc::label("Apply")
-                            .variant(ButtonVariant::Primary)
-                            .size(ButtonSize::Sm),
-                    );
+                    let apply_key = encode_action_key(KIND_ACCENT_HEX_APPLY, 0);
+                    let apply_btn = ButtonDesc::label("Apply")
+                        .variant(ButtonVariant::Primary)
+                        .size(ButtonSize::Sm);
+                    if let Some(rgb) = parse_hex_rgb(&view_state.hex_input) {
+                        ui.button_action(
+                            apply_key,
+                            apply_btn,
+                            SettingsEvent::AccentModeChanged(AccentMode::Custom(rgb)),
+                        );
+                    } else {
+                        ui.button(apply_key, apply_btn);
+                    }
                 });
             },
         );
 
         // 标题栏与窗口边框强调色开关。
-        card.row(
+        card.row_highlighted(
             mix_key(mod_key, 0x27),
             strings.accent_title_bar_label,
             "",
+            hl("appearance.title_bar_accent"),
             |right, _| {
                 let k = encode_action_key(KIND_TITLE_BAR_ACCENT, 0);
                 let next = !state.appearance.show_accent_on_title_bar;
@@ -1316,17 +1370,20 @@ fn render_background_module(
     root_key: u64,
     config: &SettingsViewConfig<'_>,
     state: &SettingsState,
+    view_state: &SettingsViewState,
     strings: &SettingsStrings,
 ) {
     let mod_key = mix_key(root_key, 0xbac4_0000);
+    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     col.add(mix_key(mod_key, 0x1), build_preview_card(config, state));
 
     col.settings_card(mix_key(mod_key, 0x10), |card| {
-        card.row_with_icon(
+        card.row_with_icon_highlighted(
             mix_key(mod_key, 0x11),
             FluentIcon::Image,
             strings.background_mode_label,
             "",
+            hl("background.mode"),
             |right, _| {
                 let modes = [
                     (
@@ -1369,7 +1426,13 @@ fn render_background_module(
                     "Syncs with desktop wallpaper and Mica / Acrylic backdrop materials",
                     |_, _| {},
                 );
-                render_scrim_row(card, mix_key(mod_key, 0x21), state, strings);
+                render_scrim_row(
+                    card,
+                    mix_key(mod_key, 0x21),
+                    state,
+                    strings,
+                    hl("background.scrim"),
+                );
             }
             BackgroundMode::Picture => {
                 let current_pic = state
@@ -1377,10 +1440,11 @@ fn render_background_module(
                     .picture_path
                     .as_deref()
                     .unwrap_or("No picture selected");
-                card.row(
+                card.row_highlighted(
                     mix_key(mod_key, 0x30),
                     strings.background_picture,
                     current_pic,
+                    hl("background.picture"),
                     |right, _| {
                         let k = encode_action_key(KIND_BG_BROWSE_PICTURE, 0);
                         right.unscoped(|ui| {
@@ -1405,17 +1469,43 @@ fn render_background_module(
                                 let k = encode_action_key(KIND_BG_RECENT_PICTURE, idx as u32);
                                 let short_name =
                                     path.rsplit(['/', '\\']).next().unwrap_or(path.as_str());
+                                let mut next_bg = state.background.clone();
+                                next_bg.mode = BackgroundMode::Picture;
+                                next_bg.picture_path = Some(path.clone());
+                                next_bg.push_recent_picture(path.clone());
                                 wrap.unscoped(|ui| {
-                                    ui.button(k, segment_button(short_name, selected));
+                                    ui.button_action(
+                                        k,
+                                        segment_button(short_name, selected),
+                                        SettingsEvent::BackgroundChanged(next_bg),
+                                    );
                                 });
                             }
                         });
                     });
                 }
 
-                render_fit_row(card, mix_key(mod_key, 0x32), state, strings);
-                render_opacity_row(card, mix_key(mod_key, 0x33), state, strings);
-                render_scrim_row(card, mix_key(mod_key, 0x34), state, strings);
+                render_fit_row(
+                    card,
+                    mix_key(mod_key, 0x32),
+                    state,
+                    strings,
+                    hl("background.fit"),
+                );
+                render_opacity_row(
+                    card,
+                    mix_key(mod_key, 0x33),
+                    state,
+                    strings,
+                    hl("background.scrim"),
+                );
+                render_scrim_row(
+                    card,
+                    mix_key(mod_key, 0x34),
+                    state,
+                    strings,
+                    hl("background.scrim"),
+                );
             }
             BackgroundMode::SolidColor => {
                 // 24 色 Win11 纯色背景色板网格（8 列 × 3 行）。
@@ -1454,12 +1544,22 @@ fn render_background_module(
                                 SETTINGS_BG_HEX_INPUT_KEY,
                                 TextInputDesc::new(Rect::ZERO).placeholder("#202020"),
                             );
-                            ui.button(
-                                encode_action_key(KIND_BG_SOLID_HEX_APPLY, 0),
-                                ButtonDesc::label("Apply")
-                                    .variant(ButtonVariant::Primary)
-                                    .size(ButtonSize::Sm),
-                            );
+                            let apply_key = encode_action_key(KIND_BG_SOLID_HEX_APPLY, 0);
+                            let apply_btn = ButtonDesc::label("Apply")
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Sm);
+                            if let Some(rgb) = parse_hex_rgb(&view_state.hex_input) {
+                                let mut next_bg = state.background.clone();
+                                next_bg.mode = BackgroundMode::SolidColor;
+                                next_bg.solid_color = rgb;
+                                ui.button_action(
+                                    apply_key,
+                                    apply_btn,
+                                    SettingsEvent::BackgroundChanged(next_bg),
+                                );
+                            } else {
+                                ui.button(apply_key, apply_btn);
+                            }
                         });
                     },
                 );
@@ -1527,7 +1627,13 @@ fn render_background_module(
                     },
                 );
 
-                render_fit_row(card, mix_key(mod_key, 0x53), state, strings);
+                render_fit_row(
+                    card,
+                    mix_key(mod_key, 0x53),
+                    state,
+                    strings,
+                    hl("background.fit"),
+                );
             }
         }
     });
@@ -1539,29 +1645,36 @@ fn render_fit_row(
     row_key: u64,
     state: &SettingsState,
     strings: &SettingsStrings,
+    highlighted: bool,
 ) {
-    card.row(row_key, strings.background_fit_label, "", |right, _| {
-        let fits = [
-            (0u32, BackgroundFit::Fill, strings.background_fit_fill),
-            (1u32, BackgroundFit::Fit, strings.background_fit_fit),
-            (2u32, BackgroundFit::Stretch, strings.background_fit_stretch),
-            (3u32, BackgroundFit::Tile, strings.background_fit_tile),
-            (4u32, BackgroundFit::Center, strings.background_fit_center),
-            (5u32, BackgroundFit::Span, strings.background_fit_span),
-        ];
-        for (idx, fit, label) in fits {
-            let k = encode_action_key(KIND_BG_FIT, idx);
-            let mut next_bg = state.background.clone();
-            next_bg.fit = fit;
-            right.unscoped(|ui| {
-                ui.button_action(
-                    k,
-                    segment_button(label, state.background.fit == fit),
-                    SettingsEvent::BackgroundChanged(next_bg),
-                );
-            });
-        }
-    });
+    card.row_highlighted(
+        row_key,
+        strings.background_fit_label,
+        "",
+        highlighted,
+        |right, _| {
+            let fits = [
+                (0u32, BackgroundFit::Fill, strings.background_fit_fill),
+                (1u32, BackgroundFit::Fit, strings.background_fit_fit),
+                (2u32, BackgroundFit::Stretch, strings.background_fit_stretch),
+                (3u32, BackgroundFit::Tile, strings.background_fit_tile),
+                (4u32, BackgroundFit::Center, strings.background_fit_center),
+                (5u32, BackgroundFit::Span, strings.background_fit_span),
+            ];
+            for (idx, fit, label) in fits {
+                let k = encode_action_key(KIND_BG_FIT, idx);
+                let mut next_bg = state.background.clone();
+                next_bg.fit = fit;
+                right.unscoped(|ui| {
+                    ui.button_action(
+                        k,
+                        segment_button(label, state.background.fit == fit),
+                        SettingsEvent::BackgroundChanged(next_bg),
+                    );
+                });
+            }
+        },
+    );
 }
 
 /// 渲染背景不透明度预设调节行。
@@ -1570,12 +1683,14 @@ fn render_opacity_row(
     row_key: u64,
     state: &SettingsState,
     strings: &SettingsStrings,
+    highlighted: bool,
 ) {
     let current_pct = (state.background.clamped_opacity() * 100.0).round() as u32;
-    card.row(
+    card.row_highlighted(
         row_key,
         strings.background_opacity_label,
         format!("{current_pct}%"),
+        highlighted,
         |right, _| {
             for (idx, &val) in BG_OPACITY_PRESETS.iter().enumerate() {
                 let k = encode_action_key(KIND_BG_OPACITY_PRESET, idx as u32);
@@ -1601,12 +1716,14 @@ fn render_scrim_row(
     row_key: u64,
     state: &SettingsState,
     strings: &SettingsStrings,
+    highlighted: bool,
 ) {
     let current_pct = (state.background.clamped_scrim_strength() * 100.0).round() as u32;
-    card.row(
+    card.row_highlighted(
         row_key,
         strings.background_scrim_label,
         format!("{current_pct}%"),
+        highlighted,
         |right, _| {
             for (idx, &val) in BG_SCRIM_PRESETS.iter().enumerate() {
                 let k = encode_action_key(KIND_BG_SCRIM_PRESET, idx as u32);
@@ -1631,25 +1748,45 @@ fn render_display_module(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
     state: &SettingsState,
+    view_state: &SettingsViewState,
     strings: &SettingsStrings,
 ) {
     let mod_key = mix_key(root_key, 0xd159_0000);
+    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     let current_scale = state.display.clamped_ui_scale();
     let scale_pct = (current_scale * 100.0).round() as u32;
+    let prev_scale = {
+        let stepped = step_ui_scale(current_scale, -1);
+        if (stepped - current_scale).abs() < 1e-4 {
+            (current_scale - 0.25).clamp(MIN_APP_ZOOM, MAX_APP_ZOOM)
+        } else {
+            stepped
+        }
+    };
+    let next_scale = {
+        let stepped = step_ui_scale(current_scale, 1);
+        if (stepped - current_scale).abs() < 1e-4 {
+            (current_scale + 0.25).clamp(MIN_APP_ZOOM, MAX_APP_ZOOM)
+        } else {
+            stepped
+        }
+    };
 
     col.settings_card(mix_key(mod_key, 0x10), |card| {
-        card.row_with_icon(
+        card.row_with_icon_highlighted(
             mix_key(mod_key, 0x11),
             FluentIcon::Desktop,
             strings.ui_scale_label,
             format!("{scale_pct}% (25% - 500%)"),
+            hl("display.ui_scale"),
             |right, _| {
                 right.unscoped(|ui| {
-                    ui.button(
+                    ui.button_action(
                         encode_action_key(KIND_UI_SCALE_STEP, 0),
                         ButtonDesc::label("-")
                             .variant(ButtonVariant::Secondary)
                             .size(ButtonSize::Sm),
+                        SettingsEvent::UiScaleChanged(prev_scale),
                     );
                     for (idx, &preset) in UI_SCALE_PRESETS.iter().enumerate() {
                         let k = encode_action_key(KIND_UI_SCALE_PRESET, idx as u32);
@@ -1661,17 +1798,18 @@ fn render_display_module(
                             SettingsEvent::UiScaleChanged(preset),
                         );
                     }
-                    ui.button(
+                    ui.button_action(
                         encode_action_key(KIND_UI_SCALE_STEP, 1),
                         ButtonDesc::label("+")
                             .variant(ButtonVariant::Secondary)
                             .size(ButtonSize::Sm),
+                        SettingsEvent::UiScaleChanged(next_scale),
                     );
                 });
             },
         );
 
-        card.row(
+        card.row_highlighted(
             mix_key(mod_key, 0x12),
             strings.ui_font_label,
             state
@@ -1680,6 +1818,7 @@ fn render_display_module(
                 .ui_font_family
                 .as_deref()
                 .unwrap_or(strings.system_default),
+            hl("display.ui_font"),
             |right, _| {
                 for (idx, &preset) in UI_FONT_PRESETS.iter().enumerate() {
                     let k = encode_action_key(KIND_UI_FONT_PRESET, idx as u32);
@@ -1698,7 +1837,7 @@ fn render_display_module(
             },
         );
 
-        card.row(
+        card.row_highlighted(
             mix_key(mod_key, 0x13),
             strings.mono_font_label,
             state
@@ -1707,6 +1846,7 @@ fn render_display_module(
                 .mono_font_family
                 .as_deref()
                 .unwrap_or(strings.system_default),
+            hl("display.mono_font"),
             |right, _| {
                 for (idx, &preset) in MONO_FONT_PRESETS.iter().enumerate() {
                     let k = encode_action_key(KIND_MONO_FONT_PRESET, idx as u32);
@@ -1726,10 +1866,11 @@ fn render_display_module(
         );
 
         let font_scale = state.display.font.clamped_scale();
-        card.row(
+        card.row_highlighted(
             mix_key(mod_key, 0x14),
             strings.font_scale_label,
             format!("{font_scale:.2}x"),
+            hl("display.font_scale"),
             |right, _| {
                 for (idx, &preset) in FONT_SCALE_PRESETS.iter().enumerate() {
                     let k = encode_action_key(KIND_FONT_SCALE_PRESET, idx as u32);
@@ -1757,10 +1898,12 @@ fn render_language_module(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
     state: &SettingsState,
+    view_state: &SettingsViewState,
     registry: &SettingsRegistry,
     strings: &SettingsStrings,
 ) {
     let mod_key = mix_key(root_key, 0x1a19_0000);
+    let hl_locale = view_state.highlighted_item_id.as_deref() == Some("language.locale");
     col.settings_group_header(mix_key(mod_key, 0x1), strings.display_language_label);
     col.settings_card(mix_key(mod_key, 0x10), |card| {
         for (idx, option) in registry.locales().iter().enumerate() {
@@ -1770,11 +1913,12 @@ fn render_language_module(
                 Some(sub) if !sub.is_empty() => format!("{} · {sub}", option.english_name),
                 _ => option.english_name.clone(),
             };
-            card.row_with_icon(
+            card.row_with_icon_highlighted(
                 mix_key(mod_key, 0x100 + idx as u64),
                 FluentIcon::Globe,
                 option.native_name.clone(),
                 subtitle,
+                hl_locale && active,
                 |right, _| {
                     let btn = if active {
                         ButtonDesc::label(option.tag.clone())
@@ -1801,20 +1945,23 @@ fn render_motion_module(
     col: &mut ViewBuilder<'_>,
     root_key: u64,
     state: &SettingsState,
+    view_state: &SettingsViewState,
     strings: &SettingsStrings,
 ) {
     let mod_key = mix_key(root_key, 0x0010_7100);
+    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     col.settings_card(mix_key(mod_key, 0x10), |card| {
-        card.row_with_icon(
+        card.row_with_icon_highlighted(
             mix_key(mod_key, 0x11),
             FluentIcon::Sparkles,
             strings.animation_speed_label,
             "",
+            hl("motion.animation_speed"),
             |right, _| {
                 for (idx, &speed) in ANIMATION_SPEED_PRESETS.iter().enumerate() {
                     let k = encode_action_key(KIND_ANIM_SPEED_PRESET, idx as u32);
                     let active = (state.motion.animation_speed - speed).abs() < 0.05;
-                    let label = if speed == 0.0 {
+                    let label = if speed.abs() < 1e-4 {
                         "0.0x Off".to_owned()
                     } else {
                         format!("{speed:.1}x")
@@ -1834,10 +1981,11 @@ fn render_motion_module(
             },
         );
 
-        card.row(
+        card.row_highlighted(
             mix_key(mod_key, 0x12),
             strings.reduced_motion_label,
             "",
+            hl("motion.reduced_motion"),
             |right, _| {
                 let modes = [
                     (
@@ -1869,10 +2017,11 @@ fn render_motion_module(
             },
         );
 
-        card.row(
+        card.row_highlighted(
             mix_key(mod_key, 0x13),
             strings.smooth_scrolling_label,
             "",
+            hl("motion.smooth_scrolling"),
             |right, _| {
                 let k = encode_action_key(KIND_SMOOTH_SCROLLING, 0);
                 let next_motion = MotionSettings {

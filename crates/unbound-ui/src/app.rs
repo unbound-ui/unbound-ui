@@ -242,6 +242,8 @@ pub struct AppContext {
     cursor: Vec2,
     scale: f32,
     theme: ThemeKind,
+    system_accent: Option<unbound_math::Color>,
+    transparency_enabled: bool,
     title_bar_height: f32,
     backdrop_active: bool,
     window_focused: bool,
@@ -291,6 +293,18 @@ impl AppContext {
     #[must_use]
     pub const fn is_backdrop_active(&self) -> bool {
         self.backdrop_active
+    }
+
+    /// 最近一次从操作系统收到的系统强调色（若尚未收到变更事件则为 `None`）。
+    #[must_use]
+    pub const fn system_accent(&self) -> Option<unbound_math::Color> {
+        self.system_accent
+    }
+
+    /// 操作系统当前的透明效果开关状态（默认为 `true`）。
+    #[must_use]
+    pub const fn transparency_enabled(&self) -> bool {
+        self.transparency_enabled
     }
 
     /// 当前窗口是否处于激活聚焦态。
@@ -1119,6 +1133,30 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 }
                 Flow::Continue
             }
+            PlatformEvent::SystemAccentChanged { color } => {
+                self.ctx.system_accent = Some(unbound_math::Color::from_srgb8(
+                    color[0], color[1], color[2], color[3],
+                ));
+                self.ctx.dirty = true;
+                state.pacer.request_immediate(Instant::now());
+                window.request_redraw();
+                Flow::Continue
+            }
+            PlatformEvent::TransparencyChanged { enabled } => {
+                if self.ctx.transparency_enabled != enabled {
+                    self.ctx.transparency_enabled = enabled;
+                    self.ctx.dirty = true;
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                }
+                Flow::Continue
+            }
+            PlatformEvent::WallpaperChanged => {
+                self.ctx.dirty = true;
+                state.pacer.request_immediate(Instant::now());
+                window.request_redraw();
+                Flow::Continue
+            }
             PlatformEvent::CursorMoved { x, y } => {
                 let pos = Vec2::new(x as f32, y as f32);
                 self.ctx.cursor = pos;
@@ -1535,6 +1573,8 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
             cursor: Vec2::ZERO,
             scale: 1.0,
             theme: resolved_theme,
+            system_accent: None,
+            transparency_enabled: true,
             title_bar_height,
             backdrop_active: false,
             window_focused: true,

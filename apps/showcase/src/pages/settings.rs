@@ -540,6 +540,7 @@ pub fn apply_settings_event_to_showcase(
         }
         SettingsEvent::ShowAccentOnTitleBarChanged(_)
         | SettingsEvent::BackgroundChanged(_)
+        | SettingsEvent::FontChanged(_)
         | SettingsEvent::BrowsePictureRequested
         | SettingsEvent::BrowseSlideshowFolderRequested
         | SettingsEvent::ModuleNavigated { .. } => {}

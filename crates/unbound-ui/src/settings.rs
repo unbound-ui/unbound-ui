@@ -10,6 +10,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
@@ -25,15 +26,17 @@ use unbound_widgets::{
 
 pub use unbound_app::i18n::Locale;
 pub use unbound_app::settings_system::{
-    AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule,
-    CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB,
-    DEFAULT_LOCALE_TAG, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH,
-    DisplaySettings, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
-    NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SETTINGS_ACCENT_HEX_INPUT_KEY,
-    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SettingsActionDecoder, SettingsEvent,
-    SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
-    SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
-    SettingsViewConfig, SettingsViewState, apply_event, decode_action_key, encode_action_key,
+    ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, BG_OPACITY_PRESETS, BG_SCRIM_PRESETS,
+    BackdropPreferenceKind, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY,
+    DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LOCALE_TAG,
+    DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, DisplaySettings,
+    FONT_SCALE_PRESETS, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
+    MONO_FONT_PRESETS, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SETTINGS_ACCENT_HEX_INPUT_KEY,
+    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SLIDESHOW_INTERVAL_PRESETS,
+    SettingsActionDecoder, SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor,
+    SettingsModuleId, SettingsRegistry, SettingsRenderHooks, SettingsSearchHit,
+    SettingsSearchIndex, SettingsState, SettingsStrings, SettingsViewConfig, SettingsViewState,
+    UI_FONT_PRESETS, UI_SCALE_PRESETS, apply_event, decode_action_key, encode_action_key,
     format_hex_rgb, parse_hex_rgb, render_settings_view,
 };
 pub use unbound_theme::{
@@ -48,40 +51,6 @@ pub use unbound_widgets::{
 
 use crate::canvas::UiCanvas;
 use crate::layout::WidgetRouter;
-
-/// 常用 UI 缩放快捷档位。
-const UI_SCALE_PRESETS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
-/// 常用文字缩放倍率档位。
-const FONT_SCALE_PRESETS: [f32; 6] = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5];
-/// 常用动画速度倍率档位。
-const ANIMATION_SPEED_PRESETS: [f32; 5] = [0.0, 0.5, 1.0, 1.5, 2.0];
-/// 常用背景不透明度档位。
-const BG_OPACITY_PRESETS: [f32; 4] = [0.4, 0.6, 0.8, 1.0];
-/// 常用可读性薄纱强度档位。
-const BG_SCRIM_PRESETS: [f32; 4] = [0.25, 0.55, 0.75, 0.9];
-/// 幻灯片切换频率预设（秒）。
-const SLIDESHOW_INTERVAL_PRESETS: [(u64, &str); 6] = [
-    (60, "1 min"),
-    (600, "10 min"),
-    (1800, "30 min"),
-    (3600, "1 hour"),
-    (21_600, "6 hours"),
-    (86_400, "1 day"),
-];
-/// 常用界面字体族预设。
-const UI_FONT_PRESETS: [Option<&str>; 4] = [
-    None,
-    Some("Segoe UI Variable"),
-    Some("Inter"),
-    Some("Noto Sans"),
-];
-/// 常用等宽字体族预设。
-const MONO_FONT_PRESETS: [Option<&str>; 4] = [
-    None,
-    Some("Cascadia Code"),
-    Some("JetBrains Mono"),
-    Some("Consolas"),
-];
 
 /// 可选 JSON 文件设置持久化适配器（仅存在于 `unbound-ui` 门面层，零强制 I/O）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,7 +99,9 @@ impl JsonSettingsStore {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("settings.json");
-        let tmp_name = format!(".{file_name}.tmp.{}", std::process::id());
+        static TMP_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = TMP_SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
         let tmp_path = match self.path.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
             _ => PathBuf::from(tmp_name),
@@ -187,6 +158,8 @@ pub struct SettingsCanvasView {
     scroll_y: f32,
     max_scroll_y: f32,
     active_input: Option<CanvasInputTarget>,
+    content_clip: Option<Rect>,
+    next_widget_node_id: u64,
     router: WidgetRouter<CanvasAction>,
 }
 
@@ -214,6 +187,8 @@ impl SettingsCanvasView {
             scroll_y: 0.0,
             max_scroll_y: 0.0,
             active_input: None,
+            content_clip: None,
+            next_widget_node_id: 8100,
             router: WidgetRouter::new(),
         }
     }
@@ -395,6 +370,8 @@ impl SettingsCanvasView {
         mut custom_drawer: impl FnMut(&mut UiCanvas<'_>, Rect, &str, Option<&str>),
     ) {
         self.router.begin_frame();
+        self.content_clip = None;
+        self.next_widget_node_id = 8100;
         if rect.size.x <= 1.0 || rect.size.y <= 1.0 {
             return;
         }
@@ -492,7 +469,9 @@ impl SettingsCanvasView {
             );
             y += 40.0;
 
-            if !self.view_state.search_query.trim().is_empty() {
+            if self.view_state.search_dropdown_open
+                && !self.view_state.search_query.trim().is_empty()
+            {
                 let hits = SettingsSearchIndex::search(
                     &self.registry,
                     &self.view_state.search_query,
@@ -605,6 +584,7 @@ impl SettingsCanvasView {
         custom_drawer: &mut impl FnMut(&mut UiCanvas<'_>, Rect, &str, Option<&str>),
     ) {
         canvas.push_clip(rect);
+        self.content_clip = Some(rect);
 
         let pad_x = 28.0_f32.min(rect.size.x * 0.08);
         let avail_w = (rect.size.x - pad_x * 2.0).max(0.0);
@@ -705,6 +685,7 @@ impl SettingsCanvasView {
         self.max_scroll_y = (content_height - rect.size.y).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
 
+        self.content_clip = None;
         canvas.pop_clip();
     }
 
@@ -726,6 +707,7 @@ impl SettingsCanvasView {
             y,
             w,
             strings.theme_label,
+            Some("appearance.theme"),
             &[
                 (
                     strings.theme_system,
@@ -757,6 +739,7 @@ impl SettingsCanvasView {
             y,
             w,
             strings.transparency_label,
+            Some("appearance.transparency"),
             self.state.appearance.transparency_enabled,
             CanvasAction::Emit(SettingsEvent::TransparencyChanged(
                 !self.state.appearance.transparency_enabled,
@@ -770,6 +753,7 @@ impl SettingsCanvasView {
             y,
             w,
             strings.backdrop_label,
+            Some("appearance.backdrop"),
             &[
                 (
                     strings.backdrop_mica,
@@ -805,7 +789,8 @@ impl SettingsCanvasView {
         // 强调色区块：跟随系统 + 10 套 OKLCH 品牌色 + 48 色 Win11 色板 + 自定义 Hex。
         let accent_card_h = 336.0;
         let accent_card = Rect::new(x, y, w, accent_card_h);
-        canvas.outlined(accent_card, 4.0, Token::CARD_BG, Token::CARD_BORDER, 1.0);
+        let (accent_border, accent_bw) = self.card_border_style(Some("appearance.accent"));
+        canvas.outlined(accent_card, 4.0, Token::CARD_BG, accent_border, accent_bw);
 
         let mut ay = y + 12.0;
         let ax = x + 16.0;
@@ -836,7 +821,7 @@ impl SettingsCanvasView {
             let desc = ColorSwatchDesc::new(swatch_rect, Token::accent_swatch(idx), "Brand")
                 .selected(selected);
             canvas.widget(emit_color_swatch(9000 + idx as u64, &desc, ctrl));
-            self.router.register(
+            self.register_hit(
                 swatch_rect,
                 CanvasAction::Emit(SettingsEvent::AccentModeChanged(AccentMode::Brand(*brand))),
             );
@@ -852,7 +837,7 @@ impl SettingsCanvasView {
             let hovered =
                 self.router.control_state(sw, selected, false).phase == PointerPhase::Hovered;
             draw_hex_swatch(canvas, sw, rgb, selected, hovered);
-            self.router.register(
+            self.register_hit(
                 sw,
                 CanvasAction::Emit(SettingsEvent::AccentModeChanged(AccentMode::Custom(rgb))),
             );
@@ -884,7 +869,7 @@ impl SettingsCanvasView {
             typography::font_size::CAPTION,
             hex_tok,
         );
-        self.router.register(
+        self.register_hit(
             hex_rect,
             CanvasAction::FocusInput(CanvasInputTarget::AccentHex),
         );
@@ -904,6 +889,7 @@ impl SettingsCanvasView {
             y,
             w,
             strings.accent_title_bar_label,
+            Some("appearance.title_bar_accent"),
             self.state.appearance.show_accent_on_title_bar,
             CanvasAction::Emit(SettingsEvent::ShowAccentOnTitleBarChanged(
                 !self.state.appearance.show_accent_on_title_bar,
@@ -935,6 +921,7 @@ impl SettingsCanvasView {
             y,
             w,
             strings.background_mode_label,
+            Some("background.mode"),
             &[
                 (
                     strings.background_follow_desktop,
@@ -965,7 +952,8 @@ impl SettingsCanvasView {
             }
             BackgroundMode::Picture => {
                 let row_rect = Rect::new(x, y, w, 52.0);
-                canvas.outlined(row_rect, 4.0, Token::CARD_BG, Token::CARD_BORDER, 1.0);
+                let (pic_border, pic_bw) = self.card_border_style(Some("background.picture"));
+                canvas.outlined(row_rect, 4.0, Token::CARD_BG, pic_border, pic_bw);
                 let current_pic = bg.picture_path.as_deref().unwrap_or("No picture selected");
                 canvas.text_elided(
                     Rect::new(x + 16.0, y + 12.0, (w - 170.0).max(0.0), 28.0),
@@ -1002,7 +990,7 @@ impl SettingsCanvasView {
                     let mut next = bg.clone();
                     next.mode = BackgroundMode::SolidColor;
                     next.solid_color = rgb;
-                    self.router.register(
+                    self.register_hit(
                         sw,
                         CanvasAction::Emit(SettingsEvent::BackgroundChanged(next)),
                     );
@@ -1033,7 +1021,7 @@ impl SettingsCanvasView {
                     typography::font_size::CAPTION,
                     hex_tok,
                 );
-                self.router.register(
+                self.register_hit(
                     hex_rect,
                     CanvasAction::FocusInput(CanvasInputTarget::BackgroundHex),
                 );
@@ -1086,6 +1074,7 @@ impl SettingsCanvasView {
                     y,
                     w,
                     strings.background_slideshow_interval_label,
+                    None,
                     &intervals,
                 );
 
@@ -1097,6 +1086,7 @@ impl SettingsCanvasView {
                     y,
                     w,
                     strings.background_slideshow_shuffle_label,
+                    None,
                     bg.slideshow_shuffle,
                     CanvasAction::Emit(SettingsEvent::BackgroundChanged(next_shuffle)),
                 );
@@ -1127,6 +1117,7 @@ impl SettingsCanvasView {
             y,
             w,
             strings.background_fit_label,
+            Some("background.fit"),
             &[
                 (
                     strings.background_fit_fill,
@@ -1186,7 +1177,15 @@ impl SettingsCanvasView {
                 )
             })
             .collect();
-        self.draw_option_card(canvas, x, y, w, strings.background_opacity_label, &options)
+        self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.background_opacity_label,
+            Some("background.scrim"),
+            &options,
+        )
     }
 
     /// 绘制可读性薄纱强度卡片。
@@ -1213,7 +1212,15 @@ impl SettingsCanvasView {
                 )
             })
             .collect();
-        self.draw_option_card(canvas, x, y, w, strings.background_scrim_label, &options)
+        self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.background_scrim_label,
+            Some("background.scrim"),
+            &options,
+        )
     }
 
     /// 绘制显示与字体模块内容。
@@ -1260,7 +1267,15 @@ impl SettingsCanvasView {
             false,
             CanvasAction::Emit(SettingsEvent::UiScaleChanged(step_up)),
         ));
-        y = self.draw_option_card(canvas, x, y, w, strings.ui_scale_label, &scale_opts);
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.ui_scale_label,
+            Some("display.ui_scale"),
+            &scale_opts,
+        );
 
         let font = self.state.display.font.clone();
         let ui_font_opts: Vec<(&str, bool, CanvasAction)> = UI_FONT_PRESETS
@@ -1275,7 +1290,15 @@ impl SettingsCanvasView {
                 )
             })
             .collect();
-        y = self.draw_option_card(canvas, x, y, w, strings.ui_font_label, &ui_font_opts);
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.ui_font_label,
+            Some("display.ui_font"),
+            &ui_font_opts,
+        );
 
         let mono_font_opts: Vec<(&str, bool, CanvasAction)> = MONO_FONT_PRESETS
             .iter()
@@ -1289,7 +1312,15 @@ impl SettingsCanvasView {
                 )
             })
             .collect();
-        y = self.draw_option_card(canvas, x, y, w, strings.mono_font_label, &mono_font_opts);
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.mono_font_label,
+            Some("display.mono_font"),
+            &mono_font_opts,
+        );
 
         let fscale_labels = ["0.75x", "0.90x", "1.00x", "1.15x", "1.25x", "1.50x"];
         let fscale_opts: Vec<(&str, bool, CanvasAction)> = FONT_SCALE_PRESETS
@@ -1307,7 +1338,15 @@ impl SettingsCanvasView {
                 )
             })
             .collect();
-        y = self.draw_option_card(canvas, x, y, w, strings.font_scale_label, &fscale_opts);
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.font_scale_label,
+            Some("display.font_scale"),
+            &fscale_opts,
+        );
         y
     }
 
@@ -1325,17 +1364,20 @@ impl SettingsCanvasView {
             let active = self.state.language.locale_tag == option.tag;
             let card_rect = Rect::new(x, y, w, 56.0);
             let ctrl = self.router.control_state(card_rect, active, false);
-            let border = if active {
-                Token::PRIMARY
+            let highlighted = active && self.is_highlighted("language.locale");
+            let (border, border_w) = if highlighted {
+                (Token::PRIMARY, 2.0)
+            } else if active {
+                (Token::PRIMARY, 1.0)
             } else {
-                Token::CARD_BORDER
+                (Token::CARD_BORDER, 1.0)
             };
             let fill = if ctrl.phase == PointerPhase::Hovered {
                 Token::HOVER
             } else {
                 Token::CARD_BG
             };
-            canvas.outlined(card_rect, 4.0, fill, border, 1.0);
+            canvas.outlined(card_rect, 4.0, fill, border, border_w);
             canvas.icon(
                 Rect::new(x + 16.0, y + 20.0, 16.0, 16.0),
                 &IconSource::fluent(FluentIcon::Globe),
@@ -1364,7 +1406,7 @@ impl SettingsCanvasView {
                     Token::PRIMARY,
                 );
             }
-            self.router.register(
+            self.register_hit(
                 card_rect,
                 CanvasAction::Emit(SettingsEvent::LocaleChanged(option.tag)),
             );
@@ -1399,7 +1441,15 @@ impl SettingsCanvasView {
                 )
             })
             .collect();
-        y = self.draw_option_card(canvas, x, y, w, strings.animation_speed_label, &speed_opts);
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.animation_speed_label,
+            Some("motion.animation_speed"),
+            &speed_opts,
+        );
 
         let mk_rm = |mode: ReducedMotionMode| {
             let next = MotionSettings {
@@ -1414,6 +1464,7 @@ impl SettingsCanvasView {
             y,
             w,
             strings.reduced_motion_label,
+            Some("motion.reduced_motion"),
             &[
                 (
                     strings.reduced_motion_system,
@@ -1443,6 +1494,7 @@ impl SettingsCanvasView {
             y,
             w,
             strings.smooth_scrolling_label,
+            Some("motion.smooth_scrolling"),
             self.state.motion.smooth_scrolling,
             CanvasAction::Emit(SettingsEvent::MotionChanged(next_smooth)),
         );
@@ -1457,14 +1509,52 @@ impl SettingsCanvasView {
         )
         .with_background_mode(self.state.background.mode)
         .with_solid_color(Color::from_hex(self.state.background.solid_color))
-        .with_transparency(self.state.appearance.transparency_enabled);
+        .with_transparency(self.state.appearance.transparency_enabled)
+        .with_scrim_strength(self.state.background.clamped_scrim_strength());
         let size = preview_desc.effective_size();
         let preview_rect = Rect::new(x, y, size.x, size.y);
         canvas.widget(emit_settings_preview_card(&preview_desc, preview_rect));
         y + size.y + 14.0
     }
 
-    /// 绘制带标题与水平分段按钮组的设置卡片。
+    /// 判断指定设置项 ID 是否命中当前搜索定位高亮。
+    fn is_highlighted(&self, item_id: &str) -> bool {
+        self.view_state.highlighted_item_id.as_deref() == Some(item_id)
+    }
+
+    /// 按是否命中搜索高亮返回卡片边框令牌与描边线宽。
+    fn card_border_style(&self, item_id: Option<&str>) -> (Token, f32) {
+        if item_id.is_some_and(|id| self.is_highlighted(id)) {
+            (Token::PRIMARY, 2.0)
+        } else {
+            (Token::CARD_BORDER, 1.0)
+        }
+    }
+
+    /// 分配本帧唯一的画布控件节点 ID，避免同帧多个开关或按钮碰撞。
+    fn alloc_node_id(&mut self) -> u64 {
+        let id = self.next_widget_node_id;
+        self.next_widget_node_id = self.next_widget_node_id.saturating_add(1);
+        id
+    }
+
+    /// 在当前内容裁剪区内登记交互热区；完全滚出可见视口时跳过注册以杜绝幽灵命中。
+    fn register_hit(&mut self, rect: Rect, action: CanvasAction) {
+        let target = match self.content_clip {
+            Some(clip) => {
+                let visible = rect.intersect(&clip);
+                if visible.size.x <= 0.0 || visible.size.y <= 0.0 {
+                    return;
+                }
+                visible
+            }
+            None => rect,
+        };
+        self.router.register(target, action);
+    }
+
+    /// 绘制带标题与自动换行分段按钮组的设置卡片。
+    #[allow(clippy::too_many_arguments)]
     fn draw_option_card(
         &mut self,
         canvas: &mut UiCanvas<'_>,
@@ -1472,11 +1562,39 @@ impl SettingsCanvasView {
         y: f32,
         w: f32,
         title: &str,
+        item_id: Option<&str>,
         options: &[(&str, bool, CanvasAction)],
     ) -> f32 {
-        let card_h = 78.0;
+        let inner_w = (w - 32.0).max(44.0);
+        let btn_h = 28.0;
+        let gap_x = 6.0;
+        let gap_y = 6.0;
+        let start_x = x + 16.0;
+        let max_x = start_x + inner_w;
+
+        // 预先排布按钮位置以支持窄屏自动换行，绝不静默截断尾部选项。
+        let mut placements: Vec<(Rect, usize)> = Vec::with_capacity(options.len());
+        let mut bx = start_x;
+        let mut by = y + 38.0;
+        let mut row_count = 1usize;
+        for (idx, (label, _, _)) in options.iter().enumerate() {
+            let est_w = estimate_option_button_width(label).min(inner_w);
+            if bx > start_x && bx + est_w > max_x {
+                bx = start_x;
+                by += btn_h + gap_y;
+                row_count += 1;
+            }
+            placements.push((Rect::new(bx, by, est_w, btn_h), idx));
+            bx += est_w + gap_x;
+        }
+
+        let card_h = 38.0
+            + (row_count as f32) * btn_h
+            + ((row_count.saturating_sub(1)) as f32) * gap_y
+            + 12.0;
         let card = Rect::new(x, y, w, card_h);
-        canvas.outlined(card, 4.0, Token::CARD_BG, Token::CARD_BORDER, 1.0);
+        let (border, border_w) = self.card_border_style(item_id);
+        canvas.outlined(card, 4.0, Token::CARD_BG, border, border_w);
         canvas.text_elided(
             Rect::new(x + 16.0, y + 10.0, (w - 32.0).max(0.0), 20.0),
             title,
@@ -1484,27 +1602,15 @@ impl SettingsCanvasView {
             Token::TEXT_PRIMARY,
         );
 
-        let mut bx = x + 16.0;
-        let by = y + 38.0;
-        let max_x = x + w - 16.0;
-        for (label, active, action) in options {
-            let est_w = (label.chars().count() as f32 * 8.0 + 24.0).clamp(44.0, 168.0);
-            if bx + est_w > max_x {
-                break;
-            }
-            self.draw_button(
-                canvas,
-                Rect::new(bx, by, est_w, 28.0),
-                label,
-                *active,
-                action.clone(),
-            );
-            bx += est_w + 6.0;
+        for (btn_rect, idx) in placements {
+            let (label, active, action) = &options[idx];
+            self.draw_button(canvas, btn_rect, label, *active, action.clone());
         }
         y + card_h + 8.0
     }
 
     /// 绘制带标题与右侧开关的设置卡片。
+    #[allow(clippy::too_many_arguments)]
     fn draw_switch_card(
         &mut self,
         canvas: &mut UiCanvas<'_>,
@@ -1512,12 +1618,14 @@ impl SettingsCanvasView {
         y: f32,
         w: f32,
         title: &str,
+        item_id: Option<&str>,
         on: bool,
         action: CanvasAction,
     ) -> f32 {
         let card_h = 52.0;
         let card = Rect::new(x, y, w, card_h);
-        canvas.outlined(card, 4.0, Token::CARD_BG, Token::CARD_BORDER, 1.0);
+        let (border, border_w) = self.card_border_style(item_id);
+        canvas.outlined(card, 4.0, Token::CARD_BG, border, border_w);
         canvas.text_elided(
             Rect::new(x + 16.0, y + 12.0, (w - 84.0).max(0.0), 28.0),
             title,
@@ -1527,8 +1635,9 @@ impl SettingsCanvasView {
         let sw_rect = Rect::new(x + w - 60.0, y + 10.0, 44.0, 32.0);
         let ctrl = self.router.control_state(sw_rect, on, false);
         let sw_desc = SwitchDesc::on(on);
-        canvas.emit_widget(8100, &sw_desc, sw_rect, ctrl, &on);
-        self.router.register(sw_rect, action);
+        let node_id = self.alloc_node_id();
+        canvas.emit_widget(node_id, &sw_desc, sw_rect, ctrl, &on);
+        self.register_hit(sw_rect, action);
         y + card_h + 8.0
     }
 
@@ -1550,12 +1659,22 @@ impl SettingsCanvasView {
             })
             .size(ButtonSize::Sm)
             .selected(active);
-        canvas.emit_widget(8200, &btn, rect, ctrl, &());
-        self.router.register(rect, action);
+        let node_id = self.alloc_node_id();
+        canvas.emit_widget(node_id, &btn, rect, ctrl, &());
+        self.register_hit(rect, action);
     }
 }
 
-/// 直接在 `UiCanvas` 上绘制精确 24 位 RGB 色块（复用直接 RGBA8 渐变载荷，恒定 3 图元）。
+/// 按字符宽度估算分段选项按钮宽度（ASCII 约 `8px`，CJK 等宽非 ASCII 字符约 `14px`）。
+fn estimate_option_button_width(label: &str) -> f32 {
+    let text_w: f32 = label
+        .chars()
+        .map(|ch| if ch.is_ascii() { 8.0 } else { 14.0 })
+        .sum();
+    (text_w + 24.0).max(44.0)
+}
+
+/// 直接在 `UiCanvas` 上绘制精确 24 位 RGB 色块（复用直接 RGBA8 渐变载荷，按悬停与选中状态输出 1–3 图元）。
 fn draw_hex_swatch(canvas: &mut UiCanvas<'_>, rect: Rect, rgb: u32, selected: bool, hovered: bool) {
     let radius = 4.0_f32;
     let rgba = [
