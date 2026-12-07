@@ -204,11 +204,9 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                 12.0,
                 unbound_theme::typography::weight::SEMIBOLD,
             ),
-            SettingsCardDensity::Compact => (
-                16.0,
-                10.0,
-                unbound_theme::typography::weight::REGULAR,
-            ),
+            SettingsCardDensity::Compact => {
+                (16.0, 10.0, unbound_theme::typography::weight::REGULAR)
+            }
         };
         let mut row_desc = RawNodeDesc::container()
             .column()
@@ -659,7 +657,9 @@ impl<'a> ViewBuilder<'a> {
                 .column()
                 .width(Dim::percent(100.0))
                 .justify(unbound_abi::Justify::Center)
-                .padding(unbound_abi::Edges::ltrb(left_inset, pad_y, pad_right, pad_y))
+                .padding(unbound_abi::Edges::ltrb(
+                    left_inset, pad_y, pad_right, pad_y,
+                ))
                 .gap(2.0)
                 .flags(NodeFlags::INTERACTIVE);
             header_desc.min_height = Dim::px(min_height);
@@ -678,39 +678,34 @@ impl<'a> ViewBuilder<'a> {
 
             ui.container(key, header_desc, |header| {
                 if let Some(ic) = icon {
-                    header.row_start(
-                        mix_key(key, 0x1),
-                        icon_gap,
-                        |r| {
-                            r.shell_icon(
-                                mix_key(key, 0x2),
-                                ShellIconDesc::new(ic).size(
-                                    unbound_theme::typography::geometry::SETTINGS_ROW_ICON_SIZE,
-                                ),
+                    header.row_start(mix_key(key, 0x1), icon_gap, |r| {
+                        r.shell_icon(
+                            mix_key(key, 0x2),
+                            ShellIconDesc::new(ic)
+                                .size(unbound_theme::typography::geometry::SETTINGS_ROW_ICON_SIZE),
+                        );
+                        r.col_grow(mix_key(key, 0x3), 2.0, |left| {
+                            left.text_primary(
+                                mix_key(key, 0x4),
+                                title,
+                                unbound_theme::typography::font_size::BODY,
+                                unbound_theme::typography::weight::SEMIBOLD,
                             );
-                            r.col_grow(mix_key(key, 0x3), 2.0, |left| {
-                                left.text_primary(
-                                    mix_key(key, 0x4),
-                                    title,
-                                    unbound_theme::typography::font_size::BODY,
-                                    unbound_theme::typography::weight::SEMIBOLD,
+                            if !subtitle.is_empty() {
+                                left.text_muted(
+                                    mix_key(key, 0x5),
+                                    subtitle,
+                                    unbound_theme::typography::font_size::CAPTION,
                                 );
-                                if !subtitle.is_empty() {
-                                    left.text_muted(
-                                        mix_key(key, 0x5),
-                                        subtitle,
-                                        unbound_theme::typography::font_size::CAPTION,
-                                    );
-                                }
-                            });
-                            r.row_center(mix_key(key, 0x6), 8.0, |right| {
-                                right.shell_icon(
-                                    mix_key(key, 0x7),
-                                    ShellIconDesc::new(chevron).size(12.0),
-                                );
-                            });
-                        },
-                    );
+                            }
+                        });
+                        r.row_center(mix_key(key, 0x6), 8.0, |right| {
+                            right.shell_icon(
+                                mix_key(key, 0x7),
+                                ShellIconDesc::new(chevron).size(12.0),
+                            );
+                        });
+                    });
                 } else {
                     header.row_between(mix_key(key, 0x1), |r| {
                         r.col_grow(mix_key(key, 0x2), 2.0, |left| {
@@ -1075,7 +1070,7 @@ impl UiWidget for OverflowShortcutHintWidget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AppContext, AppRuntime, Application};
+    use crate::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
     use unbound_widgets::SelectDesc;
 
     #[test]
@@ -1088,6 +1083,14 @@ mod tests {
         impl Application for CompactExpanderApp {
             type State = ();
             fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
             fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
                 ui.settings_expander_compact(
                     EXPANDER_KEY,
@@ -1128,14 +1131,11 @@ mod tests {
             .get(body_clip_id)
             .expect("展开体裁剪容器数据应存在");
         assert_eq!(
-            body_clip.desc.fill_token,
+            body_clip.desc.fill,
             u32::from(unbound_theme::Token::EXPANDER_CONTENT_BG.raw())
         );
 
-        let row_id = rt
-            .world
-            .find_key(ROW_KEY)
-            .expect("紧凑设置行容器应已挂载");
+        let row_id = rt.world.find_key(ROW_KEY).expect("紧凑设置行容器应已挂载");
         let row = rt.world.get(row_id).expect("紧凑设置行数据应存在");
         assert_eq!(row.desc.padding.left, 16.0);
         assert_eq!(row.desc.padding.right, 16.0);
@@ -1149,7 +1149,7 @@ mod tests {
         assert_eq!(custom.desc.padding.left, 16.0);
         assert_eq!(custom.desc.padding.right, 16.0);
         assert_eq!(custom.desc.padding.top, 10.0);
-        assert_eq!(custom.desc.gap, 6.0);
+        assert_eq!(custom.desc.gap_row, 6.0);
     }
 
     #[test]
@@ -1163,6 +1163,14 @@ mod tests {
         impl Application for SelectLayoutApp {
             type State = ();
             fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
             fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
                 let mut layout = RawNodeDesc::container();
                 layout.min_width = Dim::px(136.0);

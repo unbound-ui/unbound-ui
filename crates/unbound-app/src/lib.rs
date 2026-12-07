@@ -230,8 +230,8 @@ pub use scene_upload::{
 };
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
-    SettingsCard, SettingsCardDensity, overflow_menu_item_key, overflow_menu_popup_key, select_option_key,
-    select_popup_key,
+    SettingsCard, SettingsCardDensity, overflow_menu_item_key, overflow_menu_popup_key,
+    select_option_key, select_popup_key,
 };
 pub use settings_system::{
     AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule,
