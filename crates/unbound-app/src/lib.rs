@@ -15656,17 +15656,62 @@ impl<A: Application> AppRuntime<A> {
         self.search_box_hover_popovers.get(&box_key).copied()
     }
 
-    /// 为标题栏非空紧缩插槽发射低优先级吸收热区（独立栈帧以减轻 `layout_pending` 栈占用）。
+    /// 仅对包含实际交互命中区的标题栏紧缩插槽发射低优先级吸收热区（独立栈帧以减轻 `layout_pending` 栈占用）。
+    ///
+    /// 纯展示插槽（如仅含徽章、图标或文本）不发射吸收热区，保留点击冒泡至标题栏拖拽的行为。
     #[inline(never)]
-    fn emit_title_bar_slot_shield_hit(
-        collector: &mut unbound_widgets::SceneCollector,
-        key: u64,
-        rect: unbound_math::Rect,
-    ) {
-        if rect.width() > 0.0 && rect.height() > 0.0 {
-            collector
-                .regions
-                .push(unbound_input::HitRegion::new(key, 0, 1, rect));
+    fn finalize_title_bar_slot_shields(&mut self, candidates: &[(u64, unbound_math::Rect)]) {
+        if candidates.is_empty() {
+            return;
+        }
+        let candidate_keys: FxHashSet<u64> = candidates.iter().map(|(k, _)| *k).collect();
+        let mut active_shields: FxHashSet<u64> = FxHashSet::default();
+        for region in &self.collector.regions {
+            if !region.receive_events {
+                continue;
+            }
+            let start_key = region.node;
+            if candidate_keys.contains(&start_key) {
+                continue;
+            }
+            let owner_key = self
+                .collector
+                .hit_owners
+                .iter()
+                .rev()
+                .find_map(|&(sub, owner)| (sub == start_key).then_some(owner));
+            let Some(mut curr_id) = self
+                .node_keys
+                .get(&start_key)
+                .copied()
+                .or_else(|| owner_key.and_then(|k| self.node_keys.get(&k).copied()))
+                .or_else(|| self.world.find_key(start_key))
+                .or_else(|| owner_key.and_then(|k| self.world.find_key(k)))
+            else {
+                continue;
+            };
+            for _ in 0..MAX_BUBBLE_DEPTH {
+                let Some(data) = self.world.get(curr_id) else {
+                    break;
+                };
+                if data.desc.key != 0 && candidate_keys.contains(&data.desc.key) {
+                    active_shields.insert(data.desc.key);
+                }
+                let parent_id = data.parent;
+                if parent_id == curr_id {
+                    break;
+                }
+                curr_id = parent_id;
+            }
+        }
+        for &(key, rect) in candidates {
+            if active_shields.contains(&key) && rect.width() > 0.0 && rect.height() > 0.0 {
+                self.collector
+                    .regions
+                    .push(unbound_input::HitRegion::new(key, 0, 1, rect));
+            } else {
+                self.title_bar_slot_shields.remove(&key);
+            }
         }
     }
 
@@ -15911,6 +15956,7 @@ impl<A: Application> AppRuntime<A> {
         self.active_search_boxes.clear();
         let pending = core::mem::take(&mut self.pending);
         let mut active_transform_nodes: Vec<NodeId> = Vec::new();
+        let mut pending_slot_shields: Vec<(u64, Rect)> = Vec::new();
         for (entry_idx, entry) in pending.iter().enumerate() {
             let is_scope_entry = matches!(
                 entry.spec,
@@ -19060,7 +19106,7 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
                 WidgetSpec::TitleBarSlotShield => {
-                    Self::emit_title_bar_slot_shield_hit(&mut self.collector, entry.key, rect);
+                    pending_slot_shields.push((entry.key, rect));
                 }
                 WidgetSpec::RichTextLine(desc) => {
                     if !desc.text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
@@ -19152,6 +19198,7 @@ impl<A: Application> AppRuntime<A> {
                 self.collector.focus_order.truncate(focus_before);
             }
         }
+        self.finalize_title_bar_slot_shields(&pending_slot_shields);
         // 统一收口本帧全部 `ScrollableArea`（涵盖 `WidgetOutput`、壳层显式注册与声明式容器）。
         let collected_areas = self.collector.take_scroll_areas();
         for area in collected_areas {
