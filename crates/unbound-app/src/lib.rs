@@ -103,6 +103,7 @@ pub mod router;
 pub mod scene_upload;
 pub mod scheduler;
 pub mod settings;
+pub mod settings_system;
 pub(crate) mod shell_context_menu;
 pub mod splash;
 pub mod state_store;
@@ -212,6 +213,14 @@ pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
     SettingsCard, overflow_menu_item_key, overflow_menu_popup_key, select_option_key,
     select_popup_key,
+};
+pub use settings_system::{
+    AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule,
+    CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB,
+    DEFAULT_LOCALE_TAG, DisplaySettings, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
+    NAV_SCROLL_PERSIST_KEY, SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor,
+    SettingsModuleId, SettingsRegistry, SettingsSearchHit, SettingsSearchIndex, SettingsState,
+    SettingsStrings, SettingsViewState, apply_event,
 };
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use telemetry::{

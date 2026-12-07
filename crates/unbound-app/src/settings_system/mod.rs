@@ -1,0 +1,29 @@
+//! 模块化设置系统核心引擎。
+//!
+//! 将设置数据状态（[`state`]）、模块注册与扩展契约（[`module`]）、内置双语全局搜索
+//! （[`search`]）、强类型事件流与视图状态（[`event`]）以及内置本地化文案表（[`i18n`]）
+//! 组织为高内聚、零磁盘 I/O 的纯内存引擎，供设置渲染层与宿主应用直接组装复用。
+
+pub mod event;
+pub mod i18n;
+pub mod module;
+pub mod search;
+pub mod state;
+
+#[cfg(test)]
+mod tests;
+
+pub use event::{
+    CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, NAV_SCROLL_PERSIST_KEY, SettingsEvent,
+    SettingsViewState, apply_event,
+};
+pub use i18n::SettingsStrings;
+pub use module::{
+    BuiltinSettingsModule, LocaleOption, SettingsItemMeta, SettingsModuleDescriptor,
+    SettingsModuleId, SettingsRegistry,
+};
+pub use search::{SettingsSearchHit, SettingsSearchIndex};
+pub use state::{
+    AccentMode, AppearanceSettings, BackdropPreferenceKind, DEFAULT_FALLBACK_ACCENT_RGB,
+    DEFAULT_LOCALE_TAG, DisplaySettings, LanguageSettings, MAX_RECENT_ACCENT_COLORS, SettingsState,
+};
