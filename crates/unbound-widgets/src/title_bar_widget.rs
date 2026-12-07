@@ -396,7 +396,7 @@ mod tests {
 
         // 超窄宽度（副标题起点已越过右边界）下：副标题应完全隐藏，绝不挤入三键区。
         let ultra_narrow_desc =
-            TitleBarWidgetDesc::new(Rect::new(0.0, 0.0, 160.0, 36.0), "App", "Hidden");
+            TitleBarWidgetDesc::new(Rect::new(0.0, 0.0, 190.0, 36.0), "App", "Hidden");
         let ultra_narrow_out = emit_title_bar_widget_with_shaper(
             1,
             &ultra_narrow_desc,
