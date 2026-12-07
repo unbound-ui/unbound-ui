@@ -1541,14 +1541,8 @@ fn http_call(
     }
     stream.flush().map_err(|e| e.to_string())?;
 
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|e| format!("http read failed: {e}"))?;
-    let raw_str = String::from_utf8_lossy(&raw);
-    let (head, resp_body) = raw_str
-        .split_once("\r\n\r\n")
-        .ok_or_else(|| "malformed HTTP response".to_owned())?;
+    let (head, resp_body_bytes) = read_http_response(&mut stream)?;
+    let resp_body = String::from_utf8_lossy(&resp_body_bytes);
     let status = head
         .lines()
         .next()
@@ -1557,15 +1551,68 @@ fn http_call(
         .ok_or_else(|| "missing HTTP status code".to_owned())?;
 
     let parsed: Value =
-        serde_json::from_str(resp_body).unwrap_or_else(|_| json!({ "raw": resp_body }));
+        serde_json::from_str(&resp_body).unwrap_or_else(|_| json!({ "raw": resp_body }));
     if status >= 400 {
         let msg = parsed["error"]
             .as_str()
             .map(str::to_owned)
-            .unwrap_or_else(|| resp_body.to_owned());
+            .unwrap_or_else(|| resp_body.into_owned());
         return Err(CtlCallError::from(format!("HTTP {status}: {msg}")));
     }
     Ok(parsed)
+}
+
+/// 读取完整 HTTP 响应：先读取至 `\r\n\r\n` 响应头结束，若存在 `Content-Length`
+/// 则按精确字节数读取响应体，避免多余 EOF 往返与大响应截断；缺失时回退 `read_to_end`。
+fn read_http_response<R: Read>(stream: &mut R) -> Result<(String, Vec<u8>), String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) => return Err("malformed HTTP response".to_owned()),
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("http read failed: {e}")),
+        }
+    };
+
+    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let mut body = buf[header_end + 4..].to_vec();
+
+    let content_length = head.lines().skip(1).find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            value.trim().parse::<usize>().ok()
+        } else {
+            None
+        }
+    });
+
+    match content_length {
+        Some(expected_len) => match body.len().cmp(&expected_len) {
+            std::cmp::Ordering::Less => {
+                let already_read = body.len();
+                body.resize(expected_len, 0);
+                stream
+                    .read_exact(&mut body[already_read..])
+                    .map_err(|e| format!("http read failed: {e}"))?;
+            }
+            std::cmp::Ordering::Greater => {
+                body.truncate(expected_len);
+            }
+            std::cmp::Ordering::Equal => {}
+        },
+        None => {
+            stream
+                .read_to_end(&mut body)
+                .map_err(|e| format!("http read failed: {e}"))?;
+        }
+    }
+
+    Ok((head, body))
 }
 
 fn with_window_query(base: &str, window: Option<&str>) -> String {
@@ -2458,4 +2505,77 @@ fn print_usage() {
          \x20 devtools navigate [--open|--close] [--panel <elements|performance>] [--perf-view <timeline|memory-vram|frame-capture>] [--highlight-node <id>] [--highlight-primitive <idx>]\n\
          \x20 screenshot [--desktop] [<out.png>] | repro | mcp"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Cursor, Read};
+
+    use super::read_http_response;
+
+    /// 模拟带固定响应后立即报 OS 错误的流，用于验证带 Content-Length 时不再触发多余 EOF 读取。
+    struct FailAfterPayload {
+        payload: Vec<u8>,
+        offset: usize,
+        chunk_size: usize,
+    }
+
+    impl Read for FailAfterPayload {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.offset >= self.payload.len() {
+                return Err(io::Error::from_raw_os_error(233));
+            }
+            let remaining = self.payload.len() - self.offset;
+            let to_copy = remaining.min(self.chunk_size).min(buf.len());
+            buf[..to_copy].copy_from_slice(&self.payload[self.offset..self.offset + to_copy]);
+            self.offset += to_copy;
+            Ok(to_copy)
+        }
+    }
+
+    #[test]
+    fn read_http_response_exact_content_length_skips_eof_probe() {
+        let body = b"{\"ok\":true}";
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let mut payload = raw.into_bytes();
+        payload.extend_from_slice(body);
+
+        let mut reader = FailAfterPayload {
+            payload,
+            offset: 0,
+            chunk_size: 4096,
+        };
+        let (head, got_body) = read_http_response(&mut reader).expect("read with content-length");
+        assert!(head.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(got_body, body);
+    }
+
+    #[test]
+    fn read_http_response_large_chunked_body_by_content_length() {
+        let body: Vec<u8> = (0..(128 * 1024)).map(|i| b'a' + (i % 26) as u8).collect();
+        let raw = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", body.len());
+        let mut payload = raw.into_bytes();
+        payload.extend_from_slice(&body);
+
+        let mut reader = FailAfterPayload {
+            payload,
+            offset: 0,
+            chunk_size: 1024,
+        };
+        let (_head, got_body) = read_http_response(&mut reader).expect("read large response");
+        assert_eq!(got_body.len(), body.len());
+        assert_eq!(got_body, body);
+    }
+
+    #[test]
+    fn read_http_response_falls_back_to_eof_without_content_length() {
+        let raw = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"fallback\":1}";
+        let mut cursor = Cursor::new(raw.as_slice());
+        let (head, got_body) = read_http_response(&mut cursor).expect("fallback read_to_end");
+        assert!(head.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(got_body, b"{\"fallback\":1}");
+    }
 }
