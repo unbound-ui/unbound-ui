@@ -2491,6 +2491,7 @@ impl Application for StandaloneDemoApp {
     }
 
     fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+        let _ = self.poll_hub_sync();
         view.set_devtools_top_inset(TITLE_BAR_H);
         let viewport = (view.ctx.viewport.x.max(1.0), view.ctx.viewport.y.max(1.0));
         self.window_maximized = view.ctx.window_maximized;

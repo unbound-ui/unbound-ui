@@ -71,6 +71,7 @@ impl Application for ShowcaseWindowApp {
     ) -> EventOutcome {
         match self {
             Self::Gallery(app) => {
+                app.window_maximized = ctx.window_maximized;
                 let outcome = app.reduce(state, event, ctx);
                 // 仅在多窗口协调器托管的 `ShowcaseWindowApp` 路径下排空三键命令，
                 // 保持单测直接调用 `GalleryApp::take_window_command()` 的既有契约。
@@ -167,7 +168,6 @@ impl Application for GalleryApp {
         event: AppEvent,
         ctx: &mut AppContext,
     ) -> EventOutcome {
-        self.window_maximized = ctx.window_maximized;
         self.set_effective_scale(ctx.effective_scale());
         let prev_revision = self.state.revision;
         let prev_content = self.state.content_scroll;
