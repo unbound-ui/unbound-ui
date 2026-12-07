@@ -4974,13 +4974,12 @@ impl<'a> ViewBuilder<'a> {
             .map(|b| b.height)
             .filter(|&h| h > 0.0);
         let inherited = current_frame_height.unwrap_or_else(|| self.ctx.title_bar_height());
-        let resolved_height = height.unwrap_or_else(|| {
-            if inherited > 0.0 {
-                inherited
-            } else {
-                unbound_widgets::TITLE_BAR_HEIGHT
-            }
-        });
+        let fallback_height = if inherited > 0.0 {
+            inherited
+        } else {
+            unbound_widgets::TITLE_BAR_HEIGHT
+        };
+        let resolved_height = height.unwrap_or(fallback_height);
         let overlay_root = mix_key(unbound_widgets::TITLE_BAR_DRAG_ID, 0x4F56_4C59);
         let desc = unbound_widgets::TitleBarDesc::new("")
             .id(overlay_root)
@@ -27574,11 +27573,11 @@ mod tests {
                 _state: &mut Self::State,
                 _event: AppEvent,
                 _ctx: &mut AppContext,
-            ) -> DirtyFlags {
-                DirtyFlags::NONE
+            ) -> EventOutcome {
+                EventOutcome::IGNORED
             }
 
-            fn view(&self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
                 // 同 Z 序先后登记两个标题栏：后登记者（seq 更大）应胜出。
                 ui.register_title_bar_binding_with_meta(
                     0x9001, 0x9101, 0x9102, 0x9103, false, 100, 32.0,
@@ -27642,18 +27641,21 @@ mod tests {
                 _state: &mut Self::State,
                 _event: AppEvent,
                 _ctx: &mut AppContext,
-            ) -> DirtyFlags {
-                DirtyFlags::NONE
+            ) -> EventOutcome {
+                EventOutcome::IGNORED
             }
 
-            fn view(&self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-                ui.column(ui_key("root_col"), |col| {
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.column(ui_key!("root_col"), |col| {
                     col.title_bar_custom(
                         unbound_widgets::TitleBarDesc::new("Main Window")
                             .subtitle("Workspace")
                             .height_preset(unbound_widgets::TitleBarHeight::Tall),
                         TitleBarSlots::default().actions(|act| {
-                            act.button(ui_key("tb_action_btn"), unbound_widgets::ButtonDesc::new("Action"));
+                            act.button(
+                                ui_key!("tb_action_btn"),
+                                unbound_widgets::ButtonDesc::new(unbound_math::Rect::ZERO, "Action"),
+                            );
                         }),
                     );
                     if self.with_overlay {
@@ -27692,7 +27694,7 @@ mod tests {
         );
 
         let action_rect = rt
-            .widget_rect(ui_key("tb_action_btn"))
+            .widget_rect(ui_key!("tb_action_btn"))
             .expect("title bar action button must have a laid-out rect");
         let _ = rt.pointer_move(action_rect.center());
         let _ = rt.pointer_down(action_rect.center(), PointerButton::Right);
