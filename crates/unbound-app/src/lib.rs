@@ -15659,7 +15659,7 @@ impl<A: Application> AppRuntime<A> {
     /// 为标题栏非空紧缩插槽发射低优先级吸收热区（独立栈帧以减轻 `layout_pending` 栈占用）。
     #[inline(never)]
     fn emit_title_bar_slot_shield_hit(
-        collector: &mut FrameCollector,
+        collector: &mut unbound_widgets::SceneCollector,
         key: u64,
         rect: unbound_math::Rect,
     ) {
