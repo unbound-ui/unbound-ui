@@ -5708,16 +5708,17 @@ impl<'a> ViewBuilder<'a> {
         } else {
             input_key
         };
+        let stored_text = self
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::TextEditState>(effective_input_key)
+            .map(|st| st.text().to_owned());
         let effective_text = if self.ctx.focused == Some(effective_input_key) {
-            self.ctx
-                .text_input_value(effective_input_key)
-                .unwrap_or_else(|| desc.value.clone())
+            stored_text.unwrap_or_else(|| desc.value.clone())
         } else if !desc.value.is_empty() {
             desc.value.clone()
         } else {
-            self.ctx
-                .text_input_value(effective_input_key)
-                .unwrap_or_default()
+            stored_text.unwrap_or_default()
         };
 
         let (validation, message) = desc.effective_validation(&effective_text);
@@ -5753,9 +5754,9 @@ impl<'a> ViewBuilder<'a> {
 
             if let Some(msg) = message {
                 let tone = match validation {
-                    unbound_widgets::ValidationState::Error => unbound_theme::Token::ERROR,
-                    unbound_widgets::ValidationState::Warning => unbound_theme::Token::WARNING,
-                    unbound_widgets::ValidationState::None => unbound_theme::Token::TEXT_SECONDARY,
+                    ValidationState::Error => unbound_theme::Token::ERROR,
+                    ValidationState::Warning => unbound_theme::Token::WARNING,
+                    ValidationState::None => unbound_theme::Token::TEXT_SECONDARY,
                 };
                 col.text_inline(helper_key, msg, TextStyle::sized(12.0), tone);
             }

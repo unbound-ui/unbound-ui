@@ -1517,7 +1517,7 @@ mod tests {
         for variant in variants {
             let d = desc().with_variant(variant);
             assert_eq!(d.shadow, 0.0, "{variant:?} default shadow must be 0.0");
-            let out = emit_button(1, &d, ControlState::default());
+            let out = emit_button(1, &d, ControlState::default(), &mut []);
             let shadow_prim = out
                 .primitives
                 .iter()

@@ -1924,7 +1924,7 @@ mod tests {
     fn focus_underline_spans_full_width_and_clips_to_input_rounded_corners() {
         let d = desc();
         let edit = TextEditState::with_text("hello");
-        let visual = TextVisual::empty(d.text_origin());
+        let visual = TextInputVisual::default();
         let focused = ControlState {
             focused: true,
             ..Default::default()
