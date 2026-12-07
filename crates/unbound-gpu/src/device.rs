@@ -2551,9 +2551,24 @@ impl Gpu {
         }
     }
 
+    /// 阻塞等待图形/呈现队列空闲（持队列互斥锁以满足 Vulkan 外部同步约束）。
+    ///
+    /// 用于多窗口共享设备上单窗销毁交换链与信号量前的最小作用域同步：
+    /// 既确保 `vkQueuePresentKHR` 对 `render_finished` 信号量与 `VkSwapchainKHR`
+    /// 的队列引用全部退役（避免 `VUID-vkDestroySemaphore-semaphore-05149` 与
+    /// `VUID-vkDestroySwapchainKHR-swapchain-01282`），又避免阻塞专用传输队列。
+    pub fn wait_graphics_queue_idle(&self) {
+        let _queue_guard = self.lock_graphics_queue();
+        // SAFETY: 持 `graphics_queue_lock` 满足 `vkQueueWaitIdle` 的队列外部同步要求。
+        unsafe {
+            let _ = self.device.queue_wait_idle(self.graphics_queue);
+        }
+    }
+
     /// 阻塞等待整个设备空闲。
     pub fn wait_idle(&self) {
-        // SAFETY: 设备存活且无外部约束。
+        let _queue_guard = self.lock_graphics_queue();
+        // SAFETY: 设备存活且已持图形队列互斥锁满足队列外部同步约束。
         unsafe {
             let _ = self.device.device_wait_idle();
         }
@@ -3285,5 +3300,15 @@ mod tests {
             no_ext.remaining_budget_bytes(),
             (4 * 1024 * 1024 * 1024) - 4096
         );
+    }
+
+    #[test]
+    fn wait_graphics_queue_idle_succeeds_on_headless_device() {
+        let _guard = gpu_test_guard();
+        let Some(gpu) = test_device() else {
+            return;
+        };
+        gpu.wait_graphics_queue_idle();
+        gpu.destroy();
     }
 }
