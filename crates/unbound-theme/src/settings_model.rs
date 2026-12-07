@@ -1,0 +1,615 @@
+//! 主题偏好、背景个性化、字体排版与动效设置模型。
+//!
+//! 本模块定义面向应用设置页与持久化层的纯数据模型与解析函数，不引入任何磁盘 I/O 或平台 API：
+//! - [`ThemePreference`]：三态主题偏好（跟随系统 / 浅色 / 深色）与高对比度模式；
+//! - [`WIN11_ACCENT_PALETTE`] 与 [`WIN11_SOLID_BACKGROUND_PALETTE`]：Windows 11 标准色板常量；
+//! - [`BackgroundMode`]、[`BackgroundFit`]、[`BackgroundSettings`] 与 [`compute_readability_scrim`]：
+//!   自定义背景图、纯色背景、幻灯片轮播及 WCAG 前景可读性薄纱计算；
+//! - [`FontSettings`]：UI 与等宽字体族覆写及字号缩放因子；
+//! - [`ReducedMotionMode`] 与 [`MotionSettings`]：动效速度、减弱动态效果与平滑滚动偏好。
+
+use serde::{Deserialize, Serialize};
+use unbound_math::color::Color;
+
+use crate::ThemeKind;
+
+/// 最近使用背景图列表的最大保留条数。
+pub const MAX_RECENT_PICTURES: usize = 6;
+
+/// 纯色背景默认颜色（Win11 深色中性底 `#202020`）。
+pub const DEFAULT_SOLID_BACKGROUND_COLOR: u32 = 0x20_2020;
+
+/// 幻灯片背景默认切换间隔（30 分钟 = 1800 秒）。
+pub const DEFAULT_SLIDESHOW_INTERVAL_SECS: u64 = 1800;
+
+/// 背景可读性薄纱默认强度。
+pub const DEFAULT_BACKGROUND_SCRIM_STRENGTH: f32 = 0.55;
+
+/// 字体缩放因子允许的最小值（75%）。
+pub const MIN_FONT_SCALE: f32 = 0.75;
+
+/// 字体缩放因子允许的最大值（200%）。
+pub const MAX_FONT_SCALE: f32 = 2.0;
+
+/// 动效速度倍率允许的最大值（200%）。
+pub const MAX_ANIMATION_SPEED: f32 = 2.0;
+
+/// Windows 11「个性化 → 颜色 → Windows 颜色」标准 48 色强调色调色板（6 行 × 8 列，`0xRRGGBB`）。
+pub const WIN11_ACCENT_PALETTE: [u32; 48] = [
+    // 第 1 行：黄 / 橙 / 砖红
+    0xFF_B900, 0xFF_8C00, 0xF7_630C, 0xCA_5010, 0xDA_3B01, 0xEF_6950, 0xD1_3438, 0xFF_4343,
+    // 第 2 行：红 / 粉 / 紫红
+    0xE7_4856, 0xE8_1123, 0xEA_005E, 0xC3_0052, 0xE3_008C, 0xBF_0077, 0xC2_39B3, 0x9A_0089,
+    // 第 3 行：经典蓝 / 紫罗兰
+    0x00_78D7, 0x00_63B1, 0x8E_8CD8, 0x6B_69D6, 0x87_64B8, 0x74_4DA9, 0xB1_46C2, 0x88_1798,
+    // 第 4 行：青蓝 / 薄荷 / 翠绿
+    0x00_99BC, 0x2D_7D9A, 0x00_B7C3, 0x03_8387, 0x00_B294, 0x01_8574, 0x00_CC6A, 0x10_893E,
+    // 第 5 行：中性暖灰 / 岩灰 / 森林绿
+    0x7A_7574, 0x5D_5A58, 0x68_768A, 0x51_5C6B, 0x56_7C73, 0x48_6860, 0x49_8205, 0x10_7C10,
+    // 第 6 行：深灰 / 蓝灰 / 橄榄棕
+    0x76_7676, 0x4C_4A48, 0x69_797E, 0x4A_5459, 0x64_7C64, 0x52_5E54, 0x84_7545, 0x7E_735F,
+];
+
+/// Windows 11「个性化 → 背景 → 纯色」标准 24 色背景调色板（3 行 × 8 列，`0xRRGGBB`）。
+pub const WIN11_SOLID_BACKGROUND_PALETTE: [u32; 24] = [
+    // 第 1 行：深中性 / 蓝 / 青 / 绿
+    0x20_2020, 0x00_0000, 0x1F_3A5F, 0x00_63B1, 0x00_78D4, 0x00_99BC, 0x03_8387, 0x10_7C10,
+    // 第 2 行：黄 / 橙 / 红 / 紫
+    0xFF_B900, 0xFF_8C00, 0xD1_3438, 0xE8_1123, 0xC3_0052, 0x9A_0089, 0x74_4DA9, 0x6B_69D6,
+    // 第 3 行：低饱和灰 / 蓝灰 / 浅中性
+    0x4C_4A48, 0x5D_5A58, 0x76_7676, 0x68_768A, 0x4A_5459, 0x52_5E54, 0x7E_735F, 0xF3_F3F3,
+];
+
+/// 应用主题偏好（支持三态切换与高对比度模式）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ThemePreference {
+    /// 跟随操作系统深浅色模式（默认）。
+    #[default]
+    System,
+    /// 强制浅色主题。
+    Light,
+    /// 强制深色主题。
+    Dark,
+    /// 强制高对比度无障碍主题。
+    HighContrast,
+}
+
+impl ThemePreference {
+    /// 结合当前操作系统是否处于深色模式，解析实际生效的 [`ThemeKind`]。
+    #[must_use]
+    pub const fn resolve(self, system_dark: bool) -> ThemeKind {
+        match self {
+            Self::System => {
+                if system_dark {
+                    ThemeKind::Dark
+                } else {
+                    ThemeKind::Light
+                }
+            }
+            Self::Light => ThemeKind::Light,
+            Self::Dark => ThemeKind::Dark,
+            Self::HighContrast => ThemeKind::HighContrast,
+        }
+    }
+
+    /// 按标准三态顺序循环切换：`Light -> Dark -> System -> Light`；
+    /// 若当前处于 `HighContrast`，则返回 `Light`。
+    #[must_use]
+    pub const fn cycle_three_state(self) -> Self {
+        match self {
+            Self::Light => Self::Dark,
+            Self::Dark => Self::System,
+            Self::System | Self::HighContrast => Self::Light,
+        }
+    }
+
+    /// 是否处于跟随操作系统深浅色模式状态。
+    #[must_use]
+    pub const fn is_follow_system(self) -> bool {
+        matches!(self, Self::System)
+    }
+}
+
+/// 窗口背景个性化模式。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum BackgroundMode {
+    /// 跟随操作系统桌面与后景材质（默认）。
+    #[default]
+    FollowDesktop,
+    /// 使用单张自定义图片作为背景。
+    Picture,
+    /// 使用纯色背景。
+    SolidColor,
+    /// 从指定目录定时轮播幻灯片图片。
+    Slideshow,
+}
+
+/// 背景图片的铺放适应方式（对齐 Windows 11 壁纸契合模式）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum BackgroundFit {
+    /// 等比缩放填满视口，超出部分裁剪（默认）。
+    #[default]
+    Fill,
+    /// 等比缩放完整显示图片，留边补底色。
+    Fit,
+    /// 拉伸填满视口（不保持宽高比）。
+    Stretch,
+    /// 按原始比例平铺重复。
+    Tile,
+    /// 居中按原始比例显示。
+    Center,
+    /// 跨多显示器扩展铺展。
+    Span,
+}
+
+/// 窗口背景个性化配置。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackgroundSettings {
+    /// 背景呈现模式。
+    pub mode: BackgroundMode,
+    /// 单图模式下的图片路径。
+    pub picture_path: Option<String>,
+    /// 最近使用过的图片路径列表（最新在前，最多保留 6 条）。
+    pub recent_pictures: Vec<String>,
+    /// 纯色模式下的 RGB 十六进制色值（`0xRRGGBB`，默认 `0x202020`）。
+    pub solid_color: u32,
+    /// 幻灯片模式下的图片目录路径。
+    pub slideshow_folder: Option<String>,
+    /// 幻灯片切换间隔（秒，默认 `1800` 即 30 分钟）。
+    pub slideshow_interval_secs: u64,
+    /// 幻灯片是否随机乱序播放（默认 `false`）。
+    pub slideshow_shuffle: bool,
+    /// 背景图片铺放适应方式。
+    pub fit: BackgroundFit,
+    /// 背景层不透明度（`0.0..=1.0`，默认 `1.0`）。
+    pub opacity: f32,
+    /// 叠加在自定义背景上的可读性保护薄纱强度（`0.0..=1.0`，默认 `0.55`）。
+    pub scrim_strength: f32,
+}
+
+impl Default for BackgroundSettings {
+    fn default() -> Self {
+        Self {
+            mode: BackgroundMode::FollowDesktop,
+            picture_path: None,
+            recent_pictures: Vec::new(),
+            solid_color: DEFAULT_SOLID_BACKGROUND_COLOR,
+            slideshow_folder: None,
+            slideshow_interval_secs: DEFAULT_SLIDESHOW_INTERVAL_SECS,
+            slideshow_shuffle: false,
+            fit: BackgroundFit::Fill,
+            opacity: 1.0,
+            scrim_strength: DEFAULT_BACKGROUND_SCRIM_STRENGTH,
+        }
+    }
+}
+
+impl BackgroundSettings {
+    /// 将新图片路径前置加入最近列表，自动去重并裁剪至最多 [`MAX_RECENT_PICTURES`]（6）条；
+    /// 空白路径将被静默忽略。
+    pub fn push_recent_picture(&mut self, path: String) {
+        if path.trim().is_empty() {
+            return;
+        }
+        self.recent_pictures.retain(|existing| existing != &path);
+        self.recent_pictures.insert(0, path);
+        self.recent_pictures.truncate(MAX_RECENT_PICTURES);
+    }
+
+    /// 返回钳制在 `[0.0, 1.0]` 区间内的背景不透明度（非有限值回退为 `1.0`）。
+    #[must_use]
+    pub fn clamped_opacity(&self) -> f32 {
+        if self.opacity.is_finite() {
+            self.opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// 返回钳制在 `[0.0, 1.0]` 区间内的可读性薄纱强度（非有限值回退为默认值）。
+    #[must_use]
+    pub fn clamped_scrim_strength(&self) -> f32 {
+        if self.scrim_strength.is_finite() {
+            self.scrim_strength.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_BACKGROUND_SCRIM_STRENGTH
+        }
+    }
+}
+
+/// 根据当前主题模式、透明效果开关与薄纱强度，计算叠加在自定义背景图上的保护薄纱颜色与不透明度，
+/// 以在云母/亚克力或复杂壁纸场景下维持前景文字的 WCAG 可读性。
+///
+/// 返回的 `(color, alpha)` 中 `color.a` 与 `alpha` 保持一致。
+#[must_use]
+pub fn compute_readability_scrim(
+    kind: ThemeKind,
+    transparency_enabled: bool,
+    scrim_strength: f32,
+) -> (Color, f32) {
+    let strength = if scrim_strength.is_finite() {
+        scrim_strength.clamp(0.0, 1.0)
+    } else {
+        DEFAULT_BACKGROUND_SCRIM_STRENGTH
+    };
+
+    let (base, alpha) = match kind {
+        ThemeKind::Dark => {
+            let base = Color::from_srgb8(32, 32, 32, 255);
+            let alpha = if transparency_enabled {
+                0.25 + 0.67 * strength
+            } else {
+                1.0
+            };
+            (base, alpha)
+        }
+        ThemeKind::Light => {
+            let base = Color::from_srgb8(243, 243, 243, 255);
+            let alpha = if transparency_enabled {
+                0.35 + 0.59 * strength
+            } else {
+                1.0
+            };
+            (base, alpha)
+        }
+        ThemeKind::HighContrast => {
+            let base = Color::BLACK;
+            let alpha = if transparency_enabled {
+                0.88 + 0.10 * strength
+            } else {
+                1.0
+            };
+            (base, alpha)
+        }
+    };
+
+    (base.with_alpha(alpha), alpha)
+}
+
+/// 字体与排版偏好配置。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FontSettings {
+    /// 界面主字体族名（`None` 表示跟随系统默认字体）。
+    pub ui_font_family: Option<String>,
+    /// 等宽代码字体族名（`None` 表示跟随系统默认等宽字体）。
+    pub mono_font_family: Option<String>,
+    /// 全局文字缩放倍率（有效范围 `0.75..=2.0`，默认 `1.0`）。
+    pub font_scale: f32,
+}
+
+impl Default for FontSettings {
+    fn default() -> Self {
+        Self {
+            ui_font_family: None,
+            mono_font_family: None,
+            font_scale: 1.0,
+        }
+    }
+}
+
+impl FontSettings {
+    /// 返回钳制在 `[0.75, 2.0]` 范围内的字体缩放倍率（非有限值回退为 `1.0`）。
+    #[must_use]
+    pub fn clamped_scale(&self) -> f32 {
+        if self.font_scale.is_finite() {
+            self.font_scale.clamp(MIN_FONT_SCALE, MAX_FONT_SCALE)
+        } else {
+            1.0
+        }
+    }
+}
+
+/// 减弱动态效果策略。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ReducedMotionMode {
+    /// 跟随操作系统无障碍「减弱动画」开关（默认）。
+    #[default]
+    FollowSystem,
+    /// 始终开启减弱动态效果（关闭过渡与非必要动画）。
+    AlwaysOn,
+    /// 始终允许完整动画效果（忽略系统开关）。
+    AlwaysOff,
+}
+
+/// 动效与滚动偏好配置。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MotionSettings {
+    /// 动画速度倍率（`0.0` 表示关闭动画；常用档位 `0.5`、`1.0`、`1.5`、`2.0`，默认 `1.0`）。
+    pub animation_speed: f32,
+    /// 减弱动态效果策略。
+    pub reduced_motion: ReducedMotionMode,
+    /// 是否启用平滑滚动（默认 `true`）。
+    pub smooth_scrolling: bool,
+}
+
+impl Default for MotionSettings {
+    fn default() -> Self {
+        Self {
+            animation_speed: 1.0,
+            reduced_motion: ReducedMotionMode::FollowSystem,
+            smooth_scrolling: true,
+        }
+    }
+}
+
+impl MotionSettings {
+    /// 结合操作系统减弱动态效果标志，解析实际是否应启用减弱动态效果。
+    #[must_use]
+    pub const fn effective_reduced_motion(&self, os_reduced_motion: bool) -> bool {
+        match self.reduced_motion {
+            ReducedMotionMode::FollowSystem => os_reduced_motion,
+            ReducedMotionMode::AlwaysOn => true,
+            ReducedMotionMode::AlwaysOff => false,
+        }
+    }
+
+    /// 结合操作系统减弱动态效果标志，计算实际生效的动画速度倍率。
+    ///
+    /// 若有效减弱动态效果为 `true`，恒返回 `0.0`；否则将 `animation_speed` 钳制至 `[0.0, 2.0]`
+    /// （非有限值回退为 `1.0`）。
+    #[must_use]
+    pub fn effective_speed_scale(&self, os_reduced_motion: bool) -> f32 {
+        if self.effective_reduced_motion(os_reduced_motion) {
+            return 0.0;
+        }
+        if self.animation_speed.is_finite() {
+            self.animation_speed.clamp(0.0, MAX_ANIMATION_SPEED)
+        } else {
+            1.0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ThemeKind;
+    use crate::settings_model::{
+        BackgroundFit, BackgroundMode, BackgroundSettings, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
+        DEFAULT_SLIDESHOW_INTERVAL_SECS, DEFAULT_SOLID_BACKGROUND_COLOR, FontSettings,
+        MAX_FONT_SCALE, MAX_RECENT_PICTURES, MIN_FONT_SCALE, MotionSettings, ReducedMotionMode,
+        ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
+        compute_readability_scrim,
+    };
+
+    #[test]
+    fn theme_preference_resolve_and_cycle_three_state() {
+        assert_eq!(ThemePreference::default(), ThemePreference::System);
+        assert!(ThemePreference::System.is_follow_system());
+        assert!(!ThemePreference::Light.is_follow_system());
+        assert!(!ThemePreference::Dark.is_follow_system());
+        assert!(!ThemePreference::HighContrast.is_follow_system());
+
+        assert_eq!(ThemePreference::System.resolve(false), ThemeKind::Light);
+        assert_eq!(ThemePreference::System.resolve(true), ThemeKind::Dark);
+        assert_eq!(ThemePreference::Light.resolve(true), ThemeKind::Light);
+        assert_eq!(ThemePreference::Dark.resolve(false), ThemeKind::Dark);
+        assert_eq!(
+            ThemePreference::HighContrast.resolve(false),
+            ThemeKind::HighContrast
+        );
+        assert_eq!(
+            ThemePreference::HighContrast.resolve(true),
+            ThemeKind::HighContrast
+        );
+
+        assert_eq!(
+            ThemePreference::Light.cycle_three_state(),
+            ThemePreference::Dark
+        );
+        assert_eq!(
+            ThemePreference::Dark.cycle_three_state(),
+            ThemePreference::System
+        );
+        assert_eq!(
+            ThemePreference::System.cycle_three_state(),
+            ThemePreference::Light
+        );
+        assert_eq!(
+            ThemePreference::HighContrast.cycle_three_state(),
+            ThemePreference::Light
+        );
+    }
+
+    #[test]
+    fn win11_palettes_have_valid_24bit_rgb_entries() {
+        assert_eq!(WIN11_ACCENT_PALETTE.len(), 48);
+        assert_eq!(WIN11_SOLID_BACKGROUND_PALETTE.len(), 24);
+        assert!(WIN11_ACCENT_PALETTE.iter().all(|&c| c <= 0xFF_FFFF));
+        assert!(
+            WIN11_SOLID_BACKGROUND_PALETTE
+                .iter()
+                .all(|&c| c <= 0xFF_FFFF)
+        );
+        assert_eq!(
+            WIN11_SOLID_BACKGROUND_PALETTE[0],
+            DEFAULT_SOLID_BACKGROUND_COLOR
+        );
+    }
+
+    #[test]
+    fn recent_pictures_dedup_prepend_and_truncate() {
+        let mut bg = BackgroundSettings::default();
+        assert_eq!(bg.mode, BackgroundMode::FollowDesktop);
+        assert_eq!(bg.fit, BackgroundFit::Fill);
+        assert_eq!(bg.solid_color, DEFAULT_SOLID_BACKGROUND_COLOR);
+        assert_eq!(bg.slideshow_interval_secs, DEFAULT_SLIDESHOW_INTERVAL_SECS);
+        assert!(!bg.slideshow_shuffle);
+        assert!((bg.opacity - 1.0).abs() < 1e-6);
+        assert!((bg.scrim_strength - DEFAULT_BACKGROUND_SCRIM_STRENGTH).abs() < 1e-6);
+
+        // 空白路径应被忽略。
+        bg.push_recent_picture("   ".to_string());
+        assert!(bg.recent_pictures.is_empty());
+
+        for idx in 1..=8 {
+            bg.push_recent_picture(format!("wall_{idx}.png"));
+        }
+        assert_eq!(bg.recent_pictures.len(), MAX_RECENT_PICTURES);
+        assert_eq!(
+            bg.recent_pictures,
+            vec![
+                "wall_8.png",
+                "wall_7.png",
+                "wall_6.png",
+                "wall_5.png",
+                "wall_4.png",
+                "wall_3.png",
+            ]
+        );
+
+        // 重复路径应去重并提到首位。
+        bg.push_recent_picture("wall_5.png".to_string());
+        assert_eq!(bg.recent_pictures.len(), MAX_RECENT_PICTURES);
+        assert_eq!(bg.recent_pictures[0], "wall_5.png");
+        assert_eq!(
+            bg.recent_pictures
+                .iter()
+                .filter(|p| p.as_str() == "wall_5.png")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn readability_scrim_respects_theme_transparency_and_bounds() {
+        let (dark_opaque, dark_opaque_a) = compute_readability_scrim(ThemeKind::Dark, false, 0.0);
+        assert!((dark_opaque_a - 1.0).abs() < 1e-6);
+        assert!((dark_opaque.a - 1.0).abs() < 1e-6);
+
+        let (light_opaque, light_opaque_a) =
+            compute_readability_scrim(ThemeKind::Light, false, 0.2);
+        assert!((light_opaque_a - 1.0).abs() < 1e-6);
+        assert!((light_opaque.a - 1.0).abs() < 1e-6);
+        assert!(light_opaque.luminance() > dark_opaque.luminance());
+
+        let (_, dark_low) = compute_readability_scrim(ThemeKind::Dark, true, -0.5);
+        let (_, dark_mid) = compute_readability_scrim(ThemeKind::Dark, true, 0.55);
+        let (_, dark_high) = compute_readability_scrim(ThemeKind::Dark, true, 1.5);
+        assert!(dark_low > 0.0 && dark_low < dark_mid && dark_mid < dark_high && dark_high <= 1.0);
+
+        let (_, dark_nan) = compute_readability_scrim(ThemeKind::Dark, true, f32::NAN);
+        assert!((dark_nan - dark_mid).abs() < 1e-6);
+
+        let (_, hc_low) = compute_readability_scrim(ThemeKind::HighContrast, true, 0.0);
+        assert!(hc_low >= 0.85);
+    }
+
+    #[test]
+    fn font_settings_clamps_scale_and_handles_non_finite() {
+        let def = FontSettings::default();
+        assert!((def.clamped_scale() - 1.0).abs() < 1e-6);
+
+        let small = FontSettings {
+            font_scale: 0.1,
+            ..FontSettings::default()
+        };
+        assert!((small.clamped_scale() - MIN_FONT_SCALE).abs() < 1e-6);
+
+        let large = FontSettings {
+            font_scale: 5.0,
+            ..FontSettings::default()
+        };
+        assert!((large.clamped_scale() - MAX_FONT_SCALE).abs() < 1e-6);
+
+        let nan = FontSettings {
+            font_scale: f32::NAN,
+            ..FontSettings::default()
+        };
+        assert!((nan.clamped_scale() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn motion_settings_resolves_reduced_motion_and_speed_scale() {
+        let mut motion = MotionSettings::default();
+        assert!(motion.smooth_scrolling);
+        assert!(!motion.effective_reduced_motion(false));
+        assert!(motion.effective_reduced_motion(true));
+        assert!((motion.effective_speed_scale(false) - 1.0).abs() < 1e-6);
+        assert!((motion.effective_speed_scale(true) - 0.0).abs() < 1e-6);
+
+        motion.reduced_motion = ReducedMotionMode::AlwaysOn;
+        assert!(motion.effective_reduced_motion(false));
+        assert!((motion.effective_speed_scale(false) - 0.0).abs() < 1e-6);
+
+        motion.reduced_motion = ReducedMotionMode::AlwaysOff;
+        motion.animation_speed = 1.5;
+        assert!(!motion.effective_reduced_motion(true));
+        assert!((motion.effective_speed_scale(true) - 1.5).abs() < 1e-6);
+
+        motion.animation_speed = 9.0;
+        assert!((motion.effective_speed_scale(false) - 2.0).abs() < 1e-6);
+
+        motion.animation_speed = f32::INFINITY;
+        assert!((motion.effective_speed_scale(false) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn settings_models_round_trip_json() {
+        let pref = ThemePreference::Dark;
+        let pref_json = match serde_json::to_string(&pref) {
+            Ok(s) => s,
+            Err(err) => panic!("failed to serialize ThemePreference: {err}"),
+        };
+        let pref_back: ThemePreference = match serde_json::from_str(&pref_json) {
+            Ok(v) => v,
+            Err(err) => panic!("failed to deserialize ThemePreference: {err}"),
+        };
+        assert_eq!(pref_back, pref);
+
+        let mut bg = BackgroundSettings {
+            mode: BackgroundMode::Picture,
+            picture_path: Some("C:/Wallpapers/hero.png".to_string()),
+            solid_color: 0x00_78D4,
+            slideshow_folder: Some("C:/Wallpapers".to_string()),
+            slideshow_interval_secs: 600,
+            slideshow_shuffle: true,
+            fit: BackgroundFit::Fit,
+            opacity: 0.85,
+            scrim_strength: 0.4,
+            recent_pictures: Vec::new(),
+        };
+        bg.push_recent_picture("C:/Wallpapers/hero.png".to_string());
+        let bg_json = match serde_json::to_string(&bg) {
+            Ok(s) => s,
+            Err(err) => panic!("failed to serialize BackgroundSettings: {err}"),
+        };
+        let bg_back: BackgroundSettings = match serde_json::from_str(&bg_json) {
+            Ok(v) => v,
+            Err(err) => panic!("failed to deserialize BackgroundSettings: {err}"),
+        };
+        assert_eq!(bg_back, bg);
+
+        let font = FontSettings {
+            ui_font_family: Some("Segoe UI Variable".to_string()),
+            mono_font_family: Some("Cascadia Code".to_string()),
+            font_scale: 1.25,
+        };
+        let font_json = match serde_json::to_string(&font) {
+            Ok(s) => s,
+            Err(err) => panic!("failed to serialize FontSettings: {err}"),
+        };
+        let font_back: FontSettings = match serde_json::from_str(&font_json) {
+            Ok(v) => v,
+            Err(err) => panic!("failed to deserialize FontSettings: {err}"),
+        };
+        assert_eq!(font_back, font);
+
+        let motion = MotionSettings {
+            animation_speed: 0.5,
+            reduced_motion: ReducedMotionMode::AlwaysOff,
+            smooth_scrolling: false,
+        };
+        let motion_json = match serde_json::to_string(&motion) {
+            Ok(s) => s,
+            Err(err) => panic!("failed to serialize MotionSettings: {err}"),
+        };
+        let motion_back: MotionSettings = match serde_json::from_str(&motion_json) {
+            Ok(v) => v,
+            Err(err) => panic!("failed to deserialize MotionSettings: {err}"),
+        };
+        assert_eq!(motion_back, motion);
+    }
+}

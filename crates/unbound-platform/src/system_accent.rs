@@ -29,22 +29,21 @@ pub const fn decode_argb_colorization(argb: u32) -> [u8; 4] {
     [r, g, b, 255]
 }
 
-/// 尝试读取当前操作系统的主题强调色（线性 RGBA）。
+/// 尝试读取当前操作系统的主题强调色（sRGB8 RGBA：`[r, g, b, a]`）。
 ///
 /// - Windows：读取 `HKCU\Software\Microsoft\Windows\DWM` 下的 `AccentColor`，
 ///   若不可用则回退读取 `ColorizationColor`；若值为 `0` 或读取失败返回 `None`。
-/// - 非 Windows：恒返回 `None`（调用方可使用 [`system_accent_color`] 获取默认回退色）。
+/// - Linux：读取 `xdg-desktop-portal` 缓存的 `org.freedesktop.appearance.accent-color`。
+/// - 其他平台：返回 `None`。
 #[must_use]
-pub fn read_system_accent_color() -> Option<Color> {
+pub fn read_system_accent_srgb8() -> Option<[u8; 4]> {
     #[cfg(windows)]
     {
-        win32::read_dwm_accent_srgb8().map(|[r, g, b, a]| Color::from_srgb8(r, g, b, a))
+        win32::read_dwm_accent_srgb8()
     }
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     {
-        crate::linux_dbus::cached_appearance()
-            .accent_srgb8
-            .map(|[r, g, b, a]| Color::from_srgb8(r, g, b, a))
+        crate::linux_dbus::cached_appearance().accent_srgb8
     }
     #[cfg(not(any(
         windows,
@@ -53,6 +52,17 @@ pub fn read_system_accent_color() -> Option<Color> {
     {
         None
     }
+}
+
+/// 尝试读取当前操作系统的主题强调色（线性 RGBA）。
+///
+/// - Windows：读取 `HKCU\Software\Microsoft\Windows\DWM` 下的 `AccentColor`，
+///   若不可用则回退读取 `ColorizationColor`；若值为 `0` 或读取失败返回 `None`。
+/// - Linux：读取 `xdg-desktop-portal` 缓存的强调色。
+/// - 其他平台：恒返回 `None`（调用方可使用 [`system_accent_color`] 获取默认回退色）。
+#[must_use]
+pub fn read_system_accent_color() -> Option<Color> {
+    read_system_accent_srgb8().map(|[r, g, b, a]| Color::from_srgb8(r, g, b, a))
 }
 
 /// 返回当前系统主题强调色；在非 Windows 平台或读取失败时返回合理暗色主题默认回退色。

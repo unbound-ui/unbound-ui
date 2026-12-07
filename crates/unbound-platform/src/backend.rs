@@ -839,6 +839,9 @@ mod win32 {
         }
     }
 
+    /// Win32 `SPI_SETDESKWALLPAPER` 常量值，用于识别桌面壁纸变更广播。
+    const SPI_SETDESKWALLPAPER_PARAM: usize = 0x0014;
+
     fn is_system_dark_mode() -> bool {
         let mut data: u32 = 1;
         let mut size = core::mem::size_of::<u32>() as u32;
@@ -854,6 +857,26 @@ mod win32 {
             )
         };
         status.is_ok() && data == 0
+    }
+
+    /// 安全解码 `WM_SETTINGCHANGE` 的 `lparam` 宽字符串参数（限制最大长度防止越界扫描）。
+    fn read_setting_change_area(lparam: LPARAM) -> Option<String> {
+        if lparam.0 == 0 {
+            return None;
+        }
+        let ptr = lparam.0 as *const u16;
+        let mut len = 0usize;
+        const MAX_LEN: usize = 128;
+        // SAFETY: `WM_SETTINGCHANGE` 非零 `lparam` 由系统保证指向 NUL 结尾的 UTF-16 字符串。
+        while len < MAX_LEN {
+            let ch = unsafe { *ptr.add(len) };
+            if ch == 0 {
+                break;
+            }
+            len += 1;
+        }
+        let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+        Some(String::from_utf16_lossy(slice))
     }
 
     /// 使用与当前线程消息队列同步的 `GetKeyState` 读取修饰键状态（严禁使用竞态的 `GetAsyncKeyState`）。
@@ -1090,6 +1113,12 @@ mod win32 {
         tracking_leave: std::cell::Cell<bool>,
         minimized: std::cell::Cell<bool>,
         last_modifiers: std::cell::Cell<Modifiers>,
+        /// 缓存的系统深色模式状态，用于 `WM_SETTINGCHANGE` 去重防抖。
+        last_system_dark: std::cell::Cell<Option<bool>>,
+        /// 缓存的系统透明效果开关，用于 `WM_SETTINGCHANGE` 去重防抖。
+        last_system_transparency: std::cell::Cell<Option<bool>>,
+        /// 缓存的系统强调色（sRGB8 RGBA），用于 `WM_SETTINGCHANGE` 去重防抖。
+        last_system_accent: std::cell::Cell<Option<[u8; 4]>>,
         is_ghost: bool,
         mouse_down_inside: std::cell::Cell<bool>,
         releasing_capture: std::cell::Cell<bool>,
@@ -1462,9 +1491,41 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_SETTINGCHANGE => {
-                data.events.borrow_mut().push(PlatformEvent::ThemeChanged {
-                    dark: is_system_dark_mode(),
-                });
+                let area = read_setting_change_area(lparam);
+                let is_wallpaper = wparam.0 == SPI_SETDESKWALLPAPER_PARAM
+                    || area
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("Wallpaper"));
+                let check_appearance = area.is_none()
+                    || area.as_deref().is_some_and(|s| {
+                        s.eq_ignore_ascii_case("ImmersiveColorSet")
+                            || s.eq_ignore_ascii_case("Policy")
+                            || s.eq_ignore_ascii_case("Desktop")
+                    });
+                let mut events = data.events.borrow_mut();
+                if is_wallpaper {
+                    events.push(PlatformEvent::WallpaperChanged);
+                }
+                if check_appearance {
+                    let dark = is_system_dark_mode();
+                    if data.last_system_dark.get() != Some(dark) {
+                        data.last_system_dark.set(Some(dark));
+                        events.push(PlatformEvent::ThemeChanged { dark });
+                    }
+                    if let Some(enabled) = crate::win32_frame::system_prefers_transparency()
+                        && data.last_system_transparency.get() != Some(enabled)
+                    {
+                        data.last_system_transparency.set(Some(enabled));
+                        events.push(PlatformEvent::TransparencyChanged { enabled });
+                    }
+                    if let Some(color) = crate::system_accent::read_system_accent_srgb8()
+                        && data.last_system_accent.get() != Some(color)
+                    {
+                        data.last_system_accent.set(Some(color));
+                        events.push(PlatformEvent::SystemAccentChanged { color });
+                    }
+                }
+                drop(events);
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_SETCURSOR => {
@@ -1984,6 +2045,13 @@ mod win32 {
             tracking_leave: std::cell::Cell::new(false),
             minimized: std::cell::Cell::new(false),
             last_modifiers: std::cell::Cell::new(Modifiers::default()),
+            last_system_dark: std::cell::Cell::new(crate::win32_frame::system_prefers_dark_mode()),
+            last_system_transparency: std::cell::Cell::new(
+                crate::win32_frame::system_prefers_transparency(),
+            ),
+            last_system_accent: std::cell::Cell::new(
+                crate::system_accent::read_system_accent_srgb8(),
+            ),
             is_ghost: config.role == crate::floating::WindowRole::Ghost,
             mouse_down_inside: std::cell::Cell::new(false),
             releasing_capture: std::cell::Cell::new(false),
@@ -2335,6 +2403,13 @@ mod win32 {
             tracking_leave: std::cell::Cell::new(false),
             minimized: std::cell::Cell::new(false),
             last_modifiers: std::cell::Cell::new(Modifiers::default()),
+            last_system_dark: std::cell::Cell::new(crate::win32_frame::system_prefers_dark_mode()),
+            last_system_transparency: std::cell::Cell::new(
+                crate::win32_frame::system_prefers_transparency(),
+            ),
+            last_system_accent: std::cell::Cell::new(
+                crate::system_accent::read_system_accent_srgb8(),
+            ),
             is_ghost: true,
             mouse_down_inside: std::cell::Cell::new(false),
             releasing_capture: std::cell::Cell::new(false),

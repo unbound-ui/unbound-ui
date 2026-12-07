@@ -137,6 +137,9 @@ enum X11Command {
     ThemeChanged {
         dark: bool,
     },
+    SystemAccentChanged {
+        color: [u8; 4],
+    },
     StartOutboundFileDrag {
         uri_list: String,
     },
@@ -1245,6 +1248,15 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             }
         }
     }));
+    let accent_tx = Mutex::new(cmd_tx.clone());
+    let accent_wake = wake_signal.clone();
+    crate::linux_dbus::register_accent_change_listener(Arc::new(move |color| {
+        if let Ok(tx) = accent_tx.lock()
+            && tx.send(X11Command::SystemAccentChanged { color }).is_ok()
+        {
+            accent_wake.signal();
+        }
+    }));
 
     let mut windows: Vec<X11ToplevelEntry> = Vec::new();
     let mut popups: HashMap<u64, X11PopupEntry> = HashMap::new();
@@ -2064,6 +2076,13 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         entry
                             .pending_events
                             .push(PlatformEvent::ThemeChanged { dark });
+                    }
+                }
+                X11Command::SystemAccentChanged { color } => {
+                    for entry in &mut windows {
+                        entry
+                            .pending_events
+                            .push(PlatformEvent::SystemAccentChanged { color });
                     }
                 }
                 X11Command::StartOutboundFileDrag { uri_list } => {

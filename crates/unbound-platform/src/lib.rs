@@ -163,7 +163,7 @@ pub use screen_capture::{
 };
 pub use system_accent::{
     DEFAULT_SYSTEM_ACCENT_SRGB, decode_abgr_accent, decode_argb_colorization,
-    read_system_accent_color, system_accent_color,
+    read_system_accent_color, read_system_accent_srgb8, system_accent_color,
 };
 pub use telemetry::{
     HostMemoryTelemetry, parse_proc_meminfo, parse_proc_status_vm_rss, query_host_memory_telemetry,
@@ -197,6 +197,7 @@ pub use win32_frame::{
     evaluate_frame_nchittest, install_custom_frame, probe_immersive_backdrop,
     resolve_borderless_dwm_margins, set_window_accent_tint, set_window_backdrop,
     set_window_corner_preference, set_window_dark_mode, set_window_icon, system_prefers_dark_mode,
+    system_prefers_transparency,
 };
 pub use win32_window::{
     CursorIcon, PhysicalPosition, PhysicalSize, ResizeDirection, Window, WindowId as NativeWindowId,

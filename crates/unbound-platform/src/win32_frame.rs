@@ -1269,6 +1269,30 @@ pub(crate) mod win32 {
         };
         status.is_ok().then_some(data == 0)
     }
+
+    /// 读取 Windows 注册表 `EnableTransparency` 判断当前系统是否开启透明效果。
+    pub fn system_prefers_transparency() -> Option<bool> {
+        use ::windows::Win32::System::Registry::{
+            HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW,
+        };
+        use ::windows::core::w;
+
+        let mut data: u32 = 1;
+        let mut size = core::mem::size_of::<u32>() as u32;
+        // SAFETY: 读取当前用户个性化注册表键值到栈上 `u32`。
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+                w!("EnableTransparency"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&raw mut data).cast::<c_void>()),
+                Some(&raw mut size),
+            )
+        };
+        status.is_ok().then_some(data != 0)
+    }
 }
 
 /// 在给定 HWND 上安装自定义边框处理。
@@ -1453,6 +1477,19 @@ pub fn system_prefers_dark_mode() -> Option<bool> {
     #[cfg(windows)]
     {
         win32::system_prefers_dark_mode()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// 查询操作系统当前是否开启窗口透明效果（Windows 读取 `EnableTransparency`；其他平台返回 `None`）。
+#[must_use]
+pub fn system_prefers_transparency() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        win32::system_prefers_transparency()
     }
     #[cfg(not(windows))]
     {

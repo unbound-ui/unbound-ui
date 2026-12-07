@@ -30,6 +30,7 @@ const PORTAL_REQUEST_IFACE: &str = "org.freedesktop.portal.Request";
 const APPEARANCE_NAMESPACE: &str = "org.freedesktop.appearance";
 
 type ThemeListener = Arc<dyn Fn(bool) + Send + Sync>;
+type AccentListener = Arc<dyn Fn([u8; 4]) + Send + Sync>;
 
 enum DbusCommand {
     OpenFile {
@@ -53,6 +54,7 @@ struct DbusRuntime {
     cmd_tx: Mutex<mpsc::Sender<DbusCommand>>,
     appearance: Arc<RwLock<LinuxAppearanceSnapshot>>,
     theme_listeners: Arc<Mutex<Vec<ThemeListener>>>,
+    accent_listeners: Arc<Mutex<Vec<AccentListener>>>,
 }
 
 static DBUS_RUNTIME: OnceLock<Option<DbusRuntime>> = OnceLock::new();
@@ -80,9 +82,12 @@ fn runtime() -> Option<&'static DbusRuntime> {
             let (cmd_tx, cmd_rx) = mpsc::channel::<DbusCommand>();
             let appearance = Arc::new(RwLock::new(LinuxAppearanceSnapshot::default()));
             let theme_listeners: Arc<Mutex<Vec<ThemeListener>>> = Arc::new(Mutex::new(Vec::new()));
+            let accent_listeners: Arc<Mutex<Vec<AccentListener>>> =
+                Arc::new(Mutex::new(Vec::new()));
 
             let bg_appearance = Arc::clone(&appearance);
             let bg_listeners = Arc::clone(&theme_listeners);
+            let bg_accent_listeners = Arc::clone(&accent_listeners);
 
             let _ = std::thread::Builder::new()
                 .name("unbound-dbus".to_string())
@@ -91,6 +96,7 @@ fn runtime() -> Option<&'static DbusRuntime> {
                         cmd_rx,
                         bg_appearance,
                         bg_listeners,
+                        bg_accent_listeners,
                     ));
                 });
 
@@ -98,6 +104,7 @@ fn runtime() -> Option<&'static DbusRuntime> {
                 cmd_tx: Mutex::new(cmd_tx),
                 appearance,
                 theme_listeners,
+                accent_listeners,
             })
         })
         .as_ref()
@@ -118,6 +125,16 @@ pub(crate) fn register_theme_change_listener(listener: ThemeListener) {
         return;
     };
     if let Ok(mut list) = rt.theme_listeners.lock() {
+        list.push(listener);
+    }
+}
+
+/// 注册系统强调色实时变更回调（当 `accent-color` 的 `SettingChanged` 到达且颜色变化时触发）。
+pub(crate) fn register_accent_change_listener(listener: AccentListener) {
+    let Some(rt) = runtime() else {
+        return;
+    };
+    if let Ok(mut list) = rt.accent_listeners.lock() {
         list.push(listener);
     }
 }
@@ -209,6 +226,7 @@ async fn run_dbus_worker(
     cmd_rx: mpsc::Receiver<DbusCommand>,
     appearance: Arc<RwLock<LinuxAppearanceSnapshot>>,
     theme_listeners: Arc<Mutex<Vec<ThemeListener>>>,
+    accent_listeners: Arc<Mutex<Vec<AccentListener>>>,
 ) {
     let Ok(conn) = Connection::session().await else {
         drain_commands_offline(cmd_rx);
@@ -222,6 +240,7 @@ async fn run_dbus_worker(
     let sig_conn = conn.clone();
     let sig_appearance = Arc::clone(&appearance);
     let sig_listeners = Arc::clone(&theme_listeners);
+    let sig_accent_listeners = Arc::clone(&accent_listeners);
     let _ = std::thread::Builder::new()
         .name("unbound-dbus-signals".to_string())
         .spawn(move || {
@@ -229,6 +248,7 @@ async fn run_dbus_worker(
                 sig_conn,
                 sig_appearance,
                 sig_listeners,
+                sig_accent_listeners,
             ));
         });
 
@@ -353,6 +373,7 @@ async fn watch_appearance_signals(
     conn: Connection,
     appearance: Arc<RwLock<LinuxAppearanceSnapshot>>,
     theme_listeners: Arc<Mutex<Vec<ThemeListener>>>,
+    accent_listeners: Arc<Mutex<Vec<AccentListener>>>,
 ) {
     let Ok(rule) = MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
@@ -391,12 +412,21 @@ async fn watch_appearance_signals(
             "accent-color" => {
                 if let Some((r, g, b)) = unwrap_variant_rgb(&val) {
                     let accent = parse_portal_accent_color(r, g, b);
-                    let dark_hint = if let Ok(mut guard) = appearance.write() {
+                    let (changed, dark_hint) = if let Ok(mut guard) = appearance.write() {
+                        let changed = guard.accent_srgb8 != accent;
                         guard.accent_srgb8 = accent;
-                        guard.dark_mode
+                        (changed, guard.dark_mode)
                     } else {
-                        None
+                        (false, None)
                     };
+                    if changed
+                        && let Some(color) = accent
+                        && let Ok(listeners) = accent_listeners.lock()
+                    {
+                        for cb in listeners.iter() {
+                            cb(color);
+                        }
+                    }
                     if let Some(is_dark) = dark_hint {
                         if let Ok(listeners) = theme_listeners.lock() {
                             for cb in listeners.iter() {
