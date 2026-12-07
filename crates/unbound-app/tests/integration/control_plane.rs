@@ -8,9 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use unbound_app::control_plane::{
-    ControlPlaneConfig, ControlPlaneGateway, ControlPlanePolicy, ExtensionCallback,
-    ScreenshotCallback, TEST_INJECTORS_DISABLED_CODE, WindowSummary, resolve_enabled_policy,
-    run_headless_control_host, select_manifest,
+    ControlPlaneConfig, ControlPlaneGateway, ControlPlanePolicy, ControlPlaneTransport,
+    ExtensionCallback, InstanceManifest, ScreenshotCallback, TEST_INJECTORS_DISABLED_CODE,
+    WindowSummary, resolve_enabled_policy, run_headless_control_host, select_manifest,
 };
 use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome,
@@ -2494,6 +2494,264 @@ fn custom_commands_introspection_and_mcp_roundtrip() {
 
     stop.store(true, Ordering::Relaxed);
     ui_thread.join().expect("join ui thread");
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn raw_ipc_http_request(
+    endpoint: &str,
+    method: &str,
+    path: &str,
+    host: Option<&str>,
+    origin: Option<&str>,
+    auth_header: Option<&str>,
+    body: Option<&str>,
+) -> (u16, String) {
+    let mut stream = unbound_app::control_plane::ipc::connect_ipc(endpoint, Duration::from_secs(2))
+        .expect("connect local ipc gateway");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set ipc read timeout");
+    let body_bytes = body.unwrap_or("").as_bytes();
+    let mut req = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+    if let Some(h) = host {
+        req.push_str(&format!("Host: {h}\r\n"));
+    }
+    if let Some(o) = origin {
+        req.push_str(&format!("Origin: {o}\r\n"));
+    }
+    if let Some(a) = auth_header {
+        req.push_str(&format!("Authorization: {a}\r\n"));
+    }
+    if !body_bytes.is_empty() || method == "POST" {
+        req.push_str("Content-Type: application/json\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).expect("write ipc header");
+    if !body_bytes.is_empty() {
+        stream.write_all(body_bytes).expect("write ipc body");
+    }
+    stream.flush().expect("flush ipc stream");
+
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).expect("read ipc response");
+    let (head, resp_body) = raw.split_once("\r\n\r\n").expect("ipc http separator");
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .expect("ipc http status code");
+    (status, resp_body.to_owned())
+}
+
+#[test]
+fn default_local_ipc_binds_no_tcp_port_and_serves_http_and_mcp_over_ipc() {
+    assert_eq!(
+        ControlPlaneTransport::default(),
+        ControlPlaneTransport::LocalIpc
+    );
+    let dir = temp_runtime_dir("default_local_ipc");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("local-ipc-default")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::LocalIpc)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start local ipc gateway");
+
+    assert!(
+        gw.tcp_addr().is_none(),
+        "default LocalIpc mode must not bind any TCP port"
+    );
+    let endpoint = gw
+        .ipc_endpoint()
+        .expect("default LocalIpc mode must expose ipc_endpoint")
+        .to_owned();
+    assert!(!endpoint.trim().is_empty());
+
+    let manifest_path = gw.manifest_path().to_path_buf();
+    assert!(manifest_path.exists());
+    let manifest_bytes = std::fs::read(&manifest_path).expect("read ipc manifest");
+    let manifest: InstanceManifest =
+        serde_json::from_slice(&manifest_bytes).expect("parse ipc manifest");
+    assert_eq!(manifest.ipc_endpoint.as_deref(), Some(endpoint.as_str()));
+    assert!(
+        manifest.addr.is_empty(),
+        "LocalIpc manifest addr must be empty string"
+    );
+
+    let handle = gw.register_window(WindowSummary {
+        id: 1,
+        title: "IPC Main".to_owned(),
+        is_main: true,
+        is_focused: true,
+        width: 640,
+        height: 480,
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_ui = Arc::clone(&stop);
+    let ui_thread = std::thread::spawn(move || {
+        let mut rt = AppRuntime::new(ControlTestApp::new("Ipc"), Vec2::new(640.0, 480.0));
+        rt.register_command(
+            CommandMeta::new("test.increment", "Increment", "Test")
+                .with_source(CommandSource::Host),
+        );
+        let _ = rt.frame(0.0);
+        while !stop_ui.load(Ordering::Relaxed) {
+            handle.drain(&mut rt, 1, None, None, None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    let token = gw.token().expect("token must be generated").to_owned();
+    let auth = format!("Bearer {token}");
+
+    let (st_health, body_health) = raw_ipc_http_request(
+        &endpoint,
+        "GET",
+        "/health",
+        Some("localhost"),
+        None,
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st_health, 200, "GET /health over IPC failed: {body_health}");
+    assert!(body_health.contains("\"ok\":true"));
+
+    let (st_cmds, body_cmds) = raw_ipc_http_request(
+        &endpoint,
+        "GET",
+        "/commands",
+        Some("localhost"),
+        None,
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st_cmds, 200, "GET /commands over IPC failed: {body_cmds}");
+    assert!(body_cmds.contains("test.increment"));
+
+    let (st_mcp_list, body_mcp_list) = raw_ipc_http_request(
+        &endpoint,
+        "POST",
+        "/mcp",
+        Some("localhost"),
+        None,
+        Some(&auth),
+        Some(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#),
+    );
+    assert_eq!(
+        st_mcp_list, 200,
+        "POST /mcp tools/list over IPC failed: {body_mcp_list}"
+    );
+    assert!(body_mcp_list.contains("perform_action"));
+    assert!(body_mcp_list.contains("run_command"));
+
+    let (st_mcp_call, body_mcp_call) = raw_ipc_http_request(
+        &endpoint,
+        "POST",
+        "/mcp",
+        Some("localhost"),
+        None,
+        Some(&auth),
+        Some(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_tree","arguments":{}}}"#,
+        ),
+    );
+    assert_eq!(
+        st_mcp_call, 200,
+        "POST /mcp tools/call over IPC failed: {body_mcp_call}"
+    );
+    assert!(body_mcp_call.contains("Ipc Action 0"));
+
+    // 安全防护：无 Bearer Token 返回 401，跨站 Origin 返回 403
+    let (st_no_auth, _) = raw_ipc_http_request(
+        &endpoint,
+        "GET",
+        "/health",
+        Some("localhost"),
+        None,
+        None,
+        None,
+    );
+    assert_eq!(st_no_auth, 401);
+
+    let (st_evil_origin, _) = raw_ipc_http_request(
+        &endpoint,
+        "GET",
+        "/health",
+        Some("localhost"),
+        Some("https://evil.example"),
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st_evil_origin, 403);
+
+    stop.store(true, Ordering::Relaxed);
+    ui_thread.join().expect("join ui thread");
+    drop(gw);
+
+    assert!(
+        !manifest_path.exists(),
+        "manifest file must be removed on gateway drop"
+    );
+    #[cfg(unix)]
+    assert!(
+        !std::path::Path::new(&endpoint).exists(),
+        "unix ipc socket file must be removed on gateway drop"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn dual_transport_exposes_both_ipc_and_loopback_http() {
+    let dir = temp_runtime_dir("dual_transport");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("dual-transport-app")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::Dual)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start dual gateway");
+
+    let endpoint = gw
+        .ipc_endpoint()
+        .expect("Dual transport must bind ipc_endpoint")
+        .to_owned();
+    let tcp_addr = gw
+        .tcp_addr()
+        .expect("Dual transport must bind loopback tcp_addr")
+        .to_string();
+    let auth = format!("Bearer {}", gw.token().expect("token"));
+
+    let manifest_bytes = std::fs::read(gw.manifest_path()).expect("read dual manifest");
+    let manifest: InstanceManifest =
+        serde_json::from_slice(&manifest_bytes).expect("parse dual manifest");
+    assert_eq!(manifest.ipc_endpoint.as_deref(), Some(endpoint.as_str()));
+    assert_eq!(manifest.addr, tcp_addr);
+
+    let (st_ipc, body_ipc) = raw_ipc_http_request(
+        &endpoint,
+        "GET",
+        "/health",
+        Some("localhost"),
+        None,
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st_ipc, 200, "GET /health over IPC failed: {body_ipc}");
+    assert!(body_ipc.contains("\"ok\":true"));
+
+    let (st_tcp, body_tcp) = raw_http_request(
+        &tcp_addr,
+        "GET",
+        "/health",
+        Some(&tcp_addr),
+        Some(&auth),
+        None,
+    );
+    assert_eq!(st_tcp, 200, "GET /health over TCP failed: {body_tcp}");
+    assert!(body_tcp.contains("\"ok\":true"));
+
     drop(gw);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use unbound_app::control_plane::{
-    ControlPlaneConfig, ExtensionCallback, ScreenshotCallback, run_headless_control_host,
-    select_manifest,
+    ControlPlaneConfig, ControlPlaneGateway, ControlPlanePolicy, ControlPlaneTransport,
+    ExtensionCallback, ScreenshotCallback, run_headless_control_host, select_manifest,
 };
 use unbound_app::ctl::run_ctl_args;
 use unbound_app::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder};
@@ -336,4 +336,47 @@ fn ctl_cli_executes_enhanced_gesture_dnd_clock_and_drag_status_with_dump_dir() {
     stop.store(true, Ordering::Relaxed);
     host.join().expect("join host");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn ctl_cli_connects_transparently_over_default_local_ipc() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let app_name = format!("ctl-ipc-auto-{}-{nanos}", std::process::id());
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name(app_name.clone())
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::LocalIpc);
+    let gw = ControlPlaneGateway::start(cfg).expect("start local ipc gateway");
+    assert!(
+        gw.tcp_addr().is_none(),
+        "default LocalIpc gateway must not open TCP port"
+    );
+    let endpoint = gw
+        .ipc_endpoint()
+        .expect("default LocalIpc gateway must expose ipc_endpoint")
+        .to_owned();
+    assert!(!endpoint.trim().is_empty());
+    let manifest_path = gw.manifest_path().to_path_buf();
+
+    let json_status_args = vec!["--json".to_owned(), "status".to_owned()];
+    run_ctl_args(&json_status_args, Some(&app_name))
+        .expect("ctl --json status should auto-discover and connect over local ipc");
+
+    let plain_status_args = vec!["status".to_owned()];
+    run_ctl_args(&plain_status_args, Some(&app_name))
+        .expect("ctl status should auto-discover and connect over local ipc");
+
+    drop(gw);
+    assert!(
+        !manifest_path.exists(),
+        "manifest must be removed on gateway drop"
+    );
+    #[cfg(unix)]
+    assert!(
+        !std::path::Path::new(&endpoint).exists(),
+        "unix ipc socket must be removed on gateway drop"
+    );
 }
