@@ -580,7 +580,10 @@ impl<A: Application> WindowedRunner<A> {
         };
         let mut runtime = AppRuntime::with_tray_backend(app, viewport, tray_backend);
         runtime.set_window_outer_bounds(initial_outer_bounds);
-        runtime.set_backdrop(config.backdrop);
+        // 若应用在 init() 中已通过 ctx.set_backdrop 显式指定后景材质，则以应用偏好为准，不再被 config.backdrop 覆写。
+        if runtime.backdrop().is_none() && config.backdrop.is_some() {
+            runtime.set_backdrop(config.backdrop);
+        }
         runtime.set_clipboard(Box::new(unbound_platform::SystemClipboard::new()));
         let ctx = runtime.context();
         let theme_driver = ThemeTransitionDriver::new(
@@ -596,7 +599,7 @@ impl<A: Application> WindowedRunner<A> {
         // （config.backdrop 存在且非 WindowBackdropMaterial::None）时，才强制覆盖为 PreMultiplied；
         // 当意图关闭（None 或 Some(WindowBackdropMaterial::None)）时，严格保持 config.surface_alpha（默认 Opaque），
         // 保证改造前后逐字节一致，不破坏原有不透明交换链。
-        let surface_alpha = match config.backdrop {
+        let surface_alpha = match runtime.backdrop().or(config.backdrop) {
             Some(material) if material != WindowBackdropMaterial::None => {
                 SurfaceAlpha::PreMultiplied
             }

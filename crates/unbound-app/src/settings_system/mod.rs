@@ -16,7 +16,7 @@ mod tests;
 
 pub use event::{
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, NAV_SCROLL_PERSIST_KEY, SettingsEvent,
-    SettingsViewState, apply_event,
+    SettingsViewState, apply_event, apply_settings_to_context,
 };
 pub use i18n::SettingsStrings;
 pub use module::{
@@ -33,6 +33,7 @@ pub use view::{
     DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, FONT_SCALE_PRESETS,
     MONO_FONT_PRESETS, NoopSettingsHooks, SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY,
     SETTINGS_SEARCH_INPUT_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
-    SettingsRenderHooks, SettingsViewConfig, UI_FONT_PRESETS, UI_SCALE_PRESETS, decode_action_key,
-    encode_action_key, format_hex_rgb, parse_hex_rgb, render_settings_view,
+    SettingsRenderHooks, SettingsViewConfig, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS,
+    UI_SCALE_PRESETS, decode_action_key, encode_action_key, format_hex_rgb, parse_hex_rgb,
+    render_builtin_module_cards, render_settings_view,
 };

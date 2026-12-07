@@ -506,6 +506,13 @@ pub fn apply_settings_event_to_showcase(
             } else {
                 MaterialKind::None
             };
+            ctx.set_backdrop(Some(
+                state
+                    .settings_state
+                    .appearance
+                    .backdrop
+                    .to_window_backdrop(*enabled),
+            ));
         }
         SettingsEvent::AccentModeChanged(_) => {
             let accent = state
@@ -520,6 +527,9 @@ pub fn apply_settings_event_to_showcase(
                 } else {
                     MaterialKind::None
                 };
+            ctx.set_backdrop(Some(backdrop.to_window_backdrop(
+                state.settings_state.appearance.transparency_enabled,
+            )));
         }
         SettingsEvent::UiScaleChanged(_) => {
             let scale = state.settings_state.display.clamped_ui_scale();

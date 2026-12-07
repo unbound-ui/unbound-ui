@@ -63,6 +63,8 @@ pub struct SettingsStrings {
     pub accent_label: &'static str,
     /// 强调色：跟随系统。
     pub accent_system: &'static str,
+    /// 强调色：手动选择。
+    pub accent_manual: &'static str,
     /// 强调色：品牌预设。
     pub accent_brand: &'static str,
     /// 强调色：自定义颜色。
@@ -179,6 +181,7 @@ impl SettingsStrings {
         transparency_label: "Transparency effects",
         accent_label: "Accent color",
         accent_system: "Follow system",
+        accent_manual: "Manual",
         accent_brand: "Brand presets",
         accent_custom: "Custom color",
         accent_recent: "Recent colors",
@@ -252,6 +255,7 @@ impl SettingsStrings {
         transparency_label: "透明效果",
         accent_label: "强调色",
         accent_system: "跟随系统",
+        accent_manual: "手动",
         accent_brand: "品牌预设",
         accent_custom: "自定义颜色",
         accent_recent: "最近使用的颜色",

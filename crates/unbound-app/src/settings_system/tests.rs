@@ -419,3 +419,111 @@ fn view_state_breadcrumb_stack_scroll_persistence_and_i18n_strings() {
     assert_eq!(zh.settings_title, "设置");
     assert_ne!(en.search_placeholder, zh.search_placeholder);
 }
+
+#[test]
+fn select_dropdown_keys_decode_backdrop_scale_theme_and_motion() {
+    use super::view::{
+        SETTINGS_SELECT_ANIM_SPEED_KEY, SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_THEME_KEY,
+        SETTINGS_SELECT_UI_SCALE_KEY, SettingsActionDecoder, UI_SCALE_DROPDOWN_PRESETS,
+    };
+    use crate::settings::select_option_key;
+
+    let state = SettingsState::default();
+    let mut view_state = SettingsViewState::default();
+    let registry = SettingsRegistry::with_default_modules();
+
+    let ev_theme = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_THEME_KEY, 2),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(
+        ev_theme,
+        Some(SettingsEvent::ThemeChanged(ThemePreference::Dark))
+    );
+
+    let ev_backdrop = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_BACKDROP_KEY, 1),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(
+        ev_backdrop,
+        Some(SettingsEvent::BackdropChanged(
+            BackdropPreferenceKind::Tabbed
+        ))
+    );
+
+    let ev_scale = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_UI_SCALE_KEY, 6),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(
+        ev_scale,
+        Some(SettingsEvent::UiScaleChanged(UI_SCALE_DROPDOWN_PRESETS[6]))
+    );
+
+    let ev_speed = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_ANIM_SPEED_KEY, 4),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert!(matches!(
+        ev_speed,
+        Some(SettingsEvent::MotionChanged(ref m)) if (m.animation_speed - 2.0).abs() < 1e-4
+    ));
+}
+
+#[test]
+fn apply_settings_to_context_syncs_backdrop_scale_and_motion() {
+    let mut state = SettingsState::default();
+    state.appearance.theme = ThemePreference::Light;
+    state.appearance.backdrop = BackdropPreferenceKind::Tabbed;
+    state.appearance.transparency_enabled = true;
+    state.display.ui_scale = 1.25;
+    state.motion.animation_speed = 1.5;
+    state.motion.smooth_scrolling = false;
+
+    let mut ctx = crate::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(ctx.theme, unbound_theme::ThemeKind::Light);
+    assert!(!ctx.follow_system_theme);
+    assert_eq!(
+        ctx.backdrop(),
+        Some(unbound_platform::WindowBackdropMaterial::Tabbed)
+    );
+    assert!((ctx.ui_scale - 1.25).abs() < 1e-4);
+    assert!((ctx.motion_policy().speed_scale - 1.5).abs() < 1e-4);
+    assert!(!ctx.smooth_scrolling());
+
+    // 关闭透明效果时，窗口后景自动切为 None。
+    state.appearance.transparency_enabled = false;
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(
+        ctx.backdrop(),
+        Some(unbound_platform::WindowBackdropMaterial::None)
+    );
+}
+
+#[test]
+fn settings_expander_anim_state_interpolates_and_respects_reduced_motion() {
+    let mut anim = crate::settings::SettingsExpanderAnimState::new(false);
+    assert_eq!(anim.progress, 0.0);
+    anim.target_expanded = true;
+    let changed = anim.step(0.09, unbound_anim::MotionPolicy::new(false, 1.0));
+    assert!(changed);
+    assert!(anim.progress > 0.1 && anim.progress < 0.9);
+    let _ = anim.step(0.20, unbound_anim::MotionPolicy::new(false, 1.0));
+    assert!((anim.progress - 1.0).abs() < 1e-4);
+
+    // 减弱动态效果或动画速度为 0 时直接瞬切至终态。
+    anim.target_expanded = false;
+    let snapped = anim.step(0.016, unbound_anim::MotionPolicy::new(true, 1.0));
+    assert!(snapped);
+    assert_eq!(anim.progress, 0.0);
+}

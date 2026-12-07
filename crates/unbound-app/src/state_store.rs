@@ -117,6 +117,11 @@ impl WidgetStateStore {
             .expect("a state entry is always stored under its own TypeId")
     }
 
+    /// 显式保留指定键在本帧的活跃状态，防止帧末生命周期回收将其移除（如切离标签页的持久化滚动区）。
+    pub fn retain_key(&mut self, key: u64) {
+        self.visited.insert(key);
+    }
+
     /// 若存在，则读取 `(key, T)` 的状态。
     #[must_use]
     pub fn get<T: 'static>(&self, key: u64) -> Option<&T> {

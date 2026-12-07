@@ -1862,6 +1862,7 @@ fn run_gallery(options: GalleryOptions) {
         min_width: 960,
         min_height: 600,
         visible: true,
+        backdrop: Some(unbound_platform::WindowBackdropMaterial::Mica),
         ..Default::default()
     };
     let mut initialized_windows = FxHashSet::default();
