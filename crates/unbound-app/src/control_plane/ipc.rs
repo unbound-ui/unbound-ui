@@ -215,6 +215,7 @@ mod imp {
     const ERROR_SEM_TIMEOUT: u32 = 121;
     const ERROR_PIPE_BUSY: u32 = 231;
     const ERROR_NO_DATA: u32 = 232;
+    const ERROR_PIPE_NOT_CONNECTED: u32 = 233;
     const ERROR_PIPE_CONNECTED: u32 = 535;
     const SDDL_REVISION_1: u32 = 1;
 
@@ -238,7 +239,6 @@ mod imp {
             lp_security_attributes: *mut SecurityAttributes,
         ) -> Handle;
         fn ConnectNamedPipe(h_named_pipe: Handle, lp_overlapped: *mut c_void) -> i32;
-        fn DisconnectNamedPipe(h_named_pipe: Handle) -> i32;
         fn WaitNamedPipeW(lp_named_pipe_name: *const u16, n_time_out: u32) -> i32;
         fn CreateFileW(
             lp_file_name: *const u16,
@@ -294,11 +294,11 @@ mod imp {
     impl Drop for OwnedPipeHandle {
         fn drop(&mut self) {
             if !self.raw.is_null() && self.raw != INVALID_HANDLE_VALUE {
-                // SAFETY: 句柄有效且由本 RAII 包装器独占管理；服务端关闭前刷盘并断开连接。
+                // SAFETY: 句柄有效且由本 RAII 包装器独占管理；服务端句柄随后立即销毁而非复用，
+                // 仅刷盘后直接关闭句柄，避免 DisconnectNamedPipe 丢弃残留缓冲导致客户端收到 os error 233。
                 unsafe {
                     if self.is_server {
                         let _ = FlushFileBuffers(self.raw);
-                        let _ = DisconnectNamedPipe(self.raw);
                     }
                     let _ = CloseHandle(self.raw);
                 }
@@ -328,7 +328,10 @@ mod imp {
             }
             // SAFETY: 读取当前线程上一次 Win32 错误码。
             let err = unsafe { GetLastError() };
-            if err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA {
+            if matches!(
+                err,
+                ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED
+            ) {
                 return Ok(0);
             }
             Err(io::Error::from_raw_os_error(err as i32))
@@ -367,7 +370,10 @@ mod imp {
             } else {
                 // SAFETY: 读取当前线程上一次 Win32 错误码。
                 let err = unsafe { GetLastError() };
-                if err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA {
+                if matches!(
+                    err,
+                    ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED
+                ) {
                     Ok(())
                 } else {
                     Err(io::Error::from_raw_os_error(err as i32))
@@ -510,7 +516,10 @@ mod imp {
                 if ok == 0 {
                     // SAFETY: 读取当前线程上一次 Win32 错误码。
                     let err = unsafe { GetLastError() };
-                    if err == ERROR_NO_DATA || err == ERROR_BROKEN_PIPE {
+                    if matches!(
+                        err,
+                        ERROR_NO_DATA | ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED
+                    ) {
                         // 客户端在握手完成前已断开，丢弃当前实例并继续等待下一实例。
                         drop(handle);
                         continue;
@@ -702,4 +711,124 @@ pub fn is_ipc_endpoint_reachable(endpoint: &str) -> bool {
 /// 清理已失效进程的陈旧本地 IPC 端点（Unix 下删除遗留 `.sock` 文件，Windows 下为空操作）。
 pub fn cleanup_stale_ipc_endpoint(endpoint: &str) {
     imp::cleanup_stale_ipc_endpoint(endpoint);
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::thread;
+    use std::time::Duration;
+
+    use super::{IpcListener, connect_ipc};
+
+    static TEST_PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn unique_test_pipe(label: &str) -> String {
+        let seq = TEST_PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        format!(r"\\.\pipe\unbound-ui-ipc-test-{label}-{pid}-{seq}")
+    }
+
+    fn spawn_echo_server(
+        listener: Arc<IpcListener>,
+        shutdown: Arc<AtomicBool>,
+        large_payload: Arc<Vec<u8>>,
+    ) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            while !shutdown.load(Ordering::Relaxed) {
+                let Ok(Some(mut stream)) = listener.accept(&shutdown) else {
+                    break;
+                };
+                let mut req_line = String::new();
+                {
+                    let mut reader = BufReader::new(&mut stream);
+                    if reader.read_line(&mut req_line).is_err() {
+                        continue;
+                    }
+                }
+                let req = req_line.trim();
+                let response: &[u8] = if req == "large" {
+                    large_payload.as_slice()
+                } else {
+                    req.as_bytes()
+                };
+                if stream.write_all(response).is_ok() {
+                    let _ = stream.flush();
+                }
+                // 服务端写完立即 drop，验证不会触发客户端 ERROR_PIPE_NOT_CONNECTED (233)。
+                drop(stream);
+            }
+        })
+    }
+
+    #[test]
+    fn named_pipe_roundtrip_small_large_and_sequential_eof() {
+        let endpoint = unique_test_pipe("roundtrip");
+        let listener = Arc::new(IpcListener::bind(&endpoint).expect("bind named pipe"));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        // 构造大于 64 KiB 管道缓冲区的大包载荷（192 KiB）。
+        let large_payload: Arc<Vec<u8>> =
+            Arc::new((0..(192 * 1024)).map(|idx| (idx % 251) as u8).collect());
+
+        let server = spawn_echo_server(
+            Arc::clone(&listener),
+            Arc::clone(&shutdown),
+            Arc::clone(&large_payload),
+        );
+
+        // 1. 小包往返 + read_to_end 验证标准 EOF。
+        {
+            let mut client = connect_ipc(&endpoint, Duration::from_secs(5)).expect("connect small");
+            client.write_all(b"hello-small\n").expect("write small");
+            client.flush().expect("flush small");
+            let mut resp = Vec::new();
+            client.read_to_end(&mut resp).expect("read_to_end small");
+            assert_eq!(resp, b"hello-small");
+        }
+
+        // 2. 大于 64 KiB 管道缓冲区的大包往返 + read_to_end 验证无截断与无 os error 233。
+        {
+            let mut client = connect_ipc(&endpoint, Duration::from_secs(5)).expect("connect large");
+            client.write_all(b"large\n").expect("write large");
+            client.flush().expect("flush large");
+            let mut resp = Vec::new();
+            client.read_to_end(&mut resp).expect("read_to_end large");
+            assert_eq!(resp.len(), large_payload.len());
+            assert_eq!(resp, *large_payload);
+        }
+
+        // 3. 连续多次 connect_ipc -> read_to_end 回归验证（交替小包与大包）。
+        for round in 0..8 {
+            let mut client =
+                connect_ipc(&endpoint, Duration::from_secs(5)).expect("connect sequential");
+            if round % 2 == 0 {
+                let token = format!("seq-round-{round}");
+                client
+                    .write_all(format!("{token}\n").as_bytes())
+                    .expect("write sequential small");
+                client.flush().expect("flush sequential small");
+                let mut resp = Vec::new();
+                client
+                    .read_to_end(&mut resp)
+                    .expect("read_to_end sequential small");
+                assert_eq!(resp, token.as_bytes());
+            } else {
+                client
+                    .write_all(b"large\n")
+                    .expect("write sequential large");
+                client.flush().expect("flush sequential large");
+                let mut resp = Vec::new();
+                client
+                    .read_to_end(&mut resp)
+                    .expect("read_to_end sequential large");
+                assert_eq!(resp, *large_payload);
+            }
+        }
+
+        shutdown.store(true, Ordering::Relaxed);
+        listener.wake_for_shutdown();
+        server.join().expect("join server thread");
+    }
 }
