@@ -917,3 +917,56 @@ fn app_context_is_focused_text_editable_covers_all_editable_controls_and_ime() {
     });
     assert!(rt.context().is_focused_text_editable());
 }
+
+#[test]
+fn test_controlled_checkbox_widget_uses_measured_intrinsic_width() {
+    const LONG_CHK_KEY: u64 = 9301;
+
+    #[derive(Default)]
+    struct ControlledCheckboxApp;
+
+    impl Application for ControlledCheckboxApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.row(9300, |ui| {
+                ui.widget(
+                    LONG_CHK_KEY,
+                    RawNodeDesc::container(),
+                    WidgetSpec::Checkbox(CheckboxDesc::new(
+                        Rect::ZERO,
+                        "A sufficiently long controlled checkbox label exceeding 120px",
+                    )),
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ControlledCheckboxApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    let rect = rt
+        .widget_rect(LONG_CHK_KEY)
+        .expect("controlled checkbox should be laid out");
+    assert!(
+        rect.width() > 120.0,
+        "controlled checkbox width should exceed hardcoded 120px, got {}",
+        rect.width()
+    );
+    assert!(
+        rect.width() < 800.0,
+        "controlled checkbox width should come from text measurement rather than viewport stretch, got {}",
+        rect.width()
+    );
+}

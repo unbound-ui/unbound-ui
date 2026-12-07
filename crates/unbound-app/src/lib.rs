@@ -5701,10 +5701,8 @@ impl<'a> ViewBuilder<'a> {
                 (button.label.chars().count() as f32 * 8.0 + 32.0).max(button.rect.width()),
                 button.rect.height().max(32.0),
             )),
-            WidgetSpec::Checkbox(cb) => Some(Vec2::new(
-                cb.rect.width().max(120.0),
-                cb.rect.height().max(24.0),
-            )),
+            WidgetSpec::Checkbox(cb) => (cb.rect.width() > 0.0 && cb.rect.height() > 0.0)
+                .then_some(Vec2::new(cb.rect.width(), cb.rect.height())),
             WidgetSpec::Switch(sw) => Some(Vec2::new(
                 sw.rect.width().max(48.0),
                 sw.rect.height().max(26.0),

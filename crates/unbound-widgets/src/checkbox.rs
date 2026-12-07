@@ -81,7 +81,7 @@ pub struct CheckboxTokens {
     pub box_disabled: Token,
     /// 未选中方框的边框色。
     pub border: Token,
-    /// 禁用且未选中方框的边框色。
+    /// 禁用状态方框的边框色。
     pub border_disabled: Token,
     /// 勾选标记颜色。
     pub mark: Token,
@@ -103,9 +103,9 @@ impl CheckboxTokens {
             box_empty: Token::CONTROL_ALT_FILL_SECONDARY,
             box_hover: Token::CONTROL_HOVER,
             box_checked: Token::PRIMARY,
-            box_disabled: Token::NONE,
+            box_disabled: Token::CONTROL_ALT_FILL_DISABLED,
             border: Token::CONTROL_TRACK_STROKE,
-            border_disabled: Token::CONTROL_DISABLED_BORDER,
+            border_disabled: Token::CONTROL_STRONG_STROKE_DISABLED,
             mark: Token::ON_PRIMARY,
             mark_disabled: Token::CONTROL_DISABLED_THUMB,
             label: Token::TEXT_PRIMARY,
@@ -233,12 +233,10 @@ pub fn emit_checkbox(
             }
         }
     };
-    let border = if desc.state == CheckState::Unchecked {
-        if disabled {
-            tokens.border_disabled
-        } else {
-            tokens.border
-        }
+    let border = if disabled {
+        tokens.border_disabled
+    } else if desc.state == CheckState::Unchecked {
+        tokens.border
     } else {
         Token::NONE
     };
