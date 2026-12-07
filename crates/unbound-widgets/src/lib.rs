@@ -422,6 +422,8 @@ define_widget_catalog! {
         viewport_3d,
         settings_card,
         settings_expander,
+        settings_preview_card,
+        theme_mode_toggle,
         media_transport_controls,
         markdown_text_block,
         uniform_grid,
@@ -1616,6 +1618,15 @@ pub use settings_card::{
 pub use settings_expander::{
     EXPANDER_CONTENT_BG_TOKEN, SETTINGS_EXPANDER_ITEM_HEIGHT, SettingsExpanderDesc,
     SettingsExpanderItem, SettingsExpanderState, shape_and_emit_settings_expander,
+};
+pub use settings_preview_card::{
+    SETTINGS_PREVIEW_CARD_HEIGHT, SETTINGS_PREVIEW_CARD_RADIUS, SETTINGS_PREVIEW_CARD_WIDTH,
+    SETTINGS_PREVIEW_WINDOW_RADIUS, SettingsPreviewCardDesc, emit_settings_preview_card,
+};
+pub use theme_mode_toggle::{
+    THEME_MODE_TOGGLE_DEFAULT_SIZE, THEME_MODE_TOGGLE_ICON_GAP, THEME_MODE_TOGGLE_LABEL_FONT_SIZE,
+    THEME_MODE_TOGGLE_PILL_PADDING_X, THEME_MODE_TOGGLE_RADIUS, ThemeModeToggleDesc,
+    emit_theme_mode_toggle,
 };
 /// Community Toolkit `WrapPanel` 的规范名别名。
 pub type WrapPanelDesc = WrapDesc;
