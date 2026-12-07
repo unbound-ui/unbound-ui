@@ -14154,10 +14154,7 @@ impl<A: Application> AppRuntime<A> {
             .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
             .count();
         self.host_glyph_count = u32::try_from(host_glyph_count_usize).unwrap_or(u32::MAX);
-        let devtools_perf_active = self.inspector.enabled()
-            && self.inspector.devtools().active_tab == unbound_widgets::DevToolsTab::Perf;
-        self.performance
-            .set_consumer_active(TelemetryConsumer::DevToolsPerf, devtools_perf_active);
+        self.sync_devtools_perf_consumer();
         // 若处于左侧停靠（`content_vp.origin.x > 0.0`），在送入渲染与命中路由前对宿主图元、
         // 裁剪矩形、后景区域与热区矩形统一平移 `+content_vp.origin`，使宿主完整内容自然落在面板右侧。
         let host_content_vp = self.devtools_content_viewport();
@@ -14249,6 +14246,7 @@ impl<A: Application> AppRuntime<A> {
                         &self.collector,
                         &theme_lut,
                         self.performance.snapshot(),
+                        Some(&self.performance),
                         &self.last_layout_stats,
                         self.full_viewport,
                         &i18n,
@@ -14285,6 +14283,12 @@ impl<A: Application> AppRuntime<A> {
                     }
                     for v in &mut snapshot.violations {
                         v.rect = v.rect.translate(host_offset);
+                    }
+                    if let Some(fc) = snapshot.frame_capture.as_mut() {
+                        for prim in &mut fc.primitives {
+                            prim.bounds[0] += host_offset.x;
+                            prim.bounds[1] += host_offset.y;
+                        }
                     }
                 }
 

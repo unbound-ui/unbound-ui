@@ -29,11 +29,12 @@ use unbound_widgets::{
     A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem, DevToolsPanelLayout,
     DevToolsSelectableSpan, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState,
     EventTraceEntry, PerfSummary, PerformanceSnapshot, SceneCollector, StyleProperty,
-    StylePropertyGroup, ViolationEntry, is_devtools_key,
+    StylePropertyGroup, TelemetryMode, ViolationEntry, is_devtools_key,
 };
 use unbound_world::{NodeDebugMeta, NodeId, UiWorld};
 
 use crate::i18n::I18nBundle;
+use crate::performance::PerformanceCollector;
 
 /// 图元 `z` 范围顶部：调试通道绘制在所有内容之上。
 pub const INSPECTOR_Z: u16 = u16::MAX;
@@ -561,6 +562,7 @@ impl Inspector {
         collector: &SceneCollector,
         theme_lut: &ThemeLut,
         perf_snapshot: &PerformanceSnapshot,
+        performance: Option<&PerformanceCollector>,
         layout_stats: &LayoutStats,
         viewport: Vec2,
         i18n: &I18nBundle,
@@ -741,6 +743,28 @@ impl Inspector {
             .map(|r| r.bounds)
             .collect();
 
+        let (
+            telemetry_mode,
+            is_recording,
+            ram_ledger,
+            vram_ledger,
+            tlsf_topology,
+            frame_capture,
+            last_recording,
+        ) = if let Some(collector) = performance {
+            (
+                collector.mode(),
+                collector.is_recording(),
+                Some(collector.latest_ram_ledger().clone()),
+                Some(collector.latest_vram_ledger().clone()),
+                collector.latest_tlsf_topology().cloned(),
+                collector.latest_frame_capture().cloned(),
+                collector.last_recording_summary().cloned(),
+            )
+        } else {
+            (TelemetryMode::Off, false, None, None, None, None, None)
+        };
+
         DevToolsSnapshot {
             viewport,
             nodes,
@@ -752,6 +776,13 @@ impl Inspector {
             perf,
             total_nodes,
             total_primitives,
+            telemetry_mode,
+            is_recording,
+            ram_ledger,
+            vram_ledger,
+            tlsf_topology,
+            frame_capture,
+            last_recording,
         }
     }
 
@@ -2004,6 +2035,7 @@ mod tests {
             &collector,
             &theme_lut,
             &perf,
+            None,
             &layout_stats,
             Vec2::new(800.0, 600.0),
             &i18n,
@@ -2226,6 +2258,7 @@ mod tests {
             &collector,
             &theme_lut,
             &perf,
+            None,
             &layout_stats,
             Vec2::new(800.0, 600.0),
             &i18n,
@@ -2241,10 +2274,67 @@ mod tests {
             &collector,
             &theme_lut,
             &perf,
+            None,
             &layout_stats,
             Vec2::new(800.0, 600.0),
             &i18n,
         );
         assert_eq!(snap_pick.hovered_node_key, Some(picked_key));
+    }
+
+    #[test]
+    fn build_snapshot_injects_performance_collector_telemetry() {
+        let mut world = UiWorld::new();
+        let root = world.root();
+        let mut rects = FxHashMap::default();
+        rects.insert(root, Rect::new(0.0, 0.0, 800.0, 600.0));
+        world.apply_rects(&rects);
+
+        let mut collector = SceneCollector::new(1);
+        collector.reset(1);
+        let theme_set = ThemeSet::default_set();
+        let theme_lut = ThemeLut::from_palette(theme_set.palette(ThemeKind::Dark));
+        let layout_stats = LayoutStats::default();
+        let i18n = I18nBundle::new("en-US");
+
+        let mut perf_collector = PerformanceCollector::new();
+        perf_collector.set_consumer_active(crate::performance::TelemetryConsumer::DevToolsPerf, true);
+        perf_collector.start_recording(Some("trace".to_owned()), 100.0);
+        perf_collector.store_tlsf_topology(unbound_gpu::TlsfTopologySnapshot {
+            generation: 7,
+            capacity_bytes: 1024 * 1024,
+            used_bytes: 256 * 1024,
+            free_bytes: 768 * 1024,
+            largest_free_bytes: 768 * 1024,
+            ..unbound_gpu::TlsfTopologySnapshot::default()
+        });
+        perf_collector.store_frame_capture(unbound_widgets::FrameCaptureSnapshot {
+            frame_id: 42,
+            total_primitives: 12,
+            visible_primitives: 10,
+            culled_primitives: 2,
+            ..unbound_widgets::FrameCaptureSnapshot::default()
+        });
+
+        let mut inspector = Inspector::new();
+        inspector.set_enabled(true);
+        let snap = inspector.build_snapshot(
+            &world,
+            &collector.semantics,
+            &collector,
+            &theme_lut,
+            perf_collector.snapshot(),
+            Some(&perf_collector),
+            &layout_stats,
+            Vec2::new(800.0, 600.0),
+            &i18n,
+        );
+
+        assert_eq!(snap.telemetry_mode, TelemetryMode::Recording);
+        assert!(snap.is_recording);
+        assert!(snap.ram_ledger.is_some());
+        assert!(snap.vram_ledger.is_some());
+        assert_eq!(snap.tlsf_topology.as_ref().map(|t| t.generation), Some(7));
+        assert_eq!(snap.frame_capture.as_ref().map(|c| c.frame_id), Some(42));
     }
 }

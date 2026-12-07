@@ -23,18 +23,20 @@ use crate::WidgetOutput;
 use crate::ergonomics::{AlignX, AlignY};
 use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
 
+use super::perf_emit::{PERF_SUB_TOOLBAR_HEIGHT, emit_perf_sub_toolbar, emit_perf_workspace};
 use super::{
     BoxModelMetrics, DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsContextMenuState,
-    DevToolsDockSide, DevToolsEventFilter, DevToolsNodeItem, DevToolsSelectableSpan,
-    DevToolsSelectedDetail, DevToolsSnapshot, DevToolsSpanSection, DevToolsState, DevToolsStrings,
-    DevToolsTab, DevToolsTextSelection, PseudoStateKind, StylePropertyGroup,
-    ancestor_chain_indices, devtools_breadcrumb_node_key, devtools_clear_overrides_key,
-    devtools_close_button_key, devtools_context_menu_item_key, devtools_context_menu_key,
-    devtools_copy_source_key, devtools_copy_summary_key, devtools_detail_scroll_key,
-    devtools_dock_menu_key, devtools_dock_option_key, devtools_dock_toggle_key,
-    devtools_event_filter_key, devtools_event_jump_key, devtools_event_row_key,
-    devtools_events_clear_key, devtools_events_pause_key, devtools_force_state_toggle_key,
-    devtools_forced_pseudo_state_key, devtools_panel_key, devtools_pick_button_key,
+    DevToolsDockSide, DevToolsEventFilter, DevToolsNodeItem, DevToolsPanel,
+    DevToolsSelectableSpan, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsSpanSection,
+    DevToolsState, DevToolsStrings, DevToolsTab, DevToolsTextSelection, PerformanceSubView,
+    PseudoStateKind, StylePropertyGroup, ancestor_chain_indices, devtools_breadcrumb_node_key,
+    devtools_clear_overrides_key, devtools_close_button_key, devtools_context_menu_item_key,
+    devtools_context_menu_key, devtools_copy_source_key, devtools_copy_summary_key,
+    devtools_detail_scroll_key, devtools_dock_menu_key, devtools_dock_option_key,
+    devtools_dock_toggle_key, devtools_event_filter_key, devtools_event_jump_key,
+    devtools_event_row_key, devtools_events_clear_key, devtools_events_pause_key,
+    devtools_force_state_toggle_key, devtools_forced_pseudo_state_key, devtools_panel_key,
+    devtools_panel_tab_key, devtools_perf_scroll_key, devtools_pick_button_key,
     devtools_resize_handle_key, devtools_search_box_key, devtools_search_clear_key,
     devtools_search_next_key, devtools_search_prev_key, devtools_selectable_span_key,
     devtools_splitter_handle_key, devtools_style_filter_box_key, devtools_tab_key,
@@ -119,6 +121,9 @@ const VIOLATION_SOLID_BORDER_RGBA: [u8; 4] = [239, 68, 68, 245];
 const LAYOUT_BOUNDS_BORDER_RGBA: [u8; 4] = [56, 189, 248, 112];
 /// Rendering 叠层：命中热区淡紫色 1px 线框。
 const HIT_REGIONS_BORDER_RGBA: [u8; 4] = [192, 132, 252, 132];
+/// Frame Capture 选中图元高亮填充与边框（青蓝色）。
+const CAPTURE_PRIM_FILL_RGBA: [u8; 4] = [56, 189, 248, 56];
+const CAPTURE_PRIM_BORDER_RGBA: [u8; 4] = [56, 189, 248, 245];
 /// Elements 树行覆写指示圆点（琥珀橙）。
 const OVERRIDE_DOT_RGBA: [u8; 4] = [245, 158, 11, 255];
 /// 性能柱状图阈值色板（<=8.3ms 绿 / <=16.6ms 黄 / >16.6ms 红）及参考线。
@@ -209,6 +214,86 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
     } else {
         0.52
     };
+
+    if state.active_panel == DevToolsPanel::Performance {
+        let (resize_handle_rect, inner_x, inner_y, inner_w, inner_h) = match state.dock {
+            DevToolsDockSide::Right => {
+                let handle_w = RESIZE_HANDLE_THICKNESS.min(panel_rect.size.x);
+                (
+                    Rect::new(
+                        panel_rect.origin.x,
+                        panel_rect.origin.y,
+                        handle_w,
+                        panel_rect.size.y,
+                    ),
+                    panel_rect.origin.x + handle_w,
+                    panel_rect.origin.y,
+                    (panel_rect.size.x - handle_w).max(0.0),
+                    panel_rect.size.y,
+                )
+            }
+            DevToolsDockSide::Left => {
+                let handle_w = RESIZE_HANDLE_THICKNESS.min(panel_rect.size.x);
+                let inner_w = (panel_rect.size.x - handle_w).max(0.0);
+                (
+                    Rect::new(
+                        panel_rect.origin.x + inner_w,
+                        panel_rect.origin.y,
+                        handle_w,
+                        panel_rect.size.y,
+                    ),
+                    panel_rect.origin.x,
+                    panel_rect.origin.y,
+                    inner_w,
+                    panel_rect.size.y,
+                )
+            }
+            DevToolsDockSide::Bottom => {
+                let handle_h = RESIZE_HANDLE_THICKNESS.min(panel_rect.size.y);
+                (
+                    Rect::new(
+                        panel_rect.origin.x,
+                        panel_rect.origin.y,
+                        panel_rect.size.x,
+                        handle_h,
+                    ),
+                    panel_rect.origin.x,
+                    panel_rect.origin.y + handle_h,
+                    panel_rect.size.x,
+                    (panel_rect.size.y - handle_h).max(0.0),
+                )
+            }
+            DevToolsDockSide::Undocked => (
+                Rect::ZERO,
+                panel_rect.origin.x,
+                panel_rect.origin.y,
+                panel_rect.size.x,
+                panel_rect.size.y,
+            ),
+        };
+        let mut cursor_y = inner_y;
+        let bottom_y = inner_y + inner_h;
+        let toolbar_h = TOOLBAR_HEIGHT.min((bottom_y - cursor_y).max(0.0));
+        let toolbar_rect = Rect::new(inner_x, cursor_y, inner_w, toolbar_h);
+        cursor_y += toolbar_h;
+
+        let sub_bar_h = PERF_SUB_TOOLBAR_HEIGHT.min((bottom_y - cursor_y).max(0.0));
+        let tab_bar_rect = Rect::new(inner_x, cursor_y, inner_w, sub_bar_h);
+        cursor_y += sub_bar_h;
+
+        let detail_rect = Rect::new(inner_x, cursor_y, inner_w, (bottom_y - cursor_y).max(0.0));
+        return DevToolsPanelLayout {
+            panel_rect,
+            resize_handle_rect,
+            toolbar_rect,
+            search_rect: Rect::ZERO,
+            tree_rect: Rect::ZERO,
+            splitter_rect: Rect::ZERO,
+            tab_bar_rect,
+            detail_rect,
+            breadcrumb_rect: Rect::ZERO,
+        };
+    }
 
     match state.dock {
         DevToolsDockSide::Right | DevToolsDockSide::Left => {
@@ -479,6 +564,8 @@ pub fn compute_detail_content_height(snapshot: &DevToolsSnapshot, state: &DevToo
                 + SECTION_HEADER_HEIGHT
                 + 4.0
                 + 3.0 * (OVERLAY_TOGGLE_ROW_HEIGHT + 4.0)
+                + 10.0
+                + 26.0
                 + 8.0
         }
     }
@@ -572,6 +659,99 @@ where
         .with_cursor(CursorKind::Default),
     );
 
+    let mut emitter = SpanTextEmitter {
+        spans: Vec::new(),
+        selection: state.text_selection,
+        shaper: &mut shaper,
+        char_measurer: &mut char_measurer,
+    };
+
+    // 2. 边缘拖拽调宽/调高手柄（Undocked 模式下不发射）。
+    emit_resize_handle(&layout, state, z_handle, &mut out);
+
+    // 3. 顶部工具栏（顶层 Elements / Performance Tab + 工具按钮 + Close）。
+    let (dock_btn_rect, target_btn_rect) = emit_toolbar(
+        &layout.toolbar_rect,
+        snapshot,
+        state,
+        z_chrome,
+        z_chrome_text,
+        &mut out,
+        &mut emitter,
+    );
+
+    // Performance 顶层面板独立主工作区路径。
+    if state.active_panel == DevToolsPanel::Performance {
+        emit_perf_sub_toolbar(
+            &layout.tab_bar_rect,
+            snapshot,
+            state,
+            z_chrome,
+            z_chrome_text,
+            &mut out,
+            &mut emitter,
+        );
+        if layout.detail_rect.size.x > 0.0 && layout.detail_rect.size.y > 0.0 {
+            out.primitives
+                .push(surface(layout.detail_rect, 0.0, Token::SURFACE, z_bg + 2));
+        }
+        let perf_start = out.primitives.len();
+        let perf_content_height = emit_perf_workspace(
+            &layout.detail_rect,
+            layout.panel_rect.size.x,
+            snapshot,
+            state,
+            z_content,
+            z_content_text,
+            &mut out,
+            &mut emitter,
+        );
+        let perf_end = out.primitives.len();
+
+        // 注册 Performance 工作区显式瞬态滚动容器（ADR-0062）。
+        out.scroll_areas.push(state.perf_scrollable_area(
+            devtools_perf_scroll_key(),
+            layout.detail_rect,
+            perf_content_height,
+        ));
+
+        if state.dock_menu_open {
+            let anchor = Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0);
+            emit_dock_dropdown_menu(
+                state,
+                anchor,
+                snapshot.viewport,
+                z_handle + 14,
+                &mut out,
+                &mut emitter,
+            );
+        } else if state.target_menu_open && !state.target_windows.is_empty() {
+            let anchor = Vec2::new(target_btn_rect.origin.x, target_btn_rect.max().y + 2.0);
+            emit_target_window_dropdown_menu(
+                state,
+                anchor,
+                snapshot.viewport,
+                z_handle + 14,
+                &mut out,
+                &mut emitter,
+            );
+        }
+
+        return DevToolsPanelOutput {
+            output: out,
+            layout,
+            tree_clip_rect: Rect::ZERO,
+            detail_clip_rect: layout.detail_rect,
+            tree_primitive_range: 0..0,
+            detail_primitive_range: perf_start..perf_end,
+            tree_content_height: 0.0,
+            detail_content_height: perf_content_height,
+            selectable_spans: emitter.spans,
+            context_menu_rect: Rect::ZERO,
+            context_menu_item_rects: Vec::new(),
+        };
+    }
+
     // 注册显式瞬态滚动容器元数据（ADR-0062），树区与详情区使用独立静态子键。
     out.scroll_areas.push(state.tree_scrollable_area(
         devtools_tree_scroll_key(),
@@ -583,27 +763,6 @@ where
         layout.detail_rect,
         detail_content_height,
     ));
-
-    let mut emitter = SpanTextEmitter {
-        spans: Vec::new(),
-        selection: state.text_selection,
-        shaper: &mut shaper,
-        char_measurer: &mut char_measurer,
-    };
-
-    // 2. 边缘拖拽调宽/调高手柄（Undocked 模式下不发射）。
-    emit_resize_handle(&layout, state, z_handle, &mut out);
-
-    // 3. 顶部工具栏（Pick / Dock 下拉 / Target Window 下拉 / Box / Health / 复制反馈 / Close）。
-    let (dock_btn_rect, target_btn_rect) = emit_toolbar(
-        &layout.toolbar_rect,
-        snapshot,
-        state,
-        z_chrome,
-        z_chrome_text,
-        &mut out,
-        &mut emitter,
-    );
 
     // 4. 内联节点过滤搜索框（含匹配计数、▲/▼ 跳转与 × 清空按钮）。
     emit_search_bar(
@@ -843,8 +1002,85 @@ where
         }
     }
 
-    // 4. 四层盒模型半透明彩色覆盖与浮动标签标牌。
-    if state.show_box_model {
+    // 4. Frame Capture 选中图元包围盒高亮（位于 Performance -> Frame Capture 子视图时生效）。
+    if state.active_panel == DevToolsPanel::Performance
+        && state.active_perf_view == PerformanceSubView::FrameCapture
+    {
+        if let Some(prim_idx) = state.selected_capture_primitive {
+            if let Some(prim) = snapshot
+                .frame_capture
+                .as_ref()
+                .and_then(|fc| fc.primitives.iter().find(|p| p.index == prim_idx))
+            {
+                let r = Rect::new(
+                    prim.bounds[0],
+                    prim.bounds[1],
+                    prim.bounds[2],
+                    prim.bounds[3],
+                );
+                if r.size.x > 0.5 && r.size.y > 0.5 {
+                    push_rgba_rect(
+                        &mut out.primitives,
+                        r,
+                        CAPTURE_PRIM_FILL_RGBA,
+                        0.0,
+                        DEVTOOLS_HIGHLIGHT_Z_BASE + 16,
+                    );
+                    push_rgba_outline(
+                        &mut out.primitives,
+                        r,
+                        CAPTURE_PRIM_BORDER_RGBA,
+                        2.0,
+                        DEVTOOLS_HIGHLIGHT_Z_BASE + 17,
+                    );
+                    let badge_text = format!(
+                        "#{} {} [{}] {:.0}x{:.0}",
+                        prim.index, prim.prim_type, prim.layer, r.size.x, r.size.y
+                    );
+                    let badge_w = (badge_text.chars().count() as f32 * 6.5 + 12.0)
+                        .clamp(72.0, (snapshot.viewport.x - 16.0).max(72.0));
+                    let badge_h = 20.0;
+                    let badge_x = r
+                        .origin
+                        .x
+                        .clamp(4.0, (snapshot.viewport.x - badge_w - 4.0).max(4.0));
+                    let badge_y = if r.origin.y >= badge_h + 6.0 {
+                        r.origin.y - badge_h - 4.0
+                    } else {
+                        (r.max().y + 4.0).min((snapshot.viewport.y - badge_h - 4.0).max(4.0))
+                    };
+                    let badge_rect = Rect::new(badge_x, badge_y, badge_w, badge_h);
+                    out.primitives.push(outlined(
+                        badge_rect,
+                        4.0,
+                        Token::SURFACE_RAISED,
+                        Token::PRIMARY,
+                        1.0,
+                        4.0,
+                        DEVTOOLS_HIGHLIGHT_Z_BASE + 18,
+                    ));
+                    let quads = shaper(
+                        &badge_text,
+                        badge_rect,
+                        10.5,
+                        600,
+                        AlignX::Center,
+                        AlignY::Middle,
+                    );
+                    emit_glyphs(
+                        &quads,
+                        Token::TEXT_PRIMARY,
+                        DEVTOOLS_HIGHLIGHT_Z_BASE + 19,
+                        &mut out.primitives,
+                        &mut out.payloads,
+                    );
+                }
+            }
+        }
+    }
+
+    // 5. 四层盒模型半透明彩色覆盖与浮动标签标牌。
+    if state.show_box_model && state.active_panel == DevToolsPanel::Elements {
         if let Some(target) = resolve_highlight_target(snapshot, state) {
             emit_box_model_highlight(&target, snapshot.viewport, &mut out, &mut shaper);
         }
@@ -1190,32 +1426,42 @@ fn emit_toolbar(
         format!("{} v", strings.target_window)
     };
 
-    let mut left_buttons: Vec<(u64, String, bool, bool)> = vec![
-        (
-            devtools_pick_button_key(),
-            strings.pick.to_owned(),
-            state.pick_mode,
-            false,
-        ),
-        (
-            devtools_dock_toggle_key(),
-            dock_label,
-            state.dock_menu_open,
-            false,
-        ),
-        (
-            devtools_toggle_box_model_key(),
-            strings.box_model.to_owned(),
-            state.show_box_model,
-            false,
-        ),
-        (
-            devtools_toggle_violations_key(),
-            health_label,
-            state.show_violations,
-            !snapshot.violations.is_empty(),
-        ),
-    ];
+    let mut left_buttons: Vec<(u64, String, bool, bool)> =
+        if state.active_panel == DevToolsPanel::Performance {
+            vec![(
+                devtools_dock_toggle_key(),
+                dock_label,
+                state.dock_menu_open,
+                false,
+            )]
+        } else {
+            vec![
+                (
+                    devtools_pick_button_key(),
+                    strings.pick.to_owned(),
+                    state.pick_mode,
+                    false,
+                ),
+                (
+                    devtools_dock_toggle_key(),
+                    dock_label,
+                    state.dock_menu_open,
+                    false,
+                ),
+                (
+                    devtools_toggle_box_model_key(),
+                    strings.box_model.to_owned(),
+                    state.show_box_model,
+                    false,
+                ),
+                (
+                    devtools_toggle_violations_key(),
+                    health_label,
+                    state.show_violations,
+                    !snapshot.violations.is_empty(),
+                ),
+            ]
+        };
     if show_target_selector {
         left_buttons.push((
             devtools_target_window_button_key(),
@@ -1258,14 +1504,87 @@ fn emit_toolbar(
     }
 
     let left_limit = (right_edge - gap).max(toolbar_rect.origin.x + pad_x);
-    let avail_left = (left_limit - (toolbar_rect.origin.x + pad_x)).max(0.0);
+    let mut cur_x = toolbar_rect.origin.x + pad_x;
+
+    // Chrome 风格顶层面板 Tab 栏（Elements | Performance），当前选中态带底边主题强调条。
+    let narrow_toolbar = toolbar_rect.size.x < 440.0;
+    for panel in DevToolsPanel::ALL {
+        let label = panel.localized_label(strings);
+        let desired_w = (label.chars().count() as f32 * 6.5 + 14.0).clamp(
+            if narrow_toolbar { 46.0 } else { 58.0 },
+            if narrow_toolbar { 72.0 } else { 96.0 },
+        );
+        let tab_w = desired_w.min((left_limit - cur_x).max(0.0));
+        if tab_w < 16.0 {
+            break;
+        }
+        let tab_rect = Rect::new(
+            cur_x,
+            toolbar_rect.origin.y + 1.0,
+            tab_w,
+            (toolbar_rect.size.y - 2.0).max(0.0),
+        );
+        let active = state.active_panel == panel;
+        if active {
+            out.primitives
+                .push(surface(tab_rect, 3.0, Token::SURFACE, z_bg + 2));
+            out.primitives.push(surface(
+                Rect::new(
+                    tab_rect.origin.x + 3.0,
+                    toolbar_rect.max().y - 2.5,
+                    (tab_w - 6.0).max(2.0),
+                    2.0,
+                ),
+                1.0,
+                Token::PRIMARY,
+                z_bg + 3,
+            ));
+        }
+        emitter.push_plain(
+            out,
+            label,
+            tab_rect,
+            11.0,
+            if active { 600 } else { 500 },
+            AlignX::Center,
+            AlignY::Middle,
+            if active {
+                Token::PRIMARY
+            } else {
+                Token::TEXT_SECONDARY
+            },
+            z_text,
+        );
+        out.sub_hits.push(
+            HitRegion::new(
+                devtools_panel_tab_key(panel),
+                DEBUG_LAYER,
+                u32::from(z_text + 1),
+                tab_rect,
+            )
+            .with_cursor(CursorKind::Pointer),
+        );
+        cur_x += tab_w + 2.0;
+    }
+
+    // 顶层 Tab 与右侧工具按钮之间的 1px 竖分隔线。
+    if cur_x + 6.0 < left_limit {
+        out.primitives.push(surface(
+            Rect::new(cur_x + 2.0, btn_y + 2.0, 1.0, (btn_h - 4.0).max(4.0)),
+            0.0,
+            Token::DIVIDER,
+            z_bg + 2,
+        ));
+        cur_x += 7.0;
+    }
+
+    let avail_left = (left_limit - cur_x).max(0.0);
     let btn_count = left_buttons.len() as f32;
     let total_gaps = gap * (btn_count - 1.0).max(0.0);
     let max_btn_w = ((avail_left - total_gaps) / btn_count.max(1.0)).max(0.0);
 
     let mut dock_btn_rect = Rect::ZERO;
     let mut target_btn_rect = Rect::ZERO;
-    let mut cur_x = toolbar_rect.origin.x + pad_x;
     for (key, label, active, warn_dot) in &left_buttons {
         let is_target = *key == devtools_target_window_button_key();
         let desired_w = (label.chars().count() as f32 * 6.8 + 14.0)
@@ -3889,6 +4208,42 @@ fn emit_perf_tab(
         }
         y += OVERLAY_TOGGLE_ROW_HEIGHT + 4.0;
     }
+
+    // 4. 底部一键跳转至顶层 Performance 剖析面板按钮。
+    y += 10.0;
+    let jump_rect = Rect::new(x, y, w, 26.0);
+    if rect_intersects_y(jump_rect, *detail_rect) {
+        out.primitives.push(outlined(
+            jump_rect,
+            4.0,
+            Token::PRIMARY_SOFT,
+            Token::PRIMARY,
+            1.0,
+            0.0,
+            z_base,
+        ));
+        emitter.push_plain(
+            out,
+            strings.open_performance_panel,
+            jump_rect,
+            10.5,
+            600,
+            AlignX::Center,
+            AlignY::Middle,
+            Token::PRIMARY,
+            z_text,
+        );
+        out.sub_hits.push(
+            HitRegion::new(
+                devtools_panel_tab_key(DevToolsPanel::Performance),
+                DEBUG_LAYER,
+                u32::from(z_text + 1),
+                jump_rect,
+            )
+            .with_cursor(CursorKind::Pointer)
+            .with_clip(clip),
+        );
+    }
 }
 
 /// 发射底栏祖先面包屑路径条（`Root > ... > Selected`），支持点击任意祖先节点切换选中并注册可选中跨度。
@@ -4034,7 +4389,7 @@ fn emit_breadcrumb_bar(
 
 /// 发射单条左键右值属性行，并为键名与键值分别登记可选中文本跨度与 I-beam 热区。
 #[expect(clippy::too_many_arguments)]
-fn emit_kv_row(
+pub(super) fn emit_kv_row(
     rect: Rect,
     key: &str,
     value: &str,
@@ -4095,7 +4450,7 @@ type TextShaperFn<'a> = &'a mut dyn FnMut(&str, Rect, f32, u16, AlignX, AlignY) 
 type CharMeasurerFn<'a> = &'a mut dyn FnMut(&str, f32, u16) -> Option<Vec<f32>>;
 
 /// 带可选中文本跨度登记与半透明蓝选区高亮的文本发射器。
-struct SpanTextEmitter<'a> {
+pub(super) struct SpanTextEmitter<'a> {
     spans: Vec<DevToolsSelectableSpan>,
     selection: Option<DevToolsTextSelection>,
     shaper: TextShaperFn<'a>,
@@ -4105,7 +4460,7 @@ struct SpanTextEmitter<'a> {
 impl SpanTextEmitter<'_> {
     /// 发射普通非可选中文本（按钮、分组标题、占位文案、菜单项等）。
     #[expect(clippy::too_many_arguments)]
-    fn push_plain(
+    pub(super) fn push_plain(
         &mut self,
         out: &mut WidgetOutput,
         text: &str,
@@ -4489,7 +4844,7 @@ fn emit_context_menu(
 }
 
 /// 推入直接 RGBA8 填充圆角矩形图元（经 `PrimFlags::DIRECT_RGBA_FILL` 直传，无需修改主题 LUT）。
-fn push_rgba_rect(
+pub(super) fn push_rgba_rect(
     primitives: &mut Vec<GpuPrimitiveInstance>,
     rect: Rect,
     rgba: [u8; 4],
@@ -4644,7 +4999,7 @@ fn inset_uniform(rect: Rect, dx: f32, dy: f32) -> Rect {
 }
 
 /// 判断子矩形在垂直方向上是否与裁剪视口相交。
-fn rect_intersects_y(item: Rect, clip: Rect) -> bool {
+pub(super) fn rect_intersects_y(item: Rect, clip: Rect) -> bool {
     item.max().y > clip.origin.y && item.origin.y < clip.max().y
 }
 
@@ -4666,7 +5021,7 @@ fn non_empty_or_dash(s: &str) -> &str {
 }
 
 /// 截断过长文本（按字符边界安全截断并附加 `"..."`）。
-fn truncate_ascii_or_chars(text: &str, max_chars: usize) -> String {
+pub(super) fn truncate_ascii_or_chars(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let collected: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
@@ -4690,12 +5045,13 @@ mod tests {
     use super::{
         DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
         DEVTOOLS_PANEL_Z_MAX, compute_char_x_offsets, compute_panel_layout,
-        emit_devtools_highlight_overlay, emit_devtools_panel,
+        emit_devtools_highlight_overlay, emit_devtools_panel, emit_devtools_panel_with_shaper,
     };
     use crate::devtools::{
         A11yNodeInfo, BoxModelMetrics, DevToolsDockSide, DevToolsEventFilter, DevToolsHitTarget,
-        DevToolsNodeItem, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsTab,
-        DevToolsTargetWindow, EventTraceEntry, PerfSummary, PseudoStateKind, StyleProperty,
+        DevToolsNodeItem, DevToolsPanel, DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState,
+        DevToolsTab, DevToolsTargetWindow, EventTraceEntry, PerfSummary, PerformanceSubView,
+        PseudoStateKind, StyleProperty,
         StylePropertyGroup, ViolationEntry, decode_devtools_key, is_devtools_key,
     };
     use crate::ergonomics::AlignX;
@@ -4804,6 +5160,7 @@ mod tests {
             },
             total_nodes: node_count,
             total_primitives: 64,
+            ..DevToolsSnapshot::default()
         }
     }
 
@@ -5130,5 +5487,185 @@ mod tests {
             decode_devtools_key(h.node) == Some(DevToolsHitTarget::ContextMenuItem(0))
                 && h.layer == DEBUG_LAYER
         }));
+    }
+
+    #[test]
+    fn performance_panel_emits_wide_and_narrow_layouts_tlsf_grid_and_unavailable_reasons() {
+        use crate::performance_monitor::{
+            CapturedPass, CapturedPrimitive, CapturedResourcePreview, FrameCaptureSnapshot,
+            MetricAvailability, OverdrawSummary, RamLedger, TelemetryMode, VramLedgerSnapshot,
+        };
+        use crate::scroll::ScrollPersistence;
+        use unbound_gpu::{TlsfBlockSegment, TlsfBlockState, TlsfTopologySnapshot};
+
+        let mut snapshot = make_rich_snapshot(6);
+        snapshot.telemetry_mode = TelemetryMode::Live;
+        snapshot.ram_ledger = Some(RamLedger {
+            process_availability: MetricAvailability::unavailable("unsupported_platform"),
+            ui_world_bytes: 4096,
+            layout_cache_bytes: 8192,
+            ..RamLedger::default()
+        });
+        snapshot.vram_ledger = Some(VramLedgerSnapshot {
+            availability: MetricAvailability::unavailable("software_rasterizer"),
+            is_software_rasterizer: true,
+            ..VramLedgerSnapshot::default()
+        });
+        snapshot.tlsf_topology = Some(TlsfTopologySnapshot {
+            generation: 3,
+            capacity_bytes: 1024,
+            used_bytes: 512,
+            quarantined_bytes: 256,
+            free_bytes: 256,
+            largest_free_bytes: 128,
+            block_count: 4,
+            free_block_count: 2,
+            fragmentation_ratio: 0.5,
+            segments: vec![
+                TlsfBlockSegment {
+                    offset: 0,
+                    size: 512,
+                    state: TlsfBlockState::Allocated,
+                },
+                TlsfBlockSegment {
+                    offset: 512,
+                    size: 256,
+                    state: TlsfBlockState::Quarantined,
+                },
+                TlsfBlockSegment {
+                    offset: 768,
+                    size: 256,
+                    state: TlsfBlockState::Free,
+                },
+            ],
+        });
+        snapshot.frame_capture = Some(FrameCaptureSnapshot {
+            frame_id: 10,
+            viewport: [1280.0, 720.0],
+            cpu_total_ms: 3.4,
+            gpu_total_ms: Some(1.2),
+            incremental_upload: true,
+            total_primitives: 2,
+            visible_primitives: 1,
+            culled_primitives: 1,
+            recorded_draw_calls: 2,
+            indirect_draw_runs: 1,
+            passes: vec![CapturedPass {
+                name: "Ui".to_owned(),
+                layer: "Ui".to_owned(),
+                primitive_count: 2,
+                draw_calls: 2,
+                gpu_ms: Some(1.2),
+            }],
+            primitives: vec![
+                CapturedPrimitive {
+                    index: 0,
+                    prim_type: "RoundedRect".to_owned(),
+                    layer: "Ui".to_owned(),
+                    bounds: [40.0, 50.0, 120.0, 44.0],
+                    node_key: Some(2),
+                    source_location: None,
+                    culled: false,
+                },
+                CapturedPrimitive {
+                    index: 1,
+                    prim_type: "Glyph".to_owned(),
+                    layer: "Ui".to_owned(),
+                    bounds: [0.0, 0.0, 0.0, 0.0],
+                    node_key: None,
+                    source_location: None,
+                    culled: true,
+                },
+            ],
+            truncated: false,
+            overdraw: OverdrawSummary {
+                avg_overdraw: 1.5,
+                max_overdraw: 3,
+                ..OverdrawSummary::default()
+            },
+            resources: vec![CapturedResourcePreview {
+                name: "glyph_atlas".to_owned(),
+                category: "atlas".to_owned(),
+                width: 2048,
+                height: 2048,
+                bytes: 4 * 1024 * 1024,
+            }],
+        });
+
+        let mut state = DevToolsState::new();
+        state.open = true;
+        state.active_panel = DevToolsPanel::Performance;
+        state.dock = DevToolsDockSide::Undocked;
+
+        // 1. 宽屏（1280px）三大子视图与显式 Unavailable 渲染验证。
+        for view in PerformanceSubView::ALL {
+            state.active_perf_view = view;
+            let mut texts = Vec::new();
+            let emitted = emit_devtools_panel_with_shaper(&snapshot, &state, |t, _, _, _, _, _| {
+                texts.push(t.to_owned());
+                Vec::new()
+            });
+            assert!(!emitted.detail_primitive_range.is_empty());
+            assert_eq!(emitted.output.scroll_areas.len(), 1);
+            assert_eq!(
+                emitted.output.scroll_areas[0].persistence,
+                ScrollPersistence::Ephemeral
+            );
+            assert!(emitted.output.sub_hits.iter().any(|h| {
+                decode_devtools_key(h.node) == Some(DevToolsHitTarget::PanelTab(DevToolsPanel::Performance))
+            }));
+            assert!(emitted.output.sub_hits.iter().any(|h| {
+                decode_devtools_key(h.node) == Some(DevToolsHitTarget::PerfSubViewTab(view))
+            }));
+            if view == PerformanceSubView::MemoryVram {
+                assert!(
+                    texts.iter().any(|t| t.contains("Unavailable (unsupported_platform)")),
+                    "must render explicit RAM unavailable reason, got: {texts:?}"
+                );
+                assert!(
+                    texts.iter().any(|t| t.contains("Unavailable (software_rasterizer)")),
+                    "must render explicit VRAM unavailable reason, got: {texts:?}"
+                );
+                // 宽屏 TLSF 格子图至少发射 128 个单元格图元。
+                assert!(
+                    emitted.detail_primitive_range.len() >= 128,
+                    "wide TLSF grid should emit >= 128 bucket primitives, got {}",
+                    emitted.detail_primitive_range.len()
+                );
+            }
+            if view == PerformanceSubView::FrameCapture {
+                assert!(emitted.output.sub_hits.iter().any(|h| {
+                    decode_devtools_key(h.node) == Some(DevToolsHitTarget::CapturePassRow(0))
+                }));
+                assert!(emitted.output.sub_hits.iter().any(|h| {
+                    decode_devtools_key(h.node) == Some(DevToolsHitTarget::CapturePrimitiveRow(0))
+                }));
+                assert!(emitted.output.sub_hits.iter().any(|h| {
+                    decode_devtools_key(h.node)
+                        == Some(DevToolsHitTarget::CapturePrimitiveJumpButton(0))
+                }));
+            }
+        }
+
+        // 2. 窄停靠栏（Right 380px）堆叠流式布局与 48 格紧凑 TLSF 色带。
+        state.dock = DevToolsDockSide::Right;
+        state.panel_size = 380.0;
+        state.active_perf_view = PerformanceSubView::MemoryVram;
+        let narrow_mem = emit_devtools_panel(&snapshot, &state);
+        assert!(narrow_mem.detail_primitive_range.len() >= 48);
+        assert!(narrow_mem.detail_content_height > 200.0);
+
+        // 3. Frame Capture 选中图元时，画布高亮覆盖层必须绘制其 bounds 包围盒。
+        state.active_perf_view = PerformanceSubView::FrameCapture;
+        state.selected_capture_primitive = Some(0);
+        state.show_box_model = false;
+        state.show_violations = false;
+        let hl = emit_devtools_highlight_overlay(&snapshot, &state);
+        assert!(
+            !hl.primitives.is_empty(),
+            "selected CapturedPrimitive should emit canvas highlight bounds"
+        );
+        assert!(hl.hit.is_none());
+        assert!(hl.sub_hits.is_empty());
     }
 }

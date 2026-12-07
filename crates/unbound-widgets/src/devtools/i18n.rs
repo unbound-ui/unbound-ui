@@ -233,6 +233,98 @@ pub struct DevToolsStrings {
     pub menu_copy_selection: &'static str,
     /// 右键菜单：复制当前页签摘要。
     pub menu_copy_tab_summary: &'static str,
+    /// 顶层面板：Elements。
+    pub panel_elements: &'static str,
+    /// 顶层面板：Performance。
+    pub panel_performance: &'static str,
+    /// Elements Perf 摘要底部跳转按钮。
+    pub open_performance_panel: &'static str,
+    /// Performance 子视图：Timeline。
+    pub perf_subview_timeline: &'static str,
+    /// Performance 子视图：Memory & VRAM。
+    pub perf_subview_memory_vram: &'static str,
+    /// Performance 子视图：Frame Capture。
+    pub perf_subview_frame_capture: &'static str,
+    /// Performance 工具条：开始录制按钮。
+    pub perf_record: &'static str,
+    /// Performance 工具条：停止录制按钮。
+    pub perf_stop: &'static str,
+    /// Performance 工具条：单帧捕获按钮。
+    pub perf_capture_frame: &'static str,
+    /// Performance 工具条：刷新显存拓扑按钮。
+    pub perf_refresh_vram: &'static str,
+    /// 遥测模式徽章：Off。
+    pub perf_mode_off: &'static str,
+    /// 遥测模式徽章：Live。
+    pub perf_mode_live: &'static str,
+    /// 遥测模式徽章：Recording。
+    pub perf_mode_recording: &'static str,
+    /// Timeline 指标：1% Low FPS。
+    pub perf_fps_1_low: &'static str,
+    /// Timeline 指标：平均工作耗时。
+    pub perf_avg_work: &'static str,
+    /// Timeline 指标：P95 工作耗时。
+    pub perf_p95_work: &'static str,
+    /// Timeline 指标：GPU 总耗时。
+    pub perf_gpu_total: &'static str,
+    /// Timeline 区块：CPU 5 阶段堆叠条。
+    pub perf_cpu_stages: &'static str,
+    /// Timeline 区块：GPU 5 阶段堆叠条。
+    pub perf_gpu_stages: &'static str,
+    /// Timeline 区块：最近一次录制摘要。
+    pub perf_last_recording: &'static str,
+    /// Timeline 提示：无 GPU 时间戳。
+    pub perf_no_gpu_timing: &'static str,
+    /// Memory & VRAM 区块：进程 RAM。
+    pub perf_process_ram: &'static str,
+    /// RAM 字段：Working Set。
+    pub perf_working_set: &'static str,
+    /// RAM 字段：Private。
+    pub perf_private_bytes: &'static str,
+    /// RAM 字段：Peak。
+    pub perf_peak_bytes: &'static str,
+    /// RAM 区块：框架可控子系统账本。
+    pub perf_framework_ledger: &'static str,
+    /// RAM 区块：宿主分配器。
+    pub perf_allocator: &'static str,
+    /// Memory & VRAM 区块：GPU VRAM 与分类账。
+    pub perf_gpu_vram: &'static str,
+    /// VRAM 字段：驱动预算。
+    pub perf_driver_budget: &'static str,
+    /// VRAM 提示：软光栅渲染器。
+    pub perf_software_rasterizer: &'static str,
+    /// Memory & VRAM 区块：TLSF 显存池块级拓扑。
+    pub perf_tlsf_map: &'static str,
+    /// TLSF 空态引导。
+    pub perf_tlsf_empty: &'static str,
+    /// TLSF 图例：已分配。
+    pub perf_allocated: &'static str,
+    /// TLSF 图例：隔离待回收。
+    pub perf_quarantined: &'static str,
+    /// TLSF 图例：空闲。
+    pub perf_free: &'static str,
+    /// TLSF 指标：最大连续空闲块。
+    pub perf_largest_free: &'static str,
+    /// TLSF 指标：碎片率。
+    pub perf_fragmentation: &'static str,
+    /// 通用不可用标签。
+    pub perf_unavailable: &'static str,
+    /// Frame Capture 空态引导。
+    pub perf_capture_empty: &'static str,
+    /// Frame Capture 区块：帧摘要。
+    pub perf_capture_summary: &'static str,
+    /// Frame Capture 指标：过度绘制。
+    pub perf_overdraw: &'static str,
+    /// Frame Capture 区块：Pass 列表。
+    pub perf_passes: &'static str,
+    /// Frame Capture 区块：图元明细列表。
+    pub perf_primitives_list: &'static str,
+    /// Frame Capture 区块：中间与池化显存资源。
+    pub perf_resources: &'static str,
+    /// Frame Capture 标记：已剔除。
+    pub perf_culled: &'static str,
+    /// Frame Capture 按钮：跳转至 Elements。
+    pub perf_jump_element: &'static str,
 }
 
 impl DevToolsStrings {
@@ -334,6 +426,52 @@ impl DevToolsStrings {
         menu_filter_by_tag: "Filter by Tag",
         menu_copy_selection: "Copy Selection",
         menu_copy_tab_summary: "Copy Tab Summary",
+        panel_elements: "Elements",
+        panel_performance: "Performance",
+        open_performance_panel: "Open Performance Panel ->",
+        perf_subview_timeline: "Timeline",
+        perf_subview_memory_vram: "Memory & VRAM",
+        perf_subview_frame_capture: "Frame Capture",
+        perf_record: "Record",
+        perf_stop: "Stop",
+        perf_capture_frame: "Capture Frame",
+        perf_refresh_vram: "Refresh VRAM",
+        perf_mode_off: "Off",
+        perf_mode_live: "Live",
+        perf_mode_recording: "Recording",
+        perf_fps_1_low: "1% Low",
+        perf_avg_work: "Avg Work",
+        perf_p95_work: "P95 Work",
+        perf_gpu_total: "GPU Total",
+        perf_cpu_stages: "CPU Pipeline Stages",
+        perf_gpu_stages: "GPU Pipeline Stages",
+        perf_last_recording: "Last Recording Summary",
+        perf_no_gpu_timing: "GPU timestamps inactive or unsupported",
+        perf_process_ram: "Process RAM",
+        perf_working_set: "Working Set",
+        perf_private_bytes: "Private",
+        perf_peak_bytes: "Peak",
+        perf_framework_ledger: "Framework Subsystems",
+        perf_allocator: "Host Allocator",
+        perf_gpu_vram: "GPU VRAM & Ledger",
+        perf_driver_budget: "Driver Budget",
+        perf_software_rasterizer: "Software rasterizer (driver VRAM budget unavailable)",
+        perf_tlsf_map: "TLSF VRAM Pool Map",
+        perf_tlsf_empty: "No TLSF topology yet - click Refresh VRAM",
+        perf_allocated: "Allocated",
+        perf_quarantined: "Quarantined",
+        perf_free: "Free",
+        perf_largest_free: "Largest Free",
+        perf_fragmentation: "Fragmentation",
+        perf_unavailable: "Unavailable",
+        perf_capture_empty: "No frame captured yet - click Capture Frame",
+        perf_capture_summary: "Frame Capture Summary",
+        perf_overdraw: "Overdraw",
+        perf_passes: "Render Passes",
+        perf_primitives_list: "Captured Primitives",
+        perf_resources: "Intermediate Resources",
+        perf_culled: "Culled",
+        perf_jump_element: "Inspect",
     };
 
     /// 简体中文文案表。
@@ -434,6 +572,52 @@ impl DevToolsStrings {
         menu_filter_by_tag: "按标签过滤",
         menu_copy_selection: "复制选中文本",
         menu_copy_tab_summary: "复制当前页签摘要",
+        panel_elements: "元素",
+        panel_performance: "性能",
+        open_performance_panel: "打开性能剖析面板 ->",
+        perf_subview_timeline: "时间线",
+        perf_subview_memory_vram: "内存与显存",
+        perf_subview_frame_capture: "单帧解剖",
+        perf_record: "录制",
+        perf_stop: "停止",
+        perf_capture_frame: "捕获单帧",
+        perf_refresh_vram: "刷新显存",
+        perf_mode_off: "关闭",
+        perf_mode_live: "实时",
+        perf_mode_recording: "录制中",
+        perf_fps_1_low: "1% Low",
+        perf_avg_work: "平均耗时",
+        perf_p95_work: "P95 耗时",
+        perf_gpu_total: "GPU 总耗时",
+        perf_cpu_stages: "CPU 流水线阶段",
+        perf_gpu_stages: "GPU 流水线阶段",
+        perf_last_recording: "最近一次录制摘要",
+        perf_no_gpu_timing: "GPU 时间戳未激活或不受支持",
+        perf_process_ram: "进程内存 (RAM)",
+        perf_working_set: "工作集",
+        perf_private_bytes: "私有内存",
+        perf_peak_bytes: "峰值",
+        perf_framework_ledger: "框架子系统账本",
+        perf_allocator: "宿主分配器",
+        perf_gpu_vram: "GPU 显存与分类账",
+        perf_driver_budget: "驱动预算",
+        perf_software_rasterizer: "软光栅渲染器（驱动显存预算不可用）",
+        perf_tlsf_map: "TLSF 显存池块级拓扑",
+        perf_tlsf_empty: "尚无 TLSF 拓扑 — 请点击刷新显存",
+        perf_allocated: "已分配",
+        perf_quarantined: "隔离待回收",
+        perf_free: "空闲",
+        perf_largest_free: "最大连续空闲",
+        perf_fragmentation: "碎片率",
+        perf_unavailable: "不可用",
+        perf_capture_empty: "尚未捕获单帧 — 请点击捕获单帧",
+        perf_capture_summary: "单帧捕获摘要",
+        perf_overdraw: "过度绘制",
+        perf_passes: "渲染 Pass 列表",
+        perf_primitives_list: "捕获图元明细",
+        perf_resources: "中间显存资源",
+        perf_culled: "已剔除",
+        perf_jump_element: "定位元素",
     };
 
     /// 根据面板语言返回对应的静态本地化文案表引用。
