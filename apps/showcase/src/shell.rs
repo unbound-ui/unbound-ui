@@ -15,7 +15,7 @@ use unbound_layout::LayoutStats;
 use unbound_math::{Rect, Vec2};
 use unbound_platform::{Modifiers, PlatformKey};
 use unbound_text::{SearchConfig, TextStyle};
-use unbound_theme::Token;
+use unbound_theme::{ThemePreference, Token};
 use unbound_widgets::curve_editor::{CurveEditorDesc, CurveEditorState, CurveHandle};
 use unbound_widgets::diff::{SceneDiff, diff_primitives};
 use unbound_widgets::navigation_view::{
@@ -31,10 +31,11 @@ use unbound_widgets::scroll::{ScrollbarAxis, scrollbar_thumb_node, scrollbar_tra
 use unbound_widgets::{
     CompletionMode, ControlState, OverlaySurface, ResolvedSearchItem, SEARCH_BOX_POPUP_PADDING,
     SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
-    SearchBoxVisual, SearchItem, SearchItemKind, WidgetCatalogId, WidgetOutput,
-    WindowCaptionButtonControlStates, WindowCaptionButtons, WindowCaptionButtonsLayout,
-    WindowCaptionFrameHitContract, build_search_row_rich_text, emit_search_box,
-    emit_window_caption_buttons, reduce_search_box, search_box_clear_node, search_box_scroll_node,
+    SearchBoxVisual, SearchItem, SearchItemKind, ThemeModeToggleDesc, WidgetCatalogId,
+    WidgetOutput, WindowCaptionButtonControlStates, WindowCaptionButtons,
+    WindowCaptionButtonsLayout, WindowCaptionFrameHitContract, build_search_row_rich_text,
+    emit_search_box, emit_theme_mode_toggle, emit_window_caption_buttons, reduce_search_box,
+    search_box_clear_node, search_box_scroll_node,
 };
 
 use crate::canvas::{AlignX, AlignY, Canvas, RangeZone};
@@ -43,7 +44,7 @@ use crate::layout_tree::{CardLayout, KnobRow, PageLayout, ShellLayout, ShellTree
 use unbound_widgets::{ControlCategory, ControlClass, ControlOrigin, ControlRoadmap};
 
 use crate::pages::{self, CategoryId, DemoCtx, KnobSpec, PageId, PageTemplate};
-use crate::state::{EditorId, GalleryState, ThemeMode, ZOOM_STEPS};
+use crate::state::{EditorId, GalleryState, ZOOM_STEPS};
 use crate::target::{self, ROOT, Target};
 use crate::widgets::{self, Icon};
 
@@ -226,9 +227,9 @@ impl Scrollbar {
     }
 }
 
-/// 计算内容区外层最大纵向滚动距离；锁屏检视台模板禁用外层滚动。
+/// 计算内容区外层最大纵向滚动距离；锁屏检视台模板与模块化设置页禁用外层滚动。
 fn content_max_scroll(layout: &ShellLayout, page: &PageLayout) -> f32 {
-    if page.template == PageTemplate::Inspector {
+    if page.template == PageTemplate::Inspector || page.page == PageId::Settings {
         return 0.0;
     }
     (page.content_height - layout.content.size.y + 48.0).max(0.0)
@@ -1128,8 +1129,10 @@ impl GalleryApp {
     #[must_use]
     pub fn scroll_areas(&self) -> Vec<unbound_widgets::ScrollableArea> {
         let mut areas = Vec::new();
-        // 1. 主内容页面视口（覆盖 Home、全部组件页及各演示页；Inspector 页面由其内部分栏滚动）。
-        if self.state.page_template() != PageTemplate::Inspector {
+        // 1. 主内容页面视口（覆盖 Home、全部组件页及各演示页；Inspector 与模块化 Settings 页由其内部分栏滚动）。
+        if self.state.page_template() != PageTemplate::Inspector
+            && self.state.active_page != PageId::Settings
+        {
             if let Some(page) = self.page_layout.as_ref() {
                 let max_scroll = content_max_scroll(&self.layout, page);
                 let content_h = self.layout.content.size.y + max_scroll;
@@ -1680,7 +1683,9 @@ impl GalleryApp {
         }
         let layout = self.layout;
         let content_height = self.tree.content_height();
-        let max_content_scroll = if self.state.page_template() == PageTemplate::Inspector {
+        let max_content_scroll = if self.state.page_template() == PageTemplate::Inspector
+            || self.state.active_page == PageId::Settings
+        {
             0.0
         } else {
             (content_height - layout.content.size.y + 48.0).max(0.0)
@@ -3798,12 +3803,14 @@ impl GalleryApp {
                 self.drain_navigation_view_events();
                 self.state.bump();
             }
-            Target::Theme(bit) => {
-                self.state.theme = if bit == 0 {
-                    ThemeMode::Light
-                } else {
-                    ThemeMode::Dark
-                };
+            Target::Theme(_) => {
+                self.state.settings_state.appearance.theme = self
+                    .state
+                    .settings_state
+                    .appearance
+                    .theme
+                    .cycle_three_state();
+                pages::settings::sync_theme_from_preference(&mut self.state);
                 self.state.bump();
             }
             Target::ZoomMenu => {
@@ -3812,7 +3819,10 @@ impl GalleryApp {
                 self.state.bump();
             }
             Target::Zoom(step) => {
-                self.state.zoom_step = (step as usize).min(ZOOM_STEPS.len() - 1);
+                let idx = (step as usize).min(ZOOM_STEPS.len() - 1);
+                self.state.zoom_step = idx;
+                self.state.custom_ui_scale = None;
+                self.state.settings_state.display.ui_scale = ZOOM_STEPS[idx];
                 self.state.zoom_dropdown_open = false;
                 self.state.bump();
             }
@@ -5419,33 +5429,17 @@ fn draw_top_bar(
         );
     }
 
-    // 主题。
-    if layout.compact {
-        widgets::icon_button(
-            canvas,
-            target::id(Target::Theme(if state.theme.is_dark() { 0 } else { 1 })),
-            layout.theme,
-            if state.theme.is_dark() {
-                Icon::Sun
-            } else {
-                Icon::Moon
-            },
-            state.t("a11y.toggle_theme"),
-            false,
-        );
-    } else {
-        let ids = [target::id(Target::Theme(0)), target::id(Target::Theme(1))];
-        let light_label = state.t("top.theme.light");
-        let dark_label = state.t("top.theme.dark");
-        widgets::segmented(
-            canvas,
-            &ids,
-            layout.theme,
-            &[light_label, dark_label],
-            if state.theme.is_dark() { 1 } else { 0 },
-            false,
-            None,
-        );
+    // 三态明暗主题切换按钮（Light ☀ / Dark 🌙 / Follow System ◐ 循环）。
+    if layout.theme.size.x >= 24.0 {
+        let theme_node = target::id(Target::Theme(0));
+        let control = canvas.control_state(theme_node, false, false);
+        let resolved_kind = state.settings_state.effective_theme_kind(state.system_dark);
+        let desc = ThemeModeToggleDesc::new(state.settings_state.appearance.theme, resolved_kind)
+            .with_state(control)
+            .with_size(layout.theme.size.y)
+            .with_show_label(false);
+        let output = emit_theme_mode_toggle(theme_node, &desc, layout.theme, None);
+        canvas.control_output(theme_node, &output);
     }
 
     // 窗口/界面大小缩放下拉选择控件（替代原先占地方的 4 段式胶囊）。
@@ -5744,7 +5738,6 @@ fn tooltip_target_of(
     hovered: Option<u64>,
 ) -> Option<ShellTooltipTarget> {
     use unbound_widgets::overlay::Placement;
-    use unbound_widgets::segmented::SegmentedDesc;
 
     let hovered_node = hovered?;
     let target = target::decode(hovered_node)?;
@@ -5801,21 +5794,21 @@ fn tooltip_target_of(
             shortcut: &[],
             placement: Placement::Bottom,
         },
-        Target::Theme(bit) => {
-            let anchor = if layout.compact {
-                layout.theme
-            } else {
-                SegmentedDesc::new(layout.theme, &["", ""]).segment_rect(usize::from(bit).min(1))
+        Target::Theme(_) => {
+            let key = match state.settings_state.appearance.theme {
+                ThemePreference::Light => "tooltip.theme.cycle_light",
+                ThemePreference::Dark => "tooltip.theme.cycle_dark",
+                ThemePreference::System | ThemePreference::HighContrast => {
+                    if state.system_dark {
+                        "tooltip.theme.cycle_system_dark"
+                    } else {
+                        "tooltip.theme.cycle_system_light"
+                    }
+                }
             };
             ShellTooltipTarget {
-                anchor,
-                text: state
-                    .t(if bit == 0 {
-                        "tooltip.theme.to_light"
-                    } else {
-                        "tooltip.theme.to_dark"
-                    })
-                    .to_owned(),
+                anchor: layout.theme,
+                text: state.t(key).to_owned(),
                 shortcut: &[],
                 placement: Placement::Bottom,
             }
@@ -6057,7 +6050,7 @@ const fn nav_page_icon(page: PageId) -> FluentIcon {
         PageId::Home => FluentIcon::Grid,
         PageId::Components => FluentIcon::ChevronDown,
         PageId::Telemetry => FluentIcon::Chart,
-        PageId::Settings => FluentIcon::Layers,
+        PageId::Settings => FluentIcon::Settings,
         _ => match page.category() {
             CategoryId::Design => FluentIcon::Layers,
             CategoryId::Components => FluentIcon::Grid,
@@ -6305,7 +6298,7 @@ fn build_navigation_view_desc(
                 target::id(Target::Footer(1)),
                 state.t("nav.footer.settings"),
             )
-            .with_icon(FluentIcon::Layers),
+            .with_icon(FluentIcon::Settings),
         ),
     ];
 
@@ -6653,6 +6646,9 @@ fn draw_page(
     layout: &ShellLayout,
     page: &PageLayout,
 ) {
+    if state.active_page == PageId::Settings {
+        return;
+    }
     let palette = *canvas.palette;
     canvas.begin_clip(layout.content);
 

@@ -324,7 +324,7 @@ fn chrome_rects(width: f32, compact: bool) -> [Rect; 11] {
     let snap = take(32.0);
     // 窗口缩放与尺寸调整改为紧凑下拉选择器（78px / 64px），取代原先 190px 的四段式分段控件。
     let zoom = take(if compact { 64.0 } else { 78.0 });
-    let theme = take(if compact { 34.0 } else { 118.0 });
+    let theme = take(32.0);
     // 语言下拉选择控件（English / 简体中文）。
     let lang = take(if compact { 68.0 } else { 96.0 });
 

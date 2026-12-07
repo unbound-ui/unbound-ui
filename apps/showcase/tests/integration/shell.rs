@@ -3303,11 +3303,16 @@ fn shell_tooltip_full_coverage_supports_delay_rich_kbd_and_bilingual_switch() {
     let zoom_en = hover_and_expect_tooltip(&mut app, VIEWPORT, target::id(Target::ZoomMenu));
     assert_eq!(zoom_en, app.state.t("tooltip.zoom_menu"));
 
-    // 2. 宽屏态主题分段按钮与全局搜索框（带 Ctrl+K 快捷键 Kbd 富提示）。
-    let light_en = hover_and_expect_tooltip(&mut app, VIEWPORT, target::id(Target::Theme(0)));
-    assert_eq!(light_en, app.state.t("tooltip.theme.to_light"));
-    let dark_en = hover_and_expect_tooltip(&mut app, VIEWPORT, target::id(Target::Theme(1)));
-    assert_eq!(dark_en, app.state.t("tooltip.theme.to_dark"));
+    // 2. 宽屏态三态主题循环按钮与全局搜索框（带 Ctrl+K 快捷键 Kbd 富提示）。
+    let theme_sys_en = hover_and_expect_tooltip(&mut app, VIEWPORT, target::id(Target::Theme(0)));
+    assert_eq!(theme_sys_en, app.state.t("tooltip.theme.cycle_system_dark"));
+    click_node(&mut app, target::id(Target::Theme(0)));
+    let theme_light_en = hover_and_expect_tooltip(&mut app, VIEWPORT, target::id(Target::Theme(0)));
+    assert_eq!(theme_light_en, app.state.t("tooltip.theme.cycle_light"));
+    click_node(&mut app, target::id(Target::Theme(0)));
+    let theme_dark_en = hover_and_expect_tooltip(&mut app, VIEWPORT, target::id(Target::Theme(0)));
+    assert_eq!(theme_dark_en, app.state.t("tooltip.theme.cycle_dark"));
+    click_node(&mut app, target::id(Target::Theme(0)));
 
     let search_en = hover_and_expect_tooltip(&mut app, VIEWPORT, target::id(Target::Search));
     assert!(

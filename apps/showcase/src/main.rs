@@ -1228,11 +1228,29 @@ impl PlatformApp for Showcase {
                 }
             }
             PlatformEvent::ThemeChanged { dark } => {
-                // 跟随 OS 偏好并同步更新原生托盘暗色菜单外观；在下一次 OS 变更前，应用内切换仍优先。
-                //
-                let kind = theme::kind(dark);
-                let _ = self.app.set_theme(kind);
-                self.last_tray_theme = Some(kind);
+                // 记录最新 OS 深浅色偏好；仅当当前处于 `ThemePreference::System` 时自动跟随操作系统切换。
+                self.shell_mut().state.system_dark = dark;
+                if self.shell().state.settings_state.appearance.theme
+                    == unbound_theme::ThemePreference::System
+                {
+                    let kind = theme::kind(dark);
+                    let _ = self.app.set_theme(kind);
+                    self.last_tray_theme = Some(kind);
+                }
+                self.app.invalidate();
+            }
+            PlatformEvent::SystemAccentChanged { color } => {
+                self.shell_mut().state.system_accent = Some(unbound_math::Color::from_srgb8(
+                    color[0], color[1], color[2], color[3],
+                ));
+                self.app.invalidate();
+            }
+            PlatformEvent::TransparencyChanged { enabled } => {
+                self.shell_mut()
+                    .state
+                    .settings_state
+                    .appearance
+                    .transparency_enabled = enabled;
                 self.app.invalidate();
             }
             PlatformEvent::FileHover(path) => {

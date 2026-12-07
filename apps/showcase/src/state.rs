@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use unbound_anim::{Spring, SpringPreset};
+use unbound_app::settings_system::{SettingsRegistry, SettingsState, SettingsViewState};
 use unbound_app::{AssetHub, I18nBundle, Locale, TrayMenuPresentationOutcome, set_global_locale};
 use unbound_asset::{AssetId, StagingRing};
 use unbound_backdrop::{
@@ -757,6 +758,24 @@ pub struct GalleryState {
     /// 标题栏窗口缩放下拉菜单是否处于展开状态。
     pub zoom_dropdown_open: bool,
     pub theme: ThemeMode,
+    /// 最近一次操作系统深浅色状态（供 `ThemePreference::System` 实时跟随解析）。
+    pub system_dark: bool,
+    /// 最近一次操作系统强调色（供设置页 `AccentMode::System` 实时解析与预览）。
+    pub system_accent: Option<unbound_math::Color>,
+    /// 模块化 Win11 设置系统持久化纯数据状态。
+    pub settings_state: SettingsState,
+    /// 模块化 Win11 设置视图瞬态交互状态（搜索词、展开分组、滚动区等）。
+    pub settings_view_state: SettingsViewState,
+    /// 模块化 Win11 设置注册表（5 大内置模块 + 1 个自定义示例模块 + 扩展行元数据）。
+    pub settings_registry: SettingsRegistry,
+    /// 自定义示例模块状态：诊断遥测采集开关。
+    pub custom_telemetry_opt_in: bool,
+    /// 自定义示例模块状态：启动自动检查更新开关。
+    pub custom_auto_updates: bool,
+    /// 自定义示例模块状态：紧凑卡片密度开关。
+    pub custom_compact_cards: bool,
+    /// 设置页连续 UI 缩放覆写（`None` 时按 `zoom_step` 查表）。
+    pub custom_ui_scale: Option<f32>,
     pub zoom_step: usize,
     /// 是否启用像素网格对齐。
     pub pixel_snap: bool,
@@ -825,6 +844,15 @@ impl Default for GalleryState {
             lang_dropdown_open: false,
             zoom_dropdown_open: false,
             theme: ThemeMode::Dark,
+            system_dark: true,
+            system_accent: None,
+            settings_state: SettingsState::default(),
+            settings_view_state: SettingsViewState::new(),
+            settings_registry: crate::pages::settings::build_showcase_settings_registry(),
+            custom_telemetry_opt_in: true,
+            custom_auto_updates: true,
+            custom_compact_cards: false,
+            custom_ui_scale: None,
             zoom_step: 0,
             pixel_snap: true,
             fps_limit: 120,
@@ -916,6 +944,26 @@ pub fn build_showcase_i18n(locale: Locale) -> I18nBundle {
             "tooltip.theme.to_dark",
             "Switch to Dark theme",
             "切换为深色主题",
+        ),
+        (
+            "tooltip.theme.cycle_light",
+            "Theme: Light (click for Dark)",
+            "主题：浅色（点击切换为深色）",
+        ),
+        (
+            "tooltip.theme.cycle_dark",
+            "Theme: Dark (click for Follow system)",
+            "主题：深色（点击切换为跟随系统）",
+        ),
+        (
+            "tooltip.theme.cycle_system_dark",
+            "Theme: Follow system (Dark · click for Light)",
+            "主题：跟随系统（深色 · 点击切换为浅色）",
+        ),
+        (
+            "tooltip.theme.cycle_system_light",
+            "Theme: Follow system (Light · click for Light)",
+            "主题：跟随系统（浅色 · 点击切换为浅色）",
         ),
         (
             "tooltip.search",
@@ -1027,7 +1075,7 @@ pub fn build_showcase_i18n(locale: Locale) -> I18nBundle {
         ("top.theme.dark", "Dark", "深色"),
         ("nav.home", "Home", "首页"),
         ("nav.footer.telemetry", "Engine Telemetry", "引擎性能遥测"),
-        ("nav.footer.settings", "Settings & About", "设置与关于"),
+        ("nav.footer.settings", "Settings", "设置"),
         ("page.options", "OPTIONS", "可调参数"),
         (
             "page.code_bar",
@@ -1172,11 +1220,12 @@ impl GalleryState {
         )
     }
 
-    /// 切换 Showcase 激活语言并同步更新内置 `I18nBundle` 与全局语言状态。
+    /// 切换 Showcase 激活语言并同步更新内置 `I18nBundle`、设置状态与全局语言状态。
     pub fn set_locale(&mut self, locale: Locale) {
         set_global_locale(locale);
         self.locale = locale;
         self.i18n.set_locale_enum(locale);
+        self.settings_state.language.locale_tag = locale.tag().to_owned();
         self.lang_dropdown_open = false;
         self.bump();
     }
@@ -1195,7 +1244,8 @@ impl GalleryState {
     /// 当前 UI 缩放。
     #[must_use]
     pub fn zoom(&self) -> f32 {
-        ZOOM_STEPS[self.zoom_step.min(ZOOM_STEPS.len() - 1)]
+        self.custom_ui_scale
+            .unwrap_or_else(|| ZOOM_STEPS[self.zoom_step.min(ZOOM_STEPS.len() - 1)])
     }
 
     /// 记录编辑器最近一帧的文本视口宽度。
