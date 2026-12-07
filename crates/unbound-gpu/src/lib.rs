@@ -118,8 +118,8 @@ pub use pipeline::{
 };
 pub use texture_blur::{
     DEFAULT_MAX_BLUR_RADIUS, KawasePassKind, KawasePassStep, MAX_KAWASE_ROUNDS,
-    MIN_TWO_LEVEL_EXTENT, TextureBlurParams, TextureBlurPlan, TextureBlurSlotTracker,
-    TextureBlurSyncDecision,
+    MAX_SUB_REGION_BLUR_SLOTS, MIN_TWO_LEVEL_EXTENT, TextureBlurParams, TextureBlurPlan,
+    TextureBlurSlotTracker, TextureBlurSourceKey, TextureBlurSyncDecision,
 };
 pub use tile_atlas::{
     DEFAULT_CELL_PX, DEFAULT_COLD_PAGE_RETAIN_FRAMES, DEFAULT_TILE_HALO_PX, DEFAULT_TILE_PX,

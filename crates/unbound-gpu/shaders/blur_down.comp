@@ -24,17 +24,18 @@ layout(push_constant) uniform BlurPush {
 } pc;
 
 // 偏移量为 `o` 的 13-tap 帐篷滤波。中心点仅占 1/13 权重，
-// 避免单个高对比度图块主导模糊结果。
-vec4 tent(vec2 uv, vec2 o) {
-    vec4 c = texture(u_source, uv);
-    c += (texture(u_source, uv + vec2(o.x, 0.0))
-        + texture(u_source, uv - vec2(o.x, 0.0))
-        + texture(u_source, uv + vec2(0.0, o.y))
-        + texture(u_source, uv - vec2(0.0, o.y))) * 2.0;
-    c += texture(u_source, uv + vec2(o.x, o.y));
-    c += texture(u_source, uv + vec2(-o.x, o.y));
-    c += texture(u_source, uv + vec2(o.x, -o.y));
-    c += texture(u_source, uv + vec2(-o.x, -o.y));
+// 避免单个高对比度图块主导模糊结果；所有采样坐标均钳制在半像素内缩的
+// `[uv_min, uv_max]` 子区域边界内，防止图集子区域模糊时相邻图块渗色。
+vec4 tent(vec2 uv, vec2 o, vec2 uv_min, vec2 uv_max) {
+    vec4 c = texture(u_source, clamp(uv, uv_min, uv_max));
+    c += (texture(u_source, clamp(uv + vec2(o.x, 0.0), uv_min, uv_max))
+        + texture(u_source, clamp(uv - vec2(o.x, 0.0), uv_min, uv_max))
+        + texture(u_source, clamp(uv + vec2(0.0, o.y), uv_min, uv_max))
+        + texture(u_source, clamp(uv - vec2(0.0, o.y), uv_min, uv_max))) * 2.0;
+    c += texture(u_source, clamp(uv + vec2(o.x, o.y), uv_min, uv_max));
+    c += texture(u_source, clamp(uv + vec2(-o.x, o.y), uv_min, uv_max));
+    c += texture(u_source, clamp(uv + vec2(o.x, -o.y), uv_min, uv_max));
+    c += texture(u_source, clamp(uv + vec2(-o.x, -o.y), uv_min, uv_max));
     return c / 13.0;
 }
 
@@ -46,5 +47,8 @@ void main() {
     vec2 uv = (vec2(p) + 0.5) / pc.dst_size;
     vec2 suv = pc.uv_rect.xy + uv * pc.uv_rect.zw;
     vec2 o = pc.uv_rect.zw / pc.dst_size * max(pc.radius, 0.0) * 0.75;
-    imageStore(u_dest, p, tent(suv, o));
+    vec2 texel = 1.0 / vec2(textureSize(u_source, 0));
+    vec2 uv_min = pc.uv_rect.xy + 0.5 * texel;
+    vec2 uv_max = max(uv_min, pc.uv_rect.xy + pc.uv_rect.zw - 0.5 * texel);
+    imageStore(u_dest, p, tent(suv, o, uv_min, uv_max));
 }

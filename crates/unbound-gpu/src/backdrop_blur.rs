@@ -5,13 +5,14 @@
 
 use ash::vk;
 
+use crate::bc7_atlas::Bc7AtlasManager;
 use crate::data::{BackdropCompositePush, BlurPush, PassLayer};
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Gpu, GpuError};
 use crate::external_texture::ExternalTextureManager;
 use crate::frame::{FrameStats, RenderTarget, image_barrier};
 use crate::pipeline::Pipelines;
-use crate::texture_blur::{KawasePassKind, TextureBlurPlan};
+use crate::texture_blur::{KawasePassKind, TextureBlurPlan, TextureBlurSourceKey};
 use crate::video::VideoSurfaceManager;
 
 /// 单帧多段后景切分的安全上限（超出时将更高 `split_z` 请求合并到末段）。
@@ -185,6 +186,7 @@ struct BlurTexture {
 #[derive(Clone, Debug)]
 struct PendingTextureBlur {
     source_slot: u32,
+    source_uv_rect: [f32; 4],
     dst_slot: u32,
     plan: TextureBlurPlan,
     dst_newly_created: bool,
@@ -649,6 +651,7 @@ impl BackdropBlurPipeline {
     pub(crate) fn enqueue_texture_blur(
         &mut self,
         source_slot: u32,
+        source_uv_rect: [f32; 4],
         dst_slot: u32,
         plan: TextureBlurPlan,
         dst_newly_created: bool,
@@ -659,11 +662,13 @@ impl BackdropBlurPipeline {
             .find(|item| item.dst_slot == dst_slot)
         {
             existing.source_slot = source_slot;
+            existing.source_uv_rect = source_uv_rect;
             existing.plan = plan;
             existing.dst_newly_created |= dst_newly_created;
         } else {
             self.pending_texture_blurs.push(PendingTextureBlur {
                 source_slot,
+                source_uv_rect,
                 dst_slot,
                 plan,
                 dst_newly_created,
@@ -679,6 +684,7 @@ impl BackdropBlurPipeline {
         pipelines: &mut Pipelines,
         external_textures: &ExternalTextureManager,
         video: &VideoSurfaceManager,
+        bc7_atlas: &Bc7AtlasManager,
         stats: &mut FrameStats,
         cmd: vk::CommandBuffer,
         frame_slot: usize,
@@ -690,11 +696,19 @@ impl BackdropBlurPipeline {
             return Ok(());
         }
         for item in pending {
-            let Some(source_view) = external_textures.slot_view(item.source_slot).or_else(|| {
-                video
-                    .slot_view_and_size(item.source_slot)
-                    .map(|(view, _, _)| view)
-            }) else {
+            let Some(source_view) = external_textures
+                .slot_view(item.source_slot)
+                .or_else(|| {
+                    video
+                        .slot_view_and_size(item.source_slot)
+                        .map(|(view, _, _)| view)
+                })
+                .or_else(|| {
+                    bc7_atlas
+                        .slot_view_and_size(item.source_slot)
+                        .map(|(view, _, _)| view)
+                })
+            else {
                 continue;
             };
             let Some((dst_image, dst_view)) = external_textures.slot_image_and_view(item.dst_slot)
@@ -770,6 +784,7 @@ impl BackdropBlurPipeline {
 
             let mut round_source_view = source_view;
             let mut round_source_layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+            let mut round = 0u32;
             for step in &item.plan.steps {
                 let (pipeline, step_src_view, step_src_layout, step_dst_view) = match step.kind {
                     KawasePassKind::Downsample => {
@@ -807,6 +822,15 @@ impl BackdropBlurPipeline {
                         }
                     }
                 };
+                // 仅在首轮第 0 步降采样时应用源图集裁剪区域，后续步骤全部在独立全幅纹理空间中执行。
+                let step_uv_rect = if round == 0
+                    && matches!(step.kind, KawasePassKind::Downsample)
+                    && step.iteration == 0
+                {
+                    item.source_uv_rect
+                } else {
+                    TextureBlurSourceKey::FULL_UV_RECT
+                };
                 let ds_index = self.blur.set_cursor;
                 self.blur.set_cursor += 1;
                 self.blur_pass(
@@ -823,13 +847,14 @@ impl BackdropBlurPipeline {
                     step_dst_view,
                     step.dst_size,
                     step.src_size,
-                    [0.0, 0.0, 1.0, 1.0],
+                    step_uv_rect,
                     step.offset_radius,
                     step.iteration,
                 )?;
                 if matches!(step.kind, KawasePassKind::Upsample) && step.iteration == 0 {
                     round_source_view = dst_view;
                     round_source_layout = vk::ImageLayout::GENERAL;
+                    round += 1;
                 }
             }
 
@@ -1596,6 +1621,8 @@ mod tests {
 
     #[test]
     fn pending_texture_blur_coalesces_by_destination_slot() {
+        use crate::texture_blur::TextureBlurSourceKey;
+
         let mut pipeline = BackdropBlurPipeline::new();
         assert_eq!(pipeline.pool_creation_count(), 0);
         assert!(!pipeline.is_using_scratch());
@@ -1605,20 +1632,23 @@ mod tests {
         let plan_c = TextureBlurPlan::compute(128, 128, TextureBlurParams::new(6.0));
 
         // 首次写入目标槽位 60（新建），随后同一帧覆盖为新源槽位 51（复用）须保留 `dst_newly_created = true`。
-        pipeline.enqueue_texture_blur(50, 60, plan_a, true);
-        pipeline.enqueue_texture_blur(51, 60, plan_b.clone(), false);
-        pipeline.enqueue_texture_blur(52, 61, plan_c, false);
+        let sub_uv = [0.25, 0.5, 0.5, 0.25];
+        pipeline.enqueue_texture_blur(50, TextureBlurSourceKey::FULL_UV_RECT, 60, plan_a, true);
+        pipeline.enqueue_texture_blur(51, sub_uv, 60, plan_b.clone(), false);
+        pipeline.enqueue_texture_blur(52, TextureBlurSourceKey::FULL_UV_RECT, 61, plan_c, false);
 
         assert_eq!(pipeline.pending_texture_blurs.len(), 2);
         let merged = &pipeline.pending_texture_blurs[0];
         assert_eq!(merged.dst_slot, 60);
         assert_eq!(merged.source_slot, 51);
+        assert_eq!(merged.source_uv_rect, sub_uv);
         assert_eq!(merged.plan.steps.len(), plan_b.steps.len());
         assert!(merged.dst_newly_created);
 
         let second = &pipeline.pending_texture_blurs[1];
         assert_eq!(second.dst_slot, 61);
         assert_eq!(second.source_slot, 52);
+        assert_eq!(second.source_uv_rect, TextureBlurSourceKey::FULL_UV_RECT);
         assert!(!second.dst_newly_created);
     }
 }
