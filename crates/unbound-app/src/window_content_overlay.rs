@@ -366,7 +366,7 @@ mod tests {
                     state.workspace_key_hits += 1;
                     EventOutcome::new(DirtyFlags::PAINT)
                 }
-                AppEvent::FileDrop(_) | AppEvent::FileHover(_) => {
+                AppEvent::FileDrop { .. } | AppEvent::FileHover { .. } => {
                     state.workspace_file_drop_hits += 1;
                     EventOutcome::new(DirtyFlags::PAINT)
                 }

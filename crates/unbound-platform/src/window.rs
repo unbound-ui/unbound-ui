@@ -899,10 +899,10 @@ pub enum PlatformEvent {
     TransparencyChanged { enabled: bool },
     /// 操作系统桌面壁纸发生变化（如 Windows `SPI_SETDESKWALLPAPER`）。
     WallpaperChanged,
-    /// 有文件正在窗口上方拖拽。
-    FileHover(std::path::PathBuf),
-    /// 有文件被拖放到窗口中。
-    FileDrop(std::path::PathBuf),
+    /// 有文件正在窗口上方拖拽悬停或移动（携带原子批量路径、逻辑坐标与修饰键）。
+    FileHover(PlatformFileDropEvent),
+    /// 有文件被拖放到窗口中（携带原子批量路径、逻辑坐标与修饰键）。
+    FileDrop(PlatformFileDropEvent),
     /// 文件拖拽离开窗口且未放下。
     FileHoverCancelled,
     /// 输入法（IME）组合或提交事件。
@@ -915,6 +915,33 @@ pub enum PlatformEvent {
     PopupDismissed { id: u64 },
     /// 用户请求关闭窗口。
     CloseRequested,
+}
+
+/// 操作系统入站文件拖放事件载荷（携带原子批量路径、窗口逻辑坐标与修饰键状态）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlatformFileDropEvent {
+    /// 本次入站拖放包含的完整文件路径列表（部分平台悬停阶段可能尚未解析路径，允许为空）。
+    pub paths: Vec<std::path::PathBuf>,
+    /// 相对目标窗口客户区的逻辑坐标（DPI 缩放后）；无法获取时为 `None`。
+    pub pos: Option<(f32, f32)>,
+    /// 拖拽悬停或放下时的键盘修饰键状态。
+    pub modifiers: Modifiers,
+}
+
+impl PlatformFileDropEvent {
+    /// 构造带原子批量路径、可选逻辑坐标与修饰键的入站文件拖放事件载荷。
+    #[must_use]
+    pub const fn new(
+        paths: Vec<std::path::PathBuf>,
+        pos: Option<(f32, f32)>,
+        modifiers: Modifiers,
+    ) -> Self {
+        Self {
+            paths,
+            pos,
+            modifiers,
+        }
+    }
 }
 
 /// 输入法（IME）事件。
@@ -1217,8 +1244,8 @@ pub fn apply(state: &mut PlatformState, event: &PlatformEvent, now: Instant) -> 
         PlatformEvent::WallpaperChanged => {
             out.push(PlatformEvent::WallpaperChanged);
         }
-        PlatformEvent::FileHover(path) => out.push(PlatformEvent::FileHover(path.clone())),
-        PlatformEvent::FileDrop(path) => out.push(PlatformEvent::FileDrop(path.clone())),
+        PlatformEvent::FileHover(ev) => out.push(PlatformEvent::FileHover(ev.clone())),
+        PlatformEvent::FileDrop(ev) => out.push(PlatformEvent::FileDrop(ev.clone())),
         PlatformEvent::FileHoverCancelled => out.push(PlatformEvent::FileHoverCancelled),
         PlatformEvent::Ime(ime) => {
             state.ime.apply(ime);

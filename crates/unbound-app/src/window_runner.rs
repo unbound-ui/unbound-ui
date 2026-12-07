@@ -20,8 +20,9 @@ use unbound_platform::window::{
     ScreenRect, SurfaceAlpha, WindowConfig, WindowPosition,
 };
 use unbound_platform::{
-    FloatingLiveSync, NativeWindow, OutboundFileDragOutcome, PopupHostRegistry, PopupWindowConfig,
-    WindowId, WindowLaunchToken, begin_outbound_file_drag,
+    ExternalDragFeedback, FloatingLiveSync, NativeWindow, OutboundDragRequest,
+    OutboundFileDragOutcome, PlatformDragPayload, PopupHostRegistry, PopupWindowConfig, WindowId,
+    WindowLaunchToken, begin_outbound_drag, screen_physical_to_client_logical,
 };
 use unbound_theme::ThemeSet;
 use unbound_widgets::ContextKey;
@@ -1143,6 +1144,15 @@ impl<A: Application> WindowedRunner<A> {
                     state.pacer.set_throttle_policy(policy);
                 }
                 crate::WindowCommand::BeginExternalFileDrag(request) => {
+                    outbound_drag = Some(OutboundDragRequest {
+                        payload: PlatformDragPayload::from_files(request.paths),
+                        allow_copy: request.allow_copy,
+                        allow_move: request.allow_move,
+                        allow_link: request.allow_link,
+                        excluded_hwnds: Vec::new(),
+                    });
+                }
+                crate::WindowCommand::BeginExternalDrag(request) => {
                     outbound_drag = Some(request);
                 }
                 crate::WindowCommand::SyncNativePopup { id, config } => {
@@ -1310,13 +1320,24 @@ impl<A: Application> WindowedRunner<A> {
         }
         if let Some(request) = outbound_drag {
             let _ = self.runtime.cancel_pointer();
-            let outcome = match begin_outbound_file_drag(&request) {
+            let feedback_log =
+                std::rc::Rc::new(std::cell::RefCell::new(Vec::<ExternalDragFeedback>::new()));
+            let feedback_sink = std::rc::Rc::clone(&feedback_log);
+            let outcome = match begin_outbound_drag(
+                &request,
+                Some(Box::new(move |fb| {
+                    feedback_sink.borrow_mut().push(fb);
+                })),
+            ) {
                 Ok(outcome) => outcome,
                 Err(error) => {
-                    eprintln!("[unbound-app] Outbound OLE file drag failed: {error:?}");
+                    eprintln!("[unbound-app] Outbound native drag failed: {error:?}");
                     OutboundFileDragOutcome::Cancelled
                 }
             };
+            for fb in feedback_log.borrow_mut().drain(..) {
+                let _ = self.runtime.notify_external_drag_feedback(fb);
+            }
             let _ = self.runtime.notify_external_file_drag_finished(outcome);
             state.pacer.note_activity(Instant::now());
             window.request_redraw();
@@ -1879,6 +1900,44 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         #[cfg(feature = "control-plane")]
         self.ensure_control_gateway_started(Some(Arc::clone(&waker)));
         self.runtime.set_waker(Arc::new(SignalWaker(waker)));
+    }
+
+    fn is_internal_drag_active(&self) -> bool {
+        self.runtime.drag_arbitrator().active() != unbound_workspace::ActiveDragKind::None
+    }
+
+    fn on_elevated_drag_hover(
+        &mut self,
+        window: &NativeWindow,
+        hovering: bool,
+        cursor_screen: (i32, i32),
+    ) {
+        let client_screen = window.client_rect_on_screen();
+        let (lx, ly) = screen_physical_to_client_logical(
+            cursor_screen.0,
+            cursor_screen.1,
+            client_screen.x,
+            client_screen.y,
+            window.scale_factor(),
+        );
+        let _ = self.runtime.notify_elevated_drag_hover(
+            hovering,
+            Some(Vec2::new(lx, ly)),
+            cursor_screen,
+        );
+        window.request_redraw();
+    }
+
+    fn on_inbound_drag_payload(
+        &mut self,
+        window: &NativeWindow,
+        payload: &PlatformDragPayload,
+        dropped: bool,
+    ) {
+        let _ = self
+            .runtime
+            .notify_inbound_drag_payload(payload.clone(), dropped);
+        window.request_redraw();
     }
 
     fn next_wake(&self) -> Option<Instant> {
@@ -2482,11 +2541,15 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 }
                 self.sync_appearance(window);
             }
-            PlatformEvent::FileHover(path) => {
-                self.runtime.file_hover(vec![path]);
+            PlatformEvent::FileHover(ev) => {
+                let pos = ev.pos.map(|(x, y)| Vec2::new(x, y));
+                let mods = translate_modifiers(ev.modifiers);
+                self.runtime.file_hover_with(ev.paths, pos, mods);
             }
-            PlatformEvent::FileDrop(path) => {
-                self.runtime.file_drop(vec![path]);
+            PlatformEvent::FileDrop(ev) => {
+                let pos = ev.pos.map(|(x, y)| Vec2::new(x, y));
+                let mods = translate_modifiers(ev.modifiers);
+                self.runtime.file_drop_with(ev.paths, pos, mods);
             }
             PlatformEvent::FileHoverCancelled => {
                 self.runtime.file_hover_cancelled();

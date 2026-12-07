@@ -114,10 +114,11 @@ pub use unbound_input::{
 };
 pub use unbound_math::{Affine2, Color, Rect, Vec2};
 pub use unbound_platform::{
-    DEFAULT_HEARTBEAT_TIMEOUT_MS, DisplayWorkArea, FileDialogConfig, FileDragEffect,
-    FrameHitMetrics, FullscreenStateMachine, GhostPurpose, MockTrayBackend, MockTrayNotification,
-    MockTraySnapshot, MonitorBounds, MonitorWorkArea, NoopTrayBackend, OcclusionMonitor,
-    OutboundFileDragOutcome, OutboundFileDragRequest, PlatformError, PopupWindowConfig,
+    DEFAULT_HEARTBEAT_TIMEOUT_MS, DisplayWorkArea, ExternalDragFeedback, FileDialogConfig,
+    FileDragEffect, FrameHitMetrics, FullscreenStateMachine, GhostPurpose, MockTrayBackend,
+    MockTrayNotification, MockTraySnapshot, MonitorBounds, MonitorWorkArea, NoopTrayBackend,
+    OcclusionMonitor, OutboundDragRequest, OutboundFileDragOutcome, OutboundFileDragRequest,
+    PlatformDragPayload, PlatformError, PlatformFileDropEvent, PopupWindowConfig,
     RenderThrottlePolicy, RenderThrottleState, RescueCallback, ScreenRect, SurfaceAlpha,
     TaskbarProgressState, TrayActivationPolicy, TrayBackend, TrayConfig, TrayEvent, TrayHandle,
     TrayHeartbeatState, TrayIconSource, TrayId, TrayMenuDiff, TrayMenuIcon, TrayMenuId,

@@ -1262,6 +1262,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     let mut popups: HashMap<u64, X11PopupEntry> = HashMap::new();
     let mut exit_requested = false;
     let mut xdnd_source_window: Option<X11WindowId> = None;
+    let mut xdnd_last_pos: Option<(f32, f32)> = None;
+    let mut xdnd_last_hover_state: Option<crate::drag_bridge::DragHoverSnapshot> = None;
     let mut cursor_cache = X11CursorCache::new(&conn);
     let mut active_resize: Option<X11ActiveResize> = None;
 
@@ -1675,14 +1677,52 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         }
                     } else if ev.type_ == atoms.xdnd_enter {
                         xdnd_source_window = Some(d[0]);
+                        xdnd_last_pos = None;
+                        xdnd_last_hover_state = None;
                         if let Some(entry) = windows.iter_mut().find(|w| w.xid == ev.window) {
-                            entry
-                                .pending_events
-                                .push(PlatformEvent::FileHover(std::path::PathBuf::new()));
+                            let modifiers = entry.state.modifiers;
+                            entry.pending_events.push(PlatformEvent::FileHover(
+                                crate::window::PlatformFileDropEvent::new(
+                                    Vec::new(),
+                                    None,
+                                    modifiers,
+                                ),
+                            ));
                         }
                     } else if ev.type_ == atoms.xdnd_position {
                         let source = d[0];
                         xdnd_source_window = Some(source);
+                        let root_x = ((d[2] >> 16) & 0xFFFF) as i16;
+                        let root_y = (d[2] & 0xFFFF) as i16;
+                        if let Some(entry) = windows.iter_mut().find(|w| w.xid == ev.window) {
+                            let pos = conn
+                                .translate_coordinates(root, ev.window, root_x, root_y)
+                                .ok()
+                                .and_then(|c| c.reply().ok())
+                                .map(|reply| {
+                                    crate::drag_bridge::physical_client_to_logical(
+                                        i32::from(reply.dst_x),
+                                        i32::from(reply.dst_y),
+                                        entry.native_window.scale_factor(),
+                                    )
+                                });
+                            let modifiers = entry.state.modifiers;
+                            xdnd_last_pos = pos;
+                            if !crate::drag_bridge::should_dedup_drag_hover(
+                                xdnd_last_hover_state,
+                                pos,
+                                modifiers,
+                            ) {
+                                xdnd_last_hover_state = Some((pos, modifiers));
+                                entry.pending_events.push(PlatformEvent::FileHover(
+                                    crate::window::PlatformFileDropEvent::new(
+                                        Vec::new(),
+                                        pos,
+                                        modifiers,
+                                    ),
+                                ));
+                            }
+                        }
                         let status = ClientMessageEvent {
                             response_type: x11rb::protocol::xproto::CLIENT_MESSAGE_EVENT,
                             format: 32,
@@ -1700,6 +1740,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         let _ = conn.send_event(false, source, EventMask::NO_EVENT, status);
                     } else if ev.type_ == atoms.xdnd_leave {
                         xdnd_source_window = None;
+                        xdnd_last_pos = None;
+                        xdnd_last_hover_state = None;
                         if let Some(entry) = windows.iter_mut().find(|w| w.xid == ev.window) {
                             entry.pending_events.push(PlatformEvent::FileHoverCancelled);
                         }
@@ -1800,13 +1842,18 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                             if let Ok(reply) = cookie.reply() {
                                 if let Ok(raw) = String::from_utf8(reply.value) {
                                     let paths = crate::linux_dnd::decode_uri_list(&raw);
-                                    if let Some(entry) =
-                                        windows.iter_mut().find(|w| w.xid == ev.requestor)
-                                    {
-                                        for path in paths {
-                                            entry
-                                                .pending_events
-                                                .push(PlatformEvent::FileDrop(path));
+                                    if !paths.is_empty() {
+                                        if let Some(entry) =
+                                            windows.iter_mut().find(|w| w.xid == ev.requestor)
+                                        {
+                                            let pos = xdnd_last_pos.take();
+                                            xdnd_last_hover_state = None;
+                                            let modifiers = entry.state.modifiers;
+                                            entry.pending_events.push(PlatformEvent::FileDrop(
+                                                crate::window::PlatformFileDropEvent::new(
+                                                    paths, pos, modifiers,
+                                                ),
+                                            ));
                                         }
                                     }
                                 }

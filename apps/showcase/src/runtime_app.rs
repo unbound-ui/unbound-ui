@@ -309,9 +309,12 @@ impl Application for GalleryApp {
             AppEvent::Timer { token } => {
                 let _ = self.handle_tooltip_timer(token);
             }
-            AppEvent::FileHover(_)
-            | AppEvent::FileDrop(_)
+            AppEvent::FileHover { .. }
+            | AppEvent::FileDrop { .. }
             | AppEvent::FileHoverCancelled
+            | AppEvent::InboundDragPayload { .. }
+            | AppEvent::ElevatedDragHover { .. }
+            | AppEvent::ExternalDragFeedback(_)
             | AppEvent::FloatingWindowCreated { .. }
             | AppEvent::FloatingWindowClosed { .. }
             | AppEvent::ExternalFileDragFinished(_)

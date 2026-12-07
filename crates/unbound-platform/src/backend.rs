@@ -584,7 +584,7 @@ mod win32 {
         VK_END, VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT,
         VK_PRIOR, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
     };
-    use ::windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+    use ::windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint, HDROP};
     use ::windows::Win32::UI::WindowsAndMessaging::{
         CREATESTRUCTW, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
         DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_STYLE, GWLP_USERDATA, GetClientRect,
@@ -1134,15 +1134,23 @@ mod win32 {
     }
 
     impl crate::drag_bridge::InboundDropSink for WindowDropSink {
-        fn on_hover(&self, payload: crate::drag_bridge::PlatformDragPayload) {
+        fn on_hover(
+            &self,
+            payload: crate::drag_bridge::PlatformDragPayload,
+            pos: Option<(f32, f32)>,
+            modifiers: Modifiers,
+        ) {
             let Some(data) = self.user_data.upgrade() else {
                 return;
             };
-            {
-                let mut events = data.events.borrow_mut();
-                for path in &payload.files {
-                    events.push(PlatformEvent::FileHover(path.clone()));
-                }
+            if !payload.files.is_empty() {
+                data.events.borrow_mut().push(PlatformEvent::FileHover(
+                    crate::window::PlatformFileDropEvent::new(
+                        payload.files.clone(),
+                        pos,
+                        modifiers,
+                    ),
+                ));
             }
             data.inbound_payloads.borrow_mut().push((payload, false));
             data.redraw_requested.store(true, Ordering::Release);
@@ -1161,15 +1169,23 @@ mod win32 {
             data.redraw_requested.store(true, Ordering::Release);
         }
 
-        fn on_drop(&self, payload: crate::drag_bridge::PlatformDragPayload) {
+        fn on_drop(
+            &self,
+            payload: crate::drag_bridge::PlatformDragPayload,
+            pos: Option<(f32, f32)>,
+            modifiers: Modifiers,
+        ) {
             let Some(data) = self.user_data.upgrade() else {
                 return;
             };
-            {
-                let mut events = data.events.borrow_mut();
-                for path in &payload.files {
-                    events.push(PlatformEvent::FileDrop(path.clone()));
-                }
+            if !payload.files.is_empty() {
+                data.events.borrow_mut().push(PlatformEvent::FileDrop(
+                    crate::window::PlatformFileDropEvent::new(
+                        payload.files.clone(),
+                        pos,
+                        modifiers,
+                    ),
+                ));
             }
             data.inbound_payloads.borrow_mut().push((payload, true));
             data.redraw_requested.store(true, Ordering::Release);
@@ -1939,6 +1955,16 @@ mod win32 {
             }
             WM_DROPFILES => {
                 let hdrop = HDROP(wparam.0 as *mut c_void);
+                let mut pt = POINT::default();
+                let pos = if unsafe { DragQueryPoint(hdrop, &mut pt) }.as_bool() {
+                    let scale = crate::win32_window::win32::scale_factor(hwnd.0 as isize);
+                    Some(crate::drag_bridge::physical_client_to_logical(
+                        pt.x, pt.y, scale,
+                    ))
+                } else {
+                    None
+                };
+                let modifiers = current_modifiers();
                 let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
                 let mut dropped_paths = Vec::with_capacity(count as usize);
                 for i in 0..count {
@@ -1949,13 +1975,19 @@ mod win32 {
                         if copied > 0 {
                             let path =
                                 PathBuf::from(String::from_utf16_lossy(&buf[..copied as usize]));
-                            dropped_paths.push(path.clone());
-                            data.events.borrow_mut().push(PlatformEvent::FileDrop(path));
+                            dropped_paths.push(path);
                         }
                     }
                 }
                 unsafe { DragFinish(hdrop) };
                 if !dropped_paths.is_empty() {
+                    data.events.borrow_mut().push(PlatformEvent::FileDrop(
+                        crate::window::PlatformFileDropEvent::new(
+                            dropped_paths.clone(),
+                            pos,
+                            modifiers,
+                        ),
+                    ));
                     data.inbound_payloads.borrow_mut().push((
                         crate::drag_bridge::PlatformDragPayload::from_files(dropped_paths),
                         true,

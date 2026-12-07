@@ -25,10 +25,12 @@ use unbound_platform::window::{
     ScreenRect, SurfaceAlpha, WindowConfig, WindowPosition,
 };
 use unbound_platform::{
-    FloatingPlacementStrategy, FloatingWindowCapabilities, FloatingWindowPolicy, FramePacer,
-    MonitorWorkArea, NativeWindow, OutboundFileDragOutcome, PopupHostRegistry, PopupWindowConfig,
-    RelativeMonitorAnchor, WindowId, WindowRegistry, WindowRole, begin_outbound_file_drag,
-    clamp_rect_to_work_area, resolve_floating_placement, solve_edge_snap,
+    ExternalDragFeedback, FloatingPlacementStrategy, FloatingWindowCapabilities,
+    FloatingWindowPolicy, FramePacer, MonitorWorkArea, NativeWindow, OutboundDragRequest,
+    OutboundFileDragOutcome, PlatformDragPayload, PlatformFileDropEvent, PopupHostRegistry,
+    PopupWindowConfig, RelativeMonitorAnchor, WindowId, WindowRegistry, WindowRole,
+    begin_outbound_drag, clamp_rect_to_work_area, resolve_floating_placement,
+    screen_physical_to_client_logical, solve_edge_snap,
 };
 use unbound_theme::ThemeSet;
 use unbound_widgets::context_menu::ContextMenuState;
@@ -2244,6 +2246,53 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.drag_arbitrator.allows_file_drop_zone()
     }
 
+    /// 查询进程级拖拽仲裁器当前是否处于激活态（`ActiveDragKind != None`）。
+    #[must_use]
+    pub const fn is_internal_drag_active(&self) -> bool {
+        !matches!(
+            self.drag_arbitrator.active(),
+            unbound_workspace::ActiveDragKind::None
+        )
+    }
+
+    /// 原子派发平台入站文件悬停事件至目标窗口，并同步进程级拖拽仲裁器。
+    pub fn dispatch_platform_file_hover(&mut self, id: WindowId, ev: PlatformFileDropEvent) {
+        if !self.drag_arbitrator.allows_file_drop_zone() {
+            return;
+        }
+        let Some(ctx) = self.registry.get_mut(id) else {
+            return;
+        };
+        let external = unbound_workspace::ActiveDragKind::DataDrag {
+            source_window: None,
+            is_external: true,
+        };
+        let _ = self.drag_arbitrator.try_begin(external);
+        let pos = ev.pos.map(|(x, y)| Vec2::new(x, y));
+        let mods = translate_modifiers(ev.modifiers);
+        ctx.runtime.file_hover_with(ev.paths, pos, mods);
+    }
+
+    /// 原子批量派发平台入站文件拖放事件至目标窗口，并在整批投递完成后再结束外部拖拽仲裁。
+    pub fn dispatch_platform_file_drop(&mut self, id: WindowId, ev: PlatformFileDropEvent) {
+        if !self.drag_arbitrator.allows_file_drop_zone() {
+            return;
+        }
+        let Some(ctx) = self.registry.get_mut(id) else {
+            return;
+        };
+        let pos = ev.pos.map(|(x, y)| Vec2::new(x, y));
+        let mods = translate_modifiers(ev.modifiers);
+        ctx.runtime.file_drop_with(ev.paths, pos, mods);
+        let external = unbound_workspace::ActiveDragKind::DataDrag {
+            source_window: None,
+            is_external: true,
+        };
+        let _ = self.drag_arbitrator.end(external);
+        self.tab_hover_timer.reset();
+        self.active_drag_hud = None;
+    }
+
     /// 当前是否允许工作区停靠与分屏预览（数据拖拽期间强制屏蔽）。
     #[must_use]
     pub const fn allows_workspace_docking(&self) -> bool {
@@ -3658,6 +3707,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 | WindowCommand::ToggleMaximize
                 | WindowCommand::ShowSystemMenu { .. }
                 | WindowCommand::BeginExternalFileDrag(_)
+                | WindowCommand::BeginExternalDrag(_)
                 | WindowCommand::SetImeCursorArea { .. }
                 | WindowCommand::ActivateForeground
                 | WindowCommand::SetOuterPosition { .. }
@@ -4243,6 +4293,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         ctx.pacer.set_throttle_policy(policy);
                     }
                     WindowCommand::BeginExternalFileDrag(request) => {
+                        outbound_drag = Some(OutboundDragRequest {
+                            payload: PlatformDragPayload::from_files(request.paths),
+                            allow_copy: request.allow_copy,
+                            allow_move: request.allow_move,
+                            allow_link: request.allow_link,
+                            excluded_hwnds: Vec::new(),
+                        });
+                    }
+                    WindowCommand::BeginExternalDrag(request) => {
                         outbound_drag = Some(request);
                     }
                     WindowCommand::SyncNativePopup {
@@ -4391,13 +4450,24 @@ impl<A: Application> MultiWindowCoordinator<A> {
             }
             if let Some(request) = outbound_drag {
                 let _ = ctx.runtime.cancel_pointer();
-                let outcome = match begin_outbound_file_drag(&request) {
+                let feedback_log =
+                    std::rc::Rc::new(std::cell::RefCell::new(Vec::<ExternalDragFeedback>::new()));
+                let feedback_sink = std::rc::Rc::clone(&feedback_log);
+                let outcome = match begin_outbound_drag(
+                    &request,
+                    Some(Box::new(move |fb| {
+                        feedback_sink.borrow_mut().push(fb);
+                    })),
+                ) {
                     Ok(outcome) => outcome,
                     Err(error) => {
-                        eprintln!("[unbound-app] Outbound OLE file drag failed: {error:?}");
+                        eprintln!("[unbound-app] Outbound native drag failed: {error:?}");
                         OutboundFileDragOutcome::Cancelled
                     }
                 };
+                for fb in feedback_log.borrow_mut().drain(..) {
+                    let _ = ctx.runtime.notify_external_drag_feedback(fb);
+                }
                 let _ = ctx.runtime.notify_external_file_drag_finished(outcome);
                 ctx.pacer.note_activity(Instant::now());
                 window.request_redraw();
@@ -4801,6 +4871,69 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 .runtime
                 .set_waker(Arc::new(SignalWaker(Arc::clone(&waker))));
         }
+    }
+
+    fn is_internal_drag_active(&self) -> bool {
+        MultiWindowCoordinator::is_internal_drag_active(self)
+    }
+
+    fn on_elevated_drag_hover(
+        &mut self,
+        window: &NativeWindow,
+        hovering: bool,
+        cursor_screen: (i32, i32),
+    ) {
+        let id = WindowId(window.id().0 as u64);
+        if !self.drag_arbitrator.allows_file_drop_zone() {
+            return;
+        }
+        let client_screen = window.client_rect_on_screen();
+        let (lx, ly) = screen_physical_to_client_logical(
+            cursor_screen.0,
+            cursor_screen.1,
+            client_screen.x,
+            client_screen.y,
+            window.scale_factor(),
+        );
+        let external = unbound_workspace::ActiveDragKind::DataDrag {
+            source_window: None,
+            is_external: true,
+        };
+        if hovering {
+            let _ = self.drag_arbitrator.try_begin(external);
+        } else {
+            let _ = self.drag_arbitrator.end(external);
+            self.tab_hover_timer.reset();
+            self.active_drag_hud = None;
+        }
+        if let Some(ctx) = self.registry.get_mut(id) {
+            let _ = ctx.runtime.notify_elevated_drag_hover(
+                hovering,
+                Some(Vec2::new(lx, ly)),
+                cursor_screen,
+            );
+            ctx.pacer.request_immediate(Instant::now());
+        }
+        window.request_redraw();
+    }
+
+    fn on_inbound_drag_payload(
+        &mut self,
+        window: &NativeWindow,
+        payload: &PlatformDragPayload,
+        dropped: bool,
+    ) {
+        let id = WindowId(window.id().0 as u64);
+        if !self.drag_arbitrator.allows_file_drop_zone() {
+            return;
+        }
+        if let Some(ctx) = self.registry.get_mut(id) {
+            let _ = ctx
+                .runtime
+                .notify_inbound_drag_payload(payload.clone(), dropped);
+            ctx.pacer.request_immediate(Instant::now());
+        }
+        window.request_redraw();
     }
 
     fn next_wake(&self) -> Option<Instant> {
@@ -5416,19 +5549,23 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
                 ctx.sync_appearance(window);
             }
-            PlatformEvent::FileHover(path) => {
+            PlatformEvent::FileHover(ev) => {
                 if self.drag_arbitrator.allows_file_drop_zone() {
                     let external = unbound_workspace::ActiveDragKind::DataDrag {
                         source_window: None,
                         is_external: true,
                     };
                     let _ = self.drag_arbitrator.try_begin(external);
-                    ctx.runtime.file_hover(vec![path]);
+                    let pos = ev.pos.map(|(x, y)| Vec2::new(x, y));
+                    let mods = translate_modifiers(ev.modifiers);
+                    ctx.runtime.file_hover_with(ev.paths, pos, mods);
                 }
             }
-            PlatformEvent::FileDrop(path) => {
+            PlatformEvent::FileDrop(ev) => {
                 if self.drag_arbitrator.allows_file_drop_zone() {
-                    ctx.runtime.file_drop(vec![path]);
+                    let pos = ev.pos.map(|(x, y)| Vec2::new(x, y));
+                    let mods = translate_modifiers(ev.modifiers);
+                    ctx.runtime.file_drop_with(ev.paths, pos, mods);
                     let external = unbound_workspace::ActiveDragKind::DataDrag {
                         source_window: None,
                         is_external: true,
@@ -9313,5 +9450,142 @@ mod tests {
         assert!(!ctx.runtime.context().window_maximized);
         assert_eq!(ctx.outer_bounds(), restored_rect);
         assert_eq!(ctx.normal_bounds(), Some(restored_rect));
+    }
+
+    #[derive(Default)]
+    struct BatchDropObserverApp;
+
+    #[derive(Default)]
+    struct BatchDropObserverState {
+        hover_batches: Vec<(Vec<std::path::PathBuf>, Option<Vec2>, crate::Modifiers)>,
+        drop_batches: Vec<(Vec<std::path::PathBuf>, Option<Vec2>, crate::Modifiers)>,
+    }
+
+    impl crate::Application for BatchDropObserverApp {
+        type State = BatchDropObserverState;
+
+        fn init(&mut self, _ctx: &mut crate::AppContext) -> Self::State {
+            Self::State::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: crate::AppEvent,
+            _ctx: &mut crate::AppContext,
+        ) -> crate::EventOutcome {
+            match event {
+                crate::AppEvent::FileHover {
+                    paths,
+                    pos,
+                    modifiers,
+                } => {
+                    state.hover_batches.push((paths, pos, modifiers));
+                }
+                crate::AppEvent::FileDrop {
+                    paths,
+                    pos,
+                    modifiers,
+                } => {
+                    state.drop_batches.push((paths, pos, modifiers));
+                }
+                _ => {}
+            }
+            crate::EventOutcome::new(crate::DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, _view: &mut crate::ViewBuilder<'_>) {}
+    }
+
+    #[test]
+    fn multi_file_inbound_drop_is_atomic_and_preserves_arbitrator_lifecycle() {
+        let mut coord = MultiWindowCoordinator::new(
+            WindowConfig::default(),
+            |_: WindowId, _: &WindowConfig| BatchDropObserverApp,
+        );
+        let main_id = WindowId(1);
+        coord.register_headless_window(main_id, WindowConfig::default());
+        let files = vec![
+            std::path::PathBuf::from("a.png"),
+            std::path::PathBuf::from("b.png"),
+            std::path::PathBuf::from("c.png"),
+        ];
+        let mods = unbound_platform::Modifiers {
+            shift: true,
+            control: true,
+            alt: false,
+            meta: false,
+        };
+
+        // 悬停进入：仲裁器进入外部 DataDrag，单次事件携带完整 3 个路径与逻辑坐标
+        coord.dispatch_platform_file_hover(
+            main_id,
+            PlatformFileDropEvent::new(files.clone(), Some((128.0, 256.0)), mods),
+        );
+        assert!(coord.is_internal_drag_active());
+        assert!(coord.allows_file_drop_zone());
+        {
+            let st = coord.registry().get(main_id).unwrap().runtime.state();
+            assert_eq!(st.hover_batches.len(), 1);
+            assert_eq!(st.hover_batches[0].0, files);
+            assert_eq!(st.hover_batches[0].1, Some(Vec2::new(128.0, 256.0)));
+            assert!(st.hover_batches[0].2.shift && st.hover_batches[0].2.ctrl);
+        }
+
+        // 原子批量投递：单次 FileDrop 收到全部 3 个文件，之后才结束仲裁器
+        coord.dispatch_platform_file_drop(
+            main_id,
+            PlatformFileDropEvent::new(files.clone(), Some((140.0, 280.0)), mods),
+        );
+        assert!(!coord.is_internal_drag_active());
+        {
+            let st = coord.registry().get(main_id).unwrap().runtime.state();
+            assert_eq!(st.drop_batches.len(), 1);
+            assert_eq!(st.drop_batches[0].0, files);
+            assert_eq!(st.drop_batches[0].1, Some(Vec2::new(140.0, 280.0)));
+        }
+    }
+
+    #[test]
+    fn elevated_dual_gate_blocks_poll_when_internal_drag_is_active() {
+        let mut coord = MultiWindowCoordinator::new(
+            WindowConfig::default(),
+            |_: WindowId, _: &WindowConfig| BatchDropObserverApp,
+        );
+        let main_id = WindowId(1);
+        coord.register_headless_window(main_id, WindowConfig::default());
+
+        assert!(!coord.is_internal_drag_active());
+        let open_gate = unbound_platform::ElevatedHoverPollGate {
+            mouse_down_inside: false,
+            internal_drag_active: coord.is_internal_drag_active(),
+        };
+        assert!(open_gate.allows_poll());
+
+        // 启动内部标签拖拽：is_internal_drag_active 必须为 true，双门禁彻底阻断管理员悬停轮询
+        let started = coord
+            .drag_arbitrator
+            .try_begin(unbound_workspace::ActiveDragKind::TabDrag {
+                source_window: unbound_workspace::WindowId(main_id.0),
+                slot_id: unbound_workspace::SlotId(1),
+                duplicate: false,
+            });
+        assert!(started.is_ok());
+        assert!(coord.is_internal_drag_active());
+        let blocked_gate = unbound_platform::ElevatedHoverPollGate {
+            mouse_down_inside: false,
+            internal_drag_active: coord.is_internal_drag_active(),
+        };
+        assert!(!blocked_gate.allows_poll());
+
+        // 结束内部拖拽后恢复放行
+        let _ = coord
+            .drag_arbitrator
+            .end(unbound_workspace::ActiveDragKind::TabDrag {
+                source_window: unbound_workspace::WindowId(main_id.0),
+                slot_id: unbound_workspace::SlotId(1),
+                duplicate: false,
+            });
+        assert!(!coord.is_internal_drag_active());
     }
 }
