@@ -576,7 +576,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let state = ctx.canvas.control_state(node, disabled, selected);
             let header = format!(
                 "{} · {last_result}",
-                if destructive { "Destructive" } else { "Primary" }
+                if destructive {
+                    "Destructive"
+                } else {
+                    "Primary"
+                }
             );
             draw_stage_header(ctx, id, Some(&header));
 
@@ -669,8 +673,14 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     320.0_f32.min(stage.size.x),
                     96.0,
                 );
-                ctx.canvas
-                    .rect(summary_r, 8.0, palette.card_bg, palette.card_border, 1.0, 4.0);
+                ctx.canvas.rect(
+                    summary_r,
+                    8.0,
+                    palette.card_bg,
+                    palette.card_border,
+                    1.0,
+                    4.0,
+                );
                 let feedback = format!(
                     "{}: {last_result}",
                     locale.pick("Last decision", "最近操作结果")

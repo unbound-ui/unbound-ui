@@ -36,8 +36,8 @@ use unbound_workspace::{
 use unbound_world::virtualize::{VirtualList, WindowUpdate};
 
 use crate::pages::parity_report::ParityInspectorState;
-use crate::standalone_demo::StandaloneDemoKind;
 use crate::pages::{ExampleDef, KnobSpec, PageId, PageTemplate};
+use crate::standalone_demo::StandaloneDemoKind;
 
 /// 随附的两个应用主题。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -483,8 +483,7 @@ pub struct WorkspaceSpacesDemoState {
 impl Default for WorkspaceSpacesDemoState {
     fn default() -> Self {
         let policy = WorkspacePolicy::default();
-        let mut base_ws =
-            Workspace::new(WindowId::new(1), true, ContentId::new(1), policy.clone());
+        let mut base_ws = Workspace::new(WindowId::new(1), true, ContentId::new(1), policy.clone());
         let gid = base_ws.focused_group_id();
         let _ = base_ws.add_tab(gid, ContentId::new(2), false);
         let _ = base_ws.add_tab(gid, ContentId::new(3), false);
@@ -2394,7 +2393,8 @@ pub fn reduce_showcase_component(
             _ => {
                 if let (Some(pos), Some(rect)) = (click_pos, stage) {
                     if pos.y <= rect.origin.y + 42.0 {
-                        let rel = ((pos.x - rect.origin.x) / rect.size.x.max(1.0)).clamp(0.0, 0.999);
+                        let rel =
+                            ((pos.x - rect.origin.x) / rect.size.x.max(1.0)).clamp(0.0, 0.999);
                         sandbox.dock_active_tab = (rel * 3.0).floor() as usize;
                     } else {
                         sandbox.dock_preview_zone = (sandbox.dock_preview_zone + 1) % 4;

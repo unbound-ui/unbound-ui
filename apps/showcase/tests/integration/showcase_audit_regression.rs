@@ -617,8 +617,7 @@ fn gallery_app_routes_component_card_standalone_launch_button() {
         .position(|e| matches!(e.demo, DemoKind::Component { id } if id == WidgetCatalogId::Dock))
         .expect("Dock component card index") as u8;
     let page_idx = PageId::Components.index() as u8;
-    let launch_part =
-        COMPONENT_PART_LAUNCH_DEMO_BASE + StandaloneDemoKind::Docking.index() as u16;
+    let launch_part = COMPONENT_PART_LAUNCH_DEMO_BASE + StandaloneDemoKind::Docking.index() as u16;
     app.click(
         target_id(Target::Demo(page_idx, card_idx, launch_part)),
         Vec2::ZERO,

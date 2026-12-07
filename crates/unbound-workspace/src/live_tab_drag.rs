@@ -2717,12 +2717,8 @@ mod tests {
         assert_eq!(sanitized, (1.0, 1.0));
 
         // 负比例回退为 1.0，超大源窗口溢出时钳制到工作区。
-        let overflowed = compute_tear_out_window_size(
-            (f32::MAX, 600.0),
-            normal_work_area,
-            (480.0, 360.0),
-            -0.5,
-        );
+        let overflowed =
+            compute_tear_out_window_size((f32::MAX, 600.0), normal_work_area, (480.0, 360.0), -0.5);
         assert_eq!(overflowed, (1920.0, 600.0));
 
         // 无效工作区（非正宽高）时回落到 min_size 下限约束。

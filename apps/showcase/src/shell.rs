@@ -4438,9 +4438,7 @@ impl GalleryApp {
                             stage_rect,
                             part,
                         ) {
-                            if let Some(kind) =
-                                self.state.sandbox.take_pending_standalone_demo()
-                            {
+                            if let Some(kind) = self.state.sandbox.take_pending_standalone_demo() {
                                 self.request_standalone_demo(kind);
                             }
                             if id == WidgetCatalogId::CalendarView {

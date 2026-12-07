@@ -75,9 +75,7 @@ pub use policy::{
     DragPolicy, LastTabPolicy, MAX_VERTICAL_STRIP_WIDTH_DP, MIN_VERTICAL_STRIP_WIDTH_DP,
     WorkspacePolicy,
 };
-pub use singleton::{
-    SingletonLocation, SingletonMigrationDecision, resolve_singleton_migration,
-};
+pub use singleton::{SingletonLocation, SingletonMigrationDecision, resolve_singleton_migration};
 pub use spaces::{
     DEFAULT_WORKSPACE_SPACE_NAME, OpenSpaceInNewWindowOutcome, RestoredWorkspaceSpaces,
     SkippedCorruptedSpacePage, SwitchSpaceInPlaceOutcome, WORKSPACE_SPACES_SCHEMA_VERSION,

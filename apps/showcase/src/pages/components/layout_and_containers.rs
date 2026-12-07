@@ -2588,10 +2588,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                         &mut out.payloads,
                     );
                 }
-                let panel_text = format!(
-                    "{} · {} ({})",
-                    nav[nav_idx], theme_label, caption_label
-                );
+                let panel_text = format!("{} · {} ({})", nav[nav_idx], theme_label, caption_label);
                 let (mg, _) = ctx.canvas.layout_text(
                     &panel_text,
                     main_r,
@@ -2629,7 +2626,11 @@ fn emit_interactive_stage_controls(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogI
     match id {
         WidgetCatalogId::SplitPane => {
             let ratio = ctx.state.sandbox.split_pane_ratio;
-            let presets = [(50u16, "30 / 70", 0.30_f32), (51, "50 / 50", 0.50), (52, "70 / 30", 0.70)];
+            let presets = [
+                (50u16, "30 / 70", 0.30_f32),
+                (51, "50 / 50", 0.50),
+                (52, "70 / 30", 0.70),
+            ];
             for (idx, (part, label, val)) in presets.iter().enumerate() {
                 let r = Rect::new(stage.origin.x + idx as f32 * 84.0, bar_y, 76.0, 28.0);
                 let active = (ratio - val).abs() < 0.05;
@@ -2733,8 +2734,8 @@ fn emit_interactive_stage_controls(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogI
 
             let launch_w = 188.0_f32.min((stage.max().x - split_r.max().x - 8.0).max(110.0));
             let launch_r = Rect::new(stage.max().x - launch_w, bar_y, launch_w, 28.0);
-            let launch_node =
-                ctx.part(COMPONENT_PART_LAUNCH_DEMO_BASE + StandaloneDemoKind::Docking.index() as u16);
+            let launch_node = ctx
+                .part(COMPONENT_PART_LAUNCH_DEMO_BASE + StandaloneDemoKind::Docking.index() as u16);
             widgets::button(
                 ctx.canvas,
                 launch_node,

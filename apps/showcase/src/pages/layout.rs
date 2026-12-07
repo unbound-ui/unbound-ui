@@ -1117,7 +1117,12 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         let add_w = 28.0;
         let orient_w = (strip_r.size.x - 18.0 - add_w).max(64.0);
         (
-            Rect::new(strip_r.origin.x + 6.0, strip_r.origin.y + 6.0, orient_w, btn_h),
+            Rect::new(
+                strip_r.origin.x + 6.0,
+                strip_r.origin.y + 6.0,
+                orient_w,
+                btn_h,
+            ),
             Rect::new(
                 strip_r.origin.x + 6.0 + orient_w + 6.0,
                 strip_r.origin.y + 6.0,
@@ -1199,7 +1204,12 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
         let badge_r = if vertical_tabs {
             Rect::new(item_r.origin.x + 5.0, item_r.origin.y + 5.0, 4.0, 16.0)
         } else {
-            Rect::new(item_r.origin.x + 8.0, item_r.origin.y + 2.0, item_r.size.x - 16.0, 3.0)
+            Rect::new(
+                item_r.origin.x + 8.0,
+                item_r.origin.y + 2.0,
+                item_r.size.x - 16.0,
+                3.0,
+            )
         };
         ctx.canvas.rect(badge_r, 2.0, group_token, 0, 0.0, 0.0);
         ctx.canvas.text(
@@ -1334,10 +1344,7 @@ pub fn workspace_spaces(ctx: &mut DemoCtx<'_, '_>) {
                 0.0,
                 0.0,
             );
-            let count_for_space = ws_demo
-                .space_tabs
-                .get(idx)
-                .map_or(sp.tab_count(), Vec::len);
+            let count_for_space = ws_demo.space_tabs.get(idx).map_or(sp.tab_count(), Vec::len);
             let row_text = format!("{} ({count_for_space})", sp.name);
             ctx.canvas.text(
                 &row_text,

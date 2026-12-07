@@ -12,17 +12,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use rustc_hash::FxHashSet;
 use showcase::backdrop_compare::{BackdropCompareRun, CompareReport, CompareStep};
 use showcase::cli::{
     self, BackdropCompareOptions, Command, GalleryOptions, ParityDiffOptions, ShotOptions,
 };
 use showcase::frame_plan::{frame_size, needs_rebuild, upload_plan};
-use rustc_hash::FxHashSet;
 use showcase::runtime_app::{GalleryRuntime, ShowcaseWindowApp};
+use showcase::shell::GalleryApp;
 use showcase::standalone_demo::{
     DemoSessionHub, StandaloneDemoApp, StandaloneDemoKind, StandaloneDemoRequest,
 };
-use showcase::shell::GalleryApp;
 use showcase::state::ThemeMode;
 use showcase::theme;
 use unbound_app::appearance::{
@@ -1789,20 +1789,23 @@ fn run_gallery(options: GalleryOptions) {
         );
         let mut primary_created = false;
         let factory_hub = Arc::clone(&hub);
-        if let Err(error) = run_multi_window_with_config(mw_config, move |_id: unbound_platform::WindowId, _cfg: &WindowConfig| {
-            let req = if !primary_created {
-                primary_created = true;
-                StandaloneDemoRequest::new(kind, Locale::EnUs, false)
-            } else {
-                factory_hub
-                    .pop_launch()
-                    .unwrap_or_else(|| StandaloneDemoRequest::new(kind, Locale::EnUs, false))
-            };
-            ShowcaseWindowApp::Standalone(Box::new(StandaloneDemoApp::from_request(
-                req,
-                Arc::clone(&factory_hub),
-            )))
-        }) {
+        if let Err(error) = run_multi_window_with_config(
+            mw_config,
+            move |_id: unbound_platform::WindowId, _cfg: &WindowConfig| {
+                let req = if !primary_created {
+                    primary_created = true;
+                    StandaloneDemoRequest::new(kind, Locale::EnUs, false)
+                } else {
+                    factory_hub
+                        .pop_launch()
+                        .unwrap_or_else(|| StandaloneDemoRequest::new(kind, Locale::EnUs, false))
+                };
+                ShowcaseWindowApp::Standalone(Box::new(StandaloneDemoApp::from_request(
+                    req,
+                    Arc::clone(&factory_hub),
+                )))
+            },
+        ) {
             eprintln!("the multi-window demo event loop failed: {error}");
         }
         return;
@@ -1846,31 +1849,35 @@ fn run_gallery(options: GalleryOptions) {
 
     let mut primary_created = false;
     let factory_hub = Arc::clone(&hub);
-    if let Err(error) = run_multi_window_with_config(mw_config, move |_id: unbound_platform::WindowId, _cfg: &WindowConfig| {
-        if !primary_created {
-            primary_created = true;
-            let mut app = GalleryRuntime::new();
-            if let Some(restored) = showcase::pages::text_render::TextRenderPageState::try_restore()
-            {
-                app.state.text_render = restored;
+    if let Err(error) = run_multi_window_with_config(
+        mw_config,
+        move |_id: unbound_platform::WindowId, _cfg: &WindowConfig| {
+            if !primary_created {
+                primary_created = true;
+                let mut app = GalleryRuntime::new();
+                if let Some(restored) =
+                    showcase::pages::text_render::TextRenderPageState::try_restore()
+                {
+                    app.state.text_render = restored;
+                }
+                if let Some(page) = initial_page {
+                    app.state.active_page = page;
+                }
+                app.set_external_diff(true);
+                app.arm_tray_rescue_force_exit(true);
+                app.set_demo_hub(Arc::clone(&factory_hub));
+                ShowcaseWindowApp::Gallery(Box::new(app))
+            } else {
+                let req = factory_hub.pop_launch().unwrap_or_else(|| {
+                    StandaloneDemoRequest::new(StandaloneDemoKind::MultiWindow, Locale::EnUs, false)
+                });
+                ShowcaseWindowApp::Standalone(Box::new(StandaloneDemoApp::from_request(
+                    req,
+                    Arc::clone(&factory_hub),
+                )))
             }
-            if let Some(page) = initial_page {
-                app.state.active_page = page;
-            }
-            app.set_external_diff(true);
-            app.arm_tray_rescue_force_exit(true);
-            app.set_demo_hub(Arc::clone(&factory_hub));
-            ShowcaseWindowApp::Gallery(Box::new(app))
-        } else {
-            let req = factory_hub.pop_launch().unwrap_or_else(|| {
-                StandaloneDemoRequest::new(StandaloneDemoKind::MultiWindow, Locale::EnUs, false)
-            });
-            ShowcaseWindowApp::Standalone(Box::new(StandaloneDemoApp::from_request(
-                req,
-                Arc::clone(&factory_hub),
-            )))
-        }
-    }) {
+        },
+    ) {
         eprintln!("the multi-window event loop failed: {error}");
     }
 }

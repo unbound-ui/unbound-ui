@@ -38,10 +38,7 @@ impl WindowGeometryDebouncer {
 
     /// 使用已知的已持久化基线快照创建协调器（后续收到相同几何时自动去重）。
     #[must_use]
-    pub const fn with_initial_committed(
-        debounce_ms: u64,
-        initial: WindowGeometrySnapshot,
-    ) -> Self {
+    pub const fn with_initial_committed(debounce_ms: u64, initial: WindowGeometrySnapshot) -> Self {
         Self {
             debounce_ms,
             pending: None,
@@ -123,9 +120,7 @@ impl WindowGeometryDebouncer {
 mod tests {
     use unbound_workspace::{WindowGeometrySnapshot, WorkAreaRect};
 
-    use crate::window_geometry_debouncer::{
-        DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer,
-    };
+    use crate::window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 
     fn make_geometry(x: i32, y: i32, w: i32, h: i32) -> WindowGeometrySnapshot {
         WindowGeometrySnapshot {

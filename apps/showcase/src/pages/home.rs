@@ -253,11 +253,7 @@ pub fn draw_landing(canvas: &mut Canvas<'_>, state: &GalleryState, body: Rect) {
             demo_w,
             STANDALONE_CARD_H,
         );
-        let node = target::id(Target::Demo(
-            PageId::Home.index() as u8,
-            6,
-            index as u16,
-        ));
+        let node = target::id(Target::Demo(PageId::Home.index() as u8, 6, index as u16));
         let visual = canvas.visual(node, false);
         let bg = if visual.is_pressed() || visual.is_hovered() {
             demo_palette.primary_soft

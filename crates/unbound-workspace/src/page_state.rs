@@ -323,10 +323,9 @@ impl<T> PageStateStore<T> {
             if matching_count <= limit {
                 break;
             }
-            let Some(oldest_id) = self.find_oldest_matching(
-                |entry| entry.page_kind.as_deref() == Some(kind),
-                protected,
-            ) else {
+            let Some(oldest_id) = self
+                .find_oldest_matching(|entry| entry.page_kind.as_deref() == Some(kind), protected)
+            else {
                 break;
             };
             self.entries.remove(&oldest_id);
@@ -395,7 +394,11 @@ mod tests {
             draft: "alpha".to_string(),
         });
 
-        assert!(store.insert(id, Arc::clone(&original), Some(WindowId::new(1)), 100).is_none());
+        assert!(
+            store
+                .insert(id, Arc::clone(&original), Some(WindowId::new(1)), 100)
+                .is_none()
+        );
 
         // 读取返回同一份 Arc 指针（零拷贝复用）。
         let Some(fetched) = store.get(id) else {
@@ -435,11 +438,19 @@ mod tests {
         assert_eq!(store.transfer_count(id), Some(0));
 
         let moved1 = store.transfer_to_window(id, WindowId::new(2), 1500);
-        assert!(moved1.as_ref().is_some_and(|arc| Arc::ptr_eq(arc, &payload)));
+        assert!(
+            moved1
+                .as_ref()
+                .is_some_and(|arc| Arc::ptr_eq(arc, &payload))
+        );
         assert_eq!(store.transfer_count(id), Some(1));
 
         let moved2 = store.transfer_to_window(id, WindowId::new(3), 2000);
-        assert!(moved2.as_ref().is_some_and(|arc| Arc::ptr_eq(arc, &payload)));
+        assert!(
+            moved2
+                .as_ref()
+                .is_some_and(|arc| Arc::ptr_eq(arc, &payload))
+        );
         assert_eq!(store.transfer_count(id), Some(2));
 
         let taken = store.take(id);
@@ -450,7 +461,11 @@ mod tests {
             assert_eq!(entry.last_accessed_ms, 2000);
         }
         assert!(!store.contains(id));
-        assert!(store.transfer_to_window(id, WindowId::new(4), 2500).is_none());
+        assert!(
+            store
+                .transfer_to_window(id, WindowId::new(4), 2500)
+                .is_none()
+        );
     }
 
     #[test]

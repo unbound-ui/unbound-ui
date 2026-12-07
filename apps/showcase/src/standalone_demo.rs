@@ -23,9 +23,9 @@ use unbound_math::Rect;
 use unbound_platform::WindowConfig;
 use unbound_theme::ThemeKind;
 use unbound_workspace::{
-    AllowAllCloseHook, ClosedTabHistory, ContentId, SlotId,
-    SwitchSpaceInPlaceOutcome, TabGroupColor, TabSlotKind, WindowId as WorkspaceWindowId,
-    Workspace, WorkspacePolicy, WorkspaceSpaceIcon, WorkspaceSpaceId, WorkspaceSpaceManager,
+    AllowAllCloseHook, ClosedTabHistory, ContentId, SlotId, SwitchSpaceInPlaceOutcome,
+    TabGroupColor, TabSlotKind, WindowId as WorkspaceWindowId, Workspace, WorkspacePolicy,
+    WorkspaceSpaceIcon, WorkspaceSpaceId, WorkspaceSpaceManager,
 };
 
 use crate::canvas::{AlignX, AlignY, Canvas};
@@ -1054,9 +1054,9 @@ impl StandaloneDemoApp {
         let group_id = self.workspace.focused_group_id();
         let mut hook = AllowAllCloseHook;
         let fallback_cid = self.next_content_id;
-        let outcome = self
-            .workspace
-            .close_tab(group_id, slot_id, &mut hook, || ContentId::new(fallback_cid));
+        let outcome = self.workspace.close_tab(group_id, slot_id, &mut hook, || {
+            ContentId::new(fallback_cid)
+        });
         if outcome.is_ok() {
             self.complete_step(1);
             self.push_log(format!("Workbench: Closed slot {}", slot_id.raw()));
@@ -1194,7 +1194,9 @@ impl StandaloneDemoApp {
             (body_h - STAGE_PAD * 2.0).max(160.0),
         );
         match self.kind {
-            StandaloneDemoKind::MultiWindow => self.draw_multi_window_stage(&mut canvas, stage_rect),
+            StandaloneDemoKind::MultiWindow => {
+                self.draw_multi_window_stage(&mut canvas, stage_rect)
+            }
             StandaloneDemoKind::Workbench => self.draw_workbench_stage(&mut canvas, stage_rect),
             StandaloneDemoKind::Docking => self.draw_docking_stage(&mut canvas, stage_rect),
             StandaloneDemoKind::WindowChrome => {
@@ -1261,7 +1263,11 @@ impl StandaloneDemoApp {
             NODE_TOGGLE_THEME,
             theme_rect,
             if self.dark {
-                if self.locale.is_zh() { "浅色" } else { "Light" }
+                if self.locale.is_zh() {
+                    "浅色"
+                } else {
+                    "Light"
+                }
             } else if self.locale.is_zh() {
                 "深色"
             } else {
@@ -1270,7 +1276,14 @@ impl StandaloneDemoApp {
             ButtonVariant::Subtle,
             true,
         );
-        widgets::button(canvas, NODE_MINIMIZE, min_rect, "-", ButtonVariant::Subtle, true);
+        widgets::button(
+            canvas,
+            NODE_MINIMIZE,
+            min_rect,
+            "-",
+            ButtonVariant::Subtle,
+            true,
+        );
         widgets::button(
             canvas,
             NODE_MAXIMIZE,
@@ -1279,7 +1292,14 @@ impl StandaloneDemoApp {
             ButtonVariant::Subtle,
             true,
         );
-        widgets::button(canvas, NODE_CLOSE, close_rect, "X", ButtonVariant::Subtle, true);
+        widgets::button(
+            canvas,
+            NODE_CLOSE,
+            close_rect,
+            "X",
+            ButtonVariant::Subtle,
+            true,
+        );
     }
 
     fn draw_guide_sidebar(&self, canvas: &mut Canvas<'_>, rect: Rect) {
@@ -1302,7 +1322,11 @@ impl StandaloneDemoApp {
 
         // 1. 这是什么 / What is this
         canvas.text(
-            if zh { "交互体验引导" } else { "Interactive Guide" },
+            if zh {
+                "交互体验引导"
+            } else {
+                "Interactive Guide"
+            },
             Rect::new(rect.origin.x + pad, y, inner_w, 20.0),
             13.5,
             pal.text,
@@ -1323,7 +1347,11 @@ impl StandaloneDemoApp {
         // 2. 分步体验清单（自动勾选）
         let progress = format!("{}/4", self.completed_steps());
         canvas.text(
-            if zh { "体验任务清单" } else { "Try These Steps" },
+            if zh {
+                "体验任务清单"
+            } else {
+                "Try These Steps"
+            },
             Rect::new(rect.origin.x + pad, y, inner_w - 48.0, 20.0),
             12.5,
             pal.text,
@@ -1366,7 +1394,13 @@ impl StandaloneDemoApp {
                 0.0,
             );
             if done {
-                widgets::icon(canvas, FluentIcon::Check, mark_rect, pal.on_primary, pal.success);
+                widgets::icon(
+                    canvas,
+                    FluentIcon::Check,
+                    mark_rect,
+                    pal.on_primary,
+                    pal.success,
+                );
             } else {
                 let num = format!("{}", i + 1);
                 canvas.text(
@@ -1414,7 +1448,11 @@ impl StandaloneDemoApp {
 
         // 4. 实时事件回显
         canvas.text(
-            if zh { "实时事件回显" } else { "Live Event Echo" },
+            if zh {
+                "实时事件回显"
+            } else {
+                "Live Event Echo"
+            },
             Rect::new(rect.origin.x + pad, y, inner_w, 18.0),
             11.5,
             pal.text,
@@ -1451,7 +1489,11 @@ impl StandaloneDemoApp {
         let card_h = 84.0;
         let metrics = [
             (
-                if zh { "当前窗口标识" } else { "Window ID" },
+                if zh {
+                    "当前窗口标识"
+                } else {
+                    "Window ID"
+                },
                 format!("#{}", self.window_seq),
                 format!(
                     "{}x{}",
@@ -1460,7 +1502,11 @@ impl StandaloneDemoApp {
                 ),
             ),
             (
-                if zh { "活跃演示窗口数" } else { "Open Windows" },
+                if zh {
+                    "活跃演示窗口数"
+                } else {
+                    "Open Windows"
+                },
                 format!("{}", self.hub.open_window_count()),
                 if zh {
                     "共享同一 VkDevice".to_string()
@@ -1469,7 +1515,11 @@ impl StandaloneDemoApp {
                 },
             ),
             (
-                if zh { "跨窗共享计数" } else { "Shared Counter" },
+                if zh {
+                    "跨窗共享计数"
+                } else {
+                    "Shared Counter"
+                },
                 format!("{}", self.hub.collab_counter()),
                 format!("rev #{}", self.hub.revision()),
             ),
@@ -1484,7 +1534,12 @@ impl StandaloneDemoApp {
             canvas.rect(cell, 10.0, pal.card_bg, pal.card_border, 1.0, 0.0);
             canvas.text(
                 label,
-                Rect::new(cell.origin.x + 14.0, cell.origin.y + 10.0, card_w - 28.0, 16.0),
+                Rect::new(
+                    cell.origin.x + 14.0,
+                    cell.origin.y + 10.0,
+                    card_w - 28.0,
+                    16.0,
+                ),
                 11.0,
                 pal.text_muted,
                 AlignX::Start,
@@ -1492,7 +1547,12 @@ impl StandaloneDemoApp {
             );
             canvas.text(
                 val,
-                Rect::new(cell.origin.x + 14.0, cell.origin.y + 30.0, card_w - 28.0, 28.0),
+                Rect::new(
+                    cell.origin.x + 14.0,
+                    cell.origin.y + 30.0,
+                    card_w - 28.0,
+                    28.0,
+                ),
                 22.0,
                 pal.primary,
                 AlignX::Start,
@@ -1500,7 +1560,12 @@ impl StandaloneDemoApp {
             );
             canvas.text(
                 sub,
-                Rect::new(cell.origin.x + 14.0, cell.origin.y + 60.0, card_w - 28.0, 16.0),
+                Rect::new(
+                    cell.origin.x + 14.0,
+                    cell.origin.y + 60.0,
+                    card_w - 28.0,
+                    16.0,
+                ),
                 10.5,
                 pal.text_muted,
                 AlignX::Start,
@@ -1536,7 +1601,11 @@ impl StandaloneDemoApp {
             canvas,
             NODE_MW_BROADCAST,
             Rect::new(bx, btn_y, 152.0, 36.0),
-            if zh { "发送跨窗广播" } else { "Broadcast Ping" },
+            if zh {
+                "发送跨窗广播"
+            } else {
+                "Broadcast Ping"
+            },
             ButtonVariant::Secondary,
             true,
         );
@@ -1545,7 +1614,11 @@ impl StandaloneDemoApp {
             canvas,
             NODE_MW_SPAWN,
             Rect::new(bx, btn_y, 164.0, 36.0),
-            if zh { "再开一扇协作窗" } else { "Spawn Peer Window" },
+            if zh {
+                "再开一扇协作窗"
+            } else {
+                "Spawn Peer Window"
+            },
             ButtonVariant::Primary,
             true,
         );
@@ -1562,7 +1635,12 @@ impl StandaloneDemoApp {
             } else {
                 "Cross-Window Broadcast Feed (Live Across All Peer Windows)"
             },
-            Rect::new(feed.origin.x + 16.0, feed.origin.y + 12.0, feed.size.x - 32.0, 20.0),
+            Rect::new(
+                feed.origin.x + 16.0,
+                feed.origin.y + 12.0,
+                feed.size.x - 32.0,
+                20.0,
+            ),
             12.5,
             pal.text,
             AlignX::Start,
@@ -1662,7 +1740,11 @@ impl StandaloneDemoApp {
             canvas,
             NODE_WB_OPEN_NEW_WIN,
             Rect::new(rx, bar.origin.y + 6.0, 118.0, 32.0),
-            if zh { "新窗打开空间" } else { "Open Space" },
+            if zh {
+                "新窗打开空间"
+            } else {
+                "Open Space"
+            },
             ButtonVariant::Secondary,
             true,
         );
@@ -1798,12 +1880,19 @@ impl StandaloneDemoApp {
         // 活动标签页内容画布
         canvas.rect(content_rect, 8.0, pal.stage_bg, pal.card_border, 1.0, 0.0);
         let active_title = group
-            .and_then(|g| g.active_slot.and_then(|id| g.slots.iter().find(|s| s.id == id)))
+            .and_then(|g| {
+                g.active_slot
+                    .and_then(|id| g.slots.iter().find(|s| s.id == id))
+            })
             .map_or_else(|| "Empty".to_string(), |slot| self.slot_title(slot));
         let space_name = self
             .initial_space_label
             .as_deref()
-            .or_else(|| self.space_manager.space(self.active_space_id).map(|s| s.name.as_str()))
+            .or_else(|| {
+                self.space_manager
+                    .space(self.active_space_id)
+                    .map(|s| s.name.as_str())
+            })
             .unwrap_or("Design");
         let color_group_count = group.map_or(0, |g| g.color_groups.len());
         let header = format!("{space_name} / {active_title}");
@@ -1855,7 +1944,12 @@ impl StandaloneDemoApp {
                 } else {
                     "Detached Tab Window (Torn Out from Docking Workspace)"
                 },
-                Rect::new(stage.origin.x + 20.0, stage.origin.y + 20.0, stage.size.x - 40.0, 22.0),
+                Rect::new(
+                    stage.origin.x + 20.0,
+                    stage.origin.y + 20.0,
+                    stage.size.x - 40.0,
+                    22.0,
+                ),
                 12.0,
                 pal.primary,
                 AlignX::Start,
@@ -1863,7 +1957,12 @@ impl StandaloneDemoApp {
             );
             canvas.text(
                 &tab.title,
-                Rect::new(stage.origin.x + 20.0, stage.origin.y + 52.0, stage.size.x - 40.0, 32.0),
+                Rect::new(
+                    stage.origin.x + 20.0,
+                    stage.origin.y + 52.0,
+                    stage.size.x - 40.0,
+                    32.0,
+                ),
                 24.0,
                 pal.text,
                 AlignX::Start,
@@ -1871,7 +1970,12 @@ impl StandaloneDemoApp {
             );
             canvas.text(
                 &tab.subtitle,
-                Rect::new(stage.origin.x + 20.0, stage.origin.y + 92.0, stage.size.x - 40.0, 24.0),
+                Rect::new(
+                    stage.origin.x + 20.0,
+                    stage.origin.y + 92.0,
+                    stage.size.x - 40.0,
+                    24.0,
+                ),
                 13.0,
                 pal.text_muted,
                 AlignX::Start,
@@ -1944,7 +2048,12 @@ impl StandaloneDemoApp {
         let right_x = panes_rect.origin.x + left_w + splitter_w;
         let right_w = (panes_rect.max().x - right_x).max(140.0);
 
-        let left_pane = Rect::new(panes_rect.origin.x, panes_rect.origin.y, left_w, panes_rect.size.y);
+        let left_pane = Rect::new(
+            panes_rect.origin.x,
+            panes_rect.origin.y,
+            left_w,
+            panes_rect.size.y,
+        );
         let splitter_rect = Rect::new(
             panes_rect.origin.x + left_w,
             panes_rect.origin.y,
@@ -2107,7 +2216,11 @@ impl StandaloneDemoApp {
         canvas.rect(overlay, 8.0, pal.primary_soft, pal.primary, 1.5, 0.0);
         let overlay_label = format!(
             "{}: {}",
-            if zh { "停靠预览热区" } else { "Dock Target Preview" },
+            if zh {
+                "停靠预览热区"
+            } else {
+                "Dock Target Preview"
+            },
             self.dock_preview_zone.label(self.locale)
         );
         canvas.text(
@@ -2139,7 +2252,12 @@ impl StandaloneDemoApp {
             } else {
                 "Live Window Backdrop Material"
             },
-            Rect::new(mat_card.origin.x + 16.0, mat_card.origin.y + 12.0, mat_card.size.x - 32.0, 22.0),
+            Rect::new(
+                mat_card.origin.x + 16.0,
+                mat_card.origin.y + 12.0,
+                mat_card.size.x - 32.0,
+                22.0,
+            ),
             14.0,
             pal.text,
             AlignX::Start,
@@ -2149,7 +2267,11 @@ impl StandaloneDemoApp {
         let mut bx = mat_card.origin.x + 16.0;
         let mats = [
             (NODE_CHROME_MICA, "Mica", WindowBackdropMaterial::Mica),
-            (NODE_CHROME_ACRYLIC, "Acrylic", WindowBackdropMaterial::Acrylic),
+            (
+                NODE_CHROME_ACRYLIC,
+                "Acrylic",
+                WindowBackdropMaterial::Acrylic,
+            ),
             (NODE_CHROME_SOLID, "Solid", WindowBackdropMaterial::None),
         ];
         for (node, label, mat) in mats {
@@ -2454,12 +2576,8 @@ fn build_initial_workbench(
     let s2 = workspace.add_tab(group_id, ContentId::new(2), false).ok();
     let s3 = workspace.add_tab(group_id, ContentId::new(3), false).ok();
     if let (Some(slot2), Some(slot3)) = (s2, s3) {
-        let _ = workspace.create_color_group(
-            group_id,
-            &[slot2, slot3],
-            "UI Kit",
-            TabGroupColor::Blue,
-        );
+        let _ =
+            workspace.create_color_group(group_id, &[slot2, slot3], "UI Kit", TabGroupColor::Blue);
     }
 
     let mut manager = WorkspaceSpaceManager::new(WorkspaceWindowId::new(window_seq), &workspace);
@@ -2654,8 +2772,12 @@ mod tests {
     #[test]
     fn docking_splitter_drag_and_tab_tear_out_return_loop() {
         let hub = DemoSessionHub::new();
-        let main_app =
-            StandaloneDemoApp::new(StandaloneDemoKind::Docking, hub.clone(), Locale::EnUs, false);
+        let main_app = StandaloneDemoApp::new(
+            StandaloneDemoKind::Docking,
+            hub.clone(),
+            Locale::EnUs,
+            false,
+        );
         let mut main_rt = AppRuntime::new(main_app, Vec2::new(1100.0, 700.0));
         let _ = main_rt.frame(0.016);
 
@@ -2687,7 +2809,9 @@ mod tests {
 
         // 3. 撕出当前标签到新独立窗口
         main_rt.dispatch(click_event(NODE_DOCK_TEAR_OUT));
-        let req = hub.pop_launch().expect("tear-out should enqueue launch request");
+        let req = hub
+            .pop_launch()
+            .expect("tear-out should enqueue launch request");
         assert!(req.initial_tab.is_some());
         assert_eq!(hub.transferred_tabs().len(), 1);
 
@@ -2708,12 +2832,8 @@ mod tests {
     #[test]
     fn window_chrome_backdrop_and_maximize_interactions() {
         let hub = DemoSessionHub::new();
-        let app = StandaloneDemoApp::new(
-            StandaloneDemoKind::WindowChrome,
-            hub,
-            Locale::EnUs,
-            false,
-        );
+        let app =
+            StandaloneDemoApp::new(StandaloneDemoKind::WindowChrome, hub, Locale::EnUs, false);
         let mut rt = AppRuntime::new(app, Vec2::new(960.0, 640.0));
         assert_eq!(rt.app().backdrop(), WindowBackdropMaterial::Mica);
 

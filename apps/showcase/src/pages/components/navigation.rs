@@ -34,10 +34,10 @@ use unbound_widgets::title_bar_widget::{TitleBarWidgetDesc, emit_title_bar_widge
 use unbound_widgets::{ControlState, PointerPhase, WidgetCatalogId, WidgetOutput};
 
 use crate::canvas::{AlignX, AlignY};
+use crate::pages::{DemoCtx, KnobSpec};
 use crate::standalone_demo::StandaloneDemoKind;
 use crate::state::COMPONENT_PART_LAUNCH_DEMO_BASE;
 use crate::widgets::{self, ButtonVariant};
-use crate::pages::{DemoCtx, KnobSpec};
 
 const KNOBS_NAVIGATION_VIEW: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
@@ -1347,7 +1347,13 @@ fn render_title_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         (min_r.origin.x - bar_rect.origin.x).max(20.0),
         bar_h,
     );
-    ctx.control(70, drag_r, Role::GenericContainer, "TitleBar Drag Region", false);
+    ctx.control(
+        70,
+        drag_r,
+        Role::GenericContainer,
+        "TitleBar Drag Region",
+        false,
+    );
     ctx.control(71, min_r, Role::Button, "Minimize Window", false);
     ctx.control(72, max_r, Role::Button, "Maximize Window", maximized);
     ctx.control(73, close_r, Role::Button, "Close Window", false);
@@ -1390,9 +1396,8 @@ fn render_title_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
 
     let launch_w = 248.0_f32.min(stage.size.x);
     let launch_r = Rect::new(stage.origin.x, stage.max().y - 30.0, launch_w, 28.0);
-    let launch_node = ctx.part(
-        COMPONENT_PART_LAUNCH_DEMO_BASE + StandaloneDemoKind::WindowChrome.index() as u16,
-    );
+    let launch_node =
+        ctx.part(COMPONENT_PART_LAUNCH_DEMO_BASE + StandaloneDemoKind::WindowChrome.index() as u16);
     widgets::button(
         ctx.canvas,
         launch_node,
