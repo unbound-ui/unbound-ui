@@ -145,33 +145,6 @@ const fn resolve_theme_preference(
     }
 }
 
-/// 面向外部桌面应用的高层工作区、垂直标签栏与命名工作空间开关配置。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WorkspaceConfig {
-    /// 是否启用内置工作区容器（默认 `false`，保持既有单视图应用零改动兼容）。
-    pub enabled: bool,
-    /// 是否默认启用左侧垂直标签栏（默认 `false`）。
-    pub vertical_tabs: bool,
-    /// 垂直标签栏初始是否固定展开（默认 `true`）。
-    pub vertical_strip_pinned: bool,
-    /// 是否启用命名工作空间切换与管理浮层（默认 `true`）。
-    pub workspace_spaces: bool,
-    /// 是否启用单窗格标题栏与标签栏壳层融合（默认 `true`）。
-    pub shell_fusion: bool,
-}
-
-impl Default for WorkspaceConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            vertical_tabs: false,
-            vertical_strip_pinned: true,
-            workspace_spaces: true,
-            shell_fusion: true,
-        }
-    }
-}
-
 /// 高层自绘标题栏声明式配置（高度档位、图标、副标题、三键显隐与后景材质模式）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct TitleBarConfig {
@@ -317,15 +290,11 @@ pub struct AppConfig {
     pub title_bar: TitleBarConfig,
     /// 单窗口同宿启动画面配置（默认开启）。
     pub splash: SplashConfig,
-    /// 工作区、垂直标签栏与命名工作空间开关配置（默认保持单视图向后兼容）。
-    pub workspace: WorkspaceConfig,
-    /// 内置 UI DevTools 启用策略（默认 [`unbound_widgets::DevToolsPolicy::Enabled`]）。
-    pub devtools_policy: unbound_widgets::DevToolsPolicy,
     /// 窗口圆角偏好（默认 [`WindowCornerPreference::Default`]）。
     pub corner_preference: WindowCornerPreference,
     /// 无边框窗口是否启用 1px 顶边 DWM 阴影扩展（默认 `true`）。
     pub borderless_shadow: bool,
-    /// 内置控制面网关启用策略（默认 [`ControlPlanePolicy::Enabled`]，对齐 `devtools_policy`）。
+    /// 内置控制面网关启用策略（默认 [`ControlPlanePolicy::Enabled`]）。
     pub control_plane_policy: ControlPlanePolicy,
     /// 控制面实例发现清单使用的应用名覆盖（默认 `None`，启动时自动从 `title` 或可执行文件名派生合法 slug）。
     pub control_plane_app_name: Option<String>,
@@ -351,8 +320,6 @@ impl Default for AppConfig {
             show_title_bar_icon: true,
             title_bar: TitleBarConfig::default(),
             splash: SplashConfig::default(),
-            workspace: WorkspaceConfig::default(),
-            devtools_policy: unbound_widgets::DevToolsPolicy::Enabled,
             corner_preference: WindowCornerPreference::Default,
             borderless_shadow: true,
             control_plane_policy: ControlPlanePolicy::Enabled,
@@ -373,13 +340,6 @@ impl AppConfig {
         self
     }
 
-    /// 配置工作区、垂直标签栏与命名工作空间开关。
-    #[must_use]
-    pub const fn with_workspace(mut self, workspace: WorkspaceConfig) -> Self {
-        self.workspace = workspace;
-        self
-    }
-
     /// 设置窗口圆角偏好（映射至 Win11 `DWMWA_WINDOW_CORNER_PREFERENCE`）。
     #[must_use]
     pub const fn with_corner_preference(mut self, preference: WindowCornerPreference) -> Self {
@@ -391,21 +351,6 @@ impl AppConfig {
     #[must_use]
     pub const fn with_borderless_shadow(mut self, enabled: bool) -> Self {
         self.borderless_shadow = enabled;
-        self
-    }
-
-    /// 便捷开关左侧垂直标签栏（同步启用工作区容器）。
-    #[must_use]
-    pub const fn with_vertical_tabs(mut self, vertical_tabs: bool) -> Self {
-        self.workspace.enabled = true;
-        self.workspace.vertical_tabs = vertical_tabs;
-        self
-    }
-
-    /// 便捷开关命名工作空间切换浮层。
-    #[must_use]
-    pub const fn with_workspace_spaces(mut self, enabled: bool) -> Self {
-        self.workspace.workspace_spaces = enabled;
         self
     }
 
