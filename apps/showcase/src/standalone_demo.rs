@@ -2824,7 +2824,8 @@ mod tests {
         let close_cmds = torn_rt.drain_window_commands();
         assert!(close_cmds.contains(&WindowCommand::Close));
 
-        // 5. 主 Docking 窗口在帧推进中回收标签并完成全部 4 步清单
+        // 5. 撕出窗关闭后焦点回到主 Docking 窗口，触发跨窗标签回收并完成全部 4 步清单
+        main_rt.dispatch(AppEvent::WindowFocused(true));
         let _ = main_rt.frame(0.016);
         assert_eq!(main_rt.app().completed_steps(), 4);
         assert!(hub.transferred_tabs().is_empty());
