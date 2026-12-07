@@ -1403,23 +1403,60 @@ fn execute_bridge_command<'s, A: Application>(
 }
 
 /// 将控制面导航请求中的顶层面板页签、性能子视图与图元高亮目标同步至 DevTools 状态。
-///
-/// TODO(#881+#882): 合并 #881 后在此处接通 `DevToolsState::active_panel`、
-/// `DevToolsState::active_perf_view` 与单帧图元高亮索引，并返回 `DevToolsState` 当前生效值。
 fn apply_devtools_navigate_targets<A: Application>(
     runtime: &mut AppRuntime<A>,
     panel: Option<DevToolsPanelTarget>,
     perf_view: Option<PerformanceSubViewTarget>,
     highlight_primitive: Option<u32>,
 ) -> (DevToolsPanelTarget, PerformanceSubViewTarget) {
-    let _ = highlight_primitive;
-    let resolved_panel = panel.unwrap_or(DevToolsPanelTarget::Elements);
-    let resolved_perf_view = perf_view.unwrap_or(PerformanceSubViewTarget::Timeline);
+    {
+        let state = runtime.devtools_state_mut();
+        if let Some(target_panel) = panel {
+            state.active_panel = match target_panel {
+                DevToolsPanelTarget::Elements => unbound_widgets::DevToolsPanel::Elements,
+                DevToolsPanelTarget::Performance => unbound_widgets::DevToolsPanel::Performance,
+            };
+        }
+        if let Some(target_view) = perf_view {
+            state.active_perf_view = match target_view {
+                PerformanceSubViewTarget::Timeline => {
+                    unbound_widgets::PerformanceSubView::Timeline
+                }
+                PerformanceSubViewTarget::MemoryVram => {
+                    unbound_widgets::PerformanceSubView::MemoryVram
+                }
+                PerformanceSubViewTarget::FrameCapture => {
+                    unbound_widgets::PerformanceSubView::FrameCapture
+                }
+            };
+        }
+        if let Some(prim_idx) = highlight_primitive {
+            state.selected_capture_primitive = Some(prim_idx);
+        }
+    }
+    let (resolved_panel, resolved_perf_view) = {
+        let state = runtime.devtools_state();
+        let panel_out = match state.active_panel {
+            unbound_widgets::DevToolsPanel::Elements => DevToolsPanelTarget::Elements,
+            unbound_widgets::DevToolsPanel::Performance => DevToolsPanelTarget::Performance,
+        };
+        let view_out = match state.active_perf_view {
+            unbound_widgets::PerformanceSubView::Timeline => PerformanceSubViewTarget::Timeline,
+            unbound_widgets::PerformanceSubView::MemoryVram => {
+                PerformanceSubViewTarget::MemoryVram
+            }
+            unbound_widgets::PerformanceSubView::FrameCapture => {
+                PerformanceSubViewTarget::FrameCapture
+            }
+        };
+        (panel_out, view_out)
+    };
     let perf_active = runtime.inspector().is_open()
         && matches!(resolved_panel, DevToolsPanelTarget::Performance);
     runtime
         .performance_mut()
         .set_consumer_active(TelemetryConsumer::DevToolsPerf, perf_active);
+    runtime.invalidate_paint();
     (resolved_panel, resolved_perf_view)
 }
 
