@@ -15656,6 +15656,18 @@ impl<A: Application> AppRuntime<A> {
         self.search_box_hover_popovers.get(&box_key).copied()
     }
 
+    /// 为标题栏非空紧缩插槽发射低优先级吸收热区（独立栈帧以减轻 `layout_pending` 栈占用）。
+    #[inline(never)]
+    fn emit_title_bar_slot_shield_hit(
+        collector: &mut FrameCollector,
+        key: u64,
+        rect: unbound_math::Rect,
+    ) {
+        if rect.width() > 0.0 && rect.height() > 0.0 {
+            collector.regions.push(unbound_input::HitRegion::new(key, 0, 1, rect));
+        }
+    }
+
     fn layout_pending(&mut self, layout_dirty: bool) {
         if self.pending.is_empty()
             && !self.world.topology_dirty()
@@ -19046,20 +19058,7 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
                 WidgetSpec::TitleBarSlotShield => {
-                    if rect.width() > 0.0 && rect.height() > 0.0 {
-                        let hit = Some(unbound_input::HitRegion::new(entry.key, 0, 1, rect));
-                        push_resolved_widget_output(
-                            &mut self.collector,
-                            entry.key,
-                            WidgetOutput {
-                                hit,
-                                ..Default::default()
-                            },
-                            &mut self.icon_atlas,
-                            &mut text_ctx,
-                            raster_scale,
-                        );
-                    }
+                    Self::emit_title_bar_slot_shield_hit(&mut self.collector, entry.key, rect);
                 }
                 WidgetSpec::RichTextLine(desc) => {
                     if !desc.text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
