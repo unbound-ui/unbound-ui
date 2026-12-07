@@ -9,6 +9,7 @@ pub mod i18n;
 pub mod module;
 pub mod search;
 pub mod state;
+pub mod view;
 
 #[cfg(test)]
 mod tests;
@@ -26,4 +27,10 @@ pub use search::{SettingsSearchHit, SettingsSearchIndex};
 pub use state::{
     AccentMode, AppearanceSettings, BackdropPreferenceKind, DEFAULT_FALLBACK_ACCENT_RGB,
     DEFAULT_LOCALE_TAG, DisplaySettings, LanguageSettings, MAX_RECENT_ACCENT_COLORS, SettingsState,
+};
+pub use view::{
+    DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, NoopSettingsHooks,
+    SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY,
+    SettingsActionDecoder, SettingsRenderHooks, SettingsViewConfig, decode_action_key,
+    encode_action_key, format_hex_rgb, parse_hex_rgb, render_settings_view,
 };
