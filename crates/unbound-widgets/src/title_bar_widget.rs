@@ -182,7 +182,14 @@ pub fn emit_title_bar_widget_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
         desc.rect.origin.x + BAR_PADDING_X,
         desc.rect.origin.y + (desc.rect.height() - TITLE_FONT_SIZE).max(0.0) * 0.5,
     );
-    let title_quads = shape(&desc.title, title_origin, TITLE_FONT_SIZE);
+    let caption_total_w = caption_desc.total_width();
+    let caption_left = desc.rect.origin.x + (desc.rect.size.x - caption_total_w).max(0.0);
+    let subtitle_max_x = caption_left - SUBTITLE_RIGHT_MARGIN;
+
+    let title_quads: Vec<GlyphQuad> = shape(&desc.title, title_origin, TITLE_FONT_SIZE)
+        .into_iter()
+        .filter(|q| q.rect.max().x <= subtitle_max_x)
+        .collect();
     let title_right = title_quads
         .iter()
         .map(|q| q.rect.max().x)
@@ -195,10 +202,7 @@ pub fn emit_title_bar_widget_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQ
         &mut payloads,
     );
 
-    let caption_total_w = caption_desc.total_width();
-    let caption_left = desc.rect.origin.x + (desc.rect.size.x - caption_total_w).max(0.0);
     let subtitle_x = title_right + SUBTITLE_GAP;
-    let subtitle_max_x = caption_left - SUBTITLE_RIGHT_MARGIN;
     if !desc.subtitle.is_empty() && subtitle_x < subtitle_max_x {
         let subtitle_origin = Vec2::new(
             subtitle_x,

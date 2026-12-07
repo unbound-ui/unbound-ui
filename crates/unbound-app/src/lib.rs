@@ -4963,7 +4963,17 @@ impl<'a> ViewBuilder<'a> {
                     }
                 }
                 if let Some(build_left) = slots.left {
-                    build_left(left);
+                    let mut left_slot_desc = RawNodeDesc::container()
+                        .row()
+                        .align(unbound_abi::Align::Center)
+                        .gap(8.0)
+                        .flags(unbound_abi::NodeFlags::CLIP);
+                    left_slot_desc.min_width = Dim::px(0.0);
+                    let left_slot_key = mix_key(root_key, 10);
+                    left.container(left_slot_key, left_slot_desc, |slot_ui| {
+                        slot_ui.attach_title_bar_slot_shield(left_slot_key);
+                        build_left(slot_ui);
+                    });
                 }
             });
             if let Some(build_center) = slots.center {
@@ -19037,12 +19047,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 WidgetSpec::TitleBarSlotShield => {
                     if rect.width() > 0.0 && rect.height() > 0.0 {
-                        let hit = Some(unbound_input::HitRegion::new(
-                            entry.key,
-                            1,
-                            u32::from(unbound_widgets::title_bar::TITLE_BAR_CHROME_Z) + 1,
-                            rect,
-                        ));
+                        let hit = Some(unbound_input::HitRegion::new(entry.key, 0, 1, rect));
                         push_resolved_widget_output(
                             &mut self.collector,
                             entry.key,
@@ -28231,18 +28236,18 @@ mod tests {
                 _state: &mut Self::State,
                 _event: AppEvent,
                 _ctx: &mut AppContext,
-            ) -> DirtyFlags {
-                DirtyFlags::NONE
+            ) -> EventOutcome {
+                EventOutcome::default()
             }
 
-            fn view(&self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-                ui.column(ui_key("overflow_root"), |col| {
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.column(ui_key!("overflow_root"), |col| {
                     let narrow_row = RawNodeDesc::container()
                         .row()
                         .width(Dim::px(120.0))
                         .height(Dim::px(32.0))
                         .flags(unbound_abi::NodeFlags::CLIP);
-                    col.container(ui_key("row_elided"), narrow_row, |row| {
+                    col.container(ui_key!("row_elided"), narrow_row, |row| {
                         row.text_elided(
                             ELIDED_KEY,
                             LONG_LABEL,
@@ -28250,7 +28255,7 @@ mod tests {
                             unbound_theme::Token::TEXT_PRIMARY,
                         );
                     });
-                    col.container(ui_key("row_clip"), narrow_row, |row| {
+                    col.container(ui_key!("row_clip"), narrow_row, |row| {
                         row.text_inline(
                             CLIP_KEY,
                             LONG_LABEL,
@@ -28319,20 +28324,26 @@ mod tests {
                 _state: &mut Self::State,
                 event: AppEvent,
                 _ctx: &mut AppContext,
-            ) -> DirtyFlags {
+            ) -> EventOutcome {
                 if let AppEvent::Click { node, .. } = event {
                     self.clicked.push(node);
                 }
-                DirtyFlags::NONE
+                EventOutcome::default()
             }
 
-            fn view(&self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-                ui.column(ui_key("shield_root"), |col| {
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.column(ui_key!("shield_root"), |col| {
                     col.title_bar_custom(
                         unbound_widgets::TitleBarDesc::new("Shield Test"),
                         TitleBarSlots::default().actions(|act| {
-                            act.button(BTN_A, unbound_widgets::ButtonDesc::new("One"));
-                            act.button(BTN_B, unbound_widgets::ButtonDesc::new("Two"));
+                            act.button(
+                                BTN_A,
+                                unbound_widgets::ButtonDesc::new(unbound_math::Rect::ZERO, "One"),
+                            );
+                            act.button(
+                                BTN_B,
+                                unbound_widgets::ButtonDesc::new(unbound_math::Rect::ZERO, "Two"),
+                            );
                         }),
                     );
                 });
