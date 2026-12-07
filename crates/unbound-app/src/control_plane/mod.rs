@@ -37,12 +37,16 @@ pub use discovery::{
 pub use protocol::{
     ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
     CommandRisk, ControlCommandSpec, ControlStatus, CursorSnapshot, CustomControlInfo,
-    DesktopScreenshotResult, DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec,
+    DesktopScreenshotResult, DevToolsNavigateRequest, DevToolsNavigateResponse,
+    DevToolsPanelTarget, DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec,
     DndInterruptSpec, DndPayloadSpec, GestureOutcome, GestureRequest, HoverOutcome, HoverRequest,
     InspectDiagnostic, InspectJson, KeyOutcome, KeyRequest, NodeQuerySpec, NodeSnapshot,
-    ReproBundle, ReproStep, ResizeOutcome, ResizeRequest, ScreenshotResult, ScreenshotScope,
-    SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, TreeSnapshot, WaitConditionSpec,
-    WindowSummary, WindowTarget, decode_base64, encode_base64,
+    PerfCaptureFrameResponse, PerfDiffAction, PerfDiffRequest, PerfDiffResponse,
+    PerfMemoryResponse, PerfRecordStartRequest, PerfRecordStartResponse, PerfRecordStopResponse,
+    PerfSnapshotResponse, PerfTlsfBucket, PerfTlsfSummary, PerformanceSubViewTarget, ReproBundle,
+    ReproStep, ResizeOutcome, ResizeRequest, ScreenshotResult, ScreenshotScope, SemanticActionSpec,
+    TEST_INJECTORS_DISABLED_CODE, TreeSnapshot, WaitConditionSpec, WindowSummary, WindowTarget,
+    decode_base64, encode_base64,
 };
 pub use server::{DesktopScreenshotCallback, is_origin_allowed};
 use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server};
