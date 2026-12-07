@@ -418,10 +418,11 @@ mod tests {
     use super::*;
 
     fn rect_prim(x: f32, y: f32, w: f32, h: f32) -> GpuPrimitiveInstance {
-        let mut p = GpuPrimitiveInstance::default();
-        p.local_pos = [x, y];
-        p.size = [w, h];
-        p
+        GpuPrimitiveInstance {
+            local_pos: [x, y],
+            size: [w, h],
+            ..Default::default()
+        }
     }
 
     #[test]
