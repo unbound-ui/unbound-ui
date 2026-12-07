@@ -96,6 +96,8 @@ pub struct SettingsCardDesc {
     pub icon: Option<FluentIcon>,
     /// 右侧内容槽辅助文本（如当前值、状态标签或快捷提示）。
     pub action_label: String,
+    /// 右侧为外部子控件（如徽标或操作按钮）预留的逻辑像素宽度。
+    pub trailing_width: f32,
     /// 是否启用整行可点击导航态（启用时悬停/按下变色并支持整行点击）。
     pub is_click_enabled: bool,
     /// 可点击模式下是否显示右侧导航箭头。
@@ -120,6 +122,7 @@ impl SettingsCardDesc {
             description: String::new(),
             icon: None,
             action_label: String::new(),
+            trailing_width: 0.0,
             is_click_enabled: false,
             is_action_icon_visible: true,
             corner_radius: SETTINGS_CARD_RADIUS,
@@ -162,6 +165,28 @@ impl SettingsCardDesc {
     pub fn with_action_label(mut self, action_label: impl Into<String>) -> Self {
         self.action_label = action_label.into();
         self
+    }
+
+    /// 预留右侧子控件区域宽度，防止标题与描述文本与右侧叠加控件重叠。
+    #[must_use]
+    pub fn with_trailing_width(mut self, width: f32) -> Self {
+        self.trailing_width = width.max(0.0);
+        self
+    }
+
+    /// 返回右侧为外部子控件预留的逻辑矩形区域。
+    #[must_use]
+    pub fn trailing_rect(&self) -> Rect {
+        let show_chevron = self.is_click_enabled && self.is_action_icon_visible;
+        let mut right = self.rect.max().x - self.padding[2];
+        if show_chevron {
+            right -= SETTINGS_CARD_CHEVRON_SIZE + SETTINGS_CARD_ACTION_GAP;
+        }
+        let max_w = (right - self.text_left_x()).max(0.0);
+        let w = self.trailing_width.min(max_w);
+        let top = self.rect.origin.y + self.padding[1];
+        let h = (self.rect.height() - self.padding[1] - self.padding[3]).max(0.0);
+        Rect::new(right - w, top, w, h)
     }
 
     /// 启用或关闭整行可点击导航模式。
@@ -277,7 +302,9 @@ impl SettingsCardDesc {
         if show_chevron {
             right -= SETTINGS_CARD_CHEVRON_SIZE + SETTINGS_CARD_ACTION_GAP;
         }
-        if !self.action_label.is_empty() {
+        if self.trailing_width > 0.0 {
+            right -= self.trailing_width + SETTINGS_CARD_ACTION_GAP;
+        } else if !self.action_label.is_empty() {
             right -= 96.0;
         }
         let top = self.rect.origin.y + self.padding[1];
