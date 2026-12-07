@@ -163,6 +163,11 @@ impl EpochQuarantine {
         self.dropped
     }
 
+    /// 只读遍历当前处于隔离队列中的所有待退役内存块。
+    pub fn iter_parked(&self) -> impl Iterator<Item = &QuarantinedBlock> {
+        self.pending.iter().flat_map(|(_, bucket)| bucket.iter())
+    }
+
     /// 丢弃所有隔离块且*不*归还给分配器。
     ///
     /// 用于设备丢失恢复场景，此时整个内存池会重建，单个旧块已无意义。

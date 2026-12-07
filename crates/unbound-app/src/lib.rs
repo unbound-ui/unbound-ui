@@ -23,7 +23,7 @@ use std::any::Any;
 use std::cell::{Cell, RefCell, RefMut};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use accesskit::Role;
 use crossbeam_channel::{Receiver, Sender};
@@ -86,6 +86,7 @@ mod devtools_host;
 pub mod devtools_window;
 pub mod floating_host;
 pub mod form;
+pub mod frame_capture;
 pub mod gesture;
 pub mod gesture_session;
 pub mod guest_bridge;
@@ -174,6 +175,12 @@ pub use floating_host::{
     FloatingWindowSpec, compute_drag_proxy_rect, effective_policy,
 };
 pub use form::{FormBindingStore, FormMutator, WidgetValue};
+pub use frame_capture::{
+    CapturedPass, CapturedPrimitive, CapturedResourcePreview, DEFAULT_MAX_CAPTURED_PRIMITIVES,
+    DEFAULT_OVERDRAW_GRID_COLS, DEFAULT_OVERDRAW_GRID_ROWS, FrameCaptureInput,
+    FrameCaptureSnapshot, OverdrawSummary, capture_frame_snapshot, classify_primitive_layer,
+    compute_overdraw_summary, prim_type_name,
+};
 pub use gesture::{
     DEFAULT_GESTURE_LEASE_TIMEOUT_MS, DockCandidateSnapshot, DragDiagnosticsSnapshot,
     DragModifiersSnapshot, DragWindowSummary, DropNegotiationSnapshot, GestureCancelReason,
@@ -203,8 +210,11 @@ pub use multi_window::{
 };
 pub use overlay_manager::OverlayManager;
 pub use performance::{
-    DISPLAY_THROTTLE_MS, FrameTelemetryInput, IDLE_WAKE_THRESHOLD_MS, MANAGED_PERF_MONITOR_KEY,
-    PerformanceCollector,
+    DISPLAY_THROTTLE_MS, DroppedFrameSpike, FrameTelemetryInput, IDLE_WAKE_THRESHOLD_MS,
+    MANAGED_PERF_MONITOR_KEY, MAX_RECORDING_SAMPLES, MAX_RECORDING_SPIKES,
+    PerformanceBaselineSample, PerformanceCollector, PerformanceDiffReport, PerformanceMetricDelta,
+    PerformanceRecordingSummary, TelemetryConsumer, TelemetryConsumers, TelemetryMode,
+    compute_performance_diff,
 };
 pub use persistence::{
     DEFAULT_SCROLL_RESTORE_TIMEOUT_MS, PERSISTED_UI_STATE_SCHEMA_VERSION, PersistedScrollEntry,
@@ -237,8 +247,11 @@ pub use settings_system::{
 };
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use telemetry::{
-    DEFAULT_TELEMETRY_SAMPLE_INTERVAL, ResourceTelemetryInput, ResourceTelemetrySampler,
-    ResourceTelemetrySnapshot,
+    AllocatorStatsProvider, AllocatorStatsSnapshot, DEFAULT_RAM_SAMPLE_INTERVAL,
+    DEFAULT_RAM_SAMPLE_INTERVAL_MS, DEFAULT_TELEMETRY_SAMPLE_INTERVAL, FrameworkRamBreakdown,
+    MetricAvailability, ProcessRamSampler, RamLedger, ResourceTelemetryInput,
+    ResourceTelemetrySampler, ResourceTelemetrySnapshot, VramLedgerSnapshot, collect_ram_ledger,
+    sample_process_ram,
 };
 pub use testing::{HeadlessTestHarness, InteractionDriver};
 #[cfg(feature = "offscreen")]
@@ -354,6 +367,7 @@ pub use unbound_asset::{
 };
 pub use unbound_gpu::device::{
     CompressedTextureBackend, CompressedTextureCapabilities, GpuVramTelemetry,
+    VramBudgetAvailability,
 };
 pub use unbound_gpu::{
     ExternalTextureFilter, ImageChannelMask, TextureAddressMode, VideoUploadTier,
@@ -10631,6 +10645,16 @@ pub struct AppRuntime<A: Application> {
     /// 独立 DevTools 窗口最近一次目标窗口切换请求（供多窗协调器平滑迁移绑定）。
     devtools_pending_target_switch: Option<u64>,
     performance: PerformanceCollector,
+    /// 本帧冻结的纯宿主图元数量（不含 F9 浮层、DevTools 高亮/面板等诊断覆盖层）。
+    host_primitive_count: usize,
+    /// 本帧冻结的纯宿主字形实例数量（不含诊断覆盖层）。
+    host_glyph_count: u32,
+    /// 本帧已应用到宿主图元坐标的停靠偏移量（左侧停靠时非零，供单帧解剖归约回宿主内容坐标系）。
+    last_host_offset: Vec2,
+    /// 最近一帧测量的 CPU 分阶段耗时（`tick_ms` / `view_ms` / `layout_ms` / `upload_ms`）。
+    last_frame_cpu_timing: CpuStageTiming,
+    /// 宿主可选注入的堆分配器统计提供者。
+    allocator_stats_provider: Option<Arc<dyn AllocatorStatsProvider>>,
     debug_sanitizers: bool,
     /// 根背景清屏 alpha：0 让 DWM 后景材质透出，1 输出主题表面色。
     ///
@@ -10832,6 +10856,11 @@ impl<A: Application> AppRuntime<A> {
             devtools_undocked_modifiers: Modifiers::default(),
             devtools_pending_target_switch: None,
             performance: PerformanceCollector::new(),
+            host_primitive_count: 0,
+            host_glyph_count: 0,
+            last_host_offset: Vec2::ZERO,
+            last_frame_cpu_timing: CpuStageTiming::default(),
+            allocator_stats_provider: None,
             debug_sanitizers: false,
             clear_alpha: 1.0,
             backdrop_intent: AppearanceIntent::Material(initial_backdrop),
@@ -11253,15 +11282,231 @@ impl<A: Application> AppRuntime<A> {
         self.performance.is_active()
     }
 
+    /// 注入或清除宿主可选的堆分配器统计提供者（例如已安装 `mimalloc` 全局分配器的宿主）。
+    pub fn set_allocator_stats_provider(
+        &mut self,
+        provider: Option<Arc<dyn AllocatorStatsProvider>>,
+    ) {
+        self.allocator_stats_provider = provider;
+    }
+
+    /// 返回本帧冻结的纯宿主图元数量（已排除 F9 浮层、DevTools 高亮与停靠面板）。
+    #[must_use]
+    pub const fn host_primitive_count(&self) -> usize {
+        self.host_primitive_count
+    }
+
+    /// 返回本帧冻结的纯宿主图元切片（已排除诊断覆盖层，供单帧渲染解剖与隔离统计消费）。
+    #[must_use]
+    pub fn host_primitives(&self) -> &[GpuPrimitiveInstance] {
+        let end = self
+            .host_primitive_count
+            .min(self.collector.primitives.len());
+        &self.collector.primitives[..end]
+    }
+
+    /// 返回本帧冻结的纯宿主字形实例数（已排除诊断覆盖层）。
+    #[must_use]
+    pub const fn host_glyph_count(&self) -> u32 {
+        self.host_glyph_count
+    }
+
+    /// 返回当前字形图集（R8 + RGBA8）占用字节数。
+    #[must_use]
+    pub fn glyph_atlas_bytes(&self) -> u32 {
+        u32::try_from(self.glyph_cache.atlas_memory_bytes()).unwrap_or(u32::MAX)
+    }
+
+    /// 返回最近一帧测量的 CPU 分阶段耗时（`render_ms` 由渲染运行器在提交后补齐）。
+    #[must_use]
+    pub const fn last_frame_cpu_timing(&self) -> CpuStageTiming {
+        self.last_frame_cpu_timing
+    }
+
+    /// 估算框架可控子系统的 CPU 内存拆账（字节）。
+    #[must_use]
+    pub fn framework_ram_breakdown(&self) -> FrameworkRamBreakdown {
+        let node_count = self.world.len() as u64;
+        // 每节点含 ABI 描述、文本与布局缓存估算开销。
+        let ui_world_bytes = node_count.saturating_mul(256);
+        let layout_cache_bytes = node_count.saturating_mul(128);
+        let glyph_cache_bytes = self.glyph_cache.atlas_memory_bytes();
+        let scene_buffer_bytes = (self.collector.primitives.capacity() as u64
+            + self.previous_primitives.capacity() as u64)
+            .saturating_mul(core::mem::size_of::<GpuPrimitiveInstance>() as u64)
+            .saturating_add(
+                (self.collector.payloads.capacity() as u64
+                    + self.previous_payloads.capacity() as u64)
+                    .saturating_mul(core::mem::size_of::<GpuPayload>() as u64),
+            )
+            .saturating_add(
+                (self.collector.transforms.capacity() as u64
+                    + self.previous_transforms.capacity() as u64)
+                    .saturating_mul(core::mem::size_of::<GpuTransform>() as u64),
+            )
+            .saturating_add(
+                (self.collector.clips.capacity() as u64 + self.previous_clips.capacity() as u64)
+                    .saturating_mul(core::mem::size_of::<GpuClipNode>() as u64),
+            );
+        let resource_cache_bytes = self.asset_hub.estimated_tracked_vram_bytes();
+        FrameworkRamBreakdown {
+            ui_world_bytes,
+            layout_cache_bytes,
+            glyph_cache_bytes,
+            scene_buffer_bytes,
+            resource_cache_bytes,
+        }
+    }
+
+    /// 采集当前跨平台进程 RAM 与框架子系统账本。
+    #[must_use]
+    pub fn collect_ram_ledger(&self) -> RamLedger {
+        let provider = self.allocator_stats_provider.as_deref();
+        collect_ram_ledger(self.framework_ram_breakdown(), provider)
+    }
+
+    /// 基于本帧冻结的纯宿主图元切片构建确定性单帧渲染解剖快照（零 GPU 读回）。
+    #[must_use]
+    pub fn capture_current_frame(
+        &self,
+        gpu_stats: unbound_gpu::FrameStats,
+        gpu_timing: Option<unbound_gpu::FrameTiming>,
+        incremental_upload: bool,
+        memory_ledger: unbound_gpu::GpuMemoryLedger,
+    ) -> FrameCaptureSnapshot {
+        let raw_primitives = self.host_primitives();
+        let offset = self.last_host_offset;
+        let normalized_primitives;
+        let primitives = if offset.x.abs() > 1e-4 || offset.y.abs() > 1e-4 {
+            // 左侧停靠下 `collector.primitives` 已平移 `+host_offset`，先归约回宿主内容坐标系
+            // `[0..ctx.viewport.x, 0..ctx.viewport.y]` 再执行剔除与 Overdraw 统计，避免后续高亮双重平移。
+            normalized_primitives = raw_primitives
+                .iter()
+                .map(|prim| {
+                    let mut adjusted = *prim;
+                    adjusted.local_pos[0] -= offset.x;
+                    adjusted.local_pos[1] -= offset.y;
+                    adjusted
+                })
+                .collect::<Vec<_>>();
+            normalized_primitives.as_slice()
+        } else {
+            raw_primitives
+        };
+        capture_frame_snapshot(FrameCaptureInput {
+            frame_id: self.frame_count,
+            viewport: [self.ctx.viewport.x, self.ctx.viewport.y],
+            primitives,
+            canvas_primitive_count: self.collector.canvas_primitive_count as usize,
+            node_spans: &self.collector.node_spans,
+            world: &self.world,
+            cpu_total_ms: self.last_frame_cpu_timing.total_ms(),
+            gpu_timing,
+            gpu_stats,
+            incremental_upload,
+            memory_ledger,
+            max_primitives: DEFAULT_MAX_CAPTURED_PRIMITIVES,
+        })
+    }
+
     /// 将单帧真实遥测数据记录到采集器并同步至 [`AppContext`] 只读快照。
     ///
+    /// 在 `Off` 态下仅记录时间戳后直接早退，绝不做深拷贝；
     /// 本方法绝不标脏或请求空闲重绘，避免监测器引发静止页面空转。
     pub fn record_frame_telemetry(&mut self, input: FrameTelemetryInput) {
         self.sync_performance_commands_from_ctx();
+        if !self.performance.is_active() {
+            self.performance.note_frame_timestamp(input.now_ms);
+            self.ctx.perf_monitor_visible = false;
+            self.sync_devtools_context_overrides();
+            return;
+        }
         self.performance.record_frame(input);
         self.ctx.performance_snapshot = self.performance.snapshot().clone();
-        self.ctx.perf_monitor_visible = self.performance.is_active();
+        self.ctx.perf_monitor_visible = self.performance.is_overlay_visible();
         self.sync_devtools_context_overrides();
+    }
+
+    /// 供单窗（`window_runner`）与多窗（`multi_window`）渲染主循环共用的帧末遥测收口。
+    ///
+    /// 严格遵守三档按需采集契约：
+    /// - `Off` 态彻底跳过快照拷贝、OS 内存探测、VRAM 预算查询、TLSF 拓扑导出与单帧解剖；
+    /// - `Live` / `Recording` 态补齐 CPU 5 阶段耗时与宿主字形数，按 `>= 250ms` 节流刷新 RAM/VRAM 账本，
+    ///   并按需响应一次性 `TlsfTopologySnapshot` 与 `FrameCaptureSnapshot` 采集请求。
+    pub fn finish_gpu_frame_telemetry(
+        &mut self,
+        renderer: &mut unbound_gpu::Renderer,
+        swapchain_vram_bytes: u64,
+        render_ms: f32,
+        incremental_upload: bool,
+    ) {
+        let now_ms = self.ctx.time * 1000.0;
+        self.sync_performance_commands_from_ctx();
+        if !self.performance.is_active() {
+            self.performance.note_frame_timestamp(now_ms);
+            self.ctx.perf_monitor_visible = false;
+            return;
+        }
+
+        let mut cpu = self.last_frame_cpu_timing;
+        cpu.render_ms = render_ms.max(0.0);
+        self.last_frame_cpu_timing = cpu;
+        let work_ms = cpu.total_ms();
+
+        let mut gpu_stats = renderer.last_stats();
+        // 观察者效应硬隔离：无条件上报纯宿主图元基线计数，并对退役可见计数做上界钳位，
+        // 防止空宿主场景下停靠 DevTools 与 F9 浮层污染宿主指标或出现 visible > submitted。
+        let host_submitted = u32::try_from(self.host_primitive_count).unwrap_or(u32::MAX);
+        gpu_stats.submitted = host_submitted;
+        let (retired_visible_primitives, retired_draw_calls) = renderer.retired_draw_stats();
+        let visible_primitives = retired_visible_primitives.min(host_submitted);
+        let gpu_timing = renderer.last_retired_gpu_timing();
+        let gpu_watermark = renderer.memory_watermark();
+        let glyph_count = self.host_glyph_count;
+        let glyph_atlas_bytes = self.glyph_atlas_bytes();
+
+        self.record_frame_telemetry(FrameTelemetryInput {
+            now_ms,
+            work_ms,
+            cpu,
+            gpu_timing,
+            gpu_stats,
+            visible_primitives,
+            retired_draw_calls,
+            glyph_count,
+            incremental_upload,
+            gpu_watermark,
+            glyph_atlas_bytes,
+        });
+
+        let mut cached_ledger: Option<unbound_gpu::GpuMemoryLedger> = None;
+        if self.performance.should_sample_memory(now_ms) {
+            let ram = self.collect_ram_ledger();
+            self.performance.update_ram_ledger(ram);
+
+            let ledger = renderer.memory_ledger(swapchain_vram_bytes);
+            let vram = renderer
+                .gpu
+                .query_vram_telemetry(ledger.total_tracked_bytes());
+            self.performance
+                .update_vram_ledger(VramLedgerSnapshot::from_gpu(ledger, vram));
+            self.performance.mark_memory_sampled(now_ms);
+            cached_ledger = Some(ledger);
+        }
+
+        if self.performance.take_tlsf_topology_request() {
+            let mut topology = unbound_gpu::TlsfTopologySnapshot::default();
+            renderer.export_tlsf_topology(&mut topology);
+            self.performance.store_tlsf_topology(topology);
+        }
+
+        if self.performance.take_frame_capture_request() {
+            let ledger =
+                cached_ledger.unwrap_or_else(|| renderer.memory_ledger(swapchain_vram_bytes));
+            let capture =
+                self.capture_current_frame(gpu_stats, gpu_timing, incremental_upload, ledger);
+            self.performance.store_frame_capture(capture);
+        }
     }
 
     /// 将 [`AppContext`] 中排队的监测器控制命令同步回 [`PerformanceCollector`]。
@@ -11285,7 +11530,7 @@ impl<A: Application> AppRuntime<A> {
         if let Some(hotkey) = self.ctx.pending_perf_hotkey.take() {
             self.performance.set_hotkey(hotkey);
         }
-        self.ctx.perf_monitor_visible = self.performance.is_active();
+        self.ctx.perf_monitor_visible = self.performance.is_overlay_visible();
     }
 
     /// 开启或关闭每帧无头检查器通道。
@@ -11926,6 +12171,7 @@ impl<A: Application> AppRuntime<A> {
     /// `anim_dt` 防数值爆炸，而 `TimerQueue` 与托管工具提示延迟必须按真实流逝时间
     /// `clock_dt` 推进，确保一次性定时器在单次唤醒即精确触发。
     pub fn tick_with_clock(&mut self, anim_dt: f32, clock_dt: f32) -> DirtyFlags {
+        let tick_started = Instant::now();
         self.advance_with_clock(anim_dt, clock_dt);
         let timer_dirty = self.poll_timers();
         let mut shortcut_dirty = DirtyFlags::NONE;
@@ -11937,6 +12183,7 @@ impl<A: Application> AppRuntime<A> {
             shortcut_dirty = self.dispatch_shortcut_matches(matches);
         }
         let tick_dirty = self.dispatch(AppEvent::Tick { dt: anim_dt });
+        self.last_frame_cpu_timing.tick_ms = tick_started.elapsed().as_secs_f32() * 1000.0;
         timer_dirty.merge(tick_dirty).merge(shortcut_dirty)
     }
 
@@ -12447,7 +12694,7 @@ impl<A: Application> AppRuntime<A> {
         }
         if button == PointerButton::Left
             && self.performance.managed_overlay
-            && self.performance.is_active()
+            && self.performance.is_overlay_visible()
             && !self.performance.click_through
         {
             if let Some(hit) = self.router.pick(pos) {
@@ -13096,7 +13343,7 @@ impl<A: Application> AppRuntime<A> {
         }
         if pressed && no_mods && self.performance.handle_key(&key) {
             // PerformanceMonitor 仅响应自身 managed_hotkey（默认 F9），与 DevTools 彻底解耦。
-            self.ctx.perf_monitor_visible = self.performance.is_active();
+            self.ctx.perf_monitor_visible = self.performance.is_overlay_visible();
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::PAINT;
             return DirtyFlags::PAINT;
@@ -13882,7 +14129,10 @@ impl<A: Application> AppRuntime<A> {
 
         let mut pass_dirty = dirty;
         let mut focus_groups = Vec::new();
+        let mut view_elapsed_ms = 0.0_f32;
+        let mut layout_elapsed_ms = 0.0_f32;
         for convergence_pass in 0..2u8 {
+            let view_started = Instant::now();
             focus_groups.clear();
             self.asset_hub.begin_bc7_view_pass();
             self.collector.reset(ROOT);
@@ -14054,12 +14304,15 @@ impl<A: Application> AppRuntime<A> {
                     reordered_any = true;
                 }
             }
+            view_elapsed_ms += view_started.elapsed().as_secs_f32() * 1000.0;
             crate::crash::record_breadcrumb(
                 self.frame_count,
                 "layout",
                 format!("nodes={}", self.world.len()),
             );
+            let layout_started = Instant::now();
             self.layout_pending(pass_dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
+            layout_elapsed_ms += layout_started.elapsed().as_secs_f32() * 1000.0;
             if convergence_pass == 0 {
                 let layout_query = LayoutQuery {
                     mounted_widgets: &self.mounted_widgets,
@@ -14101,84 +14354,27 @@ impl<A: Application> AppRuntime<A> {
             .into_iter()
             .collect();
         self.sync_performance_commands_from_ctx();
-        if self.performance.managed_overlay && self.performance.is_active() {
-            let viewport_rect = Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y);
-            let mut desc = PerformanceMonitorDesc::floating(
-                viewport_rect,
-                self.performance.monitor_state.corner,
-                self.performance.monitor_state.mode,
-                self.performance.snapshot().clone(),
-            )
-            .with_metric(self.performance.monitor_state.metric)
-            .with_click_through(self.performance.click_through);
-            if self.ctx.theme == ThemeKind::HighContrast {
-                desc = desc.with_acrylic(unbound_widgets::AcrylicPreset::Solid);
-            }
-            let scale = self.ctx.effective_scale();
-            let text_engine = &mut self.text_engine;
-            let glyph_cache = &mut self.glyph_cache;
-            let out = unbound_widgets::emit_performance_monitor_with_shaper(
-                MANAGED_PERF_MONITOR_KEY,
-                &desc,
-                ControlState::default(),
-                |text, r, size, weight, align_x, align_y| {
-                    let mut style = TextStyle::sized(size * scale);
-                    style.weight = weight;
-                    let shaped = text_engine.shape(text, &style);
-                    let origin = Vec2::new(r.origin.x * scale, r.origin.y * scale);
-                    let mut quads =
-                        glyph_cache.quads_for(text_engine, &shaped, origin, weight, false);
-                    if (scale - 1.0).abs() > 1e-6 {
-                        for q in &mut quads {
-                            q.rect.origin.x /= scale;
-                            q.rect.origin.y /= scale;
-                            q.rect.size.x /= scale;
-                            q.rect.size.y /= scale;
-                        }
-                    }
-                    if let (Some(first), Some(last)) = (quads.first(), quads.last()) {
-                        let tw = (last.rect.max().x - first.rect.origin.x).max(0.0);
-                        let th = (last.rect.max().y - first.rect.origin.y).max(size);
-                        let dx = match align_x {
-                            unbound_widgets::AlignX::Left => 0.0,
-                            unbound_widgets::AlignX::Center => ((r.size.x - tw) * 0.5).max(0.0),
-                            unbound_widgets::AlignX::Right => (r.size.x - tw).max(0.0),
-                        };
-                        let dy = match align_y {
-                            unbound_widgets::AlignY::Top => 0.0,
-                            unbound_widgets::AlignY::Middle => ((r.size.y - th) * 0.5).max(0.0),
-                            unbound_widgets::AlignY::Bottom => (r.size.y - th).max(0.0),
-                        };
-                        for q in &mut quads {
-                            q.rect.origin.x += dx;
-                            q.rect.origin.y += dy;
-                        }
-                    }
-                    quads
-                },
-            );
-            if let Some(req) = desc.backdrop_request(MANAGED_PERF_MONITOR_KEY) {
-                self.backdrops.push(req);
-            }
-            let payload_base = self.collector.payloads.len() as u32;
-            self.collector.payloads.extend(out.payloads);
-            for mut prim in out.primitives {
-                if matches!(prim.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
-                    prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
-                }
-                self.collector.primitives.push(prim);
-            }
-            if let Some(hit) = out.hit {
-                regions.push(hit);
-            }
-            for sub in out.sub_hits {
-                regions.push(sub);
-            }
-        }
+        // 观察者效应硬隔离：在注入 DevTools 高亮、停靠面板与 F9 浮层之前冻结纯宿主场景基线，
+        // 确保诊断覆盖层绝不污染宿主图元数、字形数、`DevToolsSnapshot` 与 `FrameCaptureSnapshot`。
+        let host_ui_primitive_count = self.collector.primitives.len();
+        let host_glyph_count_usize = self
+            .collector
+            .primitives
+            .iter()
+            .chain(self.collector.canvas_primitives.iter())
+            .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
+            .count();
+        self.host_glyph_count = u32::try_from(host_glyph_count_usize).unwrap_or(u32::MAX);
+        self.sync_devtools_perf_consumer();
         // 若处于左侧停靠（`content_vp.origin.x > 0.0`），在送入渲染与命中路由前对宿主图元、
         // 裁剪矩形、后景区域与热区矩形统一平移 `+content_vp.origin`，使宿主完整内容自然落在面板右侧。
         let host_content_vp = self.devtools_content_viewport();
         let host_offset = host_content_vp.origin;
+        self.last_host_offset = if host_offset.x.abs() > 1e-4 || host_offset.y.abs() > 1e-4 {
+            host_offset
+        } else {
+            Vec2::ZERO
+        };
         if host_offset.x.abs() > 1e-4 || host_offset.y.abs() > 1e-4 {
             for prim in &mut self.collector.primitives {
                 prim.local_pos[0] += host_offset.x;
@@ -14266,6 +14462,7 @@ impl<A: Application> AppRuntime<A> {
                         &self.collector,
                         &theme_lut,
                         self.performance.snapshot(),
+                        Some(&self.performance),
                         &self.last_layout_stats,
                         self.full_viewport,
                         &i18n,
@@ -14303,26 +14500,26 @@ impl<A: Application> AppRuntime<A> {
                     for v in &mut snapshot.violations {
                         v.rect = v.rect.translate(host_offset);
                     }
+                    if let Some(fc) = snapshot.frame_capture.as_mut() {
+                        for prim in &mut fc.primitives {
+                            prim.bounds[0] += host_offset.x;
+                            prim.bounds[1] += host_offset.y;
+                        }
+                    }
                 }
 
-                let glyph_count = self
-                    .collector
-                    .primitives
-                    .iter()
-                    .filter(|p| matches!(p.prim_type(), PrimType::Glyph | PrimType::GlyphColor))
-                    .count();
                 let perf_snap = self.performance.snapshot();
                 let render_us = (perf_snap.cpu.render_ms.max(0.0) * 1000.0) as u64;
                 {
                     let dt_mut = self.inspector.devtools_mut();
                     dt_mut.sync_default_roots(&snapshot.nodes);
                     dt_mut.sync_search_matches(&snapshot);
-                    dt_mut.record_perf_frame(
-                        perf_snap.frame_ms,
+                    dt_mut.sync_perf_from_snapshot(
+                        perf_snap,
                         self.last_layout_stats.total_us(),
                         render_us,
                         hit_region_count,
-                        glyph_count,
+                        self.host_glyph_count as usize,
                     );
                 }
 
@@ -14473,6 +14670,87 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
+        // 在 DevTools 快照构建与高亮/面板发射之后再注入 F9 托管性能浮层，彻底杜绝观察者效应污染。
+        if self.performance.managed_overlay && self.performance.is_overlay_visible() {
+            let viewport_rect = Rect::new(
+                host_content_vp.origin.x,
+                host_content_vp.origin.y,
+                host_content_vp.size.x,
+                host_content_vp.size.y,
+            );
+            let mut desc = PerformanceMonitorDesc::floating(
+                viewport_rect,
+                self.performance.monitor_state.corner,
+                self.performance.monitor_state.mode,
+                self.performance.snapshot().clone(),
+            )
+            .with_metric(self.performance.monitor_state.metric)
+            .with_click_through(self.performance.click_through);
+            if self.ctx.theme == ThemeKind::HighContrast {
+                desc = desc.with_acrylic(unbound_widgets::AcrylicPreset::Solid);
+            }
+            let scale = self.ctx.effective_scale();
+            let text_engine = &mut self.text_engine;
+            let glyph_cache = &mut self.glyph_cache;
+            let out = unbound_widgets::emit_performance_monitor_with_shaper(
+                MANAGED_PERF_MONITOR_KEY,
+                &desc,
+                ControlState::default(),
+                |text, r, size, weight, align_x, align_y| {
+                    let mut style = TextStyle::sized(size * scale);
+                    style.weight = weight;
+                    let shaped = text_engine.shape(text, &style);
+                    let origin = Vec2::new(r.origin.x * scale, r.origin.y * scale);
+                    let mut quads =
+                        glyph_cache.quads_for(text_engine, &shaped, origin, weight, false);
+                    if (scale - 1.0).abs() > 1e-6 {
+                        for q in &mut quads {
+                            q.rect.origin.x /= scale;
+                            q.rect.origin.y /= scale;
+                            q.rect.size.x /= scale;
+                            q.rect.size.y /= scale;
+                        }
+                    }
+                    if let (Some(first), Some(last)) = (quads.first(), quads.last()) {
+                        let tw = (last.rect.max().x - first.rect.origin.x).max(0.0);
+                        let th = (last.rect.max().y - first.rect.origin.y).max(size);
+                        let dx = match align_x {
+                            unbound_widgets::AlignX::Left => 0.0,
+                            unbound_widgets::AlignX::Center => ((r.size.x - tw) * 0.5).max(0.0),
+                            unbound_widgets::AlignX::Right => (r.size.x - tw).max(0.0),
+                        };
+                        let dy = match align_y {
+                            unbound_widgets::AlignY::Top => 0.0,
+                            unbound_widgets::AlignY::Middle => ((r.size.y - th) * 0.5).max(0.0),
+                            unbound_widgets::AlignY::Bottom => (r.size.y - th).max(0.0),
+                        };
+                        for q in &mut quads {
+                            q.rect.origin.x += dx;
+                            q.rect.origin.y += dy;
+                        }
+                    }
+                    quads
+                },
+            );
+            if let Some(req) = desc.backdrop_request(MANAGED_PERF_MONITOR_KEY) {
+                self.backdrops.push(req);
+            }
+            let payload_base = self.collector.payloads.len() as u32;
+            self.collector.payloads.extend(out.payloads);
+            for mut prim in out.primitives {
+                if matches!(prim.prim_type(), PrimType::Glyph | PrimType::GlyphColor) {
+                    prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
+                }
+                self.collector.primitives.push(prim);
+            }
+            if let Some(hit) = out.hit {
+                regions.push(hit);
+            }
+            for sub in out.sub_hits {
+                regions.push(sub);
+            }
+        }
+
         self.router.set_regions(regions);
         // 帧末命中区域更新后立即同步路由悬停态，避免 `ctx.hovered` 与 `router.hover()` 出现 1 帧相位差闪烁。
         self.sync_router_context();
@@ -14490,7 +14768,9 @@ impl<A: Application> AppRuntime<A> {
         // 负载变更（字形、渐变）通过 `aux_changed` 单独上传，因此在文本字段中
         // 打字可以持续修补图元池，而无需重发整个图元池。
         //
+        let upload_prep_started = Instant::now();
         let canvas_count = self.collector.finalize_canvas_layer() as usize;
+        self.host_primitive_count = host_ui_primitive_count.saturating_add(canvas_count);
         if canvas_count > 0 {
             for (idx, _) in &mut self.last_blur_primitive_targets {
                 *idx += canvas_count;
@@ -14517,6 +14797,10 @@ impl<A: Application> AppRuntime<A> {
             .extend_from_slice(&self.collector.transforms);
         self.previous_clips.clear();
         self.previous_clips.extend_from_slice(&self.collector.clips);
+        let upload_prep_ms = upload_prep_started.elapsed().as_secs_f32() * 1000.0;
+        self.last_frame_cpu_timing.view_ms = view_elapsed_ms;
+        self.last_frame_cpu_timing.layout_ms = layout_elapsed_ms;
+        self.last_frame_cpu_timing.upload_ms = upload_prep_ms;
 
         self.diff = diff.clone();
         self.backdrops.clear();

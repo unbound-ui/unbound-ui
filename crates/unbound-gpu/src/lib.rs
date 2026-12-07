@@ -79,14 +79,16 @@ pub use deferred_destroy::DeferredDestroyQueue;
 pub use device::{
     Buffer, CompressedTextureBackend, CompressedTextureCapabilities, DeviceExtensionResolution,
     Gpu, GpuConfig, GpuError, GpuFeatures, GpuInitDiagnostics, GpuVramTelemetry,
-    InstanceExtensionResolution, MemoryKind, TestGpuMode, Timeline, build_gpu_vram_telemetry,
-    create_headless_gpu, explain_vk_result, filter_instance_extensions,
-    is_13_backport_device_extension, is_l3_required_from_env, is_optional_device_extension,
-    is_optional_instance_extension, last_init_diagnostics, resolve_device_extensions,
-    sum_device_local_heap_bytes, try_headless_gpu,
+    InstanceExtensionResolution, MemoryKind, TestGpuMode, Timeline, VramBudgetAvailability,
+    build_gpu_vram_telemetry, build_gpu_vram_telemetry_with_device_kind, create_headless_gpu,
+    explain_vk_result, filter_instance_extensions, is_13_backport_device_extension,
+    is_l3_required_from_env, is_optional_device_extension, is_optional_instance_extension,
+    last_init_diagnostics, resolve_device_extensions, sum_device_local_heap_bytes,
+    try_headless_gpu,
 };
 pub use frame::{
-    Camera, FrameStats, GpuMemoryWatermark, ManagedExternalTextureDesc, Renderer, SceneUpload,
+    Camera, FrameStats, GpuMemoryLedger, GpuMemoryWatermark, ManagedExternalTextureDesc, Renderer,
+    SceneUpload,
 };
 pub use pool::{PersistentPool, PoolHandle, PoolStats, ScatterPatch};
 pub use quarantine::{EpochQuarantine, QuarantinedBlock};
@@ -100,7 +102,10 @@ pub use staging_policy::{
 pub use surface::{Surface, Swapchain};
 pub use swapchain::{PresentConfig, PresentMode, ResizeBehaviour, is_supported};
 pub use timing::{FrameTiming, TimestampRing, TimestampScope, TimestampSlotTracker};
-pub use tlsf::{AllocError, MIN_BLOCK, Tlsf, TlsfStats};
+pub use tlsf::{
+    AllocError, MIN_BLOCK, Tlsf, TlsfBlockSegment, TlsfBlockState, TlsfBucketCell, TlsfStats,
+    TlsfTopologySnapshot,
+};
 
 pub use inspector::{
     ChannelMask, EXTENDED_EXTERNAL_SLOTS, ExtendedExternalSlots, ExternalImageDesc,

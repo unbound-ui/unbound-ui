@@ -63,6 +63,11 @@ impl<T> DeferredDestroyQueue<T> {
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty()
     }
+
+    /// 只读遍历当前滞留等待退役的所有对象（供显存统计汇总使用）。
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.pending.iter().map(|(_, item)| item)
+    }
 }
 
 #[cfg(test)]

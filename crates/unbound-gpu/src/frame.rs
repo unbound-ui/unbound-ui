@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use ash::vk;
 
+use crate::atlas::AtlasKind;
 use crate::backdrop_blur::{
     BackdropBlurPipeline, backdrop_overlay_split_tiers, capped_blur_output_extent,
 };
@@ -43,6 +44,7 @@ use crate::pool::{PersistentPool, PoolHandle};
 use crate::ring::TransientRing;
 use crate::staging_policy::{AdaptiveStagingTracker, StagingDecision, StagingShrinkPolicy};
 use crate::tile_atlas::{TileAtlasConfig, TileAtlasLayout, TileAtlasManager};
+use crate::tlsf::TlsfTopologySnapshot;
 use crate::viewport_3d::Viewport3DManager;
 
 pub use crate::backdrop_blur::{BackdropRequest, MAX_BACKDROP_TIERS};
@@ -54,6 +56,8 @@ const RADIX_PASSES: u32 = 8;
 const RADIX_BLOCK: u32 = 256;
 /// 每个图层 Pass 允许的间接绘制批次上限。
 pub const MAX_DRAW_RUNS: u32 = 16;
+/// 单帧内允许的 `cull → sort → indirect` 多 Pass 独立计数器切片上限（覆盖 Canvas + 多段 Backdrop + Overlay）。
+pub(crate) const MAX_PASSES_PER_FRAME: usize = 8;
 /// 写入命令缓冲区的阶段时间戳标记数量。
 /// 瞬态上传环按需扩容的绝对总字节上限（256 MiB），防止异常场景无限占用宿主可见显存。
 const MAX_TRANSIENT_RING_BYTES: u64 = 256 << 20;
@@ -167,6 +171,9 @@ pub(crate) struct FrameBufferSlices {
     pub idx_stride: u64,
     pub sort_scratch_stride: u64,
     pub commands_stride: u64,
+    /// 单个 Pass 计数器切片步长（至少 64B 并按 `host_align` 对齐）。
+    pub counter_pass_stride: u64,
+    /// 单帧全部 Pass 计数器总步长（`counter_pass_stride * MAX_PASSES_PER_FRAME`）。
     pub counters_stride: u64,
     pub patches_stride: u64,
 }
@@ -193,6 +200,7 @@ impl FrameBufferSlices {
         } else {
             device_align
         };
+        let counter_pass_stride = align_up(64, host_align);
         Self {
             frame_count,
             keys_stride: align_up(max_primitives * 8, device_align),
@@ -202,7 +210,8 @@ impl FrameBufferSlices {
                 device_align,
             ),
             commands_stride: align_up((max_draw_runs as u64) * 16, device_align),
-            counters_stride: align_up(64, host_align),
+            counter_pass_stride,
+            counters_stride: counter_pass_stride * (MAX_PASSES_PER_FRAME as u64),
             patches_stride: align_up(64 * 1024 * 16, host_align),
         }
     }
@@ -260,6 +269,17 @@ impl FrameBufferSlices {
     #[inline]
     pub(crate) const fn counters_offset(&self, slot: usize) -> u64 {
         ((slot % self.frame_count) as u64) * self.counters_stride
+    }
+
+    /// 计算指定帧槽位与 Pass 下标对应的独立 64B 计数器缓冲字节偏移。
+    #[inline]
+    pub(crate) const fn counters_pass_offset(&self, slot: usize, pass_index: usize) -> u64 {
+        let clamped_pass = if pass_index < MAX_PASSES_PER_FRAME {
+            pass_index
+        } else {
+            MAX_PASSES_PER_FRAME - 1
+        };
+        self.counters_offset(slot) + (clamped_pass as u64) * self.counter_pass_stride
     }
 
     #[inline]
@@ -366,7 +386,14 @@ impl Default for SceneUpload<'_> {
 pub struct FrameStats {
     pub submitted: u32,
     pub visible: u32,
+    /// 兼容口径：退役回读后更新为 GPU 累计间接绘制批次数，未回读前为 CPU 录制绘制调用数。
     pub draw_calls: u32,
+    /// CPU 侧本帧录制的图形绘制调用次数（主 Pass 间接绘制命令 + 毛玻璃合成绘制），不会被 GPU 回读覆写。
+    pub recorded_draw_calls: u32,
+    /// GPU 侧 `indirect.comp` 生成的跨 Pass 累计间接绘制批次数（退役回读后更新）。
+    pub indirect_draw_runs: u32,
+    /// 本帧执行的 `cull → sort → indirect` Pass 次数。
+    pub render_passes: u32,
     pub patches: u32,
     pub bytes_uploaded: u32,
     pub sort_dispatches: u32,
@@ -376,8 +403,12 @@ pub struct FrameStats {
 impl FrameStats {
     /// 主 Pass 发出的间接绘制批次数，KPI 红线为 `<= 4`。
     #[must_use]
-    pub fn mdi_draw_calls(&self) -> u32 {
-        self.draw_calls
+    pub const fn mdi_draw_calls(&self) -> u32 {
+        if self.indirect_draw_runs > 0 {
+            self.indirect_draw_runs
+        } else {
+            self.draw_calls
+        }
     }
 }
 
@@ -396,6 +427,66 @@ pub struct GpuMemoryWatermark {
     pub tlsf_capacity_bytes: u32,
     /// TLSF 空闲碎片率（`0.0..=1.0`）。
     pub tlsf_fragmentation: f32,
+    /// 当前处于 Epoch 隔离队列等待 GPU 退役的载荷总字节数。
+    pub quarantined_bytes: u64,
+}
+
+/// 全子系统 GPU 显存与宿主可见 Staging 缓冲分类账快照。
+///
+/// 其中 `persistent_pool_used_bytes`、`quarantined_bytes` 为 `persistent_pool_bytes` 内部的子口径，
+/// `transient_ring_used_bytes` 为 `transient_ring_bytes` 内部的子口径，`staging_bytes` 不含
+/// `transient_ring_bytes` 以避免重复计账。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct GpuMemoryLedger {
+    /// 持久化场景池设备缓冲总容量（字节）。
+    pub persistent_pool_bytes: u64,
+    /// 持久化场景池当前活跃已用字节数（子口径，包含于 `persistent_pool_bytes` 内）。
+    pub persistent_pool_used_bytes: u64,
+    /// 持久化场景池 Epoch 隔离队列中等待退役的字节数（子口径，包含于 `persistent_pool_bytes` 内）。
+    pub quarantined_bytes: u64,
+    /// 逐帧瞬态上传环总容量（字节）。
+    pub transient_ring_bytes: u64,
+    /// 逐帧瞬态上传环当前活跃槽位已用字节数（子口径，包含于 `transient_ring_bytes` 内）。
+    pub transient_ring_used_bytes: u64,
+    /// 非瞬态环的宿主可见 Staging 缓冲总字节数（含通用回读 Staging、瓦片/BC7/视频/同步图集 Staging）。
+    pub staging_bytes: u64,
+    /// 同步字形图集（R8）显存字节数。
+    pub glyph_atlas_bytes: u64,
+    /// 同步图像图集（RGBA8）显存字节数。
+    pub image_atlas_bytes: u64,
+    /// 动态 RGBA8 瓦片图集池显存字节数。
+    pub tile_atlas_bytes: u64,
+    /// 动态 BC7 压缩图集与独立 BC7 纹理显存字节数。
+    pub bc7_atlas_bytes: u64,
+    /// 渲染器托管外部 RGBA8 纹理显存字节数。
+    pub external_texture_bytes: u64,
+    /// 离屏 3D 视口（Resolve + MSAA + Depth）显存字节数。
+    pub viewport_3d_bytes: u64,
+    /// 背景亚克力模糊池与中转附件显存字节数。
+    pub backdrop_blur_bytes: u64,
+    /// 视频表面目标纹理与源平面显存字节数。
+    pub video_surface_bytes: u64,
+    /// 外部窗口交换链估算显存字节数（由调用方传入）。
+    pub swapchain_bytes: u64,
+}
+
+impl GpuMemoryLedger {
+    /// 计算全部互不重叠的已追踪底层显存与 Staging 缓冲总字节数（不含子口径重复项）。
+    #[must_use]
+    pub const fn total_tracked_bytes(&self) -> u64 {
+        self.persistent_pool_bytes
+            .saturating_add(self.transient_ring_bytes)
+            .saturating_add(self.staging_bytes)
+            .saturating_add(self.glyph_atlas_bytes)
+            .saturating_add(self.image_atlas_bytes)
+            .saturating_add(self.tile_atlas_bytes)
+            .saturating_add(self.bc7_atlas_bytes)
+            .saturating_add(self.external_texture_bytes)
+            .saturating_add(self.viewport_3d_bytes)
+            .saturating_add(self.backdrop_blur_bytes)
+            .saturating_add(self.video_surface_bytes)
+            .saturating_add(self.swapchain_bytes)
+    }
 }
 
 /// 为单个渲染器分配独立的图形命令池与逐帧同步原语。
@@ -479,6 +570,8 @@ pub struct Renderer {
     /// 最近一次退役槽位零阻塞读回的 GPU 可见图元数与间接绘制调用数。
     retired_visible: u32,
     retired_draw_calls: u32,
+    /// 每个在飞帧槽位最近一次录制执行的 `cull → sort → indirect` Pass 次数，用于多 Pass 计数器聚合回读。
+    frame_pass_counts: Vec<u32>,
 
     prim_handle: PoolHandle,
     transform_handle: PoolHandle,
@@ -653,6 +746,20 @@ impl RenderTarget {
         usage: vk::ImageUsageFlags,
         is_depth: bool,
     ) -> Result<(vk::Image, vk::DeviceMemory, vk::ImageView), GpuError> {
+        let (image, memory, view, _) =
+            Self::create_image_sized(gpu, width, height, format, usage, is_depth)?;
+        Ok((image, memory, view))
+    }
+
+    /// 创建 2D 设备本地图像并一并返回驱动实际分配的显存字节数（`requirements.size`）。
+    pub(crate) unsafe fn create_image_sized(
+        gpu: &Gpu,
+        width: u32,
+        height: u32,
+        format: vk::Format,
+        usage: vk::ImageUsageFlags,
+        is_depth: bool,
+    ) -> Result<(vk::Image, vk::DeviceMemory, vk::ImageView, u64), GpuError> {
         let device = &gpu.device;
         let image = device.create_image(
             &vk::ImageCreateInfo::default()
@@ -699,7 +806,7 @@ impl RenderTarget {
                 ),
             None,
         )?;
-        Ok((image, memory, view))
+        Ok((image, memory, view, requirements.size))
     }
 
     /// # Safety
@@ -890,6 +997,7 @@ impl Renderer {
         let bc7_atlas = Bc7AtlasManager::new(frames.len());
         let tile_atlas = TileAtlasManager::new(TileAtlasConfig::default(), frames.len());
 
+        let frame_pass_counts = vec![0; frames.len()];
         let mut renderer = Self {
             gpu,
             command_pool,
@@ -910,6 +1018,7 @@ impl Renderer {
             current_frame_slot: 0,
             retired_visible: 0,
             retired_draw_calls: 0,
+            frame_pass_counts,
             prim_handle,
             transform_handle,
             clip_handle,
@@ -1292,14 +1401,11 @@ impl Renderer {
         self.current_frame_slot = frame_slot;
         // 复用命令缓冲区前，上次使用该槽位的帧必须已退役。
         self.wait_for_previous_frame()?;
-        // 本槽位前序帧已退役，零阻塞读回其 GPU 计数器与按需时间戳。
+        // 本槽位前序帧已退役，零阻塞聚合读回其跨 Pass GPU 计数器与按需时间戳。
         if self.frame_index >= u64::from(frame_count) {
-            let counters_offset = self.frame_slices.counters_offset(frame_slot);
-            if let Some(ptr) = self.counters.host_ptr(counters_offset) {
-                let counters = unsafe { core::slice::from_raw_parts(ptr.cast::<u32>(), 4) };
-                self.retired_visible = counters[2];
-                self.retired_draw_calls = counters[1];
-            }
+            let (visible, runs) = self.read_frame_counters(frame_slot);
+            self.retired_visible = visible;
+            self.retired_draw_calls = runs;
             if let Some(ring) = &mut self.timing {
                 let _ = ring.try_read_retired(&self.gpu, frame_slot);
             }
@@ -1466,15 +1572,23 @@ impl Renderer {
         min_z: u32,
         max_z: u32,
         emit_marks: bool,
-    ) -> Result<(), GpuError> {
+    ) -> Result<usize, GpuError> {
+        let pass_index = self.frame_pass_counts.get(frame_slot).copied().unwrap_or(0) as usize;
+        if let Some(slot_passes) = self.frame_pass_counts.get_mut(frame_slot) {
+            *slot_passes = slot_passes.saturating_add(1);
+        }
+        self.stats.render_passes = self.stats.render_passes.saturating_add(1);
+
         let keys_offset = self.frame_slices.keys_offset(frame_slot);
         let idx_offset = self.frame_slices.idx_offset(frame_slot);
         let scratch_offset = self.frame_slices.sort_scratch_offset(frame_slot);
         let commands_offset = self.frame_slices.commands_offset(frame_slot);
-        let counters_offset = self.frame_slices.counters_offset(frame_slot);
+        let counters_offset = self
+            .frame_slices
+            .counters_pass_offset(frame_slot, pass_index);
 
-        // ---- 清零本帧槽位计数器 ---------------------------------------------
-        // SAFETY: 自有命令缓冲区，向本帧槽位 64 字节计数器区域写入 64 字节零值。
+        // ---- 清零本 Pass 独立 64B 计数器切片（避免多 Pass 覆写前序统计） -------
+        // SAFETY: 自有命令缓冲区，向当前 Pass 专属 64 字节计数器区域写入 64 字节零值。
         unsafe {
             self.gpu
                 .device
@@ -1651,7 +1765,7 @@ impl Renderer {
         if emit_marks {
             self.mark(cmd, 4, vk::PipelineStageFlags::DRAW_INDIRECT);
         }
-        Ok(())
+        Ok(pass_index)
     }
 
     fn record_frame(
@@ -1661,6 +1775,9 @@ impl Renderer {
         upload: &UploadPlan,
         frame_slot: usize,
     ) -> Result<(), GpuError> {
+        if let Some(slot_passes) = self.frame_pass_counts.get_mut(frame_slot) {
+            *slot_passes = 0;
+        }
         let frames_in_flight = self.frames.len() as u32;
         self.backdrop_blur.begin_frame(
             &self.gpu,
@@ -1758,7 +1875,7 @@ impl Renderer {
         if canvas_count > 0 {
             let canvas_camera = scene.canvas_camera.unwrap_or(scene.camera);
             let canvas_prefix = (PassLayer::Canvas as u64) << 56;
-            self.record_cull_sort_indirect(
+            let pass_index = self.record_cull_sort_indirect(
                 cmd,
                 scene,
                 canvas_camera,
@@ -1771,7 +1888,15 @@ impl Renderer {
                 true,
             )?;
             self.begin_rendering(cmd, frame_slot, true);
-            self.record_graphics(cmd, scene, frame_slot, active_graphics, canvas_camera, 0);
+            self.record_graphics(
+                cmd,
+                scene,
+                frame_slot,
+                pass_index,
+                active_graphics,
+                canvas_camera,
+                0,
+            );
             self.end_rendering(cmd);
             color_cleared = true;
 
@@ -1791,7 +1916,7 @@ impl Renderer {
                 for (idx, &tier_z) in tiers[..tier_count].iter().enumerate() {
                     let is_first = idx == 0;
                     let is_last_tier = idx + 1 == tier_count;
-                    self.record_cull_sort_indirect(
+                    let pass_index = self.record_cull_sort_indirect(
                         cmd,
                         scene,
                         scene.camera,
@@ -1808,6 +1933,7 @@ impl Renderer {
                         cmd,
                         scene,
                         frame_slot,
+                        pass_index,
                         active_graphics,
                         scene.camera,
                         ui_start,
@@ -1827,7 +1953,7 @@ impl Renderer {
                 }
 
                 // 顶层浮层 Pass（z >= 末段 split_z，叠在最高层亚克力背板之上）
-                self.record_cull_sort_indirect(
+                let pass_index = self.record_cull_sort_indirect(
                     cmd,
                     scene,
                     scene.camera,
@@ -1844,6 +1970,7 @@ impl Renderer {
                     cmd,
                     scene,
                     frame_slot,
+                    pass_index,
                     active_graphics,
                     scene.camera,
                     ui_start,
@@ -1863,7 +1990,7 @@ impl Renderer {
                 }
             } else {
                 // 无浮层切分请求：单 Pass 绘制全部 UI 图元，再按需执行全场景毛玻璃虚化。
-                self.record_cull_sort_indirect(
+                let pass_index = self.record_cull_sort_indirect(
                     cmd,
                     scene,
                     scene.camera,
@@ -1880,6 +2007,7 @@ impl Renderer {
                     cmd,
                     scene,
                     frame_slot,
+                    pass_index,
                     active_graphics,
                     scene.camera,
                     ui_start,
@@ -2560,7 +2688,7 @@ impl Renderer {
             .map_or(0, |atlases| atlases.vram_bytes())
     }
 
-    /// 当前渲染器各 Staging 上传环（瞬态环、瓦片图集、BC7、视频与同步图集）持有的宿主可见缓冲总字节数。
+    /// 当前渲染器各 Staging 上传环（瞬态环、通用回读 Staging、瓦片图集、BC7、视频与同步图集）持有的宿主可见缓冲总字节数。
     #[must_use]
     pub fn staging_buffer_bytes(&self) -> u64 {
         let atlas_staging = self
@@ -2569,10 +2697,133 @@ impl Renderer {
             .map_or(0, |atlases| atlases.staging_bytes());
         self.ring_buffer
             .size
+            .saturating_add(self.staging.size)
             .saturating_add(self.tile_atlas.staging_bytes())
             .saturating_add(self.bc7_atlas.staging_bytes())
             .saturating_add(self.video.staging_bytes())
             .saturating_add(atlas_staging)
+    }
+
+    /// 导出当前持久化缓冲池的 TLSF 块级拓扑快照（含 Epoch 隔离态归属）。
+    pub fn export_tlsf_topology(&self, out: &mut TlsfTopologySnapshot) {
+        self.pool.export_topology_into(out);
+    }
+
+    /// 返回持久化缓冲池 TLSF 块级拓扑的单调代次，供按需采样端判断是否需要重新导出。
+    #[must_use]
+    pub const fn tlsf_topology_generation(&self) -> u64 {
+        self.pool.topology_generation()
+    }
+
+    /// 返回瞬态上传环当前活跃帧槽位已使用的字节数。
+    #[must_use]
+    pub fn transient_ring_frame_used(&self) -> u32 {
+        self.ring.frame_used()
+    }
+
+    /// 返回瞬态上传环自创建以来的峰值单帧使用字节数。
+    #[must_use]
+    pub fn transient_ring_high_water(&self) -> u32 {
+        self.ring.high_water()
+    }
+
+    /// 返回瞬态上传环累计溢出次数。
+    #[must_use]
+    pub fn transient_ring_overflows(&self) -> u64 {
+        self.ring.overflows()
+    }
+
+    /// 返回瞬态上传环单帧槽位容量（字节）。
+    #[must_use]
+    pub fn transient_ring_slot_capacity(&self) -> u32 {
+        self.ring.slot_capacity()
+    }
+
+    /// 返回动态 BC7 图集与独立 BC7 纹理当前占用的显存总字节数。
+    #[must_use]
+    pub fn bc7_vram_bytes(&self) -> u64 {
+        self.bc7_atlas.vram_bytes()
+    }
+
+    /// 返回当前活跃的独立 BC7 纹理数量。
+    #[must_use]
+    pub fn bc7_external_image_count(&self) -> usize {
+        self.bc7_atlas.external_image_count()
+    }
+
+    /// 返回渲染器托管外部 RGBA8 纹理当前占用的显存总字节数。
+    #[must_use]
+    pub fn external_texture_vram_bytes(&self) -> u64 {
+        self.external_textures.vram_bytes()
+    }
+
+    /// 返回当前活跃的托管外部 RGBA8 纹理数量。
+    #[must_use]
+    pub fn managed_external_texture_count(&self) -> usize {
+        self.external_textures.active_count()
+    }
+
+    /// 返回离屏 3D 视口（含 MSAA 与深度附件）当前占用的显存总字节数。
+    #[must_use]
+    pub fn viewport_3d_vram_bytes(&self) -> u64 {
+        self.viewport_3d.vram_bytes()
+    }
+
+    /// 返回背景亚克力模糊池与中转颜色附件当前占用的显存总字节数。
+    #[must_use]
+    pub fn backdrop_blur_vram_bytes(&self) -> u64 {
+        self.backdrop_blur.vram_bytes()
+    }
+
+    /// 返回视频表面子系统当前占用的显存总字节数。
+    #[must_use]
+    pub fn video_surface_vram_bytes(&self) -> u64 {
+        self.video.vram_bytes()
+    }
+
+    /// 返回当前活跃的视频表面数量。
+    #[must_use]
+    pub fn video_surface_count(&self) -> usize {
+        self.video.active_surface_count()
+    }
+
+    /// 汇总渲染器全子系统显存与 Staging 缓冲分类账快照（`swapchain_bytes` 由外部交换链传入）。
+    #[must_use]
+    pub fn memory_ledger(&self, swapchain_bytes: u64) -> GpuMemoryLedger {
+        let pool_stats = self.pool.stats();
+        let (glyph_atlas_bytes, image_atlas_bytes, atlas_staging) =
+            self.atlases.as_ref().map_or((0, 0, 0), |atlases| {
+                (
+                    atlases.get(AtlasKind::R8).vram_bytes(),
+                    atlases.get(AtlasKind::Rgba8).vram_bytes(),
+                    atlases.staging_bytes(),
+                )
+            });
+        let staging_bytes = self
+            .staging
+            .size
+            .saturating_add(self.tile_atlas.staging_bytes())
+            .saturating_add(self.bc7_atlas.staging_bytes())
+            .saturating_add(self.video.staging_bytes())
+            .saturating_add(atlas_staging);
+
+        GpuMemoryLedger {
+            persistent_pool_bytes: self.pool_buffer.size,
+            persistent_pool_used_bytes: u64::from(pool_stats.live_bytes),
+            quarantined_bytes: self.pool.quarantined_bytes(),
+            transient_ring_bytes: self.ring_buffer.size,
+            transient_ring_used_bytes: u64::from(self.ring.frame_used()),
+            staging_bytes,
+            glyph_atlas_bytes,
+            image_atlas_bytes,
+            tile_atlas_bytes: self.tile_atlas.vram_bytes(),
+            bc7_atlas_bytes: self.bc7_atlas.vram_bytes(),
+            external_texture_bytes: self.external_textures.vram_bytes(),
+            viewport_3d_bytes: self.viewport_3d.vram_bytes(),
+            backdrop_blur_bytes: self.backdrop_blur.vram_bytes(),
+            video_surface_bytes: self.video.vram_bytes(),
+            swapchain_bytes,
+        }
     }
 
     /// 主动将所有超过保底水位的 Staging 缓冲区裁剪至保底容量（旧缓冲走延迟销毁），返回计划回收的总字节数。
@@ -2834,6 +3085,7 @@ impl Renderer {
             tlsf_allocated_bytes: tlsf.allocated,
             tlsf_capacity_bytes: tlsf.capacity,
             tlsf_fragmentation: tlsf.fragmentation(),
+            quarantined_bytes: self.pool.quarantined_bytes(),
         }
     }
 
@@ -2869,7 +3121,7 @@ impl Renderer {
         }
         let ring = self.timing.as_mut().expect("the timing ring exists");
         ring.read_slot_blocking(&self.gpu, frame_slot)?;
-        Ok(ring.last_elapsed_ms(0, 1))
+        Ok(ring.last_elapsed_ms(0, 5))
     }
 
     /// 获取上一帧按阶段拆分的 GPU 耗时。会等待帧退役，勿在渲染循环热路径调用。
@@ -2902,21 +3154,35 @@ impl Renderer {
         self.stats
     }
 
-    /// 将 GPU 写入的上一帧计数器拷贝到统计结构体（仅在帧退役后有效）。
+    /// 聚合读回指定已退役帧槽位下所有 Pass 的 `(visible_primitives, indirect_draw_runs)`。
+    fn read_frame_counters(&self, frame_slot: usize) -> (u32, u32) {
+        let pass_count = self.frame_pass_counts.get(frame_slot).copied().unwrap_or(0) as usize;
+        let passes = pass_count.min(MAX_PASSES_PER_FRAME);
+        let mut total_visible = 0u32;
+        let mut total_runs = 0u32;
+        for pass_idx in 0..passes {
+            let offset = self.frame_slices.counters_pass_offset(frame_slot, pass_idx);
+            if let Some(ptr) = self.counters.host_ptr(offset) {
+                // SAFETY: 缓冲区在渲染器全生命周期内保持映射，且目标槽位帧已退役。
+                let counters = unsafe { core::slice::from_raw_parts(ptr.cast::<u32>(), 4) };
+                total_runs = total_runs.saturating_add(counters[1]);
+                total_visible = total_visible.saturating_add(counters[2]);
+            }
+        }
+        (total_visible, total_runs)
+    }
+
+    /// 将 GPU 写入的上一帧跨 Pass 计数器聚合拷贝到统计结构体（仅在帧退役后有效）。
     fn refresh_counters(&mut self) {
         let last_slot = if self.frame_index == 0 {
             0
         } else {
             ((self.frame_index - 1) % (self.frames.len() as u64)) as usize
         };
-        let offset = self.frame_slices.counters_offset(last_slot);
-        // SAFETY: 缓冲区在渲染器全生命周期内保持映射，且目标槽位帧已退役。
-        let Some(ptr) = self.counters.host_ptr(offset) else {
-            return;
-        };
-        let counters = unsafe { core::slice::from_raw_parts(ptr.cast::<u32>(), 4) };
-        self.stats.visible = counters[2];
-        self.stats.draw_calls = counters[1];
+        let (visible, runs) = self.read_frame_counters(last_slot);
+        self.stats.visible = visible;
+        self.stats.indirect_draw_runs = runs;
+        self.stats.draw_calls = runs;
     }
 
     fn pipeline_barrier(&self, cmd: vk::CommandBuffer) {
@@ -3232,18 +3498,22 @@ impl Renderer {
         }
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn record_graphics(
         &mut self,
         cmd: vk::CommandBuffer,
         scene: &SceneUpload<'_>,
         frame_slot: usize,
+        pass_index: usize,
         graphics: GraphicsPipelineSet,
         camera: Camera,
         prim_start: u32,
     ) {
         let device = &self.gpu.device;
         let commands_offset = self.frame_slices.commands_offset(frame_slot);
-        let counters_offset = self.frame_slices.counters_offset(frame_slot);
+        let counters_offset = self
+            .frame_slices
+            .counters_pass_offset(frame_slot, pass_index);
         // 视口尺寸跟随实际绘制的目标附件。
         let (width, height) = match self.external_color {
             Some((_, _, w, h)) => (w, h),
@@ -3306,6 +3576,7 @@ impl Renderer {
             draw(graphics.uber_normal);
 
             self.stats.draw_calls += 2;
+            self.stats.recorded_draw_calls += 2;
         }
     }
 
@@ -3374,18 +3645,16 @@ impl Renderer {
             let mut out = vec![0u8; size as usize];
             core::ptr::copy_nonoverlapping(self.staging.mapped, out.as_mut_ptr(), size as usize);
 
-            // GPU 已空闲，同步最近提交槽位的计数器到统计结构体。
+            // GPU 已空闲，聚合同步最近提交槽位跨 Pass 的计数器到统计结构体。
             let last_slot = if self.frame_index == 0 {
                 0
             } else {
                 ((self.frame_index - 1) % (self.frames.len() as u64)) as usize
             };
-            let counters_offset = self.frame_slices.counters_offset(last_slot);
-            if let Some(ptr) = self.counters.host_ptr(counters_offset) {
-                let counters = core::slice::from_raw_parts(ptr.cast::<u32>(), 4);
-                self.stats.visible = counters[2];
-                self.stats.draw_calls = counters[1];
-            }
+            let (visible, runs) = self.read_frame_counters(last_slot);
+            self.stats.visible = visible;
+            self.stats.indirect_draw_runs = runs;
+            self.stats.draw_calls = runs;
             Ok(out)
         }
     }
@@ -5075,6 +5344,41 @@ mod tests {
         // 槽位索引按帧数回环。
         assert_eq!(slices.patches_offset(2), slices.patches_offset(0));
         assert_eq!(slices.counters_offset(3), slices.counters_offset(1));
+
+        // 同一帧槽位下不同 Pass 拥有互不重叠且满足对齐的独立计数器切片。
+        assert_eq!(slices.counters_pass_offset(0, 0), slices.counters_offset(0));
+        assert!(slices.counters_pass_offset(0, 1) >= slices.counters_pass_offset(0, 0) + 64);
+        assert_eq!(slices.counters_pass_offset(0, 1) % 256, 0);
+        assert!(
+            slices.counters_pass_offset(0, MAX_PASSES_PER_FRAME - 1) < slices.counters_offset(1)
+        );
+        assert_eq!(
+            slices.counters_pass_offset(0, MAX_PASSES_PER_FRAME + 4),
+            slices.counters_pass_offset(0, MAX_PASSES_PER_FRAME - 1)
+        );
+    }
+
+    #[test]
+    fn gpu_memory_ledger_total_tracked_bytes_sums_disjoint_subsystems_without_double_counting() {
+        let ledger = GpuMemoryLedger {
+            persistent_pool_bytes: 64 * 1024 * 1024,
+            persistent_pool_used_bytes: 12 * 1024 * 1024,
+            quarantined_bytes: 2 * 1024 * 1024,
+            transient_ring_bytes: 4 * 1024 * 1024,
+            transient_ring_used_bytes: 512 * 1024,
+            staging_bytes: 16 * 1024 * 1024,
+            glyph_atlas_bytes: 4 * 1024 * 1024,
+            image_atlas_bytes: 16 * 1024 * 1024,
+            tile_atlas_bytes: 8 * 1024 * 1024,
+            bc7_atlas_bytes: 4 * 1024 * 1024,
+            external_texture_bytes: 2 * 1024 * 1024,
+            viewport_3d_bytes: 32 * 1024 * 1024,
+            backdrop_blur_bytes: 6 * 1024 * 1024,
+            video_surface_bytes: 10 * 1024 * 1024,
+            swapchain_bytes: 24 * 1024 * 1024,
+        };
+        let expected = (64 + 4 + 16 + 4 + 16 + 8 + 4 + 2 + 32 + 6 + 10 + 24) * 1024 * 1024;
+        assert_eq!(ledger.total_tracked_bytes(), expected);
     }
 
     /// ADR-0069 验收：单轮高精度 Dual-Kawase 应用内亚克力必须保留局部透色光晕，

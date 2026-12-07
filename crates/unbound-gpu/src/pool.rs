@@ -11,7 +11,10 @@
 //! 并可由设备丢失恢复路径直接复用。
 
 use crate::quarantine::{EpochQuarantine, QuarantinedBlock};
-use crate::tlsf::{AllocError, Tlsf, TlsfStats};
+use crate::tlsf::{
+    AllocError, HEADER_SIZE, Tlsf, TlsfBlockSegment, TlsfBlockState, TlsfStats,
+    TlsfTopologySnapshot,
+};
 
 /// 指向持久化池的代际句柄。
 ///
@@ -95,6 +98,8 @@ pub struct PersistentPool {
     patches: Vec<ScatterPatch>,
     stats: PoolStats,
     current_frame: u32,
+    /// 持久池块级拓扑单调版本号（分配、隔离、回收或池重置时递增）。
+    topology_generation: u64,
 }
 
 impl core::fmt::Debug for PersistentPool {
@@ -129,6 +134,7 @@ impl PersistentPool {
                 ..Default::default()
             },
             current_frame: 0,
+            topology_generation: 0,
         }
     }
 
@@ -199,6 +205,7 @@ impl PersistentPool {
         self.stats.live_slots += 1;
         self.stats.live_bytes += size;
         self.stats.allocs_this_frame += 1;
+        self.topology_generation = self.topology_generation.wrapping_add(1);
         Ok(PoolHandle {
             index,
             generation: self.slots[index as usize].generation,
@@ -331,6 +338,7 @@ impl PersistentPool {
         // 当隔离队列饱和（GPU 停顿）时有意泄漏该块：若强行复用槽位，
         // 会导致在飞帧仍在读取时就把内存分配给新写入。
         self.quarantine.defer(epoch, block);
+        self.topology_generation = self.topology_generation.wrapping_add(1);
     }
 
     /// 释放所有已完成 epoch 的内存块，返回变为可复用的槽位数量。
@@ -359,6 +367,9 @@ impl PersistentPool {
             let _ = self.tlsf.deallocate(block.payload);
         }
         self.reclaim_buffer = buf;
+        if released > 0 {
+            self.topology_generation = self.topology_generation.wrapping_add(1);
+        }
         released
     }
 
@@ -380,6 +391,95 @@ impl PersistentPool {
         self.quarantine.parked()
     }
 
+    /// 当前处于 Epoch 隔离队列中等待 GPU 退役的载荷总字节数。
+    #[must_use]
+    pub fn quarantined_bytes(&self) -> u64 {
+        self.quarantine.parked_bytes()
+    }
+
+    /// 因隔离队列饱和而被拒绝入队的块总数。
+    #[must_use]
+    pub fn quarantine_dropped(&self) -> u64 {
+        self.quarantine.dropped()
+    }
+
+    /// 返回当前块级拓扑单调版本号（分配、隔离、回收或池重置时递增）。
+    #[must_use]
+    pub const fn topology_generation(&self) -> u64 {
+        self.topology_generation
+    }
+
+    /// 将当前 TLSF 物理块链与 Epoch 隔离态归属导出至复用快照 `out`。
+    ///
+    /// 调用方在多次采样间复用 `out` 时可保留 `out.segments` 堆容量，避免稳态重复分配。
+    pub fn export_topology_into(&self, out: &mut TlsfTopologySnapshot) {
+        out.segments.clear();
+
+        let mut quarantined_payloads: Vec<u32> = if self.quarantine.parked() > 0 {
+            let mut payloads = Vec::with_capacity(self.quarantine.parked());
+            for block in self.quarantine.iter_parked() {
+                payloads.push(block.payload);
+            }
+            payloads.sort_unstable();
+            payloads
+        } else {
+            Vec::new()
+        };
+        quarantined_payloads.dedup();
+
+        let mut used_bytes = 0u64;
+        let mut quarantined_bytes = 0u64;
+        let mut free_bytes = 0u64;
+        let mut largest_free_bytes = 0u64;
+        let mut block_count = 0u32;
+        let mut free_block_count = 0u32;
+
+        self.tlsf.for_each_block(|offset, size, is_free| {
+            block_count = block_count.saturating_add(1);
+            let size_u64 = u64::from(size);
+            let state = if is_free {
+                free_block_count = free_block_count.saturating_add(1);
+                free_bytes = free_bytes.saturating_add(size_u64);
+                if size_u64 > largest_free_bytes {
+                    largest_free_bytes = size_u64;
+                }
+                TlsfBlockState::Free
+            } else {
+                let payload_offset = offset.saturating_add(HEADER_SIZE);
+                if !quarantined_payloads.is_empty()
+                    && quarantined_payloads.binary_search(&payload_offset).is_ok()
+                {
+                    quarantined_bytes = quarantined_bytes.saturating_add(size_u64);
+                    TlsfBlockState::Quarantined
+                } else {
+                    used_bytes = used_bytes.saturating_add(size_u64);
+                    TlsfBlockState::Allocated
+                }
+            };
+            out.segments.push(TlsfBlockSegment {
+                offset,
+                size,
+                state,
+            });
+        });
+
+        let fragmentation_ratio = if free_bytes == 0 {
+            0.0
+        } else {
+            (1.0 - (largest_free_bytes as f32 / free_bytes as f32)).clamp(0.0, 1.0)
+        };
+
+        out.generation = self.topology_generation;
+        out.capacity_bytes = u64::from(self.tlsf.capacity());
+        out.used_bytes = used_bytes;
+        out.quarantined_bytes = quarantined_bytes;
+        out.free_bytes = free_bytes;
+        out.largest_free_bytes = largest_free_bytes;
+        out.block_count = block_count;
+        out.free_block_count = free_block_count;
+        out.fragmentation_ratio = fragmentation_ratio;
+    }
+
     /// 清空全部状态以供设备丢失恢复。所有旧句柄随之失效。
     pub fn reset(&mut self) {
         self.tlsf.reset();
@@ -391,6 +491,7 @@ impl PersistentPool {
             capacity_bytes: self.tlsf.capacity(),
             ..Default::default()
         };
+        self.topology_generation = self.topology_generation.wrapping_add(1);
     }
 
     /// 当 `handle` 仍指向有效存活块时返回 true。
@@ -642,5 +743,82 @@ mod tests {
         assert_eq!(p.stats().live_bytes, 100);
         p.free(h2, 0);
         assert_eq!(p.stats().live_bytes, 0);
+    }
+
+    #[test]
+    fn export_topology_into_tracks_allocated_quarantined_and_free_states() {
+        let mut p = PersistentPool::new(64 * 1024);
+        let mut snap = TlsfTopologySnapshot::default();
+        assert_eq!(p.topology_generation(), 0);
+
+        p.export_topology_into(&mut snap);
+        assert_eq!(snap.generation, 0);
+        assert_eq!(snap.capacity_bytes, 64 * 1024);
+        assert_eq!(snap.used_bytes, 0);
+        assert_eq!(snap.quarantined_bytes, 0);
+        assert_eq!(snap.free_bytes, 64 * 1024);
+        assert_eq!(snap.largest_free_bytes, 64 * 1024);
+        assert_eq!(snap.block_count, 1);
+        assert_eq!(snap.free_block_count, 1);
+        assert_eq!(snap.fragmentation_ratio, 0.0);
+
+        let a = p.allocate(4096).expect("alloc a");
+        let b = p.allocate(8192).expect("alloc b");
+        let c = p.allocate(4096).expect("alloc c");
+        let gen_after_alloc = p.topology_generation();
+        assert_eq!(gen_after_alloc, 3);
+
+        // 释放中间块 b 进入 Epoch 5 隔离态。
+        p.free(b, 5);
+        assert_eq!(p.topology_generation(), gen_after_alloc + 1);
+        assert!(p.quarantined_bytes() >= 8192);
+
+        p.export_topology_into(&mut snap);
+        assert_eq!(snap.generation, p.topology_generation());
+        assert_eq!(
+            snap.used_bytes + snap.quarantined_bytes + snap.free_bytes,
+            snap.capacity_bytes
+        );
+        assert!(snap.used_bytes > 0);
+        assert!(snap.quarantined_bytes >= 8192);
+        assert!(
+            snap.segments
+                .iter()
+                .any(|seg| seg.state == TlsfBlockState::Quarantined)
+        );
+        assert!(
+            snap.segments
+                .iter()
+                .any(|seg| seg.state == TlsfBlockState::Allocated)
+        );
+        assert!(
+            snap.segments
+                .iter()
+                .any(|seg| seg.state == TlsfBlockState::Free)
+        );
+
+        // 投影为 16 个格子，校验三态占比合法且存在隔离态占比。
+        let buckets = snap.project_buckets(16);
+        assert_eq!(buckets.len(), 16);
+        assert!(buckets.iter().any(|cell| cell.quarantined_ratio > 0.0));
+
+        // 推进至 Epoch 5 回收 b：原隔离块变为独立空闲洞，产生可观测碎片率。
+        assert_eq!(p.reclaim(5), 1);
+        assert_eq!(p.quarantined_bytes(), 0);
+        p.export_topology_into(&mut snap);
+        assert_eq!(snap.quarantined_bytes, 0);
+        assert!(snap.free_block_count >= 2);
+        assert!(snap.fragmentation_ratio > 0.0);
+        assert!(snap.largest_free_bytes < snap.free_bytes);
+
+        p.free(a, 6);
+        p.free(c, 6);
+        assert_eq!(p.reclaim(6), 2);
+        p.export_topology_into(&mut snap);
+        assert_eq!(snap.used_bytes, 0);
+        assert_eq!(snap.quarantined_bytes, 0);
+        assert_eq!(snap.free_bytes, snap.capacity_bytes);
+        assert_eq!(snap.largest_free_bytes, snap.capacity_bytes);
+        assert_eq!(snap.fragmentation_ratio, 0.0);
     }
 }

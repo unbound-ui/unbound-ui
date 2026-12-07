@@ -23,7 +23,8 @@ use super::bridge::{
 use super::ipc::IpcListener;
 use super::protocol::{
     ClipboardRequest, CommandRisk, ControlCommandSpec, ControlStatus, DesktopScreenshotResult,
-    DndInjectSpec, HoverRequest, KeyRequest, NodeQuerySpec, ReproBundle, ReproStep, ResizeRequest,
+    DevToolsNavigateRequest, DndInjectSpec, HoverRequest, KeyRequest, NodeQuerySpec,
+    PerfDiffRequest, PerfRecordStartRequest, ReproBundle, ReproStep, ResizeRequest,
     ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
     WaitConditionSpec, WindowSummary, WindowTarget, encode_base64,
 };
@@ -1022,6 +1023,188 @@ fn handle_connection<S: Read + Write>(
             };
             dispatch_window_json(&mut stream, state, &target, BridgeCommand::Inspect);
         }
+        ("GET", "/perf/snapshot") => {
+            let target = match query_window.as_deref().map(WindowTarget::parse).transpose() {
+                Ok(t) => t.unwrap_or_default(),
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(&mut stream, state, &target, BridgeCommand::PerfSnapshot);
+        }
+        ("GET", "/perf/memory") => {
+            let target = match query_window.as_deref().map(WindowTarget::parse).transpose() {
+                Ok(t) => t.unwrap_or_default(),
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let raw_buckets = parse_query_param(query_str, "buckets")
+                .or_else(|| parse_query_param(query_str, "includeTlsfBuckets"));
+            let include_tlsf_buckets = match raw_buckets {
+                Some(raw) => match raw.parse::<usize>() {
+                    Ok(n) => Some(n),
+                    Err(_) => {
+                        write_json(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            &json!({ "error": format!("invalid `buckets` query value `{raw}`") }),
+                        );
+                        return Ok(());
+                    }
+                },
+                None => None,
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::PerfMemory {
+                    include_tlsf_buckets,
+                },
+            );
+        }
+        ("POST", "/perf/record/start") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let request: PerfRecordStartRequest = match serde_json::from_value(body) {
+                Ok(r) => r,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid perf record start request: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::PerfRecordStart {
+                    label: request.label,
+                },
+            );
+        }
+        ("POST", "/perf/record/stop") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(&mut stream, state, &target, BridgeCommand::PerfRecordStop);
+        }
+        ("POST", "/perf/capture-frame") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(&mut stream, state, &target, BridgeCommand::PerfCaptureFrame);
+        }
+        ("POST", "/perf/diff") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let request: PerfDiffRequest = match serde_json::from_value(body) {
+                Ok(r) => r,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid perf diff request: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::PerfDiff(request),
+            );
+        }
+        ("POST", "/devtools/navigate") => {
+            let body: Value = match parse_json_body(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let target = match extract_window_target(&body, query_window.as_deref()) {
+                Ok(t) => t,
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let request: DevToolsNavigateRequest = match serde_json::from_value(body) {
+                Ok(r) => r,
+                Err(err) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid devtools navigate request: {err}") }),
+                    );
+                    return Ok(());
+                }
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::DevToolsNavigate(request),
+            );
+        }
         _ => write_json(
             &mut stream,
             404,
@@ -1123,6 +1306,13 @@ fn execute_on_window(
         }
         BridgeResponse::Key(k) => Ok(serde_json::to_value(k).unwrap_or(Value::Null)),
         BridgeResponse::Inspect(i) => Ok(serde_json::to_value(i).unwrap_or(Value::Null)),
+        BridgeResponse::PerfSnapshot(p) => Ok(serde_json::to_value(p).unwrap_or(Value::Null)),
+        BridgeResponse::PerfMemory(m) => Ok(serde_json::to_value(*m).unwrap_or(Value::Null)),
+        BridgeResponse::PerfRecordStart(r) => Ok(serde_json::to_value(r).unwrap_or(Value::Null)),
+        BridgeResponse::PerfRecordStop(r) => Ok(serde_json::to_value(*r).unwrap_or(Value::Null)),
+        BridgeResponse::PerfCaptureFrame(c) => Ok(serde_json::to_value(*c).unwrap_or(Value::Null)),
+        BridgeResponse::PerfDiff(d) => Ok(serde_json::to_value(*d).unwrap_or(Value::Null)),
+        BridgeResponse::DevToolsNavigate(n) => Ok(serde_json::to_value(n).unwrap_or(Value::Null)),
         BridgeResponse::Error(err) => Err(err),
     }
 }
@@ -1412,6 +1602,115 @@ fn mcp_tools_schema(state: &GatewayState) -> Value {
             }
         },
         {
+            "name": "perf_snapshot",
+            "description": "Read a read-only performance telemetry snapshot (FPS, work time, GPU timing, RAM/VRAM availability) without triggering settle or redraw",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false
+            }
+        },
+        {
+            "name": "perf_memory",
+            "description": "Read cross-platform RAM ledger, GPU VRAM ledger, and on-demand TLSF pool topology bucket projection without triggering settle or redraw",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "includeTlsfBuckets": { "type": "integer", "minimum": 0, "maximum": 1024 }
+                }
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false
+            }
+        },
+        {
+            "name": "perf_record_start",
+            "description": "Start a non-blocking two-stage performance recording session and activate the ControlPlane telemetry consumer",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "label": { "type": "string" }
+                }
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false
+            }
+        },
+        {
+            "name": "perf_record_stop",
+            "description": "Stop the active performance recording session and return the structured PerformanceRecordingSummary",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false
+            }
+        },
+        {
+            "name": "perf_capture_frame",
+            "description": "Capture a deterministic CPU-side FrameCaptureSnapshot from the frozen host scene or queue a capture for the next frame",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false
+            }
+        },
+        {
+            "name": "perf_diff",
+            "description": "Save a named performance baseline or compute a deterministic PerformanceDiffReport against a saved baseline",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "baselineName": { "type": "string" },
+                    "saveCurrentAs": { "type": "string" },
+                    "action": {
+                        "type": "object",
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["saveBaseline", "compareBaseline"] },
+                            "name": { "type": "string" }
+                        },
+                        "required": ["kind", "name"]
+                    }
+                }
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false
+            }
+        },
+        {
+            "name": "devtools_navigate",
+            "description": "Control DevTools open state, top-level panel, performance sub-view, and optional node or primitive highlighting",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "open": { "type": "boolean" },
+                    "panel": { "type": "string", "enum": ["elements", "performance"] },
+                    "perfView": { "type": "string", "enum": ["timeline", "memoryVram", "frameCapture"] },
+                    "highlightNodeKey": { "type": "integer" },
+                    "highlightPrimitive": { "type": "integer" }
+                }
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false
+            }
+        },
+        {
             "name": "export_repro",
             "description": "Export recorded control plane actions as a minimal reproduction bundle",
             "inputSchema": { "type": "object", "properties": {} }
@@ -1622,6 +1921,56 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
             mcp_window_call(state, &target, BridgeCommand::Key { request })
         }
         "inspect" => mcp_window_call(state, &target, BridgeCommand::Inspect),
+        "perf_snapshot" => mcp_window_call(state, &target, BridgeCommand::PerfSnapshot),
+        "perf_memory" => {
+            let include_tlsf_buckets = match args
+                .get("includeTlsfBuckets")
+                .or_else(|| args.get("buckets"))
+            {
+                None | Some(Value::Null) => None,
+                Some(raw) => Some(
+                    raw.as_u64()
+                        .and_then(|v| usize::try_from(v).ok())
+                        .ok_or_else(|| {
+                            (
+                                -32602,
+                                "invalid `includeTlsfBuckets`: expected non-negative integer"
+                                    .to_owned(),
+                            )
+                        })?,
+                ),
+            };
+            mcp_window_call(
+                state,
+                &target,
+                BridgeCommand::PerfMemory {
+                    include_tlsf_buckets,
+                },
+            )
+        }
+        "perf_record_start" => {
+            let request: PerfRecordStartRequest = serde_json::from_value(args)
+                .map_err(|e| (-32602, format!("invalid perf record start request: {e}")))?;
+            mcp_window_call(
+                state,
+                &target,
+                BridgeCommand::PerfRecordStart {
+                    label: request.label,
+                },
+            )
+        }
+        "perf_record_stop" => mcp_window_call(state, &target, BridgeCommand::PerfRecordStop),
+        "perf_capture_frame" => mcp_window_call(state, &target, BridgeCommand::PerfCaptureFrame),
+        "perf_diff" => {
+            let request: PerfDiffRequest = serde_json::from_value(args)
+                .map_err(|e| (-32602, format!("invalid perf diff request: {e}")))?;
+            mcp_window_call(state, &target, BridgeCommand::PerfDiff(request))
+        }
+        "devtools_navigate" => {
+            let request: DevToolsNavigateRequest = serde_json::from_value(args)
+                .map_err(|e| (-32602, format!("invalid devtools navigate request: {e}")))?;
+            mcp_window_call(state, &target, BridgeCommand::DevToolsNavigate(request))
+        }
         "export_repro" => {
             let steps = state
                 .repro_steps
@@ -1852,6 +2201,74 @@ fn execute_screenshot(
                 base64: single.base64,
                 desktop_metadata: Some(metadata),
             })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::net::SocketAddr;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex, RwLock};
+    use std::time::Instant;
+
+    use super::{GatewayState, mcp_tools_schema};
+
+    fn dummy_gateway_state() -> GatewayState {
+        GatewayState {
+            app_name: "test-app".to_owned(),
+            addr: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
+            ipc_endpoint: None,
+            token: None,
+            headless: true,
+            offscreen: false,
+            allow_test_injectors: true,
+            started_at: Instant::now(),
+            windows: Mutex::new(HashMap::new()),
+            waker: Mutex::new(None),
+            desktop_screenshot: Mutex::new(None),
+            custom_commands: Arc::new(RwLock::new(Vec::new())),
+            repro_steps: Mutex::new(Vec::new()),
+            shutdown: AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn mcp_tools_schema_exposes_perf_and_devtools_tools_with_hints() {
+        let state = dummy_gateway_state();
+        let tools = mcp_tools_schema(&state);
+        let arr = tools.as_array().expect("mcp tools schema must be array");
+
+        let expected = [
+            ("perf_snapshot", true),
+            ("perf_memory", true),
+            ("perf_record_start", false),
+            ("perf_record_stop", false),
+            ("perf_capture_frame", false),
+            ("perf_diff", false),
+            ("devtools_navigate", false),
+        ];
+
+        for (name, expect_read_only) in expected {
+            let tool = arr
+                .iter()
+                .find(|entry| entry.get("name").and_then(serde_json::Value::as_str) == Some(name))
+                .unwrap_or_else(|| panic!("missing MCP tool `{name}`"));
+            let ann = tool
+                .get("annotations")
+                .unwrap_or_else(|| panic!("missing annotations for MCP tool `{name}`"));
+            assert_eq!(
+                ann.get("readOnlyHint").and_then(serde_json::Value::as_bool),
+                Some(expect_read_only),
+                "unexpected readOnlyHint for `{name}`"
+            );
+            assert_eq!(
+                ann.get("destructiveHint")
+                    .and_then(serde_json::Value::as_bool),
+                Some(false),
+                "unexpected destructiveHint for `{name}`"
+            );
         }
     }
 }

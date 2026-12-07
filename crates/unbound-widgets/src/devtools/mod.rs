@@ -18,12 +18,18 @@
 use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use unbound_gpu::TlsfTopologySnapshot;
 use unbound_math::{Rect, Vec2};
 
+use crate::performance_monitor::{
+    CpuStageTiming, FrameCaptureSnapshot, GpuStageTiming, PerformanceRecordingSummary, RamLedger,
+    TelemetryMode, VramLedgerSnapshot,
+};
 use crate::scroll::{ScrollPersistence, ScrollState, ScrollableArea};
 
 mod emit;
 mod i18n;
+mod perf_emit;
 
 pub use i18n::{DevToolsLocale, DevToolsStrings};
 
@@ -55,6 +61,9 @@ const KIND_CONTEXT_MENU_ITEM: u64 = 0x0000_0000_6000_0000;
 const KIND_TARGET_WINDOW_ITEM: u64 = 0x0000_0000_7000_0000;
 const KIND_EVENT_ROW: u64 = 0x0000_0000_8000_0000;
 const KIND_EVENT_JUMP_TARGET: u64 = 0x0000_0000_9000_0000;
+const KIND_CAPTURE_PASS: u64 = 0x0000_0000_A000_0000;
+const KIND_CAPTURE_PRIMITIVE: u64 = 0x0000_0000_B000_0000;
+const KIND_CAPTURE_PRIMITIVE_JUMP: u64 = 0x0000_0000_C000_0000;
 
 /// 统一上下文菜单自动注入的「Inspect Element」保留项语义标识符。
 pub const DEVTOOLS_INSPECT_CONTEXT_MENU_ID: &str = "devtools.inspect_element";
@@ -104,6 +113,15 @@ const STATIC_EVENT_FILTER_SCROLL: u64 = 0x002A;
 const STATIC_EVENT_FILTER_ACTION: u64 = 0x002B;
 const STATIC_DOCK_MENU_BG: u64 = 0x002C;
 const STATIC_TARGET_MENU_BG: u64 = 0x002D;
+const STATIC_PANEL_ELEMENTS: u64 = 0x002E;
+const STATIC_PANEL_PERFORMANCE: u64 = 0x002F;
+const STATIC_PERF_SUBVIEW_TIMELINE: u64 = 0x0030;
+const STATIC_PERF_SUBVIEW_MEMORY_VRAM: u64 = 0x0031;
+const STATIC_PERF_SUBVIEW_FRAME_CAPTURE: u64 = 0x0032;
+const STATIC_PERF_RECORD_TOGGLE: u64 = 0x0033;
+const STATIC_PERF_CAPTURE_FRAME: u64 = 0x0034;
+const STATIC_PERF_REFRESH_TLSF: u64 = 0x0035;
+const STATIC_PERF_SCROLL: u64 = 0x0036;
 
 /// 右侧停靠默认抽屉宽度（逻辑像素）。
 pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
@@ -484,6 +502,14 @@ pub struct DevToolsPerfStats {
     pub max_frame_ms: f32,
     /// 滚动窗口内平均帧耗时（毫秒）。
     pub avg_frame_ms: f32,
+    /// 滚动窗口内有效活跃帧 1% Low 帧率（FPS）。
+    pub fps_1_percent_low: f32,
+    /// 目标单帧时间预算（毫秒）。
+    pub budget_ms: f32,
+    /// 最近一帧 CPU 5 阶段耗时拆解。
+    pub cpu_timing: CpuStageTiming,
+    /// 最近一帧可选 GPU 5 阶段耗时拆解。
+    pub gpu_timing: Option<GpuStageTiming>,
 }
 
 impl DevToolsPerfStats {
@@ -525,6 +551,66 @@ impl DevToolsPerfStats {
         self.recompute_summary();
     }
 
+    /// 从 [`crate::PerformanceSnapshot`] 单一事实源投影同步历史与汇总统计。
+    ///
+    /// 当快照已含采集器滑动历史时，直接投影过滤空闲唤醒后的工作耗时序列及 P95/Avg/Max，
+    /// 彻底消除 `DevToolsPerfStats` 与 `PerformanceCollector` 的重复统计与口径分叉；
+    /// 当处于无头单元测试尚未推入采集器历史时，安全回退为单帧记录以兼容既有测试。
+    pub fn sync_from_snapshot(
+        &mut self,
+        snapshot: &crate::PerformanceSnapshot,
+        layout_us: u64,
+        render_us: u64,
+        hit_region_count: usize,
+        glyph_count: usize,
+    ) {
+        self.fps_1_percent_low = snapshot.fps_1_percent_low;
+        self.budget_ms = snapshot.budget_ms;
+        self.cpu_timing = snapshot.cpu;
+        self.gpu_timing = snapshot.gpu;
+        if snapshot.history.is_empty() {
+            self.record_frame(
+                snapshot.frame_ms,
+                layout_us,
+                render_us,
+                hit_region_count,
+                glyph_count,
+            );
+            return;
+        }
+        self.frame_time_history_ms.clear();
+        let skip = snapshot
+            .history
+            .len()
+            .saturating_sub(Self::MAX_HISTORY_FRAMES);
+        let mut max_work = 0.0_f32;
+        for sample in snapshot.history.iter().skip(skip) {
+            let safe_ms = if sample.work_ms.is_finite() {
+                sample.work_ms.max(0.0)
+            } else {
+                0.0
+            };
+            self.frame_time_history_ms.push_back(safe_ms);
+            if !sample.is_idle_wake && safe_ms > max_work {
+                max_work = safe_ms;
+            }
+        }
+        if self.layout_time_history_us.len() >= Self::MAX_HISTORY_FRAMES {
+            self.layout_time_history_us.pop_front();
+        }
+        self.layout_time_history_us.push_back(layout_us);
+        if self.render_time_history_us.len() >= Self::MAX_HISTORY_FRAMES {
+            self.render_time_history_us.pop_front();
+        }
+        self.render_time_history_us.push_back(render_us);
+        self.last_render_us = render_us;
+        self.hit_region_count = hit_region_count;
+        self.glyph_count = glyph_count;
+        self.avg_frame_ms = snapshot.frame_ms_avg;
+        self.p95_frame_ms = snapshot.frame_ms_p95;
+        self.max_frame_ms = max_work.max(snapshot.frame_ms_p95);
+    }
+
     /// 清空全部帧耗时历史与统计缓存。
     pub fn clear(&mut self) {
         self.frame_time_history_ms.clear();
@@ -536,6 +622,10 @@ impl DevToolsPerfStats {
         self.p95_frame_ms = 0.0;
         self.max_frame_ms = 0.0;
         self.avg_frame_ms = 0.0;
+        self.fps_1_percent_low = 0.0;
+        self.budget_ms = 0.0;
+        self.cpu_timing = CpuStageTiming::default();
+        self.gpu_timing = None;
     }
 
     fn recompute_summary(&mut self) {
@@ -554,6 +644,76 @@ impl DevToolsPerfStats {
             .saturating_sub(1)
             .min(sorted.len() - 1);
         self.p95_frame_ms = sorted[p95_idx];
+    }
+}
+
+/// DevTools 顶层面板枚举（仿 Chrome DevTools 顶层 Tab）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DevToolsPanel {
+    /// 元素树与样式/布局/无障碍/事件检查器。
+    #[default]
+    Elements,
+    /// 性能剖析面板（时间线、内存与显存拓扑、单帧渲染解剖）。
+    Performance,
+}
+
+impl DevToolsPanel {
+    /// 全部顶层面板，按顶部工具栏展示顺序排列。
+    pub const ALL: [Self; 2] = [Self::Elements, Self::Performance];
+
+    /// 返回用于界面展示的英文面板名。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Elements => "Elements",
+            Self::Performance => "Performance",
+        }
+    }
+
+    /// 根据本地化词表返回当前语言对应的面板标签。
+    #[must_use]
+    pub const fn localized_label(self, strings: &DevToolsStrings) -> &'static str {
+        match self {
+            Self::Elements => strings.panel_elements,
+            Self::Performance => strings.panel_performance,
+        }
+    }
+}
+
+/// Performance 顶层面板的三大二级子视图。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PerformanceSubView {
+    /// 帧时间线、FPS / 1% Low / P95 指标与 CPU/GPU 分阶段拆解。
+    #[default]
+    Timeline,
+    /// 进程 RAM 账本、GPU VRAM 分类账与 TLSF 显存块级格子图。
+    MemoryVram,
+    /// 单帧渲染解剖（Pass 列表、图元明细、Overdraw 统计与中间资源预览）。
+    FrameCapture,
+}
+
+impl PerformanceSubView {
+    /// 全部二级子视图，按 Performance 子工具条展示顺序排列。
+    pub const ALL: [Self; 3] = [Self::Timeline, Self::MemoryVram, Self::FrameCapture];
+
+    /// 返回用于界面展示的英文子视图名。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Timeline => "Timeline",
+            Self::MemoryVram => "Memory & VRAM",
+            Self::FrameCapture => "Frame Capture",
+        }
+    }
+
+    /// 根据本地化词表返回当前语言对应的子视图标签。
+    #[must_use]
+    pub const fn localized_label(self, strings: &DevToolsStrings) -> &'static str {
+        match self {
+            Self::Timeline => strings.perf_subview_timeline,
+            Self::MemoryVram => strings.perf_subview_memory_vram,
+            Self::FrameCapture => strings.perf_subview_frame_capture,
+        }
     }
 }
 
@@ -671,6 +831,22 @@ pub enum DevToolsHitTarget {
     ContextMenu,
     /// DevTools 独立右键菜单条目（携带 `DevToolsContextMenuState::items` 下标）。
     ContextMenuItem(usize),
+    /// 顶部工具栏顶层面板 Tab（`Elements` / `Performance`）。
+    PanelTab(DevToolsPanel),
+    /// Performance 面板二级子视图 Tab（`Timeline` / `Memory & VRAM` / `Frame Capture`）。
+    PerfSubViewTab(PerformanceSubView),
+    /// Performance 工具条录制启停按钮（`Record` / `Stop`）。
+    PerfRecordButton,
+    /// Performance 工具条单帧捕获按钮（`Capture Frame`）。
+    PerfCaptureFrameButton,
+    /// Performance 工具条刷新 TLSF 显存拓扑按钮（`Refresh VRAM`）。
+    PerfRefreshTlsfButton,
+    /// Frame Capture 子视图：单条 Pass 筛选行（携带 `frame_capture.passes` 下标）。
+    CapturePassRow(usize),
+    /// Frame Capture 子视图：单条捕获图元行（携带 `CapturedPrimitive::index`）。
+    CapturePrimitiveRow(u32),
+    /// Frame Capture 子视图：从捕获图元跳转至 Elements 的按钮（携带 `CapturedPrimitive::index`）。
+    CapturePrimitiveJumpButton(u32),
 }
 
 /// 判断给定 `u64` 节点键是否属于 DevTools 高位保留命名空间。
@@ -945,6 +1121,71 @@ pub const fn devtools_context_menu_item_key(index: usize) -> u64 {
     DEVTOOLS_KEY_BASE | KIND_CONTEXT_MENU_ITEM | ((index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
 }
 
+/// 构造顶部工具栏顶层面板 Tab 热区键。
+#[must_use]
+pub const fn devtools_panel_tab_key(panel: DevToolsPanel) -> u64 {
+    let code = match panel {
+        DevToolsPanel::Elements => STATIC_PANEL_ELEMENTS,
+        DevToolsPanel::Performance => STATIC_PANEL_PERFORMANCE,
+    };
+    DEVTOOLS_KEY_BASE | KIND_STATIC | code
+}
+
+/// 构造 Performance 二级子视图 Tab 热区键。
+#[must_use]
+pub const fn devtools_perf_subview_key(view: PerformanceSubView) -> u64 {
+    let code = match view {
+        PerformanceSubView::Timeline => STATIC_PERF_SUBVIEW_TIMELINE,
+        PerformanceSubView::MemoryVram => STATIC_PERF_SUBVIEW_MEMORY_VRAM,
+        PerformanceSubView::FrameCapture => STATIC_PERF_SUBVIEW_FRAME_CAPTURE,
+    };
+    DEVTOOLS_KEY_BASE | KIND_STATIC | code
+}
+
+/// 构造 Performance 工具条录制启停按钮热区键。
+#[must_use]
+pub const fn devtools_perf_record_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_PERF_RECORD_TOGGLE
+}
+
+/// 构造 Performance 工具条单帧捕获按钮热区键。
+#[must_use]
+pub const fn devtools_perf_capture_frame_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_PERF_CAPTURE_FRAME
+}
+
+/// 构造 Performance 工具条刷新 TLSF 显存拓扑按钮热区键。
+#[must_use]
+pub const fn devtools_perf_refresh_tlsf_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_PERF_REFRESH_TLSF
+}
+
+/// 构造 Performance 主工作区滚动容器静态子键。
+#[must_use]
+pub const fn devtools_perf_scroll_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_PERF_SCROLL
+}
+
+/// 构造 Frame Capture Pass 列表行热区键（嵌入 `frame_capture.passes` 下标）。
+#[must_use]
+pub const fn devtools_capture_pass_row_key(pass_index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_CAPTURE_PASS | ((pass_index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造 Frame Capture 图元列表行热区键（嵌入 `CapturedPrimitive::index`）。
+#[must_use]
+pub const fn devtools_capture_primitive_row_key(prim_index: u32) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_CAPTURE_PRIMITIVE | ((prim_index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造 Frame Capture 图元跳转 Elements 按钮热区键（嵌入 `CapturedPrimitive::index`）。
+#[must_use]
+pub const fn devtools_capture_primitive_jump_key(prim_index: u32) -> u64 {
+    DEVTOOLS_KEY_BASE
+        | KIND_CAPTURE_PRIMITIVE_JUMP
+        | ((prim_index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
 /// 将 [`DevToolsHitTarget`] 编码为确定性 `u64` 热区键。
 #[must_use]
 pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
@@ -989,6 +1230,16 @@ pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
         DevToolsHitTarget::SelectableSpan(span_id) => devtools_selectable_span_key(span_id),
         DevToolsHitTarget::ContextMenu => devtools_context_menu_key(),
         DevToolsHitTarget::ContextMenuItem(index) => devtools_context_menu_item_key(index),
+        DevToolsHitTarget::PanelTab(panel) => devtools_panel_tab_key(panel),
+        DevToolsHitTarget::PerfSubViewTab(view) => devtools_perf_subview_key(view),
+        DevToolsHitTarget::PerfRecordButton => devtools_perf_record_key(),
+        DevToolsHitTarget::PerfCaptureFrameButton => devtools_perf_capture_frame_key(),
+        DevToolsHitTarget::PerfRefreshTlsfButton => devtools_perf_refresh_tlsf_key(),
+        DevToolsHitTarget::CapturePassRow(idx) => devtools_capture_pass_row_key(idx),
+        DevToolsHitTarget::CapturePrimitiveRow(idx) => devtools_capture_primitive_row_key(idx),
+        DevToolsHitTarget::CapturePrimitiveJumpButton(idx) => {
+            devtools_capture_primitive_jump_key(idx)
+        }
     }
 }
 
@@ -1075,6 +1326,22 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             STATIC_COPY_SOURCE => Some(DevToolsHitTarget::CopySourceButton),
             STATIC_COPY_SUMMARY => Some(DevToolsHitTarget::CopySummaryButton),
             STATIC_CONTEXT_MENU => Some(DevToolsHitTarget::ContextMenu),
+            STATIC_PANEL_ELEMENTS => Some(DevToolsHitTarget::PanelTab(DevToolsPanel::Elements)),
+            STATIC_PANEL_PERFORMANCE => {
+                Some(DevToolsHitTarget::PanelTab(DevToolsPanel::Performance))
+            }
+            STATIC_PERF_SUBVIEW_TIMELINE => Some(DevToolsHitTarget::PerfSubViewTab(
+                PerformanceSubView::Timeline,
+            )),
+            STATIC_PERF_SUBVIEW_MEMORY_VRAM => Some(DevToolsHitTarget::PerfSubViewTab(
+                PerformanceSubView::MemoryVram,
+            )),
+            STATIC_PERF_SUBVIEW_FRAME_CAPTURE => Some(DevToolsHitTarget::PerfSubViewTab(
+                PerformanceSubView::FrameCapture,
+            )),
+            STATIC_PERF_RECORD_TOGGLE => Some(DevToolsHitTarget::PerfRecordButton),
+            STATIC_PERF_CAPTURE_FRAME => Some(DevToolsHitTarget::PerfCaptureFrameButton),
+            STATIC_PERF_REFRESH_TLSF => Some(DevToolsHitTarget::PerfRefreshTlsfButton),
             _ => None,
         },
         KIND_TREE_ROW => Some(DevToolsHitTarget::TreeRow(payload as usize)),
@@ -1086,6 +1353,11 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
         KIND_TARGET_WINDOW_ITEM => Some(DevToolsHitTarget::TargetWindowItem(payload as usize)),
         KIND_EVENT_ROW => Some(DevToolsHitTarget::EventRow(payload as usize)),
         KIND_EVENT_JUMP_TARGET => Some(DevToolsHitTarget::EventJumpTargetButton(payload as usize)),
+        KIND_CAPTURE_PASS => Some(DevToolsHitTarget::CapturePassRow(payload as usize)),
+        KIND_CAPTURE_PRIMITIVE => Some(DevToolsHitTarget::CapturePrimitiveRow(payload as u32)),
+        KIND_CAPTURE_PRIMITIVE_JUMP => Some(DevToolsHitTarget::CapturePrimitiveJumpButton(
+            payload as u32,
+        )),
         _ => None,
     }
 }
@@ -1323,6 +1595,20 @@ pub struct DevToolsSnapshot {
     pub total_nodes: usize,
     /// 当前帧 GPU 图元总数。
     pub total_primitives: usize,
+    /// 当前三档按需性能采集模式（`Off` / `Live` / `Recording`）。
+    pub telemetry_mode: TelemetryMode,
+    /// 当前是否处于性能录制状态。
+    pub is_recording: bool,
+    /// 最近一次采样的跨平台进程 RAM 与框架子系统账本。
+    pub ram_ledger: Option<RamLedger>,
+    /// 最近一次采样的 GPU VRAM 分类账与驱动预算快照。
+    pub vram_ledger: Option<VramLedgerSnapshot>,
+    /// 最近一次按需导出的 TLSF 持久显存池块级拓扑快照。
+    pub tlsf_topology: Option<TlsfTopologySnapshot>,
+    /// 最近一次按需采集的单帧渲染解剖快照。
+    pub frame_capture: Option<FrameCaptureSnapshot>,
+    /// 最近一次已完成的性能录制摘要报告。
+    pub last_recording: Option<PerformanceRecordingSummary>,
 }
 
 /// DevTools 交互动作枚举（由面板点击、快捷键或拖拽事件翻译而来）。
@@ -1398,6 +1684,22 @@ pub enum DevToolsAction {
     JumpToViolation(u64),
     /// 按逻辑像素增量调整抽屉宽度（Right/Left）或高度（Bottom）。
     ResizeDelta(f32),
+    /// 切换顶层面板（`Elements` / `Performance`）。
+    SelectPanel(DevToolsPanel),
+    /// 切换 Performance 二级子视图（`Timeline` / `MemoryVram` / `FrameCapture`）。
+    SelectPerfSubView(PerformanceSubView),
+    /// 启动或停止 Performance 录制会话。
+    TogglePerfRecording,
+    /// 触发一次按需单帧渲染解剖捕获。
+    TriggerFrameCapture,
+    /// 触发一次按需 TLSF 显存拓扑导出刷新。
+    RefreshTlsfTopology,
+    /// 在 Frame Capture 子视图中选中或取消选中指定 Pass（按 `passes` 下标）。
+    SelectCapturedPass(usize),
+    /// 在 Frame Capture 子视图中选中指定捕获图元（按 `CapturedPrimitive::index`）。
+    SelectCapturedPrimitive(u32),
+    /// 从捕获图元跳转回 `Elements` 面板并选中对应节点键。
+    JumpToElementByKey(u64),
 }
 
 /// DevTools 可选中文本跨度所属面板分区。
@@ -1690,6 +1992,16 @@ pub struct DevToolsState {
     pub panel_size: f32,
     /// Elements 树区与详情区分割比例（`0.2..=0.8`）。
     pub split_ratio: f32,
+    /// 当前激活的顶层面板（`Elements` / `Performance`）。
+    pub active_panel: DevToolsPanel,
+    /// 当前激活的 Performance 二级子视图（`Timeline` / `MemoryVram` / `FrameCapture`）。
+    pub active_perf_view: PerformanceSubView,
+    /// Frame Capture 子视图中当前选中的 Pass 下标（用于按 Pass 筛选图元列表）。
+    pub selected_capture_pass: Option<usize>,
+    /// Frame Capture 子视图中当前选中的捕获图元索引（用于在画布高亮其包围盒）。
+    pub selected_capture_primitive: Option<u32>,
+    /// Performance 主工作区垂直滚动偏移（纯内存瞬态，严格遵守 ADR-0062 零磁盘 I/O）。
+    pub perf_scroll_y: f32,
     /// 当前激活的详情区标签页。
     pub active_tab: DevToolsTab,
     /// 是否在画布上显示四层盒模型高亮层。
@@ -1794,6 +2106,11 @@ impl DevToolsState {
             dock: DevToolsDockSide::Right,
             panel_size: DEVTOOLS_DEFAULT_RIGHT_WIDTH,
             split_ratio: DEVTOOLS_DEFAULT_SPLIT_RATIO,
+            active_panel: DevToolsPanel::Elements,
+            active_perf_view: PerformanceSubView::Timeline,
+            selected_capture_pass: None,
+            selected_capture_primitive: None,
+            perf_scroll_y: 0.0,
             active_tab: DevToolsTab::StylesAndLayout,
             show_box_model: true,
             show_violations: true,
@@ -2033,6 +2350,17 @@ impl DevToolsState {
             content_height,
             self.detail_scroll_persistence.clone(),
         )
+    }
+
+    /// 构造 Performance 主工作区滚动容器描述符（显式声明 [`ScrollPersistence::Ephemeral`]，ADR-0062）。
+    #[must_use]
+    pub fn perf_scrollable_area(
+        &self,
+        id: u64,
+        viewport: Rect,
+        content_height: f32,
+    ) -> ScrollableArea {
+        ScrollableArea::vertical(id, viewport, content_height, Self::SCROLL_PERSISTENCE)
     }
 
     /// 首次见到根节点时自动将其加入 `expanded_keys`，确保初始打开即展示顶层子树，
@@ -2377,6 +2705,24 @@ impl DevToolsState {
         );
     }
 
+    /// 从 [`crate::PerformanceSnapshot`] 单一事实源投影同步 DevTools 性能统计。
+    pub fn sync_perf_from_snapshot(
+        &mut self,
+        snapshot: &crate::PerformanceSnapshot,
+        layout_us: u64,
+        render_us: u64,
+        hit_region_count: usize,
+        glyph_count: usize,
+    ) {
+        self.perf_stats.sync_from_snapshot(
+            snapshot,
+            layout_us,
+            render_us,
+            hit_region_count,
+            glyph_count,
+        );
+    }
+
     /// 按当前 `event_filter` 返回匹配的事件原始下标列表。
     #[must_use]
     pub fn filtered_event_indices(&self, events: &[EventTraceEntry]) -> Vec<usize> {
@@ -2551,6 +2897,42 @@ impl DevToolsState {
                     self.panel_size += delta;
                     self.panel_size = self.clamped_panel_size(viewport);
                 }
+            }
+            DevToolsAction::SelectPanel(panel) => {
+                self.active_panel = panel;
+                self.dock_menu_open = false;
+                self.target_menu_open = false;
+                self.search_focused = false;
+                self.style_filter_focused = false;
+                self.clear_text_selection();
+                if panel == DevToolsPanel::Performance {
+                    self.pick_mode = false;
+                }
+            }
+            DevToolsAction::SelectPerfSubView(view) => {
+                self.active_perf_view = view;
+                self.perf_scroll_y = 0.0;
+            }
+            DevToolsAction::TogglePerfRecording
+            | DevToolsAction::TriggerFrameCapture
+            | DevToolsAction::RefreshTlsfTopology => {}
+            DevToolsAction::SelectCapturedPass(idx) => {
+                if self.selected_capture_pass == Some(idx) {
+                    self.selected_capture_pass = None;
+                } else {
+                    self.selected_capture_pass = Some(idx);
+                }
+                self.selected_capture_primitive = None;
+            }
+            DevToolsAction::SelectCapturedPrimitive(prim_idx) => {
+                self.selected_capture_primitive = Some(prim_idx);
+            }
+            DevToolsAction::JumpToElementByKey(node_key) => {
+                self.active_panel = DevToolsPanel::Elements;
+                self.selected_key = Some(node_key);
+                self.pick_mode = false;
+                self.dock_menu_open = false;
+                self.target_menu_open = false;
             }
         }
     }
@@ -3053,21 +3435,25 @@ mod tests {
         BoxModelMetrics, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_RIGHT_WIDTH,
         DEVTOOLS_KEY_BASE, DEVTOOLS_MIN_BOTTOM_HEIGHT, DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsAction,
         DevToolsDockSide, DevToolsEventFilter, DevToolsHitTarget, DevToolsLayoutSnapshot,
-        DevToolsNodeItem, DevToolsPerfStats, DevToolsSnapshot, DevToolsState, DevToolsTab,
-        DevToolsTargetWindow, EventTraceEntry, PseudoStateKind, decode_devtools_key,
-        devtools_clear_overrides_key, devtools_close_button_key, devtools_copy_source_key,
-        devtools_detail_scroll_key, devtools_dock_menu_key, devtools_dock_option_key,
-        devtools_dock_toggle_key, devtools_event_filter_key, devtools_event_jump_key,
-        devtools_event_row_key, devtools_events_clear_key, devtools_events_pause_key,
-        devtools_force_state_toggle_key, devtools_forced_pseudo_state_key, devtools_panel_key,
-        devtools_pick_button_key, devtools_resize_handle_key, devtools_search_box_key,
-        devtools_search_clear_key, devtools_search_next_key, devtools_search_prev_key,
-        devtools_splitter_handle_key, devtools_style_filter_box_key, devtools_tab_key,
-        devtools_target_window_button_key, devtools_target_window_item_key,
-        devtools_target_window_menu_key, devtools_toggle_box_model_key,
-        devtools_toggle_hit_regions_key, devtools_toggle_layout_bounds_key,
-        devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_scroll_key,
-        devtools_tree_toggle_key, devtools_violation_row_key, encode_devtools_key, is_devtools_key,
+        DevToolsNodeItem, DevToolsPanel, DevToolsPerfStats, DevToolsSnapshot, DevToolsState,
+        DevToolsTab, DevToolsTargetWindow, EventTraceEntry, PerformanceSubView, PseudoStateKind,
+        decode_devtools_key, devtools_capture_pass_row_key, devtools_capture_primitive_jump_key,
+        devtools_capture_primitive_row_key, devtools_clear_overrides_key,
+        devtools_close_button_key, devtools_copy_source_key, devtools_detail_scroll_key,
+        devtools_dock_menu_key, devtools_dock_option_key, devtools_dock_toggle_key,
+        devtools_event_filter_key, devtools_event_jump_key, devtools_event_row_key,
+        devtools_events_clear_key, devtools_events_pause_key, devtools_force_state_toggle_key,
+        devtools_forced_pseudo_state_key, devtools_panel_key, devtools_panel_tab_key,
+        devtools_perf_capture_frame_key, devtools_perf_record_key, devtools_perf_refresh_tlsf_key,
+        devtools_perf_scroll_key, devtools_perf_subview_key, devtools_pick_button_key,
+        devtools_resize_handle_key, devtools_search_box_key, devtools_search_clear_key,
+        devtools_search_next_key, devtools_search_prev_key, devtools_splitter_handle_key,
+        devtools_style_filter_box_key, devtools_tab_key, devtools_target_window_button_key,
+        devtools_target_window_item_key, devtools_target_window_menu_key,
+        devtools_toggle_box_model_key, devtools_toggle_hit_regions_key,
+        devtools_toggle_layout_bounds_key, devtools_toggle_violations_key, devtools_tree_row_key,
+        devtools_tree_scroll_key, devtools_tree_toggle_key, devtools_violation_row_key,
+        encode_devtools_key, is_devtools_key,
     };
     use crate::scroll::ScrollPersistence;
     use rustc_hash::FxHashSet;
@@ -3929,5 +4315,102 @@ mod tests {
         assert!(!DevToolsPolicy::Disabled.injects_context_menu_item());
         assert!(!DevToolsPolicy::Disabled.allows_blank_right_click());
         assert!(DevToolsPolicy::Disabled.is_disabled());
+    }
+
+    #[test]
+    fn performance_panel_and_subview_keys_round_trip() {
+        for panel in DevToolsPanel::ALL {
+            let key = devtools_panel_tab_key(panel);
+            assert!(is_devtools_key(key));
+            assert_eq!(
+                decode_devtools_key(key),
+                Some(DevToolsHitTarget::PanelTab(panel))
+            );
+            assert_eq!(encode_devtools_key(DevToolsHitTarget::PanelTab(panel)), key);
+        }
+        for view in PerformanceSubView::ALL {
+            let key = devtools_perf_subview_key(view);
+            assert!(is_devtools_key(key));
+            assert_eq!(
+                decode_devtools_key(key),
+                Some(DevToolsHitTarget::PerfSubViewTab(view))
+            );
+            assert_eq!(
+                encode_devtools_key(DevToolsHitTarget::PerfSubViewTab(view)),
+                key
+            );
+        }
+        assert_eq!(
+            decode_devtools_key(devtools_perf_record_key()),
+            Some(DevToolsHitTarget::PerfRecordButton)
+        );
+        assert_eq!(
+            decode_devtools_key(devtools_perf_capture_frame_key()),
+            Some(DevToolsHitTarget::PerfCaptureFrameButton)
+        );
+        assert_eq!(
+            decode_devtools_key(devtools_perf_refresh_tlsf_key()),
+            Some(DevToolsHitTarget::PerfRefreshTlsfButton)
+        );
+        assert_eq!(
+            decode_devtools_key(devtools_capture_pass_row_key(3)),
+            Some(DevToolsHitTarget::CapturePassRow(3))
+        );
+        assert_eq!(
+            decode_devtools_key(devtools_capture_primitive_row_key(42)),
+            Some(DevToolsHitTarget::CapturePrimitiveRow(42))
+        );
+        assert_eq!(
+            decode_devtools_key(devtools_capture_primitive_jump_key(42)),
+            Some(DevToolsHitTarget::CapturePrimitiveJumpButton(42))
+        );
+        assert!(is_devtools_key(devtools_perf_scroll_key()));
+    }
+
+    #[test]
+    fn performance_panel_actions_and_ephemeral_scroll_contract() {
+        let viewport = Vec2::new(1280.0, 720.0);
+        let mut state = DevToolsState::new();
+        assert_eq!(state.active_panel, DevToolsPanel::Elements);
+        assert_eq!(state.active_perf_view, PerformanceSubView::Timeline);
+
+        state.pick_mode = true;
+        state.apply_action(
+            DevToolsAction::SelectPanel(DevToolsPanel::Performance),
+            viewport,
+        );
+        assert_eq!(state.active_panel, DevToolsPanel::Performance);
+        assert!(!state.pick_mode);
+
+        state.perf_scroll_y = 120.0;
+        state.apply_action(
+            DevToolsAction::SelectPerfSubView(PerformanceSubView::MemoryVram),
+            viewport,
+        );
+        assert_eq!(state.active_perf_view, PerformanceSubView::MemoryVram);
+        assert_eq!(state.perf_scroll_y, 0.0);
+
+        state.apply_action(
+            DevToolsAction::SelectPerfSubView(PerformanceSubView::FrameCapture),
+            viewport,
+        );
+        state.apply_action(DevToolsAction::SelectCapturedPass(1), viewport);
+        assert_eq!(state.selected_capture_pass, Some(1));
+        state.apply_action(DevToolsAction::SelectCapturedPrimitive(7), viewport);
+        assert_eq!(state.selected_capture_primitive, Some(7));
+        // 再次点击同一 Pass 取消筛选。
+        state.apply_action(DevToolsAction::SelectCapturedPass(1), viewport);
+        assert_eq!(state.selected_capture_pass, None);
+
+        state.apply_action(DevToolsAction::JumpToElementByKey(99), viewport);
+        assert_eq!(state.active_panel, DevToolsPanel::Elements);
+        assert_eq!(state.selected_key, Some(99));
+
+        let perf_area = state.perf_scrollable_area(
+            devtools_perf_scroll_key(),
+            Rect::new(0.0, 64.0, 800.0, 600.0),
+            1200.0,
+        );
+        assert_eq!(perf_area.persistence, ScrollPersistence::Ephemeral);
     }
 }

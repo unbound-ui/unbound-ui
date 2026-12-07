@@ -11,6 +11,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphCache, TextEngine, TextStyle};
 use unbound_widgets::ControlState;
 
+use crate::performance::TelemetryConsumer;
 use crate::{
     AppKey, AppRuntime, Application, DevToolsUndockedFrame, DirtyFlags, Inspector, Modifiers,
 };
@@ -40,10 +41,20 @@ impl<A: Application> AppRuntime<A> {
         if policy.is_disabled() && self.inspector.enabled() {
             self.inspector.set_enabled(false);
             self.ctx.devtools_open = false;
+            self.sync_devtools_perf_consumer();
             self.sync_devtools_content_viewport();
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
         }
+    }
+
+    /// 按当前 DevTools 开关与顶层面板同步 `TelemetryConsumer::DevToolsPerf` 消费者状态。
+    pub(super) fn sync_devtools_perf_consumer(&mut self) {
+        let active = self.inspector.enabled()
+            && self.inspector.devtools().active_panel
+                == unbound_widgets::DevToolsPanel::Performance;
+        self.performance
+            .set_consumer_active(TelemetryConsumer::DevToolsPerf, active);
     }
 
     /// 切换检查器 / UI DevTools 面板；返回新状态。若当前策略为 `Disabled`，保持关闭。
@@ -51,6 +62,7 @@ impl<A: Application> AppRuntime<A> {
         if self.devtools_policy.is_disabled() {
             if self.inspector.enabled() {
                 self.inspector.set_enabled(false);
+                self.sync_devtools_perf_consumer();
                 self.sync_devtools_content_viewport();
                 self.force_rebuild = true;
                 self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -60,6 +72,7 @@ impl<A: Application> AppRuntime<A> {
         }
         let enabled = self.inspector.toggle();
         self.ctx.devtools_open = enabled;
+        self.sync_devtools_perf_consumer();
         self.sync_devtools_content_viewport();
         self.force_rebuild = true;
         self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -103,7 +116,9 @@ impl<A: Application> AppRuntime<A> {
         }
         let was_open = self.inspector.enabled();
         self.inspector.set_enabled(true);
+        self.inspector.devtools_mut().active_panel = unbound_widgets::DevToolsPanel::Elements;
         self.ctx.devtools_open = true;
+        self.sync_devtools_perf_consumer();
         let host_pos = self.to_host_pointer(pos);
         self.inspector
             .update(&self.world, self.router.regions(), host_pos);
@@ -477,6 +492,7 @@ impl<A: Application> AppRuntime<A> {
             unbound_widgets::DevToolsAction::Close => {
                 self.inspector.close();
                 self.ctx.devtools_open = false;
+                self.sync_devtools_perf_consumer();
                 needs_layout = true;
             }
             unbound_widgets::DevToolsAction::SetDockSide(side) => {
@@ -565,6 +581,51 @@ impl<A: Application> AppRuntime<A> {
                     viewport,
                 );
                 needs_layout = true;
+            }
+            unbound_widgets::DevToolsAction::SelectPanel(panel) => {
+                self.inspector.devtools_mut().apply_action(
+                    unbound_widgets::DevToolsAction::SelectPanel(panel),
+                    viewport,
+                );
+                self.sync_devtools_perf_consumer();
+                if panel == unbound_widgets::DevToolsPanel::Performance
+                    && self.performance.latest_tlsf_topology().is_none()
+                {
+                    self.performance.request_tlsf_topology();
+                }
+            }
+            unbound_widgets::DevToolsAction::SelectPerfSubView(view) => {
+                self.inspector.devtools_mut().apply_action(
+                    unbound_widgets::DevToolsAction::SelectPerfSubView(view),
+                    viewport,
+                );
+                if view == unbound_widgets::PerformanceSubView::MemoryVram
+                    && self.performance.latest_tlsf_topology().is_none()
+                {
+                    self.performance.request_tlsf_topology();
+                }
+            }
+            unbound_widgets::DevToolsAction::TogglePerfRecording => {
+                let now_ms = self.now_ms() as f64;
+                if self.performance.is_recording() {
+                    let _ = self.performance.stop_recording(now_ms);
+                } else {
+                    self.performance.start_recording(None, now_ms);
+                }
+            }
+            unbound_widgets::DevToolsAction::TriggerFrameCapture => {
+                self.performance.request_frame_capture();
+            }
+            unbound_widgets::DevToolsAction::RefreshTlsfTopology => {
+                self.performance.request_tlsf_topology();
+            }
+            unbound_widgets::DevToolsAction::JumpToElementByKey(node_key) => {
+                self.inspector.devtools_mut().apply_action(
+                    unbound_widgets::DevToolsAction::JumpToElementByKey(node_key),
+                    viewport,
+                );
+                self.inspector.select_node_and_expand(node_key, viewport);
+                self.sync_devtools_perf_consumer();
             }
             other => {
                 self.inspector.devtools_mut().apply_action(other, viewport);
@@ -920,6 +981,70 @@ impl<A: Application> AppRuntime<A> {
                             time_ms: now_ms,
                         });
                     }
+                    changed = true;
+                }
+            }
+            Some(unbound_widgets::DevToolsHitTarget::PanelTab(panel)) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::SelectPanel(panel),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::PerfSubViewTab(view)) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::SelectPerfSubView(view),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::PerfRecordButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::TogglePerfRecording,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::PerfCaptureFrameButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::TriggerFrameCapture,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::PerfRefreshTlsfButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::RefreshTlsfTopology,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::CapturePassRow(pass_idx)) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::SelectCapturedPass(pass_idx),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::CapturePrimitiveRow(prim_idx)) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::SelectCapturedPrimitive(prim_idx),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::CapturePrimitiveJumpButton(prim_idx)) => {
+                let node_key = self
+                    .inspector
+                    .last_snapshot()
+                    .and_then(|snap| snap.frame_capture.as_ref())
+                    .and_then(|fc| fc.primitives.iter().find(|p| p.index == prim_idx))
+                    .and_then(|p| p.node_key);
+                if let Some(node_key) = node_key {
+                    let _ = self.handle_devtools_action(
+                        unbound_widgets::DevToolsAction::JumpToElementByKey(node_key),
+                        viewport,
+                    );
                     changed = true;
                 }
             }
@@ -1836,6 +1961,7 @@ impl<A: Application> AppRuntime<A> {
             unbound_platform::PlatformEvent::CloseRequested => {
                 self.inspector.close();
                 self.ctx.devtools_open = false;
+                self.sync_devtools_perf_consumer();
                 self.sync_devtools_content_viewport();
                 self.force_rebuild = true;
                 self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
@@ -2114,6 +2240,21 @@ fn apply_devtools_wheel_to_state(
     }
 
     let step_y = -delta.y * 44.0;
+    if !step_y.is_finite() {
+        return true;
+    }
+    if devtools.active_panel == unbound_widgets::DevToolsPanel::Performance {
+        if layout.detail_rect.contains_point(pos) {
+            let max_scroll = (detail_content_height - layout.detail_rect.size.y).max(0.0);
+            let cur = if devtools.perf_scroll_y.is_finite() {
+                devtools.perf_scroll_y
+            } else {
+                0.0
+            };
+            devtools.perf_scroll_y = (cur + step_y).clamp(0.0, max_scroll);
+        }
+        return true;
+    }
     if layout.tree_rect.contains_point(pos) {
         let area = devtools.tree_scrollable_area(
             unbound_widgets::devtools_tree_scroll_key(),

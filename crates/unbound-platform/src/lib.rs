@@ -166,7 +166,8 @@ pub use system_accent::{
     read_system_accent_color, read_system_accent_srgb8, system_accent_color,
 };
 pub use telemetry::{
-    HostMemoryTelemetry, parse_proc_meminfo, parse_proc_status_vm_rss, query_host_memory_telemetry,
+    HostMemoryTelemetry, ProcessRamSample, parse_proc_meminfo, parse_proc_status_detailed,
+    parse_proc_status_vm_rss, query_host_memory_telemetry, query_process_ram_detailed,
 };
 pub use tray::{
     DEFAULT_CUSTOM_MENU_TIMEOUT_MS, DEFAULT_HEARTBEAT_TIMEOUT_MS, MockTrayBackend,

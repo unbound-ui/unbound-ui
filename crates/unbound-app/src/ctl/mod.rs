@@ -13,9 +13,12 @@ use serde_json::{Value, json};
 
 use crate::control_plane::ipc::{IpcStream, cleanup_stale_ipc_endpoint, connect_ipc};
 use crate::control_plane::{
-    ClipboardOutcome, ClipboardRequest, ControlStatus, CursorSnapshot, DndInjectSpec,
-    DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, HoverOutcome, HoverRequest,
-    InspectJson, InstanceManifest, KeyOutcome, KeyRequest, NodeSnapshot, ResizeOutcome,
+    ClipboardOutcome, ClipboardRequest, ControlStatus, CursorSnapshot, DevToolsNavigateRequest,
+    DevToolsNavigateResponse, DevToolsPanelTarget, DndInjectSpec, DndIntegrityLevelSpec,
+    DndInterruptSpec, DndPayloadSpec, HoverOutcome, HoverRequest, InspectJson, InstanceManifest,
+    KeyOutcome, KeyRequest, NodeSnapshot, PerfCaptureFrameResponse, PerfDiffAction,
+    PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartResponse,
+    PerfRecordStopResponse, PerfSnapshotResponse, PerformanceSubViewTarget, ResizeOutcome,
     ResizeRequest, TreeSnapshot, WindowSummary, decode_base64, list_active_manifests,
     remove_manifest, resolve_instances_dir, select_manifest_with_path,
 };
@@ -654,6 +657,12 @@ fn execute_ctl_subcommand(
                     );
                 }
             }
+        }
+        "perf" => {
+            execute_perf_subcommand(endpoint, opts, tail)?;
+        }
+        "devtools" => {
+            execute_devtools_subcommand(endpoint, opts, tail)?;
         }
         "repro" => {
             let val = http_call(endpoint, "GET", "/repro", None)?;
@@ -1566,6 +1575,439 @@ fn with_window_query(base: &str, window: Option<&str>) -> String {
     }
 }
 
+fn build_perf_memory_path(window: Option<&str>, buckets: Option<usize>) -> String {
+    let mut params = Vec::new();
+    if let Some(w) = window {
+        let trimmed = w.trim();
+        if !trimmed.is_empty() {
+            params.push(format!("window={trimmed}"));
+        }
+    }
+    if let Some(n) = buckets {
+        params.push(format!("buckets={n}"));
+    }
+    if params.is_empty() {
+        "/perf/memory".to_owned()
+    } else {
+        format!("/perf/memory?{}", params.join("&"))
+    }
+}
+
+fn execute_perf_subcommand(
+    endpoint: &ResolvedEndpoint,
+    opts: &CtlConnectionOptions,
+    tail: &[String],
+) -> Result<(), CtlCallError> {
+    let sub = tail.first().map(String::as_str).unwrap_or("");
+    let flags = tail.get(1..).unwrap_or_default();
+    match sub {
+        "snapshot" => {
+            let path = with_window_query("/perf/snapshot", opts.window.as_deref());
+            let val = http_call(endpoint, "GET", &path, None)?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let snap: PerfSnapshotResponse = serde_json::from_value(val)
+                    .map_err(|e| format!("invalid perf snapshot response: {e}"))?;
+                let gpu_str = snap
+                    .gpu_total_ms
+                    .map_or_else(|| "n/a".to_owned(), |ms| format!("{ms:.2}"));
+                let ram_str = snap
+                    .ram_working_set_bytes
+                    .map_or_else(|| "n/a".to_owned(), |b| b.to_string());
+                println!(
+                    "mode={:?} recording={} fps={:.1} p1_low={:.1} avg_ms={:.2} p95_ms={:.2} gpu_ms={} budget_ms={:.2} dropped={} visible={} draws={} indirect={} ram_bytes={} vram_bytes={}",
+                    snap.telemetry_mode,
+                    snap.is_recording,
+                    snap.fps,
+                    snap.fps_1_percent_low,
+                    snap.avg_work_ms,
+                    snap.p95_work_ms,
+                    gpu_str,
+                    snap.budget_ms,
+                    snap.dropped_frames,
+                    snap.visible_primitives,
+                    snap.recorded_draw_calls,
+                    snap.indirect_draw_runs,
+                    ram_str,
+                    snap.vram_tracked_bytes,
+                );
+            }
+        }
+        "memory" => {
+            let mut buckets: Option<usize> = None;
+            let mut idx = 0;
+            while idx < flags.len() {
+                match flags[idx].as_str() {
+                    "--buckets" => {
+                        let raw = flags
+                            .get(idx + 1)
+                            .ok_or_else(|| "missing value after `--buckets`".to_owned())?;
+                        let parsed = raw
+                            .parse::<usize>()
+                            .map_err(|_| format!("invalid `--buckets` value `{raw}`"))?;
+                        buckets = Some(parsed);
+                        idx += 2;
+                    }
+                    other => {
+                        return Err(CtlCallError::from(format!(
+                            "unknown perf memory flag `{other}` (usage: ctl perf memory [--buckets <N>])"
+                        )));
+                    }
+                }
+            }
+            let path = build_perf_memory_path(opts.window.as_deref(), buckets);
+            let val = http_call(endpoint, "GET", &path, None)?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let mem: PerfMemoryResponse = serde_json::from_value(val)
+                    .map_err(|e| format!("invalid perf memory response: {e}"))?;
+                let ram_str = mem
+                    .ram
+                    .working_set_bytes
+                    .map_or_else(|| "n/a".to_owned(), |b| b.to_string());
+                let tlsf_str = mem.tlsf.as_ref().map_or_else(
+                    || "none".to_owned(),
+                    |t| {
+                        format!(
+                            "gen={} used={}/{} frag={:.3} buckets={}",
+                            t.generation,
+                            t.used_bytes,
+                            t.capacity_bytes,
+                            t.fragmentation_ratio,
+                            t.buckets.len()
+                        )
+                    },
+                );
+                println!(
+                    "ram_working_set={} ram_framework={} vram_tracked={} tlsf=({})",
+                    ram_str,
+                    mem.ram.framework_tracked_total_bytes(),
+                    mem.vram.tracked_total_bytes(),
+                    tlsf_str,
+                );
+            }
+        }
+        "record-start" => {
+            let mut label: Option<String> = None;
+            let mut idx = 0;
+            while idx < flags.len() {
+                match flags[idx].as_str() {
+                    "--label" => {
+                        let raw = flags
+                            .get(idx + 1)
+                            .ok_or_else(|| "missing value after `--label`".to_owned())?;
+                        label = Some(raw.clone());
+                        idx += 2;
+                    }
+                    other => {
+                        return Err(CtlCallError::from(format!(
+                            "unknown perf record-start flag `{other}` (usage: ctl perf record-start [--label <text>])"
+                        )));
+                    }
+                }
+            }
+            let mut body = json!({ "label": label });
+            if let Some(ref w) = opts.window {
+                body["window"] = json!(w);
+            }
+            let val = http_call(endpoint, "POST", "/perf/record/start", Some(&body))?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let resp: PerfRecordStartResponse = serde_json::from_value(val)
+                    .map_err(|e| format!("invalid perf record-start response: {e}"))?;
+                println!(
+                    "recording={} started_at_ms={:.1} label={}",
+                    resp.recording,
+                    resp.started_at_ms,
+                    resp.label.as_deref().unwrap_or("-"),
+                );
+            }
+        }
+        "record-stop" => {
+            let mut body = json!({});
+            if let Some(ref w) = opts.window {
+                body["window"] = json!(w);
+            }
+            let val = http_call(endpoint, "POST", "/perf/record/stop", Some(&body))?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let resp: PerfRecordStopResponse = serde_json::from_value(val)
+                    .map_err(|e| format!("invalid perf record-stop response: {e}"))?;
+                match resp.summary {
+                    Some(s) => println!(
+                        "label={} frames={} active={} dropped={} duration_ms={:.1} avg_fps={:.1} p1_low={:.1} avg_work_ms={:.2} p95_work_ms={:.2}",
+                        s.label.as_deref().unwrap_or("-"),
+                        s.frame_count,
+                        s.active_frame_count,
+                        s.dropped_frame_count,
+                        s.duration_ms,
+                        s.avg_fps,
+                        s.fps_1_percent_low,
+                        s.avg_work_ms,
+                        s.p95_work_ms,
+                    ),
+                    None => println!("not_recording"),
+                }
+            }
+        }
+        "capture-frame" => {
+            let mut body = json!({});
+            if let Some(ref w) = opts.window {
+                body["window"] = json!(w);
+            }
+            let val = http_call(endpoint, "POST", "/perf/capture-frame", Some(&body))?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let resp: PerfCaptureFrameResponse = serde_json::from_value(val)
+                    .map_err(|e| format!("invalid perf capture-frame response: {e}"))?;
+                match resp.capture {
+                    Some(c) => println!(
+                        "frame_id={} viewport={:.0}x{:.0} total={} visible={} culled={} draws={} indirect={} passes={} max_overdraw={}",
+                        c.frame_id,
+                        c.viewport[0],
+                        c.viewport[1],
+                        c.total_primitives,
+                        c.visible_primitives,
+                        c.culled_primitives,
+                        c.recorded_draw_calls,
+                        c.indirect_draw_runs,
+                        c.passes.len(),
+                        c.overdraw.max_overdraw,
+                    ),
+                    None => println!("pending"),
+                }
+            }
+        }
+        "diff" => {
+            let req = parse_perf_diff_args(flags).map_err(CtlCallError::from)?;
+            let mut body = serde_json::to_value(&req)
+                .map_err(|e| format!("serialize perf diff request: {e}"))?;
+            if let Some(ref w) = opts.window {
+                body["window"] = json!(w);
+            }
+            let val = http_call(endpoint, "POST", "/perf/diff", Some(&body))?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let resp: PerfDiffResponse = serde_json::from_value(val)
+                    .map_err(|e| format!("invalid perf diff response: {e}"))?;
+                if let Some(ref saved) = resp.saved_baseline {
+                    println!("saved_baseline={saved}");
+                }
+                if let Some(ref report) = resp.report {
+                    println!(
+                        "baseline={} fps_delta={:+.2} avg_ms_delta={:+.2} p95_ms_delta={:+.2} vram_delta={:+.0}",
+                        report.baseline_name,
+                        report.fps.delta,
+                        report.frame_ms_avg.delta,
+                        report.frame_ms_p95.delta,
+                        report.vram_tracked_bytes.delta,
+                    );
+                } else if resp.saved_baseline.is_none() {
+                    println!("baseline_not_found");
+                }
+            }
+        }
+        _ => {
+            return Err(CtlCallError::from(
+                "usage: ctl perf <snapshot|memory|record-start|record-stop|capture-frame|diff> [flags...]"
+                    .to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn parse_perf_diff_args(args: &[String]) -> Result<PerfDiffRequest, String> {
+    let mut baseline_name = String::new();
+    let mut save_current_as: Option<String> = None;
+    let mut action_kind: Option<String> = None;
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--baseline" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--baseline`".to_owned())?;
+                baseline_name = raw.clone();
+                idx += 2;
+            }
+            "--save" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--save`".to_owned())?;
+                save_current_as = Some(raw.clone());
+                idx += 2;
+            }
+            "--action" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--action`".to_owned())?;
+                action_kind = Some(raw.clone());
+                idx += 2;
+            }
+            other => {
+                return Err(format!(
+                    "unknown perf diff flag `{other}` (usage: ctl perf diff [--baseline <name>] [--save <name>] [--action <save|compare>])"
+                ));
+            }
+        }
+    }
+    let action = match action_kind.as_deref() {
+        Some("save" | "save-baseline" | "saveBaseline") => {
+            let name = save_current_as
+                .take()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| baseline_name.clone());
+            if name.trim().is_empty() {
+                return Err(
+                    "`--action save` requires `--save <name>` or `--baseline <name>`".to_owned(),
+                );
+            }
+            Some(PerfDiffAction::SaveBaseline { name })
+        }
+        Some("compare" | "compare-baseline" | "compareBaseline") => {
+            if baseline_name.trim().is_empty() {
+                return Err("`--action compare` requires `--baseline <name>`".to_owned());
+            }
+            Some(PerfDiffAction::CompareBaseline {
+                name: baseline_name.clone(),
+            })
+        }
+        Some(other) => {
+            return Err(format!(
+                "invalid `--action` value `{other}` (expected `save` or `compare`)"
+            ));
+        }
+        None => None,
+    };
+    if action.is_none() && baseline_name.trim().is_empty() && save_current_as.is_none() {
+        return Err(
+            "usage: ctl perf diff [--baseline <name>] [--save <name>] [--action <save|compare>]"
+                .to_owned(),
+        );
+    }
+    Ok(PerfDiffRequest {
+        baseline_name,
+        save_current_as,
+        action,
+    })
+}
+
+fn execute_devtools_subcommand(
+    endpoint: &ResolvedEndpoint,
+    opts: &CtlConnectionOptions,
+    tail: &[String],
+) -> Result<(), CtlCallError> {
+    let sub = tail.first().map(String::as_str).unwrap_or("");
+    if sub != "navigate" {
+        return Err(CtlCallError::from(
+            "usage: ctl devtools navigate [--open|--close] [--panel <elements|performance>] [--perf-view <timeline|memory-vram|frame-capture>] [--highlight-node <id>] [--highlight-primitive <idx>]"
+                .to_owned(),
+        ));
+    }
+    let flags = tail.get(1..).unwrap_or_default();
+    let req = parse_devtools_navigate_args(flags).map_err(CtlCallError::from)?;
+    let mut body = serde_json::to_value(&req)
+        .map_err(|e| format!("serialize devtools navigate request: {e}"))?;
+    if let Some(ref w) = opts.window {
+        body["window"] = json!(w);
+    }
+    let val = http_call(endpoint, "POST", "/devtools/navigate", Some(&body))?;
+    if opts.json {
+        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+    } else {
+        let resp: DevToolsNavigateResponse = serde_json::from_value(val)
+            .map_err(|e| format!("invalid devtools navigate response: {e}"))?;
+        println!(
+            "open={} panel={:?} perf_view={:?}",
+            resp.open, resp.panel, resp.perf_view,
+        );
+    }
+    Ok(())
+}
+
+fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateRequest, String> {
+    let mut req = DevToolsNavigateRequest::default();
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--open" => {
+                req.open = Some(true);
+                idx += 1;
+            }
+            "--close" => {
+                req.open = Some(false);
+                idx += 1;
+            }
+            "--panel" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--panel`".to_owned())?;
+                req.panel = Some(match raw.to_ascii_lowercase().as_str() {
+                    "elements" => DevToolsPanelTarget::Elements,
+                    "performance" | "perf" => DevToolsPanelTarget::Performance,
+                    _ => {
+                        return Err(format!(
+                            "invalid `--panel` value `{raw}` (expected `elements` or `performance`)"
+                        ));
+                    }
+                });
+                idx += 2;
+            }
+            "--perf-view" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--perf-view`".to_owned())?;
+                req.perf_view = Some(match raw.to_ascii_lowercase().as_str() {
+                    "timeline" => PerformanceSubViewTarget::Timeline,
+                    "memory-vram" | "memory_vram" | "memoryvram" => {
+                        PerformanceSubViewTarget::MemoryVram
+                    }
+                    "frame-capture" | "frame_capture" | "framecapture" => {
+                        PerformanceSubViewTarget::FrameCapture
+                    }
+                    _ => {
+                        return Err(format!(
+                            "invalid `--perf-view` value `{raw}` (expected `timeline`, `memory-vram`, or `frame-capture`)"
+                        ));
+                    }
+                });
+                idx += 2;
+            }
+            "--highlight-node" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--highlight-node`".to_owned())?;
+                let key = raw
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid `--highlight-node` value `{raw}`"))?;
+                req.highlight_node_key = Some(key);
+                idx += 2;
+            }
+            "--highlight-primitive" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--highlight-primitive`".to_owned())?;
+                let prim = raw
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid `--highlight-primitive` value `{raw}`"))?;
+                req.highlight_primitive = Some(prim);
+                idx += 2;
+            }
+            other => {
+                return Err(format!("unknown devtools navigate flag `{other}`"));
+            }
+        }
+    }
+    Ok(req)
+}
+
 fn build_screenshot_path(window: Option<&str>, desktop: bool) -> String {
     let mut params = Vec::new();
     if let Some(w) = window {
@@ -2012,6 +2454,8 @@ fn print_usage() {
          \x20 drag status\n\
          \x20 cmd list | cmd run <command-id>\n\
          \x20 ext <app.method> [json-params]\n\
+         \x20 perf <snapshot|memory|record-start|record-stop|capture-frame|diff> [flags...]\n\
+         \x20 devtools navigate [--open|--close] [--panel <elements|performance>] [--perf-view <timeline|memory-vram|frame-capture>] [--highlight-node <id>] [--highlight-primitive <idx>]\n\
          \x20 screenshot [--desktop] [<out.png>] | repro | mcp"
     );
 }

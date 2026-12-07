@@ -45,10 +45,14 @@ pub use ipc::{
 };
 pub use protocol::{
     ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
-    ControlStatus, CursorSnapshot, DesktopScreenshotResult, DndInjectOutcome, DndInjectSpec,
+    ControlStatus, CursorSnapshot, DesktopScreenshotResult, DevToolsNavigateRequest,
+    DevToolsNavigateResponse, DevToolsPanelTarget, DndInjectOutcome, DndInjectSpec,
     DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, GestureOutcome, GestureRequest,
     HoverOutcome, HoverRequest, InspectDiagnostic, InspectJson, KeyOutcome, KeyRequest,
-    NodeQuerySpec, NodeSnapshot, ReproBundle, ReproStep, ResizeOutcome, ResizeRequest,
+    NodeQuerySpec, NodeSnapshot, PerfCaptureFrameResponse, PerfDiffAction, PerfDiffRequest,
+    PerfDiffResponse, PerfMemoryResponse, PerfRecordStartRequest, PerfRecordStartResponse,
+    PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfBucket, PerfTlsfSummary,
+    PerformanceSubViewTarget, ReproBundle, ReproStep, ResizeOutcome, ResizeRequest,
     ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
     TreeSnapshot, WaitConditionSpec, WindowSummary, WindowTarget, decode_base64, encode_base64,
 };
