@@ -12,13 +12,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use rustc_hash::FxHashSet;
 use showcase::backdrop_compare::{BackdropCompareRun, CompareReport, CompareStep};
 use showcase::cli::{
     self, BackdropCompareOptions, Command, GalleryOptions, ParityDiffOptions, ShotOptions,
 };
 use showcase::frame_plan::{frame_size, needs_rebuild, upload_plan};
-use showcase::runtime_app::GalleryRuntime;
+use showcase::runtime_app::{GalleryRuntime, ShowcaseWindowApp};
 use showcase::shell::GalleryApp;
+use showcase::standalone_demo::{
+    DemoSessionHub, StandaloneDemoApp, StandaloneDemoKind, StandaloneDemoRequest,
+};
 use showcase::state::ThemeMode;
 use showcase::theme;
 use unbound_app::appearance::{
@@ -29,9 +33,9 @@ use unbound_app::appearance::{
 use raw_window_handle::HasDisplayHandle;
 use unbound_app::ThemeTransitionDriver;
 use unbound_app::{
-    AppKey, AppRuntime, CloseAction, DirtyFlags, Modifiers as AppModifiers,
-    WindowCommand as RuntimeWindowCommand, WindowResidencyState, decide_window_close,
-    should_exit_windowless,
+    AppKey, AppRuntime, CloseAction, DirtyFlags, Locale, Modifiers as AppModifiers,
+    MultiWindowConfig, WindowCommand as RuntimeWindowCommand, WindowResidencyState,
+    decide_window_close, run_multi_window_with_config, should_exit_windowless,
 };
 use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
 use unbound_gpu::data::PassLayer;
@@ -59,22 +63,6 @@ const TITLE: &str = "Unbound UI Gallery";
 
 /// 等待 swapchain 图像的超时时间（纳秒）。
 const ACQUIRE_TIMEOUT_NS: u64 = 1_000_000_000;
-
-/// 单个辅助窗口：拥有独立的 surface、swapchain 与上传代次。
-///
-/// 设备、渲染器、管线与字形图集均与主窗口共享；仅呈现链（presentation chain）按窗口独立。
-///
-struct ExtraWindow {
-    id: NativeWindowId,
-    surface: Surface,
-    swapchain: Swapchain,
-    swapchain_dirty: bool,
-    /// 上次请求重建 swapchain 时的尺寸。
-    ///
-    /// 呈现链的实际范围由驱动返回，可能与请求不同；两者绝不互相比较。
-    ///
-    committed_request: (u32, u32),
-}
 
 /// 应用状态。
 struct Showcase {
@@ -138,10 +126,6 @@ struct Showcase {
     primary: Option<NativeWindowId>,
     /// 主窗口自定义边框命中指标（驱动 Win32 `WM_NCHITTEST` 四边/四角缩放与 Win11 贴靠布局）。
     frame_metrics: Option<Arc<FrameHitMetrics>>,
-    /// 辅助窗口及其呈现链。
-    extras: Vec<ExtraWindow>,
-    /// 由 `Ctrl+N` 置位；平台层在下一帧打开新窗口。
-    new_window_requested: bool,
     /// 无人值守的原生/自绘后景对照运行；`None` 表示普通交互模式。
     compare: Option<BackdropCompareRun>,
     /// 窗口外观意图账本：跟踪意图并按「已下发值」逐帧去重输出增量写入。
@@ -196,8 +180,6 @@ impl Showcase {
             composite_alpha: CompositeAlphaMode::Opaque,
             primary: None,
             frame_metrics: None,
-            extras: Vec::new(),
-            new_window_requested: false,
             compare: None,
             appearance: WindowAppearance::new(),
             residency: WindowResidencyState::new(),
@@ -213,16 +195,11 @@ impl Showcase {
     }
 
     fn destroy_vulkan(&mut self) {
-        let extras = core::mem::take(&mut self.extras);
         let swapchain = self.swapchain.take();
         let surface = self.surface.take();
         self.atlases = None;
         if let Some(renderer) = self.renderer.take() {
             renderer.gpu.wait_idle();
-            for extra in extras {
-                extra.swapchain.destroy(&renderer.gpu);
-                extra.surface.destroy(&renderer.gpu);
-            }
             if let Some(swapchain) = swapchain {
                 swapchain.destroy(&renderer.gpu);
             }
@@ -302,7 +279,7 @@ impl Showcase {
 
     /// 根据当前声明式关闭策略裁决关闭请求：命中 `HideToTray` 且存在存活托盘时隐藏进入 0 FPS 休眠。
     fn handle_close_request(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
-        let visible_count = usize::from(self.residency.is_visible()) + self.extras.len();
+        let visible_count = usize::from(self.residency.is_visible());
         match decide_window_close(
             self.app.window_close_policy(),
             visible_count,
@@ -362,7 +339,7 @@ impl Showcase {
             state.pacer.request_immediate(Instant::now());
         }
         if should_exit_windowless(
-            usize::from(self.residency.is_visible()) + self.extras.len(),
+            usize::from(self.residency.is_visible()),
             self.app.has_live_tray(),
         ) {
             return Flow::Exit;
@@ -959,75 +936,10 @@ impl PlatformApp for Showcase {
         self.last_frame = Instant::now();
     }
 
-    fn window_created(&mut self, _state: &mut PlatformState, window: &NativeWindow) {
-        let Some(renderer) = &self.renderer else {
-            return;
-        };
-        let surface = match window.create_vulkan_surface(&renderer.gpu) {
-            Ok(surface) => surface,
-            Err(error) => {
-                eprintln!(
-                    "could not create a surface for the secondary window:\n{}",
-                    error.diagnostic_report()
-                );
-                return;
-            }
-        };
-        let size = window.inner_size();
-        let (width, height) = (size.width.max(1), size.height.max(1));
-        let present =
-            PresentConfig::from_capabilities(&renderer.gpu.enabled_device_extensions, false);
-        let swapchain = match Swapchain::new(&renderer.gpu, &surface, width, height, &present) {
-            Ok(swapchain) => swapchain,
-            Err(error) => {
-                eprintln!(
-                    "could not create a swapchain for the secondary window:\n{}",
-                    error.diagnostic_report()
-                );
-                surface.destroy(&renderer.gpu);
-                return;
-            }
-        };
-        self.extras.push(ExtraWindow {
-            id: window.id(),
-            surface,
-            swapchain,
-            swapchain_dirty: false,
-            committed_request: (width, height),
-        });
-    }
-
     fn window_closing(&mut self, window: &NativeWindow) {
         if Some(window.id()) == self.primary {
             self.destroy_vulkan();
-            return;
         }
-        if let Some(pos) = self.extras.iter().position(|extra| extra.id == window.id()) {
-            let extra = self.extras.remove(pos);
-            if let Some(renderer) = &self.renderer {
-                renderer.gpu.wait_idle();
-                extra.swapchain.destroy(&renderer.gpu);
-                extra.surface.destroy(&renderer.gpu);
-            }
-        }
-    }
-
-    fn take_window_request(&mut self) -> Option<WindowConfig> {
-        if !self.new_window_requested {
-            return None;
-        }
-        self.new_window_requested = false;
-        Some(WindowConfig {
-            title: "Unbound UI Gallery — Second Window".to_string(),
-            width: 960,
-            height: 640,
-            resizable: true,
-            decorations: false,
-            min_width: 640,
-            min_height: 480,
-            visible: true,
-            ..Default::default()
-        })
     }
 
     fn next_wake(&self) -> Option<Instant> {
@@ -1046,14 +958,7 @@ impl PlatformApp for Showcase {
         window: &NativeWindow,
         event: PlatformEvent,
     ) -> Flow {
-        // 辅助窗口呈现同一应用；其输入尚未路由，因此仅呈现链响应缩放变化。
-        //
         if Some(window.id()) != self.primary {
-            if matches!(event, PlatformEvent::RecreateSwapchain(_)) {
-                if let Some(extra) = self.extras.iter_mut().find(|extra| extra.id == window.id()) {
-                    extra.swapchain_dirty = true;
-                }
-            }
             return Flow::Continue;
         }
         self.sync_window_size(window);
@@ -1092,15 +997,6 @@ impl PlatformApp for Showcase {
                 repeat,
                 ..
             } => {
-                // Ctrl+N 打开第二个窗口：在同一设备上创建真实的第二个 surface 和 swapchain。
-                //
-                if !repeat
-                    && self.modifiers.control
-                    && matches!(&key, PlatformKey::Character(text) if text.eq_ignore_ascii_case("n"))
-                {
-                    self.new_window_requested = true;
-                    state.pacer.request_immediate(Instant::now());
-                }
                 // 当 IME 持有文本时，平台还会把组合字符作为按键上报。
                 // 若两边都转发，每个字母都会被插入两次（"nihao" → "nniihhaaoo"）。
                 //
@@ -1228,11 +1124,29 @@ impl PlatformApp for Showcase {
                 }
             }
             PlatformEvent::ThemeChanged { dark } => {
-                // 跟随 OS 偏好并同步更新原生托盘暗色菜单外观；在下一次 OS 变更前，应用内切换仍优先。
-                //
-                let kind = theme::kind(dark);
-                let _ = self.app.set_theme(kind);
-                self.last_tray_theme = Some(kind);
+                // 记录最新 OS 深浅色偏好；仅当当前处于 `ThemePreference::System` 时自动跟随操作系统切换。
+                self.shell_mut().state.system_dark = dark;
+                if self.shell().state.settings_state.appearance.theme
+                    == unbound_theme::ThemePreference::System
+                {
+                    let kind = theme::kind(dark);
+                    let _ = self.app.set_theme(kind);
+                    self.last_tray_theme = Some(kind);
+                }
+                self.app.invalidate();
+            }
+            PlatformEvent::SystemAccentChanged { color } => {
+                self.shell_mut().state.system_accent = Some(unbound_math::Color::from_srgb8(
+                    color[0], color[1], color[2], color[3],
+                ));
+                self.app.invalidate();
+            }
+            PlatformEvent::TransparencyChanged { enabled } => {
+                self.shell_mut()
+                    .state
+                    .settings_state
+                    .appearance
+                    .transparency_enabled = enabled;
                 self.app.invalidate();
             }
             PlatformEvent::FileHover(path) => {
@@ -1339,157 +1253,9 @@ impl Drop for Showcase {
 }
 
 impl Showcase {
-    /// 重建辅助窗口的呈现链。
-    fn recreate_extra_swapchain(&mut self, index: usize, width: u32, height: u32) -> bool {
-        let Some(renderer) = &mut self.renderer else {
-            return false;
-        };
-        let Some(extra) = self.extras.get_mut(index) else {
-            return false;
-        };
-        let present =
-            PresentConfig::from_capabilities(&renderer.gpu.enabled_device_extensions, false);
-        if let Err(error) =
-            extra
-                .swapchain
-                .recreate(&renderer.gpu, &extra.surface, width, height, &present)
-        {
-            eprintln!("could not rebuild the secondary swapchain: {error}");
-            return false;
-        }
-        // 呈现链现在对此次请求负责。其*实际*范围仍可能与之不同——
-        // 驱动会将其钳制到自身限制——绝不能把这种差异误判为新请求。
-        //
-        extra.committed_request = (width, height);
-        let (actual_w, actual_h) = extra.swapchain.extent();
-        if let Err(error) = renderer.ensure_depth_size(actual_w, actual_h) {
-            eprintln!("could not resize the shared depth buffer: {error}");
-            return false;
-        }
-        true
-    }
-
-    /// 渲染单个辅助窗口。
-    ///
-    /// 该窗口与主窗口共享设备和渲染器，但拥有独立的 surface、swapchain 与节奏控制。
-    /// 绘制前应用会按此窗口的逻辑视口重新布局，使同一套 UI 按各自尺寸填满两个窗口。
-    ///
-    ///
-    fn frame_secondary(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
-        if state.pacer.is_suspended() {
-            return Flow::Continue;
-        }
-        let Some(index) = self.extras.iter().position(|extra| extra.id == window.id()) else {
-            return Flow::Continue;
-        };
-        let size = window.inner_size();
-        let requested = (size.width.max(1), size.height.max(1));
-        // 重建判据比较两个*请求*尺寸：窗口当前请求与上次构建呈现链时的请求。
-        // 呈现链的实际范围由驱动返回，可能相差一像素——
-        // 若比较两者会导致每帧都重建且永不收敛。
-        //
-        //
-        let dirty = self.extras[index].swapchain_dirty;
-        if needs_rebuild(requested, self.extras[index].committed_request, dirty) {
-            self.extras[index].swapchain_dirty = false;
-            if !self.recreate_extra_swapchain(index, requested.0, requested.1) {
-                self.extras[index].swapchain_dirty = true;
-                return Flow::Continue;
-            }
-        }
-        if !state.pacer.should_render(Instant::now()) {
-            return Flow::Continue;
-        }
-
-        // 为此窗口布局共享应用并重建。视口遵循已提交范围——
-        // 即帧实际绘制的尺寸——因此布局与相机绝不会描述两幅不同的画面。
-        //
-        //
-        let scale = (window.scale_factor() as f32 * self.shell().state.zoom()).clamp(0.5, 4.0);
-        self.shell_mut().set_effective_scale(scale);
-        let (chain_w, chain_h) = self.extras[index].swapchain.extent();
-        let presented = frame_size((chain_w, chain_h), scale);
-        self.app
-            .resize(Vec2::new(presented.logical.0, presented.logical.1));
-        let report = self.app.frame(0.0);
-        self.upload_asset_textures(&report.atlas_uploads);
-        let demo_uploads = self.shell_mut().state.demo.take_asset_uploads();
-        self.upload_asset_textures(&demo_uploads);
-        self.upload_glyphs();
-        self.write_theme_if_needed();
-
-        // 次级窗口始终使用不透明交换链，不参与后景模式：
-        // 渲染前临时恢复不透明清屏，结束后还原主窗口的透明度设置。
-        let primary_clear_alpha = self.shell().state.backdrop_plan.clear_alpha;
-        let Some(renderer) = &mut self.renderer else {
-            return Flow::Continue;
-        };
-        let extra = &mut self.extras[index];
-        if let Err(error) = renderer.wait_for_previous_frame() {
-            eprintln!("waiting for the previous frame failed: {error}");
-            return Flow::Continue;
-        }
-        let image = match extra.swapchain.acquire_outcome(ACQUIRE_TIMEOUT_NS) {
-            Ok(AcquireOutcome::Ready { image, suboptimal }) => {
-                if suboptimal {
-                    extra.swapchain_dirty = true;
-                }
-                image
-            }
-            Ok(AcquireOutcome::OutOfDate) => {
-                extra.swapchain_dirty = true;
-                return Flow::Continue;
-            }
-            Err(error) => {
-                eprintln!("could not acquire a secondary swapchain image: {error}");
-                return Flow::Continue;
-            }
-        };
-        let (actual_w, actual_h) = extra.swapchain.extent();
-        self.scene_generation = self.scene_generation.wrapping_add(1);
-        let camera = Camera::ui((actual_w as f32, actual_h as f32), scale);
-        self.app.application_mut().shell_mut().scene.camera = camera;
-        // 两个窗口共享缓冲池，因此每次绘制都使用全新代次全量上传整个场景，
-        // 而非修补属于另一个窗口的基准。
-        //
-        let runtime_scene = self.app.scene();
-        let scene = SceneUpload {
-            primitives: &runtime_scene.primitives,
-            transforms: &runtime_scene.transforms,
-            clips: &runtime_scene.clips,
-            payloads: &runtime_scene.payloads,
-            generation: self.scene_generation,
-            camera,
-            key_prefix: (PassLayer::Ui as u64) << 56,
-            dirty_ranges: &[],
-            aux_changed: false,
-            backdrops: &[],
-            canvas_camera: None,
-            canvas_primitive_count: 0,
-        };
-        renderer.set_clear_alpha(1.0);
-        let render_result = renderer.render_into_swapchain(&scene, &image, actual_w, actual_h);
-        renderer.set_clear_alpha(primary_clear_alpha);
-        if let Err(error) = render_result {
-            eprintln!("secondary render failed: {error}");
-            return Flow::Continue;
-        }
-        let finished = image.render_finished;
-        match extra
-            .swapchain
-            .present_outcome(&renderer.gpu, image.index, finished)
-        {
-            Ok(PresentOutcome::Optimal) => {}
-            Ok(PresentOutcome::Recreate) => extra.swapchain_dirty = true,
-            Err(error) => eprintln!("secondary present failed: {error}"),
-        }
-        state.pacer.on_present(Instant::now());
-        Flow::Continue
-    }
-
     fn frame_impl(&mut self, state: &mut PlatformState, window: &NativeWindow) -> Flow {
         if Some(window.id()) != self.primary {
-            return self.frame_secondary(state, window);
+            return Flow::Continue;
         }
         // 在 0 FPS 渲染休眠短路之前始终排空托管托盘事件、上报主线程心跳并执行防僵尸检查。
         if self.drain_tray_and_runtime_commands(state, window) == Flow::Exit {
@@ -1595,10 +1361,6 @@ impl Showcase {
         let raw_dt = now.saturating_duration_since(self.last_frame).as_secs_f32();
         let dt = raw_dt.min(0.1);
         self.last_frame = now;
-        // 当同一渲染器上存在第二个窗口时，每个窗口都会按自身视口重建并全量上传场景：
-        // 共享实例池一次只能保存一个修补基准。
-        //
-        let multi = !self.extras.is_empty();
         // 运行时按钳制步长推进动画、按真实时钟推进 `TimerQueue`，重建场景并返回本帧上传计划。
         //
         let dirty = self.app.tick_with_clock(dt, raw_dt);
@@ -1677,15 +1439,7 @@ impl Showcase {
         //
         let camera = Camera::ui((width as f32, height as f32), scale);
         self.app.application_mut().shell_mut().scene.camera = camera;
-        let (generation, dirty_ranges): (u64, &[(u32, u32)]) = if multi {
-            // 两个窗口共享实例池，因此每次绘制都在*全新*代次下全量上传整个场景，
-            // 而非修补属于另一个窗口的基准。每次绘制代次都会递增，确保两个窗口绝不会声索同一代次。
-            //
-            //
-            (self.scene_generation.wrapping_add(1), &[])
-        } else {
-            (plan.generation, plan.ranges)
-        };
+        let (generation, dirty_ranges): (u64, &[(u32, u32)]) = (plan.generation, plan.ranges);
         self.scene_generation = generation;
         let active_theme = self.app.context().theme;
         let active_palette = self.app.active_palette();
@@ -2031,16 +1785,61 @@ fn run_gallery(options: GalleryOptions) {
         }
         return;
     }
-    let mut app = Showcase::new();
-    if let Some(name) = options.page.as_deref() {
+    let hub = DemoSessionHub::new();
+
+    if let Some(slug) = options.demo.as_deref() {
+        let Some(kind) = StandaloneDemoKind::from_slug(slug) else {
+            eprintln!(
+                "unknown demo: {slug} (supported: multi-window, workbench, docking, window-chrome)"
+            );
+            std::process::exit(2);
+        };
+        let primary_config = kind.default_window_config(Locale::EnUs);
+        let mut initialized_windows = FxHashSet::default();
+        let mw_config = MultiWindowConfig::new(primary_config).with_on_before_render(
+            move |window_id, runtime: &mut AppRuntime<ShowcaseWindowApp>| {
+                if initialized_windows.insert(window_id) {
+                    // 物理隔离运行时字形缓存到高位图集层（8..），避免与自持字形缓存（0..8）槽位冲突。
+                    runtime.set_glyph_base_layer(8);
+                }
+                DirtyFlags::NONE
+            },
+        );
+        let mut primary_created = false;
+        let factory_hub = Arc::clone(&hub);
+        if let Err(error) = run_multi_window_with_config(
+            mw_config,
+            move |_id: unbound_platform::WindowId, _cfg: &WindowConfig| {
+                let req = if !primary_created {
+                    primary_created = true;
+                    StandaloneDemoRequest::new(kind, Locale::EnUs, false)
+                } else {
+                    factory_hub
+                        .pop_launch()
+                        .unwrap_or_else(|| StandaloneDemoRequest::new(kind, Locale::EnUs, false))
+                };
+                ShowcaseWindowApp::Standalone(Box::new(StandaloneDemoApp::from_request(
+                    req,
+                    Arc::clone(&factory_hub),
+                )))
+            },
+        ) {
+            eprintln!("the multi-window demo event loop failed: {error}");
+        }
+        return;
+    }
+
+    let initial_page = if let Some(name) = options.page.as_deref() {
         let Some(page) = page_by_name(name) else {
             eprintln!("unknown page: {name}");
             std::process::exit(2);
         };
-        app.shell_mut().state.active_page = page;
-    }
+        Some(page)
+    } else {
+        None
+    };
 
-    let config = WindowConfig {
+    let primary_config = WindowConfig {
         title: TITLE.to_string(),
         width: 1440,
         height: 900,
@@ -2051,12 +1850,53 @@ fn run_gallery(options: GalleryOptions) {
         visible: true,
         ..Default::default()
     };
-    let Ok(window) = PlatformWindow::new(&config) else {
-        eprintln!("could not create the window");
-        return;
-    };
-    if let Err(error) = window.run(app) {
-        eprintln!("the event loop failed: {error}");
+    let mut initialized_windows = FxHashSet::default();
+    let mw_config = MultiWindowConfig::new(primary_config).with_on_before_render(
+        move |window_id, runtime: &mut AppRuntime<ShowcaseWindowApp>| {
+            if initialized_windows.insert(window_id) {
+                // 物理隔离运行时字形缓存到高位图集层（8..），避免与展厅/独立演示自持字形缓存（0..8）冲突。
+                runtime.set_glyph_base_layer(8);
+                let backend_name = runtime.tray_host().backend_name().to_owned();
+                if let ShowcaseWindowApp::Gallery(app) = runtime.application_mut() {
+                    app.state.tray.backend_name = backend_name;
+                }
+            }
+            DirtyFlags::NONE
+        },
+    );
+
+    let mut primary_created = false;
+    let factory_hub = Arc::clone(&hub);
+    if let Err(error) = run_multi_window_with_config(
+        mw_config,
+        move |_id: unbound_platform::WindowId, _cfg: &WindowConfig| {
+            if !primary_created {
+                primary_created = true;
+                let mut app = GalleryRuntime::new();
+                if let Some(restored) =
+                    showcase::pages::text_render::TextRenderPageState::try_restore()
+                {
+                    app.state.text_render = restored;
+                }
+                if let Some(page) = initial_page {
+                    app.state.active_page = page;
+                }
+                app.set_external_diff(true);
+                app.arm_tray_rescue_force_exit(true);
+                app.set_demo_hub(Arc::clone(&factory_hub));
+                ShowcaseWindowApp::Gallery(Box::new(app))
+            } else {
+                let req = factory_hub.pop_launch().unwrap_or_else(|| {
+                    StandaloneDemoRequest::new(StandaloneDemoKind::MultiWindow, Locale::EnUs, false)
+                });
+                ShowcaseWindowApp::Standalone(Box::new(StandaloneDemoApp::from_request(
+                    req,
+                    Arc::clone(&factory_hub),
+                )))
+            }
+        },
+    ) {
+        eprintln!("the multi-window event loop failed: {error}");
     }
 }
 
@@ -2259,6 +2099,9 @@ mod tests {
     #[test]
     fn every_page_has_examples_and_unique_metadata() {
         for page in PageId::ALL {
+            if page == PageId::Settings {
+                continue;
+            }
             let examples = page.examples();
             assert!(!examples.is_empty(), "{page:?} has no examples");
             for example in examples {

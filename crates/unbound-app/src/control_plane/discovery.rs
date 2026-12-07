@@ -21,8 +21,12 @@ pub struct InstanceManifest {
     pub app_name: String,
     /// 可执行文件路径。
     pub executable: String,
-    /// 回环监听地址（`127.0.0.1:<port>`）。
+    /// 回环 TCP 监听地址（`127.0.0.1:<port>`；纯本地 IPC 模式下为空串）。
+    #[serde(default)]
     pub addr: String,
+    /// 本地无端口 IPC 端点（Unix `.sock` 路径或 Windows `\\.\pipe\...`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipc_endpoint: Option<String>,
     /// Bearer 鉴权令牌（仅当前用户可读；若启用 `--no-auth` 则为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
@@ -250,8 +254,19 @@ pub fn list_active_manifests(
         let Ok(manifest) = serde_json::from_slice::<InstanceManifest>(&bytes) else {
             continue;
         };
-        if !is_pid_alive(manifest.pid) || !is_endpoint_reachable(&manifest.addr) {
+        let reachable = match manifest
+            .ipc_endpoint
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            Some(ipc) => super::ipc::is_ipc_endpoint_reachable(ipc),
+            None => is_endpoint_reachable(&manifest.addr),
+        };
+        if !is_pid_alive(manifest.pid) || !reachable {
             let _ = fs::remove_file(&path);
+            if let Some(ref ipc) = manifest.ipc_endpoint {
+                super::ipc::cleanup_stale_ipc_endpoint(ipc);
+            }
             continue;
         }
         if let Some(filter) = app_filter {

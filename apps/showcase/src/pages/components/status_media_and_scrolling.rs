@@ -2,6 +2,7 @@
 //! lang-allow: bilingual showcase labels and widget API snippets
 
 use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_input::HitRegion;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::primitive::{glyphs as push_glyphs, outlined, surface};
@@ -1445,7 +1446,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             emit_refresh_container(node, &desc, state, &mut glyphs)
         }
         WidgetCatalogId::AnnotatedScrollBar => {
-            let thumb = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
+            let thumb = ctx
+                .state
+                .sandbox
+                .slider_values
+                .get(&(id as u8))
+                .copied()
+                .map_or_else(
+                    || (ctx.knob(0) / 100.0).clamp(0.0, 1.0),
+                    |v| (v / 100.0).clamp(0.0, 1.0),
+                );
             let show_preview = ctx.knob_on(1);
             let disabled = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, disabled, false);
@@ -1538,7 +1548,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                         &mut out.primitives,
                         &mut out.payloads,
                     );
+                    out.sub_hits
+                        .push(HitRegion::new(ctx.part(10 + i as u16), 0, 0, row_r));
                 }
+            }
+            if out.hit.is_none() {
+                out.hit = Some(HitRegion::new(node, 0, 0, as_r));
             }
             out
         }
@@ -1717,7 +1732,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             out
         }
         WidgetCatalogId::ScrollViewer => {
-            let ratio = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
+            let ratio = ctx
+                .state
+                .sandbox
+                .slider_values
+                .get(&(id as u8))
+                .copied()
+                .map_or_else(
+                    || (ctx.knob(0) / 100.0).clamp(0.0, 1.0),
+                    |v| (v / 100.0).clamp(0.0, 1.0),
+                );
             let disabled = ctx.knob_on(1);
             let state = ctx.canvas.control_state(node, disabled, false);
             let items = vec![
@@ -1755,8 +1779,24 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             } else {
                 MediaTransportLayout::Compact
             };
-            let playing = ctx.knob_on(1);
-            let position = (ctx.knob(2) / 100.0).clamp(0.0, 1.0);
+            let playing = ctx
+                .state
+                .sandbox
+                .toggles
+                .get(&(id as u8))
+                .copied()
+                .unwrap_or_else(|| ctx.knob_on(1));
+            let muted = ctx.state.sandbox.get_selected(id) % 2 == 1;
+            let position = ctx
+                .state
+                .sandbox
+                .slider_values
+                .get(&(id as u8))
+                .copied()
+                .map_or_else(
+                    || (ctx.knob(2) / 100.0).clamp(0.0, 1.0),
+                    |v| (v / 100.0).clamp(0.0, 1.0),
+                );
             let buffered = (ctx.knob(3) / 100.0).clamp(0.0, 1.0);
             let disabled = ctx.knob_on(4);
             let state = ctx.canvas.control_state(node, disabled, false);
@@ -1776,6 +1816,9 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .with_buffered_ratio(buffered);
             let mut mtc_state = MediaTransportControlsState::new(120.0);
             mtc_state.playing = playing;
+            if muted {
+                mtc_state.toggle_mute();
+            }
             mtc_state
                 .progress
                 .set_position_seconds(f64::from(120.0 * position));
@@ -1806,14 +1849,65 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             emit_media_transport_controls(node, &desc, &mtc_state, state, &text_glyphs)
         }
         WidgetCatalogId::MediaPlayerElement => {
-            let progress = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
+            let playing = ctx.state.sandbox.get_toggle(id);
+            let progress = ctx
+                .state
+                .sandbox
+                .slider_values
+                .get(&(id as u8))
+                .copied()
+                .map_or_else(
+                    || (ctx.knob(0) / 100.0).clamp(0.0, 1.0),
+                    |v| (v / 100.0).clamp(0.0, 1.0),
+                );
             let disabled = ctx.knob_on(1);
-            let state = ctx.canvas.control_state(node, disabled, false);
-            let desc = MediaPlayerElementDesc::new(stage, "Big Buck Bunny — 4K HDR Preview")
-                .with_progress(progress);
-            emit_media_player_element_with_shaper(node, &desc, state, |t, p, s| {
+            let state = ctx.canvas.control_state(node, disabled, playing);
+            let title = if playing {
+                "Playing · Big Buck Bunny — 4K HDR"
+            } else {
+                "Paused · Big Buck Bunny — 4K HDR"
+            };
+            let desc = MediaPlayerElementDesc::new(stage, title).with_progress(progress);
+            let mut out = emit_media_player_element_with_shaper(node, &desc, state, |t, p, s| {
                 ctx.canvas.shape(t, p, s)
-            })
+            });
+            // 在画面右上角叠加播放态徽章反馈。
+            let badge_r = Rect::new(stage.max().x - 86.0, stage.origin.y + 12.0, 74.0, 22.0);
+            if badge_r.origin.x > stage.origin.x + 12.0 && badge_r.max().y < stage.max().y - 12.0 {
+                out.primitives.push(outlined(
+                    badge_r,
+                    11.0,
+                    if playing {
+                        Token::PRIMARY
+                    } else {
+                        Token::SURFACE_RAISED
+                    },
+                    Token::CARD_BORDER,
+                    1.0,
+                    0.0,
+                    24,
+                ));
+                let badge_label = if playing { "Playing" } else { "Paused" };
+                let (bg_g, _) = ctx.canvas.layout_text(
+                    badge_label,
+                    badge_r,
+                    10.5,
+                    AlignX::Center,
+                    AlignY::Center,
+                );
+                push_glyphs(
+                    &bg_g,
+                    if playing {
+                        Token::ON_PRIMARY
+                    } else {
+                        Token::TEXT_PRIMARY
+                    },
+                    25,
+                    &mut out.primitives,
+                    &mut out.payloads,
+                );
+            }
+            out
         }
         WidgetCatalogId::AnimatedIcon => {
             let progress = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
@@ -1903,12 +1997,27 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             })
         }
         WidgetCatalogId::MapControl => {
-            let pin_x = (ctx.knob(0) / 100.0).clamp(0.0, 1.0);
-            let pin_y = (ctx.knob(1) / 100.0).clamp(0.0, 1.0);
+            let landmarks = [
+                ("Taipei 101", 0.52_f32, 0.48_f32),
+                ("Tokyo Tower", 0.72_f32, 0.34_f32),
+                ("Golden Gate", 0.24_f32, 0.40_f32),
+                ("Eiffel Tower", 0.44_f32, 0.28_f32),
+            ];
+            let zoom_levels = [12_u32, 14, 16, 18];
+            let (name, pin_x, pin_y) =
+                match ctx.state.sandbox.selected_indices.get(&(id as u8)).copied() {
+                    Some(idx) => landmarks[idx % landmarks.len()],
+                    None => (
+                        "Taipei 101",
+                        (ctx.knob(0) / 100.0).clamp(0.0, 1.0),
+                        (ctx.knob(1) / 100.0).clamp(0.0, 1.0),
+                    ),
+                };
+            let zoom = zoom_levels[ctx.state.sandbox.get_clicks(id) as usize % zoom_levels.len()];
             let disabled = ctx.knob_on(2);
             let state = ctx.canvas.control_state(node, disabled, false);
             let loc = format!(
-                "Taipei 101 · Pin ({:.0}%, {:.0}%)",
+                "{name} · Zoom {zoom}x · Pin ({:.0}%, {:.0}%)",
                 pin_x * 100.0,
                 pin_y * 100.0
             );

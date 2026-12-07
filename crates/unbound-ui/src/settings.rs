@@ -1,0 +1,1834 @@
+//! `unbound-ui` 门面层模块化设置封装、开箱即用画布视图与可选 JSON 持久化适配器。
+//!
+//! 严格遵循 ADR-0062 分层红线：
+//! - 核心引擎与声明式渲染器（`unbound-app::settings_system`）保持纯内存、零磁盘 I/O；
+//! - 本模块在门面层提供完全可选的 [`JsonSettingsStore`] 文件持久化适配器（原子临时文件替换，
+//!   缺失或损坏时安全回退默认配置，绝不 panic）；
+//! - 提供面向 `UnboundApp` + `UiCanvas` + `NavigationShell` 应用的 [`SettingsCanvasView`]，
+//!   支持开箱即用的 Win11 左侧导航、全局搜索、实时预览卡与五大内置模块交互。
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use unbound_gpu::data::{
+    BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+};
+use unbound_icons::{FluentIcon, IconSource};
+use unbound_math::{Color, Rect, Vec2};
+use unbound_theme::{MAX_APP_ZOOM, MIN_APP_ZOOM, ThemeKind, Token, step_ui_scale, typography};
+use unbound_widgets::primitive::{instance, outlined};
+use unbound_widgets::{
+    ButtonDesc, ButtonSize, ButtonVariant, ColorSwatchDesc, PointerPhase, SwitchDesc, WidgetOutput,
+    emit_color_swatch,
+};
+
+pub use unbound_app::i18n::Locale;
+pub use unbound_app::settings_system::{
+    ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, BG_OPACITY_PRESETS, BG_SCRIM_PRESETS,
+    BackdropPreferenceKind, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY,
+    DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LOCALE_TAG,
+    DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, DisplaySettings,
+    FONT_SCALE_PRESETS, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
+    MONO_FONT_PRESETS, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SETTINGS_ACCENT_HEX_INPUT_KEY,
+    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SLIDESHOW_INTERVAL_PRESETS,
+    SettingsActionDecoder, SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor,
+    SettingsModuleId, SettingsRegistry, SettingsRenderHooks, SettingsSearchHit,
+    SettingsSearchIndex, SettingsState, SettingsStrings, SettingsViewConfig, SettingsViewState,
+    UI_FONT_PRESETS, UI_SCALE_PRESETS, apply_event, decode_action_key, encode_action_key,
+    format_hex_rgb, parse_hex_rgb, render_settings_view,
+};
+pub use unbound_theme::{
+    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, FontSettings, MotionSettings,
+    ReducedMotionMode, ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
+    compute_readability_scrim,
+};
+pub use unbound_widgets::{
+    SettingsPreviewCardDesc, ThemeModeToggleDesc, emit_settings_preview_card,
+    emit_theme_mode_toggle,
+};
+
+use crate::canvas::UiCanvas;
+use crate::layout::WidgetRouter;
+
+/// 可选 JSON 文件设置持久化适配器（仅存在于 `unbound-ui` 门面层，零强制 I/O）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JsonSettingsStore {
+    path: PathBuf,
+}
+
+impl JsonSettingsStore {
+    /// 基于目标配置文件路径创建持久化适配器。
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// 返回当前绑定的配置文件路径。
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// 从磁盘读取并反序列化 [`SettingsState`]；若文件不存在、无法读取或 JSON 损坏，
+    /// 安全回退至 [`SettingsState::default`]，绝不 panic。
+    #[must_use]
+    pub fn load_or_default(&self) -> SettingsState {
+        let Ok(raw) = fs::read_to_string(&self.path) else {
+            return SettingsState::default();
+        };
+        serde_json::from_str::<SettingsState>(&raw).unwrap_or_default()
+    }
+
+    /// 将 [`SettingsState`] 以美化 JSON 格式原子写入磁盘（先写同目录临时文件再 `rename`，避免半写损坏）。
+    ///
+    /// # Errors
+    /// 创建父目录、序列化、写临时文件或原子重命名失败时返回对应 [`io::Error`]。
+    pub fn save(&self, state: &SettingsState) -> io::Result<()> {
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let encoded = serde_json::to_string_pretty(state)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+
+        let file_name = self
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("settings.json");
+        static TMP_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = TMP_SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
+        let tmp_path = match self.path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+            _ => PathBuf::from(tmp_name),
+        };
+
+        fs::write(&tmp_path, encoded.as_bytes())?;
+        if let Err(err) = fs::rename(&tmp_path, &self.path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+/// 画布设置视图当前聚焦的文本输入目标。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum CanvasInputTarget {
+    Search,
+    AccentHex,
+    BackgroundHex,
+}
+
+/// 画布设置视图内部交互动作枚举。
+#[derive(Clone, Debug, PartialEq)]
+enum CanvasAction {
+    FocusInput(CanvasInputTarget),
+    NavigateModule(SettingsModuleId),
+    NavigateSearchHit {
+        module_id: SettingsModuleId,
+        subpage_id: Option<String>,
+        item_id: String,
+    },
+    NavigateBack,
+    ApplyHexAccent,
+    ApplyHexBackground,
+    Emit(SettingsEvent),
+}
+
+/// 面向 `UnboundApp` + `UiCanvas` + `NavigationShell` 应用的开箱即用 Win11 设置画布视图。
+#[derive(Clone, Debug)]
+pub struct SettingsCanvasView {
+    /// 当前设置数据状态。
+    pub state: SettingsState,
+    /// 当前已注册模块与开放语种表。
+    pub registry: SettingsRegistry,
+    /// 当前视图交互与导航瞬态状态。
+    pub view_state: SettingsViewState,
+    /// 当前操作系统是否处于深色模式。
+    pub system_dark: bool,
+    /// 可选操作系统强调色。
+    pub system_accent: Option<Color>,
+    /// 是否在画布内部渲染左侧模块导航栏（若外层已由 `NavigationShell` 接管可设为 `false`）。
+    pub show_sidebar: bool,
+    scroll_y: f32,
+    max_scroll_y: f32,
+    active_input: Option<CanvasInputTarget>,
+    content_clip: Option<Rect>,
+    next_widget_node_id: u64,
+    router: WidgetRouter<CanvasAction>,
+}
+
+impl Default for SettingsCanvasView {
+    fn default() -> Self {
+        Self::with_defaults()
+    }
+}
+
+impl SettingsCanvasView {
+    /// 使用指定设置状态与模块注册表创建画布视图。
+    #[must_use]
+    pub fn new(state: SettingsState, registry: SettingsRegistry) -> Self {
+        let mut view_state = SettingsViewState::new();
+        if let Some(first) = registry.modules().first() {
+            view_state.active_module = first.id.clone();
+        }
+        Self {
+            state,
+            registry,
+            view_state,
+            system_dark: true,
+            system_accent: None,
+            show_sidebar: true,
+            scroll_y: 0.0,
+            max_scroll_y: 0.0,
+            active_input: None,
+            content_clip: None,
+            next_widget_node_id: 8100,
+            router: WidgetRouter::new(),
+        }
+    }
+
+    /// 使用全部五大内置模块与默认配置创建画布视图。
+    #[must_use]
+    pub fn with_defaults() -> Self {
+        Self::new(
+            SettingsState::default(),
+            SettingsRegistry::with_default_modules(),
+        )
+    }
+
+    /// 控制是否在画布内部渲染左侧模块导航栏。
+    #[must_use]
+    pub const fn with_sidebar(mut self, show_sidebar: bool) -> Self {
+        self.show_sidebar = show_sidebar;
+        self
+    }
+
+    /// 更新当前操作系统深浅色状态。
+    pub fn apply_system_dark(&mut self, dark: bool) {
+        self.system_dark = dark;
+    }
+
+    /// 更新当前操作系统强调色。
+    pub fn apply_system_accent(&mut self, accent: Option<Color>) {
+        self.system_accent = accent;
+    }
+
+    /// 解析当前实际生效的 [`ThemeKind`]。
+    #[must_use]
+    pub const fn effective_theme_kind(&self) -> ThemeKind {
+        self.state.effective_theme_kind(self.system_dark)
+    }
+
+    /// 按标准三态顺序循环切换主题（`Light -> Dark -> System -> Light`），同步更新本地状态并返回事件。
+    pub fn cycle_theme_three_state(&mut self) -> SettingsEvent {
+        let next = self.state.appearance.theme.cycle_three_state();
+        let ev = SettingsEvent::ThemeChanged(next);
+        apply_event(&mut self.state, &ev);
+        ev
+    }
+
+    /// 处理指针移动并更新悬停状态；当悬停目标变化时返回 `true` 提示宿主重绘。
+    pub fn on_pointer_move(&mut self, pos: Vec2) -> bool {
+        self.router.on_pointer_move(pos)
+    }
+
+    /// 处理鼠标左键点击，执行状态归约并返回本帧产生的强类型 [`SettingsEvent`] 列表。
+    pub fn handle_click(&mut self, pos: Vec2) -> Vec<SettingsEvent> {
+        let Some(action) = self.router.hit_test(pos) else {
+            self.active_input = None;
+            return Vec::new();
+        };
+
+        let mut events = Vec::new();
+        match action {
+            CanvasAction::FocusInput(target) => {
+                self.active_input = Some(target);
+            }
+            CanvasAction::NavigateModule(module_id) => {
+                self.active_input = None;
+                self.view_state.navigate_to(module_id.clone(), None);
+                self.view_state.highlighted_item_id = None;
+                self.scroll_y = 0.0;
+                events.push(SettingsEvent::ModuleNavigated {
+                    module_id,
+                    subpage_id: None,
+                });
+            }
+            CanvasAction::NavigateSearchHit {
+                module_id,
+                subpage_id,
+                item_id,
+            } => {
+                self.active_input = None;
+                self.view_state
+                    .navigate_to(module_id.clone(), subpage_id.clone());
+                self.view_state.highlighted_item_id = Some(item_id);
+                self.view_state.search_dropdown_open = false;
+                self.scroll_y = 0.0;
+                events.push(SettingsEvent::ModuleNavigated {
+                    module_id,
+                    subpage_id,
+                });
+            }
+            CanvasAction::NavigateBack => {
+                self.view_state.pop_subpage();
+                events.push(SettingsEvent::ModuleNavigated {
+                    module_id: self.view_state.active_module.clone(),
+                    subpage_id: self.view_state.current_subpage().map(str::to_owned),
+                });
+            }
+            CanvasAction::ApplyHexAccent => {
+                if let Some(rgb) = parse_hex_rgb(&self.view_state.hex_input) {
+                    self.view_state.hex_input = format_hex_rgb(rgb);
+                    let ev = SettingsEvent::AccentModeChanged(AccentMode::Custom(rgb));
+                    apply_event(&mut self.state, &ev);
+                    events.push(ev);
+                }
+            }
+            CanvasAction::ApplyHexBackground => {
+                if let Some(rgb) = parse_hex_rgb(&self.view_state.hex_input) {
+                    self.view_state.hex_input = format_hex_rgb(rgb);
+                    let mut bg = self.state.background.clone();
+                    bg.mode = BackgroundMode::SolidColor;
+                    bg.solid_color = rgb;
+                    let ev = SettingsEvent::BackgroundChanged(bg);
+                    apply_event(&mut self.state, &ev);
+                    events.push(ev);
+                }
+            }
+            CanvasAction::Emit(ev) => {
+                self.active_input = None;
+                apply_event(&mut self.state, &ev);
+                events.push(ev);
+            }
+        }
+        events
+    }
+
+    /// 处理字符输入（优先路由至当前聚焦的搜索框或 Hex 颜色输入框；未聚焦时默认输入搜索框）。
+    pub fn handle_text_input(&mut self, ch: char) {
+        if ch.is_control() {
+            return;
+        }
+        match self.active_input.unwrap_or(CanvasInputTarget::Search) {
+            CanvasInputTarget::Search => {
+                if self.registry.search_enabled() {
+                    self.view_state.search_query.push(ch);
+                    self.view_state.search_dropdown_open = true;
+                }
+            }
+            CanvasInputTarget::AccentHex | CanvasInputTarget::BackgroundHex => {
+                if self.view_state.hex_input.len() < 9
+                    && (ch.is_ascii_hexdigit() || ch == '#' || ch == 'x' || ch == 'X')
+                {
+                    self.view_state.hex_input.push(ch);
+                }
+            }
+        }
+    }
+
+    /// 处理退格键删除当前聚焦输入框末尾字符。
+    pub fn handle_backspace(&mut self) {
+        match self.active_input.unwrap_or(CanvasInputTarget::Search) {
+            CanvasInputTarget::Search => {
+                self.view_state.search_query.pop();
+                if self.view_state.search_query.trim().is_empty() {
+                    self.view_state.search_dropdown_open = false;
+                }
+            }
+            CanvasInputTarget::AccentHex | CanvasInputTarget::BackgroundHex => {
+                self.view_state.hex_input.pop();
+            }
+        }
+    }
+
+    /// 处理滚轮垂直滚动（`delta_y > 0` 向下滚动查看更下方内容）。
+    pub fn handle_scroll(&mut self, delta_y: f32) {
+        if !delta_y.is_finite() {
+            return;
+        }
+        self.scroll_y = (self.scroll_y + delta_y).clamp(0.0, self.max_scroll_y);
+    }
+
+    /// 在 `UiCanvas` 上直接渲染完整的 Win11 模块化设置页并记录全部可点击热区。
+    pub fn render(&mut self, canvas: &mut UiCanvas<'_>, rect: Rect, locale: Locale) {
+        self.render_with_custom(canvas, rect, locale, |_, _, _, _| {});
+    }
+
+    /// 在 `UiCanvas` 上渲染设置页，并允许宿主通过回调绘制自定义业务模块内容。
+    pub fn render_with_custom(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        rect: Rect,
+        locale: Locale,
+        mut custom_drawer: impl FnMut(&mut UiCanvas<'_>, Rect, &str, Option<&str>),
+    ) {
+        self.router.begin_frame();
+        self.content_clip = None;
+        self.next_widget_node_id = 8100;
+        if rect.size.x <= 1.0 || rect.size.y <= 1.0 {
+            return;
+        }
+
+        let strings = SettingsStrings::for_locale(locale);
+        let sidebar_visible = self.show_sidebar && rect.size.x >= 560.0;
+        let sidebar_w = if sidebar_visible {
+            240.0_f32.min(rect.size.x * 0.34)
+        } else {
+            0.0
+        };
+
+        if sidebar_visible {
+            let sidebar_rect = Rect::new(rect.origin.x, rect.origin.y, sidebar_w, rect.size.y);
+            self.draw_sidebar(canvas, sidebar_rect, locale, &strings);
+        }
+
+        let content_rect = Rect::new(
+            rect.origin.x + sidebar_w,
+            rect.origin.y,
+            (rect.size.x - sidebar_w).max(0.0),
+            rect.size.y,
+        );
+        self.draw_content(canvas, content_rect, locale, &strings, &mut custom_drawer);
+    }
+
+    /// 绘制左侧模块导航栏与实时搜索过滤列表。
+    fn draw_sidebar(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        rect: Rect,
+        locale: Locale,
+        strings: &SettingsStrings,
+    ) {
+        canvas.rect(rect, 0.0, Token::NAV_BG);
+        // 右侧 1px 分隔线。
+        canvas.rect(
+            Rect::new(rect.max().x - 1.0, rect.origin.y, 1.0, rect.size.y),
+            0.0,
+            Token::DIVIDER,
+        );
+
+        let pad = 12.0;
+        let inner_w = (rect.size.x - pad * 2.0).max(0.0);
+        let mut y = rect.origin.y + 16.0;
+
+        // 顶部标题。
+        canvas.text_elided(
+            Rect::new(rect.origin.x + pad, y, inner_w, 28.0),
+            strings.settings_title,
+            typography::font_size::TITLE_LARGE,
+            Token::TEXT_PRIMARY,
+        );
+        y += 36.0;
+
+        // 实时搜索框。
+        if self.registry.search_enabled() {
+            let search_rect = Rect::new(rect.origin.x + pad, y, inner_w, 32.0);
+            let search_focused = self.active_input == Some(CanvasInputTarget::Search);
+            let border = if search_focused {
+                Token::PRIMARY
+            } else {
+                Token::OUTLINE
+            };
+            canvas.outlined(search_rect, 4.0, Token::INPUT_BG, border, 1.0);
+            canvas.icon(
+                Rect::new(
+                    search_rect.origin.x + 8.0,
+                    search_rect.origin.y + 8.0,
+                    16.0,
+                    16.0,
+                ),
+                &IconSource::fluent(FluentIcon::Search),
+                Token::TEXT_SECONDARY,
+            );
+            let (display_text, text_token) = if self.view_state.search_query.is_empty() {
+                (strings.search_placeholder, Token::TEXT_SECONDARY)
+            } else {
+                (self.view_state.search_query.as_str(), Token::TEXT_PRIMARY)
+            };
+            canvas.text_elided(
+                Rect::new(
+                    search_rect.origin.x + 30.0,
+                    search_rect.origin.y,
+                    (inner_w - 38.0).max(0.0),
+                    32.0,
+                ),
+                display_text,
+                typography::font_size::BODY,
+                text_token,
+            );
+            self.router.register(
+                search_rect,
+                CanvasAction::FocusInput(CanvasInputTarget::Search),
+            );
+            y += 40.0;
+
+            if self.view_state.search_dropdown_open
+                && !self.view_state.search_query.trim().is_empty()
+            {
+                let hits = SettingsSearchIndex::search(
+                    &self.registry,
+                    &self.view_state.search_query,
+                    locale,
+                    6,
+                );
+                if hits.is_empty() {
+                    canvas.text_elided(
+                        Rect::new(rect.origin.x + pad + 4.0, y, inner_w - 8.0, 22.0),
+                        strings.search_no_results,
+                        typography::font_size::CAPTION,
+                        Token::TEXT_SECONDARY,
+                    );
+                    y += 28.0;
+                } else {
+                    for hit in hits {
+                        let hit_rect = Rect::new(rect.origin.x + pad, y, inner_w, 30.0);
+                        let ctrl = self.router.control_state(hit_rect, false, false);
+                        let fill = if ctrl.phase == PointerPhase::Hovered {
+                            Token::NAV_HOVER
+                        } else {
+                            Token::CARD_BG
+                        };
+                        canvas.outlined(hit_rect, 4.0, fill, Token::CARD_BORDER, 1.0);
+                        let label = format!("{} · {}", hit.title, hit.module_title);
+                        canvas.text_elided(
+                            Rect::new(
+                                hit_rect.origin.x + 8.0,
+                                hit_rect.origin.y,
+                                (inner_w - 16.0).max(0.0),
+                                30.0,
+                            ),
+                            &label,
+                            typography::font_size::CAPTION,
+                            Token::TEXT_PRIMARY,
+                        );
+                        self.router.register(
+                            hit_rect,
+                            CanvasAction::NavigateSearchHit {
+                                module_id: hit.module_id,
+                                subpage_id: hit.subpage_id,
+                                item_id: hit.item_id,
+                            },
+                        );
+                        y += 34.0;
+                    }
+                    y += 4.0;
+                }
+            }
+        }
+
+        // 模块导航项列表。
+        let modules = self.registry.modules().to_vec();
+        for module in modules {
+            let item_rect = Rect::new(rect.origin.x + pad, y, inner_w, 36.0);
+            if item_rect.origin.y > rect.max().y {
+                break;
+            }
+            let selected = self.view_state.active_module == module.id;
+            let ctrl = self.router.control_state(item_rect, selected, false);
+            if selected {
+                canvas.rect(item_rect, 4.0, Token::NAV_SELECTED);
+                canvas.rect(
+                    Rect::new(
+                        item_rect.origin.x + 2.0,
+                        item_rect.origin.y + 10.0,
+                        3.0,
+                        16.0,
+                    ),
+                    1.5,
+                    Token::PRIMARY,
+                );
+            } else if ctrl.phase == PointerPhase::Hovered {
+                canvas.rect(item_rect, 4.0, Token::NAV_HOVER);
+            }
+            canvas.icon(
+                Rect::new(
+                    item_rect.origin.x + 12.0,
+                    item_rect.origin.y + 10.0,
+                    16.0,
+                    16.0,
+                ),
+                &IconSource::fluent(module.icon),
+                Token::TEXT_PRIMARY,
+            );
+            canvas.text_elided(
+                Rect::new(
+                    item_rect.origin.x + 36.0,
+                    item_rect.origin.y,
+                    (inner_w - 44.0).max(0.0),
+                    36.0,
+                ),
+                module.title_for(locale),
+                typography::font_size::BODY,
+                Token::TEXT_PRIMARY,
+            );
+            self.router
+                .register(item_rect, CanvasAction::NavigateModule(module.id));
+            y += 40.0;
+        }
+    }
+
+    /// 绘制右侧居中限宽阅读列内容区。
+    fn draw_content(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        rect: Rect,
+        locale: Locale,
+        strings: &SettingsStrings,
+        custom_drawer: &mut impl FnMut(&mut UiCanvas<'_>, Rect, &str, Option<&str>),
+    ) {
+        canvas.push_clip(rect);
+        self.content_clip = Some(rect);
+
+        let pad_x = 28.0_f32.min(rect.size.x * 0.08);
+        let avail_w = (rect.size.x - pad_x * 2.0).max(0.0);
+        let col_w = avail_w.min(typography::geometry::READABLE_FORM_MAX_WIDTH);
+        let col_x = rect.origin.x + (rect.size.x - col_w) * 0.5;
+        let start_y = rect.origin.y + 20.0 - self.scroll_y;
+        let mut y = start_y;
+
+        // 顶部页面标题或面包屑返回头。
+        let active_module = self.view_state.active_module.clone();
+        let active_desc = self.registry.find_module(&active_module).cloned();
+        let title = active_desc
+            .as_ref()
+            .map(|d| d.title_for(locale).to_owned())
+            .unwrap_or_else(|| active_module.id_str().to_owned());
+        let subtitle = active_desc
+            .as_ref()
+            .map(|d| d.description_for(locale).to_owned())
+            .unwrap_or_default();
+
+        if self.view_state.subpage_stack.is_empty() {
+            canvas.text_elided(
+                Rect::new(col_x, y, col_w, 34.0),
+                &title,
+                typography::font_size::PAGE_TITLE,
+                Token::TEXT_PRIMARY,
+            );
+            y += 36.0;
+            if !subtitle.is_empty() {
+                canvas.text_elided(
+                    Rect::new(col_x, y, col_w, 20.0),
+                    &subtitle,
+                    typography::font_size::CAPTION,
+                    Token::TEXT_SECONDARY,
+                );
+                y += 24.0;
+            }
+        } else {
+            let back_rect = Rect::new(col_x, y, 76.0, 30.0);
+            self.draw_button(
+                canvas,
+                back_rect,
+                strings.back,
+                false,
+                CanvasAction::NavigateBack,
+            );
+            let crumb = format!("{title} > {}", self.view_state.subpage_stack.join(" > "));
+            canvas.text_elided(
+                Rect::new(col_x + 86.0, y, (col_w - 86.0).max(0.0), 30.0),
+                &crumb,
+                typography::font_size::TITLE_LARGE,
+                Token::TEXT_PRIMARY,
+            );
+            y += 40.0;
+        }
+
+        y += 8.0;
+
+        match active_module {
+            SettingsModuleId::Builtin(builtin) => {
+                match builtin {
+                    BuiltinSettingsModule::Appearance => {
+                        y = self.draw_appearance_content(canvas, col_x, y, col_w, strings);
+                    }
+                    BuiltinSettingsModule::Background => {
+                        y = self.draw_background_content(canvas, col_x, y, col_w, strings);
+                    }
+                    BuiltinSettingsModule::Display => {
+                        y = self.draw_display_content(canvas, col_x, y, col_w, strings);
+                    }
+                    BuiltinSettingsModule::Language => {
+                        y = self.draw_language_content(canvas, col_x, y, col_w, strings);
+                    }
+                    BuiltinSettingsModule::Motion => {
+                        y = self.draw_motion_content(canvas, col_x, y, col_w, strings);
+                    }
+                }
+                y += 12.0;
+                let reset_rect = Rect::new(col_x, y, 132.0, 30.0);
+                self.draw_button(
+                    canvas,
+                    reset_rect,
+                    strings.reset_module,
+                    false,
+                    CanvasAction::Emit(SettingsEvent::ResetRequested(Some(builtin))),
+                );
+                y += 44.0;
+            }
+            SettingsModuleId::Custom(custom_id) => {
+                let body_rect = Rect::new(col_x, y, col_w, (rect.max().y - y).max(120.0));
+                let subpage = self.view_state.current_subpage().map(str::to_owned);
+                custom_drawer(canvas, body_rect, &custom_id, subpage.as_deref());
+                y += body_rect.size.y;
+            }
+        }
+
+        let content_height = (y - start_y) + 32.0;
+        self.max_scroll_y = (content_height - rect.size.y).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll_y);
+
+        self.content_clip = None;
+        canvas.pop_clip();
+    }
+
+    /// 绘制外观模块内容。
+    fn draw_appearance_content(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        mut y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        y = self.draw_preview_card(canvas, x, y);
+
+        // 主题模式选择行。
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.theme_label,
+            Some("appearance.theme"),
+            &[
+                (
+                    strings.theme_system,
+                    self.state.appearance.theme == ThemePreference::System,
+                    CanvasAction::Emit(SettingsEvent::ThemeChanged(ThemePreference::System)),
+                ),
+                (
+                    strings.theme_light,
+                    self.state.appearance.theme == ThemePreference::Light,
+                    CanvasAction::Emit(SettingsEvent::ThemeChanged(ThemePreference::Light)),
+                ),
+                (
+                    strings.theme_dark,
+                    self.state.appearance.theme == ThemePreference::Dark,
+                    CanvasAction::Emit(SettingsEvent::ThemeChanged(ThemePreference::Dark)),
+                ),
+                (
+                    strings.theme_high_contrast,
+                    self.state.appearance.theme == ThemePreference::HighContrast,
+                    CanvasAction::Emit(SettingsEvent::ThemeChanged(ThemePreference::HighContrast)),
+                ),
+            ],
+        );
+
+        // 透明效果开关行。
+        y = self.draw_switch_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.transparency_label,
+            Some("appearance.transparency"),
+            self.state.appearance.transparency_enabled,
+            CanvasAction::Emit(SettingsEvent::TransparencyChanged(
+                !self.state.appearance.transparency_enabled,
+            )),
+        );
+
+        // 后景材质选择行。
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.backdrop_label,
+            Some("appearance.backdrop"),
+            &[
+                (
+                    strings.backdrop_mica,
+                    self.state.appearance.backdrop == BackdropPreferenceKind::Mica,
+                    CanvasAction::Emit(SettingsEvent::BackdropChanged(
+                        BackdropPreferenceKind::Mica,
+                    )),
+                ),
+                (
+                    strings.backdrop_tabbed,
+                    self.state.appearance.backdrop == BackdropPreferenceKind::Tabbed,
+                    CanvasAction::Emit(SettingsEvent::BackdropChanged(
+                        BackdropPreferenceKind::Tabbed,
+                    )),
+                ),
+                (
+                    strings.backdrop_acrylic,
+                    self.state.appearance.backdrop == BackdropPreferenceKind::Acrylic,
+                    CanvasAction::Emit(SettingsEvent::BackdropChanged(
+                        BackdropPreferenceKind::Acrylic,
+                    )),
+                ),
+                (
+                    strings.backdrop_none,
+                    self.state.appearance.backdrop == BackdropPreferenceKind::None,
+                    CanvasAction::Emit(SettingsEvent::BackdropChanged(
+                        BackdropPreferenceKind::None,
+                    )),
+                ),
+            ],
+        );
+
+        // 强调色区块：跟随系统 + 10 套 OKLCH 品牌色 + 48 色 Win11 色板 + 自定义 Hex。
+        let accent_card_h = 336.0;
+        let accent_card = Rect::new(x, y, w, accent_card_h);
+        let (accent_border, accent_bw) = self.card_border_style(Some("appearance.accent"));
+        canvas.outlined(accent_card, 4.0, Token::CARD_BG, accent_border, accent_bw);
+
+        let mut ay = y + 12.0;
+        let ax = x + 16.0;
+        canvas.text_elided(
+            Rect::new(ax, ay, 180.0, 28.0),
+            strings.accent_label,
+            typography::font_size::BODY,
+            Token::TEXT_PRIMARY,
+        );
+        self.draw_button(
+            canvas,
+            Rect::new(ax + 190.0, ay, 124.0, 28.0),
+            strings.accent_system,
+            matches!(self.state.appearance.accent_mode, AccentMode::System),
+            CanvasAction::Emit(SettingsEvent::AccentModeChanged(AccentMode::System)),
+        );
+        ay += 38.0;
+
+        // 10 套 OKLCH 品牌色块。
+        for (idx, brand) in AccentBrand::ALL.iter().enumerate() {
+            let sx = ax + (idx as f32) * 34.0;
+            if sx + 28.0 > x + w - 12.0 {
+                break;
+            }
+            let swatch_rect = Rect::new(sx, ay, 28.0, 28.0);
+            let selected = self.state.appearance.accent_mode == AccentMode::Brand(*brand);
+            let ctrl = self.router.control_state(swatch_rect, selected, false);
+            let desc = ColorSwatchDesc::new(swatch_rect, Token::accent_swatch(idx), "Brand")
+                .selected(selected);
+            canvas.widget(emit_color_swatch(9000 + idx as u64, &desc, ctrl));
+            self.register_hit(
+                swatch_rect,
+                CanvasAction::Emit(SettingsEvent::AccentModeChanged(AccentMode::Brand(*brand))),
+            );
+        }
+        ay += 40.0;
+
+        // 48 色 Win11 强调色网格（8 列 × 6 行）。
+        for (idx, &rgb) in WIN11_ACCENT_PALETTE.iter().enumerate() {
+            let col = (idx % 8) as f32;
+            let row = (idx / 8) as f32;
+            let sw = Rect::new(ax + col * 32.0, ay + row * 32.0, 26.0, 26.0);
+            let selected = self.state.appearance.accent_mode == AccentMode::Custom(rgb);
+            let hovered =
+                self.router.control_state(sw, selected, false).phase == PointerPhase::Hovered;
+            draw_hex_swatch(canvas, sw, rgb, selected, hovered);
+            self.register_hit(
+                sw,
+                CanvasAction::Emit(SettingsEvent::AccentModeChanged(AccentMode::Custom(rgb))),
+            );
+        }
+        ay += 6.0 * 32.0 + 10.0;
+
+        // 自定义 Hex 输入框 + Apply 按钮。
+        let hex_rect = Rect::new(ax, ay, 140.0, 28.0);
+        let hex_focused = self.active_input == Some(CanvasInputTarget::AccentHex);
+        canvas.outlined(
+            hex_rect,
+            4.0,
+            Token::INPUT_BG,
+            if hex_focused {
+                Token::PRIMARY
+            } else {
+                Token::OUTLINE
+            },
+            1.0,
+        );
+        let (hex_text, hex_tok) = if self.view_state.hex_input.is_empty() {
+            ("#0078D4", Token::TEXT_SECONDARY)
+        } else {
+            (self.view_state.hex_input.as_str(), Token::TEXT_PRIMARY)
+        };
+        canvas.text_elided(
+            Rect::new(hex_rect.origin.x + 8.0, hex_rect.origin.y, 124.0, 28.0),
+            hex_text,
+            typography::font_size::CAPTION,
+            hex_tok,
+        );
+        self.register_hit(
+            hex_rect,
+            CanvasAction::FocusInput(CanvasInputTarget::AccentHex),
+        );
+        self.draw_button(
+            canvas,
+            Rect::new(ax + 148.0, ay, 72.0, 28.0),
+            "Apply",
+            true,
+            CanvasAction::ApplyHexAccent,
+        );
+        y += accent_card_h + 8.0;
+
+        // 标题栏强调色开关。
+        y = self.draw_switch_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.accent_title_bar_label,
+            Some("appearance.title_bar_accent"),
+            self.state.appearance.show_accent_on_title_bar,
+            CanvasAction::Emit(SettingsEvent::ShowAccentOnTitleBarChanged(
+                !self.state.appearance.show_accent_on_title_bar,
+            )),
+        );
+        y
+    }
+
+    /// 绘制背景模块内容。
+    fn draw_background_content(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        mut y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        y = self.draw_preview_card(canvas, x, y);
+
+        let bg = self.state.background.clone();
+        let make_mode = |mode: BackgroundMode| {
+            let mut next = bg.clone();
+            next.mode = mode;
+            CanvasAction::Emit(SettingsEvent::BackgroundChanged(next))
+        };
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.background_mode_label,
+            Some("background.mode"),
+            &[
+                (
+                    strings.background_follow_desktop,
+                    bg.mode == BackgroundMode::FollowDesktop,
+                    make_mode(BackgroundMode::FollowDesktop),
+                ),
+                (
+                    strings.background_picture,
+                    bg.mode == BackgroundMode::Picture,
+                    make_mode(BackgroundMode::Picture),
+                ),
+                (
+                    strings.background_solid_color,
+                    bg.mode == BackgroundMode::SolidColor,
+                    make_mode(BackgroundMode::SolidColor),
+                ),
+                (
+                    strings.background_slideshow,
+                    bg.mode == BackgroundMode::Slideshow,
+                    make_mode(BackgroundMode::Slideshow),
+                ),
+            ],
+        );
+
+        match bg.mode {
+            BackgroundMode::FollowDesktop => {
+                y = self.draw_scrim_card(canvas, x, y, w, strings);
+            }
+            BackgroundMode::Picture => {
+                let row_rect = Rect::new(x, y, w, 52.0);
+                let (pic_border, pic_bw) = self.card_border_style(Some("background.picture"));
+                canvas.outlined(row_rect, 4.0, Token::CARD_BG, pic_border, pic_bw);
+                let current_pic = bg.picture_path.as_deref().unwrap_or("No picture selected");
+                canvas.text_elided(
+                    Rect::new(x + 16.0, y + 12.0, (w - 170.0).max(0.0), 28.0),
+                    current_pic,
+                    typography::font_size::BODY,
+                    Token::TEXT_PRIMARY,
+                );
+                self.draw_button(
+                    canvas,
+                    Rect::new(x + w - 144.0, y + 12.0, 128.0, 28.0),
+                    strings.background_browse_picture,
+                    true,
+                    CanvasAction::Emit(SettingsEvent::BrowsePictureRequested),
+                );
+                y += 60.0;
+                y = self.draw_fit_card(canvas, x, y, w, strings);
+                y = self.draw_opacity_card(canvas, x, y, w, strings);
+                y = self.draw_scrim_card(canvas, x, y, w, strings);
+            }
+            BackgroundMode::SolidColor => {
+                let card_h = 160.0;
+                let card_rect = Rect::new(x, y, w, card_h);
+                canvas.outlined(card_rect, 4.0, Token::CARD_BG, Token::CARD_BORDER, 1.0);
+                let ax = x + 16.0;
+                let ay = y + 12.0;
+                for (idx, &rgb) in WIN11_SOLID_BACKGROUND_PALETTE.iter().enumerate() {
+                    let col = (idx % 8) as f32;
+                    let row = (idx / 8) as f32;
+                    let sw = Rect::new(ax + col * 32.0, ay + row * 32.0, 26.0, 26.0);
+                    let selected = bg.solid_color == rgb;
+                    let hovered = self.router.control_state(sw, selected, false).phase
+                        == PointerPhase::Hovered;
+                    draw_hex_swatch(canvas, sw, rgb, selected, hovered);
+                    let mut next = bg.clone();
+                    next.mode = BackgroundMode::SolidColor;
+                    next.solid_color = rgb;
+                    self.register_hit(
+                        sw,
+                        CanvasAction::Emit(SettingsEvent::BackgroundChanged(next)),
+                    );
+                }
+                let hex_y = ay + 3.0 * 32.0 + 10.0;
+                let hex_rect = Rect::new(ax, hex_y, 140.0, 28.0);
+                let hex_focused = self.active_input == Some(CanvasInputTarget::BackgroundHex);
+                canvas.outlined(
+                    hex_rect,
+                    4.0,
+                    Token::INPUT_BG,
+                    if hex_focused {
+                        Token::PRIMARY
+                    } else {
+                        Token::OUTLINE
+                    },
+                    1.0,
+                );
+                let current_hex = format_hex_rgb(bg.solid_color);
+                let (hex_text, hex_tok) = if self.view_state.hex_input.is_empty() {
+                    (current_hex.as_str(), Token::TEXT_SECONDARY)
+                } else {
+                    (self.view_state.hex_input.as_str(), Token::TEXT_PRIMARY)
+                };
+                canvas.text_elided(
+                    Rect::new(hex_rect.origin.x + 8.0, hex_rect.origin.y, 124.0, 28.0),
+                    hex_text,
+                    typography::font_size::CAPTION,
+                    hex_tok,
+                );
+                self.register_hit(
+                    hex_rect,
+                    CanvasAction::FocusInput(CanvasInputTarget::BackgroundHex),
+                );
+                self.draw_button(
+                    canvas,
+                    Rect::new(ax + 148.0, hex_y, 72.0, 28.0),
+                    "Apply",
+                    true,
+                    CanvasAction::ApplyHexBackground,
+                );
+                y += card_h + 8.0;
+            }
+            BackgroundMode::Slideshow => {
+                let row_rect = Rect::new(x, y, w, 52.0);
+                canvas.outlined(row_rect, 4.0, Token::CARD_BG, Token::CARD_BORDER, 1.0);
+                let folder = bg
+                    .slideshow_folder
+                    .as_deref()
+                    .unwrap_or("No album folder selected");
+                canvas.text_elided(
+                    Rect::new(x + 16.0, y + 12.0, (w - 170.0).max(0.0), 28.0),
+                    folder,
+                    typography::font_size::BODY,
+                    Token::TEXT_PRIMARY,
+                );
+                self.draw_button(
+                    canvas,
+                    Rect::new(x + w - 144.0, y + 12.0, 128.0, 28.0),
+                    strings.background_browse_folder,
+                    true,
+                    CanvasAction::Emit(SettingsEvent::BrowseSlideshowFolderRequested),
+                );
+                y += 60.0;
+
+                let intervals: Vec<(&str, bool, CanvasAction)> = SLIDESHOW_INTERVAL_PRESETS
+                    .iter()
+                    .map(|&(secs, label)| {
+                        let mut next = bg.clone();
+                        next.slideshow_interval_secs = secs;
+                        (
+                            label,
+                            bg.slideshow_interval_secs == secs,
+                            CanvasAction::Emit(SettingsEvent::BackgroundChanged(next)),
+                        )
+                    })
+                    .collect();
+                y = self.draw_option_card(
+                    canvas,
+                    x,
+                    y,
+                    w,
+                    strings.background_slideshow_interval_label,
+                    None,
+                    &intervals,
+                );
+
+                let mut next_shuffle = bg.clone();
+                next_shuffle.slideshow_shuffle = !bg.slideshow_shuffle;
+                y = self.draw_switch_card(
+                    canvas,
+                    x,
+                    y,
+                    w,
+                    strings.background_slideshow_shuffle_label,
+                    None,
+                    bg.slideshow_shuffle,
+                    CanvasAction::Emit(SettingsEvent::BackgroundChanged(next_shuffle)),
+                );
+                y = self.draw_fit_card(canvas, x, y, w, strings);
+            }
+        }
+        y
+    }
+
+    /// 绘制背景契合方式卡片。
+    fn draw_fit_card(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        let bg = self.state.background.clone();
+        let mk = |fit: BackgroundFit| {
+            let mut next = bg.clone();
+            next.fit = fit;
+            CanvasAction::Emit(SettingsEvent::BackgroundChanged(next))
+        };
+        self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.background_fit_label,
+            Some("background.fit"),
+            &[
+                (
+                    strings.background_fit_fill,
+                    bg.fit == BackgroundFit::Fill,
+                    mk(BackgroundFit::Fill),
+                ),
+                (
+                    strings.background_fit_fit,
+                    bg.fit == BackgroundFit::Fit,
+                    mk(BackgroundFit::Fit),
+                ),
+                (
+                    strings.background_fit_stretch,
+                    bg.fit == BackgroundFit::Stretch,
+                    mk(BackgroundFit::Stretch),
+                ),
+                (
+                    strings.background_fit_tile,
+                    bg.fit == BackgroundFit::Tile,
+                    mk(BackgroundFit::Tile),
+                ),
+                (
+                    strings.background_fit_center,
+                    bg.fit == BackgroundFit::Center,
+                    mk(BackgroundFit::Center),
+                ),
+                (
+                    strings.background_fit_span,
+                    bg.fit == BackgroundFit::Span,
+                    mk(BackgroundFit::Span),
+                ),
+            ],
+        )
+    }
+
+    /// 绘制背景不透明度卡片。
+    fn draw_opacity_card(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        let bg = self.state.background.clone();
+        let labels = ["40%", "60%", "80%", "100%"];
+        let options: Vec<(&str, bool, CanvasAction)> = BG_OPACITY_PRESETS
+            .iter()
+            .zip(labels)
+            .map(|(&val, label)| {
+                let mut next = bg.clone();
+                next.opacity = val;
+                (
+                    label,
+                    (bg.clamped_opacity() - val).abs() < 0.03,
+                    CanvasAction::Emit(SettingsEvent::BackgroundChanged(next)),
+                )
+            })
+            .collect();
+        self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.background_opacity_label,
+            Some("background.scrim"),
+            &options,
+        )
+    }
+
+    /// 绘制可读性薄纱强度卡片。
+    fn draw_scrim_card(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        let bg = self.state.background.clone();
+        let labels = ["25%", "55%", "75%", "90%"];
+        let options: Vec<(&str, bool, CanvasAction)> = BG_SCRIM_PRESETS
+            .iter()
+            .zip(labels)
+            .map(|(&val, label)| {
+                let mut next = bg.clone();
+                next.scrim_strength = val;
+                (
+                    label,
+                    (bg.clamped_scrim_strength() - val).abs() < 0.03,
+                    CanvasAction::Emit(SettingsEvent::BackgroundChanged(next)),
+                )
+            })
+            .collect();
+        self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.background_scrim_label,
+            Some("background.scrim"),
+            &options,
+        )
+    }
+
+    /// 绘制显示与字体模块内容。
+    fn draw_display_content(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        mut y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        let current = self.state.display.clamped_ui_scale();
+        let step_down = {
+            let s = step_ui_scale(current, -1);
+            if (s - current).abs() < 1e-4 {
+                (current - 0.25).clamp(MIN_APP_ZOOM, MAX_APP_ZOOM)
+            } else {
+                s
+            }
+        };
+        let step_up = {
+            let s = step_ui_scale(current, 1);
+            if (s - current).abs() < 1e-4 {
+                (current + 0.25).clamp(MIN_APP_ZOOM, MAX_APP_ZOOM)
+            } else {
+                s
+            }
+        };
+        let scale_labels = ["75%", "100%", "125%", "150%", "200%"];
+        let mut scale_opts = vec![(
+            "-",
+            false,
+            CanvasAction::Emit(SettingsEvent::UiScaleChanged(step_down)),
+        )];
+        for (&val, label) in UI_SCALE_PRESETS.iter().zip(scale_labels) {
+            scale_opts.push((
+                label,
+                (current - val).abs() < 0.01,
+                CanvasAction::Emit(SettingsEvent::UiScaleChanged(val)),
+            ));
+        }
+        scale_opts.push((
+            "+",
+            false,
+            CanvasAction::Emit(SettingsEvent::UiScaleChanged(step_up)),
+        ));
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.ui_scale_label,
+            Some("display.ui_scale"),
+            &scale_opts,
+        );
+
+        let font = self.state.display.font.clone();
+        let ui_font_opts: Vec<(&str, bool, CanvasAction)> = UI_FONT_PRESETS
+            .iter()
+            .map(|&preset| {
+                let mut next = font.clone();
+                next.ui_font_family = preset.map(str::to_owned);
+                (
+                    preset.unwrap_or(strings.system_default),
+                    font.ui_font_family.as_deref() == preset,
+                    CanvasAction::Emit(SettingsEvent::FontChanged(next)),
+                )
+            })
+            .collect();
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.ui_font_label,
+            Some("display.ui_font"),
+            &ui_font_opts,
+        );
+
+        let mono_font_opts: Vec<(&str, bool, CanvasAction)> = MONO_FONT_PRESETS
+            .iter()
+            .map(|&preset| {
+                let mut next = font.clone();
+                next.mono_font_family = preset.map(str::to_owned);
+                (
+                    preset.unwrap_or(strings.system_default),
+                    font.mono_font_family.as_deref() == preset,
+                    CanvasAction::Emit(SettingsEvent::FontChanged(next)),
+                )
+            })
+            .collect();
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.mono_font_label,
+            Some("display.mono_font"),
+            &mono_font_opts,
+        );
+
+        let fscale_labels = ["0.75x", "0.90x", "1.00x", "1.15x", "1.25x", "1.50x"];
+        let fscale_opts: Vec<(&str, bool, CanvasAction)> = FONT_SCALE_PRESETS
+            .iter()
+            .zip(fscale_labels)
+            .map(|(&val, label)| {
+                let next = FontSettings {
+                    font_scale: val,
+                    ..font.clone()
+                };
+                (
+                    label,
+                    (font.clamped_scale() - val).abs() < 0.02,
+                    CanvasAction::Emit(SettingsEvent::FontChanged(next)),
+                )
+            })
+            .collect();
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.font_scale_label,
+            Some("display.font_scale"),
+            &fscale_opts,
+        );
+        y
+    }
+
+    /// 绘制语言与区域模块内容（开放遍历 `registry.locales()`）。
+    fn draw_language_content(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        mut y: f32,
+        w: f32,
+        _strings: &SettingsStrings,
+    ) -> f32 {
+        let locales = self.registry.locales().to_vec();
+        for option in locales {
+            let active = self.state.language.locale_tag == option.tag;
+            let card_rect = Rect::new(x, y, w, 56.0);
+            let ctrl = self.router.control_state(card_rect, active, false);
+            let highlighted = active && self.is_highlighted("language.locale");
+            let (border, border_w) = if highlighted {
+                (Token::PRIMARY, 2.0)
+            } else if active {
+                (Token::PRIMARY, 1.0)
+            } else {
+                (Token::CARD_BORDER, 1.0)
+            };
+            let fill = if ctrl.phase == PointerPhase::Hovered {
+                Token::HOVER
+            } else {
+                Token::CARD_BG
+            };
+            canvas.outlined(card_rect, 4.0, fill, border, border_w);
+            canvas.icon(
+                Rect::new(x + 16.0, y + 20.0, 16.0, 16.0),
+                &IconSource::fluent(FluentIcon::Globe),
+                Token::TEXT_PRIMARY,
+            );
+            canvas.text_elided(
+                Rect::new(x + 44.0, y + 8.0, (w - 140.0).max(0.0), 20.0),
+                &option.native_name,
+                typography::font_size::BODY,
+                Token::TEXT_PRIMARY,
+            );
+            let sub = match option.subtitle.as_deref() {
+                Some(s) if !s.is_empty() => format!("{} · {s}", option.english_name),
+                _ => option.english_name.clone(),
+            };
+            canvas.text_elided(
+                Rect::new(x + 44.0, y + 30.0, (w - 140.0).max(0.0), 18.0),
+                &sub,
+                typography::font_size::CAPTION,
+                Token::TEXT_SECONDARY,
+            );
+            if active {
+                canvas.icon(
+                    Rect::new(x + w - 34.0, y + 20.0, 16.0, 16.0),
+                    &IconSource::fluent(FluentIcon::Check),
+                    Token::PRIMARY,
+                );
+            }
+            self.register_hit(
+                card_rect,
+                CanvasAction::Emit(SettingsEvent::LocaleChanged(option.tag)),
+            );
+            y += 62.0;
+        }
+        y
+    }
+
+    /// 绘制动效与辅助模块内容。
+    fn draw_motion_content(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        mut y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        let motion = self.state.motion.clone();
+        let speed_labels = ["0.0x Off", "0.5x", "1.0x", "1.5x", "2.0x"];
+        let speed_opts: Vec<(&str, bool, CanvasAction)> = ANIMATION_SPEED_PRESETS
+            .iter()
+            .zip(speed_labels)
+            .map(|(&val, label)| {
+                let next = MotionSettings {
+                    animation_speed: val,
+                    ..motion.clone()
+                };
+                (
+                    label,
+                    (motion.animation_speed - val).abs() < 0.05,
+                    CanvasAction::Emit(SettingsEvent::MotionChanged(next)),
+                )
+            })
+            .collect();
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.animation_speed_label,
+            Some("motion.animation_speed"),
+            &speed_opts,
+        );
+
+        let mk_rm = |mode: ReducedMotionMode| {
+            let next = MotionSettings {
+                reduced_motion: mode,
+                ..motion.clone()
+            };
+            CanvasAction::Emit(SettingsEvent::MotionChanged(next))
+        };
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.reduced_motion_label,
+            Some("motion.reduced_motion"),
+            &[
+                (
+                    strings.reduced_motion_system,
+                    motion.reduced_motion == ReducedMotionMode::FollowSystem,
+                    mk_rm(ReducedMotionMode::FollowSystem),
+                ),
+                (
+                    strings.reduced_motion_on,
+                    motion.reduced_motion == ReducedMotionMode::AlwaysOn,
+                    mk_rm(ReducedMotionMode::AlwaysOn),
+                ),
+                (
+                    strings.reduced_motion_off,
+                    motion.reduced_motion == ReducedMotionMode::AlwaysOff,
+                    mk_rm(ReducedMotionMode::AlwaysOff),
+                ),
+            ],
+        );
+
+        let next_smooth = MotionSettings {
+            smooth_scrolling: !motion.smooth_scrolling,
+            ..motion
+        };
+        y = self.draw_switch_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.smooth_scrolling_label,
+            Some("motion.smooth_scrolling"),
+            self.state.motion.smooth_scrolling,
+            CanvasAction::Emit(SettingsEvent::MotionChanged(next_smooth)),
+        );
+        y
+    }
+
+    /// 绘制顶部实时 Win11 设置预览卡。
+    fn draw_preview_card(&self, canvas: &mut UiCanvas<'_>, x: f32, y: f32) -> f32 {
+        let preview_desc = SettingsPreviewCardDesc::new(
+            self.effective_theme_kind(),
+            self.state.resolve_accent_color(self.system_accent),
+        )
+        .with_background_mode(self.state.background.mode)
+        .with_solid_color(Color::from_hex(self.state.background.solid_color))
+        .with_transparency(self.state.appearance.transparency_enabled)
+        .with_scrim_strength(self.state.background.clamped_scrim_strength());
+        let size = preview_desc.effective_size();
+        let preview_rect = Rect::new(x, y, size.x, size.y);
+        canvas.widget(emit_settings_preview_card(&preview_desc, preview_rect));
+        y + size.y + 14.0
+    }
+
+    /// 判断指定设置项 ID 是否命中当前搜索定位高亮。
+    fn is_highlighted(&self, item_id: &str) -> bool {
+        self.view_state.highlighted_item_id.as_deref() == Some(item_id)
+    }
+
+    /// 按是否命中搜索高亮返回卡片边框令牌与描边线宽。
+    fn card_border_style(&self, item_id: Option<&str>) -> (Token, f32) {
+        if item_id.is_some_and(|id| self.is_highlighted(id)) {
+            (Token::PRIMARY, 2.0)
+        } else {
+            (Token::CARD_BORDER, 1.0)
+        }
+    }
+
+    /// 分配本帧唯一的画布控件节点 ID，避免同帧多个开关或按钮碰撞。
+    fn alloc_node_id(&mut self) -> u64 {
+        let id = self.next_widget_node_id;
+        self.next_widget_node_id = self.next_widget_node_id.saturating_add(1);
+        id
+    }
+
+    /// 在当前内容裁剪区内登记交互热区；完全滚出可见视口时跳过注册以杜绝幽灵命中。
+    fn register_hit(&mut self, rect: Rect, action: CanvasAction) {
+        let target = match self.content_clip {
+            Some(clip) => {
+                let visible = rect.intersect(&clip);
+                if visible.size.x <= 0.0 || visible.size.y <= 0.0 {
+                    return;
+                }
+                visible
+            }
+            None => rect,
+        };
+        self.router.register(target, action);
+    }
+
+    /// 绘制带标题与自动换行分段按钮组的设置卡片。
+    #[allow(clippy::too_many_arguments)]
+    fn draw_option_card(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        y: f32,
+        w: f32,
+        title: &str,
+        item_id: Option<&str>,
+        options: &[(&str, bool, CanvasAction)],
+    ) -> f32 {
+        let inner_w = (w - 32.0).max(44.0);
+        let btn_h = 28.0;
+        let gap_x = 6.0;
+        let gap_y = 6.0;
+        let start_x = x + 16.0;
+        let max_x = start_x + inner_w;
+
+        // 预先排布按钮位置以支持窄屏自动换行，绝不静默截断尾部选项。
+        let mut placements: Vec<(Rect, usize)> = Vec::with_capacity(options.len());
+        let mut bx = start_x;
+        let mut by = y + 38.0;
+        let mut row_count = 1usize;
+        for (idx, (label, _, _)) in options.iter().enumerate() {
+            let est_w = estimate_option_button_width(label).min(inner_w);
+            if bx > start_x && bx + est_w > max_x {
+                bx = start_x;
+                by += btn_h + gap_y;
+                row_count += 1;
+            }
+            placements.push((Rect::new(bx, by, est_w, btn_h), idx));
+            bx += est_w + gap_x;
+        }
+
+        let card_h = 38.0
+            + (row_count as f32) * btn_h
+            + ((row_count.saturating_sub(1)) as f32) * gap_y
+            + 12.0;
+        let card = Rect::new(x, y, w, card_h);
+        let (border, border_w) = self.card_border_style(item_id);
+        canvas.outlined(card, 4.0, Token::CARD_BG, border, border_w);
+        canvas.text_elided(
+            Rect::new(x + 16.0, y + 10.0, (w - 32.0).max(0.0), 20.0),
+            title,
+            typography::font_size::BODY,
+            Token::TEXT_PRIMARY,
+        );
+
+        for (btn_rect, idx) in placements {
+            let (label, active, action) = &options[idx];
+            self.draw_button(canvas, btn_rect, label, *active, action.clone());
+        }
+        y + card_h + 8.0
+    }
+
+    /// 绘制带标题与右侧开关的设置卡片。
+    #[allow(clippy::too_many_arguments)]
+    fn draw_switch_card(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        y: f32,
+        w: f32,
+        title: &str,
+        item_id: Option<&str>,
+        on: bool,
+        action: CanvasAction,
+    ) -> f32 {
+        let card_h = 52.0;
+        let card = Rect::new(x, y, w, card_h);
+        let (border, border_w) = self.card_border_style(item_id);
+        canvas.outlined(card, 4.0, Token::CARD_BG, border, border_w);
+        canvas.text_elided(
+            Rect::new(x + 16.0, y + 12.0, (w - 84.0).max(0.0), 28.0),
+            title,
+            typography::font_size::BODY,
+            Token::TEXT_PRIMARY,
+        );
+        let sw_rect = Rect::new(x + w - 60.0, y + 10.0, 44.0, 32.0);
+        let ctrl = self.router.control_state(sw_rect, on, false);
+        let sw_desc = SwitchDesc::on(on);
+        let node_id = self.alloc_node_id();
+        canvas.emit_widget(node_id, &sw_desc, sw_rect, ctrl, &on);
+        self.register_hit(sw_rect, action);
+        y + card_h + 8.0
+    }
+
+    /// 绘制标准按钮并向路由器登记热区。
+    fn draw_button(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        rect: Rect,
+        label: &str,
+        active: bool,
+        action: CanvasAction,
+    ) {
+        let ctrl = self.router.control_state(rect, active, false);
+        let btn = ButtonDesc::label(label)
+            .variant(if active {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Secondary
+            })
+            .size(ButtonSize::Sm)
+            .selected(active);
+        let node_id = self.alloc_node_id();
+        canvas.emit_widget(node_id, &btn, rect, ctrl, &());
+        self.register_hit(rect, action);
+    }
+}
+
+/// 按字符宽度估算分段选项按钮宽度（ASCII 约 `8px`，CJK 等宽非 ASCII 字符约 `14px`）。
+fn estimate_option_button_width(label: &str) -> f32 {
+    let text_w: f32 = label
+        .chars()
+        .map(|ch| if ch.is_ascii() { 8.0 } else { 14.0 })
+        .sum();
+    (text_w + 24.0).max(44.0)
+}
+
+/// 直接在 `UiCanvas` 上绘制精确 24 位 RGB 色块（复用直接 RGBA8 渐变载荷，按悬停与选中状态输出 1–3 图元）。
+fn draw_hex_swatch(canvas: &mut UiCanvas<'_>, rect: Rect, rgb: u32, selected: bool, hovered: bool) {
+    let radius = 4.0_f32;
+    let rgba = [
+        ((rgb >> 16) & 0xFF) as u8,
+        ((rgb >> 8) & 0xFF) as u8,
+        (rgb & 0xFF) as u8,
+        255,
+    ];
+    let mut primitives = Vec::with_capacity(3);
+    let payloads = vec![GpuPayload::gradient_linear_rgba(
+        [0.0, 0.5],
+        [1.0, 0.5],
+        rgba,
+        rgba,
+        1.0,
+    )];
+
+    let mut body = instance(
+        rect,
+        [radius; 4],
+        Token::NONE,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::RoundedRect,
+        SubElement::Background,
+        10,
+    );
+    body.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+        PrimType::RoundedRect,
+        BlendMode::Normal,
+        PrimFlags::with_sub(SubElement::Background, PrimFlags::GRADIENT_LINEAR).bits(),
+    );
+    body.extra_payload_idx = 0;
+    body.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(10, 1.0);
+    primitives.push(body);
+
+    if hovered {
+        primitives.push(outlined(
+            rect,
+            radius,
+            Token::NONE,
+            Token::OUTLINE_STRONG,
+            1.0,
+            0.0,
+            11,
+        ));
+    }
+    if selected {
+        primitives.push(outlined(
+            rect.inflate(2.0),
+            radius + 2.0,
+            Token::NONE,
+            Token::PRIMARY,
+            2.0,
+            0.0,
+            12,
+        ));
+    }
+
+    canvas.widget(WidgetOutput {
+        primitives,
+        payloads,
+        ..WidgetOutput::default()
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use unbound_icons::IconAtlas;
+    use unbound_math::{Rect, Vec2};
+    use unbound_theme::ThemePreference;
+
+    use super::{
+        BuiltinSettingsModule, JsonSettingsStore, Locale, SettingsCanvasView, SettingsEvent,
+        SettingsState,
+    };
+    use crate::canvas::UiCanvas;
+    use crate::text::TextSystem;
+
+    #[test]
+    fn json_settings_store_falls_back_on_missing_and_corrupt_and_roundtrips() {
+        let dir =
+            std::env::temp_dir().join(format!("unbound_ui_settings_test_{}", std::process::id()));
+        let path = dir.join("settings.json");
+        let _ = fs::remove_dir_all(&dir);
+
+        let store = JsonSettingsStore::new(&path);
+        assert_eq!(store.load_or_default(), SettingsState::default());
+
+        let mut custom = SettingsState::default();
+        custom.appearance.theme = ThemePreference::Light;
+        custom.display.ui_scale = 1.5;
+        custom.language.locale_tag = "zh-CN".to_owned();
+
+        assert!(store.save(&custom).is_ok());
+        assert_eq!(store.load_or_default(), custom);
+
+        // 损坏 JSON 时必须安全回退默认值而非 panic。
+        assert!(fs::write(&path, "{ invalid json").is_ok());
+        assert_eq!(store.load_or_default(), SettingsState::default());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canvas_view_renders_cycles_theme_and_handles_input_without_gpu() {
+        let mut view = SettingsCanvasView::with_defaults();
+        let mut text = TextSystem::new();
+        let mut icon_atlas = IconAtlas::new();
+        icon_atlas.begin_frame(1);
+
+        {
+            let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, 1.0);
+            view.render(
+                &mut canvas,
+                Rect::new(0.0, 0.0, 1080.0, 720.0),
+                Locale::EnUs,
+            );
+            assert!(!canvas.primitives.is_empty());
+        }
+
+        // 三态明暗循环切换。
+        assert_eq!(
+            view.cycle_theme_three_state(),
+            SettingsEvent::ThemeChanged(ThemePreference::Light)
+        );
+        assert_eq!(
+            view.cycle_theme_three_state(),
+            SettingsEvent::ThemeChanged(ThemePreference::Dark)
+        );
+        assert_eq!(
+            view.cycle_theme_three_state(),
+            SettingsEvent::ThemeChanged(ThemePreference::System)
+        );
+
+        // 搜索输入与退格。
+        view.handle_text_input('m');
+        view.handle_text_input('i');
+        assert_eq!(view.view_state.search_query, "mi");
+        view.handle_backspace();
+        assert_eq!(view.view_state.search_query, "m");
+
+        // 点击空白区不崩溃且不产生伪事件。
+        assert!(view.handle_click(Vec2::new(1.0, 1.0)).is_empty());
+        view.handle_scroll(120.0);
+        view.apply_system_dark(false);
+        assert_eq!(
+            view.state.effective_theme_kind(view.system_dark),
+            unbound_theme::ThemeKind::Light
+        );
+        view.view_state
+            .navigate_to(BuiltinSettingsModule::Motion, None);
+    }
+}

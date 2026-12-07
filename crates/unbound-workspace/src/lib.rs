@@ -14,8 +14,10 @@ pub mod events;
 pub mod history;
 pub mod id;
 pub mod live_tab_drag;
+pub mod page_state;
 pub mod persistence;
 pub mod policy;
+pub mod singleton;
 pub mod spaces;
 pub mod transaction;
 pub mod tree;
@@ -54,8 +56,13 @@ pub use history::{
 };
 pub use id::{ColorGroupId, ContentId, IdGenerator, NodeId, SlotId, WindowId};
 pub use live_tab_drag::{
-    DEFAULT_TAB_REATTACH_MARGIN_DP, LiveDockIndicator, LiveTabDragAction, LiveTabDragError,
-    LiveTabDragPhase, LiveTabDragSession, LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry,
+    DEFAULT_TAB_REATTACH_MARGIN_DP, DEFAULT_TEAR_OUT_MIN_SIZE, DEFAULT_TEAR_OUT_SIZE_RATIO,
+    LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase, LiveTabDragSession,
+    LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, TearOutWindowSizeSpec,
+    compute_tear_out_window_size,
+};
+pub use page_state::{
+    DEFAULT_PAGE_STATE_TTL_MS, DEFAULT_SPARE_POOL_LIMIT, PageStateEntry, PageStateStore,
 };
 pub use persistence::{
     MIN_VISIBLE_TITLEBAR_HEIGHT, MIN_VISIBLE_TITLEBAR_WIDTH, PrimaryClosePolicy,
@@ -68,6 +75,7 @@ pub use policy::{
     DragPolicy, LastTabPolicy, MAX_VERTICAL_STRIP_WIDTH_DP, MIN_VERTICAL_STRIP_WIDTH_DP,
     WorkspacePolicy,
 };
+pub use singleton::{SingletonLocation, SingletonMigrationDecision, resolve_singleton_migration};
 pub use spaces::{
     DEFAULT_WORKSPACE_SPACE_NAME, OpenSpaceInNewWindowOutcome, RestoredWorkspaceSpaces,
     SkippedCorruptedSpacePage, SwitchSpaceInPlaceOutcome, WORKSPACE_SPACES_SCHEMA_VERSION,

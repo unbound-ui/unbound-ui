@@ -8,11 +8,15 @@
 //! - [`NavigationShell`]：开箱即用的 Win11 透明云母导航轨 + 右侧圆角内容区高层壳层；
 //! - [`UiCanvas`] + [`TextSystem`]：开箱即用的圆角矩形、图像、文本塑形与 `unbound-widgets` 渲染；
 //! - [`unbound_headless`] / [`unbound_theme`] / [`unbound_widgets`] 重导出。
+//!
+//! 如需多标签、垂直标签栏、分屏停靠与命名工作空间，请直接使用 `unbound-app` 的
+//! `WorkspaceWindowShell` + `WorkspaceDelegate` + `MultiWindowCoordinator`。
 
 pub mod app;
 pub mod canvas;
 pub mod layout;
 pub mod navigation;
+pub mod settings;
 pub mod text;
 
 pub use unbound_app::icon;
@@ -21,11 +25,12 @@ pub use unbound_app::splash;
 #[cfg(feature = "control-plane")]
 pub use app::ControlPlaneConfig;
 pub use app::{
-    AppConfig, AppContext, BackdropPreference, CONTROL_ACTION_COMMAND, CONTROL_INSPECT_COMMAND,
-    CommandRisk, ControlCommandSpec, ControlPlanePolicy, CustomControlInfo,
-    DEFAULT_TITLE_BAR_HEIGHT, ThemePreference, TitleBarConfig, TitleBarHit, TitleBarRegions,
-    UnboundApp, WakeHandle, WorkspaceConfig, collect_app_control_commands,
-    dispatch_app_control_command, hit_test_title_bar, run_app,
+    AppConfig, AppContext, BackdropPreference, CONTROL_ACTION_COMMAND, CONTROL_INDICATOR_TTL,
+    CONTROL_INSPECT_COMMAND, CommandRisk, ControlCommandSpec, ControlPlanePolicy,
+    ControlPlaneTransport, CustomControlInfo, DEFAULT_TITLE_BAR_HEIGHT, ThemePreference,
+    TitleBarConfig, TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle,
+    collect_app_control_commands, dispatch_app_control_command, hit_test_title_bar,
+    is_control_indicator_visible, run_app,
 };
 pub use canvas::UiCanvas;
 pub use layout::{HStack, ScrollState, VStack, WidgetRouter};
@@ -35,6 +40,16 @@ pub use navigation::{
     NavigationViewItem, NavigationViewItemHeader, NavigationViewItemSeparator,
     NavigationViewLayout, NavigationViewMenuItem, NavigationViewPaneDisplayMode,
     NavigationViewState,
+};
+pub use settings::{
+    AccentBrand, AccentMode, AppearanceSettings, BackdropPreferenceKind, BackgroundFit,
+    BackgroundMode, BackgroundSettings, BuiltinSettingsModule, DisplaySettings, FontSettings,
+    JsonSettingsStore, LanguageSettings, Locale, LocaleOption, MotionSettings, NoopSettingsHooks,
+    ReducedMotionMode, SettingsActionDecoder, SettingsCanvasView, SettingsEvent, SettingsItemMeta,
+    SettingsModuleDescriptor, SettingsModuleId, SettingsPreviewCardDesc, SettingsRegistry,
+    SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
+    SettingsViewConfig, SettingsViewState, ThemeModeToggleDesc, WIN11_ACCENT_PALETTE,
+    WIN11_SOLID_BACKGROUND_PALETTE, apply_event, compute_readability_scrim,
 };
 pub use text::TextSystem;
 pub use unbound_app::icon::AppIcon;
@@ -63,6 +78,11 @@ pub use unbound_icons::{
 pub use unbound_math::{Rect, Vec2};
 pub use unbound_platform::{WindowCornerPreference, WindowIcon, WindowIconFrame};
 pub use unbound_theme::{Palette, ThemeKind, ThemeLut, ThemeSet, Token};
+pub use unbound_widgets::path_picker::{
+    PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_GAP, PathPickerDesc, PathPickerMode,
+    PathValidationError, PathValidationStatus, append_subdir_if_missing, evaluate_path_status,
+    validate_path,
+};
 pub use unbound_widgets::title_bar::{
     TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TitleBarBackdropMode, TitleBarChrome, TitleBarDesc,
     TitleBarHeight, WindowCaptionButton, WindowCaptionButtons, WindowCaptionKind,

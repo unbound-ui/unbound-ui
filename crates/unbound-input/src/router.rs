@@ -301,16 +301,24 @@ impl Router {
     fn refresh_cursor_at(&mut self, position: Vec2) {
         self.cursors.clear();
         if let Some(capture) = self.pointer.capture() {
-            // 捕获只说明事件归属，形状仍由被捕获区域声明：文本区域全程工字，
-            // 非文本捕获在拖拽中才切到抓取手。见 ADR 0012。
+            // 捕获只说明事件归属，形状仍由被捕获区域声明：文本区域全程保持工字，
+            // 缩放手柄或分割条在拖拽全程保持原声明的缩放光标，其余捕获在拖拽中才切到抓取手。
+            // 见 ADR 0012。
             let declared = self
                 .regions
                 .iter()
                 .find(|region| region.node == capture)
                 .and_then(|region| region.cursor)
                 .unwrap_or(CursorKind::Pointer);
-            let kind = if declared == CursorKind::Text {
+            let kind = if matches!(
+                declared,
                 CursorKind::Text
+                    | CursorKind::ResizeEastWest
+                    | CursorKind::ResizeNorthSouth
+                    | CursorKind::ResizeNorthWestSouthEast
+                    | CursorKind::ResizeNorthEastSouthWest
+            ) {
+                declared
             } else if self.pointer.is_dragging() {
                 CursorKind::Grabbing
             } else {
@@ -508,7 +516,59 @@ mod tests {
         assert_eq!(r.cursor(), CursorKind::Text);
     }
 
-    /// 非文本捕获继承目标声明的光标，只在拖拽中改写为抓取手。
+    /// 缩放手柄或分割条被捕获后，在按下、拖拽及移出热区期间必须保持原声明的缩放光标，
+    /// 松开指针后正常恢复为当前指针下方区域的光标。
+    #[test]
+    fn a_resize_capture_keeps_the_declared_resize_cursor_while_dragging() {
+        for expected in [
+            CursorKind::ResizeEastWest,
+            CursorKind::ResizeNorthSouth,
+            CursorKind::ResizeNorthWestSouthEast,
+            CursorKind::ResizeNorthEastSouthWest,
+        ] {
+            let mut r = router();
+            r.set_regions(vec![
+                HitRegion::new(1, 1, 10, rect(0.0, 0.0, 12.0, 120.0)).with_cursor(expected),
+                HitRegion::new(2, 1, 0, rect(100.0, 0.0, 200.0, 200.0))
+                    .with_cursor(CursorKind::Default),
+            ]);
+
+            r.pointer_move(Vec2::new(6.0, 40.0));
+            assert_eq!(r.cursor(), expected);
+
+            r.pointer_down(Vec2::new(6.0, 40.0), 0.0);
+            assert_eq!(
+                r.cursor(),
+                expected,
+                "pressing a resize handle must keep its declared resize cursor"
+            );
+
+            // 拖动超过默认 drag_slop 进入拖拽态，但指针仍在热区附近。
+            r.pointer_move(Vec2::new(6.0, 80.0));
+            assert!(r.pointer().is_dragging());
+            assert_eq!(
+                r.cursor(),
+                expected,
+                "dragging a resize handle must not override the cursor with Grabbing"
+            );
+
+            // 指针移出缩放热区并移动到声明了 Default 光标的其他区域上。
+            r.pointer_move(Vec2::new(160.0, 80.0));
+            assert!(r.pointer().is_dragging());
+            assert_eq!(
+                r.cursor(),
+                expected,
+                "leaving the resize handle while dragging must still keep the declared resize cursor"
+            );
+
+            // 松开指针后，捕获释放，光标恢复为指针当前所在区域声明的 Default。
+            r.pointer_up(Vec2::new(160.0, 80.0), 0.5);
+            assert!(!r.pointer().is_dragging());
+            assert_eq!(r.cursor(), CursorKind::Default);
+        }
+    }
+
+    /// 非文本且非缩放捕获继承目标声明的光标，只在拖拽中改写为抓取手。
     ///
     #[test]
     fn a_grab_capture_turns_grabbing_only_while_dragging() {

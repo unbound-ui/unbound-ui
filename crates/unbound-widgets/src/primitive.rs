@@ -260,6 +260,80 @@ pub fn curve_stroke(
     primitives.push(prim);
 }
 
+/// 在同一共享包围盒内发射由三点 `a -> apex -> b` 组成的两条连续二次曲线描边。
+///
+/// 两条线段共用同一图元原点与尺寸，确保顶点着色器在任意坐标与 DPI 缩放下执行完全一致的
+/// 像素网格对齐，避免左右两翼独立取整导致粗细不均或顶点错位。
+#[allow(clippy::too_many_arguments)]
+pub fn chevron_strokes_shared_bbox(
+    a: [f32; 2],
+    apex: [f32; 2],
+    b: [f32; 2],
+    thickness: f32,
+    color: Token,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    let pad = (thickness * 0.5 + 1.5).ceil();
+    let min_x = a[0].min(apex[0]).min(b[0]) - pad;
+    let min_y = a[1].min(apex[1]).min(b[1]) - pad;
+    let max_x = a[0].max(apex[0]).max(b[0]) + pad;
+    let max_y = a[1].max(apex[1]).max(b[1]) + pad;
+    let rect = Rect::new(min_x, min_y, max_x - min_x, max_y - min_y);
+
+    for (start, end) in [(a, apex), (apex, b)] {
+        let payload_idx = payloads.len() as u32;
+        payloads.push(GpuPayload::curve(
+            [start[0] - min_x, start[1] - min_y],
+            [
+                (start[0] + end[0]) * 0.5 - min_x,
+                (start[1] + end[1]) * 0.5 - min_y,
+            ],
+            [end[0] - min_x, end[1] - min_y],
+            thickness,
+        ));
+        let mut prim = instance(
+            rect,
+            [0.0; 4],
+            color,
+            Token::NONE,
+            0.0,
+            0.0,
+            PrimType::Curve,
+            SubElement::Content,
+            z,
+        );
+        prim.extra_payload_idx = payload_idx;
+        primitives.push(prim);
+    }
+}
+
+/// 发射完全左右对称的向下箭头（chevron）两条曲线描边。
+///
+/// 中心坐标先对齐至整数逻辑像素，左右两翼共享同一居中包围盒与严格镜像的局部坐标，
+/// 保证在 100%/125%/150%/200% DPI 下左右笔画粗细完全一致。
+#[allow(clippy::too_many_arguments)]
+pub fn chevron_down_strokes(
+    center: Vec2,
+    half_width: f32,
+    half_height: f32,
+    thickness: f32,
+    color: Token,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    let cx = center.x.round();
+    let cy = center.y.round();
+    let hw = half_width.max(1.0);
+    let hh = half_height.max(1.0);
+    let left = [cx - hw, cy - hh];
+    let apex = [cx, cy + hh];
+    let right = [cx + hw, cy - hh];
+    chevron_strokes_shared_bbox(left, apex, right, thickness, color, z, primitives, payloads);
+}
+
 /// 发射单图元解析圆弧描边（无分段接缝，天然支持圆头端帽与半透明混合）。
 #[allow(clippy::too_many_arguments)]
 pub fn arc_stroke(

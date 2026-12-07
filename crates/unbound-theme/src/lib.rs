@@ -13,6 +13,7 @@
 //!
 
 pub mod presets;
+pub mod settings_model;
 pub mod snapping;
 pub mod transition;
 pub mod typography;
@@ -22,12 +23,19 @@ pub mod zoom;
 pub use presets::{
     AccentBrand, CANONICAL_SCALE_STEPS, ProductPreset, snap_ui_scale, step_ui_scale,
 };
+pub use settings_model::{
+    BackgroundFit, BackgroundMode, BackgroundSettings, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
+    DEFAULT_SLIDESHOW_INTERVAL_SECS, DEFAULT_SOLID_BACKGROUND_COLOR, FontSettings,
+    MAX_ANIMATION_SPEED, MAX_FONT_SCALE, MAX_RECENT_PICTURES, MIN_FONT_SCALE, MotionSettings,
+    ReducedMotionMode, ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
+    compute_readability_scrim,
+};
 pub use snapping::{edge_screen, edge_screen_snapped, jitter, snap_error, snap_screen};
 pub use transition::{
     DEFAULT_THEME_TRANSITION_DURATION_SECS, ThemeTransition, ThemeTransitionConfig,
     ease_out_cubic_bezier, interpolate_color_oklab,
 };
-pub use zoom::ZoomLayers;
+pub use zoom::{MAX_APP_ZOOM, MIN_APP_ZOOM, ZoomLayers};
 
 use unbound_math::color::Color;
 

@@ -8,20 +8,23 @@
 //!
 //!
 
+use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use unbound_app::{
-    AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, Locale,
-    Modifiers as AppModifiers, ViewBuilder, WindowClosePolicy,
+    AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, LayoutQuery,
+    LifecycleEvent, Locale, Modifiers as AppModifiers, ViewBuilder, WindowClosePolicy,
     WindowCommand as RuntimeWindowCommand,
 };
 use unbound_backdrop::{BackdropSource, MaterialKind};
+use unbound_gpu::atlas::{AtlasKind, AtlasUpload};
+use unbound_icons::IconAtlasFormat;
 use unbound_input::FocusCause;
 use unbound_platform::{
     Modifiers, PlatformKey, TrayConfig, TrayEvent, TrayNotificationSeverity, TrayThemeMode,
 };
-use unbound_theme::ThemeKind;
+use unbound_theme::{ThemeKind, ThemePreference};
 
 use unbound_input::PointerButton;
 use unbound_math::Vec2;
@@ -29,8 +32,9 @@ use unbound_math::Vec2;
 use crate::pages::PageId;
 use crate::shell::{
     CONTENT_SCROLL_AREA_ID, ClipboardRequest, GalleryApp, Interaction, LIST_SCROLL_AREA_IDS,
-    NAV_SCROLL_AREA_ID, PARITY_LIST_SCROLL_AREA_ID,
+    NAV_SCROLL_AREA_ID, PARITY_LIST_SCROLL_AREA_ID, WindowCommand as ShellWindowCommand,
 };
+use crate::standalone_demo::{StandaloneDemoApp, StandaloneDemoKind};
 use crate::state::ThemeMode;
 use crate::target::{self, Target};
 use unbound_widgets::search_box_scroll_node;
@@ -40,6 +44,99 @@ use unbound_widgets::search_box_scroll_node;
 /// 该别名让窗口宿主和测试保持相同的类型名，而类型本身即外壳。
 ///
 pub type GalleryRuntime = GalleryApp;
+
+/// 多态窗口应用：主展厅窗口与独立旗舰演示窗口共享同一 [`unbound_app::MultiWindowCoordinator`]。
+pub enum ShowcaseWindowApp {
+    /// 主展厅窗口。
+    Gallery(Box<GalleryApp>),
+    /// 独立旗舰演示窗口。
+    Standalone(Box<StandaloneDemoApp>),
+}
+
+impl Application for ShowcaseWindowApp {
+    type State = ();
+
+    fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+        match self {
+            Self::Gallery(app) => app.init(ctx),
+            Self::Standalone(app) => app.init(ctx),
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        state: &mut Self::State,
+        event: AppEvent,
+        ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match self {
+            Self::Gallery(app) => {
+                app.window_maximized = ctx.window_maximized;
+                let outcome = app.reduce(state, event, ctx);
+                // 仅在多窗口协调器托管的 `ShowcaseWindowApp` 路径下排空三键命令，
+                // 保持单测直接调用 `GalleryApp::take_window_command()` 的既有契约。
+                if let Some(cmd) = app.take_window_command() {
+                    match cmd {
+                        ShellWindowCommand::Minimize => {
+                            ctx.push_window_command(RuntimeWindowCommand::Minimize);
+                        }
+                        ShellWindowCommand::ToggleMaximize => {
+                            ctx.push_window_command(RuntimeWindowCommand::ToggleMaximize);
+                        }
+                        ShellWindowCommand::Close => {
+                            ctx.push_window_command(RuntimeWindowCommand::Close);
+                        }
+                    }
+                }
+                outcome
+            }
+            Self::Standalone(app) => app.reduce(state, event, ctx),
+        }
+    }
+
+    fn lifecycle(&mut self, state: &mut Self::State, event: LifecycleEvent) -> DirtyFlags {
+        match self {
+            Self::Gallery(app) => app.lifecycle(state, event),
+            Self::Standalone(app) => app.lifecycle(state, event),
+        }
+    }
+
+    fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>) {
+        match self {
+            Self::Gallery(app) => {
+                app.window_maximized = view.ctx.window_maximized;
+                app.view(state, view);
+            }
+            Self::Standalone(app) => app.view(state, view),
+        }
+    }
+
+    fn on_after_layout(
+        &mut self,
+        state: &mut Self::State,
+        layout: &LayoutQuery<'_>,
+        ctx: &mut AppContext,
+    ) -> DirtyFlags {
+        match self {
+            Self::Gallery(app) => app.on_after_layout(state, layout, ctx),
+            Self::Standalone(app) => app.on_after_layout(state, layout, ctx),
+        }
+    }
+
+    fn snapshot_state(&self, state: &Self::State) -> Option<Arc<dyn Any>> {
+        match self {
+            Self::Gallery(app) => app.snapshot_state(state),
+            Self::Standalone(app) => app.snapshot_state(state),
+        }
+    }
+
+    fn restore_state(&mut self, state: &mut Self::State, snapshot: &dyn Any) {
+        match self {
+            Self::Gallery(app) => app.restore_state(state, snapshot),
+            Self::Standalone(app) => app.restore_state(state, snapshot),
+        }
+    }
+}
 
 impl GalleryApp {
     /// 外壳引用，供窗口宿主使用。
@@ -71,6 +168,7 @@ impl Application for GalleryApp {
         event: AppEvent,
         ctx: &mut AppContext,
     ) -> EventOutcome {
+        self.set_effective_scale(ctx.effective_scale());
         let prev_revision = self.state.revision;
         let prev_content = self.state.content_scroll;
         let prev_nav = self.nav_view.scroll_offset;
@@ -90,7 +188,12 @@ impl Application for GalleryApp {
             } => {
                 // 对齐 Chrome / ADR-0056：普通左键热区不吞中键按下，让运行时 `AutoscrollController`
                 // 统一接管侧边栏、组件页与列表卡片的中键自动滚动。
-                if button != PointerButton::Middle {
+                if button == PointerButton::Left
+                    && target.is_none()
+                    && pos.y < crate::layout_tree::TOP_BAR_HEIGHT
+                {
+                    ctx.push_window_command(RuntimeWindowCommand::StartDrag);
+                } else if button != PointerButton::Middle {
                     self.pointer_down(pos, target, button);
                 }
             }
@@ -102,6 +205,10 @@ impl Application for GalleryApp {
                     if let Some(target) = target::decode(node) {
                         self.triple_click_editor(target);
                     }
+                } else if self.state.active_page == PageId::Settings
+                    && crate::pages::settings::handle_settings_click(node, &mut self.state, ctx)
+                {
+                    self.sync_backdrop_plan();
                 } else {
                     self.click(node, pos);
                 }
@@ -116,7 +223,9 @@ impl Application for GalleryApp {
             //
             AppEvent::DragStart { pos, .. } | AppEvent::Drag { pos, .. } => self.pointer_move(pos),
             AppEvent::DoubleClick { node, pos } => {
-                if let Some(target) = target::decode(node) {
+                if node == 0 && pos.y < crate::layout_tree::TOP_BAR_HEIGHT {
+                    ctx.push_window_command(RuntimeWindowCommand::ToggleMaximize);
+                } else if let Some(target) = target::decode(node) {
                     self.double_click_editor(target, pos);
                 }
             }
@@ -147,10 +256,14 @@ impl Application for GalleryApp {
                 modifiers,
             } => {
                 if pressed {
-                    let key = platform_key(key);
-                    let modifiers = platform_modifiers(modifiers);
-                    self.key(&key, modifiers, ctx.focused);
-                    self.drain_clipboard(ctx);
+                    if modifiers.ctrl && matches!(key, AppKey::Character('n' | 'N')) {
+                        self.request_standalone_demo(StandaloneDemoKind::MultiWindow);
+                    } else {
+                        let key = platform_key(key);
+                        let modifiers = platform_modifiers(modifiers);
+                        self.key(&key, modifiers, ctx.focused);
+                        self.drain_clipboard(ctx);
+                    }
                 }
             }
             AppEvent::Text { text } => self.type_text(&text),
@@ -221,6 +334,11 @@ impl Application for GalleryApp {
             }
         }
 
+        // 当处于模块化设置页时，同步设置视图内搜索框与 Hex 颜色输入框的实时缓冲文本。
+        if self.state.active_page == PageId::Settings {
+            let _ = crate::pages::settings::sync_settings_text_inputs(ctx, &mut self.state);
+        }
+
         // 轮询零锁急救回调信号；若状态、待发通知或隐藏请求发生变更，立即同步托管托盘后端。
         let rescue_updated = self.poll_tray_rescue_signals(ctx);
         if self.state.revision != prev_revision
@@ -283,6 +401,17 @@ impl Application for GalleryApp {
         if self.state.show_devtools != ctx.devtools_open {
             self.state.show_devtools = ctx.devtools_open;
             self.state.bump();
+        }
+        // 排空独立旗舰演示窗口启动队列，经 `WindowCommand::OpenWindow` 触发真实新窗。
+        for kind in self.take_pending_standalone_launches() {
+            ctx.push_window_command(RuntimeWindowCommand::OpenWindow(
+                kind.default_window_config(self.state.locale),
+            ));
+        }
+        // 同步主题与语言状态回运行时上下文。
+        let theme_kind = crate::theme::kind(self.state.theme.is_dark());
+        if ctx.theme != theme_kind {
+            ctx.theme = theme_kind;
         }
         // 外壳会绘制被请求的每一帧；`view` 根据交互快照决定是否需要重建场景。
         //
@@ -394,6 +523,59 @@ impl Application for GalleryApp {
         for area in self.scroll_areas() {
             view.register_scroll_area(area);
         }
+        // 当激活模块化设置页时，在主内容视口内通过 `ViewBuilder::settings_system` 声明式渲染完整设置界面。
+        if self.state.active_page == PageId::Settings
+            && self.layout.content.size.x > 0.0
+            && self.layout.content.size.y > 0.0
+        {
+            crate::pages::settings::render_settings_page(
+                view,
+                self.layout.content,
+                &mut self.state,
+            );
+        }
+
+        // 将展厅自持的演示资产纹理、字形缓存与图标图集待上传批次统一汇入 `FrameReport::atlas_uploads`，
+        // 由 `MultiWindowCoordinator` 自动分窗口提交至共享设备上的对应 `AtlasSet`。
+        let demo_uploads = self.state.demo.take_asset_uploads();
+        let glyph_uploads = self.labels.cache.take_updates().into_iter().map(|update| {
+            let kind = match update.target {
+                unbound_text::AtlasTarget::Coverage => AtlasKind::R8,
+                unbound_text::AtlasTarget::Color => AtlasKind::Rgba8,
+            };
+            AtlasUpload {
+                kind,
+                layer: update.layer,
+                x: update.x,
+                y: update.y,
+                width: update.width,
+                height: update.height,
+                data: update.data,
+            }
+        });
+        let icon_uploads = self
+            .labels
+            .icon_atlas
+            .take_pending_uploads()
+            .into_iter()
+            .map(|upload| AtlasUpload {
+                kind: match upload.format {
+                    IconAtlasFormat::R8 => AtlasKind::R8,
+                    IconAtlasFormat::Rgba8 => AtlasKind::Rgba8,
+                },
+                layer: upload.layer,
+                x: upload.x,
+                y: upload.y,
+                width: upload.width,
+                height: upload.height,
+                data: upload.data,
+            });
+        view.push_atlas_uploads(
+            demo_uploads
+                .into_iter()
+                .chain(glyph_uploads)
+                .chain(icon_uploads),
+        );
     }
 }
 
@@ -624,11 +806,13 @@ impl GalleryApp {
                         }
                     }
                     crate::tray::MENU_THEME_LIGHT => {
+                        self.state.settings_state.appearance.theme = ThemePreference::Light;
                         self.state.theme = ThemeMode::Light;
                         ctx.theme = ThemeKind::Light;
                         self.state.tray.push_log("Menu: Theme -> Light");
                     }
                     crate::tray::MENU_THEME_DARK => {
+                        self.state.settings_state.appearance.theme = ThemePreference::Dark;
                         self.state.theme = ThemeMode::Dark;
                         ctx.theme = ThemeKind::Dark;
                         self.state.tray.push_log("Menu: Theme -> Dark");

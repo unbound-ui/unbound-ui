@@ -1,6 +1,7 @@
 //! `navigation` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use accesskit::Role;
 use unbound_icons::FluentIcon;
 use unbound_math::Rect;
 use unbound_widgets::address_bar::{
@@ -34,6 +35,9 @@ use unbound_widgets::{ControlState, PointerPhase, WidgetCatalogId, WidgetOutput}
 
 use crate::canvas::{AlignX, AlignY};
 use crate::pages::{DemoCtx, KnobSpec};
+use crate::standalone_demo::StandaloneDemoKind;
+use crate::state::COMPONENT_PART_LAUNCH_DEMO_BASE;
+use crate::widgets::{self, ButtonVariant};
 
 const KNOBS_NAVIGATION_VIEW: &[KnobSpec] = &[
     KnobSpec::toggle("Disabled", false),
@@ -1319,11 +1323,9 @@ fn render_title_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         _ => "Unbound App",
     };
     let subtitle = if show_subtitle { "Preview" } else { "" };
-    let status = if show_subtitle {
-        format!("{title} · {subtitle}")
-    } else {
-        title.to_owned()
-    };
+    let last_action = ctx.state.sandbox.title_bar_last_action;
+    let maximized = ctx.state.sandbox.title_bar_maximized;
+    let status = format!("{title} · {last_action}");
     let (stage, node, state) = begin_stage(ctx, id, Some(&status));
 
     let bar_h = stage.size.y.min(40.0);
@@ -1334,32 +1336,50 @@ fn render_title_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     });
     ctx.canvas.widget_output(id, node, &out);
 
-    // 紧贴标题栏下方绘制模拟应用窗口内容区，完整呈现自定义标题栏效果。
-    let body_y = bar_rect.max().y + 8.0;
-    let body_r = Rect::new(
-        stage.origin.x,
-        body_y,
-        stage.size.x,
-        (stage.max().y - body_y).max(0.0),
+    // 在真实标题栏上方叠加拖拽区与最小化/最大化/关闭三键的点击热区，实现即时状态反馈。
+    let cap_w = 46.0_f32.min(bar_rect.size.x * 0.16);
+    let close_r = Rect::new(bar_rect.max().x - cap_w, bar_rect.origin.y, cap_w, bar_h);
+    let max_r = Rect::new(close_r.origin.x - cap_w, bar_rect.origin.y, cap_w, bar_h);
+    let min_r = Rect::new(max_r.origin.x - cap_w, bar_rect.origin.y, cap_w, bar_h);
+    let drag_r = Rect::new(
+        bar_rect.origin.x,
+        bar_rect.origin.y,
+        (min_r.origin.x - bar_rect.origin.x).max(20.0),
+        bar_h,
     );
+    ctx.control(
+        70,
+        drag_r,
+        Role::GenericContainer,
+        "TitleBar Drag Region",
+        false,
+    );
+    ctx.control(71, min_r, Role::Button, "Minimize Window", false);
+    ctx.control(72, max_r, Role::Button, "Maximize Window", maximized);
+    ctx.control(73, close_r, Role::Button, "Close Window", false);
+
+    // 紧贴标题栏下方绘制模拟应用窗口内容区，底部留出独立窗口直达按钮。
+    let body_y = bar_rect.max().y + 8.0;
+    let body_h = (stage.max().y - body_y - 36.0).max(40.0);
+    let body_r = Rect::new(stage.origin.x, body_y, stage.size.x, body_h);
     let locale = ctx.state.locale;
-    let subtitle_state = if show_subtitle {
-        locale.pick("Visible (Preview)", "显示 (Preview)")
+    let win_state = if maximized {
+        locale.pick("Maximized", "已最大化")
     } else {
-        locale.pick("Hidden", "隐藏")
+        locale.pick("Normal", "正常窗口")
     };
     let body_desc = match knob_index(ctx, 2) {
         1 => locale.pick(
-            "Document window viewport with custom Fluent chrome and caption controls.",
-            "文档窗口视口预览，配合作业区自绘 Fluent 标题栏与三键控制。",
+            "Click caption buttons above to inspect live state feedback, or launch the real Window Chrome demo.",
+            "点击上方标题栏与三键查看实时状态反馈，或启动真实标题栏与材质独立窗口。",
         ),
         2 => locale.pick(
             "Settings window surface anchored directly beneath the custom TitleBar.",
             "紧贴自定义标题栏下方的设置窗口主体区域。",
         ),
         _ => locale.pick(
-            "Main desktop shell viewport paired with drag region and window caption buttons.",
-            "主桌面应用视口预览，搭配拖拽区与最小化/最大化/关闭三键。",
+            "Click drag area or Minimize / Maximize / Close above, or open the real Window Chrome window.",
+            "点击上方拖拽区或最小化/最大化/关闭三键查看实时反馈，或打开真实标题栏与材质窗口。",
         ),
     };
     draw_detail_card(
@@ -1368,13 +1388,23 @@ fn render_title_bar(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
         title,
         body_desc,
         &[
-            (locale.pick("Subtitle", "副标题"), subtitle_state),
-            (
-                locale.pick("Caption Buttons", "窗口控制键"),
-                "Minimize · Maximize · Close",
-            ),
+            (locale.pick("Last Action", "最近动作"), last_action),
+            (locale.pick("Window State", "窗口状态"), win_state),
         ],
         None,
+    );
+
+    let launch_w = 248.0_f32.min(stage.size.x);
+    let launch_r = Rect::new(stage.origin.x, stage.max().y - 30.0, launch_w, 28.0);
+    let launch_node =
+        ctx.part(COMPONENT_PART_LAUNCH_DEMO_BASE + StandaloneDemoKind::WindowChrome.index() as u16);
+    widgets::button(
+        ctx.canvas,
+        launch_node,
+        launch_r,
+        locale.pick("Launch Window Chrome Demo", "启动标题栏与材质窗口"),
+        ButtonVariant::Primary,
+        true,
     );
 }
 
@@ -1390,7 +1420,14 @@ fn render_step_bar_wizard(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     } else {
         vec!["Info".to_owned(), "Config".to_owned(), "Done".to_owned()]
     };
-    let active_step = knob_index(ctx, 1).min(steps.len() - 1);
+    let active_step = ctx
+        .state
+        .sandbox
+        .selected_indices
+        .get(&(id as u8))
+        .copied()
+        .map_or_else(|| knob_index(ctx, 1), |i| i % steps.len())
+        .min(steps.len() - 1);
     let step_name = steps[active_step].as_str();
     let status = format!("Step {} / {} · {step_name}", active_step + 1, steps.len());
     let (stage, node, state) = begin_stage(ctx, id, Some(&status));

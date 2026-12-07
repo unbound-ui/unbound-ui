@@ -30,6 +30,7 @@ pub mod icon_renderer;
 pub mod input_dropdown;
 pub mod inventory;
 pub mod marquee;
+pub mod path_picker;
 pub mod primitive;
 pub mod procedural_grid;
 pub mod search_box;
@@ -426,6 +427,8 @@ define_widget_catalog! {
         viewport_3d,
         settings_card,
         settings_expander,
+        settings_preview_card,
+        theme_mode_toggle,
         media_transport_controls,
         markdown_text_block,
         uniform_grid,
@@ -1469,6 +1472,11 @@ pub use media_player_element::{
 };
 pub use parallax_view::{ParallaxViewDesc, emit_parallax_view, emit_parallax_view_with_shaper};
 pub use path_icon::{PathIconDesc, emit_path_icon};
+pub use path_picker::{
+    PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_GAP, PathPickerDesc, PathPickerMode,
+    PathValidationError, PathValidationStatus, append_subdir_if_missing, evaluate_path_status,
+    validate_path,
+};
 pub use popup::{PopupDesc, emit_popup, emit_popup_with_shaper};
 pub use radio_buttons::{RadioButtonsDesc, emit_radio_buttons, emit_radio_buttons_with_shaper};
 pub use relative_panel::{
@@ -1631,6 +1639,15 @@ pub use settings_card::{
 pub use settings_expander::{
     EXPANDER_CONTENT_BG_TOKEN, SETTINGS_EXPANDER_ITEM_HEIGHT, SettingsExpanderDesc,
     SettingsExpanderItem, SettingsExpanderState, shape_and_emit_settings_expander,
+};
+pub use settings_preview_card::{
+    SETTINGS_PREVIEW_CARD_HEIGHT, SETTINGS_PREVIEW_CARD_RADIUS, SETTINGS_PREVIEW_CARD_WIDTH,
+    SETTINGS_PREVIEW_WINDOW_RADIUS, SettingsPreviewCardDesc, emit_settings_preview_card,
+};
+pub use theme_mode_toggle::{
+    THEME_MODE_TOGGLE_DEFAULT_SIZE, THEME_MODE_TOGGLE_ICON_GAP, THEME_MODE_TOGGLE_LABEL_FONT_SIZE,
+    THEME_MODE_TOGGLE_PILL_PADDING_X, THEME_MODE_TOGGLE_RADIUS, ThemeModeToggleDesc,
+    emit_theme_mode_toggle,
 };
 /// Community Toolkit `WrapPanel` 的规范名别名。
 pub type WrapPanelDesc = WrapDesc;

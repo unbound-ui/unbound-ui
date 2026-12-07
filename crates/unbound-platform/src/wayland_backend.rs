@@ -144,6 +144,9 @@ enum WaylandCommand {
     ThemeChanged {
         dark: bool,
     },
+    SystemAccentChanged {
+        color: [u8; 4],
+    },
     FilesDropped {
         surface_id: u32,
         paths: Vec<std::path::PathBuf>,
@@ -1292,6 +1295,13 @@ impl WaylandState {
                     entry
                         .pending_events
                         .push(PlatformEvent::ThemeChanged { dark });
+                }
+            }
+            WaylandCommand::SystemAccentChanged { color } => {
+                for entry in &mut self.windows {
+                    entry
+                        .pending_events
+                        .push(PlatformEvent::SystemAccentChanged { color });
                 }
             }
             WaylandCommand::FilesDropped { surface_id, paths } => {
@@ -2508,6 +2518,17 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             if tx.send(WaylandCommand::ThemeChanged { dark }).is_ok() {
                 theme_wake.signal();
             }
+        }
+    }));
+    let accent_tx = Mutex::new(wl.cmd_tx.clone());
+    let accent_wake = wake_signal.clone();
+    crate::linux_dbus::register_accent_change_listener(Arc::new(move |color| {
+        if let Ok(tx) = accent_tx.lock()
+            && tx
+                .send(WaylandCommand::SystemAccentChanged { color })
+                .is_ok()
+        {
+            accent_wake.signal();
         }
     }));
 

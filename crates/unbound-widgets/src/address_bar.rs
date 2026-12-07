@@ -653,10 +653,8 @@ impl AddressBarLayout {
             return None;
         }
         let footer_h = compute_input_dropdown_footer_height(desc.dropdown_footer.as_ref());
-        let natural_h =
-            item_count as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0 + footer_h;
-        let min_h =
-            (DROPDOWN_ROW_HEIGHT * 3.0 + DROPDOWN_PADDING * 2.0 + footer_h).min(natural_h);
+        let natural_h = item_count as f32 * DROPDOWN_ROW_HEIGHT + DROPDOWN_PADDING * 2.0 + footer_h;
+        let min_h = (DROPDOWN_ROW_HEIGHT * 3.0 + DROPDOWN_PADDING * 2.0 + footer_h).min(natural_h);
         let popup_rect = if let Some(viewport) = desc.viewport {
             crate::overlay::place_adaptive_popup(
                 self.address_rect,
@@ -6387,7 +6385,11 @@ mod tests {
                 && p.fill_token_or_uv == u32::from(Token::ACCENT.raw())
                 && (p.opacity() - 0.10).abs() < 0.02
         }));
-        assert!(out.icons.iter().any(|cmd| cmd.options.color == Token::ACCENT));
+        assert!(
+            out.icons
+                .iter()
+                .any(|cmd| cmd.options.color == Token::ACCENT)
+        );
 
         let overlay = &out.overlays[0];
         assert!(overlay.primitives.iter().any(|p| {

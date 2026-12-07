@@ -1,6 +1,7 @@
 //! `layout_and_containers` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use accesskit::Role;
 use unbound_icons::FluentIcon;
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
@@ -86,6 +87,9 @@ use unbound_widgets::{WidgetCatalogId, WidgetOutput};
 
 use crate::canvas::{AlignX, AlignY};
 use crate::pages::{DemoCtx, KnobSpec};
+use crate::standalone_demo::StandaloneDemoKind;
+use crate::state::COMPONENT_PART_LAUNCH_DEMO_BASE;
+use crate::widgets::{self, ButtonVariant};
 
 // ============================================================================
 // 专属属性旋钮定义
@@ -1152,7 +1156,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::SplitPane => {
             let horizontal = ctx.knob(0).round() < 0.5;
-            let ratio = ctx.knob(1).clamp(0.15, 0.85);
+            let ratio = ctx.state.sandbox.split_pane_ratio.clamp(0.15, 0.85);
             let grip = if ctx.knob(2).round() < 0.5 {
                 SplitGripStyle::Dots
             } else {
@@ -1160,10 +1164,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             };
             let show_div = ctx.knob_on(3);
             let state = ctx.canvas.control_state(node, false, false);
+            let pane_stage = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x,
+                (stage.size.y - 38.0).max(80.0),
+            );
             let desc = if horizontal {
-                SplitPaneDesc::horizontal(stage)
+                SplitPaneDesc::horizontal(pane_stage)
             } else {
-                SplitPaneDesc::vertical(stage)
+                SplitPaneDesc::vertical(pane_stage)
             }
             .with_grip_style(grip)
             .with_divider(show_div);
@@ -1233,10 +1243,17 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             };
             let gutter = ctx.knob(2).clamp(4.0, 12.0);
             let state = ctx.canvas.control_state(node, false, false);
-            let desc = MultiSplitDesc::new(stage, count)
+            let ms_stage = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x,
+                (stage.size.y - 38.0).max(80.0),
+            );
+            let desc = MultiSplitDesc::new(ms_stage, count)
                 .axis(axis)
                 .with_gutter_size(gutter);
-            let ms_state = MultiSplitState::new(count);
+            let weights = ctx.state.sandbox.multi_split_weights_for_count(count);
+            let ms_state = MultiSplitState::from_weights(weights);
             let mut out = emit_multi_split(node, &desc, &ms_state, state);
             let names = ["Navigation", "Editor", "Preview", "Console"];
             for (idx, pr) in ms_state.pane_rects(&desc).into_iter().enumerate() {
@@ -1286,9 +1303,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         }
 
         WidgetCatalogId::Dock => {
-            let active_idx = (ctx.knob(0).round().max(0.0) as usize).min(2);
-            let split_right = ctx.knob_on(1);
+            let active_idx = ctx.state.sandbox.dock_active_tab.min(2);
+            let split_right = ctx.state.sandbox.dock_split_right || ctx.knob_on(1);
             let show_preview = ctx.knob_on(2);
+            let preview_zone_idx = ctx.state.sandbox.dock_preview_zone % 4;
+            let dock_stage = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x,
+                (stage.size.y - 38.0).max(88.0),
+            );
             let mut tree = DockTree::new(vec![
                 DockTab::new(1, "Explorer"),
                 DockTab::new(2, "Search"),
@@ -1301,7 +1325,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             if split_right {
                 tree.insert(0, DockZone::Right, vec![DockTab::new(4, "Inspector")]);
             }
-            let panes = tree.layout(stage);
+            let panes = tree.layout(dock_stage);
             let tokens = DockTokens::standard();
             let mut out = WidgetOutput::default();
             if let Some(pane) = panes.first() {
@@ -1410,16 +1434,48 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 }
             }
             if show_preview && !split_right {
-                let preview_zone = Rect::new(
-                    o.x + stage.size.x * 0.58,
-                    o.y + 34.0,
-                    (stage.size.x * 0.42 - 6.0).max(24.0),
-                    (stage.size.y - 40.0).max(16.0),
-                );
+                let (zone, preview_zone) = match preview_zone_idx {
+                    0 => (
+                        DockZone::Left,
+                        Rect::new(
+                            dock_stage.origin.x + 6.0,
+                            dock_stage.origin.y + 34.0,
+                            (dock_stage.size.x * 0.42 - 6.0).max(24.0),
+                            (dock_stage.size.y - 40.0).max(16.0),
+                        ),
+                    ),
+                    2 => (
+                        DockZone::Bottom,
+                        Rect::new(
+                            dock_stage.origin.x + 6.0,
+                            dock_stage.origin.y + dock_stage.size.y * 0.56,
+                            (dock_stage.size.x - 12.0).max(24.0),
+                            (dock_stage.size.y * 0.44 - 6.0).max(16.0),
+                        ),
+                    ),
+                    3 => (
+                        DockZone::Center,
+                        Rect::new(
+                            dock_stage.origin.x + dock_stage.size.x * 0.16,
+                            dock_stage.origin.y + 42.0,
+                            (dock_stage.size.x * 0.68).max(24.0),
+                            (dock_stage.size.y - 54.0).max(16.0),
+                        ),
+                    ),
+                    _ => (
+                        DockZone::Right,
+                        Rect::new(
+                            dock_stage.origin.x + dock_stage.size.x * 0.58,
+                            dock_stage.origin.y + 34.0,
+                            (dock_stage.size.x * 0.42 - 6.0).max(24.0),
+                            (dock_stage.size.y - 40.0).max(16.0),
+                        ),
+                    ),
+                };
                 out.append_child_primitives(emit_dock_preview(
                     DockHover {
                         target: 0,
-                        zone: DockZone::Right,
+                        zone,
                         preview: preview_zone,
                     },
                     tokens,
@@ -2446,25 +2502,48 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
 
         WidgetCatalogId::AppWindow => {
             let disabled = ctx.knob_on(0);
+            let theme_idx = ctx.state.sandbox.app_window_theme_idx % 3;
+            let caption_state = ctx.state.sandbox.app_window_caption_state;
+            let nav_idx = ctx.state.sandbox.app_window_nav_idx % 3;
+            let theme_label = match theme_idx {
+                1 => "Acrylic Backdrop",
+                2 => "Solid Surface",
+                _ => "Mica Backdrop",
+            };
+            let caption_label = match caption_state {
+                1 => "Minimized",
+                2 => "Maximized",
+                3 => "Close Requested",
+                _ => "Normal",
+            };
+            let win_stage = Rect::new(
+                stage.origin.x,
+                stage.origin.y,
+                stage.size.x,
+                (stage.size.y - 38.0).max(96.0),
+            );
+            let subtitle = format!("{theme_label} · {caption_label}");
             let state = ctx.canvas.control_state(node, disabled, false);
-            let desc = AppWindowDesc::new(stage, "Unbound Studio", "Main workspace");
+            let desc = AppWindowDesc::new(win_stage, "Unbound Studio", &subtitle);
             let mut out = emit_app_window_with_shaper(node, &desc, state, |text, pos, size| {
                 ctx.canvas.shape(text, pos, size)
             });
-            // 在 420px 舞台的客户区下方补充缩微侧栏 + 内容卡布局，展示宿主窗口的真实承载层级。
-            let body_top = o.y + 68.0;
-            let body_h = (stage.max().y - body_top - 16.0).max(0.0);
-            if body_h >= 64.0 && stage.size.x >= 220.0 {
-                let side_w = (stage.size.x * 0.28).clamp(84.0, 148.0);
-                let side_r = Rect::new(o.x + 14.0, body_top, side_w, body_h);
+            // 在舞台客户区下方补充缩微侧栏 + 内容卡布局，实时反映导航项与窗口状态。
+            let body_top = win_stage.origin.y + 62.0;
+            let body_h = (win_stage.max().y - body_top - 12.0).max(0.0);
+            if body_h >= 54.0 && win_stage.size.x >= 220.0 {
+                let side_w = (win_stage.size.x * 0.28).clamp(84.0, 148.0);
+                let side_r = Rect::new(win_stage.origin.x + 14.0, body_top, side_w, body_h);
                 let main_r = Rect::new(
                     side_r.max().x + 10.0,
                     body_top,
-                    (stage.max().x - side_r.max().x - 24.0).max(60.0),
+                    (win_stage.max().x - side_r.max().x - 24.0).max(60.0),
                     body_h,
                 );
                 let bg = if disabled {
                     Token::CONTROL_DISABLED_BG
+                } else if theme_idx == 2 {
+                    Token::SURFACE
                 } else {
                     Token::SURFACE_RAISED
                 };
@@ -2479,8 +2558,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     .push(primitive::outlined(main_r, 6.0, bg, border, 1.0, 0.0, 105));
                 let nav = ["Explorer", "Components", "Settings"];
                 for (idx, item) in nav.iter().enumerate() {
-                    let y = side_r.origin.y + 12.0 + idx as f32 * 26.0;
-                    if y + 18.0 > side_r.max().y - 8.0 {
+                    let y = side_r.origin.y + 10.0 + idx as f32 * 24.0;
+                    if y + 18.0 > side_r.max().y - 6.0 {
                         break;
                     }
                     let (ng, _) = ctx.canvas.layout_text(
@@ -2499,7 +2578,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                         &ng,
                         if disabled {
                             Token::TEXT_DISABLED
-                        } else if idx == 0 {
+                        } else if idx == nav_idx {
                             Token::PRIMARY
                         } else {
                             Token::TEXT_SECONDARY
@@ -2509,10 +2588,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                         &mut out.payloads,
                     );
                 }
+                let panel_text = format!("{} · {} ({})", nav[nav_idx], theme_label, caption_label);
                 let (mg, _) = ctx.canvas.layout_text(
-                    "Client Content Presenter",
+                    &panel_text,
                     main_r,
-                    12.5,
+                    12.0,
                     AlignX::Center,
                     AlignY::Center,
                 );
@@ -2521,7 +2601,7 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     if disabled {
                         Token::TEXT_DISABLED
                     } else {
-                        Token::TEXT_SECONDARY
+                        Token::TEXT_PRIMARY
                     },
                     106,
                     &mut out.primitives,
@@ -2535,5 +2615,186 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
     };
 
     ctx.canvas.widget_output(id, node, &output);
+    emit_interactive_stage_controls(ctx, id, stage);
     true
+}
+
+/// 在主控件 `WidgetOutput` 之后叠加交互工具条、子热区与独立演示窗口直达按钮，确保 Z 序高于背景。
+fn emit_interactive_stage_controls(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId, stage: Rect) {
+    let locale = ctx.state.locale;
+    let bar_y = stage.max().y - 32.0;
+    match id {
+        WidgetCatalogId::SplitPane => {
+            let ratio = ctx.state.sandbox.split_pane_ratio;
+            let presets = [
+                (50u16, "30 / 70", 0.30_f32),
+                (51, "50 / 50", 0.50),
+                (52, "70 / 30", 0.70),
+            ];
+            for (idx, (part, label, val)) in presets.iter().enumerate() {
+                let r = Rect::new(stage.origin.x + idx as f32 * 84.0, bar_y, 76.0, 28.0);
+                let active = (ratio - val).abs() < 0.05;
+                let node = ctx.part(*part);
+                widgets::button(
+                    ctx.canvas,
+                    node,
+                    r,
+                    label,
+                    if active {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    true,
+                );
+            }
+        }
+        WidgetCatalogId::MultiSplit => {
+            let preset = ctx.state.sandbox.multi_split_preset % 4;
+            let presets = [
+                (60u16, "Equal"),
+                (61, "Focus"),
+                (62, "Left 55%"),
+                (63, "Right 55%"),
+            ];
+            for (idx, (part, label)) in presets.iter().enumerate() {
+                let r = Rect::new(stage.origin.x + idx as f32 * 86.0, bar_y, 80.0, 28.0);
+                let node = ctx.part(*part);
+                widgets::button(
+                    ctx.canvas,
+                    node,
+                    r,
+                    label,
+                    if idx == preset {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    true,
+                );
+            }
+        }
+        WidgetCatalogId::Dock => {
+            let active_idx = ctx.state.sandbox.dock_active_tab.min(2);
+            let split_right = ctx.state.sandbox.dock_split_right || ctx.knob_on(1);
+            let preview_zone = ctx.state.sandbox.dock_preview_zone % 4;
+
+            // 注册 3 个标签点击热区（位于 Dock 面板顶栏）。
+            let pane_w = if split_right {
+                stage.size.x * 0.5
+            } else {
+                stage.size.x
+            };
+            let tab_w = ((pane_w - 12.0) / 3.0).clamp(58.0, 104.0);
+            let tab_titles = ["Explorer", "Search", "Outline"];
+            for (idx, title) in tab_titles.iter().enumerate() {
+                let tab_r = Rect::new(
+                    stage.origin.x + 6.0 + idx as f32 * tab_w,
+                    stage.origin.y + 4.0,
+                    tab_w - 2.0,
+                    28.0,
+                );
+                ctx.control(10 + idx as u16, tab_r, Role::Tab, title, idx == active_idx);
+            }
+
+            // 底部控制条：停靠方向预览 + 分屏开关 + 启动独立 Dock 窗口主按钮。
+            let zones = [(30u16, "L"), (31, "R"), (32, "B"), (33, "C")];
+            let mut x = stage.origin.x;
+            for (idx, (part, label)) in zones.iter().enumerate() {
+                let r = Rect::new(x, bar_y, 30.0, 28.0);
+                let node = ctx.part(*part);
+                widgets::button(
+                    ctx.canvas,
+                    node,
+                    r,
+                    label,
+                    if idx == preview_zone {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    true,
+                );
+                x += 34.0;
+            }
+            let split_r = Rect::new(x + 2.0, bar_y, 68.0, 28.0);
+            let split_node = ctx.part(34);
+            widgets::button(
+                ctx.canvas,
+                split_node,
+                split_r,
+                locale.pick("Split", "分屏"),
+                if split_right {
+                    ButtonVariant::Primary
+                } else {
+                    ButtonVariant::Secondary
+                },
+                true,
+            );
+
+            let launch_w = 188.0_f32.min((stage.max().x - split_r.max().x - 8.0).max(110.0));
+            let launch_r = Rect::new(stage.max().x - launch_w, bar_y, launch_w, 28.0);
+            let launch_node = ctx
+                .part(COMPONENT_PART_LAUNCH_DEMO_BASE + StandaloneDemoKind::Docking.index() as u16);
+            widgets::button(
+                ctx.canvas,
+                launch_node,
+                launch_r,
+                locale.pick("Launch Docking Demo", "启动独立 Dock 窗口"),
+                ButtonVariant::Primary,
+                true,
+            );
+        }
+        WidgetCatalogId::AppWindow => {
+            let win_stage_h = (stage.size.y - 38.0).max(96.0);
+            let body_top = stage.origin.y + 62.0;
+            let body_h = (stage.origin.y + win_stage_h - body_top - 12.0).max(0.0);
+            if body_h >= 54.0 && stage.size.x >= 220.0 {
+                let side_w = (stage.size.x * 0.28).clamp(84.0, 148.0);
+                let nav = ["Explorer", "Components", "Settings"];
+                let nav_idx = ctx.state.sandbox.app_window_nav_idx % 3;
+                for (idx, item) in nav.iter().enumerate() {
+                    let y = body_top + 10.0 + idx as f32 * 24.0;
+                    if y + 18.0 > body_top + body_h - 6.0 {
+                        break;
+                    }
+                    let row_r = Rect::new(stage.origin.x + 18.0, y, (side_w - 8.0).max(40.0), 22.0);
+                    ctx.control(40 + idx as u16, row_r, Role::Tab, item, idx == nav_idx);
+                }
+            }
+
+            let theme_r = Rect::new(stage.origin.x, bar_y, 78.0, 28.0);
+            let theme_node = ctx.part(43);
+            widgets::button(
+                ctx.canvas,
+                theme_node,
+                theme_r,
+                locale.pick("Theme", "材质"),
+                ButtonVariant::Secondary,
+                true,
+            );
+            let cap_btns = [(44u16, "Min"), (45, "Max"), (46, "Close")];
+            let mut x = theme_r.max().x + 6.0;
+            for (part, label) in cap_btns {
+                let r = Rect::new(x, bar_y, 48.0, 28.0);
+                let node = ctx.part(part);
+                widgets::button(ctx.canvas, node, r, label, ButtonVariant::Secondary, true);
+                x += 52.0;
+            }
+            let launch_w = 196.0_f32.min((stage.max().x - x - 4.0).max(110.0));
+            let launch_r = Rect::new(stage.max().x - launch_w, bar_y, launch_w, 28.0);
+            let launch_node = ctx.part(
+                COMPONENT_PART_LAUNCH_DEMO_BASE + StandaloneDemoKind::MultiWindow.index() as u16,
+            );
+            widgets::button(
+                ctx.canvas,
+                launch_node,
+                launch_r,
+                locale.pick("Launch Multi-Window Demo", "启动多窗口协作演示"),
+                ButtonVariant::Primary,
+                true,
+            );
+        }
+        _ => {}
+    }
 }

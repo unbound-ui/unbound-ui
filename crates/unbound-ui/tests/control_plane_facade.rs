@@ -5,9 +5,10 @@
 
 use serde_json::{Value, json};
 use unbound_ui::{
-    AppConfig, AppContext, CONTROL_ACTION_COMMAND, CONTROL_INSPECT_COMMAND, CommandRisk,
-    ControlCommandSpec, ControlPlanePolicy, CustomControlInfo, UiCanvas, UnboundApp,
-    collect_app_control_commands, dispatch_app_control_command,
+    AppConfig, AppContext, CONTROL_ACTION_COMMAND, CONTROL_INDICATOR_TTL, CONTROL_INSPECT_COMMAND,
+    CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
+    UiCanvas, UnboundApp, collect_app_control_commands, dispatch_app_control_command,
+    is_control_indicator_visible,
 };
 
 struct TestFacadeApp {
@@ -354,6 +355,103 @@ fn dispatch_app_control_command_routes_builtins_custom_and_error_boundaries() {
     assert!(err_blank_action.contains("action"));
 }
 
+#[test]
+fn shared_protocol_types_match_unbound_app_without_duplication() {
+    use std::any::TypeId;
+
+    assert_eq!(
+        TypeId::of::<ControlPlanePolicy>(),
+        TypeId::of::<unbound_app::ControlPlanePolicy>()
+    );
+    assert_eq!(
+        TypeId::of::<ControlPlaneTransport>(),
+        TypeId::of::<unbound_app::ControlPlaneTransport>()
+    );
+    assert_eq!(
+        TypeId::of::<CommandRisk>(),
+        TypeId::of::<unbound_app::CommandRisk>()
+    );
+    assert_eq!(
+        TypeId::of::<ControlCommandSpec>(),
+        TypeId::of::<unbound_app::ControlCommandSpec>()
+    );
+    assert_eq!(
+        TypeId::of::<CustomControlInfo>(),
+        TypeId::of::<unbound_app::CustomControlInfo>()
+    );
+}
+
+#[test]
+fn app_config_transport_and_control_indicator_defaults_and_builders() {
+    let default_cfg = AppConfig::default();
+    assert_eq!(
+        default_cfg.control_plane_transport,
+        ControlPlaneTransport::LocalIpc
+    );
+    assert!(default_cfg.show_control_indicator);
+
+    let dual_cfg = AppConfig::default()
+        .with_control_plane_transport(ControlPlaneTransport::Dual)
+        .with_control_indicator(false);
+    assert_eq!(
+        dual_cfg.control_plane_transport,
+        ControlPlaneTransport::Dual
+    );
+    assert!(!dual_cfg.show_control_indicator);
+
+    let http_cfg = AppConfig::default()
+        .with_control_plane_transport(ControlPlaneTransport::LoopbackHttp)
+        .with_control_indicator(true);
+    assert_eq!(
+        http_cfg.control_plane_transport,
+        ControlPlaneTransport::LoopbackHttp
+    );
+    assert!(http_cfg.show_control_indicator);
+}
+
+#[test]
+fn control_indicator_visibility_respects_enabled_flag_and_ttl_boundary() {
+    use std::time::{Duration, Instant};
+
+    let base = Instant::now();
+    let t0 = base + Duration::from_secs(10);
+
+    // 开关关闭时无论是否有活动均恒为 false
+    assert!(!is_control_indicator_visible(false, None, t0));
+    assert!(!is_control_indicator_visible(false, Some(t0), t0));
+    assert!(!is_control_indicator_visible(
+        false,
+        Some(t0),
+        t0 + Duration::from_millis(1)
+    ));
+
+    // 无最近外部控制面活动时恒为 false
+    assert!(!is_control_indicator_visible(true, None, t0));
+
+    // 刚触发（now == t0）与 TTL 边界前 1ms 保持显示
+    assert!(is_control_indicator_visible(true, Some(t0), t0));
+    assert!(is_control_indicator_visible(
+        true,
+        Some(t0),
+        t0 + CONTROL_INDICATOR_TTL - Duration::from_millis(1)
+    ));
+
+    // 恰好达到 TTL 与超过 TTL 后自动隐去
+    assert!(!is_control_indicator_visible(
+        true,
+        Some(t0),
+        t0 + CONTROL_INDICATOR_TTL
+    ));
+    assert!(!is_control_indicator_visible(
+        true,
+        Some(t0),
+        t0 + CONTROL_INDICATOR_TTL + Duration::from_millis(1)
+    ));
+
+    // 时钟倒退（now < t0）时饱和处理且绝不 panic
+    assert!(is_control_indicator_visible(true, Some(t0), base));
+}
+
 #[cfg(feature = "control-plane")]
 mod gateway_e2e {
     use std::io::{Read, Write};
@@ -466,9 +564,13 @@ mod gateway_e2e {
         let cfg = ControlPlaneConfig::default()
             .with_app_name("facade-studio-e2e")
             .with_policy(ControlPlanePolicy::Enabled)
+            .with_http_loopback(true)
             .with_runtime_dir(dir.clone());
         let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
-        let addr = gw.addr().to_string();
+        let addr = gw
+            .tcp_addr()
+            .expect("http loopback listener enabled")
+            .to_string();
         let auth = format!("Bearer {}", gw.token().expect("token"));
 
         let app = TestFacadeApp::new();

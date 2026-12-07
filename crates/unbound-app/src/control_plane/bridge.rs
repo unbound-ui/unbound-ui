@@ -371,8 +371,10 @@ impl ControlBridgeHandle {
         window_id: u64,
         host: &mut impl FacadeControlHost,
         mut repro_sink: Option<&mut Vec<ReproStep>>,
-    ) {
+    ) -> usize {
+        let mut drained = 0usize;
         while let Ok(item) = self.rx.try_recv() {
+            drained += 1;
             let is_resize = matches!(item.command, BridgeCommand::Resize { .. });
             let response = execute_facade_bridge_command(
                 host,
@@ -385,6 +387,7 @@ impl ControlBridgeHandle {
                 break;
             }
         }
+        drained
     }
 
     /// 真机物理鼠标按下抢占接口：若存在活跃 `ctl` 手势会话，立即安全回滚并归还控制权。

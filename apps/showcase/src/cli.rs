@@ -4,7 +4,7 @@
 //! 展厅又是截图器还是差分器。这里把它们收成四个显式动词：
 //!
 //! ```text
-//! showcase [gallery] [--page <name>]
+//! showcase [gallery] [--page <name>] [--demo <multi-window|workbench|docking|window-chrome>]
 //! showcase parity-diff [--reference <dir>] [--out <dir>] [--refresh] [--only-failed]
 //!                      [--control <a,b>] [--state <a,b>] [--theme <a,b>] [--backdrop <a,b>]
 //! showcase shot [<png>] [--dark] [--zoom <125|150|200>] [--width <n>] [--height <n>] [--hud] [--page <name>]
@@ -34,6 +34,8 @@ pub enum Command {
 pub struct GalleryOptions {
     /// 启动后直接停留的页面（如 `ParityReport`）。
     pub page: Option<String>,
+    /// 直接以独立旗舰演示窗口模式启动（`multi-window` / `workbench` / `docking` / `window-chrome`）。
+    pub demo: Option<String>,
     /// 以无窗后台控制宿主模式运行（`<app> --headless --ctl`）。
     pub headless: bool,
     /// 显式开启控制面网关。
@@ -159,6 +161,9 @@ fn parse_gallery(args: &[String]) -> Result<GalleryOptions, String> {
         match args[index].as_str() {
             "--page" => {
                 options.page = Some(take_value(args, &mut index, "--page")?.to_string());
+            }
+            "--demo" => {
+                options.demo = Some(take_value(args, &mut index, "--demo")?.to_string());
             }
             "--headless" => options.headless = true,
             "--ctl" => options.ctl = true,
@@ -384,5 +389,42 @@ mod tests {
     #[test]
     fn unknown_verb_is_reported() {
         assert!(parse_args(&["parity"]).is_err());
+    }
+
+    #[test]
+    fn gallery_accepts_standalone_demo_flag() {
+        assert_eq!(
+            parse_args(&["--demo", "multi-window"]).unwrap(),
+            Command::Gallery(GalleryOptions {
+                demo: Some("multi-window".to_string()),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            parse_args(&["gallery", "--demo", "docking"]).unwrap(),
+            Command::Gallery(GalleryOptions {
+                demo: Some("docking".to_string()),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            parse_args(&["--demo", "workbench"]).unwrap(),
+            Command::Gallery(GalleryOptions {
+                demo: Some("workbench".to_string()),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            parse_args(&["--demo", "window-chrome"]).unwrap(),
+            Command::Gallery(GalleryOptions {
+                demo: Some("window-chrome".to_string()),
+                ..Default::default()
+            })
+        );
+    }
+
+    #[test]
+    fn demo_flag_requires_a_value() {
+        assert!(parse_args(&["--demo"]).is_err());
     }
 }

@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use unbound_anim::{Spring, SpringPreset};
+use unbound_app::settings_system::{SettingsRegistry, SettingsState, SettingsViewState};
 use unbound_app::{AssetHub, I18nBundle, Locale, TrayMenuPresentationOutcome, set_global_locale};
 use unbound_asset::{AssetId, StagingRing};
 use unbound_backdrop::{
@@ -29,10 +30,15 @@ use unbound_widgets::{
     CalendarSelectionMode, CalendarState, ControlCategory, ControlClass, ControlOrigin,
     ControlRoadmap, DatePickerDesc, NaiveDate, SearchBoxState, SearchItem, WidgetCatalogId,
 };
+use unbound_workspace::{
+    ContentId, TabGroupColor, WindowId, Workspace, WorkspacePolicy, WorkspaceSpaceIcon,
+    WorkspaceSpaceManager,
+};
 use unbound_world::virtualize::{VirtualList, WindowUpdate};
 
 use crate::pages::parity_report::ParityInspectorState;
 use crate::pages::{ExampleDef, KnobSpec, PageId, PageTemplate};
+use crate::standalone_demo::StandaloneDemoKind;
 
 /// 随附的两个应用主题。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -442,6 +448,206 @@ impl EditorId {
 }
 
 /// 非示例定义派生的运行时状态。
+/// `workspace_spaces` 演示中的单个持久化标签条目。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceSpaceTab {
+    /// 稳定标签编号。
+    pub id: u64,
+    /// 标签显示标题。
+    pub title: String,
+    /// 所属 Fluent 2 标签色彩组颜色。
+    pub group_color: TabGroupColor,
+}
+
+/// `DragDrop` 页卡 1（`workspace_spaces`）的持久化交互状态。
+///
+/// 在 `DemoState` 中持久维护真实 [`WorkspaceSpaceManager`]、各空间标签集合、活动标签索引、
+/// 垂直/水平标签栏切换开关与最近动作反馈，彻底替代原先每帧在栈上临时重建的假演示。
+#[derive(Clone, Debug)]
+pub struct WorkspaceSpacesDemoState {
+    /// 真实的工作空间管理器（包含 Default / Design / Backend 三个命名空间）。
+    pub manager: WorkspaceSpaceManager,
+    /// 当前激活的工作空间索引（`0..manager.spaces().len()`）。
+    pub active_space: usize,
+    /// 每个工作空间独立维护的标签列表（切换空间后保留各自新增的标签）。
+    pub space_tabs: Vec<Vec<WorkspaceSpaceTab>>,
+    /// 每个工作空间各自的活动标签索引。
+    pub active_tabs: Vec<usize>,
+    /// 是否使用垂直标签栏（`true` 为垂直，`false` 为水平）。
+    pub vertical_tabs: bool,
+    /// 动态新建标签的自增编号。
+    pub next_tab_id: u64,
+    /// 最近一次交互反馈文案。
+    pub last_action: String,
+}
+
+impl Default for WorkspaceSpacesDemoState {
+    fn default() -> Self {
+        let policy = WorkspacePolicy::default();
+        let mut base_ws = Workspace::new(WindowId::new(1), true, ContentId::new(1), policy.clone());
+        let gid = base_ws.focused_group_id();
+        let _ = base_ws.add_tab(gid, ContentId::new(2), false);
+        let _ = base_ws.add_tab(gid, ContentId::new(3), false);
+
+        let mut manager = WorkspaceSpaceManager::new(WindowId::new(1), &base_ws);
+        let _ = manager.create_space_with_default_tab(
+            "Design",
+            WorkspaceSpaceIcon::Sparkles,
+            TabGroupColor::Purple,
+            ContentId::new(20),
+            &policy,
+        );
+        let _ = manager.create_space_with_default_tab(
+            "Backend",
+            WorkspaceSpaceIcon::Code,
+            TabGroupColor::Teal,
+            ContentId::new(30),
+            &policy,
+        );
+
+        let space_tabs = vec![
+            vec![
+                WorkspaceSpaceTab {
+                    id: 1,
+                    title: "Overview".to_owned(),
+                    group_color: TabGroupColor::Blue,
+                },
+                WorkspaceSpaceTab {
+                    id: 2,
+                    title: "API Spec".to_owned(),
+                    group_color: TabGroupColor::Purple,
+                },
+                WorkspaceSpaceTab {
+                    id: 3,
+                    title: "Runtime".to_owned(),
+                    group_color: TabGroupColor::Teal,
+                },
+            ],
+            vec![
+                WorkspaceSpaceTab {
+                    id: 20,
+                    title: "Tokens".to_owned(),
+                    group_color: TabGroupColor::Purple,
+                },
+                WorkspaceSpaceTab {
+                    id: 21,
+                    title: "Icons".to_owned(),
+                    group_color: TabGroupColor::Pink,
+                },
+            ],
+            vec![
+                WorkspaceSpaceTab {
+                    id: 30,
+                    title: "Scheduler".to_owned(),
+                    group_color: TabGroupColor::Teal,
+                },
+                WorkspaceSpaceTab {
+                    id: 31,
+                    title: "Shaders".to_owned(),
+                    group_color: TabGroupColor::Orange,
+                },
+            ],
+        ];
+
+        Self {
+            manager,
+            active_space: 0,
+            active_tabs: vec![0; space_tabs.len()],
+            space_tabs,
+            vertical_tabs: true,
+            next_tab_id: 4,
+            last_action: "Ready".to_owned(),
+        }
+    }
+}
+
+impl WorkspaceSpacesDemoState {
+    /// 返回当前活动工作空间的标签列表切片。
+    #[must_use]
+    pub fn current_tabs(&self) -> &[WorkspaceSpaceTab] {
+        self.space_tabs
+            .get(self.active_space)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// 返回当前活动工作空间的活动标签索引。
+    #[must_use]
+    pub fn current_active_tab(&self) -> usize {
+        let len = self.current_tabs().len();
+        if len == 0 {
+            return 0;
+        }
+        self.active_tabs
+            .get(self.active_space)
+            .copied()
+            .unwrap_or(0)
+            .min(len - 1)
+    }
+
+    /// 切换当前活动工作空间。
+    pub fn select_space(&mut self, idx: usize) {
+        let count = self.manager.spaces().len();
+        if count == 0 {
+            return;
+        }
+        let target = idx.min(count - 1);
+        self.active_space = target;
+        if let Some(sp) = self.manager.spaces().get(target) {
+            self.last_action = format!("Switched to {}", sp.name);
+        }
+    }
+
+    /// 切换当前工作空间内的活动标签。
+    pub fn select_tab(&mut self, tab_idx: usize) {
+        let tabs = self.current_tabs();
+        if tab_idx < tabs.len() {
+            let title = tabs[tab_idx].title.clone();
+            if let Some(slot) = self.active_tabs.get_mut(self.active_space) {
+                *slot = tab_idx;
+            }
+            self.last_action = format!("Active tab: {title}");
+        }
+    }
+
+    /// 在当前工作空间内动态新建一个标签并激活（循环分配 Fluent 2 色彩组颜色）。
+    pub fn add_tab(&mut self) {
+        const MAX_TABS_PER_SPACE: usize = 8;
+        let Some(tabs) = self.space_tabs.get_mut(self.active_space) else {
+            return;
+        };
+        if tabs.len() >= MAX_TABS_PER_SPACE {
+            self.last_action = "Tab limit reached (8)".to_owned();
+            return;
+        }
+        let presets = TabGroupColor::presets();
+        let color = presets[(self.next_tab_id as usize) % presets.len()];
+        let id = self.next_tab_id;
+        self.next_tab_id = self.next_tab_id.saturating_add(1);
+        let title = format!("Tab {id}");
+        tabs.push(WorkspaceSpaceTab {
+            id,
+            title: title.clone(),
+            group_color: color,
+        });
+        let new_idx = tabs.len() - 1;
+        if let Some(slot) = self.active_tabs.get_mut(self.active_space) {
+            *slot = new_idx;
+        }
+        self.last_action = format!("Added {title}");
+    }
+
+    /// 切换垂直/水平标签栏排布。
+    pub fn toggle_orientation(&mut self) {
+        self.vertical_tabs = !self.vertical_tabs;
+        self.last_action = if self.vertical_tabs {
+            "Strip: Vertical".to_owned()
+        } else {
+            "Strip: Horizontal".to_owned()
+        };
+    }
+}
+
 #[derive(Debug)]
 pub struct DemoState {
     /// 文本输入框演示的共享编辑状态。
@@ -512,6 +718,8 @@ pub struct DemoState {
     pub frame_history: VecDeque<FrameSample>,
     /// 缓动演示的交互式三次贝塞尔控制点。
     pub curve_editor: CurveEditorState,
+    /// `DragDrop` 卡 1（`workspace_spaces`）的持久化工作空间与标签状态。
+    pub workspace_spaces: WorkspaceSpacesDemoState,
 }
 
 impl Default for DemoState {
@@ -585,6 +793,7 @@ impl Default for DemoState {
             progress_ring: ProgressState::new(),
             frame_history: VecDeque::new(),
             curve_editor: CurveEditorState::new(),
+            workspace_spaces: WorkspaceSpacesDemoState::default(),
         }
     }
 }
@@ -757,6 +966,24 @@ pub struct GalleryState {
     /// 标题栏窗口缩放下拉菜单是否处于展开状态。
     pub zoom_dropdown_open: bool,
     pub theme: ThemeMode,
+    /// 最近一次操作系统深浅色状态（供 `ThemePreference::System` 实时跟随解析）。
+    pub system_dark: bool,
+    /// 最近一次操作系统强调色（供设置页 `AccentMode::System` 实时解析与预览）。
+    pub system_accent: Option<unbound_math::Color>,
+    /// 模块化 Win11 设置系统持久化纯数据状态。
+    pub settings_state: SettingsState,
+    /// 模块化 Win11 设置视图瞬态交互状态（搜索词、展开分组、滚动区等）。
+    pub settings_view_state: SettingsViewState,
+    /// 模块化 Win11 设置注册表（5 大内置模块 + 1 个自定义示例模块 + 扩展行元数据）。
+    pub settings_registry: SettingsRegistry,
+    /// 自定义示例模块状态：诊断遥测采集开关。
+    pub custom_telemetry_opt_in: bool,
+    /// 自定义示例模块状态：启动自动检查更新开关。
+    pub custom_auto_updates: bool,
+    /// 自定义示例模块状态：紧凑卡片密度开关。
+    pub custom_compact_cards: bool,
+    /// 设置页连续 UI 缩放覆写（`None` 时按 `zoom_step` 查表）。
+    pub custom_ui_scale: Option<f32>,
     pub zoom_step: usize,
     /// 是否启用像素网格对齐。
     pub pixel_snap: bool,
@@ -825,6 +1052,15 @@ impl Default for GalleryState {
             lang_dropdown_open: false,
             zoom_dropdown_open: false,
             theme: ThemeMode::Dark,
+            system_dark: true,
+            system_accent: None,
+            settings_state: SettingsState::default(),
+            settings_view_state: SettingsViewState::new(),
+            settings_registry: crate::pages::settings::build_showcase_settings_registry(),
+            custom_telemetry_opt_in: true,
+            custom_auto_updates: true,
+            custom_compact_cards: false,
+            custom_ui_scale: None,
             zoom_step: 0,
             pixel_snap: true,
             fps_limit: 120,
@@ -916,6 +1152,26 @@ pub fn build_showcase_i18n(locale: Locale) -> I18nBundle {
             "tooltip.theme.to_dark",
             "Switch to Dark theme",
             "切换为深色主题",
+        ),
+        (
+            "tooltip.theme.cycle_light",
+            "Theme: Light (click for Dark)",
+            "主题：浅色（点击切换为深色）",
+        ),
+        (
+            "tooltip.theme.cycle_dark",
+            "Theme: Dark (click for Follow system)",
+            "主题：深色（点击切换为跟随系统）",
+        ),
+        (
+            "tooltip.theme.cycle_system_dark",
+            "Theme: Follow system (Dark · click for Light)",
+            "主题：跟随系统（深色 · 点击切换为浅色）",
+        ),
+        (
+            "tooltip.theme.cycle_system_light",
+            "Theme: Follow system (Light · click for Light)",
+            "主题：跟随系统（浅色 · 点击切换为浅色）",
         ),
         (
             "tooltip.search",
@@ -1027,7 +1283,7 @@ pub fn build_showcase_i18n(locale: Locale) -> I18nBundle {
         ("top.theme.dark", "Dark", "深色"),
         ("nav.home", "Home", "首页"),
         ("nav.footer.telemetry", "Engine Telemetry", "引擎性能遥测"),
-        ("nav.footer.settings", "Settings & About", "设置与关于"),
+        ("nav.footer.settings", "Settings", "设置"),
         ("page.options", "OPTIONS", "可调参数"),
         (
             "page.code_bar",
@@ -1172,11 +1428,12 @@ impl GalleryState {
         )
     }
 
-    /// 切换 Showcase 激活语言并同步更新内置 `I18nBundle` 与全局语言状态。
+    /// 切换 Showcase 激活语言并同步更新内置 `I18nBundle`、设置状态与全局语言状态。
     pub fn set_locale(&mut self, locale: Locale) {
         set_global_locale(locale);
         self.locale = locale;
         self.i18n.set_locale_enum(locale);
+        self.settings_state.language.locale_tag = locale.tag().to_owned();
         self.lang_dropdown_open = false;
         self.bump();
     }
@@ -1195,7 +1452,8 @@ impl GalleryState {
     /// 当前 UI 缩放。
     #[must_use]
     pub fn zoom(&self) -> f32 {
-        ZOOM_STEPS[self.zoom_step.min(ZOOM_STEPS.len() - 1)]
+        self.custom_ui_scale
+            .unwrap_or_else(|| ZOOM_STEPS[self.zoom_step.min(ZOOM_STEPS.len() - 1)])
     }
 
     /// 记录编辑器最近一帧的文本视口宽度。
@@ -1442,6 +1700,27 @@ impl GalleryState {
     /// 写入旋钮值。
     pub fn set_knob(&mut self, page: PageId, card: usize, knob: usize, value: f32) {
         self.knobs.insert(Self::knob_key(page, card, knob), value);
+        if page == PageId::DragDrop && card == 1 {
+            match knob {
+                0 => self.demo.workspace_spaces.vertical_tabs = value >= 0.5,
+                1 => self
+                    .demo
+                    .workspace_spaces
+                    .select_space(value.round().max(0.0) as usize),
+                _ => {}
+            }
+        } else if page == PageId::Components
+            && knob == 1
+            && let Some(example) = PageId::Components.examples().get(card)
+            && matches!(
+                example.demo,
+                crate::pages::DemoKind::Component {
+                    id: WidgetCatalogId::SplitPane
+                }
+            )
+        {
+            self.sandbox.split_pane_ratio = value.clamp(0.15, 0.85);
+        }
         self.bump();
     }
 
@@ -1752,7 +2031,48 @@ pub struct ComponentSandboxState {
     pub rating_value: f32,
     /// `PipsPager` 演示的当前页码（`1..=12`）。
     pub pips_page: usize,
+    /// 组件卡片点击“启动独立演示窗口”按钮后暂存的待触发独立演示类型。
+    pub pending_standalone_demo: Option<StandaloneDemoKind>,
+    /// `Dock` 卡片当前激活的标签索引（`0..3`）。
+    pub dock_active_tab: usize,
+    /// `Dock` 卡片右侧分屏预览开关。
+    pub dock_split_right: bool,
+    /// `Dock` 卡片停靠预览方向（`0=Left, 1=Right, 2=Bottom, 3=Center`）。
+    pub dock_preview_zone: usize,
+    /// `AppWindow` 卡片窗口材质/主题预览索引（`0=Mica, 1=Acrylic, 2=Solid`）。
+    pub app_window_theme_idx: usize,
+    /// `AppWindow` 卡片三键状态反馈（`0=Normal, 1=Minimized, 2=Maximized, 3=Close Requested`）。
+    pub app_window_caption_state: u8,
+    /// `AppWindow` 卡片缩微侧栏选中索引（`0..3`）。
+    pub app_window_nav_idx: usize,
+    /// `SplitPane` 卡片持久化的分栏比例（`0.15..=0.85`）。
+    pub split_pane_ratio: f32,
+    /// `MultiSplit` 卡片当前快捷比例预设索引（`0..4`）。
+    pub multi_split_preset: usize,
+    /// `MultiSplit` 卡片持久化的归一化权重数组。
+    pub multi_split_weights: Vec<f32>,
+    /// `TitleBar` 卡片最近一次触发的按钮或区域动作反馈。
+    pub title_bar_last_action: &'static str,
+    /// `TitleBar` 卡片当前模拟最大化状态。
+    pub title_bar_maximized: bool,
+    /// `AlertDialog` 卡片对话框是否打开。
+    pub alert_dialog_open: bool,
+    /// `AlertDialog` 卡片最近一次用户决策结果（`"Awaiting action"` / `"Confirmed"` / `"Cancelled"`）。
+    pub alert_dialog_result: &'static str,
+    /// `Popconfirm` 卡片确认气泡是否打开。
+    pub popconfirm_open: bool,
+    /// `Popconfirm` 卡片最近一次用户决策结果（`"Awaiting action"` / `"Confirmed"` / `"Cancelled"`）。
+    pub popconfirm_result: &'static str,
+    /// `Toast` 卡片通知是否可见。
+    pub toast_visible: bool,
+    /// `Toast` 卡片累计触发次数。
+    pub toast_count: u32,
+    /// `Toast` 卡片最近一次操作反馈（`"Visible"` / `"Triggered"` / `"Action Confirmed"` / `"Dismissed"`）。
+    pub toast_last_action: &'static str,
 }
+
+/// 组件卡片内触发独立演示窗口的统一 `part` ID 基准（`900 + StandaloneDemoKind::index()`）。
+pub const COMPONENT_PART_LAUNCH_DEMO_BASE: u16 = 900;
 
 impl Default for ComponentSandboxState {
     fn default() -> Self {
@@ -1816,11 +2136,67 @@ impl Default for ComponentSandboxState {
             address_bar_refresh_count: 0,
             rating_value: 4.5,
             pips_page: 1,
+            pending_standalone_demo: None,
+            dock_active_tab: 0,
+            dock_split_right: false,
+            dock_preview_zone: 1,
+            app_window_theme_idx: 0,
+            app_window_caption_state: 0,
+            app_window_nav_idx: 0,
+            split_pane_ratio: 0.5,
+            multi_split_preset: 0,
+            multi_split_weights: vec![1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
+            title_bar_last_action: "Ready",
+            title_bar_maximized: false,
+            alert_dialog_open: true,
+            alert_dialog_result: "Awaiting action",
+            popconfirm_open: true,
+            popconfirm_result: "Awaiting action",
+            toast_visible: true,
+            toast_count: 1,
+            toast_last_action: "Visible",
         }
     }
 }
 
 impl ComponentSandboxState {
+    /// 取出并清空组件卡片请求的独立演示窗口类型。
+    pub fn take_pending_standalone_demo(&mut self) -> Option<StandaloneDemoKind> {
+        self.pending_standalone_demo.take()
+    }
+
+    /// 按目标分栏数生成与当前 `multi_split_preset` 对齐的持久化权重数组。
+    #[must_use]
+    pub fn multi_split_weights_for_count(&self, count: usize) -> Vec<f32> {
+        let count = count.clamp(2, 4);
+        if self.multi_split_weights.len() == count {
+            return self.multi_split_weights.clone();
+        }
+        match (count, self.multi_split_preset % 4) {
+            (2, 1) => vec![0.30, 0.70],
+            (2, 2) => vec![0.65, 0.35],
+            (2, 3) => vec![0.40, 0.60],
+            (3, 1) => vec![0.20, 0.60, 0.20],
+            (3, 2) => vec![0.55, 0.25, 0.20],
+            (3, 3) => vec![0.20, 0.25, 0.55],
+            (4, 1) => vec![0.15, 0.35, 0.35, 0.15],
+            (4, 2) => vec![0.45, 0.20, 0.20, 0.15],
+            (4, 3) => vec![0.15, 0.20, 0.20, 0.45],
+            _ => vec![1.0 / count as f32; count],
+        }
+    }
+
+    /// 应用指定的 `MultiSplit` 比例预设并持久化权重。
+    pub fn apply_multi_split_preset(&mut self, preset: usize) {
+        self.multi_split_preset = preset % 4;
+        self.multi_split_weights = match self.multi_split_preset {
+            1 => vec![0.20, 0.60, 0.20],
+            2 => vec![0.55, 0.25, 0.20],
+            3 => vec![0.20, 0.25, 0.55],
+            _ => vec![1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
+        };
+    }
+
     #[must_use]
     pub fn get_clicks(&self, id: WidgetCatalogId) -> u32 {
         self.click_counts.get(&(id as u8)).copied().unwrap_or(0)
@@ -2007,6 +2383,13 @@ pub fn reduce_showcase_component(
     stage_rect: Option<Rect>,
     part: u16,
 ) -> bool {
+    if (COMPONENT_PART_LAUNCH_DEMO_BASE..COMPONENT_PART_LAUNCH_DEMO_BASE + 16).contains(&part)
+        && let Some(kind) =
+            StandaloneDemoKind::from_index((part - COMPONENT_PART_LAUNCH_DEMO_BASE) as usize)
+    {
+        sandbox.pending_standalone_demo = Some(kind);
+        return true;
+    }
     let key = id as u8;
     let stage = stage_rect.or_else(|| sandbox.stage_rect(id));
     let sub_idx = (part >= 1000).then(|| (part - 1000) as usize);
@@ -2043,20 +2426,570 @@ pub fn reduce_showcase_component(
                 false
             }
         }
+        // `Dock`：卡片内切换标签、停靠预览方向与右侧分屏开关（支持顶部按钮启动独立 Dock 窗口）。
+        WidgetCatalogId::Dock => match part {
+            10..=12 => {
+                sandbox.dock_active_tab = (part - 10) as usize;
+                true
+            }
+            30..=33 => {
+                sandbox.dock_preview_zone = (part - 30) as usize;
+                true
+            }
+            34 => {
+                sandbox.dock_split_right = !sandbox.dock_split_right;
+                true
+            }
+            _ => {
+                if let (Some(pos), Some(rect)) = (click_pos, stage) {
+                    if pos.y <= rect.origin.y + 42.0 {
+                        let rel =
+                            ((pos.x - rect.origin.x) / rect.size.x.max(1.0)).clamp(0.0, 0.999);
+                        sandbox.dock_active_tab = (rel * 3.0).floor() as usize;
+                    } else {
+                        sandbox.dock_preview_zone = (sandbox.dock_preview_zone + 1) % 4;
+                    }
+                } else {
+                    sandbox.dock_active_tab = (sandbox.dock_active_tab + 1) % 3;
+                }
+                true
+            }
+        },
+        // `AppWindow`：卡片内切换窗口材质主题、缩微侧栏与三键状态反馈（支持启动多窗口协作演示）。
+        WidgetCatalogId::AppWindow => match part {
+            40..=42 => {
+                sandbox.app_window_nav_idx = (part - 40) as usize;
+                true
+            }
+            43 => {
+                sandbox.app_window_theme_idx = (sandbox.app_window_theme_idx + 1) % 3;
+                true
+            }
+            44 => {
+                sandbox.app_window_caption_state = 1;
+                true
+            }
+            45 => {
+                sandbox.app_window_caption_state = if sandbox.app_window_caption_state == 2 {
+                    0
+                } else {
+                    2
+                };
+                true
+            }
+            46 => {
+                sandbox.app_window_caption_state = 3;
+                true
+            }
+            _ => {
+                sandbox.app_window_theme_idx = (sandbox.app_window_theme_idx + 1) % 3;
+                true
+            }
+        },
+        // `SplitPane`：支持快捷比例预设（30/70、50/50、70/30）与点击分隔条/舞台实时调整分栏比例。
+        WidgetCatalogId::SplitPane => match part {
+            50 => {
+                sandbox.split_pane_ratio = 0.30;
+                true
+            }
+            51 => {
+                sandbox.split_pane_ratio = 0.50;
+                true
+            }
+            52 => {
+                sandbox.split_pane_ratio = 0.70;
+                true
+            }
+            _ => {
+                if let (Some(pos), Some(rect)) = (click_pos, stage) {
+                    let t = ((pos.x - rect.origin.x) / rect.size.x.max(1.0)).clamp(0.15, 0.85);
+                    sandbox.split_pane_ratio = (t * 20.0).round() / 20.0;
+                } else {
+                    sandbox.split_pane_ratio = if sandbox.split_pane_ratio < 0.40 {
+                        0.50
+                    } else if sandbox.split_pane_ratio < 0.60 {
+                        0.70
+                    } else {
+                        0.30
+                    };
+                }
+                true
+            }
+        },
+        // `MultiSplit`：支持快捷比例预设按钮与点击分隔条实时切换多栏权重。
+        WidgetCatalogId::MultiSplit => match part {
+            60..=63 => {
+                sandbox.apply_multi_split_preset((part - 60) as usize);
+                true
+            }
+            _ => {
+                let next = (sandbox.multi_split_preset + 1) % 4;
+                sandbox.apply_multi_split_preset(next);
+                true
+            }
+        },
+        // `TitleBar`：响应拖拽区与最小化/最大化/关闭三键点击反馈（支持启动标题栏与材质窗口）。
+        WidgetCatalogId::TitleBar => match part {
+            70 => {
+                sandbox.title_bar_last_action = "Drag Region";
+                true
+            }
+            71 => {
+                sandbox.title_bar_last_action = "Minimized";
+                true
+            }
+            72 => {
+                sandbox.title_bar_maximized = !sandbox.title_bar_maximized;
+                sandbox.title_bar_last_action = if sandbox.title_bar_maximized {
+                    "Maximized"
+                } else {
+                    "Restored"
+                };
+                true
+            }
+            73 => {
+                sandbox.title_bar_last_action = "Close Clicked";
+                true
+            }
+            _ => {
+                if let (Some(pos), Some(rect)) = (click_pos, stage) {
+                    let right_dist = rect.max().x - pos.x;
+                    if right_dist <= 46.0 {
+                        sandbox.title_bar_last_action = "Close Clicked";
+                    } else if right_dist <= 92.0 {
+                        sandbox.title_bar_maximized = !sandbox.title_bar_maximized;
+                        sandbox.title_bar_last_action = if sandbox.title_bar_maximized {
+                            "Maximized"
+                        } else {
+                            "Restored"
+                        };
+                    } else if right_dist <= 138.0 {
+                        sandbox.title_bar_last_action = "Minimized";
+                    } else {
+                        sandbox.title_bar_last_action = "Drag Region";
+                    }
+                } else {
+                    sandbox.title_bar_maximized = !sandbox.title_bar_maximized;
+                    sandbox.title_bar_last_action = if sandbox.title_bar_maximized {
+                        "Maximized"
+                    } else {
+                        "Restored"
+                    };
+                }
+                true
+            }
+        },
+        // `AlertDialog`：支持触发打开并区分确认与取消动作反馈。
+        WidgetCatalogId::AlertDialog => match part {
+            80 => {
+                sandbox.alert_dialog_open = true;
+                sandbox.alert_dialog_result = "Awaiting action";
+                true
+            }
+            81 => {
+                sandbox.alert_dialog_open = false;
+                sandbox.alert_dialog_result = "Cancelled";
+                true
+            }
+            82 => {
+                sandbox.alert_dialog_open = false;
+                sandbox.alert_dialog_result = "Confirmed";
+                true
+            }
+            _ => {
+                if !sandbox.alert_dialog_open {
+                    sandbox.alert_dialog_open = true;
+                    sandbox.alert_dialog_result = "Awaiting action";
+                } else if let (Some(pos), Some(rect)) = (click_pos, stage) {
+                    if pos.x >= rect.center().x {
+                        sandbox.alert_dialog_open = false;
+                        sandbox.alert_dialog_result = "Confirmed";
+                    } else {
+                        sandbox.alert_dialog_open = false;
+                        sandbox.alert_dialog_result = "Cancelled";
+                    }
+                } else {
+                    sandbox.alert_dialog_open = false;
+                    sandbox.alert_dialog_result = "Confirmed";
+                }
+                true
+            }
+        },
+        // `Popconfirm`：支持点击触发打开/收起气泡并区分确认与取消反馈。
+        WidgetCatalogId::Popconfirm => match part {
+            83 => {
+                sandbox.popconfirm_open = !sandbox.popconfirm_open;
+                if sandbox.popconfirm_open {
+                    sandbox.popconfirm_result = "Awaiting action";
+                }
+                true
+            }
+            84 => {
+                sandbox.popconfirm_open = false;
+                sandbox.popconfirm_result = "Cancelled";
+                true
+            }
+            85 => {
+                sandbox.popconfirm_open = false;
+                sandbox.popconfirm_result = "Confirmed";
+                true
+            }
+            _ => {
+                if !sandbox.popconfirm_open {
+                    sandbox.popconfirm_open = true;
+                    sandbox.popconfirm_result = "Awaiting action";
+                } else if let (Some(pos), Some(rect)) = (click_pos, stage) {
+                    if pos.x >= rect.center().x {
+                        sandbox.popconfirm_open = false;
+                        sandbox.popconfirm_result = "Confirmed";
+                    } else {
+                        sandbox.popconfirm_open = false;
+                        sandbox.popconfirm_result = "Cancelled";
+                    }
+                } else {
+                    sandbox.popconfirm_open = false;
+                    sandbox.popconfirm_result = "Confirmed";
+                }
+                true
+            }
+        },
+        // `Toast`：支持点击触发显示、点击动作确认与点击关闭/取消。
+        WidgetCatalogId::Toast => match part {
+            86 => {
+                sandbox.toast_visible = true;
+                sandbox.toast_count = sandbox.toast_count.saturating_add(1);
+                sandbox.toast_last_action = "Triggered";
+                true
+            }
+            87 => {
+                sandbox.toast_visible = true;
+                sandbox.toast_last_action = "Action Confirmed";
+                true
+            }
+            88 => {
+                sandbox.toast_visible = false;
+                sandbox.toast_last_action = "Dismissed";
+                true
+            }
+            _ => {
+                if !sandbox.toast_visible {
+                    sandbox.toast_visible = true;
+                    sandbox.toast_count = sandbox.toast_count.saturating_add(1);
+                    sandbox.toast_last_action = "Triggered";
+                } else if let (Some(pos), Some(rect)) = (click_pos, stage) {
+                    if pos.x >= rect.max().x - 64.0 {
+                        sandbox.toast_visible = false;
+                        sandbox.toast_last_action = "Dismissed";
+                    } else {
+                        sandbox.toast_last_action = "Action Confirmed";
+                    }
+                } else {
+                    sandbox.toast_last_action = "Action Confirmed";
+                }
+                true
+            }
+        },
+        // `NodeGraph`：点击循环/切换选中节点（None -> Input -> Output -> Both）并同步激活连线高亮。
+        WidgetCatalogId::NodeGraph => {
+            let next = match part {
+                10 => 1,
+                11 => 2,
+                12 => {
+                    let on = sandbox.toggles.entry(key).or_insert(false);
+                    *on = !*on;
+                    return true;
+                }
+                _ => (sandbox.get_selected(id) + 1) % 4,
+            };
+            sandbox.selected_indices.insert(key, next);
+            sandbox.toggles.insert(key, next >= 2);
+            true
+        }
+        // `Minimap`：点击循环切换视口框锚定区域（4 个象限 + 中心共 5 档跳转）。
+        WidgetCatalogId::Minimap => {
+            let next = (sandbox.get_selected(id) + 1) % 5;
+            sandbox.selected_indices.insert(key, next);
+            true
+        }
+        // `Gizmo`：点击循环切换 Translate / Rotate / Scale 操纵轴模式并同步视觉状态。
+        WidgetCatalogId::Gizmo => {
+            let next = (sandbox.get_selected(id) + 1) % 3;
+            sandbox.selected_indices.insert(key, next);
+            true
+        }
+        // `Viewport3D`：点击切换预设机位（Perspective / Front / Top）与线框/着色模式。
+        WidgetCatalogId::Viewport3D => {
+            let next = (sandbox.get_selected(id) + 1) % 6;
+            sandbox.selected_indices.insert(key, next);
+            sandbox.toggles.insert(key, next >= 3);
+            true
+        }
+        // `InkCanvas`：点击切换笔刷工具（Pen / Highlighter / Eraser）并更新笔画预览计数。
+        WidgetCatalogId::InkCanvas => {
+            let next = (sandbox.get_selected(id) + 1) % 3;
+            sandbox.selected_indices.insert(key, next);
+            let strokes = sandbox.click_counts.entry(key).or_insert(0);
+            *strokes = if next == 2 { 0 } else { (*strokes + 1).min(6) };
+            true
+        }
+        // `MapControl`：点击循环切换选中地标点与缩放档位。
+        WidgetCatalogId::MapControl => {
+            let next = (sandbox.get_selected(id) + 1) % 4;
+            sandbox.selected_indices.insert(key, next);
+            let zoom_tier = sandbox.click_counts.entry(key).or_insert(0);
+            *zoom_tier = (*zoom_tier + 1) % 4;
+            true
+        }
+        // `MediaTransportControls`：点击切换播放/暂停、静音状态并步进播放进度。
+        WidgetCatalogId::MediaTransportControls => {
+            if part == 11 {
+                let muted = (sandbox.get_selected(id) + 1) % 2;
+                sandbox.selected_indices.insert(key, muted);
+                return true;
+            }
+            let playing = sandbox.toggles.entry(key).or_insert(false);
+            *playing = !*playing;
+            let cur_pos = sandbox.slider_values.get(&key).copied().unwrap_or(35.0);
+            let next_pos = (cur_pos + 15.0) % 100.0;
+            sandbox.slider_values.insert(key, next_pos);
+            if let (Some(pos), Some(rect)) = (click_pos, stage)
+                && pos.x >= rect.origin.x + rect.size.x * 0.72
+            {
+                let muted = (sandbox.get_selected(id) + 1) % 2;
+                sandbox.selected_indices.insert(key, muted);
+            }
+            true
+        }
+        // `MediaPlayerElement`：点击切换播放/暂停态并步进播放进度。
+        WidgetCatalogId::MediaPlayerElement => {
+            let playing = sandbox.toggles.entry(key).or_insert(false);
+            *playing = !*playing;
+            if *playing {
+                let cur_pos = sandbox.slider_values.get(&key).copied().unwrap_or(28.0);
+                sandbox.slider_values.insert(key, (cur_pos + 12.0) % 100.0);
+            }
+            true
+        }
+        // `ScrollViewer`：点击切换滚动偏移位置（Top / Mid / Bottom）实时更新滑块位置。
+        WidgetCatalogId::ScrollViewer => {
+            let next = (sandbox.get_selected(id) + 1) % 3;
+            sandbox.selected_indices.insert(key, next);
+            let pct = match next {
+                1 => 50.0,
+                2 => 100.0,
+                _ => 0.0,
+            };
+            sandbox.slider_values.insert(key, pct);
+            true
+        }
+        // `AnnotatedScrollBar`：点击切换当前高亮章节标注并同步滚动条位置。
+        WidgetCatalogId::AnnotatedScrollBar => {
+            let next = if (10..15).contains(&part) {
+                (part - 10) as usize
+            } else {
+                (sandbox.get_selected(id) + 1) % 5
+            };
+            sandbox.selected_indices.insert(key, next);
+            sandbox.slider_values.insert(key, next as f32 * 25.0);
+            true
+        }
+        // `CommandPalette`：点击选中/执行下一条命令或切换命令面板展开与收起。
+        WidgetCatalogId::CommandPalette => {
+            if part == 20 {
+                let open = sandbox.toggles.entry(key).or_insert(true);
+                *open = !*open;
+                return true;
+            }
+            let next = if (10..18).contains(&part) {
+                (part - 10) as usize
+            } else {
+                (sandbox.get_selected(id) + 1) % 8
+            };
+            sandbox.selected_indices.insert(key, next);
+            sandbox.toggles.insert(key, true);
+            let count = sandbox.click_counts.entry(key).or_insert(0);
+            *count = count.wrapping_add(1);
+            true
+        }
+        // `CommandBarFlyout`：点击切换溢出展开状态或触发动作项并展示反馈。
+        WidgetCatalogId::CommandBarFlyout => {
+            if part == 20 {
+                let expanded = sandbox.toggles.entry(key).or_insert(false);
+                *expanded = !*expanded;
+                return true;
+            }
+            let next = if (10..15).contains(&part) {
+                (part - 10) as usize
+            } else {
+                let idx = (sandbox.get_selected(id) + 1) % 5;
+                if idx == 0 {
+                    let expanded = sandbox.toggles.entry(key).or_insert(false);
+                    *expanded = !*expanded;
+                }
+                idx
+            };
+            sandbox.selected_indices.insert(key, next);
+            let count = sandbox.click_counts.entry(key).or_insert(0);
+            *count = count.wrapping_add(1);
+            true
+        }
+        // `SplitMenuFlyoutItem`：区分主动作区点击触发与右侧下拉区切换子菜单展开态。
+        WidgetCatalogId::SplitMenuFlyoutItem => match part {
+            10 => {
+                let count = sandbox.click_counts.entry(key).or_insert(0);
+                *count = count.wrapping_add(1);
+                sandbox.selected_indices.insert(key, 1);
+                true
+            }
+            11 => {
+                let open = sandbox.toggles.entry(key).or_insert(false);
+                *open = !*open;
+                true
+            }
+            _ => {
+                let hit_trigger = match (click_pos, stage) {
+                    (Some(pos), Some(rect)) => {
+                        let item_w = rect.size.x.min(280.0);
+                        pos.x >= rect.origin.x + 8.0 + item_w - 36.0
+                    }
+                    _ => false,
+                };
+                if hit_trigger {
+                    let open = sandbox.toggles.entry(key).or_insert(false);
+                    *open = !*open;
+                } else {
+                    let count = sandbox.click_counts.entry(key).or_insert(0);
+                    *count = count.wrapping_add(1);
+                    sandbox.selected_indices.insert(key, 1);
+                }
+                true
+            }
+        },
+        // `TabbedCommandBar`：点击切换顶部命令标签页（Home / Insert / View）并同步工具栏内容。
+        WidgetCatalogId::TabbedCommandBar => {
+            let next = if (10..13).contains(&part) {
+                (part - 10) as usize
+            } else if let (Some(pos), Some(rect)) = (click_pos, stage) {
+                if pos.y <= rect.origin.y + 40.0 {
+                    let tab_w = (rect.size.x.min(420.0) / 3.0).max(1.0);
+                    (((pos.x - rect.origin.x) / tab_w).floor().clamp(0.0, 2.0)) as usize
+                } else {
+                    (sandbox.get_selected(id) + 1) % 3
+                }
+            } else {
+                (sandbox.get_selected(id) + 1) % 3
+            };
+            sandbox.selected_indices.insert(key, next);
+            true
+        }
+        // `StepBarWizard`：点击推进向导当前步骤（循环 `0..=3`）并更新完成态。
+        WidgetCatalogId::StepBarWizard => {
+            let next = if (10..14).contains(&part) {
+                (part - 10) as usize
+            } else {
+                (sandbox.get_selected(id) + 1) % 4
+            };
+            sandbox.selected_indices.insert(key, next);
+            true
+        }
+        // `Tour`：点击推进引导卡片步骤（下一步 / 上一步 / 重置）并同步当前步骤索引。
+        WidgetCatalogId::Tour => {
+            let cur = sandbox.get_selected(id) % 3;
+            let next = match part {
+                10 => 0,
+                11 => cur.saturating_sub(1),
+                _ => (cur + 1) % 3,
+            };
+            sandbox.selected_indices.insert(key, next);
+            true
+        }
+        // `ExcelColumnFilterTable`：点击切换排序方向或 Status 列筛选激活态。
+        WidgetCatalogId::ExcelColumnFilterTable => match part {
+            10 => {
+                let next = (sandbox.get_selected(id) + 1) % 3;
+                sandbox.selected_indices.insert(key, next);
+                true
+            }
+            11 => {
+                let active_only = sandbox.toggles.entry(key).or_insert(false);
+                *active_only = !*active_only;
+                true
+            }
+            _ => {
+                let hit_status_col = match (click_pos, stage) {
+                    (Some(pos), Some(rect)) => {
+                        pos.x >= rect.origin.x + rect.size.x.min(560.0) * 0.65
+                    }
+                    _ => false,
+                };
+                if hit_status_col {
+                    let active_only = sandbox.toggles.entry(key).or_insert(false);
+                    *active_only = !*active_only;
+                } else {
+                    let next = (sandbox.get_selected(id) + 1) % 3;
+                    sandbox.selected_indices.insert(key, next);
+                }
+                true
+            }
+        },
+        // `PropertyGrid`：点击切换选中属性行并在命中布尔属性行时翻转 `Visible` 布尔值。
+        WidgetCatalogId::PropertyGrid => {
+            let next = if (10..14).contains(&part) {
+                (part - 10) as usize
+            } else {
+                (sandbox.get_selected(id) + 1) % 4
+            };
+            sandbox.selected_indices.insert(key, next);
+            if next == 3 || part == 13 {
+                let flipped = sandbox.toggles.entry(key).or_insert(false);
+                *flipped = !*flipped;
+            }
+            true
+        }
+        // `ColorPickerButton`：点击弹出/切换预设色板颜色并同步色块与色值文案。
+        WidgetCatalogId::ColorPickerButton => {
+            if (10..14).contains(&part) {
+                sandbox.selected_indices.insert(key, (part - 10) as usize);
+                sandbox.toggles.insert(key, false);
+                return true;
+            }
+            let next = (sandbox.get_selected(id) + 1) % 4;
+            sandbox.selected_indices.insert(key, next);
+            let open = sandbox.toggles.entry(key).or_insert(false);
+            *open = !*open;
+            true
+        }
+        // `Eyedropper`：点击切换取色采样点并更新当前采样色块与 Hex 读数。
+        WidgetCatalogId::Eyedropper => {
+            let next = (sandbox.get_selected(id) + 1) % 4;
+            sandbox.selected_indices.insert(key, next);
+            true
+        }
+        // `NotificationCenter`：点击在默认未读 -> 全部已读 -> 清空 -> 恢复示例通知间循环切换。
+        WidgetCatalogId::NotificationCenter => {
+            let cur = sandbox.get_selected(id) % 3;
+            let next = match part {
+                10 => 1,
+                11 => {
+                    if cur == 2 {
+                        0
+                    } else {
+                        2
+                    }
+                }
+                _ => (cur + 1) % 3,
+            };
+            sandbox.selected_indices.insert(key, next);
+            true
+        }
         // 纯展示、容器、排版与只读类控件：点击舞台不暗改假内容，全部由右侧可调参数或自身子控件驱动。
         WidgetCatalogId::Descriptions
         | WidgetCatalogId::InfoBar
-        | WidgetCatalogId::AlertDialog
         | WidgetCatalogId::InfoBadge
         | WidgetCatalogId::Chip
-        | WidgetCatalogId::CommandPalette
         | WidgetCatalogId::FontIcon
-        | WidgetCatalogId::Popconfirm
-        | WidgetCatalogId::Toast
-        | WidgetCatalogId::Tour
         | WidgetCatalogId::PersonPicture
         | WidgetCatalogId::AvatarGroup
-        | WidgetCatalogId::Dock
         | WidgetCatalogId::Containers
         | WidgetCatalogId::EmptyState
         | WidgetCatalogId::Watermark
@@ -2073,8 +3006,6 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::Divider
         | WidgetCatalogId::Form
         | WidgetCatalogId::StatusBar
-        | WidgetCatalogId::PropertyGrid
-        | WidgetCatalogId::NotificationCenter
         | WidgetCatalogId::Banner
         | WidgetCatalogId::FileDrop
         | WidgetCatalogId::RichTextBlock
@@ -2083,7 +3014,6 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::Image
         | WidgetCatalogId::ShortcutBar
         | WidgetCatalogId::ShortcutManager
-        | WidgetCatalogId::CommandBarFlyout
         | WidgetCatalogId::AppBarSeparator
         | WidgetCatalogId::AppBarElementContainer
         | WidgetCatalogId::TextBlock
@@ -2092,27 +3022,19 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::BitmapIcon
         | WidgetCatalogId::PathIcon
         | WidgetCatalogId::ImageIcon
-        | WidgetCatalogId::SplitMenuFlyoutItem
         | WidgetCatalogId::ItemsControl
         | WidgetCatalogId::ItemsRepeater
         | WidgetCatalogId::SemanticZoom
-        | WidgetCatalogId::ScrollViewer
         | WidgetCatalogId::ScrollPresenter
         | WidgetCatalogId::Frame
         | WidgetCatalogId::Popup
-        | WidgetCatalogId::TitleBar
-        | WidgetCatalogId::MediaTransportControls
-        | WidgetCatalogId::MediaPlayerElement
         | WidgetCatalogId::AnimatedIcon
         | WidgetCatalogId::AnimatedVisualPlayer
         | WidgetCatalogId::ParallaxView
         | WidgetCatalogId::WebView2
         | WidgetCatalogId::CaptureElement
         | WidgetCatalogId::SwapChainPanel
-        | WidgetCatalogId::AppWindow
-        | WidgetCatalogId::MapControl
         | WidgetCatalogId::LottieVisualSource
-        | WidgetCatalogId::InkCanvas
         | WidgetCatalogId::InkPresenter
         | WidgetCatalogId::TableViewWasdk
         | WidgetCatalogId::ChartWasdk
@@ -2125,12 +3047,10 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::HeaderedTreeView
         | WidgetCatalogId::PropertySizer
         | WidgetCatalogId::ContentSizer
-        | WidgetCatalogId::ColorPickerButton
         | WidgetCatalogId::WrapLayout
         | WidgetCatalogId::StaggeredLayout
         | WidgetCatalogId::LayoutTransformControl
         | WidgetCatalogId::MetadataControl
-        | WidgetCatalogId::TabbedCommandBar
         | WidgetCatalogId::DataTablePanel
         | WidgetCatalogId::CanvasLayout
         | WidgetCatalogId::StackedNotificationsBehavior
@@ -2140,7 +3060,6 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::TransitionHelper
         | WidgetCatalogId::CameraPreview
         | WidgetCatalogId::RivePlayer
-        | WidgetCatalogId::Eyedropper
         | WidgetCatalogId::MarqueeText
         | WidgetCatalogId::AdaptiveGridView
         | WidgetCatalogId::DropShadowPanel
@@ -2154,10 +3073,8 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::TileControl
         | WidgetCatalogId::Growl
         | WidgetCatalogId::Shield
-        | WidgetCatalogId::StepBarWizard
         | WidgetCatalogId::AnalogClock
         | WidgetCatalogId::Magnifier
-        | WidgetCatalogId::ExcelColumnFilterTable
         | WidgetCatalogId::SplashScreen
         | WidgetCatalogId::LiveChartsSuite
         | WidgetCatalogId::ShortcutKeyVisual
@@ -2817,21 +3734,14 @@ pub fn reduce_showcase_component(
                 false
             }
         }
-        WidgetCatalogId::MultiSplit
-        | WidgetCatalogId::ProgressBar
+        WidgetCatalogId::ProgressBar
         | WidgetCatalogId::ProgressRing
         | WidgetCatalogId::AspectRatioBox
-        | WidgetCatalogId::SplitPane
         | WidgetCatalogId::Ruler
-        | WidgetCatalogId::Minimap
-        | WidgetCatalogId::NodeGraph
-        | WidgetCatalogId::Gizmo
         | WidgetCatalogId::PerformanceMonitor
         | WidgetCatalogId::TaskHud
         | WidgetCatalogId::RefreshContainer
-        | WidgetCatalogId::AnnotatedScrollBar
-        | WidgetCatalogId::RadialGauge
-        | WidgetCatalogId::Viewport3D => false,
+        | WidgetCatalogId::RadialGauge => false,
         // `TagInput`：点击芯片关闭按钮删除该标签，点击芯片选中，点击空白区聚焦真实输入框。
         WidgetCatalogId::TagInput => {
             if let (Some(pos), Some(rect)) =

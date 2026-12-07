@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
@@ -20,6 +20,7 @@ use crate::testing::{DesktopCompositeMetadata, DesktopWindowCompositeEntry};
 use super::bridge::{
     BridgeCommand, BridgeResponse, ControlBridge, DEFAULT_BRIDGE_TIMEOUT, encode_rgba_png,
 };
+use super::ipc::IpcListener;
 use super::protocol::{
     ClipboardRequest, CommandRisk, ControlCommandSpec, ControlStatus, DesktopScreenshotResult,
     DevToolsNavigateRequest, DndInjectSpec, HoverRequest, KeyRequest, NodeQuerySpec,
@@ -39,10 +40,20 @@ pub(crate) struct GatewayWindowEntry {
     pub(crate) bridge: ControlBridge,
 }
 
+/// 连接来源传输类型，用于区分 TCP DNS Rebinding 校验与本地无端口 IPC 校验。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TransportPeer {
+    /// 回环 TCP 监听端口。
+    Tcp(u16),
+    /// 本地无端口 IPC（Unix Domain Socket / Windows Named Pipe）。
+    LocalIpc,
+}
+
 /// 网关共享状态（多窗口路由、令牌、测试注入开关、唤醒器与复现记录）。
 pub(crate) struct GatewayState {
     pub(crate) app_name: String,
-    pub(crate) addr: SocketAddr,
+    pub(crate) addr: Option<SocketAddr>,
+    pub(crate) ipc_endpoint: Option<String>,
     pub(crate) token: Option<String>,
     pub(crate) headless: bool,
     pub(crate) offscreen: bool,
@@ -117,6 +128,7 @@ pub(crate) fn spawn_gateway_server(
     listener: TcpListener,
     state: Arc<GatewayState>,
 ) -> std::io::Result<JoinHandle<()>> {
+    let port = listener.local_addr()?.port();
     listener.set_nonblocking(true)?;
 
     let server_state = Arc::clone(&state);
@@ -126,9 +138,11 @@ pub(crate) fn spawn_gateway_server(
             while !server_state.shutdown.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _peer)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                         let conn_state = Arc::clone(&server_state);
                         std::thread::spawn(move || {
-                            let _ = handle_connection(stream, &conn_state);
+                            let _ =
+                                handle_connection(stream, TransportPeer::Tcp(port), &conn_state);
                         });
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -141,6 +155,39 @@ pub(crate) fn spawn_gateway_server(
     Ok(handle)
 }
 
+/// 启动本地无端口 IPC 监听线程并返回后台线程句柄。
+pub(crate) fn spawn_ipc_gateway_server(
+    listener: Arc<IpcListener>,
+    state: Arc<GatewayState>,
+    ipc_stopped: Arc<AtomicBool>,
+) -> std::io::Result<JoinHandle<()>> {
+    let server_state = Arc::clone(&state);
+    let handle = std::thread::Builder::new()
+        .name("unbound-ctl-ipc-gateway".to_owned())
+        .spawn(move || {
+            while !server_state.shutdown.load(Ordering::Relaxed) {
+                match listener.accept(&server_state.shutdown) {
+                    Ok(Some(stream)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let conn_state = Arc::clone(&server_state);
+                        std::thread::spawn(move || {
+                            let _ = handle_connection(stream, TransportPeer::LocalIpc, &conn_state);
+                        });
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        if server_state.shutdown.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+            }
+            ipc_stopped.store(true, Ordering::Release);
+        })?;
+    Ok(handle)
+}
+
 struct HttpRequest {
     method: String,
     target: String,
@@ -148,10 +195,7 @@ struct HttpRequest {
     body: Vec<u8>,
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .map_err(|e| e.to_string())?;
+fn read_http_request<R: Read>(stream: &mut R) -> Result<HttpRequest, String> {
     let mut reader = BufReader::new(stream);
     let mut request_line = String::new();
     let n = reader
@@ -207,7 +251,7 @@ fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
     })
 }
 
-fn write_http_response(stream: &mut TcpStream, status: u16, reason: &str, body: &[u8]) {
+fn write_http_response<W: Write>(stream: &mut W, status: u16, reason: &str, body: &[u8]) {
     let header = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
         body.len()
@@ -217,7 +261,7 @@ fn write_http_response(stream: &mut TcpStream, status: u16, reason: &str, body: 
     let _ = stream.flush();
 }
 
-fn write_json(stream: &mut TcpStream, status: u16, reason: &str, value: &Value) {
+fn write_json<W: Write>(stream: &mut W, status: u16, reason: &str, value: &Value) {
     let bytes = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
     write_http_response(stream, status, reason, &bytes);
 }
@@ -230,6 +274,18 @@ fn is_valid_loopback_host(host_header: Option<&str>, expected_port: u16) -> bool
     let expected_ip = format!("127.0.0.1:{expected_port}");
     let expected_lh = format!("localhost:{expected_port}");
     raw == expected_ip || raw.eq_ignore_ascii_case(&expected_lh)
+}
+
+/// 校验本地 IPC 请求的 `Host` 请求头（允许 `localhost`、`127.0.0.1`、`unbound-ipc`，免 TCP 端口校验）。
+fn is_valid_ipc_host(host_header: Option<&str>) -> bool {
+    let Some(raw) = host_header else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    let host_only = trimmed.split(':').next().unwrap_or(trimmed);
+    host_only.eq_ignore_ascii_case("localhost")
+        || host_only == "127.0.0.1"
+        || host_only.eq_ignore_ascii_case("unbound-ipc")
 }
 
 /// 校验 HTTP `Origin` 请求头是否属于本机回环源，防止浏览器跨站 CSRF/探测。
@@ -298,7 +354,11 @@ fn is_test_injector_path(path: &str) -> bool {
     path == "/dnd" || path.starts_with("/dnd/") || path == "/clock" || path.starts_with("/clock/")
 }
 
-fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), String> {
+fn handle_connection<S: Read + Write>(
+    mut stream: S,
+    peer: TransportPeer,
+    state: &GatewayState,
+) -> Result<(), String> {
     let req = match read_http_request(&mut stream) {
         Ok(r) => r,
         Err(err) => {
@@ -307,10 +367,12 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
         }
     };
 
-    if !is_valid_loopback_host(
-        req.headers.get("host").map(String::as_str),
-        state.addr.port(),
-    ) {
+    let host_header = req.headers.get("host").map(String::as_str);
+    let host_valid = match peer {
+        TransportPeer::Tcp(port) => is_valid_loopback_host(host_header, port),
+        TransportPeer::LocalIpc => is_valid_ipc_host(host_header),
+    };
+    if !host_valid {
         write_json(
             &mut stream,
             403,
@@ -379,7 +441,8 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
             let status = ControlStatus {
                 pid: std::process::id(),
                 app_name: state.app_name.clone(),
-                addr: state.addr.to_string(),
+                addr: state.addr.map(|a| a.to_string()).unwrap_or_default(),
+                ipc_endpoint: state.ipc_endpoint.clone(),
                 headless: state.headless,
                 offscreen: state.offscreen,
                 no_auth: state.token.is_none(),
@@ -1185,8 +1248,8 @@ fn list_commands_with_custom(state: &GatewayState, target: &WindowTarget) -> Res
     Ok(val)
 }
 
-fn dispatch_window_json(
-    stream: &mut TcpStream,
+fn dispatch_window_json<W: Write>(
+    stream: &mut W,
     state: &GatewayState,
     target: &WindowTarget,
     command: BridgeCommand,
@@ -1682,7 +1745,8 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
             let status = ControlStatus {
                 pid: std::process::id(),
                 app_name: state.app_name.clone(),
-                addr: state.addr.to_string(),
+                addr: state.addr.map(|a| a.to_string()).unwrap_or_default(),
+                ipc_endpoint: state.ipc_endpoint.clone(),
                 headless: state.headless,
                 offscreen: state.offscreen,
                 no_auth: state.token.is_none(),
