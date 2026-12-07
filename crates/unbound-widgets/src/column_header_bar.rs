@@ -683,7 +683,7 @@ impl ColumnHeaderBarState {
             return false;
         };
         let delta = pointer_x - drag.start_x;
-        let next_width = (drag.initial_width + delta).clamp(col.min_width, col.max_width);
+        let next_width = (drag.initial_width + delta).clamp(col.min_width, col.max_width.max(col.min_width));
         if (next_width - drag.current_width).abs() > 0.01 {
             drag.current_width = next_width;
             drag.moved = true;
