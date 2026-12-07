@@ -2,11 +2,11 @@
 
 use accesskit::{Role, Toggled};
 use unbound_gpu::data::{PrimFlags, PrimType, SubElement};
-use unbound_math::Rect;
+use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 use unbound_widgets::checkbox::{self, CheckState, CheckboxDesc, CheckboxTokens};
-use unbound_widgets::{ControlState, PointerPhase, WidgetOutput};
+use unbound_widgets::{ControlState, PointerPhase, UiWidget, WidgetInputEvent, WidgetOutput};
 
 fn desc() -> CheckboxDesc {
     CheckboxDesc::new(Rect::new(0.0, 0.0, 200.0, 32.0), "Enable telemetry")
@@ -171,4 +171,72 @@ fn the_checked_state_keeps_the_hover_feedback_of_an_empty_box() {
         hovered.primitives[0].fill_token_or_uv,
         tokens.box_hover.raw() as u32
     );
+}
+
+#[test]
+fn disabled_checked_and_indeterminate_boxes_keep_visible_fill_and_border() {
+    let tokens = CheckboxTokens::standard();
+    assert_ne!(tokens.box_disabled, Token::NONE);
+    assert_ne!(tokens.border_disabled, Token::NONE);
+    assert_eq!(tokens.box_disabled, Token::CONTROL_ALT_FILL_DISABLED);
+    assert_eq!(
+        tokens.border_disabled,
+        Token::CONTROL_STRONG_STROKE_DISABLED
+    );
+
+    for check_state in [CheckState::Checked, CheckState::Indeterminate] {
+        // 同时验证通过描述符 `disabled` 与 `ControlState::disabled` 两条禁用路径。
+        let by_desc = emit(
+            &desc().with_state(check_state).with_disabled(true),
+            ControlState::default(),
+            &[],
+        );
+        assert_eq!(
+            by_desc.primitives[0].fill_token_or_uv,
+            u32::from(tokens.box_disabled.raw())
+        );
+        assert_eq!(
+            by_desc.primitives[0].border_token_or_tex,
+            u32::from(tokens.border_disabled.raw())
+        );
+
+        let by_control = emit(
+            &desc().with_state(check_state),
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+            &[],
+        );
+        assert_eq!(
+            by_control.primitives[0].fill_token_or_uv,
+            u32::from(tokens.box_disabled.raw())
+        );
+        assert_eq!(
+            by_control.primitives[0].border_token_or_tex,
+            u32::from(tokens.border_disabled.raw())
+        );
+    }
+}
+
+#[test]
+fn disabled_checkbox_reduce_ignores_pointer_down() {
+    let event = WidgetInputEvent::PointerDown {
+        pos: Vec2::new(10.0, 10.0),
+        click_count: 1,
+    };
+    for initial in [
+        CheckState::Unchecked,
+        CheckState::Checked,
+        CheckState::Indeterminate,
+    ] {
+        let checkbox = desc().with_state(initial).with_disabled(true);
+        let mut state = initial;
+        let changed = checkbox.reduce(&mut state, checkbox.rect, &event);
+        assert!(!changed, "disabled checkbox must not react to pointer down");
+        assert_eq!(
+            state, initial,
+            "disabled checkbox state must remain unchanged"
+        );
+    }
 }

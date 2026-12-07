@@ -974,6 +974,9 @@ impl UiWidget for CheckboxDesc {
     }
 
     fn reduce(&self, state: &mut Self::State, _rect: Rect, event: &WidgetInputEvent) -> bool {
+        if self.disabled {
+            return false;
+        }
         if matches!(event, WidgetInputEvent::PointerDown { .. }) {
             *state = match *state {
                 CheckState::Checked => CheckState::Unchecked,
