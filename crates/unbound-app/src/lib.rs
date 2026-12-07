@@ -1806,20 +1806,54 @@ impl AppContext {
         }
     }
 
-    /// 读取指定 `TextInputDesc` 控件键当前的文本内容。
+    /// 读取指定 `TextInputDesc` 或 `SearchBoxDesc` 控件键当前的文本内容。
     #[must_use]
     pub fn text_input_value(&self, key: u64) -> Option<String> {
-        self.widget_state
-            .borrow()
-            .get::<unbound_widgets::TextEditState>(key)
-            .map(|st| st.text().to_owned())
+        let store = self.widget_state.borrow();
+        if let Some(st) = store.get::<unbound_widgets::TextEditState>(key) {
+            Some(st.text().to_owned())
+        } else {
+            store
+                .get::<unbound_widgets::SearchBoxState>(key)
+                .map(|st| st.query().to_owned())
+        }
     }
 
-    /// 写入指定 `TextInputDesc` 控件键的文本内容。
+    /// 写入指定 `TextInputDesc` 或 `SearchBoxDesc` 控件键的文本内容。
     pub fn set_text_input_value(&self, key: u64, text: impl Into<String>) {
+        let text = text.into();
+        let mut store = self.widget_state.borrow_mut();
+        if let Some(st) = store.get_mut::<unbound_widgets::SearchBoxState>(key) {
+            if st.edit.text() != text {
+                st.edit.set_text_preserving_cursor(&text);
+                st.query_seq = st.query_seq.wrapping_add(1);
+            }
+        } else {
+            store.insert_state(key, unbound_widgets::TextEditState::with_text(text));
+        }
+    }
+
+    /// 读取指定 `SearchBoxDesc` 控件键当前的搜索词文本。
+    #[must_use]
+    pub fn search_box_value(&self, key: u64) -> Option<String> {
         self.widget_state
-            .borrow_mut()
-            .insert_state(key, unbound_widgets::TextEditState::with_text(text));
+            .borrow()
+            .get::<unbound_widgets::SearchBoxState>(key)
+            .map(|st| st.query().to_owned())
+    }
+
+    /// 写入指定 `SearchBoxDesc` 控件键的搜索词文本。
+    pub fn set_search_box_value(&self, key: u64, text: impl Into<String>) {
+        let text = text.into();
+        let mut store = self.widget_state.borrow_mut();
+        let st = store.use_state_or_init::<unbound_widgets::SearchBoxState>(
+            key,
+            unbound_widgets::SearchBoxState::new,
+        );
+        if st.edit.text() != text {
+            st.edit.set_text_preserving_cursor(&text);
+            st.query_seq = st.query_seq.wrapping_add(1);
+        }
     }
 
     /// 读取指定 `PathPickerDesc` 控件键当前的路径文本。
@@ -4137,6 +4171,7 @@ pub enum WidgetSpec {
         scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
         scrollbar_style: unbound_widgets::ScrollBarStyle,
         persistence: unbound_widgets::ScrollPersistence,
+        viewport_depth_z: u16,
     },
     /// 关闭滚动裁剪与平移作用域。
     ScrollScopeEnd,
@@ -5896,6 +5931,12 @@ impl<'a> ViewBuilder<'a> {
     /// 声明式文本输入框快捷方式。
     #[track_caller]
     pub fn text_input(&mut self, key: u64, desc: unbound_widgets::TextInputDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式搜索框快捷方式（支持行内过滤 `SearchBoxMode::InlineFilter`、搜索图标与一键清除按钮）。
+    #[track_caller]
+    pub fn search_box(&mut self, key: u64, desc: unbound_widgets::SearchBoxDesc) -> NodeId {
         self.add(key, desc)
     }
 
@@ -7705,6 +7746,7 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
                 scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
+                viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
             },
             z_base: self.z_base,
         });
@@ -7795,6 +7837,7 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_visibility,
                 scrollbar_style,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
+                viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
             },
             z_base: self.z_base,
         });
@@ -7964,6 +8007,7 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
                 scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
+                viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
             },
             z_base: self.z_base,
         });
@@ -9179,6 +9223,7 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_visibility,
                 scrollbar_style,
                 persistence,
+                viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
             },
             z_base: self.z_base,
         });
@@ -9258,6 +9303,7 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_visibility,
                 scrollbar_style,
                 persistence,
+                viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
             },
             z_base: self.z_base,
         });
@@ -9963,6 +10009,8 @@ impl<'a> ViewBuilder<'a> {
                             scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
                             scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
                             persistence: unbound_widgets::ScrollPersistence::Ephemeral,
+                            viewport_depth_z: (80u16.saturating_add(popup.depth.saturating_mul(6)))
+                                .min(480),
                         },
                         z_base: popup_z_u16,
                     });
@@ -15885,6 +15933,28 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.is_focused_text_editable()
     }
 
+    /// 读取指定 `TextInputDesc` 或 `SearchBoxDesc` 控件键当前的文本内容。
+    #[must_use]
+    pub fn text_input_value(&self, key: u64) -> Option<String> {
+        self.ctx.text_input_value(key)
+    }
+
+    /// 写入指定 `TextInputDesc` 或 `SearchBoxDesc` 控件键的文本内容。
+    pub fn set_text_input_value(&mut self, key: u64, text: impl Into<String>) {
+        self.ctx.set_text_input_value(key, text);
+    }
+
+    /// 读取指定 `SearchBoxDesc` 控件键当前的搜索词文本。
+    #[must_use]
+    pub fn search_box_value(&self, key: u64) -> Option<String> {
+        self.ctx.search_box_value(key)
+    }
+
+    /// 写入指定 `SearchBoxDesc` 控件键的搜索词文本。
+    pub fn set_search_box_value(&mut self, key: u64, text: impl Into<String>) {
+        self.ctx.set_search_box_value(key, text);
+    }
+
     /// 向应用层派发 [`AppEvent::CloseRequested`]，由应用决定拦截或显式下发关闭命令。
     pub fn request_close(&mut self) -> DirtyFlags {
         self.dispatch(AppEvent::CloseRequested)
@@ -19820,6 +19890,7 @@ impl<A: Application> AppRuntime<A> {
                     scrollbar_visibility,
                     scrollbar_style,
                     persistence,
+                    viewport_depth_z,
                 } => {
                     let content_size = self
                         .world
@@ -19932,12 +20003,17 @@ impl<A: Application> AppRuntime<A> {
                     // `ScrollScopeBegin` 上文已按完整 `persistence`、`sv_layer` 与 `scrollbar_host_rect`
                     // 注册 `sv_area`，此处移除 `emit_scroll_view` 默认生成的 Ephemeral 区域，避免覆盖持久化策略。
                     sv_out.output.scroll_areas.clear();
-                    if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-                        // `scroll_desc.z` 已加上 `entry.z_base`，此处仅提升命中层至 PORTAL_LAYER，
-                        // 不再二次叠加 `entry.z_base`，确保视口 `hit.z == entry.z_base` 低于内部控件。
-                        if let Some(hit) = sv_out.output.hit.as_mut() {
+                    // 视口命中热区按树深度对齐至 `entry.z_base + viewport_depth_z`（80..=480），
+                    // 严格高于外层有表面容器（如 `floating_acrylic_column`）的背景拦截热区，
+                    // 同时严格低于内部子容器、按钮/输入框（+700..720）与滚动条（+740）。
+                    let viewport_hit_z = u32::from(entry.z_base.saturating_add(*viewport_depth_z));
+                    if let Some(hit) = sv_out.output.hit.as_mut() {
+                        hit.z = viewport_hit_z;
+                        if i32::from(entry.z_base) >= PORTAL_Z_BASE {
                             hit.layer = unbound_input::PORTAL_LAYER;
                         }
+                    }
+                    if i32::from(entry.z_base) >= PORTAL_Z_BASE {
                         for hit in &mut sv_out.hits {
                             hit.layer = unbound_input::PORTAL_LAYER;
                         }
@@ -19984,11 +20060,24 @@ impl<A: Application> AppRuntime<A> {
                         // 在浮岛基准深度 `entry.z_base` 发射不透明命中区（严格高于底层舞台且低于浮岛子控件），
                         // 阻止留白/内边距区域的悬停光标与点击事件穿透到底层内容。
                         let hit = Some(
-                            unbound_input::HitRegion::ui(entry.key, u32::from(entry.z_base), rect)
-                                .with_shape(unbound_input::Shape::Rounded {
-                                    radii: [*radius; 4],
-                                })
-                                .with_cursor(CursorKind::Default),
+                            if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+                                unbound_input::HitRegion::new(
+                                    entry.key,
+                                    unbound_input::PORTAL_LAYER,
+                                    u32::from(entry.z_base),
+                                    rect,
+                                )
+                            } else {
+                                unbound_input::HitRegion::ui(
+                                    entry.key,
+                                    u32::from(entry.z_base),
+                                    rect,
+                                )
+                            }
+                            .with_shape(unbound_input::Shape::Rounded {
+                                radii: [*radius; 4],
+                            })
+                            .with_cursor(CursorKind::Default),
                         );
                         if matches!(self.ctx.theme, ThemeKind::HighContrast)
                             || matches!(preset, unbound_theme::AcrylicPreset::Solid)
@@ -21156,6 +21245,8 @@ impl<A: Application> AppRuntime<A> {
             let store = self.widget_state.borrow();
             if let Some(st) = store.get::<unbound_widgets::TextEditState>(key) {
                 Some(WidgetValue::Text(st.text().to_owned()))
+            } else if let Some(st) = store.get::<unbound_widgets::SearchBoxState>(key) {
+                Some(WidgetValue::Text(st.query().to_owned()))
             } else if let Some(&val) = store.get::<f32>(key) {
                 Some(WidgetValue::Float(val))
             } else if let Some(&b) = store.get::<bool>(key) {
@@ -21431,8 +21522,17 @@ impl<A: Application> AppRuntime<A> {
                 button,
                 click_count,
             } if !matches!(*button, PointerButton::Back | PointerButton::Forward) => {
-                if self.focus.order().contains(target_key)
-                    && self.focus.focus(*target_key, FocusCause::Pointer)
+                let focus_target = self
+                    .resolve_mounted_widget_key(*target_key)
+                    .filter(|owner| {
+                        *owner != *target_key
+                            && self.mounted_widgets.get(owner).is_some_and(|(_, w)| {
+                                w.as_any().is::<unbound_widgets::SearchBoxDesc>()
+                            })
+                    })
+                    .unwrap_or(*target_key);
+                if self.focus.order().contains(&focus_target)
+                    && self.focus.focus(focus_target, FocusCause::Pointer)
                 {
                     self.sync_focus_context();
                     widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
@@ -21981,6 +22081,12 @@ impl<A: Application> AppRuntime<A> {
                     editable.insert(widget_key);
                 }
             } else if let Some(desc) = any.downcast_ref::<unbound_widgets::PasswordBoxDesc>() {
+                if desc.disabled {
+                    readonly.insert(widget_key);
+                } else {
+                    editable.insert(widget_key);
+                }
+            } else if let Some(desc) = any.downcast_ref::<unbound_widgets::SearchBoxDesc>() {
                 if desc.disabled {
                     readonly.insert(widget_key);
                 } else {

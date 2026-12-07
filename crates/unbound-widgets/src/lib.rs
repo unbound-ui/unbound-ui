@@ -1028,7 +1028,8 @@ pub use shortcut_bar::{
 };
 pub use shortcut_manager::{
     ConflictResolution, DeviceFilter, ShortcutCommitOutcome, ShortcutManagerDesc,
-    ShortcutManagerState, emit_shortcut_manager, emit_shortcut_manager_with_shaper,
+    ShortcutManagerLabels, ShortcutManagerState, emit_shortcut_manager,
+    emit_shortcut_manager_with_shaper,
     shortcut_manager_conflict_btn_node, shortcut_manager_device_btn_node,
     shortcut_manager_reset_all_node, shortcut_manager_row_node, shortcut_manager_row_reset_node,
     shortcut_manager_search_node,

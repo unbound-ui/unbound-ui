@@ -372,6 +372,89 @@ impl ShortcutManagerState {
     }
 }
 
+/// 快捷键管理面板可本地化文案表（默认英文，与历史内置文案保持完全一致）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutManagerLabels {
+    /// 顶部全局重置按钮文案。
+    pub reset_all: String,
+    /// 设备筛选：全部设备。
+    pub all_devices: String,
+    /// 设备筛选：仅键盘。
+    pub keyboard_device: String,
+    /// 设备筛选：仅鼠标。
+    pub mouse_device: String,
+    /// 设备筛选：仅滚轮。
+    pub wheel_device: String,
+    /// 搜索框占位文案。
+    pub search_placeholder: String,
+    /// 未选中命令时的录制栏提示文案。
+    pub select_row_hint: String,
+    /// 正在录制单步快捷键时的提示文案。
+    pub listening_hint: String,
+    /// 正在录制多步序列下一步时的提示文案。
+    pub recording_next_step_hint: String,
+    /// 按键反查模式前缀文案。
+    pub lookup_prefix: String,
+    /// 录制栏已选绑定前缀文案。
+    pub selected_prefix: String,
+    /// 冲突仲裁条前缀文案。
+    pub conflict_prefix: String,
+    /// 冲突仲裁按钮：取消。
+    pub cancel: String,
+    /// 冲突仲裁按钮：替换。
+    pub replace: String,
+    /// 冲突仲裁按钮：保留两者。
+    pub keep_both: String,
+    /// 未绑定命令占位文案。
+    pub unbound: String,
+    /// 单条命令重置按钮文案。
+    pub reset: String,
+    /// 默认全局上下文标签。
+    pub global_context: String,
+    /// 阶段竞争/多步前缀延时标识徽章。
+    pub delay_compete_badge: String,
+}
+
+impl Default for ShortcutManagerLabels {
+    fn default() -> Self {
+        Self {
+            reset_all: "Reset All".to_owned(),
+            all_devices: "All Devices".to_owned(),
+            keyboard_device: "Keyboard".to_owned(),
+            mouse_device: "Mouse".to_owned(),
+            wheel_device: "Wheel".to_owned(),
+            search_placeholder: "Search commands or keys...".to_owned(),
+            select_row_hint: "Select a command row below to rebind".to_owned(),
+            listening_hint: "Press key, mouse button, or wheel... (Esc to cancel)".to_owned(),
+            recording_next_step_hint: "Recording next step in sequence... (Esc to cancel)"
+                .to_owned(),
+            lookup_prefix: "Lookup: ".to_owned(),
+            selected_prefix: "Selected: ".to_owned(),
+            conflict_prefix: "Conflict with ".to_owned(),
+            cancel: "Cancel".to_owned(),
+            replace: "Replace".to_owned(),
+            keep_both: "Keep Both".to_owned(),
+            unbound: "Unbound".to_owned(),
+            reset: "Reset".to_owned(),
+            global_context: "Global".to_owned(),
+            delay_compete_badge: "[Delay/Compete]".to_owned(),
+        }
+    }
+}
+
+impl ShortcutManagerLabels {
+    /// 返回指定设备筛选维度对应的本地化标签。
+    #[must_use]
+    pub fn device_filter_label(&self, filter: DeviceFilter) -> &str {
+        match filter {
+            DeviceFilter::All => &self.all_devices,
+            DeviceFilter::Keyboard => &self.keyboard_device,
+            DeviceFilter::Mouse => &self.mouse_device,
+            DeviceFilter::Wheel => &self.wheel_device,
+        }
+    }
+}
+
 /// 快捷键管理面板描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShortcutManagerDesc {
@@ -385,6 +468,12 @@ pub struct ShortcutManagerDesc {
     pub max_visible_rows: usize,
     /// 快捷键提示显示方言。
     pub dialect: KeyDisplayDialect,
+    /// 可本地化文案表。
+    pub labels: ShortcutManagerLabels,
+    /// 是否在命令行标题后拼接 `[context_id]` 上下文后缀（默认 `true`）。
+    pub show_context_suffix: bool,
+    /// 是否启用透明底板模式（为 `true` 时不绘制不透明 `Token::SURFACE` 底板与外框，便于融入外部亚克力面板）。
+    pub transparent_surface: bool,
     /// 基础绘制层级。
     pub z: u16,
 }
@@ -399,6 +488,9 @@ impl ShortcutManagerDesc {
             row_height: 32.0,
             max_visible_rows: 8,
             dialect: KeyDisplayDialect::host_default(),
+            labels: ShortcutManagerLabels::default(),
+            show_context_suffix: true,
+            transparent_surface: false,
             z: 500,
         }
     }
@@ -407,6 +499,27 @@ impl ShortcutManagerDesc {
     #[must_use]
     pub const fn with_dialect(mut self, dialect: KeyDisplayDialect) -> Self {
         self.dialect = dialect;
+        self
+    }
+
+    /// 设置面板本地化文案表。
+    #[must_use]
+    pub fn with_labels(mut self, labels: ShortcutManagerLabels) -> Self {
+        self.labels = labels;
+        self
+    }
+
+    /// 设置是否在命令行标题后拼接 `[context_id]` 后缀。
+    #[must_use]
+    pub const fn with_show_context_suffix(mut self, show: bool) -> Self {
+        self.show_context_suffix = show;
+        self
+    }
+
+    /// 设置是否启用透明底板模式。
+    #[must_use]
+    pub const fn with_transparent_surface(mut self, transparent: bool) -> Self {
+        self.transparent_surface = transparent;
         self
     }
 }
@@ -466,7 +579,7 @@ pub fn emit_shortcut_manager(
         overrides,
         control,
         |text, rect, size, weight, align_x, align_y| {
-            text_ctx.shape_line(text, rect, size, weight, align_x, align_y)
+            text_ctx.shape_line_ellipsized(text, rect, size, weight, align_x, align_y)
         },
     )
 }
@@ -496,8 +609,12 @@ where
                      align_y: AlignY|
      -> Vec<GlyphQuad> {
         let mut quads = shape(text, rect, size, weight, align_x, align_y);
-        let left_limit = rect.origin.x - 1.0;
-        let right_limit = rect.max().x + 1.0;
+        // 左侧预留充足容差以覆盖 MSDF 负 bearing 与 spread 外扩，避免左对齐首字符或键帽首字形被误裁；
+        // 右侧仍保留合理上界，防止超长文本在未省略塑形器下越出容器边界。
+        let left_slack = (size * 0.6).max(6.0);
+        let right_slack = (size * 0.35).max(4.0);
+        let left_limit = rect.origin.x - left_slack;
+        let right_limit = rect.max().x + right_slack;
         quads.retain(|q| q.rect.origin.x >= left_limit && q.rect.max().x <= right_limit);
         quads
     };
@@ -509,20 +626,22 @@ where
         ..Default::default()
     };
 
-    // 1. 外层面板底板
-    primitives.push(outlined(
-        desc.rect,
-        PANEL_RADIUS,
-        Token::SURFACE,
-        if control.phase == PointerPhase::Hovered {
-            Token::INPUT_BORDER_HOVER
-        } else {
-            Token::CARD_BORDER
-        },
-        1.0,
-        0.0,
-        desc.z,
-    ));
+    // 1. 外层面板底板（透明模式下省略不透明底板与外框，融入外部亚克力容器）
+    if !desc.transparent_surface {
+        primitives.push(outlined(
+            desc.rect,
+            PANEL_RADIUS,
+            Token::SURFACE,
+            if control.phase == PointerPhase::Hovered {
+                Token::INPUT_BORDER_HOVER
+            } else {
+                Token::CARD_BORDER
+            },
+            1.0,
+            0.0,
+            desc.z,
+        ));
+    }
 
     let inner_x = desc.rect.origin.x + PADDING;
     let inner_w = (desc.rect.width() - PADDING * 2.0).max(160.0);
@@ -559,7 +678,7 @@ where
         desc.z + 1,
     ));
     let reset_all_quads = shape(
-        "Reset All",
+        &desc.labels.reset_all,
         reset_all_r,
         12.0,
         500,
@@ -577,7 +696,7 @@ where
         reset_all_id,
         HitRegion::new(reset_all_id, CONTROL_LAYER, u32::from(desc.z) + 3, reset_all_r)
             .with_cursor(CursorKind::Pointer),
-        A11yNode::new(Role::Button, "Reset All Shortcuts", reset_all_r).clickable(),
+        A11yNode::new(Role::Button, desc.labels.reset_all.clone(), reset_all_r).clickable(),
         true,
     );
 
@@ -600,9 +719,9 @@ where
     ));
     let search_text = if state.search_edit.text().is_empty() {
         if let Some(lookup) = state.reverse_lookup_chord {
-            format!("Lookup: {}", lookup.display_label())
+            format!("{}{}", desc.labels.lookup_prefix, lookup.display_label())
         } else {
-            "Search commands or keys...".to_owned()
+            desc.labels.search_placeholder.clone()
         }
     } else {
         state.search_edit.text().to_owned()
@@ -652,8 +771,9 @@ where
         0.0,
         desc.z + 1,
     ));
+    let dev_label = desc.labels.device_filter_label(state.device_filter);
     let dev_quads = shape(
-        state.device_filter.label(),
+        dev_label,
         dev_r,
         12.0,
         500,
@@ -671,7 +791,7 @@ where
         dev_id,
         HitRegion::new(dev_id, CONTROL_LAYER, u32::from(desc.z) + 3, dev_r)
             .with_cursor(CursorKind::Pointer),
-        A11yNode::new(Role::Button, state.device_filter.label(), dev_r).clickable(),
+        A11yNode::new(Role::Button, dev_label, dev_r).clickable(),
         true,
     );
 
@@ -699,14 +819,14 @@ where
         reason.clone()
     } else if state.recorder.recording {
         if state.recorder.append_sequence_mode {
-            "Recording next step in sequence... (Esc to cancel)".to_owned()
+            desc.labels.recording_next_step_hint.clone()
         } else {
-            "Press key, mouse button, or wheel... (Esc to cancel)".to_owned()
+            desc.labels.listening_hint.clone()
         }
     } else if let Some(formatted) = state.recorder.formatted_sequence() {
-        format!("Selected: {formatted}")
+        format!("{}{formatted}", desc.labels.selected_prefix)
     } else {
-        "Select a command row below to rebind".to_owned()
+        desc.labels.select_row_hint.clone()
     };
     let rec_text_r = Rect::new(
         rec_r.origin.x + 10.0,
@@ -744,7 +864,11 @@ where
             0.0,
             desc.z + 1,
         ));
-        let btn_labels = ["Cancel", "Replace", "Keep Both"];
+        let btn_labels = [
+            desc.labels.cancel.as_str(),
+            desc.labels.replace.as_str(),
+            desc.labels.keep_both.as_str(),
+        ];
         let btns_total_w = 3.0 * 72.0 + 2.0 * 6.0 + 16.0;
         let conf_text_r = Rect::new(
             conf_r.origin.x + 10.0,
@@ -752,7 +876,10 @@ where
             (conf_r.width() - btns_total_w).max(40.0),
             conf_r.height(),
         );
-        let conf_msg = format!("Conflict with {}", state.pending_conflicts[0].other_title);
+        let conf_msg = format!(
+            "{}{}",
+            desc.labels.conflict_prefix, state.pending_conflicts[0].other_title
+        );
         let conf_quads = shape(
             &conf_msg,
             conf_text_r,
@@ -824,16 +951,18 @@ where
         let row_id = shortcut_manager_row_node(node, idx);
         let is_selected = state.selected_command.as_ref() == Some(&eff.command_id);
 
-        primitives.push(surface(
-            row_r,
-            CONTROL_RADIUS,
-            if is_selected {
-                Token::CONTROL_HOVER
-            } else {
-                Token::SURFACE
-            },
-            desc.z + 1,
-        ));
+        if is_selected || !desc.transparent_surface {
+            primitives.push(surface(
+                row_r,
+                CONTROL_RADIUS,
+                if is_selected {
+                    Token::CONTROL_HOVER
+                } else {
+                    Token::SURFACE
+                },
+                desc.z + 1,
+            ));
+        }
 
         let reset_w = 56.0;
         let reset_r = Rect::new(
@@ -943,7 +1072,7 @@ where
                         desc.z + 2,
                     ));
                     let uq = shape(
-                        "Unbound",
+                        &desc.labels.unbound,
                         unbound_r,
                         11.0,
                         400,
@@ -957,19 +1086,31 @@ where
                         &mut primitives,
                         &mut payloads,
                     );
-                    (unbound_r.origin.x - 8.0, "Unbound".to_owned())
+                    (unbound_r.origin.x - 8.0, desc.labels.unbound.clone())
                 } else {
-                    (reset_r.origin.x - 8.0, "Unbound".to_owned())
+                    (reset_r.origin.x - 8.0, desc.labels.unbound.clone())
                 }
             };
 
-        let ctx_label = eff.context.as_deref().unwrap_or("Global");
         let compete_or_delay =
             ShortcutManagerState::has_phase_competition_or_prefix_delay(eff, &all_effective);
-        let title_line = if compete_or_delay {
-            format!("{} [{}] [Delay/Compete]", eff.title, ctx_label)
+        let title_line = if desc.show_context_suffix {
+            let ctx_label = eff
+                .context
+                .as_deref()
+                .unwrap_or(desc.labels.global_context.as_str());
+            if compete_or_delay {
+                format!(
+                    "{} [{}] {}",
+                    eff.title, ctx_label, desc.labels.delay_compete_badge
+                )
+            } else {
+                format!("{} [{}]", eff.title, ctx_label)
+            }
+        } else if compete_or_delay {
+            format!("{} {}", eff.title, desc.labels.delay_compete_badge)
         } else {
-            format!("{} [{}]", eff.title, ctx_label)
+            eff.title.clone()
         };
         let title_r = Rect::new(
             row_r.origin.x + 8.0,
@@ -1003,7 +1144,7 @@ where
             desc.z + 2,
         ));
         let rq = shape(
-            "Reset",
+            &desc.labels.reset,
             reset_r,
             11.0,
             500,
@@ -1199,5 +1340,114 @@ mod tests {
             |_, _, _, _, _, _| Vec::new(),
         );
         assert!(!narrow_out.primitives.is_empty());
+    }
+
+    #[test]
+    fn shortcut_manager_msdf_negative_bearing_labels_and_transparent_mode() {
+        let registry = CommandRegistry::with_builtin_defaults();
+        let mut overrides = KeymapOverrides::new();
+        let copy_id = CommandId::new(builtin_commands::TEXT_COPY);
+        overrides.unbind(copy_id);
+        let mgr = ShortcutManagerState::new();
+
+        let labels = ShortcutManagerLabels {
+            reset_all: "Restore Defaults".to_owned(),
+            all_devices: "Every Input".to_owned(),
+            search_placeholder: "Filter actions...".to_owned(),
+            select_row_hint: "Pick a row to rebind".to_owned(),
+            unbound: "None".to_owned(),
+            reset: "Default".to_owned(),
+            ..ShortcutManagerLabels::default()
+        };
+        let desc = ShortcutManagerDesc::new(Rect::new(0.0, 0.0, 360.0, 320.0))
+            .with_dialect(KeyDisplayDialect::Windows)
+            .with_labels(labels)
+            .with_show_context_suffix(false)
+            .with_transparent_surface(true);
+
+        let mut seen_texts: Vec<String> = Vec::new();
+        let mut first_glyph_rects: Vec<Rect> = Vec::new();
+        let mut overflow_glyph_rects: Vec<Rect> = Vec::new();
+
+        let out = emit_shortcut_manager_with_shaper(
+            7,
+            &desc,
+            &mgr,
+            &registry,
+            &overrides,
+            ControlState::default(),
+            |text, rect, size, _weight, _align_x, _align_y| {
+                seen_texts.push(text.to_owned());
+                // 模拟 MSDF 负 bearing（-3.0dp）的首字形与正常后续字形，以及远超右边界的溢出字形。
+                let first_r = Rect::new(rect.origin.x - 3.0, rect.origin.y + 2.0, 9.0, size);
+                let second_r = Rect::new(rect.origin.x + 8.0, rect.origin.y + 2.0, 9.0, size);
+                let overflow_r = Rect::new(rect.max().x + 20.0, rect.origin.y + 2.0, 10.0, size);
+                first_glyph_rects.push(first_r);
+                overflow_glyph_rects.push(overflow_r);
+                vec![
+                    GlyphQuad {
+                        rect: first_r,
+                        uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                        layer: 0,
+                        is_color: false,
+                    },
+                    GlyphQuad {
+                        rect: second_r,
+                        uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                        layer: 0,
+                        is_color: false,
+                    },
+                    GlyphQuad {
+                        rect: overflow_r,
+                        uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                        layer: 0,
+                        is_color: false,
+                    },
+                ]
+            },
+        );
+
+        // 验证自定义本地化文案生效，且 show_context_suffix = false 不再拼接 [Global]。
+        assert!(seen_texts.iter().any(|t| t == "Restore Defaults"));
+        assert!(seen_texts.iter().any(|t| t == "Every Input"));
+        assert!(seen_texts.iter().any(|t| t == "Filter actions..."));
+        assert!(seen_texts.iter().any(|t| t == "Pick a row to rebind"));
+        assert!(seen_texts.iter().any(|t| t == "None"));
+        assert!(seen_texts.iter().any(|t| t == "Default"));
+        assert!(
+            !seen_texts.iter().any(|t| t.contains("[Global]")),
+            "show_context_suffix=false must not append [Global] suffix: {seen_texts:?}"
+        );
+
+        // 所有带 MSDF 负 bearing（-3.0dp）的首字形均须完整保留，远超右边界的溢出字形须被裁除。
+        assert!(first_glyph_rects.len() >= 6);
+        for r in &first_glyph_rects {
+            assert!(
+                out.primitives.iter().any(|p| {
+                    (p.bounds[0] - r.origin.x).abs() < 0.05
+                        && (p.bounds[1] - r.origin.y).abs() < 0.05
+                }),
+                "first glyph with negative MSDF bearing was clipped: {r:?}"
+            );
+        }
+        for r in &overflow_glyph_rects {
+            assert!(
+                !out.primitives.iter().any(|p| {
+                    (p.bounds[0] - r.origin.x).abs() < 0.05
+                        && (p.bounds[1] - r.origin.y).abs() < 0.05
+                }),
+                "far-right overflowing glyph must still be clipped: {r:?}"
+            );
+        }
+
+        // 验证透明底板模式下不发射占满整个 desc.rect 的不透明外层底板。
+        assert!(
+            !out.primitives.iter().any(|p| {
+                let w = p.bounds[2] - p.bounds[0];
+                let h = p.bounds[3] - p.bounds[1];
+                (w - desc.rect.width()).abs() < 0.5 && (h - desc.rect.height()).abs() < 0.5
+            }),
+            "transparent_surface=true must not emit opaque outer panel surface"
+        );
     }
 }
