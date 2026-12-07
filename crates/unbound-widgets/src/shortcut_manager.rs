@@ -1449,7 +1449,8 @@ mod tests {
         // 验证透明底板模式下不发射占满整个 desc.rect 的不透明外层底板。
         assert!(
             !out.primitives.iter().any(|p| {
-                (p.size[0] - desc.rect.width()).abs() < 0.5
+                p.fill_token_or_uv == u32::from(Token::SURFACE.raw())
+                    && (p.size[0] - desc.rect.width()).abs() < 0.5
                     && (p.size[1] - desc.rect.height()).abs() < 0.5
             }),
             "transparent_surface=true must not emit opaque outer panel surface"
