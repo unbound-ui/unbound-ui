@@ -77,6 +77,7 @@ fn ctl_cli_executes_all_subcommands_against_headless_host() {
     let host = std::thread::spawn(move || {
         let cfg = ControlPlaneConfig::default()
             .with_app_name("ctl-cli-test")
+            .with_http_loopback(true)
             .with_runtime_dir(dir_bg);
         let ext: ExtensionCallback<CtlDemoApp> = Box::new(|rt, method, params| match method {
             "app.set_note" => {
@@ -165,6 +166,7 @@ fn ctl_cli_executes_enhanced_gesture_dnd_clock_and_drag_status_with_dump_dir() {
     let host = std::thread::spawn(move || {
         let cfg = ControlPlaneConfig::default()
             .with_app_name("ctl-cli-enhanced")
+            .with_http_loopback(true)
             .with_runtime_dir(dir_bg);
         let shot: ScreenshotCallback<CtlDemoApp> =
             Box::new(|_rt| Ok((2, 2, vec![128u8; 2 * 2 * 4])));

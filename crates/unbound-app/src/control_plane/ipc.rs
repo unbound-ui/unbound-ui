@@ -1,0 +1,696 @@
+//! 跨平台本地无端口 IPC 传输层（Unix Domain Socket / Windows Named Pipe）。
+//!
+//! 默认用于控制面网关与同机 CLI/MCP 客户端之间的私密通信，不监听任何 TCP 端口：
+//! - Unix：基于 `std::os::unix::net::{UnixListener, UnixStream}`，目录 `0700`、socket 文件 `0600`，
+//!   遵守 `sun_path` 长度上限并在 `Drop` 时自动删除 `.sock` 文件；
+//! - Windows：基于最小 Win32 Named Pipe FFI（零额外依赖），使用当前所有者独占 SDDL
+//!   （`"D:(A;;GA;;;OW)"`）保护管道端点，并支持关闭时安全唤醒阻塞中的 `ConnectNamedPipe`。
+
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+fn sanitize_app_name(app_name: &str) -> String {
+    let sanitized: String = app_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() {
+        "unbound-app".to_owned()
+    } else {
+        sanitized
+    }
+}
+
+#[cfg(unix)]
+mod imp {
+    use std::fs;
+    use std::io::{self, Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::sanitize_app_name;
+    use crate::control_plane::discovery::ensure_private_dir;
+
+    /// Unix `sockaddr_un.sun_path` 安全上限（macOS 为 104 字节，Linux 为 108 字节，保守留余量至 96 字节）。
+    const MAX_UNIX_SOCKET_PATH_BYTES: usize = 96;
+
+    fn fnv1a_64(bytes: &[u8]) -> u64 {
+        const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+        const FNV_PRIME: u64 = 0x0100_0000_01b3;
+        let mut hash = FNV_OFFSET_BASIS;
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+        hash
+    }
+
+    pub(super) struct StreamInner {
+        stream: UnixStream,
+    }
+
+    impl StreamInner {
+        pub(super) fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+            self.stream.set_read_timeout(timeout)
+        }
+    }
+
+    impl Read for StreamInner {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.stream.read(buf)
+        }
+    }
+
+    impl Write for StreamInner {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.stream.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.stream.flush()
+        }
+    }
+
+    pub(super) struct ListenerInner {
+        listener: UnixListener,
+        endpoint: String,
+        path: PathBuf,
+    }
+
+    impl ListenerInner {
+        pub(super) fn bind(endpoint: &str) -> io::Result<Self> {
+            let path = PathBuf::from(endpoint);
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                let is_shared_tmp = parent == Path::new("/tmp") || parent == std::env::temp_dir();
+                if is_shared_tmp {
+                    fs::create_dir_all(parent)?;
+                } else {
+                    ensure_private_dir(parent)?;
+                }
+            }
+            if fs::symlink_metadata(&path).is_ok() {
+                if UnixStream::connect(&path).is_ok() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        format!("ipc socket already active: {endpoint}"),
+                    ));
+                }
+                let _ = fs::remove_file(&path);
+            }
+            let listener = UnixListener::bind(&path)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            listener.set_nonblocking(true)?;
+            Ok(Self {
+                listener,
+                endpoint: endpoint.to_owned(),
+                path,
+            })
+        }
+
+        pub(super) fn endpoint(&self) -> &str {
+            &self.endpoint
+        }
+
+        pub(super) fn accept(&self, shutdown: &AtomicBool) -> io::Result<Option<StreamInner>> {
+            loop {
+                if shutdown.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                match self.listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        return Ok(Some(StreamInner { stream }));
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(err) => return Err(err),
+                }
+            }
+        }
+
+        pub(super) fn wake_for_shutdown(&self) {}
+    }
+
+    impl Drop for ListenerInner {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+
+    pub(super) fn build_ipc_endpoint(runtime_dir: &Path, app_name: &str, pid: u32) -> String {
+        let stem = sanitize_app_name(app_name);
+        let candidate = runtime_dir.join(format!("{stem}-{pid}.sock"));
+        if let Some(s) = candidate
+            .to_str()
+            .filter(|s| s.len() <= MAX_UNIX_SOCKET_PATH_BYTES)
+        {
+            return s.to_owned();
+        }
+        let seed = format!("{}\0{}", runtime_dir.to_string_lossy(), stem);
+        let hash = fnv1a_64(seed.as_bytes());
+        format!("/tmp/ub-{pid}-{hash:016x}.sock")
+    }
+
+    pub(super) fn connect_ipc(endpoint: &str, timeout: Duration) -> io::Result<StreamInner> {
+        let stream = UnixStream::connect(endpoint)?;
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        Ok(StreamInner { stream })
+    }
+
+    pub(super) fn is_ipc_endpoint_reachable(endpoint: &str) -> bool {
+        !endpoint.trim().is_empty() && UnixStream::connect(endpoint).is_ok()
+    }
+
+    pub(super) fn cleanup_stale_ipc_endpoint(endpoint: &str) {
+        if !endpoint.trim().is_empty() {
+            let _ = fs::remove_file(endpoint);
+        }
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use core::ffi::c_void;
+    use std::io::{self, Read, Write};
+    use std::path::Path;
+    use std::ptr;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    use super::sanitize_app_name;
+
+    type Handle = *mut c_void;
+    const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
+
+    const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
+    const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
+    const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
+    const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
+    const PIPE_WAIT: u32 = 0x0000_0000;
+    const PIPE_UNLIMITED_INSTANCES: u32 = 255;
+    const PIPE_BUFFER_SIZE: u32 = 65_536;
+    const DEFAULT_PIPE_TIMEOUT_MS: u32 = 5_000;
+
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const OPEN_EXISTING: u32 = 3;
+
+    const ERROR_BROKEN_PIPE: u32 = 109;
+    const ERROR_SEM_TIMEOUT: u32 = 121;
+    const ERROR_PIPE_BUSY: u32 = 231;
+    const ERROR_NO_DATA: u32 = 232;
+    const ERROR_PIPE_CONNECTED: u32 = 535;
+    const SDDL_REVISION_1: u32 = 1;
+
+    #[repr(C)]
+    struct SecurityAttributes {
+        n_length: u32,
+        lp_security_descriptor: *mut c_void,
+        b_inherit_handle: i32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateNamedPipeW(
+            lp_name: *const u16,
+            dw_open_mode: u32,
+            dw_pipe_mode: u32,
+            n_max_instances: u32,
+            n_out_buffer_size: u32,
+            n_in_buffer_size: u32,
+            n_default_time_out: u32,
+            lp_security_attributes: *mut SecurityAttributes,
+        ) -> Handle;
+        fn ConnectNamedPipe(h_named_pipe: Handle, lp_overlapped: *mut c_void) -> i32;
+        fn DisconnectNamedPipe(h_named_pipe: Handle) -> i32;
+        fn WaitNamedPipeW(lp_named_pipe_name: *const u16, n_time_out: u32) -> i32;
+        fn CreateFileW(
+            lp_file_name: *const u16,
+            dw_desired_access: u32,
+            dw_share_mode: u32,
+            lp_security_attributes: *mut c_void,
+            dw_creation_disposition: u32,
+            dw_flags_and_attributes: u32,
+            h_template_file: Handle,
+        ) -> Handle;
+        fn ReadFile(
+            h_file: Handle,
+            lp_buffer: *mut c_void,
+            n_number_of_bytes_to_read: u32,
+            lp_number_of_bytes_read: *mut u32,
+            lp_overlapped: *mut c_void,
+        ) -> i32;
+        fn WriteFile(
+            h_file: Handle,
+            lp_buffer: *const c_void,
+            n_number_of_bytes_to_write: u32,
+            lp_number_of_bytes_written: *mut u32,
+            lp_overlapped: *mut c_void,
+        ) -> i32;
+        fn FlushFileBuffers(h_file: Handle) -> i32;
+        fn CloseHandle(h_object: Handle) -> i32;
+        fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
+        fn GetLastError() -> u32;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string_security_descriptor: *const u16,
+            string_sd_revision: u32,
+            security_descriptor: *mut *mut c_void,
+            security_descriptor_size: *mut u32,
+        ) -> i32;
+    }
+
+    fn encode_wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(core::iter::once(0)).collect()
+    }
+
+    struct OwnedPipeHandle {
+        raw: Handle,
+        is_server: bool,
+    }
+
+    // SAFETY: Win32 Named Pipe HANDLE 为进程内内核对象句柄，可在线程间安全转移所有权。
+    unsafe impl Send for OwnedPipeHandle {}
+
+    impl Drop for OwnedPipeHandle {
+        fn drop(&mut self) {
+            if !self.raw.is_null() && self.raw != INVALID_HANDLE_VALUE {
+                // SAFETY: 句柄有效且由本 RAII 包装器独占管理；服务端关闭前刷盘并断开连接。
+                unsafe {
+                    if self.is_server {
+                        let _ = FlushFileBuffers(self.raw);
+                        let _ = DisconnectNamedPipe(self.raw);
+                    }
+                    let _ = CloseHandle(self.raw);
+                }
+            }
+        }
+    }
+
+    impl Read for OwnedPipeHandle {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            let to_read = buf.len().min(u32::MAX as usize) as u32;
+            let mut bytes_read = 0u32;
+            // SAFETY: 缓冲区指针与长度在调用期间有效，句柄为独占同步管道句柄。
+            let ok = unsafe {
+                ReadFile(
+                    self.raw,
+                    buf.as_mut_ptr().cast::<c_void>(),
+                    to_read,
+                    &mut bytes_read,
+                    ptr::null_mut(),
+                )
+            };
+            if ok != 0 {
+                return Ok(bytes_read as usize);
+            }
+            // SAFETY: 读取当前线程上一次 Win32 错误码。
+            let err = unsafe { GetLastError() };
+            if err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA {
+                return Ok(0);
+            }
+            Err(io::Error::from_raw_os_error(err as i32))
+        }
+    }
+
+    impl Write for OwnedPipeHandle {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            let to_write = buf.len().min(u32::MAX as usize) as u32;
+            let mut bytes_written = 0u32;
+            // SAFETY: 缓冲区指针与长度在调用期间有效，句柄为独占同步管道句柄。
+            let ok = unsafe {
+                WriteFile(
+                    self.raw,
+                    buf.as_ptr().cast::<c_void>(),
+                    to_write,
+                    &mut bytes_written,
+                    ptr::null_mut(),
+                )
+            };
+            if ok != 0 {
+                Ok(bytes_written as usize)
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            // SAFETY: 同步刷新当前独占管道句柄缓冲区。
+            let ok = unsafe { FlushFileBuffers(self.raw) };
+            if ok != 0 {
+                Ok(())
+            } else {
+                // SAFETY: 读取当前线程上一次 Win32 错误码。
+                let err = unsafe { GetLastError() };
+                if err == ERROR_BROKEN_PIPE || err == ERROR_NO_DATA {
+                    Ok(())
+                } else {
+                    Err(io::Error::from_raw_os_error(err as i32))
+                }
+            }
+        }
+    }
+
+    fn create_pipe_instance(
+        wide_name: &[u16],
+        first_instance: bool,
+    ) -> io::Result<OwnedPipeHandle> {
+        let open_mode = if first_instance {
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+        } else {
+            PIPE_ACCESS_DUPLEX
+        };
+        let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT;
+
+        // 构造仅允许当前所有者访问的 DACL；若转换失败则安全回退至默认安全描述符（NULL）。
+        let sddl = encode_wide("D:(A;;GA;;;OW)");
+        let mut sd: *mut c_void = ptr::null_mut();
+        // SAFETY: 传入以 NUL 结尾的 UTF-16 SDDL 字符串与有效输出指针。
+        let sd_ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                ptr::null_mut(),
+            )
+        };
+        let mut sa = SecurityAttributes {
+            n_length: core::mem::size_of::<SecurityAttributes>() as u32,
+            lp_security_descriptor: if sd_ok != 0 { sd } else { ptr::null_mut() },
+            b_inherit_handle: 0,
+        };
+        let sa_ptr = if sd_ok != 0 {
+            &mut sa as *mut SecurityAttributes
+        } else {
+            ptr::null_mut()
+        };
+
+        // SAFETY: wide_name 与可选 sa_ptr 均在调用期间有效。
+        let handle = unsafe {
+            CreateNamedPipeW(
+                wide_name.as_ptr(),
+                open_mode,
+                pipe_mode,
+                PIPE_UNLIMITED_INSTANCES,
+                PIPE_BUFFER_SIZE,
+                PIPE_BUFFER_SIZE,
+                DEFAULT_PIPE_TIMEOUT_MS,
+                sa_ptr,
+            )
+        };
+        let last_err = if handle == INVALID_HANDLE_VALUE {
+            Some(io::Error::last_os_error())
+        } else {
+            None
+        };
+        if sd_ok != 0 && !sd.is_null() {
+            // SAFETY: sd 由 ConvertStringSecurityDescriptorToSecurityDescriptorW 分配，须由 LocalFree 释放。
+            unsafe {
+                let _ = LocalFree(sd);
+            }
+        }
+
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+        Ok(OwnedPipeHandle {
+            raw: handle,
+            is_server: true,
+        })
+    }
+
+    pub(super) struct StreamInner {
+        handle: OwnedPipeHandle,
+    }
+
+    impl StreamInner {
+        pub(super) fn set_read_timeout(&self, _timeout: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Read for StreamInner {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.handle.read(buf)
+        }
+    }
+
+    impl Write for StreamInner {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.handle.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.handle.flush()
+        }
+    }
+
+    pub(super) struct ListenerInner {
+        endpoint: String,
+        wide_name: Vec<u16>,
+        pending: Mutex<Option<OwnedPipeHandle>>,
+    }
+
+    impl ListenerInner {
+        pub(super) fn bind(endpoint: &str) -> io::Result<Self> {
+            let wide_name = encode_wide(endpoint);
+            let initial = create_pipe_instance(&wide_name, true)?;
+            Ok(Self {
+                endpoint: endpoint.to_owned(),
+                wide_name,
+                pending: Mutex::new(Some(initial)),
+            })
+        }
+
+        pub(super) fn endpoint(&self) -> &str {
+            &self.endpoint
+        }
+
+        pub(super) fn accept(&self, shutdown: &AtomicBool) -> io::Result<Option<StreamInner>> {
+            if shutdown.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            let handle = {
+                let mut guard = self
+                    .pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.take()
+            };
+            let handle = match handle {
+                Some(h) => h,
+                None => create_pipe_instance(&self.wide_name, false)?,
+            };
+
+            // SAFETY: handle 为刚创建的有效服务端命名管道实例，采用同步阻塞等待连接。
+            let ok = unsafe { ConnectNamedPipe(handle.raw, ptr::null_mut()) };
+            let connected = if ok != 0 {
+                true
+            } else {
+                // SAFETY: 读取当前线程上一次 Win32 错误码。
+                let err = unsafe { GetLastError() };
+                if err == ERROR_PIPE_CONNECTED {
+                    true
+                } else {
+                    return Err(io::Error::from_raw_os_error(err as i32));
+                }
+            };
+            if connected && shutdown.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            Ok(Some(StreamInner { handle }))
+        }
+
+        pub(super) fn wake_for_shutdown(&self) {
+            // SAFETY: 仅在 shutdown 置为 true 后连接一次自身管道以唤醒阻塞中的 ConnectNamedPipe。
+            unsafe {
+                let handle = CreateFileW(
+                    self.wide_name.as_ptr(),
+                    GENERIC_READ | GENERIC_WRITE,
+                    0,
+                    ptr::null_mut(),
+                    OPEN_EXISTING,
+                    0,
+                    ptr::null_mut(),
+                );
+                if handle != INVALID_HANDLE_VALUE && !handle.is_null() {
+                    let _ = CloseHandle(handle);
+                }
+            }
+        }
+    }
+
+    pub(super) fn build_ipc_endpoint(_runtime_dir: &Path, app_name: &str, pid: u32) -> String {
+        let stem = sanitize_app_name(app_name);
+        format!(r"\\.\pipe\unbound-ui-{stem}-{pid}")
+    }
+
+    pub(super) fn connect_ipc(endpoint: &str, timeout: Duration) -> io::Result<StreamInner> {
+        let wide_name = encode_wide(endpoint);
+        let deadline = Instant::now() + timeout;
+        loop {
+            // SAFETY: wide_name 以 NUL 结尾且在调用期间有效。
+            let handle = unsafe {
+                CreateFileW(
+                    wide_name.as_ptr(),
+                    GENERIC_READ | GENERIC_WRITE,
+                    0,
+                    ptr::null_mut(),
+                    OPEN_EXISTING,
+                    0,
+                    ptr::null_mut(),
+                )
+            };
+            if handle != INVALID_HANDLE_VALUE {
+                return Ok(StreamInner {
+                    handle: OwnedPipeHandle {
+                        raw: handle,
+                        is_server: false,
+                    },
+                });
+            }
+            // SAFETY: 读取当前线程上一次 Win32 错误码。
+            let err = unsafe { GetLastError() };
+            if err == ERROR_PIPE_BUSY {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("timed out waiting for named pipe {endpoint}"),
+                    ));
+                }
+                let wait_ms = deadline
+                    .saturating_duration_since(now)
+                    .as_millis()
+                    .clamp(1, 200) as u32;
+                // SAFETY: 等待命名管道实例就绪。
+                let _ = unsafe { WaitNamedPipeW(wide_name.as_ptr(), wait_ms) };
+                continue;
+            }
+            return Err(io::Error::from_raw_os_error(err as i32));
+        }
+    }
+
+    pub(super) fn is_ipc_endpoint_reachable(endpoint: &str) -> bool {
+        if endpoint.trim().is_empty() {
+            return false;
+        }
+        let wide_name = encode_wide(endpoint);
+        // SAFETY: wide_name 以 NUL 结尾，仅作 50ms 轻量可用性探测。
+        let ok = unsafe { WaitNamedPipeW(wide_name.as_ptr(), 50) };
+        if ok != 0 {
+            return true;
+        }
+        // SAFETY: 读取当前线程上一次 Win32 错误码。
+        let err = unsafe { GetLastError() };
+        err == ERROR_PIPE_BUSY || err == ERROR_SEM_TIMEOUT
+    }
+
+    pub(super) fn cleanup_stale_ipc_endpoint(_endpoint: &str) {}
+}
+
+/// 跨平台本地无端口 IPC 字节流。
+pub struct IpcStream {
+    inner: imp::StreamInner,
+}
+
+impl IpcStream {
+    /// 设置流读取超时时间（Windows 同步命名管道为无操作）。
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.inner.set_read_timeout(timeout)
+    }
+}
+
+impl Read for IpcStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Write for IpcStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// 跨平台本地无端口 IPC 监听器。
+pub struct IpcListener {
+    inner: imp::ListenerInner,
+}
+
+impl IpcListener {
+    /// 绑定并创建本地 IPC 监听端点。
+    pub fn bind(endpoint: &str) -> io::Result<Self> {
+        Ok(Self {
+            inner: imp::ListenerInner::bind(endpoint)?,
+        })
+    }
+
+    /// 返回当前绑定的 IPC 端点字符串。
+    #[must_use]
+    pub fn endpoint(&self) -> &str {
+        self.inner.endpoint()
+    }
+
+    /// 等待下一条客户端连接；当 `shutdown` 置为 `true` 时返回 `Ok(None)`。
+    pub fn accept(&self, shutdown: &AtomicBool) -> io::Result<Option<IpcStream>> {
+        self.inner
+            .accept(shutdown)
+            .map(|opt| opt.map(|inner| IpcStream { inner }))
+    }
+
+    /// 在 `shutdown` 置为 `true` 后唤醒阻塞中的 `accept` 循环。
+    pub fn wake_for_shutdown(&self) {
+        self.inner.wake_for_shutdown();
+    }
+}
+
+/// 构造当前平台对应的本地无端口 IPC 端点名称/路径。
+#[must_use]
+pub fn build_ipc_endpoint(runtime_dir: &Path, app_name: &str, pid: u32) -> String {
+    imp::build_ipc_endpoint(runtime_dir, app_name, pid)
+}
+
+/// 连接到指定的本地无端口 IPC 端点。
+pub fn connect_ipc(endpoint: &str, timeout: Duration) -> io::Result<IpcStream> {
+    imp::connect_ipc(endpoint, timeout).map(|inner| IpcStream { inner })
+}
+
+/// 轻量探测本地 IPC 端点是否仍然可达。
+#[must_use]
+pub fn is_ipc_endpoint_reachable(endpoint: &str) -> bool {
+    imp::is_ipc_endpoint_reachable(endpoint)
+}
+
+/// 清理已失效进程的陈旧本地 IPC 端点（Unix 下删除遗留 `.sock` 文件，Windows 下为空操作）。
+pub fn cleanup_stale_ipc_endpoint(endpoint: &str) {
+    imp::cleanup_stale_ipc_endpoint(endpoint);
+}

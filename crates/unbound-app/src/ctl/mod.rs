@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::control_plane::ipc::{IpcStream, cleanup_stale_ipc_endpoint, connect_ipc};
 use crate::control_plane::{
     ClipboardOutcome, ClipboardRequest, ControlStatus, CursorSnapshot, DndInjectSpec,
     DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, HoverOutcome, HoverRequest,
@@ -125,6 +126,9 @@ pub fn run_ctl_args(args: &[String], default_app: Option<&str>) -> Result<(), St
             Err(err) if err.is_connection_refused && opts.addr.is_none() && attempt < 3 => {
                 if let Some(ref path) = endpoint.manifest_path {
                     remove_manifest(path);
+                }
+                if let Some(ref ipc) = endpoint.ipc_endpoint {
+                    cleanup_stale_ipc_endpoint(ipc);
                 }
                 last_err = Some(err.message);
                 continue;
@@ -1300,8 +1304,10 @@ pub fn run_stdio_mcp_bridge(endpoint: &ResolvedEndpoint) -> Result<(), String> {
 /// 解析后的目标网关连接信息。
 #[derive(Clone, Debug)]
 pub struct ResolvedEndpoint {
-    /// `127.0.0.1:<port>`。
+    /// 回环 TCP 地址（`127.0.0.1:<port>`；纯本地 IPC 模式下为空串）。
     pub addr: String,
+    /// 本地无端口 IPC 端点（Unix `.sock` 路径或 Windows `\\.\pipe\...`）。
+    pub ipc_endpoint: Option<String>,
     /// 可选 Bearer 令牌。
     pub token: Option<String>,
     pub manifest_path: Option<std::path::PathBuf>,
@@ -1361,6 +1367,7 @@ fn resolve_endpoint(opts: &CtlConnectionOptions) -> Result<ResolvedEndpoint, Str
     if let Some(ref addr) = opts.addr {
         return Ok(ResolvedEndpoint {
             addr: addr.clone(),
+            ipc_endpoint: None,
             token: if opts.no_auth {
                 None
             } else {
@@ -1410,6 +1417,7 @@ fn resolve_endpoint(opts: &CtlConnectionOptions) -> Result<ResolvedEndpoint, Str
 
     Ok(ResolvedEndpoint {
         addr: manifest.addr,
+        ipc_endpoint: manifest.ipc_endpoint,
         token: if opts.no_auth {
             None
         } else {
@@ -1419,16 +1427,74 @@ fn resolve_endpoint(opts: &CtlConnectionOptions) -> Result<ResolvedEndpoint, Str
     })
 }
 
+enum CtlStream {
+    Tcp(TcpStream),
+    Ipc(IpcStream),
+}
+
+impl CtlStream {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            Self::Tcp(s) => s.set_read_timeout(timeout),
+            Self::Ipc(s) => s.set_read_timeout(timeout),
+        }
+    }
+}
+
+impl Read for CtlStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Tcp(s) => s.read(buf),
+            Self::Ipc(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for CtlStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Tcp(s) => s.write(buf),
+            Self::Ipc(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Tcp(s) => s.flush(),
+            Self::Ipc(s) => s.flush(),
+        }
+    }
+}
+
 fn http_call(
     endpoint: &ResolvedEndpoint,
     method: &str,
     path: &str,
     body: Option<&Value>,
 ) -> Result<Value, CtlCallError> {
-    let mut stream = TcpStream::connect(&endpoint.addr).map_err(|e| CtlCallError {
-        is_connection_refused: e.kind() == std::io::ErrorKind::ConnectionRefused,
-        message: format!("failed to connect to {}: {e}", endpoint.addr),
-    })?;
+    let (mut stream, host_header) = match endpoint
+        .ipc_endpoint
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(ipc) => {
+            let s = connect_ipc(ipc, Duration::from_secs(5)).map_err(|e| CtlCallError {
+                is_connection_refused: matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                ),
+                message: format!("failed to connect to ipc {ipc}: {e}"),
+            })?;
+            (CtlStream::Ipc(s), "localhost".to_owned())
+        }
+        None => {
+            let s = TcpStream::connect(&endpoint.addr).map_err(|e| CtlCallError {
+                is_connection_refused: e.kind() == std::io::ErrorKind::ConnectionRefused,
+                message: format!("failed to connect to {}: {e}", endpoint.addr),
+            })?;
+            (CtlStream::Tcp(s), endpoint.addr.clone())
+        }
+    };
     stream
         .set_read_timeout(Some(Duration::from_secs(15)))
         .map_err(|e| e.to_string())?;
@@ -1440,8 +1506,7 @@ fn http_call(
         .unwrap_or_default();
 
     let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
-        endpoint.addr
+        "{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\n"
     );
     if let Some(ref tok) = endpoint.token {
         req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
