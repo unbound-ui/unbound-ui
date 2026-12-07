@@ -16426,6 +16426,7 @@ impl<A: Application> AppRuntime<A> {
         if self.pending.is_empty()
             && !self.world.topology_dirty()
             && self.collector.scroll_areas.is_empty()
+            && self.scroll_areas.is_empty()
         {
             self.viewport_3d_nodes.clear();
             self.viewport_3d_last_entries.clear();
@@ -20564,9 +20565,13 @@ impl<A: Application> AppRuntime<A> {
         let changes = {
             // 钩子运行期间不得持有借用：钩子可能会再次请求同一键的状态。
             // 不透明窗口内容覆盖层激活期间冻结底层工作区既有键，防止滚动位等状态被误回收。
-            self.widget_state
-                .borrow_mut()
-                .end_frame_with_occlusion(occluding)
+            let mut store = self.widget_state.borrow_mut();
+            for (&id, persistence) in &self.managed_scroll_area_persistence {
+                if matches!(persistence, unbound_widgets::ScrollPersistence::Persist(_)) {
+                    store.retain_key(id);
+                }
+            }
+            store.end_frame_with_occlusion(occluding)
         };
         let mut flags = DirtyFlags::NONE;
         for key in &changes.unmounted {
