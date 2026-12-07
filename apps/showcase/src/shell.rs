@@ -3803,14 +3803,20 @@ impl GalleryApp {
                 self.drain_navigation_view_events();
                 self.state.bump();
             }
-            Target::Theme(_) => {
-                self.state.settings_state.appearance.theme = self
-                    .state
-                    .settings_state
-                    .appearance
-                    .theme
-                    .cycle_three_state();
+            Target::Theme(bit) => {
+                self.state.settings_state.appearance.theme = match bit {
+                    0 => ThemePreference::Light,
+                    1 => ThemePreference::Dark,
+                    2 => ThemePreference::System,
+                    _ => self
+                        .state
+                        .settings_state
+                        .appearance
+                        .theme
+                        .cycle_three_state(),
+                };
                 pages::settings::sync_theme_from_preference(&mut self.state);
+                self.state.bump();
             }
             Target::ZoomMenu => {
                 self.state.zoom_dropdown_open = !self.state.zoom_dropdown_open;
@@ -5428,17 +5434,47 @@ fn draw_top_bar(
         );
     }
 
-    // 三态明暗主题切换按钮（Light ☀ / Dark 🌙 / Follow System ◐ 循环）。
-    if layout.theme.size.x >= 24.0 {
-        let theme_node = target::id(Target::Theme(0));
-        let control = canvas.control_state(theme_node, false, false);
-        let resolved_kind = state.settings_state.effective_theme_kind(state.system_dark);
-        let desc = ThemeModeToggleDesc::new(state.settings_state.appearance.theme, resolved_kind)
-            .with_state(control)
-            .with_size(layout.theme.size.y)
-            .with_show_label(false);
-        let output = emit_theme_mode_toggle(theme_node, &desc, layout.theme, None);
-        canvas.control_output(theme_node, &output);
+    // 三态明暗主题切换：窄屏使用 ThemeModeToggle 图标按钮循环，宽屏使用三段式 Segmented 保证切肤零图元重传。
+    if layout.compact {
+        if layout.theme.size.x >= 24.0 {
+            let theme_node = target::id(Target::Theme(3));
+            let control = canvas.control_state(theme_node, false, false);
+            let resolved_kind = state.settings_state.effective_theme_kind(state.system_dark);
+            let desc =
+                ThemeModeToggleDesc::new(state.settings_state.appearance.theme, resolved_kind)
+                    .with_state(control)
+                    .with_size(layout.theme.size.y)
+                    .with_show_label(false);
+            let output = emit_theme_mode_toggle(theme_node, &desc, layout.theme, None);
+            canvas.control_output(theme_node, &output);
+        }
+    } else if layout.theme.size.x >= 24.0 {
+        let ids = [
+            target::id(Target::Theme(0)),
+            target::id(Target::Theme(1)),
+            target::id(Target::Theme(2)),
+        ];
+        let light_label = state.t("top.theme.light");
+        let dark_label = state.t("top.theme.dark");
+        let auto_label = if state.locale.is_zh() {
+            "自动"
+        } else {
+            "Auto"
+        }; // lang-ok: 宽屏三态主题分段短标签
+        let active_idx = match state.settings_state.appearance.theme {
+            ThemePreference::Light => 0,
+            ThemePreference::Dark => 1,
+            ThemePreference::System | ThemePreference::HighContrast => 2,
+        };
+        widgets::segmented(
+            canvas,
+            &ids,
+            layout.theme,
+            &[light_label, dark_label, auto_label],
+            active_idx,
+            false,
+            None,
+        );
     }
 
     // 窗口/界面大小缩放下拉选择控件（替代原先占地方的 4 段式胶囊）。
@@ -5793,20 +5829,38 @@ fn tooltip_target_of(
             shortcut: &[],
             placement: Placement::Bottom,
         },
-        Target::Theme(_) => {
-            let key = match state.settings_state.appearance.theme {
-                ThemePreference::Light => "tooltip.theme.cycle_light",
-                ThemePreference::Dark => "tooltip.theme.cycle_dark",
-                ThemePreference::System | ThemePreference::HighContrast => {
+        Target::Theme(bit) => {
+            use unbound_widgets::segmented::SegmentedDesc;
+            let anchor = if layout.compact {
+                layout.theme
+            } else {
+                SegmentedDesc::new(layout.theme, &["", "", ""])
+                    .segment_rect(usize::from(bit).min(2))
+            };
+            let key = match bit {
+                0 => "tooltip.theme.to_light",
+                1 => "tooltip.theme.to_dark",
+                2 => {
                     if state.system_dark {
                         "tooltip.theme.cycle_system_dark"
                     } else {
                         "tooltip.theme.cycle_system_light"
                     }
                 }
+                _ => match state.settings_state.appearance.theme {
+                    ThemePreference::Light => "tooltip.theme.cycle_light",
+                    ThemePreference::Dark => "tooltip.theme.cycle_dark",
+                    ThemePreference::System | ThemePreference::HighContrast => {
+                        if state.system_dark {
+                            "tooltip.theme.cycle_system_dark"
+                        } else {
+                            "tooltip.theme.cycle_system_light"
+                        }
+                    }
+                },
             };
             ShellTooltipTarget {
-                anchor: layout.theme,
+                anchor,
                 text: state.t(key).to_owned(),
                 shortcut: &[],
                 placement: Placement::Bottom,
