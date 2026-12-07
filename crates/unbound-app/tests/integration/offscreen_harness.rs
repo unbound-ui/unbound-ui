@@ -1129,7 +1129,7 @@ fn l3_tabbed_mica_backdrop_title_bar_and_fused_tabs_preserve_transparent_clear()
 
 /// 回归测试（S0）：高 DPI `ctl resize 1440 900 --scale 1.5` 经 `settle_runtime` 后，
 /// 离屏画布必须全物理像素区域完整渲染，右侧与底部不得残留空白/裁切区域。
-#[cfg(feature = "offscreen-test")]
+#[cfg(all(feature = "control-plane", feature = "offscreen-test"))]
 #[test]
 fn l3_offscreen_high_dpi_resize_after_settle_renders_full_physical_canvas() {
     use unbound_app::control_plane::settle_runtime;
@@ -1240,7 +1240,7 @@ fn l3_offscreen_high_dpi_resize_after_settle_renders_full_physical_canvas() {
 
 /// 回归测试（S0）：离屏渲染在经历 `settle_runtime` 与高 DPI `resize` 后，
 /// 标签页与按钮文字的字形图集批次不得丢失，文字区域必须具备清晰可见对比度像素。
-#[cfg(feature = "offscreen-test")]
+#[cfg(all(feature = "control-plane", feature = "offscreen-test"))]
 #[test]
 fn l3_offscreen_tab_and_button_text_visible_after_settle_and_dpi_resize() {
     use unbound_app::control_plane::settle_runtime;

@@ -14,12 +14,22 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use raw_window_handle::HasDisplayHandle;
+#[cfg(feature = "control-plane")]
+pub use unbound_app::control_plane::{
+    CommandRisk, ControlCommandSpec, ControlPlaneConfig, ControlPlanePolicy, CustomControlInfo,
+};
+#[cfg(feature = "control-plane")]
+use unbound_app::control_plane::{
+    ControlBridgeHandle, ControlPlaneGateway, FacadeControlHost, ResizeOutcome, ResizeRequest,
+    WindowSummary,
+};
 use unbound_app::icon::AppIcon;
 pub use unbound_app::splash::WakeHandle;
 use unbound_app::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, StartupHandle,
 };
 use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
+use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform};
 use unbound_gpu::frame::ManagedExternalTextureDesc;
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
@@ -55,6 +65,86 @@ const TITLE_BAR_ICON_SIZE: f32 = 16.0;
 const TITLE_BAR_LEFT_PADDING: f32 = 12.0;
 /// 图标与标题文本间距。
 const TITLE_BAR_ICON_GAP: f32 = 8.0;
+/// 内置只读自定义控件自省控制面命令名称。
+pub const CONTROL_INSPECT_COMMAND: &str = "app.control.inspect";
+/// 内置自定义控件语义动作控制面命令名称。
+pub const CONTROL_ACTION_COMMAND: &str = "app.control.action";
+/// 门面主窗口在控制面网关中的固定窗口 ID。
+#[cfg(feature = "control-plane")]
+const MAIN_WINDOW_ID: u64 = 1;
+
+/// 控制面启用策略（`--no-default-features` 下的轻量等价定义，确保业务代码零 `#[cfg]` 污染）。
+#[cfg(not(feature = "control-plane"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ControlPlanePolicy {
+    /// 自动策略：Release 默认关闭，Debug/测试默认开启。
+    #[default]
+    Auto,
+    /// 强制开启控制面网关。
+    Enabled,
+    /// 强制关闭控制面网关。
+    Disabled,
+}
+
+/// 自定义控制面业务命令的风险分级（`--no-default-features` 下的轻量等价定义）。
+#[cfg(not(feature = "control-plane"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandRisk {
+    /// 只读查询，不修改应用或外部持久化状态。
+    ReadOnly,
+    /// 修改应用内存或工作区状态，但无不可逆破坏性副作用。
+    Mutating,
+    /// 具有破坏性或不可逆副作用（如删除数据、重置配置、外部提交）。
+    Destructive,
+}
+
+#[cfg(not(feature = "control-plane"))]
+impl CommandRisk {
+    /// 返回与 `serde(rename_all = "snake_case")` 一致的稳定风险标识字符串。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::Mutating => "mutating",
+            Self::Destructive => "destructive",
+        }
+    }
+}
+
+/// 应用注册的自定义业务命令自省描述（`--no-default-features` 下的轻量等价定义）。
+#[cfg(not(feature = "control-plane"))]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlCommandSpec {
+    /// 命令名称（建议以 `app.` 开头，例如 `app.export_scene`）。
+    pub name: String,
+    /// 面向 AI Agent 与人类开发者的简明语义说明。
+    pub description: String,
+    /// 命令风险分级。
+    pub risk: CommandRisk,
+    /// 参数 JSON Schema（对象模式，例如 `{"type":"object","properties":{...}}`）。
+    #[serde(alias = "params_schema")]
+    pub params_schema: serde_json::Value,
+}
+
+/// 应用自绘或业务自定义控件的只读语义状态描述（`--no-default-features` 下的轻量等价定义）。
+#[cfg(not(feature = "control-plane"))]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomControlInfo {
+    /// 自定义控件唯一稳定标识。
+    #[serde(alias = "control_id")]
+    pub control_id: String,
+    /// 控件角色（如 `"canvas"`, `"timeline"`, `"node_graph"`）。
+    pub role: String,
+    /// 面向人类与 Agent 的可读标签。
+    pub label: String,
+    /// 控件当前结构化状态快照。
+    pub state: serde_json::Value,
+    /// 该控件支持的语义动作名称列表（供 `app.control.action` 调用）。
+    pub actions: Vec<String>,
+}
 
 /// 窗口后景材质偏好。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -300,6 +390,10 @@ pub struct AppConfig {
     pub corner_preference: WindowCornerPreference,
     /// 无边框窗口是否启用 1px 顶边 DWM 阴影扩展（默认 `true`）。
     pub borderless_shadow: bool,
+    /// 内置控制面网关启用策略（默认 [`ControlPlanePolicy::Enabled`]，对齐 `devtools_policy`）。
+    pub control_plane_policy: ControlPlanePolicy,
+    /// 控制面实例发现清单使用的应用名覆盖（默认 `None`，启动时自动从 `title` 或可执行文件名派生合法 slug）。
+    pub control_plane_app_name: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -322,6 +416,8 @@ impl Default for AppConfig {
             devtools_policy: unbound_widgets::DevToolsPolicy::Enabled,
             corner_preference: WindowCornerPreference::Default,
             borderless_shadow: true,
+            control_plane_policy: ControlPlanePolicy::Enabled,
+            control_plane_app_name: None,
         }
     }
 }
@@ -369,6 +465,27 @@ impl AppConfig {
     #[must_use]
     pub const fn with_workspace_spaces(mut self, enabled: bool) -> Self {
         self.workspace.workspace_spaces = enabled;
+        self
+    }
+
+    /// 设置内置控制面网关启用策略（`Auto` / `Enabled` / `Disabled`）。
+    #[must_use]
+    pub const fn with_control_plane_policy(mut self, policy: ControlPlanePolicy) -> Self {
+        self.control_plane_policy = policy;
+        self
+    }
+
+    /// 显式关闭内置控制面网关。
+    #[must_use]
+    pub const fn disable_control_plane(mut self) -> Self {
+        self.control_plane_policy = ControlPlanePolicy::Disabled;
+        self
+    }
+
+    /// 显式指定控制面实例发现清单的应用名称（将规范化为合法 slug）。
+    #[must_use]
+    pub fn with_control_plane_app_name(mut self, name: impl Into<String>) -> Self {
+        self.control_plane_app_name = Some(name.into());
         self
     }
 }
@@ -518,6 +635,168 @@ pub trait UnboundApp {
 
     /// 每次唤醒且准备绘制前的状态同步钩子（应保持非阻塞！）。
     fn poll_updates(&mut self, _ctx: &mut AppContext) {}
+
+    /// 声明本应用暴露给控制面（`GET /commands` 与 `/mcp`）的自定义业务命令列表。
+    fn control_commands(&self) -> Vec<ControlCommandSpec> {
+        Vec::new()
+    }
+
+    /// 在 GUI 主线程执行应用自定义控制面业务命令（`app.*`）。
+    fn on_control_command(
+        &mut self,
+        method: &str,
+        _params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        Err(format!("unknown control command: {method}"))
+    }
+
+    /// 返回本应用自绘或业务自定义控件的只读语义状态列表（供内置 `app.control.inspect` 返回）。
+    fn inspect_controls(&self) -> Vec<CustomControlInfo> {
+        Vec::new()
+    }
+
+    /// 在 GUI 主线程执行自定义控件语义动作（由内置 `app.control.action` 路由调用）。
+    fn on_custom_control_action(
+        &mut self,
+        control_id: &str,
+        action: &str,
+        _params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        Err(format!(
+            "unknown custom control action: {control_id}.{action}"
+        ))
+    }
+}
+
+/// 汇总应用对外暴露的控制面命令目录（含内置 `app.control.inspect`、`app.control.action` 与业务自定义命令）。
+#[must_use]
+pub fn collect_app_control_commands<A: UnboundApp>(app: &A) -> Vec<ControlCommandSpec> {
+    let mut commands = vec![
+        ControlCommandSpec {
+            name: CONTROL_INSPECT_COMMAND.to_owned(),
+            description: "Inspect custom controls exposed by the application".to_owned(),
+            risk: CommandRisk::ReadOnly,
+            params_schema: serde_json::json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        ControlCommandSpec {
+            name: CONTROL_ACTION_COMMAND.to_owned(),
+            description: "Invoke a semantic action on a custom control exposed by the application"
+                .to_owned(),
+            risk: CommandRisk::Mutating,
+            params_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "control_id": { "type": "string", "description": "Target custom control ID" },
+                    "action": { "type": "string", "description": "Semantic action name" },
+                    "params": { "description": "Optional JSON action parameters" }
+                },
+                "required": ["control_id", "action"]
+            }),
+        },
+    ];
+    for spec in app.control_commands() {
+        if let Some(existing) = commands.iter_mut().find(|c| c.name == spec.name) {
+            *existing = spec;
+        } else {
+            commands.push(spec);
+        }
+    }
+    commands
+}
+
+/// 双轨控制面命令路由器：统一分发内置 `app.control.inspect`、`app.control.action` 与其他 `app.*` 业务命令。
+pub fn dispatch_app_control_command<A: UnboundApp>(
+    app: &mut A,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    match method {
+        CONTROL_INSPECT_COMMAND => serde_json::to_value(app.inspect_controls())
+            .map_err(|err| format!("failed to serialize custom controls: {err}")),
+        CONTROL_ACTION_COMMAND => {
+            let control_id = params
+                .get("control_id")
+                .or_else(|| params.get("controlId"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    String::from(
+                        "app.control.action requires non-empty `control_id` (or `controlId`)",
+                    )
+                })?;
+            let action = params
+                .get("action")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| String::from("app.control.action requires non-empty `action`"))?;
+            let action_params = params
+                .get("params")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            app.on_custom_control_action(control_id, action, action_params)
+        }
+        _ => app.on_control_command(method, params),
+    }
+}
+
+#[cfg(any(feature = "control-plane", test))]
+fn sanitize_app_slug(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if ch == '_' {
+            if !out.is_empty() {
+                out.push('_');
+                prev_dash = false;
+            }
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches(|c| c == '-' || c == '_').to_owned()
+}
+
+#[cfg(any(feature = "control-plane", test))]
+fn derive_control_plane_app_name(explicit: Option<&str>, title: &str) -> String {
+    if let Some(name) = explicit {
+        let slug = sanitize_app_slug(name);
+        if !slug.is_empty() {
+            return slug;
+        }
+    }
+    let title_slug = sanitize_app_slug(title);
+    if !title_slug.is_empty() {
+        return title_slug;
+    }
+    if let Some(exe_slug) = std::env::current_exe()
+        .ok()
+        .and_then(|p| {
+            p.file_stem()
+                .and_then(|s| s.to_str())
+                .map(sanitize_app_slug)
+        })
+        .filter(|s| !s.is_empty())
+    {
+        return exe_slug;
+    }
+    String::from("unbound-ui-app")
+}
+
+#[cfg(feature = "control-plane")]
+fn is_control_plane_strict() -> bool {
+    std::env::var("UNBOUND_CONTROL_STRICT").is_ok_and(|v| {
+        let trimmed = v.trim();
+        trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+    })
 }
 
 /// 自绘标题栏几何计算（严格对齐 Win11 `46×32` 贴边三键与最小 `48px` 拖拽区）。
@@ -699,6 +978,13 @@ impl Drop for GpuResources {
     }
 }
 
+struct BuiltFrameScene {
+    primitives: Vec<GpuPrimitiveInstance>,
+    transforms: Vec<GpuTransform>,
+    clips: Vec<GpuClipNode>,
+    payloads: Vec<GpuPayload>,
+}
+
 struct RunnerHost<A: UnboundApp> {
     app: A,
     ctx: AppContext,
@@ -726,6 +1012,14 @@ struct RunnerHost<A: UnboundApp> {
     scene_generation: u64,
     swapchain_dirty: bool,
     last_title_press: Option<(Instant, Vec2)>,
+    #[cfg(feature = "control-plane")]
+    control_handle: Option<ControlBridgeHandle>,
+    #[cfg(feature = "control-plane")]
+    control_gateway: Option<ControlPlaneGateway>,
+    #[cfg(feature = "control-plane")]
+    fallback_physical_size: (u32, u32),
+    #[cfg(feature = "control-plane")]
+    control_offscreen_size_override: Option<(u32, u32)>,
 }
 
 impl<A: UnboundApp> RunnerHost<A> {
@@ -997,10 +1291,311 @@ impl<A: UnboundApp> RunnerHost<A> {
             canvas.widget(out);
         }
     }
+
+    fn build_frame_scene(&mut self, now: Instant, window_maximized: bool) -> BuiltFrameScene {
+        let scale = self.ctx.scale;
+        let splash_phase = self.splash.phase();
+        let splash_showing = matches!(splash_phase, SplashPhase::Showing);
+        let is_dark = self.ctx.theme == ThemeKind::Dark;
+        let active_splash_slot = if is_dark {
+            self.splash_icon_dark_slot.or(self.splash_icon_slot)
+        } else {
+            self.splash_icon_slot
+        };
+        let active_title_slot = if is_dark {
+            self.title_icon_dark_slot.or(self.title_icon_slot)
+        } else {
+            self.title_icon_slot
+        };
+        let splash_frame = self.splash.frame_snapshot(now, active_splash_slot);
+        self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
+        self.icon_atlas.begin_frame(self.icon_frame_counter);
+        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale);
+
+        match splash_phase {
+            SplashPhase::Showing => {
+                let custom = self.app.draw_splash(&self.ctx, &splash_frame, &mut canvas);
+                if !custom {
+                    Self::draw_default_splash(
+                        &self.ctx,
+                        self.splash.config(),
+                        &splash_frame,
+                        &mut canvas,
+                    );
+                }
+            }
+            SplashPhase::FadingOut => {
+                self.app.draw(&self.ctx, &mut canvas);
+                let custom = self.app.draw_splash(&self.ctx, &splash_frame, &mut canvas);
+                if !custom {
+                    Self::draw_default_splash(
+                        &self.ctx,
+                        self.splash.config(),
+                        &splash_frame,
+                        &mut canvas,
+                    );
+                }
+            }
+            SplashPhase::Done => {
+                self.app.draw(&self.ctx, &mut canvas);
+            }
+        }
+
+        if self.title_bar.enabled {
+            let theme_lut = ThemeLut::from_palette(self.theme_set.palette(self.ctx.theme));
+            Self::draw_title_bar(
+                &self.ctx,
+                &self.app,
+                &self.title_bar,
+                &theme_lut,
+                active_title_slot,
+                self.hovered_caption,
+                self.pressed_caption,
+                window_maximized,
+                splash_showing,
+                &mut canvas,
+            );
+        }
+
+        BuiltFrameScene {
+            primitives: canvas.primitives,
+            transforms: canvas.transforms,
+            clips: canvas.clips,
+            payloads: canvas.payloads,
+        }
+    }
+
+    #[cfg(feature = "control-plane")]
+    fn sync_control_window_summary(&self, width: u32, height: u32) {
+        if let Some(gw) = self.control_gateway.as_ref() {
+            gw.update_window(WindowSummary {
+                id: MAIN_WINDOW_ID,
+                title: self.app.title().to_owned(),
+                is_main: true,
+                is_focused: self.ctx.window_focused,
+                width,
+                height,
+            });
+        }
+    }
+
+    /// 复用 `Renderer` 内置独立 `RenderTarget` 按需离屏渲染并回读 RGBA8 像素（完全不依赖 Swapchain）。
+    #[cfg(all(feature = "control-plane", feature = "offscreen"))]
+    fn capture_offscreen_rgba(
+        &mut self,
+        window: &NativeWindow,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        if self.gpu.is_none() {
+            return Err(String::from(
+                "offscreen screenshot renderer is not initialized",
+            ));
+        }
+        let size = window.inner_size();
+        let (w, h) = if let Some((ow, oh)) = self.control_offscreen_size_override {
+            (ow.max(1), oh.max(1))
+        } else if size.width > 0 && size.height > 0 {
+            self.fallback_physical_size = (size.width, size.height);
+            (size.width, size.height)
+        } else if self.fallback_physical_size.0 > 0 && self.fallback_physical_size.1 > 0 {
+            self.fallback_physical_size
+        } else {
+            (1120, 720)
+        };
+
+        let scale = self.ctx.scale.max(0.5);
+        let saved_viewport = self.ctx.viewport;
+        if self.ctx.viewport.size.x <= 0.0 || self.ctx.viewport.size.y <= 0.0 {
+            self.ctx.viewport = Rect::new(0.0, 0.0, w as f32 / scale, h as f32 / scale);
+        }
+
+        if self.ctx.theme_dirty {
+            if let Some(renderer) = self.gpu.as_mut().and_then(|g| g.renderer.as_mut()) {
+                let lut = ThemeLut::from_palette(self.theme_set.palette(self.ctx.theme));
+                if let Err(err) = renderer.write_theme_lut(&lut) {
+                    eprintln!("warning: failed to write theme LUT before offscreen capture: {err}");
+                }
+                self.ctx.theme_dirty = false;
+            }
+        }
+
+        let scene_data = self.build_frame_scene(Instant::now(), window.is_maximized());
+        self.upload_pending_glyphs();
+        self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
+
+        let result = {
+            let Some(renderer) = self.gpu.as_mut().and_then(|g| g.renderer.as_mut()) else {
+                if saved_viewport.size.x > 0.0 && saved_viewport.size.y > 0.0 {
+                    self.ctx.viewport = saved_viewport;
+                }
+                return Err(String::from(
+                    "offscreen screenshot renderer is not initialized",
+                ));
+            };
+            renderer
+                .resize(w, h)
+                .map_err(|err| format!("offscreen renderer resize failed: {err}"))?;
+            let upload = SceneUpload {
+                primitives: &scene_data.primitives,
+                transforms: &scene_data.transforms,
+                clips: &scene_data.clips,
+                payloads: &scene_data.payloads,
+                generation: self.scene_generation,
+                camera: Camera::ui((w as f32, h as f32), scale),
+                key_prefix: (PassLayer::Ui as u64) << 56,
+                dirty_ranges: &[],
+                aux_changed: true,
+                backdrops: &[],
+                canvas_camera: None,
+                canvas_primitive_count: 0,
+            };
+            renderer
+                .render(&upload)
+                .map_err(|err| format!("offscreen render failed: {err}"))?;
+            let mut rgba = renderer
+                .read_pixels()
+                .map_err(|err| format!("offscreen read_pixels failed: {err}"))?;
+            for px in rgba.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            Ok((w, h, rgba))
+        };
+
+        if saved_viewport.size.x > 0.0 && saved_viewport.size.y > 0.0 {
+            self.ctx.viewport = saved_viewport;
+        }
+        result
+    }
+
+    #[cfg(feature = "control-plane")]
+    fn drain_control_plane(&mut self, state: &mut PlatformState, window: &NativeWindow) {
+        let Some(handle) = self.control_handle.take() else {
+            return;
+        };
+        let mut step_repro = Vec::new();
+        let mutated = {
+            let mut facade = RunnerFacadeHost {
+                runner: self,
+                window,
+                mutated: false,
+            };
+            handle.drain_facade(MAIN_WINDOW_ID, &mut facade, Some(&mut step_repro));
+            facade.mutated
+        };
+        self.control_handle = Some(handle);
+        if let Some(gw) = self.control_gateway.as_ref() {
+            gw.record_repro_steps(step_repro);
+        }
+        if mutated {
+            self.ctx.dirty = true;
+            state.pacer.request_immediate(Instant::now());
+            window.request_redraw();
+        }
+    }
+}
+
+#[cfg(feature = "control-plane")]
+struct RunnerFacadeHost<'a, A: UnboundApp> {
+    runner: &'a mut RunnerHost<A>,
+    window: &'a NativeWindow,
+    mutated: bool,
+}
+
+#[cfg(feature = "control-plane")]
+impl<A: UnboundApp> FacadeControlHost for RunnerFacadeHost<'_, A> {
+    fn viewport_logical(&self) -> [f32; 2] {
+        [
+            self.runner.ctx.viewport.size.x,
+            self.runner.ctx.viewport.size.y,
+        ]
+    }
+
+    fn viewport_physical(&self) -> [u32; 2] {
+        if let Some((w, h)) = self.runner.control_offscreen_size_override {
+            return [w.max(1), h.max(1)];
+        }
+        let size = self.window.inner_size();
+        if size.width > 0 && size.height > 0 {
+            [size.width, size.height]
+        } else {
+            [
+                self.runner.fallback_physical_size.0,
+                self.runner.fallback_physical_size.1,
+            ]
+        }
+    }
+
+    fn scale_factor(&self) -> f32 {
+        self.runner.ctx.scale
+    }
+
+    fn cursor_position(&self) -> [f32; 2] {
+        [self.runner.ctx.cursor.x, self.runner.ctx.cursor.y]
+    }
+
+    fn call_extension(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let result = dispatch_app_control_command(&mut self.runner.app, method, params)?;
+        if method != CONTROL_INSPECT_COMMAND {
+            self.mutated = true;
+        }
+        Ok(result)
+    }
+
+    fn capture_screenshot(&mut self) -> Result<(u32, u32, Vec<u8>), String> {
+        #[cfg(feature = "offscreen")]
+        {
+            self.runner.capture_offscreen_rgba(self.window)
+        }
+        #[cfg(not(feature = "offscreen"))]
+        {
+            Err(String::from(
+                "offscreen screenshot readback requires the `offscreen` feature",
+            ))
+        }
+    }
+
+    fn resize(&mut self, request: ResizeRequest) -> Result<ResizeOutcome, String> {
+        let sf = request
+            .scale_factor
+            .unwrap_or(self.runner.ctx.scale)
+            .clamp(0.5, 4.0);
+        let phys_w = ((request.width as f32) * sf).round().max(1.0) as u32;
+        let phys_h = ((request.height as f32) * sf).round().max(1.0) as u32;
+        self.runner.ctx.scale = sf;
+        self.runner.ctx.viewport = Rect::new(0.0, 0.0, request.width as f32, request.height as f32);
+        self.runner.fallback_physical_size = (phys_w, phys_h);
+        self.runner.control_offscreen_size_override = Some((phys_w, phys_h));
+        self.runner.sync_frame_hit_metrics();
+        self.runner.swapchain_dirty = true;
+        self.runner.sync_control_window_summary(phys_w, phys_h);
+        self.mutated = true;
+        Ok(ResizeOutcome {
+            ok: true,
+            logical_size: [request.width as f32, request.height as f32],
+            physical_size: [phys_w, phys_h],
+            scale_factor: sf,
+            settled_frames: u32::from(request.settle),
+        })
+    }
+
+    fn hover_raw(&mut self, x: f32, y: f32) {
+        self.runner.ctx.cursor = Vec2::new(x, y);
+        if !self.runner.splash.is_showing() {
+            self.runner.app.on_pointer_move(&mut self.runner.ctx, x, y);
+        }
+        self.mutated = true;
+    }
 }
 
 impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
+        #[cfg(feature = "control-plane")]
+        if let Some(gateway) = self.control_gateway.as_ref() {
+            gateway.set_waker(Arc::clone(&waker));
+        }
         self.ctx.wake.set(waker);
         self.app.attach_wakeup(self.ctx.wake.clone());
         self.app.attach_startup(self.startup_handle.clone());
@@ -1069,6 +1664,12 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 
         let size = window.inner_size();
         let (width, height) = (size.width.max(1), size.height.max(1));
+        #[cfg(feature = "control-plane")]
+        {
+            self.fallback_physical_size = (width, height);
+            self.control_offscreen_size_override = None;
+            self.sync_control_window_summary(width, height);
+        }
         self.ctx.scale = (window.scale_factor() as f32).max(0.5);
         self.ctx.viewport = Rect::new(
             0.0,
@@ -1248,6 +1849,12 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                         extent.width as f32 / self.ctx.scale,
                         extent.height as f32 / self.ctx.scale,
                     );
+                    #[cfg(feature = "control-plane")]
+                    {
+                        self.fallback_physical_size = (extent.width, extent.height);
+                        self.control_offscreen_size_override = None;
+                        self.sync_control_window_summary(extent.width, extent.height);
+                    }
                     self.sync_frame_hit_metrics();
                     self.swapchain_dirty = true;
                     self.ctx.dirty = true;
@@ -1279,6 +1886,16 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     if !focused {
                         self.hovered_caption = None;
                         self.pressed_caption = None;
+                    }
+                    #[cfg(feature = "control-plane")]
+                    {
+                        let (w, h) = self.fallback_physical_size;
+                        self.sync_control_window_summary(w, h);
+                        if focused {
+                            if let Some(gw) = self.control_gateway.as_ref() {
+                                gw.set_focused_window(MAIN_WINDOW_ID);
+                            }
+                        }
                     }
                     self.ctx.dirty = true;
                     state.pacer.request_immediate(Instant::now());
@@ -1453,6 +2070,10 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             }
         }
 
+        // 优先排空控制面通道请求（含最小化、零尺寸或静止零功耗状态，确保离屏截图与命令永不阻塞）。
+        #[cfg(feature = "control-plane")]
+        self.drain_control_plane(state, window);
+
         // 让应用同步检查后台线程推送的脏状态（非阻塞）。
         self.app.poll_updates(&mut self.ctx);
 
@@ -1528,73 +2149,12 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 
         // 在借用 GPU 之前构建本帧场景并光栅化所需字形。
         let scale = self.ctx.scale;
-        let splash_phase = self.splash.phase();
-        let splash_showing = matches!(splash_phase, SplashPhase::Showing);
-        let is_dark = self.ctx.theme == ThemeKind::Dark;
-        let active_splash_slot = if is_dark {
-            self.splash_icon_dark_slot.or(self.splash_icon_slot)
-        } else {
-            self.splash_icon_slot
-        };
-        let active_title_slot = if is_dark {
-            self.title_icon_dark_slot.or(self.title_icon_slot)
-        } else {
-            self.title_icon_slot
-        };
-        let splash_frame = self.splash.frame_snapshot(now, active_splash_slot);
-        self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
-        self.icon_atlas.begin_frame(self.icon_frame_counter);
-        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale);
-
-        match splash_phase {
-            SplashPhase::Showing => {
-                let custom = self.app.draw_splash(&self.ctx, &splash_frame, &mut canvas);
-                if !custom {
-                    Self::draw_default_splash(
-                        &self.ctx,
-                        self.splash.config(),
-                        &splash_frame,
-                        &mut canvas,
-                    );
-                }
-            }
-            SplashPhase::FadingOut => {
-                self.app.draw(&self.ctx, &mut canvas);
-                let custom = self.app.draw_splash(&self.ctx, &splash_frame, &mut canvas);
-                if !custom {
-                    Self::draw_default_splash(
-                        &self.ctx,
-                        self.splash.config(),
-                        &splash_frame,
-                        &mut canvas,
-                    );
-                }
-            }
-            SplashPhase::Done => {
-                self.app.draw(&self.ctx, &mut canvas);
-            }
-        }
-
-        if self.title_bar.enabled {
-            let theme_lut = ThemeLut::from_palette(self.theme_set.palette(self.ctx.theme));
-            Self::draw_title_bar(
-                &self.ctx,
-                &self.app,
-                &self.title_bar,
-                &theme_lut,
-                active_title_slot,
-                self.hovered_caption,
-                self.pressed_caption,
-                window.is_maximized(),
-                splash_showing,
-                &mut canvas,
-            );
-        }
-
-        let primitives = canvas.primitives;
-        let transforms = canvas.transforms;
-        let clips = canvas.clips;
-        let payloads = canvas.payloads;
+        let BuiltFrameScene {
+            primitives,
+            transforms,
+            clips,
+            payloads,
+        } = self.build_frame_scene(now, window.is_maximized());
         if self.title_bar.enabled {
             self.sync_frame_hit_metrics();
         }
@@ -1714,6 +2274,56 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         title_bar.show_icon = false;
     }
 
+    #[cfg(feature = "control-plane")]
+    let (control_gateway, control_handle) = {
+        let no_auth = std::env::var("UNBOUND_CTL_NO_AUTH")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let offscreen = std::env::var("UNBOUND_OFFSCREEN")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        let runtime_dir = std::env::var("UNBOUND_RUNTIME_DIR")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from);
+        let ctl_cfg = ControlPlaneConfig {
+            policy: config.control_plane_policy,
+            no_auth,
+            app_name: derive_control_plane_app_name(
+                config.control_plane_app_name.as_deref(),
+                &config.title,
+            ),
+            runtime_dir,
+            headless: false,
+            offscreen,
+            allow_test_injectors: cfg!(debug_assertions),
+        };
+        if ctl_cfg.should_enable_from_env_only() {
+            match ControlPlaneGateway::start(ctl_cfg) {
+                Ok(gateway) => {
+                    gateway.register_custom_commands(collect_app_control_commands(&app));
+                    let handle = gateway.register_window(WindowSummary {
+                        id: MAIN_WINDOW_ID,
+                        title: config.title.clone(),
+                        is_main: true,
+                        is_focused: true,
+                        width: config.width,
+                        height: config.height,
+                    });
+                    (Some(gateway), Some(handle))
+                }
+                Err(err) => {
+                    if is_control_plane_strict() {
+                        return Err(format!("failed to start control plane gateway: {err}"));
+                    }
+                    eprintln!("warning: control plane gateway failed to start (bypassed): {err}");
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        }
+    };
+
     let win_cfg = WindowConfig {
         title: config.title,
         width: config.width,
@@ -1783,6 +2393,14 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         scene_generation: 0,
         swapchain_dirty: false,
         last_title_press: None,
+        #[cfg(feature = "control-plane")]
+        control_handle,
+        #[cfg(feature = "control-plane")]
+        control_gateway,
+        #[cfg(feature = "control-plane")]
+        fallback_physical_size: (config.width.max(1), config.height.max(1)),
+        #[cfg(feature = "control-plane")]
+        control_offscreen_size_override: None,
     };
 
     window
@@ -1945,5 +2563,170 @@ mod tests {
         assert_eq!(close_regions.max_btn.size.x, 0.0);
         assert_eq!(close_regions.min_btn.size.x, 0.0);
         assert_eq!(close_regions.drag.size.x, 754.0);
+    }
+
+    #[test]
+    fn app_config_defaults_enable_control_plane_and_support_builders() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.control_plane_policy, ControlPlanePolicy::Enabled);
+        assert!(cfg.control_plane_app_name.is_none());
+
+        let auto_cfg = AppConfig::default()
+            .with_control_plane_policy(ControlPlanePolicy::Auto)
+            .with_control_plane_app_name("Demo Studio");
+        assert_eq!(auto_cfg.control_plane_policy, ControlPlanePolicy::Auto);
+        assert_eq!(
+            auto_cfg.control_plane_app_name.as_deref(),
+            Some("Demo Studio")
+        );
+
+        let disabled_cfg = AppConfig::default().disable_control_plane();
+        assert_eq!(
+            disabled_cfg.control_plane_policy,
+            ControlPlanePolicy::Disabled
+        );
+    }
+
+    #[test]
+    fn control_plane_app_name_derives_valid_slug() {
+        assert_eq!(
+            derive_control_plane_app_name(Some("My Custom App!"), "Ignored"),
+            "my-custom-app"
+        );
+        assert_eq!(
+            derive_control_plane_app_name(None, "Hello Unbound UI"),
+            "hello-unbound-ui"
+        );
+        assert_eq!(
+            derive_control_plane_app_name(Some("   "), "Tool_v2.0"),
+            "tool_v2-0"
+        );
+    }
+
+    struct TestControlApp {
+        counter: i64,
+        last_action: Option<String>,
+    }
+
+    impl UnboundApp for TestControlApp {
+        fn title(&self) -> &str {
+            "Test Control App"
+        }
+
+        fn draw(&mut self, _ctx: &AppContext, _canvas: &mut UiCanvas<'_>) {}
+
+        fn control_commands(&self) -> Vec<ControlCommandSpec> {
+            vec![ControlCommandSpec {
+                name: String::from("app.increment"),
+                description: String::from("Increment counter"),
+                risk: CommandRisk::Mutating,
+                params_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": { "delta": { "type": "integer" } }
+                }),
+            }]
+        }
+
+        fn on_control_command(
+            &mut self,
+            method: &str,
+            params: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            if method == "app.increment" {
+                let delta = params
+                    .get("delta")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(1);
+                self.counter += delta;
+                Ok(serde_json::json!({ "counter": self.counter }))
+            } else {
+                Err(format!("unknown control command: {method}"))
+            }
+        }
+
+        fn inspect_controls(&self) -> Vec<CustomControlInfo> {
+            vec![CustomControlInfo {
+                control_id: String::from("main-canvas"),
+                role: String::from("canvas"),
+                label: String::from("Main Canvas"),
+                state: serde_json::json!({ "counter": self.counter }),
+                actions: vec![String::from("reset"), String::from("zoom")],
+            }]
+        }
+
+        fn on_custom_control_action(
+            &mut self,
+            control_id: &str,
+            action: &str,
+            params: serde_json::Value,
+        ) -> Result<serde_json::Value, String> {
+            if control_id == "main-canvas" && action == "reset" {
+                self.counter = 0;
+                self.last_action = Some(format!("{control_id}.{action}:{params}"));
+                Ok(serde_json::json!({ "ok": true, "counter": self.counter }))
+            } else {
+                Err(format!(
+                    "unknown custom control action: {control_id}.{action}"
+                ))
+            }
+        }
+    }
+
+    #[test]
+    fn dual_track_control_command_collection_and_dispatch() {
+        let mut app = TestControlApp {
+            counter: 3,
+            last_action: None,
+        };
+
+        let cmds = collect_app_control_commands(&app);
+        assert!(cmds.iter().any(|c| c.name == CONTROL_INSPECT_COMMAND));
+        assert!(cmds.iter().any(|c| c.name == CONTROL_ACTION_COMMAND));
+        assert!(cmds.iter().any(|c| c.name == "app.increment"));
+
+        let inc = dispatch_app_control_command(
+            &mut app,
+            "app.increment",
+            serde_json::json!({ "delta": 4 }),
+        )
+        .expect("app.increment should succeed");
+        assert_eq!(inc["counter"], 7);
+
+        let inspected = dispatch_app_control_command(
+            &mut app,
+            CONTROL_INSPECT_COMMAND,
+            serde_json::Value::Null,
+        )
+        .expect("app.control.inspect should succeed");
+        let list = inspected.as_array().expect("controls should be an array");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["controlId"], "main-canvas");
+        assert_eq!(list[0]["state"]["counter"], 7);
+
+        // 兼容 camelCase `controlId` 与 snake_case `control_id`。
+        let act = dispatch_app_control_command(
+            &mut app,
+            CONTROL_ACTION_COMMAND,
+            serde_json::json!({
+                "controlId": "main-canvas",
+                "action": "reset",
+                "params": { "reason": "test" }
+            }),
+        )
+        .expect("app.control.action should succeed");
+        assert_eq!(act["counter"], 0);
+        assert!(app.last_action.is_some());
+
+        assert!(
+            dispatch_app_control_command(
+                &mut app,
+                CONTROL_ACTION_COMMAND,
+                serde_json::json!({ "action": "reset" })
+            )
+            .is_err()
+        );
+        assert!(
+            dispatch_app_control_command(&mut app, "app.missing", serde_json::Value::Null).is_err()
+        );
     }
 }

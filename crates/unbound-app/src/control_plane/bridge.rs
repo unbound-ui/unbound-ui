@@ -207,14 +207,92 @@ pub type ExtensionCallback<A> = Box<
 pub type ScreenshotCallback<A> =
     Box<dyn FnMut(&mut AppRuntime<A>) -> Result<(u32, u32, Vec<u8>), String>>;
 
+/// 可借用当前帧宿主资源（如 `&mut Renderer`）的作用域离屏截图回调。
+pub type ScopedScreenshotCallback<'s, A> =
+    dyn FnMut(&mut AppRuntime<A>) -> Result<(u32, u32, Vec<u8>), String> + 's;
+
+/// 供 `unbound-ui` 等轻量门面宿主在 UI 主线程排空控制面请求的回调契约。
+///
+/// 通过单一 `&mut self` 接收者避免多闭包并发借用冲突，使未持有完整 `AppRuntime` 的门面窗口
+/// 也能 100% 复用 `ControlPlaneGateway` 与 `/status`、`/windows`、`/commands`、`/ext`、
+/// `/screenshot`、`/resize`、`/cursor`、`/key`、`/mcp` 协议。
+pub trait FacadeControlHost {
+    /// 当前窗口逻辑视口尺寸 `[width, height]`。
+    fn viewport_logical(&self) -> [f32; 2];
+
+    /// 当前窗口物理视口尺寸 `[width, height]`。
+    fn viewport_physical(&self) -> [u32; 2];
+
+    /// 当前 DPI 缩放比。
+    fn scale_factor(&self) -> f32;
+
+    /// 当前逻辑光标坐标 `[x, y]`。
+    fn cursor_position(&self) -> [f32; 2];
+
+    /// 执行应用自定义 `app.*` 控制面命令（含 `app.control.inspect` / `app.control.action`）。
+    fn call_extension(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String>;
+
+    /// 按需离屏截图并返回 `(width, height, rgba8_bytes)`。
+    fn capture_screenshot(&mut self) -> Result<(u32, u32, Vec<u8>), String> {
+        Err("screenshot readback is not available on this window".to_owned())
+    }
+
+    /// 响应运行期逻辑尺寸与 DPI 缩放变更请求。
+    fn resize(&mut self, request: ResizeRequest) -> Result<ResizeOutcome, String> {
+        let _ = request;
+        Err("resize is not supported on this window".to_owned())
+    }
+
+    /// 响应显式 `allowRawCoords: true` 下的原始窗口坐标悬停移动。
+    fn hover_raw(&mut self, x: f32, y: f32) {
+        let _ = (x, y);
+    }
+
+    /// 响应顶层键盘按键注入。
+    fn inject_key(&mut self, request: KeyRequest) -> Result<KeyOutcome, String> {
+        let _ = request;
+        Err("key injection is not supported on this window".to_owned())
+    }
+}
+
 impl ControlBridgeHandle {
     /// 在 UI 线程每帧排空控制面请求、轮询手势租约超时并按需完成 `settle` 帧稳定同步。
     pub fn drain<A: Application>(
         &self,
         runtime: &mut AppRuntime<A>,
         window_id: u64,
+        extension: Option<&mut ExtensionCallback<A>>,
+        screenshot: Option<&mut ScreenshotCallback<A>>,
+        repro_sink: Option<&mut Vec<ReproStep>>,
+    ) {
+        match screenshot {
+            Some(cb) => {
+                let mut adapter = |rt: &mut AppRuntime<A>| cb(rt);
+                self.drain_with_screenshot(
+                    runtime,
+                    window_id,
+                    extension,
+                    Some(&mut adapter),
+                    repro_sink,
+                );
+            }
+            None => {
+                self.drain_with_screenshot(runtime, window_id, extension, None, repro_sink);
+            }
+        }
+    }
+
+    /// 与 [`Self::drain`] 语义一致，但接受可借用当前帧宿主资源（如 `&mut Renderer`）的按需离屏截图闭包。
+    pub fn drain_with_screenshot<'s, A: Application>(
+        &self,
+        runtime: &mut AppRuntime<A>,
+        window_id: u64,
         mut extension: Option<&mut ExtensionCallback<A>>,
-        mut screenshot: Option<&mut ScreenshotCallback<A>>,
+        mut screenshot: Option<&mut ScopedScreenshotCallback<'s, A>>,
         mut repro_sink: Option<&mut Vec<ReproStep>>,
     ) {
         {
@@ -251,6 +329,31 @@ impl ControlBridgeHandle {
             let _ = item.reply.send(response);
             // 视口尺寸或缩放比变化后立即交还宿主循环，确保离屏渲染目标先完成重建与重绘，
             // 再处理同一批次后续可能到达的 `Screenshot` 请求。
+            if is_resize {
+                break;
+            }
+        }
+    }
+
+    /// 面向 `unbound-ui` 门面宿主的无 `AppRuntime` 控制面请求排空接口。
+    ///
+    /// 在 UI 主线程非阻塞排空本窗口队列并回传响应；遇到 `Resize` 请求后立即交还循环，
+    /// 以便宿主先完成视口与离屏渲染目标同步，再处理后续可能到达的 `Screenshot` 请求。
+    pub fn drain_facade(
+        &self,
+        window_id: u64,
+        host: &mut impl FacadeControlHost,
+        mut repro_sink: Option<&mut Vec<ReproStep>>,
+    ) {
+        while let Ok(item) = self.rx.try_recv() {
+            let is_resize = matches!(item.command, BridgeCommand::Resize { .. });
+            let response = execute_facade_bridge_command(
+                host,
+                window_id,
+                item.command,
+                repro_sink.as_deref_mut(),
+            );
+            let _ = item.reply.send(response);
             if is_resize {
                 break;
             }
@@ -359,13 +462,212 @@ impl ControlBridgeHandle {
     }
 }
 
-fn execute_bridge_command<A: Application>(
+fn execute_facade_bridge_command(
+    host: &mut impl FacadeControlHost,
+    window_id: u64,
+    command: BridgeCommand,
+    repro_sink: Option<&mut Vec<ReproStep>>,
+) -> BridgeResponse {
+    match command {
+        BridgeCommand::QueryTree => BridgeResponse::Tree(TreeSnapshot {
+            root: 0,
+            focus: 0,
+            nodes: Vec::new(),
+        }),
+        BridgeCommand::FindNodes { .. } => BridgeResponse::Nodes(Vec::new()),
+        BridgeCommand::WaitCondition {
+            condition: WaitConditionSpec::Settled,
+            ..
+        } => BridgeResponse::Waited { elapsed_ms: 0 },
+        BridgeCommand::ListCommands => BridgeResponse::Commands(Vec::new()),
+        BridgeCommand::RunCommand { id, settle } => {
+            if !id.starts_with("app.") {
+                return BridgeResponse::Error(format!("unknown command `{id}`"));
+            }
+            if let Some(sink) = repro_sink {
+                let idx = sink.len();
+                sink.push(ReproStep {
+                    index: idx,
+                    kind: "command".to_owned(),
+                    payload: serde_json::json!({ "id": id }),
+                    window_id,
+                });
+            }
+            match host.call_extension(&id, serde_json::Value::Null) {
+                Ok(_) => BridgeResponse::CommandRan {
+                    settled_frames: u32::from(settle),
+                },
+                Err(err) => BridgeResponse::Error(err),
+            }
+        }
+        BridgeCommand::CallExtension {
+            method,
+            params,
+            settle,
+        } => {
+            if !method.starts_with("app.") {
+                return BridgeResponse::Error(format!(
+                    "extension method `{method}` must start with `app.`"
+                ));
+            }
+            if let Some(sink) = repro_sink {
+                let idx = sink.len();
+                sink.push(ReproStep {
+                    index: idx,
+                    kind: "ext".to_owned(),
+                    payload: serde_json::json!({ "method": method, "params": params }),
+                    window_id,
+                });
+            }
+            match host.call_extension(&method, params) {
+                Ok(result) => BridgeResponse::Extension {
+                    result,
+                    settled_frames: u32::from(settle),
+                },
+                Err(err) => BridgeResponse::Error(err),
+            }
+        }
+        BridgeCommand::Screenshot => match host.capture_screenshot() {
+            Ok((width, height, rgba)) => match encode_rgba_png(width, height, &rgba) {
+                Ok(png_bytes) => BridgeResponse::Screenshot(ScreenshotResult {
+                    window_id,
+                    width,
+                    height,
+                    format: "png".to_owned(),
+                    base64: encode_base64(&png_bytes),
+                }),
+                Err(err) => BridgeResponse::Error(err),
+            },
+            Err(err) => BridgeResponse::Error(err),
+        },
+        BridgeCommand::Resize { request } => {
+            if request.width == 0 || request.height == 0 {
+                return BridgeResponse::Error("resize dimensions must be >= 1".to_owned());
+            }
+            if let Some(sf) = request.scale_factor {
+                if !sf.is_finite() || !(0.25..=8.0).contains(&sf) {
+                    return BridgeResponse::Error(format!(
+                        "invalid scaleFactor `{sf}` (must be finite and within 0.25..=8.0)"
+                    ));
+                }
+            }
+            if let Some(sink) = repro_sink {
+                let idx = sink.len();
+                sink.push(ReproStep {
+                    index: idx,
+                    kind: "resize".to_owned(),
+                    payload: serde_json::to_value(&request).unwrap_or(serde_json::Value::Null),
+                    window_id,
+                });
+            }
+            match host.resize(request) {
+                Ok(outcome) => BridgeResponse::Resize(outcome),
+                Err(err) => BridgeResponse::Error(err),
+            }
+        }
+        BridgeCommand::Hover { request } => match request.target {
+            Some(SemanticAnchorTarget::RawWindowPoint { x, y, .. }) => {
+                if !request.allow_raw_coords {
+                    return BridgeResponse::Error(
+                        "raw window coordinates require explicit `allowRawCoords: true`".to_owned(),
+                    );
+                }
+                if !x.is_finite() || !y.is_finite() {
+                    return BridgeResponse::Error("hover position must be finite".to_owned());
+                }
+                if let Some(sink) = repro_sink {
+                    let idx = sink.len();
+                    sink.push(ReproStep {
+                        index: idx,
+                        kind: "hover".to_owned(),
+                        payload: serde_json::to_value(&request).unwrap_or(serde_json::Value::Null),
+                        window_id,
+                    });
+                }
+                host.hover_raw(x, y);
+                let pointer = host.cursor_position();
+                BridgeResponse::Hover(HoverOutcome {
+                    ok: true,
+                    pointer,
+                    hovered_node: None,
+                    cursor: CursorSnapshot {
+                        kind: "default".to_owned(),
+                        custom_id: None,
+                        pointer,
+                        hovered_node: None,
+                    },
+                    settled_frames: u32::from(request.settle),
+                })
+            }
+            _ => BridgeResponse::Error(
+                "facade hover requires `target` with `RawWindowPoint` and `allowRawCoords: true`"
+                    .to_owned(),
+            ),
+        },
+        BridgeCommand::Cursor => BridgeResponse::Cursor(CursorSnapshot {
+            kind: "default".to_owned(),
+            custom_id: None,
+            pointer: host.cursor_position(),
+            hovered_node: None,
+        }),
+        BridgeCommand::Key { request } => {
+            if let Err(err) = crate::gesture::parse_gesture_key(&request.key) {
+                return BridgeResponse::Error(err);
+            }
+            if let Some(sink) = repro_sink {
+                let idx = sink.len();
+                sink.push(ReproStep {
+                    index: idx,
+                    kind: "key".to_owned(),
+                    payload: serde_json::to_value(&request).unwrap_or(serde_json::Value::Null),
+                    window_id,
+                });
+            }
+            match host.inject_key(request) {
+                Ok(outcome) => BridgeResponse::Key(outcome),
+                Err(err) => BridgeResponse::Error(err),
+            }
+        }
+        BridgeCommand::Inspect => {
+            let vp = host.viewport_logical();
+            let phys = host.viewport_physical();
+            let cursor = host.cursor_position();
+            BridgeResponse::Inspect(InspectJson {
+                window_id,
+                viewport: vp,
+                physical_viewport: [phys[0] as f32, phys[1] as f32],
+                scale_factor: host.scale_factor(),
+                cursor: CursorSnapshot {
+                    kind: "default".to_owned(),
+                    custom_id: None,
+                    pointer: cursor,
+                    hovered_node: None,
+                },
+                tree: TreeSnapshot {
+                    root: 0,
+                    focus: 0,
+                    nodes: Vec::new(),
+                },
+                layout_nodes: 0,
+                clean: true,
+                elapsed_us: 0,
+                diagnostics: Vec::new(),
+            })
+        }
+        _ => BridgeResponse::Error(
+            "command is not supported on unbound-ui facade host; use app.* commands or app.control.*"
+                .to_owned(),
+        ),
+    }
+}
+
+fn execute_bridge_command<'s, A: Application>(
     runtime: &mut AppRuntime<A>,
     window_id: u64,
     state: &mut ControlBridgeWindowState,
     command: BridgeCommand,
     extension: Option<&mut ExtensionCallback<A>>,
-    screenshot: Option<&mut ScreenshotCallback<A>>,
+    screenshot: Option<&mut ScopedScreenshotCallback<'s, A>>,
     repro_sink: Option<&mut Vec<ReproStep>>,
 ) -> BridgeResponse {
     match command {

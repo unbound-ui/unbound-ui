@@ -26,10 +26,11 @@ use unbound_gpu::data::{
     CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, PrimType, SubElement,
 };
 use unbound_input::{CursorKind, HitRegion, Shape};
-use unbound_math::{f16, Rect, Vec2};
+use unbound_math::{Rect, Vec2, f16};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
+use crate::ergonomics::AlignX;
 use crate::primitive::{focus_ring, instance, outlined, surface};
 use crate::{ControlState, WidgetDesc, WidgetOutput};
 
@@ -44,6 +45,21 @@ pub const TEXT_INPUT_RADIUS: f32 = 4.0;
 /// 对齐 WinUI `TextControlThemePadding = 10,5,6,6`：左边 10，右边 6
 /// （右侧 6 为滚动条与内嵌按钮预留），顶部 5、底部 6 让文字基线略偏上。
 pub const TEXT_INPUT_PADDING: f32 = 10.0;
+/// 窄输入框自适应收缩水平内边距的宽度阈值（逻辑像素）。
+pub const TEXT_INPUT_NARROW_WIDTH_THRESHOLD: f32 = 96.0;
+/// 窄输入框（宽度 `< 96.0`）的水平内边距（逻辑像素）。
+pub const TEXT_INPUT_NARROW_PADDING: f32 = 6.0;
+
+/// 根据输入框实际绘制宽度计算水平内边距：
+/// 常规宽度保持 WinUI 的 `11.0px` 左内边距，窄宽度（`< 96.0`）收缩至 `6.0px` 以避免文字与圆角边框裁切。
+#[must_use]
+pub const fn text_input_horizontal_padding(width: f32) -> f32 {
+    if width < TEXT_INPUT_NARROW_WIDTH_THRESHOLD {
+        TEXT_INPUT_NARROW_PADDING
+    } else {
+        11.0
+    }
+}
 /// 聚焦态底部强调条的厚度。对齐 WinUI `TextControlBorderThemeThicknessFocused = 1,1,1,2`。
 const FOCUS_BAR_HEIGHT: f32 = 2.0;
 /// 内嵌按钮（清除/复制）的宽度。对齐 WinUI TextBox 模板的 `Width = 30`。
@@ -125,10 +141,7 @@ pub enum TextInputEvent {
 impl TextInputEvent {
     /// 将统一命令目录的文本命令映射为组件内部事件（保留原有手动事件兼容）。
     #[must_use]
-    pub fn from_command(
-        id: &unbound_input::CommandId,
-        clipboard: Option<&str>,
-    ) -> Option<Self> {
+    pub fn from_command(id: &unbound_input::CommandId, clipboard: Option<&str>) -> Option<Self> {
         match id.as_str() {
             unbound_input::builtin_commands::TEXT_COPY => Some(Self::Copy),
             unbound_input::builtin_commands::TEXT_CUT => Some(Self::Cut),
@@ -208,6 +221,8 @@ pub struct TextInputDesc {
     pub radius: f32,
     /// 字号（供调用方塑形时使用）。
     pub font_size: f32,
+    /// 文本水平对齐方式（默认左对齐；窄输入框如页码输入可设为居中）。
+    pub text_align: AlignX,
 }
 
 impl TextInputDesc {
@@ -229,7 +244,15 @@ impl TextInputDesc {
             z: 720,
             radius: TEXT_INPUT_RADIUS,
             font_size: TEXT_INPUT_FONT_SIZE,
+            text_align: AlignX::Left,
         }
+    }
+
+    /// 设置文本水平对齐方式。
+    #[must_use]
+    pub const fn with_text_align(mut self, text_align: AlignX) -> Self {
+        self.text_align = text_align;
+        self
     }
 
     /// 设置占位文本。

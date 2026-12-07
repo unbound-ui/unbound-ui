@@ -865,7 +865,9 @@ pub use metadata_control::{
 pub use rich_suggest_box::{
     RichSuggestBoxDesc, emit_rich_suggest_box, emit_rich_suggest_box_with_shaper,
 };
-pub use segmented::{emit_segmented, emit_segmented_with_shaper};
+pub use segmented::{
+    emit_segmented, emit_segmented_with_shaper, shape_and_emit_segmented_with_state,
+};
 pub use staggered_layout::{
     StaggeredLayoutDesc, StaggeredLayoutItem, emit_staggered_layout,
     emit_staggered_layout_with_shaper, solve_staggered_layout,
@@ -1229,7 +1231,10 @@ pub use overlay::{
     nested_hover_bridge_rect, place_adaptive_popup, place_anchored_popup, place_combo_popup,
     place_tooltip_in_window,
 };
-pub use pagination::{PaginationDesc, PaginationState, PaginationStyle, emit_pagination};
+pub use pagination::{
+    PAGINATION_MAX_PAGE_SLOTS, PAGINATION_SLOT_GAP, PAGINATION_SLOT_PAD, PAGINATION_TOTAL_SLOTS,
+    PaginationDesc, PaginationState, PaginationStyle, emit_pagination,
+};
 pub use pin_input::{PinInputDesc, PinInputState, emit_pin_input};
 pub use popconfirm::{PopconfirmDesc, emit_popconfirm};
 pub use popover::{PopoverDesc, PopoverOutput, PopoverWidget, emit_popover};
@@ -1292,7 +1297,9 @@ pub use search_box::{
     search_box_history_delete_node, search_box_overlay_key, search_box_row_node,
     search_box_scroll_node,
 };
-pub use segmented::{SegmentedDesc, SegmentedTokens};
+pub use segmented::{
+    SegmentedDesc, SegmentedKey, SegmentedState, SegmentedTokens, segmented_slot_node,
+};
 pub use select::{SelectDesc, SelectState, SelectWidget, emit_select};
 pub use skeleton::{SKELETON_PERIOD, SKELETON_SHIMMER, SkeletonDesc, SkeletonState, emit_skeleton};
 pub use slider::{Orientation, SliderDesc, SliderOrientation, SliderTokens};

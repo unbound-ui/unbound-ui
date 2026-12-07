@@ -3,7 +3,7 @@
 //! 对外隐藏内部 20 余个底层 crate 的复杂组装细节，提供：
 //! - [`run_app`] + [`UnboundApp`]：默认自带正式无边框自绘标题栏（`TitleBarChrome` + 46×32
 //!   贴边三键）、Win11 Mica 云母后景、跟随系统深浅色主题、单窗口同宿启动画面、Vulkan 交换链、
-//!   `AtlasSet` 字形图集、`FramePacer` 静止零渲染节流与跨线程 [`WakeHandle`]；
+//!   `AtlasSet` 字形图集、`FramePacer` 静止零渲染节流、跨线程 [`WakeHandle`] 与默认开启的控制面网关；
 //! - [`AppIcon`]：统一多分辨率应用图标管线（同步任务栏、标题栏 16px 图标与启动画面大图标）；
 //! - [`NavigationShell`]：开箱即用的 Win11 透明云母导航轨 + 右侧圆角内容区高层壳层；
 //! - [`UiCanvas`] + [`TextSystem`]：开箱即用的圆角矩形、图像、文本塑形与 `unbound-widgets` 渲染；
@@ -18,10 +18,14 @@ pub mod text;
 pub use unbound_app::icon;
 pub use unbound_app::splash;
 
+#[cfg(feature = "control-plane")]
+pub use app::ControlPlaneConfig;
 pub use app::{
-    AppConfig, AppContext, BackdropPreference, DEFAULT_TITLE_BAR_HEIGHT, ThemePreference,
-    TitleBarConfig, TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle, WorkspaceConfig,
-    hit_test_title_bar, run_app,
+    AppConfig, AppContext, BackdropPreference, CONTROL_ACTION_COMMAND, CONTROL_INSPECT_COMMAND,
+    CommandRisk, ControlCommandSpec, ControlPlanePolicy, CustomControlInfo,
+    DEFAULT_TITLE_BAR_HEIGHT, ThemePreference, TitleBarConfig, TitleBarHit, TitleBarRegions,
+    UnboundApp, WakeHandle, WorkspaceConfig, collect_app_control_commands,
+    dispatch_app_control_command, hit_test_title_bar, run_app,
 };
 pub use canvas::UiCanvas;
 pub use layout::{HStack, ScrollState, VStack, WidgetRouter};
@@ -44,7 +48,7 @@ pub use unbound_widgets::ergonomics::UiWidget;
 pub use unbound_app::{
     ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, OperationSilenceGuard,
     ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
-    ResourceTelemetrySnapshot, SemanticRegion, SemanticRegionSpace,
+    ResourceTelemetrySnapshot, SemanticRegion, SemanticRegionSpace, TextOverflow,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{

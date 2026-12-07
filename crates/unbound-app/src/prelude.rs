@@ -34,7 +34,7 @@ pub use crate::splash::{
 };
 pub use crate::state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use crate::testing::{HeadlessTestHarness, InteractionDriver};
-#[cfg(feature = "offscreen-test")]
+#[cfg(feature = "offscreen")]
 pub use crate::testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use crate::tray::{
     DEFAULT_CUSTOM_MENU_TIMEOUT_MS, ManagedTrayHost, TrayCustomMenuHost,
@@ -74,13 +74,13 @@ pub use crate::{
     ExternalTextureOp, ExternalTextureState, FLOATING_ACRYLIC_Z_BASE, FrameReport, I18nBundle,
     KeyDiscriminator, KeyScope, LayoutDirection, LayoutQuery, Locale, ModalPlacement, Modifiers,
     NodeDebugMeta, OcclusionCullingStats, OverlayManager, PendingWidget, Propagation, ROOT,
-    TabHitTarget, TextureBlurRequest, ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver,
-    TitleBarSlots, VideoSurfaceDesc, VideoSurfaceHandle, VideoSurfaceMetrics, VideoSurfaceOp,
-    VideoSurfaceState, VideoUploadTier, ViewBuilder, ViewContext, Viewport3DFrameEntry,
-    WINDOW_CONTENT_OVERLAY_Z_BASE, WidgetSpec, WindowClosePolicy, WindowCommand,
-    WindowContentOverlayDesc, WindowContentOverlayMode, WindowContentOverlayState,
-    WindowResidencyState, const_fnv1a_hash, cursor_icon_from_kind, decide_window_close,
-    global_locale, mix_key, set_global_locale, should_exit_windowless, ui_key,
+    TabHitTarget, TextOverflow, TextureBlurRequest, ThemeSnapshotKey, ThemeSyncOutcome,
+    ThemeTransitionDriver, TitleBarSlots, VideoSurfaceDesc, VideoSurfaceHandle,
+    VideoSurfaceMetrics, VideoSurfaceOp, VideoSurfaceState, VideoUploadTier, ViewBuilder,
+    ViewContext, Viewport3DFrameEntry, WINDOW_CONTENT_OVERLAY_Z_BASE, WidgetSpec,
+    WindowClosePolicy, WindowCommand, WindowContentOverlayDesc, WindowContentOverlayMode,
+    WindowContentOverlayState, WindowResidencyState, const_fnv1a_hash, cursor_icon_from_kind,
+    decide_window_close, global_locale, mix_key, set_global_locale, should_exit_windowless, ui_key,
 };
 
 pub use accesskit::Role;
@@ -177,7 +177,8 @@ pub use unbound_widgets::{
     QueryBuilderDesc, QueryCombinator, QueryRule, ReorderableListState, SchemaFieldKind,
     SchemaFieldSpec, SchemaFormDesc, SchemaFormEvent, SchemaFormRowLayout, SchemaFormState,
     SchemaLabelColumnConfig, SchemaValue, ScrollBarDesc, ScrollBarOutput, ScrollBarStyle,
-    ScrollBarVisibility, ScrollbarAxis, SelectDesc, SelectState, SeriesKind, Severity,
+    ScrollBarVisibility, ScrollbarAxis, SegmentedDesc, SegmentedKey, SegmentedState,
+    SegmentedTokens, SelectDesc, SelectState, SeriesKind, Severity,
     ShellIconDesc, ShortcutBarDesc, ShortcutEntry, ShortcutManagerDesc, ShortcutManagerState,
     SliderDesc, SliderOrientation, SmoothWheel2D, SmoothWheelConfig, SmoothWheelHandler, SortDir,
     SortDirection, SplitButtonDesc, SplitButtonState, SplitPane, SplitPaneDesc, SplitPaneState,
@@ -211,8 +212,9 @@ pub use unbound_widgets::{
     evaluate_path_status, format_unnamed_nested_title, grip_rect_for, grip_rect_rotated,
     place_adaptive_popup, push_widget_icon_command, push_widget_icon_command_with_opacity,
     schema_form_trailing_action_node, scrollbar_thumb_node, scrollbar_track_node,
-    synthesize_scrollable_area_scrollbars, tab_add_dropdown_node, tab_add_node, tab_close_node,
-    tab_item_node, triangulate_polygon, validate_path, workspace_overflow_item_node,
+    segmented_slot_node, synthesize_scrollable_area_scrollbars, tab_add_dropdown_node,
+    tab_add_node, tab_close_node, tab_item_node, triangulate_polygon, validate_path,
+    workspace_overflow_item_node,
     workspace_tab_add_node, workspace_tab_card_node, workspace_tab_close_node,
     workspace_tab_overflow_node,
 };

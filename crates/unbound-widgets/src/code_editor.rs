@@ -25,6 +25,11 @@ struct EditorSnapshot {
     cursor_col: usize,
 }
 
+/// 撤销/重做栈最大快照条数上限（防止长会话无限增长）。
+pub const CODE_EDITOR_MAX_UNDO_SNAPSHOTS: usize = 128;
+/// 撤销/重做栈累计文本字节上限（16 MiB，防止大文本编辑期内存雪崩）。
+pub const CODE_EDITOR_MAX_UNDO_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+
 /// [`CodeEditorDesc`] 的交互状态。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CodeEditorState {
@@ -99,12 +104,28 @@ impl CodeEditorState {
         self.source.len()
     }
 
+    fn push_bounded_snapshot(stack: &mut Vec<EditorSnapshot>, snapshot: EditorSnapshot) {
+        stack.push(snapshot);
+        // 双重上限裁剪：同时约束快照条数与累计源码字节数（始终至少保留最新 1 条）。
+        while stack.len() > CODE_EDITOR_MAX_UNDO_SNAPSHOTS {
+            stack.remove(0);
+        }
+        let mut total_bytes: usize = stack.iter().map(|s| s.source.len()).sum();
+        while stack.len() > 1 && total_bytes > CODE_EDITOR_MAX_UNDO_TOTAL_BYTES {
+            let removed = stack.remove(0);
+            total_bytes = total_bytes.saturating_sub(removed.source.len());
+        }
+    }
+
     fn push_undo_snapshot(&mut self) {
-        self.undo_stack.push(EditorSnapshot {
-            source: self.source.clone(),
-            cursor_line: self.cursor_line,
-            cursor_col: self.cursor_col,
-        });
+        Self::push_bounded_snapshot(
+            &mut self.undo_stack,
+            EditorSnapshot {
+                source: self.source.clone(),
+                cursor_line: self.cursor_line,
+                cursor_col: self.cursor_col,
+            },
+        );
         self.redo_stack.clear();
     }
 
@@ -126,15 +147,17 @@ impl CodeEditorState {
     pub fn move_left(&mut self, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         // 先取出回绕目标行的长度，结束对 `self.source` 的不可变借用，再修改光标。
-        let wrap_len = if self.cursor_col == 0 && self.cursor_line > 0 {
-            let target = self.cursor_line - 1;
+        let wrap_target = if self.cursor_col == 0 && self.cursor_line > 0 {
             let lines = self.split_lines();
-            Some(Self::line_char_len(lines[target]))
+            let target = (self.cursor_line - 1).min(lines.len().saturating_sub(1));
+            lines
+                .get(target)
+                .map(|line| (target, Self::line_char_len(line)))
         } else {
             None
         };
-        if let Some(len) = wrap_len {
-            self.cursor_line -= 1;
+        if let Some((target, len)) = wrap_target {
+            self.cursor_line = target;
             self.cursor_col = len;
         } else if self.cursor_col > 0 {
             self.cursor_col -= 1;
@@ -165,10 +188,11 @@ impl CodeEditorState {
     pub fn move_up(&mut self, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         if self.cursor_line > 0 {
-            let target = self.cursor_line - 1;
-            let len = {
+            let (target, len) = {
                 let lines = self.split_lines();
-                Self::line_char_len(lines[target])
+                let target = (self.cursor_line - 1).min(lines.len().saturating_sub(1));
+                let len = lines.get(target).map_or(0, |line| Self::line_char_len(line));
+                (target, len)
             };
             self.cursor_line = target;
             self.cursor_col = self.cursor_col.min(len);
@@ -181,8 +205,9 @@ impl CodeEditorState {
         let prev = (self.cursor_line, self.cursor_col);
         let len = {
             let lines = self.split_lines();
-            (self.cursor_line + 1 < lines.len())
-                .then(|| Self::line_char_len(lines[self.cursor_line + 1]))
+            lines
+                .get(self.cursor_line.saturating_add(1))
+                .map(|line| Self::line_char_len(line))
         };
         if let Some(len) = len {
             self.cursor_line += 1;
@@ -298,11 +323,14 @@ impl CodeEditorState {
         let Some(prev) = self.undo_stack.pop() else {
             return false;
         };
-        self.redo_stack.push(EditorSnapshot {
-            source: self.source.clone(),
-            cursor_line: self.cursor_line,
-            cursor_col: self.cursor_col,
-        });
+        Self::push_bounded_snapshot(
+            &mut self.redo_stack,
+            EditorSnapshot {
+                source: self.source.clone(),
+                cursor_line: self.cursor_line,
+                cursor_col: self.cursor_col,
+            },
+        );
         self.source = prev.source;
         self.cursor_line = prev.cursor_line;
         self.cursor_col = prev.cursor_col;
@@ -318,11 +346,14 @@ impl CodeEditorState {
         let Some(next) = self.redo_stack.pop() else {
             return false;
         };
-        self.undo_stack.push(EditorSnapshot {
-            source: self.source.clone(),
-            cursor_line: self.cursor_line,
-            cursor_col: self.cursor_col,
-        });
+        Self::push_bounded_snapshot(
+            &mut self.undo_stack,
+            EditorSnapshot {
+                source: self.source.clone(),
+                cursor_line: self.cursor_line,
+                cursor_col: self.cursor_col,
+            },
+        );
         self.source = next.source;
         self.cursor_line = next.cursor_line;
         self.cursor_col = next.cursor_col;
@@ -439,8 +470,11 @@ impl CodeEditorState {
                 }
             }
         } else {
-            for li in (0..=self.cursor_line).rev() {
-                let l = lines[li];
+            let max_li = self.cursor_line.min(lines.len().saturating_sub(1));
+            for li in (0..=max_li).rev() {
+                let Some(l) = lines.get(li).copied() else {
+                    continue;
+                };
                 let end_col = if li == self.cursor_line {
                     self.cursor_col + 1
                 } else {
@@ -676,9 +710,15 @@ pub fn emit_code_editor(
         unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 2, brk_alpha);
     primitives.push(brk_prim);
 
-    let caret_x = (desc.rect.origin.x + gutter_w + 10.0 + desc.cursor_col as f32 * 8.0
-        - desc.scroll.x)
-        .clamp(desc.rect.origin.x + gutter_w + 6.0, desc.rect.max().x - 6.0);
+    let caret_min_x = desc.rect.origin.x + gutter_w + 6.0;
+    let caret_max_x = (desc.rect.max().x - 6.0).max(caret_min_x);
+    let raw_caret_x =
+        desc.rect.origin.x + gutter_w + 10.0 + desc.cursor_col as f32 * 8.0 - desc.scroll.x;
+    let caret_x = if raw_caret_x.is_finite() {
+        raw_caret_x.clamp(caret_min_x, caret_max_x)
+    } else {
+        caret_min_x
+    };
     // 插入符跟随正文色（WinUI 的 Caret 使用文本前景色）。
     primitives.push(surface(
         Rect::new(caret_x, line_y + 2.0, 2.0, (line_h - 4.0).max(8.0)),
@@ -793,5 +833,41 @@ mod tests {
         frame.close();
         frame.close();
         assert!(Harness::assert_clean(&frame.build()).is_clean());
+    }
+
+    #[test]
+    fn undo_stack_is_bounded_by_snapshot_count_and_bytes() {
+        let mut state = CodeEditorState::new("seed");
+        for i in 0..(CODE_EDITOR_MAX_UNDO_SNAPSHOTS + 40) {
+            state.insert_text(&format!("x{i}"));
+        }
+        assert!(state.undo_stack.len() <= CODE_EDITOR_MAX_UNDO_SNAPSHOTS);
+        let total_bytes: usize = state.undo_stack.iter().map(|s| s.source.len()).sum();
+        assert!(total_bytes <= CODE_EDITOR_MAX_UNDO_TOTAL_BYTES);
+    }
+
+    #[test]
+    fn cursor_navigation_clamps_out_of_bounds_line_without_panic() {
+        let mut state = CodeEditorState::new("alpha\nbeta");
+        state.cursor_line = 999;
+        state.cursor_col = 0;
+        state.move_left(false);
+        assert!(state.cursor_line < 2);
+
+        state.cursor_line = 999;
+        state.cursor_col = 50;
+        state.move_up(false);
+        assert!(state.cursor_line < 2);
+
+        state.cursor_line = 999;
+        state.move_down(false);
+    }
+
+    #[test]
+    fn emit_code_editor_handles_narrow_and_nan_scroll_without_panic() {
+        let mut desc = CodeEditorDesc::new(Rect::new(0.0, 0.0, 8.0, 12.0), 1, 0);
+        desc.scroll = Vec2::new(f32::NAN, 0.0);
+        let out = emit_code_editor(77, &desc, ControlState::default(), &[]);
+        assert!(!out.primitives.is_empty());
     }
 }

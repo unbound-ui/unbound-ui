@@ -213,6 +213,44 @@ impl SegmentedDesc {
             (cell.size.y - SEGMENT_INSET * 2.0).max(8.0),
         )
     }
+
+    /// 根据指针坐标定位命中的槽位索引（同时兼容等宽与 `item_widths` 布局）。
+    #[must_use]
+    pub fn slot_index_at(&self, pos: Vec2) -> Option<usize> {
+        if !self.rect.contains_point(pos) {
+            return None;
+        }
+        (0..self.count()).find(|&idx| self.cell_rect(idx).contains_point(pos))
+    }
+}
+
+/// 指定分段槽位（从 0 开始）的确定性子节点 ID。
+#[must_use]
+pub const fn segmented_slot_node(node: u64, index: usize) -> u64 {
+    node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (0x400 + index as u64)
+}
+
+/// 分段控件的交互状态。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SegmentedState {
+    /// 当前选中槽位索引。
+    pub selected: usize,
+    /// 当前指针悬停的槽位索引（仅非禁用槽位）。
+    pub hovered_slot: Option<usize>,
+    /// 当前指针按下的槽位索引（仅非禁用槽位）。
+    pub pressed_slot: Option<usize>,
+}
+
+impl SegmentedState {
+    /// 创建指向指定槽位的分段状态。
+    #[must_use]
+    pub const fn new(selected: usize) -> Self {
+        Self {
+            selected,
+            hovered_slot: None,
+            pressed_slot: None,
+        }
+    }
 }
 
 /// 可移动分段选区的按键。
@@ -417,7 +455,11 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
 
         let (slot_fill, slot_border, border_w) = if is_active {
             if slot_disabled {
-                (Token::CONTROL_DISABLED_BORDER, Token::NONE, 0.0)
+                (
+                    Token::CONTROL_DISABLED_BG,
+                    Token::CONTROL_DISABLED_BORDER,
+                    1.0,
+                )
             } else if pressed {
                 (Token::PRIMARY_PRESSED, Token::PRIMARY_PRESSED, 1.0)
             } else if hovered {
@@ -425,7 +467,9 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             } else {
                 (tokens.selected, tokens.selected_border, 1.0)
             }
-        } else if !slot_disabled && hovered {
+        } else if slot_disabled {
+            (Token::CONTROL_DISABLED_BG, Token::NONE, 0.0)
+        } else if hovered {
             (tokens.hover, Token::NONE, 0.0)
         } else {
             (Token::NONE, Token::NONE, 0.0)
@@ -442,7 +486,7 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         ));
 
         let label_color = if slot_disabled {
-            Token::TEXT_DISABLED
+            Token::ON_DISABLED
         } else if is_active {
             tokens.label_selected
         } else {
@@ -552,7 +596,11 @@ pub fn shape_and_emit_segmented(
 
         let (slot_fill, slot_border, border_w) = if is_active {
             if slot_disabled {
-                (Token::CONTROL_DISABLED_BORDER, Token::NONE, 0.0)
+                (
+                    Token::CONTROL_DISABLED_BG,
+                    Token::CONTROL_DISABLED_BORDER,
+                    1.0,
+                )
             } else if pressed {
                 (Token::PRIMARY_PRESSED, Token::PRIMARY_PRESSED, 1.0)
             } else if hovered {
@@ -560,7 +608,9 @@ pub fn shape_and_emit_segmented(
             } else {
                 (tokens.selected, tokens.selected_border, 1.0)
             }
-        } else if !slot_disabled && hovered {
+        } else if slot_disabled {
+            (Token::CONTROL_DISABLED_BG, Token::NONE, 0.0)
+        } else if hovered {
             (tokens.hover, Token::NONE, 0.0)
         } else {
             (Token::NONE, Token::NONE, 0.0)
@@ -577,7 +627,7 @@ pub fn shape_and_emit_segmented(
         ));
 
         let label_color = if slot_disabled {
-            Token::TEXT_DISABLED
+            Token::ON_DISABLED
         } else if is_active {
             tokens.label_selected
         } else {
@@ -624,6 +674,180 @@ pub fn shape_and_emit_segmented(
         focusable: !disabled,
         ..Default::default()
     }
+}
+
+/// 结合 [`SegmentedState`] 发射分段单选条图元、精准单槽位悬停/按压反馈与独立子控件命中热区。
+///
+/// - 每个非禁用槽位通过 `with_sub_control` 注册独立键 [`segmented_slot_node`]，使点击与
+///   `ViewBuilder::segmented_action` 精准路由到目标槽位；
+/// - 禁用槽位不注册可拾取命中区域，并使用标准禁用语义 Token（`CONTROL_DISABLED_BG` /
+///   `ON_DISABLED`），在深浅色主题下均无死黑背景与错位高亮。
+#[must_use]
+pub fn shape_and_emit_segmented_with_state(
+    node: u64,
+    desc: &SegmentedDesc,
+    control: ControlState,
+    widget_state: &SegmentedState,
+    text_ctx: &mut crate::ergonomics::TextCtx<'_>,
+) -> WidgetOutput {
+    let base_z = desc.z;
+    let disabled = control.disabled;
+    let tokens = SegmentedTokens::standard();
+
+    let count = desc.count();
+    let active_index = widget_state.selected.min(count.saturating_sub(1));
+    let any_slot_hovered = !disabled
+        && widget_state
+            .hovered_slot
+            .is_some_and(|idx| idx < count && !desc.is_disabled(idx));
+    let any_slot_pressed = !disabled
+        && widget_state
+            .pressed_slot
+            .is_some_and(|idx| idx < count && !desc.is_disabled(idx));
+
+    let frame_bg = if disabled {
+        Token::CONTROL_DISABLED_BG
+    } else {
+        tokens.frame
+    };
+    let frame_border = if disabled {
+        Token::CONTROL_DISABLED_BORDER
+    } else if control.selected {
+        Token::PRIMARY
+    } else if any_slot_hovered || any_slot_pressed {
+        Token::INPUT_BORDER_HOVER
+    } else {
+        Token::CONTROL_STROKE
+    };
+
+    let mut primitives = Vec::with_capacity(2 + count);
+    let mut payloads = Vec::new();
+
+    primitives.push(outlined(
+        desc.rect,
+        4.0,
+        frame_bg,
+        frame_border,
+        1.0,
+        0.0,
+        base_z,
+    ));
+
+    let slot_z = base_z.saturating_add(1);
+    let text_z = base_z.saturating_add(2);
+    for index in 0..count {
+        let seg_rect = desc.segment_rect(index);
+        let is_active = index == active_index;
+        let slot_disabled = disabled || desc.is_disabled(index);
+        let slot_hovered = !slot_disabled && widget_state.hovered_slot == Some(index);
+        let slot_pressed = !slot_disabled && widget_state.pressed_slot == Some(index);
+
+        let (slot_fill, slot_border, border_w) = if slot_disabled {
+            if is_active {
+                (
+                    Token::CONTROL_DISABLED_BG,
+                    Token::CONTROL_DISABLED_BORDER,
+                    1.0,
+                )
+            } else {
+                (Token::CONTROL_DISABLED_BG, Token::NONE, 0.0)
+            }
+        } else if is_active {
+            if slot_pressed {
+                (Token::PRIMARY_PRESSED, Token::PRIMARY_PRESSED, 1.0)
+            } else if slot_hovered {
+                (Token::PRIMARY_HOVER, Token::PRIMARY_HOVER, 1.0)
+            } else {
+                (tokens.selected, tokens.selected_border, 1.0)
+            }
+        } else if slot_pressed {
+            (Token::PRESSED, Token::NONE, 0.0)
+        } else if slot_hovered {
+            (tokens.hover, Token::NONE, 0.0)
+        } else {
+            (Token::NONE, Token::NONE, 0.0)
+        };
+
+        primitives.push(outlined(
+            seg_rect,
+            4.0,
+            slot_fill,
+            slot_border,
+            border_w,
+            0.0,
+            slot_z,
+        ));
+
+        let label_color = if slot_disabled {
+            Token::ON_DISABLED
+        } else if is_active {
+            tokens.label_selected
+        } else {
+            tokens.label
+        };
+        if let Some(text) = desc.labels.get(index) {
+            let pad_x = 4.0;
+            let inner = Rect::new(
+                seg_rect.origin.x + pad_x,
+                seg_rect.origin.y,
+                (seg_rect.width() - pad_x * 2.0).max(0.0),
+                seg_rect.height(),
+            );
+            let quads = text_ctx.shape_line_ellipsized(
+                text,
+                inner,
+                SEGMENT_FONT_SIZE,
+                500,
+                crate::ergonomics::AlignX::Center,
+                crate::ergonomics::AlignY::Middle,
+            );
+            glyphs(&quads, label_color, text_z, &mut primitives, &mut payloads);
+        }
+    }
+
+    primitives.push(focus_ring(
+        desc.rect,
+        4.0,
+        Token::FOCUS_RING,
+        2.0,
+        base_z.saturating_add(4),
+        control.focused && !disabled,
+    ));
+
+    let mut out = WidgetOutput {
+        primitives,
+        payloads,
+        hit: None,
+        a11y: Some(A11yNode::new(Role::TabList, "Segmented", desc.rect).disabled(disabled)),
+        focusable: false,
+        ..Default::default()
+    };
+
+    for index in 0..count {
+        let seg_rect = desc.segment_rect(index);
+        let is_active = index == active_index;
+        let slot_disabled = disabled || desc.is_disabled(index);
+        let sub_key = segmented_slot_node(node, index);
+        let label_text = desc.labels.get(index).cloned().unwrap_or_default();
+        let mut a11y = A11yNode::new(Role::Tab, label_text, seg_rect)
+            .clickable()
+            .disabled(slot_disabled);
+        a11y.selected = is_active;
+        if !slot_disabled {
+            out.with_sub_control(
+                sub_key,
+                HitRegion::new(sub_key, CONTROL_LAYER, u32::from(slot_z), seg_rect)
+                    .with_shape(Shape::Rounded { radii: [4.0; 4] })
+                    .with_cursor(CursorKind::Pointer),
+                a11y,
+                true,
+            );
+        } else {
+            out.sub_a11y.push((sub_key, a11y));
+        }
+    }
+
+    out
 }
 
 #[cfg(test)]
@@ -817,5 +1041,68 @@ mod tests {
         }
         assert_eq!(counts.len(), 24);
         assert!(counts.windows(2).all(|w| w[0] == w[1]), "{counts:?}");
+    }
+
+    #[test]
+    fn slot_index_at_maps_equal_and_custom_widths() {
+        let equal = desc();
+        assert_eq!(equal.slot_index_at(Vec2::new(10.0, 16.0)), Some(0));
+        assert_eq!(equal.slot_index_at(Vec2::new(150.0, 16.0)), Some(1));
+        assert_eq!(equal.slot_index_at(Vec2::new(250.0, 16.0)), Some(2));
+        assert_eq!(equal.slot_index_at(Vec2::new(-1.0, 16.0)), None);
+
+        let custom = desc().with_item_widths(vec![60.0, 140.0, 100.0]);
+        assert_eq!(custom.slot_index_at(Vec2::new(50.0, 16.0)), Some(0));
+        assert_eq!(custom.slot_index_at(Vec2::new(70.0, 16.0)), Some(1));
+        assert_eq!(custom.slot_index_at(Vec2::new(210.0, 16.0)), Some(2));
+    }
+
+    #[test]
+    fn shape_and_emit_segmented_with_state_registers_sub_controls_and_skips_disabled_hits() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = crate::ergonomics::TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
+        let desc = desc().with_selected(0).with_disabled(1, true);
+        let state = SegmentedState {
+            selected: 0,
+            hovered_slot: Some(2),
+            pressed_slot: None,
+        };
+        let out = shape_and_emit_segmented_with_state(
+            100,
+            &desc,
+            ControlState::default(),
+            &state,
+            &mut ctx,
+        );
+        assert!(out.hit.is_none());
+        assert_eq!(out.sub_hits.len(), 2);
+        assert_eq!(out.sub_hits[0].node, segmented_slot_node(100, 0));
+        assert_eq!(out.sub_hits[1].node, segmented_slot_node(100, 2));
+        // 槽位 1 禁用：使用标准禁用背景 Token，且不被槽位 2 的悬停错位高亮。
+        let tokens = SegmentedTokens::standard();
+        let disabled_slot_prim = out
+            .primitives
+            .iter()
+            .find(|prim| (prim.local_pos[0] - desc.segment_rect(1).origin.x).abs() < 0.01)
+            .expect("disabled slot primitive must exist");
+        assert_eq!(
+            disabled_slot_prim.fill_token_or_uv,
+            u32::from(Token::CONTROL_DISABLED_BG.raw())
+        );
+        let hovered_slot_prim = out
+            .primitives
+            .iter()
+            .find(|prim| (prim.local_pos[0] - desc.segment_rect(2).origin.x).abs() < 0.01)
+            .expect("hovered slot primitive must exist");
+        assert_eq!(
+            hovered_slot_prim.fill_token_or_uv,
+            u32::from(tokens.hover.raw())
+        );
     }
 }

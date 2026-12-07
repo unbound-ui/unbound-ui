@@ -284,16 +284,22 @@ impl TextAreaState {
         let Some(current) = Self::line_index(lines, cursor) else {
             return false;
         };
-        let line = lines[current];
+        let Some(&line) = lines.get(current) else {
+            return false;
+        };
         let column = self
             .preferred_column
             .unwrap_or_else(|| cursor.saturating_sub(line.start));
         self.preferred_column = Some(column);
-        let target = (current as isize + delta).clamp(0, lines.len() as isize - 1) as usize;
+        let target = current
+            .saturating_add_signed(delta)
+            .min(lines.len().saturating_sub(1));
         if target == current {
             return false;
         }
-        let target_line = lines[target];
+        let Some(&target_line) = lines.get(target) else {
+            return false;
+        };
         let offset = floor_boundary(
             self.edit.text(),
             (target_line.start + column).min(target_line.end),
