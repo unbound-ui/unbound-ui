@@ -69,8 +69,10 @@ pub mod backdrop;
 pub mod bc7_assets;
 pub mod canvas_camera;
 pub mod clock;
+#[cfg(feature = "control-plane")]
 pub mod control_plane;
 pub mod crash;
+#[cfg(feature = "control-plane")]
 pub mod ctl;
 mod dialogs;
 pub use dialogs::{
@@ -152,6 +154,8 @@ pub use backdrop::{
 pub use bc7_assets::{Bc7GpuOp, CompressedAssetState, DEFAULT_BC7_VRAM_BUDGET_BYTES};
 pub use canvas_camera::CanvasCamera2D;
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
+#[cfg(feature = "control-plane")]
+pub use control_plane::{CommandRisk, ControlCommandSpec, CustomControlInfo};
 pub use crash::{
     CrashBreadcrumb, CrashBreadcrumbRing, CrashReportCallback, CrashReportConfig,
     DEFAULT_GPU_RECOVERY_MAX_FAILURES, DEFAULT_GPU_RECOVERY_WINDOW_SECS, GpuRecoveryBreaker,
@@ -219,7 +223,7 @@ pub use telemetry::{
     ResourceTelemetrySnapshot,
 };
 pub use testing::{HeadlessTestHarness, InteractionDriver};
-#[cfg(feature = "offscreen-test")]
+#[cfg(feature = "offscreen")]
 pub use testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use theme_driver::{
     ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver, make_theme_snapshot_key,

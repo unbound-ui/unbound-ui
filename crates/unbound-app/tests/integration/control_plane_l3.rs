@@ -1,6 +1,6 @@
 //! L3 控制面网关离屏截图与 `settle` 像素/语义树一致性集成测试。
 
-#![cfg(feature = "offscreen-test")]
+#![cfg(all(feature = "control-plane", feature = "offscreen-test"))]
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

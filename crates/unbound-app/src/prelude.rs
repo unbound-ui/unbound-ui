@@ -34,7 +34,7 @@ pub use crate::splash::{
 };
 pub use crate::state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use crate::testing::{HeadlessTestHarness, InteractionDriver};
-#[cfg(feature = "offscreen-test")]
+#[cfg(feature = "offscreen")]
 pub use crate::testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
 pub use crate::tray::{
     DEFAULT_CUSTOM_MENU_TIMEOUT_MS, ManagedTrayHost, TrayCustomMenuHost,
