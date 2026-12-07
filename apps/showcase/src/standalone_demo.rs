@@ -607,6 +607,7 @@ pub struct StandaloneDemoApp {
     dragging_splitter: bool,
     splitter_track: Rect,
     detached_tab: Option<TransferredTab>,
+    is_detached_window: bool,
     initial_space_label: Option<String>,
     // ── Workbench 真实内核状态 ──
     workspace: Workspace,
@@ -667,6 +668,7 @@ impl StandaloneDemoApp {
             effective_scale: 1.0,
             dragging_splitter: false,
             splitter_track: Rect::new(320.0, 120.0, 640.0, 420.0),
+            is_detached_window: request.initial_tab.is_some(),
             detached_tab: request.initial_tab,
             initial_space_label: request.initial_space_name,
             workspace,
@@ -1119,7 +1121,7 @@ impl StandaloneDemoApp {
             self.last_hub_revision = rev;
             changed = true;
         }
-        if self.kind == StandaloneDemoKind::Docking && self.detached_tab.is_none() {
+        if self.kind == StandaloneDemoKind::Docking && !self.is_detached_window {
             let returned = self.hub.take_returned_tabs();
             if !returned.is_empty() {
                 for tab in returned {
