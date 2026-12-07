@@ -19673,7 +19673,10 @@ impl<A: Application> AppRuntime<A> {
                     let mut sb_hovered = false;
                     for (sb_axis, enabled) in [
                         (unbound_widgets::ScrollbarAxis::Vertical, axis.vertical()),
-                        (unbound_widgets::ScrollbarAxis::Horizontal, axis.horizontal()),
+                        (
+                            unbound_widgets::ScrollbarAxis::Horizontal,
+                            axis.horizontal(),
+                        ),
                     ] {
                         if !enabled {
                             continue;

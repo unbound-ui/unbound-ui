@@ -7,7 +7,9 @@
 use std::sync::{Arc, Mutex};
 
 use unbound_abi::RawNodeDesc;
-use unbound_app::{AppContext, AppEvent, AppKey, AppRuntime, Application, EventOutcome, Modifiers, ViewBuilder};
+use unbound_app::{
+    AppContext, AppEvent, AppKey, AppRuntime, Application, EventOutcome, Modifiers, ViewBuilder,
+};
 use unbound_input::PointerButton;
 use unbound_math::Vec2;
 use unbound_widgets::SplitPane;
