@@ -5776,12 +5776,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     let vp = surf.viewport();
                     let scale = surf.scale();
                     let frame = {
-                        let (text_engine, glyph_cache) = surf.text_and_glyph_cache_mut();
-                        host_ctx.runtime.render_undocked_devtools_frame(
+                        let (text_engine, glyph_cache, icon_atlas) = surf.render_caches_mut();
+                        host_ctx.runtime.render_undocked_devtools_frame_with_icons(
                             vp,
                             scale,
                             text_engine,
                             glyph_cache,
+                            icon_atlas,
                         )
                     };
                     if let Err(err) = surf.render(&frame, &theme_lut) {

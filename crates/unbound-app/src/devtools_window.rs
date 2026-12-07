@@ -67,6 +67,7 @@ pub struct DevToolsWindowSurface {
     atlases: Arc<AtlasSet>,
     text_engine: TextEngine,
     glyph_cache: GlyphCache,
+    icon_atlas: unbound_icons::IconAtlas,
     viewport: Vec2,
     physical_size: (u32, u32),
     scale: f32,
@@ -111,7 +112,7 @@ impl DevToolsWindowSurface {
                 return Err(format!("devtools window renderer creation failed: {err:?}"));
             }
         };
-        let atlases = match AtlasSet::new(&renderer.gpu, 16) {
+        let atlases = match AtlasSet::new(&renderer.gpu, 64) {
             Ok(a) => Arc::new(a),
             Err(err) => {
                 swapchain.destroy(&renderer.gpu);
@@ -143,6 +144,7 @@ impl DevToolsWindowSurface {
             atlases,
             text_engine: TextEngine::new(),
             glyph_cache: GlyphCache::new(),
+            icon_atlas: unbound_icons::IconAtlas::new(),
             viewport,
             physical_size: (width, height),
             scale,
@@ -217,6 +219,24 @@ impl DevToolsWindowSurface {
         self.glyph_cache
             .begin_frame(self.scene_generation.wrapping_add(1));
         (&mut self.text_engine, &mut self.glyph_cache)
+    }
+
+    /// 可变借用独立 DevTools 窗口专属的文本引擎、字形缓存与矢量图标图集（零共享污染）。
+    pub fn render_caches_mut(
+        &mut self,
+    ) -> (
+        &mut TextEngine,
+        &mut GlyphCache,
+        &mut unbound_icons::IconAtlas,
+    ) {
+        let next_gen = self.scene_generation.wrapping_add(1);
+        self.glyph_cache.begin_frame(next_gen);
+        self.icon_atlas.begin_frame(next_gen);
+        (
+            &mut self.text_engine,
+            &mut self.glyph_cache,
+            &mut self.icon_atlas,
+        )
     }
 
     /// 将单帧独立 DevTools 渲染数据包提交至独立 Vulkan 交换链并呈现。

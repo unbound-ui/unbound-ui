@@ -2024,6 +2024,8 @@ pub struct DevToolsState {
     pub selected_key: Option<u64>,
     /// 当前在 Elements 树中悬停的节点键。
     pub hovered_tree_key: Option<u64>,
+    /// 当前在 DevTools 面板内悬停的通用交互热区键（供顶栏按钮、搜索栏图标、下拉菜单与 Tooltip 同步 Hover 态）。
+    pub hovered_key: Option<u64>,
     /// 内部搜索框是否聚焦（独立于主应用 `FocusManager`）。
     pub search_focused: bool,
     /// 当前节点树过滤搜索词。
@@ -2122,6 +2124,7 @@ impl DevToolsState {
             dock_menu_open: false,
             selected_key: None,
             hovered_tree_key: None,
+            hovered_key: None,
             search_focused: false,
             search_query: String::new(),
             search_match_index: 0,
@@ -2782,6 +2785,7 @@ impl DevToolsState {
                 self.target_menu_open = false;
                 self.selected_key = None;
                 self.hovered_tree_key = None;
+                self.hovered_key = None;
                 self.clear_text_selection();
             }
             DevToolsAction::ToggleBoxModel => {
@@ -2805,6 +2809,7 @@ impl DevToolsState {
                 self.dock_menu_open = false;
                 self.target_menu_open = false;
                 self.hovered_tree_key = None;
+                self.hovered_key = None;
                 self.text_selection = None;
                 self.last_span_click = None;
                 self.panel_has_focus = false;

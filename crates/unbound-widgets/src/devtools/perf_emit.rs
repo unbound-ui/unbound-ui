@@ -6,6 +6,7 @@
 //! * 窄停靠栏（`< 720.0`）自动堆叠为单列流式卡片，TLSF 显存格子图折叠为 `48` 格紧凑色带条。
 
 use unbound_gpu::{TlsfBlockState, TlsfTopologySnapshot};
+use unbound_icons::FluentIcon;
 use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
 use unbound_math::Rect;
 use unbound_theme::Token;
@@ -19,7 +20,8 @@ use crate::performance_monitor::{
 use crate::primitive::{outlined, surface};
 
 use super::emit::{
-    SpanTextEmitter, emit_kv_row, push_rgba_rect, rect_intersects_y, truncate_ascii_or_chars,
+    SpanTextEmitter, emit_kv_row, push_fluent_icon, push_rgba_rect, rect_intersects_y,
+    truncate_ascii_or_chars,
 };
 use super::{
     DEVTOOLS_PERF_HISTORY_CAPACITY, DevToolsSnapshot, DevToolsSpanSection, DevToolsState,
@@ -143,56 +145,99 @@ pub(super) fn emit_perf_sub_toolbar(
     let compact = bar_rect.size.x < 560.0;
     let mut right_x = bar_rect.max().x - pad_x;
 
-    // 从右向左排布操作按钮，确保窄屏下不相互覆盖。
+    // 从右向左排布 Fluent 2 Subtle 风格操作按钮，确保窄屏下不相互覆盖。
+    let record_icon = if snapshot.is_recording {
+        FluentIcon::Stop
+    } else {
+        FluentIcon::Dot
+    };
     let actions = [
         (
             devtools_perf_refresh_tlsf_key(),
             strings.perf_refresh_vram,
+            FluentIcon::Refresh,
             false,
             false,
         ),
         (
             devtools_perf_capture_frame_key(),
             strings.perf_capture_frame,
+            FluentIcon::Image,
             false,
             false,
         ),
         (
             devtools_perf_record_key(),
             record_label,
+            record_icon,
             snapshot.is_recording,
-            snapshot.is_recording,
+            true,
         ),
     ];
 
-    for (key, label, active, danger) in actions {
-        let desired_w = (label.chars().count() as f32 * 6.5 + 14.0)
-            .clamp(44.0, if compact { 82.0 } else { 108.0 });
+    for (key, label, icon, recording, is_record_btn) in actions {
+        let icon_only = compact && !is_record_btn;
+        let desired_w = if icon_only {
+            26.0
+        } else {
+            (label.chars().count() as f32 * 6.5 + 30.0)
+                .clamp(54.0, if compact { 90.0 } else { 118.0 })
+        };
         let btn_x = right_x - desired_w;
-        if btn_x < bar_rect.origin.x + 160.0 {
+        if btn_x < bar_rect.origin.x + 148.0 {
             break;
         }
         let rect = Rect::new(btn_x, btn_y, desired_w, btn_h);
-        let (fill, border, fg) = if danger {
-            (Token::ERROR, Token::ERROR, Token::ON_PRIMARY)
-        } else if active {
-            (Token::PRIMARY, Token::PRIMARY, Token::ON_PRIMARY)
+        let hovered = state.hovered_key == Some(key);
+        let (icon_fg, text_fg) = if recording {
+            out.primitives
+                .push(surface(rect, 4.0, Token::ERROR_SOFT, z_bg + 2));
+            (Token::ERROR, Token::ERROR)
+        } else if hovered {
+            out.primitives
+                .push(surface(rect, 4.0, Token::CONTROL_HOVER, z_bg + 2));
+            (
+                if is_record_btn {
+                    Token::ERROR
+                } else {
+                    Token::TEXT_PRIMARY
+                },
+                Token::TEXT_PRIMARY,
+            )
         } else {
-            (Token::CARD_BG, Token::OUTLINE, Token::TEXT_PRIMARY)
+            (
+                if is_record_btn {
+                    Token::ERROR
+                } else {
+                    Token::TEXT_SECONDARY
+                },
+                Token::TEXT_PRIMARY,
+            )
         };
-        out.primitives
-            .push(outlined(rect, 4.0, fill, border, 1.0, 0.0, z_bg + 2));
-        emitter.push_plain(
-            out,
-            label,
-            rect,
-            10.5,
-            if active || danger { 600 } else { 500 },
-            AlignX::Center,
-            AlignY::Middle,
-            fg,
-            z_text,
-        );
+
+        if icon_only {
+            push_fluent_icon(out, icon, rect, 13.0, icon_fg, z_text);
+        } else {
+            let icon_rect = Rect::new(rect.origin.x + 6.0, rect.origin.y, 13.0, rect.size.y);
+            let label_rect = Rect::new(
+                icon_rect.max().x + 4.0,
+                rect.origin.y,
+                (rect.max().x - icon_rect.max().x - 8.0).max(0.0),
+                rect.size.y,
+            );
+            push_fluent_icon(out, icon, icon_rect, 12.5, icon_fg, z_text);
+            emitter.push_plain(
+                out,
+                label,
+                label_rect,
+                10.5,
+                if recording { 600 } else { 500 },
+                AlignX::Left,
+                AlignY::Middle,
+                text_fg,
+                z_text,
+            );
+        }
         out.sub_hits.push(
             HitRegion::new(key, DEBUG_LAYER, u32::from(z_text + 1), rect)
                 .with_cursor(CursorKind::Pointer),
@@ -240,16 +285,24 @@ pub(super) fn emit_perf_sub_toolbar(
         if tab_w < 16.0 {
             break;
         }
+        let tab_key = devtools_perf_subview_key(view);
         let tab_rect = Rect::new(cur_x, bar_rect.origin.y + 1.0, tab_w, bar_rect.size.y - 2.0);
         let active = state.active_perf_view == view;
+        let hovered = state.hovered_key == Some(tab_key);
+        if hovered && !active {
+            out.primitives.push(surface(
+                Rect::new(tab_rect.origin.x, btn_y, tab_w, btn_h),
+                4.0,
+                Token::CONTROL_HOVER,
+                z_bg + 2,
+            ));
+        }
         if active {
-            out.primitives
-                .push(surface(tab_rect, 3.0, Token::SURFACE, z_bg + 2));
             out.primitives.push(surface(
                 Rect::new(
                     tab_rect.origin.x + 4.0,
                     bar_rect.max().y - 2.5,
-                    (tab_w - 8.0).max(2.0),
+                    (tab_w - 8.0).max(4.0),
                     2.0,
                 ),
                 1.0,
@@ -265,21 +318,16 @@ pub(super) fn emit_perf_sub_toolbar(
             if active { 600 } else { 500 },
             AlignX::Center,
             AlignY::Middle,
-            if active {
-                Token::PRIMARY
+            if active || hovered {
+                Token::TEXT_PRIMARY
             } else {
                 Token::TEXT_SECONDARY
             },
             z_text,
         );
         out.sub_hits.push(
-            HitRegion::new(
-                devtools_perf_subview_key(view),
-                DEBUG_LAYER,
-                u32::from(z_text + 1),
-                tab_rect,
-            )
-            .with_cursor(CursorKind::Pointer),
+            HitRegion::new(tab_key, DEBUG_LAYER, u32::from(z_text + 1), tab_rect)
+                .with_cursor(CursorKind::Pointer),
         );
         cur_x += tab_w + gap;
     }

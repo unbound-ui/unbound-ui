@@ -241,6 +241,7 @@ pub enum FluentIcon {
     Sliders,
     Terminal,
     Code,
+    Inspect,
     Cpu,
     GpuChip,
     Bolt,
@@ -266,6 +267,7 @@ pub enum FluentIcon {
     Layers,
     PanelLeft,
     PanelRight,
+    PanelBottom,
     PreviewPane,
     DetailsView,
     LargeIconsView,
@@ -385,6 +387,7 @@ impl FluentIcon {
         Self::Sliders,
         Self::Terminal,
         Self::Code,
+        Self::Inspect,
         Self::Cpu,
         Self::GpuChip,
         Self::Bolt,
@@ -408,6 +411,7 @@ impl FluentIcon {
         Self::Layers,
         Self::PanelLeft,
         Self::PanelRight,
+        Self::PanelBottom,
         Self::PreviewPane,
         Self::DetailsView,
         Self::LargeIconsView,
@@ -528,6 +532,7 @@ impl FluentIcon {
             Self::Sliders => "Sliders",
             Self::Terminal => "Terminal",
             Self::Code => "Code",
+            Self::Inspect => "Inspect",
             Self::Cpu => "Cpu",
             Self::GpuChip => "GpuChip",
             Self::Bolt => "Bolt",
@@ -551,6 +556,7 @@ impl FluentIcon {
             Self::Layers => "Layers",
             Self::PanelLeft => "PanelLeft",
             Self::PanelRight => "PanelRight",
+            Self::PanelBottom => "PanelBottom",
             Self::PreviewPane => "PreviewPane",
             Self::DetailsView => "DetailsView",
             Self::LargeIconsView => "LargeIconsView",
@@ -676,6 +682,7 @@ impl FluentIcon {
             | Self::Sliders
             | Self::Terminal
             | Self::Code
+            | Self::Inspect
             | Self::Cpu
             | Self::GpuChip
             | Self::Bolt
@@ -700,6 +707,7 @@ impl FluentIcon {
             | Self::Layers
             | Self::PanelLeft
             | Self::PanelRight
+            | Self::PanelBottom
             | Self::PreviewPane
             | Self::DetailsView
             | Self::LargeIconsView
@@ -1075,6 +1083,10 @@ impl FluentIcon {
                 "M7 6.5L3.5 10L7 13.5M13 6.5L16.5 10L13 13.5M11.2 4.8L8.8 15.2",
                 None,
             ),
+            Self::Inspect => FluentGlyphSpec::stroke(
+                "M8.5 15.5H4.5A1.5 1.5 0 0 1 3 14V4.5A1.5 1.5 0 0 1 4.5 3H14A1.5 1.5 0 0 1 15.5 4.5V8.5M10.5 10.5L12.5 17L14 14L17 12.5L10.5 10.5Z",
+                None,
+            ),
             Self::Cpu | Self::GpuChip => FluentGlyphSpec::stroke(
                 "M6 6H14V14H6ZM8 3V6M12 3V6M8 14V17M12 14V17M3 8H6M3 12H6M14 8H17M14 12H17",
                 None,
@@ -1150,6 +1162,10 @@ impl FluentIcon {
             ),
             Self::PanelRight | Self::PreviewPane => FluentGlyphSpec::stroke(
                 "M4 4H16A1.5 1.5 0 0 1 17.5 5.5V14.5A1.5 1.5 0 0 1 16 16H4A1.5 1.5 0 0 1 2.5 14.5V5.5A1.5 1.5 0 0 1 4 4ZM12.5 4V16",
+                None,
+            ),
+            Self::PanelBottom => FluentGlyphSpec::stroke(
+                "M4 4H16A1.5 1.5 0 0 1 17.5 5.5V14.5A1.5 1.5 0 0 1 16 16H4A1.5 1.5 0 0 1 2.5 14.5V5.5A1.5 1.5 0 0 1 4 4ZM2.5 11.5H17.5",
                 None,
             ),
             Self::ViewOptions => FluentGlyphSpec::stroke(

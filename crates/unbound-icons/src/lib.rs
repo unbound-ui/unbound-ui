@@ -150,4 +150,52 @@ mod tests {
         assert_eq!(atlas.stats().r8_entries, 0);
         assert_eq!(atlas.stats().rgba8_entries, 0);
     }
+
+    #[test]
+    fn inspect_and_panel_bottom_icons_fulfill_metadata_and_raster_contract() {
+        let cases = [
+            (FluentIcon::Inspect, "Inspect", FluentIconCategory::System),
+            (
+                FluentIcon::PanelBottom,
+                "PanelBottom",
+                FluentIconCategory::Layout,
+            ),
+        ];
+
+        for (icon, expected_name, expected_category) in cases {
+            assert!(
+                FluentIcon::ALL.contains(&icon),
+                "{expected_name} must be registered in FluentIcon::ALL"
+            );
+            assert_eq!(icon.name(), expected_name);
+            assert_eq!(icon.category(), expected_category);
+
+            let spec = icon.spec();
+            assert!(
+                spec.view_box > 0.0,
+                "{expected_name} view_box must be positive"
+            );
+            assert!(
+                !spec.regular_d.trim().is_empty(),
+                "{expected_name} must declare a non-empty vector path"
+            );
+
+            for variant in [IconVariant::Regular, IconVariant::Filled] {
+                let svg = icon.to_svg(variant);
+                assert!(
+                    svg.contains("<svg") && svg.contains(spec.regular_d),
+                    "{expected_name} ({variant:?}) SVG must embed its path spec"
+                );
+                for dim in [16u32, 20u32] {
+                    let mask = rasterize_svg_r8(&svg, dim, dim).unwrap_or_else(|| {
+                        panic!("{expected_name} ({variant:?}) failed to rasterize at {dim}px")
+                    });
+                    assert!(
+                        mask.iter().any(|&a| a > 0),
+                        "{expected_name} ({variant:?}) at {dim}px produced an empty mask"
+                    );
+                }
+            }
+        }
+    }
 }
