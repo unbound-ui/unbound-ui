@@ -545,8 +545,8 @@ mod tests {
         for curve in &curves {
             assert_eq!(curve.prim_type_and_flags & no_aa_bit, 0);
         }
-        let w0 = output.payloads[curves[0].extra_payload_idx as usize].curve_width();
-        let w1 = output.payloads[curves[1].extra_payload_idx as usize].curve_width();
+        let w0 = output.payloads[curves[0].extra_payload_idx as usize].line_width;
+        let w1 = output.payloads[curves[1].extra_payload_idx as usize].line_width;
         assert!((w0 - w1).abs() < 1e-4, "left={w0}, right={w1}");
         assert!((w0 - 1.5).abs() < 1e-4, "expected 1.5, got {w0}");
     }
