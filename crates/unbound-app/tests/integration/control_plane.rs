@@ -1982,9 +1982,7 @@ fn raw_http_request_with_origin(
 
 #[test]
 fn kill_switch_priority_matrix_overrides_enabled_and_auto_policies() {
-    use unbound_app::control_plane::{
-        is_kill_switch_active, resolve_effective_enabled, resolve_policy_with_kill_switch,
-    };
+    use unbound_app::control_plane::{is_kill_switch_active, resolve_effective_enabled};
 
     // 1. Kill Switch 激活等价类（UNBOUND_CONTROL_PLANE 与 UNBOUND_CTL，含大小写与空白边界）
     for off_val in ["off", "0", "false", "OFF", " False ", " 0 "] {
@@ -2038,31 +2036,11 @@ fn kill_switch_priority_matrix_overrides_enabled_and_auto_policies() {
                         !resolve_effective_enabled(policy, is_debug, args, Some(off_val), None),
                         "UNBOUND_CONTROL_PLANE={off_val} must override {policy:?}"
                     );
-                    assert!(
-                        !resolve_policy_with_kill_switch(
-                            policy,
-                            is_debug,
-                            args,
-                            Some(off_val),
-                            None,
-                        ),
-                        "alias resolve_policy_with_kill_switch must match for UNBOUND_CONTROL_PLANE={off_val}"
-                    );
                 }
                 for off_val in ["0", "false", "off"] {
                     assert!(
                         !resolve_effective_enabled(policy, is_debug, args, None, Some(off_val)),
                         "UNBOUND_CTL={off_val} must override {policy:?}"
-                    );
-                    assert!(
-                        !resolve_policy_with_kill_switch(
-                            policy,
-                            is_debug,
-                            args,
-                            None,
-                            Some(off_val),
-                        ),
-                        "alias resolve_policy_with_kill_switch must match for UNBOUND_CTL={off_val}"
                     );
                 }
             }
@@ -2077,7 +2055,7 @@ fn kill_switch_priority_matrix_overrides_enabled_and_auto_policies() {
         None,
         None,
     ));
-    assert!(resolve_policy_with_kill_switch(
+    assert!(resolve_effective_enabled(
         ControlPlanePolicy::Enabled,
         false,
         &empty_args,
@@ -2105,7 +2083,7 @@ fn kill_switch_priority_matrix_overrides_enabled_and_auto_policies() {
         Some("1"),
         None,
     ));
-    assert!(resolve_policy_with_kill_switch(
+    assert!(resolve_effective_enabled(
         ControlPlanePolicy::Auto,
         false,
         &empty_args,
@@ -2120,7 +2098,7 @@ fn kill_switch_priority_matrix_overrides_enabled_and_auto_policies() {
         Some("1"),
         Some("1"),
     ));
-    assert!(!resolve_policy_with_kill_switch(
+    assert!(!resolve_effective_enabled(
         ControlPlanePolicy::Disabled,
         true,
         &ctl_args,
@@ -2234,7 +2212,10 @@ fn gateway_enforces_origin_cross_site_protection_end_to_end() {
         Some(&auth),
         None,
     );
-    assert_eq!(st_ok_origin, 200, "loopback Origin failed: {body_ok_origin}");
+    assert_eq!(
+        st_ok_origin, 200,
+        "loopback Origin failed: {body_ok_origin}"
+    );
     assert!(body_ok_origin.contains("\"ok\":true"));
 
     // 无 Origin 头（CLI / 本地工具直连）放行返回 200 OK
@@ -2408,7 +2389,10 @@ fn custom_commands_introspection_and_mcp_roundtrip() {
     let set_note_tool = find_tool("app.set_note");
     assert_eq!(set_note_tool["inputSchema"], set_note_schema);
     assert_eq!(set_note_tool["annotations"]["readOnlyHint"], json!(false));
-    assert_eq!(set_note_tool["annotations"]["destructiveHint"], json!(false));
+    assert_eq!(
+        set_note_tool["annotations"]["destructiveHint"],
+        json!(false)
+    );
 
     let reset_tool = find_tool("app.reset_all");
     assert_eq!(reset_tool["inputSchema"], reset_schema);

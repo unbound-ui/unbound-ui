@@ -7,9 +7,11 @@ mod appearance_ledger;
 mod asset_pipeline;
 mod bc7_atlas_pipeline;
 mod browser_live_tab_drag;
+#[cfg(feature = "control-plane")]
 mod control_plane;
-#[cfg(feature = "offscreen-test")]
+#[cfg(all(feature = "control-plane", feature = "offscreen-test"))]
 mod control_plane_l3;
+#[cfg(feature = "control-plane")]
 mod ctl_cli;
 mod declarative_ergonomics;
 mod devtools_inspector_l2;

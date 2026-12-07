@@ -14,19 +14,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use raw_window_handle::HasDisplayHandle;
-use unbound_app::icon::AppIcon;
-pub use unbound_app::splash::WakeHandle;
-use unbound_app::splash::{
-    SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, StartupHandle,
-};
 #[cfg(feature = "control-plane")]
 pub use unbound_app::control_plane::{
     CommandRisk, ControlCommandSpec, ControlPlaneConfig, ControlPlanePolicy, CustomControlInfo,
 };
 #[cfg(feature = "control-plane")]
 use unbound_app::control_plane::{
-    ControlBridgeHandle, ControlPlaneGateway, FacadeControlHost, KeyOutcome, KeyRequest,
-    ResizeOutcome, ResizeRequest, WindowSummary,
+    ControlBridgeHandle, ControlPlaneGateway, FacadeControlHost, ResizeOutcome, ResizeRequest,
+    WindowSummary,
+};
+use unbound_app::icon::AppIcon;
+pub use unbound_app::splash::WakeHandle;
+use unbound_app::splash::{
+    SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, StartupHandle,
 };
 use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
 use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform};
@@ -724,7 +724,9 @@ pub fn dispatch_app_control_command<A: UnboundApp>(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
-                    String::from("app.control.action requires non-empty `control_id` (or `controlId`)")
+                    String::from(
+                        "app.control.action requires non-empty `control_id` (or `controlId`)",
+                    )
                 })?;
             let action = params
                 .get("action")
@@ -777,7 +779,11 @@ fn derive_control_plane_app_name(explicit: Option<&str>, title: &str) -> String 
     }
     if let Some(exe_slug) = std::env::current_exe()
         .ok()
-        .and_then(|p| p.file_stem().and_then(|s| s.to_str()).map(sanitize_app_slug))
+        .and_then(|p| {
+            p.file_stem()
+                .and_then(|s| s.to_str())
+                .map(sanitize_app_slug)
+        })
         .filter(|s| !s.is_empty())
     {
         return exe_slug;
@@ -1012,6 +1018,8 @@ struct RunnerHost<A: UnboundApp> {
     control_gateway: Option<ControlPlaneGateway>,
     #[cfg(feature = "control-plane")]
     fallback_physical_size: (u32, u32),
+    #[cfg(feature = "control-plane")]
+    control_offscreen_size_override: Option<(u32, u32)>,
 }
 
 impl<A: UnboundApp> RunnerHost<A> {
@@ -1383,7 +1391,9 @@ impl<A: UnboundApp> RunnerHost<A> {
             ));
         }
         let size = window.inner_size();
-        let (w, h) = if size.width > 0 && size.height > 0 {
+        let (w, h) = if let Some((ow, oh)) = self.control_offscreen_size_override {
+            (ow.max(1), oh.max(1))
+        } else if size.width > 0 && size.height > 0 {
             self.fallback_physical_size = (size.width, size.height);
             (size.width, size.height)
         } else if self.fallback_physical_size.0 > 0 && self.fallback_physical_size.1 > 0 {
@@ -1500,6 +1510,9 @@ impl<A: UnboundApp> FacadeControlHost for RunnerFacadeHost<'_, A> {
     }
 
     fn viewport_physical(&self) -> [u32; 2] {
+        if let Some((w, h)) = self.runner.control_offscreen_size_override {
+            return [w.max(1), h.max(1)];
+        }
         let size = self.window.inner_size();
         if size.width > 0 && size.height > 0 {
             [size.width, size.height]
@@ -1554,6 +1567,7 @@ impl<A: UnboundApp> FacadeControlHost for RunnerFacadeHost<'_, A> {
         self.runner.ctx.scale = sf;
         self.runner.ctx.viewport = Rect::new(0.0, 0.0, request.width as f32, request.height as f32);
         self.runner.fallback_physical_size = (phys_w, phys_h);
+        self.runner.control_offscreen_size_override = Some((phys_w, phys_h));
         self.runner.sync_frame_hit_metrics();
         self.runner.swapchain_dirty = true;
         self.runner.sync_control_window_summary(phys_w, phys_h);
@@ -1573,16 +1587,6 @@ impl<A: UnboundApp> FacadeControlHost for RunnerFacadeHost<'_, A> {
             self.runner.app.on_pointer_move(&mut self.runner.ctx, x, y);
         }
         self.mutated = true;
-    }
-
-    fn inject_key(&mut self, request: KeyRequest) -> Result<KeyOutcome, String> {
-        self.mutated = true;
-        Ok(KeyOutcome {
-            ok: true,
-            key: request.key,
-            modifiers: request.modifiers,
-            settled_frames: u32::from(request.settle),
-        })
     }
 }
 
@@ -1663,6 +1667,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         #[cfg(feature = "control-plane")]
         {
             self.fallback_physical_size = (width, height);
+            self.control_offscreen_size_override = None;
             self.sync_control_window_summary(width, height);
         }
         self.ctx.scale = (window.scale_factor() as f32).max(0.5);
@@ -1847,6 +1852,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                     #[cfg(feature = "control-plane")]
                     {
                         self.fallback_physical_size = (extent.width, extent.height);
+                        self.control_offscreen_size_override = None;
                         self.sync_control_window_summary(extent.width, extent.height);
                     }
                     self.sync_frame_hit_metrics();
@@ -2309,9 +2315,7 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
                     if is_control_plane_strict() {
                         return Err(format!("failed to start control plane gateway: {err}"));
                     }
-                    eprintln!(
-                        "warning: control plane gateway failed to start (bypassed): {err}"
-                    );
+                    eprintln!("warning: control plane gateway failed to start (bypassed): {err}");
                     (None, None)
                 }
             }
@@ -2395,6 +2399,8 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         control_gateway,
         #[cfg(feature = "control-plane")]
         fallback_physical_size: (config.width.max(1), config.height.max(1)),
+        #[cfg(feature = "control-plane")]
+        control_offscreen_size_override: None,
     };
 
     window
@@ -2575,7 +2581,10 @@ mod tests {
         );
 
         let disabled_cfg = AppConfig::default().disable_control_plane();
-        assert_eq!(disabled_cfg.control_plane_policy, ControlPlanePolicy::Disabled);
+        assert_eq!(
+            disabled_cfg.control_plane_policy,
+            ControlPlanePolicy::Disabled
+        );
     }
 
     #[test]

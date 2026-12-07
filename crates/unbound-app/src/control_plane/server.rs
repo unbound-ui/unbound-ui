@@ -323,7 +323,6 @@ fn handle_connection(mut stream: TcpStream, state: &GatewayState) -> Result<(), 
         .headers
         .get("origin")
         .map(String::as_str)
-        .filter(|s| !s.trim().is_empty())
         .is_some_and(|origin| !is_origin_allowed(origin))
     {
         write_json(
@@ -981,10 +980,7 @@ fn dnd_path_subaction_to_kind(sub: &str) -> Option<&'static str> {
     }
 }
 
-fn list_commands_with_custom(
-    state: &GatewayState,
-    target: &WindowTarget,
-) -> Result<Value, String> {
+fn list_commands_with_custom(state: &GatewayState, target: &WindowTarget) -> Result<Value, String> {
     let mut val = execute_on_window(state, target, BridgeCommand::ListCommands)?;
     let custom = state.custom_commands_snapshot();
     if let Some(arr) = val.as_array_mut() {
@@ -1576,19 +1572,36 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
             Ok(json!({ "content": [{ "type": "text", "text": text }] }))
         }
         other => {
-            let is_registered_custom = state
+            let custom_spec = state
                 .custom_commands_snapshot()
-                .iter()
-                .any(|spec| spec.name == other);
-            if is_registered_custom {
-                let settle = args.get("settle").and_then(Value::as_bool).unwrap_or(true);
-                let params = if let Some(explicit_params) = args.get("params") {
-                    explicit_params.clone()
+                .into_iter()
+                .find(|spec| spec.name == other);
+            if let Some(spec) = custom_spec {
+                let has_settle_prop = schema_declares_property(&spec.params_schema, "settle");
+                let has_window_prop = schema_declares_property(&spec.params_schema, "window");
+                let has_params_prop = schema_declares_property(&spec.params_schema, "params");
+                let settle = if has_settle_prop {
+                    true
+                } else {
+                    args.get("settle").and_then(Value::as_bool).unwrap_or(true)
+                };
+                let is_envelope_only = args.as_object().is_some_and(|map| {
+                    map.contains_key("params")
+                        && map
+                            .keys()
+                            .all(|k| k == "params" || k == "window" || k == "settle")
+                });
+                let params = if !has_params_prop && is_envelope_only {
+                    args.get("params").cloned().unwrap_or(Value::Null)
                 } else {
                     let mut obj = args;
                     if let Some(map) = obj.as_object_mut() {
-                        map.remove("window");
-                        map.remove("settle");
+                        if !has_window_prop {
+                            map.remove("window");
+                        }
+                        if !has_settle_prop {
+                            map.remove("settle");
+                        }
                     }
                     obj
                 };
@@ -1606,6 +1619,13 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
             }
         }
     }
+}
+
+fn schema_declares_property(schema: &Value, key: &str) -> bool {
+    schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|props| props.contains_key(key))
 }
 
 fn mcp_window_call(

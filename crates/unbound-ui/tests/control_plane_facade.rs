@@ -166,7 +166,10 @@ impl UnboundApp for MinimalFacadeApp {
 #[test]
 fn app_config_control_plane_defaults_and_builders() {
     let default_cfg = AppConfig::default();
-    assert_eq!(default_cfg.control_plane_policy, ControlPlanePolicy::Enabled);
+    assert_eq!(
+        default_cfg.control_plane_policy,
+        ControlPlanePolicy::Enabled
+    );
     assert!(default_cfg.control_plane_app_name.is_none());
 
     let disabled_cfg = AppConfig::default().disable_control_plane();
@@ -269,12 +272,9 @@ fn dispatch_app_control_command_routes_builtins_custom_and_error_boundaries() {
     assert_eq!(updated[0]["state"]["activeLayer"], json!("annotations"));
 
     // 5. 自定义业务命令路由
-    let export_out = dispatch_app_control_command(
-        &mut app,
-        "app.export_scene",
-        json!({ "format": "svg" }),
-    )
-    .expect("app.export_scene should succeed");
+    let export_out =
+        dispatch_app_control_command(&mut app, "app.export_scene", json!({ "format": "svg" }))
+            .expect("app.export_scene should succeed");
     assert_eq!(export_out["exported"], json!(true));
     assert_eq!(export_out["format"], json!("svg"));
     assert_eq!(export_out["count"], json!(1));
@@ -552,7 +552,10 @@ mod gateway_e2e {
         assert_eq!(st, 200, "mcp app.control.inspect failed: {inspect_body}");
         let inspect_payload = parse_mcp_tool_payload(&inspect_body);
         assert_eq!(inspect_payload["ok"], json!(true));
-        assert_eq!(inspect_payload["result"][0]["controlId"], json!("main-canvas"));
+        assert_eq!(
+            inspect_payload["result"][0]["controlId"],
+            json!("main-canvas")
+        );
         assert_eq!(inspect_payload["result"][0]["state"]["zoom"], json!(1.0));
 
         // 4. POST /mcp (tools/call) 调用 app.control.action（带参数修改缩放与无嵌套参数重置）
@@ -562,10 +565,13 @@ mod gateway_e2e {
             "/mcp",
             &auth,
             Some(
-                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"app.control.action","arguments":{"params":{"control_id":"main-canvas","action":"set_zoom","params":{"zoom":3.0}}}}}"#,
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"app.control.action","arguments":{"control_id":"main-canvas","action":"set_zoom","params":{"zoom":3.0}}}}"#,
             ),
         );
-        assert_eq!(st, 200, "mcp app.control.action set_zoom failed: {zoom_body}");
+        assert_eq!(
+            st, 200,
+            "mcp app.control.action set_zoom failed: {zoom_body}"
+        );
         let zoom_payload = parse_mcp_tool_payload(&zoom_body);
         assert_eq!(zoom_payload["ok"], json!(true));
         assert_eq!(zoom_payload["result"]["zoom"], json!(3.0));
@@ -594,7 +600,10 @@ mod gateway_e2e {
                 r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"app.control.action","arguments":{"control_id":"main-canvas","action":"reset_view"}}}"#,
             ),
         );
-        assert_eq!(st, 200, "mcp app.control.action reset_view failed: {reset_body}");
+        assert_eq!(
+            st, 200,
+            "mcp app.control.action reset_view failed: {reset_body}"
+        );
         let reset_payload = parse_mcp_tool_payload(&reset_body);
         assert_eq!(reset_payload["ok"], json!(true));
         assert_eq!(reset_payload["result"]["zoom"], json!(1.0));

@@ -26,9 +26,9 @@ use crate::testing::{DesktopCompositeMetadata, VirtualDesktopHarness};
 use crate::{AppRuntime, Application};
 
 pub use bridge::{
-    ControlBridge, ControlBridgeHandle, ExtensionCallback, FacadeControlHost, ScreenshotCallback,
-    cursor_kind_name, encode_rgba_png, filter_nodes, settle_runtime, snapshot_cursor,
-    snapshot_tree,
+    ControlBridge, ControlBridgeHandle, ExtensionCallback, FacadeControlHost,
+    ScopedScreenshotCallback, ScreenshotCallback, cursor_kind_name, encode_rgba_png, filter_nodes,
+    settle_runtime, snapshot_cursor, snapshot_tree,
 };
 pub use discovery::{
     InstanceManifest, list_active_manifests, remove_manifest, resolve_instances_dir,
@@ -72,7 +72,7 @@ pub struct ControlPlaneConfig {
     pub runtime_dir: Option<PathBuf>,
     /// 是否处于无头后台宿主模式。
     pub headless: bool,
-    /// 是否启用无窗离屏 Vulkan 渲染模式（需启用 `offscreen-test` 特性；无硬件 GPU 时自动回退 Lavapipe/SwiftShader）。
+    /// 是否启用无窗离屏 Vulkan 渲染模式（需启用 `offscreen` 特性；无硬件 GPU 时自动回退 Lavapipe/SwiftShader）。
     pub offscreen: bool,
     /// 是否允许测试注入接口（`/dnd/*` 与 `/clock/*`）。
     ///
@@ -233,18 +233,6 @@ pub fn resolve_effective_enabled(
         }
     }
     resolve_enabled_policy(policy, is_debug, args, env_ctl)
-}
-
-/// [`resolve_effective_enabled`] 的语义别名，供策略解析调用方按 Kill Switch 语义调用。
-#[must_use]
-pub fn resolve_policy_with_kill_switch(
-    policy: ControlPlanePolicy,
-    is_debug: bool,
-    args: &[String],
-    env_control_plane: Option<&str>,
-    env_ctl: Option<&str>,
-) -> bool {
-    resolve_effective_enabled(policy, is_debug, args, env_control_plane, env_ctl)
 }
 
 /// 纯函数判定控制面是否开启（便于单测独立验证 Release 默认关闭策略）。
@@ -585,7 +573,7 @@ impl Drop for ControlPlaneGateway {
 
 /// 在无窗口后台宿主模式下运行 [`Application`] 并托管控制面网关（`<app> --headless --ctl`）。
 ///
-/// 当 `config.offscreen == true` 且启用 `offscreen-test` 特性时，自动在无 OS 窗口与交换链的条件下
+/// 当 `config.offscreen == true` 且启用 `offscreen` 特性时，自动在无 OS 窗口与交换链的条件下
 /// 复用离屏 Vulkan 渲染管线（无硬件 GPU 时自动回退 Lavapipe/SwiftShader），响应单窗与 `--desktop` 截屏。
 pub fn run_headless_control_host<A: Application>(
     app: A,
@@ -680,7 +668,7 @@ pub fn run_headless_control_host<A: Application>(
     Ok(())
 }
 
-/// 单窗无头离屏 Vulkan 控制面宿主实现（`offscreen-test` 特性下启用）。
+/// 单窗无头离屏 Vulkan 控制面宿主实现（`offscreen` 特性下启用）。
 #[cfg(feature = "offscreen")]
 fn run_headless_offscreen_control_host<A: Application>(
     app: A,
@@ -859,7 +847,7 @@ fn run_headless_offscreen_control_host<A: Application>(
 
 /// 在无窗口多窗协调器宿主模式下运行 [`Application`] 并托管控制面网关。
 ///
-/// 当 `config.offscreen == true` 且启用 `offscreen-test` 特性时，复用 [`VirtualDesktopHarness`]
+/// 当 `config.offscreen == true` 且启用 `offscreen` 特性时，复用 [`VirtualDesktopHarness`]
 /// 在不创建任何 OS 窗口与交换链的情况下真实渲染单窗 RGBA/PNG 与多窗 Z 序虚拟桌面合成图
 /// （无硬件 GPU 时自动走 Lavapipe/SwiftShader 回退）。
 #[allow(clippy::type_complexity)]
@@ -1023,8 +1011,7 @@ where
             };
             #[cfg(not(feature = "offscreen"))]
             let res: Result<(u32, u32, Vec<u8>, DesktopCompositeMetadata), String> = Err(
-                "desktop screenshot requires the `offscreen` feature and offscreen mode"
-                    .to_owned(),
+                "desktop screenshot requires the `offscreen` feature and offscreen mode".to_owned(),
             );
             let _ = reply_tx.send(res);
         }

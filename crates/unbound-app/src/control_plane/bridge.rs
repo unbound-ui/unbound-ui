@@ -207,6 +207,10 @@ pub type ExtensionCallback<A> = Box<
 pub type ScreenshotCallback<A> =
     Box<dyn FnMut(&mut AppRuntime<A>) -> Result<(u32, u32, Vec<u8>), String>>;
 
+/// 可借用当前帧宿主资源（如 `&mut Renderer`）的作用域离屏截图回调。
+pub type ScopedScreenshotCallback<'s, A> =
+    dyn FnMut(&mut AppRuntime<A>) -> Result<(u32, u32, Vec<u8>), String> + 's;
+
 /// 供 `unbound-ui` 等轻量门面宿主在 UI 主线程排空控制面请求的回调契约。
 ///
 /// 通过单一 `&mut self` 接收者避免多闭包并发借用冲突，使未持有完整 `AppRuntime` 的门面窗口
@@ -288,9 +292,7 @@ impl ControlBridgeHandle {
         runtime: &mut AppRuntime<A>,
         window_id: u64,
         mut extension: Option<&mut ExtensionCallback<A>>,
-        mut screenshot: Option<
-            &mut (dyn FnMut(&mut AppRuntime<A>) -> Result<(u32, u32, Vec<u8>), String> + 's),
-        >,
+        mut screenshot: Option<&mut ScopedScreenshotCallback<'s, A>>,
         mut repro_sink: Option<&mut Vec<ReproStep>>,
     ) {
         {
@@ -665,9 +667,7 @@ fn execute_bridge_command<'s, A: Application>(
     state: &mut ControlBridgeWindowState,
     command: BridgeCommand,
     extension: Option<&mut ExtensionCallback<A>>,
-    screenshot: Option<
-        &mut (dyn FnMut(&mut AppRuntime<A>) -> Result<(u32, u32, Vec<u8>), String> + 's),
-    >,
+    screenshot: Option<&mut ScopedScreenshotCallback<'s, A>>,
     repro_sink: Option<&mut Vec<ReproStep>>,
 ) -> BridgeResponse {
     match command {

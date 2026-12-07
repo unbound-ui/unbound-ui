@@ -64,7 +64,10 @@ pub(crate) fn capture_runtime_offscreen_rgba<A: Application>(
     clear_alpha: f32,
 ) -> Result<(u32, u32, Vec<u8>), String> {
     let phys = runtime.context().physical_viewport();
-    let (phys_w, phys_h) = (phys.x.round().max(0.0) as u32, phys.y.round().max(0.0) as u32);
+    let (phys_w, phys_h) = (
+        phys.x.round().max(0.0) as u32,
+        phys.y.round().max(0.0) as u32,
+    );
     let (w, h) = if phys_w > 0 && phys_h > 0 {
         (phys_w, phys_h)
     } else if fallback_size.0 > 0 && fallback_size.1 > 0 {

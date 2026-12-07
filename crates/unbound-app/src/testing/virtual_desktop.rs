@@ -2,10 +2,10 @@
 //!
 //! 落地 ADR-0052 第 1、2、5 条架构裁决：
 //! 1. 包装真实 [`MultiWindowCoordinator`]、[`TestClock`]、[`GestureSessionManager`] 与
-//!    [`VirtualPlatformDnD`]，同时支持纯 CPU L2 无头模式与 `offscreen-test` L3 多窗离屏 Vulkan 模式；
+//!    [`VirtualPlatformDnD`]，同时支持纯 CPU L2 无头模式与 `offscreen` L3 多窗离屏 Vulkan 模式；
 //! 2. 支持多块虚拟显示器工作区配置（不同分辨率、负坐标辅屏与 DPI 缩放）、真实多窗创建、
 //!    [`WindowLaunchToken`] 配对、[`WindowRole`] / [`GhostPurpose`] 路由与空副窗延迟回收；
-//! 3. 在 `offscreen-test` 特性下复用 `shared_offscreen_gpu()`，为每个活跃窗口按需创建独立离屏
+//! 3. 在 `offscreen` 特性下复用 `shared_offscreen_gpu()`，为每个活跃窗口按需创建独立离屏
 //!    Vulkan 表面（绝不创建 OS 窗口或交换链），支持单窗渲染与按真实 Z 序合成的全景虚拟桌面图；
 //! 4. 提供分阶段编号落盘的手势取证包（[`GestureEvidenceBundle`]），同时输出 `01_<label>.png`
 //!    与 `01_<label>.json`（含 [`DragDiagnosticsSnapshot`] 与 [`DesktopCompositeMetadata`]）。
@@ -176,7 +176,7 @@ pub struct DesktopCompositeMetadata {
     pub windows: Vec<DesktopWindowCompositeEntry>,
 }
 
-/// 虚拟桌面全景 Z 序合成图（`offscreen-test` 特性下可用）。
+/// 虚拟桌面全景 Z 序合成图（`offscreen` 特性下可用）。
 #[cfg(feature = "offscreen")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VirtualDesktopComposite {
