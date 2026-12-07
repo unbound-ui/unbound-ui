@@ -976,3 +976,11 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 **图标发射上下文（IconEmitContext）**：
 由宿主或测试框架持有的深模块上下文（ADR-0078），封装每窗共享的 `&mut IconAtlas`、当前逻辑缩放比 `scale`、可选平台原生系统图标提取回调（`SystemIconExtractor`）及系统符号字体塑形回调（`SymbolShaper`）。提供 `emit_icon`、`resolve_commands`、`resolve_overlay` 与 `resolve_widget_output` 统一接缝，负责 CPU 侧 1:1 物理像素取整（`snap_icon_rect_to_physical_pixels`）与全部 8 大图标形态的光栅化合流。
 *避免使用*：把 `IconAtlas` 与 `scale` 裸透传至每个控件签名的散装参数列表
+
+## 模块化设置系统（Modular Settings System）
+
+定义于 ADR-0079。`unbound-ui` 框架内置的 Win11 Fluent 2 风格模块化应用设置系统，由五层协同构成：
+- **三态主题偏好（ThemePreference）**：支持浅色（`Light`）、深色（`Dark`）、跟随系统（`System`，实时监听 Win32 `WM_SETTINGCHANGE` 与 Linux `xdg-desktop-portal`）与高对比度（`HighContrast`），配套标题栏三态切换控件 `ThemeModeToggle`。
+- **背景个性化与明暗可读性薄纱（BackgroundSettings & Readability Scrim）**：支持跟随桌面壁纸（`FollowDesktop`）、图片（`Picture`）、纯色（`SolidColor`）与幻灯片放映（`Slideshow`）四种背景模式及六种适应模式（`Fill`/`Fit`/`Stretch`/`Tile`/`Center`/`Span`），并通过 `compute_readability_scrim` 与后景材质（Mica/Tabbed/Acrylic/None）及透明开关协同保障前景文字可读性。
+- **设置模块注册表（SettingsRegistry）**：默认装配外观与颜色、背景与材质、显示与字体、语言与区域、动效与辅助五大内置模块并开启全局双语设置搜索（`SettingsSearchIndex`），允许下游应用自由裁剪内置模块、注册自定义业务模块或向内置模块注入行级插槽。
+- **零磁盘 I/O 状态契约**：核心层 `SettingsState` 与 `SettingsEvent` 严格遵守 ADR-0062 不执行磁盘 I/O；可选文件持久化适配器仅由 `unbound-ui` 高层门面按需提供。
