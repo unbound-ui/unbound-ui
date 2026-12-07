@@ -12,7 +12,15 @@ use crate::primitive::{focus_ring, glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-const MAX_PAGE_SLOTS: usize = 7;
+/// 数字分页栏可见页码槽位上限。
+pub const PAGINATION_MAX_PAGE_SLOTS: usize = 7;
+/// 数字分页栏槽位间距（对齐 WinUI `PagerControl` 的 `StackLayout.Spacing = 5`）。
+pub const PAGINATION_SLOT_GAP: f32 = 5.0;
+/// 数字分页栏外框内边距。
+pub const PAGINATION_SLOT_PAD: f32 = 4.0;
+/// 数字分页栏总槽位数（上一页 + 7 个页码/省略号槽位 + 下一页）。
+pub const PAGINATION_TOTAL_SLOTS: usize = PAGINATION_MAX_PAGE_SLOTS + 2;
+const MAX_PAGE_SLOTS: usize = PAGINATION_MAX_PAGE_SLOTS;
 /// 圆点分页最多同时显示的圆点数量。
 const MAX_PIPS: usize = 7;
 
@@ -116,6 +124,32 @@ impl PaginationDesc {
         }
         out
     }
+
+    /// 计算数字分页栏第 `idx` 个槽位（`0..PAGINATION_TOTAL_SLOTS`）的边界矩形。
+    #[must_use]
+    pub fn slot_rect(&self, idx: usize) -> Rect {
+        let slot_w = ((self.rect.width()
+            - PAGINATION_SLOT_PAD * 2.0
+            - PAGINATION_SLOT_GAP * (PAGINATION_TOTAL_SLOTS - 1) as f32)
+            / PAGINATION_TOTAL_SLOTS as f32)
+            .max(18.0);
+        let slot_h = (self.rect.height() - PAGINATION_SLOT_PAD * 2.0).max(18.0);
+        let x =
+            self.rect.origin.x + PAGINATION_SLOT_PAD + idx as f32 * (slot_w + PAGINATION_SLOT_GAP);
+        Rect::new(x, self.rect.origin.y + PAGINATION_SLOT_PAD, slot_w, slot_h)
+    }
+
+    /// 判断数字分页栏第 `idx` 个槽位是否可见（当 `total_pages <= 7` 时隐藏多余空槽位）。
+    #[must_use]
+    pub const fn is_slot_visible(&self, idx: usize) -> bool {
+        if idx == 0 || idx + 1 == PAGINATION_TOTAL_SLOTS {
+            true
+        } else if idx < PAGINATION_TOTAL_SLOTS {
+            idx - 1 < self.total_pages || self.total_pages > MAX_PAGE_SLOTS
+        } else {
+            false
+        }
+    }
 }
 
 /// 上一页按钮的确定性子节点 ID。
@@ -216,26 +250,16 @@ fn emit_number_pager(
         desc.z,
     ));
 
-    let total_slots = MAX_PAGE_SLOTS + 2;
-    // WinUI `PagerControl` 的页码面板 `StackLayout.Spacing = 5`。
-    let gap = 5.0;
-    let pad = 4.0;
-    let slot_w = ((desc.rect.width() - pad * 2.0 - gap * (total_slots - 1) as f32)
-        / total_slots as f32)
-        .max(18.0);
-    let slot_h = (desc.rect.height() - pad * 2.0).max(18.0);
+    let total_slots = PAGINATION_TOTAL_SLOTS;
     let slots = desc.visible_slots();
 
     for idx in 0..total_slots {
-        let x = desc.rect.origin.x + pad + idx as f32 * (slot_w + gap);
-        let r = Rect::new(x, desc.rect.origin.y + pad, slot_w, slot_h);
-        let (active, visible) = if idx == 0 || idx == total_slots - 1 {
-            (false, true)
+        let r = desc.slot_rect(idx);
+        let visible = desc.is_slot_visible(idx);
+        let active = if idx == 0 || idx == total_slots - 1 {
+            false
         } else {
-            let page_opt = slots[idx - 1];
-            let is_cur = page_opt == Some(desc.current_page);
-            let is_vis = idx - 1 < desc.total_pages || desc.total_pages > MAX_PAGE_SLOTS;
-            (is_cur, is_vis)
+            slots[idx - 1] == Some(desc.current_page)
         };
         // `PagerControl` 的页码按钮是透明底，选中态只靠底部的 2px 强调色下划线表达。
         let fill = if hovered {
@@ -304,8 +328,7 @@ fn emit_number_pager(
 
     if !state.disabled {
         for idx in 0..total_slots {
-            let x = desc.rect.origin.x + pad + idx as f32 * (slot_w + gap);
-            let r = Rect::new(x, desc.rect.origin.y + pad, slot_w, slot_h);
+            let r = desc.slot_rect(idx);
             if idx == 0 {
                 let key = pagination_prev_node(node);
                 out.with_sub_control(
@@ -325,8 +348,7 @@ fn emit_number_pager(
                     true,
                 );
             } else if let Some(page) = slots[idx - 1] {
-                let is_vis = idx - 1 < desc.total_pages || desc.total_pages > MAX_PAGE_SLOTS;
-                if is_vis {
+                if desc.is_slot_visible(idx) {
                     let key = pagination_page_node(node, page);
                     out.with_sub_control(
                         key,
@@ -495,5 +517,19 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "{counts:?}"
         );
+    }
+
+    #[test]
+    fn slot_geometry_uses_unified_gap_and_hides_unused_slots_when_total_under_seven() {
+        let desc = PaginationDesc::new(Rect::new(0.0, 0.0, 320.0, 36.0), 3, 2);
+        let r0 = desc.slot_rect(0);
+        let r1 = desc.slot_rect(1);
+        assert!(((r1.origin.x - r0.max().x) - PAGINATION_SLOT_GAP).abs() < 1e-4);
+        assert!(desc.is_slot_visible(0));
+        assert!(desc.is_slot_visible(1));
+        assert!(desc.is_slot_visible(3));
+        assert!(!desc.is_slot_visible(4));
+        assert!(!desc.is_slot_visible(7));
+        assert!(desc.is_slot_visible(PAGINATION_TOTAL_SLOTS - 1));
     }
 }

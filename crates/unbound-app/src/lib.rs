@@ -5781,6 +5781,45 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
+    /// 声明式分段选择控件快捷方式。
+    #[track_caller]
+    pub fn segmented(&mut self, key: u64, desc: unbound_widgets::SegmentedDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式 Action 绑定分段选择控件快捷方式。
+    ///
+    /// 为分段控件的每个可用槽位预绑定派生 Action；禁用槽位跳过绑定并清理残留 Action，
+    /// 点击禁用槽位不会触发任何状态变更。
+    #[track_caller]
+    pub fn segmented_action<A: Clone + Send + Sync + 'static>(
+        &mut self,
+        key: impl KeyDiscriminator,
+        desc: unbound_widgets::SegmentedDesc,
+        action_fn: impl Fn(usize) -> A + 'static,
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let slot_count = desc.count();
+        let disabled_mask = desc.disabled_mask;
+        let node = self.segmented(raw_key, desc);
+        let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
+        // `effective_key` 已包含当前 `KeyScope` 加盐，且 `SegmentedDesc::emit_laid_out`
+        // 直接以 `segmented_slot_node(effective_key, idx)` 注册子控件命中热区；
+        // 因此在根作用域下绑定 Action，避免 `bind_action` 再次叠加当前 `key_scope`。
+        self.unscoped(|ui| {
+            for idx in 0..slot_count {
+                let slot_key = unbound_widgets::segmented_slot_node(effective_key, idx);
+                let slot_disabled = idx < u64::BITS as usize && ((disabled_mask >> idx) & 1) == 1;
+                if slot_disabled {
+                    ui.widget_state.borrow_mut().remove_state::<A>(slot_key);
+                } else {
+                    ui.bind_action(slot_key, action_fn(idx));
+                }
+            }
+        });
+        node
+    }
+
     /// 声明式徽章快捷方式。
     #[track_caller]
     pub fn badge(&mut self, key: u64, desc: BadgeDesc) -> NodeId {
