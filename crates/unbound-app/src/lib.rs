@@ -14972,8 +14972,7 @@ impl<A: Application> AppRuntime<A> {
     /// 返回当前帧主标题栏的逻辑高度（未注册标题栏时返回 `0.0`）。
     #[must_use]
     pub fn active_title_bar_height(&self) -> f32 {
-        self.primary_title_bar_binding()
-            .map_or(0.0, |b| b.height)
+        self.primary_title_bar_binding().map_or(0.0, |b| b.height)
     }
 
     /// 应用实例本身，供测试与调试覆盖层检查。
@@ -27654,7 +27653,10 @@ mod tests {
                         TitleBarSlots::default().actions(|act| {
                             act.button(
                                 ui_key!("tb_action_btn"),
-                                unbound_widgets::ButtonDesc::new(unbound_math::Rect::ZERO, "Action"),
+                                unbound_widgets::ButtonDesc::new(
+                                    unbound_math::Rect::ZERO,
+                                    "Action",
+                                ),
                             );
                         }),
                     );
@@ -27674,7 +27676,10 @@ mod tests {
             Vec2::new(800.0, 600.0),
         );
         let _ = rt.frame(0.016);
-        assert_eq!(rt.active_title_bar_height(), unbound_widgets::TITLE_BAR_FUSED_HEIGHT);
+        assert_eq!(
+            rt.active_title_bar_height(),
+            unbound_widgets::TITLE_BAR_FUSED_HEIGHT
+        );
 
         let drag_pt = Vec2::new(300.0, 20.0);
         let _ = rt.pointer_move(drag_pt);

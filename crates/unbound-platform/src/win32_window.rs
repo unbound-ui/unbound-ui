@@ -1455,23 +1455,27 @@ pub(crate) mod win32 {
 
             let sys_menu = GetSystemMenu(hwnd, false);
             let (hmenu, owned_popup) = if !sys_menu.is_invalid() {
-                let menu_flag = |enabled: bool| {
-                    MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED }
-                };
+                let menu_flag =
+                    |enabled: bool| MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED };
                 let _ = EnableMenuItem(sys_menu, SC_RESTORE, menu_flag(is_zoomed));
                 let _ = EnableMenuItem(sys_menu, SC_MOVE, menu_flag(!is_zoomed));
                 let _ = EnableMenuItem(sys_menu, SC_SIZE, menu_flag(!is_zoomed && can_resize));
                 let _ = EnableMenuItem(sys_menu, SC_MINIMIZE, menu_flag(can_minimize));
-                let _ = EnableMenuItem(sys_menu, SC_MAXIMIZE, menu_flag(!is_zoomed && can_maximize));
+                let _ =
+                    EnableMenuItem(sys_menu, SC_MAXIMIZE, menu_flag(!is_zoomed && can_maximize));
                 (sys_menu, false)
             } else {
                 let Ok(popup) = CreatePopupMenu() else {
                     return;
                 };
-                let item_flags = |enabled: bool| {
-                    MF_STRING | if enabled { MF_ENABLED } else { MF_GRAYED }
-                };
-                let _ = AppendMenuW(popup, item_flags(is_zoomed), SC_RESTORE as usize, w!("&Restore"));
+                let item_flags =
+                    |enabled: bool| MF_STRING | if enabled { MF_ENABLED } else { MF_GRAYED };
+                let _ = AppendMenuW(
+                    popup,
+                    item_flags(is_zoomed),
+                    SC_RESTORE as usize,
+                    w!("&Restore"),
+                );
                 let _ = AppendMenuW(popup, item_flags(!is_zoomed), SC_MOVE as usize, w!("&Move"));
                 let _ = AppendMenuW(
                     popup,

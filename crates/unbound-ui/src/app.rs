@@ -249,11 +249,7 @@ impl TitleBarConfig {
     /// 解析标题栏生效逻辑像素高度（禁用时为 `0.0`）。
     #[must_use]
     pub fn resolved_height(&self) -> f32 {
-        if self.enabled {
-            self.height.px()
-        } else {
-            0.0
-        }
+        if self.enabled { self.height.px() } else { 0.0 }
     }
 
     /// 根据当前后景填充模式与窗口系统后景激活态解析标题栏是否保持透明。
@@ -556,11 +552,7 @@ impl TitleBarRegions {
 
     /// 按 [`TitleBarConfig`] 与启动画面状态计算标题栏各区域几何。
     #[must_use]
-    pub fn compute_for_config(
-        width: f32,
-        config: &TitleBarConfig,
-        splash_showing: bool,
-    ) -> Self {
+    pub fn compute_for_config(width: f32, config: &TitleBarConfig, splash_showing: bool) -> Self {
         Self::compute_with_buttons(
             width,
             config.height.px(),
@@ -790,11 +782,8 @@ impl<A: UnboundApp> RunnerHost<A> {
         } else {
             None
         };
-        self.frame_metrics.apply_caption_hit_contract(
-            max_rect,
-            self.ctx.scale,
-            self.ctx.scale,
-        );
+        self.frame_metrics
+            .apply_caption_hit_contract(max_rect, self.ctx.scale, self.ctx.scale);
     }
 
     fn spawn_splash_wake_timer(&mut self) {
@@ -903,11 +892,8 @@ impl<A: UnboundApp> RunnerHost<A> {
         splash_showing: bool,
         canvas: &mut UiCanvas<'_>,
     ) {
-        let regions = TitleBarRegions::compute_for_config(
-            ctx.viewport.size.x,
-            title_bar,
-            splash_showing,
-        );
+        let regions =
+            TitleBarRegions::compute_for_config(ctx.viewport.size.x, title_bar, splash_showing);
         let transparent = title_bar.resolve_transparent(ctx.backdrop_active);
         let chrome = TitleBarChrome::new(ctx.window_focused)
             .transparent_background(transparent)

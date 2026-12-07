@@ -1953,8 +1953,7 @@ mod tests {
         );
 
         let dark_chrome = TitleBarChrome::new(true).with_theme_lut(&dark_lut);
-        let dark_out =
-            dark_chrome.emit_laid_out(1, rect, ControlState::default(), &(), &mut font);
+        let dark_out = dark_chrome.emit_laid_out(1, rect, ControlState::default(), &(), &mut font);
         assert_eq!(
             dark_out.primitives[0].fill_token_or_uv,
             u32::from(Token::SURFACE.raw())
@@ -1997,8 +1996,8 @@ mod tests {
             .maximize("Expand window")
             .restore("Unmaximize window")
             .close("Dismiss window");
-        let button = WindowCaptionButton::new(WindowCaptionKind::Close, TITLE_BAR_HEIGHT)
-            .labels(labels);
+        let button =
+            WindowCaptionButton::new(WindowCaptionKind::Close, TITLE_BAR_HEIGHT).labels(labels);
 
         // 键盘 Enter / Space 激活应被消费；带 Alt 修饰的 Alt+Space 不得被吞掉。
         let mut state = ();
