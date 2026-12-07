@@ -27574,7 +27574,7 @@ mod tests {
                 _event: AppEvent,
                 _ctx: &mut AppContext,
             ) -> EventOutcome {
-                EventOutcome::IGNORED
+                EventOutcome::default()
             }
 
             fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
@@ -27642,7 +27642,7 @@ mod tests {
                 _event: AppEvent,
                 _ctx: &mut AppContext,
             ) -> EventOutcome {
-                EventOutcome::IGNORED
+                EventOutcome::default()
             }
 
             fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {

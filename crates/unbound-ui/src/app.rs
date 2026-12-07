@@ -1603,13 +1603,15 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 splash_showing,
                 &mut canvas,
             );
-            self.sync_frame_hit_metrics();
         }
 
         let primitives = canvas.primitives;
         let transforms = canvas.transforms;
         let clips = canvas.clips;
         let payloads = canvas.payloads;
+        if self.title_bar.enabled {
+            self.sync_frame_hit_metrics();
+        }
 
         // 批量上传新光栅化的字形到 GPU AtlasSet。
         self.upload_pending_glyphs();
