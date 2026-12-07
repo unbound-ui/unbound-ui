@@ -1694,7 +1694,7 @@ mod tests {
             Some("aA!@#_ ")
         );
 
-        // Ctrl+Z 撤销后，Ctrl+Shift+Z（大写 Z）应触发重做。
+        // Ctrl+Z 撤销整组连续插入后，Ctrl+Shift+Z（大写 Z）应触发重做。
         let _ = dispatch_platform_key_input(
             &mut rt,
             &PlatformKey::Character("z".into()),
@@ -1706,7 +1706,7 @@ mod tests {
             rt.state_store()
                 .get::<TextEditState>(TXT_KEY)
                 .map(TextEditState::text),
-            Some("aA!@#_")
+            Some("")
         );
         let ctrl_shift = AppModifiers {
             ctrl: true,
