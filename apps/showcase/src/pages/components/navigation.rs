@@ -1420,7 +1420,14 @@ fn render_step_bar_wizard(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) {
     } else {
         vec!["Info".to_owned(), "Config".to_owned(), "Done".to_owned()]
     };
-    let active_step = knob_index(ctx, 1).min(steps.len() - 1);
+    let active_step = ctx
+        .state
+        .sandbox
+        .selected_indices
+        .get(&(id as u8))
+        .copied()
+        .map_or_else(|| knob_index(ctx, 1), |i| i % steps.len())
+        .min(steps.len() - 1);
     let step_name = steps[active_step].as_str();
     let status = format!("Step {} / {} · {step_name}", active_step + 1, steps.len());
     let (stage, node, state) = begin_stage(ctx, id, Some(&status));

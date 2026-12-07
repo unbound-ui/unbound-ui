@@ -1,6 +1,7 @@
 //! `text_and_form` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use unbound_input::HitRegion;
 use unbound_math::{Rect, Vec2};
 use unbound_text::selection::merge_line_rects;
 use unbound_text::{TextSpan, TextStyle};
@@ -1663,6 +1664,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
         WidgetCatalogId::PropertyGrid => {
             let collapsed = ctx.knob_on(0);
             let disabled = ctx.knob_on(1);
+            let sel_row = ctx.state.sandbox.get_selected(id) % 4;
+            let visible_val = !ctx.state.sandbox.get_toggle(id);
             let mut state = ctx.canvas.control_state(node, disabled, false);
             if disabled {
                 state.phase = PointerPhase::Idle;
@@ -1677,10 +1680,14 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                         ))
                         .with_row(PropertyDesc::new("Position Y", PropertyValue::Number(64.0)))
                         .with_row(PropertyDesc::new("Scale", PropertyValue::Number(1.25)))
-                        .with_row(PropertyDesc::new("Visible", PropertyValue::Bool(true))),
+                        .with_row(PropertyDesc::new(
+                            "Visible",
+                            PropertyValue::Bool(visible_val),
+                        )),
                 ],
             );
             let mut pg_state = PropertyGridState::new();
+            pg_state.select(0, sel_row);
             if collapsed {
                 pg_state.toggle_section(0);
             }
@@ -1701,11 +1708,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 } else {
                     Token::TEXT_PRIMARY
                 };
+                let visible_str = if visible_val { "true" } else { "false" };
                 for (idx, (k, v)) in [
                     ("Position X", "120.0 px"),
                     ("Position Y", "64.0 px"),
                     ("Scale", "1.25 x"),
-                    ("Visible", "true"),
+                    ("Visible", visible_str),
                 ]
                 .iter()
                 .enumerate()
@@ -1713,6 +1721,16 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     let ry = stage.origin.y + 38.0 + idx as f32 * 26.0;
                     if ry + 16.0 > stage.max().y {
                         break;
+                    }
+                    let row_r = Rect::new(
+                        stage.origin.x + 8.0,
+                        ry - 4.0,
+                        (stage.size.x - 16.0).max(40.0),
+                        24.0,
+                    );
+                    if idx == sel_row {
+                        out.primitives
+                            .push(surface(row_r, 4.0, Token::PRIMARY_SOFT, desc.z + 1));
                     }
                     let row_k = ctx
                         .canvas
@@ -1724,7 +1742,11 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     );
                     push_glyphs(
                         &row_k,
-                        key_ink,
+                        if idx == sel_row && !disabled {
+                            Token::PRIMARY
+                        } else {
+                            key_ink
+                        },
                         desc.z + 2,
                         &mut out.primitives,
                         &mut out.payloads,
@@ -1736,6 +1758,8 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                         &mut out.primitives,
                         &mut out.payloads,
                     );
+                    out.sub_hits
+                        .push(HitRegion::new(ctx.part(10 + idx as u16), 0, 0, row_r));
                 }
             }
             out

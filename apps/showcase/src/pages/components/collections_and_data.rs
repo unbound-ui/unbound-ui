@@ -1897,12 +1897,25 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             })
         }
         WidgetCatalogId::ExcelColumnFilterTable => {
-            let sort_order = match ctx.knob(0).round().clamp(0.0, 2.0) as usize {
+            let sort_idx = ctx
+                .state
+                .sandbox
+                .selected_indices
+                .get(&(id as u8))
+                .copied()
+                .unwrap_or_else(|| ctx.knob(0).round().clamp(0.0, 2.0) as usize);
+            let sort_order = match sort_idx % 3 {
                 1 => 1_i8,
                 2 => -1_i8,
                 _ => 0_i8,
             };
-            let active_only = ctx.knob_on(1);
+            let active_only = ctx
+                .state
+                .sandbox
+                .toggles
+                .get(&(id as u8))
+                .copied()
+                .unwrap_or_else(|| ctx.knob_on(1));
             let mut rows: Vec<Vec<String>> = [
                 ["Auth Gateway", "us-west-2", "18.4k/s", "Active"],
                 ["Billing Core", "eu-central", "6.2k/s", "Active"],
