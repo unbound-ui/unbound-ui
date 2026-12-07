@@ -410,6 +410,14 @@ impl ImageDesc {
         self
     }
 
+    /// 同时设置水平与垂直镜像翻转。
+    #[must_use]
+    pub fn with_flip(mut self, flip_x: bool, flip_y: bool) -> Self {
+        self.flip_x = flip_x;
+        self.flip_y = flip_y;
+        self
+    }
+
     /// 设置整体不透明度（范围 `0.0..=1.0`）。
     #[must_use]
     pub fn with_opacity(mut self, opacity: f32) -> Self {
@@ -1030,5 +1038,24 @@ mod tests {
         assert!(out_rot.payloads[0].image_rotate_ccw90());
         assert_eq!(out_rot.payloads[0].p0, [0.0, 1.0]);
         assert_eq!(out_rot.payloads[0].p1, [1.0, 0.0]);
+    }
+
+    #[test]
+    fn image_with_flip_sets_both_axes_and_swaps_uv_bounds() {
+        let desc = ImageDesc::new(box_rect(), Vec2::new(100.0, 100.0), 4)
+            .with_fit(ObjectFit::Fill)
+            .with_flip(true, true);
+        assert!(desc.flip_x);
+        assert!(desc.flip_y);
+        let out = emit_image(10, &desc, ControlState::default());
+        assert_eq!(out.payloads[0].p0, [1.0, 1.0]);
+        assert_eq!(out.payloads[0].p1, [0.0, 0.0]);
+
+        let reset = desc.with_flip(false, true);
+        assert!(!reset.flip_x);
+        assert!(reset.flip_y);
+        let out_y = emit_image(11, &reset, ControlState::default());
+        assert_eq!(out_y.payloads[0].p0, [0.0, 1.0]);
+        assert_eq!(out_y.payloads[0].p1, [1.0, 0.0]);
     }
 }

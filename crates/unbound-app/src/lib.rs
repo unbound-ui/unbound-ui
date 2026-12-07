@@ -7133,6 +7133,117 @@ impl<'a> ViewBuilder<'a> {
         scroll_node
     }
 
+    /// 自定义外层布局与滚动条样式的固定行高虚拟列表容器。
+    ///
+    /// 以 O(1) 几何计算得出当前视口（含上下 `overscan` 行余量）的可见索引区间，
+    /// 仅对可见条目调用 `build_item`，前后不可见区域不构造任何子节点。
+    #[track_caller]
+    #[expect(clippy::too_many_arguments)]
+    pub fn virtual_list_fixed_with(
+        &mut self,
+        key: u64,
+        layout: RawNodeDesc,
+        list: &unbound_widgets::FixedVirtualList,
+        scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
+        scrollbar_style: unbound_widgets::ScrollBarStyle,
+        overscan: usize,
+        mut build_item: impl FnMut(&mut Self, usize, Rect),
+    ) -> NodeId {
+        let effective_key = self.scoped_key(key);
+        let viewport_rect = self
+            .widget_rect(effective_key)
+            .unwrap_or_else(|| self.viewport_rect());
+        let scroll_y = self
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::ScrollState>(effective_key)
+            .map_or(0.0, |st| st.offset().y)
+            .max(0.0);
+        let visible = list.visible_range(scroll_y, viewport_rect.height(), overscan);
+
+        let desc = layout.column().flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
+        let (_, scroll_node) = self.reconcile_node(key, desc, core::panic::Location::caller());
+        self.world.set_debug_meta_if_absent(
+            scroll_node,
+            NodeDebugMeta::new("FixedVirtualList").with_role_name("FixedVirtualList"),
+        );
+        self.declare_semantic(key, Role::List, "FixedVirtualList");
+
+        let parent_saved = core::mem::replace(&mut self.parent, scroll_node);
+        let total_height = list.total_height().max(viewport_rect.height());
+        let mut inner_desc = RawNodeDesc::container()
+            .width(Dim::percent(100.0))
+            .height(Dim::px(total_height));
+        inner_desc.flex_shrink = 0.0;
+        let content_key = mix_key(effective_key, 0x4656_4354);
+        let (_, content_node) =
+            self.reconcile_node(content_key, inner_desc, core::panic::Location::caller());
+
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node: scroll_node,
+            spec: WidgetSpec::ScrollScopeBegin {
+                scroll_key: effective_key,
+                content_node,
+                vertical: true,
+                scrollbar_visibility,
+                scrollbar_style,
+            },
+            z_base: self.z_base,
+        });
+
+        self.parent = content_node;
+        let prev_depth = self.depth;
+        self.depth = self.depth.saturating_add(1);
+        for idx in visible {
+            let item_rect = list.item_rect(idx, viewport_rect.width());
+            let item_key = mix_key(effective_key, idx as u64);
+            let item_desc = RawNodeDesc::container().column().absolute().bounds(
+                item_rect.origin.x,
+                item_rect.origin.y,
+                item_rect.width(),
+                item_rect.height(),
+            );
+            self.container(item_key, item_desc, |row_view| {
+                build_item(row_view, idx, item_rect);
+            });
+        }
+        self.depth = prev_depth;
+
+        self.pending.push(PendingWidget {
+            key: mix_key(effective_key, 0x4656_454E),
+            node: scroll_node,
+            spec: WidgetSpec::ScrollScopeEnd,
+            z_base: self.z_base,
+        });
+        self.parent = parent_saved;
+        scroll_node
+    }
+
+    /// 固定行高虚拟列表容器快捷方式（默认全宽高、自动滚动条与 `overscan = 2`）。
+    #[track_caller]
+    pub fn virtual_list_fixed(
+        &mut self,
+        key: u64,
+        list: &unbound_widgets::FixedVirtualList,
+        build_item: impl FnMut(&mut Self, usize, Rect),
+    ) -> NodeId {
+        let mut desc = RawNodeDesc::container()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0));
+        // 满高容器在纵向父容器里必须禁止收缩，否则同层还有其它满高兄弟时会被压扁。
+        desc.flex_shrink = 0.0;
+        self.virtual_list_fixed_with(
+            key,
+            desc,
+            list,
+            unbound_widgets::ScrollBarVisibility::Auto,
+            unbound_widgets::ScrollBarStyle::DEFAULT,
+            2,
+            build_item,
+        )
+    }
+
     /// 自定义子项构建闭包的多列虚拟瀑布流容器。
     ///
     /// 按最短列优先排布全部条目矩形，但仅对与当前视口（含上下 `overscan` 逻辑像素余量）
@@ -20942,6 +21053,99 @@ mod tests {
         let _ = rt.frame(0.0);
         assert_eq!(last_list_first.load(Ordering::SeqCst), 48);
         assert_eq!(list_calls.load(Ordering::SeqCst), 14);
+    }
+
+    #[test]
+    fn virtual_list_fixed_with_mounts_bounded_nodes_for_hundred_thousand_items() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use unbound_abi::Edges;
+        use unbound_widgets::{ButtonDesc, FixedVirtualList, ScrollBarStyle, ScrollBarVisibility};
+
+        struct FixedVirtApp {
+            list: FixedVirtualList,
+            calls: Arc<AtomicUsize>,
+            first_idx: Arc<AtomicUsize>,
+            last_idx: Arc<AtomicUsize>,
+        }
+        impl Application for FixedVirtApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), v: &mut ViewBuilder<'_>) {
+                self.calls.store(0, Ordering::SeqCst);
+                self.first_idx.store(usize::MAX, Ordering::SeqCst);
+                self.last_idx.store(0, Ordering::SeqCst);
+                let mut layout = RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::percent(100.0));
+                layout.flex_shrink = 0.0;
+                v.virtual_list_fixed_with(
+                    300,
+                    layout,
+                    &self.list,
+                    ScrollBarVisibility::Auto,
+                    ScrollBarStyle::DEFAULT,
+                    2,
+                    |row, idx, item_rect| {
+                        self.first_idx.fetch_min(idx, Ordering::SeqCst);
+                        self.last_idx.fetch_max(idx, Ordering::SeqCst);
+                        self.calls.fetch_add(1, Ordering::SeqCst);
+                        row.button(
+                            mix_key(3000, idx as u64),
+                            ButtonDesc::new(
+                                Rect::new(0.0, 0.0, item_rect.width(), item_rect.height()),
+                                "Row",
+                            ),
+                        );
+                    },
+                );
+            }
+        }
+
+        let list = FixedVirtualList::new(100_000, 36.0)
+            .with_gap(4.0)
+            .with_padding(Edges::all(8.0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let first_idx = Arc::new(AtomicUsize::new(usize::MAX));
+        let last_idx = Arc::new(AtomicUsize::new(0));
+        let app = FixedVirtApp {
+            list,
+            calls: Arc::clone(&calls),
+            first_idx: Arc::clone(&first_idx),
+            last_idx: Arc::clone(&last_idx),
+        };
+        let mut rt = AppRuntime::new(app, Vec2::new(400.0, 400.0));
+        let _ = rt.frame(0.0);
+        assert_eq!(first_idx.load(Ordering::SeqCst), 0);
+        assert_eq!(last_idx.load(Ordering::SeqCst), 11);
+        assert_eq!(calls.load(Ordering::SeqCst), 12);
+        assert!(
+            rt.world().len() <= 64,
+            "mounted node count should stay bounded, got {}",
+            rt.world().len()
+        );
+
+        let target_y = list.scroll_offset_for_index(50_000, 400.0);
+        let expected = list.visible_range(target_y, 400.0, 2);
+        rt.with_state::<unbound_widgets::ScrollState, _>(300, |st| {
+            let desc = unbound_widgets::ScrollViewDesc::new(
+                Rect::new(0.0, 0.0, 400.0, 400.0),
+                Vec2::new(400.0, list.total_height()),
+            );
+            st.jump_to(&desc, Vec2::new(0.0, target_y));
+        });
+        rt.invalidate();
+        let _ = rt.frame(0.0);
+        assert_eq!(first_idx.load(Ordering::SeqCst), expected.start);
+        assert_eq!(last_idx.load(Ordering::SeqCst), expected.end - 1);
+        assert_eq!(calls.load(Ordering::SeqCst), expected.len());
+        assert!(
+            rt.world().len() <= 64,
+            "mounted node count after scroll should stay bounded, got {}",
+            rt.world().len()
+        );
     }
 
     #[test]
