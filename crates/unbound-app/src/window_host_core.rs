@@ -33,8 +33,8 @@ use unbound_widgets::ContextKey;
 use crate::appearance::{AppearanceCaps, AppearanceDiff, AppearanceIntent, WindowAppearance};
 use crate::theme_driver::ThemeTransitionDriver;
 use crate::{
-    AppKey, AppRuntime, Application, Bc7GpuOp, ExternalTextureHandle, ExternalTextureOp,
-    Modifiers as AppModifiers, ThemeKind, TileAtlasOp, VideoSurfaceOp,
+    AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureHandle,
+    ExternalTextureOp, Modifiers as AppModifiers, ThemeKind, TileAtlasOp, VideoSurfaceOp,
 };
 
 // ============================================================================
@@ -118,6 +118,46 @@ pub(crate) fn translate_app_key(key: &PlatformKey) -> AppKey {
             .map_or(AppKey::Character('\0'), AppKey::Character),
         PlatformKey::Other(_) => AppKey::Character('\0'),
     }
+}
+
+/// 从平台按键事件提取应投递给 `AppEvent::Text` 的可打印文本。
+///
+/// 带 `Ctrl`、`Alt` 或 `Meta` 修饰、空串以及包含控制字符的输入一律返回 `None`；
+/// `Shift` 修饰予以保留以支持大写字母与上档符号（如 `!@#_`），并将命名空格键归一化为 `" "`。
+pub(crate) fn platform_key_text_input(key: &PlatformKey, modifiers: AppModifiers) -> Option<&str> {
+    if modifiers.ctrl || modifiers.alt || modifiers.meta {
+        return None;
+    }
+    match key {
+        PlatformKey::Character(text) if !text.is_empty() && !text.chars().any(char::is_control) => {
+            Some(text.as_str())
+        }
+        PlatformKey::Named(name) if matches!(name.as_str(), "Space" | " ") => Some(" "),
+        _ => None,
+    }
+}
+
+/// 将单次平台键盘事件投递至 [`AppRuntime`]，并在按键未被消费且非 IME 预编辑态时补发可打印文本。
+///
+/// 若 `key_with_repeat_consumed` 已被快捷键、DevTools 或内置控件（如 `AddressBar` / `PasswordBox`）
+/// 消费，则不再调用 `runtime.text`，确保每个字符在整条链路上恰好插入一次。
+pub(crate) fn dispatch_platform_key_input<A: Application>(
+    runtime: &mut AppRuntime<A>,
+    key: &PlatformKey,
+    pressed: bool,
+    modifiers: AppModifiers,
+    repeat: bool,
+) -> DirtyFlags {
+    let app_k = translate_app_key(key);
+    let (mut flags, consumed) = runtime.key_with_repeat_consumed(app_k, pressed, modifiers, repeat);
+    if pressed
+        && !consumed
+        && !runtime.ime_preedit_active()
+        && let Some(text) = platform_key_text_input(key, modifiers)
+    {
+        flags = flags.merge(runtime.text(text));
+    }
+    flags
 }
 
 /// 将平台鼠标按键映射为运行时的 [`PointerButton`]。
@@ -1257,8 +1297,9 @@ mod tests {
     use unbound_widgets::ContextKey;
 
     use super::{
-        SignalWaker, WindowThrottleLifecycle, translate_app_key, translate_modifiers,
-        translate_pointer_button, translate_tray_context_key,
+        AppModifiers, SignalWaker, WindowThrottleLifecycle, dispatch_platform_key_input,
+        platform_key_text_input, translate_app_key, translate_modifiers, translate_pointer_button,
+        translate_tray_context_key,
     };
     use crate::{
         AppContext, AppEvent, AppKey, AppRuntime, AppWaker, Application, DeferredRevealState,
@@ -1418,5 +1459,410 @@ mod tests {
         assert!(swapchain_dirty);
         assert!(residency.is_visible());
         assert_eq!(runtime.dirty(), DirtyFlags::ALL);
+    }
+
+    #[test]
+    fn platform_key_text_input_filters_modifiers_and_control_chars() {
+        let plain = AppModifiers::default();
+        let shift = AppModifiers {
+            shift: true,
+            ..AppModifiers::default()
+        };
+        let ctrl = AppModifiers {
+            ctrl: true,
+            ..AppModifiers::default()
+        };
+        let alt = AppModifiers {
+            alt: true,
+            ..AppModifiers::default()
+        };
+        let meta = AppModifiers {
+            meta: true,
+            ..AppModifiers::default()
+        };
+
+        assert_eq!(
+            platform_key_text_input(&PlatformKey::Character("a".to_owned()), plain),
+            Some("a")
+        );
+        assert_eq!(
+            platform_key_text_input(&PlatformKey::Character("A".to_owned()), shift),
+            Some("A")
+        );
+        for sym in ["!", "@", "#", "_"] {
+            assert_eq!(
+                platform_key_text_input(&PlatformKey::Character(sym.to_owned()), shift),
+                Some(sym)
+            );
+        }
+        assert_eq!(
+            platform_key_text_input(&PlatformKey::Named("Space".to_owned()), plain),
+            Some(" ")
+        );
+        assert_eq!(
+            platform_key_text_input(&PlatformKey::Character("a".to_owned()), ctrl),
+            None
+        );
+        assert_eq!(
+            platform_key_text_input(&PlatformKey::Character("a".to_owned()), alt),
+            None
+        );
+        assert_eq!(
+            platform_key_text_input(&PlatformKey::Character("a".to_owned()), meta),
+            None
+        );
+        assert_eq!(
+            platform_key_text_input(&PlatformKey::Character(String::new()), plain),
+            None
+        );
+        assert_eq!(
+            platform_key_text_input(&PlatformKey::Character("\n".to_owned()), plain),
+            None
+        );
+        assert_eq!(
+            platform_key_text_input(&PlatformKey::Named("Enter".to_owned()), plain),
+            None
+        );
+    }
+
+    #[test]
+    fn dispatch_platform_key_input_delivers_once_across_all_text_widgets() {
+        use unbound_widgets::{
+            AddressBarDesc, AddressBarState, NavigationViewDesc, NavigationViewState,
+            PasswordBoxDesc, PasswordBoxState, TextEditState, TextInputDesc,
+        };
+
+        const TXT_KEY: u64 = 5101;
+        const PWD_KEY: u64 = 5102;
+        const ADDR_KEY: u64 = 5103;
+        const NAV_KEY: u64 = 5104;
+
+        #[derive(Default)]
+        struct TextWidgetsApp;
+
+        #[derive(Default)]
+        struct TextWidgetsState {
+            consume_shortcut_k: bool,
+        }
+
+        impl Application for TextWidgetsApp {
+            type State = TextWidgetsState;
+
+            fn init(&mut self, _ctx: &mut crate::AppContext) -> Self::State {
+                TextWidgetsState::default()
+            }
+
+            fn reduce(
+                &mut self,
+                state: &mut Self::State,
+                event: crate::AppEvent,
+                _ctx: &mut crate::AppContext,
+            ) -> crate::EventOutcome {
+                if state.consume_shortcut_k
+                    && matches!(
+                        event,
+                        crate::AppEvent::Key {
+                            key: AppKey::Character('k'),
+                            pressed: true,
+                            ..
+                        }
+                    )
+                {
+                    return crate::EventOutcome::new(DirtyFlags::PAINT).stop();
+                }
+                crate::EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, view: &mut crate::ViewBuilder) {
+                view.column(5100, |col| {
+                    col.text_input(TXT_KEY, TextInputDesc::text(""));
+                    col.add(
+                        PWD_KEY,
+                        PasswordBoxDesc::new(unbound_math::Rect::new(0.0, 0.0, 200.0, 32.0)),
+                    );
+                    col.add(
+                        ADDR_KEY,
+                        AddressBarDesc::new(
+                            unbound_math::Rect::new(0.0, 0.0, 420.0, 34.0),
+                            vec!["Root".to_owned()],
+                        ),
+                    );
+                    col.add(
+                        NAV_KEY,
+                        NavigationViewDesc::new(
+                            unbound_math::Rect::new(0.0, 0.0, 600.0, 320.0),
+                            Vec::new(),
+                        ),
+                    );
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(TextWidgetsApp, Vec2::new(800.0, 600.0));
+        let _ = rt.frame(0.0);
+
+        let plain = AppModifiers::default();
+        let shift = AppModifiers {
+            shift: true,
+            ..AppModifiers::default()
+        };
+        let ctrl = AppModifiers {
+            ctrl: true,
+            ..AppModifiers::default()
+        };
+        let meta = AppModifiers {
+            meta: true,
+            ..AppModifiers::default()
+        };
+
+        // 1. TextInput：大小写、Shift 符号与空格各精确插入 1 次；抬起与修饰键不得插入。
+        rt.focus_node(Some(TXT_KEY));
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("a".into()),
+            true,
+            plain,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("a".into()),
+            false,
+            plain,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("A".into()),
+            true,
+            shift,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("!".into()),
+            true,
+            shift,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("@".into()),
+            true,
+            shift,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("#".into()),
+            true,
+            shift,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("_".into()),
+            true,
+            shift,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Named("Space".into()),
+            true,
+            plain,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("x".into()),
+            true,
+            ctrl,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("x".into()),
+            true,
+            meta,
+            false,
+        );
+        assert_eq!(
+            rt.state_store()
+                .get::<TextEditState>(TXT_KEY)
+                .map(TextEditState::text),
+            Some("aA!@#_ ")
+        );
+
+        // Ctrl+Z 撤销整组连续插入后，Ctrl+Shift+Z（大写 Z）应触发重做。
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("z".into()),
+            true,
+            ctrl,
+            false,
+        );
+        assert_eq!(
+            rt.state_store()
+                .get::<TextEditState>(TXT_KEY)
+                .map(TextEditState::text),
+            Some("")
+        );
+        let ctrl_shift = AppModifiers {
+            ctrl: true,
+            shift: true,
+            ..AppModifiers::default()
+        };
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("Z".into()),
+            true,
+            ctrl_shift,
+            false,
+        );
+        assert_eq!(
+            rt.state_store()
+                .get::<TextEditState>(TXT_KEY)
+                .map(TextEditState::text),
+            Some("aA!@#_ ")
+        );
+
+        // 应用层显式 Propagation::Stop 消费快捷键时，绝不得补发文本。
+        rt.state_mut().consume_shortcut_k = true;
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("k".into()),
+            true,
+            plain,
+            false,
+        );
+        assert_eq!(
+            rt.state_store()
+                .get::<TextEditState>(TXT_KEY)
+                .map(TextEditState::text),
+            Some("aA!@#_ ")
+        );
+        rt.state_mut().consume_shortcut_k = false;
+
+        // 2. PasswordBox：普通字符、Shift 符号与空格各精确插入 1 次（严防 KeyDown + Text 双重插入）。
+        rt.focus_node(Some(PWD_KEY));
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("p".into()),
+            true,
+            plain,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("W".into()),
+            true,
+            shift,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("!".into()),
+            true,
+            shift,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Named("Space".into()),
+            true,
+            plain,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("m".into()),
+            true,
+            meta,
+            false,
+        );
+        assert_eq!(
+            rt.state_store()
+                .get::<PasswordBoxState>(PWD_KEY)
+                .map(|st| st.text.as_str()),
+            Some("pW! ")
+        );
+
+        // 3. AddressBar（编辑态）：普通字符、Shift 符号与空格各精确插入 1 次（防重复插入）。
+        rt.focus_node(Some(ADDR_KEY));
+        rt.context()
+            .state_store_mut()
+            .entry::<AddressBarState>(ADDR_KEY)
+            .editing = true;
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("a".into()),
+            true,
+            plain,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("B".into()),
+            true,
+            shift,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("_".into()),
+            true,
+            shift,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Named("Space".into()),
+            true,
+            plain,
+            false,
+        );
+        assert_eq!(
+            rt.state_store()
+                .get::<AddressBarState>(ADDR_KEY)
+                .map(AddressBarState::current_edit_text),
+            Some("aB_ ")
+        );
+
+        // 4. NavigationView（搜索态）：普通字符、Shift 符号与空格各精确插入 1 次。
+        rt.focus_node(Some(NAV_KEY));
+        {
+            let mut store = rt.context().state_store_mut();
+            let nav_state = store.entry::<NavigationViewState>(NAV_KEY);
+            nav_state.search_focused = true;
+            nav_state.search_box.focused = true;
+        }
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("s".into()),
+            true,
+            plain,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Character("Q".into()),
+            true,
+            shift,
+            false,
+        );
+        let _ = dispatch_platform_key_input(
+            &mut rt,
+            &PlatformKey::Named("Space".into()),
+            true,
+            plain,
+            false,
+        );
+        assert_eq!(
+            rt.state_store()
+                .get::<NavigationViewState>(NAV_KEY)
+                .map(|st| st.search_box.query()),
+            Some("sQ ")
+        );
     }
 }

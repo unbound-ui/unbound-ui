@@ -45,9 +45,10 @@ use crate::theme_driver::{ThemeSnapshotKey, ThemeTransitionDriver, make_theme_sn
 use crate::tray_menu_host::{TrayCustomMenuHost, TrayCustomMenuPresentResult};
 use crate::window_host_core::{
     ExternalGpuSlotMap, SignalWaker, VulkanWaitStrategy, WindowAppearanceHost, WindowGpuOpsContext,
-    WindowThrottleLifecycle, register_all_viewport_passes, register_viewport_pass_factory,
-    resolve_composite_alpha, sync_os_scale, translate_app_key, translate_modifiers,
-    translate_pointer_button, translate_tray_context_key, window_instance_extensions,
+    WindowThrottleLifecycle, dispatch_platform_key_input, register_all_viewport_passes,
+    register_viewport_pass_factory, resolve_composite_alpha, sync_os_scale, translate_app_key,
+    translate_modifiers, translate_pointer_button, translate_tray_context_key,
+    window_instance_extensions,
 };
 use crate::window_runner::TrayMenuWindowSurface;
 use crate::{
@@ -5488,8 +5489,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 let pressed = key_state == ButtonState::Pressed;
                 let modifiers = translate_modifiers(ctx.modifiers);
                 ctx.pacer.note_activity(Instant::now());
-                ctx.runtime
-                    .key_with_repeat(app_k, pressed, modifiers, repeat);
+                let _ =
+                    dispatch_platform_key_input(&mut ctx.runtime, &key, pressed, modifiers, repeat);
                 if pressed && app_k == AppKey::Escape {
                     drag_finish_cancelled = Some(true);
                 }

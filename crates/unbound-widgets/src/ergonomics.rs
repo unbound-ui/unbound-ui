@@ -1456,10 +1456,22 @@ impl UiWidget for TextInputDesc {
                     KeyName::Named("End") => Some(TextInputEvent::End {
                         extend: chord.shift,
                     }),
-                    KeyName::Char('a') if chord.ctrl => Some(TextInputEvent::SelectAll),
-                    KeyName::Char('z') if chord.ctrl && !chord.shift => Some(TextInputEvent::Undo),
-                    KeyName::Char('z') if chord.ctrl && chord.shift => Some(TextInputEvent::Redo),
-                    KeyName::Char('y') if chord.ctrl => Some(TextInputEvent::Redo),
+                    KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
+                        Some(TextInputEvent::SelectAll)
+                    }
+                    KeyName::Char('z' | 'Z')
+                        if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
+                    {
+                        Some(TextInputEvent::Undo)
+                    }
+                    KeyName::Char('z' | 'Z')
+                        if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
+                    {
+                        Some(TextInputEvent::Redo)
+                    }
+                    KeyName::Char('y' | 'Y') if chord.ctrl && !chord.alt && !chord.meta => {
+                        Some(TextInputEvent::Redo)
+                    }
                     _ => None,
                 };
                 if let Some(input_ev) = ev {
@@ -2943,7 +2955,16 @@ impl UiWidget for AddressBarDesc {
         desc.rect = rect;
         match event {
             WidgetInputEvent::PointerDown { pos, .. } => state.handle_click(&desc, *pos),
-            WidgetInputEvent::KeyDown(chord) => state.handle_key(&desc, *chord),
+            WidgetInputEvent::KeyDown(chord) => {
+                // 普通可打印字符统一由 `WidgetInputEvent::TextInput` 插入（保留 Shift 大小写与符号），
+                // `KeyDown` 仅处理导航、编辑控制键与 Ctrl/Alt 快捷键，避免 `KeyChord` 归一化小写。
+                if matches!(chord.key, KeyName::Char(_)) && !chord.ctrl && !chord.alt && !chord.meta
+                {
+                    false
+                } else {
+                    state.handle_key(&desc, *chord)
+                }
+            }
             WidgetInputEvent::TextInput(text) => {
                 state
                     .handle_text_event(&desc, &TextInputEvent::Insert(text.clone()))

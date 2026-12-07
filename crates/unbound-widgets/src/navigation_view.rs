@@ -1385,6 +1385,7 @@ impl NavigationViewState {
                     self.search_box.focused = false;
                     return true;
                 }
+                "Space" => return false,
                 _ => {}
             }
         }

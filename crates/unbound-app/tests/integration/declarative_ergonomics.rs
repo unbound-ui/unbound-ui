@@ -702,3 +702,218 @@ fn ui_scale_and_os_scale_sync_viewport_immediately_and_keep_titlebar_buttons_in_
     assert!((rt.context().effective_scale() - 3.0).abs() < 1e-4);
     assert!((vp.x - 640.0).abs() < 0.5 && (vp.y - 360.0).abs() < 0.5);
 }
+
+#[test]
+fn ime_commit_notifies_unbound_app_so_sync_text_updates_immediately() {
+    const INPUT_KEY: u64 = 9101;
+
+    #[derive(Default)]
+    struct SyncTextApp;
+
+    struct SyncTextState {
+        synced: String,
+        ime_events: u32,
+        text_events_consumed: Vec<bool>,
+    }
+
+    impl Application for SyncTextApp {
+        type State = SyncTextState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            SyncTextState {
+                synced: String::new(),
+                ime_events: 0,
+                text_events_consumed: Vec::new(),
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Ime { .. } => {
+                    state.ime_events += 1;
+                }
+                AppEvent::Text { .. } => {
+                    state.text_events_consumed.push(ctx.is_widget_consumed());
+                }
+                _ => {}
+            }
+            if ctx.sync_text(INPUT_KEY, &mut state.synced) {
+                return EventOutcome::new(DirtyFlags::PAINT);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(9100, |col| {
+                col.text_input(INPUT_KEY, TextInputDesc::text(""));
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(SyncTextApp, Vec2::new(600.0, 400.0));
+    let _ = rt.frame(0.0);
+    rt.focus_node(Some(INPUT_KEY));
+
+    // 预编辑阶段仍由控件独占吸收，不触发应用层 AppEvent::Ime，也不提前污染已同步业务字段。
+    let _ = rt.ime(ImeUpdate {
+        enabled: true,
+        preedit: "pin".into(),
+        cursor_range: Some((3, 3)),
+        commit: None,
+        cancelled: false,
+    });
+    assert_eq!(rt.state().ime_events, 0);
+    assert!(rt.state().synced.is_empty());
+    assert!(rt.context().ime_preedit_active());
+
+    // 提交阶段控件内部文本更新后，未绑定 form_bindings 的应用层立即收到 AppEvent::Text 并通过 sync_text 同步。
+    let _ = rt.ime(ImeUpdate {
+        enabled: false,
+        preedit: String::new(),
+        cursor_range: None,
+        commit: Some("hello".into()),
+        cancelled: false,
+    });
+    assert_eq!(rt.state().ime_events, 0);
+    assert_eq!(rt.state().text_events_consumed, vec![true]);
+    assert_eq!(rt.state().synced, "hello");
+    assert_eq!(
+        rt.state_store()
+            .get::<TextEditState>(INPUT_KEY)
+            .map(TextEditState::text),
+        Some("hello")
+    );
+}
+
+#[test]
+fn app_context_is_focused_text_editable_covers_all_editable_controls_and_ime() {
+    use unbound_widgets::{
+        AddressBarDesc, AddressBarState, NavigationViewDesc, NavigationViewState, PasswordBoxDesc,
+        TextAreaState,
+    };
+
+    const BTN_K: u64 = 9201;
+    const EDIT_K: u64 = 9202;
+    const RO_K: u64 = 9203;
+    const PWD_K: u64 = 9204;
+    const ADDR_K: u64 = 9205;
+    const NAV_K: u64 = 9206;
+    const AREA_K: u64 = 9207;
+
+    #[derive(Default)]
+    struct EditableProbeApp;
+
+    impl Application for EditableProbeApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(9200, |col| {
+                col.button(BTN_K, ButtonDesc::label("Action"));
+                col.text_input(EDIT_K, TextInputDesc::text(""));
+                col.text_input(RO_K, TextInputDesc::text("readonly").read_only(true));
+                col.add(
+                    PWD_K,
+                    PasswordBoxDesc::new(unbound_math::Rect::new(0.0, 0.0, 200.0, 32.0)),
+                );
+                col.add(
+                    ADDR_K,
+                    AddressBarDesc::new(
+                        unbound_math::Rect::new(0.0, 0.0, 420.0, 34.0),
+                        vec!["Root".to_owned()],
+                    ),
+                );
+                col.add(
+                    NAV_K,
+                    NavigationViewDesc::new(
+                        unbound_math::Rect::new(0.0, 0.0, 600.0, 320.0),
+                        Vec::new(),
+                    ),
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(EditableProbeApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    // 无焦点与普通按钮均不可编辑。
+    assert!(!rt.context().is_focused_text_editable());
+    rt.focus_node(Some(BTN_K));
+    assert!(!rt.context().is_focused_text_editable());
+
+    // 可编辑 TextInput / PasswordBox / TextArea 均返回 true；只读 TextInput 返回 false。
+    rt.focus_node(Some(EDIT_K));
+    assert!(rt.context().is_focused_text_editable());
+
+    rt.focus_node(Some(RO_K));
+    assert!(!rt.context().is_focused_text_editable());
+
+    rt.focus_node(Some(PWD_K));
+    assert!(rt.context().is_focused_text_editable());
+
+    let _ = rt
+        .context()
+        .state_store_mut()
+        .entry::<TextAreaState>(AREA_K);
+    rt.focus_node(Some(AREA_K));
+    assert!(rt.context().is_focused_text_editable());
+
+    // AddressBar 仅在编辑态或内联搜索聚焦态返回 true。
+    rt.focus_node(Some(ADDR_K));
+    assert!(!rt.context().is_focused_text_editable());
+    rt.context()
+        .state_store_mut()
+        .entry::<AddressBarState>(ADDR_K)
+        .editing = true;
+    assert!(rt.context().is_focused_text_editable());
+    {
+        let mut store = rt.context().state_store_mut();
+        let st = store.entry::<AddressBarState>(ADDR_K);
+        st.editing = false;
+        st.search_focused = true;
+    }
+    assert!(rt.context().is_focused_text_editable());
+
+    // NavigationView 仅在搜索框聚焦态返回 true。
+    rt.focus_node(Some(NAV_K));
+    assert!(!rt.context().is_focused_text_editable());
+    rt.context()
+        .state_store_mut()
+        .entry::<NavigationViewState>(NAV_K)
+        .search_focused = true;
+    assert!(rt.context().is_focused_text_editable());
+
+    // TextInput 作用域或 IME 预编辑活跃时，即便无焦点也返回 true。
+    rt.focus_node(None);
+    assert!(!rt.context().is_focused_text_editable());
+
+    rt.set_key_context(Some("TextInput"));
+    assert!(rt.context().is_focused_text_editable());
+    rt.set_key_context(None);
+    assert!(!rt.context().is_focused_text_editable());
+
+    let _ = rt.ime(ImeUpdate {
+        enabled: true,
+        preedit: "abc".into(),
+        cursor_range: None,
+        commit: None,
+        cancelled: false,
+    });
+    assert!(rt.context().is_focused_text_editable());
+}
