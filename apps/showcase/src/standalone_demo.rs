@@ -594,7 +594,7 @@ pub struct StandaloneDemoApp {
     window_maximized: bool,
     backdrop: WindowBackdropMaterial,
     scene: Gallery,
-    labels: Labels,
+    labels: Option<Labels>,
     regions: Vec<HitRegion>,
     focus_order: Vec<u64>,
     semantics: Semantics,
@@ -655,7 +655,7 @@ impl StandaloneDemoApp {
             window_maximized: false,
             backdrop,
             scene: Gallery::new(),
-            labels: Labels::new(),
+            labels: Some(Labels::new()),
             regions: Vec::new(),
             focus_order: Vec::new(),
             semantics: Semantics::new(ROOT),
@@ -1146,13 +1146,14 @@ impl StandaloneDemoApp {
 
     fn rebuild_scene(&mut self, viewport: (f32, f32), view: &ViewBuilder<'_>) {
         self.last_viewport = viewport;
-        self.labels.set_raster_scale(self.effective_scale);
-        self.labels.begin_icon_frame();
+        let mut labels = self.labels.take().unwrap_or_else(Labels::new);
+        labels.set_raster_scale(self.effective_scale);
+        labels.begin_icon_frame();
         let pal = palette();
         let mut scene = Gallery::new();
         let mut canvas = Canvas::new(
             &mut scene,
-            &mut self.labels,
+            &mut labels,
             &pal,
             viewport,
             view.ctx.focused,
@@ -1202,6 +1203,7 @@ impl StandaloneDemoApp {
         }
 
         let output = canvas.finish();
+        self.labels = Some(labels);
         self.scene = scene;
         self.regions = output.regions;
         self.focus_order = output.focus_order;
@@ -2283,7 +2285,7 @@ impl Application for StandaloneDemoApp {
                 button,
                 ..
             } => {
-                if button == PointerButton::Primary {
+                if button == PointerButton::Left {
                     if target == Some(NODE_DOCK_SPLITTER) {
                         self.dragging_splitter = true;
                         self.update_splitter_from_x(pos.x);
@@ -2388,39 +2390,40 @@ impl Application for StandaloneDemoApp {
             .extend(self.node_spans.iter().map(|(k, v)| (*k, *v)));
         collector.semantics = self.semantics.clone();
 
-        let glyph_uploads = self.labels.cache.take_updates().into_iter().map(|update| {
-            let kind = match update.target {
-                unbound_text::AtlasTarget::Coverage => AtlasKind::R8,
-                unbound_text::AtlasTarget::Color => AtlasKind::Rgba8,
-            };
-            AtlasUpload {
-                kind,
-                layer: update.layer,
-                x: update.x,
-                y: update.y,
-                width: update.width,
-                height: update.height,
-                data: update.data,
-            }
-        });
-        let icon_uploads = self
-            .labels
-            .icon_atlas
-            .take_pending_uploads()
-            .into_iter()
-            .map(|upload| AtlasUpload {
-                kind: match upload.format {
-                    IconAtlasFormat::R8 => AtlasKind::R8,
-                    IconAtlasFormat::Rgba8 => AtlasKind::Rgba8,
-                },
-                layer: upload.layer,
-                x: upload.x,
-                y: upload.y,
-                width: upload.width,
-                height: upload.height,
-                data: upload.data,
+        if let Some(labels) = self.labels.as_mut() {
+            let glyph_uploads = labels.cache.take_updates().into_iter().map(|update| {
+                let kind = match update.target {
+                    unbound_text::AtlasTarget::Coverage => AtlasKind::R8,
+                    unbound_text::AtlasTarget::Color => AtlasKind::Rgba8,
+                };
+                AtlasUpload {
+                    kind,
+                    layer: update.layer,
+                    x: update.x,
+                    y: update.y,
+                    width: update.width,
+                    height: update.height,
+                    data: update.data,
+                }
             });
-        view.push_atlas_uploads(glyph_uploads.chain(icon_uploads));
+            let icon_uploads = labels
+                .icon_atlas
+                .take_pending_uploads()
+                .into_iter()
+                .map(|upload| AtlasUpload {
+                    kind: match upload.format {
+                        IconAtlasFormat::R8 => AtlasKind::R8,
+                        IconAtlasFormat::Rgba8 => AtlasKind::Rgba8,
+                    },
+                    layer: upload.layer,
+                    x: upload.x,
+                    y: upload.y,
+                    width: upload.width,
+                    height: upload.height,
+                    data: upload.data,
+                });
+            view.push_atlas_uploads(glyph_uploads.chain(icon_uploads));
+        }
     }
 }
 
@@ -2662,7 +2665,7 @@ mod tests {
         main_rt.dispatch(AppEvent::PointerDown {
             pos: Vec2::new(620.0, 300.0),
             target: Some(NODE_DOCK_SPLITTER),
-            button: PointerButton::Primary,
+            button: PointerButton::Left,
             click_count: 1,
         });
         main_rt.dispatch(AppEvent::Drag {
@@ -2673,7 +2676,7 @@ mod tests {
         main_rt.dispatch(AppEvent::PointerUp {
             pos: Vec2::new(760.0, 300.0),
             target: Some(NODE_DOCK_SPLITTER),
-            button: PointerButton::Primary,
+            button: PointerButton::Left,
         });
         assert!(main_rt.app().dock_split_ratio() > 0.55);
 
@@ -2727,7 +2730,7 @@ mod tests {
         rt.dispatch(AppEvent::PointerDown {
             pos: Vec2::new(220.0, 16.0),
             target: None,
-            button: PointerButton::Primary,
+            button: PointerButton::Left,
             click_count: 1,
         });
         rt.dispatch(click_event(NODE_TOGGLE_THEME));
