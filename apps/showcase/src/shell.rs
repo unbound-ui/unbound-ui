@@ -3811,7 +3811,6 @@ impl GalleryApp {
                     .theme
                     .cycle_three_state();
                 pages::settings::sync_theme_from_preference(&mut self.state);
-                self.state.bump();
             }
             Target::ZoomMenu => {
                 self.state.zoom_dropdown_open = !self.state.zoom_dropdown_open;
