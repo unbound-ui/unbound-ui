@@ -1666,6 +1666,13 @@ pub fn emit_canvas_tile_layer(
 
     let origin = bounds.origin;
     let dim_z = z_base.saturating_add(1);
+    // 瓦片图元紧密拼接：显式禁用 SDF 边缘抗锯齿（NO_AA），防止相邻瓦片在非整数屏幕边界处
+    // 因双侧半透明覆盖叠乘导致覆盖率跌至 ~0.75 并透出 1px 背景缝隙。
+    let tile_type_flags = GpuPrimitiveInstance::pack_type(
+        PrimType::Image,
+        BlendMode::Normal,
+        PrimFlags::with_sub(SubElement::Content, PrimFlags::NO_AA).bits(),
+    );
     for tile in tiles {
         let tex_slot = match tile.texture {
             CanvasTileTexture::External(handle) => {
@@ -1715,6 +1722,7 @@ pub fn emit_canvas_tile_layer(
             SubElement::Content,
             z_base,
         );
+        prim.prim_type_and_flags = tile_type_flags;
         prim.border_token_or_tex = tex_slot;
         prim.extra_payload_idx = payload_idx;
         prim.clip_idx = clip_idx;
@@ -2441,6 +2449,60 @@ mod tests {
         assert_eq!(output.primitives[0].prim_type(), PrimType::Image);
         assert_eq!(output.primitives[0].border_token_or_tex, 64);
         assert!(!output.payloads[0].image_has_halo_uv());
+        let (_, _, flags) =
+            GpuPrimitiveInstance::unpack_type(output.primitives[0].prim_type_and_flags);
+        assert_ne!(flags & PrimFlags::NO_AA.bits(), 0);
+    }
+
+    #[test]
+    fn canvas_tile_layer_sets_no_aa_flag_on_all_tile_image_primitives() {
+        let bounds = Rect::new(0.0, 0.0, 512.0, 512.0);
+        let tiles = vec![
+            CanvasTileDraw::external(
+                7,
+                Rect::new(12.37, 15.37, 87.68, 87.68),
+                [0.0, 0.0, 1.0, 1.0],
+            )
+            .with_halo_uv(true),
+            CanvasTileDraw::bindless_slot(
+                64,
+                Rect::new(100.05, 15.37, 87.68, 87.68),
+                [0.01, 0.01, 0.25, 0.25],
+            )
+            .with_halo_uv(true)
+            .with_stale_dim([0, 0, 0, 96]),
+        ];
+
+        let output = emit_canvas_tile_layer(bounds, &tiles, 20, true);
+        let image_prims: Vec<&GpuPrimitiveInstance> = output
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .collect();
+        assert_eq!(image_prims.len(), 2);
+        for prim in image_prims {
+            let (_, _, flags) = GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
+            assert_ne!(
+                flags & PrimFlags::NO_AA.bits(),
+                0,
+                "CanvasTileLayer image primitive must carry PrimFlags::NO_AA"
+            );
+        }
+
+        // 验证 emit_canvas_tile_layer_in_layer 透传时保留 NO_AA 标志位
+        let layered =
+            emit_canvas_tile_layer_in_layer(bounds, &tiles, 20, true, PassLayer::Canvas, [1, -2]);
+        let layered_images: Vec<&GpuPrimitiveInstance> = layered
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .collect();
+        assert_eq!(layered_images.len(), 2);
+        for prim in layered_images {
+            let (_, _, flags) = GpuPrimitiveInstance::unpack_type(prim.prim_type_and_flags);
+            assert_ne!(flags & PrimFlags::NO_AA.bits(), 0);
+            assert_eq!(prim.chunk_id, [1, -2]);
+        }
     }
 
     #[test]
