@@ -466,9 +466,13 @@ mod gateway_e2e {
         let cfg = ControlPlaneConfig::default()
             .with_app_name("facade-studio-e2e")
             .with_policy(ControlPlanePolicy::Enabled)
+            .with_http_loopback(true)
             .with_runtime_dir(dir.clone());
         let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
-        let addr = gw.addr().to_string();
+        let addr = gw
+            .tcp_addr()
+            .expect("http loopback listener enabled")
+            .to_string();
         let auth = format!("Bearer {}", gw.token().expect("token"));
 
         let app = TestFacadeApp::new();
