@@ -37,8 +37,8 @@ use crate::theme_driver::{ThemeTransitionDriver, make_theme_snapshot_key};
 use crate::tray_menu_host::{TrayCustomMenuHost, TrayCustomMenuPresentResult, TrayMenuRenderFrame};
 use crate::window_host_core::{
     ExternalGpuSlotMap, SignalWaker, VulkanWaitStrategy, WindowAppearanceHost, WindowGpuOpsContext,
-    WindowThrottleLifecycle, register_all_viewport_passes, register_viewport_pass_factory,
-    resolve_composite_alpha, sync_os_scale, translate_app_key, translate_modifiers,
+    WindowThrottleLifecycle, dispatch_platform_key_input, register_all_viewport_passes,
+    register_viewport_pass_factory, resolve_composite_alpha, sync_os_scale, translate_modifiers,
     translate_pointer_button, translate_tray_context_key, window_instance_extensions,
 };
 use crate::{
@@ -133,31 +133,23 @@ pub(crate) fn capture_runtime_offscreen_rgba<A: Application>(
 
 /// 判断当前运行时是否存在处于聚焦状态的文本输入控件或文本输入作用域。
 pub(crate) fn is_text_input_focused<A: Application>(runtime: &AppRuntime<A>) -> bool {
-    if runtime.key_context.as_deref() == Some("TextInput") {
+    if runtime.key_context.as_deref() == Some("TextInput") || runtime.ctx.is_focused_text_editable()
+    {
         return true;
     }
     let Some(focused_key) = runtime.focus.focused().or(runtime.ctx.focused) else {
         return false;
     };
     let store = runtime.widget_state.borrow();
-    if store
-        .get::<unbound_widgets::TextEditState>(focused_key)
-        .is_some()
-        || store
-            .get::<unbound_widgets::TextAreaState>(focused_key)
-            .is_some()
-        || store
-            .get::<unbound_widgets::PasswordBoxState>(focused_key)
-            .is_some()
-    {
-        return true;
-    }
     if let Some((_, widget)) = runtime.mounted_widgets.get(&focused_key) {
         let any = widget.as_any();
-        if any.is::<unbound_widgets::TextInputDesc>()
-            || any.is::<unbound_widgets::TextAreaDesc>()
-            || any.is::<unbound_widgets::PasswordBoxDesc>()
-        {
+        if let Some(desc) = any.downcast_ref::<unbound_widgets::TextInputDesc>() {
+            return !desc.read_only && !desc.disabled;
+        }
+        if let Some(desc) = any.downcast_ref::<unbound_widgets::PasswordBoxDesc>() {
+            return !desc.disabled;
+        }
+        if any.is::<unbound_widgets::TextAreaDesc>() {
             return true;
         }
         if any.is::<unbound_widgets::AddressBarDesc>() {
@@ -2474,12 +2466,16 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 repeat,
                 ..
             } => {
-                let app_k = translate_app_key(&key);
                 let pressed = input_state == ButtonState::Pressed;
                 let modifiers = translate_modifiers(self.modifiers);
                 state.pacer.note_activity(Instant::now());
-                self.runtime
-                    .key_with_repeat(app_k, pressed, modifiers, repeat);
+                let _ = dispatch_platform_key_input(
+                    &mut self.runtime,
+                    &key,
+                    pressed,
+                    modifiers,
+                    repeat,
+                );
             }
             PlatformEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers;

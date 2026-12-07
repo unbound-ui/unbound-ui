@@ -1379,6 +1379,12 @@ pub struct AppContext {
     overlay_rects: Rc<RefCell<Vec<Rect>>>,
     /// 当前帧已挂载的内置交互控件及其子热区归属键快照（供 `is_mounted_widget` 只读查询）。
     mounted_widget_keys: Rc<RefCell<FxHashSet<u64>>>,
+    /// 当前帧已挂载且处于可编辑态的内置文本输入控件键快照（供 `is_focused_text_editable` 查询）。
+    text_editable_widget_keys: Rc<RefCell<FxHashSet<u64>>>,
+    /// 当前帧已挂载但处于只读或禁用态的文本输入控件键快照（优先排除于可编辑判定之外）。
+    readonly_text_widget_keys: Rc<RefCell<FxHashSet<u64>>>,
+    /// 当前快捷键作用域是否为 `"TextInput"`（由 `AppRuntime::set_key_context` 同步）。
+    text_input_key_context: bool,
     /// 当前正在分发的事件是否已被框架内置挂载控件消费（仅在 `reduce` 回调期间有效）。
     widget_consumed: bool,
 }
@@ -1519,6 +1525,9 @@ impl AppContext {
             overlay_nodes: Rc::new(RefCell::new(FxHashSet::default())),
             overlay_rects: Rc::new(RefCell::new(Vec::new())),
             mounted_widget_keys: Rc::new(RefCell::new(FxHashSet::default())),
+            text_editable_widget_keys: Rc::new(RefCell::new(FxHashSet::default())),
+            readonly_text_widget_keys: Rc::new(RefCell::new(FxHashSet::default())),
+            text_input_key_context: false,
             widget_consumed: false,
         }
     }
@@ -3178,6 +3187,92 @@ impl AppContext {
     #[must_use]
     pub const fn ime_preedit_active(&self) -> bool {
         self.ime_preedit_active
+    }
+
+    /// 返回当前是否处于文本编辑态（IME 预编辑中、`TextInput` 作用域，或焦点位于可编辑内置文本控件）。
+    ///
+    /// 供宿主层与快捷键路由统一判断单键快捷键是否应向文本输入让路，覆盖 `TextInput`、
+    /// `TextArea`、`PasswordBox`、`SearchBox`、`AutoComplete`、`Combobox`、`CodeEditor`、
+    /// `PinInput`、`TagInput`、`AddressBar`（编辑/搜索态）、`NavigationView`（搜索态）、
+    /// `InlineEditableText`（编辑态）与 `HotkeyInput`（录制态）。
+    #[must_use]
+    pub fn is_focused_text_editable(&self) -> bool {
+        if self.ime_preedit_active || self.text_input_key_context {
+            return true;
+        }
+        let Some(focused_key) = self.focused else {
+            return false;
+        };
+        if self
+            .readonly_text_widget_keys
+            .borrow()
+            .contains(&focused_key)
+        {
+            return false;
+        }
+        if self
+            .text_editable_widget_keys
+            .borrow()
+            .contains(&focused_key)
+        {
+            return true;
+        }
+        let store = self.widget_state.borrow();
+        if store
+            .get::<unbound_widgets::TextEditState>(focused_key)
+            .is_some()
+            || store
+                .get::<unbound_widgets::TextAreaState>(focused_key)
+                .is_some()
+            || store
+                .get::<unbound_widgets::PasswordBoxState>(focused_key)
+                .is_some()
+            || store
+                .get::<unbound_widgets::SearchBoxState>(focused_key)
+                .is_some()
+            || store
+                .get::<unbound_widgets::AutoCompleteState>(focused_key)
+                .is_some()
+            || store
+                .get::<unbound_widgets::ComboboxState>(focused_key)
+                .is_some()
+            || store
+                .get::<unbound_widgets::CodeEditorState>(focused_key)
+                .is_some()
+            || store
+                .get::<unbound_widgets::PinInputState>(focused_key)
+                .is_some()
+            || store
+                .get::<unbound_widgets::TagInputState>(focused_key)
+                .is_some()
+        {
+            return true;
+        }
+        if store
+            .get::<unbound_widgets::AddressBarState>(focused_key)
+            .is_some_and(|st| st.editing || st.search_focused)
+        {
+            return true;
+        }
+        if store
+            .get::<unbound_widgets::NavigationViewState>(focused_key)
+            .is_some_and(|st| st.search_focused)
+        {
+            return true;
+        }
+        if store
+            .get::<unbound_widgets::InlineEditableTextState>(focused_key)
+            .is_some_and(unbound_widgets::InlineEditableTextState::is_editing)
+        {
+            return true;
+        }
+        if store
+            .get::<unbound_widgets::HotkeyInputState>(focused_key)
+            .is_some_and(|st| st.recording)
+        {
+            return true;
+        }
+        false
     }
 
     /// Returns physical screen geometry snapshots for all registered windows in this process.
@@ -11230,6 +11325,7 @@ impl<A: Application> AppRuntime<A> {
     /// 设置当前激活的快捷键作用域（`"TextInput"`、`"Modal"` 等）。
     pub fn set_key_context(&mut self, context: Option<&str>) {
         self.key_context = context.map(str::to_owned);
+        self.ctx.text_input_key_context = self.key_context.as_deref() == Some("TextInput");
         self.keymap.clear_pending();
     }
 
@@ -13431,13 +13527,33 @@ impl<A: Application> AppRuntime<A> {
         modifiers: Modifiers,
         repeat: bool,
     ) -> DirtyFlags {
-        let prev_repeat = core::mem::replace(&mut self.ctx.key_repeat, repeat);
-        let flags = self.key_inner(key, pressed, modifiers);
-        self.ctx.key_repeat = prev_repeat;
-        flags
+        self.key_with_repeat_consumed(key, pressed, modifiers, repeat)
+            .0
     }
 
-    fn key_inner(&mut self, key: AppKey, pressed: bool, modifiers: Modifiers) -> DirtyFlags {
+    /// 处理按键按下或释放，并返回 `(脏标记, 是否已被消费)`。
+    ///
+    /// 供桌面运行器判断按键是否已由快捷键、DevTools 或内置控件消费，
+    /// 避免在已消费按键之后重复投递 `AppEvent::Text`。
+    pub(crate) fn key_with_repeat_consumed(
+        &mut self,
+        key: AppKey,
+        pressed: bool,
+        modifiers: Modifiers,
+        repeat: bool,
+    ) -> (DirtyFlags, bool) {
+        let prev_repeat = core::mem::replace(&mut self.ctx.key_repeat, repeat);
+        let result = self.key_inner_with_consumed(key, pressed, modifiers);
+        self.ctx.key_repeat = prev_repeat;
+        result
+    }
+
+    fn key_inner_with_consumed(
+        &mut self,
+        key: AppKey,
+        pressed: bool,
+        modifiers: Modifiers,
+    ) -> (DirtyFlags, bool) {
         self.current_modifiers = modifiers;
         self.ctx.modifiers = modifiers;
         let mut flags = DirtyFlags::NONE;
@@ -13458,7 +13574,7 @@ impl<A: Application> AppRuntime<A> {
         if pressed && is_devtools_toggle && self.devtools_policy.allows_hotkeys() {
             // F12 / Ctrl+Shift+I / Meta+Alt+I 独占切换 UI DevTools，绝不触发 PerformanceMonitor 或传递给应用。
             self.toggle_inspector();
-            return DirtyFlags::PAINT;
+            return (DirtyFlags::PAINT, true);
         }
         let is_devtools_pick =
             ((modifiers.ctrl && modifiers.shift && !modifiers.alt && !modifiers.meta)
@@ -13467,21 +13583,26 @@ impl<A: Application> AppRuntime<A> {
         if pressed && is_devtools_pick && self.devtools_policy.allows_hotkeys() {
             // Ctrl+Shift+C / Meta+Shift+C 打开 DevTools 并切换 Pick Element 模式。
             self.toggle_devtools_pick();
-            return DirtyFlags::PAINT;
+            return (DirtyFlags::PAINT, true);
         }
         if pressed && no_mods && self.performance.handle_key(&key) {
             // PerformanceMonitor 仅响应自身 managed_hotkey（默认 F9），与 DevTools 彻底解耦。
             self.ctx.perf_monitor_visible = self.performance.is_overlay_visible();
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::PAINT;
-            return DirtyFlags::PAINT;
+            return (DirtyFlags::PAINT, true);
         }
         if let Some(devtools_flags) = self.handle_devtools_key(key, pressed, modifiers) {
-            return devtools_flags;
+            // DevTools 搜索框/样式过滤框聚焦时，未改变状态的普通字符键交由后续 `runtime.text` 投递文本。
+            let devtools_text_focused = self.inspector.enabled()
+                && (self.inspector.devtools().search_focused
+                    || self.inspector.devtools().style_filter_focused);
+            let consumed = devtools_flags != DirtyFlags::NONE || !devtools_text_focused;
+            return (devtools_flags, consumed);
         }
         if pressed && key == AppKey::Escape && self.auto_scroll.is_some() {
             self.exit_auto_scroll();
-            return DirtyFlags::PAINT;
+            return (DirtyFlags::PAINT, true);
         }
         if pressed && key == AppKey::Escape && self.drag_arbitrator.active().is_marquee_select() {
             let _ = self.cancel_marquee_select();
@@ -13542,7 +13663,7 @@ impl<A: Application> AppRuntime<A> {
                 flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
             self.mark(flags);
-            return flags;
+            return (flags, true);
         }
 
         if pressed {
@@ -13610,7 +13731,7 @@ impl<A: Application> AppRuntime<A> {
                 if !matches.is_empty() {
                     let flags = self.dispatch_shortcut_matches(matches).merge(flags);
                     self.mark(flags);
-                    return flags;
+                    return (flags, true);
                 }
             }
 
@@ -13623,7 +13744,7 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(action) = action {
                     let flags = self.dispatch(AppEvent::Shortcut { action }).merge(flags);
                     self.mark(flags);
-                    return flags;
+                    return (flags, true);
                 }
             }
         } else if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
@@ -13644,13 +13765,15 @@ impl<A: Application> AppRuntime<A> {
 
         let block_unfocused_key = self.window_content_overlay.blocks_unfocused_keys();
         if !dispatched_to_app && (!block_unfocused_key || focused_in_portal) {
-            flags = self
-                .dispatch(AppEvent::Key {
-                    key,
-                    pressed,
-                    modifiers,
-                })
-                .merge(flags);
+            let outcome = self.dispatch_outcome(AppEvent::Key {
+                key,
+                pressed,
+                modifiers,
+            });
+            flags = outcome.dirty.merge(flags);
+            if outcome.propagation == Propagation::Stop {
+                stopped = true;
+            }
         }
         if pressed {
             let next_focus = self.ctx.focused.filter(|_| self.ctx.focus_visible);
@@ -13663,7 +13786,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         self.mark(flags);
-        flags
+        (flags, stopped)
     }
 
     /// 处理文本输入。
@@ -15672,6 +15795,12 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub const fn ime_preedit_active(&self) -> bool {
         self.ctx.ime_preedit_active()
+    }
+
+    /// 返回当前是否处于文本编辑态（转发自 [`AppContext::is_focused_text_editable`]）。
+    #[must_use]
+    pub fn is_focused_text_editable(&self) -> bool {
+        self.ctx.is_focused_text_editable()
     }
 
     /// 向应用层派发 [`AppEvent::CloseRequested`]，由应用决定拦截或显式下发关闭命令。
@@ -21116,6 +21245,7 @@ impl<A: Application> AppRuntime<A> {
         let mut widget_dirty = DirtyFlags::NONE;
         let mut widget_consumed = false;
         let mut ime_absorbed = false;
+        let mut ime_commit_notify: Option<String> = None;
         match &event {
             AppEvent::PointerMove { pos, hovered } => {
                 // `TabsDesc` 在发射阶段已通过 `ctx.hovered` 与子热区键独立驱动悬停反馈，
@@ -21428,6 +21558,9 @@ impl<A: Application> AppRuntime<A> {
                                     widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                                 } else {
                                     widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                    if let Some(commit) = &update.commit {
+                                        ime_commit_notify = Some(commit.clone());
+                                    }
                                 }
                                 widget_consumed = true;
                                 ime_absorbed = true;
@@ -21441,7 +21574,15 @@ impl<A: Application> AppRuntime<A> {
 
         self.ctx.widget_consumed = widget_consumed;
         let mut outcome = if ime_absorbed {
-            EventOutcome::new(widget_dirty)
+            // 遵循 ADR-0011：已被控件消费的 `AppEvent::Ime` 不再转发给应用层，
+            // 但未绑定 `form_bindings` 的 IME 提交需以 `AppEvent::Text`（且 `is_widget_consumed() == true`）
+            // 通知应用层，使依赖 `ctx.sync_text` 的宿主能够与普通文本输入对称地即时同步。
+            if let Some(text) = ime_commit_notify {
+                self.app
+                    .reduce(&mut self.state, AppEvent::Text { text }, &mut self.ctx)
+            } else {
+                EventOutcome::new(widget_dirty)
+            }
         } else {
             self.app.reduce(&mut self.state, event, &mut self.ctx)
         };
@@ -21703,7 +21844,7 @@ impl<A: Application> AppRuntime<A> {
         *self.ctx.overlay_rects.borrow_mut() = rects;
     }
 
-    /// 同步当前帧已挂载的内置交互控件键集合（含子热区归属键）至 `self.ctx`。
+    /// 同步当前帧已挂载的内置交互控件键集合（含子热区归属键）与可编辑文本控件快照至 `self.ctx`。
     fn sync_mounted_widgets_context(&mut self) {
         let mut keys = self.ctx.mounted_widget_keys.borrow_mut();
         keys.clear();
@@ -21711,6 +21852,34 @@ impl<A: Application> AppRuntime<A> {
         for (&sub_key, &owner_key) in &self.hit_owners {
             if self.mounted_widgets.contains_key(&owner_key) {
                 keys.insert(sub_key);
+            }
+        }
+        drop(keys);
+
+        let mut editable = self.ctx.text_editable_widget_keys.borrow_mut();
+        let mut readonly = self.ctx.readonly_text_widget_keys.borrow_mut();
+        editable.clear();
+        readonly.clear();
+        for (&widget_key, (_, widget)) in &self.mounted_widgets {
+            let any = widget.as_any();
+            if let Some(desc) = any.downcast_ref::<unbound_widgets::TextInputDesc>() {
+                if desc.read_only || desc.disabled {
+                    readonly.insert(widget_key);
+                } else {
+                    editable.insert(widget_key);
+                }
+            } else if let Some(desc) = any.downcast_ref::<unbound_widgets::PasswordBoxDesc>() {
+                if desc.disabled {
+                    readonly.insert(widget_key);
+                } else {
+                    editable.insert(widget_key);
+                }
+            } else if any.is::<unbound_widgets::TextAreaDesc>()
+                || any.is::<unbound_widgets::AutoCompleteDesc>()
+                || any.is::<unbound_widgets::ComboboxDesc>()
+                || any.is::<unbound_widgets::CodeEditorDesc>()
+            {
+                editable.insert(widget_key);
             }
         }
     }

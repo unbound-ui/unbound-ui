@@ -219,7 +219,7 @@ impl PasswordBoxState {
                 self.toggle_reveal();
                 true
             }
-            KeyName::Char(c) if !chord.ctrl && !chord.alt => {
+            KeyName::Char(c) if !chord.ctrl && !chord.alt && !chord.meta && !c.is_control() => {
                 self.text.push(c);
                 true
             }

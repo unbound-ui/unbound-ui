@@ -1456,10 +1456,22 @@ impl UiWidget for TextInputDesc {
                     KeyName::Named("End") => Some(TextInputEvent::End {
                         extend: chord.shift,
                     }),
-                    KeyName::Char('a') if chord.ctrl => Some(TextInputEvent::SelectAll),
-                    KeyName::Char('z') if chord.ctrl && !chord.shift => Some(TextInputEvent::Undo),
-                    KeyName::Char('z') if chord.ctrl && chord.shift => Some(TextInputEvent::Redo),
-                    KeyName::Char('y') if chord.ctrl => Some(TextInputEvent::Redo),
+                    KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
+                        Some(TextInputEvent::SelectAll)
+                    }
+                    KeyName::Char('z' | 'Z')
+                        if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
+                    {
+                        Some(TextInputEvent::Undo)
+                    }
+                    KeyName::Char('z' | 'Z')
+                        if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
+                    {
+                        Some(TextInputEvent::Redo)
+                    }
+                    KeyName::Char('y' | 'Y') if chord.ctrl && !chord.alt && !chord.meta => {
+                        Some(TextInputEvent::Redo)
+                    }
                     _ => None,
                 };
                 if let Some(input_ev) = ev {
