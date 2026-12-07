@@ -188,6 +188,10 @@ pub struct WindowContext<A: Application> {
     viewport_pass_factories: Vec<crate::window_runner::ViewportPassFactory>,
     /// 缓存最近一次同步到原生窗口的 IME 允许状态，仅在变化时下发平台调用。
     ime_allowed: Option<bool>,
+    /// 缓存最近一次同步到原生窗口的 IME 物理光标区，用于去重与仲裁显式覆盖。
+    ime_cursor_sync: crate::window_runner::ImeCursorSyncState,
+    /// 本帧是否已处理应用层显式下发的 `WindowCommand::SetImeCursorArea`。
+    explicit_ime_area_set: bool,
 }
 
 impl<A: Application> WindowContext<A> {
@@ -265,6 +269,8 @@ impl<A: Application> WindowContext<A> {
             first_frame_presented: false,
             viewport_pass_factories: Vec::new(),
             ime_allowed: None,
+            ime_cursor_sync: crate::window_runner::ImeCursorSyncState::new(),
+            explicit_ime_area_set: false,
         }
     }
 
@@ -4291,6 +4297,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
                             unbound_platform::PhysicalPosition::new(x, y),
                             unbound_platform::PhysicalSize::new(width, height),
                         );
+                        ctx.ime_cursor_sync.record_explicit((x, y, width, height));
+                        ctx.explicit_ime_area_set = true;
                     }
                     WindowCommand::SetVisible(visible) => {
                         explicit_visible = Some(visible);
@@ -6316,12 +6324,23 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         if self.should_exit_windowless_now() {
             return Flow::Exit;
         }
-        // 每帧渲染后同步 IME 门控：仅在文本输入焦点态变化时调用平台层，避免非输入态吞吃单键热键。
+        // 每帧渲染后同步 IME 门控与聚焦文本控件光标区域：仅在状态或物理像素区域变化时调用平台层。
         if let Some(ctx) = self.registry.get_mut(id) {
             let ime_needed = crate::window_runner::is_text_input_focused(&ctx.runtime);
             if ctx.ime_allowed != Some(ime_needed) {
                 ctx.ime_allowed = Some(ime_needed);
                 window.set_ime_allowed(ime_needed);
+            }
+            let computed_area = crate::window_runner::focused_ime_cursor_area(&ctx.runtime);
+            let explicit_override = std::mem::take(&mut ctx.explicit_ime_area_set);
+            if let Some((x, y, width, height)) = ctx
+                .ime_cursor_sync
+                .resolve_auto_update(computed_area, explicit_override)
+            {
+                window.set_ime_cursor_area(
+                    unbound_platform::PhysicalPosition::new(x, y),
+                    unbound_platform::PhysicalSize::new(width, height),
+                );
             }
         }
         self.sync_devtools_coordination();

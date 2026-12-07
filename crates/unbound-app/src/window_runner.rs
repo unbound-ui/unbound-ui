@@ -173,6 +173,95 @@ pub(crate) fn is_text_input_focused<A: Application>(runtime: &AppRuntime<A>) -> 
     false
 }
 
+/// 将逻辑像素矩形按 `effective_scale` 安全换算为物理像素 IME 光标区域 `(x, y, width, height)`。
+///
+/// 对非有限数值或非正缩放系数返回 `None`；负宽高会被钳制为 `0` 后再保证至少为 `1` 物理像素。
+fn scale_logical_rect_to_physical_ime_area(
+    rect: unbound_math::Rect,
+    scale: f32,
+) -> Option<(i32, i32, u32, u32)> {
+    if !scale.is_finite()
+        || scale <= 0.0
+        || !rect.origin.x.is_finite()
+        || !rect.origin.y.is_finite()
+        || !rect.size.x.is_finite()
+        || !rect.size.y.is_finite()
+    {
+        return None;
+    }
+    let scaled_x = (f64::from(rect.origin.x) * f64::from(scale)).round();
+    let scaled_y = (f64::from(rect.origin.y) * f64::from(scale)).round();
+    let scaled_w = (f64::from(rect.size.x.max(0.0)) * f64::from(scale)).round();
+    let scaled_h = (f64::from(rect.size.y.max(0.0)) * f64::from(scale)).round();
+    if !scaled_x.is_finite()
+        || !scaled_y.is_finite()
+        || !scaled_w.is_finite()
+        || !scaled_h.is_finite()
+    {
+        return None;
+    }
+    let x = scaled_x.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+    let y = scaled_y.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+    let width = (scaled_w.clamp(0.0, f64::from(u32::MAX)) as u32).max(1);
+    let height = (scaled_h.clamp(0.0, f64::from(u32::MAX)) as u32).max(1);
+    Some((x, y, width, height))
+}
+
+/// 计算当前聚焦文本输入控件对应的物理像素 IME 光标区域 `(x, y, width, height)`。
+///
+/// 未聚焦于文本输入控件、聚焦键无对应控件矩形或矩形/缩放系数非有限时返回 `None`；
+/// 有效矩形按 `effective_scale()` 换算为物理像素，并将宽高安全钳制为至少 `1`。
+pub(crate) fn focused_ime_cursor_area<A: Application>(
+    runtime: &AppRuntime<A>,
+) -> Option<(i32, i32, u32, u32)> {
+    if !is_text_input_focused(runtime) {
+        return None;
+    }
+    let focused_key = runtime.focus.focused().or(runtime.ctx.focused)?;
+    let rect = runtime.widget_rect(focused_key)?;
+    scale_logical_rect_to_physical_ime_area(rect, runtime.ctx.effective_scale())
+}
+
+/// 窗口级 IME 光标区域自动同步去重与显式覆盖仲裁状态。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ImeCursorSyncState {
+    last_area: Option<(i32, i32, u32, u32)>,
+}
+
+impl ImeCursorSyncState {
+    /// 创建初始未同步状态。
+    #[must_use]
+    pub(crate) const fn new() -> Self {
+        Self { last_area: None }
+    }
+
+    /// 记录应用层本帧通过 `WindowCommand::SetImeCursorArea` 显式下发的物理光标区。
+    pub(crate) fn record_explicit(&mut self, area: (i32, i32, u32, u32)) {
+        self.last_area = Some(area);
+    }
+
+    /// 裁决本帧是否需要向平台层下发自动计算的 IME 光标区域。
+    ///
+    /// - 若本帧应用层已显式覆盖，更新缓存并返回 `None`，避免覆盖应用层精确光标位置；
+    /// - 若与上次同步区域相同，返回 `None` 去重；
+    /// - 失去文本焦点（`None`）时清空缓存，确保下次重新聚焦同一控件时再次下发。
+    pub(crate) fn resolve_auto_update(
+        &mut self,
+        computed: Option<(i32, i32, u32, u32)>,
+        explicit_override_this_frame: bool,
+    ) -> Option<(i32, i32, u32, u32)> {
+        if explicit_override_this_frame {
+            self.last_area = computed;
+            return None;
+        }
+        if computed == self.last_area {
+            return None;
+        }
+        self.last_area = computed;
+        computed
+    }
+}
+
 /// 预热隐藏托盘菜单原生窗的独立 Vulkan 呈现态（共享主窗口 `Gpu`，隐藏态 0 FPS 绝不渲染）。
 pub(crate) struct TrayMenuWindowSurface {
     surface: Surface,
@@ -426,6 +515,10 @@ pub struct WindowedRunner<A: Application> {
     viewport_pass_factories: Vec<ViewportPassFactory>,
     /// 缓存最近一次同步到原生窗口的 IME 允许状态，仅在变化时下发平台调用。
     ime_allowed: Option<bool>,
+    /// 缓存最近一次同步到原生窗口的 IME 物理光标区，用于去重与仲裁显式覆盖。
+    ime_cursor_sync: ImeCursorSyncState,
+    /// 本帧是否已处理应用层显式下发的 `WindowCommand::SetImeCursorArea`。
+    explicit_ime_area_set: bool,
     /// 控制面网关配置。
     #[cfg(feature = "control-plane")]
     control_config: ControlPlaneConfig,
@@ -552,6 +645,8 @@ impl<A: Application> WindowedRunner<A> {
             deferred_reveal: crate::DeferredRevealState::new(),
             viewport_pass_factories: Vec::new(),
             ime_allowed: None,
+            ime_cursor_sync: ImeCursorSyncState::new(),
+            explicit_ime_area_set: false,
             #[cfg(feature = "control-plane")]
             control_config: ControlPlaneConfig::default(),
             #[cfg(feature = "control-plane")]
@@ -1082,6 +1177,8 @@ impl<A: Application> WindowedRunner<A> {
                         unbound_platform::PhysicalPosition::new(x, y),
                         unbound_platform::PhysicalSize::new(width, height),
                     );
+                    self.ime_cursor_sync.record_explicit((x, y, width, height));
+                    self.explicit_ime_area_set = true;
                 }
                 crate::WindowCommand::SetVisible(visible) => {
                     explicit_visible = Some(visible);
@@ -2916,11 +3013,22 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             window.request_redraw();
         }
 
-        // 每帧渲染后同步 IME 门控：仅在文本输入焦点态变化时调用平台层，避免非输入态吞吃单键热键。
+        // 每帧渲染后同步 IME 门控与聚焦文本控件光标区域：仅在状态或物理像素区域变化时调用平台层。
         let ime_needed = is_text_input_focused(&self.runtime);
         if self.ime_allowed != Some(ime_needed) {
             self.ime_allowed = Some(ime_needed);
             window.set_ime_allowed(ime_needed);
+        }
+        let computed_area = focused_ime_cursor_area(&self.runtime);
+        let explicit_override = std::mem::take(&mut self.explicit_ime_area_set);
+        if let Some((x, y, width, height)) = self
+            .ime_cursor_sync
+            .resolve_auto_update(computed_area, explicit_override)
+        {
+            window.set_ime_cursor_area(
+                unbound_platform::PhysicalPosition::new(x, y),
+                unbound_platform::PhysicalSize::new(width, height),
+            );
         }
 
         Flow::Continue
@@ -3286,6 +3394,135 @@ mod tests {
 
         runner.runtime.focus_node(None);
         assert!(!is_text_input_focused(runner.runtime()));
+    }
+
+    #[test]
+    fn focused_ime_cursor_area_scales_text_widgets_and_rejects_non_text() {
+        let mut runner = WindowedRunner::new(DummyApp, &WindowConfig::default());
+        // 设置 1.5x 有效缩放比以验证物理像素换算。
+        runner
+            .runtime_mut()
+            .sync_physical_viewport(Vec2::new(1200.0, 900.0), 1.5);
+
+        // 未聚焦时返回 None。
+        assert_eq!(focused_ime_cursor_area(runner.runtime()), None);
+
+        // 聚焦 TextInputDesc：按 1.5x 缩放为 (15, 30, 300, 48)。
+        let input_rect = unbound_math::Rect::new(10.0, 20.0, 200.0, 32.0);
+        runner.runtime.mounted_widgets.insert(
+            201,
+            (
+                input_rect,
+                Arc::new(unbound_widgets::TextInputDesc::new(input_rect)),
+            ),
+        );
+        runner.runtime.focus_node(Some(201));
+        assert_eq!(
+            focused_ime_cursor_area(runner.runtime()),
+            Some((15, 30, 300, 48))
+        );
+
+        // 聚焦 TextArea（通过 TextAreaState + 布局矩形）：按 1.5x 缩放为 (45, 75, 450, 180)。
+        let area_rect = unbound_math::Rect::new(30.0, 50.0, 300.0, 120.0);
+        runner
+            .runtime
+            .widget_state
+            .borrow_mut()
+            .insert_state(202, unbound_widgets::TextAreaState::new());
+        runner.runtime.sub_widget_rects.insert(202, area_rect);
+        runner.runtime.focus_node(Some(202));
+        assert_eq!(
+            focused_ime_cursor_area(runner.runtime()),
+            Some((45, 75, 450, 180))
+        );
+
+        // 聚焦 PasswordBoxDesc：按 1.5x 缩放为 (60, 120, 270, 54)。
+        let pwd_rect = unbound_math::Rect::new(40.0, 80.0, 180.0, 36.0);
+        runner.runtime.mounted_widgets.insert(
+            203,
+            (
+                pwd_rect,
+                Arc::new(unbound_widgets::PasswordBoxDesc::new(pwd_rect)),
+            ),
+        );
+        runner.runtime.focus_node(Some(203));
+        assert_eq!(
+            focused_ime_cursor_area(runner.runtime()),
+            Some((60, 120, 270, 54))
+        );
+
+        // 聚焦非文本控件 ButtonDesc 返回 None。
+        let btn_rect = unbound_math::Rect::new(10.0, 10.0, 120.0, 32.0);
+        runner.runtime.mounted_widgets.insert(
+            204,
+            (
+                btn_rect,
+                Arc::new(unbound_widgets::ButtonDesc::new(btn_rect, "Submit")),
+            ),
+        );
+        runner.runtime.focus_node(Some(204));
+        assert_eq!(focused_ime_cursor_area(runner.runtime()), None);
+
+        // 退化负宽高与非有限数值安全钳制验证。
+        assert_eq!(
+            scale_logical_rect_to_physical_ime_area(
+                unbound_math::Rect::new(12.4, -4.6, -10.0, 0.0),
+                2.0,
+            ),
+            Some((25, -9, 1, 1))
+        );
+        assert_eq!(
+            scale_logical_rect_to_physical_ime_area(
+                unbound_math::Rect::new(f32::NAN, 10.0, 100.0, 20.0),
+                1.0,
+            ),
+            None
+        );
+        assert_eq!(
+            scale_logical_rect_to_physical_ime_area(input_rect, 0.0),
+            None
+        );
+    }
+
+    #[test]
+    fn ime_cursor_sync_state_dedups_tracks_changes_and_respects_explicit_override() {
+        let mut sync = ImeCursorSyncState::new();
+        let area_a = (20, 40, 200, 32);
+        let area_moved = (30, 60, 200, 32);
+        let area_dpi_scaled = (60, 120, 400, 64);
+
+        // 首次聚焦下发区域，同矩形后续帧自动去重。
+        assert_eq!(sync.resolve_auto_update(Some(area_a), false), Some(area_a));
+        assert_eq!(sync.resolve_auto_update(Some(area_a), false), None);
+
+        // 控件移动或 DPI 变化触发重新下发。
+        assert_eq!(
+            sync.resolve_auto_update(Some(area_moved), false),
+            Some(area_moved)
+        );
+        assert_eq!(
+            sync.resolve_auto_update(Some(area_dpi_scaled), false),
+            Some(area_dpi_scaled)
+        );
+
+        // 失去文本焦点清空缓存，再次聚焦同一位置时重新触发下发。
+        assert_eq!(sync.resolve_auto_update(None, false), None);
+        assert_eq!(
+            sync.resolve_auto_update(Some(area_dpi_scaled), false),
+            Some(area_dpi_scaled)
+        );
+
+        // 本帧应用层显式 SetImeCursorArea 覆盖时，绝不被自动计算覆盖，且同矩形下一帧也不回写覆盖。
+        let explicit_area = (128, 256, 2, 24);
+        sync.record_explicit(explicit_area);
+        assert_eq!(sync.resolve_auto_update(Some(area_a), true), None);
+        assert_eq!(sync.resolve_auto_update(Some(area_a), false), None);
+
+        // 后续控件移动后恢复自动追踪更新。
+        assert_eq!(
+            sync.resolve_auto_update(Some(area_moved), false),
+            Some(area_moved)
+        );
     }
 
     #[test]
