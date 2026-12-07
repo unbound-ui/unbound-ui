@@ -957,6 +957,12 @@ impl UiWidget for CheckboxDesc {
     }
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        if self.label.trim().is_empty() {
+            // 无标签纯勾选框按方框本身尺寸收缩，避免在窄列居中裁剪容器中被 120px 最小宽挤出可视区。
+            let w = self.box_size.max(self.rect.width());
+            let h = self.box_size.max(self.rect.height());
+            return Vec2::new(w, h);
+        }
         let measured = text_ctx.measure_line(&self.label, 14.0, 400);
         // WinUI：MinWidth 120、MinHeight 32、方框列 20 + 右边距 8。
         let w = (self.gap + measured.x + 8.0)
@@ -5597,5 +5603,23 @@ mod tests {
         );
         assert!(changed);
         assert_eq!(state.page, 2);
+    }
+
+    #[test]
+    fn empty_label_checkbox_uses_box_size_intrinsic_width() {
+        let mut text_ctx = TextCtx::noop();
+        let bare = CheckboxDesc::new(Rect::new(0.0, 0.0, 20.0, 20.0), "");
+        let bare_size = bare.intrinsic_size(&mut text_ctx);
+        assert!(
+            (bare_size.x - 20.0).abs() < 1e-3 && (bare_size.y - 20.0).abs() < 1e-3,
+            "empty-label checkbox must shrink to box_size (20x20), got {bare_size:?}"
+        );
+
+        let labeled = CheckboxDesc::new(Rect::new(0.0, 0.0, 20.0, 20.0), "Enable");
+        let labeled_size = labeled.intrinsic_size(&mut text_ctx);
+        assert!(
+            labeled_size.x >= crate::checkbox::CHECKBOX_MIN_WIDTH,
+            "labeled checkbox must retain CHECKBOX_MIN_WIDTH, got {labeled_size:?}"
+        );
     }
 }

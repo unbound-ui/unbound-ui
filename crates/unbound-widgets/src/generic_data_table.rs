@@ -744,7 +744,7 @@ impl GenericDataTableState {
                     self.scrollbar_drag = Some((pos.y, self.scroll_offset_y));
                     return true;
                 }
-                if let Some(next_y) = bar.page_offset_for_track_click(pos) {
+                if let Some(next_y) = bar.jump_offset_for_track_click(pos) {
                     self.scroll_offset_y = next_y;
                     return true;
                 }

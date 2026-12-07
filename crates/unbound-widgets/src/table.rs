@@ -393,8 +393,8 @@ impl TableState {
                     self.scroll.reveal_scrollbar();
                     return true;
                 }
-                if let Some(next_y) = bar.page_offset_for_track_click(pos) {
-                    self.scroll.scroll_to(&view, Vec2::new(0.0, next_y));
+                if let Some(next_y) = bar.jump_offset_for_track_click(pos) {
+                    self.scroll.jump_to(&view, Vec2::new(0.0, next_y));
                     return true;
                 }
                 false
@@ -1142,7 +1142,8 @@ mod tests {
         ));
         assert!(tall_state.scroll().target().y > 0.0);
 
-        let drag_start = thumb_hit.bounds.center();
+        let cur_thumb = tall_state.scrollbar_desc(&desc, 20).thumb_rect();
+        let drag_start = cur_thumb.center();
         assert!(tall_state.reduce_scrollbar_pointer(
             &desc,
             20,

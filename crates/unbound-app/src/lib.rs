@@ -4023,7 +4023,7 @@ pub enum WidgetSpec {
     ScrollScopeBegin {
         scroll_key: u64,
         content_node: NodeId,
-        vertical: bool,
+        axis: unbound_widgets::ScrollAxis,
         scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
         scrollbar_style: unbound_widgets::ScrollBarStyle,
         persistence: unbound_widgets::ScrollPersistence,
@@ -6734,7 +6734,12 @@ impl<'a> ViewBuilder<'a> {
             if let Some(wy) = wheel_y {
                 let delta_y = wy - last_wheel_y;
                 if delta_y.abs() > 0.01 {
-                    let s_desc = query_desc.scroll_desc(state.row_count());
+                    // 使用含独立分区分隔行在内的完整内容高度，防止拖拽滑块到底部时被错误截断。
+                    let full_content_h = state.content_height_with_row_height(desc.row_height);
+                    let s_desc = unbound_widgets::ScrollViewDesc::new(
+                        query_desc.rect,
+                        Vec2::new(query_desc.rect.size.x, full_content_h),
+                    );
                     let target_y = state.scroll_offset() + delta_y;
                     state.scroll.jump_to(&s_desc, Vec2::new(0.0, target_y));
                     let synced_y = state.scroll_offset();
@@ -7565,7 +7570,7 @@ impl<'a> ViewBuilder<'a> {
             spec: WidgetSpec::ScrollScopeBegin {
                 scroll_key: effective_key,
                 content_node,
-                vertical: true,
+                axis: unbound_widgets::ScrollAxis::Vertical,
                 scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
                 scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
@@ -7824,7 +7829,7 @@ impl<'a> ViewBuilder<'a> {
             spec: WidgetSpec::ScrollScopeBegin {
                 scroll_key: effective_key,
                 content_node,
-                vertical: true,
+                axis: unbound_widgets::ScrollAxis::Vertical,
                 scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
                 scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
@@ -9035,7 +9040,90 @@ impl<'a> ViewBuilder<'a> {
             spec: WidgetSpec::ScrollScopeBegin {
                 scroll_key: effective_key,
                 content_node,
-                vertical,
+                axis: if vertical {
+                    unbound_widgets::ScrollAxis::Vertical
+                } else {
+                    unbound_widgets::ScrollAxis::Horizontal
+                },
+                scrollbar_visibility,
+                scrollbar_style,
+                persistence,
+            },
+            z_base: self.z_base,
+        });
+        self.parent = content_node;
+        let prev_depth = self.depth;
+        self.depth = self.depth.saturating_add(1);
+        build(self);
+        self.depth = prev_depth;
+        self.pending.push(PendingWidget {
+            key: effective_key
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .wrapping_add(18),
+            node: scroll_node,
+            spec: WidgetSpec::ScrollScopeEnd,
+            z_base: self.z_base,
+        });
+        self.parent = parent_saved;
+        scroll_node
+    }
+
+    /// 声明式双轴自动叠加滚动视图容器（当内容在纵向或横向任一方向溢出时自动显示对应悬浮滚动条）。
+    #[track_caller]
+    pub fn scroll_view_both_with_visibility(
+        &mut self,
+        key: u64,
+        desc: RawNodeDesc,
+        scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
+        scrollbar_style: unbound_widgets::ScrollBarStyle,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.scroll_view_both_with_visibility_and_persistence(
+            key,
+            desc,
+            scrollbar_visibility,
+            scrollbar_style,
+            unbound_widgets::ScrollPersistence::Ephemeral,
+            build,
+        )
+    }
+
+    /// 使用完整滚动条样式与持久化策略声明双轴自动叠加滚动视图容器。
+    #[allow(clippy::too_many_arguments)]
+    #[track_caller]
+    pub fn scroll_view_both_with_visibility_and_persistence(
+        &mut self,
+        key: u64,
+        mut desc: RawNodeDesc,
+        scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
+        scrollbar_style: unbound_widgets::ScrollBarStyle,
+        persistence: unbound_widgets::ScrollPersistence,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        desc = desc
+            .column()
+            .flags(NodeFlags::CLIP | NodeFlags::SCROLL_X | NodeFlags::SCROLL_Y);
+        let (effective_key, scroll_node) =
+            self.reconcile_node(key, desc, core::panic::Location::caller());
+        self.world.set_debug_meta_if_absent(
+            scroll_node,
+            NodeDebugMeta::new("ScrollView").with_role_name("ScrollView"),
+        );
+        let parent_saved = core::mem::replace(&mut self.parent, scroll_node);
+        let mut inner_desc = RawNodeDesc::container().column();
+        inner_desc.flex_shrink = 0.0;
+        let content_key = effective_key
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(17);
+        let (_, content_node) =
+            self.reconcile_node(content_key, inner_desc, core::panic::Location::caller());
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node: scroll_node,
+            spec: WidgetSpec::ScrollScopeBegin {
+                scroll_key: effective_key,
+                content_node,
+                axis: unbound_widgets::ScrollAxis::Both,
                 scrollbar_visibility,
                 scrollbar_style,
                 persistence,
@@ -9740,7 +9828,7 @@ impl<'a> ViewBuilder<'a> {
                         spec: WidgetSpec::ScrollScopeBegin {
                             scroll_key: effective_scroll_key,
                             content_node,
-                            vertical: true,
+                            axis: unbound_widgets::ScrollAxis::Vertical,
                             scrollbar_visibility: unbound_widgets::ScrollBarVisibility::Auto,
                             scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
                             persistence: unbound_widgets::ScrollPersistence::Ephemeral,
@@ -19516,7 +19604,7 @@ impl<A: Application> AppRuntime<A> {
                 WidgetSpec::ScrollScopeBegin {
                     scroll_key,
                     content_node,
-                    vertical,
+                    axis,
                     scrollbar_visibility,
                     scrollbar_style,
                     persistence,
@@ -19527,11 +19615,7 @@ impl<A: Application> AppRuntime<A> {
                         .map(|n| n.world_rect.size)
                         .unwrap_or(rect.size);
                     let mut scroll_desc = unbound_widgets::ScrollViewDesc::new(rect, content_size);
-                    scroll_desc.axis = if *vertical {
-                        unbound_widgets::ScrollAxis::Vertical
-                    } else {
-                        unbound_widgets::ScrollAxis::Horizontal
-                    };
+                    scroll_desc.axis = *axis;
                     scroll_desc.z = entry.z_base.saturating_add(740);
                     scroll_desc.scrollbar_visibility = *scrollbar_visibility;
                     scroll_desc.scrollbar_style = *scrollbar_style;
@@ -19554,20 +19638,29 @@ impl<A: Application> AppRuntime<A> {
                     } else {
                         unbound_widgets::scroll::SCROLL_LAYER
                     };
-                    let sv_area = if *vertical {
-                        unbound_widgets::ScrollableArea::vertical(
+                    let sv_area = match *axis {
+                        unbound_widgets::ScrollAxis::Vertical => {
+                            unbound_widgets::ScrollableArea::vertical(
+                                *scroll_key,
+                                rect,
+                                content_size.y,
+                                persistence.clone(),
+                            )
+                        }
+                        unbound_widgets::ScrollAxis::Horizontal => {
+                            unbound_widgets::ScrollableArea::horizontal(
+                                *scroll_key,
+                                rect,
+                                content_size.x,
+                                persistence.clone(),
+                            )
+                        }
+                        unbound_widgets::ScrollAxis::Both => unbound_widgets::ScrollableArea::both(
                             *scroll_key,
                             rect,
-                            content_size.y,
+                            content_size,
                             persistence.clone(),
-                        )
-                    } else {
-                        unbound_widgets::ScrollableArea::horizontal(
-                            *scroll_key,
-                            rect,
-                            content_size.x,
-                            persistence.clone(),
-                        )
+                        ),
                     }
                     .with_visibility(*scrollbar_visibility)
                     .with_scrollbar_style(*scrollbar_style)
@@ -19576,23 +19669,33 @@ impl<A: Application> AppRuntime<A> {
                     .with_layer(sv_layer)
                     .with_synthesize_scrollbar(false);
                     self.scroll_areas.push(sv_area);
-                    let sb_axis = if *vertical {
-                        unbound_widgets::ScrollbarAxis::Vertical
-                    } else {
-                        unbound_widgets::ScrollbarAxis::Horizontal
-                    };
-                    let sb_thumb = unbound_widgets::scrollbar_thumb_node(*scroll_key, sb_axis);
-                    let sb_track = unbound_widgets::scrollbar_track_node(*scroll_key, sb_axis);
-                    let pointer_on_bar = scroll_desc
-                        .scrollbar_desc(scroll_state.offset(), sb_axis)
-                        .track_rect()
-                        .contains_point(self.ctx.pointer);
-                    let sb_pressed = self.ctx.pressed == Some(sb_thumb)
-                        || self.ctx.pressed == Some(sb_track)
-                        || scroll_state.dragging() == Some(sb_axis);
-                    let sb_hovered = self.ctx.hovered == Some(sb_thumb)
-                        || self.ctx.hovered == Some(sb_track)
-                        || pointer_on_bar;
+                    let mut sb_pressed = false;
+                    let mut sb_hovered = false;
+                    for (sb_axis, enabled) in [
+                        (unbound_widgets::ScrollbarAxis::Vertical, axis.vertical()),
+                        (unbound_widgets::ScrollbarAxis::Horizontal, axis.horizontal()),
+                    ] {
+                        if !enabled {
+                            continue;
+                        }
+                        let sb_thumb = unbound_widgets::scrollbar_thumb_node(*scroll_key, sb_axis);
+                        let sb_track = unbound_widgets::scrollbar_track_node(*scroll_key, sb_axis);
+                        let bar_desc = scroll_desc.scrollbar_desc(scroll_state.offset(), sb_axis);
+                        let pointer_on_bar = bar_desc.is_overflowing()
+                            && bar_desc.track_rect().contains_point(self.ctx.pointer);
+                        if self.ctx.pressed == Some(sb_thumb)
+                            || self.ctx.pressed == Some(sb_track)
+                            || scroll_state.dragging() == Some(sb_axis)
+                        {
+                            sb_pressed = true;
+                        }
+                        if self.ctx.hovered == Some(sb_thumb)
+                            || self.ctx.hovered == Some(sb_track)
+                            || pointer_on_bar
+                        {
+                            sb_hovered = true;
+                        }
+                    }
                     let sb_control = ControlState {
                         phase: if sb_pressed {
                             unbound_widgets::PointerPhase::Pressed
@@ -21273,7 +21376,11 @@ impl<A: Application> AppRuntime<A> {
                     widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                     widget_consumed = true;
                 }
-                if let Some(target_key) = self.ctx.event_target.or(self.ctx.focused) {
+                // 仅当目标控件自身持有键盘焦点时才把 KeyDown 投递给已挂载控件，
+                // 防止子区域方向键冒泡经过外层容器（如 SplitPane）时误触发分隔条尺寸调节。
+                if let Some(target_key) = self.ctx.event_target.or(self.ctx.focused)
+                    && self.ctx.focused == Some(target_key)
+                {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&target_key).cloned() {
                         let chord = key.chord(*modifiers);
                         let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);

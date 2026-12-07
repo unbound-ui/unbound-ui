@@ -1330,7 +1330,7 @@ impl MenuState {
                     }
                     return true;
                 }
-                if let Some(next_y) = bar.page_offset_for_track_click(pos) {
+                if let Some(next_y) = bar.jump_offset_for_track_click(pos) {
                     if let Some(scroll) = self.scroll.as_mut() {
                         scroll.jump_to(&view, unbound_math::Vec2::new(0.0, next_y));
                     }

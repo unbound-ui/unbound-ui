@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 
 use unbound_abi::RawNodeDesc;
-use unbound_app::{AppContext, AppEvent, AppRuntime, Application, EventOutcome, ViewBuilder};
+use unbound_app::{AppContext, AppEvent, AppKey, AppRuntime, Application, EventOutcome, Modifiers, ViewBuilder};
 use unbound_input::PointerButton;
 use unbound_math::Vec2;
 use unbound_widgets::SplitPane;
@@ -303,5 +303,36 @@ fn real_pointer_drag_magnetic_snap_double_click_reset_and_controlled_sync() {
         (first_synced.width() - 0.30 * 994.0).abs() < 1.5,
         "external controlled ratio update must sync immediately, got {}",
         first_synced.width()
+    );
+}
+
+#[test]
+fn child_focus_arrow_keys_do_not_resize_enclosing_split_pane() {
+    let (app, shared_ratio, change_log, commit_log) = ControlledSplitApp::new(0.40, 6.0, 0.0);
+    let mut rt = AppRuntime::new(app, Vec2::new(1000.0, 600.0));
+    rt.frame(0.0);
+
+    // 聚焦第二个子窗格（而非 SplitPane 分隔条自身），按下左右方向键绝不应触发分栏比例变更。
+    let second_center = rt.widget_rect(SECOND_KEY).expect("second pane").center();
+    rt.pointer_move(second_center);
+    rt.pointer_down(second_center, PointerButton::Left);
+    rt.pointer_up(second_center, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+
+    rt.key(AppKey::Left, true, Modifiers::default());
+    rt.key(AppKey::Right, true, Modifiers::default());
+    rt.frame(1.0 / 60.0);
+
+    assert!(
+        (*shared_ratio.lock().expect("lock") - 0.40).abs() < 1e-4,
+        "arrow keys on a focused child pane must not resize enclosing SplitPane"
+    );
+    assert!(
+        change_log.lock().expect("lock").is_empty(),
+        "no SplitPane ratio change expected when child holds focus"
+    );
+    assert!(
+        commit_log.lock().expect("lock").is_empty(),
+        "no SplitPane ratio commit expected when child holds focus"
     );
 }

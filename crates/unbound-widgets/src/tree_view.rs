@@ -1297,13 +1297,13 @@ impl TreeViewState {
         bar
     }
 
-    /// 归约作用于垂直叠加滚动条的指针手势（滑块拖拽与点击轨道翻页）。
+    /// 归约作用于垂直叠加滚动条的指针手势（滑块拖拽与点击轨道直达跳转）。
     pub fn reduce_scrollbar_pointer(
         &mut self,
         desc: &TreeViewDesc,
         event: ScrollPointerEvent,
     ) -> bool {
-        let scroll_desc = desc.scroll_desc(self.order.len());
+        let scroll_desc = self.effective_scroll_desc(desc);
         match event {
             ScrollPointerEvent::Press(pos) => {
                 let bar = self.scrollbar_desc(desc);
@@ -1315,8 +1315,8 @@ impl TreeViewState {
                     self.scroll.reveal_scrollbar();
                     return true;
                 }
-                if let Some(next_y) = bar.page_offset_for_track_click(pos) {
-                    self.scroll.scroll_to(&scroll_desc, Vec2::new(0.0, next_y));
+                if let Some(next_y) = bar.jump_offset_for_track_click(pos) {
+                    self.scroll.jump_to(&scroll_desc, Vec2::new(0.0, next_y));
                     return true;
                 }
                 false
@@ -3313,5 +3313,53 @@ mod tests {
                 && p.fill_token_or_uv == u32::from(Token::ACCENT.raw())
                 && (p.opacity() - 0.10).abs() < 0.02
         }));
+    }
+
+    #[test]
+    fn tree_view_with_section_dividers_drags_and_track_clicks_to_exact_bottom() {
+        let mut state = TreeViewState::new(28.0);
+        let rows: Vec<TreeRow> = (1..=30).map(|i| TreeRow::new(i, 0, false)).collect();
+        state.sync(rows);
+        // 插入多个独立分区分隔行（每条占 TREE_DIVIDER_HEIGHT = 14px）。
+        for id in [5_u64, 12, 20, 26] {
+            state.set_row_divider_before(id, true);
+        }
+        let desc = TreeViewDesc::new(Rect::new(0.0, 0.0, 240.0, 200.0)).with_row_height(28.0);
+        let expected_max = state.content_height_with_row_height(28.0) - 200.0;
+        assert!(expected_max > 30.0 * 28.0 - 200.0 + 40.0);
+
+        // 1. 滑块拖拽到底部：必须能精确到达含分隔行高度在内的完整最大偏移量。
+        let bar = state.scrollbar_desc(&desc);
+        let track = bar.track_rect();
+        let thumb = bar.thumb_rect();
+        let travel = track.height() - thumb.height();
+        let start = thumb.center();
+        assert!(state.reduce_scrollbar_pointer(&desc, ScrollPointerEvent::Press(start)));
+        assert!(state.reduce_scrollbar_pointer(
+            &desc,
+            ScrollPointerEvent::Drag(Vec2::new(start.x, start.y + travel + 10.0))
+        ));
+        assert!(
+            (state.scroll_offset() - expected_max).abs() < 1e-2,
+            "TreeView with dividers must drag all the way to bottom ({expected_max}), got {}",
+            state.scroll_offset()
+        );
+        assert!(state.reduce_scrollbar_pointer(&desc, ScrollPointerEvent::Release));
+
+        // 2. 点击轨道顶部应直接跳转回顶部；点击轨道底端应直接跳转到最底部。
+        let top_click = Vec2::new(track.center().x, track.origin.y + 2.0);
+        assert!(state.reduce_scrollbar_pointer(&desc, ScrollPointerEvent::Press(top_click)));
+        assert!(
+            state.scroll_offset() < 1.0,
+            "clicking top of track must jump directly to top, got {}",
+            state.scroll_offset()
+        );
+        let bottom_click = Vec2::new(track.center().x, track.max().y - 2.0);
+        assert!(state.reduce_scrollbar_pointer(&desc, ScrollPointerEvent::Press(bottom_click)));
+        assert!(
+            (state.scroll_offset() - expected_max).abs() < 1e-2,
+            "clicking bottom of track must jump directly to bottom ({expected_max}), got {}",
+            state.scroll_offset()
+        );
     }
 }

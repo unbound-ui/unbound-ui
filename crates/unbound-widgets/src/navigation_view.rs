@@ -1312,7 +1312,7 @@ impl NavigationViewState {
                     self.scrollbar_hovered = true;
                     return true;
                 }
-                if let Some(paged) = bar.page_offset_for_track_click(pos) {
+                if let Some(paged) = bar.jump_offset_for_track_click(pos) {
                     self.scroll_max = bar.max_offset();
                     self.scroll_offset = paged;
                     self.scrollbar_hovered = true;
