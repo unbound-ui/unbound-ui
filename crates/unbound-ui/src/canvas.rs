@@ -11,7 +11,8 @@ use unbound_icons::{IconAtlas, IconRenderOptions, IconSource};
 use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::Token;
 use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface};
-use unbound_widgets::{IconEmitContext, TextCtx, WidgetOutput};
+use unbound_widgets::ergonomics::UiWidget;
+use unbound_widgets::{ControlState, IconEmitContext, TextCtx, WidgetOutput};
 
 use crate::text::TextSystem;
 
@@ -321,6 +322,22 @@ impl<'a> UiCanvas<'a> {
             self.primitives.push(prim);
         }
         self.next_depth = max_z.saturating_add(1);
+    }
+
+    /// 一行式排版并发射任意实现 [`UiWidget`] 的标准控件（自动接管 `TextCtx` 与图元提交）。
+    pub fn emit_widget<W: UiWidget>(
+        &mut self,
+        node_id: u64,
+        widget: &W,
+        rect: Rect,
+        control: ControlState,
+        state: &W::State,
+    ) {
+        let output = {
+            let mut text_ctx = self.text.text_ctx(self.scale);
+            widget.emit_laid_out(node_id, rect, control, state, &mut text_ctx)
+        };
+        self.widget(output);
     }
 
     /// 构造供 `unbound-widgets` 控件发射函数使用的 [`TextCtx`]。
