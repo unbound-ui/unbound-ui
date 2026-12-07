@@ -44,6 +44,18 @@ pub const MENU_PANEL_PADDING: f32 = 4.0;
 pub const MENU_ITEM_RADIUS: f32 = 4.0;
 /// 菜单项前置图标槽尺寸（`16×16px`）。
 pub const MENU_ICON_SIZE: f32 = 16.0;
+/// 菜单项前置图标列右侧与标签文本之间的水平间距（`12px`）。
+pub const MENU_ICON_GAP: f32 = 12.0;
+/// 菜单项独立领先状态指示列槽宽（`14px`，用于单选圆点或勾选标记）。
+pub const MENU_INDICATOR_SLOT_WIDTH: f32 = 14.0;
+/// 菜单项独立领先状态指示列右侧间距（`8px`）。
+pub const MENU_INDICATOR_GAP: f32 = 8.0;
+/// 菜单项独立领先状态指示列水平步进（`14 + 8 = 22px`）。
+pub const MENU_INDICATOR_ADVANCE: f32 = MENU_INDICATOR_SLOT_WIDTH + MENU_INDICATOR_GAP;
+/// 菜单项单选实心圆点直径（`5×5px`，四角半径 `2.5px`）。
+pub const MENU_RADIO_DOT_SIZE: f32 = 5.0;
+/// 菜单项勾选图标尺寸（`12×12px`）。
+pub const MENU_CHECK_ICON_SIZE: f32 = 12.0;
 /// 菜单分隔线行高度（`9px`，居中绘制 `1px` `Token::DIVIDER`）。
 pub const MENU_SEPARATOR_HEIGHT: f32 = 9.0;
 /// 菜单浮层海拔阴影模糊半径。对齐 WinUI 3 `FlyoutElevation` / `MenuFlyout`（18px 解析阴影）。
@@ -189,21 +201,38 @@ pub fn place_submenu_rect(
     Rect::new(x, y, w, h)
 }
 
-/// 根据菜单项标签、前置图标/勾选列、快捷键与子菜单箭头估算菜单面板的逻辑宽度。
+/// 判断菜单项列表中是否存在需要独立领先状态指示列（单选圆点或勾选标记）的条目。
+#[must_use]
+fn items_have_indicator_column(items: &[MenuItem]) -> bool {
+    items
+        .iter()
+        .any(|it| !it.separator && (it.radio.is_some() || it.checked.is_some()))
+}
+
+/// 判断菜单项列表中是否存在需要前置图标列的条目。
+#[must_use]
+fn items_have_icon_column(items: &[MenuItem]) -> bool {
+    items
+        .iter()
+        .any(|it| !it.separator && it.widget_icon != WidgetIcon::None)
+}
+
+/// 根据菜单项标签、独立领先指示列、前置图标列、快捷键与子菜单箭头估算菜单面板的逻辑宽度。
 #[must_use]
 pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) -> f32 {
     let min_w = min_width.max(1.0);
     let max_w = max_width.max(min_w);
-    let has_icon_col = items.iter().any(|item| {
-        !item.separator && (item.widget_icon != WidgetIcon::None || item.checked.is_some())
-    });
-    let base_horizontal = MENU_PANEL_PADDING * 2.0
-        + 24.0
-        + if has_icon_col {
-            MENU_ICON_SIZE + 8.0
-        } else {
-            0.0
-        };
+    let indicator_advance = if items_have_indicator_column(items) {
+        MENU_INDICATOR_ADVANCE
+    } else {
+        0.0
+    };
+    let icon_advance = if items_have_icon_column(items) {
+        MENU_ICON_SIZE + MENU_ICON_GAP
+    } else {
+        0.0
+    };
+    let base_horizontal = MENU_PANEL_PADDING * 2.0 + 24.0 + indicator_advance + icon_advance;
 
     let mut width = min_w;
     for item in items {
@@ -345,6 +374,8 @@ pub struct MenuItem {
     pub widget_icon: WidgetIcon,
     /// 可勾选行的勾选状态（`Some` 表示可勾选）。
     pub checked: Option<bool>,
+    /// 单选行的选中状态（`Some(true)` 在领先指示列绘制实心圆点，`Some(false)` 保留指示列对齐占位）。
+    pub radio: Option<bool>,
     /// 是否为开关切换行（默认开启 `keep_open` 保活语义，点击不解散菜单）。
     pub is_switch: bool,
     /// 点击/激活该行后是否保持菜单打开（Zero-Dismiss on Toggle）。
@@ -375,6 +406,7 @@ impl MenuItem {
             danger: false,
             widget_icon: WidgetIcon::None,
             checked: None,
+            radio: None,
             is_switch: false,
             keep_open: false,
             segments: None,
@@ -382,6 +414,12 @@ impl MenuItem {
             tooltip: None,
             submenu: None,
         }
+    }
+
+    /// 创建单选菜单项（`checked = true` 时在领先指示列绘制实心圆点）。
+    #[must_use]
+    pub fn radio(label: impl Into<String>, checked: bool) -> Self {
+        Self::action(label).with_radio(checked)
     }
 
     /// 创建零解散保活开关行（`Switch`，默认 `keep_open = true`）。
@@ -399,6 +437,7 @@ impl MenuItem {
             danger: false,
             widget_icon: WidgetIcon::None,
             checked: Some(checked),
+            radio: None,
             is_switch: true,
             keep_open: true,
             segments: None,
@@ -428,6 +467,7 @@ impl MenuItem {
             danger: false,
             widget_icon: WidgetIcon::None,
             checked: None,
+            radio: None,
             is_switch: false,
             keep_open: true,
             segments: Some(options),
@@ -452,6 +492,7 @@ impl MenuItem {
             danger: false,
             widget_icon: WidgetIcon::None,
             checked: None,
+            radio: None,
             is_switch: false,
             keep_open: false,
             segments: None,
@@ -569,6 +610,13 @@ impl MenuItem {
     #[must_use]
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = Some(checked);
+        self
+    }
+
+    /// 设为单选行（已选中或未选中）。
+    #[must_use]
+    pub fn with_radio(mut self, checked: bool) -> Self {
+        self.radio = Some(checked);
         self
     }
 
@@ -860,12 +908,33 @@ impl MenuDesc {
         find_menu_item_by_path(&self.items, path)
     }
 
-    /// 判断当前菜单是否需要为左侧图标列保留统一对齐宽度。
+    /// 判断当前菜单是否需要为左侧独立领先状态指示列（单选圆点 / 勾选标记）保留统一对齐宽度。
+    #[must_use]
+    pub fn has_indicator_column(&self) -> bool {
+        items_have_indicator_column(&self.items)
+    }
+
+    /// 判断当前菜单是否需要为左侧前置图标列保留统一对齐宽度。
     #[must_use]
     pub fn has_icon_column(&self) -> bool {
-        self.items.iter().any(|item| {
-            !item.separator && (item.widget_icon != WidgetIcon::None || item.checked.is_some())
-        })
+        items_have_icon_column(&self.items)
+    }
+
+    /// 计算菜单项主标签相对胶囊左缘（`pill.origin.x`）的水平起始偏移
+    /// （含左侧内缩 `10px`、独立领先指示列与前置图标列）。
+    #[must_use]
+    pub fn label_inset_x(&self) -> f32 {
+        let indicator_advance = if self.has_indicator_column() {
+            MENU_INDICATOR_ADVANCE
+        } else {
+            0.0
+        };
+        let icon_advance = if self.has_icon_column() {
+            MENU_ICON_SIZE + MENU_ICON_GAP
+        } else {
+            0.0
+        };
+        10.0 + indicator_advance + icon_advance
     }
 
     /// 所有行所需的总高度（含上下内边距与分隔线行高）。
@@ -1372,6 +1441,12 @@ pub fn emit_menu_with_rows(
     // 菜单行元素统一抬升至 `row_z = desc.z + 1`，与菜单底板严格分层：
     // 面板阴影/底板(desc.z) < 行胶囊(row_z, Background) < 图标/字形/分隔线(row_z, Content) < 强调条/外框(row_z, Border)。
     let row_z = desc.z.saturating_add(1);
+    let has_indicator_col = desc.has_indicator_column();
+    let indicator_advance = if has_indicator_col {
+        MENU_INDICATOR_ADVANCE
+    } else {
+        0.0
+    };
 
     for (index, item) in desc.items.iter().enumerate() {
         let row = desc
@@ -1473,24 +1548,55 @@ pub fn emit_menu_with_rows(
             );
         }
 
-        // 统一前置图标（`16×16`，位于胶囊左侧内缩 10px 处垂直居中）；
-        // 若未设自定义图标且已勾选，则绘制 `FluentIcon::Check`。
-        let effective_icon = if item.widget_icon != WidgetIcon::None {
-            item.widget_icon.clone()
-        } else if item.checked == Some(true) {
-            WidgetIcon::fluent(FluentIcon::Check)
-        } else {
-            WidgetIcon::None
-        };
-        if effective_icon != WidgetIcon::None {
+        // 独立领先状态指示列（胶囊左侧内缩 10px，槽宽 14px + 右侧间距 8px = 22px 步进）：
+        // 优先绘制单选实心圆点（5×5px），其次绘制勾选标记（12×12px `FluentIcon::Check`）。
+        if has_indicator_col {
+            if item.radio == Some(true) {
+                let dot_rect = Rect::new(
+                    pill.origin.x + 10.0 + (MENU_INDICATOR_SLOT_WIDTH - MENU_RADIO_DOT_SIZE) * 0.5,
+                    row.origin.y + (row.size.y - MENU_RADIO_DOT_SIZE) * 0.5,
+                    MENU_RADIO_DOT_SIZE,
+                    MENU_RADIO_DOT_SIZE,
+                );
+                primitives.push(instance(
+                    dot_rect,
+                    [MENU_RADIO_DOT_SIZE * 0.5; 4],
+                    fg_color,
+                    Token::NONE,
+                    0.0,
+                    0.0,
+                    PrimType::RoundedRect,
+                    SubElement::Content,
+                    row_z,
+                ));
+            } else if item.checked == Some(true) {
+                let check_rect = Rect::new(
+                    pill.origin.x + 10.0 + (MENU_INDICATOR_SLOT_WIDTH - MENU_CHECK_ICON_SIZE) * 0.5,
+                    row.origin.y + (row.size.y - MENU_CHECK_ICON_SIZE) * 0.5,
+                    MENU_CHECK_ICON_SIZE,
+                    MENU_CHECK_ICON_SIZE,
+                );
+                out.icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::Check),
+                    check_rect,
+                    MENU_CHECK_ICON_SIZE,
+                    IconRenderOptions::new(fg_color)
+                        .with_disabled(item_disabled)
+                        .with_z(row_z),
+                ));
+            }
+        }
+
+        // 统一前置图标列（16×16px）：存在领先指示列时紧接其后，否则保持 `pill.origin.x + 10.0` 零回归。
+        if item.widget_icon != WidgetIcon::None {
             let icon_rect = Rect::new(
-                pill.origin.x + 10.0,
+                pill.origin.x + 10.0 + indicator_advance,
                 row.origin.y + (row.size.y - MENU_ICON_SIZE) * 0.5,
                 MENU_ICON_SIZE,
                 MENU_ICON_SIZE,
             );
             push_widget_icon_command(
-                &effective_icon,
+                &item.widget_icon,
                 icon_rect,
                 MENU_ICON_SIZE,
                 fg_color,
@@ -1636,7 +1742,7 @@ pub fn emit_menu_with_text_ctx(
     label_font_size: f32,
     text_ctx: &mut TextCtx<'_>,
 ) -> (WidgetOutput, OverlayEntry) {
-    let has_icon_col = desc.has_icon_column();
+    let label_inset_x = desc.label_inset_x();
     let offset = state.scroll_offset();
     let row_z = desc.z.saturating_add(1);
     let dialect = KeyDisplayDialect::host_default();
@@ -1656,11 +1762,7 @@ pub fn emit_menu_with_text_ctx(
             .translate(unbound_math::Vec2::new(0.0, -offset.y));
         let pill_left = row_rect.origin.x + MENU_PANEL_PADDING;
         let pill_right = row_rect.max().x - MENU_PANEL_PADDING;
-        let label_left = if has_icon_col {
-            pill_left + 10.0 + MENU_ICON_SIZE + 8.0
-        } else {
-            pill_left + 10.0
-        };
+        let label_left = pill_left + label_inset_x;
         let content_right = if item.has_submenu() {
             (pill_right - 30.0).max(label_left)
         } else {
@@ -2248,5 +2350,174 @@ mod tests {
         );
         assert!(narrow.shortcut_hint.is_none());
         assert_eq!(narrow.label_max_width, 76.0);
+    }
+
+    #[test]
+    fn menu_item_radio_dot_renders_and_expands_measured_width() {
+        let plain_items = vec![
+            MenuItem::action("Small"),
+            MenuItem::action("Medium"),
+            MenuItem::action("Large"),
+        ];
+        let radio_items = vec![
+            MenuItem::radio("Small", true),
+            MenuItem::action("Medium").with_radio(false),
+            MenuItem::action("Large"),
+        ];
+        let plain_w = measure_menu_width(&plain_items, 1.0, 600.0);
+        let radio_w = measure_menu_width(&radio_items, 1.0, 600.0);
+        assert!(
+            ((radio_w - plain_w) - MENU_INDICATOR_ADVANCE).abs() < 0.01,
+            "radio indicator column must add MENU_INDICATOR_ADVANCE to measured width"
+        );
+
+        let mut desc = MenuDesc::context_menu(Rect::new(40.0, 50.0, 220.0, 0.0), radio_items);
+        desc.rect = Rect::new(40.0, 50.0, 220.0, desc.content_height());
+        assert!(desc.has_indicator_column());
+        assert!(!desc.has_icon_column());
+        assert_eq!(desc.label_inset_x(), 10.0 + MENU_INDICATOR_ADVANCE);
+
+        let idle_out = emit_menu(10, 1, &desc, &MenuState::new(), ControlState::default()).0;
+        let mut hovered_state = MenuState::new();
+        hovered_state.highlighted = Some(0);
+        let hover_out = emit_menu(10, 1, &desc, &hovered_state, ControlState::default()).0;
+        assert_eq!(idle_out.primitives.len(), hover_out.primitives.len());
+        assert!(idle_out.icons.is_empty());
+
+        let dots: Vec<&GpuPrimitiveInstance> = idle_out
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.prim_type() == PrimType::RoundedRect
+                    && (p.size[0] - MENU_RADIO_DOT_SIZE).abs() < 0.01
+                    && (p.size[1] - MENU_RADIO_DOT_SIZE).abs() < 0.01
+                    && p.fill_token_or_uv == u32::from(Token::TEXT_PRIMARY.raw())
+            })
+            .collect();
+        assert_eq!(
+            dots.len(),
+            1,
+            "only radio == Some(true) row should emit a radio dot"
+        );
+
+        let pill_left = desc.rect.origin.x + MENU_PANEL_PADDING;
+        let expected_dot_x =
+            pill_left + 10.0 + (MENU_INDICATOR_SLOT_WIDTH - MENU_RADIO_DOT_SIZE) * 0.5;
+        let row0 = desc.item_rect(0);
+        let expected_dot_y = row0.origin.y + (row0.size.y - MENU_RADIO_DOT_SIZE) * 0.5;
+        assert!((dots[0].local_pos[0] - expected_dot_x).abs() < 0.01);
+        assert!((dots[0].local_pos[1] - expected_dot_y).abs() < 0.01);
+        assert!(dots[0].local_pos[0] + dots[0].size[0] < pill_left + desc.label_inset_x());
+    }
+
+    #[test]
+    fn menu_item_checked_and_widget_icon_coexist_without_overlap() {
+        let icon_only = vec![
+            MenuItem::action("Show Grid")
+                .with_widget_icon(WidgetIcon::fluent(FluentIcon::Settings)),
+            MenuItem::action("Other"),
+        ];
+        let both = vec![
+            MenuItem::action("Show Grid")
+                .checked(true)
+                .with_widget_icon(WidgetIcon::fluent(FluentIcon::Settings)),
+            MenuItem::action("Other"),
+        ];
+        let icon_only_w = measure_menu_width(&icon_only, 1.0, 600.0);
+        let both_w = measure_menu_width(&both, 1.0, 600.0);
+        assert!(
+            ((both_w - icon_only_w) - MENU_INDICATOR_ADVANCE).abs() < 0.01,
+            "coexisting indicator and icon columns must reserve both widths"
+        );
+
+        let mut desc = MenuDesc::context_menu(Rect::new(20.0, 30.0, 260.0, 0.0), both);
+        desc.rect = Rect::new(20.0, 30.0, 260.0, desc.content_height());
+        assert!(desc.has_indicator_column());
+        assert!(desc.has_icon_column());
+        assert_eq!(
+            desc.label_inset_x(),
+            10.0 + MENU_INDICATOR_ADVANCE + MENU_ICON_SIZE + MENU_ICON_GAP
+        );
+
+        let out = emit_menu(20, 1, &desc, &MenuState::new(), ControlState::default()).0;
+        assert_eq!(out.icons.len(), 2);
+
+        let check_cmd = out
+            .icons
+            .iter()
+            .find(|c| c.source == IconSource::fluent(FluentIcon::Check))
+            .expect("checked row must emit FluentIcon::Check in indicator column");
+        let widget_cmd = out
+            .icons
+            .iter()
+            .find(|c| c.source == IconSource::fluent(FluentIcon::Settings))
+            .expect("checked row with widget_icon must also emit its widget icon");
+
+        assert_eq!(check_cmd.options.size, Some(MENU_CHECK_ICON_SIZE));
+        assert_eq!(check_cmd.options.color, Token::TEXT_PRIMARY);
+        assert_eq!(widget_cmd.options.size, Some(MENU_ICON_SIZE));
+
+        let pill_left = desc.rect.origin.x + MENU_PANEL_PADDING;
+        let expected_icon_x = pill_left + 10.0 + MENU_INDICATOR_ADVANCE;
+        assert!((widget_cmd.rect.origin.x - expected_icon_x).abs() < 0.01);
+        assert!(
+            check_cmd.rect.max().x < widget_cmd.rect.origin.x,
+            "check indicator and widget icon must not overlap"
+        );
+        assert!(
+            widget_cmd.rect.max().x < pill_left + desc.label_inset_x(),
+            "widget icon and label text must not overlap"
+        );
+    }
+
+    #[test]
+    fn menu_item_radio_and_widget_icon_coexist_without_overlap() {
+        let items = vec![
+            MenuItem::radio("Dark Theme", true)
+                .with_widget_icon(WidgetIcon::fluent(FluentIcon::Refresh)),
+            MenuItem::radio("Light Theme", false)
+                .with_widget_icon(WidgetIcon::fluent(FluentIcon::Settings)),
+        ];
+        let mut desc = MenuDesc::context_menu(Rect::new(24.0, 36.0, 260.0, 0.0), items);
+        desc.rect = Rect::new(24.0, 36.0, 260.0, desc.content_height());
+        assert!(desc.has_indicator_column());
+        assert!(desc.has_icon_column());
+
+        let out = emit_menu(30, 1, &desc, &MenuState::new(), ControlState::default()).0;
+        let dot = out
+            .primitives
+            .iter()
+            .find(|p| {
+                p.prim_type() == PrimType::RoundedRect
+                    && (p.size[0] - MENU_RADIO_DOT_SIZE).abs() < 0.01
+                    && (p.size[1] - MENU_RADIO_DOT_SIZE).abs() < 0.01
+                    && p.fill_token_or_uv == u32::from(Token::TEXT_PRIMARY.raw())
+            })
+            .expect("selected radio row must emit radio dot");
+
+        let icon_row0 = out
+            .icons
+            .iter()
+            .find(|c| c.source == IconSource::fluent(FluentIcon::Refresh))
+            .expect("selected radio row must also emit widget icon");
+        let icon_row1 = out
+            .icons
+            .iter()
+            .find(|c| c.source == IconSource::fluent(FluentIcon::Settings))
+            .expect("unselected radio row must still emit aligned widget icon");
+
+        let pill_left = desc.rect.origin.x + MENU_PANEL_PADDING;
+        assert!(
+            dot.local_pos[0] + dot.size[0] < icon_row0.rect.origin.x,
+            "radio dot and widget icon must not overlap"
+        );
+        assert!(
+            (icon_row0.rect.origin.x - icon_row1.rect.origin.x).abs() < 0.01,
+            "widget icons across selected and unselected radio rows must align"
+        );
+        assert!(
+            icon_row0.rect.max().x < pill_left + desc.label_inset_x(),
+            "widget icon and label text must not overlap"
+        );
     }
 }
