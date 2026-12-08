@@ -634,7 +634,8 @@ mod tests {
         assert!((state.scale() - 1.0).abs() < 1e-4);
         assert!(!state.zoom_out());
 
-        // 重置回 100%。
+        // 放大后重置回 100%。
+        assert!(state.zoom_in());
         assert!(state.reset());
         assert!((state.scale() - 1.0).abs() < 1e-4);
     }
