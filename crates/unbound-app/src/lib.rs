@@ -28231,6 +28231,7 @@ mod tests {
 
         // 5. 边界场景：window_focused 此前已为 false，但仍存在活跃指针拖拽时，
         // 再次调用 set_window_focused(false) 必须执行 cancel_pointer() 清理。
+        let _ = rt.pointer_up(Vec2::new(110.0, 110.0), PointerButton::Left);
         let _ = rt.set_window_focused(false);
         let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
         let _ = rt.pointer_move(Vec2::new(90.0, 90.0));
