@@ -374,7 +374,10 @@ pub use unbound_gpu::{
     ExternalTextureFilter, ImageChannelMask, TextureAddressMode, VideoUploadTier,
 };
 pub use unbound_input::{FocusGroup, FocusGroupMode, RovingKey, RovingOrientation};
-pub use unbound_platform::{HostMemoryTelemetry, WindowBackdropMaterial, WindowCornerPreference};
+pub use unbound_platform::{
+    HostMemoryTelemetry, MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopPhase,
+    WindowBackdropMaterial, WindowCornerPreference,
+};
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::UiWidget;
 pub use unbound_widgets::slider::{Orientation, SliderOrientation};
@@ -4774,6 +4777,17 @@ impl ManagedTooltipState {
     }
 }
 
+/// 从 `catch_unwind` 捕获的异常负载提取简洁可读的摘要文本。
+fn extract_view_panic_summary(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_owned()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "unknown view panic".to_owned()
+    }
+}
+
 pub struct ViewBuilder<'a> {
     collector: &'a mut SceneCollector,
     /// 不可变帧上下文。
@@ -5940,6 +5954,106 @@ impl<'a> ViewBuilder<'a> {
         self.z_base = prev_z_base;
         self.parent = parent;
         node
+    }
+
+    /// 声明式事务视图错误边界：以 `catch_unwind` 隔离局部子树构建期 Panic。
+    ///
+    /// 若 `build` 正常完成则返回 `true`；若捕获 Panic，会立即回滚作用域游标、
+    /// `pending` 队列（防止未闭合 `ClipScopeBegin` / `TransformScopeBegin` / `OpacityScopeBegin`
+    /// 泄漏污染同窗其他分屏）、以及当前父节点在 `declared_children` 中新增的半成品子节点，
+    /// 通过 [`crate::crash::report_runtime_fault`] 上报 [`crate::crash::RuntimeFaultKind::ViewPanic`]，
+    /// 随后调用 `fallback(&summary, self)` 渲染降级 UI 并返回 `false`。
+    pub fn with_error_boundary<F, G>(&mut self, key: u64, build: F, fallback: G) -> bool
+    where
+        F: FnOnce(&mut Self),
+        G: FnOnce(&str, &mut Self),
+    {
+        let saved_parent = self.parent;
+        let saved_depth = self.depth;
+        let saved_z_base = self.z_base;
+        let saved_key_scope = self.key_scope;
+        let saved_in_tooltip = self.in_tooltip_overlay;
+        let saved_pending_len = self.pending.len();
+        let saved_ephemeral_len = self.ephemeral_nodes.len();
+        let saved_parent_children_len = self
+            .declared_children
+            .get(&saved_parent)
+            .map_or(0, Vec::len);
+        let saved_overlay_ranges_len = self.overlay_pending_ranges.len();
+        let saved_workspace_ranges_len = self.workspace_pending_ranges.len();
+        let saved_focus_groups_len = self.focus_groups.len();
+        let saved_semantic_regions_len = self.semantic_regions.len();
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            build(self);
+        }));
+
+        match result {
+            Ok(()) => true,
+            Err(payload) => {
+                let summary = extract_view_panic_summary(payload.as_ref());
+                self.parent = saved_parent;
+                self.depth = saved_depth;
+                self.z_base = saved_z_base;
+                self.key_scope = saved_key_scope;
+                self.in_tooltip_overlay = saved_in_tooltip;
+                self.pending.truncate(saved_pending_len);
+                self.ephemeral_nodes.truncate(saved_ephemeral_len);
+                self.overlay_pending_ranges
+                    .truncate(saved_overlay_ranges_len);
+                self.workspace_pending_ranges
+                    .truncate(saved_workspace_ranges_len);
+                self.focus_groups.truncate(saved_focus_groups_len);
+                self.semantic_regions.truncate(saved_semantic_regions_len);
+
+                // 回滚当前父节点下新增的半成品子节点，并清理其子树索引与世界节点。
+                let rolled_back_children: Vec<NodeId> =
+                    if let Some(children) = self.declared_children.get_mut(&saved_parent) {
+                        if children.len() > saved_parent_children_len {
+                            children.drain(saved_parent_children_len..).collect()
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                let mut prune_stack = rolled_back_children.clone();
+                while let Some(node_id) = prune_stack.pop() {
+                    if let Some(sub_children) = self.declared_children.remove(&node_id) {
+                        prune_stack.extend(sub_children);
+                    }
+                    if let Some(node_data) = self.world.get(node_id) {
+                        let node_key = node_data.desc.key;
+                        if node_key != 0 {
+                            self.seen_keys.remove(&node_key);
+                            if self.node_keys.get(&node_key) == Some(&node_id) {
+                                self.node_keys.remove(&node_key);
+                            }
+                        }
+                    }
+                }
+                for child in rolled_back_children {
+                    if self.world.get(child).is_some() {
+                        self.world.remove(child);
+                    }
+                }
+
+                let boundary_key = self.scoped_key(key);
+                crate::crash::record_breadcrumb(
+                    self.atlas_clock,
+                    "view_error_boundary",
+                    format!("boundary_key={boundary_key:#x} panic_caught=true"),
+                );
+                let _ = crate::crash::report_runtime_fault(
+                    crate::crash::RuntimeFaultKind::ViewPanic { boundary_key },
+                    summary.clone(),
+                    format!("view error boundary caught panic (key={boundary_key:#x})"),
+                );
+
+                fallback(&summary, self);
+                false
+            }
+        }
     }
 
     /// 声明式不透明度作用域：将 `opacity`（`0.0..=1.0`）累乘透传给子树内所有节点与图层图元。
@@ -30208,5 +30322,156 @@ mod tests {
             (after - before).abs() < 1.0,
             "declarative scroll_view_with_persistence must retain offset across tab switch: before={before}, after={after}"
         );
+    }
+
+    #[test]
+    fn view_error_boundary_rolls_back_clip_scope_and_preserves_siblings() {
+        struct BoundaryApp {
+            last_ok: bool,
+            last_summary: String,
+        }
+        impl Application for BoundaryApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut captured = String::new();
+                let ok = ui.with_error_boundary(
+                    0xEB01_0001,
+                    |inner| {
+                        inner.container(
+                            0xEB01_0002,
+                            RawNodeDesc::container()
+                                .size(100.0, 100.0)
+                                .radius(8.0)
+                                .flags(NodeFlags::CLIP),
+                            |clipped| {
+                                clipped.container(
+                                    0xEB01_0003,
+                                    RawNodeDesc::container()
+                                        .size(50.0, 50.0)
+                                        .fill(u32::from(unbound_theme::Token::ACCENT.raw())),
+                                    |_| {
+                                        panic!("boom inside nested clip");
+                                    },
+                                );
+                            },
+                        );
+                    },
+                    |summary, fallback_ui| {
+                        captured = summary.to_owned();
+                        fallback_ui.container(
+                            0xEB01_0004,
+                            RawNodeDesc::container()
+                                .size(180.0, 60.0)
+                                .fill(u32::from(unbound_theme::Token::SURFACE_RAISED.raw())),
+                            |_| {},
+                        );
+                    },
+                );
+                self.last_ok = ok;
+                self.last_summary = captured;
+
+                // 兄弟容器不得被已回滚的裁剪栈或半成品父游标污染。
+                ui.container(
+                    0xEB01_0005,
+                    RawNodeDesc::container()
+                        .size(260.0, 90.0)
+                        .fill(u32::from(unbound_theme::Token::PRIMARY.raw())),
+                    |_| {},
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            BoundaryApp {
+                last_ok: true,
+                last_summary: String::new(),
+            },
+            Vec2::new(640.0, 480.0),
+        );
+        let _ = rt.frame(0.0);
+        assert!(!rt.app().last_ok);
+        assert_eq!(rt.app().last_summary, "boom inside nested clip");
+
+        let prims = &rt.scene().primitives;
+        assert!(
+            !prims
+                .iter()
+                .any(|p| p.prim_type() == PrimType::RoundedRect && (p.size[0] - 50.0).abs() < 1e-2),
+            "rolled-back child primitive must not leak into scene"
+        );
+        let fallback_prim = prims
+            .iter()
+            .find(|p| p.prim_type() == PrimType::RoundedRect && (p.size[0] - 180.0).abs() < 1e-2)
+            .expect("fallback primitive must be rendered");
+        assert_eq!(fallback_prim.clip_idx, CLIP_NONE);
+
+        let sibling_prim = prims
+            .iter()
+            .find(|p| p.prim_type() == PrimType::RoundedRect && (p.size[0] - 260.0).abs() < 1e-2)
+            .expect("sibling primitive must be rendered intact");
+        assert_eq!(sibling_prim.clip_idx, CLIP_NONE);
+    }
+
+    #[test]
+    fn view_error_boundary_passes_through_without_panic() {
+        struct HealthyBoundaryApp {
+            last_ok: bool,
+            fallback_called: bool,
+        }
+        impl Application for HealthyBoundaryApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut fallback_ran = false;
+                let ok = ui.with_error_boundary(
+                    0xEB02_0001,
+                    |inner| {
+                        inner.container(
+                            0xEB02_0002,
+                            RawNodeDesc::container()
+                                .size(210.0, 75.0)
+                                .fill(u32::from(unbound_theme::Token::PRIMARY.raw())),
+                            |_| {},
+                        );
+                    },
+                    |_, _| {
+                        fallback_ran = true;
+                    },
+                );
+                self.last_ok = ok;
+                self.fallback_called = fallback_ran;
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            HealthyBoundaryApp {
+                last_ok: false,
+                fallback_called: true,
+            },
+            Vec2::new(640.0, 480.0),
+        );
+        let _ = rt.frame(0.0);
+        assert!(rt.app().last_ok);
+        assert!(!rt.app().fallback_called);
+        assert!(rt.scene().primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect && (p.size[0] - 210.0).abs() < 1e-2
+        }));
     }
 }
