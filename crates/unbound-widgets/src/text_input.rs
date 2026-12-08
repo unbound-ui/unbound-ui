@@ -1158,7 +1158,7 @@ pub fn emit_text_input(
     selection.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
         PrimType::RoundedRect,
         Default::default(),
-        SubElement::InnerShadow as u16,
+        SubElement::Fill as u16,
     );
     set_opacity(
         &mut selection,
@@ -1970,5 +1970,29 @@ mod tests {
         let unfocused = emit_text_input(1, &d, ControlState::default(), &edit, &visual, &mut []);
         assert_eq!(unfocused.primitives[2].opacity(), 0.0);
         assert_eq!(unfocused.clips.len(), out.clips.len());
+    }
+
+    #[test]
+    fn selection_overlay_uses_fill_not_inner_shadow() {
+        let d = desc();
+        let mut edit = TextEditState::with_text("hello world");
+        edit.select_all();
+        let visual = TextInputVisual {
+            selection: Some(Rect::new(12.0, 6.0, 64.0, 20.0)),
+            ..TextInputVisual::default()
+        };
+        let focused = ControlState {
+            focused: true,
+            ..Default::default()
+        };
+        let out = emit_text_input(1, &d, focused, &edit, &visual, &mut []);
+        let sel = out
+            .primitives
+            .iter()
+            .find(|p| p.fill_token_or_uv == u32::from(Token::SELECTION.raw()))
+            .expect("selection overlay primitive");
+        assert_eq!(sel.sub_element(), SubElement::Fill as u8);
+        assert_ne!(sel.sub_element(), SubElement::InnerShadow as u8);
+        assert_eq!(sel.opacity(), 1.0);
     }
 }

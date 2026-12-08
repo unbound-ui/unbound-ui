@@ -494,7 +494,7 @@ pub fn emit_text_area(
             0.0,
             0.0,
             PrimType::RoundedRect,
-            SubElement::InnerShadow,
+            SubElement::Fill,
             desc.z,
         ));
     }
