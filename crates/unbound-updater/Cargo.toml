@@ -1,0 +1,23 @@
+[package]
+name = "unbound-updater"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Optional Layer 2 incremental updater, shared network profile, and URL mirror transport for Unbound UI"
+
+[dependencies]
+pengj-updater.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[lints]
+workspace = true
