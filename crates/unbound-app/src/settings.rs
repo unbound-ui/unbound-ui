@@ -700,13 +700,14 @@ impl<'a> ViewBuilder<'a> {
     where
         H: FnOnce(&mut Self),
     {
+        let has_header = header_control.is_some();
         let mut header_opt = header_control;
         let mut header_adapter = |ui: &mut Self| {
             if let Some(ctrl) = header_opt.take() {
                 ctrl(ui);
             }
         };
-        let header_dyn: Option<&mut dyn FnMut(&mut Self)> = if header_opt.is_some() {
+        let header_dyn: Option<&mut dyn FnMut(&mut Self)> = if has_header {
             Some(&mut header_adapter)
         } else {
             None
