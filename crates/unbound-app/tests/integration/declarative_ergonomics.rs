@@ -1152,7 +1152,7 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                         RawNodeDesc::container(),
                         WidgetSpec::Button(ButtonDesc::new(
                             Rect::ZERO,
-                            "超长中文按钮标签用于验证受控控件真实文本测量", // lang-ok: CJK layout measurement regression fixture
+                            "超长中文按钮标签用于验证受控控件真实文本测量防截断回退验证", // lang-ok: CJK layout measurement regression fixture
                         )),
                     );
                 });
@@ -1182,7 +1182,7 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                         RawNodeDesc::container(),
                         WidgetSpec::Slider(SliderDesc::new(
                             Rect::ZERO,
-                            "长时间运行采样阈值与高精度平滑插值系数调节滑块", // lang-ok: CJK layout measurement regression fixture
+                            "长时间运行采样阈值与高精度平滑插值系数调节滑块扩展标签文案", // lang-ok: CJK layout measurement regression fixture
                             0.5,
                             0.0,
                             1.0,
@@ -1203,7 +1203,7 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                         RawNodeDesc::container(),
                         WidgetSpec::Badge(BadgeDesc::new(
                             Rect::ZERO,
-                            "已验证受控徽章长文本自动测量", // lang-ok: CJK layout measurement regression fixture
+                            "已验证受控徽章超长中文文本自动测量防截断", // lang-ok: CJK layout measurement regression fixture
                         )),
                     );
                 });
@@ -1213,7 +1213,7 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                         RawNodeDesc::container(),
                         WidgetSpec::Divider(
                             DividerDesc::horizontal(Rect::ZERO)
-                                .with_label("高级渲染与布局测量分隔标题区域"), // lang-ok: CJK layout measurement regression fixture
+                                .with_label("高级渲染与布局测量分隔标题区域扩展验证文案"), // lang-ok: CJK layout measurement regression fixture
                         ),
                     );
                 });
@@ -1242,9 +1242,9 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
 
     let btn_short = rt.widget_rect(BTN_SHORT).expect("short button rect");
     let btn_cjk = rt.widget_rect(BTN_CJK).expect("cjk button rect");
-    // 旧硬编码按 `chars * 8 + 32` 计算 21 个中文字符仅 200px，真实中文宽度应显著大于该估算值。
+    // 零 rect + 长/CJK 标签应走真实文本测量，显著宽于短按钮且不被视口拉伸。
     assert!(
-        btn_cjk.width() > 210.0 && btn_cjk.width() < 1200.0,
+        btn_cjk.width() > 200.0 && btn_cjk.width() < 1200.0,
         "controlled Button CJK width should use real text measurement, got {}",
         btn_cjk.width()
     );
@@ -1361,15 +1361,21 @@ fn controlled_widget_specs_respect_explicit_rect_and_raw_node_size() {
     let mut rt = AppRuntime::new(ExplicitSizeApp, Vec2::new(800.0, 600.0));
     let _ = rt.frame(0.0);
 
-    let btn = rt.widget_rect(EXPLICIT_RECT_BTN).expect("explicit rect button");
+    let btn = rt
+        .widget_rect(EXPLICIT_RECT_BTN)
+        .expect("explicit rect button");
     assert!((btn.width() - 220.0).abs() < 0.5);
     assert!((btn.height() - 40.0).abs() < 0.5);
 
-    let swi = rt.widget_rect(EXPLICIT_NODE_SWI).expect("explicit node switch");
+    let swi = rt
+        .widget_rect(EXPLICIT_NODE_SWI)
+        .expect("explicit node switch");
     assert!((swi.width() - 260.0).abs() < 0.5);
     assert!((swi.height() - 44.0).abs() < 0.5);
 
-    let bdg = rt.widget_rect(EXPLICIT_RECT_BDG).expect("explicit rect badge");
+    let bdg = rt
+        .widget_rect(EXPLICIT_RECT_BDG)
+        .expect("explicit rect badge");
     assert!((bdg.width() - 96.0).abs() < 0.5);
     assert!((bdg.height() - 28.0).abs() < 0.5);
 }

@@ -1830,19 +1830,19 @@ mod tests {
 
         let make_prim =
             |kind: PrimType, fill: Token, border: Token, flags: PrimFlags, opacity: f32| {
-            GpuPrimitiveInstance {
-                size: [120.0, 32.0],
-                fill_token_or_uv: u32::from(fill.raw()),
-                border_token_or_tex: u32::from(border.raw()),
-                prim_type_and_flags: GpuPrimitiveInstance::pack_type(
-                    kind,
-                    BlendMode::Normal,
-                    flags.bits(),
-                ),
-                z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(10, opacity),
-                ..GpuPrimitiveInstance::default()
-            }
-        };
+                GpuPrimitiveInstance {
+                    size: [120.0, 32.0],
+                    fill_token_or_uv: u32::from(fill.raw()),
+                    border_token_or_tex: u32::from(border.raw()),
+                    prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                        kind,
+                        BlendMode::Normal,
+                        flags.bits(),
+                    ),
+                    z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(10, opacity),
+                    ..GpuPrimitiveInstance::default()
+                }
+            };
 
         // 正常实心圆角矩形与其它实心图元应命中对应令牌，且不命中其他令牌或 Token::NONE。
         let solid = make_prim(
@@ -1912,13 +1912,7 @@ mod tests {
             PrimType::GlyphColor,
             PrimType::ProceduralGrid,
         ] {
-            let p = make_prim(
-                non_solid,
-                Token::ACCENT,
-                Token::NONE,
-                PrimFlags::EMPTY,
-                1.0,
-            );
+            let p = make_prim(non_solid, Token::ACCENT, Token::NONE, PrimFlags::EMPTY, 1.0);
             assert!(!p.is_filled_with(Token::ACCENT));
         }
 
@@ -1929,13 +1923,7 @@ mod tests {
             PrimFlags::GRADIENT_RADIAL,
             PrimFlags::CHECKERBOARD,
         ] {
-            let p = make_prim(
-                PrimType::RoundedRect,
-                Token::ACCENT,
-                Token::NONE,
-                flag,
-                1.0,
-            );
+            let p = make_prim(PrimType::RoundedRect, Token::ACCENT, Token::NONE, flag, 1.0);
             assert!(!p.is_filled_with(Token::ACCENT));
         }
     }

@@ -655,9 +655,7 @@ mod stroke_tests {
 
         let matched: Vec<_> = prims
             .iter()
-            .filter(|p| {
-                p.size == [rect.width(), rect.height()] && p.is_filled_with(Token::ACCENT)
-            })
+            .filter(|p| p.size == [rect.width(), rect.height()] && p.is_filled_with(Token::ACCENT))
             .collect();
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].prim_type(), PrimType::RoundedRect);
