@@ -4144,6 +4144,21 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.register_all_viewport_passes();
         let metrics = Arc::new(FrameHitMetrics::new());
         metrics.set_scale_factor(os_scale);
+        if let Some(material) = ctx
+            .runtime
+            .backdrop()
+            .or(config.backdrop)
+            .filter(|material| *material != WindowBackdropMaterial::None)
+        {
+            // 安装子类化前预先同步初始后景扩展标记，避免 DwmExtendFrameIntoClientArea 先被覆写回 (0,0,1,0) 再抖动刷回 (-1,-1,-1,-1)。
+            metrics
+                .backdrop_extended
+                .store(true, std::sync::atomic::Ordering::Release);
+            metrics.backdrop_material_raw.store(
+                material.dwm_backdrop_type_raw(),
+                std::sync::atomic::Ordering::Release,
+            );
+        }
         window.install_custom_frame(metrics.clone());
         ctx.frame_metrics = Some(metrics);
 
