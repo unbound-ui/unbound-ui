@@ -1969,7 +1969,7 @@ fn render_appearance_module(
                                 TextInputDesc::new(Rect::ZERO).placeholder("#0078D4"),
                             );
                             let apply_key = encode_action_key(KIND_ACCENT_HEX_APPLY, 0);
-                            let apply_btn = ButtonDesc::label("Apply")
+                            let apply_btn = ButtonDesc::label(strings.action_apply)
                                 .variant(ButtonVariant::Primary)
                                 .size(ButtonSize::Sm);
                             if let Some(rgb) = parse_hex_rgb(&view_state.hex_input) {
@@ -2078,7 +2078,7 @@ fn render_background_module(
                 card.row(
                     mix_key(mod_key, 0x20),
                     strings.background_follow_desktop,
-                    "Syncs with desktop wallpaper and Mica / Acrylic backdrop materials",
+                    strings.background_follow_desktop_description,
                     |_, _| {},
                 );
                 render_scrim_row(
@@ -2094,7 +2094,7 @@ fn render_background_module(
                     .background
                     .picture_path
                     .as_deref()
-                    .unwrap_or("No picture selected");
+                    .unwrap_or(strings.background_no_picture_selected);
                 card.row_highlighted(
                     mix_key(mod_key, 0x30),
                     strings.background_picture,
@@ -2199,7 +2199,7 @@ fn render_background_module(
                                 TextInputDesc::new(Rect::ZERO).placeholder("#202020"),
                             );
                             let apply_key = encode_action_key(KIND_BG_SOLID_HEX_APPLY, 0);
-                            let apply_btn = ButtonDesc::label("Apply")
+                            let apply_btn = ButtonDesc::label(strings.action_apply)
                                 .variant(ButtonVariant::Primary)
                                 .size(ButtonSize::Sm);
                             if let Some(rgb) = parse_hex_rgb(&view_state.hex_input) {
@@ -2223,7 +2223,7 @@ fn render_background_module(
                     .background
                     .slideshow_folder
                     .as_deref()
-                    .unwrap_or("No album folder selected");
+                    .unwrap_or(strings.background_no_album_folder_selected);
                 card.row(
                     mix_key(mod_key, 0x50),
                     strings.background_slideshow,
@@ -2975,7 +2975,7 @@ fn render_network_module(
                             );
                             ui.button_action(
                                 encode_action_key(KIND_NETWORK_APPLY_PROXY_TEXT, 0),
-                                ButtonDesc::label("Apply")
+                                ButtonDesc::label(strings.action_apply)
                                     .variant(ButtonVariant::Secondary)
                                     .size(ButtonSize::Sm),
                                 SettingsEvent::NetworkSettingsDraftChanged(net.clone()),
