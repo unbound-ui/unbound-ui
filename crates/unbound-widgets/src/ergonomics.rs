@@ -1313,6 +1313,31 @@ impl UiWidget for SliderDesc {
     }
 }
 
+/// 根据指针横坐标估算单行文本输入框内的最近 UTF-8 字符边界字节偏移。
+fn text_input_pointer_byte_offset(
+    desc: &TextInputDesc,
+    state: &TextEditState,
+    rect: Rect,
+    pos: Vec2,
+) -> usize {
+    let pad_x = text_input_horizontal_padding(rect.width());
+    let approx_char_w = (desc.font_size * 0.56).max(6.0);
+    let inner_w = (rect.width() - pad_x * 2.0).max(0.0);
+    let approx_text_w = state.text().chars().count() as f32 * approx_char_w;
+    let text_start_x = match desc.text_align {
+        AlignX::Left => rect.origin.x + pad_x,
+        AlignX::Center => rect.origin.x + pad_x + ((inner_w - approx_text_w) * 0.5).max(0.0),
+        AlignX::Right => rect.origin.x + pad_x + (inner_w - approx_text_w).max(0.0),
+    };
+    let rel_x = (pos.x - text_start_x + state.scroll_x()).max(0.0);
+    let target_chars = (rel_x / approx_char_w).round() as usize;
+    state
+        .text()
+        .char_indices()
+        .nth(target_chars)
+        .map_or_else(|| state.text().len(), |(idx, _)| idx)
+}
+
 impl UiWidget for TextInputDesc {
     type State = TextEditState;
 
@@ -1363,7 +1388,7 @@ impl UiWidget for TextInputDesc {
         }
         match event {
             // 按下输入框时：若命中可清除输入框右侧清除按钮则清空内容；
-            // 否则按点击位置估算字符索引定位光标，并吞掉事件防止触发标题栏拖拽。
+            // 否则按点击位置估算字符索引，支持单击定位、双击选词、三击全选，并吞掉事件防止触发标题栏拖拽。
             WidgetInputEvent::PointerDown { pos, click_count } => {
                 let mut desc = self.clone();
                 desc.rect = rect;
@@ -1376,30 +1401,28 @@ impl UiWidget for TextInputDesc {
                     let outcome = reduce_text_input(&desc, state, &TextInputEvent::Backspace);
                     return outcome.changed;
                 }
-                if *click_count >= 2 {
-                    state.select_all();
+                let offset = text_input_pointer_byte_offset(&desc, state, rect, *pos);
+                if *click_count >= 3 {
+                    let _ = reduce_text_input(&desc, state, &TextInputEvent::TripleClick);
+                } else if *click_count == 2 {
+                    let _ =
+                        reduce_text_input(&desc, state, &TextInputEvent::DoubleClick { offset });
                 } else {
-                    let pad_x = text_input_horizontal_padding(rect.width());
-                    let approx_char_w = (self.font_size * 0.56).max(6.0);
-                    let inner_w = (rect.width() - pad_x * 2.0).max(0.0);
-                    let approx_text_w = state.text().chars().count() as f32 * approx_char_w;
-                    let text_start_x = match self.text_align {
-                        AlignX::Left => rect.origin.x + pad_x,
-                        AlignX::Center => {
-                            rect.origin.x + pad_x + ((inner_w - approx_text_w) * 0.5).max(0.0)
-                        }
-                        AlignX::Right => rect.origin.x + pad_x + (inner_w - approx_text_w).max(0.0),
-                    };
-                    let rel_x = (pos.x - text_start_x).max(0.0);
-                    let target_chars = (rel_x / approx_char_w).round() as usize;
-                    let byte_idx = state
-                        .text()
-                        .char_indices()
-                        .nth(target_chars)
-                        .map_or_else(|| state.text().len(), |(idx, _)| idx);
-                    state.set_cursor(byte_idx, false);
+                    let _ =
+                        reduce_text_input(&desc, state, &TextInputEvent::PointerDown { offset });
                 }
                 true
+            }
+            WidgetInputEvent::PointerDrag { pos } => {
+                let mut desc = self.clone();
+                desc.rect = rect;
+                let offset = text_input_pointer_byte_offset(&desc, state, rect, *pos);
+                reduce_text_input(&desc, state, &TextInputEvent::PointerDrag { offset }).changed
+            }
+            WidgetInputEvent::PointerUp { .. } => {
+                let mut desc = self.clone();
+                desc.rect = rect;
+                reduce_text_input(&desc, state, &TextInputEvent::PointerUp).changed
             }
             WidgetInputEvent::TextInput(text) => {
                 let outcome = reduce_text_input(self, state, &TextInputEvent::Insert(text.clone()));
@@ -1537,15 +1560,20 @@ impl UiWidget for TextInputDesc {
             AlignX::Center => text_r.origin.x + text_r.width() * 0.5,
             AlignX::Right => text_r.max().x,
         };
-        let caret_x = if state.text().is_empty() {
-            empty_caret_x
-        } else if state.cursor() == 0 {
-            glyphs
-                .first()
-                .map_or(empty_caret_x, |g| g.rect.origin.x.max(text_r.origin.x))
-        } else {
-            let cursor_byte = state.cursor().min(state.text().len());
-            let char_idx = state.text()[..cursor_byte].chars().count();
+        let x_at_byte = |byte_offset: usize| -> f32 {
+            if state.text().is_empty() {
+                return empty_caret_x;
+            }
+            if byte_offset == 0 {
+                return glyphs
+                    .first()
+                    .map_or(empty_caret_x, |g| g.rect.origin.x.max(text_r.origin.x));
+            }
+            let mut clamped = byte_offset.min(state.text().len());
+            while clamped > 0 && !state.text().is_char_boundary(clamped) {
+                clamped -= 1;
+            }
+            let char_idx = state.text()[..clamped].chars().count();
             if char_idx == 0 {
                 glyphs
                     .first()
@@ -1558,13 +1586,22 @@ impl UiWidget for TextInputDesc {
                     .map_or(empty_caret_x, |g| g.rect.max().x.max(text_r.origin.x))
             }
         };
+        let caret_x = x_at_byte(state.cursor());
+        let caret_y = rect.origin.y + 6.0;
+        let caret_h = (rect.height() - 12.0).max(1.0);
+        let selection = if state.text().is_empty() {
+            None
+        } else {
+            state.selection().and_then(|(start, end)| {
+                let x0 = x_at_byte(start).clamp(text_r.origin.x, text_r.max().x);
+                let x1 = x_at_byte(end).clamp(text_r.origin.x, text_r.max().x);
+                let w = (x1 - x0).max(0.0);
+                (w > 0.5).then_some(Rect::new(x0, caret_y, w, caret_h))
+            })
+        };
         let visual = TextInputVisual {
-            caret: Rect::new(
-                caret_x,
-                rect.origin.y + 6.0,
-                1.5,
-                (rect.height() - 12.0).max(1.0),
-            ),
+            caret: Rect::new(caret_x, caret_y, 1.5, caret_h),
+            selection,
             caret_visible: control.focused && !self.disabled,
             ..TextInputVisual::default()
         };
@@ -2978,7 +3015,15 @@ impl UiWidget for AddressBarDesc {
         let mut desc = self.clone();
         desc.rect = rect;
         match event {
-            WidgetInputEvent::PointerDown { pos, .. } => state.handle_click(&desc, *pos),
+            WidgetInputEvent::PointerDown { pos, click_count } => {
+                if state.handle_pointer_down(&desc, *pos, *click_count, false, 0) {
+                    true
+                } else {
+                    state.handle_click(&desc, *pos)
+                }
+            }
+            WidgetInputEvent::PointerDrag { pos } => state.handle_pointer_drag(&desc, *pos),
+            WidgetInputEvent::PointerUp { .. } => state.handle_pointer_up(),
             WidgetInputEvent::KeyDown(chord) => {
                 // 普通可打印字符统一由 `WidgetInputEvent::TextInput` 插入（保留 Shift 大小写与符号），
                 // `KeyDown` 仅处理导航、编辑控制键与 Ctrl/Alt 快捷键，避免 `KeyChord` 归一化小写。

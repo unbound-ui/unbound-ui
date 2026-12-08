@@ -18640,7 +18640,9 @@ impl<A: Application> AppRuntime<A> {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
                         let skip_non_left_widget = *button != PointerButton::Left
                             && (widget.as_any().is::<unbound_widgets::TabsDesc>()
-                                || widget.as_any().is::<unbound_widgets::ThemeModeToggleDesc>());
+                                || widget.as_any().is::<unbound_widgets::ThemeModeToggleDesc>()
+                                || widget.as_any().is::<unbound_widgets::TextInputDesc>()
+                                || widget.as_any().is::<unbound_widgets::AddressBarDesc>());
                         if !skip_non_left_widget {
                             let w_evt = unbound_widgets::WidgetInputEvent::PointerDown {
                                 pos: *pos,
