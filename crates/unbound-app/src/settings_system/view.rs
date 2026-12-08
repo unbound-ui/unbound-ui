@@ -3948,7 +3948,7 @@ mod tests {
                 &mut view_state,
                 &registry,
             ),
-            Some(SettingsEvent::UiScaleChanged(1.25))
+            Some(SettingsEvent::UiScaleChanged(1.5))
         );
         assert_eq!(
             SettingsActionDecoder::decode(

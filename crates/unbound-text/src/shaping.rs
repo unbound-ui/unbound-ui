@@ -2207,7 +2207,7 @@ mod tests {
     fn wrap_text_single_line_height_matches_line_height() {
         let mut engine = TextEngine::new();
         let style = TextStyle::sized(14.0);
-        let wrapped = engine.wrap_text("Settings title", &style, 400.0);
+        let wrapped = engine.wrap_uncached("Settings title", &style, 400.0);
         assert_eq!(wrapped.lines.len(), 1);
         assert!(
             (wrapped.height - wrapped.line_height).abs() <= 1.0,

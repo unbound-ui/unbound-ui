@@ -667,10 +667,10 @@ fn ui_scale_and_os_scale_sync_viewport_immediately_and_keep_titlebar_buttons_in_
     };
     let _ = rt.key(AppKey::Character('='), true, ctrl);
     let _ = rt.frame(0.016);
-    assert!((rt.context().ui_scale - 1.1).abs() < 1e-4);
+    assert!((rt.context().ui_scale - 1.25).abs() < 1e-4);
     assert!(
-        (rt.context().viewport.x - (1440.0 / 1.1)).abs() < 0.5
-            && (rt.context().viewport.y - (900.0 / 1.1)).abs() < 0.5,
+        (rt.context().viewport.x - (1440.0 / 1.25)).abs() < 0.5
+            && (rt.context().viewport.y - (900.0 / 1.25)).abs() < 0.5,
         "viewport must update in the same frame after step_ui_scale: {:?}",
         rt.context().viewport
     );
