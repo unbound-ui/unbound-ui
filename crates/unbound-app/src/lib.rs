@@ -374,7 +374,10 @@ pub use unbound_gpu::{
     ExternalTextureFilter, ImageChannelMask, TextureAddressMode, VideoUploadTier,
 };
 pub use unbound_input::{FocusGroup, FocusGroupMode, RovingKey, RovingOrientation};
-pub use unbound_platform::{HostMemoryTelemetry, WindowBackdropMaterial, WindowCornerPreference};
+pub use unbound_platform::{
+    HostMemoryTelemetry, MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopPhase,
+    WindowBackdropMaterial, WindowCornerPreference,
+};
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::UiWidget;
 pub use unbound_widgets::slider::{Orientation, SliderOrientation};
@@ -4778,6 +4781,17 @@ impl ManagedTooltipState {
     }
 }
 
+/// 从 `catch_unwind` 捕获的异常负载提取简洁可读的摘要文本。
+fn extract_view_panic_summary(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_owned()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "unknown view panic".to_owned()
+    }
+}
+
 pub struct ViewBuilder<'a> {
     collector: &'a mut SceneCollector,
     /// 不可变帧上下文。
@@ -5944,6 +5958,106 @@ impl<'a> ViewBuilder<'a> {
         self.z_base = prev_z_base;
         self.parent = parent;
         node
+    }
+
+    /// 声明式事务视图错误边界：以 `catch_unwind` 隔离局部子树构建期 Panic。
+    ///
+    /// 若 `build` 正常完成则返回 `true`；若捕获 Panic，会立即回滚作用域游标、
+    /// `pending` 队列（防止未闭合 `ClipScopeBegin` / `TransformScopeBegin` / `OpacityScopeBegin`
+    /// 泄漏污染同窗其他分屏）、以及当前父节点在 `declared_children` 中新增的半成品子节点，
+    /// 通过 [`crate::crash::report_runtime_fault`] 上报 [`crate::crash::RuntimeFaultKind::ViewPanic`]，
+    /// 随后调用 `fallback(&summary, self)` 渲染降级 UI 并返回 `false`。
+    pub fn with_error_boundary<F, G>(&mut self, key: u64, build: F, fallback: G) -> bool
+    where
+        F: FnOnce(&mut Self),
+        G: FnOnce(&str, &mut Self),
+    {
+        let saved_parent = self.parent;
+        let saved_depth = self.depth;
+        let saved_z_base = self.z_base;
+        let saved_key_scope = self.key_scope;
+        let saved_in_tooltip = self.in_tooltip_overlay;
+        let saved_pending_len = self.pending.len();
+        let saved_ephemeral_len = self.ephemeral_nodes.len();
+        let saved_parent_children_len = self
+            .declared_children
+            .get(&saved_parent)
+            .map_or(0, Vec::len);
+        let saved_overlay_ranges_len = self.overlay_pending_ranges.len();
+        let saved_workspace_ranges_len = self.workspace_pending_ranges.len();
+        let saved_focus_groups_len = self.focus_groups.len();
+        let saved_semantic_regions_len = self.semantic_regions.len();
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            build(self);
+        }));
+
+        match result {
+            Ok(()) => true,
+            Err(payload) => {
+                let summary = extract_view_panic_summary(payload.as_ref());
+                self.parent = saved_parent;
+                self.depth = saved_depth;
+                self.z_base = saved_z_base;
+                self.key_scope = saved_key_scope;
+                self.in_tooltip_overlay = saved_in_tooltip;
+                self.pending.truncate(saved_pending_len);
+                self.ephemeral_nodes.truncate(saved_ephemeral_len);
+                self.overlay_pending_ranges
+                    .truncate(saved_overlay_ranges_len);
+                self.workspace_pending_ranges
+                    .truncate(saved_workspace_ranges_len);
+                self.focus_groups.truncate(saved_focus_groups_len);
+                self.semantic_regions.truncate(saved_semantic_regions_len);
+
+                // 回滚当前父节点下新增的半成品子节点，并清理其子树索引与世界节点。
+                let rolled_back_children: Vec<NodeId> =
+                    if let Some(children) = self.declared_children.get_mut(&saved_parent) {
+                        if children.len() > saved_parent_children_len {
+                            children.drain(saved_parent_children_len..).collect()
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                let mut prune_stack = rolled_back_children.clone();
+                while let Some(node_id) = prune_stack.pop() {
+                    if let Some(sub_children) = self.declared_children.remove(&node_id) {
+                        prune_stack.extend(sub_children);
+                    }
+                    if let Some(node_data) = self.world.get(node_id) {
+                        let node_key = node_data.desc.key;
+                        if node_key != 0 {
+                            self.seen_keys.remove(&node_key);
+                            if self.node_keys.get(&node_key) == Some(&node_id) {
+                                self.node_keys.remove(&node_key);
+                            }
+                        }
+                    }
+                }
+                for child in rolled_back_children {
+                    if self.world.get(child).is_some() {
+                        self.world.remove(child);
+                    }
+                }
+
+                let boundary_key = self.scoped_key(key);
+                crate::crash::record_breadcrumb(
+                    self.atlas_clock,
+                    "view_error_boundary",
+                    format!("boundary_key={boundary_key:#x} panic_caught=true"),
+                );
+                let _ = crate::crash::report_runtime_fault(
+                    crate::crash::RuntimeFaultKind::ViewPanic { boundary_key },
+                    summary.clone(),
+                    format!("view error boundary caught panic (key={boundary_key:#x})"),
+                );
+
+                fallback(&summary, self);
+                false
+            }
+        }
     }
 
     /// 声明式不透明度作用域：将 `opacity`（`0.0..=1.0`）累乘透传给子树内所有节点与图层图元。
@@ -12604,6 +12718,22 @@ impl<A: Application> AppRuntime<A> {
         area: &unbound_widgets::ScrollableArea,
         pos: Vec2,
     ) -> bool {
+        let top_hit_wheel_path = self
+            .router
+            .pick(pos)
+            .map(|hit| hit.node)
+            .filter(|top| self.resolves_to_world_node(*top))
+            .map(|top| self.ancestors_for_wheel(top));
+        if top_hit_wheel_path
+            .as_ref()
+            .and_then(|path| path.last())
+            .is_some_and(|boundary| self.is_key_wheel_bubble_boundary(*boundary))
+            && top_hit_wheel_path
+                .as_ref()
+                .is_some_and(|path| !path.contains(&area.id))
+        {
+            return true;
+        }
         let overlay_blocks = self.window_content_overlay.blocks_workspace_wheel(pos);
         let has_portal_layer =
             overlay_blocks
@@ -13637,18 +13767,18 @@ impl<A: Application> AppRuntime<A> {
                 || self.router.regions().iter().any(|r| {
                     r.layer == unbound_input::PORTAL_LAYER && r.bounds.contains_point(pos)
                 });
-        // 若指针命中的顶层子树已声明指针冒泡边界（`STOP_POINTER_BUBBLE`/`PORTAL_ROOT`/活跃浮层/菜单/Select 弹层），
-        // 位于该边界之外的底层舞台滚动区不得抢夺滚轮。
+        // 若指针命中的顶层子树已声明滚轮/浮层冒泡边界（`STOP_WHEEL_BUBBLE`/`PORTAL_ROOT`/活跃浮层/菜单/Select 弹层），
+        // 位于该边界之外的底层舞台滚动区不得抢夺滚轮；而仅声明 `STOP_POINTER_BUBBLE` 的列表项仍允许滚轮路由至父滚动区。
         let top_hit_path = self
             .router
             .pick(pos)
             .map(|hit| hit.node)
             .filter(|top| self.resolves_to_world_node(*top))
-            .map(|top| self.ancestors_of(top));
+            .map(|top| self.ancestors_for_wheel(top));
         let top_hit_blocked_by_boundary = top_hit_path
             .as_ref()
             .and_then(|path| path.last())
-            .is_some_and(|boundary| self.is_key_bubble_boundary(*boundary));
+            .is_some_and(|boundary| self.is_key_wheel_bubble_boundary(*boundary));
         let shift_horizontal =
             self.current_modifiers.shift && delta.x.abs() <= 1e-4 && delta.y.abs() > 1e-4;
         for area in self.scroll_areas.iter().rev().cloned() {
@@ -13732,12 +13862,12 @@ impl<A: Application> AppRuntime<A> {
             .collect();
         let path: Vec<u64> = match hit_nodes.first().copied() {
             Some(top) if self.resolves_to_world_node(top) => {
-                let mut path = self.ancestors_of(top);
-                // 逻辑父链优先；仅当未命中指针冒泡边界时，才把空间栈里未挂进世界树的「裸区域」回退补入，
-                // 避免画布四叉树 / 外部注入的命中区域被整条丢弃，同时防止滚轮穿透 `STOP_POINTER_BUBBLE` / 浮层边界。
+                let mut path = self.ancestors_for_wheel(top);
+                // 逻辑父链优先；仅当未命中滚轮/浮层冒泡边界时，才把空间栈里未挂进世界树的「裸区域」回退补入，
+                // 避免画布四叉树 / 外部注入的命中区域被整条丢弃，同时防止滚轮穿透 `STOP_WHEEL_BUBBLE` / 浮层边界。
                 let hit_boundary = path
                     .last()
-                    .is_some_and(|boundary| self.is_key_bubble_boundary(*boundary));
+                    .is_some_and(|boundary| self.is_key_wheel_bubble_boundary(*boundary));
                 if !hit_boundary {
                     for node in hit_nodes.iter().skip(1) {
                         if !path.contains(node) && !self.resolves_to_world_node(*node) {
@@ -14643,6 +14773,16 @@ impl<A: Application> AppRuntime<A> {
     /// 在 GPU 设备丢失重建时清空图标图集缓存。
     pub fn clear_icon_atlas(&mut self) {
         self.icon_atlas.clear();
+    }
+
+    /// 清空因无 GPU 消费方逻辑推进暂存的旧图集与纹理 GPU 操作队列。
+    ///
+    /// 在 `DeviceLost` 设备重建时调用，防止旧设备残留的图集载荷或纹理操作被提交至新设备。
+    pub fn clear_deferred_gpu_queues(&mut self) {
+        self.deferred_atlas_uploads.clear();
+        self.deferred_external_texture_ops.clear();
+        self.deferred_bc7_ops.clear();
+        self.deferred_tile_atlas_ops.clear();
     }
 
     /// 返回当前 CPU 侧场景内容的单调递增修订号。
@@ -21214,6 +21354,15 @@ impl<A: Application> AppRuntime<A> {
                     return DirtyFlags::NONE;
                 }
                 let mut path = self.ancestors_of(target);
+                // 内嵌独立表单/动作控件（Checkbox/Switch/Button/Slider/TextInput/SearchBox/Select/Radio 等）
+                // 默认隔断双击向父卡片/行容器冒泡，保留控件自身双击能力的同时防止误触发底层双击打开。
+                if let Some(control_owner) = self.isolated_double_click_control_owner(target) {
+                    if let Some(pos) = path.iter().position(|&node| node == control_owner) {
+                        path.truncate(pos + 1);
+                    } else {
+                        path.truncate(1);
+                    }
+                }
                 if let Some(stopper) = self
                     .last_click_consumed_target
                     .or(self.last_pointer_down_stopped_node)
@@ -21405,20 +21554,38 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 边界由 [`NodeFlags::PORTAL_ROOT`]、[`NodeFlags::STOP_POINTER_BUBBLE`]、浮层管理器、
     /// 活跃上下文菜单与 `Select` 弹层显式声明；`z_index` 只管绘制深度，不再参与判定。
-    fn is_portal_boundary(&self, key: u64, id: NodeId) -> bool {
+    fn is_overlay_or_portal_root(&self, key: u64, id: NodeId) -> bool {
         if self.overlays.stack().contains(key)
             || self.is_active_context_menu_boundary(key)
             || self.is_active_select_popup_boundary(key)
         {
             return true;
         }
-        self.world.get(id).is_some_and(|data| {
-            data.desc.has(NodeFlags::PORTAL_ROOT) || data.desc.has(NodeFlags::STOP_POINTER_BUBBLE)
-        })
+        self.world
+            .get(id)
+            .is_some_and(|data| data.desc.has(NodeFlags::PORTAL_ROOT))
     }
 
-    /// 按节点键查询其是否构成指针/浮层冒泡边界。
-    fn is_key_bubble_boundary(&self, key: u64) -> bool {
+    /// 指针通道冒泡边界（浮层/Portal 根或 `STOP_POINTER_BUBBLE`）。
+    fn is_portal_boundary(&self, key: u64, id: NodeId) -> bool {
+        self.is_overlay_or_portal_root(key, id)
+            || self
+                .world
+                .get(id)
+                .is_some_and(|data| data.desc.has(NodeFlags::STOP_POINTER_BUBBLE))
+    }
+
+    /// 滚轮通道冒泡边界（浮层/Portal 根或 `STOP_WHEEL_BUBBLE`；不因 `STOP_POINTER_BUBBLE` 阻断父级 `ScrollView`）。
+    fn is_wheel_boundary(&self, key: u64, id: NodeId) -> bool {
+        self.is_overlay_or_portal_root(key, id)
+            || self
+                .world
+                .get(id)
+                .is_some_and(|data| data.desc.has(NodeFlags::STOP_WHEEL_BUBBLE))
+    }
+
+    /// 按节点键查询其是否构成滚轮/浮层冒泡边界。
+    fn is_key_wheel_bubble_boundary(&self, key: u64) -> bool {
         if self.overlays.stack().contains(key)
             || self.is_active_context_menu_boundary(key)
             || self.is_active_select_popup_boundary(key)
@@ -21430,14 +21597,43 @@ impl<A: Application> AppRuntime<A> {
             .get(&key)
             .copied()
             .or_else(|| self.world.find_key(key));
-        id.is_some_and(|nid| self.is_portal_boundary(key, nid))
+        id.is_some_and(|nid| self.is_wheel_boundary(key, nid))
     }
 
-    /// 沿 `UiWorld` 逻辑父链由内向外收集 `[target, owner?, parent, ...]`，遇到浮层或指针冒泡边界即截断。
+    /// 判定目标节点是否属于默认隔断双击向父容器冒泡的独立表单/动作控件，返回其归属控件键。
+    fn isolated_double_click_control_owner(&self, key: u64) -> Option<u64> {
+        let owner = self.resolve_mounted_widget_key(key)?;
+        let (_, widget) = self.mounted_widgets.get(&owner)?;
+        let any = widget.as_any();
+        let isolated = any.is::<unbound_widgets::CheckboxDesc>()
+            || any.is::<unbound_widgets::SwitchDesc>()
+            || any.is::<unbound_widgets::ButtonDesc>()
+            || any.is::<unbound_widgets::ToggleButtonDesc>()
+            || any.is::<unbound_widgets::IconButtonDesc>()
+            || any.is::<unbound_widgets::SliderDesc>()
+            || any.is::<unbound_widgets::TextInputDesc>()
+            || any.is::<unbound_widgets::SearchBoxDesc>()
+            || any.is::<unbound_widgets::SelectDesc>()
+            || any.is::<unbound_widgets::RadioDesc>()
+            || any.is::<unbound_widgets::RadioGroupDesc>();
+        isolated.then_some(owner)
+    }
+
+    /// 沿 `UiWorld` 逻辑父链由内向外收集 `[target, owner?, parent, ...]`，遇到指针冒泡边界即截断。
     ///
     /// 多部件控件的 `sub_hits` 使用 `node ^ (1 << 63)` 一类合成键，本身不在世界树中；
     /// 先借助命中归属表把它接到所属控件节点，否则这类子部件永远收不到冒泡。
     fn ancestors_of(&self, start_key: u64) -> Vec<u64> {
+        self.ancestors_with_boundary(start_key, false)
+    }
+
+    /// 沿 `UiWorld` 逻辑父链由内向外收集滚轮路由祖先链，遇到 `PORTAL_ROOT` / 活跃浮层 / `STOP_WHEEL_BUBBLE` 即截断，
+    /// 允许穿透仅标记 `STOP_POINTER_BUBBLE` 的列表项到达同层内的祖先 `ScrollView` / `VirtualList`。
+    fn ancestors_for_wheel(&self, start_key: u64) -> Vec<u64> {
+        self.ancestors_with_boundary(start_key, true)
+    }
+
+    fn ancestors_with_boundary(&self, start_key: u64, wheel_channel: bool) -> Vec<u64> {
         let mut path = vec![start_key];
         let owner_key = self.hit_owners.get(&start_key).copied();
         let Some(mut curr_id) = self
@@ -21453,8 +21649,15 @@ impl<A: Application> AppRuntime<A> {
         if let Some(owner) = owner_key.filter(|k| *k != start_key && !path.contains(k)) {
             path.push(owner);
         }
-        if self.is_portal_boundary(start_key, curr_id)
-            || owner_key.is_some_and(|owner| self.is_portal_boundary(owner, curr_id))
+        let is_boundary = |k: u64, id: NodeId| {
+            if wheel_channel {
+                self.is_wheel_boundary(k, id)
+            } else {
+                self.is_portal_boundary(k, id)
+            }
+        };
+        if is_boundary(start_key, curr_id)
+            || owner_key.is_some_and(|owner| is_boundary(owner, curr_id))
         {
             return path;
         }
@@ -21477,7 +21680,7 @@ impl<A: Application> AppRuntime<A> {
             let parent_key = parent_data.desc.key;
             if parent_key != 0 && seen.insert(parent_key) {
                 path.push(parent_key);
-                if self.is_portal_boundary(parent_key, parent_id) {
+                if is_boundary(parent_key, parent_id) {
                     break;
                 }
             }
@@ -29661,7 +29864,8 @@ mod tests {
                                 .absolute()
                                 .bounds(40.0, 40.0, 200.0, 60.0)
                                 .fill_rgba([40, 40, 44, 255])
-                                .stop_pointer_bubble(),
+                                .stop_pointer_bubble()
+                                .stop_wheel_bubble(),
                             |bar| {
                                 bar.container(
                                     TOOL_BTN_KEY,
@@ -30326,5 +30530,319 @@ mod tests {
             (after - before).abs() < 1.0,
             "declarative scroll_view_with_persistence must retain offset across tab switch: before={before}, after={after}"
         );
+    }
+
+    #[test]
+    fn view_error_boundary_rolls_back_clip_scope_and_preserves_siblings() {
+        struct BoundaryApp {
+            last_ok: bool,
+            last_summary: String,
+        }
+        impl Application for BoundaryApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut captured = String::new();
+                let ok = ui.with_error_boundary(
+                    0xEB01_0001,
+                    |inner| {
+                        inner.container(
+                            0xEB01_0002,
+                            RawNodeDesc::container()
+                                .size(100.0, 100.0)
+                                .radius(8.0)
+                                .flags(NodeFlags::CLIP),
+                            |clipped| {
+                                clipped.container(
+                                    0xEB01_0003,
+                                    RawNodeDesc::container()
+                                        .size(50.0, 50.0)
+                                        .fill(u32::from(unbound_theme::Token::ACCENT.raw())),
+                                    |_| {
+                                        panic!("boom inside nested clip");
+                                    },
+                                );
+                            },
+                        );
+                    },
+                    |summary, fallback_ui| {
+                        captured = summary.to_owned();
+                        fallback_ui.container(
+                            0xEB01_0004,
+                            RawNodeDesc::container()
+                                .size(180.0, 60.0)
+                                .fill(u32::from(unbound_theme::Token::SURFACE_RAISED.raw())),
+                            |_| {},
+                        );
+                    },
+                );
+                self.last_ok = ok;
+                self.last_summary = captured;
+
+                // 兄弟容器不得被已回滚的裁剪栈或半成品父游标污染。
+                ui.container(
+                    0xEB01_0005,
+                    RawNodeDesc::container()
+                        .size(260.0, 90.0)
+                        .fill(u32::from(unbound_theme::Token::PRIMARY.raw())),
+                    |_| {},
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            BoundaryApp {
+                last_ok: true,
+                last_summary: String::new(),
+            },
+            Vec2::new(640.0, 480.0),
+        );
+        let _ = rt.frame(0.0);
+        assert!(!rt.app().last_ok);
+        assert_eq!(rt.app().last_summary, "boom inside nested clip");
+
+        let prims = &rt.scene().primitives;
+        assert!(
+            !prims
+                .iter()
+                .any(|p| p.prim_type() == PrimType::RoundedRect && (p.size[0] - 50.0).abs() < 1e-2),
+            "rolled-back child primitive must not leak into scene"
+        );
+        let fallback_prim = prims
+            .iter()
+            .find(|p| p.prim_type() == PrimType::RoundedRect && (p.size[0] - 180.0).abs() < 1e-2)
+            .expect("fallback primitive must be rendered");
+        assert_eq!(fallback_prim.clip_idx, CLIP_NONE);
+
+        let sibling_prim = prims
+            .iter()
+            .find(|p| p.prim_type() == PrimType::RoundedRect && (p.size[0] - 260.0).abs() < 1e-2)
+            .expect("sibling primitive must be rendered intact");
+        assert_eq!(sibling_prim.clip_idx, CLIP_NONE);
+    }
+
+    #[test]
+    fn view_error_boundary_passes_through_without_panic() {
+        struct HealthyBoundaryApp {
+            last_ok: bool,
+            fallback_called: bool,
+        }
+        impl Application for HealthyBoundaryApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut fallback_ran = false;
+                let ok = ui.with_error_boundary(
+                    0xEB02_0001,
+                    |inner| {
+                        inner.container(
+                            0xEB02_0002,
+                            RawNodeDesc::container()
+                                .size(210.0, 75.0)
+                                .fill(u32::from(unbound_theme::Token::PRIMARY.raw())),
+                            |_| {},
+                        );
+                    },
+                    |_, _| {
+                        fallback_ran = true;
+                    },
+                );
+                self.last_ok = ok;
+                self.fallback_called = fallback_ran;
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            HealthyBoundaryApp {
+                last_ok: false,
+                fallback_called: true,
+            },
+            Vec2::new(640.0, 480.0),
+        );
+        let _ = rt.frame(0.0);
+        assert!(rt.app().last_ok);
+        assert!(!rt.app().fallback_called);
+        assert!(rt.scene().primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect && (p.size[0] - 210.0).abs() < 1e-2
+        }));
+    }
+
+    #[test]
+    fn clear_deferred_gpu_queues_drops_staged_atlas_external_bc7_and_tile_ops() {
+        struct TextAndIconApp;
+        impl Application for TextAndIconApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.text_primary(0x7001, "Deferred Queue Test", 16.0, 400);
+                ui.shell_icon(
+                    0x7002,
+                    unbound_widgets::ShellIconDesc::new(unbound_icons::FluentIcon::Folder)
+                        .size(20.0),
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(TextAndIconApp, Vec2::new(400.0, 200.0));
+        let _ext = rt
+            .asset_hub_mut()
+            .upload_external_rgba8(2, 2, true, vec![0xAAu8; 16]);
+        rt.asset_hub_mut().set_tile_atlas_gpu_backed(true);
+        let cell_bytes = rt.asset_hub().tile_atlas().layout().cell_byte_len();
+        let _tile = rt
+            .asset_hub_mut()
+            .tile_atlas_mut()
+            .upload_tile(vec![0x55u8; cell_bytes])
+            .expect("upload tile into asset hub");
+
+        // 通过无 GPU 消费方的逻辑帧推进，将 atlas / external / tile ops 暂存至 deferred 队列。
+        let _ = rt.step_logic_frame(0.0);
+        rt.deferred_bc7_ops.push(Bc7GpuOp::DestroyAtlasPage {
+            page_id: unbound_asset::AtlasPageId(0),
+        });
+
+        assert!(
+            !rt.deferred_atlas_uploads.is_empty(),
+            "expected staged atlas uploads before clear"
+        );
+        assert!(
+            !rt.deferred_external_texture_ops.is_empty(),
+            "expected staged external texture ops before clear"
+        );
+        assert!(
+            !rt.deferred_bc7_ops.is_empty(),
+            "expected staged bc7 ops before clear"
+        );
+        assert!(
+            !rt.deferred_tile_atlas_ops.is_empty(),
+            "expected staged tile atlas ops before clear"
+        );
+
+        rt.clear_deferred_gpu_queues();
+        assert!(rt.deferred_atlas_uploads.is_empty());
+        assert!(rt.deferred_external_texture_ops.is_empty());
+        assert!(rt.deferred_bc7_ops.is_empty());
+        assert!(rt.deferred_tile_atlas_ops.is_empty());
+
+        // 重复调用保持幂等，且后续渲染帧不得再吐出旧设备残留队列项。
+        rt.clear_deferred_gpu_queues();
+        let report = rt.frame(0.0);
+        assert!(report.atlas_uploads.is_empty());
+        assert!(report.external_texture_ops.is_empty());
+        assert!(report.bc7_ops.is_empty());
+        assert!(report.tile_atlas_ops.is_empty());
+    }
+
+    #[test]
+    fn full_rebuild_and_clear_icon_atlas_regenerates_glyph_and_icon_uploads() {
+        struct RecoverySceneApp;
+        impl Application for RecoverySceneApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.text_primary(0x7101, "GPU DeviceLost Recovery", 16.0, 400);
+                ui.shell_icon(
+                    0x7102,
+                    unbound_widgets::ShellIconDesc::new(unbound_icons::FluentIcon::Folder)
+                        .size(20.0),
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(RecoverySceneApp, Vec2::new(480.0, 240.0));
+
+        // 首帧应同时光栅化字形与图标并产出非空图集上传。
+        let first = rt.frame(0.0);
+        assert!(
+            !first.atlas_uploads.is_empty(),
+            "initial frame must produce glyph/icon atlas uploads"
+        );
+        let first_glyphs = rt.glyph_cache.resident_glyphs();
+        let first_icon_stats = rt.icon_atlas_stats();
+        let first_icon_entries = first_icon_stats.r8_entries + first_icon_stats.rgba8_entries;
+        assert!(
+            first_glyphs > 0,
+            "expected resident glyphs after first frame"
+        );
+        assert!(
+            first_icon_entries > 0,
+            "expected resident icons after first frame"
+        );
+        assert!(first_icon_stats.rasterizations > 0);
+
+        // 稳态重绘命中 CPU 缓存，不再产出新的图集上传。
+        rt.invalidate();
+        let steady = rt.frame(0.0);
+        assert!(
+            steady.atlas_uploads.is_empty(),
+            "steady frame should hit CPU glyph/icon caches without re-uploading"
+        );
+        assert_eq!(
+            rt.icon_atlas_stats().rasterizations,
+            first_icon_stats.rasterizations
+        );
+
+        // 模拟设备丢失恢复：清空图标图集并请求全量重建（同步清空字形缓存）。
+        rt.clear_icon_atlas();
+        rt.request_full_rebuild();
+        assert_eq!(rt.glyph_cache.resident_glyphs(), 0);
+        assert_eq!(rt.icon_atlas_stats().r8_entries, 0);
+        assert_eq!(rt.icon_atlas_stats().rgba8_entries, 0);
+        assert!(rt.needs_full_rebuild());
+
+        // 恢复后首帧必须重新光栅化并完整产出全部字形与图标上传。
+        let recovered = rt.frame(0.0);
+        assert!(
+            !recovered.atlas_uploads.is_empty(),
+            "frame after full rebuild + clear_icon_atlas must regenerate atlas uploads"
+        );
+        assert_eq!(recovered.atlas_uploads.len(), first.atlas_uploads.len());
+        assert_eq!(rt.glyph_cache.resident_glyphs(), first_glyphs);
+        let recovered_icon_stats = rt.icon_atlas_stats();
+        assert_eq!(
+            recovered_icon_stats.r8_entries + recovered_icon_stats.rgba8_entries,
+            first_icon_entries
+        );
+        assert!(
+            recovered_icon_stats.rasterizations > first_icon_stats.rasterizations,
+            "icon atlas must re-rasterize icons after clear_icon_atlas"
+        );
+
+        // 恢复完成后再次稳态重绘不再重复上传。
+        rt.invalidate();
+        let after_recovery = rt.frame(0.0);
+        assert!(after_recovery.atlas_uploads.is_empty());
     }
 }

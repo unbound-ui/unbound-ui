@@ -376,6 +376,11 @@ pub enum RuntimeFaultKind {
         /// 当前统计窗内连续发生的设备丢失或恢复失败次数。
         consecutive_failures: u32,
     },
+    /// 声明式视图错误边界捕获的局部子树 Panic（已事务回滚并降级渲染，未影响宿主进程存活）。
+    ViewPanic {
+        /// 触发故障的视图错误边界稳定键。
+        boundary_key: u64,
+    },
     /// 其他不可恢复的框架或宿主运行期故障。
     Custom {
         /// 静态故障类别标识符。
@@ -389,6 +394,7 @@ impl RuntimeFaultKind {
     pub const fn label(&self) -> &'static str {
         match self {
             Self::GpuDeviceLostCircuitBreaker { .. } => "GpuDeviceLostCircuitBreaker",
+            Self::ViewPanic { .. } => "ViewPanic",
             Self::Custom { kind } => kind,
         }
     }
@@ -678,7 +684,8 @@ pub fn report_runtime_fault(
     }
 
     let headless_or_ci = is_headless_or_ci_env();
-    if should_show_dialog(interactive_dialog, headless_or_ci) {
+    let is_isolated_view_panic = matches!(report.fault_kind, RuntimeFaultKind::ViewPanic { .. });
+    if !is_isolated_view_panic && should_show_dialog(interactive_dialog, headless_or_ci) {
         let title = format!("{app_name} - Graphics Recovery Failed");
         let msg = report.dialog_summary();
         let accepted = show_native_crash_dialog(&title, &msg);
@@ -1048,5 +1055,13 @@ mod tests {
         breaker.record_healthy_frame();
         assert_eq!(breaker.consecutive_failures(), 0);
         assert!(!breaker.record_failure(t0 + Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn view_panic_fault_kind_reports_expected_label() {
+        let kind = RuntimeFaultKind::ViewPanic {
+            boundary_key: 0xDEAD_BEEF,
+        };
+        assert_eq!(kind.label(), "ViewPanic");
     }
 }

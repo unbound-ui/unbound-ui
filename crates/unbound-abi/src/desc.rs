@@ -490,8 +490,12 @@ bitflags_like! {
         const BORDER_RGBA       = 1 << 16;
         /// 显式声明该容器允许指针事件穿透（opt-out）：即使具备可见背景表面也不自动注册命中拦截。
         const POINTER_THROUGH   = 1 << 17;
-        /// 轻量级指针事件冒泡边界：指针与滚轮事件沿逻辑父链上浮到此即截断，无需升级为全屏 Modal。
+        /// 轻量级指针事件冒泡边界：指针按下/抬起/点击/双击与右键事件沿逻辑父链上浮到此即截断，
+        /// 不会阻断同层内祖先 `ScrollView` / `VirtualList` 的滚轮路由。
         const STOP_POINTER_BUBBLE = 1 << 18;
+        /// 轻量级滚轮事件冒泡边界：滚轮滚动与 `AppEvent::Wheel` 沿逻辑父链上浮到此即截断，
+        /// 防止悬浮工具条或浮层内的滚轮穿透到底层舞台或外层滚动区。
+        const STOP_WHEEL_BUBBLE   = 1 << 19;
     }
 }
 
@@ -1000,12 +1004,22 @@ impl RawNodeDesc {
         self
     }
 
-    /// 声明轻量级指针事件冒泡边界（用于悬浮 Chrome、工具条、浮岛、卡片等）。
+    /// 声明轻量级指针事件冒泡边界（用于列表项、卡片、悬浮按钮槽等）。
     ///
-    /// 指针按下/抬起/点击/双击与滚轮事件上浮到此节点即截断，不再向底层祖先冒泡。
+    /// 指针按下/抬起/点击/双击与右键事件上浮到此节点即截断，不再向底层祖先冒泡；
+    /// 滚轮事件仍可正常路由到同层内的父级 `ScrollView` / `VirtualList`。
     #[must_use]
     pub fn stop_pointer_bubble(mut self) -> Self {
         self.flags |= NodeFlags::STOP_POINTER_BUBBLE.bits();
+        self
+    }
+
+    /// 声明轻量级滚轮事件冒泡边界（用于悬浮工具条、抽屉、浮岛等）。
+    ///
+    /// 滚轮路由与 `AppEvent::Wheel` 冒泡上浮到此节点即截断，不再穿透至外层滚动区或底层舞台。
+    #[must_use]
+    pub fn stop_wheel_bubble(mut self) -> Self {
+        self.flags |= NodeFlags::STOP_WHEEL_BUBBLE.bits();
         self
     }
 
@@ -1375,10 +1389,16 @@ mod tests {
         assert!(barrier.has(NodeFlags::STOP_POINTER_BUBBLE));
         assert!(!barrier.has(NodeFlags::POINTER_THROUGH));
 
+        let wheel_barrier = RawNodeDesc::container().stop_wheel_bubble();
+        assert!(wheel_barrier.has(NodeFlags::STOP_WHEEL_BUBBLE));
+        assert!(!wheel_barrier.has(NodeFlags::STOP_POINTER_BUBBLE));
+
         let combined = RawNodeDesc::container()
             .pointer_through()
-            .stop_pointer_bubble();
+            .stop_pointer_bubble()
+            .stop_wheel_bubble();
         assert!(combined.has(NodeFlags::POINTER_THROUGH));
         assert!(combined.has(NodeFlags::STOP_POINTER_BUBBLE));
+        assert!(combined.has(NodeFlags::STOP_WHEEL_BUBBLE));
     }
 }

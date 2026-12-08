@@ -229,3 +229,268 @@ fn floating_acrylic_overlay_search_box_focuses_types_and_clears() {
         Some("reset-query")
     );
 }
+
+#[test]
+fn scroll_view_items_with_stop_pointer_bubble_still_scroll_parent_while_stop_wheel_bubble_blocks() {
+    const ROOT_STAGE_KEY: u64 = 0x9131_0001;
+    const DRAWER_KEY: u64 = 0x9131_0002;
+    const LIST_SCROLL_KEY_LOCAL: u64 = 0x9131_0003;
+    const ITEM_BASE: u64 = 0x9131_0100;
+    const WHEEL_GUARD_KEY: u64 = 0x9131_0200;
+
+    #[derive(Default)]
+    struct DrawerScrollState {
+        stage_wheels: usize,
+        stage_clicks: usize,
+        item_clicks: usize,
+    }
+
+    struct DrawerScrollApp;
+
+    impl Application for DrawerScrollApp {
+        type State = DrawerScrollState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            DrawerScrollState::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Wheel {
+                    target: Some(node), ..
+                } if node == ROOT_STAGE_KEY => {
+                    state.stage_wheels += 1;
+                }
+                AppEvent::Click { node, .. } if node == ROOT_STAGE_KEY => {
+                    state.stage_clicks += 1;
+                }
+                AppEvent::Click { node, .. } if (ITEM_BASE..ITEM_BASE + 32).contains(&node) => {
+                    state.item_clicks += 1;
+                }
+                _ => {}
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            view.container(
+                ROOT_STAGE_KEY,
+                RawNodeDesc::container()
+                    .size(800.0, 600.0)
+                    .flags(NodeFlags::INTERACTIVE),
+                |stage| {
+                    // 悬浮抽屉：声明 stop_pointer_bubble + stop_wheel_bubble，内部含 ScrollView。
+                    stage.container(
+                        DRAWER_KEY,
+                        RawNodeDesc::container()
+                            .column()
+                            .absolute()
+                            .bounds(24.0, 24.0, 220.0, 260.0)
+                            .fill_rgba([32, 32, 36, 240])
+                            .stop_pointer_bubble()
+                            .stop_wheel_bubble(),
+                        |drawer| {
+                            let mut sc_desc = RawNodeDesc::container()
+                                .column()
+                                .width(Dim::percent(100.0))
+                                .height(Dim::px(200.0));
+                            sc_desc.flex_shrink = 0.0;
+                            drawer.scroll_view_with(LIST_SCROLL_KEY_LOCAL, sc_desc, true, |sc| {
+                                for idx in 0..20u64 {
+                                    // 列表项自身声明 stop_pointer_bubble，验证不得阻断外层 ScrollView 滚轮。
+                                    sc.container(
+                                        ITEM_BASE + idx,
+                                        RawNodeDesc::container()
+                                            .width(Dim::px(200.0))
+                                            .height(Dim::px(40.0))
+                                            .fill_rgba([52, 52, 58, 255])
+                                            .flags(NodeFlags::INTERACTIVE)
+                                            .stop_pointer_bubble(),
+                                        |_| {},
+                                    );
+                                }
+                            });
+                            // 抽屉底部显式声明 stop_wheel_bubble 的子区：滚轮不得路由到抽屉或底层舞台。
+                            drawer.container(
+                                WHEEL_GUARD_KEY,
+                                RawNodeDesc::container()
+                                    .width(Dim::px(200.0))
+                                    .height(Dim::px(50.0))
+                                    .fill_rgba([44, 44, 50, 255])
+                                    .flags(NodeFlags::INTERACTIVE)
+                                    .stop_wheel_bubble(),
+                                |_| {},
+                            );
+                        },
+                    );
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(DrawerScrollApp, Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
+
+    // 1. 悬停在带 stop_pointer_bubble 的列表项上滚轮：外层 ScrollView 必须真实滚动且不穿透底层舞台。
+    let item_pt = Vec2::new(100.0, 80.0);
+    let _ = rt.wheel(item_pt, Vec2::new(0.0, -3.0));
+    rt.frame(0.016);
+
+    let scroll_y = rt.context().scroll_offset(LIST_SCROLL_KEY_LOCAL).y;
+    assert!(
+        scroll_y > 1.0,
+        "ScrollView must scroll when wheel hits a child with STOP_POINTER_BUBBLE, got y={scroll_y}"
+    );
+    assert_eq!(
+        rt.state().stage_wheels,
+        0,
+        "wheel inside drawer must not leak to underlying stage"
+    );
+
+    // 2. 点击带 stop_pointer_bubble 的列表项：仍正常命中列表项，且不冒泡至底层舞台。
+    let _ = rt.pointer_down(item_pt, PointerButton::Left);
+    let _ = rt.pointer_up(item_pt, PointerButton::Left);
+    rt.frame(0.016);
+    assert_eq!(rt.state().item_clicks, 1);
+    assert_eq!(rt.state().stage_clicks, 0);
+
+    // 3. 在显式 stop_wheel_bubble 子区滚轮：不得穿透至底层舞台。
+    let guard_pt = Vec2::new(100.0, 250.0);
+    let _ = rt.wheel(guard_pt, Vec2::new(0.0, -3.0));
+    rt.frame(0.016);
+    assert_eq!(
+        rt.state().stage_wheels,
+        0,
+        "STOP_WHEEL_BUBBLE must prevent wheel from leaking to underlying stage"
+    );
+}
+
+#[test]
+fn double_clicking_nested_checkbox_or_button_does_not_bubble_double_click_to_parent_card() {
+    use unbound_widgets::{ButtonDesc, CheckboxDesc};
+
+    const CARD_KEY: u64 = 0x9132_0001;
+    const CHECKBOX_KEY: u64 = 0x9132_0002;
+    const BUTTON_KEY: u64 = 0x9132_0003;
+
+    #[derive(Default)]
+    struct NestedControlState {
+        card_double_clicks: usize,
+        checkbox_clicks: usize,
+        button_clicks: usize,
+    }
+
+    struct NestedControlApp;
+
+    impl Application for NestedControlApp {
+        type State = NestedControlState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            NestedControlState::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Click { node, .. } if node == CHECKBOX_KEY => {
+                    state.checkbox_clicks += 1;
+                    // 故意不返回 EventOutcome::stopping，验证框架层对复选框双击冒泡的默认隔离。
+                }
+                AppEvent::Click { node, .. } if node == BUTTON_KEY => {
+                    state.button_clicks += 1;
+                }
+                AppEvent::DoubleClick { node, .. } if node == CARD_KEY => {
+                    state.card_double_clicks += 1;
+                }
+                _ => {}
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+            view.container(
+                CARD_KEY,
+                RawNodeDesc::container()
+                    .row()
+                    .absolute()
+                    .bounds(20.0, 20.0, 240.0, 120.0)
+                    .padding(Edges::all(12.0))
+                    .gap(16.0)
+                    .fill_rgba([38, 38, 42, 255])
+                    .flags(NodeFlags::INTERACTIVE),
+                |card| {
+                    card.checkbox(
+                        CHECKBOX_KEY,
+                        CheckboxDesc::new(Rect::new(0.0, 0.0, 24.0, 24.0), ""),
+                    );
+                    card.button(BUTTON_KEY, ButtonDesc::label("Action"));
+                },
+            );
+        }
+    }
+
+    let mut rt = AppRuntime::new(NestedControlApp, Vec2::new(600.0, 400.0));
+    rt.frame(0.0);
+
+    // 1. 双击卡片内的 Checkbox：复选框收到两次点击，但父卡片绝不得收到 DoubleClick。
+    let cb_rect = rt
+        .widget_rect(CHECKBOX_KEY)
+        .expect("CHECKBOX_KEY rect must exist");
+    let cb_center = cb_rect.center();
+    let _ = rt.pointer_down(cb_center, PointerButton::Left);
+    let _ = rt.pointer_up(cb_center, PointerButton::Left);
+    rt.frame(0.05);
+    let _ = rt.pointer_down(cb_center, PointerButton::Left);
+    let _ = rt.pointer_up(cb_center, PointerButton::Left);
+    rt.frame(0.016);
+
+    assert_eq!(rt.state().checkbox_clicks, 2);
+    assert_eq!(
+        rt.state().card_double_clicks,
+        0,
+        "double-clicking nested Checkbox must not bubble DoubleClick to parent card"
+    );
+
+    // 2. 双击卡片内的 Button：同样绝不得向父卡片冒泡 DoubleClick。
+    let btn_rect = rt
+        .widget_rect(BUTTON_KEY)
+        .expect("BUTTON_KEY rect must exist");
+    let btn_center = btn_rect.center();
+    let _ = rt.pointer_down(btn_center, PointerButton::Left);
+    let _ = rt.pointer_up(btn_center, PointerButton::Left);
+    rt.frame(0.05);
+    let _ = rt.pointer_down(btn_center, PointerButton::Left);
+    let _ = rt.pointer_up(btn_center, PointerButton::Left);
+    rt.frame(0.016);
+
+    assert_eq!(rt.state().button_clicks, 2);
+    assert_eq!(
+        rt.state().card_double_clicks,
+        0,
+        "double-clicking nested Button must not bubble DoubleClick to parent card"
+    );
+
+    // 3. 直接双击卡片空白表面：父卡片仍正常收到 DoubleClick。
+    let card_blank = Vec2::new(220.0, 110.0);
+    let _ = rt.pointer_down(card_blank, PointerButton::Left);
+    let _ = rt.pointer_up(card_blank, PointerButton::Left);
+    rt.frame(0.05);
+    let _ = rt.pointer_down(card_blank, PointerButton::Left);
+    let _ = rt.pointer_up(card_blank, PointerButton::Left);
+    rt.frame(0.016);
+
+    assert_eq!(
+        rt.state().card_double_clicks,
+        1,
+        "double-clicking card body itself must still trigger card DoubleClick"
+    );
+}

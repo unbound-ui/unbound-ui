@@ -1085,6 +1085,21 @@ impl AssetHub {
         self.tile_atlas.invalidate_all();
     }
 
+    /// 在 GPU 设备丢失恢复或销毁 Vulkan 上下文时清空共享 RGBA8 内部图集页缓存。
+    ///
+    /// 重置货架打包器与待上传队列，并将已驻留于图集页的图像资产（`size != Vec2::ZERO`）
+    /// 转为 [`AssetResidency::Failed`]，防止渲染阶段继续采样已被销毁的空图集槽位；
+    /// 已加载至 CPU 侧 `TextEngine` 的字体资产（`size == Vec2::ZERO`）保持 [`AssetResidency::Ready`]。
+    pub fn invalidate_all_rgba_atlas(&mut self) {
+        self.uploads.clear();
+        self.atlas = ShelfAtlas::default();
+        for state in self.residency.values_mut() {
+            if matches!(state, AssetResidency::Ready { size, .. } if *size != Vec2::ZERO) {
+                *state = AssetResidency::Failed;
+            }
+        }
+    }
+
     /// 设置 BC7 空图集页冷页保留帧数阈值（默认 60 帧；`0` 表示变空当帧立即回收）。
     pub fn set_bc7_cold_page_retain_frames(&mut self, frames: u64) {
         self.bc7.set_cold_page_retain_frames(frames);
@@ -1525,5 +1540,80 @@ mod tests {
             Some(TileAtlasEntryState::Evicted)
         );
         assert!(hub.take_tile_atlas_ops().is_empty());
+    }
+
+    #[test]
+    fn invalidate_all_rgba_atlas_invalidates_images_resets_packer_and_preserves_fonts() {
+        let mut hub = AssetHub::new();
+        let mut text = TextEngine::new();
+
+        // 1. 加载一张真实 PNG 图像，使其进入 Ready 且保留待上传队列未消费。
+        let image_id = hub.request_png(tiny_png(4, 3));
+        for _ in 0..200 {
+            let _ = hub.poll(&mut text);
+            if hub.residency(image_id) != Some(AssetResidency::Loading) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(matches!(
+            hub.residency(image_id),
+            Some(AssetResidency::Ready { layer: 0, size, .. }) if size == Vec2::new(4.0, 3.0)
+        ));
+        assert_eq!(hub.uploads.len(), 1);
+        assert_eq!(hub.rgba_atlas_pages(), 1);
+        assert!(hub.resolve(image_id).is_some());
+
+        // 2. 插入已加载字体（size == Vec2::ZERO）、加载中与已失败条目。
+        let font_id = AssetId(90_001);
+        let loading_id = AssetId(90_002);
+        let failed_id = AssetId(90_003);
+        let font_residency = AssetResidency::Ready {
+            layer: 0,
+            uv: Rect::ZERO,
+            size: Vec2::ZERO,
+        };
+        hub.residency.insert(font_id, font_residency);
+        hub.residency.insert(loading_id, AssetResidency::Loading);
+        hub.residency.insert(failed_id, AssetResidency::Failed);
+
+        // 3. 设备丢失失效：RGBA 图像转 Failed、待上传清空、打包器归零；字体与 Loading/Failed 语义不变。
+        hub.invalidate_all_rgba_atlas();
+        assert_eq!(hub.residency(image_id), Some(AssetResidency::Failed));
+        assert!(hub.resolve(image_id).is_none());
+        assert!(hub.take_uploads().is_empty());
+        assert_eq!(hub.rgba_atlas_pages(), 0);
+        assert_eq!(hub.residency(font_id), Some(font_residency));
+        assert_eq!(hub.residency(loading_id), Some(AssetResidency::Loading));
+        assert_eq!(hub.residency(failed_id), Some(AssetResidency::Failed));
+
+        // 4. 重复调用保持幂等。
+        hub.invalidate_all_rgba_atlas();
+        assert_eq!(hub.residency(image_id), Some(AssetResidency::Failed));
+        assert_eq!(hub.residency(font_id), Some(font_residency));
+        assert_eq!(hub.residency(loading_id), Some(AssetResidency::Loading));
+        assert_eq!(hub.residency(failed_id), Some(AssetResidency::Failed));
+        assert!(hub.take_uploads().is_empty());
+        assert_eq!(hub.rgba_atlas_pages(), 0);
+
+        // 5. 打包器重置后重新解码图像应从第 0 页原点重新分配并产出新上传任务。
+        let reloaded_id = hub.request_png(tiny_png(4, 3));
+        for _ in 0..200 {
+            let _ = hub.poll(&mut text);
+            if hub.residency(reloaded_id) != Some(AssetResidency::Loading) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            hub.residency(reloaded_id),
+            Some(AssetResidency::Ready {
+                layer: 0,
+                uv: Rect::new(0.0, 0.0, 4.0 / PAGE_SIZE as f32, 3.0 / PAGE_SIZE as f32),
+                size: Vec2::new(4.0, 3.0),
+            })
+        );
+        assert_eq!(hub.rgba_atlas_pages(), 1);
+        assert_eq!(hub.take_uploads().len(), 1);
     }
 }
