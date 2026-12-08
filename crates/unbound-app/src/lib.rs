@@ -30594,7 +30594,10 @@ mod tests {
         let first_glyphs = rt.glyph_cache.resident_glyphs();
         let first_icon_stats = rt.icon_atlas_stats();
         let first_icon_entries = first_icon_stats.r8_entries + first_icon_stats.rgba8_entries;
-        assert!(first_glyphs > 0, "expected resident glyphs after first frame");
+        assert!(
+            first_glyphs > 0,
+            "expected resident glyphs after first frame"
+        );
         assert!(
             first_icon_entries > 0,
             "expected resident icons after first frame"
@@ -30644,5 +30647,4 @@ mod tests {
         let after_recovery = rt.frame(0.0);
         assert!(after_recovery.atlas_uploads.is_empty());
     }
-
 }
