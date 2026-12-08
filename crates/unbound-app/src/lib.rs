@@ -28449,6 +28449,7 @@ mod tests {
                 Some(BG_KEY),
                 Some(BG_KEY),
                 Some(ALT_KEY),
+                None,
                 Some(BG_KEY),
             ]
         );
