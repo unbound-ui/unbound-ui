@@ -1322,7 +1322,7 @@ mod win32 {
                                     msg,
                                     effective_wparam,
                                     LPARAM(-1),
-                                    |h, m, w, l| unsafe { DefWindowProcW(h, m, w, l) },
+                                    |h, m, w, l| DefWindowProcW(h, m, w, l),
                                 )
                             }
                         } else {
@@ -1334,7 +1334,7 @@ mod win32 {
                                     msg,
                                     wparam,
                                     lparam,
-                                    |h, m, w, l| unsafe { DefWindowProcW(h, m, w, l) },
+                                    |h, m, w, l| DefWindowProcW(h, m, w, l),
                                 )
                             }
                         }

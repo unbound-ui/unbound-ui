@@ -771,7 +771,7 @@ pub(crate) mod win32 {
                                     msg,
                                     effective_wparam,
                                     LPARAM(-1),
-                                    |h, m, w, l| unsafe { DefSubclassProc(h, m, w, l) },
+                                    |h, m, w, l| DefSubclassProc(h, m, w, l),
                                 )
                             } else {
                                 call_def_without_caption_style(
@@ -779,7 +779,7 @@ pub(crate) mod win32 {
                                     msg,
                                     wparam,
                                     lparam,
-                                    |h, m, w, l| unsafe { DefSubclassProc(h, m, w, l) },
+                                    |h, m, w, l| DefSubclassProc(h, m, w, l),
                                 )
                             }
                         }
