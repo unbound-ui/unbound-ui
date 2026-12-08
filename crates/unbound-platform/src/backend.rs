@@ -1253,6 +1253,7 @@ mod win32 {
         last_system_accent: std::cell::Cell<Option<[u8; 4]>>,
         is_ghost: bool,
         mouse_down_inside: std::cell::Cell<bool>,
+        nc_mouse_down_or_sizemove: std::cell::Cell<bool>,
         pressed_mouse_mask: std::cell::Cell<usize>,
         releasing_capture: std::cell::Cell<bool>,
         inbound_drop_reg: std::cell::Cell<Option<crate::drag_bridge::InboundDropRegistration>>,
@@ -1518,6 +1519,7 @@ mod win32 {
                 LRESULT(0)
             }
             WM_NCLBUTTONDOWN => {
+                data.nc_mouse_down_or_sizemove.set(true);
                 let ht = wparam.0 as u32;
                 if !data.decorations && matches!(ht, HTMINBUTTON | HTMAXBUTTON | HTCLOSE) {
                     // 阻止无 WS_CAPTION 窗口在点击自定义按钮时绘制旧式 GDI 按钮，
@@ -1527,6 +1529,7 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_NCLBUTTONUP => {
+                data.nc_mouse_down_or_sizemove.set(false);
                 let ht = wparam.0 as u32;
                 if ht == HTCLOSE {
                     let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
@@ -1583,10 +1586,12 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_ENTERSIZEMOVE => {
+                data.nc_mouse_down_or_sizemove.set(true);
                 MainLoopHeartbeat::global().set_phase(MainLoopPhase::ModalLoop);
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_EXITSIZEMOVE => {
+                data.nc_mouse_down_or_sizemove.set(false);
                 MainLoopHeartbeat::global().set_phase(MainLoopPhase::EventDispatch);
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
@@ -1661,6 +1666,7 @@ mod win32 {
                 LRESULT(0)
             }
             WM_KILLFOCUS => {
+                data.nc_mouse_down_or_sizemove.set(false);
                 crate::win32_window::win32::destroy_win32_caret();
                 data.events.borrow_mut().push(PlatformEvent::Focused(false));
                 LRESULT(0)
@@ -1825,6 +1831,7 @@ mod win32 {
                     data.pressed_mouse_mask.get(),
                 );
                 data.mouse_down_inside.set(false);
+                data.nc_mouse_down_or_sizemove.set(false);
                 data.pressed_mouse_mask.set(0);
                 data.tracking_leave.set(false);
                 if plan.release_capture {
@@ -1839,6 +1846,7 @@ mod win32 {
             }
             WM_CAPTURECHANGED => {
                 data.mouse_down_inside.set(false);
+                data.nc_mouse_down_or_sizemove.set(false);
                 data.pressed_mouse_mask.set(0);
                 data.tracking_leave.set(false);
                 let new_capture_is_self = lparam.0 == hwnd.0 as isize;
@@ -2345,6 +2353,7 @@ mod win32 {
             ),
             is_ghost: config.role == crate::floating::WindowRole::Ghost,
             mouse_down_inside: std::cell::Cell::new(false),
+            nc_mouse_down_or_sizemove: std::cell::Cell::new(false),
             pressed_mouse_mask: std::cell::Cell::new(0),
             releasing_capture: std::cell::Cell::new(false),
             inbound_drop_reg: std::cell::Cell::new(None),
@@ -2704,6 +2713,7 @@ mod win32 {
             ),
             is_ghost: true,
             mouse_down_inside: std::cell::Cell::new(false),
+            nc_mouse_down_or_sizemove: std::cell::Cell::new(false),
             pressed_mouse_mask: std::cell::Cell::new(0),
             releasing_capture: std::cell::Cell::new(false),
             inbound_drop_reg: std::cell::Cell::new(None),
@@ -3072,8 +3082,10 @@ mod win32 {
 
             let probe_now = Instant::now();
             if elevated_drop_fallback {
-                let any_mouse_down_inside =
-                    windows.iter().any(|e| e.user_data.mouse_down_inside.get());
+                let any_mouse_down_inside = windows.iter().any(|e| {
+                    e.user_data.mouse_down_inside.get()
+                        || e.user_data.nc_mouse_down_or_sizemove.get()
+                });
                 let gate = crate::drag_bridge::ElevatedHoverPollGate {
                     mouse_down_inside: any_mouse_down_inside,
                     internal_drag_active: app.is_internal_drag_active(),

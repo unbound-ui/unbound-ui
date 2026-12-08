@@ -840,35 +840,50 @@ mod tests {
             internal_drag_active: false,
         };
 
-        // 双门禁放行 -> 进入悬停态
+        // Releasing left button and pressing outside app windows arms a genuine external drag.
+        dnd.set_left_button_down(false);
+        dnd.set_hovered_app_window(None);
+        assert_eq!(
+            poller.step_with_probe(&dnd, t0 + Duration::from_millis(10), open_gate, &filter),
+            ElevatedHoverTransition::None
+        );
+        dnd.set_left_button_down(true);
         assert_eq!(
             poller.step_with_probe(&dnd, t0 + Duration::from_millis(40), open_gate, &filter),
+            ElevatedHoverTransition::None
+        );
+
+        // Moving into hwnd=300 after arming outside enters hover.
+        dnd.set_hovered_app_window(Some(300));
+        dnd.set_cursor_screen((120, 140));
+        assert_eq!(
+            poller.step_with_probe(&dnd, t0 + Duration::from_millis(75), open_gate, &filter),
             ElevatedHoverTransition::HoverEntered {
                 target_hwnd: 300,
                 cursor_screen: (120, 140),
             }
         );
 
-        // 20ms 后未满 30ms 节流间隔 -> 返回 None
+        // 20ms later is still inside the 30ms throttle interval.
         dnd.set_cursor_screen((180, 200));
         assert_eq!(
-            poller.step_with_probe(&dnd, t0 + Duration::from_millis(60), open_gate, &filter),
+            poller.step_with_probe(&dnd, t0 + Duration::from_millis(95), open_gate, &filter),
             ElevatedHoverTransition::None
         );
 
-        // 满 30ms 后触发 HoverMoved
+        // After 30ms -> HoverMoved.
         assert_eq!(
-            poller.step_with_probe(&dnd, t0 + Duration::from_millis(75), open_gate, &filter),
+            poller.step_with_probe(&dnd, t0 + Duration::from_millis(110), open_gate, &filter),
             ElevatedHoverTransition::HoverMoved {
                 target_hwnd: 300,
                 cursor_screen: (180, 200),
             }
         );
 
-        // 第三方遮挡窗覆盖在 hwnd=300 上方 -> 防穿透，满 30ms 后立即触发 HoverLeft
+        // Occlusion by a third-party window emits HoverLeft after 30ms.
         dnd.set_occluded_by_external(true);
         assert_eq!(
-            poller.step_with_probe(&dnd, t0 + Duration::from_millis(110), open_gate, &filter),
+            poller.step_with_probe(&dnd, t0 + Duration::from_millis(145), open_gate, &filter),
             ElevatedHoverTransition::HoverLeft { previous_hwnd: 300 }
         );
         assert_eq!(poller.active_hover_hwnd(), None);
