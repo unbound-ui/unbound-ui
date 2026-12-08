@@ -5963,11 +5963,29 @@ impl<'a> ViewBuilder<'a> {
 
     /// 使用显式描述符声明布局容器（若配置了背景填充、边框或阴影，将自动按树深度发射表面图元）。
     #[track_caller]
+    #[inline]
     pub fn container(
         &mut self,
         key: u64,
         desc: RawNodeDesc,
         build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let caller = core::panic::Location::caller();
+        let mut build = Some(build);
+        self.container_dyn(key, desc, caller, &mut |ui| {
+            if let Some(f) = build.take() {
+                f(ui);
+            }
+        })
+    }
+
+    /// `container` 的非泛型类型擦除内核，避免数千处容器闭包调用点触发单态化编译内存爆炸。
+    fn container_dyn(
+        &mut self,
+        key: u64,
+        desc: RawNodeDesc,
+        caller: &'static core::panic::Location<'static>,
+        build: &mut dyn FnMut(&mut Self),
     ) -> NodeId {
         let fill_color = desc.resolved_fill_color();
         let border_color = desc.resolved_border_color();
@@ -5985,7 +6003,7 @@ impl<'a> ViewBuilder<'a> {
         };
         let has_clip = desc.has(NodeFlags::CLIP);
         let has_transform = raw_transform_to_affine(desc.transform).is_some();
-        let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
+        let (effective_key, node) = self.reconcile_node(key, desc, caller);
         if has_transform {
             self.pending.push(PendingWidget {
                 key: 0,
