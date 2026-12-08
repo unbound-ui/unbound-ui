@@ -23,6 +23,10 @@ pub struct SettingsStrings {
     pub back: &'static str,
     /// 通用「跟随系统默认」选项标签。
     pub system_default: &'static str,
+    /// 开关开启状态文案（`"On"` / `"开"`）。
+    pub toggle_on: &'static str,
+    /// 开关关闭状态文案（`"Off"` / `"关"`）。
+    pub toggle_off: &'static str,
 
     // ── 五大内置模块标题与描述 ──
     /// 外观模块标题。
@@ -49,6 +53,8 @@ pub struct SettingsStrings {
     // ── 外观模块选项标签 ──
     /// 主题模式行标题。
     pub theme_label: &'static str,
+    /// 主题模式行说明副标题。
+    pub theme_description: &'static str,
     /// 主题：跟随系统。
     pub theme_system: &'static str,
     /// 主题：浅色。
@@ -59,6 +65,8 @@ pub struct SettingsStrings {
     pub theme_high_contrast: &'static str,
     /// 透明效果开关标题。
     pub transparency_label: &'static str,
+    /// 透明效果行说明副标题。
+    pub transparency_description: &'static str,
     /// 强调色区块标题。
     pub accent_label: &'static str,
     /// 强调色：跟随系统。
@@ -75,6 +83,8 @@ pub struct SettingsStrings {
     pub accent_title_bar_label: &'static str,
     /// 后景材质标题。
     pub backdrop_label: &'static str,
+    /// 后景材质行说明副标题。
+    pub backdrop_description: &'static str,
     /// 后景材质：Mica。
     pub backdrop_mica: &'static str,
     /// 后景材质：Tabbed。
@@ -161,6 +171,8 @@ impl SettingsStrings {
         reset_all: "Reset all defaults",
         back: "Back",
         system_default: "System default",
+        toggle_on: "On",
+        toggle_off: "Off",
 
         appearance_title: "Appearance",
         appearance_description: "Theme mode, accent colors, transparency, and backdrop material",
@@ -174,11 +186,13 @@ impl SettingsStrings {
         motion_description: "Animation speed, reduced motion accessibility, and smooth scrolling",
 
         theme_label: "App theme",
+        theme_description: "Choose which mode appears in this app",
         theme_system: "Use system setting",
         theme_light: "Light",
         theme_dark: "Dark",
         theme_high_contrast: "High contrast",
         transparency_label: "Transparency effects",
+        transparency_description: "Windows and surfaces appear translucent",
         accent_label: "Accent color",
         accent_system: "Follow system",
         accent_manual: "Manual",
@@ -187,6 +201,7 @@ impl SettingsStrings {
         accent_recent: "Recent colors",
         accent_title_bar_label: "Show accent color on title bar and borders",
         backdrop_label: "Backdrop material",
+        backdrop_description: "Choose the window backdrop material",
         backdrop_mica: "Mica",
         backdrop_tabbed: "Mica Alt (Tabbed)",
         backdrop_acrylic: "Acrylic",
@@ -235,6 +250,8 @@ impl SettingsStrings {
         reset_all: "恢复全部默认设置",
         back: "返回",
         system_default: "跟随系统默认",
+        toggle_on: "开",
+        toggle_off: "关",
 
         appearance_title: "外观",
         appearance_description: "主题模式、强调色、透明效果与窗口后景材质",
@@ -248,11 +265,13 @@ impl SettingsStrings {
         motion_description: "动画速度倍率、减弱动态效果与平滑滚动",
 
         theme_label: "应用主题",
+        theme_description: "选择应用显示的浅色、深色或系统主题模式",
         theme_system: "跟随系统设置",
         theme_light: "浅色",
         theme_dark: "深色",
         theme_high_contrast: "高对比度",
         transparency_label: "透明效果",
+        transparency_description: "使窗口与界面表面呈现半透明视觉层次",
         accent_label: "强调色",
         accent_system: "跟随系统",
         accent_manual: "手动",
@@ -261,6 +280,7 @@ impl SettingsStrings {
         accent_recent: "最近使用的颜色",
         accent_title_bar_label: "在标题栏和窗口边框上显示强调色",
         backdrop_label: "后景材质",
+        backdrop_description: "选择窗口底层云母、亚克力或纯色后景材质",
         backdrop_mica: "云母 (Mica)",
         backdrop_tabbed: "云母替代 (Tabbed)",
         backdrop_acrylic: "亚克力 (Acrylic)",

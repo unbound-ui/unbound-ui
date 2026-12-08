@@ -741,6 +741,7 @@ impl SettingsCanvasView {
             strings.transparency_label,
             Some("appearance.transparency"),
             self.state.appearance.transparency_enabled,
+            strings,
             CanvasAction::Emit(SettingsEvent::TransparencyChanged(
                 !self.state.appearance.transparency_enabled,
             )),
@@ -891,6 +892,7 @@ impl SettingsCanvasView {
             strings.accent_title_bar_label,
             Some("appearance.title_bar_accent"),
             self.state.appearance.show_accent_on_title_bar,
+            strings,
             CanvasAction::Emit(SettingsEvent::ShowAccentOnTitleBarChanged(
                 !self.state.appearance.show_accent_on_title_bar,
             )),
@@ -1088,6 +1090,7 @@ impl SettingsCanvasView {
                     strings.background_slideshow_shuffle_label,
                     None,
                     bg.slideshow_shuffle,
+                    strings,
                     CanvasAction::Emit(SettingsEvent::BackgroundChanged(next_shuffle)),
                 );
                 y = self.draw_fit_card(canvas, x, y, w, strings);
@@ -1496,6 +1499,7 @@ impl SettingsCanvasView {
             strings.smooth_scrolling_label,
             Some("motion.smooth_scrolling"),
             self.state.motion.smooth_scrolling,
+            strings,
             CanvasAction::Emit(SettingsEvent::MotionChanged(next_smooth)),
         );
         y
@@ -1620,6 +1624,7 @@ impl SettingsCanvasView {
         title: &str,
         item_id: Option<&str>,
         on: bool,
+        strings: &SettingsStrings,
         action: CanvasAction,
     ) -> f32 {
         let card_h = 52.0;
@@ -1627,14 +1632,15 @@ impl SettingsCanvasView {
         let (border, border_w) = self.card_border_style(item_id);
         canvas.outlined(card, 4.0, Token::CARD_BG, border, border_w);
         canvas.text_elided(
-            Rect::new(x + 16.0, y + 12.0, (w - 84.0).max(0.0), 28.0),
+            Rect::new(x + 16.0, y + 12.0, (w - 128.0).max(0.0), 28.0),
             title,
             typography::font_size::BODY,
             Token::TEXT_PRIMARY,
         );
-        let sw_rect = Rect::new(x + w - 60.0, y + 10.0, 44.0, 32.0);
+        let sw_rect = Rect::new(x + w - 104.0, y + 10.0, 88.0, 32.0);
         let ctrl = self.router.control_state(sw_rect, on, false);
-        let sw_desc = SwitchDesc::on(on);
+        let sw_desc =
+            SwitchDesc::labeled("", on).with_state_labels(strings.toggle_on, strings.toggle_off);
         let node_id = self.alloc_node_id();
         canvas.emit_widget(node_id, &sw_desc, sw_rect, ctrl, &on);
         self.register_hit(sw_rect, action);

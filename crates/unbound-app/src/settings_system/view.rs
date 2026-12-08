@@ -126,6 +126,11 @@ pub const SETTINGS_SELECT_REDUCED_MOTION_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 15 << 16);
 /// 强调色折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_ACCENT_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 1);
+const KIND_NAV_DRAWER: u16 = 0x0073;
+/// 窄窗口导航汉堡菜单按钮确定性键。
+pub const SETTINGS_NAV_DRAWER_TOGGLE_KEY: u64 = encode_action_key(KIND_NAV_DRAWER, 1);
+/// 窄窗口导航抽屉遮罩层确定性键。
+pub const SETTINGS_NAV_DRAWER_SCRIM_KEY: u64 = encode_action_key(KIND_NAV_DRAWER, 2);
 
 /// 默认侧边导航栏宽度（逻辑像素）。
 pub const DEFAULT_SETTINGS_SIDEBAR_WIDTH: f32 = 248.0;
@@ -134,9 +139,10 @@ pub const DEFAULT_SETTINGS_MAX_SEARCH_RESULTS: usize = 8;
 
 /// 常用 UI 缩放快捷档位（保留兼容）。
 pub const UI_SCALE_PRESETS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
-/// Win11 风格界面缩放下拉菜单档位（50% 至 250%，禁止使用滑块）。
-pub const UI_SCALE_DROPDOWN_PRESETS: [f32; 11] =
-    [0.5, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5];
+/// Win11 风格界面缩放下拉菜单档位（50% 至 300%，共 12 档，禁止使用滑块）。
+pub const UI_SCALE_DROPDOWN_PRESETS: [f32; 12] = [
+    0.5, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
+];
 /// 常用文字缩放倍率档位。
 pub const FONT_SCALE_PRESETS: [f32; 6] = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5];
 /// 常用动画速度倍率档位。
@@ -220,6 +226,8 @@ pub fn format_hex_rgb(rgb: u32) -> String {
 pub struct SettingsViewConfig<'a> {
     /// 是否渲染内置左侧导航栏（默认 `true`；若宿主已自带 `NavigationView` 可设为 `false`）。
     pub show_sidebar: bool,
+    /// 是否在外观与背景模块顶部渲染紧凑实时预览卡（默认 `true`）。
+    pub show_preview_card: bool,
     /// 当前界面显示语言。
     pub locale: Locale,
     /// 当前操作系统是否处于深色模式（用于实时解析 `ThemePreference::System`）。
@@ -240,6 +248,7 @@ impl Default for SettingsViewConfig<'_> {
     fn default() -> Self {
         Self {
             show_sidebar: true,
+            show_preview_card: true,
             locale: Locale::EnUs,
             system_dark: true,
             system_accent: None,
@@ -265,6 +274,13 @@ impl<'a> SettingsViewConfig<'a> {
     #[must_use]
     pub const fn with_sidebar(mut self, show_sidebar: bool) -> Self {
         self.show_sidebar = show_sidebar;
+        self
+    }
+
+    /// 控制是否在外观与背景模块顶部显示紧凑实时预览卡。
+    #[must_use]
+    pub const fn with_preview_card(mut self, show_preview_card: bool) -> Self {
+        self.show_preview_card = show_preview_card;
         self
     }
 
@@ -540,6 +556,14 @@ impl SettingsActionDecoder {
     ) -> Option<SettingsEvent> {
         if action_key == SETTINGS_EXPANDER_ACCENT_KEY {
             view_state.toggle_section("appearance.accent");
+            return None;
+        }
+        if action_key == SETTINGS_NAV_DRAWER_TOGGLE_KEY {
+            view_state.nav_drawer_open = !view_state.nav_drawer_open;
+            return None;
+        }
+        if action_key == SETTINGS_NAV_DRAWER_SCRIM_KEY {
+            view_state.nav_drawer_open = false;
             return None;
         }
         if let Some(ev) = Self::decode_select_option(action_key, state, registry) {
@@ -976,6 +1000,35 @@ pub fn render_settings_view(
     hooks: &mut dyn SettingsRenderHooks,
 ) -> NodeId {
     let strings = SettingsStrings::for_locale(config.locale);
+    if view.overlays.is_dismissed(SETTINGS_NAV_DRAWER_SCRIM_KEY) {
+        view_state.nav_drawer_open = false;
+    }
+    if config.show_sidebar {
+        let drawer_open = view_state.nav_drawer_open;
+        let view_state_ref: &SettingsViewState = view_state;
+        return view.navigation_scaffold(
+            key,
+            760.0,
+            config.sidebar_width,
+            drawer_open,
+            SETTINGS_NAV_DRAWER_TOGGLE_KEY,
+            SETTINGS_NAV_DRAWER_SCRIM_KEY,
+            |sb| render_sidebar(sb, key, config, view_state_ref, registry, &strings),
+            |content| {
+                render_content_pane(
+                    content,
+                    key,
+                    config,
+                    state,
+                    view_state_ref,
+                    registry,
+                    &strings,
+                    hooks,
+                );
+            },
+        );
+    }
+
     let mut root_desc = RawNodeDesc::container()
         .row()
         .width(Dim::percent(100.0))
@@ -985,9 +1038,6 @@ pub fn render_settings_view(
     root_desc.min_height = Dim::px(0.0);
 
     view.container(key, root_desc, |root| {
-        if config.show_sidebar {
-            render_sidebar(root, key, config, view_state, registry, &strings);
-        }
         render_content_pane(
             root, key, config, state, view_state, registry, &strings, hooks,
         );
@@ -1006,7 +1056,7 @@ fn render_sidebar(
     let sidebar_key = mix_key(root_key, 0x51de_ba20);
     let mut sidebar_desc = RawNodeDesc::container()
         .column()
-        .width(Dim::px(config.sidebar_width))
+        .width(Dim::percent(100.0))
         .height(Dim::percent(100.0))
         .padding(Edges::ltrb(12.0, 16.0, 12.0, 16.0))
         .gap(10.0)
@@ -1360,96 +1410,125 @@ fn render_appearance_module(
 ) {
     let mod_key = mix_key(root_key, 0xa99e_a200);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
-    col.add(mix_key(mod_key, 0x1), build_preview_card(config, state));
+    if config.show_preview_card {
+        col.row_start(mix_key(mod_key, 0x0), 0.0, |row| {
+            let mut preview_layout = RawNodeDesc::container();
+            preview_layout.width = Dim::px(264.0);
+            preview_layout.height = Dim::px(148.0);
+            preview_layout.max_width = Dim::percent(100.0);
+            preview_layout.flex_shrink = 0.0;
+            row.add_with_layout(
+                mix_key(mod_key, 0x1),
+                preview_layout,
+                build_preview_card(config, state),
+            );
+        });
+    }
 
-    // 主题模式、透明效果与窗口后景材质核心卡片（全部多选项采用 Win11 下拉菜单）。
-    col.settings_card(mix_key(mod_key, 0x10), |card| {
-        card.row_with_icon_highlighted(
-            mix_key(mod_key, 0x11),
-            FluentIcon::Palette,
-            strings.theme_label,
-            "",
-            hl("appearance.theme"),
-            |right, _| {
-                let options = vec![
-                    strings.theme_system.to_owned(),
-                    strings.theme_light.to_owned(),
-                    strings.theme_dark.to_owned(),
-                    strings.theme_high_contrast.to_owned(),
-                ];
-                let selected = match state.appearance.theme {
-                    ThemePreference::System => 0,
-                    ThemePreference::Light => 1,
-                    ThemePreference::Dark => 2,
-                    ThemePreference::HighContrast => 3,
-                };
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_THEME_KEY, desc, |idx| {
-                        let pref = match idx {
-                            1 => ThemePreference::Light,
-                            2 => ThemePreference::Dark,
-                            3 => ThemePreference::HighContrast,
-                            _ => ThemePreference::System,
+    // 主题模式、透明效果与窗口后景材质拆分为 3 张独立设置卡片（卡间间距对齐 Win11 3px 规范）。
+    col.col_stretch(
+        mix_key(mod_key, 0x10),
+        typography::geometry::SETTINGS_CARD_STACK_GAP,
+        |stack| {
+            stack.settings_card(mix_key(mod_key, 0x101), |card| {
+                card.row_with_icon_highlighted(
+                    mix_key(mod_key, 0x11),
+                    FluentIcon::Palette,
+                    strings.theme_label,
+                    strings.theme_description,
+                    hl("appearance.theme"),
+                    |right, _| {
+                        let options = vec![
+                            strings.theme_system.to_owned(),
+                            strings.theme_light.to_owned(),
+                            strings.theme_dark.to_owned(),
+                            strings.theme_high_contrast.to_owned(),
+                        ];
+                        let selected = match state.appearance.theme {
+                            ThemePreference::System => 0,
+                            ThemePreference::Light => 1,
+                            ThemePreference::Dark => 2,
+                            ThemePreference::HighContrast => 3,
                         };
-                        SettingsEvent::ThemeChanged(pref)
-                    });
-                });
-            },
-        );
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        right.unscoped(|ui| {
+                            ui.select_action(SETTINGS_SELECT_THEME_KEY, desc, |idx| {
+                                let pref = match idx {
+                                    1 => ThemePreference::Light,
+                                    2 => ThemePreference::Dark,
+                                    3 => ThemePreference::HighContrast,
+                                    _ => ThemePreference::System,
+                                };
+                                SettingsEvent::ThemeChanged(pref)
+                            });
+                        });
+                    },
+                );
+            });
 
-        card.row_highlighted(
-            mix_key(mod_key, 0x12),
-            strings.transparency_label,
-            "",
-            hl("appearance.transparency"),
-            |right, _| {
-                let k = encode_action_key(KIND_TRANSPARENCY, 0);
-                let next = !state.appearance.transparency_enabled;
-                right.unscoped(|ui| {
-                    ui.bind_action(k, SettingsEvent::TransparencyChanged(next));
-                    ui.switch(k, SwitchDesc::on(state.appearance.transparency_enabled));
-                });
-            },
-        );
+            stack.settings_card(mix_key(mod_key, 0x102), |card| {
+                card.row_with_icon_highlighted(
+                    mix_key(mod_key, 0x12),
+                    FluentIcon::Sparkles,
+                    strings.transparency_label,
+                    strings.transparency_description,
+                    hl("appearance.transparency"),
+                    |right, _| {
+                        let k = encode_action_key(KIND_TRANSPARENCY, 0);
+                        let next = !state.appearance.transparency_enabled;
+                        right.unscoped(|ui| {
+                            ui.bind_action(k, SettingsEvent::TransparencyChanged(next));
+                            ui.switch(
+                                k,
+                                SwitchDesc::labeled("", state.appearance.transparency_enabled)
+                                    .with_state_labels(strings.toggle_on, strings.toggle_off),
+                            );
+                        });
+                    },
+                );
+            });
 
-        card.row_highlighted(
-            mix_key(mod_key, 0x13),
-            strings.backdrop_label,
-            "",
-            hl("appearance.backdrop"),
-            |right, _| {
-                let options = vec![
-                    strings.backdrop_mica.to_owned(),
-                    strings.backdrop_tabbed.to_owned(),
-                    strings.backdrop_acrylic.to_owned(),
-                    strings.backdrop_none.to_owned(),
-                ];
-                let selected = match state.appearance.backdrop {
-                    BackdropPreferenceKind::Mica => 0,
-                    BackdropPreferenceKind::Tabbed => 1,
-                    BackdropPreferenceKind::Acrylic => 2,
-                    BackdropPreferenceKind::None => 3,
-                };
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_BACKDROP_KEY, desc, |idx| {
-                        let kind = match idx {
-                            1 => BackdropPreferenceKind::Tabbed,
-                            2 => BackdropPreferenceKind::Acrylic,
-                            3 => BackdropPreferenceKind::None,
-                            _ => BackdropPreferenceKind::Mica,
+            stack.settings_card(mix_key(mod_key, 0x103), |card| {
+                card.row_with_icon_highlighted(
+                    mix_key(mod_key, 0x13),
+                    FluentIcon::Layers,
+                    strings.backdrop_label,
+                    strings.backdrop_description,
+                    hl("appearance.backdrop"),
+                    |right, _| {
+                        let options = vec![
+                            strings.backdrop_mica.to_owned(),
+                            strings.backdrop_tabbed.to_owned(),
+                            strings.backdrop_acrylic.to_owned(),
+                            strings.backdrop_none.to_owned(),
+                        ];
+                        let selected = match state.appearance.backdrop {
+                            BackdropPreferenceKind::Mica => 0,
+                            BackdropPreferenceKind::Tabbed => 1,
+                            BackdropPreferenceKind::Acrylic => 2,
+                            BackdropPreferenceKind::None => 3,
                         };
-                        SettingsEvent::BackdropChanged(kind)
-                    });
-                });
-            },
-        );
-    });
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        right.unscoped(|ui| {
+                            ui.select_action(SETTINGS_SELECT_BACKDROP_KEY, desc, |idx| {
+                                let kind = match idx {
+                                    1 => BackdropPreferenceKind::Tabbed,
+                                    2 => BackdropPreferenceKind::Acrylic,
+                                    3 => BackdropPreferenceKind::None,
+                                    _ => BackdropPreferenceKind::Mica,
+                                };
+                                SettingsEvent::BackdropChanged(kind)
+                            });
+                        });
+                    },
+                );
+            });
+        },
+    );
 
-    // 强调色可动画折叠卡片（遵循 Win11 规范：下拉切换跟随系统/手动，展开呈现单一 48 色板与自定义 Hex，不重复堆叠色板）。
+    // 强调色可动画折叠卡片（遵循 Win11 规范：折叠头内置「跟随系统 / 手动」下拉框，展开体直出响应式 48 色板与自定义 Hex）。
     let accent_expanded = view_state.is_section_expanded("appearance.accent");
     let is_system_accent = matches!(state.appearance.accent_mode, AccentMode::System);
     let accent_summary = match state.appearance.accent_mode {
@@ -1468,39 +1547,32 @@ fn render_appearance_module(
     };
 
     col.unscoped(|ui| {
-        ui.settings_expander(
+        ui.settings_expander_with_header_control(
             SETTINGS_EXPANDER_ACCENT_KEY,
             Some(FluentIcon::Palette),
             strings.accent_label,
             accent_summary,
             accent_expanded,
+            |header_right| {
+                let options = vec![
+                    strings.accent_system.to_owned(),
+                    strings.accent_manual.to_owned(),
+                ];
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(if is_system_accent { 0 } else { 1 });
+                header_right.unscoped(|u| {
+                    u.select_action(SETTINGS_SELECT_ACCENT_MODE_KEY, desc, move |idx| {
+                        if idx == 0 {
+                            SettingsEvent::AccentModeChanged(AccentMode::System)
+                        } else {
+                            SettingsEvent::AccentModeChanged(AccentMode::Custom(
+                                fallback_manual_rgb,
+                            ))
+                        }
+                    });
+                });
+            },
             |card| {
-                card.row_highlighted(
-                    mix_key(mod_key, 0x22),
-                    strings.accent_label,
-                    "",
-                    hl("appearance.accent"),
-                    |right, _| {
-                        let options = vec![
-                            strings.accent_system.to_owned(),
-                            strings.accent_manual.to_owned(),
-                        ];
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(if is_system_accent { 0 } else { 1 });
-                        right.unscoped(|ui| {
-                            ui.select_action(SETTINGS_SELECT_ACCENT_MODE_KEY, desc, move |idx| {
-                                if idx == 0 {
-                                    SettingsEvent::AccentModeChanged(AccentMode::System)
-                                } else {
-                                    SettingsEvent::AccentModeChanged(AccentMode::Custom(
-                                        fallback_manual_rgb,
-                                    ))
-                                }
-                            });
-                        });
-                    },
-                );
-
                 // 最近使用的自定义强调色。
                 if !state.appearance.recent_accent_colors.is_empty() {
                     card.custom_row(mix_key(mod_key, 0x23), |row| {
@@ -1537,17 +1609,16 @@ fn render_appearance_module(
                     });
                 }
 
-                // 48 色 Win11 标准强调色板网格（8 列 × 6 行）。
+                // 48 色 Win11 标准强调色板（响应式流式换行，窄屏自动折列、宽屏自然展开）。
                 card.custom_row(mix_key(mod_key, 0x25), |row| {
                     row.col_stretch(mix_key(mod_key, 0x250), 8.0, |inner| {
-                        let columns = [Dim::px(36.0); 8];
-                        inner.grid(mix_key(mod_key, 0x251), &columns, |grid| {
+                        inner.row_wrap(mix_key(mod_key, 0x251), 6.0, |wrap| {
                             for (idx, &rgb) in WIN11_ACCENT_PALETTE.iter().enumerate() {
                                 let selected =
                                     state.appearance.accent_mode == AccentMode::Custom(rgb);
                                 let k = encode_action_key(KIND_ACCENT_PALETTE, idx as u32);
                                 let ev = SettingsEvent::AccentModeChanged(AccentMode::Custom(rgb));
-                                grid.unscoped(|ui| {
+                                wrap.unscoped(|ui| {
                                     ui.bind_action(k, ev);
                                     ui.add(
                                         k,
@@ -1603,7 +1674,11 @@ fn render_appearance_module(
                         let next = !state.appearance.show_accent_on_title_bar;
                         right.unscoped(|ui| {
                             ui.bind_action(k, SettingsEvent::ShowAccentOnTitleBarChanged(next));
-                            ui.switch(k, SwitchDesc::on(state.appearance.show_accent_on_title_bar));
+                            ui.switch(
+                                k,
+                                SwitchDesc::labeled("", state.appearance.show_accent_on_title_bar)
+                                    .with_state_labels(strings.toggle_on, strings.toggle_off),
+                            );
                         });
                     },
                 );
@@ -1623,7 +1698,20 @@ fn render_background_module(
 ) {
     let mod_key = mix_key(root_key, 0xbac4_0000);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
-    col.add(mix_key(mod_key, 0x1), build_preview_card(config, state));
+    if config.show_preview_card {
+        col.row_start(mix_key(mod_key, 0x0), 0.0, |row| {
+            let mut preview_layout = RawNodeDesc::container();
+            preview_layout.width = Dim::px(264.0);
+            preview_layout.height = Dim::px(148.0);
+            preview_layout.max_width = Dim::percent(100.0);
+            preview_layout.flex_shrink = 0.0;
+            row.add_with_layout(
+                mix_key(mod_key, 0x1),
+                preview_layout,
+                build_preview_card(config, state),
+            );
+        });
+    }
 
     col.settings_card(mix_key(mod_key, 0x10), |card| {
         card.row_with_icon_highlighted(
@@ -1753,17 +1841,16 @@ fn render_background_module(
                 );
             }
             BackgroundMode::SolidColor => {
-                // 24 色 Win11 纯色背景色板网格（8 列 × 3 行）。
+                // 24 色 Win11 纯色背景色板（响应式流式换行，窄屏自动折列、宽屏自然展开）。
                 card.custom_row(mix_key(mod_key, 0x40), |row| {
-                    let columns = [Dim::px(36.0); 8];
-                    row.grid(mix_key(mod_key, 0x400), &columns, |grid| {
+                    row.row_wrap(mix_key(mod_key, 0x400), 6.0, |wrap| {
                         for (idx, &rgb) in WIN11_SOLID_BACKGROUND_PALETTE.iter().enumerate() {
                             let selected = state.background.solid_color == rgb;
                             let k = encode_action_key(KIND_BG_SOLID_PALETTE, idx as u32);
                             let mut next_bg = state.background.clone();
                             next_bg.mode = BackgroundMode::SolidColor;
                             next_bg.solid_color = rgb;
-                            grid.unscoped(|ui| {
+                            wrap.unscoped(|ui| {
                                 ui.bind_action(k, SettingsEvent::BackgroundChanged(next_bg));
                                 ui.add(
                                     k,
@@ -1876,7 +1963,11 @@ fn render_background_module(
                         next_bg.slideshow_shuffle = !next_bg.slideshow_shuffle;
                         right.unscoped(|ui| {
                             ui.bind_action(k, SettingsEvent::BackgroundChanged(next_bg));
-                            ui.switch(k, SwitchDesc::on(state.background.slideshow_shuffle));
+                            ui.switch(
+                                k,
+                                SwitchDesc::labeled("", state.background.slideshow_shuffle)
+                                    .with_state_labels(strings.toggle_on, strings.toggle_off),
+                            );
                         });
                     },
                 );
@@ -2294,7 +2385,11 @@ fn render_motion_module(
                 };
                 right.unscoped(|ui| {
                     ui.bind_action(k, SettingsEvent::MotionChanged(next_motion));
-                    ui.switch(k, SwitchDesc::on(state.motion.smooth_scrolling));
+                    ui.switch(
+                        k,
+                        SwitchDesc::labeled("", state.motion.smooth_scrolling)
+                            .with_state_labels(strings.toggle_on, strings.toggle_off),
+                    );
                 });
             },
         );
