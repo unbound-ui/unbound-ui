@@ -145,7 +145,23 @@ impl<A: Application> AppRuntime<A> {
             return;
         };
         let rect = ctx.rect;
-        let state = ctx.state;
+        let mut state = ctx.state;
+        // 文本输入类控件无论经指针、键盘还是程序化聚焦，只要持有焦点即应呈现聚焦态与闪烁光标。
+        let is_text_entry_widget = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::TextInputDesc>()
+            .is_some()
+            || widget
+                .as_any()
+                .downcast_ref::<unbound_widgets::SearchBoxDesc>()
+                .is_some()
+            || widget
+                .as_any()
+                .downcast_ref::<unbound_widgets::CodeEditorDesc>()
+                .is_some();
+        if is_text_entry_widget && self.ctx.focused == Some(entry.key) {
+            state.focused = true;
+        }
         let raster_scale = ctx.raster_scale;
         let scrolled_rect = rect.translate(self.collector.active_offset());
         self.mounted_widgets

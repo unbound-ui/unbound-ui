@@ -109,7 +109,7 @@ fn focused_text_input_blinks_at_530ms_and_resets_on_input_and_cursor_move() {
     );
 
     // 推进真实时钟 530ms：光标熄灭并继续预约下一半周期 530ms。
-    let _ = rt.tick_with_clock(0.016, 0.530);
+    let _ = rt.tick_with_clock(0.016, 0.530_001);
     let _ = rt.frame(0.0);
     assert_eq!(caret_opacity(rt.host_primitives()), 0.0);
     assert_eq!(
@@ -118,7 +118,7 @@ fn focused_text_input_blinks_at_530ms_and_resets_on_input_and_cursor_move() {
     );
 
     // 再推进 530ms：光标恢复可见。
-    let _ = rt.tick_with_clock(0.016, 0.530);
+    let _ = rt.tick_with_clock(0.016, 0.530_001);
     let _ = rt.frame(0.0);
     assert_eq!(caret_opacity(rt.host_primitives()), 1.0);
     assert_eq!(
@@ -127,7 +127,7 @@ fn focused_text_input_blinks_at_530ms_and_resets_on_input_and_cursor_move() {
     );
 
     // 再次进入熄灭半周期，随后键入字符：必须立即归零常亮且重置唤醒为 530ms。
-    let _ = rt.tick_with_clock(0.016, 0.530);
+    let _ = rt.tick_with_clock(0.016, 0.530_001);
     let _ = rt.frame(0.0);
     assert_eq!(caret_opacity(rt.host_primitives()), 0.0);
 
@@ -140,7 +140,7 @@ fn focused_text_input_blinks_at_530ms_and_resets_on_input_and_cursor_move() {
     );
 
     // 推进至熄灭后移动光标：同样立即归零常亮且重置唤醒为 530ms。
-    let _ = rt.tick_with_clock(0.016, 0.530);
+    let _ = rt.tick_with_clock(0.016, 0.530_001);
     let _ = rt.frame(0.0);
     assert_eq!(caret_opacity(rt.host_primitives()), 0.0);
 
@@ -346,7 +346,7 @@ fn external_controlled_address_bar_blinks_resets_and_stops_on_exit() {
     );
 
     // 推进 530ms：熄灭。
-    let _ = rt.tick_with_clock(0.016, 0.530);
+    let _ = rt.tick_with_clock(0.016, 0.530_001);
     let _ = rt.frame(0.0);
     assert_eq!(caret_opacity(rt.host_primitives()), 0.0);
     assert_eq!(
@@ -364,7 +364,7 @@ fn external_controlled_address_bar_blinks_resets_and_stops_on_exit() {
     );
 
     // 再次推进 530ms 熄灭后移动光标：立即恢复常亮。
-    let _ = rt.tick_with_clock(0.016, 0.530);
+    let _ = rt.tick_with_clock(0.016, 0.530_001);
     let _ = rt.frame(0.0);
     assert_eq!(caret_opacity(rt.host_primitives()), 0.0);
 
