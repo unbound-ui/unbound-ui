@@ -8,7 +8,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+use unbound_icons::{AnimatedIconPreset, FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
     CommandId, CommandRegistry, CursorKind, HitRegion, KeyDisplayDialect, KeymapOverrides,
     PORTAL_LAYER, ShortcutDisplaySpec, parse_shortcut_str,
@@ -76,6 +76,14 @@ const MENU_SUBMENU_ARROW_SIZE: f32 = 12.0;
 pub const MENU_MIN_LABEL_WIDTH: f32 = 56.0;
 /// 左侧主文案与右侧快捷键提示之间的最小水平间距（逻辑像素）。
 pub const MENU_LABEL_SHORTCUT_GAP: f32 = 12.0;
+/// Win11 24H2 顶部横向快捷操作栏高度（逻辑像素）。
+pub const MENU_QUICK_BAR_HEIGHT: f32 = 48.0;
+/// 顶部快捷操作按钮图标尺寸（`16×16px`）。
+pub const MENU_QUICK_ACTION_ICON_SIZE: f32 = 16.0;
+/// 顶部快捷操作按钮文字标签字号（`11px`）。
+pub const MENU_QUICK_ACTION_LABEL_SIZE: f32 = 11.0;
+/// 顶部快捷操作按钮最小逻辑宽度（逻辑像素）。
+pub const MENU_QUICK_ACTION_MIN_WIDTH: f32 = 44.0;
 
 /// 窄空间行布局仲裁结果（左侧主文案可用宽度 + 右侧 `ShortcutHint` 描述符）。
 #[derive(Clone, Debug, PartialEq)]
@@ -153,6 +161,12 @@ pub fn arbitrate_row_shortcut(
 #[must_use]
 pub const fn menu_item_node(menu_key: u64, index: usize) -> u64 {
     menu_key ^ 0x4D45_4E55_0000_0000u64 ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 3
+}
+
+/// 为顶部快捷操作栏按钮生成确定性子热区节点键。
+#[must_use]
+pub const fn menu_quick_action_node(menu_key: u64, index: usize) -> u64 {
+    menu_key ^ 0x5155_4943_4B00_0000u64 ^ (index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15u64) ^ 7
 }
 
 /// 为级联子菜单面板生成确定性节点键（`path` 为空时返回根面板键 `menu_key`）。
@@ -280,6 +294,58 @@ pub struct MenuItemRenderRow<'a> {
     pub phase: PointerPhase,
 }
 
+/// 顶部横向快捷操作按钮的预塑形字形与交互状态。
+#[derive(Clone, Debug, Default)]
+pub struct MenuQuickActionRender<'a> {
+    /// 居中短标签字形。
+    pub label_glyphs: &'a [GlyphQuad],
+    /// 该快捷按钮独立的指针交互阶段。
+    pub phase: PointerPhase,
+}
+
+/// Win11 24H2 上下文菜单顶部横向快捷操作按钮描述符。
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuQuickAction {
+    /// 稳定语义标识（点击后按此 ID 统一派发选中事件）。
+    pub id: MenuItemId,
+    /// 图标下方的短文字标签。
+    pub label: String,
+    /// 顶部图标（与 [`MenuItem`] 一致使用 [`WidgetIcon`]）。
+    pub icon: WidgetIcon,
+    /// 是否可交互（禁用时置灰且不可命中）。
+    pub enabled: bool,
+    /// 可选悬停提示文本。
+    pub tooltip: Option<String>,
+}
+
+impl MenuQuickAction {
+    /// 构造默认启用的顶部快捷操作按钮。
+    #[must_use]
+    pub fn new(id: impl Into<MenuItemId>, label: impl Into<String>, icon: WidgetIcon) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon,
+            enabled: true,
+            tooltip: None,
+        }
+    }
+
+    /// 设置快捷按钮启用状态。
+    #[must_use]
+    pub const fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// 附加悬停提示文本。
+    #[must_use]
+    pub fn with_tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+}
+
 /// 菜单项稳定语义标识（用于按语义 ID 路由激活与状态更新，彻底取代脆弱下标）。
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MenuItemId(pub String);
@@ -388,6 +454,10 @@ pub struct MenuItem {
     pub tooltip: Option<String>,
     /// 按 `ArrowRight` 打开的嵌套子菜单（若有）。
     pub submenu: Option<Vec<MenuItem>>,
+    /// 是否为非交互轻量加载占位行（展示加载态视觉，点击不关闭菜单）。
+    pub loading: bool,
+    /// 是否采用按需懒加载级联子菜单（悬停展开时触发宿主异步填充）。
+    pub lazy_submenu: bool,
 }
 
 impl MenuItem {
@@ -413,6 +483,8 @@ impl MenuItem {
             active_segment: None,
             tooltip: None,
             submenu: None,
+            loading: false,
+            lazy_submenu: false,
         }
     }
 
@@ -444,6 +516,8 @@ impl MenuItem {
             active_segment: None,
             tooltip: None,
             submenu: None,
+            loading: false,
+            lazy_submenu: false,
         }
     }
 
@@ -474,6 +548,8 @@ impl MenuItem {
             active_segment: Some(active_value.into()),
             tooltip: None,
             submenu: None,
+            loading: false,
+            lazy_submenu: false,
         }
     }
 
@@ -499,6 +575,38 @@ impl MenuItem {
             active_segment: None,
             tooltip: None,
             submenu: None,
+            loading: false,
+            lazy_submenu: false,
+        }
+    }
+
+    /// 创建非交互轻量加载占位行（展示加载态视觉，点击不关闭菜单）。
+    #[must_use]
+    pub fn loading_placeholder(id: impl Into<MenuItemId>, label: impl Into<String>) -> Self {
+        Self {
+            id: Some(id.into()),
+            label: label.into(),
+            shortcut: String::new(),
+            shortcut_spec: None,
+            command_id: None,
+            disabled: true,
+            separator: false,
+            selected: false,
+            danger: false,
+            widget_icon: WidgetIcon::Source(IconSource::animated(
+                AnimatedIconPreset::Spinner,
+                0.25,
+            )),
+            checked: None,
+            radio: None,
+            is_switch: false,
+            keep_open: true,
+            segments: None,
+            active_segment: None,
+            tooltip: None,
+            submenu: None,
+            loading: true,
+            lazy_submenu: false,
         }
     }
 
@@ -627,6 +735,13 @@ impl MenuItem {
         self
     }
 
+    /// 标记该菜单项采用按需懒加载级联子菜单（悬停展开时由宿主异步填充）。
+    #[must_use]
+    pub const fn with_lazy_submenu(mut self, lazy: bool) -> Self {
+        self.lazy_submenu = lazy;
+        self
+    }
+
     /// 将菜单项设为禁用。
     #[must_use]
     pub fn disabled(mut self) -> Self {
@@ -634,16 +749,28 @@ impl MenuItem {
         self
     }
 
+    /// 判断菜单项是否为非交互加载占位行。
+    #[must_use]
+    pub const fn is_loading(&self) -> bool {
+        self.loading
+    }
+
     /// 判断菜单项是否可被选中。
     #[must_use]
     pub fn selectable(&self) -> bool {
-        !self.disabled && !self.separator
+        !self.disabled && !self.separator && !self.loading
     }
 
-    /// 判断菜单项是否会打开嵌套子菜单。
+    /// 判断菜单项是否会打开嵌套子菜单（含非空静态子菜单或已声明按需懒加载）。
     #[must_use]
     pub fn has_submenu(&self) -> bool {
-        self.submenu.as_ref().is_some_and(|items| !items.is_empty())
+        self.lazy_submenu || self.submenu.as_ref().is_some_and(|items| !items.is_empty())
+    }
+
+    /// 判断菜单项是否声明了懒加载且子菜单尚未填充。
+    #[must_use]
+    pub fn needs_lazy_submenu_load(&self) -> bool {
+        self.lazy_submenu && self.submenu.as_ref().is_none_or(Vec::is_empty)
     }
 
     /// 判断菜单项是否为可激活叶子行（非分隔符且无子菜单）。
@@ -800,6 +927,8 @@ pub fn sanitize_menu_separators(items: Vec<MenuItem>) -> Vec<MenuItem> {
 pub struct MenuDesc {
     /// 菜单矩形。
     pub rect: Rect,
+    /// Win11 24H2 顶部横向快捷操作按钮列表（默认空，不影响现有菜单）。
+    pub quick_actions: Vec<MenuQuickAction>,
     /// 从上到下排列的菜单行列表。
     pub items: Vec<MenuItem>,
     /// 行高。
@@ -823,6 +952,7 @@ impl MenuDesc {
     pub fn new(rect: Rect, items: Vec<MenuItem>) -> Self {
         Self {
             rect,
+            quick_actions: Vec::new(),
             items,
             item_height: MENU_ITEM_HEIGHT,
             // `MenuFlyoutPresenter` 的 `CornerRadius = OverlayCornerRadius = 8`。
@@ -841,6 +971,7 @@ impl MenuDesc {
     pub fn context_menu(rect: Rect, items: Vec<MenuItem>) -> Self {
         Self {
             rect,
+            quick_actions: Vec::new(),
             items,
             item_height: CONTEXT_MENU_ITEM_HEIGHT,
             radius: MENU_RADIUS,
@@ -850,6 +981,13 @@ impl MenuDesc {
             compact_separators: true,
             backdrop_blur: MENU_BACKDROP_BLUR,
         }
+    }
+
+    /// 配置顶部横向图文快捷操作栏按钮列表。
+    #[must_use]
+    pub fn with_quick_actions(mut self, actions: Vec<MenuQuickAction>) -> Self {
+        self.quick_actions = actions;
+        self
     }
 
     /// 覆写菜单项行高。
@@ -937,11 +1075,82 @@ impl MenuDesc {
         10.0 + indicator_advance + icon_advance
     }
 
-    /// 所有行所需的总高度（含上下内边距与分隔线行高）。
+    /// 返回顶部横向快捷操作栏及其底部分隔线占用的总高度（无快捷操作时为 `0.0`）。
+    #[must_use]
+    pub fn quick_bar_height(&self) -> f32 {
+        if self.quick_actions.is_empty() {
+            0.0
+        } else if self.items.is_empty() {
+            MENU_QUICK_BAR_HEIGHT
+        } else {
+            MENU_QUICK_BAR_HEIGHT + MENU_SEPARATOR_HEIGHT
+        }
+    }
+
+    /// 返回顶部横向快捷操作栏内容区域矩形（无快捷操作时返回 `None`）。
+    #[must_use]
+    pub fn quick_bar_rect(&self) -> Option<Rect> {
+        if self.quick_actions.is_empty() {
+            return None;
+        }
+        Some(Rect::new(
+            self.rect.origin.x + MENU_PANEL_PADDING,
+            self.rect.origin.y + self.panel_padding,
+            (self.rect.width() - MENU_PANEL_PADDING * 2.0).max(0.0),
+            MENU_QUICK_BAR_HEIGHT,
+        ))
+    }
+
+    /// 返回第 `index` 个顶部快捷操作按钮的均匀排列槽位矩形。
+    #[must_use]
+    pub fn quick_action_rect(&self, index: usize) -> Option<Rect> {
+        let count = self.quick_actions.len();
+        if index >= count {
+            return None;
+        }
+        let bar = self.quick_bar_rect()?;
+        let cell_w = bar.width() / count as f32;
+        Some(Rect::new(
+            bar.origin.x + cell_w * index as f32,
+            bar.origin.y,
+            cell_w,
+            bar.height(),
+        ))
+    }
+
+    /// 获取指定坐标点下的顶部快捷操作按钮索引（若有）。
+    #[must_use]
+    pub fn quick_action_at(&self, point: unbound_math::Vec2) -> Option<usize> {
+        self.quick_action_at_offset(point, unbound_math::Vec2::ZERO)
+    }
+
+    /// 考虑滚动内容偏移量后，获取指定坐标点下的顶部快捷操作按钮索引。
+    #[must_use]
+    pub fn quick_action_at_offset(
+        &self,
+        point: unbound_math::Vec2,
+        offset: unbound_math::Vec2,
+    ) -> Option<usize> {
+        if !self.rect.contains_point(point) || self.quick_actions.is_empty() {
+            return None;
+        }
+        let adjusted = unbound_math::Vec2::new(point.x, point.y + offset.y);
+        for index in 0..self.quick_actions.len() {
+            if self
+                .quick_action_rect(index)
+                .is_some_and(|r| r.contains_point(adjusted))
+            {
+                return Some(index);
+            }
+        }
+        None
+    }
+
+    /// 所有行所需的总高度（含上下内边距、顶部快捷操作栏与分隔线行高）。
     #[must_use]
     pub fn content_height(&self) -> f32 {
         let rows_h: f32 = self.items.iter().map(|item| self.row_height(item)).sum();
-        self.panel_padding * 2.0 + rows_h
+        self.panel_padding * 2.0 + self.quick_bar_height() + rows_h
     }
 
     /// 按锚点与视口自适应定位菜单，并同步记录 `viewport` 与溢出滚动需求。
@@ -1042,7 +1251,7 @@ impl MenuDesc {
     /// 单行的矩形。
     #[must_use]
     pub fn item_rect(&self, index: usize) -> Rect {
-        let mut y = self.rect.origin.y + self.panel_padding;
+        let mut y = self.rect.origin.y + self.panel_padding + self.quick_bar_height();
         for item in self.items.iter().take(index) {
             y += self.row_height(item);
         }
@@ -1069,7 +1278,8 @@ impl MenuDesc {
         if !self.rect.contains_point(point) {
             return None;
         }
-        let local_y = point.y - self.rect.origin.y + offset.y - self.panel_padding;
+        let local_y =
+            point.y - self.rect.origin.y + offset.y - self.panel_padding - self.quick_bar_height();
         if local_y < 0.0 {
             return None;
         }
@@ -1403,6 +1613,20 @@ pub fn emit_menu_with_rows(
     control: ControlState,
     rows: &[MenuItemRenderRow<'_>],
 ) -> (WidgetOutput, OverlayEntry) {
+    emit_menu_with_rows_and_quick_actions(node, anchor_node, desc, state, control, rows, &[])
+}
+
+/// 发射完整的 Win11 24H2 `MenuFlyout` / `ContextMenu`（含顶部横向图文快捷操作栏与主列表）。
+#[must_use]
+pub fn emit_menu_with_rows_and_quick_actions(
+    node: u64,
+    anchor_node: u64,
+    desc: &MenuDesc,
+    state: &MenuState,
+    control: ControlState,
+    rows: &[MenuItemRenderRow<'_>],
+    quick_renders: &[MenuQuickActionRender<'_>],
+) -> (WidgetOutput, OverlayEntry) {
     let rect = desc.rect;
     let radii = [desc.radius; 4];
     let offset = state.scroll_offset();
@@ -1447,6 +1671,133 @@ pub fn emit_menu_with_rows(
     } else {
         0.0
     };
+
+    // 顶部 Win11 24H2 横向图文快捷操作栏（仅在 `quick_actions` 非空时发射，空列表零额外图元）。
+    if let Some(bar_rect) = desc.quick_bar_rect() {
+        let translated_bar = bar_rect.translate(unbound_math::Vec2::new(0.0, -offset.y));
+        let qa_count = desc.quick_actions.len();
+        for (qa_idx, action) in desc.quick_actions.iter().enumerate() {
+            let Some(raw_cell) = desc.quick_action_rect(qa_idx) else {
+                continue;
+            };
+            let cell = raw_cell.translate(unbound_math::Vec2::new(0.0, -offset.y));
+            let qa_render = quick_renders.get(qa_idx);
+            let qa_phase = qa_render.map_or(PointerPhase::Idle, |r| r.phase);
+            let qa_disabled = control.disabled || !action.enabled;
+
+            let pill = Rect::new(
+                cell.origin.x + 2.0,
+                cell.origin.y + 2.0,
+                (cell.width() - 4.0).max(0.0),
+                (cell.height() - 4.0).max(0.0),
+            );
+            let (pill_fill, pill_visible) = if qa_disabled {
+                (Token::NONE, false)
+            } else if qa_phase == PointerPhase::Pressed {
+                (Token::PRESSED, true)
+            } else if qa_phase == PointerPhase::Hovered {
+                (Token::HOVER, true)
+            } else {
+                (Token::NONE, false)
+            };
+            let mut qa_slot = surface(pill, MENU_ITEM_RADIUS, pill_fill, row_z);
+            if !pill_visible {
+                qa_slot.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(row_z, 0.0);
+            }
+            primitives.push(qa_slot);
+
+            let qa_fg = if qa_disabled {
+                Token::TEXT_DISABLED
+            } else {
+                Token::TEXT_PRIMARY
+            };
+
+            if action.icon != WidgetIcon::None {
+                let icon_y = if action.label.is_empty() {
+                    pill.origin.y + (pill.height() - MENU_QUICK_ACTION_ICON_SIZE) * 0.5
+                } else {
+                    pill.origin.y + 5.0
+                };
+                let icon_rect = Rect::new(
+                    pill.origin.x + (pill.width() - MENU_QUICK_ACTION_ICON_SIZE) * 0.5,
+                    icon_y,
+                    MENU_QUICK_ACTION_ICON_SIZE,
+                    MENU_QUICK_ACTION_ICON_SIZE,
+                );
+                push_widget_icon_command(
+                    &action.icon,
+                    icon_rect,
+                    MENU_QUICK_ACTION_ICON_SIZE,
+                    qa_fg,
+                    qa_disabled,
+                    row_z,
+                    &mut out.icons,
+                );
+            }
+
+            let qa_glyphs = qa_render.map_or(&[][..], |r| r.label_glyphs);
+            if !qa_glyphs.is_empty() {
+                glyphs(qa_glyphs, qa_fg, row_z, &mut primitives, &mut payloads);
+            }
+
+            if qa_idx + 1 < qa_count {
+                let v_div = Rect::new(
+                    cell.max().x - 0.5,
+                    cell.origin.y + 8.0,
+                    1.0,
+                    (cell.height() - 16.0).max(0.0),
+                );
+                primitives.push(instance(
+                    v_div,
+                    [0.0; 4],
+                    Token::DIVIDER,
+                    Token::NONE,
+                    0.0,
+                    0.0,
+                    PrimType::RoundedRect,
+                    SubElement::Content,
+                    row_z,
+                ));
+            }
+
+            if !qa_disabled {
+                let qa_key = menu_quick_action_node(node, qa_idx);
+                let qa_hit = HitRegion::new(
+                    qa_key,
+                    MENU_LAYER,
+                    u32::from(desc.z).saturating_add(1),
+                    pill,
+                )
+                .with_cursor(CursorKind::Pointer);
+                let qa_a11y = A11yNode::new(Role::MenuItem, action.label.clone(), pill)
+                    .clickable()
+                    .disabled(false);
+                out.with_sub_control(qa_key, qa_hit, qa_a11y, true);
+            }
+        }
+
+        if !desc.items.is_empty() {
+            let inset_x = MENU_PANEL_PADDING + 8.0;
+            let sep_y = translated_bar.max().y + MENU_SEPARATOR_HEIGHT * 0.5 - 0.5;
+            let h_div = Rect::new(
+                rect.origin.x + inset_x,
+                sep_y,
+                (rect.width() - inset_x * 2.0).max(0.0),
+                1.0,
+            );
+            primitives.push(instance(
+                h_div,
+                [0.0; 4],
+                Token::DIVIDER,
+                Token::NONE,
+                0.0,
+                0.0,
+                PrimType::RoundedRect,
+                SubElement::Content,
+                row_z,
+            ));
+        }
+    }
 
     for (index, item) in desc.items.iter().enumerate() {
         let row = desc
@@ -1515,7 +1866,9 @@ pub fn emit_menu_with_rows(
         }
         primitives.push(slot);
 
-        let fg_color = if item_disabled {
+        let fg_color = if item.loading {
+            Token::TEXT_SECONDARY
+        } else if item_disabled {
             Token::TEXT_DISABLED
         } else if item.danger {
             Token::ERROR
@@ -1600,7 +1953,7 @@ pub fn emit_menu_with_rows(
                 icon_rect,
                 MENU_ICON_SIZE,
                 fg_color,
-                item_disabled,
+                item_disabled && !item.loading,
                 row_z,
                 &mut out.icons,
             );
@@ -1742,6 +2095,33 @@ pub fn emit_menu_with_text_ctx(
     label_font_size: f32,
     text_ctx: &mut TextCtx<'_>,
 ) -> (WidgetOutput, OverlayEntry) {
+    emit_menu_with_quick_actions_text_ctx(
+        node,
+        anchor_node,
+        desc,
+        state,
+        control,
+        row_phases,
+        &[],
+        label_font_size,
+        text_ctx,
+    )
+}
+
+/// 发射含顶部横向图文快捷操作栏的完整菜单并执行统一窄空间仲裁。
+#[must_use]
+#[expect(clippy::too_many_arguments)]
+pub fn emit_menu_with_quick_actions_text_ctx(
+    node: u64,
+    anchor_node: u64,
+    desc: &MenuDesc,
+    state: &MenuState,
+    control: ControlState,
+    row_phases: &[PointerPhase],
+    quick_action_phases: &[PointerPhase],
+    label_font_size: f32,
+    text_ctx: &mut TextCtx<'_>,
+) -> (WidgetOutput, OverlayEntry) {
     let label_inset_x = desc.label_inset_x();
     let offset = state.scroll_offset();
     let row_z = desc.z.saturating_add(1);
@@ -1828,8 +2208,60 @@ pub fn emit_menu_with_text_ctx(
         })
         .collect();
 
-    let (mut out, entry) =
-        emit_menu_with_rows(node, anchor_node, desc, state, control, &render_rows);
+    let mut shaped_quick_labels: Vec<Vec<GlyphQuad>> =
+        Vec::with_capacity(desc.quick_actions.len());
+    for (qa_idx, action) in desc.quick_actions.iter().enumerate() {
+        let Some(raw_cell) = desc.quick_action_rect(qa_idx) else {
+            shaped_quick_labels.push(Vec::new());
+            continue;
+        };
+        if action.label.is_empty() {
+            shaped_quick_labels.push(Vec::new());
+            continue;
+        }
+        let cell = raw_cell.translate(unbound_math::Vec2::new(0.0, -offset.y));
+        let pill_x = cell.origin.x + 2.0;
+        let pill_y = cell.origin.y + 2.0;
+        let pill_w = (cell.width() - 4.0).max(0.0);
+        let max_w = (pill_w - 4.0).max(0.0);
+        let fitted =
+            text_ctx.ellipsize_line(&action.label, MENU_QUICK_ACTION_LABEL_SIZE, 400, max_w);
+        if fitted.is_empty() {
+            shaped_quick_labels.push(Vec::new());
+            continue;
+        }
+        let label_rect = Rect::new(pill_x + 2.0, pill_y + 24.0, max_w, 16.0);
+        shaped_quick_labels.push(text_ctx.shape_line(
+            &fitted,
+            label_rect,
+            MENU_QUICK_ACTION_LABEL_SIZE,
+            400,
+            AlignX::Center,
+            AlignY::Middle,
+        ));
+    }
+
+    let quick_renders: Vec<MenuQuickActionRender<'_>> = shaped_quick_labels
+        .iter()
+        .enumerate()
+        .map(|(idx, label)| MenuQuickActionRender {
+            label_glyphs: label.as_slice(),
+            phase: quick_action_phases
+                .get(idx)
+                .copied()
+                .unwrap_or(PointerPhase::Idle),
+        })
+        .collect();
+
+    let (mut out, entry) = emit_menu_with_rows_and_quick_actions(
+        node,
+        anchor_node,
+        desc,
+        state,
+        control,
+        &render_rows,
+        &quick_renders,
+    );
     for (idx, hint_opt) in row_hints.into_iter().enumerate() {
         let Some(hint_desc) = hint_opt else {
             continue;
@@ -2519,5 +2951,201 @@ mod tests {
             icon_row0.rect.max().x < pill_left + desc.label_inset_x(),
             "widget icon and label text must not overlap"
         );
+    }
+
+    #[test]
+    fn quick_actions_bar_layouts_uniformly_emits_independent_hits_and_constant_primitives() {
+        let quick = vec![
+            MenuQuickAction::new("qa.cut", "Cut", WidgetIcon::fluent(FluentIcon::Cut))
+                .with_tooltip("Cut selection"),
+            MenuQuickAction::new("qa.copy", "Copy", WidgetIcon::fluent(FluentIcon::Copy)),
+            MenuQuickAction::new("qa.paste", "Paste", WidgetIcon::fluent(FluentIcon::Paste))
+                .with_enabled(false),
+        ];
+        let items = vec![
+            MenuItem::action("Open").with_id("open"),
+            MenuItem::action("Delete").with_id("delete"),
+        ];
+        let mut desc = MenuDesc::context_menu(Rect::new(20.0, 30.0, 248.0, 0.0), items)
+            .with_quick_actions(quick);
+        let expected_h = MENU_PANEL_PADDING * 2.0
+            + MENU_QUICK_BAR_HEIGHT
+            + MENU_SEPARATOR_HEIGHT
+            + CONTEXT_MENU_ITEM_HEIGHT * 2.0;
+        assert_eq!(desc.content_height(), expected_h);
+        desc.rect = Rect::new(20.0, 30.0, 248.0, expected_h);
+
+        let bar = desc.quick_bar_rect().expect("quick bar rect");
+        assert_eq!(bar.height(), MENU_QUICK_BAR_HEIGHT);
+        assert_eq!(bar.width(), 248.0 - MENU_PANEL_PADDING * 2.0);
+
+        let r0 = desc.quick_action_rect(0).expect("qa 0");
+        let r1 = desc.quick_action_rect(1).expect("qa 1");
+        let r2 = desc.quick_action_rect(2).expect("qa 2");
+        assert!((r0.width() - r1.width()).abs() < 0.01);
+        assert!((r1.width() - r2.width()).abs() < 0.01);
+        assert!((r0.max().x - r1.origin.x).abs() < 0.01);
+        assert!((r1.max().x - r2.origin.x).abs() < 0.01);
+
+        assert_eq!(desc.quick_action_at(r0.center()), Some(0));
+        assert_eq!(desc.quick_action_at(r1.center()), Some(1));
+        assert_eq!(desc.quick_action_at(r2.center()), Some(2));
+        // 点击快捷操作栏时不得误命中下方主列表行。
+        assert_eq!(desc.item_at(r0.center()), None);
+
+        let item0 = desc.item_rect(0);
+        assert_eq!(
+            item0.origin.y,
+            30.0 + MENU_PANEL_PADDING + MENU_QUICK_BAR_HEIGHT + MENU_SEPARATOR_HEIGHT
+        );
+        assert_eq!(desc.item_at(item0.center()), Some(0));
+        assert_eq!(desc.quick_action_at(item0.center()), None);
+
+        let menu_key = 777u64;
+        let state = MenuState::new();
+        let idle_renders = vec![
+            MenuQuickActionRender {
+                label_glyphs: &[],
+                phase: PointerPhase::Idle,
+            },
+            MenuQuickActionRender {
+                label_glyphs: &[],
+                phase: PointerPhase::Idle,
+            },
+            MenuQuickActionRender {
+                label_glyphs: &[],
+                phase: PointerPhase::Hovered,
+            },
+        ];
+        let hover_renders = vec![
+            MenuQuickActionRender {
+                label_glyphs: &[],
+                phase: PointerPhase::Hovered,
+            },
+            MenuQuickActionRender {
+                label_glyphs: &[],
+                phase: PointerPhase::Pressed,
+            },
+            MenuQuickActionRender {
+                label_glyphs: &[],
+                phase: PointerPhase::Pressed,
+            },
+        ];
+
+        let idle_out = emit_menu_with_rows_and_quick_actions(
+            menu_key,
+            1,
+            &desc,
+            &state,
+            ControlState::default(),
+            &[],
+            &idle_renders,
+        )
+        .0;
+        let active_out = emit_menu_with_rows_and_quick_actions(
+            menu_key,
+            1,
+            &desc,
+            &state,
+            ControlState::default(),
+            &[],
+            &hover_renders,
+        )
+        .0;
+        assert_eq!(idle_out.primitives.len(), active_out.primitives.len());
+
+        // 仅启用的快捷操作按钮（0、1）注册独立 HitRegion，禁用按钮（2）不注册。
+        let qa0_node = menu_quick_action_node(menu_key, 0);
+        let qa1_node = menu_quick_action_node(menu_key, 1);
+        let qa2_node = menu_quick_action_node(menu_key, 2);
+        assert!(idle_out.sub_hits.iter().any(|h| h.node == qa0_node));
+        assert!(idle_out.sub_hits.iter().any(|h| h.node == qa1_node));
+        assert!(!idle_out.sub_hits.iter().any(|h| h.node == qa2_node));
+
+        // 2 条竖向分隔线 + 1 条底部横向分隔线 = 3 条 DIVIDER。
+        let dividers = idle_out
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.prim_type() == PrimType::RoundedRect
+                    && p.fill_token_or_uv == u32::from(Token::DIVIDER.raw())
+            })
+            .count();
+        assert_eq!(dividers, 3);
+
+        // 悬停与按下胶囊填充令牌生效。
+        assert!(active_out.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == u32::from(Token::HOVER.raw())
+                && p.opacity() > 0.9
+        }));
+        assert!(active_out.primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect
+                && p.fill_token_or_uv == u32::from(Token::PRESSED.raw())
+                && p.opacity() > 0.9
+        }));
+    }
+
+    #[test]
+    fn loading_placeholder_is_non_interactive_and_emits_spinner_icon() {
+        let placeholder = MenuItem::loading_placeholder("shell.loading", "Loading...");
+        assert!(placeholder.is_loading());
+        assert!(!placeholder.selectable());
+        assert!(placeholder.is_keep_open());
+
+        let mut desc = MenuDesc::context_menu(
+            Rect::new(10.0, 10.0, 220.0, 0.0),
+            vec![placeholder, MenuItem::action("Open").with_id("open")],
+        );
+        desc.rect = Rect::new(10.0, 10.0, 220.0, desc.content_height());
+
+        let mut state = MenuState::new();
+        assert_eq!(state.move_highlight(&desc, true), Some(1));
+
+        let out = emit_menu(500, 1, &desc, &state, ControlState::default()).0;
+        assert!(!out.sub_hits.iter().any(|h| h.node == menu_item_node(500, 0)));
+        assert!(out.sub_hits.iter().any(|h| h.node == menu_item_node(500, 1)));
+        assert!(out.icons.iter().any(|cmd| {
+            matches!(
+                cmd.source,
+                IconSource::Animated(anim) if anim.preset == AnimatedIconPreset::Spinner
+            ) && cmd.options.color == Token::TEXT_SECONDARY
+        }));
+    }
+
+    #[test]
+    fn lazy_submenu_reports_has_submenu_renders_chevron_and_supports_inline_rgba_icon() {
+        let rgba = vec![255u8; 4 * 4 * 4];
+        let item = MenuItem::action("Open with")
+            .with_id("open_with")
+            .with_widget_icon(WidgetIcon::source(IconSource::inline_rgba(4, 4, rgba)))
+            .with_lazy_submenu(true);
+        assert!(item.has_submenu());
+        assert!(item.needs_lazy_submenu_load());
+        assert!(!item.is_leaf());
+
+        let mut desc = MenuDesc::context_menu(Rect::new(0.0, 0.0, 220.0, 0.0), vec![item]);
+        desc.rect = Rect::new(0.0, 0.0, 220.0, desc.content_height());
+        let out = emit_menu(600, 1, &desc, &MenuState::new(), ControlState::default()).0;
+        assert!(
+            out.icons
+                .iter()
+                .any(|c| c.source == IconSource::fluent(FluentIcon::ChevronRight)),
+            "lazy submenu item must render trailing chevron arrow"
+        );
+        assert!(out.icons.iter().any(|c| {
+            matches!(
+                &c.source,
+                IconSource::Image(img)
+                    if matches!(
+                        img.data,
+                        unbound_icons::IconImageData::InlineRgba {
+                            width: 4,
+                            height: 4,
+                            ..
+                        }
+                    )
+            )
+        }));
     }
 }

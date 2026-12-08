@@ -3,12 +3,14 @@
 //! 渲染刻意委托给 [`unbound_widgets::menu`]。本模块仅负责上下文菜单与菜单栏弹出菜单的差异部分：
 //! 锚点位置、目标节点、焦点恢复以及供调用方播报的关闭原因。
 
+use core::sync::atomic::{AtomicU8, Ordering};
+
 use unbound_math::{Rect, Vec2};
 
 use crate::menu::{
-    MenuDesc, MenuItem, MenuItemId, MenuState, find_menu_item_by_id, find_menu_item_by_path,
-    measure_menu_width, sanitize_menu_separators, set_menu_item_checked_by_id,
-    set_menu_item_segment_by_id,
+    MENU_PANEL_PADDING, MENU_QUICK_ACTION_MIN_WIDTH, MenuDesc, MenuItem, MenuItemId,
+    MenuQuickAction, MenuState, find_menu_item_by_id, find_menu_item_by_path, measure_menu_width,
+    sanitize_menu_separators, set_menu_item_checked_by_id, set_menu_item_segment_by_id,
 };
 use crate::overlay::{Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
 
@@ -111,6 +113,7 @@ pub struct ContextMenuService {
     open: bool,
     session_token: SessionToken,
     last_dismiss_reason: Option<ContextMenuDismissReason>,
+    quick_actions: Vec<MenuQuickAction>,
     items: Vec<MenuItem>,
     state: ContextMenuState,
 }
@@ -157,6 +160,12 @@ impl ContextMenuService {
         &mut self.state
     }
 
+    /// 只读访问当前会话持有的顶部快捷操作按钮切片。
+    #[must_use]
+    pub fn quick_actions(&self) -> &[MenuQuickAction] {
+        &self.quick_actions
+    }
+
     /// 只读访问当前会话持有的已清理菜单项切片。
     #[must_use]
     pub fn items(&self) -> &[MenuItem] {
@@ -173,8 +182,22 @@ impl ContextMenuService {
         return_focus: Option<u64>,
         items: Vec<MenuItem>,
     ) -> Option<SessionToken> {
+        self.open_with_quick_actions(anchor, target, return_focus, Vec::new(), items)
+    }
+
+    /// 打开或原子替换带顶部横向快捷操作栏的上下文菜单会话。
+    ///
+    /// 若 `quick_actions` 为空且清理分隔符后没有任何非分隔项，返回 `None` 且不改变原状态与令牌。
+    pub fn open_with_quick_actions(
+        &mut self,
+        anchor: Vec2,
+        target: u64,
+        return_focus: Option<u64>,
+        quick_actions: Vec<MenuQuickAction>,
+        items: Vec<MenuItem>,
+    ) -> Option<SessionToken> {
         let cleaned = sanitize_menu_separators(items);
-        if !cleaned.iter().any(|item| !item.separator) {
+        if quick_actions.is_empty() && !cleaned.iter().any(|item| !item.separator) {
             return None;
         }
         if self.open {
@@ -183,9 +206,38 @@ impl ContextMenuService {
         }
         self.session_token = SessionToken(self.session_token.0.saturating_add(1).max(1));
         self.open = true;
+        self.quick_actions = quick_actions;
         self.items = cleaned;
         self.state.open_at(anchor, target, return_focus);
+        self.state.set_session_token(self.session_token);
         Some(self.session_token)
+    }
+
+    /// 当 `token` 匹配当前活跃会话时原地修补主菜单项列表（不关闭菜单、不重置会话令牌与方向锁）。
+    pub fn patch_items(&mut self, token: SessionToken, items: Vec<MenuItem>) -> bool {
+        if !self.open || token != self.session_token {
+            return false;
+        }
+        let cleaned = sanitize_menu_separators(items);
+        if self.quick_actions.is_empty() && !cleaned.iter().any(|item| !item.separator) {
+            return false;
+        }
+        self.items = cleaned;
+        true
+    }
+
+    /// 当 `token` 匹配当前活跃会话时原地修补指定父项的级联子菜单项（不关闭菜单、不重置会话令牌）。
+    pub fn patch_submenu(
+        &mut self,
+        token: SessionToken,
+        parent_id: &MenuItemId,
+        items: Vec<MenuItem>,
+    ) -> bool {
+        if !self.open || token != self.session_token {
+            return false;
+        }
+        let cleaned = sanitize_menu_separators(items);
+        patch_submenu_by_id(&mut self.items, parent_id.as_str(), cleaned)
     }
 
     /// 按指定原因关闭当前菜单会话，返回被关闭的会话令牌（未打开时返回 `None`）。
@@ -195,6 +247,7 @@ impl ContextMenuService {
         }
         self.open = false;
         self.last_dismiss_reason = Some(reason);
+        self.quick_actions.clear();
         self.items.clear();
         let close = match reason {
             ContextMenuDismissReason::Escape => ContextClose::Escape,
@@ -210,10 +263,21 @@ impl ContextMenuService {
         Some(self.session_token)
     }
 
-    /// 按稳定语义标识激活菜单项（支持级联子菜单深搜与零解散保活）。
+    /// 按稳定语义标识激活菜单项或顶部快捷操作按钮（支持级联子菜单深搜与零解散保活）。
     pub fn activate_by_id(&mut self, id: &str, token: SessionToken) -> Option<MenuInteraction> {
         if !self.open || token != self.session_token {
             return None;
+        }
+        if let Some(qa) = self.quick_actions.iter().find(|qa| qa.id.as_str() == id) {
+            if !qa.enabled {
+                return None;
+            }
+            let semantic_id = qa.id.clone();
+            let _ = self.dismiss(ContextMenuDismissReason::Activated);
+            return Some(MenuInteraction::Activated {
+                id: semantic_id,
+                token,
+            });
         }
         let target = find_menu_item_by_id(&self.items, id)?;
         if !target.is_leaf() || target.disabled {
@@ -319,15 +383,36 @@ impl ContextMenuService {
     /// 基于当前会话项自动测宽并在视口内锚定构造 Win11 上下文菜单描述符。
     #[must_use]
     pub fn current_desc(&self, min_width: f32, max_width: f32, viewport: Rect) -> Option<MenuDesc> {
-        if !self.open || self.items.is_empty() {
+        if !self.open || (self.items.is_empty() && self.quick_actions.is_empty()) {
             return None;
         }
-        let base = MenuDesc::context_menu(Rect::new(0.0, 0.0, min_width, 0.0), self.items.clone());
+        let base = MenuDesc::context_menu(Rect::new(0.0, 0.0, min_width, 0.0), self.items.clone())
+            .with_quick_actions(self.quick_actions.clone());
         Some(
             self.state
                 .desc_at_auto_width(base, min_width, max_width, viewport),
         )
     }
+}
+
+/// 在菜单项树中按父项语义标识递归定位并原地替换其子菜单项列表。
+fn patch_submenu_by_id(items: &mut [MenuItem], parent_id: &str, new_sub: Vec<MenuItem>) -> bool {
+    for item in items {
+        if item
+            .id
+            .as_ref()
+            .is_some_and(|item_id| item_id.as_str() == parent_id)
+        {
+            item.submenu = Some(new_sub);
+            return true;
+        }
+        if let Some(sub) = item.submenu.as_deref_mut() {
+            if patch_submenu_by_id(sub, parent_id, new_sub.clone()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// 菜单语义分组定义（决定相邻组间的自动分隔符与排序权重）。
@@ -503,6 +588,110 @@ pub enum ContextKey {
     Escape,
 }
 
+/// 上下文菜单水平展开方向。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MenuHorizontalDirection {
+    /// 从锚点向右展开（默认）。
+    Right,
+    /// 从锚点向左展开。
+    Left,
+}
+
+/// 上下文菜单垂直展开方向。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MenuVerticalDirection {
+    /// 从锚点向下展开（默认）。
+    Down,
+    /// 从锚点向上展开。
+    Up,
+}
+
+/// 会话首次弹出布局确定的展开方向锁。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MenuDirectionLock {
+    /// 锁定的水平展开方向。
+    pub horizontal: MenuHorizontalDirection,
+    /// 锁定的垂直展开方向。
+    pub vertical: MenuVerticalDirection,
+}
+
+impl MenuDirectionLock {
+    const fn encode(lock: Option<Self>) -> u8 {
+        match lock {
+            None => 0,
+            Some(Self {
+                horizontal: MenuHorizontalDirection::Right,
+                vertical: MenuVerticalDirection::Down,
+            }) => 1,
+            Some(Self {
+                horizontal: MenuHorizontalDirection::Right,
+                vertical: MenuVerticalDirection::Up,
+            }) => 2,
+            Some(Self {
+                horizontal: MenuHorizontalDirection::Left,
+                vertical: MenuVerticalDirection::Down,
+            }) => 3,
+            Some(Self {
+                horizontal: MenuHorizontalDirection::Left,
+                vertical: MenuVerticalDirection::Up,
+            }) => 4,
+        }
+    }
+
+    const fn decode(raw: u8) -> Option<Self> {
+        match raw {
+            1 => Some(Self {
+                horizontal: MenuHorizontalDirection::Right,
+                vertical: MenuVerticalDirection::Down,
+            }),
+            2 => Some(Self {
+                horizontal: MenuHorizontalDirection::Right,
+                vertical: MenuVerticalDirection::Up,
+            }),
+            3 => Some(Self {
+                horizontal: MenuHorizontalDirection::Left,
+                vertical: MenuVerticalDirection::Down,
+            }),
+            4 => Some(Self {
+                horizontal: MenuHorizontalDirection::Left,
+                vertical: MenuVerticalDirection::Up,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// 线程安全的方向锁原子单元（使 `&ContextMenuState` 首次布局即可锁定展开方向）。
+#[derive(Default)]
+struct DirectionLockCell(AtomicU8);
+
+impl DirectionLockCell {
+    const fn new() -> Self {
+        Self(AtomicU8::new(0))
+    }
+
+    fn get(&self) -> Option<MenuDirectionLock> {
+        MenuDirectionLock::decode(self.0.load(Ordering::Relaxed))
+    }
+
+    fn set(&self, lock: Option<MenuDirectionLock>) {
+        self.0
+            .store(MenuDirectionLock::encode(lock), Ordering::Relaxed);
+    }
+}
+
+impl Clone for DirectionLockCell {
+    fn clone(&self) -> Self {
+        Self(AtomicU8::new(self.0.load(Ordering::Relaxed)))
+    }
+}
+
+impl core::fmt::Debug for DirectionLockCell {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("DirectionLockCell").field(&self.get()).finish()
+    }
+}
+
 /// 上下文菜单的实时状态。
 #[derive(Clone, Debug)]
 pub struct ContextMenuState {
@@ -518,6 +707,10 @@ pub struct ContextMenuState {
     pub menu: MenuState,
     /// 菜单关闭原因，供调用方消费。
     pub close_reason: Option<ContextClose>,
+    /// 当前活跃菜单会话令牌（用于关联异步修补与懒加载子菜单事件）。
+    pub session_token: SessionToken,
+    /// 首次弹出布局确定的展开方向锁（后续原地修补改变高度时严禁翻转）。
+    direction_lock: DirectionLockCell,
 }
 
 impl Default for ContextMenuState {
@@ -537,6 +730,8 @@ impl ContextMenuState {
             return_focus: None,
             menu: MenuState::new(),
             close_reason: None,
+            session_token: SessionToken(0),
+            direction_lock: DirectionLockCell::new(),
         }
     }
 
@@ -548,6 +743,29 @@ impl ContextMenuState {
         self.return_focus = return_focus;
         self.menu = MenuState::new();
         self.close_reason = None;
+        self.session_token = SessionToken(self.session_token.0.saturating_add(1).max(1));
+        self.direction_lock.set(None);
+    }
+
+    /// 显式同步当前会话令牌（由 [`ContextMenuService`] 调用）。
+    pub fn set_session_token(&mut self, token: SessionToken) {
+        self.session_token = token;
+    }
+
+    /// 读取当前会话首次布局锁定的展开方向（尚未布局时返回 `None`）。
+    #[must_use]
+    pub fn direction_lock(&self) -> Option<MenuDirectionLock> {
+        self.direction_lock.get()
+    }
+
+    /// 显式设置或清除展开方向锁。
+    pub fn set_direction_lock(&mut self, lock: Option<MenuDirectionLock>) {
+        self.direction_lock.set(lock);
+    }
+
+    /// 清除展开方向锁，使下一次布局重新计算展开方向。
+    pub fn reset_direction_lock(&mut self) {
+        self.direction_lock.set(None);
     }
 
     /// 关闭菜单并记录关闭原因。
@@ -558,6 +776,7 @@ impl ContextMenuState {
         self.open = false;
         self.close_reason = Some(reason);
         self.menu = MenuState::new();
+        self.direction_lock.set(None);
     }
 
     /// 一次性读取并消费关闭原因。
@@ -571,38 +790,16 @@ impl ContextMenuState {
         self.open
     }
 
-    /// 将指定尺寸的菜单放置在锚点旁。
+    /// 将指定尺寸的菜单放置在锚点旁，并在会话首次布局时锁定展开方向。
     ///
-    /// 当菜单会超出视口时自动向上或向左翻转；若上下两侧均无法完整容纳，
-    /// 则选择可用高度更大的一侧自适应收缩并保留视口安全边距。
+    /// - 首次弹出时：若菜单超出视口则自动向上或向左翻转，若上下均无法完整容纳则选可用高度更大的一侧；
+    /// - 方向锁定后：后续 `patch_items` 改变菜单高度时严格维持首次展开方向，仅在视口边界裁剪高度并启用滚动，
+    ///   绝不从光标下方突然翻转到上方导致误点。
     #[must_use]
     pub fn place(&self, size: Vec2, viewport: Rect) -> Rect {
         let max = viewport.max();
         let width = size.x.max(0.0).min(viewport.size.x.max(0.0));
         let natural_h = size.y.max(0.0);
-
-        let mut x = self.anchor.x;
-        if x + width > max.x {
-            x = (self.anchor.x - width).max(viewport.origin.x);
-        }
-        x = x.clamp(viewport.origin.x, (max.x - width).max(viewport.origin.x));
-
-        let fits_below = self.anchor.y + natural_h <= max.y;
-        let fits_above = self.anchor.y - natural_h >= viewport.origin.y;
-        if fits_below {
-            let y = self.anchor.y.clamp(
-                viewport.origin.y,
-                (max.y - natural_h).max(viewport.origin.y),
-            );
-            return Rect::new(x, y, width, natural_h);
-        }
-        if fits_above {
-            let y = (self.anchor.y - natural_h).clamp(
-                viewport.origin.y,
-                (max.y - natural_h).max(viewport.origin.y),
-            );
-            return Rect::new(x, y, width, natural_h);
-        }
 
         let m = TOOLTIP_VIEWPORT_MARGIN.min(viewport.size.y.max(0.0) * 0.5);
         let safe_top = viewport.origin.y + m;
@@ -610,26 +807,88 @@ impl ContextMenuState {
         let safe_h = (safe_bottom - safe_top).max(0.0);
         let space_below = (safe_bottom - self.anchor.y).max(0.0);
         let space_above = (self.anchor.y - safe_top).max(0.0);
-        let min_h = (crate::menu::CONTEXT_MENU_ITEM_HEIGHT * 3.0 + 8.0).min(natural_h);
 
-        let (y, height) = if space_below >= space_above && space_below >= min_h {
-            let h = space_below.min(natural_h);
-            (
-                self.anchor
-                    .y
-                    .clamp(safe_top, (safe_bottom - h).max(safe_top)),
-                h,
-            )
-        } else if space_above > space_below && space_above >= min_h {
-            let h = space_above.min(natural_h);
-            (
-                (self.anchor.y - h).clamp(safe_top, (safe_bottom - h).max(safe_top)),
-                h,
-            )
+        let lock = if let Some(existing) = self.direction_lock.get() {
+            existing
         } else {
-            let h = safe_h.min(natural_h);
-            (safe_top, h)
+            let horizontal = if self.anchor.x + width <= max.x {
+                MenuHorizontalDirection::Right
+            } else if self.anchor.x - width >= viewport.origin.x
+                || (self.anchor.x - viewport.origin.x) > (max.x - self.anchor.x)
+            {
+                MenuHorizontalDirection::Left
+            } else {
+                MenuHorizontalDirection::Right
+            };
+
+            let fits_below = self.anchor.y + natural_h <= max.y;
+            let fits_above = self.anchor.y - natural_h >= viewport.origin.y;
+            let vertical = if fits_below {
+                MenuVerticalDirection::Down
+            } else if fits_above {
+                MenuVerticalDirection::Up
+            } else if space_below >= space_above {
+                MenuVerticalDirection::Down
+            } else {
+                MenuVerticalDirection::Up
+            };
+
+            let computed = MenuDirectionLock {
+                horizontal,
+                vertical,
+            };
+            if self.open {
+                self.direction_lock.set(Some(computed));
+            }
+            computed
         };
+
+        let max_x = (max.x - width).max(viewport.origin.x);
+        let x = match lock.horizontal {
+            MenuHorizontalDirection::Right => self.anchor.x.clamp(viewport.origin.x, max_x),
+            MenuHorizontalDirection::Left => {
+                (self.anchor.x - width).clamp(viewport.origin.x, max_x)
+            }
+        };
+
+        let (y, height) = match lock.vertical {
+            MenuVerticalDirection::Down => {
+                if self.anchor.y + natural_h <= max.y {
+                    let y = self.anchor.y.clamp(
+                        viewport.origin.y,
+                        (max.y - natural_h).max(viewport.origin.y),
+                    );
+                    (y, natural_h)
+                } else if space_below > 0.0 {
+                    let h = space_below.min(natural_h);
+                    let y = self
+                        .anchor
+                        .y
+                        .clamp(safe_top, (safe_bottom - h).max(safe_top));
+                    (y, h)
+                } else {
+                    let h = safe_h.min(natural_h);
+                    (safe_top, h)
+                }
+            }
+            MenuVerticalDirection::Up => {
+                if self.anchor.y - natural_h >= viewport.origin.y {
+                    let y = (self.anchor.y - natural_h).clamp(
+                        viewport.origin.y,
+                        (max.y - natural_h).max(viewport.origin.y),
+                    );
+                    (y, natural_h)
+                } else if space_above > 0.0 {
+                    let h = space_above.min(natural_h);
+                    let y = (self.anchor.y - h).clamp(safe_top, (safe_bottom - h).max(safe_top));
+                    (y, h)
+                } else {
+                    let h = safe_h.min(natural_h);
+                    (safe_top, h)
+                }
+            }
+        };
+
         Rect::new(x, y, width, height)
     }
 
@@ -651,7 +910,14 @@ impl ContextMenuState {
         max_width: f32,
         viewport: Rect,
     ) -> MenuDesc {
-        let width = measure_menu_width(&desc.items, min_width, max_width);
+        let min_w = min_width.max(1.0);
+        let max_w = max_width.max(min_w);
+        let mut width = measure_menu_width(&desc.items, min_w, max_w);
+        if !desc.quick_actions.is_empty() {
+            let qa_min_w = desc.quick_actions.len() as f32 * MENU_QUICK_ACTION_MIN_WIDTH
+                + MENU_PANEL_PADDING * 2.0;
+            width = width.max(qa_min_w).clamp(min_w, max_w);
+        }
         let size = Vec2::new(width, desc.content_height());
         desc.rect = self.place(size, viewport);
         desc.viewport = Some(viewport);
@@ -1035,5 +1301,198 @@ mod tests {
         assert_eq!(items[0].id.as_ref().map(|id| id.as_str()), Some("copy"));
         assert!(items[1].separator);
         assert_eq!(items[2].id.as_ref().map(|id| id.as_str()), Some("paste"));
+    }
+
+    #[test]
+    fn service_patch_items_and_patch_submenu_validate_session_without_closing() {
+        let mut svc = ContextMenuService::new();
+        let token = svc
+            .open(
+                Vec2::new(40.0, 40.0),
+                1,
+                None,
+                vec![
+                    MenuItem::loading_placeholder("shell.loading", "Loading..."),
+                    MenuItem::action("Open with")
+                        .with_id("open_with")
+                        .with_lazy_submenu(true),
+                ],
+            )
+            .expect("open succeeds");
+
+        // 陈旧令牌不得修补。
+        assert!(!svc.patch_items(SessionToken(token.raw() + 99), vec![MenuItem::action("Bad")]));
+        assert!(!svc.patch_submenu(
+            SessionToken(token.raw() + 99),
+            &MenuItemId::new("open_with"),
+            vec![MenuItem::action("Editor").with_id("editor")],
+        ));
+
+        // 匹配令牌原地修补主列表：不关闭菜单、不重置会话令牌。
+        assert!(svc.patch_items(
+            token,
+            vec![
+                MenuItem::action("Open").with_id("open"),
+                MenuItem::action("Open with")
+                    .with_id("open_with")
+                    .with_lazy_submenu(true),
+            ],
+        ));
+        assert!(svc.is_open());
+        assert_eq!(svc.session_token(), token);
+        assert_eq!(svc.items().len(), 2);
+        assert_eq!(svc.items()[0].label, "Open");
+
+        // 匹配令牌原地修补子菜单：不关闭菜单、不重置会话令牌。
+        assert!(svc.patch_submenu(
+            token,
+            &MenuItemId::new("open_with"),
+            vec![
+                MenuItem::action("Code").with_id("app.code"),
+                MenuItem::action("Notepad").with_id("app.notepad"),
+            ],
+        ));
+        assert!(svc.is_open());
+        assert_eq!(svc.session_token(), token);
+        let parent = &svc.items()[1];
+        assert!(!parent.needs_lazy_submenu_load());
+        assert_eq!(parent.submenu.as_ref().map(Vec::len), Some(2));
+
+        // 不存在的父项返回 false。
+        assert!(!svc.patch_submenu(
+            token,
+            &MenuItemId::new("missing"),
+            vec![MenuItem::action("X")],
+        ));
+
+        // 激活填充后的子菜单项成功并关闭菜单。
+        let interaction = svc.activate_by_id("app.code", token);
+        assert_eq!(
+            interaction,
+            Some(MenuInteraction::Activated {
+                id: MenuItemId::new("app.code"),
+                token,
+            })
+        );
+        assert!(!svc.is_open());
+    }
+
+    #[test]
+    fn direction_lock_prevents_flipping_above_cursor_after_patch_items_grows_height() {
+        let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let mut svc = ContextMenuService::new();
+        // 锚点位于 y = 400：初始 2 项高度约 72px，向下展开完全容纳并锁定 Down。
+        let token = svc
+            .open(
+                Vec2::new(120.0, 400.0),
+                1,
+                None,
+                vec![
+                    MenuItem::action("Open").with_id("open"),
+                    MenuItem::loading_placeholder("loading", "Loading..."),
+                ],
+            )
+            .expect("open succeeds");
+
+        let initial_desc = svc
+            .current_desc(200.0, 320.0, viewport)
+            .expect("initial desc");
+        assert_eq!(initial_desc.rect.origin.y, 400.0);
+        assert_eq!(
+            svc.state().direction_lock(),
+            Some(MenuDirectionLock {
+                horizontal: MenuHorizontalDirection::Right,
+                vertical: MenuVerticalDirection::Down,
+            })
+        );
+
+        // 异步修补为 10 项（自然高度约 328px，若无方向锁则会翻转到光标上方 y = 72）。
+        let expanded: Vec<MenuItem> = (0..10)
+            .map(|i| MenuItem::action(format!("Action {i}")).with_id(format!("act.{i}")))
+            .collect();
+        assert!(svc.patch_items(token, expanded));
+        let patched_desc = svc
+            .current_desc(200.0, 320.0, viewport)
+            .expect("patched desc");
+        assert_eq!(
+            patched_desc.rect.origin.y, 400.0,
+            "direction lock must keep menu anchored below cursor instead of flipping upward"
+        );
+        assert!(
+            patched_desc.rect.max().y <= viewport.max().y,
+            "clamped menu must stay inside viewport bottom"
+        );
+        assert!(
+            patched_desc.content_height() > patched_desc.rect.height(),
+            "overflowing patched menu should clamp height to enable scrolling"
+        );
+
+        // 关闭并重新打开后方向锁清零，新会话按新锚点重新判定。
+        let _ = svc.dismiss(ContextMenuDismissReason::Escape);
+        assert_eq!(svc.state().direction_lock(), None);
+        let _ = svc
+            .open(
+                Vec2::new(760.0, 560.0),
+                2,
+                None,
+                vec![
+                    MenuItem::action("A").with_id("a"),
+                    MenuItem::action("B").with_id("b"),
+                    MenuItem::action("C").with_id("c"),
+                ],
+            )
+            .expect("reopen succeeds");
+        let reopened = svc
+            .current_desc(200.0, 320.0, viewport)
+            .expect("reopened desc");
+        assert!(reopened.rect.origin.y < 560.0);
+        assert_eq!(
+            svc.state().direction_lock(),
+            Some(MenuDirectionLock {
+                horizontal: MenuHorizontalDirection::Left,
+                vertical: MenuVerticalDirection::Up,
+            })
+        );
+    }
+
+    #[test]
+    fn service_quick_actions_activate_enabled_and_reject_disabled() {
+        let mut svc = ContextMenuService::new();
+        let token = svc
+            .open_with_quick_actions(
+                Vec2::new(50.0, 60.0),
+                1,
+                None,
+                vec![
+                    MenuQuickAction::new("qa.copy", "Copy", crate::WidgetIcon::None),
+                    MenuQuickAction::new("qa.paste", "Paste", crate::WidgetIcon::None)
+                        .with_enabled(false),
+                ],
+                vec![MenuItem::action("Properties").with_id("props")],
+            )
+            .expect("open with quick actions");
+
+        let desc = svc
+            .current_desc(180.0, 320.0, Rect::new(0.0, 0.0, 800.0, 600.0))
+            .expect("current desc");
+        assert_eq!(desc.quick_actions.len(), 2);
+
+        // 禁用快捷按钮不可激活且不关闭菜单。
+        assert_eq!(svc.activate_by_id("qa.paste", token), None);
+        assert!(svc.is_open());
+
+        // 启用快捷按钮激活后关闭菜单并返回 Activated。
+        assert_eq!(
+            svc.activate_by_id("qa.copy", token),
+            Some(MenuInteraction::Activated {
+                id: MenuItemId::new("qa.copy"),
+                token,
+            })
+        );
+        assert!(!svc.is_open());
+        assert_eq!(
+            svc.last_dismiss_reason(),
+            Some(ContextMenuDismissReason::Activated)
+        );
     }
 }

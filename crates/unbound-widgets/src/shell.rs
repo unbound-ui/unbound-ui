@@ -53,6 +53,12 @@ impl WidgetIcon {
         Self::Source(IconSource::external_texture(slot))
     }
 
+    /// 从直通 Alpha RGBA8 像素缓冲构造统一全彩图像图标。
+    #[must_use]
+    pub fn inline_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        Self::Source(IconSource::inline_rgba(width, height, rgba))
+    }
+
     /// 以任意 [`IconSource`] 构造统一图标。
     #[must_use]
     pub const fn source(source: IconSource) -> Self {

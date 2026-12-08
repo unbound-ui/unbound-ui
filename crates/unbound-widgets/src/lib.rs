@@ -1106,8 +1106,8 @@ pub use containers::{
 };
 pub use context_menu::{
     ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuService, ContextMenuState,
-    MenuComposer, MenuContribution, MenuContributor, MenuInteraction, MenuSection, SessionToken,
-    compose_contributions,
+    MenuComposer, MenuContribution, MenuContributor, MenuDirectionLock, MenuHorizontalDirection,
+    MenuInteraction, MenuSection, MenuVerticalDirection, SessionToken, compose_contributions,
 };
 pub use curve_editor::{
     CurveEditorDesc, CurveEditorState, CurveHandle, GradientEditorState, GradientStop,
@@ -1189,12 +1189,15 @@ pub use marquee::{
 pub use masonry::{AspectRatioBoxDesc, MasonryDesc, MasonryItem, emit_masonry};
 pub use menu::{
     CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY, MENU_BACKDROP_BLUR, MENU_ICON_SIZE,
-    MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_RADIUS, MENU_SEPARATOR_HEIGHT,
-    MenuDesc, MenuItem, MenuItemId, MenuItemRenderRow, MenuState, MenuWidget, SegmentOption,
-    emit_menu, emit_menu_with_rows, find_menu_item_by_id, find_menu_item_by_path,
-    find_menu_item_path_by_id, measure_menu_width, menu_item_node, place_submenu_rect,
-    sanitize_menu_separators, set_menu_item_checked_by_id, set_menu_item_segment_by_id,
-    submenu_panel_node,
+    MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_QUICK_ACTION_ICON_SIZE,
+    MENU_QUICK_ACTION_LABEL_SIZE, MENU_QUICK_ACTION_MIN_WIDTH, MENU_QUICK_BAR_HEIGHT, MENU_RADIUS,
+    MENU_SEPARATOR_HEIGHT, MenuDesc, MenuItem, MenuItemId, MenuItemRenderRow, MenuQuickAction,
+    MenuQuickActionRender, MenuState, MenuWidget, SegmentOption, emit_menu,
+    emit_menu_with_quick_actions_text_ctx, emit_menu_with_rows,
+    emit_menu_with_rows_and_quick_actions, find_menu_item_by_id, find_menu_item_by_path,
+    find_menu_item_path_by_id, measure_menu_width, menu_item_node, menu_quick_action_node,
+    place_submenu_rect, sanitize_menu_separators, set_menu_item_checked_by_id,
+    set_menu_item_segment_by_id, submenu_panel_node,
 };
 pub use menubar::{
     MenuBarDesc, MenuBarItem, MenuBarKey, MenuBarState, MenuBarTokens, emit_menubar,

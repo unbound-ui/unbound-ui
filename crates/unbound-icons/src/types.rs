@@ -705,6 +705,19 @@ impl ImageIconSource {
         }
     }
 
+    /// 从直通 Alpha RGBA8 像素缓冲构造全彩图像图标。
+    #[must_use]
+    pub fn inline_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        Self {
+            data: IconImageData::InlineRgba {
+                width,
+                height,
+                pixels: Arc::from(rgba),
+            },
+            fit: IconObjectFit::Contain,
+        }
+    }
+
     /// 从外部 Bindless 纹理槽位构造全彩图像图标。
     #[must_use]
     pub const fn external_texture(slot: u64) -> Self {
@@ -1148,6 +1161,12 @@ impl IconSource {
     #[must_use]
     pub const fn external_texture(slot: u64) -> Self {
         Self::Image(ImageIconSource::external_texture(slot))
+    }
+
+    /// 从直通 Alpha RGBA8 像素缓冲构造全彩图像图标。
+    #[must_use]
+    pub fn inline_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        Self::Image(ImageIconSource::inline_rgba(width, height, rgba))
     }
 }
 

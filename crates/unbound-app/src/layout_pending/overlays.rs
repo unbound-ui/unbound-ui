@@ -2,17 +2,20 @@
 
 use super::EmitCtx;
 use crate::ActiveContextMenu;
+use crate::ActiveContextMenuItemMeta;
 use crate::ActiveContextMenuLevel;
 use crate::AppRuntime;
 use crate::Application;
 use crate::PendingWidget;
 use crate::WidgetSpec;
+use crate::context_menu_quick_action_phases;
 use crate::context_menu_row_phases;
 use crate::emit_popover_widget_spec;
 use crate::mix_key;
 use crate::push_resolved_widget_output;
 use crate::push_resolved_widget_output_with_owner;
 use crate::resolve_menu_item_icons;
+use crate::resolve_quick_action_icons;
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_math::Rect;
@@ -92,6 +95,7 @@ impl<A: Application> AppRuntime<A> {
         let WidgetSpec::ContextMenu {
             owner_key,
             anchor_key,
+            session_token,
             desc,
             menu_state,
         } = &entry.spec
@@ -132,6 +136,7 @@ impl<A: Application> AppRuntime<A> {
         }
         let inspect_origin = self.last_right_click_pos.unwrap_or(desc.rect.origin);
         desc.sync_shortcuts(&self.command_registry, &self.keymap_overrides);
+        resolve_quick_action_icons(&self.asset_hub, &mut desc.quick_actions);
         resolve_menu_item_icons(&self.asset_hub, &mut desc.items);
         let raw_open_path = self
             .context_menu_submenu_paths
@@ -148,7 +153,11 @@ impl<A: Application> AppRuntime<A> {
                 if state.disabled || !item.selectable() || !item.has_submenu() {
                     break;
                 }
-                let Some(sub_items) = item.submenu.as_deref() else {
+                if item.needs_lazy_submenu_load() {
+                    open_submenu_path.push(idx);
+                    break;
+                }
+                let Some(sub_items) = item.submenu.as_deref().filter(|s| !s.is_empty()) else {
                     break;
                 };
                 open_submenu_path.push(idx);
@@ -172,13 +181,21 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.hovered,
             self.ctx.pressed,
         );
-        let (mut out, _) = unbound_widgets::menu::emit_menu_with_text_ctx(
+        let quick_action_phases = context_menu_quick_action_phases(
+            &desc,
+            entry.key,
+            state.disabled,
+            self.ctx.hovered,
+            self.ctx.pressed,
+        );
+        let (mut out, _) = unbound_widgets::menu::emit_menu_with_quick_actions_text_ctx(
             entry.key,
             *anchor_key,
             &desc,
             &root_state,
             state,
             &row_phases,
+            &quick_action_phases,
             unbound_theme::typography::font_size::BODY,
             &mut text_ctx,
         );
@@ -205,6 +222,11 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
         );
 
+        let quick_actions: Vec<(bool, unbound_widgets::MenuItemId)> = desc
+            .quick_actions
+            .iter()
+            .map(|qa| (!state.disabled && qa.enabled, qa.id.clone()))
+            .collect();
         let mut levels = Vec::with_capacity(1 + open_submenu_path.len());
         levels.push(ActiveContextMenuLevel {
             panel_key: entry.key,
@@ -213,12 +235,12 @@ impl<A: Application> AppRuntime<A> {
             items: desc
                 .items
                 .iter()
-                .map(|item| {
-                    (
-                        !state.disabled && item.selectable(),
-                        item.has_submenu(),
-                        item.is_keep_open(),
-                    )
+                .map(|item| ActiveContextMenuItemMeta {
+                    selectable: !state.disabled && item.selectable(),
+                    has_submenu: item.has_submenu(),
+                    keep_open: item.is_keep_open(),
+                    needs_lazy_load: item.needs_lazy_submenu_load(),
+                    id: item.id.clone(),
                 })
                 .collect(),
         });
@@ -231,22 +253,37 @@ impl<A: Application> AppRuntime<A> {
         let mut parent_scroll_y = scroll_offset.y;
         let mut path_prefix = Vec::with_capacity(open_submenu_path.len());
         for (depth, &item_idx) in open_submenu_path.iter().enumerate() {
-            let Some(sub_items) = parent_desc
-                .items
-                .get(item_idx)
-                .and_then(|item| item.submenu.as_ref())
-                .filter(|items| !items.is_empty())
-            else {
+            let Some(parent_item) = parent_desc.items.get(item_idx) else {
                 break;
             };
+            let sub_items_owned: Vec<unbound_widgets::MenuItem> =
+                if parent_item.needs_lazy_submenu_load() {
+                    let placeholder_id = parent_item
+                        .id
+                        .as_ref()
+                        .map(|id| format!("{}.__loading", id.as_str()))
+                        .unwrap_or_else(|| "__lazy_submenu_loading".to_owned());
+                    vec![unbound_widgets::MenuItem::loading_placeholder(
+                        placeholder_id,
+                        "Loading...",
+                    )]
+                } else if let Some(items) = parent_item
+                    .submenu
+                    .as_ref()
+                    .filter(|items| !items.is_empty())
+                {
+                    items.clone()
+                } else {
+                    break;
+                };
             let parent_item_rect = parent_desc
                 .item_rect(item_idx)
                 .translate(Vec2::new(0.0, -parent_scroll_y));
             path_prefix.push(item_idx);
-            let sub_width = unbound_widgets::measure_menu_width(sub_items, 180.0, 360.0);
+            let sub_width = unbound_widgets::measure_menu_width(&sub_items_owned, 180.0, 360.0);
             let mut sub_desc = unbound_widgets::MenuDesc::context_menu(
                 Rect::new(0.0, 0.0, sub_width, 0.0),
-                sub_items.clone(),
+                sub_items_owned,
             );
             let sub_size = Vec2::new(sub_width, sub_desc.content_height());
             sub_desc.rect =
@@ -303,12 +340,12 @@ impl<A: Application> AppRuntime<A> {
                 items: sub_desc
                     .items
                     .iter()
-                    .map(|item| {
-                        (
-                            !state.disabled && item.selectable(),
-                            item.has_submenu(),
-                            item.is_keep_open(),
-                        )
+                    .map(|item| ActiveContextMenuItemMeta {
+                        selectable: !state.disabled && item.selectable(),
+                        has_submenu: item.has_submenu(),
+                        keep_open: item.is_keep_open(),
+                        needs_lazy_load: item.needs_lazy_submenu_load(),
+                        id: item.id.clone(),
                     })
                     .collect(),
             });
@@ -318,6 +355,9 @@ impl<A: Application> AppRuntime<A> {
 
         self.active_context_menus.push(ActiveContextMenu {
             owner_key: *owner_key,
+            session_token: *session_token,
+            root_panel_key: entry.key,
+            quick_actions,
             open_submenu_path,
             levels,
             inspect_item_index,
