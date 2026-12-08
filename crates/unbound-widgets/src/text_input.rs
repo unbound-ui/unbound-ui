@@ -223,6 +223,8 @@ pub struct TextInputDesc {
     pub font_size: f32,
     /// 文本水平对齐方式（默认左对齐；窄输入框如页码输入可设为居中）。
     pub text_align: AlignX,
+    /// 无边框内嵌模式：隐藏自身背景、描边、底边强调条与外扩焦点环，便于嵌入自定义圆角容器。
+    pub borderless: bool,
 }
 
 impl TextInputDesc {
@@ -245,6 +247,7 @@ impl TextInputDesc {
             radius: TEXT_INPUT_RADIUS,
             font_size: TEXT_INPUT_FONT_SIZE,
             text_align: AlignX::Left,
+            borderless: false,
         }
     }
 
@@ -252,6 +255,13 @@ impl TextInputDesc {
     #[must_use]
     pub const fn with_text_align(mut self, text_align: AlignX) -> Self {
         self.text_align = text_align;
+        self
+    }
+
+    /// 启用或关闭无边框内嵌模式（隐藏控件自身背景、边框、强调底线与焦点环）。
+    #[must_use]
+    pub const fn borderless(mut self, borderless: bool) -> Self {
+        self.borderless = borderless;
         self
     }
 
@@ -1092,7 +1102,9 @@ pub fn emit_text_input(
 
     // 填充槽位对齐 WinUI：静息 `ControlFillColorDefault`、悬停
     // `ControlFillColorSecondary`、禁用 `ControlFillColorDisabled`。
-    let fill = if state.disabled {
+    let fill = if desc.borderless {
+        Token::NONE
+    } else if state.disabled {
         Token::CONTROL_DISABLED_BG
     } else if state.phase == crate::PointerPhase::Hovered {
         Token::CONTROL_HOVER
@@ -1106,7 +1118,9 @@ pub fn emit_text_input(
 
     // 描边 `ControlStrokeColorDefault` 为 1px（`TextControlBorderThemeThickness = 1`）；
     // 校验错误/警告改用语义色整圈覆盖。
-    let border = if state.disabled {
+    let border = if desc.borderless {
+        Token::NONE
+    } else if state.disabled {
         Token::CONTROL_DISABLED_BORDER
     } else {
         match desc.validation {
@@ -1136,7 +1150,11 @@ pub fn emit_text_input(
     primitives.push(focus_underline_clipped(
         rect,
         z,
-        if state.focused && !state.disabled && desc.validation == ValidationState::None {
+        if !desc.borderless
+            && state.focused
+            && !state.disabled
+            && desc.validation == ValidationState::None
+        {
             1.0
         } else {
             0.0
@@ -1284,7 +1302,11 @@ pub fn emit_text_input(
     // 禁用/校验态沿用各自的边框颜色，因此这些状态改用透明令牌占位，
     // 保持各状态图元数量恒定（便于缓存与状态切换时零重排）。
     // 放在末尾以保证既有图元索引稳定；它属于 `Border` 子元素层，绘制顺序不受影响。
-    let underline = if state.disabled || state.focused || desc.validation != ValidationState::None {
+    let underline = if desc.borderless
+        || state.disabled
+        || state.focused
+        || desc.validation != ValidationState::None
+    {
         Token::NONE
     } else {
         Token::CONTROL_STROKE_STRONG
@@ -1309,7 +1331,7 @@ pub fn emit_text_input(
         Token::FOCUS_RING,
         2.0,
         z,
-        state.focused,
+        state.focused && !desc.borderless,
     ));
 
     let hit = (!state.disabled).then(|| {
@@ -1996,5 +2018,32 @@ mod tests {
         assert_eq!(sub_elem, SubElement::Background as u8);
         assert_ne!(sub_elem, SubElement::InnerShadow as u8);
         assert_eq!(sel.opacity(), 1.0);
+    }
+
+    #[test]
+    fn borderless_hides_chrome_and_focus_ring_while_keeping_primitive_count() {
+        let regular = desc();
+        let borderless = desc().borderless(true);
+        let edit = TextEditState::with_text("abc");
+        let visual = TextInputVisual::default();
+        let focused = ControlState {
+            focused: true,
+            ..Default::default()
+        };
+
+        let out_regular = emit_text_input(1, &regular, focused, &edit, &visual, &mut []);
+        let out_borderless = emit_text_input(1, &borderless, focused, &edit, &visual, &mut []);
+        assert_eq!(out_borderless.primitives.len(), out_regular.primitives.len());
+        assert_eq!(
+            out_borderless.primitives[0].fill_token_or_uv,
+            u32::from(Token::NONE.raw())
+        );
+        assert_eq!(
+            out_borderless.primitives[1].border_token_or_tex,
+            u32::from(Token::NONE.raw())
+        );
+        assert_eq!(out_borderless.primitives[2].opacity(), 0.0);
+        let ring = out_borderless.primitives.last().expect("focus ring slot");
+        assert_eq!(ring.opacity(), 0.0);
     }
 }
