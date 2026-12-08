@@ -30,7 +30,7 @@ use crossbeam_channel::{Receiver, Sender};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yAction, A11yNode, SemanticIntent};
 pub use unbound_a11y::{SemanticRegion, SemanticRegionSpace};
-use unbound_abi::{Dim, NodeFlags, PORTAL_Z_BASE, RawNodeDesc};
+use unbound_abi::{Dim, NodeFlags, PORTAL_Z_BASE, RawNodeDesc, ZBand};
 use unbound_gpu::atlas::AtlasUpload;
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags,
