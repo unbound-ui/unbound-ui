@@ -21333,7 +21333,9 @@ impl<A: Application> AppRuntime<A> {
                     hovered: hovered_node,
                 }))
             }
-            PointerEvent::DragStart { target, position } => {
+            PointerEvent::DragStart {
+                target, position, ..
+            } => {
                 if let Some(dirty) = self.try_drag_active_scrollbar(position) {
                     return dirty;
                 }
