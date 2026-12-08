@@ -62,7 +62,7 @@ fn strip_rust_comments(line: &str, in_block_comment: &mut bool) -> String {
 
 #[test]
 fn catalog_source_forbids_private_glyph_cache_or_text_engine() {
-    let source = include_str!("../src/catalog.rs");
+    let source = include_str!("../../src/catalog.rs");
     let mut in_block_comment = false;
     let mut violations = Vec::new();
 
