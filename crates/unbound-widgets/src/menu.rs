@@ -1135,15 +1135,10 @@ impl MenuDesc {
             return None;
         }
         let adjusted = unbound_math::Vec2::new(point.x, point.y + offset.y);
-        for index in 0..self.quick_actions.len() {
-            if self
-                .quick_action_rect(index)
+        (0..self.quick_actions.len()).find(|&index| {
+            self.quick_action_rect(index)
                 .is_some_and(|r| r.contains_point(adjusted))
-            {
-                return Some(index);
-            }
-        }
-        None
+        })
     }
 
     /// 所有行所需的总高度（含上下内边距、顶部快捷操作栏与分隔线行高）。
