@@ -353,4 +353,83 @@ mod tests {
         assert!(!snapped.animating);
         assert_eq!(snapped.backdrop_theme, ThemeKind::Light);
     }
+
+    #[test]
+    fn invalidate_uploaded_forces_instant_preset_reupload_on_next_sync() {
+        let set = ThemeSet::default_set();
+        let cfg = ThemeTransitionConfig::default();
+        let key = make_theme_snapshot_key(
+            ThemeKind::Dark,
+            ProductPreset::Win11,
+            AccentBrand::Blue,
+            None,
+        );
+
+        let mut driver = ThemeTransitionDriver::new(set, ThemeKind::Dark);
+
+        // 首次同步：强制瞬切并需要上传 4 KiB LUT。
+        let first = driver.sync_preset_at(key, None, cfg, 0.0, 0.0, false);
+        assert!(first.lut_updated);
+        assert!(!first.animating);
+
+        // 稳态同步：主题未变化，不再上传 LUT。
+        let steady = driver.sync_preset_at(key, None, cfg, 0.5, 0.5, false);
+        assert!(!steady.lut_updated);
+        assert!(!steady.animating);
+
+        // 模拟 DeviceLost 重建 Renderer：失效已上传快照后，同主题下一帧必须强制瞬切重传。
+        driver.invalidate_uploaded();
+        let recovered = driver.sync_preset_at(key, None, cfg, 1.0, 1.0, false);
+        assert!(
+            recovered.lut_updated,
+            "invalidate_uploaded must force preset LUT re-upload on next sync"
+        );
+        assert!(
+            !recovered.animating,
+            "post-invalidation re-upload must snap immediately without transition"
+        );
+        assert_eq!(recovered.backdrop_theme, ThemeKind::Dark);
+
+        // 重传后再次回到稳态，不再重复上传。
+        let steady_after = driver.sync_preset_at(key, None, cfg, 1.1, 1.1, false);
+        assert!(!steady_after.lut_updated);
+        assert!(!steady_after.animating);
+
+        // 经 snap_preset 写入后同样可被 invalidate_uploaded 触发重传。
+        driver.snap_preset(key, None, None);
+        let after_snap = driver.sync_preset_at(key, None, cfg, 1.2, 1.2, false);
+        assert!(!after_snap.lut_updated);
+        driver.invalidate_uploaded();
+        let reuploaded = driver.sync_preset_at(key, None, cfg, 1.3, 1.3, false);
+        assert!(reuploaded.lut_updated);
+        assert!(!reuploaded.animating);
+    }
+
+    #[test]
+    fn invalidate_uploaded_forces_instant_custom_palette_reupload_on_next_sync() {
+        let set = ThemeSet::default_set();
+        let dark = set.palette(ThemeKind::Dark);
+        let cfg = ThemeTransitionConfig::default();
+
+        let mut driver = ThemeTransitionDriver::new(set.clone(), ThemeKind::Dark);
+        let first = driver.sync_palette_at(42, dark, cfg, 0.0, false, false);
+        assert!(first.lut_updated);
+        assert!(!first.animating);
+
+        let steady = driver.sync_palette_at(42, dark, cfg, 0.5, false, false);
+        assert!(!steady.lut_updated);
+        assert!(!steady.animating);
+
+        driver.invalidate_uploaded();
+        let recovered = driver.sync_palette_at(42, dark, cfg, 1.0, false, false);
+        assert!(
+            recovered.lut_updated,
+            "invalidate_uploaded must force custom palette LUT re-upload on next sync"
+        );
+        assert!(!recovered.animating);
+        assert_eq!(recovered.backdrop_theme, ThemeKind::Dark);
+
+        let steady_after = driver.sync_palette_at(42, dark, cfg, 1.1, false, false);
+        assert!(!steady_after.lut_updated);
+    }
 }
