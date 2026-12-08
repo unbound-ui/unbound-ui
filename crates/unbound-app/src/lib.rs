@@ -870,7 +870,11 @@ pub enum AppEvent {
     /// 完成一次双击。
     DoubleClick { node: u64, pos: Vec2 },
     /// 在 `node` 上开始拖拽。
-    DragStart { node: u64, pos: Vec2 },
+    DragStart {
+        node: u64,
+        pos: Vec2,
+        button: PointerButton,
+    },
     /// 拖拽移动了 `delta`。
     Drag { node: u64, pos: Vec2, delta: Vec2 },
     /// Emitted when a pointer drag gesture ends on button release.
@@ -16450,6 +16454,24 @@ impl<A: Application> AppRuntime<A> {
         self.dispatch(AppEvent::Occluded(occluded))
     }
 
+    #[must_use]
+    fn has_active_pointer_interaction(&self) -> bool {
+        let ptr = self.router.pointer();
+        let btns = ptr.buttons();
+        ptr.pressed().is_some()
+            || ptr.capture().is_some()
+            || ptr.is_dragging()
+            || btns.left
+            || btns.right
+            || btns.middle
+            || btns.back
+            || btns.forward
+            || self.active_split_drag.is_some()
+            || self.is_any_scrollbar_dragging()
+            || self.auto_scroll.is_some()
+            || self.drag_arbitrator.active().is_marquee_select()
+    }
+
     /// 同步原生窗口激活聚焦状态，并在变化时向应用派发 [`AppEvent::WindowFocused`] 与触发重绘。
     pub fn set_window_focused(&mut self, focused: bool) -> DirtyFlags {
         if self.ctx.window_focused != focused {
@@ -16468,6 +16490,10 @@ impl<A: Application> AppRuntime<A> {
             flags
         } else {
             if !focused {
+                self.set_modifiers(Modifiers::default());
+                if self.has_active_pointer_interaction() {
+                    return self.cancel_pointer();
+                }
                 self.clear_edge_autoscroll();
                 let _ = self.cancel_marquee_select();
             }
@@ -20903,7 +20929,11 @@ impl<A: Application> AppRuntime<A> {
                     hovered: hovered_node,
                 }))
             }
-            PointerEvent::DragStart { target, position } => {
+            PointerEvent::DragStart {
+                target,
+                position,
+                button,
+            } => {
                 if let Some(dirty) = self.try_drag_active_scrollbar(position) {
                     return dirty;
                 }
@@ -20911,6 +20941,7 @@ impl<A: Application> AppRuntime<A> {
                 self.dispatch(AppEvent::DragStart {
                     node: effective_target,
                     pos: position,
+                    button,
                 })
             }
             PointerEvent::Drag {
@@ -21881,7 +21912,7 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
-            AppEvent::DragStart { node, pos } => {
+            AppEvent::DragStart { node, pos, .. } => {
                 let is_split_dragging = self
                     .widget_state
                     .borrow()
@@ -28196,6 +28227,86 @@ mod tests {
         assert_eq!(
             rt.app().cancelled_targets,
             vec![Some(BG_KEY), Some(BG_KEY), Some(BG_KEY), Some(ALT_KEY)]
+        );
+
+        // 5. 边界场景：window_focused 此前已为 false，但仍存在活跃指针拖拽时，
+        // 再次调用 set_window_focused(false) 必须执行 cancel_pointer() 清理。
+        let _ = rt.set_window_focused(false);
+        let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
+        let _ = rt.pointer_move(Vec2::new(90.0, 90.0));
+        assert!(rt.router.pointer().is_dragging());
+        let _ = rt.set_window_focused(false);
+        assert!(!rt.router.pointer().is_dragging());
+        assert_eq!(rt.router.pointer().capture(), None);
+        assert_eq!(
+            rt.app().cancelled_targets,
+            vec![
+                Some(BG_KEY),
+                Some(BG_KEY),
+                Some(BG_KEY),
+                Some(ALT_KEY),
+                Some(BG_KEY),
+            ]
+        );
+    }
+
+    #[test]
+    fn app_event_drag_start_preserves_initiating_pointer_button() {
+        const TARGET_KEY: u64 = 0x5240_9241;
+
+        #[derive(Default)]
+        struct DragButtonApp {
+            drag_start_buttons: Vec<PointerButton>,
+        }
+
+        impl Application for DragButtonApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn view(&mut self, _state: &(), view: &mut ViewBuilder<'_>) {
+                view.container(TARGET_KEY, Rect::new(0.0, 0.0, 300.0, 200.0))
+                    .finish();
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut (),
+                event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::DragStart {
+                    node: TARGET_KEY,
+                    button,
+                    ..
+                } = event
+                {
+                    self.drag_start_buttons.push(button);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+
+        let mut rt = AppRuntime::new(DragButtonApp::default(), Vec2::new(300.0, 200.0), 1.0);
+        rt.pump(Vec2::new(300.0, 200.0), 1.0);
+
+        for button in [
+            PointerButton::Left,
+            PointerButton::Right,
+            PointerButton::Middle,
+        ] {
+            let _ = rt.pointer_down(Vec2::new(40.0, 40.0), button);
+            let _ = rt.pointer_move(Vec2::new(80.0, 40.0));
+            let _ = rt.pointer_up(Vec2::new(80.0, 40.0), button);
+        }
+
+        assert_eq!(
+            rt.app().drag_start_buttons,
+            vec![
+                PointerButton::Left,
+                PointerButton::Right,
+                PointerButton::Middle,
+            ]
         );
     }
 

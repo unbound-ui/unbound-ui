@@ -18,7 +18,7 @@ use unbound_math::Vec2;
 
 use crate::cursor::{CursorKind, CursorSource, CursorStack};
 use crate::hit::{HitRegion, PORTAL_LAYER, pick, pick_stack};
-use crate::pointer::{PointerButton, PointerConfig, PointerEvent, PointerState};
+use crate::pointer::{Buttons, PointerButton, PointerConfig, PointerEvent, PointerState};
 
 /// 将指针输入路由到各命中区域。
 #[derive(Clone, Debug)]
@@ -258,6 +258,18 @@ impl Router {
         match self.last_position {
             Some(position) => self.refresh_at(position),
             None => self.refresh_cursor(),
+        }
+        event
+    }
+
+    /// 按物理按键位掩码同步指针状态；若主导按压键物理上已松开，则自愈取消捕获并刷新悬停。
+    pub fn sync_pointer_buttons(&mut self, physical: Buttons) -> Option<PointerEvent> {
+        let event = self.pointer.sync_buttons(physical);
+        if event.is_some() {
+            match self.last_position {
+                Some(position) => self.refresh_at(position),
+                None => self.refresh_cursor(),
+            }
         }
         event
     }

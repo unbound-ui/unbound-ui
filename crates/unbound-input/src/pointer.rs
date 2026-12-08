@@ -75,6 +75,7 @@ pub enum PointerEvent {
     DragStart {
         target: u64,
         position: Vec2,
+        button: PointerButton,
     },
     Drag {
         target: u64,
@@ -297,13 +298,19 @@ impl PointerState {
             if !self.dragging {
                 // Left, middle, and right buttons can cross the drag threshold;
                 // navigation side buttons stay non-draggable.
-                let draggable = matches!(
-                    self.press_button,
-                    Some(PointerButton::Left | PointerButton::Middle | PointerButton::Right)
-                );
-                if draggable && (position - self.down_position).length() >= self.config.drag_slop {
+                if let Some(button) = self.press_button
+                    && matches!(
+                        button,
+                        PointerButton::Left | PointerButton::Middle | PointerButton::Right
+                    )
+                    && (position - self.down_position).length() >= self.config.drag_slop
+                {
                     self.dragging = true;
-                    return Some(PointerEvent::DragStart { target, position });
+                    return Some(PointerEvent::DragStart {
+                        target,
+                        position,
+                        button,
+                    });
                 }
                 return Some(PointerEvent::Move {
                     position,
@@ -385,6 +392,20 @@ impl PointerState {
             }
         }
         events
+    }
+
+    /// 按物理按键位掩码同步 `buttons`；若当前主导按压键物理上已松开，则自愈取消捕获与拖拽。
+    pub fn sync_buttons(&mut self, physical: Buttons) -> Option<PointerEvent> {
+        self.buttons = physical;
+        if self
+            .press_button
+            .is_some_and(|button| !self.buttons.is_pressed(button))
+        {
+            let event = self.cancel();
+            self.buttons = physical;
+            return event;
+        }
+        None
     }
 
     /// 中止当前交互（窗口失焦、按下 Escape 或目标节点被移除）。
@@ -897,5 +918,57 @@ mod tests {
             left_down,
             PointerEvent::Down { click_count: 1, .. }
         ));
+    }
+
+    #[test]
+    fn drag_start_carries_initiating_button_for_left_right_and_middle() {
+        for button in [
+            PointerButton::Left,
+            PointerButton::Right,
+            PointerButton::Middle,
+        ] {
+            let mut p = state();
+            p.on_down(Some(9), Vec2::new(10.0, 10.0), button, 0.0);
+            let start = p.on_move(Vec2::new(25.0, 10.0));
+            assert_eq!(
+                start,
+                Some(PointerEvent::DragStart {
+                    target: 9,
+                    position: Vec2::new(25.0, 10.0),
+                    button,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn sync_buttons_heals_sticky_drag_when_physical_button_is_released() {
+        let mut p = state();
+        p.on_down(Some(4), Vec2::new(0.0, 0.0), PointerButton::Left, 0.0);
+        let _ = p.on_move(Vec2::new(20.0, 0.0));
+        assert!(p.is_dragging());
+        assert_eq!(p.capture(), Some(4));
+
+        // 物理状态仍按住左键（并额外按下右键）时不得误取消左键拖拽。
+        let keep = p.sync_buttons(Buttons {
+            left: true,
+            right: true,
+            ..Buttons::default()
+        });
+        assert_eq!(keep, None);
+        assert!(p.is_dragging());
+        assert!(p.buttons().right);
+
+        // 主导左键在物理位掩码中归零（例如释放事件被外部吞掉），立即自愈返回 CaptureLost。
+        let healed = p.sync_buttons(Buttons {
+            right: true,
+            ..Buttons::default()
+        });
+        assert_eq!(healed, Some(PointerEvent::CaptureLost { target: 4 }));
+        assert!(!p.is_dragging());
+        assert_eq!(p.capture(), None);
+        assert_eq!(p.pressed(), None);
+        assert!(!p.buttons().left);
+        assert!(p.buttons().right);
     }
 }
