@@ -19840,10 +19840,11 @@ impl<A: Application> AppRuntime<A> {
             self.backdrop_intent = AppearanceIntent::Material(backdrop);
         }
         if let Some((key, cause)) = self.ctx.request_focus.take() {
-            if self.focus.focus(key, cause) {
+            if self.focus.order().contains(&key) && self.focus.is_trapped(key) {
+                let _ = self.focus.focus(key, cause);
                 self.pending_focus_request = None;
             } else {
-                // 目标节点可能在本帧事件中刚切出（如新弹窗或延迟挂载控件），尚未进入当前帧焦点顺序；
+                // 目标节点尚未进入当前帧焦点顺序（例如刚切出的弹窗或延迟挂载控件），
                 // 暂存请求并在下一帧布局更新 `focus.set_order` 后补发。
                 self.pending_focus_request = Some((key, cause));
             }
