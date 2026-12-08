@@ -8690,7 +8690,6 @@ impl<'a> ViewBuilder<'a> {
     /// - 当 `viewport_rect().size.x < breakpoint` 时：隐藏常驻侧栏，主内容区占满全宽并在顶部左侧渲染
     ///   汉堡菜单按钮（[`unbound_icons::FluentIcon::Menu`]，绑定 `toggle_key`）；
     ///   当 `drawer_open == true` 时通过 [`Self::drawer_left`] 以浮层抽屉覆盖展开侧栏（遮罩绑定 `scrim_key`）。
-    #[expect(clippy::too_many_arguments)]
     #[track_caller]
     #[expect(clippy::too_many_arguments)]
     #[inline]
