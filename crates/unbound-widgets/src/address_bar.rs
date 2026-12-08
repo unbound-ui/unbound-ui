@@ -3635,7 +3635,7 @@ fn push_selection_overlay(
     selection.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
         PrimType::RoundedRect,
         Default::default(),
-        SubElement::Fill as u16,
+        SubElement::Background as u16,
     );
     selection.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
         z,
@@ -6726,8 +6726,9 @@ mod tests {
             .iter()
             .find(|p| p.fill_token_or_uv == u32::from(Token::SELECTION.raw()))
             .expect("selection overlay primitive");
-        assert_eq!(sel.sub_element(), SubElement::Fill as u8);
-        assert_ne!(sel.sub_element(), SubElement::InnerShadow as u8);
+        let sub_elem = (sel.prim_type_and_flags & 0b111) as u8;
+        assert_eq!(sub_elem, SubElement::Background as u8);
+        assert_ne!(sub_elem, SubElement::InnerShadow as u8);
         assert_eq!(sel.opacity(), 1.0);
     }
 
@@ -6738,7 +6739,7 @@ mod tests {
             "C:/Workspace",
             vec![PathSegment::new("Workspace", "C:/Workspace")],
         )
-        .with_search_width(200.0);
+        .with_search("搜索");
         let layout = compute_layout(&desc);
         let search_center = layout.search_rect.expect("search rect").center();
 
@@ -6768,7 +6769,7 @@ mod tests {
             "alpha beta gamma",
             vec![PathSegment::new("alpha", "alpha")],
         )
-        .with_search_width(220.0);
+        .with_search("搜索");
         let layout = compute_layout(&desc);
         let fixed_measure = |s: &str| s.chars().count() as f32 * 10.0;
 
@@ -6898,7 +6899,7 @@ mod tests {
             "C:/Docs/Report",
             vec![PathSegment::new("Docs", "C:/Docs")],
         )
-        .with_search_width(200.0);
+        .with_search("搜索");
 
         let mut state = AddressBarState::new();
         state.begin_edit("C:/Docs/Report");

@@ -1158,7 +1158,7 @@ pub fn emit_text_input(
     selection.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
         PrimType::RoundedRect,
         Default::default(),
-        SubElement::Fill as u16,
+        SubElement::Background as u16,
     );
     set_opacity(
         &mut selection,
@@ -1991,8 +1991,9 @@ mod tests {
             .iter()
             .find(|p| p.fill_token_or_uv == u32::from(Token::SELECTION.raw()))
             .expect("selection overlay primitive");
-        assert_eq!(sel.sub_element(), SubElement::Fill as u8);
-        assert_ne!(sel.sub_element(), SubElement::InnerShadow as u8);
+        let sub_elem = (sel.prim_type_and_flags & 0b111) as u8;
+        assert_eq!(sub_elem, SubElement::Background as u8);
+        assert_ne!(sub_elem, SubElement::InnerShadow as u8);
         assert_eq!(sel.opacity(), 1.0);
     }
 }
