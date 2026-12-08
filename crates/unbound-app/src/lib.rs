@@ -12714,6 +12714,22 @@ impl<A: Application> AppRuntime<A> {
         area: &unbound_widgets::ScrollableArea,
         pos: Vec2,
     ) -> bool {
+        let top_hit_wheel_path = self
+            .router
+            .pick(pos)
+            .map(|hit| hit.node)
+            .filter(|top| self.resolves_to_world_node(*top))
+            .map(|top| self.ancestors_for_wheel(top));
+        if top_hit_wheel_path
+            .as_ref()
+            .and_then(|path| path.last())
+            .is_some_and(|boundary| self.is_key_wheel_bubble_boundary(*boundary))
+            && top_hit_wheel_path
+                .as_ref()
+                .is_some_and(|path| !path.contains(&area.id))
+        {
+            return true;
+        }
         let overlay_blocks = self.window_content_overlay.blocks_workspace_wheel(pos);
         let has_portal_layer =
             overlay_blocks
@@ -13747,18 +13763,18 @@ impl<A: Application> AppRuntime<A> {
                 || self.router.regions().iter().any(|r| {
                     r.layer == unbound_input::PORTAL_LAYER && r.bounds.contains_point(pos)
                 });
-        // 若指针命中的顶层子树已声明指针冒泡边界（`STOP_POINTER_BUBBLE`/`PORTAL_ROOT`/活跃浮层/菜单/Select 弹层），
-        // 位于该边界之外的底层舞台滚动区不得抢夺滚轮。
+        // 若指针命中的顶层子树已声明滚轮/浮层冒泡边界（`STOP_WHEEL_BUBBLE`/`PORTAL_ROOT`/活跃浮层/菜单/Select 弹层），
+        // 位于该边界之外的底层舞台滚动区不得抢夺滚轮；而仅声明 `STOP_POINTER_BUBBLE` 的列表项仍允许滚轮路由至父滚动区。
         let top_hit_path = self
             .router
             .pick(pos)
             .map(|hit| hit.node)
             .filter(|top| self.resolves_to_world_node(*top))
-            .map(|top| self.ancestors_of(top));
+            .map(|top| self.ancestors_for_wheel(top));
         let top_hit_blocked_by_boundary = top_hit_path
             .as_ref()
             .and_then(|path| path.last())
-            .is_some_and(|boundary| self.is_key_bubble_boundary(*boundary));
+            .is_some_and(|boundary| self.is_key_wheel_bubble_boundary(*boundary));
         let shift_horizontal =
             self.current_modifiers.shift && delta.x.abs() <= 1e-4 && delta.y.abs() > 1e-4;
         for area in self.scroll_areas.iter().rev().cloned() {
@@ -13842,12 +13858,12 @@ impl<A: Application> AppRuntime<A> {
             .collect();
         let path: Vec<u64> = match hit_nodes.first().copied() {
             Some(top) if self.resolves_to_world_node(top) => {
-                let mut path = self.ancestors_of(top);
-                // 逻辑父链优先；仅当未命中指针冒泡边界时，才把空间栈里未挂进世界树的「裸区域」回退补入，
-                // 避免画布四叉树 / 外部注入的命中区域被整条丢弃，同时防止滚轮穿透 `STOP_POINTER_BUBBLE` / 浮层边界。
+                let mut path = self.ancestors_for_wheel(top);
+                // 逻辑父链优先；仅当未命中滚轮/浮层冒泡边界时，才把空间栈里未挂进世界树的「裸区域」回退补入，
+                // 避免画布四叉树 / 外部注入的命中区域被整条丢弃，同时防止滚轮穿透 `STOP_WHEEL_BUBBLE` / 浮层边界。
                 let hit_boundary = path
                     .last()
-                    .is_some_and(|boundary| self.is_key_bubble_boundary(*boundary));
+                    .is_some_and(|boundary| self.is_key_wheel_bubble_boundary(*boundary));
                 if !hit_boundary {
                     for node in hit_nodes.iter().skip(1) {
                         if !path.contains(node) && !self.resolves_to_world_node(*node) {
@@ -21297,6 +21313,15 @@ impl<A: Application> AppRuntime<A> {
                     return DirtyFlags::NONE;
                 }
                 let mut path = self.ancestors_of(target);
+                // 内嵌独立表单/动作控件（Checkbox/Switch/Button/Slider/TextInput/SearchBox/Select/Radio 等）
+                // 默认隔断双击向父卡片/行容器冒泡，保留控件自身双击能力的同时防止误触发底层双击打开。
+                if let Some(control_owner) = self.isolated_double_click_control_owner(target) {
+                    if let Some(pos) = path.iter().position(|&node| node == control_owner) {
+                        path.truncate(pos + 1);
+                    } else {
+                        path.truncate(1);
+                    }
+                }
                 if let Some(stopper) = self
                     .last_click_consumed_target
                     .or(self.last_pointer_down_stopped_node)
@@ -21488,20 +21513,38 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 边界由 [`NodeFlags::PORTAL_ROOT`]、[`NodeFlags::STOP_POINTER_BUBBLE`]、浮层管理器、
     /// 活跃上下文菜单与 `Select` 弹层显式声明；`z_index` 只管绘制深度，不再参与判定。
-    fn is_portal_boundary(&self, key: u64, id: NodeId) -> bool {
+    fn is_overlay_or_portal_root(&self, key: u64, id: NodeId) -> bool {
         if self.overlays.stack().contains(key)
             || self.is_active_context_menu_boundary(key)
             || self.is_active_select_popup_boundary(key)
         {
             return true;
         }
-        self.world.get(id).is_some_and(|data| {
-            data.desc.has(NodeFlags::PORTAL_ROOT) || data.desc.has(NodeFlags::STOP_POINTER_BUBBLE)
-        })
+        self.world
+            .get(id)
+            .is_some_and(|data| data.desc.has(NodeFlags::PORTAL_ROOT))
     }
 
-    /// 按节点键查询其是否构成指针/浮层冒泡边界。
-    fn is_key_bubble_boundary(&self, key: u64) -> bool {
+    /// 指针通道冒泡边界（浮层/Portal 根或 `STOP_POINTER_BUBBLE`）。
+    fn is_portal_boundary(&self, key: u64, id: NodeId) -> bool {
+        self.is_overlay_or_portal_root(key, id)
+            || self
+                .world
+                .get(id)
+                .is_some_and(|data| data.desc.has(NodeFlags::STOP_POINTER_BUBBLE))
+    }
+
+    /// 滚轮通道冒泡边界（浮层/Portal 根或 `STOP_WHEEL_BUBBLE`；不因 `STOP_POINTER_BUBBLE` 阻断父级 `ScrollView`）。
+    fn is_wheel_boundary(&self, key: u64, id: NodeId) -> bool {
+        self.is_overlay_or_portal_root(key, id)
+            || self
+                .world
+                .get(id)
+                .is_some_and(|data| data.desc.has(NodeFlags::STOP_WHEEL_BUBBLE))
+    }
+
+    /// 按节点键查询其是否构成滚轮/浮层冒泡边界。
+    fn is_key_wheel_bubble_boundary(&self, key: u64) -> bool {
         if self.overlays.stack().contains(key)
             || self.is_active_context_menu_boundary(key)
             || self.is_active_select_popup_boundary(key)
@@ -21513,14 +21556,43 @@ impl<A: Application> AppRuntime<A> {
             .get(&key)
             .copied()
             .or_else(|| self.world.find_key(key));
-        id.is_some_and(|nid| self.is_portal_boundary(key, nid))
+        id.is_some_and(|nid| self.is_wheel_boundary(key, nid))
     }
 
-    /// 沿 `UiWorld` 逻辑父链由内向外收集 `[target, owner?, parent, ...]`，遇到浮层或指针冒泡边界即截断。
+    /// 判定目标节点是否属于默认隔断双击向父容器冒泡的独立表单/动作控件，返回其归属控件键。
+    fn isolated_double_click_control_owner(&self, key: u64) -> Option<u64> {
+        let owner = self.resolve_mounted_widget_key(key)?;
+        let (_, widget) = self.mounted_widgets.get(&owner)?;
+        let any = widget.as_any();
+        let isolated = any.is::<unbound_widgets::CheckboxDesc>()
+            || any.is::<unbound_widgets::SwitchDesc>()
+            || any.is::<unbound_widgets::ButtonDesc>()
+            || any.is::<unbound_widgets::ToggleButtonDesc>()
+            || any.is::<unbound_widgets::IconButtonDesc>()
+            || any.is::<unbound_widgets::SliderDesc>()
+            || any.is::<unbound_widgets::TextInputDesc>()
+            || any.is::<unbound_widgets::SearchBoxDesc>()
+            || any.is::<unbound_widgets::SelectDesc>()
+            || any.is::<unbound_widgets::RadioDesc>()
+            || any.is::<unbound_widgets::RadioGroupDesc>();
+        isolated.then_some(owner)
+    }
+
+    /// 沿 `UiWorld` 逻辑父链由内向外收集 `[target, owner?, parent, ...]`，遇到指针冒泡边界即截断。
     ///
     /// 多部件控件的 `sub_hits` 使用 `node ^ (1 << 63)` 一类合成键，本身不在世界树中；
     /// 先借助命中归属表把它接到所属控件节点，否则这类子部件永远收不到冒泡。
     fn ancestors_of(&self, start_key: u64) -> Vec<u64> {
+        self.ancestors_with_boundary(start_key, false)
+    }
+
+    /// 沿 `UiWorld` 逻辑父链由内向外收集滚轮路由祖先链，遇到 `PORTAL_ROOT` / 活跃浮层 / `STOP_WHEEL_BUBBLE` 即截断，
+    /// 允许穿透仅标记 `STOP_POINTER_BUBBLE` 的列表项到达同层内的祖先 `ScrollView` / `VirtualList`。
+    fn ancestors_for_wheel(&self, start_key: u64) -> Vec<u64> {
+        self.ancestors_with_boundary(start_key, true)
+    }
+
+    fn ancestors_with_boundary(&self, start_key: u64, wheel_channel: bool) -> Vec<u64> {
         let mut path = vec![start_key];
         let owner_key = self.hit_owners.get(&start_key).copied();
         let Some(mut curr_id) = self
@@ -21536,8 +21608,15 @@ impl<A: Application> AppRuntime<A> {
         if let Some(owner) = owner_key.filter(|k| *k != start_key && !path.contains(k)) {
             path.push(owner);
         }
-        if self.is_portal_boundary(start_key, curr_id)
-            || owner_key.is_some_and(|owner| self.is_portal_boundary(owner, curr_id))
+        let is_boundary = |k: u64, id: NodeId| {
+            if wheel_channel {
+                self.is_wheel_boundary(k, id)
+            } else {
+                self.is_portal_boundary(k, id)
+            }
+        };
+        if is_boundary(start_key, curr_id)
+            || owner_key.is_some_and(|owner| is_boundary(owner, curr_id))
         {
             return path;
         }
@@ -21560,7 +21639,7 @@ impl<A: Application> AppRuntime<A> {
             let parent_key = parent_data.desc.key;
             if parent_key != 0 && seen.insert(parent_key) {
                 path.push(parent_key);
-                if self.is_portal_boundary(parent_key, parent_id) {
+                if is_boundary(parent_key, parent_id) {
                     break;
                 }
             }
@@ -29657,7 +29736,8 @@ mod tests {
                                 .absolute()
                                 .bounds(40.0, 40.0, 200.0, 60.0)
                                 .fill_rgba([40, 40, 44, 255])
-                                .stop_pointer_bubble(),
+                                .stop_pointer_bubble()
+                                .stop_wheel_bubble(),
                             |bar| {
                                 bar.container(
                                     TOOL_BTN_KEY,
