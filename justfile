@@ -184,7 +184,8 @@ text-baseline *ARGS:
 
 # 快速测试：跳过 doc-tests，支持按包（-p <crate>）或用例名过滤；未指定 -p 时覆盖全工作区；
 # 强制通过 cargo-nextest 的 fast 档位执行（零回退）。
-# 示例：just test-fast / just test-fast -p unbound-text / just test-fast -p showcase text_render
+# 提示：跑 unbound-app 测试请优先用 just test-fast -p unbound-app（或手跑 cargo nextest run -p unbound-app --lib --tests），跳过 10 个 examples/ 二进制避免无谓重编。
+# 示例：just test-fast / just test-fast -p unbound-app / just test-fast -p showcase text_render
 [windows]
 test-fast *ARGS:
     @$raw = '{{ARGS}}'; $hasPkg = $raw -match '(^|\s)(-p|--package)(\s|=|$)'; $needGuest = (-not $hasPkg) -or ($raw -match '(^|\s|=)app-guest(\s|$)'); if ($needGuest) { bque run -- cargo build -p app-guest; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }; if ($hasPkg) { bque run -- cargo nextest run --profile fast --all-features --lib --bins --tests {{ARGS}} } else { bque run -- cargo nextest run --profile fast --workspace --all-features --lib --bins --tests {{ARGS}} }

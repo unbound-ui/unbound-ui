@@ -1,7 +1,7 @@
 <!-- PENGJ_TEMPLATE_START -->
 
 # unbound-ui 编码规范
-- **构建与测试**：统一走 `just check` / `just test`；定向测试一律用 `cargo nextest run`（禁用 `cargo test`，`--doc` 除外）。在**免编译环境**（非 CI 虚拟机且总内存 `<= 4 GiB` 或可用 `< 3 GiB`）下**严禁**本地运行 `cargo check`/`clippy`/`test`，仅本地跑秒级非编译门禁，若已提供高性能 PC Dagu 节点则默认全走 Dagu（Windows + 同机 WSL2 Linux）直替慢速云端 CI（仅硬分支保护要求 `ci/*` 时临合并前触发一次云端 CI），未提供 Dagu 时回落云端 CI（公开库走自身 CI，私有库走同组织 `ci-worker`，详见 `verify-routing` 与 `dagu` 技能）。
+- **构建与测试**：统一走 `just check` / `just test`；定向测试一律用 `cargo nextest run`（禁用 `cargo test`，`--doc` 除外）。在**免编译环境**（非 CI 虚拟机且总内存 `<= 4 GiB` 或可用 `< 3 GiB`）下**严禁**本地运行 `cargo check`/`clippy`/`test`，仅本地跑秒级非编译门禁，若已提供高性能 PC Dagu 节点则默认全走 Dagu（Windows + 同机 WSL2 Linux）直替慢速云端 CI（仅硬分支保护要求 `ci/*` 时临合并前触发一次云端 CI），未提供 Dagu 时回落云端跨平台热机池（详见 `verify-routing` 与 `dagu` 技能）。
 - **Rust 风格与静态检查**：编写地道 Rust，默认满足 `clippy::all`（`-D warnings` 零告警）并保持 `clippy::pedantic` 意识，遵循官方 Rust API Guidelines、Microsoft Pragmatic Rust Guidelines 与 Google Rust Style Guide（禁用 glob import、库代码避免 `unwrap`/`expect`、优先 `#[expect]` 替代 `#[allow]`）；与项目自身约定（含中文编程及本块外规则）冲突时以项目约定为准。
 - **回复前提交**：验证通过后只提交自己改的路径，按所在仓库自己的提交流程 commit & push 再回复，不得征询是否提交；工作区还有别人未提交的改动时只提交不推送，也不去修那些文件；跨仓改动（submodule、模板下游）逐仓分别提交，先子仓后父仓指针（约定式提交：`type(scope): 中文摘要`）。
 - **代码注释**：注释强制中文，专有名词保留英文。
@@ -10,6 +10,17 @@
 
 
 <!-- 项目专属规范可写在下方（锚点之外），模板更新时将完整保留用户内容 -->
+
+## 跨平台云端热机池与合入终检规范
+
+- **全面切换至热机池**：本仓库已裁撤传统 PR/push 冷启动重型 CI（`ci.yml`）与临时运行工作流（`adhoc.yml`），保留 `gate.yml`（静态门禁）、`cache-cleanup.yml`、`parity-smoke.yml` 与跨平台云端热机池入口 `live-desktop.yml`。
+- **双平台与桌面模式**：通过 `.github/workflows/live-desktop.yml` 按需扩容，支持 `os_mode=linux`（默认 `enable_desktop=false` 无头快编，`enable_desktop=true` 自动拉起 Xvfb + openbox + Mesa Lavapipe 桌面）与 `os_mode=windows`（默认 `enable_desktop=true` Lavapipe + VDD 1080p 双屏桌面，`enable_desktop=false` 纯编译）。热机内强制开启 `CARGO_INCREMENTAL=1` 且停用 `RUSTC_WRAPPER=sccache`，退出阶段按 `Cargo.lock` 回写第三方依赖缓存。
+- **Agent 标准四步闭环**（统一使用 `live_desktop_client.py --repo unbound-ui/unbound-ui ...`）：
+  1. `acquire` 原子抢租匹配的 `idle` 热机（无空闲机时再触发 `live-desktop.yml` 扩容）；
+  2. 通过 `sync git_ref` / `sync apply_patch` + `exec` 原地增量改错与定向测试，桌面模式下使用 `screenshot` / `window` / `input` / `app` 验 UI；
+  3. 准备合入 `main` 前，在当前活热机原地执行 `sync merge_main`（强制工作区洁净）跑通终检，再推送分支并确认远端 `gate` 全绿后合并 PR；
+  4. 任务结束执行 `release` 洗净源码并**完整保留 `target/`** 归还热机池供下个任务复用（仅主动缩容时 `shutdown`）。
+- **`unbound-app` 定向测试提示**：`unbound-app` 包含 10 个 `examples/` 二进制；运行 `unbound-app` 单元与集成测试时务必加 `--lib --tests`（例如 `cargo nextest run -p unbound-app --lib --tests` 或 `just test-fast -p unbound-app`），跳过示例二进制以避免无谓重编耗时；需要验收示例时单独运行 `just test-examples`。
 
 ## 命令排队
 
