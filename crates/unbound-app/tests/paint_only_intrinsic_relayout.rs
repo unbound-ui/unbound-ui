@@ -1,6 +1,6 @@
 //! 仅返回 `DirtyFlags::PAINT` 时声明式控件固有尺寸变化自动重排与纯重绘快路径无头回归测试。
 
-use unbound_abi::{Dim, Edges, RawNodeDesc};
+use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
 use unbound_app::{
     AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
 };
@@ -87,6 +87,7 @@ impl Application for ButtonToggleApp {
             BTN_ROOT_KEY,
             RawNodeDesc::container()
                 .column()
+                .align(Align::FlexStart)
                 .width(Dim::percent(100.0))
                 .height(Dim::percent(100.0))
                 .padding(Edges::all(24.0)),
@@ -223,6 +224,7 @@ impl Application for ContentToggleApp {
             CONTENT_ROOT_KEY,
             RawNodeDesc::container()
                 .column()
+                .align(Align::FlexStart)
                 .width(Dim::percent(100.0))
                 .height(Dim::percent(100.0))
                 .padding(Edges::all(24.0))
