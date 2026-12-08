@@ -3407,8 +3407,19 @@ impl UiWidget for TaskHudDesc {
     type State = ();
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let h = 20.0 + self.tasks.len().max(1) as f32 * 38.0;
-        Vec2::new(self.rect.width().max(260.0), self.rect.height().max(h))
+        let h = crate::task_hud::TaskHudMetrics::desired_height(self);
+        if h <= 0.0 {
+            return Vec2::ZERO;
+        }
+        let w = if self.rect.width() > 0.0 {
+            self.rect.width()
+        } else {
+            self.placement.width.clamp(
+                crate::task_hud::TaskHudPlacement::MIN_WIDTH,
+                crate::task_hud::TaskHudPlacement::MAX_WIDTH,
+            )
+        };
+        Vec2::new(w, self.rect.height().max(h))
     }
 
     fn emit_laid_out(
@@ -3419,26 +3430,93 @@ impl UiWidget for TaskHudDesc {
         _state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
+        if self.tasks.is_empty() && self.total_task_count == 0 {
+            return WidgetOutput::default();
+        }
         let mut desc = self.clone();
-        desc.rect = rect;
+        let target_rect = if self.rect.width() > 0.0 && self.rect.height() > 0.0 {
+            self.rect
+        } else {
+            rect
+        };
+        desc.rect = target_rect;
+
         let mut glyphs = Vec::new();
-        for (idx, task) in desc.tasks.iter().enumerate() {
-            let y = rect.origin.y + 10.0 + idx as f32 * 38.0;
-            let row_r = Rect::new(
-                rect.origin.x + 12.0,
-                y,
-                (rect.size.x - 40.0).max(40.0),
+        if desc.collapsed {
+            let title_r = Rect::new(
+                target_rect.origin.x + crate::task_hud::TaskHudMetrics::PADDING_X,
+                target_rect.origin.y + 6.0,
+                (target_rect.size.x - 72.0).max(40.0),
                 18.0,
             );
-            let txt = format!("{} ({:.0}%)", task.title, task.progress * 100.0);
+            let pct_suffix = desc
+                .aggregate_progress
+                .and_then(crate::task_hud::TaskProgress::fraction)
+                .map(|f| format!(" ({:.0}%)", f * 100.0))
+                .unwrap_or_default();
+            let summary = format!("{}{}", desc.summary_text, pct_suffix);
             glyphs.extend(text_ctx.shape_line(
-                &txt,
-                row_r,
-                11.5,
-                400,
+                &summary,
+                title_r,
+                12.0,
+                500,
                 AlignX::Left,
                 AlignY::Middle,
             ));
+        } else {
+            if desc.tasks.len() > 1 {
+                let hdr_r = Rect::new(
+                    target_rect.origin.x + crate::task_hud::TaskHudMetrics::PADDING_X,
+                    target_rect.origin.y + 8.0,
+                    (target_rect.size.x - 80.0).max(40.0),
+                    20.0,
+                );
+                glyphs.extend(text_ctx.shape_line(
+                    &desc.summary_text,
+                    hdr_r,
+                    12.0,
+                    600,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+            for (idx, task) in desc.tasks.iter().enumerate() {
+                let row_r = crate::task_hud::TaskHudMetrics::task_row_rect(target_rect, &desc, idx);
+                if row_r.max().y < target_rect.origin.y || row_r.origin.y > target_rect.max().y {
+                    continue;
+                }
+                let title_r = Rect::new(
+                    row_r.origin.x,
+                    row_r.origin.y + 2.0,
+                    (row_r.size.x - crate::task_hud::TaskHudMetrics::ACTION_BTN_SIZE - 8.0)
+                        .max(40.0),
+                    18.0,
+                );
+                let txt = match task.progress_mode {
+                    crate::task_hud::TaskProgress::Determinate(v) => {
+                        format!("{} ({:.0}%)", task.title, v * 100.0)
+                    }
+                    crate::task_hud::TaskProgress::Indeterminate => task.title.clone(),
+                };
+                glyphs.extend(text_ctx.shape_line(
+                    &txt,
+                    title_r,
+                    12.0,
+                    500,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+                let sub_r = Rect::new(row_r.origin.x, row_r.origin.y + 22.0, title_r.size.x, 16.0);
+                let sub = task.subtitle_text();
+                glyphs.extend(text_ctx.shape_line(
+                    &sub,
+                    sub_r,
+                    11.0,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
         }
         emit_task_hud(node, &desc, control, &glyphs)
     }

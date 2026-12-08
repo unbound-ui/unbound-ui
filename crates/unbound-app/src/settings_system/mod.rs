@@ -1,12 +1,14 @@
 //! 模块化设置系统核心引擎。
 //!
 //! 将设置数据状态（[`state`]）、模块注册与扩展契约（[`module`]）、内置双语全局搜索
-//! （[`search`]）、强类型事件流与视图状态（[`event`]）以及内置本地化文案表（[`i18n`]）
+//! （[`search`]）、强类型事件流与视图状态（[`event`]）、Release Notes 渲染净化器
+//! （[`release_notes`]）以及内置本地化文案表（[`i18n`]）
 //! 组织为高内聚、零磁盘 I/O 的纯内存引擎，供设置渲染层与宿主应用直接组装复用。
 
 pub mod event;
 pub mod i18n;
 pub mod module;
+pub mod release_notes;
 pub mod search;
 pub mod state;
 pub mod view;
@@ -23,17 +25,29 @@ pub use module::{
     BuiltinSettingsModule, LocaleOption, SettingsItemMeta, SettingsModuleDescriptor,
     SettingsModuleId, SettingsRegistry,
 };
+pub use release_notes::{
+    sanitize_release_notes_groups, sanitize_release_notes_line, sanitize_release_notes_markdown,
+};
 pub use search::{SettingsSearchHit, SettingsSearchIndex};
 pub use state::{
     AccentMode, AppearanceSettings, BackdropPreferenceKind, DEFAULT_FALLBACK_ACCENT_RGB,
-    DEFAULT_LOCALE_TAG, DisplaySettings, LanguageSettings, MAX_RECENT_ACCENT_COLORS, SettingsState,
+    DEFAULT_LOCALE_TAG, DEFAULT_NETWORK_TIMEOUT_SECS, DisplaySettings, LanguageSettings,
+    MAX_NETWORK_TIMEOUT_SECS, MAX_RECENT_ACCENT_COLORS, MIN_NETWORK_TIMEOUT_SECS,
+    MirrorProbeStatus, MirrorRewriteMode, MirrorRuleView, NetworkProfileMode, NetworkSettingsState,
+    ProxyMode, ProxyProtocol, ProxySettingsView, ReleaseNotesGroup, SettingsState, UpdateChannel,
+    UpdateDeltaSummary, UpdateInstallCapability, UpdatePhaseState, UpdateSettingsState,
 };
 pub use view::{
     ANIMATION_SPEED_PRESETS, BG_OPACITY_PRESETS, BG_SCRIM_PRESETS,
     DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, FONT_SCALE_PRESETS,
-    MONO_FONT_PRESETS, NoopSettingsHooks, SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY,
-    SETTINGS_SEARCH_INPUT_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
-    SettingsRenderHooks, SettingsViewConfig, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS,
-    UI_SCALE_PRESETS, decode_action_key, encode_action_key, format_hex_rgb, parse_hex_rgb,
-    render_builtin_module_cards, render_settings_view,
+    MONO_FONT_PRESETS, NETWORK_TIMEOUT_PRESETS, NoopSettingsHooks, SETTINGS_ACCENT_HEX_INPUT_KEY,
+    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+    SETTINGS_PROXY_BYPASS_INPUT_KEY, SETTINGS_PROXY_HOST_INPUT_KEY, SETTINGS_PROXY_PORT_INPUT_KEY,
+    SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_NETWORK_PROFILE_KEY,
+    SETTINGS_SELECT_NETWORK_TIMEOUT_KEY, SETTINGS_SELECT_PROXY_MODE_KEY,
+    SETTINGS_SELECT_PROXY_PROTOCOL_KEY, SETTINGS_SELECT_UPDATE_CHANNEL_KEY,
+    SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder, SettingsExtensionSlot, SettingsRenderHooks,
+    SettingsViewConfig, UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS, UI_SCALE_PRESETS,
+    decode_action_key, encode_action_key, format_hex_rgb, parse_hex_rgb,
+    render_builtin_module_cards, render_builtin_module_cards_with_hooks, render_settings_view,
 };

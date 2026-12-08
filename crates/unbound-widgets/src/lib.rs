@@ -1033,7 +1033,13 @@ pub use shortcut_manager::{
     shortcut_manager_device_btn_node, shortcut_manager_reset_all_node, shortcut_manager_row_node,
     shortcut_manager_row_reset_node, shortcut_manager_search_node,
 };
-pub use task_hud::{TaskActivityItem, TaskHudDesc, TaskHudState, TaskStatus, emit_task_hud};
+pub use task_hud::{
+    TaskActivityItem, TaskDedupPolicy, TaskHudDesc, TaskHudDirtyHint, TaskHudEvent, TaskHudMetrics,
+    TaskHudPlacement, TaskHudState, TaskId, TaskProgress, TaskStatus, TaskTransferStats,
+    UpsertOutcome, decode_task_hud_hit, emit_task_hud, emit_task_hud_overlay, task_hud_cancel_key,
+    task_hud_clear_key, task_hud_dismiss_key, task_hud_open_key, task_hud_retry_key,
+    task_hud_toggle_key,
+};
 pub use virtual_grid::{
     GridColumnSizing, VirtualGridDesc, VirtualGridState, VirtualGridWindow, emit_virtual_grid,
     emit_virtual_grid_scoped, virtual_grid_cell_node,
@@ -1799,6 +1805,12 @@ impl OverlaySurface {
             clip_to_bounds: true,
             ..Self::default()
         }
+    }
+
+    /// 创建窗口级常驻非模态浮层表面（落入 [`ZBand::WindowOverlay`]，高于流层、低于弹层/模态）。
+    #[must_use]
+    pub fn window_overlay(key: u64, bounds: Rect) -> Self {
+        Self::new(key, crate::overlay::OverlayKind::WindowOverlay, bounds)
     }
 
     /// 创建菜单类浮层表面（落入 [`ZBand::Popup`]）。
@@ -3094,6 +3106,7 @@ impl SceneCollector {
             }
         }
         let z = match kind {
+            crate::overlay::OverlayKind::WindowOverlay => unbound_abi::ZBand::WINDOW_OVERLAY_BASE,
             crate::overlay::OverlayKind::Menu | crate::overlay::OverlayKind::Popover
                 if nested_level > 0 =>
             {

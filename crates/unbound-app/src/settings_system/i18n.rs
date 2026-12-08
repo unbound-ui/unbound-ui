@@ -1,8 +1,8 @@
 //! lang-allow: 内置中英双语设置文案
 //! 模块化设置系统内置中英双语（`en-US` / `zh-CN`）静态文案表。
 //!
-//! 覆盖全部五大内置模块的标题、简介、选项标签、操作按钮与搜索占位符，
-//! 零堆分配，供 Slice #852 渲染层与宿主设置壳直接消费。
+//! 覆盖全部七大内置模块（外观、背景、显示与字体、语言、动效、网络、更新）的标题、
+//! 简介、选项标签、操作按钮与搜索占位符，零堆分配，供渲染层与宿主设置壳直接消费。
 
 use crate::i18n::Locale;
 
@@ -24,7 +24,7 @@ pub struct SettingsStrings {
     /// 通用「跟随系统默认」选项标签。
     pub system_default: &'static str,
 
-    // ── 五大内置模块标题与描述 ──
+    // ── 七大内置模块标题与描述 ──
     /// 外观模块标题。
     pub appearance_title: &'static str,
     /// 外观模块简介。
@@ -45,6 +45,14 @@ pub struct SettingsStrings {
     pub motion_title: &'static str,
     /// 动效模块简介。
     pub motion_description: &'static str,
+    /// 网络模块标题。
+    pub network_title: &'static str,
+    /// 网络模块简介。
+    pub network_description: &'static str,
+    /// 更新模块标题。
+    pub updates_title: &'static str,
+    /// 更新模块简介。
+    pub updates_description: &'static str,
 
     // ── 外观模块选项标签 ──
     /// 主题模式行标题。
@@ -149,6 +157,148 @@ pub struct SettingsStrings {
     pub reduced_motion_off: &'static str,
     /// 平滑滚动开关标题。
     pub smooth_scrolling_label: &'static str,
+
+    // ── 网络模块选项标签 ──
+    /// 未保存修改提示条文案。
+    pub network_unsaved_banner: &'static str,
+    /// 保存并生效按钮。
+    pub network_btn_save: &'static str,
+    /// 放弃修改按钮。
+    pub network_btn_discard: &'static str,
+    /// 网络档案来源标题。
+    pub network_profile_label: &'static str,
+    /// 共享网络档案选项。
+    pub network_profile_shared: &'static str,
+    /// 本应用独立覆盖选项。
+    pub network_profile_override: &'static str,
+    /// 导入配置按钮。
+    pub network_btn_import: &'static str,
+    /// 导出配置按钮。
+    pub network_btn_export: &'static str,
+    /// 代理配置区块标题。
+    pub network_proxy_section: &'static str,
+    /// 代理模式行标题。
+    pub network_proxy_mode_label: &'static str,
+    /// 代理模式：自动探测系统代理。
+    pub network_proxy_auto: &'static str,
+    /// 代理模式：手动配置。
+    pub network_proxy_manual: &'static str,
+    /// 代理模式：直连。
+    pub network_proxy_direct: &'static str,
+    /// 已探测系统代理标题。
+    pub network_proxy_detected_label: &'static str,
+    /// 未检测到系统代理提示。
+    pub network_proxy_none_detected: &'static str,
+    /// 重新探测系统代理按钮。
+    pub network_proxy_redetect: &'static str,
+    /// 代理协议标题。
+    pub network_proxy_protocol_label: &'static str,
+    /// 代理主机标题。
+    pub network_proxy_host_label: &'static str,
+    /// 代理端口标题。
+    pub network_proxy_port_label: &'static str,
+    /// 代理绕过列表标题。
+    pub network_proxy_bypass_label: &'static str,
+    /// 请求超时标题。
+    pub network_proxy_timeout_label: &'static str,
+    /// 连通性自检按钮。
+    pub network_btn_test_connectivity: &'static str,
+    /// URL 镜像重写规则区块标题。
+    pub network_mirrors_section: &'static str,
+    /// 空镜像规则提示。
+    pub network_mirrors_empty: &'static str,
+    /// 添加常见源骨架按钮。
+    pub network_mirrors_add_skeleton: &'static str,
+    /// 手动测速按钮。
+    pub network_mirrors_probe_all: &'static str,
+    /// 按延迟排序按钮。
+    pub network_mirrors_sort_latency: &'static str,
+    /// 镜像模式：前缀包裹。
+    pub network_mirror_mode_prefix: &'static str,
+    /// 镜像模式：域名替换。
+    pub network_mirror_mode_host: &'static str,
+    /// 镜像绕过代理开关。
+    pub network_mirror_bypass_proxy: &'static str,
+    /// 镜像失败回退原站开关。
+    pub network_mirror_fallback: &'static str,
+    /// 单条规则测速按钮。
+    pub network_mirror_probe_one: &'static str,
+    /// 目标镜像地址留空提示。
+    pub network_mirror_target_empty: &'static str,
+    /// 上移优先级按钮。
+    pub network_mirror_move_up: &'static str,
+    /// 下移优先级按钮。
+    pub network_mirror_move_down: &'static str,
+    /// 删除规则按钮。
+    pub network_mirror_remove: &'static str,
+
+    // ── 更新模块选项标签 ──
+    /// 更新状态：初始空闲。
+    pub updates_status_idle: &'static str,
+    /// 更新状态：正在检查。
+    pub updates_status_checking: &'static str,
+    /// 更新状态：已是最新。
+    pub updates_status_up_to_date: &'static str,
+    /// 更新状态：发现可用更新。
+    pub updates_status_available: &'static str,
+    /// 更新状态：正在下载。
+    pub updates_status_downloading: &'static str,
+    /// 更新状态：正在校验。
+    pub updates_status_verifying: &'static str,
+    /// 更新状态：正在暂存。
+    pub updates_status_staging: &'static str,
+    /// 更新状态：已就绪等待重启。
+    pub updates_status_ready_restart: &'static str,
+    /// 更新状态：失败。
+    pub updates_status_failed: &'static str,
+    /// 更新状态：已取消。
+    pub updates_status_cancelled: &'static str,
+    /// 更新状态：外部包管理器托管。
+    pub updates_status_managed: &'static str,
+    /// 主按钮：检查更新。
+    pub updates_btn_check: &'static str,
+    /// 主按钮：下载并安装。
+    pub updates_btn_download: &'static str,
+    /// 次按钮：取消。
+    pub updates_btn_cancel: &'static str,
+    /// 主按钮：立即重启并更新。
+    pub updates_btn_restart_now: &'static str,
+    /// 主按钮：重试。
+    pub updates_btn_retry: &'static str,
+    /// 跳转网络设置按钮。
+    pub updates_btn_open_network: &'static str,
+    /// 当前版本标签。
+    pub updates_current_version_label: &'static str,
+    /// 上次检查标签。
+    pub updates_last_checked_label: &'static str,
+    /// 从未检查文案。
+    pub updates_never_checked: &'static str,
+    /// 增量差分更新标题。
+    pub updates_delta_title: &'static str,
+    /// 完整安装包更新标题。
+    pub updates_delta_full_title: &'static str,
+    /// 变更日志折叠卡标题。
+    pub updates_release_notes_title: &'static str,
+    /// 变更日志折叠卡副标题。
+    pub updates_release_notes_subtitle: &'static str,
+    /// 变更日志净化为空时的回退文案。
+    pub updates_release_notes_empty: &'static str,
+    /// Windows 受保护目录 UAC 提权提示。
+    pub updates_uac_hint: &'static str,
+    /// 只读/外部受管目录阻断提示。
+    pub updates_readonly_hint: &'static str,
+    /// 发布通道行标题。
+    pub updates_channel_label: &'static str,
+    /// 发布通道：稳定版。
+    pub updates_channel_stable: &'static str,
+    /// 发布通道：测试版。
+    pub updates_channel_beta: &'static str,
+    /// 发布通道：每日构建。
+    pub updates_channel_nightly: &'static str,
+    /// 自动检查更新开关标题。
+    pub updates_auto_check_label: &'static str,
+    /// 退出时自动应用更新开关标题。
+    pub updates_apply_on_exit_label: &'static str,
 }
 
 impl SettingsStrings {
@@ -172,6 +322,10 @@ impl SettingsStrings {
         language_description: "Display language and regional formatting preferences",
         motion_title: "Motion",
         motion_description: "Animation speed, reduced motion accessibility, and smooth scrolling",
+        network_title: "Network",
+        network_description: "Shared network profile, proxy configuration, and URL mirror acceleration rules",
+        updates_title: "Updates",
+        updates_description: "Check for updates, incremental delta downloads, release notes, and restart handoff",
 
         theme_label: "App theme",
         theme_system: "Use system setting",
@@ -224,6 +378,77 @@ impl SettingsStrings {
         reduced_motion_on: "Always on",
         reduced_motion_off: "Always off",
         smooth_scrolling_label: "Smooth scrolling",
+
+        network_unsaved_banner: "You have unsaved network changes",
+        network_btn_save: "Save & apply",
+        network_btn_discard: "Discard",
+        network_profile_label: "Configuration source",
+        network_profile_shared: "Shared profile",
+        network_profile_override: "App override",
+        network_btn_import: "Import",
+        network_btn_export: "Export",
+        network_proxy_section: "Proxy configuration",
+        network_proxy_mode_label: "Proxy mode",
+        network_proxy_auto: "Automatic (System)",
+        network_proxy_manual: "Manual",
+        network_proxy_direct: "Direct (No proxy)",
+        network_proxy_detected_label: "Detected system proxy",
+        network_proxy_none_detected: "Direct / None detected",
+        network_proxy_redetect: "Re-detect",
+        network_proxy_protocol_label: "Protocol",
+        network_proxy_host_label: "Proxy host",
+        network_proxy_port_label: "Port",
+        network_proxy_bypass_label: "Bypass list",
+        network_proxy_timeout_label: "Request timeout",
+        network_btn_test_connectivity: "Test connectivity",
+        network_mirrors_section: "URL mirror rewrite rules",
+        network_mirrors_empty: "No mirror rules configured. Add a common source skeleton or import rules.",
+        network_mirrors_add_skeleton: "Add common source skeleton",
+        network_mirrors_probe_all: "Probe latency",
+        network_mirrors_sort_latency: "Sort by latency",
+        network_mirror_mode_prefix: "Prefix wrap",
+        network_mirror_mode_host: "Host replace",
+        network_mirror_bypass_proxy: "Bypass proxy",
+        network_mirror_fallback: "Fallback to origin",
+        network_mirror_probe_one: "Probe",
+        network_mirror_target_empty: "Target URL not set",
+        network_mirror_move_up: "Up",
+        network_mirror_move_down: "Down",
+        network_mirror_remove: "Remove",
+
+        updates_status_idle: "Ready to check for updates",
+        updates_status_checking: "Checking for updates...",
+        updates_status_up_to_date: "You're up to date",
+        updates_status_available: "Update available",
+        updates_status_downloading: "Downloading update...",
+        updates_status_verifying: "Verifying integrity & signature...",
+        updates_status_staging: "Preparing update package...",
+        updates_status_ready_restart: "Ready to restart and update",
+        updates_status_failed: "Update failed",
+        updates_status_cancelled: "Update cancelled",
+        updates_status_managed: "Managed externally",
+        updates_btn_check: "Check for updates",
+        updates_btn_download: "Download & install",
+        updates_btn_cancel: "Cancel",
+        updates_btn_restart_now: "Restart now",
+        updates_btn_retry: "Try again",
+        updates_btn_open_network: "Go to Network settings",
+        updates_current_version_label: "Current version",
+        updates_last_checked_label: "Last checked",
+        updates_never_checked: "Never",
+        updates_delta_title: "Incremental delta update",
+        updates_delta_full_title: "Full package update",
+        updates_release_notes_title: "What's new",
+        updates_release_notes_subtitle: "View sanitized release notes",
+        updates_release_notes_empty: "Includes stability improvements and bug fixes.",
+        updates_uac_hint: "Administrator permission (UAC) will be requested when restarting.",
+        updates_readonly_hint: "Installed in a read-only or externally managed directory. In-app updates are disabled.",
+        updates_channel_label: "Release channel",
+        updates_channel_stable: "Stable",
+        updates_channel_beta: "Beta",
+        updates_channel_nightly: "Nightly",
+        updates_auto_check_label: "Automatically check for updates",
+        updates_apply_on_exit_label: "Apply staged update when closing app",
     };
 
     /// 简体中文（`zh-CN`）静态文案表。
@@ -246,6 +471,10 @@ impl SettingsStrings {
         language_description: "界面显示语言与区域格式偏好",
         motion_title: "动效",
         motion_description: "动画速度倍率、减弱动态效果与平滑滚动",
+        network_title: "网络",
+        network_description: "共享网络档案、代理配置与 URL 镜像加速规则",
+        updates_title: "更新",
+        updates_description: "检查更新、增量差分下载、更新日志与重启交接",
 
         theme_label: "应用主题",
         theme_system: "跟随系统设置",
@@ -298,6 +527,77 @@ impl SettingsStrings {
         reduced_motion_on: "始终开启",
         reduced_motion_off: "始终关闭",
         smooth_scrolling_label: "平滑滚动",
+
+        network_unsaved_banner: "当前网络配置有未保存的更改",
+        network_btn_save: "保存并生效",
+        network_btn_discard: "放弃修改",
+        network_profile_label: "配置来源",
+        network_profile_shared: "共享网络档案",
+        network_profile_override: "本应用独立覆盖",
+        network_btn_import: "导入配置",
+        network_btn_export: "导出配置",
+        network_proxy_section: "代理配置",
+        network_proxy_mode_label: "代理模式",
+        network_proxy_auto: "自动（系统代理）",
+        network_proxy_manual: "手动配置",
+        network_proxy_direct: "直连（不使用代理）",
+        network_proxy_detected_label: "已探测系统代理",
+        network_proxy_none_detected: "直连 / 未检测到系统代理",
+        network_proxy_redetect: "重新探测",
+        network_proxy_protocol_label: "代理协议",
+        network_proxy_host_label: "代理主机",
+        network_proxy_port_label: "端口",
+        network_proxy_bypass_label: "绕过地址列表",
+        network_proxy_timeout_label: "请求超时",
+        network_btn_test_connectivity: "连通性自检",
+        network_mirrors_section: "URL 镜像重写规则",
+        network_mirrors_empty: "尚未配置镜像规则，可添加常见源骨架或导入规则。",
+        network_mirrors_add_skeleton: "添加常见源骨架",
+        network_mirrors_probe_all: "手动测速",
+        network_mirrors_sort_latency: "按延迟排序",
+        network_mirror_mode_prefix: "前缀包裹",
+        network_mirror_mode_host: "域名替换",
+        network_mirror_bypass_proxy: "镜像绕过代理",
+        network_mirror_fallback: "失败回退原站",
+        network_mirror_probe_one: "测速",
+        network_mirror_target_empty: "未填写目标镜像地址",
+        network_mirror_move_up: "上移",
+        network_mirror_move_down: "下移",
+        network_mirror_remove: "删除",
+
+        updates_status_idle: "准备检查更新",
+        updates_status_checking: "正在检查更新...",
+        updates_status_up_to_date: "已是最新版本",
+        updates_status_available: "发现可用更新",
+        updates_status_downloading: "正在下载更新...",
+        updates_status_verifying: "正在校验完整性与签名...",
+        updates_status_staging: "正在准备更新暂存包...",
+        updates_status_ready_restart: "已就绪，重启以完成更新",
+        updates_status_failed: "更新检查或下载失败",
+        updates_status_cancelled: "已取消更新",
+        updates_status_managed: "由外部包管理器托管",
+        updates_btn_check: "检查更新",
+        updates_btn_download: "下载并安装",
+        updates_btn_cancel: "取消",
+        updates_btn_restart_now: "立即重启并更新",
+        updates_btn_retry: "重试",
+        updates_btn_open_network: "前往网络设置",
+        updates_current_version_label: "当前版本",
+        updates_last_checked_label: "上次检查",
+        updates_never_checked: "从未",
+        updates_delta_title: "增量差分更新",
+        updates_delta_full_title: "完整安装包更新",
+        updates_release_notes_title: "更新内容",
+        updates_release_notes_subtitle: "查看本次更新的变更摘要",
+        updates_release_notes_empty: "包含稳定性改进与问题修复。",
+        updates_uac_hint: "重启应用更新时将请求管理员权限（UAC）。",
+        updates_readonly_hint: "当前安装在只读或外部受管目录中，已禁用应用内原地更新。",
+        updates_channel_label: "发布通道",
+        updates_channel_stable: "稳定版 (Stable)",
+        updates_channel_beta: "测试版 (Beta)",
+        updates_channel_nightly: "每日构建 (Nightly)",
+        updates_auto_check_label: "自动检查更新",
+        updates_apply_on_exit_label: "退出应用时自动应用已就绪更新",
     };
 
     /// 按当前 [`Locale`] 返回对应的静态文案表。
