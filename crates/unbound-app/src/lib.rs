@@ -11805,6 +11805,8 @@ pub struct AppRuntime<A: Application> {
     ctx: AppContext,
     router: Router,
     focus: FocusManager,
+    /// 归约阶段请求聚焦、但目标节点尚未进入当前帧焦点顺序的延迟聚焦请求；在下一帧布局发布新焦点顺序后补发。
+    pending_focus_request: Option<(u64, FocusCause)>,
     collector: SceneCollector,
     previous_primitives: Vec<GpuPrimitiveInstance>,
     previous_payloads: Vec<GpuPayload>,
@@ -12053,6 +12055,7 @@ impl<A: Application> AppRuntime<A> {
             ctx,
             router: Router::default(),
             focus: FocusManager::default(),
+            pending_focus_request: None,
             collector: SceneCollector::new(ROOT),
             previous_primitives: Vec::new(),
             previous_payloads: Vec::new(),
@@ -13791,6 +13794,7 @@ impl<A: Application> AppRuntime<A> {
     /// host 将其用于窗口激活状态变更；测试用它复现运行时指针策略会解析出的焦点。
     ///
     pub fn focus_node(&mut self, node: Option<u64>) {
+        self.pending_focus_request = None;
         let changed = match node {
             Some(node) => self.focus.focus(node, FocusCause::Programmatic),
             None => self.focus.blur(),
@@ -16458,6 +16462,9 @@ impl<A: Application> AppRuntime<A> {
         self.focus.clear_groups();
         for group in focus_groups {
             self.focus.register_group(group);
+        }
+        if let Some((key, cause)) = self.pending_focus_request.take() {
+            let _ = self.focus.focus(key, cause);
         }
         self.sync_focus_context();
         self.sync_overlay_context();
@@ -19833,10 +19840,17 @@ impl<A: Application> AppRuntime<A> {
             self.backdrop_intent = AppearanceIntent::Material(backdrop);
         }
         if let Some((key, cause)) = self.ctx.request_focus.take() {
-            self.focus.focus(key, cause);
+            if self.focus.focus(key, cause) {
+                self.pending_focus_request = None;
+            } else {
+                // 目标节点可能在本帧事件中刚切出（如新弹窗或延迟挂载控件），尚未进入当前帧焦点顺序；
+                // 暂存请求并在下一帧布局更新 `focus.set_order` 后补发。
+                self.pending_focus_request = Some((key, cause));
+            }
         }
         if core::mem::take(&mut self.ctx.request_blur) {
             self.focus.blur();
+            self.pending_focus_request = None;
         }
         self.sync_edge_autoscroll_request();
         self.sync_marquee_drag_request();
@@ -28362,5 +28376,66 @@ mod tests {
         rt.invalidate();
         let after_recovery = rt.frame(0.0);
         assert!(after_recovery.atlas_uploads.is_empty());
+    }
+
+    #[test]
+    fn deferred_request_focus_in_reduce_applies_after_next_layout_frame() {
+        const TRIGGER_KEY: u64 = 0x7201_0001;
+        const DEFERRED_TARGET_KEY: u64 = 0x7201_0002;
+
+        struct DeferredFocusApp;
+        impl Application for DeferredFocusApp {
+            type State = bool;
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                false
+            }
+            fn reduce(
+                &mut self,
+                mounted: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if matches!(
+                    event,
+                    AppEvent::Key {
+                        key: AppKey::Enter,
+                        pressed: true,
+                        ..
+                    }
+                ) {
+                    *mounted = true;
+                    ctx.request_focus = Some((DEFERRED_TARGET_KEY, FocusCause::Programmatic));
+                    return EventOutcome::new(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, mounted: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.button(
+                    TRIGGER_KEY,
+                    ButtonDesc::new(Rect::new(20.0, 20.0, 120.0, 36.0), "Open"),
+                );
+                if *mounted {
+                    ui.button(
+                        DEFERRED_TARGET_KEY,
+                        ButtonDesc::new(Rect::new(20.0, 72.0, 140.0, 36.0), "Target"),
+                    );
+                }
+            }
+        }
+
+        let mut rt = AppRuntime::new(DeferredFocusApp, Vec2::new(400.0, 240.0));
+        let _ = rt.frame(0.0);
+        assert_eq!(rt.context().focused, None);
+
+        // 事件归约期间目标节点尚未挂载，焦点请求暂存而不被丢弃。
+        let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+        assert!(rt.pending_focus_request.is_some());
+        assert_eq!(rt.context().focused, None);
+
+        // 下一帧布局渲染挂载目标节点后，延迟聚焦请求自动生效并同步到 `ctx.focused`。
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(rt.pending_focus_request.is_none());
+        assert_eq!(rt.focus().focused(), Some(DEFERRED_TARGET_KEY));
+        assert_eq!(rt.context().focused, Some(DEFERRED_TARGET_KEY));
     }
 }
