@@ -1622,6 +1622,7 @@ impl SettingsCanvasView {
         y
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_option_card(
         &mut self,
         canvas: &mut UiCanvas<'_>,
