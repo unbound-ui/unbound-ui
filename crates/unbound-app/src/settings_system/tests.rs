@@ -249,11 +249,19 @@ fn state_theme_resolution_accent_recent_colors_and_event_reducer() {
     );
     assert_eq!(state.appearance.recent_accent_colors[0], 0x10_0004);
 
-    // UI 缩放夹紧与非有限值兜底。
+    // UI 缩放夹紧（0.5..=3.0）与非有限值兜底。
     apply_event(&mut state, &SettingsEvent::UiScaleChanged(9.5));
     assert!((state.display.clamped_ui_scale() - MAX_APP_ZOOM).abs() < 1e-6);
-    apply_event(&mut state, &SettingsEvent::UiScaleChanged(0.05));
+    assert!((state.display.clamped_ui_scale() - 3.0).abs() < 1e-6);
+    apply_event(&mut state, &SettingsEvent::UiScaleChanged(0.25));
     assert!((state.display.clamped_ui_scale() - MIN_APP_ZOOM).abs() < 1e-6);
+    assert!((state.display.clamped_ui_scale() - 0.5).abs() < 1e-6);
+    apply_event(&mut state, &SettingsEvent::UiScaleChanged(0.5));
+    assert!((state.display.clamped_ui_scale() - 0.5).abs() < 1e-6);
+    apply_event(&mut state, &SettingsEvent::UiScaleChanged(2.5));
+    assert!((state.display.clamped_ui_scale() - 2.5).abs() < 1e-6);
+    apply_event(&mut state, &SettingsEvent::UiScaleChanged(3.0));
+    assert!((state.display.clamped_ui_scale() - 3.0).abs() < 1e-6);
     apply_event(&mut state, &SettingsEvent::UiScaleChanged(f32::NAN));
     assert!((state.display.clamped_ui_scale() - 1.0).abs() < 1e-6);
 
