@@ -8,10 +8,8 @@ use unbound_math::color::{Color, Oklch};
 
 use crate::{Palette, ThemeKind, ThemeSet, Token};
 
-/// 12 档规范 UI 缩放步进（50% ~ 300%）。
-pub const CANONICAL_SCALE_STEPS: [f32; 12] = [
-    0.5, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
-];
+/// 9 档 Win11 规范 UI 缩放步进（100% ~ 350%）。
+pub const CANONICAL_SCALE_STEPS: [f32; 9] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0, 3.5];
 
 /// 将任意缩放因子吸附到最近的规范缩放档位（非有限输入安全回退至 `1.0`）。
 #[must_use]
@@ -41,7 +39,7 @@ pub fn step_ui_scale(current: f32, delta: i32) -> f32 {
     let idx = CANONICAL_SCALE_STEPS
         .iter()
         .position(|&s| (s - snapped).abs() < 1e-4)
-        .unwrap_or(4);
+        .unwrap_or(0);
     let next_idx = (idx as i32 + delta.signum()).clamp(0, (CANONICAL_SCALE_STEPS.len() - 1) as i32);
     CANONICAL_SCALE_STEPS[next_idx as usize]
 }
@@ -341,20 +339,21 @@ mod tests {
 
     #[test]
     fn canonical_scale_steps_snap_and_step_cleanly() {
-        assert_eq!(CANONICAL_SCALE_STEPS.len(), 12);
-        assert_eq!(CANONICAL_SCALE_STEPS[0], 0.5);
-        assert_eq!(CANONICAL_SCALE_STEPS[11], 3.0);
-        assert_eq!(snap_ui_scale(0.25), 0.5);
+        assert_eq!(CANONICAL_SCALE_STEPS.len(), 9);
+        assert_eq!(CANONICAL_SCALE_STEPS[0], 1.0);
+        assert_eq!(CANONICAL_SCALE_STEPS[8], 3.5);
+        assert_eq!(snap_ui_scale(0.25), 1.0);
+        assert_eq!(snap_ui_scale(0.75), 1.0);
         assert_eq!(snap_ui_scale(1.02), 1.0);
         assert_eq!(snap_ui_scale(1.48), 1.5);
         assert_eq!(snap_ui_scale(2.48), 2.5);
-        assert_eq!(snap_ui_scale(4.0), 3.0);
-        assert_eq!(step_ui_scale(1.0, 1), 1.1);
-        assert_eq!(step_ui_scale(1.0, -1), 0.9);
-        assert_eq!(step_ui_scale(2.0, 1), 2.5);
+        assert_eq!(snap_ui_scale(4.0), 3.5);
+        assert_eq!(step_ui_scale(1.0, 1), 1.25);
+        assert_eq!(step_ui_scale(1.0, -1), 1.0);
+        assert_eq!(step_ui_scale(2.0, 1), 2.25);
         assert_eq!(step_ui_scale(2.5, 1), 3.0);
-        assert_eq!(step_ui_scale(3.0, 1), 3.0);
-        assert_eq!(step_ui_scale(0.5, -1), 0.5);
+        assert_eq!(step_ui_scale(3.0, 1), 3.5);
+        assert_eq!(step_ui_scale(3.5, 1), 3.5);
         assert_eq!(step_ui_scale(1.5, 0), 1.0);
     }
 

@@ -8954,7 +8954,7 @@ impl<'a> ViewBuilder<'a> {
         let effective_breakpoint = if breakpoint.is_finite() && breakpoint > 0.0 {
             breakpoint
         } else {
-            760.0
+            unbound_theme::typography::geometry::SETTINGS_NAV_COLLAPSE_BREAKPOINT
         };
         let compact = self.viewport_rect().size.x < effective_breakpoint;
         let mut root_desc = RawNodeDesc::container()

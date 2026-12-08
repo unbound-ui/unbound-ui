@@ -17,11 +17,11 @@
 
 use unbound_math::clamp;
 
-/// 应用 UI 缩放比例允许的下限（50%）。
-pub const MIN_APP_ZOOM: f32 = 0.5;
+/// 应用 UI 缩放比例允许的下限（100%）。
+pub const MIN_APP_ZOOM: f32 = 1.0;
 
-/// 应用 UI 缩放比例允许的上限（300%）。
-pub const MAX_APP_ZOOM: f32 = 3.0;
+/// 应用 UI 缩放比例允许的上限（350%，对齐 Windows 11）。
+pub const MAX_APP_ZOOM: f32 = 3.5;
 
 /// 严格正交的三层缩放模型。
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -123,7 +123,7 @@ impl ZoomLayers {
         physical / self.canvas_scale()
     }
 
-    /// 应用缩放比例，钳制在用户界面允许的范围内（50% … 300%）。
+    /// 应用缩放比例，钳制在用户界面允许的范围内（100% … 350%）。
     #[must_use]
     pub fn clamped_app_zoom(&self) -> f32 {
         clamp(self.app_zoom, MIN_APP_ZOOM, MAX_APP_ZOOM)
@@ -191,16 +191,16 @@ mod tests {
     fn user_zoom_is_clamped_to_a_usable_range() {
         let layers = ZoomLayers::new(1.0, 100.0, 1000.0);
         assert_eq!(layers.clamped_app_zoom(), MAX_APP_ZOOM);
-        assert_eq!(layers.clamped_app_zoom(), 3.0);
+        assert_eq!(layers.clamped_app_zoom(), 3.5);
         assert_eq!(layers.clamped_canvas_zoom(), 64.0);
         let small = ZoomLayers::new(1.0, 0.01, 0.001);
         assert_eq!(small.clamped_app_zoom(), MIN_APP_ZOOM);
-        assert_eq!(small.clamped_app_zoom(), 0.5);
+        assert_eq!(small.clamped_app_zoom(), 1.0);
         assert_eq!(small.clamped_canvas_zoom(), 0.1);
         // 0.25 低于下限应被钳制至 0.5；2.5 与 3.0 位于有效范围内应原样保留。
-        assert_eq!(ZoomLayers::new(1.0, 0.25, 1.0).clamped_app_zoom(), 0.5);
+        assert_eq!(ZoomLayers::new(1.0, 0.25, 1.0).clamped_app_zoom(), 1.0);
         assert_eq!(ZoomLayers::new(1.0, 2.5, 1.0).clamped_app_zoom(), 2.5);
-        assert_eq!(ZoomLayers::new(1.0, 3.0, 1.0).clamped_app_zoom(), 3.0);
+        assert_eq!(ZoomLayers::new(1.0, 3.5, 1.0).clamped_app_zoom(), 3.5);
     }
 
     #[test]

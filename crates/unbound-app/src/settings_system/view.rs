@@ -191,12 +191,10 @@ pub const DEFAULT_SETTINGS_SIDEBAR_WIDTH: f32 = 248.0;
 /// 默认最大搜索联想结果数量。
 pub const DEFAULT_SETTINGS_MAX_SEARCH_RESULTS: usize = 8;
 
-/// 常用 UI 缩放快捷档位（保留兼容）。
-pub const UI_SCALE_PRESETS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
-/// Win11 风格界面缩放下拉菜单档位（50% 至 300%，共 12 档，禁止使用滑块）。
-pub const UI_SCALE_DROPDOWN_PRESETS: [f32; 12] = [
-    0.5, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
-];
+/// 常用 UI 缩放快捷档位（100% 至 300%）。
+pub const UI_SCALE_PRESETS: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 3.0];
+/// Win11 风格界面缩放下拉菜单档位（100% 至 350%，共 9 档，对齐 Windows 11 规范，禁止使用滑块）。
+pub const UI_SCALE_DROPDOWN_PRESETS: [f32; 9] = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0, 3.5];
 /// 常用文字缩放倍率档位。
 pub const FONT_SCALE_PRESETS: [f32; 6] = [0.75, 0.9, 1.0, 1.15, 1.25, 1.5];
 /// 常用动画速度倍率档位。
@@ -1296,9 +1294,8 @@ pub fn render_settings_view(
     if config.show_sidebar {
         let drawer_open = view_state.nav_drawer_open;
         let view_state_ref: &SettingsViewState = view_state;
-        return view.navigation_scaffold(
+        return view.settings_page_scaffold(
             key,
-            760.0,
             config.sidebar_width,
             drawer_open,
             SETTINGS_NAV_DRAWER_TOGGLE_KEY,
@@ -1466,15 +1463,16 @@ fn render_content_pane(
     strings: &SettingsStrings,
     hooks: &mut dyn SettingsRenderHooks,
 ) {
+    let page_pad_x =
+        if root.viewport_rect().size.x < typography::geometry::SETTINGS_NAV_COLLAPSE_BREAKPOINT {
+            typography::geometry::SETTINGS_PAGE_PADDING_NARROW
+        } else {
+            typography::geometry::SETTINGS_PAGE_PADDING_WIDE
+        };
     let mut scroll_desc = RawNodeDesc::container()
         .column()
         .height(Dim::percent(100.0))
-        .padding(Edges::ltrb(
-            typography::geometry::PAGE_PADDING,
-            24.0,
-            typography::geometry::PAGE_PADDING,
-            32.0,
-        ));
+        .padding(Edges::ltrb(page_pad_x, 24.0, page_pad_x, 32.0));
     scroll_desc.flex_grow = 1.0;
     scroll_desc.min_width = Dim::px(0.0);
     scroll_desc.min_height = Dim::px(0.0);
@@ -1495,7 +1493,7 @@ fn render_content_pane(
                 center.readable_column_with_max_width(
                     mix_key(root_key, 0xc017_c010),
                     config.max_content_width,
-                    16.0,
+                    typography::geometry::SETTINGS_SECTION_GAP,
                     |col| {
                         render_module_header(col, root_key, config, view_state, registry, strings);
 
@@ -2446,128 +2444,136 @@ fn render_display_module(
     let current_scale = state.display.clamped_ui_scale();
     let scale_pct = (current_scale * 100.0).round() as u32;
 
-    col.settings_card(mix_key(mod_key, 0x10), |card| {
-        card.row_with_icon_highlighted(
-            mix_key(mod_key, 0x11),
-            FluentIcon::Desktop,
-            strings.ui_scale_label,
-            format!("{scale_pct}%"),
-            hl("display.ui_scale"),
-            |right, _| {
-                let options: Vec<String> = UI_SCALE_DROPDOWN_PRESETS
-                    .iter()
-                    .map(|&p| format!("{}%", (p * 100.0).round() as u32))
-                    .collect();
-                let selected = nearest_preset_index(&UI_SCALE_DROPDOWN_PRESETS, current_scale);
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_UI_SCALE_KEY, desc, |idx| {
-                        let scale = UI_SCALE_DROPDOWN_PRESETS.get(idx).copied().unwrap_or(1.0);
-                        SettingsEvent::UiScaleChanged(scale)
+    col.settings_card_stack(mix_key(mod_key, 0x10), |stack| {
+        stack.settings_card(mix_key(mod_key, 0x101), |card| {
+            card.row_with_icon_highlighted(
+                mix_key(mod_key, 0x11),
+                FluentIcon::Desktop,
+                strings.ui_scale_label,
+                format!("{scale_pct}%"),
+                hl("display.ui_scale"),
+                |right, _| {
+                    let options: Vec<String> = UI_SCALE_DROPDOWN_PRESETS
+                        .iter()
+                        .map(|&p| format!("{}%", (p * 100.0).round() as u32))
+                        .collect();
+                    let selected = nearest_preset_index(&UI_SCALE_DROPDOWN_PRESETS, current_scale);
+                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                    desc.initial_selection = Some(selected);
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_UI_SCALE_KEY, desc, |idx| {
+                            let scale = UI_SCALE_DROPDOWN_PRESETS.get(idx).copied().unwrap_or(1.0);
+                            SettingsEvent::UiScaleChanged(scale)
+                        });
                     });
-                });
-            },
-        );
-
-        card.row_highlighted(
-            mix_key(mod_key, 0x12),
-            strings.ui_font_label,
-            state
-                .display
-                .font
-                .ui_font_family
-                .as_deref()
-                .unwrap_or(strings.system_default),
-            hl("display.ui_font"),
-            |right, _| {
-                let options: Vec<String> = UI_FONT_PRESETS
-                    .iter()
-                    .map(|&p| p.unwrap_or(strings.system_default).to_owned())
-                    .collect();
-                let selected = UI_FONT_PRESETS
-                    .iter()
-                    .position(|&p| p == state.display.font.ui_font_family.as_deref())
-                    .unwrap_or(0);
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                let base_font = state.display.font.clone();
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_UI_FONT_KEY, desc, move |idx| {
-                        let mut next_font = base_font.clone();
-                        next_font.ui_font_family = UI_FONT_PRESETS
-                            .get(idx)
-                            .copied()
-                            .flatten()
-                            .map(str::to_owned);
-                        SettingsEvent::FontChanged(next_font)
+                },
+            );
+        });
+        stack.settings_card(mix_key(mod_key, 0x102), |card| {
+            card.row_with_icon_highlighted(
+                mix_key(mod_key, 0x12),
+                FluentIcon::Info,
+                strings.ui_font_label,
+                state
+                    .display
+                    .font
+                    .ui_font_family
+                    .as_deref()
+                    .unwrap_or(strings.system_default),
+                hl("display.ui_font"),
+                |right, _| {
+                    let options: Vec<String> = UI_FONT_PRESETS
+                        .iter()
+                        .map(|&p| p.unwrap_or(strings.system_default).to_owned())
+                        .collect();
+                    let selected = UI_FONT_PRESETS
+                        .iter()
+                        .position(|&p| p == state.display.font.ui_font_family.as_deref())
+                        .unwrap_or(0);
+                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                    desc.initial_selection = Some(selected);
+                    let base_font = state.display.font.clone();
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_UI_FONT_KEY, desc, move |idx| {
+                            let mut next_font = base_font.clone();
+                            next_font.ui_font_family = UI_FONT_PRESETS
+                                .get(idx)
+                                .copied()
+                                .flatten()
+                                .map(str::to_owned);
+                            SettingsEvent::FontChanged(next_font)
+                        });
                     });
-                });
-            },
-        );
-
-        card.row_highlighted(
-            mix_key(mod_key, 0x13),
-            strings.mono_font_label,
-            state
-                .display
-                .font
-                .mono_font_family
-                .as_deref()
-                .unwrap_or(strings.system_default),
-            hl("display.mono_font"),
-            |right, _| {
-                let options: Vec<String> = MONO_FONT_PRESETS
-                    .iter()
-                    .map(|&p| p.unwrap_or(strings.system_default).to_owned())
-                    .collect();
-                let selected = MONO_FONT_PRESETS
-                    .iter()
-                    .position(|&p| p == state.display.font.mono_font_family.as_deref())
-                    .unwrap_or(0);
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                let base_font = state.display.font.clone();
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_MONO_FONT_KEY, desc, move |idx| {
-                        let mut next_font = base_font.clone();
-                        next_font.mono_font_family = MONO_FONT_PRESETS
-                            .get(idx)
-                            .copied()
-                            .flatten()
-                            .map(str::to_owned);
-                        SettingsEvent::FontChanged(next_font)
+                },
+            );
+        });
+        stack.settings_card(mix_key(mod_key, 0x103), |card| {
+            card.row_with_icon_highlighted(
+                mix_key(mod_key, 0x13),
+                FluentIcon::Code,
+                strings.mono_font_label,
+                state
+                    .display
+                    .font
+                    .mono_font_family
+                    .as_deref()
+                    .unwrap_or(strings.system_default),
+                hl("display.mono_font"),
+                |right, _| {
+                    let options: Vec<String> = MONO_FONT_PRESETS
+                        .iter()
+                        .map(|&p| p.unwrap_or(strings.system_default).to_owned())
+                        .collect();
+                    let selected = MONO_FONT_PRESETS
+                        .iter()
+                        .position(|&p| p == state.display.font.mono_font_family.as_deref())
+                        .unwrap_or(0);
+                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                    desc.initial_selection = Some(selected);
+                    let base_font = state.display.font.clone();
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_MONO_FONT_KEY, desc, move |idx| {
+                            let mut next_font = base_font.clone();
+                            next_font.mono_font_family = MONO_FONT_PRESETS
+                                .get(idx)
+                                .copied()
+                                .flatten()
+                                .map(str::to_owned);
+                            SettingsEvent::FontChanged(next_font)
+                        });
                     });
-                });
-            },
-        );
-
+                },
+            );
+        });
         let font_scale = state.display.font.clamped_scale();
-        card.row_highlighted(
-            mix_key(mod_key, 0x14),
-            strings.font_scale_label,
-            format!("{font_scale:.2}x"),
-            hl("display.font_scale"),
-            |right, _| {
-                let options: Vec<String> = FONT_SCALE_PRESETS
-                    .iter()
-                    .map(|&p| format!("{p:.2}x"))
-                    .collect();
-                let selected = nearest_preset_index(&FONT_SCALE_PRESETS, font_scale);
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                let base_font = state.display.font.clone();
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_FONT_SCALE_KEY, desc, move |idx| {
-                        let scale = FONT_SCALE_PRESETS.get(idx).copied().unwrap_or(1.0);
-                        SettingsEvent::FontChanged(FontSettings {
-                            font_scale: scale,
-                            ..base_font.clone()
-                        })
+        stack.settings_card(mix_key(mod_key, 0x104), |card| {
+            card.row_with_icon_highlighted(
+                mix_key(mod_key, 0x14),
+                FluentIcon::Search,
+                strings.font_scale_label,
+                format!("{font_scale:.2}x"),
+                hl("display.font_scale"),
+                |right, _| {
+                    let options: Vec<String> = FONT_SCALE_PRESETS
+                        .iter()
+                        .map(|&p| format!("{p:.2}x"))
+                        .collect();
+                    let selected = nearest_preset_index(&FONT_SCALE_PRESETS, font_scale);
+                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                    desc.initial_selection = Some(selected);
+                    let base_font = state.display.font.clone();
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_FONT_SCALE_KEY, desc, move |idx| {
+                            let scale = FONT_SCALE_PRESETS.get(idx).copied().unwrap_or(1.0);
+                            SettingsEvent::FontChanged(FontSettings {
+                                font_scale: scale,
+                                ..base_font.clone()
+                            })
+                        });
                     });
-                });
-            },
-        );
+                },
+            );
+        });
     });
 }
 
@@ -2626,97 +2632,103 @@ fn render_motion_module(
 ) {
     let mod_key = mix_key(root_key, 0x0010_7100);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
-    col.settings_card(mix_key(mod_key, 0x10), |card| {
-        card.row_with_icon_highlighted(
-            mix_key(mod_key, 0x11),
-            FluentIcon::Sparkles,
-            strings.animation_speed_label,
-            "",
-            hl("motion.animation_speed"),
-            |right, _| {
-                let options: Vec<String> = ANIMATION_SPEED_PRESETS
-                    .iter()
-                    .map(|&speed| {
-                        if speed.abs() < 1e-4 {
-                            "0.0x Off".to_owned()
-                        } else {
-                            format!("{speed:.1}x")
-                        }
-                    })
-                    .collect();
-                let selected =
-                    nearest_preset_index(&ANIMATION_SPEED_PRESETS, state.motion.animation_speed);
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                let base_motion = state.motion.clone();
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_ANIM_SPEED_KEY, desc, move |idx| {
-                        let speed = ANIMATION_SPEED_PRESETS.get(idx).copied().unwrap_or(1.0);
-                        SettingsEvent::MotionChanged(MotionSettings {
-                            animation_speed: speed,
-                            ..base_motion.clone()
+    col.settings_card_stack(mix_key(mod_key, 0x10), |stack| {
+        stack.settings_card(mix_key(mod_key, 0x101), |card| {
+            card.row_with_icon_highlighted(
+                mix_key(mod_key, 0x11),
+                FluentIcon::Sparkles,
+                strings.animation_speed_label,
+                "",
+                hl("motion.animation_speed"),
+                |right, _| {
+                    let options: Vec<String> = ANIMATION_SPEED_PRESETS
+                        .iter()
+                        .map(|&speed| {
+                            if speed.abs() < 1e-4 {
+                                "0.0x Off".to_owned()
+                            } else {
+                                format!("{speed:.1}x")
+                            }
                         })
-                    });
-                });
-            },
-        );
-
-        card.row_highlighted(
-            mix_key(mod_key, 0x12),
-            strings.reduced_motion_label,
-            "",
-            hl("motion.reduced_motion"),
-            |right, _| {
-                let options = vec![
-                    strings.reduced_motion_system.to_owned(),
-                    strings.reduced_motion_on.to_owned(),
-                    strings.reduced_motion_off.to_owned(),
-                ];
-                let selected = match state.motion.reduced_motion {
-                    ReducedMotionMode::FollowSystem => 0,
-                    ReducedMotionMode::AlwaysOn => 1,
-                    ReducedMotionMode::AlwaysOff => 2,
-                };
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                let base_motion = state.motion.clone();
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_REDUCED_MOTION_KEY, desc, move |idx| {
-                        let mode = match idx {
-                            1 => ReducedMotionMode::AlwaysOn,
-                            2 => ReducedMotionMode::AlwaysOff,
-                            _ => ReducedMotionMode::FollowSystem,
-                        };
-                        SettingsEvent::MotionChanged(MotionSettings {
-                            reduced_motion: mode,
-                            ..base_motion.clone()
-                        })
-                    });
-                });
-            },
-        );
-
-        card.row_highlighted(
-            mix_key(mod_key, 0x13),
-            strings.smooth_scrolling_label,
-            "",
-            hl("motion.smooth_scrolling"),
-            |right, _| {
-                let k = encode_action_key(KIND_SMOOTH_SCROLLING, 0);
-                let next_motion = MotionSettings {
-                    smooth_scrolling: !state.motion.smooth_scrolling,
-                    ..state.motion.clone()
-                };
-                right.unscoped(|ui| {
-                    ui.bind_action(k, SettingsEvent::MotionChanged(next_motion));
-                    ui.switch(
-                        k,
-                        SwitchDesc::labeled("", state.motion.smooth_scrolling)
-                            .with_state_labels(strings.toggle_on, strings.toggle_off),
+                        .collect();
+                    let selected = nearest_preset_index(
+                        &ANIMATION_SPEED_PRESETS,
+                        state.motion.animation_speed,
                     );
-                });
-            },
-        );
+                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                    desc.initial_selection = Some(selected);
+                    let base_motion = state.motion.clone();
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_ANIM_SPEED_KEY, desc, move |idx| {
+                            let speed = ANIMATION_SPEED_PRESETS.get(idx).copied().unwrap_or(1.0);
+                            SettingsEvent::MotionChanged(MotionSettings {
+                                animation_speed: speed,
+                                ..base_motion.clone()
+                            })
+                        });
+                    });
+                },
+            );
+        });
+        stack.settings_card(mix_key(mod_key, 0x102), |card| {
+            card.row_with_icon_highlighted(
+                mix_key(mod_key, 0x12),
+                FluentIcon::Layers,
+                strings.reduced_motion_label,
+                "",
+                hl("motion.reduced_motion"),
+                |right, _| {
+                    let options = vec![
+                        strings.reduced_motion_system.to_owned(),
+                        strings.reduced_motion_on.to_owned(),
+                        strings.reduced_motion_off.to_owned(),
+                    ];
+                    let selected = match state.motion.reduced_motion {
+                        ReducedMotionMode::FollowSystem => 0,
+                        ReducedMotionMode::AlwaysOn => 1,
+                        ReducedMotionMode::AlwaysOff => 2,
+                    };
+                    let mut desc = SelectDesc::new(Rect::ZERO, options);
+                    desc.initial_selection = Some(selected);
+                    let base_motion = state.motion.clone();
+                    right.unscoped(|ui| {
+                        ui.select_action(SETTINGS_SELECT_REDUCED_MOTION_KEY, desc, move |idx| {
+                            let mode = match idx {
+                                1 => ReducedMotionMode::AlwaysOn,
+                                2 => ReducedMotionMode::AlwaysOff,
+                                _ => ReducedMotionMode::FollowSystem,
+                            };
+                            SettingsEvent::MotionChanged(MotionSettings {
+                                reduced_motion: mode,
+                                ..base_motion.clone()
+                            })
+                        });
+                    });
+                },
+            );
+
+            card.row_highlighted(
+                mix_key(mod_key, 0x13),
+                strings.smooth_scrolling_label,
+                "",
+                hl("motion.smooth_scrolling"),
+                |right, _| {
+                    let k = encode_action_key(KIND_SMOOTH_SCROLLING, 0);
+                    let next_motion = MotionSettings {
+                        smooth_scrolling: !state.motion.smooth_scrolling,
+                        ..state.motion.clone()
+                    };
+                    right.unscoped(|ui| {
+                        ui.bind_action(k, SettingsEvent::MotionChanged(next_motion));
+                        ui.switch(
+                            k,
+                            SwitchDesc::labeled("", state.motion.smooth_scrolling)
+                                .with_state_labels(strings.toggle_on, strings.toggle_off),
+                        );
+                    });
+                },
+            );
+        });
     });
 }
 
