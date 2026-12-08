@@ -1087,6 +1087,20 @@ pub enum AppEvent {
         /// 从根菜单到被激活叶子项的索引路径（顶层项长度为 1，子菜单项长度 >= 2）。
         path: Vec<usize>,
     },
+    /// 上下文菜单顶部横向快捷操作按钮被点击激活。
+    ContextMenuQuickAction {
+        /// 调用 `ViewBuilder::context_menu` 时传入的有效菜单键。
+        menu: u64,
+        /// 被点击快捷操作按钮的稳定语义标识。
+        item_id: unbound_widgets::MenuItemId,
+    },
+    /// 级联懒加载子菜单首次展开，请求宿主异步填充子菜单项（每会话每项去重触发）。
+    ContextMenuSubmenuOpening {
+        /// 当前上下文菜单会话令牌（用于回填 [`unbound_widgets::ContextMenuService::patch_submenu`]）。
+        session: unbound_widgets::SessionToken,
+        /// 正在展开的父级菜单项语义标识。
+        item_id: unbound_widgets::MenuItemId,
+    },
     /// 托管系统托盘交互与生命周期事件。
     Tray(unbound_platform::TrayEvent),
 }
@@ -1110,7 +1124,8 @@ impl AppEvent {
             | AppEvent::NodePointerEnter { node, .. }
             | AppEvent::NodePointerMove { node, .. }
             | AppEvent::NodePointerLeave { node } => Some(*node),
-            AppEvent::ContextMenuAction { menu, .. } => Some(*menu),
+            AppEvent::ContextMenuAction { menu, .. }
+            | AppEvent::ContextMenuQuickAction { menu, .. } => Some(*menu),
             _ => None,
         }
     }
@@ -4758,6 +4773,8 @@ pub enum WidgetSpec {
         owner_key: u64,
         /// 触发菜单的锚点节点键。
         anchor_key: u64,
+        /// 当前菜单会话令牌（用于懒加载子菜单事件关联与去重）。
+        session_token: unbound_widgets::SessionToken,
         /// 菜单描述符。
         desc: unbound_widgets::MenuDesc,
         /// 菜单内部高亮与滚动状态。
@@ -8196,6 +8213,7 @@ impl<'a> ViewBuilder<'a> {
         // 清除 `entry.anchor` 避免右键命中悬停瞬态子节点后，指针移入菜单导致子节点卸载时被 `prune_anchors` 误裁。
         entry.anchor = None;
         let menu_state = state.menu.clone();
+        let session_token = state.session_token;
         self.overlay_layer(key, entry, |ov| {
             let menu_key = mix_key(effective_key, 0x4354_584D);
             let menu_node_desc = RawNodeDesc::container().absolute().bounds(
@@ -8210,6 +8228,7 @@ impl<'a> ViewBuilder<'a> {
                 WidgetSpec::ContextMenu {
                     owner_key: effective_key,
                     anchor_key,
+                    session_token,
                     desc: placed_desc,
                     menu_state,
                 },
@@ -11617,6 +11636,20 @@ pub struct FrameReport {
     pub tile_atlas_ops: Vec<TileAtlasOp>,
 }
 
+/// 单条上下文菜单项的交互元数据快照。
+struct ActiveContextMenuItemMeta {
+    /// 是否可交互选中。
+    selectable: bool,
+    /// 是否携带子菜单（含懒加载子菜单）。
+    has_submenu: bool,
+    /// 激活后是否保持菜单打开。
+    keep_open: bool,
+    /// 是否声明懒加载且子菜单尚未填充。
+    needs_lazy_load: bool,
+    /// 稳定语义标识（供懒加载事件派发）。
+    id: Option<unbound_widgets::MenuItemId>,
+}
+
 /// 单层已展开上下文菜单面板的布局与交互反解快照。
 struct ActiveContextMenuLevel {
     /// 当前层级面板的节点键（根层为 `widget_key`，子菜单层为 `submenu_panel_node`）。
@@ -11625,14 +11658,20 @@ struct ActiveContextMenuLevel {
     path: Vec<usize>,
     /// 当前层级面板在视口中的实际矩形。
     rect: Rect,
-    /// 当前层级每项的状态：`(selectable, has_submenu, keep_open)`。
-    items: Vec<(bool, bool, bool)>,
+    /// 当前层级每项的交互元数据。
+    items: Vec<ActiveContextMenuItemMeta>,
 }
 
 /// 单帧已挂载上下文菜单（含级联子菜单链）的交互与点击反解条目。
 struct ActiveContextMenu {
     /// 调用 `ViewBuilder::context_menu` 时传入的有效键（经 `scoped_key` 作用域混合）。
     owner_key: u64,
+    /// 当前上下文菜单会话令牌。
+    session_token: unbound_widgets::SessionToken,
+    /// 根菜单面板的节点键（用于反解顶部快捷操作按钮热区）。
+    root_panel_key: u64,
+    /// 顶部快捷操作按钮状态列表：`(enabled, id)`。
+    quick_actions: Vec<(bool, unbound_widgets::MenuItemId)>,
     /// 当前展开的级联子菜单路径（支持多级嵌套）。
     open_submenu_path: Vec<usize>,
     /// 所有已展开层级的面板快照（索引 0 为根菜单，索引 `d` 为第 `d` 级子菜单）。
@@ -11889,6 +11928,13 @@ pub struct AppRuntime<A: Application> {
     active_context_menus: Vec<ActiveContextMenu>,
     /// 跨帧持久化的上下文菜单级联子菜单展开路径（按 `owner_key` 索引）。
     context_menu_submenu_paths: FxHashMap<u64, Vec<usize>>,
+    context_menu_lazy_dispatched: FxHashMap<
+        u64,
+        (
+            unbound_widgets::SessionToken,
+            FxHashSet<unbound_widgets::MenuItemId>,
+        ),
+    >,
     /// 主窗口客户区左上角在屏幕物理坐标系中的位置，用于换算越界原生弹出窗矩形。
     window_screen_origin: (i32, i32),
     /// 最近一次已派发的窗口外框位置，用于对高频移动事件去重。
@@ -12068,6 +12114,7 @@ impl<A: Application> AppRuntime<A> {
             dismissed_select_popups: FxHashSet::default(),
             active_context_menus: Vec::new(),
             context_menu_submenu_paths: FxHashMap::default(),
+            context_menu_lazy_dispatched: FxHashMap::default(),
             window_screen_origin: (0, 0),
             last_moved_pos: None,
             window_owner_id: unbound_platform::WindowId(0),
@@ -13996,6 +14043,7 @@ impl<A: Application> AppRuntime<A> {
             if !closed_nodes.is_empty() {
                 for &node in &closed_nodes {
                     self.context_menu_submenu_paths.remove(&node);
+                    self.context_menu_lazy_dispatched.remove(&node);
                 }
                 self.sync_focus_context();
                 self.sync_overlay_context();
@@ -18259,8 +18307,46 @@ impl<A: Application> AppRuntime<A> {
                         TabSubHit::Item { .. } => {}
                     }
                 }
-                if let Some((menu_owner_key, item_path, has_submenu, keep_open)) =
-                    self.resolve_context_menu_item_path(target)
+                if let Some((menu_owner_key, item_id)) =
+                    self.resolve_context_menu_quick_action(target)
+                {
+                    self.suppress_next_double_click = true;
+                    self.context_menu_submenu_paths.remove(&menu_owner_key);
+                    self.context_menu_lazy_dispatched.remove(&menu_owner_key);
+                    let did_close = self.overlays.close(menu_owner_key, &mut self.focus);
+                    if did_close {
+                        self.sync_focus_context();
+                        self.sync_overlay_context();
+                    }
+                    let mut flags = self.dispatch(AppEvent::ContextMenuQuickAction {
+                        menu: menu_owner_key,
+                        item_id,
+                    });
+                    if did_close {
+                        self.force_rebuild = true;
+                        flags = flags.merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT).merge(
+                            self.dispatch(AppEvent::OverlayDismissed {
+                                node: menu_owner_key,
+                            }),
+                        );
+                    }
+                    return flags.merge(self.dispatch_bubbling("Click", target, |ancestor| {
+                        AppEvent::Click {
+                            node: ancestor,
+                            pos: position,
+                            count,
+                        }
+                    }));
+                }
+                if let Some((
+                    menu_owner_key,
+                    session_token,
+                    item_path,
+                    has_submenu,
+                    keep_open,
+                    needs_lazy_load,
+                    item_id,
+                )) = self.resolve_context_menu_item_path(target)
                 {
                     self.suppress_next_double_click = true;
                     if item_path.len() == 1 {
@@ -18275,6 +18361,7 @@ impl<A: Application> AppRuntime<A> {
                         });
                         if let Some(origin) = inspect_origin {
                             self.context_menu_submenu_paths.remove(&menu_owner_key);
+                            self.context_menu_lazy_dispatched.remove(&menu_owner_key);
                             let did_close = self.overlays.close(menu_owner_key, &mut self.focus);
                             if did_close {
                                 self.sync_focus_context();
@@ -18296,7 +18383,16 @@ impl<A: Application> AppRuntime<A> {
                         self.context_menu_submenu_paths
                             .insert(menu_owner_key, item_path);
                         self.force_rebuild = true;
-                        let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                        let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                        if needs_lazy_load {
+                            if let Some(lazy_id) = item_id {
+                                dirty = dirty.merge(self.dispatch_lazy_submenu_opening(
+                                    menu_owner_key,
+                                    session_token,
+                                    lazy_id,
+                                ));
+                            }
+                        }
                         self.mark(dirty);
                         return dirty;
                     }
@@ -18540,6 +18636,7 @@ impl<A: Application> AppRuntime<A> {
     /// 判断目标节点键是否命中活跃上下文菜单项或菜单面板。
     fn is_context_menu_target(&self, target: u64) -> bool {
         self.resolve_context_menu_item_path(target).is_some()
+            || self.resolve_context_menu_quick_action(target).is_some()
             || self.is_active_context_menu_boundary(target)
     }
 
@@ -18897,16 +18994,54 @@ impl<A: Application> AppRuntime<A> {
         closed
     }
 
-    /// 将命中的子热区键反解为所属上下文菜单的用户键、完整项路径、是否携带子菜单及是否保活。
-    fn resolve_context_menu_item_path(&self, target: u64) -> Option<(u64, Vec<usize>, bool, bool)> {
+    /// 将命中的顶部快捷操作按钮热区反解为所属上下文菜单的用户键与语义标识。
+    fn resolve_context_menu_quick_action(
+        &self,
+        target: u64,
+    ) -> Option<(u64, unbound_widgets::MenuItemId)> {
+        for menu in self.active_context_menus.iter().rev() {
+            for (idx, (enabled, id)) in menu.quick_actions.iter().enumerate() {
+                if *enabled
+                    && target == unbound_widgets::menu_quick_action_node(menu.root_panel_key, idx)
+                {
+                    return Some((menu.owner_key, id.clone()));
+                }
+            }
+        }
+        None
+    }
+
+    /// 将命中的子热区键反解为所属上下文菜单的用户键、会话令牌、完整项路径、子菜单标记、保活标记、懒加载标记及语义标识。
+    #[expect(clippy::type_complexity)]
+    fn resolve_context_menu_item_path(
+        &self,
+        target: u64,
+    ) -> Option<(
+        u64,
+        unbound_widgets::SessionToken,
+        Vec<usize>,
+        bool,
+        bool,
+        bool,
+        Option<unbound_widgets::MenuItemId>,
+    )> {
         for menu in self.active_context_menus.iter().rev() {
             for level in menu.levels.iter().rev() {
-                for (idx, &(selectable, has_submenu, keep_open)) in level.items.iter().enumerate() {
-                    if selectable && target == unbound_widgets::menu_item_node(level.panel_key, idx)
+                for (idx, meta) in level.items.iter().enumerate() {
+                    if meta.selectable
+                        && target == unbound_widgets::menu_item_node(level.panel_key, idx)
                     {
                         let mut full_path = level.path.clone();
                         full_path.push(idx);
-                        return Some((menu.owner_key, full_path, has_submenu, keep_open));
+                        return Some((
+                            menu.owner_key,
+                            menu.session_token,
+                            full_path,
+                            meta.has_submenu,
+                            meta.keep_open,
+                            meta.needs_lazy_load,
+                            meta.id.clone(),
+                        ));
                     }
                 }
             }
@@ -18914,14 +19049,51 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
+    /// 对指定会话内的懒加载子菜单项执行去重派发 [`AppEvent::ContextMenuSubmenuOpening`]。
+    fn dispatch_lazy_submenu_opening(
+        &mut self,
+        owner_key: u64,
+        session: unbound_widgets::SessionToken,
+        item_id: unbound_widgets::MenuItemId,
+    ) -> DirtyFlags {
+        let entry = self
+            .context_menu_lazy_dispatched
+            .entry(owner_key)
+            .or_insert_with(|| (session, FxHashSet::default()));
+        if entry.0 != session {
+            entry.0 = session;
+            entry.1.clear();
+        }
+        if !entry.1.insert(item_id.clone()) {
+            return DirtyFlags::NONE;
+        }
+        self.dispatch(AppEvent::ContextMenuSubmenuOpening { session, item_id })
+    }
+
     /// 悬停上下文菜单项时同步级联子菜单展开路径：
-    /// 悬停带子菜单的项自动展开对应子菜单；悬停同级无子菜单项自动收起旧子菜单。
+    /// 悬停带子菜单的项自动展开对应子菜单（懒加载项自动派发去重展开事件）；悬停同级无子菜单项或快捷栏自动收起旧子菜单。
     fn update_context_menu_hover(&mut self, hovered: Option<u64>) -> DirtyFlags {
         let Some(target) = hovered else {
             return DirtyFlags::NONE;
         };
-        let Some((owner_key, full_path, has_submenu, _keep_open)) =
-            self.resolve_context_menu_item_path(target)
+        if let Some((owner_key, _)) = self.resolve_context_menu_quick_action(target) {
+            if self.context_menu_submenu_paths.remove(&owner_key).is_some() {
+                self.force_rebuild = true;
+                let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                self.mark(dirty);
+                return dirty;
+            }
+            return DirtyFlags::NONE;
+        }
+        let Some((
+            owner_key,
+            session_token,
+            full_path,
+            has_submenu,
+            _keep_open,
+            needs_lazy_load,
+            item_id,
+        )) = self.resolve_context_menu_item_path(target)
         else {
             return DirtyFlags::NONE;
         };
@@ -18936,17 +19108,29 @@ impl<A: Application> AppRuntime<A> {
             Some(prev) => prev != &next_path,
             None => !next_path.is_empty(),
         };
-        if !changed {
-            return DirtyFlags::NONE;
+        let mut dirty = DirtyFlags::NONE;
+        if changed {
+            if next_path.is_empty() {
+                self.context_menu_submenu_paths.remove(&owner_key);
+            } else {
+                self.context_menu_submenu_paths.insert(owner_key, next_path);
+            }
+            self.force_rebuild = true;
+            dirty = dirty.merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT);
         }
-        if next_path.is_empty() {
-            self.context_menu_submenu_paths.remove(&owner_key);
-        } else {
-            self.context_menu_submenu_paths.insert(owner_key, next_path);
+        if needs_lazy_load {
+            if let Some(lazy_id) = item_id {
+                let lazy_dirty =
+                    self.dispatch_lazy_submenu_opening(owner_key, session_token, lazy_id);
+                if lazy_dirty != DirtyFlags::NONE {
+                    self.force_rebuild = true;
+                    dirty = dirty.merge(lazy_dirty);
+                }
+            }
         }
-        self.force_rebuild = true;
-        let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
-        self.mark(dirty);
+        if dirty != DirtyFlags::NONE {
+            self.mark(dirty);
+        }
         dirty
     }
 
@@ -19767,6 +19951,42 @@ fn resolve_menu_item_icons(
             resolve_menu_item_icons(asset_hub, sub);
         }
     }
+}
+
+/// 解析顶部横向快捷操作按钮列表中的外部资产图标引用。
+fn resolve_quick_action_icons(
+    asset_hub: &crate::assets::AssetHub,
+    actions: &mut [unbound_widgets::MenuQuickAction],
+) {
+    for action in actions {
+        action.icon = resolve_widget_icon(asset_hub, core::mem::take(&mut action.icon));
+    }
+}
+
+/// 为上下文菜单顶部横向快捷操作栏推导各按钮指针交互阶段。
+fn context_menu_quick_action_phases(
+    desc: &unbound_widgets::MenuDesc,
+    panel_key: u64,
+    disabled: bool,
+    hovered: Option<u64>,
+    pressed: Option<u64>,
+) -> Vec<unbound_widgets::PointerPhase> {
+    desc.quick_actions
+        .iter()
+        .enumerate()
+        .map(|(idx, action)| {
+            let qa_key = unbound_widgets::menu_quick_action_node(panel_key, idx);
+            if disabled || !action.enabled {
+                unbound_widgets::PointerPhase::Idle
+            } else if pressed == Some(qa_key) {
+                unbound_widgets::PointerPhase::Pressed
+            } else if hovered == Some(qa_key) {
+                unbound_widgets::PointerPhase::Hovered
+            } else {
+                unbound_widgets::PointerPhase::Idle
+            }
+        })
+        .collect()
 }
 
 /// 为单层上下文菜单或级联子菜单面板推导各行指针交互阶段。

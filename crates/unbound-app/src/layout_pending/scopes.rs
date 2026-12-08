@@ -264,13 +264,17 @@ impl<A: Application> AppRuntime<A> {
                 .push(session.scroll_key ^ 0x4155_544F_5343_524C, anchor_out);
         }
         *self.ctx.scroll_areas.borrow_mut() = self.scroll_areas.clone();
-        if !self.context_menu_submenu_paths.is_empty() {
+        if !self.context_menu_submenu_paths.is_empty()
+            || !self.context_menu_lazy_dispatched.is_empty()
+        {
             let active_owners: FxHashSet<u64> = self
                 .active_context_menus
                 .iter()
                 .map(|m| m.owner_key)
                 .collect();
             self.context_menu_submenu_paths
+                .retain(|owner, _| active_owners.contains(owner));
+            self.context_menu_lazy_dispatched
                 .retain(|owner, _| active_owners.contains(owner));
         }
     }

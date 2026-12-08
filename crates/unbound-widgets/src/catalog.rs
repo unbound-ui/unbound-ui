@@ -5193,6 +5193,8 @@ Paragraph with [Link](https://example.com).",
 
 pub fn _register_text_ctx_emitters() {
     let _ = crate::menu::emit_menu_with_text_ctx;
+    let _ = crate::menu::emit_menu_with_rows_and_quick_actions;
+    let _ = crate::menu::emit_menu_with_quick_actions_text_ctx;
     let _ = crate::command_palette::emit_command_row_with_text_ctx;
     let _ = crate::list_box::emit_list_box_with_text_ctx;
     let _ = crate::tree_view::emit_tree_background;

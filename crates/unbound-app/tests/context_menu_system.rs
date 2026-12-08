@@ -791,3 +791,190 @@ fn anchored_popover_anchor_unmount_dispatches_overlay_dismissed_and_reopens_clea
     );
     assert!(!rt.overlays().is_dismissed(POPOVER_OVERLAY_KEY));
 }
+
+const WIN11_MENU_KEY: u64 = 0xC024;
+
+struct Win11ContextMenuApp {
+    service: ContextMenuService,
+    quick_action_hits: Vec<MenuItemId>,
+    activated_ids: Vec<MenuItemId>,
+    lazy_openings: Vec<(SessionToken, MenuItemId)>,
+}
+
+impl Win11ContextMenuApp {
+    fn new() -> Self {
+        let mut service = ContextMenuService::new();
+        let quick = vec![
+            MenuQuickAction::new("qa.cut", "Cut", WidgetIcon::None),
+            MenuQuickAction::new("qa.paste", "Paste", WidgetIcon::None).with_enabled(false),
+        ];
+        let items = vec![
+            MenuItem::loading_placeholder("shell.loading", "Loading..."),
+            MenuItem::action("Open with")
+                .with_id("open_with")
+                .with_lazy_submenu(true),
+            MenuItem::action("Properties").with_id("props"),
+        ];
+        let _ =
+            service.open_with_quick_actions(Vec2::new(40.0, 40.0), ANCHOR_KEY, None, quick, items);
+        Self {
+            service,
+            quick_action_hits: Vec::new(),
+            activated_ids: Vec::new(),
+            lazy_openings: Vec::new(),
+        }
+    }
+}
+
+impl Application for Win11ContextMenuApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) {}
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+        view.button(ANCHOR_KEY, ButtonDesc::label("Anchor"));
+        let viewport = view.viewport_rect();
+        if let Some(desc) = self.service.current_desc(220.0, 320.0, viewport) {
+            view.context_menu(WIN11_MENU_KEY, desc, self.service.state());
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::ContextMenuQuickAction { menu, item_id } if menu == WIN11_MENU_KEY => {
+                let token = self.service.session_token();
+                if let Some(MenuInteraction::Activated { id, .. }) =
+                    self.service.activate_by_id(item_id.as_str(), token)
+                {
+                    self.quick_action_hits.push(id);
+                    return EventOutcome::stopping(DirtyFlags::ALL);
+                }
+            }
+            AppEvent::ContextMenuAction { menu, path } if menu == WIN11_MENU_KEY => {
+                let token = self.service.session_token();
+                if let Some(MenuInteraction::Activated { id, .. }) =
+                    self.service.activate_by_path(&path, token)
+                {
+                    self.activated_ids.push(id);
+                    return EventOutcome::stopping(DirtyFlags::ALL);
+                }
+            }
+            AppEvent::ContextMenuSubmenuOpening { session, item_id } => {
+                self.lazy_openings.push((session, item_id));
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            AppEvent::OverlayDismissed { node } if node == WIN11_MENU_KEY => {
+                let _ = self.service.dismiss(ContextMenuDismissReason::ClickOutside);
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            _ => {}
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+}
+
+#[test]
+fn runtime_quick_action_dispatches_id_and_loading_row_stays_open() {
+    let mut rt = AppRuntime::new(Win11ContextMenuApp::new(), Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
+
+    let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let desc = rt
+        .app()
+        .service
+        .current_desc(220.0, 320.0, viewport)
+        .expect("menu desc");
+
+    // 1. 点击禁用快捷按钮（qa.paste）：不派发事件且不关闭菜单。
+    let disabled_qa_pos = desc.quick_action_rect(1).expect("qa 1 rect").center();
+    rt.pointer_move(disabled_qa_pos);
+    rt.pointer_down(disabled_qa_pos, PointerButton::Left);
+    rt.pointer_up(disabled_qa_pos, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.app().service.is_open());
+    assert!(rt.app().quick_action_hits.is_empty());
+
+    // 2. 点击加载占位行（索引 0）：不派发事件且不关闭菜单。
+    let loading_pos = desc.item_rect(0).center();
+    rt.pointer_move(loading_pos);
+    rt.pointer_down(loading_pos, PointerButton::Left);
+    rt.pointer_up(loading_pos, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.app().service.is_open());
+    assert!(rt.app().activated_ids.is_empty());
+
+    // 3. 点击启用快捷按钮（qa.cut）：关闭菜单并按 MenuItemId 统一派发。
+    let cut_pos = desc.quick_action_rect(0).expect("qa 0 rect").center();
+    rt.pointer_move(cut_pos);
+    rt.pointer_down(cut_pos, PointerButton::Left);
+    rt.pointer_up(cut_pos, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.app().service.is_open());
+    assert_eq!(rt.app().quick_action_hits, vec![MenuItemId::new("qa.cut")]);
+}
+
+#[test]
+fn runtime_lazy_submenu_deduplicates_opening_event_and_patches_in_place() {
+    let mut rt = AppRuntime::new(Win11ContextMenuApp::new(), Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
+
+    let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let session = rt.app().service.session_token();
+    let desc = rt
+        .app()
+        .service
+        .current_desc(220.0, 320.0, viewport)
+        .expect("menu desc");
+
+    // 1. 首次悬停懒加载父项（index 1, "open_with"）：派发一次 ContextMenuSubmenuOpening。
+    let lazy_row_pos = desc.item_rect(1).center();
+    rt.pointer_move(lazy_row_pos);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.app().lazy_openings,
+        vec![(session, MenuItemId::new("open_with"))]
+    );
+    assert!(rt.app().service.is_open());
+
+    // 2. 移开再悬停回同一父项：同一会话内严格去重，不得重复派发。
+    let props_pos = desc.item_rect(2).center();
+    rt.pointer_move(props_pos);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(lazy_row_pos);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.app().lazy_openings.len(),
+        1,
+        "lazy submenu opening event must be deduplicated per session and item_id"
+    );
+
+    // 3. 宿主调用 patch_submenu 原地填充子菜单项，不关闭菜单且可点击激活子项。
+    assert!(rt.application_mut().service.patch_submenu(
+        session,
+        &MenuItemId::new("open_with"),
+        vec![
+            MenuItem::action("Editor").with_id("app.editor"),
+            MenuItem::action("Viewer").with_id("app.viewer"),
+        ],
+    ));
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert!(rt.app().service.is_open());
+
+    // 子菜单展开在父项右侧，点击第一项（app.editor）激活并关闭菜单。
+    let sub_item_pos = Vec2::new(
+        desc.rect.max().x + 40.0,
+        desc.item_rect(1).origin.y + CONTEXT_MENU_ITEM_HEIGHT * 0.5,
+    );
+    rt.pointer_move(sub_item_pos);
+    rt.pointer_down(sub_item_pos, PointerButton::Left);
+    rt.pointer_up(sub_item_pos, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.app().activated_ids, vec![MenuItemId::new("app.editor")]);
+    assert!(!rt.app().service.is_open());
+}
