@@ -1050,7 +1050,7 @@ fn desktop_key_input_delivers_key_then_text_and_respects_consumed_and_modifiers(
             "text: ",
             "key:Character('a'):true",
             "key:Character('a'):false",
-            "key:Character('\n'):true",
+            "key:Character('\\n'):true",
             "key:Enter:true",
         ]
     );
@@ -1198,6 +1198,8 @@ fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
                             state: ProgressState::new(),
                         },
                     );
+                });
+                ui.row(9517, |row| {
                     row.widget(
                         BDG_CJK,
                         RawNodeDesc::container(),
