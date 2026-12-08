@@ -1093,11 +1093,12 @@ fn desktop_key_input_delivers_key_then_text_and_respects_consumed_and_modifiers(
         cancelled: false,
     });
     let _ = rt.dispatch_desktop_key_input(AppKey::Character('x'), true, plain, false);
+    // `TextEditState::text()` 包含当前预编辑串 `"ni"`，但 `'x'` 不得被补发插入。
     assert_eq!(
         rt.state_store()
             .get::<TextEditState>(INPUT_KEY)
             .map(TextEditState::text),
-        Some("hi !")
+        Some("hi !ni")
     );
 }
 
