@@ -6726,7 +6726,8 @@ mod tests {
             .iter()
             .find(|p| p.fill_token_or_uv == u32::from(Token::SELECTION.raw()))
             .expect("selection overlay primitive");
-        let sub_elem = (sel.prim_type_and_flags & 0b111) as u8;
+        let (_, _, flags) = GpuPrimitiveInstance::unpack_type(sel.prim_type_and_flags);
+        let sub_elem = (flags & 0b111) as u8;
         assert_eq!(sub_elem, SubElement::Background as u8);
         assert_ne!(sub_elem, SubElement::InnerShadow as u8);
         assert_eq!(sel.opacity(), 1.0);
