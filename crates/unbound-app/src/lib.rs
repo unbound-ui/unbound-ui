@@ -17221,6 +17221,13 @@ impl<A: Application> AppRuntime<A> {
         self.glyph_cache.begin_frame(self.frame_count);
 
         let mut dirty_boundaries = self.world.dirty_boundaries();
+        // 第 1 遍：始终先用 TextCtx 预测量声明式待布局控件，再判定是否需要重布局。
+        // 即使本帧 `view()` 仅由 `DirtyFlags::PAINT` 触发（未显式携带 `DirtyFlags::LAYOUT`
+        // 且节点拓扑与样式未变），只要按钮文案、徽章、复选框或行内文本等固有尺寸发生变化，
+        // 也能立即将受影响的重布局边界标脏并触发增量重排；若所有控件固有尺寸均未变化，
+        // `dirty_boundaries` 保持为空，继续走零排版开销的纯重绘快路径。
+        self.measure_pending_widgets(raster_scale, &mut dirty_boundaries);
+
         let needs_layout = layout_dirty
             || !self.layout_initialized
             || self.world.topology_dirty()
@@ -17228,9 +17235,6 @@ impl<A: Application> AppRuntime<A> {
             || !dirty_boundaries.is_empty();
 
         if needs_layout {
-            // 第 1 遍：使用 TextCtx 预测量控件，并将固有尺寸变化同步至重布局脏边界。
-            self.measure_pending_widgets(raster_scale, &mut dirty_boundaries);
-
             let viewport = self.ctx.viewport;
             let root = self.world.root();
             if !self.layout_initialized || self.world.topology_dirty() || self.force_rebuild {
