@@ -850,8 +850,7 @@ impl LayoutEngine {
         let sync_us = sync_start.elapsed().as_micros() as u64;
 
         let start = std::time::Instant::now();
-        let mut nested: Vec<(Vec<(NodeId, Rect)>, Vec<(NodeId, Vec2)>)> =
-            Vec::with_capacity(boundaries.len());
+        let mut nested: Vec<SubtreeLayoutResult> = Vec::with_capacity(boundaries.len());
         for &b in boundaries {
             let prev_size = self
                 .rects
@@ -1151,6 +1150,9 @@ fn solve_isolated(world: &UiWorld, root: NodeId, viewport: Vec2) -> Vec<(NodeId,
     out
 }
 
+/// 子树布局求解结果：节点矩形映射与本次触发换行的文本节点最新固有尺寸列表。
+type SubtreeLayoutResult = (Vec<(NodeId, Rect)>, Vec<(NodeId, Vec2)>);
+
 /// 在私有 Taffy 树中携带自定义文本测量回调求解 `root` 的子树。
 ///
 /// 返回子树矩形映射与本次触发换行的文本节点最新固有尺寸列表，由调用方合并回世界树。
@@ -1159,7 +1161,7 @@ fn solve_isolated_with_measurer<F>(
     root: NodeId,
     viewport: Vec2,
     measure_fn: &mut F,
-) -> (Vec<(NodeId, Rect)>, Vec<(NodeId, Vec2)>)
+) -> SubtreeLayoutResult
 where
     F: FnMut(NodeId, Option<f32>, taffy::Size<AvailableSpace>) -> Vec2,
 {
