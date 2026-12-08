@@ -148,7 +148,7 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
     assert_eq!(rt.context().focused, Some(INPUT_KEY));
 
     let (_, consumed) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, false, Modifiers::default());
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.048);
     assert!(consumed, "Escape must be consumed by top ContextMenu");
     assert!(
@@ -180,7 +180,7 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
     assert_eq!(rt.context().focused, Some(INPUT_KEY));
 
     let (_, consumed) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, false, Modifiers::default());
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.080);
     assert!(consumed, "Escape must be consumed by top Popover");
     assert!(
@@ -316,7 +316,7 @@ fn unfocused_overlays_close_on_escape_without_leaking_key_to_app_reduce() {
     rt.invalidate();
     let _ = rt.frame(0.016);
     let (_, consumed) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, false, Modifiers::default());
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.032);
     assert!(consumed);
     assert!(!rt.app().menu.is_open());
@@ -332,7 +332,7 @@ fn unfocused_overlays_close_on_escape_without_leaking_key_to_app_reduce() {
     rt.invalidate();
     let _ = rt.frame(0.048);
     let (_, consumed) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, false, Modifiers::default());
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.064);
     assert!(consumed);
     assert!(!rt.app().popover_open);
@@ -349,7 +349,7 @@ fn unfocused_overlays_close_on_escape_without_leaking_key_to_app_reduce() {
     let _ = rt.frame(0.080);
     assert!(rt.overlays().stack().contains(DRAWER_SCRIM_KEY));
     let (_, consumed) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, false, Modifiers::default());
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.096);
     assert!(consumed);
     assert!(!rt.app().drawer_right_open);
@@ -369,7 +369,7 @@ fn unfocused_overlays_close_on_escape_without_leaking_key_to_app_reduce() {
     let _ = rt.frame(0.112);
     assert!(rt.overlays().stack().contains(MODAL_SCRIM_KEY));
     let (_, consumed) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, false, Modifiers::default());
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.128);
     assert!(consumed);
     assert!(!rt.app().modal_scrim_open);
@@ -465,7 +465,7 @@ fn select_popup_inside_modal_closes_before_modal_and_can_reopen() {
 
     // 2. 第一次按 Esc：仅关闭 Select 下拉，外层模态弹窗保持打开且不透传 Key(Escape)。
     let (_, consumed) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, false, Modifiers::default());
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.048);
     assert!(consumed);
     assert!(
@@ -489,7 +489,7 @@ fn select_popup_inside_modal_closes_before_modal_and_can_reopen() {
     );
 
     let (_, consumed) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, false, Modifiers::default());
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.096);
     assert!(consumed);
     assert!(!rt.context().select_is_open(SELECT_KEY));
@@ -497,7 +497,7 @@ fn select_popup_inside_modal_closes_before_modal_and_can_reopen() {
 
     // 4. 再按一次 Esc：此时无 Select 弹层，应关闭外层模态弹窗。
     let (_, consumed) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, false, Modifiers::default());
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.112);
     assert!(consumed);
     assert!(
@@ -631,7 +631,7 @@ fn nested_modal_popover_context_menu_dismiss_in_strict_lifo_order() {
 
     // 第 1 次 Esc：仅关闭最顶层 ContextMenu。
     let (_, consumed) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, false, Modifiers::default());
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.048);
     assert!(consumed);
     assert!(!rt.app().menu.is_open());
@@ -642,7 +642,7 @@ fn nested_modal_popover_context_menu_dismiss_in_strict_lifo_order() {
 
     // 第 2 次 Esc：仅关闭中间层 Popover。
     let (_, consumed) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, false, Modifiers::default());
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.064);
     assert!(consumed);
     assert!(!rt.app().popover_open);
@@ -652,7 +652,7 @@ fn nested_modal_popover_context_menu_dismiss_in_strict_lifo_order() {
 
     // 第 3 次 Esc：关闭底层 Modal，常驻 HUD 保持打开。
     let (_, consumed) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, false, Modifiers::default());
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.080);
     assert!(consumed);
     assert!(!rt.app().modal_open);
@@ -755,7 +755,7 @@ fn address_bar_dropdown_and_breadcrumb_dropdown_dismiss_via_overlay_manager_on_e
         "AddressBar dropdown must be registered in OverlayManager"
     );
     let (_, consumed) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, false, Modifiers::default());
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.016);
     assert!(consumed);
     assert!(!rt.app().bar_state.dropdown_open);
@@ -774,7 +774,7 @@ fn address_bar_dropdown_and_breadcrumb_dropdown_dismiss_via_overlay_manager_on_e
         "AddressBar breadcrumb dropdown must be registered in OverlayManager"
     );
     let (_, consumed) =
-        rt.key_with_repeat_consumed(AppKey::Escape, true, false, Modifiers::default());
+        rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
     let _ = rt.frame(0.048);
     assert!(consumed);
     assert_eq!(rt.app().bar_state.breadcrumb_dropdown_anchor, None);
