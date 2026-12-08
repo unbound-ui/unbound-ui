@@ -440,9 +440,7 @@ impl UpdateCoordinator {
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(mut slot) = guard.active_job.take() else {
-                return None;
-            };
+            let mut slot = guard.active_job.take()?;
             slot.cancel_flag.store(true, Ordering::SeqCst);
             guard.phase = CoordinatorPhase::Cancelled;
             (slot.job_id, slot.on_finalize.take())

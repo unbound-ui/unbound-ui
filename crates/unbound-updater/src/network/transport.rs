@@ -172,30 +172,51 @@ impl MirrorHttpClient {
         for _hop in 0..=max_hops {
             check_cancelled(options.cancel_flag.as_deref())?;
 
+            struct TransportCandidate {
+                target_url: Url,
+                rule_id: Option<String>,
+                mirror_name: Option<String>,
+                bypass_proxy: bool,
+                allow_fallback: bool,
+            }
+
             // 为当前跳构建有序候选队列：[匹配镜像1, 匹配镜像2, ..., 原站]
-            let mut candidates: Vec<(Url, Option<String>, Option<String>, bool, bool)> = Vec::new();
+            let mut candidates: Vec<TransportCandidate> = Vec::new();
             if options.allow_mirror {
                 for cand in build_rewrite_candidates(
                     &self.profile.mirror_rules,
                     &current_origin,
                     &attempted_rule_ids,
                 ) {
-                    candidates.push((
-                        cand.rewritten_url,
-                        Some(cand.rule_id),
-                        Some(cand.rule_name),
-                        cand.bypass_proxy,
-                        cand.fallback_to_origin,
-                    ));
+                    candidates.push(TransportCandidate {
+                        target_url: cand.rewritten_url,
+                        rule_id: Some(cand.rule_id),
+                        mirror_name: Some(cand.rule_name),
+                        bypass_proxy: cand.bypass_proxy,
+                        allow_fallback: cand.fallback_to_origin,
+                    });
                 }
             }
             // 原站兜底候选
-            candidates.push((current_origin.clone(), None, None, false, false));
+            candidates.push(TransportCandidate {
+                target_url: current_origin.clone(),
+                rule_id: None,
+                mirror_name: None,
+                bypass_proxy: false,
+                allow_fallback: false,
+            });
 
             let mut last_err: Option<UpdaterError> = None;
             let mut redirect_next: Option<(Url, Option<String>)> = None;
 
-            for (target_url, rule_id, mirror_name, bypass_proxy, allow_fallback) in candidates {
+            for TransportCandidate {
+                target_url,
+                rule_id,
+                mirror_name,
+                bypass_proxy,
+                allow_fallback,
+            } in candidates
+            {
                 check_cancelled(options.cancel_flag.as_deref())?;
 
                 let is_mirrored = rule_id.is_some();
@@ -703,7 +724,7 @@ mod tests {
 
     #[test]
     fn redirect_loop_is_detected_and_rejected() {
-        let (loop_base, handle) = spawn_loopback_server(2, |_, _| {
+        let (loop_base, handle) = spawn_loopback_server(1, |_, _| {
             String::from(
                 "HTTP/1.1 302 Found\r\nLocation: /self\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             )

@@ -145,6 +145,24 @@ fn sanitize_heading(heading: &str) -> String {
     normalize_whitespace_and_tail(&no_html)
 }
 
+/// 在 Markdown 链接或图片目标中查找与开括号匹配的闭括号位置（支持 URL 内嵌平衡括号）。
+fn find_matching_close_paren(input: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (idx, ch) in input.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                if depth == 0 {
+                    return Some(idx);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// 剥离 Markdown 图片语法 `![alt](url)`。
 fn strip_markdown_images(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -154,7 +172,7 @@ fn strip_markdown_images(input: &str) -> String {
         let after_bang = &rest[start + 2..];
         if let Some(close_bracket) = after_bang.find("](") {
             let after_paren = &after_bang[close_bracket + 2..];
-            if let Some(close_paren) = after_paren.find(')') {
+            if let Some(close_paren) = find_matching_close_paren(after_paren) {
                 rest = &after_paren[close_paren + 1..];
                 continue;
             }
@@ -223,7 +241,7 @@ fn sanitize_markdown_links(input: &str, allowed_release_repo: Option<&str>) -> S
         if let Some(mid) = after_open.find("](") {
             let label = &after_open[..mid];
             let after_mid = &after_open[mid + 2..];
-            if let Some(close_paren) = after_mid.find(')') {
+            if let Some(close_paren) = find_matching_close_paren(after_mid) {
                 let url = &after_mid[..close_paren];
                 let clean_label = label.trim();
                 let label_is_issue_ref = clean_label.starts_with('#')

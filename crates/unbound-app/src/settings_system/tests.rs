@@ -662,8 +662,10 @@ fn network_and_updates_modules_state_reduction_search_and_trimming() {
     assert!(state.updates.release_notes_expanded);
 
     // 单模块重置只影响目标模块。
-    let mut dummy = MirrorRuleView::default();
-    dummy.name = "temp".to_owned();
+    state.network.mirror_rules.push(MirrorRuleView {
+        name: "temp".to_owned(),
+        ..Default::default()
+    });
     apply_event(
         &mut state,
         &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Network)),
