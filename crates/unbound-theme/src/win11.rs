@@ -265,8 +265,8 @@ pub fn light() -> Palette {
         (Token::OUTLINE, c(209, 209, 209, 255)),
         (Token::OUTLINE_STRONG, c(134, 134, 134, 255)),
         (Token::DIVIDER, c(0, 0, 0, light_base_veil(18))),
-        // 浅色 `CardStrokeColorDefault` 在卡片亮面 (251) 上实测描边为 (229,229,229)。
-        (Token::CARD_BORDER, c(0, 0, 0, light_base_veil(23))),
+        // 浅色 `CardStrokeColorDefault` 对齐 Win11 Fluent 2 6% 黑色薄纱，确保浅色卡片边框柔和自然。
+        (Token::CARD_BORDER, c(0, 0, 0, light_base_veil(15))),
         (Token::ERROR, c(196, 43, 28, 255)),
         (Token::ON_ERROR, c(255, 255, 255, 255)),
         (Token::WARNING, c(157, 93, 0, 255)),
@@ -514,6 +514,12 @@ mod tests {
                 && (sel_border.g - sel_border.b).abs() < 1e-4
         );
         assert!((ITEM_SELECTED_CORNER_RADIUS - 4.0).abs() < 1e-4);
+
+        // 浅色卡片边框对齐 Fluent 2 6% 黑色薄纱
+        assert_eq!(
+            light.color(Token::CARD_BORDER),
+            c(0, 0, 0, light_base_veil(15))
+        );
 
         // 浅色模式同样具备非透明有效值
         for tok in [
