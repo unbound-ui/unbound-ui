@@ -126,7 +126,7 @@ impl<A: Application> AppRuntime<A> {
         if effective_state.pressed_hit.is_none() {
             effective_state.pressed_hit = resolve_sub_hit(self.ctx.pressed);
         }
-        Self::track_address_bar_overlay(
+        let active_overlays = Self::track_address_bar_overlay(
             &mut self.address_bar_hover_popovers,
             &mut self.active_address_bars,
             self.ctx.viewport,
@@ -135,6 +135,11 @@ impl<A: Application> AppRuntime<A> {
             &layout,
             &mut effective_state,
         );
+        for (overlay_key, layer_kind) in active_overlays.into_iter().flatten() {
+            self.overlays
+                .register_hub_overlay_with_escape(overlay_key, layer_kind, 0, true);
+            self.frame_address_bar_overlays.insert(overlay_key);
+        }
 
         // 先发射地址栏外框、导航按钮、图标、子热区与无障碍节点，并为下拉 Footer 与二级快捷键浮层接入真实文本塑形（主文本与光标/选区/IME 层仍在独立裁剪作用域内绘制）
         let chrome_out = Self::emit_address_bar_chrome_shaped(

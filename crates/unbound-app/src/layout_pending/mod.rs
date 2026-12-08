@@ -200,6 +200,7 @@ impl<A: Application> AppRuntime<A> {
         let (hidden_node_ids, hidden_node_keys) =
             self.inspector.collect_hidden_subtree(&self.world);
         self.active_address_bars.clear();
+        self.frame_address_bar_overlays.clear();
         self.active_search_boxes.clear();
         let pending = core::mem::take(&mut self.pending);
         let mut active_transform_nodes: Vec<NodeId> = Vec::new();
@@ -352,6 +353,15 @@ impl<A: Application> AppRuntime<A> {
                 self.collector.focus_order.truncate(focus_before);
             }
         }
+        for stale_key in self.registered_address_bar_overlays.drain() {
+            if !self.frame_address_bar_overlays.contains(&stale_key) {
+                self.overlays.unregister_hub_overlay(stale_key);
+            }
+        }
+        core::mem::swap(
+            &mut self.registered_address_bar_overlays,
+            &mut self.frame_address_bar_overlays,
+        );
         self.finalize_title_bar_slot_shields(&pending_slot_shields);
         self.finalize_scroll_areas_and_overlays();
         self.pending = pending;

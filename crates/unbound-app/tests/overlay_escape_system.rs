@@ -1,0 +1,769 @@
+//! 浮层/弹窗/右键菜单 `Escape` 路由优先级与防双层穿透系统性回归测试（Issue #944）。
+//!
+//! 覆盖：
+//! 1. 聚焦 `TextInput` 且上方打开 `ContextMenu` / `Popover` 按 `Esc`：仅关闭顶层浮层并发出
+//!    `OverlayDismissed`，底层输入框不收到 `Key(Escape)` 且保持焦点与文本；
+//! 2. 无焦点时顶层 `ContextMenu` / `Popover` / `drawer_right` / `modal_scrim` 按 `Esc`：
+//!    关闭浮层且 `app.reduce` 不收到穿透的 `Key(Escape)`；
+//! 3. 模态弹窗内打开 `Select` 下拉按 `Esc`：仅关闭 `Select` 下拉并支持再次打开，外层模态保持打开，
+//!    再次按 `Esc` 才关闭外层模态弹窗；
+//! 4. 多层嵌套浮层（`Modal` -> `Popover` -> `ContextMenu`）连续按 `Esc` 严格按 LIFO 逐层关闭，
+//!    且不误关 `Persistent` 常驻浮层；
+//! 5. `AddressBar` 路径历史下拉与面包屑下拉已收编进 `OverlayManager`，按 `Esc` 统一派发
+//!    `OverlayDismissed` 且不穿透 `Key(Escape)`。
+
+use unbound_abi::{Dim, RawNodeDesc};
+use unbound_app::{
+    AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+};
+use unbound_input::{Modifiers, PointerButton};
+use unbound_math::{Rect, Vec2};
+use unbound_widgets::address_bar::{
+    AddressBarDesc, AddressBarState, BreadcrumbDropdownAnchor, BreadcrumbDropdownItem,
+    address_bar_breadcrumb_dropdown_overlay_key, address_bar_dropdown_overlay_key,
+};
+use unbound_widgets::context_menu::ContextClose;
+use unbound_widgets::overlay::OverlayLayerKind;
+use unbound_widgets::{
+    ButtonDesc, ContextMenuState, MenuDesc, MenuItem, PopoverDesc, SelectDesc, TextInputDesc,
+};
+
+#[test]
+fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_leaking_escape() {
+    const ROOT_KEY: u64 = 0x9440_0001;
+    const INPUT_KEY: u64 = 0x9440_0002;
+    const ANCHOR_KEY: u64 = 0x9440_0003;
+    const MENU_KEY: u64 = 0x9440_0004;
+    const POPOVER_KEY: u64 = 0x9440_0005;
+    const POPOVER_BODY_KEY: u64 = 0x9440_0006;
+
+    struct InputUnderOverlayApp {
+        menu: ContextMenuState,
+        popover_open: bool,
+        dismissed: Vec<u64>,
+        escape_keys_seen: usize,
+    }
+
+    impl Application for InputUnderOverlayApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Key {
+                    key: AppKey::Escape,
+                    pressed: true,
+                    ..
+                } => {
+                    self.escape_keys_seen += 1;
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                AppEvent::OverlayDismissed { node } => {
+                    self.dismissed.push(node);
+                    if node == MENU_KEY {
+                        self.menu.close(ContextClose::Escape);
+                        return EventOutcome::new(DirtyFlags::ALL);
+                    }
+                    if node == POPOVER_KEY {
+                        self.popover_open = false;
+                        return EventOutcome::new(DirtyFlags::ALL);
+                    }
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                ROOT_KEY,
+                RawNodeDesc::container()
+                    .column()
+                    .size(800.0, 600.0)
+                    .gap(12.0),
+                |col| {
+                    col.text_input(INPUT_KEY, TextInputDesc::text("").placeholder("Type here"));
+                    col.button(
+                        ANCHOR_KEY,
+                        ButtonDesc::new(Rect::new(20.0, 60.0, 100.0, 32.0), "Anchor"),
+                    );
+                },
+            );
+            if self.menu.is_open() {
+                let menu_desc = MenuDesc::context_menu(
+                    Rect::new(0.0, 0.0, 180.0, 0.0),
+                    vec![MenuItem::action("Copy"), MenuItem::action("Paste")],
+                );
+                ui.context_menu(MENU_KEY, menu_desc, &self.menu);
+            }
+            if self.popover_open {
+                ui.popover(
+                    POPOVER_KEY,
+                    ANCHOR_KEY,
+                    PopoverDesc::new(
+                        Rect::new(20.0, 60.0, 100.0, 32.0),
+                        ui.viewport_rect(),
+                        Vec2::new(180.0, 100.0),
+                    ),
+                    |pop| {
+                        pop.spacer(POPOVER_BODY_KEY);
+                    },
+                );
+            }
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        InputUnderOverlayApp {
+            menu: ContextMenuState::new(),
+            popover_open: false,
+            dismissed: Vec::new(),
+            escape_keys_seen: 0,
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+
+    // 聚焦底层文本输入框并输入内容。
+    rt.focus_node(Some(INPUT_KEY));
+    let _ = rt.text("hello");
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused, Some(INPUT_KEY));
+    assert_eq!(rt.text_input_value(INPUT_KEY).as_deref(), Some("hello"));
+
+    // 1. 底层输入框保持聚焦时打开右键菜单，按 Esc 必须仅关闭菜单，不透传给输入框。
+    rt.application_mut()
+        .menu
+        .open_at(Vec2::new(120.0, 120.0), ANCHOR_KEY, None);
+    rt.invalidate();
+    let _ = rt.frame(0.032);
+    assert!(rt.overlays().stack().contains(MENU_KEY));
+    assert_eq!(rt.context().focused, Some(INPUT_KEY));
+
+    let (_, consumed) = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.048);
+    assert!(consumed, "Escape must be consumed by top ContextMenu");
+    assert!(
+        !rt.app().menu.is_open(),
+        "ContextMenu must close on Escape even when underlying TextInput is focused"
+    );
+    assert_eq!(rt.app().dismissed, vec![MENU_KEY]);
+    assert_eq!(
+        rt.app().escape_keys_seen,
+        0,
+        "Escape must not leak to app.reduce or focused TextInput"
+    );
+    assert_eq!(
+        rt.context().focused,
+        Some(INPUT_KEY),
+        "underlying TextInput must retain focus after dismissing ContextMenu"
+    );
+    assert_eq!(
+        rt.text_input_value(INPUT_KEY).as_deref(),
+        Some("hello"),
+        "underlying TextInput text must remain intact"
+    );
+
+    // 2. 底层输入框保持聚焦时打开 Popover，按 Esc 必须仅关闭 Popover，不透传给输入框。
+    rt.application_mut().popover_open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.064);
+    assert!(rt.overlays().stack().contains(POPOVER_KEY));
+    assert_eq!(rt.context().focused, Some(INPUT_KEY));
+
+    let (_, consumed) = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.080);
+    assert!(consumed, "Escape must be consumed by top Popover");
+    assert!(
+        !rt.app().popover_open,
+        "Popover must close on Escape even when underlying TextInput is focused"
+    );
+    assert_eq!(rt.app().dismissed, vec![MENU_KEY, POPOVER_KEY]);
+    assert_eq!(
+        rt.app().escape_keys_seen,
+        0,
+        "Escape must not leak to app.reduce after dismissing Popover"
+    );
+    assert_eq!(rt.context().focused, Some(INPUT_KEY));
+    assert_eq!(rt.text_input_value(INPUT_KEY).as_deref(), Some("hello"));
+}
+
+#[test]
+fn unfocused_overlays_close_on_escape_without_leaking_key_to_app_reduce() {
+    const ANCHOR_KEY: u64 = 0x9441_0001;
+    const MENU_KEY: u64 = 0x9441_0002;
+    const POPOVER_KEY: u64 = 0x9441_0003;
+    const POPOVER_BODY_KEY: u64 = 0x9441_0004;
+    const DRAWER_SCRIM_KEY: u64 = 0x9441_0005;
+    const DRAWER_PANEL_KEY: u64 = 0x9441_0006;
+    const DRAWER_BODY_KEY: u64 = 0x9441_0007;
+    const MODAL_SCRIM_KEY: u64 = 0x9441_0008;
+    const MODAL_DLG_KEY: u64 = 0x9441_0009;
+    const MODAL_BODY_KEY: u64 = 0x9441_000A;
+
+    struct UnfocusedOverlayApp {
+        menu: ContextMenuState,
+        popover_open: bool,
+        drawer_right_open: bool,
+        modal_scrim_open: bool,
+        dismissed: Vec<u64>,
+        escape_keys_seen: usize,
+    }
+
+    impl Application for UnfocusedOverlayApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Key {
+                    key: AppKey::Escape,
+                    pressed: true,
+                    ..
+                } => {
+                    self.escape_keys_seen += 1;
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                AppEvent::OverlayDismissed { node } => {
+                    self.dismissed.push(node);
+                    if node == MENU_KEY {
+                        self.menu.close(ContextClose::Escape);
+                    } else if node == POPOVER_KEY {
+                        self.popover_open = false;
+                    } else if node == DRAWER_SCRIM_KEY {
+                        self.drawer_right_open = false;
+                    } else if node == MODAL_SCRIM_KEY {
+                        self.modal_scrim_open = false;
+                    }
+                    EventOutcome::new(DirtyFlags::ALL)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.button(
+                ANCHOR_KEY,
+                ButtonDesc::new(Rect::new(20.0, 20.0, 100.0, 32.0), "Anchor"),
+            );
+            if self.menu.is_open() {
+                let menu_desc = MenuDesc::context_menu(
+                    Rect::new(0.0, 0.0, 160.0, 0.0),
+                    vec![MenuItem::action("Inspect")],
+                );
+                ui.context_menu(MENU_KEY, menu_desc, &self.menu);
+            }
+            if self.popover_open {
+                ui.popover(
+                    POPOVER_KEY,
+                    ANCHOR_KEY,
+                    PopoverDesc::new(
+                        Rect::new(20.0, 20.0, 100.0, 32.0),
+                        ui.viewport_rect(),
+                        Vec2::new(160.0, 80.0),
+                    ),
+                    |pop| {
+                        pop.spacer(POPOVER_BODY_KEY);
+                    },
+                );
+            }
+            if self.drawer_right_open {
+                ui.drawer_right(DRAWER_SCRIM_KEY, DRAWER_PANEL_KEY, 320.0, |drawer| {
+                    drawer.spacer(DRAWER_BODY_KEY);
+                });
+            }
+            if self.modal_scrim_open {
+                ui.modal_scrim(MODAL_SCRIM_KEY, MODAL_DLG_KEY, 360.0, 220.0, |dlg| {
+                    dlg.spacer(MODAL_BODY_KEY);
+                });
+            }
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        UnfocusedOverlayApp {
+            menu: ContextMenuState::new(),
+            popover_open: false,
+            drawer_right_open: false,
+            modal_scrim_open: false,
+            dismissed: Vec::new(),
+            escape_keys_seen: 0,
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+    assert_eq!(rt.context().focused, None);
+
+    // 1. 无焦点 ContextMenu。
+    rt.application_mut()
+        .menu
+        .open_at(Vec2::new(80.0, 80.0), ANCHOR_KEY, None);
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    let (_, consumed) = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.032);
+    assert!(consumed);
+    assert!(!rt.app().menu.is_open());
+    assert_eq!(rt.app().dismissed, vec![MENU_KEY]);
+    assert_eq!(
+        rt.app().escape_keys_seen,
+        0,
+        "unfocused ContextMenu Escape must not leak to app.reduce"
+    );
+
+    // 2. 无焦点 Popover。
+    rt.application_mut().popover_open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.048);
+    let (_, consumed) = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.064);
+    assert!(consumed);
+    assert!(!rt.app().popover_open);
+    assert_eq!(rt.app().dismissed, vec![MENU_KEY, POPOVER_KEY]);
+    assert_eq!(
+        rt.app().escape_keys_seen,
+        0,
+        "unfocused Popover Escape must not leak to app.reduce"
+    );
+
+    // 3. 无焦点 drawer_right。
+    rt.application_mut().drawer_right_open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.080);
+    assert!(rt.overlays().stack().contains(DRAWER_SCRIM_KEY));
+    let (_, consumed) = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.096);
+    assert!(consumed);
+    assert!(!rt.app().drawer_right_open);
+    assert_eq!(
+        rt.app().dismissed,
+        vec![MENU_KEY, POPOVER_KEY, DRAWER_SCRIM_KEY]
+    );
+    assert_eq!(
+        rt.app().escape_keys_seen,
+        0,
+        "unfocused drawer_right Escape must not leak to app.reduce"
+    );
+
+    // 4. 无焦点 modal_scrim。
+    rt.application_mut().modal_scrim_open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.112);
+    assert!(rt.overlays().stack().contains(MODAL_SCRIM_KEY));
+    let (_, consumed) = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.128);
+    assert!(consumed);
+    assert!(!rt.app().modal_scrim_open);
+    assert_eq!(
+        rt.app().dismissed,
+        vec![MENU_KEY, POPOVER_KEY, DRAWER_SCRIM_KEY, MODAL_SCRIM_KEY]
+    );
+    assert_eq!(
+        rt.app().escape_keys_seen,
+        0,
+        "unfocused modal_scrim Escape must not leak to app.reduce"
+    );
+}
+
+#[test]
+fn select_popup_inside_modal_closes_before_modal_and_can_reopen() {
+    const MODAL_SCRIM_KEY: u64 = 0x9442_0001;
+    const MODAL_DLG_KEY: u64 = 0x9442_0002;
+    const SELECT_KEY: u64 = 0x9442_0003;
+
+    struct ModalSelectApp {
+        modal_open: bool,
+        dismissed: Vec<u64>,
+        escape_keys_seen: usize,
+    }
+
+    impl Application for ModalSelectApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Key {
+                    key: AppKey::Escape,
+                    pressed: true,
+                    ..
+                } => {
+                    self.escape_keys_seen += 1;
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                AppEvent::OverlayDismissed { node } => {
+                    self.dismissed.push(node);
+                    if node == MODAL_SCRIM_KEY {
+                        self.modal_open = false;
+                        return EventOutcome::new(DirtyFlags::ALL);
+                    }
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            if self.modal_open {
+                ui.modal_scrim(MODAL_SCRIM_KEY, MODAL_DLG_KEY, 360.0, 240.0, |dlg| {
+                    let desc = SelectDesc::new(
+                        Rect::new(0.0, 0.0, 200.0, 32.0),
+                        vec!["Alpha".into(), "Beta".into(), "Gamma".into()],
+                    )
+                    .selected(0);
+                    dlg.select(SELECT_KEY, desc);
+                });
+            }
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        ModalSelectApp {
+            modal_open: true,
+            dismissed: Vec::new(),
+            escape_keys_seen: 0,
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+    assert!(rt.overlays().stack().contains(MODAL_SCRIM_KEY));
+
+    // 1. 点击模态弹窗内的 Select 触发器展开下拉弹层。
+    let trigger_rect = rt
+        .widget_rect(SELECT_KEY)
+        .expect("select trigger must be mounted inside modal");
+    let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.032);
+    assert!(rt.context().select_is_open(SELECT_KEY));
+
+    // 2. 第一次按 Esc：仅关闭 Select 下拉，外层模态弹窗保持打开且不透传 Key(Escape)。
+    let (_, consumed) = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.048);
+    assert!(consumed);
+    assert!(
+        !rt.context().select_is_open(SELECT_KEY),
+        "first Escape must close Select popup"
+    );
+    assert!(
+        rt.app().modal_open && rt.overlays().stack().contains(MODAL_SCRIM_KEY),
+        "outer modal must stay open after closing Select popup"
+    );
+    assert_eq!(rt.app().escape_keys_seen, 0);
+
+    // 3. 验证 Select 弹层关闭彻底且可正常再次打开，再按 Esc 依然只关闭 Select。
+    let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.064);
+    let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.080);
+    assert!(
+        rt.context().select_is_open(SELECT_KEY),
+        "Select popup must be able to reopen after Escape dismiss"
+    );
+
+    let (_, consumed) = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.096);
+    assert!(consumed);
+    assert!(!rt.context().select_is_open(SELECT_KEY));
+    assert!(rt.app().modal_open);
+
+    // 4. 再按一次 Esc：此时无 Select 弹层，应关闭外层模态弹窗。
+    let (_, consumed) = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.112);
+    assert!(consumed);
+    assert!(
+        !rt.app().modal_open,
+        "second Escape must dismiss outer modal"
+    );
+    assert!(
+        rt.app().dismissed.contains(&MODAL_SCRIM_KEY),
+        "OverlayDismissed must be delivered for outer modal"
+    );
+    assert_eq!(rt.app().escape_keys_seen, 0);
+}
+
+#[test]
+fn nested_modal_popover_context_menu_dismiss_in_strict_lifo_order() {
+    const MODAL_SCRIM_KEY: u64 = 0x9443_0001;
+    const MODAL_DLG_KEY: u64 = 0x9443_0002;
+    const MODAL_ANCHOR_KEY: u64 = 0x9443_0003;
+    const POPOVER_KEY: u64 = 0x9443_0004;
+    const POPOVER_ANCHOR_KEY: u64 = 0x9443_0005;
+    const MENU_KEY: u64 = 0x9443_0006;
+    const PERSISTENT_HUD_KEY: u64 = 0x9443_0007;
+
+    struct NestedOverlayApp {
+        modal_open: bool,
+        popover_open: bool,
+        menu: ContextMenuState,
+        dismissed: Vec<u64>,
+        escape_keys_seen: usize,
+    }
+
+    impl Application for NestedOverlayApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Key {
+                    key: AppKey::Escape,
+                    pressed: true,
+                    ..
+                } => {
+                    self.escape_keys_seen += 1;
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                AppEvent::OverlayDismissed { node } => {
+                    self.dismissed.push(node);
+                    if node == MENU_KEY {
+                        self.menu.close(ContextClose::Escape);
+                    } else if node == POPOVER_KEY {
+                        self.popover_open = false;
+                    } else if node == MODAL_SCRIM_KEY {
+                        self.modal_open = false;
+                    }
+                    EventOutcome::new(DirtyFlags::ALL)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            if self.modal_open {
+                ui.modal_scrim(MODAL_SCRIM_KEY, MODAL_DLG_KEY, 400.0, 280.0, |dlg| {
+                    dlg.button(
+                        MODAL_ANCHOR_KEY,
+                        ButtonDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0), "Open Popover"),
+                    );
+                });
+            }
+            if self.popover_open {
+                ui.popover(
+                    POPOVER_KEY,
+                    MODAL_ANCHOR_KEY,
+                    PopoverDesc::new(
+                        Rect::new(220.0, 180.0, 120.0, 32.0),
+                        ui.viewport_rect(),
+                        Vec2::new(180.0, 100.0),
+                    ),
+                    |pop| {
+                        pop.button(
+                            POPOVER_ANCHOR_KEY,
+                            ButtonDesc::new(Rect::new(0.0, 0.0, 120.0, 28.0), "Menu Trigger"),
+                        );
+                    },
+                );
+            }
+            if self.menu.is_open() {
+                let menu_desc = MenuDesc::context_menu(
+                    Rect::new(0.0, 0.0, 160.0, 0.0),
+                    vec![MenuItem::action("Rename"), MenuItem::action("Delete")],
+                );
+                ui.context_menu(MENU_KEY, menu_desc, &self.menu);
+            }
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        NestedOverlayApp {
+            modal_open: true,
+            popover_open: false,
+            menu: ContextMenuState::new(),
+            dismissed: Vec::new(),
+            escape_keys_seen: 0,
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    // 注册一个常驻浮层，验证不会干扰临时浮层的 LIFO 退栈且自身不被误关。
+    rt.overlays_mut()
+        .register_hub_overlay(PERSISTENT_HUD_KEY, OverlayLayerKind::Persistent);
+    let _ = rt.frame(0.0);
+    assert!(rt.overlays().stack().contains(MODAL_SCRIM_KEY));
+
+    // 逐层打开 Popover -> ContextMenu。
+    rt.application_mut().popover_open = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert!(rt.overlays().stack().contains(POPOVER_KEY));
+
+    rt.application_mut()
+        .menu
+        .open_at(Vec2::new(280.0, 220.0), POPOVER_ANCHOR_KEY, None);
+    rt.invalidate();
+    let _ = rt.frame(0.032);
+    assert!(rt.overlays().stack().contains(MENU_KEY));
+
+    // 第 1 次 Esc：仅关闭最顶层 ContextMenu。
+    let (_, consumed) = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.048);
+    assert!(consumed);
+    assert!(!rt.app().menu.is_open());
+    assert!(rt.app().popover_open);
+    assert!(rt.app().modal_open);
+    assert_eq!(rt.app().dismissed, vec![MENU_KEY]);
+    assert_eq!(rt.app().escape_keys_seen, 0);
+
+    // 第 2 次 Esc：仅关闭中间层 Popover。
+    let (_, consumed) = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.064);
+    assert!(consumed);
+    assert!(!rt.app().popover_open);
+    assert!(rt.app().modal_open);
+    assert_eq!(rt.app().dismissed, vec![MENU_KEY, POPOVER_KEY]);
+    assert_eq!(rt.app().escape_keys_seen, 0);
+
+    // 第 3 次 Esc：关闭底层 Modal，常驻 HUD 保持打开。
+    let (_, consumed) = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.080);
+    assert!(consumed);
+    assert!(!rt.app().modal_open);
+    assert!(rt.overlays().hub().contains(PERSISTENT_HUD_KEY));
+    assert_eq!(
+        rt.app().dismissed,
+        vec![MENU_KEY, POPOVER_KEY, MODAL_SCRIM_KEY]
+    );
+    assert_eq!(rt.app().escape_keys_seen, 0);
+
+    // 第 4 次 Esc：所有临时浮层均已关闭，按键正常到达 app.reduce。
+    let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+    assert_eq!(rt.app().escape_keys_seen, 1);
+    assert!(rt.overlays().hub().contains(PERSISTENT_HUD_KEY));
+}
+
+#[test]
+fn address_bar_dropdown_and_breadcrumb_dropdown_dismiss_via_overlay_manager_on_escape() {
+    const ROOT_KEY: u64 = 0x9444_0001;
+    const BAR_KEY: u64 = 0x9444_0002;
+
+    struct AddressBarEscapeApp {
+        bar_state: AddressBarState,
+        dismissed: Vec<u64>,
+        escape_keys_seen: usize,
+    }
+
+    impl Application for AddressBarEscapeApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Key {
+                    key: AppKey::Escape,
+                    pressed: true,
+                    ..
+                } => {
+                    self.escape_keys_seen += 1;
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                AppEvent::OverlayDismissed { node } => {
+                    self.dismissed.push(node);
+                    if node == address_bar_dropdown_overlay_key(BAR_KEY) {
+                        self.bar_state.dropdown_open = false;
+                        return EventOutcome::new(DirtyFlags::ALL);
+                    }
+                    if node == address_bar_breadcrumb_dropdown_overlay_key(BAR_KEY) {
+                        self.bar_state.breadcrumb_dropdown_anchor = None;
+                        return EventOutcome::new(DirtyFlags::ALL);
+                    }
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            let root_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(640.0))
+                .height(Dim::px(420.0));
+            ui.container(ROOT_KEY, root_desc, |col| {
+                let desc = AddressBarDesc::new(
+                    Rect::new(8.0, 8.0, 624.0, 32.0),
+                    vec!["Root".into(), "Projects".into()],
+                )
+                .with_history_paths(vec!["/Root/Projects".into(), "/Root/Docs".into()])
+                .with_breadcrumb_dropdown_items(vec![
+                    BreadcrumbDropdownItem::new("Root", "/Root"),
+                    BreadcrumbDropdownItem::new("Projects", "/Root/Projects"),
+                ]);
+                col.address_bar(BAR_KEY, desc, &self.bar_state);
+            });
+        }
+    }
+
+    let mut bar_state = AddressBarState::new();
+    bar_state.dropdown_open = true;
+    let mut rt = AppRuntime::new(
+        AddressBarEscapeApp {
+            bar_state,
+            dismissed: Vec::new(),
+            escape_keys_seen: 0,
+        },
+        Vec2::new(640.0, 420.0),
+    );
+    let _ = rt.frame(0.0);
+
+    // 1. 路径历史下拉应自动登记进 OverlayManager，按 Esc 派发 OverlayDismissed 且不穿透 Key(Escape)。
+    let dropdown_key = address_bar_dropdown_overlay_key(BAR_KEY);
+    assert!(
+        rt.overlays().hub().contains(dropdown_key),
+        "AddressBar dropdown must be registered in OverlayManager"
+    );
+    let (_, consumed) = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.016);
+    assert!(consumed);
+    assert!(!rt.app().bar_state.dropdown_open);
+    assert!(!rt.overlays().hub().contains(dropdown_key));
+    assert_eq!(rt.app().dismissed, vec![dropdown_key]);
+    assert_eq!(rt.app().escape_keys_seen, 0);
+
+    // 2. 面包屑下拉同样应自动登记进 OverlayManager，按 Esc 派发 OverlayDismissed 且不穿透 Key(Escape)。
+    rt.application_mut().bar_state.breadcrumb_dropdown_anchor =
+        Some(BreadcrumbDropdownAnchor::Root);
+    rt.invalidate();
+    let _ = rt.frame(0.032);
+    let breadcrumb_key = address_bar_breadcrumb_dropdown_overlay_key(BAR_KEY);
+    assert!(
+        rt.overlays().hub().contains(breadcrumb_key),
+        "AddressBar breadcrumb dropdown must be registered in OverlayManager"
+    );
+    let (_, consumed) = rt.key(AppKey::Escape, true, Modifiers::default());
+    let _ = rt.frame(0.048);
+    assert!(consumed);
+    assert_eq!(rt.app().bar_state.breadcrumb_dropdown_anchor, None);
+    assert!(!rt.overlays().hub().contains(breadcrumb_key));
+    assert_eq!(rt.app().dismissed, vec![dropdown_key, breadcrumb_key]);
+    assert_eq!(rt.app().escape_keys_seen, 0);
+}
