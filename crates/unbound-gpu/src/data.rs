@@ -248,6 +248,41 @@ impl GpuPrimitiveInstance {
         BlendMode::from_u8(((self.prim_type_and_flags >> 8) & 0xff) as u8)
     }
 
+    /// 判断图元是否为使用指定非空主题色令牌的可见实心填充图元。
+    ///
+    /// 排除 `Token::NONE`、`opacity == 0` 的不可见图元、直接 RGBA / 渐变 / 棋盘格填充，
+    /// 以及非实心填充类型（如 `PrimType::Stroke` 焦点环、`Shadow`、`Image`、`Glyph`、
+    /// `GlyphColor`、`ProceduralGrid`），避免测试仅凭 `p.size == rect` 误命中 `focus_ring`
+    /// 等描边或透明图元。
+    #[inline]
+    #[must_use]
+    pub const fn is_filled_with(&self, token: unbound_theme::Token) -> bool {
+        if token.raw() == unbound_theme::Token::NONE.raw() {
+            return false;
+        }
+        if (self.z_and_opacity & 0xffff) == 0 {
+            return false;
+        }
+        let flags = (self.prim_type_and_flags >> 16) as u16;
+        let non_token_fill_mask = PrimFlags::DIRECT_RGBA_FILL.bits()
+            | PrimFlags::GRADIENT_LINEAR.bits()
+            | PrimFlags::GRADIENT_RADIAL.bits()
+            | PrimFlags::CHECKERBOARD.bits();
+        if (flags & non_token_fill_mask) != 0 {
+            return false;
+        }
+        let is_solid_prim = matches!(
+            self.prim_type(),
+            PrimType::RoundedRect
+                | PrimType::Curve
+                | PrimType::Line
+                | PrimType::Triangle
+                | PrimType::Arc
+                | PrimType::ConcaveCorner
+        );
+        is_solid_prim && self.fill_token_or_uv == token.raw() as u32
+    }
+
     /// `[16 位深度 | 16 位不透明度]`。
     #[must_use]
     pub const fn pack_z_opacity(depth: u16, opacity: f32) -> u32 {
@@ -1787,5 +1822,121 @@ mod tests {
         assert_eq!(tri.flags, TRIANGLE_EDGE_AA_0 | TRIANGLE_EDGE_AA_2);
         assert_eq!(size_of::<GpuPrimitiveInstance>(), 64);
         assert_eq!(size_of::<GpuPayload>(), 48);
+    }
+
+    #[test]
+    fn is_filled_with_distinguishes_solid_token_fills_from_strokes_and_invisible_prims() {
+        use unbound_theme::Token;
+
+        let make_prim =
+            |kind: PrimType, fill: Token, border: Token, flags: PrimFlags, opacity: f32| {
+            GpuPrimitiveInstance {
+                size: [120.0, 32.0],
+                fill_token_or_uv: u32::from(fill.raw()),
+                border_token_or_tex: u32::from(border.raw()),
+                prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                    kind,
+                    BlendMode::Normal,
+                    flags.bits(),
+                ),
+                z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(10, opacity),
+                ..GpuPrimitiveInstance::default()
+            }
+        };
+
+        // 正常实心圆角矩形与其它实心图元应命中对应令牌，且不命中其他令牌或 Token::NONE。
+        let solid = make_prim(
+            PrimType::RoundedRect,
+            Token::ACCENT,
+            Token::NONE,
+            PrimFlags::EMPTY,
+            1.0,
+        );
+        assert!(solid.is_filled_with(Token::ACCENT));
+        assert!(!solid.is_filled_with(Token::SURFACE));
+        assert!(!solid.is_filled_with(Token::NONE));
+
+        for solid_kind in [
+            PrimType::Curve,
+            PrimType::Line,
+            PrimType::Triangle,
+            PrimType::Arc,
+            PrimType::ConcaveCorner,
+        ] {
+            let p = make_prim(
+                solid_kind,
+                Token::ACCENT,
+                Token::NONE,
+                PrimFlags::EMPTY,
+                1.0,
+            );
+            assert!(p.is_filled_with(Token::ACCENT));
+        }
+
+        // 焦点环（PrimType::Stroke + Token::NONE 填充）绝不能误命中。
+        let focus_ring = make_prim(
+            PrimType::Stroke,
+            Token::NONE,
+            Token::ACCENT,
+            PrimFlags::EMPTY,
+            1.0,
+        );
+        assert!(!focus_ring.is_filled_with(Token::ACCENT));
+        assert!(!focus_ring.is_filled_with(Token::NONE));
+
+        // 即便 Stroke 携带非零 fill 字段，也不应被视为实心填充。
+        let stroke_with_fill = make_prim(
+            PrimType::Stroke,
+            Token::ACCENT,
+            Token::ACCENT,
+            PrimFlags::EMPTY,
+            1.0,
+        );
+        assert!(!stroke_with_fill.is_filled_with(Token::ACCENT));
+
+        // 不可见（opacity == 0）图元不应命中。
+        let hidden = make_prim(
+            PrimType::RoundedRect,
+            Token::ACCENT,
+            Token::NONE,
+            PrimFlags::EMPTY,
+            0.0,
+        );
+        assert!(!hidden.is_filled_with(Token::ACCENT));
+
+        // 非实心图元类型不应命中。
+        for non_solid in [
+            PrimType::Shadow,
+            PrimType::Image,
+            PrimType::Glyph,
+            PrimType::GlyphColor,
+            PrimType::ProceduralGrid,
+        ] {
+            let p = make_prim(
+                non_solid,
+                Token::ACCENT,
+                Token::NONE,
+                PrimFlags::EMPTY,
+                1.0,
+            );
+            assert!(!p.is_filled_with(Token::ACCENT));
+        }
+
+        // Direct RGBA / 渐变 / 棋盘格等非令牌填充标志不应命中。
+        for flag in [
+            PrimFlags::DIRECT_RGBA_FILL,
+            PrimFlags::GRADIENT_LINEAR,
+            PrimFlags::GRADIENT_RADIAL,
+            PrimFlags::CHECKERBOARD,
+        ] {
+            let p = make_prim(
+                PrimType::RoundedRect,
+                Token::ACCENT,
+                Token::NONE,
+                flag,
+                1.0,
+            );
+            assert!(!p.is_filled_with(Token::ACCENT));
+        }
     }
 }

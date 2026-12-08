@@ -1218,7 +1218,12 @@ impl UiWidget for SliderDesc {
         self.value
     }
 
-    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let label_w = if self.label.is_empty() {
+            0.0
+        } else {
+            text_ctx.measure_line(&self.label, 12.0, 400).x
+        };
         match self.orientation {
             Orientation::Horizontal => {
                 // 无标签滑块与按钮、输入框共享 32px 标准交互行高；
@@ -1229,14 +1234,15 @@ impl UiWidget for SliderDesc {
                     crate::slider::SLIDER_LABELED_HEIGHT
                 };
                 Vec2::new(
-                    self.rect.width().max(160.0),
+                    self.rect.width().max(160.0).max(label_w),
                     self.rect.height().max(min_height),
                 )
             }
             Orientation::Vertical => {
                 // 垂直滑块返回窄高固有尺寸；非空标签时额外在顶部叠加标签区高度。
-                let min_width =
-                    unbound_theme::typography::geometry::INPUT_HEIGHT.max(self.thumb_size);
+                let min_width = unbound_theme::typography::geometry::INPUT_HEIGHT
+                    .max(self.thumb_size)
+                    .max(label_w);
                 let min_height = if self.label.is_empty() {
                     160.0
                 } else {
@@ -1821,12 +1827,21 @@ impl UiWidget for BadgeDesc {
 impl UiWidget for DividerDesc {
     type State = ();
 
-    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         match self.orientation {
-            DividerOrientation::Horizontal => Vec2::new(
-                self.rect.width().max(64.0),
-                self.rect.height().max(self.thickness.max(1.0)),
-            ),
+            DividerOrientation::Horizontal => {
+                let (min_w, min_h) = match self.label.as_deref().filter(|s| !s.is_empty()) {
+                    Some(lbl) => {
+                        let m = text_ctx.measure_line(lbl, 12.0, 400);
+                        (
+                            (m.x + self.label_gap * 2.0 + 32.0).max(64.0),
+                            m.y.max(16.0).max(self.thickness.max(1.0)),
+                        )
+                    }
+                    None => (64.0, self.thickness.max(1.0)),
+                };
+                Vec2::new(self.rect.width().max(min_w), self.rect.height().max(min_h))
+            }
             DividerOrientation::Vertical => Vec2::new(
                 self.rect.width().max(self.thickness.max(1.0)),
                 self.rect.height().max(24.0),
