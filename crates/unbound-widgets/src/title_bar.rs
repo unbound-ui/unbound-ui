@@ -1503,6 +1503,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: rect.center(),
                 click_count: 1,
+                shift: false,
             }
         ));
         // 释放不得吞掉，`Router` 合成的 `Click` 还要继续冒泡给应用层做拦截判定。

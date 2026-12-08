@@ -1094,7 +1094,9 @@ impl UiWidget for SplitPane {
         let mut committed: Option<f32> = None;
 
         match event {
-            WidgetInputEvent::PointerDown { pos, click_count } => {
+            WidgetInputEvent::PointerDown {
+                pos, click_count, ..
+            } => {
                 // 直接以当前帧布局容器 `rect` 与当前生效比例计算分隔条位置，
                 // 避免 `view()` 阶段采集的上一帧 `gutter_rect` 在比例刚变更后滞后一帧导致连续拖动未命中。
                 let base_gutter = state.layout(&desc).gutter;
@@ -1439,6 +1441,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: Vec2::new(500.0, 100.0),
                 click_count: 1,
+                shift: false,
             },
         );
         assert!(state.dragging);
@@ -1489,6 +1492,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: Vec2::new(gutter_x, 20.0),
                 click_count: 1,
+                shift: false,
             },
         );
         assert!(!state.dragging);
@@ -1500,6 +1504,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: Vec2::new(gutter_x, 200.0),
                 click_count: 1,
+                shift: false,
             },
         );
         assert!(state.dragging);
@@ -1538,6 +1543,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: Vec2::new(new_gutter_x, 200.0),
                 click_count: 2,
+                shift: false,
             },
         );
         assert!(!state.dragging);

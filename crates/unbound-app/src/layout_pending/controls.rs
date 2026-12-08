@@ -121,14 +121,22 @@ impl<A: Application> AppRuntime<A> {
                         .wrapping_add(s.cursor_col)
                 });
                 let text_len = ed_state.map_or(0, |s| s.source.len());
+                let selection_is_some = ed_state.map_or(
+                    ed_desc.selection_range.is_some() || ed_desc.selection.is_some(),
+                    |s| s.selection.is_some(),
+                );
+                let preedit_is_some =
+                    ed_state.map_or(ed_desc.ime_preedit.is_some(), |s| s.ime_preedit.is_some());
+                let read_only =
+                    ed_state.map_or(ed_desc.read_only, |s| s.read_only || ed_desc.read_only);
                 return caret_blink.report_active(
                     CaretBlinkSnapshot {
                         target: node_key,
                         cursor: cursor_key,
-                        selection_is_some: ed_desc.selection.is_some(),
+                        selection_is_some,
                         text_len,
-                        preedit_is_some: false,
-                        editable: !ed_desc.read_only && !control.disabled,
+                        preedit_is_some,
+                        editable: !read_only && !control.disabled,
                     },
                     window_focused,
                     now_ms,

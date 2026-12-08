@@ -807,6 +807,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: d.icon_rect().center(),
                 click_count: 1,
+                shift: false,
             },
         );
         assert!(opened);
@@ -827,6 +828,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: cal_desc.next_rect().center(),
                 click_count: 1,
+                shift: false,
             },
         );
         assert!(paged);
@@ -845,6 +847,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: cal_desc.next_rect().center(),
                 click_count: 1,
+                shift: false,
             },
         );
         assert!(paged_again);
@@ -864,6 +867,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: cal_desc.header_title_rect().center(),
                 click_count: 1,
+                shift: false,
             },
         );
         assert!(drilled);

@@ -252,6 +252,7 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
         &WidgetInputEvent::PointerDown {
             pos: trigger.center(),
             click_count: 1,
+            shift: false,
         },
     );
     assert!(toggled);

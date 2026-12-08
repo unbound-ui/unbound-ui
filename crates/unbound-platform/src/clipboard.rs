@@ -487,6 +487,52 @@ impl SystemClipboard {
     }
 }
 
+/// 按 UTF-8 字节上限无分配校验并解码 UTF-16 剪贴板切片。
+///
+/// 行为契约：
+/// - 遇到首个 `0`（NUL 终止符）即截断；空切片返回 `Ok(None)`；
+/// - 若码元数 `len > max_bytes`，由于每个 UTF-16 码元至少对应 1 个 UTF-8 字节，
+///   零分配快速拦截并返回 [`ClipboardError::TooLarge`]；
+/// - 第一遍使用 [`char::decode_utf16`] 零分配精确累计 UTF-8 字节数（孤立代理项按
+///   [`char::REPLACEMENT_CHARACTER`] 计 3 字节），超出 `max_bytes` 立即返回 `TooLarge`；
+/// - 校验通过后按精确字节容量一次性分配 `String` 并完成解码。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn decode_utf16_with_utf8_limit(
+    raw_units: &[u16],
+    max_bytes: usize,
+) -> Result<Option<String>, ClipboardError> {
+    let nul_pos = raw_units
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(raw_units.len());
+    let units = &raw_units[..nul_pos];
+    if units.is_empty() {
+        return Ok(None);
+    }
+    if units.len() > max_bytes {
+        return Err(ClipboardError::TooLarge {
+            bytes: units.len(),
+            limit: max_bytes,
+        });
+    }
+    let mut utf8_bytes = 0usize;
+    for decoded in char::decode_utf16(units.iter().copied()) {
+        let ch = decoded.unwrap_or(char::REPLACEMENT_CHARACTER);
+        utf8_bytes = utf8_bytes.saturating_add(ch.len_utf8());
+        if utf8_bytes > max_bytes {
+            return Err(ClipboardError::TooLarge {
+                bytes: utf8_bytes,
+                limit: max_bytes,
+            });
+        }
+    }
+    let mut out = String::with_capacity(utf8_bytes);
+    for decoded in char::decode_utf16(units.iter().copied()) {
+        out.push(decoded.unwrap_or(char::REPLACEMENT_CHARACTER));
+    }
+    Ok(Some(out))
+}
+
 #[cfg(windows)]
 mod win32 {
     //! 基于官方 `windows = "0.62.2"` crate 的 Win32 剪贴板实现。
@@ -548,29 +594,16 @@ mod win32 {
                 let _ = CloseClipboard();
                 return Err(super::ClipboardError::Os);
             }
+            let scan_limit = max_units.min(max_bytes.saturating_add(1));
             let mut units = 0usize;
-            while units < max_units && *pointer.add(units) != 0 {
+            while units < scan_limit && *pointer.add(units) != 0 {
                 units += 1;
             }
-            // 每个 UTF-16 码元最多需要 4 个 UTF-8 字节；在解码前按最坏情况检查，
-            // 从而在不分配内存的情况下拒绝超大粘贴。
-            if units.saturating_mul(4) > max_bytes {
-                let _ = GlobalUnlock(hglobal);
-                let _ = CloseClipboard();
-                return Err(super::ClipboardError::TooLarge {
-                    bytes: units.saturating_mul(4),
-                    limit: max_bytes,
-                });
-            }
             let slice = core::slice::from_raw_parts(pointer, units);
-            let text = String::from_utf16_lossy(slice);
+            let decoded = super::decode_utf16_with_utf8_limit(slice, max_bytes);
             let _ = GlobalUnlock(hglobal);
             let _ = CloseClipboard();
-            if text.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(text))
-            }
+            decoded
         }
     }
 
@@ -907,19 +940,20 @@ mod win32 {
 
 impl ClipboardProvider for SystemClipboard {
     fn read_text(&mut self) -> Result<Option<String>, ClipboardError> {
+        let limit = self.effective_limit();
         #[cfg(windows)]
         {
-            win32::read(self.max_bytes)
+            win32::read(limit)
         }
         #[cfg(not(windows))]
         {
             let Some(text) = crate::wayland_logic::read_wayland_clipboard_text() else {
                 return Ok(None);
             };
-            if text.len() > self.max_bytes {
+            if text.len() > limit {
                 return Err(ClipboardError::TooLarge {
                     bytes: text.len(),
-                    limit: self.max_bytes,
+                    limit,
                 });
             }
             Ok(Some(text))
@@ -927,16 +961,17 @@ impl ClipboardProvider for SystemClipboard {
     }
 
     fn write_text(&mut self, text: &str) -> Result<(), ClipboardError> {
+        let limit = self.effective_limit();
         #[cfg(windows)]
         {
-            win32::write(text, self.max_bytes)
+            win32::write(text, limit)
         }
         #[cfg(not(windows))]
         {
-            if text.len() > self.max_bytes {
+            if text.len() > limit {
                 return Err(ClipboardError::TooLarge {
                     bytes: text.len(),
-                    limit: self.max_bytes,
+                    limit,
                 });
             }
             if crate::wayland_logic::write_wayland_clipboard_text(text) {
@@ -1174,5 +1209,92 @@ mod tests {
 
         set_headless_clipboard_loopback(false);
         assert!(!is_headless_clipboard_loopback_enabled());
+    }
+
+    #[test]
+    fn decode_utf16_ascii_accepts_exact_budget_and_rejects_one_byte_over() {
+        // 空切片与前置 NUL 均应返回 Ok(None)。
+        assert_eq!(decode_utf16_with_utf8_limit(&[], 8), Ok(None));
+        assert_eq!(decode_utf16_with_utf8_limit(&[0, b'a' as u16], 8), Ok(None));
+
+        // 完整 ASCII 预算应成功解码，并忽略首个 NUL 之后的尾随脏数据。
+        let exact: Vec<u16> = "abcdefgh"
+            .encode_utf16()
+            .chain([0, b'x' as u16, b'y' as u16])
+            .collect();
+        assert_eq!(
+            decode_utf16_with_utf8_limit(&exact, 8),
+            Ok(Some("abcdefgh".to_owned()))
+        );
+
+        // 超出 1 字节应触发零分配快拦并返回 TooLarge。
+        let over: Vec<u16> = "abcdefghi".encode_utf16().collect();
+        assert_eq!(
+            decode_utf16_with_utf8_limit(&over, 8),
+            Err(ClipboardError::TooLarge { bytes: 9, limit: 8 })
+        );
+    }
+
+    #[test]
+    fn decode_utf16_cjk_counts_three_bytes_per_char() {
+        // 两个 CJK 字符各占 3 字节 UTF-8，总计 6 字节。
+        let units = [0x4E2Du16, 0x6587u16, 0];
+        assert_eq!(
+            decode_utf16_with_utf8_limit(&units, 6),
+            Ok(Some("\u{4E2D}\u{6587}".to_owned()))
+        );
+        assert_eq!(
+            decode_utf16_with_utf8_limit(&units, 5),
+            Err(ClipboardError::TooLarge { bytes: 6, limit: 5 })
+        );
+    }
+
+    #[test]
+    fn decode_utf16_emoji_surrogate_pair_counts_four_bytes() {
+        // 单个 Emoji 代理项对（2 个 UTF-16 码元）对应 4 字节 UTF-8。
+        let units: Vec<u16> = "\u{1F600}".encode_utf16().collect();
+        assert_eq!(units.len(), 2);
+        assert_eq!(
+            decode_utf16_with_utf8_limit(&units, 4),
+            Ok(Some("\u{1F600}".to_owned()))
+        );
+        assert_eq!(
+            decode_utf16_with_utf8_limit(&units, 3),
+            Err(ClipboardError::TooLarge { bytes: 4, limit: 3 })
+        );
+    }
+
+    #[test]
+    fn decode_utf16_lone_surrogate_counts_three_bytes_replacement() {
+        // 孤立高代理项与低代理项均替换为 U+FFFD，按 3 字节 UTF-8 计入预算。
+        assert_eq!(
+            decode_utf16_with_utf8_limit(&[0xD800], 3),
+            Ok(Some("\u{FFFD}".to_owned()))
+        );
+        assert_eq!(
+            decode_utf16_with_utf8_limit(&[0xDC00], 2),
+            Err(ClipboardError::TooLarge { bytes: 3, limit: 2 })
+        );
+    }
+
+    #[test]
+    fn decode_utf16_mixed_unicode_tracks_exact_utf8_budget() {
+        // 混合 ASCII(1) + 拉丁扩展(2) + CJK(3) + Emoji(4) + 孤立代理项(3) = 13 字节。
+        let mut units: Vec<u16> = "A\u{00E9}\u{4E2D}\u{1F680}".encode_utf16().collect();
+        units.push(0xD800);
+        units.push(0);
+        units.push(b'Z' as u16);
+
+        assert_eq!(
+            decode_utf16_with_utf8_limit(&units, 13),
+            Ok(Some("A\u{00E9}\u{4E2D}\u{1F680}\u{FFFD}".to_owned()))
+        );
+        assert_eq!(
+            decode_utf16_with_utf8_limit(&units, 12),
+            Err(ClipboardError::TooLarge {
+                bytes: 13,
+                limit: 12,
+            })
+        );
     }
 }
