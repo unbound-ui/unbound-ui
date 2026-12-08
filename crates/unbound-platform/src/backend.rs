@@ -607,6 +607,21 @@ pub(crate) const fn resolve_borderless_nc_action(
     }
 }
 
+/// 判定非模态 `WM_SIZE` / `WM_DPICHANGED` 是否需要投递 `WM_APP_WAKE` 唤醒主循环。
+///
+/// 外部进程通过 `MoveWindow` / `SetWindowPos` / 系统贴靠跨进程发送的 `WM_SIZE` 与 `WM_DPICHANGED`
+/// 属于同步发送消息（sent message），在主循环处于 `MsgWaitForMultipleObjectsEx` 空闲休眠时会被内核直接派发给
+/// `wnd_proc` 而不一定打断等待；非模态下显式投递 `WM_APP_WAKE` 可确保主循环立即苏醒并重建交换链出帧。
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn should_post_wake_on_size_change(
+    width: u32,
+    height: u32,
+    in_modal_loop: bool,
+) -> bool {
+    width > 0 && height > 0 && !in_modal_loop
+}
+
 /// 无边框窗口对 `WM_NCCALCSIZE` 的处理决策。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1623,6 +1638,12 @@ mod win32 {
                         PlatformEvent::Resized(Extent::new(width, height)),
                     );
                     data.redraw_requested.store(true, Ordering::Release);
+                    let in_modal =
+                        MainLoopHeartbeat::global().snapshot().phase == MainLoopPhase::ModalLoop;
+                    if super::should_post_wake_on_size_change(width, height, in_modal) {
+                        let _ =
+                            unsafe { PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0)) };
+                    }
                     trigger_modal_immediate_frame(hwnd);
                 }
                 LRESULT(0)
@@ -1646,7 +1667,10 @@ mod win32 {
                 data.events
                     .borrow_mut()
                     .push(PlatformEvent::ScaleFactorChanged(scale));
+                data.redraw_requested.store(true, Ordering::Release);
                 let suggested = unsafe { &*(lparam.0 as *const RECT) };
+                let sug_w = (suggested.right - suggested.left).max(0) as u32;
+                let sug_h = (suggested.bottom - suggested.top).max(0) as u32;
                 unsafe {
                     let _ = SetWindowPos(
                         hwnd,
@@ -1657,6 +1681,12 @@ mod win32 {
                         suggested.bottom - suggested.top,
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
+                    let in_modal =
+                        MainLoopHeartbeat::global().snapshot().phase == MainLoopPhase::ModalLoop;
+                    if super::should_post_wake_on_size_change(sug_w.max(1), sug_h.max(1), in_modal)
+                    {
+                        let _ = PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0));
+                    }
                 }
                 LRESULT(0)
             }
@@ -3929,5 +3959,14 @@ mod style_tests {
         assert!(partial.emit_capture_lost);
         assert_eq!(partial.next_pressed_mask, MK_LBUTTON_MASK);
         assert!(partial.next_mouse_down_inside);
+    }
+
+    #[test]
+    fn non_modal_size_change_posts_wake_to_break_idle_sleep() {
+        assert!(should_post_wake_on_size_change(1920, 1032, false));
+        assert!(should_post_wake_on_size_change(960, 600, false));
+        assert!(!should_post_wake_on_size_change(0, 600, false));
+        assert!(!should_post_wake_on_size_change(960, 0, false));
+        assert!(!should_post_wake_on_size_change(1920, 1032, true));
     }
 }
