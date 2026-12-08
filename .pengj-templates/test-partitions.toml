@@ -99,7 +99,7 @@ apt_packages = ["mesa-vulkan-drivers", "libvulkan1"]
 [partition.env]
 UNBOUND_L3_REQUIRED = "1"
 # 限制 app 分区并行链接/编译进程数，避免 15 个测试二进制并发编译突破 16 GiB CI Runner 内存上限
-CARGO_BUILD_JOBS = "2"
+CARGO_BUILD_JOBS = "1"
 
 [[partition]]
 name = "showcase"
