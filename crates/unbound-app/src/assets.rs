@@ -1085,6 +1085,21 @@ impl AssetHub {
         self.tile_atlas.invalidate_all();
     }
 
+    /// 在 GPU 设备丢失恢复或销毁 Vulkan 上下文时清空共享 RGBA8 内部图集页缓存。
+    ///
+    /// 重置货架打包器与待上传队列，并将已驻留于图集页的图像资产（`size != Vec2::ZERO`）
+    /// 转为 [`AssetResidency::Failed`]，防止渲染阶段继续采样已被销毁的空图集槽位；
+    /// 已加载至 CPU 侧 `TextEngine` 的字体资产（`size == Vec2::ZERO`）保持 [`AssetResidency::Ready`]。
+    pub fn invalidate_all_rgba_atlas(&mut self) {
+        self.uploads.clear();
+        self.atlas = ShelfAtlas::default();
+        for state in self.residency.values_mut() {
+            if matches!(state, AssetResidency::Ready { size, .. } if *size != Vec2::ZERO) {
+                *state = AssetResidency::Failed;
+            }
+        }
+    }
+
     /// 设置 BC7 空图集页冷页保留帧数阈值（默认 60 帧；`0` 表示变空当帧立即回收）。
     pub fn set_bc7_cold_page_retain_frames(&mut self, frames: u64) {
         self.bc7.set_cold_page_retain_frames(frames);

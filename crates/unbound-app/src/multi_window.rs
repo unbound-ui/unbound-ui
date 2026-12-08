@@ -645,6 +645,8 @@ impl<A: Application> WindowContext<A> {
             return;
         }
         let Some(renderer) = &mut self.renderer else {
+            // 渲染器尚未挂载（如设备丢失后的惰性重绑窗口），回滚已上传快照以便重绑后补传 4 KiB LUT。
+            self.theme_driver.invalidate_uploaded();
             return;
         };
         match renderer.write_theme_lut(self.theme_driver.lut()) {
@@ -652,9 +654,34 @@ impl<A: Application> WindowContext<A> {
                 window.request_redraw();
             }
             Err(error) => {
+                self.theme_driver.invalidate_uploaded();
                 eprintln!("[unbound-app] Could not upload the theme LUT: {error:?}");
             }
         }
+    }
+
+    /// 在共享 GPU 设备丢失时失效本窗口全部 GPU 侧缓存、主题 LUT 快照、字形图集、图标图集与资产图集。
+    pub(crate) fn invalidate_gpu_state_for_device_lost(&mut self) {
+        self.external_gpu_slots.clear();
+        self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
+        self.bc7_fallback_pages.clear();
+        self.bc7_fallback_standalone.clear();
+        self.runtime.clear_deferred_gpu_queues();
+        self.runtime
+            .asset_hub_mut()
+            .invalidate_all_external_textures();
+        self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
+        self.runtime.invalidate_all_viewport_3d_slots();
+        self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
+        self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
+        self.runtime.asset_hub_mut().invalidate_all_rgba_atlas();
+        self.runtime.asset_hub_mut().set_bc7_gpu_backed(false);
+        self.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(false);
+        // 新建 Renderer 初始仅含占位 LUT，必须失效已上传快照以强制下一帧全量重传 4 KiB 主题 LUT。
+        self.theme_driver.invalidate_uploaded();
+        // 清空图标与字形图集缓存并请求全量场景重建，确保下一帧把全部可见字形与图标重新上传至新 AtlasSet。
+        self.runtime.clear_icon_atlas();
+        self.runtime.request_full_rebuild();
     }
 
     fn sync_appearance(&mut self, window: &NativeWindow) {
@@ -3885,7 +3912,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let (chain_w, chain_h) = swapchain.extent();
         ctx.committed_request = (width, height);
         ctx.swapchain_dirty = false;
-        ctx.frame_dropped = false;
+        ctx.frame_dropped = true;
+        ctx.theme_driver.invalidate_uploaded();
         ctx.runtime.sync_physical_viewport(
             Vec2::new(chain_w.max(1) as f32, chain_h.max(1) as f32),
             os_scale,
@@ -3932,20 +3960,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         for slot in self.registry.iter_mut() {
             let ctx = &mut slot.context;
-            ctx.external_gpu_slots.clear();
-            ctx.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
-            ctx.bc7_fallback_pages.clear();
-            ctx.bc7_fallback_standalone.clear();
-            ctx.runtime
-                .asset_hub_mut()
-                .invalidate_all_external_textures();
-            ctx.runtime.asset_hub_mut().invalidate_all_video_surfaces();
-            ctx.runtime.invalidate_all_viewport_3d_slots();
-            ctx.runtime.asset_hub_mut().invalidate_all_bc7_pages();
-            ctx.runtime.asset_hub_mut().invalidate_all_tile_atlas();
-            ctx.runtime.asset_hub_mut().set_bc7_gpu_backed(false);
-            ctx.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(false);
-            ctx.runtime.invalidate();
+            ctx.invalidate_gpu_state_for_device_lost();
             let renderer = ctx.renderer.take();
             let swapchain = ctx.swapchain.take();
             let surface = ctx.surface.take();
@@ -6021,6 +6036,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Continue;
         }
         if wait_failed {
+            if !report.atlas_uploads.is_empty() {
+                // 本帧已被 frame() 排空的字形/图标图集上传未能提交至 GPU，
+                // 立即失效图集缓存并请求全量重建与重绘，避免文字或图标永久缺失。
+                ctx.runtime.clear_icon_atlas();
+                ctx.runtime.request_full_rebuild();
+                window.request_redraw();
+            }
             self.flush_deferred_reveal_fallback(id, state, window);
             return Flow::Continue;
         }
@@ -6053,22 +6075,31 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let mut revealed_deferred_window = false;
         let mut should_focus_revealed = false;
         let mut frame_presented = false;
-        if !device_lost {
-            if let Some(renderer) = &mut ctx.renderer {
-                if !report.atlas_uploads.is_empty() {
-                    if let Some(atlases) = renderer.atlases() {
-                        if let Err(error) =
-                            atlases.upload_batch(&renderer.gpu, &report.atlas_uploads)
-                        {
-                            eprintln!(
-                                "[unbound-app] Could not upload window atlas glyphs: {error:?}"
-                            );
-                            if is_device_lost(&error) {
-                                ctx.frame_dropped = true;
-                                device_lost = true;
-                            }
-                        }
+        if !device_lost && !report.atlas_uploads.is_empty() {
+            let upload_result = ctx.renderer.as_ref().and_then(|renderer| {
+                renderer
+                    .atlases()
+                    .map(|atlases| atlases.upload_batch(&renderer.gpu, &report.atlas_uploads))
+            });
+            match upload_result {
+                Some(Ok(())) => {}
+                Some(Err(error)) => {
+                    eprintln!("[unbound-app] Could not upload window atlas glyphs: {error:?}");
+                    ctx.frame_dropped = true;
+                    if is_device_lost(&error) {
+                        device_lost = true;
+                    } else {
+                        // 非 DeviceLost 的图集上传失败后清空图集缓存并请求全量重建，避免静默丢失排空的字形/图标。
+                        ctx.runtime.clear_icon_atlas();
+                        ctx.runtime.request_full_rebuild();
+                        window.request_redraw();
                     }
+                }
+                None => {
+                    ctx.frame_dropped = true;
+                    ctx.runtime.clear_icon_atlas();
+                    ctx.runtime.request_full_rebuild();
+                    window.request_redraw();
                 }
             }
         }

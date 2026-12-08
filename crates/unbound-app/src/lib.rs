@@ -14755,6 +14755,16 @@ impl<A: Application> AppRuntime<A> {
         self.icon_atlas.clear();
     }
 
+    /// 清空因无 GPU 消费方逻辑推进暂存的旧图集与纹理 GPU 操作队列。
+    ///
+    /// 在 `DeviceLost` 设备重建时调用，防止旧设备残留的图集载荷或纹理操作被提交至新设备。
+    pub fn clear_deferred_gpu_queues(&mut self) {
+        self.deferred_atlas_uploads.clear();
+        self.deferred_external_texture_ops.clear();
+        self.deferred_bc7_ops.clear();
+        self.deferred_tile_atlas_ops.clear();
+    }
+
     /// 返回当前 CPU 侧场景内容的单调递增修订号。
     ///
     /// 渲染宿主可将该修订号与上次成功上传至 GPU 的修订号比对；若控制面 `settle` 或
