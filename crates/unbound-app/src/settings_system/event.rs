@@ -164,6 +164,8 @@ pub struct SettingsViewState {
     pub nav_scroll: ScrollableArea,
     /// 右侧设置内容面板滚动区（显式声明 ADR-0062 持久化键）。
     pub content_scroll: ScrollableArea,
+    /// 窄窗口折叠导航抽屉当前是否展开。
+    pub nav_drawer_open: bool,
 }
 
 impl Default for SettingsViewState {
@@ -197,6 +199,7 @@ impl Default for SettingsViewState {
             proxy_bypass_input: String::new(),
             nav_scroll,
             content_scroll,
+            nav_drawer_open: false,
         }
     }
 }
@@ -240,6 +243,7 @@ impl SettingsViewState {
     ) {
         self.active_module = module_id.into();
         self.subpage_stack.clear();
+        self.nav_drawer_open = false;
         if let Some(subpage) = subpage_id {
             self.push_subpage(subpage);
         }
@@ -396,6 +400,9 @@ pub fn apply_settings_to_context(
         .to_window_backdrop(state.appearance.transparency_enabled);
     ctx.set_backdrop(Some(target_backdrop));
     let _ = ctx.set_ui_scale(state.display.clamped_ui_scale());
+    ctx.set_ui_font_family(state.display.font.ui_font_family.clone());
+    ctx.set_mono_font_family(state.display.font.mono_font_family.clone());
+    let _ = ctx.set_font_scale(state.display.font.clamped_scale());
     let os_reduced = unbound_platform::prefers_reduced_motion();
     let reduced = state.motion.effective_reduced_motion(os_reduced);
     let speed = state.motion.effective_speed_scale(os_reduced);

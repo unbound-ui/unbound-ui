@@ -1585,15 +1585,24 @@ mod tests {
 
         // 非法图标尺寸应安全回退至默认 16.0
         assert_eq!(
-            default_btn.clone().with_icon_size(0.0).effective_icon_size(),
+            default_btn
+                .clone()
+                .with_icon_size(0.0)
+                .effective_icon_size(),
             BUTTON_SHELL_ICON_SIZE
         );
         assert_eq!(
-            default_btn.clone().with_icon_size(-4.0).effective_icon_size(),
+            default_btn
+                .clone()
+                .with_icon_size(-4.0)
+                .effective_icon_size(),
             BUTTON_SHELL_ICON_SIZE
         );
         assert_eq!(
-            default_btn.clone().with_icon_size(f32::NAN).effective_icon_size(),
+            default_btn
+                .clone()
+                .with_icon_size(f32::NAN)
+                .effective_icon_size(),
             BUTTON_SHELL_ICON_SIZE
         );
 
@@ -1617,12 +1626,7 @@ mod tests {
         assert_eq!(size.x, 38.0);
         assert_eq!(size.y, 38.0);
 
-        let out = emit_button(
-            99,
-            &toolbar_btn,
-            ControlState::default(),
-            &mut [],
-        );
+        let out = emit_button(99, &toolbar_btn, ControlState::default(), &mut []);
         assert_eq!(out.icons.len(), 1);
         assert!((out.icons[0].rect.width() - 20.0).abs() < 0.01);
         assert!((out.icons[0].rect.height() - 20.0).abs() < 0.01);

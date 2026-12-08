@@ -7,6 +7,7 @@ use crate::PendingWidget;
 use crate::TextOverflow;
 use crate::WidgetSpec;
 use crate::push_resolved_widget_output;
+use crate::scale_text_style;
 use unbound_a11y::A11yNode;
 use unbound_math::Rect;
 use unbound_widgets::WidgetOutput;
@@ -33,11 +34,12 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
         };
         if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
+            let scaled_size = (style.font_size * self.ctx.font_scale()).max(1.0);
             let quads = match overflow {
                 TextOverflow::Clip => text_ctx.shape_line(
                     text,
                     rect,
-                    style.font_size,
+                    scaled_size,
                     style.weight,
                     unbound_widgets::AlignX::Left,
                     unbound_widgets::AlignY::Middle,
@@ -45,7 +47,7 @@ impl<A: Application> AppRuntime<A> {
                 TextOverflow::Ellipsis => text_ctx.shape_line_ellipsized(
                     text,
                     rect,
-                    style.font_size,
+                    scaled_size,
                     style.weight,
                     unbound_widgets::AlignX::Left,
                     unbound_widgets::AlignY::Middle,
@@ -91,6 +93,10 @@ impl<A: Application> AppRuntime<A> {
             let mut resolved = desc.clone();
             resolved.rect = rect;
             resolved.z = entry.z_base.saturating_add(705);
+            let font_scale = self.ctx.font_scale();
+            if (font_scale - 1.0).abs() > 1e-4 {
+                resolved.base_style = scale_text_style(&resolved.base_style, font_scale);
+            }
             let (colored_quads, decorations) = text_ctx.shape_rich_line(&resolved);
             let output = unbound_widgets::emit_rich_text_line(
                 entry.key,
@@ -113,7 +119,7 @@ impl<A: Application> AppRuntime<A> {
     /// 发射由文本引擎测量的自动换行段落。
     #[inline(never)]
     pub(super) fn emit_text(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::Text { text, style } = &entry.spec else {
+        let WidgetSpec::Text { text, style, color } = &entry.spec else {
             return;
         };
         let rect = ctx.rect;
@@ -125,8 +131,11 @@ impl<A: Application> AppRuntime<A> {
             raster_scale,
         };
         if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
-            let wrapped = text_ctx.engine.wrap(text, style, rect.width().max(1.0));
-            let line_h = wrapped.line_height.max(style.font_size * 1.3);
+            let scaled_style = scale_text_style(style, self.ctx.font_scale());
+            let wrapped = text_ctx
+                .engine
+                .wrap(text, &scaled_style, rect.width().max(1.0));
+            let line_h = wrapped.line_height.max(scaled_style.font_size * 1.3);
             let mut primitives = Vec::new();
             let mut payloads = Vec::new();
             let z = entry.z_base.saturating_add(705);
@@ -147,14 +156,14 @@ impl<A: Application> AppRuntime<A> {
                     let quads = text_ctx.shape_line(
                         trimmed,
                         line_r,
-                        style.font_size,
-                        style.weight,
+                        scaled_style.font_size,
+                        scaled_style.weight,
                         unbound_widgets::AlignX::Left,
                         unbound_widgets::AlignY::Middle,
                     );
                     unbound_widgets::primitive::glyphs(
                         &quads,
-                        unbound_theme::Token::TEXT_PRIMARY,
+                        *color,
                         z,
                         &mut primitives,
                         &mut payloads,

@@ -92,7 +92,7 @@ pub struct FrameHitMetrics {
     pub scale_permille: AtomicU32,
     /// 自定义边框钩子是否处于激活状态。
     pub active: AtomicBool,
-    /// 兼容保留的 Mica 激活态锁定标志；无边框子类化现已统一拦截 `WM_NCACTIVATE` 并返回 `TRUE`。
+    /// 是否在 `WM_NCACTIVATE` 中强制向 DWM 传递 `WPARAM(1)`，以锁定 Mica/Acrylic 激活态外观。
     pub lock_mica_active: AtomicBool,
     /// Whether full-client-area DWM backdrop frame extension `(-1, -1, -1, -1)` is active.
     pub backdrop_extended: AtomicBool,
@@ -122,7 +122,7 @@ impl FrameHitMetrics {
         }
     }
 
-    /// 记录云母/亚克力激活态锁定偏好（兼容保留 API；无边框子类化已统一拦截 `WM_NCACTIVATE` 返回 `TRUE`）。
+    /// 设置云母/亚克力激活态锁定开关：为 `true` 时在 `WM_NCACTIVATE` 中强制传递 `WPARAM(1)`。
     pub fn set_lock_mica_active(&self, lock: bool) {
         self.lock_mica_active.store(lock, Ordering::Release);
     }
@@ -422,15 +422,48 @@ pub(crate) mod win32 {
     use ::windows::Win32::UI::Controls::MARGINS;
     use ::windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTCLOSE, HTLEFT,
-        HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsZoomed,
-        NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetWindowPos, WM_ERASEBKGND, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
-        WM_NCPAINT, WM_SETICON, WM_SHOWWINDOW,
+        GWL_STYLE, GetClientRect, GetWindowLongPtrW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+        HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+        IsIconic, IsZoomed, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WM_ERASEBKGND, WM_NCACTIVATE,
+        WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WM_SETICON, WM_SETTEXT,
+        WM_SHOWWINDOW, WS_CAPTION,
     };
     use ::windows::core::BOOL;
 
     const SUBCLASS_ID: usize = 0x554E42; // "UNB" in hex
+    /// 未公开的 Aero/Classic 非客户区标题栏绘制消息。
+    const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
+    /// 未公开的 Aero/Classic 非客户区边框绘制消息。
+    const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
+
+    /// 在临时摘除 `WS_CAPTION` 样式位期间调用默认窗口过程，随后立即恢复原样式。
+    ///
+    /// 仅修改内存中的 `GWL_STYLE`（绝不翻转 `WS_VISIBLE`，绝不调用 `SetWindowPos(..., SWP_FRAMECHANGED)`），
+    /// 既保证 `DefWindowProcW`/`DefSubclassProc` 正常写入内核激活帧位 `WFACTIVEFRAME`、更新标题与任务栏图标，
+    /// 又彻底阻止 `user32` 绕过 `WM_NCPAINT` 在 GDI 重定向表面绘制经典标题栏与三按钮。
+    pub(crate) unsafe fn call_def_without_caption_style<F>(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        def_proc: F,
+    ) -> LRESULT
+    where
+        F: FnOnce(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+    {
+        let old_style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+        let had_caption = (old_style as u32 & WS_CAPTION.0) != 0;
+        if had_caption {
+            let _ =
+                unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, old_style & !(WS_CAPTION.0 as isize)) };
+        }
+        let result = def_proc(hwnd, msg, wparam, lparam);
+        if had_caption {
+            let _ = unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, old_style) };
+        }
+        result
+    }
 
     /// `DWMWA_SYSTEMBACKDROP_TYPE` 的属性编号。
     const DWMWA_SYSTEMBACKDROP_TYPE_ID: i32 = 38;
@@ -638,23 +671,34 @@ pub(crate) mod win32 {
 
             match msg {
                 WM_NCCALCSIZE => {
-                    if IsIconic(hwnd).as_bool() || wparam.0 == 0 {
-                        // 最小化图标态或 wparam == 0 时交还默认非客户区计算，符合 Win32 WM_NCCALCSIZE 规范。
-                        return DefSubclassProc(hwnd, msg, wparam, lparam);
-                    }
-                    let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
-                    if IsZoomed(hwnd).as_bool() {
-                        // 最大化模式：钳制到显示器工作区以消除 8px 溢出
-                        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                        let mut mi = MONITORINFO {
-                            cbSize: core::mem::size_of::<MONITORINFO>() as u32,
-                            ..Default::default()
-                        };
-                        if GetMonitorInfoW(monitor, &mut mi).as_bool() {
-                            params.rgrc[0] = mi.rcWork;
+                    match super::resolve_subclass_nccalcsize_action(
+                        IsIconic(hwnd).as_bool(),
+                        wparam.0 != 0,
+                    ) {
+                        super::SubclassNcCalcSizeAction::PassThrough => {
+                            // 最小化图标态交还默认非客户区计算，避免恢复首帧异常。
+                            DefSubclassProc(hwnd, msg, wparam, lparam)
+                        }
+                        super::SubclassNcCalcSizeAction::ReturnZero => {
+                            // 无边框模式 wparam == 0 时统一按零非客户区返回 0，避免透传默认标题栏区域。
+                            LRESULT(0)
+                        }
+                        super::SubclassNcCalcSizeAction::AdjustAndReturnZero => {
+                            let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                            if IsZoomed(hwnd).as_bool() {
+                                // 最大化模式：钳制到显示器工作区以消除 8px 溢出
+                                let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                                let mut mi = MONITORINFO {
+                                    cbSize: core::mem::size_of::<MONITORINFO>() as u32,
+                                    ..Default::default()
+                                };
+                                if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+                                    params.rgrc[0] = mi.rcWork;
+                                }
+                            }
+                            LRESULT(0)
                         }
                     }
-                    LRESULT(0)
                 }
                 WM_NCHITTEST => {
                     // 低 16 位 = X，高 16 位 = Y（屏幕坐标）
@@ -697,13 +741,48 @@ pub(crate) mod win32 {
                         FrameHitResult::Client => LRESULT(HTCLIENT as isize),
                     }
                 }
-                WM_NCPAINT | WM_ERASEBKGND | WM_NCACTIVATE => {
-                    // 无边框窗口完全由自绘/GPU 表面绘制：
-                    // - WM_NCPAINT / WM_ERASEBKGND 直接返回拦截，避免 GDI 擦除与非客户区绘制；
-                    // - WM_NCACTIVATE 统一直接返回 LRESULT(1)（TRUE），绝不向 DefSubclassProc 透传，
-                    //   既阻止非客户区绘制残留又正常放行前后台焦点切换。
+                WM_NCPAINT
+                | WM_ERASEBKGND
+                | WM_NCACTIVATE
+                | WM_SETTEXT
+                | WM_SETICON
+                | WM_NCUAHDRAWCAPTION
+                | WM_NCUAHDRAWFRAME => {
+                    // 无边框窗口非客户区消息分发：
+                    // - WM_NCPAINT / WM_NCUAHDRAWCAPTION / WM_NCUAHDRAWFRAME 返回 0，WM_ERASEBKGND 返回 1；
+                    // - WM_NCACTIVATE 必须透传 DefSubclassProc 以同步 DWM 激活帧位 WFACTIVEFRAME，
+                    //   同时临时摘除 WS_CAPTION 并传入 LPARAM(-1) 防止经典标题栏 GDI 穿帮；
+                    // - WM_SETTEXT / WM_SETICON 临时摘除 WS_CAPTION 透传，保留标题/图标更新并跳过 RedrawTitle。
                     match super::resolve_subclass_nc_action(msg) {
                         super::SubclassNcAction::Return(code) => LRESULT(code),
+                        super::SubclassNcAction::PassThroughWithoutCaption => {
+                            if msg == WM_NCACTIVATE {
+                                if IsIconic(hwnd).as_bool() {
+                                    return DefSubclassProc(hwnd, msg, wparam, lparam);
+                                }
+                                let effective_wparam =
+                                    if metrics.lock_mica_active.load(Ordering::Acquire) {
+                                        WPARAM(1)
+                                    } else {
+                                        wparam
+                                    };
+                                call_def_without_caption_style(
+                                    hwnd,
+                                    msg,
+                                    effective_wparam,
+                                    LPARAM(-1),
+                                    |h, m, w, l| DefSubclassProc(h, m, w, l),
+                                )
+                            } else {
+                                call_def_without_caption_style(
+                                    hwnd,
+                                    msg,
+                                    wparam,
+                                    lparam,
+                                    |h, m, w, l| DefSubclassProc(h, m, w, l),
+                                )
+                            }
+                        }
                         super::SubclassNcAction::Unhandled => {
                             DefSubclassProc(hwnd, msg, wparam, lparam)
                         }
@@ -771,6 +850,12 @@ pub(crate) mod win32 {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.get(&hwnd).cloned()
+    }
+
+    /// 查询指定窗口是否启用了 Mica/Acrylic 激活态锁定。
+    pub(crate) fn is_mica_active_locked(hwnd: isize) -> bool {
+        subclass_metrics(hwnd)
+            .is_some_and(|metrics| metrics.lock_mica_active.load(Ordering::Acquire))
     }
 
     /// 进程内无边框窗口 DWM 配置注册表（按窗口记录圆角偏好与 1px 阴影开关）。
@@ -968,7 +1053,9 @@ pub(crate) mod win32 {
     /// 按已记录的每窗配置为无边框窗口应用 DWM 圆角与阴影（未记录时沿用 [`BorderlessDwmConfig::default`]）。
     pub fn apply_borderless_dwm(hwnd: isize) {
         let cfg = borderless_dwm_config(hwnd);
-        apply_borderless_dwm_with_config(hwnd, cfg, false);
+        let has_backdrop = subclass_metrics(hwnd)
+            .is_some_and(|metrics| metrics.backdrop_extended.load(Ordering::Acquire));
+        apply_borderless_dwm_with_config(hwnd, cfg, has_backdrop);
     }
 
     /// 重刷无边框窗口的 DWM 圆角、帧扩展（含活跃后景材质）与 `SWP_FRAMECHANGED`。
@@ -1009,6 +1096,7 @@ pub(crate) mod win32 {
     /// 安装 Win32 自定义边框子类化并启用 DWM 属性。
     pub fn install_frame_subclass(hwnd: isize, metrics: Arc<FrameHitMetrics>) -> bool {
         let hwnd_ptr = hwnd_from_isize(hwnd);
+        let has_backdrop = metrics.backdrop_extended.load(Ordering::Acquire);
         let metrics_for_registry = Arc::clone(&metrics);
         let metrics_raw = Arc::into_raw(metrics);
 
@@ -1028,7 +1116,8 @@ pub(crate) mod win32 {
         }
 
         register_subclass_metrics(hwnd, metrics_for_registry);
-        apply_borderless_dwm(hwnd);
+        let cfg = borderless_dwm_config(hwnd);
+        apply_borderless_dwm_with_config(hwnd, cfg, has_backdrop);
         true
     }
 
@@ -1370,27 +1459,60 @@ pub fn apply_borderless_dwm(hwnd: isize) {
     }
 }
 
-/// 无边框子类化窗口过程对非客户区绘制/擦除/激活消息的处理决策。
+/// 无边框子类化窗口过程对非客户区绘制/擦除/激活/标题图标消息的处理决策。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum SubclassNcAction {
     /// 直接返回指定 `LRESULT`，不进入 `DefSubclassProc`。
     Return(isize),
+    /// 临时摘除 `WS_CAPTION` 后透传 `DefSubclassProc` 并立即恢复原样式
+    /// （用于 `WM_NCACTIVATE`、`WM_SETTEXT`、`WM_SETICON`）。
+    PassThroughWithoutCaption,
     /// 未命中非客户区拦截，由调用方继续处理。
     Unhandled,
 }
 
-/// 判定无边框子类化窗口过程对 `WM_NCPAINT` / `WM_ERASEBKGND` / `WM_NCACTIVATE` 的分发结果。
+/// 判定无边框子类化窗口过程对非客户区及标题/图标消息的分发结果。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const fn resolve_subclass_nc_action(msg: u32) -> SubclassNcAction {
-    // Win32 标准常量：WM_ERASEBKGND = 0x0014, WM_NCPAINT = 0x0085, WM_NCACTIVATE = 0x0086。
-    // 无边框子类化对 WM_NCACTIVATE 统一直接返回 TRUE (1)，绝不向 DefSubclassProc 透传，
-    // 消除外部宿主窗口复发经典标题栏 GDI 绘制残留的隐患。
+    // Win32 常量：
+    // WM_SETTEXT = 0x000C, WM_ERASEBKGND = 0x0014, WM_SETICON = 0x0080,
+    // WM_NCPAINT = 0x0085, WM_NCACTIVATE = 0x0086,
+    // WM_NCUAHDRAWCAPTION = 0x00AE, WM_NCUAHDRAWFRAME = 0x00AF。
     match msg {
-        0x0085 => SubclassNcAction::Return(0),
-        0x0014 | 0x0086 => SubclassNcAction::Return(1),
+        0x0085 | 0x00AE | 0x00AF => SubclassNcAction::Return(0),
+        0x0014 => SubclassNcAction::Return(1),
+        0x000C | 0x0080 | 0x0086 => SubclassNcAction::PassThroughWithoutCaption,
         _ => SubclassNcAction::Unhandled,
+    }
+}
+
+/// 无边框子类化窗口过程对 `WM_NCCALCSIZE` 的处理决策。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum SubclassNcCalcSizeAction {
+    /// 最小化图标态交回 `DefSubclassProc`。
+    PassThrough,
+    /// 无边框 `wparam == 0` 时直接返回 `LRESULT(0)`。
+    ReturnZero,
+    /// 无边框 `wparam != 0` 时调整最大化工作区后返回 `LRESULT(0)`。
+    AdjustAndReturnZero,
+}
+
+/// 判定无边框子类化窗口过程对 `WM_NCCALCSIZE` 的处理策略。
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn resolve_subclass_nccalcsize_action(
+    is_iconic: bool,
+    wparam_non_zero: bool,
+) -> SubclassNcCalcSizeAction {
+    if is_iconic {
+        SubclassNcCalcSizeAction::PassThrough
+    } else if wparam_non_zero {
+        SubclassNcCalcSizeAction::AdjustAndReturnZero
+    } else {
+        SubclassNcCalcSizeAction::ReturnZero
     }
 }
 
@@ -1997,29 +2119,69 @@ mod tests {
 
     #[test]
     fn subclass_nc_action_intercepts_ncpaint_erasebkgnd_and_ncactivate() {
+        const WM_SETTEXT_RAW: u32 = 0x000C;
         const WM_PAINT_RAW: u32 = 0x000F;
         const WM_ERASEBKGND_RAW: u32 = 0x0014;
+        const WM_SETICON_RAW: u32 = 0x0080;
         const WM_NCPAINT_RAW: u32 = 0x0085;
         const WM_NCACTIVATE_RAW: u32 = 0x0086;
+        const WM_NCUAHDRAWCAPTION_RAW: u32 = 0x00AE;
+        const WM_NCUAHDRAWFRAME_RAW: u32 = 0x00AF;
 
-        // WM_NCPAINT 固定返回 0，WM_ERASEBKGND 与 WM_NCACTIVATE 统一直接返回 TRUE (1)。
+        // WM_NCPAINT 与未公开 WM_NCUAH* 返回 0，WM_ERASEBKGND 返回 1。
         assert_eq!(
             resolve_subclass_nc_action(WM_NCPAINT_RAW),
+            SubclassNcAction::Return(0)
+        );
+        assert_eq!(
+            resolve_subclass_nc_action(WM_NCUAHDRAWCAPTION_RAW),
+            SubclassNcAction::Return(0)
+        );
+        assert_eq!(
+            resolve_subclass_nc_action(WM_NCUAHDRAWFRAME_RAW),
             SubclassNcAction::Return(0)
         );
         assert_eq!(
             resolve_subclass_nc_action(WM_ERASEBKGND_RAW),
             SubclassNcAction::Return(1)
         );
+
+        // WM_NCACTIVATE / WM_SETTEXT / WM_SETICON 必须临时摘除 WS_CAPTION 透传默认过程。
         assert_eq!(
             resolve_subclass_nc_action(WM_NCACTIVATE_RAW),
-            SubclassNcAction::Return(1)
+            SubclassNcAction::PassThroughWithoutCaption
+        );
+        assert_eq!(
+            resolve_subclass_nc_action(WM_SETTEXT_RAW),
+            SubclassNcAction::PassThroughWithoutCaption
+        );
+        assert_eq!(
+            resolve_subclass_nc_action(WM_SETICON_RAW),
+            SubclassNcAction::PassThroughWithoutCaption
         );
 
         // 其他消息不命中非客户区拦截。
         assert_eq!(
             resolve_subclass_nc_action(WM_PAINT_RAW),
             SubclassNcAction::Unhandled
+        );
+
+        // WM_NCCALCSIZE：最小化透传，其余无论 wparam 是否为 0 均按无边框零非客户区处理。
+        assert_eq!(
+            resolve_subclass_nccalcsize_action(true, false),
+            SubclassNcCalcSizeAction::PassThrough
+        );
+        assert_eq!(
+            resolve_subclass_nccalcsize_action(true, true),
+            SubclassNcCalcSizeAction::PassThrough
+        );
+        assert_eq!(
+            resolve_subclass_nccalcsize_action(false, false),
+            SubclassNcCalcSizeAction::ReturnZero
+        );
+        assert_eq!(
+            resolve_subclass_nccalcsize_action(false, true),
+            SubclassNcCalcSizeAction::AdjustAndReturnZero
         );
     }
 
@@ -2032,7 +2194,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn win32_subclass_nc_constants_match_action_resolver() {
-        use ::windows::Win32::UI::WindowsAndMessaging::{WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT};
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT, WM_SETICON, WM_SETTEXT,
+        };
 
         assert_eq!(
             resolve_subclass_nc_action(WM_NCPAINT),
@@ -2044,7 +2208,15 @@ mod tests {
         );
         assert_eq!(
             resolve_subclass_nc_action(WM_NCACTIVATE),
-            SubclassNcAction::Return(1)
+            SubclassNcAction::PassThroughWithoutCaption
+        );
+        assert_eq!(
+            resolve_subclass_nc_action(WM_SETTEXT),
+            SubclassNcAction::PassThroughWithoutCaption
+        );
+        assert_eq!(
+            resolve_subclass_nc_action(WM_SETICON),
+            SubclassNcAction::PassThroughWithoutCaption
         );
     }
 

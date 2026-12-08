@@ -174,7 +174,7 @@ impl AppearanceSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DisplaySettings {
-    /// 应用 UI 缩放比例（默认 `1.0`，有效范围 `MIN_APP_ZOOM..=MAX_APP_ZOOM` 即 `0.25..=5.0`）。
+    /// 应用 UI 缩放比例（默认 `1.0`，有效范围 `MIN_APP_ZOOM..=MAX_APP_ZOOM` 即 `0.5..=3.0`）。
     pub ui_scale: f32,
     /// 界面与等宽字体族及字号缩放设置。
     pub font: FontSettings,
@@ -190,7 +190,7 @@ impl Default for DisplaySettings {
 }
 
 impl DisplaySettings {
-    /// 返回夹紧到 `MIN_APP_ZOOM..=MAX_APP_ZOOM`（`0.25..=5.0`）的 UI 缩放比例；
+    /// 返回夹紧到 `MIN_APP_ZOOM..=MAX_APP_ZOOM`（`0.5..=3.0`）的 UI 缩放比例；
     /// 非有限值（`NaN` / `±inf`）回退至 `1.0`。
     #[must_use]
     pub fn clamped_ui_scale(&self) -> f32 {

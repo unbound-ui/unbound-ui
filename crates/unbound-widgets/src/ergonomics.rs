@@ -126,11 +126,11 @@ pub struct TextCtx<'a> {
 }
 
 impl TextCtx<'_> {
-    /// 返回钳制在安全正数区间 `[0.5, 4.0]` 内的物理光栅化缩放因子。
+    /// 返回钳制在安全正数区间 `[0.5, 6.0]` 内的物理光栅化缩放因子（支持高 DPI 叠加 300% UI 缩放）。
     #[must_use]
     pub fn effective_raster_scale(&self) -> f32 {
         if self.raster_scale.is_finite() && self.raster_scale > 0.0 {
-            self.raster_scale.clamp(0.5, 4.0)
+            self.raster_scale.clamp(0.5, 6.0)
         } else {
             1.0
         }
@@ -637,10 +637,10 @@ impl CheckboxDesc {
 }
 
 impl SwitchDesc {
-    /// 创建 `on` 状态的无 Rect 开关。
+    /// 创建 `on` 状态的无 Rect 开关（默认无可见文本标签，避免占位字样挤压设置行）。
     #[must_use]
     pub fn on(on: bool) -> Self {
-        Self::new(Rect::ZERO, "Switch").with_on(on)
+        Self::new(Rect::ZERO, "").with_on(on)
     }
 
     /// 创建带标签与 `on` 状态的无 Rect 开关。
@@ -6135,6 +6135,32 @@ mod tests {
         assert!(
             labeled_size.x >= crate::checkbox::CHECKBOX_MIN_WIDTH,
             "labeled checkbox must retain CHECKBOX_MIN_WIDTH, got {labeled_size:?}"
+        );
+    }
+
+    #[test]
+    fn switch_on_has_empty_default_label_and_raster_scale_clamps_to_six() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 6.0,
+        };
+        assert_eq!(text_ctx.effective_raster_scale(), 6.0);
+        text_ctx.raster_scale = 8.0;
+        assert_eq!(text_ctx.effective_raster_scale(), 6.0);
+        text_ctx.raster_scale = 0.25;
+        assert_eq!(text_ctx.effective_raster_scale(), 0.5);
+        text_ctx.raster_scale = 1.0;
+
+        let bare_switch = SwitchDesc::on(true);
+        assert!(bare_switch.label.is_empty());
+        let bare_size = bare_switch.intrinsic_size(&mut text_ctx);
+        assert!(
+            (bare_size.x - bare_switch.track_size.0).abs() < 1e-3,
+            "SwitchDesc::on must size to track width without stray label text, got {bare_size:?}"
         );
     }
 }

@@ -399,7 +399,10 @@ impl TaskHudPlacement {
             .min(available_w);
         let max_h = (viewport.height() - inset * 2.0).max(TaskHudMetrics::CAPSULE_HEIGHT);
         let h = desired_height
-            .clamp(TaskHudMetrics::CAPSULE_HEIGHT, TaskHudMetrics::MAX_EXPANDED_HEIGHT)
+            .clamp(
+                TaskHudMetrics::CAPSULE_HEIGHT,
+                TaskHudMetrics::MAX_EXPANDED_HEIGHT,
+            )
             .min(max_h);
 
         let x = (viewport.max().x - inset - clamped_w).max(viewport.origin.x + inset);
@@ -718,7 +721,10 @@ impl TaskHudState {
                 match policy {
                     TaskDedupPolicy::AllowMultiple => {}
                     TaskDedupPolicy::RejectIfActive => {
-                        return (UpsertOutcome::RejectedExisting(old_id), TaskHudDirtyHint::None);
+                        return (
+                            UpsertOutcome::RejectedExisting(old_id),
+                            TaskHudDirtyHint::None,
+                        );
                     }
                     TaskDedupPolicy::ReplaceActive => {
                         // 原子终结旧活跃任务并写入取消队列，随后移除旧项，杜绝僵尸双任务。
@@ -1552,9 +1558,13 @@ mod tests {
             }),
         );
         assert_eq!(hint_mid, TaskHudDirtyHint::PaintOnly);
-        assert_eq!(st.aggregate_progress(), Some(TaskProgress::Determinate(0.75)));
+        assert_eq!(
+            st.aggregate_progress(),
+            Some(TaskProgress::Determinate(0.75))
+        );
 
-        let hint_done = st.update_progress_detailed(1, TaskProgress::from_fraction(1.0), None, None);
+        let hint_done =
+            st.update_progress_detailed(1, TaskProgress::from_fraction(1.0), None, None);
         assert_eq!(hint_done, TaskHudDirtyHint::LayoutAndPaint);
 
         // 悬停期间冻结自动收起倒计时，离开后到时自动收起。
@@ -1562,7 +1572,10 @@ mod tests {
         assert_eq!(st.tick_auto_dismiss(5_000), TaskHudDirtyHint::None);
         assert_eq!(st.tasks.len(), 1);
         st.set_hovered(false);
-        assert_eq!(st.tick_auto_dismiss(4_000), TaskHudDirtyHint::LayoutAndPaint);
+        assert_eq!(
+            st.tick_auto_dismiss(4_000),
+            TaskHudDirtyHint::LayoutAndPaint
+        );
         assert!(st.tasks.is_empty());
     }
 }

@@ -821,6 +821,176 @@ impl LayoutEngine {
         }
     }
 
+    /// 携带自定义文本测量回调，仅重新求解指定的重布局边界子树。
+    ///
+    /// 与 [`Self::solve_boundaries`] 相比，本方法在单边界与多边界增量重排路径中均透传
+    /// `measure_fn`，使带 [`NodeFlags::WRAP`] 的自动换行文本节点在容器窄缩或局部重排时
+    /// 能够实时重算高度并写回 `NodeData::measure`，避免沿用过期的旧测量尺寸造成重叠。
+    pub fn solve_boundaries_with_measurer<F>(
+        &mut self,
+        world: &mut UiWorld,
+        boundaries: &[NodeId],
+        viewport: Vec2,
+        mut measure_fn: F,
+    ) -> LayoutStats
+    where
+        F: FnMut(NodeId, Option<f32>, taffy::Size<AvailableSpace>) -> Vec2,
+    {
+        if boundaries.is_empty() {
+            return LayoutStats::default();
+        }
+        if boundaries.len() == 1 {
+            return self.solve_subtree_with_measurer(world, boundaries[0], viewport, measure_fn);
+        }
+
+        let sync_start = std::time::Instant::now();
+        for &b in boundaries {
+            self.sync(world, b);
+        }
+        let sync_us = sync_start.elapsed().as_micros() as u64;
+
+        let start = std::time::Instant::now();
+        let mut nested: Vec<SubtreeLayoutResult> = Vec::with_capacity(boundaries.len());
+        for &b in boundaries {
+            let prev_size = self
+                .rects
+                .get(&b)
+                .map_or_else(|| world.node(b).rect.size, |r| r.size);
+            let (fixed_w, fixed_h) = definite_size(world, b);
+            let space = Vec2::new(
+                fixed_w.unwrap_or(if prev_size.x > 0.0 {
+                    prev_size.x
+                } else {
+                    viewport.x
+                }),
+                fixed_h.unwrap_or(if prev_size.y > 0.0 {
+                    prev_size.y
+                } else {
+                    viewport.y
+                }),
+            );
+            nested.push(solve_isolated_with_measurer(
+                world,
+                b,
+                space,
+                &mut measure_fn,
+            ));
+        }
+        let taffy_us = start.elapsed().as_micros() as u64;
+
+        let mut visited = 0u32;
+        for ((chunk, measured), boundary) in nested.into_iter().zip(boundaries.iter().copied()) {
+            for (id, size) in measured {
+                if let Some(node) = world.get_mut(id) {
+                    node.measure = Some(size);
+                }
+                if let Some(cached) = self.cache.get_mut(&id) {
+                    cached.measure = Some(size);
+                }
+            }
+            let placement = world.node(boundary).rect;
+            let changed: Vec<NodeId> = chunk.iter().map(|(id, _)| *id).collect();
+            visited += chunk.len() as u32;
+            for (id, r) in chunk {
+                self.rects.insert(id, r);
+            }
+            let (fixed_width, fixed_height) = definite_size(world, boundary);
+            if let Some(rect) = self.rects.get_mut(&boundary) {
+                rect.origin = placement.origin;
+                if let Some(width) = fixed_width {
+                    rect.size.x = width;
+                }
+                if let Some(height) = fixed_height {
+                    rect.size.y = height;
+                }
+            }
+            world.apply_rects_from(&self.rects, &changed, boundary);
+        }
+        LayoutStats {
+            nodes_visited: visited,
+            boundaries_solved: boundaries.len() as u32,
+            taffy_us,
+            sync_us,
+        }
+    }
+
+    /// 携带自定义文本测量回调重新求解单个重布局边界子树。
+    pub fn solve_subtree_with_measurer<F>(
+        &mut self,
+        world: &mut UiWorld,
+        boundary: NodeId,
+        viewport: Vec2,
+        mut measure_fn: F,
+    ) -> LayoutStats
+    where
+        F: FnMut(NodeId, Option<f32>, taffy::Size<AvailableSpace>) -> Vec2,
+    {
+        let root = world.root();
+        if boundary == root || !self.map.contains_key(&boundary) {
+            return self.solve_with_measurer(world, root, viewport, measure_fn);
+        }
+        let sync_start = std::time::Instant::now();
+        self.sync(world, boundary);
+        let sync_us = sync_start.elapsed().as_micros() as u64;
+
+        let prev_size = self
+            .rects
+            .get(&boundary)
+            .map_or_else(|| world.node(boundary).rect.size, |r| r.size);
+        let (fixed_w, fixed_h) = definite_size(world, boundary);
+        let space = Vec2::new(
+            fixed_w.unwrap_or(if prev_size.x > 0.0 {
+                prev_size.x
+            } else {
+                viewport.x
+            }),
+            fixed_h.unwrap_or(if prev_size.y > 0.0 {
+                prev_size.y
+            } else {
+                viewport.y
+            }),
+        );
+        let start = std::time::Instant::now();
+        let (chunk, measured) =
+            solve_isolated_with_measurer(world, boundary, space, &mut measure_fn);
+        let taffy_us = start.elapsed().as_micros() as u64;
+
+        for (id, size) in measured {
+            if let Some(node) = world.get_mut(id) {
+                node.measure = Some(size);
+            }
+            if let Some(cached) = self.cache.get_mut(&id) {
+                cached.measure = Some(size);
+            }
+        }
+
+        let placement = world.node(boundary).rect;
+        let visited = chunk.len() as u32;
+        self.changed.clear();
+        for (id, r) in chunk {
+            self.rects.insert(id, r);
+            self.changed.push(id);
+        }
+        if let Some(rect) = self.rects.get_mut(&boundary) {
+            rect.origin = placement.origin;
+            if let Some(width) = fixed_w {
+                rect.size.x = width;
+            }
+            if let Some(height) = fixed_h {
+                rect.size.y = height;
+            }
+        }
+        let changed = core::mem::take(&mut self.changed);
+        world.apply_rects_from(&self.rects, &changed, boundary);
+        self.changed = changed;
+        LayoutStats {
+            nodes_visited: visited,
+            boundaries_solved: 1,
+            taffy_us,
+            sync_us,
+        }
+    }
+
     /// 重新求解单个重布局边界子树。
     ///
     /// 根节点直接复用持久化树；非根边界先同步持久化树再通过 [`solve_isolated`]
@@ -978,6 +1148,78 @@ fn solve_isolated(world: &UiWorld, root: NodeId, viewport: Vec2) -> Vec<(NodeId,
         }
     }
     out
+}
+
+/// 子树布局求解结果：节点矩形映射与本次触发换行的文本节点最新固有尺寸列表。
+type SubtreeLayoutResult = (Vec<(NodeId, Rect)>, Vec<(NodeId, Vec2)>);
+
+/// 在私有 Taffy 树中携带自定义文本测量回调求解 `root` 的子树。
+///
+/// 返回子树矩形映射与本次触发换行的文本节点最新固有尺寸列表，由调用方合并回世界树。
+fn solve_isolated_with_measurer<F>(
+    world: &UiWorld,
+    root: NodeId,
+    viewport: Vec2,
+    measure_fn: &mut F,
+) -> SubtreeLayoutResult
+where
+    F: FnMut(NodeId, Option<f32>, taffy::Size<AvailableSpace>) -> Vec2,
+{
+    let order = preorder(world, root);
+    if order.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut tree: TaffyTree<NodeId> = TaffyTree::new();
+    let mut created: FxHashMap<NodeId, taffy::NodeId> =
+        FxHashMap::with_capacity_and_hasher(order.len(), Default::default());
+    for id in &order {
+        let t = tree
+            .new_leaf_with_context(style_for(world, *id), *id)
+            .expect("leaf");
+        created.insert(*id, t);
+    }
+    for id in &order {
+        let kids: Vec<taffy::NodeId> = world
+            .children(*id)
+            .filter_map(|c| created.get(&c).copied())
+            .collect();
+        let _ = tree.set_children(created[id], &kids);
+    }
+    let root_t = created[&root];
+    let mut measured: Vec<(NodeId, Vec2)> = Vec::new();
+    let _ = tree.compute_layout_with_measure(
+        root_t,
+        available(viewport),
+        |input: LayoutInput, _node: taffy::NodeId, ctx: Option<&mut NodeId>, style: &Style| {
+            let Some(id) = ctx.map(|c| *c) else {
+                return measure_leaf(input, style, None, world);
+            };
+            let wraps = world
+                .get(id)
+                .is_some_and(|node| node.desc.has(NodeFlags::WRAP))
+                && world.text(id).is_some();
+            if !wraps {
+                return measure_leaf(input, style, Some(id), world);
+            }
+            let known_width = input.known_dimensions.width.or(input.parent_size.width);
+            let intrinsic = measure_fn(id, known_width, input.available_space);
+            measured.push((id, intrinsic));
+            let width = input.known_dimensions.width.unwrap_or(intrinsic.x).max(0.0);
+            let height = input
+                .known_dimensions
+                .height
+                .unwrap_or(intrinsic.y)
+                .max(0.0);
+            LayoutOutput::from_outer_size(taffy::Size { width, height })
+        },
+    );
+    let mut out = Vec::with_capacity(order.len());
+    for id in order {
+        if let Ok(l) = tree.layout(created[&id]) {
+            out.push((id, rect_of(l)));
+        }
+    }
+    (out, measured)
 }
 
 #[cfg(test)]

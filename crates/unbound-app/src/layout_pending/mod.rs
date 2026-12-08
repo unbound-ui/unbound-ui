@@ -17,6 +17,7 @@ use crate::AppRuntime;
 use crate::Application;
 use crate::WidgetSpec;
 use crate::raw_transform_to_affine;
+use crate::scale_text_style;
 use rustc_hash::FxHashMap;
 use unbound_abi::PORTAL_Z_BASE;
 use unbound_gpu::data::GpuClipNode;
@@ -111,13 +112,14 @@ impl<A: Application> AppRuntime<A> {
         if needs_layout {
             let viewport = self.ctx.viewport;
             let root = self.world.root();
+            let font_scale = self.ctx.font_scale();
             if !self.layout_initialized || self.world.topology_dirty() || self.force_rebuild {
                 // 构建 `NodeId -> (&str, &TextStyle)` 哈希索引，将文本测量回调从 O(N) 线性扫描降为 O(1) 且避免拷贝。
                 let text_map: FxHashMap<NodeId, (&str, &TextStyle)> = self
                     .pending
                     .iter()
                     .filter_map(|entry| match &entry.spec {
-                        WidgetSpec::Text { text, style } => {
+                        WidgetSpec::Text { text, style, .. } => {
                             Some((entry.node, (text.as_str(), style)))
                         }
                         _ => None,
@@ -138,16 +140,45 @@ impl<A: Application> AppRuntime<A> {
                             _ => None,
                         };
                         let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
-                        let wrapped = text_engine.wrap(text, style, width);
+                        let scaled = scale_text_style(style, font_scale);
+                        let wrapped = text_engine.wrap(text, &scaled, width);
                         Vec2::new(wrapped.width, wrapped.height)
                     },
                 );
                 self.layout_initialized = true;
                 self.world.clear_dirty();
             } else if !dirty_boundaries.is_empty() {
-                self.last_layout_stats =
-                    self.layout
-                        .solve_boundaries(&mut self.world, &dirty_boundaries, viewport);
+                // 增量重排同样透传 `TextEngine::wrap` 测量闭包，确保窄缩窗口时自动换行文本实时重算高度。
+                let text_map: FxHashMap<NodeId, (&str, &TextStyle)> = self
+                    .pending
+                    .iter()
+                    .filter_map(|entry| match &entry.spec {
+                        WidgetSpec::Text { text, style, .. } => {
+                            Some((entry.node, (text.as_str(), style)))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let world = &mut self.world;
+                let text_engine = &mut self.text_engine;
+                self.last_layout_stats = self.layout.solve_boundaries_with_measurer(
+                    world,
+                    &dirty_boundaries,
+                    viewport,
+                    |id, known_width, available| {
+                        let Some((text, style)) = text_map.get(&id).copied() else {
+                            return Vec2::ZERO;
+                        };
+                        let space = match available.width {
+                            unbound_layout::AvailableSpace::Definite(width) => Some(width),
+                            _ => None,
+                        };
+                        let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
+                        let scaled = scale_text_style(style, font_scale);
+                        let wrapped = text_engine.wrap(text, &scaled, width);
+                        Vec2::new(wrapped.width, wrapped.height)
+                    },
+                );
                 self.world.clear_dirty();
             } else {
                 self.last_layout_stats = LayoutStats::default();
