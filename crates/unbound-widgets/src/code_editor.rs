@@ -612,11 +612,11 @@ pub fn emit_code_editor(
     state: ControlState,
     label_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
-    emit_code_editor_with_blink(node, desc, state, label_glyphs, true)
+    render_code_editor_with_blink(node, desc, state, label_glyphs, true)
 }
 
 /// 发射代码编辑器图元并接入运行时光标闪烁相位。
-pub fn emit_code_editor_with_blink(
+pub fn render_code_editor_with_blink(
     node: u64,
     desc: &CodeEditorDesc,
     state: ControlState,

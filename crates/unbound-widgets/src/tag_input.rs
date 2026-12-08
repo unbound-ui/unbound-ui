@@ -484,11 +484,11 @@ pub fn emit_tag_input(
     layout: &TagLayout,
     glyphs: &mut [GlyphQuad],
 ) -> WidgetOutput {
-    emit_tag_input_with_blink(node, desc, state, control, layout, glyphs, true)
+    render_tag_input_with_blink(node, desc, state, control, layout, glyphs, true)
 }
 
 /// 发射标签输入框图元并接入运行时光标闪烁相位。
-pub fn emit_tag_input_with_blink(
+pub fn render_tag_input_with_blink(
     node: u64,
     desc: &TagInputDesc,
     state: &TagInputState,

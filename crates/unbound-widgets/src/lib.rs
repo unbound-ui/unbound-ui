@@ -1085,7 +1085,7 @@ pub use code_block::{
     CodeLanguage, CodeSpan, SyntaxToken, emit_code_block, highlight_line,
 };
 pub use code_editor::{
-    CodeEditorDesc, CodeEditorState, emit_code_editor, emit_code_editor_with_blink,
+    CodeEditorDesc, CodeEditorState, emit_code_editor, render_code_editor_with_blink,
 };
 pub use collapsible::{CollapsibleDesc, CollapsibleState, emit_collapsible};
 pub use color_picker::{
@@ -1351,8 +1351,8 @@ pub use tabs::{
 };
 pub use tag_input::{
     TAG_CLOSE, TAG_GAP, TAG_HEIGHT, TAG_INSET, TAG_PADDING, TAG_RADIUS, TagInputDesc,
-    TagInputOutcome, TagInputState, TagKey, TagLayout, emit_tag_input, emit_tag_input_with_blink,
-    layout_tags,
+    TagInputOutcome, TagInputState, TagKey, TagLayout, emit_tag_input, layout_tags,
+    render_tag_input_with_blink,
 };
 pub use terminal_view::{
     TERMINAL_LINE_HEIGHT, TerminalViewDesc, TerminalViewState, emit_terminal_view,

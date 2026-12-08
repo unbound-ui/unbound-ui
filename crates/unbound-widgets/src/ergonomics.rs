@@ -21,7 +21,7 @@ use crate::button::{ButtonDesc, ButtonSize, ButtonVariant, emit_button};
 use crate::callout::{CalloutDesc, CalloutState, emit_callout_with_glyphs};
 use crate::catalog::{CatalogParams, emit_widget_with_shaper};
 use crate::checkbox::{CheckState, CheckboxDesc, CheckboxTokens, emit_checkbox};
-use crate::code_editor::{CodeEditorDesc, CodeEditorState, emit_code_editor_with_blink};
+use crate::code_editor::{CodeEditorDesc, CodeEditorState, render_code_editor_with_blink};
 use crate::containers::{CardDesc, CardTokens, emit_card};
 use crate::data_grid::{DataGridDesc, DataGridState, emit_data_grid};
 use crate::descriptions::{
@@ -2196,7 +2196,7 @@ impl UiWidget for CodeEditorDesc {
                 AlignY::Middle,
             ));
         }
-        emit_code_editor_with_blink(node, &desc, control, &glyphs, text_ctx.caret_blink_visible)
+        render_code_editor_with_blink(node, &desc, control, &glyphs, text_ctx.caret_blink_visible)
     }
 }
 
