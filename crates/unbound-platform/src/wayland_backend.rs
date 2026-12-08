@@ -2841,7 +2841,11 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         if !has_pending {
             if let Some(guard) = conn.prepare_read() {
                 let wl_fd = guard.connection_fd().as_raw_fd();
+                crate::heartbeat::MainLoopHeartbeat::global()
+                    .set_phase(crate::heartbeat::MainLoopPhase::IdleSleep);
                 wait_wayland_or_deadline(wl_fd, wake_pipe.read_fd, min_wait);
+                crate::heartbeat::MainLoopHeartbeat::global()
+                    .set_phase(crate::heartbeat::MainLoopPhase::EventDispatch);
                 let _ = guard.read();
             }
         }
