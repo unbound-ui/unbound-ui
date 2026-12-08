@@ -114,18 +114,29 @@ pub mod geometry {
     /// 输入框高度。
     pub const INPUT_HEIGHT: f32 = 32.0;
 
-    /// Win11 设置行内文字相对**卡片左边缘**的缩进。
+    /// Win11 设置行内文字相对**卡片左边缘**的缩进（`16px 左内边距 + 20px 图标 + 20px 间距 = 56px`）。
     ///
-    /// 实测 Win11「个性化 > 颜色」：卡片左边缘 x=450，行标题文字起点 x=507，
-    /// 恒定 57px——不论该行有没有图标，文字都对齐在同一条竖线上。
-    pub const SETTINGS_ROW_TEXT_INSET: f32 = 57.0;
-    /// Win11 设置行前置图标槽的边长。
-    pub const SETTINGS_ROW_ICON_SIZE: f32 = 16.0;
-    /// 图标与文字之间的间距。
-    pub const SETTINGS_ROW_ICON_GAP: f32 = 22.0;
-    /// 带图标行的左内边距（= 文字缩进 − 图标 − 图标间距）。
+    /// 不论该行有没有前置图标，标题与副标题都严格对齐在同一条竖线上。
+    pub const SETTINGS_ROW_TEXT_INSET: f32 = 56.0;
+    /// Win11 设置行前置图标槽的边长（对齐 WinUI 3 `SettingsCard` 原生 `20px` 图标）。
+    pub const SETTINGS_ROW_ICON_SIZE: f32 = 20.0;
+    /// 图标与文字之间的间距（`20px`）。
+    pub const SETTINGS_ROW_ICON_GAP: f32 = 20.0;
+    /// 带图标行的左内边距（= `16px`，对齐 WinUI 3 `SettingsCardPadding.Left`）。
     pub const SETTINGS_ROW_ICON_INSET: f32 =
         SETTINGS_ROW_TEXT_INSET - SETTINGS_ROW_ICON_SIZE - SETTINGS_ROW_ICON_GAP;
+    /// Win11 设置卡片单行默认最小高度（对齐 WinUI 3 `SettingsCardMinHeight = 68px`；内部换行时自动增高）。
+    pub const SETTINGS_CARD_MIN_HEIGHT: f32 = 68.0;
+    /// Win11 设置分节之间的垂直间距（如「亮度与颜色」与「缩放和布局」之间 `24px`）。
+    pub const SETTINGS_SECTION_GAP: f32 = 24.0;
+    /// Win11 设置分节标题与首张卡片之间的垂直间距（`8px`）。
+    pub const SETTINGS_SECTION_HEADER_GAP: f32 = 8.0;
+    /// Win11 设置页侧边导航栏自动折叠为汉堡抽屉的默认视口宽度断点（`900px`）。
+    pub const SETTINGS_NAV_COLLAPSE_BREAKPOINT: f32 = 900.0;
+    /// Win11 设置页宽屏水平页边距（`36px`）。
+    pub const SETTINGS_PAGE_PADDING_WIDE: f32 = 36.0;
+    /// Win11 设置页窄屏水平页边距（`16px`）。
+    pub const SETTINGS_PAGE_PADDING_NARROW: f32 = 16.0;
     /// Win11 设置颜色色块边长（实测 50px 见方）。
     pub const COLOR_SWATCH_SIZE: f32 = 48.0;
     /// 相邻色块之间的间距。
@@ -144,7 +155,7 @@ pub mod geometry {
     /// 列表/网格项选中圆角半径（`4px`）。
     pub const ITEM_SELECTED_RADIUS: f32 = 4.0;
     /// 设置页堆叠卡片之间的紧凑垂直间距（Win11 `SettingsCard` 实测 `3px`）。
-    pub const SETTINGS_CARD_STACK_GAP: f32 = 3.0;
+    pub const SETTINGS_CARD_STACK_GAP: f32 = 4.0;
     /// 浮层容器圆角半径（菜单、气泡、弹窗等，对齐 WinUI 3 `OverlayCornerRadius = 8`）。
     pub const OVERLAY_RADIUS: f32 = 8.0;
 }
@@ -171,7 +182,7 @@ mod tests {
         assert!((font_size::BODY_STRONG - 14.0).abs() < f32::EPSILON);
         assert!((font_size::BODY - 14.0).abs() < f32::EPSILON);
         assert!((font_size::CAPTION - 12.0).abs() < f32::EPSILON);
-        assert!((geometry::SETTINGS_CARD_STACK_GAP - 3.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_CARD_STACK_GAP - 4.0).abs() < f32::EPSILON);
         assert!((geometry::OVERLAY_RADIUS - 8.0).abs() < f32::EPSILON);
         assert!((TITLE_BAR_FUSED_HEIGHT - 48.0).abs() < f32::EPSILON);
         assert!((STATUS_BAR_HEIGHT - 32.0).abs() < f32::EPSILON);

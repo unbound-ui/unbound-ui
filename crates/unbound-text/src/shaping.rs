@@ -1427,7 +1427,7 @@ impl TextEngine {
         let line_starts = source_line_starts(text);
         for run in buffer.layout_runs() {
             line_height = run.line_height;
-            height = height.max(run.line_y + run.line_height);
+            height = height.max(run.line_top + run.line_height);
             width = width.max(run.line_w);
             let line_base = line_starts.get(run.line_i).copied().unwrap_or(0);
             let (rel_start, rel_end) = match (run.glyphs.first(), run.glyphs.last()) {
@@ -2201,5 +2201,19 @@ mod tests {
         assert_eq!(cache.get(&0), Some(0));
         assert_eq!(cache.get(&1), None);
         assert!(cache.len() <= max_entries);
+    }
+
+    #[test]
+    fn wrap_text_single_line_height_matches_line_height() {
+        let mut engine = TextEngine::new();
+        let style = TextStyle::sized(14.0);
+        let wrapped = engine.wrap_uncached("Settings title", &style, 400.0);
+        assert_eq!(wrapped.lines.len(), 1);
+        assert!(
+            (wrapped.height - wrapped.line_height).abs() <= 1.0,
+            "single-line wrapped text height ({}) should match line_height ({}), not inflate by ascent",
+            wrapped.height,
+            wrapped.line_height
+        );
     }
 }

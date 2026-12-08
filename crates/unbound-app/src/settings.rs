@@ -273,9 +273,16 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         // 窄宽下缩减无图标行左缩进（57px -> 16px），并采用垂直堆叠避免右侧控件挤压标题至 0px。
         let left_inset = if narrow { 16.0 } else { base_left_inset };
         let title_weight = unbound_theme::typography::weight::REGULAR;
+        let min_h = match self.density {
+            SettingsCardDensity::Standard => {
+                unbound_theme::typography::geometry::SETTINGS_CARD_MIN_HEIGHT
+            }
+            SettingsCardDensity::Compact => 44.0,
+        };
         let mut row_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
+            .justify(Justify::Center)
             .padding(unbound_abi::Edges::ltrb(left_inset, pad_y, 16.0, pad_y))
             .gap(if narrow { 8.0 } else { 2.0 });
         if highlighted {
@@ -284,6 +291,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                 .border(u32::from(unbound_theme::Token::PRIMARY.raw()), 1.5);
         }
         row_desc.min_width = Dim::px(0.0);
+        row_desc.min_height = Dim::px(min_h);
         row_desc.flex_shrink = 0.0;
 
         self.view.container(raw_key, row_desc, |row| {
@@ -358,9 +366,16 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         };
         let title_weight = unbound_theme::typography::weight::REGULAR;
 
+        let min_h = match self.density {
+            SettingsCardDensity::Standard => {
+                unbound_theme::typography::geometry::SETTINGS_CARD_MIN_HEIGHT
+            }
+            SettingsCardDensity::Compact => 44.0,
+        };
         let mut row_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
+            .justify(Justify::Center)
             .padding(unbound_abi::Edges::ltrb(
                 unbound_theme::typography::geometry::SETTINGS_ROW_ICON_INSET,
                 pad_y,
@@ -374,6 +389,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                 .border(u32::from(unbound_theme::Token::PRIMARY.raw()), 1.5);
         }
         row_desc.min_width = Dim::px(0.0);
+        row_desc.min_height = Dim::px(min_h);
         row_desc.flex_shrink = 0.0;
 
         self.view.container(raw_key, row_desc, |row| {
@@ -603,6 +619,112 @@ impl<'a> ViewBuilder<'a> {
         self.container(key, desc, build)
     }
 
+    /// 声明 Win11 同组设置卡片堆叠容器（内置 [`unbound_theme::typography::geometry::SETTINGS_CARD_STACK_GAP`] = `4px` 间距）。
+    ///
+    /// 用于将同一设置小节下的多张独立 [`Self::settings_card`] 或 [`Self::settings_expander`] 紧密排列，
+    /// 避免调用方手写硬编码间距。
+    pub fn settings_card_stack(&mut self, key: u64, build: impl FnOnce(&mut Self)) -> NodeId {
+        self.col_stretch(
+            key,
+            unbound_theme::typography::geometry::SETTINGS_CARD_STACK_GAP,
+            build,
+        )
+    }
+
+    /// 声明 Win11 规范设置分节容器（分节标题 `14px SemiBold` + `8px` 留白 + `4px` 卡片堆叠）。
+    ///
+    /// 当 `title` 非空时在顶部渲染分节标题，其下自动包裹 [`Self::settings_card_stack`]；
+    /// 多个 `settings_section` 放入 `SETTINGS_SECTION_GAP`（`24px`）列容器即可直接得到与 Windows 11
+    /// 原生设置页一致的视觉韵律。
+    pub fn settings_section(
+        &mut self,
+        key: u64,
+        title: impl Into<String>,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let title_str = title.into();
+        self.col_stretch(
+            key,
+            unbound_theme::typography::geometry::SETTINGS_SECTION_HEADER_GAP,
+            |sec| {
+                if !title_str.is_empty() {
+                    sec.text_primary(
+                        mix_key(key, 0x5ec7_0001),
+                        title_str,
+                        unbound_theme::typography::font_size::BODY_STRONG,
+                        unbound_theme::typography::weight::SEMIBOLD,
+                    );
+                }
+                sec.settings_card_stack(mix_key(key, 0x5ec7_0002), build);
+            },
+        )
+    }
+
+    /// 声明 Win11 规范透明云母设置侧边栏外壳（标题 + 可选搜索区 + 可滚动导航列表）。
+    ///
+    /// 由 `unbound-ui` 统一托管内边距、纵向间距与滚动裁切，业务应用仅需注入标题、可选搜索框与导航条目。
+    pub fn settings_sidebar_pane(
+        &mut self,
+        key: u64,
+        title: impl Into<String>,
+        build_header_extra: impl FnOnce(&mut Self),
+        build_nav_items: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let title_str = title.into();
+        let mut pane_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0))
+            .padding(unbound_abi::Edges::ltrb(12.0, 16.0, 12.0, 16.0))
+            .gap(10.0);
+        pane_desc.min_width = Dim::px(0.0);
+        pane_desc.min_height = Dim::px(0.0);
+        pane_desc.flex_shrink = 0.0;
+        self.container(key, pane_desc, |sb| {
+            if !title_str.is_empty() {
+                sb.text_primary(
+                    mix_key(key, 0x51de_0001),
+                    title_str,
+                    unbound_theme::typography::font_size::TITLE_LARGE,
+                    unbound_theme::typography::weight::SEMIBOLD,
+                );
+            }
+            build_header_extra(sb);
+            let mut list_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .gap(2.0);
+            list_desc.flex_grow = 1.0;
+            list_desc.min_width = Dim::px(0.0);
+            list_desc.min_height = Dim::px(0.0);
+            sb.container(mix_key(key, 0x51de_0002), list_desc, build_nav_items);
+        })
+    }
+
+    /// 声明 Win11 全权托管响应式设置页脚手架（`900px` 断点自动折叠侧栏为汉堡抽屉 + 自适应页边距 + 1000px 限宽内容列）。
+    #[expect(clippy::too_many_arguments)]
+    pub fn settings_page_scaffold(
+        &mut self,
+        key: u64,
+        sidebar_width: f32,
+        drawer_open: bool,
+        toggle_key: u64,
+        scrim_key: u64,
+        build_sidebar: impl FnOnce(&mut Self),
+        build_content: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.navigation_scaffold(
+            key,
+            unbound_theme::typography::geometry::SETTINGS_NAV_COLLAPSE_BREAKPOINT,
+            sidebar_width,
+            drawer_open,
+            toggle_key,
+            scrim_key,
+            build_sidebar,
+            build_content,
+        )
+    }
+
     /// 声明与 [`SettingsCard`] 同视觉语汇的可折叠设置分组卡片（Win11 Expander）。
     ///
     /// - 头部行直接绑定 `key` 并标记为可交互命中区：包含左侧可选图标、标题/副标题与右侧
@@ -823,7 +945,7 @@ impl<'a> ViewBuilder<'a> {
                     },
                     12.0,
                     16.0,
-                    48.0,
+                    unbound_theme::typography::geometry::SETTINGS_CARD_MIN_HEIGHT,
                     unbound_theme::typography::geometry::SETTINGS_ROW_ICON_GAP,
                 ),
                 SettingsCardDensity::Compact => (14.0, 9.0, 14.0, 40.0, 10.0),

@@ -615,7 +615,7 @@ mod tests {
         assert!(!state.is_visible());
 
         assert!(state.zoom_in());
-        assert!((state.scale() - 1.1).abs() < 1e-4);
+        assert!((state.scale() - 1.25).abs() < 1e-4);
         assert!(state.is_visible());
         assert_eq!(state.remaining_ms(), SCALE_OSD_DEFAULT_TIMEOUT_MS);
 
@@ -623,7 +623,7 @@ mod tests {
         while state.can_zoom_in() {
             assert!(state.zoom_in());
         }
-        assert!((state.scale() - 3.0).abs() < 1e-4);
+        assert!((state.scale() - 3.5).abs() < 1e-4);
         assert!(!state.zoom_in());
         assert!(state.is_visible());
 
@@ -631,10 +631,11 @@ mod tests {
         while state.can_zoom_out() {
             assert!(state.zoom_out());
         }
-        assert!((state.scale() - 0.5).abs() < 1e-4);
+        assert!((state.scale() - 1.0).abs() < 1e-4);
         assert!(!state.zoom_out());
 
-        // 重置回 100%。
+        // 放大后重置回 100%。
+        assert!(state.zoom_in());
         assert!(state.reset());
         assert!((state.scale() - 1.0).abs() < 1e-4);
     }

@@ -1103,7 +1103,7 @@ fn execute_bridge_command<'s, A: Application>(
             let sf = request
                 .scale_factor
                 .unwrap_or(runtime.context().os_scale)
-                .clamp(0.5, 6.0);
+                .clamp(0.5, 8.0);
             let phys_w = ((request.width as f32) * sf).round().max(1.0) as u32;
             let phys_h = ((request.height as f32) * sf).round().max(1.0) as u32;
             if let Some(sink) = repro_sink {
