@@ -30396,26 +30396,6 @@ mod tests {
                         .size(260.0, 90.0)
                         .fill(u32::from(unbound_theme::Token::PRIMARY.raw())),
                     |_| {},
-
-    fn clear_deferred_gpu_queues_drops_staged_atlas_external_bc7_and_tile_ops() {
-        struct TextAndIconApp;
-        impl Application for TextAndIconApp {
-            type State = ();
-            fn init(&mut self, _ctx: &mut AppContext) {}
-            fn reduce(
-                &mut self,
-                _state: &mut Self::State,
-                _event: AppEvent,
-                _ctx: &mut AppContext,
-            ) -> EventOutcome {
-                EventOutcome::new(DirtyFlags::NONE)
-            }
-            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-                ui.text_primary(0x7001, "Deferred Queue Test", 16.0, 400);
-                ui.shell_icon(
-                    0x7002,
-                    unbound_widgets::ShellIconDesc::new(unbound_icons::FluentIcon::Folder)
-                        .size(20.0),
                 );
             }
         }
@@ -30503,6 +30483,31 @@ mod tests {
         assert!(rt.scene().primitives.iter().any(|p| {
             p.prim_type() == PrimType::RoundedRect && (p.size[0] - 210.0).abs() < 1e-2
         }));
+    }
+
+    #[test]
+    fn clear_deferred_gpu_queues_drops_staged_atlas_external_bc7_and_tile_ops() {
+        struct TextAndIconApp;
+        impl Application for TextAndIconApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.text_primary(0x7001, "Deferred Queue Test", 16.0, 400);
+                ui.shell_icon(
+                    0x7002,
+                    unbound_widgets::ShellIconDesc::new(unbound_icons::FluentIcon::Folder)
+                        .size(20.0),
+                );
+            }
+        }
 
         let mut rt = AppRuntime::new(TextAndIconApp, Vec2::new(400.0, 200.0));
         let _ext = rt
@@ -30589,10 +30594,7 @@ mod tests {
         let first_glyphs = rt.glyph_cache.resident_glyphs();
         let first_icon_stats = rt.icon_atlas_stats();
         let first_icon_entries = first_icon_stats.r8_entries + first_icon_stats.rgba8_entries;
-        assert!(
-            first_glyphs > 0,
-            "expected resident glyphs after first frame"
-        );
+        assert!(first_glyphs > 0, "expected resident glyphs after first frame");
         assert!(
             first_icon_entries > 0,
             "expected resident icons after first frame"
@@ -30642,4 +30644,5 @@ mod tests {
         let after_recovery = rt.frame(0.0);
         assert!(after_recovery.atlas_uploads.is_empty());
     }
+
 }
