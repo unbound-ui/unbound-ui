@@ -390,6 +390,7 @@ mod tests {
             cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         }
     }
 
@@ -448,8 +449,7 @@ mod tests {
     #[test]
     fn notification_center_ellipsize_long_ascii_and_cjk_titles_within_dot_bound() {
         let rect = Rect::new(0.0, 0.0, 220.0, 116.0);
-        let long_ascii =
-            "ShaderPipelineCompilationFinishedWithExtremelyVerboseDiagnosticPayloadThatWouldOverflow";
+        let long_ascii = "ShaderPipelineCompilationFinishedWithExtremelyVerboseDiagnosticPayloadThatWouldOverflow";
         let long_cjk = "渲染管线着色器编译完成并且携带超长诊断日志详情绝对不能穿透未读圆点或溢出通知卡片右边界"; // lang-ok: CJK overflow regression sample
 
         let desc = NotificationCenterDesc::new(

@@ -32,6 +32,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
             let scaled_size = (style.font_size * self.ctx.font_scale()).max(1.0);
@@ -88,6 +89,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         if !desc.text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
             let mut resolved = desc.clone();
@@ -129,6 +131,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
             let scaled_style = scale_text_style(style, self.ctx.font_scale());

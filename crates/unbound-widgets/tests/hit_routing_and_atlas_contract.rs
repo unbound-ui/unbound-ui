@@ -200,6 +200,7 @@ fn navigation_view_clips_scrolled_out_menu_hits_against_footer() {
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
     let emitted =
         emit_navigation_view(owner_node, &desc, ControlState::default(), &state, &mut ctx);

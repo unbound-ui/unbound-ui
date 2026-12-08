@@ -24,11 +24,50 @@ impl<A: Application> AppRuntime<A> {
         let rect = ctx.rect;
         let state = ctx.state;
         let raster_scale = ctx.raster_scale;
+        let now_ms = self.now_ms();
+        let window_focused = self.ctx.window_focused;
+        let edit_blink_visible = if bar_state.editing {
+            self.caret_blink.report_active(
+                crate::CaretBlinkSnapshot {
+                    target: entry.key,
+                    cursor: bar_state.edit_core.cursor(),
+                    selection_is_some: bar_state.edit_core.selection().is_some(),
+                    text_len: bar_state.edit_core.text().len(),
+                    preedit_is_some: bar_state.edit_core.preedit().is_some(),
+                    editable: !state.disabled,
+                },
+                window_focused,
+                now_ms,
+            )
+        } else {
+            true
+        };
+        let search_blink_visible = if !bar_state.editing && bar_state.search_focused {
+            self.caret_blink.report_active(
+                crate::CaretBlinkSnapshot {
+                    target: entry.key ^ 0x4142_5352_4348,
+                    cursor: bar_state.search_core.cursor(),
+                    selection_is_some: bar_state.search_core.selection().is_some(),
+                    text_len: bar_state.search_core.text().len(),
+                    preedit_is_some: bar_state.search_core.preedit().is_some(),
+                    editable: !state.disabled,
+                },
+                window_focused,
+                now_ms,
+            )
+        } else {
+            true
+        };
         let mut text_ctx = unbound_widgets::TextCtx {
             engine: &mut self.text_engine,
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: if bar_state.editing {
+                edit_blink_visible
+            } else {
+                search_blink_visible
+            },
         };
         let mut desc = desc.clone();
         if rect.width() > 0.0 && rect.height() > 0.0 {
@@ -126,7 +165,7 @@ impl<A: Application> AppRuntime<A> {
         if effective_state.pressed_hit.is_none() {
             effective_state.pressed_hit = resolve_sub_hit(self.ctx.pressed);
         }
-        Self::track_address_bar_overlay(
+        let active_overlays = Self::track_address_bar_overlay(
             &mut self.address_bar_hover_popovers,
             &mut self.active_address_bars,
             self.ctx.viewport,
@@ -135,6 +174,11 @@ impl<A: Application> AppRuntime<A> {
             &layout,
             &mut effective_state,
         );
+        for (overlay_key, layer_kind) in active_overlays.into_iter().flatten() {
+            self.overlays
+                .register_hub_overlay_with_escape(overlay_key, layer_kind, 0, true);
+            self.frame_address_bar_overlays.insert(overlay_key);
+        }
 
         // 先发射地址栏外框、导航按钮、图标、子热区与无障碍节点，并为下拉 Footer 与二级快捷键浮层接入真实文本塑形（主文本与光标/选区/IME 层仍在独立裁剪作用域内绘制）
         let chrome_out = Self::emit_address_bar_chrome_shaped(
@@ -197,10 +241,11 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
-            edit_visual = unbound_widgets::compute_text_edit_visual(
+            edit_visual = unbound_widgets::compute_text_edit_visual_with_blink(
                 &bar_state.edit_core,
                 edit_rect,
                 !state.disabled,
+                edit_blink_visible,
                 |candidate| {
                     text_ctx
                         .measure_line(candidate, unbound_widgets::ADDRESS_BAR_FONT_SIZE, 400)
@@ -542,10 +587,11 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
                 if bar_state.search_focused {
-                    search_visual = unbound_widgets::compute_text_edit_visual(
+                    search_visual = unbound_widgets::compute_text_edit_visual_with_blink(
                         &bar_state.search_core,
                         search_text_rect,
                         !state.disabled,
+                        search_blink_visible,
                         |candidate| {
                             text_ctx
                                 .measure_line(

@@ -184,6 +184,47 @@ impl OverlayManager {
         closed_nodes
     }
 
+    /// 预览按默认 [`OverlayEscapeFilter::TransientOnly`] 按下 `Escape` 时将被关闭的最顶层浮层节点键。
+    #[must_use]
+    pub fn top_escape_dismissible_layer(&self) -> Option<u64> {
+        if let Some(entry) = self
+            .hub
+            .peek_escape_target(OverlayEscapeFilter::TransientOnly)
+        {
+            return Some(entry.id);
+        }
+        // 兼容直接经 `stack_mut().push(...)` 写入但未同步注册至 `hub` 的调用路径；
+        // 已在 `hub` 中显式注册为 `escape_dismissible == false` 的条目绝不越权命中。
+        self.stack
+            .entries()
+            .iter()
+            .rev()
+            .find(|entry| entry.kind.escape_closes() && !self.hub.contains(entry.node))
+            .map(|entry| entry.node)
+    }
+
+    /// 判断顶层是否存在可按 `Escape` 关闭的浮层，且当前聚焦节点不在该顶层浮层子树内。
+    ///
+    /// 返回 `true` 表示运行时应在焦点链冒泡之前直接由 `OverlayManager` 拦截并退栈，
+    /// 避免底层输入框或非浮层控件抢先消费 `Escape` 导致上方菜单/浮层无法关闭。
+    #[must_use]
+    pub fn has_escape_dismissible_above_focus(
+        &self,
+        focused: Option<u64>,
+        is_descendant_fn: impl FnOnce(u64, u64) -> bool,
+    ) -> bool {
+        let Some(top_layer) = self.top_escape_dismissible_layer() else {
+            return false;
+        };
+        let Some(focused_key) = focused else {
+            return true;
+        };
+        if focused_key == top_layer {
+            return false;
+        }
+        !is_descendant_fn(focused_key, top_layer)
+    }
+
     /// 处理 `Escape` 键：按默认 [`OverlayEscapeFilter::TransientOnly`] 过滤，
     /// 跳过常驻浮层（`Persistent`），关闭最顶层临时弹层并恢复焦点。
     pub fn handle_escape(&mut self, focus: &mut FocusManager) -> Option<u64> {
@@ -662,5 +703,51 @@ mod tests {
         assert!(pruned.is_empty());
         assert!(manager.stack().contains(POPOVER_KEY));
         assert!(!manager.is_dismissed(POPOVER_KEY));
+    }
+
+    #[test]
+    fn has_escape_dismissible_above_focus_distinguishes_inside_and_outside_focus() {
+        const MODAL_KEY: u64 = 5001;
+        const MODAL_INPUT: u64 = 5002;
+        const BG_INPUT: u64 = 5003;
+        const MENU_KEY: u64 = 5004;
+        const HUD_KEY: u64 = 5005;
+
+        let mut manager = OverlayManager::new();
+        let mut focus = FocusManager::new(unbound_input::FocusConfig::default());
+
+        // 空栈或仅含常驻浮层时返回 false。
+        assert_eq!(manager.top_escape_dismissible_layer(), None);
+        assert!(!manager.has_escape_dismissible_above_focus(Some(BG_INPUT), |_, _| false));
+        manager.register_hub_overlay(HUD_KEY, OverlayLayerKind::Persistent);
+        assert_eq!(manager.top_escape_dismissible_layer(), None);
+        assert!(!manager.has_escape_dismissible_above_focus(None, |_, _| false));
+
+        // 模态弹窗在栈顶：无焦点或焦点在背景输入时应优先阶段 1 退栈；焦点在模态内部时走阶段 2。
+        manager.open(
+            OverlayEntry::modal(
+                MODAL_KEY,
+                Rect::new(40.0, 40.0, 320.0, 220.0),
+                vec![MODAL_INPUT],
+            ),
+            &mut focus,
+        );
+        assert_eq!(manager.top_escape_dismissible_layer(), Some(MODAL_KEY));
+        assert!(manager.has_escape_dismissible_above_focus(None, |_, _| false));
+        assert!(manager.has_escape_dismissible_above_focus(Some(BG_INPUT), |_, _| false));
+        assert!(
+            !manager.has_escape_dismissible_above_focus(Some(MODAL_INPUT), |focused, top| focused
+                == MODAL_INPUT
+                && top == MODAL_KEY)
+        );
+
+        // 模态之上再打开右键菜单：即使焦点在模态内部输入框，也不在顶层菜单子树内 -> 返回 true。
+        manager.register_hub_overlay(MENU_KEY, OverlayLayerKind::ContextMenu);
+        assert_eq!(manager.top_escape_dismissible_layer(), Some(MENU_KEY));
+        assert!(
+            manager.has_escape_dismissible_above_focus(Some(MODAL_INPUT), |focused, top| focused
+                == MODAL_INPUT
+                && top == MODAL_KEY)
+        );
     }
 }

@@ -35,6 +35,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut resolved = *desc;
         resolved.z = entry.z_base.saturating_add(desc.z);
@@ -90,6 +91,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = *desc;
         if rect.width() > 0.0 && rect.height() > 0.0 {
@@ -141,6 +143,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let draw_z = entry.z_base.saturating_add(*depth_z);
         let needs_asset_resolve = commands.iter().any(|cmd| {
@@ -289,6 +292,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let draw_z = entry.z_base.saturating_add(*depth_z);
         let mut resolved = Vec::with_capacity(tiles.len());

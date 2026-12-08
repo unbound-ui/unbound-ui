@@ -1413,6 +1413,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 0,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         let mut state = widget.initial_state();
@@ -1554,6 +1555,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 0,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let state = widget.initial_state();
         let out = widget.emit_laid_out(1, rect, ControlState::default(), &state, &mut text_ctx);

@@ -1833,6 +1833,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 0,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let bounds = Rect::new(0.0, 0.0, 800.0, 600.0);
         let out = emit_drag_proxy_with_text(

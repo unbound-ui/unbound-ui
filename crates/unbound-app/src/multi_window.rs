@@ -5930,7 +5930,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         ctx.runtime
             .set_window_screen_origin((client_screen.x, client_screen.y), id);
         let now = Instant::now();
-        let dt = (now - ctx.last_frame).as_secs_f32().min(0.1);
+        let raw_dt = (now - ctx.last_frame).as_secs_f32();
+        let dt = raw_dt.min(0.1);
         ctx.last_frame = now;
 
         let settled = state.poll_resize(now);
@@ -5996,7 +5997,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
 
         let before_render_dirty = Self::invoke_before_render(&mut self.on_before_render, id, ctx);
 
-        let _ = ctx.runtime.tick(dt);
+        let _ = ctx.runtime.tick_with_clock(dt, raw_dt);
         let report = ctx.runtime.frame(0.0);
         let now_secs = self.theme_clock_epoch.elapsed().as_secs_f64();
         let trigger_secs = {

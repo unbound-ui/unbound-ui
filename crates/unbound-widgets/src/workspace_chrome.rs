@@ -2518,6 +2518,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 0,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let out = widget.emit_laid_out(
             0,

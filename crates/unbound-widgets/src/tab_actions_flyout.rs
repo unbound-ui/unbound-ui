@@ -953,7 +953,10 @@ impl UiWidget for TabActionsFlyoutWidget {
                     1.5,
                     (ti_desc.rect.height() - 12.0).max(1.0),
                 ),
-                caret_visible: sb_state.focused,
+                caret_visible: sb_state.focused
+                    && !sb_desc.disabled
+                    && sb_state.edit.selection().is_none()
+                    && (sb_state.edit.preedit().is_some() || text_ctx.caret_blink_visible),
                 ..TextInputVisual::default()
             },
             input_glyphs: &input_glyphs,

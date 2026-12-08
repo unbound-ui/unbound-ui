@@ -191,6 +191,7 @@ fn probe_navigation_view(owner_node: u64) -> (ScrollbarProbe, ScrollbarProbe) {
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
 
     let short_items = vec![
