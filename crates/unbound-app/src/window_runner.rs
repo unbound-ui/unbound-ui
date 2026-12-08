@@ -3645,4 +3645,81 @@ mod tests {
         );
         assert!(!runner.deferred_reveal.is_pending());
     }
+
+    #[test]
+    fn invalidate_gpu_state_for_device_lost_resets_queues_atlases_and_theme_snapshot() {
+        struct RecoveryRunnerApp;
+        impl Application for RecoveryRunnerApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), ui: &mut ViewBuilder<'_>) {
+                ui.text_primary(0x8101, "Single Window Recovery", 16.0, 400);
+                ui.shell_icon(
+                    0x8102,
+                    unbound_widgets::ShellIconDesc::new(unbound_icons::FluentIcon::Folder)
+                        .size(20.0),
+                );
+            }
+        }
+
+        let mut runner = WindowedRunner::new(RecoveryRunnerApp, &WindowConfig::default());
+        let first = runner.runtime_mut().frame(0.0);
+        assert!(!first.atlas_uploads.is_empty());
+
+        let (key, sys_accent, cfg) = {
+            let ctx = runner.runtime().context();
+            let sys_accent = ctx.resolved_system_accent();
+            (
+                crate::theme_driver::make_theme_snapshot_key(
+                    ctx.theme,
+                    ctx.preset,
+                    ctx.accent,
+                    sys_accent,
+                ),
+                sys_accent,
+                ctx.theme_transition,
+            )
+        };
+        assert!(
+            runner
+                .theme_driver
+                .sync_preset_at(key, sys_accent, cfg, 0.0, 0.0, false)
+                .lut_updated
+        );
+        assert!(
+            !runner
+                .theme_driver
+                .sync_preset_at(key, sys_accent, cfg, 0.2, 0.2, false)
+                .lut_updated
+        );
+
+        let _ext = runner
+            .runtime_mut()
+            .asset_hub_mut()
+            .upload_external_rgba8(2, 2, true, vec![0xFFu8; 16]);
+        let _ = runner.runtime_mut().step_logic_frame(0.0);
+
+        runner.invalidate_gpu_state_for_device_lost();
+
+        assert!(runner.external_gpu_slots.is_empty());
+        assert!(runner.runtime().needs_full_rebuild());
+        assert_eq!(runner.runtime().dirty(), DirtyFlags::ALL);
+        assert_eq!(runner.runtime().icon_atlas_stats().r8_entries, 0);
+        assert_eq!(runner.runtime().icon_atlas_stats().rgba8_entries, 0);
+
+        // 主题快照已失效：相同主题配置下必须重新要求上传 LUT。
+        let resync = runner
+            .theme_driver
+            .sync_preset_at(key, sys_accent, cfg, 0.5, 0.5, false);
+        assert!(resync.lut_updated);
+        assert!(!resync.animating);
+
+        // 下一帧重新生成字形与图标上传，且不携带失效前的外部纹理操作。
+        let recovered = runner.runtime_mut().frame(0.0);
+        assert!(!recovered.atlas_uploads.is_empty());
+        assert!(recovered.external_texture_ops.is_empty());
+    }
 }

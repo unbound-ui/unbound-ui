@@ -30396,6 +30396,26 @@ mod tests {
                         .size(260.0, 90.0)
                         .fill(u32::from(unbound_theme::Token::PRIMARY.raw())),
                     |_| {},
+
+    fn clear_deferred_gpu_queues_drops_staged_atlas_external_bc7_and_tile_ops() {
+        struct TextAndIconApp;
+        impl Application for TextAndIconApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.text_primary(0x7001, "Deferred Queue Test", 16.0, 400);
+                ui.shell_icon(
+                    0x7002,
+                    unbound_widgets::ShellIconDesc::new(unbound_icons::FluentIcon::Folder)
+                        .size(20.0),
                 );
             }
         }
@@ -30483,5 +30503,140 @@ mod tests {
         assert!(rt.scene().primitives.iter().any(|p| {
             p.prim_type() == PrimType::RoundedRect && (p.size[0] - 210.0).abs() < 1e-2
         }));
+
+        let mut rt = AppRuntime::new(TextAndIconApp, Vec2::new(400.0, 200.0));
+        let _ext = rt
+            .asset_hub_mut()
+            .upload_external_rgba8(2, 2, true, vec![0xAAu8; 16]);
+        rt.asset_hub_mut().set_tile_atlas_gpu_backed(true);
+        let cell_bytes = rt.asset_hub().tile_atlas().layout().cell_byte_len();
+        let _tile = rt
+            .asset_hub_mut()
+            .tile_atlas_mut()
+            .upload_tile(vec![0x55u8; cell_bytes])
+            .expect("upload tile into asset hub");
+
+        // 通过无 GPU 消费方的逻辑帧推进，将 atlas / external / tile ops 暂存至 deferred 队列。
+        let _ = rt.step_logic_frame(0.0);
+        rt.deferred_bc7_ops.push(Bc7GpuOp::DestroyAtlasPage {
+            page_id: unbound_asset::AtlasPageId(0),
+        });
+
+        assert!(
+            !rt.deferred_atlas_uploads.is_empty(),
+            "expected staged atlas uploads before clear"
+        );
+        assert!(
+            !rt.deferred_external_texture_ops.is_empty(),
+            "expected staged external texture ops before clear"
+        );
+        assert!(
+            !rt.deferred_bc7_ops.is_empty(),
+            "expected staged bc7 ops before clear"
+        );
+        assert!(
+            !rt.deferred_tile_atlas_ops.is_empty(),
+            "expected staged tile atlas ops before clear"
+        );
+
+        rt.clear_deferred_gpu_queues();
+        assert!(rt.deferred_atlas_uploads.is_empty());
+        assert!(rt.deferred_external_texture_ops.is_empty());
+        assert!(rt.deferred_bc7_ops.is_empty());
+        assert!(rt.deferred_tile_atlas_ops.is_empty());
+
+        // 重复调用保持幂等，且后续渲染帧不得再吐出旧设备残留队列项。
+        rt.clear_deferred_gpu_queues();
+        let report = rt.frame(0.0);
+        assert!(report.atlas_uploads.is_empty());
+        assert!(report.external_texture_ops.is_empty());
+        assert!(report.bc7_ops.is_empty());
+        assert!(report.tile_atlas_ops.is_empty());
+    }
+
+    #[test]
+    fn full_rebuild_and_clear_icon_atlas_regenerates_glyph_and_icon_uploads() {
+        struct RecoverySceneApp;
+        impl Application for RecoverySceneApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.text_primary(0x7101, "GPU DeviceLost Recovery", 16.0, 400);
+                ui.shell_icon(
+                    0x7102,
+                    unbound_widgets::ShellIconDesc::new(unbound_icons::FluentIcon::Folder)
+                        .size(20.0),
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(RecoverySceneApp, Vec2::new(480.0, 240.0));
+
+        // 首帧应同时光栅化字形与图标并产出非空图集上传。
+        let first = rt.frame(0.0);
+        assert!(
+            !first.atlas_uploads.is_empty(),
+            "initial frame must produce glyph/icon atlas uploads"
+        );
+        let first_glyphs = rt.glyph_cache.resident_glyphs();
+        let first_icon_stats = rt.icon_atlas_stats();
+        let first_icon_entries = first_icon_stats.r8_entries + first_icon_stats.rgba8_entries;
+        assert!(first_glyphs > 0, "expected resident glyphs after first frame");
+        assert!(
+            first_icon_entries > 0,
+            "expected resident icons after first frame"
+        );
+        assert!(first_icon_stats.rasterizations > 0);
+
+        // 稳态重绘命中 CPU 缓存，不再产出新的图集上传。
+        rt.invalidate();
+        let steady = rt.frame(0.0);
+        assert!(
+            steady.atlas_uploads.is_empty(),
+            "steady frame should hit CPU glyph/icon caches without re-uploading"
+        );
+        assert_eq!(
+            rt.icon_atlas_stats().rasterizations,
+            first_icon_stats.rasterizations
+        );
+
+        // 模拟设备丢失恢复：清空图标图集并请求全量重建（同步清空字形缓存）。
+        rt.clear_icon_atlas();
+        rt.request_full_rebuild();
+        assert_eq!(rt.glyph_cache.resident_glyphs(), 0);
+        assert_eq!(rt.icon_atlas_stats().r8_entries, 0);
+        assert_eq!(rt.icon_atlas_stats().rgba8_entries, 0);
+        assert!(rt.needs_full_rebuild());
+
+        // 恢复后首帧必须重新光栅化并完整产出全部字形与图标上传。
+        let recovered = rt.frame(0.0);
+        assert!(
+            !recovered.atlas_uploads.is_empty(),
+            "frame after full rebuild + clear_icon_atlas must regenerate atlas uploads"
+        );
+        assert_eq!(recovered.atlas_uploads.len(), first.atlas_uploads.len());
+        assert_eq!(rt.glyph_cache.resident_glyphs(), first_glyphs);
+        let recovered_icon_stats = rt.icon_atlas_stats();
+        assert_eq!(
+            recovered_icon_stats.r8_entries + recovered_icon_stats.rgba8_entries,
+            first_icon_entries
+        );
+        assert!(
+            recovered_icon_stats.rasterizations > first_icon_stats.rasterizations,
+            "icon atlas must re-rasterize icons after clear_icon_atlas"
+        );
+
+        // 恢复完成后再次稳态重绘不再重复上传。
+        rt.invalidate();
+        let after_recovery = rt.frame(0.0);
+        assert!(after_recovery.atlas_uploads.is_empty());
     }
 }

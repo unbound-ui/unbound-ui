@@ -9626,4 +9626,55 @@ mod tests {
             });
         assert!(!coord.is_internal_drag_active());
     }
+
+    #[test]
+    fn window_context_invalidate_gpu_state_for_device_lost_resets_atlases_and_forces_theme_reupload() {
+        struct RecoveryMultiApp;
+        impl Application for RecoveryMultiApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), ui: &mut ViewBuilder<'_>) {
+                ui.text_primary(0x8201, "Multi Window Recovery", 16.0, 400);
+                ui.shell_icon(
+                    0x8202,
+                    unbound_widgets::ShellIconDesc::new(unbound_icons::FluentIcon::Folder)
+                        .size(20.0),
+                );
+            }
+        }
+
+        let mut ctx = WindowContext::new(RecoveryMultiApp, &WindowConfig::default());
+        let first = ctx.runtime.frame(0.0);
+        assert!(!first.atlas_uploads.is_empty());
+
+        // 首帧同步主题后，稳态帧不再上传 LUT。
+        assert!(ctx.sync_theme_state_at(0.0, 0.0, false));
+        assert!(!ctx.sync_theme_state_at(0.1, 0.1, false));
+
+        let _ext = ctx
+            .runtime
+            .asset_hub_mut()
+            .upload_external_rgba8(2, 2, true, vec![0xFFu8; 16]);
+        let _ = ctx.runtime.step_logic_frame(0.0);
+
+        ctx.invalidate_gpu_state_for_device_lost();
+
+        assert!(ctx.external_gpu_slots.is_empty());
+        assert!(ctx.runtime.needs_full_rebuild());
+        assert_eq!(ctx.runtime.dirty(), DirtyFlags::ALL);
+        assert_eq!(ctx.runtime.icon_atlas_stats().r8_entries, 0);
+        assert_eq!(ctx.runtime.icon_atlas_stats().rgba8_entries, 0);
+
+        // 相同主题下必须再次触发 4 KiB LUT 上传。
+        assert!(ctx.sync_theme_state_at(0.2, 0.2, false));
+        assert!(!ctx.theme_driver.is_active());
+
+        // 下一帧重新产出字形与图标图集上传，且旧外部纹理操作已清空。
+        let recovered = ctx.runtime.frame(0.0);
+        assert!(!recovered.atlas_uploads.is_empty());
+        assert!(recovered.external_texture_ops.is_empty());
+    }
 }
