@@ -449,6 +449,70 @@ pub const fn const_fnv1a_hash(file: &str, line: u32, column: u32) -> u64 {
 }
 
 /// 将基础键与运行时判别值或循环索引混合。
+/// 按全局文字缩放倍率推导有效 [`TextStyle`]（保留原有字体族与字重）。
+#[inline]
+fn scale_text_style(style: &TextStyle, font_scale: f32) -> TextStyle {
+    let mut scaled = style.clone();
+    if (font_scale - 1.0).abs() > 1e-4 {
+        scaled.font_size = (style.font_size * font_scale).max(1.0);
+        if style.line_height > 0.0 {
+            scaled.line_height = style.line_height * font_scale;
+        }
+    }
+    scaled
+}
+
+/// 将全局界面字体族与等宽字体族覆写同步至 [`TextEngine`] 底层字体数据库，并在变更后清空塑形缓存。
+fn apply_font_families_to_engine(
+    engine: &mut TextEngine,
+    ui_font_family: Option<&str>,
+    mono_font_family: Option<&str>,
+) {
+    let db = engine.font_system_mut().db_mut();
+    if let Some(ui_family) = ui_font_family {
+        db.set_sans_serif_family(ui_family);
+    } else {
+        #[cfg(windows)]
+        {
+            let has_variable_ui_font = db.faces().any(|face| {
+                face.families
+                    .iter()
+                    .any(|(family, _)| family == "Segoe UI Variable")
+            });
+            db.set_sans_serif_family(if has_variable_ui_font {
+                "Segoe UI Variable"
+            } else {
+                "Segoe UI"
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            let sans = unbound_text::shaping::select_linux_sans_family(|candidate| {
+                db.faces()
+                    .any(|face| face.families.iter().any(|(family, _)| family == candidate))
+            });
+            db.set_sans_serif_family(sans);
+        }
+    }
+    if let Some(mono_family) = mono_font_family {
+        db.set_monospace_family(mono_family);
+    } else {
+        #[cfg(windows)]
+        {
+            db.set_monospace_family("Cascadia Mono");
+        }
+        #[cfg(not(windows))]
+        {
+            let mono = unbound_text::shaping::select_linux_mono_family(|candidate| {
+                db.faces()
+                    .any(|face| face.families.iter().any(|(family, _)| family == candidate))
+            });
+            db.set_monospace_family(mono);
+        }
+    }
+    engine.clear_caches();
+}
+
 pub const fn mix_key(base: u64, discriminator: u64) -> u64 {
     const FNV_PRIME: u64 = 0x100000001b3;
     let mut hash = base ^ discriminator;
@@ -1285,6 +1349,12 @@ pub struct AppContext {
     /// 界面语言切换时必须同步：简中 / 繁中 / 日文 / 韩文的汉字字形各不相同，
     /// 用错字体族会让繁体界面出现简体字、日文界面出现简体字形。
     pub cjk_family: Option<&'static str>,
+    /// 可选全局界面字体族覆盖（`None` 表示使用平台默认无衬线界面字体）。
+    pub ui_font_family: Option<String>,
+    /// 可选全局等宽字体族覆盖（`None` 表示使用平台默认等宽字体）。
+    pub mono_font_family: Option<String>,
+    /// 全局文字字号缩放因子（默认 `1.0`，范围 `0.75..=2.0`）。
+    pub font_scale: f32,
     /// 当前聚焦节点，与焦点管理器保持同步。
     pub focused: Option<u64>,
     /// 是否应绘制焦点环。
@@ -1475,6 +1545,9 @@ impl AppContext {
             scale_osd_remaining: 0.0,
             i18n: Rc::new(RefCell::new(I18nBundle::with_locale(Locale::EnUs))),
             cjk_family: None,
+            ui_font_family: None,
+            mono_font_family: None,
+            font_scale: 1.0,
             focused: None,
             focus_visible: false,
             hovered: None,
@@ -2471,7 +2544,7 @@ impl AppContext {
         } else {
             1.0
         };
-        (os * ui).clamp(0.5, 4.0)
+        (os * ui).clamp(0.5, 6.0)
     }
 
     /// 当前渲染表面的物理像素尺寸基准。
@@ -2504,13 +2577,77 @@ impl AppContext {
         valid
     }
 
-    /// 设置全局 UI 缩放比例（自动吸附到 `CANONICAL_SCALE_STEPS`、同步逻辑视口并激活 1.5 秒缩放 OSD 提示）。
+    /// 设置全局 UI 缩放比例（钳制在 `MIN_APP_ZOOM..=MAX_APP_ZOOM`、同步逻辑视口并激活 1.5 秒缩放 OSD 提示）。
     pub fn set_ui_scale(&mut self, scale: f32) -> f32 {
-        let snapped = unbound_theme::presets::snap_ui_scale(scale);
-        self.ui_scale = snapped;
+        let clamped = if scale.is_finite() {
+            scale.clamp(
+                unbound_theme::zoom::MIN_APP_ZOOM,
+                unbound_theme::zoom::MAX_APP_ZOOM,
+            )
+        } else {
+            1.0
+        };
+        self.ui_scale = clamped;
         self.scale_osd_remaining = 1.5;
         self.sync_viewport_from_physical();
-        snapped
+        clamped
+    }
+
+    /// 返回当前设置的全局界面字体族覆盖（`None` 表示使用平台默认界面字体）。
+    #[must_use]
+    pub fn ui_font_family(&self) -> Option<&str> {
+        self.ui_font_family.as_deref()
+    }
+
+    /// 设置全局界面字体族覆盖（空白字符串视为恢复平台默认）。
+    pub fn set_ui_font_family(&mut self, family: Option<String>) {
+        self.ui_font_family = family.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        });
+    }
+
+    /// 返回当前设置的全局等宽字体族覆盖（`None` 表示使用平台默认等宽字体）。
+    #[must_use]
+    pub fn mono_font_family(&self) -> Option<&str> {
+        self.mono_font_family.as_deref()
+    }
+
+    /// 设置全局等宽字体族覆盖（空白字符串视为恢复平台默认）。
+    pub fn set_mono_font_family(&mut self, family: Option<String>) {
+        self.mono_font_family = family.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        });
+    }
+
+    /// 返回当前生效的全局文字字号缩放因子（钳制在 `0.75..=2.0`）。
+    #[must_use]
+    pub fn font_scale(&self) -> f32 {
+        if self.font_scale.is_finite() {
+            self.font_scale.clamp(0.75, 2.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// 设置全局文字字号缩放因子（钳制在 `0.75..=2.0`，非有限值回退 `1.0`）。
+    pub fn set_font_scale(&mut self, scale: f32) -> f32 {
+        let clamped = if scale.is_finite() {
+            scale.clamp(0.75, 2.0)
+        } else {
+            1.0
+        };
+        self.font_scale = clamped;
+        clamped
     }
 
     /// 按档位步进全局 UI 缩放比例（`delta_steps = 1` 放大一档，`-1` 缩小一档，同步重算逻辑视口）。
@@ -3512,6 +3649,8 @@ pub struct ViewContext {
     pub effective_scale: f32,
     /// 缩放 OSD 悬浮提示剩余可见时间（秒）。
     pub scale_osd_remaining: f32,
+    /// 当前生效的全局文字字号缩放因子（`0.75..=2.0`）。
+    pub font_scale: f32,
 }
 
 impl ViewContext {
@@ -4381,12 +4520,14 @@ pub enum WidgetSpec {
     UiWidget(Arc<dyn ErasedUiWidget>),
     /// 扁平按钮。其描述符矩形会被布局后的矩形替换。
     Button(ButtonDesc),
-    /// 由文本引擎测量的自动换行段落。
+    /// 由文本引擎测量的自动换行段落（支持自定义语义颜色令牌）。
     Text {
         /// 段落文本内容。
         text: String,
         /// 文本整形样式。
         style: TextStyle,
+        /// 文本颜色令牌（默认 `Token::TEXT_PRIMARY`）。
+        color: unbound_theme::Token,
     },
     /// 单行自适应宽度的行内文本标签（带语义颜色令牌与溢出策略）。
     TextInline {
@@ -8495,6 +8636,168 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
+    /// 声明左侧滑出抽屉浮层容器（与 [`Self::drawer_right`] 对称，挂 `portal_root()` + `ZBand::Modal` + `SCRIM` 外部点击关闭 + `Escape` 轻闭）。
+    #[track_caller]
+    pub fn drawer_left(
+        &mut self,
+        scrim_key: u64,
+        drawer_key: u64,
+        width: f32,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let vp = self.ctx.viewport;
+        let effective_scrim = self.scoped_key(scrim_key);
+        let w = width.min((vp.x - 48.0).max(240.0)).max(200.0);
+        let drawer_bounds = Rect::new(0.0, 0.0, w, vp.y.max(1.0));
+        let entry = unbound_widgets::overlay::OverlayEntry::modal(
+            effective_scrim,
+            drawer_bounds,
+            Vec::new(),
+        );
+        self.declared_overlays.insert(effective_scrim);
+        if self.overlays.is_dismissed(effective_scrim) {
+            return self.world.root();
+        }
+        let _ = self.overlays.open_declared(entry, self.focus);
+        let modal_z = self.resolve_modal_z_index(effective_scrim);
+        let scrim_desc = RawNodeDesc::container()
+            .row()
+            .absolute()
+            .size(vp.x, vp.y)
+            .z_index(i32::from(modal_z))
+            .portal_root()
+            .justify(unbound_abi::Justify::FlexStart)
+            .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()))
+            .flags(NodeFlags::INTERACTIVE);
+        self.container(scrim_key, scrim_desc, |overlay| {
+            let mut drawer_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(w))
+                .height(Dim::percent(100.0))
+                .padding(unbound_abi::Edges::all(0.0))
+                .gap(0.0)
+                .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
+                .border(u32::from(unbound_theme::Token::OUTLINE_STRONG.raw()), 1.0);
+            // ABI 未提供 `shadow_blur` 链式构造器，直接写 POD 字段。
+            drawer_desc.shadow_blur = 24.0;
+            overlay.container(drawer_key, drawer_desc, build);
+        })
+    }
+
+    /// 声明式响应式导航壳层（宽屏左侧常驻侧栏，窄屏自动折叠为顶部汉堡菜单按钮 + 左侧浮层抽屉）。
+    ///
+    /// - 当 `viewport_rect().size.x >= breakpoint` 时：左侧常驻 `sidebar_width` 侧栏 + 右侧主内容区；
+    /// - 当 `viewport_rect().size.x < breakpoint` 时：隐藏常驻侧栏，主内容区占满全宽并在顶部左侧渲染
+    ///   汉堡菜单按钮（[`unbound_icons::FluentIcon::Menu`]，绑定 `toggle_key`）；
+    ///   当 `drawer_open == true` 时通过 [`Self::drawer_left`] 以浮层抽屉覆盖展开侧栏（遮罩绑定 `scrim_key`）。
+    #[expect(clippy::too_many_arguments)]
+    #[track_caller]
+    pub fn navigation_scaffold(
+        &mut self,
+        key: u64,
+        breakpoint: f32,
+        sidebar_width: f32,
+        drawer_open: bool,
+        toggle_key: u64,
+        scrim_key: u64,
+        build_sidebar: impl FnOnce(&mut Self),
+        build_content: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let effective_breakpoint = if breakpoint.is_finite() && breakpoint > 0.0 {
+            breakpoint
+        } else {
+            760.0
+        };
+        let compact = self.viewport_rect().size.x < effective_breakpoint;
+        let mut root_desc = RawNodeDesc::container()
+            .row()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0))
+            .gap(0.0);
+        root_desc.min_width = Dim::px(0.0);
+        root_desc.min_height = Dim::px(0.0);
+
+        self.container(key, root_desc, |root| {
+            if !compact {
+                let mut sb_wrap = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(sidebar_width.max(180.0)))
+                    .height(Dim::percent(100.0))
+                    .gap(0.0);
+                sb_wrap.flex_shrink = 0.0;
+                sb_wrap.min_height = Dim::px(0.0);
+                root.container(mix_key(key, 0x51de_0001), sb_wrap, build_sidebar);
+
+                let mut content_wrap = RawNodeDesc::container()
+                    .column()
+                    .height(Dim::percent(100.0))
+                    .gap(0.0);
+                content_wrap.flex_grow = 1.0;
+                content_wrap.min_width = Dim::px(0.0);
+                content_wrap.min_height = Dim::px(0.0);
+                root.container(mix_key(key, 0xc017_0001), content_wrap, build_content);
+            } else {
+                let mut main_col = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::percent(100.0))
+                    .gap(0.0);
+                main_col.flex_grow = 1.0;
+                main_col.min_width = Dim::px(0.0);
+                main_col.min_height = Dim::px(0.0);
+                root.container(mix_key(key, 0xc017_0002), main_col, |col| {
+                    let mut bar_desc = RawNodeDesc::container()
+                        .row()
+                        .width(Dim::percent(100.0))
+                        .align(unbound_abi::Align::Center)
+                        .justify(unbound_abi::Justify::FlexStart)
+                        .padding(unbound_abi::Edges::ltrb(12.0, 8.0, 12.0, 4.0))
+                        .gap(8.0);
+                    bar_desc.flex_shrink = 0.0;
+                    bar_desc.min_width = Dim::px(0.0);
+                    col.container(mix_key(key, 0x709b_0001), bar_desc, |bar| {
+                        let toggle_btn = ButtonDesc::label("")
+                            .variant(unbound_widgets::ButtonVariant::Subtle)
+                            .size(unbound_widgets::ButtonSize::Sm)
+                            .shell_icon(unbound_icons::FluentIcon::Menu);
+                        let mut btn_layout = RawNodeDesc::container();
+                        btn_layout.width = Dim::px(32.0);
+                        btn_layout.height = Dim::px(32.0);
+                        btn_layout.flex_shrink = 0.0;
+                        bar.unscoped(|ui| {
+                            ui.declare_semantics(
+                                toggle_key,
+                                SemanticIntent::new(accesskit::Role::Button, "Toggle navigation")
+                                    .with_expanded(drawer_open),
+                            );
+                            ui.add_with_layout(toggle_key, btn_layout, toggle_btn);
+                        });
+                    });
+
+                    let mut content_wrap = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .gap(0.0);
+                    content_wrap.flex_grow = 1.0;
+                    content_wrap.min_width = Dim::px(0.0);
+                    content_wrap.min_height = Dim::px(0.0);
+                    col.container(mix_key(key, 0xc017_0003), content_wrap, build_content);
+                });
+
+                if drawer_open {
+                    root.unscoped(|ui| {
+                        ui.drawer_left(
+                            scrim_key,
+                            mix_key(key, 0xd2a3_0001),
+                            sidebar_width,
+                            build_sidebar,
+                        );
+                    });
+                }
+            }
+        })
+    }
+
     /// 声明式卡片容器快捷方式（自动绘制 `CARD_BG` 背景、`CARD_BORDER` 边框与圆角）。
     #[track_caller]
     pub fn card(
@@ -8740,7 +9043,7 @@ impl<'a> ViewBuilder<'a> {
         let mut desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
-            .padding(unbound_abi::Edges::trbl(
+            .padding(unbound_abi::Edges::ltrb(
                 unbound_theme::typography::geometry::SETTINGS_ROW_TEXT_INSET,
                 12.0,
                 16.0,
@@ -8757,7 +9060,7 @@ impl<'a> ViewBuilder<'a> {
         let mut desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
-            .padding(unbound_abi::Edges::trbl(
+            .padding(unbound_abi::Edges::ltrb(
                 unbound_theme::typography::geometry::SETTINGS_ROW_ICON_INSET,
                 12.0,
                 16.0,
@@ -8835,7 +9138,12 @@ impl<'a> ViewBuilder<'a> {
         } else {
             1.0
         };
-        let mut style = TextStyle::sized(font_size * scale);
+        let font_scale = if self.ctx.font_scale.is_finite() && self.ctx.font_scale > 0.0 {
+            self.ctx.font_scale
+        } else {
+            1.0
+        };
+        let mut style = TextStyle::sized(font_size * font_scale * scale);
         style.weight = weight;
         let engine = &mut *self.text_engine;
         let elided = unbound_widgets::elide_text_with_measure(
@@ -9257,6 +9565,7 @@ impl<'a> ViewBuilder<'a> {
             .align(unbound_abi::Align::Center)
             .justify(unbound_abi::Justify::FlexStart)
             .gap(gap);
+        desc.min_width = Dim::px(0.0);
         desc.flex_shrink = 0.0;
         self.container(key, desc, build)
     }
@@ -9696,7 +10005,11 @@ impl<'a> ViewBuilder<'a> {
             self.pending.push(PendingWidget {
                 key: effective_key,
                 node,
-                spec: WidgetSpec::Text { text, style },
+                spec: WidgetSpec::Text {
+                    text,
+                    style,
+                    color: unbound_theme::Token::TEXT_PRIMARY,
+                },
                 z_base: self.z_base,
             });
         } else {
@@ -9713,6 +10026,55 @@ impl<'a> ViewBuilder<'a> {
             });
         }
         node
+    }
+
+    /// 放置支持自动换行与自定义语义颜色令牌的文本段落（无长度阈值，始终参与换行测量）。
+    #[track_caller]
+    pub fn text_wrap_colored(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        style: TextStyle,
+        color: unbound_theme::Token,
+    ) -> NodeId {
+        let text = text.into();
+        let mut desc = RawNodeDesc::container()
+            .key(key)
+            .width(Dim::percent(100.0))
+            .flags(NodeFlags::WRAP);
+        desc.min_width = Dim::px(0.0);
+        desc.flex_shrink = 1.0;
+        let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
+        self.world.set_text(node, text.clone());
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node,
+            spec: WidgetSpec::Text { text, style, color },
+            z_base: self.z_base,
+        });
+        node
+    }
+
+    /// 放置主前景色（`TEXT_PRIMARY`）自动换行文本段落。
+    #[track_caller]
+    pub fn text_primary_wrap(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        style: TextStyle,
+    ) -> NodeId {
+        self.text_wrap_colored(key, text, style, unbound_theme::Token::TEXT_PRIMARY)
+    }
+
+    /// 放置次级柔和色（`TEXT_SECONDARY`）自动换行文本段落。
+    #[track_caller]
+    pub fn text_muted_wrap(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        style: TextStyle,
+    ) -> NodeId {
+        self.text_wrap_colored(key, text, style, unbound_theme::Token::TEXT_SECONDARY)
     }
 
     /// 放置带语义颜色令牌的单行自适应宽度文本标签。
@@ -11273,6 +11635,12 @@ pub struct AppRuntime<A: Application> {
     last_effective_scale: f32,
     /// 已同步到文本引擎的东亚字体族（用于检测界面语言切换）。
     applied_cjk_family: Option<&'static str>,
+    /// 已同步到文本引擎的全局界面字体族覆盖。
+    applied_ui_font_family: Option<String>,
+    /// 已同步到文本引擎的全局等宽字体族覆盖。
+    applied_mono_font_family: Option<String>,
+    /// 已同步到文本渲染路径的全局文字缩放因子。
+    applied_font_scale: f32,
     /// 本帧声明的语义标注：控件键 → 标注意图。
     ///
     /// 复用同一张表，避免每帧重新分配；语义标注的规模通常远小于控件数量。
@@ -11456,6 +11824,9 @@ impl<A: Application> AppRuntime<A> {
             window_commands: Vec::new(),
             last_effective_scale: 1.0,
             applied_cjk_family: None,
+            applied_ui_font_family: None,
+            applied_mono_font_family: None,
+            applied_font_scale: 1.0,
             semantic_intents: FxHashMap::default(),
             semantic_regions: Vec::new(),
             form_bindings: FormBindingStore::new(),
@@ -14749,6 +15120,27 @@ impl<A: Application> AppRuntime<A> {
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::ALL;
         }
+        // 全局界面字体族或等宽字体族变更时同步写入 fontdb 默认族并清空塑形缓存。
+        if self.ctx.ui_font_family != self.applied_ui_font_family
+            || self.ctx.mono_font_family != self.applied_mono_font_family
+        {
+            self.applied_ui_font_family = self.ctx.ui_font_family.clone();
+            self.applied_mono_font_family = self.ctx.mono_font_family.clone();
+            apply_font_families_to_engine(
+                &mut self.text_engine,
+                self.applied_ui_font_family.as_deref(),
+                self.applied_mono_font_family.as_deref(),
+            );
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::ALL;
+        }
+        // 全局文字字号缩放因子变更时强制重排重绘，使文本测量与光栅化同步生效。
+        let current_font_scale = self.ctx.font_scale();
+        if (current_font_scale - self.applied_font_scale).abs() > 1e-4 {
+            self.applied_font_scale = current_font_scale;
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::ALL;
+        }
         // 运行期文本渲染设置变更在视图构建前生效，按三档失效粒度处理字形与排版缓存。
         if let Some(settings) = self.ctx.text_settings.take() {
             self.apply_text_settings(&settings);
@@ -14918,6 +15310,7 @@ impl<A: Application> AppRuntime<A> {
                 ui_scale: self.ctx.ui_scale,
                 effective_scale: self.ctx.effective_scale(),
                 scale_osd_remaining: self.ctx.scale_osd_remaining,
+                font_scale: self.ctx.font_scale(),
             };
             self.glyph_cache.begin_frame(self.frame_count);
             let mut declared_overlays = FxHashSet::default();
@@ -17076,19 +17469,21 @@ impl<A: Application> AppRuntime<A> {
                         Some(unbound_widgets::UiWidget::intrinsic_size(al, &mut text_ctx))
                     }
                     WidgetSpec::TextInline { text, style, .. } => {
+                        let font_scale = self.ctx.font_scale();
+                        let scaled_size = (style.font_size * font_scale).max(1.0);
                         if text.is_empty() {
-                            Some(Vec2::new(0.0, (style.font_size * 1.35).ceil()))
+                            Some(Vec2::new(0.0, (scaled_size * 1.35).ceil()))
                         } else {
-                            let measured =
-                                text_ctx.measure_line(text, style.font_size, style.weight);
+                            let measured = text_ctx.measure_line(text, scaled_size, style.weight);
                             Some(Vec2::new(
                                 measured.x.ceil() + 2.0,
-                                measured.y.max(style.font_size * 1.35).ceil(),
+                                measured.y.max(scaled_size * 1.35).ceil(),
                             ))
                         }
                     }
                     WidgetSpec::RichTextLine(desc) => {
-                        let base = desc.effective_base_style();
+                        let font_scale = self.ctx.font_scale();
+                        let base = scale_text_style(&desc.effective_base_style(), font_scale);
                         let spans = desc.effective_spans();
                         if desc.text.is_empty() {
                             Some(Vec2::new(0.0, (base.font_size * 1.35).ceil()))
@@ -17237,13 +17632,14 @@ impl<A: Application> AppRuntime<A> {
         if needs_layout {
             let viewport = self.ctx.viewport;
             let root = self.world.root();
+            let font_scale = self.ctx.font_scale();
             if !self.layout_initialized || self.world.topology_dirty() || self.force_rebuild {
                 // 构建 `NodeId -> (&str, &TextStyle)` 哈希索引，将文本测量回调从 O(N) 线性扫描降为 O(1) 且避免拷贝。
                 let text_map: FxHashMap<NodeId, (&str, &TextStyle)> = self
                     .pending
                     .iter()
                     .filter_map(|entry| match &entry.spec {
-                        WidgetSpec::Text { text, style } => {
+                        WidgetSpec::Text { text, style, .. } => {
                             Some((entry.node, (text.as_str(), style)))
                         }
                         _ => None,
@@ -17264,16 +17660,45 @@ impl<A: Application> AppRuntime<A> {
                             _ => None,
                         };
                         let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
-                        let wrapped = text_engine.wrap(text, style, width);
+                        let scaled = scale_text_style(style, font_scale);
+                        let wrapped = text_engine.wrap(text, &scaled, width);
                         Vec2::new(wrapped.width, wrapped.height)
                     },
                 );
                 self.layout_initialized = true;
                 self.world.clear_dirty();
             } else if !dirty_boundaries.is_empty() {
-                self.last_layout_stats =
-                    self.layout
-                        .solve_boundaries(&mut self.world, &dirty_boundaries, viewport);
+                // 增量重排同样透传 `TextEngine::wrap` 测量闭包，确保窄缩窗口时自动换行文本实时重算高度。
+                let text_map: FxHashMap<NodeId, (&str, &TextStyle)> = self
+                    .pending
+                    .iter()
+                    .filter_map(|entry| match &entry.spec {
+                        WidgetSpec::Text { text, style, .. } => {
+                            Some((entry.node, (text.as_str(), style)))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let world = &mut self.world;
+                let text_engine = &mut self.text_engine;
+                self.last_layout_stats = self.layout.solve_boundaries_with_measurer(
+                    world,
+                    &dirty_boundaries,
+                    viewport,
+                    |id, known_width, available| {
+                        let Some((text, style)) = text_map.get(&id).copied() else {
+                            return Vec2::ZERO;
+                        };
+                        let space = match available.width {
+                            unbound_layout::AvailableSpace::Definite(width) => Some(width),
+                            _ => None,
+                        };
+                        let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
+                        let scaled = scale_text_style(style, font_scale);
+                        let wrapped = text_engine.wrap(text, &scaled, width);
+                        Vec2::new(wrapped.width, wrapped.height)
+                    },
+                );
                 self.world.clear_dirty();
             } else {
                 self.last_layout_stats = LayoutStats::default();
@@ -20440,11 +20865,12 @@ impl<A: Application> AppRuntime<A> {
                     overflow,
                 } => {
                     if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
+                        let scaled_size = (style.font_size * self.ctx.font_scale()).max(1.0);
                         let quads = match overflow {
                             TextOverflow::Clip => text_ctx.shape_line(
                                 text,
                                 rect,
-                                style.font_size,
+                                scaled_size,
                                 style.weight,
                                 unbound_widgets::AlignX::Left,
                                 unbound_widgets::AlignY::Middle,
@@ -20452,7 +20878,7 @@ impl<A: Application> AppRuntime<A> {
                             TextOverflow::Ellipsis => text_ctx.shape_line_ellipsized(
                                 text,
                                 rect,
-                                style.font_size,
+                                scaled_size,
                                 style.weight,
                                 unbound_widgets::AlignX::Left,
                                 unbound_widgets::AlignY::Middle,
@@ -20511,10 +20937,14 @@ impl<A: Application> AppRuntime<A> {
                         );
                     }
                 }
-                WidgetSpec::Text { text, style } => {
+                WidgetSpec::Text { text, style, color } => {
                     if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
-                        let wrapped = text_ctx.engine.wrap(text, style, rect.width().max(1.0));
-                        let line_h = wrapped.line_height.max(style.font_size * 1.3);
+                        let scaled_style = scale_text_style(style, self.ctx.font_scale());
+                        let wrapped =
+                            text_ctx
+                                .engine
+                                .wrap(text, &scaled_style, rect.width().max(1.0));
+                        let line_h = wrapped.line_height.max(scaled_style.font_size * 1.3);
                         let mut primitives = Vec::new();
                         let mut payloads = Vec::new();
                         let z = entry.z_base.saturating_add(705);
@@ -20535,14 +20965,14 @@ impl<A: Application> AppRuntime<A> {
                                 let quads = text_ctx.shape_line(
                                     trimmed,
                                     line_r,
-                                    style.font_size,
-                                    style.weight,
+                                    scaled_style.font_size,
+                                    scaled_style.weight,
                                     unbound_widgets::AlignX::Left,
                                     unbound_widgets::AlignY::Middle,
                                 );
                                 unbound_widgets::primitive::glyphs(
                                     &quads,
-                                    unbound_theme::Token::TEXT_PRIMARY,
+                                    *color,
                                     z,
                                     &mut primitives,
                                     &mut payloads,
