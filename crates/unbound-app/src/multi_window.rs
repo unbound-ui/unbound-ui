@@ -2279,12 +2279,19 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.drag_arbitrator.allows_file_drop_zone()
     }
 
-    /// 查询进程级拖拽仲裁器当前是否处于激活态（`ActiveDragKind != None`）。
+    /// Returns whether the process-wide drag arbitrator holds an internal drag session.
+    ///
+    /// External data drags (`ActiveDragKind::DataDrag { is_external: true, .. }`) are excluded
+    /// so elevated external hover polling does not self-interrupt.
     #[must_use]
     pub const fn is_internal_drag_active(&self) -> bool {
         !matches!(
             self.drag_arbitrator.active(),
             unbound_workspace::ActiveDragKind::None
+                | unbound_workspace::ActiveDragKind::DataDrag {
+                    is_external: true,
+                    ..
+                }
         )
     }
 
@@ -9572,12 +9579,19 @@ mod tests {
             meta: false,
         };
 
-        // 悬停进入：仲裁器进入外部 DataDrag，单次事件携带完整 3 个路径与逻辑坐标
+        // Hover enters external DataDrag: arbitrator is active, but is_internal_drag_active stays false.
         coord.dispatch_platform_file_hover(
             main_id,
             PlatformFileDropEvent::new(files.clone(), Some((128.0, 256.0)), mods),
         );
-        assert!(coord.is_internal_drag_active());
+        assert_eq!(
+            coord.active_drag_kind(),
+            unbound_workspace::ActiveDragKind::DataDrag {
+                source_window: None,
+                is_external: true,
+            }
+        );
+        assert!(!coord.is_internal_drag_active());
         assert!(coord.allows_file_drop_zone());
         {
             let st = coord.registry().get(main_id).unwrap().runtime.state();
@@ -9587,10 +9601,14 @@ mod tests {
             assert!(st.hover_batches[0].2.shift && st.hover_batches[0].2.ctrl);
         }
 
-        // 原子批量投递：单次 FileDrop 收到全部 3 个文件，之后才结束仲裁器
+        // Atomic batch drop delivers all 3 files before ending the arbitrator session.
         coord.dispatch_platform_file_drop(
             main_id,
             PlatformFileDropEvent::new(files.clone(), Some((140.0, 280.0)), mods),
+        );
+        assert_eq!(
+            coord.active_drag_kind(),
+            unbound_workspace::ActiveDragKind::None
         );
         assert!(!coord.is_internal_drag_active());
         {
@@ -9633,7 +9651,7 @@ mod tests {
         };
         assert!(!blocked_gate.allows_poll());
 
-        // 结束内部拖拽后恢复放行
+        // Ending internal tab drag re-opens the gate.
         let _ = coord
             .drag_arbitrator
             .end(unbound_workspace::ActiveDragKind::TabDrag {
@@ -9641,6 +9659,30 @@ mod tests {
                 slot_id: unbound_workspace::SlotId(1),
                 duplicate: false,
             });
+        assert!(!coord.is_internal_drag_active());
+
+        // External DataDrag must not set is_internal_drag_active so elevated polling stays open.
+        let external_drag = unbound_workspace::ActiveDragKind::DataDrag {
+            source_window: None,
+            is_external: true,
+        };
+        assert!(coord.drag_arbitrator.try_begin(external_drag).is_ok());
+        assert!(!coord.is_internal_drag_active());
+        let external_gate = unbound_platform::ElevatedHoverPollGate {
+            mouse_down_inside: false,
+            internal_drag_active: coord.is_internal_drag_active(),
+        };
+        assert!(external_gate.allows_poll());
+        let _ = coord.drag_arbitrator.end(external_drag);
+
+        // Internal DataDrag (is_external: false) must set is_internal_drag_active to true.
+        let internal_data_drag = unbound_workspace::ActiveDragKind::DataDrag {
+            source_window: Some(unbound_workspace::WindowId(main_id.0)),
+            is_external: false,
+        };
+        assert!(coord.drag_arbitrator.try_begin(internal_data_drag).is_ok());
+        assert!(coord.is_internal_drag_active());
+        let _ = coord.drag_arbitrator.end(internal_data_drag);
         assert!(!coord.is_internal_drag_active());
     }
 

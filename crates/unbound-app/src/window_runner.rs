@@ -1903,6 +1903,17 @@ impl<A: Application> WindowedRunner<A> {
     }
 }
 
+const fn is_internal_drag_kind(kind: unbound_workspace::ActiveDragKind) -> bool {
+    !matches!(
+        kind,
+        unbound_workspace::ActiveDragKind::None
+            | unbound_workspace::ActiveDragKind::DataDrag {
+                is_external: true,
+                ..
+            }
+    )
+}
+
 impl<A: Application> PlatformApp for WindowedRunner<A> {
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
         #[cfg(feature = "control-plane")]
@@ -1911,7 +1922,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
     }
 
     fn is_internal_drag_active(&self) -> bool {
-        self.runtime.drag_arbitrator().active() != unbound_workspace::ActiveDragKind::None
+        is_internal_drag_kind(self.runtime.drag_arbitrator().active())
     }
 
     fn on_elevated_drag_hover(
@@ -3718,5 +3729,38 @@ mod tests {
         let recovered = runner.runtime_mut().frame(0.0);
         assert!(!recovered.atlas_uploads.is_empty());
         assert!(recovered.external_texture_ops.is_empty());
+    }
+
+    #[test]
+    fn window_runner_is_internal_drag_active_excludes_external_data_drag() {
+        assert!(!is_internal_drag_kind(
+            unbound_workspace::ActiveDragKind::None
+        ));
+        assert!(!is_internal_drag_kind(
+            unbound_workspace::ActiveDragKind::DataDrag {
+                source_window: None,
+                is_external: true,
+            }
+        ));
+        assert!(is_internal_drag_kind(
+            unbound_workspace::ActiveDragKind::DataDrag {
+                source_window: Some(unbound_workspace::WindowId(1)),
+                is_external: false,
+            }
+        ));
+        assert!(is_internal_drag_kind(
+            unbound_workspace::ActiveDragKind::TabDrag {
+                source_window: unbound_workspace::WindowId(1),
+                slot_id: unbound_workspace::SlotId(1),
+                duplicate: false,
+            }
+        ));
+
+        let mut runner = WindowedRunner::new(DummyApp, &WindowConfig::default());
+        assert!(!runner.is_internal_drag_active());
+        assert!(runner.runtime_mut().begin_marquee_select(1).is_ok());
+        assert!(runner.is_internal_drag_active());
+        assert!(runner.runtime_mut().finish_marquee_select(1));
+        assert!(!runner.is_internal_drag_active());
     }
 }

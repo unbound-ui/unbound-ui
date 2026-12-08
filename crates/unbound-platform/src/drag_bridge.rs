@@ -640,13 +640,24 @@ pub enum ElevatedHoverTransition {
     HoverLeft { previous_hwnd: isize },
 }
 
-/// 管理员模式下受双门禁保护的 30ms 非侵入式外部悬停轮询状态机。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum ElevatedHoverArmState {
+    /// Must observe `left_button_down == false` while the gate is open before arming.
+    WaitForRelease,
+    /// Gate is open and left button is released; ready to arm on an outside press.
+    Idle,
+    /// Left button was pressed outside app windows; entering an app window emits `HoverEntered`.
+    ArmedExternal,
+}
+
+/// Dual-gated 30ms non-intrusive external hover polling state machine for elevated mode.
 #[derive(Clone, Debug)]
 pub struct ElevatedDropHoverPoller {
     poll_interval: Duration,
     last_poll: Option<Instant>,
     active_hwnd: Option<isize>,
     last_cursor: (i32, i32),
+    arm_state: ElevatedHoverArmState,
 }
 
 impl Default for ElevatedDropHoverPoller {
@@ -656,7 +667,7 @@ impl Default for ElevatedDropHoverPoller {
 }
 
 impl ElevatedDropHoverPoller {
-    /// 创建默认 30ms 节流间隔的悬停轮询状态机。
+    /// Creates a hover poller with the default 30ms throttle interval.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -664,10 +675,11 @@ impl ElevatedDropHoverPoller {
             last_poll: None,
             active_hwnd: None,
             last_cursor: (0, 0),
+            arm_state: ElevatedHoverArmState::WaitForRelease,
         }
     }
 
-    /// 使用自定义节流间隔创建状态机（供测试或特殊调优使用）。
+    /// Creates a hover poller with a custom throttle interval.
     #[must_use]
     pub const fn with_interval(poll_interval: Duration) -> Self {
         Self {
@@ -675,26 +687,45 @@ impl ElevatedDropHoverPoller {
             last_poll: None,
             active_hwnd: None,
             last_cursor: (0, 0),
+            arm_state: ElevatedHoverArmState::WaitForRelease,
         }
     }
 
-    /// 当前是否正处于检测到的外部悬停态，若是则返回目标窗口句柄。
+    /// Returns the currently hovered target window handle, if any.
     #[must_use]
     pub const fn active_hover_hwnd(&self) -> Option<isize> {
         self.active_hwnd
     }
 
-    /// 在收到 `WM_DROPFILES` 真实投递后强制清零悬停态，避免残影滞留。
+    /// Clears active hover state after `WM_DROPFILES` delivery and waits for button release.
     pub fn clear_on_drop(&mut self) -> Option<isize> {
+        self.arm_state = ElevatedHoverArmState::WaitForRelease;
         self.active_hwnd.take()
     }
 
-    /// 推进一次非侵入式悬停采样。
+    /// Advances the non-intrusive hover state machine with one sample.
     ///
-    /// - 当双门禁关闭或左键已释放时，若先前处于悬停态则立即撤销并返回 `HoverLeft`（不受 30ms 延迟阻塞）；
-    /// - 正常轮询严格按 `poll_interval`（默认 30ms）节流。
+    /// - When the dual gate blocks polling, the poller resets to `WaitForRelease` and immediately
+    ///   emits `HoverLeft` if a hover was active.
+    /// - When the left button is released while the gate is open, the poller enters `Idle` and
+    ///   immediately emits `HoverLeft` if a hover was active.
+    /// - A new `HoverEntered` transition requires first observing `left_button_down == true`
+    ///   outside all app windows (`cursor_over_app_window.is_none()`) from `Idle`, then moving
+    ///   into an app window while the left button stays pressed.
     pub fn step(&mut self, sample: ElevatedHoverSample) -> ElevatedHoverTransition {
-        if !sample.gate.allows_poll() || !sample.left_button_down {
+        if !sample.gate.allows_poll() {
+            self.arm_state = ElevatedHoverArmState::WaitForRelease;
+            if let Some(prev) = self.active_hwnd.take() {
+                self.last_poll = Some(sample.now);
+                return ElevatedHoverTransition::HoverLeft {
+                    previous_hwnd: prev,
+                };
+            }
+            return ElevatedHoverTransition::None;
+        }
+
+        if !sample.left_button_down {
+            self.arm_state = ElevatedHoverArmState::Idle;
             if let Some(prev) = self.active_hwnd.take() {
                 self.last_poll = Some(sample.now);
                 return ElevatedHoverTransition::HoverLeft {
@@ -711,34 +742,47 @@ impl ElevatedDropHoverPoller {
         }
         self.last_poll = Some(sample.now);
 
-        match (self.active_hwnd, sample.cursor_over_app_window) {
-            (None, Some(hwnd)) => {
-                self.active_hwnd = Some(hwnd);
-                self.last_cursor = sample.cursor_screen;
-                ElevatedHoverTransition::HoverEntered {
-                    target_hwnd: hwnd,
-                    cursor_screen: sample.cursor_screen,
-                }
-            }
-            (Some(prev), Some(hwnd)) => {
-                if prev != hwnd || self.last_cursor != sample.cursor_screen {
-                    self.active_hwnd = Some(hwnd);
-                    self.last_cursor = sample.cursor_screen;
-                    ElevatedHoverTransition::HoverMoved {
-                        target_hwnd: hwnd,
-                        cursor_screen: sample.cursor_screen,
-                    }
+        match self.arm_state {
+            ElevatedHoverArmState::WaitForRelease => ElevatedHoverTransition::None,
+            ElevatedHoverArmState::Idle => {
+                if sample.cursor_over_app_window.is_none() {
+                    self.arm_state = ElevatedHoverArmState::ArmedExternal;
                 } else {
-                    ElevatedHoverTransition::None
+                    self.arm_state = ElevatedHoverArmState::WaitForRelease;
+                }
+                ElevatedHoverTransition::None
+            }
+            ElevatedHoverArmState::ArmedExternal => {
+                match (self.active_hwnd, sample.cursor_over_app_window) {
+                    (None, Some(hwnd)) => {
+                        self.active_hwnd = Some(hwnd);
+                        self.last_cursor = sample.cursor_screen;
+                        ElevatedHoverTransition::HoverEntered {
+                            target_hwnd: hwnd,
+                            cursor_screen: sample.cursor_screen,
+                        }
+                    }
+                    (Some(prev), Some(hwnd)) => {
+                        if prev != hwnd || self.last_cursor != sample.cursor_screen {
+                            self.active_hwnd = Some(hwnd);
+                            self.last_cursor = sample.cursor_screen;
+                            ElevatedHoverTransition::HoverMoved {
+                                target_hwnd: hwnd,
+                                cursor_screen: sample.cursor_screen,
+                            }
+                        } else {
+                            ElevatedHoverTransition::None
+                        }
+                    }
+                    (Some(prev), None) => {
+                        self.active_hwnd = None;
+                        ElevatedHoverTransition::HoverLeft {
+                            previous_hwnd: prev,
+                        }
+                    }
+                    (None, None) => ElevatedHoverTransition::None,
                 }
             }
-            (Some(prev), None) => {
-                self.active_hwnd = None;
-                ElevatedHoverTransition::HoverLeft {
-                    previous_hwnd: prev,
-                }
-            }
-            (None, None) => ElevatedHoverTransition::None,
         }
     }
 
@@ -1862,7 +1906,7 @@ mod tests {
         let mut poller = ElevatedDropHoverPoller::new();
         let t0 = Instant::now();
 
-        // 门禁 1 阻止：mouse_down_inside == true 时绝不触发外部悬停
+        // Gate 1 blocks polling while mouse_down_inside is true.
         assert_eq!(
             poller.step(ElevatedHoverSample {
                 now: t0,
@@ -1877,7 +1921,7 @@ mod tests {
             ElevatedHoverTransition::None
         );
 
-        // 门禁 2 阻止：ActiveDragKind != None 时绝不触发外部悬停
+        // Gate 2 blocks polling while an internal drag is active.
         assert_eq!(
             poller.step(ElevatedHoverSample {
                 now: t0 + Duration::from_millis(40),
@@ -1892,7 +1936,7 @@ mod tests {
             ElevatedHoverTransition::None
         );
 
-        // 双门禁放行 + 左键按下 + 位于本应用窗口上方 -> 进入悬停态
+        // Gate opens while left button is still held: must not false-trigger before release.
         let open_gate = ElevatedHoverPollGate {
             mouse_down_inside: false,
             internal_drag_active: false,
@@ -1905,16 +1949,50 @@ mod tests {
                 cursor_over_app_window: Some(10),
                 cursor_screen: (120, 140),
             }),
+            ElevatedHoverTransition::None
+        );
+
+        // Release left button to enter Idle, then press outside all app windows to arm.
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(90),
+                gate: open_gate,
+                left_button_down: false,
+                cursor_over_app_window: None,
+                cursor_screen: (10, 10),
+            }),
+            ElevatedHoverTransition::None
+        );
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(120),
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: None,
+                cursor_screen: (10, 10),
+            }),
+            ElevatedHoverTransition::None
+        );
+
+        // Moving into an app window after arming outside enters hover.
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(160),
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: Some(10),
+                cursor_screen: (120, 140),
+            }),
             ElevatedHoverTransition::HoverEntered {
                 target_hwnd: 10,
                 cursor_screen: (120, 140),
             }
         );
 
-        // 15ms 后尚未满 30ms 节流间隔 -> 返回 None
+        // 15ms later is still inside the 30ms throttle interval.
         assert_eq!(
             poller.step(ElevatedHoverSample {
-                now: t0 + Duration::from_millis(95),
+                now: t0 + Duration::from_millis(175),
                 gate: open_gate,
                 left_button_down: true,
                 cursor_over_app_window: Some(10),
@@ -1923,10 +2001,10 @@ mod tests {
             ElevatedHoverTransition::None
         );
 
-        // 满 30ms 且坐标移动 -> HoverMoved
+        // After 30ms with updated cursor coordinates -> HoverMoved.
         assert_eq!(
             poller.step(ElevatedHoverSample {
-                now: t0 + Duration::from_millis(115),
+                now: t0 + Duration::from_millis(195),
                 gate: open_gate,
                 left_button_down: true,
                 cursor_over_app_window: Some(10),
@@ -1938,10 +2016,10 @@ mod tests {
             }
         );
 
-        // 一旦内部拖拽激活（门禁关闭），即使不足 30ms 也必须立即撤回悬停态
+        // Closing the gate immediately emits HoverLeft without waiting 30ms.
         assert_eq!(
             poller.step(ElevatedHoverSample {
-                now: t0 + Duration::from_millis(120),
+                now: t0 + Duration::from_millis(200),
                 gate: ElevatedHoverPollGate {
                     mouse_down_inside: false,
                     internal_drag_active: true,
@@ -1953,6 +2031,164 @@ mod tests {
             ElevatedHoverTransition::HoverLeft { previous_hwnd: 10 }
         );
         assert_eq!(poller.active_hover_hwnd(), None);
+    }
+
+    #[test]
+    fn elevated_hover_poller_requires_release_and_outside_press_edge() {
+        let mut poller = ElevatedDropHoverPoller::new();
+        let t0 = Instant::now();
+        let open_gate = ElevatedHoverPollGate {
+            mouse_down_inside: false,
+            internal_drag_active: false,
+        };
+
+        // Cold start with left button already pressed over an app window must not trigger.
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0,
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: Some(10),
+                cursor_screen: (100, 100),
+            }),
+            ElevatedHoverTransition::None
+        );
+
+        // Release left button, then press inside an app window: must not trigger.
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(35),
+                gate: open_gate,
+                left_button_down: false,
+                cursor_over_app_window: Some(10),
+                cursor_screen: (100, 100),
+            }),
+            ElevatedHoverTransition::None
+        );
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(70),
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: Some(10),
+                cursor_screen: (100, 100),
+            }),
+            ElevatedHoverTransition::None
+        );
+        // Dragging outside and back inside while still holding an inside press must not trigger.
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(105),
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: None,
+                cursor_screen: (10, 10),
+            }),
+            ElevatedHoverTransition::None
+        );
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(140),
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: Some(10),
+                cursor_screen: (110, 110),
+            }),
+            ElevatedHoverTransition::None
+        );
+
+        // Release, press outside, drag inside -> HoverEntered -> HoverMoved -> HoverLeft.
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(150),
+                gate: open_gate,
+                left_button_down: false,
+                cursor_over_app_window: None,
+                cursor_screen: (10, 10),
+            }),
+            ElevatedHoverTransition::None
+        );
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(185),
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: None,
+                cursor_screen: (10, 10),
+            }),
+            ElevatedHoverTransition::None
+        );
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(220),
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: Some(10),
+                cursor_screen: (120, 130),
+            }),
+            ElevatedHoverTransition::HoverEntered {
+                target_hwnd: 10,
+                cursor_screen: (120, 130),
+            }
+        );
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(255),
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: Some(10),
+                cursor_screen: (160, 170),
+            }),
+            ElevatedHoverTransition::HoverMoved {
+                target_hwnd: 10,
+                cursor_screen: (160, 170),
+            }
+        );
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(290),
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: None,
+                cursor_screen: (10, 10),
+            }),
+            ElevatedHoverTransition::HoverLeft { previous_hwnd: 10 }
+        );
+
+        // Gate closes while holding left button; reopening gate must require release first.
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(325),
+                gate: ElevatedHoverPollGate {
+                    mouse_down_inside: true,
+                    internal_drag_active: false,
+                },
+                left_button_down: true,
+                cursor_over_app_window: None,
+                cursor_screen: (10, 10),
+            }),
+            ElevatedHoverTransition::None
+        );
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(360),
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: None,
+                cursor_screen: (10, 10),
+            }),
+            ElevatedHoverTransition::None
+        );
+        assert_eq!(
+            poller.step(ElevatedHoverSample {
+                now: t0 + Duration::from_millis(395),
+                gate: open_gate,
+                left_button_down: true,
+                cursor_over_app_window: Some(10),
+                cursor_screen: (130, 140),
+            }),
+            ElevatedHoverTransition::None
+        );
     }
 
     #[test]
