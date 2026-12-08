@@ -19558,11 +19558,13 @@ impl<A: Application> AppRuntime<A> {
                             && (widget.as_any().is::<unbound_widgets::TabsDesc>()
                                 || widget.as_any().is::<unbound_widgets::ThemeModeToggleDesc>()
                                 || widget.as_any().is::<unbound_widgets::TextInputDesc>()
-                                || widget.as_any().is::<unbound_widgets::AddressBarDesc>());
+                                || widget.as_any().is::<unbound_widgets::AddressBarDesc>()
+                                || widget.as_any().is::<unbound_widgets::CodeEditorDesc>());
                         if !skip_non_left_widget {
                             let w_evt = unbound_widgets::WidgetInputEvent::PointerDown {
                                 pos: *pos,
                                 click_count: *click_count,
+                                shift: self.current_modifiers.shift,
                             };
                             let mut store = self.widget_state.borrow_mut();
                             let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
@@ -19607,7 +19609,9 @@ impl<A: Application> AppRuntime<A> {
                     }
                 } else if let Some(owner_key) = self.resolve_mounted_widget_key(*node) {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
-                        if widget.as_any().is::<SliderDesc>() {
+                        if widget.as_any().is::<SliderDesc>()
+                            || widget.as_any().is::<unbound_widgets::CodeEditorDesc>()
+                        {
                             let w_evt =
                                 unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
                             let mut store = self.widget_state.borrow_mut();
@@ -19747,18 +19751,108 @@ impl<A: Application> AppRuntime<A> {
                     && self.ctx.focused == Some(target_key)
                 {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&target_key).cloned() {
-                        let chord = key.chord(*modifiers);
-                        let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
-                        let mut store = self.widget_state.borrow_mut();
-                        let changed = widget.reduce_erased(target_key, rect, &w_evt, &mut store);
-                        drop(store);
-                        if changed {
-                            if self.sync_form_binding(target_key) {
-                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                            } else {
-                                widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                        let mut clipboard_handled = false;
+                        if let Some(ed_desc) = widget
+                            .as_any()
+                            .downcast_ref::<unbound_widgets::CodeEditorDesc>()
+                        {
+                            let is_copy = *key == AppKey::Copy
+                                || (matches!(*key, AppKey::Character('c' | 'C'))
+                                    && modifiers.ctrl
+                                    && !modifiers.alt
+                                    && !modifiers.meta);
+                            let is_cut = *key == AppKey::Cut
+                                || (matches!(*key, AppKey::Character('x' | 'X'))
+                                    && modifiers.ctrl
+                                    && !modifiers.alt
+                                    && !modifiers.meta);
+                            let is_paste = *key == AppKey::Paste
+                                || (matches!(*key, AppKey::Character('v' | 'V'))
+                                    && modifiers.ctrl
+                                    && !modifiers.alt
+                                    && !modifiers.meta);
+                            if is_copy {
+                                let copied = self
+                                    .widget_state
+                                    .borrow()
+                                    .get::<unbound_widgets::CodeEditorState>(target_key)
+                                    .and_then(unbound_widgets::CodeEditorState::selected_text);
+                                if let Some(text) = copied {
+                                    self.ctx.clipboard_set(&text);
+                                }
+                                widget_consumed = true;
+                                clipboard_handled = true;
+                            } else if is_cut {
+                                let cut_text = if ed_desc.read_only {
+                                    None
+                                } else {
+                                    let mut store = self.widget_state.borrow_mut();
+                                    if let Some(ed_state) = store
+                                        .get_mut::<unbound_widgets::CodeEditorState>(target_key)
+                                    {
+                                        let out = ed_state.cut_selected_text();
+                                        if out.is_some() {
+                                            ed_state.ensure_cursor_visible(rect);
+                                        }
+                                        out
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some(text) = cut_text {
+                                    self.ctx.clipboard_set(&text);
+                                    if self.sync_form_binding(target_key) {
+                                        widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                    } else {
+                                        widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                    }
+                                }
+                                widget_consumed = true;
+                                clipboard_handled = true;
+                            } else if is_paste {
+                                if !ed_desc.read_only
+                                    && let Some(clip) = self.ctx.clipboard_get()
+                                    && !clip.is_empty()
+                                {
+                                    let normalized = clip.replace("\r\n", "\n").replace('\r', "\n");
+                                    let mut store = self.widget_state.borrow_mut();
+                                    let pasted = store
+                                        .get_mut::<unbound_widgets::CodeEditorState>(target_key)
+                                        .is_some_and(|ed_state| {
+                                            let ok = ed_state.insert_text(&normalized);
+                                            if ok {
+                                                ed_state.ensure_cursor_visible(rect);
+                                            }
+                                            ok
+                                        });
+                                    drop(store);
+                                    if pasted {
+                                        if self.sync_form_binding(target_key) {
+                                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                        } else {
+                                            widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                        }
+                                    }
+                                }
+                                widget_consumed = true;
+                                clipboard_handled = true;
                             }
-                            widget_consumed = true;
+                        }
+                        if !clipboard_handled {
+                            let chord = key.chord(*modifiers);
+                            let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
+                            let mut store = self.widget_state.borrow_mut();
+                            let changed =
+                                widget.reduce_erased(target_key, rect, &w_evt, &mut store);
+                            drop(store);
+                            if changed {
+                                if self.sync_form_binding(target_key) {
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                } else {
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                }
+                                widget_consumed = true;
+                            }
                         }
                     }
                 }
@@ -20133,10 +20227,15 @@ impl<A: Application> AppRuntime<A> {
                 } else {
                     editable.insert(widget_key);
                 }
+            } else if let Some(desc) = any.downcast_ref::<unbound_widgets::CodeEditorDesc>() {
+                if desc.read_only {
+                    readonly.insert(widget_key);
+                } else {
+                    editable.insert(widget_key);
+                }
             } else if any.is::<unbound_widgets::TextAreaDesc>()
                 || any.is::<unbound_widgets::AutoCompleteDesc>()
                 || any.is::<unbound_widgets::ComboboxDesc>()
-                || any.is::<unbound_widgets::CodeEditorDesc>()
             {
                 editable.insert(widget_key);
             }

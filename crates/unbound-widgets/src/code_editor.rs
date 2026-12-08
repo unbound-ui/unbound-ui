@@ -1,5 +1,8 @@
-//! 可编辑代码编辑器（CodeEditor），支持行号槽、当前行高亮、选区、括号匹配、
-//! 只读/可编辑模式边界、键盘光标移动、选区复制、行内查找高亮与撤回/重做栈。
+//! 可编辑代码编辑器（CodeEditor），支持行号槽、当前行高亮、单行/跨行选区、括号匹配、
+//! 只读/可编辑模式边界、键盘光标移动、鼠标点击与拖拽选区、滚轮/翻页视口滚动、
+//! IME 预编辑与提交、外部词法高亮钩子、行内查找高亮与撤回/重做栈。
+
+use std::sync::Arc;
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -17,6 +20,209 @@ use crate::{ControlState, PointerPhase, WidgetOutput};
 const EDITOR_RADIUS: f32 = 4.0;
 /// 编辑器描边宽度，对齐 WinUI `TextControlBorderThemeThickness`（1）。
 const EDITOR_BORDER: f32 = 1.0;
+/// 默认正文字号（逻辑像素）。
+pub const CODE_EDITOR_DEFAULT_FONT_SIZE: f32 = 13.0;
+/// 编辑器顶部/底部文本内边距（逻辑像素）。
+pub(crate) const CODE_EDITOR_PADDING_Y: f32 = 6.0;
+/// 行号槽右边缘到代码首列的水平间距（逻辑像素）。
+pub(crate) const CODE_EDITOR_TEXT_GAP_X: f32 = 10.0;
+/// 制表符视觉对齐宽度（列数）。
+pub(crate) const CODE_EDITOR_TAB_WIDTH: usize = 4;
+/// 无障碍节点文本值最大字节数（避免每帧整文档拼接）。
+const CODE_EDITOR_A11Y_MAX_BYTES: usize = 2048;
+
+/// 撤销/重做栈最大快照条数上限（防止长会话无限增长）。
+pub const CODE_EDITOR_MAX_UNDO_SNAPSHOTS: usize = 128;
+/// 撤销/重做栈累计文本字节上限（16 MiB，防止大文本编辑期内存雪崩）。
+pub const CODE_EDITOR_MAX_UNDO_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+
+/// 计算等宽字体的单列水平步进（逻辑像素）。
+#[must_use]
+pub fn monospace_col_advance(font_size: f32) -> f32 {
+    let fs = if font_size.is_finite() && font_size > 0.0 {
+        font_size
+    } else {
+        CODE_EDITOR_DEFAULT_FONT_SIZE
+    };
+    (fs * 0.6).max(4.0)
+}
+
+/// 根据总行数与字号计算行号槽自然宽度（逻辑像素）。
+#[must_use]
+pub fn gutter_width_for_lines(line_count: usize, font_size: f32) -> f32 {
+    let digits = (line_count.max(1).ilog10() as usize + 1).max(3);
+    let col_w = monospace_col_advance(font_size);
+    (digits as f32 * col_w + 16.0).max(32.0)
+}
+
+/// 计算单个 Unicode 字符在等宽代码视图中的显示列宽（ASCII 为 1，CJK/全角/Emoji 为 2，零宽/控制字符为 0）。
+#[must_use]
+pub fn char_display_cols(ch: char) -> usize {
+    if ch == '\t' {
+        return CODE_EDITOR_TAB_WIDTH;
+    }
+    if ch.is_control() {
+        return 0;
+    }
+    let cp = ch as u32;
+    if matches!(
+        cp,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200B..=0x200F
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0xFEFF
+    ) {
+        return 0;
+    }
+    if matches!(
+        cp,
+        0x1100..=0x115F
+            | 0x2329..=0x232A
+            | 0x2E80..=0x303E
+            | 0x3040..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x3FFFD
+    ) {
+        2
+    } else {
+        1
+    }
+}
+
+/// 计算单行从行首至字符列 `char_col`（不含）的累计视觉列宽（正确处理制表符对齐与宽字符）。
+#[must_use]
+pub fn line_visual_cols_up_to(line: &str, char_col: usize) -> usize {
+    let mut col = 0usize;
+    for ch in line.chars().take(char_col) {
+        if ch == '\t' {
+            col += CODE_EDITOR_TAB_WIDTH - (col % CODE_EDITOR_TAB_WIDTH);
+        } else {
+            col += char_display_cols(ch);
+        }
+    }
+    col
+}
+
+/// 在给定矩形高度下计算安全的有效行高。
+#[must_use]
+pub(crate) fn effective_line_height(line_height: f32, rect_height: f32) -> f32 {
+    let base = if line_height.is_finite() && line_height > 0.0 {
+        line_height
+    } else {
+        CODE_LINE_HEIGHT
+    };
+    if rect_height.is_finite() && rect_height > 0.0 {
+        base.min((rect_height * 0.5).max(1.0))
+    } else {
+        base
+    }
+}
+
+/// 在给定矩形宽度下计算钳制后的有效行号槽宽度。
+#[must_use]
+pub(crate) fn effective_gutter_width(rect_width: f32, line_count: usize, font_size: f32) -> f32 {
+    let natural = gutter_width_for_lines(line_count, font_size);
+    if rect_width.is_finite() && rect_width > 0.0 {
+        natural.min((rect_width * 0.35).max(0.0))
+    } else {
+        0.0
+    }
+}
+
+/// 按滚动偏移与视口高度计算可见行区间 `[first_line, end_line)`。
+#[must_use]
+pub(crate) fn visible_line_range(
+    rect_height: f32,
+    scroll_y: f32,
+    line_height: f32,
+    line_count: usize,
+) -> (usize, usize) {
+    let total = line_count.max(1);
+    let line_h = effective_line_height(line_height, rect_height);
+    let sy = if scroll_y.is_finite() {
+        scroll_y.max(0.0)
+    } else {
+        0.0
+    };
+    let first_line = ((sy / line_h).floor().max(0.0) as usize).min(total.saturating_sub(1));
+    let view_h = if rect_height.is_finite() && rect_height > 0.0 {
+        (rect_height - CODE_EDITOR_PADDING_Y * 2.0).max(line_h)
+    } else {
+        line_h
+    };
+    let visible_rows = (view_h / line_h).ceil() as usize + 1;
+    let end_line = first_line.saturating_add(visible_rows).min(total);
+    (first_line, end_line)
+}
+
+/// 单行内的词法高亮片段（按字符列区间 `[start_col, end_col)` 着色）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct CodeHighlightSpan {
+    /// 起始字符列（含）。
+    pub start_col: usize,
+    /// 结束字符列（不含）。
+    pub end_col: usize,
+    /// 该片段使用的主题颜色令牌。
+    pub token: Token,
+}
+
+/// 外部词法高亮器钩子接口，允许宿主按行注入自定义语法着色。
+pub trait CodeHighlighter: Send + Sync + 'static {
+    /// 对第 `line_index` 行（0-based）的源码文本 `line` 返回高亮片段列表。
+    fn highlight_line(&self, line_index: usize, line: &str) -> Vec<CodeHighlightSpan>;
+}
+
+/// 可克隆、可比较的外部词法高亮提供器封装。
+#[derive(Clone)]
+pub struct CodeHighlightProvider {
+    inner: Arc<dyn CodeHighlighter>,
+}
+
+impl CodeHighlightProvider {
+    /// 从实现 [`CodeHighlighter`] 的类型构造高亮提供器。
+    #[must_use]
+    pub fn new<H: CodeHighlighter>(highlighter: H) -> Self {
+        Self {
+            inner: Arc::new(highlighter),
+        }
+    }
+
+    /// 从已共享的 `Arc<dyn CodeHighlighter>` 构造高亮提供器。
+    #[must_use]
+    pub fn from_arc(inner: Arc<dyn CodeHighlighter>) -> Self {
+        Self { inner }
+    }
+
+    /// 对指定行执行词法高亮。
+    #[must_use]
+    pub fn highlight_line(&self, line_index: usize, line: &str) -> Vec<CodeHighlightSpan> {
+        self.inner.highlight_line(line_index, line)
+    }
+}
+
+impl core::fmt::Debug for CodeHighlightProvider {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CodeHighlightProvider")
+            .field("ptr", &Arc::as_ptr(&self.inner))
+            .finish()
+    }
+}
+
+impl PartialEq for CodeHighlightProvider {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct EditorSnapshot {
@@ -25,13 +231,8 @@ struct EditorSnapshot {
     cursor_col: usize,
 }
 
-/// 撤销/重做栈最大快照条数上限（防止长会话无限增长）。
-pub const CODE_EDITOR_MAX_UNDO_SNAPSHOTS: usize = 128;
-/// 撤销/重做栈累计文本字节上限（16 MiB，防止大文本编辑期内存雪崩）。
-pub const CODE_EDITOR_MAX_UNDO_TOTAL_BYTES: usize = 16 * 1024 * 1024;
-
 /// [`CodeEditorDesc`] 的交互状态。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CodeEditorState {
     /// 源码缓冲区。
     pub source: String,
@@ -49,8 +250,49 @@ pub struct CodeEditorState {
     pub search_matches: Vec<(usize, usize, usize)>,
     /// 当前激活的查找命中索引。
     pub active_match: Option<usize>,
+    /// 当前 IME 预编辑组合文本。
+    pub ime_preedit: Option<String>,
+    /// 当前 IME 预编辑光标字节区间 `(start, end)`。
+    pub ime_cursor: Option<(usize, usize)>,
+    /// 垂直滚动偏移（逻辑像素）。
+    pub scroll_y: f32,
+    /// 水平滚动偏移（逻辑像素）。
+    pub scroll_x: f32,
+    /// 当前是否处于鼠标拖拽选区会话。
+    pub drag_selecting: bool,
+    /// 行高（逻辑像素）。
+    pub line_height: f32,
+    /// 字号（逻辑像素）。
+    pub font_size: f32,
+    /// 拖拽选区起始锚点 `(line, col)`。
+    pub drag_anchor: Option<(usize, usize)>,
     undo_stack: Vec<EditorSnapshot>,
     redo_stack: Vec<EditorSnapshot>,
+}
+
+impl Default for CodeEditorState {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            cursor_line: 0,
+            cursor_col: 0,
+            selection: None,
+            read_only: false,
+            search_query: String::new(),
+            search_matches: Vec::new(),
+            active_match: None,
+            ime_preedit: None,
+            ime_cursor: None,
+            scroll_y: 0.0,
+            scroll_x: 0.0,
+            drag_selecting: false,
+            line_height: CODE_LINE_HEIGHT,
+            font_size: CODE_EDITOR_DEFAULT_FONT_SIZE,
+            drag_anchor: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        }
+    }
 }
 
 impl CodeEditorState {
@@ -59,21 +301,38 @@ impl CodeEditorState {
     pub fn new(source: impl Into<String>) -> Self {
         Self {
             source: source.into(),
-            cursor_line: 0,
-            cursor_col: 0,
-            selection: None,
-            read_only: false,
-            search_query: String::new(),
-            search_matches: Vec::new(),
-            active_match: None,
-            undo_stack: Vec::new(),
-            redo_stack: Vec::new(),
+            ..Self::default()
         }
     }
 
     /// 切换只读/可编辑模式。
     pub fn set_read_only(&mut self, read_only: bool) {
         self.read_only = read_only;
+    }
+
+    /// 返回源码总行数（空源码计为 1 行，零堆分配）。
+    #[must_use]
+    pub fn line_count(&self) -> usize {
+        if self.source.is_empty() {
+            1
+        } else {
+            self.source
+                .as_bytes()
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count()
+                + 1
+        }
+    }
+
+    /// 按 0-based 行号获取单行切片（越界返回 `None`，零堆分配）。
+    #[must_use]
+    pub fn line_str(&self, line: usize) -> Option<&str> {
+        if self.source.is_empty() {
+            (line == 0).then_some("")
+        } else {
+            self.source.split('\n').nth(line)
+        }
     }
 
     /// 按行切分源码（空源码返回单空行）。
@@ -102,6 +361,53 @@ impl CodeEditorState {
             offset += line.len() + 1;
         }
         self.source.len()
+    }
+
+    /// 将屏幕指针坐标命中测试为 `(line, char_col)`（正确处理滚动偏移、制表符与 CJK 宽字符）。
+    #[must_use]
+    pub fn hit_test_line_col(&self, rect: Rect, pos: Vec2) -> (usize, usize) {
+        let count = self.line_count();
+        let line_h = effective_line_height(self.line_height, rect.height());
+        let gutter_w = effective_gutter_width(rect.width(), count, self.font_size);
+        let sy = if self.scroll_y.is_finite() {
+            self.scroll_y.max(0.0)
+        } else {
+            0.0
+        };
+        let sx = if self.scroll_x.is_finite() {
+            self.scroll_x.max(0.0)
+        } else {
+            0.0
+        };
+        let rel_y = (pos.y - (rect.origin.y + CODE_EDITOR_PADDING_Y) + sy).max(0.0);
+        let raw_line = if rel_y.is_finite() {
+            (rel_y / line_h).floor() as usize
+        } else {
+            0
+        };
+        let line_idx = raw_line.min(count.saturating_sub(1));
+
+        let text_origin_x = rect.origin.x + gutter_w + CODE_EDITOR_TEXT_GAP_X;
+        let rel_x = (pos.x - text_origin_x + sx).max(0.0);
+        let col_w = monospace_col_advance(self.font_size);
+        let line = self.line_str(line_idx).unwrap_or("");
+        let mut visual_col = 0usize;
+        let mut char_idx = 0usize;
+        for ch in line.chars() {
+            let w_cols = if ch == '\t' {
+                CODE_EDITOR_TAB_WIDTH - (visual_col % CODE_EDITOR_TAB_WIDTH)
+            } else {
+                char_display_cols(ch)
+            };
+            let char_start_x = visual_col as f32 * col_w;
+            let char_mid_x = char_start_x + (w_cols as f32 * col_w) * 0.5;
+            if rel_x < char_mid_x {
+                return (line_idx, char_idx);
+            }
+            visual_col += w_cols;
+            char_idx += 1;
+        }
+        (line_idx, char_idx)
     }
 
     fn push_bounded_snapshot(stack: &mut Vec<EditorSnapshot>, snapshot: EditorSnapshot) {
@@ -143,15 +449,96 @@ impl CodeEditorState {
         }
     }
 
+    /// 将光标移动至指定 `(line, col)`（自动钳制至合法范围），可选扩展选区。
+    pub fn move_cursor_to(&mut self, line: usize, col: usize, extend_selection: bool) {
+        let prev = (self.cursor_line, self.cursor_col);
+        let clamped_line = line.min(self.line_count().saturating_sub(1));
+        let max_col = self.line_str(clamped_line).map_or(0, Self::line_char_len);
+        self.cursor_line = clamped_line;
+        self.cursor_col = col.min(max_col);
+        self.update_selection(prev, extend_selection);
+    }
+
+    /// 选中 `(line, col)` 所在的词元（标识符/空白/标点分段，供双击选词使用）。
+    pub fn select_word_at(&mut self, line: usize, col: usize) {
+        let clamped_line = line.min(self.line_count().saturating_sub(1));
+        let chars: Vec<char> = self
+            .line_str(clamped_line)
+            .map_or_else(Vec::new, |s| s.chars().collect());
+        if chars.is_empty() {
+            self.cursor_line = clamped_line;
+            self.cursor_col = 0;
+            self.selection = None;
+            return;
+        }
+        let classify = |c: char| -> u8 {
+            if c.is_alphanumeric() || c == '_' {
+                0
+            } else if c.is_whitespace() {
+                1
+            } else {
+                2
+            }
+        };
+        let idx = col.min(chars.len().saturating_sub(1));
+        let kind = classify(chars[idx]);
+        let mut start = idx;
+        while start > 0 && classify(chars[start - 1]) == kind {
+            start -= 1;
+        }
+        let mut end = idx + 1;
+        while end < chars.len() && classify(chars[end]) == kind {
+            end += 1;
+        }
+        self.cursor_line = clamped_line;
+        self.cursor_col = end;
+        self.selection = if start < end {
+            Some(((clamped_line, start), (clamped_line, end)))
+        } else {
+            None
+        };
+    }
+
+    /// 选中整行文本（供三击选行使用）。
+    pub fn select_line(&mut self, line: usize) {
+        let count = self.line_count();
+        let clamped_line = line.min(count.saturating_sub(1));
+        let len = self.line_str(clamped_line).map_or(0, Self::line_char_len);
+        if len > 0 {
+            self.cursor_line = clamped_line;
+            self.cursor_col = len;
+            self.selection = Some(((clamped_line, 0), (clamped_line, len)));
+        } else if clamped_line + 1 < count {
+            self.cursor_line = clamped_line + 1;
+            self.cursor_col = 0;
+            self.selection = Some(((clamped_line, 0), (clamped_line + 1, 0)));
+        } else {
+            self.cursor_line = clamped_line;
+            self.cursor_col = 0;
+            self.selection = None;
+        }
+    }
+
+    /// 全选整个源码缓冲区。
+    pub fn select_all(&mut self) {
+        let last_line = self.line_count().saturating_sub(1);
+        let last_col = self.line_str(last_line).map_or(0, Self::line_char_len);
+        self.cursor_line = last_line;
+        self.cursor_col = last_col;
+        self.selection = if last_line == 0 && last_col == 0 {
+            None
+        } else {
+            Some(((0, 0), (last_line, last_col)))
+        };
+    }
+
     /// 光标向左移动一列（行首自动回退至上一行末尾）。
     pub fn move_left(&mut self, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         // 先取出回绕目标行的长度，结束对 `self.source` 的不可变借用，再修改光标。
         let wrap_target = if self.cursor_col == 0 && self.cursor_line > 0 {
-            let lines = self.split_lines();
-            let target = (self.cursor_line - 1).min(lines.len().saturating_sub(1));
-            lines
-                .get(target)
+            let target = (self.cursor_line - 1).min(self.line_count().saturating_sub(1));
+            self.line_str(target)
                 .map(|line| (target, Self::line_char_len(line)))
         } else {
             None
@@ -168,13 +555,10 @@ impl CodeEditorState {
     /// 光标向右移动一列（行尾自动步入下一行行首）。
     pub fn move_right(&mut self, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
-        let (line_len, line_count) = {
-            let lines = self.split_lines();
-            let len = lines
-                .get(self.cursor_line)
-                .map_or(0, |l| Self::line_char_len(l));
-            (len, lines.len())
-        };
+        let line_count = self.line_count();
+        let line_len = self
+            .line_str(self.cursor_line)
+            .map_or(0, Self::line_char_len);
         if self.cursor_col < line_len {
             self.cursor_col += 1;
         } else if self.cursor_line + 1 < line_count {
@@ -188,14 +572,8 @@ impl CodeEditorState {
     pub fn move_up(&mut self, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
         if self.cursor_line > 0 {
-            let (target, len) = {
-                let lines = self.split_lines();
-                let target = (self.cursor_line - 1).min(lines.len().saturating_sub(1));
-                let len = lines
-                    .get(target)
-                    .map_or(0, |line| Self::line_char_len(line));
-                (target, len)
-            };
+            let target = (self.cursor_line - 1).min(self.line_count().saturating_sub(1));
+            let len = self.line_str(target).map_or(0, Self::line_char_len);
             self.cursor_line = target;
             self.cursor_col = self.cursor_col.min(len);
         }
@@ -205,14 +583,9 @@ impl CodeEditorState {
     /// 光标向下移动一行（列号自动钳制至目标行长度）。
     pub fn move_down(&mut self, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
-        let len = {
-            let lines = self.split_lines();
-            lines
-                .get(self.cursor_line.saturating_add(1))
-                .map(|line| Self::line_char_len(line))
-        };
-        if let Some(len) = len {
-            self.cursor_line += 1;
+        let next_line = self.cursor_line.saturating_add(1);
+        if let Some(len) = self.line_str(next_line).map(Self::line_char_len) {
+            self.cursor_line = next_line;
             self.cursor_col = self.cursor_col.min(len);
         }
         self.update_selection(prev, extend_selection);
@@ -228,11 +601,102 @@ impl CodeEditorState {
     /// 移动至当前行尾。
     pub fn move_line_end(&mut self, extend_selection: bool) {
         let prev = (self.cursor_line, self.cursor_col);
-        let lines = self.split_lines();
-        self.cursor_col = lines
-            .get(self.cursor_line)
-            .map_or(0, |l| Self::line_char_len(l));
+        self.cursor_col = self
+            .line_str(self.cursor_line)
+            .map_or(0, Self::line_char_len);
         self.update_selection(prev, extend_selection);
+    }
+
+    /// 向上翻页并同步滚动视口。
+    pub fn page_up(&mut self, viewport_height: f32, extend_selection: bool) {
+        let line_h = effective_line_height(self.line_height, viewport_height);
+        let view_h = (viewport_height - CODE_EDITOR_PADDING_Y * 2.0).max(line_h);
+        let page_lines = (view_h / line_h).floor().max(1.0) as usize;
+        let target_line = self.cursor_line.saturating_sub(page_lines);
+        self.move_cursor_to(target_line, self.cursor_col, extend_selection);
+        let base_sy = if self.scroll_y.is_finite() {
+            self.scroll_y
+        } else {
+            0.0
+        };
+        self.scroll_y = (base_sy - page_lines as f32 * line_h).max(0.0);
+    }
+
+    /// 向下翻页并同步滚动视口。
+    pub fn page_down(&mut self, viewport_height: f32, extend_selection: bool) {
+        let line_h = effective_line_height(self.line_height, viewport_height);
+        let view_h = (viewport_height - CODE_EDITOR_PADDING_Y * 2.0).max(line_h);
+        let page_lines = (view_h / line_h).floor().max(1.0) as usize;
+        let max_line = self.line_count().saturating_sub(1);
+        let target_line = self.cursor_line.saturating_add(page_lines).min(max_line);
+        self.move_cursor_to(target_line, self.cursor_col, extend_selection);
+        let max_scroll = (self.line_count() as f32 * line_h - view_h).max(0.0);
+        let base_sy = if self.scroll_y.is_finite() {
+            self.scroll_y
+        } else {
+            0.0
+        };
+        self.scroll_y = (base_sy + page_lines as f32 * line_h).clamp(0.0, max_scroll);
+    }
+
+    /// 按行数增量垂直滚动视口（正数向下滚，负数向上滚）。
+    pub fn scroll_by_lines(&mut self, delta_lines: f32, viewport_height: f32) {
+        if !delta_lines.is_finite() {
+            return;
+        }
+        let line_h = effective_line_height(self.line_height, viewport_height);
+        let view_h = (viewport_height - CODE_EDITOR_PADDING_Y * 2.0).max(line_h);
+        let max_scroll = (self.line_count() as f32 * line_h - view_h).max(0.0);
+        let base = if self.scroll_y.is_finite() {
+            self.scroll_y
+        } else {
+            0.0
+        };
+        self.scroll_y = (base + delta_lines * line_h).clamp(0.0, max_scroll);
+    }
+
+    /// 按逻辑像素增量水平滚动视口。
+    pub fn scroll_by_x(&mut self, delta_x: f32) {
+        if !delta_x.is_finite() {
+            return;
+        }
+        let base = if self.scroll_x.is_finite() {
+            self.scroll_x
+        } else {
+            0.0
+        };
+        self.scroll_x = (base + delta_x).max(0.0);
+    }
+
+    /// 调整垂直与水平滚动偏移以确保当前光标处于视口可见范围内。
+    pub fn ensure_cursor_visible(&mut self, viewport: Rect) {
+        let line_h = effective_line_height(self.line_height, viewport.height());
+        let view_h = (viewport.height() - CODE_EDITOR_PADDING_Y * 2.0).max(line_h);
+        let cursor_top = self.cursor_line as f32 * line_h;
+        let cursor_bottom = cursor_top + line_h;
+        if !self.scroll_y.is_finite() {
+            self.scroll_y = 0.0;
+        }
+        if cursor_top < self.scroll_y {
+            self.scroll_y = cursor_top;
+        } else if cursor_bottom > self.scroll_y + view_h {
+            self.scroll_y = (cursor_bottom - view_h).max(0.0);
+        }
+
+        let gutter_w = effective_gutter_width(viewport.width(), self.line_count(), self.font_size);
+        let view_w = (viewport.width() - gutter_w - CODE_EDITOR_TEXT_GAP_X - 8.0).max(16.0);
+        let col_w = monospace_col_advance(self.font_size);
+        let line = self.line_str(self.cursor_line).unwrap_or("");
+        let visual_col = line_visual_cols_up_to(line, self.cursor_col);
+        let cursor_x = visual_col as f32 * col_w;
+        if !self.scroll_x.is_finite() {
+            self.scroll_x = 0.0;
+        }
+        if cursor_x < self.scroll_x {
+            self.scroll_x = cursor_x;
+        } else if cursor_x + col_w > self.scroll_x + view_w {
+            self.scroll_x = (cursor_x + col_w - view_w).max(0.0);
+        }
     }
 
     /// 提取当前选区内的文本（支持单行与跨行选区，用于复制到剪贴板）。
@@ -246,6 +710,16 @@ impl CodeEditorState {
             return None;
         }
         Some(self.source[start_byte..end_byte].to_owned())
+    }
+
+    /// 剪切当前选区内的文本（只读模式或无选区时返回 `None`）。
+    pub fn cut_selected_text(&mut self) -> Option<String> {
+        if self.read_only {
+            return None;
+        }
+        let text = self.selected_text()?;
+        let _ = self.backspace();
+        Some(text)
     }
 
     /// 在当前光标处插入文本（只读模式下拒绝修改并返回 `false`）。
@@ -315,6 +789,78 @@ impl CodeEditorState {
             self.cursor_col = self.cursor_col.saturating_sub(1);
         }
         true
+    }
+
+    /// 删除选区或光标后一个字符（只读模式下拒绝修改并返回 `false`）。
+    pub fn delete_forward(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
+        if let Some((a, b)) = self.selection {
+            let (start, end) = if a <= b { (a, b) } else { (b, a) };
+            self.push_undo_snapshot();
+            let sb = self.line_col_to_byte(start.0, start.1);
+            let eb = self.line_col_to_byte(end.0, end.1);
+            self.source.replace_range(sb..eb, "");
+            self.cursor_line = start.0;
+            self.cursor_col = start.1;
+            self.selection = None;
+            return true;
+        }
+        let start_byte = self.line_col_to_byte(self.cursor_line, self.cursor_col);
+        if start_byte >= self.source.len() {
+            return false;
+        }
+        self.push_undo_snapshot();
+        let next_len = self.source[start_byte..]
+            .chars()
+            .next()
+            .map_or(0, char::len_utf8);
+        self.source
+            .replace_range(start_byte..start_byte + next_len, "");
+        true
+    }
+
+    /// 更新 IME 预编辑文本与光标区间（只读模式下拒绝并返回 `false`）。
+    pub fn set_ime_preedit(
+        &mut self,
+        text: impl Into<String>,
+        cursor: Option<(usize, usize)>,
+    ) -> bool {
+        if self.read_only {
+            return false;
+        }
+        let text = text.into();
+        if text.is_empty() {
+            let changed = self.ime_preedit.is_some() || self.ime_cursor.is_some();
+            self.ime_preedit = None;
+            self.ime_cursor = None;
+            return changed;
+        }
+        let changed =
+            self.ime_preedit.as_deref() != Some(text.as_str()) || self.ime_cursor != cursor;
+        self.ime_preedit = Some(text);
+        self.ime_cursor = cursor;
+        changed
+    }
+
+    /// 提交 IME 组合文本并清空预编辑状态（只读模式下拒绝并返回 `false`）。
+    pub fn commit_ime(&mut self, text: &str) -> bool {
+        if self.read_only {
+            return false;
+        }
+        let had_preedit = self.ime_preedit.take().is_some() | self.ime_cursor.take().is_some();
+        let inserted = if text.is_empty() {
+            false
+        } else {
+            self.insert_text(text)
+        };
+        had_preedit || inserted
+    }
+
+    /// 取消当前 IME 预编辑组合。
+    pub fn cancel_ime(&mut self) -> bool {
+        self.ime_preedit.take().is_some() | self.ime_cursor.take().is_some()
     }
 
     /// 撤回上一步编辑操作（只读模式下不执行）。
@@ -437,19 +983,19 @@ impl CodeEditorState {
         self.source.lines().map(highlight_line).collect()
     }
 
-    /// 若光标处为括号，则在 `(cursor_line, cursor_col)` 周围查找匹配的 `()`、`[]` 或 `{}`。
+    /// 若光标处为括号，则在 `(cursor_line, cursor_col)` 周围按 UTF-8 字符列查找匹配的 `()`、`[]` 或 `{}`。
     #[must_use]
     pub fn find_matching_bracket(&self) -> Option<(usize, usize)> {
-        let lines: Vec<&str> = self.source.lines().collect();
+        let lines = self.split_lines();
         let line = lines.get(self.cursor_line)?;
-        let ch = line.as_bytes().get(self.cursor_col).copied()?;
+        let ch = line.chars().nth(self.cursor_col)?;
         let (open, close, forward) = match ch {
-            b'(' => (b'(', b')', true),
-            b'[' => (b'[', b']', true),
-            b'{' => (b'{', b'}', true),
-            b')' => (b'(', b')', false),
-            b']' => (b'[', b']', false),
-            b'}' => (b'{', b'}', false),
+            '(' => ('(', ')', true),
+            '[' => ('[', ']', true),
+            '{' => ('{', '}', true),
+            ')' => ('(', ')', false),
+            ']' => ('[', ']', false),
+            '}' => ('{', '}', false),
             _ => return None,
         };
         let mut depth = 0i32;
@@ -460,10 +1006,10 @@ impl CodeEditorState {
                 } else {
                     0
                 };
-                for (ci, &b) in l.as_bytes().iter().enumerate().skip(start_col) {
-                    if b == open {
+                for (ci, c) in l.chars().enumerate().skip(start_col) {
+                    if c == open {
                         depth += 1;
-                    } else if b == close {
+                    } else if c == close {
                         depth -= 1;
                         if depth == 0 {
                             return Some((li, ci));
@@ -477,16 +1023,17 @@ impl CodeEditorState {
                 let Some(l) = lines.get(li).copied() else {
                     continue;
                 };
+                let chars: Vec<char> = l.chars().collect();
                 let end_col = if li == self.cursor_line {
-                    self.cursor_col + 1
+                    self.cursor_col.saturating_add(1).min(chars.len())
                 } else {
-                    l.len()
+                    chars.len()
                 };
-                for ci in (0..end_col.min(l.len())).rev() {
-                    let b = l.as_bytes()[ci];
-                    if b == close {
+                for ci in (0..end_col).rev() {
+                    let c = chars[ci];
+                    if c == close {
                         depth += 1;
-                    } else if b == open {
+                    } else if c == open {
                         depth -= 1;
                         if depth == 0 {
                             return Some((li, ci));
@@ -518,8 +1065,14 @@ impl CodeEditorState {
             .with_lines(lines)
             .with_cursor_col(self.cursor_col)
             .with_selection(single_line_sel)
-            .with_matching_bracket(self.find_matching_bracket());
-        desc.read_only = self.read_only;
+            .with_selection_range(self.selection)
+            .with_matching_bracket(self.find_matching_bracket())
+            .with_read_only(self.read_only)
+            .with_search_matches(self.search_matches.clone(), self.active_match)
+            .with_ime_preedit(self.ime_preedit.clone(), self.ime_cursor)
+            .with_scroll(Vec2::new(self.scroll_x, self.scroll_y))
+            .with_font_size(self.font_size)
+            .with_line_height(self.line_height);
         desc.search_match_count = self.search_matches.len();
         desc
     }
@@ -538,15 +1091,31 @@ pub struct CodeEditorDesc {
     pub cursor_col: usize,
     /// 用于语法显示的可选行切片。
     pub lines: Vec<String>,
-    /// `cursor_line` 上可选的单行选区字节范围 `(start_col, end_col)`。
+    /// `cursor_line` 上可选的单行选区字符列范围 `(start_col, end_col)`。
     pub selection: Option<(usize, usize)>,
+    /// 可选的单行或跨行完整选区 `((start_line, start_col), (end_line, end_col))`。
+    pub selection_range: Option<((usize, usize), (usize, usize))>,
     /// 可选的待高亮匹配括号坐标 `(line, col)`。
     pub matching_bracket: Option<(usize, usize)>,
     /// 是否处于只读模式。
     pub read_only: bool,
     /// 当前查找命中总数。
     pub search_match_count: usize,
-    /// 垂直滚动偏移量。
+    /// 当前查找命中区间列表 `(line, start_col, end_col)`。
+    pub search_matches: Vec<(usize, usize, usize)>,
+    /// 当前激活查找命中索引。
+    pub active_match: Option<usize>,
+    /// 当前 IME 预编辑组合文本。
+    pub ime_preedit: Option<String>,
+    /// 当前 IME 预编辑光标字节区间。
+    pub ime_cursor: Option<(usize, usize)>,
+    /// 正文字号（逻辑像素）。
+    pub font_size: f32,
+    /// 行高（逻辑像素）。
+    pub line_height: f32,
+    /// 可选的外部词法高亮提供器。
+    pub highlighter: Option<CodeHighlightProvider>,
+    /// 水平/垂直滚动偏移量。
     pub scroll: Vec2,
     /// 无障碍标签。
     pub label: String,
@@ -565,9 +1134,17 @@ impl CodeEditorDesc {
             cursor_col: 0,
             lines: Vec::new(),
             selection: None,
+            selection_range: None,
             matching_bracket: None,
             read_only: false,
             search_match_count: 0,
+            search_matches: Vec::new(),
+            active_match: None,
+            ime_preedit: None,
+            ime_cursor: None,
+            font_size: CODE_EDITOR_DEFAULT_FONT_SIZE,
+            line_height: CODE_LINE_HEIGHT,
+            highlighter: None,
             scroll: Vec2::ZERO,
             label: "Code Editor".to_owned(),
             z: 600,
@@ -589,10 +1166,20 @@ impl CodeEditorDesc {
         self
     }
 
-    /// 附加活动选区范围。
+    /// 附加单行活动选区范围。
     #[must_use]
     pub fn with_selection(mut self, selection: Option<(usize, usize)>) -> Self {
         self.selection = selection;
+        self
+    }
+
+    /// 附加完整跨行选区范围。
+    #[must_use]
+    pub fn with_selection_range(
+        mut self,
+        selection_range: Option<((usize, usize), (usize, usize))>,
+    ) -> Self {
+        self.selection_range = selection_range;
         self
     }
 
@@ -602,9 +1189,76 @@ impl CodeEditorDesc {
         self.matching_bracket = bracket;
         self
     }
+
+    /// 设置只读模式。
+    #[must_use]
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
+    }
+
+    /// 附加行内查找命中列表及当前激活项索引。
+    #[must_use]
+    pub fn with_search_matches(
+        mut self,
+        matches: Vec<(usize, usize, usize)>,
+        active_match: Option<usize>,
+    ) -> Self {
+        self.search_match_count = matches.len();
+        self.search_matches = matches;
+        self.active_match = active_match;
+        self
+    }
+
+    /// 设置当前激活的查找命中索引。
+    #[must_use]
+    pub fn with_active_match(mut self, active_match: Option<usize>) -> Self {
+        self.active_match = active_match;
+        self
+    }
+
+    /// 附加 IME 预编辑组合文本与光标区间。
+    #[must_use]
+    pub fn with_ime_preedit(
+        mut self,
+        preedit: Option<String>,
+        cursor: Option<(usize, usize)>,
+    ) -> Self {
+        self.ime_preedit = preedit;
+        self.ime_cursor = cursor;
+        self
+    }
+
+    /// 设置正文字号。
+    #[must_use]
+    pub fn with_font_size(mut self, font_size: f32) -> Self {
+        self.font_size = font_size;
+        self
+    }
+
+    /// 设置行高。
+    #[must_use]
+    pub fn with_line_height(mut self, line_height: f32) -> Self {
+        self.line_height = line_height;
+        self
+    }
+
+    /// 附加外部词法高亮提供器。
+    #[must_use]
+    pub fn with_highlighter(mut self, highlighter: CodeHighlightProvider) -> Self {
+        self.highlighter = Some(highlighter);
+        self
+    }
+
+    /// 设置滚动偏移量。
+    #[must_use]
+    pub fn with_scroll(mut self, scroll: Vec2) -> Self {
+        self.scroll = scroll;
+        self
+    }
 }
 
-/// 发射固定形状的代码编辑器（背景 + 行号槽 + 当前行 + 选区 + 括号 + 光标 + 焦点环 = 7 个固定图元）。
+/// 发射固定形状的代码编辑器（背景 + 行号槽 + 当前行 + 选区 + 括号 + 光标 + 焦点环 = 7 个固定基础槽位）。
 #[must_use]
 pub fn emit_code_editor(
     node: u64,
@@ -623,11 +1277,137 @@ pub fn render_code_editor_with_blink(
     label_glyphs: &[GlyphQuad],
     caret_blink_visible: bool,
 ) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(7 + label_glyphs.len());
-    let mut payloads = Vec::with_capacity(label_glyphs.len());
+    let mut output = render_code_editor_chrome(
+        node,
+        desc,
+        state,
+        caret_blink_visible,
+        label_glyphs.len(),
+        |idx| desc.lines.get(idx).map(String::as_str),
+    );
+    if !label_glyphs.is_empty() {
+        glyphs(
+            label_glyphs,
+            Token::CODE_TEXT,
+            desc.z + 4,
+            &mut output.primitives,
+            &mut output.payloads,
+        );
+    }
+    output
+}
 
-    // 容器与只读代码块统一：CODE_BG 底、4px 圆角、1px `ControlStrokeColorDefault` 描边；
-    // 悬停换成 `TextControlBorderBrushPointerOver`，聚焦改由外扩焦点环表达。
+/// 发射代码编辑器图元并支持按 [`Token`] 分桶逐段着色发射字形。
+#[must_use]
+pub fn render_code_editor_with_colored_glyphs(
+    node: u64,
+    desc: &CodeEditorDesc,
+    state: ControlState,
+    colored_glyphs: &[(Token, Vec<GlyphQuad>)],
+    caret_blink_visible: bool,
+) -> WidgetOutput {
+    render_code_editor_with_line_lookup(
+        node,
+        desc,
+        state,
+        colored_glyphs,
+        caret_blink_visible,
+        |idx| desc.lines.get(idx).map(String::as_str),
+    )
+}
+
+/// 内部共享渲染入口：允许调用方按视口行回调提供源码切片，避免整文档克隆。
+#[must_use]
+pub(crate) fn render_code_editor_with_line_lookup<'a>(
+    node: u64,
+    desc: &CodeEditorDesc,
+    state: ControlState,
+    colored_glyphs: &[(Token, Vec<GlyphQuad>)],
+    caret_blink_visible: bool,
+    line_lookup: impl Fn(usize) -> Option<&'a str>,
+) -> WidgetOutput {
+    let total_glyphs: usize = colored_glyphs.iter().map(|(_, q)| q.len()).sum();
+    let mut output = render_code_editor_chrome(
+        node,
+        desc,
+        state,
+        caret_blink_visible,
+        total_glyphs,
+        line_lookup,
+    );
+    for (token, quads) in colored_glyphs {
+        if !quads.is_empty() {
+            glyphs(
+                quads,
+                *token,
+                desc.z + 4,
+                &mut output.primitives,
+                &mut output.payloads,
+            );
+        }
+    }
+    output
+}
+
+fn col_to_visual(line_opt: Option<&str>, col: usize) -> usize {
+    match line_opt {
+        Some(line) => line_visual_cols_up_to(line, col),
+        None => col,
+    }
+}
+
+fn clip_horizontal_strip(x0: f32, x1: f32, clip_left: f32, clip_right: f32) -> Option<(f32, f32)> {
+    if !x0.is_finite() || !x1.is_finite() {
+        return None;
+    }
+    let lo = x0.min(x1).max(clip_left);
+    let hi = x0.max(x1).min(clip_right);
+    (hi > lo).then_some((lo, hi - lo))
+}
+
+fn render_code_editor_chrome<'a>(
+    node: u64,
+    desc: &CodeEditorDesc,
+    state: ControlState,
+    caret_blink_visible: bool,
+    glyph_capacity: usize,
+    line_lookup: impl Fn(usize) -> Option<&'a str>,
+) -> WidgetOutput {
+    let mut primitives = Vec::with_capacity(7 + glyph_capacity);
+    let payloads = Vec::with_capacity(glyph_capacity);
+
+    let line_count = desc.line_count.max(1);
+    let line_h = effective_line_height(desc.line_height, desc.rect.height());
+    let gutter_w = effective_gutter_width(desc.rect.width(), line_count, desc.font_size);
+    let col_w = monospace_col_advance(desc.font_size);
+    let scroll_y = if desc.scroll.y.is_finite() {
+        desc.scroll.y.max(0.0)
+    } else {
+        0.0
+    };
+    let scroll_x = if desc.scroll.x.is_finite() {
+        desc.scroll.x.max(0.0)
+    } else {
+        0.0
+    };
+    let (first_line, end_line) =
+        visible_line_range(desc.rect.height(), scroll_y, desc.line_height, line_count);
+
+    let text_origin_x = desc.rect.origin.x + gutter_w + CODE_EDITOR_TEXT_GAP_X;
+    let text_clip_left = desc.rect.origin.x + gutter_w + 4.0;
+    let text_clip_right = (desc.rect.max().x - 4.0).max(text_clip_left);
+    let line_y_for = |line_idx: usize| -> f32 {
+        desc.rect.origin.y + CODE_EDITOR_PADDING_Y + line_idx as f32 * line_h - scroll_y
+    };
+    let is_line_visible = |line_idx: usize| -> bool {
+        if line_idx < first_line || line_idx >= end_line {
+            return false;
+        }
+        let y = line_y_for(line_idx);
+        y + line_h > desc.rect.origin.y && y < desc.rect.max().y
+    };
+
+    // 槽位 0：容器背景与描边（CODE_BG 底、4px 圆角、1px 描边）。
     let border = if state.disabled {
         Token::CONTROL_DISABLED_BORDER
     } else if state.phase == PointerPhase::Hovered {
@@ -645,8 +1425,7 @@ pub fn render_code_editor_with_blink(
         desc.z,
     ));
 
-    // 行号槽与只读代码块同色；向内缩进 2px，圆角取容器圆角减缩进（4 − 2 = 2）。
-    let gutter_w = 34.0_f32.min(desc.rect.width() * 0.25);
+    // 槽位 1：行号槽底板。
     primitives.push(surface(
         Rect::new(
             desc.rect.origin.x + 2.0,
@@ -659,55 +1438,119 @@ pub fn render_code_editor_with_blink(
         desc.z + 1,
     ));
 
-    // 行高与只读代码块共用 `CODE_LINE_HEIGHT`（20px，匹配 14px 正文字号）。
-    let line_h = CODE_LINE_HEIGHT.min(desc.rect.height() * 0.35);
-    let visible_line = desc
-        .cursor_line
-        .saturating_sub((desc.scroll.y / line_h) as usize);
-    let line_y = (desc.rect.origin.y + 6.0 + (visible_line % 16) as f32 * line_h)
-        .min(desc.rect.max().y - line_h - 4.0);
-    // 当前行高亮沿用 Win11 `SubtleFillColorSecondary`（HOVER 令牌），
-    // 比选区更轻；显式选区仍用 SELECTION。
-    primitives.push(surface(
+    // 槽位 2：当前行高亮（光标行滚出视口时置透明，严格避免 `% 16` 回绕并维持固定形状）。
+    let cursor_visible = is_line_visible(desc.cursor_line);
+    let cursor_line_y = line_y_for(desc.cursor_line);
+    let mut cur_line_prim = surface(
         Rect::new(
-            desc.rect.origin.x + gutter_w + 4.0,
-            line_y,
-            (desc.rect.width() - gutter_w - 8.0).max(12.0),
+            text_clip_left,
+            cursor_line_y,
+            (text_clip_right - text_clip_left).max(0.0),
             line_h,
         ),
         2.0,
         Token::HOVER,
         desc.z + 1,
-    ));
-
-    // 选区条带（无选区时保持透明以维持固定形状）。
-    let (sel_x, sel_w, sel_alpha) = if let Some((s, e)) = desc.selection {
-        let lo = s.min(e) as f32 * 8.0;
-        let hi = s.max(e) as f32 * 8.0;
-        (
-            desc.rect.origin.x + gutter_w + 10.0 + lo,
-            (hi - lo).max(2.0),
-            if e != s { 1.0 } else { 0.0 },
-        )
-    } else {
-        (desc.rect.origin.x + gutter_w + 10.0, 0.0, 0.0)
-    };
-    let mut sel_prim = surface(
-        Rect::new(sel_x, line_y + 1.0, sel_w, (line_h - 2.0).max(6.0)),
-        2.0,
-        Token::SELECTION,
-        desc.z + 1,
     );
+    let cur_line_alpha = if cursor_visible { 1.0 } else { 0.0 };
+    cur_line_prim.z_and_opacity =
+        unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 1, cur_line_alpha);
+    primitives.push(cur_line_prim);
+
+    // 收集可见选区条带（首条落入固定槽位 3，跨行其余条带在基础 7 槽位之后追加）。
+    let normalized_selection: Option<((usize, usize), (usize, usize))> =
+        if let Some((a, b)) = desc.selection_range {
+            if a == b {
+                None
+            } else if a < b {
+                Some((a, b))
+            } else {
+                Some((b, a))
+            }
+        } else {
+            desc.selection.and_then(|(s, e)| {
+                (s != e).then(|| ((desc.cursor_line, s.min(e)), (desc.cursor_line, s.max(e))))
+            })
+        };
+
+    let mut sel_strips: Vec<Rect> = Vec::new();
+    if let Some(((s_line, s_col), (e_line, e_col))) = normalized_selection {
+        let vis_start = s_line.max(first_line);
+        let vis_end = e_line.min(end_line.saturating_sub(1));
+        if vis_start <= vis_end && s_line <= e_line {
+            for li in vis_start..=vis_end {
+                if !is_line_visible(li) {
+                    continue;
+                }
+                let line_opt = line_lookup(li);
+                let start_c = if li == s_line { s_col } else { 0 };
+                let end_c = if li == e_line {
+                    e_col
+                } else {
+                    line_opt.map_or(start_c + 1, |l| l.chars().count() + 1)
+                };
+                let x0 = text_origin_x + col_to_visual(line_opt, start_c) as f32 * col_w - scroll_x;
+                let x1 = if li < e_line && line_opt.is_none() {
+                    text_clip_right
+                } else {
+                    let end_vis = if li < e_line {
+                        line_opt.map_or(end_c, |l| line_visual_cols_up_to(l, l.chars().count()) + 1)
+                    } else {
+                        col_to_visual(line_opt, end_c)
+                    };
+                    text_origin_x + end_vis as f32 * col_w - scroll_x
+                };
+                if let Some((sx, sw)) =
+                    clip_horizontal_strip(x0, x1, text_clip_left, text_clip_right)
+                {
+                    let y = line_y_for(li);
+                    sel_strips.push(Rect::new(sx, y + 1.0, sw.max(2.0), (line_h - 2.0).max(4.0)));
+                }
+            }
+        }
+    }
+
+    // 槽位 3：主选区条带（无可见选区时保持透明以维持 7 槽位固定形状）。
+    let (primary_sel_rect, primary_sel_alpha) = if let Some(&first_rect) = sel_strips.first() {
+        (first_rect, 1.0)
+    } else {
+        (
+            Rect::new(
+                text_origin_x,
+                cursor_line_y + 1.0,
+                0.0,
+                (line_h - 2.0).max(4.0),
+            ),
+            0.0,
+        )
+    };
+    let mut sel_prim = surface(primary_sel_rect, 2.0, Token::SELECTION, desc.z + 1);
     sel_prim.z_and_opacity =
-        unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 1, sel_alpha);
+        unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 1, primary_sel_alpha);
     primitives.push(sel_prim);
 
-    // 匹配括号高亮（无匹配时保持透明以维持固定形状）。
+    // 槽位 4：匹配括号高亮（按真实行号与视口裁剪，绝不 `% 16` 回绕）。
     let (brk_rect, brk_alpha) = if let Some((bl, bc)) = desc.matching_bracket {
-        let by = (desc.rect.origin.y + 6.0 + (bl % 16) as f32 * line_h)
-            .min(desc.rect.max().y - line_h - 4.0);
-        let bx = desc.rect.origin.x + gutter_w + 10.0 + bc as f32 * 8.0;
-        (Rect::new(bx, by + 1.0, 8.0, (line_h - 2.0).max(6.0)), 1.0)
+        if is_line_visible(bl) {
+            let line_opt = line_lookup(bl);
+            let bx = text_origin_x + col_to_visual(line_opt, bc) as f32 * col_w - scroll_x;
+            if let Some((cx, cw)) =
+                clip_horizontal_strip(bx, bx + col_w, text_clip_left, text_clip_right)
+            {
+                let by = line_y_for(bl);
+                (Rect::new(cx, by + 1.0, cw, (line_h - 2.0).max(4.0)), 1.0)
+            } else {
+                (
+                    Rect::new(desc.rect.origin.x, desc.rect.origin.y, 0.0, 0.0),
+                    0.0,
+                )
+            }
+        } else {
+            (
+                Rect::new(desc.rect.origin.x, desc.rect.origin.y, 0.0, 0.0),
+                0.0,
+            )
+        }
     } else {
         (
             Rect::new(desc.rect.origin.x, desc.rect.origin.y, 0.0, 0.0),
@@ -727,18 +1570,30 @@ pub fn render_code_editor_with_blink(
         unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 2, brk_alpha);
     primitives.push(brk_prim);
 
-    let caret_min_x = desc.rect.origin.x + gutter_w + 6.0;
-    let caret_max_x = (desc.rect.max().x - 6.0).max(caret_min_x);
-    let raw_caret_x =
-        desc.rect.origin.x + gutter_w + 10.0 + desc.cursor_col as f32 * 8.0 - desc.scroll.x;
+    // 槽位 5：插入符（考虑 CJK 宽字符、水平滚动及 IME 组合偏移）。
+    let cursor_line_opt = line_lookup(desc.cursor_line);
+    let base_cursor_vis = col_to_visual(cursor_line_opt, desc.cursor_col);
+    let ime_offset_vis = desc.ime_preedit.as_deref().map_or(0, |preedit| {
+        if let Some((byte_pos, _)) = desc.ime_cursor {
+            let mut clamped = byte_pos.min(preedit.len());
+            while clamped > 0 && !preedit.is_char_boundary(clamped) {
+                clamped -= 1;
+            }
+            line_visual_cols_up_to(&preedit[..clamped], usize::MAX)
+        } else {
+            line_visual_cols_up_to(preedit, usize::MAX)
+        }
+    });
+    let raw_caret_x = text_origin_x + (base_cursor_vis + ime_offset_vis) as f32 * col_w - scroll_x;
+    let caret_in_x =
+        raw_caret_x.is_finite() && raw_caret_x >= text_clip_left && raw_caret_x <= text_clip_right;
     let caret_x = if raw_caret_x.is_finite() {
-        raw_caret_x.clamp(caret_min_x, caret_max_x)
+        raw_caret_x.clamp(text_clip_left, text_clip_right)
     } else {
-        caret_min_x
+        text_clip_left
     };
-    // 插入符跟随正文色（WinUI 的 Caret 使用文本前景色），保持固定槽位并通过不透明度门控聚焦、禁用、只读、选区与闪烁相位。
     let mut caret = surface(
-        Rect::new(caret_x, line_y + 2.0, 2.0, (line_h - 4.0).max(8.0)),
+        Rect::new(caret_x, cursor_line_y + 2.0, 2.0, (line_h - 4.0).max(4.0)),
         1.0,
         Token::CODE_TEXT,
         desc.z + 2,
@@ -746,8 +1601,10 @@ pub fn render_code_editor_with_blink(
     let caret_alpha = if state.focused
         && !state.disabled
         && !desc.read_only
-        && desc.selection.is_none()
+        && normalized_selection.is_none()
         && caret_blink_visible
+        && cursor_visible
+        && caret_in_x
     {
         1.0
     } else {
@@ -757,6 +1614,7 @@ pub fn render_code_editor_with_blink(
         unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 2, caret_alpha);
     primitives.push(caret);
 
+    // 槽位 6：焦点环。
     primitives.push(focus_ring(
         desc.rect,
         EDITOR_RADIUS,
@@ -766,14 +1624,62 @@ pub fn render_code_editor_with_blink(
         state.focused,
     ));
 
-    if !label_glyphs.is_empty() {
-        glyphs(
-            label_glyphs,
-            Token::CODE_TEXT,
-            desc.z + 4,
-            &mut primitives,
-            &mut payloads,
-        );
+    // 以下为可选扩展图元（无跨行选区、无查找命中、无 IME 预编辑时不发射，保证 7 槽位契约）。
+
+    // 跨行选区的额外条带（第 2 条起）。
+    for &extra_rect in sel_strips.iter().skip(1) {
+        primitives.push(surface(extra_rect, 2.0, Token::SELECTION, desc.z + 1));
+    }
+
+    // 行内查找命中高亮（仅发射可见行内的命中）。
+    for (idx, &(m_line, m_start, m_end)) in desc.search_matches.iter().enumerate() {
+        if m_start >= m_end || !is_line_visible(m_line) {
+            continue;
+        }
+        let line_opt = line_lookup(m_line);
+        let x0 = text_origin_x + col_to_visual(line_opt, m_start) as f32 * col_w - scroll_x;
+        let x1 = text_origin_x + col_to_visual(line_opt, m_end) as f32 * col_w - scroll_x;
+        if let Some((mx, mw)) = clip_horizontal_strip(x0, x1, text_clip_left, text_clip_right) {
+            let my = line_y_for(m_line);
+            let is_active = desc.active_match == Some(idx);
+            let token = if is_active {
+                Token::WARNING
+            } else {
+                Token::SELECTION
+            };
+            let mut match_prim = surface(
+                Rect::new(mx, my + 1.0, mw.max(2.0), (line_h - 2.0).max(4.0)),
+                2.0,
+                token,
+                desc.z + 1,
+            );
+            let alpha = if is_active { 0.45 } else { 0.35 };
+            match_prim.z_and_opacity =
+                unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 1, alpha);
+            primitives.push(match_prim);
+        }
+    }
+
+    // IME 预编辑下划线（`Token::PREEDIT_UNDERLINE`）。
+    if cursor_visible
+        && let Some(preedit) = desc.ime_preedit.as_deref()
+        && !preedit.is_empty()
+    {
+        let start_x = text_origin_x + base_cursor_vis as f32 * col_w - scroll_x;
+        let preedit_w = (line_visual_cols_up_to(preedit, usize::MAX) as f32 * col_w).max(col_w);
+        if let Some((ux, uw)) = clip_horizontal_strip(
+            start_x,
+            start_x + preedit_w,
+            text_clip_left,
+            text_clip_right,
+        ) {
+            primitives.push(surface(
+                Rect::new(ux, cursor_line_y + line_h - 2.0, uw, 2.0),
+                0.0,
+                Token::PREEDIT_UNDERLINE,
+                desc.z + 3,
+            ));
+        }
     }
 
     let hit = (!state.disabled).then(|| {
@@ -783,8 +1689,36 @@ pub fn render_code_editor_with_blink(
     let mut a11y = A11yNode::new(Role::TextInput, desc.label.clone(), desc.rect)
         .read_only(desc.read_only)
         .disabled(state.disabled);
-    if !desc.lines.is_empty() {
-        a11y.value = desc.lines.join("\n");
+
+    // 仅截取视口内可见文本并约束至 2048 字节，避免大文件每帧整文档拼接。
+    let mut bounded_value = String::new();
+    for li in first_line..end_line {
+        let Some(line) = line_lookup(li) else {
+            break;
+        };
+        if !bounded_value.is_empty() {
+            if bounded_value.len() >= CODE_EDITOR_A11Y_MAX_BYTES {
+                break;
+            }
+            bounded_value.push('\n');
+        }
+        let remaining = CODE_EDITOR_A11Y_MAX_BYTES.saturating_sub(bounded_value.len());
+        if remaining == 0 {
+            break;
+        }
+        if line.len() <= remaining {
+            bounded_value.push_str(line);
+        } else {
+            let mut cut = remaining;
+            while cut > 0 && !line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            bounded_value.push_str(&line[..cut]);
+            break;
+        }
+    }
+    if !bounded_value.is_empty() {
+        a11y.value = bounded_value;
     }
 
     WidgetOutput {
@@ -800,7 +1734,9 @@ pub fn render_code_editor_with_blink(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ergonomics::{UiWidget, WidgetInputEvent};
     use unbound_headless::{FrameBuilder, Harness, NodeKind};
+    use unbound_input::{KeyChord, KeyName};
 
     #[test]
     fn code_editor_cursor_selection_find_undo_redo_and_read_only() {
@@ -900,5 +1836,279 @@ mod tests {
         desc.scroll = Vec2::new(f32::NAN, 0.0);
         let out = emit_code_editor(77, &desc, ControlState::default(), &[]);
         assert!(!out.primitives.is_empty());
+    }
+
+    #[test]
+    fn hit_test_line_col_handles_ascii_and_cjk_wide_chars() {
+        let rect = Rect::new(10.0, 20.0, 480.0, 200.0);
+        let state = CodeEditorState::new("hello world\n\u{4e2d}\u{6587}abc");
+        let gutter_w = effective_gutter_width(rect.width(), state.line_count(), state.font_size);
+        let text_x = rect.origin.x + gutter_w + CODE_EDITOR_TEXT_GAP_X;
+        let col_w = monospace_col_advance(state.font_size);
+
+        // 第 0 行 ASCII 字符命中。
+        let (l0, c0) = state.hit_test_line_col(
+            rect,
+            Vec2::new(
+                text_x + col_w * 3.1,
+                rect.origin.y + CODE_EDITOR_PADDING_Y + 5.0,
+            ),
+        );
+        assert_eq!((l0, c0), (0, 3));
+
+        // 第 1 行 CJK 宽字符命中：每个中文占 2 列，第 2 个字符后位于 visual_col = 4。
+        let y1 = rect.origin.y + CODE_EDITOR_PADDING_Y + state.line_height + 5.0;
+        let (l1_a, c1_a) = state.hit_test_line_col(rect, Vec2::new(text_x + col_w * 0.4, y1));
+        assert_eq!((l1_a, c1_a), (1, 0));
+        let (l1_b, c1_b) = state.hit_test_line_col(rect, Vec2::new(text_x + col_w * 2.2, y1));
+        assert_eq!((l1_b, c1_b), (1, 1));
+        let (l1_c, c1_c) = state.hit_test_line_col(rect, Vec2::new(text_x + col_w * 4.2, y1));
+        assert_eq!((l1_c, c1_c), (1, 2));
+        let (l1_d, c1_d) = state.hit_test_line_col(rect, Vec2::new(text_x + col_w * 5.2, y1));
+        assert_eq!((l1_d, c1_d), (1, 3));
+    }
+
+    #[test]
+    fn double_click_selects_word_and_triple_click_selects_line() {
+        let mut state = CodeEditorState::new("let alpha_beta = 42;\nlet gamma = 7;");
+        state.select_word_at(0, 6);
+        assert_eq!(state.selected_text().as_deref(), Some("alpha_beta"));
+
+        state.select_line(1);
+        assert_eq!(state.selected_text().as_deref(), Some("let gamma = 7;"));
+
+        state.select_all();
+        assert_eq!(
+            state.selected_text().as_deref(),
+            Some("let alpha_beta = 42;\nlet gamma = 7;")
+        );
+    }
+
+    #[test]
+    fn find_matching_bracket_handles_utf8_char_columns() {
+        let mut state = CodeEditorState::new("let msg = \"\u{4f60}\u{597d}\"; call(1 + 2)");
+        // 计算 `'('` 的字符列索引。
+        let open_col = state.source.chars().position(|c| c == '(').unwrap();
+        let close_col = state.source.chars().position(|c| c == ')').unwrap();
+        state.cursor_line = 0;
+        state.cursor_col = open_col;
+        assert_eq!(state.find_matching_bracket(), Some((0, close_col)));
+
+        state.cursor_col = close_col;
+        assert_eq!(state.find_matching_bracket(), Some((0, open_col)));
+    }
+
+    #[test]
+    fn multiline_selection_and_lines_beyond_16_do_not_wrap_around() {
+        let lines: Vec<String> = (0..30)
+            .map(|i| format!("let line_{i} = (1 + {i});"))
+            .collect();
+        let mut state = CodeEditorState::new(lines.join("\n"));
+        let rect = Rect::new(0.0, 0.0, 500.0, 220.0);
+
+        // 定位到第 20 行（> 16），滚动到第 18 行开始可见。
+        state.cursor_line = 20;
+        state.cursor_col = 15;
+        state.scroll_y = 18.0 * state.line_height;
+        state.selection = Some(((19, 4), (21, 8)));
+
+        let desc = state.to_desc(rect);
+        let out = emit_code_editor(2, &desc, ControlState::default(), &[]);
+        // 7 个基础槽位 + 跨行选区的额外 2 条条带（共 3 行选区）。
+        assert_eq!(out.primitives.len(), 9);
+
+        // 当前行高亮（槽位 2）必须落在第 20 行对应 y = 6 + (20 - 18) * 20 = 46，绝非 `% 16` 回绕。
+        let expected_y = CODE_EDITOR_PADDING_Y + (20.0 - 18.0) * state.line_height;
+        assert!((out.primitives[2].local_pos[1] - expected_y).abs() < 0.01);
+
+        // 确认无障碍节点文本有界（<= 2048 字节）。
+        let a11y_val = &out.a11y.as_ref().unwrap().value;
+        assert!(a11y_val.len() <= CODE_EDITOR_A11Y_MAX_BYTES);
+        assert!(a11y_val.contains("line_20"));
+        assert!(!a11y_val.contains("line_0 ="));
+    }
+
+    #[test]
+    fn ui_widget_reduce_covers_pointer_drag_wheel_paging_ime_and_read_only() {
+        let rect = Rect::new(0.0, 0.0, 500.0, 120.0);
+        let lines: Vec<String> = (0..25).map(|i| format!("item_{i} = value_{i}")).collect();
+        let desc = CodeEditorDesc::new(rect, lines.len(), 0).with_lines(lines);
+        let mut state = desc.initial_state();
+        let gutter_w = effective_gutter_width(rect.width(), state.line_count(), state.font_size);
+        let text_x = rect.origin.x + gutter_w + CODE_EDITOR_TEXT_GAP_X;
+        let col_w = monospace_col_advance(state.font_size);
+
+        // 单击定位 + 拖拽选区。
+        assert!(desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDown {
+                pos: Vec2::new(text_x + col_w * 2.0, CODE_EDITOR_PADDING_Y + 4.0),
+                click_count: 1,
+                shift: false,
+            }
+        ));
+        assert!(state.drag_selecting);
+        let line_h = state.line_height;
+        assert!(desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerDrag {
+                pos: Vec2::new(text_x + col_w * 6.0, CODE_EDITOR_PADDING_Y + line_h + 4.0),
+            }
+        ));
+        assert!(state.selection.is_some());
+        assert!(desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::PointerUp {
+                pos: Vec2::new(text_x + col_w * 6.0, CODE_EDITOR_PADDING_Y + line_h),
+            }
+        ));
+        assert!(!state.drag_selecting);
+
+        // 滚轮向下滚动与翻页。
+        assert!(desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::Wheel {
+                delta: Vec2::new(0.0, -2.0),
+            }
+        ));
+        assert!(state.scroll_y > 0.0);
+        let before_page = state.cursor_line;
+        assert!(desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::KeyDown(KeyChord {
+                key: KeyName::Named("PageDown"),
+                ctrl: false,
+                shift: false,
+                alt: false,
+                meta: false,
+            })
+        ));
+        assert!(state.cursor_line > before_page);
+
+        // IME 预编辑、取消与提交闭环。
+        assert!(desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::ImePreedit {
+                text: "zhong".to_owned(),
+                cursor: Some(5),
+            }
+        ));
+        assert_eq!(state.ime_preedit.as_deref(), Some("zhong"));
+        assert!(desc.reduce(&mut state, rect, &WidgetInputEvent::ImeCancel));
+        assert!(state.ime_preedit.is_none());
+        assert!(desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::ImeCommit("ok".to_owned())
+        ));
+        assert!(state.source.contains("ok"));
+
+        // 只读模式下拦截写入、删除与 IME 提交，但允许导航与选区。
+        let ro_desc = desc.clone().with_read_only(true);
+        ro_desc.sync_state(&mut state);
+        let snapshot = state.source.clone();
+        assert!(!ro_desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::TextInput("blocked".to_owned())
+        ));
+        assert!(!ro_desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::ImeCommit("blocked".to_owned())
+        ));
+        assert!(!ro_desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::KeyDown(KeyChord {
+                key: KeyName::Named("Backspace"),
+                ctrl: false,
+                shift: false,
+                alt: false,
+                meta: false,
+            })
+        ));
+        assert_eq!(state.source, snapshot);
+        assert!(ro_desc.reduce(
+            &mut state,
+            rect,
+            &WidgetInputEvent::KeyDown(KeyChord {
+                key: KeyName::Named("ArrowRight"),
+                ctrl: false,
+                shift: false,
+                alt: false,
+                meta: false,
+            })
+        ));
+    }
+
+    #[test]
+    fn custom_highlight_provider_and_colored_glyphs_emit_distinct_tokens() {
+        struct CustomHighlighter;
+        impl CodeHighlighter for CustomHighlighter {
+            fn highlight_line(&self, _line_index: usize, line: &str) -> Vec<CodeHighlightSpan> {
+                if line.starts_with("fn ") {
+                    vec![CodeHighlightSpan {
+                        start_col: 0,
+                        end_col: 2,
+                        token: Token::PRIMARY,
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+
+        let provider = CodeHighlightProvider::new(CustomHighlighter);
+        let cloned = provider.clone();
+        assert_eq!(provider, cloned);
+        let spans = provider.highlight_line(0, "fn demo() {}");
+        assert_eq!(
+            spans,
+            vec![CodeHighlightSpan {
+                start_col: 0,
+                end_col: 2,
+                token: Token::PRIMARY,
+            }]
+        );
+
+        let rect = Rect::new(0.0, 0.0, 400.0, 160.0);
+        let desc = CodeEditorDesc::new(rect, 1, 0)
+            .with_lines(vec!["fn demo() {}".to_owned()])
+            .with_highlighter(provider);
+        let dummy_quad = GlyphQuad {
+            rect: Rect::new(50.0, 10.0, 8.0, 14.0),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            color: false,
+            msdf: false,
+            phase: 0,
+        };
+        let out = render_code_editor_with_colored_glyphs(
+            9,
+            &desc,
+            ControlState::default(),
+            &[
+                (Token::TEXT_SECONDARY, vec![dummy_quad]),
+                (Token::PRIMARY, vec![dummy_quad]),
+            ],
+            true,
+        );
+        // 7 个基础槽位 + 2 个不同 Token 的字形图元。
+        assert_eq!(out.primitives.len(), 9);
+        assert_eq!(
+            out.primitives[7].fill_token_or_uv,
+            u32::from(Token::TEXT_SECONDARY.raw())
+        );
+        assert_eq!(
+            out.primitives[8].fill_token_or_uv,
+            u32::from(Token::PRIMARY.raw())
+        );
     }
 }

@@ -98,6 +98,7 @@ fn pivot_reduce_uses_laid_out_rect_instead_of_zero_desc_rect() {
         &WidgetInputEvent::PointerDown {
             pos: tab1_pos,
             click_count: 1,
+            shift: false,
         },
     );
     assert!(
@@ -114,6 +115,7 @@ fn pivot_reduce_uses_laid_out_rect_instead_of_zero_desc_rect() {
         &WidgetInputEvent::PointerDown {
             pos: tab2_pos,
             click_count: 1,
+            shift: false,
         },
     );
     assert!(

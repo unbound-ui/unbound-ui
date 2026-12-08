@@ -16,8 +16,8 @@ use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
-use unbound_theme::typography::{font_size, geometry, weight};
 use unbound_theme::Token;
+use unbound_theme::typography::{font_size, geometry, weight};
 
 use crate::primitive::{focus_ring, glyphs, outlined};
 use crate::switch::CONTROL_LAYER;
@@ -486,6 +486,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: position,
                 click_count: 1,
+                shift: false,
             }
         ));
         assert_eq!(state.selected, 2);
@@ -513,6 +514,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: second_pos,
                 click_count: 1,
+                shift: false,
             }
         ));
         assert_eq!(state.selected, 1);

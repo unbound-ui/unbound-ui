@@ -21,7 +21,7 @@ use raw_window_handle::{
     RawWindowHandle, WindowHandle, XcbDisplayHandle, XcbWindowHandle,
 };
 use x11rb::COPY_DEPTH_FROM_PARENT;
-use x11rb::connection::Connection;
+use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event as X11Event;
 use x11rb::protocol::randr::ConnectionExt as RandrConnectionExt;
 use x11rb::protocol::shape;
@@ -29,7 +29,7 @@ use x11rb::protocol::xfixes::ConnectionExt as XfixesConnectionExt;
 use x11rb::protocol::xproto::{
     Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageData, ClientMessageEvent, ClipOrdering,
     ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, Font, GrabMode, PropMode,
-    Rectangle, SelectionNotifyEvent, Window as X11WindowId, WindowClass,
+    Property, Rectangle, SelectionNotifyEvent, Window as X11WindowId, WindowClass,
 };
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 use x11rb::xcb_ffi::XCBConnection;
@@ -796,6 +796,7 @@ struct X11Atoms {
     clipboard: Atom,
     targets: Atom,
     clipboard_prop: Atom,
+    incr: Atom,
     net_workarea: Atom,
     wm_change_state: Atom,
     xdnd_aware: Atom,
@@ -839,6 +840,7 @@ impl X11Atoms {
             clipboard: intern(b"CLIPBOARD")?,
             targets: intern(b"TARGETS")?,
             clipboard_prop: intern(b"UNBOUND_CLIPBOARD_PROP")?,
+            incr: intern(b"INCR")?,
             net_workarea: intern(b"_NET_WORKAREA")?,
             wm_change_state: intern(b"WM_CHANGE_STATE")?,
             xdnd_aware: intern(b"XdndAware")?,
@@ -854,6 +856,242 @@ impl X11Atoms {
             gnome_copied_files: intern(b"x-special/gnome-copied-files")?,
             xdnd_prop: intern(b"UNBOUND_XDND_PROP")?,
         })
+    }
+}
+
+/// X11 `ChangeProperty` 协议固定头部字节数。
+const X11_CHANGE_PROPERTY_HEADER_BYTES: usize = 24;
+/// X11 `INCR` 常规分块下限（64 KiB）。
+const X11_INCR_MIN_CHUNK_BYTES: usize = 64 * 1024;
+/// X11 `INCR` 常规分块上限（256 KiB）。
+const X11_INCR_MAX_CHUNK_BYTES: usize = 256 * 1024;
+/// X11 `INCR` 发送与接收会话的空闲超时时长（30 秒）。
+const X11_INCR_TIMEOUT: Duration = Duration::from_secs(30);
+/// X11 `INCR` 发送端允许同时活跃的最大并发传输数。
+const X11_INCR_MAX_CONCURRENT: usize = 8;
+
+/// 根据 X11 连接的 `maximum_request_bytes` 计算 `INCR` 单块传输阈值与分块大小。
+///
+/// 常规情况下按四分之一请求上限夹逼至 `[64 KiB, 256 KiB]`；
+/// 若服务器报告的请求上限极小，则不超过 `max_request_bytes - 24` 且至少保留 1 字节。
+fn compute_x11_incr_chunk_size(max_request_bytes: usize) -> usize {
+    let usable = max_request_bytes
+        .saturating_sub(X11_CHANGE_PROPERTY_HEADER_BYTES)
+        .max(1);
+    let min_chunk = X11_INCR_MIN_CHUNK_BYTES.min(usable);
+    let max_chunk = X11_INCR_MAX_CHUNK_BYTES.min(usable);
+    (max_request_bytes / 4).clamp(min_chunk, max_chunk)
+}
+
+/// `SelectionRequest` 响应分发计划：小于等于分块阈值直写，否则启动 ICCCM `INCR` 分块协议。
+#[derive(Debug, PartialEq, Eq)]
+enum IncrDispatchPlan<'a> {
+    Direct(&'a [u8]),
+    StartIncr { total_bytes: u32 },
+}
+
+/// 发送端收到 `PropertyNotify(DELETE)` 后的下一步写入动作。
+#[derive(Debug, PartialEq, Eq)]
+enum IncrStep {
+    SendChunk { target_atom: Atom, chunk: Vec<u8> },
+    Finish { target_atom: Atom },
+}
+
+/// 单个发送端 `INCR` 分块传输会话状态。
+struct IncrTransferState {
+    target_atom: Atom,
+    payload: Vec<u8>,
+    offset: usize,
+    chunk_size: usize,
+    last_activity: Instant,
+}
+
+/// X11 `INCR` 发送端多会话管理器（按 `(requestor, property)` 索引，支持超时清理与并发上限淘汰）。
+struct IncrTransferManager {
+    active: HashMap<(X11WindowId, Atom), IncrTransferState>,
+    timeout: Duration,
+    max_concurrent: usize,
+}
+
+impl IncrTransferManager {
+    fn new() -> Self {
+        Self::with_limits(X11_INCR_TIMEOUT, X11_INCR_MAX_CONCURRENT)
+    }
+
+    fn with_limits(timeout: Duration, max_concurrent: usize) -> Self {
+        Self {
+            active: HashMap::new(),
+            timeout,
+            max_concurrent: max_concurrent.max(1),
+        }
+    }
+
+    /// 评估本次 `SelectionRequest` 载荷应直写还是启动 `INCR` 分块传输。
+    fn prepare_transfer<'a>(
+        &mut self,
+        requestor: X11WindowId,
+        property: Atom,
+        target_atom: Atom,
+        payload: &'a [u8],
+        chunk_size: usize,
+        now: Instant,
+    ) -> IncrDispatchPlan<'a> {
+        self.purge_expired(now);
+        let chunk_size = chunk_size.max(1);
+        let key = (requestor, property);
+        if payload.len() <= chunk_size {
+            self.active.remove(&key);
+            return IncrDispatchPlan::Direct(payload);
+        }
+        if !self.active.contains_key(&key)
+            && self.active.len() >= self.max_concurrent
+            && let Some(oldest_key) = self
+                .active
+                .iter()
+                .min_by_key(|(_, state)| state.last_activity)
+                .map(|(&k, _)| k)
+        {
+            self.active.remove(&oldest_key);
+        }
+        let total_bytes = u32::try_from(payload.len()).unwrap_or(u32::MAX);
+        self.active.insert(
+            key,
+            IncrTransferState {
+                target_atom,
+                payload: payload.to_vec(),
+                offset: 0,
+                chunk_size,
+                last_activity: now,
+            },
+        );
+        IncrDispatchPlan::StartIncr { total_bytes }
+    }
+
+    /// 在请求方删除属性后推进下一块数据，全部发完后输出终止信号并移除会话。
+    fn on_property_deleted(
+        &mut self,
+        requestor: X11WindowId,
+        property: Atom,
+        now: Instant,
+    ) -> Option<IncrStep> {
+        self.purge_expired(now);
+        let key = (requestor, property);
+        let state = self.active.get_mut(&key)?;
+        if state.offset >= state.payload.len() {
+            let target_atom = state.target_atom;
+            self.active.remove(&key);
+            return Some(IncrStep::Finish { target_atom });
+        }
+        let end = state
+            .offset
+            .saturating_add(state.chunk_size)
+            .min(state.payload.len());
+        let chunk = state.payload[state.offset..end].to_vec();
+        let target_atom = state.target_atom;
+        state.offset = end;
+        state.last_activity = now;
+        Some(IncrStep::SendChunk { target_atom, chunk })
+    }
+
+    /// 清理所有超过空闲超时阈值的未完成发送会话，返回清理数量。
+    fn purge_expired(&mut self, now: Instant) -> usize {
+        let before = self.active.len();
+        let timeout = self.timeout;
+        self.active
+            .retain(|_, state| now.saturating_duration_since(state.last_activity) < timeout);
+        before - self.active.len()
+    }
+}
+
+/// 接收端处理单块 `INCR` 属性数据后的状态迁移结果。
+#[derive(Debug, PartialEq, Eq)]
+enum IncrReceiveOutcome {
+    More,
+    Completed(Vec<u8>),
+    AbortedOversized,
+    Ignored,
+}
+
+/// 单个接收端 `INCR` 分块拼接会话状态。
+struct IncrReceiveState {
+    buffer: Vec<u8>,
+    last_activity: Instant,
+}
+
+/// X11 `INCR` 接收端分块拼接管理器（受 `MAX_CLIPBOARD_BYTES` 与 30 秒空闲超时保护）。
+struct IncrReceiveManager {
+    active: HashMap<(X11WindowId, Atom), IncrReceiveState>,
+    timeout: Duration,
+    max_bytes: usize,
+}
+
+impl IncrReceiveManager {
+    fn new() -> Self {
+        Self::with_limits(X11_INCR_TIMEOUT, crate::clipboard::MAX_CLIPBOARD_BYTES)
+    }
+
+    fn with_limits(timeout: Duration, max_bytes: usize) -> Self {
+        Self {
+            active: HashMap::new(),
+            timeout,
+            max_bytes,
+        }
+    }
+
+    /// 启动或重置指定 `(window, property)` 上的 `INCR` 接收会话。
+    fn start_receive(&mut self, window: X11WindowId, property: Atom, now: Instant) {
+        self.purge_expired(now);
+        self.active.insert(
+            (window, property),
+            IncrReceiveState {
+                buffer: Vec::new(),
+                last_activity: now,
+            },
+        );
+    }
+
+    /// 查询指定 `(window, property)` 是否存在活跃的 `INCR` 接收会话。
+    fn is_active(&self, window: X11WindowId, property: Atom) -> bool {
+        self.active.contains_key(&(window, property))
+    }
+
+    /// 消费单块 `INCR` 数据：空切片表示传输结束并返回完整载荷，超上限立即中止并释放缓冲。
+    fn on_chunk(
+        &mut self,
+        window: X11WindowId,
+        property: Atom,
+        bytes: &[u8],
+        now: Instant,
+    ) -> IncrReceiveOutcome {
+        self.purge_expired(now);
+        let key = (window, property);
+        let Some(state) = self.active.get_mut(&key) else {
+            return IncrReceiveOutcome::Ignored;
+        };
+        if bytes.is_empty() {
+            let buf = self
+                .active
+                .remove(&key)
+                .map(|s| s.buffer)
+                .unwrap_or_default();
+            return IncrReceiveOutcome::Completed(buf);
+        }
+        if state.buffer.len().saturating_add(bytes.len()) > self.max_bytes {
+            self.active.remove(&key);
+            return IncrReceiveOutcome::AbortedOversized;
+        }
+        state.buffer.extend_from_slice(bytes);
+        state.last_activity = now;
+        IncrReceiveOutcome::More
+    }
+
+    /// 清理所有超过空闲超时阈值的未完成接收会话，返回清理数量。
+    fn purge_expired(&mut self, now: Instant) -> usize {
+        let before = self.active.len();
+        let timeout = self.timeout;
+        self.active
+            .retain(|_, state| now.saturating_duration_since(state.last_activity) < timeout);
+        before - self.active.len()
     }
 }
 
@@ -1221,6 +1459,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     let mut clipboard_owned_gnome_files = String::new();
     let mut clipboard_has_files = false;
     let mut xdnd_outbound_uri_list = String::new();
+    let x11_incr_chunk_size = compute_x11_incr_chunk_size(conn.maximum_request_bytes());
+    let mut incr_transfers = IncrTransferManager::new();
+    let mut incr_receives = IncrReceiveManager::new();
 
     let _session_guard = X11SessionGuard;
     set_active_linux_backend(Some(LinuxBackendKind::X11));
@@ -1289,6 +1530,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
 
         let event_mask = EventMask::EXPOSURE
             | EventMask::STRUCTURE_NOTIFY
+            | EventMask::PROPERTY_CHANGE
             | EventMask::KEY_PRESS
             | EventMask::KEY_RELEASE
             | EventMask::BUTTON_PRESS
@@ -1775,48 +2017,71 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                             AtomEnum::ATOM,
                             &supported,
                         );
-                    } else if ev.selection == atoms.xdnd_selection && ev.target == atoms.uri_list {
-                        let _ = conn.change_property8(
-                            PropMode::REPLACE,
-                            ev.requestor,
-                            property,
-                            ev.target,
-                            xdnd_outbound_uri_list.as_bytes(),
-                        );
-                    } else if ev.selection == atoms.clipboard
-                        && clipboard_has_files
-                        && ev.target == atoms.uri_list
-                    {
-                        let _ = conn.change_property8(
-                            PropMode::REPLACE,
-                            ev.requestor,
-                            property,
-                            ev.target,
-                            clipboard_owned_uri_list.as_bytes(),
-                        );
-                    } else if ev.selection == atoms.clipboard
-                        && clipboard_has_files
-                        && ev.target == atoms.gnome_copied_files
-                    {
-                        let _ = conn.change_property8(
-                            PropMode::REPLACE,
-                            ev.requestor,
-                            property,
-                            ev.target,
-                            clipboard_owned_gnome_files.as_bytes(),
-                        );
-                    } else if ev.target == atoms.utf8_string
-                        || ev.target == Atom::from(AtomEnum::STRING)
-                    {
-                        let _ = conn.change_property8(
-                            PropMode::REPLACE,
-                            ev.requestor,
-                            property,
-                            ev.target,
-                            clipboard_owned_text.as_bytes(),
-                        );
                     } else {
-                        property = x11rb::NONE;
+                        let payload_bytes: Option<&[u8]> = if ev.selection == atoms.xdnd_selection
+                            && ev.target == atoms.uri_list
+                        {
+                            Some(xdnd_outbound_uri_list.as_bytes())
+                        } else if ev.selection == atoms.clipboard
+                            && clipboard_has_files
+                            && ev.target == atoms.uri_list
+                        {
+                            Some(clipboard_owned_uri_list.as_bytes())
+                        } else if ev.selection == atoms.clipboard
+                            && clipboard_has_files
+                            && ev.target == atoms.gnome_copied_files
+                        {
+                            Some(clipboard_owned_gnome_files.as_bytes())
+                        } else if ev.target == atoms.utf8_string
+                            || ev.target == Atom::from(AtomEnum::STRING)
+                        {
+                            Some(clipboard_owned_text.as_bytes())
+                        } else {
+                            None
+                        };
+
+                        if let Some(payload) = payload_bytes {
+                            match incr_transfers.prepare_transfer(
+                                ev.requestor,
+                                property,
+                                ev.target,
+                                payload,
+                                x11_incr_chunk_size,
+                                Instant::now(),
+                            ) {
+                                IncrDispatchPlan::Direct(bytes) => {
+                                    let _ = conn.change_property8(
+                                        PropMode::REPLACE,
+                                        ev.requestor,
+                                        property,
+                                        ev.target,
+                                        bytes,
+                                    );
+                                }
+                                IncrDispatchPlan::StartIncr { total_bytes } => {
+                                    // 仅对外部请求方窗口订阅 PropertyChange，自建窗口已默认开启以避免覆盖事件掩码。
+                                    let is_own_window =
+                                        windows.iter().any(|w| w.xid == ev.requestor)
+                                            || popups.values().any(|p| p.xid == ev.requestor);
+                                    if !is_own_window {
+                                        let _ = conn.change_window_attributes(
+                                            ev.requestor,
+                                            &ChangeWindowAttributesAux::new()
+                                                .event_mask(EventMask::PROPERTY_CHANGE),
+                                        );
+                                    }
+                                    let _ = conn.change_property32(
+                                        PropMode::REPLACE,
+                                        ev.requestor,
+                                        property,
+                                        atoms.incr,
+                                        &[total_bytes],
+                                    );
+                                }
+                            }
+                        } else {
+                            property = x11rb::NONE;
+                        }
                     }
                     let notify = SelectionNotifyEvent {
                         response_type: x11rb::protocol::xproto::SELECTION_NOTIFY_EVENT,
@@ -1828,6 +2093,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                         property,
                     };
                     let _ = conn.send_event(false, ev.requestor, EventMask::NO_EVENT, notify);
+                    let _ = conn.flush();
                 }
                 X11Event::SelectionNotify(ev) => {
                     if ev.property == atoms.xdnd_prop {
@@ -1877,21 +2143,90 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                             let _ = conn.send_event(false, source, EventMask::NO_EVENT, finished);
                         }
                     } else if ev.property == atoms.clipboard_prop {
+                        let max_long_len = (crate::clipboard::MAX_CLIPBOARD_BYTES / 4) as u32;
                         if let Ok(cookie) = conn.get_property(
                             true,
                             ev.requestor,
                             atoms.clipboard_prop,
                             AtomEnum::ANY,
                             0,
-                            1024 * 256,
-                        ) {
-                            if let Ok(reply) = cookie.reply() {
-                                if let Ok(text) = String::from_utf8(reply.value) {
-                                    if let Ok(mut guard) = clipboard_cache.lock() {
+                            max_long_len,
+                        ) && let Ok(reply) = cookie.reply()
+                        {
+                            if reply.type_ == atoms.incr {
+                                // 对端启用 ICCCM INCR 分块传输，初始化接收会话且绝不把 4 字节头写入剪贴板缓存。
+                                incr_receives.start_receive(
+                                    ev.requestor,
+                                    atoms.clipboard_prop,
+                                    Instant::now(),
+                                );
+                                let _ = conn.flush();
+                            } else if let Ok(text) = String::from_utf8(reply.value)
+                                && let Ok(mut guard) = clipboard_cache.lock()
+                            {
+                                *guard = Some(text);
+                            }
+                        }
+                    }
+                }
+                X11Event::PropertyNotify(ev) => {
+                    if ev.state == Property::DELETE {
+                        if let Some(step) =
+                            incr_transfers.on_property_deleted(ev.window, ev.atom, Instant::now())
+                        {
+                            match step {
+                                IncrStep::SendChunk { target_atom, chunk } => {
+                                    let _ = conn.change_property8(
+                                        PropMode::REPLACE,
+                                        ev.window,
+                                        ev.atom,
+                                        target_atom,
+                                        &chunk,
+                                    );
+                                }
+                                IncrStep::Finish { target_atom } => {
+                                    let _ = conn.change_property8(
+                                        PropMode::REPLACE,
+                                        ev.window,
+                                        ev.atom,
+                                        target_atom,
+                                        &[],
+                                    );
+                                }
+                            }
+                            let _ = conn.flush();
+                        }
+                    } else if ev.state == Property::NEW_VALUE
+                        && incr_receives.is_active(ev.window, ev.atom)
+                    {
+                        let max_long_len = (crate::clipboard::MAX_CLIPBOARD_BYTES / 4) as u32;
+                        if let Ok(cookie) = conn.get_property(
+                            true,
+                            ev.window,
+                            ev.atom,
+                            AtomEnum::ANY,
+                            0,
+                            max_long_len,
+                        ) && let Ok(reply) = cookie.reply()
+                        {
+                            match incr_receives.on_chunk(
+                                ev.window,
+                                ev.atom,
+                                &reply.value,
+                                Instant::now(),
+                            ) {
+                                IncrReceiveOutcome::Completed(buf) => {
+                                    if let Ok(text) = String::from_utf8(buf)
+                                        && let Ok(mut guard) = clipboard_cache.lock()
+                                    {
                                         *guard = Some(text);
                                     }
                                 }
+                                IncrReceiveOutcome::More
+                                | IncrReceiveOutcome::AbortedOversized
+                                | IncrReceiveOutcome::Ignored => {}
                             }
+                            let _ = conn.flush();
                         }
                     }
                 }
@@ -2542,5 +2877,200 @@ mod tests {
                 (i16::MIN, i16::MIN, u16::MAX, u16::MAX),
             ]
         );
+    }
+
+    #[test]
+    fn x11_incr_chunk_size_clamps_normal_and_small_request_limits() {
+        // 常规大上限夹逼至 256 KiB，中等上限按 1/4 计算，256 KiB 上限夹逼至 64 KiB。
+        assert_eq!(
+            compute_x11_incr_chunk_size(4 * 1024 * 1024),
+            X11_INCR_MAX_CHUNK_BYTES
+        );
+        assert_eq!(compute_x11_incr_chunk_size(512 * 1024), 128 * 1024);
+        assert_eq!(
+            compute_x11_incr_chunk_size(256 * 1024),
+            X11_INCR_MIN_CHUNK_BYTES
+        );
+        // 极端小请求上限必须预留 24 字节 ChangeProperty 协议头，最小不少于 1 字节。
+        assert_eq!(compute_x11_incr_chunk_size(4096), 4096 - 24);
+        assert_eq!(compute_x11_incr_chunk_size(24), 1);
+        assert_eq!(compute_x11_incr_chunk_size(0), 1);
+    }
+
+    #[test]
+    fn x11_incr_transfer_small_payload_uses_direct_plan() {
+        let mut manager = IncrTransferManager::new();
+        let now = Instant::now();
+        let payload = b"short clipboard text";
+        // 小于或等于分块阈值均应直写，不建立活跃 INCR 会话。
+        assert_eq!(
+            manager.prepare_transfer(10, 20, 30, payload, 64, now),
+            IncrDispatchPlan::Direct(payload)
+        );
+        assert_eq!(
+            manager.prepare_transfer(10, 20, 30, payload, payload.len(), now),
+            IncrDispatchPlan::Direct(payload)
+        );
+        assert_eq!(manager.on_property_deleted(10, 20, now), None);
+    }
+
+    #[test]
+    fn x11_incr_transfer_large_payload_streams_chunks_then_finishes() {
+        let mut manager = IncrTransferManager::new();
+        let t0 = Instant::now();
+        let payload: Vec<u8> = (0u8..250).collect();
+        assert_eq!(
+            manager.prepare_transfer(100, 200, 300, &payload, 100, t0),
+            IncrDispatchPlan::StartIncr { total_bytes: 250 }
+        );
+
+        // 连续 3 次 PropertyNotify(DELETE) 分别产出 100、100、50 字节分块，第 4 次产出 Finish。
+        let mut collected = Vec::new();
+        for expected_len in [100usize, 100, 50] {
+            match manager.on_property_deleted(100, 200, t0 + Duration::from_millis(10)) {
+                Some(IncrStep::SendChunk { target_atom, chunk }) => {
+                    assert_eq!(target_atom, 300);
+                    assert_eq!(chunk.len(), expected_len);
+                    collected.extend_from_slice(&chunk);
+                }
+                other => panic!("expected SendChunk, got {other:?}"),
+            }
+        }
+        assert_eq!(collected, payload);
+        assert_eq!(
+            manager.on_property_deleted(100, 200, t0 + Duration::from_millis(20)),
+            Some(IncrStep::Finish { target_atom: 300 })
+        );
+        // 终止后再次收到 DELETE 应被忽略。
+        assert_eq!(
+            manager.on_property_deleted(100, 200, t0 + Duration::from_millis(30)),
+            None
+        );
+    }
+
+    #[test]
+    fn x11_incr_transfer_purges_expired_sessions() {
+        let mut manager = IncrTransferManager::new();
+        let t0 = Instant::now();
+        let payload = vec![b'a'; 128];
+        assert_eq!(
+            manager.prepare_transfer(1, 2, 3, &payload, 32, t0),
+            IncrDispatchPlan::StartIncr { total_bytes: 128 }
+        );
+        // 未达 30 秒超时时不应被清理。
+        assert_eq!(manager.purge_expired(t0 + Duration::from_secs(29)), 0);
+        // 达到 30 秒超时后应被清理且后续 DELETE 返回 None。
+        assert_eq!(manager.purge_expired(t0 + Duration::from_secs(30)), 1);
+        assert_eq!(
+            manager.on_property_deleted(1, 2, t0 + Duration::from_secs(30)),
+            None
+        );
+    }
+
+    #[test]
+    fn x11_incr_transfer_evicts_oldest_when_max_concurrent_reached() {
+        let mut manager = IncrTransferManager::new();
+        let t0 = Instant::now();
+        let payload = vec![b'x'; 64];
+        // 填满默认 8 个并发发送槽位。
+        for i in 1..=8u32 {
+            assert_eq!(
+                manager.prepare_transfer(
+                    i,
+                    10,
+                    20,
+                    &payload,
+                    16,
+                    t0 + Duration::from_millis(u64::from(i)),
+                ),
+                IncrDispatchPlan::StartIncr { total_bytes: 64 }
+            );
+        }
+        // 第 9 个并发会话进入时，应淘汰最老的会话（window = 1）。
+        assert_eq!(
+            manager.prepare_transfer(9, 10, 20, &payload, 16, t0 + Duration::from_millis(9)),
+            IncrDispatchPlan::StartIncr { total_bytes: 64 }
+        );
+        assert_eq!(
+            manager.on_property_deleted(1, 10, t0 + Duration::from_millis(10)),
+            None
+        );
+        assert!(matches!(
+            manager.on_property_deleted(2, 10, t0 + Duration::from_millis(10)),
+            Some(IncrStep::SendChunk { .. })
+        ));
+        assert!(matches!(
+            manager.on_property_deleted(9, 10, t0 + Duration::from_millis(10)),
+            Some(IncrStep::SendChunk { .. })
+        ));
+    }
+
+    #[test]
+    fn x11_incr_receive_reassembles_chunks_until_empty_terminator() {
+        let mut receiver = IncrReceiveManager::new();
+        let t0 = Instant::now();
+        receiver.start_receive(7, 42, t0);
+        assert!(receiver.is_active(7, 42));
+
+        assert_eq!(
+            receiver.on_chunk(7, 42, b"hello ", t0 + Duration::from_millis(5)),
+            IncrReceiveOutcome::More
+        );
+        assert_eq!(
+            receiver.on_chunk(7, 42, b"world", t0 + Duration::from_millis(10)),
+            IncrReceiveOutcome::More
+        );
+        // 收到 0 字节终止块后输出完整字节流并结束会话。
+        assert_eq!(
+            receiver.on_chunk(7, 42, &[], t0 + Duration::from_millis(15)),
+            IncrReceiveOutcome::Completed(b"hello world".to_vec())
+        );
+        assert!(!receiver.is_active(7, 42));
+        assert_eq!(
+            receiver.on_chunk(7, 42, b"extra", t0 + Duration::from_millis(20)),
+            IncrReceiveOutcome::Ignored
+        );
+    }
+
+    #[test]
+    fn x11_incr_receive_aborts_when_payload_exceeds_max_bytes() {
+        let mut receiver = IncrReceiveManager::with_limits(Duration::from_secs(30), 10);
+        let t0 = Instant::now();
+        receiver.start_receive(8, 99, t0);
+
+        assert_eq!(
+            receiver.on_chunk(8, 99, b"123456", t0 + Duration::from_millis(1)),
+            IncrReceiveOutcome::More
+        );
+        // 累计 11 字节超过 10 字节上限，立即中止并清理会话。
+        assert_eq!(
+            receiver.on_chunk(8, 99, b"78901", t0 + Duration::from_millis(2)),
+            IncrReceiveOutcome::AbortedOversized
+        );
+        assert!(!receiver.is_active(8, 99));
+        assert_eq!(
+            receiver.on_chunk(8, 99, &[], t0 + Duration::from_millis(3)),
+            IncrReceiveOutcome::Ignored
+        );
+    }
+
+    #[test]
+    fn x11_incr_receive_ignores_unregistered_and_expired_sessions() {
+        let mut receiver = IncrReceiveManager::new();
+        let t0 = Instant::now();
+        // 未注册的 (window, property) 应直接忽略。
+        assert_eq!(
+            receiver.on_chunk(99, 100, b"orphan", t0),
+            IncrReceiveOutcome::Ignored
+        );
+
+        receiver.start_receive(99, 100, t0);
+        assert!(receiver.is_active(99, 100));
+        // 超过 30 秒空闲超时后，到来的分块触发清理并返回 Ignored。
+        assert_eq!(
+            receiver.on_chunk(99, 100, b"late", t0 + Duration::from_secs(30)),
+            IncrReceiveOutcome::Ignored
+        );
+        assert!(!receiver.is_active(99, 100));
     }
 }

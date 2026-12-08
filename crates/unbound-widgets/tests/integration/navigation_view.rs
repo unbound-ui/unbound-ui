@@ -670,6 +670,7 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
         &WidgetInputEvent::PointerDown {
             pos: below_thumb,
             click_count: 1,
+            shift: false,
         }
     ));
     // 点击轨道底端直接跳转至底部最大偏移。
@@ -682,6 +683,7 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
         &WidgetInputEvent::PointerDown {
             pos: above_thumb,
             click_count: 1,
+            shift: false,
         }
     ));
     assert_eq!(state.scroll_offset, 0.0);
@@ -693,6 +695,7 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
         &WidgetInputEvent::PointerDown {
             pos: thumb_hit.bounds.center(),
             click_count: 1,
+            shift: false,
         }
     ));
     assert!(state.scrollbar_drag.is_some());

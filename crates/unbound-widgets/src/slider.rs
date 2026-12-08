@@ -898,6 +898,7 @@ mod tests {
             &crate::WidgetInputEvent::PointerDown {
                 pos: Vec2::new(16.0, 200.0),
                 click_count: 1,
+                shift: false,
             },
         ));
         assert_eq!(state, 0.0);
