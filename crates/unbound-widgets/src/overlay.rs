@@ -1169,6 +1169,21 @@ impl OverlayEntry {
         }
     }
 
+    /// 创建窗口级非模态常驻浮层条目（不触发外部点击或 Escape 自动关闭）。
+    #[must_use]
+    pub fn window_overlay(node: u64, bounds: Rect) -> Self {
+        Self {
+            node,
+            anchor: None,
+            kind: OverlayKind::WindowOverlay,
+            bounds,
+            focus_scope: Vec::new(),
+            anchor_clipped: false,
+            prefer_native_popup: false,
+            parent_overlay: None,
+        }
+    }
+
     /// 创建带焦点作用域的模态对话框条目。
     #[must_use]
     pub fn modal(node: u64, bounds: Rect, focus_scope: Vec<u64>) -> Self {
@@ -2658,5 +2673,17 @@ mod tests {
         assert!(hover.tick(1220));
         assert!(!hover.open);
         assert_eq!(hover.close_deadline_ms, None);
+    }
+
+    #[test]
+    fn window_overlay_entry_is_persistent_and_anchorless() {
+        let bounds = Rect::new(10.0, 10.0, 240.0, 36.0);
+        let entry = OverlayEntry::window_overlay(42, bounds);
+        assert_eq!(entry.node, 42);
+        assert_eq!(entry.anchor, None);
+        assert_eq!(entry.kind, OverlayKind::WindowOverlay);
+        assert_eq!(entry.bounds, bounds);
+        assert!(!entry.kind.light_dismiss());
+        assert!(!entry.kind.escape_closes());
     }
 }
