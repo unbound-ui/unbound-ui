@@ -1621,6 +1621,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let size = toolbar_btn.intrinsic_size(&mut text_ctx);
         assert_eq!(size.x, 38.0);

@@ -38,6 +38,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = desc.clone();
         if rect.width() > 0.0 && rect.height() > 0.0 {
@@ -121,6 +122,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let draw_rect = if rect.width() > 0.0 && rect.height() > 0.0 {
             rect
@@ -300,6 +302,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         // 零宽或零高退化布局矩形直接安全跳过，避免产生除零或退化图元。
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
@@ -539,6 +542,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let effective_scale = self.ctx.effective_scale();
         let effective_render_scale = unbound_gpu::clamp_render_scale(

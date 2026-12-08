@@ -209,6 +209,7 @@ fn ui_widget_tooltip_wraps_multiline_text_and_aligns_left() {
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
 
     let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);

@@ -793,12 +793,13 @@ pub use address_bar::{
     DropdownRowContentLayout, PathSegment, SearchIconPlacement, SegmentLayout,
     address_bar_breadcrumb_dropdown_overlay_key, address_bar_dropdown_overlay_key,
     address_bar_owns_node, address_bar_sub_node, compute_dropdown_row_content_layout,
-    compute_layout, compute_text_edit_visual, emit_address_bar, emit_address_bar_chrome,
-    emit_address_bar_chrome_with_shaper, emit_address_bar_dropdown_text_layer,
-    emit_address_bar_dropdown_text_overlay, emit_address_bar_dropdown_text_overlay_runs,
-    emit_address_bar_text_layer, emit_address_bar_text_layer_with_runs,
-    emit_address_bar_with_dropdown, emit_address_bar_with_dropdown_and_shaper,
-    emit_address_bar_with_visual, resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
+    compute_layout, compute_text_edit_visual, compute_text_edit_visual_with_blink,
+    emit_address_bar, emit_address_bar_chrome, emit_address_bar_chrome_with_shaper,
+    emit_address_bar_dropdown_text_layer, emit_address_bar_dropdown_text_overlay,
+    emit_address_bar_dropdown_text_overlay_runs, emit_address_bar_text_layer,
+    emit_address_bar_text_layer_with_runs, emit_address_bar_with_dropdown,
+    emit_address_bar_with_dropdown_and_shaper, emit_address_bar_with_visual,
+    resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
 };
 pub use copy_button::{
     COPY_FEEDBACK_DURATION_MS, CopyButtonDesc, CopyButtonState, ReadOnlyInputDesc,
@@ -1083,7 +1084,9 @@ pub use code_block::{
     CODE_GUTTER, CODE_LINE_HEIGHT, COPY_CONFIRM_SECONDS, CodeBlockDesc, CodeBlockState,
     CodeLanguage, CodeSpan, SyntaxToken, emit_code_block, highlight_line,
 };
-pub use code_editor::{CodeEditorDesc, CodeEditorState, emit_code_editor};
+pub use code_editor::{
+    CodeEditorDesc, CodeEditorState, emit_code_editor, emit_code_editor_with_blink,
+};
 pub use collapsible::{CollapsibleDesc, CollapsibleState, emit_collapsible};
 pub use color_picker::{
     ColorFormat, ColorPart, ColorPickerDesc, ColorPickerLayout, ColorPickerState, Hsva,
@@ -1348,7 +1351,8 @@ pub use tabs::{
 };
 pub use tag_input::{
     TAG_CLOSE, TAG_GAP, TAG_HEIGHT, TAG_INSET, TAG_PADDING, TAG_RADIUS, TagInputDesc,
-    TagInputOutcome, TagInputState, TagKey, TagLayout, emit_tag_input, layout_tags,
+    TagInputOutcome, TagInputState, TagKey, TagLayout, emit_tag_input, emit_tag_input_with_blink,
+    layout_tags,
 };
 pub use terminal_view::{
     TERMINAL_LINE_HEIGHT, TerminalViewDesc, TerminalViewState, emit_terminal_view,
@@ -1359,8 +1363,8 @@ pub use text_area::{
     emit_text_area, logical_lines,
 };
 pub use text_input::{
-    TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, TextInputVisual,
-    TextInputWidget, emit_text_input, reduce_text_input,
+    DEFAULT_CARET_BLINK_MS, TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome,
+    TextInputVisual, TextInputWidget, caret_blink_visible, emit_text_input, reduce_text_input,
 };
 pub use time_picker::{TimePickerDesc, TimePickerState, TimeValue, emit_time_picker};
 pub use timeline::{TimelineDesc, TimelineItem, emit_timeline};

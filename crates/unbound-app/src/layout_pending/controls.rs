@@ -4,10 +4,13 @@ use super::EmitCtx;
 use super::apply_z_base;
 use crate::AppRuntime;
 use crate::Application;
+use crate::CaretBlinkController;
+use crate::CaretBlinkSnapshot;
 use crate::ErasedUiWidget;
 use crate::PendingWidget;
 use crate::WORKSPACE_CONTENT_OVERLAY_NODE_KEY;
 use crate::WidgetSpec;
+use crate::WidgetStateStore;
 use crate::push_resolved_widget_output;
 use crate::resolve_widget_icon;
 use std::sync::Arc;
@@ -17,6 +20,124 @@ use unbound_widgets::ControlState;
 use unbound_widgets::UiWidget;
 
 impl<A: Application> AppRuntime<A> {
+    /// 识别声明式 [`UiWidget`] 中的聚焦/编辑态文本输入控件并上报至运行时光标闪烁控制器。
+    fn report_ui_widget_caret_blink(
+        caret_blink: &mut CaretBlinkController,
+        node_key: u64,
+        widget: &dyn ErasedUiWidget,
+        control: ControlState,
+        store: &WidgetStateStore,
+        window_focused: bool,
+        now_ms: u64,
+    ) -> bool {
+        if let Some(ti_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::TextInputDesc>()
+        {
+            if control.focused {
+                let edit = store
+                    .get::<unbound_widgets::TextEditState>(node_key)
+                    .cloned()
+                    .unwrap_or_default();
+                return caret_blink.report_active(
+                    CaretBlinkSnapshot {
+                        target: node_key,
+                        cursor: edit.cursor(),
+                        selection_is_some: edit.selection().is_some(),
+                        text_len: edit.text().len(),
+                        preedit_is_some: edit.preedit().is_some(),
+                        editable: !ti_desc.disabled && !ti_desc.read_only && !control.disabled,
+                    },
+                    window_focused,
+                    now_ms,
+                );
+            }
+        } else if let Some(sb_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::SearchBoxDesc>()
+        {
+            if control.focused {
+                let sb_state = store
+                    .get::<unbound_widgets::SearchBoxState>(node_key)
+                    .cloned()
+                    .unwrap_or_default();
+                return caret_blink.report_active(
+                    CaretBlinkSnapshot {
+                        target: node_key,
+                        cursor: sb_state.edit.cursor(),
+                        selection_is_some: sb_state.edit.selection().is_some(),
+                        text_len: sb_state.edit.text().len(),
+                        preedit_is_some: sb_state.edit.preedit().is_some(),
+                        editable: !sb_desc.disabled && !control.disabled,
+                    },
+                    window_focused,
+                    now_ms,
+                );
+            }
+        } else if widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::AddressBarDesc>()
+            .is_some()
+        {
+            if let Some(bar_state) = store.get::<unbound_widgets::AddressBarState>(node_key) {
+                if bar_state.editing {
+                    return caret_blink.report_active(
+                        CaretBlinkSnapshot {
+                            target: node_key,
+                            cursor: bar_state.edit_core.cursor(),
+                            selection_is_some: bar_state.edit_core.selection().is_some(),
+                            text_len: bar_state.edit_core.text().len(),
+                            preedit_is_some: bar_state.edit_core.preedit().is_some(),
+                            editable: !control.disabled,
+                        },
+                        window_focused,
+                        now_ms,
+                    );
+                }
+                if bar_state.search_focused {
+                    return caret_blink.report_active(
+                        CaretBlinkSnapshot {
+                            target: node_key ^ 0x4142_5352_4348,
+                            cursor: bar_state.search_core.cursor(),
+                            selection_is_some: bar_state.search_core.selection().is_some(),
+                            text_len: bar_state.search_core.text().len(),
+                            preedit_is_some: bar_state.search_core.preedit().is_some(),
+                            editable: !control.disabled,
+                        },
+                        window_focused,
+                        now_ms,
+                    );
+                }
+            }
+        } else if let Some(ed_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::CodeEditorDesc>()
+        {
+            if control.focused {
+                let ed_state = store.get::<unbound_widgets::CodeEditorState>(node_key);
+                let cursor_key = ed_state.map_or(0, |s| {
+                    s.cursor_line
+                        .wrapping_mul(100_000)
+                        .wrapping_add(s.cursor_col)
+                });
+                let text_len = ed_state.map_or(0, |s| s.source.len());
+                return caret_blink.report_active(
+                    CaretBlinkSnapshot {
+                        target: node_key,
+                        cursor: cursor_key,
+                        selection_is_some: ed_desc.selection.is_some(),
+                        text_len,
+                        preedit_is_some: false,
+                        editable: !ed_desc.read_only && !control.disabled,
+                    },
+                    window_focused,
+                    now_ms,
+                );
+            }
+        }
+        true
+    }
+
     /// 发射声明式 [`UiWidget`] 控件（含标签页、地址栏与按钮外部纹理图标解析）。
     #[inline(never)]
     pub(super) fn emit_ui_widget(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
@@ -26,17 +147,29 @@ impl<A: Application> AppRuntime<A> {
         let rect = ctx.rect;
         let state = ctx.state;
         let raster_scale = ctx.raster_scale;
+        let scrolled_rect = rect.translate(self.collector.active_offset());
+        self.mounted_widgets
+            .insert(entry.key, (scrolled_rect, Arc::clone(widget)));
+        widget.ensure_state_erased(entry.key, &mut self.widget_state.borrow_mut());
+        let now_ms = self.now_ms();
+        let window_focused = self.ctx.window_focused;
+        let store = self.widget_state.borrow();
+        let caret_blink_visible = Self::report_ui_widget_caret_blink(
+            &mut self.caret_blink,
+            entry.key,
+            widget.as_ref(),
+            state,
+            &store,
+            window_focused,
+            now_ms,
+        );
         let mut text_ctx = unbound_widgets::TextCtx {
             engine: &mut self.text_engine,
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible,
         };
-        let scrolled_rect = rect.translate(self.collector.active_offset());
-        self.mounted_widgets
-            .insert(entry.key, (scrolled_rect, Arc::clone(widget)));
-        widget.ensure_state_erased(entry.key, &mut self.widget_state.borrow_mut());
-        let store = self.widget_state.borrow();
         let raw_output = if let Some(tabs_desc) =
             widget.as_any().downcast_ref::<unbound_widgets::TabsDesc>()
         {
@@ -205,6 +338,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = desc.clone();
         desc.rect = rect;
@@ -238,6 +372,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = desc.clone();
         desc.rect = rect;
@@ -269,6 +404,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = desc.clone();
         desc.rect = rect;
@@ -300,6 +436,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = desc.clone();
         desc.rect = rect;
@@ -335,6 +472,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = desc.clone();
         desc.rect = rect;
@@ -366,6 +504,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = desc.clone();
         desc.rect = rect;
@@ -397,6 +536,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = desc.clone();
         desc.rect = rect;
@@ -428,6 +568,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = desc.clone();
         desc.rect = rect;

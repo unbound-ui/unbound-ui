@@ -612,6 +612,17 @@ pub fn emit_code_editor(
     state: ControlState,
     label_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
+    emit_code_editor_with_blink(node, desc, state, label_glyphs, true)
+}
+
+/// 发射代码编辑器图元并接入运行时光标闪烁相位。
+pub fn emit_code_editor_with_blink(
+    node: u64,
+    desc: &CodeEditorDesc,
+    state: ControlState,
+    label_glyphs: &[GlyphQuad],
+    caret_blink_visible: bool,
+) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(7 + label_glyphs.len());
     let mut payloads = Vec::with_capacity(label_glyphs.len());
 
@@ -725,13 +736,26 @@ pub fn emit_code_editor(
     } else {
         caret_min_x
     };
-    // 插入符跟随正文色（WinUI 的 Caret 使用文本前景色）。
-    primitives.push(surface(
+    // 插入符跟随正文色（WinUI 的 Caret 使用文本前景色），保持固定槽位并通过不透明度门控聚焦、禁用、只读、选区与闪烁相位。
+    let mut caret = surface(
         Rect::new(caret_x, line_y + 2.0, 2.0, (line_h - 4.0).max(8.0)),
         1.0,
         Token::CODE_TEXT,
         desc.z + 2,
-    ));
+    );
+    let caret_alpha = if state.focused
+        && !state.disabled
+        && !desc.read_only
+        && desc.selection.is_none()
+        && caret_blink_visible
+    {
+        1.0
+    } else {
+        0.0
+    };
+    caret.z_and_opacity =
+        unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 2, caret_alpha);
+    primitives.push(caret);
 
     primitives.push(focus_ring(
         desc.rect,

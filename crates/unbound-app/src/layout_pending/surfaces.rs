@@ -28,6 +28,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = *desc;
         if rect.width() > 0.0 && rect.height() > 0.0 {
@@ -61,6 +62,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = *desc;
         if rect.width() > 0.0 && rect.height() > 0.0 {
@@ -94,6 +96,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = *desc;
         if rect.width() > 0.0 && rect.height() > 0.0 {
@@ -137,6 +140,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         if rect.width() > 0.0 && rect.height() > 0.0 {
             let mut primitives = Vec::with_capacity(2);
@@ -263,6 +267,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         if rect.width() > 0.0 && rect.height() > 0.0 {
             let hit = Some(if i32::from(entry.z_base) >= PORTAL_Z_BASE {
@@ -321,6 +326,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         if !rect.is_empty() {
             // 在浮岛基准深度 `entry.z_base` 发射不透明命中区（严格高于底层舞台且低于浮岛子控件），

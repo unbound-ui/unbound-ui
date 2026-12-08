@@ -3568,11 +3568,29 @@ impl Default for AddressBarTextVisual {
 }
 
 /// 根据编辑核心状态与文本测量回调计算光标竖线、选区高亮矩形与 IME 预编辑下划线矩形。
+///
+/// 兼容旧签名，默认按常亮相位（`caret_blink_visible = true`）计算光标可见性；
+/// 运行时驱动闪烁请调用 [`compute_text_edit_visual_with_blink`]。
 #[must_use]
 pub fn compute_text_edit_visual<F>(
     edit: &TextEditState,
     text_rect: Rect,
     active: bool,
+    measure_width: F,
+) -> TextInputVisual
+where
+    F: FnMut(&str) -> f32,
+{
+    compute_text_edit_visual_with_blink(edit, text_rect, active, true, measure_width)
+}
+
+/// 根据编辑核心状态、当前闪烁相位与文本测量回调计算光标竖线、选区高亮矩形与 IME 预编辑下划线矩形。
+#[must_use]
+pub fn compute_text_edit_visual_with_blink<F>(
+    edit: &TextEditState,
+    text_rect: Rect,
+    active: bool,
+    caret_blink_visible: bool,
     mut measure_width: F,
 ) -> TextInputVisual
 where
@@ -3614,7 +3632,9 @@ where
         caret,
         selection,
         preedit,
-        caret_visible: active,
+        caret_visible: active
+            && edit.selection().is_none()
+            && (edit.preedit().is_some() || caret_blink_visible),
     }
 }
 

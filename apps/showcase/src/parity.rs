@@ -374,6 +374,7 @@ impl ParitySession {
                 cache: &mut self.labels.cache,
                 atlas_clock: 0,
                 raster_scale: 1.0,
+                caret_blink_visible: true,
             };
             let intrinsic = emit_case(case, bounds, &mut scene, &mut text_ctx, &mut texture_quads)?;
             if !scene.pending_icons.is_empty() {
@@ -5042,6 +5043,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 0,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let mut texture_quads = Vec::new();
         let bounds = Rect::new(0.0, 0.0, 320.0, 240.0);
@@ -5074,6 +5076,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 0,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let mut texture_quads = Vec::new();
         let bounds = Rect::new(0.0, 0.0, 320.0, 240.0);
@@ -5130,6 +5133,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 0,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let mut texture_quads = Vec::new();
         let bounds = Rect::new(0.0, 0.0, 360.0, 280.0);
@@ -5180,6 +5184,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 0,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let mut texture_quads = Vec::new();
         let bounds = Rect::new(0.0, 0.0, 360.0, 280.0);
@@ -5315,6 +5320,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 0,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let mut texture_quads = Vec::new();
         let bounds = Rect::new(0.0, 0.0, 360.0, 200.0);
@@ -5371,6 +5377,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 0,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let mut texture_quads = Vec::new();
         let bounds = Rect::new(0.0, 0.0, 300.0, 260.0);
@@ -5434,6 +5441,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 0,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let bounds = Rect::new(0.0, 0.0, 260.0, 160.0);
 
@@ -5480,6 +5488,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 0,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let bounds = Rect::new(0.0, 0.0, 360.0, 180.0);
 

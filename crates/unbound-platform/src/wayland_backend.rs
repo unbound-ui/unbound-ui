@@ -2777,7 +2777,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 .redraw_requested
                 .swap(false, Ordering::AcqRel);
             let pacer_due = wl.windows[idx].state.pacer.should_render(frame_now);
-            if redraw || pacer_due {
+            let app_wake_due = app.next_wake().is_some_and(|t| t <= frame_now);
+            if redraw || pacer_due || app_wake_due {
                 let surf = wl.windows[idx].sctk_window.wl_surface().clone();
                 surf.frame(&qh, surf.clone());
                 if pacer_due {

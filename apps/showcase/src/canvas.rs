@@ -667,6 +667,7 @@ impl<'a> Canvas<'a> {
             cache: &mut self.labels.cache,
             atlas_clock,
             raster_scale,
+            caret_blink_visible: true,
         }
     }
 
@@ -717,6 +718,7 @@ impl<'a> Canvas<'a> {
                 cache: &mut labels.cache,
                 atlas_clock: 0,
                 raster_scale: scale,
+                caret_blink_visible: true,
             };
             let extractor = |kind: &unbound_icons::SystemIconKind, phys: u32| {
                 unbound_platform::extract_system_icon_rgba(kind, phys).map(|p| p.rgba)
@@ -1036,6 +1038,7 @@ impl<'a> Canvas<'a> {
             cache: &mut labels.cache,
             atlas_clock: 0,
             raster_scale: scale,
+            caret_blink_visible: true,
         };
         let extractor = |kind: &unbound_icons::SystemIconKind, phys: u32| {
             unbound_platform::extract_system_icon_rgba(kind, phys).map(|p| p.rgba)
@@ -1071,6 +1074,7 @@ impl<'a> Canvas<'a> {
             cache: &mut labels.cache,
             atlas_clock: 0,
             raster_scale: scale,
+            caret_blink_visible: true,
         };
         let mut shaper =
             |glyph: &str, target: Rect, size: f32| text_ctx.shape_symbol_glyph(glyph, target, size);

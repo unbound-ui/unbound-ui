@@ -21,6 +21,7 @@ fn measure<T: UiWidget>(desc: T) -> unbound_math::Vec2 {
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
     desc.intrinsic_size(&mut text_ctx)
 }

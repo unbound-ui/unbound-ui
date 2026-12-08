@@ -35,6 +35,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         emit_popover_widget_spec(
             &mut self.collector,
@@ -67,6 +68,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = desc.clone();
         desc.z = entry.z_base.saturating_add(desc.z.min(100));
@@ -109,6 +111,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = desc.clone();
         desc.z = entry.z_base.saturating_add(desc.z.min(100));
@@ -382,6 +385,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = desc.clone();
         desc.z = entry.z_base.saturating_add(desc.z.min(100));
