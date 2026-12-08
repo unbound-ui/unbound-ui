@@ -837,8 +837,13 @@ impl UiWidget for ButtonDesc {
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let measured = text_ctx.measure_line(&self.label, self.font_size, 400);
-        // WinUI `ButtonPadding = 11,5,11,6`：标准按钮的文本区两侧各让出 11px。
-        let pad_x = if self.left_align {
+        // WinUI `ButtonPadding = 11,5,11,6`：标准按钮的文本区两侧各让出 11px；
+        // 纯图标按钮（无文案且无下拉箭头）采用 16px 紧凑水平内边距以支持 32–38px 方正热区。
+        let pure_icon =
+            self.variant == ButtonVariant::Icon && self.label.is_empty() && !self.dropdown_chevron;
+        let pad_x = if pure_icon {
+            16.0
+        } else if self.left_align {
             20.0
         } else if self.size == ButtonSize::Sm {
             18.0
@@ -853,11 +858,12 @@ impl UiWidget for ButtonDesc {
             56.0
         };
         let has_widget_icon = self.effective_widget_icon() != crate::shell::WidgetIcon::None;
+        let icon_size = self.effective_icon_size();
         let icon_extra = if has_widget_icon {
             if self.label.is_empty() {
-                crate::button::BUTTON_SHELL_ICON_SIZE
+                icon_size
             } else {
-                crate::button::BUTTON_SHELL_ICON_SIZE + crate::button::BUTTON_CONTENT_GAP
+                icon_size + crate::button::BUTTON_CONTENT_GAP
             }
         } else {
             0.0
@@ -895,7 +901,7 @@ impl UiWidget for ButtonDesc {
         let icon_extra = if desc.loading {
             crate::button::BUTTON_LOADING_SIZE + crate::button::BUTTON_CONTENT_GAP
         } else if has_widget_icon {
-            crate::button::BUTTON_SHELL_ICON_SIZE + crate::button::BUTTON_CONTENT_GAP
+            desc.effective_icon_size() + crate::button::BUTTON_CONTENT_GAP
         } else {
             0.0
         };

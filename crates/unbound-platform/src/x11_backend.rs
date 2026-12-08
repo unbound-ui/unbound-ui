@@ -2420,7 +2420,11 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         let _ = conn.flush();
         let has_pending = windows.iter().any(|w| !w.pending_events.is_empty());
         if !has_pending {
+            crate::heartbeat::MainLoopHeartbeat::global()
+                .set_phase(crate::heartbeat::MainLoopPhase::IdleSleep);
             wait_x11_or_deadline(x11_fd, wake_pipe.read_fd, min_wait);
+            crate::heartbeat::MainLoopHeartbeat::global()
+                .set_phase(crate::heartbeat::MainLoopPhase::EventDispatch);
         }
     }
 

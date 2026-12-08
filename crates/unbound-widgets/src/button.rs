@@ -242,6 +242,8 @@ pub struct ButtonDesc {
     pub shell_icon: Option<FluentIcon>,
     /// 统一图标槽（支持内置矢量与外部彩色纹理，优先于 `shell_icon`）。
     pub widget_icon: WidgetIcon,
+    /// 可选图标渲染边长（逻辑像素）；为 `None` 时默认使用 [`BUTTON_SHELL_ICON_SIZE`]（16.0）。
+    pub icon_size: Option<f32>,
     /// 将图标绘制在标签之后而非之前。
     pub icon_trailing: bool,
     /// 是否在按钮右侧独立绘制 `12px` 下拉箭头（[`FluentIcon::ChevronDown`]）。
@@ -289,6 +291,7 @@ impl ButtonDesc {
             size: ButtonSize::default(),
             shell_icon: None,
             widget_icon: WidgetIcon::None,
+            icon_size: None,
             icon_trailing: false,
             dropdown_chevron: false,
             loading: false,
@@ -584,6 +587,40 @@ impl ButtonDesc {
         }
     }
 
+    /// 显式指定按钮内图标的渲染边长（逻辑像素，如命令栏 `20.0` 对齐 Fluent 20px 视口）。
+    ///
+    /// 非正或非有限值自动忽略并回退至 [`BUTTON_SHELL_ICON_SIZE`]。
+    #[must_use]
+    pub fn with_icon_size(mut self, size: f32) -> Self {
+        self.icon_size = (size.is_finite() && size > 0.0).then_some(size);
+        self
+    }
+
+    /// 解析按钮当前生效的图标渲染边长（逻辑像素）。
+    #[must_use]
+    pub fn effective_icon_size(&self) -> f32 {
+        self.icon_size
+            .filter(|size| size.is_finite() && *size > 0.0)
+            .unwrap_or(BUTTON_SHELL_ICON_SIZE)
+    }
+
+    /// 显式指定按钮最小布局尺寸（宽 × 高，逻辑像素）；固有尺寸测量时取与内容尺寸的最大值。
+    #[must_use]
+    pub fn with_min_size(mut self, width: f32, height: f32) -> Self {
+        let w = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
+        let h = if height.is_finite() {
+            height.max(0.0)
+        } else {
+            0.0
+        };
+        self.rect = Rect::new(self.rect.origin.x, self.rect.origin.y, w, h);
+        self
+    }
+
     /// 将图标置于标签之后而非之前。
     #[must_use]
     pub fn with_icon_trailing(mut self, trailing: bool) -> Self {
@@ -838,15 +875,16 @@ pub fn emit_button_with_tokens(
     let shell_gap = if has_label { BUTTON_CONTENT_GAP } else { 0.0 };
     let leading_shell_icon = has_widget_icon && !desc.icon_trailing;
     let trailing_shell_icon = has_widget_icon && desc.icon_trailing;
+    let icon_size = desc.effective_icon_size();
 
     let mut content_width = ink.map_or(0.0, |bounds| bounds.width());
     if desc.loading {
         content_width += BUTTON_LOADING_SIZE + BUTTON_CONTENT_GAP;
     } else if leading_shell_icon {
-        content_width += BUTTON_SHELL_ICON_SIZE + shell_gap;
+        content_width += icon_size + shell_gap;
     }
     if trailing_shell_icon {
-        content_width += BUTTON_SHELL_ICON_SIZE + shell_gap;
+        content_width += icon_size + shell_gap;
     }
     let has_preceding_content =
         desc.loading || leading_shell_icon || has_label || trailing_shell_icon;
@@ -883,13 +921,13 @@ pub fn emit_button_with_tokens(
             &effective_icon,
             cursor,
             rect.center().y,
-            BUTTON_SHELL_ICON_SIZE,
+            icon_size,
             fg_token,
             blocked,
             z,
             &mut icons,
         );
-        cursor += BUTTON_SHELL_ICON_SIZE + shell_gap;
+        cursor += icon_size + shell_gap;
     }
 
     // 标签：与按钮同 `z`，稍后通过 `SubElement::Content` 绘制。
@@ -946,13 +984,13 @@ pub fn emit_button_with_tokens(
             &effective_icon,
             cursor + shell_gap,
             rect.center().y,
-            BUTTON_SHELL_ICON_SIZE,
+            icon_size,
             fg_token,
             blocked,
             z,
             &mut icons,
         );
-        cursor += shell_gap + BUTTON_SHELL_ICON_SIZE;
+        cursor += shell_gap + icon_size;
     }
 
     if desc.dropdown_chevron {
@@ -1534,5 +1572,65 @@ mod tests {
                 "{variant:?} emitted shadow blur must be 0.0"
             );
         }
+    }
+
+    #[test]
+    fn custom_icon_size_and_min_size_flow_into_emission_and_intrinsic_layout() {
+        use crate::UiWidget;
+
+        let default_btn = ButtonDesc::label("")
+            .with_variant(ButtonVariant::Icon)
+            .with_widget_icon(WidgetIcon::fluent(FluentIcon::Cut));
+        assert_eq!(default_btn.effective_icon_size(), BUTTON_SHELL_ICON_SIZE);
+
+        // 非法图标尺寸应安全回退至默认 16.0
+        assert_eq!(
+            default_btn
+                .clone()
+                .with_icon_size(0.0)
+                .effective_icon_size(),
+            BUTTON_SHELL_ICON_SIZE
+        );
+        assert_eq!(
+            default_btn
+                .clone()
+                .with_icon_size(-4.0)
+                .effective_icon_size(),
+            BUTTON_SHELL_ICON_SIZE
+        );
+        assert_eq!(
+            default_btn
+                .clone()
+                .with_icon_size(f32::NAN)
+                .effective_icon_size(),
+            BUTTON_SHELL_ICON_SIZE
+        );
+
+        // 自定义 20px 图标 + 38×38 方正最小热区
+        let toolbar_btn = ButtonDesc::label("")
+            .with_variant(ButtonVariant::Icon)
+            .with_widget_icon(WidgetIcon::fluent(FluentIcon::Cut))
+            .with_icon_size(20.0)
+            .with_min_size(38.0, 38.0);
+        assert_eq!(toolbar_btn.effective_icon_size(), 20.0);
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = crate::TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+        };
+        let size = toolbar_btn.intrinsic_size(&mut text_ctx);
+        assert_eq!(size.x, 38.0);
+        assert_eq!(size.y, 38.0);
+
+        let out = emit_button(99, &toolbar_btn, ControlState::default(), &mut []);
+        assert_eq!(out.icons.len(), 1);
+        assert!((out.icons[0].rect.width() - 20.0).abs() < 0.01);
+        assert!((out.icons[0].rect.height() - 20.0).abs() < 0.01);
+        assert!((out.icons[0].rect.origin.x - 9.0).abs() < 0.01);
+        assert!((out.icons[0].rect.origin.y - 9.0).abs() < 0.01);
     }
 }

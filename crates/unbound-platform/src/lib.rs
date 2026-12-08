@@ -29,6 +29,7 @@ pub mod dialogs;
 pub mod drag_bridge;
 pub mod floating;
 pub mod global_input;
+pub mod heartbeat;
 pub mod latency;
 pub mod linux_backend;
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
@@ -126,6 +127,7 @@ pub use global_input::{
     logical_to_physical_cursor_pos, monitor_local_logical_to_physical, set_cursor_pos_logical,
     set_cursor_pos_physical,
 };
+pub use heartbeat::{MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopPhase};
 pub use latency::{BUDGET as LATENCY_BUDGET, LatencyTracker};
 pub use linux_backend::{
     LinuxBackendKind, LinuxBackendPreference, LinuxDisplayEnv, active_linux_backend,

@@ -1737,6 +1737,32 @@ impl<A: Application> WindowedRunner<A> {
         Flow::Continue
     }
 
+    /// 在单窗 GPU 设备丢失时失效全部 GPU 侧缓存、主题 LUT 快照、字形图集、图标图集与资产图集。
+    pub(crate) fn invalidate_gpu_state_for_device_lost(&mut self) {
+        self.external_gpu_slots.clear();
+        self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
+        self.bc7_fallback_pages.clear();
+        self.bc7_fallback_standalone.clear();
+        self.runtime.clear_deferred_gpu_queues();
+        self.runtime
+            .asset_hub_mut()
+            .invalidate_all_external_textures();
+        self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
+        self.runtime.invalidate_all_viewport_3d_slots();
+        self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
+        self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
+        self.runtime.asset_hub_mut().invalidate_all_rgba_atlas();
+        self.runtime.asset_hub_mut().set_bc7_gpu_backed(false);
+        self.runtime
+            .asset_hub_mut()
+            .set_tile_atlas_gpu_backed(false);
+        // 新建 Renderer 初始仅含占位 LUT，必须失效已上传快照以强制下一帧全量重传 4 KiB 主题 LUT。
+        self.theme_driver.invalidate_uploaded();
+        // 清空图标与字形图集缓存并请求全量场景重建，确保下一帧把全部可见字形与图标重新上传至新 AtlasSet。
+        self.runtime.clear_icon_atlas();
+        self.runtime.request_full_rebuild();
+    }
+
     fn recover_gpu(&mut self, window: &NativeWindow) {
         if let Some(tray_surface) = self.tray_menu_surface.take() {
             tray_surface.destroy();
@@ -1755,21 +1781,7 @@ impl<A: Application> WindowedRunner<A> {
         // 尤其是旧 `VkSurfaceKHR` 仍绑定在 HWND 上，导致第一次重建就报
         // `ERROR_NATIVE_WINDOW_IN_USE_KHR`。必须先销毁子对象，再让持有设备的
         // renderer 拆除设备本身。
-        self.external_gpu_slots.clear();
-        self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
-        self.bc7_fallback_pages.clear();
-        self.bc7_fallback_standalone.clear();
-        self.runtime
-            .asset_hub_mut()
-            .invalidate_all_external_textures();
-        self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
-        self.runtime.invalidate_all_viewport_3d_slots();
-        self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
-        self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
-        self.runtime.asset_hub_mut().set_bc7_gpu_backed(false);
-        self.runtime
-            .asset_hub_mut()
-            .set_tile_atlas_gpu_backed(false);
+        self.invalidate_gpu_state_for_device_lost();
         let renderer = self.renderer.take();
         let swapchain = self.swapchain.take();
         let surface = self.surface.take();
@@ -1877,9 +1889,10 @@ impl<A: Application> WindowedRunner<A> {
                 self.runtime.set_premultiplied_surface(premultiplied);
                 self.swapchain_dirty = true;
                 self.frame_dropped = true;
-                // 新建的渲染器此时只有占位 LUT。
+                // 新建的渲染器此时只有占位 LUT，图集为空白，需全量同步主题与重建字形/图标图集。
                 self.theme_driver.invalidate_uploaded();
                 self.sync_theme(window);
+                self.runtime.clear_icon_atlas();
                 self.runtime.request_full_rebuild();
                 window.request_redraw();
             }
@@ -2867,6 +2880,13 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             return self.recover_gpu_or_trip_breaker(window, "wait_for_previous_frame: DeviceLost");
         }
         if wait_failed {
+            if !report.atlas_uploads.is_empty() {
+                // 本帧已被 frame() 排空的字形/图标图集上传未能提交至 GPU，
+                // 立即失效图集缓存并请求全量重建与重绘，避免文字或图标永久缺失。
+                self.runtime.clear_icon_atlas();
+                self.runtime.request_full_rebuild();
+                window.request_redraw();
+            }
             let _ = self.finish_deferred_reveal(state, window, true);
             return Flow::Continue;
         }
@@ -2879,13 +2899,37 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         self.process_tile_atlas_ops(report.tile_atlas_ops, window);
 
         let mut frame_presented = false;
-        if let (Some(renderer), Some(atlases)) = (&mut self.renderer, &self.atlases) {
-            if !report.atlas_uploads.is_empty() {
-                if let Err(error) = atlases.upload_batch(&renderer.gpu, &report.atlas_uploads) {
+        if !report.atlas_uploads.is_empty() {
+            let upload_result = match (&self.renderer, &self.atlases) {
+                (Some(renderer), Some(atlases)) => {
+                    Some(atlases.upload_batch(&renderer.gpu, &report.atlas_uploads))
+                }
+                _ => None,
+            };
+            match upload_result {
+                Some(Ok(())) => {}
+                Some(Err(error)) => {
                     eprintln!("[unbound-app] Could not upload atlas glyphs: {error:?}");
+                    self.frame_dropped = true;
+                    if is_device_lost(&error) {
+                        let _ = self.finish_deferred_reveal(state, window, true);
+                        return self
+                            .recover_gpu_or_trip_breaker(window, "atlas_upload_batch: DeviceLost");
+                    }
+                    // 非 DeviceLost 的图集上传失败后清空图集缓存并请求全量重建，避免静默丢失排空的字形/图标。
+                    self.runtime.clear_icon_atlas();
+                    self.runtime.request_full_rebuild();
+                    window.request_redraw();
+                }
+                None => {
+                    self.frame_dropped = true;
+                    self.runtime.clear_icon_atlas();
+                    self.runtime.request_full_rebuild();
+                    window.request_redraw();
                 }
             }
-
+        }
+        if let Some(renderer) = &mut self.renderer {
             if let Some(swapchain) = &mut self.swapchain {
                 match swapchain.acquire_outcome(1_000_000_000) {
                     Ok(AcquireOutcome::Ready { image, suboptimal }) => {
@@ -3598,5 +3642,81 @@ mod tests {
             })
         );
         assert!(!runner.deferred_reveal.is_pending());
+    }
+
+    #[test]
+    fn invalidate_gpu_state_for_device_lost_resets_queues_atlases_and_theme_snapshot() {
+        struct RecoveryRunnerApp;
+        impl Application for RecoveryRunnerApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), ui: &mut ViewBuilder<'_>) {
+                ui.text_primary(0x8101, "Single Window Recovery", 16.0, 400);
+                ui.shell_icon(
+                    0x8102,
+                    unbound_widgets::ShellIconDesc::new(unbound_icons::FluentIcon::Folder)
+                        .size(20.0),
+                );
+            }
+        }
+
+        let mut runner = WindowedRunner::new(RecoveryRunnerApp, &WindowConfig::default());
+        let first = runner.runtime_mut().frame(0.0);
+        assert!(!first.atlas_uploads.is_empty());
+
+        let (key, sys_accent, cfg) = {
+            let ctx = runner.runtime().context();
+            let sys_accent = ctx.resolved_system_accent();
+            (
+                crate::theme_driver::make_theme_snapshot_key(
+                    ctx.theme, ctx.preset, ctx.accent, sys_accent,
+                ),
+                sys_accent,
+                ctx.theme_transition,
+            )
+        };
+        assert!(
+            runner
+                .theme_driver
+                .sync_preset_at(key, sys_accent, cfg, 0.0, 0.0, false)
+                .lut_updated
+        );
+        assert!(
+            !runner
+                .theme_driver
+                .sync_preset_at(key, sys_accent, cfg, 0.2, 0.2, false)
+                .lut_updated
+        );
+
+        let _ext = runner.runtime_mut().asset_hub_mut().upload_external_rgba8(
+            2,
+            2,
+            true,
+            vec![0xFFu8; 16],
+        );
+        let _ = runner.runtime_mut().step_logic_frame(0.0);
+
+        runner.invalidate_gpu_state_for_device_lost();
+
+        assert!(runner.external_gpu_slots.is_empty());
+        assert!(runner.runtime().needs_full_rebuild());
+        assert_eq!(runner.runtime().dirty(), DirtyFlags::ALL);
+        assert_eq!(runner.runtime().icon_atlas_stats().r8_entries, 0);
+        assert_eq!(runner.runtime().icon_atlas_stats().rgba8_entries, 0);
+
+        // 主题快照已失效：相同主题配置下必须重新要求上传 LUT。
+        let resync = runner
+            .theme_driver
+            .sync_preset_at(key, sys_accent, cfg, 0.5, 0.5, false);
+        assert!(resync.lut_updated);
+        assert!(!resync.animating);
+
+        // 下一帧重新生成字形与图标上传，且不携带失效前的外部纹理操作。
+        let recovered = runner.runtime_mut().frame(0.0);
+        assert!(!recovered.atlas_uploads.is_empty());
+        assert!(recovered.external_texture_ops.is_empty());
     }
 }
