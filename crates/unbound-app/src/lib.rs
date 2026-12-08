@@ -11928,8 +11928,13 @@ pub struct AppRuntime<A: Application> {
     active_context_menus: Vec<ActiveContextMenu>,
     /// 跨帧持久化的上下文菜单级联子菜单展开路径（按 `owner_key` 索引）。
     context_menu_submenu_paths: FxHashMap<u64, Vec<usize>>,
-    context_menu_lazy_dispatched:
-        FxHashMap<u64, (unbound_widgets::SessionToken, FxHashSet<unbound_widgets::MenuItemId>)>,
+    context_menu_lazy_dispatched: FxHashMap<
+        u64,
+        (
+            unbound_widgets::SessionToken,
+            FxHashSet<unbound_widgets::MenuItemId>,
+        ),
+    >,
     /// 主窗口客户区左上角在屏幕物理坐标系中的位置，用于换算越界原生弹出窗矩形。
     window_screen_origin: (i32, i32),
     /// 最近一次已派发的窗口外框位置，用于对高频移动事件去重。
@@ -14038,8 +14043,6 @@ impl<A: Application> AppRuntime<A> {
             if !closed_nodes.is_empty() {
                 for &node in &closed_nodes {
                     self.context_menu_submenu_paths.remove(&node);
-            self.context_menu_lazy_dispatched.remove(&node);
-                self.context_menu_lazy_dispatched.remove(&node);
                     self.context_menu_lazy_dispatched.remove(&node);
                 }
                 self.sync_focus_context();
@@ -18358,7 +18361,6 @@ impl<A: Application> AppRuntime<A> {
                         });
                         if let Some(origin) = inspect_origin {
                             self.context_menu_submenu_paths.remove(&menu_owner_key);
-                        self.context_menu_lazy_dispatched.remove(&menu_owner_key);
                             self.context_menu_lazy_dispatched.remove(&menu_owner_key);
                             let did_close = self.overlays.close(menu_owner_key, &mut self.focus);
                             if did_close {
@@ -18999,7 +19001,9 @@ impl<A: Application> AppRuntime<A> {
     ) -> Option<(u64, unbound_widgets::MenuItemId)> {
         for menu in self.active_context_menus.iter().rev() {
             for (idx, (enabled, id)) in menu.quick_actions.iter().enumerate() {
-                if *enabled && target == unbound_widgets::menu_quick_action_node(menu.root_panel_key, idx) {
+                if *enabled
+                    && target == unbound_widgets::menu_quick_action_node(menu.root_panel_key, idx)
+                {
                     return Some((menu.owner_key, id.clone()));
                 }
             }

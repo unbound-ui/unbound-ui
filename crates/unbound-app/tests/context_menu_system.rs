@@ -815,13 +815,8 @@ impl Win11ContextMenuApp {
                 .with_lazy_submenu(true),
             MenuItem::action("Properties").with_id("props"),
         ];
-        let _ = service.open_with_quick_actions(
-            Vec2::new(40.0, 40.0),
-            ANCHOR_KEY,
-            None,
-            quick,
-            items,
-        );
+        let _ =
+            service.open_with_quick_actions(Vec2::new(40.0, 40.0), ANCHOR_KEY, None, quick, items);
         Self {
             service,
             quick_action_hits: Vec::new(),
