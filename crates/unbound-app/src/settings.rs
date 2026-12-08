@@ -251,19 +251,16 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         available_width < SETTINGS_CARD_COMPACT_THRESHOLD
     }
 
-    /// 内部通用无图标设置行渲染（支持窄宽自动回流与可选高亮边框）。
-    fn build_settings_row(
+    /// 内部通用无图标设置行渲染（非泛型类型擦除实现，避免窄宽双分支导致单态化膨胀）。
+    fn build_settings_row_dyn(
         &mut self,
-        key: impl KeyDiscriminator,
-        title: impl Into<String>,
-        subtitle: impl Into<String>,
+        raw_key: u64,
+        title: String,
+        subtitle: String,
         highlighted: bool,
-        control: impl FnOnce(&mut ViewBuilder<'_>, u64),
+        control: &mut dyn FnMut(&mut ViewBuilder<'_>, u64),
     ) -> NodeId {
-        let raw_key = key.into_u64();
         self.auto_divider(raw_key);
-        let title = title.into();
-        let subtitle = subtitle.into();
         let narrow = self.is_narrow();
 
         let (base_left_inset, pad_y) = match self.density {
@@ -320,20 +317,40 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         })
     }
 
-    /// 内部通用带前置图标设置行渲染（支持窄宽自动回流与可选高亮边框）。
-    fn build_settings_row_with_icon(
+    #[inline]
+    fn build_settings_row(
         &mut self,
         key: impl KeyDiscriminator,
-        icon: FluentIcon,
         title: impl Into<String>,
         subtitle: impl Into<String>,
         highlighted: bool,
         control: impl FnOnce(&mut ViewBuilder<'_>, u64),
     ) -> NodeId {
-        let raw_key = key.into_u64();
+        let mut control = Some(control);
+        self.build_settings_row_dyn(
+            key.into_u64(),
+            title.into(),
+            subtitle.into(),
+            highlighted,
+            &mut |ui, k| {
+                if let Some(c) = control.take() {
+                    c(ui, k);
+                }
+            },
+        )
+    }
+
+    /// 内部通用带前置图标设置行渲染（非泛型类型擦除实现，避免窄宽双分支导致单态化膨胀）。
+    fn build_settings_row_with_icon_dyn(
+        &mut self,
+        raw_key: u64,
+        icon: FluentIcon,
+        title: String,
+        subtitle: String,
+        highlighted: bool,
+        control: &mut dyn FnMut(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
         self.auto_divider(raw_key);
-        let title = title.into();
-        let subtitle = subtitle.into();
         let narrow = self.is_narrow();
         let pad_y = match self.density {
             SettingsCardDensity::Standard => 12.0,
@@ -408,6 +425,31 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
                 );
             }
         })
+    }
+
+    #[inline]
+    fn build_settings_row_with_icon(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon: FluentIcon,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
+        control: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        let mut control = Some(control);
+        self.build_settings_row_with_icon_dyn(
+            key.into_u64(),
+            icon,
+            title.into(),
+            subtitle.into(),
+            highlighted,
+            &mut |ui, k| {
+                if let Some(c) = control.take() {
+                    c(ui, k);
+                }
+            },
+        )
     }
 
     /// 声明设置卡片内的一行（无图标：标题在左上、说明在左下，右侧放置行内控件）。
@@ -643,6 +685,7 @@ impl<'a> ViewBuilder<'a> {
     }
 
     #[expect(clippy::too_many_arguments)]
+    #[inline]
     fn settings_expander_with_density<H>(
         &mut self,
         key: u64,
@@ -657,8 +700,46 @@ impl<'a> ViewBuilder<'a> {
     where
         H: FnOnce(&mut Self),
     {
-        let title = title.into();
-        let subtitle = subtitle.into();
+        let mut header_opt = header_control;
+        let mut header_adapter = |ui: &mut Self| {
+            if let Some(ctrl) = header_opt.take() {
+                ctrl(ui);
+            }
+        };
+        let header_dyn: Option<&mut dyn FnMut(&mut Self)> = if header_opt.is_some() {
+            Some(&mut header_adapter)
+        } else {
+            None
+        };
+        let mut body_opt = Some(build_body);
+        self.settings_expander_with_density_dyn(
+            key,
+            icon,
+            title.into(),
+            subtitle.into(),
+            expanded,
+            density,
+            header_dyn,
+            &mut |card| {
+                if let Some(body) = body_opt.take() {
+                    body(card);
+                }
+            },
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn settings_expander_with_density_dyn(
+        &mut self,
+        key: u64,
+        icon: Option<FluentIcon>,
+        title: String,
+        subtitle: String,
+        expanded: bool,
+        density: SettingsCardDensity,
+        header_control: Option<&mut dyn FnMut(&mut Self)>,
+        build_body: &mut dyn FnMut(&mut SettingsCard<'_, '_>),
+    ) -> NodeId {
         let card_key = mix_key(key, 0xe49a_ca2d);
         let card_radius = unbound_theme::typography::geometry::CARD_RADIUS;
 

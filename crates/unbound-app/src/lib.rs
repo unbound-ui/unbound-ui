@@ -8692,6 +8692,8 @@ impl<'a> ViewBuilder<'a> {
     ///   当 `drawer_open == true` 时通过 [`Self::drawer_left`] 以浮层抽屉覆盖展开侧栏（遮罩绑定 `scrim_key`）。
     #[expect(clippy::too_many_arguments)]
     #[track_caller]
+    #[expect(clippy::too_many_arguments)]
+    #[inline]
     pub fn navigation_scaffold(
         &mut self,
         key: u64,
@@ -8702,6 +8704,40 @@ impl<'a> ViewBuilder<'a> {
         scrim_key: u64,
         build_sidebar: impl FnOnce(&mut Self),
         build_content: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let mut sidebar_opt = Some(build_sidebar);
+        let mut content_opt = Some(build_content);
+        self.navigation_scaffold_dyn(
+            key,
+            breakpoint,
+            sidebar_width,
+            drawer_open,
+            toggle_key,
+            scrim_key,
+            &mut |ui| {
+                if let Some(f) = sidebar_opt.take() {
+                    f(ui);
+                }
+            },
+            &mut |ui| {
+                if let Some(f) = content_opt.take() {
+                    f(ui);
+                }
+            },
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn navigation_scaffold_dyn(
+        &mut self,
+        key: u64,
+        breakpoint: f32,
+        sidebar_width: f32,
+        drawer_open: bool,
+        toggle_key: u64,
+        scrim_key: u64,
+        build_sidebar: &mut dyn FnMut(&mut Self),
+        build_content: &mut dyn FnMut(&mut Self),
     ) -> NodeId {
         let effective_breakpoint = if breakpoint.is_finite() && breakpoint > 0.0 {
             breakpoint
