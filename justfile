@@ -253,10 +253,15 @@ check-inventory:
 check-no-dot-stamping:
     @python3 scripts/check_no_dot_stamping.py
 
-# 覆盖框架 gate-check：在语言守卫之外同步校验清单文档与矢量描边门禁
+# 校验已收口的集成测试目录禁止新增顶层散落 *.rs 文件（零编译门禁）
+check-integration-test-layout:
+    @python3 scripts/check_integration_test_layout.py
+
+# 覆盖框架 gate-check：在语言守卫之外同步校验清单文档、矢量描边与集成测试单二进制布局门禁
 gate-check:
     @pengj-templates-cli gate check
     @just check-no-dot-stamping
+    @just check-integration-test-layout
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）

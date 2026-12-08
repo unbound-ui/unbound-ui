@@ -150,6 +150,10 @@ jobs:
         if: steps.changes.outputs.code_changed == 'true'
         run: python3 scripts/check_no_dot_stamping.py
 
+      - name: 校验集成测试单二进制布局门禁
+        if: steps.changes.outputs.code_changed == 'true'
+        run: python3 scripts/check_integration_test_layout.py
+
       - name: 校验文案语言
         run: |
           set +e

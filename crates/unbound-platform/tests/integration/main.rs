@@ -5,3 +5,4 @@
 
 mod a11y_roundtrip;
 mod clipboard;
+mod rotated_cursor_cache_contract;
