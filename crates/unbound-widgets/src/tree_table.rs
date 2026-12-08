@@ -6,10 +6,10 @@
 use accesskit::Role;
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::A11yNode;
-use unbound_text::search::SearchField;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
+use unbound_text::search::SearchField;
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
@@ -717,6 +717,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let long_text = "ExtremelyLongRenderPassIdentifierThatMustBeEllipsizedBeforeAdjacentColumn";
         let max_w = TreeTableDesc::cell_text_width(100.0, 0, 1);
@@ -756,7 +757,10 @@ mod tests {
         let mut st = TreeTableState::new();
         st.expand(3);
         let filtered = st.apply_search_filter("shadow", &rows);
-        assert_eq!(filtered.iter().map(|r| r.id).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(
+            filtered.iter().map(|r| r.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
         assert!(st.is_expanded(1));
 
         let restored = st.apply_search_filter("", &rows);

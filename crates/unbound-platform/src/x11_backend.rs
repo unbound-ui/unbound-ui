@@ -2377,7 +2377,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             }
             let redraw = entry.shared.redraw_requested.swap(false, Ordering::AcqRel);
             let pacer_due = entry.state.pacer.should_render(frame_now);
-            if redraw || pacer_due {
+            let app_wake_due = app.next_wake().is_some_and(|t| t <= frame_now);
+            if redraw || pacer_due || app_wake_due {
                 let rect = entry.native_window.client_rect_on_screen();
                 entry
                     .a11y

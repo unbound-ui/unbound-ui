@@ -49,6 +49,21 @@ pub const TEXT_INPUT_PADDING: f32 = 10.0;
 pub const TEXT_INPUT_NARROW_WIDTH_THRESHOLD: f32 = 96.0;
 /// 窄输入框（宽度 `< 96.0`）的水平内边距（逻辑像素）。
 pub const TEXT_INPUT_NARROW_PADDING: f32 = 6.0;
+/// 默认输入框光标闪烁半周期（毫秒），对齐常见桌面平台的 530ms 标准节拍。
+pub const DEFAULT_CARET_BLINK_MS: u64 = 530;
+
+/// 计算指定时刻的光标闪烁可见性。
+///
+/// 当 `period_ms == 0` 时表示禁用闪烁（常亮返回 `true`）；
+/// 否则按 `((now_ms.saturating_sub(epoch_ms)) / period_ms) % 2 == 0` 计算，
+/// 确保 `now_ms == epoch_ms` 时必然返回 `true`。
+#[must_use]
+pub const fn caret_blink_visible(now_ms: u64, epoch_ms: u64, period_ms: u64) -> bool {
+    if period_ms == 0 {
+        return true;
+    }
+    ((now_ms.saturating_sub(epoch_ms)) / period_ms) % 2 == 0
+}
 
 /// 根据输入框实际绘制宽度计算水平内边距：
 /// 常规宽度保持 WinUI 的 `11.0px` 左内边距，窄宽度（`< 96.0`）收缩至 `6.0px` 以避免文字与圆角边框裁切。
@@ -2033,7 +2048,10 @@ mod tests {
 
         let out_regular = emit_text_input(1, &regular, focused, &edit, &visual, &mut []);
         let out_borderless = emit_text_input(1, &borderless, focused, &edit, &visual, &mut []);
-        assert_eq!(out_borderless.primitives.len(), out_regular.primitives.len());
+        assert_eq!(
+            out_borderless.primitives.len(),
+            out_regular.primitives.len()
+        );
         assert_eq!(
             out_borderless.primitives[0].fill_token_or_uv,
             u32::from(Token::NONE.raw())

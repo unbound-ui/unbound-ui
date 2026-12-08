@@ -40,6 +40,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = desc.clone();
         if rect.width() > 0.0 && rect.height() > 0.0 {
@@ -292,6 +293,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let mut desc = desc.clone();
         if rect.width() > 0.0 && rect.height() > 0.0 {
@@ -418,6 +420,7 @@ impl<A: Application> AppRuntime<A> {
             cache: &mut self.glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale,
+            caret_blink_visible: true,
         };
         let dock_rect = if rect.width() > 0.0 && rect.height() > 0.0 {
             rect

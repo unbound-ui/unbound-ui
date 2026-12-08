@@ -39,6 +39,7 @@ where
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
     f(&mut text_ctx)
 }

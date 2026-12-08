@@ -15,8 +15,8 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
-use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_text::GlyphQuad;
+use unbound_text::search::{SearchConfig, SearchMatcher};
 use unbound_theme::Token;
 
 use unbound_gpu::data::{PrimType, SubElement};
@@ -26,7 +26,7 @@ use crate::primitive::{
 };
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
-    focus_underline, reduce_text_input, TextEditState, TextInputDesc, TextInputEvent,
+    TextEditState, TextInputDesc, TextInputEvent, focus_underline, reduce_text_input,
 };
 use crate::{ControlState, WidgetOutput};
 
@@ -484,6 +484,19 @@ pub fn emit_tag_input(
     layout: &TagLayout,
     glyphs: &mut [GlyphQuad],
 ) -> WidgetOutput {
+    emit_tag_input_with_blink(node, desc, state, control, layout, glyphs, true)
+}
+
+/// 发射标签输入框图元并接入运行时光标闪烁相位。
+pub fn emit_tag_input_with_blink(
+    node: u64,
+    desc: &TagInputDesc,
+    state: &TagInputState,
+    control: ControlState,
+    layout: &TagLayout,
+    glyphs: &mut [GlyphQuad],
+    caret_blink_visible: bool,
+) -> WidgetOutput {
     let rect = desc.rect;
     let mut primitives = Vec::with_capacity(6 + layout.chips.len() * 2 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len());
@@ -608,7 +621,11 @@ pub fn emit_tag_input(
     );
     caret.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
         caret.depth_u16(),
-        if state.input.text().is_empty() && control.focused && !control.disabled {
+        if state.input.text().is_empty()
+            && control.focused
+            && !control.disabled
+            && caret_blink_visible
+        {
             1.0
         } else {
             0.0

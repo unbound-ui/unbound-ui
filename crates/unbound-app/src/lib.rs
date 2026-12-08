@@ -68,6 +68,8 @@ mod auto_scroll_cursor;
 pub mod backdrop;
 pub mod bc7_assets;
 pub mod canvas_camera;
+mod caret_blink;
+use caret_blink::{CaretBlinkController, CaretBlinkSnapshot};
 pub mod clock;
 #[cfg(feature = "control-plane")]
 pub mod control_plane;
@@ -5165,6 +5167,7 @@ impl<'a> ViewBuilder<'a> {
             cache: self.glyph_cache,
             atlas_clock: self.atlas_clock,
             raster_scale: scale,
+            caret_blink_visible: true,
         };
         resolve_widget_output_icons(output, self.icon_atlas, &mut text_ctx, scale);
     }
@@ -5305,6 +5308,7 @@ impl<'a> ViewBuilder<'a> {
             cache: self.glyph_cache,
             atlas_clock: self.atlas_clock,
             raster_scale: self.ctx.effective_scale,
+            caret_blink_visible: true,
         };
         let mut output = unbound_widgets::emit_docking_overlay_with_text(
             state,
@@ -5345,6 +5349,7 @@ impl<'a> ViewBuilder<'a> {
             cache: self.glyph_cache,
             atlas_clock: self.atlas_clock,
             raster_scale: self.ctx.effective_scale,
+            caret_blink_visible: true,
         };
         let mut output = unbound_widgets::emit_drag_proxy_with_text(
             proxy,
@@ -7072,6 +7077,7 @@ impl<'a> ViewBuilder<'a> {
             cache: self.glyph_cache,
             atlas_clock: self.atlas_clock,
             raster_scale: self.ctx.effective_scale,
+            caret_blink_visible: true,
         };
         let measured = unbound_widgets::UiWidget::intrinsic_size(&desc, &mut text_ctx);
         let (_, bg_token, border_token, _) = desc.resolved_pill_tokens(control);
@@ -8076,6 +8082,7 @@ impl<'a> ViewBuilder<'a> {
                 cache: self.glyph_cache,
                 atlas_clock: self.atlas_clock,
                 raster_scale: self.ctx.effective_scale,
+                caret_blink_visible: true,
             };
             desc = desc.measured_with_text_ctx(&mut text_ctx);
         }
@@ -12013,6 +12020,8 @@ pub struct AppRuntime<A: Application> {
     current_modifiers: Modifiers,
     /// 与 `AppContext` 共享的托管系统托盘宿主。
     tray_host: Rc<RefCell<ManagedTrayHost>>,
+    /// 运行时级输入框光标闪烁与低功耗定时唤醒控制器。
+    caret_blink: CaretBlinkController,
 }
 
 impl<A: Application> AppRuntime<A> {
@@ -12176,6 +12185,7 @@ impl<A: Application> AppRuntime<A> {
             viewport_3d_frame_resize_count: 0,
             current_modifiers: Modifiers::default(),
             tray_host,
+            caret_blink: CaretBlinkController::new(),
         };
         // `init` 中调度的定时器相对于零时钟可能已到期；
         // 在首帧推进越过它之前先将其入队。
@@ -12911,10 +12921,55 @@ impl<A: Application> AppRuntime<A> {
             .filter_map(|state| state.close_deadline_ms)
             .min()
             .map(|deadline| Duration::from_millis(deadline.saturating_sub(now_ms)));
-        [timer_wake, auto_scroll_wake, nested_hover_wake]
-            .into_iter()
-            .flatten()
-            .min()
+        let caret_blink_wake = self.caret_blink.next_wake_in(now_ms);
+        [
+            timer_wake,
+            auto_scroll_wake,
+            nested_hover_wake,
+            caret_blink_wake,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// 配置运行时输入框光标闪烁半周期（毫秒；传入 `0` 表示常亮不闪烁，默认 `530ms`）。
+    pub fn set_caret_blink_period_ms(&mut self, period_ms: u64) {
+        let now_ms = self.now_ms();
+        if self.caret_blink.set_period_ms(period_ms, now_ms) {
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::PAINT);
+        }
+    }
+
+    /// 查询当前配置的输入框光标闪烁半周期（毫秒）。
+    #[must_use]
+    pub const fn caret_blink_period_ms(&self) -> u64 {
+        self.caret_blink.period_ms()
+    }
+
+    /// 轮询输入框光标闪烁相位翻转：仅跨过半周期边界时触发纯重绘，绝不拉高持续动画节拍。
+    fn poll_caret_blink(&mut self) -> DirtyFlags {
+        let now_ms = self.now_ms();
+        if self.caret_blink.poll(now_ms) {
+            self.force_rebuild = true;
+            self.dirty = self.dirty.merge(DirtyFlags::PAINT);
+            DirtyFlags::PAINT
+        } else {
+            DirtyFlags::NONE
+        }
+    }
+
+    /// 在即时键入、按键、IME 或指针交互时归零光标闪烁相位，确保光标立即常亮。
+    fn reset_caret_blink_on_interaction(&mut self) -> DirtyFlags {
+        let now_ms = self.now_ms();
+        if self.caret_blink.reset(now_ms) {
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::PAINT);
+            DirtyFlags::PAINT
+        } else {
+            DirtyFlags::NONE
+        }
     }
 
     /// 归约后台任务投递的所有结果。
@@ -12983,6 +13038,7 @@ impl<A: Application> AppRuntime<A> {
             flags = flags.merge(self.dispatch(event));
         }
         flags = flags.merge(self.poll_nested_hover_popovers());
+        flags = flags.merge(self.poll_caret_blink());
         flags
     }
 
@@ -13987,7 +14043,7 @@ impl<A: Application> AppRuntime<A> {
             self.suppress_pointer_up_button = Some(PointerButton::Right);
             return flags.merge(DirtyFlags::PAINT);
         }
-        let mut flags = DirtyFlags::NONE;
+        let mut flags = self.reset_caret_blink_on_interaction();
         if self.dismiss_managed_tooltip(false) {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
@@ -14599,9 +14655,12 @@ impl<A: Application> AppRuntime<A> {
         repeat: bool,
     ) -> (DirtyFlags, bool) {
         let prev_repeat = core::mem::replace(&mut self.ctx.key_repeat, repeat);
-        let result = self.key_inner_with_consumed(key, pressed, modifiers);
+        let (mut flags, consumed) = self.key_inner_with_consumed(key, pressed, modifiers);
         self.ctx.key_repeat = prev_repeat;
-        result
+        if pressed {
+            flags = flags.merge(self.reset_caret_blink_on_interaction());
+        }
+        (flags, consumed)
     }
 
     /// 模拟桌面运行器的双阶段键盘事件分发（`Key -> Text`）。
@@ -15018,7 +15077,8 @@ impl<A: Application> AppRuntime<A> {
         if let Some(flags) = self.handle_devtools_text(&text) {
             return flags;
         }
-        self.dispatch(AppEvent::Text { text })
+        let blink_flags = self.reset_caret_blink_on_interaction();
+        self.dispatch(AppEvent::Text { text }).merge(blink_flags)
     }
 
     /// 处理 IME 更新。
@@ -15036,7 +15096,8 @@ impl<A: Application> AppRuntime<A> {
             return DirtyFlags::NONE;
         }
         self.ctx.ime_preedit_active = update.enabled && !update.preedit.is_empty();
-        self.dispatch(AppEvent::Ime { update })
+        let blink_flags = self.reset_caret_blink_on_interaction();
+        self.dispatch(AppEvent::Ime { update }).merge(blink_flags)
     }
 
     /// 系统文件悬停在窗口上方（无坐标与默认修饰键的便捷封装）。
@@ -16222,6 +16283,7 @@ impl<A: Application> AppRuntime<A> {
                         cache: glyph_cache,
                         atlas_clock: self.frame_count,
                         raster_scale: scale,
+                        caret_blink_visible: true,
                     };
                     resolve_widget_output_icons(
                         &mut panel_out.output,
@@ -17362,6 +17424,8 @@ impl<A: Application> AppRuntime<A> {
     pub fn set_window_focused(&mut self, focused: bool) -> DirtyFlags {
         if self.ctx.window_focused != focused {
             self.ctx.window_focused = focused;
+            let now_ms = self.now_ms();
+            self.caret_blink.on_window_focus_changed(focused, now_ms);
             let mut extra_flags = DirtyFlags::NONE;
             if !focused {
                 self.set_modifiers(Modifiers::default());
@@ -17975,6 +18039,7 @@ impl<A: Application> AppRuntime<A> {
                 cache: &mut self.glyph_cache,
                 atlas_clock: self.frame_count,
                 raster_scale,
+                caret_blink_visible: true,
             };
             for entry in &self.pending {
                 let intrinsic = match &entry.spec {

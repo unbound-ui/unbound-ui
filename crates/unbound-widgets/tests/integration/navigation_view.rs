@@ -72,6 +72,7 @@ fn constant_primitive_count_across_all_24_control_states() {
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
     let baseline = emit_navigation_view(7, &desc, ControlState::default(), &state, &mut ctx)
         .output
@@ -155,6 +156,7 @@ fn compact_and_minimal_overlays_emit_backdrop_and_light_dismiss() {
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
 
     // 折叠态无 Overlay 毛玻璃请求。
@@ -227,6 +229,7 @@ fn top_mode_overflows_on_narrow_viewport_and_opens_popup() {
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
     let emitted = emit_navigation_view(12, &desc, ControlState::default(), &state, &mut ctx);
     assert!(emitted.layout.overflow_popup_rect.is_some());
@@ -334,6 +337,7 @@ fn independent_scroll_search_expand_title_bar_sync_and_keyboard() {
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
     let emitted = emit_navigation_view(99, &left_desc, ControlState::default(), &kstate, &mut ctx);
     assert_eq!(emitted.output.a11y.as_ref().unwrap().role, Role::Navigation);
@@ -388,6 +392,7 @@ fn pane_collapse_and_expand_animation_keeps_icons_anchored_and_fades_text_monoto
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
 
     // 辅助函数：提取 `Home` 项的 `FluentIcon::Grid` 延迟图标指令原点 `icon_x`，
@@ -560,6 +565,7 @@ fn left_pane_overflow_scrollbar_supports_auto_hide_hover_track_page_and_thumb_dr
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
 
     // 1. 未溢出场景：Left 窗格不发射滚动条命中区。
@@ -776,6 +782,7 @@ fn left_pane_scrollbar_aligns_to_pane_outer_right_edge_and_hides_when_compact_id
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
 
     // 1. 展开态：滚动条宿主右缘严格对齐 `active_pane_rect.max().x`（不再被 PANE_PADDING 二次内缩），

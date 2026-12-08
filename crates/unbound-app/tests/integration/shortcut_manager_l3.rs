@@ -45,6 +45,7 @@ impl Application for ShortcutManagerHarnessApp {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let out = emit_shortcut_manager(
             10_000,

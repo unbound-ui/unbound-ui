@@ -69,6 +69,7 @@ pub(super) fn apply_z_base(mut out: WidgetOutput, z_base: u16) -> WidgetOutput {
 impl<A: Application> AppRuntime<A> {
     /// 求解延迟控件布局并按控件族分派图元发射。
     pub(crate) fn layout_pending(&mut self, layout_dirty: bool) {
+        self.caret_blink.begin_frame();
         if self.pending.is_empty()
             && !self.world.topology_dirty()
             && self.collector.scroll_areas.is_empty()
@@ -83,12 +84,14 @@ impl<A: Application> AppRuntime<A> {
             let boundaries = self.world.dirty_boundaries();
             if boundaries.is_empty() {
                 self.last_layout_stats = LayoutStats::default();
+                self.caret_blink.end_frame(self.ctx.window_focused);
                 return;
             }
             self.last_layout_stats =
                 self.layout
                     .solve_boundaries(&mut self.world, &boundaries, self.ctx.viewport);
             self.world.clear_dirty();
+            self.caret_blink.end_frame(self.ctx.window_focused);
             return;
         }
 
@@ -362,6 +365,7 @@ impl<A: Application> AppRuntime<A> {
             &mut self.registered_address_bar_overlays,
             &mut self.frame_address_bar_overlays,
         );
+        self.caret_blink.end_frame(self.ctx.window_focused);
         self.finalize_title_bar_slot_shields(&pending_slot_shields);
         self.finalize_scroll_areas_and_overlays();
         self.pending = pending;

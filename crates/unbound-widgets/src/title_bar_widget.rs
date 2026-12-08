@@ -90,6 +90,7 @@ fn with_scratch_text_ctx<R>(f: impl FnOnce(&mut TextCtx<'_>) -> R) -> R {
             cache,
             atlas_clock: 0,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         f(&mut text_ctx)
     })

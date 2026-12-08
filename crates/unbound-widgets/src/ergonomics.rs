@@ -11,7 +11,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 
 use crate::address_bar::{
-    AddressBarDesc, AddressBarState, AddressBarTextVisual, compute_text_edit_visual,
+    AddressBarDesc, AddressBarState, AddressBarTextVisual, compute_text_edit_visual_with_blink,
     emit_address_bar_with_dropdown,
 };
 use crate::alert::{AlertDesc, Severity, emit_alert};
@@ -21,7 +21,7 @@ use crate::button::{ButtonDesc, ButtonSize, ButtonVariant, emit_button};
 use crate::callout::{CalloutDesc, CalloutState, emit_callout_with_glyphs};
 use crate::catalog::{CatalogParams, emit_widget_with_shaper};
 use crate::checkbox::{CheckState, CheckboxDesc, CheckboxTokens, emit_checkbox};
-use crate::code_editor::{CodeEditorDesc, CodeEditorState, emit_code_editor};
+use crate::code_editor::{CodeEditorDesc, CodeEditorState, emit_code_editor_with_blink};
 use crate::containers::{CardDesc, CardTokens, emit_card};
 use crate::data_grid::{DataGridDesc, DataGridState, emit_data_grid};
 use crate::descriptions::{
@@ -123,6 +123,8 @@ pub struct TextCtx<'a> {
     /// 再将产出的 [`GlyphQuad`] 矩形除以 `raster_scale` 还原回逻辑坐标系，
     /// 使 GPU 顶点着色器乘回 `scale` 后严格实现「1 图集纹素 = 1 物理屏幕像素」。
     pub raster_scale: f32,
+    /// 当前帧聚焦输入控件的光标闪烁相位是否可见（`true` 表示常亮或处于亮半周期）。
+    pub caret_blink_visible: bool,
 }
 
 impl TextCtx<'_> {
@@ -1602,7 +1604,11 @@ impl UiWidget for TextInputDesc {
         let visual = TextInputVisual {
             caret: Rect::new(caret_x, caret_y, 1.5, caret_h),
             selection,
-            caret_visible: control.focused && !self.disabled,
+            caret_visible: control.focused
+                && !self.disabled
+                && !self.read_only
+                && state.selection().is_none()
+                && (state.preedit().is_some() || text_ctx.caret_blink_visible),
             ..TextInputVisual::default()
         };
         emit_text_input(node, &desc, control, state, &visual, &mut glyphs)
@@ -2190,7 +2196,7 @@ impl UiWidget for CodeEditorDesc {
                 AlignY::Middle,
             ));
         }
-        emit_code_editor(node, &desc, control, &glyphs)
+        emit_code_editor_with_blink(node, &desc, control, &glyphs, text_ctx.caret_blink_visible)
     }
 }
 
@@ -3119,10 +3125,12 @@ impl UiWidget for AddressBarDesc {
                     }
                 }
             }
-            visual.edit_visual = compute_text_edit_visual(
+            let blink_visible = text_ctx.caret_blink_visible;
+            visual.edit_visual = compute_text_edit_visual_with_blink(
                 &state.edit_core,
                 edit_r,
                 !control.disabled,
+                blink_visible,
                 |candidate| {
                     text_ctx
                         .measure_line(candidate, crate::address_bar::ADDRESS_BAR_FONT_SIZE, 400)
@@ -3227,10 +3235,12 @@ impl UiWidget for AddressBarDesc {
                     }
                 }
                 if state.search_focused {
-                    visual.search_visual = compute_text_edit_visual(
+                    let blink_visible = text_ctx.caret_blink_visible;
+                    visual.search_visual = compute_text_edit_visual_with_blink(
                         &state.search_core,
                         text_r,
                         !control.disabled,
+                        blink_visible,
                         |candidate| {
                             text_ctx
                                 .measure_line(
@@ -5705,7 +5715,10 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                     1.5,
                     (rect.height() - 12.0).max(1.0),
                 ),
-                caret_visible: control.focused && !self.disabled,
+                caret_visible: control.focused
+                    && !self.disabled
+                    && emit_state.edit.selection().is_none()
+                    && (emit_state.edit.preedit().is_some() || text_ctx.caret_blink_visible),
                 ..TextInputVisual::default()
             },
             input_glyphs: &input_glyphs,
@@ -5861,6 +5874,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         assert_eq!(ctx.symbol_font_family(), None);
         assert!(!ctx.has_symbol_font());
@@ -5887,6 +5901,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         let seg = SegmentedDesc::new(Rect::ZERO, &["All", "User", "System"]).with_selected(1);
@@ -5924,6 +5939,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         let rect = Rect::new(0.0, 0.0, 480.0, 100.0);
@@ -5966,6 +5982,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         let mut desc_three = DescriptionsDesc::title("Overview").columns(1);
@@ -6007,6 +6024,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         // 显式传入窄宽度时，intrinsic_size 必须尊重 rect.width()，不得强抬至 160.0。
@@ -6079,6 +6097,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         let rect = Rect::new(0.0, 0.0, 320.0, 36.0);
@@ -6122,6 +6141,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let bare = CheckboxDesc::new(Rect::new(0.0, 0.0, 20.0, 20.0), "");
         let bare_size = bare.intrinsic_size(&mut text_ctx);
@@ -6147,6 +6167,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 6.0,
+            caret_blink_visible: true,
         };
         assert_eq!(text_ctx.effective_raster_scale(), 6.0);
         text_ctx.raster_scale = 8.0;
