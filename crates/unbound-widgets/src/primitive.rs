@@ -644,4 +644,23 @@ mod stroke_tests {
         assert!((prims[1].opacity() - 0.45).abs() < 0.02);
         assert!((prims[2].opacity() - 1.0).abs() < 0.01);
     }
+
+    #[test]
+    fn is_filled_with_ignores_same_sized_focus_ring() {
+        let rect = Rect::new(10.0, 20.0, 140.0, 32.0);
+        let bg = surface(rect, 4.0, Token::ACCENT, 10);
+        let ring_focused = focus_ring(rect, 4.0, Token::FOCUS_RING, 2.0, 11, true);
+        let ring_unfocused = focus_ring(rect, 4.0, Token::FOCUS_RING, 2.0, 11, false);
+        let prims = [ring_focused, ring_unfocused, bg];
+
+        let matched: Vec<_> = prims
+            .iter()
+            .filter(|p| p.size == [rect.width(), rect.height()] && p.is_filled_with(Token::ACCENT))
+            .collect();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].prim_type(), PrimType::RoundedRect);
+        assert!(!ring_focused.is_filled_with(Token::FOCUS_RING));
+        assert!(!ring_focused.is_filled_with(Token::NONE));
+        assert!(!ring_unfocused.is_filled_with(Token::FOCUS_RING));
+    }
 }

@@ -6008,57 +6008,20 @@ impl<'a> ViewBuilder<'a> {
     #[track_caller]
     pub fn widget(&mut self, key: u64, mut desc: RawNodeDesc, spec: WidgetSpec) -> NodeId {
         desc.key = key;
+        let explicit_rect_size = |rect: Rect| {
+            (rect.width() > 0.0 && rect.height() > 0.0)
+                .then_some(Vec2::new(rect.width(), rect.height()))
+        };
         let intrinsic = match &spec {
             WidgetSpec::UiWidget(_) => None,
-            WidgetSpec::Button(button) => Some(Vec2::new(
-                (button.label.chars().count() as f32 * 8.0 + 32.0).max(button.rect.width()),
-                button.rect.height().max(32.0),
-            )),
-            WidgetSpec::Checkbox(cb) => (cb.rect.width() > 0.0 && cb.rect.height() > 0.0)
-                .then_some(Vec2::new(cb.rect.width(), cb.rect.height())),
-            WidgetSpec::Switch(sw) => Some(Vec2::new(
-                sw.rect.width().max(48.0),
-                sw.rect.height().max(26.0),
-            )),
-            WidgetSpec::Slider(sl) => match sl.orientation {
-                unbound_widgets::Orientation::Horizontal => Some(Vec2::new(
-                    sl.rect.width().max(160.0),
-                    sl.rect.height().max(if sl.label.is_empty() {
-                        28.0
-                    } else {
-                        unbound_widgets::slider::SLIDER_LABELED_HEIGHT
-                    }),
-                )),
-                unbound_widgets::Orientation::Vertical => {
-                    let min_width =
-                        unbound_theme::typography::geometry::INPUT_HEIGHT.max(sl.thumb_size);
-                    let min_height = if sl.label.is_empty() {
-                        160.0
-                    } else {
-                        160.0 + unbound_widgets::slider::SLIDER_LABEL_AREA_HEIGHT
-                    };
-                    Some(Vec2::new(
-                        sl.rect.width().max(min_width),
-                        sl.rect.height().max(min_height),
-                    ))
-                }
-            },
-            WidgetSpec::Progress { desc: pr, .. } => Some(Vec2::new(
-                pr.rect.width().max(160.0),
-                pr.rect.height().max(12.0),
-            )),
-            WidgetSpec::Badge(badge) => Some(Vec2::new(
-                badge.rect.width().max(22.0),
-                badge.rect.height().max(20.0),
-            )),
-            WidgetSpec::Divider(div) => Some(Vec2::new(
-                div.rect.width().max(1.0),
-                div.rect.height().max(1.0),
-            )),
-            WidgetSpec::Alert(alert) => Some(Vec2::new(
-                alert.rect.width().max(240.0),
-                alert.rect.height().max(48.0),
-            )),
+            WidgetSpec::Button(button) => explicit_rect_size(button.rect),
+            WidgetSpec::Checkbox(cb) => explicit_rect_size(cb.rect),
+            WidgetSpec::Switch(sw) => explicit_rect_size(sw.rect),
+            WidgetSpec::Slider(sl) => explicit_rect_size(sl.rect),
+            WidgetSpec::Progress { desc: pr, .. } => explicit_rect_size(pr.rect),
+            WidgetSpec::Badge(badge) => explicit_rect_size(badge.rect),
+            WidgetSpec::Divider(div) => explicit_rect_size(div.rect),
+            WidgetSpec::Alert(alert) => explicit_rect_size(alert.rect),
             WidgetSpec::Image(img) => (img.rect.width() > 0.0 || img.rect.height() > 0.0)
                 .then_some(Vec2::new(img.rect.width(), img.rect.height())),
             WidgetSpec::ProceduralGrid(grid) => (grid.rect.width() > 0.0
@@ -13913,9 +13876,9 @@ impl<A: Application> AppRuntime<A> {
 
     /// 处理按键按下或释放，并返回 `(脏标记, 是否已被消费)`。
     ///
-    /// 供桌面运行器判断按键是否已由快捷键、DevTools 或内置控件消费，
+    /// 供桌面运行器与无头集成测试判断按键是否已由快捷键、DevTools 或内置控件消费，
     /// 避免在已消费按键之后重复投递 `AppEvent::Text`。
-    pub(crate) fn key_with_repeat_consumed(
+    pub fn key_with_repeat_consumed(
         &mut self,
         key: AppKey,
         pressed: bool,
@@ -13926,6 +13889,42 @@ impl<A: Application> AppRuntime<A> {
         let result = self.key_inner_with_consumed(key, pressed, modifiers);
         self.ctx.key_repeat = prev_repeat;
         result
+    }
+
+    /// 模拟桌面运行器的双阶段键盘事件分发（`Key -> Text`）。
+    ///
+    /// 先通过 [`Self::key_with_repeat_consumed`] 投递按键事件；若本次为按下、未被快捷键/
+    /// DevTools/内置控件消费、未处于 IME 预编辑态，且修饰键不含 `Ctrl`/`Alt`/`Meta`，
+    /// 则对可打印字符（非控制字符的 [`AppKey::Character`]）与 [`AppKey::Space`] 自动补发
+    /// [`Self::text`]，让无头测试能够真实走完与桌面端一致的双阶段事件链。
+    pub fn dispatch_desktop_key_input(
+        &mut self,
+        key: AppKey,
+        pressed: bool,
+        modifiers: Modifiers,
+        repeat: bool,
+    ) -> DirtyFlags {
+        let (mut flags, consumed) = self.key_with_repeat_consumed(key, pressed, modifiers, repeat);
+        if pressed
+            && !consumed
+            && !self.ime_preedit_active()
+            && !modifiers.ctrl
+            && !modifiers.alt
+            && !modifiers.meta
+        {
+            match key {
+                AppKey::Character(ch) if !ch.is_control() => {
+                    let mut buf = [0u8; 4];
+                    let text = ch.encode_utf8(&mut buf);
+                    flags = flags.merge(self.text(text));
+                }
+                AppKey::Space => {
+                    flags = flags.merge(self.text(" "));
+                }
+                _ => {}
+            }
+        }
+        flags
     }
 
     fn key_inner_with_consumed(
@@ -17036,6 +17035,164 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 使用 `TextCtx` 预测量待布局控件的固有尺寸，并将测量结果变化同步到重布局脏边界。
+    ///
+    /// 独立为 `#[inline(never)]` 辅助函数，避免扩大 `layout_pending` 栈帧触发 clippy 栈帧阈值告警。
+    #[inline(never)]
+    fn measure_pending_widgets(&mut self, raster_scale: f32, dirty_boundaries: &mut Vec<NodeId>) {
+        {
+            let mut text_ctx = unbound_widgets::TextCtx {
+                engine: &mut self.text_engine,
+                cache: &mut self.glyph_cache,
+                atlas_clock: self.frame_count,
+                raster_scale,
+            };
+            for entry in &self.pending {
+                let intrinsic = match &entry.spec {
+                    WidgetSpec::UiWidget(w) => Some(w.intrinsic_size_erased(&mut text_ctx)),
+                    WidgetSpec::Button(b) => {
+                        Some(unbound_widgets::UiWidget::intrinsic_size(b, &mut text_ctx))
+                    }
+                    WidgetSpec::Checkbox(cb) => {
+                        Some(unbound_widgets::UiWidget::intrinsic_size(cb, &mut text_ctx))
+                    }
+                    WidgetSpec::Switch(sw) => {
+                        Some(unbound_widgets::UiWidget::intrinsic_size(sw, &mut text_ctx))
+                    }
+                    WidgetSpec::Slider(sl) => {
+                        Some(unbound_widgets::UiWidget::intrinsic_size(sl, &mut text_ctx))
+                    }
+                    WidgetSpec::Progress { desc, .. } => Some(
+                        unbound_widgets::UiWidget::intrinsic_size(desc, &mut text_ctx),
+                    ),
+                    WidgetSpec::Badge(bg) => {
+                        Some(unbound_widgets::UiWidget::intrinsic_size(bg, &mut text_ctx))
+                    }
+                    WidgetSpec::Divider(div) => Some(unbound_widgets::UiWidget::intrinsic_size(
+                        div,
+                        &mut text_ctx,
+                    )),
+                    WidgetSpec::Alert(al) => {
+                        Some(unbound_widgets::UiWidget::intrinsic_size(al, &mut text_ctx))
+                    }
+                    WidgetSpec::TextInline { text, style, .. } => {
+                        if text.is_empty() {
+                            Some(Vec2::new(0.0, (style.font_size * 1.35).ceil()))
+                        } else {
+                            let measured =
+                                text_ctx.measure_line(text, style.font_size, style.weight);
+                            Some(Vec2::new(
+                                measured.x.ceil() + 2.0,
+                                measured.y.max(style.font_size * 1.35).ceil(),
+                            ))
+                        }
+                    }
+                    WidgetSpec::RichTextLine(desc) => {
+                        let base = desc.effective_base_style();
+                        let spans = desc.effective_spans();
+                        if desc.text.is_empty() {
+                            Some(Vec2::new(0.0, (base.font_size * 1.35).ceil()))
+                        } else {
+                            let measured = text_ctx.measure_rich_line(&desc.text, &base, &spans);
+                            Some(Vec2::new(
+                                measured.x.ceil() + 2.0,
+                                measured.y.max(base.font_size * 1.35).ceil(),
+                            ))
+                        }
+                    }
+                    WidgetSpec::Image(img) => (img.rect.width() > 0.0 || img.rect.height() > 0.0)
+                        .then_some(Vec2::new(img.rect.width(), img.rect.height())),
+                    WidgetSpec::ProceduralGrid(grid) => (grid.rect.width() > 0.0
+                        || grid.rect.height() > 0.0)
+                        .then_some(Vec2::new(grid.rect.width(), grid.rect.height())),
+                    WidgetSpec::GradientSurface(grad) => (grad.rect.width() > 0.0
+                        || grad.rect.height() > 0.0)
+                        .then_some(Vec2::new(grad.rect.width(), grad.rect.height())),
+                    WidgetSpec::Checkerboard(cb) => (cb.rect.width() > 0.0
+                        || cb.rect.height() > 0.0)
+                        .then_some(Vec2::new(cb.rect.width(), cb.rect.height())),
+                    WidgetSpec::ExternalImage(desc) => {
+                        Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
+                    }
+                    WidgetSpec::Gizmo { desc, .. } => Some(desc.bounds.size),
+                    WidgetSpec::VideoSurface(desc) => {
+                        Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
+                    }
+                    WidgetSpec::Viewport3D { size, .. } => {
+                        (size.x > 0.0 && size.y > 0.0).then_some(*size)
+                    }
+                    WidgetSpec::CanvasDrawList { bounds_hint, .. } => bounds_hint
+                        .filter(|s| s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0),
+                    WidgetSpec::TreeView { desc, .. } => (desc.rect.width() > 0.0
+                        && desc.rect.height() > 0.0)
+                        .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
+                    WidgetSpec::AddressBar { desc, .. } => {
+                        (desc.rect.width() > 0.0).then_some(Vec2::new(
+                            desc.rect.width(),
+                            if desc.rect.height() > 0.0 {
+                                desc.rect.height()
+                            } else {
+                                unbound_widgets::ADDRESS_BAR_HEIGHT
+                            },
+                        ))
+                    }
+                    WidgetSpec::ColumnHeaderBar { desc, .. } => (desc.rect.width() > 0.0)
+                        .then_some(Vec2::new(
+                            desc.rect.width(),
+                            if desc.rect.height() > 0.0 {
+                                desc.rect.height()
+                            } else {
+                                unbound_widgets::COLUMN_HEADER_BAR_HEIGHT
+                            },
+                        )),
+                    WidgetSpec::Minimap { desc, .. } => (desc.rect.width() > 0.0
+                        || desc.rect.height() > 0.0)
+                        .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
+                    WidgetSpec::Popover { desc, .. } => Some(desc.size),
+                    WidgetSpec::TooltipShell { desc, .. } => Some(desc.size),
+                    WidgetSpec::ContextMenu { desc, .. } => {
+                        Some(Vec2::new(desc.rect.width(), desc.rect.height()))
+                    }
+                    WidgetSpec::CommandPalette { desc, .. } => {
+                        Some(Vec2::new(desc.rect.width(), desc.rect.height()))
+                    }
+                    WidgetSpec::Dock { .. }
+                    | WidgetSpec::Text { .. }
+                    | WidgetSpec::BoxSurface { .. }
+                    | WidgetSpec::InteractiveHit { .. }
+                    | WidgetSpec::TitleBarSlotShield
+                    | WidgetSpec::ClipScopeBegin { .. }
+                    | WidgetSpec::ClipScopeEnd
+                    | WidgetSpec::ScrollScopeBegin { .. }
+                    | WidgetSpec::ScrollScopeEnd
+                    | WidgetSpec::MarqueeOverlay { .. }
+                    | WidgetSpec::AcrylicBackdrop { .. }
+                    | WidgetSpec::TransformScopeBegin { .. }
+                    | WidgetSpec::TransformScopeEnd
+                    | WidgetSpec::OpacityScopeBegin { .. }
+                    | WidgetSpec::OpacityScopeEnd
+                    | WidgetSpec::CanvasTileLayer { .. } => None,
+                };
+                if let Some(size) = intrinsic {
+                    let changed = self.world.get_mut(entry.node).is_some_and(|data| {
+                        let prev = data.measure;
+                        data.measure = Some(size);
+                        prev != Some(size)
+                    });
+                    if changed {
+                        self.world.mark_layout_dirty(entry.node);
+                    }
+                }
+            }
+        }
+        let measured_boundaries = self.world.dirty_boundaries();
+        if !measured_boundaries.is_empty() {
+            dirty_boundaries.extend(measured_boundaries);
+            dirty_boundaries.sort_by_key(|id| (self.world.get(*id).map_or(0, |n| n.depth), *id));
+            dirty_boundaries.dedup();
+        }
+    }
+
     fn layout_pending(&mut self, layout_dirty: bool) {
         if self.pending.is_empty()
             && !self.world.topology_dirty()
@@ -17063,7 +17220,7 @@ impl<A: Application> AppRuntime<A> {
         let raster_scale = self.ctx.effective_scale();
         self.glyph_cache.begin_frame(self.frame_count);
 
-        let dirty_boundaries = self.world.dirty_boundaries();
+        let mut dirty_boundaries = self.world.dirty_boundaries();
         let needs_layout = layout_dirty
             || !self.layout_initialized
             || self.world.topology_dirty()
@@ -17071,149 +17228,8 @@ impl<A: Application> AppRuntime<A> {
             || !dirty_boundaries.is_empty();
 
         if needs_layout {
-            // 第 1 遍：使用 TextCtx 预测量控件
-            {
-                let mut text_ctx = unbound_widgets::TextCtx {
-                    engine: &mut self.text_engine,
-                    cache: &mut self.glyph_cache,
-                    atlas_clock: self.frame_count,
-                    raster_scale,
-                };
-                for entry in &self.pending {
-                    let intrinsic = match &entry.spec {
-                        WidgetSpec::UiWidget(w) => Some(w.intrinsic_size_erased(&mut text_ctx)),
-                        WidgetSpec::Button(b) => {
-                            Some(unbound_widgets::UiWidget::intrinsic_size(b, &mut text_ctx))
-                        }
-                        WidgetSpec::Checkbox(cb) => {
-                            Some(unbound_widgets::UiWidget::intrinsic_size(cb, &mut text_ctx))
-                        }
-                        WidgetSpec::Switch(sw) => {
-                            Some(unbound_widgets::UiWidget::intrinsic_size(sw, &mut text_ctx))
-                        }
-                        WidgetSpec::Slider(sl) => {
-                            Some(unbound_widgets::UiWidget::intrinsic_size(sl, &mut text_ctx))
-                        }
-                        WidgetSpec::Progress { desc, .. } => Some(
-                            unbound_widgets::UiWidget::intrinsic_size(desc, &mut text_ctx),
-                        ),
-                        WidgetSpec::Badge(bg) => {
-                            Some(unbound_widgets::UiWidget::intrinsic_size(bg, &mut text_ctx))
-                        }
-                        WidgetSpec::Divider(div) => Some(
-                            unbound_widgets::UiWidget::intrinsic_size(div, &mut text_ctx),
-                        ),
-                        WidgetSpec::Alert(al) => {
-                            Some(unbound_widgets::UiWidget::intrinsic_size(al, &mut text_ctx))
-                        }
-                        WidgetSpec::TextInline { text, style, .. } => {
-                            if text.is_empty() {
-                                Some(Vec2::new(0.0, (style.font_size * 1.35).ceil()))
-                            } else {
-                                let measured =
-                                    text_ctx.measure_line(text, style.font_size, style.weight);
-                                Some(Vec2::new(
-                                    measured.x.ceil() + 2.0,
-                                    measured.y.max(style.font_size * 1.35).ceil(),
-                                ))
-                            }
-                        }
-                        WidgetSpec::RichTextLine(desc) => {
-                            let base = desc.effective_base_style();
-                            let spans = desc.effective_spans();
-                            if desc.text.is_empty() {
-                                Some(Vec2::new(0.0, (base.font_size * 1.35).ceil()))
-                            } else {
-                                let measured =
-                                    text_ctx.measure_rich_line(&desc.text, &base, &spans);
-                                Some(Vec2::new(
-                                    measured.x.ceil() + 2.0,
-                                    measured.y.max(base.font_size * 1.35).ceil(),
-                                ))
-                            }
-                        }
-                        WidgetSpec::Image(img) => (img.rect.width() > 0.0
-                            || img.rect.height() > 0.0)
-                            .then_some(Vec2::new(img.rect.width(), img.rect.height())),
-                        WidgetSpec::ProceduralGrid(grid) => (grid.rect.width() > 0.0
-                            || grid.rect.height() > 0.0)
-                            .then_some(Vec2::new(grid.rect.width(), grid.rect.height())),
-                        WidgetSpec::GradientSurface(grad) => (grad.rect.width() > 0.0
-                            || grad.rect.height() > 0.0)
-                            .then_some(Vec2::new(grad.rect.width(), grad.rect.height())),
-                        WidgetSpec::Checkerboard(cb) => (cb.rect.width() > 0.0
-                            || cb.rect.height() > 0.0)
-                            .then_some(Vec2::new(cb.rect.width(), cb.rect.height())),
-                        WidgetSpec::ExternalImage(desc) => {
-                            Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
-                        }
-                        WidgetSpec::Gizmo { desc, .. } => Some(desc.bounds.size),
-                        WidgetSpec::VideoSurface(desc) => {
-                            Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
-                        }
-                        WidgetSpec::Viewport3D { size, .. } => {
-                            (size.x > 0.0 && size.y > 0.0).then_some(*size)
-                        }
-                        WidgetSpec::CanvasDrawList { bounds_hint, .. } => bounds_hint.filter(|s| {
-                            s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0
-                        }),
-                        WidgetSpec::TreeView { desc, .. } => (desc.rect.width() > 0.0
-                            && desc.rect.height() > 0.0)
-                            .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
-                        WidgetSpec::AddressBar { desc, .. } => {
-                            (desc.rect.width() > 0.0).then_some(Vec2::new(
-                                desc.rect.width(),
-                                if desc.rect.height() > 0.0 {
-                                    desc.rect.height()
-                                } else {
-                                    unbound_widgets::ADDRESS_BAR_HEIGHT
-                                },
-                            ))
-                        }
-                        WidgetSpec::ColumnHeaderBar { desc, .. } => (desc.rect.width() > 0.0)
-                            .then_some(Vec2::new(
-                                desc.rect.width(),
-                                if desc.rect.height() > 0.0 {
-                                    desc.rect.height()
-                                } else {
-                                    unbound_widgets::COLUMN_HEADER_BAR_HEIGHT
-                                },
-                            )),
-                        WidgetSpec::Minimap { desc, .. } => (desc.rect.width() > 0.0
-                            || desc.rect.height() > 0.0)
-                            .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
-                        WidgetSpec::Popover { desc, .. } => Some(desc.size),
-                        WidgetSpec::TooltipShell { desc, .. } => Some(desc.size),
-                        WidgetSpec::ContextMenu { desc, .. } => {
-                            Some(Vec2::new(desc.rect.width(), desc.rect.height()))
-                        }
-                        WidgetSpec::CommandPalette { desc, .. } => {
-                            Some(Vec2::new(desc.rect.width(), desc.rect.height()))
-                        }
-                        WidgetSpec::Dock { .. }
-                        | WidgetSpec::Text { .. }
-                        | WidgetSpec::BoxSurface { .. }
-                        | WidgetSpec::InteractiveHit { .. }
-                        | WidgetSpec::TitleBarSlotShield
-                        | WidgetSpec::ClipScopeBegin { .. }
-                        | WidgetSpec::ClipScopeEnd
-                        | WidgetSpec::ScrollScopeBegin { .. }
-                        | WidgetSpec::ScrollScopeEnd
-                        | WidgetSpec::MarqueeOverlay { .. }
-                        | WidgetSpec::AcrylicBackdrop { .. }
-                        | WidgetSpec::TransformScopeBegin { .. }
-                        | WidgetSpec::TransformScopeEnd
-                        | WidgetSpec::OpacityScopeBegin { .. }
-                        | WidgetSpec::OpacityScopeEnd
-                        | WidgetSpec::CanvasTileLayer { .. } => None,
-                    };
-                    if let Some(size) = intrinsic {
-                        if let Some(data) = self.world.get_mut(entry.node) {
-                            data.measure = Some(size);
-                        }
-                    }
-                }
-            }
+            // 第 1 遍：使用 TextCtx 预测量控件，并将固有尺寸变化同步至重布局脏边界。
+            self.measure_pending_widgets(raster_scale, &mut dirty_boundaries);
 
             let viewport = self.ctx.viewport;
             let root = self.world.root();

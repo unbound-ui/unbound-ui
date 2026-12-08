@@ -970,3 +970,415 @@ fn test_controlled_checkbox_widget_uses_measured_intrinsic_width() {
         rect.width()
     );
 }
+
+#[test]
+fn desktop_key_input_delivers_key_then_text_and_respects_consumed_and_modifiers() {
+    const INPUT_KEY: u64 = 9401;
+
+    #[derive(Default)]
+    struct KeyChainApp;
+
+    #[derive(Default)]
+    struct KeyChainState {
+        events: Vec<String>,
+    }
+
+    impl Application for KeyChainApp {
+        type State = KeyChainState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            KeyChainState::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Key { key, pressed, .. } => {
+                    state.events.push(format!("key:{key:?}:{pressed}"));
+                    EventOutcome::new(DirtyFlags::PAINT)
+                }
+                AppEvent::Text { text } => {
+                    state.events.push(format!("text:{text}"));
+                    EventOutcome::new(DirtyFlags::PAINT)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(9400, |ui| {
+                ui.text_input(INPUT_KEY, TextInputDesc::text(""));
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(KeyChainApp, Vec2::new(640.0, 320.0));
+    let _ = rt.frame(0.0);
+
+    let plain = Modifiers::default();
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+
+    // 1. 未聚焦输入控件时，dispatch_desktop_key_input 应按 Key -> Text 顺序投递可打印字符与空格。
+    let _ = rt.dispatch_desktop_key_input(AppKey::Character('a'), true, plain, false);
+    let _ = rt.dispatch_desktop_key_input(AppKey::Character('!'), true, shift, false);
+    let _ = rt.dispatch_desktop_key_input(AppKey::Space, true, plain, false);
+    // Ctrl 修饰、按键释放、控制字符与非可打印命名键均不得补发 Text。
+    let _ = rt.dispatch_desktop_key_input(AppKey::Character('a'), true, ctrl, false);
+    let _ = rt.dispatch_desktop_key_input(AppKey::Character('a'), false, plain, false);
+    let _ = rt.dispatch_desktop_key_input(AppKey::Character('\n'), true, plain, false);
+    let _ = rt.dispatch_desktop_key_input(AppKey::Enter, true, plain, false);
+
+    assert_eq!(
+        rt.state().events,
+        vec![
+            "key:Character('a'):true",
+            "text:a",
+            "key:Character('!'):true",
+            "text:!",
+            "key:Space:true",
+            "text: ",
+            "key:Character('a'):true",
+            "key:Character('a'):false",
+            "key:Character('\\n'):true",
+            "key:Enter:true",
+        ]
+    );
+
+    // 2. 公开的 key_with_repeat_consumed 应如实返回消费标记：普通未拦截键为 false，F12 DevTools 快捷键为 true。
+    let (_flags, normal_consumed) =
+        rt.key_with_repeat_consumed(AppKey::Character('z'), true, plain, false);
+    assert!(!normal_consumed);
+    let (_flags, devtools_consumed) =
+        rt.key_with_repeat_consumed(AppKey::F(12), true, plain, false);
+    assert!(devtools_consumed);
+    // 关闭 DevTools 恢复初始态。
+    let (_flags, devtools_closed) = rt.key_with_repeat_consumed(AppKey::F(12), true, plain, false);
+    assert!(devtools_closed);
+
+    // 3. 聚焦 TextInput 后走双阶段桌面键盘链，每个字符应精确插入一次。
+    let input_rect = rt.widget_rect(INPUT_KEY).expect("text input rect");
+    let _ = rt.pointer_move(input_rect.center());
+    let _ = rt.pointer_down(input_rect.center(), PointerButton::Left);
+    let _ = rt.pointer_up(input_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+
+    let _ = rt.dispatch_desktop_key_input(AppKey::Character('h'), true, plain, false);
+    let _ = rt.dispatch_desktop_key_input(AppKey::Character('i'), true, plain, false);
+    let _ = rt.dispatch_desktop_key_input(AppKey::Space, true, plain, false);
+    let _ = rt.dispatch_desktop_key_input(AppKey::Character('!'), true, shift, false);
+    assert_eq!(
+        rt.state_store()
+            .get::<TextEditState>(INPUT_KEY)
+            .map(TextEditState::text),
+        Some("hi !")
+    );
+
+    // 4. IME 预编辑活跃时，dispatch_desktop_key_input 不得再向 TextInput 补发 Text。
+    let _ = rt.ime(ImeUpdate {
+        enabled: true,
+        preedit: "ni".into(),
+        cursor_range: None,
+        commit: None,
+        cancelled: false,
+    });
+    let _ = rt.dispatch_desktop_key_input(AppKey::Character('x'), true, plain, false);
+    // `TextEditState::text()` 包含当前预编辑串 `"ni"`，但 `'x'` 不得被补发插入。
+    assert_eq!(
+        rt.state_store()
+            .get::<TextEditState>(INPUT_KEY)
+            .map(TextEditState::text),
+        Some("hi !ni")
+    );
+}
+
+#[test]
+fn controlled_widget_specs_use_measured_intrinsic_size_for_long_and_cjk_text() {
+    use unbound_widgets::alert::{AlertDesc, Severity};
+    use unbound_widgets::badge::BadgeDesc;
+    use unbound_widgets::button::ButtonDesc;
+    use unbound_widgets::checkbox::CheckboxDesc;
+    use unbound_widgets::divider::DividerDesc;
+    use unbound_widgets::progress::{ProgressDesc, ProgressState};
+    use unbound_widgets::slider::SliderDesc;
+    use unbound_widgets::switch::SwitchDesc;
+
+    const BTN_SHORT: u64 = 9501;
+    const BTN_CJK: u64 = 9502;
+    const CHK_CJK: u64 = 9503;
+    const SWI_CJK: u64 = 9504;
+    const SLD_CJK: u64 = 9505;
+    const PRG_ZERO: u64 = 9506;
+    const BDG_CJK: u64 = 9507;
+    const DIV_CJK: u64 = 9508;
+    const ALT_CJK: u64 = 9509;
+
+    #[derive(Default)]
+    struct ControlledMeasureApp;
+
+    impl Application for ControlledMeasureApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(9500, |ui| {
+                ui.row(9510, |row| {
+                    row.widget(
+                        BTN_SHORT,
+                        RawNodeDesc::container(),
+                        WidgetSpec::Button(ButtonDesc::new(Rect::ZERO, "OK")),
+                    );
+                    row.widget(
+                        BTN_CJK,
+                        RawNodeDesc::container(),
+                        WidgetSpec::Button(ButtonDesc::new(
+                            Rect::ZERO,
+                            "超长中文按钮标签用于验证受控控件真实文本测量防截断回退验证", // lang-ok: CJK layout measurement regression fixture
+                        )),
+                    );
+                });
+                ui.row(9511, |row| {
+                    row.widget(
+                        CHK_CJK,
+                        RawNodeDesc::container(),
+                        WidgetSpec::Checkbox(CheckboxDesc::new(
+                            Rect::ZERO,
+                            "启用完整多语言字符宽度实时测量与布局防截断回归校验", // lang-ok: CJK layout measurement regression fixture
+                        )),
+                    );
+                });
+                ui.row(9512, |row| {
+                    row.widget(
+                        SWI_CJK,
+                        RawNodeDesc::container(),
+                        WidgetSpec::Switch(SwitchDesc::new(
+                            Rect::ZERO,
+                            "开启受控开关长中文标题与状态说明自动宽度扩展", // lang-ok: CJK layout measurement regression fixture
+                        )),
+                    );
+                });
+                ui.row(9513, |row| {
+                    row.widget(
+                        SLD_CJK,
+                        RawNodeDesc::container(),
+                        WidgetSpec::Slider(SliderDesc::new(
+                            Rect::ZERO,
+                            "长时间运行采样阈值与高精度平滑插值系数调节滑块扩展标签文案", // lang-ok: CJK layout measurement regression fixture
+                            0.5,
+                            0.0,
+                            1.0,
+                        )),
+                    );
+                });
+                ui.row(9514, |row| {
+                    row.widget(
+                        PRG_ZERO,
+                        RawNodeDesc::container(),
+                        WidgetSpec::Progress {
+                            desc: ProgressDesc::new(Rect::ZERO),
+                            state: ProgressState::new(),
+                        },
+                    );
+                });
+                ui.row(9517, |row| {
+                    row.widget(
+                        BDG_CJK,
+                        RawNodeDesc::container(),
+                        WidgetSpec::Badge(BadgeDesc::new(
+                            Rect::ZERO,
+                            "已验证受控徽章超长中文文本自动测量防截断", // lang-ok: CJK layout measurement regression fixture
+                        )),
+                    );
+                });
+                ui.row(9515, |row| {
+                    row.widget(
+                        DIV_CJK,
+                        RawNodeDesc::container(),
+                        WidgetSpec::Divider(
+                            DividerDesc::horizontal(Rect::ZERO)
+                                .with_label("高级渲染与布局测量分隔标题区域扩展验证文案"), // lang-ok: CJK layout measurement regression fixture
+                        ),
+                    );
+                });
+                ui.row(9516, |row| {
+                    row.widget(
+                        ALT_CJK,
+                        RawNodeDesc::container(),
+                        WidgetSpec::Alert(
+                            AlertDesc::new(
+                                Rect::ZERO,
+                                Severity::Warning,
+                                "受控提示横幅超长中文标题用于验证固有宽度计算", // lang-ok: CJK layout measurement regression fixture
+                            )
+                            .with_message(
+                                "当提示正文同样较长时，受控 Alert 应通过真实文本测量撑开宽度并保持双行高度。", // lang-ok: CJK layout measurement regression fixture
+                            ),
+                        ),
+                    );
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ControlledMeasureApp, Vec2::new(1200.0, 900.0));
+    let _ = rt.frame(0.0);
+
+    let btn_short = rt.widget_rect(BTN_SHORT).expect("short button rect");
+    let btn_cjk = rt.widget_rect(BTN_CJK).expect("cjk button rect");
+    // 零 rect + 长/CJK 标签应走真实文本测量，显著宽于短按钮且不被视口拉伸。
+    assert!(
+        btn_cjk.width() > 200.0 && btn_cjk.width() < 1200.0,
+        "controlled Button CJK width should use real text measurement, got {}",
+        btn_cjk.width()
+    );
+    assert!(btn_cjk.width() > btn_short.width());
+
+    let chk_cjk = rt.widget_rect(CHK_CJK).expect("cjk checkbox rect");
+    assert!(
+        chk_cjk.width() > 180.0 && chk_cjk.width() < 1200.0,
+        "controlled Checkbox CJK width should exceed 180px, got {}",
+        chk_cjk.width()
+    );
+
+    let swi_cjk = rt.widget_rect(SWI_CJK).expect("cjk switch rect");
+    assert!(
+        swi_cjk.width() > 160.0 && swi_cjk.width() < 1200.0,
+        "controlled Switch CJK width should exceed hardcoded 48px, got {}",
+        swi_cjk.width()
+    );
+
+    let sld_cjk = rt.widget_rect(SLD_CJK).expect("cjk slider rect");
+    assert!(
+        sld_cjk.width() > 160.0 && sld_cjk.width() < 1200.0,
+        "controlled Slider CJK width should exceed hardcoded 160px, got {}",
+        sld_cjk.width()
+    );
+    assert!(
+        sld_cjk.height() >= unbound_widgets::slider::SLIDER_LABELED_HEIGHT,
+        "controlled labeled Slider should reserve labeled height, got {}",
+        sld_cjk.height()
+    );
+
+    let prg_zero = rt.widget_rect(PRG_ZERO).expect("progress rect");
+    assert!(
+        (prg_zero.width() - 160.0).abs() < 0.5 && (prg_zero.height() - 12.0).abs() < 0.5,
+        "controlled Progress with zero rect should use intrinsic size 160x12, got {:?}",
+        prg_zero.size
+    );
+
+    let bdg_cjk = rt.widget_rect(BDG_CJK).expect("cjk badge rect");
+    assert!(
+        bdg_cjk.width() > 120.0 && bdg_cjk.width() < 1200.0,
+        "controlled Badge CJK width should exceed hardcoded 22px, got {}",
+        bdg_cjk.width()
+    );
+
+    let div_cjk = rt.widget_rect(DIV_CJK).expect("cjk divider rect");
+    assert!(
+        div_cjk.width() > 120.0 && div_cjk.width() < 1200.0,
+        "controlled labeled Divider CJK width should exceed hardcoded 1px/64px, got {}",
+        div_cjk.width()
+    );
+
+    let alt_cjk = rt.widget_rect(ALT_CJK).expect("cjk alert rect");
+    assert!(
+        alt_cjk.width() > 280.0 && alt_cjk.width() < 1200.0,
+        "controlled Alert CJK width should exceed hardcoded 240px, got {}",
+        alt_cjk.width()
+    );
+    assert!(
+        alt_cjk.height() >= 64.0,
+        "controlled Alert with message should use 64px intrinsic height, got {}",
+        alt_cjk.height()
+    );
+}
+
+#[test]
+fn controlled_widget_specs_respect_explicit_rect_and_raw_node_size() {
+    use unbound_widgets::badge::BadgeDesc;
+    use unbound_widgets::button::ButtonDesc;
+    use unbound_widgets::switch::SwitchDesc;
+
+    const EXPLICIT_RECT_BTN: u64 = 9601;
+    const EXPLICIT_NODE_SWI: u64 = 9602;
+    const EXPLICIT_RECT_BDG: u64 = 9603;
+
+    #[derive(Default)]
+    struct ExplicitSizeApp;
+
+    impl Application for ExplicitSizeApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(9600, |ui| {
+                ui.widget(
+                    EXPLICIT_RECT_BTN,
+                    RawNodeDesc::container(),
+                    WidgetSpec::Button(ButtonDesc::new(Rect::new(0.0, 0.0, 220.0, 40.0), "Go")),
+                );
+                ui.widget(
+                    EXPLICIT_NODE_SWI,
+                    RawNodeDesc::container().size(260.0, 44.0),
+                    WidgetSpec::Switch(SwitchDesc::new(Rect::ZERO, "Sync")),
+                );
+                ui.widget(
+                    EXPLICIT_RECT_BDG,
+                    RawNodeDesc::container(),
+                    WidgetSpec::Badge(BadgeDesc::new(Rect::new(0.0, 0.0, 96.0, 28.0), "New")),
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ExplicitSizeApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    let btn = rt
+        .widget_rect(EXPLICIT_RECT_BTN)
+        .expect("explicit rect button");
+    assert!((btn.width() - 220.0).abs() < 0.5);
+    assert!((btn.height() - 40.0).abs() < 0.5);
+
+    let swi = rt
+        .widget_rect(EXPLICIT_NODE_SWI)
+        .expect("explicit node switch");
+    assert!((swi.width() - 260.0).abs() < 0.5);
+    assert!((swi.height() - 44.0).abs() < 0.5);
+
+    let bdg = rt
+        .widget_rect(EXPLICIT_RECT_BDG)
+        .expect("explicit rect badge");
+    assert!((bdg.width() - 96.0).abs() < 0.5);
+    assert!((bdg.height() - 28.0).abs() < 0.5);
+}
