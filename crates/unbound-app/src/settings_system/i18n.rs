@@ -107,6 +107,14 @@ pub struct SettingsStrings {
     pub background_mode_label: &'static str,
     /// 背景模式：跟随桌面。
     pub background_follow_desktop: &'static str,
+    /// 背景模式：跟随桌面说明副标题。
+    pub background_follow_desktop_description: &'static str,
+    /// 未选择图片时的占位提示。
+    pub background_no_picture_selected: &'static str,
+    /// 未选择幻灯片相册目录时的占位提示。
+    pub background_no_album_folder_selected: &'static str,
+    /// 通用「应用」按钮标签。
+    pub action_apply: &'static str,
     /// 背景模式：图片。
     pub background_picture: &'static str,
     /// 背景模式：纯色。
@@ -363,6 +371,10 @@ impl SettingsStrings {
 
         background_mode_label: "Personalize your background",
         background_follow_desktop: "Follow desktop",
+        background_follow_desktop_description: "Syncs with desktop wallpaper and Mica / Acrylic backdrop materials",
+        background_no_picture_selected: "No picture selected",
+        background_no_album_folder_selected: "No album folder selected",
+        action_apply: "Apply",
         background_picture: "Picture",
         background_solid_color: "Solid color",
         background_slideshow: "Slideshow",
@@ -517,6 +529,10 @@ impl SettingsStrings {
 
         background_mode_label: "个性化设置背景",
         background_follow_desktop: "跟随桌面",
+        background_follow_desktop_description: "与桌面壁纸及云母 / 亚克力后景材质同步",
+        background_no_picture_selected: "尚未选择图片",
+        background_no_album_folder_selected: "尚未选择相册文件夹",
+        action_apply: "应用",
         background_picture: "图片",
         background_solid_color: "纯色",
         background_slideshow: "幻灯片放映",
