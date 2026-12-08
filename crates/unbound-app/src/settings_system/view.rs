@@ -25,9 +25,9 @@ use unbound_theme::{
 };
 use unbound_widgets::primitive::{focus_ring, instance, outlined};
 use unbound_widgets::{
-    ButtonDesc, ButtonSize, ButtonVariant, ControlState, PointerPhase, SelectDesc,
-    SettingsPreviewCardDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc, UiWidget,
-    WidgetOutput,
+    BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, ControlState, PointerPhase,
+    ProgressDesc, SelectDesc, SettingsPreviewCardDesc, ShellIconDesc, SwitchDesc, TextCtx,
+    TextInputDesc, ThemeModeToggleDesc, UiWidget, WidgetOutput,
 };
 
 use crate::i18n::Locale;
@@ -37,8 +37,13 @@ use crate::{AppContext, NodeId, ViewBuilder, mix_key};
 use super::event::{SettingsEvent, SettingsViewState};
 use super::i18n::SettingsStrings;
 use super::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
+use super::release_notes::{sanitize_release_notes_groups, sanitize_release_notes_markdown};
 use super::search::SettingsSearchIndex;
-use super::state::{AccentMode, BackdropPreferenceKind, SettingsState};
+use super::state::{
+    AccentMode, BackdropPreferenceKind, MirrorProbeStatus, MirrorRewriteMode, NetworkProfileMode,
+    ProxyMode, ProxyProtocol, SettingsState, UpdateChannel, UpdateInstallCapability,
+    UpdatePhaseState,
+};
 
 /// 确定性动作键高 16 位魔数标记，避免与业务应用自定义节点键碰撞。
 const ACTION_TAG_MASK: u64 = 0xFFFF_0000_0000_0000;
@@ -80,6 +85,31 @@ const KIND_SMOOTH_SCROLLING: u16 = 0x0052;
 const KIND_RESET_MODULE: u16 = 0x0060;
 const KIND_RESET_ALL: u16 = 0x0061;
 const KIND_INPUT_FIELD: u16 = 0x0070;
+const KIND_UPDATE_CHECK: u16 = 0x0080;
+const KIND_UPDATE_DOWNLOAD: u16 = 0x0081;
+const KIND_UPDATE_CANCEL: u16 = 0x0082;
+const KIND_UPDATE_RESTART: u16 = 0x0083;
+const KIND_UPDATE_AUTO_CHECK: u16 = 0x0084;
+const KIND_UPDATE_APPLY_ON_EXIT: u16 = 0x0085;
+const KIND_UPDATE_OPEN_NETWORK: u16 = 0x0086;
+const KIND_NETWORK_SAVE: u16 = 0x0090;
+const KIND_NETWORK_DISCARD: u16 = 0x0091;
+const KIND_NETWORK_IMPORT: u16 = 0x0092;
+const KIND_NETWORK_EXPORT: u16 = 0x0093;
+const KIND_NETWORK_DETECT_PROXY: u16 = 0x0094;
+const KIND_NETWORK_TEST_CONN: u16 = 0x0095;
+const KIND_NETWORK_PROBE_ALL: u16 = 0x0096;
+const KIND_NETWORK_SORT_LATENCY: u16 = 0x0097;
+const KIND_NETWORK_ADD_SKELETON: u16 = 0x0098;
+const KIND_NETWORK_APPLY_PROXY_TEXT: u16 = 0x0099;
+const KIND_MIRROR_TOGGLE_ENABLED: u16 = 0x00A0;
+const KIND_MIRROR_TOGGLE_MODE: u16 = 0x00A1;
+const KIND_MIRROR_MOVE_UP: u16 = 0x00A2;
+const KIND_MIRROR_MOVE_DOWN: u16 = 0x00A3;
+const KIND_MIRROR_TOGGLE_BYPASS: u16 = 0x00A4;
+const KIND_MIRROR_TOGGLE_FALLBACK: u16 = 0x00A5;
+const KIND_MIRROR_PROBE_ONE: u16 = 0x00A6;
+const KIND_MIRROR_REMOVE: u16 = 0x00A7;
 
 /// 全局搜索输入框确定性节点键。
 pub const SETTINGS_SEARCH_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 1);
@@ -87,6 +117,12 @@ pub const SETTINGS_SEARCH_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 1
 pub const SETTINGS_ACCENT_HEX_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 2);
 /// 纯色背景 Hex 输入框确定性节点键。
 pub const SETTINGS_BG_HEX_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 3);
+/// 手动代理主机输入框确定性节点键。
+pub const SETTINGS_PROXY_HOST_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 4);
+/// 手动代理端口输入框确定性节点键。
+pub const SETTINGS_PROXY_PORT_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 5);
+/// 代理绕过列表输入框确定性节点键。
+pub const SETTINGS_PROXY_BYPASS_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 6);
 
 /// 折叠卡片与 Win11 下拉选择框确定性节点键。
 const KIND_SELECT_DROPDOWN: u16 = 0x0071;
@@ -124,8 +160,26 @@ pub const SETTINGS_SELECT_ANIM_SPEED_KEY: u64 = encode_action_key(KIND_SELECT_DR
 /// 减弱动态效果下拉选择框确定性键。
 pub const SETTINGS_SELECT_REDUCED_MOTION_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 15 << 16);
+/// 网络档案来源下拉选择框确定性键。
+pub const SETTINGS_SELECT_NETWORK_PROFILE_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 16 << 16);
+/// 代理模式下拉选择框确定性键。
+pub const SETTINGS_SELECT_PROXY_MODE_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 17 << 16);
+/// 手动代理协议下拉选择框确定性键。
+pub const SETTINGS_SELECT_PROXY_PROTOCOL_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 18 << 16);
+/// 网络请求超时下拉选择框确定性键。
+pub const SETTINGS_SELECT_NETWORK_TIMEOUT_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 19 << 16);
+/// 应用更新发布通道下拉选择框确定性键。
+pub const SETTINGS_SELECT_UPDATE_CHANNEL_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 20 << 16);
 /// 强调色折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_ACCENT_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 1);
+/// 更新变更日志折叠卡片展开/收起触发键。
+pub const SETTINGS_EXPANDER_RELEASE_NOTES_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 2);
+/// 常用网络请求超时预设（秒）。
+pub const NETWORK_TIMEOUT_PRESETS: [u16; 5] = [10, 30, 60, 120, 300];
 
 /// 默认侧边导航栏宽度（逻辑像素）。
 pub const DEFAULT_SETTINGS_SIDEBAR_WIDTH: f32 = 248.0;
@@ -319,9 +373,23 @@ impl<'a> SettingsViewConfig<'a> {
     }
 }
 
+/// 宿主向内置「更新」与「网络」设置页挂载专属区块的语义扩展插槽。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsExtensionSlot {
+    /// 「更新」模块选项区扩展插槽（紧随内置通道与自动检查选项之后）。
+    UpdatesExtraOptions,
+    /// 「更新」模块底部扩展区块插槽。
+    UpdatesFooterSections,
+    /// 「网络」模块底部扩展区块插槽。
+    NetworkFooterSections,
+}
+
 /// 宿主自定义模块与内置模块扩展插槽渲染钩子契约。
 pub trait SettingsRenderHooks {
-    /// 向指定内置设置模块末尾注入宿主自定义设置行或分组卡片。
+    /// 向内置模块指定语义扩展插槽注入宿主专属选项或区块。
+    fn render_slot(&mut self, _view: &mut ViewBuilder<'_>, _slot: SettingsExtensionSlot) {}
+
+    /// 向指定内置设置模块末尾注入宿主自定义设置行或分组卡片（向后兼容兜底）。
     fn render_module_extra(&mut self, _view: &mut ViewBuilder<'_>, _module: BuiltinSettingsModule) {
     }
 
@@ -370,6 +438,23 @@ impl SettingsActionDecoder {
             if let Some(hex) = ctx.text_input_value(hex_key) {
                 if view_state.hex_input != hex {
                     view_state.hex_input = hex;
+                }
+            }
+        }
+        if view_state.active_module == SettingsModuleId::Builtin(BuiltinSettingsModule::Network) {
+            if let Some(host) = ctx.text_input_value(SETTINGS_PROXY_HOST_INPUT_KEY) {
+                if view_state.proxy_host_input != host {
+                    view_state.proxy_host_input = host;
+                }
+            }
+            if let Some(port) = ctx.text_input_value(SETTINGS_PROXY_PORT_INPUT_KEY) {
+                if view_state.proxy_port_input != port {
+                    view_state.proxy_port_input = port;
+                }
+            }
+            if let Some(bypass) = ctx.text_input_value(SETTINGS_PROXY_BYPASS_INPUT_KEY) {
+                if view_state.proxy_bypass_input != bypass {
+                    view_state.proxy_bypass_input = bypass;
                 }
             }
         }
@@ -526,6 +611,61 @@ impl SettingsActionDecoder {
             motion.reduced_motion = mode;
             return Some(SettingsEvent::MotionChanged(motion));
         }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_NETWORK_PROFILE_KEY, 2) {
+            let mode = match idx {
+                0 => NetworkProfileMode::Shared,
+                1 => NetworkProfileMode::AppOverride,
+                _ => return None,
+            };
+            return Some(SettingsEvent::NetworkProfileModeChanged(mode));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_PROXY_MODE_KEY, 3) {
+            let mode = match idx {
+                0 => ProxyMode::Auto,
+                1 => ProxyMode::Manual,
+                2 => ProxyMode::Direct,
+                _ => return None,
+            };
+            let mut draft = state.network.clone();
+            draft.proxy.mode = mode;
+            draft.is_dirty = true;
+            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_PROXY_PROTOCOL_KEY, 3) {
+            let protocol = match idx {
+                0 => ProxyProtocol::Http,
+                1 => ProxyProtocol::Https,
+                2 => ProxyProtocol::Socks5,
+                _ => return None,
+            };
+            let mut draft = state.network.clone();
+            draft.proxy.protocol = protocol;
+            draft.is_dirty = true;
+            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
+        }
+        if let Some(idx) = match_idx(
+            SETTINGS_SELECT_NETWORK_TIMEOUT_KEY,
+            NETWORK_TIMEOUT_PRESETS.len(),
+        ) {
+            let secs = *NETWORK_TIMEOUT_PRESETS.get(idx)?;
+            let mut draft = state.network.clone();
+            draft.proxy.timeout_secs = secs;
+            draft.is_dirty = true;
+            return Some(SettingsEvent::NetworkSettingsDraftChanged(draft));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_UPDATE_CHANNEL_KEY, 3) {
+            let channel = match idx {
+                0 => UpdateChannel::Stable,
+                1 => UpdateChannel::Beta,
+                2 => UpdateChannel::Nightly,
+                _ => return None,
+            };
+            return Some(SettingsEvent::UpdateSettingsChanged {
+                channel,
+                auto_check: state.updates.auto_check,
+                apply_on_exit: state.updates.apply_on_exit,
+            });
+        }
         None
     }
 
@@ -541,6 +681,10 @@ impl SettingsActionDecoder {
         if action_key == SETTINGS_EXPANDER_ACCENT_KEY {
             view_state.toggle_section("appearance.accent");
             return None;
+        }
+        if action_key == SETTINGS_EXPANDER_RELEASE_NOTES_KEY {
+            let next = !state.updates.release_notes_expanded;
+            return Some(SettingsEvent::UpdateReleaseNotesToggled(next));
         }
         if let Some(ev) = Self::decode_select_option(action_key, state, registry) {
             return Some(ev);
@@ -776,6 +920,150 @@ impl SettingsActionDecoder {
                 motion.smooth_scrolling = !motion.smooth_scrolling;
                 Some(SettingsEvent::MotionChanged(motion))
             }
+            KIND_UPDATE_CHECK => Some(SettingsEvent::UpdateCheckRequested),
+            KIND_UPDATE_DOWNLOAD => Some(SettingsEvent::UpdateDownloadRequested),
+            KIND_UPDATE_CANCEL => Some(SettingsEvent::UpdateCancelRequested),
+            KIND_UPDATE_RESTART => Some(SettingsEvent::UpdateRestartNowRequested),
+            KIND_UPDATE_AUTO_CHECK => Some(SettingsEvent::UpdateSettingsChanged {
+                channel: state.updates.channel.clone(),
+                auto_check: !state.updates.auto_check,
+                apply_on_exit: state.updates.apply_on_exit,
+            }),
+            KIND_UPDATE_APPLY_ON_EXIT => Some(SettingsEvent::UpdateSettingsChanged {
+                channel: state.updates.channel.clone(),
+                auto_check: state.updates.auto_check,
+                apply_on_exit: !state.updates.apply_on_exit,
+            }),
+            KIND_UPDATE_OPEN_NETWORK => {
+                let target = SettingsModuleId::Builtin(BuiltinSettingsModule::Network);
+                view_state.navigate_to(target.clone(), None);
+                Some(SettingsEvent::ModuleNavigated {
+                    module_id: target,
+                    subpage_id: None,
+                })
+            }
+            KIND_NETWORK_SAVE => Some(SettingsEvent::NetworkSaveRequested),
+            KIND_NETWORK_DISCARD => Some(SettingsEvent::NetworkDiscardDraftRequested),
+            KIND_NETWORK_IMPORT => Some(SettingsEvent::NetworkImportProfileRequested),
+            KIND_NETWORK_EXPORT => Some(SettingsEvent::NetworkExportProfileRequested),
+            KIND_NETWORK_DETECT_PROXY => Some(SettingsEvent::NetworkDetectSystemProxyRequested),
+            KIND_NETWORK_TEST_CONN => Some(SettingsEvent::NetworkTestConnectivityRequested),
+            KIND_NETWORK_PROBE_ALL => Some(SettingsEvent::NetworkProbeMirrorsRequested),
+            KIND_NETWORK_SORT_LATENCY => Some(SettingsEvent::MirrorRulesSortedByLatency),
+            KIND_NETWORK_ADD_SKELETON => {
+                let mut draft = state.network.clone();
+                draft.add_common_source_skeleton(
+                    format!("Mirror Rule #{}", draft.mirror_rules.len() + 1),
+                    vec![
+                        "github.com".to_owned(),
+                        "objects.githubusercontent.com".to_owned(),
+                    ],
+                );
+                draft.is_dirty = true;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
+            KIND_NETWORK_APPLY_PROXY_TEXT => {
+                let mut draft = state.network.clone();
+                let raw_host = view_state.proxy_host_input.trim();
+                if let Some((h, p_str)) = raw_host.rsplit_once(':') {
+                    if let Ok(parsed_port) = p_str.parse::<u16>() {
+                        draft.proxy.host = h.trim().to_owned();
+                        draft.proxy.port = parsed_port;
+                        view_state.proxy_host_input = draft.proxy.host.clone();
+                        view_state.proxy_port_input = parsed_port.to_string();
+                    } else {
+                        draft.proxy.host = raw_host.to_owned();
+                    }
+                } else {
+                    draft.proxy.host = raw_host.to_owned();
+                }
+                if let Ok(parsed_port) = view_state.proxy_port_input.trim().parse::<u16>() {
+                    draft.proxy.port = parsed_port;
+                }
+                let bypass_entries: Vec<String> = view_state
+                    .proxy_bypass_input
+                    .split([',', ';'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                if !bypass_entries.is_empty() {
+                    draft.proxy.bypass_list = bypass_entries;
+                }
+                draft.is_dirty = true;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
+            KIND_MIRROR_TOGGLE_ENABLED => {
+                let idx = payload as usize;
+                let mut draft = state.network.clone();
+                let rule = draft.mirror_rules.get_mut(idx)?;
+                rule.enabled = !rule.enabled;
+                draft.is_dirty = true;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
+            KIND_MIRROR_TOGGLE_MODE => {
+                let idx = payload as usize;
+                let mut draft = state.network.clone();
+                let rule = draft.mirror_rules.get_mut(idx)?;
+                rule.mode = match rule.mode {
+                    MirrorRewriteMode::PrefixWrap => MirrorRewriteMode::HostReplace,
+                    MirrorRewriteMode::HostReplace => MirrorRewriteMode::PrefixWrap,
+                };
+                draft.is_dirty = true;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
+            KIND_MIRROR_MOVE_UP => {
+                let idx = payload as usize;
+                if idx == 0 || idx >= state.network.mirror_rules.len() {
+                    return None;
+                }
+                Some(SettingsEvent::MirrorRuleReordered {
+                    from: idx,
+                    to: idx - 1,
+                })
+            }
+            KIND_MIRROR_MOVE_DOWN => {
+                let idx = payload as usize;
+                if idx + 1 >= state.network.mirror_rules.len() {
+                    return None;
+                }
+                Some(SettingsEvent::MirrorRuleReordered {
+                    from: idx,
+                    to: idx + 1,
+                })
+            }
+            KIND_MIRROR_TOGGLE_BYPASS => {
+                let idx = payload as usize;
+                let mut draft = state.network.clone();
+                let rule = draft.mirror_rules.get_mut(idx)?;
+                rule.bypass_proxy = !rule.bypass_proxy;
+                draft.is_dirty = true;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
+            KIND_MIRROR_TOGGLE_FALLBACK => {
+                let idx = payload as usize;
+                let mut draft = state.network.clone();
+                let rule = draft.mirror_rules.get_mut(idx)?;
+                rule.fallback_to_origin = !rule.fallback_to_origin;
+                draft.is_dirty = true;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
+            KIND_MIRROR_PROBE_ONE => {
+                let rule = state.network.mirror_rules.get(payload as usize)?;
+                Some(SettingsEvent::NetworkProbeSingleMirrorRequested(
+                    rule.id.clone(),
+                ))
+            }
+            KIND_MIRROR_REMOVE => {
+                let idx = payload as usize;
+                if idx >= state.network.mirror_rules.len() {
+                    return None;
+                }
+                let mut draft = state.network.clone();
+                draft.mirror_rules.remove(idx);
+                draft.is_dirty = true;
+                Some(SettingsEvent::NetworkSettingsDraftChanged(draft))
+            }
             KIND_RESET_MODULE => {
                 let module = *BuiltinSettingsModule::ALL.get(payload as usize)?;
                 Some(SettingsEvent::ResetRequested(Some(module)))
@@ -962,6 +1250,8 @@ const fn builtin_module_index(module: BuiltinSettingsModule) -> u32 {
         BuiltinSettingsModule::Display => 2,
         BuiltinSettingsModule::Language => 3,
         BuiltinSettingsModule::Motion => 4,
+        BuiltinSettingsModule::Network => 5,
+        BuiltinSettingsModule::Updates => 6,
     }
 }
 
@@ -1187,6 +1477,16 @@ fn render_content_pane(
                                             col, root_key, state, view_state, strings,
                                         );
                                     }
+                                    BuiltinSettingsModule::Network => {
+                                        render_network_module(
+                                            col, root_key, state, view_state, strings, hooks,
+                                        );
+                                    }
+                                    BuiltinSettingsModule::Updates => {
+                                        render_updates_module(
+                                            col, root_key, state, view_state, strings, hooks,
+                                        );
+                                    }
                                 }
 
                                 hooks.render_module_extra(col, *builtin);
@@ -1329,6 +1629,24 @@ pub fn render_builtin_module_cards(
     view_state: &SettingsViewState,
     registry: &SettingsRegistry,
 ) {
+    let mut noop = NoopSettingsHooks;
+    render_builtin_module_cards_with_hooks(
+        col, root_key, module, config, state, view_state, registry, &mut noop,
+    );
+}
+
+/// 声明式渲染可嵌入式单内置模块设置卡片，并允许宿主通过 [`SettingsRenderHooks`] 挂载语义扩展插槽。
+#[allow(clippy::too_many_arguments)]
+pub fn render_builtin_module_cards_with_hooks(
+    col: &mut ViewBuilder<'_>,
+    root_key: u64,
+    module: BuiltinSettingsModule,
+    config: &SettingsViewConfig<'_>,
+    state: &SettingsState,
+    view_state: &SettingsViewState,
+    registry: &SettingsRegistry,
+    hooks: &mut dyn SettingsRenderHooks,
+) {
     let strings = SettingsStrings::for_locale(config.locale);
     match module {
         BuiltinSettingsModule::Appearance => {
@@ -1345,6 +1663,12 @@ pub fn render_builtin_module_cards(
         }
         BuiltinSettingsModule::Motion => {
             render_motion_module(col, root_key, state, view_state, &strings);
+        }
+        BuiltinSettingsModule::Network => {
+            render_network_module(col, root_key, state, view_state, &strings, hooks);
+        }
+        BuiltinSettingsModule::Updates => {
+            render_updates_module(col, root_key, state, view_state, &strings, hooks);
         }
     }
 }
@@ -2299,6 +2623,1036 @@ fn render_motion_module(
             },
         );
     });
+}
+
+/// 格式化字节数为人类可读字符串（如 `12.4 MB`、`840 KB`）。
+fn format_bytes_human(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// 渲染「网络（Network）」内置模块（共享档案 / 独立覆盖、代理配置、零硬编码 URL 镜像重写规则与测速）。
+fn render_network_module(
+    col: &mut ViewBuilder<'_>,
+    root_key: u64,
+    state: &SettingsState,
+    view_state: &SettingsViewState,
+    strings: &SettingsStrings,
+    hooks: &mut dyn SettingsRenderHooks,
+) {
+    let mod_key = mix_key(root_key, 0x0e70_0100);
+    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
+    let net = &state.network;
+
+    // 未保存修改提示条（草稿态：提供「保存并生效 / 放弃修改」按钮）。
+    if net.is_dirty {
+        let mut dirty_desc = RawNodeDesc::container()
+            .row()
+            .width(Dim::percent(100.0))
+            .padding(Edges::ltrb(16.0, 12.0, 16.0, 12.0))
+            .gap(12.0)
+            .align(Align::Center)
+            .radius(typography::geometry::CARD_RADIUS)
+            .fill_token(u32::from(Token::CARD_BG.raw()))
+            .border(u32::from(Token::PRIMARY.raw()), 1.0);
+        dirty_desc.flex_shrink = 0.0;
+        col.container(mix_key(mod_key, 0x01), dirty_desc, |bar| {
+            bar.shell_icon(
+                mix_key(mod_key, 0x02),
+                ShellIconDesc::new(FluentIcon::Info).size(18.0),
+            );
+            bar.col_grow(mix_key(mod_key, 0x03), 2.0, |msg| {
+                msg.text_primary(
+                    mix_key(mod_key, 0x04),
+                    strings.network_unsaved_banner,
+                    typography::font_size::BODY,
+                    typography::weight::SEMIBOLD,
+                );
+            });
+            bar.unscoped(|ui| {
+                let save_key = encode_action_key(KIND_NETWORK_SAVE, 0);
+                ui.button_action(
+                    save_key,
+                    ButtonDesc::label(strings.network_btn_save)
+                        .variant(ButtonVariant::Primary)
+                        .size(ButtonSize::Sm),
+                    SettingsEvent::NetworkSaveRequested,
+                );
+                let discard_key = encode_action_key(KIND_NETWORK_DISCARD, 0);
+                ui.button_action(
+                    discard_key,
+                    ButtonDesc::label(strings.network_btn_discard)
+                        .variant(ButtonVariant::Secondary)
+                        .size(ButtonSize::Sm),
+                    SettingsEvent::NetworkDiscardDraftRequested,
+                );
+            });
+        });
+    }
+
+    // 1. 顶部配置来源卡片（共享档案 / 本应用独立覆盖 + 导入导出）。
+    col.settings_card(mix_key(mod_key, 0x10), |card| {
+        card.row_with_icon_highlighted(
+            mix_key(mod_key, 0x11),
+            FluentIcon::Cloud,
+            strings.network_profile_label,
+            "",
+            hl("network.profile_mode"),
+            |right, _| {
+                let options = vec![
+                    strings.network_profile_shared.to_owned(),
+                    strings.network_profile_override.to_owned(),
+                ];
+                let selected = match net.profile_mode {
+                    NetworkProfileMode::Shared => 0,
+                    NetworkProfileMode::AppOverride => 1,
+                };
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_NETWORK_PROFILE_KEY, desc, |idx| {
+                        let mode = match idx {
+                            1 => NetworkProfileMode::AppOverride,
+                            _ => NetworkProfileMode::Shared,
+                        };
+                        SettingsEvent::NetworkProfileModeChanged(mode)
+                    });
+                });
+            },
+        );
+
+        card.custom_row(mix_key(mod_key, 0x12), |row| {
+            row.row_start(mix_key(mod_key, 0x13), 8.0, |btns| {
+                btns.unscoped(|ui| {
+                    ui.button_action(
+                        encode_action_key(KIND_NETWORK_IMPORT, 0),
+                        ButtonDesc::label(strings.network_btn_import)
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Sm)
+                            .shell_icon(FluentIcon::Download),
+                        SettingsEvent::NetworkImportProfileRequested,
+                    );
+                    ui.button_action(
+                        encode_action_key(KIND_NETWORK_EXPORT, 0),
+                        ButtonDesc::label(strings.network_btn_export)
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Sm)
+                            .shell_icon(FluentIcon::Upload),
+                        SettingsEvent::NetworkExportProfileRequested,
+                    );
+                });
+            });
+        });
+    });
+
+    // 2. 代理配置卡片（自动/手动/直连、绕过列表、超时与连通性自检）。
+    col.settings_card(mix_key(mod_key, 0x20), |card| {
+        card.row_with_icon_highlighted(
+            mix_key(mod_key, 0x21),
+            FluentIcon::Shield,
+            strings.network_proxy_mode_label,
+            "",
+            hl("network.proxy"),
+            |right, _| {
+                let options = vec![
+                    strings.network_proxy_auto.to_owned(),
+                    strings.network_proxy_manual.to_owned(),
+                    strings.network_proxy_direct.to_owned(),
+                ];
+                let selected = match net.proxy.mode {
+                    ProxyMode::Auto => 0,
+                    ProxyMode::Manual => 1,
+                    ProxyMode::Direct => 2,
+                };
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                let base_net = net.clone();
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_PROXY_MODE_KEY, desc, move |idx| {
+                        let mut draft = base_net.clone();
+                        draft.proxy.mode = match idx {
+                            1 => ProxyMode::Manual,
+                            2 => ProxyMode::Direct,
+                            _ => ProxyMode::Auto,
+                        };
+                        draft.is_dirty = true;
+                        SettingsEvent::NetworkSettingsDraftChanged(draft)
+                    });
+                });
+            },
+        );
+
+        match net.proxy.mode {
+            ProxyMode::Auto => {
+                let detected = net
+                    .proxy
+                    .detected_system_proxy
+                    .as_deref()
+                    .unwrap_or(strings.network_proxy_none_detected);
+                card.row(
+                    mix_key(mod_key, 0x22),
+                    strings.network_proxy_detected_label,
+                    detected,
+                    |right, _| {
+                        right.unscoped(|ui| {
+                            ui.button_action(
+                                encode_action_key(KIND_NETWORK_DETECT_PROXY, 0),
+                                ButtonDesc::label(strings.network_proxy_redetect)
+                                    .variant(ButtonVariant::Secondary)
+                                    .size(ButtonSize::Sm)
+                                    .shell_icon(FluentIcon::Refresh),
+                                SettingsEvent::NetworkDetectSystemProxyRequested,
+                            );
+                        });
+                    },
+                );
+            }
+            ProxyMode::Manual => {
+                card.row(
+                    mix_key(mod_key, 0x23),
+                    strings.network_proxy_protocol_label,
+                    "",
+                    |right, _| {
+                        let options =
+                            vec!["HTTP".to_owned(), "HTTPS".to_owned(), "SOCKS5".to_owned()];
+                        let selected = match net.proxy.protocol {
+                            ProxyProtocol::Http => 0,
+                            ProxyProtocol::Https => 1,
+                            ProxyProtocol::Socks5 => 2,
+                        };
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        let base_net = net.clone();
+                        right.unscoped(|ui| {
+                            ui.select_action(
+                                SETTINGS_SELECT_PROXY_PROTOCOL_KEY,
+                                desc,
+                                move |idx| {
+                                    let mut draft = base_net.clone();
+                                    draft.proxy.protocol = match idx {
+                                        1 => ProxyProtocol::Https,
+                                        2 => ProxyProtocol::Socks5,
+                                        _ => ProxyProtocol::Http,
+                                    };
+                                    draft.is_dirty = true;
+                                    SettingsEvent::NetworkSettingsDraftChanged(draft)
+                                },
+                            );
+                        });
+                    },
+                );
+
+                card.custom_row(mix_key(mod_key, 0x24), |row| {
+                    row.row_start(mix_key(mod_key, 0x25), 8.0, |inputs| {
+                        inputs.unscoped(|ui| {
+                            ui.text_input(
+                                SETTINGS_PROXY_HOST_INPUT_KEY,
+                                TextInputDesc::new(Rect::ZERO)
+                                    .placeholder(strings.network_proxy_host_label),
+                            );
+                            ui.text_input(
+                                SETTINGS_PROXY_PORT_INPUT_KEY,
+                                TextInputDesc::new(Rect::ZERO)
+                                    .placeholder(strings.network_proxy_port_label),
+                            );
+                            ui.button_action(
+                                encode_action_key(KIND_NETWORK_APPLY_PROXY_TEXT, 0),
+                                ButtonDesc::label("Apply")
+                                    .variant(ButtonVariant::Secondary)
+                                    .size(ButtonSize::Sm),
+                                SettingsEvent::NetworkSettingsDraftChanged(net.clone()),
+                            );
+                        });
+                    });
+                });
+
+                card.row(
+                    mix_key(mod_key, 0x26),
+                    strings.network_proxy_bypass_label,
+                    net.proxy.bypass_list.join(", "),
+                    |right, _| {
+                        right.unscoped(|ui| {
+                            ui.text_input(
+                                SETTINGS_PROXY_BYPASS_INPUT_KEY,
+                                TextInputDesc::new(Rect::ZERO)
+                                    .placeholder("localhost, 127.0.0.1, [::1]"),
+                            );
+                        });
+                    },
+                );
+            }
+            ProxyMode::Direct => {}
+        }
+
+        // 超时档位选择（5..=300 秒）。
+        card.row(
+            mix_key(mod_key, 0x27),
+            strings.network_proxy_timeout_label,
+            "",
+            |right, _| {
+                let options: Vec<String> = NETWORK_TIMEOUT_PRESETS
+                    .iter()
+                    .map(|secs| format!("{secs}s"))
+                    .collect();
+                let current = net.proxy.clamped_timeout_secs();
+                let selected = NETWORK_TIMEOUT_PRESETS
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, p)| p.abs_diff(current))
+                    .map_or(1, |(i, _)| i);
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                let base_net = net.clone();
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_NETWORK_TIMEOUT_KEY, desc, move |idx| {
+                        let secs = NETWORK_TIMEOUT_PRESETS
+                            .get(idx)
+                            .copied()
+                            .unwrap_or(super::state::DEFAULT_NETWORK_TIMEOUT_SECS);
+                        let mut draft = base_net.clone();
+                        draft.proxy.timeout_secs = secs;
+                        draft.is_dirty = true;
+                        SettingsEvent::NetworkSettingsDraftChanged(draft)
+                    });
+                });
+            },
+        );
+
+        // 连通性自检入口与脱敏状态回显。
+        card.row(
+            mix_key(mod_key, 0x28),
+            strings.network_btn_test_connectivity,
+            net.connectivity_status.as_deref().unwrap_or(""),
+            |right, _| {
+                right.unscoped(|ui| {
+                    ui.button_action(
+                        encode_action_key(KIND_NETWORK_TEST_CONN, 0),
+                        ButtonDesc::label(strings.network_btn_test_connectivity)
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Sm)
+                            .shell_icon(FluentIcon::Radar),
+                        SettingsEvent::NetworkTestConnectivityRequested,
+                    );
+                });
+            },
+        );
+    });
+
+    // 3. URL 镜像重写规则列表（严守零硬编码域名，支持常见源骨架添加、手动测速与按延迟排序）。
+    col.settings_card(mix_key(mod_key, 0x30), |card| {
+        card.row_with_icon_highlighted(
+            mix_key(mod_key, 0x31),
+            FluentIcon::Link,
+            strings.network_mirrors_section,
+            "",
+            hl("network.mirrors"),
+            |right, _| {
+                right.row_start(mix_key(mod_key, 0x32), 6.0, |btns| {
+                    btns.unscoped(|ui| {
+                        let mut next_draft = net.clone();
+                        next_draft.add_common_source_skeleton(
+                            format!("Mirror Rule #{}", next_draft.mirror_rules.len() + 1),
+                            vec![
+                                "github.com".to_owned(),
+                                "objects.githubusercontent.com".to_owned(),
+                            ],
+                        );
+                        next_draft.is_dirty = true;
+                        ui.button_action(
+                            encode_action_key(KIND_NETWORK_ADD_SKELETON, 0),
+                            ButtonDesc::label(strings.network_mirrors_add_skeleton)
+                                .variant(ButtonVariant::Secondary)
+                                .size(ButtonSize::Sm)
+                                .shell_icon(FluentIcon::Plus),
+                            SettingsEvent::NetworkSettingsDraftChanged(next_draft),
+                        );
+                        ui.button_action(
+                            encode_action_key(KIND_NETWORK_PROBE_ALL, 0),
+                            ButtonDesc::label(strings.network_mirrors_probe_all)
+                                .variant(ButtonVariant::Secondary)
+                                .size(ButtonSize::Sm)
+                                .with_loading(net.probing_all),
+                            SettingsEvent::NetworkProbeMirrorsRequested,
+                        );
+                        ui.button_action(
+                            encode_action_key(KIND_NETWORK_SORT_LATENCY, 0),
+                            ButtonDesc::label(strings.network_mirrors_sort_latency)
+                                .variant(ButtonVariant::Subtle)
+                                .size(ButtonSize::Sm)
+                                .shell_icon(FluentIcon::Sort),
+                            SettingsEvent::MirrorRulesSortedByLatency,
+                        );
+                    });
+                });
+            },
+        );
+
+        if net.mirror_rules.is_empty() {
+            card.custom_row(mix_key(mod_key, 0x33), |row| {
+                row.text_muted(
+                    mix_key(mod_key, 0x34),
+                    strings.network_mirrors_empty,
+                    typography::font_size::CAPTION,
+                );
+            });
+        } else {
+            let total = net.mirror_rules.len();
+            for (idx, rule) in net.mirror_rules.iter().enumerate() {
+                let row_key = mix_key(mod_key, 0x400 + idx as u64);
+                let target_summary = if rule.target.trim().is_empty() {
+                    strings.network_mirror_target_empty.to_owned()
+                } else {
+                    rule.target.clone()
+                };
+                let subtitle = format!(
+                    "#{} | {} | {}",
+                    rule.priority,
+                    rule.source_hosts.join(", "),
+                    target_summary
+                );
+                card.row(row_key, rule.name.as_str(), subtitle, |right, _| {
+                    right.row_start(mix_key(row_key, 0x1), 6.0, |ctrls| {
+                        // 延迟颜色分层徽标：<300ms 绿 / 300..1000ms 黄 / >=1000ms 或失败红。
+                        match &rule.probe_status {
+                            MirrorProbeStatus::Reachable { latency_ms } => {
+                                let variant = if *latency_ms < 300 {
+                                    BadgeVariant::Success
+                                } else if *latency_ms < 1000 {
+                                    BadgeVariant::Warning
+                                } else {
+                                    BadgeVariant::Error
+                                };
+                                ctrls.badge(
+                                    mix_key(row_key, 0x2),
+                                    BadgeDesc::new(Rect::ZERO, format!("{latency_ms} ms"))
+                                        .variant(variant),
+                                );
+                            }
+                            MirrorProbeStatus::Failed { reason } => {
+                                ctrls.badge(
+                                    mix_key(row_key, 0x2),
+                                    BadgeDesc::new(Rect::ZERO, reason.clone())
+                                        .variant(BadgeVariant::Error),
+                                );
+                            }
+                            MirrorProbeStatus::Probing => {
+                                ctrls.badge(
+                                    mix_key(row_key, 0x2),
+                                    BadgeDesc::new(Rect::ZERO, "...")
+                                        .variant(BadgeVariant::Neutral),
+                                );
+                            }
+                            MirrorProbeStatus::Idle => {}
+                        }
+
+                        ctrls.unscoped(|ui| {
+                            let mode_label = match rule.mode {
+                                MirrorRewriteMode::PrefixWrap => strings.network_mirror_mode_prefix,
+                                MirrorRewriteMode::HostReplace => strings.network_mirror_mode_host,
+                            };
+                            let mut toggled_mode = net.clone();
+                            if let Some(r) = toggled_mode.mirror_rules.get_mut(idx) {
+                                r.mode = match r.mode {
+                                    MirrorRewriteMode::PrefixWrap => MirrorRewriteMode::HostReplace,
+                                    MirrorRewriteMode::HostReplace => MirrorRewriteMode::PrefixWrap,
+                                };
+                                toggled_mode.is_dirty = true;
+                            }
+                            ui.button_action(
+                                encode_action_key(KIND_MIRROR_TOGGLE_MODE, idx as u32),
+                                ButtonDesc::label(mode_label)
+                                    .variant(ButtonVariant::Subtle)
+                                    .size(ButtonSize::Sm),
+                                SettingsEvent::NetworkSettingsDraftChanged(toggled_mode),
+                            );
+
+                            let mut toggled_bypass = net.clone();
+                            if let Some(r) = toggled_bypass.mirror_rules.get_mut(idx) {
+                                r.bypass_proxy = !r.bypass_proxy;
+                                toggled_bypass.is_dirty = true;
+                            }
+                            ui.button_action(
+                                encode_action_key(KIND_MIRROR_TOGGLE_BYPASS, idx as u32),
+                                segment_button(
+                                    strings.network_mirror_bypass_proxy,
+                                    rule.bypass_proxy,
+                                ),
+                                SettingsEvent::NetworkSettingsDraftChanged(toggled_bypass),
+                            );
+
+                            let mut toggled_fb = net.clone();
+                            if let Some(r) = toggled_fb.mirror_rules.get_mut(idx) {
+                                r.fallback_to_origin = !r.fallback_to_origin;
+                                toggled_fb.is_dirty = true;
+                            }
+                            ui.button_action(
+                                encode_action_key(KIND_MIRROR_TOGGLE_FALLBACK, idx as u32),
+                                segment_button(
+                                    strings.network_mirror_fallback,
+                                    rule.fallback_to_origin,
+                                ),
+                                SettingsEvent::NetworkSettingsDraftChanged(toggled_fb),
+                            );
+
+                            if idx > 0 {
+                                ui.button_action(
+                                    encode_action_key(KIND_MIRROR_MOVE_UP, idx as u32),
+                                    ButtonDesc::label(strings.network_mirror_move_up)
+                                        .variant(ButtonVariant::Subtle)
+                                        .size(ButtonSize::Sm),
+                                    SettingsEvent::MirrorRuleReordered {
+                                        from: idx,
+                                        to: idx - 1,
+                                    },
+                                );
+                            }
+                            if idx + 1 < total {
+                                ui.button_action(
+                                    encode_action_key(KIND_MIRROR_MOVE_DOWN, idx as u32),
+                                    ButtonDesc::label(strings.network_mirror_move_down)
+                                        .variant(ButtonVariant::Subtle)
+                                        .size(ButtonSize::Sm),
+                                    SettingsEvent::MirrorRuleReordered {
+                                        from: idx,
+                                        to: idx + 1,
+                                    },
+                                );
+                            }
+
+                            ui.button_action(
+                                encode_action_key(KIND_MIRROR_PROBE_ONE, idx as u32),
+                                ButtonDesc::label(strings.network_mirror_probe_one)
+                                    .variant(ButtonVariant::Subtle)
+                                    .size(ButtonSize::Sm),
+                                SettingsEvent::NetworkProbeSingleMirrorRequested(rule.id.clone()),
+                            );
+
+                            let mut toggled_en = net.clone();
+                            if let Some(r) = toggled_en.mirror_rules.get_mut(idx) {
+                                r.enabled = !r.enabled;
+                                toggled_en.is_dirty = true;
+                            }
+                            let en_key = encode_action_key(KIND_MIRROR_TOGGLE_ENABLED, idx as u32);
+                            ui.bind_action(
+                                en_key,
+                                SettingsEvent::NetworkSettingsDraftChanged(toggled_en),
+                            );
+                            ui.switch(en_key, SwitchDesc::on(rule.enabled));
+
+                            let mut removed = net.clone();
+                            if idx < removed.mirror_rules.len() {
+                                removed.mirror_rules.remove(idx);
+                                removed.is_dirty = true;
+                            }
+                            ui.button_action(
+                                encode_action_key(KIND_MIRROR_REMOVE, idx as u32),
+                                ButtonDesc::label(strings.network_mirror_remove)
+                                    .variant(ButtonVariant::Subtle)
+                                    .size(ButtonSize::Sm)
+                                    .shell_icon(FluentIcon::Delete),
+                                SettingsEvent::NetworkSettingsDraftChanged(removed),
+                            );
+                        });
+                    });
+                });
+            }
+        }
+    });
+
+    // 4. 宿主底部扩展区块插槽。
+    hooks.render_slot(col, SettingsExtensionSlot::NetworkFooterSections);
+}
+
+/// 渲染「更新（Updates）」内置模块（Win11 Hero 状态区、增量收益、脱敏变更日志、重启交接与扩展插槽）。
+fn render_updates_module(
+    col: &mut ViewBuilder<'_>,
+    root_key: u64,
+    state: &SettingsState,
+    view_state: &SettingsViewState,
+    strings: &SettingsStrings,
+    hooks: &mut dyn SettingsRenderHooks,
+) {
+    let mod_key = mix_key(root_key, 0x09da_7e00);
+    let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
+    let upd = &state.updates;
+    let is_busy = upd.phase.is_busy();
+    let is_read_only = upd.install_capability == UpdateInstallCapability::ManagedReadOnly
+        || matches!(upd.phase, UpdatePhaseState::ExternallyManaged { .. });
+
+    // 1. 顶部 Win11 Hero 状态区（48×48 语义图标 + 状态主标题/版本/上次检查 + 右侧唯一主操作按钮）。
+    let (hero_icon, hero_title) = match &upd.phase {
+        UpdatePhaseState::Idle => (FluentIcon::Sync, strings.updates_status_idle),
+        UpdatePhaseState::Checking => (FluentIcon::Refresh, strings.updates_status_checking),
+        UpdatePhaseState::UpToDate => (FluentIcon::Check, strings.updates_status_up_to_date),
+        UpdatePhaseState::Available { .. } => {
+            (FluentIcon::Download, strings.updates_status_available)
+        }
+        UpdatePhaseState::Downloading { .. } => {
+            (FluentIcon::Download, strings.updates_status_downloading)
+        }
+        UpdatePhaseState::Verifying { .. } => {
+            (FluentIcon::Shield, strings.updates_status_verifying)
+        }
+        UpdatePhaseState::Staging { .. } => (FluentIcon::Package, strings.updates_status_staging),
+        UpdatePhaseState::ReadyToRestart { .. } => {
+            (FluentIcon::Rocket, strings.updates_status_ready_restart)
+        }
+        UpdatePhaseState::Failed { .. } => (FluentIcon::Error, strings.updates_status_failed),
+        UpdatePhaseState::Cancelled => (FluentIcon::Warning, strings.updates_status_cancelled),
+        UpdatePhaseState::ExternallyManaged { .. } => {
+            (FluentIcon::Lock, strings.updates_status_managed)
+        }
+    };
+
+    let mut hero_desc = RawNodeDesc::container()
+        .column()
+        .width(Dim::percent(100.0))
+        .padding(Edges::all(20.0))
+        .gap(12.0)
+        .radius(typography::geometry::CARD_RADIUS)
+        .fill_token(u32::from(Token::CARD_BG.raw()))
+        .border(
+            u32::from(if hl("updates.check") {
+                Token::PRIMARY.raw()
+            } else {
+                Token::CARD_BORDER.raw()
+            }),
+            1.0,
+        );
+    hero_desc.flex_shrink = 0.0;
+
+    col.container(mix_key(mod_key, 0x10), hero_desc, |hero| {
+        hero.row_start(mix_key(mod_key, 0x11), 16.0, |top| {
+            top.shell_icon(
+                mix_key(mod_key, 0x12),
+                ShellIconDesc::new(hero_icon).size(48.0),
+            );
+            top.col_grow(mix_key(mod_key, 0x13), 4.0, |meta| {
+                meta.text_primary(
+                    mix_key(mod_key, 0x14),
+                    hero_title,
+                    typography::font_size::TITLE,
+                    typography::weight::SEMIBOLD,
+                );
+                let ver_text = if upd.current_version.is_empty() {
+                    "-".to_owned()
+                } else {
+                    upd.current_version.clone()
+                };
+                let checked_text = upd
+                    .last_checked_display
+                    .as_deref()
+                    .unwrap_or(strings.updates_never_checked);
+                let summary_line = format!(
+                    "{}: {} | {}: {}",
+                    strings.updates_current_version_label,
+                    ver_text,
+                    strings.updates_last_checked_label,
+                    checked_text
+                );
+                meta.text_muted(
+                    mix_key(mod_key, 0x15),
+                    summary_line,
+                    typography::font_size::CAPTION,
+                );
+            });
+
+            // 右侧主操作与可选次操作按钮（忙碌态禁用主按钮防重入）。
+            top.row_start(mix_key(mod_key, 0x16), 8.0, |actions| {
+                actions.unscoped(|ui| match &upd.phase {
+                    UpdatePhaseState::ReadyToRestart { .. } if !is_read_only => {
+                        ui.button_action(
+                            encode_action_key(KIND_UPDATE_RESTART, 0),
+                            ButtonDesc::label(strings.updates_btn_restart_now)
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Md)
+                                .shell_icon(FluentIcon::Rocket),
+                            SettingsEvent::UpdateRestartNowRequested,
+                        );
+                    }
+                    UpdatePhaseState::Available { .. } if !is_read_only => {
+                        ui.button_action(
+                            encode_action_key(KIND_UPDATE_DOWNLOAD, 0),
+                            ButtonDesc::label(strings.updates_btn_download)
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Md)
+                                .shell_icon(FluentIcon::Download),
+                            SettingsEvent::UpdateDownloadRequested,
+                        );
+                    }
+                    UpdatePhaseState::Downloading { .. } => {
+                        ui.button(
+                            encode_action_key(KIND_UPDATE_DOWNLOAD, 0),
+                            ButtonDesc::label(strings.updates_status_downloading)
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Md)
+                                .with_loading(true),
+                        );
+                        ui.button_action(
+                            encode_action_key(KIND_UPDATE_CANCEL, 0),
+                            ButtonDesc::label(strings.updates_btn_cancel)
+                                .variant(ButtonVariant::Secondary)
+                                .size(ButtonSize::Md),
+                            SettingsEvent::UpdateCancelRequested,
+                        );
+                    }
+                    UpdatePhaseState::Checking
+                    | UpdatePhaseState::Verifying { .. }
+                    | UpdatePhaseState::Staging { .. } => {
+                        ui.button(
+                            encode_action_key(KIND_UPDATE_CHECK, 0),
+                            ButtonDesc::label(hero_title)
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Md)
+                                .with_loading(true),
+                        );
+                    }
+                    UpdatePhaseState::Failed { .. } if !is_read_only => {
+                        ui.button_action(
+                            encode_action_key(KIND_UPDATE_CHECK, 0),
+                            ButtonDesc::label(strings.updates_btn_retry)
+                                .variant(ButtonVariant::Primary)
+                                .size(ButtonSize::Md)
+                                .shell_icon(FluentIcon::Refresh),
+                            SettingsEvent::UpdateCheckRequested,
+                        );
+                    }
+                    _ if is_read_only => {
+                        ui.badge(
+                            mix_key(mod_key, 0x17),
+                            BadgeDesc::new(Rect::ZERO, strings.updates_status_managed)
+                                .variant(BadgeVariant::Warning),
+                        );
+                    }
+                    _ => {
+                        let btn = ButtonDesc::label(strings.updates_btn_check)
+                            .variant(ButtonVariant::Primary)
+                            .size(ButtonSize::Md)
+                            .with_loading(is_busy);
+                        if is_busy {
+                            ui.button(encode_action_key(KIND_UPDATE_CHECK, 0), btn);
+                        } else {
+                            ui.button_action(
+                                encode_action_key(KIND_UPDATE_CHECK, 0),
+                                btn,
+                                SettingsEvent::UpdateCheckRequested,
+                            );
+                        }
+                    }
+                });
+            });
+        });
+
+        // 下载中进度条与真实速率/镜像展示。
+        if let UpdatePhaseState::Downloading {
+            target_version,
+            downloaded_bytes,
+            total_bytes,
+            bytes_per_sec,
+            progress_percent,
+            stage_detail,
+            active_mirror_name,
+        } = &upd.phase
+        {
+            let prog_desc = match progress_percent {
+                Some(pct) => ProgressDesc::new(Rect::ZERO).value(f32::from(*pct) / 100.0),
+                None => ProgressDesc::new(Rect::ZERO).indeterminate(),
+            };
+            hero.progress(mix_key(mod_key, 0x18), prog_desc);
+            let total_str = total_bytes.map_or_else(|| "?".to_owned(), format_bytes_human);
+            let mirror_suffix = active_mirror_name
+                .as_deref()
+                .map(|m| format!(" | {m}"))
+                .unwrap_or_default();
+            let detail = format!(
+                "{target_version} | {} / {} ({}/s) | {stage_detail}{mirror_suffix}",
+                format_bytes_human(*downloaded_bytes),
+                total_str,
+                format_bytes_human(*bytes_per_sec),
+            );
+            hero.text_muted(
+                mix_key(mod_key, 0x19),
+                detail,
+                typography::font_size::CAPTION,
+            );
+        }
+
+        // 只读 / 外部受管权限提示。
+        if is_read_only {
+            let hint = match &upd.phase {
+                UpdatePhaseState::ExternallyManaged { manager_hint }
+                    if !manager_hint.trim().is_empty() =>
+                {
+                    manager_hint.as_str()
+                }
+                _ => strings.updates_readonly_hint,
+            };
+            hero.text_muted(mix_key(mod_key, 0x1A), hint, typography::font_size::CAPTION);
+        }
+
+        // ReadyToRestart UAC 提权提示。
+        if let UpdatePhaseState::ReadyToRestart {
+            target_version,
+            requires_elevation,
+        } = &upd.phase
+        {
+            let ready_line = if *requires_elevation
+                || upd.install_capability == UpdateInstallCapability::RequiresElevationUac
+            {
+                format!("{target_version} — {}", strings.updates_uac_hint)
+            } else {
+                target_version.clone()
+            };
+            hero.text_muted(
+                mix_key(mod_key, 0x1B),
+                ready_line,
+                typography::font_size::CAPTION,
+            );
+        }
+
+        // 错误态：摘要 + 脱敏诊断详情 + 直达「前往网络设置」按钮。
+        if let UpdatePhaseState::Failed {
+            summary,
+            diagnostic_detail,
+            is_network_related,
+        } = &upd.phase
+        {
+            hero.text_primary(
+                mix_key(mod_key, 0x1C),
+                summary.as_str(),
+                typography::font_size::BODY,
+                typography::weight::REGULAR,
+            );
+            if let Some(detail) = diagnostic_detail.as_deref().filter(|d| !d.is_empty()) {
+                hero.text_muted(
+                    mix_key(mod_key, 0x1D),
+                    detail,
+                    typography::font_size::CAPTION,
+                );
+            }
+            if *is_network_related {
+                hero.row_start(mix_key(mod_key, 0x1E), 8.0, |row| {
+                    row.unscoped(|ui| {
+                        ui.button_action(
+                            encode_action_key(KIND_UPDATE_OPEN_NETWORK, 0),
+                            ButtonDesc::label(strings.updates_btn_open_network)
+                                .variant(ButtonVariant::Secondary)
+                                .size(ButtonSize::Sm)
+                                .shell_icon(FluentIcon::Cloud),
+                            SettingsEvent::ModuleNavigated {
+                                module_id: SettingsModuleId::Builtin(
+                                    BuiltinSettingsModule::Network,
+                                ),
+                                subpage_id: None,
+                            },
+                        );
+                    });
+                });
+            }
+        }
+    });
+
+    // 2. 发现新版本时的增量收益展示 + 默认折叠的脱敏 Release Notes。
+    if let UpdatePhaseState::Available {
+        target_version,
+        published_date,
+        delta,
+        release_notes,
+        raw_release_notes,
+    } = &upd.phase
+    {
+        let delta_title = if delta.is_incremental {
+            strings.updates_delta_title
+        } else {
+            strings.updates_delta_full_title
+        };
+        let date_suffix = published_date
+            .as_deref()
+            .map(|d| format!(" ({d})"))
+            .unwrap_or_default();
+        let delta_summary = if delta.is_incremental && delta.full_package_bytes > 0 {
+            format!(
+                "{target_version}{date_suffix} | {} / {} (-{}%, {} skipped)",
+                format_bytes_human(delta.download_bytes),
+                format_bytes_human(delta.full_package_bytes),
+                delta.saved_percent(),
+                delta.skipped_components
+            )
+        } else {
+            format!(
+                "{target_version}{date_suffix} | {}",
+                format_bytes_human(delta.download_bytes)
+            )
+        };
+
+        col.settings_card(mix_key(mod_key, 0x20), |card| {
+            card.row_with_icon(
+                mix_key(mod_key, 0x21),
+                FluentIcon::Package,
+                delta_title,
+                delta_summary,
+                |right, _| {
+                    if delta.is_incremental && delta.saved_percent() > 0 {
+                        right.badge(
+                            mix_key(mod_key, 0x22),
+                            BadgeDesc::new(Rect::ZERO, format!("-{}%", delta.saved_percent()))
+                                .variant(BadgeVariant::Success),
+                        );
+                    }
+                },
+            );
+        });
+
+        // 渲染前二次防呆净化器（纯内存确定性过滤）。
+        let allowed_repo = upd.allowed_release_repo.as_deref();
+        let sanitized_groups = if !release_notes.is_empty() {
+            sanitize_release_notes_groups(release_notes, allowed_repo)
+        } else if let Some(raw_md) = raw_release_notes.as_deref() {
+            sanitize_release_notes_markdown(raw_md, allowed_repo)
+        } else {
+            Vec::new()
+        };
+
+        col.unscoped(|ui| {
+            ui.bind_action(
+                SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+                SettingsEvent::UpdateReleaseNotesToggled(!upd.release_notes_expanded),
+            );
+            ui.settings_expander(
+                SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+                Some(FluentIcon::FileText),
+                strings.updates_release_notes_title,
+                strings.updates_release_notes_subtitle,
+                upd.release_notes_expanded,
+                |body| {
+                    body.custom_row(mix_key(mod_key, 0x25), |notes_col| {
+                        if sanitized_groups.is_empty() {
+                            notes_col.text_muted(
+                                mix_key(mod_key, 0x26),
+                                strings.updates_release_notes_empty,
+                                typography::font_size::BODY,
+                            );
+                        } else {
+                            notes_col.col_stretch(mix_key(mod_key, 0x27), 8.0, |list| {
+                                for (g_idx, group) in sanitized_groups.iter().enumerate() {
+                                    let g_key = mix_key(mod_key, 0x300 + g_idx as u64);
+                                    if !group.heading.is_empty() {
+                                        list.text_primary(
+                                            mix_key(g_key, 0x1),
+                                            group.heading.as_str(),
+                                            typography::font_size::BODY,
+                                            typography::weight::SEMIBOLD,
+                                        );
+                                    }
+                                    for (i_idx, item) in group.items.iter().enumerate() {
+                                        list.text_muted(
+                                            mix_key(g_key, 0x10 + i_idx as u64),
+                                            format!("- {item}"),
+                                            typography::font_size::CAPTION,
+                                        );
+                                    }
+                                }
+                            });
+                        }
+                    });
+                },
+            );
+        });
+    }
+
+    // 3. 更新偏好设置卡片（发布通道、自动检查、退出时自动应用）。
+    col.settings_card(mix_key(mod_key, 0x40), |card| {
+        card.row_with_icon_highlighted(
+            mix_key(mod_key, 0x41),
+            FluentIcon::Tag,
+            strings.updates_channel_label,
+            "",
+            hl("updates.channel"),
+            |right, _| {
+                let options = vec![
+                    strings.updates_channel_stable.to_owned(),
+                    strings.updates_channel_beta.to_owned(),
+                    strings.updates_channel_nightly.to_owned(),
+                ];
+                let selected = match upd.channel {
+                    UpdateChannel::Stable => 0,
+                    UpdateChannel::Beta => 1,
+                    UpdateChannel::Nightly => 2,
+                    UpdateChannel::Custom(_) => 0,
+                };
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                let auto_check = upd.auto_check;
+                let apply_on_exit = upd.apply_on_exit;
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_UPDATE_CHANNEL_KEY, desc, move |idx| {
+                        let channel = match idx {
+                            1 => UpdateChannel::Beta,
+                            2 => UpdateChannel::Nightly,
+                            _ => UpdateChannel::Stable,
+                        };
+                        SettingsEvent::UpdateSettingsChanged {
+                            channel,
+                            auto_check,
+                            apply_on_exit,
+                        }
+                    });
+                });
+            },
+        );
+
+        card.row_highlighted(
+            mix_key(mod_key, 0x42),
+            strings.updates_auto_check_label,
+            "",
+            hl("updates.auto_check"),
+            |right, _| {
+                let k = encode_action_key(KIND_UPDATE_AUTO_CHECK, 0);
+                let ev = SettingsEvent::UpdateSettingsChanged {
+                    channel: upd.channel.clone(),
+                    auto_check: !upd.auto_check,
+                    apply_on_exit: upd.apply_on_exit,
+                };
+                right.unscoped(|ui| {
+                    ui.bind_action(k, ev);
+                    ui.switch(k, SwitchDesc::on(upd.auto_check));
+                });
+            },
+        );
+
+        card.row(
+            mix_key(mod_key, 0x43),
+            strings.updates_apply_on_exit_label,
+            "",
+            |right, _| {
+                let k = encode_action_key(KIND_UPDATE_APPLY_ON_EXIT, 0);
+                let ev = SettingsEvent::UpdateSettingsChanged {
+                    channel: upd.channel.clone(),
+                    auto_check: upd.auto_check,
+                    apply_on_exit: !upd.apply_on_exit,
+                };
+                right.unscoped(|ui| {
+                    ui.bind_action(k, ev);
+                    ui.switch(k, SwitchDesc::on(upd.apply_on_exit));
+                });
+            },
+        );
+    });
+
+    // 4. 宿主扩展插槽（额外选项与底部区块）。
+    hooks.render_slot(col, SettingsExtensionSlot::UpdatesExtraOptions);
+    hooks.render_slot(col, SettingsExtensionSlot::UpdatesFooterSections);
 }
 
 impl<'a> ViewBuilder<'a> {

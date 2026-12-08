@@ -1066,6 +1066,8 @@ impl FixedRowVirtualWindow {
 /// 浮层条目的类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OverlayKind {
+    /// 窗口级非模态常驻悬浮浮卡（落入 `ZBand::WindowOverlay`，不触发 light-dismiss）。
+    WindowOverlay,
     /// 下拉框、选择器或气泡框。
     Popover,
     /// 上下文或下拉菜单。
@@ -1081,7 +1083,7 @@ impl OverlayKind {
     #[must_use]
     pub const fn layer(self) -> PassLayer {
         match self {
-            Self::Popover | Self::Menu | Self::Tooltip => PassLayer::Overlay,
+            Self::WindowOverlay | Self::Popover | Self::Menu | Self::Tooltip => PassLayer::Overlay,
             Self::Modal => PassLayer::Modal,
         }
     }
@@ -1089,13 +1091,13 @@ impl OverlayKind {
     /// 点击外部是否关闭。
     #[must_use]
     pub const fn light_dismiss(self) -> bool {
-        !matches!(self, Self::Modal)
+        !matches!(self, Self::Modal | Self::WindowOverlay)
     }
 
     /// 按下 `Escape` 是否关闭。
     #[must_use]
     pub const fn escape_closes(self) -> bool {
-        !matches!(self, Self::Tooltip)
+        !matches!(self, Self::Tooltip | Self::WindowOverlay)
     }
 }
 
@@ -1736,7 +1738,7 @@ impl From<OverlayKind> for OverlayLayerKind {
             OverlayKind::Modal => Self::Modal,
             OverlayKind::Popover => Self::Popup,
             OverlayKind::Menu => Self::ContextMenu,
-            OverlayKind::Tooltip => Self::Persistent,
+            OverlayKind::Tooltip | OverlayKind::WindowOverlay => Self::Persistent,
         }
     }
 }
