@@ -28265,8 +28265,14 @@ mod tests {
             fn init(&mut self, _ctx: &mut AppContext) {}
 
             fn view(&mut self, _state: &(), view: &mut ViewBuilder<'_>) {
-                view.container(TARGET_KEY, Rect::new(0.0, 0.0, 300.0, 200.0))
-                    .finish();
+                view.container(
+                    TARGET_KEY,
+                    RawNodeDesc::container()
+                        .absolute()
+                        .bounds(0.0, 0.0, 300.0, 200.0)
+                        .flags(NodeFlags::INTERACTIVE),
+                    |_| {},
+                );
             }
 
             fn reduce(
@@ -28287,8 +28293,8 @@ mod tests {
             }
         }
 
-        let mut rt = AppRuntime::new(DragButtonApp::default(), Vec2::new(300.0, 200.0), 1.0);
-        rt.pump(Vec2::new(300.0, 200.0), 1.0);
+        let mut rt = AppRuntime::new(DragButtonApp::default(), Vec2::new(300.0, 200.0));
+        let _ = rt.frame(0.0);
 
         for button in [
             PointerButton::Left,
