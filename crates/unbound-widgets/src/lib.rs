@@ -788,17 +788,17 @@ use unbound_world::{NodeId, UiWorld};
 pub use address_bar::{
     ADDRESS_BAR_FONT_SIZE, ADDRESS_BAR_HEIGHT, AddressBarChromeStyle, AddressBarDesc,
     AddressBarDropdownLayout, AddressBarDropdownMode, AddressBarEvent, AddressBarHitKind,
-    AddressBarLayout, AddressBarState, AddressBarTextVisual, BreadcrumbDropdownAnchor,
-    BreadcrumbDropdownItem, BreadcrumbDropdownLayout, DropdownRowContentLayout, PathSegment,
-    SearchIconPlacement, SegmentLayout, address_bar_breadcrumb_dropdown_overlay_key,
-    address_bar_dropdown_overlay_key, address_bar_owns_node, address_bar_sub_node,
-    compute_dropdown_row_content_layout, compute_layout, compute_text_edit_visual,
-    emit_address_bar, emit_address_bar_chrome, emit_address_bar_chrome_with_shaper,
-    emit_address_bar_dropdown_text_layer, emit_address_bar_dropdown_text_overlay,
-    emit_address_bar_dropdown_text_overlay_runs, emit_address_bar_text_layer,
-    emit_address_bar_text_layer_with_runs, emit_address_bar_with_dropdown,
-    emit_address_bar_with_dropdown_and_shaper, emit_address_bar_with_visual,
-    resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
+    AddressBarKeyOutcome, AddressBarLayout, AddressBarState, AddressBarTextVisual,
+    BreadcrumbDropdownAnchor, BreadcrumbDropdownItem, BreadcrumbDropdownLayout,
+    DropdownRowContentLayout, PathSegment, SearchIconPlacement, SegmentLayout,
+    address_bar_breadcrumb_dropdown_overlay_key, address_bar_dropdown_overlay_key,
+    address_bar_owns_node, address_bar_sub_node, compute_dropdown_row_content_layout,
+    compute_layout, compute_text_edit_visual, emit_address_bar, emit_address_bar_chrome,
+    emit_address_bar_chrome_with_shaper, emit_address_bar_dropdown_text_layer,
+    emit_address_bar_dropdown_text_overlay, emit_address_bar_dropdown_text_overlay_runs,
+    emit_address_bar_text_layer, emit_address_bar_text_layer_with_runs,
+    emit_address_bar_with_dropdown, emit_address_bar_with_dropdown_and_shaper,
+    emit_address_bar_with_visual, resolve_address_bar_segment_hit, resolve_address_bar_sub_node,
 };
 pub use copy_button::{
     COPY_FEEDBACK_DURATION_MS, CopyButtonDesc, CopyButtonState, ReadOnlyInputDesc,
@@ -1033,7 +1033,13 @@ pub use shortcut_manager::{
     shortcut_manager_device_btn_node, shortcut_manager_reset_all_node, shortcut_manager_row_node,
     shortcut_manager_row_reset_node, shortcut_manager_search_node,
 };
-pub use task_hud::{TaskActivityItem, TaskHudDesc, TaskHudState, TaskStatus, emit_task_hud};
+pub use task_hud::{
+    TaskActivityItem, TaskDedupPolicy, TaskHudDesc, TaskHudDirtyHint, TaskHudEvent, TaskHudMetrics,
+    TaskHudPlacement, TaskHudState, TaskId, TaskProgress, TaskStatus, TaskTransferStats,
+    UpsertOutcome, decode_task_hud_hit, emit_task_hud, emit_task_hud_overlay, task_hud_cancel_key,
+    task_hud_clear_key, task_hud_dismiss_key, task_hud_open_key, task_hud_retry_key,
+    task_hud_toggle_key,
+};
 pub use virtual_grid::{
     GridColumnSizing, VirtualGridDesc, VirtualGridState, VirtualGridWindow, emit_virtual_grid,
     emit_virtual_grid_scoped, virtual_grid_cell_node,
@@ -1799,6 +1805,12 @@ impl OverlaySurface {
             clip_to_bounds: true,
             ..Self::default()
         }
+    }
+
+    /// 创建窗口级常驻非模态浮层表面（落入 [`ZBand::WindowOverlay`]，高于流层、低于弹层/模态）。
+    #[must_use]
+    pub fn window_overlay(key: u64, bounds: Rect) -> Self {
+        Self::new(key, crate::overlay::OverlayKind::WindowOverlay, bounds)
     }
 
     /// 创建菜单类浮层表面（落入 [`ZBand::Popup`]）。
@@ -3094,6 +3106,7 @@ impl SceneCollector {
             }
         }
         let z = match kind {
+            crate::overlay::OverlayKind::WindowOverlay => unbound_abi::ZBand::WINDOW_OVERLAY_BASE,
             crate::overlay::OverlayKind::Menu | crate::overlay::OverlayKind::Popover
                 if nested_level > 0 =>
             {

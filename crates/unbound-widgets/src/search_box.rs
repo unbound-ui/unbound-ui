@@ -1170,7 +1170,7 @@ pub fn reduce_search_box(
         }
         SearchBoxEvent::FocusGained { now_ms } => {
             let within_guard = state.last_outside_dismiss_ms.is_some_and(|dismiss_ms| {
-                now_ms.saturating_sub(dismiss_ms) < SEARCH_BOX_DISMISS_GUARD_MS
+                *now_ms >= dismiss_ms && (*now_ms - dismiss_ms) < SEARCH_BOX_DISMISS_GUARD_MS
             });
             state.focused = true;
             if !within_guard && desc.mode == SearchBoxMode::DropdownSuggest {
@@ -1207,7 +1207,7 @@ pub fn reduce_search_box(
         }
         SearchBoxEvent::ClickTrigger { now_ms } => {
             let within_guard = state.last_outside_dismiss_ms.is_some_and(|dismiss_ms| {
-                now_ms.saturating_sub(dismiss_ms) < SEARCH_BOX_DISMISS_GUARD_MS
+                *now_ms >= dismiss_ms && (*now_ms - dismiss_ms) < SEARCH_BOX_DISMISS_GUARD_MS
             });
             if within_guard {
                 return SearchBoxOutcome {

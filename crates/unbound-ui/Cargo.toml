@@ -11,6 +11,7 @@ description = "Unified high-level desktop application facade for Unbound UI"
 default = ["control-plane", "offscreen"]
 control-plane = ["unbound-app/control-plane"]
 offscreen = ["unbound-app/offscreen"]
+updater = ["dep:unbound-updater"]
 
 [dependencies]
 raw-window-handle.workspace = true
@@ -23,6 +24,7 @@ unbound-math.workspace = true
 unbound-platform.workspace = true
 unbound-text = { workspace = true, features = ["backend-swash"] }
 unbound-theme.workspace = true
+unbound-updater = { workspace = true, optional = true }
 unbound-widgets.workspace = true
 unbound-world.workspace = true
 

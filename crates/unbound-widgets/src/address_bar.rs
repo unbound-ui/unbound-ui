@@ -36,8 +36,8 @@ use crate::shell::{
     push_widget_icon_command_with_opacity,
 };
 use crate::text_input::{
-    TextEditState, TextInputEvent, TextInputOutcome, TextInputVisual, floor_boundary,
-    focus_underline,
+    TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, TextInputVisual,
+    floor_boundary, focus_underline, reduce_text_input,
 };
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -1520,6 +1520,52 @@ pub fn compute_layout(desc: &AddressBarDesc) -> AddressBarLayout {
     }
 }
 
+/// 地址栏单次键盘事件处理结果（保留剪贴板复制/剪切载荷与粘贴请求信号）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddressBarKeyOutcome {
+    /// 该按键是否已被地址栏消费。
+    pub handled: bool,
+    /// 需要写入系统剪贴板的复制文本（`Ctrl+C`）。
+    pub copied: Option<String>,
+    /// 需要写入系统剪贴板的剪切文本（`Ctrl+X`）。
+    pub cut: Option<String>,
+    /// 是否请求宿主读取系统剪贴板并回传 [`TextInputEvent::Paste`]（`Ctrl+V`）。
+    pub paste_requested: bool,
+}
+
+impl AddressBarKeyOutcome {
+    const fn from_handled(handled: bool) -> Self {
+        Self {
+            handled,
+            copied: None,
+            cut: None,
+            paste_requested: false,
+        }
+    }
+
+    fn from_text_outcome(outcome: TextInputOutcome) -> Self {
+        let handled = outcome.changed
+            || outcome.copied.is_some()
+            || outcome.cut.is_some()
+            || outcome.paste_requested;
+        Self {
+            handled,
+            copied: outcome.copied,
+            cut: outcome.cut,
+            paste_requested: outcome.paste_requested,
+        }
+    }
+}
+
+/// 当前正在进行指针文本拖选的地址栏子输入框目标。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AddressBarPointerDragTarget {
+    /// 主路径全文本编辑框。
+    EditPath,
+    /// 右侧内联搜索框。
+    InlineSearch,
+}
+
 /// 双模地址栏交互状态（底层复用 [`SearchBoxState`] 驱动路径联想、MRU 历史与内联搜索）。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AddressBarState {
@@ -1571,6 +1617,8 @@ pub struct AddressBarState {
     pub dropdown_footer_keyboard_rect: Rect,
     /// 最近一次从 `desc.history_paths` 同步的历史快照（避免重复覆写内存删除结果）。
     last_desc_history: Vec<String>,
+    /// 当前正在进行的指针文本拖选目标（松开指针或退出编辑/失焦后重置为 `None`）。
+    active_pointer_drag: Option<AddressBarPointerDragTarget>,
 }
 
 impl AddressBarState {
@@ -2021,18 +2069,29 @@ impl AddressBarState {
             || self.dropdown_open
             || self.dropdown_shortcut_popover.open
             || self.breadcrumb_dropdown_anchor.is_some();
-        let dummy_rect = Rect::new(0.0, 0.0, 320.0, ADDRESS_BAR_HEIGHT);
-        let dummy_sb = SearchBoxDesc::new(dummy_rect);
-        let _ = reduce_search_box(
-            &dummy_sb,
-            &mut self.path_search,
-            &SearchBoxEvent::OutsideDismiss { now_ms },
-        );
-        let _ = reduce_search_box(
-            &dummy_sb,
-            &mut self.inline_search,
-            &SearchBoxEvent::OutsideDismiss { now_ms },
-        );
+        let path_active =
+            self.editing || self.dropdown_open || self.path_search.focused || self.path_search.open;
+        let inline_active =
+            self.inline_search.focused || self.inline_search.open || self.search_focused;
+        if path_active || inline_active {
+            let dummy_rect = Rect::new(0.0, 0.0, 320.0, ADDRESS_BAR_HEIGHT);
+            let dummy_sb = SearchBoxDesc::new(dummy_rect);
+            if path_active {
+                let _ = reduce_search_box(
+                    &dummy_sb,
+                    &mut self.path_search,
+                    &SearchBoxEvent::OutsideDismiss { now_ms },
+                );
+            }
+            if inline_active {
+                let _ = reduce_search_box(
+                    &dummy_sb,
+                    &mut self.inline_search,
+                    &SearchBoxEvent::OutsideDismiss { now_ms },
+                );
+            }
+        }
+        self.active_pointer_drag = None;
         self.handle_blur();
         was_active
     }
@@ -2221,6 +2280,7 @@ impl AddressBarState {
 
     /// 提交编辑路径、发射 [`AddressBarEvent::PathSubmitted`] 并解析为分段列表。
     pub fn commit_edit(&mut self) -> Vec<String> {
+        self.active_pointer_drag = None;
         self.editing = false;
         self.dropdown_open = false;
         self.dropdown_highlighted = None;
@@ -2248,6 +2308,7 @@ impl AddressBarState {
 
     /// 取消全路径编辑并恢复面包屑态，发射 [`AddressBarEvent::EditCancelled`]。
     pub fn cancel_edit(&mut self) {
+        self.active_pointer_drag = None;
         if self.editing {
             self.editing = false;
             self.dropdown_open = false;
@@ -2264,6 +2325,7 @@ impl AddressBarState {
 
     /// 失焦处理：若正在编辑路径则取消编辑；同时取消搜索框聚焦并收起全部下拉浮层。
     pub fn handle_blur(&mut self) {
+        self.active_pointer_drag = None;
         self.cancel_edit();
         self.search_focused = false;
         self.inline_search.focused = false;
@@ -2459,6 +2521,11 @@ impl AddressBarState {
 
     /// 处理指针左键点击事件（纯状态机，返回是否消费该点击）。
     pub fn handle_click(&mut self, desc: &AddressBarDesc, point: Vec2) -> bool {
+        self.handle_click_at(desc, point, 0)
+    }
+
+    /// 带毫秒时间戳的指针左键点击事件处理（供内联搜索框 Light-Dismiss 防抖判断使用）。
+    pub fn handle_click_at(&mut self, desc: &AddressBarDesc, point: Vec2, now_ms: u64) -> bool {
         self.can_go_back = desc.can_go_back;
         self.can_go_forward = desc.can_go_forward;
         self.can_go_up = desc.can_go_up;
@@ -2672,18 +2739,22 @@ impl AddressBarState {
             }
             Some(AddressBarHitKind::SearchClear) => self.clear_search(),
             Some(AddressBarHitKind::SearchBox) => {
+                let was_editing = self.editing;
                 self.cancel_edit();
                 self.close_dropdown();
                 self.close_breadcrumb_dropdown();
+                if was_editing {
+                    // 从路径编辑态直接切到内联搜索框时，不应被旧的外部关闭防抖窗口拦住。
+                    self.inline_search.last_outside_dismiss_ms = None;
+                }
                 if let Some(sb_desc) = desc.inline_search_desc(&layout) {
                     let _ = reduce_search_box(
                         &sb_desc,
                         &mut self.inline_search,
-                        &SearchBoxEvent::ClickTrigger { now_ms: 0 },
+                        &SearchBoxEvent::ClickTrigger { now_ms },
                     );
-                } else {
-                    self.inline_search.focused = true;
                 }
+                self.inline_search.focused = true;
                 self.sync_inline_to_legacy();
                 true
             }
@@ -2701,20 +2772,40 @@ impl AddressBarState {
 
     /// 处理键盘快捷键与文本编辑按键（含 `Ctrl+L`、`Alt+D`、`Tab`、末尾 `ArrowRight`、`Shift+Delete`、智能 `Enter`、`Esc`）。
     pub fn handle_key(&mut self, desc: &AddressBarDesc, chord: KeyChord) -> bool {
+        self.handle_key_with_outcome(desc, chord).handled
+    }
+
+    /// 处理键盘快捷键与文本编辑按键，并返回完整结果（保留 `Ctrl+C`/`Ctrl+X` 剪贴板文本与 `Ctrl+V` 粘贴请求）。
+    pub fn handle_key_with_outcome(
+        &mut self,
+        desc: &AddressBarDesc,
+        chord: KeyChord,
+    ) -> AddressBarKeyOutcome {
         self.sync_history_from_desc(desc);
         // `Ctrl+L` 或 `Alt+D`：随时切入全路径原位编辑态并全选
         if (chord.ctrl && matches!(chord.key, KeyName::Char('l' | 'L')))
             || (chord.alt && matches!(chord.key, KeyName::Char('d' | 'D')))
         {
             self.begin_edit(&desc.full_path());
-            return true;
+            return AddressBarKeyOutcome::from_handled(true);
         }
 
         if self.editing {
             self.sync_legacy_to_path();
+            if chord.ctrl
+                && !chord.alt
+                && !chord.meta
+                && matches!(chord.key, KeyName::Char('v' | 'V'))
+            {
+                return AddressBarKeyOutcome {
+                    handled: true,
+                    paste_requested: true,
+                    ..AddressBarKeyOutcome::default()
+                };
+            }
             match chord.key {
                 KeyName::Named("Tab") if !chord.ctrl && !chord.alt && !chord.meta => {
-                    return self.accept_completion(desc);
+                    return AddressBarKeyOutcome::from_handled(self.accept_completion(desc));
                 }
                 KeyName::Named("ArrowRight")
                     if !chord.ctrl && !chord.alt && !chord.meta && !chord.shift =>
@@ -2722,31 +2813,31 @@ impl AddressBarState {
                     if self.path_search.edit.cursor() == self.path_search.edit.text().len()
                         && self.inline_ghost_suffix(desc).is_some()
                     {
-                        return self.accept_completion(desc);
+                        return AddressBarKeyOutcome::from_handled(self.accept_completion(desc));
                     }
                     if let Some(ev) = chord_to_text_event(chord) {
                         let outcome = self.handle_text_event(desc, &ev);
-                        return outcome.changed;
+                        return AddressBarKeyOutcome::from_text_outcome(outcome);
                     }
                 }
                 KeyName::Named("ArrowDown") if !chord.ctrl && !chord.alt && !chord.meta => {
                     if self.move_dropdown_highlight(desc, true, 1) {
-                        return true;
+                        return AddressBarKeyOutcome::from_handled(true);
                     }
                 }
                 KeyName::Named("ArrowUp") if !chord.ctrl && !chord.alt && !chord.meta => {
                     if self.move_dropdown_highlight(desc, true, -1) {
-                        return true;
+                        return AddressBarKeyOutcome::from_handled(true);
                     }
                 }
                 KeyName::Char('n' | 'N') if chord.ctrl && !chord.alt && !chord.meta => {
                     if self.move_dropdown_highlight(desc, true, 1) {
-                        return true;
+                        return AddressBarKeyOutcome::from_handled(true);
                     }
                 }
                 KeyName::Char('p' | 'P') if chord.ctrl && !chord.alt && !chord.meta => {
                     if self.move_dropdown_highlight(desc, true, -1) {
-                        return true;
+                        return AddressBarKeyOutcome::from_handled(true);
                     }
                 }
                 KeyName::Named("Delete")
@@ -2758,7 +2849,7 @@ impl AddressBarState {
                             if mode == Some(AddressBarDropdownMode::History)
                                 && self.delete_history_at(desc, idx)
                             {
-                                return true;
+                                return AddressBarKeyOutcome::from_handled(true);
                             }
                         }
                     }
@@ -2766,7 +2857,7 @@ impl AddressBarState {
                 KeyName::Named("Enter") => {
                     // 严格遵守 ADR-0011：IME 组合态绝不提交路径。
                     if self.edit_core.preedit().is_some() || self.path_search.is_composing() {
-                        return false;
+                        return AddressBarKeyOutcome::default();
                     }
                     // Q9 智能 Enter：仅当用户主动通过方向键/指针选中建议项时才提交高亮条目，否则提交原输入文本。
                     if self.user_selected_suggestion && self.dropdown_open {
@@ -2774,6 +2865,7 @@ impl AddressBarState {
                             let (mode, items) = self.resolve_dropdown_items(desc);
                             if let (Some(mode), Some(entry)) = (mode, items.get(idx)) {
                                 let path = entry.item.title.clone();
+                                self.active_pointer_drag = None;
                                 self.editing = false;
                                 self.dropdown_open = false;
                                 self.dropdown_highlighted = None;
@@ -2797,37 +2889,38 @@ impl AddressBarState {
                                             .push(AddressBarEvent::PathSubmitted(path));
                                     }
                                 }
-                                return true;
+                                return AddressBarKeyOutcome::from_handled(true);
                             }
                         }
                     }
                     self.commit_edit_with_desc(desc);
-                    return true;
+                    return AddressBarKeyOutcome::from_handled(true);
                 }
                 KeyName::Named("Escape") => {
                     self.cancel_edit();
-                    return true;
+                    return AddressBarKeyOutcome::from_handled(true);
                 }
                 _ => {
                     if let Some(ev) = chord_to_text_event(chord) {
                         let outcome = self.handle_text_event(desc, &ev);
-                        return outcome.changed
-                            || outcome.copied.is_some()
-                            || outcome.cut.is_some()
-                            || outcome.paste_requested;
+                        return AddressBarKeyOutcome::from_text_outcome(outcome);
                     }
                 }
             }
-            return false;
+            return AddressBarKeyOutcome::default();
         }
 
         if let Some(anchor) = self.breadcrumb_dropdown_anchor {
             match chord.key {
                 KeyName::Named("ArrowDown") if !chord.ctrl && !chord.alt && !chord.meta => {
-                    return self.move_breadcrumb_dropdown_highlight(desc, 1);
+                    return AddressBarKeyOutcome::from_handled(
+                        self.move_breadcrumb_dropdown_highlight(desc, 1),
+                    );
                 }
                 KeyName::Named("ArrowUp") if !chord.ctrl && !chord.alt && !chord.meta => {
-                    return self.move_breadcrumb_dropdown_highlight(desc, -1);
+                    return AddressBarKeyOutcome::from_handled(
+                        self.move_breadcrumb_dropdown_highlight(desc, -1),
+                    );
                 }
                 KeyName::Named("Enter") => {
                     if let Some(idx) = self.breadcrumb_dropdown_highlighted {
@@ -2841,12 +2934,12 @@ impl AddressBarState {
                                     path,
                                 },
                             );
-                            return true;
+                            return AddressBarKeyOutcome::from_handled(true);
                         }
                     }
                 }
                 KeyName::Named("Escape") => {
-                    return self.close_breadcrumb_dropdown();
+                    return AddressBarKeyOutcome::from_handled(self.close_breadcrumb_dropdown());
                 }
                 _ => {}
             }
@@ -2855,17 +2948,21 @@ impl AddressBarState {
         if self.dropdown_open {
             match chord.key {
                 KeyName::Named("ArrowDown") if !chord.ctrl && !chord.alt && !chord.meta => {
-                    return self.move_dropdown_highlight(desc, false, 1);
+                    return AddressBarKeyOutcome::from_handled(
+                        self.move_dropdown_highlight(desc, false, 1),
+                    );
                 }
                 KeyName::Named("ArrowUp") if !chord.ctrl && !chord.alt && !chord.meta => {
-                    return self.move_dropdown_highlight(desc, false, -1);
+                    return AddressBarKeyOutcome::from_handled(
+                        self.move_dropdown_highlight(desc, false, -1),
+                    );
                 }
                 KeyName::Named("Delete")
                     if chord.shift && !chord.ctrl && !chord.alt && !chord.meta =>
                 {
                     if let Some(idx) = self.dropdown_highlighted {
                         if self.delete_history_at(desc, idx) {
-                            return true;
+                            return AddressBarKeyOutcome::from_handled(true);
                         }
                     }
                 }
@@ -2886,7 +2983,7 @@ impl AddressBarState {
                             self.sync_path_to_legacy();
                             self.pending_events
                                 .push(AddressBarEvent::HistorySelected { index: idx, path });
-                            return true;
+                            return AddressBarKeyOutcome::from_handled(true);
                         }
                     }
                 }
@@ -2898,7 +2995,7 @@ impl AddressBarState {
                     self.path_search.highlighted_index = None;
                     self.pending_events
                         .push(AddressBarEvent::HistoryDropdownToggled(false));
-                    return true;
+                    return AddressBarKeyOutcome::from_handled(true);
                 }
                 _ => {}
             }
@@ -2906,15 +3003,26 @@ impl AddressBarState {
 
         if self.search_focused {
             self.sync_legacy_to_inline();
+            if chord.ctrl
+                && !chord.alt
+                && !chord.meta
+                && matches!(chord.key, KeyName::Char('v' | 'V'))
+            {
+                return AddressBarKeyOutcome {
+                    handled: true,
+                    paste_requested: true,
+                    ..AddressBarKeyOutcome::default()
+                };
+            }
             match chord.key {
                 KeyName::Named("Enter") => {
                     if self.inline_search.is_composing() || self.search_core.preedit().is_some() {
-                        return false;
+                        return AddressBarKeyOutcome::default();
                     }
                     self.pending_events.push(AddressBarEvent::SearchSubmitted(
                         self.inline_search.query().to_owned(),
                     ));
-                    return true;
+                    return AddressBarKeyOutcome::from_handled(true);
                 }
                 KeyName::Named("Escape") => {
                     let layout = compute_layout(desc);
@@ -2934,25 +3042,196 @@ impl AddressBarState {
                             self.pending_events
                                 .push(AddressBarEvent::SearchChanged(String::new()));
                         }
-                        return outcome.handled;
+                        return AddressBarKeyOutcome::from_handled(outcome.handled);
                     }
                     self.search_focused = false;
                     self.inline_search.focused = false;
-                    return true;
+                    return AddressBarKeyOutcome::from_handled(true);
                 }
                 _ => {
                     if let Some(ev) = chord_to_text_event(chord) {
                         let outcome = self.handle_text_event(desc, &ev);
-                        return outcome.changed
-                            || outcome.copied.is_some()
-                            || outcome.cut.is_some()
-                            || outcome.paste_requested;
+                        return AddressBarKeyOutcome::from_text_outcome(outcome);
                     }
                 }
             }
         }
 
+        AddressBarKeyOutcome::default()
+    }
+
+    /// 返回当前是否正在对编辑框或内联搜索框进行指针文本拖选。
+    #[must_use]
+    pub const fn is_pointer_dragging_text(&self) -> bool {
+        self.active_pointer_drag.is_some()
+    }
+
+    /// 带真实文本宽度测量回调的指针按下文本选区入口（支持单击定位、Shift 扩选、双击选词、三击全选与拖拽起点）。
+    pub fn handle_pointer_down_with_measure<F>(
+        &mut self,
+        desc: &AddressBarDesc,
+        point: Vec2,
+        click_count: u8,
+        shift: bool,
+        now_ms: u64,
+        mut measure_width: F,
+    ) -> bool
+    where
+        F: FnMut(&str) -> f32,
+    {
+        let _ = now_ms;
+        let layout = compute_layout(desc);
+        let hit = self.hit_test(desc, point);
+
+        if self.editing && hit == Some(AddressBarHitKind::EditTrigger) {
+            self.sync_legacy_to_path();
+            let text = self.path_search.edit.text().to_owned();
+            let text_rect = layout.edit_text_rect(!text.is_empty());
+            let local_x = point.x - text_rect.origin.x + self.edit_core.scroll_x();
+            let offset = byte_offset_for_x(&text, local_x, &mut measure_width);
+            if click_count >= 3 {
+                self.active_pointer_drag = None;
+                let _ = self.handle_text_event(desc, &TextInputEvent::TripleClick);
+            } else if click_count == 2 {
+                self.active_pointer_drag = None;
+                let _ = self.handle_text_event(desc, &TextInputEvent::DoubleClick { offset });
+            } else if shift {
+                self.active_pointer_drag = None;
+                self.path_search.edit.set_cursor(offset, true);
+                self.sync_path_to_legacy();
+            } else {
+                let _ = self.handle_text_event(desc, &TextInputEvent::PointerDown { offset });
+                self.active_pointer_drag = Some(AddressBarPointerDragTarget::EditPath);
+            }
+            return true;
+        }
+
+        if self.search_focused
+            && !layout.search_collapsed
+            && hit == Some(AddressBarHitKind::SearchBox)
+        {
+            self.sync_legacy_to_inline();
+            let text = self.inline_search.edit.text().to_owned();
+            let Some(text_rect) = layout.search_text_rect(!text.is_empty()) else {
+                return false;
+            };
+            let local_x = point.x - text_rect.origin.x + self.search_core.scroll_x();
+            let offset = byte_offset_for_x(&text, local_x, &mut measure_width);
+            if click_count >= 3 {
+                self.active_pointer_drag = None;
+                let _ = self.handle_text_event(desc, &TextInputEvent::TripleClick);
+            } else if click_count == 2 {
+                self.active_pointer_drag = None;
+                let _ = self.handle_text_event(desc, &TextInputEvent::DoubleClick { offset });
+            } else if shift {
+                self.active_pointer_drag = None;
+                self.inline_search.edit.set_cursor(offset, true);
+                self.sync_inline_to_legacy();
+            } else {
+                let _ = self.handle_text_event(desc, &TextInputEvent::PointerDown { offset });
+                self.active_pointer_drag = Some(AddressBarPointerDragTarget::InlineSearch);
+            }
+            return true;
+        }
+
         false
+    }
+
+    /// 带真实文本宽度测量回调的指针拖拽选区更新入口。
+    pub fn handle_pointer_drag_with_measure<F>(
+        &mut self,
+        desc: &AddressBarDesc,
+        point: Vec2,
+        mut measure_width: F,
+    ) -> bool
+    where
+        F: FnMut(&str) -> f32,
+    {
+        let Some(target) = self.active_pointer_drag else {
+            return false;
+        };
+        let layout = compute_layout(desc);
+        match target {
+            AddressBarPointerDragTarget::EditPath => {
+                if !self.editing {
+                    self.active_pointer_drag = None;
+                    return false;
+                }
+                self.sync_legacy_to_path();
+                let text = self.path_search.edit.text().to_owned();
+                let text_rect = layout.edit_text_rect(!text.is_empty());
+                let local_x = point.x - text_rect.origin.x + self.edit_core.scroll_x();
+                let offset = byte_offset_for_x(&text, local_x, &mut measure_width);
+                let _ = self.handle_text_event(desc, &TextInputEvent::PointerDrag { offset });
+                true
+            }
+            AddressBarPointerDragTarget::InlineSearch => {
+                if !self.search_focused || layout.search_collapsed {
+                    self.active_pointer_drag = None;
+                    return false;
+                }
+                self.sync_legacy_to_inline();
+                let text = self.inline_search.edit.text().to_owned();
+                let Some(text_rect) = layout.search_text_rect(!text.is_empty()) else {
+                    self.active_pointer_drag = None;
+                    return false;
+                };
+                let local_x = point.x - text_rect.origin.x + self.search_core.scroll_x();
+                let offset = byte_offset_for_x(&text, local_x, &mut measure_width);
+                let _ = self.handle_text_event(desc, &TextInputEvent::PointerDrag { offset });
+                true
+            }
+        }
+    }
+
+    /// 结束当前指针文本拖选并派发 [`TextInputEvent::PointerUp`]。
+    pub fn handle_pointer_up(&mut self) -> bool {
+        let Some(target) = self.active_pointer_drag.take() else {
+            return false;
+        };
+        let dummy_desc = TextInputDesc::new(Rect::ZERO);
+        match target {
+            AddressBarPointerDragTarget::EditPath => {
+                self.sync_legacy_to_path();
+                let _ = reduce_text_input(
+                    &dummy_desc,
+                    &mut self.path_search.edit,
+                    &TextInputEvent::PointerUp,
+                );
+                self.sync_path_to_legacy();
+            }
+            AddressBarPointerDragTarget::InlineSearch => {
+                self.sync_legacy_to_inline();
+                let _ = reduce_text_input(
+                    &dummy_desc,
+                    &mut self.inline_search.edit,
+                    &TextInputEvent::PointerUp,
+                );
+                self.sync_inline_to_legacy();
+            }
+        }
+        true
+    }
+
+    /// 无字形测量器时的指针按下文本选区便捷封装（基于 `ADDRESS_BAR_FONT_SIZE` 估算中英文混合宽度）。
+    pub fn handle_pointer_down(
+        &mut self,
+        desc: &AddressBarDesc,
+        point: Vec2,
+        click_count: u8,
+        shift: bool,
+        now_ms: u64,
+    ) -> bool {
+        self.handle_pointer_down_with_measure(desc, point, click_count, shift, now_ms, |s| {
+            estimate_address_bar_text_width(s, ADDRESS_BAR_FONT_SIZE)
+        })
+    }
+
+    /// 无字形测量器时的指针拖拽选区便捷封装（基于 `ADDRESS_BAR_FONT_SIZE` 估算中英文混合宽度）。
+    pub fn handle_pointer_drag(&mut self, desc: &AddressBarDesc, point: Vec2) -> bool {
+        self.handle_pointer_drag_with_measure(desc, point, |s| {
+            estimate_address_bar_text_width(s, ADDRESS_BAR_FONT_SIZE)
+        })
     }
 
     /// 将完整文本输入事件（含 IME 预编辑/提交/取消、剪贴板粘贴/复制）分发至当前激活的 [`SearchBoxState`]。
@@ -3191,6 +3470,36 @@ fn rect_to_i32(r: Rect) -> [i32; 4] {
     ]
 }
 
+/// 基于字号估算中英文混合文本宽度（供无字形测量器场景的指针偏移命中）。
+fn estimate_address_bar_text_width(text: &str, font_size: f32) -> f32 {
+    let narrow = (font_size * 0.56).max(6.0);
+    let wide = (font_size * 0.96).max(narrow);
+    text.chars()
+        .map(|ch| if ch.is_ascii() { narrow } else { wide })
+        .sum()
+}
+
+/// 根据相对文本起点的水平坐标按字符中点吸附至最近的 UTF-8 字符边界字节偏移。
+fn byte_offset_for_x<F>(text: &str, local_x: f32, mut measure_width: F) -> usize
+where
+    F: FnMut(&str) -> f32,
+{
+    if local_x <= 0.0 || text.is_empty() {
+        return 0;
+    }
+    let mut prev_w = 0.0f32;
+    for (start, ch) in text.char_indices() {
+        let end = start + ch.len_utf8();
+        let next_w = measure_width(&text[..end]);
+        let mid = (prev_w + next_w) * 0.5;
+        if local_x < mid {
+            return start;
+        }
+        prev_w = next_w;
+    }
+    text.len()
+}
+
 fn chord_to_text_event(chord: KeyChord) -> Option<TextInputEvent> {
     if chord.ctrl && !chord.alt && !chord.meta {
         return match chord.key {
@@ -3326,7 +3635,7 @@ fn push_selection_overlay(
     selection.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
         PrimType::RoundedRect,
         Default::default(),
-        SubElement::InnerShadow as u16,
+        SubElement::Background as u16,
     );
     selection.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
         z,
@@ -6401,5 +6710,245 @@ mod tests {
                 && p.fill_token_or_uv == u32::from(Token::ACCENT.raw())
                 && (p.opacity() - 0.10).abs() < 0.02
         }));
+    }
+
+    #[test]
+    fn selection_overlay_uses_fill_not_inner_shadow() {
+        let visual = TextInputVisual {
+            caret: Rect::new(40.0, 6.0, 1.5, 20.0),
+            selection: Some(Rect::new(12.0, 6.0, 48.0, 20.0)),
+            preedit: None,
+            caret_visible: true,
+        };
+        let out = emit_address_bar_text_layer(&[], &[], &visual, true, false, false, 10);
+        let sel = out
+            .primitives
+            .iter()
+            .find(|p| p.fill_token_or_uv == u32::from(Token::SELECTION.raw()))
+            .expect("selection overlay primitive");
+        let (_, _, flags) = GpuPrimitiveInstance::unpack_type(sel.prim_type_and_flags);
+        let sub_elem = (flags & 0b111) as u8;
+        assert_eq!(sub_elem, SubElement::Background as u8);
+        assert_ne!(sub_elem, SubElement::InnerShadow as u8);
+        assert_eq!(sel.opacity(), 1.0);
+    }
+
+    #[test]
+    fn inline_search_box_remains_clickable_after_outside_dismiss() {
+        let desc = AddressBarDesc::with_path_segments(
+            Rect::new(0.0, 0.0, 720.0, ADDRESS_BAR_HEIGHT),
+            "C:/Workspace",
+            vec![PathSegment::new("Workspace", "C:/Workspace")],
+        )
+        .with_search("搜索");
+        let layout = compute_layout(&desc);
+        let search_center = layout.search_rect.expect("search rect").center();
+
+        let mut state = AddressBarState::new();
+        state.begin_edit("C:/Workspace");
+        assert!(state.outside_dismiss(5000));
+        assert!(!state.editing);
+        assert!(!state.search_focused);
+
+        // `handle_click` 内部传入 now_ms = 0，不应被先前 outside_dismiss(5000) 永久锁死。
+        assert!(state.handle_click(&desc, search_center));
+        assert!(state.search_focused);
+        assert!(state.inline_search.focused);
+
+        // 搜索框聚焦后再次 outside_dismiss，再经 handle_click_at 也能重新打开。
+        assert!(state.outside_dismiss(5000));
+        assert!(!state.search_focused);
+        assert!(state.handle_click_at(&desc, search_center, 5500));
+        assert!(state.search_focused);
+        assert!(state.inline_search.focused);
+    }
+
+    #[test]
+    fn pointer_down_drag_double_triple_click_select_text_in_edit_and_search_modes() {
+        let desc = AddressBarDesc::with_path_segments(
+            Rect::new(0.0, 0.0, 760.0, ADDRESS_BAR_HEIGHT),
+            "alpha beta gamma",
+            vec![PathSegment::new("alpha", "alpha")],
+        )
+        .with_search("搜索");
+        let layout = compute_layout(&desc);
+        let fixed_measure = |s: &str| s.chars().count() as f32 * 10.0;
+
+        // 编辑态：单击定位、Shift 扩选、拖拽选区、双击选词、三击全选。
+        let mut state = AddressBarState::new();
+        state.begin_edit("alpha beta gamma");
+        let edit_rect = layout.edit_text_rect(true);
+        let edit_y = edit_rect.center().y;
+
+        assert!(state.handle_pointer_down_with_measure(
+            &desc,
+            Vec2::new(edit_rect.origin.x + 20.0, edit_y),
+            1,
+            false,
+            100,
+            fixed_measure,
+        ));
+        assert!(state.is_pointer_dragging_text());
+        assert_eq!(state.edit_core.cursor(), 2);
+        assert_eq!(state.edit_core.selected_text(), None);
+
+        assert!(state.handle_pointer_drag_with_measure(
+            &desc,
+            Vec2::new(edit_rect.origin.x + 50.0, edit_y),
+            fixed_measure,
+        ));
+        assert_eq!(state.edit_core.selected_text(), Some("pha"));
+        assert!(state.handle_pointer_up());
+        assert!(!state.is_pointer_dragging_text());
+
+        // Shift+单击扩展选区。
+        assert!(state.handle_pointer_down_with_measure(
+            &desc,
+            Vec2::new(edit_rect.origin.x + 100.0, edit_y),
+            1,
+            true,
+            120,
+            fixed_measure,
+        ));
+        assert_eq!(state.edit_core.selected_text(), Some("pha beta"));
+
+        // 双击选中单词 "beta"。
+        assert!(state.handle_pointer_down_with_measure(
+            &desc,
+            Vec2::new(edit_rect.origin.x + 75.0, edit_y),
+            2,
+            false,
+            140,
+            fixed_measure,
+        ));
+        assert_eq!(state.edit_core.selected_text(), Some("beta"));
+
+        // 三击全选。
+        assert!(state.handle_pointer_down_with_measure(
+            &desc,
+            Vec2::new(edit_rect.origin.x + 75.0, edit_y),
+            3,
+            false,
+            160,
+            fixed_measure,
+        ));
+        assert_eq!(state.edit_core.selected_text(), Some("alpha beta gamma"));
+
+        // 内联搜索框：单击定位、拖拽选区、Shift 扩选、双击选词、三击全选。
+        let search_center = layout.search_rect.expect("search rect").center();
+        assert!(state.handle_click_at(&desc, search_center, 200));
+        assert!(state.search_focused);
+        let _ = state.handle_text_event(&desc, &TextInputEvent::Insert("foo bar baz".to_owned()));
+        let search_text_rect = layout.search_text_rect(true).expect("search text rect");
+        let search_y = search_text_rect.center().y;
+
+        assert!(state.handle_pointer_down_with_measure(
+            &desc,
+            Vec2::new(search_text_rect.origin.x + 10.0, search_y),
+            1,
+            false,
+            220,
+            fixed_measure,
+        ));
+        assert!(state.is_pointer_dragging_text());
+        assert_eq!(state.search_core.cursor(), 1);
+
+        assert!(state.handle_pointer_drag_with_measure(
+            &desc,
+            Vec2::new(search_text_rect.origin.x + 70.0, search_y),
+            fixed_measure,
+        ));
+        assert_eq!(state.search_core.selected_text(), Some("oo bar"));
+        assert!(state.handle_pointer_up());
+        assert!(!state.is_pointer_dragging_text());
+
+        assert!(state.handle_pointer_down_with_measure(
+            &desc,
+            Vec2::new(search_text_rect.origin.x + 110.0, search_y),
+            1,
+            true,
+            240,
+            fixed_measure,
+        ));
+        assert_eq!(state.search_core.selected_text(), Some("oo bar baz"));
+
+        assert!(state.handle_pointer_down_with_measure(
+            &desc,
+            Vec2::new(search_text_rect.origin.x + 55.0, search_y),
+            2,
+            false,
+            260,
+            fixed_measure,
+        ));
+        assert_eq!(state.search_core.selected_text(), Some("bar"));
+
+        assert!(state.handle_pointer_down_with_measure(
+            &desc,
+            Vec2::new(search_text_rect.origin.x + 55.0, search_y),
+            3,
+            false,
+            280,
+            fixed_measure,
+        ));
+        assert_eq!(state.search_core.selected_text(), Some("foo bar baz"));
+    }
+
+    #[test]
+    fn handle_key_with_outcome_preserves_clipboard_payloads_and_select_all() {
+        let desc = AddressBarDesc::with_path_segments(
+            Rect::new(0.0, 0.0, 720.0, ADDRESS_BAR_HEIGHT),
+            "C:/Docs/Report",
+            vec![PathSegment::new("Docs", "C:/Docs")],
+        )
+        .with_search("搜索");
+
+        let mut state = AddressBarState::new();
+        state.begin_edit("C:/Docs/Report");
+
+        let ctrl_a = KeyChord::character('a').with_ctrl();
+        let ctrl_c = KeyChord::character('c').with_ctrl();
+        let ctrl_x = KeyChord::character('x').with_ctrl();
+        let ctrl_v = KeyChord::character('v').with_ctrl();
+
+        let out_a = state.handle_key_with_outcome(&desc, ctrl_a);
+        assert!(out_a.handled);
+        assert_eq!(state.edit_core.selected_text(), Some("C:/Docs/Report"));
+
+        let out_c = state.handle_key_with_outcome(&desc, ctrl_c);
+        assert!(out_c.handled);
+        assert_eq!(out_c.copied.as_deref(), Some("C:/Docs/Report"));
+        assert_eq!(out_c.cut, None);
+        assert!(!out_c.paste_requested);
+
+        let out_v = state.handle_key_with_outcome(&desc, ctrl_v);
+        assert!(out_v.handled);
+        assert!(out_v.paste_requested);
+        assert_eq!(out_v.copied, None);
+        assert_eq!(out_v.cut, None);
+
+        let out_x = state.handle_key_with_outcome(&desc, ctrl_x);
+        assert!(out_x.handled);
+        assert_eq!(out_x.cut.as_deref(), Some("C:/Docs/Report"));
+        assert_eq!(state.current_edit_text(), "");
+
+        // 切换到内联搜索框验证同样完整保留剪贴板结果。
+        let layout = compute_layout(&desc);
+        let search_center = layout.search_rect.expect("search rect").center();
+        assert!(state.handle_click_at(&desc, search_center, 300));
+        let _ = state.handle_text_event(&desc, &TextInputEvent::Insert("hello".to_owned()));
+
+        assert!(state.handle_key_with_outcome(&desc, ctrl_a).handled);
+        let search_c = state.handle_key_with_outcome(&desc, ctrl_c);
+        assert!(search_c.handled);
+        assert_eq!(search_c.copied.as_deref(), Some("hello"));
+
+        let search_v = state.handle_key_with_outcome(&desc, ctrl_v);
+        assert!(search_v.handled);
+        assert!(search_v.paste_requested);
+
+        let search_x = state.handle_key_with_outcome(&desc, ctrl_x);
+        assert!(search_x.handled);
+        assert_eq!(search_x.cut.as_deref(), Some("hello"));
+        assert_eq!(state.search_core.text(), "");
     }
 }

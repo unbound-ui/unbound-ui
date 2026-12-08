@@ -27,6 +27,7 @@ members = [
     "crates/app-guest",
     "crates/unbound-kpi",
     "crates/unbound-workspace",
+    "crates/unbound-updater",
     "apps/gallery",
     "apps/showcase",
     "tools/uipi-probe",
@@ -66,6 +67,7 @@ unbound-theme = { path = "crates/unbound-theme" }
 unbound-widgets = { path = "crates/unbound-widgets" }
 unbound-ui = { path = "crates/unbound-ui" }
 unbound-workspace = { path = "crates/unbound-workspace" }
+unbound-updater = { path = "crates/unbound-updater" }
 
 crossbeam-channel = { version = "0.5", default-features = false, features = ["std"] }
 png = { version = "0.18", default-features = false }
@@ -84,6 +86,10 @@ slotmap = "1.1"
 rkyv = { version = "0.8", features = ["alloc", "bytecheck"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+pengj-updater = { git = "https://github.com/pengjiaxusz/pengj-updater.git", rev = "ebfbed92023c789fb7eeedf9e9b903766f8e10a3" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "default-tls", "socks"] }
+toml = "0.8"
+url = "2"
 getrandom = "0.4"
 postcard = { version = "1.1", features = ["alloc"] }
 smallvec = "1.15"

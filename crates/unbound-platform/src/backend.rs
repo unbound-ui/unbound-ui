@@ -217,6 +217,91 @@ pub const fn should_emit_capture_lost(releasing_self: bool, new_capture_is_self:
     !releasing_self && !new_capture_is_self
 }
 
+/// Win32 `WM_MOUSEMOVE` `wParam` 中的物理鼠标按键位掩码常量。
+pub const MK_LBUTTON_MASK: usize = 0x0001;
+pub const MK_RBUTTON_MASK: usize = 0x0002;
+pub const MK_MBUTTON_MASK: usize = 0x0010;
+pub const MK_XBUTTON1_MASK: usize = 0x0020;
+pub const MK_XBUTTON2_MASK: usize = 0x0040;
+pub const MK_TRACKED_BUTTONS_MASK: usize = MK_LBUTTON_MASK | MK_RBUTTON_MASK | MK_MBUTTON_MASK;
+
+/// `WM_CANCELMODE` 触发时的捕获释放与事件派发计划。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CancelModePlan {
+    pub release_capture: bool,
+    pub emit_capture_lost: bool,
+}
+
+/// 纯逻辑判定收到 `WM_CANCELMODE` 时是否需要释放原生捕获并派发 `CaptureLost`。
+#[must_use]
+pub const fn resolve_cancel_mode_action(
+    has_capture: bool,
+    mouse_down_inside: bool,
+    pressed_mouse_mask: usize,
+) -> CancelModePlan {
+    CancelModePlan {
+        release_capture: has_capture,
+        emit_capture_lost: has_capture || mouse_down_inside || pressed_mouse_mask != 0,
+    }
+}
+
+/// `WM_MOUSEMOVE` 物理按键位掩码一致性自愈结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MouseMoveHealPlan {
+    pub released_buttons: Vec<crate::window::MouseButton>,
+    pub should_release_capture: bool,
+    pub emit_capture_lost: bool,
+    pub next_pressed_mask: usize,
+    pub next_mouse_down_inside: bool,
+}
+
+/// 纯逻辑校验 `WM_MOUSEMOVE` 的 `wParam` 物理按键位掩码与窗口内部按下/捕获状态是否一致。
+///
+/// 当外部截图工具、UAC 或全局钩子吞掉 `WM_*BUTTONUP` 时，`WM_MOUSEMOVE` 的 `wParam`
+/// 对应按键位已归零但窗口仍记录按下或持有 `SetCapture`；此时立即自愈释放捕获并补发
+/// `CaptureLost` 与缺失的 `MouseInput { Released }`。
+#[must_use]
+pub fn resolve_mouse_move_heal(
+    wparam_raw: usize,
+    has_capture: bool,
+    mouse_down_inside: bool,
+    pressed_mouse_mask: usize,
+) -> MouseMoveHealPlan {
+    let tracked_mask = pressed_mouse_mask
+        | if mouse_down_inside {
+            MK_LBUTTON_MASK
+        } else {
+            0
+        };
+    let physical_tracked = wparam_raw & MK_TRACKED_BUTTONS_MASK;
+    let physical_any = wparam_raw & (MK_TRACKED_BUTTONS_MASK | MK_XBUTTON1_MASK | MK_XBUTTON2_MASK);
+    let stale_mask = tracked_mask & !physical_tracked;
+
+    let mut released_buttons = Vec::new();
+    if (stale_mask & MK_LBUTTON_MASK) != 0 {
+        released_buttons.push(crate::window::MouseButton::Left);
+    }
+    if (stale_mask & MK_RBUTTON_MASK) != 0 {
+        released_buttons.push(crate::window::MouseButton::Right);
+    }
+    if (stale_mask & MK_MBUTTON_MASK) != 0 {
+        released_buttons.push(crate::window::MouseButton::Middle);
+    }
+
+    let should_release_capture = has_capture && physical_any == 0;
+    let emit_capture_lost = should_release_capture || stale_mask != 0;
+    let next_pressed_mask = tracked_mask & physical_tracked;
+    let next_mouse_down_inside = (next_pressed_mask & MK_LBUTTON_MASK) != 0;
+
+    MouseMoveHealPlan {
+        released_buttons,
+        should_release_capture,
+        emit_capture_lost,
+        next_pressed_mask,
+        next_mouse_down_inside,
+    }
+}
+
 /// 纯逻辑判定新建窗口首次显示时是否应使用无激活模式（Win32 `SW_SHOWNOACTIVATE`）。
 ///
 /// 无论是浮窗还是实时拆出的临时 `Standard` 真窗，只要配置 `floating_policy.no_activate == true`，
@@ -637,9 +722,9 @@ mod win32 {
         SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
         SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
         SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-        WM_DROPFILES, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-        WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST,
+        WINDOW_STYLE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
+        WM_DPICHANGED, WM_DROPFILES, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+        WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST,
         WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
         WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
         WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
@@ -1168,6 +1253,7 @@ mod win32 {
         last_system_accent: std::cell::Cell<Option<[u8; 4]>>,
         is_ghost: bool,
         mouse_down_inside: std::cell::Cell<bool>,
+        pressed_mouse_mask: std::cell::Cell<usize>,
         releasing_capture: std::cell::Cell<bool>,
         inbound_drop_reg: std::cell::Cell<Option<crate::drag_bridge::InboundDropRegistration>>,
         inbound_payloads: RefCell<Vec<(crate::drag_bridge::PlatformDragPayload, bool)>>,
@@ -1642,6 +1728,35 @@ mod win32 {
                     let _ = unsafe { TrackMouseEvent(&mut tme) };
                     data.tracking_leave.set(true);
                 }
+                let has_capture = unsafe { GetCapture() } == hwnd;
+                if has_capture || data.mouse_down_inside.get() || data.pressed_mouse_mask.get() != 0
+                {
+                    let heal = resolve_mouse_move_heal(
+                        wparam.0,
+                        has_capture,
+                        data.mouse_down_inside.get(),
+                        data.pressed_mouse_mask.get(),
+                    );
+                    data.pressed_mouse_mask.set(heal.next_pressed_mask);
+                    data.mouse_down_inside.set(heal.next_mouse_down_inside);
+                    if heal.should_release_capture {
+                        data.releasing_capture.set(true);
+                        let _ = unsafe { ReleaseCapture() };
+                        data.releasing_capture.set(false);
+                    }
+                    if heal.emit_capture_lost || !heal.released_buttons.is_empty() {
+                        let mut events = data.events.borrow_mut();
+                        if heal.emit_capture_lost {
+                            events.push(PlatformEvent::CaptureLost);
+                        }
+                        for button in heal.released_buttons {
+                            events.push(PlatformEvent::MouseInput {
+                                state: ButtonState::Released,
+                                button,
+                            });
+                        }
+                    }
+                }
                 let x = (lparam.0 & 0xFFFF) as i16 as f64;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f64;
                 push_coalesced_event(
@@ -1702,8 +1817,29 @@ mod win32 {
                 }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
+            WM_CANCELMODE => {
+                let has_capture = unsafe { GetCapture() } == hwnd;
+                let plan = resolve_cancel_mode_action(
+                    has_capture,
+                    data.mouse_down_inside.get(),
+                    data.pressed_mouse_mask.get(),
+                );
+                data.mouse_down_inside.set(false);
+                data.pressed_mouse_mask.set(0);
+                data.tracking_leave.set(false);
+                if plan.release_capture {
+                    data.releasing_capture.set(true);
+                    let _ = unsafe { ReleaseCapture() };
+                    data.releasing_capture.set(false);
+                }
+                if plan.emit_capture_lost {
+                    data.events.borrow_mut().push(PlatformEvent::CaptureLost);
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
             WM_CAPTURECHANGED => {
                 data.mouse_down_inside.set(false);
+                data.pressed_mouse_mask.set(0);
                 data.tracking_leave.set(false);
                 let new_capture_is_self = lparam.0 == hwnd.0 as isize;
                 if should_emit_capture_lost(data.releasing_capture.get(), new_capture_is_self) {
@@ -1714,6 +1850,8 @@ mod win32 {
             WM_LBUTTONDOWN => {
                 refresh_modifiers(data);
                 data.mouse_down_inside.set(true);
+                data.pressed_mouse_mask
+                    .set(data.pressed_mouse_mask.get() | MK_LBUTTON_MASK);
                 let _ = unsafe { SetCapture(hwnd) };
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Pressed,
@@ -1724,12 +1862,14 @@ mod win32 {
             WM_LBUTTONUP => {
                 refresh_modifiers(data);
                 data.mouse_down_inside.set(false);
+                data.pressed_mouse_mask
+                    .set(data.pressed_mouse_mask.get() & !MK_LBUTTON_MASK);
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Released,
                     button: MouseButton::Left,
                 });
                 // 仅在无其他鼠标键按住时释放捕获，避免多键拖拽提前丢失捕获。
-                const MK_OTHER_BUTTONS: usize = 0x0002 | 0x0010; // MK_RBUTTON | MK_MBUTTON
+                const MK_OTHER_BUTTONS: usize = MK_RBUTTON_MASK | MK_MBUTTON_MASK;
                 if (wparam.0 & MK_OTHER_BUTTONS) == 0 && unsafe { GetCapture() } == hwnd {
                     data.releasing_capture.set(true);
                     let _ = unsafe { ReleaseCapture() };
@@ -1739,6 +1879,8 @@ mod win32 {
             }
             WM_RBUTTONDOWN => {
                 refresh_modifiers(data);
+                data.pressed_mouse_mask
+                    .set(data.pressed_mouse_mask.get() | MK_RBUTTON_MASK);
                 let _ = unsafe { SetCapture(hwnd) };
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Pressed,
@@ -1748,11 +1890,14 @@ mod win32 {
             }
             WM_RBUTTONUP => {
                 refresh_modifiers(data);
+                data.pressed_mouse_mask
+                    .set(data.pressed_mouse_mask.get() & !MK_RBUTTON_MASK);
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Released,
                     button: MouseButton::Right,
                 });
-                if unsafe { GetCapture() } == hwnd {
+                const MK_OTHER_BUTTONS: usize = MK_LBUTTON_MASK | MK_MBUTTON_MASK;
+                if (wparam.0 & MK_OTHER_BUTTONS) == 0 && unsafe { GetCapture() } == hwnd {
                     data.releasing_capture.set(true);
                     let _ = unsafe { ReleaseCapture() };
                     data.releasing_capture.set(false);
@@ -1761,6 +1906,8 @@ mod win32 {
             }
             WM_MBUTTONDOWN => {
                 refresh_modifiers(data);
+                data.pressed_mouse_mask
+                    .set(data.pressed_mouse_mask.get() | MK_MBUTTON_MASK);
                 let _ = unsafe { SetCapture(hwnd) };
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Pressed,
@@ -1770,11 +1917,14 @@ mod win32 {
             }
             WM_MBUTTONUP => {
                 refresh_modifiers(data);
+                data.pressed_mouse_mask
+                    .set(data.pressed_mouse_mask.get() & !MK_MBUTTON_MASK);
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Released,
                     button: MouseButton::Middle,
                 });
-                if unsafe { GetCapture() } == hwnd {
+                const MK_OTHER_BUTTONS: usize = MK_LBUTTON_MASK | MK_RBUTTON_MASK;
+                if (wparam.0 & MK_OTHER_BUTTONS) == 0 && unsafe { GetCapture() } == hwnd {
                     data.releasing_capture.set(true);
                     let _ = unsafe { ReleaseCapture() };
                     data.releasing_capture.set(false);
@@ -2195,6 +2345,7 @@ mod win32 {
             ),
             is_ghost: config.role == crate::floating::WindowRole::Ghost,
             mouse_down_inside: std::cell::Cell::new(false),
+            pressed_mouse_mask: std::cell::Cell::new(0),
             releasing_capture: std::cell::Cell::new(false),
             inbound_drop_reg: std::cell::Cell::new(None),
             inbound_payloads: RefCell::new(Vec::new()),
@@ -2553,6 +2704,7 @@ mod win32 {
             ),
             is_ghost: true,
             mouse_down_inside: std::cell::Cell::new(false),
+            pressed_mouse_mask: std::cell::Cell::new(0),
             releasing_capture: std::cell::Cell::new(false),
             inbound_drop_reg: std::cell::Cell::new(None),
             inbound_payloads: RefCell::new(Vec::new()),
@@ -3694,5 +3846,76 @@ mod style_tests {
             Some(PlatformEvent::ModifiersChanged(cleared))
         );
         assert_eq!(cached, cleared);
+    }
+
+    #[test]
+    fn cancel_mode_action_releases_capture_and_emits_capture_lost_only_when_active() {
+        assert_eq!(
+            resolve_cancel_mode_action(false, false, 0),
+            CancelModePlan {
+                release_capture: false,
+                emit_capture_lost: false,
+            }
+        );
+        assert_eq!(
+            resolve_cancel_mode_action(true, false, 0),
+            CancelModePlan {
+                release_capture: true,
+                emit_capture_lost: true,
+            }
+        );
+        assert_eq!(
+            resolve_cancel_mode_action(false, true, 0),
+            CancelModePlan {
+                release_capture: false,
+                emit_capture_lost: true,
+            }
+        );
+        assert_eq!(
+            resolve_cancel_mode_action(false, false, MK_RBUTTON_MASK),
+            CancelModePlan {
+                release_capture: false,
+                emit_capture_lost: true,
+            }
+        );
+    }
+
+    #[test]
+    fn mouse_move_heal_recovers_swallowed_button_up_and_releases_capture() {
+        // 正常左键拖拽中（wParam 包含 MK_LBUTTON）：不应触发自愈。
+        let active = resolve_mouse_move_heal(MK_LBUTTON_MASK, true, true, MK_LBUTTON_MASK);
+        assert!(active.released_buttons.is_empty());
+        assert!(!active.should_release_capture);
+        assert!(!active.emit_capture_lost);
+        assert_eq!(active.next_pressed_mask, MK_LBUTTON_MASK);
+        assert!(active.next_mouse_down_inside);
+
+        // 外部截图工具/全局钩子吞掉 WM_LBUTTONUP 后，WM_MOUSEMOVE 的 wParam 为 0：
+        // 必须释放捕获、补发 CaptureLost 与 Left Released。
+        let healed = resolve_mouse_move_heal(0, true, true, MK_LBUTTON_MASK);
+        assert_eq!(
+            healed.released_buttons,
+            vec![crate::window::MouseButton::Left]
+        );
+        assert!(healed.should_release_capture);
+        assert!(healed.emit_capture_lost);
+        assert_eq!(healed.next_pressed_mask, 0);
+        assert!(!healed.next_mouse_down_inside);
+
+        // 多键按住时仅右键被吞掉释放，左键仍按住：补发 Right Released 但不释放左键捕获。
+        let partial = resolve_mouse_move_heal(
+            MK_LBUTTON_MASK,
+            true,
+            true,
+            MK_LBUTTON_MASK | MK_RBUTTON_MASK,
+        );
+        assert_eq!(
+            partial.released_buttons,
+            vec![crate::window::MouseButton::Right]
+        );
+        assert!(!partial.should_release_capture);
+        assert!(partial.emit_capture_lost);
+        assert_eq!(partial.next_pressed_mask, MK_LBUTTON_MASK);
+        assert!(partial.next_mouse_down_inside);
     }
 }

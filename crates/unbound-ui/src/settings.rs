@@ -661,6 +661,12 @@ impl SettingsCanvasView {
                     BuiltinSettingsModule::Motion => {
                         y = self.draw_motion_content(canvas, col_x, y, col_w, strings);
                     }
+                    BuiltinSettingsModule::Network => {
+                        y = self.draw_network_content(canvas, col_x, y, col_w, strings);
+                    }
+                    BuiltinSettingsModule::Updates => {
+                        y = self.draw_updates_content(canvas, col_x, y, col_w, strings);
+                    }
                 }
                 y += 12.0;
                 let reset_rect = Rect::new(col_x, y, 132.0, 30.0);
@@ -1558,6 +1564,68 @@ impl SettingsCanvasView {
     }
 
     /// 绘制带标题与自动换行分段按钮组的设置卡片。
+    #[allow(clippy::too_many_arguments)]
+    /// 绘制网络模块摘要内容（完整表单请优先使用 `ViewBuilder::settings_system`）。
+    fn draw_network_content(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        mut y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.network_profile_label,
+            Some("network.profile_mode"),
+            &[
+                (
+                    strings.network_profile_shared,
+                    self.state.network.profile_mode == unbound_app::NetworkProfileMode::Shared,
+                    CanvasAction::Emit(SettingsEvent::NetworkProfileModeChanged(
+                        unbound_app::NetworkProfileMode::Shared,
+                    )),
+                ),
+                (
+                    strings.network_profile_override,
+                    self.state.network.profile_mode == unbound_app::NetworkProfileMode::AppOverride,
+                    CanvasAction::Emit(SettingsEvent::NetworkProfileModeChanged(
+                        unbound_app::NetworkProfileMode::AppOverride,
+                    )),
+                ),
+            ],
+        );
+        y
+    }
+
+    /// 绘制更新模块摘要内容（完整 Hero 与变更日志请优先使用 `ViewBuilder::settings_system`）。
+    fn draw_updates_content(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        mut y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.updates_title,
+            Some("updates.check"),
+            &[(
+                strings.updates_btn_check,
+                false,
+                CanvasAction::Emit(SettingsEvent::UpdateCheckRequested),
+            )],
+        );
+        y
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_option_card(
         &mut self,

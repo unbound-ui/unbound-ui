@@ -20,10 +20,10 @@ use super::{
 };
 
 #[test]
-fn default_registry_mounts_all_five_builtin_modules_and_locales() {
+fn default_registry_mounts_all_seven_builtin_modules_and_locales() {
     let registry = SettingsRegistry::with_default_modules();
     assert!(registry.search_enabled());
-    assert_eq!(registry.modules().len(), 5);
+    assert_eq!(registry.modules().len(), 7);
 
     let ids: Vec<SettingsModuleId> = registry.modules().iter().map(|m| m.id.clone()).collect();
     assert_eq!(
@@ -34,6 +34,8 @@ fn default_registry_mounts_all_five_builtin_modules_and_locales() {
             SettingsModuleId::Builtin(BuiltinSettingsModule::Display),
             SettingsModuleId::Builtin(BuiltinSettingsModule::Language),
             SettingsModuleId::Builtin(BuiltinSettingsModule::Motion),
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Network),
+            SettingsModuleId::Builtin(BuiltinSettingsModule::Updates),
         ]
     );
 
@@ -57,7 +59,7 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
     registry
         .without_module(BuiltinSettingsModule::Motion)
         .without_module("background");
-    assert_eq!(registry.modules().len(), 3);
+    assert_eq!(registry.modules().len(), 5);
     assert!(
         registry
             .find_module(&SettingsModuleId::Builtin(BuiltinSettingsModule::Motion))
@@ -106,7 +108,14 @@ fn registry_supports_trimming_custom_modules_reordering_and_extra_items() {
     let reordered_ids: Vec<&str> = registry.modules().iter().map(|m| m.id.id_str()).collect();
     assert_eq!(
         reordered_ids,
-        vec!["language", "shortcuts", "appearance", "display"]
+        vec![
+            "language",
+            "shortcuts",
+            "appearance",
+            "display",
+            "network",
+            "updates"
+        ]
     );
 
     // 向内置模块注入额外设置行插槽并纳入全局搜索。
@@ -338,6 +347,8 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
             reduced_motion: ReducedMotionMode::AlwaysOn,
             smooth_scrolling: false,
         },
+        network: super::NetworkSettingsState::default(),
+        updates: super::UpdateSettingsState::default(),
     };
 
     let json = match serde_json::to_string(&state) {
@@ -534,4 +545,250 @@ fn settings_expander_anim_state_interpolates_and_respects_reduced_motion() {
     let snapped = anim.step(0.016, unbound_anim::MotionPolicy::new(true, 1.0));
     assert!(snapped);
     assert_eq!(anim.progress, 0.0);
+}
+
+#[test]
+fn network_and_updates_modules_state_reduction_search_and_trimming() {
+    use super::{
+        MirrorProbeStatus, MirrorRewriteMode, MirrorRuleView, NetworkProfileMode, ProxyMode,
+        ProxyProtocol, UpdateChannel, UpdateDeltaSummary, UpdatePhaseState,
+    };
+
+    // 1. 搜索命中 Network 与 Updates 双语设置项，并支持 without_module 零开销裁剪。
+    let mut registry = SettingsRegistry::with_default_modules();
+    let proxy_hits = SettingsSearchIndex::search(&registry, "代理", Locale::ZhCn, 5);
+    assert!(!proxy_hits.is_empty());
+    assert_eq!(proxy_hits[0].item_id, "network.proxy");
+
+    let mirror_hits = SettingsSearchIndex::search(&registry, "mirror", Locale::EnUs, 5);
+    assert!(!mirror_hits.is_empty());
+    assert_eq!(mirror_hits[0].item_id, "network.mirrors");
+
+    let update_hits = SettingsSearchIndex::search(&registry, "检查更新", Locale::ZhCn, 5);
+    assert!(!update_hits.is_empty());
+    assert_eq!(update_hits[0].item_id, "updates.check");
+
+    registry
+        .without_module(BuiltinSettingsModule::Network)
+        .without_module(BuiltinSettingsModule::Updates);
+    assert!(SettingsSearchIndex::search(&registry, "mirror", Locale::EnUs, 5).is_empty());
+    assert!(SettingsSearchIndex::search(&registry, "检查更新", Locale::ZhCn, 5).is_empty());
+
+    // 2. Network 默认零硬编码镜像规则、草稿脏态归约、超时夹紧与延迟排序。
+    let mut state = SettingsState::default();
+    assert!(state.network.mirror_rules.is_empty());
+    assert!(!state.network.is_dirty);
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::NetworkProfileModeChanged(NetworkProfileMode::AppOverride),
+    );
+    assert_eq!(state.network.profile_mode, NetworkProfileMode::AppOverride);
+    assert!(state.network.is_dirty);
+
+    let mut draft = state.network.clone();
+    draft.proxy.mode = ProxyMode::Manual;
+    draft.proxy.protocol = ProxyProtocol::Socks5;
+    draft.proxy.timeout_secs = 999; // 超出上限，归约时应夹紧至 300。
+    draft.add_common_source_skeleton("Rule A", vec!["example.org".to_owned()]);
+    draft.add_common_source_skeleton("Rule B", vec!["example.org".to_owned()]);
+    assert!(draft.mirror_rules[0].target.is_empty());
+    draft.mirror_rules[0].target = "https://mirror-a.example".to_owned();
+    draft.mirror_rules[0].probe_status = MirrorProbeStatus::Reachable { latency_ms: 420 };
+    draft.mirror_rules[1].mode = MirrorRewriteMode::HostReplace;
+    draft.mirror_rules[1].target = "mirror-b.example".to_owned();
+    draft.mirror_rules[1].probe_status = MirrorProbeStatus::Reachable { latency_ms: 95 };
+
+    // 预览改写完整保留 path 与 query。
+    assert_eq!(
+        draft.mirror_rules[0].preview_rewrite("https://example.org/a/b.zip?sig=1"),
+        Some("https://mirror-a.example/https://example.org/a/b.zip?sig=1".to_owned())
+    );
+    assert_eq!(
+        draft.mirror_rules[1].preview_rewrite("https://example.org/a/b.zip?sig=1"),
+        Some("https://mirror-b.example/a/b.zip?sig=1".to_owned())
+    );
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::NetworkSettingsDraftChanged(draft),
+    );
+    assert_eq!(state.network.proxy.timeout_secs, 300);
+
+    apply_event(&mut state, &SettingsEvent::MirrorRulesSortedByLatency);
+    assert_eq!(state.network.mirror_rules[0].name, "Rule B");
+    assert_eq!(state.network.mirror_rules[0].priority, 10);
+    assert_eq!(state.network.mirror_rules[1].name, "Rule A");
+    assert_eq!(state.network.mirror_rules[1].priority, 20);
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::MirrorRuleReordered { from: 1, to: 0 },
+    );
+    assert_eq!(state.network.mirror_rules[0].name, "Rule A");
+
+    // 3. Updates 状态机忙碌防重入、增量节省计算与偏好归约。
+    assert!(!UpdatePhaseState::Idle.is_busy());
+    assert!(UpdatePhaseState::Checking.is_busy());
+    assert!(
+        UpdatePhaseState::Verifying {
+            target_version: "1.2.0".to_owned()
+        }
+        .is_busy()
+    );
+    assert!(
+        !UpdatePhaseState::ReadyToRestart {
+            target_version: "1.2.0".to_owned(),
+            requires_elevation: false
+        }
+        .is_busy()
+    );
+
+    let delta = UpdateDeltaSummary {
+        download_bytes: 12_000_000,
+        full_package_bytes: 60_000_000,
+        skipped_components: 14,
+        is_incremental: true,
+    };
+    assert_eq!(delta.saved_bytes(), 48_000_000);
+    assert_eq!(delta.saved_percent(), 80);
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::UpdateSettingsChanged {
+            channel: UpdateChannel::Beta,
+            auto_check: false,
+            apply_on_exit: false,
+        },
+    );
+    assert_eq!(state.updates.channel, UpdateChannel::Beta);
+    assert!(!state.updates.auto_check);
+    assert!(!state.updates.apply_on_exit);
+
+    assert!(!state.updates.release_notes_expanded);
+    apply_event(&mut state, &SettingsEvent::UpdateReleaseNotesToggled(true));
+    assert!(state.updates.release_notes_expanded);
+
+    // 单模块重置只影响目标模块。
+    state.network.mirror_rules.push(MirrorRuleView {
+        name: "temp".to_owned(),
+        ..Default::default()
+    });
+    apply_event(
+        &mut state,
+        &SettingsEvent::ResetRequested(Some(BuiltinSettingsModule::Network)),
+    );
+    assert!(state.network.mirror_rules.is_empty());
+    assert_eq!(state.updates.channel, UpdateChannel::Beta);
+}
+
+#[test]
+fn release_notes_sanitizer_strips_handles_pr_links_changelog_and_html() {
+    use super::{
+        ReleaseNotesGroup, sanitize_release_notes_groups, sanitize_release_notes_markdown,
+    };
+
+    let raw_md = "\
+## New Features
+- Improved startup speed by @alice in https://github.com/internal-org/private-repo/pull/456 (#456)
+- Added keyboard shortcuts <script>alert(1)</script> ![tracker](https://evil.example/pixel.png)
+- See [unsafe](javascript:alert(1)) and [docs](https://docs.example.org/guide)
+
+### Bug Fixes
+- Fixed crash @bob (#789)
+- **Full Changelog**: https://github.com/internal-org/private-repo/compare/v1.0.0...v1.1.0
+";
+
+    let groups = sanitize_release_notes_markdown(raw_md, Some("public-org/public-app"));
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].heading, "New Features");
+    assert_eq!(groups[0].items.len(), 3);
+    assert_eq!(groups[0].items[0], "Improved startup speed");
+    assert!(!groups[0].items[0].contains("@alice"));
+    assert!(!groups[0].items[0].contains("pull/456"));
+    assert!(!groups[0].items[0].contains("#456"));
+
+    assert_eq!(groups[0].items[1], "Added keyboard shortcuts alert(1)");
+    assert!(!groups[0].items[1].contains("<script>"));
+    assert!(!groups[0].items[1].contains("evil.example"));
+
+    assert_eq!(groups[0].items[2], "See unsafe and docs");
+    assert!(!groups[0].items[2].contains("javascript:"));
+
+    assert_eq!(groups[1].heading, "Bug Fixes");
+    assert_eq!(groups[1].items, vec!["Fixed crash".to_owned()]);
+
+    // 全部行都被过滤时返回空集合（供渲染层回退默认说明文案）。
+    let only_noise = vec![ReleaseNotesGroup {
+        heading: "Misc".to_owned(),
+        items: vec![
+            "**Full Changelog**: https://github.com/org/repo/compare/v1...v2".to_owned(),
+            "![img](https://example.org/a.png)".to_owned(),
+            "by @someone (#12)".to_owned(),
+        ],
+    }];
+    assert!(sanitize_release_notes_groups(&only_noise, None).is_empty());
+}
+
+#[test]
+fn settings_action_decoder_decodes_network_and_updates_controls() {
+    use super::view::{
+        SETTINGS_EXPANDER_RELEASE_NOTES_KEY, SETTINGS_SELECT_NETWORK_PROFILE_KEY,
+        SETTINGS_SELECT_PROXY_MODE_KEY, SETTINGS_SELECT_UPDATE_CHANNEL_KEY, SettingsActionDecoder,
+    };
+    use super::{NetworkProfileMode, ProxyMode, UpdateChannel};
+    use crate::settings::select_option_key;
+
+    let state = SettingsState::default();
+    let mut view_state = SettingsViewState::default();
+    let registry = SettingsRegistry::with_default_modules();
+
+    let ev_prof = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_NETWORK_PROFILE_KEY, 1),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(
+        ev_prof,
+        Some(SettingsEvent::NetworkProfileModeChanged(
+            NetworkProfileMode::AppOverride
+        ))
+    );
+
+    let ev_proxy = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_PROXY_MODE_KEY, 2),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert!(matches!(
+        ev_proxy,
+        Some(SettingsEvent::NetworkSettingsDraftChanged(ref net)) if net.proxy.mode == ProxyMode::Direct && net.is_dirty
+    ));
+
+    let ev_chan = SettingsActionDecoder::decode(
+        select_option_key(SETTINGS_SELECT_UPDATE_CHANNEL_KEY, 1),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert!(matches!(
+        ev_chan,
+        Some(SettingsEvent::UpdateSettingsChanged {
+            channel: UpdateChannel::Beta,
+            ..
+        })
+    ));
+
+    let ev_notes = SettingsActionDecoder::decode(
+        SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    assert_eq!(
+        ev_notes,
+        Some(SettingsEvent::UpdateReleaseNotesToggled(true))
+    );
 }

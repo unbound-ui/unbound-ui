@@ -73,7 +73,7 @@ impl Application for GestureProbeApp {
                 state.transient_preview_active = false;
                 DirtyFlags::PAINT
             }
-            AppEvent::DragStart { node, pos } => {
+            AppEvent::DragStart { node, pos, .. } => {
                 state.drag_starts.push((node, pos));
                 state.transient_preview_active = true;
                 DirtyFlags::PAINT
