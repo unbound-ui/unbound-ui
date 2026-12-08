@@ -2913,10 +2913,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     self.frame_dropped = true;
                     if is_device_lost(&error) {
                         let _ = self.finish_deferred_reveal(state, window, true);
-                        return self.recover_gpu_or_trip_breaker(
-                            window,
-                            "atlas_upload_batch: DeviceLost",
-                        );
+                        return self
+                            .recover_gpu_or_trip_breaker(window, "atlas_upload_batch: DeviceLost");
                     }
                     // 非 DeviceLost 的图集上传失败后清空图集缓存并请求全量重建，避免静默丢失排空的字形/图标。
                     self.runtime.clear_icon_atlas();
@@ -3674,10 +3672,7 @@ mod tests {
             let sys_accent = ctx.resolved_system_accent();
             (
                 crate::theme_driver::make_theme_snapshot_key(
-                    ctx.theme,
-                    ctx.preset,
-                    ctx.accent,
-                    sys_accent,
+                    ctx.theme, ctx.preset, ctx.accent, sys_accent,
                 ),
                 sys_accent,
                 ctx.theme_transition,
@@ -3696,10 +3691,12 @@ mod tests {
                 .lut_updated
         );
 
-        let _ext = runner
-            .runtime_mut()
-            .asset_hub_mut()
-            .upload_external_rgba8(2, 2, true, vec![0xFFu8; 16]);
+        let _ext = runner.runtime_mut().asset_hub_mut().upload_external_rgba8(
+            2,
+            2,
+            true,
+            vec![0xFFu8; 16],
+        );
         let _ = runner.runtime_mut().step_logic_frame(0.0);
 
         runner.invalidate_gpu_state_for_device_lost();
