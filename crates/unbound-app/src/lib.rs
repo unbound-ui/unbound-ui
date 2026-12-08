@@ -30,7 +30,7 @@ use crossbeam_channel::{Receiver, Sender};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yAction, A11yNode, SemanticIntent};
 pub use unbound_a11y::{SemanticRegion, SemanticRegionSpace};
-use unbound_abi::{Dim, NodeFlags, PORTAL_Z_BASE, RawNodeDesc};
+use unbound_abi::{Dim, NodeFlags, PORTAL_Z_BASE, RawNodeDesc, ZBand};
 use unbound_gpu::atlas::AtlasUpload;
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags,
@@ -237,15 +237,25 @@ pub use settings::{
 pub use settings_system::{
     AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule,
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB,
-    DEFAULT_LOCALE_TAG, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH,
-    DisplaySettings, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
-    NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SETTINGS_ACCENT_HEX_INPUT_KEY,
-    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SettingsActionDecoder, SettingsEvent,
-    SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
-    SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
-    SettingsViewConfig, SettingsViewState, apply_event, apply_settings_to_context,
-    decode_action_key, encode_action_key, format_hex_rgb, parse_hex_rgb,
-    render_builtin_module_cards, render_settings_view,
+    DEFAULT_LOCALE_TAG, DEFAULT_NETWORK_TIMEOUT_SECS, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
+    DEFAULT_SETTINGS_SIDEBAR_WIDTH, DisplaySettings, LanguageSettings, LocaleOption,
+    MAX_NETWORK_TIMEOUT_SECS, MAX_RECENT_ACCENT_COLORS, MIN_NETWORK_TIMEOUT_SECS,
+    MirrorProbeStatus, MirrorRewriteMode, MirrorRuleView, NAV_SCROLL_PERSIST_KEY,
+    NETWORK_TIMEOUT_PRESETS, NetworkProfileMode, NetworkSettingsState, NoopSettingsHooks,
+    ProxyMode, ProxyProtocol, ProxySettingsView, ReleaseNotesGroup, SETTINGS_ACCENT_HEX_INPUT_KEY,
+    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+    SETTINGS_PROXY_BYPASS_INPUT_KEY, SETTINGS_PROXY_HOST_INPUT_KEY, SETTINGS_PROXY_PORT_INPUT_KEY,
+    SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_NETWORK_PROFILE_KEY,
+    SETTINGS_SELECT_NETWORK_TIMEOUT_KEY, SETTINGS_SELECT_PROXY_MODE_KEY,
+    SETTINGS_SELECT_PROXY_PROTOCOL_KEY, SETTINGS_SELECT_UPDATE_CHANNEL_KEY, SettingsActionDecoder,
+    SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor,
+    SettingsModuleId, SettingsRegistry, SettingsRenderHooks, SettingsSearchHit,
+    SettingsSearchIndex, SettingsState, SettingsStrings, SettingsViewConfig, SettingsViewState,
+    UpdateChannel, UpdateDeltaSummary, UpdateInstallCapability, UpdatePhaseState,
+    UpdateSettingsState, apply_event, apply_settings_to_context, decode_action_key,
+    encode_action_key, format_hex_rgb, parse_hex_rgb, render_builtin_module_cards,
+    render_builtin_module_cards_with_hooks, render_settings_view, sanitize_release_notes_groups,
+    sanitize_release_notes_line, sanitize_release_notes_markdown,
 };
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use telemetry::{
@@ -6772,10 +6782,56 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式任务进度悬浮坞快捷方式。
+    /// 声明式后台任务进度悬浮浮卡（挂载至 `ZBand::WindowOverlay` 右下角独立定位，不占用流式布局）。
     #[track_caller]
-    pub fn task_hud(&mut self, key: u64, desc: unbound_widgets::TaskHudDesc) -> NodeId {
-        self.add(key, desc)
+    pub fn task_hud(&mut self, key: u64, mut desc: unbound_widgets::TaskHudDesc) -> NodeId {
+        if desc.tasks.is_empty() && desc.total_task_count == 0 {
+            return self.world.root();
+        }
+        let viewport = self.viewport_rect();
+        let floating_rect = desc.resolved_floating_rect(viewport);
+        if floating_rect.width() <= 0.0 || floating_rect.height() <= 0.0 {
+            return self.world.root();
+        }
+        let overlay_z = ZBand::WINDOW_OVERLAY_BASE;
+        desc.rect = floating_rect;
+        desc.z = overlay_z;
+
+        // 脱离当前流式父节点，直接以绝对定位 portal_root 挂载到根节点 `ZBand::WindowOverlay`，
+        // 不设遮罩 scrim、不注册 light-dismiss，外部区域完全透传指针与滚轮事件。
+        let parent_saved = core::mem::replace(&mut self.parent, self.world.root());
+        let z_saved = core::mem::replace(&mut self.z_base, overlay_z);
+        let depth_saved = self.depth;
+        self.depth = self.depth.saturating_add(1);
+
+        let container_key = key.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(0x7A5C);
+        let container_desc = RawNodeDesc::container()
+            .column()
+            .absolute()
+            .bounds(
+                floating_rect.origin.x,
+                floating_rect.origin.y,
+                floating_rect.width(),
+                floating_rect.height(),
+            )
+            .z_index(i32::from(overlay_z))
+            .portal_root();
+        let (_, overlay_node) = self.reconcile_node(
+            container_key,
+            container_desc,
+            core::panic::Location::caller(),
+        );
+        self.world.set_debug_meta_if_absent(
+            overlay_node,
+            NodeDebugMeta::new("TaskHudOverlay").with_role_name("Status"),
+        );
+        self.parent = overlay_node;
+        let hud_node = self.add(key, desc);
+
+        self.depth = depth_saved;
+        self.z_base = z_saved;
+        self.parent = parent_saved;
+        hud_node
     }
 
     /// 声明式独立性能监测器快捷方式（ADR-0071）。
@@ -7446,6 +7502,7 @@ impl<'a> ViewBuilder<'a> {
 
         let idx = u16::try_from(stack_idx).unwrap_or(40).min(40);
         match kind {
+            unbound_widgets::overlay::OverlayKind::WindowOverlay => ZBand::WINDOW_OVERLAY_BASE,
             unbound_widgets::overlay::OverlayKind::Tooltip => ZBand::TOP_MOST_BASE
                 .saturating_add(idx.saturating_mul(ZBand::TOP_MOST_STRIDE))
                 .min(TOPMOST_SUBBAND_MAX),

@@ -2,8 +2,7 @@
 //!
 //! 严格遵循 ADR-0062 状态持久化红线：
 //! - 所有 [`ScrollableArea`] 均显式声明 `ScrollPersistence::Persist(PersistKey)`；
-//! - 所有文件选择操作仅发射事件（[`SettingsEvent::BrowsePictureRequested`] /
-//!   [`SettingsEvent::BrowseSlideshowFolderRequested`]），框架核心零磁盘 I/O 与零阻塞对话框。
+//! - 所有文件选择、网络探针与更新下载/重启操作仅发射意图事件，框架核心零磁盘 I/O 与零阻塞对话框。
 
 use std::collections::BTreeSet;
 
@@ -17,7 +16,10 @@ use crate::const_fnv1a_hash;
 
 use super::module::{BuiltinSettingsModule, SettingsModuleId};
 use super::search::SettingsSearchHit;
-use super::state::{AccentMode, BackdropPreferenceKind, SettingsState};
+use super::state::{
+    AccentMode, BackdropPreferenceKind, NetworkProfileMode, NetworkSettingsState, SettingsState,
+    UpdateChannel,
+};
 
 /// 侧边导航栏滚动区的稳定持久化语义键（ADR-0062）。
 pub const NAV_SCROLL_PERSIST_KEY: &str = "settings_system.nav_scroll";
@@ -36,8 +38,9 @@ pub const DEFAULT_EXPANDED_SECTIONS: [&str; 5] = [
 
 /// 设置系统对外发射的强类型事件流。
 ///
-/// 宿主应用可在接收到事件后直接调用 [`apply_event`] 更新本地 [`SettingsState`]，
-/// 并同步驱动 `AppContext`、执行防抖持久化或弹出系统文件选择对话框。
+/// 严格区分两类变体：
+/// 1. **纯内存状态归约变体**：宿主可直接调用 [`apply_event`] 确定性更新 [`SettingsState`]；
+/// 2. **异步操作意图变体**：`apply_event` 中为空操作，由宿主或 Layer 2 更新/网络协调器异步承接。
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingsEvent {
     /// 切换主题模式（跟随系统 / 浅色 / 深色 / 高对比度）。
@@ -64,6 +67,65 @@ pub enum SettingsEvent {
     LocaleChanged(String),
     /// 变更动效速度、减弱动态效果与平滑滚动配置。
     MotionChanged(MotionSettings),
+
+    // ── 更新模块：纯内存归约变体 ──
+    /// 变更更新偏好配置（发布通道、自动检查开关、退出时自动应用）。
+    UpdateSettingsChanged {
+        /// 目标发布通道。
+        channel: UpdateChannel,
+        /// 是否自动检查更新。
+        auto_check: bool,
+        /// 暂存就绪后是否在退出时自动交接更新。
+        apply_on_exit: bool,
+    },
+    /// 切换变更日志折叠卡展开态。
+    UpdateReleaseNotesToggled(bool),
+
+    // ── 更新模块：异步操作意图变体 ──
+    /// 请求检查新版本更新。
+    UpdateCheckRequested,
+    /// 请求下载并暂存当前可用更新。
+    UpdateDownloadRequested,
+    /// 请求取消当前在途更新检查或下载任务。
+    UpdateCancelRequested,
+    /// 请求立即重启并交接外部更新器应用已暂存更新。
+    UpdateRestartNowRequested,
+
+    // ── 网络模块：纯内存归约变体 ──
+    /// 切换网络档案来源模式（共享档案 / 本应用独立覆盖）。
+    NetworkProfileModeChanged(NetworkProfileMode),
+    /// 更新网络设置表单草稿（进入脏状态，等待用户保存生效）。
+    NetworkSettingsDraftChanged(NetworkSettingsState),
+    /// 调整 URL 镜像重写规则优先级顺序。
+    MirrorRuleReordered {
+        /// 原索引。
+        from: usize,
+        /// 目标索引。
+        to: usize,
+    },
+    /// 按最近一次测速延迟升序自动重排镜像规则。
+    MirrorRulesSortedByLatency,
+
+    // ── 网络模块：异步操作意图变体 ──
+    /// 请求保存当前网络配置草稿并热重载生效。
+    NetworkSaveRequested,
+    /// 请求放弃未保存的网络草稿并回退至已持久化快照。
+    NetworkDiscardDraftRequested,
+    /// 请求重新探测操作系统代理配置。
+    NetworkDetectSystemProxyRequested,
+    /// 请求使用当前配置快照执行网络连通性自检。
+    NetworkTestConnectivityRequested,
+    /// 请求手动探针测速全部已启用镜像规则。
+    NetworkProbeMirrorsRequested,
+    /// 请求手动探针测速指定 ID 的单条镜像规则。
+    NetworkProbeSingleMirrorRequested(String),
+    /// 请求导入外部网络档案（`.toml` / `.json`）。
+    NetworkImportProfileRequested,
+    /// 请求导出当前网络档案（默认剥离代理密码）。
+    NetworkExportProfileRequested,
+    /// 请求从用户自填 URL 导入镜像规则集。
+    NetworkImportRulesFromUrlRequested(String),
+
     /// 导航切换至指定模块与可选子页面。
     ModuleNavigated {
         /// 目标模块标识。
@@ -92,6 +154,12 @@ pub struct SettingsViewState {
     pub expanded_sections: BTreeSet<String>,
     /// 自定义强调色十六进制输入框缓冲文本。
     pub hex_input: String,
+    /// 手动代理主机输入框缓冲文本。
+    pub proxy_host_input: String,
+    /// 手动代理端口输入框缓冲文本。
+    pub proxy_port_input: String,
+    /// 代理绕过列表输入框缓冲文本（逗号分隔）。
+    pub proxy_bypass_input: String,
     /// 左侧模块导航列表滚动区（显式声明 ADR-0062 持久化键）。
     pub nav_scroll: ScrollableArea,
     /// 右侧设置内容面板滚动区（显式声明 ADR-0062 持久化键）。
@@ -124,6 +192,9 @@ impl Default for SettingsViewState {
             highlighted_item_id: None,
             expanded_sections,
             hex_input: String::new(),
+            proxy_host_input: String::new(),
+            proxy_port_input: String::new(),
+            proxy_bypass_input: String::new(),
             nav_scroll,
             content_scroll,
         }
@@ -226,6 +297,19 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         }
         SettingsEvent::BrowsePictureRequested
         | SettingsEvent::BrowseSlideshowFolderRequested
+        | SettingsEvent::UpdateCheckRequested
+        | SettingsEvent::UpdateDownloadRequested
+        | SettingsEvent::UpdateCancelRequested
+        | SettingsEvent::UpdateRestartNowRequested
+        | SettingsEvent::NetworkSaveRequested
+        | SettingsEvent::NetworkDiscardDraftRequested
+        | SettingsEvent::NetworkDetectSystemProxyRequested
+        | SettingsEvent::NetworkTestConnectivityRequested
+        | SettingsEvent::NetworkProbeMirrorsRequested
+        | SettingsEvent::NetworkProbeSingleMirrorRequested(_)
+        | SettingsEvent::NetworkImportProfileRequested
+        | SettingsEvent::NetworkExportProfileRequested
+        | SettingsEvent::NetworkImportRulesFromUrlRequested(_)
         | SettingsEvent::ModuleNavigated { .. } => {}
         SettingsEvent::UiScaleChanged(scale) => {
             state.display.ui_scale = if scale.is_finite() {
@@ -245,6 +329,35 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         }
         SettingsEvent::MotionChanged(motion) => {
             state.motion = motion.clone();
+        }
+        SettingsEvent::UpdateSettingsChanged {
+            channel,
+            auto_check,
+            apply_on_exit,
+        } => {
+            state.updates.channel = channel.clone();
+            state.updates.auto_check = *auto_check;
+            state.updates.apply_on_exit = *apply_on_exit;
+        }
+        SettingsEvent::UpdateReleaseNotesToggled(expanded) => {
+            state.updates.release_notes_expanded = *expanded;
+        }
+        SettingsEvent::NetworkProfileModeChanged(mode) => {
+            state.network.profile_mode = *mode;
+            state.network.is_dirty = true;
+        }
+        SettingsEvent::NetworkSettingsDraftChanged(draft) => {
+            state.network = draft.clone();
+            state.network.proxy.timeout_secs = state.network.proxy.clamped_timeout_secs();
+            state.network.is_dirty = true;
+        }
+        SettingsEvent::MirrorRuleReordered { from, to } => {
+            state.network.reorder_mirror_rule(*from, *to);
+            state.network.is_dirty = true;
+        }
+        SettingsEvent::MirrorRulesSortedByLatency => {
+            state.network.sort_mirrors_by_latency();
+            state.network.is_dirty = true;
         }
         SettingsEvent::ResetRequested(None) => {
             state.reset_defaults();

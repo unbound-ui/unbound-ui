@@ -109,3 +109,6 @@ pub use unbound_widgets::{
     ForcedPseudoStates, PseudoStateKind,
 };
 pub use unbound_world::NodeDebugMeta;
+
+#[cfg(feature = "updater")]
+pub use unbound_updater;
