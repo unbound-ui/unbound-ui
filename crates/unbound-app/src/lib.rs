@@ -168,9 +168,9 @@ pub use canvas_camera::{
     ROTATE_STEP_DEG, RotationSnapResult, SyncAngleTransition, SyncViewportTransition,
     TransitionCoordMode, VIEWPORT_TRANSITION_DURATION_SECS, ViewportCamera2D,
     apply_ortho_view_inverse, apply_ortho_view_matrix, compute_dynamic_min_zoom,
-    compute_rotated_fit_zoom, compute_rotation_snap, format_zoom_percent,
-    format_zoom_percent_value, is_right_angle_multiple, normalize_angle_360, rotated_bounding_size,
-    shortest_angle_delta_deg,
+    compute_rotated_fit_zoom, compute_rotation_snap, compute_step_snap_rotation,
+    format_zoom_percent, format_zoom_percent_value, is_right_angle_multiple, normalize_angle_360,
+    rotated_bounding_size, shortest_angle_delta_deg,
 };
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
 #[cfg(feature = "control-plane")]
