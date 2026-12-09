@@ -1982,67 +1982,89 @@ fn execute_devtools_subcommand(
     Ok(())
 }
 
-fn execute_console_subcommand(
-    endpoint: &Endpoint,
-    opts: &GlobalOpts,
-    args: &[String],
-) -> Result<(), CtlCallError> {
-    let mut clear = false;
-    let mut since: Option<String> = None;
-    let mut limit: Option<String> = None;
-    let mut level: Option<String> = None;
-    let mut source: Option<String> = None;
-    let mut search: Option<String> = None;
+/// 解析后的 `ctl console` 子命令参数。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConsoleCtlArgs {
+    /// 是否执行清空操作（`--clear`）。
+    pub clear: bool,
+    /// 可选起始序列号（`--since`）。
+    pub since: Option<String>,
+    /// 可选最大返回条数（`--limit`）。
+    pub limit: Option<String>,
+    /// 可选最低日志级别（`--level`）。
+    pub level: Option<String>,
+    /// 可选来源通道过滤（`--source`）。
+    pub source: Option<String>,
+    /// 可选子串检索关键字（`--search`）。
+    pub search: Option<String>,
+}
 
+/// 解析 `ctl console` 子命令参数列表。
+pub fn parse_console_args(args: &[String]) -> Result<ConsoleCtlArgs, String> {
+    let mut parsed = ConsoleCtlArgs::default();
     let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].as_str() {
             "--clear" => {
-                clear = true;
+                parsed.clear = true;
                 idx += 1;
             }
             "--since" => {
                 let raw = args
                     .get(idx + 1)
                     .ok_or_else(|| "missing value after `--since`".to_owned())?;
-                since = Some(raw.clone());
+                parsed.since = Some(raw.clone());
                 idx += 2;
             }
             "--limit" => {
                 let raw = args
                     .get(idx + 1)
                     .ok_or_else(|| "missing value after `--limit`".to_owned())?;
-                limit = Some(raw.clone());
+                parsed.limit = Some(raw.clone());
                 idx += 2;
             }
             "--level" => {
                 let raw = args
                     .get(idx + 1)
                     .ok_or_else(|| "missing value after `--level`".to_owned())?;
-                level = Some(raw.clone());
+                parsed.level = Some(raw.clone());
                 idx += 2;
             }
             "--source" => {
                 let raw = args
                     .get(idx + 1)
                     .ok_or_else(|| "missing value after `--source`".to_owned())?;
-                source = Some(raw.clone());
+                parsed.source = Some(raw.clone());
                 idx += 2;
             }
             "--search" => {
                 let raw = args
                     .get(idx + 1)
                     .ok_or_else(|| "missing value after `--search`".to_owned())?;
-                search = Some(raw.clone());
+                parsed.search = Some(raw.clone());
                 idx += 2;
             }
             other => {
-                return Err(CtlCallError::from(format!(
-                    "unknown `ctl console` flag `{other}`"
-                )));
+                return Err(format!("unknown `ctl console` flag `{other}`"));
             }
         }
     }
+    Ok(parsed)
+}
+
+fn execute_console_subcommand(
+    endpoint: &Endpoint,
+    opts: &GlobalOpts,
+    args: &[String],
+) -> Result<(), CtlCallError> {
+    let ConsoleCtlArgs {
+        clear,
+        since,
+        limit,
+        level,
+        source,
+        search,
+    } = parse_console_args(args).map_err(CtlCallError::from)?;
 
     if clear {
         let val = http_call(endpoint, "POST", "/console/clear", Some(&json!({})))?;
@@ -2109,7 +2131,8 @@ fn percent_encode_query(raw: &str) -> String {
     out
 }
 
-fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateRequest, String> {
+/// 解析 `ctl devtools` 面板导航子命令参数列表。
+pub fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateRequest, String> {
     let mut req = DevToolsNavigateRequest::default();
     let mut idx = 0;
     while idx < args.len() {
