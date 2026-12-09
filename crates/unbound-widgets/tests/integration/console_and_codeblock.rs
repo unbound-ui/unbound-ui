@@ -524,7 +524,7 @@ fn devtools_console_emit_5k_entries_virtualization_and_unread_badges() {
         })
         .collect();
 
-    let snapshot = DevToolsSnapshot {
+    let mut snapshot = DevToolsSnapshot {
         viewport: Vec2::new(1280.0, 800.0),
         console_entries: entries,
         console_stats: DevToolsConsoleStats {

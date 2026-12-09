@@ -36,6 +36,12 @@ pub const DEFAULT_WAKE_COALESCE_MS: u64 = 16;
 pub type ConsoleEntry = DevToolsConsoleEntry;
 
 /// 进程级控制台捕获安装配置（严格按需启用，遵守 ADR-0068）。
+/// 控制台日志条目回调类型别名。
+pub type ConsoleEntryCallback = Arc<dyn Fn(&DevToolsConsoleEntry) + Send + Sync>;
+
+/// 锁外延迟派发的回调条目元组。
+type PendingEntryCallback = (ConsoleEntryCallback, Arc<DevToolsConsoleEntry>);
+
 #[derive(Clone)]
 pub struct ConsoleCaptureConfig {
     /// 环形缓冲最大保留条目数（默认 `10_000`）。
@@ -57,7 +63,7 @@ pub struct ConsoleCaptureConfig {
     /// 内置 `tracing` 订阅器最大过滤级别（默认 `tracing::Level::DEBUG`）。
     pub tracing_level: tracing::Level,
     /// 可选同步监听回调（供宿主自行决定是否写入外部诊断文件，框架自身零磁盘 I/O）。
-    pub on_entry: Option<Arc<dyn Fn(&DevToolsConsoleEntry) + Send + Sync>>,
+    pub on_entry: Option<ConsoleEntryCallback>,
 }
 
 impl fmt::Debug for ConsoleCaptureConfig {
@@ -130,7 +136,7 @@ struct ConsoleRingBuffer {
     active_cr_seq: [Option<u64>; 4],
     /// `stdout` 与 `stderr` 的行拼帧缓冲。
     stdio_accum: [LineAccumulator; 2],
-    on_entry: Option<Arc<dyn Fn(&DevToolsConsoleEntry) + Send + Sync>>,
+    on_entry: Option<ConsoleEntryCallback>,
 }
 
 impl ConsoleRingBuffer {
@@ -180,6 +186,7 @@ impl ConsoleRingBuffer {
     }
 
     /// 推入或原位 `\r` 覆写一条日志记录，返回本次分配的 `seq` 与可选回调。
+    #[expect(clippy::too_many_arguments, reason = "internal ring push helper")]
     fn push_internal(
         &mut self,
         timestamp_ms: u64,
@@ -189,13 +196,7 @@ impl ConsoleRingBuffer {
         raw_text: String,
         replace_last_for_stream: bool,
         finalize_line: bool,
-    ) -> (
-        u64,
-        Option<(
-            Arc<dyn Fn(&DevToolsConsoleEntry) + Send + Sync>,
-            Arc<DevToolsConsoleEntry>,
-        )>,
-    ) {
+    ) -> (u64, Option<PendingEntryCallback>) {
         // 单行超长截断保护（防止单条巨型转储清空整个环形缓冲）。
         let single_line_limit = self.single_line_limit();
         let safe_raw = truncate_utf8_with_suffix(raw_text, single_line_limit);
@@ -429,10 +430,7 @@ impl ConsoleLogStore {
             StdioStream::Stderr => (ConsoleSource::Stderr, ConsoleLevel::Error, 1usize),
         };
 
-        let mut callbacks: Vec<(
-            Arc<dyn Fn(&DevToolsConsoleEntry) + Send + Sync>,
-            Arc<DevToolsConsoleEntry>,
-        )> = Vec::new();
+        let mut callbacks: Vec<PendingEntryCallback> = Vec::new();
         let mut last_seq = None;
 
         {
@@ -948,7 +946,6 @@ impl Drop for ConsoleTracingWriter {
 }
 
 /// 返回可直接传入 `tracing_subscriber::fmt::layer().with_writer(...)` 的零依赖写入器工厂闭包。
-#[must_use]
 pub fn tracing_make_writer() -> impl Fn() -> ConsoleTracingWriter + Clone + Send + Sync + 'static {
     let store = ConsoleLogStore::global();
     move || ConsoleTracingWriter::new(Arc::clone(&store))
