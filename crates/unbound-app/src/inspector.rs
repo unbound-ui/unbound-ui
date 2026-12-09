@@ -1489,7 +1489,7 @@ fn build_appearance_style_group(desc: &RawNodeDesc, theme_lut: &ThemeLut) -> Sty
     let (text_val, text_swatch) = describe_color_field(desc.text_color, false, theme_lut);
 
     let r = desc.radius;
-    let properties = vec![
+    let mut properties = vec![
         StyleProperty {
             name: "fill".to_owned(),
             value: fill_val,
@@ -1500,6 +1500,28 @@ fn build_appearance_style_group(desc: &RawNodeDesc, theme_lut: &ThemeLut) -> Sty
             value: format!("{:.1}px {border_val}", desc.border_width),
             swatch_rgba: border_swatch,
         },
+    ];
+    if desc.outline_width > 0.0 {
+        let (outline_val, outline_swatch) = describe_color_field(
+            desc.outline_color,
+            desc.has(NodeFlags::OUTLINE_RGBA),
+            theme_lut,
+        );
+        let outline_value = if desc.outline_offset.abs() > 0.001 {
+            format!(
+                "{:.1}px {outline_val} (offset {:.1}px)",
+                desc.outline_width, desc.outline_offset
+            )
+        } else {
+            format!("{:.1}px {outline_val}", desc.outline_width)
+        };
+        properties.push(StyleProperty {
+            name: "outline".to_owned(),
+            value: outline_value,
+            swatch_rgba: outline_swatch,
+        });
+    }
+    properties.extend([
         StyleProperty {
             name: "text_color".to_owned(),
             value: text_val,
@@ -1520,7 +1542,7 @@ fn build_appearance_style_group(desc: &RawNodeDesc, theme_lut: &ThemeLut) -> Sty
             value: format!("{:.1}px", desc.font_size),
             swatch_rgba: None,
         },
-    ];
+    ]);
     StylePropertyGroup {
         title: "Appearance".to_owned(),
         properties,
@@ -1529,7 +1551,7 @@ fn build_appearance_style_group(desc: &RawNodeDesc, theme_lut: &ThemeLut) -> Sty
 
 /// 构造 `Flags` 样式属性分组，列出所有置位的 `NodeFlags`。
 fn build_flags_style_group(desc: &RawNodeDesc) -> StylePropertyGroup {
-    const NAMED_FLAGS: [(NodeFlags, &str); 17] = [
+    const NAMED_FLAGS: [(NodeFlags, &str); 18] = [
         (NodeFlags::CLIP, "CLIP"),
         (NodeFlags::SCROLL_X, "SCROLL_X"),
         (NodeFlags::SCROLL_Y, "SCROLL_Y"),
@@ -1547,6 +1569,7 @@ fn build_flags_style_group(desc: &RawNodeDesc) -> StylePropertyGroup {
         (NodeFlags::PORTAL_ROOT, "PORTAL_ROOT"),
         (NodeFlags::FILL_RGBA, "FILL_RGBA"),
         (NodeFlags::BORDER_RGBA, "BORDER_RGBA"),
+        (NodeFlags::OUTLINE_RGBA, "OUTLINE_RGBA"),
     ];
 
     let active: Vec<&str> = NAMED_FLAGS
@@ -2500,5 +2523,44 @@ mod tests {
         assert!(snap.vram_ledger.is_some());
         assert_eq!(snap.tlsf_topology.as_ref().map(|t| t.generation), Some(7));
         assert_eq!(snap.frame_capture.as_ref().map(|c| c.frame_id), Some(42));
+    }
+
+    #[test]
+    fn appearance_style_group_displays_outline_property_when_enabled() {
+        let theme_set = ThemeSet::default();
+        let theme_lut = ThemeLut::from_palette(theme_set.palette(ThemeKind::Dark));
+
+        let plain = RawNodeDesc::default();
+        let plain_group = build_appearance_style_group(&plain, &theme_lut);
+        assert!(
+            plain_group.properties.iter().all(|p| p.name != "outline"),
+            "outline property must be omitted when outline_width == 0.0"
+        );
+
+        let rgba_desc = RawNodeDesc::container()
+            .outline_rgba([0, 120, 212, 255], 2.0)
+            .outline_offset(1.5);
+        let rgba_group = build_appearance_style_group(&rgba_desc, &theme_lut);
+        let outline_prop = rgba_group
+            .properties
+            .iter()
+            .find(|p| p.name == "outline")
+            .expect("outline property must appear when outline_width > 0.0");
+        assert!(outline_prop.value.starts_with("2.0px "));
+        assert!(outline_prop.value.contains("offset 1.5px"));
+        assert_eq!(outline_prop.swatch_rgba, Some([0, 120, 212, 255]));
+        let flags_group = build_flags_style_group(&rgba_desc);
+        assert!(flags_group.properties[0].value.contains("OUTLINE_RGBA"));
+
+        let token_desc = RawNodeDesc::container().outline(Token::ACCENT.raw(), 3.0);
+        let token_group = build_appearance_style_group(&token_desc, &theme_lut);
+        let token_prop = token_group
+            .properties
+            .iter()
+            .find(|p| p.name == "outline")
+            .expect("token outline property must appear");
+        assert!(token_prop.value.starts_with("3.0px "));
+        assert!(!token_prop.value.contains("offset"));
+        assert!(token_prop.swatch_rgba.is_some());
     }
 }

@@ -507,3 +507,417 @@ fn outline_escapes_own_clip_but_respects_ancestor_scroll_view_clip() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// 5. L3 Offscreen GPU pixel-level verification gates (#1038).
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "offscreen-test")]
+mod offscreen_pixel_gates {
+    use unbound_abi::PORTAL_Z_BASE;
+    use unbound_app::prelude::*;
+    use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
+
+    const BG_DARK: [u8; 4] = [16, 18, 24, 255];
+    const CARD_LIGHT: [u8; 4] = [220, 220, 220, 255];
+    const CHILD_BLUE: [u8; 4] = [30, 80, 220, 255];
+    const ADJACENT_GREEN: [u8; 4] = [40, 180, 70, 255];
+    const SELECTED_RED: [u8; 4] = [240, 40, 40, 255];
+    const HOVER_CYAN: [u8; 4] = [30, 210, 230, 255];
+    const PORTAL_GREEN: [u8; 4] = [30, 210, 90, 255];
+
+    fn pixel_near(actual: [u8; 4], expected: [u8; 4], tol: u8) -> bool {
+        actual[0].abs_diff(expected[0]) <= tol
+            && actual[1].abs_diff(expected[1]) <= tol
+            && actual[2].abs_diff(expected[2]) <= tol
+    }
+
+    // 5a. Zero-gap adjacent cards have zero background leak at the shared seam.
+
+    struct ZeroGapSeamApp;
+
+    impl Application for ZeroGapSeamApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                500,
+                RawNodeDesc::container().size(320.0, 200.0).fill_rgba(BG_DARK),
+                |ui| {
+                    ui.container(
+                        501,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(20.0, 40.0, 200.0, 80.0)
+                            .row()
+                            .gap(0.0),
+                        |ui| {
+                            ui.container(
+                                502,
+                                RawNodeDesc::container()
+                                    .size(100.0, 80.0)
+                                    .radius(0.0)
+                                    .fill_rgba(CARD_LIGHT),
+                                |_| {},
+                            );
+                            ui.container(
+                                503,
+                                RawNodeDesc::container()
+                                    .size(100.0, 80.0)
+                                    .radius(0.0)
+                                    .fill_rgba(CARD_LIGHT),
+                                |_| {},
+                            );
+                        },
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn offscreen_zero_gap_adjacent_cards_have_no_background_seam_leak() {
+        let mut harness = match OffscreenTestHarness::try_new(ZeroGapSeamApp, 320, 200) {
+            Ok(h) => h,
+            Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                eprintln!("skipping offscreen zero-gap seam test: {reason}");
+                return;
+            }
+            Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+        };
+
+        let img = harness.render_frame(1.0 / 60.0).expect("render zero-gap seam frame");
+
+        for x in 115..=125 {
+            let px = img.pixel(x, 80);
+            assert!(
+                pixel_near(px, CARD_LIGHT, 8),
+                "seam pixel ({x}, 80) leaked background: got {px:?}, expected ~{CARD_LIGHT:?}"
+            );
+        }
+    }
+
+    // 5b. Selected outset outline renders all 4 sides over child content and adjacent card.
+
+    struct SelectedOverAdjacentApp;
+
+    impl Application for SelectedOverAdjacentApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                510,
+                RawNodeDesc::container().size(320.0, 200.0).fill_rgba(BG_DARK),
+                |ui| {
+                    ui.container(
+                        511,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(20.0, 40.0, 200.0, 80.0)
+                            .row()
+                            .gap(0.0),
+                        |ui| {
+                            ui.container(
+                                512,
+                                RawNodeDesc::container()
+                                    .size(100.0, 80.0)
+                                    .radius(0.0)
+                                    .outline_rgba(SELECTED_RED, 4.0)
+                                    .outline_elevated(true),
+                                |ui| {
+                                    ui.container(
+                                        513,
+                                        RawNodeDesc::container()
+                                            .size(100.0, 80.0)
+                                            .radius(0.0)
+                                            .fill_rgba(CHILD_BLUE),
+                                        |_| {},
+                                    );
+                                },
+                            );
+                            ui.container(
+                                514,
+                                RawNodeDesc::container()
+                                    .size(100.0, 80.0)
+                                    .radius(0.0)
+                                    .fill_rgba(ADJACENT_GREEN),
+                                |_| {},
+                            );
+                        },
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn offscreen_selected_outline_renders_all_four_sides_over_child_and_adjacent_card() {
+        let mut harness = match OffscreenTestHarness::try_new(SelectedOverAdjacentApp, 320, 200) {
+            Ok(h) => h,
+            Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                eprintln!("skipping offscreen selected outline test: {reason}");
+                return;
+            }
+            Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+        };
+
+        let _ = harness.render_frame(1.0 / 60.0).expect("render selected outline frame");
+
+        // Card A interior stays pure child blue (outset outline does not encroach on content).
+        harness.assert_pixel_near(70, 80, CHILD_BLUE, 8, "selected card interior");
+        // All 4 sides of the 4px outset outline around (20..120, 40..120).
+        harness.assert_pixel_near(70, 38, SELECTED_RED, 8, "outline top edge");
+        harness.assert_pixel_near(70, 122, SELECTED_RED, 8, "outline bottom edge");
+        harness.assert_pixel_near(18, 80, SELECTED_RED, 8, "outline left edge");
+        harness.assert_pixel_near(
+            122,
+            80,
+            SELECTED_RED,
+            8,
+            "outline right edge over adjacent card",
+        );
+        // Adjacent card interior remains untouched green.
+        harness.assert_pixel_near(170, 80, ADJACENT_GREEN, 8, "adjacent card interior");
+    }
+
+    // 5c. Elevated selected outline (+520) paints above adjacent normal hover outline (+500).
+
+    struct ElevatedOverHoverApp;
+
+    impl Application for ElevatedOverHoverApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                520,
+                RawNodeDesc::container().size(320.0, 200.0).fill_rgba(BG_DARK),
+                |ui| {
+                    ui.container(
+                        521,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(20.0, 40.0, 200.0, 80.0)
+                            .row()
+                            .gap(0.0),
+                        |ui| {
+                            // Card A emitted FIRST with elevated selected outline (+520).
+                            // Top outset band: y = 34..38, x = 14..126.
+                            ui.container(
+                                522,
+                                RawNodeDesc::container()
+                                    .size(100.0, 80.0)
+                                    .radius(0.0)
+                                    .fill_rgba(CHILD_BLUE)
+                                    .outline_rgba(SELECTED_RED, 4.0)
+                                    .outline_offset(2.0)
+                                    .outline_elevated(true),
+                                |_| {},
+                            );
+                            // Card B emitted SECOND with normal hover outline (+500).
+                            // Top outset band: y = 34..38, x = 114..226 (overlaps Card A at x = 114..126).
+                            ui.container(
+                                523,
+                                RawNodeDesc::container()
+                                    .size(100.0, 80.0)
+                                    .radius(0.0)
+                                    .fill_rgba(ADJACENT_GREEN)
+                                    .outline_rgba(HOVER_CYAN, 4.0)
+                                    .outline_offset(2.0)
+                                    .outline_elevated(false),
+                                |_| {},
+                            );
+                        },
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn offscreen_elevated_selected_outline_paints_above_adjacent_normal_hover_outline() {
+        let mut harness = match OffscreenTestHarness::try_new(ElevatedOverHoverApp, 320, 200) {
+            Ok(h) => h,
+            Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                eprintln!("skipping offscreen elevated-vs-hover test: {reason}");
+                return;
+            }
+            Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+        };
+
+        let _ = harness.render_frame(1.0 / 60.0).expect("render elevated vs hover frame");
+
+        // Shared overlapping top-outline pixel (120, 36): Card A (+520) wins over Card B (+500)
+        // even though Card B is emitted later in tree order.
+        harness.assert_pixel_near(
+            120,
+            36,
+            SELECTED_RED,
+            8,
+            "elevated selected outline wins overlap over hover outline",
+        );
+        // Non-overlapping hover outline pixel on Card B's top edge stays cyan.
+        harness.assert_pixel_near(170, 36, HOVER_CYAN, 8, "hover outline outside overlap");
+    }
+
+    // 5d. ScrollView clips outset outline; scrollbar (+740) and Portal overlay (1000+) stay above.
+
+    struct ScrollClipAndLayeringApp;
+
+    const OFFSCREEN_SCROLL_KEY: u64 = 531;
+
+    impl Application for ScrollClipAndLayeringApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            ui.container(
+                530,
+                RawNodeDesc::container().size(360.0, 260.0).fill_rgba(BG_DARK),
+                |ui| {
+                    ui.scroll_view_with_visibility(
+                        OFFSCREEN_SCROLL_KEY,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(40.0, 60.0, 200.0, 120.0),
+                        true,
+                        ScrollBarVisibility::Always,
+                        ScrollBarStyle::DEFAULT,
+                        |sc| {
+                            sc.container(
+                                532,
+                                RawNodeDesc::container()
+                                    .size(200.0, 80.0)
+                                    .radius(0.0)
+                                    .fill_rgba([45, 55, 70, 255])
+                                    .outline_rgba(SELECTED_RED, 4.0)
+                                    .outline_elevated(true),
+                                |_| {},
+                            );
+                            sc.container(
+                                533,
+                                RawNodeDesc::container()
+                                    .size(200.0, 280.0)
+                                    .radius(0.0)
+                                    .fill_rgba([35, 45, 60, 255]),
+                                |_| {},
+                            );
+                        },
+                    );
+
+                    // Higher-layer Portal overlay intersecting the scrolled card and its outline.
+                    ui.container(
+                        534,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(110.0, 40.0, 60.0, 120.0)
+                            .z_index(PORTAL_Z_BASE)
+                            .portal_root()
+                            .fill_rgba(PORTAL_GREEN),
+                        |_| {},
+                    );
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn offscreen_scroll_view_clips_outline_and_keeps_scrollbar_and_overlay_above() {
+        let mut harness = match OffscreenTestHarness::try_new(ScrollClipAndLayeringApp, 360, 260) {
+            Ok(h) => h,
+            Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                eprintln!("skipping offscreen scroll clip test: {reason}");
+                return;
+            }
+            Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+        };
+
+        let _ = harness.render_frame(1.0 / 60.0).expect("render initial scroll frame");
+        let _ = harness.wheel(Vec2::new(100.0, 120.0), Vec2::new(0.0, -1.0));
+        let mut img = harness.render_frame(1.0 / 60.0).expect("render scrolled frame");
+        for _ in 0..20 {
+            img = harness.render_frame(1.0 / 60.0).expect("settle scrolled frame");
+        }
+
+        // 1. Pixels strictly outside the ScrollView (above top y=60 and left of x=40)
+        // must remain pure dark background with zero red outline leak.
+        harness.assert_pixel_near(70, 56, BG_DARK, 8, "no outline leak above ScrollView");
+        harness.assert_pixel_near(37, 90, BG_DARK, 8, "no outline leak left of ScrollView");
+
+        // 2. Verify the selected card's bottom outline IS rendered inside the ScrollView at x=70.
+        let outline_y = (62u32..178u32)
+            .find(|&y| pixel_near(img.pixel(70, y), SELECTED_RED, 12))
+            .expect("selected outline bottom edge must be visible inside ScrollView");
+
+        // 3. Where the Portal overlay (x=110..170, y=40..160) crosses the outline, Portal wins.
+        if (42..158).contains(&outline_y) {
+            harness.assert_pixel_near(
+                140,
+                outline_y,
+                PORTAL_GREEN,
+                8,
+                "portal overlay must paint above selected outline",
+            );
+        }
+
+        // 4. Scrollbar primitives (+740) stay strictly above elevated outline (+520),
+        // and the scrollbar thumb center must not be overwritten by the red outline.
+        let scrollbar_prim = harness
+            .runtime()
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.depth_u16() == 740 && p.size[0] >= 2.0 && p.size[1] >= 8.0)
+            .expect("ScrollView with Always visibility must emit scrollbar at z=740");
+        assert!(scrollbar_prim.depth_u16() > OUTLINE_Z_ELEVATED);
+        let sb_x = (scrollbar_prim.local_pos[0] + scrollbar_prim.size[0] * 0.5) as u32;
+        let sb_y = (scrollbar_prim.local_pos[1] + scrollbar_prim.size[1] * 0.5) as u32;
+        let sb_px = img.pixel(sb_x, sb_y);
+        assert!(
+            !pixel_near(sb_px, SELECTED_RED, 16),
+            "scrollbar thumb pixel ({sb_x}, {sb_y}) must not be covered by red outline: {sb_px:?}"
+        );
+    }
+}
