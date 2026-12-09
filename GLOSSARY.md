@@ -1086,3 +1086,25 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 **零拷贝预览与非阻塞离屏读回（Zero-Copy Preview & Non-Blocking Offscreen Readback）**：
 DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切做零拷贝 GPU 采样；仅当用户主动触发导出或像素吸管时，通过离屏采样 Blit（支持 `IMAGE_FLAG_LINEAR_SOURCE` 跳过 sRGB 转线性、通道掩码与预旋转还原）写入临时 `RGBA8_UNORM` 目标并经 `cmd_copy_image_to_buffer` 与独立围栏非阻塞 `poll_texture_readback` 回收，全程零改动运行时纹理的 `TRANSFER_SRC` 用途标志。
 *避免使用*：为运行时全部纹理强加 `TRANSFER_SRC`、在渲染线程同步 `vkDeviceWaitIdle` 阻塞读回
+
+## 全局表面材质体系（Surface Material System）
+
+**表面材质（Surface Material）**：
+治理应用内部容器（卡片、侧栏面板、浮层弹窗）底板视觉呈现的统一架构层，与负责整窗桌面合成的「窗口后景（Window Backdrop）」及「背景个性化（BackgroundSettings）」正交解耦。
+*避免使用*：全局背景、控件背景样式、窗口后景替代品
+
+**表面角色（`SurfaceRole`）**：
+按视觉层级与绘制成本对应用内表面划分的三档语义角色：`Card`（流内容器与卡片）、`Panel`（侧栏、抽屉与工具面板等结构面）与 `Overlay`（菜单、弹出层、对话框与 OSD 等浮层）。
+*避免使用*：按具体控件类名逐一枚举材质规则
+
+**表面材质风格（`SurfaceStyle`）**：
+面向用户外观设置的全局表面风格档位，内置 `Acrylic`（应用内毛玻璃）、`Solid`（不透明纯色）、`Translucent`（无模糊半透明薄纱）与 `Flat`（扁平无阴影纯色）四档；仅在操作系统关闭透明策略（`EnableTransparency`）或启用高对比度主题时于运行时无损降级为 `Solid`，不篡改用户偏好且外观设置页不再保留冗余的手动透明总开关。
+*避免使用*：在外观设置页并列保留手动 `transparency_enabled` 总开关、在各控件硬编码 `AcrylicPreset`
+
+**表面材质配方（`SurfaceRecipe`）**：
+`unbound-theme` 中由 `SurfaceStyle`、`SurfaceRole` 与当前主题解析出的物理视觉参数集合（填充颜色与透明度、描边、阴影倍率及可选亚克力模糊参数），对主题与局部 `SurfaceOverride` 开放定制，同时保障默认预设的文字可读性。
+*避免使用*：在外观设置页直接暴露无约束的模糊半径/透明度滑条
+
+**表面声明原语（`SurfaceChrome`）**：
+控件向框架声明语义底板意图（角色、几何、圆角、海拔、Z 值及可选局部覆写）的统一契约；控件自身不直接决定模糊与釉面透明度，由底层材质解析器按当前 `SurfaceStyle` 与主题一次性生成填充、描边、阴影及按需后景模糊请求。
+*避免使用*：在业务或控件发射器中散落硬编码 `BackdropRequest`、釉面透明度或纯色回退分支
