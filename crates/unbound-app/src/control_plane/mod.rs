@@ -31,7 +31,7 @@ pub use crate::control_plane_types::{
 };
 
 pub use bridge::{
-    ControlBridge, ControlBridgeHandle, ExtensionCallback, FacadeControlHost,
+    ControlBridge, ControlBridgeHandle, ExtensionCallback, FacadeControlHost, ScopedHostHooks,
     ScopedScreenshotCallback, ScreenshotCallback, cursor_kind_name, encode_rgba_png, filter_nodes,
     settle_runtime, snapshot_cursor, snapshot_tree,
 };
@@ -51,7 +51,9 @@ pub use protocol::{
     DndPayloadSpec, GestureOutcome, GestureRequest, HoverOutcome, HoverRequest, InspectDiagnostic,
     InspectJson, KeyOutcome, KeyRequest, NodeQuerySpec, NodeSnapshot, PerfCaptureFrameResponse,
     PerfDiffAction, PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartRequest,
-    PerfRecordStartResponse, PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfBucket,
+    PerfRecordStartResponse, PerfRecordStopResponse, PerfSnapshotResponse,
+    PerfVramBreakdownItemJson, PerfVramCategoryJson, PerfVramResourcesResponse,
+    PerfVramSubItemJson,  PerfTlsfBucket,
     PerfTlsfSummary, PerformanceSubViewTarget, ReproBundle, ReproStep, ResizeOutcome,
     ResizeRequest, ScreenshotResult, ScreenshotScope, SemanticActionSpec,
     TEST_INJECTORS_DISABLED_CODE, TreeSnapshot, WaitConditionSpec, WindowSummary, WindowTarget,

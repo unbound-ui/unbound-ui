@@ -1399,42 +1399,28 @@ impl<A: Application> MultiWindowCoordinator<A> {
             return;
         };
         let mut step_repro = Vec::new();
-        #[cfg(feature = "offscreen")]
-        {
-            let fallback_size = ctx.committed_request;
-            let clear_alpha = ctx.appearance.applied_clear_alpha();
-            let renderer_slot = &mut ctx.renderer;
-            let scene_gen = &mut ctx.scene_generation;
-            let mut capture = |rt: &mut AppRuntime<A>| -> Result<(u32, u32, Vec<u8>), String> {
-                let Some(renderer) = renderer_slot.as_mut() else {
-                    return Err("offscreen screenshot renderer is not initialized".to_owned());
-                };
-                crate::window_runner::capture_runtime_offscreen_rgba(
-                    rt,
-                    renderer,
-                    scene_gen,
-                    fallback_size,
-                    clear_alpha,
-                )
-            };
-            handle.drain_with_screenshot(
-                &mut ctx.runtime,
-                id.0,
-                self.control_extension.as_mut(),
-                Some(&mut capture),
-                Some(&mut step_repro),
-            );
-        }
-        #[cfg(not(feature = "offscreen"))]
-        {
-            handle.drain(
-                &mut ctx.runtime,
-                id.0,
-                self.control_extension.as_mut(),
-                None,
-                Some(&mut step_repro),
-            );
-        }
+        let swapchain_meta = ctx
+            .swapchain
+            .as_ref()
+            .map(Swapchain::vram_meta)
+            .unwrap_or_default();
+        let mut hooks = crate::window_runner::RendererControlHooks {
+            renderer: &mut ctx.renderer,
+            swapchain_meta,
+            #[cfg(feature = "offscreen")]
+            scene_generation: &mut ctx.scene_generation,
+            #[cfg(feature = "offscreen")]
+            fallback_size: ctx.committed_request,
+            #[cfg(feature = "offscreen")]
+            clear_alpha: ctx.appearance.applied_clear_alpha(),
+        };
+        handle.drain_with_hooks(
+            &mut ctx.runtime,
+            id.0,
+            self.control_extension.as_mut(),
+            Some(&mut hooks),
+            Some(&mut step_repro),
+        );
         if let Some(ref gw) = self.control_gateway {
             gw.record_repro_steps(step_repro);
         }

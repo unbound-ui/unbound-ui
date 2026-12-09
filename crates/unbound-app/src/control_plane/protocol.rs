@@ -1077,6 +1077,8 @@ pub enum DevToolsPanelTarget {
     Console,
     /// 性能剖析、显存与单帧解剖面板。
     Performance,
+    /// 显存资源检视器面板。
+    Vram,
 }
 
 /// DevTools Performance 面板内的子视图导航目标。
@@ -1101,7 +1103,7 @@ pub struct DevToolsNavigateRequest {
     /// 可选显式设置 DevTools 面板开关状态。
     #[serde(default)]
     pub open: Option<bool>,
-    /// 可选切换顶层一级面板（`elements` / `performance`）。
+    /// 可选切换顶层一级面板（`elements` / `performance` / `vram`）。
     #[serde(default)]
     pub panel: Option<DevToolsPanelTarget>,
     /// 可选切换性能面板子视图（`timeline` / `memoryVram` / `frameCapture`）。
@@ -1177,6 +1179,165 @@ pub struct ConsoleQueryResponse {
     pub entries: Vec<ConsoleEntryJson>,
     /// 轻量控制台缓冲统计摘要。
     pub stats: unbound_widgets::devtools::DevToolsConsoleStats,
+
+/// 显存资源预算与硬件可用性摘要 DTO（`GET /perf/vram/resources`）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfVramBudgetDto {
+    /// 12 类已追踪显存总字节数。
+    pub tracked_total_bytes: u64,
+    /// 渲染管线内部辅助缓冲与每帧深度附件总字节数。
+    pub pipeline_internal_bytes: u64,
+    /// `VK_EXT_memory_budget` 上报的驱动实际设备本地显存占用（若可用）。
+    pub driver_usage_bytes: Option<u64>,
+    /// `VK_EXT_memory_budget` 上报的驱动显存预算（若可用）。
+    pub driver_budget_bytes: Option<u64>,
+    /// 驱动实际占用与已追踪总量的差值。
+    pub uncategorized_delta_bytes: Option<u64>,
+    /// 当前是否运行在 CPU 软光栅化驱动（如 Lavapipe / SwiftShader）。
+    pub is_software_rasterizer: bool,
+    /// 硬件显存预算遥测可用性状态（含 `Unavailable { reason }`）。
+    pub availability: MetricAvailability,
+}
+
+/// 5 路宿主可见 Staging 缓冲分解 DTO（含延迟退役队列）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfVramStagingBreakdownDto {
+    /// 核心渲染器通用回读与上传 Staging 缓冲字节数。
+    pub core_staging_bytes: u64,
+    /// `TileAtlasManager` Staging 环与延迟销毁队列总字节数。
+    pub tile_atlas_staging_bytes: u64,
+    /// `Bc7AtlasManager` Staging 环与延迟销毁队列总字节数。
+    pub bc7_atlas_staging_bytes: u64,
+    /// `VideoSurfaceManager` Staging 环与延迟销毁队列总字节数。
+    pub video_staging_bytes: u64,
+    /// `AtlasSet` 持久化同步上传 Staging 缓冲字节数。
+    pub atlas_staging_bytes: u64,
+    /// 处于延迟销毁队列等待围栏退役的 Staging 字节数汇总。
+    pub deferred_staging_bytes: u64,
+    /// 5 路 Staging 缓冲字节总和。
+    pub total_bytes: u64,
+}
+
+/// 12 类显存分类汇总条目 DTO。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfVramCategorySummaryDto {
+    /// 稳定分类标识（如 `"GlyphAtlas"` / `"ExternalTexture"`）。
+    pub category: String,
+    /// 本地化分类显示名称。
+    pub display_name: String,
+    /// 该分类已追踪字节数（与 `GpuMemoryLedger` 对应字段严格一致）。
+    pub bytes: u64,
+    /// 该分类下包含的物理资源条目数。
+    pub resource_count: u32,
+}
+
+/// L2 按需图集装箱子项明细 DTO。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfVramSubItemDto {
+    /// 子项显示标签（优先 `debug_label`，缺省为框架语义描述）。
+    pub label: String,
+    /// 物理纹理中的像素矩形 `[x, y, width, height]`。
+    pub pixel_rect: [u32; 4],
+    /// 归一化 UV 矩形 `[u_min, v_min, u_max, v_max]`。
+    pub uv_rect: [f32; 4],
+    /// 子项估算占用字节数。
+    pub bytes: u64,
+    /// 补充元信息。
+    pub meta: String,
+}
+
+/// L1/L2 显存资源条目 DTO。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfVramResourceDto {
+    /// 快照内确定性唯一资源 ID。
+    pub id: u64,
+    /// 物理资源细分类别稳定标识。
+    pub kind: String,
+    /// 归属的 12 类显存分类稳定标识。
+    pub category: String,
+    /// 宿主可选注入的原始语义调试标签（未注入时为 `None`）。
+    pub debug_label: Option<String>,
+    /// 本地化回退显示名称（优先 `debug_label`，缺失时按类别与尺寸/ID 合成）。
+    pub display_name: String,
+    /// 像素格式或缓冲类型描述。
+    pub format: String,
+    /// 宽度（像素；线性缓冲时为 `0`）。
+    pub width: u32,
+    /// 高度（像素；线性缓冲时为 `0`）。
+    pub height: u32,
+    /// 驱动实际分配或计账的显存/缓冲精确字节数。
+    pub allocation_bytes: u64,
+    /// 理论像素/载荷估算字节数。
+    pub estimated_bytes: u64,
+    /// 是否仅基于理论估算。
+    pub is_estimated_only: bool,
+    /// 绑定的外部或内部 Bindless 槽位。
+    pub bindless_slot: Option<u32>,
+    /// 图集层索引。
+    pub layer_index: Option<u32>,
+    /// 图集装箱或显存池占用率（`0.0..=1.0`）。
+    pub occupancy_ratio: Option<f32>,
+    /// 装箱子项计数。
+    pub sub_item_count: u32,
+    /// 是否支持零拷贝主通道采样预览及离屏 Blit PNG 导出。
+    pub previewable: bool,
+    /// 若不可采样，标注具体技术原因。
+    pub unsampleable_reason: Option<String>,
+    /// 资源绑定或分配代次。
+    pub generation: u64,
+    /// L2 按需采集的装箱子项列表（仅当 `includeSubItems=true` 或指定 `resourceId` 时填充）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_items: Option<Vec<PerfVramSubItemDto>>,
+}
+
+/// 只读显存资源盘点查询请求（`GET /perf/vram/resources` 与 MCP `perf_vram_resources`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfVramResourcesQuery {
+    /// 可选按 12 类显存分类过滤。
+    #[serde(default)]
+    pub category: Option<String>,
+    /// 是否采集 L2 装箱子项明细（指定 `resourceId` 时自动采集该资源子项）。
+    #[serde(default)]
+    pub include_sub_items: bool,
+    /// 可选仅查询指定资源 ID。
+    #[serde(default)]
+    pub resource_id: Option<u64>,
+    /// 分页起始偏移（默认 `0`）。
+    #[serde(default)]
+    pub offset: usize,
+    /// 分页最大返回条数（默认 `200`）。
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// 只读显存资源盘点响应（`GET /perf/vram/resources` 与 MCP `perf_vram_resources`）。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfVramResourcesResponse {
+    /// 12 类已追踪显存总字节数。
+    pub tracked_total_bytes: u64,
+    /// 渲染管线内部辅助缓冲与每帧深度附件总字节数。
+    pub pipeline_internal_bytes: u64,
+    /// 显存预算与硬件可用性摘要（含 `Unavailable { reason }`）。
+    pub budget: PerfVramBudgetDto,
+    /// 5 路宿主可见 Staging 缓冲分解。
+    pub staging_breakdown: PerfVramStagingBreakdownDto,
+    /// 12 类显存分类汇总（顺序与 `VramCategory::ALL` 一致）。
+    pub categories: Vec<PerfVramCategorySummaryDto>,
+    /// 过滤后的匹配资源总数（分页前）。
+    pub total_resources: usize,
+    /// 当前分页偏移量。
+    pub offset: usize,
+    /// 当前分页上限。
+    pub limit: usize,
+    /// 分页后的显存资源条目列表。
+    pub resources: Vec<PerfVramResourceDto>,
 }
 
 /// 把二进制切片编码为标准 Base64 字符串。
@@ -1244,7 +1405,10 @@ mod tests {
         DevToolsNavigateRequest, DevToolsNavigateResponse, DevToolsPanelTarget,
         PerfCaptureFrameResponse, PerfDiffAction, PerfDiffRequest, PerfDiffResponse,
         PerfMemoryResponse, PerfRecordStartRequest, PerfRecordStartResponse,
-        PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfSummary, PerformanceSubViewTarget,
+        PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfSummary, PerfVramBudgetDto,
+        PerfVramCategorySummaryDto, PerfVramResourceDto, PerfVramResourcesQuery,
+        PerfVramResourcesResponse, PerfVramStagingBreakdownDto, PerfVramSubItemDto,
+        PerformanceSubViewTarget,
     };
     use unbound_gpu::{TlsfBlockSegment, TlsfBlockState, TlsfTopologySnapshot};
     use unbound_widgets::{
@@ -1425,5 +1589,93 @@ mod tests {
         )
         .expect("deserialize DevToolsNavigateResponse");
         assert_eq!(nav_resp_rt, nav_resp);
+
+        let nav_vram = DevToolsNavigateRequest {
+            open: Some(true),
+            panel: Some(DevToolsPanelTarget::Vram),
+            perf_view: None,
+            highlight_node_key: None,
+            highlight_primitive: None,
+        };
+        let nav_vram_json =
+            serde_json::to_string(&nav_vram).expect("serialize DevToolsNavigateRequest vram");
+        assert!(nav_vram_json.contains(r#""panel":"vram""#));
+        let nav_vram_rt: DevToolsNavigateRequest =
+            serde_json::from_str(&nav_vram_json).expect("deserialize DevToolsNavigateRequest vram");
+        assert_eq!(nav_vram_rt, nav_vram);
+
+        let vram_query = PerfVramResourcesQuery {
+            category: Some("ExternalTexture".to_owned()),
+            include_sub_items: true,
+            resource_id: Some(42),
+            offset: 10,
+            limit: Some(50),
+        };
+        let vram_query_rt: PerfVramResourcesQuery = serde_json::from_str(
+            &serde_json::to_string(&vram_query).expect("serialize PerfVramResourcesQuery"),
+        )
+        .expect("deserialize PerfVramResourcesQuery");
+        assert_eq!(vram_query_rt, vram_query);
+
+        let vram_resp = PerfVramResourcesResponse {
+            tracked_total_bytes: 4096,
+            pipeline_internal_bytes: 1024,
+            budget: PerfVramBudgetDto {
+                tracked_total_bytes: 4096,
+                pipeline_internal_bytes: 1024,
+                driver_usage_bytes: None,
+                driver_budget_bytes: None,
+                uncategorized_delta_bytes: None,
+                is_software_rasterizer: true,
+                availability: MetricAvailability::unavailable("software_rasterizer"),
+            },
+            staging_breakdown: PerfVramStagingBreakdownDto {
+                core_staging_bytes: 256,
+                deferred_staging_bytes: 128,
+                total_bytes: 256,
+                ..PerfVramStagingBreakdownDto::default()
+            },
+            categories: vec![PerfVramCategorySummaryDto {
+                category: "ExternalTexture".to_owned(),
+                display_name: "External Texture".to_owned(),
+                bytes: 4096,
+                resource_count: 1,
+            }],
+            total_resources: 1,
+            offset: 0,
+            limit: 200,
+            resources: vec![PerfVramResourceDto {
+                id: 7,
+                kind: "ExternalTexture".to_owned(),
+                category: "ExternalTexture".to_owned(),
+                debug_label: Some("hero_albedo".to_owned()),
+                display_name: "hero_albedo".to_owned(),
+                format: "R8G8B8A8_UNORM".to_owned(),
+                width: 32,
+                height: 32,
+                allocation_bytes: 4096,
+                estimated_bytes: 4096,
+                is_estimated_only: false,
+                bindless_slot: Some(48),
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: 1,
+                previewable: true,
+                unsampleable_reason: None,
+                generation: 1,
+                sub_items: Some(vec![PerfVramSubItemDto {
+                    label: "tile-0".to_owned(),
+                    pixel_rect: [0, 0, 32, 32],
+                    uv_rect: [0.0, 0.0, 1.0, 1.0],
+                    bytes: 4096,
+                    meta: "RGBA8".to_owned(),
+                }]),
+            }],
+        };
+        let vram_resp_rt: PerfVramResourcesResponse = serde_json::from_str(
+            &serde_json::to_string(&vram_resp).expect("serialize PerfVramResourcesResponse"),
+        )
+        .expect("deserialize PerfVramResourcesResponse");
+        assert_eq!(vram_resp_rt, vram_resp);
     }
 }

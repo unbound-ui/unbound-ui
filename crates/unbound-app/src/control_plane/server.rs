@@ -25,7 +25,7 @@ use super::protocol::{
     ClipboardRequest, CommandRisk, ConsoleEntryJson, ConsoleQueryRequest, ConsoleQueryResponse,
     ControlCommandSpec, ControlStatus, DesktopScreenshotResult, DevToolsNavigateRequest,
     DndInjectSpec, HoverRequest, KeyRequest, NodeQuerySpec, PerfDiffRequest,
-    PerfRecordStartRequest, ReproBundle, ReproStep, ResizeRequest, ScreenshotResult,
+    PerfRecordStartRequest, PerfVramResourcesResponse, ReproBundle, ReproStep, ResizeRequest, ScreenshotResult,
     ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, WaitConditionSpec,
     WindowSummary, WindowTarget, encode_base64,
 };
@@ -1096,6 +1096,113 @@ fn handle_connection<S: Read + Write>(
                 },
             );
         }
+        ("GET", "/perf/vram/resources") => {
+            let target = match query_window.as_deref().map(WindowTarget::parse).transpose() {
+                Ok(t) => t.unwrap_or_default(),
+                Err(err) => {
+                    write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    return Ok(());
+                }
+            };
+            let category = parse_query_param(query_str, "category")
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let include_sub_items = match parse_query_param(query_str, "includeSubItems")
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some("true" | "1") => true,
+                Some("false" | "0") | None => false,
+                Some(raw) => {
+                    write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "error": format!("invalid `includeSubItems` query value `{raw}`") }),
+                    );
+                    return Ok(());
+                }
+            };
+            let resource_id = match parse_query_param(query_str, "resourceId")
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => {
+                    let parsed = if let Some(hex) =
+                        raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X"))
+                    {
+                        u64::from_str_radix(hex, 16)
+                    } else {
+                        raw.parse::<u64>()
+                    };
+                    match parsed {
+                        Ok(id) => Some(id),
+                        Err(_) => {
+                            write_json(
+                                &mut stream,
+                                400,
+                                "Bad Request",
+                                &json!({ "error": format!("invalid `resourceId` query value `{raw}`") }),
+                            );
+                            return Ok(());
+                        }
+                    }
+                }
+                None => None,
+            };
+            let offset = match parse_query_param(query_str, "offset")
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => match raw.parse::<usize>() {
+                    Ok(n) => n,
+                    Err(_) => {
+                        write_json(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            &json!({ "error": format!("invalid `offset` query value `{raw}`") }),
+                        );
+                        return Ok(());
+                    }
+                },
+                None => 0,
+            };
+            let limit = match parse_query_param(query_str, "limit")
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) => match raw.parse::<usize>() {
+                    Ok(n) => Some(n),
+                    Err(_) => {
+                        write_json(
+                            &mut stream,
+                            400,
+                            "Bad Request",
+                            &json!({ "error": format!("invalid `limit` query value `{raw}`") }),
+                        );
+                        return Ok(());
+                    }
+                },
+                None => Some(200),
+            };
+            dispatch_window_json(
+                &mut stream,
+                state,
+                &target,
+                BridgeCommand::PerfVramResources(PerfVramResourcesQuery {
+                    category,
+                    include_sub_items,
+                    resource_id,
+                    offset,
+                    limit,
+                }),
+            );
+        }
         ("POST", "/perf/record/start") => {
             let body: Value = match parse_json_body(&req.body) {
                 Ok(v) => v,
@@ -1408,6 +1515,7 @@ fn execute_on_window(
         BridgeResponse::Inspect(i) => Ok(serde_json::to_value(i).unwrap_or(Value::Null)),
         BridgeResponse::PerfSnapshot(p) => Ok(serde_json::to_value(p).unwrap_or(Value::Null)),
         BridgeResponse::PerfMemory(m) => Ok(serde_json::to_value(*m).unwrap_or(Value::Null)),
+        BridgeResponse::PerfVramResources(v) => Ok(serde_json::to_value(*v).unwrap_or(Value::Null)),
         BridgeResponse::PerfRecordStart(r) => Ok(serde_json::to_value(r).unwrap_or(Value::Null)),
         BridgeResponse::PerfRecordStop(r) => Ok(serde_json::to_value(*r).unwrap_or(Value::Null)),
         BridgeResponse::PerfCaptureFrame(c) => Ok(serde_json::to_value(*c).unwrap_or(Value::Null)),
@@ -1729,6 +1837,25 @@ fn mcp_tools_schema(state: &GatewayState) -> Value {
             }
         },
         {
+            "name": "perf_vram_resources",
+            "description": "Read-only L1/L2 GPU VRAM resource inventory, 12-category breakdown, staging breakdown, and hardware budget availability without triggering settle or redraw",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "category": { "type": "string" },
+                    "includeSubItems": { "type": "boolean" },
+                    "resourceId": { "type": "integer", "minimum": 0 },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 0, "maximum": 1000 }
+                }
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false
+            }
+        },
+        {
             "name": "perf_record_start",
             "description": "Start a non-blocking two-stage performance recording session and activate the ControlPlane telemetry consumer",
             "inputSchema": {
@@ -1799,7 +1926,7 @@ fn mcp_tools_schema(state: &GatewayState) -> Value {
                 "properties": {
                     "window": { "type": "string" },
                     "open": { "type": "boolean" },
-                    "panel": { "type": "string", "enum": ["elements", "console", "performance"] },
+                    "panel": { "type": "string", "enum": ["elements", "console", "performance", "vram"] },
                     "perfView": { "type": "string", "enum": ["timeline", "memoryVram", "frameCapture"] },
                     "highlightNodeKey": { "type": "integer" },
                     "highlightPrimitive": { "type": "integer" }
@@ -2078,6 +2205,11 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
                     include_tlsf_buckets,
                 },
             )
+        }
+        "perf_vram_resources" => {
+            let query: PerfVramResourcesQuery = serde_json::from_value(args)
+                .map_err(|e| (-32602, format!("invalid perf vram resources query: {e}")))?;
+            mcp_window_call(state, &target, BridgeCommand::PerfVramResources(query))
         }
         "perf_record_start" => {
             let request: PerfRecordStartRequest = serde_json::from_value(args)
@@ -2456,6 +2588,7 @@ mod tests {
         let expected = [
             ("perf_snapshot", true),
             ("perf_memory", true),
+            ("perf_vram_resources", true),
             ("perf_record_start", false),
             ("perf_record_stop", false),
             ("perf_capture_frame", false),

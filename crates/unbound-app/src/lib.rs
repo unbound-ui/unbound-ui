@@ -12995,7 +12995,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 采集 L1 `GpuVramInventorySnapshot` 并从宿主 `GlyphCache` / `IconAtlas` / `AssetHub` 注入语义标签与子项计数。
-    fn collect_vram_inventory_l1(
+    pub fn collect_vram_inventory_l1(
         &self,
         renderer: &unbound_gpu::Renderer,
         swapchain_meta: unbound_gpu::vram_inventory::SwapchainVramMeta,
@@ -13119,7 +13119,7 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 按需采集指定图集页的 L2 `Vec<VramSubItem>` 明细。
-    fn collect_vram_sub_items_l2(
+    pub fn collect_vram_sub_items_l2(
         &self,
         res: &unbound_gpu::vram_inventory::VramResourceSummary,
     ) -> Vec<unbound_gpu::vram_inventory::VramSubItem> {

@@ -31,6 +31,13 @@ use crate::gesture_session::{GestureSessionManager, GestureStepOutcome, GestureT
 use crate::performance::TelemetryConsumer;
 use crate::{AppEvent, AppKey, AppRuntime, Application, DirtyFlags, Modifiers};
 
+use unbound_gpu::VramBudgetAvailability;
+use unbound_gpu::vram_inventory::{VramCategory, VramResourceKind, VramUnsampleableReason};
+use unbound_widgets::MetricAvailability;
+use unbound_widgets::devtools::{
+    DevToolsStrings, format_vram_resource_display_name, vram_category_label,
+};
+
 use super::protocol::{
     ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
     CursorSnapshot, DevToolsNavigateRequest, DevToolsNavigateResponse, DevToolsPanelTarget,
@@ -38,9 +45,11 @@ use super::protocol::{
     GestureOutcome, HoverOutcome, HoverRequest, InspectDiagnostic, InspectJson, KeyOutcome,
     KeyRequest, NodeQuerySpec, NodeSnapshot, PerfCaptureFrameResponse, PerfDiffAction,
     PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartResponse,
-    PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfSummary, PerformanceSubViewTarget,
-    ReproStep, ResizeOutcome, ResizeRequest, ScreenshotResult, SemanticActionSpec, TreeSnapshot,
-    WaitConditionSpec, encode_base64,
+    PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfSummary, PerfVramBudgetDto,
+    PerfVramCategorySummaryDto, PerfVramResourceDto, PerfVramResourcesQuery,
+    PerfVramResourcesResponse, PerfVramStagingBreakdownDto, PerfVramSubItemDto,
+    PerformanceSubViewTarget, ReproStep, ResizeOutcome, ResizeRequest, ScreenshotResult,
+    SemanticActionSpec, TreeSnapshot, WaitConditionSpec, encode_base64,
 };
 
 /// 默认单次请求等待 UI 线程回执的超时时间。
@@ -107,6 +116,8 @@ pub(crate) enum BridgeCommand {
     PerfSnapshot,
     /// 只读查询 RAM/VRAM 账本与按需 TLSF 桶投影拓扑（绝不触发 `settle` 重绘）。
     PerfMemory { include_tlsf_buckets: Option<usize> },
+    /// 只读查询 L1/L2 显存资源盘点与预算摘要（绝不触发 `settle` 重绘）。
+    PerfVramResources(PerfVramResourcesQuery),
     /// 非阻塞开启两段式性能录制并自动激活 `ControlPlane` 遥测消费者。
     PerfRecordStart { label: Option<String> },
     /// 结束当前两段式性能录制并返回结构化汇总报告。
@@ -148,6 +159,7 @@ pub(crate) enum BridgeResponse {
     Inspect(InspectJson),
     PerfSnapshot(PerfSnapshotResponse),
     PerfMemory(Box<PerfMemoryResponse>),
+    PerfVramResources(Box<PerfVramResourcesResponse>),
     PerfRecordStart(PerfRecordStartResponse),
     PerfRecordStop(Box<PerfRecordStopResponse>),
     PerfCaptureFrame(Box<PerfCaptureFrameResponse>),
@@ -238,6 +250,43 @@ pub type ScreenshotCallback<A> =
 pub type ScopedScreenshotCallback<'s, A> =
     dyn FnMut(&mut AppRuntime<A>) -> Result<(u32, u32, Vec<u8>), String> + 's;
 
+/// 宿主作用域回调契约：允许控制面在不破坏单一可变借用的前提下同时访问离屏截图与只读显存盘点。
+pub trait ScopedHostHooks<A: Application> {
+    /// 按需采集当前窗口离屏 RGBA8 截图。
+    fn capture_screenshot(
+        &mut self,
+        runtime: &mut AppRuntime<A>,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        let _ = runtime;
+        Err("screenshot readback is not available on this window".to_owned())
+    }
+
+    /// 按需采集 L1 显存资源盘点快照（只读，绝不触发 `settle_runtime`）。
+    fn collect_vram_inventory(
+        &mut self,
+        runtime: &mut AppRuntime<A>,
+    ) -> Option<unbound_gpu::GpuVramInventorySnapshot> {
+        let _ = runtime;
+        None
+    }
+}
+
+struct ScreenshotHooksAdapter<'a, 's, A: Application> {
+    screenshot: Option<&'a mut ScopedScreenshotCallback<'s, A>>,
+}
+
+impl<A: Application> ScopedHostHooks<A> for ScreenshotHooksAdapter<'_, '_, A> {
+    fn capture_screenshot(
+        &mut self,
+        runtime: &mut AppRuntime<A>,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        match self.screenshot.as_deref_mut() {
+            Some(cb) => cb(runtime),
+            None => Err("screenshot readback is not available on this window".to_owned()),
+        }
+    }
+}
+
 /// 供 `unbound-ui` 等轻量门面宿主在 UI 主线程排空控制面请求的回调契约。
 ///
 /// 通过单一 `&mut self` 接收者避免多闭包并发借用冲突，使未持有完整 `AppRuntime` 的门面窗口
@@ -318,8 +367,27 @@ impl ControlBridgeHandle {
         &self,
         runtime: &mut AppRuntime<A>,
         window_id: u64,
+        extension: Option<&mut ExtensionCallback<A>>,
+        screenshot: Option<&mut ScopedScreenshotCallback<'s, A>>,
+        repro_sink: Option<&mut Vec<ReproStep>>,
+    ) {
+        let mut adapter = ScreenshotHooksAdapter { screenshot };
+        self.drain_with_hooks(
+            runtime,
+            window_id,
+            extension,
+            Some(&mut adapter),
+            repro_sink,
+        );
+    }
+
+    /// 与 [`Self::drain_with_screenshot`] 语义一致，但额外支持按需只读显存盘点采集钩子。
+    pub fn drain_with_hooks<'h, A: Application>(
+        &self,
+        runtime: &mut AppRuntime<A>,
+        window_id: u64,
         mut extension: Option<&mut ExtensionCallback<A>>,
-        mut screenshot: Option<&mut ScopedScreenshotCallback<'s, A>>,
+        mut hooks: Option<&mut (dyn ScopedHostHooks<A> + 'h)>,
         mut repro_sink: Option<&mut Vec<ReproStep>>,
     ) {
         {
@@ -345,7 +413,7 @@ impl ControlBridgeHandle {
                 &mut state,
                 item.command,
                 extension.as_deref_mut(),
-                screenshot.as_deref_mut(),
+                hooks.as_deref_mut(),
                 repro_sink.as_deref_mut(),
             );
             let ControlBridgeWindowState {
@@ -691,13 +759,13 @@ fn execute_facade_bridge_command(
     }
 }
 
-fn execute_bridge_command<'s, A: Application>(
+fn execute_bridge_command<'h, A: Application>(
     runtime: &mut AppRuntime<A>,
     window_id: u64,
     state: &mut ControlBridgeWindowState,
     command: BridgeCommand,
     extension: Option<&mut ExtensionCallback<A>>,
-    screenshot: Option<&mut ScopedScreenshotCallback<'s, A>>,
+    hooks: Option<&mut (dyn ScopedHostHooks<A> + 'h)>,
     repro_sink: Option<&mut Vec<ReproStep>>,
 ) -> BridgeResponse {
     match command {
@@ -857,12 +925,12 @@ fn execute_bridge_command<'s, A: Application>(
             if !state.gestures.is_active() {
                 settle_runtime(runtime, false);
             }
-            let Some(capture) = screenshot else {
+            let Some(host_hooks) = hooks else {
                 return BridgeResponse::Error(
                     "screenshot readback is not available on this window".to_owned(),
                 );
             };
-            match capture(runtime) {
+            match host_hooks.capture_screenshot(runtime) {
                 Ok((width, height, rgba)) => match encode_rgba_png(width, height, &rgba) {
                     Ok(png_bytes) => BridgeResponse::Screenshot(ScreenshotResult {
                         window_id,
@@ -1261,6 +1329,10 @@ fn execute_bridge_command<'s, A: Application>(
             }
             BridgeResponse::PerfMemory(Box::new(PerfMemoryResponse { ram, vram, tlsf }))
         }
+        BridgeCommand::PerfVramResources(query) => {
+            // 只读查询：绝不调用 `settle_runtime`，直接按需采集 L1 快照与请求的 L2 子项。
+            execute_perf_vram_resources(runtime, hooks, query)
+        }
         BridgeCommand::PerfRecordStart { label } => {
             let now_ms = state.clock.now_ms() as f64;
             let perf = runtime.performance_mut();
@@ -1403,6 +1475,7 @@ fn apply_devtools_navigate_targets<A: Application>(
                 DevToolsPanelTarget::Elements => unbound_widgets::DevToolsPanel::Elements,
                 DevToolsPanelTarget::Console => unbound_widgets::DevToolsPanel::Console,
                 DevToolsPanelTarget::Performance => unbound_widgets::DevToolsPanel::Performance,
+                DevToolsPanelTarget::Vram => unbound_widgets::DevToolsPanel::Vram,
             };
         }
         if let Some(target_view) = perf_view {
@@ -1426,8 +1499,7 @@ fn apply_devtools_navigate_targets<A: Application>(
             unbound_widgets::DevToolsPanel::Elements => DevToolsPanelTarget::Elements,
             unbound_widgets::DevToolsPanel::Console => DevToolsPanelTarget::Console,
             unbound_widgets::DevToolsPanel::Performance => DevToolsPanelTarget::Performance,
-            // 控制面 Vram 目标枚举扩展留待 #978 完成。
-            unbound_widgets::DevToolsPanel::Vram => DevToolsPanelTarget::Performance,
+            unbound_widgets::DevToolsPanel::Vram => DevToolsPanelTarget::Vram,
         };
         let view_out = match state.active_perf_view {
             unbound_widgets::PerformanceSubView::Timeline => PerformanceSubViewTarget::Timeline,
@@ -1444,10 +1516,266 @@ fn apply_devtools_navigate_targets<A: Application>(
         .performance_mut()
         .set_consumer_active(TelemetryConsumer::DevToolsPerf, perf_active);
     runtime.sync_devtools_console_subscriber();
+    if matches!(resolved_panel, DevToolsPanelTarget::Vram) {
+        runtime.inspector_mut().request_vram_refresh();
+    }
     runtime.invalidate_paint();
     (resolved_panel, resolved_perf_view)
 }
 
+fn execute_perf_vram_resources<'h, A: Application>(
+    runtime: &mut AppRuntime<A>,
+    hooks: Option<&mut (dyn ScopedHostHooks<A> + 'h)>,
+    query: PerfVramResourcesQuery,
+) -> BridgeResponse {
+    let category_filter = match query
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match parse_vram_category_query(raw) {
+            Some(cat) => Some(cat),
+            None => {
+                return BridgeResponse::Error(format!("unknown vram category `{raw}`"));
+            }
+        },
+        None => None,
+    };
+
+    let limit = query.limit.unwrap_or(200).min(1000);
+    let strings = DevToolsStrings::for_locale(runtime.devtools_state().locale);
+    let snapshot_opt = hooks
+        .and_then(|h| h.collect_vram_inventory(runtime))
+        .or_else(|| runtime.inspector().vram_inventory().cloned());
+
+    let Some(snapshot) = snapshot_opt else {
+        let ledger_snap = runtime.performance().latest_vram_ledger();
+        let cats_bytes =
+            unbound_gpu::GpuVramInventorySnapshot::category_bytes_from_ledger(&ledger_snap.ledger);
+        let categories = VramCategory::ALL
+            .iter()
+            .map(|&cat| PerfVramCategorySummaryDto {
+                category: vram_category_key(cat).to_owned(),
+                display_name: vram_category_label(cat, strings).to_owned(),
+                bytes: cats_bytes[cat.index()],
+                resource_count: 0,
+            })
+            .collect();
+        let tracked_total_bytes = ledger_snap.tracked_total_bytes();
+        let availability = if ledger_snap.availability.is_available() {
+            MetricAvailability::unavailable("renderer_unavailable")
+        } else {
+            ledger_snap.availability.clone()
+        };
+        return BridgeResponse::PerfVramResources(Box::new(PerfVramResourcesResponse {
+            tracked_total_bytes,
+            pipeline_internal_bytes: 0,
+            budget: PerfVramBudgetDto {
+                tracked_total_bytes,
+                pipeline_internal_bytes: 0,
+                driver_usage_bytes: None,
+                driver_budget_bytes: None,
+                uncategorized_delta_bytes: None,
+                is_software_rasterizer: ledger_snap.is_software_rasterizer,
+                availability,
+            },
+            staging_breakdown: PerfVramStagingBreakdownDto::default(),
+            categories,
+            total_resources: 0,
+            offset: query.offset,
+            limit,
+            resources: Vec::new(),
+        }));
+    };
+
+    let mut category_counts = [0u32; 12];
+    for res in &snapshot.resources {
+        let idx = res.category.index();
+        category_counts[idx] = category_counts[idx].saturating_add(1);
+    }
+    let categories = VramCategory::ALL
+        .iter()
+        .map(|&cat| PerfVramCategorySummaryDto {
+            category: vram_category_key(cat).to_owned(),
+            display_name: vram_category_label(cat, strings).to_owned(),
+            bytes: snapshot.bytes_for(cat),
+            resource_count: category_counts[cat.index()],
+        })
+        .collect();
+
+    let availability = match snapshot.budget.availability {
+        VramBudgetAvailability::Available => MetricAvailability::Available,
+        VramBudgetAvailability::ExtensionUnsupported => {
+            MetricAvailability::unavailable("extension_unsupported")
+        }
+        VramBudgetAvailability::SoftwareRasterizer => {
+            MetricAvailability::unavailable("software_rasterizer")
+        }
+    };
+    let budget = PerfVramBudgetDto {
+        tracked_total_bytes: snapshot.budget.tracked_total_bytes,
+        pipeline_internal_bytes: snapshot.budget.pipeline_internal_bytes,
+        driver_usage_bytes: snapshot.budget.driver_usage_bytes,
+        driver_budget_bytes: snapshot.budget.driver_budget_bytes,
+        uncategorized_delta_bytes: snapshot.budget.uncategorized_delta_bytes,
+        is_software_rasterizer: snapshot.budget.is_software_rasterizer,
+        availability,
+    };
+    let staging_breakdown = PerfVramStagingBreakdownDto {
+        core_staging_bytes: snapshot.staging_breakdown.core_staging_bytes,
+        tile_atlas_staging_bytes: snapshot.staging_breakdown.tile_atlas_staging_bytes,
+        bc7_atlas_staging_bytes: snapshot.staging_breakdown.bc7_atlas_staging_bytes,
+        video_staging_bytes: snapshot.staging_breakdown.video_staging_bytes,
+        atlas_staging_bytes: snapshot.staging_breakdown.atlas_staging_bytes,
+        deferred_staging_bytes: snapshot.staging_breakdown.deferred_staging_bytes,
+        total_bytes: snapshot.staging_breakdown.total_bytes(),
+    };
+
+    let filtered: Vec<&unbound_gpu::vram_inventory::VramResourceSummary> = snapshot
+        .resources
+        .iter()
+        .filter(|res| category_filter.is_none_or(|cat| res.category == cat))
+        .filter(|res| query.resource_id.is_none_or(|id| res.id == id))
+        .collect();
+    let total_resources = filtered.len();
+    let want_sub_items = query.include_sub_items || query.resource_id.is_some();
+
+    let resources = filtered
+        .into_iter()
+        .skip(query.offset)
+        .take(limit)
+        .map(|res| {
+            let sub_items = if want_sub_items {
+                Some(
+                    runtime
+                        .collect_vram_sub_items_l2(res)
+                        .into_iter()
+                        .map(|item| PerfVramSubItemDto {
+                            label: item.label,
+                            pixel_rect: [
+                                item.pixel_rect.x,
+                                item.pixel_rect.y,
+                                item.pixel_rect.width,
+                                item.pixel_rect.height,
+                            ],
+                            uv_rect: item.uv_rect,
+                            bytes: item.bytes,
+                            meta: item.meta,
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            };
+            PerfVramResourceDto {
+                id: res.id,
+                kind: vram_resource_kind_key(res.kind).to_owned(),
+                category: vram_category_key(res.category).to_owned(),
+                debug_label: res.debug_label.clone(),
+                display_name: format_vram_resource_display_name(res, strings),
+                format: res.format.clone(),
+                width: res.width,
+                height: res.height,
+                allocation_bytes: res.allocation_bytes,
+                estimated_bytes: res.estimated_bytes,
+                is_estimated_only: res.is_estimated_only,
+                bindless_slot: res.bindless_slot,
+                layer_index: res.layer_index,
+                occupancy_ratio: res.occupancy_ratio,
+                sub_item_count: res.sub_item_count,
+                previewable: res.previewable,
+                unsampleable_reason: res
+                    .unsampleable_reason
+                    .map(|r| vram_unsampleable_reason_key(r).to_owned()),
+                generation: res.generation,
+                sub_items,
+            }
+        })
+        .collect();
+
+    BridgeResponse::PerfVramResources(Box::new(PerfVramResourcesResponse {
+        tracked_total_bytes: snapshot.budget.tracked_total_bytes,
+        pipeline_internal_bytes: snapshot.pipeline_internal_bytes,
+        budget,
+        staging_breakdown,
+        categories,
+        total_resources,
+        offset: query.offset,
+        limit,
+        resources,
+    }))
+}
+
+fn parse_vram_category_query(raw: &str) -> Option<VramCategory> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "glyphatlas" | "glyph_atlas" | "glyph-atlas" => Some(VramCategory::GlyphAtlas),
+        "imageatlas" | "image_atlas" | "image-atlas" => Some(VramCategory::ImageAtlas),
+        "tileatlas" | "tile_atlas" | "tile-atlas" => Some(VramCategory::TileAtlas),
+        "bc7atlas" | "bc7_atlas" | "bc7-atlas" => Some(VramCategory::Bc7Atlas),
+        "externaltexture" | "external_texture" | "external-texture" => {
+            Some(VramCategory::ExternalTexture)
+        }
+        "videosurface" | "video_surface" | "video-surface" => Some(VramCategory::VideoSurface),
+        "viewport3d" | "viewport_3d" | "viewport-3d" => Some(VramCategory::Viewport3D),
+        "backdropblur" | "backdrop_blur" | "backdrop-blur" => Some(VramCategory::BackdropBlur),
+        "swapchain" => Some(VramCategory::Swapchain),
+        "persistentpool" | "persistent_pool" | "persistent-pool" => {
+            Some(VramCategory::PersistentPool)
+        }
+        "transientring" | "transient_ring" | "transient-ring" => Some(VramCategory::TransientRing),
+        "staging" => Some(VramCategory::Staging),
+        _ => None,
+    }
+}
+
+const fn vram_category_key(cat: VramCategory) -> &'static str {
+    match cat {
+        VramCategory::GlyphAtlas => "GlyphAtlas",
+        VramCategory::ImageAtlas => "ImageAtlas",
+        VramCategory::TileAtlas => "TileAtlas",
+        VramCategory::Bc7Atlas => "Bc7Atlas",
+        VramCategory::ExternalTexture => "ExternalTexture",
+        VramCategory::VideoSurface => "VideoSurface",
+        VramCategory::Viewport3D => "Viewport3D",
+        VramCategory::BackdropBlur => "BackdropBlur",
+        VramCategory::Swapchain => "Swapchain",
+        VramCategory::PersistentPool => "PersistentPool",
+        VramCategory::TransientRing => "TransientRing",
+        VramCategory::Staging => "Staging",
+    }
+}
+
+const fn vram_resource_kind_key(kind: VramResourceKind) -> &'static str {
+    match kind {
+        VramResourceKind::GlyphAtlasPage => "GlyphAtlasPage",
+        VramResourceKind::ImageAtlasPage => "ImageAtlasPage",
+        VramResourceKind::TileAtlasPage => "TileAtlasPage",
+        VramResourceKind::Bc7AtlasPage => "Bc7AtlasPage",
+        VramResourceKind::Bc7ExternalImage => "Bc7ExternalImage",
+        VramResourceKind::ExternalTexture => "ExternalTexture",
+        VramResourceKind::ExternalBlurTexture => "ExternalBlurTexture",
+        VramResourceKind::VideoSurface => "VideoSurface",
+        VramResourceKind::Viewport3D => "Viewport3D",
+        VramResourceKind::BackdropBlurTarget => "BackdropBlurTarget",
+        VramResourceKind::BackdropScratch => "BackdropScratch",
+        VramResourceKind::Swapchain => "Swapchain",
+        VramResourceKind::PersistentPool => "PersistentPool",
+        VramResourceKind::TransientRing => "TransientRing",
+        VramResourceKind::StagingBuffer => "StagingBuffer",
+    }
+}
+
+const fn vram_unsampleable_reason_key(reason: VramUnsampleableReason) -> &'static str {
+    match reason {
+        VramUnsampleableReason::DepthOrMsaaNoSampledUsage => "depth_or_msaa_no_sampled_usage",
+        VramUnsampleableReason::SwapchainPresentOnly => "swapchain_present_only",
+        VramUnsampleableReason::BackdropScratchActiveTarget => "backdrop_scratch_active_target",
+        VramUnsampleableReason::BlurTargetGeneralLayout => "blur_target_general_layout",
+        VramUnsampleableReason::VideoYuvPlanarSource => "video_yuv_planar_source",
+        VramUnsampleableReason::NonTextureBuffer => "non_texture_buffer",
+    }
+}
 /// 将 [`CursorKind`] 映射为稳定英文协议字符串及可选自定义光标 ID。
 #[must_use]
 pub const fn cursor_kind_name(kind: CursorKind) -> (&'static str, Option<u16>) {
