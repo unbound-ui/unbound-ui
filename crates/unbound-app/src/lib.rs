@@ -13436,27 +13436,7 @@ impl<A: Application> AppRuntime<A> {
         if let Some(mut readback) = self.active_vram_readback.take() {
             match renderer.poll_texture_readback(&mut readback.job) {
                 Ok(Some(pixels)) => {
-                    let (tx, rx) = crossbeam_channel::unbounded();
-                    let out_path = readback.output_path.clone();
-                    std::thread::spawn(move || {
-                        let res = crate::control_plane::encode_rgba_png(
-                            pixels.width,
-                            pixels.height,
-                            &pixels.rgba8,
-                        )
-                        .and_then(|bytes| {
-                            if let Some(parent) = out_path.parent() {
-                                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                            }
-                            std::fs::write(&out_path, bytes).map_err(|e| e.to_string())?;
-                            Ok(out_path)
-                        });
-                        let _ = tx.send(res);
-                    });
-                    self.active_vram_encode_rx = Some(ActiveVramEncodeTask {
-                        started_at: readback.started_at,
-                        rx,
-                    });
+                    self.spawn_vram_png_encode(readback.output_path, readback.started_at, pixels);
                     changed = true;
                 }
                 Ok(None) => {
@@ -13478,7 +13458,7 @@ impl<A: Application> AppRuntime<A> {
             && self.active_vram_encode_rx.is_none()
             && let Some(resource_id) = self.pending_vram_export.take()
         {
-            match self.build_vram_readback_request(resource_id) {
+            match self.build_vram_readback_request(renderer, resource_id) {
                 Ok((req, filename)) => match renderer.submit_texture_readback(req) {
                     Ok(job) => {
                         let output_path = self.vram_export_dir_or_default().join(filename);
@@ -13514,44 +13494,124 @@ impl<A: Application> AppRuntime<A> {
         changed
     }
 
-    /// 根据当前 VRAM 检查器选中状态构造离屏采样 Blit 读回请求（支持子项裁切与通道滤镜）。
+    /// 查询当前是否存在尚未完成 GPU 围栏的在途 VRAM 离屏读回任务。
+    #[must_use]
+    pub fn has_active_vram_readback(&self) -> bool {
+        self.active_vram_readback.is_some()
+    }
+
+    fn spawn_vram_png_encode(
+        &mut self,
+        out_path: std::path::PathBuf,
+        started_at: std::time::Instant,
+        pixels: unbound_gpu::vram_inventory::TextureReadbackResult,
+    ) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        std::thread::spawn(move || {
+            let res =
+                crate::control_plane::encode_rgba_png(pixels.width, pixels.height, &pixels.rgba8)
+                    .and_then(|bytes| {
+                        if let Some(parent) = out_path.parent() {
+                            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                        }
+                        std::fs::write(&out_path, bytes).map_err(|e| e.to_string())?;
+                        Ok(out_path)
+                    });
+            let _ = tx.send(res);
+        });
+        self.active_vram_encode_rx = Some(ActiveVramEncodeTask { started_at, rx });
+    }
+
+    /// 在宿主触发 `reclaim_deferred` 前推进或短暂等待在途 VRAM 读回围栏完成，
+    /// 消除独立读回围栏与主帧退役资源释放之间的跨围栏悬空引用窗口期。
+    pub fn flush_active_vram_readback_before_reclaim(&mut self, renderer: &unbound_gpu::Renderer) {
+        let Some(mut readback) = self.active_vram_readback.take() else {
+            return;
+        };
+        let res = match renderer.poll_texture_readback(&mut readback.job) {
+            Ok(Some(pixels)) => Ok(Some(pixels)),
+            Ok(None) => renderer.wait_and_poll_texture_readback(&mut readback.job, 50_000_000),
+            Err(err) => Err(err),
+        };
+        match res {
+            Ok(Some(pixels)) => {
+                self.spawn_vram_png_encode(readback.output_path, readback.started_at, pixels);
+            }
+            Ok(None) => {
+                self.active_vram_readback = Some(readback);
+            }
+            Err(err) => {
+                self.inspector.devtools_mut().vram.export_state =
+                    unbound_widgets::devtools::VramExportState::Failed {
+                        message: format!("{err:?}"),
+                        frames_remaining: 180,
+                    };
+            }
+        }
+    }
+
+    /// 根据当前 VRAM 检查器选中状态构造离屏采样 Blit 读回请求（支持子项裁切、通道滤镜与冻结代次校验）。
     fn build_vram_readback_request(
-        &self,
+        &mut self,
+        renderer: &unbound_gpu::Renderer,
         resource_id: u64,
     ) -> Result<(unbound_gpu::vram_inventory::TextureReadbackRequest, String), String> {
         use unbound_gpu::vram_inventory::{
             ReadbackTextureSource, TextureReadbackRequest, VramResourceKind,
         };
-        let inv = self
-            .inspector
-            .vram_inventory()
-            .ok_or_else(|| "VRAM inventory snapshot unavailable".to_string())?;
-        let res = inv
-            .resources
-            .iter()
-            .find(|r| r.id == resource_id)
-            .ok_or_else(|| format!("VRAM resource {resource_id:#x} not found"))?;
-        if !res.previewable {
-            return Err("Selected VRAM resource is not sampleable".to_string());
-        }
-        let source = match res.kind {
-            VramResourceKind::GlyphAtlasPage => ReadbackTextureSource::AtlasR8Layer(
-                res.layer_index.ok_or("Missing R8 layer index")?,
-            ),
-            VramResourceKind::ImageAtlasPage => ReadbackTextureSource::AtlasRgba8Layer(
-                res.layer_index.ok_or("Missing RGBA8 layer index")?,
-            ),
-            _ => ReadbackTextureSource::ExternalSlot(
-                res.bindless_slot.ok_or("Missing Bindless slot")?,
-            ),
+        let frozen = self.inspector.devtools().vram.frozen;
+        let (source, expected_gen, width, height, linear_source) = {
+            let inv = self
+                .inspector
+                .vram_inventory()
+                .ok_or_else(|| "VRAM inventory snapshot unavailable".to_string())?;
+            let res = inv
+                .resources
+                .iter()
+                .find(|r| r.id == resource_id)
+                .ok_or_else(|| format!("VRAM resource {resource_id:#x} not found"))?;
+            if !res.previewable {
+                return Err("Selected VRAM resource is not sampleable".to_string());
+            }
+            let source = match res.kind {
+                VramResourceKind::GlyphAtlasPage => ReadbackTextureSource::AtlasR8Layer(
+                    res.layer_index.ok_or("Missing R8 layer index")?,
+                ),
+                VramResourceKind::ImageAtlasPage => ReadbackTextureSource::AtlasRgba8Layer(
+                    res.layer_index.ok_or("Missing RGBA8 layer index")?,
+                ),
+                _ => ReadbackTextureSource::ExternalSlot(
+                    res.bindless_slot.ok_or("Missing Bindless slot")?,
+                ),
+            };
+            (
+                source,
+                res.generation,
+                res.width.max(1),
+                res.height.max(1),
+                !res.format.contains("SRGB"),
+            )
         };
-        let mut req = TextureReadbackRequest::full(source, res.width.max(1), res.height.max(1));
+        match renderer.vram_resource_generation(source) {
+            Some(live_gen) if !frozen || live_gen == expected_gen => {}
+            _ => {
+                if frozen {
+                    self.inspector.mark_frozen_vram_resource_stale(resource_id);
+                }
+                return Err(if frozen {
+                    "Frozen VRAM resource was released or reallocated; export aborted".to_string()
+                } else {
+                    "Selected VRAM resource was released; export aborted".to_string()
+                });
+            }
+        }
+        let mut req = TextureReadbackRequest::full(source, width, height);
         let vram_state = &self.inspector.devtools().vram;
         let (mask, enable_alpha) = vram_state.channel.to_shader_params();
         let disable_alpha = !enable_alpha;
         req.channel_mask = mask;
         req.disable_alpha = disable_alpha;
-        req.linear_source = !res.format.contains("SRGB");
+        req.linear_source = linear_source;
         let mut suffix = String::from("full");
         if let Some(unbound_widgets::devtools::VramSelection::SubItem {
             resource_id: sel_res,

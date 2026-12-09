@@ -3456,8 +3456,8 @@ impl Renderer {
                 previewable: true,
                 unsampleable_reason: None,
                 generation: self
-                    .resolve_readback_source_view(ReadbackTextureSource::ExternalSlot(entry.slot))
-                    .map_or(0, vk::Handle::as_raw),
+                    .vram_resource_generation(ReadbackTextureSource::ExternalSlot(entry.slot))
+                    .unwrap_or(0),
             });
         }
         if ext_deferred > 0 {
@@ -3861,9 +3861,12 @@ impl Renderer {
                 let atlas = self.atlases.as_ref()?.get(AtlasKind::Rgba8);
                 atlas.layer_view(layer).map(|_| atlas.binding_generation())
             }
-            ReadbackTextureSource::ExternalSlot(_) => self
-                .resolve_readback_source_view(source)
-                .map(vk::Handle::as_raw),
+            ReadbackTextureSource::ExternalSlot(slot) => {
+                self.external_textures.slot_generation(slot).or_else(|| {
+                    self.resolve_readback_source_view(source)
+                        .map(vk::Handle::as_raw)
+                })
+            }
         }
     }
 
@@ -4383,6 +4386,35 @@ impl Renderer {
             }
             Ok(job)
         }
+    }
+
+    /// 在指定超时（纳秒）内等待离屏采样 Blit 读回围栏完成并回收像素；超时仍未就绪返回 `Ok(None)`。
+    ///
+    /// # Errors
+    /// 当围栏等待或内存映射失败时返回 [`GpuError`]。
+    pub fn wait_and_poll_texture_readback(
+        &self,
+        job: &mut TextureReadbackJob,
+        timeout_ns: u64,
+    ) -> Result<Option<crate::vram_inventory::TextureReadbackResult>, GpuError> {
+        if job.completed {
+            return Ok(None);
+        }
+        if timeout_ns > 0 {
+            // SAFETY: `job.fence` 为本任务独占围栏且尚未销毁。
+            let wait_res = unsafe {
+                self.gpu
+                    .device
+                    .wait_for_fences(core::slice::from_ref(&job.fence), true, timeout_ns)
+            };
+            if let Err(err) = wait_res {
+                if err == vk::Result::TIMEOUT {
+                    return Ok(None);
+                }
+                return Err(err.into());
+            }
+        }
+        self.poll_texture_readback(job)
     }
 
     /// 非阻塞轮询离屏采样 Blit 读回任务；未就绪时立即返回 `Ok(None)`，就绪后读取像素并回收全部临时资源。

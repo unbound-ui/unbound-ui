@@ -722,14 +722,18 @@ impl GlyphAtlas {
     /// 导出 R8 图集指定层的只读装箱子项矩形与字形键列表。
     #[must_use]
     pub fn packing_snapshot_r8(&self, layer: u32) -> Vec<(GlyphKey, GlyphSlot)> {
-        let local_layer = layer.saturating_sub(self.base_layer);
+        let Some(local_layer) = layer.checked_sub(self.base_layer) else {
+            return Vec::new();
+        };
         self.r8.layer_slots(local_layer)
     }
 
     /// 导出 RGBA8 图集指定层的只读装箱子项矩形与字形键列表。
     #[must_use]
     pub fn packing_snapshot_rgba(&self, layer: u32) -> Vec<(GlyphKey, GlyphSlot)> {
-        let local_layer = layer.saturating_sub(self.base_layer);
+        let Some(local_layer) = layer.checked_sub(self.base_layer) else {
+            return Vec::new();
+        };
         self.rgba
             .as_deref()
             .map_or_else(Vec::new, |rgba| rgba.layer_slots(local_layer))
@@ -1254,5 +1258,10 @@ mod tests {
         assert_eq!(rgba_items[0].0, k_rgba);
         assert_eq!((rgba_items[0].1.x, rgba_items[0].1.y), (s_rgba.x, s_rgba.y));
         assert!(atlas.packing_snapshot_r8(99).is_empty());
+        // 小于 base_layer 的全局层索引绝不能 saturating_sub 成 local_layer == 0 而越界混叠。
+        assert!(atlas.packing_snapshot_r8(0).is_empty());
+        assert!(atlas.packing_snapshot_r8(7).is_empty());
+        assert!(atlas.packing_snapshot_rgba(0).is_empty());
+        assert!(atlas.packing_snapshot_rgba(7).is_empty());
     }
 }

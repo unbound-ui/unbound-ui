@@ -981,6 +981,7 @@ mod tests {
             &halo_filled[corner_off..corner_off + 4],
             &[100, 110, 120, 255]
         );
+    }
 
     #[test]
     fn tile_labels_and_page_items_by_slot_work() {

@@ -694,7 +694,10 @@ impl Viewport3DManager {
                 Viewport3DInfo {
                     id,
                     bindless_slot: entry.slot,
-                    debug_label: entry.pass.debug_label().map(str::to_owned),
+                    debug_label: match &entry.kind {
+                        ViewportPassKind::Custom(pass) => pass.debug_label().map(str::to_owned),
+                        ViewportPassKind::BuiltInMesh(_) => Some("BuiltInMesh".to_string()),
+                    },
                     width,
                     height,
                     sample_count: entry.desc.sample_count,

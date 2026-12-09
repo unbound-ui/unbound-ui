@@ -3474,6 +3474,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
         } else if !self.registry.is_empty() {
             let remaining_ids: Vec<WindowId> = self.registry.iter().map(|slot| slot.id).collect();
             for rem_id in remaining_ids {
+                if let Some(mut devtools_surf) = self.devtools_windows.remove(&rem_id) {
+                    devtools_surf.wait_all_in_flight_and_unbind_preview();
+                    let dt_wid = devtools_surf.window_id();
+                    self.devtools_window_to_target.remove(&dt_wid);
+                    devtools_surf.destroy();
+                    self.pending_window_close_requests.push(dt_wid);
+                }
+                self.pending_devtools_creations
+                    .retain(|&host_id| host_id != rem_id);
                 let _ = self.floating_host.unregister(rem_id);
                 self.pending_floating_live_syncs.remove(&rem_id);
                 if self.focused_window_id == Some(rem_id) {
@@ -6373,12 +6382,17 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             None
                         };
 
-                        if renderer.has_retired_vram_resources()
-                            && let Some(surf) = self.devtools_windows.get_mut(&id)
-                            && surf.bound_preview_target().is_some()
-                        {
-                            surf.wait_all_in_flight_and_unbind_preview();
-                            surf.mark_dirty();
+                        if renderer.has_retired_vram_resources() {
+                            if ctx.runtime.has_active_vram_readback() {
+                                ctx.runtime
+                                    .flush_active_vram_readback_before_reclaim(renderer);
+                            }
+                            if let Some(surf) = self.devtools_windows.get_mut(&id)
+                                && surf.bound_preview_target().is_some()
+                            {
+                                surf.wait_all_in_flight_and_unbind_preview();
+                                surf.mark_dirty();
+                            }
                         }
                         ctx.runtime.prepare_docked_vram_preview(renderer);
                         let render_started = Instant::now();

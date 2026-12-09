@@ -580,6 +580,8 @@ fn upload_pixels_to_image(
 pub(crate) struct ExternalTextureManager {
     managed: HashMap<u32, ManagedExternalTexture>,
     imported: HashMap<u32, OwnedImportedTexture>,
+    slot_generations: HashMap<u32, u64>,
+    next_generation: u64,
     deferred_destroys: DeferredDestroyQueue<ManagedExternalTexture>,
     deferred_imported_destroys: DeferredDestroyQueue<OwnedImportedTexture>,
 }
@@ -591,8 +593,26 @@ impl ExternalTextureManager {
         Self {
             managed: HashMap::new(),
             imported: HashMap::new(),
+            slot_generations: HashMap::new(),
+            next_generation: 0,
             deferred_destroys: DeferredDestroyQueue::new(),
             deferred_imported_destroys: DeferredDestroyQueue::new(),
+        }
+    }
+
+    fn bump_slot_generation(&mut self, slot: u32) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1).max(1);
+        self.slot_generations.insert(slot, self.next_generation);
+        self.next_generation
+    }
+
+    /// 查询指定外部纹理槽位当前的单调递增代次（消除句柄值复用 ABA 风险）。
+    #[must_use]
+    pub(crate) fn slot_generation(&self, slot: u32) -> Option<u64> {
+        if self.contains(slot) {
+            self.slot_generations.get(&slot).copied()
+        } else {
+            None
         }
     }
 
@@ -608,8 +628,9 @@ impl ExternalTextureManager {
         expect(dead_code, reason = "only used by Win32 external image import")
     )]
     pub(crate) fn register_imported(&mut self, imported: ImportedExternalTexture) {
-        self.imported
-            .insert(imported.bindless_slot, OwnedImportedTexture(imported));
+        let slot = imported.bindless_slot;
+        self.imported.insert(slot, OwnedImportedTexture(imported));
+        self.bump_slot_generation(slot);
     }
 
     /// 查询指定外部槽位对应的托管纹理描述；若槽位未托管则返回 `None`。
@@ -725,6 +746,7 @@ impl ExternalTextureManager {
             return Err(error);
         }
         self.managed.insert(slot, texture);
+        self.bump_slot_generation(slot);
         Ok(slot)
     }
 
@@ -857,6 +879,7 @@ impl ExternalTextureManager {
                 self.managed.insert(slot, texture);
                 return Err(error);
             }
+            self.slot_generations.remove(&slot);
             external_slots.release(slot);
             self.deferred_destroys
                 .defer(frame_index, frames_in_flight, texture);
@@ -867,6 +890,7 @@ impl ExternalTextureManager {
                 self.imported.insert(slot, imported);
                 return Err(error);
             }
+            self.slot_generations.remove(&slot);
             external_slots.release(slot);
             self.deferred_imported_destroys
                 .defer(frame_index, frames_in_flight, imported);
@@ -932,6 +956,7 @@ impl ExternalTextureManager {
             return Err(error);
         }
         self.managed.insert(slot, texture);
+        self.bump_slot_generation(slot);
         Ok(slot)
     }
 
@@ -954,6 +979,7 @@ impl ExternalTextureManager {
     /// # Safety
     /// 调用方须确保设备已空闲且引用这些视图的描述符集已销毁。
     pub(crate) unsafe fn destroy(&mut self, gpu: &Gpu) {
+        self.slot_generations.clear();
         for (_, texture) in self.managed.drain() {
             // SAFETY: 设备已空闲，可直接销毁托管外部纹理。
             unsafe { texture.destroy(gpu) };

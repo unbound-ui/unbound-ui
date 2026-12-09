@@ -2253,6 +2253,7 @@ mod tests {
             reg_ops[1],
             ManagedExternalTextureOp::ImportWin32 { handle, .. } if handle == win32_handle
         ));
+    }
 
     #[test]
     fn debug_label_side_tables_and_slot_lookup_work() {

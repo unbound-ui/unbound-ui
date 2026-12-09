@@ -453,7 +453,8 @@ pub fn format_vram_selected_props_summary(
             };
             if let Some(item) = sub_items.and_then(|list| list.get(sub_item_index as usize)) {
                 out.push_str(&format!(
-                    "\nSubItem #{sub_item_index}: {}\nPixel Rect: ({}, {}, {}x{})\nBytes: {}\nMeta: {}",
+                    "\n{}{sub_item_index}: {}\nPixel Rect: ({}, {}, {}x{})\nBytes: {}\nMeta: {}",
+                    strings.vram_props_sub_item_prefix,
                     item.label,
                     item.pixel_rect.x,
                     item.pixel_rect.y,
@@ -3049,7 +3050,7 @@ fn emit_vram_preview_area(
             );
             emitter.push_plain(
                 out,
-                "512+ bounds",
+                strings.vram_preview_bounds_capped,
                 badge_rect,
                 9.0,
                 600,
@@ -3815,7 +3816,7 @@ fn emit_vram_properties_card(
             .and_then(|s| s.get(sub_item_index as usize))
     {
         rows.push((
-            format!("SubItem #{sub_item_index}"),
+            format!("{}{sub_item_index}", strings.vram_props_sub_item_prefix),
             format!(
                 "{} ({}, {}, {}x{})",
                 item.label,

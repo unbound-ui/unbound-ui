@@ -3060,12 +3060,17 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             &active_palette,
                             true,
                         );
-                        if renderer.has_retired_vram_resources()
-                            && let Some(surf) = self.devtools_window.as_mut()
-                            && surf.bound_preview_target().is_some()
-                        {
-                            surf.wait_all_in_flight_and_unbind_preview();
-                            surf.mark_dirty();
+                        if renderer.has_retired_vram_resources() {
+                            if self.runtime.has_active_vram_readback() {
+                                self.runtime
+                                    .flush_active_vram_readback_before_reclaim(renderer);
+                            }
+                            if let Some(surf) = self.devtools_window.as_mut()
+                                && surf.bound_preview_target().is_some()
+                            {
+                                surf.wait_all_in_flight_and_unbind_preview();
+                                surf.mark_dirty();
+                            }
                         }
                         self.runtime.prepare_docked_vram_preview(renderer);
                         let canvas_camera = self.runtime.resolved_canvas_gpu_camera();

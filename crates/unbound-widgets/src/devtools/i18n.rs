@@ -633,6 +633,10 @@ pub struct DevToolsStrings {
     pub vram_props_preview_no: &'static str,
     /// 属性卡：装箱占用率。
     pub vram_props_occupancy: &'static str,
+    /// 预览区：子项框线绘制上限徽标。
+    pub vram_preview_bounds_capped: &'static str,
+    /// 属性卡：子项编号前缀。
+    pub vram_props_sub_item_prefix: &'static str,
 }
 
 impl DevToolsStrings {
@@ -934,6 +938,8 @@ impl DevToolsStrings {
         vram_props_preview_yes: "Yes",
         vram_props_preview_no: "No",
         vram_props_occupancy: "Packing Occupancy",
+        vram_preview_bounds_capped: "512+ bounds",
+        vram_props_sub_item_prefix: "SubItem #",
     };
 
     /// 简体中文文案表。
@@ -1234,6 +1240,8 @@ impl DevToolsStrings {
         vram_props_preview_yes: "是",
         vram_props_preview_no: "否",
         vram_props_occupancy: "装箱占用率",
+        vram_preview_bounds_capped: "512+ 框线",
+        vram_props_sub_item_prefix: "子项 #",
     };
 
     /// 根据面板语言返回对应的静态本地化文案表引用。

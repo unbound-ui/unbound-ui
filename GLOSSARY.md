@@ -1057,7 +1057,7 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 定义于 `unbound-math` 的通用九宫格容器停靠点枚举（`TopLeft` / `TopCenter` / `TopRight` / `CenterLeft` / `Center` / `CenterRight` / `BottomLeft` / `BottomCenter` / `BottomRight`），提供归一化坐标与容器内安全边距定位能力，供 `ScaleOsd` 及所有浮层、通知、HUD 统一复用；与画布变换操纵手柄（`unbound-canvas::select::Handle`）保持语义分离。
 *避免使用*：ScaleOsdAnchor、CornerAnchor、把画布 Handle 混用作浮层停靠点
 
-## 显存资源盘点与零拷贝预览（ADR-0081）
+## 显存资源盘点与零拷贝预览（ADR-0082）
 
 **显存资源只读盘点（VRAM Resource Inventory）**：
 在不修改运行时纹理 `ImageUsageFlags`、不阻断主渲染帧的前提下，将 GPU 端 12 类显存资源（含 Bindless 图集页、外部纹理、瓦片页、BC7 压缩页与独立槽、视频表面、3D 视口附件、后景模糊、交换链、TLSF 持久化池、瞬态环形缓冲及 Staging 临时缓冲）统一盘点为精确 `requirements.size` 字节归因视图的只读诊断能力，且 L1 分类求和与 `GpuMemoryLedger` 12 核心字段严格一致。
