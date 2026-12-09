@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// 进程级优雅退出信号标志（由操作系统信号回调异步置位）。
+/// 进程级单向置位优雅退出信号标志（一旦由操作系统信号置为 `true`，在进程剩余生命周期内保持为 `true`）。
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// 保证操作系统信号处理器在进程生命周期内仅安装一次。
@@ -43,19 +43,20 @@ fn install_unix_signals() {
     const SIGINT: i32 = 2;
     const SIGTERM: i32 = 15;
 
+    type Sighandler = extern "C" fn(i32);
+
     unsafe extern "C" {
-        fn signal(sig: i32, handler: usize) -> usize;
+        fn signal(sig: i32, handler: Sighandler) -> usize;
     }
 
     extern "C" fn handle_posix_signal(_sig: i32) {
         SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
     }
 
-    let handler = handle_posix_signal as *const () as usize;
     // SAFETY: `handle_posix_signal` 仅执行 async-signal-safe 的原子写入操作。
     unsafe {
-        let _ = signal(SIGINT, handler);
-        let _ = signal(SIGTERM, handler);
+        let _ = signal(SIGINT, handle_posix_signal);
+        let _ = signal(SIGTERM, handle_posix_signal);
     }
 }
 

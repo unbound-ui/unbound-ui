@@ -350,7 +350,6 @@ pub fn is_headless_or_ci_env() -> bool {
         return true;
     }
     env_flag_set("CI")
-        || env_flag_set("UNBOUND_HEADLESS")
         || env_flag_set("NEXTEST")
         || crate::launch::is_headless_requested()
 }

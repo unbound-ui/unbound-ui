@@ -180,7 +180,7 @@ where
             opts.offscreen = true;
         } else if arg == "--headless-size" {
             if let Some(next) = iter.peek()
-                && !next.as_ref().starts_with("--")
+                && !next.as_ref().starts_with('-')
                 && let Some(val) = iter.next()
                 && let Some(size) = parse_viewport_size(val.as_ref())
             {
@@ -250,9 +250,9 @@ where
             continue;
         }
         if arg == "--headless-size" {
-            // 仅当紧随其后的参数不以 `--` 开头时作为尺寸值一并剥离。
+            // 仅当紧随其后的参数不以 `-` 开头时作为尺寸值一并剥离。
             if let Some(next) = iter.peek()
-                && !next.as_ref().starts_with("--")
+                && !next.as_ref().starts_with('-')
             {
                 let _ = iter.next();
             }
@@ -486,5 +486,13 @@ mod tests {
     fn strip_framework_args_does_not_swallow_following_flag_when_size_value_missing() {
         let stripped = strip_framework_args(["showcase", "--headless-size", "--page", "Home"]);
         assert_eq!(stripped, vec!["showcase", "--page", "Home"]);
+    }
+
+    #[test]
+    fn strip_framework_args_does_not_swallow_following_short_flag_when_size_value_missing() {
+        let stripped = strip_framework_args(["app", "--headless-size", "-h"]);
+        assert_eq!(stripped, vec!["app", "-h"]);
+        let parsed = parse_with_env(&["--headless-size", "-h"], &[]);
+        assert_eq!(parsed.headless_size, None);
     }
 }

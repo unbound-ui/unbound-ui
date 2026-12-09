@@ -6837,6 +6837,13 @@ where
 
     #[cfg(not(feature = "control-plane"))]
     {
+        if launch.offscreen {
+            let _ = factory;
+            return Err(PlatformError::EventLoop(
+                "offscreen headless rendering requires the `control-plane` and `offscreen` features"
+                    .to_owned(),
+            ));
+        }
         if launch.is_smoke() {
             let (w, h) = launch
                 .resolve_viewport(config.primary_config.width, config.primary_config.height);

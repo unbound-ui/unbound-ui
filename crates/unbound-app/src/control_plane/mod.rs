@@ -1166,7 +1166,6 @@ fn run_headless_offscreen_control_host<A: Application>(
 }
 
 /// 多窗无头宿主钩子与冒烟模式配置（与 [`crate::MultiWindowConfig`] 100% 同构）。
-#[allow(clippy::type_complexity)]
 pub struct HeadlessMultiWindowHooks<A: Application> {
     /// 每帧渲染前钩子（与桌面多窗路径复用同一份 `BeforeRenderHook`）。
     pub on_before_render: Option<crate::multi_window::BeforeRenderHook<A>>,
@@ -1177,6 +1176,7 @@ pub struct HeadlessMultiWindowHooks<A: Application> {
     /// 并发无锁后台网关扩展处理器。
     pub gateway_extension: Option<GatewayExtensionCallback>,
     /// 宿主就绪后、首帧步进前的一次性测试钩子。
+    #[expect(clippy::type_complexity, reason = "boxed FnMut virtual desktop harness hook")]
     pub on_harness_ready: Option<Box<dyn FnMut(&mut VirtualDesktopHarness<A>)>>,
     /// 若为 `Some(n)` 则进入无头冒烟自检模式（`--headless-smoke`），步进 `n` 帧并校验基础不变量后退出。
     pub smoke_frames: Option<u32>,

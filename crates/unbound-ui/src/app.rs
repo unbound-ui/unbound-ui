@@ -3354,6 +3354,13 @@ fn run_app_headless<A: UnboundApp>(
     mut app: A,
     launch: unbound_app::LaunchOptions,
 ) -> Result<(), String> {
+    if launch.offscreen && !launch.is_service() {
+        return Err(
+            "unbound-ui Facade run_app does not support --offscreen Vulkan rendering yet; use unbound_app::run_multi_window_with_config or omit --offscreen"
+                .to_owned(),
+        );
+    }
+
     let resolved_theme = resolve_theme_preference(
         config.theme_preference,
         system_prefers_dark_mode(),
@@ -3417,11 +3424,13 @@ fn run_app_headless<A: UnboundApp>(
         system_accent: None,
         transparency_enabled: true,
         title_bar_height,
+        console_drawer_height: 0.0,
         backdrop_active: false,
         window_focused: true,
         dirty: true,
         theme_dirty: false,
         animation_requested: false,
+        scale_osd: ManagedScaleOsd::with_config(config.scale_osd),
         wake,
     };
     let mut text = TextSystem::new();
@@ -3442,6 +3451,8 @@ fn run_app_headless<A: UnboundApp>(
         struct HeadlessFacadeHost<'a, A: UnboundApp> {
             app: &'a mut A,
             ctx: &'a mut AppContext,
+            gateway: &'a ControlPlaneGateway,
+            title: &'a str,
         }
 
         impl<A: UnboundApp> FacadeControlHost for HeadlessFacadeHost<'_, A> {
@@ -3469,7 +3480,11 @@ fn run_app_headless<A: UnboundApp>(
                 method: &str,
                 params: serde_json::Value,
             ) -> Result<serde_json::Value, String> {
-                dispatch_app_control_command(self.app, method, params)
+                let result = dispatch_app_control_command(self.app, method, params)?;
+                if method != CONTROL_INSPECT_COMMAND {
+                    self.ctx.dirty = true;
+                }
+                Ok(result)
             }
 
             fn resize(&mut self, request: ResizeRequest) -> Result<ResizeOutcome, String> {
@@ -3482,6 +3497,14 @@ fn run_app_headless<A: UnboundApp>(
                 self.ctx.dirty = true;
                 let phys_w = (next_w as f32 * self.ctx.scale).round().max(1.0) as u32;
                 let phys_h = (next_h as f32 * self.ctx.scale).round().max(1.0) as u32;
+                self.gateway.update_window(WindowSummary {
+                    id: MAIN_WINDOW_ID,
+                    title: self.title.to_owned(),
+                    is_main: true,
+                    is_focused: self.ctx.window_focused,
+                    width: phys_w,
+                    height: phys_h,
+                });
                 Ok(ResizeOutcome {
                     ok: true,
                     logical_size: [next_w as f32, next_h as f32],
@@ -3517,6 +3540,8 @@ fn run_app_headless<A: UnboundApp>(
                 let mut facade = HeadlessFacadeHost {
                     app: &mut app,
                     ctx: &mut ctx,
+                    gateway: &gateway,
+                    title: &config.title,
                 };
                 let _ = handle.drain_facade(MAIN_WINDOW_ID, &mut facade, Some(&mut step_repro));
             }
@@ -3546,8 +3571,8 @@ fn run_app_headless<A: UnboundApp>(
 ///
 /// # Errors
 /// 窗口创建失败或 Vulkan 渲染后端初始化失败时返回人类可读错误说明。
-pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
-    if let Some(capture_cfg) = config.console_capture {
+pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), String> {
+    if let Some(capture_cfg) = config.console_capture.take() {
         let _ = install_console_capture(capture_cfg);
     }
 
@@ -4222,6 +4247,7 @@ mod tests {
         );
     }
 
+    #[derive(Default)]
     struct TestControlApp {
         counter: i64,
         last_action: Option<String>,
@@ -4450,5 +4476,22 @@ mod tests {
             (ctx.ui_scale() - 3.5).abs() < 1e-4,
             "disabled ZoomIn at 350% must not change ui_scale"
         );
+    }
+
+    #[test]
+    fn run_app_headless_rejects_offscreen_for_ui_and_smoke_modes() {
+        for mode in [
+            unbound_app::LaunchMode::HeadlessUi,
+            unbound_app::LaunchMode::HeadlessSmoke,
+        ] {
+            let opts = unbound_app::LaunchOptions {
+                mode,
+                offscreen: true,
+                ..unbound_app::LaunchOptions::default()
+            };
+            let err = run_app_headless(AppConfig::default(), TestControlApp::default(), opts)
+                .expect_err("run_app_headless must reject --offscreen");
+            assert!(err.contains("--offscreen"), "unexpected error: {err}");
+        }
     }
 }

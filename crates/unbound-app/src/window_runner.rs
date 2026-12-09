@@ -3404,6 +3404,13 @@ fn run_windowed_headless<A: Application + 'static>(
 
     #[cfg(not(feature = "control-plane"))]
     {
+        if launch.offscreen {
+            let _ = (app, config, on_frame);
+            return Err(PlatformError::EventLoop(
+                "offscreen headless rendering requires the `control-plane` and `offscreen` features"
+                    .to_owned(),
+            ));
+        }
         if launch.is_smoke() {
             let (w, h) = launch.resolve_viewport(config.width, config.height);
             let mut runtime = AppRuntime::new(app, Vec2::new(w as f32, h as f32));
