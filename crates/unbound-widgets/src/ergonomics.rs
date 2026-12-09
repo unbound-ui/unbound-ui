@@ -1065,9 +1065,10 @@ impl UiWidget for SwitchDesc {
             .map(|s| text_ctx.measure_line(s, 14.0, 400).x)
             .fold(0.0_f32, f32::max);
         let (w, h) = match self.layout {
-            // Header 排版：标签独占一行，轨道与可选状态文案在下一行左对齐。
+            // Header 排版：标签独占一行，轨道与可选状态文案在下一行左对齐（含左右 1px 抗锯齿安全留白）。
             SwitchLayout::Header => {
                 let track_row_w = self.track_size.0
+                    + crate::switch::SWITCH_TRACK_BLEED * 2.0
                     + if state_label_w > 0.0 {
                         SWITCH_LABEL_GAP + state_label_w
                     } else {
@@ -1085,9 +1086,9 @@ impl UiWidget for SwitchDesc {
                         .max(self.rect.height()),
                 )
             }
-            // Row 排版：标签在左、可选状态文案紧邻轨道左侧（gap = 12px）；`label` 为空时不占多余间距。
+            // Row 排版：标签在左、可选状态文案紧邻轨道左侧（gap = 12px）；轨道含左右各 1px 抗锯齿留白（>= 42×22px 安全区）。
             SwitchLayout::Row => {
-                let mut total_w = self.track_size.0;
+                let mut total_w = self.track_size.0 + crate::switch::SWITCH_TRACK_BLEED * 2.0;
                 if state_label_w > 0.0 {
                     total_w += SWITCH_LABEL_GAP + state_label_w;
                 }
@@ -1096,7 +1097,9 @@ impl UiWidget for SwitchDesc {
                 }
                 (
                     total_w.max(self.rect.width()),
-                    self.track_size.1.max(26.0).max(self.rect.height()),
+                    (self.track_size.1 + crate::switch::SWITCH_TRACK_BLEED * 2.0)
+                        .max(26.0)
+                        .max(self.rect.height()),
                 )
             }
         };
@@ -7512,9 +7515,10 @@ mod tests {
         let bare_switch = SwitchDesc::on(true);
         assert!(bare_switch.label.is_empty());
         let bare_size = bare_switch.intrinsic_size(&mut text_ctx);
+        let expected_w = bare_switch.track_size.0 + crate::switch::SWITCH_TRACK_BLEED * 2.0;
         assert!(
-            (bare_size.x - bare_switch.track_size.0).abs() < 1e-3,
-            "SwitchDesc::on must size to track width without stray label text, got {bare_size:?}"
+            (bare_size.x - expected_w).abs() < 1e-3,
+            "SwitchDesc::on must size to safe track width without stray label text, got {bare_size:?}"
         );
     }
 }

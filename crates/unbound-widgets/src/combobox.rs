@@ -544,9 +544,12 @@ pub fn emit_combobox_trigger(
     let fill = if control.disabled {
         // ComboBoxBackgroundDisabled = ControlFillColorDisabled。
         Token::CONTROL_DISABLED_BG
-    } else if control.phase == crate::PointerPhase::Hovered {
-        // ComboBoxBackgroundPointerOver = ControlFillColorSecondary。
-        Token::HOVER
+    } else if control.phase == crate::PointerPhase::Pressed {
+        // ComboBoxBackgroundPressed = ControlFillColorTertiary。
+        Token::SURFACE_SUNKEN
+    } else if state.open || control.phase == crate::PointerPhase::Hovered {
+        // ComboBoxBackgroundPointerOver = ControlFillColorSecondary（暗色提亮、浅色变暗）。
+        Token::CONTROL_HOVER
     } else {
         // ComboBoxBackground = ControlFillColorDefault。
         Token::CONTROL_FILL
@@ -957,6 +960,90 @@ mod tests {
         assert_eq!(
             short_out.scroll_areas[0].scrollbar_host_rect,
             Some(short_popup)
+        );
+    }
+
+    #[test]
+    fn trigger_hover_and_pressed_tokens_match_dual_theme_brightness_contract() {
+        let d = desc();
+        let state = ComboboxState::new(&d);
+        let idle = emit_combobox_trigger(3, &d, &state, ControlState::default(), &mut []);
+        let hovered = emit_combobox_trigger(
+            3,
+            &d,
+            &state,
+            ControlState {
+                phase: crate::PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+        let pressed = emit_combobox_trigger(
+            3,
+            &d,
+            &state,
+            ControlState {
+                phase: crate::PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+        let disabled = emit_combobox_trigger(
+            3,
+            &d,
+            &state,
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+
+        // 24 态图元数恒定
+        assert_eq!(idle.primitives.len(), hovered.primitives.len());
+        assert_eq!(idle.primitives.len(), pressed.primitives.len());
+        assert_eq!(idle.primitives.len(), disabled.primitives.len());
+
+        assert_eq!(
+            idle.primitives[0].fill_token_or_uv,
+            u32::from(Token::CONTROL_FILL.raw())
+        );
+        assert_eq!(
+            hovered.primitives[0].fill_token_or_uv,
+            u32::from(Token::CONTROL_HOVER.raw())
+        );
+        assert_eq!(
+            pressed.primitives[0].fill_token_or_uv,
+            u32::from(Token::SURFACE_SUNKEN.raw())
+        );
+
+        let composite = |fg: unbound_math::color::Color, bg: unbound_math::color::Color| {
+            let inv = 1.0 - fg.a;
+            unbound_math::color::Color::new(
+                fg.r * fg.a + bg.r * inv,
+                fg.g * fg.a + bg.g * inv,
+                fg.b * fg.a + bg.b * inv,
+                fg.a + bg.a * inv,
+            )
+        };
+        let dark = unbound_theme::win11::dark();
+        let d_card = composite(dark.color(Token::CARD_BG), dark.color(Token::SURFACE));
+        let d_rest = composite(dark.color(Token::CONTROL_FILL), d_card);
+        let d_hover = composite(dark.color(Token::CONTROL_HOVER), d_card);
+        let d_pressed = composite(dark.color(Token::SURFACE_SUNKEN), d_card);
+        assert!(
+            d_hover.luminance() > d_rest.luminance() && d_pressed.luminance() < d_rest.luminance(),
+            "dark ComboBox must brighten on hover and darken below rest on pressed"
+        );
+
+        let light = unbound_theme::win11::light();
+        let l_card = composite(light.color(Token::CARD_BG), light.color(Token::SURFACE));
+        let l_rest = composite(light.color(Token::CONTROL_FILL), l_card);
+        let l_hover = composite(light.color(Token::CONTROL_HOVER), l_card);
+        let l_pressed = composite(light.color(Token::SURFACE_SUNKEN), l_card);
+        assert!(
+            l_rest.luminance() > l_hover.luminance() && l_hover.luminance() > l_pressed.luminance(),
+            "light ComboBox must darken monotonically on hover and pressed"
         );
     }
 }

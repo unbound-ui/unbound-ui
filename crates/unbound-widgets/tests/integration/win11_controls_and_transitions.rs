@@ -29,7 +29,7 @@ use unbound_widgets::settings_expander::{
     EXPANDER_CONTENT_BG_TOKEN, SETTINGS_EXPANDER_ANIM_DURATION_S, SETTINGS_EXPANDER_ITEM_HEIGHT,
     SettingsExpanderDesc, SettingsExpanderItem, SettingsExpanderState,
 };
-use unbound_widgets::switch::{SWITCH_TRACK, SwitchDesc, SwitchLayout};
+use unbound_widgets::switch::{SWITCH_SAFE_BOUNDS, SwitchDesc, SwitchLayout};
 use unbound_widgets::{ControlState, PointerPhase, Severity, TextCtx, UiWidget};
 
 /// 在无头环境下执行一段需要 `TextCtx` 的控件排版/发射闭包。
@@ -315,7 +315,7 @@ fn switch_state_labels_toggle_and_empty_main_label_avoids_extra_padding() {
     let turned_on = with_labels.with_on(true);
     assert_eq!(turned_on.active_state_label(), Some("On"));
 
-    // 空主标题 + Row 布局不得预留多余标签间距，固有宽度精确等于轨道宽度。
+    // 空主标题 + Row 布局不得预留多余标签间距，固有宽度精确等于含左右 1px 抗锯齿留白的安全包围盒宽度（42px）。
     let bare_empty = SwitchDesc::new(Rect::ZERO, "").with_layout(SwitchLayout::Row);
     let empty_with_state = SwitchDesc::new(Rect::ZERO, "")
         .with_layout(SwitchLayout::Row)
@@ -327,9 +327,9 @@ fn switch_state_labels_toggle_and_empty_main_label_avoids_extra_padding() {
     with_text_ctx(|text_ctx| {
         let bare_size = bare_empty.intrinsic_size(text_ctx);
         assert!(
-            (bare_size.x - SWITCH_TRACK.0).abs() < 1e-3,
-            "empty-label Row switch must not add extra gap (expected {}, got {})",
-            SWITCH_TRACK.0,
+            (bare_size.x - SWITCH_SAFE_BOUNDS.0).abs() < 1e-3,
+            "empty-label Row switch must match safe bounds width (expected {}, got {})",
+            SWITCH_SAFE_BOUNDS.0,
             bare_size.x
         );
 
