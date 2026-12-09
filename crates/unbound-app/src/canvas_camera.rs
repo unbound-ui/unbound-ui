@@ -233,6 +233,36 @@ pub fn compute_rotation_snap(raw_deg: f32, shift_held: bool) -> RotationSnapResu
     }
 }
 
+/// 计算方向性步进旋转吸附目标角，返回 `(target_deg, applied_delta_deg)`。
+///
+/// - 当 `steps == 0`、`step_deg <= 0.0` 或任一角度非有限数时，返回 `(normalize_angle_360(current_deg), 0.0)`；
+/// - 当 `current_deg` 已落在 `step_deg` 网格点容差带（`1e-3°`）内时，按 `steps` 步进到目标网格点；
+/// - 当 `current_deg` 位于网格点之间时，正向（`steps > 0`）吸附至下一个更大网格点并叠加余下步数，
+///   负向（`steps < 0`）吸附至前一个更小网格点并叠加余下步数；
+/// - 目标角由精确整数网格索引 `k * step_deg` 生成并规范化至 `[0.0, 360.0)`，避免浮点漂移。
+#[inline]
+#[must_use]
+pub fn compute_step_snap_rotation(current_deg: f32, steps: i32, step_deg: f32) -> (f32, f32) {
+    const EPS: f32 = 1e-3;
+    if steps == 0 || !step_deg.is_finite() || step_deg <= 0.0 || !current_deg.is_finite() {
+        return (normalize_angle_360(current_deg), 0.0);
+    }
+    let cur = normalize_angle_360(current_deg);
+    let rem = cur % step_deg;
+    let on_grid = rem <= EPS || (step_deg - rem) <= EPS;
+    let k: i32 = if on_grid {
+        (cur / step_deg).round() as i32 + steps
+    } else if steps > 0 {
+        (cur / step_deg).floor() as i32 + steps
+    } else {
+        (cur / step_deg).ceil() as i32 + steps
+    };
+    let raw_target = (k as f32) * step_deg;
+    let applied_delta = raw_target - cur;
+    let target_deg = normalize_angle_360(raw_target);
+    (target_deg, applied_delta)
+}
+
 /// 鼠标中键拖拽视图旋转会话状态（支持 45° 磁吸与双击归零）。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MiddleRotateSessionState {
@@ -521,6 +551,19 @@ impl ViewportCamera2D {
     pub fn rotate_by(&mut self, delta_deg: f32, reduced_motion: bool) {
         let target = normalize_angle_360(self.target_rotation_deg() + delta_deg);
         self.set_target_rotation(target, reduced_motion);
+    }
+
+    /// 按 `step_deg` 网格执行方向性步进旋转吸附，并返回实际施加的有符号角增量（度）。
+    ///
+    /// 基于 [`Self::target_rotation_deg`] 推导目标角，确保在 130ms 旋转动画进行期间连按可正确累积；
+    /// 当 `steps == 0` 或有效增量为 `0.0` 时不触发无意义动画。
+    pub fn rotate_snap_step(&mut self, steps: i32, step_deg: f32, reduced_motion: bool) -> f32 {
+        let (target_deg, applied_delta) =
+            compute_step_snap_rotation(self.target_rotation_deg(), steps, step_deg);
+        if steps != 0 && applied_delta != 0.0 {
+            self.set_target_rotation(target_deg, reduced_motion);
+        }
+        applied_delta
     }
 
     /// 设定目标旋转角度（沿最短圆弧 130ms 平滑过渡；`reduced_motion` 时瞬切）。
@@ -1328,5 +1371,116 @@ mod tests {
             assert!((cam.center.y - expected.y).abs() < 1e-3);
         }
         assert!(!cam.is_animating());
+    }
+
+    #[test]
+    fn step_snap_rotation_directional_snapping_from_arbitrary_angles() {
+        let (t1, d1) = compute_step_snap_rotation(10.0, 1, 45.0);
+        assert!((t1 - 45.0).abs() < 1e-4 && (d1 - 35.0).abs() < 1e-4);
+
+        let (t2, d2) = compute_step_snap_rotation(10.0, -1, 45.0);
+        assert!((t2 - 0.0).abs() < 1e-4 && (d2 - (-10.0)).abs() < 1e-4);
+
+        let (t3, d3) = compute_step_snap_rotation(40.0, 1, 45.0);
+        assert!((t3 - 45.0).abs() < 1e-4 && (d3 - 5.0).abs() < 1e-4);
+
+        let (t4, d4) = compute_step_snap_rotation(40.0, -1, 45.0);
+        assert!((t4 - 0.0).abs() < 1e-4 && (d4 - (-40.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn step_snap_rotation_wraps_across_zero_360_seam() {
+        let (t1, d1) = compute_step_snap_rotation(350.0, 1, 45.0);
+        assert!((t1 - 0.0).abs() < 1e-4 && (d1 - 10.0).abs() < 1e-4);
+
+        let (t2, d2) = compute_step_snap_rotation(350.0, -1, 45.0);
+        assert!((t2 - 315.0).abs() < 1e-4 && (d2 - (-35.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn step_snap_rotation_advances_normally_when_already_on_grid() {
+        let (t1, d1) = compute_step_snap_rotation(0.0, 1, 45.0);
+        assert!((t1 - 45.0).abs() < 1e-4 && (d1 - 45.0).abs() < 1e-4);
+
+        let (t2, d2) = compute_step_snap_rotation(0.0, -1, 45.0);
+        assert!((t2 - 315.0).abs() < 1e-4 && (d2 - (-45.0)).abs() < 1e-4);
+
+        let (t3, d3) = compute_step_snap_rotation(45.0, 1, 45.0);
+        assert!((t3 - 90.0).abs() < 1e-4 && (d3 - 45.0).abs() < 1e-4);
+
+        let (t4, d4) = compute_step_snap_rotation(45.0, -1, 45.0);
+        assert!((t4 - 0.0).abs() < 1e-4 && (d4 - (-45.0)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn step_snap_rotation_tolerance_boundary_does_not_swallow_input() {
+        let (t1, d1) = compute_step_snap_rotation(44.9999, 1, 45.0);
+        assert!((t1 - 90.0).abs() < 1e-4 && (d1 - 45.0001).abs() < 1e-3);
+
+        let (t2, d2) = compute_step_snap_rotation(45.0001, -1, 45.0);
+        assert!((t2 - 0.0).abs() < 1e-4 && (d2 - (-45.0001)).abs() < 1e-3);
+
+        let (t3, d3) = compute_step_snap_rotation(359.9999, 1, 45.0);
+        assert!((t3 - 45.0).abs() < 1e-4 && (d3 - 45.0001).abs() < 1e-3);
+
+        let (t4, d4) = compute_step_snap_rotation(0.0001, -1, 45.0);
+        assert!((t4 - 315.0).abs() < 1e-4 && (d4 - (-45.0001)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn step_snap_rotation_multi_step_and_invalid_inputs() {
+        let (t1, d1) = compute_step_snap_rotation(10.0, 2, 45.0);
+        assert!((t1 - 90.0).abs() < 1e-4 && (d1 - 80.0).abs() < 1e-4);
+
+        let (t2, d2) = compute_step_snap_rotation(10.0, -2, 45.0);
+        assert!((t2 - 315.0).abs() < 1e-4 && (d2 - (-55.0)).abs() < 1e-4);
+
+        assert_eq!(compute_step_snap_rotation(10.0, 0, 45.0), (10.0, 0.0));
+        assert_eq!(compute_step_snap_rotation(10.0, 1, 0.0), (10.0, 0.0));
+        assert_eq!(compute_step_snap_rotation(10.0, 1, -45.0), (10.0, 0.0));
+        assert_eq!(compute_step_snap_rotation(10.0, 1, f32::NAN), (10.0, 0.0));
+        assert_eq!(
+            compute_step_snap_rotation(10.0, 1, f32::INFINITY),
+            (10.0, 0.0)
+        );
+        assert_eq!(compute_step_snap_rotation(f32::NAN, 1, 45.0), (0.0, 0.0));
+        assert_eq!(
+            compute_step_snap_rotation(f32::INFINITY, 1, 45.0),
+            (0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn viewport_camera_2d_rotate_snap_step_accumulates_during_animation() {
+        let mut cam = ViewportCamera2D {
+            rotation_deg: 10.0,
+            ..Default::default()
+        };
+
+        // 零步数或非法步进不应触发动画。
+        assert_eq!(cam.rotate_snap_step(0, 45.0, false), 0.0);
+        assert!(!cam.is_animating());
+        assert_eq!(cam.rotate_snap_step(1, -15.0, false), 0.0);
+        assert!(!cam.is_animating());
+
+        // 从 10° 首次 +1：吸附至 45°，返回 +35°。
+        let d1 = cam.rotate_snap_step(1, 45.0, false);
+        assert!((d1 - 35.0).abs() < 1e-4);
+        assert!((cam.target_rotation_deg() - 45.0).abs() < 1e-4);
+        assert!(cam.is_animating());
+
+        // 动画进行中途连按 +1：基于 target_rotation_deg (45°) 累积至 90°，返回 +45°。
+        cam.step_animations(0.05, false);
+        assert!(cam.is_animating());
+        let d2 = cam.rotate_snap_step(1, 45.0, false);
+        assert!((d2 - 45.0).abs() < 1e-4);
+        assert!((cam.target_rotation_deg() - 90.0).abs() < 1e-4);
+        assert!(cam.is_animating());
+
+        // 动画收敛至精确目标角 90°。
+        cam.step_animations(0.1, false);
+        cam.step_animations(0.1, false);
+        assert!(!cam.is_animating());
+        assert!((cam.rotation_deg - 90.0).abs() < 1e-4);
     }
 }
