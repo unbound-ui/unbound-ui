@@ -117,7 +117,13 @@ pub use column_header_bar::{
     emit_column_header_bar_chrome, emit_column_header_bar_text_layer,
 };
 pub use devtools::{
-    A11yNodeInfo, BoxModelMetrics, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_LEFT_WIDTH,
+    A11yNodeInfo, CONSOLE_ROW_HEIGHT, CONSOLE_SUB_TOOLBAR_HEIGHT, ConsoleLevel, ConsoleSource,
+    ConsoleSourceFilter, DevToolsConsoleEntry, DevToolsConsoleStats,
+    compute_console_content_height, devtools_console_clear_key, devtools_console_copy_all_key,
+    devtools_console_follow_tail_key, devtools_console_level_chip_key, devtools_console_row_key,
+    devtools_console_scroll_key, devtools_console_search_box_key,
+    devtools_console_search_clear_key, devtools_console_source_chip_key,
+    devtools_console_timestamps_key, devtools_console_wrap_key, emit_console_panel_standalone, BoxModelMetrics, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT, DEVTOOLS_DEFAULT_LEFT_WIDTH,
     DEVTOOLS_DEFAULT_RIGHT_WIDTH, DEVTOOLS_DEFAULT_SPLIT_RATIO, DEVTOOLS_HIGHLIGHT_Z_BASE,
     DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_INSPECT_CONTEXT_MENU_ID, DEVTOOLS_KEY_BASE,
     DEVTOOLS_KEY_KIND_MASK, DEVTOOLS_KEY_MASK, DEVTOOLS_KEY_PAYLOAD_MASK, DEVTOOLS_MAX_SPLIT_RATIO,

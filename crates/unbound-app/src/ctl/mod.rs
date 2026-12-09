@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::control_plane::ipc::{IpcStream, cleanup_stale_ipc_endpoint, connect_ipc};
 use crate::control_plane::{
     ClipboardOutcome, ClipboardRequest, ControlStatus, CursorSnapshot, DevToolsNavigateRequest,
-    DevToolsNavigateResponse, DevToolsPanelTarget, DndInjectSpec, DndIntegrityLevelSpec,
+    ConsoleQueryResponse, DevToolsNavigateResponse, DevToolsPanelTarget, DndInjectSpec, DndIntegrityLevelSpec,
     DndInterruptSpec, DndPayloadSpec, HoverOutcome, HoverRequest, InspectJson, InstanceManifest,
     KeyOutcome, KeyRequest, NodeSnapshot, PerfCaptureFrameResponse, PerfDiffAction,
     PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartResponse,
@@ -663,6 +663,9 @@ fn execute_ctl_subcommand(
         }
         "devtools" => {
             execute_devtools_subcommand(endpoint, opts, tail)?;
+        }
+        "console" => {
+            execute_console_subcommand(endpoint, opts, tail)?;
         }
         "repro" => {
             let val = http_call(endpoint, "GET", "/repro", None)?;
@@ -1954,7 +1957,7 @@ fn execute_devtools_subcommand(
     let sub = tail.first().map(String::as_str).unwrap_or("");
     if sub != "navigate" {
         return Err(CtlCallError::from(
-            "usage: ctl devtools navigate [--open|--close] [--panel <elements|performance>] [--perf-view <timeline|memory-vram|frame-capture>] [--highlight-node <id>] [--highlight-primitive <idx>]"
+            "usage: ctl devtools navigate [--open|--close] [--panel <elements|console|performance>] [--perf-view <timeline|memory-vram|frame-capture>] [--highlight-node <id>] [--highlight-primitive <idx>]"
                 .to_owned(),
         ));
     }
@@ -1979,6 +1982,133 @@ fn execute_devtools_subcommand(
     Ok(())
 }
 
+fn execute_console_subcommand(
+    endpoint: &Endpoint,
+    opts: &GlobalOpts,
+    args: &[String],
+) -> Result<(), CtlCallError> {
+    let mut clear = false;
+    let mut since: Option<String> = None;
+    let mut limit: Option<String> = None;
+    let mut level: Option<String> = None;
+    let mut source: Option<String> = None;
+    let mut search: Option<String> = None;
+
+    let mut idx = 0usize;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--clear" => {
+                clear = true;
+                idx += 1;
+            }
+            "--since" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--since`".to_owned())?;
+                since = Some(raw.clone());
+                idx += 2;
+            }
+            "--limit" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--limit`".to_owned())?;
+                limit = Some(raw.clone());
+                idx += 2;
+            }
+            "--level" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--level`".to_owned())?;
+                level = Some(raw.clone());
+                idx += 2;
+            }
+            "--source" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--source`".to_owned())?;
+                source = Some(raw.clone());
+                idx += 2;
+            }
+            "--search" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--search`".to_owned())?;
+                search = Some(raw.clone());
+                idx += 2;
+            }
+            other => {
+                return Err(CtlCallError::from(format!(
+                    "unknown `ctl console` flag `{other}`"
+                )));
+            }
+        }
+    }
+
+    if clear {
+        let val = http_call(endpoint, "POST", "/console/clear", Some(&json!({})))?;
+        if opts.json {
+            println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+        } else {
+            println!("cleared=true");
+        }
+        return Ok(());
+    }
+
+    let mut params: Vec<String> = Vec::new();
+    if let Some(v) = since {
+        params.push(format!("since_seq={v}"));
+    }
+    if let Some(v) = limit {
+        params.push(format!("limit={v}"));
+    }
+    if let Some(v) = level {
+        params.push(format!("level={v}"));
+    }
+    if let Some(v) = source {
+        params.push(format!("source={v}"));
+    }
+    if let Some(v) = search {
+        params.push(format!("search={}", percent_encode_query(&v)));
+    }
+    let path = if params.is_empty() {
+        "/console".to_owned()
+    } else {
+        format!("/console?{}", params.join("&"))
+    };
+    let val = http_call(endpoint, "GET", &path, None)?;
+    if opts.json {
+        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+    } else {
+        let resp: ConsoleQueryResponse = serde_json::from_value(val)
+            .map_err(|e| format!("invalid console response: {e}"))?;
+        for entry in &resp.entries {
+            println!(
+                "#{} [{}][{}] {}",
+                entry.seq, entry.level, entry.source, entry.text
+            );
+        }
+        if resp.entries.is_empty() {
+            println!(
+                "entries=0 dropped={} capture_active={}",
+                resp.stats.dropped_entries, resp.stats.capture_active
+            );
+        }
+    }
+    Ok(())
+}
+
+fn percent_encode_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateRequest, String> {
     let mut req = DevToolsNavigateRequest::default();
     let mut idx = 0;
@@ -1998,10 +2128,11 @@ fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateReque
                     .ok_or_else(|| "missing value after `--panel`".to_owned())?;
                 req.panel = Some(match raw.to_ascii_lowercase().as_str() {
                     "elements" => DevToolsPanelTarget::Elements,
+                    "console" => DevToolsPanelTarget::Console,
                     "performance" | "perf" => DevToolsPanelTarget::Performance,
                     _ => {
                         return Err(format!(
-                            "invalid `--panel` value `{raw}` (expected `elements` or `performance`)"
+                            "invalid `--panel` value `{raw}` (expected `elements`, `console`, or `performance`)"
                         ));
                     }
                 });

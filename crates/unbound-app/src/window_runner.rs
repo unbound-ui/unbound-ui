@@ -1894,6 +1894,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
         #[cfg(feature = "control-plane")]
         self.ensure_control_gateway_started(Some(Arc::clone(&waker)));
+        crate::console_capture::ConsoleLogStore::global()
+            .register_waker(Arc::downgrade(&waker));
         self.runtime.set_waker(Arc::new(SignalWaker(waker)));
     }
 
@@ -2650,6 +2652,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             return Flow::Exit;
         }
 
+        if self.runtime.poll_console_updates() {
+            if let Some(surf) = self.devtools_window.as_mut() {
+                surf.mark_dirty();
+            }
+        }
         self.sync_devtools_window_lifecycle();
         if (self.runtime.dirty() != crate::DirtyFlags::NONE && !state.pacer.is_suspended())
             || self.deferred_reveal.is_pending()

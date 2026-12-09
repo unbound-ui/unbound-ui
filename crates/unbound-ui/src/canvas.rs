@@ -340,6 +340,32 @@ impl<'a> UiCanvas<'a> {
         self.widget(output);
     }
 
+    /// 便捷发射高性能终端日志视图（自动裁剪至 `desc.rect` 并完成文本塑形与图元提交）。
+    pub fn terminal_view(
+        &mut self,
+        node_id: u64,
+        desc: &unbound_widgets::TerminalViewDesc,
+        state: &unbound_widgets::TerminalViewState,
+        control: ControlState,
+    ) {
+        self.push_clip(desc.rect);
+        self.emit_widget(node_id, desc, desc.rect, control, state);
+        self.pop_clip();
+    }
+
+    /// 便捷发射语法高亮只读代码块（自动裁剪至 `desc.rect` 并完成文本塑形与图元提交）。
+    pub fn code_block(
+        &mut self,
+        node_id: u64,
+        desc: &unbound_widgets::CodeBlockDesc,
+        state: &unbound_widgets::CodeBlockState,
+        control: ControlState,
+    ) {
+        self.push_clip(desc.rect);
+        self.emit_widget(node_id, desc, desc.rect, control, state);
+        self.pop_clip();
+    }
+
     /// 构造供 `unbound-widgets` 控件发射函数使用的 [`TextCtx`]。
     pub fn text_ctx(&mut self) -> TextCtx<'_> {
         self.text.text_ctx(self.scale)

@@ -21,6 +21,9 @@ use unbound_app::control_plane::{
     ControlBridgeHandle, ControlPlaneGateway, FacadeControlHost, ResizeOutcome, ResizeRequest,
     WindowSummary,
 };
+use unbound_app::console_capture::{
+    ConsoleCaptureConfig, ConsoleLogStore, ConsoleSubscriptionGuard, install_console_capture,
+};
 use unbound_app::icon::AppIcon;
 pub use unbound_app::splash::WakeHandle;
 use unbound_app::splash::{
@@ -38,9 +41,10 @@ use unbound_gpu::{Camera, Gpu, GpuConfig, PassLayer, Renderer, SceneUpload, Surf
 use unbound_icons::{IconAtlas, IconAtlasFormat};
 use unbound_math::{Rect, Vec2};
 use unbound_platform::backend::{Flow, PlatformApp, PlatformWindow};
+use unbound_platform::clipboard::{ClipboardProvider, SystemClipboard};
 use unbound_platform::window::{
-    ButtonState, MouseButton, PlatformEvent, PlatformState, SurfaceAlpha, WindowConfig,
-    WindowCornerPreference,
+    ButtonState, Modifiers, MouseButton, PlatformEvent, PlatformKey, PlatformState, SurfaceAlpha,
+    WindowConfig, WindowCornerPreference,
 };
 use unbound_platform::{
     Extent, FrameHitMetrics, NativeWindow, WindowBackdropMaterial, system_prefers_dark_mode,
@@ -51,7 +55,11 @@ use unbound_widgets::title_bar::{
     TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID, TitleBarBackdropMode,
     TitleBarChrome, TitleBarHeight, WindowCaptionButton, WindowCaptionKind,
 };
-use unbound_widgets::{ControlState, PointerPhase, UiWidget};
+use unbound_widgets::{
+    AlignX, AlignY, ControlState, DevToolsAction, DevToolsDockSide, DevToolsHitTarget,
+    DevToolsPanel, DevToolsPolicy, DevToolsSnapshot, DevToolsState, PointerPhase, UiWidget,
+    decode_devtools_key, emit_console_panel_standalone,
+};
 
 use crate::canvas::UiCanvas;
 use crate::text::TextSystem;
@@ -302,6 +310,10 @@ pub struct AppConfig {
     pub control_plane_transport: ControlPlaneTransport,
     /// 收到外部控制面指令时是否在窗口右下角显示非侵入式微提示徽章（默认 `true`）。
     pub show_control_indicator: bool,
+    /// 可选进程内无控制台输出捕获配置（默认 `None`，遵循 ADR-0068 显式按需启用）。
+    pub console_capture: Option<ConsoleCaptureConfig>,
+    /// 轻量内置 Console 抽屉热键策略（`F12` / `Ctrl+Shift+I`，默认 [`DevToolsPolicy::Enabled`]）。
+    pub devtools_policy: DevToolsPolicy,
 }
 
 impl Default for AppConfig {
@@ -326,6 +338,8 @@ impl Default for AppConfig {
             control_plane_app_name: None,
             control_plane_transport: ControlPlaneTransport::LocalIpc,
             show_control_indicator: true,
+            console_capture: None,
+            devtools_policy: DevToolsPolicy::Enabled,
         }
     }
 }
@@ -388,6 +402,27 @@ impl AppConfig {
         self.show_control_indicator = show;
         self
     }
+
+    /// 配置并在应用启动前自动安装进程内标准输出与日志捕获器。
+    #[must_use]
+    pub fn with_console_capture(mut self, config: ConsoleCaptureConfig) -> Self {
+        self.console_capture = Some(config);
+        self
+    }
+
+    /// 使用默认策略启用进程内标准输出与日志捕获（捕获 stdout/stderr/log 并保留终端分流）。
+    #[must_use]
+    pub fn with_default_console_capture(mut self) -> Self {
+        self.console_capture = Some(ConsoleCaptureConfig::default());
+        self
+    }
+
+    /// 设置内置 Console 抽屉热键策略（`Enabled` / `HotkeyOnly` / `Disabled`）。
+    #[must_use]
+    pub const fn with_devtools_policy(mut self, policy: DevToolsPolicy) -> Self {
+        self.devtools_policy = policy;
+        self
+    }
 }
 
 /// 传递给业务应用的只读/交互上下文。
@@ -400,6 +435,7 @@ pub struct AppContext {
     system_accent: Option<unbound_math::Color>,
     transparency_enabled: bool,
     title_bar_height: f32,
+    console_drawer_height: f32,
     backdrop_active: bool,
     window_focused: bool,
     dirty: bool,
@@ -415,14 +451,14 @@ impl AppContext {
         self.viewport
     }
 
-    /// 扣除自绘标题栏之后的内容区逻辑像素矩形。
+    /// 扣除自绘标题栏与底部 Console 抽屉之后的内容区逻辑像素矩形。
     #[must_use]
     pub fn content_rect(&self) -> Rect {
         Rect::new(
             0.0,
             self.title_bar_height,
             self.viewport.size.x,
-            (self.viewport.size.y - self.title_bar_height).max(0.0),
+            (self.viewport.size.y - self.title_bar_height - self.console_drawer_height).max(0.0),
         )
     }
 
@@ -546,6 +582,19 @@ pub trait UnboundApp {
 
     /// 响应内容区内的指针移动事件（坐标已按逻辑像素对齐；仅在需要更新悬停视觉时调用 `ctx.invalidate()`）。
     fn on_pointer_move(&mut self, _ctx: &mut AppContext, _x: f32, _y: f32) {}
+
+    /// 响应内容区内的鼠标滚轮事件（单位为逻辑行增量）。
+    fn on_wheel(&mut self, _ctx: &mut AppContext, _delta_x: f32, _delta_y: f32) {}
+
+    /// 响应未被内置 Console 抽屉消费的键盘按下事件。
+    fn on_key(
+        &mut self,
+        _ctx: &mut AppContext,
+        _key: &PlatformKey,
+        _modifiers: Modifiers,
+        _repeat: bool,
+    ) {
+    }
 
     /// 每次唤醒且准备绘制前的状态同步钩子（应保持非阻塞！）。
     fn poll_updates(&mut self, _ctx: &mut AppContext) {}
@@ -938,6 +987,15 @@ struct RunnerHost<A: UnboundApp> {
     fallback_physical_size: (u32, u32),
     #[cfg(feature = "control-plane")]
     control_offscreen_size_override: Option<(u32, u32)>,
+    devtools_policy: DevToolsPolicy,
+    modifiers: Modifiers,
+    console_devtools: DevToolsState,
+    console_subscription: Option<ConsoleSubscriptionGuard>,
+    console_last_observed_seq: u64,
+    console_drawer_hits: Vec<(u64, u32, Rect)>,
+    console_drawer_rect: Rect,
+    console_drawer_content_height: f32,
+    console_drawer_viewport_height: f32,
 }
 
 impl<A: UnboundApp> RunnerHost<A> {
@@ -1275,6 +1333,13 @@ impl<A: UnboundApp> RunnerHost<A> {
             );
         }
 
+        if self.console_devtools.open && !splash_showing {
+            self.draw_console_drawer(&mut canvas);
+        } else {
+            self.console_drawer_hits.clear();
+            self.console_drawer_rect = Rect::ZERO;
+        }
+
         if is_control_indicator_visible(
             self.show_control_indicator,
             self.last_control_activity,
@@ -1289,6 +1354,466 @@ impl<A: UnboundApp> RunnerHost<A> {
             clips: canvas.clips,
             payloads: canvas.payloads,
         }
+    }
+
+    fn compute_console_drawer_height(&self) -> f32 {
+        if !self.console_devtools.open {
+            return 0.0;
+        }
+        let avail = (self.ctx.viewport.size.y - self.ctx.title_bar_height).max(0.0);
+        if avail < 80.0 {
+            return 0.0;
+        }
+        (avail * 0.36).clamp(180.0, (avail * 0.65).max(180.0)).min(avail)
+    }
+
+    fn sync_console_drawer_state(&mut self) {
+        if self.console_devtools.open {
+            if self.console_subscription.is_none() {
+                self.console_subscription = Some(ConsoleLogStore::global().subscribe());
+            }
+            self.console_last_observed_seq = ConsoleLogStore::global().latest_seq();
+            self.console_devtools.console_last_seen_seq = self.console_last_observed_seq;
+        } else {
+            self.console_subscription = None;
+            self.console_drawer_hits.clear();
+            self.console_drawer_rect = Rect::ZERO;
+        }
+        self.ctx.console_drawer_height = self.compute_console_drawer_height();
+    }
+
+    fn toggle_console_drawer(&mut self) {
+        self.console_devtools.open = !self.console_devtools.open;
+        if self.console_devtools.open {
+            self.console_devtools.active_panel = DevToolsPanel::Console;
+            self.console_devtools.dock = DevToolsDockSide::Bottom;
+        } else {
+            self.console_devtools.console_search_focused = false;
+        }
+        self.sync_console_drawer_state();
+        self.ctx.dirty = true;
+    }
+
+    fn close_console_drawer(&mut self) {
+        if self.console_devtools.open {
+            self.console_devtools.apply_action(DevToolsAction::Close);
+            self.sync_console_drawer_state();
+            self.ctx.dirty = true;
+        }
+    }
+
+    fn apply_console_drawer_action(&mut self, action: DevToolsAction) {
+        match &action {
+            DevToolsAction::ClearConsole => {
+                ConsoleLogStore::global().clear();
+                self.console_last_observed_seq = ConsoleLogStore::global().latest_seq();
+                self.console_devtools.apply_action(action);
+            }
+            DevToolsAction::CopyConsoleSelection => {
+                let entries = ConsoleLogStore::global().snapshot_entries();
+                if let Some((lo, hi)) = self.console_devtools.console_selected_seq_range() {
+                    let lines: Vec<String> = entries
+                        .iter()
+                        .filter(|e| {
+                            e.seq >= lo
+                                && e.seq <= hi
+                                && self.console_devtools.console_matches_entry(e)
+                        })
+                        .map(|e| self.console_devtools.format_console_entry_plain(e))
+                        .collect();
+                    if !lines.is_empty() {
+                        let _ = SystemClipboard::new().write_text(&lines.join("\n"));
+                    }
+                }
+            }
+            DevToolsAction::CopyConsoleAll => {
+                let entries = ConsoleLogStore::global().snapshot_entries();
+                let lines: Vec<String> = entries
+                    .iter()
+                    .filter(|e| self.console_devtools.console_matches_entry(e))
+                    .map(|e| self.console_devtools.format_console_entry_plain(e))
+                    .collect();
+                if !lines.is_empty() {
+                    let _ = SystemClipboard::new().write_text(&lines.join("\n"));
+                }
+            }
+            DevToolsAction::Close => {
+                self.close_console_drawer();
+                return;
+            }
+            _ => {
+                self.console_devtools.apply_action(action);
+            }
+        }
+        self.ctx.dirty = true;
+    }
+
+    fn handle_console_drawer_click(&mut self, pos: Vec2) -> bool {
+        if !self.console_devtools.open || !self.console_drawer_rect.contains(pos) {
+            return false;
+        }
+        let mut best: Option<(u64, u32)> = None;
+        for &(node, z, bounds) in self.console_drawer_hits.iter().rev() {
+            if bounds.contains(pos) && best.is_none_or(|(_, bz)| z >= bz) {
+                best = Some((node, z));
+            }
+        }
+        let Some((node, _)) = best else {
+            return true;
+        };
+        let Some(target) = decode_devtools_key(node) else {
+            return true;
+        };
+        match target {
+            DevToolsHitTarget::CloseButton => self.close_console_drawer(),
+            DevToolsHitTarget::ConsoleClearButton => {
+                self.apply_console_drawer_action(DevToolsAction::ClearConsole);
+            }
+            DevToolsHitTarget::ConsoleFollowTailButton => {
+                self.apply_console_drawer_action(DevToolsAction::ToggleConsoleFollowTail);
+            }
+            DevToolsHitTarget::ConsoleWrapButton => {
+                self.apply_console_drawer_action(DevToolsAction::ToggleConsoleWrap);
+            }
+            DevToolsHitTarget::ConsoleTimestampsButton => {
+                self.apply_console_drawer_action(DevToolsAction::ToggleConsoleTimestamps);
+            }
+            DevToolsHitTarget::ConsoleSearchBox => {
+                self.apply_console_drawer_action(DevToolsAction::FocusConsoleSearch(true));
+            }
+            DevToolsHitTarget::ConsoleSearchClearButton => {
+                self.apply_console_drawer_action(DevToolsAction::ClearConsoleSearch);
+            }
+            DevToolsHitTarget::ConsoleCopyAllButton => {
+                self.apply_console_drawer_action(DevToolsAction::CopyConsoleAll);
+            }
+            DevToolsHitTarget::ConsoleLevelChip(level) => {
+                self.apply_console_drawer_action(DevToolsAction::ToggleConsoleLevel(level));
+            }
+            DevToolsHitTarget::ConsoleSourceChip(source) => {
+                self.apply_console_drawer_action(DevToolsAction::SetConsoleSourceFilter(source));
+            }
+            DevToolsHitTarget::ConsoleRow(filtered_idx) => {
+                self.console_devtools.console_search_focused = false;
+                let entries = ConsoleLogStore::global().snapshot_entries();
+                let target_seq = entries
+                    .iter()
+                    .filter(|e| self.console_devtools.console_matches_entry(e))
+                    .nth(filtered_idx)
+                    .map(|e| e.seq);
+                if let Some(seq) = target_seq {
+                    self.apply_console_drawer_action(DevToolsAction::SelectConsoleLine {
+                        seq,
+                        extend: self.modifiers.shift,
+                    });
+                }
+            }
+            _ => {
+                if self.console_devtools.console_search_focused {
+                    self.console_devtools.console_search_focused = false;
+                    self.ctx.dirty = true;
+                }
+            }
+        }
+        true
+    }
+
+    fn handle_console_drawer_wheel(&mut self, delta_y: f32) -> bool {
+        if !self.console_devtools.open || !self.console_drawer_rect.contains(self.ctx.cursor) {
+            return false;
+        }
+        let max_scroll =
+            (self.console_drawer_content_height - self.console_drawer_viewport_height).max(0.0);
+        let next_y = (self.console_devtools.console_scroll.offset().y - delta_y * 36.0)
+            .clamp(0.0, max_scroll);
+        self.console_devtools
+            .console_scroll
+            .set_offset_unclamped(Vec2::new(0.0, next_y));
+        if delta_y > 0.0 && next_y + 4.0 < max_scroll {
+            self.console_devtools.console_follow_tail = false;
+        } else if delta_y < 0.0 && next_y + 4.0 >= max_scroll {
+            self.console_devtools.console_follow_tail = true;
+        }
+        self.ctx.dirty = true;
+        true
+    }
+
+    fn handle_console_drawer_key(
+        &mut self,
+        key: &PlatformKey,
+        physical_key: Option<&PlatformKey>,
+    ) -> bool {
+        let effective = physical_key.unwrap_or(key);
+        let is_f12 = matches!(effective, PlatformKey::Named(name) if name.eq_ignore_ascii_case("F12"));
+        let is_ctrl_shift_i = self.modifiers.control
+            && self.modifiers.shift
+            && !self.modifiers.alt
+            && matches!(effective, PlatformKey::Character(c) if c.eq_ignore_ascii_case("i"));
+        if self.devtools_policy.allows_hotkeys() && (is_f12 || is_ctrl_shift_i) {
+            self.toggle_console_drawer();
+            return true;
+        }
+
+        if !self.console_devtools.open {
+            return false;
+        }
+
+        if matches!(effective, PlatformKey::Named(name) if name.eq_ignore_ascii_case("Escape")) {
+            if self.console_devtools.console_search_focused {
+                self.apply_console_drawer_action(DevToolsAction::FocusConsoleSearch(false));
+            } else {
+                self.close_console_drawer();
+            }
+            return true;
+        }
+
+        if self.modifiers.control && !self.modifiers.alt {
+            if matches!(effective, PlatformKey::Character(c) if c.eq_ignore_ascii_case("f")) {
+                self.apply_console_drawer_action(DevToolsAction::FocusConsoleSearch(true));
+                return true;
+            }
+            if matches!(effective, PlatformKey::Character(c) if c.eq_ignore_ascii_case("l")) {
+                self.apply_console_drawer_action(DevToolsAction::ClearConsole);
+                return true;
+            }
+            if matches!(effective, PlatformKey::Character(c) if c.eq_ignore_ascii_case("c"))
+                && !self.console_devtools.console_search_focused
+            {
+                if self.console_devtools.console_selected_seq_range().is_some() {
+                    self.apply_console_drawer_action(DevToolsAction::CopyConsoleSelection);
+                } else {
+                    self.apply_console_drawer_action(DevToolsAction::CopyConsoleAll);
+                }
+                return true;
+            }
+        }
+
+        if self.console_devtools.console_search_focused {
+            match key {
+                PlatformKey::Named(name) if name.eq_ignore_ascii_case("Backspace") => {
+                    let mut next = self.console_devtools.console_search_query.clone();
+                    next.pop();
+                    self.apply_console_drawer_action(DevToolsAction::SetConsoleSearchQuery(next));
+                    return true;
+                }
+                PlatformKey::Named(name) if name.eq_ignore_ascii_case("Enter") => {
+                    self.apply_console_drawer_action(DevToolsAction::FocusConsoleSearch(false));
+                    return true;
+                }
+                PlatformKey::Character(text)
+                    if !self.modifiers.control && !self.modifiers.alt && !self.modifiers.meta =>
+                {
+                    let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
+                    if !filtered.is_empty() {
+                        let mut next = self.console_devtools.console_search_query.clone();
+                        next.push_str(&filtered);
+                        self.apply_console_drawer_action(DevToolsAction::SetConsoleSearchQuery(
+                            next,
+                        ));
+                    }
+                    return true;
+                }
+                _ => return true,
+            }
+        }
+
+        let max_scroll =
+            (self.console_drawer_content_height - self.console_drawer_viewport_height).max(0.0);
+        let cur_y = self.console_devtools.console_scroll.offset().y;
+        let page = (self.console_drawer_viewport_height - 24.0).max(40.0);
+        match effective {
+            PlatformKey::Named(name) if name.eq_ignore_ascii_case("ArrowUp") => {
+                let next_y = (cur_y - 20.0).max(0.0);
+                self.console_devtools
+                    .console_scroll
+                    .set_offset_unclamped(Vec2::new(0.0, next_y));
+                if next_y + 4.0 < max_scroll {
+                    self.console_devtools.console_follow_tail = false;
+                }
+                self.ctx.dirty = true;
+                true
+            }
+            PlatformKey::Named(name) if name.eq_ignore_ascii_case("ArrowDown") => {
+                let next_y = (cur_y + 20.0).min(max_scroll);
+                self.console_devtools
+                    .console_scroll
+                    .set_offset_unclamped(Vec2::new(0.0, next_y));
+                if next_y + 4.0 >= max_scroll {
+                    self.console_devtools.console_follow_tail = true;
+                }
+                self.ctx.dirty = true;
+                true
+            }
+            PlatformKey::Named(name) if name.eq_ignore_ascii_case("PageUp") => {
+                let next_y = (cur_y - page).max(0.0);
+                self.console_devtools
+                    .console_scroll
+                    .set_offset_unclamped(Vec2::new(0.0, next_y));
+                if next_y + 4.0 < max_scroll {
+                    self.console_devtools.console_follow_tail = false;
+                }
+                self.ctx.dirty = true;
+                true
+            }
+            PlatformKey::Named(name) if name.eq_ignore_ascii_case("PageDown") => {
+                let next_y = (cur_y + page).min(max_scroll);
+                self.console_devtools
+                    .console_scroll
+                    .set_offset_unclamped(Vec2::new(0.0, next_y));
+                if next_y + 4.0 >= max_scroll {
+                    self.console_devtools.console_follow_tail = true;
+                }
+                self.ctx.dirty = true;
+                true
+            }
+            PlatformKey::Named(name) if name.eq_ignore_ascii_case("Home") => {
+                self.console_devtools
+                    .console_scroll
+                    .set_offset_unclamped(Vec2::ZERO);
+                if max_scroll > 4.0 {
+                    self.console_devtools.console_follow_tail = false;
+                }
+                self.ctx.dirty = true;
+                true
+            }
+            PlatformKey::Named(name) if name.eq_ignore_ascii_case("End") => {
+                self.console_devtools
+                    .console_scroll
+                    .set_offset_unclamped(Vec2::new(0.0, max_scroll));
+                self.console_devtools.console_follow_tail = true;
+                self.ctx.dirty = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn draw_console_drawer(&mut self, canvas: &mut UiCanvas<'_>) {
+        let drawer_h = self.compute_console_drawer_height();
+        self.ctx.console_drawer_height = drawer_h;
+        if drawer_h <= 2.0 {
+            self.console_drawer_hits.clear();
+            self.console_drawer_rect = Rect::ZERO;
+            return;
+        }
+        let vp = self.ctx.viewport;
+        let panel_rect = Rect::new(0.0, (vp.size.y - drawer_h).max(0.0), vp.size.x, drawer_h);
+        self.console_drawer_rect = panel_rect;
+
+        let store = ConsoleLogStore::global();
+        let entries = store.snapshot_entries();
+        let latest = store.latest_seq();
+        self.console_last_observed_seq = latest;
+        self.console_devtools.console_last_seen_seq = latest;
+        let stats = store.stats(latest);
+
+        let mut snapshot = DevToolsSnapshot::default();
+        snapshot.viewport = vp.size;
+        snapshot.console_entries = entries;
+        snapshot.console_stats = stats;
+
+        let scale = canvas.scale();
+        let mut panel_out = {
+            let mut text_ctx = canvas.text_ctx();
+            let mut shape_text = |text: &str,
+                                  r: Rect,
+                                  size: f32,
+                                  weight: u16,
+                                  align_x: AlignX,
+                                  align_y: AlignY| {
+                if text.is_empty() || r.size.x <= 1.0 || r.size.y <= 1.0 {
+                    return Vec::new();
+                }
+                let s = if scale.is_finite() && scale > 0.0 {
+                    scale
+                } else {
+                    1.0
+                };
+                let style = unbound_text::TextStyle::sized(size * s);
+                let shaped = text_ctx
+                    .engine
+                    .shape_elided(text, &style, (r.size.x * s).max(1.0));
+                let origin = Vec2::new(r.origin.x * s, r.origin.y * s);
+                let mut quads =
+                    text_ctx
+                        .cache
+                        .quads_for(text_ctx.engine, &shaped, origin, weight, false);
+                if (s - 1.0).abs() > 1e-6 {
+                    for q in &mut quads {
+                        q.rect.origin.x /= s;
+                        q.rect.origin.y /= s;
+                        q.rect.size.x /= s;
+                        q.rect.size.y /= s;
+                    }
+                }
+                if let (Some(first), Some(last)) = (quads.first(), quads.last()) {
+                    let tw = (last.rect.max().x - first.rect.origin.x).max(0.0);
+                    let th = (last.rect.max().y - first.rect.origin.y).max(size);
+                    let dx = match align_x {
+                        AlignX::Left => 0.0,
+                        AlignX::Center => ((r.size.x - tw) * 0.5).max(0.0),
+                        AlignX::Right => (r.size.x - tw).max(0.0),
+                    };
+                    let dy = match align_y {
+                        AlignY::Top => 0.0,
+                        AlignY::Middle => ((r.size.y - th) * 0.5).max(0.0),
+                        AlignY::Bottom => (r.size.y - th).max(0.0),
+                    };
+                    for q in &mut quads {
+                        q.rect.origin.x += dx;
+                        q.rect.origin.y += dy;
+                    }
+                }
+                quads
+            };
+            emit_console_panel_standalone(
+                panel_rect,
+                &snapshot,
+                &self.console_devtools,
+                &mut shape_text,
+            )
+        };
+
+        self.console_drawer_content_height = panel_out.tree_content_height;
+        self.console_drawer_viewport_height = panel_out.tree_clip_rect.size.y;
+        if self.console_devtools.console_follow_tail {
+            let max_scroll = (self.console_drawer_content_height
+                - self.console_drawer_viewport_height)
+                .max(0.0);
+            self.console_devtools
+                .console_scroll
+                .set_offset_unclamped(Vec2::new(0.0, max_scroll));
+        }
+
+        if panel_out.tree_clip_rect.size.x > 0.0 && panel_out.tree_clip_rect.size.y > 0.0 {
+            let r = panel_out.tree_clip_rect;
+            let clip_idx = panel_out.output.push_clip(GpuClipNode::from_aabb([
+                r.origin.x,
+                r.origin.y,
+                r.max().x,
+                r.max().y,
+            ]));
+            let start = panel_out
+                .tree_primitive_range
+                .start
+                .min(panel_out.output.primitives.len());
+            let end = panel_out
+                .tree_primitive_range
+                .end
+                .min(panel_out.output.primitives.len());
+            for prim in &mut panel_out.output.primitives[start..end] {
+                prim.clip_idx = clip_idx;
+            }
+        }
+
+        self.console_drawer_hits.clear();
+        for hit in &panel_out.output.sub_hits {
+            if hit.receive_events {
+                self.console_drawer_hits
+                    .push((hit.node, hit.z, hit.bounds));
+            }
+        }
+        canvas.widget(panel_out.output);
     }
 
     fn draw_control_plane_badge(ctx: &AppContext, canvas: &mut UiCanvas<'_>) {
@@ -1576,6 +2101,7 @@ impl<A: UnboundApp> FacadeControlHost for RunnerFacadeHost<'_, A> {
 
 impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
+        ConsoleLogStore::global().register_waker(Arc::downgrade(&waker));
         #[cfg(feature = "control-plane")]
         if let Some(gateway) = self.control_gateway.as_ref() {
             gateway.set_waker(Arc::clone(&waker));
@@ -1839,6 +2365,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                         self.control_offscreen_size_override = None;
                         self.sync_control_window_summary(extent.width, extent.height);
                     }
+                    self.ctx.console_drawer_height = self.compute_console_drawer_height();
                     self.sync_frame_hit_metrics();
                     self.swapchain_dirty = true;
                     self.ctx.dirty = true;
@@ -2029,6 +2556,13 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 }
 
                 if !self.splash.is_showing() {
+                    if self.handle_console_drawer_click(pos) {
+                        if self.ctx.dirty {
+                            state.pacer.request_immediate(Instant::now());
+                            window.request_redraw();
+                        }
+                        return Flow::Continue;
+                    }
                     self.app.on_click(&mut self.ctx, pos.x, pos.y);
                     if self.ctx.dirty {
                         state.pacer.request_immediate(Instant::now());
@@ -2067,6 +2601,51 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 }
                 Flow::Continue
             }
+            PlatformEvent::ModifiersChanged(mods) => {
+                self.modifiers = mods;
+                Flow::Continue
+            }
+            PlatformEvent::MouseWheel { delta_x, delta_y } => {
+                if !self.splash.is_showing() {
+                    if self.handle_console_drawer_wheel(delta_y as f32) {
+                        if self.ctx.dirty {
+                            state.pacer.request_immediate(Instant::now());
+                            window.request_redraw();
+                        }
+                        return Flow::Continue;
+                    }
+                    self.app
+                        .on_wheel(&mut self.ctx, delta_x as f32, delta_y as f32);
+                    if self.ctx.dirty {
+                        state.pacer.request_immediate(Instant::now());
+                        window.request_redraw();
+                    }
+                }
+                Flow::Continue
+            }
+            PlatformEvent::KeyInput {
+                state: ButtonState::Pressed,
+                key,
+                repeat,
+                physical_key,
+                ..
+            } => {
+                if !self.splash.is_showing() {
+                    if self.handle_console_drawer_key(&key, physical_key.as_ref()) {
+                        if self.ctx.dirty {
+                            state.pacer.request_immediate(Instant::now());
+                            window.request_redraw();
+                        }
+                        return Flow::Continue;
+                    }
+                    self.app.on_key(&mut self.ctx, &key, self.modifiers, repeat);
+                    if self.ctx.dirty {
+                        state.pacer.request_immediate(Instant::now());
+                        window.request_redraw();
+                    }
+                }
+                Flow::Continue
+            }
             _ => Flow::Continue,
         }
     }
@@ -2081,6 +2660,15 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         // 优先排空控制面通道请求（含最小化、零尺寸或静止零功耗状态，确保离屏截图与命令永不阻塞）。
         #[cfg(feature = "control-plane")]
         self.drain_control_plane(state, window);
+
+        // 当内置 Console 抽屉开启时，O(1) 检查新日志序列号并触发增量重绘（关闭时零开销）。
+        if self.console_devtools.open {
+            let latest = ConsoleLogStore::global().latest_seq();
+            if latest != self.console_last_observed_seq {
+                self.console_last_observed_seq = latest;
+                self.ctx.dirty = true;
+            }
+        }
 
         // 让应用同步检查后台线程推送的脏状态（非阻塞）。
         self.app.poll_updates(&mut self.ctx);
@@ -2286,6 +2874,9 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
 /// # Errors
 /// 窗口创建失败或 Vulkan 渲染后端初始化失败时返回人类可读错误说明。
 pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
+    if let Some(capture_cfg) = config.console_capture {
+        let _ = install_console_capture(capture_cfg);
+    }
     let resolved_icon = config.icon.unwrap_or_else(AppIcon::framework_default);
     let resolved_theme = resolve_theme_preference(
         config.theme_preference,
@@ -2407,6 +2998,7 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
             system_accent: None,
             transparency_enabled: true,
             title_bar_height,
+            console_drawer_height: 0.0,
             backdrop_active: false,
             window_focused: true,
             dirty: true,
@@ -2450,6 +3042,20 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         fallback_physical_size: (config.width.max(1), config.height.max(1)),
         #[cfg(feature = "control-plane")]
         control_offscreen_size_override: None,
+        devtools_policy: config.devtools_policy,
+        modifiers: Modifiers::default(),
+        console_devtools: {
+            let mut dt = DevToolsState::default();
+            dt.active_panel = DevToolsPanel::Console;
+            dt.dock = DevToolsDockSide::Bottom;
+            dt
+        },
+        console_subscription: None,
+        console_last_observed_seq: 0,
+        console_drawer_hits: Vec::new(),
+        console_drawer_rect: Rect::ZERO,
+        console_drawer_content_height: 0.0,
+        console_drawer_viewport_height: 0.0,
     };
 
     window

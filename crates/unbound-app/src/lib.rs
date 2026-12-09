@@ -69,6 +69,8 @@ pub mod backdrop;
 pub mod bc7_assets;
 pub mod canvas_camera;
 pub mod clock;
+pub mod console_capture;
+pub use console_capture as console;
 #[cfg(feature = "control-plane")]
 pub mod control_plane;
 pub mod control_plane_types;
@@ -11181,6 +11183,10 @@ pub struct AppRuntime<A: Application> {
     on_keymap_override_changed: Option<KeymapOverridesCallback>,
     last_focused: Option<u64>,
     inspector: Inspector,
+    /// DevTools 打开期间持有的控制台订阅守卫（关闭时立即释放，恢复零唤醒空闲）。
+    console_subscription: Option<crate::console_capture::ConsoleSubscriptionGuard>,
+    /// 上次同步至 DevTools 渲染帧的控制台日志序列号。
+    last_observed_console_seq: u64,
     /// UI DevTools 内置启用策略（默认 [`unbound_widgets::DevToolsPolicy::Enabled`]）。
     devtools_policy: unbound_widgets::DevToolsPolicy,
     /// 最近一次右键按下的逻辑坐标（供上下文菜单「Inspect Element」精准锁定原目标节点）。
@@ -11402,6 +11408,8 @@ impl<A: Application> AppRuntime<A> {
             on_keymap_override_changed: None,
             last_focused: None,
             inspector: Inspector::new(),
+            console_subscription: None,
+            last_observed_console_seq: 0,
             devtools_policy: unbound_widgets::DevToolsPolicy::Enabled,
             last_right_click_pos: None,
             devtools_top_inset_override: None,

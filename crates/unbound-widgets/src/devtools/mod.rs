@@ -18,8 +18,10 @@
 use std::collections::VecDeque;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
 use unbound_gpu::TlsfTopologySnapshot;
 use unbound_math::{Rect, Vec2};
+use unbound_text::ansi::AnsiSpan;
 
 use crate::performance_monitor::{
     CpuStageTiming, FrameCaptureSnapshot, GpuStageTiming, PerformanceRecordingSummary, RamLedger,
@@ -27,12 +29,17 @@ use crate::performance_monitor::{
 };
 use crate::scroll::{ScrollPersistence, ScrollState, ScrollableArea};
 
+mod console_emit;
 mod emit;
 mod i18n;
 mod perf_emit;
 
 pub use i18n::{DevToolsLocale, DevToolsStrings};
 
+pub use console_emit::{
+    CONSOLE_ROW_HEIGHT, CONSOLE_SUB_TOOLBAR_HEIGHT, compute_console_content_height,
+    emit_console_panel_standalone,
+};
 pub use emit::{
     DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_PANEL_Z_BASE,
     DEVTOOLS_PANEL_Z_MAX, DevToolsPanelLayout, DevToolsPanelOutput, compute_char_x_offsets,
@@ -64,6 +71,7 @@ const KIND_EVENT_JUMP_TARGET: u64 = 0x0000_0000_9000_0000;
 const KIND_CAPTURE_PASS: u64 = 0x0000_0000_A000_0000;
 const KIND_CAPTURE_PRIMITIVE: u64 = 0x0000_0000_B000_0000;
 const KIND_CAPTURE_PRIMITIVE_JUMP: u64 = 0x0000_0000_C000_0000;
+const KIND_CONSOLE_ROW: u64 = 0x0000_0000_D000_0000;
 
 /// 统一上下文菜单自动注入的「Inspect Element」保留项语义标识符。
 pub const DEVTOOLS_INSPECT_CONTEXT_MENU_ID: &str = "devtools.inspect_element";
@@ -122,6 +130,25 @@ const STATIC_PERF_RECORD_TOGGLE: u64 = 0x0033;
 const STATIC_PERF_CAPTURE_FRAME: u64 = 0x0034;
 const STATIC_PERF_REFRESH_TLSF: u64 = 0x0035;
 const STATIC_PERF_SCROLL: u64 = 0x0036;
+const STATIC_PANEL_CONSOLE: u64 = 0x0037;
+const STATIC_CONSOLE_CLEAR: u64 = 0x0038;
+const STATIC_CONSOLE_FOLLOW_TAIL: u64 = 0x0039;
+const STATIC_CONSOLE_WRAP: u64 = 0x003A;
+const STATIC_CONSOLE_TIMESTAMPS: u64 = 0x003B;
+const STATIC_CONSOLE_SEARCH_BOX: u64 = 0x003C;
+const STATIC_CONSOLE_SEARCH_CLEAR: u64 = 0x003D;
+const STATIC_CONSOLE_COPY_ALL: u64 = 0x003E;
+const STATIC_CONSOLE_SCROLL: u64 = 0x003F;
+const STATIC_CONSOLE_LEVEL_TRACE: u64 = 0x0040;
+const STATIC_CONSOLE_LEVEL_DEBUG: u64 = 0x0041;
+const STATIC_CONSOLE_LEVEL_INFO: u64 = 0x0042;
+const STATIC_CONSOLE_LEVEL_WARN: u64 = 0x0043;
+const STATIC_CONSOLE_LEVEL_ERROR: u64 = 0x0044;
+const STATIC_CONSOLE_SOURCE_ALL: u64 = 0x0045;
+const STATIC_CONSOLE_SOURCE_STDOUT: u64 = 0x0046;
+const STATIC_CONSOLE_SOURCE_STDERR: u64 = 0x0047;
+const STATIC_CONSOLE_SOURCE_LOG: u64 = 0x0048;
+const STATIC_CONSOLE_SOURCE_TRACING: u64 = 0x0049;
 
 /// 右侧停靠默认抽屉宽度（逻辑像素）。
 pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
@@ -653,19 +680,22 @@ pub enum DevToolsPanel {
     /// 元素树与样式/布局/无障碍/事件检查器。
     #[default]
     Elements,
+    /// 实时控制台日志流（`stdout` / `stderr` / `log` / `tracing`，支持 ANSI、级别与来源过滤）。
+    Console,
     /// 性能剖析面板（时间线、内存与显存拓扑、单帧渲染解剖）。
     Performance,
 }
 
 impl DevToolsPanel {
-    /// 全部顶层面板，按顶部工具栏展示顺序排列。
-    pub const ALL: [Self; 2] = [Self::Elements, Self::Performance];
+    /// 全部顶层面板，按顶部工具栏展示顺序排列（Elements | Console | Performance）。
+    pub const ALL: [Self; 3] = [Self::Elements, Self::Console, Self::Performance];
 
     /// 返回用于界面展示的英文面板名。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Elements => "Elements",
+            Self::Console => "Console",
             Self::Performance => "Performance",
         }
     }
@@ -675,9 +705,246 @@ impl DevToolsPanel {
     pub const fn localized_label(self, strings: &DevToolsStrings) -> &'static str {
         match self {
             Self::Elements => strings.panel_elements,
+            Self::Console => strings.panel_console,
             Self::Performance => strings.panel_performance,
         }
     }
+}
+
+/// 控制台日志严重级别（纯数据，供 `ConsoleLogStore` 与 `DevToolsPanel::Console` 共享）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConsoleLevel {
+    /// 追踪级详细日志。
+    Trace,
+    /// 调试级日志。
+    Debug,
+    /// 常规信息日志（默认）。
+    #[default]
+    Info,
+    /// 警告级日志。
+    Warn,
+    /// 错误级日志。
+    Error,
+}
+
+impl ConsoleLevel {
+    /// 级别过滤位掩码：Trace。
+    pub const BIT_TRACE: u8 = 1 << 0;
+    /// 级别过滤位掩码：Debug。
+    pub const BIT_DEBUG: u8 = 1 << 1;
+    /// 级别过滤位掩码：Info。
+    pub const BIT_INFO: u8 = 1 << 2;
+    /// 级别过滤位掩码：Warn。
+    pub const BIT_WARN: u8 = 1 << 3;
+    /// 级别过滤位掩码：Error。
+    pub const BIT_ERROR: u8 = 1 << 4;
+    /// 全级别开启掩码。
+    pub const MASK_ALL: u8 =
+        Self::BIT_TRACE | Self::BIT_DEBUG | Self::BIT_INFO | Self::BIT_WARN | Self::BIT_ERROR;
+    /// 默认开启掩码（Debug + Info + Warn + Error）。
+    pub const MASK_DEFAULT: u8 = Self::BIT_DEBUG | Self::BIT_INFO | Self::BIT_WARN | Self::BIT_ERROR;
+    /// 全部级别枚举顺序（按工具栏展示从高到低排列）。
+    pub const ALL: [Self; 5] = [
+        Self::Error,
+        Self::Warn,
+        Self::Info,
+        Self::Debug,
+        Self::Trace,
+    ];
+
+    /// 返回当前级别对应的单个掩码位。
+    #[must_use]
+    pub const fn bit(self) -> u8 {
+        match self {
+            Self::Trace => Self::BIT_TRACE,
+            Self::Debug => Self::BIT_DEBUG,
+            Self::Info => Self::BIT_INFO,
+            Self::Warn => Self::BIT_WARN,
+            Self::Error => Self::BIT_ERROR,
+        }
+    }
+
+    /// 返回规范小写级别名。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Trace => "trace",
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+
+    /// 返回紧凑单字符级别标签（`E` / `W` / `I` / `D` / `T`）。
+    #[must_use]
+    pub const fn short_tag(self) -> &'static str {
+        match self {
+            Self::Trace => "T",
+            Self::Debug => "D",
+            Self::Info => "I",
+            Self::Warn => "W",
+            Self::Error => "E",
+        }
+    }
+
+    /// 宽松解析级别字符串（忽略大小写）。
+    #[must_use]
+    pub fn from_str_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "trace" | "t" => Some(Self::Trace),
+            "debug" | "d" => Some(Self::Debug),
+            "info" | "i" => Some(Self::Info),
+            "warn" | "warning" | "w" => Some(Self::Warn),
+            "error" | "err" | "e" => Some(Self::Error),
+            _ => None,
+        }
+    }
+}
+
+/// 控制台日志来源通道。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConsoleSource {
+    /// 进程标准输出流（`stdout`）。
+    Stdout,
+    /// 进程标准错误流（`stderr`）。
+    Stderr,
+    /// `log` crate 全局日志桥接器。
+    Log,
+    /// `tracing` 写入器或订阅器。
+    Tracing,
+}
+
+impl ConsoleSource {
+    /// 返回用于固定数组索引的通道序号（`0..4`）。
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Stdout => 0,
+            Self::Stderr => 1,
+            Self::Log => 2,
+            Self::Tracing => 3,
+        }
+    }
+
+    /// 返回规范小写来源名称。
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+            Self::Log => "log",
+            Self::Tracing => "tracing",
+        }
+    }
+
+    /// 宽松解析来源名称（忽略大小写）。
+    #[must_use]
+    pub fn from_str_loose(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "stdout" | "out" => Some(Self::Stdout),
+            "stderr" | "err" => Some(Self::Stderr),
+            "log" => Some(Self::Log),
+            "tracing" | "trace" => Some(Self::Tracing),
+            _ => None,
+        }
+    }
+}
+
+/// Console 面板来源过滤器。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConsoleSourceFilter {
+    /// 全部来源。
+    #[default]
+    All,
+    /// 仅标准输出。
+    Stdout,
+    /// 仅标准错误。
+    Stderr,
+    /// 仅 `log` 桥接器。
+    Log,
+    /// 仅 `tracing` 通道。
+    Tracing,
+}
+
+impl ConsoleSourceFilter {
+    /// 全部来源过滤胶囊按工具栏展示顺序排列。
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Stdout,
+        Self::Stderr,
+        Self::Log,
+        Self::Tracing,
+    ];
+
+    /// 判断给定日志来源是否匹配当前过滤器。
+    #[must_use]
+    pub const fn matches(self, source: ConsoleSource) -> bool {
+        match self {
+            Self::All => true,
+            Self::Stdout => matches!(source, ConsoleSource::Stdout),
+            Self::Stderr => matches!(source, ConsoleSource::Stderr),
+            Self::Log => matches!(source, ConsoleSource::Log),
+            Self::Tracing => matches!(source, ConsoleSource::Tracing),
+        }
+    }
+
+    /// 返回当前语言对应的来源过滤胶囊标签。
+    #[must_use]
+    pub const fn localized_label(self, strings: &DevToolsStrings) -> &'static str {
+        match self {
+            Self::All => strings.console_source_all,
+            Self::Stdout => strings.console_source_stdout,
+            Self::Stderr => strings.console_source_stderr,
+            Self::Log => strings.console_source_log,
+            Self::Tracing => strings.console_source_tracing,
+        }
+    }
+}
+
+/// 供 `DevToolsSnapshot` 与 Console 渲染器消费的单条只读日志记录。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevToolsConsoleEntry {
+    /// 全局单调递增日志序列号。
+    pub seq: u64,
+    /// 相对捕获初始化时刻的毫秒时间戳。
+    pub timestamp_ms: u64,
+    /// 日志来源通道。
+    pub source: ConsoleSource,
+    /// 日志严重级别。
+    pub level: ConsoleLevel,
+    /// 可选模块目标（如 `unbound_app::gpu`）。
+    pub target: String,
+    /// 含原始 ANSI 控制序列的文本。
+    pub raw_text: String,
+    /// 已剥离 ANSI 控制序列的纯文本（与 `spans` 字节范围一一对应）。
+    pub plain_text: String,
+    /// 预解析完成的 ANSI 样式片段列表。
+    pub spans: Vec<AnsiSpan>,
+}
+
+/// 轻量 O(1) 控制台统计摘要（全面板常驻零拷贝注入，用于 Console Tab 未读错误/警告徽标）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevToolsConsoleStats {
+    /// 当前环形缓冲内保留的日志条数。
+    pub total_entries: usize,
+    /// 因容量或字节预算上限而被淘汰的历史日志条数。
+    pub dropped_entries: u64,
+    /// 最新一条日志的序列号（空缓冲为 `0`）。
+    pub latest_seq: u64,
+    /// 当前缓冲内 Error 级日志条数。
+    pub error_count: u32,
+    /// 当前缓冲内 Warn 级日志条数。
+    pub warn_count: u32,
+    /// 自上次在 Console 面板查看以来新增的未读 Error 级日志数。
+    pub unread_error_count: u32,
+    /// 自上次在 Console 面板查看以来新增的未读 Warn 级日志数。
+    pub unread_warn_count: u32,
+    /// 进程级控制台捕获是否已安装。
+    pub capture_active: bool,
 }
 
 /// Performance 顶层面板的三大二级子视图。
@@ -847,6 +1114,26 @@ pub enum DevToolsHitTarget {
     CapturePrimitiveRow(u32),
     /// Frame Capture 子视图：从捕获图元跳转至 Elements 的按钮（携带 `CapturedPrimitive::index`）。
     CapturePrimitiveJumpButton(u32),
+    /// Console 工具条：清空日志按钮。
+    ConsoleClearButton,
+    /// Console 工具条：跟随底部自动滚动开关。
+    ConsoleFollowTailButton,
+    /// Console 工具条：自动折行开关。
+    ConsoleWrapButton,
+    /// Console 工具条：时间戳显示开关。
+    ConsoleTimestampsButton,
+    /// Console 工具条：日志过滤搜索框。
+    ConsoleSearchBox,
+    /// Console 工具条：清空搜索词按钮。
+    ConsoleSearchClearButton,
+    /// Console 工具条：复制全部过滤后日志按钮。
+    ConsoleCopyAllButton,
+    /// Console 工具条：级别过滤胶囊按钮。
+    ConsoleLevelChip(ConsoleLevel),
+    /// Console 工具条：来源过滤胶囊按钮。
+    ConsoleSourceChip(ConsoleSourceFilter),
+    /// Console 虚拟化日志视口单行（携带当前过滤列表下标）。
+    ConsoleRow(usize),
 }
 
 /// 判断给定 `u64` 节点键是否属于 DevTools 高位保留命名空间。
@@ -1126,9 +1413,90 @@ pub const fn devtools_context_menu_item_key(index: usize) -> u64 {
 pub const fn devtools_panel_tab_key(panel: DevToolsPanel) -> u64 {
     let code = match panel {
         DevToolsPanel::Elements => STATIC_PANEL_ELEMENTS,
+        DevToolsPanel::Console => STATIC_PANEL_CONSOLE,
         DevToolsPanel::Performance => STATIC_PANEL_PERFORMANCE,
     };
     DEVTOOLS_KEY_BASE | KIND_STATIC | code
+}
+
+/// 构造 Console 清空按钮热区键。
+#[must_use]
+pub const fn devtools_console_clear_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_CONSOLE_CLEAR
+}
+
+/// 构造 Console 跟随底部开关热区键。
+#[must_use]
+pub const fn devtools_console_follow_tail_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_CONSOLE_FOLLOW_TAIL
+}
+
+/// 构造 Console 自动折行开关热区键。
+#[must_use]
+pub const fn devtools_console_wrap_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_CONSOLE_WRAP
+}
+
+/// 构造 Console 时间戳开关热区键。
+#[must_use]
+pub const fn devtools_console_timestamps_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_CONSOLE_TIMESTAMPS
+}
+
+/// 构造 Console 搜索框热区键。
+#[must_use]
+pub const fn devtools_console_search_box_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_CONSOLE_SEARCH_BOX
+}
+
+/// 构造 Console 搜索清空按钮热区键。
+#[must_use]
+pub const fn devtools_console_search_clear_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_CONSOLE_SEARCH_CLEAR
+}
+
+/// 构造 Console 复制全部按钮热区键。
+#[must_use]
+pub const fn devtools_console_copy_all_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_CONSOLE_COPY_ALL
+}
+
+/// 构造 Console 虚拟化滚动容器静态子键。
+#[must_use]
+pub const fn devtools_console_scroll_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_CONSOLE_SCROLL
+}
+
+/// 构造 Console 级别过滤胶囊热区键。
+#[must_use]
+pub const fn devtools_console_level_chip_key(level: ConsoleLevel) -> u64 {
+    let code = match level {
+        ConsoleLevel::Trace => STATIC_CONSOLE_LEVEL_TRACE,
+        ConsoleLevel::Debug => STATIC_CONSOLE_LEVEL_DEBUG,
+        ConsoleLevel::Info => STATIC_CONSOLE_LEVEL_INFO,
+        ConsoleLevel::Warn => STATIC_CONSOLE_LEVEL_WARN,
+        ConsoleLevel::Error => STATIC_CONSOLE_LEVEL_ERROR,
+    };
+    DEVTOOLS_KEY_BASE | KIND_STATIC | code
+}
+
+/// 构造 Console 来源过滤胶囊热区键。
+#[must_use]
+pub const fn devtools_console_source_chip_key(filter: ConsoleSourceFilter) -> u64 {
+    let code = match filter {
+        ConsoleSourceFilter::All => STATIC_CONSOLE_SOURCE_ALL,
+        ConsoleSourceFilter::Stdout => STATIC_CONSOLE_SOURCE_STDOUT,
+        ConsoleSourceFilter::Stderr => STATIC_CONSOLE_SOURCE_STDERR,
+        ConsoleSourceFilter::Log => STATIC_CONSOLE_SOURCE_LOG,
+        ConsoleSourceFilter::Tracing => STATIC_CONSOLE_SOURCE_TRACING,
+    };
+    DEVTOOLS_KEY_BASE | KIND_STATIC | code
+}
+
+/// 构造 Console 日志单行热区键（嵌入当前过滤视图下标）。
+#[must_use]
+pub const fn devtools_console_row_key(filtered_index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_CONSOLE_ROW | ((filtered_index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
 }
 
 /// 构造 Performance 二级子视图 Tab 热区键。
@@ -1240,6 +1608,16 @@ pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
         DevToolsHitTarget::CapturePrimitiveJumpButton(idx) => {
             devtools_capture_primitive_jump_key(idx)
         }
+        DevToolsHitTarget::ConsoleClearButton => devtools_console_clear_key(),
+        DevToolsHitTarget::ConsoleFollowTailButton => devtools_console_follow_tail_key(),
+        DevToolsHitTarget::ConsoleWrapButton => devtools_console_wrap_key(),
+        DevToolsHitTarget::ConsoleTimestampsButton => devtools_console_timestamps_key(),
+        DevToolsHitTarget::ConsoleSearchBox => devtools_console_search_box_key(),
+        DevToolsHitTarget::ConsoleSearchClearButton => devtools_console_search_clear_key(),
+        DevToolsHitTarget::ConsoleCopyAllButton => devtools_console_copy_all_key(),
+        DevToolsHitTarget::ConsoleLevelChip(level) => devtools_console_level_chip_key(level),
+        DevToolsHitTarget::ConsoleSourceChip(filter) => devtools_console_source_chip_key(filter),
+        DevToolsHitTarget::ConsoleRow(idx) => devtools_console_row_key(idx),
     }
 }
 
@@ -1327,9 +1705,47 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             STATIC_COPY_SUMMARY => Some(DevToolsHitTarget::CopySummaryButton),
             STATIC_CONTEXT_MENU => Some(DevToolsHitTarget::ContextMenu),
             STATIC_PANEL_ELEMENTS => Some(DevToolsHitTarget::PanelTab(DevToolsPanel::Elements)),
+            STATIC_PANEL_CONSOLE => Some(DevToolsHitTarget::PanelTab(DevToolsPanel::Console)),
             STATIC_PANEL_PERFORMANCE => {
                 Some(DevToolsHitTarget::PanelTab(DevToolsPanel::Performance))
             }
+            STATIC_CONSOLE_CLEAR => Some(DevToolsHitTarget::ConsoleClearButton),
+            STATIC_CONSOLE_FOLLOW_TAIL => Some(DevToolsHitTarget::ConsoleFollowTailButton),
+            STATIC_CONSOLE_WRAP => Some(DevToolsHitTarget::ConsoleWrapButton),
+            STATIC_CONSOLE_TIMESTAMPS => Some(DevToolsHitTarget::ConsoleTimestampsButton),
+            STATIC_CONSOLE_SEARCH_BOX => Some(DevToolsHitTarget::ConsoleSearchBox),
+            STATIC_CONSOLE_SEARCH_CLEAR => Some(DevToolsHitTarget::ConsoleSearchClearButton),
+            STATIC_CONSOLE_COPY_ALL => Some(DevToolsHitTarget::ConsoleCopyAllButton),
+            STATIC_CONSOLE_LEVEL_TRACE => {
+                Some(DevToolsHitTarget::ConsoleLevelChip(ConsoleLevel::Trace))
+            }
+            STATIC_CONSOLE_LEVEL_DEBUG => {
+                Some(DevToolsHitTarget::ConsoleLevelChip(ConsoleLevel::Debug))
+            }
+            STATIC_CONSOLE_LEVEL_INFO => {
+                Some(DevToolsHitTarget::ConsoleLevelChip(ConsoleLevel::Info))
+            }
+            STATIC_CONSOLE_LEVEL_WARN => {
+                Some(DevToolsHitTarget::ConsoleLevelChip(ConsoleLevel::Warn))
+            }
+            STATIC_CONSOLE_LEVEL_ERROR => {
+                Some(DevToolsHitTarget::ConsoleLevelChip(ConsoleLevel::Error))
+            }
+            STATIC_CONSOLE_SOURCE_ALL => Some(DevToolsHitTarget::ConsoleSourceChip(
+                ConsoleSourceFilter::All,
+            )),
+            STATIC_CONSOLE_SOURCE_STDOUT => Some(DevToolsHitTarget::ConsoleSourceChip(
+                ConsoleSourceFilter::Stdout,
+            )),
+            STATIC_CONSOLE_SOURCE_STDERR => Some(DevToolsHitTarget::ConsoleSourceChip(
+                ConsoleSourceFilter::Stderr,
+            )),
+            STATIC_CONSOLE_SOURCE_LOG => Some(DevToolsHitTarget::ConsoleSourceChip(
+                ConsoleSourceFilter::Log,
+            )),
+            STATIC_CONSOLE_SOURCE_TRACING => Some(DevToolsHitTarget::ConsoleSourceChip(
+                ConsoleSourceFilter::Tracing,
+            )),
             STATIC_PERF_SUBVIEW_TIMELINE => Some(DevToolsHitTarget::PerfSubViewTab(
                 PerformanceSubView::Timeline,
             )),
@@ -1358,6 +1774,7 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
         KIND_CAPTURE_PRIMITIVE_JUMP => Some(DevToolsHitTarget::CapturePrimitiveJumpButton(
             payload as u32,
         )),
+        KIND_CONSOLE_ROW => Some(DevToolsHitTarget::ConsoleRow(payload as usize)),
         _ => None,
     }
 }
@@ -1609,6 +2026,10 @@ pub struct DevToolsSnapshot {
     pub frame_capture: Option<FrameCaptureSnapshot>,
     /// 最近一次已完成的性能录制摘要报告。
     pub last_recording: Option<PerformanceRecordingSummary>,
+    /// 当前 Console 面板日志条目列表（仅 `active_panel == DevToolsPanel::Console` 时填充）。
+    pub console_entries: Vec<DevToolsConsoleEntry>,
+    /// 轻量 O(1) 控制台统计摘要（全面板常驻填充，用于 Console Tab 未读错误/警告徽标）。
+    pub console_stats: DevToolsConsoleStats,
 }
 
 /// DevTools 交互动作枚举（由面板点击、快捷键或拖拽事件翻译而来）。
@@ -1700,6 +2121,32 @@ pub enum DevToolsAction {
     SelectCapturedPrimitive(u32),
     /// 从捕获图元跳转回 `Elements` 面板并选中对应节点键。
     JumpToElementByKey(u64),
+    /// 清空控制台日志缓冲。
+    ClearConsole,
+    /// 切换 Console 跟随底部自动滚动。
+    ToggleConsoleFollowTail,
+    /// 切换 Console 自动折行模式。
+    ToggleConsoleWrap,
+    /// 切换 Console 时间戳列显示。
+    ToggleConsoleTimestamps,
+    /// 切换单个日志级别过滤开关。
+    ToggleConsoleLevel(ConsoleLevel),
+    /// 直接设置日志级别过滤位掩码。
+    SetConsoleLevelMask(u8),
+    /// 切换日志来源过滤器。
+    SetConsoleSourceFilter(ConsoleSourceFilter),
+    /// 设置 Console 搜索框聚焦状态。
+    FocusConsoleSearch(bool),
+    /// 更新 Console 日志过滤搜索词。
+    SetConsoleSearchQuery(String),
+    /// 清空 Console 日志过滤搜索词。
+    ClearConsoleSearch,
+    /// 选中控制台指定序列号日志行（`extend = true` 表示 Shift 区间多选）。
+    SelectConsoleLine { seq: u64, extend: bool },
+    /// 复制当前选中的控制台日志行。
+    CopyConsoleSelection,
+    /// 复制当前全部过滤后的控制台日志行。
+    CopyConsoleAll,
 }
 
 /// DevTools 可选中文本跨度所属面板分区。
@@ -2062,6 +2509,30 @@ pub struct DevToolsState {
     pub detail_scroll: ScrollState,
     /// 详情区显式滚动持久化策略（强制 [`ScrollPersistence::Ephemeral`]，ADR-0062）。
     pub detail_scroll_persistence: ScrollPersistence,
+    /// Console 面板滚动状态。
+    pub console_scroll: ScrollState,
+    /// Console 面板显式滚动持久化策略（强制 [`ScrollPersistence::Ephemeral`]，ADR-0062）。
+    pub console_scroll_persistence: ScrollPersistence,
+    /// Console 是否锁定自动滚动至底部（向上滚动自动解除，滚回底部重新锁定）。
+    pub console_follow_tail: bool,
+    /// Console 级别过滤位掩码（默认 `ConsoleLevel::MASK_DEFAULT`）。
+    pub console_level_mask: u8,
+    /// Console 来源过滤器（`All` / `Stdout` / `Stderr` / `Log` / `Tracing`）。
+    pub console_source_filter: ConsoleSourceFilter,
+    /// Console 过滤搜索词。
+    pub console_search_query: String,
+    /// Console 搜索框是否聚焦（独立于主应用 `FocusManager`）。
+    pub console_search_focused: bool,
+    /// Console 是否开启自动折行（默认 `false`，保持 O(1) 虚拟化行高）。
+    pub console_wrap_lines: bool,
+    /// Console 是否显示行首时间戳列（默认 `true`）。
+    pub console_show_timestamps: bool,
+    /// Console 当前选中行的起始锚点序列号。
+    pub console_selection_anchor_seq: Option<u64>,
+    /// Console 当前选中行的焦点序列号（与锚点构成多选区间）。
+    pub console_selection_focus_seq: Option<u64>,
+    /// 上次在 Console 面板查看过的最大 `seq`（用于计算未读错误/警告徽标）。
+    pub console_last_seen_seq: u64,
     /// 是否正在拖拽调整抽屉尺寸。
     pub resizing: bool,
     /// 历史兼容字段：顶层视口切分后停靠面板始终从 `y = 0.0` 起铺满，`panel_rect` 不再应用此避让偏移。
@@ -2143,6 +2614,18 @@ impl DevToolsState {
             tree_scroll_persistence: ScrollPersistence::Ephemeral,
             detail_scroll: ScrollState::new(),
             detail_scroll_persistence: ScrollPersistence::Ephemeral,
+            console_scroll: ScrollState::new(),
+            console_scroll_persistence: ScrollPersistence::Ephemeral,
+            console_follow_tail: true,
+            console_level_mask: ConsoleLevel::MASK_DEFAULT,
+            console_source_filter: ConsoleSourceFilter::All,
+            console_search_query: String::new(),
+            console_search_focused: false,
+            console_wrap_lines: false,
+            console_show_timestamps: true,
+            console_selection_anchor_seq: None,
+            console_selection_focus_seq: None,
+            console_last_seen_seq: 0,
             resizing: false,
             top_inset: 0.0,
             last_copied_source: None,
@@ -2364,6 +2847,79 @@ impl DevToolsState {
         content_height: f32,
     ) -> ScrollableArea {
         ScrollableArea::vertical(id, viewport, content_height, Self::SCROLL_PERSISTENCE)
+    }
+
+    /// 构造 Console 日志视口滚动容器描述符（显式声明 [`ScrollPersistence::Ephemeral`]，ADR-0062）。
+    #[must_use]
+    pub fn console_scrollable_area(
+        &self,
+        id: u64,
+        viewport: Rect,
+        content_height: f32,
+    ) -> ScrollableArea {
+        ScrollableArea::vertical(
+            id,
+            viewport,
+            content_height,
+            self.console_scroll_persistence.clone(),
+        )
+    }
+
+    /// 判断单条控制台日志是否通过当前的级别、来源与搜索词过滤条件。
+    #[must_use]
+    pub fn console_matches_entry(&self, entry: &DevToolsConsoleEntry) -> bool {
+        if (self.console_level_mask & entry.level.bit()) == 0 {
+            return false;
+        }
+        if !self.console_source_filter.matches(entry.source) {
+            return false;
+        }
+        let q = self.console_search_query.trim();
+        if q.is_empty() {
+            return true;
+        }
+        let q_lower = q.to_ascii_lowercase();
+        entry.plain_text.to_ascii_lowercase().contains(&q_lower)
+            || entry.target.to_ascii_lowercase().contains(&q_lower)
+    }
+
+    /// 返回当前 Console 选中行的有序序列号区间 `(min_seq, max_seq)`。
+    #[must_use]
+    pub fn console_selected_seq_range(&self) -> Option<(u64, u64)> {
+        match (
+            self.console_selection_anchor_seq,
+            self.console_selection_focus_seq,
+        ) {
+            (Some(a), Some(b)) => Some((a.min(b), a.max(b))),
+            (Some(a), None) | (None, Some(a)) => Some((a, a)),
+            (None, None) => None,
+        }
+    }
+
+    /// 将单条控制台日志格式化为纯文本复制行（剥离 ANSI 控制序列）。
+    #[must_use]
+    pub fn format_console_entry_plain(&self, entry: &DevToolsConsoleEntry) -> String {
+        let mut line = String::new();
+        if self.console_show_timestamps {
+            let total_secs = entry.timestamp_ms / 1000;
+            let mins = (total_secs / 60) % 60;
+            let secs = total_secs % 60;
+            let ms = entry.timestamp_ms % 1000;
+            line.push_str(&format!("[{mins:02}:{secs:02}.{ms:03}] "));
+        }
+        line.push('[');
+        line.push_str(entry.level.short_tag());
+        line.push_str("][");
+        line.push_str(entry.source.as_str());
+        line.push(']');
+        if !entry.target.is_empty() {
+            line.push(' ');
+            line.push_str(&entry.target);
+            line.push(':');
+        }
+        line.push(' ');
+        line.push_str(&entry.plain_text);
+        line
     }
 
     /// 首次见到根节点时自动将其加入 `expanded_keys`，确保初始打开即展示顶层子树，
@@ -2805,6 +3361,7 @@ impl DevToolsState {
                 self.pick_mode = false;
                 self.search_focused = false;
                 self.style_filter_focused = false;
+                self.console_search_focused = false;
                 self.resizing = false;
                 self.dock_menu_open = false;
                 self.target_menu_open = false;
@@ -2909,8 +3466,9 @@ impl DevToolsState {
                 self.target_menu_open = false;
                 self.search_focused = false;
                 self.style_filter_focused = false;
+                self.console_search_focused = false;
                 self.clear_text_selection();
-                if panel == DevToolsPanel::Performance {
+                if panel != DevToolsPanel::Elements {
                     self.pick_mode = false;
                 }
             }
@@ -2939,6 +3497,57 @@ impl DevToolsState {
                 self.dock_menu_open = false;
                 self.target_menu_open = false;
             }
+            DevToolsAction::ClearConsole => {
+                self.console_scroll.set_offset_unclamped(Vec2::ZERO);
+                self.console_selection_anchor_seq = None;
+                self.console_selection_focus_seq = None;
+            }
+            DevToolsAction::ToggleConsoleFollowTail => {
+                self.console_follow_tail = !self.console_follow_tail;
+            }
+            DevToolsAction::ToggleConsoleWrap => {
+                self.console_wrap_lines = !self.console_wrap_lines;
+            }
+            DevToolsAction::ToggleConsoleTimestamps => {
+                self.console_show_timestamps = !self.console_show_timestamps;
+            }
+            DevToolsAction::ToggleConsoleLevel(level) => {
+                self.console_level_mask ^= level.bit();
+            }
+            DevToolsAction::SetConsoleLevelMask(mask) => {
+                self.console_level_mask = mask & ConsoleLevel::MASK_ALL;
+            }
+            DevToolsAction::SetConsoleSourceFilter(filter) => {
+                self.console_source_filter = filter;
+            }
+            DevToolsAction::FocusConsoleSearch(focused) => {
+                self.console_search_focused = focused;
+                if focused {
+                    self.search_focused = false;
+                    self.style_filter_focused = false;
+                    self.panel_has_focus = true;
+                }
+            }
+            DevToolsAction::SetConsoleSearchQuery(query) => {
+                self.console_search_query = query;
+            }
+            DevToolsAction::ClearConsoleSearch => {
+                self.console_search_query.clear();
+            }
+            DevToolsAction::SelectConsoleLine { seq, extend } => {
+                if extend {
+                    if self.console_selection_anchor_seq.is_none() {
+                        self.console_selection_anchor_seq = Some(seq);
+                    }
+                    self.console_selection_focus_seq = Some(seq);
+                } else {
+                    self.console_selection_anchor_seq = Some(seq);
+                    self.console_selection_focus_seq = Some(seq);
+                }
+                self.console_search_focused = false;
+                self.panel_has_focus = true;
+            }
+            DevToolsAction::CopyConsoleSelection | DevToolsAction::CopyConsoleAll => {}
         }
     }
 

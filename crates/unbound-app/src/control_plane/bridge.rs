@@ -1401,6 +1401,7 @@ fn apply_devtools_navigate_targets<A: Application>(
         if let Some(target_panel) = panel {
             state.active_panel = match target_panel {
                 DevToolsPanelTarget::Elements => unbound_widgets::DevToolsPanel::Elements,
+                DevToolsPanelTarget::Console => unbound_widgets::DevToolsPanel::Console,
                 DevToolsPanelTarget::Performance => unbound_widgets::DevToolsPanel::Performance,
             };
         }
@@ -1423,6 +1424,7 @@ fn apply_devtools_navigate_targets<A: Application>(
         let state = runtime.devtools_state();
         let panel_out = match state.active_panel {
             unbound_widgets::DevToolsPanel::Elements => DevToolsPanelTarget::Elements,
+            unbound_widgets::DevToolsPanel::Console => DevToolsPanelTarget::Console,
             unbound_widgets::DevToolsPanel::Performance => DevToolsPanelTarget::Performance,
         };
         let view_out = match state.active_perf_view {
@@ -1439,6 +1441,7 @@ fn apply_devtools_navigate_targets<A: Application>(
     runtime
         .performance_mut()
         .set_consumer_active(TelemetryConsumer::DevToolsPerf, perf_active);
+    runtime.sync_devtools_console_subscriber();
     runtime.invalidate_paint();
     (resolved_panel, resolved_perf_view)
 }

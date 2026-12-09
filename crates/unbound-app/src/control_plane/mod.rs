@@ -45,7 +45,8 @@ pub use ipc::{
 };
 pub use protocol::{
     ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
-    ControlStatus, CursorSnapshot, DesktopScreenshotResult, DevToolsNavigateRequest,
+    ConsoleEntryJson, ConsoleQueryRequest, ConsoleQueryResponse, ControlStatus, CursorSnapshot,
+    DesktopScreenshotResult, DevToolsNavigateRequest,
     DevToolsNavigateResponse, DevToolsPanelTarget, DndInjectOutcome, DndInjectSpec,
     DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, GestureOutcome, GestureRequest,
     HoverOutcome, HoverRequest, InspectDiagnostic, InspectJson, KeyOutcome, KeyRequest,
