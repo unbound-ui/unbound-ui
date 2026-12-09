@@ -6449,14 +6449,20 @@ mod tests {
                 .collect();
             assert!(emitted_icons.contains(&FluentIcon::Inspect));
             assert!(emitted_icons.contains(&FluentIcon::Close));
-            if panel == DevToolsPanel::Elements {
-                assert!(emitted_icons.contains(&FluentIcon::Search));
-                assert!(emitted_icons.contains(&FluentIcon::Layers));
-                assert!(emitted_icons.contains(&FluentIcon::Shield));
-            } else {
-                assert!(emitted_icons.contains(&FluentIcon::Dot));
-                assert!(emitted_icons.contains(&FluentIcon::Image));
-                assert!(emitted_icons.contains(&FluentIcon::Refresh));
+            match panel {
+                DevToolsPanel::Elements => {
+                    assert!(emitted_icons.contains(&FluentIcon::Search));
+                    assert!(emitted_icons.contains(&FluentIcon::Layers));
+                    assert!(emitted_icons.contains(&FluentIcon::Shield));
+                }
+                DevToolsPanel::Console => {
+                    assert!(emitted_icons.contains(&FluentIcon::Terminal));
+                }
+                DevToolsPanel::Performance => {
+                    assert!(emitted_icons.contains(&FluentIcon::Dot));
+                    assert!(emitted_icons.contains(&FluentIcon::Image));
+                    assert!(emitted_icons.contains(&FluentIcon::Refresh));
+                }
             }
         }
     }
