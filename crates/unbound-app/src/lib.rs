@@ -22,7 +22,7 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell, RefMut};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use accesskit::Role;
@@ -1157,11 +1157,45 @@ impl AppEvent {
     }
 }
 
+/// 跨线程共享的延迟绑定唤醒器槽位。
+///
+/// 允许在 [`Application::init`] 阶段提前克隆并缓存 [`AppEventSender`]，
+/// 待宿主事件循环就绪后通过 [`AppRuntime::set_waker`] 统一回填或替换底层 [`AppWaker`]。
+#[derive(Clone, Default)]
+struct SharedAppWaker {
+    inner: Arc<RwLock<Option<Arc<dyn AppWaker>>>>,
+}
+
+impl SharedAppWaker {
+    /// 创建尚未绑定唤醒器的共享槽位。
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// 写入或替换当前生效的底层唤醒器。
+    fn set(&self, waker: Arc<dyn AppWaker>) {
+        let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(waker);
+    }
+
+    /// 若已绑定唤醒器，则先释放读锁再触发唤醒，避免回调重入持锁。
+    fn wake(&self) {
+        let waker = self
+            .inner
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
 /// 跨线程事件投递句柄：供 Tokio 异步运行时、IPC 监听线程或后台作业随时向 UI 线程推送 [`AppEvent`] 并立即唤醒消息循环。
 #[derive(Clone)]
 pub struct AppEventSender {
     sender: Sender<AppEvent>,
-    waker: Option<Arc<dyn AppWaker>>,
+    waker: SharedAppWaker,
 }
 
 impl core::fmt::Debug for AppEventSender {
@@ -1175,9 +1209,7 @@ impl AppEventSender {
     pub fn send(&self, event: AppEvent) -> bool {
         let ok = self.sender.send(event).is_ok();
         if ok {
-            if let Some(waker) = &self.waker {
-                waker.wake();
-            }
+            self.waker.wake();
         }
         ok
     }
@@ -1450,8 +1482,8 @@ pub struct AppContext {
     timer_tokens: Rc<Cell<u64>>,
     /// 后台任务投递结果的目标通道。
     async_sender: Option<Sender<AppEvent>>,
-    /// 后台任务投递结果时唤醒休眠的事件循环。
-    waker: Option<Arc<dyn AppWaker>>,
+    /// 后台任务投递结果时唤醒休眠的事件循环（与 [`AppRuntime`] 共享延迟绑定槽位）。
+    waker: SharedAppWaker,
     /// 上一个处理器消费了多少当前滚轮增量。
     scroll_consumed: Vec2,
     /// 冒泡派发过程中当前正在接收事件的逻辑节点键。
@@ -1622,7 +1654,7 @@ impl AppContext {
             timer_cancels: Vec::new(),
             timer_tokens: Rc::new(Cell::new(0)),
             async_sender: None,
-            waker: None,
+            waker: SharedAppWaker::new(),
             scroll_consumed: Vec2::ZERO,
             event_target: None,
             key_repeat: false,
@@ -2720,9 +2752,7 @@ impl AppContext {
         std::thread::spawn(move || {
             let event = task();
             if sender.send(event).is_ok() {
-                if let Some(waker) = waker {
-                    waker.wake();
-                }
+                waker.wake();
             }
         });
     }
@@ -2751,8 +2781,8 @@ impl AppContext {
         self.widget_state = state;
     }
 
-    /// 安装 [`Self::spawn`] 使用的通道与唤醒器。
-    fn install_async(&mut self, sender: Sender<AppEvent>, waker: Option<Arc<dyn AppWaker>>) {
+    /// 安装 [`Self::spawn`] 与 [`Self::event_sender`] 使用的通道与共享唤醒器槽位。
+    fn install_async(&mut self, sender: Sender<AppEvent>, waker: SharedAppWaker) {
         self.async_sender = Some(sender);
         self.waker = waker;
     }
@@ -12101,6 +12131,8 @@ pub struct AppRuntime<A: Application> {
     current_modifiers: Modifiers,
     /// 与 `AppContext` 共享的托管系统托盘宿主。
     tray_host: Rc<RefCell<ManagedTrayHost>>,
+    /// 与 `AppContext` 及已克隆 [`AppEventSender`] 共享的延迟绑定唤醒器槽位。
+    waker: SharedAppWaker,
     /// 运行时级输入框光标闪烁与低功耗定时唤醒控制器。
     caret_blink: CaretBlinkController,
 }
@@ -12122,10 +12154,11 @@ impl<A: Application> AppRuntime<A> {
         let tray_host = Rc::new(RefCell::new(ManagedTrayHost::with_backend(tray_backend)));
         let timers = TimerQueue::new();
         let (async_tx, async_rx) = crossbeam_channel::unbounded();
+        let waker = SharedAppWaker::new();
         ctx.share_state(Rc::clone(&widget_state));
         ctx.share_tray_host(Rc::clone(&tray_host));
         ctx.share_timer_tokens(timers.tokens());
-        ctx.install_async(async_tx.clone(), None);
+        ctx.install_async(async_tx.clone(), waker.clone());
         let state = app.init(&mut ctx);
         let initial_backdrop = ctx.pending_backdrop.take().unwrap_or(None);
         let mut runtime = Self {
@@ -12268,6 +12301,7 @@ impl<A: Application> AppRuntime<A> {
             mesh_viewport_ops: Vec::new(),
             current_modifiers: Modifiers::default(),
             tray_host,
+            waker,
             caret_blink: CaretBlinkController::new(),
         };
         // `init` 中调度的定时器相对于零时钟可能已到期；
@@ -12284,7 +12318,7 @@ impl<A: Application> AppRuntime<A> {
             .set_waker(Some(Arc::new(move || {
                 tray_waker_target.wake();
             })));
-        self.ctx.waker = Some(waker);
+        self.waker.set(waker);
     }
 
     /// 替换托管系统托盘后端实现（并自动继承当前已安装的事件循环唤醒器）。
@@ -29174,5 +29208,105 @@ mod tests {
             ]
         );
         assert!(rt.drain_mesh_viewport_ops().is_empty());
+    }
+
+    #[test]
+    fn event_sender_cloned_in_init_wakes_late_bound_and_rebound_waker() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        fn assert_sender_traits<T: Clone + Send + Sync + 'static>() {}
+        assert_sender_traits::<AppEventSender>();
+
+        #[derive(Debug)]
+        struct CountingWaker(Arc<AtomicUsize>);
+
+        impl AppWaker for CountingWaker {
+            fn wake(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        struct EarlySenderState {
+            early_sender: AppEventSender,
+            received: Vec<(u64, String)>,
+        }
+
+        struct EarlySenderApp;
+
+        impl Application for EarlySenderApp {
+            type State = EarlySenderState;
+
+            fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+                let early_sender = ctx
+                    .event_sender()
+                    .expect("event_sender must be available during init");
+                EarlySenderState {
+                    early_sender,
+                    received: Vec::new(),
+                }
+            }
+
+            fn reduce(
+                &mut self,
+                state: &mut Self::State,
+                event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Custom { id, payload } = event {
+                    state.received.push((id, payload));
+                    return EventOutcome::new(DirtyFlags::PAINT);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut rt = AppRuntime::new(EarlySenderApp, Vec2::new(320.0, 200.0));
+        let early_sender = rt.state().early_sender.clone();
+
+        // 在绑定 waker 前发送事件应正常入队且不 panic。
+        assert!(early_sender.send_custom(100, "before-waker"));
+        let _ = rt.frame(0.016);
+        assert_eq!(rt.state().received, vec![(100, "before-waker".to_owned())]);
+
+        // 延迟绑定首个 waker 后，init 阶段缓存的 sender 应能可靠唤醒。
+        let first_wakes = Arc::new(AtomicUsize::new(0));
+        rt.set_waker(Arc::new(CountingWaker(Arc::clone(&first_wakes))));
+
+        let sender_for_thread = early_sender.clone();
+        let sent_from_thread =
+            std::thread::spawn(move || sender_for_thread.send_custom(101, "after-first-waker"))
+                .join()
+                .expect("worker thread must not panic");
+        assert!(sent_from_thread);
+        assert_eq!(first_wakes.load(Ordering::SeqCst), 1);
+
+        let _ = rt.frame(0.016);
+        assert_eq!(
+            rt.state().received,
+            vec![
+                (100, "before-waker".to_owned()),
+                (101, "after-first-waker".to_owned()),
+            ]
+        );
+
+        // 再次调用 set_waker 替换为新 waker 后，后续发送应仅唤醒新 waker。
+        let second_wakes = Arc::new(AtomicUsize::new(0));
+        rt.set_waker(Arc::new(CountingWaker(Arc::clone(&second_wakes))));
+
+        assert!(early_sender.send_custom(102, "after-rebind"));
+        assert_eq!(first_wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(second_wakes.load(Ordering::SeqCst), 1);
+
+        let _ = rt.frame(0.016);
+        assert_eq!(
+            rt.state().received,
+            vec![
+                (100, "before-waker".to_owned()),
+                (101, "after-first-waker".to_owned()),
+                (102, "after-rebind".to_owned()),
+            ]
+        );
     }
 }
