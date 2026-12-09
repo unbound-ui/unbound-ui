@@ -1205,7 +1205,12 @@ fn handle_connection<S: Read + Write>(
                 })
                 .collect();
             let resp = ConsoleQueryResponse { entries, stats };
-            write_json(&mut stream, 200, "OK", &resp);
+            write_json(
+                &mut stream,
+                200,
+                "OK",
+                &serde_json::to_value(&resp).unwrap_or(Value::Null),
+            );
         }
         ("POST", "/console/clear") => {
             crate::console_capture::ConsoleLogStore::global().clear();

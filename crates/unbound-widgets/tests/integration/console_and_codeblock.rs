@@ -524,18 +524,20 @@ fn devtools_console_emit_5k_entries_virtualization_and_unread_badges() {
         })
         .collect();
 
-    let mut snapshot = DevToolsSnapshot::default();
-    snapshot.viewport = Vec2::new(1280.0, 800.0);
-    snapshot.console_entries = entries;
-    snapshot.console_stats = DevToolsConsoleStats {
-        total_entries: 5_000,
-        dropped_entries: 0,
-        latest_seq: 5_000,
-        error_count: 500,
-        warn_count: 4_500,
-        unread_error_count: 0,
-        unread_warn_count: 0,
-        capture_active: true,
+    let snapshot = DevToolsSnapshot {
+        viewport: Vec2::new(1280.0, 800.0),
+        console_entries: entries,
+        console_stats: DevToolsConsoleStats {
+            total_entries: 5_000,
+            dropped_entries: 0,
+            latest_seq: 5_000,
+            error_count: 500,
+            warn_count: 4_500,
+            unread_error_count: 0,
+            unread_warn_count: 0,
+            capture_active: true,
+        },
+        ..DevToolsSnapshot::default()
     };
 
     let mut state = DevToolsState::new();

@@ -2053,8 +2053,8 @@ pub fn parse_console_args(args: &[String]) -> Result<ConsoleCtlArgs, String> {
 }
 
 fn execute_console_subcommand(
-    endpoint: &Endpoint,
-    opts: &GlobalOpts,
+    endpoint: &ResolvedEndpoint,
+    opts: &CtlConnectionOptions,
     args: &[String],
 ) -> Result<(), CtlCallError> {
     let ConsoleCtlArgs {
