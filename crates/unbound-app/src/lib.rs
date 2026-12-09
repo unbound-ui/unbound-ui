@@ -15451,6 +15451,8 @@ impl<A: Application> AppRuntime<A> {
         }
         if button == PointerButton::Left && self.scale_osd_captured_left {
             self.scale_osd_captured_left = false;
+            let old_eff = self.ctx.effective_scale();
+            let prev_scale = self.ctx.ui_scale;
             let host_pos = self.to_host_pointer(pos);
             self.ctx.pointer = host_pos;
             let pressed_btn = self.ctx.scale_osd_pressed();
@@ -15474,7 +15476,20 @@ impl<A: Application> AppRuntime<A> {
                     _ => {}
                 }
             }
-            let _ = self.ctx.update_scale_osd_hover(host_pos);
+            let next_scale = self.ctx.ui_scale;
+            let new_eff = self.ctx.effective_scale();
+            let adjusted_pos = if (new_eff - old_eff).abs() > f32::EPSILON {
+                let ratio = old_eff / new_eff;
+                Vec2::new(host_pos.x * ratio, host_pos.y * ratio)
+            } else {
+                host_pos
+            };
+            self.ctx.pointer = adjusted_pos;
+            let _ = self.ctx.update_scale_osd_hover(adjusted_pos);
+            if (next_scale - prev_scale).abs() > f32::EPSILON {
+                let event_dirty = self.dispatch(AppEvent::UiScaleChanged { scale: next_scale });
+                osd_dirty = osd_dirty.merge(event_dirty);
+            }
             self.force_rebuild = true;
             self.mark(osd_dirty);
             return osd_dirty;

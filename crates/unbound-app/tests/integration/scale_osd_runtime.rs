@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! `ScaleOsd` 运行时托管生命周期、交互闭环、`Ctrl+滚轮` 画布优先仲裁与多窗独立性集成测试（ADR-0081 / #1008）。
 
 use unbound_app::prelude::*;
@@ -19,6 +18,7 @@ struct TestState {
     canvas_wheel_events: u32,
     consume_canvas_wheel: bool,
     show_3d_viewport: bool,
+    scale_changed_events: Vec<f32>,
 }
 
 #[derive(Default)]
@@ -49,6 +49,10 @@ impl Application for ScaleOsdTestApp {
             AppEvent::Click { node, .. } if node == BG_BUTTON_KEY => {
                 state.bg_clicks += 1;
                 EventOutcome::new(DirtyFlags::PAINT)
+            }
+            AppEvent::UiScaleChanged { scale } => {
+                state.scale_changed_events.push(scale);
+                EventOutcome::default()
             }
             AppEvent::Wheel {
                 target: Some(node),
@@ -459,4 +463,44 @@ fn multi_window_independence_disable_switch_fallback_and_custom_draw_hook() {
         "custom draw_scale_osd returning true must suppress default ScaleOsd emission"
     );
     assert!(custom_rt.semantics().get(MANAGED_SCALE_OSD_KEY).is_none());
+}
+
+#[test]
+fn scale_osd_pill_button_click_dispatches_ui_scale_changed_and_preserves_hover() {
+    let mut rt = new_runtime(ScaleOsdTestApp::default());
+    let _ = rt.context_mut().set_ui_scale(1.25);
+    let _ = rt.frame(0.0);
+
+    // 1. 点击 `+`：缩放升至 1.50，派发 AppEvent::UiScaleChanged { scale: 1.50 }，且换算后指针仍保持悬停。
+    let frame_125 = rt.context().scale_osd_frame().expect("OSD visible at 125%");
+    let plus_pt = frame_125.zoom_in_rect.center();
+    let _ = rt.pointer_move(plus_pt);
+    let _ = rt.pointer_down(plus_pt, PointerButton::Left);
+    let _ = rt.pointer_up(plus_pt, PointerButton::Left);
+    assert!((rt.context().ui_scale - 1.5).abs() < 1e-4);
+    assert_eq!(rt.state().scale_changed_events.len(), 1);
+    assert!((rt.state().scale_changed_events[0] - 1.5).abs() < 1e-4);
+    assert!(
+        rt.context().scale_osd_state().is_hovered(),
+        "hover must stay active after pill zoom-in rescales pointer coordinates"
+    );
+
+    // 2. 点击复位区：缩放回到 1.00，派发 AppEvent::UiScaleChanged { scale: 1.0 }。
+    let frame_150 = rt.context().scale_osd_frame().expect("OSD visible at 150%");
+    let reset_pt = frame_150.reset_rect.center();
+    let _ = rt.pointer_move(reset_pt);
+    let _ = rt.pointer_down(reset_pt, PointerButton::Left);
+    let _ = rt.pointer_up(reset_pt, PointerButton::Left);
+    assert!((rt.context().ui_scale - 1.0).abs() < 1e-4);
+    assert_eq!(rt.state().scale_changed_events.len(), 2);
+    assert!((rt.state().scale_changed_events[1] - 1.0).abs() < 1e-4);
+
+    // 3. 在 100% 下点击禁用的 `-`：缩放不变且不得派发多余的 UiScaleChanged 事件。
+    let frame_100 = rt.context().scale_osd_frame().expect("OSD visible at 100%");
+    let minus_pt = frame_100.zoom_out_rect.center();
+    let _ = rt.pointer_move(minus_pt);
+    let _ = rt.pointer_down(minus_pt, PointerButton::Left);
+    let _ = rt.pointer_up(minus_pt, PointerButton::Left);
+    assert!((rt.context().ui_scale - 1.0).abs() < 1e-4);
+    assert_eq!(rt.state().scale_changed_events.len(), 2);
 }

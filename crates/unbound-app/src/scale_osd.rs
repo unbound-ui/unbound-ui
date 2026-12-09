@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! 运行时托管的界面缩放浮层（`ScaleOsd`）配置、生命周期动画状态机与自定义外观快照（ADR-0081）。
 
 use unbound_math::{Rect, RectAnchor, Vec2};
@@ -46,7 +45,9 @@ pub struct ScaleOsdConfig {
     pub height: f32,
     /// 胶囊与视口边缘的安全间距（OS 逻辑像素，默认 `16.0`）。
     pub margin: f32,
-    /// 是否允许未被画布/3D 视口消费的 `Ctrl+滚轮` 回落为全局 UI 缩放（默认 `true`）。
+    /// 是否允许 `Ctrl+滚轮` 触发全局 UI 缩放（默认 `true`）。
+    ///
+    /// `AppRuntime` 路径遵循画布/3D 视口消费优先，`UnboundApp` 门面路径因 `on_wheel` 无消费返回值默认由框架统一处理（可设 `false` 关闭）。
     pub ctrl_wheel_zoom: bool,
     /// 是否对胶囊执行 `1.0 / ui_scale` 反缩放以维持恒定物理可读尺寸（默认 `true`）。
     pub ignore_ui_scale: bool,
@@ -354,9 +355,9 @@ impl ManagedScaleOsd {
         if config.enabled && was_state_visible {
             let _ = rebuilt.set_scale(current_scale);
             // 保留已过进度，不无故拉长原有倒计时，但钳制到新上限。
-            let elapsed_prev = prev_remaining.min(config.timeout_ms);
-            if elapsed_prev < config.timeout_ms {
-                let _ = rebuilt.tick(config.timeout_ms - elapsed_prev);
+            let clamped_remaining = prev_remaining.min(config.timeout_ms);
+            if clamped_remaining < config.timeout_ms {
+                let _ = rebuilt.tick(config.timeout_ms - clamped_remaining);
             }
             if was_hovered {
                 rebuilt.set_hovered(true);

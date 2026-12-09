@@ -6669,7 +6669,6 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
 
         let pointer_local = ctx.pointer;
         let keep_animating = ctx.runtime.context().is_scale_osd_animating()
-            || ctx.runtime.context().scale_osd_remaining > 0.0
             || report.dirty.needs_rebuild()
             || before_render_dirty != DirtyFlags::NONE;
         ctx.pacer.set_animating(keep_animating);

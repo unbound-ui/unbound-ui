@@ -1,4 +1,3 @@
-//! lang-allow: 中文注释与文档
 //! `unbound-ui` 门面 `ScaleOsdConfig` 开关、9 宫格 `RectAnchor` 定位、运行期 `AppContext`
 //! 控制方法、自定义 `UnboundApp::draw_scale_osd` 钩子与 L3 离屏像素回归测试（ADR-0081 / #1009）。
 

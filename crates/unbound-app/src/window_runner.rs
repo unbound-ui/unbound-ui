@@ -3222,9 +3222,8 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         if let Some(surf) = self.devtools_window.as_mut() {
             surf.mark_dirty();
         }
-        let keep_animating = self.runtime.context().is_scale_osd_animating()
-            || self.runtime.context().scale_osd_remaining > 0.0
-            || report.dirty.needs_rebuild();
+        let keep_animating =
+            self.runtime.context().is_scale_osd_animating() || report.dirty.needs_rebuild();
         state.pacer.set_animating(keep_animating);
         if keep_animating {
             window.request_redraw();

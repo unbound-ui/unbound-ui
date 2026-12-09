@@ -777,6 +777,58 @@ impl AppContext {
         self.scale_osd.pressed_button()
     }
 
+    fn physical_to_logical(&self, x: f64, y: f64) -> Vec2 {
+        let eff = self.effective_scale();
+        Vec2::new(x as f32 / eff, y as f32 / eff)
+    }
+
+    fn handle_scale_osd_left_press(&mut self, pos: Vec2, captured: &mut bool) -> bool {
+        let (in_osd, osd_btn) = self.hit_test_scale_osd(pos);
+        if in_osd {
+            *captured = true;
+            let _ = self.set_scale_osd_pressed(osd_btn);
+            true
+        } else {
+            if self.is_scale_osd_visible() {
+                self.begin_scale_osd_fade_out();
+            }
+            false
+        }
+    }
+
+    fn handle_scale_osd_left_release(&mut self, captured: &mut bool) -> bool {
+        if !*captured {
+            return false;
+        }
+        *captured = false;
+        let pressed_osd = self.scale_osd_pressed();
+        let _ = self.set_scale_osd_pressed(None);
+        let old_eff = self.effective_scale();
+        let pos = self.cursor;
+        let (inside, released_btn) = self.hit_test_scale_osd(pos);
+        if inside && pressed_osd.is_some() && released_btn == pressed_osd {
+            match pressed_osd {
+                Some(ScaleOsdButton::ZoomOut) if self.scale_osd.state().can_zoom_out() => {
+                    let _ = self.step_ui_scale(-1);
+                }
+                Some(ScaleOsdButton::ZoomIn) if self.scale_osd.state().can_zoom_in() => {
+                    let _ = self.step_ui_scale(1);
+                }
+                Some(ScaleOsdButton::Reset) if self.scale_osd.state().can_reset() => {
+                    let _ = self.set_ui_scale(1.0);
+                }
+                _ => {}
+            }
+        }
+        let new_eff = self.effective_scale();
+        if (new_eff - old_eff).abs() > f32::EPSILON {
+            let ratio = old_eff / new_eff;
+            self.cursor = Vec2::new(pos.x * ratio, pos.y * ratio);
+        }
+        let _ = self.update_scale_osd_hover(self.cursor);
+        true
+    }
+
     /// 切换目标主题并触发重绘。
     pub fn set_theme(&mut self, theme: ThemeKind) {
         if self.theme != theme {
@@ -1254,6 +1306,7 @@ struct RunnerHost<A: UnboundApp> {
     splash_timer_spawned: bool,
     hovered_caption: Option<TitleBarHit>,
     pressed_caption: Option<TitleBarHit>,
+    scale_osd_pointer_captured: bool,
     frame_metrics: Arc<FrameHitMetrics>,
     theme_set: ThemeSet,
     text: TextSystem,
@@ -1342,8 +1395,9 @@ impl<A: UnboundApp> RunnerHost<A> {
         } else {
             None
         };
+        let eff = self.ctx.effective_scale();
         self.frame_metrics
-            .apply_caption_hit_contract(max_rect, self.ctx.scale, self.ctx.scale);
+            .apply_caption_hit_contract(max_rect, eff, eff);
     }
 
     fn spawn_splash_wake_timer(&mut self) {
@@ -2818,8 +2872,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 Flow::Continue
             }
             PlatformEvent::CursorMoved { x, y } => {
-                let ui = self.ctx.ui_scale.max(0.5);
-                let pos = Vec2::new(x as f32 / ui, y as f32 / ui);
+                let pos = self.ctx.physical_to_logical(x, y);
                 self.ctx.cursor = pos;
 
                 let osd_hover_changed = self.ctx.update_scale_osd_hover(pos);
@@ -2873,6 +2926,15 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 button: MouseButton::Left,
             } => {
                 let pos = self.ctx.cursor;
+                if !self.splash.is_showing()
+                    && self
+                        .ctx
+                        .handle_scale_osd_left_press(pos, &mut self.scale_osd_pointer_captured)
+                {
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                    return Flow::Continue;
+                }
                 if self.title_bar.enabled {
                     let regions = TitleBarRegions::compute_for_config(
                         self.ctx.viewport.size.x,
@@ -2914,16 +2976,6 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 }
 
                 if !self.splash.is_showing() {
-                    let (in_osd, osd_btn) = self.ctx.hit_test_scale_osd(pos);
-                    if in_osd {
-                        self.ctx.set_scale_osd_pressed(osd_btn);
-                        state.pacer.request_immediate(Instant::now());
-                        window.request_redraw();
-                        return Flow::Continue;
-                    }
-                    if self.ctx.is_scale_osd_visible() {
-                        self.ctx.begin_scale_osd_fade_out();
-                    }
                     if self.handle_console_drawer_click(pos) {
                         if self.ctx.dirty {
                             state.pacer.request_immediate(Instant::now());
@@ -2943,23 +2995,10 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 state: ButtonState::Released,
                 button: MouseButton::Left,
             } => {
-                if let Some(pressed_osd) = self.ctx.scale_osd_pressed() {
-                    let _ = self.ctx.set_scale_osd_pressed(None);
-                    let pos = self.ctx.cursor;
-                    let (inside, released_btn) = self.ctx.hit_test_scale_osd(pos);
-                    if inside && released_btn == Some(pressed_osd) {
-                        match pressed_osd {
-                            ScaleOsdButton::ZoomOut => {
-                                let _ = self.ctx.step_ui_scale(-1);
-                            }
-                            ScaleOsdButton::ZoomIn => {
-                                let _ = self.ctx.step_ui_scale(1);
-                            }
-                            ScaleOsdButton::Reset => {
-                                let _ = self.ctx.set_ui_scale(1.0);
-                            }
-                        }
-                    }
+                if self
+                    .ctx
+                    .handle_scale_osd_left_release(&mut self.scale_osd_pointer_captured)
+                {
                     state.pacer.request_immediate(Instant::now());
                     window.request_redraw();
                     return Flow::Continue;
@@ -3468,6 +3507,7 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         splash_timer_spawned: false,
         hovered_caption: None,
         pressed_caption: None,
+        scale_osd_pointer_captured: false,
         frame_metrics: Arc::new(FrameHitMetrics::new()),
         theme_set: ThemeSet::default_set(),
         text: TextSystem::new(),
@@ -4107,6 +4147,109 @@ mod tests {
         );
         assert!(
             dispatch_app_control_command(&mut app, "app.missing", serde_json::Value::Null).is_err()
+        );
+    }
+
+    #[test]
+    fn runner_host_hidpi_scale_osd_hit_top_anchor_priority_and_boundary_guards() {
+        let mut ctx = AppContext {
+            viewport: Rect::new(0.0, 0.0, 1000.0, 600.0),
+            physical_size: (2000, 1200),
+            cursor: Vec2::ZERO,
+            scale: 2.0,
+            ui_scale: 1.0,
+            theme: ThemeKind::Dark,
+            system_accent: None,
+            transparency_enabled: true,
+            reduced_motion: true,
+            title_bar_height: 32.0,
+            console_drawer_height: 0.0,
+            backdrop_active: false,
+            window_focused: true,
+            dirty: false,
+            theme_dirty: false,
+            animation_requested: false,
+            scale_osd: ManagedScaleOsd::new(),
+            pending_ops: Vec::new(),
+            wake: WakeHandle::new(),
+        };
+        // 1. TopCenter 锚点与 32px 标题栏重叠，且 HiDPI os_scale = 2.0。
+        ctx.set_scale_osd_config(
+            ScaleOsdConfig::default()
+                .with_anchor(unbound_math::RectAnchor::TopCenter)
+                .with_margin(4.0),
+        );
+        let _ = ctx.set_ui_scale(1.25);
+        assert!((ctx.effective_scale() - 2.5).abs() < 1e-4);
+
+        let frame = ctx.scale_osd_frame().expect("TopCenter OSD visible");
+        assert!(
+            frame.pill_rect.origin.y < 32.0,
+            "TopCenter OSD should overlap title bar region"
+        );
+        let title_regions = TitleBarRegions::compute_for_config(
+            ctx.viewport.size.x,
+            &TitleBarConfig::default(),
+            false,
+        );
+        let reset_center = frame.reset_rect.center();
+        assert_eq!(
+            hit_test_title_bar(title_regions, reset_center.x, reset_center.y),
+            Some(TitleBarHit::Drag),
+            "same coordinate lies inside title bar drag strip"
+        );
+
+        // 2. 物理坐标 (eff = 2.5) 经 physical_to_logical 换算后准确命中胶囊，优先于标题栏捕获。
+        let phys_x = (reset_center.x * ctx.effective_scale()) as f64;
+        let phys_y = (reset_center.y * ctx.effective_scale()) as f64;
+        let logical = ctx.physical_to_logical(phys_x, phys_y);
+        assert!((logical.x - reset_center.x).abs() < 1e-3);
+        assert!((logical.y - reset_center.y).abs() < 1e-3);
+        ctx.cursor = logical;
+
+        let mut captured = false;
+        assert!(ctx.handle_scale_osd_left_press(logical, &mut captured));
+        assert!(captured);
+        assert_eq!(ctx.scale_osd_pressed(), Some(ScaleOsdButton::Reset));
+        assert!(ctx.handle_scale_osd_left_release(&mut captured));
+        assert!(!captured);
+        assert!((ctx.ui_scale() - 1.0).abs() < 1e-4);
+        // 缩放从 1.25 -> 1.0 后指针按 old_eff/new_eff 换算并保持在胶囊内悬停。
+        assert!((ctx.cursor.x - reset_center.x * 1.25).abs() < 1e-2);
+        assert!(ctx.scale_osd.state().is_hovered());
+
+        // 3. 点击胶囊空白边缘区域也应被捕获并在释放时吞掉，不透传。
+        let frame_100 = ctx.scale_osd_frame().expect("OSD still visible at 100%");
+        let blank_pt = Vec2::new(
+            frame_100.pill_rect.origin.x + 2.0,
+            frame_100.pill_rect.origin.y + 2.0,
+        );
+        ctx.cursor = blank_pt;
+        assert!(ctx.handle_scale_osd_left_press(blank_pt, &mut captured));
+        assert!(captured);
+        assert_eq!(ctx.scale_osd_pressed(), None);
+        assert!(ctx.handle_scale_osd_left_release(&mut captured));
+        assert!(!captured);
+
+        // 4. 边界禁用守卫：100% 时点 `-` 不降标，350% 时点 `+` 不升标。
+        let zoom_out_pt = frame_100.zoom_out_rect.center();
+        ctx.cursor = zoom_out_pt;
+        assert!(ctx.handle_scale_osd_left_press(zoom_out_pt, &mut captured));
+        assert!(ctx.handle_scale_osd_left_release(&mut captured));
+        assert!(
+            (ctx.ui_scale() - 1.0).abs() < 1e-4,
+            "disabled ZoomOut at 100% must not change ui_scale"
+        );
+
+        let _ = ctx.set_ui_scale(3.5);
+        let frame_max = ctx.scale_osd_frame().expect("OSD visible at 350%");
+        let zoom_in_pt = frame_max.zoom_in_rect.center();
+        ctx.cursor = zoom_in_pt;
+        assert!(ctx.handle_scale_osd_left_press(zoom_in_pt, &mut captured));
+        assert!(ctx.handle_scale_osd_left_release(&mut captured));
+        assert!(
+            (ctx.ui_scale() - 3.5).abs() < 1e-4,
+            "disabled ZoomIn at 350% must not change ui_scale"
         );
     }
 }
