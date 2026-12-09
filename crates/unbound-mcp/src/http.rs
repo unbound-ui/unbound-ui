@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -26,6 +26,15 @@ pub const DEFAULT_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 /// 默认单连接读取超时。
 pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// 默认单行 HTTP 请求行 / 请求头最大字节数（8 KiB）。
+pub const DEFAULT_MAX_HEADER_BYTES: usize = 8 * 1024;
+
+/// 默认单次 HTTP 请求允许的最大请求头数量。
+pub const DEFAULT_MAX_HEADERS: usize = 64;
+
+/// 默认最大并发连接数上限。
+pub const DEFAULT_MAX_CONCURRENT_CONNECTIONS: usize = 64;
+
 /// Streamable HTTP / SSE MCP 服务端配置。
 #[derive(Clone, Debug)]
 pub struct McpHttpConfig {
@@ -35,6 +44,8 @@ pub struct McpHttpConfig {
     pub endpoint_path: String,
     /// 网络暴露模式（本机回环 / 跨设备）。
     pub exposure: NetworkExposureMode,
+    /// 本机回环模式下是否同样强制要求 Bearer Token 鉴权（跨设备模式始终强制要求）。
+    pub require_token_on_loopback: bool,
     /// 跨设备模式下允许的 `Host` 白名单（留空则放行匹配监听端口的合法 Host）。
     pub allowed_hosts: Vec<String>,
     /// 除本机回环外额外允许的 `Origin` 白名单。
@@ -53,6 +64,7 @@ impl McpHttpConfig {
             bind_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
             endpoint_path: "/mcp".to_owned(),
             exposure: NetworkExposureMode::LoopbackOnly,
+            require_token_on_loopback: false,
             allowed_hosts: Vec::new(),
             allowed_origins: Vec::new(),
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
@@ -67,6 +79,7 @@ impl McpHttpConfig {
             bind_addr,
             endpoint_path: "/mcp".to_owned(),
             exposure: NetworkExposureMode::CrossDevice,
+            require_token_on_loopback: false,
             allowed_hosts: Vec::new(),
             allowed_origins: Vec::new(),
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
@@ -88,6 +101,13 @@ impl McpHttpConfig {
         self
     }
 
+    /// 设置本机回环模式下是否强制要求 Bearer Token 鉴权。
+    #[must_use]
+    pub const fn with_require_token_on_loopback(mut self, required: bool) -> Self {
+        self.require_token_on_loopback = required;
+        self
+    }
+
     /// 自定义 MCP 协议路由路径。
     #[must_use]
     pub fn with_endpoint_path(mut self, path: impl Into<String>) -> Self {
@@ -102,6 +122,19 @@ struct ServerShared {
     endpoint_path: String,
     max_body_bytes: usize,
     shutdown: AtomicBool,
+    active_connections: AtomicUsize,
+}
+
+struct ActiveConnectionGuard {
+    shared: Arc<ServerShared>,
+}
+
+impl Drop for ActiveConnectionGuard {
+    fn drop(&mut self) {
+        self.shared
+            .active_connections
+            .fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// 运行中的 Streamable HTTP / SSE MCP 服务端句柄。
@@ -122,10 +155,12 @@ impl McpHttpServer {
         dispatcher: Arc<McpDispatcher>,
         token_store: TokenStore,
     ) -> io::Result<Self> {
-        if config.exposure == NetworkExposureMode::CrossDevice && !token_store.has_token() {
+        if (config.exposure == NetworkExposureMode::CrossDevice || config.require_token_on_loopback)
+            && !token_store.has_token()
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "cross-device MCP server requires a non-empty Bearer token",
+                "MCP server requires a non-empty Bearer token in current exposure/auth mode",
             ));
         }
         if config.exposure == NetworkExposureMode::LoopbackOnly
@@ -143,6 +178,7 @@ impl McpHttpServer {
 
         let auth_policy = HttpAuthPolicy {
             exposure: config.exposure,
+            require_token_on_loopback: config.require_token_on_loopback,
             allowed_hosts: config.allowed_hosts,
             allowed_origins: config.allowed_origins,
             token_store,
@@ -154,6 +190,7 @@ impl McpHttpServer {
             endpoint_path: config.endpoint_path,
             max_body_bytes: config.max_body_bytes,
             shutdown: AtomicBool::new(false),
+            active_connections: AtomicUsize::new(0),
         });
 
         let accept_shared = Arc::clone(&shared);
@@ -164,10 +201,29 @@ impl McpHttpServer {
             .spawn(move || {
                 while !accept_shared.shutdown.load(Ordering::Acquire) {
                     match listener.accept() {
-                        Ok((stream, _peer)) => {
+                        Ok((mut stream, _peer)) => {
                             let _ = stream.set_read_timeout(Some(read_timeout));
+                            let _ = stream.set_write_timeout(Some(read_timeout));
+                            let prev = accept_shared
+                                .active_connections
+                                .fetch_add(1, Ordering::AcqRel);
+                            if prev >= DEFAULT_MAX_CONCURRENT_CONNECTIONS {
+                                accept_shared
+                                    .active_connections
+                                    .fetch_sub(1, Ordering::AcqRel);
+                                write_json_response(
+                                    &mut stream,
+                                    503,
+                                    "Service Unavailable",
+                                    &json!({ "error": "too many concurrent connections" }),
+                                );
+                                continue;
+                            }
                             let conn_shared = Arc::clone(&accept_shared);
                             thread::spawn(move || {
+                                let _guard = ActiveConnectionGuard {
+                                    shared: Arc::clone(&conn_shared),
+                                };
                                 if let Err(err) = handle_http_connection(
                                     stream,
                                     TransportPeerKind::Tcp(bound_port),
@@ -237,16 +293,41 @@ struct ParsedHttpRequest {
     body: Vec<u8>,
 }
 
+fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<String, String> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader
+            .fill_buf()
+            .map_err(|e| format!("read line failed: {e}"))?;
+        if available.is_empty() {
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take_len = pos + 1;
+            if buf.len() + take_len > max_bytes {
+                return Err("HTTP header line too long".to_owned());
+            }
+            buf.extend_from_slice(&available[..take_len]);
+            reader.consume(take_len);
+            break;
+        }
+        let avail_len = available.len();
+        if buf.len() + avail_len > max_bytes {
+            return Err("HTTP header line too long".to_owned());
+        }
+        buf.extend_from_slice(available);
+        reader.consume(avail_len);
+    }
+    String::from_utf8(buf).map_err(|_| "invalid UTF-8 in HTTP header".to_owned())
+}
+
 fn read_http_request<R: Read>(
     stream: &mut R,
     max_body_bytes: usize,
 ) -> Result<ParsedHttpRequest, String> {
     let mut reader = BufReader::new(stream);
-    let mut request_line = String::new();
-    let n = reader
-        .read_line(&mut request_line)
-        .map_err(|e| format!("read request line failed: {e}"))?;
-    if n == 0 {
+    let request_line = read_bounded_line(&mut reader, DEFAULT_MAX_HEADER_BYTES)?;
+    if request_line.is_empty() {
         return Err("empty connection".to_owned());
     }
     let parts: Vec<&str> = request_line.split_whitespace().collect();
@@ -258,26 +339,28 @@ fn read_http_request<R: Read>(
 
     let mut headers = HashMap::new();
     loop {
-        let mut line = String::new();
-        let read = reader
-            .read_line(&mut line)
-            .map_err(|e| format!("read header failed: {e}"))?;
-        if read == 0 {
+        let line = read_bounded_line(&mut reader, DEFAULT_MAX_HEADER_BYTES)?;
+        if line.is_empty() {
             break;
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
         }
+        if headers.len() >= DEFAULT_MAX_HEADERS {
+            return Err("too many HTTP headers".to_owned());
+        }
         if let Some((k, v)) = trimmed.split_once(':') {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
         }
     }
 
-    let content_length = headers
-        .get("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
+    let content_length = match headers.get("content-length") {
+        Some(raw) => raw
+            .parse::<usize>()
+            .map_err(|_| "invalid Content-Length header".to_owned())?,
+        None => 0,
+    };
     if content_length > max_body_bytes {
         return Err("request body too large".to_owned());
     }

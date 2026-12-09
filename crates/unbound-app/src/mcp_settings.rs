@@ -316,7 +316,8 @@ impl McpSettingsConfig {
             McpTransportMode::Disabled | McpTransportMode::StdioOnly => return None,
         };
         Some(
-            base.with_allowed_hosts(self.allowed_hosts.clone())
+            base.with_require_token_on_loopback(self.require_token_on_loopback)
+                .with_allowed_hosts(self.allowed_hosts.clone())
                 .with_allowed_origins(self.allowed_origins.clone()),
         )
     }
@@ -708,11 +709,18 @@ impl McpSettingsController {
             }
             McpSettingsAction::SetRequireTokenOnLoopback(required) => {
                 self.config.require_token_on_loopback = required;
-                if required && !self.token_store.has_token() {
+                if required {
+                    if !self.token_store.has_token() {
+                        self.token_store
+                            .rotate()
+                            .map_err(|e| format!("failed to generate token: {e}"))?;
+                    }
+                } else if self.config.transport != McpTransportMode::CrossDeviceHttp {
                     self.token_store
-                        .rotate()
-                        .map_err(|e| format!("failed to generate token: {e}"))?;
+                        .set_token(None)
+                        .map_err(|e| format!("failed to clear bearer token: {e}"))?;
                 }
+                needs_server_reconcile = true;
             }
             McpSettingsAction::SetReadOnlyEnabled(enabled) => {
                 self.config.read_only_enabled = enabled;
@@ -740,9 +748,12 @@ impl McpSettingsController {
                     .map_err(|e| format!("failed to rotate bearer token: {e}"))?;
             }
             McpSettingsAction::ClearToken => {
-                if self.config.transport == McpTransportMode::CrossDeviceHttp {
+                if self.config.transport == McpTransportMode::CrossDeviceHttp
+                    || self.config.require_token_on_loopback
+                {
                     return Err(
-                        "cannot clear Bearer token while cross-device mode is active".to_owned(),
+                        "cannot clear Bearer token while cross-device mode or require_token_on_loopback is active"
+                            .to_owned(),
                     );
                 }
                 self.token_store
@@ -1057,6 +1068,19 @@ pub fn build_mcp_settings_section(
                     },
                 );
 
+                card.row_with_icon(
+                    mix_key(keys.expander, 0x2007),
+                    FluentIcon::Shield,
+                    "Admin & test injectors (High risk)",
+                    "Opt-in: expose Admin tier tools and virtual test hooks (dnd_inject, clock_advance)",
+                    |ctrl, _| {
+                        ctrl.switch(
+                            keys.admin_switch,
+                            SwitchDesc::on(snapshot.config.admin_enabled),
+                        );
+                    },
+                );
+
                 for toggle in &snapshot.custom_tiers {
                     if let McpCapabilityTier::Custom(ref scope) = toggle.tier {
                         let enabled = snapshot
@@ -1234,6 +1258,80 @@ mod tests {
             }))
             .expect("tools/call response");
         assert_eq!(denied["error"]["code"], json!(-32001));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clear_token_rejected_when_loopback_token_required_and_toggle_syncs_server_and_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "unbound_mcp_loopback_toggle_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let token_path = dir.join("mcp.token");
+
+        let descriptor = McpSettingsDescriptor::new("notes-app", "notes-mcp")
+            .with_token_persist_path(token_path.clone());
+        let cfg = McpSettingsConfig {
+            enabled: true,
+            port: 0,
+            require_token_on_loopback: true,
+            ..Default::default()
+        };
+
+        let mut ctrl = McpSettingsController::new(descriptor, cfg, McpExtensionHooks::new())
+            .expect("init controller");
+        assert!(token_path.exists());
+        let err = ctrl
+            .apply(McpSettingsAction::ClearToken)
+            .expect_err("ClearToken must fail when require_token_on_loopback is true");
+        assert!(err.contains("require_token_on_loopback"));
+
+        let endpoint = ctrl.snapshot().endpoint_url.expect("endpoint url");
+        let addr_str = endpoint
+            .strip_prefix("http://")
+            .and_then(|s| s.strip_suffix("/mcp"))
+            .expect("host:port");
+
+        // With require_token_on_loopback = true, unauthenticated request is rejected (401).
+        let mut s1 = std::net::TcpStream::connect(addr_str).expect("connect");
+        use std::io::{Read as _, Write as _};
+        write!(s1, "GET /health HTTP/1.1\r\nHost: {addr_str}\r\n\r\n").expect("write");
+        s1.flush().expect("flush");
+        let mut r1 = String::new();
+        s1.read_to_string(&mut r1).expect("read");
+        assert!(r1.starts_with("HTTP/1.1 401 Unauthorized"), "got: {r1}");
+
+        // Toggle require_token_on_loopback = false -> clears memory & disk token, reconciles server.
+        ctrl.apply(McpSettingsAction::SetRequireTokenOnLoopback(false))
+            .expect("disable require_token_on_loopback");
+        assert!(!ctrl.snapshot().has_token);
+        assert!(!token_path.exists());
+
+        let snippets = ctrl.export_client_snippets();
+        assert!(
+            !snippets
+                .iter()
+                .any(|s| s.json_snippet.contains("Authorization"))
+        );
+
+        let endpoint2 = ctrl
+            .snapshot()
+            .endpoint_url
+            .expect("endpoint url after toggle");
+        let addr_str2 = endpoint2
+            .strip_prefix("http://")
+            .and_then(|s| s.strip_suffix("/mcp"))
+            .expect("host:port");
+        let mut s2 = std::net::TcpStream::connect(addr_str2).expect("connect");
+        write!(s2, "GET /health HTTP/1.1\r\nHost: {addr_str2}\r\n\r\n").expect("write");
+        s2.flush().expect("flush");
+        let mut r2 = String::new();
+        s2.read_to_string(&mut r2).expect("read");
+        assert!(r2.starts_with("HTTP/1.1 200 OK"), "got: {r2}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

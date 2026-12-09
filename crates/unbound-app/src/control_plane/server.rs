@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use unbound_mcp::{McpDispatcher, McpPolicyStore, McpToolRegistry};
+use unbound_mcp::{
+    McpDispatcher, McpPolicyStore, McpToolRegistry, constant_time_eq, is_valid_ipc_host,
+};
 
 use crate::gesture::StagedGestureAction;
 use crate::testing::{DesktopCompositeMetadata, DesktopWindowCompositeEntry};
@@ -301,62 +303,13 @@ fn is_valid_loopback_host(host_header: Option<&str>, expected_port: u16) -> bool
     raw == expected_ip || raw.eq_ignore_ascii_case(&expected_lh)
 }
 
-/// 校验本地 IPC 请求的 `Host` 请求头（允许 `localhost`、`127.0.0.1`、`unbound-ipc`，免 TCP 端口校验）。
-fn is_valid_ipc_host(host_header: Option<&str>) -> bool {
-    let Some(raw) = host_header else {
-        return false;
-    };
-    let trimmed = raw.trim();
-    let host_only = trimmed.split(':').next().unwrap_or(trimmed);
-    host_only.eq_ignore_ascii_case("localhost")
-        || host_only == "127.0.0.1"
-        || host_only.eq_ignore_ascii_case("unbound-ipc")
-}
-
 /// 校验 HTTP `Origin` 请求头是否属于本机回环源，防止浏览器跨站 CSRF/探测。
 ///
 /// 仅允许 `http://127.0.0.1(:port)?`、`http://localhost(:port)?` 与 `http://[::1](:port)?`
 /// （忽略大小写，拒绝路径、用户信息或非数字端口）。
 #[must_use]
 pub fn is_origin_allowed(origin: &str) -> bool {
-    let trimmed = origin.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let Some(rest) = lower.strip_prefix("http://") else {
-        return false;
-    };
-    let port_part = if let Some(after) = rest.strip_prefix("127.0.0.1") {
-        after
-    } else if let Some(after) = rest.strip_prefix("localhost") {
-        after
-    } else if let Some(after) = rest.strip_prefix("[::1]") {
-        after
-    } else {
-        return false;
-    };
-    if port_part.is_empty() {
-        return true;
-    }
-    let Some(port_str) = port_part.strip_prefix(':') else {
-        return false;
-    };
-    !port_str.is_empty()
-        && port_str.bytes().all(|b| b.is_ascii_digit())
-        && port_str.parse::<u16>().is_ok()
-}
-
-/// 常量时间字节比较，防止时序侧信道泄露 Bearer 令牌。
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    unbound_mcp::is_loopback_origin(origin)
 }
 
 fn is_authorized(headers: &HashMap<String, String>, expected_token: Option<&str>) -> bool {
@@ -1747,7 +1700,7 @@ mod tests {
             shutdown: AtomicBool::new(false),
         });
         mcp_registry
-            .register_provider(Arc::new(UiControlToolProvider::new(Arc::clone(&state))))
+            .register_provider(Arc::new(UiControlToolProvider::new(Arc::downgrade(&state))))
             .expect("register ui control provider");
         state
     }
@@ -1794,5 +1747,45 @@ mod tests {
                 "unexpected destructiveHint for `{name}`"
             );
         }
+    }
+
+    #[test]
+    fn ui_control_provider_holds_weak_state_and_admin_tier_gates_injectors() {
+        let state = dummy_gateway_state();
+        let weak_state = Arc::downgrade(&state);
+
+        // Verify dnd_inject & clock_advance are gated behind Admin tier.
+        let admin_tools: Vec<String> = state
+            .mcp_registry
+            .list_all_tools()
+            .into_iter()
+            .filter(|t| t.required_tier == unbound_mcp::McpCapabilityTier::Admin)
+            .map(|t| t.name)
+            .collect();
+        assert!(admin_tools.contains(&"dnd_inject".to_owned()));
+        assert!(admin_tools.contains(&"clock_advance".to_owned()));
+
+        let registry = Arc::clone(&state.mcp_registry);
+        let dispatcher = Arc::clone(&state.mcp_dispatcher);
+        drop(state);
+
+        // GatewayState must be dropped (no strong reference cycle from UiControlToolProvider).
+        assert!(
+            weak_state.upgrade().is_none(),
+            "GatewayState should be dropped without reference cycle"
+        );
+
+        // Calling a tool after GatewayState drop returns a clean JSON-RPC internal error.
+        let resp = dispatcher
+            .handle_value(json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "status", "arguments": {} }
+            }))
+            .expect("tools/call error response");
+        assert_eq!(resp["error"]["code"], json!(-32603));
+
+        assert!(registry.unregister_provider("unbound-app.ui-control"));
     }
 }

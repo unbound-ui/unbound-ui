@@ -147,26 +147,29 @@ impl TokenStore {
     /// 立即轮换为全新的 256 位高熵令牌并同步更新磁盘文件（旧令牌随即失效）。
     pub fn rotate(&self) -> io::Result<String> {
         let new_token = generate_bearer_token()?;
-        if let Some(ref path) = self.persist_path {
-            write_token_file(path, &new_token)?;
-        }
         let mut guard = self
             .token
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(ref path) = self.persist_path {
+            write_token_file(path, &new_token)?;
+        }
         *guard = Some(new_token.clone());
         Ok(new_token)
     }
 
-    /// 显式替换或清空当前令牌（若配置了持久化路径且传入 `Some`，则同步落盘）。
+    /// 显式替换或清空当前令牌（若配置了持久化路径：`Some` 同步落盘，`None` 同步删除磁盘令牌文件）。
     pub fn set_token(&self, token: Option<String>) -> io::Result<()> {
-        if let (Some(path), Some(val)) = (&self.persist_path, &token) {
-            write_token_file(path, val)?;
-        }
         let mut guard = self
             .token
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(ref path) = self.persist_path {
+            match &token {
+                Some(val) => write_token_file(path, val)?,
+                None => remove_token_file(path)?,
+            }
+        }
         *guard = token;
         Ok(())
     }
@@ -203,13 +206,33 @@ fn write_token_file(path: &Path, token: &str) -> io::Result<()> {
     {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, format!("{token}\n"))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        use std::io::Write as _;
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(format!("{token}\n").as_bytes())?;
+        file.flush()?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, format!("{token}\n"))?;
     }
     Ok(())
+}
+
+fn remove_token_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
 }
 
 /// 纯协议 HTTP 鉴权错误类型。
@@ -266,6 +289,8 @@ impl std::error::Error for HttpAuthError {}
 pub struct HttpAuthPolicy {
     /// 监听暴露模式（本机回环 / 跨设备）。
     pub exposure: NetworkExposureMode,
+    /// 本机回环模式下是否同样强制要求 Bearer Token 鉴权（跨设备模式始终强制要求）。
+    pub require_token_on_loopback: bool,
     /// 跨设备模式下允许的 `Host` 白名单（支持 `host` 或 `host:port`；留空表示允许匹配监听端口的任意合法 `Host`）。
     pub allowed_hosts: Vec<String>,
     /// 除本机回环外额外允许的 `Origin` 白名单（精确大小写不敏感匹配，如 `https://agent.example.ts.net`）。
@@ -280,6 +305,7 @@ impl HttpAuthPolicy {
     pub fn loopback(token_store: TokenStore) -> Self {
         Self {
             exposure: NetworkExposureMode::LoopbackOnly,
+            require_token_on_loopback: false,
             allowed_hosts: Vec::new(),
             allowed_origins: Vec::new(),
             token_store,
@@ -295,10 +321,18 @@ impl HttpAuthPolicy {
     ) -> Self {
         Self {
             exposure: NetworkExposureMode::CrossDevice,
+            require_token_on_loopback: false,
             allowed_hosts,
             allowed_origins,
             token_store,
         }
+    }
+
+    /// 设置本机回环模式下是否强制要求 Bearer Token。
+    #[must_use]
+    pub const fn with_require_token_on_loopback(mut self, required: bool) -> Self {
+        self.require_token_on_loopback = required;
+        self
     }
 
     /// 依次校验 `Host`、`Origin` 与 `Authorization` 请求头。
@@ -328,7 +362,8 @@ impl HttpAuthPolicy {
             return Err(HttpAuthError::DisallowedOrigin);
         }
 
-        let require_token = self.exposure == NetworkExposureMode::CrossDevice;
+        let require_token =
+            self.exposure == NetworkExposureMode::CrossDevice || self.require_token_on_loopback;
         if !self
             .token_store
             .verify_authorization_header(auth_header, require_token)
@@ -416,8 +451,13 @@ fn split_host_and_port(raw: &str) -> (&str, Option<&str>) {
     if let Some(after_bracket) = raw.strip_prefix('[') {
         if let Some((v6_inner, rest)) = after_bracket.split_once(']') {
             let host = &raw[..v6_inner.len() + 2];
-            let port = rest.strip_prefix(':');
-            return (host, port);
+            if rest.is_empty() {
+                return (host, None);
+            }
+            if let Some(port) = rest.strip_prefix(':') {
+                return (host, Some(port));
+            }
+            return ("", None);
         }
         return ("", None);
     }

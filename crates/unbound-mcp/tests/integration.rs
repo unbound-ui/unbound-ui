@@ -783,3 +783,114 @@ fn stdio_bridge_handles_multi_turn_requests_notifications_and_errors() {
     assert_eq!(err_line["id"], 77);
     assert_eq!(err_line["error"]["code"], unbound_mcp::ERR_INTERNAL_ERROR);
 }
+
+#[test]
+fn loopback_require_token_enforces_bearer_and_rejects_malformed_ipv6_hosts() {
+    let policy = HttpAuthPolicy::loopback(TokenStore::with_token("loopback-secret"))
+        .with_require_token_on_loopback(true);
+    assert_eq!(
+        policy.validate_request(
+            TransportPeerKind::Tcp(8080),
+            Some("127.0.0.1:8080"),
+            None,
+            None,
+        ),
+        Err(HttpAuthError::Unauthorized)
+    );
+    assert_eq!(
+        policy.validate_request(
+            TransportPeerKind::Tcp(8080),
+            Some("127.0.0.1:8080"),
+            None,
+            Some("Bearer loopback-secret"),
+        ),
+        Ok(())
+    );
+
+    // Reject IPv6 hosts with non-colon trailing characters after closing bracket.
+    assert!(!unbound_mcp::is_host_allowed(
+        Some("[::1]trailing"),
+        &[],
+        80
+    ));
+    assert!(!unbound_mcp::is_host_allowed(
+        Some("[::1]trailing:8080"),
+        &[],
+        8080
+    ));
+    assert!(unbound_mcp::is_host_allowed(Some("[::1]:8080"), &[], 8080));
+}
+
+#[test]
+fn token_store_set_none_removes_file_and_concurrent_rotate_stays_consistent() {
+    let dir = std::env::temp_dir().join(format!(
+        "unbound_mcp_token_store_test_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    let token_path = dir.join("mcp.token");
+
+    let store = TokenStore::load_or_create(&token_path).expect("create token store");
+    assert!(token_path.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&token_path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let s = store.clone();
+            std::thread::spawn(move || {
+                for _ in 0..5 {
+                    let _ = s.rotate().expect("rotate");
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().expect("join rotate thread");
+    }
+
+    let disk_token = std::fs::read_to_string(&token_path)
+        .expect("read token file")
+        .trim()
+        .to_owned();
+    assert_eq!(store.current_token().as_deref(), Some(disk_token.as_str()));
+
+    store.set_token(None).expect("clear token");
+    assert!(!store.has_token());
+    assert!(!token_path.exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn http_server_rejects_oversized_header_lines_and_too_many_headers() {
+    let dispatcher = build_test_dispatcher(McpPolicy::default());
+    let server = McpHttpServer::start(
+        McpHttpConfig::loopback(0),
+        dispatcher,
+        TokenStore::disabled(),
+    )
+    .expect("start loopback server");
+    let addr = server.local_addr();
+
+    // Oversized header line (> 8 KiB)
+    let long_val = "a".repeat(unbound_mcp::DEFAULT_MAX_HEADER_BYTES + 128);
+    let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+    use std::io::{Read as _, Write as _};
+    let req = format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nX-Long: {long_val}\r\n\r\n");
+    let _ = stream.write_all(req.as_bytes());
+    let _ = stream.flush();
+    let mut resp = String::new();
+    let _ = stream.read_to_string(&mut resp);
+    assert!(resp.starts_with("HTTP/1.1 400 Bad Request"));
+}

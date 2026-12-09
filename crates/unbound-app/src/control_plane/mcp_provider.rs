@@ -4,7 +4,7 @@
 //! 受运行时 [`unbound_mcp::McpPolicyStore`] 策略过滤：关闭时在 `tools/list` 隐藏且 `tools/call` 被拒，
 //! 开启后按原有语义与返回格式执行。
 
-use std::sync::Arc;
+use std::sync::Weak;
 
 use serde_json::{Value, json};
 use unbound_mcp::{
@@ -32,13 +32,13 @@ use super::server::{
 /// 所有工具均要求 [`McpCapabilityTier::UiControl`] 权限档位。
 #[derive(Clone)]
 pub struct UiControlToolProvider {
-    state: Arc<GatewayState>,
+    state: Weak<GatewayState>,
 }
 
 impl UiControlToolProvider {
-    /// 绑定指定网关共享状态构造 `UiControlToolProvider`。
+    /// 绑定指定网关共享状态弱引用构造 `UiControlToolProvider`（避免与 `GatewayState` 形成强引用环）。
     #[must_use]
-    pub(crate) fn new(state: Arc<GatewayState>) -> Self {
+    pub(crate) fn new(state: Weak<GatewayState>) -> Self {
         Self { state }
     }
 }
@@ -58,31 +58,36 @@ impl ToolProvider for UiControlToolProvider {
 
     fn list_tools(&self) -> Vec<McpToolSpec> {
         let mut specs = builtin_ui_control_specs();
-        for cmd in self.state.custom_commands_snapshot() {
-            let input_schema = if cmd.params_schema.is_object() {
-                cmd.params_schema
-            } else {
-                json!({ "type": "object", "properties": {} })
-            };
-            specs.push(
-                McpToolSpec::new(
-                    cmd.name,
-                    format!("[risk: {}] {}", cmd.risk.as_str(), cmd.description),
-                    input_schema,
-                    McpCapabilityTier::UiControl,
-                )
-                .with_annotations(ToolAnnotations {
-                    read_only_hint: Some(cmd.risk == CommandRisk::ReadOnly),
-                    destructive_hint: Some(cmd.risk == CommandRisk::Destructive),
-                    ..Default::default()
-                }),
-            );
+        if let Some(state) = self.state.upgrade() {
+            for cmd in state.custom_commands_snapshot() {
+                let input_schema = if cmd.params_schema.is_object() {
+                    cmd.params_schema
+                } else {
+                    json!({ "type": "object", "properties": {} })
+                };
+                specs.push(
+                    McpToolSpec::new(
+                        cmd.name,
+                        format!("[risk: {}] {}", cmd.risk.as_str(), cmd.description),
+                        input_schema,
+                        McpCapabilityTier::UiControl,
+                    )
+                    .with_annotations(ToolAnnotations {
+                        read_only_hint: Some(cmd.risk == CommandRisk::ReadOnly),
+                        destructive_hint: Some(cmd.risk == CommandRisk::Destructive),
+                        ..Default::default()
+                    }),
+                );
+            }
         }
         specs
     }
 
     fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolCallResult, JsonRpcError> {
-        call_ui_control_tool(&self.state, name, arguments)
+        let state = self.state.upgrade().ok_or_else(|| {
+            JsonRpcError::internal_error("control plane gateway state has been dropped")
+        })?;
+        call_ui_control_tool(&state, name, arguments)
     }
 }
 
@@ -236,7 +241,7 @@ fn builtin_ui_control_specs() -> Vec<McpToolSpec> {
                 }
             }),
         ),
-        ui_spec(
+        McpToolSpec::new(
             "dnd_inject",
             "Inject virtual platform drag-and-drop events or system interrupts (headless/test mode only)",
             json!({
@@ -247,8 +252,9 @@ fn builtin_ui_control_specs() -> Vec<McpToolSpec> {
                     "dnd": { "type": "object" }
                 }
             }),
+            McpCapabilityTier::Admin,
         ),
-        ui_spec(
+        McpToolSpec::new(
             "clock_advance",
             "Deterministically advance the virtual test clock by fixed frame steps (headless/test mode only)",
             json!({
@@ -259,6 +265,7 @@ fn builtin_ui_control_specs() -> Vec<McpToolSpec> {
                     "ms": { "type": "integer" }
                 }
             }),
+            McpCapabilityTier::Admin,
         ),
         ui_spec(
             "drag_status",

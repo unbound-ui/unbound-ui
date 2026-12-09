@@ -308,19 +308,6 @@ pub fn resolve_enabled_policy(
     }
 }
 
-/// 生成 256-bit 随机十六进制 Bearer 令牌。
-fn generate_bearer_token() -> Result<String, std::io::Error> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|e| std::io::Error::other(format!("getrandom failed: {e}")))?;
-    let mut hex = String::with_capacity(64);
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(hex, "{b:02x}");
-    }
-    Ok(hex)
-}
-
 /// 运行中的控制面网关句柄（进程内单实例，可注册多窗口）。
 pub struct ControlPlaneGateway {
     state: Arc<GatewayState>,
@@ -408,7 +395,7 @@ impl ControlPlaneGateway {
         let token = if config.no_auth {
             None
         } else {
-            Some(generate_bearer_token()?)
+            Some(unbound_mcp::generate_bearer_token()?)
         };
         let started_at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -448,7 +435,7 @@ impl ControlPlaneGateway {
             shutdown: AtomicBool::new(false),
         });
         mcp_registry
-            .register_provider(Arc::new(UiControlToolProvider::new(Arc::clone(&state))))
+            .register_provider(Arc::new(UiControlToolProvider::new(Arc::downgrade(&state))))
             .map_err(|err| {
                 std::io::Error::other(format!("register UiControlToolProvider failed: {err}"))
             })?;
@@ -795,6 +782,9 @@ impl Drop for ControlPlaneGateway {
             let _ = handle.join();
         }
         let _ = self.ipc_listener.take();
+        self.state
+            .mcp_registry
+            .unregister_provider("unbound-app.ui-control");
     }
 }
 

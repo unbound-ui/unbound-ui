@@ -21,7 +21,10 @@ pub use auth::{
     is_loopback_origin, is_origin_allowed, is_valid_ipc_host, is_valid_loopback_host,
 };
 pub use dispatcher::McpDispatcher;
-pub use http::{DEFAULT_MAX_BODY_BYTES, DEFAULT_READ_TIMEOUT, McpHttpConfig, McpHttpServer};
+pub use http::{
+    DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_CONCURRENT_CONNECTIONS, DEFAULT_MAX_HEADER_BYTES,
+    DEFAULT_MAX_HEADERS, DEFAULT_READ_TIMEOUT, McpHttpConfig, McpHttpServer,
+};
 pub use policy::{McpCapabilityTier, McpPolicy, McpPolicyStore, ToolCallGuard};
 pub use protocol::{
     ERR_INTERNAL_ERROR, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND,
