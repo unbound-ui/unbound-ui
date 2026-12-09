@@ -1099,80 +1099,27 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 1 => (
                     "let color = textureSample(u_atlas, s_linear, v_uv);",
                     vec![
-                        TextSpan {
-                            range: 0..3,
-                            style: base.clone(),
-                            color: Token::PRIMARY,
-                            underline: false,
-                            background: None,
-                            link_id: None,
-                        },
-                        TextSpan {
-                            range: 12..25,
-                            style: base.clone(),
-                            color: Token::SUCCESS,
-                            underline: false,
-                            background: Some(Token::CODE_BG),
-                            link_id: None,
-                        },
+                        TextSpan::new(0..3, base.clone(), Token::PRIMARY),
+                        TextSpan::new(12..25, base.clone(), Token::SUCCESS)
+                            .with_background(Token::CODE_BG),
                     ],
                 ),
                 2 => (
                     "{\"fps\": 120, \"backend\": \"vulkan\"}",
                     vec![
-                        TextSpan {
-                            range: 1..6,
-                            style: base.clone(),
-                            color: Token::PRIMARY,
-                            underline: false,
-                            background: None,
-                            link_id: None,
-                        },
-                        TextSpan {
-                            range: 8..11,
-                            style: base.clone(),
-                            color: Token::WARNING,
-                            underline: false,
-                            background: Some(Token::CODE_BG),
-                            link_id: None,
-                        },
-                        TextSpan {
-                            range: 24..32,
-                            style: base.clone(),
-                            color: Token::SUCCESS,
-                            underline: false,
-                            background: None,
-                            link_id: None,
-                        },
+                        TextSpan::new(1..6, base.clone(), Token::PRIMARY),
+                        TextSpan::new(8..11, base.clone(), Token::WARNING)
+                            .with_background(Token::CODE_BG),
+                        TextSpan::new(24..32, base.clone(), Token::SUCCESS),
                     ],
                 ),
                 _ => (
                     "let frame_budget_ms: f32 = 8.33;",
                     vec![
-                        TextSpan {
-                            range: 0..3,
-                            style: base.clone(),
-                            color: Token::PRIMARY,
-                            underline: false,
-                            background: None,
-                            link_id: None,
-                        },
-                        TextSpan {
-                            range: 21..24,
-                            style: base.clone(),
-                            color: Token::SUCCESS,
-                            underline: false,
-                            background: Some(Token::CODE_BG),
-                            link_id: None,
-                        },
-                        TextSpan {
-                            range: 27..31,
-                            style: base.clone(),
-                            color: Token::WARNING,
-                            underline: false,
-                            background: None,
-                            link_id: None,
-                        },
+                        TextSpan::new(0..3, base.clone(), Token::PRIMARY),
+                        TextSpan::new(21..24, base.clone(), Token::SUCCESS)
+                            .with_background(Token::CODE_BG),
+                        TextSpan::new(27..31, base.clone(), Token::WARNING),
                     ],
                 ),
             };
@@ -1192,9 +1139,14 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let colored: Vec<ColoredGlyphQuad> = raw_quads
                 .into_iter()
                 .enumerate()
-                .map(|(idx, quad)| ColoredGlyphQuad {
-                    quad,
-                    color: desc.color_at(idx.min(line.len().saturating_sub(1))),
+                .map(|(idx, quad)| {
+                    let (color, opacity) =
+                        desc.color_and_opacity_at(idx.min(line.len().saturating_sub(1)));
+                    ColoredGlyphQuad {
+                        quad,
+                        color,
+                        opacity,
+                    }
                 })
                 .collect();
             let decorations: Vec<SpanDecoration> = Vec::new();

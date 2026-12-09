@@ -1917,30 +1917,10 @@ where
             let line = "let count: usize = 42;";
             let base = unbound_text::TextStyle::monospace(13.0);
             let spans = vec![
-                unbound_text::TextSpan {
-                    range: 0..3,
-                    style: base.clone(),
-                    color: Token::PRIMARY,
-                    underline: false,
-                    background: None,
-                    link_id: None,
-                },
-                unbound_text::TextSpan {
-                    range: 11..16,
-                    style: base.clone(),
-                    color: Token::SUCCESS,
-                    underline: false,
-                    background: Some(Token::CODE_BG),
-                    link_id: None,
-                },
-                unbound_text::TextSpan {
-                    range: 19..21,
-                    style: base.clone(),
-                    color: Token::WARNING,
-                    underline: false,
-                    background: None,
-                    link_id: None,
-                },
+                unbound_text::TextSpan::new(0..3, base.clone(), Token::PRIMARY),
+                unbound_text::TextSpan::new(11..16, base.clone(), Token::SUCCESS)
+                    .with_background(Token::CODE_BG),
+                unbound_text::TextSpan::new(19..21, base.clone(), Token::WARNING),
             ];
             let desc = crate::rich_text_line::RichTextLineDesc::new(rect, line, spans)
                 .with_base_style(base)
@@ -1949,14 +1929,19 @@ where
             let colored: Vec<crate::rich_text_line::ColoredGlyphQuad> = raw_quads
                 .into_iter()
                 .enumerate()
-                .map(|(idx, quad)| crate::rich_text_line::ColoredGlyphQuad {
-                    quad,
-                    color: desc.color_at(idx.min(line.len().saturating_sub(1))),
+                .map(|(idx, quad)| {
+                    let (color, opacity) =
+                        desc.color_and_opacity_at(idx.min(line.len().saturating_sub(1)));
+                    crate::rich_text_line::ColoredGlyphQuad {
+                        quad,
+                        color,
+                        opacity,
+                    }
                 })
                 .collect();
             let decorations = vec![crate::rich_text_line::SpanDecoration {
                 rect: Rect::new(o.x + 8.0, o.y + 6.0, 48.0, 18.0),
-                color: Token::CODE_BG,
+                color: unbound_text::SpanColor::Token(Token::CODE_BG),
             }];
             crate::rich_text_line::emit_rich_text_line(node, &desc, &colored, &decorations, state)
         }

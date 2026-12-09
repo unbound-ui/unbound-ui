@@ -1028,3 +1028,21 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 **观察者效应隔离（Observer-Effect Isolation）**：
 运行时在注入 DevTools 高亮、停靠面板与 F9 性能浮层之前强制冻结纯宿主图元与字形基线的架构约束，确保所有性能快照、单帧渲染解剖与节点统计严格排除调试覆盖层自身开销。
 *避免使用*：把 DevTools 自身图元混入宿主统计、带覆盖层一起做基线 Diff
+
+## 控制台、直接 RGBA 着色与多语言语法高亮（ADR-0082）
+
+**`SpanColor` / 直接 RGBA 字形着色**：
+`unbound-text` 中统一表达富文本前景与背景色的双源颜色枚举（`SpanColor::Token(Token)` 走 4 KiB 主题 LUT，明暗切换零重传；`SpanColor::Rgba([u8; 4])` 经 `pack_rgba8` + `PrimFlags::DIRECT_RGBA_FILL` 在同一 GPU 实例批次直接发射 sRGB 24-bit 色彩，并由既有着色器自动匹配字干加粗曲线）。它不是为 256/TrueColor 单独拆分 Draw Call 或动态挤占主题 LUT 槽位。
+*避免使用*：在 `TextSpan` 中硬编码仅支持 `Token`、为彩色字形另起独立渲染批次
+
+**ANSI 控制台组件（`TerminalView` / `ConsoleBuffer`）**：
+基于零重依赖 ANSI SGR 解析器（`unbound-text::ansi`）与有界环形日志缓冲（`ConsoleBuffer`，为 `Stdout`/`Stderr` 分别维护独立 SGR 续态与 `\r` 行内覆写游标）构建的视口虚拟化控制台控件，结合 `FixedVirtualList::visible_range_f64` 与 `ScrollPersistence::Ephemeral` 仅对可见行塑形发射。它不是把全量历史行克隆为 `Vec<String>` 逐帧重排的单色文本框。
+*避免使用*：每帧克隆全量日志字符串、在无裁剪与无虚拟化的列表里直出数万行字形
+
+**纯 Rust 多语言增量语法高亮引擎（`SyntaxHighlightCache`）**：
+位于 `unbound-text::syntax` 的零外部依赖词法引擎，以 8 大词法家族与编译期严格字典序静态表覆盖 52 种语言，通过 4 字节跨行状态 `LineHighlightState` 与零分配 `advance_line_state` 驱动 `SyntaxHighlightCache` 实现 `O(visible)` 滚动高亮与单行编辑收敛即停，并统一服务 `CodeBlock`、`CodeEditor` 与 `MarkdownTextBlock`。它不是基于 `tree-sitter`/`syntect` 的重量级外部依赖或仅支持单行无状态 Rust 关键字的临时扫描器。
+*避免使用*：在各代码控件中重复编写局部词法器、引入重量级语法高亮外部依赖
+
+**`DevToolsPanel::Console`**：
+内置 UI DevTools 顶层面板注册表中与 `Elements`、`Performance` 并列的控制台一级页签，复用 `ConsoleBuffer` 与虚拟化 `TerminalView` 管线实时展示带 ANSI 色彩的诊断与宿主日志，支持流向/级别过滤、搜索高亮与尾随滚动，并严格遵守 ADR-0080 观察者效应隔离。
+*避免使用*：在 DevTools 内另造一套独立日志渲染器、将控制台日志混入 `Elements` 详情面板

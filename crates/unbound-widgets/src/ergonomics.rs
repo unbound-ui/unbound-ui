@@ -390,7 +390,7 @@ impl TextCtx<'_> {
         let colored_quads = desc.resolve_colored_quads(&clustered);
         let mut decorations = Vec::new();
         for span in &desc.spans {
-            if span.background.is_none() && !span.underline {
+            if span.background.is_none() && !span.underline && !span.strikethrough {
                 continue;
             }
             let mut min_x = f32::INFINITY;
@@ -415,6 +415,12 @@ impl TextCtx<'_> {
             if span.underline {
                 decorations.push(crate::rich_text_line::SpanDecoration {
                     rect: Rect::new(min_x, y + logical_h - 1.0, max_x - min_x, 1.0),
+                    color: span.color,
+                });
+            }
+            if span.strikethrough {
+                decorations.push(crate::rich_text_line::SpanDecoration {
+                    rect: Rect::new(min_x, y + logical_h * 0.52, max_x - min_x, 1.0),
                     color: span.color,
                 });
             }

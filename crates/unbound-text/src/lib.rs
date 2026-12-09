@@ -24,6 +24,7 @@ compile_error!(
     "At least one text rasterization backend must be enabled (`backend-directwrite` or `backend-swash`)."
 );
 
+pub mod ansi;
 pub mod atlas;
 pub mod capabilities;
 pub mod composite;
@@ -38,6 +39,7 @@ pub mod search;
 pub mod selection;
 pub mod settings;
 pub mod shaping;
+pub mod syntax;
 
 pub use atlas::{
     Atlas, AtlasConfig, AtlasReport, GlyphAtlas, GlyphKey, GlyphSlot, SUBPIXEL_PHASES,
@@ -69,8 +71,8 @@ pub use settings::{
     InvalidationTier, LayerMode, LineBreakMode, PhaseMode, TextRenderSettings, TextShaper,
 };
 pub use shaping::{
-    PositionedGlyph, ShapedText, SymbolFontPolicy, TextCacheStats, TextEngine, TextLine, TextSpan,
-    TextStyle, WINDOWS_SYMBOL_FALLBACKS, WrappedText, cjk_family_for_locale,
+    PositionedGlyph, ShapedText, SpanColor, SymbolFontPolicy, TextCacheStats, TextEngine, TextLine,
+    TextSpan, TextStyle, WINDOWS_SYMBOL_FALLBACKS, WrappedText, cjk_family_for_locale,
 };
 
 // 亚像素相位档位运行期可切与整表失效支持。

@@ -426,6 +426,47 @@ impl Token {
     /// 透明云母壳层叠加表面色（对齐 WinUI 3 `LayerOnMicaBaseAltFillColorDefault`，供壳层选中标签、外凹角与地址栏共享）。
     pub const CHROME_SURFACE: Self = Self(122);
 
+    // ---- ANSI 16 色主题自适应终端/语法色板（128..=143）------------------
+
+    /// ANSI 索引 0（SGR 30 / 40）：深色主题下保持可见的暗灰，浅色主题下为深炭黑。
+    pub const ANSI_BLACK: Self = Self(128);
+    /// ANSI 索引 1（SGR 31 / 41）：标准红。
+    pub const ANSI_RED: Self = Self(129);
+    /// ANSI 索引 2（SGR 32 / 42）：标准绿。
+    pub const ANSI_GREEN: Self = Self(130);
+    /// ANSI 索引 3（SGR 33 / 43）：标准黄/琥珀。
+    pub const ANSI_YELLOW: Self = Self(131);
+    /// ANSI 索引 4（SGR 34 / 44）：标准蓝。
+    pub const ANSI_BLUE: Self = Self(132);
+    /// ANSI 索引 5（SGR 35 / 45）：标准品红。
+    pub const ANSI_MAGENTA: Self = Self(133);
+    /// ANSI 索引 6（SGR 36 / 46）：标准青。
+    pub const ANSI_CYAN: Self = Self(134);
+    /// ANSI 索引 7（SGR 37 / 47）：标准白（浅色主题下为高对比中深灰）。
+    pub const ANSI_WHITE: Self = Self(135);
+    /// ANSI 索引 8（SGR 90 / 100）：亮黑（弱化灰）。
+    pub const ANSI_BRIGHT_BLACK: Self = Self(136);
+    /// ANSI 索引 9（SGR 91 / 101）：亮红。
+    pub const ANSI_BRIGHT_RED: Self = Self(137);
+    /// ANSI 索引 10（SGR 92 / 102）：亮绿。
+    pub const ANSI_BRIGHT_GREEN: Self = Self(138);
+    /// ANSI 索引 11（SGR 93 / 103）：亮黄。
+    pub const ANSI_BRIGHT_YELLOW: Self = Self(139);
+    /// ANSI 索引 12（SGR 94 / 104）：亮蓝。
+    pub const ANSI_BRIGHT_BLUE: Self = Self(140);
+    /// ANSI 索引 13（SGR 95 / 105）：亮品红。
+    pub const ANSI_BRIGHT_MAGENTA: Self = Self(141);
+    /// ANSI 索引 14（SGR 96 / 106）：亮青。
+    pub const ANSI_BRIGHT_CYAN: Self = Self(142);
+    /// ANSI 索引 15（SGR 97 / 107）：亮白（浅色主题下为极深炭黑）。
+    pub const ANSI_BRIGHT_WHITE: Self = Self(143);
+
+    /// 按 0..=15 索引返回对应的主题自适应 ANSI 16 色令牌（按位掩码 `idx & 0x0F` 安全收敛）。
+    #[must_use]
+    pub const fn ansi16(idx: u8) -> Self {
+        Self(Self::ANSI_BLACK.0 + (idx & 0x0F) as u16)
+    }
+
     /// 按嵌套深度返回递进的工作台背景表面令牌（深度 `0` 为顶层主工作区）。
     #[must_use]
     pub const fn workspace_nested_bg(depth: usize) -> Self {
@@ -575,6 +616,22 @@ impl Token {
             Self::INFO_SOFT => Some("INFO_SOFT"),
             Self::EXPANDER_CONTENT_BG => Some("EXPANDER_CONTENT_BG"),
             Self::CHROME_SURFACE => Some("CHROME_SURFACE"),
+            Self::ANSI_BLACK => Some("ANSI_BLACK"),
+            Self::ANSI_RED => Some("ANSI_RED"),
+            Self::ANSI_GREEN => Some("ANSI_GREEN"),
+            Self::ANSI_YELLOW => Some("ANSI_YELLOW"),
+            Self::ANSI_BLUE => Some("ANSI_BLUE"),
+            Self::ANSI_MAGENTA => Some("ANSI_MAGENTA"),
+            Self::ANSI_CYAN => Some("ANSI_CYAN"),
+            Self::ANSI_WHITE => Some("ANSI_WHITE"),
+            Self::ANSI_BRIGHT_BLACK => Some("ANSI_BRIGHT_BLACK"),
+            Self::ANSI_BRIGHT_RED => Some("ANSI_BRIGHT_RED"),
+            Self::ANSI_BRIGHT_GREEN => Some("ANSI_BRIGHT_GREEN"),
+            Self::ANSI_BRIGHT_YELLOW => Some("ANSI_BRIGHT_YELLOW"),
+            Self::ANSI_BRIGHT_BLUE => Some("ANSI_BRIGHT_BLUE"),
+            Self::ANSI_BRIGHT_MAGENTA => Some("ANSI_BRIGHT_MAGENTA"),
+            Self::ANSI_BRIGHT_CYAN => Some("ANSI_BRIGHT_CYAN"),
+            Self::ANSI_BRIGHT_WHITE => Some("ANSI_BRIGHT_WHITE"),
             _ => None,
         }
     }
@@ -587,7 +644,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 122] = [
+pub const TOKENS: [Token; 138] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -710,6 +767,22 @@ pub const TOKENS: [Token; 122] = [
     Token::INFO_SOFT,
     Token::EXPANDER_CONTENT_BG,
     Token::CHROME_SURFACE,
+    Token::ANSI_BLACK,
+    Token::ANSI_RED,
+    Token::ANSI_GREEN,
+    Token::ANSI_YELLOW,
+    Token::ANSI_BLUE,
+    Token::ANSI_MAGENTA,
+    Token::ANSI_CYAN,
+    Token::ANSI_WHITE,
+    Token::ANSI_BRIGHT_BLACK,
+    Token::ANSI_BRIGHT_RED,
+    Token::ANSI_BRIGHT_GREEN,
+    Token::ANSI_BRIGHT_YELLOW,
+    Token::ANSI_BRIGHT_BLUE,
+    Token::ANSI_BRIGHT_MAGENTA,
+    Token::ANSI_BRIGHT_CYAN,
+    Token::ANSI_BRIGHT_WHITE,
 ];
 
 /// 当前激活的主题。
@@ -1053,6 +1126,22 @@ impl ThemeSet {
                     Color::from_srgb8(38, 110, 255, 255),
                 ),
                 (Token::SUBMENU_ARROW, Color::from_srgb8(107, 114, 128, 255)),
+                (Token::ANSI_BLACK, Color::from_srgb8(31, 31, 31, 255)),
+                (Token::ANSI_RED, Color::from_srgb8(197, 15, 31, 255)),
+                (Token::ANSI_GREEN, Color::from_srgb8(19, 161, 14, 255)),
+                (Token::ANSI_YELLOW, Color::from_srgb8(154, 103, 0, 255)),
+                (Token::ANSI_BLUE, Color::from_srgb8(0, 55, 218, 255)),
+                (Token::ANSI_MAGENTA, Color::from_srgb8(136, 23, 152, 255)),
+                (Token::ANSI_CYAN, Color::from_srgb8(10, 123, 131, 255)),
+                (Token::ANSI_WHITE, Color::from_srgb8(89, 89, 89, 255)),
+                (Token::ANSI_BRIGHT_BLACK, Color::from_srgb8(110, 110, 110, 255)),
+                (Token::ANSI_BRIGHT_RED, Color::from_srgb8(209, 52, 56, 255)),
+                (Token::ANSI_BRIGHT_GREEN, Color::from_srgb8(14, 122, 13, 255)),
+                (Token::ANSI_BRIGHT_YELLOW, Color::from_srgb8(138, 87, 0, 255)),
+                (Token::ANSI_BRIGHT_BLUE, Color::from_srgb8(0, 95, 184, 255)),
+                (Token::ANSI_BRIGHT_MAGENTA, Color::from_srgb8(154, 46, 166, 255)),
+                (Token::ANSI_BRIGHT_CYAN, Color::from_srgb8(0, 110, 117, 255)),
+                (Token::ANSI_BRIGHT_WHITE, Color::from_srgb8(17, 17, 17, 255)),
             ],
         );
 
@@ -1286,6 +1375,22 @@ impl ThemeSet {
                     Color::from_srgb8(59, 130, 246, 255),
                 ),
                 (Token::SUBMENU_ARROW, Color::from_srgb8(152, 158, 172, 255)),
+                (Token::ANSI_BLACK, Color::from_srgb8(118, 118, 118, 255)),
+                (Token::ANSI_RED, Color::from_srgb8(231, 72, 86, 255)),
+                (Token::ANSI_GREEN, Color::from_srgb8(22, 198, 12, 255)),
+                (Token::ANSI_YELLOW, Color::from_srgb8(249, 241, 165, 255)),
+                (Token::ANSI_BLUE, Color::from_srgb8(59, 120, 255, 255)),
+                (Token::ANSI_MAGENTA, Color::from_srgb8(180, 0, 158, 255)),
+                (Token::ANSI_CYAN, Color::from_srgb8(97, 214, 214, 255)),
+                (Token::ANSI_WHITE, Color::from_srgb8(204, 204, 204, 255)),
+                (Token::ANSI_BRIGHT_BLACK, Color::from_srgb8(140, 140, 140, 255)),
+                (Token::ANSI_BRIGHT_RED, Color::from_srgb8(255, 107, 122, 255)),
+                (Token::ANSI_BRIGHT_GREEN, Color::from_srgb8(78, 201, 78, 255)),
+                (Token::ANSI_BRIGHT_YELLOW, Color::from_srgb8(252, 225, 0, 255)),
+                (Token::ANSI_BRIGHT_BLUE, Color::from_srgb8(96, 205, 255, 255)),
+                (Token::ANSI_BRIGHT_MAGENTA, Color::from_srgb8(216, 132, 232, 255)),
+                (Token::ANSI_BRIGHT_CYAN, Color::from_srgb8(122, 232, 232, 255)),
+                (Token::ANSI_BRIGHT_WHITE, Color::from_srgb8(242, 242, 242, 255)),
             ],
         );
 
@@ -1467,6 +1572,22 @@ impl ThemeSet {
                 Color::from_srgb8(255, 230, 0, 255),
             ),
             (Token::SUBMENU_ARROW, Color::WHITE),
+            (Token::ANSI_BLACK, Color::from_srgb8(160, 160, 160, 255)),
+            (Token::ANSI_RED, Color::from_srgb8(255, 80, 80, 255)),
+            (Token::ANSI_GREEN, Color::from_srgb8(0, 255, 128, 255)),
+            (Token::ANSI_YELLOW, Color::from_srgb8(255, 230, 0, 255)),
+            (Token::ANSI_BLUE, Color::from_srgb8(80, 180, 255, 255)),
+            (Token::ANSI_MAGENTA, Color::from_srgb8(255, 100, 255, 255)),
+            (Token::ANSI_CYAN, Color::from_srgb8(0, 230, 255, 255)),
+            (Token::ANSI_WHITE, Color::WHITE),
+            (Token::ANSI_BRIGHT_BLACK, Color::from_srgb8(192, 192, 192, 255)),
+            (Token::ANSI_BRIGHT_RED, Color::from_srgb8(255, 120, 120, 255)),
+            (Token::ANSI_BRIGHT_GREEN, Color::from_srgb8(120, 255, 160, 255)),
+            (Token::ANSI_BRIGHT_YELLOW, Color::from_srgb8(255, 245, 120, 255)),
+            (Token::ANSI_BRIGHT_BLUE, Color::from_srgb8(130, 210, 255, 255)),
+            (Token::ANSI_BRIGHT_MAGENTA, Color::from_srgb8(255, 160, 255, 255)),
+            (Token::ANSI_BRIGHT_CYAN, Color::from_srgb8(120, 250, 255, 255)),
+            (Token::ANSI_BRIGHT_WHITE, Color::WHITE),
         ];
         for (idx, brand) in AccentBrand::ALL.iter().enumerate() {
             high_contrast_entries.push((Token::accent_swatch(idx), brand.light_ramp().0));
@@ -2069,6 +2190,35 @@ mod tests {
                 (fg.r - 1.0).abs() < 1e-4 && (fg.g - 1.0).abs() < 1e-4 && (fg.b - 1.0).abs() < 1e-4,
                 "caption close glyph must stay pure white: {fg:?}"
             );
+        }
+    }
+
+    #[test]
+    fn ansi16_tokens_occupy_contiguous_slots_and_resolve_across_palettes() {
+        for idx in 0u8..16 {
+            let tok = Token::ansi16(idx);
+            assert_eq!(tok.raw(), 128 + u16::from(idx));
+            assert!(tok.name().is_some(), "ANSI slot {idx} must have a name");
+            assert!(TOKENS.contains(&tok), "ANSI slot {idx} must be in TOKENS");
+        }
+        assert_eq!(Token::ansi16(0), Token::ANSI_BLACK);
+        assert_eq!(Token::ansi16(15), Token::ANSI_BRIGHT_WHITE);
+        // 高位按掩码 0x0F 安全回绕，永不越界。
+        assert_eq!(Token::ansi16(16), Token::ANSI_BLACK);
+        assert_eq!(Token::ansi16(0xFF), Token::ANSI_BRIGHT_WHITE);
+
+        for palette in [
+            win11::dark(),
+            win11::light(),
+            ThemeSet::standard().palette(ThemeKind::Dark).clone(),
+            ThemeSet::standard().palette(ThemeKind::Light).clone(),
+            ThemeSet::standard().palette(ThemeKind::HighContrast).clone(),
+        ] {
+            for idx in 0u8..16 {
+                let color = palette.color(Token::ansi16(idx));
+                assert!(color.is_finite());
+                assert_eq!(color.a, 1.0, "ANSI color {idx} must be opaque");
+            }
         }
     }
 }

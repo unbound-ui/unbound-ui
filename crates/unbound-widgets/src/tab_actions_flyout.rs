@@ -30,7 +30,7 @@ use unbound_workspace::{ClosedEntry, ClosedTabHistory};
 
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{AnchoredFlyoutFrame, AnchoredFlyoutStyle, FixedRowVirtualWindow, Placement};
-use crate::primitive::{glyphs, instance, surface};
+use crate::primitive::{glyphs, glyphs_colored, instance, surface, surface_colored};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc};
 use crate::search_box::{
     SearchBoxDesc, SearchBoxEscapeStage, SearchBoxEvent, SearchBoxKey, SearchBoxMode,
@@ -1183,12 +1183,18 @@ fn emit_result_row(
     for deco in decorations {
         overlay
             .primitives
-            .push(surface(deco.rect, 2.0, deco.color, 2));
+            .push(surface_colored(deco.rect, 2.0, deco.color, 2));
     }
-    for ColoredGlyphQuad { quad, color } in colored_quads {
-        glyphs(
+    for ColoredGlyphQuad {
+        quad,
+        color,
+        opacity,
+    } in colored_quads
+    {
+        glyphs_colored(
             core::slice::from_ref(&quad),
             color,
+            opacity,
             3,
             &mut overlay.primitives,
             &mut overlay.payloads,

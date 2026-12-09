@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use unbound_text::{
     PinyinConfig, SearchCache, SearchConfig, SearchField, SearchMatcher, SearchOutcome,
-    ShuangpinScheme, TextStyle, build_highlight_spans, char_ranges_to_byte_ranges,
+    ShuangpinScheme, SpanColor, TextStyle, build_highlight_spans, char_ranges_to_byte_ranges,
     global_pinyin_epoch, set_global_pinyin_config, set_global_shuangpin_scheme,
 };
 use unbound_theme::Token;
@@ -471,12 +471,12 @@ fn utf8_and_emoji_highlight_spans_are_char_boundary_safe() {
         cursor = span.range.end;
         reconstructed.push_str(&text[span.range.clone()]);
 
-        if span.color == Token::ACCENT {
+        if span.color == SpanColor::Token(Token::ACCENT) {
             saw_highlight = true;
-            assert_eq!(span.background, Some(Token::PRIMARY_SOFT));
+            assert_eq!(span.background, Some(SpanColor::Token(Token::PRIMARY_SOFT)));
         } else {
             saw_base = true;
-            assert_eq!(span.color, Token::ON_SURFACE);
+            assert_eq!(span.color, SpanColor::Token(Token::ON_SURFACE));
             assert_eq!(span.background, None);
         }
     }

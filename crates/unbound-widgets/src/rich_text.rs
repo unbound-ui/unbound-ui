@@ -225,14 +225,7 @@ fn parse_inline(text: &str, base: &TextStyle, link_id: &mut u32) -> Vec<TextSpan
                 push_plain(&mut spans, plain_start, index, base);
                 let mut style = base.clone();
                 style.weight = 700;
-                spans.push(TextSpan {
-                    range: index + 2..end,
-                    style,
-                    color: Token::TEXT_PRIMARY,
-                    underline: false,
-                    background: None,
-                    link_id: None,
-                });
+                spans.push(TextSpan::new(index + 2..end, style, Token::TEXT_PRIMARY));
                 index = end + 2;
                 plain_start = index;
                 continue;
@@ -242,14 +235,10 @@ fn parse_inline(text: &str, base: &TextStyle, link_id: &mut u32) -> Vec<TextSpan
             if let Some(close) = rest.find('`') {
                 let end = index + 1 + close;
                 push_plain(&mut spans, plain_start, index, base);
-                spans.push(TextSpan {
-                    range: index + 1..end,
-                    style: base.clone(),
-                    color: Token::CODE_TEXT,
-                    underline: false,
-                    background: Some(Token::CODE_BG),
-                    link_id: None,
-                });
+                spans.push(
+                    TextSpan::new(index + 1..end, base.clone(), Token::CODE_TEXT)
+                        .with_background(Token::CODE_BG),
+                );
                 index = end + 1;
                 plain_start = index;
                 continue;
@@ -263,14 +252,11 @@ fn parse_inline(text: &str, base: &TextStyle, link_id: &mut u32) -> Vec<TextSpan
                         let end = label_end + 2 + paren;
                         push_plain(&mut spans, plain_start, index, base);
                         *link_id += 1;
-                        spans.push(TextSpan {
-                            range: index + 1..label_end,
-                            style: base.clone(),
-                            color: Token::PRIMARY,
-                            underline: true,
-                            background: None,
-                            link_id: Some(*link_id),
-                        });
+                        spans.push(
+                            TextSpan::new(index + 1..label_end, base.clone(), Token::PRIMARY)
+                                .with_underline(true)
+                                .with_link_id(*link_id),
+                        );
                         index = end + 1;
                         plain_start = index;
                         continue;
@@ -286,14 +272,7 @@ fn parse_inline(text: &str, base: &TextStyle, link_id: &mut u32) -> Vec<TextSpan
 
 fn push_plain(spans: &mut Vec<TextSpan>, start: usize, end: usize, base: &TextStyle) {
     if end > start {
-        spans.push(TextSpan {
-            range: start..end,
-            style: base.clone(),
-            color: Token::TEXT_PRIMARY,
-            underline: false,
-            background: None,
-            link_id: None,
-        });
+        spans.push(TextSpan::new(start..end, base.clone(), Token::TEXT_PRIMARY));
     }
 }
 
@@ -465,7 +444,7 @@ mod tests {
         assert!(block
             .spans
             .iter()
-            .any(|span| span.background == Some(Token::CODE_BG)));
+            .any(|span| span.background == Some(unbound_text::SpanColor::Token(Token::CODE_BG))));
         assert!(block.spans.iter().any(|span| span.underline));
         assert_eq!(document.link_count(), 1);
     }
