@@ -3297,11 +3297,15 @@ impl<A: Application> Drop for WindowedRunner<A> {
     }
 }
 
-/// 单行窗口化应用入口函数。
+/// 单行窗口化应用入口函数（无头模式下自动分流至无头宿主，ADR-0082）。
 pub fn run_windowed<A: Application + 'static>(
     app: A,
     mut config: WindowConfig,
 ) -> Result<(), PlatformError> {
+    let launch = crate::launch::launch_options();
+    if launch.is_headless() {
+        return run_windowed_headless(app, &config, None, launch);
+    }
     // `WindowedRunner` 一律自带客户端自绘标题栏并安装自定义边框子类，
     // 因此必须按无边框窗口创建。此前沿用 `WindowConfig::default()` 的
     // `decorations = true`，样式上仍带 `WS_CAPTION`，只是被子类事后把非客户区
@@ -3312,18 +3316,22 @@ pub fn run_windowed<A: Application + 'static>(
     PlatformWindow::new(&config)?.run(runner)
 }
 
-/// 带原生窗口句柄（`HWND`）就绪回调的单行窗口化应用入口函数。
+/// 带原生窗口句柄（`HWND`）就绪回调的单行窗口化应用入口函数（无头模式下自动跳过 `on_hwnd` 并分流）。
 pub fn run_windowed_with_hwnd<A: Application + 'static>(
     app: A,
     mut config: WindowConfig,
     on_hwnd: impl FnMut(isize) + Send + 'static,
 ) -> Result<(), PlatformError> {
+    let launch = crate::launch::launch_options();
+    if launch.is_headless() {
+        return run_windowed_headless(app, &config, None, launch);
+    }
     config.decorations = false;
     let runner = WindowedRunner::new(app, &config).with_hwnd_callback(on_hwnd);
     PlatformWindow::new(&config)?.run(runner)
 }
 
-/// 带宿主帧回调的窗口化应用入口函数。
+/// 带宿主帧回调的窗口化应用入口函数（无头模式下复用 `on_frame` 并自动分流）。
 ///
 /// 帧回调拿到运行时的可变引用，因此宿主可以在 UI 线程上做任何事——
 /// 最典型的用法是排空 Agent 的跨线程请求。
@@ -3332,12 +3340,16 @@ pub fn run_windowed_with_frame_callback<A: Application + 'static>(
     mut config: WindowConfig,
     on_frame: impl FnMut(&mut AppRuntime<A>) + Send + 'static,
 ) -> Result<(), PlatformError> {
+    let launch = crate::launch::launch_options();
+    if launch.is_headless() {
+        return run_windowed_headless(app, &config, Some(Box::new(on_frame)), launch);
+    }
     config.decorations = false;
     let runner = WindowedRunner::new(app, &config).with_frame_callback(on_frame);
     PlatformWindow::new(&config)?.run(runner)
 }
 
-/// 同时带窗口句柄回调与宿主帧回调的窗口化应用入口函数。
+/// 同时带窗口句柄回调与宿主帧回调的窗口化应用入口函数（无头模式下静默跳过 `on_hwnd` 并复用 `on_frame`）。
 ///
 /// 两个钩子各司其职：句柄回调在窗口创建后触发一次，帧回调每帧触发。
 pub fn run_windowed_with_hooks<A: Application + 'static>(
@@ -3346,11 +3358,70 @@ pub fn run_windowed_with_hooks<A: Application + 'static>(
     on_hwnd: impl FnMut(isize) + Send + 'static,
     on_frame: impl FnMut(&mut AppRuntime<A>) + Send + 'static,
 ) -> Result<(), PlatformError> {
+    let launch = crate::launch::launch_options();
+    if launch.is_headless() {
+        return run_windowed_headless(app, &config, Some(Box::new(on_frame)), launch);
+    }
     config.decorations = false;
     let runner = WindowedRunner::new(app, &config)
         .with_hwnd_callback(on_hwnd)
         .with_frame_callback(on_frame);
     PlatformWindow::new(&config)?.run(runner)
+}
+
+type WindowedHeadlessFrameCallback<A> = Box<dyn FnMut(&mut AppRuntime<A>)>;
+
+/// 单窗运行器无头模式分流实现（ADR-0082）。
+fn run_windowed_headless<A: Application + 'static>(
+    app: A,
+    config: &WindowConfig,
+    on_frame: Option<WindowedHeadlessFrameCallback<A>>,
+    launch: crate::launch::LaunchOptions,
+) -> Result<(), PlatformError> {
+    #[cfg(feature = "control-plane")]
+    {
+        let ctl_cfg = crate::control_plane::ControlPlaneConfig::default().apply_launch_options(launch);
+        match launch.mode {
+            crate::launch::LaunchMode::HeadlessService => {
+                crate::control_plane::run_headless_service_host(ctl_cfg, Vec::new(), None, None)
+                    .map_err(|err| PlatformError::EventLoop(err.to_string()))
+            }
+            crate::launch::LaunchMode::HeadlessUi | crate::launch::LaunchMode::HeadlessSmoke => {
+                let (w, h) = launch.resolve_viewport(config.width, config.height);
+                let hooks = crate::control_plane::HeadlessSingleWindowHooks {
+                    on_frame,
+                    smoke_frames: launch.is_smoke().then_some(2),
+                    ..crate::control_plane::HeadlessSingleWindowHooks::default()
+                };
+                crate::control_plane::run_headless_control_host_with_hooks(
+                    app, ctl_cfg, w, h, hooks, None,
+                )
+                .map_err(|err| PlatformError::EventLoop(err.to_string()))
+            }
+            crate::launch::LaunchMode::Windowed => Ok(()),
+        }
+    }
+
+    #[cfg(not(feature = "control-plane"))]
+    {
+        if launch.is_smoke() {
+            let (w, h) = launch.resolve_viewport(config.width, config.height);
+            let mut runtime = AppRuntime::new(app, Vec2::new(w as f32, h as f32));
+            let mut on_frame = on_frame;
+            for _ in 0..2 {
+                if let Some(ref mut cb) = on_frame {
+                    cb(&mut runtime);
+                }
+                let _ = runtime.tick(1.0 / 60.0);
+                let _ = runtime.frame(0.0);
+            }
+            return Ok(());
+        }
+        let _ = (app, config, on_frame);
+        Err(PlatformError::EventLoop(
+            "headless host requires the `control-plane` feature".to_owned(),
+        ))
+    }
 }
 
 /// 将当前主标题栏最大化按钮矩形同步至平台热区契约（Win11 Snap Layout `HTMAXBUTTON`）。

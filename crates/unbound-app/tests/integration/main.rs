@@ -30,6 +30,8 @@ mod form_validation;
 mod gesture_session;
 mod gpu_primitives;
 mod guest_adapter;
+#[cfg(feature = "control-plane")]
+mod headless_launch;
 mod key_scope_action;
 mod layout_runtime;
 mod marquee;
