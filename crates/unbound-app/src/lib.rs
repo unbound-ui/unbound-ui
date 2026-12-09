@@ -103,6 +103,7 @@ pub mod key_scope;
 pub mod layer_transition;
 mod layout_pending;
 pub mod local_hover;
+pub mod mcp_settings;
 pub mod multi_window;
 pub mod overlay_manager;
 pub mod performance;
@@ -221,6 +222,12 @@ pub use layer_transition::{
     OpacityEasing, OpacityTransitionConfig,
 };
 pub use local_hover::LocalHoverState;
+pub use mcp_settings::{
+    DEFAULT_MCP_HTTP_PORT, McpCapabilityToggle, McpClientKind, McpClientSnippet, McpExtensionHooks,
+    McpSettingsAction, McpSettingsCardKeys, McpSettingsConfig, McpSettingsController,
+    McpSettingsDescriptor, McpSettingsSnapshot, McpTransportMode, build_mcp_settings_section,
+    mask_token_preview,
+};
 pub use multi_window::{
     BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState, GhostPurpose,
     MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory, WindowAcquireStrategy,

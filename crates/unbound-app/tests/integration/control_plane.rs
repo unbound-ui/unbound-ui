@@ -3097,3 +3097,209 @@ fn multi_window_coordinator_exposes_custom_commands_and_gateway_extension_over_h
     drop(coord);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn ui_control_tool_provider_gated_by_mcp_capability_tier() {
+    let dir = temp_runtime_dir("ui_control_tier_gate");
+    let config = ControlPlaneConfig::default()
+        .with_app_name("ui-tier-test")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::LoopbackHttp)
+        .with_no_auth(true)
+        .with_runtime_dir(dir.clone());
+    let gateway = ControlPlaneGateway::start(config).expect("start gateway");
+    let addr = gateway.tcp_addr().expect("tcp addr").to_string();
+
+    // 1. 关闭 UiControl 档位后，tools/list 不可见且 tools/call 被 -32001 拒绝
+    gateway.set_ui_control_enabled(false);
+    let (st_list_off, body_list_off) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#),
+    );
+    assert_eq!(st_list_off, 200);
+    let list_off_json: Value = serde_json::from_str(&body_list_off).expect("parse tools/list");
+    let tools_off = list_off_json["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    assert!(
+        tools_off.is_empty(),
+        "UiControl tools must be hidden when tier is disabled: {body_list_off}"
+    );
+
+    let (st_call_off, body_call_off) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{}}}"#,
+        ),
+    );
+    assert_eq!(st_call_off, 200);
+    let call_off_json: Value = serde_json::from_str(&body_call_off).expect("parse tools/call");
+    assert_eq!(
+        call_off_json["error"]["code"],
+        json!(unbound_mcp::ERR_UNAUTHORIZED_TIER),
+        "expected ERR_UNAUTHORIZED_TIER when UiControl disabled: {body_call_off}"
+    );
+
+    // 2. 显式开启 UiControl 档位后，tools/list 恢复可见且 tools/call 正常响应
+    gateway.set_ui_control_enabled(true);
+    let (st_list_on, body_list_on) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#),
+    );
+    assert_eq!(st_list_on, 200);
+    assert!(body_list_on.contains("status"));
+    assert!(body_list_on.contains("perform_action"));
+    assert!(body_list_on.contains("screenshot"));
+
+    let (st_call_on, body_call_on) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"status","arguments":{}}}"#,
+        ),
+    );
+    assert_eq!(st_call_on, 200);
+    let call_on_json: Value = serde_json::from_str(&body_call_on).expect("parse tools/call");
+    assert!(
+        call_on_json["error"].is_null(),
+        "unexpected error after enabling UiControl: {body_call_on}"
+    );
+    assert!(
+        call_on_json["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("ui-tier-test")),
+        "unexpected status payload: {body_call_on}"
+    );
+
+    drop(gateway);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn gateway_supports_custom_business_tool_provider_and_call_guard() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use unbound_mcp::{JsonRpcError, McpCapabilityTier, McpToolSpec, ToolCallResult, ToolProvider};
+
+    struct CatalogProvider;
+
+    impl ToolProvider for CatalogProvider {
+        fn provider_id(&self) -> &str {
+            "app.catalog"
+        }
+
+        fn list_tools(&self) -> Vec<McpToolSpec> {
+            vec![
+                McpToolSpec::new(
+                    "app.catalog.list",
+                    "List catalog items",
+                    json!({ "type": "object", "properties": {} }),
+                    McpCapabilityTier::ReadOnly,
+                ),
+                McpToolSpec::new(
+                    "app.catalog.publish",
+                    "Publish catalog item",
+                    json!({ "type": "object", "properties": {} }),
+                    McpCapabilityTier::custom("app.catalog.publish"),
+                ),
+            ]
+        }
+
+        fn call_tool(&self, name: &str, _arguments: Value) -> Result<ToolCallResult, JsonRpcError> {
+            Ok(ToolCallResult::json(&json!({ "ok": true, "tool": name })))
+        }
+    }
+
+    let dir = temp_runtime_dir("custom_mcp_provider");
+    let config = ControlPlaneConfig::default()
+        .with_app_name("custom-provider-test")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::LoopbackHttp)
+        .with_no_auth(true)
+        .with_runtime_dir(dir.clone());
+    let gateway = ControlPlaneGateway::start(config).expect("start gateway");
+    gateway
+        .register_mcp_provider(Arc::new(CatalogProvider))
+        .expect("register custom business provider");
+    gateway.set_ui_control_enabled(false);
+    let addr = gateway.tcp_addr().expect("tcp addr").to_string();
+
+    // ReadOnly 工具可见，自定义业务档位与 UiControl 工具不可见
+    let (st_list, body_list) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#),
+    );
+    assert_eq!(st_list, 200);
+    assert!(body_list.contains("app.catalog.list"));
+    assert!(!body_list.contains("app.catalog.publish"));
+    assert!(!body_list.contains("perform_action"));
+
+    // 开启自定义业务档位后立即可见并可调用
+    gateway
+        .mcp_policy()
+        .enable_tier(McpCapabilityTier::custom("app.catalog.publish"));
+    let (st_pub, body_pub) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"app.catalog.publish","arguments":{}}}"#,
+        ),
+    );
+    assert_eq!(st_pub, 200);
+    assert!(
+        body_pub.contains("app.catalog.publish"),
+        "unexpected publish resp: {body_pub}"
+    );
+
+    // 挂载隐私守卫拦截器后，调用被拒绝
+    let locked = Arc::new(AtomicBool::new(true));
+    let locked_flag = Arc::clone(&locked);
+    gateway.set_mcp_call_guard(Some(Arc::new(move |_spec, _args| {
+        if locked_flag.load(Ordering::Acquire) {
+            Err("privacy lock active".to_owned())
+        } else {
+            Ok(())
+        }
+    })));
+    let (st_guard, body_guard) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"app.catalog.list","arguments":{}}}"#,
+        ),
+    );
+    assert_eq!(st_guard, 200);
+    let guard_json: Value = serde_json::from_str(&body_guard).expect("parse guard resp");
+    assert_eq!(
+        guard_json["error"]["code"],
+        json!(unbound_mcp::ERR_UNAUTHORIZED_TIER),
+        "expected guard rejection: {body_guard}"
+    );
+
+    drop(gateway);
+    let _ = std::fs::remove_dir_all(dir);
+}

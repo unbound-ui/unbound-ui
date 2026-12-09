@@ -7,6 +7,7 @@
 pub mod bridge;
 pub mod discovery;
 pub mod ipc;
+pub mod mcp_provider;
 pub mod protocol;
 pub mod server;
 
@@ -43,6 +44,7 @@ pub use ipc::{
     IpcListener, IpcStream, build_ipc_endpoint, cleanup_stale_ipc_endpoint, connect_ipc,
     is_ipc_endpoint_reachable,
 };
+pub use mcp_provider::UiControlToolProvider;
 pub use protocol::{
     ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
     ConsoleEntryJson, ConsoleQueryRequest, ConsoleQueryResponse, ControlStatus, CursorSnapshot,
@@ -413,6 +415,18 @@ impl ControlPlaneGateway {
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
 
+        let mcp_registry = Arc::new(unbound_mcp::McpToolRegistry::new());
+        let mcp_policy =
+            unbound_mcp::McpPolicyStore::new(unbound_mcp::McpPolicy::allow_all_builtin());
+        let mcp_dispatcher = Arc::new(unbound_mcp::McpDispatcher::new(
+            unbound_mcp::ServerInfo::new(
+                format!("{}-control-plane", config.app_name),
+                env!("CARGO_PKG_VERSION"),
+            ),
+            Arc::clone(&mcp_registry),
+            mcp_policy.clone(),
+        ));
+
         let state = Arc::new(GatewayState {
             app_name: config.app_name.clone(),
             addr,
@@ -428,8 +442,16 @@ impl ControlPlaneGateway {
             gateway_extension: RwLock::new(None),
             custom_commands: Arc::new(RwLock::new(Vec::new())),
             repro_steps: Mutex::new(Vec::new()),
+            mcp_registry: Arc::clone(&mcp_registry),
+            mcp_policy,
+            mcp_dispatcher,
             shutdown: AtomicBool::new(false),
         });
+        mcp_registry
+            .register_provider(Arc::new(UiControlToolProvider::new(Arc::clone(&state))))
+            .map_err(|err| {
+                std::io::Error::other(format!("register UiControlToolProvider failed: {err}"))
+            })?;
 
         let tcp_thread = tcp_listener
             .map(|listener| spawn_gateway_server(listener, Arc::clone(&state)))
@@ -503,6 +525,64 @@ impl ControlPlaneGateway {
     #[must_use]
     pub fn offscreen_enabled(&self) -> bool {
         self.state.offscreen
+    }
+
+    /// 获取控制面底层复用的 `unbound-mcp` 协议调度器。
+    #[must_use]
+    pub fn mcp_dispatcher(&self) -> &Arc<unbound_mcp::McpDispatcher> {
+        &self.state.mcp_dispatcher
+    }
+
+    /// 获取控制面底层 `unbound-mcp` 工具注册表（可用于挂载上层业务 `ToolProvider`）。
+    #[must_use]
+    pub fn mcp_registry(&self) -> &Arc<unbound_mcp::McpToolRegistry> {
+        &self.state.mcp_registry
+    }
+
+    /// 获取控制面运行时 MCP 权限策略存储（支持运行期热切换档位与隐私守卫）。
+    #[must_use]
+    pub fn mcp_policy(&self) -> &unbound_mcp::McpPolicyStore {
+        &self.state.mcp_policy
+    }
+
+    /// 快捷开启或关闭高危底层 UI 操控权限档位（[`unbound_mcp::McpCapabilityTier::UiControl`]）。
+    pub fn set_ui_control_enabled(&self, enabled: bool) {
+        if enabled {
+            self.state
+                .mcp_policy
+                .enable_tier(unbound_mcp::McpCapabilityTier::UiControl);
+        } else {
+            self.state
+                .mcp_policy
+                .disable_tier(&unbound_mcp::McpCapabilityTier::UiControl);
+        }
+    }
+
+    /// 向控制面 MCP 注册表挂载额外的上层业务 `ToolProvider`。
+    pub fn register_mcp_provider(
+        &self,
+        provider: Arc<dyn unbound_mcp::ToolProvider>,
+    ) -> Result<(), unbound_mcp::RegistryError> {
+        self.state.mcp_registry.register_provider(provider)
+    }
+
+    /// 挂载或清除控制面 MCP 调用期守卫拦截器（如隐私锁校验）。
+    pub fn set_mcp_call_guard(&self, guard: Option<unbound_mcp::ToolCallGuard>) {
+        self.state.mcp_policy.update(|policy| {
+            policy.set_call_guard(guard);
+        });
+    }
+
+    /// 将原生 MCP 设置配置同步应用到控制面策略容器（热更新，无需重启网关）。
+    pub fn apply_mcp_settings(
+        &self,
+        settings: &crate::mcp_settings::McpSettingsConfig,
+        guard: Option<unbound_mcp::ToolCallGuard>,
+    ) {
+        let next_policy = settings.to_mcp_policy(guard);
+        self.state.mcp_policy.update(|policy| {
+            *policy = next_policy;
+        });
     }
 
     /// 注册唤醒回调函数，收到控制面请求时立即唤醒 UI 事件循环。
