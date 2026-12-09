@@ -116,6 +116,9 @@ impl Utf8StreamDecoder {
                         } else {
                             out.push('\u{FFFD}');
                         }
+                        if take < slice.len() {
+                            self.push(&slice[take..], out);
+                        }
                         return;
                     }
                 }
@@ -164,7 +167,7 @@ impl Utf8StreamDecoder {
 pub struct StdioPipeRedirector {
     stdout_active: bool,
     stderr_active: bool,
-    stop_flag: Arc<AtomicBool>,
+    _stop_flag: Arc<AtomicBool>,
 }
 
 impl StdioPipeRedirector {
@@ -203,7 +206,7 @@ impl StdioPipeRedirector {
         Ok(Self {
             stdout_active,
             stderr_active,
-            stop_flag,
+            _stop_flag: stop_flag,
         })
     }
 
@@ -222,7 +225,8 @@ impl StdioPipeRedirector {
 
 impl Drop for StdioPipeRedirector {
     fn drop(&mut self) {
-        self.stop_flag.store(true, Ordering::Release);
+        // 进程级 stdio 管道重定向在未恢复原句柄前不可关闭读端，否则后续 `println!` 会触发 BrokenPipe/EPIPE；
+        // 保持后台读取线程继续排空管道直至进程退出或管道写端 EOF。
     }
 }
 

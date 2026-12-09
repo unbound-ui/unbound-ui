@@ -2078,16 +2078,16 @@ fn execute_console_subcommand(
 
     let mut params: Vec<String> = Vec::new();
     if let Some(v) = since {
-        params.push(format!("since_seq={v}"));
+        params.push(format!("since_seq={}", percent_encode_query(&v)));
     }
     if let Some(v) = limit {
-        params.push(format!("limit={v}"));
+        params.push(format!("limit={}", percent_encode_query(&v)));
     }
     if let Some(v) = level {
-        params.push(format!("level={v}"));
+        params.push(format!("level={}", percent_encode_query(&v)));
     }
     if let Some(v) = source {
-        params.push(format!("source={v}"));
+        params.push(format!("source={}", percent_encode_query(&v)));
     }
     if let Some(v) = search {
         params.push(format!("search={}", percent_encode_query(&v)));

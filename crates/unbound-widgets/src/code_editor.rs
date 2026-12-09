@@ -1120,6 +1120,7 @@ mod tests {
                 rect: Rect::new(48.0, 10.0, 8.0, 12.0),
                 uv: [0.0, 0.0, 0.5, 0.5],
                 layer: 0,
+                phase: 0,
                 color: false,
                 msdf: false,
             },

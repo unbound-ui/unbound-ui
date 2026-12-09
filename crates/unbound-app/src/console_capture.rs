@@ -110,11 +110,12 @@ impl Drop for ConsoleSubscriptionGuard {
 struct LineAccumulator {
     current_line: String,
     last_was_cr: bool,
+    overflowed: bool,
 }
 
 /// 环形缓冲内部可变状态。
 struct ConsoleRingBuffer {
-    entries: VecDeque<DevToolsConsoleEntry>,
+    entries: VecDeque<Arc<DevToolsConsoleEntry>>,
     max_entries: usize,
     max_bytes: usize,
     total_bytes: usize,
@@ -144,6 +145,11 @@ impl ConsoleRingBuffer {
             stdio_accum: [LineAccumulator::default(), LineAccumulator::default()],
             on_entry: None,
         }
+    }
+
+    #[inline]
+    fn single_line_limit(&self) -> usize {
+        (self.max_bytes / 16).max(1024)
     }
 
     fn entry_byte_cost(entry: &DevToolsConsoleEntry) -> usize {
@@ -180,9 +186,15 @@ impl ConsoleRingBuffer {
         raw_text: String,
         replace_last_for_stream: bool,
         finalize_line: bool,
-    ) -> (u64, Option<(Arc<dyn Fn(&DevToolsConsoleEntry) + Send + Sync>, DevToolsConsoleEntry)>) {
+    ) -> (
+        u64,
+        Option<(
+            Arc<dyn Fn(&DevToolsConsoleEntry) + Send + Sync>,
+            Arc<DevToolsConsoleEntry>,
+        )>,
+    ) {
         // 单行超长截断保护（防止单条巨型转储清空整个环形缓冲）。
-        let single_line_limit = (self.max_bytes / 16).max(1024);
+        let single_line_limit = self.single_line_limit();
         let safe_raw = truncate_utf8_with_suffix(raw_text, single_line_limit);
         let parsed = parse_ansi_single_line(&safe_raw);
 
@@ -190,7 +202,7 @@ impl ConsoleRingBuffer {
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
 
-        let entry = DevToolsConsoleEntry {
+        let entry = Arc::new(DevToolsConsoleEntry {
             seq,
             timestamp_ms,
             source,
@@ -199,22 +211,37 @@ impl ConsoleRingBuffer {
             raw_text: safe_raw,
             plain_text: parsed.plain,
             spans: parsed.spans,
-        };
+        });
         let new_cost = Self::entry_byte_cost(&entry);
 
-        // 若为 `\r` 覆写且该通道的活跃进度行仍在环形缓冲中，则原位替换。
+        // 若为 `\r` 覆写且该通道的活跃进度行仍在环形缓冲中，则原位替换并在超预算时淘汰最旧条目。
         if replace_last_for_stream {
             if let Some(prev_seq) = self.active_cr_seq[src_idx] {
                 if let Some(existing) = self.entries.iter_mut().rev().find(|e| e.seq == prev_seq) {
                     let old_cost = Self::entry_byte_cost(existing);
                     let old_level = existing.level;
-                    *existing = entry.clone();
+                    *existing = Arc::clone(&entry);
                     self.total_bytes = self.total_bytes.saturating_sub(old_cost) + new_cost;
                     if old_level != level {
                         self.dec_level_count(old_level);
                         self.inc_level_count(level);
                     }
                     self.active_cr_seq[src_idx] = if finalize_line { None } else { Some(seq) };
+                    while self.entries.len() > 1 && self.total_bytes > self.max_bytes {
+                        if let Some(evicted) = self.entries.pop_front() {
+                            let evicted_cost = Self::entry_byte_cost(&evicted);
+                            self.total_bytes = self.total_bytes.saturating_sub(evicted_cost);
+                            self.dec_level_count(evicted.level);
+                            self.dropped_entries = self.dropped_entries.saturating_add(1);
+                            for slot in &mut self.active_cr_seq {
+                                if *slot == Some(evicted.seq) {
+                                    *slot = None;
+                                }
+                            }
+                        } else {
+                            break;
+                        }
+                    }
                     let cb = self.on_entry.as_ref().map(|f| (Arc::clone(f), entry));
                     return (seq, cb);
                 }
@@ -241,7 +268,7 @@ impl ConsoleRingBuffer {
 
         self.total_bytes = self.total_bytes.saturating_add(new_cost);
         self.inc_level_count(level);
-        self.entries.push_back(entry.clone());
+        self.entries.push_back(Arc::clone(&entry));
         self.active_cr_seq[src_idx] = if replace_last_for_stream && !finalize_line {
             Some(seq)
         } else {
@@ -258,6 +285,7 @@ pub struct ConsoleLogStore {
     epoch: Instant,
     ring: Mutex<ConsoleRingBuffer>,
     latest_seq: AtomicU64,
+    revision: AtomicU64,
     subscribers: AtomicUsize,
     last_wake_epoch_ms: AtomicU64,
     wakers: Mutex<Vec<Weak<dyn Fn() + Send + Sync>>>,
@@ -284,6 +312,7 @@ impl ConsoleLogStore {
             epoch: Instant::now(),
             ring: Mutex::new(ConsoleRingBuffer::new(max_entries, max_bytes)),
             latest_seq: AtomicU64::new(0),
+            revision: AtomicU64::new(0),
             subscribers: AtomicUsize::new(0),
             last_wake_epoch_ms: AtomicU64::new(0),
             wakers: Mutex::new(Vec::new()),
@@ -315,6 +344,20 @@ impl ConsoleLogStore {
     #[must_use]
     pub fn latest_seq(&self) -> u64 {
         self.latest_seq.load(Ordering::Acquire)
+    }
+
+    /// 返回单调递增的仓库变更版本号（每次推入日志或 `clear()` 均递增，无锁 O(1)）。
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub(crate) fn single_line_limit(&self) -> usize {
+        self.ring
+            .lock()
+            .map(|g| g.single_line_limit())
+            .unwrap_or((DEFAULT_CONSOLE_MAX_BYTES / 16).max(1024))
     }
 
     /// 订阅实时日志更新，返回 RAII 守卫；仅当至少有一个活跃订阅者时才触发 16ms 合并唤醒。
@@ -364,8 +407,9 @@ impl ConsoleLogStore {
             )
         };
         self.latest_seq.store(seq, Ordering::Release);
+        self.revision.fetch_add(1, Ordering::AcqRel);
         if let Some((cb, entry)) = callback {
-            cb(&entry);
+            cb(entry.as_ref());
         }
         self.maybe_wake_subscribers(now_ms);
         seq
@@ -384,7 +428,7 @@ impl ConsoleLogStore {
 
         let mut callbacks: Vec<(
             Arc<dyn Fn(&DevToolsConsoleEntry) + Send + Sync>,
-            DevToolsConsoleEntry,
+            Arc<DevToolsConsoleEntry>,
         )> = Vec::new();
         let mut last_seq = None;
 
@@ -392,18 +436,24 @@ impl ConsoleLogStore {
             let Ok(mut guard) = self.ring.lock() else {
                 return;
             };
+            let line_limit = guard.single_line_limit();
             for ch in chunk.chars() {
                 match ch {
                     '\n' => {
                         let accum = &mut guard.stdio_accum[accum_idx];
                         let was_cr = accum.last_was_cr;
                         accum.last_was_cr = false;
-                        if was_cr && accum.current_line.is_empty() {
+                        let overflowed = std::mem::take(&mut accum.overflowed);
+                        if was_cr && accum.current_line.is_empty() && !overflowed {
                             // `\r\n` 紧跟在已提交的 `\r` 后，仅收敛活跃进度行。
                             guard.active_cr_seq[source.index()] = None;
                             continue;
                         }
-                        let line = std::mem::take(&mut accum.current_line);
+                        let mut line = std::mem::take(&mut accum.current_line);
+                        if overflowed {
+                            line = force_truncate_utf8_with_suffix(line, line_limit);
+                        }
+                        let has_active_cr = guard.active_cr_seq[source.index()].is_some();
                         let level = infer_stdio_level(&line, default_level);
                         let (seq, cb) = guard.push_internal(
                             now_ms,
@@ -411,7 +461,7 @@ impl ConsoleLogStore {
                             level,
                             String::new(),
                             line,
-                            was_cr,
+                            was_cr || has_active_cr,
                             true,
                         );
                         last_seq = Some(seq);
@@ -421,8 +471,12 @@ impl ConsoleLogStore {
                     }
                     '\r' => {
                         let accum = &mut guard.stdio_accum[accum_idx];
-                        let line = std::mem::take(&mut accum.current_line);
+                        let overflowed = std::mem::take(&mut accum.overflowed);
+                        let mut line = std::mem::take(&mut accum.current_line);
                         accum.last_was_cr = true;
+                        if overflowed {
+                            line = force_truncate_utf8_with_suffix(line, line_limit);
+                        }
                         if !line.is_empty() {
                             let level = infer_stdio_level(&line, default_level);
                             let (seq, cb) = guard.push_internal(
@@ -443,7 +497,13 @@ impl ConsoleLogStore {
                     other => {
                         let accum = &mut guard.stdio_accum[accum_idx];
                         accum.last_was_cr = false;
-                        accum.current_line.push(other);
+                        if !accum.overflowed {
+                            if accum.current_line.len() + other.len_utf8() <= line_limit {
+                                accum.current_line.push(other);
+                            } else {
+                                accum.overflowed = true;
+                            }
+                        }
                     }
                 }
             }
@@ -451,8 +511,9 @@ impl ConsoleLogStore {
 
         if let Some(seq) = last_seq {
             self.latest_seq.store(seq, Ordering::Release);
+            self.revision.fetch_add(1, Ordering::AcqRel);
             for (cb, entry) in callbacks {
-                cb(&entry);
+                cb(entry.as_ref());
             }
             self.maybe_wake_subscribers(now_ms);
         }
@@ -469,27 +530,20 @@ impl ConsoleLogStore {
             for acc in &mut guard.stdio_accum {
                 acc.current_line.clear();
                 acc.last_was_cr = false;
+                acc.overflowed = false;
             }
         }
+        self.revision.fetch_add(1, Ordering::AcqRel);
         let now_ms = self.elapsed_ms();
         self.maybe_wake_subscribers(now_ms);
     }
 
-    /// 读取 O(1) 轻量统计摘要（含自 `last_seen_seq` 以来新增的未读 Error / Warn 计数）。
-    #[must_use]
-    pub fn stats(&self, last_seen_seq: u64) -> DevToolsConsoleStats {
+    fn build_stats(&self, guard: &ConsoleRingBuffer, last_seen_seq: u64) -> DevToolsConsoleStats {
         let capture_active = self.capture_active();
-        let Ok(guard) = self.ring.lock() else {
-            return DevToolsConsoleStats {
-                capture_active,
-                latest_seq: self.latest_seq(),
-                ..DevToolsConsoleStats::default()
-            };
-        };
-
+        let latest_seq = self.latest_seq();
         let mut unread_error_count = 0u32;
         let mut unread_warn_count = 0u32;
-        if self.latest_seq() > last_seen_seq {
+        if latest_seq > last_seen_seq {
             for entry in guard.entries.iter().rev() {
                 if entry.seq <= last_seen_seq {
                     break;
@@ -505,7 +559,7 @@ impl ConsoleLogStore {
         DevToolsConsoleStats {
             total_entries: guard.entries.len(),
             dropped_entries: guard.dropped_entries,
-            latest_seq: self.latest_seq(),
+            latest_seq,
             error_count: guard.error_count,
             warn_count: guard.warn_count,
             unread_error_count,
@@ -514,9 +568,22 @@ impl ConsoleLogStore {
         }
     }
 
-    /// 导出当前全部缓冲条目的快照副本（仅在 `Console` 面板可见时调用）。
+    /// 读取 O(1) 轻量统计摘要（含自 `last_seen_seq` 以来新增的未读 Error / Warn 计数）。
     #[must_use]
-    pub fn snapshot_entries(&self) -> Vec<DevToolsConsoleEntry> {
+    pub fn stats(&self, last_seen_seq: u64) -> DevToolsConsoleStats {
+        let Ok(guard) = self.ring.lock() else {
+            return DevToolsConsoleStats {
+                capture_active: self.capture_active(),
+                latest_seq: self.latest_seq(),
+                ..DevToolsConsoleStats::default()
+            };
+        };
+        self.build_stats(&guard, last_seen_seq)
+    }
+
+    /// 导出当前全部缓冲条目的 `Arc` 浅拷贝快照（零深拷贝，仅在 `Console` 面板可见时调用）。
+    #[must_use]
+    pub fn snapshot_entries(&self) -> Vec<Arc<DevToolsConsoleEntry>> {
         let Ok(guard) = self.ring.lock() else {
             return Vec::new();
         };
@@ -532,17 +599,24 @@ impl ConsoleLogStore {
         min_level: Option<ConsoleLevel>,
         source: Option<ConsoleSource>,
         search: Option<&str>,
-    ) -> (Vec<DevToolsConsoleEntry>, DevToolsConsoleStats) {
-        let stats = self.stats(0);
+    ) -> (Vec<Arc<DevToolsConsoleEntry>>, DevToolsConsoleStats) {
         let Ok(guard) = self.ring.lock() else {
-            return (Vec::new(), stats);
+            return (
+                Vec::new(),
+                DevToolsConsoleStats {
+                    capture_active: self.capture_active(),
+                    latest_seq: self.latest_seq(),
+                    ..DevToolsConsoleStats::default()
+                },
+            );
         };
+        let stats = self.build_stats(&guard, 0);
         let search_lower = search
             .map(str::trim)
             .filter(|q| !q.is_empty())
             .map(str::to_ascii_lowercase);
 
-        let mut matched: Vec<DevToolsConsoleEntry> = guard
+        let mut matched: Vec<Arc<DevToolsConsoleEntry>> = guard
             .entries
             .iter()
             .filter(|e| {
@@ -677,8 +751,30 @@ pub fn install_console_capture(config: ConsoleCaptureConfig) -> Arc<ConsoleLogSt
 }
 
 thread_local! {
-    /// 防止 `ConsoleLogBridge` 转发至外部 logger 时触发重入死循环。
+    /// 防止 `ConsoleLogBridge` / `ConsoleTracingSubscriber` 转发或回调时触发重入死循环。
     static IN_CONSOLE_LOG: Cell<bool> = const { Cell::new(false) };
+}
+
+/// 线程本地重入保护 RAII 守卫（即使内部发生 panic 也保证恢复标志位）。
+struct ReentrancyGuard;
+
+impl ReentrancyGuard {
+    fn try_enter() -> Option<Self> {
+        IN_CONSOLE_LOG.with(|flag| {
+            if flag.get() {
+                None
+            } else {
+                flag.set(true);
+                Some(Self)
+            }
+        })
+    }
+}
+
+impl Drop for ReentrancyGuard {
+    fn drop(&mut self) {
+        IN_CONSOLE_LOG.with(|flag| flag.set(false));
+    }
 }
 
 /// `log::Log` 独立/双写 tee 桥接器。
@@ -731,17 +827,9 @@ impl log::Log for ConsoleLogBridge {
         if !self.enabled(record.metadata()) {
             return;
         }
-        let entered = IN_CONSOLE_LOG.with(|flag| {
-            if flag.get() {
-                false
-            } else {
-                flag.set(true);
-                true
-            }
-        });
-        if !entered {
+        let Some(_reentrancy) = ReentrancyGuard::try_enter() else {
             return;
-        }
+        };
 
         let level = match record.level() {
             log::Level::Error => ConsoleLevel::Error,
@@ -758,8 +846,6 @@ impl log::Log for ConsoleLogBridge {
         if let Some(ref inner) = self.inner {
             inner.log(record);
         }
-
-        IN_CONSOLE_LOG.with(|flag| flag.set(false));
     }
 
     fn flush(&self) {
@@ -774,48 +860,79 @@ impl log::Log for ConsoleLogBridge {
 pub struct ConsoleTracingWriter {
     store: Arc<ConsoleLogStore>,
     buffer: Vec<u8>,
+    max_line_bytes: usize,
+    overflowed: bool,
 }
 
 impl ConsoleTracingWriter {
     /// 基于指定日志仓库构造写入器。
     #[must_use]
     pub fn new(store: Arc<ConsoleLogStore>) -> Self {
+        let max_line_bytes = store.single_line_limit();
         Self {
             store,
             buffer: Vec::with_capacity(256),
+            max_line_bytes,
+            overflowed: false,
         }
     }
 
-    fn flush_line(&mut self, line_bytes: &[u8]) {
-        if line_bytes.is_empty() {
+    fn flush_line(&mut self, line_bytes: &[u8], overflowed: bool) {
+        if line_bytes.is_empty() && !overflowed {
             return;
         }
         let text = String::from_utf8_lossy(line_bytes).into_owned();
         let trimmed = text.trim_end_matches('\r');
-        if trimmed.is_empty() {
+        if trimmed.is_empty() && !overflowed {
             return;
         }
-        let level = infer_stdio_level(trimmed, ConsoleLevel::Info);
+        let owned = if overflowed {
+            force_truncate_utf8_with_suffix(trimmed.to_owned(), self.max_line_bytes)
+        } else {
+            trimmed.to_owned()
+        };
+        let level = infer_stdio_level(&owned, ConsoleLevel::Info);
         self.store
-            .push_entry(ConsoleSource::Tracing, level, String::new(), trimmed.to_owned());
+            .push_entry(ConsoleSource::Tracing, level, String::new(), owned);
     }
 }
 
 impl io::Write for ConsoleTracingWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.buffer.extend_from_slice(buf);
-        while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.buffer.drain(..=pos).collect();
-            let content = &line[..line.len().saturating_sub(1)];
-            self.flush_line(content);
+        let mut rest = buf;
+        while let Some(pos) = rest.iter().position(|&b| b == b'\n') {
+            let seg = &rest[..pos];
+            if !self.overflowed {
+                let avail = self.max_line_bytes.saturating_sub(self.buffer.len());
+                if seg.len() <= avail {
+                    self.buffer.extend_from_slice(seg);
+                } else {
+                    self.buffer.extend_from_slice(&seg[..avail]);
+                    self.overflowed = true;
+                }
+            }
+            let line = std::mem::take(&mut self.buffer);
+            let was_overflowed = std::mem::take(&mut self.overflowed);
+            self.flush_line(&line, was_overflowed);
+            rest = &rest[pos + 1..];
+        }
+        if !rest.is_empty() && !self.overflowed {
+            let avail = self.max_line_bytes.saturating_sub(self.buffer.len());
+            if rest.len() <= avail {
+                self.buffer.extend_from_slice(rest);
+            } else {
+                self.buffer.extend_from_slice(&rest[..avail]);
+                self.overflowed = true;
+            }
         }
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        if !self.buffer.is_empty() {
+        if !self.buffer.is_empty() || self.overflowed {
             let remaining = std::mem::take(&mut self.buffer);
-            self.flush_line(&remaining);
+            let was_overflowed = std::mem::take(&mut self.overflowed);
+            self.flush_line(&remaining, was_overflowed);
         }
         Ok(())
     }
@@ -904,6 +1021,9 @@ impl tracing::Subscriber for ConsoleTracingSubscriber {
         if !self.enabled(meta) {
             return;
         }
+        let Some(_reentrancy) = ReentrancyGuard::try_enter() else {
+            return;
+        };
         let mut visitor = FieldStringVisitor {
             message: String::new(),
             fields: Vec::new(),
@@ -969,10 +1089,15 @@ fn infer_stdio_level(raw: &str, fallback: ConsoleLevel) -> ConsoleLevel {
 }
 
 /// 按安全 UTF-8 字符边界截断单条超长日志，防止单行转储耗尽环形缓冲。
-fn truncate_utf8_with_suffix(mut s: String, max_bytes: usize) -> String {
+fn truncate_utf8_with_suffix(s: String, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s;
     }
+    force_truncate_utf8_with_suffix(s, max_bytes)
+}
+
+/// 强制附加截断后缀并保证总字节数不超过 `max_bytes` 且落在 UTF-8 字符边界上。
+fn force_truncate_utf8_with_suffix(mut s: String, max_bytes: usize) -> String {
     let suffix = "... [truncated]";
     let keep = max_bytes.saturating_sub(suffix.len());
     let mut end = keep.min(s.len());

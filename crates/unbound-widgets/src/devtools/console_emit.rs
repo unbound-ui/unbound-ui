@@ -8,6 +8,8 @@
 //!   同时支持 16 色主题语义令牌与 256/TrueColor 直接 RGBA8 渲染；
 //! * 提供 [`emit_console_panel_standalone`] 供 `unbound-ui` 轻量 F12 底部控制台抽屉直接复用。
 
+use std::sync::Arc;
+
 use unbound_icons::FluentIcon;
 use unbound_input::{CursorKind, DEBUG_LAYER, HitRegion};
 use unbound_math::Rect;
@@ -18,6 +20,7 @@ use unbound_theme::Token;
 use crate::WidgetOutput;
 use crate::ergonomics::{AlignX, AlignY};
 use crate::primitive::{outlined, surface, surface_colored};
+use crate::rich_text_line::DIM_GLYPH_OPACITY;
 use crate::terminal_view::TERMINAL_LINE_HEIGHT;
 
 use super::emit::{SpanTextEmitter, push_fluent_icon, truncate_ascii_or_chars};
@@ -72,19 +75,20 @@ fn entry_visual_line_count(entry: &DevToolsConsoleEntry, max_chars_per_line: usi
 /// 计算当前过滤后日志列表的总内容高度（逻辑像素）。
 #[must_use]
 pub fn compute_console_content_height(
-    entries: &[DevToolsConsoleEntry],
+    entries: &[Arc<DevToolsConsoleEntry>],
     state: &DevToolsState,
     viewport_width: f32,
 ) -> f32 {
     let prefix_w = if state.console_show_timestamps { 132.0 } else { 54.0 };
     let text_w = (viewport_width - CONSOLE_HPAD * 2.0 - prefix_w).max(60.0);
     let max_chars = ((text_w / CONSOLE_CHAR_ADVANCE_EST).floor() as usize).max(16);
+    let query_lower = state.console_search_query_lower();
 
     let mut total_lines = 0usize;
     for entry in entries {
-        if state.console_matches_entry(entry) {
+        if state.console_matches_entry_with_query(entry.as_ref(), query_lower.as_deref()) {
             total_lines = total_lines.saturating_add(entry_visual_line_count(
-                entry,
+                entry.as_ref(),
                 max_chars,
                 state.console_wrap_lines,
             ));
@@ -202,7 +206,7 @@ pub(super) fn emit_console_sub_toolbar(
             (Token::SURFACE_SUNKEN, Token::DIVIDER, Token::TEXT_DISABLED)
         };
         out.primitives
-            .push(outlined(rect, 3.0, fill, border, 1.0, z_bg + 2));
+            .push(outlined(rect, 3.0, fill, border, 1.0, 0.0, z_bg + 2));
         emitter.push_plain(
             out,
             &label,
@@ -297,7 +301,7 @@ pub(super) fn emit_console_sub_toolbar(
             (Token::SURFACE_SUNKEN, Token::DIVIDER, Token::TEXT_SECONDARY)
         };
         out.primitives
-            .push(outlined(rect, 3.0, fill, border, 1.0, z_bg + 2));
+            .push(outlined(rect, 3.0, fill, border, 1.0, 0.0, z_bg + 2));
         emitter.push_plain(
             out,
             label,
@@ -330,6 +334,7 @@ pub(super) fn emit_console_sub_toolbar(
             Token::SURFACE_SUNKEN,
             border,
             1.0,
+            0.0,
             z_bg + 2,
         ));
         let has_query = !state.console_search_query.is_empty();
@@ -404,11 +409,13 @@ pub(super) fn emit_console_workspace(
 
     let strings = DevToolsStrings::for_locale(state.locale);
 
-    // 1. 过滤当前可见日志引用列表。
+    // 1. 过滤当前可见日志引用列表（搜索词在循环外仅小写化一次）。
+    let query_lower = state.console_search_query_lower();
     let filtered: Vec<&DevToolsConsoleEntry> = snapshot
         .console_entries
         .iter()
-        .filter(|e| state.console_matches_entry(e))
+        .map(Arc::as_ref)
+        .filter(|e| state.console_matches_entry_with_query(e, query_lower.as_deref()))
         .collect();
 
     if filtered.is_empty() {
@@ -625,8 +632,8 @@ fn emit_console_row_wrapped(
     }
 
     let default_fg = level_default_fg(entry.level);
-    let chars: Vec<char> = entry.plain_text.chars().collect();
-    if chars.len() <= max_chars {
+    let char_indices: Vec<(usize, char)> = entry.plain_text.char_indices().collect();
+    if char_indices.len() <= max_chars {
         emit_ansi_spans_single_line(
             &entry.plain_text,
             &entry.spans,
@@ -640,25 +647,41 @@ fn emit_console_row_wrapped(
         return;
     }
 
-    for (line_idx, chunk) in chars.chunks(max_chars).enumerate() {
-        let sub_text: String = chunk.iter().collect();
+    let mut chunk_spans: Vec<AnsiSpan> = Vec::new();
+    for (line_idx, chunk) in char_indices.chunks(max_chars).enumerate() {
+        let Some(&(byte_start, _)) = chunk.first() else {
+            continue;
+        };
+        let byte_end = chunk
+            .last()
+            .map_or(byte_start, |&(idx, ch)| idx + ch.len_utf8());
+        let sub_text = &entry.plain_text[byte_start..byte_end];
+        chunk_spans.clear();
+        for span in &entry.spans {
+            let s = span.range.start.max(byte_start);
+            let e = span.range.end.min(byte_end);
+            if e > s {
+                chunk_spans.push(AnsiSpan {
+                    range: (s - byte_start)..(e - byte_start),
+                    style: span.style,
+                });
+            }
+        }
         let line_rect = Rect::new(
             msg_x,
             row_rect.origin.y + line_idx as f32 * CONSOLE_ROW_HEIGHT,
             msg_w,
             CONSOLE_ROW_HEIGHT,
         );
-        emitter.push_colored(
-            out,
-            &sub_text,
+        emit_ansi_spans_single_line(
+            sub_text,
+            &chunk_spans,
             line_rect,
-            CONSOLE_FONT_SIZE,
-            400,
-            AlignX::Left,
-            AlignY::Middle,
             default_fg,
-            1.0,
+            z_bg + 2,
             z_text,
+            out,
+            emitter,
         );
     }
 }
@@ -827,7 +850,9 @@ fn emit_ansi_spans_single_line(
                             fg: SpanColor,
                             bg: Option<SpanColor>,
                             weight: u16,
-                            opacity: f32| {
+                            opacity: f32,
+                            underline: bool,
+                            strikethrough: bool| {
         if seg.is_empty() || cur_x >= right_edge - 2.0 {
             return;
         }
@@ -854,7 +879,34 @@ fn emit_ansi_spans_single_line(
             opacity,
             z_text,
         );
-        cur_x += if advance > 0.5 { advance } else { est_w };
+        let seg_w = if advance > 0.5 { advance } else { est_w };
+        if underline && seg_w > 0.5 {
+            out.primitives.push(surface_colored(
+                Rect::new(
+                    cur_x,
+                    (line_rect.max().y - 3.0).max(line_rect.origin.y),
+                    seg_w,
+                    1.0,
+                ),
+                0.0,
+                fg,
+                z_text,
+            ));
+        }
+        if strikethrough && seg_w > 0.5 {
+            out.primitives.push(surface_colored(
+                Rect::new(
+                    cur_x,
+                    line_rect.origin.y + line_rect.size.y * 0.52,
+                    seg_w,
+                    1.0,
+                ),
+                0.0,
+                fg,
+                z_text,
+            ));
+        }
+        cur_x += seg_w;
     };
 
     for span in spans {
@@ -864,11 +916,19 @@ fn emit_ansi_spans_single_line(
             continue;
         }
         if start > byte_cursor && plain.is_char_boundary(byte_cursor) {
-            emit_segment(&plain[byte_cursor..start], default_fg, None, 400, 1.0);
+            emit_segment(
+                &plain[byte_cursor..start],
+                default_fg,
+                None,
+                400,
+                1.0,
+                false,
+                false,
+            );
         }
         let st = span.style;
         let weight = if st.is_bold() { 700 } else { 400 };
-        let opacity = if st.is_dim() { 0.65 } else { 1.0 };
+        let opacity = if st.is_dim() { DIM_GLYPH_OPACITY } else { 1.0 };
         let (fg, bg) = if st.is_inverse() {
             let rfg = st.fg.unwrap_or(default_fg);
             let rbg = st.bg.unwrap_or(SpanColor::Token(Token::CODE_BG));
@@ -876,12 +936,28 @@ fn emit_ansi_spans_single_line(
         } else {
             (st.fg.unwrap_or(default_fg), st.bg)
         };
-        emit_segment(&plain[start..end], fg, bg, weight, opacity);
+        emit_segment(
+            &plain[start..end],
+            fg,
+            bg,
+            weight,
+            opacity,
+            st.is_underline(),
+            st.is_strikethrough(),
+        );
         byte_cursor = end;
     }
 
     if byte_cursor < plain_len && plain.is_char_boundary(byte_cursor) {
-        emit_segment(&plain[byte_cursor..], default_fg, None, 400, 1.0);
+        emit_segment(
+            &plain[byte_cursor..],
+            default_fg,
+            None,
+            400,
+            1.0,
+            false,
+            false,
+        );
     }
 }
 
@@ -917,7 +993,7 @@ fn emit_small_icon_btn(
         (Token::SURFACE_SUNKEN, Token::DIVIDER, Token::TEXT_SECONDARY)
     };
     out.primitives
-        .push(outlined(rect, 3.0, fill, border, 1.0, z_bg));
+        .push(outlined(rect, 3.0, fill, border, 1.0, 0.0, z_bg));
     push_fluent_icon(out, icon, rect, 13.0, fg, z_text);
     out.sub_hits
         .push(HitRegion::new(key, DEBUG_LAYER, u32::from(z_text + 2), rect).with_cursor(CursorKind::Pointer));
@@ -1065,7 +1141,6 @@ where
         tab_bar_rect: sub_rect,
         detail_rect,
         breadcrumb_rect: Rect::ZERO,
-        content_viewport: Rect::ZERO,
     };
 
     DevToolsPanelOutput {

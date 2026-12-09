@@ -16,6 +16,7 @@
 //!   为宿主应用计算安全非重叠的内容视口。
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
@@ -2027,7 +2028,7 @@ pub struct DevToolsSnapshot {
     /// 最近一次已完成的性能录制摘要报告。
     pub last_recording: Option<PerformanceRecordingSummary>,
     /// 当前 Console 面板日志条目列表（仅 `active_panel == DevToolsPanel::Console` 时填充）。
-    pub console_entries: Vec<DevToolsConsoleEntry>,
+    pub console_entries: Vec<Arc<DevToolsConsoleEntry>>,
     /// 轻量 O(1) 控制台统计摘要（全面板常驻填充，用于 Console Tab 未读错误/警告徽标）。
     pub console_stats: DevToolsConsoleStats,
 }
@@ -2865,22 +2866,42 @@ impl DevToolsState {
         )
     }
 
-    /// 判断单条控制台日志是否通过当前的级别、来源与搜索词过滤条件。
+    /// 预计算当前搜索词的小写形式（供批量过滤循环外仅分配一次）。
     #[must_use]
-    pub fn console_matches_entry(&self, entry: &DevToolsConsoleEntry) -> bool {
+    pub fn console_search_query_lower(&self) -> Option<String> {
+        let q = self.console_search_query.trim();
+        if q.is_empty() {
+            None
+        } else {
+            Some(q.to_ascii_lowercase())
+        }
+    }
+
+    /// 使用调用方预小写的搜索词判断单条控制台日志是否通过过滤条件（避免热路径逐条重复分配）。
+    #[must_use]
+    pub fn console_matches_entry_with_query(
+        &self,
+        entry: &DevToolsConsoleEntry,
+        query_lower: Option<&str>,
+    ) -> bool {
         if (self.console_level_mask & entry.level.bit()) == 0 {
             return false;
         }
         if !self.console_source_filter.matches(entry.source) {
             return false;
         }
-        let q = self.console_search_query.trim();
-        if q.is_empty() {
+        let Some(q_lower) = query_lower else {
             return true;
-        }
-        let q_lower = q.to_ascii_lowercase();
-        entry.plain_text.to_ascii_lowercase().contains(&q_lower)
-            || entry.target.to_ascii_lowercase().contains(&q_lower)
+        };
+        entry.plain_text.to_ascii_lowercase().contains(q_lower)
+            || entry.target.to_ascii_lowercase().contains(q_lower)
+    }
+
+    /// 判断单条控制台日志是否通过当前的级别、来源与搜索词过滤条件。
+    #[must_use]
+    pub fn console_matches_entry(&self, entry: &DevToolsConsoleEntry) -> bool {
+        let q_lower = self.console_search_query_lower();
+        self.console_matches_entry_with_query(entry, q_lower.as_deref())
     }
 
     /// 返回当前 Console 选中行的有序序列号区间 `(min_seq, max_seq)`。

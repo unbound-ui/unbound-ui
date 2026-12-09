@@ -991,7 +991,7 @@ struct RunnerHost<A: UnboundApp> {
     modifiers: Modifiers,
     console_devtools: DevToolsState,
     console_subscription: Option<ConsoleSubscriptionGuard>,
-    console_last_observed_seq: u64,
+    console_last_observed_revision: u64,
     console_drawer_hits: Vec<(u64, u32, Rect)>,
     console_drawer_rect: Rect,
     console_drawer_content_height: f32,
@@ -1372,8 +1372,9 @@ impl<A: UnboundApp> RunnerHost<A> {
             if self.console_subscription.is_none() {
                 self.console_subscription = Some(ConsoleLogStore::global().subscribe());
             }
-            self.console_last_observed_seq = ConsoleLogStore::global().latest_seq();
-            self.console_devtools.console_last_seen_seq = self.console_last_observed_seq;
+            let store = ConsoleLogStore::global();
+            self.console_last_observed_revision = store.revision();
+            self.console_devtools.console_last_seen_seq = store.latest_seq();
         } else {
             self.console_subscription = None;
             self.console_drawer_hits.clear();
@@ -1396,7 +1397,8 @@ impl<A: UnboundApp> RunnerHost<A> {
 
     fn close_console_drawer(&mut self) {
         if self.console_devtools.open {
-            self.console_devtools.apply_action(DevToolsAction::Close);
+            self.console_devtools
+                .apply_action(DevToolsAction::Close, self.ctx.viewport.size);
             self.sync_console_drawer_state();
             self.ctx.dirty = true;
         }
@@ -1405,21 +1407,27 @@ impl<A: UnboundApp> RunnerHost<A> {
     fn apply_console_drawer_action(&mut self, action: DevToolsAction) {
         match &action {
             DevToolsAction::ClearConsole => {
-                ConsoleLogStore::global().clear();
-                self.console_last_observed_seq = ConsoleLogStore::global().latest_seq();
-                self.console_devtools.apply_action(action);
+                let store = ConsoleLogStore::global();
+                store.clear();
+                self.console_last_observed_revision = store.revision();
+                self.console_devtools
+                    .apply_action(action, self.ctx.viewport.size);
             }
             DevToolsAction::CopyConsoleSelection => {
                 let entries = ConsoleLogStore::global().snapshot_entries();
                 if let Some((lo, hi)) = self.console_devtools.console_selected_seq_range() {
+                    let query_lower = self.console_devtools.console_search_query_lower();
                     let lines: Vec<String> = entries
                         .iter()
                         .filter(|e| {
                             e.seq >= lo
                                 && e.seq <= hi
-                                && self.console_devtools.console_matches_entry(e)
+                                && self.console_devtools.console_matches_entry_with_query(
+                                    e.as_ref(),
+                                    query_lower.as_deref(),
+                                )
                         })
-                        .map(|e| self.console_devtools.format_console_entry_plain(e))
+                        .map(|e| self.console_devtools.format_console_entry_plain(e.as_ref()))
                         .collect();
                     if !lines.is_empty() {
                         let _ = SystemClipboard::new().write_text(&lines.join("\n"));
@@ -1428,10 +1436,16 @@ impl<A: UnboundApp> RunnerHost<A> {
             }
             DevToolsAction::CopyConsoleAll => {
                 let entries = ConsoleLogStore::global().snapshot_entries();
+                let query_lower = self.console_devtools.console_search_query_lower();
                 let lines: Vec<String> = entries
                     .iter()
-                    .filter(|e| self.console_devtools.console_matches_entry(e))
-                    .map(|e| self.console_devtools.format_console_entry_plain(e))
+                    .filter(|e| {
+                        self.console_devtools.console_matches_entry_with_query(
+                            e.as_ref(),
+                            query_lower.as_deref(),
+                        )
+                    })
+                    .map(|e| self.console_devtools.format_console_entry_plain(e.as_ref()))
                     .collect();
                 if !lines.is_empty() {
                     let _ = SystemClipboard::new().write_text(&lines.join("\n"));
@@ -1442,19 +1456,20 @@ impl<A: UnboundApp> RunnerHost<A> {
                 return;
             }
             _ => {
-                self.console_devtools.apply_action(action);
+                self.console_devtools
+                    .apply_action(action, self.ctx.viewport.size);
             }
         }
         self.ctx.dirty = true;
     }
 
     fn handle_console_drawer_click(&mut self, pos: Vec2) -> bool {
-        if !self.console_devtools.open || !self.console_drawer_rect.contains(pos) {
+        if !self.console_devtools.open || !self.console_drawer_rect.contains_point(pos) {
             return false;
         }
         let mut best: Option<(u64, u32)> = None;
         for &(node, z, bounds) in self.console_drawer_hits.iter().rev() {
-            if bounds.contains(pos) && best.is_none_or(|(_, bz)| z >= bz) {
+            if bounds.contains_point(pos) && best.is_none_or(|(_, bz)| z >= bz) {
                 best = Some((node, z));
             }
         }
@@ -1496,9 +1511,15 @@ impl<A: UnboundApp> RunnerHost<A> {
             DevToolsHitTarget::ConsoleRow(filtered_idx) => {
                 self.console_devtools.console_search_focused = false;
                 let entries = ConsoleLogStore::global().snapshot_entries();
+                let query_lower = self.console_devtools.console_search_query_lower();
                 let target_seq = entries
                     .iter()
-                    .filter(|e| self.console_devtools.console_matches_entry(e))
+                    .filter(|e| {
+                        self.console_devtools.console_matches_entry_with_query(
+                            e.as_ref(),
+                            query_lower.as_deref(),
+                        )
+                    })
                     .nth(filtered_idx)
                     .map(|e| e.seq);
                 if let Some(seq) = target_seq {
@@ -1519,7 +1540,7 @@ impl<A: UnboundApp> RunnerHost<A> {
     }
 
     fn handle_console_drawer_wheel(&mut self, delta_y: f32) -> bool {
-        if !self.console_devtools.open || !self.console_drawer_rect.contains(self.ctx.cursor) {
+        if !self.console_devtools.open || !self.console_drawer_rect.contains_point(self.ctx.cursor) {
             return false;
         }
         let max_scroll =
@@ -1703,7 +1724,7 @@ impl<A: UnboundApp> RunnerHost<A> {
         let store = ConsoleLogStore::global();
         let entries = store.snapshot_entries();
         let latest = store.latest_seq();
-        self.console_last_observed_seq = latest;
+        self.console_last_observed_revision = store.revision();
         self.console_devtools.console_last_seen_seq = latest;
         let stats = store.stats(latest);
 
@@ -1774,8 +1795,8 @@ impl<A: UnboundApp> RunnerHost<A> {
             )
         };
 
-        self.console_drawer_content_height = panel_out.tree_content_height;
-        self.console_drawer_viewport_height = panel_out.tree_clip_rect.size.y;
+        self.console_drawer_content_height = panel_out.detail_content_height;
+        self.console_drawer_viewport_height = panel_out.detail_clip_rect.size.y;
         if self.console_devtools.console_follow_tail {
             let max_scroll = (self.console_drawer_content_height
                 - self.console_drawer_viewport_height)
@@ -1785,8 +1806,8 @@ impl<A: UnboundApp> RunnerHost<A> {
                 .set_offset_unclamped(Vec2::new(0.0, max_scroll));
         }
 
-        if panel_out.tree_clip_rect.size.x > 0.0 && panel_out.tree_clip_rect.size.y > 0.0 {
-            let r = panel_out.tree_clip_rect;
+        if panel_out.detail_clip_rect.size.x > 0.0 && panel_out.detail_clip_rect.size.y > 0.0 {
+            let r = panel_out.detail_clip_rect;
             let clip_idx = panel_out.output.push_clip(GpuClipNode::from_aabb([
                 r.origin.x,
                 r.origin.y,
@@ -1794,11 +1815,11 @@ impl<A: UnboundApp> RunnerHost<A> {
                 r.max().y,
             ]));
             let start = panel_out
-                .tree_primitive_range
+                .detail_primitive_range
                 .start
                 .min(panel_out.output.primitives.len());
             let end = panel_out
-                .tree_primitive_range
+                .detail_primitive_range
                 .end
                 .min(panel_out.output.primitives.len());
             for prim in &mut panel_out.output.primitives[start..end] {
@@ -2661,11 +2682,11 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         #[cfg(feature = "control-plane")]
         self.drain_control_plane(state, window);
 
-        // 当内置 Console 抽屉开启时，O(1) 检查新日志序列号并触发增量重绘（关闭时零开销）。
+        // 当内置 Console 抽屉开启时，O(1) 检查日志仓库变更版本号并触发增量重绘（关闭时零开销）。
         if self.console_devtools.open {
-            let latest = ConsoleLogStore::global().latest_seq();
-            if latest != self.console_last_observed_seq {
-                self.console_last_observed_seq = latest;
+            let rev = ConsoleLogStore::global().revision();
+            if rev != self.console_last_observed_revision {
+                self.console_last_observed_revision = rev;
                 self.ctx.dirty = true;
             }
         }
@@ -3051,7 +3072,7 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
             dt
         },
         console_subscription: None,
-        console_last_observed_seq: 0,
+        console_last_observed_revision: 0,
         console_drawer_hits: Vec::new(),
         console_drawer_rect: Rect::ZERO,
         console_drawer_content_height: 0.0,

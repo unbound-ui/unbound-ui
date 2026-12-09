@@ -81,13 +81,13 @@ impl<A: Application> AppRuntime<A> {
             return false;
         }
         let store = crate::console_capture::ConsoleLogStore::global();
-        let latest = store.latest_seq();
-        if latest == self.last_observed_console_seq {
+        let rev = store.revision();
+        if rev == self.last_observed_console_revision {
             return false;
         }
-        self.last_observed_console_seq = latest;
+        self.last_observed_console_revision = rev;
         if self.inspector.devtools().active_panel == unbound_widgets::DevToolsPanel::Console {
-            self.inspector.devtools_mut().console_last_seen_seq = latest;
+            self.inspector.devtools_mut().console_last_seen_seq = store.latest_seq();
         }
         if self.inspector.devtools().dock != unbound_widgets::DevToolsDockSide::Undocked {
             let _ = self.mark_devtools_paint();
@@ -686,10 +686,18 @@ impl<A: Application> AppRuntime<A> {
                 let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
                 let dt = self.inspector.devtools();
                 if let Some((lo, hi)) = dt.console_selected_seq_range() {
+                    let query_lower = dt.console_search_query_lower();
                     let lines: Vec<String> = entries
                         .iter()
-                        .filter(|e| e.seq >= lo && e.seq <= hi && dt.console_matches_entry(e))
-                        .map(|e| dt.format_console_entry_plain(e))
+                        .filter(|e| {
+                            e.seq >= lo
+                                && e.seq <= hi
+                                && dt.console_matches_entry_with_query(
+                                    e.as_ref(),
+                                    query_lower.as_deref(),
+                                )
+                        })
+                        .map(|e| dt.format_console_entry_plain(e.as_ref()))
                         .collect();
                     if !lines.is_empty() {
                         self.ctx.clipboard_set(&lines.join("\n"));
@@ -700,10 +708,13 @@ impl<A: Application> AppRuntime<A> {
             unbound_widgets::DevToolsAction::CopyConsoleAll => {
                 let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
                 let dt = self.inspector.devtools();
+                let query_lower = dt.console_search_query_lower();
                 let lines: Vec<String> = entries
                     .iter()
-                    .filter(|e| dt.console_matches_entry(e))
-                    .map(|e| dt.format_console_entry_plain(e))
+                    .filter(|e| {
+                        dt.console_matches_entry_with_query(e.as_ref(), query_lower.as_deref())
+                    })
+                    .map(|e| dt.format_console_entry_plain(e.as_ref()))
                     .collect();
                 if !lines.is_empty() {
                     self.ctx.clipboard_set(&lines.join("\n"));
@@ -1209,9 +1220,12 @@ impl<A: Application> AppRuntime<A> {
                 let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
                 let target_seq = {
                     let dt = self.inspector.devtools();
+                    let query_lower = dt.console_search_query_lower();
                     entries
                         .iter()
-                        .filter(|e| dt.console_matches_entry(e))
+                        .filter(|e| {
+                            dt.console_matches_entry_with_query(e.as_ref(), query_lower.as_deref())
+                        })
                         .nth(filtered_idx)
                         .map(|e| e.seq)
                 };

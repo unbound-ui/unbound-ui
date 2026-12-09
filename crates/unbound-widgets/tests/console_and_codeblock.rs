@@ -474,11 +474,11 @@ fn devtools_panel_console_keys_roundtrip_and_bilingual_strings() {
 
 #[test]
 fn devtools_console_emit_5k_entries_virtualization_and_unread_badges() {
-    let entries: Vec<DevToolsConsoleEntry> = (0u64..5_000)
+    let entries: Vec<Arc<DevToolsConsoleEntry>> = (0u64..5_000)
         .map(|i| {
             let raw = format!("\x1b[33m[WARN]\x1b[0m message #{i}");
             let parsed = parse_ansi_single_line(&raw);
-            DevToolsConsoleEntry {
+            Arc::new(DevToolsConsoleEntry {
                 seq: i + 1,
                 timestamp_ms: i * 10,
                 source: if i % 2 == 0 {
@@ -495,7 +495,7 @@ fn devtools_console_emit_5k_entries_virtualization_and_unread_badges() {
                 raw_text: raw,
                 plain_text: parsed.plain,
                 spans: parsed.spans,
-            }
+            })
         })
         .collect();
 

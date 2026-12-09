@@ -1196,11 +1196,11 @@ fn handle_connection<S: Read + Write>(
                     timestamp_ms: e.timestamp_ms,
                     source: e.source.as_str().to_owned(),
                     level: e.level.as_str().to_owned(),
-                    target: e.target,
+                    target: e.target.clone(),
                     text: if include_ansi {
-                        e.raw_text
+                        e.raw_text.clone()
                     } else {
-                        e.plain_text
+                        e.plain_text.clone()
                     },
                 })
                 .collect();
@@ -2060,11 +2060,11 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
                     timestamp_ms: e.timestamp_ms,
                     source: e.source.as_str().to_owned(),
                     level: e.level.as_str().to_owned(),
-                    target: e.target,
+                    target: e.target.clone(),
                     text: if request.include_ansi {
-                        e.raw_text
+                        e.raw_text.clone()
                     } else {
-                        e.plain_text
+                        e.plain_text.clone()
                     },
                 })
                 .collect();
@@ -2192,11 +2192,41 @@ fn parse_query_param(query: &str, key: &str) -> Option<String> {
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
             if k == key {
-                return Some(v.to_owned());
+                return Some(percent_decode_query(v));
             }
         }
     }
     None
+}
+
+fn percent_decode_query(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'%' if idx + 2 < bytes.len() => {
+                let hi = (bytes[idx + 1] as char).to_digit(16);
+                let lo = (bytes[idx + 2] as char).to_digit(16);
+                if let (Some(h), Some(l)) = (hi, lo) {
+                    out.push(((h << 4) | l) as u8);
+                    idx += 3;
+                    continue;
+                }
+                out.push(b'%');
+                idx += 1;
+            }
+            b'+' => {
+                out.push(b' ');
+                idx += 1;
+            }
+            b => {
+                out.push(b);
+                idx += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn extract_window_target(body: &Value, query_window: Option<&str>) -> Result<WindowTarget, String> {
