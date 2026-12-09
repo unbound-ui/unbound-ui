@@ -966,6 +966,7 @@ pub fn build_mcp_settings_section(
             },
             |card| {
                 card.row_with_icon(
+                    mix_key(keys.expander, 0x2001),
                     FluentIcon::Settings,
                     "Transport exposure",
                     format!(
@@ -999,6 +1000,7 @@ pub fn build_mcp_settings_section(
                 );
 
                 card.row_with_icon(
+                    mix_key(keys.expander, 0x2002),
                     FluentIcon::Lock,
                     "Bearer token",
                     format!("Active token: {}", snapshot.token_preview),
@@ -1017,6 +1019,7 @@ pub fn build_mcp_settings_section(
                 );
 
                 card.row_with_icon(
+                    mix_key(keys.expander, 0x2003),
                     FluentIcon::Shield,
                     "Read-only business tools",
                     "Expose ReadOnly tier tools to connected MCP clients",
@@ -1029,6 +1032,7 @@ pub fn build_mcp_settings_section(
                 );
 
                 card.row_with_icon(
+                    mix_key(keys.expander, 0x2004),
                     FluentIcon::Shield,
                     "Write & mutation tools",
                     "Allow Write tier tools to modify application data",
@@ -1041,6 +1045,7 @@ pub fn build_mcp_settings_section(
                 );
 
                 card.row_with_icon(
+                    mix_key(keys.expander, 0x2005),
                     FluentIcon::Shield,
                     "UI automation & screenshots (High risk)",
                     "Opt-in: expose UiControlToolProvider for clicking, typing, and screenshots",
@@ -1062,6 +1067,7 @@ pub fn build_mcp_settings_section(
                             .unwrap_or(toggle.enabled_by_default);
                         let sw_key = keys.custom_tier_switch(scope);
                         card.row_with_icon(
+                            mix_key(sw_key, 0x2006),
                             FluentIcon::Shield,
                             toggle.label.clone(),
                             toggle.description.clone(),

@@ -864,7 +864,7 @@ fn mcp_window_call(
     )))
 }
 
-fn parse_clipboard_request(body: Value) -> Result<ClipboardRequest, String> {
+pub(crate) fn parse_clipboard_request(body: Value) -> Result<ClipboardRequest, String> {
     if body.get("op").is_none() {
         if let Some(text) = body.get("text").and_then(Value::as_str) {
             return Ok(ClipboardRequest::Write {

@@ -23,9 +23,12 @@ use super::bridge::{
     BridgeCommand, BridgeResponse, ControlBridge, DEFAULT_BRIDGE_TIMEOUT, encode_rgba_png,
 };
 use super::ipc::IpcListener;
+use super::mcp_provider::parse_clipboard_request;
 use super::protocol::{
-    ControlCommandSpec, ControlStatus, DesktopScreenshotResult, DndInjectSpec, NodeQuerySpec,
-    ReproBundle, ReproStep, ResizeRequest, ScreenshotResult, ScreenshotScope, SemanticActionSpec,
+    ClipboardRequest, ConsoleEntryJson, ConsoleQueryResponse, ControlCommandSpec, ControlStatus,
+    DesktopScreenshotResult, DevToolsNavigateRequest, DndInjectSpec, HoverRequest, KeyRequest,
+    NodeQuerySpec, PerfDiffRequest, PerfRecordStartRequest, PerfVramResourcesQuery, ReproBundle,
+    ReproStep, ResizeRequest, ScreenshotResult, ScreenshotScope, SemanticActionSpec,
     TEST_INJECTORS_DISABLED_CODE, WaitConditionSpec, WindowSummary, WindowTarget, encode_base64,
 };
 
