@@ -860,6 +860,7 @@ impl TrayCustomMenuHost {
             cache: glyph_cache,
             atlas_clock,
             raster_scale: scale_factor,
+            caret_blink_visible: true,
         };
 
         let row_phases: Vec<PointerPhase> = level_desc

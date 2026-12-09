@@ -55,6 +55,7 @@ fn with_text_ctx<R>(f: impl FnOnce(&mut TextCtx<'_>) -> R) -> R {
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
     f(&mut ctx)
 }
@@ -949,6 +950,7 @@ fn issue_553_shortcut_bar_overlays_and_esc_close() {
             &WidgetInputEvent::PointerDown {
                 pos: overflow_rect.center(),
                 click_count: 1,
+                shift: false,
             },
             Some(ctx),
         );

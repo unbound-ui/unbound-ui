@@ -1,7 +1,14 @@
-//! 后台任务进度浮窗与活动队列栈（`TaskHud`）。
+//! Win11 风格后台任务进度悬浮浮卡与活动队列栈（`TaskHud`）。
 //!
-//! 提供多任务队列状态机（[`TaskHudState`]，支持任务新增/更新进度/完成/失败/取消回调、
-//! 折叠为单行摘要胶囊与展开清单切换、清除已完成项）与 24 态恒定图元数发射器（[`emit_task_hud`]）。
+//! 提供：
+//! - 多任务队列状态机（[`TaskHudState`]）：支持 `dedup_key` 逻辑键去重防僵尸（[`TaskDedupPolicy`]）、
+//!   真实 `0.0..=1.0` 进度与速率追踪（[`TaskProgress`] / [`TaskTransferStats`]）、
+//!   多任务默认折叠单行摘要胶囊、终态自动延时收起（悬停冻结倒计时）以及
+//!   [`TaskHudDirtyHint`] 局部重绘分级；
+//! - 统一几何与避让求解（[`TaskHudPlacement`] / [`TaskHudMetrics`]）：右下角固定宽
+//!   `320–360dp`、距右下 `16dp` 悬浮定位，支持底部避让偏移与 `avoid_rects` 避让；
+//! - 24 态恒定图元数发射器（[`emit_task_hud`]）与 `ZBand::WindowOverlay` 浮层封装
+//!   （[`emit_task_hud_overlay`]），内置展开/收起、取消、重试、关闭、清除与跳转独立子热区。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
@@ -11,14 +18,55 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
-use crate::{ControlState, WidgetOutput};
+use crate::{ControlState, OverlaySurface, WidgetOutput};
 
 const LAYER: u8 = 1;
+
+/// 任务稳定唯一标识。
+pub type TaskId = u64;
+
+/// 后台任务真实进度语义（废除区间压缩映射，严格保持 `0.0..=1.0`）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum TaskProgress {
+    /// 确定性进度，严格钳制在 `0.0..=1.0`。
+    Determinate(f32),
+    /// 未知总长的不确定态进度。
+    Indeterminate,
+}
+
+impl Default for TaskProgress {
+    fn default() -> Self {
+        Self::Determinate(0.0)
+    }
+}
+
+impl TaskProgress {
+    /// 从浮点比例构造进度值；非有限值自动降级为 [`Self::Indeterminate`]。
+    #[must_use]
+    pub fn from_fraction(value: f32) -> Self {
+        if value.is_finite() {
+            Self::Determinate(value.clamp(0.0, 1.0))
+        } else {
+            Self::Indeterminate
+        }
+    }
+
+    /// 返回确定性 `0.0..=1.0` 浮点进度；不确定态返回 `None`。
+    #[must_use]
+    pub const fn fraction(self) -> Option<f32> {
+        match self {
+            Self::Determinate(v) => Some(v),
+            Self::Indeterminate => None,
+        }
+    }
+}
 
 /// 后台任务生命周期状态。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TaskStatus {
-    /// 运行中。
+    /// 排队等待执行。
+    Queued,
+    /// 运行中（默认）。
     #[default]
     Running,
     /// 告警（存在非致命异常或部分完成警告）。
@@ -32,7 +80,7 @@ pub enum TaskStatus {
 }
 
 impl TaskStatus {
-    /// 是否属于终态（可被一键清除）。
+    /// 是否属于终态（可被一键清除或按策略自动收起）。
     #[must_use]
     pub const fn is_terminal(self) -> bool {
         matches!(
@@ -41,10 +89,17 @@ impl TaskStatus {
         )
     }
 
+    /// 是否属于活跃执行态（排队或运行中）。
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+
     /// 返回状态对应的纯英文展示标签。
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Queued => "Queued",
             Self::Running => "Running",
             Self::Warning => "Warning",
             Self::Completed => "Completed",
@@ -54,37 +109,168 @@ impl TaskStatus {
     }
 }
 
+/// 同 `dedup_key` 逻辑键冲突时的去重策略。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TaskDedupPolicy {
+    /// 允许同逻辑键并存多条任务。
+    #[default]
+    AllowMultiple,
+    /// 若存在同 `dedup_key` 的活跃任务，幂等拒绝新任务并返回已有任务 ID。
+    RejectIfActive,
+    /// 若存在同 `dedup_key` 的活跃任务，原子终结旧项并记录取消请求，以新任务替代（杜绝僵尸双任务）。
+    ReplaceActive,
+}
+
+/// 后台下载或传输类任务的实时字节统计。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskTransferStats {
+    /// 已传输字节数。
+    pub transferred_bytes: u64,
+    /// 预计总字节数（`None` 表示未知总长）。
+    pub total_bytes: Option<u64>,
+    /// 当前传输速率（字节/秒）。
+    pub bytes_per_sec: u64,
+}
+
+impl TaskTransferStats {
+    /// 格式化紧凑速率与字节进度摘要（如 `"12.0 MB / 48.0 MB · 4.0 MB/s"`）。
+    #[must_use]
+    pub fn format_summary(&self) -> String {
+        let done = format_bytes_compact(self.transferred_bytes);
+        let speed = format_bytes_compact(self.bytes_per_sec);
+        match self.total_bytes {
+            Some(total) => format!("{done} / {} - {speed}/s", format_bytes_compact(total)),
+            None => format!("{done} - {speed}/s"),
+        }
+    }
+}
+
+/// 格式化紧凑字节数。
+fn format_bytes_compact(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 /// 单个后台任务进度项。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskActivityItem {
-    pub id: u64,
+    /// 任务唯一标识。
+    pub id: TaskId,
+    /// 可选逻辑去重键（例如 `"app.update.download"`），用于防止同源任务僵尸重复。
+    pub dedup_key: Option<String>,
+    /// 任务标题。
     pub title: String,
-    /// 进度范围 `0.0..=1.0`。
+    /// 进度范围 `0.0..=1.0`（与 [`Self::progress_mode`] 保持同步）。
     pub progress: f32,
+    /// 精确进度模式（确定性 `0.0..=1.0` 或不确定态）。
+    pub progress_mode: TaskProgress,
+    /// 可选当前阶段说明文案（如 `"Applying delta"`、`"Verifying signature"`）。
+    pub stage_label: Option<String>,
+    /// 可选实时字节速率与总量统计。
+    pub transfer: Option<TaskTransferStats>,
+    /// 是否允许取消。
     pub cancellable: bool,
+    /// 失败或取消后是否允许直接重试。
+    pub retryable: bool,
+    /// 可选点击卡片主体跳转的目标页面标识（如 `"settings.updates"`）。
+    pub target_route: Option<String>,
     /// 当前任务状态。
     pub status: TaskStatus,
     /// 可选失败或状态说明信息。
     pub message: Option<String>,
+    /// 进入可自动收起终态后已累计的毫秒数。
+    pub terminal_elapsed_ms: u32,
 }
 
 impl TaskActivityItem {
+    /// 创建运行中确定性进度任务项（默认允许取消）。
     #[must_use]
-    pub fn new(id: u64, title: impl Into<String>, progress: f32) -> Self {
+    pub fn new(id: TaskId, title: impl Into<String>, progress: f32) -> Self {
+        let clamped = if progress.is_finite() {
+            progress.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         Self {
             id,
+            dedup_key: None,
             title: title.into(),
-            progress: progress.clamp(0.0, 1.0),
+            progress: clamped,
+            progress_mode: TaskProgress::from_fraction(progress),
+            stage_label: None,
+            transfer: None,
             cancellable: true,
+            retryable: false,
+            target_route: None,
             status: TaskStatus::Running,
             message: None,
+            terminal_elapsed_ms: 0,
         }
+    }
+
+    /// 绑定逻辑去重键。
+    #[must_use]
+    pub fn with_dedup_key(mut self, key: impl Into<String>) -> Self {
+        let key = key.into();
+        if !key.trim().is_empty() {
+            self.dedup_key = Some(key);
+        }
+        self
+    }
+
+    /// 标记为不确定态进度。
+    #[must_use]
+    pub const fn with_indeterminate(mut self) -> Self {
+        self.progress_mode = TaskProgress::Indeterminate;
+        self
+    }
+
+    /// 设置当前阶段文案。
+    #[must_use]
+    pub fn with_stage_label(mut self, stage: impl Into<String>) -> Self {
+        self.stage_label = Some(stage.into());
+        self
+    }
+
+    /// 设置传输字节与速率统计。
+    #[must_use]
+    pub const fn with_transfer(mut self, transfer: TaskTransferStats) -> Self {
+        self.transfer = Some(transfer);
+        self
     }
 
     /// 设置是否允许取消。
     #[must_use]
     pub const fn with_cancellable(mut self, cancellable: bool) -> Self {
         self.cancellable = cancellable;
+        self
+    }
+
+    /// 设置失败后是否允许重试。
+    #[must_use]
+    pub const fn with_retryable(mut self, retryable: bool) -> Self {
+        self.retryable = retryable;
+        self
+    }
+
+    /// 设置点击卡片主体时的跳转目标路由标识。
+    #[must_use]
+    pub fn with_target_route(mut self, target: impl Into<String>) -> Self {
+        let target = target.into();
+        if !target.trim().is_empty() {
+            self.target_route = Some(target);
+        }
         self
     }
 
@@ -95,17 +281,393 @@ impl TaskActivityItem {
         self.message = message;
         self
     }
+
+    /// 组合次级状态行文案（阶段 / 速率 / 错误消息）。
+    #[must_use]
+    pub fn subtitle_text(&self) -> String {
+        if let Some(msg) = self.message.as_deref().filter(|m| !m.trim().is_empty()) {
+            return msg.to_owned();
+        }
+        match (self.stage_label.as_deref(), self.transfer.as_ref()) {
+            (Some(stage), Some(stats)) => format!("{stage} - {}", stats.format_summary()),
+            (Some(stage), None) => stage.to_owned(),
+            (None, Some(stats)) => stats.format_summary(),
+            (None, None) => self.status.label().to_owned(),
+        }
+    }
+}
+
+/// 插入/更新任务项的确定性结果。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum UpsertOutcome {
+    /// 新增插入。
+    Inserted(TaskId),
+    /// 按同 `id` 原地更新。
+    Updated(TaskId),
+    /// 命中 `RejectIfActive` 策略，幂等拒绝并返回已存在的活跃任务 ID。
+    RejectedExisting(TaskId),
+    /// 命中 `ReplaceActive` 策略，已原子取消旧任务并插入新任务。
+    Replaced {
+        /// 新插入的任务 ID。
+        new_id: TaskId,
+        /// 被原子终结并加入取消队列的旧任务 ID。
+        cancelled_old_id: TaskId,
+    },
+}
+
+/// 状态变化对应的重绘/布局脏标记建议。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum TaskHudDirtyHint {
+    /// 无变化，无需唤醒重绘。
+    None,
+    /// 仅进度条填充或速率文本变化，走 `DirtyFlags::PAINT` 局部重绘即可。
+    PaintOnly,
+    /// 任务增删、状态跃迁、折叠切换或高度变化，需同步触发布局与重绘。
+    LayoutAndPaint,
+}
+
+/// `TaskHud` 子热区交互解码后的强类型事件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskHudEvent {
+    /// 点击展开或收起多任务摘要胶囊。
+    ToggleCollapsed,
+    /// 点击指定任务的取消按钮。
+    CancelRequested(TaskId),
+    /// 点击失败任务的重试按钮。
+    RetryRequested {
+        /// 任务 ID。
+        id: TaskId,
+        /// 可选逻辑去重键。
+        dedup_key: Option<String>,
+    },
+    /// 点击任务卡片主体跳转至目标页面。
+    OpenTarget {
+        /// 任务 ID。
+        id: TaskId,
+        /// 目标页面路由标识。
+        target: String,
+    },
+    /// 点击单条终态任务的关闭按钮。
+    Dismissed(TaskId),
+    /// 点击一键清除所有终态任务。
+    ClearTerminal,
+}
+
+/// `TaskHud` 悬浮定位与避让配置（右下角固定宽 `320–360dp`，距右下 `16dp`）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskHudPlacement {
+    /// 浮卡目标宽度（默认 `340.0`，自动钳制在 `320.0..=360.0`）。
+    pub width: f32,
+    /// 距离视口右下角边距（默认 `16.0`）。
+    pub inset: f32,
+    /// 展开态列表区域最大高度（默认 `288.0`，可视 3–4 条，超出内部滚动）。
+    pub max_list_height: f32,
+    /// 额外底部避让偏移（如存在底部状态栏时避开状态栏高度，默认 `0.0`）。
+    pub bottom_offset: f32,
+    /// 额外需要避让的屏幕矩形列表（与浮卡重叠时自动上移留出安全距）。
+    pub avoid_rects: Vec<Rect>,
+}
+
+impl Default for TaskHudPlacement {
+    fn default() -> Self {
+        Self {
+            width: 340.0,
+            inset: 16.0,
+            max_list_height: 288.0,
+            bottom_offset: 0.0,
+            avoid_rects: Vec::new(),
+        }
+    }
+}
+
+impl TaskHudPlacement {
+    /// 浮卡最小宽度（dp）。
+    pub const MIN_WIDTH: f32 = 320.0;
+    /// 浮卡最大宽度（dp）。
+    pub const MAX_WIDTH: f32 = 360.0;
+    /// 与避让矩形之间的安全间隙（dp）。
+    pub const AVOID_GAP: f32 = 8.0;
+
+    /// 在给定逻辑视口矩形与期望内容高度下，求解右下角紧凑悬浮矩形（永不越出视口且自动避让）。
+    #[must_use]
+    pub fn resolve_rect(&self, viewport: Rect, desired_height: f32) -> Rect {
+        let inset = self.inset.max(0.0);
+        let available_w = (viewport.width() - inset * 2.0).max(160.0);
+        let clamped_w = self
+            .width
+            .clamp(Self::MIN_WIDTH, Self::MAX_WIDTH)
+            .min(available_w);
+        let max_h = (viewport.height() - inset * 2.0).max(TaskHudMetrics::CAPSULE_HEIGHT);
+        let h = desired_height
+            .clamp(
+                TaskHudMetrics::CAPSULE_HEIGHT,
+                TaskHudMetrics::MAX_EXPANDED_HEIGHT,
+            )
+            .min(max_h);
+
+        let x = (viewport.max().x - inset - clamped_w).max(viewport.origin.x + inset);
+        let mut y = viewport.max().y - inset - self.bottom_offset.max(0.0) - h;
+
+        // 对所有 `avoid_rects` 执行避让：若矩形重叠则平滑上移至避让区上方。
+        let mut candidate = Rect::new(x, y, clamped_w, h);
+        for avoid in &self.avoid_rects {
+            if rects_overlap(candidate, *avoid) {
+                y = avoid.origin.y - Self::AVOID_GAP - h;
+                candidate = Rect::new(x, y, clamped_w, h);
+            }
+        }
+        let min_y = viewport.origin.y + inset;
+        let max_y = (viewport.max().y - inset - h).max(min_y);
+        candidate.origin.y = candidate.origin.y.clamp(min_y, max_y);
+        candidate
+    }
+}
+
+/// 判断两个矩形是否严格相交。
+fn rects_overlap(a: Rect, b: Rect) -> bool {
+    a.origin.x < b.max().x
+        && a.max().x > b.origin.x
+        && a.origin.y < b.max().y
+        && a.max().y > b.origin.y
+}
+
+/// 驱动 `TaskHud` 布局、图元、文本与子热区坐标的统一度量常量。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TaskHudMetrics;
+
+impl TaskHudMetrics {
+    /// 折叠态单行摘要胶囊高度（dp）。
+    pub const CAPSULE_HEIGHT: f32 = 44.0;
+    /// 单任务紧凑浮卡高度（dp）。
+    pub const SINGLE_CARD_HEIGHT: f32 = 80.0;
+    /// 展开态顶部摘要栏高度（dp）。
+    pub const HEADER_HEIGHT: f32 = 36.0;
+    /// 展开态单条任务行高（dp）。
+    pub const ITEM_ROW_HEIGHT: f32 = 64.0;
+    /// 展开态整体最大高度（header 36 + list 288 = 324dp）。
+    pub const MAX_EXPANDED_HEIGHT: f32 = 324.0;
+    /// 水平内边距（dp）。
+    pub const PADDING_X: f32 = 12.0;
+    /// 顶部内边距（dp）。
+    pub const PADDING_Y: f32 = 10.0;
+    /// WinUI 进度条高度（dp）。
+    pub const PROGRESS_HEIGHT: f32 = 3.0;
+    /// 行尾动作按钮尺寸（dp）。
+    pub const ACTION_BTN_SIZE: f32 = 22.0;
+
+    /// 计算当前描述符期望的浮卡高度（零任务返回 `0.0`）。
+    #[must_use]
+    pub fn desired_height(desc: &TaskHudDesc) -> f32 {
+        let count = desc.tasks.len();
+        if count == 0 && desc.total_task_count == 0 {
+            return 0.0;
+        }
+        if desc.collapsed {
+            return Self::CAPSULE_HEIGHT;
+        }
+        if count == 1 {
+            return Self::SINGLE_CARD_HEIGHT;
+        }
+        let list_h = (count as f32 * Self::ITEM_ROW_HEIGHT).min(desc.placement.max_list_height);
+        (Self::HEADER_HEIGHT + list_h + Self::PADDING_Y).min(Self::MAX_EXPANDED_HEIGHT)
+    }
+
+    /// 计算展开/折叠切换按钮热区。
+    #[must_use]
+    pub fn toggle_button_rect(hud_rect: Rect) -> Rect {
+        Rect::new(
+            hud_rect.max().x - Self::PADDING_X - Self::ACTION_BTN_SIZE,
+            hud_rect.origin.y + (Self::HEADER_HEIGHT - Self::ACTION_BTN_SIZE) * 0.5,
+            Self::ACTION_BTN_SIZE,
+            Self::ACTION_BTN_SIZE,
+        )
+    }
+
+    /// 计算「一键清除终态」按钮热区（紧邻展开按钮左侧）。
+    #[must_use]
+    pub fn clear_button_rect(hud_rect: Rect) -> Rect {
+        let toggle = Self::toggle_button_rect(hud_rect);
+        Rect::new(
+            toggle.origin.x - Self::ACTION_BTN_SIZE - 6.0,
+            toggle.origin.y,
+            Self::ACTION_BTN_SIZE,
+            Self::ACTION_BTN_SIZE,
+        )
+    }
+
+    /// 计算第 `idx` 条任务项的行矩形（已计入 `scroll_offset`）。
+    #[must_use]
+    pub fn task_row_rect(hud_rect: Rect, desc: &TaskHudDesc, idx: usize) -> Rect {
+        let base_y = if desc.collapsed {
+            hud_rect.origin.y + 6.0
+        } else if desc.tasks.len() == 1 {
+            hud_rect.origin.y + Self::PADDING_Y
+        } else {
+            hud_rect.origin.y + Self::HEADER_HEIGHT + idx as f32 * Self::ITEM_ROW_HEIGHT
+                - desc.scroll_offset.max(0.0)
+        };
+        let row_h = if desc.collapsed {
+            Self::CAPSULE_HEIGHT - 12.0
+        } else {
+            Self::ITEM_ROW_HEIGHT
+        };
+        Rect::new(
+            hud_rect.origin.x + Self::PADDING_X,
+            base_y,
+            (hud_rect.size.x - Self::PADDING_X * 2.0).max(40.0),
+            row_h,
+        )
+    }
+
+    /// 计算单条任务行的进度条轨道矩形。
+    #[must_use]
+    pub fn progress_track_rect(row_rect: Rect) -> Rect {
+        Rect::new(
+            row_rect.origin.x,
+            row_rect.max().y - 10.0,
+            row_rect.size.x.max(20.0),
+            Self::PROGRESS_HEIGHT,
+        )
+    }
+
+    /// 计算单条任务行尾的主操作按钮矩形（运行中为取消，失败为重试，终态为关闭）。
+    #[must_use]
+    pub fn row_action_button_rect(row_rect: Rect) -> Rect {
+        Rect::new(
+            row_rect.max().x - Self::ACTION_BTN_SIZE,
+            row_rect.origin.y + 2.0,
+            Self::ACTION_BTN_SIZE,
+            Self::ACTION_BTN_SIZE,
+        )
+    }
+}
+
+// ── 确定性子热区节点键编解码 ──
+
+const SUBHIT_TAG_TOGGLE: u64 = 0x7A5C_0001;
+const SUBHIT_TAG_CLEAR: u64 = 0x7A5C_0002;
+const SUBHIT_TAG_CANCEL: u64 = 0x7A5C_0010;
+const SUBHIT_TAG_RETRY: u64 = 0x7A5C_0020;
+const SUBHIT_TAG_DISMISS: u64 = 0x7A5C_0030;
+const SUBHIT_TAG_OPEN: u64 = 0x7A5C_0040;
+
+fn mix_subhit_key(base: u64, tag: u64, task_id: u64) -> u64 {
+    let mut h = base ^ tag.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9) ^ task_id.wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^ (h >> 31)
+}
+
+/// 生成展开/折叠切换按钮的确定性子热区节点 ID。
+#[must_use]
+pub fn task_hud_toggle_key(base_node: u64) -> u64 {
+    mix_subhit_key(base_node, SUBHIT_TAG_TOGGLE, 0)
+}
+
+/// 生成「清除终态任务」按钮的确定性子热区节点 ID。
+#[must_use]
+pub fn task_hud_clear_key(base_node: u64) -> u64 {
+    mix_subhit_key(base_node, SUBHIT_TAG_CLEAR, 0)
+}
+
+/// 生成指定任务「取消」按钮的确定性子热区节点 ID。
+#[must_use]
+pub fn task_hud_cancel_key(base_node: u64, task_id: TaskId) -> u64 {
+    mix_subhit_key(base_node, SUBHIT_TAG_CANCEL, task_id)
+}
+
+/// 生成指定任务「重试」按钮的确定性子热区节点 ID。
+#[must_use]
+pub fn task_hud_retry_key(base_node: u64, task_id: TaskId) -> u64 {
+    mix_subhit_key(base_node, SUBHIT_TAG_RETRY, task_id)
+}
+
+/// 生成指定终态任务「关闭」按钮的确定性子热区节点 ID。
+#[must_use]
+pub fn task_hud_dismiss_key(base_node: u64, task_id: TaskId) -> u64 {
+    mix_subhit_key(base_node, SUBHIT_TAG_DISMISS, task_id)
+}
+
+/// 生成指定任务卡片主体「跳转目标页」的确定性子热区节点 ID。
+#[must_use]
+pub fn task_hud_open_key(base_node: u64, task_id: TaskId) -> u64 {
+    mix_subhit_key(base_node, SUBHIT_TAG_OPEN, task_id)
+}
+
+/// 将命中的子热区节点 ID 解码为强类型 [`TaskHudEvent`]。
+#[must_use]
+pub fn decode_task_hud_hit(
+    base_node: u64,
+    hit_node: u64,
+    tasks: &[TaskActivityItem],
+) -> Option<TaskHudEvent> {
+    if hit_node == task_hud_toggle_key(base_node) {
+        return Some(TaskHudEvent::ToggleCollapsed);
+    }
+    if hit_node == task_hud_clear_key(base_node) {
+        return Some(TaskHudEvent::ClearTerminal);
+    }
+    for task in tasks {
+        if hit_node == task_hud_cancel_key(base_node, task.id) {
+            return Some(TaskHudEvent::CancelRequested(task.id));
+        }
+        if hit_node == task_hud_retry_key(base_node, task.id) {
+            return Some(TaskHudEvent::RetryRequested {
+                id: task.id,
+                dedup_key: task.dedup_key.clone(),
+            });
+        }
+        if hit_node == task_hud_dismiss_key(base_node, task.id) {
+            return Some(TaskHudEvent::Dismissed(task.id));
+        }
+        if hit_node == task_hud_open_key(base_node, task.id) {
+            if let Some(target) = &task.target_route {
+                return Some(TaskHudEvent::OpenTarget {
+                    id: task.id,
+                    target: target.clone(),
+                });
+            }
+        }
+    }
+    None
 }
 
 /// 后台任务队列交互状态机。
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TaskHudState {
     /// 任务队列。
     pub tasks: Vec<TaskActivityItem>,
-    /// 是否折叠为单行摘要胶囊。
+    /// 是否折叠为单行摘要胶囊（多任务场景默认自动折叠）。
     pub collapsed: bool,
+    /// 展开态列表内部滚动偏移（dp）。
+    pub scroll_offset: f32,
+    /// 鼠标指针当前是否悬停在浮卡上（悬停期间冻结终态自动收起倒计时）。
+    pub hovered: bool,
+    /// 悬浮定位与避让配置。
+    pub placement: TaskHudPlacement,
+    /// `Completed` 终态自动收起延时（毫秒，默认 `4000`）。
+    pub completed_dismiss_ms: u32,
+    /// `Cancelled` 终态自动收起延时（毫秒，默认 `2000`）。
+    pub cancelled_dismiss_ms: u32,
+    /// 用户是否显式切换过折叠态（避免覆盖用户手动展开选择）。
+    user_toggled_collapse: bool,
     /// 等待宿主消费的取消请求任务 ID 队列。
-    pending_cancels: Vec<u64>,
+    pending_cancels: Vec<TaskId>,
+}
+
+impl Default for TaskHudState {
+    fn default() -> Self {
+        Self {
+            tasks: Vec::new(),
+            collapsed: false,
+            scroll_offset: 0.0,
+            hovered: false,
+            placement: TaskHudPlacement::default(),
+            completed_dismiss_ms: 4_000,
+            cancelled_dismiss_ms: 2_000,
+            user_toggled_collapse: false,
+            pending_cancels: Vec::new(),
+        }
+    }
 }
 
 impl TaskHudState {
@@ -115,41 +677,158 @@ impl TaskHudState {
         Self::default()
     }
 
-    /// 新增或按 `id` 更新任务项。
+    /// 当前浮卡是否应当显示（零任务隐藏）。
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        !self.tasks.is_empty()
+    }
+
+    /// 新增或按 `id` 更新任务项；若携带 `dedup_key`，默认按 [`TaskDedupPolicy::ReplaceActive`]
+    /// 原子终结旧活跃任务并防僵尸重复。
     pub fn upsert_task(&mut self, item: TaskActivityItem) {
+        let policy = if item.dedup_key.is_some() {
+            TaskDedupPolicy::ReplaceActive
+        } else {
+            TaskDedupPolicy::AllowMultiple
+        };
+        let _ = self.upsert_task_with_policy(item, policy);
+    }
+
+    /// 按显式去重策略插入或更新任务项，返回确定性结果与脏标记建议。
+    pub fn upsert_task_with_policy(
+        &mut self,
+        item: TaskActivityItem,
+        policy: TaskDedupPolicy,
+    ) -> (UpsertOutcome, TaskHudDirtyHint) {
         if let Some(existing) = self.tasks.iter_mut().find(|t| t.id == item.id) {
             *existing = item;
-        } else {
-            self.tasks.push(item);
+            return (
+                UpsertOutcome::Updated(existing.id),
+                TaskHudDirtyHint::LayoutAndPaint,
+            );
         }
+
+        let prev_len = self.tasks.len();
+        let mut replaced_old: Option<TaskId> = None;
+
+        if let Some(key) = item.dedup_key.as_deref() {
+            if let Some(pos) = self
+                .tasks
+                .iter()
+                .position(|t| !t.status.is_terminal() && t.dedup_key.as_deref() == Some(key))
+            {
+                let old_id = self.tasks[pos].id;
+                match policy {
+                    TaskDedupPolicy::AllowMultiple => {}
+                    TaskDedupPolicy::RejectIfActive => {
+                        return (
+                            UpsertOutcome::RejectedExisting(old_id),
+                            TaskHudDirtyHint::None,
+                        );
+                    }
+                    TaskDedupPolicy::ReplaceActive => {
+                        // 原子终结旧活跃任务并写入取消队列，随后移除旧项，杜绝僵尸双任务。
+                        self.tasks[pos].status = TaskStatus::Cancelled;
+                        self.tasks[pos].cancellable = false;
+                        self.pending_cancels.push(old_id);
+                        self.tasks.remove(pos);
+                        replaced_old = Some(old_id);
+                    }
+                }
+            }
+        }
+
+        let new_id = item.id;
+        self.tasks.push(item);
+
+        // 多任务首次进入时默认折叠为单行摘要胶囊（尊重用户手动展开选择）。
+        if prev_len <= 1 && self.tasks.len() >= 2 && !self.user_toggled_collapse {
+            self.collapsed = true;
+        }
+
+        let outcome = match replaced_old {
+            Some(cancelled_old_id) => UpsertOutcome::Replaced {
+                new_id,
+                cancelled_old_id,
+            },
+            None => UpsertOutcome::Inserted(new_id),
+        };
+        (outcome, TaskHudDirtyHint::LayoutAndPaint)
     }
 
     /// 更新指定任务的进度（自动钳制到 `0.0..=1.0`）；任务不存在时返回 `false`。
-    pub fn update_progress(&mut self, id: u64, progress: f32) -> bool {
+    pub fn update_progress(&mut self, id: TaskId, progress: f32) -> bool {
         let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) else {
             return false;
         };
-        task.progress = progress.clamp(0.0, 1.0);
-        if task.status == TaskStatus::Running && task.progress >= 1.0 {
+        let clamped = if progress.is_finite() {
+            progress.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        task.progress = clamped;
+        task.progress_mode = TaskProgress::from_fraction(progress);
+        if task.status.is_active() && clamped >= 1.0 {
             task.status = TaskStatus::Completed;
             task.cancellable = false;
+            task.terminal_elapsed_ms = 0;
         }
         true
     }
 
+    /// 精细更新指定任务的真实进度、阶段说明与字节速率，并返回脏标记建议
+    /// （纯进度/速率变化返回 [`TaskHudDirtyHint::PaintOnly`]）。
+    pub fn update_progress_detailed(
+        &mut self,
+        id: TaskId,
+        progress: TaskProgress,
+        stage_label: Option<String>,
+        transfer: Option<TaskTransferStats>,
+    ) -> TaskHudDirtyHint {
+        let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) else {
+            return TaskHudDirtyHint::None;
+        };
+        let prev_status = task.status;
+        task.progress_mode = progress;
+        if let TaskProgress::Determinate(v) = progress {
+            task.progress = v.clamp(0.0, 1.0);
+        }
+        if let Some(stage) = stage_label {
+            task.stage_label = Some(stage);
+        }
+        if let Some(stats) = transfer {
+            task.transfer = Some(stats);
+        }
+        if task.status == TaskStatus::Queued {
+            task.status = TaskStatus::Running;
+        }
+        if task.status.is_active() && matches!(progress, TaskProgress::Determinate(v) if v >= 1.0) {
+            task.status = TaskStatus::Completed;
+            task.cancellable = false;
+            task.terminal_elapsed_ms = 0;
+        }
+        if task.status != prev_status {
+            TaskHudDirtyHint::LayoutAndPaint
+        } else {
+            TaskHudDirtyHint::PaintOnly
+        }
+    }
+
     /// 将指定任务标记为已完成。
-    pub fn mark_completed(&mut self, id: u64) -> bool {
+    pub fn mark_completed(&mut self, id: TaskId) -> bool {
         let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) else {
             return false;
         };
         task.progress = 1.0;
+        task.progress_mode = TaskProgress::Determinate(1.0);
         task.status = TaskStatus::Completed;
         task.cancellable = false;
+        task.terminal_elapsed_ms = 0;
         true
     }
 
     /// 将指定任务标记为告警并附带说明。
-    pub fn mark_warning(&mut self, id: u64, reason: impl Into<String>) -> bool {
+    pub fn mark_warning(&mut self, id: TaskId, reason: impl Into<String>) -> bool {
         let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) else {
             return false;
         };
@@ -160,7 +839,7 @@ impl TaskHudState {
     }
 
     /// 将指定任务标记为失败并附带原因说明。
-    pub fn mark_failed(&mut self, id: u64, reason: impl Into<String>) -> bool {
+    pub fn mark_failed(&mut self, id: TaskId, reason: impl Into<String>) -> bool {
         let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) else {
             return false;
         };
@@ -171,9 +850,9 @@ impl TaskHudState {
     }
 
     /// 请求取消指定任务（触发回调并记录到 `pending_cancels`）；若不可取消或不存在则返回 `false`。
-    pub fn request_cancel<F>(&mut self, id: u64, on_cancel: F) -> bool
+    pub fn request_cancel<F>(&mut self, id: TaskId, on_cancel: F) -> bool
     where
-        F: FnOnce(u64),
+        F: FnOnce(TaskId),
     {
         let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) else {
             return false;
@@ -183,41 +862,173 @@ impl TaskHudState {
         }
         task.status = TaskStatus::Cancelled;
         task.cancellable = false;
+        task.terminal_elapsed_ms = 0;
         self.pending_cancels.push(id);
         on_cancel(id);
         true
     }
 
     /// 取出并清空待宿主处理的取消请求 ID 列表。
-    pub fn take_cancel_requests(&mut self) -> Vec<u64> {
+    pub fn take_cancel_requests(&mut self) -> Vec<TaskId> {
         std::mem::take(&mut self.pending_cancels)
+    }
+
+    /// 移除指定单条任务项（常用于关闭失败/告警终态卡）。
+    pub fn dismiss_task(&mut self, id: TaskId) -> bool {
+        let before = self.tasks.len();
+        self.tasks.retain(|t| t.id != id);
+        if self.tasks.len() <= 1 {
+            self.collapsed = false;
+            self.user_toggled_collapse = false;
+            self.scroll_offset = 0.0;
+        }
+        self.tasks.len() != before
     }
 
     /// 切换折叠（单行摘要胶囊）/ 展开（完整任务清单）模式。
     pub fn toggle_collapsed(&mut self) -> bool {
         self.collapsed = !self.collapsed;
+        self.user_toggled_collapse = true;
+        if self.collapsed {
+            self.scroll_offset = 0.0;
+        }
         self.collapsed
     }
 
     /// 显式设置折叠态。
     pub fn set_collapsed(&mut self, collapsed: bool) {
         self.collapsed = collapsed;
+        self.user_toggled_collapse = true;
     }
 
-    /// 清除所有已进入终态（Completed / Failed / Cancelled）的任务，返回清除数量。
+    /// 设置指针悬停态（悬停期间冻结终态自动收起倒计时）。
+    pub fn set_hovered(&mut self, hovered: bool) {
+        self.hovered = hovered;
+    }
+
+    /// 推进终态自动收起计时器（`Completed` 默认 `4000ms`、`Cancelled` 默认 `2000ms`；
+    /// `Warning` / `Failed` 永不自动收起；悬停期间冻结倒计时）。
+    pub fn tick_auto_dismiss(&mut self, delta_ms: u32) -> TaskHudDirtyHint {
+        if self.hovered || delta_ms == 0 || self.tasks.is_empty() {
+            return TaskHudDirtyHint::None;
+        }
+        let completed_limit = self.completed_dismiss_ms;
+        let cancelled_limit = self.cancelled_dismiss_ms;
+        let before = self.tasks.len();
+        self.tasks.retain_mut(|task| match task.status {
+            TaskStatus::Completed => {
+                task.terminal_elapsed_ms = task.terminal_elapsed_ms.saturating_add(delta_ms);
+                task.terminal_elapsed_ms < completed_limit
+            }
+            TaskStatus::Cancelled => {
+                task.terminal_elapsed_ms = task.terminal_elapsed_ms.saturating_add(delta_ms);
+                task.terminal_elapsed_ms < cancelled_limit
+            }
+            TaskStatus::Queued | TaskStatus::Running | TaskStatus::Warning | TaskStatus::Failed => {
+                true
+            }
+        });
+        if self.tasks.len() != before {
+            if self.tasks.len() <= 1 {
+                self.collapsed = false;
+                self.user_toggled_collapse = false;
+                self.scroll_offset = 0.0;
+            }
+            TaskHudDirtyHint::LayoutAndPaint
+        } else {
+            TaskHudDirtyHint::None
+        }
+    }
+
+    /// 在展开态滚动任务列表，自动钳制在合法滚动范围内。
+    pub fn scroll_by(&mut self, delta_y: f32) {
+        if self.collapsed || self.tasks.len() <= 1 {
+            self.scroll_offset = 0.0;
+            return;
+        }
+        let total_list_h = self.tasks.len() as f32 * TaskHudMetrics::ITEM_ROW_HEIGHT;
+        let max_scroll = (total_list_h - self.placement.max_list_height).max(0.0);
+        self.scroll_offset = (self.scroll_offset + delta_y).clamp(0.0, max_scroll);
+    }
+
+    /// 将解码后的 [`TaskHudEvent`] 归约到状态机。
+    pub fn apply_event(&mut self, event: &TaskHudEvent) -> TaskHudDirtyHint {
+        match event {
+            TaskHudEvent::ToggleCollapsed => {
+                self.toggle_collapsed();
+                TaskHudDirtyHint::LayoutAndPaint
+            }
+            TaskHudEvent::CancelRequested(id) => {
+                if self.request_cancel(*id, |_| {}) {
+                    TaskHudDirtyHint::LayoutAndPaint
+                } else {
+                    TaskHudDirtyHint::None
+                }
+            }
+            TaskHudEvent::Dismissed(id) => {
+                if self.dismiss_task(*id) {
+                    TaskHudDirtyHint::LayoutAndPaint
+                } else {
+                    TaskHudDirtyHint::None
+                }
+            }
+            TaskHudEvent::ClearTerminal => {
+                if self.clear_completed() > 0 {
+                    TaskHudDirtyHint::LayoutAndPaint
+                } else {
+                    TaskHudDirtyHint::None
+                }
+            }
+            TaskHudEvent::RetryRequested { .. } | TaskHudEvent::OpenTarget { .. } => {
+                TaskHudDirtyHint::None
+            }
+        }
+    }
+
+    /// 清除所有已进入终态（Warning / Completed / Failed / Cancelled）的任务，返回清除数量。
     pub fn clear_completed(&mut self) -> usize {
         let before = self.tasks.len();
         self.tasks.retain(|t| !t.status.is_terminal());
+        if self.tasks.len() <= 1 {
+            self.collapsed = false;
+            self.user_toggled_collapse = false;
+            self.scroll_offset = 0.0;
+        }
         before - self.tasks.len()
     }
 
-    /// 当前仍在运行中的任务数。
+    /// 当前仍在活跃执行（排队或运行中）的任务数。
     #[must_use]
     pub fn active_count(&self) -> usize {
-        self.tasks
-            .iter()
-            .filter(|t| t.status == TaskStatus::Running)
-            .count()
+        self.tasks.iter().filter(|t| t.status.is_active()).count()
+    }
+
+    /// 计算全部活跃任务的同源聚合进度（供折叠胶囊与宿主系统任务栏共享）。
+    #[must_use]
+    pub fn aggregate_progress(&self) -> Option<TaskProgress> {
+        let mut active_any = false;
+        let mut det_sum = 0.0_f32;
+        let mut det_count = 0_u32;
+        for task in &self.tasks {
+            if !task.status.is_active() {
+                continue;
+            }
+            active_any = true;
+            if let TaskProgress::Determinate(v) = task.progress_mode {
+                det_sum += v.clamp(0.0, 1.0);
+                det_count += 1;
+            }
+        }
+        if !active_any {
+            return None;
+        }
+        if det_count == 0 {
+            Some(TaskProgress::Indeterminate)
+        } else {
+            Some(TaskProgress::Determinate(
+                (det_sum / det_count as f32).clamp(0.0, 1.0),
+            ))
+        }
     }
 
     /// 折叠胶囊单行摘要文案。
@@ -259,38 +1070,71 @@ impl TaskHudState {
             tasks: visible_tasks,
             collapsed: self.collapsed,
             summary_text: self.summary_text(),
-            z: 40,
+            z: unbound_abi::ZBand::WINDOW_OVERLAY_BASE,
+            placement: self.placement.clone(),
+            scroll_offset: self.scroll_offset,
+            aggregate_progress: self.aggregate_progress(),
+            total_task_count: self.tasks.len(),
+            active_task_count: self.active_count(),
         }
+    }
+
+    /// 面向整窗逻辑视口构造右下角悬浮定位的 [`TaskHudDesc`]。
+    #[must_use]
+    pub fn to_overlay_desc(&self, viewport: Rect) -> TaskHudDesc {
+        let mut desc = self.to_desc(Rect::ZERO);
+        desc.rect = desc.resolved_floating_rect(viewport);
+        desc
     }
 }
 
 /// 后台任务 HUD 描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskHudDesc {
+    /// 浮卡矩形（若宽或高为 `0`，由 [`Self::resolved_floating_rect`] 基于视口右下角自动求解）。
     pub rect: Rect,
+    /// 当前可见任务列表。
     pub tasks: Vec<TaskActivityItem>,
     /// 是否处于单行摘要胶囊折叠态。
     pub collapsed: bool,
     /// 折叠态单行摘要与无障碍状态值。
     pub summary_text: String,
+    /// 绘制深度（默认对齐 [`unbound_abi::ZBand::WINDOW_OVERLAY_BASE`]）。
     pub z: u16,
+    /// 右下角悬浮定位与避让配置。
+    pub placement: TaskHudPlacement,
+    /// 展开态列表内部滚动偏移（dp）。
+    pub scroll_offset: f32,
+    /// 聚合活跃任务进度。
+    pub aggregate_progress: Option<TaskProgress>,
+    /// 队列总任务数（含折叠隐藏项）。
+    pub total_task_count: usize,
+    /// 队列活跃任务数。
+    pub active_task_count: usize,
 }
 
 impl TaskHudDesc {
+    /// 构造默认展开的 [`TaskHudDesc`]。
     #[must_use]
     pub fn new(rect: Rect, tasks: Vec<TaskActivityItem>) -> Self {
-        let active = tasks.iter().filter(|t| t.status == TaskStatus::Running).count();
+        let active = tasks.iter().filter(|t| t.status.is_active()).count();
         let summary_text = if tasks.is_empty() {
             "No active tasks".to_owned()
         } else {
             format!("{active} tasks running")
         };
+        let total_task_count = tasks.len();
         Self {
             rect,
             tasks,
             collapsed: false,
             summary_text,
-            z: 40,
+            z: unbound_abi::ZBand::WINDOW_OVERLAY_BASE,
+            placement: TaskHudPlacement::default(),
+            scroll_offset: 0.0,
+            aggregate_progress: None,
+            total_task_count,
+            active_task_count: active,
         }
     }
 
@@ -300,9 +1144,26 @@ impl TaskHudDesc {
         self.collapsed = collapsed;
         self
     }
+
+    /// 设置悬浮定位与避让配置。
+    #[must_use]
+    pub fn with_placement(mut self, placement: TaskHudPlacement) -> Self {
+        self.placement = placement;
+        self
+    }
+
+    /// 基于当前视口求解右下角紧凑悬浮浮卡矩形。
+    #[must_use]
+    pub fn resolved_floating_rect(&self, viewport: Rect) -> Rect {
+        let desired_h = TaskHudMetrics::desired_height(self);
+        if desired_h <= 0.0 {
+            return Rect::ZERO;
+        }
+        self.placement.resolve_rect(viewport, desired_h)
+    }
 }
 
-/// 发射后台任务 HUD（保持 24 态恒定图元数）。
+/// 发射后台任务 HUD（保持 24 态恒定图元数：`2 + tasks.len() * 3`）。
 #[must_use]
 pub fn emit_task_hud(
     node: u64,
@@ -312,11 +1173,11 @@ pub fn emit_task_hud(
 ) -> WidgetOutput {
     let mut primitives = Vec::with_capacity(2 + desc.tasks.len() * 3 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len());
+    let mut sub_hits = smallvec::SmallVec::new();
     let r = desc.rect;
     let z = desc.z;
 
     // 浮层圆角对齐 WinUI `OverlayCornerRadius`（8），描边用 1px `ControlStrokeColorDefault`。
-    // Win11 的 Flyout 没有悬停态，因此这里不再按悬停更换描边色。
     primitives.push(outlined(
         r,
         8.0,
@@ -327,35 +1188,50 @@ pub fn emit_task_hud(
         z,
     ));
 
-    for (idx, task) in desc.tasks.iter().enumerate() {
-        // 行距对齐 WinUI `ListViewItemMinHeight`（40）。
-        let y = r.origin.y + 12.0 + idx as f32 * 40.0;
-        let track_r = Rect::new(
-            r.origin.x + 12.0,
-            y + 20.0,
-            (r.size.x - 24.0).max(20.0),
-            3.0,
+    if !control.disabled && (desc.collapsed || desc.total_task_count > 1 || desc.tasks.len() > 1) {
+        let toggle_r = TaskHudMetrics::toggle_button_rect(r);
+        sub_hits.push(
+            HitRegion::new(task_hud_toggle_key(node), LAYER, u32::from(z) + 5, toggle_r)
+                .with_cursor(CursorKind::Pointer),
         );
-        // 进度条按 WinUI ProgressBar 规格：3px 高、1.5px 圆角（`ProgressBarMinHeight` /
-        // `ProgressBarCornerRadius`）。
+        if desc.tasks.iter().any(|t| t.status.is_terminal()) {
+            let clear_r = TaskHudMetrics::clear_button_rect(r);
+            sub_hits.push(
+                HitRegion::new(task_hud_clear_key(node), LAYER, u32::from(z) + 5, clear_r)
+                    .with_cursor(CursorKind::Pointer),
+            );
+        }
+    }
+
+    for (idx, task) in desc.tasks.iter().enumerate() {
+        let row_r = TaskHudMetrics::task_row_rect(r, desc, idx);
+        let track_r = TaskHudMetrics::progress_track_rect(row_r);
+        // 进度条按 WinUI ProgressBar 规格：3px 高、1.5px 圆角。
         primitives.push(surface(track_r, 1.5, Token::CONTROL_TRACK, z + 1));
+
+        let fraction = if desc.collapsed {
+            desc.aggregate_progress
+                .and_then(TaskProgress::fraction)
+                .unwrap_or(task.progress.clamp(0.0, 1.0))
+        } else {
+            task.progress.clamp(0.0, 1.0)
+        };
         let fill_r = Rect::new(
             track_r.origin.x,
             track_r.origin.y,
-            track_r.size.x * task.progress.clamp(0.0, 1.0),
+            track_r.size.x * fraction,
             track_r.size.y,
         );
         let fill_tok = match task.status {
-            TaskStatus::Running => Token::PRIMARY,
+            TaskStatus::Queued | TaskStatus::Running => Token::PRIMARY,
             TaskStatus::Warning => Token::WARNING,
             TaskStatus::Completed => Token::SUCCESS,
             TaskStatus::Failed => Token::ERROR,
             TaskStatus::Cancelled => Token::TEXT_DISABLED,
         };
         primitives.push(surface(fill_r, 1.5, fill_tok, z + 2));
-        // 取消按钮按控件级 4px 圆角（`ControlCornerRadius`）绘制；
-        // 悬停/按压沿用 Win11 按钮的 `SubtleFillColorSecondary/Tertiary` 语义。
-        let cancel_fill = if control.disabled {
+
+        let action_fill = if control.disabled {
             Token::CONTROL_DISABLED_BG
         } else if control.phase == crate::PointerPhase::Pressed {
             Token::PRESSED
@@ -364,8 +1240,60 @@ pub fn emit_task_hud(
         } else {
             Token::SURFACE_RAISED
         };
-        let cancel_r = Rect::new(r.max().x - 26.0, y, 14.0, 14.0);
-        primitives.push(surface(cancel_r, 4.0, cancel_fill, z + 2));
+        let btn_r = TaskHudMetrics::row_action_button_rect(row_r);
+        primitives.push(surface(btn_r, 4.0, action_fill, z + 2));
+
+        if !control.disabled {
+            if task.status.is_active() && task.cancellable {
+                sub_hits.push(
+                    HitRegion::new(
+                        task_hud_cancel_key(node, task.id),
+                        LAYER,
+                        u32::from(z) + 6,
+                        btn_r,
+                    )
+                    .with_cursor(CursorKind::Pointer),
+                );
+            } else if task.status == TaskStatus::Failed && task.retryable {
+                sub_hits.push(
+                    HitRegion::new(
+                        task_hud_retry_key(node, task.id),
+                        LAYER,
+                        u32::from(z) + 6,
+                        btn_r,
+                    )
+                    .with_cursor(CursorKind::Pointer),
+                );
+            } else if task.status.is_terminal() {
+                sub_hits.push(
+                    HitRegion::new(
+                        task_hud_dismiss_key(node, task.id),
+                        LAYER,
+                        u32::from(z) + 6,
+                        btn_r,
+                    )
+                    .with_cursor(CursorKind::Pointer),
+                );
+            }
+
+            if task.target_route.is_some() {
+                let body_r = Rect::new(
+                    row_r.origin.x,
+                    row_r.origin.y,
+                    (row_r.size.x - TaskHudMetrics::ACTION_BTN_SIZE - 4.0).max(20.0),
+                    row_r.size.y,
+                );
+                sub_hits.push(
+                    HitRegion::new(
+                        task_hud_open_key(node, task.id),
+                        LAYER,
+                        u32::from(z) + 4,
+                        body_r,
+                    )
+                    .with_cursor(CursorKind::Pointer),
+                );
+            }
+        }
     }
 
     emit_glyphs(
@@ -389,6 +1317,7 @@ pub fn emit_task_hud(
         payloads,
         hit: (!control.disabled)
             .then(|| HitRegion::new(node, LAYER, u32::from(z), r).with_cursor(CursorKind::Pointer)),
+        sub_hits,
         a11y: Some(
             A11yNode::new(Role::Status, "Active Tasks", r)
                 .with_value(desc.summary_text.clone())
@@ -400,6 +1329,38 @@ pub fn emit_task_hud(
     }
 }
 
+/// 将 `TaskHud` 挂载为独立 [`OverlaySurface`]（`OverlayKind::WindowOverlay` / `ZBand::WindowOverlay`），
+/// 零流式占位，外部区域完全透传指针与滚轮事件；零任务时返回空输出自动隐藏。
+#[must_use]
+pub fn emit_task_hud_overlay(
+    node: u64,
+    viewport: Rect,
+    desc: &TaskHudDesc,
+    control: ControlState,
+    glyphs: &[GlyphQuad],
+) -> WidgetOutput {
+    if desc.tasks.is_empty() && desc.total_task_count == 0 {
+        return WidgetOutput::default();
+    }
+    let floating_rect = desc.resolved_floating_rect(viewport);
+    if floating_rect.width() <= 0.0 || floating_rect.height() <= 0.0 {
+        return WidgetOutput::default();
+    }
+    let mut positioned = desc.clone();
+    positioned.rect = floating_rect;
+    positioned.z = 0;
+    let inner = emit_task_hud(node, &positioned, control, glyphs);
+    let surface = OverlaySurface::from_widget_output(
+        node,
+        crate::overlay::OverlayKind::WindowOverlay,
+        floating_rect,
+        inner,
+    );
+    let mut out = WidgetOutput::default();
+    out.overlays.push(surface);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,11 +1370,14 @@ mod tests {
     fn task_hud_state_queue_lifecycle_cancel_and_collapse() {
         let mut st = TaskHudState::new();
         assert_eq!(st.active_count(), 0);
+        assert!(!st.is_visible());
         assert_eq!(st.summary_text(), "No active tasks");
 
-        // 并发写入多个任务并推进进度。
+        // 并发写入多个任务并推进进度（多任务默认自动折叠为摘要胶囊）。
         st.upsert_task(TaskActivityItem::new(1, "Capture Frame", 0.25));
+        assert!(!st.collapsed);
         st.upsert_task(TaskActivityItem::new(2, "Build Shaders", 0.50));
+        assert!(st.collapsed);
         st.upsert_task(TaskActivityItem::new(3, "Export Trace", 0.10).with_cancellable(false));
         assert_eq!(st.active_count(), 3);
         assert_eq!(st.summary_text(), "3 tasks running");
@@ -438,22 +1402,34 @@ mod tests {
         assert_eq!(st.clear_completed(), 3);
         assert!(st.tasks.is_empty());
 
-        // 折叠态切换。
+        // 折叠态手动切换。
         st.upsert_task(TaskActivityItem::new(4, "Upload", 0.4));
         st.upsert_task(TaskActivityItem::new(5, "Index", 0.6));
+        assert!(st.collapsed);
+        assert!(!st.toggle_collapsed());
         assert!(st.toggle_collapsed());
-        let collapsed_desc = st.to_desc(Rect::new(20.0, 20.0, 280.0, 48.0));
+        let collapsed_desc = st.to_desc(Rect::new(20.0, 20.0, 340.0, 44.0));
         assert!(collapsed_desc.collapsed);
         assert_eq!(collapsed_desc.tasks.len(), 1);
     }
 
     #[test]
     fn task_hud_empty_queue_and_headless_geometry() {
-        let rect = Rect::new(20.0, 20.0, 280.0, 56.0);
+        let rect = Rect::new(20.0, 20.0, 340.0, 56.0);
         let st = TaskHudState::new();
         let desc = st.to_desc(rect);
         let out = emit_task_hud(1, &desc, ControlState::default(), &[]);
         assert_eq!(out.primitives.len(), 2);
+
+        // 零任务浮层输出应完全隐藏。
+        let overlay_out = emit_task_hud_overlay(
+            1,
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+            &desc,
+            ControlState::default(),
+            &[],
+        );
+        assert!(overlay_out.overlays.is_empty());
 
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let mut frame = FrameBuilder::new(viewport);
@@ -481,13 +1457,125 @@ mod tests {
         assert_eq!(st.tasks[0].status.label(), "Warning");
         assert_eq!(st.summary_text(), "1 task finished with warning");
 
-        let desc = st.to_desc(Rect::new(20.0, 20.0, 280.0, 64.0));
+        let desc = st.to_desc(Rect::new(20.0, 20.0, 340.0, 80.0));
         let out = emit_task_hud(9, &desc, ControlState::default(), &[]);
-        // 1 个外框 + 1 个任务项的 3 个图元（轨道、告警填充、取消按钮）+ 1 个焦点环 = 5 个图元。
+        // 1 个外框 + 1 个任务项的 3 个图元（轨道、告警填充、操作按钮）+ 1 个焦点环 = 5 个图元。
         assert_eq!(out.primitives.len(), 5);
         assert_eq!(
             out.primitives[2].fill_token_or_uv,
             u32::from(Token::WARNING.raw())
         );
+    }
+
+    #[test]
+    fn task_hud_dedup_key_reject_and_replace_prevents_zombies() {
+        let mut st = TaskHudState::new();
+        let (o1, h1) = st.upsert_task_with_policy(
+            TaskActivityItem::new(10, "Download v1.2", 0.2).with_dedup_key("app.update"),
+            TaskDedupPolicy::RejectIfActive,
+        );
+        assert_eq!(o1, UpsertOutcome::Inserted(10));
+        assert_eq!(h1, TaskHudDirtyHint::LayoutAndPaint);
+
+        // RejectIfActive 幂等拒绝重复活跃任务。
+        let (o2, h2) = st.upsert_task_with_policy(
+            TaskActivityItem::new(11, "Download v1.2 dup", 0.0).with_dedup_key("app.update"),
+            TaskDedupPolicy::RejectIfActive,
+        );
+        assert_eq!(o2, UpsertOutcome::RejectedExisting(10));
+        assert_eq!(h2, TaskHudDirtyHint::None);
+        assert_eq!(st.tasks.len(), 1);
+
+        // ReplaceActive 原子替代并终结旧任务，不留僵尸双任务。
+        let (o3, h3) = st.upsert_task_with_policy(
+            TaskActivityItem::new(12, "Download v1.3", 0.1).with_dedup_key("app.update"),
+            TaskDedupPolicy::ReplaceActive,
+        );
+        assert_eq!(
+            o3,
+            UpsertOutcome::Replaced {
+                new_id: 12,
+                cancelled_old_id: 10
+            }
+        );
+        assert_eq!(h3, TaskHudDirtyHint::LayoutAndPaint);
+        assert_eq!(st.tasks.len(), 1);
+        assert_eq!(st.tasks[0].id, 12);
+        assert_eq!(st.take_cancel_requests(), vec![10]);
+    }
+
+    #[test]
+    fn task_hud_placement_bottom_right_avoid_rects_and_hover_auto_dismiss() {
+        let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+        let mut st = TaskHudState::new();
+        st.placement.bottom_offset = 28.0;
+        st.placement
+            .avoid_rects
+            .push(Rect::new(900.0, 620.0, 380.0, 100.0));
+        st.upsert_task(
+            TaskActivityItem::new(1, "Sync Assets", 0.5)
+                .with_target_route("settings.updates")
+                .with_retryable(true),
+        );
+
+        let desc = st.to_overlay_desc(viewport);
+        assert!(desc.rect.width() >= TaskHudPlacement::MIN_WIDTH);
+        assert!(desc.rect.width() <= TaskHudPlacement::MAX_WIDTH);
+        assert!((desc.rect.max().x - (1280.0 - 16.0)).abs() < 1e-3);
+        // 避让矩形在 y=620，浮卡底边必须位于 620 - 8 = 612 以上。
+        assert!(desc.rect.max().y <= 612.0 + 1e-3);
+
+        // 浮层挂载于 WindowOverlay。
+        let overlay_out = emit_task_hud_overlay(77, viewport, &desc, ControlState::default(), &[]);
+        assert_eq!(overlay_out.overlays.len(), 1);
+        assert_eq!(
+            overlay_out.overlays[0].kind,
+            crate::overlay::OverlayKind::WindowOverlay
+        );
+
+        // 子热区解码：取消与跳转。
+        assert_eq!(
+            decode_task_hud_hit(77, task_hud_cancel_key(77, 1), &st.tasks),
+            Some(TaskHudEvent::CancelRequested(1))
+        );
+        assert_eq!(
+            decode_task_hud_hit(77, task_hud_open_key(77, 1), &st.tasks),
+            Some(TaskHudEvent::OpenTarget {
+                id: 1,
+                target: "settings.updates".to_owned()
+            })
+        );
+
+        // 精细进度更新返回 PaintOnly，达 1.0 跃迁 Completed 返回 LayoutAndPaint。
+        let hint_mid = st.update_progress_detailed(
+            1,
+            TaskProgress::from_fraction(0.75),
+            Some("Downloading".to_owned()),
+            Some(TaskTransferStats {
+                transferred_bytes: 3_000_000,
+                total_bytes: Some(4_000_000),
+                bytes_per_sec: 1_000_000,
+            }),
+        );
+        assert_eq!(hint_mid, TaskHudDirtyHint::PaintOnly);
+        assert_eq!(
+            st.aggregate_progress(),
+            Some(TaskProgress::Determinate(0.75))
+        );
+
+        let hint_done =
+            st.update_progress_detailed(1, TaskProgress::from_fraction(1.0), None, None);
+        assert_eq!(hint_done, TaskHudDirtyHint::LayoutAndPaint);
+
+        // 悬停期间冻结自动收起倒计时，离开后到时自动收起。
+        st.set_hovered(true);
+        assert_eq!(st.tick_auto_dismiss(5_000), TaskHudDirtyHint::None);
+        assert_eq!(st.tasks.len(), 1);
+        st.set_hovered(false);
+        assert_eq!(
+            st.tick_auto_dismiss(4_000),
+            TaskHudDirtyHint::LayoutAndPaint
+        );
+        assert!(st.tasks.is_empty());
     }
 }

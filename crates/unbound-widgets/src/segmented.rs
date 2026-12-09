@@ -1066,6 +1066,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let desc = desc().with_selected(0).with_disabled(1, true);
         let state = SegmentedState {

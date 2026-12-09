@@ -1,0 +1,623 @@
+//! 图像、外部纹理、视频表面与 3D 视口控件的延迟发射逻辑。
+
+use super::EmitCtx;
+use crate::AppRuntime;
+use crate::Application;
+use crate::ImageEmitCtx;
+use crate::PendingWidget;
+use crate::Viewport3DFrameEntry;
+use crate::WidgetSpec;
+use crate::emit_non_tiled_image_widget;
+use crate::make_blur_darken_primitive;
+use crate::push_resolved_widget_output;
+use crate::record_texture_blur_request;
+use crate::resolve_tiling_viewport;
+use accesskit::Role;
+use unbound_a11y::A11yNode;
+use unbound_abi::PORTAL_Z_BASE;
+use unbound_gpu::data::GpuPayload;
+use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_gpu::data::PrimType;
+use unbound_gpu::data::SubElement;
+use unbound_math::Rect;
+use unbound_math::Vec2;
+use unbound_widgets::WidgetOutput;
+
+impl<A: Application> AppRuntime<A> {
+    /// 发射图像控件（支持平铺大纹理与非平铺标准图像路径）。
+    #[inline(never)]
+    pub(super) fn emit_image(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
+        let WidgetSpec::Image(desc) = &entry.spec else {
+            return;
+        };
+        let rect = ctx.rect;
+        let state = ctx.state;
+        let raster_scale = ctx.raster_scale;
+        let mut text_ctx = unbound_widgets::TextCtx {
+            engine: &mut self.text_engine,
+            cache: &mut self.glyph_cache,
+            atlas_clock: self.frame_count,
+            raster_scale,
+            caret_blink_visible: true,
+        };
+        let mut desc = desc.clone();
+        if rect.width() > 0.0 && rect.height() > 0.0 {
+            desc.rect = rect;
+        }
+        desc.z = entry.z_base.saturating_add(desc.z);
+        if desc.tiling_mode != unbound_widgets::TilingMode::None {
+            let resolved = match desc.source {
+                unbound_widgets::ImageSource::AtlasLayer {
+                    layer,
+                    natural_size,
+                } => Some(unbound_widgets::ResolvedImage {
+                    layer,
+                    uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                    size: natural_size,
+                    rotate_ccw90: desc.pre_rotated_cw90,
+                }),
+                unbound_widgets::ImageSource::Asset(id) => {
+                    unbound_widgets::ImageAssetResolver::resolve(&self.asset_hub, id)
+                }
+            };
+            if let Some(image) = resolved {
+                let viewport = resolve_tiling_viewport(
+                    &self.world,
+                    entry.node,
+                    desc.rect,
+                    desc.tiling_viewport,
+                );
+                let tile_rect =
+                    resolve_tiling_viewport(&self.world, entry.node, desc.rect, desc.tile_rect);
+                let opacity = if desc.opacity.is_finite() {
+                    desc.opacity.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let tiled_desc = unbound_widgets::TiledImageDesc {
+                    tile_rect,
+                    viewport,
+                    texture_layer: image.layer,
+                    tiling_mode: desc.tiling_mode,
+                    address_mode: unbound_gpu::TextureAddressMode::ClampToEdge,
+                    rotation: desc.rotation,
+                    flip_x: desc.flip_x,
+                    flip_y: desc.flip_y,
+                    sample_uv: Some(image.uv),
+                    tint: desc.tint,
+                    channel_mask: desc.channel_mask,
+                    enable_alpha: desc.enable_alpha,
+                    filter: desc.filter,
+                    pre_rotated_cw90: image.rotate_ccw90 || desc.pre_rotated_cw90,
+                    opacity,
+                    z: desc.z,
+                };
+                self.collector.push_tiled_image(entry.key, &tiled_desc);
+                return;
+            }
+        }
+        let mut emit_ctx = ImageEmitCtx {
+            collector: &mut self.collector,
+            asset_hub: &self.asset_hub,
+            icon_atlas: &mut self.icon_atlas,
+            text_ctx: &mut text_ctx,
+            texture_blurs: &mut self.last_texture_blurs,
+            blur_targets: &mut self.last_blur_primitive_targets,
+            raster_scale,
+        };
+        emit_non_tiled_image_widget(&mut emit_ctx, entry.key, &desc, state);
+    }
+
+    /// 发射外部 RGBA8 纹理图像控件（含平铺大纹理、裁剪与背景模糊采集）。
+    #[inline(never)]
+    pub(super) fn emit_external_image(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
+        let WidgetSpec::ExternalImage(ext) = &entry.spec else {
+            return;
+        };
+        let rect = ctx.rect;
+        let state = ctx.state;
+        let raster_scale = ctx.raster_scale;
+        let mut text_ctx = unbound_widgets::TextCtx {
+            engine: &mut self.text_engine,
+            cache: &mut self.glyph_cache,
+            atlas_clock: self.frame_count,
+            raster_scale,
+            caret_blink_visible: true,
+        };
+        let draw_rect = if rect.width() > 0.0 && rect.height() > 0.0 {
+            rect
+        } else {
+            Rect::new(rect.origin.x, rect.origin.y, ext.size.x, ext.size.y)
+        };
+        let resolved_slot = self.asset_hub.external_texture_slot(ext.handle);
+        let display_slot = resolved_slot.map(|(slot, w, h)| {
+            if !ext.blur.is_passthrough() {
+                let generation = self.asset_hub.source_slot_generation(slot);
+                record_texture_blur_request(
+                    &mut self.last_texture_blurs,
+                    slot,
+                    w,
+                    h,
+                    generation,
+                    ext.blur,
+                );
+                let blurred = self.asset_hub.blurred_texture_slot(slot).unwrap_or(slot);
+                (blurred, w, h)
+            } else {
+                (slot, w, h)
+            }
+        });
+        let sample_uv = ext.sample_uv.or_else(|| {
+            let crop = ext.crop_rect?;
+            let (_, w, h) = resolved_slot?;
+            if w == 0 || h == 0 {
+                return None;
+            }
+            Some(Rect::new(
+                crop.origin.x / w as f32,
+                crop.origin.y / h as f32,
+                crop.size.x / w as f32,
+                crop.size.y / h as f32,
+            ))
+        });
+        if ext.tiling_mode != unbound_widgets::TilingMode::None {
+            if ext.address_mode != unbound_gpu::TextureAddressMode::ClampToEdge {
+                self.asset_hub.ensure_external_texture_sampler(
+                    ext.handle,
+                    ext.filter,
+                    ext.address_mode,
+                );
+            }
+            if let Some((slot, _, _)) = display_slot {
+                let viewport = resolve_tiling_viewport(
+                    &self.world,
+                    entry.node,
+                    draw_rect,
+                    ext.tiling_viewport,
+                );
+                let tile_rect =
+                    resolve_tiling_viewport(&self.world, entry.node, draw_rect, ext.tile_rect);
+                let tiled_desc = unbound_widgets::TiledImageDesc {
+                    tile_rect,
+                    viewport,
+                    texture_layer: slot,
+                    tiling_mode: ext.tiling_mode,
+                    address_mode: ext.address_mode,
+                    rotation: ext.rotation,
+                    flip_x: ext.flip_x,
+                    flip_y: ext.flip_y,
+                    sample_uv,
+                    tint: ext.tint,
+                    channel_mask: ext.channel_mask,
+                    enable_alpha: ext.enable_alpha,
+                    filter: ext.filter,
+                    pre_rotated_cw90: false,
+                    opacity: ext.opacity.clamp(0.0, 1.0),
+                    z: entry.z_base.saturating_add(ext.z),
+                };
+                let prim_start = self.collector.primitives.len();
+                self.collector.push_tiled_image(entry.key, &tiled_desc);
+                if !ext.blur.is_passthrough() {
+                    if let Some((src_slot, _, _)) = resolved_slot {
+                        for idx in prim_start..self.collector.primitives.len() {
+                            self.last_blur_primitive_targets.push((
+                                idx,
+                                unbound_gpu::TextureBlurSourceKey::full(src_slot),
+                                None,
+                            ));
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        let mut desc = if let Some((slot, w, h)) = display_slot {
+            unbound_widgets::ImageDesc::new(draw_rect, Vec2::new(w as f32, h as f32), slot)
+        } else {
+            unbound_widgets::ImageDesc::new(draw_rect, ext.size, 0)
+                .with_asset(unbound_asset::AssetId(0))
+        };
+        desc.fit = ext.fit;
+        desc.radius = ext.radius;
+        desc.border_width = ext.border_width;
+        desc.border_color = ext.border_color;
+        desc.tint = ext.tint;
+        desc.channel_mask = ext.channel_mask;
+        desc.enable_alpha = ext.enable_alpha;
+        desc.filter = ext.filter;
+        desc.interactive = ext.interactive;
+        desc.sample_uv = sample_uv;
+        desc.z = entry.z_base.saturating_add(ext.z);
+        let mut out =
+            unbound_widgets::emit_image_with_assets(entry.key, &desc, state, &self.asset_hub);
+        let ext_alpha = if ext.opacity.is_finite() {
+            ext.opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if ext_alpha < 1.0 {
+            for primitive in &mut out.primitives {
+                let scaled = (primitive.opacity() * ext_alpha).clamp(0.0, 1.0);
+                primitive.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), scaled);
+            }
+        }
+        if let Some(darken) = make_blur_darken_primitive(
+            draw_rect,
+            ext.radius,
+            ext.blur,
+            desc.z.saturating_add(1),
+            ext_alpha,
+        ) {
+            out.primitives.push(darken);
+        }
+        let has_local_tf =
+            (ext.rotation.abs() > 1e-6 && ext.rotation.is_finite()) || ext.flip_x || ext.flip_y;
+        if has_local_tf {
+            let scale = Vec2::new(
+                if ext.flip_x { -1.0 } else { 1.0 },
+                if ext.flip_y { -1.0 } else { 1.0 },
+            );
+            let affine =
+                unbound_math::Affine2::around(draw_rect.center(), scale, ext.rotation, Vec2::ZERO);
+            self.collector
+                .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+        }
+        let prim_start = self.collector.primitives.len();
+        push_resolved_widget_output(
+            &mut self.collector,
+            entry.key,
+            out,
+            &mut self.icon_atlas,
+            &mut text_ctx,
+            raster_scale,
+        );
+        if !ext.blur.is_passthrough() {
+            if let Some((src_slot, _, _)) = resolved_slot {
+                for idx in prim_start..self.collector.primitives.len() {
+                    self.last_blur_primitive_targets.push((
+                        idx,
+                        unbound_gpu::TextureBlurSourceKey::full(src_slot),
+                        None,
+                    ));
+                }
+            }
+        }
+        if has_local_tf {
+            self.collector.pop_transform();
+        }
+    }
+
+    /// 发射声明式视频表面控件（含未就绪占位与模糊目标记录）。
+    #[inline(never)]
+    pub(super) fn emit_video_surface(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
+        let WidgetSpec::VideoSurface(desc) = &entry.spec else {
+            return;
+        };
+        let rect = ctx.rect;
+        let state = ctx.state;
+        let raster_scale = ctx.raster_scale;
+        let mut text_ctx = unbound_widgets::TextCtx {
+            engine: &mut self.text_engine,
+            cache: &mut self.glyph_cache,
+            atlas_clock: self.frame_count,
+            raster_scale,
+            caret_blink_visible: true,
+        };
+        // 零宽或零高退化布局矩形直接安全跳过，避免产生除零或退化图元。
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        self.asset_hub
+            .mark_video_surface_visible(desc.handle, self.frame_count);
+        let alpha = desc.opacity.clamp(0.0, 1.0);
+        let z = entry.z_base.saturating_add(desc.z);
+        if desc.tiling_mode != unbound_widgets::TilingMode::None {
+            if let Some((slot, w, h)) = self.asset_hub.video_surface_slot(desc.handle) {
+                let display_slot = if !desc.blur.is_passthrough() {
+                    let generation = self.asset_hub.source_slot_generation(slot);
+                    record_texture_blur_request(
+                        &mut self.last_texture_blurs,
+                        slot,
+                        w,
+                        h,
+                        generation,
+                        desc.blur,
+                    );
+                    self.asset_hub.blurred_texture_slot(slot).unwrap_or(slot)
+                } else {
+                    slot
+                };
+                let draw_rect = if rect.width() > 0.0 && rect.height() > 0.0 {
+                    rect
+                } else {
+                    Rect::new(rect.origin.x, rect.origin.y, desc.size.x, desc.size.y)
+                };
+                let viewport = resolve_tiling_viewport(
+                    &self.world,
+                    entry.node,
+                    draw_rect,
+                    desc.tiling_viewport,
+                );
+                let tile_rect =
+                    resolve_tiling_viewport(&self.world, entry.node, draw_rect, desc.tile_rect);
+                let tiled_desc = unbound_widgets::TiledImageDesc {
+                    tile_rect,
+                    viewport,
+                    texture_layer: display_slot,
+                    tiling_mode: desc.tiling_mode,
+                    address_mode: unbound_gpu::TextureAddressMode::ClampToEdge,
+                    rotation: desc.rotation,
+                    flip_x: desc.flip_x,
+                    flip_y: desc.flip_y,
+                    sample_uv: desc.sample_uv,
+                    tint: desc.tint,
+                    channel_mask: desc.channel_mask,
+                    enable_alpha: desc.enable_alpha,
+                    filter: unbound_gpu::ExternalTextureFilter::Bilinear,
+                    pre_rotated_cw90: false,
+                    opacity: alpha,
+                    z,
+                };
+                let prim_start = self.collector.primitives.len();
+                self.collector.push_tiled_image(entry.key, &tiled_desc);
+                if !desc.blur.is_passthrough() {
+                    for idx in prim_start..self.collector.primitives.len() {
+                        self.last_blur_primitive_targets.push((
+                            idx,
+                            unbound_gpu::TextureBlurSourceKey::full(slot),
+                            None,
+                        ));
+                    }
+                }
+                return;
+            }
+        }
+        let mut out = if let Some((slot, w, h)) = self.asset_hub.video_surface_slot(desc.handle) {
+            let display_slot = if !desc.blur.is_passthrough() {
+                let generation = self.asset_hub.source_slot_generation(slot);
+                record_texture_blur_request(
+                    &mut self.last_texture_blurs,
+                    slot,
+                    w,
+                    h,
+                    generation,
+                    desc.blur,
+                );
+                self.asset_hub.blurred_texture_slot(slot).unwrap_or(slot)
+            } else {
+                slot
+            };
+            let mut img =
+                unbound_widgets::ImageDesc::new(rect, Vec2::new(w as f32, h as f32), display_slot)
+                    .with_fit(desc.fit)
+                    .with_radii(desc.radius)
+                    .with_border(desc.border_width, desc.border_color);
+            img.tint = desc.tint;
+            img.sample_uv = desc.sample_uv;
+            img.z = z;
+            img.channel_mask = desc.channel_mask;
+            img.enable_alpha = desc.enable_alpha;
+            img.interactive = desc.interactive;
+            if let Some(alt) = &desc.alt {
+                img.alt = alt.clone();
+            }
+            unbound_widgets::emit_image_with_assets(entry.key, &img, state, &self.asset_hub)
+        } else {
+            // 无效句柄、首帧未到、被驱逐或已释放时发射受控圆角占位图元，绝不采样未初始化槽位。
+            let mut primitives = Vec::with_capacity(2);
+            let mut payloads = Vec::with_capacity(1);
+            let bg = unbound_widgets::primitive::instance(
+                rect,
+                desc.radius,
+                desc.placeholder_color,
+                unbound_theme::Token::NONE,
+                0.0,
+                0.0,
+                PrimType::RoundedRect,
+                SubElement::Background,
+                z,
+            );
+            primitives.push(bg);
+            payloads.push(GpuPayload {
+                p0: [0.0; 2],
+                p1: [0.0; 2],
+                p2: [0.0, 0.0],
+                line_width: 0.0,
+                extra: 0,
+                flags: 0,
+                _reserved: [0; 3],
+            });
+            if desc.border_width > 0.0 && desc.border_color != unbound_theme::Token::NONE {
+                primitives.push(unbound_widgets::primitive::instance(
+                    rect,
+                    desc.radius,
+                    unbound_theme::Token::NONE,
+                    desc.border_color,
+                    desc.border_width,
+                    0.0,
+                    PrimType::RoundedRect,
+                    SubElement::Border,
+                    z,
+                ));
+            }
+            let hit = (desc.interactive && !state.disabled).then(|| {
+                unbound_input::HitRegion::new(
+                    entry.key,
+                    unbound_widgets::image::IMAGE_LAYER,
+                    u32::from(z),
+                    rect,
+                )
+                .with_shape(unbound_input::Shape::Rounded { radii: desc.radius })
+            });
+            let mut a11y = A11yNode::new(Role::Image, desc.alt.clone().unwrap_or_default(), rect)
+                .disabled(state.disabled);
+            if desc.interactive {
+                a11y = a11y.clickable();
+            }
+            WidgetOutput {
+                primitives,
+                payloads,
+                hit,
+                a11y: Some(a11y),
+                focusable: false,
+                ..Default::default()
+            }
+        };
+        if alpha < 1.0 {
+            for primitive in &mut out.primitives {
+                primitive.z_and_opacity =
+                    GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), alpha);
+            }
+        }
+        if let Some(darken) =
+            make_blur_darken_primitive(rect, desc.radius, desc.blur, z.saturating_add(1), alpha)
+        {
+            out.primitives.push(darken);
+        }
+        let has_local_tf =
+            (desc.rotation.abs() > 1e-6 && desc.rotation.is_finite()) || desc.flip_x || desc.flip_y;
+        if has_local_tf {
+            let scale = Vec2::new(
+                if desc.flip_x { -1.0 } else { 1.0 },
+                if desc.flip_y { -1.0 } else { 1.0 },
+            );
+            let affine =
+                unbound_math::Affine2::around(rect.center(), scale, desc.rotation, Vec2::ZERO);
+            self.collector
+                .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+        }
+        let prim_start = self.collector.primitives.len();
+        push_resolved_widget_output(
+            &mut self.collector,
+            entry.key,
+            out,
+            &mut self.icon_atlas,
+            &mut text_ctx,
+            raster_scale,
+        );
+        if !desc.blur.is_passthrough() {
+            if let Some((src_slot, _, _)) = self.asset_hub.video_surface_slot(desc.handle) {
+                for idx in prim_start..self.collector.primitives.len() {
+                    self.last_blur_primitive_targets.push((
+                        idx,
+                        unbound_gpu::TextureBlurSourceKey::full(src_slot),
+                        None,
+                    ));
+                }
+            }
+        }
+        if has_local_tf {
+            self.collector.pop_transform();
+        }
+    }
+
+    /// 发射 3D 视口控件并登记本帧视口同步元数据。
+    #[inline(never)]
+    pub(super) fn emit_viewport_3d(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
+        let WidgetSpec::Viewport3D {
+            viewport_id,
+            size,
+            radius,
+            border_width,
+            border_color,
+            tint,
+            opacity,
+            render_scale,
+            placeholder_color,
+            fallback_external_texture,
+            texture_slot,
+            interactive,
+            alt,
+            z,
+        } = &entry.spec
+        else {
+            return;
+        };
+        let rect = ctx.rect;
+        let state = ctx.state;
+        let raster_scale = ctx.raster_scale;
+        let mut text_ctx = unbound_widgets::TextCtx {
+            engine: &mut self.text_engine,
+            cache: &mut self.glyph_cache,
+            atlas_clock: self.frame_count,
+            raster_scale,
+            caret_blink_visible: true,
+        };
+        let effective_scale = self.ctx.effective_scale();
+        let effective_render_scale = unbound_gpu::clamp_render_scale(
+            self.viewport_3d_render_scale_overrides
+                .get(viewport_id)
+                .copied()
+                .unwrap_or(*render_scale),
+        );
+        let physical_size = unbound_gpu::compute_viewport_physical_extent(
+            rect.size.x,
+            rect.size.y,
+            effective_scale,
+            effective_render_scale,
+        );
+        if let Some(phys) = physical_size {
+            let resolved_slot = self
+                .viewport_3d_slots
+                .get(viewport_id)
+                .copied()
+                .or(*texture_slot)
+                .or_else(|| {
+                    fallback_external_texture.and_then(|handle| {
+                        self.asset_hub
+                            .external_texture_slot(handle)
+                            .map(|(slot, _, _)| slot)
+                    })
+                });
+            let resolved_desc = unbound_widgets::Viewport3DDesc {
+                viewport_id: *viewport_id,
+                size: *size,
+                radius: *radius,
+                border_width: *border_width,
+                border_color: *border_color,
+                tint: *tint,
+                opacity: *opacity,
+                render_scale: effective_render_scale,
+                placeholder_color: *placeholder_color,
+                fallback_external_texture: fallback_external_texture.map(|h| h.0),
+                texture_slot: resolved_slot,
+                interactive: *interactive,
+                alt: alt.as_str(),
+                z: entry.z_base.saturating_add(*z),
+            };
+            let mut out = unbound_widgets::emit_viewport_3d(entry.key, rect, &resolved_desc, state);
+            if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+                if let Some(hit) = out.hit.as_mut() {
+                    hit.layer = unbound_input::PORTAL_LAYER;
+                }
+                for sub_hit in &mut out.sub_hits {
+                    sub_hit.layer = unbound_input::PORTAL_LAYER;
+                }
+            }
+            push_resolved_widget_output(
+                &mut self.collector,
+                entry.key,
+                out,
+                &mut self.icon_atlas,
+                &mut text_ctx,
+                raster_scale,
+            );
+            self.viewport_3d_nodes
+                .insert(entry.key, (*viewport_id, *interactive));
+            self.viewport_3d_last_entries.push(Viewport3DFrameEntry {
+                viewport_id: *viewport_id,
+                logical_rect: rect,
+                physical_size: Some(phys),
+                render_scale: effective_render_scale,
+                effective_scale,
+                fallback_external_texture: *fallback_external_texture,
+            });
+            let prev = self.viewport_3d_last_physical.insert(*viewport_id, phys);
+            if prev != Some(phys) {
+                self.viewport_3d_frame_resize_count =
+                    self.viewport_3d_frame_resize_count.saturating_add(1);
+            }
+        }
+    }
+}

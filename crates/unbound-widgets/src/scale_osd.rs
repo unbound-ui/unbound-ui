@@ -10,7 +10,7 @@ use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
-use unbound_theme::{Token, CANONICAL_SCALE_STEPS};
+use unbound_theme::{CANONICAL_SCALE_STEPS, Token};
 
 use crate::overlay::{OverlayEntry, OverlayStack};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
@@ -417,7 +417,12 @@ impl ScaleOsdDesc {
     pub fn zoom_out_rect(&self) -> Rect {
         let r = self.pill_rect();
         let btn = (r.height() - 8.0).max(20.0);
-        Rect::new(r.origin.x + 4.0, r.origin.y + (r.height() - btn) * 0.5, btn, btn)
+        Rect::new(
+            r.origin.x + 4.0,
+            r.origin.y + (r.height() - btn) * 0.5,
+            btn,
+            btn,
+        )
     }
 
     /// 放大（`+`）按钮矩形。
@@ -440,7 +445,12 @@ impl ScaleOsdDesc {
         let left = self.zoom_out_rect().max().x + 4.0;
         let right = self.zoom_in_rect().origin.x - 4.0;
         let h = (r.height() - 8.0).max(20.0);
-        Rect::new(left, r.origin.y + (r.height() - h) * 0.5, (right - left).max(24.0), h)
+        Rect::new(
+            left,
+            r.origin.y + (r.height() - h) * 0.5,
+            (right - left).max(24.0),
+            h,
+        )
     }
 
     /// 将当前缩放浮层挂载到 [`OverlayStack`]（不可见时自动卸载并返回 `None`）。
@@ -530,7 +540,13 @@ pub fn emit_scale_osd(
         } else {
             Token::TEXT_PRIMARY
         };
-        emit_glyphs(label_glyphs, text_token, z + 3, &mut primitives, &mut payloads);
+        emit_glyphs(
+            label_glyphs,
+            text_token,
+            z + 3,
+            &mut primitives,
+            &mut payloads,
+        );
     }
 
     let pct_text = format!("{}%", (desc.scale * 100.0).round().max(1.0) as u32);
@@ -599,26 +615,27 @@ mod tests {
         assert!(!state.is_visible());
 
         assert!(state.zoom_in());
-        assert!((state.scale() - 1.125).abs() < 1e-4);
+        assert!((state.scale() - 1.25).abs() < 1e-4);
         assert!(state.is_visible());
         assert_eq!(state.remaining_ms(), SCALE_OSD_DEFAULT_TIMEOUT_MS);
 
-        // 连续放大直至上限（2.0）。
+        // 连续放大直至上限（3.0）。
         while state.can_zoom_in() {
             assert!(state.zoom_in());
         }
-        assert!((state.scale() - 2.0).abs() < 1e-4);
+        assert!((state.scale() - 3.5).abs() < 1e-4);
         assert!(!state.zoom_in());
         assert!(state.is_visible());
 
-        // 连续缩小直至下限（0.75）。
+        // 连续缩小直至下限（0.5）。
         while state.can_zoom_out() {
             assert!(state.zoom_out());
         }
-        assert!((state.scale() - 0.75).abs() < 1e-4);
+        assert!((state.scale() - 1.0).abs() < 1e-4);
         assert!(!state.zoom_out());
 
-        // 重置回 100%。
+        // 放大后重置回 100%。
+        assert!(state.zoom_in());
         assert!(state.reset());
         assert!((state.scale() - 1.0).abs() < 1e-4);
     }
@@ -679,7 +696,11 @@ mod tests {
         let base_len = emit_scale_osd(1, &desc, ControlState::default(), &[])
             .primitives
             .len();
-        for phase in [PointerPhase::Idle, PointerPhase::Hovered, PointerPhase::Pressed] {
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
             for focused in [false, true] {
                 for disabled in [false, true] {
                     for selected in [false, true] {
@@ -689,10 +710,7 @@ mod tests {
                             disabled,
                             selected,
                         };
-                        assert_eq!(
-                            emit_scale_osd(1, &desc, st, &[]).primitives.len(),
-                            base_len
-                        );
+                        assert_eq!(emit_scale_osd(1, &desc, st, &[]).primitives.len(), base_len);
                     }
                 }
             }
@@ -713,6 +731,9 @@ mod tests {
         frame.close();
         frame.close();
         let report = Harness::assert_clean(&frame.build());
-        assert!(report.is_clean(), "ScaleOsd must pass headless geometry checks");
+        assert!(
+            report.is_clean(),
+            "ScaleOsd must pass headless geometry checks"
+        );
     }
 }

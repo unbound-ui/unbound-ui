@@ -2556,6 +2556,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let out = emit_draw_list_with_text(bounds, &commands, 60, true, &mut text_ctx);
         assert!(!out.primitives.is_empty());
@@ -2638,6 +2639,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let out = emit_draw_list_with_text(
             Rect::new(0.0, 0.0, 1000.0, 900.0),

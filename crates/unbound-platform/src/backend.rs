@@ -217,6 +217,91 @@ pub const fn should_emit_capture_lost(releasing_self: bool, new_capture_is_self:
     !releasing_self && !new_capture_is_self
 }
 
+/// Win32 `WM_MOUSEMOVE` `wParam` 中的物理鼠标按键位掩码常量。
+pub const MK_LBUTTON_MASK: usize = 0x0001;
+pub const MK_RBUTTON_MASK: usize = 0x0002;
+pub const MK_MBUTTON_MASK: usize = 0x0010;
+pub const MK_XBUTTON1_MASK: usize = 0x0020;
+pub const MK_XBUTTON2_MASK: usize = 0x0040;
+pub const MK_TRACKED_BUTTONS_MASK: usize = MK_LBUTTON_MASK | MK_RBUTTON_MASK | MK_MBUTTON_MASK;
+
+/// `WM_CANCELMODE` 触发时的捕获释放与事件派发计划。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CancelModePlan {
+    pub release_capture: bool,
+    pub emit_capture_lost: bool,
+}
+
+/// 纯逻辑判定收到 `WM_CANCELMODE` 时是否需要释放原生捕获并派发 `CaptureLost`。
+#[must_use]
+pub const fn resolve_cancel_mode_action(
+    has_capture: bool,
+    mouse_down_inside: bool,
+    pressed_mouse_mask: usize,
+) -> CancelModePlan {
+    CancelModePlan {
+        release_capture: has_capture,
+        emit_capture_lost: has_capture || mouse_down_inside || pressed_mouse_mask != 0,
+    }
+}
+
+/// `WM_MOUSEMOVE` 物理按键位掩码一致性自愈结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MouseMoveHealPlan {
+    pub released_buttons: Vec<crate::window::MouseButton>,
+    pub should_release_capture: bool,
+    pub emit_capture_lost: bool,
+    pub next_pressed_mask: usize,
+    pub next_mouse_down_inside: bool,
+}
+
+/// 纯逻辑校验 `WM_MOUSEMOVE` 的 `wParam` 物理按键位掩码与窗口内部按下/捕获状态是否一致。
+///
+/// 当外部截图工具、UAC 或全局钩子吞掉 `WM_*BUTTONUP` 时，`WM_MOUSEMOVE` 的 `wParam`
+/// 对应按键位已归零但窗口仍记录按下或持有 `SetCapture`；此时立即自愈释放捕获并补发
+/// `CaptureLost` 与缺失的 `MouseInput { Released }`。
+#[must_use]
+pub fn resolve_mouse_move_heal(
+    wparam_raw: usize,
+    has_capture: bool,
+    mouse_down_inside: bool,
+    pressed_mouse_mask: usize,
+) -> MouseMoveHealPlan {
+    let tracked_mask = pressed_mouse_mask
+        | if mouse_down_inside {
+            MK_LBUTTON_MASK
+        } else {
+            0
+        };
+    let physical_tracked = wparam_raw & MK_TRACKED_BUTTONS_MASK;
+    let physical_any = wparam_raw & (MK_TRACKED_BUTTONS_MASK | MK_XBUTTON1_MASK | MK_XBUTTON2_MASK);
+    let stale_mask = tracked_mask & !physical_tracked;
+
+    let mut released_buttons = Vec::new();
+    if (stale_mask & MK_LBUTTON_MASK) != 0 {
+        released_buttons.push(crate::window::MouseButton::Left);
+    }
+    if (stale_mask & MK_RBUTTON_MASK) != 0 {
+        released_buttons.push(crate::window::MouseButton::Right);
+    }
+    if (stale_mask & MK_MBUTTON_MASK) != 0 {
+        released_buttons.push(crate::window::MouseButton::Middle);
+    }
+
+    let should_release_capture = has_capture && physical_any == 0;
+    let emit_capture_lost = should_release_capture || stale_mask != 0;
+    let next_pressed_mask = tracked_mask & physical_tracked;
+    let next_mouse_down_inside = (next_pressed_mask & MK_LBUTTON_MASK) != 0;
+
+    MouseMoveHealPlan {
+        released_buttons,
+        should_release_capture,
+        emit_capture_lost,
+        next_pressed_mask,
+        next_mouse_down_inside,
+    }
+}
+
 /// 纯逻辑判定新建窗口首次显示时是否应使用无激活模式（Win32 `SW_SHOWNOACTIVATE`）。
 ///
 /// 无论是浮窗还是实时拆出的临时 `Standard` 真窗，只要配置 `floating_policy.no_activate == true`，
@@ -483,21 +568,24 @@ pub(crate) const fn win32_nchittest_passthrough(click_through: bool) -> Option<i
     if click_through { Some(-1) } else { None }
 }
 
-/// 无边框窗口对非客户区绘制/擦除/激活消息的 Win32 分发决策。
+/// 无边框窗口对非客户区绘制/擦除/激活/标题图标消息的 Win32 分发决策。
 ///
-/// 用于防止 `DefWindowProcW` 在清除 `SetWindowRgn`、框架刷新或窗口激活切换时
-/// 向无边框窗口绘制经典 GDI 标题栏、3D 边框或背景底框。
+/// 用于在保持 Windows 11 DWM 激活帧位（`WFACTIVEFRAME`）与标题/图标更新的同时，
+/// 彻底阻止 `DefWindowProcW` 在 GDI 重定向表面绘制经典 Win7 标题栏与三按钮。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum BorderlessNcAction {
     /// 直接返回指定 `LRESULT`，不调用 `DefWindowProcW`
-    /// （如 `WM_NCPAINT -> 0`、`WM_ERASEBKGND -> 1`、`WM_NCACTIVATE -> 1`）。
+    /// （如 `WM_NCPAINT -> 0`、`WM_NCUAHDRAWCAPTION -> 0`、`WM_NCUAHDRAWFRAME -> 0`、`WM_ERASEBKGND -> 1`）。
     Return(isize),
+    /// 临时摘除 `WS_CAPTION` 后透传给 `DefWindowProcW` 并立即恢复原样式
+    /// （用于 `WM_NCACTIVATE`、`WM_SETTEXT`、`WM_SETICON`）。
+    PassThroughWithoutCaption,
     /// 原样透传给 `DefWindowProcW`（带系统原生装饰窗口或其他消息）。
     PassThrough,
 }
 
-/// 根据消息类型与窗口装饰标志决定 `WM_NCPAINT` / `WM_ERASEBKGND` / `WM_NCACTIVATE` 的处理策略。
+/// 根据消息类型与窗口装饰标志决定非客户区及标题/图标消息的处理策略。
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const fn resolve_borderless_nc_action(
@@ -507,15 +595,68 @@ pub(crate) const fn resolve_borderless_nc_action(
     if decorations {
         return BorderlessNcAction::PassThrough;
     }
-    // Win32 标准常量：WM_ERASEBKGND = 0x0014, WM_NCPAINT = 0x0085, WM_NCACTIVATE = 0x0086。
-    // 在 Windows 10/11 Visual Styles + DWM 下，向 DefWindowProcW(WM_NCACTIVATE) 传入
-    // LPARAM(-1) 无法禁绘非客户区反而触发经典标题栏 GDI 绘制残留；直接返回 LRESULT(1)
-    // 既阻止非客户区绘制，又正常放行前后台焦点切换。
+    // Win32 常量：
+    // WM_SETTEXT = 0x000C, WM_ERASEBKGND = 0x0014, WM_SETICON = 0x0080,
+    // WM_NCPAINT = 0x0085, WM_NCACTIVATE = 0x0086,
+    // WM_NCUAHDRAWCAPTION = 0x00AE, WM_NCUAHDRAWFRAME = 0x00AF。
     match msg {
-        0x0085 => BorderlessNcAction::Return(0),
-        0x0014 | 0x0086 => BorderlessNcAction::Return(1),
+        0x0085 | 0x00AE | 0x00AF => BorderlessNcAction::Return(0),
+        0x0014 => BorderlessNcAction::Return(1),
+        0x000C | 0x0080 | 0x0086 => BorderlessNcAction::PassThroughWithoutCaption,
         _ => BorderlessNcAction::PassThrough,
     }
+}
+
+/// 判定非模态 `WM_SIZE` / `WM_DPICHANGED` 是否需要投递 `WM_APP_WAKE` 唤醒主循环。
+///
+/// 外部进程通过 `MoveWindow` / `SetWindowPos` / 系统贴靠跨进程发送的 `WM_SIZE` 与 `WM_DPICHANGED`
+/// 属于同步发送消息（sent message），在主循环处于 `MsgWaitForMultipleObjectsEx` 空闲休眠时会被内核直接派发给
+/// `wnd_proc` 而不一定打断等待；非模态下显式投递 `WM_APP_WAKE` 可确保主循环立即苏醒并重建交换链出帧。
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn should_post_wake_on_size_change(
+    width: u32,
+    height: u32,
+    in_modal_loop: bool,
+) -> bool {
+    width > 0 && height > 0 && !in_modal_loop
+}
+
+/// 无边框窗口对 `WM_NCCALCSIZE` 的处理决策。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum BorderlessNcCalcSizeAction {
+    /// 透传给 `DefWindowProcW`（最小化图标态或带系统原生装饰窗口）。
+    PassThrough,
+    /// 无边框零非客户区直接返回 `LRESULT(0)`（系统级真全屏或 `wparam == 0`）。
+    ReturnZero,
+    /// 无边框 `wparam != 0` 时调整最大化工作区后返回 `LRESULT(0)`。
+    AdjustAndReturnZero,
+}
+
+/// 判定无边框窗口对 `WM_NCCALCSIZE` 的处理策略。
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const fn resolve_borderless_nccalcsize_action(
+    decorations: bool,
+    is_iconic: bool,
+    is_fullscreen: bool,
+    wparam_non_zero: bool,
+) -> BorderlessNcCalcSizeAction {
+    if is_iconic {
+        return BorderlessNcCalcSizeAction::PassThrough;
+    }
+    if is_fullscreen {
+        return BorderlessNcCalcSizeAction::ReturnZero;
+    }
+    if !decorations {
+        return if wparam_non_zero {
+            BorderlessNcCalcSizeAction::AdjustAndReturnZero
+        } else {
+            BorderlessNcCalcSizeAction::ReturnZero
+        };
+    }
+    BorderlessNcCalcSizeAction::PassThrough
 }
 
 #[must_use]
@@ -596,19 +737,21 @@ mod win32 {
         SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
         SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
         SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-        WM_DROPFILES, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-        WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-        WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-        WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE,
-        WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-        WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-        WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR,
+        WINDOW_STYLE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
+        WM_DPICHANGED, WM_DROPFILES, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+        WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST,
+        WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+        WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
+        WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
+        WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+        WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR,
         WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
         WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
+    use crate::heartbeat::{MainLoopHeartbeat, MainLoopPhase};
     use crate::pacing::PresentWaitPolicy;
     use crate::resize::Extent;
     use crate::win32_window::{CursorIcon, WM_APP_WAKE};
@@ -618,6 +761,10 @@ mod win32 {
     };
 
     const INFINITE_TIMEOUT: u32 = u32::MAX;
+    /// 未公开的 Aero/Classic 非客户区标题栏绘制消息。
+    const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
+    /// 未公开的 Aero/Classic 非客户区边框绘制消息。
+    const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
 
     /// `CreateWaitableTimerExW` 高分辨率定时器标志（Windows 10 1803+）。
     const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
@@ -1121,6 +1268,8 @@ mod win32 {
         last_system_accent: std::cell::Cell<Option<[u8; 4]>>,
         is_ghost: bool,
         mouse_down_inside: std::cell::Cell<bool>,
+        nc_mouse_down_or_sizemove: std::cell::Cell<bool>,
+        pressed_mouse_mask: std::cell::Cell<usize>,
         releasing_capture: std::cell::Cell<bool>,
         inbound_drop_reg: std::cell::Cell<Option<crate::drag_bridge::InboundDropRegistration>>,
         inbound_payloads: RefCell<Vec<(crate::drag_bridge::PlatformDragPayload, bool)>>,
@@ -1225,38 +1374,75 @@ mod win32 {
 
         match msg {
             WM_NCCALCSIZE => {
-                if unsafe { IsIconic(hwnd) }.as_bool() {
-                    // 最小化图标态交回系统默认计算，避免无边框窗口把 160x28/194x32 图标框误当成客户区导致恢复首帧缩到左上角。
-                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
-                }
-                if data.fullscreen.load(Ordering::Acquire) {
-                    // 系统级真全屏铺满完整 `rcMonitor`，不裁切至 `rcWork`。
-                    return LRESULT(0);
-                }
-                if !data.decorations && wparam.0 != 0 {
-                    if unsafe { IsZoomed(hwnd) }.as_bool() {
-                        let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
-                        let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-                        let mut mi = MONITORINFO {
-                            cbSize: core::mem::size_of::<MONITORINFO>() as u32,
-                            ..Default::default()
-                        };
-                        if unsafe { GetMonitorInfoW(monitor, &mut mi) }.as_bool() {
-                            params.rgrc[0] = mi.rcWork;
-                        }
+                let is_iconic = unsafe { IsIconic(hwnd) }.as_bool();
+                let is_fullscreen = data.fullscreen.load(Ordering::Acquire);
+                match resolve_borderless_nccalcsize_action(
+                    data.decorations,
+                    is_iconic,
+                    is_fullscreen,
+                    wparam.0 != 0,
+                ) {
+                    BorderlessNcCalcSizeAction::PassThrough => {
+                        // 最小化图标态或带原生装饰窗口交回系统默认计算，
+                        // 避免无边框窗口把 160x28/194x32 图标框误当成客户区导致恢复首帧缩到左上角。
+                        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
                     }
-                    // 仅在 wparam != 0 时将非客户区边框裁切为 0，保留 WS_THICKFRAME 缩放能力；
-                    // wparam == 0 时交还 DefWindowProcW，符合 Win32 WM_NCCALCSIZE 规范。
-                    return LRESULT(0);
+                    BorderlessNcCalcSizeAction::ReturnZero => {
+                        // 系统级真全屏或无边框 wparam == 0 时统一按零非客户区返回 0。
+                        LRESULT(0)
+                    }
+                    BorderlessNcCalcSizeAction::AdjustAndReturnZero => {
+                        if unsafe { IsZoomed(hwnd) }.as_bool() {
+                            let params = unsafe { &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS) };
+                            let monitor =
+                                unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+                            let mut mi = MONITORINFO {
+                                cbSize: core::mem::size_of::<MONITORINFO>() as u32,
+                                ..Default::default()
+                            };
+                            if unsafe { GetMonitorInfoW(monitor, &mut mi) }.as_bool() {
+                                params.rgrc[0] = mi.rcWork;
+                            }
+                        }
+                        LRESULT(0)
+                    }
                 }
-                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
-            WM_NCPAINT | WM_ERASEBKGND | WM_NCACTIVATE => {
-                // 在 Windows 10/11 Visual Styles + DWM 下，向 DefWindowProcW(WM_NCACTIVATE) 传入
-                // LPARAM(-1) 无法禁绘非客户区反而触发经典标题栏 GDI 绘制残留；无边框窗口直接返回
-                // LRESULT(1) 既阻止非客户区绘制，又正常放行前后台焦点切换。
+            WM_NCPAINT | WM_ERASEBKGND | WM_NCACTIVATE | WM_SETTEXT | WM_SETICON
+            | WM_NCUAHDRAWCAPTION | WM_NCUAHDRAWFRAME => {
                 match resolve_borderless_nc_action(msg, data.decorations) {
                     BorderlessNcAction::Return(code) => LRESULT(code),
+                    BorderlessNcAction::PassThroughWithoutCaption => {
+                        if msg == WM_NCACTIVATE {
+                            if unsafe { IsIconic(hwnd) }.as_bool() {
+                                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                            }
+                            let lock_active =
+                                crate::win32_frame::win32::is_mica_active_locked(hwnd.0 as isize);
+                            let effective_wparam = if lock_active { WPARAM(1) } else { wparam };
+                            unsafe {
+                                crate::win32_frame::win32::call_def_without_caption_style(
+                                    hwnd,
+                                    msg,
+                                    effective_wparam,
+                                    LPARAM(-1),
+                                    |h, m, w, l| DefWindowProcW(h, m, w, l),
+                                )
+                            }
+                        } else {
+                            // WM_SETTEXT / WM_SETICON：临时摘除 WS_CAPTION 透传默认过程，
+                            // 保留标题与任务栏图标更新同时跳过经典标题栏 GDI 绘制。
+                            unsafe {
+                                crate::win32_frame::win32::call_def_without_caption_style(
+                                    hwnd,
+                                    msg,
+                                    wparam,
+                                    lparam,
+                                    |h, m, w, l| DefWindowProcW(h, m, w, l),
+                                )
+                            }
+                        }
+                    }
                     BorderlessNcAction::PassThrough => unsafe {
                         DefWindowProcW(hwnd, msg, wparam, lparam)
                     },
@@ -1348,6 +1534,7 @@ mod win32 {
                 LRESULT(0)
             }
             WM_NCLBUTTONDOWN => {
+                data.nc_mouse_down_or_sizemove.set(true);
                 let ht = wparam.0 as u32;
                 if !data.decorations && matches!(ht, HTMINBUTTON | HTMAXBUTTON | HTCLOSE) {
                     // 阻止无 WS_CAPTION 窗口在点击自定义按钮时绘制旧式 GDI 按钮，
@@ -1357,6 +1544,7 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_NCLBUTTONUP => {
+                data.nc_mouse_down_or_sizemove.set(false);
                 let ht = wparam.0 as u32;
                 if ht == HTCLOSE {
                     let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
@@ -1412,6 +1600,16 @@ mod win32 {
                 }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
+            WM_ENTERSIZEMOVE => {
+                data.nc_mouse_down_or_sizemove.set(true);
+                MainLoopHeartbeat::global().set_phase(MainLoopPhase::ModalLoop);
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_EXITSIZEMOVE => {
+                data.nc_mouse_down_or_sizemove.set(false);
+                MainLoopHeartbeat::global().set_phase(MainLoopPhase::EventDispatch);
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
             WM_SIZE => {
                 let size_type = wparam.0 as u32;
                 if size_type == SIZE_MINIMIZED {
@@ -1440,6 +1638,12 @@ mod win32 {
                         PlatformEvent::Resized(Extent::new(width, height)),
                     );
                     data.redraw_requested.store(true, Ordering::Release);
+                    let in_modal =
+                        MainLoopHeartbeat::global().snapshot().phase == MainLoopPhase::ModalLoop;
+                    if super::should_post_wake_on_size_change(width, height, in_modal) {
+                        let _ =
+                            unsafe { PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0)) };
+                    }
                     trigger_modal_immediate_frame(hwnd);
                 }
                 LRESULT(0)
@@ -1463,7 +1667,10 @@ mod win32 {
                 data.events
                     .borrow_mut()
                     .push(PlatformEvent::ScaleFactorChanged(scale));
+                data.redraw_requested.store(true, Ordering::Release);
                 let suggested = unsafe { &*(lparam.0 as *const RECT) };
+                let sug_w = (suggested.right - suggested.left).max(0) as u32;
+                let sug_h = (suggested.bottom - suggested.top).max(0) as u32;
                 unsafe {
                     let _ = SetWindowPos(
                         hwnd,
@@ -1474,6 +1681,12 @@ mod win32 {
                         suggested.bottom - suggested.top,
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
+                    let in_modal =
+                        MainLoopHeartbeat::global().snapshot().phase == MainLoopPhase::ModalLoop;
+                    if super::should_post_wake_on_size_change(sug_w.max(1), sug_h.max(1), in_modal)
+                    {
+                        let _ = PostMessageW(Some(hwnd), WM_APP_WAKE, WPARAM(0), LPARAM(0));
+                    }
                 }
                 LRESULT(0)
             }
@@ -1483,6 +1696,7 @@ mod win32 {
                 LRESULT(0)
             }
             WM_KILLFOCUS => {
+                data.nc_mouse_down_or_sizemove.set(false);
                 crate::win32_window::win32::destroy_win32_caret();
                 data.events.borrow_mut().push(PlatformEvent::Focused(false));
                 LRESULT(0)
@@ -1550,6 +1764,35 @@ mod win32 {
                     let _ = unsafe { TrackMouseEvent(&mut tme) };
                     data.tracking_leave.set(true);
                 }
+                let has_capture = unsafe { GetCapture() } == hwnd;
+                if has_capture || data.mouse_down_inside.get() || data.pressed_mouse_mask.get() != 0
+                {
+                    let heal = resolve_mouse_move_heal(
+                        wparam.0,
+                        has_capture,
+                        data.mouse_down_inside.get(),
+                        data.pressed_mouse_mask.get(),
+                    );
+                    data.pressed_mouse_mask.set(heal.next_pressed_mask);
+                    data.mouse_down_inside.set(heal.next_mouse_down_inside);
+                    if heal.should_release_capture {
+                        data.releasing_capture.set(true);
+                        let _ = unsafe { ReleaseCapture() };
+                        data.releasing_capture.set(false);
+                    }
+                    if heal.emit_capture_lost || !heal.released_buttons.is_empty() {
+                        let mut events = data.events.borrow_mut();
+                        if heal.emit_capture_lost {
+                            events.push(PlatformEvent::CaptureLost);
+                        }
+                        for button in heal.released_buttons {
+                            events.push(PlatformEvent::MouseInput {
+                                state: ButtonState::Released,
+                                button,
+                            });
+                        }
+                    }
+                }
                 let x = (lparam.0 & 0xFFFF) as i16 as f64;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f64;
                 push_coalesced_event(
@@ -1610,8 +1853,31 @@ mod win32 {
                 }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
+            WM_CANCELMODE => {
+                let has_capture = unsafe { GetCapture() } == hwnd;
+                let plan = resolve_cancel_mode_action(
+                    has_capture,
+                    data.mouse_down_inside.get(),
+                    data.pressed_mouse_mask.get(),
+                );
+                data.mouse_down_inside.set(false);
+                data.nc_mouse_down_or_sizemove.set(false);
+                data.pressed_mouse_mask.set(0);
+                data.tracking_leave.set(false);
+                if plan.release_capture {
+                    data.releasing_capture.set(true);
+                    let _ = unsafe { ReleaseCapture() };
+                    data.releasing_capture.set(false);
+                }
+                if plan.emit_capture_lost {
+                    data.events.borrow_mut().push(PlatformEvent::CaptureLost);
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
             WM_CAPTURECHANGED => {
                 data.mouse_down_inside.set(false);
+                data.nc_mouse_down_or_sizemove.set(false);
+                data.pressed_mouse_mask.set(0);
                 data.tracking_leave.set(false);
                 let new_capture_is_self = lparam.0 == hwnd.0 as isize;
                 if should_emit_capture_lost(data.releasing_capture.get(), new_capture_is_self) {
@@ -1622,6 +1888,8 @@ mod win32 {
             WM_LBUTTONDOWN => {
                 refresh_modifiers(data);
                 data.mouse_down_inside.set(true);
+                data.pressed_mouse_mask
+                    .set(data.pressed_mouse_mask.get() | MK_LBUTTON_MASK);
                 let _ = unsafe { SetCapture(hwnd) };
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Pressed,
@@ -1632,12 +1900,14 @@ mod win32 {
             WM_LBUTTONUP => {
                 refresh_modifiers(data);
                 data.mouse_down_inside.set(false);
+                data.pressed_mouse_mask
+                    .set(data.pressed_mouse_mask.get() & !MK_LBUTTON_MASK);
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Released,
                     button: MouseButton::Left,
                 });
                 // 仅在无其他鼠标键按住时释放捕获，避免多键拖拽提前丢失捕获。
-                const MK_OTHER_BUTTONS: usize = 0x0002 | 0x0010; // MK_RBUTTON | MK_MBUTTON
+                const MK_OTHER_BUTTONS: usize = MK_RBUTTON_MASK | MK_MBUTTON_MASK;
                 if (wparam.0 & MK_OTHER_BUTTONS) == 0 && unsafe { GetCapture() } == hwnd {
                     data.releasing_capture.set(true);
                     let _ = unsafe { ReleaseCapture() };
@@ -1647,6 +1917,8 @@ mod win32 {
             }
             WM_RBUTTONDOWN => {
                 refresh_modifiers(data);
+                data.pressed_mouse_mask
+                    .set(data.pressed_mouse_mask.get() | MK_RBUTTON_MASK);
                 let _ = unsafe { SetCapture(hwnd) };
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Pressed,
@@ -1656,11 +1928,14 @@ mod win32 {
             }
             WM_RBUTTONUP => {
                 refresh_modifiers(data);
+                data.pressed_mouse_mask
+                    .set(data.pressed_mouse_mask.get() & !MK_RBUTTON_MASK);
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Released,
                     button: MouseButton::Right,
                 });
-                if unsafe { GetCapture() } == hwnd {
+                const MK_OTHER_BUTTONS: usize = MK_LBUTTON_MASK | MK_MBUTTON_MASK;
+                if (wparam.0 & MK_OTHER_BUTTONS) == 0 && unsafe { GetCapture() } == hwnd {
                     data.releasing_capture.set(true);
                     let _ = unsafe { ReleaseCapture() };
                     data.releasing_capture.set(false);
@@ -1669,6 +1944,8 @@ mod win32 {
             }
             WM_MBUTTONDOWN => {
                 refresh_modifiers(data);
+                data.pressed_mouse_mask
+                    .set(data.pressed_mouse_mask.get() | MK_MBUTTON_MASK);
                 let _ = unsafe { SetCapture(hwnd) };
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Pressed,
@@ -1678,11 +1955,14 @@ mod win32 {
             }
             WM_MBUTTONUP => {
                 refresh_modifiers(data);
+                data.pressed_mouse_mask
+                    .set(data.pressed_mouse_mask.get() & !MK_MBUTTON_MASK);
                 data.events.borrow_mut().push(PlatformEvent::MouseInput {
                     state: ButtonState::Released,
                     button: MouseButton::Middle,
                 });
-                if unsafe { GetCapture() } == hwnd {
+                const MK_OTHER_BUTTONS: usize = MK_LBUTTON_MASK | MK_RBUTTON_MASK;
+                if (wparam.0 & MK_OTHER_BUTTONS) == 0 && unsafe { GetCapture() } == hwnd {
                     data.releasing_capture.set(true);
                     let _ = unsafe { ReleaseCapture() };
                     data.releasing_capture.set(false);
@@ -2103,6 +2383,8 @@ mod win32 {
             ),
             is_ghost: config.role == crate::floating::WindowRole::Ghost,
             mouse_down_inside: std::cell::Cell::new(false),
+            nc_mouse_down_or_sizemove: std::cell::Cell::new(false),
+            pressed_mouse_mask: std::cell::Cell::new(0),
             releasing_capture: std::cell::Cell::new(false),
             inbound_drop_reg: std::cell::Cell::new(None),
             inbound_payloads: RefCell::new(Vec::new()),
@@ -2461,6 +2743,8 @@ mod win32 {
             ),
             is_ghost: true,
             mouse_down_inside: std::cell::Cell::new(false),
+            nc_mouse_down_or_sizemove: std::cell::Cell::new(false),
+            pressed_mouse_mask: std::cell::Cell::new(0),
             releasing_capture: std::cell::Cell::new(false),
             inbound_drop_reg: std::cell::Cell::new(None),
             inbound_payloads: RefCell::new(Vec::new()),
@@ -2828,8 +3112,10 @@ mod win32 {
 
             let probe_now = Instant::now();
             if elevated_drop_fallback {
-                let any_mouse_down_inside =
-                    windows.iter().any(|e| e.user_data.mouse_down_inside.get());
+                let any_mouse_down_inside = windows.iter().any(|e| {
+                    e.user_data.mouse_down_inside.get()
+                        || e.user_data.nc_mouse_down_or_sizemove.get()
+                });
                 let gate = crate::drag_bridge::ElevatedHoverPollGate {
                     mouse_down_inside: any_mouse_down_inside,
                     internal_drag_active: app.is_internal_drag_active(),
@@ -3117,7 +3403,9 @@ mod win32 {
                 None if any_active_animating => continue,
                 None => None,
             };
+            MainLoopHeartbeat::global().set_phase(MainLoopPhase::IdleSleep);
             wait_for_events_or_deadline(high_res_timer.as_ref(), wait);
+            MainLoopHeartbeat::global().set_phase(MainLoopPhase::EventDispatch);
         }
 
         primary_hwnd_atomic.store(0, Ordering::Release);
@@ -3426,23 +3714,45 @@ mod style_tests {
 
     #[test]
     fn borderless_nc_messages_suppress_gdi_frame_paint_while_decorated_passes_through() {
+        const WM_SETTEXT_RAW: u32 = 0x000C;
         const WM_PAINT_RAW: u32 = 0x000F;
         const WM_ERASEBKGND_RAW: u32 = 0x0014;
+        const WM_SETICON_RAW: u32 = 0x0080;
         const WM_NCPAINT_RAW: u32 = 0x0085;
         const WM_NCACTIVATE_RAW: u32 = 0x0086;
+        const WM_NCUAHDRAWCAPTION_RAW: u32 = 0x00AE;
+        const WM_NCUAHDRAWFRAME_RAW: u32 = 0x00AF;
 
-        // 无边框窗口必须直接拦截 WM_NCPAINT/WM_ERASEBKGND/WM_NCACTIVATE，避免触发经典标题栏 GDI 重绘。
+        // 无边框窗口直接拦截 WM_NCPAINT / WM_NCUAH* / WM_ERASEBKGND，避免经典标题栏与边框 GDI 重绘。
         assert_eq!(
             resolve_borderless_nc_action(WM_NCPAINT_RAW, false),
+            BorderlessNcAction::Return(0)
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_NCUAHDRAWCAPTION_RAW, false),
+            BorderlessNcAction::Return(0)
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_NCUAHDRAWFRAME_RAW, false),
             BorderlessNcAction::Return(0)
         );
         assert_eq!(
             resolve_borderless_nc_action(WM_ERASEBKGND_RAW, false),
             BorderlessNcAction::Return(1)
         );
+
+        // WM_NCACTIVATE / WM_SETTEXT / WM_SETICON 必须临时摘除 WS_CAPTION 后透传 DefWindowProcW。
         assert_eq!(
             resolve_borderless_nc_action(WM_NCACTIVATE_RAW, false),
-            BorderlessNcAction::Return(1)
+            BorderlessNcAction::PassThroughWithoutCaption
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_SETTEXT_RAW, false),
+            BorderlessNcAction::PassThroughWithoutCaption
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_SETICON_RAW, false),
+            BorderlessNcAction::PassThroughWithoutCaption
         );
         assert_eq!(
             resolve_borderless_nc_action(WM_PAINT_RAW, false),
@@ -3451,9 +3761,13 @@ mod style_tests {
 
         // 原生装饰窗口保留系统默认绘制，全部消息原样透传 DefWindowProcW。
         for msg in [
+            WM_SETTEXT_RAW,
+            WM_SETICON_RAW,
             WM_NCPAINT_RAW,
             WM_ERASEBKGND_RAW,
             WM_NCACTIVATE_RAW,
+            WM_NCUAHDRAWCAPTION_RAW,
+            WM_NCUAHDRAWFRAME_RAW,
             WM_PAINT_RAW,
         ] {
             assert_eq!(
@@ -3462,12 +3776,44 @@ mod style_tests {
                 "decorated windows must pass through msg=0x{msg:04X}"
             );
         }
+
+        // WM_NCCALCSIZE：最小化与装饰窗口透传；无边框无论 wparam 是否为 0 均按零非客户区处理。
+        assert_eq!(
+            resolve_borderless_nccalcsize_action(false, true, false, false),
+            BorderlessNcCalcSizeAction::PassThrough
+        );
+        assert_eq!(
+            resolve_borderless_nccalcsize_action(false, true, true, true),
+            BorderlessNcCalcSizeAction::PassThrough
+        );
+        assert_eq!(
+            resolve_borderless_nccalcsize_action(false, false, true, true),
+            BorderlessNcCalcSizeAction::ReturnZero
+        );
+        assert_eq!(
+            resolve_borderless_nccalcsize_action(false, false, false, false),
+            BorderlessNcCalcSizeAction::ReturnZero
+        );
+        assert_eq!(
+            resolve_borderless_nccalcsize_action(false, false, false, true),
+            BorderlessNcCalcSizeAction::AdjustAndReturnZero
+        );
+        assert_eq!(
+            resolve_borderless_nccalcsize_action(true, false, false, false),
+            BorderlessNcCalcSizeAction::PassThrough
+        );
+        assert_eq!(
+            resolve_borderless_nccalcsize_action(true, false, false, true),
+            BorderlessNcCalcSizeAction::PassThrough
+        );
     }
 
     #[cfg(windows)]
     #[test]
     fn win32_nc_message_constants_match_borderless_nc_action_table() {
-        use ::windows::Win32::UI::WindowsAndMessaging::{WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT};
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            WM_ERASEBKGND, WM_NCACTIVATE, WM_NCPAINT, WM_SETICON, WM_SETTEXT,
+        };
 
         assert_eq!(
             resolve_borderless_nc_action(WM_NCPAINT, false),
@@ -3479,7 +3825,15 @@ mod style_tests {
         );
         assert_eq!(
             resolve_borderless_nc_action(WM_NCACTIVATE, false),
-            BorderlessNcAction::Return(1)
+            BorderlessNcAction::PassThroughWithoutCaption
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_SETTEXT, false),
+            BorderlessNcAction::PassThroughWithoutCaption
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_SETICON, false),
+            BorderlessNcAction::PassThroughWithoutCaption
         );
         assert_eq!(
             resolve_borderless_nc_action(WM_NCPAINT, true),
@@ -3491,6 +3845,14 @@ mod style_tests {
         );
         assert_eq!(
             resolve_borderless_nc_action(WM_NCACTIVATE, true),
+            BorderlessNcAction::PassThrough
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_SETTEXT, true),
+            BorderlessNcAction::PassThrough
+        );
+        assert_eq!(
+            resolve_borderless_nc_action(WM_SETICON, true),
             BorderlessNcAction::PassThrough
         );
     }
@@ -3526,5 +3888,85 @@ mod style_tests {
             Some(PlatformEvent::ModifiersChanged(cleared))
         );
         assert_eq!(cached, cleared);
+    }
+
+    #[test]
+    fn cancel_mode_action_releases_capture_and_emits_capture_lost_only_when_active() {
+        assert_eq!(
+            resolve_cancel_mode_action(false, false, 0),
+            CancelModePlan {
+                release_capture: false,
+                emit_capture_lost: false,
+            }
+        );
+        assert_eq!(
+            resolve_cancel_mode_action(true, false, 0),
+            CancelModePlan {
+                release_capture: true,
+                emit_capture_lost: true,
+            }
+        );
+        assert_eq!(
+            resolve_cancel_mode_action(false, true, 0),
+            CancelModePlan {
+                release_capture: false,
+                emit_capture_lost: true,
+            }
+        );
+        assert_eq!(
+            resolve_cancel_mode_action(false, false, MK_RBUTTON_MASK),
+            CancelModePlan {
+                release_capture: false,
+                emit_capture_lost: true,
+            }
+        );
+    }
+
+    #[test]
+    fn mouse_move_heal_recovers_swallowed_button_up_and_releases_capture() {
+        // 正常左键拖拽中（wParam 包含 MK_LBUTTON）：不应触发自愈。
+        let active = resolve_mouse_move_heal(MK_LBUTTON_MASK, true, true, MK_LBUTTON_MASK);
+        assert!(active.released_buttons.is_empty());
+        assert!(!active.should_release_capture);
+        assert!(!active.emit_capture_lost);
+        assert_eq!(active.next_pressed_mask, MK_LBUTTON_MASK);
+        assert!(active.next_mouse_down_inside);
+
+        // 外部截图工具/全局钩子吞掉 WM_LBUTTONUP 后，WM_MOUSEMOVE 的 wParam 为 0：
+        // 必须释放捕获、补发 CaptureLost 与 Left Released。
+        let healed = resolve_mouse_move_heal(0, true, true, MK_LBUTTON_MASK);
+        assert_eq!(
+            healed.released_buttons,
+            vec![crate::window::MouseButton::Left]
+        );
+        assert!(healed.should_release_capture);
+        assert!(healed.emit_capture_lost);
+        assert_eq!(healed.next_pressed_mask, 0);
+        assert!(!healed.next_mouse_down_inside);
+
+        // 多键按住时仅右键被吞掉释放，左键仍按住：补发 Right Released 但不释放左键捕获。
+        let partial = resolve_mouse_move_heal(
+            MK_LBUTTON_MASK,
+            true,
+            true,
+            MK_LBUTTON_MASK | MK_RBUTTON_MASK,
+        );
+        assert_eq!(
+            partial.released_buttons,
+            vec![crate::window::MouseButton::Right]
+        );
+        assert!(!partial.should_release_capture);
+        assert!(partial.emit_capture_lost);
+        assert_eq!(partial.next_pressed_mask, MK_LBUTTON_MASK);
+        assert!(partial.next_mouse_down_inside);
+    }
+
+    #[test]
+    fn non_modal_size_change_posts_wake_to_break_idle_sleep() {
+        assert!(should_post_wake_on_size_change(1920, 1032, false));
+        assert!(should_post_wake_on_size_change(960, 600, false));
+        assert!(!should_post_wake_on_size_change(0, 600, false));
+        assert!(!should_post_wake_on_size_change(960, 0, false));
+        assert!(!should_post_wake_on_size_change(1920, 1032, true));
     }
 }

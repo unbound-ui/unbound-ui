@@ -56,8 +56,8 @@ use crate::{
     emit_address_bar_text_layer, emit_address_bar_text_layer_with_runs,
     emit_address_bar_with_dropdown, emit_address_bar_with_dropdown_and_shaper,
     emit_address_bar_with_visual, emit_generic_data_table, emit_pipeline_view, emit_query_builder,
-    emit_schema_form, emit_shortcut_bar, emit_task_hud, emit_tree_row_divider, layout_form,
-    layout_tags, parse_markdown,
+    emit_schema_form, emit_shortcut_bar, emit_task_hud, emit_task_hud_overlay,
+    emit_tree_row_divider, layout_form, layout_tags, parse_markdown,
 };
 
 struct ProbeImageResolver;
@@ -3986,7 +3986,11 @@ where
                     11.5,
                 ));
             }
-            emit_task_hud(node, &desc, state, &glyphs)
+            if variant_idx % 2 == 1 {
+                emit_task_hud_overlay(node, rect, &desc, state, &glyphs)
+            } else {
+                emit_task_hud(node, &desc, state, &glyphs)
+            }
         }
         WidgetCatalogId::RichEditBox => {
             let is_composite = variant_idx % 2 == 1;
@@ -5174,6 +5178,8 @@ Paragraph with [Link](https://example.com).",
 
 pub fn _register_text_ctx_emitters() {
     let _ = crate::menu::emit_menu_with_text_ctx;
+    let _ = crate::menu::emit_menu_with_rows_and_quick_actions;
+    let _ = crate::menu::emit_menu_with_quick_actions_text_ctx;
     let _ = crate::command_palette::emit_command_row_with_text_ctx;
     let _ = crate::list_box::emit_list_box_with_text_ctx;
     let _ = crate::tree_view::emit_tree_background;

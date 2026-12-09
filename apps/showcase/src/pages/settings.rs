@@ -553,6 +553,25 @@ pub fn apply_settings_event_to_showcase(
         | SettingsEvent::FontChanged(_)
         | SettingsEvent::BrowsePictureRequested
         | SettingsEvent::BrowseSlideshowFolderRequested
+        | SettingsEvent::UpdateSettingsChanged { .. }
+        | SettingsEvent::UpdateReleaseNotesToggled(_)
+        | SettingsEvent::UpdateCheckRequested
+        | SettingsEvent::UpdateDownloadRequested
+        | SettingsEvent::UpdateCancelRequested
+        | SettingsEvent::UpdateRestartNowRequested
+        | SettingsEvent::NetworkProfileModeChanged(_)
+        | SettingsEvent::NetworkSettingsDraftChanged(_)
+        | SettingsEvent::MirrorRuleReordered { .. }
+        | SettingsEvent::MirrorRulesSortedByLatency
+        | SettingsEvent::NetworkSaveRequested
+        | SettingsEvent::NetworkDiscardDraftRequested
+        | SettingsEvent::NetworkDetectSystemProxyRequested
+        | SettingsEvent::NetworkTestConnectivityRequested
+        | SettingsEvent::NetworkProbeMirrorsRequested
+        | SettingsEvent::NetworkProbeSingleMirrorRequested(_)
+        | SettingsEvent::NetworkImportProfileRequested
+        | SettingsEvent::NetworkExportProfileRequested
+        | SettingsEvent::NetworkImportRulesFromUrlRequested(_)
         | SettingsEvent::ModuleNavigated { .. } => {}
     }
     state.bump();

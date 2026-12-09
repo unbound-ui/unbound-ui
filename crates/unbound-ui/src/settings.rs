@@ -661,6 +661,12 @@ impl SettingsCanvasView {
                     BuiltinSettingsModule::Motion => {
                         y = self.draw_motion_content(canvas, col_x, y, col_w, strings);
                     }
+                    BuiltinSettingsModule::Network => {
+                        y = self.draw_network_content(canvas, col_x, y, col_w, strings);
+                    }
+                    BuiltinSettingsModule::Updates => {
+                        y = self.draw_updates_content(canvas, col_x, y, col_w, strings);
+                    }
                 }
                 y += 12.0;
                 let reset_rect = Rect::new(col_x, y, 132.0, 30.0);
@@ -741,6 +747,7 @@ impl SettingsCanvasView {
             strings.transparency_label,
             Some("appearance.transparency"),
             self.state.appearance.transparency_enabled,
+            strings,
             CanvasAction::Emit(SettingsEvent::TransparencyChanged(
                 !self.state.appearance.transparency_enabled,
             )),
@@ -891,6 +898,7 @@ impl SettingsCanvasView {
             strings.accent_title_bar_label,
             Some("appearance.title_bar_accent"),
             self.state.appearance.show_accent_on_title_bar,
+            strings,
             CanvasAction::Emit(SettingsEvent::ShowAccentOnTitleBarChanged(
                 !self.state.appearance.show_accent_on_title_bar,
             )),
@@ -1088,6 +1096,7 @@ impl SettingsCanvasView {
                     strings.background_slideshow_shuffle_label,
                     None,
                     bg.slideshow_shuffle,
+                    strings,
                     CanvasAction::Emit(SettingsEvent::BackgroundChanged(next_shuffle)),
                 );
                 y = self.draw_fit_card(canvas, x, y, w, strings);
@@ -1496,6 +1505,7 @@ impl SettingsCanvasView {
             strings.smooth_scrolling_label,
             Some("motion.smooth_scrolling"),
             self.state.motion.smooth_scrolling,
+            strings,
             CanvasAction::Emit(SettingsEvent::MotionChanged(next_smooth)),
         );
         y
@@ -1554,6 +1564,68 @@ impl SettingsCanvasView {
     }
 
     /// 绘制带标题与自动换行分段按钮组的设置卡片。
+    #[allow(clippy::too_many_arguments)]
+    /// 绘制网络模块摘要内容（完整表单请优先使用 `ViewBuilder::settings_system`）。
+    fn draw_network_content(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        mut y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.network_profile_label,
+            Some("network.profile_mode"),
+            &[
+                (
+                    strings.network_profile_shared,
+                    self.state.network.profile_mode == unbound_app::NetworkProfileMode::Shared,
+                    CanvasAction::Emit(SettingsEvent::NetworkProfileModeChanged(
+                        unbound_app::NetworkProfileMode::Shared,
+                    )),
+                ),
+                (
+                    strings.network_profile_override,
+                    self.state.network.profile_mode == unbound_app::NetworkProfileMode::AppOverride,
+                    CanvasAction::Emit(SettingsEvent::NetworkProfileModeChanged(
+                        unbound_app::NetworkProfileMode::AppOverride,
+                    )),
+                ),
+            ],
+        );
+        y
+    }
+
+    /// 绘制更新模块摘要内容（完整 Hero 与变更日志请优先使用 `ViewBuilder::settings_system`）。
+    fn draw_updates_content(
+        &mut self,
+        canvas: &mut UiCanvas<'_>,
+        x: f32,
+        mut y: f32,
+        w: f32,
+        strings: &SettingsStrings,
+    ) -> f32 {
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.updates_title,
+            Some("updates.check"),
+            &[(
+                strings.updates_btn_check,
+                false,
+                CanvasAction::Emit(SettingsEvent::UpdateCheckRequested),
+            )],
+        );
+        y
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_option_card(
         &mut self,
@@ -1620,6 +1692,7 @@ impl SettingsCanvasView {
         title: &str,
         item_id: Option<&str>,
         on: bool,
+        strings: &SettingsStrings,
         action: CanvasAction,
     ) -> f32 {
         let card_h = 52.0;
@@ -1627,14 +1700,15 @@ impl SettingsCanvasView {
         let (border, border_w) = self.card_border_style(item_id);
         canvas.outlined(card, 4.0, Token::CARD_BG, border, border_w);
         canvas.text_elided(
-            Rect::new(x + 16.0, y + 12.0, (w - 84.0).max(0.0), 28.0),
+            Rect::new(x + 16.0, y + 12.0, (w - 128.0).max(0.0), 28.0),
             title,
             typography::font_size::BODY,
             Token::TEXT_PRIMARY,
         );
-        let sw_rect = Rect::new(x + w - 60.0, y + 10.0, 44.0, 32.0);
+        let sw_rect = Rect::new(x + w - 104.0, y + 10.0, 88.0, 32.0);
         let ctrl = self.router.control_state(sw_rect, on, false);
-        let sw_desc = SwitchDesc::on(on);
+        let sw_desc =
+            SwitchDesc::labeled("", on).with_state_labels(strings.toggle_on, strings.toggle_off);
         let node_id = self.alloc_node_id();
         canvas.emit_widget(node_id, &sw_desc, sw_rect, ctrl, &on);
         self.register_hit(sw_rect, action);

@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
-use unbound_abi::{Dim, Edges, NodeFlags, RawNodeDesc};
+use unbound_abi::{Align, Dim, Edges, Justify, NodeFlags, RawNodeDesc};
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, PointerButton, builtin_commands};
 use unbound_math::{Rect, Vec2};
@@ -621,6 +621,8 @@ pub struct WorkspaceWindowShell {
     content_snapshots: BTreeMap<SlotId, String>,
     /// 当前进程中存活的工作区窗口总数（用于自动切换 OS 原生移动与多窗软件拖拽）。
     live_window_count: usize,
+    /// 已触发视图错误边界隔离的业务页故障表：`ContentId -> 简洁错误摘要`。
+    faulted_contents: FxHashMap<ContentId, String>,
 }
 
 impl WorkspaceWindowShell {
@@ -675,6 +677,7 @@ impl WorkspaceWindowShell {
             workspace_spaces_flyout: WorkspaceSpacesFlyoutState::new(),
             content_snapshots: BTreeMap::new(),
             live_window_count: 1,
+            faulted_contents: FxHashMap::default(),
         }
     }
 
@@ -1185,6 +1188,39 @@ impl WorkspaceWindowShell {
     #[must_use]
     pub const fn stable_content_mount_key(content_id: ContentId) -> u64 {
         0x5753_434D_0000_0000u64 ^ content_id.raw().wrapping_mul(0x9E37_79B9_7F4A_7C15u64)
+    }
+
+    /// 返回指定业务页故障降级占位卡片上「Retry」按钮的稳定节点键。
+    #[must_use]
+    pub const fn content_fault_retry_key(&self, content_id: ContentId) -> u64 {
+        mix_key(
+            self.config.base_key ^ 0x4641_554C,
+            Self::stable_content_mount_key(content_id),
+        )
+    }
+
+    /// 查询指定业务页是否处于视图错误边界隔离态，若已故障则返回错误摘要。
+    #[must_use]
+    pub fn faulted_content_summary(&self, content_id: ContentId) -> Option<&str> {
+        self.faulted_contents.get(&content_id).map(String::as_str)
+    }
+
+    /// 将指定业务页标记为已故障并记录错误摘要，后续帧将直接渲染降级占位卡片。
+    pub fn mark_content_faulted(&mut self, content_id: ContentId, summary: impl Into<String>) {
+        self.faulted_contents.insert(content_id, summary.into());
+    }
+
+    /// 清除指定业务页的故障隔离状态以便重试渲染；若先前存在故障记录则返回 `true`。
+    pub fn clear_content_fault(&mut self, content_id: ContentId) -> bool {
+        self.faulted_contents.remove(&content_id).is_some()
+    }
+
+    /// 返回当前所有处于视图错误边界隔离态的业务页标识列表（按 `ContentId` 升序排列）。
+    #[must_use]
+    pub fn faulted_content_ids(&self) -> Vec<ContentId> {
+        let mut ids: Vec<ContentId> = self.faulted_contents.keys().copied().collect();
+        ids.sort_by_key(|id| id.raw());
+        ids
     }
 
     /// 派生指定标签组在壳层中的确定性组键。
@@ -2028,6 +2064,21 @@ impl WorkspaceWindowShell {
                 }
             }
             AppEvent::Click { node, .. } => {
+                // 优先处理页级错误边界占位卡片上的「Retry」按钮点击：清除故障隔离并触发重绘。
+                if !self.faulted_contents.is_empty() {
+                    let matched_content = self
+                        .faulted_contents
+                        .keys()
+                        .copied()
+                        .find(|cid| self.content_fault_retry_key(*cid) == *node);
+                    if let Some(content_id) = matched_content {
+                        self.clear_content_fault(content_id);
+                        outcome.handled = true;
+                        outcome.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+                        return outcome;
+                    }
+                }
+
                 // 优先处理 L5 色彩组「重命名与配色」气泡交互。
                 if let Some(editor) = self.color_group_editor.as_mut() {
                     let apply_key = mix_key(self.config.base_key, 0x4347_4150);
@@ -4101,23 +4152,53 @@ impl WorkspaceWindowShell {
                             .unwrap_or(self.config.default_content_inset)
                             .resolve();
                         let page_content_desc = content_desc.padding(effective_inset);
+                        let existing_fault = self.faulted_contents.get(content_id).cloned();
+                        let retry_key = self.content_fault_retry_key(*content_id);
+                        let mut newly_faulted: Option<String> = None;
                         // 关键不变量：脱离父级容器作用域，直接以 `ContentId` 派生稳定根作用域挂载，
                         // 保证同窗内跨组/分屏迁移时 `WidgetStateStore` 局部状态 100% 零重建。
                         pane_ui.container(
                             mix_key(group_key, 0x434F_4E54),
                             page_content_desc,
                             |content_ui| {
-                                content_ui.unscoped(|unscoped_ui| {
-                                    unscoped_ui.scope(mount_key, |scoped_ui| {
-                                        delegate.render_content(
-                                            *content_id,
-                                            &render_ctx,
-                                            scoped_ui,
-                                        );
+                                if let Some(summary) = existing_fault.as_deref() {
+                                    Self::render_content_fault_placeholder(
+                                        content_ui,
+                                        *content_id,
+                                        summary,
+                                        retry_key,
+                                    );
+                                } else {
+                                    content_ui.unscoped(|unscoped_ui| {
+                                        unscoped_ui.scope(mount_key, |scoped_ui| {
+                                            let boundary_key = mix_key(mount_key, 0x4552_5242);
+                                            scoped_ui.with_error_boundary(
+                                                boundary_key,
+                                                |inner_ui| {
+                                                    delegate.render_content(
+                                                        *content_id,
+                                                        &render_ctx,
+                                                        inner_ui,
+                                                    );
+                                                },
+                                                |summary, fallback_ui| {
+                                                    newly_faulted = Some(summary.to_owned());
+                                                    Self::render_content_fault_placeholder(
+                                                        fallback_ui,
+                                                        *content_id,
+                                                        summary,
+                                                        retry_key,
+                                                    );
+                                                },
+                                            );
+                                        });
                                     });
-                                });
+                                }
                             },
                         );
+                        if let Some(summary) = newly_faulted {
+                            self.faulted_contents.insert(*content_id, summary);
+                        }
                     }
                     TabSlotKind::Nested(sub_tree) => {
                         // 嵌套工作台：自动递增深度并级联传递累计 `top_inset` 避让外层标题栏。
@@ -4140,6 +4221,62 @@ impl WorkspaceWindowShell {
                     }
                 }
             }
+        });
+    }
+
+    /// 渲染页级错误边界降级占位卡片（展示错误摘要与可点击的「Retry」按钮）。
+    fn render_content_fault_placeholder(
+        ui: &mut ViewBuilder<'_>,
+        content_id: ContentId,
+        summary: &str,
+        retry_key: u64,
+    ) {
+        ui.unscoped(|root_ui| {
+            let mount_key = Self::stable_content_mount_key(content_id);
+            let host_key = mix_key(mount_key, 0x464C_5448);
+            let card_key = mix_key(mount_key, 0x464C_5443);
+            let title_key = mix_key(mount_key, 0x464C_5454);
+            let body_key = mix_key(mount_key, 0x464C_5442);
+
+            let host_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .height(Dim::percent(100.0))
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .padding(Edges::all(24.0));
+
+            let card_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(420.0))
+                .padding(Edges::all(20.0))
+                .gap(12.0)
+                .radius(8.0)
+                .fill(u32::from(Token::SURFACE_RAISED.raw()))
+                .border(u32::from(Token::OUTLINE.raw()), 1.0);
+
+            let display_summary = if summary.trim().is_empty() {
+                "An unexpected view error occurred in this tab."
+            } else {
+                summary
+            };
+
+            root_ui.container(host_key, host_desc, |host_ui| {
+                host_ui.container(card_key, card_desc, |card_ui| {
+                    let mut title_style = unbound_text::TextStyle::sized(15.0);
+                    title_style.weight = 600;
+                    card_ui.text(title_key, "View Error", title_style);
+                    card_ui.text(
+                        body_key,
+                        display_summary,
+                        unbound_text::TextStyle::sized(12.0),
+                    );
+                    card_ui.button(
+                        retry_key,
+                        ButtonDesc::new(Rect::new(0.0, 0.0, 88.0, 30.0), "Retry"),
+                    );
+                });
+            });
         });
     }
 
@@ -6478,5 +6615,157 @@ mod tests {
             WorkspaceShellConfig::default().default_content_inset,
             TabContentInset::Standard
         );
+    }
+
+    #[test]
+    fn workspace_shell_isolates_panicking_tab_and_recovers_on_retry_click() {
+        use crate::{AppRuntime, Application, EventOutcome};
+
+        struct FaultingDelegate {
+            panic_on_cid: Option<ContentId>,
+            rendered_healthy: Vec<ContentId>,
+        }
+
+        impl WorkspaceDelegate for FaultingDelegate {
+            fn tab_meta(&self, content_id: ContentId) -> WorkspaceTabMeta {
+                WorkspaceTabMeta::new(format!("Page {}", content_id.raw()))
+            }
+
+            fn render_content(
+                &mut self,
+                content_id: ContentId,
+                _ctx: &WorkspaceContentRenderContext,
+                ui: &mut ViewBuilder<'_>,
+            ) {
+                if self.panic_on_cid == Some(content_id) {
+                    ui.container(
+                        0xFA01_0001,
+                        RawNodeDesc::container()
+                            .size(120.0, 80.0)
+                            .flags(NodeFlags::CLIP),
+                        |_| {
+                            panic!("tab content exploded");
+                        },
+                    );
+                } else {
+                    self.rendered_healthy.push(content_id);
+                    ui.container(
+                        0xFA01_0002,
+                        RawNodeDesc::container()
+                            .size(200.0, 100.0)
+                            .fill(u32::from(Token::PRIMARY.raw())),
+                        |_| {},
+                    );
+                }
+            }
+        }
+
+        struct ShellHostApp {
+            shell: WorkspaceWindowShell,
+            delegate: FaultingDelegate,
+        }
+
+        impl Application for ShellHostApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                let out = self.shell.handle_event(&event, ctx, &mut self.delegate);
+                EventOutcome::new(out.dirty)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                self.shell.render(ui, &mut self.delegate);
+            }
+        }
+
+        let bad_cid = ContentId::new(101);
+        let good_cid = ContentId::new(102);
+        let mut ws = Workspace::new(
+            WorkspaceWindowId::new(1),
+            true,
+            bad_cid,
+            WorkspacePolicy::default(),
+        );
+        let gid = ws.focused_group_id();
+        let _ = ws
+            .split_group(gid, unbound_workspace::SplitDirection::Right, good_cid)
+            .expect("split healthy sibling pane");
+
+        let shell = WorkspaceWindowShell::new(ws, WorkspaceShellConfig::default());
+        let retry_key = shell.content_fault_retry_key(bad_cid);
+
+        let mut rt = AppRuntime::new(
+            ShellHostApp {
+                shell,
+                delegate: FaultingDelegate {
+                    panic_on_cid: Some(bad_cid),
+                    rendered_healthy: Vec::new(),
+                },
+            },
+            Vec2::new(1280.0, 800.0),
+        );
+
+        // 第 1 帧：bad_cid 触发 Panic 被隔离，good_cid 兄弟分屏正常渲染。
+        let _ = rt.frame(0.016);
+        assert_eq!(
+            rt.app().shell.faulted_content_summary(bad_cid),
+            Some("tab content exploded")
+        );
+        assert_eq!(rt.app().shell.faulted_content_ids(), vec![bad_cid]);
+        assert!(rt.app().delegate.rendered_healthy.contains(&good_cid));
+        assert!(!rt.app().delegate.rendered_healthy.contains(&bad_cid));
+
+        // 解除故障源，但未点击重试前仍保持降级占位态，不再调用业务 render_content。
+        rt.application_mut().delegate.panic_on_cid = None;
+        rt.application_mut().delegate.rendered_healthy.clear();
+        rt.invalidate();
+        let _ = rt.frame(0.016);
+        assert_eq!(
+            rt.app().shell.faulted_content_summary(bad_cid),
+            Some("tab content exploded")
+        );
+        assert!(!rt.app().delegate.rendered_healthy.contains(&bad_cid));
+        assert!(rt.app().delegate.rendered_healthy.contains(&good_cid));
+
+        // 点击「Retry」按钮后清除故障态，下一帧恢复正常渲染。
+        let _ = rt.dispatch(AppEvent::Click {
+            node: retry_key,
+            pos: Vec2::new(100.0, 100.0),
+            count: 1,
+        });
+        assert_eq!(rt.app().shell.faulted_content_summary(bad_cid), None);
+        assert!(rt.app().shell.faulted_content_ids().is_empty());
+
+        let _ = rt.frame(0.016);
+        assert!(rt.app().delegate.rendered_healthy.contains(&bad_cid));
+        assert!(rt.app().delegate.rendered_healthy.contains(&good_cid));
+    }
+
+    #[test]
+    fn workspace_shell_fault_state_management_apis_are_deterministic() {
+        let (mut shell, _, _) = make_shell_with_tabs(2);
+        let c1 = ContentId::new(101);
+        let c2 = ContentId::new(102);
+
+        assert_eq!(shell.faulted_content_summary(c1), None);
+        assert!(shell.faulted_content_ids().is_empty());
+        assert!(!shell.clear_content_fault(c1));
+
+        shell.mark_content_faulted(c2, "second pane failed");
+        shell.mark_content_faulted(c1, "first pane failed");
+        assert_eq!(shell.faulted_content_summary(c1), Some("first pane failed"));
+        assert_eq!(
+            shell.faulted_content_summary(c2),
+            Some("second pane failed")
+        );
+        assert_eq!(shell.faulted_content_ids(), vec![c1, c2]);
+
+        assert!(shell.clear_content_fault(c1));
+        assert!(!shell.clear_content_fault(c1));
+        assert_eq!(shell.faulted_content_ids(), vec![c2]);
     }
 }

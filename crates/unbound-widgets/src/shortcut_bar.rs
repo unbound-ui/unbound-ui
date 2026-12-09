@@ -13,7 +13,7 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{
     CommandId, CommandRegistry, CursorKind, EffectiveBinding, HitRegion, KeyDisplayDialect,
-    KeyName, KeymapOverrides, ShortcutDisplaySpec, PORTAL_LAYER,
+    KeyName, KeymapOverrides, PORTAL_LAYER, ShortcutDisplaySpec,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -21,12 +21,12 @@ use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, WidgetInputEvent};
 use crate::kbd::{KbdSize, KbdVariant};
-use crate::overlay::{place_anchored_popup_detailed, Placement};
+use crate::overlay::{Placement, place_anchored_popup_detailed};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, outlined, surface};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
 use crate::IconDrawCommand;
-use crate::shortcut_hint::{emit_shortcut_hint, ShortcutHintDesc, ShortcutHintLayout};
+use crate::shortcut_hint::{ShortcutHintDesc, ShortcutHintLayout, emit_shortcut_hint};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, OverlaySurface, PointerPhase, WidgetOutput};
 
@@ -1029,11 +1029,7 @@ fn display_width_units(text: &str) -> f32 {
                     | 0x20000..=0x2FFFD
                     | 0x30000..=0x3FFFD
             );
-            if is_wide {
-                2.0
-            } else {
-                1.0
-            }
+            if is_wide { 2.0 } else { 1.0 }
         })
         .sum()
 }
@@ -1712,10 +1708,12 @@ mod tests {
             &overrides,
             None,
         );
-        assert!(global_only
-            .entries
-            .iter()
-            .all(|e| e.action_id != "cmd.viewport"));
+        assert!(
+            global_only
+                .entries
+                .iter()
+                .all(|e| e.action_id != "cmd.viewport")
+        );
     }
 
     #[test]
@@ -1738,10 +1736,12 @@ mod tests {
         let l_wide = wide.compute_layout(None);
         assert_eq!(l_wide.stage, ShortcutBarStage::Full);
         assert_eq!(l_wide.visible_items.len(), 3);
-        assert!(l_wide
-            .visible_items
-            .iter()
-            .all(|v| v.mode == ShortcutItemMode::Full));
+        assert!(
+            l_wide
+                .visible_items
+                .iter()
+                .all(|v| v.mode == ShortcutItemMode::Full)
+        );
 
         // 2. Squeezed 阶段（从右向左逐项切换短标签）
         let full_w = wide.measure_full_width(None);
@@ -1867,6 +1867,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: ov_rect.center(),
                 click_count: 1,
+                shift: false,
             },
             None,
         ));
@@ -1896,6 +1897,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: first_item.item_rect.center(),
                 click_count: 1,
+                shift: false,
             },
             None,
         ));

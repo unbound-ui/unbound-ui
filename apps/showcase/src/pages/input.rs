@@ -1076,6 +1076,7 @@ pub fn shortcut_manager(ctx: &mut DemoCtx<'_, '_>) {
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
     let desc = unbound_widgets::ShortcutManagerDesc::new(mgr_rect);
     let mgr_out = unbound_widgets::emit_shortcut_manager(

@@ -794,11 +794,12 @@ use unbound_world::{NodeId, UiWorld};
 pub use address_bar::{
     ADDRESS_BAR_FONT_SIZE, ADDRESS_BAR_HEIGHT, AddressBarChromeStyle, AddressBarDesc,
     AddressBarDropdownLayout, AddressBarDropdownMode, AddressBarEvent, AddressBarHitKind,
-    AddressBarLayout, AddressBarState, AddressBarTextVisual, BreadcrumbDropdownAnchor,
-    BreadcrumbDropdownItem, BreadcrumbDropdownLayout, DropdownRowContentLayout, PathSegment,
-    SearchIconPlacement, SegmentLayout, address_bar_breadcrumb_dropdown_overlay_key,
-    address_bar_dropdown_overlay_key, address_bar_owns_node, address_bar_sub_node,
-    compute_dropdown_row_content_layout, compute_layout, compute_text_edit_visual,
+    AddressBarKeyOutcome, AddressBarLayout, AddressBarState, AddressBarTextVisual,
+    BreadcrumbDropdownAnchor, BreadcrumbDropdownItem, BreadcrumbDropdownLayout,
+    DropdownRowContentLayout, PathSegment, SearchIconPlacement, SegmentLayout,
+    address_bar_breadcrumb_dropdown_overlay_key, address_bar_dropdown_overlay_key,
+    address_bar_owns_node, address_bar_sub_node, compute_dropdown_row_content_layout,
+    compute_layout, compute_text_edit_visual, compute_text_edit_visual_with_blink,
     emit_address_bar, emit_address_bar_chrome, emit_address_bar_chrome_with_shaper,
     emit_address_bar_dropdown_text_layer, emit_address_bar_dropdown_text_overlay,
     emit_address_bar_dropdown_text_overlay_runs, emit_address_bar_text_layer,
@@ -1027,8 +1028,9 @@ pub use schema_form::{
     DEFAULT_LABEL_MAX_RATIO, DEFAULT_LABEL_MAX_WIDTH, DEFAULT_LABEL_MIN_WIDTH,
     DEFAULT_TRAILING_ACTION_WIDTH, FieldInheritanceState, LABEL_CONTROL_GAP, LABEL_FONT_SIZE,
     SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc, SchemaFormEvent, SchemaFormRowLayout,
-    SchemaFormState, SchemaLabelColumnConfig, SchemaValue, TRAILING_ACTION_GAP, emit_schema_form,
-    estimate_label_text_width, schema_form_trailing_action_node,
+    SchemaFormState, SchemaInheritanceLabels, SchemaLabelColumnConfig, SchemaValue,
+    TRAILING_ACTION_GAP, emit_schema_form, estimate_label_text_width,
+    schema_form_trailing_action_node,
 };
 pub use shortcut_bar::{
     BindingOrigin, KeybindingManagerState, ShortcutBarDesc, ShortcutEntry, emit_shortcut_bar,
@@ -1040,7 +1042,13 @@ pub use shortcut_manager::{
     shortcut_manager_device_btn_node, shortcut_manager_reset_all_node, shortcut_manager_row_node,
     shortcut_manager_row_reset_node, shortcut_manager_search_node,
 };
-pub use task_hud::{TaskActivityItem, TaskHudDesc, TaskHudState, TaskStatus, emit_task_hud};
+pub use task_hud::{
+    TaskActivityItem, TaskDedupPolicy, TaskHudDesc, TaskHudDirtyHint, TaskHudEvent, TaskHudMetrics,
+    TaskHudPlacement, TaskHudState, TaskId, TaskProgress, TaskStatus, TaskTransferStats,
+    UpsertOutcome, decode_task_hud_hit, emit_task_hud, emit_task_hud_overlay, task_hud_cancel_key,
+    task_hud_clear_key, task_hud_dismiss_key, task_hud_open_key, task_hud_retry_key,
+    task_hud_toggle_key,
+};
 pub use virtual_grid::{
     GridColumnSizing, VirtualGridDesc, VirtualGridState, VirtualGridWindow, emit_virtual_grid,
     emit_virtual_grid_scoped, virtual_grid_cell_node,
@@ -1086,7 +1094,11 @@ pub use code_block::{
     highlight_line_for_language, highlight_line_to_text_spans,
 };
 pub use code_editor::{
-    CodeEditorDesc, CodeEditorState, emit_code_editor, emit_code_editor_colored,
+    CODE_EDITOR_DEFAULT_FONT_SIZE, CODE_EDITOR_MAX_UNDO_SNAPSHOTS,
+    CODE_EDITOR_MAX_UNDO_TOTAL_BYTES, CodeEditorDesc, CodeEditorState, CodeHighlightProvider,
+    CodeHighlightSpan, CodeHighlighter, char_display_cols, emit_code_editor,
+    emit_code_editor_colored, gutter_width_for_lines, line_visual_cols_up_to,
+    monospace_col_advance, render_code_editor_with_blink, render_code_editor_with_colored_glyphs,
 };
 pub use collapsible::{CollapsibleDesc, CollapsibleState, emit_collapsible};
 pub use color_picker::{
@@ -1110,8 +1122,8 @@ pub use containers::{
 };
 pub use context_menu::{
     ContextClose, ContextKey, ContextMenuDismissReason, ContextMenuService, ContextMenuState,
-    MenuComposer, MenuContribution, MenuContributor, MenuInteraction, MenuSection, SessionToken,
-    compose_contributions,
+    MenuComposer, MenuContribution, MenuContributor, MenuDirectionLock, MenuHorizontalDirection,
+    MenuInteraction, MenuSection, MenuVerticalDirection, SessionToken, compose_contributions,
 };
 pub use curve_editor::{
     CurveEditorDesc, CurveEditorState, CurveHandle, GradientEditorState, GradientStop,
@@ -1193,12 +1205,15 @@ pub use marquee::{
 pub use masonry::{AspectRatioBoxDesc, MasonryDesc, MasonryItem, emit_masonry};
 pub use menu::{
     CONTEXT_MENU_ITEM_HEIGHT, MENU_ACRYLIC_SURFACE_OPACITY, MENU_BACKDROP_BLUR, MENU_ICON_SIZE,
-    MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_RADIUS, MENU_SEPARATOR_HEIGHT,
-    MenuDesc, MenuItem, MenuItemId, MenuItemRenderRow, MenuState, MenuWidget, SegmentOption,
-    emit_menu, emit_menu_with_rows, find_menu_item_by_id, find_menu_item_by_path,
-    find_menu_item_path_by_id, measure_menu_width, menu_item_node, place_submenu_rect,
-    sanitize_menu_separators, set_menu_item_checked_by_id, set_menu_item_segment_by_id,
-    submenu_panel_node,
+    MENU_ITEM_HEIGHT, MENU_ITEM_RADIUS, MENU_PANEL_PADDING, MENU_QUICK_ACTION_ICON_SIZE,
+    MENU_QUICK_ACTION_LABEL_SIZE, MENU_QUICK_ACTION_MIN_WIDTH, MENU_QUICK_BAR_HEIGHT, MENU_RADIUS,
+    MENU_SEPARATOR_HEIGHT, MenuDesc, MenuItem, MenuItemId, MenuItemRenderRow, MenuQuickAction,
+    MenuQuickActionRender, MenuState, MenuWidget, SegmentOption, emit_menu,
+    emit_menu_with_quick_actions_text_ctx, emit_menu_with_rows,
+    emit_menu_with_rows_and_quick_actions, find_menu_item_by_id, find_menu_item_by_path,
+    find_menu_item_path_by_id, measure_menu_width, menu_item_node, menu_quick_action_node,
+    place_submenu_rect, sanitize_menu_separators, set_menu_item_checked_by_id,
+    set_menu_item_segment_by_id, submenu_panel_node,
 };
 pub use menubar::{
     MenuBarDesc, MenuBarItem, MenuBarKey, MenuBarState, MenuBarTokens, emit_menubar,
@@ -1350,6 +1365,7 @@ pub use tabs::{
 pub use tag_input::{
     TAG_CLOSE, TAG_GAP, TAG_HEIGHT, TAG_INSET, TAG_PADDING, TAG_RADIUS, TagInputDesc,
     TagInputOutcome, TagInputState, TagKey, TagLayout, emit_tag_input, layout_tags,
+    render_tag_input_with_blink,
 };
 pub use terminal_view::{
     ConsoleBuffer, ConsoleFilter, ConsoleLine, LogLevel, LogStream, TERMINAL_LINE_HEIGHT,
@@ -1361,8 +1377,8 @@ pub use text_area::{
     emit_text_area, logical_lines,
 };
 pub use text_input::{
-    TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, TextInputVisual,
-    TextInputWidget, emit_text_input, reduce_text_input,
+    DEFAULT_CARET_BLINK_MS, TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome,
+    TextInputVisual, TextInputWidget, caret_blink_visible, emit_text_input, reduce_text_input,
 };
 pub use time_picker::{TimePickerDesc, TimePickerState, TimeValue, emit_time_picker};
 pub use timeline::{TimelineDesc, TimelineItem, emit_timeline};
@@ -1810,6 +1826,12 @@ impl OverlaySurface {
             clip_to_bounds: true,
             ..Self::default()
         }
+    }
+
+    /// 创建窗口级常驻非模态浮层表面（落入 [`ZBand::WindowOverlay`]，高于流层、低于弹层/模态）。
+    #[must_use]
+    pub fn window_overlay(key: u64, bounds: Rect) -> Self {
+        Self::new(key, crate::overlay::OverlayKind::WindowOverlay, bounds)
     }
 
     /// 创建菜单类浮层表面（落入 [`ZBand::Popup`]）。
@@ -3105,6 +3127,7 @@ impl SceneCollector {
             }
         }
         let z = match kind {
+            crate::overlay::OverlayKind::WindowOverlay => unbound_abi::ZBand::WINDOW_OVERLAY_BASE,
             crate::overlay::OverlayKind::Menu | crate::overlay::OverlayKind::Popover
                 if nested_level > 0 =>
             {

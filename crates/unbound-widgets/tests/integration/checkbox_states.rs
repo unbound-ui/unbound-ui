@@ -224,6 +224,7 @@ fn disabled_checkbox_reduce_ignores_pointer_down() {
     let event = WidgetInputEvent::PointerDown {
         pos: Vec2::new(10.0, 10.0),
         click_count: 1,
+        shift: false,
     };
     for initial in [
         CheckState::Unchecked,

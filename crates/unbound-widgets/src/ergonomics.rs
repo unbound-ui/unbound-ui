@@ -11,7 +11,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 
 use crate::address_bar::{
-    AddressBarDesc, AddressBarState, AddressBarTextVisual, compute_text_edit_visual,
+    AddressBarDesc, AddressBarState, AddressBarTextVisual, compute_text_edit_visual_with_blink,
     emit_address_bar_with_dropdown,
 };
 use crate::alert::{AlertDesc, Severity, emit_alert};
@@ -21,7 +21,11 @@ use crate::button::{ButtonDesc, ButtonSize, ButtonVariant, emit_button};
 use crate::callout::{CalloutDesc, CalloutState, emit_callout_with_glyphs};
 use crate::catalog::{CatalogParams, emit_widget_with_shaper};
 use crate::checkbox::{CheckState, CheckboxDesc, CheckboxTokens, emit_checkbox};
-use crate::code_editor::{CodeEditorDesc, CodeEditorState, emit_code_editor_colored};
+use crate::code_editor::{
+    CODE_EDITOR_PADDING_Y, CODE_EDITOR_TAB_WIDTH, CODE_EDITOR_TEXT_GAP_X, CodeEditorDesc,
+    CodeEditorState, char_display_cols, effective_gutter_width, effective_line_height,
+    monospace_col_advance, render_code_editor_with_line_lookup, visible_line_range,
+};
 use crate::containers::{CardDesc, CardTokens, emit_card};
 use crate::data_grid::{DataGridDesc, DataGridState, emit_data_grid};
 use crate::descriptions::{
@@ -125,14 +129,16 @@ pub struct TextCtx<'a> {
     /// 再将产出的 [`GlyphQuad`] 矩形除以 `raster_scale` 还原回逻辑坐标系，
     /// 使 GPU 顶点着色器乘回 `scale` 后严格实现「1 图集纹素 = 1 物理屏幕像素」。
     pub raster_scale: f32,
+    /// 当前帧聚焦输入控件的光标闪烁相位是否可见（`true` 表示常亮或处于亮半周期）。
+    pub caret_blink_visible: bool,
 }
 
 impl TextCtx<'_> {
-    /// 返回钳制在安全正数区间 `[0.5, 4.0]` 内的物理光栅化缩放因子。
+    /// 返回钳制在安全正数区间 `[0.5, 6.0]` 内的物理光栅化缩放因子（支持高 DPI 叠加 300% UI 缩放）。
     #[must_use]
     pub fn effective_raster_scale(&self) -> f32 {
         if self.raster_scale.is_finite() && self.raster_scale > 0.0 {
-            self.raster_scale.clamp(0.5, 4.0)
+            self.raster_scale.clamp(0.5, 6.0)
         } else {
             1.0
         }
@@ -506,12 +512,14 @@ impl TextCtx<'_> {
 /// 在冒泡到应用程序前提供给 [`UiWidget::reduce`] 的高层输入事件。
 #[derive(Clone, Debug, PartialEq)]
 pub enum WidgetInputEvent {
-    /// 指针按键在屏幕坐标 `pos` 按下（附带 `click_count`）。
+    /// 指针按键在屏幕坐标 `pos` 按下（附带 `click_count` 与 `shift` 修饰键状态）。
     PointerDown {
         /// 屏幕空间指针位置。
         pos: Vec2,
         /// 连击次数（`1`、`2`、`3`）。
         click_count: u8,
+        /// 按下时是否按住 Shift 键（用于选区扩展）。
+        shift: bool,
     },
     /// 指针移动至屏幕坐标 `pos`（悬停追踪，未按下按键）。
     PointerMove {
@@ -645,10 +653,10 @@ impl CheckboxDesc {
 }
 
 impl SwitchDesc {
-    /// 创建 `on` 状态的无 Rect 开关。
+    /// 创建 `on` 状态的无 Rect 开关（默认无可见文本标签，避免占位字样挤压设置行）。
     #[must_use]
     pub fn on(on: bool) -> Self {
-        Self::new(Rect::ZERO, "Switch").with_on(on)
+        Self::new(Rect::ZERO, "").with_on(on)
     }
 
     /// 创建带标签与 `on` 状态的无 Rect 开关。
@@ -845,8 +853,13 @@ impl UiWidget for ButtonDesc {
 
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let measured = text_ctx.measure_line(&self.label, self.font_size, 400);
-        // WinUI `ButtonPadding = 11,5,11,6`：标准按钮的文本区两侧各让出 11px。
-        let pad_x = if self.left_align {
+        // WinUI `ButtonPadding = 11,5,11,6`：标准按钮的文本区两侧各让出 11px；
+        // 纯图标按钮（无文案且无下拉箭头）采用 16px 紧凑水平内边距以支持 32–38px 方正热区。
+        let pure_icon =
+            self.variant == ButtonVariant::Icon && self.label.is_empty() && !self.dropdown_chevron;
+        let pad_x = if pure_icon {
+            16.0
+        } else if self.left_align {
             20.0
         } else if self.size == ButtonSize::Sm {
             18.0
@@ -861,11 +874,12 @@ impl UiWidget for ButtonDesc {
             56.0
         };
         let has_widget_icon = self.effective_widget_icon() != crate::shell::WidgetIcon::None;
+        let icon_size = self.effective_icon_size();
         let icon_extra = if has_widget_icon {
             if self.label.is_empty() {
-                crate::button::BUTTON_SHELL_ICON_SIZE
+                icon_size
             } else {
-                crate::button::BUTTON_SHELL_ICON_SIZE + crate::button::BUTTON_CONTENT_GAP
+                icon_size + crate::button::BUTTON_CONTENT_GAP
             }
         } else {
             0.0
@@ -903,7 +917,7 @@ impl UiWidget for ButtonDesc {
         let icon_extra = if desc.loading {
             crate::button::BUTTON_LOADING_SIZE + crate::button::BUTTON_CONTENT_GAP
         } else if has_widget_icon {
-            crate::button::BUTTON_SHELL_ICON_SIZE + crate::button::BUTTON_CONTENT_GAP
+            desc.effective_icon_size() + crate::button::BUTTON_CONTENT_GAP
         } else {
             0.0
         };
@@ -1315,6 +1329,31 @@ impl UiWidget for SliderDesc {
     }
 }
 
+/// 根据指针横坐标估算单行文本输入框内的最近 UTF-8 字符边界字节偏移。
+fn text_input_pointer_byte_offset(
+    desc: &TextInputDesc,
+    state: &TextEditState,
+    rect: Rect,
+    pos: Vec2,
+) -> usize {
+    let pad_x = text_input_horizontal_padding(rect.width());
+    let approx_char_w = (desc.font_size * 0.56).max(6.0);
+    let inner_w = (rect.width() - pad_x * 2.0).max(0.0);
+    let approx_text_w = state.text().chars().count() as f32 * approx_char_w;
+    let text_start_x = match desc.text_align {
+        AlignX::Left => rect.origin.x + pad_x,
+        AlignX::Center => rect.origin.x + pad_x + ((inner_w - approx_text_w) * 0.5).max(0.0),
+        AlignX::Right => rect.origin.x + pad_x + (inner_w - approx_text_w).max(0.0),
+    };
+    let rel_x = (pos.x - text_start_x + state.scroll_x()).max(0.0);
+    let target_chars = (rel_x / approx_char_w).round() as usize;
+    state
+        .text()
+        .char_indices()
+        .nth(target_chars)
+        .map_or_else(|| state.text().len(), |(idx, _)| idx)
+}
+
 impl UiWidget for TextInputDesc {
     type State = TextEditState;
 
@@ -1365,8 +1404,10 @@ impl UiWidget for TextInputDesc {
         }
         match event {
             // 按下输入框时：若命中可清除输入框右侧清除按钮则清空内容；
-            // 否则按点击位置估算字符索引定位光标，并吞掉事件防止触发标题栏拖拽。
-            WidgetInputEvent::PointerDown { pos, click_count } => {
+            // 否则按点击位置估算字符索引，支持单击定位、双击选词、三击全选，并吞掉事件防止触发标题栏拖拽。
+            WidgetInputEvent::PointerDown {
+                pos, click_count, ..
+            } => {
                 let mut desc = self.clone();
                 desc.rect = rect;
                 if self.clearable
@@ -1378,30 +1419,28 @@ impl UiWidget for TextInputDesc {
                     let outcome = reduce_text_input(&desc, state, &TextInputEvent::Backspace);
                     return outcome.changed;
                 }
-                if *click_count >= 2 {
-                    state.select_all();
+                let offset = text_input_pointer_byte_offset(&desc, state, rect, *pos);
+                if *click_count >= 3 {
+                    let _ = reduce_text_input(&desc, state, &TextInputEvent::TripleClick);
+                } else if *click_count == 2 {
+                    let _ =
+                        reduce_text_input(&desc, state, &TextInputEvent::DoubleClick { offset });
                 } else {
-                    let pad_x = text_input_horizontal_padding(rect.width());
-                    let approx_char_w = (self.font_size * 0.56).max(6.0);
-                    let inner_w = (rect.width() - pad_x * 2.0).max(0.0);
-                    let approx_text_w = state.text().chars().count() as f32 * approx_char_w;
-                    let text_start_x = match self.text_align {
-                        AlignX::Left => rect.origin.x + pad_x,
-                        AlignX::Center => {
-                            rect.origin.x + pad_x + ((inner_w - approx_text_w) * 0.5).max(0.0)
-                        }
-                        AlignX::Right => rect.origin.x + pad_x + (inner_w - approx_text_w).max(0.0),
-                    };
-                    let rel_x = (pos.x - text_start_x).max(0.0);
-                    let target_chars = (rel_x / approx_char_w).round() as usize;
-                    let byte_idx = state
-                        .text()
-                        .char_indices()
-                        .nth(target_chars)
-                        .map_or_else(|| state.text().len(), |(idx, _)| idx);
-                    state.set_cursor(byte_idx, false);
+                    let _ =
+                        reduce_text_input(&desc, state, &TextInputEvent::PointerDown { offset });
                 }
                 true
+            }
+            WidgetInputEvent::PointerDrag { pos } => {
+                let mut desc = self.clone();
+                desc.rect = rect;
+                let offset = text_input_pointer_byte_offset(&desc, state, rect, *pos);
+                reduce_text_input(&desc, state, &TextInputEvent::PointerDrag { offset }).changed
+            }
+            WidgetInputEvent::PointerUp { .. } => {
+                let mut desc = self.clone();
+                desc.rect = rect;
+                reduce_text_input(&desc, state, &TextInputEvent::PointerUp).changed
             }
             WidgetInputEvent::TextInput(text) => {
                 let outcome = reduce_text_input(self, state, &TextInputEvent::Insert(text.clone()));
@@ -1539,15 +1578,20 @@ impl UiWidget for TextInputDesc {
             AlignX::Center => text_r.origin.x + text_r.width() * 0.5,
             AlignX::Right => text_r.max().x,
         };
-        let caret_x = if state.text().is_empty() {
-            empty_caret_x
-        } else if state.cursor() == 0 {
-            glyphs
-                .first()
-                .map_or(empty_caret_x, |g| g.rect.origin.x.max(text_r.origin.x))
-        } else {
-            let cursor_byte = state.cursor().min(state.text().len());
-            let char_idx = state.text()[..cursor_byte].chars().count();
+        let x_at_byte = |byte_offset: usize| -> f32 {
+            if state.text().is_empty() {
+                return empty_caret_x;
+            }
+            if byte_offset == 0 {
+                return glyphs
+                    .first()
+                    .map_or(empty_caret_x, |g| g.rect.origin.x.max(text_r.origin.x));
+            }
+            let mut clamped = byte_offset.min(state.text().len());
+            while clamped > 0 && !state.text().is_char_boundary(clamped) {
+                clamped -= 1;
+            }
+            let char_idx = state.text()[..clamped].chars().count();
             if char_idx == 0 {
                 glyphs
                     .first()
@@ -1560,14 +1604,27 @@ impl UiWidget for TextInputDesc {
                     .map_or(empty_caret_x, |g| g.rect.max().x.max(text_r.origin.x))
             }
         };
+        let caret_x = x_at_byte(state.cursor());
+        let caret_y = rect.origin.y + 6.0;
+        let caret_h = (rect.height() - 12.0).max(1.0);
+        let selection = if state.text().is_empty() {
+            None
+        } else {
+            state.selection().and_then(|(start, end)| {
+                let x0 = x_at_byte(start).clamp(text_r.origin.x, text_r.max().x);
+                let x1 = x_at_byte(end).clamp(text_r.origin.x, text_r.max().x);
+                let w = (x1 - x0).max(0.0);
+                (w > 0.5).then_some(Rect::new(x0, caret_y, w, caret_h))
+            })
+        };
         let visual = TextInputVisual {
-            caret: Rect::new(
-                caret_x,
-                rect.origin.y + 6.0,
-                1.5,
-                (rect.height() - 12.0).max(1.0),
-            ),
-            caret_visible: control.focused && !self.disabled,
+            caret: Rect::new(caret_x, caret_y, 1.5, caret_h),
+            selection,
+            caret_visible: control.focused
+                && !self.disabled
+                && !self.read_only
+                && state.selection().is_none()
+                && (state.preedit().is_some() || text_ctx.caret_blink_visible),
             ..TextInputVisual::default()
         };
         emit_text_input(node, &desc, control, state, &visual, &mut glyphs)
@@ -2097,15 +2154,505 @@ impl UiWidget for DataGridDesc {
     }
 }
 
+fn push_code_editor_token_quads(
+    buckets: &mut Vec<(unbound_theme::Token, Vec<GlyphQuad>)>,
+    token: unbound_theme::Token,
+    quads: impl IntoIterator<Item = GlyphQuad>,
+) {
+    if let Some((_, existing)) = buckets.iter_mut().find(|(t, _)| *t == token) {
+        existing.extend(quads);
+    } else {
+        let collected: Vec<GlyphQuad> = quads.into_iter().collect();
+        if !collected.is_empty() {
+            buckets.push((token, collected));
+        }
+    }
+}
+
+fn advance_visual_cols(mut col: usize, segment: &str) -> usize {
+    for ch in segment.chars() {
+        if ch == '\t' {
+            col += CODE_EDITOR_TAB_WIDTH - (col % CODE_EDITOR_TAB_WIDTH);
+        } else {
+            col += char_display_cols(ch);
+        }
+    }
+    col
+}
+
+#[expect(clippy::too_many_arguments)]
+fn shape_code_editor_segment(
+    text_ctx: &mut TextCtx<'_>,
+    buckets: &mut Vec<(unbound_theme::Token, Vec<GlyphQuad>)>,
+    token: unbound_theme::Token,
+    segment: &str,
+    start_visual_col: usize,
+    text_origin_x: f32,
+    scroll_x: f32,
+    col_w: f32,
+    y: f32,
+    line_h: f32,
+    font_size: f32,
+    clip_left: f32,
+    clip_right: f32,
+) -> usize {
+    let end_visual_col = advance_visual_cols(start_visual_col, segment);
+    if segment.is_empty() || segment.chars().all(|c| c == ' ' || c == '\t') {
+        return end_visual_col;
+    }
+    let seg_x = text_origin_x + start_visual_col as f32 * col_w - scroll_x;
+    let seg_w = ((end_visual_col.saturating_sub(start_visual_col)) as f32 * col_w).max(col_w);
+    if seg_x + seg_w < clip_left || seg_x > clip_right {
+        return end_visual_col;
+    }
+    let seg_rect = Rect::new(seg_x, y, (clip_right - seg_x).max(seg_w), line_h);
+    let shaped = text_ctx.shape_line(
+        segment,
+        seg_rect,
+        font_size,
+        400,
+        AlignX::Left,
+        AlignY::Middle,
+    );
+    let clipped = shaped
+        .into_iter()
+        .filter(|q| q.rect.max().x > clip_left && q.rect.origin.x < clip_right);
+    push_code_editor_token_quads(buckets, token, clipped);
+    end_visual_col
+}
+
+#[expect(clippy::too_many_arguments)]
+fn shape_highlighted_code_line(
+    text_ctx: &mut TextCtx<'_>,
+    buckets: &mut Vec<(unbound_theme::Token, Vec<GlyphQuad>)>,
+    highlighter: Option<&crate::code_editor::CodeHighlightProvider>,
+    language: unbound_text::syntax::SyntaxLanguage,
+    line_state: unbound_text::syntax::LineHighlightState,
+    line_idx: usize,
+    line: &str,
+    start_visual_col: usize,
+    text_origin_x: f32,
+    scroll_x: f32,
+    col_w: f32,
+    y: f32,
+    line_h: f32,
+    font_size: f32,
+    clip_left: f32,
+    clip_right: f32,
+) -> usize {
+    if line.is_empty() {
+        return start_visual_col;
+    }
+    if let Some(provider) = highlighter {
+        let mut spans = provider.highlight_line(line_idx, line);
+        spans.sort_by_key(|s| (s.start_col, s.end_col));
+        let mut char_bytes: Vec<usize> = line.char_indices().map(|(b, _)| b).collect();
+        let char_count = char_bytes.len();
+        char_bytes.push(line.len());
+
+        let mut cursor_col = 0usize;
+        let mut visual_col = start_visual_col;
+        for span in spans {
+            let s_col = span.start_col.clamp(cursor_col, char_count);
+            let e_col = span.end_col.clamp(s_col, char_count);
+            if s_col > cursor_col {
+                let gap = &line[char_bytes[cursor_col]..char_bytes[s_col]];
+                visual_col = shape_code_editor_segment(
+                    text_ctx,
+                    buckets,
+                    unbound_theme::Token::CODE_TEXT,
+                    gap,
+                    visual_col,
+                    text_origin_x,
+                    scroll_x,
+                    col_w,
+                    y,
+                    line_h,
+                    font_size,
+                    clip_left,
+                    clip_right,
+                );
+            }
+            if e_col > s_col {
+                let seg = &line[char_bytes[s_col]..char_bytes[e_col]];
+                visual_col = shape_code_editor_segment(
+                    text_ctx,
+                    buckets,
+                    span.token,
+                    seg,
+                    visual_col,
+                    text_origin_x,
+                    scroll_x,
+                    col_w,
+                    y,
+                    line_h,
+                    font_size,
+                    clip_left,
+                    clip_right,
+                );
+                cursor_col = e_col;
+            }
+        }
+        if cursor_col < char_count {
+            let tail = &line[char_bytes[cursor_col]..];
+            visual_col = shape_code_editor_segment(
+                text_ctx,
+                buckets,
+                unbound_theme::Token::CODE_TEXT,
+                tail,
+                visual_col,
+                text_origin_x,
+                scroll_x,
+                col_w,
+                y,
+                line_h,
+                font_size,
+                clip_left,
+                clip_right,
+            );
+        }
+        return visual_col;
+    }
+
+    let (spans, _) = unbound_text::syntax::highlight_line_stateful(language, line, line_state);
+    let mut cursor_byte = 0usize;
+    let mut visual_col = start_visual_col;
+    for span in spans {
+        let s_byte = span.range.start.clamp(cursor_byte, line.len());
+        let e_byte = span.range.end.clamp(s_byte, line.len());
+        if s_byte > cursor_byte {
+            visual_col = shape_code_editor_segment(
+                text_ctx,
+                buckets,
+                unbound_theme::Token::CODE_TEXT,
+                &line[cursor_byte..s_byte],
+                visual_col,
+                text_origin_x,
+                scroll_x,
+                col_w,
+                y,
+                line_h,
+                font_size,
+                clip_left,
+                clip_right,
+            );
+        }
+        if e_byte > s_byte {
+            visual_col = shape_code_editor_segment(
+                text_ctx,
+                buckets,
+                span.token.to_theme_token(),
+                &line[s_byte..e_byte],
+                visual_col,
+                text_origin_x,
+                scroll_x,
+                col_w,
+                y,
+                line_h,
+                font_size,
+                clip_left,
+                clip_right,
+            );
+            cursor_byte = e_byte;
+        }
+    }
+    if cursor_byte < line.len() {
+        visual_col = shape_code_editor_segment(
+            text_ctx,
+            buckets,
+            unbound_theme::Token::CODE_TEXT,
+            &line[cursor_byte..],
+            visual_col,
+            text_origin_x,
+            scroll_x,
+            col_w,
+            y,
+            line_h,
+            font_size,
+            clip_left,
+            clip_right,
+        );
+    }
+    visual_col
+}
+
 impl UiWidget for CodeEditorDesc {
     type State = CodeEditorState;
 
+    fn initial_state(&self) -> Self::State {
+        let mut state = if !self.lines.is_empty() {
+            CodeEditorState::new(self.lines.join("\n"))
+        } else {
+            CodeEditorState::default()
+        };
+        state.highlight_cache.set_language(self.language);
+        let max_line = state.line_count().saturating_sub(1);
+        state.cursor_line = self.cursor_line.min(max_line);
+        let max_col = state
+            .line_str(state.cursor_line)
+            .map_or(0, |l| l.chars().count());
+        state.cursor_col = self.cursor_col.min(max_col);
+        state.selection = self.selection_range.or_else(|| {
+            self.selection
+                .map(|(s, e)| ((state.cursor_line, s), (state.cursor_line, e)))
+        });
+        state.read_only = self.read_only;
+        state.search_matches = self.search_matches.clone();
+        state.active_match = self.active_match;
+        state.ime_preedit = self.ime_preedit.clone();
+        state.ime_cursor = self.ime_cursor;
+        state.scroll_x = if self.scroll.x.is_finite() {
+            self.scroll.x.max(0.0)
+        } else {
+            0.0
+        };
+        state.scroll_y = if self.scroll.y.is_finite() {
+            self.scroll.y.max(0.0)
+        } else {
+            0.0
+        };
+        if self.font_size.is_finite() && self.font_size > 0.0 {
+            state.font_size = self.font_size;
+        }
+        if self.line_height.is_finite() && self.line_height > 0.0 {
+            state.line_height = self.line_height;
+        }
+        state
+    }
+
     fn sync_state(&self, state: &mut Self::State) {
         state.highlight_cache.set_language(self.language);
+        state.read_only = self.read_only;
+        if self.font_size.is_finite() && self.font_size > 0.0 {
+            state.font_size = self.font_size;
+        }
+        if self.line_height.is_finite() && self.line_height > 0.0 {
+            state.line_height = self.line_height;
+        }
+        if state.source.is_empty() && !self.lines.is_empty() {
+            state.source = self.lines.join("\n");
+        }
     }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(320.0), self.rect.height().max(180.0))
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        let read_only = self.read_only || state.read_only;
+        match event {
+            WidgetInputEvent::PointerDown {
+                pos,
+                click_count,
+                shift,
+            } => {
+                let _ = state.cancel_ime();
+                let (line, col) = state.hit_test_line_col(rect, *pos);
+                if *click_count >= 3 {
+                    state.select_line(line);
+                    state.drag_selecting = false;
+                    state.drag_anchor = None;
+                } else if *click_count == 2 {
+                    state.select_word_at(line, col);
+                    state.drag_selecting = false;
+                    state.drag_anchor = None;
+                } else {
+                    state.move_cursor_to(line, col, *shift);
+                    state.drag_selecting = true;
+                    state.drag_anchor = if *shift {
+                        state.selection.map(|(a, _)| a).or(Some((line, col)))
+                    } else {
+                        Some((line, col))
+                    };
+                }
+                state.ensure_cursor_visible(rect);
+                true
+            }
+            WidgetInputEvent::PointerDrag { pos } => {
+                if !state.drag_selecting {
+                    return false;
+                }
+                let (line, col) = state.hit_test_line_col(rect, *pos);
+                let anchor = state
+                    .drag_anchor
+                    .unwrap_or((state.cursor_line, state.cursor_col));
+                state.cursor_line = line;
+                state.cursor_col = col;
+                state.selection = if anchor == (line, col) {
+                    None
+                } else {
+                    Some((anchor, (line, col)))
+                };
+                state.ensure_cursor_visible(rect);
+                true
+            }
+            WidgetInputEvent::PointerUp { .. } => {
+                if state.drag_selecting {
+                    state.drag_selecting = false;
+                    state.drag_anchor = None;
+                    true
+                } else {
+                    false
+                }
+            }
+            WidgetInputEvent::Wheel { delta } => {
+                let prev_x = state.scroll_x;
+                let prev_y = state.scroll_y;
+                if delta.y.abs() > 1e-4 {
+                    state.scroll_by_lines(-delta.y * 3.0, rect.height());
+                }
+                if delta.x.abs() > 1e-4 {
+                    state.scroll_by_x(-delta.x * monospace_col_advance(state.font_size) * 4.0);
+                }
+                (state.scroll_x - prev_x).abs() > 1e-4 || (state.scroll_y - prev_y).abs() > 1e-4
+            }
+            WidgetInputEvent::TextInput(text) => {
+                if read_only || text.is_empty() {
+                    return false;
+                }
+                let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                if normalized
+                    .chars()
+                    .all(|c| c.is_control() && c != '\n' && c != '\t')
+                {
+                    return false;
+                }
+                let changed = state.insert_text(&normalized);
+                if changed {
+                    state.ensure_cursor_visible(rect);
+                }
+                changed
+            }
+            WidgetInputEvent::ImePreedit { text, cursor } => {
+                if read_only {
+                    return false;
+                }
+                let changed = state.set_ime_preedit(text.clone(), cursor.map(|c| (c, c)));
+                if changed {
+                    state.ensure_cursor_visible(rect);
+                }
+                changed
+            }
+            WidgetInputEvent::ImeCommit(text) => {
+                if read_only {
+                    return false;
+                }
+                let changed = state.commit_ime(text);
+                if changed {
+                    state.ensure_cursor_visible(rect);
+                }
+                changed
+            }
+            WidgetInputEvent::ImeCancel => state.cancel_ime(),
+            WidgetInputEvent::KeyDown(chord) => match chord.key {
+                KeyName::Named("ArrowLeft") => {
+                    state.move_left(chord.shift);
+                    state.ensure_cursor_visible(rect);
+                    true
+                }
+                KeyName::Named("ArrowRight") => {
+                    state.move_right(chord.shift);
+                    state.ensure_cursor_visible(rect);
+                    true
+                }
+                KeyName::Named("ArrowUp") => {
+                    state.move_up(chord.shift);
+                    state.ensure_cursor_visible(rect);
+                    true
+                }
+                KeyName::Named("ArrowDown") => {
+                    state.move_down(chord.shift);
+                    state.ensure_cursor_visible(rect);
+                    true
+                }
+                KeyName::Named("Home") => {
+                    state.move_line_start(chord.shift);
+                    state.ensure_cursor_visible(rect);
+                    true
+                }
+                KeyName::Named("End") => {
+                    state.move_line_end(chord.shift);
+                    state.ensure_cursor_visible(rect);
+                    true
+                }
+                KeyName::Named("PageUp") => {
+                    state.page_up(rect.height(), chord.shift);
+                    state.ensure_cursor_visible(rect);
+                    true
+                }
+                KeyName::Named("PageDown") => {
+                    state.page_down(rect.height(), chord.shift);
+                    state.ensure_cursor_visible(rect);
+                    true
+                }
+                KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
+                    state.select_all();
+                    true
+                }
+                KeyName::Named("Enter") => {
+                    if !read_only && state.insert_text("\n") {
+                        state.ensure_cursor_visible(rect);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                KeyName::Named("Tab") => {
+                    if !read_only && state.insert_text("    ") {
+                        state.ensure_cursor_visible(rect);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                KeyName::Named("Backspace") => {
+                    if !read_only && state.backspace() {
+                        state.ensure_cursor_visible(rect);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                KeyName::Named("Delete") => {
+                    if !read_only && state.delete_forward() {
+                        state.ensure_cursor_visible(rect);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                KeyName::Char('z' | 'Z')
+                    if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
+                {
+                    if !read_only && state.undo() {
+                        state.ensure_cursor_visible(rect);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                KeyName::Char('z' | 'Z')
+                    if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
+                {
+                    if !read_only && state.redo() {
+                        state.ensure_cursor_visible(rect);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                KeyName::Char('y' | 'Y') if chord.ctrl && !chord.alt && !chord.meta => {
+                    if !read_only && state.redo() {
+                        state.ensure_cursor_visible(rect);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     fn emit_laid_out(
@@ -2118,75 +2665,196 @@ impl UiWidget for CodeEditorDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        let gutter_w = 34.0_f32.min(rect.width() * 0.25);
-        let line_h = crate::code_block::CODE_LINE_HEIGHT;
-        let source_lines: Vec<&str> = if !desc.lines.is_empty() {
-            desc.lines.iter().map(String::as_str).collect()
-        } else if !state.source.is_empty() {
-            state.source.lines().collect()
+        desc.cursor_line = state.cursor_line;
+        desc.cursor_col = state.cursor_col;
+        desc.selection_range = state.selection;
+        desc.selection = state.selection.and_then(|(a, b)| {
+            let (s, e) = if a <= b { (a, b) } else { (b, a) };
+            (s.0 == state.cursor_line && e.0 == state.cursor_line).then_some((s.1, e.1))
+        });
+        desc.matching_bracket = state.find_matching_bracket();
+        desc.read_only = state.read_only || self.read_only;
+        desc.search_match_count = state.search_matches.len();
+        desc.search_matches = state.search_matches.clone();
+        desc.active_match = state.active_match;
+        desc.ime_preedit = state.ime_preedit.clone();
+        desc.ime_cursor = state.ime_cursor;
+        desc.scroll = Vec2::new(state.scroll_x, state.scroll_y);
+        desc.font_size = state.font_size;
+        desc.line_height = state.line_height;
+
+        let use_state_source = !state.source.is_empty() || self.lines.is_empty();
+        let total_lines = if !state.source.is_empty() {
+            state.line_count()
+        } else if !self.lines.is_empty() {
+            self.lines.len()
         } else {
-            vec![
-                "fn render_frame(ctx: &mut FrameCtx) {",
-                "    ctx.submit_indirect_draws();",
-                "}",
-            ]
+            self.line_count.max(1)
         };
+        desc.line_count = total_lines;
+
+        let line_h = effective_line_height(desc.line_height, rect.height());
+        let gutter_w = effective_gutter_width(rect.width(), total_lines, desc.font_size);
+        let col_w = monospace_col_advance(desc.font_size);
         let scroll_y = if desc.scroll.y.is_finite() {
             desc.scroll.y.max(0.0)
         } else {
             0.0
         };
-        let vlist = crate::virtual_views::FixedVirtualList::new(source_lines.len(), line_h);
-        let visible = vlist.visible_range_f64(
-            f64::from(scroll_y),
-            f64::from((rect.height() - 12.0).max(0.0)),
-            1,
-        );
-        let mut cache = state.highlight_cache.clone();
-        cache.set_language(desc.language);
-        let base_style = unbound_text::TextStyle::monospace(12.5);
-        let mut colored_glyphs: Vec<crate::rich_text_line::ColoredGlyphQuad> = Vec::new();
-        let mut decorations: Vec<crate::rich_text_line::SpanDecoration> = Vec::new();
-        let mut syntax_spans: Vec<unbound_text::syntax::SyntaxSpan> = Vec::new();
+        let scroll_x = if desc.scroll.x.is_finite() {
+            desc.scroll.x.max(0.0)
+        } else {
+            0.0
+        };
+        let (first_line, end_line) =
+            visible_line_range(rect.height(), scroll_y, desc.line_height, total_lines);
 
-        for line_idx in visible {
-            let Some(&line) = source_lines.get(line_idx) else {
+        // 仅切片当前视口内可见行（O(视口行数)，禁止整文档 collect）。
+        let visible_lines: Vec<&str> = if use_state_source {
+            if state.source.is_empty() {
+                if first_line == 0 {
+                    vec![""]
+                } else {
+                    Vec::new()
+                }
+            } else {
+                state
+                    .source
+                    .split('\n')
+                    .skip(first_line)
+                    .take(end_line.saturating_sub(first_line))
+                    .collect()
+            }
+        } else {
+            let slice_start = first_line.min(self.lines.len());
+            let slice_end = end_line.min(self.lines.len());
+            self.lines[slice_start..slice_end]
+                .iter()
+                .map(String::as_str)
+                .collect()
+        };
+
+        let text_origin_x = rect.origin.x + gutter_w + CODE_EDITOR_TEXT_GAP_X;
+        let clip_left = rect.origin.x + gutter_w + 4.0;
+        let clip_right = (rect.max().x - 4.0).max(clip_left);
+        let line_num_font_size = (desc.font_size - 1.0).max(10.0);
+        let mut buckets: Vec<(unbound_theme::Token, Vec<GlyphQuad>)> = Vec::with_capacity(8);
+
+        for (offset, &raw_line) in visible_lines.iter().enumerate() {
+            let line_idx = first_line + offset;
+            let y = rect.origin.y + CODE_EDITOR_PADDING_Y + line_idx as f32 * line_h - scroll_y;
+            if y + line_h < rect.origin.y || y > rect.max().y {
                 continue;
-            };
-            let y = rect.origin.y + 6.0 + (line_idx as f32) * line_h - scroll_y;
-            let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 6.0).max(8.0), line_h);
-            let code_r = Rect::new(
-                rect.origin.x + gutter_w + 10.0,
-                y,
-                (rect.width() - gutter_w - 18.0).max(16.0),
-                line_h,
-            );
-            for quad in text_ctx.shape_line(
+            }
+            // 行号槽数字（使用 `Token::TEXT_SECONDARY`）。
+            let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
+            let num_quads = text_ctx.shape_line(
                 &format!("{}", line_idx + 1),
                 num_r,
-                12.0,
+                line_num_font_size,
                 400,
                 AlignX::Right,
                 AlignY::Middle,
-            ) {
-                colored_glyphs.push(crate::rich_text_line::ColoredGlyphQuad {
-                    quad,
-                    color: unbound_text::SpanColor::Token(Token::TEXT_SECONDARY),
-                    opacity: 1.0,
-                });
+            );
+            push_code_editor_token_quads(
+                &mut buckets,
+                unbound_theme::Token::TEXT_SECONDARY,
+                num_quads,
+            );
+
+            let line_state = state.highlight_cache.line_state(line_idx);
+            // 光标行若存在活动 IME 预编辑文本，则在光标列处内联排版组合串。
+            if line_idx == desc.cursor_line
+                && let Some(preedit) = desc.ime_preedit.as_deref()
+                && !preedit.is_empty()
+            {
+                let split_byte = raw_line
+                    .char_indices()
+                    .nth(desc.cursor_col)
+                    .map_or(raw_line.len(), |(b, _)| b);
+                let prefix = &raw_line[..split_byte];
+                let suffix = &raw_line[split_byte..];
+                let after_prefix = shape_highlighted_code_line(
+                    text_ctx,
+                    &mut buckets,
+                    desc.highlighter.as_ref(),
+                    desc.language,
+                    line_state,
+                    line_idx,
+                    prefix,
+                    0,
+                    text_origin_x,
+                    scroll_x,
+                    col_w,
+                    y,
+                    line_h,
+                    desc.font_size,
+                    clip_left,
+                    clip_right,
+                );
+                let after_preedit = shape_code_editor_segment(
+                    text_ctx,
+                    &mut buckets,
+                    unbound_theme::Token::CODE_TEXT,
+                    preedit,
+                    after_prefix,
+                    text_origin_x,
+                    scroll_x,
+                    col_w,
+                    y,
+                    line_h,
+                    desc.font_size,
+                    clip_left,
+                    clip_right,
+                );
+                let _ = shape_code_editor_segment(
+                    text_ctx,
+                    &mut buckets,
+                    unbound_theme::Token::CODE_TEXT,
+                    suffix,
+                    after_preedit,
+                    text_origin_x,
+                    scroll_x,
+                    col_w,
+                    y,
+                    line_h,
+                    desc.font_size,
+                    clip_left,
+                    clip_right,
+                );
+            } else {
+                let _ = shape_highlighted_code_line(
+                    text_ctx,
+                    &mut buckets,
+                    desc.highlighter.as_ref(),
+                    desc.language,
+                    line_state,
+                    line_idx,
+                    raw_line,
+                    0,
+                    text_origin_x,
+                    scroll_x,
+                    col_w,
+                    y,
+                    line_h,
+                    desc.font_size,
+                    clip_left,
+                    clip_right,
+                );
             }
-            cache.highlight_visible_line(&source_lines, line_idx, &mut syntax_spans);
-            let text_spans = unbound_text::syntax::spans_to_text_spans(&syntax_spans, &base_style);
-            let rich_desc = crate::rich_text_line::RichTextLineDesc::new(code_r, line, text_spans)
-                .with_base_style(base_style.clone())
-                .with_default_color(Token::CODE_TEXT)
-                .with_monospace(true)
-                .with_align(AlignX::Left, AlignY::Middle);
-            let (line_glyphs, line_decs) = text_ctx.shape_rich_line(&rich_desc);
-            colored_glyphs.extend(line_glyphs);
-            decorations.extend(line_decs);
         }
-        emit_code_editor_colored(node, &desc, control, &colored_glyphs, &decorations)
+
+        render_code_editor_with_line_lookup(
+            node,
+            &desc,
+            control,
+            &buckets,
+            text_ctx.caret_blink_visible,
+            |idx| {
+                idx.checked_sub(first_line)
+                    .and_then(|off| visible_lines.get(off).copied())
+            },
+        )
     }
 }
 
@@ -3406,7 +4074,17 @@ impl UiWidget for AddressBarDesc {
         let mut desc = self.clone();
         desc.rect = rect;
         match event {
-            WidgetInputEvent::PointerDown { pos, .. } => state.handle_click(&desc, *pos),
+            WidgetInputEvent::PointerDown {
+                pos, click_count, ..
+            } => {
+                if state.handle_pointer_down(&desc, *pos, *click_count, false, 0) {
+                    true
+                } else {
+                    state.handle_click(&desc, *pos)
+                }
+            }
+            WidgetInputEvent::PointerDrag { pos } => state.handle_pointer_drag(&desc, *pos),
+            WidgetInputEvent::PointerUp { .. } => state.handle_pointer_up(),
             WidgetInputEvent::KeyDown(chord) => {
                 // 普通可打印字符统一由 `WidgetInputEvent::TextInput` 插入（保留 Shift 大小写与符号），
                 // `KeyDown` 仅处理导航、编辑控制键与 Ctrl/Alt 快捷键，避免 `KeyChord` 归一化小写。
@@ -3502,10 +4180,12 @@ impl UiWidget for AddressBarDesc {
                     }
                 }
             }
-            visual.edit_visual = compute_text_edit_visual(
+            let blink_visible = text_ctx.caret_blink_visible;
+            visual.edit_visual = compute_text_edit_visual_with_blink(
                 &state.edit_core,
                 edit_r,
                 !control.disabled,
+                blink_visible,
                 |candidate| {
                     text_ctx
                         .measure_line(candidate, crate::address_bar::ADDRESS_BAR_FONT_SIZE, 400)
@@ -3610,10 +4290,12 @@ impl UiWidget for AddressBarDesc {
                     }
                 }
                 if state.search_focused {
-                    visual.search_visual = compute_text_edit_visual(
+                    let blink_visible = text_ctx.caret_blink_visible;
+                    visual.search_visual = compute_text_edit_visual_with_blink(
                         &state.search_core,
                         text_r,
                         !control.disabled,
+                        blink_visible,
                         |candidate| {
                             text_ctx
                                 .measure_line(
@@ -3841,8 +4523,19 @@ impl UiWidget for TaskHudDesc {
     type State = ();
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let h = 20.0 + self.tasks.len().max(1) as f32 * 38.0;
-        Vec2::new(self.rect.width().max(260.0), self.rect.height().max(h))
+        let h = crate::task_hud::TaskHudMetrics::desired_height(self);
+        if h <= 0.0 {
+            return Vec2::ZERO;
+        }
+        let w = if self.rect.width() > 0.0 {
+            self.rect.width()
+        } else {
+            self.placement.width.clamp(
+                crate::task_hud::TaskHudPlacement::MIN_WIDTH,
+                crate::task_hud::TaskHudPlacement::MAX_WIDTH,
+            )
+        };
+        Vec2::new(w, self.rect.height().max(h))
     }
 
     fn emit_laid_out(
@@ -3853,26 +4546,93 @@ impl UiWidget for TaskHudDesc {
         _state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
+        if self.tasks.is_empty() && self.total_task_count == 0 {
+            return WidgetOutput::default();
+        }
         let mut desc = self.clone();
-        desc.rect = rect;
+        let target_rect = if self.rect.width() > 0.0 && self.rect.height() > 0.0 {
+            self.rect
+        } else {
+            rect
+        };
+        desc.rect = target_rect;
+
         let mut glyphs = Vec::new();
-        for (idx, task) in desc.tasks.iter().enumerate() {
-            let y = rect.origin.y + 10.0 + idx as f32 * 38.0;
-            let row_r = Rect::new(
-                rect.origin.x + 12.0,
-                y,
-                (rect.size.x - 40.0).max(40.0),
+        if desc.collapsed {
+            let title_r = Rect::new(
+                target_rect.origin.x + crate::task_hud::TaskHudMetrics::PADDING_X,
+                target_rect.origin.y + 6.0,
+                (target_rect.size.x - 72.0).max(40.0),
                 18.0,
             );
-            let txt = format!("{} ({:.0}%)", task.title, task.progress * 100.0);
+            let pct_suffix = desc
+                .aggregate_progress
+                .and_then(crate::task_hud::TaskProgress::fraction)
+                .map(|f| format!(" ({:.0}%)", f * 100.0))
+                .unwrap_or_default();
+            let summary = format!("{}{}", desc.summary_text, pct_suffix);
             glyphs.extend(text_ctx.shape_line(
-                &txt,
-                row_r,
-                11.5,
-                400,
+                &summary,
+                title_r,
+                12.0,
+                500,
                 AlignX::Left,
                 AlignY::Middle,
             ));
+        } else {
+            if desc.tasks.len() > 1 {
+                let hdr_r = Rect::new(
+                    target_rect.origin.x + crate::task_hud::TaskHudMetrics::PADDING_X,
+                    target_rect.origin.y + 8.0,
+                    (target_rect.size.x - 80.0).max(40.0),
+                    20.0,
+                );
+                glyphs.extend(text_ctx.shape_line(
+                    &desc.summary_text,
+                    hdr_r,
+                    12.0,
+                    600,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
+            for (idx, task) in desc.tasks.iter().enumerate() {
+                let row_r = crate::task_hud::TaskHudMetrics::task_row_rect(target_rect, &desc, idx);
+                if row_r.max().y < target_rect.origin.y || row_r.origin.y > target_rect.max().y {
+                    continue;
+                }
+                let title_r = Rect::new(
+                    row_r.origin.x,
+                    row_r.origin.y + 2.0,
+                    (row_r.size.x - crate::task_hud::TaskHudMetrics::ACTION_BTN_SIZE - 8.0)
+                        .max(40.0),
+                    18.0,
+                );
+                let txt = match task.progress_mode {
+                    crate::task_hud::TaskProgress::Determinate(v) => {
+                        format!("{} ({:.0}%)", task.title, v * 100.0)
+                    }
+                    crate::task_hud::TaskProgress::Indeterminate => task.title.clone(),
+                };
+                glyphs.extend(text_ctx.shape_line(
+                    &txt,
+                    title_r,
+                    12.0,
+                    500,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+                let sub_r = Rect::new(row_r.origin.x, row_r.origin.y + 22.0, title_r.size.x, 16.0);
+                let sub = task.subtitle_text();
+                glyphs.extend(text_ctx.shape_line(
+                    &sub,
+                    sub_r,
+                    11.0,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                ));
+            }
         }
         emit_task_hud(node, &desc, control, &glyphs)
     }
@@ -3987,7 +4747,7 @@ impl UiWidget for SchemaFormDesc {
         let rows = desc.layout_rows();
         let mut glyphs = Vec::new();
         for (row, field) in rows.iter().zip(desc.fields.iter()) {
-            let full_label = field.full_label_text();
+            let full_label = desc.format_field_label(field);
             let elided = crate::elided_text::elide_text_with_measure(
                 &full_label,
                 row.label_rect.size.x,
@@ -5785,7 +6545,9 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
         let mut desc = self.clone();
         desc.rect = rect;
         match event {
-            WidgetInputEvent::PointerDown { pos, click_count } => {
+            WidgetInputEvent::PointerDown {
+                pos, click_count, ..
+            } => {
                 if !state.edit.text().is_empty() && desc.clear_button_rect().contains_point(*pos) {
                     let out = crate::search_box::reduce_search_box(
                         &desc,
@@ -6062,7 +6824,10 @@ impl UiWidget for crate::search_box::SearchBoxDesc {
                     1.5,
                     (rect.height() - 12.0).max(1.0),
                 ),
-                caret_visible: control.focused && !self.disabled,
+                caret_visible: control.focused
+                    && !self.disabled
+                    && emit_state.edit.selection().is_none()
+                    && (emit_state.edit.preedit().is_some() || text_ctx.caret_blink_visible),
                 ..TextInputVisual::default()
             },
             input_glyphs: &input_glyphs,
@@ -6218,6 +6983,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         assert_eq!(ctx.symbol_font_family(), None);
         assert!(!ctx.has_symbol_font());
@@ -6244,6 +7010,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         let seg = SegmentedDesc::new(Rect::ZERO, &["All", "User", "System"]).with_selected(1);
@@ -6281,6 +7048,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         let rect = Rect::new(0.0, 0.0, 480.0, 100.0);
@@ -6323,6 +7091,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         let mut desc_three = DescriptionsDesc::title("Overview").columns(1);
@@ -6364,6 +7133,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         // 显式传入窄宽度时，intrinsic_size 必须尊重 rect.width()，不得强抬至 160.0。
@@ -6402,6 +7172,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: Vec2::new(120.0, 16.0),
                 click_count: 1,
+                shift: false,
             },
         );
         assert!(!clicked_disabled);
@@ -6414,6 +7185,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: Vec2::new(200.0, 16.0),
                 click_count: 1,
+                shift: false,
             },
         );
         assert!(clicked_enabled);
@@ -6436,6 +7208,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         let rect = Rect::new(0.0, 0.0, 320.0, 36.0);
@@ -6464,6 +7237,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: slot2_center,
                 click_count: 1,
+                shift: false,
             },
         );
         assert!(changed);
@@ -6479,6 +7253,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let bare = CheckboxDesc::new(Rect::new(0.0, 0.0, 20.0, 20.0), "");
         let bare_size = bare.intrinsic_size(&mut text_ctx);
@@ -6492,6 +7267,33 @@ mod tests {
         assert!(
             labeled_size.x >= crate::checkbox::CHECKBOX_MIN_WIDTH,
             "labeled checkbox must retain CHECKBOX_MIN_WIDTH, got {labeled_size:?}"
+        );
+    }
+
+    #[test]
+    fn switch_on_has_empty_default_label_and_raster_scale_clamps_to_six() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 6.0,
+            caret_blink_visible: true,
+        };
+        assert_eq!(text_ctx.effective_raster_scale(), 6.0);
+        text_ctx.raster_scale = 8.0;
+        assert_eq!(text_ctx.effective_raster_scale(), 6.0);
+        text_ctx.raster_scale = 0.25;
+        assert_eq!(text_ctx.effective_raster_scale(), 0.5);
+        text_ctx.raster_scale = 1.0;
+
+        let bare_switch = SwitchDesc::on(true);
+        assert!(bare_switch.label.is_empty());
+        let bare_size = bare_switch.intrinsic_size(&mut text_ctx);
+        assert!(
+            (bare_size.x - bare_switch.track_size.0).abs() < 1e-3,
+            "SwitchDesc::on must size to track width without stray label text, got {bare_size:?}"
         );
     }
 }

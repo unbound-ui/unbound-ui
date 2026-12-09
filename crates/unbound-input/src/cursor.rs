@@ -50,7 +50,7 @@ pub fn quantize_cursor_angle_5deg(angle_deg: f32) -> (f32, usize) {
     (bucket as f32 * CURSOR_ANGLE_STEP_DEG, bucket)
 }
 
-/// 将显示缩放比（DPR）量化为 0.25 步进的百分比整数（`50..=400`，对应 `0.5x..=4.0x`）。
+/// 将显示缩放比（DPR）量化为 0.25 步进的百分比整数（`50..=600`，对应 `0.5x..=6.0x`）。
 ///
 /// 非有限或非正输入安全回退至 `100`（`1.0x`）。
 #[must_use]
@@ -58,8 +58,8 @@ pub fn quantize_cursor_dpr(dpr: f32) -> u16 {
     if !dpr.is_finite() || dpr <= 0.0 {
         return 100;
     }
-    let quarters = (dpr.clamp(0.5, 4.0) * 4.0).round() as u16;
-    quarters.clamp(2, 16) * 25
+    let quarters = (dpr.clamp(0.5, 6.0) * 4.0).round() as u16;
+    quarters.clamp(2, 24) * 25
 }
 
 /// 已注册的自定义位图光标唯一标识。
@@ -344,7 +344,9 @@ mod tests {
         assert_eq!(quantize_cursor_dpr(1.5), 150);
         assert_eq!(quantize_cursor_dpr(2.0), 200);
         assert_eq!(quantize_cursor_dpr(0.1), 50);
-        assert_eq!(quantize_cursor_dpr(8.0), 400);
+        assert_eq!(quantize_cursor_dpr(5.0), 500);
+        assert_eq!(quantize_cursor_dpr(6.0), 600);
+        assert_eq!(quantize_cursor_dpr(8.0), 600);
         assert_eq!(quantize_cursor_dpr(0.0), 100);
         assert_eq!(quantize_cursor_dpr(-1.5), 100);
         assert_eq!(quantize_cursor_dpr(f32::NAN), 100);

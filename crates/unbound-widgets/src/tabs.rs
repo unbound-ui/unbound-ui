@@ -1884,7 +1884,7 @@ pub fn emit_tabs_with_split_add_control_states(
         let label_r = desc.label_rect(idx, st.scroll_x);
         let title = &desc.items[idx].title;
         let glyphs = if label_r.width() > 0.0 {
-            text_ctx.shape_line(
+            text_ctx.shape_line_ellipsized(
                 title,
                 label_r,
                 unbound_theme::typography::font_size::BODY,
@@ -2514,6 +2514,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let desc = TabsDesc::new(Rect::new(0.0, 0.0, 720.0, TAB_STRIP_HEIGHT), &[])
             .with_items(vec![

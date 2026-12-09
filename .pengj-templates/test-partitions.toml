@@ -19,6 +19,7 @@
 #   probe             —— 可选，前置探针 `{ package = "...", test = "..." }`
 #   apt_packages      —— 可选，Linux CI 仅在本分区按需安装的 apt 系统包（如 Mesa / Vulkan）
 #   env               —— 可选，本分区运行期注入的环境变量表
+#   shards            —— 可选，并发分片数（>= 2 时在 `gha-matrix` 自动展开为 `--partition slice:i/N`）
 # PENGJ_TEMPLATE_END
 
 # 从 nextest 中排除的包：gallery 为零测试演示二进制；app-guest 为 cdylib，由 app 分区 prebuild_packages 预构建
@@ -98,6 +99,8 @@ apt_packages = ["mesa-vulkan-drivers", "libvulkan1"]
 
 [partition.env]
 UNBOUND_L3_REQUIRED = "1"
+# 限制 app 分区并行链接/编译进程数，避免 15 个测试二进制并发编译突破 16 GiB CI Runner 内存上限
+CARGO_BUILD_JOBS = "1"
 
 [[partition]]
 name = "showcase"

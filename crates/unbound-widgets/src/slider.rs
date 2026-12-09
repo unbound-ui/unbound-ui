@@ -801,10 +801,12 @@ mod tests {
             &[],
             tokens,
         );
-        assert!(output
-            .primitives
-            .iter()
-            .any(|primitive| primitive.prim_type() == unbound_gpu::data::PrimType::Stroke));
+        assert!(
+            output
+                .primitives
+                .iter()
+                .any(|primitive| primitive.prim_type() == unbound_gpu::data::PrimType::Stroke)
+        );
     }
 
     #[test]
@@ -816,6 +818,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         // 非空标签默认固有高度扩展至 44.0，空标签保持 32.0 向后兼容。
@@ -865,6 +868,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         // 1. 固有尺寸：窄高布局，带标签时顶部额外增加标签区高度。
@@ -894,6 +898,7 @@ mod tests {
             &crate::WidgetInputEvent::PointerDown {
                 pos: Vec2::new(16.0, 200.0),
                 click_count: 1,
+                shift: false,
             },
         ));
         assert_eq!(state, 0.0);

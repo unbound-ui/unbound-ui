@@ -973,6 +973,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let out = widget.emit_laid_out(
             0x1000,
@@ -1018,6 +1019,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let out = widget.emit_laid_out(
             0x2000,

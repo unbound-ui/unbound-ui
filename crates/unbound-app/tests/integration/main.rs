@@ -3,10 +3,15 @@
 //! 将多个集成测试模块聚合到单一测试二进制中，减少重复链接开销；
 //! 可通过 `cargo test -p unbound-app --test integration <模块名>` 按模块过滤。
 
+mod adr0061_framework_contract;
 mod appearance_ledger;
 mod asset_pipeline;
 mod bc7_atlas_pipeline;
 mod browser_live_tab_drag;
+mod canvas_primitives_offscreen;
+mod caret_blink_system;
+mod console_capture_and_devtools;
+mod context_menu_system;
 #[cfg(feature = "control-plane")]
 mod control_plane;
 #[cfg(all(feature = "control-plane", feature = "offscreen-test"))]
@@ -26,23 +31,34 @@ mod gpu_primitives;
 mod guest_adapter;
 mod key_scope_action;
 mod layout_runtime;
+mod marquee;
+mod media_transport_controls;
+mod multi_window_ghost_purpose;
 mod offscreen_harness;
+mod overlay_escape_system;
 mod overlay_focus_trap;
 mod overlay_portal_channel_l3;
+mod overlay_scroll_and_search_box;
+mod paint_only_intrinsic_relayout;
+mod post_layout_and_bc7_readiness;
 mod router_navigation;
 mod runtime_headless;
 mod runtime_subsystems;
+mod scroll_persistence;
 mod settings_and_select;
 mod shortcut_command_system;
 mod shortcut_manager_l3;
 mod split_pane_clip;
 mod split_pane_drag;
+mod standard_dialogs_contract;
+mod telemetry_contract;
 mod tooltip_rich;
 mod transform_obb_rdrag;
 mod tray;
 mod video_surface;
 mod viewport_3d;
 mod virtual_desktop_harness;
+mod window_region_contract;
 mod workspace_acceptance_gates;
 mod workspace_live_drag;
 mod workspace_ux_adversarial_qa;

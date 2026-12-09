@@ -172,8 +172,8 @@ fn standard_dark_switch_thumb_off_is_visible_on_dark_surface() {
 #[test]
 fn win11_typography_geometry_and_font_size_constants_match_spec() {
     assert!(
-        (typography::geometry::SETTINGS_CARD_STACK_GAP - 3.0).abs() < f32::EPSILON,
-        "SETTINGS_CARD_STACK_GAP must be 3.0"
+        (typography::geometry::SETTINGS_CARD_STACK_GAP - 4.0).abs() < f32::EPSILON,
+        "SETTINGS_CARD_STACK_GAP must be 4.0"
     );
     assert!(
         (typography::geometry::OVERLAY_RADIUS - 8.0).abs() < f32::EPSILON,

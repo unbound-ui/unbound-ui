@@ -3843,6 +3843,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         let emitted = emit_navigation_view(201, &desc, ControlState::default(), &state, &mut ctx);
@@ -3949,6 +3950,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         let mut emitted =
@@ -4096,6 +4098,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         let mut prev_header_max_right = 0.0_f32;
@@ -4241,6 +4244,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
 
         let emitted =

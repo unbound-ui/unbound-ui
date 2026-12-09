@@ -1,6 +1,6 @@
 //! 模块化设置系统纯数据状态模型（零磁盘 I/O）。
 //!
-//! 承载外观、背景、显示与字体、语言及动效五大内置模块的完整可序列化状态树，
+//! 承载外观、背景、显示与字体、语言、动效、网络与更新七大内置模块的完整可序列化状态树，
 //! 供宿主应用按需序列化至偏好存储并在运行时同步驱动 [`unbound_theme::ThemeState`] 与窗口外观。
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,15 @@ pub const DEFAULT_LOCALE_TAG: &str = "en-US";
 
 /// 当系统未上报强调色时的默认回退强调色（Windows 11 标准蓝 `#0078D4`）。
 pub const DEFAULT_FALLBACK_ACCENT_RGB: u32 = 0x00_78D4;
+
+/// 网络请求超时下限（秒）。
+pub const MIN_NETWORK_TIMEOUT_SECS: u16 = 5;
+
+/// 网络请求超时上限（秒）。
+pub const MAX_NETWORK_TIMEOUT_SECS: u16 = 300;
+
+/// 网络请求默认超时时间（秒）。
+pub const DEFAULT_NETWORK_TIMEOUT_SECS: u16 = 30;
 
 /// 24 位 RGB 色值掩码。
 const RGB24_MASK: u32 = 0x00FF_FFFF;
@@ -165,7 +174,7 @@ impl AppearanceSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DisplaySettings {
-    /// 应用 UI 缩放比例（默认 `1.0`，有效范围 `MIN_APP_ZOOM..=MAX_APP_ZOOM` 即 `0.25..=5.0`）。
+    /// 应用 UI 缩放比例（默认 `1.0`，有效范围 `MIN_APP_ZOOM..=MAX_APP_ZOOM` 即 `0.5..=3.0`）。
     pub ui_scale: f32,
     /// 界面与等宽字体族及字号缩放设置。
     pub font: FontSettings,
@@ -181,7 +190,7 @@ impl Default for DisplaySettings {
 }
 
 impl DisplaySettings {
-    /// 返回夹紧到 `MIN_APP_ZOOM..=MAX_APP_ZOOM`（`0.25..=5.0`）的 UI 缩放比例；
+    /// 返回夹紧到 `MIN_APP_ZOOM..=MAX_APP_ZOOM`（`0.5..=3.0`）的 UI 缩放比例；
     /// 非有限值（`NaN` / `±inf`）回退至 `1.0`。
     #[must_use]
     pub fn clamped_ui_scale(&self) -> f32 {
@@ -209,6 +218,541 @@ impl Default for LanguageSettings {
     }
 }
 
+// ── 网络设置纯内存状态（Layer 1 零 I/O） ──
+
+/// 网络档案来源模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum NetworkProfileMode {
+    /// 继承跨应用共享网络档案（默认）。
+    #[default]
+    Shared,
+    /// 仅针对当前应用启用独立覆盖配置。
+    AppOverride,
+}
+
+/// 出站代理模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProxyMode {
+    /// 自动探测系统代理设置（默认）。
+    #[default]
+    Auto,
+    /// 手动指定代理服务器协议、地址与端口。
+    Manual,
+    /// 直连网络，不使用代理。
+    Direct,
+}
+
+/// 手动代理协议类型。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProxyProtocol {
+    /// HTTP 代理（默认）。
+    #[default]
+    Http,
+    /// HTTPS 代理。
+    Https,
+    /// SOCKS5 代理（远端 DNS 解析）。
+    Socks5,
+}
+
+/// URL 镜像重写模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MirrorRewriteMode {
+    /// 前缀包裹模式（例如 `<target>/<original_url>`）。
+    #[default]
+    PrefixWrap,
+    /// 域名替换模式（将原始主机名替换为 `<target>`，完整保留 `path` 与 `query`）。
+    HostReplace,
+}
+
+/// 单条镜像规则的手动测速状态（纯内存视图态，不落盘）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum MirrorProbeStatus {
+    /// 尚未测速。
+    #[default]
+    Idle,
+    /// 测速进行中。
+    Probing,
+    /// 探测可达并记录往返延迟（毫秒）。
+    Reachable {
+        /// 往返延迟（毫秒）。
+        latency_ms: u32,
+    },
+    /// 探测失败。
+    Failed {
+        /// 脱敏失败摘要。
+        reason: String,
+    },
+}
+
+impl MirrorProbeStatus {
+    /// 返回用于排序的延迟键（可达按毫秒升序，其余排在末尾）。
+    #[must_use]
+    pub const fn sort_key(&self) -> (u8, u32) {
+        match self {
+            Self::Reachable { latency_ms } => (0, *latency_ms),
+            Self::Probing => (1, u32::MAX),
+            Self::Idle => (2, u32::MAX),
+            Self::Failed { .. } => (3, u32::MAX),
+        }
+    }
+}
+
+/// 单条 URL 镜像重写规则的纯内存视图状态（严守零硬编码镜像目标）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MirrorRuleView {
+    /// 规则稳定唯一标识。
+    pub id: String,
+    /// 用户可读规则名称。
+    pub name: String,
+    /// 是否启用该规则。
+    pub enabled: bool,
+    /// 匹配的源站主机名列表（例如 `github.com`）。
+    pub source_hosts: Vec<String>,
+    /// 重写模式（前缀包裹或域名替换）。
+    pub mode: MirrorRewriteMode,
+    /// 用户自填的镜像目标前缀或目标主机（默认留空，严禁硬编码第三方镜像域名）。
+    pub target: String,
+    /// 优先级数值（越小越优先）。
+    pub priority: u32,
+    /// 命中该镜像时是否绕过全局代理（默认 `true`）。
+    pub bypass_proxy: bool,
+    /// 镜像失败或校验不通过时是否自动回退下一规则或原站（默认 `true`）。
+    pub fallback_to_origin: bool,
+    /// 最近一次手动探针测速结果（不序列化）。
+    #[serde(skip)]
+    pub probe_status: MirrorProbeStatus,
+}
+
+impl Default for MirrorRuleView {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            enabled: true,
+            source_hosts: Vec::new(),
+            mode: MirrorRewriteMode::PrefixWrap,
+            target: String::new(),
+            priority: 100,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            probe_status: MirrorProbeStatus::Idle,
+        }
+    }
+}
+
+impl MirrorRuleView {
+    /// 构造空白目标地址的常见源骨架规则（目标留空，由用户自行填写）。
+    #[must_use]
+    pub fn blank_skeleton(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        source_hosts: Vec<String>,
+        priority: u32,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            enabled: true,
+            source_hosts,
+            mode: MirrorRewriteMode::PrefixWrap,
+            target: String::new(),
+            priority,
+            bypass_proxy: true,
+            fallback_to_origin: true,
+            probe_status: MirrorProbeStatus::Idle,
+        }
+    }
+
+    /// 对示例 URL 执行纯内存改写预览（不触发任何网络请求）。
+    #[must_use]
+    pub fn preview_rewrite(&self, sample_url: &str) -> Option<String> {
+        let target = self.target.trim();
+        if target.is_empty() {
+            return None;
+        }
+        let sample = sample_url.trim();
+        if sample.is_empty() {
+            return None;
+        }
+        match self.mode {
+            MirrorRewriteMode::PrefixWrap => {
+                let prefix = target.trim_end_matches('/');
+                Some(format!("{prefix}/{sample}"))
+            }
+            MirrorRewriteMode::HostReplace => {
+                let (scheme, rest) = sample.split_once("://")?;
+                let (host_port, tail) = match rest.find('/') {
+                    Some(idx) => (&rest[..idx], &rest[idx..]),
+                    None => (rest, ""),
+                };
+                let host = host_port.split(':').next().unwrap_or(host_port);
+                if !self.source_hosts.is_empty()
+                    && !self
+                        .source_hosts
+                        .iter()
+                        .any(|h| h.eq_ignore_ascii_case(host))
+                {
+                    return None;
+                }
+                let replacement = target
+                    .strip_prefix("https://")
+                    .or_else(|| target.strip_prefix("http://"))
+                    .unwrap_or(target)
+                    .trim_end_matches('/');
+                if replacement.is_empty() {
+                    return None;
+                }
+                Some(format!("{scheme}://{replacement}{tail}"))
+            }
+        }
+    }
+}
+
+/// 代理配置纯内存视图状态。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProxySettingsView {
+    /// 代理工作模式（自动 / 手动 / 直连）。
+    pub mode: ProxyMode,
+    /// 手动代理协议类型。
+    pub protocol: ProxyProtocol,
+    /// 手动代理主机名或 IP。
+    pub host: String,
+    /// 手动代理端口号。
+    pub port: u16,
+    /// 可选代理认证用户名。
+    pub username: String,
+    /// 是否已配置代理认证密码（不序列化明文密码）。
+    pub password_set: bool,
+    /// 代理认证密码临时编辑草稿（绝不序列化）。
+    #[serde(skip)]
+    pub password_draft: String,
+    /// 自定义代理绕过列表（传输层始终无条件绕过回环地址）。
+    pub bypass_list: Vec<String>,
+    /// 出站请求超时秒数（有效范围 `5..=300`，默认 `30`）。
+    pub timeout_secs: u16,
+    /// 最近一次探测到的脱敏系统代理摘要（不序列化）。
+    #[serde(skip)]
+    pub detected_system_proxy: Option<String>,
+}
+
+impl Default for ProxySettingsView {
+    fn default() -> Self {
+        Self {
+            mode: ProxyMode::Auto,
+            protocol: ProxyProtocol::Http,
+            host: String::new(),
+            port: 7890,
+            username: String::new(),
+            password_set: false,
+            password_draft: String::new(),
+            bypass_list: vec![
+                "localhost".to_owned(),
+                "127.0.0.1".to_owned(),
+                "[::1]".to_owned(),
+            ],
+            timeout_secs: DEFAULT_NETWORK_TIMEOUT_SECS,
+            detected_system_proxy: None,
+        }
+    }
+}
+
+impl ProxySettingsView {
+    /// 返回夹紧在 `5..=300` 秒范围内的超时时间。
+    #[must_use]
+    pub const fn clamped_timeout_secs(&self) -> u16 {
+        if self.timeout_secs < MIN_NETWORK_TIMEOUT_SECS {
+            MIN_NETWORK_TIMEOUT_SECS
+        } else if self.timeout_secs > MAX_NETWORK_TIMEOUT_SECS {
+            MAX_NETWORK_TIMEOUT_SECS
+        } else {
+            self.timeout_secs
+        }
+    }
+}
+
+/// 网络设置模块纯内存状态（Layer 1 零 I/O）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkSettingsState {
+    /// 档案来源模式（共享档案 / 本应用独立覆盖）。
+    pub profile_mode: NetworkProfileMode,
+    /// 代理配置视图态。
+    pub proxy: ProxySettingsView,
+    /// URL 镜像重写规则列表（默认空列表，严守零硬编码域名）。
+    pub mirror_rules: Vec<MirrorRuleView>,
+    /// 当前表单草稿是否包含未保存修改（不序列化）。
+    #[serde(skip)]
+    pub is_dirty: bool,
+    /// 最近一次连通性自检摘要（不序列化）。
+    #[serde(skip)]
+    pub connectivity_status: Option<String>,
+    /// 是否正在执行全部镜像规则探针测速（不序列化）。
+    #[serde(skip)]
+    pub probing_all: bool,
+}
+
+impl NetworkSettingsState {
+    /// 调整镜像规则顺序并重新编号连续优先级。
+    pub fn reorder_mirror_rule(&mut self, from: usize, to: usize) {
+        if from >= self.mirror_rules.len() || to >= self.mirror_rules.len() || from == to {
+            return;
+        }
+        let item = self.mirror_rules.remove(from);
+        self.mirror_rules.insert(to, item);
+        self.renumber_mirror_priorities();
+    }
+
+    /// 按最近一次测速延迟升序排列镜像规则（可达在前，未测速与失败在后）。
+    pub fn sort_mirrors_by_latency(&mut self) {
+        self.mirror_rules
+            .sort_by_key(|rule| rule.probe_status.sort_key());
+        self.renumber_mirror_priorities();
+    }
+
+    /// 追加一条目标地址留空的常见源骨架规则。
+    pub fn add_common_source_skeleton(
+        &mut self,
+        name: impl Into<String>,
+        source_hosts: Vec<String>,
+    ) {
+        let next_idx = self.mirror_rules.len() + 1;
+        let id = format!("mirror-rule-{next_idx}");
+        let priority = (next_idx as u32) * 10;
+        self.mirror_rules.push(MirrorRuleView::blank_skeleton(
+            id,
+            name,
+            source_hosts,
+            priority,
+        ));
+    }
+
+    /// 按当前列表顺序重新写入连续优先级（`10, 20, 30, ...`）。
+    fn renumber_mirror_priorities(&mut self) {
+        for (idx, rule) in self.mirror_rules.iter_mut().enumerate() {
+            rule.priority = ((idx + 1) as u32) * 10;
+        }
+    }
+}
+
+// ── 更新设置纯内存状态（Layer 1 零 I/O） ──
+
+/// 应用更新发布通道。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UpdateChannel {
+    /// 稳定版通道（默认）。
+    #[default]
+    Stable,
+    /// 测试版通道。
+    Beta,
+    /// 每日构建通道。
+    Nightly,
+    /// 宿主自定义发布通道。
+    Custom(String),
+}
+
+impl UpdateChannel {
+    /// 返回稳定通道标识字符串。
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+            Self::Nightly => "nightly",
+            Self::Custom(name) => name.as_str(),
+        }
+    }
+}
+
+/// 当前安装目录的更新权限形态。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UpdateInstallCapability {
+    /// 用户目录或便携目录，当前进程可直接写入更新。
+    #[default]
+    WritableUserOrPortable,
+    /// 受保护系统目录（如 Windows `Program Files`），应用更新时需触发 UAC 管理员提权。
+    RequiresElevationUac,
+    /// 只读或由外部包管理器托管的目录，不允许原地自更新。
+    ManagedReadOnly,
+}
+
+/// 增量更新下载与节省流量摘要。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateDeltaSummary {
+    /// 本次增量（或整包）需实际下载的字节数。
+    pub download_bytes: u64,
+    /// 完整安装包的总字节数。
+    pub full_package_bytes: u64,
+    /// 因哈希一致而被跳过下载的未变更组件数量。
+    pub skipped_components: u32,
+    /// 本次更新计划是否为增量差分更新。
+    pub is_incremental: bool,
+}
+
+impl UpdateDeltaSummary {
+    /// 计算相比整包下载节省的字节数。
+    #[must_use]
+    pub const fn saved_bytes(&self) -> u64 {
+        self.full_package_bytes.saturating_sub(self.download_bytes)
+    }
+
+    /// 计算相比整包下载节省的百分比（`0..=100`）。
+    #[must_use]
+    pub const fn saved_percent(&self) -> u8 {
+        if self.full_package_bytes == 0 || self.download_bytes >= self.full_package_bytes {
+            return 0;
+        }
+        let saved = self.full_package_bytes - self.download_bytes;
+        let pct = (saved.saturating_mul(100)) / self.full_package_bytes;
+        if pct > 100 { 100 } else { pct as u8 }
+    }
+}
+
+/// 结构化变更日志分组（按 `##` / `###` 标题组织）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseNotesGroup {
+    /// 分组标题（例如 `"New Features"`、`"Bug Fixes"`）。
+    pub heading: String,
+    /// 该分组下的纯文本条目列表。
+    pub items: Vec<String>,
+}
+
+/// 更新流程状态机阶段（纯内存视图投影）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UpdatePhaseState {
+    /// 初始空闲态。
+    #[default]
+    Idle,
+    /// 正在检查更新。
+    Checking,
+    /// 已是最新版本。
+    UpToDate,
+    /// 发现可用新版本。
+    Available {
+        /// 目标版本号。
+        target_version: String,
+        /// 可选发布日期展示文案。
+        published_date: Option<String>,
+        /// 增量下载与节省字节摘要。
+        delta: UpdateDeltaSummary,
+        /// 结构化变更日志分组（渲染前仍会经二次净化器防呆过滤）。
+        release_notes: Vec<ReleaseNotesGroup>,
+        /// 可选原始 Markdown 变更日志文本（当 `release_notes` 为空时由净化器解析）。
+        raw_release_notes: Option<String>,
+    },
+    /// 正在下载更新包或差分补丁。
+    Downloading {
+        /// 目标版本号。
+        target_version: String,
+        /// 已下载字节数。
+        downloaded_bytes: u64,
+        /// 预计总字节数（`None` 表示未知总长）。
+        total_bytes: Option<u64>,
+        /// 当前实时传输速率（字节/秒）。
+        bytes_per_sec: u64,
+        /// 真实进度百分比（`0..=100`，`None` 表示未知总长）。
+        progress_percent: Option<u8>,
+        /// 当前阶段细分文案。
+        stage_detail: String,
+        /// 当前命中的镜像规则名称（直连原站时为 `None`）。
+        active_mirror_name: Option<String>,
+    },
+    /// 正在执行 SHA-256 与签名校验。
+    Verifying {
+        /// 目标版本号。
+        target_version: String,
+    },
+    /// 正在写入隔离暂存目录并生成交接清单。
+    Staging {
+        /// 目标版本号。
+        target_version: String,
+    },
+    /// 已完成暂存校验，等待用户重启应用或退出时自动交接。
+    ReadyToRestart {
+        /// 目标版本号。
+        target_version: String,
+        /// 重启应用更新时是否需要管理员提权（UAC）。
+        requires_elevation: bool,
+    },
+    /// 更新流程失败。
+    Failed {
+        /// 面向用户的错误摘要。
+        summary: String,
+        /// 可选脱敏诊断详情。
+        diagnostic_detail: Option<String>,
+        /// 是否属于网络相关故障（为 `true` 时提供直达网络设置页入口）。
+        is_network_related: bool,
+    },
+    /// 用户主动取消了本次更新。
+    Cancelled,
+    /// 当前安装由外部包管理器托管，阻断应用内原地更新。
+    ExternallyManaged {
+        /// 推荐的外部更新方式说明。
+        manager_hint: String,
+    },
+}
+
+impl UpdatePhaseState {
+    /// 当前是否处于不可重入的在途忙碌阶段。
+    #[must_use]
+    pub const fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            Self::Checking
+                | Self::Downloading { .. }
+                | Self::Verifying { .. }
+                | Self::Staging { .. }
+        )
+    }
+}
+
+/// 更新设置模块纯内存状态（Layer 1 零 I/O）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettingsState {
+    /// 当前订阅的发布通道。
+    pub channel: UpdateChannel,
+    /// 启动或后台定期自动检查更新开关（默认 `true`）。
+    pub auto_check: bool,
+    /// 暂存就绪后是否在应用正常退出时自动交接应用更新（默认 `true`）。
+    pub apply_on_exit: bool,
+    /// 当前运行版本号（由宿主注入，不序列化）。
+    #[serde(skip)]
+    pub current_version: String,
+    /// 上次检查更新的格式化时间摘要（不序列化）。
+    #[serde(skip)]
+    pub last_checked_display: Option<String>,
+    /// 当前安装目录的写入权限形态（不序列化）。
+    #[serde(skip)]
+    pub install_capability: UpdateInstallCapability,
+    /// 允许保留外链的公开 release 仓库（格式 `"owner/repo"`，供净化器校验，不序列化）。
+    #[serde(skip)]
+    pub allowed_release_repo: Option<String>,
+    /// 当前更新状态机阶段（不序列化）。
+    #[serde(skip)]
+    pub phase: UpdatePhaseState,
+    /// 变更日志折叠卡当前是否展开（默认 `false` 折叠，不序列化）。
+    #[serde(skip)]
+    pub release_notes_expanded: bool,
+}
+
+impl Default for UpdateSettingsState {
+    fn default() -> Self {
+        Self {
+            channel: UpdateChannel::Stable,
+            auto_check: true,
+            apply_on_exit: true,
+            current_version: String::new(),
+            last_checked_display: None,
+            install_capability: UpdateInstallCapability::WritableUserOrPortable,
+            allowed_release_repo: None,
+            phase: UpdatePhaseState::Idle,
+            release_notes_expanded: false,
+        }
+    }
+}
+
 /// 设置系统顶层可序列化总状态（零磁盘 I/O）。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -223,6 +767,10 @@ pub struct SettingsState {
     pub language: LanguageSettings,
     /// 动效速度、减弱动画与平滑滚动配置。
     pub motion: MotionSettings,
+    /// 网络代理与镜像加速配置。
+    pub network: NetworkSettingsState,
+    /// 应用更新通道与自动检查配置。
+    pub updates: UpdateSettingsState,
 }
 
 impl SettingsState {
@@ -244,7 +792,7 @@ impl SettingsState {
         }
     }
 
-    /// 将全部五大内置模块重置为出厂默认值。
+    /// 将全部七大内置模块重置为出厂默认值。
     pub fn reset_defaults(&mut self) {
         *self = Self::default();
     }
@@ -266,6 +814,12 @@ impl SettingsState {
             }
             BuiltinSettingsModule::Motion => {
                 self.motion = MotionSettings::default();
+            }
+            BuiltinSettingsModule::Network => {
+                self.network = NetworkSettingsState::default();
+            }
+            BuiltinSettingsModule::Updates => {
+                self.updates = UpdateSettingsState::default();
             }
         }
     }

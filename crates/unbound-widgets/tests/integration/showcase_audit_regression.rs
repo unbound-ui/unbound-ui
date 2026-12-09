@@ -212,6 +212,7 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
 
     let closed_out = desc.emit_laid_out(
@@ -252,6 +253,7 @@ fn calendar_date_picker_open_flyout_renders_calendar_and_reduces_clicks() {
         &WidgetInputEvent::PointerDown {
             pos: trigger.center(),
             click_count: 1,
+            shift: false,
         },
     );
     assert!(toggled);

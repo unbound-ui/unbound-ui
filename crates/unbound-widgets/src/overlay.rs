@@ -1066,6 +1066,8 @@ impl FixedRowVirtualWindow {
 /// 浮层条目的类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OverlayKind {
+    /// 窗口级非模态常驻悬浮浮卡（落入 `ZBand::WindowOverlay`，不触发 light-dismiss）。
+    WindowOverlay,
     /// 下拉框、选择器或气泡框。
     Popover,
     /// 上下文或下拉菜单。
@@ -1081,7 +1083,7 @@ impl OverlayKind {
     #[must_use]
     pub const fn layer(self) -> PassLayer {
         match self {
-            Self::Popover | Self::Menu | Self::Tooltip => PassLayer::Overlay,
+            Self::WindowOverlay | Self::Popover | Self::Menu | Self::Tooltip => PassLayer::Overlay,
             Self::Modal => PassLayer::Modal,
         }
     }
@@ -1089,13 +1091,13 @@ impl OverlayKind {
     /// 点击外部是否关闭。
     #[must_use]
     pub const fn light_dismiss(self) -> bool {
-        !matches!(self, Self::Modal)
+        !matches!(self, Self::Modal | Self::WindowOverlay)
     }
 
     /// 按下 `Escape` 是否关闭。
     #[must_use]
     pub const fn escape_closes(self) -> bool {
-        !matches!(self, Self::Tooltip)
+        !matches!(self, Self::Tooltip | Self::WindowOverlay)
     }
 }
 
@@ -1159,6 +1161,21 @@ impl OverlayEntry {
             node,
             anchor: Some(anchor),
             kind: OverlayKind::Tooltip,
+            bounds,
+            focus_scope: Vec::new(),
+            anchor_clipped: false,
+            prefer_native_popup: false,
+            parent_overlay: None,
+        }
+    }
+
+    /// 创建窗口级非模态常驻浮层条目（不触发外部点击或 Escape 自动关闭）。
+    #[must_use]
+    pub fn window_overlay(node: u64, bounds: Rect) -> Self {
+        Self {
+            node,
+            anchor: None,
+            kind: OverlayKind::WindowOverlay,
             bounds,
             focus_scope: Vec::new(),
             anchor_clipped: false,
@@ -1736,7 +1753,7 @@ impl From<OverlayKind> for OverlayLayerKind {
             OverlayKind::Modal => Self::Modal,
             OverlayKind::Popover => Self::Popup,
             OverlayKind::Menu => Self::ContextMenu,
-            OverlayKind::Tooltip => Self::Persistent,
+            OverlayKind::Tooltip | OverlayKind::WindowOverlay => Self::Persistent,
         }
     }
 }
@@ -2656,5 +2673,17 @@ mod tests {
         assert!(hover.tick(1220));
         assert!(!hover.open);
         assert_eq!(hover.close_deadline_ms, None);
+    }
+
+    #[test]
+    fn window_overlay_entry_is_persistent_and_anchorless() {
+        let bounds = Rect::new(10.0, 10.0, 240.0, 36.0);
+        let entry = OverlayEntry::window_overlay(42, bounds);
+        assert_eq!(entry.node, 42);
+        assert_eq!(entry.anchor, None);
+        assert_eq!(entry.kind, OverlayKind::WindowOverlay);
+        assert_eq!(entry.bounds, bounds);
+        assert!(!entry.kind.light_dismiss());
+        assert!(!entry.kind.escape_closes());
     }
 }

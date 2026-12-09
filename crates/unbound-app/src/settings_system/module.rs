@@ -12,7 +12,7 @@ use crate::i18n::Locale;
 
 use super::i18n::SettingsStrings;
 
-/// 五大内置设置模块枚举。
+/// 七大内置设置模块枚举。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BuiltinSettingsModule {
     /// 外观与主题（主题模式、透明效果、强调色、后景材质）。
@@ -25,16 +25,22 @@ pub enum BuiltinSettingsModule {
     Language,
     /// 动效与滚动（动画速度、减弱动态效果、平滑滚动）。
     Motion,
+    /// 网络与代理（共享网络档案、代理配置、URL 镜像重写与测速）。
+    Network,
+    /// 应用更新（检查更新、增量差分下载、脱敏更新日志与重启交接）。
+    Updates,
 }
 
 impl BuiltinSettingsModule {
-    /// 全部五大内置模块的默认注册顺序。
-    pub const ALL: [Self; 5] = [
+    /// 全部七大内置模块的默认注册顺序。
+    pub const ALL: [Self; 7] = [
         Self::Appearance,
         Self::Background,
         Self::Display,
         Self::Language,
         Self::Motion,
+        Self::Network,
+        Self::Updates,
     ];
 
     /// 返回稳定的小写模块标识符。
@@ -46,6 +52,8 @@ impl BuiltinSettingsModule {
             Self::Display => "display",
             Self::Language => "language",
             Self::Motion => "motion",
+            Self::Network => "network",
+            Self::Updates => "updates",
         }
     }
 
@@ -58,6 +66,8 @@ impl BuiltinSettingsModule {
             Self::Display => FluentIcon::Desktop,
             Self::Language => FluentIcon::Globe,
             Self::Motion => FluentIcon::Sparkles,
+            Self::Network => FluentIcon::Cloud,
+            Self::Updates => FluentIcon::Sync,
         }
     }
 
@@ -70,6 +80,8 @@ impl BuiltinSettingsModule {
             "display" => Some(Self::Display),
             "language" => Some(Self::Language),
             "motion" => Some(Self::Motion),
+            "network" => Some(Self::Network),
+            "updates" => Some(Self::Updates),
             _ => None,
         }
     }
@@ -703,6 +715,152 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
                     "Enable smooth wheel deceleration and animated scroll transitions",
                     "启用平滑滚轮减速与惯性滚动过渡",
                     &["scroll", "smooth", "wheel", "滚动", "平滑滚动", "滚轮"],
+                ),
+            ],
+        },
+        BuiltinSettingsModule::Network => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            title_en: en.network_title.to_owned(),
+            title_zh: zh.network_title.to_owned(),
+            description_en: en.network_description.to_owned(),
+            description_zh: zh.network_description.to_owned(),
+            icon: module.icon(),
+            items: vec![
+                builtin_item(
+                    module,
+                    "network.profile_mode",
+                    "Network profile source",
+                    "网络配置来源",
+                    "Inherit the shared cross-app network profile or override per application",
+                    "继承跨应用共享网络档案，或为当前应用启用独立覆盖配置",
+                    &[
+                        "network",
+                        "profile",
+                        "shared",
+                        "override",
+                        "import",
+                        "export",
+                        "网络",
+                        "档案",
+                        "共享",
+                        "独立覆盖",
+                        "导入",
+                        "导出",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "network.proxy",
+                    "Proxy configuration",
+                    "代理配置",
+                    "Configure automatic system proxy, manual HTTP/HTTPS/SOCKS5 proxy, bypass list, and timeout",
+                    "配置自动系统代理、手动 HTTP/HTTPS/SOCKS5 代理、绕过列表与超时时间",
+                    &[
+                        "proxy",
+                        "http",
+                        "https",
+                        "socks5",
+                        "direct",
+                        "bypass",
+                        "timeout",
+                        "代理",
+                        "系统代理",
+                        "直连",
+                        "绕过",
+                        "超时",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "network.mirrors",
+                    "URL mirror rewrite rules",
+                    "URL 镜像重写规则",
+                    "Manage prefix-wrap or host-replace acceleration mirrors, probe latency, and sort by speed",
+                    "管理前缀包裹或域名替换镜像加速规则、手动测速与按延迟排序",
+                    &[
+                        "mirror",
+                        "rewrite",
+                        "prefix",
+                        "host",
+                        "latency",
+                        "probe",
+                        "accelerate",
+                        "镜像",
+                        "加速",
+                        "重写",
+                        "测速",
+                        "延迟",
+                        "回退",
+                    ],
+                ),
+            ],
+        },
+        BuiltinSettingsModule::Updates => SettingsModuleDescriptor {
+            id: SettingsModuleId::Builtin(module),
+            title_en: en.updates_title.to_owned(),
+            title_zh: zh.updates_title.to_owned(),
+            description_en: en.updates_description.to_owned(),
+            description_zh: zh.updates_description.to_owned(),
+            icon: module.icon(),
+            items: vec![
+                builtin_item(
+                    module,
+                    "updates.check",
+                    "Check for updates",
+                    "检查更新",
+                    "Check for new versions, view incremental delta savings, release notes, and restart to apply",
+                    "检查新版本、查看增量差分节省流量、更新日志并重启应用更新",
+                    &[
+                        "update",
+                        "updates",
+                        "upgrade",
+                        "check",
+                        "version",
+                        "delta",
+                        "restart",
+                        "release notes",
+                        "更新",
+                        "升级",
+                        "检查更新",
+                        "版本",
+                        "增量",
+                        "重启",
+                        "更新日志",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "updates.channel",
+                    "Release channel",
+                    "发布通道",
+                    "Switch between Stable, Beta, and Nightly update channels",
+                    "在稳定版、测试版与每日构建更新通道之间切换",
+                    &[
+                        "channel",
+                        "stable",
+                        "beta",
+                        "nightly",
+                        "通道",
+                        "稳定版",
+                        "测试版",
+                    ],
+                ),
+                builtin_item(
+                    module,
+                    "updates.auto_check",
+                    "Automatic update checks",
+                    "自动检查更新",
+                    "Automatically check for updates and apply staged updates on app exit",
+                    "自动检查可用更新并在应用退出时自动应用已暂存更新",
+                    &[
+                        "auto",
+                        "automatic",
+                        "background",
+                        "apply on exit",
+                        "自动检查",
+                        "自动更新",
+                        "退出时应用",
+                    ],
                 ),
             ],
         },

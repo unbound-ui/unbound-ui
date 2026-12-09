@@ -184,7 +184,8 @@ text-baseline *ARGS:
 
 # 快速测试：跳过 doc-tests，支持按包（-p <crate>）或用例名过滤；未指定 -p 时覆盖全工作区；
 # 强制通过 cargo-nextest 的 fast 档位执行（零回退）。
-# 示例：just test-fast / just test-fast -p unbound-text / just test-fast -p showcase text_render
+# 提示：跑 unbound-app 测试请优先用 just test-fast -p unbound-app（或手跑 cargo nextest run -p unbound-app --lib --tests），跳过 10 个 examples/ 二进制避免无谓重编。
+# 示例：just test-fast / just test-fast -p unbound-app / just test-fast -p showcase text_render
 [windows]
 test-fast *ARGS:
     @$raw = '{{ARGS}}'; $hasPkg = $raw -match '(^|\s)(-p|--package)(\s|=|$)'; $needGuest = (-not $hasPkg) -or ($raw -match '(^|\s|=)app-guest(\s|$)'); if ($needGuest) { bque run -- cargo build -p app-guest; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }; if ($hasPkg) { bque run -- cargo nextest run --profile fast --all-features --lib --bins --tests {{ARGS}} } else { bque run -- cargo nextest run --profile fast --workspace --all-features --lib --bins --tests {{ARGS}} }
@@ -253,10 +254,15 @@ check-inventory:
 check-no-dot-stamping:
     @python3 scripts/check_no_dot_stamping.py
 
-# 覆盖框架 gate-check：在语言守卫之外同步校验清单文档与矢量描边门禁
+# 校验已收口的集成测试目录禁止新增顶层散落 *.rs 文件（零编译门禁）
+check-integration-test-layout:
+    @python3 scripts/check_integration_test_layout.py
+
+# 覆盖框架 gate-check：在语言守卫之外同步校验清单文档、矢量描边与集成测试单二进制布局门禁
 gate-check:
     @pengj-templates-cli gate check
     @just check-no-dot-stamping
+    @just check-integration-test-layout
     @just check-inventory
 # ---------------------------------------------------------------------------
 # L4 Windows 真机双进程 UIPI 跨权限拖拽自动化验收（ADR-0052）

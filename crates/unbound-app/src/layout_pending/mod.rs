@@ -1,0 +1,373 @@
+//! 延迟控件布局求解与按控件族拆分的图元发射子模块。
+//!
+//! 将原 `AppRuntime::layout_pending` 中各控件族的发射逻辑拆分到独立 `#[inline(never)]`
+//! 辅助方法中，使顶层分发函数的栈帧保持紧凑，避免触发 `clippy::large_stack_frames`。
+
+mod address_bar;
+mod canvas;
+mod controls;
+mod media;
+mod navigation;
+mod overlays;
+mod scopes;
+mod surfaces;
+mod text;
+
+use crate::AppRuntime;
+use crate::Application;
+use crate::WidgetSpec;
+use crate::raw_transform_to_affine;
+use crate::scale_text_style;
+use rustc_hash::FxHashMap;
+use unbound_abi::PORTAL_Z_BASE;
+use unbound_gpu::data::GpuClipNode;
+use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_layout::LayoutStats;
+use unbound_math::Rect;
+use unbound_math::Vec2;
+use unbound_text::TextStyle;
+use unbound_widgets::ControlState;
+use unbound_widgets::WidgetOutput;
+use unbound_world::NodeId;
+
+/// 单条延迟控件发射上下文（小型只读值传递参数包，避免顶层栈帧膨胀与参数超限）。
+#[derive(Clone, Copy)]
+pub(super) struct EmitCtx {
+    pub(super) rect: Rect,
+    pub(super) state: ControlState,
+    pub(super) raster_scale: f32,
+}
+
+/// 将浮层/模态框的基准深度偏移叠加至图元、图标与命中区域。
+pub(super) fn apply_z_base(mut out: WidgetOutput, z_base: u16) -> WidgetOutput {
+    if z_base > 0 {
+        let is_portal = i32::from(z_base) >= PORTAL_Z_BASE;
+        for prim in &mut out.primitives {
+            let new_z = prim.depth_u16().saturating_add(z_base);
+            let op = prim.opacity();
+            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(new_z, op);
+        }
+        for cmd in &mut out.icons {
+            cmd.options.z = cmd.options.z.saturating_add(z_base);
+        }
+        if let Some(hit) = out.hit.as_mut() {
+            if is_portal {
+                hit.layer = unbound_input::PORTAL_LAYER;
+            }
+            hit.z = hit.z.saturating_add(u32::from(z_base));
+        }
+        for sub_hit in &mut out.sub_hits {
+            if is_portal {
+                sub_hit.layer = unbound_input::PORTAL_LAYER;
+            }
+            sub_hit.z = sub_hit.z.saturating_add(u32::from(z_base));
+        }
+    }
+    out
+}
+
+impl<A: Application> AppRuntime<A> {
+    /// 求解延迟控件布局并按控件族分派图元发射。
+    pub(crate) fn layout_pending(&mut self, layout_dirty: bool) {
+        self.caret_blink.begin_frame();
+        if self.pending.is_empty()
+            && !self.world.topology_dirty()
+            && self.collector.scroll_areas.is_empty()
+            && self.scroll_areas.is_empty()
+        {
+            self.viewport_3d_nodes.clear();
+            self.viewport_3d_last_entries.clear();
+            self.last_texture_blurs.clear();
+            self.last_blur_primitive_targets.clear();
+            self.viewport_3d_frame_resize_count = 0;
+            self.viewport_3d_scale_dirty = false;
+            let boundaries = self.world.dirty_boundaries();
+            if boundaries.is_empty() {
+                self.last_layout_stats = LayoutStats::default();
+                self.caret_blink.end_frame(self.ctx.window_focused);
+                return;
+            }
+            self.last_layout_stats =
+                self.layout
+                    .solve_boundaries(&mut self.world, &boundaries, self.ctx.viewport);
+            self.world.clear_dirty();
+            self.caret_blink.end_frame(self.ctx.window_focused);
+            return;
+        }
+
+        let raster_scale = self.ctx.effective_scale();
+        self.glyph_cache.begin_frame(self.frame_count);
+
+        let mut dirty_boundaries = self.world.dirty_boundaries();
+        // 第 1 遍：始终先用 TextCtx 预测量声明式待布局控件，再判定是否需要重布局。
+        // 即使本帧 `view()` 仅由 `DirtyFlags::PAINT` 触发（未显式携带 `DirtyFlags::LAYOUT`
+        // 且节点拓扑与样式未变），只要按钮文案、徽章、复选框或行内文本等固有尺寸发生变化，
+        // 也能立即将受影响的重布局边界标脏并触发增量重排；若所有控件固有尺寸均未变化，
+        // `dirty_boundaries` 保持为空，继续走零排版开销的纯重绘快路径。
+        self.measure_pending_widgets(raster_scale, &mut dirty_boundaries);
+
+        let needs_layout = layout_dirty
+            || !self.layout_initialized
+            || self.world.topology_dirty()
+            || self.force_rebuild
+            || !dirty_boundaries.is_empty();
+
+        if needs_layout {
+            let viewport = self.ctx.viewport;
+            let root = self.world.root();
+            let font_scale = self.ctx.font_scale();
+            if !self.layout_initialized || self.world.topology_dirty() || self.force_rebuild {
+                // 构建 `NodeId -> (&str, &TextStyle)` 哈希索引，将文本测量回调从 O(N) 线性扫描降为 O(1) 且避免拷贝。
+                let text_map: FxHashMap<NodeId, (&str, &TextStyle)> = self
+                    .pending
+                    .iter()
+                    .filter_map(|entry| match &entry.spec {
+                        WidgetSpec::Text { text, style, .. } => {
+                            Some((entry.node, (text.as_str(), style)))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let world = &mut self.world;
+                let text_engine = &mut self.text_engine;
+                self.last_layout_stats = self.layout.solve_with_measurer(
+                    world,
+                    root,
+                    viewport,
+                    |id, known_width, available| {
+                        let Some((text, style)) = text_map.get(&id).copied() else {
+                            return Vec2::ZERO;
+                        };
+                        let space = match available.width {
+                            unbound_layout::AvailableSpace::Definite(width) => Some(width),
+                            _ => None,
+                        };
+                        let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
+                        let scaled = scale_text_style(style, font_scale);
+                        let wrapped = text_engine.wrap(text, &scaled, width);
+                        Vec2::new(wrapped.width, wrapped.height)
+                    },
+                );
+                self.layout_initialized = true;
+                self.world.clear_dirty();
+            } else if !dirty_boundaries.is_empty() {
+                // 增量重排同样透传 `TextEngine::wrap` 测量闭包，确保窄缩窗口时自动换行文本实时重算高度。
+                let text_map: FxHashMap<NodeId, (&str, &TextStyle)> = self
+                    .pending
+                    .iter()
+                    .filter_map(|entry| match &entry.spec {
+                        WidgetSpec::Text { text, style, .. } => {
+                            Some((entry.node, (text.as_str(), style)))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let world = &mut self.world;
+                let text_engine = &mut self.text_engine;
+                self.last_layout_stats = self.layout.solve_boundaries_with_measurer(
+                    world,
+                    &dirty_boundaries,
+                    viewport,
+                    |id, known_width, available| {
+                        let Some((text, style)) = text_map.get(&id).copied() else {
+                            return Vec2::ZERO;
+                        };
+                        let space = match available.width {
+                            unbound_layout::AvailableSpace::Definite(width) => Some(width),
+                            _ => None,
+                        };
+                        let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
+                        let scaled = scale_text_style(style, font_scale);
+                        let wrapped = text_engine.wrap(text, &scaled, width);
+                        Vec2::new(wrapped.width, wrapped.height)
+                    },
+                );
+                self.world.clear_dirty();
+            } else {
+                self.last_layout_stats = LayoutStats::default();
+            }
+        } else {
+            self.last_layout_stats = LayoutStats::default();
+        }
+
+        self.mounted_widgets.clear();
+        self.sub_widget_rects.clear();
+        self.scroll_areas.clear();
+        self.active_context_menus.clear();
+        self.viewport_3d_nodes.clear();
+        self.viewport_3d_last_entries.clear();
+        self.last_texture_blurs.clear();
+        self.last_blur_primitive_targets.clear();
+        self.viewport_3d_frame_resize_count = 0;
+        self.viewport_3d_scale_dirty = false;
+        let (hidden_node_ids, hidden_node_keys) =
+            self.inspector.collect_hidden_subtree(&self.world);
+        self.active_address_bars.clear();
+        self.frame_address_bar_overlays.clear();
+        self.active_search_boxes.clear();
+        let pending = core::mem::take(&mut self.pending);
+        let mut active_transform_nodes: Vec<NodeId> = Vec::new();
+        let mut pending_slot_shields: Vec<(u64, Rect)> = Vec::new();
+        for (entry_idx, entry) in pending.iter().enumerate() {
+            let is_scope_entry = matches!(
+                entry.spec,
+                WidgetSpec::TransformScopeBegin { .. }
+                    | WidgetSpec::TransformScopeEnd
+                    | WidgetSpec::OpacityScopeBegin { .. }
+                    | WidgetSpec::OpacityScopeEnd
+                    | WidgetSpec::ClipScopeBegin { .. }
+                    | WidgetSpec::ClipScopeEnd
+                    | WidgetSpec::ScrollScopeBegin { .. }
+                    | WidgetSpec::ScrollScopeEnd
+            );
+            if !is_scope_entry
+                && (hidden_node_ids.contains(&entry.node) || hidden_node_keys.contains(&entry.key))
+            {
+                continue;
+            }
+            let is_tooltip_entry = self.tooltip_pending_indices.contains(&entry_idx);
+            let regions_before = self.collector.regions.len();
+            let hit_owners_before = self.collector.hit_owners.len();
+            let focus_before = self.collector.focus_order.len();
+            let rect = self
+                .world
+                .get(entry.node)
+                .map(|node| node.world_rect)
+                .unwrap_or(Rect::ZERO);
+            let state = self.effective_control_state(entry.key, false, false);
+            let is_scope_spec = matches!(
+                entry.spec,
+                WidgetSpec::TransformScopeBegin { .. }
+                    | WidgetSpec::TransformScopeEnd
+                    | WidgetSpec::OpacityScopeBegin { .. }
+                    | WidgetSpec::OpacityScopeEnd
+                    | WidgetSpec::ClipScopeBegin { .. }
+                    | WidgetSpec::ClipScopeEnd
+                    | WidgetSpec::ScrollScopeBegin { .. }
+                    | WidgetSpec::ScrollScopeEnd
+            );
+            let node_transform_pushed =
+                if !is_scope_spec && !active_transform_nodes.contains(&entry.node) {
+                    if let Some(affine) = self
+                        .world
+                        .get(entry.node)
+                        .and_then(|node| raw_transform_to_affine(node.desc.transform))
+                    {
+                        self.collector
+                            .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+            let ctx = EmitCtx {
+                rect,
+                state,
+                raster_scale,
+            };
+            match &entry.spec {
+                WidgetSpec::UiWidget(..) => self.emit_ui_widget(entry, ctx),
+                WidgetSpec::Button(..) => self.emit_button(entry, ctx),
+                WidgetSpec::Checkbox(..) => self.emit_checkbox(entry, ctx),
+                WidgetSpec::Switch(..) => self.emit_switch(entry, ctx),
+                WidgetSpec::Slider(..) => self.emit_slider(entry, ctx),
+                WidgetSpec::Progress { .. } => self.emit_progress(entry, ctx),
+                WidgetSpec::Badge(..) => self.emit_badge(entry, ctx),
+                WidgetSpec::Divider(..) => self.emit_divider(entry, ctx),
+                WidgetSpec::Alert(..) => self.emit_alert(entry, ctx),
+                WidgetSpec::Image(..) => self.emit_image(entry, ctx),
+                WidgetSpec::ProceduralGrid(..) => self.emit_procedural_grid(entry, ctx),
+                WidgetSpec::GradientSurface(..) => self.emit_gradient_surface(entry, ctx),
+                WidgetSpec::Checkerboard(..) => self.emit_checkerboard(entry, ctx),
+                WidgetSpec::ExternalImage(..) => self.emit_external_image(entry, ctx),
+                WidgetSpec::Gizmo { .. } => self.emit_gizmo(entry, ctx),
+                WidgetSpec::TransformScopeBegin { transform } => {
+                    let raw = self
+                        .world
+                        .get(entry.node)
+                        .map(|node| node.desc.transform)
+                        .unwrap_or(*transform);
+                    let affine =
+                        raw_transform_to_affine(raw).unwrap_or(unbound_math::Affine2::IDENTITY);
+                    self.collector
+                        .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
+                    active_transform_nodes.push(entry.node);
+                }
+                WidgetSpec::TransformScopeEnd => {
+                    self.collector.pop_transform();
+                    active_transform_nodes.pop();
+                }
+                WidgetSpec::OpacityScopeBegin { opacity } => {
+                    self.collector.push_opacity(*opacity);
+                }
+                WidgetSpec::OpacityScopeEnd => {
+                    self.collector.pop_opacity();
+                }
+                WidgetSpec::VideoSurface(..) => self.emit_video_surface(entry, ctx),
+                WidgetSpec::Viewport3D { .. } => self.emit_viewport_3d(entry, ctx),
+                WidgetSpec::TreeView { .. } => self.emit_tree_view(entry, ctx),
+                WidgetSpec::AddressBar { .. } => self.emit_address_bar(entry, ctx),
+                WidgetSpec::ColumnHeaderBar { .. } => self.emit_column_header_bar(entry, ctx),
+                WidgetSpec::Dock { .. } => self.emit_dock(entry, ctx),
+                WidgetSpec::Minimap { .. } => self.emit_minimap(entry, ctx),
+                WidgetSpec::Popover { .. } => self.emit_popover(entry, ctx),
+                WidgetSpec::TooltipShell { .. } => self.emit_tooltip_shell(entry, ctx),
+                WidgetSpec::ContextMenu { .. } => self.emit_context_menu(entry, ctx),
+                WidgetSpec::CommandPalette { .. } => self.emit_command_palette(entry, ctx),
+                WidgetSpec::BoxSurface { .. } => self.emit_box_surface(entry, ctx),
+                WidgetSpec::InteractiveHit { .. } => self.emit_interactive_hit(entry, ctx),
+                WidgetSpec::CanvasDrawList { .. } => self.emit_canvas_draw_list(entry, ctx),
+                WidgetSpec::CanvasTileLayer { .. } => self.emit_canvas_tile_layer(entry, ctx),
+                WidgetSpec::ScrollScopeBegin { .. } => self.emit_scroll_scope_begin(entry, ctx),
+                WidgetSpec::ClipScopeBegin { radii } => {
+                    let mut clip = GpuClipNode::from_aabb(rect.to_min_max_array());
+                    if radii.iter().any(|&r| r > 0.0) {
+                        clip.rounded_clip_0 = rect.to_center_half();
+                        clip.radii_0 = radii.map(unbound_math::f32_to_f16);
+                    }
+                    self.collector.push_clip(clip, rect);
+                }
+                WidgetSpec::ClipScopeEnd => {
+                    self.collector.pop_clip();
+                }
+                WidgetSpec::ScrollScopeEnd => {
+                    self.collector.pop_transform();
+                    self.collector.pop_clip();
+                }
+                WidgetSpec::MarqueeOverlay { .. } => self.emit_marquee_overlay(entry, ctx),
+                WidgetSpec::AcrylicBackdrop { .. } => self.emit_acrylic_backdrop(entry, ctx),
+                WidgetSpec::TextInline { .. } => self.emit_text_inline(entry, ctx),
+                WidgetSpec::TitleBarSlotShield => {
+                    pending_slot_shields.push((entry.key, rect));
+                }
+                WidgetSpec::RichTextLine(..) => self.emit_rich_text_line(entry, ctx),
+                WidgetSpec::Text { .. } => self.emit_text(entry, ctx),
+            }
+            if node_transform_pushed {
+                self.collector.pop_transform();
+            }
+            if is_tooltip_entry {
+                // 强制守住 ADR-0030 纯展示契约：Tooltip 浮层及其所有富内容子组件
+                // 绝不拦截指针命中、绝不进入键盘焦点顺序。
+                self.collector.regions.truncate(regions_before);
+                self.collector.hit_owners.truncate(hit_owners_before);
+                self.collector.focus_order.truncate(focus_before);
+            }
+        }
+        for stale_key in self.registered_address_bar_overlays.drain() {
+            if !self.frame_address_bar_overlays.contains(&stale_key) {
+                self.overlays.unregister_hub_overlay(stale_key);
+            }
+        }
+        core::mem::swap(
+            &mut self.registered_address_bar_overlays,
+            &mut self.frame_address_bar_overlays,
+        );
+        self.caret_blink.end_frame(self.ctx.window_focused);
+        self.finalize_title_bar_slot_shields(&pending_slot_shields);
+        self.finalize_scroll_areas_and_overlays();
+        self.pending = pending;
+    }
+}

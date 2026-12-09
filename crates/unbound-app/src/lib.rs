@@ -30,7 +30,7 @@ use crossbeam_channel::{Receiver, Sender};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yAction, A11yNode, SemanticIntent};
 pub use unbound_a11y::{SemanticRegion, SemanticRegionSpace};
-use unbound_abi::{Dim, NodeFlags, PORTAL_Z_BASE, RawNodeDesc};
+use unbound_abi::{Dim, NodeFlags, PORTAL_Z_BASE, RawNodeDesc, ZBand};
 use unbound_gpu::atlas::AtlasUpload;
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags,
@@ -68,6 +68,8 @@ mod auto_scroll_cursor;
 pub mod backdrop;
 pub mod bc7_assets;
 pub mod canvas_camera;
+mod caret_blink;
+use caret_blink::{CaretBlinkController, CaretBlinkSnapshot};
 pub mod clock;
 pub mod console_capture;
 pub use console_capture as console;
@@ -99,6 +101,7 @@ pub mod input_arbiter;
 pub mod inspector;
 pub mod key_scope;
 pub mod layer_transition;
+mod layout_pending;
 pub mod local_hover;
 pub mod multi_window;
 pub mod overlay_manager;
@@ -238,15 +241,25 @@ pub use settings::{
 pub use settings_system::{
     AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule,
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB,
-    DEFAULT_LOCALE_TAG, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH,
-    DisplaySettings, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
-    NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SETTINGS_ACCENT_HEX_INPUT_KEY,
-    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SettingsActionDecoder, SettingsEvent,
-    SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
-    SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
-    SettingsViewConfig, SettingsViewState, apply_event, apply_settings_to_context,
-    decode_action_key, encode_action_key, format_hex_rgb, parse_hex_rgb,
-    render_builtin_module_cards, render_settings_view,
+    DEFAULT_LOCALE_TAG, DEFAULT_NETWORK_TIMEOUT_SECS, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
+    DEFAULT_SETTINGS_SIDEBAR_WIDTH, DisplaySettings, LanguageSettings, LocaleOption,
+    MAX_NETWORK_TIMEOUT_SECS, MAX_RECENT_ACCENT_COLORS, MIN_NETWORK_TIMEOUT_SECS,
+    MirrorProbeStatus, MirrorRewriteMode, MirrorRuleView, NAV_SCROLL_PERSIST_KEY,
+    NETWORK_TIMEOUT_PRESETS, NetworkProfileMode, NetworkSettingsState, NoopSettingsHooks,
+    ProxyMode, ProxyProtocol, ProxySettingsView, ReleaseNotesGroup, SETTINGS_ACCENT_HEX_INPUT_KEY,
+    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+    SETTINGS_PROXY_BYPASS_INPUT_KEY, SETTINGS_PROXY_HOST_INPUT_KEY, SETTINGS_PROXY_PORT_INPUT_KEY,
+    SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_NETWORK_PROFILE_KEY,
+    SETTINGS_SELECT_NETWORK_TIMEOUT_KEY, SETTINGS_SELECT_PROXY_MODE_KEY,
+    SETTINGS_SELECT_PROXY_PROTOCOL_KEY, SETTINGS_SELECT_UPDATE_CHANNEL_KEY, SettingsActionDecoder,
+    SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor,
+    SettingsModuleId, SettingsRegistry, SettingsRenderHooks, SettingsSearchHit,
+    SettingsSearchIndex, SettingsState, SettingsStrings, SettingsViewConfig, SettingsViewState,
+    UpdateChannel, UpdateDeltaSummary, UpdateInstallCapability, UpdatePhaseState,
+    UpdateSettingsState, apply_event, apply_settings_to_context, decode_action_key,
+    encode_action_key, format_hex_rgb, parse_hex_rgb, render_builtin_module_cards,
+    render_builtin_module_cards_with_hooks, render_settings_view, sanitize_release_notes_groups,
+    sanitize_release_notes_line, sanitize_release_notes_markdown,
 };
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use telemetry::{
@@ -376,7 +389,10 @@ pub use unbound_gpu::{
     ExternalTextureFilter, ImageChannelMask, TextureAddressMode, VideoUploadTier,
 };
 pub use unbound_input::{FocusGroup, FocusGroupMode, RovingKey, RovingOrientation};
-pub use unbound_platform::{HostMemoryTelemetry, WindowBackdropMaterial, WindowCornerPreference};
+pub use unbound_platform::{
+    HostMemoryTelemetry, MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopPhase,
+    WindowBackdropMaterial, WindowCornerPreference,
+};
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_widgets::ergonomics::UiWidget;
 pub use unbound_widgets::slider::{Orientation, SliderOrientation};
@@ -451,6 +467,70 @@ pub const fn const_fnv1a_hash(file: &str, line: u32, column: u32) -> u64 {
 }
 
 /// 将基础键与运行时判别值或循环索引混合。
+/// 按全局文字缩放倍率推导有效 [`TextStyle`]（保留原有字体族与字重）。
+#[inline]
+pub(crate) fn scale_text_style(style: &TextStyle, font_scale: f32) -> TextStyle {
+    let mut scaled = style.clone();
+    if (font_scale - 1.0).abs() > 1e-4 {
+        scaled.font_size = (style.font_size * font_scale).max(1.0);
+        if style.line_height > 0.0 {
+            scaled.line_height = style.line_height * font_scale;
+        }
+    }
+    scaled
+}
+
+/// 将全局界面字体族与等宽字体族覆写同步至 [`TextEngine`] 底层字体数据库，并在变更后清空塑形缓存。
+fn apply_font_families_to_engine(
+    engine: &mut TextEngine,
+    ui_font_family: Option<&str>,
+    mono_font_family: Option<&str>,
+) {
+    let db = engine.font_system_mut().db_mut();
+    if let Some(ui_family) = ui_font_family {
+        db.set_sans_serif_family(ui_family);
+    } else {
+        #[cfg(windows)]
+        {
+            let has_variable_ui_font = db.faces().any(|face| {
+                face.families
+                    .iter()
+                    .any(|(family, _)| family == "Segoe UI Variable")
+            });
+            db.set_sans_serif_family(if has_variable_ui_font {
+                "Segoe UI Variable"
+            } else {
+                "Segoe UI"
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            let sans = unbound_text::shaping::select_linux_sans_family(|candidate| {
+                db.faces()
+                    .any(|face| face.families.iter().any(|(family, _)| family == candidate))
+            });
+            db.set_sans_serif_family(sans);
+        }
+    }
+    if let Some(mono_family) = mono_font_family {
+        db.set_monospace_family(mono_family);
+    } else {
+        #[cfg(windows)]
+        {
+            db.set_monospace_family("Cascadia Mono");
+        }
+        #[cfg(not(windows))]
+        {
+            let mono = unbound_text::shaping::select_linux_mono_family(|candidate| {
+                db.faces()
+                    .any(|face| face.families.iter().any(|(family, _)| family == candidate))
+            });
+            db.set_monospace_family(mono);
+        }
+    }
+    engine.clear_caches();
+}
+
 pub const fn mix_key(base: u64, discriminator: u64) -> u64 {
     const FNV_PRIME: u64 = 0x100000001b3;
     let mut hash = base ^ discriminator;
@@ -872,7 +952,11 @@ pub enum AppEvent {
     /// 完成一次双击。
     DoubleClick { node: u64, pos: Vec2 },
     /// 在 `node` 上开始拖拽。
-    DragStart { node: u64, pos: Vec2 },
+    DragStart {
+        node: u64,
+        pos: Vec2,
+        button: PointerButton,
+    },
     /// 拖拽移动了 `delta`。
     Drag { node: u64, pos: Vec2, delta: Vec2 },
     /// Emitted when a pointer drag gesture ends on button release.
@@ -1007,6 +1091,20 @@ pub enum AppEvent {
         /// 从根菜单到被激活叶子项的索引路径（顶层项长度为 1，子菜单项长度 >= 2）。
         path: Vec<usize>,
     },
+    /// 上下文菜单顶部横向快捷操作按钮被点击激活。
+    ContextMenuQuickAction {
+        /// 调用 `ViewBuilder::context_menu` 时传入的有效菜单键。
+        menu: u64,
+        /// 被点击快捷操作按钮的稳定语义标识。
+        item_id: unbound_widgets::MenuItemId,
+    },
+    /// 级联懒加载子菜单首次展开，请求宿主异步填充子菜单项（每会话每项去重触发）。
+    ContextMenuSubmenuOpening {
+        /// 当前上下文菜单会话令牌（用于回填 [`unbound_widgets::ContextMenuService::patch_submenu`]）。
+        session: unbound_widgets::SessionToken,
+        /// 正在展开的父级菜单项语义标识。
+        item_id: unbound_widgets::MenuItemId,
+    },
     /// 托管系统托盘交互与生命周期事件。
     Tray(unbound_platform::TrayEvent),
 }
@@ -1030,7 +1128,8 @@ impl AppEvent {
             | AppEvent::NodePointerEnter { node, .. }
             | AppEvent::NodePointerMove { node, .. }
             | AppEvent::NodePointerLeave { node } => Some(*node),
-            AppEvent::ContextMenuAction { menu, .. } => Some(*menu),
+            AppEvent::ContextMenuAction { menu, .. }
+            | AppEvent::ContextMenuQuickAction { menu, .. } => Some(*menu),
             _ => None,
         }
     }
@@ -1287,6 +1386,12 @@ pub struct AppContext {
     /// 界面语言切换时必须同步：简中 / 繁中 / 日文 / 韩文的汉字字形各不相同，
     /// 用错字体族会让繁体界面出现简体字、日文界面出现简体字形。
     pub cjk_family: Option<&'static str>,
+    /// 可选全局界面字体族覆盖（`None` 表示使用平台默认无衬线界面字体）。
+    pub ui_font_family: Option<String>,
+    /// 可选全局等宽字体族覆盖（`None` 表示使用平台默认等宽字体）。
+    pub mono_font_family: Option<String>,
+    /// 全局文字字号缩放因子（默认 `1.0`，范围 `0.75..=2.0`）。
+    pub font_scale: f32,
     /// 当前聚焦节点，与焦点管理器保持同步。
     pub focused: Option<u64>,
     /// 是否应绘制焦点环。
@@ -1477,6 +1582,9 @@ impl AppContext {
             scale_osd_remaining: 0.0,
             i18n: Rc::new(RefCell::new(I18nBundle::with_locale(Locale::EnUs))),
             cjk_family: None,
+            ui_font_family: None,
+            mono_font_family: None,
+            font_scale: 1.0,
             focused: None,
             focus_visible: false,
             hovered: None,
@@ -2473,7 +2581,7 @@ impl AppContext {
         } else {
             1.0
         };
-        (os * ui).clamp(0.5, 4.0)
+        (os * ui).clamp(0.5, 6.0)
     }
 
     /// 当前渲染表面的物理像素尺寸基准。
@@ -2506,13 +2614,77 @@ impl AppContext {
         valid
     }
 
-    /// 设置全局 UI 缩放比例（自动吸附到 `CANONICAL_SCALE_STEPS`、同步逻辑视口并激活 1.5 秒缩放 OSD 提示）。
+    /// 设置全局 UI 缩放比例（钳制在 `MIN_APP_ZOOM..=MAX_APP_ZOOM`、同步逻辑视口并激活 1.5 秒缩放 OSD 提示）。
     pub fn set_ui_scale(&mut self, scale: f32) -> f32 {
-        let snapped = unbound_theme::presets::snap_ui_scale(scale);
-        self.ui_scale = snapped;
+        let clamped = if scale.is_finite() {
+            scale.clamp(
+                unbound_theme::zoom::MIN_APP_ZOOM,
+                unbound_theme::zoom::MAX_APP_ZOOM,
+            )
+        } else {
+            1.0
+        };
+        self.ui_scale = clamped;
         self.scale_osd_remaining = 1.5;
         self.sync_viewport_from_physical();
-        snapped
+        clamped
+    }
+
+    /// 返回当前设置的全局界面字体族覆盖（`None` 表示使用平台默认界面字体）。
+    #[must_use]
+    pub fn ui_font_family(&self) -> Option<&str> {
+        self.ui_font_family.as_deref()
+    }
+
+    /// 设置全局界面字体族覆盖（空白字符串视为恢复平台默认）。
+    pub fn set_ui_font_family(&mut self, family: Option<String>) {
+        self.ui_font_family = family.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        });
+    }
+
+    /// 返回当前设置的全局等宽字体族覆盖（`None` 表示使用平台默认等宽字体）。
+    #[must_use]
+    pub fn mono_font_family(&self) -> Option<&str> {
+        self.mono_font_family.as_deref()
+    }
+
+    /// 设置全局等宽字体族覆盖（空白字符串视为恢复平台默认）。
+    pub fn set_mono_font_family(&mut self, family: Option<String>) {
+        self.mono_font_family = family.and_then(|s| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        });
+    }
+
+    /// 返回当前生效的全局文字字号缩放因子（钳制在 `0.75..=2.0`）。
+    #[must_use]
+    pub fn font_scale(&self) -> f32 {
+        if self.font_scale.is_finite() {
+            self.font_scale.clamp(0.75, 2.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// 设置全局文字字号缩放因子（钳制在 `0.75..=2.0`，非有限值回退 `1.0`）。
+    pub fn set_font_scale(&mut self, scale: f32) -> f32 {
+        let clamped = if scale.is_finite() {
+            scale.clamp(0.75, 2.0)
+        } else {
+            1.0
+        };
+        self.font_scale = clamped;
+        clamped
     }
 
     /// 按档位步进全局 UI 缩放比例（`delta_steps = 1` 放大一档，`-1` 缩小一档，同步重算逻辑视口）。
@@ -3514,6 +3686,8 @@ pub struct ViewContext {
     pub effective_scale: f32,
     /// 缩放 OSD 悬浮提示剩余可见时间（秒）。
     pub scale_osd_remaining: f32,
+    /// 当前生效的全局文字字号缩放因子（`0.75..=2.0`）。
+    pub font_scale: f32,
 }
 
 impl ViewContext {
@@ -4383,12 +4557,14 @@ pub enum WidgetSpec {
     UiWidget(Arc<dyn ErasedUiWidget>),
     /// 扁平按钮。其描述符矩形会被布局后的矩形替换。
     Button(ButtonDesc),
-    /// 由文本引擎测量的自动换行段落。
+    /// 由文本引擎测量的自动换行段落（支持自定义语义颜色令牌）。
     Text {
         /// 段落文本内容。
         text: String,
         /// 文本整形样式。
         style: TextStyle,
+        /// 文本颜色令牌（默认 `Token::TEXT_PRIMARY`）。
+        color: unbound_theme::Token,
     },
     /// 单行自适应宽度的行内文本标签（带语义颜色令牌与溢出策略）。
     TextInline {
@@ -4601,6 +4777,8 @@ pub enum WidgetSpec {
         owner_key: u64,
         /// 触发菜单的锚点节点键。
         anchor_key: u64,
+        /// 当前菜单会话令牌（用于懒加载子菜单事件关联与去重）。
+        session_token: unbound_widgets::SessionToken,
         /// 菜单描述符。
         desc: unbound_widgets::MenuDesc,
         /// 菜单内部高亮与滚动状态。
@@ -4773,6 +4951,17 @@ impl ManagedTooltipState {
             }
         }
         false
+    }
+}
+
+/// 从 `catch_unwind` 捕获的异常负载提取简洁可读的摘要文本。
+fn extract_view_panic_summary(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        (*msg).to_owned()
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "unknown view panic".to_owned()
     }
 }
 
@@ -4980,6 +5169,7 @@ impl<'a> ViewBuilder<'a> {
             cache: self.glyph_cache,
             atlas_clock: self.atlas_clock,
             raster_scale: scale,
+            caret_blink_visible: true,
         };
         resolve_widget_output_icons(output, self.icon_atlas, &mut text_ctx, scale);
     }
@@ -5120,6 +5310,7 @@ impl<'a> ViewBuilder<'a> {
             cache: self.glyph_cache,
             atlas_clock: self.atlas_clock,
             raster_scale: self.ctx.effective_scale,
+            caret_blink_visible: true,
         };
         let mut output = unbound_widgets::emit_docking_overlay_with_text(
             state,
@@ -5160,6 +5351,7 @@ impl<'a> ViewBuilder<'a> {
             cache: self.glyph_cache,
             atlas_clock: self.atlas_clock,
             raster_scale: self.ctx.effective_scale,
+            caret_blink_visible: true,
         };
         let mut output = unbound_widgets::emit_drag_proxy_with_text(
             proxy,
@@ -5810,11 +6002,29 @@ impl<'a> ViewBuilder<'a> {
 
     /// 使用显式描述符声明布局容器（若配置了背景填充、边框或阴影，将自动按树深度发射表面图元）。
     #[track_caller]
+    #[inline]
     pub fn container(
         &mut self,
         key: u64,
         desc: RawNodeDesc,
         build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let caller = core::panic::Location::caller();
+        let mut build = Some(build);
+        self.container_dyn(key, desc, caller, &mut |ui| {
+            if let Some(f) = build.take() {
+                f(ui);
+            }
+        })
+    }
+
+    /// `container` 的非泛型类型擦除内核，避免数千处容器闭包调用点触发单态化编译内存爆炸。
+    fn container_dyn(
+        &mut self,
+        key: u64,
+        desc: RawNodeDesc,
+        caller: &'static core::panic::Location<'static>,
+        build: &mut dyn FnMut(&mut Self),
     ) -> NodeId {
         let fill_color = desc.resolved_fill_color();
         let border_color = desc.resolved_border_color();
@@ -5832,7 +6042,7 @@ impl<'a> ViewBuilder<'a> {
         };
         let has_clip = desc.has(NodeFlags::CLIP);
         let has_transform = raw_transform_to_affine(desc.transform).is_some();
-        let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
+        let (effective_key, node) = self.reconcile_node(key, desc, caller);
         if has_transform {
             self.pending.push(PendingWidget {
                 key: 0,
@@ -5942,6 +6152,106 @@ impl<'a> ViewBuilder<'a> {
         self.z_base = prev_z_base;
         self.parent = parent;
         node
+    }
+
+    /// 声明式事务视图错误边界：以 `catch_unwind` 隔离局部子树构建期 Panic。
+    ///
+    /// 若 `build` 正常完成则返回 `true`；若捕获 Panic，会立即回滚作用域游标、
+    /// `pending` 队列（防止未闭合 `ClipScopeBegin` / `TransformScopeBegin` / `OpacityScopeBegin`
+    /// 泄漏污染同窗其他分屏）、以及当前父节点在 `declared_children` 中新增的半成品子节点，
+    /// 通过 [`crate::crash::report_runtime_fault`] 上报 [`crate::crash::RuntimeFaultKind::ViewPanic`]，
+    /// 随后调用 `fallback(&summary, self)` 渲染降级 UI 并返回 `false`。
+    pub fn with_error_boundary<F, G>(&mut self, key: u64, build: F, fallback: G) -> bool
+    where
+        F: FnOnce(&mut Self),
+        G: FnOnce(&str, &mut Self),
+    {
+        let saved_parent = self.parent;
+        let saved_depth = self.depth;
+        let saved_z_base = self.z_base;
+        let saved_key_scope = self.key_scope;
+        let saved_in_tooltip = self.in_tooltip_overlay;
+        let saved_pending_len = self.pending.len();
+        let saved_ephemeral_len = self.ephemeral_nodes.len();
+        let saved_parent_children_len = self
+            .declared_children
+            .get(&saved_parent)
+            .map_or(0, Vec::len);
+        let saved_overlay_ranges_len = self.overlay_pending_ranges.len();
+        let saved_workspace_ranges_len = self.workspace_pending_ranges.len();
+        let saved_focus_groups_len = self.focus_groups.len();
+        let saved_semantic_regions_len = self.semantic_regions.len();
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            build(self);
+        }));
+
+        match result {
+            Ok(()) => true,
+            Err(payload) => {
+                let summary = extract_view_panic_summary(payload.as_ref());
+                self.parent = saved_parent;
+                self.depth = saved_depth;
+                self.z_base = saved_z_base;
+                self.key_scope = saved_key_scope;
+                self.in_tooltip_overlay = saved_in_tooltip;
+                self.pending.truncate(saved_pending_len);
+                self.ephemeral_nodes.truncate(saved_ephemeral_len);
+                self.overlay_pending_ranges
+                    .truncate(saved_overlay_ranges_len);
+                self.workspace_pending_ranges
+                    .truncate(saved_workspace_ranges_len);
+                self.focus_groups.truncate(saved_focus_groups_len);
+                self.semantic_regions.truncate(saved_semantic_regions_len);
+
+                // 回滚当前父节点下新增的半成品子节点，并清理其子树索引与世界节点。
+                let rolled_back_children: Vec<NodeId> =
+                    if let Some(children) = self.declared_children.get_mut(&saved_parent) {
+                        if children.len() > saved_parent_children_len {
+                            children.drain(saved_parent_children_len..).collect()
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                let mut prune_stack = rolled_back_children.clone();
+                while let Some(node_id) = prune_stack.pop() {
+                    if let Some(sub_children) = self.declared_children.remove(&node_id) {
+                        prune_stack.extend(sub_children);
+                    }
+                    if let Some(node_data) = self.world.get(node_id) {
+                        let node_key = node_data.desc.key;
+                        if node_key != 0 {
+                            self.seen_keys.remove(&node_key);
+                            if self.node_keys.get(&node_key) == Some(&node_id) {
+                                self.node_keys.remove(&node_key);
+                            }
+                        }
+                    }
+                }
+                for child in rolled_back_children {
+                    if self.world.get(child).is_some() {
+                        self.world.remove(child);
+                    }
+                }
+
+                let boundary_key = self.scoped_key(key);
+                crate::crash::record_breadcrumb(
+                    self.atlas_clock,
+                    "view_error_boundary",
+                    format!("boundary_key={boundary_key:#x} panic_caught=true"),
+                );
+                let _ = crate::crash::report_runtime_fault(
+                    crate::crash::RuntimeFaultKind::ViewPanic { boundary_key },
+                    summary.clone(),
+                    format!("view error boundary caught panic (key={boundary_key:#x})"),
+                );
+
+                fallback(&summary, self);
+                false
+            }
+        }
     }
 
     /// 声明式不透明度作用域：将 `opacity`（`0.0..=1.0`）累乘透传给子树内所有节点与图层图元。
@@ -6659,10 +6969,56 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
-    /// 声明式任务进度悬浮坞快捷方式。
+    /// 声明式后台任务进度悬浮浮卡（挂载至 `ZBand::WindowOverlay` 右下角独立定位，不占用流式布局）。
     #[track_caller]
-    pub fn task_hud(&mut self, key: u64, desc: unbound_widgets::TaskHudDesc) -> NodeId {
-        self.add(key, desc)
+    pub fn task_hud(&mut self, key: u64, mut desc: unbound_widgets::TaskHudDesc) -> NodeId {
+        if desc.tasks.is_empty() && desc.total_task_count == 0 {
+            return self.world.root();
+        }
+        let viewport = self.viewport_rect();
+        let floating_rect = desc.resolved_floating_rect(viewport);
+        if floating_rect.width() <= 0.0 || floating_rect.height() <= 0.0 {
+            return self.world.root();
+        }
+        let overlay_z = ZBand::WINDOW_OVERLAY_BASE;
+        desc.rect = floating_rect;
+        desc.z = overlay_z;
+
+        // 脱离当前流式父节点，直接以绝对定位 portal_root 挂载到根节点 `ZBand::WindowOverlay`，
+        // 不设遮罩 scrim、不注册 light-dismiss，外部区域完全透传指针与滚轮事件。
+        let parent_saved = core::mem::replace(&mut self.parent, self.world.root());
+        let z_saved = core::mem::replace(&mut self.z_base, overlay_z);
+        let depth_saved = self.depth;
+        self.depth = self.depth.saturating_add(1);
+
+        let container_key = key.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(0x7A5C);
+        let container_desc = RawNodeDesc::container()
+            .column()
+            .absolute()
+            .bounds(
+                floating_rect.origin.x,
+                floating_rect.origin.y,
+                floating_rect.width(),
+                floating_rect.height(),
+            )
+            .z_index(i32::from(overlay_z))
+            .portal_root();
+        let (_, overlay_node) = self.reconcile_node(
+            container_key,
+            container_desc,
+            core::panic::Location::caller(),
+        );
+        self.world.set_debug_meta_if_absent(
+            overlay_node,
+            NodeDebugMeta::new("TaskHudOverlay").with_role_name("Status"),
+        );
+        self.parent = overlay_node;
+        let hud_node = self.add(key, desc);
+
+        self.depth = depth_saved;
+        self.z_base = z_saved;
+        self.parent = parent_saved;
+        hud_node
     }
 
     /// 声明式独立性能监测器快捷方式（ADR-0071）。
@@ -6723,6 +7079,7 @@ impl<'a> ViewBuilder<'a> {
             cache: self.glyph_cache,
             atlas_clock: self.atlas_clock,
             raster_scale: self.ctx.effective_scale,
+            caret_blink_visible: true,
         };
         let measured = unbound_widgets::UiWidget::intrinsic_size(&desc, &mut text_ctx);
         let (_, bg_token, border_token, _) = desc.resolved_pill_tokens(control);
@@ -7333,6 +7690,7 @@ impl<'a> ViewBuilder<'a> {
 
         let idx = u16::try_from(stack_idx).unwrap_or(40).min(40);
         match kind {
+            unbound_widgets::overlay::OverlayKind::WindowOverlay => ZBand::WINDOW_OVERLAY_BASE,
             unbound_widgets::overlay::OverlayKind::Tooltip => ZBand::TOP_MOST_BASE
                 .saturating_add(idx.saturating_mul(ZBand::TOP_MOST_STRIDE))
                 .min(TOPMOST_SUBBAND_MAX),
@@ -7726,6 +8084,7 @@ impl<'a> ViewBuilder<'a> {
                 cache: self.glyph_cache,
                 atlas_clock: self.atlas_clock,
                 raster_scale: self.ctx.effective_scale,
+                caret_blink_visible: true,
             };
             desc = desc.measured_with_text_ctx(&mut text_ctx);
         }
@@ -7863,6 +8222,7 @@ impl<'a> ViewBuilder<'a> {
         // 清除 `entry.anchor` 避免右键命中悬停瞬态子节点后，指针移入菜单导致子节点卸载时被 `prune_anchors` 误裁。
         entry.anchor = None;
         let menu_state = state.menu.clone();
+        let session_token = state.session_token;
         self.overlay_layer(key, entry, |ov| {
             let menu_key = mix_key(effective_key, 0x4354_584D);
             let menu_node_desc = RawNodeDesc::container().absolute().bounds(
@@ -7877,6 +8237,7 @@ impl<'a> ViewBuilder<'a> {
                 WidgetSpec::ContextMenu {
                     owner_key: effective_key,
                     anchor_key,
+                    session_token,
                     desc: placed_desc,
                     menu_state,
                 },
@@ -8415,13 +8776,13 @@ impl<'a> ViewBuilder<'a> {
                 modal_count += 1;
             }
         }
-        // 未登记到 `OverlayManager` 的轻量模态容器（如 `modal_scrim` / `drawer_right`）
-        // 自动排在现有已入栈模态层之上，避免与下层 `StandardModal` 发生 Z 序碰撞。
+        // 未登记到 `OverlayManager` 的兜底模态容器自动排在现有已入栈模态层之上，
+        // 避免与下层 `StandardModal` 发生 Z 序碰撞。
         let modal_idx = found_idx.unwrap_or(modal_count);
         Self::overlay_layer_z(unbound_widgets::overlay::OverlayKind::Modal, modal_idx)
     }
 
-    /// 声明全屏遮罩居中模态弹窗容器（自动开启 `ZBand::Modal` 浮层与 `SCRIM` 命中遮罩）。
+    /// 声明全屏遮罩居中模态弹窗容器（自动开启 `ZBand::Modal` 浮层、`SCRIM` 命中遮罩与 `Escape` 轻闭）。
     #[track_caller]
     pub fn modal_scrim(
         &mut self,
@@ -8433,6 +8794,23 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let vp = self.ctx.viewport;
         let effective_scrim = self.scoped_key(scrim_key);
+        let dlg_w = width.min((vp.x - 32.0).max(280.0));
+        let dlg_h = height.min((vp.y - 32.0).max(200.0));
+        let dlg_x = ((vp.x - dlg_w) * 0.5).max(0.0);
+        let dlg_y = ((vp.y - dlg_h) * 0.5).max(0.0);
+        let dialog_bounds = Rect::new(dlg_x, dlg_y, dlg_w, dlg_h);
+        let entry = unbound_widgets::overlay::OverlayEntry::modal(
+            effective_scrim,
+            dialog_bounds,
+            Vec::new(),
+        );
+        self.declared_overlays.insert(effective_scrim);
+        if self.overlays.is_dismissed(effective_scrim) {
+            return self.world.root();
+        }
+        let _ = self
+            .overlays
+            .open_declared_with_escape(entry, true, self.focus);
         let modal_z = self.resolve_modal_z_index(effective_scrim);
         let scrim_desc = RawNodeDesc::container()
             .absolute()
@@ -8443,8 +8821,6 @@ impl<'a> ViewBuilder<'a> {
             .justify(unbound_abi::Justify::Center)
             .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()));
         self.container(scrim_key, scrim_desc, |overlay| {
-            let dlg_w = width.min((vp.x - 32.0).max(280.0));
-            let dlg_h = height.min((vp.y - 32.0).max(200.0));
             let mut dlg_desc = RawNodeDesc::container()
                 .column()
                 .width(Dim::px(dlg_w))
@@ -8461,7 +8837,7 @@ impl<'a> ViewBuilder<'a> {
         })
     }
 
-    /// 声明右侧滑出抽屉浮层容器（自动开启 `ZBand::Modal` 浮层与左侧半透明遮罩）。
+    /// 声明右侧滑出抽屉浮层容器（自动开启 `ZBand::Modal` 浮层、左侧半透明遮罩与 `Escape` 轻闭）。
     #[track_caller]
     pub fn drawer_right(
         &mut self,
@@ -8472,6 +8848,20 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let vp = self.ctx.viewport;
         let effective_scrim = self.scoped_key(scrim_key);
+        let w = width.min((vp.x - 48.0).max(280.0));
+        let drawer_bounds = Rect::new((vp.x - w).max(0.0), 0.0, w, vp.y.max(1.0));
+        let entry = unbound_widgets::overlay::OverlayEntry::modal(
+            effective_scrim,
+            drawer_bounds,
+            Vec::new(),
+        );
+        self.declared_overlays.insert(effective_scrim);
+        if self.overlays.is_dismissed(effective_scrim) {
+            return self.world.root();
+        }
+        let _ = self
+            .overlays
+            .open_declared_with_escape(entry, true, self.focus);
         let modal_z = self.resolve_modal_z_index(effective_scrim);
         let scrim_desc = RawNodeDesc::container()
             .row()
@@ -8482,7 +8872,6 @@ impl<'a> ViewBuilder<'a> {
             .justify(unbound_abi::Justify::FlexEnd)
             .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()));
         self.container(scrim_key, scrim_desc, |overlay| {
-            let w = width.min((vp.x - 48.0).max(280.0));
             let mut drawer_desc = RawNodeDesc::container()
                 .column()
                 .width(Dim::px(w))
@@ -8494,6 +8883,203 @@ impl<'a> ViewBuilder<'a> {
             // ABI 未提供 `shadow_blur` 链式构造器，直接写 POD 字段。
             drawer_desc.shadow_blur = 24.0;
             overlay.container(drawer_key, drawer_desc, build);
+        })
+    }
+
+    /// 声明左侧滑出抽屉浮层容器（与 [`Self::drawer_right`] 对称，挂 `portal_root()` + `ZBand::Modal` + `SCRIM` 外部点击关闭 + `Escape` 轻闭）。
+    #[track_caller]
+    pub fn drawer_left(
+        &mut self,
+        scrim_key: u64,
+        drawer_key: u64,
+        width: f32,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let vp = self.ctx.viewport;
+        let effective_scrim = self.scoped_key(scrim_key);
+        let w = width.min((vp.x - 48.0).max(240.0)).max(200.0);
+        let drawer_bounds = Rect::new(0.0, 0.0, w, vp.y.max(1.0));
+        let entry = unbound_widgets::overlay::OverlayEntry::modal(
+            effective_scrim,
+            drawer_bounds,
+            Vec::new(),
+        );
+        self.declared_overlays.insert(effective_scrim);
+        if self.overlays.is_dismissed(effective_scrim) {
+            return self.world.root();
+        }
+        let _ = self.overlays.open_declared(entry, self.focus);
+        let modal_z = self.resolve_modal_z_index(effective_scrim);
+        let scrim_desc = RawNodeDesc::container()
+            .row()
+            .absolute()
+            .size(vp.x, vp.y)
+            .z_index(i32::from(modal_z))
+            .portal_root()
+            .justify(unbound_abi::Justify::FlexStart)
+            .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()))
+            .flags(NodeFlags::INTERACTIVE);
+        self.container(scrim_key, scrim_desc, |overlay| {
+            let mut drawer_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::px(w))
+                .height(Dim::percent(100.0))
+                .padding(unbound_abi::Edges::all(0.0))
+                .gap(0.0)
+                .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
+                .border(u32::from(unbound_theme::Token::OUTLINE_STRONG.raw()), 1.0);
+            // ABI 未提供 `shadow_blur` 链式构造器，直接写 POD 字段。
+            drawer_desc.shadow_blur = 24.0;
+            overlay.container(drawer_key, drawer_desc, build);
+        })
+    }
+
+    /// 声明式响应式导航壳层（宽屏左侧常驻侧栏，窄屏自动折叠为顶部汉堡菜单按钮 + 左侧浮层抽屉）。
+    ///
+    /// - 当 `viewport_rect().size.x >= breakpoint` 时：左侧常驻 `sidebar_width` 侧栏 + 右侧主内容区；
+    /// - 当 `viewport_rect().size.x < breakpoint` 时：隐藏常驻侧栏，主内容区占满全宽并在顶部左侧渲染
+    ///   汉堡菜单按钮（[`unbound_icons::FluentIcon::Menu`]，绑定 `toggle_key`）；
+    ///   当 `drawer_open == true` 时通过 [`Self::drawer_left`] 以浮层抽屉覆盖展开侧栏（遮罩绑定 `scrim_key`）。
+    #[track_caller]
+    #[expect(clippy::too_many_arguments)]
+    #[inline]
+    pub fn navigation_scaffold(
+        &mut self,
+        key: u64,
+        breakpoint: f32,
+        sidebar_width: f32,
+        drawer_open: bool,
+        toggle_key: u64,
+        scrim_key: u64,
+        build_sidebar: impl FnOnce(&mut Self),
+        build_content: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let mut sidebar_opt = Some(build_sidebar);
+        let mut content_opt = Some(build_content);
+        self.navigation_scaffold_dyn(
+            key,
+            breakpoint,
+            sidebar_width,
+            drawer_open,
+            toggle_key,
+            scrim_key,
+            &mut |ui| {
+                if let Some(f) = sidebar_opt.take() {
+                    f(ui);
+                }
+            },
+            &mut |ui| {
+                if let Some(f) = content_opt.take() {
+                    f(ui);
+                }
+            },
+        )
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn navigation_scaffold_dyn(
+        &mut self,
+        key: u64,
+        breakpoint: f32,
+        sidebar_width: f32,
+        drawer_open: bool,
+        toggle_key: u64,
+        scrim_key: u64,
+        build_sidebar: &mut dyn FnMut(&mut Self),
+        build_content: &mut dyn FnMut(&mut Self),
+    ) -> NodeId {
+        let effective_breakpoint = if breakpoint.is_finite() && breakpoint > 0.0 {
+            breakpoint
+        } else {
+            unbound_theme::typography::geometry::SETTINGS_NAV_COLLAPSE_BREAKPOINT
+        };
+        let compact = self.viewport_rect().size.x < effective_breakpoint;
+        let mut root_desc = RawNodeDesc::container()
+            .row()
+            .width(Dim::percent(100.0))
+            .height(Dim::percent(100.0))
+            .gap(0.0);
+        root_desc.min_width = Dim::px(0.0);
+        root_desc.min_height = Dim::px(0.0);
+
+        self.container(key, root_desc, |root| {
+            if !compact {
+                let mut sb_wrap = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(sidebar_width.max(180.0)))
+                    .height(Dim::percent(100.0))
+                    .gap(0.0);
+                sb_wrap.flex_shrink = 0.0;
+                sb_wrap.min_height = Dim::px(0.0);
+                root.container(mix_key(key, 0x51de_0001), sb_wrap, build_sidebar);
+
+                let mut content_wrap = RawNodeDesc::container()
+                    .column()
+                    .height(Dim::percent(100.0))
+                    .gap(0.0);
+                content_wrap.flex_grow = 1.0;
+                content_wrap.min_width = Dim::px(0.0);
+                content_wrap.min_height = Dim::px(0.0);
+                root.container(mix_key(key, 0xc017_0001), content_wrap, build_content);
+            } else {
+                let mut main_col = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::percent(100.0))
+                    .gap(0.0);
+                main_col.flex_grow = 1.0;
+                main_col.min_width = Dim::px(0.0);
+                main_col.min_height = Dim::px(0.0);
+                root.container(mix_key(key, 0xc017_0002), main_col, |col| {
+                    let mut bar_desc = RawNodeDesc::container()
+                        .row()
+                        .width(Dim::percent(100.0))
+                        .align(unbound_abi::Align::Center)
+                        .justify(unbound_abi::Justify::FlexStart)
+                        .padding(unbound_abi::Edges::ltrb(12.0, 8.0, 12.0, 4.0))
+                        .gap(8.0);
+                    bar_desc.flex_shrink = 0.0;
+                    bar_desc.min_width = Dim::px(0.0);
+                    col.container(mix_key(key, 0x709b_0001), bar_desc, |bar| {
+                        let toggle_btn = ButtonDesc::label("")
+                            .variant(unbound_widgets::ButtonVariant::Subtle)
+                            .size(unbound_widgets::ButtonSize::Sm)
+                            .shell_icon(unbound_icons::FluentIcon::Menu);
+                        let mut btn_layout = RawNodeDesc::container();
+                        btn_layout.width = Dim::px(32.0);
+                        btn_layout.height = Dim::px(32.0);
+                        btn_layout.flex_shrink = 0.0;
+                        bar.unscoped(|ui| {
+                            ui.declare_semantics(
+                                toggle_key,
+                                SemanticIntent::new(accesskit::Role::Button, "Toggle navigation")
+                                    .with_expanded(drawer_open),
+                            );
+                            ui.add_with_layout(toggle_key, btn_layout, toggle_btn);
+                        });
+                    });
+
+                    let mut content_wrap = RawNodeDesc::container()
+                        .column()
+                        .width(Dim::percent(100.0))
+                        .gap(0.0);
+                    content_wrap.flex_grow = 1.0;
+                    content_wrap.min_width = Dim::px(0.0);
+                    content_wrap.min_height = Dim::px(0.0);
+                    col.container(mix_key(key, 0xc017_0003), content_wrap, build_content);
+                });
+
+                if drawer_open {
+                    root.unscoped(|ui| {
+                        ui.drawer_left(
+                            scrim_key,
+                            mix_key(key, 0xd2a3_0001),
+                            sidebar_width,
+                            build_sidebar,
+                        );
+                    });
+                }
+            }
         })
     }
 
@@ -8742,7 +9328,7 @@ impl<'a> ViewBuilder<'a> {
         let mut desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
-            .padding(unbound_abi::Edges::trbl(
+            .padding(unbound_abi::Edges::ltrb(
                 unbound_theme::typography::geometry::SETTINGS_ROW_TEXT_INSET,
                 12.0,
                 16.0,
@@ -8759,7 +9345,7 @@ impl<'a> ViewBuilder<'a> {
         let mut desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
-            .padding(unbound_abi::Edges::trbl(
+            .padding(unbound_abi::Edges::ltrb(
                 unbound_theme::typography::geometry::SETTINGS_ROW_ICON_INSET,
                 12.0,
                 16.0,
@@ -8837,7 +9423,12 @@ impl<'a> ViewBuilder<'a> {
         } else {
             1.0
         };
-        let mut style = TextStyle::sized(font_size * scale);
+        let font_scale = if self.ctx.font_scale.is_finite() && self.ctx.font_scale > 0.0 {
+            self.ctx.font_scale
+        } else {
+            1.0
+        };
+        let mut style = TextStyle::sized(font_size * font_scale * scale);
         style.weight = weight;
         let engine = &mut *self.text_engine;
         let elided = unbound_widgets::elide_text_with_measure(
@@ -9259,6 +9850,7 @@ impl<'a> ViewBuilder<'a> {
             .align(unbound_abi::Align::Center)
             .justify(unbound_abi::Justify::FlexStart)
             .gap(gap);
+        desc.min_width = Dim::px(0.0);
         desc.flex_shrink = 0.0;
         self.container(key, desc, build)
     }
@@ -9698,7 +10290,11 @@ impl<'a> ViewBuilder<'a> {
             self.pending.push(PendingWidget {
                 key: effective_key,
                 node,
-                spec: WidgetSpec::Text { text, style },
+                spec: WidgetSpec::Text {
+                    text,
+                    style,
+                    color: unbound_theme::Token::TEXT_PRIMARY,
+                },
                 z_base: self.z_base,
             });
         } else {
@@ -9715,6 +10311,55 @@ impl<'a> ViewBuilder<'a> {
             });
         }
         node
+    }
+
+    /// 放置支持自动换行与自定义语义颜色令牌的文本段落（无长度阈值，始终参与换行测量）。
+    #[track_caller]
+    pub fn text_wrap_colored(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        style: TextStyle,
+        color: unbound_theme::Token,
+    ) -> NodeId {
+        let text = text.into();
+        let mut desc = RawNodeDesc::container()
+            .key(key)
+            .width(Dim::percent(100.0))
+            .flags(NodeFlags::WRAP);
+        desc.min_width = Dim::px(0.0);
+        desc.flex_shrink = 1.0;
+        let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
+        self.world.set_text(node, text.clone());
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node,
+            spec: WidgetSpec::Text { text, style, color },
+            z_base: self.z_base,
+        });
+        node
+    }
+
+    /// 放置主前景色（`TEXT_PRIMARY`）自动换行文本段落。
+    #[track_caller]
+    pub fn text_primary_wrap(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        style: TextStyle,
+    ) -> NodeId {
+        self.text_wrap_colored(key, text, style, unbound_theme::Token::TEXT_PRIMARY)
+    }
+
+    /// 放置次级柔和色（`TEXT_SECONDARY`）自动换行文本段落。
+    #[track_caller]
+    pub fn text_muted_wrap(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        style: TextStyle,
+    ) -> NodeId {
+        self.text_wrap_colored(key, text, style, unbound_theme::Token::TEXT_SECONDARY)
     }
 
     /// 放置带语义颜色令牌的单行自适应宽度文本标签。
@@ -10286,6 +10931,12 @@ impl<'a> ViewBuilder<'a> {
             });
             self.z_base = prev_z_base;
             self.key_scope = old_scope;
+            let _ = self.overlays.register_hub_overlay_with_escape(
+                popup_key,
+                unbound_widgets::overlay::OverlayLayerKind::Popup,
+                0,
+                true,
+            );
             self.active_select_popups.push(ActiveSelectPopup {
                 select_key,
                 bounds: placed,
@@ -11028,6 +11679,20 @@ pub struct FrameReport {
     pub tile_atlas_ops: Vec<TileAtlasOp>,
 }
 
+/// 单条上下文菜单项的交互元数据快照。
+struct ActiveContextMenuItemMeta {
+    /// 是否可交互选中。
+    selectable: bool,
+    /// 是否携带子菜单（含懒加载子菜单）。
+    has_submenu: bool,
+    /// 激活后是否保持菜单打开。
+    keep_open: bool,
+    /// 是否声明懒加载且子菜单尚未填充。
+    needs_lazy_load: bool,
+    /// 稳定语义标识（供懒加载事件派发）。
+    id: Option<unbound_widgets::MenuItemId>,
+}
+
 /// 单层已展开上下文菜单面板的布局与交互反解快照。
 struct ActiveContextMenuLevel {
     /// 当前层级面板的节点键（根层为 `widget_key`，子菜单层为 `submenu_panel_node`）。
@@ -11036,14 +11701,20 @@ struct ActiveContextMenuLevel {
     path: Vec<usize>,
     /// 当前层级面板在视口中的实际矩形。
     rect: Rect,
-    /// 当前层级每项的状态：`(selectable, has_submenu, keep_open)`。
-    items: Vec<(bool, bool, bool)>,
+    /// 当前层级每项的交互元数据。
+    items: Vec<ActiveContextMenuItemMeta>,
 }
 
 /// 单帧已挂载上下文菜单（含级联子菜单链）的交互与点击反解条目。
 struct ActiveContextMenu {
     /// 调用 `ViewBuilder::context_menu` 时传入的有效键（经 `scoped_key` 作用域混合）。
     owner_key: u64,
+    /// 当前上下文菜单会话令牌。
+    session_token: unbound_widgets::SessionToken,
+    /// 根菜单面板的节点键（用于反解顶部快捷操作按钮热区）。
+    root_panel_key: u64,
+    /// 顶部快捷操作按钮状态列表：`(enabled, id)`。
+    quick_actions: Vec<(bool, unbound_widgets::MenuItemId)>,
     /// 当前展开的级联子菜单路径（支持多级嵌套）。
     open_submenu_path: Vec<usize>,
     /// 所有已展开层级的面板快照（索引 0 为根菜单，索引 `d` 为第 `d` 级子菜单）。
@@ -11136,6 +11807,8 @@ pub struct AppRuntime<A: Application> {
     ctx: AppContext,
     router: Router,
     focus: FocusManager,
+    /// 归约阶段请求聚焦、但目标节点尚未进入当前帧焦点顺序的延迟聚焦请求；在下一帧布局发布新焦点顺序后补发。
+    pending_focus_request: Option<(u64, FocusCause)>,
     collector: SceneCollector,
     previous_primitives: Vec<GpuPrimitiveInstance>,
     previous_payloads: Vec<GpuPayload>,
@@ -11279,6 +11952,12 @@ pub struct AppRuntime<A: Application> {
     last_effective_scale: f32,
     /// 已同步到文本引擎的东亚字体族（用于检测界面语言切换）。
     applied_cjk_family: Option<&'static str>,
+    /// 已同步到文本引擎的全局界面字体族覆盖。
+    applied_ui_font_family: Option<String>,
+    /// 已同步到文本引擎的全局等宽字体族覆盖。
+    applied_mono_font_family: Option<String>,
+    /// 已同步到文本渲染路径的全局文字缩放因子。
+    applied_font_scale: f32,
     /// 本帧声明的语义标注：控件键 → 标注意图。
     ///
     /// 复用同一张表，避免每帧重新分配；语义标注的规模通常远小于控件数量。
@@ -11289,6 +11968,10 @@ pub struct AppRuntime<A: Application> {
     registered_selects: Vec<(u64, unbound_widgets::SelectDesc)>,
     active_select_popups: Vec<ActiveSelectPopup>,
     active_address_bars: Vec<ActiveAddressBarOverlay>,
+    /// 已向 `OverlayManager` 登记的地址栏内置浮层键集合（每帧差集清理陈旧条目）。
+    registered_address_bar_overlays: FxHashSet<u64>,
+    /// 当前帧 `layout_pending` 期间收集的地址栏内置浮层键暂存集合。
+    frame_address_bar_overlays: FxHashSet<u64>,
     active_search_boxes: Vec<ActiveSearchBoxOverlay>,
     address_bar_hover_popovers: FxHashMap<u64, unbound_widgets::NestedHoverPopoverState>,
     search_box_hover_popovers: FxHashMap<u64, unbound_widgets::NestedHoverPopoverState>,
@@ -11298,6 +11981,13 @@ pub struct AppRuntime<A: Application> {
     active_context_menus: Vec<ActiveContextMenu>,
     /// 跨帧持久化的上下文菜单级联子菜单展开路径（按 `owner_key` 索引）。
     context_menu_submenu_paths: FxHashMap<u64, Vec<usize>>,
+    context_menu_lazy_dispatched: FxHashMap<
+        u64,
+        (
+            unbound_widgets::SessionToken,
+            FxHashSet<unbound_widgets::MenuItemId>,
+        ),
+    >,
     /// 主窗口客户区左上角在屏幕物理坐标系中的位置，用于换算越界原生弹出窗矩形。
     window_screen_origin: (i32, i32),
     /// 最近一次已派发的窗口外框位置，用于对高频移动事件去重。
@@ -11338,6 +12028,8 @@ pub struct AppRuntime<A: Application> {
     current_modifiers: Modifiers,
     /// 与 `AppContext` 共享的托管系统托盘宿主。
     tray_host: Rc<RefCell<ManagedTrayHost>>,
+    /// 运行时级输入框光标闪烁与低功耗定时唤醒控制器。
+    caret_blink: CaretBlinkController,
 }
 
 impl<A: Application> AppRuntime<A> {
@@ -11369,6 +12061,7 @@ impl<A: Application> AppRuntime<A> {
             ctx,
             router: Router::default(),
             focus: FocusManager::default(),
+            pending_focus_request: None,
             collector: SceneCollector::new(ROOT),
             previous_primitives: Vec::new(),
             previous_payloads: Vec::new(),
@@ -11464,18 +12157,24 @@ impl<A: Application> AppRuntime<A> {
             window_commands: Vec::new(),
             last_effective_scale: 1.0,
             applied_cjk_family: None,
+            applied_ui_font_family: None,
+            applied_mono_font_family: None,
+            applied_font_scale: 1.0,
             semantic_intents: FxHashMap::default(),
             semantic_regions: Vec::new(),
             form_bindings: FormBindingStore::new(),
             registered_selects: Vec::new(),
             active_select_popups: Vec::new(),
             active_address_bars: Vec::new(),
+            registered_address_bar_overlays: FxHashSet::default(),
+            frame_address_bar_overlays: FxHashSet::default(),
             active_search_boxes: Vec::new(),
             address_bar_hover_popovers: FxHashMap::default(),
             search_box_hover_popovers: FxHashMap::default(),
             dismissed_select_popups: FxHashSet::default(),
             active_context_menus: Vec::new(),
             context_menu_submenu_paths: FxHashMap::default(),
+            context_menu_lazy_dispatched: FxHashMap::default(),
             window_screen_origin: (0, 0),
             last_moved_pos: None,
             window_owner_id: unbound_platform::WindowId(0),
@@ -11497,6 +12196,7 @@ impl<A: Application> AppRuntime<A> {
             viewport_3d_frame_resize_count: 0,
             current_modifiers: Modifiers::default(),
             tray_host,
+            caret_blink: CaretBlinkController::new(),
         };
         // `init` 中调度的定时器相对于零时钟可能已到期；
         // 在首帧推进越过它之前先将其入队。
@@ -12232,10 +12932,55 @@ impl<A: Application> AppRuntime<A> {
             .filter_map(|state| state.close_deadline_ms)
             .min()
             .map(|deadline| Duration::from_millis(deadline.saturating_sub(now_ms)));
-        [timer_wake, auto_scroll_wake, nested_hover_wake]
-            .into_iter()
-            .flatten()
-            .min()
+        let caret_blink_wake = self.caret_blink.next_wake_in(now_ms);
+        [
+            timer_wake,
+            auto_scroll_wake,
+            nested_hover_wake,
+            caret_blink_wake,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// 配置运行时输入框光标闪烁半周期（毫秒；传入 `0` 表示常亮不闪烁，默认 `530ms`）。
+    pub fn set_caret_blink_period_ms(&mut self, period_ms: u64) {
+        let now_ms = self.now_ms();
+        if self.caret_blink.set_period_ms(period_ms, now_ms) {
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::PAINT);
+        }
+    }
+
+    /// 查询当前配置的输入框光标闪烁半周期（毫秒）。
+    #[must_use]
+    pub const fn caret_blink_period_ms(&self) -> u64 {
+        self.caret_blink.period_ms()
+    }
+
+    /// 轮询输入框光标闪烁相位翻转：仅跨过半周期边界时触发纯重绘，绝不拉高持续动画节拍。
+    fn poll_caret_blink(&mut self) -> DirtyFlags {
+        let now_ms = self.now_ms();
+        if self.caret_blink.poll(now_ms) {
+            self.force_rebuild = true;
+            self.dirty = self.dirty.merge(DirtyFlags::PAINT);
+            DirtyFlags::PAINT
+        } else {
+            DirtyFlags::NONE
+        }
+    }
+
+    /// 在即时键入、按键、IME 或指针交互时归零光标闪烁相位，确保光标立即常亮。
+    fn reset_caret_blink_on_interaction(&mut self) -> DirtyFlags {
+        let now_ms = self.now_ms();
+        if self.caret_blink.reset(now_ms) {
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::PAINT);
+            DirtyFlags::PAINT
+        } else {
+            DirtyFlags::NONE
+        }
     }
 
     /// 归约后台任务投递的所有结果。
@@ -12304,6 +13049,7 @@ impl<A: Application> AppRuntime<A> {
             flags = flags.merge(self.dispatch(event));
         }
         flags = flags.merge(self.poll_nested_hover_popovers());
+        flags = flags.merge(self.poll_caret_blink());
         flags
     }
 
@@ -12608,6 +13354,22 @@ impl<A: Application> AppRuntime<A> {
         area: &unbound_widgets::ScrollableArea,
         pos: Vec2,
     ) -> bool {
+        let top_hit_wheel_path = self
+            .router
+            .pick(pos)
+            .map(|hit| hit.node)
+            .filter(|top| self.resolves_to_world_node(*top))
+            .map(|top| self.ancestors_for_wheel(top));
+        if top_hit_wheel_path
+            .as_ref()
+            .and_then(|path| path.last())
+            .is_some_and(|boundary| self.is_key_wheel_bubble_boundary(*boundary))
+            && top_hit_wheel_path
+                .as_ref()
+                .is_some_and(|path| !path.contains(&area.id))
+        {
+            return true;
+        }
         let overlay_blocks = self.window_content_overlay.blocks_workspace_wheel(pos);
         let has_portal_layer =
             overlay_blocks
@@ -13040,6 +13802,7 @@ impl<A: Application> AppRuntime<A> {
     /// host 将其用于窗口激活状态变更；测试用它复现运行时指针策略会解析出的焦点。
     ///
     pub fn focus_node(&mut self, node: Option<u64>) {
+        self.pending_focus_request = None;
         let changed = match node {
             Some(node) => self.focus.focus(node, FocusCause::Programmatic),
             None => self.focus.blur(),
@@ -13292,7 +14055,7 @@ impl<A: Application> AppRuntime<A> {
             self.suppress_pointer_up_button = Some(PointerButton::Right);
             return flags.merge(DirtyFlags::PAINT);
         }
-        let mut flags = DirtyFlags::NONE;
+        let mut flags = self.reset_caret_blink_on_interaction();
         if self.dismiss_managed_tooltip(false) {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
@@ -13311,8 +14074,9 @@ impl<A: Application> AppRuntime<A> {
                 for popup in &self.active_select_popups {
                     let st = store.entry::<unbound_widgets::SelectState>(popup.select_key);
                     st.close();
-                    self.dismissed_select_popups
-                        .insert(select_popup_key(popup.select_key));
+                    let popup_key = select_popup_key(popup.select_key);
+                    self.dismissed_select_popups.insert(popup_key);
+                    self.overlays.unregister_hub_overlay(popup_key);
                 }
                 drop(store);
                 self.active_select_popups.clear();
@@ -13339,6 +14103,14 @@ impl<A: Application> AppRuntime<A> {
                 bar.active = false;
                 bar.shortcut_popover.close();
                 self.address_bar_hover_popovers.remove(&bar.bar_key);
+                for overlay_key in [
+                    unbound_widgets::address_bar_dropdown_overlay_key(bar.bar_key),
+                    unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar.bar_key),
+                    unbound_widgets::input_dropdown_shortcut_popover_key(bar.bar_key),
+                ] {
+                    self.overlays.unregister_hub_overlay(overlay_key);
+                    self.registered_address_bar_overlays.remove(&overlay_key);
+                }
                 dismissed_nodes.push(bar.bar_key);
                 if let Some(focused) = self.focus.focused() {
                     let focus_owner = self.hit_owners.get(&focused).copied().unwrap_or(focused);
@@ -13388,6 +14160,7 @@ impl<A: Application> AppRuntime<A> {
             if !closed_nodes.is_empty() {
                 for &node in &closed_nodes {
                     self.context_menu_submenu_paths.remove(&node);
+                    self.context_menu_lazy_dispatched.remove(&node);
                 }
                 self.sync_focus_context();
                 self.sync_overlay_context();
@@ -13641,18 +14414,18 @@ impl<A: Application> AppRuntime<A> {
                 || self.router.regions().iter().any(|r| {
                     r.layer == unbound_input::PORTAL_LAYER && r.bounds.contains_point(pos)
                 });
-        // 若指针命中的顶层子树已声明指针冒泡边界（`STOP_POINTER_BUBBLE`/`PORTAL_ROOT`/活跃浮层/菜单/Select 弹层），
-        // 位于该边界之外的底层舞台滚动区不得抢夺滚轮。
+        // 若指针命中的顶层子树已声明滚轮/浮层冒泡边界（`STOP_WHEEL_BUBBLE`/`PORTAL_ROOT`/活跃浮层/菜单/Select 弹层），
+        // 位于该边界之外的底层舞台滚动区不得抢夺滚轮；而仅声明 `STOP_POINTER_BUBBLE` 的列表项仍允许滚轮路由至父滚动区。
         let top_hit_path = self
             .router
             .pick(pos)
             .map(|hit| hit.node)
             .filter(|top| self.resolves_to_world_node(*top))
-            .map(|top| self.ancestors_of(top));
+            .map(|top| self.ancestors_for_wheel(top));
         let top_hit_blocked_by_boundary = top_hit_path
             .as_ref()
             .and_then(|path| path.last())
-            .is_some_and(|boundary| self.is_key_bubble_boundary(*boundary));
+            .is_some_and(|boundary| self.is_key_wheel_bubble_boundary(*boundary));
         let shift_horizontal =
             self.current_modifiers.shift && delta.x.abs() <= 1e-4 && delta.y.abs() > 1e-4;
         for area in self.scroll_areas.iter().rev().cloned() {
@@ -13736,12 +14509,12 @@ impl<A: Application> AppRuntime<A> {
             .collect();
         let path: Vec<u64> = match hit_nodes.first().copied() {
             Some(top) if self.resolves_to_world_node(top) => {
-                let mut path = self.ancestors_of(top);
-                // 逻辑父链优先；仅当未命中指针冒泡边界时，才把空间栈里未挂进世界树的「裸区域」回退补入，
-                // 避免画布四叉树 / 外部注入的命中区域被整条丢弃，同时防止滚轮穿透 `STOP_POINTER_BUBBLE` / 浮层边界。
+                let mut path = self.ancestors_for_wheel(top);
+                // 逻辑父链优先；仅当未命中滚轮/浮层冒泡边界时，才把空间栈里未挂进世界树的「裸区域」回退补入，
+                // 避免画布四叉树 / 外部注入的命中区域被整条丢弃，同时防止滚轮穿透 `STOP_WHEEL_BUBBLE` / 浮层边界。
                 let hit_boundary = path
                     .last()
-                    .is_some_and(|boundary| self.is_key_bubble_boundary(*boundary));
+                    .is_some_and(|boundary| self.is_key_wheel_bubble_boundary(*boundary));
                 if !hit_boundary {
                     for node in hit_nodes.iter().skip(1) {
                         if !path.contains(node) && !self.resolves_to_world_node(*node) {
@@ -13894,9 +14667,12 @@ impl<A: Application> AppRuntime<A> {
         repeat: bool,
     ) -> (DirtyFlags, bool) {
         let prev_repeat = core::mem::replace(&mut self.ctx.key_repeat, repeat);
-        let result = self.key_inner_with_consumed(key, pressed, modifiers);
+        let (mut flags, consumed) = self.key_inner_with_consumed(key, pressed, modifiers);
         self.ctx.key_repeat = prev_repeat;
-        result
+        if pressed {
+            flags = flags.merge(self.reset_caret_blink_on_interaction());
+        }
+        (flags, consumed)
     }
 
     /// 模拟桌面运行器的双阶段键盘事件分发（`Key -> Text`）。
@@ -13991,11 +14767,33 @@ impl<A: Application> AppRuntime<A> {
             self.exit_auto_scroll();
             return (DirtyFlags::PAINT, true);
         }
+        let mut cancelled_marquee = false;
         if pressed && key == AppKey::Escape && self.drag_arbitrator.active().is_marquee_select() {
             let _ = self.cancel_marquee_select();
             flags = flags.merge(DirtyFlags::PAINT);
+            cancelled_marquee = true;
         }
 
+        // 阶段 1（焦点不在顶层可按 Escape 关闭的浮层子树内，或当前无焦点）：
+        // 优先直接由 `OverlayManager` 退栈顶层浮层并短路返回，
+        // 防止底层聚焦输入框抢先消费 `Escape` 或在无焦点时继续透传给 `app.reduce`。
+        if pressed
+            && key == AppKey::Escape
+            && !cancelled_marquee
+            && self
+                .overlays
+                .has_escape_dismissible_above_focus(self.ctx.focused, |focused, top_overlay| {
+                    self.is_node_descendant_of_overlay(focused, top_overlay)
+                })
+        {
+            if let Some(node) = self.overlays.handle_escape(&mut self.focus) {
+                flags = self.finalize_escape_dismissed_overlay(node, flags);
+                self.mark(flags);
+                return (flags, true);
+            }
+        }
+
+        // 阶段 2（无顶层浮层，或焦点位于顶层浮层子树内部）：
         // 先沿当前聚焦节点的逻辑父链冒泡；若某一级消费并返回 `Propagation::Stop`，
         // 则不再交由外层覆盖层 Escape、焦点导航或全局快捷键兜底截胡。
         let mut stopped = false;
@@ -14054,45 +14852,41 @@ impl<A: Application> AppRuntime<A> {
         }
 
         if pressed {
-            let closed_overlay = if key == AppKey::Escape {
+            let closed_overlay = if key == AppKey::Escape && !cancelled_marquee {
                 self.overlays.handle_escape(&mut self.focus)
             } else {
                 None
             };
             if let Some(node) = closed_overlay {
-                self.context_menu_submenu_paths.remove(&node);
+                flags = self.finalize_escape_dismissed_overlay(node, flags);
+                self.mark(flags);
+                return (flags, true);
+            }
+            let focus_key = match key {
+                AppKey::Tab if modifiers.shift => Some(FocusKey::ShiftTab),
+                AppKey::Tab => Some(FocusKey::Tab),
+                AppKey::Escape => Some(FocusKey::Escape),
+                _ => None,
+            };
+            if let Some(focus_key) = focus_key {
+                if self.focus.handle_key(focus_key).is_some() || focus_key == FocusKey::Escape {
+                    flags = flags.merge(DirtyFlags::PAINT);
+                }
                 self.sync_focus_context();
-                self.sync_overlay_context();
-                flags = flags
-                    .merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
-                    .merge(self.dispatch(AppEvent::OverlayDismissed { node }));
             } else {
-                let focus_key = match key {
-                    AppKey::Tab if modifiers.shift => Some(FocusKey::ShiftTab),
-                    AppKey::Tab => Some(FocusKey::Tab),
-                    AppKey::Escape => Some(FocusKey::Escape),
+                let roving_key = match key {
+                    AppKey::Left => Some(RovingKey::Left),
+                    AppKey::Right => Some(RovingKey::Right),
+                    AppKey::Up => Some(RovingKey::Up),
+                    AppKey::Down => Some(RovingKey::Down),
+                    AppKey::Home => Some(RovingKey::Home),
+                    AppKey::End => Some(RovingKey::End),
                     _ => None,
                 };
-                if let Some(focus_key) = focus_key {
-                    if self.focus.handle_key(focus_key).is_some() || focus_key == FocusKey::Escape {
+                if let Some(rk) = roving_key {
+                    if self.focus.handle_roving_key(rk).is_some() {
                         flags = flags.merge(DirtyFlags::PAINT);
-                    }
-                    self.sync_focus_context();
-                } else {
-                    let roving_key = match key {
-                        AppKey::Left => Some(RovingKey::Left),
-                        AppKey::Right => Some(RovingKey::Right),
-                        AppKey::Up => Some(RovingKey::Up),
-                        AppKey::Down => Some(RovingKey::Down),
-                        AppKey::Home => Some(RovingKey::Home),
-                        AppKey::End => Some(RovingKey::End),
-                        _ => None,
-                    };
-                    if let Some(rk) = roving_key {
-                        if self.focus.handle_roving_key(rk).is_some() {
-                            flags = flags.merge(DirtyFlags::PAINT);
-                            self.sync_focus_context();
-                        }
+                        self.sync_focus_context();
                     }
                 }
             }
@@ -14176,13 +14970,127 @@ impl<A: Application> AppRuntime<A> {
         (flags, stopped)
     }
 
+    /// 判断节点 `node_key` 是否位于指定浮层 `overlay_key` 的子树（或显式焦点作用域）内。
+    fn is_node_descendant_of_overlay(&self, node_key: u64, overlay_key: u64) -> bool {
+        if node_key == overlay_key {
+            return true;
+        }
+        let owner_key = self.hit_owners.get(&node_key).copied();
+        if owner_key == Some(overlay_key) {
+            return true;
+        }
+        // 兼容未在世界树中挂为父子关系、仅通过 `focus_scope` 绑定内部焦点的模态浮层。
+        if self.overlays.stack().entries().iter().any(|entry| {
+            entry.node == overlay_key
+                && (entry.focus_scope.contains(&node_key)
+                    || owner_key.is_some_and(|owner| entry.focus_scope.contains(&owner)))
+        }) {
+            return true;
+        }
+        // 检查运行时托管 `Select` 弹层的选项节点归属。
+        if self.active_select_popups.iter().any(|popup| {
+            select_popup_key(popup.select_key) == overlay_key
+                && (popup.option_keys.contains(&node_key)
+                    || owner_key.is_some_and(|owner| popup.option_keys.contains(&owner)))
+        }) {
+            return true;
+        }
+        // 沿世界树逻辑父链完整向上回溯（不因普通冒泡边界截断），判断祖先是否命中 `overlay_key`。
+        let overlay_node_id = self
+            .node_keys
+            .get(&overlay_key)
+            .copied()
+            .or_else(|| self.world.find_key(overlay_key));
+        let mut curr_id = self
+            .node_keys
+            .get(&node_key)
+            .copied()
+            .or_else(|| owner_key.and_then(|k| self.node_keys.get(&k).copied()))
+            .or_else(|| self.world.find_key(node_key))
+            .or_else(|| owner_key.and_then(|k| self.world.find_key(k)));
+        for _ in 0..MAX_BUBBLE_DEPTH {
+            let Some(id) = curr_id else {
+                break;
+            };
+            if overlay_node_id == Some(id) {
+                return true;
+            }
+            let Some(data) = self.world.get(id) else {
+                break;
+            };
+            if data.desc.key == overlay_key {
+                return true;
+            }
+            if data.parent == id {
+                break;
+            }
+            curr_id = Some(data.parent);
+        }
+        false
+    }
+
+    /// 在 `OverlayManager::handle_escape` 退栈指定浮层后，同步清理运行时托管状态并派发关闭回执。
+    fn finalize_escape_dismissed_overlay(
+        &mut self,
+        node: u64,
+        mut flags: DirtyFlags,
+    ) -> DirtyFlags {
+        self.context_menu_submenu_paths.remove(&node);
+        self.context_menu_lazy_dispatched.remove(&node);
+        self.registered_address_bar_overlays.remove(&node);
+        // 同步关闭对应运行时托管 `Select` 弹层状态。
+        if let Some(pos) = self
+            .active_select_popups
+            .iter()
+            .position(|popup| select_popup_key(popup.select_key) == node)
+        {
+            let popup = self.active_select_popups.remove(pos);
+            {
+                let mut store = self.widget_state.borrow_mut();
+                let st = store.entry::<unbound_widgets::SelectState>(popup.select_key);
+                st.close();
+            }
+            self.dismissed_select_popups.insert(node);
+            flags = flags.merge(DirtyFlags::ALL);
+        }
+        // 同步关闭对应运行时托管 `AddressBar` 二级快捷气泡或下拉关联的悬停状态。
+        for bar in &mut self.active_address_bars {
+            if unbound_widgets::input_dropdown_shortcut_popover_key(bar.bar_key) == node {
+                bar.shortcut_popover.close();
+                if let Some(state) = self.address_bar_hover_popovers.get_mut(&bar.bar_key) {
+                    state.close();
+                }
+                flags = flags.merge(DirtyFlags::ALL);
+                break;
+            }
+            if unbound_widgets::address_bar_dropdown_overlay_key(bar.bar_key) == node
+                || unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar.bar_key) == node
+            {
+                bar.shortcut_popover.close();
+                self.address_bar_hover_popovers.remove(&bar.bar_key);
+                flags = flags.merge(DirtyFlags::ALL);
+                break;
+            }
+        }
+        self.sync_focus_context();
+        self.sync_overlay_context();
+        flags = flags
+            .merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
+            .merge(self.dispatch(AppEvent::OverlayDismissed { node }));
+        if self.dismiss_managed_tooltip(true) {
+            flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
+        flags
+    }
+
     /// 处理文本输入。
     pub fn text(&mut self, text: impl Into<String>) -> DirtyFlags {
         let text = text.into();
         if let Some(flags) = self.handle_devtools_text(&text) {
             return flags;
         }
-        self.dispatch(AppEvent::Text { text })
+        let blink_flags = self.reset_caret_blink_on_interaction();
+        self.dispatch(AppEvent::Text { text }).merge(blink_flags)
     }
 
     /// 处理 IME 更新。
@@ -14200,7 +15108,8 @@ impl<A: Application> AppRuntime<A> {
             return DirtyFlags::NONE;
         }
         self.ctx.ime_preedit_active = update.enabled && !update.preedit.is_empty();
-        self.dispatch(AppEvent::Ime { update })
+        let blink_flags = self.reset_caret_blink_on_interaction();
+        self.dispatch(AppEvent::Ime { update }).merge(blink_flags)
     }
 
     /// 系统文件悬停在窗口上方（无坐标与默认修饰键的便捷封装）。
@@ -14649,6 +15558,16 @@ impl<A: Application> AppRuntime<A> {
         self.icon_atlas.clear();
     }
 
+    /// 清空因无 GPU 消费方逻辑推进暂存的旧图集与纹理 GPU 操作队列。
+    ///
+    /// 在 `DeviceLost` 设备重建时调用，防止旧设备残留的图集载荷或纹理操作被提交至新设备。
+    pub fn clear_deferred_gpu_queues(&mut self) {
+        self.deferred_atlas_uploads.clear();
+        self.deferred_external_texture_ops.clear();
+        self.deferred_bc7_ops.clear();
+        self.deferred_tile_atlas_ops.clear();
+    }
+
     /// 返回当前 CPU 侧场景内容的单调递增修订号。
     ///
     /// 渲染宿主可将该修订号与上次成功上传至 GPU 的修订号比对；若控制面 `settle` 或
@@ -14754,6 +15673,27 @@ impl<A: Application> AppRuntime<A> {
         if self.ctx.cjk_family != self.applied_cjk_family {
             self.applied_cjk_family = self.ctx.cjk_family;
             self.text_engine.set_cjk_family(self.applied_cjk_family);
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::ALL;
+        }
+        // 全局界面字体族或等宽字体族变更时同步写入 fontdb 默认族并清空塑形缓存。
+        if self.ctx.ui_font_family != self.applied_ui_font_family
+            || self.ctx.mono_font_family != self.applied_mono_font_family
+        {
+            self.applied_ui_font_family = self.ctx.ui_font_family.clone();
+            self.applied_mono_font_family = self.ctx.mono_font_family.clone();
+            apply_font_families_to_engine(
+                &mut self.text_engine,
+                self.applied_ui_font_family.as_deref(),
+                self.applied_mono_font_family.as_deref(),
+            );
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::ALL;
+        }
+        // 全局文字字号缩放因子变更时强制重排重绘，使文本测量与光栅化同步生效。
+        let current_font_scale = self.ctx.font_scale();
+        if (current_font_scale - self.applied_font_scale).abs() > 1e-4 {
+            self.applied_font_scale = current_font_scale;
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::ALL;
         }
@@ -14900,6 +15840,11 @@ impl<A: Application> AppRuntime<A> {
             self.title_bar_slot_shields.clear();
             self.form_bindings.clear();
             self.registered_selects.clear();
+            let prev_select_popup_keys: Vec<u64> = self
+                .active_select_popups
+                .iter()
+                .map(|popup| select_popup_key(popup.select_key))
+                .collect();
             self.active_select_popups.clear();
             self.dismissed_select_popups.clear();
             let view_ctx = ViewContext {
@@ -14926,6 +15871,7 @@ impl<A: Application> AppRuntime<A> {
                 ui_scale: self.ctx.ui_scale,
                 effective_scale: self.ctx.effective_scale(),
                 scale_osd_remaining: self.ctx.scale_osd_remaining,
+                font_scale: self.ctx.font_scale(),
             };
             self.glyph_cache.begin_frame(self.frame_count);
             let mut declared_overlays = FxHashSet::default();
@@ -15005,6 +15951,15 @@ impl<A: Application> AppRuntime<A> {
             let canvas_camera_override = view.canvas_camera_override;
             let devtools_top_inset_hint = view.devtools_top_inset_hint;
             drop(view);
+            for prev_key in prev_select_popup_keys {
+                let still_open = self
+                    .active_select_popups
+                    .iter()
+                    .any(|popup| select_popup_key(popup.select_key) == prev_key);
+                if !still_open {
+                    self.overlays.unregister_hub_overlay(prev_key);
+                }
+            }
             self.ctx.active_title_bar_height = self.active_title_bar_height();
             if let Some(cam_opt) = canvas_camera_override {
                 self.ctx.canvas_camera = cam_opt;
@@ -15340,6 +16295,7 @@ impl<A: Application> AppRuntime<A> {
                         cache: glyph_cache,
                         atlas_clock: self.frame_count,
                         raster_scale: scale,
+                        caret_blink_visible: true,
                     };
                     resolve_widget_output_icons(
                         &mut panel_out.output,
@@ -15514,6 +16470,9 @@ impl<A: Application> AppRuntime<A> {
         self.focus.clear_groups();
         for group in focus_groups {
             self.focus.register_group(group);
+        }
+        if let Some((key, cause)) = self.pending_focus_request.take() {
+            let _ = self.focus.focus(key, cause);
         }
         self.sync_focus_context();
         self.sync_overlay_context();
@@ -16458,10 +17417,30 @@ impl<A: Application> AppRuntime<A> {
         self.dispatch(AppEvent::Occluded(occluded))
     }
 
+    #[must_use]
+    fn has_active_pointer_interaction(&self) -> bool {
+        let ptr = self.router.pointer();
+        let btns = ptr.buttons();
+        ptr.pressed().is_some()
+            || ptr.capture().is_some()
+            || ptr.is_dragging()
+            || btns.left
+            || btns.right
+            || btns.middle
+            || btns.back
+            || btns.forward
+            || self.active_split_drag.is_some()
+            || self.is_any_scrollbar_dragging()
+            || self.auto_scroll.is_some()
+            || self.drag_arbitrator.active().is_marquee_select()
+    }
+
     /// 同步原生窗口激活聚焦状态，并在变化时向应用派发 [`AppEvent::WindowFocused`] 与触发重绘。
     pub fn set_window_focused(&mut self, focused: bool) -> DirtyFlags {
         if self.ctx.window_focused != focused {
             self.ctx.window_focused = focused;
+            let now_ms = self.now_ms();
+            self.caret_blink.on_window_focus_changed(focused, now_ms);
             let mut extra_flags = DirtyFlags::NONE;
             if !focused {
                 self.set_modifiers(Modifiers::default());
@@ -16476,6 +17455,10 @@ impl<A: Application> AppRuntime<A> {
             flags
         } else {
             if !focused {
+                self.set_modifiers(Modifiers::default());
+                if self.has_active_pointer_interaction() {
+                    return self.cancel_pointer();
+                }
                 self.clear_edge_autoscroll();
                 let _ = self.cancel_marquee_select();
             }
@@ -16769,7 +17752,8 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 追踪活跃地址栏的一级下拉与二级快捷键悬停浮层几何，保持 `layout_pending` 栈帧紧凑。
+    /// 追踪活跃地址栏的一级下拉与二级快捷键悬停浮层几何，并返回需登记到 [`OverlayManager`] 的活跃浮层键，
+    /// 保持 `layout_pending` 栈帧紧凑。
     #[inline(never)]
     fn track_address_bar_overlay(
         address_bar_hover_popovers: &mut rustc_hash::FxHashMap<
@@ -16782,7 +17766,8 @@ impl<A: Application> AppRuntime<A> {
         desc: &unbound_widgets::AddressBarDesc,
         layout: &unbound_widgets::AddressBarLayout,
         effective_state: &mut unbound_widgets::AddressBarState,
-    ) {
+    ) -> [Option<(u64, unbound_widgets::overlay::OverlayLayerKind)>; 2] {
+        let mut active_overlays = [None, None];
         let mut tracked_dropdown_rect = Rect::ZERO;
         if let Some(dd) = layout.compute_dropdown_layout(
             desc,
@@ -16790,6 +17775,10 @@ impl<A: Application> AppRuntime<A> {
             effective_state.dropdown_open,
         ) {
             tracked_dropdown_rect = dd.popup_rect;
+            active_overlays[0] = Some((
+                unbound_widgets::address_bar_dropdown_overlay_key(bar_key),
+                unbound_widgets::overlay::OverlayLayerKind::Popup,
+            ));
             if let Some(footer) = desc.dropdown_footer.as_ref().filter(|f| f.is_active()) {
                 if !footer.shortcuts.is_empty() {
                     let footer_h = unbound_widgets::INPUT_DROPDOWN_FOOTER_HEIGHT;
@@ -16823,6 +17812,12 @@ impl<A: Application> AppRuntime<A> {
                     effective_state.dropdown_footer_keyboard_rect = kb_rect;
                     effective_state.dropdown_shortcut_popover = hover_state;
                     address_bar_hover_popovers.insert(bar_key, hover_state);
+                    if effective_state.dropdown_shortcut_popover.open {
+                        active_overlays[1] = Some((
+                            unbound_widgets::input_dropdown_shortcut_popover_key(bar_key),
+                            unbound_widgets::overlay::OverlayLayerKind::Transient,
+                        ));
+                    }
                 }
             }
         } else if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout(
@@ -16832,6 +17827,10 @@ impl<A: Application> AppRuntime<A> {
             effective_state.editing,
         ) {
             tracked_dropdown_rect = bdd.popup_rect;
+            active_overlays[0] = Some((
+                unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(bar_key),
+                unbound_widgets::overlay::OverlayLayerKind::Popup,
+            ));
         } else {
             address_bar_hover_popovers.remove(&bar_key);
         }
@@ -16845,6 +17844,7 @@ impl<A: Application> AppRuntime<A> {
             dropdown_rect: tracked_dropdown_rect,
             shortcut_popover: effective_state.dropdown_shortcut_popover,
         });
+        active_overlays
     }
 
     /// 独立栈帧发射地址栏外框与带真实文本塑形的下拉 Footer / 二级快捷键浮层，避免撑大 `layout_pending` 栈帧。
@@ -17054,6 +18054,7 @@ impl<A: Application> AppRuntime<A> {
                 cache: &mut self.glyph_cache,
                 atlas_clock: self.frame_count,
                 raster_scale,
+                caret_blink_visible: true,
             };
             for entry in &self.pending {
                 let intrinsic = match &entry.spec {
@@ -17084,19 +18085,21 @@ impl<A: Application> AppRuntime<A> {
                         Some(unbound_widgets::UiWidget::intrinsic_size(al, &mut text_ctx))
                     }
                     WidgetSpec::TextInline { text, style, .. } => {
+                        let font_scale = self.ctx.font_scale();
+                        let scaled_size = (style.font_size * font_scale).max(1.0);
                         if text.is_empty() {
-                            Some(Vec2::new(0.0, (style.font_size * 1.35).ceil()))
+                            Some(Vec2::new(0.0, (scaled_size * 1.35).ceil()))
                         } else {
-                            let measured =
-                                text_ctx.measure_line(text, style.font_size, style.weight);
+                            let measured = text_ctx.measure_line(text, scaled_size, style.weight);
                             Some(Vec2::new(
                                 measured.x.ceil() + 2.0,
-                                measured.y.max(style.font_size * 1.35).ceil(),
+                                measured.y.max(scaled_size * 1.35).ceil(),
                             ))
                         }
                     }
                     WidgetSpec::RichTextLine(desc) => {
-                        let base = desc.effective_base_style();
+                        let font_scale = self.ctx.font_scale();
+                        let base = scale_text_style(&desc.effective_base_style(), font_scale);
                         let spans = desc.effective_spans();
                         if desc.text.is_empty() {
                             Some(Vec2::new(0.0, (base.font_size * 1.35).ceil()))
@@ -17199,3539 +18202,6 @@ impl<A: Application> AppRuntime<A> {
             dirty_boundaries.sort_by_key(|id| (self.world.get(*id).map_or(0, |n| n.depth), *id));
             dirty_boundaries.dedup();
         }
-    }
-
-    fn layout_pending(&mut self, layout_dirty: bool) {
-        if self.pending.is_empty()
-            && !self.world.topology_dirty()
-            && self.collector.scroll_areas.is_empty()
-            && self.scroll_areas.is_empty()
-        {
-            self.viewport_3d_nodes.clear();
-            self.viewport_3d_last_entries.clear();
-            self.last_texture_blurs.clear();
-            self.last_blur_primitive_targets.clear();
-            self.viewport_3d_frame_resize_count = 0;
-            self.viewport_3d_scale_dirty = false;
-            let boundaries = self.world.dirty_boundaries();
-            if boundaries.is_empty() {
-                self.last_layout_stats = LayoutStats::default();
-                return;
-            }
-            self.last_layout_stats =
-                self.layout
-                    .solve_boundaries(&mut self.world, &boundaries, self.ctx.viewport);
-            self.world.clear_dirty();
-            return;
-        }
-
-        let raster_scale = self.ctx.effective_scale();
-        self.glyph_cache.begin_frame(self.frame_count);
-
-        let mut dirty_boundaries = self.world.dirty_boundaries();
-        // 第 1 遍：始终先用 TextCtx 预测量声明式待布局控件，再判定是否需要重布局。
-        // 即使本帧 `view()` 仅由 `DirtyFlags::PAINT` 触发（未显式携带 `DirtyFlags::LAYOUT`
-        // 且节点拓扑与样式未变），只要按钮文案、徽章、复选框或行内文本等固有尺寸发生变化，
-        // 也能立即将受影响的重布局边界标脏并触发增量重排；若所有控件固有尺寸均未变化，
-        // `dirty_boundaries` 保持为空，继续走零排版开销的纯重绘快路径。
-        self.measure_pending_widgets(raster_scale, &mut dirty_boundaries);
-
-        let needs_layout = layout_dirty
-            || !self.layout_initialized
-            || self.world.topology_dirty()
-            || self.force_rebuild
-            || !dirty_boundaries.is_empty();
-
-        if needs_layout {
-            let viewport = self.ctx.viewport;
-            let root = self.world.root();
-            if !self.layout_initialized || self.world.topology_dirty() || self.force_rebuild {
-                // 构建 `NodeId -> (&str, &TextStyle)` 哈希索引，将文本测量回调从 O(N) 线性扫描降为 O(1) 且避免拷贝。
-                let text_map: FxHashMap<NodeId, (&str, &TextStyle)> = self
-                    .pending
-                    .iter()
-                    .filter_map(|entry| match &entry.spec {
-                        WidgetSpec::Text { text, style } => {
-                            Some((entry.node, (text.as_str(), style)))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                let world = &mut self.world;
-                let text_engine = &mut self.text_engine;
-                self.last_layout_stats = self.layout.solve_with_measurer(
-                    world,
-                    root,
-                    viewport,
-                    |id, known_width, available| {
-                        let Some((text, style)) = text_map.get(&id).copied() else {
-                            return Vec2::ZERO;
-                        };
-                        let space = match available.width {
-                            unbound_layout::AvailableSpace::Definite(width) => Some(width),
-                            _ => None,
-                        };
-                        let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
-                        let wrapped = text_engine.wrap(text, style, width);
-                        Vec2::new(wrapped.width, wrapped.height)
-                    },
-                );
-                self.layout_initialized = true;
-                self.world.clear_dirty();
-            } else if !dirty_boundaries.is_empty() {
-                self.last_layout_stats =
-                    self.layout
-                        .solve_boundaries(&mut self.world, &dirty_boundaries, viewport);
-                self.world.clear_dirty();
-            } else {
-                self.last_layout_stats = LayoutStats::default();
-            }
-        } else {
-            self.last_layout_stats = LayoutStats::default();
-        }
-
-        self.mounted_widgets.clear();
-        self.sub_widget_rects.clear();
-        self.scroll_areas.clear();
-        self.active_context_menus.clear();
-        self.viewport_3d_nodes.clear();
-        self.viewport_3d_last_entries.clear();
-        self.last_texture_blurs.clear();
-        self.last_blur_primitive_targets.clear();
-        self.viewport_3d_frame_resize_count = 0;
-        self.viewport_3d_scale_dirty = false;
-        let (hidden_node_ids, hidden_node_keys) =
-            self.inspector.collect_hidden_subtree(&self.world);
-        self.active_address_bars.clear();
-        self.active_search_boxes.clear();
-        let pending = core::mem::take(&mut self.pending);
-        let mut active_transform_nodes: Vec<NodeId> = Vec::new();
-        let mut pending_slot_shields: Vec<(u64, Rect)> = Vec::new();
-        for (entry_idx, entry) in pending.iter().enumerate() {
-            let is_scope_entry = matches!(
-                entry.spec,
-                WidgetSpec::TransformScopeBegin { .. }
-                    | WidgetSpec::TransformScopeEnd
-                    | WidgetSpec::OpacityScopeBegin { .. }
-                    | WidgetSpec::OpacityScopeEnd
-                    | WidgetSpec::ClipScopeBegin { .. }
-                    | WidgetSpec::ClipScopeEnd
-                    | WidgetSpec::ScrollScopeBegin { .. }
-                    | WidgetSpec::ScrollScopeEnd
-            );
-            if !is_scope_entry
-                && (hidden_node_ids.contains(&entry.node) || hidden_node_keys.contains(&entry.key))
-            {
-                continue;
-            }
-            let is_tooltip_entry = self.tooltip_pending_indices.contains(&entry_idx);
-            let regions_before = self.collector.regions.len();
-            let hit_owners_before = self.collector.hit_owners.len();
-            let focus_before = self.collector.focus_order.len();
-            let rect = self
-                .world
-                .get(entry.node)
-                .map(|node| node.world_rect)
-                .unwrap_or(Rect::ZERO);
-            let state = self.effective_control_state(entry.key, false, false);
-            let mut text_ctx = unbound_widgets::TextCtx {
-                engine: &mut self.text_engine,
-                cache: &mut self.glyph_cache,
-                atlas_clock: self.frame_count,
-                raster_scale,
-            };
-            let apply_z_base = |mut out: WidgetOutput, z_base: u16| -> WidgetOutput {
-                if z_base > 0 {
-                    let is_portal = i32::from(z_base) >= PORTAL_Z_BASE;
-                    for prim in &mut out.primitives {
-                        let new_z = prim.depth_u16().saturating_add(z_base);
-                        let op = prim.opacity();
-                        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(new_z, op);
-                    }
-                    for cmd in &mut out.icons {
-                        cmd.options.z = cmd.options.z.saturating_add(z_base);
-                    }
-                    if let Some(hit) = out.hit.as_mut() {
-                        if is_portal {
-                            hit.layer = unbound_input::PORTAL_LAYER;
-                        }
-                        hit.z = hit.z.saturating_add(u32::from(z_base));
-                    }
-                    for sub_hit in &mut out.sub_hits {
-                        if is_portal {
-                            sub_hit.layer = unbound_input::PORTAL_LAYER;
-                        }
-                        sub_hit.z = sub_hit.z.saturating_add(u32::from(z_base));
-                    }
-                }
-                out
-            };
-            let is_scope_spec = matches!(
-                entry.spec,
-                WidgetSpec::TransformScopeBegin { .. }
-                    | WidgetSpec::TransformScopeEnd
-                    | WidgetSpec::OpacityScopeBegin { .. }
-                    | WidgetSpec::OpacityScopeEnd
-                    | WidgetSpec::ClipScopeBegin { .. }
-                    | WidgetSpec::ClipScopeEnd
-                    | WidgetSpec::ScrollScopeBegin { .. }
-                    | WidgetSpec::ScrollScopeEnd
-            );
-            let node_transform_pushed =
-                if !is_scope_spec && !active_transform_nodes.contains(&entry.node) {
-                    if let Some(affine) = self
-                        .world
-                        .get(entry.node)
-                        .and_then(|node| raw_transform_to_affine(node.desc.transform))
-                    {
-                        self.collector
-                            .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-            match &entry.spec {
-                WidgetSpec::UiWidget(widget) => {
-                    let scrolled_rect = rect.translate(self.collector.active_offset());
-                    self.mounted_widgets
-                        .insert(entry.key, (scrolled_rect, Arc::clone(widget)));
-                    widget.ensure_state_erased(entry.key, &mut self.widget_state.borrow_mut());
-                    if let Some(tv_desc) = widget
-                        .as_any()
-                        .downcast_ref::<unbound_widgets::TerminalViewDesc>()
-                    {
-                        let mut store_mut = self.widget_state.borrow_mut();
-                        let scroll_key = unbound_widgets::TerminalViewState::scroll_key(entry.key);
-                        let runtime_scroll_y = store_mut
-                            .get::<unbound_widgets::ScrollState>(scroll_key)
-                            .map_or(0.0, |st| f64::from(st.offset().y));
-                        let mut resolved = tv_desc.clone();
-                        resolved.rect = rect;
-                        let viewport_h = f64::from(resolved.viewport_rect().height());
-                        let pin_target = if let Some(tv_state) =
-                            store_mut.get_mut::<unbound_widgets::TerminalViewState>(entry.key)
-                        {
-                            tv_state.sync_scroll_from_runtime(
-                                &resolved,
-                                viewport_h,
-                                runtime_scroll_y,
-                            )
-                        } else {
-                            None
-                        };
-                        if let Some(target_y) = pin_target {
-                            let scroll_state =
-                                store_mut.use_state::<unbound_widgets::ScrollState>(scroll_key);
-                            scroll_state.set_offset_unclamped(Vec2::new(0.0, target_y as f32));
-                        }
-                    }
-                    let store = self.widget_state.borrow();
-                    let raw_output = if let Some(tabs_desc) =
-                        widget.as_any().downcast_ref::<unbound_widgets::TabsDesc>()
-                    {
-                        let mut resolved = tabs_desc.clone();
-                        resolved.rect = rect;
-                        for it in &mut resolved.items {
-                            it.widget_icon = resolve_widget_icon(
-                                &self.asset_hub,
-                                core::mem::take(&mut it.widget_icon),
-                            );
-                        }
-                        let tabs_state = store
-                            .get::<unbound_widgets::TabsState>(entry.key)
-                            .cloned()
-                            .unwrap_or_default();
-                        let focused_key = self.ctx.focused.filter(|_| self.ctx.focus_visible);
-                        let hovered_key = self.ctx.hovered;
-                        let pressed_key = self.ctx.pressed;
-                        let resolve_sub = |sub_key: u64| -> ControlState {
-                            let sub_phase = if pressed_key == Some(sub_key) {
-                                unbound_widgets::PointerPhase::Pressed
-                            } else if hovered_key == Some(sub_key) {
-                                unbound_widgets::PointerPhase::Hovered
-                            } else {
-                                unbound_widgets::PointerPhase::Idle
-                            };
-                            ControlState {
-                                phase: sub_phase,
-                                focused: focused_key == Some(sub_key),
-                                disabled: state.disabled,
-                                selected: false,
-                            }
-                        };
-                        let tabs_out = unbound_widgets::emit_tabs_with_split_add_control_states(
-                            entry.key,
-                            &resolved,
-                            &tabs_state,
-                            &mut text_ctx,
-                            |idx| {
-                                let item_key = unbound_widgets::tab_item_node(entry.key, idx);
-                                let close_key = unbound_widgets::tab_close_node(entry.key, idx);
-                                let mut ctrl = resolve_sub(item_key);
-                                // 指针悬停或按下所属关闭按钮时，当前标签卡片维持悬停底板，
-                                // 绝不影响其他标签页或关闭按钮的独立状态。
-                                if ctrl.phase == unbound_widgets::PointerPhase::Idle
-                                    && (hovered_key == Some(close_key)
-                                        || pressed_key == Some(close_key))
-                                {
-                                    ctrl.phase = unbound_widgets::PointerPhase::Hovered;
-                                }
-                                ctrl
-                            },
-                            |idx| resolve_sub(unbound_widgets::tab_close_node(entry.key, idx)),
-                            resolve_sub(unbound_widgets::tab_add_node(entry.key)),
-                            resolve_sub(unbound_widgets::tab_add_dropdown_node(entry.key)),
-                        );
-                        let active_offset = self.collector.active_offset();
-                        for sub_hit in &tabs_out.sub_hits {
-                            self.sub_widget_rects
-                                .insert(sub_hit.node, sub_hit.bounds.translate(active_offset));
-                        }
-                        tabs_out
-                    } else if let Some(addr_desc) = widget
-                        .as_any()
-                        .downcast_ref::<unbound_widgets::AddressBarDesc>()
-                    {
-                        if addr_desc
-                            .segments
-                            .iter()
-                            .any(|seg| seg.widget_icon.external_texture_slot().is_some())
-                            || addr_desc
-                                .breadcrumb_dropdown_items
-                                .iter()
-                                .any(|it| it.widget_icon.external_texture_slot().is_some())
-                            || addr_desc
-                                .history_items
-                                .iter()
-                                .any(|it| it.widget_icon.external_texture_slot().is_some())
-                            || addr_desc
-                                .completion_items
-                                .iter()
-                                .any(|it| it.widget_icon.external_texture_slot().is_some())
-                        {
-                            let mut resolved = addr_desc.clone();
-                            for seg in &mut resolved.segments {
-                                seg.widget_icon = resolve_widget_icon(
-                                    &self.asset_hub,
-                                    core::mem::take(&mut seg.widget_icon),
-                                );
-                            }
-                            for item in &mut resolved.breadcrumb_dropdown_items {
-                                item.widget_icon = resolve_widget_icon(
-                                    &self.asset_hub,
-                                    core::mem::take(&mut item.widget_icon),
-                                );
-                            }
-                            for item in &mut resolved.history_items {
-                                item.widget_icon = resolve_widget_icon(
-                                    &self.asset_hub,
-                                    core::mem::take(&mut item.widget_icon),
-                                );
-                            }
-                            for item in &mut resolved.completion_items {
-                                item.widget_icon = resolve_widget_icon(
-                                    &self.asset_hub,
-                                    core::mem::take(&mut item.widget_icon),
-                                );
-                            }
-                            resolved.emit_laid_out_erased(
-                                entry.key,
-                                rect,
-                                state,
-                                &store,
-                                &mut text_ctx,
-                            )
-                        } else {
-                            widget.emit_laid_out_erased(
-                                entry.key,
-                                rect,
-                                state,
-                                &store,
-                                &mut text_ctx,
-                            )
-                        }
-                    } else if let Some(btn_desc) = widget
-                        .as_any()
-                        .downcast_ref::<unbound_widgets::ButtonDesc>()
-                    {
-                        if btn_desc.widget_icon.external_texture_slot().is_some() {
-                            let mut resolved = btn_desc.clone();
-                            resolved.widget_icon = resolve_widget_icon(
-                                &self.asset_hub,
-                                core::mem::take(&mut resolved.widget_icon),
-                            );
-                            resolved.emit_laid_out_erased(
-                                entry.key,
-                                rect,
-                                state,
-                                &store,
-                                &mut text_ctx,
-                            )
-                        } else {
-                            widget.emit_laid_out_erased(
-                                entry.key,
-                                rect,
-                                state,
-                                &store,
-                                &mut text_ctx,
-                            )
-                        }
-                    } else {
-                        widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
-                    };
-                    let mut output = apply_z_base(raw_output, entry.z_base);
-                    if entry.key == WORKSPACE_CONTENT_OVERLAY_NODE_KEY
-                        && i32::from(entry.z_base) >= PORTAL_Z_BASE
-                    {
-                        // `WorkspaceContentOverlayScrim` 自带 L3 绝对深度（660）；挂载于 Portal 级
-                        // `window_content_overlay`（`z_base >= PORTAL_Z_BASE`）内时，若再与 `z_base`
-                        // 相加会跃升至 `1680` 并反向盖死同层 `InteractiveHit` 容器（`z_base + 80..=480`）。
-                        // 此处将其锚定在 `z_base + 1`（紧贴覆盖层底层遮罩之上、严守所有子交互容器之下）。
-                        let scrim_z = entry.z_base.saturating_add(1);
-                        for prim in &mut output.primitives {
-                            let op = prim.opacity();
-                            prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(scrim_z, op);
-                        }
-                        if let Some(hit) = output.hit.as_mut() {
-                            hit.z = u32::from(scrim_z);
-                        }
-                        for sub_hit in &mut output.sub_hits {
-                            sub_hit.z = u32::from(scrim_z);
-                        }
-                    }
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        output,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::Button(desc) => {
-                    let mut desc = desc.clone();
-                    desc.rect = rect;
-                    desc.widget_icon = resolve_widget_icon(
-                        &self.asset_hub,
-                        core::mem::take(&mut desc.widget_icon),
-                    );
-                    let output = apply_z_base(
-                        desc.emit_laid_out(entry.key, rect, state, &(), &mut text_ctx),
-                        entry.z_base,
-                    );
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        output,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::Checkbox(desc) => {
-                    let mut desc = desc.clone();
-                    desc.rect = rect;
-                    let output = apply_z_base(
-                        desc.emit_laid_out(entry.key, rect, state, &desc.state, &mut text_ctx),
-                        entry.z_base,
-                    );
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        output,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::Switch(desc) => {
-                    let mut desc = desc.clone();
-                    desc.rect = rect;
-                    let output = apply_z_base(
-                        desc.emit_laid_out(entry.key, rect, state, &desc.on, &mut text_ctx),
-                        entry.z_base,
-                    );
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        output,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::Slider(desc) => {
-                    let mut desc = desc.clone();
-                    desc.rect = rect;
-                    let output = apply_z_base(
-                        desc.emit_laid_out(entry.key, rect, state, &desc.value, &mut text_ctx),
-                        entry.z_base,
-                    );
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        output,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::Progress {
-                    desc,
-                    state: pstate,
-                } => {
-                    let mut desc = desc.clone();
-                    desc.rect = rect;
-                    let output = apply_z_base(
-                        desc.emit_laid_out(entry.key, rect, state, pstate, &mut text_ctx),
-                        entry.z_base,
-                    );
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        output,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::Badge(desc) => {
-                    let mut desc = desc.clone();
-                    desc.rect = rect;
-                    let output = apply_z_base(
-                        desc.emit_laid_out(entry.key, rect, state, &(), &mut text_ctx),
-                        entry.z_base,
-                    );
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        output,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::Divider(desc) => {
-                    let mut desc = desc.clone();
-                    desc.rect = rect;
-                    let output = apply_z_base(
-                        desc.emit_laid_out(entry.key, rect, state, &(), &mut text_ctx),
-                        entry.z_base,
-                    );
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        output,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::Alert(desc) => {
-                    let mut desc = desc.clone();
-                    desc.rect = rect;
-                    let output = apply_z_base(
-                        desc.emit_laid_out(entry.key, rect, state, &(), &mut text_ctx),
-                        entry.z_base,
-                    );
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        output,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::Image(desc) => {
-                    let mut desc = desc.clone();
-                    if rect.width() > 0.0 && rect.height() > 0.0 {
-                        desc.rect = rect;
-                    }
-                    desc.z = entry.z_base.saturating_add(desc.z);
-                    if desc.tiling_mode != unbound_widgets::TilingMode::None {
-                        let resolved = match desc.source {
-                            unbound_widgets::ImageSource::AtlasLayer {
-                                layer,
-                                natural_size,
-                            } => Some(unbound_widgets::ResolvedImage {
-                                layer,
-                                uv: Rect::new(0.0, 0.0, 1.0, 1.0),
-                                size: natural_size,
-                                rotate_ccw90: desc.pre_rotated_cw90,
-                            }),
-                            unbound_widgets::ImageSource::Asset(id) => {
-                                unbound_widgets::ImageAssetResolver::resolve(&self.asset_hub, id)
-                            }
-                        };
-                        if let Some(image) = resolved {
-                            let viewport = resolve_tiling_viewport(
-                                &self.world,
-                                entry.node,
-                                desc.rect,
-                                desc.tiling_viewport,
-                            );
-                            let tile_rect = resolve_tiling_viewport(
-                                &self.world,
-                                entry.node,
-                                desc.rect,
-                                desc.tile_rect,
-                            );
-                            let opacity = if desc.opacity.is_finite() {
-                                desc.opacity.clamp(0.0, 1.0)
-                            } else {
-                                1.0
-                            };
-                            let tiled_desc = unbound_widgets::TiledImageDesc {
-                                tile_rect,
-                                viewport,
-                                texture_layer: image.layer,
-                                tiling_mode: desc.tiling_mode,
-                                address_mode: unbound_gpu::TextureAddressMode::ClampToEdge,
-                                rotation: desc.rotation,
-                                flip_x: desc.flip_x,
-                                flip_y: desc.flip_y,
-                                sample_uv: Some(image.uv),
-                                tint: desc.tint,
-                                channel_mask: desc.channel_mask,
-                                enable_alpha: desc.enable_alpha,
-                                filter: desc.filter,
-                                pre_rotated_cw90: image.rotate_ccw90 || desc.pre_rotated_cw90,
-                                opacity,
-                                z: desc.z,
-                            };
-                            self.collector.push_tiled_image(entry.key, &tiled_desc);
-                            continue;
-                        }
-                    }
-                    let mut emit_ctx = ImageEmitCtx {
-                        collector: &mut self.collector,
-                        asset_hub: &self.asset_hub,
-                        icon_atlas: &mut self.icon_atlas,
-                        text_ctx: &mut text_ctx,
-                        texture_blurs: &mut self.last_texture_blurs,
-                        blur_targets: &mut self.last_blur_primitive_targets,
-                        raster_scale,
-                    };
-                    emit_non_tiled_image_widget(&mut emit_ctx, entry.key, &desc, state);
-                }
-                WidgetSpec::ProceduralGrid(desc) => {
-                    let mut desc = *desc;
-                    if rect.width() > 0.0 && rect.height() > 0.0 {
-                        desc.rect = rect;
-                    }
-                    if desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
-                        continue;
-                    }
-                    desc.z = entry.z_base.saturating_add(desc.z);
-                    let out = unbound_widgets::emit_procedural_grid(&desc);
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        out,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::GradientSurface(desc) => {
-                    let mut desc = *desc;
-                    if rect.width() > 0.0 && rect.height() > 0.0 {
-                        desc.rect = rect;
-                    }
-                    if desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
-                        continue;
-                    }
-                    desc.z = entry.z_base.saturating_add(desc.z);
-                    let out = unbound_widgets::emit_gradient_surface(&desc);
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        out,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::Checkerboard(desc) => {
-                    let mut desc = *desc;
-                    if rect.width() > 0.0 && rect.height() > 0.0 {
-                        desc.rect = rect;
-                    }
-                    if desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
-                        continue;
-                    }
-                    desc.z = entry.z_base.saturating_add(desc.z);
-                    let out = unbound_widgets::emit_checkerboard(&desc);
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        out,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::ExternalImage(ext) => {
-                    let draw_rect = if rect.width() > 0.0 && rect.height() > 0.0 {
-                        rect
-                    } else {
-                        Rect::new(rect.origin.x, rect.origin.y, ext.size.x, ext.size.y)
-                    };
-                    let resolved_slot = self.asset_hub.external_texture_slot(ext.handle);
-                    let display_slot = resolved_slot.map(|(slot, w, h)| {
-                        if !ext.blur.is_passthrough() {
-                            let generation = self.asset_hub.source_slot_generation(slot);
-                            record_texture_blur_request(
-                                &mut self.last_texture_blurs,
-                                slot,
-                                w,
-                                h,
-                                generation,
-                                ext.blur,
-                            );
-                            let blurred = self.asset_hub.blurred_texture_slot(slot).unwrap_or(slot);
-                            (blurred, w, h)
-                        } else {
-                            (slot, w, h)
-                        }
-                    });
-                    let sample_uv = ext.sample_uv.or_else(|| {
-                        let crop = ext.crop_rect?;
-                        let (_, w, h) = resolved_slot?;
-                        if w == 0 || h == 0 {
-                            return None;
-                        }
-                        Some(Rect::new(
-                            crop.origin.x / w as f32,
-                            crop.origin.y / h as f32,
-                            crop.size.x / w as f32,
-                            crop.size.y / h as f32,
-                        ))
-                    });
-                    if ext.tiling_mode != unbound_widgets::TilingMode::None {
-                        if ext.address_mode != unbound_gpu::TextureAddressMode::ClampToEdge {
-                            self.asset_hub.ensure_external_texture_sampler(
-                                ext.handle,
-                                ext.filter,
-                                ext.address_mode,
-                            );
-                        }
-                        if let Some((slot, _, _)) = display_slot {
-                            let viewport = resolve_tiling_viewport(
-                                &self.world,
-                                entry.node,
-                                draw_rect,
-                                ext.tiling_viewport,
-                            );
-                            let tile_rect = resolve_tiling_viewport(
-                                &self.world,
-                                entry.node,
-                                draw_rect,
-                                ext.tile_rect,
-                            );
-                            let tiled_desc = unbound_widgets::TiledImageDesc {
-                                tile_rect,
-                                viewport,
-                                texture_layer: slot,
-                                tiling_mode: ext.tiling_mode,
-                                address_mode: ext.address_mode,
-                                rotation: ext.rotation,
-                                flip_x: ext.flip_x,
-                                flip_y: ext.flip_y,
-                                sample_uv,
-                                tint: ext.tint,
-                                channel_mask: ext.channel_mask,
-                                enable_alpha: ext.enable_alpha,
-                                filter: ext.filter,
-                                pre_rotated_cw90: false,
-                                opacity: ext.opacity.clamp(0.0, 1.0),
-                                z: entry.z_base.saturating_add(ext.z),
-                            };
-                            let prim_start = self.collector.primitives.len();
-                            self.collector.push_tiled_image(entry.key, &tiled_desc);
-                            if !ext.blur.is_passthrough() {
-                                if let Some((src_slot, _, _)) = resolved_slot {
-                                    for idx in prim_start..self.collector.primitives.len() {
-                                        self.last_blur_primitive_targets.push((
-                                            idx,
-                                            unbound_gpu::TextureBlurSourceKey::full(src_slot),
-                                            None,
-                                        ));
-                                    }
-                                }
-                            }
-                            continue;
-                        }
-                    }
-                    let mut desc = if let Some((slot, w, h)) = display_slot {
-                        unbound_widgets::ImageDesc::new(
-                            draw_rect,
-                            Vec2::new(w as f32, h as f32),
-                            slot,
-                        )
-                    } else {
-                        unbound_widgets::ImageDesc::new(draw_rect, ext.size, 0)
-                            .with_asset(unbound_asset::AssetId(0))
-                    };
-                    desc.fit = ext.fit;
-                    desc.radius = ext.radius;
-                    desc.border_width = ext.border_width;
-                    desc.border_color = ext.border_color;
-                    desc.tint = ext.tint;
-                    desc.channel_mask = ext.channel_mask;
-                    desc.enable_alpha = ext.enable_alpha;
-                    desc.filter = ext.filter;
-                    desc.interactive = ext.interactive;
-                    desc.sample_uv = sample_uv;
-                    desc.z = entry.z_base.saturating_add(ext.z);
-                    let mut out = unbound_widgets::emit_image_with_assets(
-                        entry.key,
-                        &desc,
-                        state,
-                        &self.asset_hub,
-                    );
-                    let ext_alpha = if ext.opacity.is_finite() {
-                        ext.opacity.clamp(0.0, 1.0)
-                    } else {
-                        1.0
-                    };
-                    if ext_alpha < 1.0 {
-                        for primitive in &mut out.primitives {
-                            let scaled = (primitive.opacity() * ext_alpha).clamp(0.0, 1.0);
-                            primitive.z_and_opacity =
-                                GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), scaled);
-                        }
-                    }
-                    if let Some(darken) = make_blur_darken_primitive(
-                        draw_rect,
-                        ext.radius,
-                        ext.blur,
-                        desc.z.saturating_add(1),
-                        ext_alpha,
-                    ) {
-                        out.primitives.push(darken);
-                    }
-                    let has_local_tf = (ext.rotation.abs() > 1e-6 && ext.rotation.is_finite())
-                        || ext.flip_x
-                        || ext.flip_y;
-                    if has_local_tf {
-                        let scale = Vec2::new(
-                            if ext.flip_x { -1.0 } else { 1.0 },
-                            if ext.flip_y { -1.0 } else { 1.0 },
-                        );
-                        let affine = unbound_math::Affine2::around(
-                            draw_rect.center(),
-                            scale,
-                            ext.rotation,
-                            Vec2::ZERO,
-                        );
-                        self.collector
-                            .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
-                    }
-                    let prim_start = self.collector.primitives.len();
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        out,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                    if !ext.blur.is_passthrough() {
-                        if let Some((src_slot, _, _)) = resolved_slot {
-                            for idx in prim_start..self.collector.primitives.len() {
-                                self.last_blur_primitive_targets.push((
-                                    idx,
-                                    unbound_gpu::TextureBlurSourceKey::full(src_slot),
-                                    None,
-                                ));
-                            }
-                        }
-                    }
-                    if has_local_tf {
-                        self.collector.pop_transform();
-                    }
-                }
-                WidgetSpec::Gizmo {
-                    desc,
-                    preview,
-                    guides,
-                } => {
-                    let mut resolved = *desc;
-                    resolved.z = entry.z_base.saturating_add(desc.z);
-                    let active_bounds = preview.map_or(resolved.bounds, |(_, b)| b);
-                    let size_glyphs = if resolved.show_size {
-                        let label =
-                            format!("{:.0} x {:.0}", active_bounds.size.x, active_bounds.size.y);
-                        let bubble = resolved.size_bubble_rect(96.0);
-                        text_ctx.shape_line(
-                            &label,
-                            bubble,
-                            11.0,
-                            unbound_text::TextStyle::default().weight,
-                            unbound_widgets::AlignX::Center,
-                            unbound_widgets::AlignY::Middle,
-                        )
-                    } else {
-                        Vec::new()
-                    };
-                    let mut gizmo_out = unbound_widgets::emit_gizmo(
-                        entry.key,
-                        &resolved,
-                        *preview,
-                        guides,
-                        &size_glyphs,
-                        state,
-                    );
-                    gizmo_out
-                        .output
-                        .sub_hits
-                        .extend(gizmo_out.hits.into_iter().map(|(_, hit)| hit));
-                    let output = apply_z_base(gizmo_out.output, entry.z_base);
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        output,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::TransformScopeBegin { transform } => {
-                    let raw = self
-                        .world
-                        .get(entry.node)
-                        .map(|node| node.desc.transform)
-                        .unwrap_or(*transform);
-                    let affine =
-                        raw_transform_to_affine(raw).unwrap_or(unbound_math::Affine2::IDENTITY);
-                    self.collector
-                        .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
-                    active_transform_nodes.push(entry.node);
-                }
-                WidgetSpec::TransformScopeEnd => {
-                    self.collector.pop_transform();
-                    active_transform_nodes.pop();
-                }
-                WidgetSpec::OpacityScopeBegin { opacity } => {
-                    self.collector.push_opacity(*opacity);
-                }
-                WidgetSpec::OpacityScopeEnd => {
-                    self.collector.pop_opacity();
-                }
-                WidgetSpec::VideoSurface(desc) => {
-                    // 零宽或零高退化布局矩形直接安全跳过，避免产生除零或退化图元。
-                    if rect.width() <= 0.0 || rect.height() <= 0.0 {
-                        continue;
-                    }
-                    self.asset_hub
-                        .mark_video_surface_visible(desc.handle, self.frame_count);
-                    let alpha = desc.opacity.clamp(0.0, 1.0);
-                    let z = entry.z_base.saturating_add(desc.z);
-                    if desc.tiling_mode != unbound_widgets::TilingMode::None {
-                        if let Some((slot, w, h)) = self.asset_hub.video_surface_slot(desc.handle) {
-                            let display_slot = if !desc.blur.is_passthrough() {
-                                let generation = self.asset_hub.source_slot_generation(slot);
-                                record_texture_blur_request(
-                                    &mut self.last_texture_blurs,
-                                    slot,
-                                    w,
-                                    h,
-                                    generation,
-                                    desc.blur,
-                                );
-                                self.asset_hub.blurred_texture_slot(slot).unwrap_or(slot)
-                            } else {
-                                slot
-                            };
-                            let draw_rect = if rect.width() > 0.0 && rect.height() > 0.0 {
-                                rect
-                            } else {
-                                Rect::new(rect.origin.x, rect.origin.y, desc.size.x, desc.size.y)
-                            };
-                            let viewport = resolve_tiling_viewport(
-                                &self.world,
-                                entry.node,
-                                draw_rect,
-                                desc.tiling_viewport,
-                            );
-                            let tile_rect = resolve_tiling_viewport(
-                                &self.world,
-                                entry.node,
-                                draw_rect,
-                                desc.tile_rect,
-                            );
-                            let tiled_desc = unbound_widgets::TiledImageDesc {
-                                tile_rect,
-                                viewport,
-                                texture_layer: display_slot,
-                                tiling_mode: desc.tiling_mode,
-                                address_mode: unbound_gpu::TextureAddressMode::ClampToEdge,
-                                rotation: desc.rotation,
-                                flip_x: desc.flip_x,
-                                flip_y: desc.flip_y,
-                                sample_uv: desc.sample_uv,
-                                tint: desc.tint,
-                                channel_mask: desc.channel_mask,
-                                enable_alpha: desc.enable_alpha,
-                                filter: unbound_gpu::ExternalTextureFilter::Bilinear,
-                                pre_rotated_cw90: false,
-                                opacity: alpha,
-                                z,
-                            };
-                            let prim_start = self.collector.primitives.len();
-                            self.collector.push_tiled_image(entry.key, &tiled_desc);
-                            if !desc.blur.is_passthrough() {
-                                for idx in prim_start..self.collector.primitives.len() {
-                                    self.last_blur_primitive_targets.push((
-                                        idx,
-                                        unbound_gpu::TextureBlurSourceKey::full(slot),
-                                        None,
-                                    ));
-                                }
-                            }
-                            continue;
-                        }
-                    }
-                    let mut out = if let Some((slot, w, h)) =
-                        self.asset_hub.video_surface_slot(desc.handle)
-                    {
-                        let display_slot = if !desc.blur.is_passthrough() {
-                            let generation = self.asset_hub.source_slot_generation(slot);
-                            record_texture_blur_request(
-                                &mut self.last_texture_blurs,
-                                slot,
-                                w,
-                                h,
-                                generation,
-                                desc.blur,
-                            );
-                            self.asset_hub.blurred_texture_slot(slot).unwrap_or(slot)
-                        } else {
-                            slot
-                        };
-                        let mut img = unbound_widgets::ImageDesc::new(
-                            rect,
-                            Vec2::new(w as f32, h as f32),
-                            display_slot,
-                        )
-                        .with_fit(desc.fit)
-                        .with_radii(desc.radius)
-                        .with_border(desc.border_width, desc.border_color);
-                        img.tint = desc.tint;
-                        img.sample_uv = desc.sample_uv;
-                        img.z = z;
-                        img.channel_mask = desc.channel_mask;
-                        img.enable_alpha = desc.enable_alpha;
-                        img.interactive = desc.interactive;
-                        if let Some(alt) = &desc.alt {
-                            img.alt = alt.clone();
-                        }
-                        unbound_widgets::emit_image_with_assets(
-                            entry.key,
-                            &img,
-                            state,
-                            &self.asset_hub,
-                        )
-                    } else {
-                        // 无效句柄、首帧未到、被驱逐或已释放时发射受控圆角占位图元，绝不采样未初始化槽位。
-                        let mut primitives = Vec::with_capacity(2);
-                        let mut payloads = Vec::with_capacity(1);
-                        let bg = unbound_widgets::primitive::instance(
-                            rect,
-                            desc.radius,
-                            desc.placeholder_color,
-                            unbound_theme::Token::NONE,
-                            0.0,
-                            0.0,
-                            PrimType::RoundedRect,
-                            SubElement::Background,
-                            z,
-                        );
-                        primitives.push(bg);
-                        payloads.push(GpuPayload {
-                            p0: [0.0; 2],
-                            p1: [0.0; 2],
-                            p2: [0.0, 0.0],
-                            line_width: 0.0,
-                            extra: 0,
-                            flags: 0,
-                            _reserved: [0; 3],
-                        });
-                        if desc.border_width > 0.0
-                            && desc.border_color != unbound_theme::Token::NONE
-                        {
-                            primitives.push(unbound_widgets::primitive::instance(
-                                rect,
-                                desc.radius,
-                                unbound_theme::Token::NONE,
-                                desc.border_color,
-                                desc.border_width,
-                                0.0,
-                                PrimType::RoundedRect,
-                                SubElement::Border,
-                                z,
-                            ));
-                        }
-                        let hit = (desc.interactive && !state.disabled).then(|| {
-                            unbound_input::HitRegion::new(
-                                entry.key,
-                                unbound_widgets::image::IMAGE_LAYER,
-                                u32::from(z),
-                                rect,
-                            )
-                            .with_shape(unbound_input::Shape::Rounded { radii: desc.radius })
-                        });
-                        let mut a11y =
-                            A11yNode::new(Role::Image, desc.alt.clone().unwrap_or_default(), rect)
-                                .disabled(state.disabled);
-                        if desc.interactive {
-                            a11y = a11y.clickable();
-                        }
-                        WidgetOutput {
-                            primitives,
-                            payloads,
-                            hit,
-                            a11y: Some(a11y),
-                            focusable: false,
-                            ..Default::default()
-                        }
-                    };
-                    if alpha < 1.0 {
-                        for primitive in &mut out.primitives {
-                            primitive.z_and_opacity =
-                                GpuPrimitiveInstance::pack_z_opacity(primitive.depth_u16(), alpha);
-                        }
-                    }
-                    if let Some(darken) = make_blur_darken_primitive(
-                        rect,
-                        desc.radius,
-                        desc.blur,
-                        z.saturating_add(1),
-                        alpha,
-                    ) {
-                        out.primitives.push(darken);
-                    }
-                    let has_local_tf = (desc.rotation.abs() > 1e-6 && desc.rotation.is_finite())
-                        || desc.flip_x
-                        || desc.flip_y;
-                    if has_local_tf {
-                        let scale = Vec2::new(
-                            if desc.flip_x { -1.0 } else { 1.0 },
-                            if desc.flip_y { -1.0 } else { 1.0 },
-                        );
-                        let affine = unbound_math::Affine2::around(
-                            rect.center(),
-                            scale,
-                            desc.rotation,
-                            Vec2::ZERO,
-                        );
-                        self.collector
-                            .push_transform(unbound_gpu::GpuTransform::from_affine(affine));
-                    }
-                    let prim_start = self.collector.primitives.len();
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        out,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                    if !desc.blur.is_passthrough() {
-                        if let Some((src_slot, _, _)) =
-                            self.asset_hub.video_surface_slot(desc.handle)
-                        {
-                            for idx in prim_start..self.collector.primitives.len() {
-                                self.last_blur_primitive_targets.push((
-                                    idx,
-                                    unbound_gpu::TextureBlurSourceKey::full(src_slot),
-                                    None,
-                                ));
-                            }
-                        }
-                    }
-                    if has_local_tf {
-                        self.collector.pop_transform();
-                    }
-                }
-                WidgetSpec::Viewport3D {
-                    viewport_id,
-                    size,
-                    radius,
-                    border_width,
-                    border_color,
-                    tint,
-                    opacity,
-                    render_scale,
-                    placeholder_color,
-                    fallback_external_texture,
-                    texture_slot,
-                    interactive,
-                    alt,
-                    z,
-                } => {
-                    let effective_scale = self.ctx.effective_scale();
-                    let effective_render_scale = unbound_gpu::clamp_render_scale(
-                        self.viewport_3d_render_scale_overrides
-                            .get(viewport_id)
-                            .copied()
-                            .unwrap_or(*render_scale),
-                    );
-                    let physical_size = unbound_gpu::compute_viewport_physical_extent(
-                        rect.size.x,
-                        rect.size.y,
-                        effective_scale,
-                        effective_render_scale,
-                    );
-                    if let Some(phys) = physical_size {
-                        let resolved_slot = self
-                            .viewport_3d_slots
-                            .get(viewport_id)
-                            .copied()
-                            .or(*texture_slot)
-                            .or_else(|| {
-                                fallback_external_texture.and_then(|handle| {
-                                    self.asset_hub
-                                        .external_texture_slot(handle)
-                                        .map(|(slot, _, _)| slot)
-                                })
-                            });
-                        let resolved_desc = unbound_widgets::Viewport3DDesc {
-                            viewport_id: *viewport_id,
-                            size: *size,
-                            radius: *radius,
-                            border_width: *border_width,
-                            border_color: *border_color,
-                            tint: *tint,
-                            opacity: *opacity,
-                            render_scale: effective_render_scale,
-                            placeholder_color: *placeholder_color,
-                            fallback_external_texture: fallback_external_texture.map(|h| h.0),
-                            texture_slot: resolved_slot,
-                            interactive: *interactive,
-                            alt: alt.as_str(),
-                            z: entry.z_base.saturating_add(*z),
-                        };
-                        let mut out = unbound_widgets::emit_viewport_3d(
-                            entry.key,
-                            rect,
-                            &resolved_desc,
-                            state,
-                        );
-                        if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-                            if let Some(hit) = out.hit.as_mut() {
-                                hit.layer = unbound_input::PORTAL_LAYER;
-                            }
-                            for sub_hit in &mut out.sub_hits {
-                                sub_hit.layer = unbound_input::PORTAL_LAYER;
-                            }
-                        }
-                        push_resolved_widget_output(
-                            &mut self.collector,
-                            entry.key,
-                            out,
-                            &mut self.icon_atlas,
-                            &mut text_ctx,
-                            raster_scale,
-                        );
-                        self.viewport_3d_nodes
-                            .insert(entry.key, (*viewport_id, *interactive));
-                        self.viewport_3d_last_entries.push(Viewport3DFrameEntry {
-                            viewport_id: *viewport_id,
-                            logical_rect: rect,
-                            physical_size: Some(phys),
-                            render_scale: effective_render_scale,
-                            effective_scale,
-                            fallback_external_texture: *fallback_external_texture,
-                        });
-                        let prev = self.viewport_3d_last_physical.insert(*viewport_id, phys);
-                        if prev != Some(phys) {
-                            self.viewport_3d_frame_resize_count =
-                                self.viewport_3d_frame_resize_count.saturating_add(1);
-                        }
-                    }
-                }
-                WidgetSpec::TreeView {
-                    desc,
-                    scroll_y,
-                    content_height,
-                    hovered_row,
-                    rows,
-                } => {
-                    let mut desc = desc.clone();
-                    if rect.width() > 0.0 && rect.height() > 0.0 {
-                        desc.rect = rect;
-                    }
-                    desc.z = entry.z_base.saturating_add(desc.z);
-                    let tokens = if desc.navigation_pane {
-                        unbound_widgets::TreeViewTokens::navigation_pane()
-                    } else {
-                        unbound_widgets::TreeViewTokens::standard()
-                    };
-                    let mut bg = if state.disabled {
-                        unbound_widgets::emit_tree_background(&desc, tokens)
-                    } else {
-                        unbound_widgets::emit_tree_background_with_hit(entry.key, &desc, tokens)
-                    };
-                    if bg.a11y.is_none() {
-                        bg.a11y = Some(A11yNode::new(Role::Tree, "TreeView", desc.rect));
-                    }
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        bg,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-
-                    // 基于最终布局视口钳制有效滚动偏移，并反向对齐运行时 `ScrollState` 与同步水位，
-                    // 确保程序化滚动与后续滚轮增量从同一基线衔接，同时建立严格对齐视口边界的 GPU 裁剪作用域。
-                    let scroll_desc = unbound_widgets::ScrollViewDesc::new(
-                        desc.rect,
-                        Vec2::new(desc.rect.width(), *content_height),
-                    );
-                    let effective_scroll_y = scroll_desc.clamp_offset(Vec2::new(0.0, *scroll_y)).y;
-                    {
-                        let mut store = self.widget_state.borrow_mut();
-                        let scroll_state = store.use_state_or_init::<unbound_widgets::ScrollState>(
-                            entry.key,
-                            unbound_widgets::ScrollState::new,
-                        );
-                        if (scroll_state.offset().y - effective_scroll_y).abs() > 0.01 {
-                            scroll_state.jump_to(&scroll_desc, Vec2::new(0.0, effective_scroll_y));
-                        }
-                        store
-                            .use_state::<TreeViewScrollSync>(entry.key)
-                            .last_wheel_y = effective_scroll_y;
-                    }
-                    let clip_node = GpuClipNode::from_aabb([
-                        desc.rect.min().x,
-                        desc.rect.min().y,
-                        desc.rect.max().x,
-                        desc.rect.max().y,
-                    ]);
-                    self.collector.push_clip(clip_node, desc.rect);
-
-                    let font_size = unbound_widgets::TREE_FONT_SIZE;
-                    let mut any_row_hovered = false;
-                    for snap in rows {
-                        // 基于布局求解后的最终 `desc.rect` 与独立分区分隔行偏移重算每行世界坐标。
-                        let row_y = desc.rect.origin.y + snap.y_offset - effective_scroll_y;
-                        let row_rect =
-                            Rect::new(desc.rect.origin.x, row_y, desc.rect.size.x, desc.row_height);
-                        if row_rect.max().y < desc.rect.origin.y
-                            || row_rect.origin.y > desc.rect.max().y
-                        {
-                            continue;
-                        }
-                        let row = unbound_widgets::TreeViewRow {
-                            row: snap.row,
-                            item: snap.item,
-                            rect: row_rect,
-                        };
-                        if snap.divider_before {
-                            let divider_out =
-                                unbound_widgets::emit_tree_row_divider(&desc, &row, tokens);
-                            push_resolved_widget_output(
-                                &mut self.collector,
-                                row.row.id ^ 0x5452_4545_0002,
-                                divider_out,
-                                &mut self.icon_atlas,
-                                &mut text_ctx,
-                                raster_scale,
-                            );
-                        }
-                        // 将 `WidgetIcon::ExternalTexture(handle_raw)` 统一桥接至 `AssetHub` 已上传的外部纹理 GPU 槽位；
-                        // 若句柄尚未驻留则退化为 `WidgetIcon::None`，避免绑定无效纹理槽。
-                        let resolved_icon = resolve_widget_icon(&self.asset_hub, snap.icon.clone());
-                        let has_icon = !matches!(resolved_icon, unbound_widgets::TreeRowIcon::None);
-                        let raw_label = snap
-                            .label
-                            .clone()
-                            .unwrap_or_else(|| format!("Node {}", row.row.id));
-                        let label_x =
-                            unbound_widgets::tree_row_label_x(&desc, row.row.depth, has_icon);
-                        let avail_width = unbound_widgets::tree_row_label_max_width(
-                            &desc,
-                            row.row.depth,
-                            has_icon,
-                            snap.options.trailing_icon.is_some(),
-                        );
-                        let elided = unbound_widgets::elide_text_with_measure(
-                            &raw_label,
-                            avail_width,
-                            unbound_widgets::ElideMode::End,
-                            |candidate| text_ctx.measure_line(candidate, font_size, 400).x,
-                        );
-                        let label_rect =
-                            Rect::new(label_x, row.rect.origin.y, avail_width, row.rect.height());
-                        let label = if avail_width > 0.0 && !elided.display.is_empty() {
-                            text_ctx.shape_line(
-                                &elided.display,
-                                label_rect,
-                                font_size,
-                                400,
-                                unbound_widgets::AlignX::Left,
-                                unbound_widgets::AlignY::Middle,
-                            )
-                        } else {
-                            Vec::new()
-                        };
-                        let toggle_key = unbound_widgets::tree_toggle_node(row.row.id);
-                        // 单行悬停与按压态：将展开箭头子热区 `tree_toggle_node(row.row.id)` 归属到所属行，
-                        // 避免鼠标移入展开箭头时整行高亮闪烁消失，同时兼容业务层手动设置的 `hovered_row`。
-                        let is_row_hovered = self.ctx.hovered == Some(row.row.id)
-                            || self.ctx.hovered == Some(toggle_key)
-                            || *hovered_row == Some(row.row.id);
-                        if is_row_hovered {
-                            any_row_hovered = true;
-                        }
-                        let is_row_pressed = self.ctx.pressed == Some(row.row.id)
-                            || self.ctx.pressed == Some(toggle_key);
-                        let row_phase = if is_row_pressed {
-                            unbound_widgets::PointerPhase::Pressed
-                        } else if is_row_hovered {
-                            unbound_widgets::PointerPhase::Hovered
-                        } else {
-                            unbound_widgets::PointerPhase::Idle
-                        };
-                        let row_state = ControlState {
-                            phase: row_phase,
-                            focused: self.ctx.focused == Some(row.row.id) && self.ctx.focus_visible,
-                            disabled: state.disabled,
-                            selected: snap.selected,
-                        };
-                        let mut row_out = unbound_widgets::emit_tree_row_with_options(
-                            &desc,
-                            &row,
-                            resolved_icon,
-                            snap.options
-                                .clone()
-                                .with_context_target(snap.context_target),
-                            snap.selected,
-                            row_state,
-                            &label,
-                            tokens,
-                        );
-                        if let Some(a11y) = row_out.a11y.as_mut() {
-                            a11y.label = raw_label;
-                        }
-                        push_resolved_widget_output_with_owner(
-                            &mut self.collector,
-                            row.row.id,
-                            entry.key,
-                            row_out,
-                            &mut self.icon_atlas,
-                            &mut text_ctx,
-                            raster_scale,
-                        );
-                    }
-                    self.collector.pop_clip();
-
-                    // 内容高度超过视口时注册滚轮区域并复用持久化 `ScrollState` 按需显隐右侧细滚动条。
-                    if *content_height > desc.rect.height() && desc.rect.height() > 0.0 {
-                        self.scroll_areas.push(
-                            unbound_widgets::ScrollableArea::vertical(
-                                entry.key,
-                                desc.rect,
-                                *content_height,
-                                unbound_widgets::ScrollPersistence::Ephemeral,
-                            )
-                            .with_z(desc.z.saturating_add(5))
-                            .with_synthesize_scrollbar(false),
-                        );
-                        let mut sb_desc = scroll_desc;
-                        sb_desc.axis = unbound_widgets::ScrollAxis::Vertical;
-                        sb_desc.z = desc.z.saturating_add(5);
-                        let v_thumb = unbound_widgets::scrollbar_thumb_node(
-                            entry.key,
-                            unbound_widgets::ScrollbarAxis::Vertical,
-                        );
-                        let v_track = unbound_widgets::scrollbar_track_node(
-                            entry.key,
-                            unbound_widgets::ScrollbarAxis::Vertical,
-                        );
-                        let pointer_on_tree_bar = sb_desc
-                            .scrollbar_desc(Vec2::ZERO, unbound_widgets::ScrollbarAxis::Vertical)
-                            .track_rect()
-                            .contains_point(self.ctx.pointer);
-                        let tree_bar_pressed =
-                            self.ctx.pressed == Some(v_thumb) || self.ctx.pressed == Some(v_track);
-                        let tree_hovered = any_row_hovered
-                            || self.ctx.hovered == Some(entry.key)
-                            || self.ctx.hovered == Some(v_thumb)
-                            || self.ctx.hovered == Some(v_track)
-                            || pointer_on_tree_bar
-                            || tree_bar_pressed;
-                        let sb_state = {
-                            let mut store = self.widget_state.borrow_mut();
-                            let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
-                                entry.key,
-                                unbound_widgets::ScrollState::new,
-                            );
-                            if tree_hovered || st.is_animating() || st.dragging().is_some() {
-                                st.reveal_scrollbar();
-                            }
-                            st.clone()
-                        };
-                        let sb_control = ControlState {
-                            phase: if tree_bar_pressed || sb_state.dragging().is_some() {
-                                unbound_widgets::PointerPhase::Pressed
-                            } else if tree_hovered {
-                                unbound_widgets::PointerPhase::Hovered
-                            } else {
-                                unbound_widgets::PointerPhase::Idle
-                            },
-                            focused: state.focused,
-                            disabled: state.disabled,
-                            selected: state.selected,
-                        };
-                        let sb_out = unbound_widgets::emit_scroll_view(
-                            entry.key, &sb_desc, &sb_state, sb_control,
-                        );
-                        sb_out.push_into_with_owner(
-                            &mut self.collector,
-                            entry.key ^ 0x5452_4545_0003,
-                            entry.key,
-                        );
-                    }
-                }
-                WidgetSpec::AddressBar {
-                    desc,
-                    state: bar_state,
-                } => {
-                    let mut desc = desc.clone();
-                    if rect.width() > 0.0 && rect.height() > 0.0 {
-                        desc.rect = rect;
-                    }
-                    if desc.viewport.is_none()
-                        && self.ctx.viewport.x > 0.0
-                        && self.ctx.viewport.y > 0.0
-                    {
-                        desc.viewport = Some(Rect::new(
-                            0.0,
-                            0.0,
-                            self.ctx.viewport.x,
-                            self.ctx.viewport.y,
-                        ));
-                    }
-                    desc.z = entry.z_base.saturating_add(desc.z);
-                    for seg in &mut desc.segments {
-                        seg.widget_icon = resolve_widget_icon(
-                            &self.asset_hub,
-                            core::mem::take(&mut seg.widget_icon),
-                        );
-                    }
-                    for item in &mut desc.breadcrumb_dropdown_items {
-                        item.widget_icon = resolve_widget_icon(
-                            &self.asset_hub,
-                            core::mem::take(&mut item.widget_icon),
-                        );
-                    }
-                    for item in &mut desc.history_items {
-                        item.widget_icon = resolve_widget_icon(
-                            &self.asset_hub,
-                            core::mem::take(&mut item.widget_icon),
-                        );
-                    }
-                    for item in &mut desc.completion_items {
-                        item.widget_icon = resolve_widget_icon(
-                            &self.asset_hub,
-                            core::mem::take(&mut item.widget_icon),
-                        );
-                    }
-                    let layout = unbound_widgets::compute_layout(&desc);
-                    // 按 `address_bar_sub_node(entry.key, kind)` 自动反解悬停与按压子热区，
-                    // 兼顾业务层手动覆写的 `hovered_hit` / `pressed_hit`。
-                    let resolve_sub_hit =
-                        |target: Option<u64>| -> Option<unbound_widgets::AddressBarHitKind> {
-                            let key = target?;
-                            use unbound_widgets::{AddressBarHitKind, address_bar_sub_node};
-                            for kind in [
-                                AddressBarHitKind::NavBack,
-                                AddressBarHitKind::NavForward,
-                                AddressBarHitKind::NavUp,
-                                AddressBarHitKind::Refresh,
-                                AddressBarHitKind::RootChevron,
-                                AddressBarHitKind::OverflowButton,
-                                AddressBarHitKind::EditTrigger,
-                                AddressBarHitKind::EditClear,
-                                AddressBarHitKind::HistoryDropdownButton,
-                                AddressBarHitKind::SearchBox,
-                                AddressBarHitKind::SearchClear,
-                            ] {
-                                if address_bar_sub_node(entry.key, kind) == key {
-                                    return Some(kind);
-                                }
-                            }
-                            for seg in &layout.segments {
-                                let seg_kind = AddressBarHitKind::Segment(seg.index);
-                                if address_bar_sub_node(entry.key, seg_kind) == key {
-                                    return Some(seg_kind);
-                                }
-                                if seg.chevron_rect.is_some() {
-                                    let chev_kind = AddressBarHitKind::SegmentChevron(seg.index);
-                                    if address_bar_sub_node(entry.key, chev_kind) == key {
-                                        return Some(chev_kind);
-                                    }
-                                }
-                            }
-                            if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout(
-                                &desc,
-                                bar_state.breadcrumb_dropdown_anchor,
-                                bar_state.breadcrumb_dropdown_scroll,
-                                bar_state.editing,
-                            ) {
-                                for &(item_idx, _) in &bdd.visible_items {
-                                    let item_kind =
-                                        AddressBarHitKind::BreadcrumbDropdownItem(item_idx);
-                                    if address_bar_sub_node(entry.key, item_kind) == key {
-                                        return Some(item_kind);
-                                    }
-                                }
-                            }
-                            if let Some(dd) = layout.compute_dropdown_layout(
-                                &desc,
-                                bar_state.editing,
-                                bar_state.dropdown_open,
-                            ) {
-                                for idx in 0..dd.item_rects.len() {
-                                    let item_kind = AddressBarHitKind::DropdownItem(idx);
-                                    if address_bar_sub_node(entry.key, item_kind) == key {
-                                        return Some(item_kind);
-                                    }
-                                }
-                            }
-                            None
-                        };
-                    let mut effective_state = (**bar_state).clone();
-                    if effective_state.hovered_hit.is_none() {
-                        effective_state.hovered_hit = resolve_sub_hit(self.ctx.hovered);
-                    }
-                    if effective_state.pressed_hit.is_none() {
-                        effective_state.pressed_hit = resolve_sub_hit(self.ctx.pressed);
-                    }
-                    Self::track_address_bar_overlay(
-                        &mut self.address_bar_hover_popovers,
-                        &mut self.active_address_bars,
-                        self.ctx.viewport,
-                        entry.key,
-                        &desc,
-                        &layout,
-                        &mut effective_state,
-                    );
-
-                    // 先发射地址栏外框、导航按钮、图标、子热区与无障碍节点，并为下拉 Footer 与二级快捷键浮层接入真实文本塑形（主文本与光标/选区/IME 层仍在独立裁剪作用域内绘制）
-                    let chrome_out = Self::emit_address_bar_chrome_shaped(
-                        entry.key,
-                        &desc,
-                        &effective_state,
-                        state,
-                        &mut text_ctx,
-                    );
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        chrome_out,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-
-                    // Path region with independent GPU clip scope and per-segment opacity runs.
-                    let mut addr_glyphs = Vec::new();
-                    let mut addr_segment_runs: Vec<(Vec<unbound_text::GlyphQuad>, f32)> =
-                        Vec::new();
-                    let mut addr_ghost_glyphs = Vec::new();
-                    let mut edit_visual =
-                        unbound_widgets::AddressBarTextVisual::default().edit_visual;
-                    if bar_state.editing {
-                        let edit_text = bar_state.current_edit_text();
-                        let show_edit_clear = !state.disabled && !edit_text.is_empty();
-                        let edit_rect = layout.edit_text_rect(show_edit_clear);
-                        let edit_w = edit_rect.size.x;
-                        let scroll_x = bar_state.edit_core.scroll_x();
-                        let scrolled_edit_rect = Rect::new(
-                            edit_rect.origin.x - scroll_x,
-                            edit_rect.origin.y,
-                            edit_rect.size.x + scroll_x.max(0.0),
-                            edit_rect.size.y,
-                        );
-                        if edit_w > 0.0 && !edit_text.is_empty() {
-                            addr_glyphs.extend(text_ctx.shape_line(
-                                edit_text,
-                                scrolled_edit_rect,
-                                unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                400,
-                                unbound_widgets::AlignX::Left,
-                                unbound_widgets::AlignY::Middle,
-                            ));
-                            if let Some(suffix) = desc.inline_completion_suffix(edit_text) {
-                                let prefix_w = text_ctx
-                                    .measure_line(
-                                        edit_text,
-                                        unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                        400,
-                                    )
-                                    .x;
-                                let ghost_x = scrolled_edit_rect.origin.x + prefix_w;
-                                let ghost_w = (edit_rect.max().x - ghost_x).max(0.0);
-                                if ghost_w > 0.0 {
-                                    addr_ghost_glyphs.extend(text_ctx.shape_line(
-                                        suffix,
-                                        Rect::new(
-                                            ghost_x,
-                                            edit_rect.origin.y,
-                                            ghost_w,
-                                            edit_rect.size.y,
-                                        ),
-                                        unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                        400,
-                                        unbound_widgets::AlignX::Left,
-                                        unbound_widgets::AlignY::Middle,
-                                    ));
-                                }
-                            }
-                        }
-                        edit_visual = unbound_widgets::compute_text_edit_visual(
-                            &bar_state.edit_core,
-                            edit_rect,
-                            !state.disabled,
-                            |candidate| {
-                                text_ctx
-                                    .measure_line(
-                                        candidate,
-                                        unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                        400,
-                                    )
-                                    .x
-                            },
-                        );
-                    } else {
-                        for seg_layout in &layout.segments {
-                            if let Some(seg) = desc.segments.get(seg_layout.index) {
-                                let seg_text_rect = seg_layout.text_rect();
-                                let avail_w = (seg_text_rect.width() - 8.0).max(0.0);
-                                if avail_w > 0.0 && !seg.label.is_empty() {
-                                    let elided = unbound_widgets::elide_text_with_measure(
-                                        &seg.label,
-                                        avail_w,
-                                        unbound_widgets::ElideMode::End,
-                                        |candidate| {
-                                            text_ctx
-                                                .measure_line(
-                                                    candidate,
-                                                    unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                                    400,
-                                                )
-                                                .x
-                                        },
-                                    );
-                                    if !elided.display.is_empty() {
-                                        let shaped = text_ctx.shape_line(
-                                            &elided.display,
-                                            seg_text_rect,
-                                            unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                            400,
-                                            unbound_widgets::AlignX::Center,
-                                            unbound_widgets::AlignY::Middle,
-                                        );
-                                        if !shaped.is_empty() {
-                                            addr_segment_runs.push((shaped, seg.opacity));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    let addr_clip = GpuClipNode::from_aabb([
-                        layout.address_rect.min().x,
-                        layout.address_rect.min().y,
-                        layout.address_rect.max().x,
-                        layout.address_rect.max().y,
-                    ]);
-                    self.collector.push_clip(addr_clip, layout.address_rect);
-                    let addr_text_out = if bar_state.editing {
-                        unbound_widgets::emit_address_bar_text_layer(
-                            &addr_glyphs,
-                            &addr_ghost_glyphs,
-                            &edit_visual,
-                            bar_state.editing,
-                            bar_state.edit_core.preedit().is_some(),
-                            state.disabled,
-                            desc.z,
-                        )
-                    } else {
-                        let run_slices: Vec<(&[unbound_text::GlyphQuad], f32)> = addr_segment_runs
-                            .iter()
-                            .map(|(quads, opacity)| (quads.as_slice(), *opacity))
-                            .collect();
-                        unbound_widgets::emit_address_bar_text_layer_with_runs(
-                            &run_slices,
-                            &addr_ghost_glyphs,
-                            &edit_visual,
-                            bar_state.editing,
-                            bar_state.edit_core.preedit().is_some(),
-                            state.disabled,
-                            desc.z,
-                        )
-                    };
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key ^ 0x4142_5458_0001,
-                        addr_text_out,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                    self.collector.pop_clip();
-
-                    // 面包屑内置子目录/命名空间下拉浮层文本：按独立裁剪作用域绘制，支持当前段加粗与空态提示
-                    if !state.disabled {
-                        if let Some(bdd) = layout.compute_breadcrumb_dropdown_layout(
-                            &desc,
-                            effective_state.breadcrumb_dropdown_anchor,
-                            effective_state.breadcrumb_dropdown_scroll,
-                            effective_state.editing,
-                        ) {
-                            let mut bdd_runs: Vec<(Vec<unbound_text::GlyphQuad>, f32)> = Vec::new();
-                            if let Some(empty_r) = bdd.empty_rect {
-                                let text_r = Rect::new(
-                                    empty_r.origin.x + 8.0,
-                                    empty_r.origin.y,
-                                    (empty_r.width() - 16.0).max(0.0),
-                                    empty_r.height().max(0.0),
-                                );
-                                if text_r.width() > 0.0
-                                    && !desc.breadcrumb_dropdown_empty_label.is_empty()
-                                {
-                                    let shaped = text_ctx.shape_line(
-                                        &desc.breadcrumb_dropdown_empty_label,
-                                        text_r,
-                                        unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                        400,
-                                        unbound_widgets::AlignX::Left,
-                                        unbound_widgets::AlignY::Middle,
-                                    );
-                                    if !shaped.is_empty() {
-                                        bdd_runs.push((shaped, 1.0));
-                                    }
-                                }
-                            } else {
-                                let bdd_has_any_icon =
-                                    desc.breadcrumb_dropdown_items.iter().any(|item| {
-                                        item.widget_icon != unbound_widgets::WidgetIcon::None
-                                    });
-                                for &(item_idx, row_r) in &bdd.visible_items {
-                                    if let Some(item) = desc.breadcrumb_dropdown_items.get(item_idx)
-                                    {
-                                        let row_layout =
-                                            unbound_widgets::compute_dropdown_row_content_layout(
-                                                row_r,
-                                                bdd_has_any_icon,
-                                                item.trailing_icon.is_some(),
-                                                false,
-                                            );
-                                        let text_r = row_layout.text_rect;
-                                        if text_r.width() > 0.0 && !item.label.is_empty() {
-                                            let weight = if item.is_current { 600 } else { 400 };
-                                            let elided = unbound_widgets::elide_text_with_measure(
-                                                &item.label,
-                                                text_r.width(),
-                                                unbound_widgets::ElideMode::End,
-                                                |candidate| {
-                                                    text_ctx
-                                                        .measure_line(
-                                                            candidate,
-                                                            unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                                            weight,
-                                                        )
-                                                        .x
-                                                },
-                                            );
-                                            if !elided.display.is_empty() {
-                                                let shaped = text_ctx.shape_line(
-                                                    &elided.display,
-                                                    text_r,
-                                                    unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                                    weight,
-                                                    unbound_widgets::AlignX::Left,
-                                                    unbound_widgets::AlignY::Middle,
-                                                );
-                                                if !shaped.is_empty() {
-                                                    bdd_runs.push((shaped, item.opacity));
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            let bdd_run_slices: Vec<(&[unbound_text::GlyphQuad], f32)> = bdd_runs
-                                .iter()
-                                .map(|(quads, opacity)| (quads.as_slice(), *opacity))
-                                .collect();
-                            let bdd_text_out =
-                                unbound_widgets::emit_address_bar_dropdown_text_overlay_runs(
-                                    unbound_widgets::address_bar_breadcrumb_dropdown_overlay_key(
-                                        entry.key,
-                                    ),
-                                    bdd.popup_rect,
-                                    &bdd_run_slices,
-                                    state.disabled || bdd.empty_rect.is_some(),
-                                );
-                            push_resolved_widget_output(
-                                &mut self.collector,
-                                entry.key ^ 0x4142_5458_0004,
-                                bdd_text_out,
-                                &mut self.icon_atlas,
-                                &mut text_ctx,
-                                raster_scale,
-                            );
-                        }
-                    }
-
-                    // 下拉浮层条目文本：仅在历史或补全浮层展开时按独立裁剪作用域绘制
-                    if !state.disabled {
-                        if let Some(dd) = layout.compute_dropdown_layout(
-                            &desc,
-                            effective_state.editing,
-                            effective_state.dropdown_open,
-                        ) {
-                            if let Some((dd_mode, items)) =
-                                desc.active_dropdown_items(effective_state.editing)
-                            {
-                                let structured = desc.active_dropdown_structured_items(dd_mode);
-                                let dd_has_any_icon = structured.is_some_and(|list| {
-                                    list.iter().any(|item| {
-                                        item.widget_icon != unbound_widgets::WidgetIcon::None
-                                    })
-                                });
-                                let has_delete =
-                                    dd_mode == unbound_widgets::AddressBarDropdownMode::History;
-                                let mut dd_runs: Vec<(Vec<unbound_text::GlyphQuad>, f32)> =
-                                    Vec::new();
-                                for (idx, &row_r) in dd.item_rects.iter().enumerate() {
-                                    let structured_item = structured.and_then(|list| list.get(idx));
-                                    let label_opt = structured_item
-                                        .map(|item| {
-                                            if item.label.is_empty() {
-                                                item.path.as_str()
-                                            } else {
-                                                item.label.as_str()
-                                            }
-                                        })
-                                        .or_else(|| items.get(idx).map(String::as_str));
-                                    if let Some(label) = label_opt {
-                                        let row_layout =
-                                            unbound_widgets::compute_dropdown_row_content_layout(
-                                                row_r,
-                                                dd_has_any_icon,
-                                                structured_item
-                                                    .is_some_and(|it| it.trailing_icon.is_some()),
-                                                has_delete,
-                                            );
-                                        let text_r = row_layout.text_rect;
-                                        let row_opacity =
-                                            structured_item.map_or(1.0, |item| item.opacity);
-                                        if text_r.width() > 0.0 && !label.is_empty() {
-                                            let elided = unbound_widgets::elide_text_with_measure(
-                                                label,
-                                                text_r.width(),
-                                                unbound_widgets::ElideMode::End,
-                                                |candidate| {
-                                                    text_ctx
-                                                        .measure_line(
-                                                            candidate,
-                                                            unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                                            400,
-                                                        )
-                                                        .x
-                                                },
-                                            );
-                                            if !elided.display.is_empty() {
-                                                let shaped = text_ctx.shape_line(
-                                                    &elided.display,
-                                                    text_r,
-                                                    unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                                    400,
-                                                    unbound_widgets::AlignX::Left,
-                                                    unbound_widgets::AlignY::Middle,
-                                                );
-                                                if !shaped.is_empty() {
-                                                    dd_runs.push((shaped, row_opacity));
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                let dd_run_slices: Vec<(&[unbound_text::GlyphQuad], f32)> = dd_runs
-                                    .iter()
-                                    .map(|(quads, opacity)| (quads.as_slice(), *opacity))
-                                    .collect();
-                                let dd_text_out =
-                                    unbound_widgets::emit_address_bar_dropdown_text_overlay_runs(
-                                        unbound_widgets::address_bar_dropdown_overlay_key(
-                                            entry.key,
-                                        ),
-                                        dd.popup_rect,
-                                        &dd_run_slices,
-                                        state.disabled,
-                                    );
-                                push_resolved_widget_output(
-                                    &mut self.collector,
-                                    entry.key ^ 0x4142_5458_0003,
-                                    dd_text_out,
-                                    &mut self.icon_atlas,
-                                    &mut text_ctx,
-                                    raster_scale,
-                                );
-                            }
-                        }
-                    }
-
-                    // 搜索区：施加独立 GPU 裁剪作用域，区分主文本与次级占位色字形，并绘制搜索态光标/选区/IME
-                    if let Some(sr) = layout.search_rect {
-                        if !layout.search_collapsed {
-                            let mut search_primary_glyphs = Vec::new();
-                            let mut search_placeholder_glyphs = Vec::new();
-                            let mut search_visual =
-                                unbound_widgets::AddressBarTextVisual::default().search_visual;
-                            let search_text = bar_state.search_core.text();
-                            let is_placeholder = search_text.is_empty();
-                            let display = if is_placeholder {
-                                desc.search_placeholder.as_str()
-                            } else {
-                                search_text
-                            };
-                            let show_clear = !state.disabled && !is_placeholder;
-                            let search_text_rect =
-                                layout.search_text_rect(show_clear).unwrap_or_else(|| {
-                                    Rect::new(
-                                        sr.origin.x + 8.0,
-                                        sr.origin.y,
-                                        0.0,
-                                        sr.size.y.max(0.0),
-                                    )
-                                });
-                            let search_w = search_text_rect.size.x;
-                            if search_w > 0.0 && !display.is_empty() {
-                                if bar_state.search_focused && !is_placeholder {
-                                    // 搜索聚焦输入态保留未省略原文并按 `scroll_x` 平移，避免与光标/选区错位。
-                                    let scroll_x = bar_state.search_core.scroll_x();
-                                    let scrolled_search_rect = Rect::new(
-                                        search_text_rect.origin.x - scroll_x,
-                                        search_text_rect.origin.y,
-                                        search_text_rect.size.x + scroll_x.max(0.0),
-                                        search_text_rect.size.y,
-                                    );
-                                    search_primary_glyphs.extend(text_ctx.shape_line(
-                                        search_text,
-                                        scrolled_search_rect,
-                                        unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                        400,
-                                        unbound_widgets::AlignX::Left,
-                                        unbound_widgets::AlignY::Middle,
-                                    ));
-                                } else {
-                                    let elided = unbound_widgets::elide_text_with_measure(
-                                        display,
-                                        search_w,
-                                        unbound_widgets::ElideMode::End,
-                                        |candidate| {
-                                            text_ctx
-                                                .measure_line(
-                                                    candidate,
-                                                    unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                                    400,
-                                                )
-                                                .x
-                                        },
-                                    );
-                                    if !elided.display.is_empty() {
-                                        let shaped = text_ctx.shape_line(
-                                            &elided.display,
-                                            search_text_rect,
-                                            unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                            400,
-                                            unbound_widgets::AlignX::Left,
-                                            unbound_widgets::AlignY::Middle,
-                                        );
-                                        if is_placeholder {
-                                            search_placeholder_glyphs.extend(shaped);
-                                        } else {
-                                            search_primary_glyphs.extend(shaped);
-                                        }
-                                    }
-                                }
-                            }
-                            if bar_state.search_focused {
-                                search_visual = unbound_widgets::compute_text_edit_visual(
-                                    &bar_state.search_core,
-                                    search_text_rect,
-                                    !state.disabled,
-                                    |candidate| {
-                                        text_ctx
-                                            .measure_line(
-                                                candidate,
-                                                unbound_widgets::ADDRESS_BAR_FONT_SIZE,
-                                                400,
-                                            )
-                                            .x
-                                    },
-                                );
-                            }
-                            let search_clip = GpuClipNode::from_aabb([
-                                sr.min().x,
-                                sr.min().y,
-                                sr.max().x,
-                                sr.max().y,
-                            ]);
-                            self.collector.push_clip(search_clip, sr);
-                            let search_text_out = unbound_widgets::emit_address_bar_text_layer(
-                                &search_primary_glyphs,
-                                &search_placeholder_glyphs,
-                                &search_visual,
-                                bar_state.search_focused,
-                                bar_state.search_core.preedit().is_some(),
-                                state.disabled,
-                                desc.z,
-                            );
-                            push_resolved_widget_output(
-                                &mut self.collector,
-                                entry.key ^ 0x4142_5458_0002,
-                                search_text_out,
-                                &mut self.icon_atlas,
-                                &mut text_ctx,
-                                raster_scale,
-                            );
-                            self.collector.pop_clip();
-                        }
-                    }
-                }
-                WidgetSpec::ColumnHeaderBar {
-                    desc,
-                    state: header_state,
-                } => {
-                    let mut desc = desc.clone();
-                    if rect.width() > 0.0 && rect.height() > 0.0 {
-                        desc.rect = rect;
-                    }
-                    if desc.scroll_x == 0.0 && header_state.scroll_x > 0.0 {
-                        desc.scroll_x = header_state.scroll_x;
-                    }
-                    desc.z = entry.z_base.saturating_add(desc.z);
-
-                    let resolve_sub_hit =
-                        |target: Option<u64>| -> Option<unbound_widgets::ColumnHeaderHitKind> {
-                            let key = target?;
-                            use unbound_widgets::{ColumnHeaderHitKind, column_header_sub_node};
-                            for idx in 0..desc.columns.len() {
-                                for kind in [
-                                    ColumnHeaderHitKind::ResizeHandle(idx),
-                                    ColumnHeaderHitKind::FilterButton(idx),
-                                    ColumnHeaderHitKind::Column(idx),
-                                ] {
-                                    if column_header_sub_node(entry.key, kind) == key {
-                                        return Some(kind);
-                                    }
-                                }
-                            }
-                            None
-                        };
-
-                    let mut effective_state = header_state.clone();
-                    if effective_state.hovered_hit.is_none() {
-                        effective_state.hovered_hit = resolve_sub_hit(self.ctx.hovered);
-                    }
-                    if effective_state.pressed_hit.is_none() {
-                        effective_state.pressed_hit = resolve_sub_hit(self.ctx.pressed);
-                    }
-
-                    let layout = unbound_widgets::compute_column_header_layout(&desc);
-                    let bar_clip = GpuClipNode::from_aabb([
-                        desc.rect.min().x,
-                        desc.rect.min().y,
-                        desc.rect.max().x,
-                        desc.rect.max().y,
-                    ]);
-                    self.collector.push_clip(bar_clip, desc.rect);
-
-                    let chrome_out = unbound_widgets::emit_column_header_bar_chrome(
-                        entry.key,
-                        &desc,
-                        &effective_state,
-                        state,
-                    );
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        chrome_out,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-
-                    let mut header_glyphs = Vec::new();
-                    for cell in &layout.cells {
-                        if let Some(col) = desc.columns.get(cell.index) {
-                            let avail_w = cell.label_rect.width().max(0.0);
-                            if avail_w > 0.0 && !col.title.is_empty() {
-                                let elided = unbound_widgets::elide_text_with_measure(
-                                    &col.title,
-                                    avail_w,
-                                    unbound_widgets::ElideMode::End,
-                                    |candidate| {
-                                        text_ctx.measure_line(candidate, desc.font_size, 400).x
-                                    },
-                                );
-                                if !elided.display.is_empty() {
-                                    let align_x = match col.align {
-                                        unbound_widgets::ColumnHeaderAlign::Left => {
-                                            unbound_widgets::AlignX::Left
-                                        }
-                                        unbound_widgets::ColumnHeaderAlign::Center => {
-                                            unbound_widgets::AlignX::Center
-                                        }
-                                        unbound_widgets::ColumnHeaderAlign::Right => {
-                                            unbound_widgets::AlignX::Right
-                                        }
-                                    };
-                                    header_glyphs.extend(text_ctx.shape_line(
-                                        &elided.display,
-                                        cell.label_rect,
-                                        desc.font_size,
-                                        400,
-                                        align_x,
-                                        unbound_widgets::AlignY::Middle,
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    let text_out = unbound_widgets::emit_column_header_bar_text_layer(
-                        &header_glyphs,
-                        state.disabled,
-                        desc.z,
-                    );
-                    push_resolved_widget_output_with_owner(
-                        &mut self.collector,
-                        entry.key ^ 0x4348_5458_0001,
-                        entry.key,
-                        text_out,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                    self.collector.pop_clip();
-                }
-                WidgetSpec::Dock { state: dock_state } => {
-                    let dock_rect = if rect.width() > 0.0 && rect.height() > 0.0 {
-                        rect
-                    } else {
-                        Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y)
-                    };
-                    let tokens = unbound_widgets::DockTokens::standard();
-                    let z = entry.z_base.saturating_add(300);
-                    let panes = dock_state.tree.layout(dock_rect);
-                    let mut root_a11y_pushed = false;
-                    for pane in &panes {
-                        let mut pane_out = unbound_widgets::emit_dock_pane(pane, tokens, z);
-                        if !root_a11y_pushed {
-                            pane_out.a11y = Some(A11yNode::new(Role::Region, "Dock", dock_rect));
-                            root_a11y_pushed = true;
-                        }
-                        push_resolved_widget_output(
-                            &mut self.collector,
-                            entry.key,
-                            pane_out,
-                            &mut self.icon_atlas,
-                            &mut text_ctx,
-                            raster_scale,
-                        );
-                        let tab_count = pane.tabs.len().max(1);
-                        let tab_w = (pane.tab_bar().width() / tab_count as f32).clamp(64.0, 180.0);
-                        for (idx, tab) in pane.tabs.iter().enumerate() {
-                            let tab_rect = pane.tab_rect(idx, tab_w);
-                            let quads = text_ctx.shape_line(
-                                &tab.title,
-                                tab_rect,
-                                unbound_theme::typography::font_size::BODY,
-                                500,
-                                unbound_widgets::AlignX::Left,
-                                unbound_widgets::AlignY::Middle,
-                            );
-                            let tab_out = unbound_widgets::emit_dock_tab(
-                                pane,
-                                idx,
-                                tab_w,
-                                state,
-                                &quads,
-                                tokens,
-                                z.saturating_add(2),
-                            );
-                            push_resolved_widget_output_with_owner(
-                                &mut self.collector,
-                                tab.id,
-                                entry.key,
-                                tab_out,
-                                &mut self.icon_atlas,
-                                &mut text_ctx,
-                                raster_scale,
-                            );
-                        }
-                    }
-                    if !root_a11y_pushed {
-                        let out = WidgetOutput {
-                            a11y: Some(A11yNode::new(Role::Region, "Dock", dock_rect)),
-                            ..WidgetOutput::default()
-                        };
-                        push_resolved_widget_output(
-                            &mut self.collector,
-                            entry.key,
-                            out,
-                            &mut self.icon_atlas,
-                            &mut text_ctx,
-                            raster_scale,
-                        );
-                    }
-                    if let Some(hover) = dock_state.hover {
-                        let preview =
-                            unbound_widgets::emit_dock_preview(hover, tokens, z.saturating_add(20));
-                        push_resolved_widget_output_with_owner(
-                            &mut self.collector,
-                            mix_key(entry.key, 0x444F_434B),
-                            entry.key,
-                            preview,
-                            &mut self.icon_atlas,
-                            &mut text_ctx,
-                            raster_scale,
-                        );
-                    }
-                }
-                WidgetSpec::Minimap { desc, items } => {
-                    let mut desc = *desc;
-                    if rect.width() > 0.0 && rect.height() > 0.0 {
-                        desc.rect = rect;
-                    }
-                    desc.z = entry.z_base.saturating_add(desc.z);
-                    let mm_state = self
-                        .widget_state
-                        .borrow()
-                        .get::<unbound_widgets::MinimapState>(entry.key)
-                        .copied()
-                        .unwrap_or_else(unbound_widgets::MinimapState::new);
-                    let (mut out, hit) =
-                        unbound_widgets::emit_minimap(entry.key, &desc, items, &mm_state, state);
-                    if out.hit.is_none() {
-                        out.hit = Some(hit);
-                    }
-                    if out.a11y.is_none() {
-                        out.a11y = Some(A11yNode::new(Role::Region, "Minimap", desc.rect));
-                    }
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        out,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::Popover { anchor_key, desc } => {
-                    emit_popover_widget_spec(
-                        &mut self.collector,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                        entry.key,
-                        entry.z_base,
-                        *anchor_key,
-                        desc,
-                        state,
-                    );
-                }
-                WidgetSpec::TooltipShell {
-                    anchor_key,
-                    desc,
-                    render_content,
-                } => {
-                    let mut desc = desc.clone();
-                    desc.z = entry.z_base.saturating_add(desc.z.min(100));
-                    let (mut out, _) = if *render_content {
-                        desc.render_with_text_ctx(entry.key, *anchor_key, state, &mut text_ctx)
-                    } else {
-                        unbound_widgets::emit_tooltip(entry.key, *anchor_key, &desc, state)
-                    };
-                    // 工具提示浮层外壳严格保持鼠标穿透与不可聚焦。
-                    out.hit = None;
-                    out.sub_hits.clear();
-                    out.focusable = false;
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        out,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                }
-                WidgetSpec::ContextMenu {
-                    owner_key,
-                    anchor_key,
-                    desc,
-                    menu_state,
-                } => {
-                    let mut desc = desc.clone();
-                    desc.z = entry.z_base.saturating_add(desc.z.min(100));
-                    let mut inspect_item_index = desc.items.iter().position(|item| {
-                        item.id.as_ref().is_some_and(|id| {
-                            id.as_str() == unbound_widgets::DEVTOOLS_INSPECT_CONTEXT_MENU_ID
-                        })
-                    });
-                    if inspect_item_index.is_none()
-                        && self.devtools_policy.injects_context_menu_item()
-                    {
-                        if !desc.items.is_empty() {
-                            desc.items.push(unbound_widgets::MenuItem::separator());
-                        }
-                        inspect_item_index = Some(desc.items.len());
-                        desc.items.push(
-                            unbound_widgets::MenuItem::action("Inspect Element")
-                                .with_id(unbound_widgets::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
-                                .with_shortcut("Ctrl+Shift+C"),
-                        );
-                        let new_h = desc.content_height();
-                        desc.rect.size.y = new_h;
-                        let vp_h = desc.viewport.map_or(self.ctx.viewport.y, |v| v.max().y);
-                        if desc.rect.max().y > vp_h {
-                            desc.rect.origin.y = (vp_h - new_h).max(0.0);
-                        }
-                    }
-                    let inspect_origin = self.last_right_click_pos.unwrap_or(desc.rect.origin);
-                    desc.sync_shortcuts(&self.command_registry, &self.keymap_overrides);
-                    resolve_menu_item_icons(&self.asset_hub, &mut desc.items);
-                    let raw_open_path = self
-                        .context_menu_submenu_paths
-                        .get(owner_key)
-                        .cloned()
-                        .unwrap_or_else(|| menu_state.open_path.clone());
-                    let mut open_submenu_path = Vec::with_capacity(raw_open_path.len());
-                    {
-                        let mut cur_items: &[unbound_widgets::MenuItem] = &desc.items;
-                        for &idx in &raw_open_path {
-                            let Some(item) = cur_items.get(idx) else {
-                                break;
-                            };
-                            if state.disabled || !item.selectable() || !item.has_submenu() {
-                                break;
-                            }
-                            let Some(sub_items) = item.submenu.as_deref() else {
-                                break;
-                            };
-                            open_submenu_path.push(idx);
-                            cur_items = sub_items;
-                        }
-                    }
-                    if open_submenu_path.is_empty() {
-                        self.context_menu_submenu_paths.remove(owner_key);
-                    } else {
-                        self.context_menu_submenu_paths
-                            .insert(*owner_key, open_submenu_path.clone());
-                    }
-
-                    let mut root_state = menu_state.clone();
-                    root_state.open_path = open_submenu_path.clone();
-                    let scroll_offset = root_state.scroll_offset();
-                    let row_phases = context_menu_row_phases(
-                        &desc,
-                        entry.key,
-                        state.disabled,
-                        self.ctx.hovered,
-                        self.ctx.pressed,
-                    );
-                    let (mut out, _) = unbound_widgets::menu::emit_menu_with_text_ctx(
-                        entry.key,
-                        *anchor_key,
-                        &desc,
-                        &root_state,
-                        state,
-                        &row_phases,
-                        unbound_theme::typography::font_size::BODY,
-                        &mut text_ctx,
-                    );
-                    if let Some(backdrop) = desc.backdrop_request(entry.key) {
-                        self.collector.backdrops.push(backdrop);
-                    }
-                    if out.a11y.is_none() {
-                        out.a11y = Some(A11yNode::new(Role::Menu, "ContextMenu", desc.rect));
-                    }
-                    if let Some(hit) = out.hit.as_mut() {
-                        hit.layer = unbound_input::PORTAL_LAYER;
-                        hit.z = hit.z.saturating_add(u32::from(entry.z_base));
-                    }
-                    for sub_hit in &mut out.sub_hits {
-                        sub_hit.layer = unbound_input::PORTAL_LAYER;
-                        sub_hit.z = sub_hit.z.saturating_add(u32::from(entry.z_base));
-                    }
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        out,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-
-                    let mut levels = Vec::with_capacity(1 + open_submenu_path.len());
-                    levels.push(ActiveContextMenuLevel {
-                        panel_key: entry.key,
-                        path: Vec::new(),
-                        rect: desc.rect,
-                        items: desc
-                            .items
-                            .iter()
-                            .map(|item| {
-                                (
-                                    !state.disabled && item.selectable(),
-                                    item.has_submenu(),
-                                    item.is_keep_open(),
-                                )
-                            })
-                            .collect(),
-                    });
-
-                    // 逐级展开级联子菜单浮层（支持 2~3+ 级嵌套），复用同一 OverlaySurface / Popup 通道。
-                    let viewport_rect = desc.viewport.unwrap_or_else(|| {
-                        Rect::new(0.0, 0.0, self.ctx.viewport.x, self.ctx.viewport.y)
-                    });
-                    let mut parent_desc = desc;
-                    let mut parent_scroll_y = scroll_offset.y;
-                    let mut path_prefix = Vec::with_capacity(open_submenu_path.len());
-                    for (depth, &item_idx) in open_submenu_path.iter().enumerate() {
-                        let Some(sub_items) = parent_desc
-                            .items
-                            .get(item_idx)
-                            .and_then(|item| item.submenu.as_ref())
-                            .filter(|items| !items.is_empty())
-                        else {
-                            break;
-                        };
-                        let parent_item_rect = parent_desc
-                            .item_rect(item_idx)
-                            .translate(Vec2::new(0.0, -parent_scroll_y));
-                        path_prefix.push(item_idx);
-                        let sub_width =
-                            unbound_widgets::measure_menu_width(sub_items, 180.0, 360.0);
-                        let mut sub_desc = unbound_widgets::MenuDesc::context_menu(
-                            Rect::new(0.0, 0.0, sub_width, 0.0),
-                            sub_items.clone(),
-                        );
-                        let sub_size = Vec2::new(sub_width, sub_desc.content_height());
-                        sub_desc.rect = unbound_widgets::place_submenu_rect(
-                            parent_item_rect,
-                            sub_size,
-                            viewport_rect,
-                        );
-                        sub_desc.viewport = Some(viewport_rect);
-                        sub_desc.z = parent_desc.z.saturating_add(4);
-                        let panel_key =
-                            unbound_widgets::submenu_panel_node(entry.key, &path_prefix);
-                        let mut sub_state = unbound_widgets::MenuState::new();
-                        if let Some(&next_idx) = open_submenu_path.get(depth + 1) {
-                            sub_state.open_path.push(next_idx);
-                        }
-                        let sub_phases = context_menu_row_phases(
-                            &sub_desc,
-                            panel_key,
-                            state.disabled,
-                            self.ctx.hovered,
-                            self.ctx.pressed,
-                        );
-                        let (mut sub_out, _) = unbound_widgets::menu::emit_menu_with_text_ctx(
-                            panel_key,
-                            entry.key,
-                            &sub_desc,
-                            &sub_state,
-                            state,
-                            &sub_phases,
-                            unbound_theme::typography::font_size::BODY,
-                            &mut text_ctx,
-                        );
-                        if let Some(backdrop) = sub_desc.backdrop_request(panel_key) {
-                            self.collector.backdrops.push(backdrop);
-                        }
-                        if let Some(hit) = sub_out.hit.as_mut() {
-                            hit.layer = unbound_input::PORTAL_LAYER;
-                            hit.z = hit.z.saturating_add(u32::from(entry.z_base));
-                        }
-                        for sub_hit in &mut sub_out.sub_hits {
-                            sub_hit.layer = unbound_input::PORTAL_LAYER;
-                            sub_hit.z = sub_hit.z.saturating_add(u32::from(entry.z_base));
-                        }
-                        // 将级联子菜单面板与子项热区归属至根菜单节点，确保轻关闭不会误判子菜单为外部点击。
-                        push_resolved_widget_output_with_owner(
-                            &mut self.collector,
-                            panel_key,
-                            entry.key,
-                            sub_out,
-                            &mut self.icon_atlas,
-                            &mut text_ctx,
-                            raster_scale,
-                        );
-                        levels.push(ActiveContextMenuLevel {
-                            panel_key,
-                            path: path_prefix.clone(),
-                            rect: sub_desc.rect,
-                            items: sub_desc
-                                .items
-                                .iter()
-                                .map(|item| {
-                                    (
-                                        !state.disabled && item.selectable(),
-                                        item.has_submenu(),
-                                        item.is_keep_open(),
-                                    )
-                                })
-                                .collect(),
-                        });
-                        parent_desc = sub_desc;
-                        parent_scroll_y = 0.0;
-                    }
-
-                    self.active_context_menus.push(ActiveContextMenu {
-                        owner_key: *owner_key,
-                        open_submenu_path,
-                        levels,
-                        inspect_item_index,
-                        inspect_origin,
-                    });
-                }
-                WidgetSpec::CommandPalette {
-                    desc,
-                    state: cp_state,
-                } => {
-                    let mut desc = desc.clone();
-                    desc.z = entry.z_base.saturating_add(desc.z.min(100));
-                    let tokens = unbound_widgets::CommandPaletteTokens::standard();
-                    let mut out = unbound_widgets::emit_command_palette(&desc, cp_state, tokens);
-                    if out.a11y.is_none() {
-                        out.a11y = Some(A11yNode::new(Role::Dialog, "CommandPalette", desc.rect));
-                    }
-                    if let Some(hit) = out.hit.as_mut() {
-                        hit.layer = unbound_input::PORTAL_LAYER;
-                        hit.z = hit.z.saturating_add(u32::from(entry.z_base));
-                    }
-                    push_resolved_widget_output(
-                        &mut self.collector,
-                        entry.key,
-                        out,
-                        &mut self.icon_atlas,
-                        &mut text_ctx,
-                        raster_scale,
-                    );
-                    let visible = cp_state.visible_results(&desc);
-                    for (vis_idx, cmd_idx) in visible.into_iter().enumerate() {
-                        if let Some(cmd) = cp_state.commands.get(cmd_idx) {
-                            let row_out =
-                                unbound_widgets::command_palette::emit_command_row_with_text_ctx(
-                                    &desc,
-                                    cp_state,
-                                    vis_idx,
-                                    state,
-                                    unbound_theme::typography::font_size::BODY,
-                                    tokens,
-                                    &mut text_ctx,
-                                );
-                            push_resolved_widget_output_with_owner(
-                                &mut self.collector,
-                                mix_key(entry.key, cmd.id),
-                                entry.key,
-                                row_out,
-                                &mut self.icon_atlas,
-                                &mut text_ctx,
-                                raster_scale,
-                            );
-                        }
-                    }
-                }
-                WidgetSpec::BoxSurface {
-                    fill,
-                    border,
-                    border_width,
-                    radii,
-                    shadow_blur,
-                    opacity,
-                    z,
-                    hit_scrim,
-                } => {
-                    if rect.width() > 0.0 && rect.height() > 0.0 {
-                        let mut primitives = Vec::with_capacity(2);
-                        let clamped_opacity = opacity.clamp(0.0, 1.0);
-                        if *shadow_blur > 0.0 {
-                            let mut shadow = unbound_widgets::primitive::instance(
-                                rect,
-                                *radii,
-                                unbound_theme::Token::NONE,
-                                unbound_theme::Token::NONE,
-                                0.0,
-                                *shadow_blur,
-                                PrimType::Shadow,
-                                SubElement::Shadow,
-                                *z,
-                            );
-                            shadow.z_and_opacity =
-                                GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
-                            primitives.push(shadow);
-                        }
-                        let mut extra_flags = unbound_gpu::PrimFlags::EMPTY;
-                        let (fill_word, fill_tok) = match *fill {
-                            unbound_abi::FillColor::Token(tok) => {
-                                (u32::from(tok), unbound_theme::Token::new(tok))
-                            }
-                            unbound_abi::FillColor::Rgba(rgba) => {
-                                extra_flags =
-                                    extra_flags | unbound_gpu::PrimFlags::DIRECT_RGBA_FILL;
-                                (unbound_gpu::pack_rgba8(rgba), unbound_theme::Token::NONE)
-                            }
-                        };
-                        let (border_word, border_tok, eff_border_width) = match *border {
-                            unbound_abi::FillColor::Token(tok) => {
-                                let t = unbound_theme::Token::new(tok);
-                                let bw = if t == unbound_theme::Token::NONE {
-                                    0.0
-                                } else {
-                                    border_width.max(0.0)
-                                };
-                                (u32::from(tok), t, bw)
-                            }
-                            unbound_abi::FillColor::Rgba(rgba) => {
-                                extra_flags =
-                                    extra_flags | unbound_gpu::PrimFlags::DIRECT_RGBA_BORDER;
-                                let bw = if rgba[3] == 0 {
-                                    0.0
-                                } else {
-                                    border_width.max(0.0)
-                                };
-                                (
-                                    unbound_gpu::pack_rgba8(rgba),
-                                    unbound_theme::Token::NONE,
-                                    bw,
-                                )
-                            }
-                        };
-                        if fill.is_visible() || eff_border_width > 0.0 {
-                            let border_only = !fill.is_visible() && eff_border_width > 0.0;
-                            let (prim_type, sub_elem) = if border_only {
-                                (PrimType::Stroke, SubElement::Border)
-                            } else {
-                                (PrimType::RoundedRect, SubElement::Background)
-                            };
-                            let mut surface = unbound_widgets::primitive::instance(
-                                rect,
-                                *radii,
-                                if border_only {
-                                    unbound_theme::Token::NONE
-                                } else {
-                                    fill_tok
-                                },
-                                border_tok,
-                                eff_border_width,
-                                0.0,
-                                prim_type,
-                                sub_elem,
-                                *z,
-                            );
-                            surface.fill_token_or_uv = if border_only { 0 } else { fill_word };
-                            surface.border_token_or_tex = border_word;
-                            surface.set_border_width(eff_border_width);
-                            if extra_flags != unbound_gpu::PrimFlags::EMPTY {
-                                surface.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
-                                    prim_type,
-                                    unbound_gpu::BlendMode::Normal,
-                                    unbound_gpu::PrimFlags::with_sub(sub_elem, extra_flags).bits(),
-                                );
-                            }
-                            surface.z_and_opacity =
-                                GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
-                            primitives.push(surface);
-                        }
-                        let hit = if *hit_scrim {
-                            Some(unbound_input::HitRegion::new(
-                                entry.key,
-                                2,
-                                u32::from(*z),
-                                rect,
-                            ))
-                        } else {
-                            None
-                        };
-                        push_resolved_widget_output(
-                            &mut self.collector,
-                            entry.key,
-                            WidgetOutput {
-                                primitives,
-                                hit,
-                                ..Default::default()
-                            },
-                            &mut self.icon_atlas,
-                            &mut text_ctx,
-                            raster_scale,
-                        );
-                    }
-                }
-                WidgetSpec::InteractiveHit { z, cursor } => {
-                    if rect.width() > 0.0 && rect.height() > 0.0 {
-                        let hit = Some(if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-                            unbound_input::HitRegion::new(entry.key, 2, u32::from(*z), rect)
-                                .with_cursor(*cursor)
-                        } else {
-                            unbound_input::HitRegion::ui(entry.key, u32::from(*z), rect)
-                                .with_cursor(*cursor)
-                        });
-                        push_resolved_widget_output(
-                            &mut self.collector,
-                            entry.key,
-                            WidgetOutput {
-                                hit,
-                                ..Default::default()
-                            },
-                            &mut self.icon_atlas,
-                            &mut text_ctx,
-                            raster_scale,
-                        );
-                    }
-                }
-                WidgetSpec::CanvasDrawList {
-                    commands,
-                    bounds_hint: _,
-                    clip,
-                    depth_z,
-                    pass_layer,
-                    chunk_id,
-                } => {
-                    let draw_z = entry.z_base.saturating_add(*depth_z);
-                    let needs_asset_resolve = commands.iter().any(|cmd| {
-                        matches!(
-                            cmd,
-                            Draw2dCommand::ExternalImage { .. } | Draw2dCommand::AssetImage { .. }
-                        )
-                    });
-                    let output = if needs_asset_resolve {
-                        let mut resolved = Vec::with_capacity(commands.len());
-                        for cmd in commands {
-                            match cmd {
-                                Draw2dCommand::ExternalImage {
-                                    rect: img_rect,
-                                    handle,
-                                    uv_rect,
-                                    radius,
-                                    opacity,
-                                    transform,
-                                    channel_mask,
-                                    enable_alpha,
-                                    filter,
-                                    halo_uv,
-                                    rotate_ccw90,
-                                } => {
-                                    if let Some((slot, _, _)) = self
-                                        .asset_hub
-                                        .external_texture_slot(ExternalTextureHandle(*handle))
-                                    {
-                                        resolved.push(Draw2dCommand::ExternalImage {
-                                            rect: *img_rect,
-                                            handle: u64::from(slot),
-                                            uv_rect: *uv_rect,
-                                            radius: *radius,
-                                            opacity: *opacity,
-                                            transform: *transform,
-                                            channel_mask: *channel_mask,
-                                            enable_alpha: *enable_alpha,
-                                            filter: *filter,
-                                            halo_uv: *halo_uv,
-                                            rotate_ccw90: *rotate_ccw90,
-                                        });
-                                    }
-                                }
-                                Draw2dCommand::AssetImage {
-                                    rect: img_rect,
-                                    asset_id,
-                                    uv_rect,
-                                    radius,
-                                    opacity,
-                                } => {
-                                    if let Ok(raw_id) = u32::try_from(*asset_id) {
-                                        if let Some(resolved_img) =
-                                            unbound_widgets::image::ImageAssetResolver::resolve(
-                                                &self.asset_hub,
-                                                unbound_asset::AssetId(raw_id),
-                                            )
-                                        {
-                                            let [su0, sv0, su1, sv1] = if resolved_img.rotate_ccw90
-                                            {
-                                                [
-                                                    1.0 - uv_rect[3],
-                                                    uv_rect[0],
-                                                    1.0 - uv_rect[1],
-                                                    uv_rect[2],
-                                                ]
-                                            } else {
-                                                *uv_rect
-                                            };
-                                            let u0 = resolved_img.uv.origin.x
-                                                + resolved_img.uv.width() * su0;
-                                            let v0 = resolved_img.uv.origin.y
-                                                + resolved_img.uv.height() * sv0;
-                                            let u1 = resolved_img.uv.origin.x
-                                                + resolved_img.uv.width() * su1;
-                                            let v1 = resolved_img.uv.origin.y
-                                                + resolved_img.uv.height() * sv1;
-                                            resolved.push(Draw2dCommand::ExternalImage {
-                                                rect: *img_rect,
-                                                handle: u64::from(resolved_img.layer),
-                                                uv_rect: [u0, v0, u1, v1],
-                                                radius: *radius,
-                                                opacity: *opacity,
-                                                transform: None,
-                                                channel_mask: ImageChannelMask::Rgba,
-                                                enable_alpha: true,
-                                                filter: ExternalTextureFilter::Bilinear,
-                                                halo_uv: false,
-                                                rotate_ccw90: resolved_img.rotate_ccw90,
-                                            });
-                                        }
-                                    }
-                                }
-                                other => resolved.push(other.clone()),
-                            }
-                        }
-                        let emit_bounds = if *pass_layer == unbound_gpu::data::PassLayer::Canvas {
-                            Rect::new(0.0, 0.0, rect.width().max(1.0), rect.height().max(1.0))
-                        } else {
-                            rect
-                        };
-                        unbound_widgets::emit_draw_list_in_layer_with_text(
-                            emit_bounds,
-                            &resolved,
-                            draw_z,
-                            *clip,
-                            *pass_layer,
-                            *chunk_id,
-                            &mut text_ctx,
-                        )
-                    } else {
-                        let emit_bounds = if *pass_layer == unbound_gpu::data::PassLayer::Canvas {
-                            Rect::new(0.0, 0.0, rect.width().max(1.0), rect.height().max(1.0))
-                        } else {
-                            rect
-                        };
-                        unbound_widgets::emit_draw_list_in_layer_with_text(
-                            emit_bounds,
-                            commands,
-                            draw_z,
-                            *clip,
-                            *pass_layer,
-                            *chunk_id,
-                            &mut text_ctx,
-                        )
-                    };
-                    if !output.primitives.is_empty() {
-                        push_resolved_widget_output(
-                            &mut self.collector,
-                            entry.key,
-                            output,
-                            &mut self.icon_atlas,
-                            &mut text_ctx,
-                            raster_scale,
-                        );
-                    }
-                }
-                WidgetSpec::CanvasTileLayer {
-                    tiles,
-                    clip,
-                    depth_z,
-                    pass_layer,
-                    chunk_id,
-                } => {
-                    let draw_z = entry.z_base.saturating_add(*depth_z);
-                    let mut resolved = Vec::with_capacity(tiles.len());
-                    for tile in tiles {
-                        match tile.texture {
-                            CanvasTileTexture::External(raw_handle) => {
-                                if let Some((slot, _, _)) = self
-                                    .asset_hub
-                                    .external_texture_slot(ExternalTextureHandle(raw_handle))
-                                {
-                                    let mut mapped = *tile;
-                                    mapped.texture = CanvasTileTexture::External(u64::from(slot));
-                                    resolved.push(mapped);
-                                }
-                            }
-                            CanvasTileTexture::Asset(raw_asset) => {
-                                if let Ok(raw_id) = u32::try_from(raw_asset) {
-                                    if let Some(resolved_img) =
-                                        unbound_widgets::image::ImageAssetResolver::resolve(
-                                            &self.asset_hub,
-                                            unbound_asset::AssetId(raw_id),
-                                        )
-                                    {
-                                        let u0 = resolved_img.uv.origin.x
-                                            + resolved_img.uv.width() * tile.uv_rect[0];
-                                        let v0 = resolved_img.uv.origin.y
-                                            + resolved_img.uv.height() * tile.uv_rect[1];
-                                        let u1 = resolved_img.uv.origin.x
-                                            + resolved_img.uv.width() * tile.uv_rect[2];
-                                        let v1 = resolved_img.uv.origin.y
-                                            + resolved_img.uv.height() * tile.uv_rect[3];
-                                        let mut mapped = *tile;
-                                        mapped.texture = CanvasTileTexture::External(u64::from(
-                                            resolved_img.layer,
-                                        ));
-                                        mapped.uv_rect = [u0, v0, u1, v1];
-                                        mapped.halo_uv = false;
-                                        resolved.push(mapped);
-                                    }
-                                }
-                            }
-                            CanvasTileTexture::BindlessSlot(slot) => {
-                                let mut mapped = *tile;
-                                mapped.texture = CanvasTileTexture::BindlessSlot(slot);
-                                resolved.push(mapped);
-                            }
-                        }
-                    }
-                    if !resolved.is_empty() {
-                        let emit_bounds = if *pass_layer == unbound_gpu::data::PassLayer::Canvas {
-                            Rect::new(0.0, 0.0, rect.width().max(1.0), rect.height().max(1.0))
-                        } else {
-                            rect
-                        };
-                        let output = unbound_widgets::emit_canvas_tile_layer_in_layer(
-                            emit_bounds,
-                            &resolved,
-                            draw_z,
-                            *clip,
-                            *pass_layer,
-                            *chunk_id,
-                        );
-                        if !output.primitives.is_empty() {
-                            push_resolved_widget_output(
-                                &mut self.collector,
-                                entry.key,
-                                output,
-                                &mut self.icon_atlas,
-                                &mut text_ctx,
-                                raster_scale,
-                            );
-                        }
-                    }
-                }
-                WidgetSpec::ScrollScopeBegin {
-                    scroll_key,
-                    content_node,
-                    axis,
-                    scrollbar_visibility,
-                    scrollbar_style,
-                    persistence,
-                    viewport_depth_z,
-                } => {
-                    let content_size = self
-                        .world
-                        .get(*content_node)
-                        .map(|n| n.world_rect.size)
-                        .unwrap_or(rect.size);
-                    let mut scroll_desc = unbound_widgets::ScrollViewDesc::new(rect, content_size);
-                    scroll_desc.axis = *axis;
-                    scroll_desc.z = entry.z_base.saturating_add(740);
-                    scroll_desc.scrollbar_visibility = *scrollbar_visibility;
-                    scroll_desc.scrollbar_style = *scrollbar_style;
-                    scroll_desc.scrollbar_width = scrollbar_style.hit_width.max(1.0);
-                    let scroll_state = {
-                        let mut store = self.widget_state.borrow_mut();
-                        let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
-                            *scroll_key,
-                            unbound_widgets::ScrollState::new,
-                        );
-                        let clamped = scroll_desc.clamp_offset(st.offset());
-                        if (clamped - st.offset()).length() > 0.01 {
-                            st.jump_to(&scroll_desc, clamped);
-                        }
-                        st.reveal_scrollbar();
-                        st.clone()
-                    };
-                    let sv_layer = if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-                        unbound_input::PORTAL_LAYER
-                    } else {
-                        unbound_widgets::scroll::SCROLL_LAYER
-                    };
-                    let sv_area = match *axis {
-                        unbound_widgets::ScrollAxis::Vertical => {
-                            unbound_widgets::ScrollableArea::vertical(
-                                *scroll_key,
-                                rect,
-                                content_size.y,
-                                persistence.clone(),
-                            )
-                        }
-                        unbound_widgets::ScrollAxis::Horizontal => {
-                            unbound_widgets::ScrollableArea::horizontal(
-                                *scroll_key,
-                                rect,
-                                content_size.x,
-                                persistence.clone(),
-                            )
-                        }
-                        unbound_widgets::ScrollAxis::Both => unbound_widgets::ScrollableArea::both(
-                            *scroll_key,
-                            rect,
-                            content_size,
-                            persistence.clone(),
-                        ),
-                    }
-                    .with_visibility(*scrollbar_visibility)
-                    .with_scrollbar_style(*scrollbar_style)
-                    .with_scrollbar_host_rect(rect)
-                    .with_z(scroll_desc.z.saturating_add(1))
-                    .with_layer(sv_layer)
-                    .with_synthesize_scrollbar(false);
-                    self.scroll_areas.push(sv_area);
-                    let mut sb_pressed = false;
-                    let mut sb_hovered = false;
-                    for (sb_axis, enabled) in [
-                        (unbound_widgets::ScrollbarAxis::Vertical, axis.vertical()),
-                        (
-                            unbound_widgets::ScrollbarAxis::Horizontal,
-                            axis.horizontal(),
-                        ),
-                    ] {
-                        if !enabled {
-                            continue;
-                        }
-                        let sb_thumb = unbound_widgets::scrollbar_thumb_node(*scroll_key, sb_axis);
-                        let sb_track = unbound_widgets::scrollbar_track_node(*scroll_key, sb_axis);
-                        let bar_desc = scroll_desc.scrollbar_desc(scroll_state.offset(), sb_axis);
-                        let pointer_on_bar = bar_desc.is_overflowing()
-                            && bar_desc.track_rect().contains_point(self.ctx.pointer);
-                        if self.ctx.pressed == Some(sb_thumb)
-                            || self.ctx.pressed == Some(sb_track)
-                            || scroll_state.dragging() == Some(sb_axis)
-                        {
-                            sb_pressed = true;
-                        }
-                        if self.ctx.hovered == Some(sb_thumb)
-                            || self.ctx.hovered == Some(sb_track)
-                            || pointer_on_bar
-                        {
-                            sb_hovered = true;
-                        }
-                    }
-                    let sb_control = ControlState {
-                        phase: if sb_pressed {
-                            unbound_widgets::PointerPhase::Pressed
-                        } else if sb_hovered {
-                            unbound_widgets::PointerPhase::Hovered
-                        } else {
-                            unbound_widgets::PointerPhase::Idle
-                        },
-                        focused: state.focused,
-                        disabled: state.disabled,
-                        selected: state.selected,
-                    };
-                    let mut sv_out = unbound_widgets::emit_scroll_view(
-                        *scroll_key,
-                        &scroll_desc,
-                        &scroll_state,
-                        sb_control,
-                    );
-                    // `ScrollScopeBegin` 上文已按完整 `persistence`、`sv_layer` 与 `scrollbar_host_rect`
-                    // 注册 `sv_area`，此处移除 `emit_scroll_view` 默认生成的 Ephemeral 区域，避免覆盖持久化策略。
-                    sv_out.output.scroll_areas.clear();
-                    // 视口命中热区按树深度对齐至 `entry.z_base + viewport_depth_z`（80..=480），
-                    // 严格高于外层有表面容器（如 `floating_acrylic_column`）的背景拦截热区，
-                    // 同时严格低于内部子容器、按钮/输入框（+700..720）与滚动条（+740）。
-                    let viewport_hit_z = u32::from(entry.z_base.saturating_add(*viewport_depth_z));
-                    if let Some(hit) = sv_out.output.hit.as_mut() {
-                        hit.z = viewport_hit_z;
-                        if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-                            hit.layer = unbound_input::PORTAL_LAYER;
-                        }
-                    }
-                    if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-                        for hit in &mut sv_out.hits {
-                            hit.layer = unbound_input::PORTAL_LAYER;
-                        }
-                    }
-                    let clip = sv_out.clip;
-                    let transform = sv_out.transform;
-                    sv_out.push_into(&mut self.collector, *scroll_key);
-                    self.collector.push_clip(clip, rect);
-                    self.collector.push_transform(transform);
-                }
-                WidgetSpec::ClipScopeBegin { radii } => {
-                    let mut clip = GpuClipNode::from_aabb(rect.to_min_max_array());
-                    if radii.iter().any(|&r| r > 0.0) {
-                        clip.rounded_clip_0 = rect.to_center_half();
-                        clip.radii_0 = radii.map(unbound_math::f32_to_f16);
-                    }
-                    self.collector.push_clip(clip, rect);
-                }
-                WidgetSpec::ClipScopeEnd => {
-                    self.collector.pop_clip();
-                }
-                WidgetSpec::ScrollScopeEnd => {
-                    self.collector.pop_transform();
-                    self.collector.pop_clip();
-                }
-                WidgetSpec::MarqueeOverlay { marquee_rect } => {
-                    let accent = unbound_theme::ThemeSet::for_product_with_system_accent(
-                        self.ctx.preset,
-                        self.ctx.accent,
-                        self.ctx.resolved_system_accent(),
-                    )
-                    .palette(self.ctx.theme)
-                    .color(unbound_theme::Token::ACCENT);
-                    self.collector.push_marquee_overlay(
-                        entry.key,
-                        *marquee_rect,
-                        rect,
-                        accent,
-                        f32::from(entry.z_base.saturating_add(745)),
-                    );
-                }
-                WidgetSpec::AcrylicBackdrop { preset, radius } => {
-                    if !rect.is_empty() {
-                        // 在浮岛基准深度 `entry.z_base` 发射不透明命中区（严格高于底层舞台且低于浮岛子控件），
-                        // 阻止留白/内边距区域的悬停光标与点击事件穿透到底层内容。
-                        let hit = Some(
-                            if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-                                unbound_input::HitRegion::new(
-                                    entry.key,
-                                    unbound_input::PORTAL_LAYER,
-                                    u32::from(entry.z_base),
-                                    rect,
-                                )
-                            } else {
-                                unbound_input::HitRegion::ui(
-                                    entry.key,
-                                    u32::from(entry.z_base),
-                                    rect,
-                                )
-                            }
-                            .with_shape(unbound_input::Shape::Rounded {
-                                radii: [*radius; 4],
-                            })
-                            .with_cursor(CursorKind::Default),
-                        );
-                        if matches!(self.ctx.theme, ThemeKind::HighContrast)
-                            || matches!(preset, unbound_theme::AcrylicPreset::Solid)
-                        {
-                            let fallback = unbound_widgets::primitive::surface(
-                                rect,
-                                *radius,
-                                unbound_theme::Token::ACRYLIC_FALLBACK,
-                                entry.z_base,
-                            );
-                            push_resolved_widget_output(
-                                &mut self.collector,
-                                entry.key,
-                                unbound_widgets::WidgetOutput {
-                                    primitives: vec![fallback],
-                                    hit,
-                                    ..Default::default()
-                                },
-                                &mut self.icon_atlas,
-                                &mut text_ctx,
-                                raster_scale,
-                            );
-                        } else {
-                            if let Some(bd) =
-                                unbound_widgets::BackdropRequest::acrylic(entry.key, rect, *preset)
-                            {
-                                self.collector
-                                    .backdrops
-                                    .push(bd.with_corner_radius(*radius).with_z(entry.z_base));
-                            }
-                            push_resolved_widget_output(
-                                &mut self.collector,
-                                entry.key,
-                                unbound_widgets::WidgetOutput {
-                                    hit,
-                                    ..Default::default()
-                                },
-                                &mut self.icon_atlas,
-                                &mut text_ctx,
-                                raster_scale,
-                            );
-                        }
-                    }
-                }
-                WidgetSpec::TextInline {
-                    text,
-                    style,
-                    color,
-                    overflow,
-                } => {
-                    if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
-                        let quads = match overflow {
-                            TextOverflow::Clip => text_ctx.shape_line(
-                                text,
-                                rect,
-                                style.font_size,
-                                style.weight,
-                                unbound_widgets::AlignX::Left,
-                                unbound_widgets::AlignY::Middle,
-                            ),
-                            TextOverflow::Ellipsis => text_ctx.shape_line_ellipsized(
-                                text,
-                                rect,
-                                style.font_size,
-                                style.weight,
-                                unbound_widgets::AlignX::Left,
-                                unbound_widgets::AlignY::Middle,
-                            ),
-                        };
-                        let mut primitives = Vec::with_capacity(quads.len());
-                        let mut payloads = Vec::with_capacity(quads.len());
-                        let z = entry.z_base.saturating_add(705);
-                        unbound_widgets::primitive::glyphs(
-                            &quads,
-                            *color,
-                            z,
-                            &mut primitives,
-                            &mut payloads,
-                        );
-                        push_resolved_widget_output(
-                            &mut self.collector,
-                            entry.key,
-                            WidgetOutput {
-                                primitives,
-                                payloads,
-                                // 只读文本同样进入语义树：始终绑定完整原文（即使视觉已省略截断），
-                                // 确保屏幕阅读器与 Agent 读到完整语义文本。
-                                a11y: Some(A11yNode::static_text(text.clone(), rect)),
-                                ..Default::default()
-                            },
-                            &mut self.icon_atlas,
-                            &mut text_ctx,
-                            raster_scale,
-                        );
-                    }
-                }
-                WidgetSpec::TitleBarSlotShield => {
-                    pending_slot_shields.push((entry.key, rect));
-                }
-                WidgetSpec::RichTextLine(desc) => {
-                    if !desc.text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
-                        let mut resolved = desc.clone();
-                        resolved.rect = rect;
-                        resolved.z = entry.z_base.saturating_add(705);
-                        let (colored_quads, decorations) = text_ctx.shape_rich_line(&resolved);
-                        let output = unbound_widgets::emit_rich_text_line(
-                            entry.key,
-                            &resolved,
-                            &colored_quads,
-                            &decorations,
-                            unbound_widgets::ControlState::default(),
-                        );
-                        push_resolved_widget_output(
-                            &mut self.collector,
-                            entry.key,
-                            output,
-                            &mut self.icon_atlas,
-                            &mut text_ctx,
-                            raster_scale,
-                        );
-                    }
-                }
-                WidgetSpec::Text { text, style } => {
-                    if !text.is_empty() && rect.width() > 0.0 && rect.height() > 0.0 {
-                        let wrapped = text_ctx.engine.wrap(text, style, rect.width().max(1.0));
-                        let line_h = wrapped.line_height.max(style.font_size * 1.3);
-                        let mut primitives = Vec::new();
-                        let mut payloads = Vec::new();
-                        let z = entry.z_base.saturating_add(705);
-                        for (idx, line) in wrapped.lines.iter().enumerate() {
-                            let start = (line.start as usize).min(text.len());
-                            let end = (line.end as usize).min(text.len()).max(start);
-                            if let Some(slice) = text.get(start..end) {
-                                let trimmed = slice.trim_end_matches(['\r', '\n']);
-                                if trimmed.is_empty() {
-                                    continue;
-                                }
-                                let line_r = Rect::new(
-                                    rect.origin.x,
-                                    rect.origin.y + idx as f32 * line_h,
-                                    rect.width(),
-                                    line_h,
-                                );
-                                let quads = text_ctx.shape_line(
-                                    trimmed,
-                                    line_r,
-                                    style.font_size,
-                                    style.weight,
-                                    unbound_widgets::AlignX::Left,
-                                    unbound_widgets::AlignY::Middle,
-                                );
-                                unbound_widgets::primitive::glyphs(
-                                    &quads,
-                                    unbound_theme::Token::TEXT_PRIMARY,
-                                    z,
-                                    &mut primitives,
-                                    &mut payloads,
-                                );
-                            }
-                        }
-                        push_resolved_widget_output(
-                            &mut self.collector,
-                            entry.key,
-                            WidgetOutput {
-                                primitives,
-                                payloads,
-                                // 多行文本同样进入语义树：整段内容作为一个节点，
-                                // Agent 一次读取即可，不必逐行拼接。
-                                a11y: Some(A11yNode::static_text(text.clone(), rect)),
-                                ..Default::default()
-                            },
-                            &mut self.icon_atlas,
-                            &mut text_ctx,
-                            raster_scale,
-                        );
-                    }
-                }
-            }
-            if node_transform_pushed {
-                self.collector.pop_transform();
-            }
-            if is_tooltip_entry {
-                // 强制守住 ADR-0030 纯展示契约：Tooltip 浮层及其所有富内容子组件
-                // 绝不拦截指针命中、绝不进入键盘焦点顺序。
-                self.collector.regions.truncate(regions_before);
-                self.collector.hit_owners.truncate(hit_owners_before);
-                self.collector.focus_order.truncate(focus_before);
-            }
-        }
-        self.finalize_title_bar_slot_shields(&pending_slot_shields);
-        // 统一收口本帧全部 `ScrollableArea`（涵盖 `WidgetOutput`、壳层显式注册与声明式容器）。
-        let collected_areas = self.collector.take_scroll_areas();
-        for mut area in collected_areas {
-            if let Some(existing) = self.scroll_areas.iter_mut().find(|a| a.id == area.id) {
-                if matches!(
-                    existing.persistence,
-                    unbound_widgets::ScrollPersistence::Persist(_)
-                ) && matches!(
-                    area.persistence,
-                    unbound_widgets::ScrollPersistence::Ephemeral
-                ) {
-                    area.persistence = existing.persistence.clone();
-                }
-                *existing = area;
-            } else {
-                self.scroll_areas.push(area);
-            }
-        }
-        if self.flush_scroll_commands() {
-            self.force_rebuild = true;
-        }
-        // 自动边界 Clamp + 惰性回收消失的区域 + 统一合成 Win11 叠加滚动条。
-        let now_ms = self.now_ms();
-        let mut active_ids = FxHashSet::default();
-        let mut clamped_any = false;
-        let areas_snapshot = self.scroll_areas.clone();
-        for area in &areas_snapshot {
-            active_ids.insert(area.id);
-            self.managed_scroll_area_persistence
-                .insert(area.id, area.persistence.clone());
-            let desc = area.to_scroll_view_desc();
-            let state_snapshot = {
-                let mut store = self.widget_state.borrow_mut();
-                let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
-                    area.id,
-                    unbound_widgets::ScrollState::new,
-                );
-                if st.clamp_to(&desc) {
-                    clamped_any = true;
-                }
-                if self
-                    .scroll_persistence
-                    .resolve_frame_area(area, &desc, st, now_ms)
-                {
-                    clamped_any = true;
-                }
-                st.clone()
-            };
-            if area.synthesize_scrollbar {
-                let bars = unbound_widgets::synthesize_scrollable_area_scrollbars(
-                    area,
-                    &state_snapshot,
-                    self.ctx.hovered,
-                    self.ctx.pressed,
-                    self.ctx.pointer,
-                );
-                for bar in bars {
-                    bar.push_into(&mut self.collector, area.id);
-                }
-            }
-        }
-        if clamped_any {
-            self.force_rebuild = true;
-            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
-        }
-        if !self.window_content_overlay.is_occluding_background() {
-            let stale_ids: Vec<u64> = self
-                .managed_scroll_area_persistence
-                .keys()
-                .copied()
-                .filter(|id| !active_ids.contains(id))
-                .collect();
-            if !stale_ids.is_empty() {
-                let mut store = self.widget_state.borrow_mut();
-                for stale_id in stale_ids {
-                    let is_ephemeral = matches!(
-                        self.managed_scroll_area_persistence.get(&stale_id),
-                        None | Some(unbound_widgets::ScrollPersistence::Ephemeral)
-                    );
-                    if is_ephemeral {
-                        self.managed_scroll_area_persistence.remove(&stale_id);
-                        if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(stale_id) {
-                            st.end_drag();
-                            let zero = unbound_widgets::ScrollViewDesc::new(Rect::ZERO, Vec2::ZERO);
-                            st.jump_to(&zero, Vec2::ZERO);
-                        }
-                    } else {
-                        if let Some(st) = store.get_mut::<unbound_widgets::ScrollState>(stale_id) {
-                            st.end_drag();
-                        }
-                        // 持久化（Persist）滚动区在切换标签页或暂隐期间保留原偏移，防止帧末回收清空状态。
-                        store.retain_key(stale_id);
-                    }
-                }
-            }
-        }
-        if let Some(session) = self.auto_scroll {
-            let anchor_out = unbound_widgets::build_auto_scroll_anchor_output(
-                session.anchor,
-                session.axes,
-                u16::MAX - 10,
-            );
-            self.collector
-                .push(session.scroll_key ^ 0x4155_544F_5343_524C, anchor_out);
-        }
-        *self.ctx.scroll_areas.borrow_mut() = self.scroll_areas.clone();
-        if !self.context_menu_submenu_paths.is_empty() {
-            let active_owners: FxHashSet<u64> = self
-                .active_context_menus
-                .iter()
-                .map(|m| m.owner_key)
-                .collect();
-            self.context_menu_submenu_paths
-                .retain(|owner, _| active_owners.contains(owner));
-        }
-        self.pending = pending;
     }
 
     /// 在候选节点链中查找当前已进入拖拽态的 `SplitPane` 控件键。
@@ -20940,7 +18410,11 @@ impl<A: Application> AppRuntime<A> {
                     hovered: hovered_node,
                 }))
             }
-            PointerEvent::DragStart { target, position } => {
+            PointerEvent::DragStart {
+                target,
+                position,
+                button,
+            } => {
                 if let Some(dirty) = self.try_drag_active_scrollbar(position) {
                     return dirty;
                 }
@@ -20948,6 +18422,7 @@ impl<A: Application> AppRuntime<A> {
                 self.dispatch(AppEvent::DragStart {
                     node: effective_target,
                     pos: position,
+                    button,
                 })
             }
             PointerEvent::Drag {
@@ -21123,8 +18598,46 @@ impl<A: Application> AppRuntime<A> {
                         TabSubHit::Item { .. } => {}
                     }
                 }
-                if let Some((menu_owner_key, item_path, has_submenu, keep_open)) =
-                    self.resolve_context_menu_item_path(target)
+                if let Some((menu_owner_key, item_id)) =
+                    self.resolve_context_menu_quick_action(target)
+                {
+                    self.suppress_next_double_click = true;
+                    self.context_menu_submenu_paths.remove(&menu_owner_key);
+                    self.context_menu_lazy_dispatched.remove(&menu_owner_key);
+                    let did_close = self.overlays.close(menu_owner_key, &mut self.focus);
+                    if did_close {
+                        self.sync_focus_context();
+                        self.sync_overlay_context();
+                    }
+                    let mut flags = self.dispatch(AppEvent::ContextMenuQuickAction {
+                        menu: menu_owner_key,
+                        item_id,
+                    });
+                    if did_close {
+                        self.force_rebuild = true;
+                        flags = flags.merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT).merge(
+                            self.dispatch(AppEvent::OverlayDismissed {
+                                node: menu_owner_key,
+                            }),
+                        );
+                    }
+                    return flags.merge(self.dispatch_bubbling("Click", target, |ancestor| {
+                        AppEvent::Click {
+                            node: ancestor,
+                            pos: position,
+                            count,
+                        }
+                    }));
+                }
+                if let Some((
+                    menu_owner_key,
+                    session_token,
+                    item_path,
+                    has_submenu,
+                    keep_open,
+                    needs_lazy_load,
+                    item_id,
+                )) = self.resolve_context_menu_item_path(target)
                 {
                     self.suppress_next_double_click = true;
                     if item_path.len() == 1 {
@@ -21139,6 +18652,7 @@ impl<A: Application> AppRuntime<A> {
                         });
                         if let Some(origin) = inspect_origin {
                             self.context_menu_submenu_paths.remove(&menu_owner_key);
+                            self.context_menu_lazy_dispatched.remove(&menu_owner_key);
                             let did_close = self.overlays.close(menu_owner_key, &mut self.focus);
                             if did_close {
                                 self.sync_focus_context();
@@ -21160,7 +18674,16 @@ impl<A: Application> AppRuntime<A> {
                         self.context_menu_submenu_paths
                             .insert(menu_owner_key, item_path);
                         self.force_rebuild = true;
-                        let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                        let mut dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                        if needs_lazy_load {
+                            if let Some(lazy_id) = item_id {
+                                dirty = dirty.merge(self.dispatch_lazy_submenu_opening(
+                                    menu_owner_key,
+                                    session_token,
+                                    lazy_id,
+                                ));
+                            }
+                        }
                         self.mark(dirty);
                         return dirty;
                     }
@@ -21220,6 +18743,15 @@ impl<A: Application> AppRuntime<A> {
                     return DirtyFlags::NONE;
                 }
                 let mut path = self.ancestors_of(target);
+                // 内嵌独立表单/动作控件（Checkbox/Switch/Button/Slider/TextInput/SearchBox/Select/Radio 等）
+                // 默认隔断双击向父卡片/行容器冒泡，保留控件自身双击能力的同时防止误触发底层双击打开。
+                if let Some(control_owner) = self.isolated_double_click_control_owner(target) {
+                    if let Some(pos) = path.iter().position(|&node| node == control_owner) {
+                        path.truncate(pos + 1);
+                    } else {
+                        path.truncate(1);
+                    }
+                }
                 if let Some(stopper) = self
                     .last_click_consumed_target
                     .or(self.last_pointer_down_stopped_node)
@@ -21395,6 +18927,7 @@ impl<A: Application> AppRuntime<A> {
     /// 判断目标节点键是否命中活跃上下文菜单项或菜单面板。
     fn is_context_menu_target(&self, target: u64) -> bool {
         self.resolve_context_menu_item_path(target).is_some()
+            || self.resolve_context_menu_quick_action(target).is_some()
             || self.is_active_context_menu_boundary(target)
     }
 
@@ -21411,20 +18944,38 @@ impl<A: Application> AppRuntime<A> {
     ///
     /// 边界由 [`NodeFlags::PORTAL_ROOT`]、[`NodeFlags::STOP_POINTER_BUBBLE`]、浮层管理器、
     /// 活跃上下文菜单与 `Select` 弹层显式声明；`z_index` 只管绘制深度，不再参与判定。
-    fn is_portal_boundary(&self, key: u64, id: NodeId) -> bool {
+    fn is_overlay_or_portal_root(&self, key: u64, id: NodeId) -> bool {
         if self.overlays.stack().contains(key)
             || self.is_active_context_menu_boundary(key)
             || self.is_active_select_popup_boundary(key)
         {
             return true;
         }
-        self.world.get(id).is_some_and(|data| {
-            data.desc.has(NodeFlags::PORTAL_ROOT) || data.desc.has(NodeFlags::STOP_POINTER_BUBBLE)
-        })
+        self.world
+            .get(id)
+            .is_some_and(|data| data.desc.has(NodeFlags::PORTAL_ROOT))
     }
 
-    /// 按节点键查询其是否构成指针/浮层冒泡边界。
-    fn is_key_bubble_boundary(&self, key: u64) -> bool {
+    /// 指针通道冒泡边界（浮层/Portal 根或 `STOP_POINTER_BUBBLE`）。
+    fn is_portal_boundary(&self, key: u64, id: NodeId) -> bool {
+        self.is_overlay_or_portal_root(key, id)
+            || self
+                .world
+                .get(id)
+                .is_some_and(|data| data.desc.has(NodeFlags::STOP_POINTER_BUBBLE))
+    }
+
+    /// 滚轮通道冒泡边界（浮层/Portal 根或 `STOP_WHEEL_BUBBLE`；不因 `STOP_POINTER_BUBBLE` 阻断父级 `ScrollView`）。
+    fn is_wheel_boundary(&self, key: u64, id: NodeId) -> bool {
+        self.is_overlay_or_portal_root(key, id)
+            || self
+                .world
+                .get(id)
+                .is_some_and(|data| data.desc.has(NodeFlags::STOP_WHEEL_BUBBLE))
+    }
+
+    /// 按节点键查询其是否构成滚轮/浮层冒泡边界。
+    fn is_key_wheel_bubble_boundary(&self, key: u64) -> bool {
         if self.overlays.stack().contains(key)
             || self.is_active_context_menu_boundary(key)
             || self.is_active_select_popup_boundary(key)
@@ -21436,14 +18987,43 @@ impl<A: Application> AppRuntime<A> {
             .get(&key)
             .copied()
             .or_else(|| self.world.find_key(key));
-        id.is_some_and(|nid| self.is_portal_boundary(key, nid))
+        id.is_some_and(|nid| self.is_wheel_boundary(key, nid))
     }
 
-    /// 沿 `UiWorld` 逻辑父链由内向外收集 `[target, owner?, parent, ...]`，遇到浮层或指针冒泡边界即截断。
+    /// 判定目标节点是否属于默认隔断双击向父容器冒泡的独立表单/动作控件，返回其归属控件键。
+    fn isolated_double_click_control_owner(&self, key: u64) -> Option<u64> {
+        let owner = self.resolve_mounted_widget_key(key)?;
+        let (_, widget) = self.mounted_widgets.get(&owner)?;
+        let any = widget.as_any();
+        let isolated = any.is::<unbound_widgets::CheckboxDesc>()
+            || any.is::<unbound_widgets::SwitchDesc>()
+            || any.is::<unbound_widgets::ButtonDesc>()
+            || any.is::<unbound_widgets::ToggleButtonDesc>()
+            || any.is::<unbound_widgets::IconButtonDesc>()
+            || any.is::<unbound_widgets::SliderDesc>()
+            || any.is::<unbound_widgets::TextInputDesc>()
+            || any.is::<unbound_widgets::SearchBoxDesc>()
+            || any.is::<unbound_widgets::SelectDesc>()
+            || any.is::<unbound_widgets::RadioDesc>()
+            || any.is::<unbound_widgets::RadioGroupDesc>();
+        isolated.then_some(owner)
+    }
+
+    /// 沿 `UiWorld` 逻辑父链由内向外收集 `[target, owner?, parent, ...]`，遇到指针冒泡边界即截断。
     ///
     /// 多部件控件的 `sub_hits` 使用 `node ^ (1 << 63)` 一类合成键，本身不在世界树中；
     /// 先借助命中归属表把它接到所属控件节点，否则这类子部件永远收不到冒泡。
     fn ancestors_of(&self, start_key: u64) -> Vec<u64> {
+        self.ancestors_with_boundary(start_key, false)
+    }
+
+    /// 沿 `UiWorld` 逻辑父链由内向外收集滚轮路由祖先链，遇到 `PORTAL_ROOT` / 活跃浮层 / `STOP_WHEEL_BUBBLE` 即截断，
+    /// 允许穿透仅标记 `STOP_POINTER_BUBBLE` 的列表项到达同层内的祖先 `ScrollView` / `VirtualList`。
+    fn ancestors_for_wheel(&self, start_key: u64) -> Vec<u64> {
+        self.ancestors_with_boundary(start_key, true)
+    }
+
+    fn ancestors_with_boundary(&self, start_key: u64, wheel_channel: bool) -> Vec<u64> {
         let mut path = vec![start_key];
         let owner_key = self.hit_owners.get(&start_key).copied();
         let Some(mut curr_id) = self
@@ -21459,8 +19039,15 @@ impl<A: Application> AppRuntime<A> {
         if let Some(owner) = owner_key.filter(|k| *k != start_key && !path.contains(k)) {
             path.push(owner);
         }
-        if self.is_portal_boundary(start_key, curr_id)
-            || owner_key.is_some_and(|owner| self.is_portal_boundary(owner, curr_id))
+        let is_boundary = |k: u64, id: NodeId| {
+            if wheel_channel {
+                self.is_wheel_boundary(k, id)
+            } else {
+                self.is_portal_boundary(k, id)
+            }
+        };
+        if is_boundary(start_key, curr_id)
+            || owner_key.is_some_and(|owner| is_boundary(owner, curr_id))
         {
             return path;
         }
@@ -21483,7 +19070,7 @@ impl<A: Application> AppRuntime<A> {
             let parent_key = parent_data.desc.key;
             if parent_key != 0 && seen.insert(parent_key) {
                 path.push(parent_key);
-                if self.is_portal_boundary(parent_key, parent_id) {
+                if is_boundary(parent_key, parent_id) {
                     break;
                 }
             }
@@ -21698,16 +19285,54 @@ impl<A: Application> AppRuntime<A> {
         closed
     }
 
-    /// 将命中的子热区键反解为所属上下文菜单的用户键、完整项路径、是否携带子菜单及是否保活。
-    fn resolve_context_menu_item_path(&self, target: u64) -> Option<(u64, Vec<usize>, bool, bool)> {
+    /// 将命中的顶部快捷操作按钮热区反解为所属上下文菜单的用户键与语义标识。
+    fn resolve_context_menu_quick_action(
+        &self,
+        target: u64,
+    ) -> Option<(u64, unbound_widgets::MenuItemId)> {
+        for menu in self.active_context_menus.iter().rev() {
+            for (idx, (enabled, id)) in menu.quick_actions.iter().enumerate() {
+                if *enabled
+                    && target == unbound_widgets::menu_quick_action_node(menu.root_panel_key, idx)
+                {
+                    return Some((menu.owner_key, id.clone()));
+                }
+            }
+        }
+        None
+    }
+
+    /// 将命中的子热区键反解为所属上下文菜单的用户键、会话令牌、完整项路径、子菜单标记、保活标记、懒加载标记及语义标识。
+    #[expect(clippy::type_complexity)]
+    fn resolve_context_menu_item_path(
+        &self,
+        target: u64,
+    ) -> Option<(
+        u64,
+        unbound_widgets::SessionToken,
+        Vec<usize>,
+        bool,
+        bool,
+        bool,
+        Option<unbound_widgets::MenuItemId>,
+    )> {
         for menu in self.active_context_menus.iter().rev() {
             for level in menu.levels.iter().rev() {
-                for (idx, &(selectable, has_submenu, keep_open)) in level.items.iter().enumerate() {
-                    if selectable && target == unbound_widgets::menu_item_node(level.panel_key, idx)
+                for (idx, meta) in level.items.iter().enumerate() {
+                    if meta.selectable
+                        && target == unbound_widgets::menu_item_node(level.panel_key, idx)
                     {
                         let mut full_path = level.path.clone();
                         full_path.push(idx);
-                        return Some((menu.owner_key, full_path, has_submenu, keep_open));
+                        return Some((
+                            menu.owner_key,
+                            menu.session_token,
+                            full_path,
+                            meta.has_submenu,
+                            meta.keep_open,
+                            meta.needs_lazy_load,
+                            meta.id.clone(),
+                        ));
                     }
                 }
             }
@@ -21715,14 +19340,51 @@ impl<A: Application> AppRuntime<A> {
         None
     }
 
+    /// 对指定会话内的懒加载子菜单项执行去重派发 [`AppEvent::ContextMenuSubmenuOpening`]。
+    fn dispatch_lazy_submenu_opening(
+        &mut self,
+        owner_key: u64,
+        session: unbound_widgets::SessionToken,
+        item_id: unbound_widgets::MenuItemId,
+    ) -> DirtyFlags {
+        let entry = self
+            .context_menu_lazy_dispatched
+            .entry(owner_key)
+            .or_insert_with(|| (session, FxHashSet::default()));
+        if entry.0 != session {
+            entry.0 = session;
+            entry.1.clear();
+        }
+        if !entry.1.insert(item_id.clone()) {
+            return DirtyFlags::NONE;
+        }
+        self.dispatch(AppEvent::ContextMenuSubmenuOpening { session, item_id })
+    }
+
     /// 悬停上下文菜单项时同步级联子菜单展开路径：
-    /// 悬停带子菜单的项自动展开对应子菜单；悬停同级无子菜单项自动收起旧子菜单。
+    /// 悬停带子菜单的项自动展开对应子菜单（懒加载项自动派发去重展开事件）；悬停同级无子菜单项或快捷栏自动收起旧子菜单。
     fn update_context_menu_hover(&mut self, hovered: Option<u64>) -> DirtyFlags {
         let Some(target) = hovered else {
             return DirtyFlags::NONE;
         };
-        let Some((owner_key, full_path, has_submenu, _keep_open)) =
-            self.resolve_context_menu_item_path(target)
+        if let Some((owner_key, _)) = self.resolve_context_menu_quick_action(target) {
+            if self.context_menu_submenu_paths.remove(&owner_key).is_some() {
+                self.force_rebuild = true;
+                let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                self.mark(dirty);
+                return dirty;
+            }
+            return DirtyFlags::NONE;
+        }
+        let Some((
+            owner_key,
+            session_token,
+            full_path,
+            has_submenu,
+            _keep_open,
+            needs_lazy_load,
+            item_id,
+        )) = self.resolve_context_menu_item_path(target)
         else {
             return DirtyFlags::NONE;
         };
@@ -21737,17 +19399,29 @@ impl<A: Application> AppRuntime<A> {
             Some(prev) => prev != &next_path,
             None => !next_path.is_empty(),
         };
-        if !changed {
-            return DirtyFlags::NONE;
+        let mut dirty = DirtyFlags::NONE;
+        if changed {
+            if next_path.is_empty() {
+                self.context_menu_submenu_paths.remove(&owner_key);
+            } else {
+                self.context_menu_submenu_paths.insert(owner_key, next_path);
+            }
+            self.force_rebuild = true;
+            dirty = dirty.merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT);
         }
-        if next_path.is_empty() {
-            self.context_menu_submenu_paths.remove(&owner_key);
-        } else {
-            self.context_menu_submenu_paths.insert(owner_key, next_path);
+        if needs_lazy_load {
+            if let Some(lazy_id) = item_id {
+                let lazy_dirty =
+                    self.dispatch_lazy_submenu_opening(owner_key, session_token, lazy_id);
+                if lazy_dirty != DirtyFlags::NONE {
+                    self.force_rebuild = true;
+                    dirty = dirty.merge(lazy_dirty);
+                }
+            }
         }
-        self.force_rebuild = true;
-        let dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
-        self.mark(dirty);
+        if dirty != DirtyFlags::NONE {
+            self.mark(dirty);
+        }
         dirty
     }
 
@@ -21768,8 +19442,9 @@ impl<A: Application> AppRuntime<A> {
                 st.close();
             }
             self.sync_form_binding(select_key);
-            self.dismissed_select_popups
-                .insert(select_popup_key(select_key));
+            let popup_key = select_popup_key(select_key);
+            self.dismissed_select_popups.insert(popup_key);
+            self.overlays.unregister_hub_overlay(popup_key);
             self.active_select_popups
                 .retain(|p| p.select_key != select_key);
             self.sync_overlay_context();
@@ -21889,11 +19564,15 @@ impl<A: Application> AppRuntime<A> {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
                         let skip_non_left_widget = *button != PointerButton::Left
                             && (widget.as_any().is::<unbound_widgets::TabsDesc>()
-                                || widget.as_any().is::<unbound_widgets::ThemeModeToggleDesc>());
+                                || widget.as_any().is::<unbound_widgets::ThemeModeToggleDesc>()
+                                || widget.as_any().is::<unbound_widgets::TextInputDesc>()
+                                || widget.as_any().is::<unbound_widgets::AddressBarDesc>()
+                                || widget.as_any().is::<unbound_widgets::CodeEditorDesc>());
                         if !skip_non_left_widget {
                             let w_evt = unbound_widgets::WidgetInputEvent::PointerDown {
                                 pos: *pos,
                                 click_count: *click_count,
+                                shift: self.current_modifiers.shift,
                             };
                             let mut store = self.widget_state.borrow_mut();
                             let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
@@ -21918,7 +19597,7 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
-            AppEvent::DragStart { node, pos } => {
+            AppEvent::DragStart { node, pos, .. } => {
                 let is_split_dragging = self
                     .widget_state
                     .borrow()
@@ -21938,7 +19617,9 @@ impl<A: Application> AppRuntime<A> {
                     }
                 } else if let Some(owner_key) = self.resolve_mounted_widget_key(*node) {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
-                        if widget.as_any().is::<SliderDesc>() {
+                        if widget.as_any().is::<SliderDesc>()
+                            || widget.as_any().is::<unbound_widgets::CodeEditorDesc>()
+                        {
                             let w_evt =
                                 unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
                             let mut store = self.widget_state.borrow_mut();
@@ -22055,13 +19736,16 @@ impl<A: Application> AppRuntime<A> {
                 pressed: true,
                 modifiers,
             } => {
+                // 兼容直接调用 `runtime.dispatch(AppEvent::Key(Escape))` 的路径：
+                // 正常键盘入口已由 `OverlayManager::handle_escape` 统一退栈并短路。
                 if *key == AppKey::Escape && !self.active_select_popups.is_empty() {
                     let mut store = self.widget_state.borrow_mut();
                     for popup in &self.active_select_popups {
                         let st = store.entry::<unbound_widgets::SelectState>(popup.select_key);
                         st.close();
-                        self.dismissed_select_popups
-                            .insert(select_popup_key(popup.select_key));
+                        let popup_key = select_popup_key(popup.select_key);
+                        self.dismissed_select_popups.insert(popup_key);
+                        self.overlays.unregister_hub_overlay(popup_key);
                     }
                     drop(store);
                     self.active_select_popups.clear();
@@ -22075,18 +19759,108 @@ impl<A: Application> AppRuntime<A> {
                     && self.ctx.focused == Some(target_key)
                 {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&target_key).cloned() {
-                        let chord = key.chord(*modifiers);
-                        let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
-                        let mut store = self.widget_state.borrow_mut();
-                        let changed = widget.reduce_erased(target_key, rect, &w_evt, &mut store);
-                        drop(store);
-                        if changed {
-                            if self.sync_form_binding(target_key) {
-                                widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                            } else {
-                                widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                        let mut clipboard_handled = false;
+                        if let Some(ed_desc) = widget
+                            .as_any()
+                            .downcast_ref::<unbound_widgets::CodeEditorDesc>()
+                        {
+                            let is_copy = *key == AppKey::Copy
+                                || (matches!(*key, AppKey::Character('c' | 'C'))
+                                    && modifiers.ctrl
+                                    && !modifiers.alt
+                                    && !modifiers.meta);
+                            let is_cut = *key == AppKey::Cut
+                                || (matches!(*key, AppKey::Character('x' | 'X'))
+                                    && modifiers.ctrl
+                                    && !modifiers.alt
+                                    && !modifiers.meta);
+                            let is_paste = *key == AppKey::Paste
+                                || (matches!(*key, AppKey::Character('v' | 'V'))
+                                    && modifiers.ctrl
+                                    && !modifiers.alt
+                                    && !modifiers.meta);
+                            if is_copy {
+                                let copied = self
+                                    .widget_state
+                                    .borrow()
+                                    .get::<unbound_widgets::CodeEditorState>(target_key)
+                                    .and_then(unbound_widgets::CodeEditorState::selected_text);
+                                if let Some(text) = copied {
+                                    self.ctx.clipboard_set(&text);
+                                }
+                                widget_consumed = true;
+                                clipboard_handled = true;
+                            } else if is_cut {
+                                let cut_text = if ed_desc.read_only {
+                                    None
+                                } else {
+                                    let mut store = self.widget_state.borrow_mut();
+                                    if let Some(ed_state) = store
+                                        .get_mut::<unbound_widgets::CodeEditorState>(target_key)
+                                    {
+                                        let out = ed_state.cut_selected_text();
+                                        if out.is_some() {
+                                            ed_state.ensure_cursor_visible(rect);
+                                        }
+                                        out
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some(text) = cut_text {
+                                    self.ctx.clipboard_set(&text);
+                                    if self.sync_form_binding(target_key) {
+                                        widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                    } else {
+                                        widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                    }
+                                }
+                                widget_consumed = true;
+                                clipboard_handled = true;
+                            } else if is_paste {
+                                if !ed_desc.read_only
+                                    && let Some(clip) = self.ctx.clipboard_get()
+                                    && !clip.is_empty()
+                                {
+                                    let normalized = clip.replace("\r\n", "\n").replace('\r', "\n");
+                                    let mut store = self.widget_state.borrow_mut();
+                                    let pasted = store
+                                        .get_mut::<unbound_widgets::CodeEditorState>(target_key)
+                                        .is_some_and(|ed_state| {
+                                            let ok = ed_state.insert_text(&normalized);
+                                            if ok {
+                                                ed_state.ensure_cursor_visible(rect);
+                                            }
+                                            ok
+                                        });
+                                    drop(store);
+                                    if pasted {
+                                        if self.sync_form_binding(target_key) {
+                                            widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                        } else {
+                                            widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                        }
+                                    }
+                                }
+                                widget_consumed = true;
+                                clipboard_handled = true;
                             }
-                            widget_consumed = true;
+                        }
+                        if !clipboard_handled {
+                            let chord = key.chord(*modifiers);
+                            let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
+                            let mut store = self.widget_state.borrow_mut();
+                            let changed =
+                                widget.reduce_erased(target_key, rect, &w_evt, &mut store);
+                            drop(store);
+                            if changed {
+                                if self.sync_form_binding(target_key) {
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                } else {
+                                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                }
+                                widget_consumed = true;
+                            }
                         }
                     }
                 }
@@ -22133,6 +19907,15 @@ impl<A: Application> AppRuntime<A> {
         }
 
         self.ctx.widget_consumed = widget_consumed;
+        let escape_absorbed = widget_consumed
+            && matches!(
+                event,
+                AppEvent::Key {
+                    key: AppKey::Escape,
+                    pressed: true,
+                    ..
+                }
+            );
         let mut outcome = if ime_absorbed {
             // 遵循 ADR-0011：已被控件消费的 `AppEvent::Ime` 不再转发给应用层，
             // 但未绑定 `form_bindings` 的 IME 提交需以 `AppEvent::Text`（且 `is_widget_consumed() == true`）
@@ -22143,6 +19926,10 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 EventOutcome::new(widget_dirty)
             }
+        } else if escape_absorbed {
+            // 已被内部控件或运行时托管弹层消费的 `Escape` 立即吸收，
+            // 防止同一按键继续透传给 `app.reduce` 造成外层模态弹窗双关。
+            EventOutcome::stopping(widget_dirty)
         } else {
             self.app.reduce(&mut self.state, event, &mut self.ctx)
         };
@@ -22155,10 +19942,18 @@ impl<A: Application> AppRuntime<A> {
             self.backdrop_intent = AppearanceIntent::Material(backdrop);
         }
         if let Some((key, cause)) = self.ctx.request_focus.take() {
-            self.focus.focus(key, cause);
+            if self.focus.order().contains(&key) && self.focus.is_trapped(key) {
+                let _ = self.focus.focus(key, cause);
+                self.pending_focus_request = None;
+            } else {
+                // 目标节点尚未进入当前帧焦点顺序（例如刚切出的弹窗或延迟挂载控件），
+                // 暂存请求并在下一帧布局更新 `focus.set_order` 后补发。
+                self.pending_focus_request = Some((key, cause));
+            }
         }
         if core::mem::take(&mut self.ctx.request_blur) {
             self.focus.blur();
+            self.pending_focus_request = None;
         }
         self.sync_edge_autoscroll_request();
         self.sync_marquee_drag_request();
@@ -22440,10 +20235,15 @@ impl<A: Application> AppRuntime<A> {
                 } else {
                     editable.insert(widget_key);
                 }
+            } else if let Some(desc) = any.downcast_ref::<unbound_widgets::CodeEditorDesc>() {
+                if desc.read_only {
+                    readonly.insert(widget_key);
+                } else {
+                    editable.insert(widget_key);
+                }
             } else if any.is::<unbound_widgets::TextAreaDesc>()
                 || any.is::<unbound_widgets::AutoCompleteDesc>()
                 || any.is::<unbound_widgets::ComboboxDesc>()
-                || any.is::<unbound_widgets::CodeEditorDesc>()
             {
                 editable.insert(widget_key);
             }
@@ -22566,6 +20366,42 @@ fn resolve_menu_item_icons(
             resolve_menu_item_icons(asset_hub, sub);
         }
     }
+}
+
+/// 解析顶部横向快捷操作按钮列表中的外部资产图标引用。
+fn resolve_quick_action_icons(
+    asset_hub: &crate::assets::AssetHub,
+    actions: &mut [unbound_widgets::MenuQuickAction],
+) {
+    for action in actions {
+        action.icon = resolve_widget_icon(asset_hub, core::mem::take(&mut action.icon));
+    }
+}
+
+/// 为上下文菜单顶部横向快捷操作栏推导各按钮指针交互阶段。
+fn context_menu_quick_action_phases(
+    desc: &unbound_widgets::MenuDesc,
+    panel_key: u64,
+    disabled: bool,
+    hovered: Option<u64>,
+    pressed: Option<u64>,
+) -> Vec<unbound_widgets::PointerPhase> {
+    desc.quick_actions
+        .iter()
+        .enumerate()
+        .map(|(idx, action)| {
+            let qa_key = unbound_widgets::menu_quick_action_node(panel_key, idx);
+            if disabled || !action.enabled {
+                unbound_widgets::PointerPhase::Idle
+            } else if pressed == Some(qa_key) {
+                unbound_widgets::PointerPhase::Pressed
+            } else if hovered == Some(qa_key) {
+                unbound_widgets::PointerPhase::Hovered
+            } else {
+                unbound_widgets::PointerPhase::Idle
+            }
+        })
+        .collect()
 }
 
 /// 为单层上下文菜单或级联子菜单面板推导各行指针交互阶段。
@@ -28234,6 +26070,94 @@ mod tests {
             rt.app().cancelled_targets,
             vec![Some(BG_KEY), Some(BG_KEY), Some(BG_KEY), Some(ALT_KEY)]
         );
+
+        // 5. 边界场景：window_focused 此前已为 false，但仍存在活跃指针拖拽时，
+        // 再次调用 set_window_focused(false) 必须执行 cancel_pointer() 清理。
+        let _ = rt.pointer_up(Vec2::new(110.0, 110.0), PointerButton::Left);
+        let _ = rt.set_window_focused(false);
+        let _ = rt.pointer_down(Vec2::new(40.0, 40.0), PointerButton::Left);
+        let _ = rt.pointer_move(Vec2::new(90.0, 90.0));
+        assert!(rt.router.pointer().is_dragging());
+        let _ = rt.set_window_focused(false);
+        assert!(!rt.router.pointer().is_dragging());
+        assert_eq!(rt.router.pointer().capture(), None);
+        assert_eq!(
+            rt.app().cancelled_targets,
+            vec![
+                Some(BG_KEY),
+                Some(BG_KEY),
+                Some(BG_KEY),
+                Some(ALT_KEY),
+                None,
+                Some(BG_KEY),
+            ]
+        );
+    }
+
+    #[test]
+    fn app_event_drag_start_preserves_initiating_pointer_button() {
+        const TARGET_KEY: u64 = 0x5240_9241;
+
+        #[derive(Default)]
+        struct DragButtonApp {
+            drag_start_buttons: Vec<PointerButton>,
+        }
+
+        impl Application for DragButtonApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn view(&mut self, _state: &(), view: &mut ViewBuilder<'_>) {
+                view.container(
+                    TARGET_KEY,
+                    RawNodeDesc::container()
+                        .absolute()
+                        .bounds(0.0, 0.0, 300.0, 200.0)
+                        .flags(NodeFlags::INTERACTIVE),
+                    |_| {},
+                );
+            }
+
+            fn reduce(
+                &mut self,
+                _state: &mut (),
+                event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::DragStart {
+                    node: TARGET_KEY,
+                    button,
+                    ..
+                } = event
+                {
+                    self.drag_start_buttons.push(button);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+
+        let mut rt = AppRuntime::new(DragButtonApp::default(), Vec2::new(300.0, 200.0));
+        let _ = rt.frame(0.0);
+
+        for button in [
+            PointerButton::Left,
+            PointerButton::Right,
+            PointerButton::Middle,
+        ] {
+            let _ = rt.pointer_down(Vec2::new(40.0, 40.0), button);
+            let _ = rt.pointer_move(Vec2::new(80.0, 40.0));
+            let _ = rt.pointer_up(Vec2::new(80.0, 40.0), button);
+        }
+
+        assert_eq!(
+            rt.app().drag_start_buttons,
+            vec![
+                PointerButton::Left,
+                PointerButton::Right,
+                PointerButton::Middle,
+            ]
+        );
     }
 
     #[test]
@@ -29580,7 +27504,8 @@ mod tests {
                                 .absolute()
                                 .bounds(40.0, 40.0, 200.0, 60.0)
                                 .fill_rgba([40, 40, 44, 255])
-                                .stop_pointer_bubble(),
+                                .stop_pointer_bubble()
+                                .stop_wheel_bubble(),
                             |bar| {
                                 bar.container(
                                     TOOL_BTN_KEY,
@@ -30245,5 +28170,380 @@ mod tests {
             (after - before).abs() < 1.0,
             "declarative scroll_view_with_persistence must retain offset across tab switch: before={before}, after={after}"
         );
+    }
+
+    #[test]
+    fn view_error_boundary_rolls_back_clip_scope_and_preserves_siblings() {
+        struct BoundaryApp {
+            last_ok: bool,
+            last_summary: String,
+        }
+        impl Application for BoundaryApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut captured = String::new();
+                let ok = ui.with_error_boundary(
+                    0xEB01_0001,
+                    |inner| {
+                        inner.container(
+                            0xEB01_0002,
+                            RawNodeDesc::container()
+                                .size(100.0, 100.0)
+                                .radius(8.0)
+                                .flags(NodeFlags::CLIP),
+                            |clipped| {
+                                clipped.container(
+                                    0xEB01_0003,
+                                    RawNodeDesc::container()
+                                        .size(50.0, 50.0)
+                                        .fill(u32::from(unbound_theme::Token::ACCENT.raw())),
+                                    |_| {
+                                        panic!("boom inside nested clip");
+                                    },
+                                );
+                            },
+                        );
+                    },
+                    |summary, fallback_ui| {
+                        captured = summary.to_owned();
+                        fallback_ui.container(
+                            0xEB01_0004,
+                            RawNodeDesc::container()
+                                .size(180.0, 60.0)
+                                .fill(u32::from(unbound_theme::Token::SURFACE_RAISED.raw())),
+                            |_| {},
+                        );
+                    },
+                );
+                self.last_ok = ok;
+                self.last_summary = captured;
+
+                // 兄弟容器不得被已回滚的裁剪栈或半成品父游标污染。
+                ui.container(
+                    0xEB01_0005,
+                    RawNodeDesc::container()
+                        .size(260.0, 90.0)
+                        .fill(u32::from(unbound_theme::Token::PRIMARY.raw())),
+                    |_| {},
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            BoundaryApp {
+                last_ok: true,
+                last_summary: String::new(),
+            },
+            Vec2::new(640.0, 480.0),
+        );
+        let _ = rt.frame(0.0);
+        assert!(!rt.app().last_ok);
+        assert_eq!(rt.app().last_summary, "boom inside nested clip");
+
+        let prims = &rt.scene().primitives;
+        assert!(
+            !prims
+                .iter()
+                .any(|p| p.prim_type() == PrimType::RoundedRect && (p.size[0] - 50.0).abs() < 1e-2),
+            "rolled-back child primitive must not leak into scene"
+        );
+        let fallback_prim = prims
+            .iter()
+            .find(|p| p.prim_type() == PrimType::RoundedRect && (p.size[0] - 180.0).abs() < 1e-2)
+            .expect("fallback primitive must be rendered");
+        assert_eq!(fallback_prim.clip_idx, CLIP_NONE);
+
+        let sibling_prim = prims
+            .iter()
+            .find(|p| p.prim_type() == PrimType::RoundedRect && (p.size[0] - 260.0).abs() < 1e-2)
+            .expect("sibling primitive must be rendered intact");
+        assert_eq!(sibling_prim.clip_idx, CLIP_NONE);
+    }
+
+    #[test]
+    fn view_error_boundary_passes_through_without_panic() {
+        struct HealthyBoundaryApp {
+            last_ok: bool,
+            fallback_called: bool,
+        }
+        impl Application for HealthyBoundaryApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let mut fallback_ran = false;
+                let ok = ui.with_error_boundary(
+                    0xEB02_0001,
+                    |inner| {
+                        inner.container(
+                            0xEB02_0002,
+                            RawNodeDesc::container()
+                                .size(210.0, 75.0)
+                                .fill(u32::from(unbound_theme::Token::PRIMARY.raw())),
+                            |_| {},
+                        );
+                    },
+                    |_, _| {
+                        fallback_ran = true;
+                    },
+                );
+                self.last_ok = ok;
+                self.fallback_called = fallback_ran;
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            HealthyBoundaryApp {
+                last_ok: false,
+                fallback_called: true,
+            },
+            Vec2::new(640.0, 480.0),
+        );
+        let _ = rt.frame(0.0);
+        assert!(rt.app().last_ok);
+        assert!(!rt.app().fallback_called);
+        assert!(rt.scene().primitives.iter().any(|p| {
+            p.prim_type() == PrimType::RoundedRect && (p.size[0] - 210.0).abs() < 1e-2
+        }));
+    }
+
+    #[test]
+    fn clear_deferred_gpu_queues_drops_staged_atlas_external_bc7_and_tile_ops() {
+        struct TextAndIconApp;
+        impl Application for TextAndIconApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.text_primary(0x7001, "Deferred Queue Test", 16.0, 400);
+                ui.shell_icon(
+                    0x7002,
+                    unbound_widgets::ShellIconDesc::new(unbound_icons::FluentIcon::Folder)
+                        .size(20.0),
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(TextAndIconApp, Vec2::new(400.0, 200.0));
+        let _ext = rt
+            .asset_hub_mut()
+            .upload_external_rgba8(2, 2, true, vec![0xAAu8; 16]);
+        rt.asset_hub_mut().set_tile_atlas_gpu_backed(true);
+        let cell_bytes = rt.asset_hub().tile_atlas().layout().cell_byte_len();
+        let _tile = rt
+            .asset_hub_mut()
+            .tile_atlas_mut()
+            .upload_tile(vec![0x55u8; cell_bytes])
+            .expect("upload tile into asset hub");
+
+        // 通过无 GPU 消费方的逻辑帧推进，将 atlas / external / tile ops 暂存至 deferred 队列。
+        let _ = rt.step_logic_frame(0.0);
+        rt.deferred_bc7_ops.push(Bc7GpuOp::DestroyAtlasPage {
+            page_id: unbound_asset::AtlasPageId(0),
+        });
+
+        assert!(
+            !rt.deferred_atlas_uploads.is_empty(),
+            "expected staged atlas uploads before clear"
+        );
+        assert!(
+            !rt.deferred_external_texture_ops.is_empty(),
+            "expected staged external texture ops before clear"
+        );
+        assert!(
+            !rt.deferred_bc7_ops.is_empty(),
+            "expected staged bc7 ops before clear"
+        );
+        assert!(
+            !rt.deferred_tile_atlas_ops.is_empty(),
+            "expected staged tile atlas ops before clear"
+        );
+
+        rt.clear_deferred_gpu_queues();
+        assert!(rt.deferred_atlas_uploads.is_empty());
+        assert!(rt.deferred_external_texture_ops.is_empty());
+        assert!(rt.deferred_bc7_ops.is_empty());
+        assert!(rt.deferred_tile_atlas_ops.is_empty());
+
+        // 重复调用保持幂等，且后续渲染帧不得再吐出旧设备残留队列项。
+        rt.clear_deferred_gpu_queues();
+        let report = rt.frame(0.0);
+        assert!(report.atlas_uploads.is_empty());
+        assert!(report.external_texture_ops.is_empty());
+        assert!(report.bc7_ops.is_empty());
+        assert!(report.tile_atlas_ops.is_empty());
+    }
+
+    #[test]
+    fn full_rebuild_and_clear_icon_atlas_regenerates_glyph_and_icon_uploads() {
+        struct RecoverySceneApp;
+        impl Application for RecoverySceneApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.text_primary(0x7101, "GPU DeviceLost Recovery", 16.0, 400);
+                ui.shell_icon(
+                    0x7102,
+                    unbound_widgets::ShellIconDesc::new(unbound_icons::FluentIcon::Folder)
+                        .size(20.0),
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(RecoverySceneApp, Vec2::new(480.0, 240.0));
+
+        // 首帧应同时光栅化字形与图标并产出非空图集上传。
+        let first = rt.frame(0.0);
+        assert!(
+            !first.atlas_uploads.is_empty(),
+            "initial frame must produce glyph/icon atlas uploads"
+        );
+        let first_glyphs = rt.glyph_cache.resident_glyphs();
+        let first_icon_stats = rt.icon_atlas_stats();
+        let first_icon_entries = first_icon_stats.r8_entries + first_icon_stats.rgba8_entries;
+        assert!(
+            first_glyphs > 0,
+            "expected resident glyphs after first frame"
+        );
+        assert!(
+            first_icon_entries > 0,
+            "expected resident icons after first frame"
+        );
+        assert!(first_icon_stats.rasterizations > 0);
+
+        // 稳态重绘命中 CPU 缓存，不再产出新的图集上传。
+        rt.invalidate();
+        let steady = rt.frame(0.0);
+        assert!(
+            steady.atlas_uploads.is_empty(),
+            "steady frame should hit CPU glyph/icon caches without re-uploading"
+        );
+        assert_eq!(
+            rt.icon_atlas_stats().rasterizations,
+            first_icon_stats.rasterizations
+        );
+
+        // 模拟设备丢失恢复：清空图标图集并请求全量重建（同步清空字形缓存）。
+        rt.clear_icon_atlas();
+        rt.request_full_rebuild();
+        assert_eq!(rt.glyph_cache.resident_glyphs(), 0);
+        assert_eq!(rt.icon_atlas_stats().r8_entries, 0);
+        assert_eq!(rt.icon_atlas_stats().rgba8_entries, 0);
+        assert!(rt.needs_full_rebuild());
+
+        // 恢复后首帧必须重新光栅化并完整产出全部字形与图标上传。
+        let recovered = rt.frame(0.0);
+        assert!(
+            !recovered.atlas_uploads.is_empty(),
+            "frame after full rebuild + clear_icon_atlas must regenerate atlas uploads"
+        );
+        assert_eq!(recovered.atlas_uploads.len(), first.atlas_uploads.len());
+        assert_eq!(rt.glyph_cache.resident_glyphs(), first_glyphs);
+        let recovered_icon_stats = rt.icon_atlas_stats();
+        assert_eq!(
+            recovered_icon_stats.r8_entries + recovered_icon_stats.rgba8_entries,
+            first_icon_entries
+        );
+        assert!(
+            recovered_icon_stats.rasterizations > first_icon_stats.rasterizations,
+            "icon atlas must re-rasterize icons after clear_icon_atlas"
+        );
+
+        // 恢复完成后再次稳态重绘不再重复上传。
+        rt.invalidate();
+        let after_recovery = rt.frame(0.0);
+        assert!(after_recovery.atlas_uploads.is_empty());
+    }
+
+    #[test]
+    fn deferred_request_focus_in_reduce_applies_after_next_layout_frame() {
+        const TRIGGER_KEY: u64 = 0x7201_0001;
+        const DEFERRED_TARGET_KEY: u64 = 0x7201_0002;
+
+        struct DeferredFocusApp;
+        impl Application for DeferredFocusApp {
+            type State = bool;
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+                false
+            }
+            fn reduce(
+                &mut self,
+                mounted: &mut Self::State,
+                event: AppEvent,
+                ctx: &mut AppContext,
+            ) -> EventOutcome {
+                if matches!(
+                    event,
+                    AppEvent::Key {
+                        key: AppKey::Enter,
+                        pressed: true,
+                        ..
+                    }
+                ) {
+                    *mounted = true;
+                    ctx.request_focus = Some((DEFERRED_TARGET_KEY, FocusCause::Programmatic));
+                    return EventOutcome::new(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, mounted: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.button(
+                    TRIGGER_KEY,
+                    ButtonDesc::new(Rect::new(20.0, 20.0, 120.0, 36.0), "Open"),
+                );
+                if *mounted {
+                    ui.button(
+                        DEFERRED_TARGET_KEY,
+                        ButtonDesc::new(Rect::new(20.0, 72.0, 140.0, 36.0), "Target"),
+                    );
+                }
+            }
+        }
+
+        let mut rt = AppRuntime::new(DeferredFocusApp, Vec2::new(400.0, 240.0));
+        let _ = rt.frame(0.0);
+        assert_eq!(rt.context().focused, None);
+
+        // 事件归约期间目标节点尚未挂载，焦点请求暂存而不被丢弃。
+        let _ = rt.key(AppKey::Enter, true, Modifiers::default());
+        assert!(rt.pending_focus_request.is_some());
+        assert_eq!(rt.context().focused, None);
+
+        // 下一帧布局渲染挂载目标节点后，延迟聚焦请求自动生效并同步到 `ctx.focused`。
+        let _ = rt.frame(1.0 / 60.0);
+        assert!(rt.pending_focus_request.is_none());
+        assert_eq!(rt.focus().focused(), Some(DEFERRED_TARGET_KEY));
+        assert_eq!(rt.context().focused, Some(DEFERRED_TARGET_KEY));
     }
 }

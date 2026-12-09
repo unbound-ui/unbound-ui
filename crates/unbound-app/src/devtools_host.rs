@@ -2189,6 +2189,7 @@ impl<A: Application> AppRuntime<A> {
             cache: glyph_cache,
             atlas_clock: self.frame_count,
             raster_scale: safe_scale,
+            caret_blink_visible: true,
         };
         crate::resolve_widget_output_icons(
             &mut panel_out.output,

@@ -13,10 +13,10 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::date_picker::{
-    emit_calendar_view, CalendarSelectionMode, CalendarState, DatePickerDesc, NaiveDate,
+    CalendarSelectionMode, CalendarState, DatePickerDesc, NaiveDate, emit_calendar_view,
 };
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, outlined, surface};
-use crate::text_input::{focus_underline, TEXT_INPUT_LAYER};
+use crate::text_input::{TEXT_INPUT_LAYER, focus_underline};
 use crate::{
     AlignX, AlignY, ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
 };
@@ -774,6 +774,7 @@ mod tests {
             cache: &mut cache,
             atlas_clock: 1,
             raster_scale: 1.0,
+            caret_blink_visible: true,
         };
         let rect = Rect::new(16.0, 16.0, 200.0, CALENDAR_DATE_PICKER_HEIGHT);
         let d = CalendarDatePickerDesc::new(rect).with_placeholder("Select a date");
@@ -806,11 +807,18 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: d.icon_rect().center(),
                 click_count: 1,
+                shift: false,
             },
         );
         assert!(opened);
         assert!(state.open);
-        assert_eq!(state.calendar.view, YearMonth { year: 2024, month: 3 });
+        assert_eq!(
+            state.calendar.view,
+            YearMonth {
+                year: 2024,
+                month: 3
+            }
+        );
 
         // 点击浮层下一月按钮：浮层保持展开且视图持续推进，不弹回原月份。
         let cal_desc = DatePickerDesc::new(d.panel_rect());
@@ -820,11 +828,18 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: cal_desc.next_rect().center(),
                 click_count: 1,
+                shift: false,
             },
         );
         assert!(paged);
         assert!(state.open);
-        assert_eq!(state.calendar.view, YearMonth { year: 2024, month: 4 });
+        assert_eq!(
+            state.calendar.view,
+            YearMonth {
+                year: 2024,
+                month: 4
+            }
+        );
 
         let paged_again = d.reduce(
             &mut state,
@@ -832,11 +847,18 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: cal_desc.next_rect().center(),
                 click_count: 1,
+                shift: false,
             },
         );
         assert!(paged_again);
         assert!(state.open);
-        assert_eq!(state.calendar.view, YearMonth { year: 2024, month: 5 });
+        assert_eq!(
+            state.calendar.view,
+            YearMonth {
+                year: 2024,
+                month: 5
+            }
+        );
 
         // 点击钻取标题切换到 Year 视图：浮层保持展开且模式持久化。
         let drilled = d.reduce(
@@ -845,6 +867,7 @@ mod tests {
             &WidgetInputEvent::PointerDown {
                 pos: cal_desc.header_title_rect().center(),
                 click_count: 1,
+                shift: false,
             },
         );
         assert!(drilled);

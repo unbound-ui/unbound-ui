@@ -321,6 +321,8 @@ impl Application for GalleryApp {
             | AppEvent::NativePopupDismissed { .. }
             | AppEvent::OverlayDismissed { .. }
             | AppEvent::ContextMenuAction { .. }
+            | AppEvent::ContextMenuQuickAction { .. }
+            | AppEvent::ContextMenuSubmenuOpening { .. }
             | AppEvent::NodePointerEnter { .. }
             | AppEvent::NodePointerMove { .. }
             | AppEvent::NodePointerLeave { .. }

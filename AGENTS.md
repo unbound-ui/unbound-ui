@@ -11,6 +11,17 @@
 
 <!-- 项目专属规范可写在下方（锚点之外），模板更新时将完整保留用户内容 -->
 
+## 跨平台云端热机池与合入终检规范
+
+- **全面切换至热机池**：本仓库已裁撤传统 PR/push 冷启动重型 CI（`ci.yml`）与临时运行工作流（`adhoc.yml`），保留 `gate.yml`（静态门禁）、`cache-cleanup.yml`、`parity-smoke.yml` 与跨平台云端热机池入口 `live-desktop.yml`。
+- **双平台与桌面模式**：通过 `.github/workflows/live-desktop.yml` 按需扩容，支持 `os_mode=linux`（默认 `enable_desktop=false` 无头快编，`enable_desktop=true` 自动拉起 Xvfb + openbox + Mesa Lavapipe 桌面）与 `os_mode=windows`（默认 `enable_desktop=true` Lavapipe + VDD 1080p 双屏桌面，`enable_desktop=false` 纯编译）。热机内强制开启 `CARGO_INCREMENTAL=1` 且停用 `RUSTC_WRAPPER=sccache`，退出阶段按 `Cargo.lock` 回写第三方依赖缓存。
+- **Agent 标准四步闭环**（统一使用 `live_desktop_client.py --repo unbound-ui/unbound-ui ...`）：
+  1. `acquire` 原子抢租匹配的 `idle` 热机（无空闲机时再触发 `live-desktop.yml` 扩容）；
+  2. 通过 `sync git_ref` / `sync apply_patch` + `exec` 原地增量改错与定向测试，桌面模式下使用 `screenshot` / `window` / `input` / `app` 验 UI；
+  3. 准备合入 `main` 前，在当前活热机原地执行 `sync merge_main`（强制工作区洁净）跑通终检，再推送分支并确认远端 `gate` 全绿后合并 PR；
+  4. 任务结束执行 `release` 洗净源码并**完整保留 `target/`** 归还热机池供下个任务复用（仅主动缩容时 `shutdown`）。
+- **`unbound-app` 定向测试提示**：`unbound-app` 包含 10 个 `examples/` 二进制；运行 `unbound-app` 单元与集成测试时务必加 `--lib --tests`（例如 `cargo nextest run -p unbound-app --lib --tests` 或 `just test-fast -p unbound-app`），跳过示例二进制以避免无谓重编耗时；需要验收示例时单独运行 `just test-examples`。
+
 ## 命令排队
 
 - 所有重型命令（编译、测试、跑分、着色器编译、.NET 构建与截图采集）必须经 `just` 配方；没有现成配方时用 `just q-run <cmd>`，跑分用 `just q-bench <cmd>`，严禁裸跑 `cargo` / `dotnet` / `glslc` 等。

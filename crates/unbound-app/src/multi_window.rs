@@ -645,6 +645,8 @@ impl<A: Application> WindowContext<A> {
             return;
         }
         let Some(renderer) = &mut self.renderer else {
+            // 渲染器尚未挂载（如设备丢失后的惰性重绑窗口），回滚已上传快照以便重绑后补传 4 KiB LUT。
+            self.theme_driver.invalidate_uploaded();
             return;
         };
         match renderer.write_theme_lut(self.theme_driver.lut()) {
@@ -652,9 +654,36 @@ impl<A: Application> WindowContext<A> {
                 window.request_redraw();
             }
             Err(error) => {
+                self.theme_driver.invalidate_uploaded();
                 eprintln!("[unbound-app] Could not upload the theme LUT: {error:?}");
             }
         }
+    }
+
+    /// 在共享 GPU 设备丢失时失效本窗口全部 GPU 侧缓存、主题 LUT 快照、字形图集、图标图集与资产图集。
+    pub(crate) fn invalidate_gpu_state_for_device_lost(&mut self) {
+        self.external_gpu_slots.clear();
+        self.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
+        self.bc7_fallback_pages.clear();
+        self.bc7_fallback_standalone.clear();
+        self.runtime.clear_deferred_gpu_queues();
+        self.runtime
+            .asset_hub_mut()
+            .invalidate_all_external_textures();
+        self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
+        self.runtime.invalidate_all_viewport_3d_slots();
+        self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
+        self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
+        self.runtime.asset_hub_mut().invalidate_all_rgba_atlas();
+        self.runtime.asset_hub_mut().set_bc7_gpu_backed(false);
+        self.runtime
+            .asset_hub_mut()
+            .set_tile_atlas_gpu_backed(false);
+        // 新建 Renderer 初始仅含占位 LUT，必须失效已上传快照以强制下一帧全量重传 4 KiB 主题 LUT。
+        self.theme_driver.invalidate_uploaded();
+        // 清空图标与字形图集缓存并请求全量场景重建，确保下一帧把全部可见字形与图标重新上传至新 AtlasSet。
+        self.runtime.clear_icon_atlas();
+        self.runtime.request_full_rebuild();
     }
 
     fn sync_appearance(&mut self, window: &NativeWindow) {
@@ -2250,12 +2279,19 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.drag_arbitrator.allows_file_drop_zone()
     }
 
-    /// 查询进程级拖拽仲裁器当前是否处于激活态（`ActiveDragKind != None`）。
+    /// Returns whether the process-wide drag arbitrator holds an internal drag session.
+    ///
+    /// External data drags (`ActiveDragKind::DataDrag { is_external: true, .. }`) are excluded
+    /// so elevated external hover polling does not self-interrupt.
     #[must_use]
     pub const fn is_internal_drag_active(&self) -> bool {
         !matches!(
             self.drag_arbitrator.active(),
             unbound_workspace::ActiveDragKind::None
+                | unbound_workspace::ActiveDragKind::DataDrag {
+                    is_external: true,
+                    ..
+                }
         )
     }
 
@@ -3885,7 +3921,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let (chain_w, chain_h) = swapchain.extent();
         ctx.committed_request = (width, height);
         ctx.swapchain_dirty = false;
-        ctx.frame_dropped = false;
+        ctx.frame_dropped = true;
+        ctx.theme_driver.invalidate_uploaded();
         ctx.runtime.sync_physical_viewport(
             Vec2::new(chain_w.max(1) as f32, chain_h.max(1) as f32),
             os_scale,
@@ -3932,20 +3969,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
 
         for slot in self.registry.iter_mut() {
             let ctx = &mut slot.context;
-            ctx.external_gpu_slots.clear();
-            ctx.blur_tracker = unbound_gpu::TextureBlurSlotTracker::new();
-            ctx.bc7_fallback_pages.clear();
-            ctx.bc7_fallback_standalone.clear();
-            ctx.runtime
-                .asset_hub_mut()
-                .invalidate_all_external_textures();
-            ctx.runtime.asset_hub_mut().invalidate_all_video_surfaces();
-            ctx.runtime.invalidate_all_viewport_3d_slots();
-            ctx.runtime.asset_hub_mut().invalidate_all_bc7_pages();
-            ctx.runtime.asset_hub_mut().invalidate_all_tile_atlas();
-            ctx.runtime.asset_hub_mut().set_bc7_gpu_backed(false);
-            ctx.runtime.asset_hub_mut().set_tile_atlas_gpu_backed(false);
-            ctx.runtime.invalidate();
+            ctx.invalidate_gpu_state_for_device_lost();
             let renderer = ctx.renderer.take();
             let swapchain = ctx.swapchain.take();
             let surface = ctx.surface.take();
@@ -4144,6 +4168,21 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.register_all_viewport_passes();
         let metrics = Arc::new(FrameHitMetrics::new());
         metrics.set_scale_factor(os_scale);
+        if let Some(material) = ctx
+            .runtime
+            .backdrop()
+            .or(config.backdrop)
+            .filter(|material| *material != WindowBackdropMaterial::None)
+        {
+            // 安装子类化前预先同步初始后景扩展标记，避免 DwmExtendFrameIntoClientArea 先被覆写回 (0,0,1,0) 再抖动刷回 (-1,-1,-1,-1)。
+            metrics
+                .backdrop_extended
+                .store(true, std::sync::atomic::Ordering::Release);
+            metrics.backdrop_material_raw.store(
+                material.dwm_backdrop_type_raw(),
+                std::sync::atomic::Ordering::Release,
+            );
+        }
         window.install_custom_frame(metrics.clone());
         ctx.frame_metrics = Some(metrics);
 
@@ -5899,7 +5938,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         ctx.runtime
             .set_window_screen_origin((client_screen.x, client_screen.y), id);
         let now = Instant::now();
-        let dt = (now - ctx.last_frame).as_secs_f32().min(0.1);
+        let raw_dt = (now - ctx.last_frame).as_secs_f32();
+        let dt = raw_dt.min(0.1);
         ctx.last_frame = now;
 
         let settled = state.poll_resize(now);
@@ -5965,7 +6005,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
 
         let before_render_dirty = Self::invoke_before_render(&mut self.on_before_render, id, ctx);
 
-        let _ = ctx.runtime.tick(dt);
+        let _ = ctx.runtime.tick_with_clock(dt, raw_dt);
         let report = ctx.runtime.frame(0.0);
         let now_secs = self.theme_clock_epoch.elapsed().as_secs_f64();
         let trigger_secs = {
@@ -6029,6 +6069,13 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return Flow::Continue;
         }
         if wait_failed {
+            if !report.atlas_uploads.is_empty() {
+                // 本帧已被 frame() 排空的字形/图标图集上传未能提交至 GPU，
+                // 立即失效图集缓存并请求全量重建与重绘，避免文字或图标永久缺失。
+                ctx.runtime.clear_icon_atlas();
+                ctx.runtime.request_full_rebuild();
+                window.request_redraw();
+            }
             self.flush_deferred_reveal_fallback(id, state, window);
             return Flow::Continue;
         }
@@ -6061,22 +6108,31 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         let mut revealed_deferred_window = false;
         let mut should_focus_revealed = false;
         let mut frame_presented = false;
-        if !device_lost {
-            if let Some(renderer) = &mut ctx.renderer {
-                if !report.atlas_uploads.is_empty() {
-                    if let Some(atlases) = renderer.atlases() {
-                        if let Err(error) =
-                            atlases.upload_batch(&renderer.gpu, &report.atlas_uploads)
-                        {
-                            eprintln!(
-                                "[unbound-app] Could not upload window atlas glyphs: {error:?}"
-                            );
-                            if is_device_lost(&error) {
-                                ctx.frame_dropped = true;
-                                device_lost = true;
-                            }
-                        }
+        if !device_lost && !report.atlas_uploads.is_empty() {
+            let upload_result = ctx.renderer.as_ref().and_then(|renderer| {
+                renderer
+                    .atlases()
+                    .map(|atlases| atlases.upload_batch(&renderer.gpu, &report.atlas_uploads))
+            });
+            match upload_result {
+                Some(Ok(())) => {}
+                Some(Err(error)) => {
+                    eprintln!("[unbound-app] Could not upload window atlas glyphs: {error:?}");
+                    ctx.frame_dropped = true;
+                    if is_device_lost(&error) {
+                        device_lost = true;
+                    } else {
+                        // 非 DeviceLost 的图集上传失败后清空图集缓存并请求全量重建，避免静默丢失排空的字形/图标。
+                        ctx.runtime.clear_icon_atlas();
+                        ctx.runtime.request_full_rebuild();
+                        window.request_redraw();
                     }
+                }
+                None => {
+                    ctx.frame_dropped = true;
+                    ctx.runtime.clear_icon_atlas();
+                    ctx.runtime.request_full_rebuild();
+                    window.request_redraw();
                 }
             }
         }
@@ -9532,12 +9588,19 @@ mod tests {
             meta: false,
         };
 
-        // 悬停进入：仲裁器进入外部 DataDrag，单次事件携带完整 3 个路径与逻辑坐标
+        // Hover enters external DataDrag: arbitrator is active, but is_internal_drag_active stays false.
         coord.dispatch_platform_file_hover(
             main_id,
             PlatformFileDropEvent::new(files.clone(), Some((128.0, 256.0)), mods),
         );
-        assert!(coord.is_internal_drag_active());
+        assert_eq!(
+            coord.active_drag_kind(),
+            unbound_workspace::ActiveDragKind::DataDrag {
+                source_window: None,
+                is_external: true,
+            }
+        );
+        assert!(!coord.is_internal_drag_active());
         assert!(coord.allows_file_drop_zone());
         {
             let st = coord.registry().get(main_id).unwrap().runtime.state();
@@ -9547,10 +9610,14 @@ mod tests {
             assert!(st.hover_batches[0].2.shift && st.hover_batches[0].2.ctrl);
         }
 
-        // 原子批量投递：单次 FileDrop 收到全部 3 个文件，之后才结束仲裁器
+        // Atomic batch drop delivers all 3 files before ending the arbitrator session.
         coord.dispatch_platform_file_drop(
             main_id,
             PlatformFileDropEvent::new(files.clone(), Some((140.0, 280.0)), mods),
+        );
+        assert_eq!(
+            coord.active_drag_kind(),
+            unbound_workspace::ActiveDragKind::None
         );
         assert!(!coord.is_internal_drag_active());
         {
@@ -9593,7 +9660,7 @@ mod tests {
         };
         assert!(!blocked_gate.allows_poll());
 
-        // 结束内部拖拽后恢复放行
+        // Ending internal tab drag re-opens the gate.
         let _ = coord
             .drag_arbitrator
             .end(unbound_workspace::ActiveDragKind::TabDrag {
@@ -9602,5 +9669,81 @@ mod tests {
                 duplicate: false,
             });
         assert!(!coord.is_internal_drag_active());
+
+        // External DataDrag must not set is_internal_drag_active so elevated polling stays open.
+        let external_drag = unbound_workspace::ActiveDragKind::DataDrag {
+            source_window: None,
+            is_external: true,
+        };
+        assert!(coord.drag_arbitrator.try_begin(external_drag).is_ok());
+        assert!(!coord.is_internal_drag_active());
+        let external_gate = unbound_platform::ElevatedHoverPollGate {
+            mouse_down_inside: false,
+            internal_drag_active: coord.is_internal_drag_active(),
+        };
+        assert!(external_gate.allows_poll());
+        let _ = coord.drag_arbitrator.end(external_drag);
+
+        // Internal DataDrag (is_external: false) must set is_internal_drag_active to true.
+        let internal_data_drag = unbound_workspace::ActiveDragKind::DataDrag {
+            source_window: Some(unbound_workspace::WindowId(main_id.0)),
+            is_external: false,
+        };
+        assert!(coord.drag_arbitrator.try_begin(internal_data_drag).is_ok());
+        assert!(coord.is_internal_drag_active());
+        let _ = coord.drag_arbitrator.end(internal_data_drag);
+        assert!(!coord.is_internal_drag_active());
+    }
+
+    #[test]
+    fn window_context_invalidate_gpu_state_for_device_lost_resets_atlases_and_forces_theme_reupload()
+     {
+        struct RecoveryMultiApp;
+        impl Application for RecoveryMultiApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), ui: &mut ViewBuilder<'_>) {
+                ui.text_primary(0x8201, "Multi Window Recovery", 16.0, 400);
+                ui.shell_icon(
+                    0x8202,
+                    unbound_widgets::ShellIconDesc::new(unbound_icons::FluentIcon::Folder)
+                        .size(20.0),
+                );
+            }
+        }
+
+        let mut ctx = WindowContext::new(RecoveryMultiApp, &WindowConfig::default());
+        let first = ctx.runtime.frame(0.0);
+        assert!(!first.atlas_uploads.is_empty());
+
+        // 首帧同步主题后，稳态帧不再上传 LUT。
+        assert!(ctx.sync_theme_state_at(0.0, 0.0, false));
+        assert!(!ctx.sync_theme_state_at(0.1, 0.1, false));
+
+        let _ext = ctx
+            .runtime
+            .asset_hub_mut()
+            .upload_external_rgba8(2, 2, true, vec![0xFFu8; 16]);
+        let _ = ctx.runtime.step_logic_frame(0.0);
+
+        ctx.invalidate_gpu_state_for_device_lost();
+
+        assert!(ctx.external_gpu_slots.is_empty());
+        assert!(ctx.runtime.needs_full_rebuild());
+        assert_eq!(ctx.runtime.dirty(), DirtyFlags::ALL);
+        assert_eq!(ctx.runtime.icon_atlas_stats().r8_entries, 0);
+        assert_eq!(ctx.runtime.icon_atlas_stats().rgba8_entries, 0);
+
+        // 相同主题下必须再次触发 4 KiB LUT 上传。
+        assert!(ctx.sync_theme_state_at(0.2, 0.2, false));
+        assert!(!ctx.theme_driver.is_active());
+
+        // 下一帧重新产出字形与图标图集上传，且旧外部纹理操作已清空。
+        let recovered = ctx.runtime.frame(0.0);
+        assert!(!recovered.atlas_uploads.is_empty());
+        assert!(recovered.external_texture_ops.is_empty());
     }
 }

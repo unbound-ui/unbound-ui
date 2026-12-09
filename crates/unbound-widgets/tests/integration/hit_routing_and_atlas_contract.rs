@@ -62,7 +62,7 @@ fn strip_rust_comments(line: &str, in_block_comment: &mut bool) -> String {
 
 #[test]
 fn catalog_source_forbids_private_glyph_cache_or_text_engine() {
-    let source = include_str!("../src/catalog.rs");
+    let source = include_str!("../../src/catalog.rs");
     let mut in_block_comment = false;
     let mut violations = Vec::new();
 
@@ -98,6 +98,7 @@ fn pivot_reduce_uses_laid_out_rect_instead_of_zero_desc_rect() {
         &WidgetInputEvent::PointerDown {
             pos: tab1_pos,
             click_count: 1,
+            shift: false,
         },
     );
     assert!(
@@ -114,6 +115,7 @@ fn pivot_reduce_uses_laid_out_rect_instead_of_zero_desc_rect() {
         &WidgetInputEvent::PointerDown {
             pos: tab2_pos,
             click_count: 1,
+            shift: false,
         },
     );
     assert!(
@@ -200,6 +202,7 @@ fn navigation_view_clips_scrolled_out_menu_hits_against_footer() {
         cache: &mut cache,
         atlas_clock: 1,
         raster_scale: 1.0,
+        caret_blink_visible: true,
     };
     let emitted =
         emit_navigation_view(owner_node, &desc, ControlState::default(), &state, &mut ctx);

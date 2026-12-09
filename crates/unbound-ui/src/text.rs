@@ -112,6 +112,7 @@ impl TextSystem {
             } else {
                 1.0
             },
+            caret_blink_visible: true,
         }
     }
 

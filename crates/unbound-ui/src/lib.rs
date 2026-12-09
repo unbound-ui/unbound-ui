@@ -116,3 +116,6 @@ pub use unbound_widgets::{
     emit_terminal_view_with_glyphs,
 };
 pub use unbound_world::NodeDebugMeta;
+
+#[cfg(feature = "updater")]
+pub use unbound_updater;
