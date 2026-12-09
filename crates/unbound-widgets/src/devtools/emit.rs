@@ -771,6 +771,8 @@ where
             selectable_spans: emitter.spans,
             context_menu_rect: Rect::ZERO,
             context_menu_item_rects: Vec::new(),
+            vram_preview_binding: None,
+            vram_preview_primitive_index: None,
         };
     }
 

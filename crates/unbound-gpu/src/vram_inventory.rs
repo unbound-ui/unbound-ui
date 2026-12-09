@@ -1,4 +1,4 @@
-//! GPU 显存资源只读盘点（L1/L2 快照）与非阻塞离屏采样读回契约（ADR-0082）。
+//! GPU 显存资源只读盘点（L1/L2 快照）与非阻塞离屏采样读回契约（ADR-0083）。
 //!
 //! 本模块提供：
 //! - 12 类与 [`GpuMemoryLedger`](crate::GpuMemoryLedger) 严格 1-to-1 对齐的 [`VramCategory`]；

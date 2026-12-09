@@ -1179,6 +1179,7 @@ pub struct ConsoleQueryResponse {
     pub entries: Vec<ConsoleEntryJson>,
     /// 轻量控制台缓冲统计摘要。
     pub stats: unbound_widgets::devtools::DevToolsConsoleStats,
+}
 
 /// 显存资源预算与硬件可用性摘要 DTO（`GET /perf/vram/resources`）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -18,9 +18,10 @@ use crate::control_plane::{
     DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, HoverOutcome, HoverRequest,
     InspectJson, InstanceManifest, KeyOutcome, KeyRequest, NodeSnapshot, PerfCaptureFrameResponse,
     PerfDiffAction, PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartResponse,
-    PerfRecordStopResponse, PerfSnapshotResponse, PerfVramResourcesResponse, PerformanceSubViewTarget, ResizeOutcome,
-    ResizeRequest, TreeSnapshot, WindowSummary, decode_base64, list_active_manifests,
-    remove_manifest, resolve_instances_dir, select_manifest_with_path,
+    PerfRecordStopResponse, PerfSnapshotResponse, PerfVramResourcesResponse,
+    PerformanceSubViewTarget, ResizeOutcome, ResizeRequest, TreeSnapshot, WindowSummary,
+    decode_base64, list_active_manifests, remove_manifest, resolve_instances_dir,
+    select_manifest_with_path,
 };
 use crate::gesture::{
     DragDiagnosticsSnapshot, DragModifiersSnapshot, GesturePointerButton, SemanticAnchor,
@@ -2282,7 +2283,7 @@ pub fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateR
                     "vram" => DevToolsPanelTarget::Vram,
                     _ => {
                         return Err(format!(
-                            "invalid `--panel` value `{raw}` (expected `elements`, `console`, `performance`, or `vram`)" 
+                            "invalid `--panel` value `{raw}` (expected `elements`, `console`, `performance`, or `vram`)"
                         ));
                     }
                 });

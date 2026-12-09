@@ -3752,6 +3752,7 @@ impl DevToolsState {
         line.push(' ');
         line.push_str(&entry.plain_text);
         line
+    }
 
     /// 构造 VRAM 树/列表主区滚动容器描述符（显式声明 [`ScrollPersistence::Ephemeral`]，ADR-0062）。
     #[must_use]
@@ -3783,7 +3784,6 @@ impl DevToolsState {
             content_height,
             self.vram.props_scroll_persistence.clone(),
         )
-
     }
 
     /// 首次见到根节点时自动将其加入 `expanded_keys`，确保初始打开即展示顶层子树，

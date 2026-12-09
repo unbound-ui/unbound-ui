@@ -25,9 +25,9 @@ use super::protocol::{
     ClipboardRequest, CommandRisk, ConsoleEntryJson, ConsoleQueryRequest, ConsoleQueryResponse,
     ControlCommandSpec, ControlStatus, DesktopScreenshotResult, DevToolsNavigateRequest,
     DndInjectSpec, HoverRequest, KeyRequest, NodeQuerySpec, PerfDiffRequest,
-    PerfRecordStartRequest, PerfVramResourcesResponse, ReproBundle, ReproStep, ResizeRequest, ScreenshotResult,
-    ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, WaitConditionSpec,
-    WindowSummary, WindowTarget, encode_base64,
+    PerfRecordStartRequest, PerfVramResourcesQuery, ReproBundle, ReproStep, ResizeRequest,
+    ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
+    WaitConditionSpec, WindowSummary, WindowTarget, encode_base64,
 };
 
 /// 网关级虚拟桌面全景合成截屏回调（返回 `(width, height, rgba8_bytes, metadata)`）。

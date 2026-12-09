@@ -139,7 +139,7 @@ pub struct Inspector {
     vram_refresh_requested: bool,
 }
 
-/// VRAM L1 显存快照自动采样最小节流间隔（毫秒，ADR-0082）。
+/// VRAM L1 显存快照自动采样最小节流间隔（毫秒，ADR-0083）。
 pub const VRAM_INVENTORY_SAMPLE_INTERVAL_MS: f64 = 250.0;
 
 impl Inspector {
