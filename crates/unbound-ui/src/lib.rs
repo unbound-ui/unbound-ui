@@ -77,7 +77,7 @@ pub use unbound_icons::{
     LineJoin, PathIconSource, PathPaint, StockIconId, SvgColorMode, SvgData, SvgIconSource, Symbol,
     SymbolIconSource, SystemIconKind, SystemIconSource,
 };
-pub use unbound_math::{Rect, Vec2};
+pub use unbound_math::{Rect, RectAnchor, Vec2};
 pub use unbound_platform::window::{Modifiers, PlatformKey};
 pub use unbound_platform::{WindowCornerPreference, WindowIcon, WindowIconFrame};
 pub use unbound_text::{SpanColor, ansi, syntax};
@@ -119,3 +119,13 @@ pub use unbound_world::NodeDebugMeta;
 
 #[cfg(feature = "updater")]
 pub use unbound_updater;
+
+#[cfg(test)]
+mod reexport_tests {
+    use super::RectAnchor;
+
+    #[test]
+    fn facade_and_widgets_reexport_rect_anchor() {
+        assert_eq!(RectAnchor::default(), unbound_widgets::RectAnchor::Center);
+    }
+}

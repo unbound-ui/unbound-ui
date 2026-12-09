@@ -97,6 +97,8 @@ pub use slot_fixture::{
     emit_canonical_title_bar_fixture, emit_canonical_tree_fixture, remap_token_to_disabled,
 };
 
+pub use unbound_math::RectAnchor;
+
 pub use avoidance::{
     AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
     AvoidanceOffsetAnimator, AvoidanceRole, AvoidanceSolution, AvoidanceSolvedItem,
