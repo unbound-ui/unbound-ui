@@ -286,9 +286,7 @@ impl<A: Application> AppRuntime<A> {
         let outer_radii = radii.map(|r| if r > 0.0 { (r + expand).max(0.0) } else { 0.0 });
         let mut extra_flags = unbound_gpu::PrimFlags::EMPTY;
         let (border_word, border_tok) = match *color {
-            unbound_abi::FillColor::Token(tok) => {
-                (u32::from(tok), unbound_theme::Token::new(tok))
-            }
+            unbound_abi::FillColor::Token(tok) => (u32::from(tok), unbound_theme::Token::new(tok)),
             unbound_abi::FillColor::Rgba(rgba) => {
                 extra_flags = extra_flags | unbound_gpu::PrimFlags::DIRECT_RGBA_BORDER;
                 (unbound_gpu::pack_rgba8(rgba), unbound_theme::Token::NONE)

@@ -134,7 +134,9 @@ fn outline_toggling_preserves_node_and_child_layout_rects() {
         .iter()
         .map(|&k| {
             let world = harness.runtime().world();
-            let id = world.find_key(k).expect("node key must exist before toggle");
+            let id = world
+                .find_key(k)
+                .expect("node key must exist before toggle");
             world.node(id).world_rect
         })
         .collect();
@@ -190,28 +192,27 @@ impl Application for GeometryApp {
 
     fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
         ui.container(200, RawNodeDesc::container().size(400.0, 300.0), |ui| {
-                ui.container(
-                    ROUNDED_KEY,
-                    RawNodeDesc::container()
-                        .absolute()
-                        .bounds(20.0, 30.0, 100.0, 60.0)
-                        .radii([8.0, 4.0, 0.0, 12.0])
-                        .outline_rgba([255, 100, 20, 255], 2.0)
-                        .outline_offset(1.5),
-                    |_| {},
-                );
-                ui.container(
-                    SHARP_KEY,
-                    RawNodeDesc::container()
-                        .absolute()
-                        .bounds(180.0, 40.0, 80.0, 50.0)
-                        .radius(0.0)
-                        .outline(Token::ACCENT.raw(), 2.0)
-                        .outline_offset(0.0),
-                    |_| {},
-                );
-            },
-        );
+            ui.container(
+                ROUNDED_KEY,
+                RawNodeDesc::container()
+                    .absolute()
+                    .bounds(20.0, 30.0, 100.0, 60.0)
+                    .radii([8.0, 4.0, 0.0, 12.0])
+                    .outline_rgba([255, 100, 20, 255], 2.0)
+                    .outline_offset(1.5),
+                |_| {},
+            );
+            ui.container(
+                SHARP_KEY,
+                RawNodeDesc::container()
+                    .absolute()
+                    .bounds(180.0, 40.0, 80.0, 50.0)
+                    .radius(0.0)
+                    .outline(Token::ACCENT.raw(), 2.0)
+                    .outline_offset(0.0),
+                |_| {},
+            );
+        });
     }
 }
 
@@ -233,7 +234,10 @@ fn outline_emits_pure_outset_geometry_and_concentric_radii() {
     let radii = rounded.radii();
     assert!(approx_eq(radii[0], 11.5, 0.05), "TL radius={}", radii[0]);
     assert!(approx_eq(radii[1], 7.5, 0.05), "TR radius={}", radii[1]);
-    assert!(approx_eq(radii[2], 0.0, 0.01), "BR sharp corner must stay 0");
+    assert!(
+        approx_eq(radii[2], 0.0, 0.01),
+        "BR sharp corner must stay 0"
+    );
     assert!(approx_eq(radii[3], 15.5, 0.05), "BL radius={}", radii[3]);
 
     // Sharp-corner node: expand = 0.0 + 2.0 = 2.0, all radii remain 0.0.
@@ -274,57 +278,56 @@ impl Application for ZOrderApp {
 
     fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
         ui.container(300, RawNodeDesc::container().size(640.0, 480.0), |ui| {
-                // Normal hover outline with a nested child box.
-                ui.container(
-                    301,
-                    RawNodeDesc::container()
-                        .size(120.0, 60.0)
-                        .outline_rgba(HOVER_OUTLINE_RGBA, 2.0),
-                    |ui| {
-                        ui.container(
-                            302,
-                            RawNodeDesc::container()
-                                .size(80.0, 40.0)
-                                .fill_rgba(CHILD_FILL_RGBA),
-                            |_| {},
-                        );
-                    },
-                );
+            // Normal hover outline with a nested child box.
+            ui.container(
+                301,
+                RawNodeDesc::container()
+                    .size(120.0, 60.0)
+                    .outline_rgba(HOVER_OUTLINE_RGBA, 2.0),
+                |ui| {
+                    ui.container(
+                        302,
+                        RawNodeDesc::container()
+                            .size(80.0, 40.0)
+                            .fill_rgba(CHILD_FILL_RGBA),
+                        |_| {},
+                    );
+                },
+            );
 
-                // Elevated selected outline.
-                ui.container(
-                    303,
-                    RawNodeDesc::container()
-                        .size(120.0, 60.0)
-                        .outline_rgba(SELECTED_OUTLINE_RGBA, 2.0)
-                        .outline_elevated(true),
-                    |_| {},
-                );
+            // Elevated selected outline.
+            ui.container(
+                303,
+                RawNodeDesc::container()
+                    .size(120.0, 60.0)
+                    .outline_rgba(SELECTED_OUTLINE_RGBA, 2.0)
+                    .outline_elevated(true),
+                |_| {},
+            );
 
-                // Interactive control (Button z = 703).
-                ui.button(304, ButtonDesc::new(Rect::new(0.0, 0.0, 100.0, 32.0), "OK"));
+            // Interactive control (Button z = 703).
+            ui.button(304, ButtonDesc::new(Rect::new(0.0, 0.0, 100.0, 32.0), "OK"));
 
-                // Portal inheriting z_base = PORTAL_Z_BASE (1000).
-                ui.container(
-                    305,
-                    RawNodeDesc::container()
-                        .absolute()
-                        .bounds(200.0, 40.0, 160.0, 100.0)
-                        .z_index(PORTAL_Z_BASE)
-                        .portal_root(),
-                    |ui| {
-                        ui.container(
-                            306,
-                            RawNodeDesc::container()
-                                .size(120.0, 60.0)
-                                .outline_rgba(PORTAL_OUTLINE_RGBA, 2.0)
-                                .outline_elevated(true),
-                            |_| {},
-                        );
-                    },
-                );
-            },
-        );
+            // Portal inheriting z_base = PORTAL_Z_BASE (1000).
+            ui.container(
+                305,
+                RawNodeDesc::container()
+                    .absolute()
+                    .bounds(200.0, 40.0, 160.0, 100.0)
+                    .z_index(PORTAL_Z_BASE)
+                    .portal_root(),
+                |ui| {
+                    ui.container(
+                        306,
+                        RawNodeDesc::container()
+                            .size(120.0, 60.0)
+                            .outline_rgba(PORTAL_OUTLINE_RGBA, 2.0)
+                            .outline_elevated(true),
+                        |_| {},
+                    );
+                },
+            );
+        });
     }
 }
 
@@ -407,52 +410,51 @@ impl Application for ClipBoundaryApp {
 
     fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
         ui.container(399, RawNodeDesc::container().size(640.0, 480.0), |ui| {
-                // Node with its own NodeFlags::CLIP outside any scroll view.
-                ui.container(
-                    401,
-                    RawNodeDesc::container()
-                        .size(120.0, 80.0)
-                        .radius(8.0)
-                        .flags(NodeFlags::CLIP)
-                        .outline_rgba(SELF_CLIP_OUTLINE_RGBA, 2.0),
-                    |ui| {
-                        ui.container(
-                            402,
-                            RawNodeDesc::container()
-                                .size(60.0, 40.0)
-                                .fill_rgba(SELF_CLIP_CHILD_RGBA),
-                            |_| {},
-                        );
-                    },
-                );
+            // Node with its own NodeFlags::CLIP outside any scroll view.
+            ui.container(
+                401,
+                RawNodeDesc::container()
+                    .size(120.0, 80.0)
+                    .radius(8.0)
+                    .flags(NodeFlags::CLIP)
+                    .outline_rgba(SELF_CLIP_OUTLINE_RGBA, 2.0),
+                |ui| {
+                    ui.container(
+                        402,
+                        RawNodeDesc::container()
+                            .size(60.0, 40.0)
+                            .fill_rgba(SELF_CLIP_CHILD_RGBA),
+                        |_| {},
+                    );
+                },
+            );
 
-                // Ancestor ScrollView clipping a child node that also has NodeFlags::CLIP.
-                ui.scroll_view_with(
-                    SCROLL_KEY,
-                    RawNodeDesc::container().size(200.0, 120.0),
-                    true,
-                    |sc| {
-                        sc.container(
-                            403,
-                            RawNodeDesc::container()
-                                .size(100.0, 60.0)
-                                .radius(6.0)
-                                .flags(NodeFlags::CLIP)
-                                .outline_rgba(SCROLL_ITEM_OUTLINE_RGBA, 2.0),
-                            |ui| {
-                                ui.container(
-                                    404,
-                                    RawNodeDesc::container()
-                                        .size(50.0, 30.0)
-                                        .fill_rgba(SCROLL_ITEM_CHILD_RGBA),
-                                    |_| {},
-                                );
-                            },
-                        );
-                    },
-                );
-            },
-        );
+            // Ancestor ScrollView clipping a child node that also has NodeFlags::CLIP.
+            ui.scroll_view_with(
+                SCROLL_KEY,
+                RawNodeDesc::container().size(200.0, 120.0),
+                true,
+                |sc| {
+                    sc.container(
+                        403,
+                        RawNodeDesc::container()
+                            .size(100.0, 60.0)
+                            .radius(6.0)
+                            .flags(NodeFlags::CLIP)
+                            .outline_rgba(SCROLL_ITEM_OUTLINE_RGBA, 2.0),
+                        |ui| {
+                            ui.container(
+                                404,
+                                RawNodeDesc::container()
+                                    .size(50.0, 30.0)
+                                    .fill_rgba(SCROLL_ITEM_CHILD_RGBA),
+                                |_| {},
+                            );
+                        },
+                    );
+                },
+            );
+        });
     }
 }
 
@@ -462,7 +464,9 @@ fn outline_escapes_own_clip_but_respects_ancestor_scroll_view_clip() {
     let _ = harness.step_frame(1.0 / 60.0);
 
     let world = harness.runtime().world();
-    let scroll_node = world.find_key(SCROLL_KEY).expect("scroll view node must exist");
+    let scroll_node = world
+        .find_key(SCROLL_KEY)
+        .expect("scroll view node must exist");
     let scroll_aabb = world.node(scroll_node).world_rect.to_min_max_array();
 
     let scene = harness.runtime().scene();
@@ -553,7 +557,9 @@ mod offscreen_pixel_gates {
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
             ui.container(
                 500,
-                RawNodeDesc::container().size(320.0, 200.0).fill_rgba(BG_DARK),
+                RawNodeDesc::container()
+                    .size(320.0, 200.0)
+                    .fill_rgba(BG_DARK),
                 |ui| {
                     ui.container(
                         501,
@@ -597,7 +603,9 @@ mod offscreen_pixel_gates {
             Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
         };
 
-        let img = harness.render_frame(1.0 / 60.0).expect("render zero-gap seam frame");
+        let img = harness
+            .render_frame(1.0 / 60.0)
+            .expect("render zero-gap seam frame");
 
         for x in 115..=125 {
             let px = img.pixel(x, 80);
@@ -629,7 +637,9 @@ mod offscreen_pixel_gates {
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
             ui.container(
                 510,
-                RawNodeDesc::container().size(320.0, 200.0).fill_rgba(BG_DARK),
+                RawNodeDesc::container()
+                    .size(320.0, 200.0)
+                    .fill_rgba(BG_DARK),
                 |ui| {
                     ui.container(
                         511,
@@ -683,7 +693,9 @@ mod offscreen_pixel_gates {
             Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
         };
 
-        let _ = harness.render_frame(1.0 / 60.0).expect("render selected outline frame");
+        let _ = harness
+            .render_frame(1.0 / 60.0)
+            .expect("render selected outline frame");
 
         // Card A interior stays pure child blue (outset outline does not encroach on content).
         harness.assert_pixel_near(70, 80, CHILD_BLUE, 8, "selected card interior");
@@ -723,7 +735,9 @@ mod offscreen_pixel_gates {
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
             ui.container(
                 520,
-                RawNodeDesc::container().size(320.0, 200.0).fill_rgba(BG_DARK),
+                RawNodeDesc::container()
+                    .size(320.0, 200.0)
+                    .fill_rgba(BG_DARK),
                 |ui| {
                     ui.container(
                         521,
@@ -777,7 +791,9 @@ mod offscreen_pixel_gates {
             Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
         };
 
-        let _ = harness.render_frame(1.0 / 60.0).expect("render elevated vs hover frame");
+        let _ = harness
+            .render_frame(1.0 / 60.0)
+            .expect("render elevated vs hover frame");
 
         // Shared overlapping top-outline pixel (120, 36): Card A (+520) wins over Card B (+500)
         // even though Card B is emitted later in tree order.
@@ -815,7 +831,9 @@ mod offscreen_pixel_gates {
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
             ui.container(
                 530,
-                RawNodeDesc::container().size(360.0, 260.0).fill_rgba(BG_DARK),
+                RawNodeDesc::container()
+                    .size(360.0, 260.0)
+                    .fill_rgba(BG_DARK),
                 |ui| {
                     ui.scroll_view_with_visibility(
                         OFFSCREEN_SCROLL_KEY,
@@ -874,11 +892,17 @@ mod offscreen_pixel_gates {
             Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
         };
 
-        let _ = harness.render_frame(1.0 / 60.0).expect("render initial scroll frame");
+        let _ = harness
+            .render_frame(1.0 / 60.0)
+            .expect("render initial scroll frame");
         let _ = harness.wheel(Vec2::new(100.0, 120.0), Vec2::new(0.0, -1.0));
-        let mut img = harness.render_frame(1.0 / 60.0).expect("render scrolled frame");
+        let mut img = harness
+            .render_frame(1.0 / 60.0)
+            .expect("render scrolled frame");
         for _ in 0..20 {
-            img = harness.render_frame(1.0 / 60.0).expect("settle scrolled frame");
+            img = harness
+                .render_frame(1.0 / 60.0)
+                .expect("settle scrolled frame");
         }
 
         // 1. Pixels strictly outside the ScrollView (above top y=60 and left of x=40)
