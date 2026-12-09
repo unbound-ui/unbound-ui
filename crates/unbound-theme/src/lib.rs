@@ -1068,7 +1068,10 @@ impl ThemeSet {
                     Token::CARD_BORDER_HOVER,
                     Color::from_srgb8(228, 230, 238, 255),
                 ),
-                (Token::CARD_BORDER_HOVER_TOP, Color::from_srgb8(0, 0, 0, 0)),
+                (
+                    Token::CARD_BORDER_HOVER_TOP,
+                    Color::from_srgb8(228, 230, 238, 255),
+                ),
                 (
                     Token::CARD_BORDER_HOVER_BOTTOM,
                     Color::from_srgb8(196, 200, 212, 255),
@@ -1337,7 +1340,7 @@ impl ThemeSet {
                 ),
                 (
                     Token::CARD_BORDER_HOVER_BOTTOM,
-                    Color::from_srgb8(0, 0, 0, 0),
+                    Color::from_srgb8(58, 62, 74, 255),
                 ),
                 (
                     Token::CONTROL_DISABLED_BG,
@@ -1583,11 +1586,8 @@ impl ThemeSet {
             (Token::EXPANDER_CONTENT_BG, Color::BLACK),
             (Token::CHROME_SURFACE, Color::BLACK),
             (Token::CARD_BORDER_HOVER, Color::WHITE),
-            (Token::CARD_BORDER_HOVER_TOP, Color::from_srgb8(0, 0, 0, 0)),
-            (
-                Token::CARD_BORDER_HOVER_BOTTOM,
-                Color::from_srgb8(0, 0, 0, 0),
-            ),
+            (Token::CARD_BORDER_HOVER_TOP, Color::WHITE),
+            (Token::CARD_BORDER_HOVER_BOTTOM, Color::WHITE),
             (
                 Token::CONTROL_DISABLED_BG,
                 Color::from_srgb8(32, 32, 32, 255),
@@ -2218,9 +2218,18 @@ mod tests {
             Some("EXPANDER_CONTENT_BG")
         );
         assert_eq!(Token::CHROME_SURFACE.name(), Some("CHROME_SURFACE"));
+        assert_eq!(Token::CARD_BORDER_HOVER.name(), Some("CARD_BORDER_HOVER"));
+        assert_eq!(
+            Token::CARD_BORDER_HOVER_TOP.name(),
+            Some("CARD_BORDER_HOVER_TOP")
+        );
+        assert_eq!(
+            Token::CARD_BORDER_HOVER_BOTTOM.name(),
+            Some("CARD_BORDER_HOVER_BOTTOM")
+        );
 
         // 未分配的槽位 ID 必须返回 None。
-        assert_eq!(Token::new(123).name(), None);
+        assert_eq!(Token::new(126).name(), None);
         assert_eq!(Token::new(256).name(), None);
         assert_eq!(Token::new(u16::MAX).name(), None);
     }

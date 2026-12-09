@@ -101,7 +101,7 @@ pub fn dark() -> Palette {
         // 深色卡片悬停/按下外描边：由 `#1D1D1D` 点亮为 `#303030`（左/右/底）+ 顶部 `#353535` 高光边（#1048 实测）。
         (Token::CARD_BORDER_HOVER, c(255, 255, 255, veil(18))),
         (Token::CARD_BORDER_HOVER_TOP, c(255, 255, 255, veil(24))),
-        (Token::CARD_BORDER_HOVER_BOTTOM, c(0, 0, 0, 0)),
+        (Token::CARD_BORDER_HOVER_BOTTOM, c(255, 255, 255, veil(18))),
         // ---- 语义状态 ---------------------------------------------------
         (Token::ERROR, c(255, 153, 164, 255)),
         (Token::ON_ERROR, c(0, 0, 0, 255)),
@@ -292,7 +292,10 @@ pub fn light() -> Palette {
         (Token::CARD_BORDER, c(0, 0, 0, light_base_veil(15))),
         // 浅色卡片悬停外描边：顶/左/右保持 `#E5E5E5`，底边 1px 加深至 `#CCCCCC`（#1048 实测）。
         (Token::CARD_BORDER_HOVER, c(0, 0, 0, light_base_veil(15))),
-        (Token::CARD_BORDER_HOVER_TOP, c(0, 0, 0, 0)),
+        (
+            Token::CARD_BORDER_HOVER_TOP,
+            c(0, 0, 0, light_base_veil(15)),
+        ),
         (
             Token::CARD_BORDER_HOVER_BOTTOM,
             c(0, 0, 0, light_base_veil(41)),
