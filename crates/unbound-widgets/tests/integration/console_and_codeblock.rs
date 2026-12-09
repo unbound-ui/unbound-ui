@@ -213,7 +213,7 @@ fn terminal_view_filter_search_selection_and_plain_text_export() {
     assert_eq!(state.visible_row_count(&desc), 3);
     // `SearchMatcher` 应命中含 `"shader"` 的 2 行。
     assert_eq!(state.search_matches.len(), 2);
-    assert_eq!(state.next_match(), Some(0));
+    assert_eq!(state.active_match, Some(0));
     assert_eq!(state.next_match(), Some(1));
     assert_eq!(state.prev_match(), Some(0));
 
