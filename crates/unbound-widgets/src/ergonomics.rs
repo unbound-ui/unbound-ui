@@ -4335,7 +4335,7 @@ impl UiWidget for SchemaFormDesc {
         let rows = desc.layout_rows();
         let mut glyphs = Vec::new();
         for (row, field) in rows.iter().zip(desc.fields.iter()) {
-            let full_label = field.full_label_text();
+            let full_label = desc.format_field_label(field);
             let elided = crate::elided_text::elide_text_with_measure(
                 &full_label,
                 row.label_rect.size.x,
