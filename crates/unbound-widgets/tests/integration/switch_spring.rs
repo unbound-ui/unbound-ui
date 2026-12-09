@@ -27,36 +27,46 @@ fn thumb_t_interpolates_the_knob() {
     let on = desc().with_on(true);
     let halfway = desc().with_on(true).with_thumb_t(0.5);
 
-    // 轨道 40px 宽、旋钮 12px 直径、旋钮与轨道边缘各留 4px 内缩，
-    // 因此行程（travel）为 40 - 12 - 4 - 4 = 20px。
-    assert_eq!(off.knob_rect().origin.x, 164.0);
-    assert_eq!(on.knob_rect().origin.x, 184.0);
-    assert_eq!(halfway.knob_rect().origin.x, 174.0);
+    // 轨道 40px 宽（右缘预留 1px 抗锯齿留白，左缘 159px）、旋钮 12px 直径、内缩 4px，
+    // 行程（travel）为 40 - 12 - 4 - 4 = 20px。
+    assert_eq!(off.knob_rect().origin.x, 163.0);
+    assert_eq!(on.knob_rect().origin.x, 183.0);
+    assert_eq!(halfway.knob_rect().origin.x, 173.0);
     assert_eq!(halfway.thumb_position(), 0.5);
 }
 
 #[test]
 fn thumb_t_is_clamped_to_the_track() {
-    assert_eq!(desc().with_thumb_t(-1.0).knob_rect().origin.x, 164.0);
-    assert_eq!(desc().with_thumb_t(9.0).knob_rect().origin.x, 184.0);
+    assert_eq!(desc().with_thumb_t(-1.0).knob_rect().origin.x, 163.0);
+    assert_eq!(desc().with_thumb_t(9.0).knob_rect().origin.x, 183.0);
 }
 
 #[test]
 fn a_pressed_knob_stretches_into_a_capsule() {
     let off = desc();
-    let idle = off.knob_rect_pressed(false);
+    let idle = off.knob_rect_for_phase(PointerPhase::Idle);
+    let hover = off.knob_rect_for_phase(PointerPhase::Hovered);
     let pressed = off.knob_rect_pressed(true);
-    // 旋钮直径 12px；按下时沿轨道方向再拉长 3px，变成胶囊。
+    // Rest 12×12 -> Hover 14×14 -> Pressed 17×14（较悬停态向内拉长 +3px）。
     assert_eq!(idle.size.x, 12.0);
-    assert_eq!(pressed.size.x, 15.0);
-    assert_eq!(pressed.origin.x, idle.origin.x, "an off knob grows right");
-    assert_eq!(pressed.max().x, idle.max().x + 3.0);
+    assert_eq!(hover.size.x, 14.0);
+    assert_eq!(pressed.size.x, 17.0);
+    assert_eq!(pressed.size.y, 14.0);
+    assert_eq!(pressed.origin.x, hover.origin.x, "an off knob grows right");
+    assert_eq!(pressed.max().x, hover.max().x + 3.0);
 
-    let on_idle = desc().with_on(true).knob_rect_pressed(false);
+    let on_hover = desc()
+        .with_on(true)
+        .knob_rect_for_phase(PointerPhase::Hovered);
     let on_pressed = desc().with_on(true).knob_rect_pressed(true);
-    assert_eq!(on_pressed.size.x, 15.0);
-    assert_eq!(on_pressed.max().x, on_idle.max().x, "an on knob grows left");
-    assert_eq!(on_pressed.origin.x, on_idle.origin.x - 3.0);
+    assert_eq!(on_pressed.size.x, 17.0);
+    assert_eq!(on_pressed.size.y, 14.0);
+    assert_eq!(
+        on_pressed.max().x,
+        on_hover.max().x,
+        "an on knob grows left"
+    );
+    assert_eq!(on_pressed.origin.x, on_hover.origin.x - 3.0);
 }
 
 #[test]
@@ -66,7 +76,8 @@ fn the_pressed_state_uses_the_squished_knob() {
         ..ControlState::default()
     };
     let output = switch::emit_switch(1, &desc(), pressed, &[], SwitchTokens::standard());
-    assert_eq!(output.primitives[1].size[0], 15.0);
+    assert_eq!(output.primitives[1].size[0], 17.0);
+    assert_eq!(output.primitives[1].size[1], 14.0);
     let idle = switch::emit_switch(
         1,
         &desc(),

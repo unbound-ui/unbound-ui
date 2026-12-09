@@ -24,11 +24,29 @@ pub const CONTROL_LAYER: u8 = 1;
 /// 偏厚，放在设置页里会立刻露出「不是 Win11」的观感。
 pub const SWITCH_TRACK: (f32, f32) = (40.0, 20.0);
 
-/// 默认旋钮尺寸。
+/// 轨道抗锯齿安全出血留白（逻辑像素）。
+///
+/// 对齐 `#1048` 实测规范：视觉轨道恒定 `40×20px`，四边预留 `1px` 抗锯齿安全留白
+/// （绘制安全区 `>= 42×22px`），避免圆角端帽与 `1px` 描边在右缘或非整数 DPI 下被裁切。
+pub const SWITCH_TRACK_BLEED: f32 = 1.0;
+
+/// 轨道含四边 `1px` 抗锯齿出血的最小绘制安全包围盒（`42×22px`）。
+pub const SWITCH_SAFE_BOUNDS: (f32, f32) = (
+    SWITCH_TRACK.0 + SWITCH_TRACK_BLEED * 2.0,
+    SWITCH_TRACK.1 + SWITCH_TRACK_BLEED * 2.0,
+);
+
+/// 静息态默认旋钮尺寸（`12×12px`，距轨道外缘 `4px`）。
 ///
 /// WinUI `SwitchKnobOff` / `SwitchKnobOn` 均为 `Width="12" Height="12"`，
-/// 居中放在轨道两端 20 × 20 的槽位里；`CornerRadius="7"` 在 12px 方框上被裁成整圆。
+/// 居中放在轨道两端 20 × 20 的槽位里。
 pub const SWITCH_KNOB: f32 = 12.0;
+
+/// 悬停态旋钮直径（`14×14px`，距轨道外缘 `3px`）。
+pub const SWITCH_KNOB_HOVER: f32 = 14.0;
+
+/// 按下态旋钮宽度（`17×14px`，较悬停态向内拉伸 `+3px`）。
+pub const SWITCH_KNOB_PRESSED_WIDTH: f32 = 17.0;
 
 /// 轨道描边宽度。
 ///
@@ -42,9 +60,7 @@ const TRACK_STROKE: f32 = 1.0;
 /// 行矩形仍由调用方给出（`SwitchDesc::rect`），本常量供设置页对齐行高。
 pub const SWITCH_MIN_HEIGHT: f32 = 32.0;
 
-/// 旋钮与轨道边缘保持的距离。
-///
-/// WinUI 把旋钮放在轨道两端 20 × 20 的方格里居中，12px 旋钮因此内缩 4px。
+/// 静息态旋钮与轨道边缘保持的距离（`4px`）。
 const KNOB_INSET: f32 = 4.0;
 
 /// 开关标签与轨道之间的最小间距（逻辑像素）。
@@ -94,6 +110,10 @@ pub struct SwitchTokens {
     pub track_border: Token,
     /// 开启状态下的轨道。
     pub track_on: Token,
+    /// 开启状态悬停时的轨道。
+    pub track_on_hover: Token,
+    /// 开启状态按下时的轨道。
+    pub track_on_pressed: Token,
     /// 禁用状态下的轨道。
     pub track_disabled: Token,
     /// 禁用状态下的轨道描边。
@@ -121,11 +141,13 @@ impl SwitchTokens {
         Self {
             // 关闭态：WinUI `ToggleSwitchFillOff` = `ControlAltFillColorSecondary`。
             track: Token::CONTROL_ALT_FILL_SECONDARY,
-            // 悬停时叠一层黑色薄纱，让关闭态轨道明显加深。
-            track_hover: Token::CONTROL_HOVER,
+            // 关闭态悬停：浅色压暗（#F5F5F5 -> #E8E8E8）、深色提亮（#272727 -> #383838）。
+            track_hover: Token::HOVER,
             // WinUI `ToggleSwitchStrokeOff` = `ControlStrongStrokeColorDefault`，厚度 1px。
             track_border: Token::CONTROL_TRACK_STROKE,
             track_on: Token::PRIMARY,
+            track_on_hover: Token::PRIMARY_HOVER,
+            track_on_pressed: Token::PRIMARY_PRESSED,
             // 禁用态轨道填充是透明的：参考截图里轨道内部与后景完全同色
             // （light 243 / dark 32），WinUI 的 `ToggleSwitchFillOffDisabled`
             // 不绘制底色，只保留 1px 描边。
@@ -235,19 +257,19 @@ impl SwitchDesc {
         self
     }
 
-    /// 轨道矩形：设置行右对齐并垂直居中；Header 排版在标签行下方左对齐。
+    /// 轨道矩形：设置行右对齐并预留 `1px` 右缘抗锯齿安全留白；Header 排版在标签行下方左对齐并预留 `1px` 左缘留白。
     #[must_use]
     pub fn track_rect(&self) -> Rect {
         let (width, height) = self.track_size;
         match self.layout {
             SwitchLayout::Row => Rect::new(
-                self.rect.max().x - width,
+                (self.rect.max().x - width - SWITCH_TRACK_BLEED).max(self.rect.origin.x),
                 self.rect.origin.y + (self.rect.size.y - height) * 0.5,
                 width,
                 height,
             ),
             SwitchLayout::Header => Rect::new(
-                self.rect.origin.x,
+                self.rect.origin.x + SWITCH_TRACK_BLEED,
                 self.rect.origin.y + SWITCH_HEADER_LINE + SWITCH_HEADER_GAP,
                 width,
                 height,
@@ -269,29 +291,59 @@ impl SwitchDesc {
         self.knob_rect_pressed(false)
     }
 
-    /// 按下状态的旋钮矩形。
+    /// 按指针交互阶段计算的旋钮矩形。
     ///
-    /// 按下开关会将旋钮拉伸为胶囊形：向轨道中心方向延伸、远离其锚定端，
-    /// 模拟拇指按压物理拨动开关时的形变效果。
+    /// 对齐 `#1048` 实测几何：
+    /// - `Idle`：`12×12px`（距轨道外缘 `4px`）；
+    /// - `Hovered`：`14×14px`（距轨道外缘 `3px`）；
+    /// - `Pressed`：`17×14px`（较悬停态向轨道中心方向拉伸 `+3px`，距锚定端外缘 `3px`）。
     #[must_use]
-    pub fn knob_rect_pressed(&self, pressed: bool) -> Rect {
+    pub fn knob_rect_for_phase(&self, phase: crate::PointerPhase) -> Rect {
         let track = self.track_rect();
-        let travel = (track.size.x - self.knob_size - KNOB_INSET * 2.0).max(0.0);
+        let expanded = matches!(
+            phase,
+            crate::PointerPhase::Hovered | crate::PointerPhase::Pressed
+        );
+        let diameter = if expanded {
+            (self.knob_size + (SWITCH_KNOB_HOVER - SWITCH_KNOB)).min((track.size.y - 2.0).max(self.knob_size))
+        } else {
+            self.knob_size
+        };
+        let inset = if expanded {
+            ((track.size.y - diameter) * 0.5).max(1.0)
+        } else {
+            KNOB_INSET.min(((track.size.y - diameter) * 0.5).max(0.0))
+        };
+        let travel = (track.size.x - diameter - inset * 2.0).max(0.0);
         let t = self.thumb_position();
-        let mut width = self.knob_size;
-        let mut x = track.origin.x + KNOB_INSET + t * travel;
-        if pressed && travel > 0.0 {
-            width += KNOB_SQUISH;
+        let mut width = diameter;
+        let mut x = track.origin.x + inset + t * travel;
+        if phase == crate::PointerPhase::Pressed && travel > 0.0 {
+            let squish = KNOB_SQUISH.min(travel);
+            width += squish;
             if t >= 0.5 {
-                x -= KNOB_SQUISH;
+                x -= squish;
             }
         }
         Rect::new(
             x,
-            track.origin.y + (track.size.y - self.knob_size) * 0.5,
+            track.origin.y + (track.size.y - diameter) * 0.5,
             width,
-            self.knob_size,
+            diameter,
         )
+    }
+
+    /// 按下状态的旋钮矩形。
+    ///
+    /// 按下开关会将旋钮扩展并拉伸为 `17×14px` 胶囊形：向轨道中心方向延伸、远离其锚定端，
+    /// 模拟拇指按压物理拨动开关时的形变效果。
+    #[must_use]
+    pub fn knob_rect_pressed(&self, pressed: bool) -> Rect {
+        self.knob_rect_for_phase(if pressed {
+            crate::PointerPhase::Pressed
+        } else {
+            crate::PointerPhase::Idle
+        })
     }
 }
 
@@ -320,31 +372,37 @@ pub fn emit_switch(
     // 半径取轨道高度的一半（10），与模板的 `RadiusX/RadiusY="10"` 一致。
     let track_rect = desc.track_rect();
     let track_radius = desc.track_size.1 * 0.5;
-    let (track_fill, track_border) = if state.disabled {
-        (tokens.track_disabled, tokens.track_border_disabled)
+    let (track_fill, track_border, track_stroke) = if state.disabled {
+        (tokens.track_disabled, tokens.track_border_disabled, TRACK_STROKE)
     } else if desc.on {
-        (tokens.track_on, Token::NONE)
+        let on_fill = match state.phase {
+            crate::PointerPhase::Pressed => tokens.track_on_pressed,
+            crate::PointerPhase::Hovered => tokens.track_on_hover,
+            crate::PointerPhase::Idle => tokens.track_on,
+        };
+        (on_fill, Token::NONE, 0.0)
     } else if state.phase != crate::PointerPhase::Idle {
-        // `ToggleSwitchFillOffPointerOver`：关闭态悬停/按下时轨道加深一档，
-        // 与 WinUI 的指针反馈一致（开启态悬停由强调色自身承担）。
-        (tokens.track_hover, tokens.track_border)
+        (tokens.track_hover, tokens.track_border, TRACK_STROKE)
     } else {
-        (tokens.track, tokens.track_border)
+        (tokens.track, tokens.track_border, TRACK_STROKE)
     };
     primitives.push(outlined(
         track_rect,
         track_radius,
         track_fill,
         track_border,
-        TRACK_STROKE,
+        track_stroke,
         0.0,
         z,
     ));
 
-    // 旋钮：按下时拉伸为胶囊形，还原真实拨动开关的触觉反馈。
-    //
-    let pressed = state.phase == crate::PointerPhase::Pressed && !state.disabled;
-    let knob = desc.knob_rect_pressed(pressed);
+    // 旋钮：Rest 12×12 -> Hover 14×14 -> Pressed 17×14（向内拉伸 +3px）。
+    let knob_phase = if state.disabled {
+        crate::PointerPhase::Idle
+    } else {
+        state.phase
+    };
+    let knob = desc.knob_rect_for_phase(knob_phase);
     let thumb_fill = if state.disabled {
         tokens.thumb_disabled
     } else if desc.on {
@@ -354,7 +412,7 @@ pub fn emit_switch(
     };
     primitives.push(outlined(
         knob,
-        desc.knob_size * 0.5,
+        knob.height() * 0.5,
         thumb_fill,
         Token::NONE,
         0.0,
@@ -416,10 +474,10 @@ mod tests {
     }
 
     #[test]
-    fn the_track_sits_at_the_right_end_of_the_row() {
+    fn the_track_sits_at_the_right_end_of_the_row_with_aa_bleed() {
         let desc = desc();
         let track = desc.track_rect();
-        assert_eq!(track.max().x, 200.0);
+        assert_eq!(track.max().x, 200.0 - SWITCH_TRACK_BLEED);
         assert_eq!(track.size, Vec2::new(40.0, 20.0));
         assert_eq!(track.origin.y, 10.0);
     }
@@ -428,7 +486,7 @@ mod tests {
     fn the_header_layout_puts_the_track_under_the_label() {
         let desc = desc().with_layout(SwitchLayout::Header);
         let track = desc.track_rect();
-        assert_eq!(track.origin.x, 0.0);
+        assert_eq!(track.origin.x, SWITCH_TRACK_BLEED);
         assert_eq!(track.origin.y, SWITCH_HEADER_LINE + SWITCH_HEADER_GAP);
         assert_eq!(track.size, Vec2::new(40.0, 20.0));
     }
@@ -539,5 +597,73 @@ mod tests {
         let on = off.with_on(true);
         assert_eq!(on.active_state_label(), Some("On"));
         assert_eq!(desc().active_state_label(), None);
+    }
+
+    #[test]
+    fn switch_geometry_has_zero_clipping_bleed_and_matches_measured_knob_phases() {
+        // 最小安全包围盒（42×22px）下四边均保留 >= 1px 抗锯齿安全留白，零溢出裁剪
+        let minimal = SwitchDesc::new(
+            Rect::new(0.0, 0.0, SWITCH_SAFE_BOUNDS.0, SWITCH_SAFE_BOUNDS.1),
+            "",
+        );
+        let track = minimal.track_rect();
+        assert_eq!(track.size, Vec2::new(40.0, 20.0));
+        assert!(track.origin.x >= minimal.rect.origin.x + SWITCH_TRACK_BLEED);
+        assert!(track.max().x <= minimal.rect.max().x - SWITCH_TRACK_BLEED);
+        assert!(track.origin.y >= minimal.rect.origin.y + SWITCH_TRACK_BLEED);
+        assert!(track.max().y <= minimal.rect.max().y - SWITCH_TRACK_BLEED);
+
+        // Rest 12×12 (inset 4px) -> Hover 14×14 (inset 3px) -> Pressed 17×14 (inward +3px, inset 3px)
+        for on in [false, true] {
+            let d = minimal.clone().with_on(on);
+            let idle = d.knob_rect_for_phase(PointerPhase::Idle);
+            let hover = d.knob_rect_for_phase(PointerPhase::Hovered);
+            let pressed = d.knob_rect_for_phase(PointerPhase::Pressed);
+
+            assert_eq!(idle.size, Vec2::new(12.0, 12.0));
+            assert_eq!(hover.size, Vec2::new(14.0, 14.0));
+            assert_eq!(pressed.size, Vec2::new(17.0, 14.0));
+
+            for knob in [idle, hover, pressed] {
+                assert!(knob.origin.x >= track.origin.x + 3.0);
+                assert!(knob.max().x <= track.max().x - 3.0);
+                assert!(knob.origin.y >= track.origin.y + 3.0);
+                assert!(knob.max().y <= track.max().y - 3.0);
+            }
+            // Hover 与 Rest 旋钮中心完全重合，无抖动
+            assert!((idle.center().x - hover.center().x).abs() < 1e-4);
+            assert!((idle.center().y - hover.center().y).abs() < 1e-4);
+
+            // Off 态 1px 外描边，On 态 0px 描边；且所有状态图元数恒定
+            let tokens = SwitchTokens::standard();
+            let out_idle = emit_switch(1, &d, ControlState::default(), &[], tokens);
+            let out_hover = emit_switch(
+                1,
+                &d,
+                ControlState {
+                    phase: PointerPhase::Hovered,
+                    ..ControlState::default()
+                },
+                &[],
+                tokens,
+            );
+            let out_pressed = emit_switch(
+                1,
+                &d,
+                ControlState {
+                    phase: PointerPhase::Pressed,
+                    ..ControlState::default()
+                },
+                &[],
+                tokens,
+            );
+            assert_eq!(out_idle.primitives.len(), out_hover.primitives.len());
+            assert_eq!(out_idle.primitives.len(), out_pressed.primitives.len());
+            let expected_stroke = unbound_math::f16::f32_to_f16(if on { 0.0 } else { 1.0 });
+            assert_eq!(out_idle.primitives[0].border_width, expected_stroke);
+            assert_eq!(out_hover.primitives[0].border_width, expected_stroke);
+            assert_eq!(out_pressed.primitives[0].border_width, expected_stroke);
+        }
+        assert_eq!(SWITCH_LABEL_GAP, 12.0);
     }
 }

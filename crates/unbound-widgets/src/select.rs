@@ -566,10 +566,8 @@ pub fn emit_select_with_glyphs(
         // ComboBoxBackgroundPressed = ControlFillColorTertiary。
         Token::SURFACE_SUNKEN
     } else if state.open || control.phase == crate::PointerPhase::Hovered {
-        // 悬停/展开态：Win11 的下拉框在悬停时**变亮**一档（`ControlFillColorDefault`
-        // 之上再叠一层白色薄纱），而不是变暗——用实色 `CONTROL_HOVER` 会让框
-        // 在悬停时反而比常态更暗。
-        Token::HOVER
+        // 悬停/展开态：`ControlFillColorSecondary`（深色模式较 `CONTROL_FILL` 提亮一档、浅色模式变暗一档）。
+        Token::CONTROL_HOVER
     } else {
         // 常态：叠在卡片之上的 6% 白色薄纱（实测比卡片亮 13 级）。
         Token::CONTROL_FILL
