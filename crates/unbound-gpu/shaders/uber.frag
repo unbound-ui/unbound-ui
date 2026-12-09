@@ -414,7 +414,8 @@ void main() {
                 }
                 uint ch_mask = pl.flags & IMAGE_CHANNEL_MASK;
                 bool disable_alpha = (pl.flags & IMAGE_FLAG_DISABLE_ALPHA) != 0u;
-                vec3 lin = linear_input ? t.rgb : srgb_to_linear(t.rgb);
+                bool linear_source = (pl.flags & IMAGE_FLAG_LINEAR_SOURCE) != 0u;
+                vec3 lin = (linear_input || linear_source) ? t.rgb : srgb_to_linear(t.rgb);
                 if (inspector_params) {
                     float range_min = pl.p2.x;
                     float span = max(pl.p2.y - range_min, 1e-6);
@@ -453,6 +454,7 @@ void main() {
                         tex_a = disable_alpha ? 1.0 : clamp(t.a, 0.0, 1.0);
                     }
                 } else if (ch_mask == 1u) {
+
                     // 仅隔离 R 通道并灰度广播。
                     texel = vec3(lin.r) * tint;
                     tex_a = 1.0;
@@ -465,8 +467,8 @@ void main() {
                     texel = vec3(lin.b) * tint;
                     tex_a = 1.0;
                 } else if (ch_mask == 4u) {
-                    // 仅隔离 Alpha 通道，经 sRGB 转线性后灰度显示。
-                    texel = srgb_to_linear(vec3(t.a)) * tint;
+                    // 仅隔离 Alpha 通道，按需经 sRGB 转线性后灰度显示。
+                    texel = (linear_source ? vec3(t.a) : srgb_to_linear(vec3(t.a))) * tint;
                     tex_a = 1.0;
                 } else if (ch_mask == 5u) {
                     // Rec.709 线性感知亮度灰度。

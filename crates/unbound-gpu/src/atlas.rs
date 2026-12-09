@@ -84,6 +84,8 @@ struct AtlasPage {
     /// 必须追踪布局，因为对同一页的第二次上传绝不能将 `old_layout` 声明为
     /// `UNDEFINED`，否则会丢弃该页中已有的字形或图像。
     layout: vk::ImageLayout,
+    /// 驱动实际分配的设备本地显存字节数（`requirements.size`）。
+    allocation_bytes: u64,
 }
 
 impl AtlasPage {
@@ -164,6 +166,7 @@ impl AtlasPage {
                 memory,
                 view,
                 layout: vk::ImageLayout::UNDEFINED,
+                allocation_bytes: requirements.size,
             })
         }
     }
@@ -180,6 +183,23 @@ impl AtlasPage {
             device.free_memory(self.memory, None);
         }
     }
+}
+
+/// 单个已分配图集页的只读显存元信息。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct AtlasPageInfo {
+    /// 页在绑定数组中的层下标。
+    pub layer: u32,
+    /// 页宽度（像素）。
+    pub width: u32,
+    /// 页高度（像素）。
+    pub height: u32,
+    /// Vulkan 像素格式。
+    pub format: vk::Format,
+    /// 驱动实际分配字节数（`requirements.size`）。
+    pub allocation_bytes: u64,
+    /// 理论估算字节数。
+    pub estimated_bytes: u64,
 }
 
 /// 两个图集纹理之一（按需分页懒分配的独立 2D 纹理集合）。
@@ -332,10 +352,41 @@ impl AtlasTexture {
         self.allocated_pages.load(Ordering::Acquire)
     }
 
-    /// 返回当前已分配页占用的估算显存字节数。
+    /// 返回当前已分配页占用的驱动显存总字节数（优先累加 `requirements.size`）。
     #[must_use]
     pub fn vram_bytes(&self) -> u64 {
-        u64::from(self.allocated_page_count()).saturating_mul(self.kind.page_vram_bytes())
+        let Ok(pages) = self.pages.lock() else {
+            return u64::from(self.allocated_page_count())
+                .saturating_mul(self.kind.page_vram_bytes());
+        };
+        pages
+            .iter()
+            .flatten()
+            .fold(0u64, |acc, page| acc.saturating_add(page.allocation_bytes))
+    }
+
+    /// 枚举当前已分配的所有图集页只读元信息（按层下标升序）。
+    #[must_use]
+    pub fn allocated_pages(&self) -> Vec<AtlasPageInfo> {
+        let Ok(pages) = self.pages.lock() else {
+            return Vec::new();
+        };
+        let format = self.kind.format();
+        let estimated_bytes = self.kind.page_vram_bytes();
+        pages
+            .iter()
+            .enumerate()
+            .filter_map(|(layer, slot)| {
+                slot.as_ref().map(|page| AtlasPageInfo {
+                    layer: layer as u32,
+                    width: PAGE_SIZE,
+                    height: PAGE_SIZE,
+                    format,
+                    allocation_bytes: page.allocation_bytes,
+                    estimated_bytes,
+                })
+            })
+            .collect()
     }
 
     /// 返回该图集的绑定代次（每新增一页单调自增）。

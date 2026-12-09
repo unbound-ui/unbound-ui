@@ -895,12 +895,21 @@ impl Bc7AtlasManager {
         }
     }
 
-    /// 当前所有 BC7 Staging 环槽位持有的宿主可见缓冲总字节数。
+    /// 当前所有 BC7 Staging 环槽位与延迟销毁队列持有的宿主可见缓冲总字节数。
     #[must_use]
     pub(crate) fn staging_bytes(&self) -> u64 {
-        self.staging_slots.iter().fold(0u64, |acc, slot| {
+        let active = self.staging_slots.iter().fold(0u64, |acc, slot| {
             acc.saturating_add(slot.buffer.as_ref().map_or(0, |b| b.size))
-        })
+        });
+        active.saturating_add(self.deferred_staging_bytes())
+    }
+
+    /// 当前处于延迟销毁队列中的 BC7 Staging 缓冲字节数。
+    #[must_use]
+    pub(crate) fn deferred_staging_bytes(&self) -> u64 {
+        self.deferred_staging
+            .iter()
+            .fold(0u64, |acc, buf| acc.saturating_add(buf.size))
     }
 
     /// 主动裁剪超过保底水位的 BC7 Staging 槽位缓冲并推入延迟销毁队列，返回计划回收的字节数。
@@ -986,6 +995,60 @@ impl Bc7AtlasManager {
             .fold(0u64, |acc, img| acc.saturating_add(img.allocation_bytes));
         pages.saturating_add(externals).saturating_add(deferred)
     }
+
+    /// 枚举当前所有活跃 BC7 图集页、独立 BC7 纹理与延迟销毁字节数。
+    #[must_use]
+    pub(crate) fn inventory(&self) -> (Vec<Bc7PageInfo>, Vec<Bc7ExternalInfo>, u64) {
+        let mut pages: Vec<Bc7PageInfo> = self
+            .pages
+            .iter()
+            .map(|(&page_id, img)| Bc7PageInfo {
+                page_id,
+                width: img.width,
+                height: img.height,
+                bindless_slot: img.bindless_slot,
+                allocation_bytes: img.allocation_bytes,
+            })
+            .collect();
+        pages.sort_unstable_by_key(|p| p.page_id);
+
+        let mut externals: Vec<Bc7ExternalInfo> = self
+            .external_images
+            .iter()
+            .map(|(&slot, img)| Bc7ExternalInfo {
+                bindless_slot: slot,
+                width: img.width,
+                height: img.height,
+                allocation_bytes: img.allocation_bytes,
+            })
+            .collect();
+        externals.sort_unstable_by_key(|e| e.bindless_slot);
+
+        let deferred = self
+            .deferred_images
+            .iter()
+            .fold(0u64, |acc, img| acc.saturating_add(img.allocation_bytes));
+        (pages, externals, deferred)
+    }
+}
+
+/// 单个 BC7 图集页只读元信息。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Bc7PageInfo {
+    pub page_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub bindless_slot: u32,
+    pub allocation_bytes: u64,
+}
+
+/// 单个独立 BC7 外部纹理只读元信息。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Bc7ExternalInfo {
+    pub bindless_slot: u32,
+    pub width: u32,
+    pub height: u32,
+    pub allocation_bytes: u64,
 }
 
 #[cfg(test)]

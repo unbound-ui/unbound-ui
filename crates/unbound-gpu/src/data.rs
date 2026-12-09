@@ -551,6 +551,9 @@ pub enum ImageChannelMask {
     Luma = 5,
 }
 
+/// [`GpuPayload::flags`] 第 0..=2 位：单通道检视掩码。
+pub const IMAGE_CHANNEL_MASK: u32 = 0x7;
+
 /// [`GpuPayload::flags`] 第 3 位：置位时忽略源纹理 Alpha 通道，以不透明方式预览图像。
 pub const IMAGE_FLAG_DISABLE_ALPHA: u32 = 1 << 3;
 
@@ -577,6 +580,9 @@ pub const IMAGE_FLAG_LINEAR_INPUT: u32 = 1 << 11;
 
 /// [`GpuPayload::flags`] 第 12 位：置位时启用 24B 贴图检视器参数（`p2 = [range_min, range_max]`、`line_width = exposure_ev`、`extra = gamma.to_bits()`、`_reserved[0] = mip_level.to_bits()`）。
 pub const IMAGE_FLAG_INSPECTOR_PARAMS: u32 = 1 << 12;
+
+/// [`GpuPayload::flags`] 第 13 位：置位时跳过 `PRIM_IMAGE` 的 `srgb_to_linear` 软件解码（用于线性数据源、`*_SRGB` 硬件纹理及直通读回）。
+pub const IMAGE_FLAG_LINEAR_SOURCE: u32 = 1 << 13;
 
 /// 统一 7 档图像采样重建滤波模式。
 ///

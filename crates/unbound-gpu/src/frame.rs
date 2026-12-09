@@ -31,8 +31,8 @@ use crate::custom_pass::{
     CustomViewportPass, ViewportCamera3D, ViewportId, ViewportReadback, ViewportRenderPassDesc,
 };
 use crate::data::{
-    FramePushConstants, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuScatterPatch,
-    GpuTransform, PassLayer, PushConstants,
+    BlendMode, CLIP_NONE, FramePushConstants, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
+    GpuScatterPatch, GpuTransform, PassLayer, PrimType, PushConstants,
 };
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, CompressedTextureCapabilities, FrameSync, Gpu, GpuError, MemoryKind};
@@ -311,6 +311,7 @@ struct DepthAttachment {
     memory: vk::DeviceMemory,
     view: vk::ImageView,
     alloc: (u32, u32),
+    allocation_bytes: u64,
 }
 
 impl DepthAttachment {
@@ -318,8 +319,8 @@ impl DepthAttachment {
         let alloc_w = width.max(1);
         let alloc_h = height.max(1);
         // SAFETY: 创建自有深度图像、显存与视图，所有权移交调用方。
-        let (image, memory, view) = unsafe {
-            RenderTarget::create_image(
+        let (image, memory, view, allocation_bytes) = unsafe {
+            RenderTarget::create_image_sized(
                 gpu,
                 alloc_w,
                 alloc_h,
@@ -333,6 +334,7 @@ impl DepthAttachment {
             memory,
             view,
             alloc: (alloc_w, alloc_h),
+            allocation_bytes,
         })
     }
 
@@ -553,6 +555,77 @@ fn create_renderer_frames(gpu: &Gpu) -> Result<(vk::CommandPool, Vec<FrameSync>)
             });
         }
         Ok((command_pool, frames))
+    }
+}
+
+/// 异步离屏采样 Blit 读回任务句柄（持有独立围栏与临时 Vulkan 资源，支持非阻塞轮询）。
+pub struct TextureReadbackJob {
+    lifetime: crate::device::DeviceLifetime,
+    width: u32,
+    height: u32,
+    color_image: vk::Image,
+    color_memory: vk::DeviceMemory,
+    color_view: vk::ImageView,
+    depth_image: vk::Image,
+    depth_memory: vk::DeviceMemory,
+    depth_view: vk::ImageView,
+    staging_buffer: Buffer,
+    uniform_buffer: Buffer,
+    descriptor_pool: vk::DescriptorPool,
+    command_pool: vk::CommandPool,
+    fence: vk::Fence,
+    completed: bool,
+}
+
+impl core::fmt::Debug for TextureReadbackJob {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TextureReadbackJob")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("completed", &self.completed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TextureReadbackJob {
+    /// 销毁所有临时 Vulkan 对象（幂等）。
+    unsafe fn destroy_resources(&mut self) {
+        if self.completed || !self.lifetime.is_alive() {
+            self.completed = true;
+            return;
+        }
+        let device = self.lifetime.device();
+        // SAFETY: 调用方已确认围栏就绪或主动等待围栏完成，GPU 不再引用以下临时句柄。
+        unsafe {
+            device.destroy_fence(self.fence, None);
+            device.destroy_command_pool(self.command_pool, None);
+            device.destroy_descriptor_pool(self.descriptor_pool, None);
+            device.destroy_buffer(self.uniform_buffer.raw, None);
+            device.free_memory(self.uniform_buffer.memory, None);
+            device.destroy_buffer(self.staging_buffer.raw, None);
+            device.free_memory(self.staging_buffer.memory, None);
+            device.destroy_image_view(self.depth_view, None);
+            device.destroy_image(self.depth_image, None);
+            device.free_memory(self.depth_memory, None);
+            device.destroy_image_view(self.color_view, None);
+            device.destroy_image(self.color_image, None);
+            device.free_memory(self.color_memory, None);
+        }
+        self.completed = true;
+    }
+}
+
+impl Drop for TextureReadbackJob {
+    fn drop(&mut self) {
+        if self.completed || !self.lifetime.is_alive() {
+            return;
+        }
+        let device = self.lifetime.device();
+        // SAFETY: 若任务尚未轮询完成即被丢弃，先等待独立围栏退役再销毁全部临时资源。
+        unsafe {
+            let _ = device.wait_for_fences(&[self.fence], true, u64::MAX);
+            self.destroy_resources();
+        }
     }
 }
 
@@ -3078,6 +3151,615 @@ impl Renderer {
         }
     }
 
+    /// 返回渲染管线内部辅助缓冲与每帧深度附件的总字节数（未计入 12 类业务账本）。
+    #[must_use]
+    pub fn pipeline_internal_bytes(&self) -> u64 {
+        let depths = self
+            .frame_depths
+            .iter()
+            .fold(0u64, |acc, d| acc.saturating_add(d.allocation_bytes));
+        self.lut_buffer
+            .size
+            .saturating_add(self.keys_a.size)
+            .saturating_add(self.keys_b.size)
+            .saturating_add(self.idx_a.size)
+            .saturating_add(self.idx_b.size)
+            .saturating_add(self.sort_scratch.size)
+            .saturating_add(self.commands.size)
+            .saturating_add(self.counters.size)
+            .saturating_add(self.patches.size)
+            .saturating_add(depths)
+    }
+
+    /// 采集 5 路 Staging 缓冲分解（含延迟退役队列）。
+    #[must_use]
+    pub fn staging_breakdown(&self) -> crate::vram_inventory::VramStagingBreakdown {
+        let tile_deferred = self.tile_atlas.deferred_staging_bytes();
+        let bc7_deferred = self.bc7_atlas.deferred_staging_bytes();
+        let video_deferred = self.video.deferred_staging_bytes();
+        let atlas_staging_bytes = self
+            .atlases
+            .as_ref()
+            .map_or(0, |atlases| atlases.staging_bytes());
+        crate::vram_inventory::VramStagingBreakdown {
+            core_staging_bytes: self.staging.size,
+            tile_atlas_staging_bytes: self.tile_atlas.staging_bytes(),
+            bc7_atlas_staging_bytes: self.bc7_atlas.staging_bytes(),
+            video_staging_bytes: self.video.staging_bytes(),
+            atlas_staging_bytes,
+            deferred_staging_bytes: tile_deferred
+                .saturating_add(bc7_deferred)
+                .saturating_add(video_deferred),
+        }
+    }
+
+    /// 采集 L1 显存资源只读盘点总览快照（零子项数组，满足按需懒加载）。
+    #[must_use]
+    pub fn vram_inventory_snapshot(
+        &self,
+        swapchain: crate::vram_inventory::SwapchainVramMeta,
+    ) -> crate::vram_inventory::GpuVramInventorySnapshot {
+        use crate::vram_inventory::{
+            GpuVramInventorySnapshot, TransientRingInventoryInfo, VramBudgetSummary, VramCategory,
+            VramResourceKind, VramResourceSummary, VramUnsampleableReason, encode_vram_resource_id,
+        };
+
+        let ledger = self.memory_ledger(swapchain.estimated_bytes);
+        let category_bytes = GpuVramInventorySnapshot::category_bytes_from_ledger(&ledger);
+        let pipeline_internal_bytes = self.pipeline_internal_bytes();
+        let staging_breakdown = self.staging_breakdown();
+
+        let telemetry = self.gpu.query_vram_telemetry(ledger.total_tracked_bytes());
+        let (driver_usage_bytes, driver_budget_bytes, uncategorized_delta_bytes) =
+            if telemetry.availability == crate::device::VramBudgetAvailability::Available {
+                let usage = telemetry.driver_usage_bytes();
+                let budget = telemetry.driver_budget_bytes();
+                let delta = usage.map(|u| u.saturating_sub(ledger.total_tracked_bytes()));
+                (usage, budget, delta)
+            } else {
+                (None, None, None)
+            };
+
+        let budget = VramBudgetSummary {
+            tracked_total_bytes: ledger.total_tracked_bytes(),
+            pipeline_internal_bytes,
+            driver_usage_bytes,
+            driver_budget_bytes,
+            uncategorized_delta_bytes,
+            is_software_rasterizer: telemetry.is_software_rasterizer,
+            availability: telemetry.availability,
+        };
+
+        let transient_ring = TransientRingInventoryInfo {
+            slot_capacity_bytes: self.ring.slot_capacity(),
+            frames_in_flight: self.ring.frames_in_flight(),
+            frame_used_bytes: self.ring.frame_used(),
+            high_water_bytes: self.ring.high_water(),
+            overflows: self.ring.overflows(),
+        };
+
+        let mut resources = Vec::new();
+
+        // 1 & 2. AtlasSet (R8 GlyphAtlas + RGBA8 ImageAtlas)
+        if let Some(atlases) = &self.atlases {
+            let r8 = atlases.get(AtlasKind::R8);
+            let r8_gen = r8.binding_generation();
+            for page in r8.allocated_pages() {
+                resources.push(VramResourceSummary {
+                    id: encode_vram_resource_id(VramCategory::GlyphAtlas, 0, u64::from(page.layer)),
+                    kind: VramResourceKind::GlyphAtlasPage,
+                    category: VramCategory::GlyphAtlas,
+                    debug_label: None,
+                    format: "R8_UNORM".to_string(),
+                    width: page.width,
+                    height: page.height,
+                    allocation_bytes: page.allocation_bytes,
+                    estimated_bytes: page.estimated_bytes,
+                    is_estimated_only: false,
+                    bindless_slot: Some(page.layer),
+                    layer_index: Some(page.layer),
+                    occupancy_ratio: None,
+                    sub_item_count: 0,
+                    previewable: true,
+                    unsampleable_reason: None,
+                    generation: r8_gen,
+                });
+            }
+
+            let rgba = atlases.get(AtlasKind::Rgba8);
+            let rgba_gen = rgba.binding_generation();
+            for page in rgba.allocated_pages() {
+                resources.push(VramResourceSummary {
+                    id: encode_vram_resource_id(VramCategory::ImageAtlas, 0, u64::from(page.layer)),
+                    kind: VramResourceKind::ImageAtlasPage,
+                    category: VramCategory::ImageAtlas,
+                    debug_label: None,
+                    format: "R8G8B8A8_UNORM".to_string(),
+                    width: page.width,
+                    height: page.height,
+                    allocation_bytes: page.allocation_bytes,
+                    estimated_bytes: page.estimated_bytes,
+                    is_estimated_only: false,
+                    bindless_slot: Some(page.layer),
+                    layer_index: Some(page.layer),
+                    occupancy_ratio: None,
+                    sub_item_count: 0,
+                    previewable: true,
+                    unsampleable_reason: None,
+                    generation: rgba_gen,
+                });
+            }
+        }
+
+        // 3. TileAtlas
+        for page in self.tile_atlas.page_infos() {
+            let fmt = if page.is_srgb {
+                "R8G8B8A8_SRGB"
+            } else {
+                "R8G8B8A8_UNORM"
+            };
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(VramCategory::TileAtlas, 0, u64::from(page.page_id)),
+                kind: VramResourceKind::TileAtlasPage,
+                category: VramCategory::TileAtlas,
+                debug_label: None,
+                format: fmt.to_string(),
+                width: page.width,
+                height: page.height,
+                allocation_bytes: page.allocation_bytes,
+                estimated_bytes: page.estimated_bytes,
+                is_estimated_only: false,
+                bindless_slot: Some(page.bindless_slot),
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: 0,
+                previewable: true,
+                unsampleable_reason: None,
+                generation: 0,
+            });
+        }
+        let tile_deferred = self.tile_atlas.deferred_image_bytes();
+        if tile_deferred > 0 {
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(VramCategory::TileAtlas, 1, 0),
+                kind: VramResourceKind::TileAtlasPage,
+                category: VramCategory::TileAtlas,
+                debug_label: Some("Deferred Retired Pages".to_string()),
+                format: "R8G8B8A8_UNORM".to_string(),
+                width: 0,
+                height: 0,
+                allocation_bytes: tile_deferred,
+                estimated_bytes: tile_deferred,
+                is_estimated_only: false,
+                bindless_slot: None,
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: 0,
+                previewable: false,
+                unsampleable_reason: Some(VramUnsampleableReason::NonTextureBuffer),
+                generation: 0,
+            });
+        }
+
+        // 4. Bc7Atlas (pages + external images + deferred)
+        let (bc7_pages, bc7_externals, bc7_deferred) = self.bc7_atlas.inventory();
+        for page in bc7_pages {
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(VramCategory::Bc7Atlas, 0, u64::from(page.page_id)),
+                kind: VramResourceKind::Bc7AtlasPage,
+                category: VramCategory::Bc7Atlas,
+                debug_label: None,
+                format: "BC7_UNORM_BLOCK".to_string(),
+                width: page.width,
+                height: page.height,
+                allocation_bytes: page.allocation_bytes,
+                estimated_bytes: u64::from(page.width).saturating_mul(u64::from(page.height)),
+                is_estimated_only: false,
+                bindless_slot: Some(page.bindless_slot),
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: 0,
+                previewable: true,
+                unsampleable_reason: None,
+                generation: 0,
+            });
+        }
+        for ext in bc7_externals {
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(
+                    VramCategory::Bc7Atlas,
+                    1,
+                    u64::from(ext.bindless_slot),
+                ),
+                kind: VramResourceKind::Bc7ExternalImage,
+                category: VramCategory::Bc7Atlas,
+                debug_label: None,
+                format: "BC7_UNORM_BLOCK".to_string(),
+                width: ext.width,
+                height: ext.height,
+                allocation_bytes: ext.allocation_bytes,
+                estimated_bytes: u64::from(ext.width).saturating_mul(u64::from(ext.height)),
+                is_estimated_only: false,
+                bindless_slot: Some(ext.bindless_slot),
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: 1,
+                previewable: true,
+                unsampleable_reason: None,
+                generation: 0,
+            });
+        }
+        if bc7_deferred > 0 {
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(VramCategory::Bc7Atlas, 2, 0),
+                kind: VramResourceKind::Bc7AtlasPage,
+                category: VramCategory::Bc7Atlas,
+                debug_label: Some("Deferred Retired BC7".to_string()),
+                format: "BC7_UNORM_BLOCK".to_string(),
+                width: 0,
+                height: 0,
+                allocation_bytes: bc7_deferred,
+                estimated_bytes: bc7_deferred,
+                is_estimated_only: false,
+                bindless_slot: None,
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: 0,
+                previewable: false,
+                unsampleable_reason: Some(VramUnsampleableReason::NonTextureBuffer),
+                generation: 0,
+            });
+        }
+
+        // 5. ExternalTexture
+        let (ext_entries, ext_deferred) = self.external_textures.entry_infos();
+        for entry in ext_entries {
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(
+                    VramCategory::ExternalTexture,
+                    if entry.storage_capable { 1 } else { 0 },
+                    u64::from(entry.slot),
+                ),
+                kind: if entry.storage_capable {
+                    VramResourceKind::ExternalBlurTexture
+                } else {
+                    VramResourceKind::ExternalTexture
+                },
+                category: VramCategory::ExternalTexture,
+                debug_label: None,
+                format: "R8G8B8A8_UNORM".to_string(),
+                width: entry.desc.width,
+                height: entry.desc.height,
+                allocation_bytes: entry.allocation_bytes,
+                estimated_bytes: entry.estimated_bytes,
+                is_estimated_only: false,
+                bindless_slot: Some(entry.slot),
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: 0,
+                previewable: true,
+                unsampleable_reason: None,
+                generation: 0,
+            });
+        }
+        if ext_deferred > 0 {
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(VramCategory::ExternalTexture, 2, 0),
+                kind: VramResourceKind::ExternalTexture,
+                category: VramCategory::ExternalTexture,
+                debug_label: Some("Deferred Retired Textures".to_string()),
+                format: "R8G8B8A8_UNORM".to_string(),
+                width: 0,
+                height: 0,
+                allocation_bytes: ext_deferred,
+                estimated_bytes: ext_deferred,
+                is_estimated_only: false,
+                bindless_slot: None,
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: 0,
+                previewable: false,
+                unsampleable_reason: Some(VramUnsampleableReason::NonTextureBuffer),
+                generation: 0,
+            });
+        }
+
+        // 6. VideoSurface
+        let (video_infos, video_deferred) = self.video.surface_infos();
+        for info in video_infos {
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(
+                    VramCategory::VideoSurface,
+                    0,
+                    u64::from(info.bindless_slot),
+                ),
+                kind: VramResourceKind::VideoSurface,
+                category: VramCategory::VideoSurface,
+                debug_label: None,
+                format: format!("RGBA8 + {:?} ({} planes)", info.format, info.plane_count),
+                width: info.width,
+                height: info.height,
+                allocation_bytes: info.total_bytes,
+                estimated_bytes: info
+                    .target_rgba_bytes
+                    .saturating_add(info.source_planes_bytes),
+                is_estimated_only: false,
+                bindless_slot: Some(info.bindless_slot),
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: info.plane_count,
+                previewable: true,
+                unsampleable_reason: None,
+                generation: 0,
+            });
+        }
+        if video_deferred > 0 {
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(VramCategory::VideoSurface, 1, 0),
+                kind: VramResourceKind::VideoSurface,
+                category: VramCategory::VideoSurface,
+                debug_label: Some("Deferred Retired Video".to_string()),
+                format: "R8G8B8A8_UNORM".to_string(),
+                width: 0,
+                height: 0,
+                allocation_bytes: video_deferred,
+                estimated_bytes: video_deferred,
+                is_estimated_only: false,
+                bindless_slot: None,
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: 0,
+                previewable: false,
+                unsampleable_reason: Some(VramUnsampleableReason::VideoYuvPlanarSource),
+                generation: 0,
+            });
+        }
+
+        // 7. Viewport3D
+        let (vp_infos, vp_deferred) = self.viewport_3d.viewport_infos();
+        for vp in vp_infos {
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(VramCategory::Viewport3D, 0, vp.id.raw()),
+                kind: VramResourceKind::Viewport3D,
+                category: VramCategory::Viewport3D,
+                debug_label: vp.debug_label,
+                format: format!("RGBA8 + {:?} + {:?}", vp.sample_count, vp.depth_mode),
+                width: vp.width,
+                height: vp.height,
+                allocation_bytes: vp.total_bytes,
+                estimated_bytes: vp
+                    .resolve_bytes
+                    .saturating_add(vp.msaa_bytes)
+                    .saturating_add(vp.depth_bytes),
+                is_estimated_only: false,
+                bindless_slot: Some(vp.bindless_slot),
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: 0,
+                previewable: vp.resolve_bytes > 0,
+                unsampleable_reason: if vp.resolve_bytes == 0 {
+                    Some(VramUnsampleableReason::DepthOrMsaaNoSampledUsage)
+                } else {
+                    None
+                },
+                generation: 0,
+            });
+        }
+        if vp_deferred > 0 {
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(VramCategory::Viewport3D, 1, 0),
+                kind: VramResourceKind::Viewport3D,
+                category: VramCategory::Viewport3D,
+                debug_label: Some("Deferred Retired Viewports".to_string()),
+                format: "RGBA8/D32".to_string(),
+                width: 0,
+                height: 0,
+                allocation_bytes: vp_deferred,
+                estimated_bytes: vp_deferred,
+                is_estimated_only: false,
+                bindless_slot: None,
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: 0,
+                previewable: false,
+                unsampleable_reason: Some(VramUnsampleableReason::DepthOrMsaaNoSampledUsage),
+                generation: 0,
+            });
+        }
+
+        // 8. BackdropBlur
+        let (blur_targets, backdrop_scratch, blur_deferred) = self.backdrop_blur.inventory();
+        for bt in blur_targets {
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(VramCategory::BackdropBlur, 0, bt.slot as u64),
+                kind: VramResourceKind::BackdropBlurTarget,
+                category: VramCategory::BackdropBlur,
+                debug_label: None,
+                format: format!("{:?}", bt.format),
+                width: bt.width,
+                height: bt.height,
+                allocation_bytes: bt.allocation_bytes,
+                estimated_bytes: bt.allocation_bytes,
+                is_estimated_only: false,
+                bindless_slot: None,
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: 0,
+                previewable: false,
+                unsampleable_reason: Some(VramUnsampleableReason::BlurTargetGeneralLayout),
+                generation: 0,
+            });
+        }
+        if let Some(scratch) = backdrop_scratch {
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(VramCategory::BackdropBlur, 1, 0),
+                kind: VramResourceKind::BackdropScratch,
+                category: VramCategory::BackdropBlur,
+                debug_label: None,
+                format: format!("{:?}", scratch.format),
+                width: scratch.width,
+                height: scratch.height,
+                allocation_bytes: scratch.allocation_bytes,
+                estimated_bytes: scratch.allocation_bytes,
+                is_estimated_only: false,
+                bindless_slot: None,
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: 0,
+                previewable: false,
+                unsampleable_reason: Some(VramUnsampleableReason::BackdropScratchActiveTarget),
+                generation: 0,
+            });
+        }
+        if blur_deferred > 0 {
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(VramCategory::BackdropBlur, 2, 0),
+                kind: VramResourceKind::BackdropBlurTarget,
+                category: VramCategory::BackdropBlur,
+                debug_label: Some("Deferred Retired Blur".to_string()),
+                format: "BlurPyramid".to_string(),
+                width: 0,
+                height: 0,
+                allocation_bytes: blur_deferred,
+                estimated_bytes: blur_deferred,
+                is_estimated_only: false,
+                bindless_slot: None,
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: 0,
+                previewable: false,
+                unsampleable_reason: Some(VramUnsampleableReason::BlurTargetGeneralLayout),
+                generation: 0,
+            });
+        }
+
+        // 9. Swapchain (estimated)
+        if swapchain.estimated_bytes > 0 {
+            resources.push(VramResourceSummary {
+                id: encode_vram_resource_id(VramCategory::Swapchain, 0, 0),
+                kind: VramResourceKind::Swapchain,
+                category: VramCategory::Swapchain,
+                debug_label: None,
+                format: format!("{:?} (x{})", swapchain.format, swapchain.image_count),
+                width: swapchain.width,
+                height: swapchain.height,
+                allocation_bytes: swapchain.estimated_bytes,
+                estimated_bytes: swapchain.estimated_bytes,
+                is_estimated_only: true,
+                bindless_slot: None,
+                layer_index: None,
+                occupancy_ratio: None,
+                sub_item_count: swapchain.image_count,
+                previewable: false,
+                unsampleable_reason: Some(VramUnsampleableReason::SwapchainPresentOnly),
+                generation: 0,
+            });
+        }
+
+        // 10. PersistentPool (TLSF)
+        let pool_stats = self.pool.stats();
+        let pool_occ = if self.pool_buffer.size > 0 {
+            Some(pool_stats.live_bytes as f32 / self.pool_buffer.size as f32)
+        } else {
+            None
+        };
+        resources.push(VramResourceSummary {
+            id: encode_vram_resource_id(VramCategory::PersistentPool, 0, 0),
+            kind: VramResourceKind::PersistentPool,
+            category: VramCategory::PersistentPool,
+            debug_label: None,
+            format: "StorageBuffer (TLSF)".to_string(),
+            width: 0,
+            height: 0,
+            allocation_bytes: self.pool_buffer.size,
+            estimated_bytes: u64::from(pool_stats.live_bytes),
+            is_estimated_only: false,
+            bindless_slot: None,
+            layer_index: None,
+            occupancy_ratio: pool_occ,
+            sub_item_count: pool_stats.live_slots,
+            previewable: false,
+            unsampleable_reason: Some(VramUnsampleableReason::NonTextureBuffer),
+            generation: self.pool.topology_generation(),
+        });
+
+        // 11. TransientRing
+        let ring_occ = if self.ring.slot_capacity() > 0 {
+            Some(self.ring.frame_used() as f32 / self.ring.slot_capacity() as f32)
+        } else {
+            None
+        };
+        resources.push(VramResourceSummary {
+            id: encode_vram_resource_id(VramCategory::TransientRing, 0, 0),
+            kind: VramResourceKind::TransientRing,
+            category: VramCategory::TransientRing,
+            debug_label: None,
+            format: format!("RingBuffer ({} slots)", self.ring.frames_in_flight()),
+            width: 0,
+            height: 0,
+            allocation_bytes: self.ring_buffer.size,
+            estimated_bytes: u64::from(self.ring.frame_used()),
+            is_estimated_only: false,
+            bindless_slot: None,
+            layer_index: None,
+            occupancy_ratio: ring_occ,
+            sub_item_count: self.ring.frames_in_flight(),
+            previewable: false,
+            unsampleable_reason: Some(VramUnsampleableReason::NonTextureBuffer),
+            generation: 0,
+        });
+
+        // 12. Staging (5-way breakdown)
+        let staging_parts = [
+            (0u64, "Core Staging", staging_breakdown.core_staging_bytes),
+            (
+                1,
+                "TileAtlas Staging",
+                staging_breakdown.tile_atlas_staging_bytes,
+            ),
+            (
+                2,
+                "Bc7Atlas Staging",
+                staging_breakdown.bc7_atlas_staging_bytes,
+            ),
+            (3, "Video Staging", staging_breakdown.video_staging_bytes),
+            (4, "AtlasSet Staging", staging_breakdown.atlas_staging_bytes),
+        ];
+        for (idx, name, bytes) in staging_parts {
+            if bytes > 0 {
+                resources.push(VramResourceSummary {
+                    id: encode_vram_resource_id(VramCategory::Staging, 0, idx),
+                    kind: VramResourceKind::StagingBuffer,
+                    category: VramCategory::Staging,
+                    debug_label: Some(name.to_string()),
+                    format: "HostVisible Transfer".to_string(),
+                    width: 0,
+                    height: 0,
+                    allocation_bytes: bytes,
+                    estimated_bytes: bytes,
+                    is_estimated_only: false,
+                    bindless_slot: None,
+                    layer_index: None,
+                    occupancy_ratio: None,
+                    sub_item_count: 0,
+                    previewable: false,
+                    unsampleable_reason: Some(VramUnsampleableReason::NonTextureBuffer),
+                    generation: 0,
+                });
+            }
+        }
+
+        GpuVramInventorySnapshot {
+            ledger,
+            category_bytes,
+            pipeline_internal_bytes,
+            staging_breakdown,
+            budget,
+            transient_ring,
+            resources,
+        }
+    }
+
     /// 主动将所有超过保底水位的 Staging 缓冲区裁剪至保底容量（旧缓冲走延迟销毁），返回计划回收的总字节数。
     pub fn trim_staging(&mut self) -> u64 {
         let frames_in_flight = self.frames.len() as u32;
@@ -3098,6 +3780,549 @@ impl Renderer {
             reclaimed = reclaimed.saturating_add(atlases.trim_staging());
         }
         reclaimed
+    }
+
+    /// 解析离屏采样 Blit 读回源纹理的底层 `vk::ImageView`（零改动运行时纹理 `ImageUsageFlags`）。
+    fn resolve_readback_source_view(
+        &self,
+        source: crate::vram_inventory::ReadbackTextureSource,
+    ) -> Option<vk::ImageView> {
+        use crate::vram_inventory::ReadbackTextureSource;
+        match source {
+            ReadbackTextureSource::AtlasR8Layer(layer) => {
+                self.atlases.as_ref()?.get(AtlasKind::R8).layer_view(layer)
+            }
+            ReadbackTextureSource::AtlasRgba8Layer(layer) => self
+                .atlases
+                .as_ref()?
+                .get(AtlasKind::Rgba8)
+                .layer_view(layer),
+            ReadbackTextureSource::ExternalSlot(slot) => self
+                .external_textures
+                .slot_view(slot)
+                .or_else(|| self.tile_atlas.slot_view(slot))
+                .or_else(|| self.bc7_atlas.slot_view_and_size(slot).map(|(v, _, _)| v))
+                .or_else(|| self.video.slot_view_and_size(slot).map(|(v, _, _)| v))
+                .or_else(|| self.viewport_3d.slot_view(slot)),
+        }
+    }
+
+    /// 提交一次轻量离屏采样 Blit 读回任务到临时 `RGBA8_UNORM` 目标并拷贝至 host-visible staging buffer。
+    ///
+    /// 本接口使用独立围栏提交，不调用 `wait_idle` 也不修改源纹理 `ImageUsageFlags`，
+    /// 随后可通过 [`Self::poll_texture_readback`] 非阻塞轮询回收紧凑 `RGBA8_UNORM` 像素。
+    ///
+    /// # Errors
+    /// 当尺寸为 0、源纹理未找到或底层 Vulkan 资源创建/提交失败时返回 [`GpuError`]。
+    pub fn submit_texture_readback(
+        &mut self,
+        req: crate::vram_inventory::TextureReadbackRequest,
+    ) -> Result<TextureReadbackJob, GpuError> {
+        if req.width == 0 || req.height == 0 {
+            return Err(GpuError::InvalidArgument(format!(
+                "texture readback dimensions must be non-zero, got {}x{}",
+                req.width, req.height
+            )));
+        }
+        let Some(source_view) = self.resolve_readback_source_view(req.source) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "readback source {:?} not found or not currently bound",
+                req.source
+            )));
+        };
+
+        let graphics_set = self
+            .pipelines
+            .graphics_for_format(&self.gpu, vk::Format::R8G8B8A8_UNORM)?;
+        let gpu = &self.gpu;
+        let device = &gpu.device;
+
+        // SAFETY: 按顺序创建本次读回专属的临时图像、缓冲、描述符池、命令池与围栏；
+        // 任何中途失败均由调用前/后显式回滚保证零泄漏。
+        unsafe {
+            let (color_image, color_memory, color_view, _) = RenderTarget::create_image_sized(
+                gpu,
+                req.width,
+                req.height,
+                vk::Format::R8G8B8A8_UNORM,
+                vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
+                false,
+            )?;
+
+            let (depth_image, depth_memory, depth_view, _) = match RenderTarget::create_image_sized(
+                gpu,
+                req.width,
+                req.height,
+                DEPTH_FORMAT,
+                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+                true,
+            ) {
+                Ok(res) => res,
+                Err(err) => {
+                    device.destroy_image_view(color_view, None);
+                    device.destroy_image(color_image, None);
+                    device.free_memory(color_memory, None);
+                    return Err(err);
+                }
+            };
+
+            let copy_bytes = u64::from(req.width)
+                .saturating_mul(u64::from(req.height))
+                .saturating_mul(4);
+            let staging_buffer = match gpu.create_buffer(
+                copy_bytes.max(64),
+                vk::BufferUsageFlags::TRANSFER_DST,
+                MemoryKind::HostVisible,
+                "vram-readback-staging",
+            ) {
+                Ok(buf) => buf,
+                Err(err) => {
+                    device.destroy_image_view(depth_view, None);
+                    device.destroy_image(depth_image, None);
+                    device.free_memory(depth_memory, None);
+                    device.destroy_image_view(color_view, None);
+                    device.destroy_image(color_image, None);
+                    device.free_memory(color_memory, None);
+                    return Err(err);
+                }
+            };
+
+            let uniform_buffer = match gpu.create_buffer(
+                256,
+                vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
+                MemoryKind::HostVisible,
+                "vram-readback-bda",
+            ) {
+                Ok(buf) => buf,
+                Err(err) => {
+                    gpu.destroy_buffer(&staging_buffer);
+                    device.destroy_image_view(depth_view, None);
+                    device.destroy_image(depth_image, None);
+                    device.free_memory(depth_memory, None);
+                    device.destroy_image_view(color_view, None);
+                    device.destroy_image(color_image, None);
+                    device.free_memory(color_memory, None);
+                    return Err(err);
+                }
+            };
+
+            // 填充 1 个 `GpuPrimitiveInstance` + 1 个 `GpuTransform` + 1 个 `GpuPayload` + 1 个 `TOKEN_NONE` + `u_sorted[0] = 0`。
+            let (uv0, uv1) = req.uv_bounds();
+            let half_w = req.width as f32 * 0.5;
+            let half_h = req.height as f32 * 0.5;
+            let prim = GpuPrimitiveInstance {
+                chunk_id: [0, 0],
+                local_pos: [-half_w, -half_h],
+                size: [req.width as f32, req.height as f32],
+                corner_radii: [0; 4],
+                border_width: 0,
+                shadow_blur: 0,
+                transform_idx: 0,
+                clip_idx: CLIP_NONE,
+                fill_token_or_uv: 0,    // `TOKEN_NONE`：保持纹理原色
+                border_token_or_tex: 0, // 绑定到独立读回描述符集 `u_atlas_rgba[0]`
+                prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                    PrimType::Image,
+                    BlendMode::Normal,
+                    0,
+                ),
+                z_and_opacity: (0xFFFF << 16) | 0xFFFF,
+                extra_payload_idx: 0,
+            };
+            let transform = GpuTransform::from_affine(unbound_math::Affine2::IDENTITY);
+            let payload = GpuPayload {
+                p0: uv0,
+                p1: uv1,
+                p2: [0.0, 0.0],
+                line_width: 0.0,
+                extra: 0,
+                flags: req.payload_flags(),
+                _reserved: [0; 3],
+            };
+            let mut bda_bytes = [0u8; 256];
+            bda_bytes[0..64].copy_from_slice(bytemuck::bytes_of(&prim));
+            bda_bytes[64..96].copy_from_slice(bytemuck::bytes_of(&transform));
+            bda_bytes[96..144].copy_from_slice(bytemuck::bytes_of(&payload));
+            // offset 144..160: theme_lut `[0u16; 8]`（全零 = TOKEN_NONE）
+            // offset 160..176: u_sorted `[0u32; 4]`（全零 = prim_index 0）
+            if uniform_buffer.mapped.is_null() {
+                gpu.destroy_buffer(&uniform_buffer);
+                gpu.destroy_buffer(&staging_buffer);
+                device.destroy_image_view(depth_view, None);
+                device.destroy_image(depth_image, None);
+                device.free_memory(depth_memory, None);
+                device.destroy_image_view(color_view, None);
+                device.destroy_image(color_image, None);
+                device.free_memory(color_memory, None);
+                return Err(GpuError::Allocation(
+                    "uniform buffer is not host-mapped".into(),
+                ));
+            }
+            core::ptr::copy_nonoverlapping(
+                bda_bytes.as_ptr(),
+                uniform_buffer.mapped,
+                bda_bytes.len(),
+            );
+            if !uniform_buffer.host_coherent {
+                let _ = device.flush_mapped_memory_ranges(&[vk::MappedMemoryRange::default()
+                    .memory(uniform_buffer.memory)
+                    .offset(0)
+                    .size(vk::WHOLE_SIZE)]);
+            }
+
+            let pool_sizes = [
+                vk::DescriptorPoolSize::default()
+                    .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .descriptor_count(
+                        crate::pipeline::MAX_ATLAS_LAYERS
+                            + crate::pipeline::MAX_RGBA_BINDLESS_SLOTS,
+                    ),
+                vk::DescriptorPoolSize::default()
+                    .ty(vk::DescriptorType::STORAGE_BUFFER)
+                    .descriptor_count(1),
+            ];
+            let descriptor_pool = device
+                .create_descriptor_pool(
+                    &vk::DescriptorPoolCreateInfo::default()
+                        .max_sets(1)
+                        .pool_sizes(&pool_sizes),
+                    None,
+                )
+                .map_err(GpuError::from)?;
+            let set_layouts = [self.pipelines.set_layout];
+            let descriptor_set = match device.allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(descriptor_pool)
+                    .set_layouts(&set_layouts),
+            ) {
+                Ok(sets) => sets[0],
+                Err(err) => {
+                    device.destroy_descriptor_pool(descriptor_pool, None);
+                    gpu.destroy_buffer(&uniform_buffer);
+                    gpu.destroy_buffer(&staging_buffer);
+                    device.destroy_image_view(depth_view, None);
+                    device.destroy_image(depth_image, None);
+                    device.free_memory(depth_memory, None);
+                    device.destroy_image_view(color_view, None);
+                    device.destroy_image(color_image, None);
+                    device.free_memory(color_memory, None);
+                    return Err(GpuError::from(err));
+                }
+            };
+
+            let r8_infos = vec![
+                vk::DescriptorImageInfo::default()
+                    .sampler(self.pipelines.sampler)
+                    .image_view(self.pipelines.dummy_r8.view)
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                crate::pipeline::MAX_ATLAS_LAYERS as usize
+            ];
+            let mut rgba_infos = vec![
+                vk::DescriptorImageInfo::default()
+                    .sampler(self.pipelines.sampler)
+                    .image_view(self.pipelines.dummy_rgba.view)
+                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+                crate::pipeline::MAX_RGBA_BINDLESS_SLOTS as usize
+            ];
+            let chosen_sampler = if req.nearest_filter {
+                self.pipelines.sampler_nearest
+            } else {
+                self.pipelines.sampler
+            };
+            rgba_infos[0] = vk::DescriptorImageInfo::default()
+                .sampler(chosen_sampler)
+                .image_view(source_view)
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+            let sorted_info = vk::DescriptorBufferInfo::default()
+                .buffer(uniform_buffer.raw)
+                .offset(160)
+                .range(16);
+            let writes = [
+                vk::WriteDescriptorSet::default()
+                    .dst_set(descriptor_set)
+                    .dst_binding(0)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .image_info(&r8_infos),
+                vk::WriteDescriptorSet::default()
+                    .dst_set(descriptor_set)
+                    .dst_binding(1)
+                    .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                    .image_info(&rgba_infos),
+                vk::WriteDescriptorSet::default()
+                    .dst_set(descriptor_set)
+                    .dst_binding(2)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(core::slice::from_ref(&sorted_info)),
+            ];
+            device.update_descriptor_sets(&writes, &[]);
+
+            let command_pool = device
+                .create_command_pool(
+                    &vk::CommandPoolCreateInfo::default()
+                        .queue_family_index(gpu.families.graphics)
+                        .flags(vk::CommandPoolCreateFlags::TRANSIENT),
+                    None,
+                )
+                .map_err(GpuError::from)?;
+            let cmd = device
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(command_pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+                .map_err(GpuError::from)?[0];
+            let fence = device
+                .create_fence(&vk::FenceCreateInfo::default(), None)
+                .map_err(GpuError::from)?;
+
+            let mut job = TextureReadbackJob {
+                lifetime: gpu.lifetime.clone(),
+                width: req.width,
+                height: req.height,
+                color_image,
+                color_memory,
+                color_view,
+                depth_image,
+                depth_memory,
+                depth_view,
+                staging_buffer,
+                uniform_buffer,
+                descriptor_pool,
+                command_pool,
+                fence,
+                completed: false,
+            };
+
+            device.begin_command_buffer(
+                cmd,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+
+            let init_barriers = [
+                image_barrier(
+                    color_image,
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                    vk::PipelineStageFlags2::TOP_OF_PIPE,
+                    vk::AccessFlags2::NONE,
+                    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    false,
+                ),
+                image_barrier(
+                    depth_image,
+                    vk::ImageLayout::UNDEFINED,
+                    vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL,
+                    vk::PipelineStageFlags2::TOP_OF_PIPE,
+                    vk::AccessFlags2::NONE,
+                    vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS,
+                    vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ
+                        | vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                    true,
+                ),
+            ];
+            device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&init_barriers),
+            );
+
+            let color_attachment = vk::RenderingAttachmentInfo::default()
+                .image_view(color_view)
+                .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::STORE)
+                .clear_value(vk::ClearValue {
+                    color: vk::ClearColorValue {
+                        float32: [0.0, 0.0, 0.0, 0.0],
+                    },
+                });
+            let depth_attachment = vk::RenderingAttachmentInfo::default()
+                .image_view(depth_view)
+                .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                .load_op(vk::AttachmentLoadOp::CLEAR)
+                .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .clear_value(vk::ClearValue {
+                    depth_stencil: vk::ClearDepthStencilValue {
+                        depth: 0.0,
+                        stencil: 0,
+                    },
+                });
+            device.cmd_begin_rendering(
+                cmd,
+                &vk::RenderingInfo::default()
+                    .render_area(vk::Rect2D {
+                        offset: vk::Offset2D { x: 0, y: 0 },
+                        extent: vk::Extent2D {
+                            width: req.width,
+                            height: req.height,
+                        },
+                    })
+                    .layer_count(1)
+                    .color_attachments(core::slice::from_ref(&color_attachment))
+                    .depth_attachment(&depth_attachment),
+            );
+            device.cmd_bind_pipeline(
+                cmd,
+                vk::PipelineBindPoint::GRAPHICS,
+                graphics_set.uber_normal,
+            );
+            device.cmd_set_viewport(
+                cmd,
+                0,
+                &[vk::Viewport {
+                    x: 0.0,
+                    y: 0.0,
+                    width: req.width as f32,
+                    height: req.height as f32,
+                    min_depth: 0.0,
+                    max_depth: 1.0,
+                }],
+            );
+            device.cmd_set_scissor(
+                cmd,
+                0,
+                &[vk::Rect2D {
+                    offset: vk::Offset2D { x: 0, y: 0 },
+                    extent: vk::Extent2D {
+                        width: req.width,
+                        height: req.height,
+                    },
+                }],
+            );
+            device.cmd_bind_descriptor_sets(
+                cmd,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipelines.graphics_layout,
+                0,
+                &[descriptor_set],
+                &[],
+            );
+            let bda_base = job.uniform_buffer.address;
+            let pc = FramePushConstants {
+                primitives_bda: bda_base,
+                transforms_bda: bda_base + 64,
+                clips_bda: 0,
+                payloads_bda: bda_base + 96,
+                camera_chunk: [0, 0],
+                camera_local: [0.0, 0.0],
+                camera_zoom: 1.0,
+                dpi_scale: 1.0,
+                viewport_size: [req.width as f32, req.height as f32],
+                theme_lut_bda: bda_base + 144,
+            };
+            device.cmd_push_constants(
+                cmd,
+                self.pipelines.graphics_layout,
+                vk::ShaderStageFlags::ALL_GRAPHICS,
+                0,
+                bytemuck::bytes_of(&pc),
+            );
+            device.cmd_draw(cmd, 4, 1, 0, 0);
+            device.cmd_end_rendering(cmd);
+
+            let copy_barrier = [image_barrier(
+                color_image,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                vk::PipelineStageFlags2::COPY,
+                vk::AccessFlags2::TRANSFER_READ,
+                false,
+            )];
+            device.cmd_pipeline_barrier2(
+                cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&copy_barrier),
+            );
+            device.cmd_copy_image_to_buffer(
+                cmd,
+                color_image,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                job.staging_buffer.raw,
+                &[vk::BufferImageCopy::default()
+                    .buffer_offset(0)
+                    .buffer_row_length(req.width)
+                    .buffer_image_height(req.height)
+                    .image_subresource(
+                        vk::ImageSubresourceLayers::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .layer_count(1),
+                    )
+                    .image_extent(vk::Extent3D {
+                        width: req.width,
+                        height: req.height,
+                        depth: 1,
+                    })],
+            );
+            device.end_command_buffer(cmd)?;
+
+            let submit = vk::SubmitInfo::default().command_buffers(core::slice::from_ref(&cmd));
+            if let Err(err) = gpu.submit_graphics_queue(core::slice::from_ref(&submit), fence) {
+                job.destroy_resources();
+                return Err(err);
+            }
+            Ok(job)
+        }
+    }
+
+    /// 非阻塞轮询离屏采样 Blit 读回任务；未就绪时立即返回 `Ok(None)`，就绪后读取像素并回收全部临时资源。
+    ///
+    /// # Errors
+    /// 当围栏查询或内存映射失败时返回 [`GpuError`]。
+    pub fn poll_texture_readback(
+        &self,
+        job: &mut TextureReadbackJob,
+    ) -> Result<Option<crate::vram_inventory::TextureReadbackResult>, GpuError> {
+        if job.completed {
+            return Ok(None);
+        }
+        // SAFETY: `job.fence` 为本任务独占围栏；仅在 `get_fence_status == Ok(true)` 时映射并回收资源。
+        unsafe {
+            let ready = self.gpu.device.get_fence_status(job.fence)?;
+            if !ready {
+                return Ok(None);
+            }
+            let byte_len = (job.width as usize)
+                .saturating_mul(job.height as usize)
+                .saturating_mul(4);
+            let mut rgba8 = vec![0u8; byte_len];
+            let ptr = if !job.staging_buffer.mapped.is_null() {
+                job.staging_buffer.mapped
+            } else {
+                self.gpu
+                    .device
+                    .map_memory(
+                        job.staging_buffer.memory,
+                        0,
+                        byte_len as u64,
+                        vk::MemoryMapFlags::empty(),
+                    )?
+                    .cast::<u8>()
+            };
+            if !job.staging_buffer.host_coherent {
+                let mapped_range = vk::MappedMemoryRange::default()
+                    .memory(job.staging_buffer.memory)
+                    .offset(0)
+                    .size(vk::WHOLE_SIZE);
+                let _ = self
+                    .gpu
+                    .device
+                    .invalidate_mapped_memory_ranges(&[mapped_range]);
+            }
+            core::ptr::copy_nonoverlapping(ptr, rgba8.as_mut_ptr(), byte_len);
+            if job.staging_buffer.mapped.is_null() {
+                self.gpu.device.unmap_memory(job.staging_buffer.memory);
+            }
+
+            job.destroy_resources();
+            Ok(Some(crate::vram_inventory::TextureReadbackResult {
+                width: job.width,
+                height: job.height,
+                rgba8,
+            }))
+        }
     }
 
     /// 将指定视口子矩形（`x, y, width, height`）内的离屏颜色缓冲像素回读为紧凑 BGRA8 字节数组。
@@ -6205,5 +7430,96 @@ mod tests {
         }
 
         renderer.destroy();
+    }
+
+    #[test]
+    fn vram_inventory_snapshot_matches_memory_ledger_and_reads_back_external_texture() {
+        let Some(gpu) = crate::device::try_headless_gpu(64 << 20, 64 << 20) else {
+            return;
+        };
+        let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
+        let atlases =
+            std::sync::Arc::new(crate::atlas::AtlasSet::new(&renderer.gpu, 16).expect("atlas set"));
+        let _ = renderer.install_atlases(std::sync::Arc::clone(&atlases));
+
+        // 上传 4×4 外部 RGBA8 纹理（左上 2×2 设为 [200, 40, 20, 255]，其余 [10, 20, 30, 255]）。
+        let mut rgba = vec![0u8; 4 * 4 * 4];
+        for y in 0..4u32 {
+            for x in 0..4u32 {
+                let idx = ((y * 4 + x) * 4) as usize;
+                if x < 2 && y < 2 {
+                    rgba[idx..idx + 4].copy_from_slice(&[200, 40, 20, 255]);
+                } else {
+                    rgba[idx..idx + 4].copy_from_slice(&[10, 20, 30, 255]);
+                }
+            }
+        }
+        let slot = renderer
+            .upload_external_rgba8(ManagedExternalTextureDesc::new(4, 4, true), &rgba)
+            .expect("upload external rgba8");
+
+        let swapchain = crate::vram_inventory::SwapchainVramMeta {
+            width: 128,
+            height: 128,
+            image_count: 2,
+            format: vk::Format::B8G8R8A8_SRGB,
+            estimated_bytes: 128 * 128 * 4 * 2,
+        };
+        let snap = renderer.vram_inventory_snapshot(swapchain);
+        let ledger = renderer.memory_ledger(swapchain.estimated_bytes);
+
+        assert_eq!(snap.ledger, ledger);
+        assert_eq!(snap.category_sum(), ledger.total_tracked_bytes());
+        assert_eq!(snap.staging_breakdown.total_bytes(), ledger.staging_bytes);
+        assert!(snap.pipeline_internal_bytes > 0);
+        assert!(snap.resources.iter().any(|r| r.bindless_slot == Some(slot)
+            && r.category == crate::vram_inventory::VramCategory::ExternalTexture));
+
+        // 校验 L1 快照中资源按类目聚合之和（不含 Swapchain 等未拆分子项）与账本匹配。
+        let ext_sum: u64 = snap
+            .resources
+            .iter()
+            .filter(|r| r.category == crate::vram_inventory::VramCategory::ExternalTexture)
+            .map(|r| r.allocation_bytes)
+            .sum();
+        assert_eq!(ext_sum, ledger.external_texture_bytes);
+
+        // 测试离屏采样 Blit 裁切读回（含 IMAGE_FLAG_LINEAR_SOURCE 与 Red 通道隔离）。
+        let mut req = crate::vram_inventory::TextureReadbackRequest::full(
+            crate::vram_inventory::ReadbackTextureSource::ExternalSlot(slot),
+            2,
+            2,
+        );
+        req.src_x = 0;
+        req.src_y = 0;
+        req.source_width = 4;
+        req.source_height = 4;
+        req.channel_mask = crate::data::ImageChannelMask::Red;
+        req.linear_source = true;
+
+        let mut job = renderer
+            .submit_texture_readback(req)
+            .expect("submit readback");
+        let mut result = None;
+        for _ in 0..10_000 {
+            if let Some(res) = renderer.poll_texture_readback(&mut job).expect("poll") {
+                result = Some(res);
+                break;
+            }
+            std::thread::yield_now();
+        }
+        let res = result.expect("readback timed out");
+        assert_eq!(res.width, 2);
+        assert_eq!(res.height, 2);
+        assert_eq!(res.rgba8.len(), 2 * 2 * 4);
+        // Red 通道灰度广播：[200, 200, 200, 255]（允许 ±1 舍入误差）。
+        for px in res.rgba8.chunks_exact(4) {
+            assert!((i16::from(px[0]) - 200).abs() <= 1, "px={px:?}");
+            assert!((i16::from(px[1]) - 200).abs() <= 1, "px={px:?}");
+            assert!((i16::from(px[2]) - 200).abs() <= 1, "px={px:?}");
+            assert_eq!(px[3], 255);
+        }
+
+        atlases.free();
     }
 }

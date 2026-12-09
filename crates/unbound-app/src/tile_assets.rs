@@ -9,6 +9,8 @@
 //! * `vram_bytes()` / `page_count()` 实时显存与页数统计，以及扣除 `halo_px` 边距的精确
 //!   UV 解析 [`ResolvedTile`]。
 
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 use unbound_gpu::device::GpuError;
 use unbound_gpu::pipeline::{EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS};
@@ -151,6 +153,27 @@ struct TileRecord {
     status: TileRecordStatus,
 }
 
+/// 瓦片图集页内的只读 L2 装箱子项描述。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TileAtlasPackingItem<'a> {
+    /// 瓦片逻辑句柄。
+    pub handle: TileAtlasHandle,
+    /// 可选调试标签。
+    pub label: Option<&'a str>,
+    /// 页内固定格索引。
+    pub cell_index: u32,
+    /// 有效内容区左上角 X（像素）。
+    pub x: u32,
+    /// 有效内容区左上角 Y（像素）。
+    pub y: u32,
+    /// 有效内容宽度（像素）。
+    pub content_width: u32,
+    /// 有效内容高度（像素）。
+    pub content_height: u32,
+    /// 归一化 UV 边界 `[u0, v0, u1, v1]`。
+    pub uv_bounds: [f32; 4],
+}
+
 /// 根据显存预算与单页字节数推导最大允许活跃页数（至少保留 1 页）。
 #[inline]
 fn max_pages_for_budget(layout: TileAtlasLayout, budget_bytes: u64) -> usize {
@@ -172,6 +195,7 @@ pub struct TileAtlasPool {
     gpu_backed: bool,
     next_handle_id: u64,
     entries: FxHashMap<TileAtlasHandle, TileRecord>,
+    labels: FxHashMap<TileAtlasHandle, Arc<str>>,
     page_slots: FxHashMap<u32, TilePageSlotState>,
     pending_ops: Vec<TileAtlasOp>,
     evicted_handles: Vec<TileAtlasHandle>,
@@ -211,6 +235,7 @@ impl TileAtlasPool {
             gpu_backed: false,
             next_handle_id: 1,
             entries: FxHashMap::default(),
+            labels: FxHashMap::default(),
             page_slots: FxHashMap::default(),
             pending_ops: Vec::new(),
             evicted_handles: Vec::new(),
@@ -280,6 +305,22 @@ impl TileAtlasPool {
         self.allocator.set_cold_page_retain_frames(frames);
     }
 
+    /// 为指定瓦片句柄设置或清除可读调试标签（供 VRAM 盘点 L2 视图展示）。
+    pub fn set_tile_label(&mut self, handle: TileAtlasHandle, label: impl Into<Arc<str>>) {
+        let label: Arc<str> = label.into();
+        if label.is_empty() {
+            self.labels.remove(&handle);
+        } else {
+            self.labels.insert(handle, label);
+        }
+    }
+
+    /// 查询指定瓦片句柄的可读调试标签。
+    #[must_use]
+    pub fn tile_label(&self, handle: TileAtlasHandle) -> Option<&str> {
+        self.labels.get(&handle).map(AsRef::as_ref)
+    }
+
     /// 分配新句柄并上传一个满尺寸（`tile_px × tile_px` 内容 + `halo_px` 边距）RGBA8 瓦片。
     ///
     /// # Errors
@@ -287,6 +328,36 @@ impl TileAtlasPool {
     pub fn upload_tile(&mut self, rgba: Vec<u8>) -> Result<TileAtlasHandle, GpuError> {
         let tile_px = self.allocator.layout().tile_px;
         self.upload_tile_with_content_size(tile_px, tile_px, rgba)
+    }
+
+    /// 分配新句柄、附加调试标签并上传满尺寸 RGBA8 瓦片。
+    ///
+    /// # Errors
+    /// 当像素字节长度不匹配或图集分配失败时返回 [`GpuError`]。
+    pub fn upload_tile_labeled(
+        &mut self,
+        label: impl Into<Arc<str>>,
+        rgba: Vec<u8>,
+    ) -> Result<TileAtlasHandle, GpuError> {
+        let handle = self.upload_tile(rgba)?;
+        self.set_tile_label(handle, label);
+        Ok(handle)
+    }
+
+    /// 分配新句柄、附加调试标签并上传指定有效内容尺寸的 RGBA8 瓦片。
+    ///
+    /// # Errors
+    /// 当内容尺寸越界、像素字节长度不匹配或图集分配失败时返回 [`GpuError`]。
+    pub fn upload_tile_with_content_size_labeled(
+        &mut self,
+        label: impl Into<Arc<str>>,
+        content_width: u32,
+        content_height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<TileAtlasHandle, GpuError> {
+        let handle = self.upload_tile_with_content_size(content_width, content_height, rgba)?;
+        self.set_tile_label(handle, label);
+        Ok(handle)
     }
 
     /// 分配新句柄并上传指定有效内容尺寸（`content_width <= tile_px`, `content_height <= tile_px`）
@@ -425,6 +496,7 @@ impl TileAtlasPool {
         }
         let _ = self.allocator.release(&handle);
         record.status = TileRecordStatus::Released;
+        self.labels.remove(&handle);
         self.dirty = true;
         true
     }
@@ -504,6 +576,53 @@ impl TileAtlasPool {
             uv_bounds,
             content_size: Vec2::new(record.content_width as f32, record.content_height as f32),
         })
+    }
+
+    /// 导出指定 Bindless 槽位所属瓦片图集页的只读 L2 装箱子项列表。
+    #[must_use]
+    pub fn page_items_by_slot(&self, slot: u32) -> Vec<TileAtlasPackingItem<'_>> {
+        let Some((&page_id, _)) = self
+            .page_slots
+            .iter()
+            .find(|(_, state)| matches!(state, TilePageSlotState::Ready(s) if *s == slot))
+        else {
+            return Vec::new();
+        };
+        let layout = self.allocator.layout();
+        let mut items = Vec::new();
+        for (&handle, record) in &self.entries {
+            if record.status != TileRecordStatus::Resident {
+                continue;
+            }
+            let Some(loc) = self.allocator.locate(&handle) else {
+                continue;
+            };
+            if loc.page_id != page_id {
+                continue;
+            }
+            let Some((x, y)) = layout.cell_origin(loc.cell_index) else {
+                continue;
+            };
+            let Some(uv_bounds) = layout.cell_uv_bounds_subrect(
+                loc.cell_index,
+                record.content_width,
+                record.content_height,
+            ) else {
+                continue;
+            };
+            items.push(TileAtlasPackingItem {
+                handle,
+                label: self.tile_label(handle),
+                cell_index: loc.cell_index,
+                x: x + layout.halo_px,
+                y: y + layout.halo_px,
+                content_width: record.content_width,
+                content_height: record.content_height,
+                uv_bounds,
+            });
+        }
+        items.sort_by_key(|item| item.cell_index);
+        items
     }
 
     /// 查询单个瓦片句柄当前的生命周期状态。
@@ -862,5 +981,27 @@ mod tests {
             &halo_filled[corner_off..corner_off + 4],
             &[100, 110, 120, 255]
         );
+
+    #[test]
+    fn tile_labels_and_page_items_by_slot_work() {
+        let layout = TileAtlasLayout::custom(64, 2, 2).expect("2x2 tile layout");
+        let mut pool = TileAtlasPool::with_layout(layout, layout.page_vram_bytes() * 2, 60);
+        let cell_bytes = vec![0x77u8; layout.cell_byte_len()];
+
+        let h0 = pool
+            .upload_tile_labeled("tile://thumb/0", cell_bytes.clone())
+            .expect("upload labeled tile");
+        assert_eq!(pool.tile_label(h0), Some("tile://thumb/0"));
+        let resolved = pool.resolve(h0).expect("resolved tile");
+        let items = pool.page_items_by_slot(resolved.bindless_slot);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].handle, h0);
+        assert_eq!(items[0].label, Some("tile://thumb/0"));
+        assert_eq!((items[0].content_width, items[0].content_height), (64, 64));
+
+        pool.set_tile_label(h0, "tile://thumb/0-renamed");
+        assert_eq!(pool.tile_label(h0), Some("tile://thumb/0-renamed"));
+        assert!(pool.release_tile(h0));
+        assert_eq!(pool.tile_label(h0), None);
     }
 }

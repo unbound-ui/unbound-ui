@@ -646,10 +646,31 @@ impl ExternalTextureManager {
         self.deferred_destroys.len() + self.deferred_imported_destroys.len()
     }
 
-    /// 当前活跃的托管外部纹理数量。
-    #[must_use]
     pub(crate) fn active_count(&self) -> usize {
         self.managed.len() + self.imported.len()
+    }
+
+    /// 枚举当前所有活跃托管外部纹理及延迟销毁队列字节数。
+    #[must_use]
+    pub(crate) fn entry_infos(&self) -> (Vec<ExternalTextureEntryInfo>, u64) {
+        let mut entries: Vec<ExternalTextureEntryInfo> = self
+            .managed
+            .iter()
+            .map(|(&slot, entry)| ExternalTextureEntryInfo {
+                slot,
+                desc: entry.desc,
+                storage_capable: entry.storage_capable,
+                allocation_bytes: entry.allocation_bytes,
+                estimated_bytes: u64::from(entry.desc.width)
+                    .saturating_mul(u64::from(entry.desc.height))
+                    .saturating_mul(4),
+            })
+            .collect();
+        entries.sort_unstable_by_key(|e| e.slot);
+        let deferred = self.deferred_destroys.iter().fold(0u64, |acc, entry| {
+            acc.saturating_add(entry.allocation_bytes)
+        });
+        (entries, deferred)
     }
 
     /// 当前活跃及延迟销毁队列中所有托管外部纹理占用的显存总字节数。
@@ -1043,4 +1064,14 @@ mod tests {
         let default_manager = ExternalTextureManager::default();
         assert_eq!(default_manager.pending_destroys(), 0);
     }
+}
+
+/// 单个托管外部 RGBA8 纹理的只读显存元信息。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ExternalTextureEntryInfo {
+    pub slot: u32,
+    pub desc: ManagedExternalTextureDesc,
+    pub storage_capable: bool,
+    pub allocation_bytes: u64,
+    pub estimated_bytes: u64,
 }

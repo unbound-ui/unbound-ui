@@ -11,8 +11,8 @@ pub mod types;
 
 pub use atlas::{
     ICON_ATLAS_PAGE_SIZE, ICON_R8_BASE_LAYER, ICON_R8_MAX_PAGES, ICON_RGBA8_BASE_LAYER,
-    ICON_RGBA8_MAX_PAGES, IconAtlas, IconAtlasFormat, IconAtlasSlot, IconAtlasStats,
-    IconAtlasUpload, IconCacheKey, IconRasterMode,
+    ICON_RGBA8_MAX_PAGES, IconAtlas, IconAtlasFormat, IconAtlasPackingItem, IconAtlasSlot,
+    IconAtlasStats, IconAtlasUpload, IconCacheKey, IconRasterMode,
 };
 pub use duotone::DuotonePreset;
 pub use fluent::{FluentGlyphSpec, FluentIcon, FluentIconCategory};
