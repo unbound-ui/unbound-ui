@@ -34,7 +34,8 @@ use crate::appearance::{AppearanceCaps, AppearanceDiff, AppearanceIntent, Window
 use crate::theme_driver::ThemeTransitionDriver;
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureHandle,
-    ExternalTextureOp, Modifiers as AppModifiers, ThemeKind, TileAtlasOp, VideoSurfaceOp,
+    ExternalTextureOp, ManagedExternalTextureOp, Modifiers as AppModifiers, ThemeKind, TileAtlasOp,
+    VideoSurfaceOp,
 };
 
 // ============================================================================
@@ -419,6 +420,241 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                         if let Err(error) = renderer.destroy_external_texture(slot) {
                             eprintln!(
                                 "[unbound-app] Could not destroy external texture {handle:?} (slot {slot}): {error:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        if needs_redraw {
+            self.runtime.invalidate();
+            window.request_redraw();
+        }
+        false
+    }
+
+    /// 消费本帧通用外部纹理（HDR/R32F/Mipmap/Win32/外部视图）上传、更新、导入、注册与释放操作。
+    ///
+    /// 返回 `true` 表示上传、更新或导入过程中捕获到 `DeviceLost`，调用方应短路并触发设备恢复。
+    pub(crate) fn process_managed_external_texture_ops(
+        &mut self,
+        ops: Vec<ManagedExternalTextureOp>,
+        window: &NativeWindow,
+    ) -> bool {
+        use ash::vk::Handle as _;
+
+        if ops.is_empty() {
+            return false;
+        }
+        let Some(renderer) = self.renderer.as_mut() else {
+            return false;
+        };
+        let mut needs_redraw = false;
+        for op in ops {
+            match op {
+                ManagedExternalTextureOp::Upload { handle, desc, data } => {
+                    match renderer.upload_external_texture(desc, &data) {
+                        Ok(slot) => {
+                            self.external_gpu_slots.insert(
+                                handle,
+                                (
+                                    slot,
+                                    desc.width,
+                                    desc.height,
+                                    desc.srgb,
+                                    desc.filter,
+                                    desc.address_mode,
+                                ),
+                            );
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Ok(slot));
+                            needs_redraw = true;
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "[unbound-app] Could not upload managed external texture {handle:?} ({}x{}): {error:?}",
+                                desc.width, desc.height
+                            );
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Err(format!("{error:?}")));
+                            if is_device_lost(&error) {
+                                return true;
+                            }
+                            needs_redraw = true;
+                        }
+                    }
+                }
+                ManagedExternalTextureOp::Update { handle, desc, data } => {
+                    let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.get(&handle).copied()
+                    else {
+                        eprintln!(
+                            "[unbound-app] Skipping update for unbound managed external texture {handle:?}"
+                        );
+                        continue;
+                    };
+                    let same_layout =
+                        renderer.managed_external_texture_desc(slot).is_some_and(|cur| {
+                            cur.width == desc.width
+                                && cur.height == desc.height
+                                && cur.format == desc.format
+                                && cur.mip_levels == desc.mip_levels
+                        });
+                    if same_layout {
+                        if let Err(error) = renderer.update_external_texture(slot, &data) {
+                            eprintln!(
+                                "[unbound-app] Could not update managed external texture {handle:?} (slot {slot}): {error:?}"
+                            );
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Err(format!("{error:?}")));
+                            if is_device_lost(&error) {
+                                return true;
+                            }
+                        }
+                    } else {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.release_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
+                        if let Err(error) = renderer.release_external_texture(slot) {
+                            eprintln!(
+                                "[unbound-app] Could not release resized managed external texture {handle:?} (slot {slot}): {error:?}"
+                            );
+                        }
+                        self.external_gpu_slots.remove(&handle);
+                        match renderer.upload_external_texture(desc, &data) {
+                            Ok(new_slot) => {
+                                self.external_gpu_slots.insert(
+                                    handle,
+                                    (
+                                        new_slot,
+                                        desc.width,
+                                        desc.height,
+                                        desc.srgb,
+                                        desc.filter,
+                                        desc.address_mode,
+                                    ),
+                                );
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_external_texture_slot(handle, Ok(new_slot));
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "[unbound-app] Could not re-upload resized managed external texture {handle:?} ({}x{}): {error:?}",
+                                    desc.width, desc.height
+                                );
+                                self.runtime.asset_hub_mut().commit_external_texture_slot(
+                                    handle,
+                                    Err(format!("{error:?}")),
+                                );
+                                if is_device_lost(&error) {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                    needs_redraw = true;
+                }
+                ManagedExternalTextureOp::ImportWin32 { handle, desc } => {
+                    match renderer.import_external_image_win32(desc) {
+                        Ok(imported) => {
+                            let slot = imported.bindless_slot;
+                            self.external_gpu_slots.insert(
+                                handle,
+                                (
+                                    slot,
+                                    desc.width,
+                                    desc.height,
+                                    false,
+                                    unbound_gpu::ExternalTextureFilter::Linear,
+                                    unbound_gpu::TextureAddressMode::ClampToEdge,
+                                ),
+                            );
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Ok(slot));
+                            needs_redraw = true;
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "[unbound-app] Could not import Win32 external texture {handle:?} ({}x{}): {error:?}",
+                                desc.width, desc.height
+                            );
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Err(format!("{error:?}")));
+                            if is_device_lost(&error) {
+                                return true;
+                            }
+                            needs_redraw = true;
+                        }
+                    }
+                }
+                ManagedExternalTextureOp::RegisterView {
+                    handle,
+                    raw_image_view,
+                    raw_sampler,
+                    width,
+                    height,
+                } => {
+                    if raw_image_view == 0 || raw_sampler == 0 {
+                        self.runtime.asset_hub_mut().commit_external_texture_slot(
+                            handle,
+                            Err("null Vulkan image view or sampler handle".to_string()),
+                        );
+                        needs_redraw = true;
+                        continue;
+                    }
+                    let view = ash::vk::ImageView::from_raw(raw_image_view);
+                    let sampler = ash::vk::Sampler::from_raw(raw_sampler);
+                    match renderer.register_external_texture(view, sampler) {
+                        Ok(slot) => {
+                            self.external_gpu_slots.insert(
+                                handle,
+                                (
+                                    slot,
+                                    width,
+                                    height,
+                                    false,
+                                    unbound_gpu::ExternalTextureFilter::Linear,
+                                    unbound_gpu::TextureAddressMode::ClampToEdge,
+                                ),
+                            );
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Ok(slot));
+                            needs_redraw = true;
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "[unbound-app] Could not register external texture view {handle:?} ({width}x{height}): {error:?}"
+                            );
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Err(format!("{error:?}")));
+                            if is_device_lost(&error) {
+                                return true;
+                            }
+                            needs_redraw = true;
+                        }
+                    }
+                }
+                ManagedExternalTextureOp::Release { handle } => {
+                    if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.release_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
+                        if let Err(error) = renderer.release_external_texture(slot) {
+                            eprintln!(
+                                "[unbound-app] Could not release managed external texture {handle:?} (slot {slot}): {error:?}"
                             );
                         }
                     }

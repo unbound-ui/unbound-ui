@@ -42,8 +42,8 @@ use crate::window_host_core::{
     translate_pointer_button, translate_tray_context_key, window_instance_extensions,
 };
 use crate::{
-    AppRuntime, Application, Bc7GpuOp, ExternalTextureOp, ImeUpdate, ThemeKind, TileAtlasOp,
-    VideoSurfaceOp,
+    AppRuntime, Application, Bc7GpuOp, ExternalTextureOp, ImeUpdate, ManagedExternalTextureOp,
+    ThemeKind, TileAtlasOp, VideoSurfaceOp,
 };
 
 /// 每帧开始时执行的宿主钩子；在 UI 线程上拿到运行时的可变引用。
@@ -1678,6 +1678,16 @@ impl<A: Application> WindowedRunner<A> {
             .process_external_texture_ops(ops, window);
     }
 
+    fn process_managed_external_texture_ops(
+        &mut self,
+        ops: Vec<ManagedExternalTextureOp>,
+        window: &NativeWindow,
+    ) {
+        let _ = self
+            .gpu_ops_context()
+            .process_managed_external_texture_ops(ops, window);
+    }
+
     /// 消费本帧视频表面上传、离屏驱逐与主动释放操作，并将分配结果回写至 `AssetHub`。
     fn process_video_surface_ops(&mut self, ops: Vec<VideoSurfaceOp>, window: &NativeWindow) {
         let _ = self
@@ -2988,6 +2998,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             surf.mark_dirty();
         }
         self.process_external_texture_ops(report.external_texture_ops, window);
+        self.process_managed_external_texture_ops(report.managed_external_texture_ops, window);
         self.process_video_surface_ops(report.video_surface_ops, window);
         let blur_backfilled = self.process_texture_blurs(&report.texture_blurs, window);
         self.sync_viewports_3d(&report.viewports_3d, window);

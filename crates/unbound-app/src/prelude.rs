@@ -87,6 +87,7 @@ pub use crate::{
     DEFAULT_VIDEO_VRAM_BUDGET_BYTES, DevToolsLocale, DevToolsStrings, DirtyFlags,
     EdgeAutoScrollLease, ErasedUiWidget, EventOutcome, ExternalTextureDesc, ExternalTextureHandle,
     ExternalTextureOp, ExternalTextureState, FLOATING_ACRYLIC_Z_BASE, FrameReport, I18nBundle,
+    ManagedExternalTextureOp,
     KeyDiscriminator, KeyScope, LayoutDirection, LayoutQuery, Locale, ModalPlacement, Modifiers,
     NodeDebugMeta, OcclusionCullingStats, OverlayManager, PendingWidget, Propagation, ROOT,
     TabHitTarget, TextOverflow, TextureBlurRequest, ThemeSnapshotKey, ThemeSyncOutcome,

@@ -21,7 +21,8 @@ use unbound_theme::ThemeSet;
 use crate::theme_driver::{ThemeTransitionDriver, make_theme_snapshot_key};
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureHandle,
-    ExternalTextureOp, FrameReport, Modifiers, TileAtlasOp, VideoSurfaceOp, Viewport3DFrameEntry,
+    ExternalTextureOp, FrameReport, ManagedExternalTextureOp, Modifiers, TileAtlasOp,
+    VideoSurfaceOp, Viewport3DFrameEntry,
 };
 
 use super::{BeforeRenderHookFn, InteractionDriver};
@@ -497,6 +498,10 @@ impl<A: Application> OffscreenTestHarness<A> {
                 &mut renderer,
                 std::mem::take(&mut report.external_texture_ops),
             );
+            needs_rebuild |= self.process_managed_external_texture_ops(
+                &mut renderer,
+                std::mem::take(&mut report.managed_external_texture_ops),
+            );
             needs_rebuild |= self.process_video_surface_ops(
                 &mut renderer,
                 std::mem::take(&mut report.video_surface_ops),
@@ -531,6 +536,10 @@ impl<A: Application> OffscreenTestHarness<A> {
                 let _ = self.process_external_texture_ops(
                     &mut renderer,
                     follow.external_texture_ops.clone(),
+                );
+                let _ = self.process_managed_external_texture_ops(
+                    &mut renderer,
+                    follow.managed_external_texture_ops.clone(),
                 );
                 let _ =
                     self.process_video_surface_ops(&mut renderer, follow.video_surface_ops.clone());
@@ -730,6 +739,185 @@ impl<A: Application> OffscreenTestHarness<A> {
                                 .commit_blurred_texture_slot(slot, None);
                         }
                         let _ = renderer.destroy_external_texture(slot);
+                    }
+                }
+            }
+        }
+        needs_rebuild
+    }
+
+    fn process_managed_external_texture_ops(
+        &mut self,
+        renderer: &mut Renderer,
+        ops: Vec<ManagedExternalTextureOp>,
+    ) -> bool {
+        use ash::vk::Handle as _;
+
+        let mut needs_rebuild = false;
+        for op in ops {
+            match op {
+                ManagedExternalTextureOp::Upload { handle, desc, data } => {
+                    match renderer.upload_external_texture(desc, &data) {
+                        Ok(slot) => {
+                            self.external_gpu_slots.insert(
+                                handle,
+                                (
+                                    slot,
+                                    desc.width,
+                                    desc.height,
+                                    desc.srgb,
+                                    desc.filter,
+                                    desc.address_mode,
+                                ),
+                            );
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Ok(slot));
+                            needs_rebuild = true;
+                        }
+                        Err(error) => {
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Err(format!("{error:?}")));
+                            needs_rebuild = true;
+                        }
+                    }
+                }
+                ManagedExternalTextureOp::Update { handle, desc, data } => {
+                    let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.get(&handle).copied()
+                    else {
+                        continue;
+                    };
+                    let same_layout =
+                        renderer.managed_external_texture_desc(slot).is_some_and(|cur| {
+                            cur.width == desc.width
+                                && cur.height == desc.height
+                                && cur.format == desc.format
+                                && cur.mip_levels == desc.mip_levels
+                        });
+                    if same_layout {
+                        if let Err(error) = renderer.update_external_texture(slot, &data) {
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Err(format!("{error:?}")));
+                        }
+                        needs_rebuild = true;
+                    } else {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.release_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
+                        let _ = renderer.release_external_texture(slot);
+                        self.external_gpu_slots.remove(&handle);
+                        match renderer.upload_external_texture(desc, &data) {
+                            Ok(new_slot) => {
+                                self.external_gpu_slots.insert(
+                                    handle,
+                                    (
+                                        new_slot,
+                                        desc.width,
+                                        desc.height,
+                                        desc.srgb,
+                                        desc.filter,
+                                        desc.address_mode,
+                                    ),
+                                );
+                                self.runtime
+                                    .asset_hub_mut()
+                                    .commit_external_texture_slot(handle, Ok(new_slot));
+                            }
+                            Err(error) => {
+                                self.runtime.asset_hub_mut().commit_external_texture_slot(
+                                    handle,
+                                    Err(format!("{error:?}")),
+                                );
+                            }
+                        }
+                        needs_rebuild = true;
+                    }
+                }
+                ManagedExternalTextureOp::ImportWin32 { handle, desc } => {
+                    match renderer.import_external_image_win32(desc) {
+                        Ok(imported) => {
+                            let slot = imported.bindless_slot;
+                            self.external_gpu_slots.insert(
+                                handle,
+                                (
+                                    slot,
+                                    desc.width,
+                                    desc.height,
+                                    false,
+                                    unbound_gpu::ExternalTextureFilter::Linear,
+                                    unbound_gpu::TextureAddressMode::ClampToEdge,
+                                ),
+                            );
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Ok(slot));
+                            needs_rebuild = true;
+                        }
+                        Err(error) => {
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Err(format!("{error:?}")));
+                            needs_rebuild = true;
+                        }
+                    }
+                }
+                ManagedExternalTextureOp::RegisterView {
+                    handle,
+                    raw_image_view,
+                    raw_sampler,
+                    width,
+                    height,
+                } => {
+                    if raw_image_view == 0 || raw_sampler == 0 {
+                        self.runtime.asset_hub_mut().commit_external_texture_slot(
+                            handle,
+                            Err("null Vulkan image view or sampler handle".to_string()),
+                        );
+                        needs_rebuild = true;
+                        continue;
+                    }
+                    let view = ash::vk::ImageView::from_raw(raw_image_view);
+                    let sampler = ash::vk::Sampler::from_raw(raw_sampler);
+                    match renderer.register_external_texture(view, sampler) {
+                        Ok(slot) => {
+                            self.external_gpu_slots.insert(
+                                handle,
+                                (
+                                    slot,
+                                    width,
+                                    height,
+                                    false,
+                                    unbound_gpu::ExternalTextureFilter::Linear,
+                                    unbound_gpu::TextureAddressMode::ClampToEdge,
+                                ),
+                            );
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Ok(slot));
+                            needs_rebuild = true;
+                        }
+                        Err(error) => {
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_external_texture_slot(handle, Err(format!("{error:?}")));
+                            needs_rebuild = true;
+                        }
+                    }
+                }
+                ManagedExternalTextureOp::Release { handle } => {
+                    if let Some((slot, _, _, _, _, _)) = self.external_gpu_slots.remove(&handle) {
+                        if let Some(blur_slot) = self.blur_tracker.remove_source(slot) {
+                            let _ = renderer.release_external_texture(blur_slot);
+                            self.runtime
+                                .asset_hub_mut()
+                                .commit_blurred_texture_slot(slot, None);
+                        }
+                        let _ = renderer.release_external_texture(slot);
                     }
                 }
             }
