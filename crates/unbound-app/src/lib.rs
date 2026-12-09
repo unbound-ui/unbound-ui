@@ -4818,6 +4818,15 @@ pub enum WidgetSpec {
         z: u16,
         hit_scrim: bool,
     },
+    /// Layout-independent outset outline primitive emitted after children and node clip scope.
+    BoxOutline {
+        color: unbound_abi::FillColor,
+        width: f32,
+        offset: f32,
+        radii: [f32; 4],
+        opacity: f32,
+        z: u16,
+    },
     /// 四向自定义双色 GPU 渐变表面。
     GradientSurface(unbound_widgets::GradientSurfaceDesc),
     /// 严格像素级正方形程序化棋盘格表面。
@@ -6257,6 +6266,8 @@ impl<'a> ViewBuilder<'a> {
         let has_surface = fill_color.is_visible()
             || (desc.border_width > 0.0 && border_color.is_visible())
             || desc.shadow_blur > 0.0;
+        let outline_color = desc.resolved_outline_color();
+        let has_outline = desc.outline_width > 0.0 && outline_color.is_visible();
         let is_interactive = desc.has(NodeFlags::INTERACTIVE);
         let pointer_through = desc.has(NodeFlags::POINTER_THROUGH);
         let next_z_base = if desc.z_index >= PORTAL_Z_BASE {
@@ -6374,6 +6385,24 @@ impl<'a> ViewBuilder<'a> {
                 key: 0,
                 node,
                 spec: WidgetSpec::ClipScopeEnd,
+                z_base: next_z_base,
+            });
+        }
+        if has_outline {
+            let outline_z = next_z_base.saturating_add(desc.resolved_outline_z_offset());
+            self.pending.push(PendingWidget {
+                key: effective_key
+                    .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    .wrapping_add(2),
+                node,
+                spec: WidgetSpec::BoxOutline {
+                    color: outline_color,
+                    width: desc.outline_width,
+                    offset: desc.outline_offset,
+                    radii: desc.radius,
+                    opacity: desc.opacity,
+                    z: outline_z,
+                },
                 z_base: next_z_base,
             });
         }
@@ -6630,6 +6659,7 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::TitleBarSlotShield
             | WidgetSpec::RichTextLine(_)
             | WidgetSpec::BoxSurface { .. }
+            | WidgetSpec::BoxOutline { .. }
             | WidgetSpec::InteractiveHit { .. }
             | WidgetSpec::ClipScopeBegin { .. }
             | WidgetSpec::ClipScopeEnd
@@ -19505,6 +19535,7 @@ impl<A: Application> AppRuntime<A> {
                     WidgetSpec::Dock { .. }
                     | WidgetSpec::Text { .. }
                     | WidgetSpec::BoxSurface { .. }
+                    | WidgetSpec::BoxOutline { .. }
                     | WidgetSpec::InteractiveHit { .. }
                     | WidgetSpec::TitleBarSlotShield
                     | WidgetSpec::ClipScopeBegin { .. }

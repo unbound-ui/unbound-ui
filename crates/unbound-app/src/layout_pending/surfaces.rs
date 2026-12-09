@@ -254,6 +254,88 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// Emits a layout-independent outset outline stroke primitive with concentric corner radii.
+    #[inline(never)]
+    pub(super) fn emit_box_outline(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
+        let WidgetSpec::BoxOutline {
+            color,
+            width,
+            offset,
+            radii,
+            opacity,
+            z,
+        } = &entry.spec
+        else {
+            return;
+        };
+        let rect = ctx.rect;
+        let eff_width = width.max(0.0);
+        if rect.width() <= 0.0 || rect.height() <= 0.0 || eff_width <= 0.0 || !color.is_visible() {
+            return;
+        }
+        let expand = *offset + eff_width;
+        let expanded_rect = unbound_math::Rect::new(
+            rect.origin.x - expand,
+            rect.origin.y - expand,
+            (rect.width() + expand * 2.0).max(0.0),
+            (rect.height() + expand * 2.0).max(0.0),
+        );
+        if expanded_rect.width() <= 0.0 || expanded_rect.height() <= 0.0 {
+            return;
+        }
+        let outer_radii = radii.map(|r| if r > 0.0 { (r + expand).max(0.0) } else { 0.0 });
+        let mut extra_flags = unbound_gpu::PrimFlags::EMPTY;
+        let (border_word, border_tok) = match *color {
+            unbound_abi::FillColor::Token(tok) => (u32::from(tok), unbound_theme::Token::new(tok)),
+            unbound_abi::FillColor::Rgba(rgba) => {
+                extra_flags = extra_flags | unbound_gpu::PrimFlags::DIRECT_RGBA_BORDER;
+                (unbound_gpu::pack_rgba8(rgba), unbound_theme::Token::NONE)
+            }
+        };
+        let clamped_opacity = opacity.clamp(0.0, 1.0);
+        let mut stroke = unbound_widgets::primitive::instance(
+            expanded_rect,
+            outer_radii,
+            unbound_theme::Token::NONE,
+            border_tok,
+            eff_width,
+            0.0,
+            PrimType::Stroke,
+            SubElement::Border,
+            *z,
+        );
+        stroke.fill_token_or_uv = 0;
+        stroke.border_token_or_tex = border_word;
+        stroke.set_border_width(eff_width);
+        if extra_flags != unbound_gpu::PrimFlags::EMPTY {
+            stroke.prim_type_and_flags = GpuPrimitiveInstance::pack_type(
+                PrimType::Stroke,
+                unbound_gpu::BlendMode::Normal,
+                unbound_gpu::PrimFlags::with_sub(SubElement::Border, extra_flags).bits(),
+            );
+        }
+        stroke.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(*z, clamped_opacity);
+        let raster_scale = ctx.raster_scale;
+        let mut text_ctx = unbound_widgets::TextCtx {
+            engine: &mut self.text_engine,
+            cache: &mut self.glyph_cache,
+            atlas_clock: self.frame_count,
+            raster_scale,
+            caret_blink_visible: true,
+        };
+        push_resolved_widget_output(
+            &mut self.collector,
+            entry.key,
+            WidgetOutput {
+                primitives: vec![stroke],
+                ..Default::default()
+            },
+            &mut self.icon_atlas,
+            &mut text_ctx,
+            raster_scale,
+        );
+    }
+
     /// 注册可交互容器的纯命中区域。
     #[inline(never)]
     pub(super) fn emit_interactive_hit(&mut self, entry: &PendingWidget, ctx: EmitCtx) {

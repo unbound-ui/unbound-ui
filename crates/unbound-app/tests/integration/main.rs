@@ -36,6 +36,7 @@ mod marquee;
 mod media_transport_controls;
 mod multi_window_ghost_purpose;
 mod offscreen_harness;
+mod outline_system;
 mod overlay_escape_system;
 mod overlay_focus_trap;
 mod overlay_portal_channel_l3;

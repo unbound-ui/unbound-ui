@@ -344,6 +344,13 @@ impl Position {
 /// 否则任何为了绘制层级而提高 `z_index` 的普通容器都会被误判成浮层。
 pub const PORTAL_Z_BASE: i32 = 1000;
 
+/// Flow-band foreground Z offset for normal/hover layout-independent outlines (ADR-0084).
+pub const OUTLINE_Z_NORMAL: u16 = 500;
+/// Flow-band foreground Z offset for elevated/selected/focused outlines (ADR-0084).
+pub const OUTLINE_Z_ELEVATED: u16 = 520;
+/// Upper bound of the Flow-band outline sub-band, strictly below controls (+700..=720) and scrollbars (+740).
+pub const OUTLINE_Z_MAX: u16 = 699;
+
 /// 全框架五段式绘制深度分区（ADR-0060 单一真相源）。
 ///
 /// 将整帧 `u16` 绘制深度硬划分为互不重叠的五个区间，从根源上防止普通常规流控件
@@ -496,6 +503,8 @@ bitflags_like! {
         /// 轻量级滚轮事件冒泡边界：滚轮滚动与 `AppEvent::Wheel` 沿逻辑父链上浮到此即截断，
         /// 防止悬浮工具条或浮层内的滚轮穿透到底层舞台或外层滚动区。
         const STOP_WHEEL_BUBBLE   = 1 << 19;
+        /// `RawNodeDesc::outline_color` carries a little-endian packed direct sRGB RGBA8 color instead of a theme token.
+        const OUTLINE_RGBA        = 1 << 20;
     }
 }
 
@@ -721,6 +730,16 @@ pub struct RawNodeDesc {
     pub font_size: f32,
     pub line_height: f32,
     pub z_index: i32,
+    /// Layout-independent outset outline color (theme token or packed RGBA8 when `NodeFlags::OUTLINE_RGBA` is set).
+    pub outline_color: u32,
+    /// Layout-independent outset outline stroke width in logical pixels (`0.0` disables outline).
+    pub outline_width: f32,
+    /// Gap between the node outer edge and the outline inner edge in logical pixels (`0.0` = flush outset).
+    pub outline_offset: f32,
+    /// Flow-band foreground Z elevation offset (`0` = normal `+500`, `> 0` = elevated `+520`, clamped `< 700`).
+    pub outline_z_offset: u16,
+    /// Explicit zero-initialized padding preserving `bytemuck::Pod` alignment.
+    pub _outline_pad: u16,
 
     // ---- 标识 / 行为 ----
     pub tag: u8,
@@ -784,6 +803,11 @@ impl Default for RawNodeDesc {
             font_size: 14.0,
             line_height: 0.0,
             z_index: 0,
+            outline_color: 0,
+            outline_width: 0.0,
+            outline_offset: 0.0,
+            outline_z_offset: 0,
+            _outline_pad: 0,
             tag: NodeTag::Container as u8,
             display: Display::Flex as u8,
             direction: FlexDirection::Column as u8,
@@ -975,6 +999,90 @@ impl RawNodeDesc {
                 self.border_color as u16
             };
             FillColor::Token(tok)
+        }
+    }
+
+    /// Sets a layout-independent outset outline using a theme token and logical stroke width.
+    #[must_use]
+    pub fn outline(mut self, color: impl Into<u32>, width: f32) -> Self {
+        self.outline_color = color.into();
+        self.outline_width = width;
+        self.flags &= !NodeFlags::OUTLINE_RGBA.bits();
+        self
+    }
+
+    /// Sets a layout-independent outset outline using a direct sRGB RGBA8 color and logical stroke width.
+    #[must_use]
+    pub fn outline_rgba(mut self, rgba: [u8; 4], width: f32) -> Self {
+        self.outline_color = pack_rgba8(rgba);
+        self.outline_width = width;
+        self.flags |= NodeFlags::OUTLINE_RGBA.bits();
+        self
+    }
+
+    /// Sets a layout-independent outset outline using [`FillColor`] and logical stroke width.
+    #[must_use]
+    pub fn outline_color_value(self, color: FillColor, width: f32) -> Self {
+        match color {
+            FillColor::Token(tok) => self.outline(u32::from(tok), width),
+            FillColor::Rgba(rgba) => self.outline_rgba(rgba, width),
+        }
+    }
+
+    /// Sets the gap between the node outer edge and the outline inner edge in logical pixels.
+    #[must_use]
+    pub fn outline_offset(mut self, offset: f32) -> Self {
+        self.outline_offset = offset;
+        self
+    }
+
+    /// Marks the outline as elevated (selected/focused `+520`) or normal (default/hover `+500`).
+    #[must_use]
+    pub fn outline_elevated(mut self, elevated: bool) -> Self {
+        self.outline_z_offset = if elevated {
+            OUTLINE_Z_ELEVATED - OUTLINE_Z_NORMAL
+        } else {
+            0
+        };
+        self
+    }
+
+    /// Resolves the outline color specification (distinguishing theme tokens from direct RGBA8).
+    #[must_use]
+    pub const fn resolved_outline_color(&self) -> FillColor {
+        if (self.flags & NodeFlags::OUTLINE_RGBA.bits()) != 0 {
+            FillColor::Rgba(unpack_rgba8(self.outline_color))
+        } else {
+            let tok = if self.outline_color > u16::MAX as u32 {
+                u16::MAX
+            } else {
+                self.outline_color as u16
+            };
+            FillColor::Token(tok)
+        }
+    }
+
+    /// Resolves the Flow-band foreground Z offset (`500` normal, `520` elevated, clamped `<= 699`).
+    #[inline]
+    #[must_use]
+    pub const fn resolved_outline_z_offset(&self) -> u16 {
+        let base = if self.outline_z_offset == 0 {
+            OUTLINE_Z_NORMAL
+        } else if self.outline_z_offset >= OUTLINE_Z_NORMAL {
+            self.outline_z_offset
+        } else {
+            let min_elevated_delta = OUTLINE_Z_ELEVATED - OUTLINE_Z_NORMAL;
+            let delta = if self.outline_z_offset < min_elevated_delta {
+                min_elevated_delta
+            } else {
+                self.outline_z_offset
+            };
+            OUTLINE_Z_NORMAL.saturating_add(delta)
+        };
+        if base > OUTLINE_Z_MAX {
+            OUTLINE_Z_MAX
+        } else {
+            base
         }
     }
 
@@ -1400,5 +1508,52 @@ mod tests {
         assert!(combined.has(NodeFlags::POINTER_THROUGH));
         assert!(combined.has(NodeFlags::STOP_POINTER_BUBBLE));
         assert!(combined.has(NodeFlags::STOP_WHEEL_BUBBLE));
+    }
+
+    #[test]
+    fn outline_builders_round_trip_and_preserve_pod_alignment() {
+        let size = core::mem::size_of::<RawNodeDesc>();
+        assert_eq!(size % 8, 0);
+        assert!(size <= 512);
+
+        let default_node = RawNodeDesc::default();
+        assert_eq!(default_node.outline_color, 0);
+        assert_eq!(default_node.outline_width, 0.0);
+        assert_eq!(default_node.outline_offset, 0.0);
+        assert_eq!(default_node.outline_z_offset, 0);
+        assert_eq!(default_node.resolved_outline_color(), FillColor::NONE);
+        assert_eq!(default_node.resolved_outline_z_offset(), OUTLINE_Z_NORMAL);
+
+        let rgba_outline = RawNodeDesc::container()
+            .outline_rgba([0, 120, 212, 255], 2.0)
+            .outline_offset(1.5)
+            .outline_elevated(true);
+        assert!(rgba_outline.has(NodeFlags::OUTLINE_RGBA));
+        assert_eq!(
+            rgba_outline.resolved_outline_color(),
+            FillColor::Rgba([0, 120, 212, 255])
+        );
+        assert_eq!(rgba_outline.outline_width, 2.0);
+        assert_eq!(rgba_outline.outline_offset, 1.5);
+        assert_eq!(rgba_outline.resolved_outline_z_offset(), OUTLINE_Z_ELEVATED);
+
+        let token_outline = rgba_outline.outline(19u32, 3.0).outline_elevated(false);
+        assert!(!token_outline.has(NodeFlags::OUTLINE_RGBA));
+        assert_eq!(token_outline.resolved_outline_color(), FillColor::Token(19));
+        assert_eq!(token_outline.outline_width, 3.0);
+        assert_eq!(token_outline.resolved_outline_z_offset(), OUTLINE_Z_NORMAL);
+
+        let color_val = RawNodeDesc::container()
+            .outline_color_value(FillColor::from_rgba(10, 20, 30, 255), 1.0);
+        assert_eq!(
+            color_val.resolved_outline_color(),
+            FillColor::Rgba([10, 20, 30, 255])
+        );
+
+        let clamped = RawNodeDesc {
+            outline_z_offset: 999,
+            ..RawNodeDesc::default()
+        };
+        assert_eq!(clamped.resolved_outline_z_offset(), OUTLINE_Z_MAX);
     }
 }
