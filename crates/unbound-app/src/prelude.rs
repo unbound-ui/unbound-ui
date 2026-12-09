@@ -19,6 +19,10 @@ pub use crate::idle_auto_hide::{
     IdleAutoHideSuppressors,
 };
 pub use crate::input_arbiter::{InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision};
+pub use crate::launch::{
+    LaunchMode, LaunchOptions, app_args, is_headless_requested, launch_options,
+    strip_framework_args,
+};
 pub use crate::multi_window::{
     BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState, MultiWindowConfig,
     MultiWindowCoordinator, MultiWindowFactory, WindowContext, WindowCreatedHook, WindowGeometry,

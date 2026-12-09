@@ -100,6 +100,7 @@ pub mod idle_auto_hide;
 pub mod input_arbiter;
 pub mod inspector;
 pub mod key_scope;
+pub mod launch;
 pub mod layer_transition;
 mod layout_pending;
 pub mod local_hover;
@@ -216,6 +217,10 @@ pub use i18n::{I18nBundle, LayoutDirection, Locale, global_locale, set_global_lo
 pub use input_arbiter::{InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision};
 pub use inspector::{EventTrace, Inspector, InspectorNode, InspectorScene};
 pub use key_scope::KeyScope;
+pub use launch::{
+    LaunchMode, LaunchOptions, app_args, is_headless_requested, launch_options,
+    strip_framework_args,
+};
 pub use layer_transition::{
     CrossFadeLayer, DEFAULT_CROSS_FADE_DURATION, DEFAULT_MIN_VISIBLE_OPACITY, LayerCrossFadeState,
     OpacityEasing, OpacityTransitionConfig,

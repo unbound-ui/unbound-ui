@@ -349,7 +349,10 @@ pub fn is_headless_or_ci_env() -> bool {
     if cfg!(test) {
         return true;
     }
-    env_flag_set("CI") || env_flag_set("UNBOUND_HEADLESS") || env_flag_set("NEXTEST")
+    env_flag_set("CI")
+        || env_flag_set("UNBOUND_HEADLESS")
+        || env_flag_set("NEXTEST")
+        || crate::launch::is_headless_requested()
 }
 
 /// 判断是否应展示原生崩溃对话框（纯逻辑函数，便于单测覆盖）。
