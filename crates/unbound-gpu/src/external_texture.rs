@@ -603,7 +603,10 @@ impl ExternalTextureManager {
     }
 
     /// 登记通过 Win32 零拷贝导入的外部纹理资源，使其随槽位释放与渲染器销毁自动回收。
-    #[cfg_attr(not(windows), expect(dead_code, reason = "only used by Win32 external image import"))]
+    #[cfg_attr(
+        not(windows),
+        expect(dead_code, reason = "only used by Win32 external image import")
+    )]
     pub(crate) fn register_imported(&mut self, imported: ImportedExternalTexture) {
         self.imported
             .insert(imported.bindless_slot, OwnedImportedTexture(imported));
