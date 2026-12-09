@@ -1028,3 +1028,13 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 **观察者效应隔离（Observer-Effect Isolation）**：
 运行时在注入 DevTools 高亮、停靠面板与 F9 性能浮层之前强制冻结纯宿主图元与字形基线的架构约束，确保所有性能快照、单帧渲染解剖与节点统计严格排除调试覆盖层自身开销。
 *避免使用*：把 DevTools 自身图元混入宿主统计、带覆盖层一起做基线 Diff
+
+## 界面缩放浮层与反缩放反馈
+
+**界面缩放浮层（`ScaleOsd`）**：
+由 `unbound-app` 运行时默认托管、挂载于 `ZBand::TopMost` 浮层通道的横向胶囊状缩放提示与步进控制器，默认居中显示并以 `1.0 / ui_scale` 反缩放保持恒定物理可读尺寸；采用应用内亚克力（`AcrylicPreset::Transient`）材质并随全局透明与高对比度开关自动回退，提供 `-` / `+` 步进、中央数字隐式单击复位 `100%`、悬停保活与业务侧配置/自绘扩展能力。
+*避免使用*：Zoom Toast、缩放下拉弹窗、随界面等比放大的缩放提示框
+
+**矩形九宫格锚点（`RectAnchor`）**：
+定义于 `unbound-math` 的通用九宫格容器停靠点枚举（`TopLeft` / `TopCenter` / `TopRight` / `CenterLeft` / `Center` / `CenterRight` / `BottomLeft` / `BottomCenter` / `BottomRight`），提供归一化坐标与容器内安全边距定位能力，供 `ScaleOsd` 及所有浮层、通知、HUD 统一复用；与画布变换操纵手柄（`unbound-canvas::select::Handle`）保持语义分离。
+*避免使用*：ScaleOsdAnchor、CornerAnchor、把画布 Handle 混用作浮层停靠点
