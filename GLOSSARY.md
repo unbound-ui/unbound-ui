@@ -488,6 +488,18 @@ WinUI 3 官方控件库中不存在、面向专业工具与工业工作台场景
 **实例发现清单（Instance Discovery Manifest）**：
 启用控制面网关的应用在用户私有运行时目录写入的轻量进程元数据（进程号、应用名、窗口清单、动态回环端口与本地令牌），用于多窗口/多实例无冲突自动发现。
 *避免使用*：固定写死端口号、全局共享无权文件
+
+**统一启动模式（Unified Launch Mode）**：
+`unbound-app` 启动期按「CLI 优先于环境变量」裁决的应用运行形态，收敛为 `Windowed`（桌面窗口）、`HeadlessUi`（完整无头 UI 宿主，可叠加离屏渲染）、`HeadlessService`（纯服务无头宿主）与 `HeadlessSmoke`（无头冒烟自检后退出）四态，并在运行器内部自动分流。
+*避免使用*：应用私有无头开关（如 `CHAHU_HEADLESS`）、桌面/无头双入口分叉
+
+**纯服务无头宿主（Headless Service Host）**：
+不构建 UI 运行时与帧循环、仅托管 `ControlPlaneGateway` 与业务无锁扩展命令并响应优雅退出信号的轻量无头运行形态，面向后台守护与纯 IPC 服务场景。
+*避免使用*：业务层手写网关启动与裸 `ctrl_c` 挂起胶水
+
+**框架保留启动旗标（Framework Launch Flags）**：
+由 `unbound-app` 统一接管并在透传给业务 CLI 解析器前经 `app_args()` 剥离的标准启动参数集合（`--headless[=ui|service]`、`--headless-smoke`、`--offscreen`、`--headless-size`、`--ctl*`），使任意宿主应用零样板获得一致的无头与控制面能力。
+*避免使用*：业务 CLI 重复白名单声明框架旗标
 ## WinUI 3 生态来历与规划路线
 
 **控件对齐层级（ControlClass）**：
