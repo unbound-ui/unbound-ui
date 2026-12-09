@@ -1501,7 +1501,7 @@ fn build_appearance_style_group(desc: &RawNodeDesc, theme_lut: &ThemeLut) -> Sty
             swatch_rgba: border_swatch,
         },
     ];
-    if desc.outline_width > 0.0 {
+    if desc.outline_width > 0.0 && desc.resolved_outline_color().is_visible() {
         let (outline_val, outline_swatch) = describe_color_field(
             desc.outline_color,
             desc.has(NodeFlags::OUTLINE_RGBA),
@@ -2527,7 +2527,7 @@ mod tests {
 
     #[test]
     fn appearance_style_group_displays_outline_property_when_enabled() {
-        let theme_set = ThemeSet::default();
+        let theme_set = ThemeSet::default_set();
         let theme_lut = ThemeLut::from_palette(theme_set.palette(ThemeKind::Dark));
 
         let plain = RawNodeDesc::default();

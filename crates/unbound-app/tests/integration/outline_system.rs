@@ -933,8 +933,13 @@ mod offscreen_pixel_gates {
             .scene()
             .primitives
             .iter()
-            .find(|p| p.depth_u16() == 740 && p.size[0] >= 2.0 && p.size[1] >= 8.0)
-            .expect("ScrollView with Always visibility must emit scrollbar at z=740");
+            .find(|p| {
+                p.depth_u16() == 741
+                    && (p.z_and_opacity & 0xffff) > 0
+                    && p.size[0] >= 2.0
+                    && p.size[1] >= 8.0
+            })
+            .expect("ScrollView with Always visibility must emit scrollbar thumb at z=741");
         assert!(scrollbar_prim.depth_u16() > OUTLINE_Z_ELEVATED);
         let sb_x = (scrollbar_prim.local_pos[0] + scrollbar_prim.size[0] * 0.5) as u32;
         let sb_y = (scrollbar_prim.local_pos[1] + scrollbar_prim.size[1] * 0.5) as u32;
