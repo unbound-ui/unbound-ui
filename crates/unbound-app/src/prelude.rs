@@ -155,7 +155,8 @@ pub use unbound_text::{
 };
 pub use unbound_theme::typography::geometry::READABLE_FORM_MAX_WIDTH;
 pub use unbound_theme::{
-    AccentBrand, AcrylicPreset, AcrylicRecipe, CANONICAL_SCALE_STEPS,
+    AccentBrand, AcrylicPreset, AcrylicRecipe, CANONICAL_SCALE_STEPS, SurfaceOverride,
+    SurfaceRecipe, SurfaceRole, SurfaceStyle,
     DEFAULT_THEME_TRANSITION_DURATION_SECS, ProductPreset, ThemeKind, ThemeState, ThemeTransition,
     ThemeTransitionConfig, Token, snap_ui_scale, step_ui_scale, typography,
 };
@@ -183,6 +184,7 @@ pub use unbound_widgets::{
     COLUMN_DEFAULT_MAX_WIDTH, COLUMN_DEFAULT_MIN_WIDTH, COLUMN_DIVIDER_WIDTH,
     COLUMN_FILTER_BUTTON_WIDTH, COLUMN_HEADER_BAR_HEIGHT, COLUMN_RESIZE_HANDLE_WIDTH, CalloutDesc,
     CalloutState, CanvasTileDraw, CanvasTileTexture, CardDesc, ChartDesc, ChartSeries, ChartState,
+    ResolvedSurfaceChrome, SurfaceChrome, SurfaceContext,
     CheckState, CheckboxDesc, CheckerboardDesc, ChromeCollapseConfig, ChromeCollapseInput,
     ChromeCollapsePhase, ChromeCollapseState, CodeBlockDesc, CodeBlockState, CodeEditorDesc,
     CodeEditorState, CodeLanguage, ColorFormat, ColorPart, ColorPickerDesc, ColorPickerState,

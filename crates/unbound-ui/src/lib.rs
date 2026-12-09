@@ -99,6 +99,8 @@ pub use unbound_widgets::title_bar::{
 pub use unbound_widgets::title_bar_widget::TitleBarWidgetDesc;
 pub use unbound_widgets::{
     AcrylicPreset, ControlState, IconDrawCommand, IconEmitContext, InputDropdownDesc,
+    ResolvedSurfaceChrome, SurfaceChrome, SurfaceContext, SurfaceOverride, SurfaceRecipe,
+    SurfaceRole, SurfaceStyle,
     InputDropdownFooter, InputDropdownItem, InputDropdownLayout, InputDropdownShortcutItem,
     InputDropdownState, InputDropdownStyle, NestedHoverPopoverState, Placement, PointerPhase,
     WidgetIcon, WidgetOutput, compute_input_dropdown_layout, emit_input_dropdown,

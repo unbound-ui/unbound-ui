@@ -1426,8 +1426,10 @@ pub struct AppContext {
     pending_backdrop: Option<Option<WindowBackdropMaterial>>,
     /// 当前原生窗口的系统后景材质（如 Mica / Acrylic）是否实际激活（由窗口运行器自动同步）。
     pub backdrop_active: bool,
-    /// 全局透明效果开关（默认 `true`；关闭时 `ScaleOsd` 等应用内亚克力浮层无抖动回退纯色底板）。
+    /// 全局透明效果开关（默认 `true`；只读系统透明策略闸门，关闭时全部表面无损回退纯色底板且不改写 `surface_style`）。
     pub transparency_enabled: bool,
+    /// 全局表面材质风格（默认 [`unbound_theme::SurfaceStyle::Acrylic`]，ADR-0085）。
+    pub surface_style: unbound_theme::SurfaceStyle,
     /// 本帧主标题栏的实际逻辑高度（每帧根据主标题栏绑定自动刷新，未注册时为 `0.0`）。
     pub active_title_bar_height: f32,
     /// 当前原生窗口是否处于系统级真全屏状态（由窗口运行器自动同步）。
@@ -1639,6 +1641,7 @@ impl AppContext {
             pending_backdrop: None,
             backdrop_active: false,
             transparency_enabled: true,
+            surface_style: unbound_theme::SurfaceStyle::Acrylic,
             active_title_bar_height: 0.0,
             window_fullscreen: false,
             window_occluded: false,
@@ -2690,6 +2693,27 @@ impl AppContext {
     #[must_use]
     pub const fn transparency_enabled(&self) -> bool {
         self.transparency_enabled
+    }
+
+    /// 设置全局表面材质风格（ADR-0085）。
+    pub fn set_surface_style(&mut self, style: unbound_theme::SurfaceStyle) {
+        self.surface_style = style;
+    }
+
+    /// 读取当前保存的全局表面材质风格（系统透明策略关闭或高对比度降级时仍保留用户偏好）。
+    #[must_use]
+    pub const fn surface_style(&self) -> unbound_theme::SurfaceStyle {
+        self.surface_style
+    }
+
+    /// 构造当前帧的表面材质解析上下文（ADR-0085）。
+    #[must_use]
+    pub const fn surface_context(&self) -> unbound_widgets::SurfaceContext {
+        unbound_widgets::SurfaceContext {
+            theme: self.theme,
+            style: self.surface_style,
+            system_transparency_enabled: self.transparency_enabled,
+        }
     }
 
     /// 静默设置全局 UI 缩放比例（钳制在 `MIN_APP_ZOOM..=MAX_APP_ZOOM` 并同步逻辑视口），
@@ -4883,6 +4907,8 @@ pub enum WidgetSpec {
         /// 圆角半径（逻辑像素）。
         radius: f32,
     },
+    /// 声明式表面材质容器底板（绘制期读取容器精确布局矩形并经 [`SurfaceChrome`] 统一解析，ADR-0085）。
+    SurfaceChrome(unbound_widgets::SurfaceChrome),
     /// 复选框控件。
     Checkbox(CheckboxDesc),
     /// 切换开关。
@@ -6672,6 +6698,7 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::ScrollScopeEnd
             | WidgetSpec::MarqueeOverlay { .. }
             | WidgetSpec::AcrylicBackdrop { .. }
+            | WidgetSpec::SurfaceChrome(_)
             | WidgetSpec::TransformScopeBegin { .. }
             | WidgetSpec::TransformScopeEnd
             | WidgetSpec::OpacityScopeBegin { .. }
@@ -9384,19 +9411,35 @@ impl<'a> ViewBuilder<'a> {
         } else {
             Dim::percent(100.0)
         };
+        let radius = desc
+            .radius
+            .max(unbound_theme::typography::geometry::CARD_RADIUS);
         let mut node_desc = RawNodeDesc::container()
             .column()
             .width(width_dim)
             .padding(unbound_abi::Edges::all(16.0))
             .gap(10.0)
-            .radius(
-                desc.radius
-                    .max(unbound_theme::typography::geometry::CARD_RADIUS),
-            )
-            .fill_token(u32::from(unbound_theme::Token::CARD_BG.raw()));
+            .radius(radius);
         node_desc.flex_shrink = 0.0;
-        node_desc = node_desc.border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0);
-        self.container(key, node_desc, build)
+        let effective_key = self.scoped_key(key);
+        let insert_idx = self.pending.len();
+        let card_z = self.z_base;
+        let node = self.container(key, node_desc, build);
+        let chrome = unbound_widgets::SurfaceChrome::card(Rect::ZERO, card_z)
+            .with_node(effective_key)
+            .with_radius(radius)
+            .with_shadow(desc.shadow())
+            .with_override_opt(desc.surface_override);
+        self.pending.insert(
+            insert_idx,
+            PendingWidget {
+                key: effective_key,
+                node,
+                spec: WidgetSpec::SurfaceChrome(chrome),
+                z_base: card_z,
+            },
+        );
+        node
     }
 
     /// 声明宽屏居中最大宽度阅读列容器（避免超宽显示器下表单与列表横向拉爆或偏左失衡）。
@@ -12326,6 +12369,7 @@ pub struct AppRuntime<A: Application> {
     applied_mono_font_family: Option<String>,
     /// 已同步到文本渲染路径的全局文字缩放因子。
     applied_font_scale: f32,
+    applied_surface_context: unbound_widgets::SurfaceContext,
     /// 本帧声明的语义标注：控件键 → 标注意图。
     ///
     /// 复用同一张表，避免每帧重新分配；语义标注的规模通常远小于控件数量。
@@ -12543,6 +12587,7 @@ impl<A: Application> AppRuntime<A> {
             applied_ui_font_family: None,
             applied_mono_font_family: None,
             applied_font_scale: 1.0,
+            applied_surface_context: unbound_widgets::SurfaceContext::default(),
             semantic_intents: FxHashMap::default(),
             semantic_regions: Vec::new(),
             form_bindings: FormBindingStore::new(),
@@ -17010,6 +17055,13 @@ impl<A: Application> AppRuntime<A> {
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::ALL;
         }
+        // 全局表面材质风格、主题或只读系统透明策略变更时强制重建场景，使所有 SurfaceChrome 同步重解析。
+        let current_surface_context = self.ctx.surface_context();
+        if current_surface_context != self.applied_surface_context {
+            self.applied_surface_context = current_surface_context;
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::ALL;
+        }
         // 运行期文本渲染设置变更在视图构建前生效，按三档失效粒度处理字形与排版缓存。
         if let Some(settings) = self.ctx.text_settings.take() {
             self.apply_text_settings(&settings);
@@ -17136,6 +17188,7 @@ impl<A: Application> AppRuntime<A> {
             focus_groups.clear();
             self.asset_hub.begin_bc7_view_pass();
             self.collector.reset(ROOT);
+            self.collector.set_surface_context(self.ctx.surface_context());
             self.pending.clear();
             self.semantic_intents.clear();
             self.semantic_regions.clear();
@@ -19549,6 +19602,7 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::ScrollScopeEnd
                     | WidgetSpec::MarqueeOverlay { .. }
                     | WidgetSpec::AcrylicBackdrop { .. }
+                    | WidgetSpec::SurfaceChrome(_)
                     | WidgetSpec::TransformScopeBegin { .. }
                     | WidgetSpec::TransformScopeEnd
                     | WidgetSpec::OpacityScopeBegin { .. }

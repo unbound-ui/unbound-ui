@@ -57,6 +57,7 @@ mod shortcut_manager_l3;
 mod split_pane_clip;
 mod split_pane_drag;
 mod standard_dialogs_contract;
+mod surface_material_system;
 mod telemetry_contract;
 mod tooltip_rich;
 mod transform_obb_rdrag;

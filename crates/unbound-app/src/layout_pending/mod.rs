@@ -339,6 +339,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 WidgetSpec::MarqueeOverlay { .. } => self.emit_marquee_overlay(entry, ctx),
                 WidgetSpec::AcrylicBackdrop { .. } => self.emit_acrylic_backdrop(entry, ctx),
+                WidgetSpec::SurfaceChrome(_) => self.emit_surface_chrome(entry, ctx),
                 WidgetSpec::TextInline { .. } => self.emit_text_inline(entry, ctx),
                 WidgetSpec::TitleBarSlotShield => {
                     pending_slot_shields.push((entry.key, rect));

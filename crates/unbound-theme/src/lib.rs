@@ -15,6 +15,7 @@
 pub mod presets;
 pub mod settings_model;
 pub mod snapping;
+pub mod surface;
 pub mod transition;
 pub mod typography;
 pub mod win11;
@@ -31,6 +32,7 @@ pub use settings_model::{
     compute_readability_scrim,
 };
 pub use snapping::{edge_screen, edge_screen_snapped, jitter, snap_error, snap_screen};
+pub use surface::{SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle};
 pub use transition::{
     DEFAULT_THEME_TRANSITION_DURATION_SECS, ThemeTransition, ThemeTransitionConfig,
     ease_out_cubic_bezier, interpolate_color_oklab,

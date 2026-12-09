@@ -1,0 +1,423 @@
+//! 全局表面材质体系核心领域模型（ADR-0085）。
+//!
+//! 本模块定义跨 `unbound-theme`、`unbound-widgets`、`unbound-app` 与 `unbound-ui` 四层共享的
+//! 表面材质契约，使应用内部容器（卡片、侧栏面板、浮层弹窗）与窗口级后景（`WindowBackdropMaterial`）
+//! 及自定义壁纸（`BackgroundSettings`）正交解耦：
+//! - [`SurfaceRole`]：三层语义表面角色（`Card` / `Panel` / `Overlay`）；
+//! - [`SurfaceStyle`]：四档内置表面材质风格（`Acrylic` / `Solid` / `Translucent` / `Flat`）；
+//! - [`SurfaceOverride`]：局部控件材质逃生舱（锁定风格或自定义物理配方）；
+//! - [`SurfaceRecipe`]：经主题、风格、角色与系统透明策略确定性解析后的物理材质配方。
+
+use serde::{Deserialize, Serialize};
+
+use crate::{AcrylicPreset, ThemeKind, Token};
+
+/// 应用内部容器的三层语义表面角色（ADR-0085）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SurfaceRole {
+    /// 常规内容卡片、设置卡片与分组容器（`Acrylic` 下采用透底薄纱 + 1px 顶部高光，0 常驻模糊 Pass）。
+    #[default]
+    Card,
+    /// 侧栏、抽屉、工作台与浮岛等大面积结构面板（`Acrylic` 下启用 `Pane` 档应用内亚克力模糊）。
+    Panel,
+    /// 菜单、Popover、ComboBox、HoverCard、OSD 与模态对话框等浮层（`Acrylic` 下启用 `Transient` 档应用内亚克力模糊）。
+    Overlay,
+}
+
+impl SurfaceRole {
+    /// 全部三类语义表面角色，用于矩阵测试与遍历。
+    pub const ALL: [Self; 3] = [Self::Card, Self::Panel, Self::Overlay];
+
+    /// 角色稳定英文标识符。
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Card => "card",
+            Self::Panel => "panel",
+            Self::Overlay => "overlay",
+        }
+    }
+}
+
+/// 四档内置表面材质风格（ADR-0085）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SurfaceStyle {
+    /// 毛玻璃：`Overlay`/`Panel` 启用 ADR-0069 应用内实时亚克力模糊，`Card` 采用透底薄纱 + 1px 顶部微高光。
+    #[default]
+    Acrylic,
+    /// 不透明纯色：全站零模糊不透明实色表面 + 1px 描边 + 标准海拔阴影。
+    Solid,
+    /// 半透明薄纱：保留通透透色感但不触发 GPU 模糊 Pass，无噪点、低功耗。
+    Translucent,
+    /// 极简扁平：不透明实色 + 细描边 + 阴影归零，纯靠明度阶梯与描边分层。
+    Flat,
+}
+
+impl SurfaceStyle {
+    /// 全部四档内置表面材质风格。
+    pub const ALL: [Self; 4] = [Self::Acrylic, Self::Solid, Self::Translucent, Self::Flat];
+
+    /// 风格稳定英文标识符。
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Acrylic => "acrylic",
+            Self::Solid => "solid",
+            Self::Translucent => "translucent",
+            Self::Flat => "flat",
+        }
+    }
+
+    /// 该风格在正常系统透明策略下是否包含半透明或模糊透底效果。
+    #[must_use]
+    pub const fn uses_transparency(self) -> bool {
+        matches!(self, Self::Acrylic | Self::Translucent)
+    }
+}
+
+/// 经主题、风格、表面角色与只读系统透明策略解析后的开放物理材质配方（ADR-0085）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SurfaceRecipe {
+    /// 前景底板填充语义令牌。
+    pub fill_token: Token,
+    /// 前景底板填充不透明度 `[0.0, 1.0]`。
+    pub fill_opacity: f32,
+    /// 边框描边语义令牌（[`Token::NONE`] 表示无描边）。
+    pub border_token: Token,
+    /// 边框宽度（逻辑像素）。
+    pub border_width: f32,
+    /// 可选顶部 1px 微高光描边语义令牌（[`Token::NONE`] 表示不绘制）。
+    pub top_highlight_token: Token,
+    /// 海拔阴影缩放倍率（`1.0` 为标准阴影，`0.0` 为 `Flat` 风格消除阴影）。
+    pub shadow_scale: f32,
+    /// 可选的应用内亚克力模糊预设（`Some` 触发 GPU Dual-Kawase 模糊 Pass，`None` 为 0 模糊 Pass）。
+    pub acrylic_preset: Option<AcrylicPreset>,
+    /// 可选的逻辑像素模糊半径覆写（`None` 时按 `acrylic_preset.default_blur()`）。
+    pub blur_radius: Option<f32>,
+}
+
+/// 局部控件表面材质覆写逃生舱（ADR-0085）。
+///
+/// 供视频播放 HUD、颜色拾取器或悬浮于动态画布之上的特殊卡片锁定自身材质表现，
+/// 避免被全局 [`SurfaceStyle`] 切换破坏。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum SurfaceOverride {
+    /// 局部锁定为指定内置风格（忽略全局 [`SurfaceStyle`]，仍遵循高对比度与系统透明策略降级闸门）。
+    Style(SurfaceStyle),
+    /// 局部锁定为完整自定义物理配方。
+    Recipe(SurfaceRecipe),
+}
+
+impl SurfaceRecipe {
+    /// 按主题模式、全局风格、表面角色与只读系统透明策略确定性解析物理材质配方（ADR-0085）。
+    ///
+    /// - 当 `theme == ThemeKind::HighContrast` 或 `system_transparency_enabled == false` 时，
+    ///   无损回退至 [`SurfaceStyle::Solid`] 纯色配方，确保无障碍可读性且不篡改用户保存的风格偏好；
+    /// - `Acrylic` 下：`Overlay` / `Panel` 产出对应 [`AcrylicPreset`] 模糊请求，`Card` 保持 0 常驻模糊 Pass，
+    ///   采用半透明透底薄纱 + 1px 顶部微高光描边；
+    /// - `Solid` / `Translucent` / `Flat` 下全站 0 模糊 Pass，`Flat` 阴影倍率归零。
+    #[must_use]
+    pub const fn resolve(
+        theme: ThemeKind,
+        style: SurfaceStyle,
+        role: SurfaceRole,
+        system_transparency_enabled: bool,
+    ) -> Self {
+        let effective_style = if matches!(theme, ThemeKind::HighContrast)
+            || !system_transparency_enabled
+        {
+            SurfaceStyle::Solid
+        } else {
+            style
+        };
+        let is_light = matches!(theme, ThemeKind::Light);
+
+        match (effective_style, role) {
+            (SurfaceStyle::Acrylic, SurfaceRole::Overlay) => Self {
+                fill_token: Token::ACRYLIC_TINT_TRANSIENT,
+                fill_opacity: if is_light { 0.30 } else { 0.28 },
+                border_token: Token::FLYOUT_STROKE,
+                border_width: 1.0,
+                top_highlight_token: Token::NONE,
+                shadow_scale: 1.0,
+                acrylic_preset: Some(AcrylicPreset::Transient),
+                blur_radius: Some(AcrylicPreset::Transient.default_blur()),
+            },
+            (SurfaceStyle::Acrylic, SurfaceRole::Panel) => Self {
+                fill_token: Token::ACRYLIC_TINT_TRANSIENT,
+                fill_opacity: if is_light { 0.36 } else { 0.32 },
+                border_token: Token::FLYOUT_STROKE,
+                border_width: 1.0,
+                top_highlight_token: Token::NONE,
+                shadow_scale: 1.0,
+                acrylic_preset: Some(AcrylicPreset::Pane),
+                blur_radius: Some(AcrylicPreset::Pane.default_blur()),
+            },
+            (SurfaceStyle::Acrylic, SurfaceRole::Card) => Self {
+                fill_token: Token::CARD_BG,
+                fill_opacity: if is_light { 0.72 } else { 0.68 },
+                border_token: Token::CARD_BORDER,
+                border_width: 1.0,
+                top_highlight_token: Token::FLYOUT_STROKE,
+                shadow_scale: 1.0,
+                acrylic_preset: None,
+                blur_radius: None,
+            },
+            (SurfaceStyle::Solid, SurfaceRole::Overlay) => Self {
+                fill_token: Token::ACRYLIC_FALLBACK,
+                fill_opacity: 1.0,
+                border_token: Token::FLYOUT_STROKE,
+                border_width: 1.0,
+                top_highlight_token: Token::NONE,
+                shadow_scale: 1.0,
+                acrylic_preset: None,
+                blur_radius: None,
+            },
+            (SurfaceStyle::Solid, SurfaceRole::Panel) => Self {
+                fill_token: Token::SURFACE_RAISED,
+                fill_opacity: 1.0,
+                border_token: Token::CARD_BORDER,
+                border_width: 1.0,
+                top_highlight_token: Token::NONE,
+                shadow_scale: 1.0,
+                acrylic_preset: None,
+                blur_radius: None,
+            },
+            (SurfaceStyle::Solid, SurfaceRole::Card) => Self {
+                fill_token: Token::CARD_BG,
+                fill_opacity: 1.0,
+                border_token: Token::CARD_BORDER,
+                border_width: 1.0,
+                top_highlight_token: Token::NONE,
+                shadow_scale: 1.0,
+                acrylic_preset: None,
+                blur_radius: None,
+            },
+            (SurfaceStyle::Translucent, SurfaceRole::Overlay) => Self {
+                fill_token: Token::ACRYLIC_FALLBACK,
+                fill_opacity: if is_light { 0.84 } else { 0.82 },
+                border_token: Token::FLYOUT_STROKE,
+                border_width: 1.0,
+                top_highlight_token: Token::NONE,
+                shadow_scale: 1.0,
+                acrylic_preset: None,
+                blur_radius: None,
+            },
+            (SurfaceStyle::Translucent, SurfaceRole::Panel) => Self {
+                fill_token: Token::SURFACE_RAISED,
+                fill_opacity: if is_light { 0.80 } else { 0.76 },
+                border_token: Token::CARD_BORDER,
+                border_width: 1.0,
+                top_highlight_token: Token::NONE,
+                shadow_scale: 1.0,
+                acrylic_preset: None,
+                blur_radius: None,
+            },
+            (SurfaceStyle::Translucent, SurfaceRole::Card) => Self {
+                fill_token: Token::CARD_BG,
+                fill_opacity: if is_light { 0.74 } else { 0.70 },
+                border_token: Token::CARD_BORDER,
+                border_width: 1.0,
+                top_highlight_token: Token::NONE,
+                shadow_scale: 1.0,
+                acrylic_preset: None,
+                blur_radius: None,
+            },
+            (SurfaceStyle::Flat, SurfaceRole::Overlay) => Self {
+                fill_token: Token::ACRYLIC_FALLBACK,
+                fill_opacity: 1.0,
+                border_token: Token::CARD_BORDER,
+                border_width: 1.0,
+                top_highlight_token: Token::NONE,
+                shadow_scale: 0.0,
+                acrylic_preset: None,
+                blur_radius: None,
+            },
+            (SurfaceStyle::Flat, SurfaceRole::Panel) => Self {
+                fill_token: Token::SURFACE_RAISED,
+                fill_opacity: 1.0,
+                border_token: Token::CARD_BORDER,
+                border_width: 1.0,
+                top_highlight_token: Token::NONE,
+                shadow_scale: 0.0,
+                acrylic_preset: None,
+                blur_radius: None,
+            },
+            (SurfaceStyle::Flat, SurfaceRole::Card) => Self {
+                fill_token: Token::CARD_BG,
+                fill_opacity: 1.0,
+                border_token: Token::CARD_BORDER,
+                border_width: 1.0,
+                top_highlight_token: Token::NONE,
+                shadow_scale: 0.0,
+                acrylic_preset: None,
+                blur_radius: None,
+            },
+        }
+    }
+
+    /// 结合可选局部 [`SurfaceOverride`] 逃生舱解析物理材质配方。
+    #[must_use]
+    pub const fn resolve_with_override(
+        theme: ThemeKind,
+        global_style: SurfaceStyle,
+        role: SurfaceRole,
+        system_transparency_enabled: bool,
+        surface_override: Option<SurfaceOverride>,
+    ) -> Self {
+        match surface_override {
+            Some(SurfaceOverride::Recipe(custom)) => custom,
+            Some(SurfaceOverride::Style(locked_style)) => {
+                Self::resolve(theme, locked_style, role, system_transparency_enabled)
+            }
+            None => Self::resolve(theme, global_style, role, system_transparency_enabled),
+        }
+    }
+
+    /// 返回实际生效的逻辑像素模糊半径；无需模糊时返回 `None`。
+    #[must_use]
+    pub const fn effective_blur_radius(self) -> Option<f32> {
+        match (self.acrylic_preset, self.blur_radius) {
+            (Some(_), Some(r)) => Some(r),
+            (Some(preset), None) => Some(preset.default_blur()),
+            (None, _) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_surface_style_is_acrylic() {
+        assert_eq!(SurfaceStyle::default(), SurfaceStyle::Acrylic);
+        assert_eq!(SurfaceRole::default(), SurfaceRole::Card);
+    }
+
+    #[test]
+    fn acrylic_card_has_zero_blur_and_top_highlight_while_panel_and_overlay_blur() {
+        for theme in [ThemeKind::Light, ThemeKind::Dark] {
+            let card = SurfaceRecipe::resolve(theme, SurfaceStyle::Acrylic, SurfaceRole::Card, true);
+            assert_eq!(card.acrylic_preset, None);
+            assert_eq!(card.effective_blur_radius(), None);
+            assert!(card.fill_opacity > 0.5 && card.fill_opacity < 1.0);
+            assert_eq!(card.top_highlight_token, Token::FLYOUT_STROKE);
+            assert_eq!(card.shadow_scale, 1.0);
+
+            let panel =
+                SurfaceRecipe::resolve(theme, SurfaceStyle::Acrylic, SurfaceRole::Panel, true);
+            assert_eq!(panel.acrylic_preset, Some(AcrylicPreset::Pane));
+            assert_eq!(
+                panel.effective_blur_radius(),
+                Some(AcrylicPreset::Pane.default_blur())
+            );
+            assert!(panel.fill_opacity > 0.0 && panel.fill_opacity < 1.0);
+
+            let overlay =
+                SurfaceRecipe::resolve(theme, SurfaceStyle::Acrylic, SurfaceRole::Overlay, true);
+            assert_eq!(overlay.acrylic_preset, Some(AcrylicPreset::Transient));
+            assert_eq!(
+                overlay.effective_blur_radius(),
+                Some(AcrylicPreset::Transient.default_blur())
+            );
+            assert!(overlay.fill_opacity > 0.0 && overlay.fill_opacity < 1.0);
+        }
+    }
+
+    #[test]
+    fn non_acrylic_styles_never_request_blur_and_flat_zeroes_shadow() {
+        for theme in [ThemeKind::Light, ThemeKind::Dark] {
+            for role in SurfaceRole::ALL {
+                let solid = SurfaceRecipe::resolve(theme, SurfaceStyle::Solid, role, true);
+                assert_eq!(solid.acrylic_preset, None);
+                assert_eq!(solid.fill_opacity, 1.0);
+                assert_eq!(solid.shadow_scale, 1.0);
+                assert_eq!(solid.top_highlight_token, Token::NONE);
+
+                let translucent =
+                    SurfaceRecipe::resolve(theme, SurfaceStyle::Translucent, role, true);
+                assert_eq!(translucent.acrylic_preset, None);
+                assert!(translucent.fill_opacity > 0.5 && translucent.fill_opacity < 1.0);
+                assert_eq!(translucent.shadow_scale, 1.0);
+
+                let flat = SurfaceRecipe::resolve(theme, SurfaceStyle::Flat, role, true);
+                assert_eq!(flat.acrylic_preset, None);
+                assert_eq!(flat.fill_opacity, 1.0);
+                assert_eq!(flat.shadow_scale, 0.0);
+                assert_eq!(flat.top_highlight_token, Token::NONE);
+            }
+        }
+    }
+
+    #[test]
+    fn high_contrast_and_system_transparency_off_always_degrade_to_solid() {
+        for style in SurfaceStyle::ALL {
+            for role in SurfaceRole::ALL {
+                let hc = SurfaceRecipe::resolve(ThemeKind::HighContrast, style, role, true);
+                let hc_solid = SurfaceRecipe::resolve(
+                    ThemeKind::HighContrast,
+                    SurfaceStyle::Solid,
+                    role,
+                    true,
+                );
+                assert_eq!(hc, hc_solid);
+                assert_eq!(hc.fill_opacity, 1.0);
+                assert_eq!(hc.acrylic_preset, None);
+
+                for theme in [ThemeKind::Light, ThemeKind::Dark, ThemeKind::HighContrast] {
+                    let off = SurfaceRecipe::resolve(theme, style, role, false);
+                    let expected = SurfaceRecipe::resolve(theme, SurfaceStyle::Solid, role, true);
+                    assert_eq!(off, expected);
+                    assert_eq!(off.fill_opacity, 1.0);
+                    assert_eq!(off.acrylic_preset, None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn surface_override_isolates_widget_from_global_style_changes() {
+        let custom = SurfaceRecipe {
+            fill_token: Token::SURFACE_SUNKEN,
+            fill_opacity: 0.92,
+            border_token: Token::CARD_BORDER,
+            border_width: 2.0,
+            top_highlight_token: Token::NONE,
+            shadow_scale: 0.5,
+            acrylic_preset: Some(AcrylicPreset::Pane),
+            blur_radius: Some(18.0),
+        };
+        for global_style in SurfaceStyle::ALL {
+            let resolved_custom = SurfaceRecipe::resolve_with_override(
+                ThemeKind::Dark,
+                global_style,
+                SurfaceRole::Card,
+                true,
+                Some(SurfaceOverride::Recipe(custom)),
+            );
+            assert_eq!(resolved_custom, custom);
+
+            let resolved_locked = SurfaceRecipe::resolve_with_override(
+                ThemeKind::Dark,
+                global_style,
+                SurfaceRole::Overlay,
+                true,
+                Some(SurfaceOverride::Style(SurfaceStyle::Solid)),
+            );
+            assert_eq!(
+                resolved_locked,
+                SurfaceRecipe::resolve(ThemeKind::Dark, SurfaceStyle::Solid, SurfaceRole::Overlay, true)
+            );
+        }
+    }
+
+    #[test]
+    fn surface_style_serde_roundtrip() {
+        for style in SurfaceStyle::ALL {
+            let json = serde_json::to_string(&style).expect("serialize SurfaceStyle");
+            let back: SurfaceStyle = serde_json::from_str(&json).expect("deserialize SurfaceStyle");
+            assert_eq!(back, style);
+        }
+    }
+}

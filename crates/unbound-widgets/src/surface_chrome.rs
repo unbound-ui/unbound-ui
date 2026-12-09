@@ -1,0 +1,324 @@
+//! 声明式表面材质原语（`SurfaceChrome`，ADR-0085）。
+//!
+//! 控件层只需声明自身语义角色（`Card` / `Panel` / `Overlay`）、几何矩形、圆角、
+//! 海拔阴影、深度键与可选的局部 [`SurfaceOverride`] 逃生舱；由 [`SceneCollector`]
+//! 与运行时结合当前 [`SurfaceContext`]（`ThemeKind` + `SurfaceStyle` + 只读系统透明策略）
+//! 一次性解析并产出填充、描边、1px 顶部微高光、海拔阴影与按需的 [`BackdropRequest`]。
+
+use smallvec::SmallVec;
+use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_math::Rect;
+use unbound_theme::{ThemeKind, Token};
+
+pub use unbound_theme::{SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle};
+
+use crate::overlay::BackdropRequest;
+use crate::primitive::instance;
+
+/// 运行时表面材质解析上下文，由宿主每帧同步至 [`crate::SceneCollector`]。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct SurfaceContext {
+    /// 当前生效的主题模式（`Light` / `Dark` / `HighContrast`）。
+    pub theme: ThemeKind,
+    /// 用户选择的全局表面材质风格（`Acrylic` / `Solid` / `Translucent` / `Flat`）。
+    pub style: SurfaceStyle,
+    /// 只读操作系统透明效果策略信号（Windows `EnableTransparency` 等）。
+    pub system_transparency_enabled: bool,
+}
+
+impl Default for SurfaceContext {
+    fn default() -> Self {
+        Self {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+        }
+    }
+}
+
+/// 声明式表面材质原语（ADR-0085）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SurfaceChrome {
+    /// 归属节点键（为 `0` 时由 [`crate::SceneCollector`] 自动回填为所属控件键或浮层键）。
+    pub node: u64,
+    /// 表面语义角色（`Card` / `Panel` / `Overlay`）。
+    pub role: SurfaceRole,
+    /// 逻辑像素边界矩形。
+    pub rect: Rect,
+    /// 四角圆角半径 `[top_left, top_right, bottom_right, bottom_left]`。
+    pub corner_radii: [f32; 4],
+    /// 基础海拔阴影模糊半径（逻辑像素；`Flat` 风格下按 `shadow_scale = 0.0` 自动归零）。
+    pub elevation_shadow: f32,
+    /// 绘制深度键（在 `OverlaySurface` 中为相对局部深度，收集时自动叠加 `overlay_z`）。
+    pub z: u16,
+    /// 可选局部填充令牌覆写（例如选中态或特殊变体底色）。
+    pub fill_override: Option<Token>,
+    /// 可选局部描边令牌覆写。
+    pub border_override: Option<Token>,
+    /// 可选局部描边宽度覆写（逻辑像素）。
+    pub border_width_override: Option<f32>,
+    /// 可选局部材质覆写逃生舱（忽略全局 [`SurfaceStyle`]）。
+    pub surface_override: Option<SurfaceOverride>,
+}
+
+/// [`SurfaceChrome`] 经 [`SurfaceContext`] 解析后产出的最终图元与背板模糊请求。
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedSurfaceChrome {
+    /// 最终生效的物理表面配方。
+    pub recipe: SurfaceRecipe,
+    /// 解析产出的底板图元（主表面 + 可选 1px 顶部微高光条带）。
+    pub primitives: SmallVec<[GpuPrimitiveInstance; 2]>,
+    /// 按需产出的应用内亚克力背板模糊请求（非模糊角色或非亚克力风格时为 `None`）。
+    pub backdrop: Option<BackdropRequest>,
+}
+
+impl SurfaceChrome {
+    /// 按指定语义角色、边界矩形与深度键构造表面声明。
+    #[must_use]
+    pub const fn new(role: SurfaceRole, rect: Rect, z: u16) -> Self {
+        Self {
+            node: 0,
+            role,
+            rect,
+            corner_radii: [8.0; 4],
+            elevation_shadow: 0.0,
+            z,
+            fill_override: None,
+            border_override: None,
+            border_width_override: None,
+            surface_override: None,
+        }
+    }
+
+    /// 构造 [`SurfaceRole::Card`] 语义卡片表面声明。
+    #[must_use]
+    pub const fn card(rect: Rect, z: u16) -> Self {
+        Self::new(SurfaceRole::Card, rect, z)
+    }
+
+    /// 构造 [`SurfaceRole::Panel`] 语义面板表面声明。
+    #[must_use]
+    pub const fn panel(rect: Rect, z: u16) -> Self {
+        Self::new(SurfaceRole::Panel, rect, z)
+    }
+
+    /// 构造 [`SurfaceRole::Overlay`] 语义浮层表面声明。
+    #[must_use]
+    pub const fn overlay(rect: Rect, z: u16) -> Self {
+        Self::new(SurfaceRole::Overlay, rect, z)
+    }
+
+    /// 绑定显式归属节点键。
+    #[must_use]
+    pub const fn with_node(mut self, node: u64) -> Self {
+        self.node = node;
+        self
+    }
+
+    /// 设置四角等值圆角半径（逻辑像素）。
+    #[must_use]
+    pub const fn with_radius(mut self, radius: f32) -> Self {
+        self.corner_radii = [radius; 4];
+        self
+    }
+
+    /// 分别设置四角圆角半径 `[tl, tr, br, bl]`（逻辑像素）。
+    #[must_use]
+    pub const fn with_corner_radii(mut self, corner_radii: [f32; 4]) -> Self {
+        self.corner_radii = corner_radii;
+        self
+    }
+
+    /// 设置基础海拔阴影模糊半径（逻辑像素）。
+    #[must_use]
+    pub const fn with_shadow(mut self, elevation_shadow: f32) -> Self {
+        self.elevation_shadow = elevation_shadow;
+        self
+    }
+
+    /// 局部覆写填充语义令牌。
+    #[must_use]
+    pub const fn with_fill_token(mut self, token: Token) -> Self {
+        self.fill_override = Some(token);
+        self
+    }
+
+    /// 局部覆写描边语义令牌。
+    #[must_use]
+    pub const fn with_border_token(mut self, token: Token) -> Self {
+        self.border_override = Some(token);
+        self
+    }
+
+    /// 局部覆写描边宽度（逻辑像素）。
+    #[must_use]
+    pub const fn with_border_width(mut self, width: f32) -> Self {
+        self.border_width_override = Some(width);
+        self
+    }
+
+    /// 附加局部材质覆写逃生舱。
+    #[must_use]
+    pub const fn with_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
+    }
+
+    /// 附加可选局部材质覆写逃生舱。
+    #[must_use]
+    pub const fn with_override_opt(mut self, surface_override: Option<SurfaceOverride>) -> Self {
+        self.surface_override = surface_override;
+        self
+    }
+
+    /// 结合当前运行时 [`SurfaceContext`] 解析最终图元与背板模糊请求。
+    #[must_use]
+    pub fn resolve(&self, ctx: SurfaceContext) -> ResolvedSurfaceChrome {
+        let recipe = SurfaceRecipe::resolve_with_override(
+            ctx.theme,
+            ctx.style,
+            self.role,
+            ctx.system_transparency_enabled,
+            self.surface_override,
+        );
+
+        let mut primitives = SmallVec::new();
+        let mut backdrop = None;
+        if self.rect.width() <= 0.0 || self.rect.height() <= 0.0 {
+            return ResolvedSurfaceChrome {
+                recipe,
+                primitives,
+                backdrop,
+            };
+        }
+
+        let fill_token = self.fill_override.unwrap_or(recipe.fill_token);
+        let border_token = self.border_override.unwrap_or(recipe.border_token);
+        let border_width = self
+            .border_width_override
+            .unwrap_or(recipe.border_width)
+            .max(0.0);
+        let shadow = (self.elevation_shadow * recipe.shadow_scale).max(0.0);
+
+        let mut base = instance(
+            self.rect,
+            self.corner_radii,
+            fill_token,
+            border_token,
+            border_width,
+            shadow,
+            PrimType::RoundedRect,
+            SubElement::Background,
+            self.z,
+        );
+        base.z_and_opacity =
+            GpuPrimitiveInstance::pack_z_opacity(self.z, recipe.fill_opacity.clamp(0.0, 1.0));
+        primitives.push(base);
+
+        // `Acrylic` 风格下的 `Card` 附加 1px 顶部微高光描边，提升透底薄纱的边缘层次感。
+        if recipe.top_highlight_token != Token::NONE {
+            let inset_left = self.corner_radii[0].max(0.0);
+            let inset_right = self.corner_radii[1].max(0.0);
+            let highlight_w = (self.rect.size.x - inset_left - inset_right).max(0.0);
+            if highlight_w > 0.0 {
+                let highlight_rect = Rect::new(
+                    self.rect.origin.x + inset_left,
+                    self.rect.origin.y,
+                    highlight_w,
+                    1.0,
+                );
+                primitives.push(instance(
+                    highlight_rect,
+                    [0.0; 4],
+                    recipe.top_highlight_token,
+                    Token::NONE,
+                    0.0,
+                    0.0,
+                    PrimType::RoundedRect,
+                    SubElement::Border,
+                    self.z,
+                ));
+            }
+        }
+
+        if let Some(preset) = recipe.acrylic_preset {
+            if let Some(mut req) = BackdropRequest::acrylic(self.node, self.rect, preset) {
+                if let Some(blur) = recipe.effective_blur_radius() {
+                    req.blur = blur;
+                }
+                backdrop = Some(req.with_corner_radii(self.corner_radii).with_z(self.z));
+            }
+        }
+
+        ResolvedSurfaceChrome {
+            recipe,
+            primitives,
+            backdrop,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acrylic_card_emits_translucent_base_and_top_highlight_with_zero_backdrop() {
+        let chrome = SurfaceChrome::card(Rect::new(10.0, 20.0, 240.0, 120.0), 100)
+            .with_node(42)
+            .with_radius(8.0)
+            .with_shadow(6.0);
+        let resolved = chrome.resolve(SurfaceContext::default());
+        assert!(resolved.backdrop.is_none());
+        assert_eq!(resolved.primitives.len(), 2);
+        assert!(resolved.primitives[0].opacity() < 1.0);
+        assert!(resolved.primitives[0].opacity() > 0.5);
+        assert_eq!(
+            resolved.primitives[1].fill_token_or_uv,
+            u32::from(Token::FLYOUT_STROKE.raw())
+        );
+    }
+
+    #[test]
+    fn acrylic_overlay_and_panel_emit_backdrop_requests() {
+        let overlay = SurfaceChrome::overlay(Rect::new(0.0, 0.0, 200.0, 160.0), 1000)
+            .with_node(7)
+            .with_shadow(12.0);
+        let resolved_ov = overlay.resolve(SurfaceContext::default());
+        let bd = resolved_ov.backdrop.expect("overlay acrylic backdrop");
+        assert_eq!(bd.node, 7);
+        assert_eq!(bd.z, 1000);
+        assert_eq!(bd.preset, unbound_theme::AcrylicPreset::Transient);
+
+        let panel = SurfaceChrome::panel(Rect::new(0.0, 0.0, 260.0, 600.0), 200).with_node(8);
+        let resolved_panel = panel.resolve(SurfaceContext::default());
+        let pbd = resolved_panel.backdrop.expect("panel acrylic backdrop");
+        assert_eq!(pbd.preset, unbound_theme::AcrylicPreset::Pane);
+    }
+
+    #[test]
+    fn flat_style_zeroes_elevation_shadow_and_degradation_falls_back_to_solid() {
+        let chrome = SurfaceChrome::overlay(Rect::new(0.0, 0.0, 200.0, 160.0), 1000)
+            .with_node(9)
+            .with_shadow(16.0);
+
+        let flat = chrome.resolve(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Flat,
+            system_transparency_enabled: true,
+        });
+        assert!(flat.backdrop.is_none());
+        assert_eq!(flat.primitives.len(), 1);
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
+        assert_eq!(flat.primitives[0].opacity(), 1.0);
+
+        let degraded = chrome.resolve(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: false,
+        });
+        assert!(degraded.backdrop.is_none());
+        assert_eq!(degraded.primitives[0].opacity(), 1.0);
+        assert_ne!(degraded.primitives[0].shadow_blur, 0);
+    }
+}
