@@ -8,10 +8,10 @@ fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
     (a - b).abs() <= eps
 }
 
-fn find_stroke_by_rgba<'a>(
-    primitives: &'a [GpuPrimitiveInstance],
+fn find_stroke_by_rgba(
+    primitives: &[GpuPrimitiveInstance],
     rgba: [u8; 4],
-) -> Option<&'a GpuPrimitiveInstance> {
+) -> Option<&GpuPrimitiveInstance> {
     let packed = pack_rgba8(rgba);
     primitives.iter().find(|p| {
         let (ty, _, flags) = GpuPrimitiveInstance::unpack_type(p.prim_type_and_flags);
@@ -21,10 +21,10 @@ fn find_stroke_by_rgba<'a>(
     })
 }
 
-fn find_stroke_by_token<'a>(
-    primitives: &'a [GpuPrimitiveInstance],
+fn find_stroke_by_token(
+    primitives: &[GpuPrimitiveInstance],
     token: Token,
-) -> Option<&'a GpuPrimitiveInstance> {
+) -> Option<&GpuPrimitiveInstance> {
     let raw = u32::from(token.raw());
     primitives.iter().find(|p| {
         let (ty, _, flags) = GpuPrimitiveInstance::unpack_type(p.prim_type_and_flags);
@@ -34,10 +34,10 @@ fn find_stroke_by_token<'a>(
     })
 }
 
-fn find_fill_by_rgba<'a>(
-    primitives: &'a [GpuPrimitiveInstance],
+fn find_fill_by_rgba(
+    primitives: &[GpuPrimitiveInstance],
     rgba: [u8; 4],
-) -> Option<&'a GpuPrimitiveInstance> {
+) -> Option<&GpuPrimitiveInstance> {
     let packed = pack_rgba8(rgba);
     primitives.iter().find(|p| {
         let (ty, _, flags) = GpuPrimitiveInstance::unpack_type(p.prim_type_and_flags);
