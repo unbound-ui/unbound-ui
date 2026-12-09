@@ -44,6 +44,7 @@ pub mod portal_logic;
 pub mod reduced_motion;
 pub mod resize;
 pub mod screen_capture;
+pub mod stdio_capture;
 pub mod system_accent;
 pub mod telemetry;
 pub mod tray;
@@ -165,6 +166,7 @@ pub use screen_capture::{
     CaptureError, CapturedScreen, capture_screen_region, clamp_to_screen,
     normalize_x11_bgrx_to_bgra, screen_rect_uv,
 };
+pub use stdio_capture::{StdioCaptureConfig, StdioPipeRedirector, StdioStream, Utf8StreamDecoder};
 pub use system_accent::{
     DEFAULT_SYSTEM_ACCENT_SRGB, SystemAccentPalette, decode_abgr_accent, decode_argb_colorization,
     read_system_accent_color, read_system_accent_palette, read_system_accent_srgb8,

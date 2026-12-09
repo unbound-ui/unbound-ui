@@ -12,33 +12,38 @@
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
-use unbound_text::{GlyphQuad, TextSpan, TextStyle};
+use unbound_text::{GlyphQuad, SpanColor, TextSpan, TextStyle};
 use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY};
-use crate::primitive::{glyphs, surface};
+use crate::primitive::{glyphs_colored, surface_colored};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
-/// Default font size (in logical pixels) for a rich text line.
+/// 单行富文本默认字号（逻辑像素）。
 pub const RICH_TEXT_LINE_DEFAULT_SIZE: f32 = 14.0;
 
-/// A single rasterized glyph quad paired with its resolved semantic foreground color token.
+/// ANSI SGR `2m` 弱化（dim）属性对应的字形不透明度。
+pub const DIM_GLYPH_OPACITY: f32 = 0.58;
+
+/// 单个已光栅化字形四边形及其解析后的前景颜色与不透明度。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColoredGlyphQuad {
-    /// Positioned and atlas-mapped glyph quad in logical coordinates.
+    /// 逻辑坐标系下已定位且映射至图集的字形四边形。
     pub quad: GlyphQuad,
-    /// Semantic color token resolved from the owning [`TextSpan`] (or line default).
-    pub color: Token,
+    /// 由所属 [`TextSpan`]（或行默认色）解析出的前景颜色（主题令牌或直接 RGBA8）。
+    pub color: SpanColor,
+    /// 字形不透明度（正常为 `1.0`，SGR `dim` 为 `0.58`）。
+    pub opacity: f32,
 }
 
-/// Optional per-span decoration rectangle (inline background highlight or underline).
+/// 可选的按片段装饰矩形（行内背景高亮、下划线或删除线）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpanDecoration {
-    /// Decoration bounds in logical pixels.
+    /// 逻辑像素坐标下的装饰区域。
     pub rect: Rect,
-    /// Semantic color token used to fill the decoration surface.
-    pub color: Token,
+    /// 填充装饰表面的颜色（主题令牌或直接 RGBA8）。
+    pub color: SpanColor,
 }
 
 /// Pure data descriptor for a single colored [`TextSpan`] rich text line.
@@ -52,8 +57,8 @@ pub struct RichTextLineDesc {
     pub spans: Vec<TextSpan>,
     /// Base text style applied to gaps not covered by any span.
     pub base_style: TextStyle,
-    /// Fallback semantic color token for text outside all spans.
-    pub default_color: Token,
+    /// 未被任何片段覆盖时的默认前景色（主题令牌或直接 RGBA8）。
+    pub default_color: SpanColor,
     /// When `true`, resolves unspecified font families to the system monospace font.
     pub monospace: bool,
     /// Horizontal alignment within `rect`.
@@ -75,7 +80,7 @@ impl RichTextLineDesc {
             text: text.into(),
             spans,
             base_style: TextStyle::sized(RICH_TEXT_LINE_DEFAULT_SIZE),
-            default_color: Token::TEXT_PRIMARY,
+            default_color: SpanColor::Token(Token::TEXT_PRIMARY),
             monospace: false,
             align_x: AlignX::Left,
             align_y: AlignY::Middle,
@@ -91,10 +96,10 @@ impl RichTextLineDesc {
         self
     }
 
-    /// Override the default fallback text color token.
+    /// 覆写默认回退文本颜色（支持主题令牌或直接 RGBA8）。
     #[must_use]
-    pub const fn with_default_color(mut self, color: Token) -> Self {
-        self.default_color = color;
+    pub fn with_default_color(mut self, color: impl Into<SpanColor>) -> Self {
+        self.default_color = color.into();
         self
     }
 
@@ -155,18 +160,25 @@ impl RichTextLineDesc {
             .collect()
     }
 
-    /// Resolve the semantic color token at a given UTF-8 byte offset within `text`.
+    /// 按 UTF-8 字节偏移解析对应位置的颜色（主题令牌或直接 RGBA8）。
     #[must_use]
-    pub fn color_at(&self, byte_offset: usize) -> Token {
-        for span in &self.spans {
-            if span.range.contains(&byte_offset) {
-                return span.color;
-            }
-        }
-        self.default_color
+    pub fn color_at(&self, byte_offset: usize) -> SpanColor {
+        self.color_and_opacity_at(byte_offset).0
     }
 
-    /// Pair clustered glyph quads (`(cluster_byte_offset, GlyphQuad)`) with their span colors.
+    /// 按 UTF-8 字节偏移同时解析颜色与不透明度（`dim` 片段返回 `0.58`，其余返回 `1.0`）。
+    #[must_use]
+    pub fn color_and_opacity_at(&self, byte_offset: usize) -> (SpanColor, f32) {
+        for span in &self.spans {
+            if span.range.contains(&byte_offset) {
+                let opacity = if span.dim { DIM_GLYPH_OPACITY } else { 1.0 };
+                return (span.color, opacity);
+            }
+        }
+        (self.default_color, 1.0)
+    }
+
+    /// 将带字节簇偏移的字形列表配对为彩色字形四边形。
     #[must_use]
     pub fn resolve_colored_quads(
         &self,
@@ -174,9 +186,13 @@ impl RichTextLineDesc {
     ) -> Vec<ColoredGlyphQuad> {
         clustered_quads
             .iter()
-            .map(|&(cluster, quad)| ColoredGlyphQuad {
-                quad,
-                color: self.color_at(cluster as usize),
+            .map(|&(cluster, quad)| {
+                let (color, opacity) = self.color_and_opacity_at(cluster as usize);
+                ColoredGlyphQuad {
+                    quad,
+                    color,
+                    opacity,
+                }
             })
             .collect()
     }
@@ -201,23 +217,24 @@ pub fn emit_rich_text_line(
 
     for deco in decorations {
         let fill = if control.disabled {
-            Token::SURFACE_SUNKEN
+            SpanColor::Token(Token::SURFACE_SUNKEN)
         } else {
             deco.color
         };
-        primitives.push(surface(deco.rect, 2.0, fill, desc.z));
+        primitives.push(surface_colored(deco.rect, 2.0, fill, desc.z));
     }
 
     let glyph_z = desc.z.saturating_add(1);
     for colored in colored_quads {
-        let color = if control.disabled {
-            Token::TEXT_DISABLED
+        let (color, opacity) = if control.disabled {
+            (SpanColor::Token(Token::TEXT_DISABLED), 1.0)
         } else {
-            colored.color
+            (colored.color, colored.opacity)
         };
-        glyphs(
+        glyphs_colored(
             core::slice::from_ref(&colored.quad),
             color,
+            opacity,
             glyph_z,
             &mut primitives,
             &mut payloads,
@@ -261,30 +278,9 @@ mod tests {
     fn sample_spans() -> Vec<TextSpan> {
         let base = TextStyle::monospace(13.0);
         vec![
-            TextSpan {
-                range: 0..3,
-                style: base.clone(),
-                color: Token::PRIMARY,
-                underline: false,
-                background: None,
-                link_id: None,
-            },
-            TextSpan {
-                range: 4..8,
-                style: base.clone(),
-                color: Token::SUCCESS,
-                underline: false,
-                background: Some(Token::CODE_BG),
-                link_id: None,
-            },
-            TextSpan {
-                range: 11..13,
-                style: base,
-                color: Token::WARNING,
-                underline: true,
-                background: None,
-                link_id: None,
-            },
+            TextSpan::new(0..3, base.clone(), Token::PRIMARY),
+            TextSpan::new(4..8, base.clone(), Token::SUCCESS).with_background(Token::CODE_BG),
+            TextSpan::new(11..13, base, Token::WARNING).with_underline(true),
         ]
     }
 
@@ -297,12 +293,12 @@ mod tests {
         )
         .with_monospace(true);
 
-        assert_eq!(desc.color_at(0), Token::PRIMARY);
-        assert_eq!(desc.color_at(2), Token::PRIMARY);
-        assert_eq!(desc.color_at(3), Token::TEXT_PRIMARY);
-        assert_eq!(desc.color_at(5), Token::SUCCESS);
-        assert_eq!(desc.color_at(11), Token::WARNING);
-        assert_eq!(desc.color_at(13), Token::TEXT_PRIMARY);
+        assert_eq!(desc.color_at(0), SpanColor::Token(Token::PRIMARY));
+        assert_eq!(desc.color_at(2), SpanColor::Token(Token::PRIMARY));
+        assert_eq!(desc.color_at(3), SpanColor::Token(Token::TEXT_PRIMARY));
+        assert_eq!(desc.color_at(5), SpanColor::Token(Token::SUCCESS));
+        assert_eq!(desc.color_at(11), SpanColor::Token(Token::WARNING));
+        assert_eq!(desc.color_at(13), SpanColor::Token(Token::TEXT_PRIMARY));
         assert_eq!(
             desc.effective_base_style().family.as_deref(),
             Some("monospace")
@@ -326,7 +322,7 @@ mod tests {
         let colored = desc.resolve_colored_quads(&clustered);
         let decos = vec![SpanDecoration {
             rect: Rect::new(32.0, 0.0, 32.0, 18.0),
-            color: Token::CODE_BG,
+            color: SpanColor::Token(Token::CODE_BG),
         }];
 
         let out = emit_rich_text_line(7, &desc, &colored, &decos, ControlState::default());
@@ -366,5 +362,42 @@ mod tests {
             out_disabled.primitives[1].fill_token_or_uv,
             u32::from(Token::TEXT_DISABLED.raw())
         );
+    }
+
+    #[test]
+    fn emit_rich_text_line_supports_direct_rgba_and_dim_opacity() {
+        let base = TextStyle::monospace(13.0);
+        let rgba_fg = [255, 128, 32, 255];
+        let rgba_bg = [24, 48, 96, 255];
+        let desc = RichTextLineDesc::new(
+            Rect::new(0.0, 0.0, 200.0, 20.0),
+            "ok!",
+            vec![
+                TextSpan::new(0..2, base.clone(), rgba_fg)
+                    .with_background(rgba_bg)
+                    .with_dim(true),
+            ],
+        );
+        let clustered = vec![(0u32, sample_quad(0.0))];
+        let colored = desc.resolve_colored_quads(&clustered);
+        assert_eq!(colored[0].color, SpanColor::Rgba(rgba_fg));
+        assert!((colored[0].opacity - DIM_GLYPH_OPACITY).abs() < 1e-6);
+
+        let decos = vec![SpanDecoration {
+            rect: Rect::new(0.0, 0.0, 16.0, 18.0),
+            color: SpanColor::Rgba(rgba_bg),
+        }];
+        let out = emit_rich_text_line(9, &desc, &colored, &decos, ControlState::default());
+        let direct_flag = u32::from(unbound_gpu::data::PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+        assert_eq!(
+            out.primitives[0].fill_token_or_uv,
+            unbound_gpu::data::pack_rgba8(rgba_bg)
+        );
+        assert_ne!(out.primitives[0].prim_type_and_flags & direct_flag, 0);
+        assert_eq!(
+            out.primitives[1].fill_token_or_uv,
+            unbound_gpu::data::pack_rgba8(rgba_fg)
+        );
+        assert_ne!(out.primitives[1].prim_type_and_flags & direct_flag, 0);
     }
 }

@@ -48,13 +48,51 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
-    /// 按当前 DevTools 开关与顶层面板同步 `TelemetryConsumer::DevToolsPerf` 消费者状态。
+    /// 按当前 DevTools 开关与顶层面板同步 `TelemetryConsumer::DevToolsPerf` 消费者与控制台订阅守卫。
     pub(super) fn sync_devtools_perf_consumer(&mut self) {
         let active = self.inspector.enabled()
             && self.inspector.devtools().active_panel
                 == unbound_widgets::DevToolsPanel::Performance;
         self.performance
             .set_consumer_active(TelemetryConsumer::DevToolsPerf, active);
+        self.sync_devtools_console_subscriber();
+    }
+
+    /// 同步 `ConsoleLogStore` 订阅守卫生命周期：DevTools 打开时持有守卫，关闭时立即释放恢复零唤醒。
+    pub(crate) fn sync_devtools_console_subscriber(&mut self) {
+        if self.inspector.enabled() {
+            let store = crate::console_capture::ConsoleLogStore::global();
+            if self.console_subscription.is_none() {
+                self.console_subscription = Some(store.subscribe());
+            }
+            if self.inspector.devtools().active_panel == unbound_widgets::DevToolsPanel::Console {
+                self.inspector.devtools_mut().console_last_seen_seq = store.latest_seq();
+            }
+        } else {
+            self.console_subscription = None;
+        }
+    }
+
+    /// 检查控制台日志仓库是否有新日志到达：
+    /// - 停靠且 DevTools 开启时仅标记 `mark_devtools_paint()`（零宿主布局/重建，ADR-0080）；
+    /// - 返回 `true` 表示有新日志（供独立 DevTools 窗口仅标脏自身，宿主零渲染）。
+    pub fn poll_console_updates(&mut self) -> bool {
+        if !self.inspector.enabled() {
+            return false;
+        }
+        let store = crate::console_capture::ConsoleLogStore::global();
+        let rev = store.revision();
+        if rev == self.last_observed_console_revision {
+            return false;
+        }
+        self.last_observed_console_revision = rev;
+        if self.inspector.devtools().active_panel == unbound_widgets::DevToolsPanel::Console {
+            self.inspector.devtools_mut().console_last_seen_seq = store.latest_seq();
+        }
+        if self.inspector.devtools().dock != unbound_widgets::DevToolsDockSide::Undocked {
+            let _ = self.mark_devtools_paint();
+        }
+        true
     }
 
     /// 切换检查器 / UI DevTools 面板；返回新状态。若当前策略为 `Disabled`，保持关闭。
@@ -637,6 +675,51 @@ impl<A: Application> AppRuntime<A> {
                 self.inspector.select_node_and_expand(node_key, viewport);
                 self.sync_devtools_perf_consumer();
             }
+            unbound_widgets::DevToolsAction::ClearConsole => {
+                crate::console_capture::ConsoleLogStore::global().clear();
+                self.inspector
+                    .devtools_mut()
+                    .apply_action(unbound_widgets::DevToolsAction::ClearConsole, viewport);
+            }
+            unbound_widgets::DevToolsAction::CopyConsoleSelection => {
+                let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
+                let dt = self.inspector.devtools();
+                if let Some((lo, hi)) = dt.console_selected_seq_range() {
+                    let query_lower = dt.console_search_query_lower();
+                    let lines: Vec<String> = entries
+                        .iter()
+                        .filter(|e| {
+                            e.seq >= lo
+                                && e.seq <= hi
+                                && dt.console_matches_entry_with_query(
+                                    e.as_ref(),
+                                    query_lower.as_deref(),
+                                )
+                        })
+                        .map(|e| dt.format_console_entry_plain(e.as_ref()))
+                        .collect();
+                    if !lines.is_empty() {
+                        self.ctx.clipboard_set(&lines.join("\n"));
+                        self.inspector.devtools_mut().trigger_copy_feedback();
+                    }
+                }
+            }
+            unbound_widgets::DevToolsAction::CopyConsoleAll => {
+                let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
+                let dt = self.inspector.devtools();
+                let query_lower = dt.console_search_query_lower();
+                let lines: Vec<String> = entries
+                    .iter()
+                    .filter(|e| {
+                        dt.console_matches_entry_with_query(e.as_ref(), query_lower.as_deref())
+                    })
+                    .map(|e| dt.format_console_entry_plain(e.as_ref()))
+                    .collect();
+                if !lines.is_empty() {
+                    self.ctx.clipboard_set(&lines.join("\n"));
+                    self.inspector.devtools_mut().trigger_copy_feedback();
+                }
+            }
             other => {
                 self.inspector.devtools_mut().apply_action(other, viewport);
             }
@@ -704,6 +787,17 @@ impl<A: Application> AppRuntime<A> {
         {
             let _ = self.handle_devtools_action(
                 unbound_widgets::DevToolsAction::FocusStyleFilter(false),
+                viewport,
+            );
+            changed = true;
+        }
+        if !matches!(
+            target,
+            Some(unbound_widgets::DevToolsHitTarget::ConsoleSearchBox)
+        ) && self.inspector.devtools().console_search_focused
+        {
+            let _ = self.handle_devtools_action(
+                unbound_widgets::DevToolsAction::FocusConsoleSearch(false),
                 viewport,
             );
             changed = true;
@@ -1053,6 +1147,94 @@ impl<A: Application> AppRuntime<A> {
                 if let Some(node_key) = node_key {
                     let _ = self.handle_devtools_action(
                         unbound_widgets::DevToolsAction::JumpToElementByKey(node_key),
+                        viewport,
+                    );
+                    changed = true;
+                }
+            }
+            Some(unbound_widgets::DevToolsHitTarget::ConsoleClearButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::ClearConsole,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::ConsoleFollowTailButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::ToggleConsoleFollowTail,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::ConsoleWrapButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::ToggleConsoleWrap,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::ConsoleTimestampsButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::ToggleConsoleTimestamps,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::ConsoleSearchBox) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::FocusConsoleSearch(true),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::ConsoleSearchClearButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::ClearConsoleSearch,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::ConsoleCopyAllButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::CopyConsoleAll,
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::ConsoleLevelChip(level)) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::ToggleConsoleLevel(level),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::ConsoleSourceChip(filter)) => {
+                let _ = self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::SetConsoleSourceFilter(filter),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_widgets::DevToolsHitTarget::ConsoleRow(filtered_idx)) => {
+                let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
+                let target_seq = {
+                    let dt = self.inspector.devtools();
+                    let query_lower = dt.console_search_query_lower();
+                    entries
+                        .iter()
+                        .filter(|e| {
+                            dt.console_matches_entry_with_query(e.as_ref(), query_lower.as_deref())
+                        })
+                        .nth(filtered_idx)
+                        .map(|e| e.seq)
+                };
+                if let Some(seq) = target_seq {
+                    let _ = self.handle_devtools_action(
+                        unbound_widgets::DevToolsAction::SelectConsoleLine {
+                            seq,
+                            extend: self.devtools_undocked_modifiers.shift
+                                || self.ctx.modifiers.shift,
+                        },
                         viewport,
                     );
                     changed = true;
@@ -1637,7 +1819,49 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 3. Ctrl+F / Cmd+F（面板聚焦时）：立即聚焦 DevTools 节点搜索框。
+        // 2b. Console 搜索过滤框聚焦态：支持退格、Ctrl+V 粘贴、Enter/Escape 失焦并消费其余按键。
+        if self.inspector.devtools().console_search_focused {
+            if !pressed {
+                return Some(DirtyFlags::NONE);
+            }
+            if is_primary_mod
+                && !modifiers.shift
+                && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'v'))
+            {
+                if let Some(clip) = self.ctx.clipboard_get() {
+                    let filtered: String = clip.chars().filter(|c| !c.is_control()).collect();
+                    if !filtered.is_empty() {
+                        let dt = self.inspector.devtools_mut();
+                        dt.console_search_query.push_str(&filtered);
+                        return Some(self.mark_devtools_paint());
+                    }
+                }
+                return Some(DirtyFlags::NONE);
+            }
+            match key {
+                AppKey::Backspace => {
+                    if self
+                        .inspector
+                        .devtools_mut()
+                        .console_search_query
+                        .pop()
+                        .is_some()
+                    {
+                        return Some(self.mark_devtools_paint());
+                    }
+                    return Some(DirtyFlags::NONE);
+                }
+                AppKey::Escape | AppKey::Enter => {
+                    self.inspector.devtools_mut().console_search_focused = false;
+                    return Some(self.mark_devtools_paint());
+                }
+                _ => {
+                    return Some(DirtyFlags::NONE);
+                }
+            }
+        }
+
+        // 3. Ctrl+F / Cmd+F（面板聚焦时）：按当前激活面板聚焦对应搜索框。
         if pressed
             && is_primary_mod
             && !modifiers.shift
@@ -1645,10 +1869,31 @@ impl<A: Application> AppRuntime<A> {
             && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'f'))
         {
             let viewport = self.full_viewport;
-            return Some(self.handle_devtools_action(
-                unbound_widgets::DevToolsAction::FocusSearch(true),
-                viewport,
-            ));
+            let action = if self.inspector.devtools().active_panel
+                == unbound_widgets::DevToolsPanel::Console
+            {
+                unbound_widgets::DevToolsAction::FocusConsoleSearch(true)
+            } else {
+                unbound_widgets::DevToolsAction::FocusSearch(true)
+            };
+            return Some(self.handle_devtools_action(action, viewport));
+        }
+
+        // 3b. Ctrl+L / Cmd+L（Console 面板聚焦时）：清空控制台日志。
+        if pressed
+            && is_primary_mod
+            && !modifiers.shift
+            && self.inspector.devtools().panel_has_focus
+            && self.inspector.devtools().active_panel == unbound_widgets::DevToolsPanel::Console
+            && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'l'))
+        {
+            let viewport = self.full_viewport;
+            return Some(
+                self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::ClearConsole,
+                    viewport,
+                ),
+            );
         }
 
         // 4. Ctrl+C / Cmd+C：优先复制 DevTools 面板内非空文本选区，否则若面板聚焦则复制当前选中树节点摘要。
@@ -1661,6 +1906,15 @@ impl<A: Application> AppRuntime<A> {
                 self.ctx.clipboard_set(&selected_text);
                 self.inspector.devtools_mut().trigger_copy_feedback();
                 return Some(self.mark_devtools_paint());
+            }
+            if self.inspector.devtools().panel_has_focus
+                && self.inspector.devtools().active_panel == unbound_widgets::DevToolsPanel::Console
+            {
+                let viewport = self.full_viewport;
+                return Some(self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::CopyConsoleSelection,
+                    viewport,
+                ));
             }
             if self.inspector.devtools().panel_has_focus {
                 let node_text = self.inspector.last_snapshot().and_then(|snap| {
@@ -1691,8 +1945,60 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 5. 面板聚焦下的 Elements 树键盘导航（方向键）、`H` 键隐藏选中节点与 `Enter`/`Shift+Enter` 搜索跳转。
+        // 4b. Console 面板键盘滚动与行导航（Up/Down/PageUp/PageDown/Home/End）。
         let no_ctrl_alt_meta = !modifiers.ctrl && !modifiers.alt && !modifiers.meta;
+        if pressed
+            && self.inspector.devtools().panel_has_focus
+            && no_ctrl_alt_meta
+            && self.inspector.devtools().active_panel == unbound_widgets::DevToolsPanel::Console
+        {
+            let step = match key {
+                AppKey::Up => Some(-unbound_widgets::CONSOLE_ROW_HEIGHT),
+                AppKey::Down => Some(unbound_widgets::CONSOLE_ROW_HEIGHT),
+                AppKey::PageUp => Some(-unbound_widgets::CONSOLE_ROW_HEIGHT * 12.0),
+                AppKey::PageDown => Some(unbound_widgets::CONSOLE_ROW_HEIGHT * 12.0),
+                AppKey::Home => Some(-1_000_000.0),
+                AppKey::End => Some(1_000_000.0),
+                _ => None,
+            };
+            if let Some(dy) = step {
+                let layout = unbound_widgets::compute_panel_layout(
+                    self.inspector.devtools(),
+                    self.full_viewport,
+                );
+                let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
+                let content_h = unbound_widgets::compute_console_content_height(
+                    &entries,
+                    self.inspector.devtools(),
+                    layout.detail_rect.size.x,
+                );
+                let max_scroll = (content_h - layout.detail_rect.size.y).max(0.0);
+                let dt = self.inspector.devtools_mut();
+                if key == AppKey::End {
+                    dt.console_follow_tail = true;
+                    dt.console_scroll
+                        .set_offset_unclamped(Vec2::new(0.0, max_scroll));
+                } else {
+                    if matches!(key, AppKey::Up | AppKey::PageUp | AppKey::Home) {
+                        dt.console_follow_tail = false;
+                    }
+                    let base_y = if dt.console_follow_tail {
+                        max_scroll
+                    } else {
+                        dt.console_scroll.offset().y
+                    };
+                    let next_y = (base_y + dy).clamp(0.0, max_scroll);
+                    dt.console_scroll
+                        .set_offset_unclamped(Vec2::new(0.0, next_y));
+                    if (max_scroll - next_y) <= 4.0 && dy > 0.0 {
+                        dt.console_follow_tail = true;
+                    }
+                }
+                return Some(self.mark_devtools_paint());
+            }
+        }
+
+        // 5. 面板聚焦下的 Elements 树键盘导航（方向键）、`H` 键隐藏选中节点与 `Enter`/`Shift+Enter` 搜索跳转。
         if pressed && self.inspector.devtools().panel_has_focus && no_ctrl_alt_meta {
             match key {
                 AppKey::Up if !modifiers.shift => {
@@ -1760,7 +2066,8 @@ impl<A: Application> AppRuntime<A> {
         }
         let search_focused = self.inspector.devtools().search_focused;
         let style_focused = self.inspector.devtools().style_filter_focused;
-        if !search_focused && !style_focused {
+        let console_focused = self.inspector.devtools().console_search_focused;
+        if !search_focused && !style_focused && !console_focused {
             return None;
         }
         let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
@@ -1774,10 +2081,13 @@ impl<A: Application> AppRuntime<A> {
             if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
                 self.inspector.devtools_mut().sync_search_matches(&snapshot);
             }
-        } else {
+        } else if style_focused {
             let dt = self.inspector.devtools_mut();
             dt.style_filter.push_str(&filtered);
             dt.detail_scroll.set_offset_unclamped(Vec2::ZERO);
+        } else {
+            let dt = self.inspector.devtools_mut();
+            dt.console_search_query.push_str(&filtered);
         }
         Some(self.mark_devtools_paint())
     }
@@ -1821,6 +2131,15 @@ impl<A: Application> AppRuntime<A> {
         };
         let mut snapshot = self.inspector.last_snapshot().cloned().unwrap_or_default();
         snapshot.viewport = devtools_viewport;
+        let console_store = crate::console_capture::ConsoleLogStore::global();
+        let console_active =
+            self.inspector.devtools().active_panel == unbound_widgets::DevToolsPanel::Console;
+        if console_active {
+            self.inspector.devtools_mut().console_last_seen_seq = console_store.latest_seq();
+            snapshot.console_entries = console_store.snapshot_entries();
+        }
+        snapshot.console_stats =
+            console_store.stats(self.inspector.devtools().console_last_seen_seq);
 
         self.inspector
             .devtools_mut()
@@ -2315,6 +2634,26 @@ fn apply_devtools_wheel_to_state(
 
     let step_y = -delta.y * 44.0;
     if !step_y.is_finite() {
+        return true;
+    }
+    if devtools.active_panel == unbound_widgets::DevToolsPanel::Console {
+        if layout.detail_rect.contains_point(pos) {
+            let max_scroll = (detail_content_height - layout.detail_rect.size.y).max(0.0);
+            let cur_y = if devtools.console_follow_tail {
+                max_scroll
+            } else {
+                devtools.console_scroll.offset().y.clamp(0.0, max_scroll)
+            };
+            let next_y = (cur_y + step_y).clamp(0.0, max_scroll);
+            devtools
+                .console_scroll
+                .set_offset_unclamped(Vec2::new(0.0, next_y));
+            if step_y < 0.0 {
+                devtools.console_follow_tail = false;
+            } else if (max_scroll - next_y) <= 4.0 {
+                devtools.console_follow_tail = true;
+            }
+        }
         return true;
     }
     if devtools.active_panel == unbound_widgets::DevToolsPanel::Performance {

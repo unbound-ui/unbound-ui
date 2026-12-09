@@ -175,6 +175,30 @@ impl<A: Application> AppRuntime<A> {
         self.mounted_widgets
             .insert(entry.key, (scrolled_rect, Arc::clone(widget)));
         widget.ensure_state_erased(entry.key, &mut self.widget_state.borrow_mut());
+        if let Some(tv_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::TerminalViewDesc>()
+        {
+            let mut store_mut = self.widget_state.borrow_mut();
+            let scroll_key = unbound_widgets::TerminalViewState::scroll_key(entry.key);
+            let runtime_scroll_y = store_mut
+                .get::<unbound_widgets::ScrollState>(scroll_key)
+                .map_or(0.0, |st| f64::from(st.offset().y));
+            let mut resolved = tv_desc.clone();
+            resolved.rect = rect;
+            let viewport_h = f64::from(resolved.viewport_rect().height());
+            let pin_target = if let Some(tv_state) =
+                store_mut.get_mut::<unbound_widgets::TerminalViewState>(entry.key)
+            {
+                tv_state.sync_scroll_from_runtime(&resolved, viewport_h, runtime_scroll_y)
+            } else {
+                None
+            };
+            if let Some(target_y) = pin_target {
+                let scroll_state = store_mut.use_state::<unbound_widgets::ScrollState>(scroll_key);
+                scroll_state.set_offset_unclamped(unbound_math::Vec2::new(0.0, target_y as f32));
+            }
+        }
         let now_ms = self.now_ms();
         let window_focused = self.ctx.window_focused;
         let store = self.widget_state.borrow();

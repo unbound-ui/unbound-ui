@@ -10,6 +10,7 @@ mod bc7_atlas_pipeline;
 mod browser_live_tab_drag;
 mod canvas_primitives_offscreen;
 mod caret_blink_system;
+mod console_capture_and_devtools;
 mod context_menu_system;
 #[cfg(feature = "control-plane")]
 mod control_plane;

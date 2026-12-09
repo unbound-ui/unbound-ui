@@ -483,14 +483,7 @@ pub fn build_highlight_spans(
 
     let byte_ranges = char_ranges_to_byte_ranges(text, char_ranges);
     if byte_ranges.is_empty() {
-        return vec![TextSpan {
-            range: 0..text.len(),
-            style: base_style,
-            color: base_color,
-            underline: false,
-            background: None,
-            link_id: None,
-        }];
+        return vec![TextSpan::new(0..text.len(), base_style, base_color)];
     }
 
     let mut spans = Vec::with_capacity(byte_ranges.len() * 2 + 1);
@@ -498,35 +491,22 @@ pub fn build_highlight_spans(
 
     for hl in byte_ranges {
         if cursor < hl.start {
-            spans.push(TextSpan {
-                range: cursor..hl.start,
-                style: base_style.clone(),
-                color: base_color,
-                underline: false,
-                background: None,
-                link_id: None,
-            });
+            spans.push(TextSpan::new(
+                cursor..hl.start,
+                base_style.clone(),
+                base_color,
+            ));
         }
-        spans.push(TextSpan {
-            range: hl.start..hl.end,
-            style: base_style.clone(),
-            color: highlight_color,
-            underline: false,
-            background: highlight_bg,
-            link_id: None,
-        });
+        let mut hl_span = TextSpan::new(hl.start..hl.end, base_style.clone(), highlight_color);
+        if let Some(bg) = highlight_bg {
+            hl_span = hl_span.with_background(bg);
+        }
+        spans.push(hl_span);
         cursor = hl.end;
     }
 
     if cursor < text.len() {
-        spans.push(TextSpan {
-            range: cursor..text.len(),
-            style: base_style,
-            color: base_color,
-            underline: false,
-            background: None,
-            link_id: None,
-        });
+        spans.push(TextSpan::new(cursor..text.len(), base_style, base_color));
     }
 
     spans

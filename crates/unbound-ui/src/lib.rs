@@ -19,6 +19,8 @@ pub mod navigation;
 pub mod settings;
 pub mod text;
 
+pub use unbound_app::console_capture as console;
+pub use unbound_app::console_capture::ConsoleCaptureConfig;
 pub use unbound_app::icon;
 pub use unbound_app::splash;
 
@@ -76,7 +78,9 @@ pub use unbound_icons::{
     SymbolIconSource, SystemIconKind, SystemIconSource,
 };
 pub use unbound_math::{Rect, Vec2};
+pub use unbound_platform::window::{Modifiers, PlatformKey};
 pub use unbound_platform::{WindowCornerPreference, WindowIcon, WindowIconFrame};
+pub use unbound_text::{SpanColor, ansi, syntax};
 pub use unbound_theme::{Palette, ThemeKind, ThemeLut, ThemeSet, Token};
 pub use unbound_widgets::path_picker::{
     PATH_PICKER_BROWSE_BUTTON_WIDTH, PATH_PICKER_GAP, PathPickerDesc, PathPickerMode,
@@ -98,15 +102,18 @@ pub use unbound_widgets::{
 };
 
 pub use unbound_widgets::{
+    CodeBlockDesc, CodeBlockState, ConsoleLevel, ConsoleSource, ConsoleSourceFilter,
+    DevToolsConsoleEntry, DevToolsConsoleStats, DevToolsDockSide, DevToolsEventFilter,
+    DevToolsLayoutSnapshot, DevToolsLocale, DevToolsPanel, DevToolsPerfStats, DevToolsPolicy,
+    DevToolsStrings, DevToolsTab, DevToolsTargetWindow, ForcedPseudoStates, PseudoStateKind,
+    TERMINAL_LINE_HEIGHT, TerminalViewDesc, TerminalViewState, emit_code_block, emit_terminal_view,
+    emit_terminal_view_with_glyphs,
+};
+pub use unbound_widgets::{
     CpuStageTiming, CustomMetric, GpuStageTiming, PerfMetricSection, PerfSeverity,
     PerfStatusBarAction, PerfStatusBarItemDesc, PerfStatusBarItemState, PerfStatusBarStyle,
     PerfStatusLabels, PerfStatusNoisePolicy, PerformanceMonitorAction, PerformanceMonitorDesc,
     PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
-};
-pub use unbound_widgets::{
-    DevToolsDockSide, DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsLocale,
-    DevToolsPerfStats, DevToolsPolicy, DevToolsStrings, DevToolsTab, DevToolsTargetWindow,
-    ForcedPseudoStates, PseudoStateKind,
 };
 pub use unbound_world::NodeDebugMeta;
 

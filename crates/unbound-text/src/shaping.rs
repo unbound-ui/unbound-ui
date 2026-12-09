@@ -110,6 +110,46 @@ impl TextStyle {
     }
 }
 
+/// 富文本片段的前景或背景色，同时支持主题自适应 LUT 令牌与直接 sRGB RGBA8（ANSI 256 / 24-bit TrueColor）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SpanColor {
+    /// 语义主题 LUT 令牌——切换主题时自动自适应，无需重新上传实例。
+    Token(Token),
+    /// 直接 sRGB RGBA8 颜色——经 `PrimFlags::DIRECT_RGBA_FILL` 在同一 GPU 批次发射。
+    Rgba([u8; 4]),
+}
+
+impl Default for SpanColor {
+    fn default() -> Self {
+        Self::Token(Token::TEXT_PRIMARY)
+    }
+}
+
+impl SpanColor {
+    /// 当颜色完全透明（`Token::NONE` 或 `alpha == 0`）时返回 `true`。
+    #[must_use]
+    pub const fn is_transparent(self) -> bool {
+        match self {
+            Self::Token(t) => t.raw() == Token::NONE.raw(),
+            Self::Rgba(rgba) => rgba[3] == 0,
+        }
+    }
+}
+
+impl From<Token> for SpanColor {
+    #[inline]
+    fn from(token: Token) -> Self {
+        Self::Token(token)
+    }
+}
+
+impl From<[u8; 4]> for SpanColor {
+    #[inline]
+    fn from(rgba: [u8; 4]) -> Self {
+        Self::Rgba(rgba)
+    }
+}
+
 /// 富文本中的单个行内片段（span）。
 ///
 /// span 从不携带字体或已塑形文本段：它只携带某段字节范围的**样式策略**，
@@ -121,14 +161,74 @@ pub struct TextSpan {
     pub range: std::ops::Range<usize>,
     /// 该范围内字形的文本样式。
     pub style: TextStyle,
-    /// 调用方用于绘制字形的语义颜色标记。
-    pub color: Token,
-    /// 该范围是否带下划线（用于链接、强调文本）。
+    /// 调用方用于绘制字形的颜色（主题令牌或直接 sRGB RGBA8）。
+    pub color: SpanColor,
+    /// 该范围是否带下划线（用于链接、强调文本或 ANSI SGR 4m）。
     pub underline: bool,
-    /// 可选的行内背景颜色标记（用于行内代码、高亮）。
-    pub background: Option<Token>,
+    /// 该范围是否带删除线（用于 Markdown 删除线或 ANSI SGR 9m）。
+    pub strikethrough: bool,
+    /// SGR `2m` 弱化/暗淡属性（绘制时经字形不透明度 `0.58` 呈现）。
+    pub dim: bool,
+    /// 可选的行内背景色（主题令牌或直接 sRGB RGBA8，用于行内代码、高亮或 ANSI 背景）。
+    pub background: Option<SpanColor>,
     /// 当该范围可交互时的链接标识。
     pub link_id: Option<u32>,
+}
+
+impl TextSpan {
+    /// 构造默认无装饰的富文本片段。
+    #[must_use]
+    pub fn new(
+        range: std::ops::Range<usize>,
+        style: TextStyle,
+        color: impl Into<SpanColor>,
+    ) -> Self {
+        Self {
+            range,
+            style,
+            color: color.into(),
+            underline: false,
+            strikethrough: false,
+            dim: false,
+            background: None,
+            link_id: None,
+        }
+    }
+
+    /// 设置可选行内背景色。
+    #[must_use]
+    pub fn with_background(mut self, background: impl Into<SpanColor>) -> Self {
+        self.background = Some(background.into());
+        self
+    }
+
+    /// 启用或关闭下划线装饰。
+    #[must_use]
+    pub const fn with_underline(mut self, underline: bool) -> Self {
+        self.underline = underline;
+        self
+    }
+
+    /// 启用或关闭删除线装饰。
+    #[must_use]
+    pub const fn with_strikethrough(mut self, strikethrough: bool) -> Self {
+        self.strikethrough = strikethrough;
+        self
+    }
+
+    /// 启用或关闭弱化（dim）属性。
+    #[must_use]
+    pub const fn with_dim(mut self, dim: bool) -> Self {
+        self.dim = dim;
+        self
+    }
+
+    /// 设置可交互链接标识。
+    #[must_use]
+    pub const fn with_link_id(mut self, link_id: u32) -> Self {
+        self.link_id = Some(link_id);
+        self
+    }
 }
 
 /// 单个已定位的字形，以相对于文本原点的逻辑像素表示。
@@ -1521,17 +1621,13 @@ impl TextEngine {
     ) -> Arc<ShapedText> {
         let mut span_hash = 0u64;
         for span in spans {
+            // 塑形几何仅取决于字节范围与字体样式，排除颜色、背景、下划线、删除线、dim 与 link_id，
+            // 使纯着色变化保持近 100% 塑形缓存命中。
             span_hash ^= (span.range.start as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                ^ (span.range.end as u64)
-                ^ u64::from(span.color.raw()).rotate_left(48);
+                ^ (span.range.end as u64);
             let mut style_hash = 0u64;
             span.style.hash_into(&mut style_hash);
             span_hash = span_hash.wrapping_mul(0x100_0000_01b3) ^ style_hash;
-            if let Some(background) = span.background {
-                span_hash ^= u64::from(background.raw()).rotate_left(16);
-            }
-            span_hash ^= u64::from(span.underline) << 3;
-            span_hash ^= u64::from(span.link_id.unwrap_or(0)) << 8;
         }
         let mut style_hash = 0u64;
         base.hash_into(&mut style_hash);
@@ -1804,18 +1900,23 @@ mod tests {
             weight: 700,
             ..base.clone()
         };
-        let spans = [TextSpan {
-            range: 0..1,
-            style: bold,
-            color: Token::PRIMARY,
-            underline: false,
-            background: None,
-            link_id: None,
-        }];
+        let spans = [TextSpan::new(0..1, bold.clone(), Token::PRIMARY)];
         let shaped = e.shape_rich("a b", &base, &spans, None);
         assert_eq!(shaped.glyphs.len(), 3);
         assert_eq!(shaped.line_count, 1);
         assert!(shaped.width > 0.0);
+
+        // 仅变更颜色/装饰属性时应直接命中塑形缓存（零重新塑形）。
+        let hits_before = e.stats().shape_hits;
+        let recolored = [TextSpan::new(0..1, bold, [255, 80, 40, 255])
+            .with_background(Token::CODE_BG)
+            .with_underline(true)
+            .with_strikethrough(true)
+            .with_dim(true)
+            .with_link_id(9)];
+        let shaped_again = e.shape_rich("a b", &base, &recolored, None);
+        assert!(Arc::ptr_eq(&shaped, &shaped_again));
+        assert_eq!(e.stats().shape_hits, hits_before + 1);
     }
 
     /// 缺失字体族与空字体族是不同的样式。

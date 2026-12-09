@@ -22,11 +22,12 @@ use super::bridge::{
 };
 use super::ipc::IpcListener;
 use super::protocol::{
-    ClipboardRequest, CommandRisk, ControlCommandSpec, ControlStatus, DesktopScreenshotResult,
-    DevToolsNavigateRequest, DndInjectSpec, HoverRequest, KeyRequest, NodeQuerySpec,
-    PerfDiffRequest, PerfRecordStartRequest, ReproBundle, ReproStep, ResizeRequest,
-    ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
-    WaitConditionSpec, WindowSummary, WindowTarget, encode_base64,
+    ClipboardRequest, CommandRisk, ConsoleEntryJson, ConsoleQueryRequest, ConsoleQueryResponse,
+    ControlCommandSpec, ControlStatus, DesktopScreenshotResult, DevToolsNavigateRequest,
+    DndInjectSpec, HoverRequest, KeyRequest, NodeQuerySpec, PerfDiffRequest,
+    PerfRecordStartRequest, ReproBundle, ReproStep, ResizeRequest, ScreenshotResult,
+    ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, WaitConditionSpec,
+    WindowSummary, WindowTarget, encode_base64,
 };
 
 /// 网关级虚拟桌面全景合成截屏回调（返回 `(width, height, rgba8_bytes, metadata)`）。
@@ -1199,6 +1200,50 @@ fn handle_connection<S: Read + Write>(
                 BridgeCommand::PerfDiff(request),
             );
         }
+        ("GET", "/console") => {
+            // 非阻塞只读查询：直接读取进程级 ConsoleLogStore，严禁调用 settle_runtime（ADR-0080）。
+            let since_seq = parse_query_param(query_str, "since_seq")
+                .or_else(|| parse_query_param(query_str, "sinceSeq"))
+                .and_then(|v| v.parse::<u64>().ok());
+            let limit = parse_query_param(query_str, "limit").and_then(|v| v.parse::<usize>().ok());
+            let min_level = parse_query_param(query_str, "level")
+                .or_else(|| parse_query_param(query_str, "minLevel"))
+                .and_then(|v| crate::console_capture::ConsoleLevel::from_str_loose(&v));
+            let source = parse_query_param(query_str, "source")
+                .and_then(|v| crate::console_capture::ConsoleSource::from_str_loose(&v));
+            let search = parse_query_param(query_str, "search");
+            let include_ansi = parse_query_param(query_str, "include_ansi")
+                .or_else(|| parse_query_param(query_str, "includeAnsi"))
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let (raw_entries, stats) = crate::console_capture::ConsoleLogStore::global()
+                .query_entries(since_seq, limit, min_level, source, search.as_deref());
+            let entries = raw_entries
+                .into_iter()
+                .map(|e| ConsoleEntryJson {
+                    seq: e.seq,
+                    timestamp_ms: e.timestamp_ms,
+                    source: e.source.as_str().to_owned(),
+                    level: e.level.as_str().to_owned(),
+                    target: e.target.clone(),
+                    text: if include_ansi {
+                        e.raw_text.clone()
+                    } else {
+                        e.plain_text.clone()
+                    },
+                })
+                .collect();
+            let resp = ConsoleQueryResponse { entries, stats };
+            write_json(
+                &mut stream,
+                200,
+                "OK",
+                &serde_json::to_value(&resp).unwrap_or(Value::Null),
+            );
+        }
+        ("POST", "/console/clear") => {
+            crate::console_capture::ConsoleLogStore::global().clear();
+            write_json(&mut stream, 200, "OK", &json!({ "cleared": true }));
+        }
         ("POST", "/devtools/navigate") => {
             let body: Value = match parse_json_body(&req.body) {
                 Ok(v) => v,
@@ -1754,12 +1799,40 @@ fn mcp_tools_schema(state: &GatewayState) -> Value {
                 "properties": {
                     "window": { "type": "string" },
                     "open": { "type": "boolean" },
-                    "panel": { "type": "string", "enum": ["elements", "performance"] },
+                    "panel": { "type": "string", "enum": ["elements", "console", "performance"] },
                     "perfView": { "type": "string", "enum": ["timeline", "memoryVram", "frameCapture"] },
                     "highlightNodeKey": { "type": "integer" },
                     "highlightPrimitive": { "type": "integer" }
                 }
             },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false
+            }
+        },
+        {
+            "name": "console_read",
+            "description": "Read captured console logs (stdout, stderr, log, tracing) non-blockingly without disturbing idle rendering",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sinceSeq": { "type": "integer" },
+                    "limit": { "type": "integer" },
+                    "minLevel": { "type": "string", "enum": ["trace", "debug", "info", "warn", "error"] },
+                    "source": { "type": "string", "enum": ["stdout", "stderr", "log", "tracing"] },
+                    "search": { "type": "string" },
+                    "includeAnsi": { "type": "boolean" }
+                }
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false
+            }
+        },
+        {
+            "name": "console_clear",
+            "description": "Clear the in-memory captured console log ring buffer",
+            "inputSchema": { "type": "object", "properties": {} },
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false
@@ -2024,6 +2097,50 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
                 .map_err(|e| (-32602, format!("invalid perf diff request: {e}")))?;
             mcp_window_call(state, &target, BridgeCommand::PerfDiff(request))
         }
+        "console_read" => {
+            let request: ConsoleQueryRequest = serde_json::from_value(args)
+                .map_err(|e| (-32602, format!("invalid console read request: {e}")))?;
+            let min_level = request
+                .min_level
+                .as_deref()
+                .and_then(crate::console_capture::ConsoleLevel::from_str_loose);
+            let source = request
+                .source
+                .as_deref()
+                .and_then(crate::console_capture::ConsoleSource::from_str_loose);
+            let (raw_entries, stats) = crate::console_capture::ConsoleLogStore::global()
+                .query_entries(
+                    request.since_seq,
+                    request.limit,
+                    min_level,
+                    source,
+                    request.search.as_deref(),
+                );
+            let entries = raw_entries
+                .into_iter()
+                .map(|e| ConsoleEntryJson {
+                    seq: e.seq,
+                    timestamp_ms: e.timestamp_ms,
+                    source: e.source.as_str().to_owned(),
+                    level: e.level.as_str().to_owned(),
+                    target: e.target.clone(),
+                    text: if request.include_ansi {
+                        e.raw_text.clone()
+                    } else {
+                        e.plain_text.clone()
+                    },
+                })
+                .collect();
+            let resp = ConsoleQueryResponse { entries, stats };
+            let text = serde_json::to_string_pretty(&resp).unwrap_or_default();
+            Ok(json!({ "content": [{ "type": "text", "text": text }] }))
+        }
+        "console_clear" => {
+            crate::console_capture::ConsoleLogStore::global().clear();
+            let text =
+                serde_json::to_string_pretty(&json!({ "cleared": true })).unwrap_or_default();
+            Ok(json!({ "content": [{ "type": "text", "text": text }] }))
+        }
         "devtools_navigate" => {
             let request: DevToolsNavigateRequest = serde_json::from_value(args)
                 .map_err(|e| (-32602, format!("invalid devtools navigate request: {e}")))?;
@@ -2146,11 +2263,41 @@ fn parse_query_param(query: &str, key: &str) -> Option<String> {
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
             if k == key {
-                return Some(v.to_owned());
+                return Some(percent_decode_query(v));
             }
         }
     }
     None
+}
+
+fn percent_decode_query(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'%' if idx + 2 < bytes.len() => {
+                let hi = (bytes[idx + 1] as char).to_digit(16);
+                let lo = (bytes[idx + 2] as char).to_digit(16);
+                if let (Some(h), Some(l)) = (hi, lo) {
+                    out.push(((h << 4) | l) as u8);
+                    idx += 3;
+                    continue;
+                }
+                out.push(b'%');
+                idx += 1;
+            }
+            b'+' => {
+                out.push(b' ');
+                idx += 1;
+            }
+            b => {
+                out.push(b);
+                idx += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn extract_window_target(body: &Value, query_window: Option<&str>) -> Result<WindowTarget, String> {

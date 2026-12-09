@@ -4996,6 +4996,7 @@ impl<A: Application> Drop for MultiWindowCoordinator<A> {
 impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
         self.waker = Some(Arc::clone(&waker));
+        crate::console_capture::ConsoleLogStore::global().register_waker(Arc::downgrade(&waker));
         for slot in self.registry.iter_mut() {
             slot.context
                 .runtime
@@ -5813,6 +5814,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             _ => {}
         }
 
+        let console_updated = ctx.runtime.poll_console_updates();
+        if console_updated {
+            if let Some(surf) = self.devtools_windows.get_mut(&id) {
+                surf.mark_dirty();
+            }
+        }
         let mut dirty = ctx.runtime.dirty() != crate::DirtyFlags::NONE;
         if let Some(focused) = focused_event {
             if !self.is_window_no_activate(id) {

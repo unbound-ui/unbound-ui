@@ -2069,6 +2069,8 @@ pub struct ComponentSandboxState {
     pub toast_count: u32,
     /// `Toast` 卡片最近一次操作反馈（`"Visible"` / `"Triggered"` / `"Action Confirmed"` / `"Dismissed"`）。
     pub toast_last_action: &'static str,
+    /// `TerminalView` 卡片持久化的滚动、光标与检索缓存状态。
+    pub terminal_view_state: RefCell<unbound_widgets::TerminalViewState>,
 }
 
 /// 组件卡片内触发独立演示窗口的统一 `part` ID 基准（`900 + StandaloneDemoKind::index()`）。
@@ -2155,6 +2157,7 @@ impl Default for ComponentSandboxState {
             toast_visible: true,
             toast_count: 1,
             toast_last_action: "Visible",
+            terminal_view_state: RefCell::new(unbound_widgets::TerminalViewState::new()),
         }
     }
 }

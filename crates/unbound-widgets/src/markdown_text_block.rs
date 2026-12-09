@@ -11,11 +11,18 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
-use unbound_text::GlyphQuad;
+use unbound_text::syntax::{
+    LineHighlightState, SyntaxLanguage, highlight_line_stateful, spans_to_text_spans,
+};
+use unbound_text::{GlyphQuad, SpanColor, TextStyle};
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::ergonomics::{AlignX, AlignY, TextCtx};
+use crate::primitive::{
+    focus_ring, glyphs as emit_glyphs, glyphs_colored, outlined, surface, surface_colored,
+};
 use crate::rich_text::{HEADING_SCALE, RICH_TEXT_SIZE};
+use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
@@ -1097,7 +1104,57 @@ fn collect_inline_row_links(
     }
 }
 
-/// 发射 `MarkdownTextBlock` 块级装饰图元、选区高亮、文本字形与链接子热区。
+/// 使用统一多语言语法引擎对文档内所有围栏代码块（`MarkdownBlock::CodeBlock`）进行高亮与富文本塑形。
+///
+/// 逐块解析语言标签 [`SyntaxLanguage::from_tag`]，跨行推进 [`LineHighlightState`]，
+/// 通过 [`spans_to_text_spans`] 与 [`TextCtx::shape_rich_line`] 生成彩色字形与装饰矩形。
+#[must_use]
+pub fn shape_markdown_code_blocks(
+    desc: &MarkdownTextBlockDesc,
+    state: &MarkdownTextBlockState,
+    layout: &MarkdownLayout,
+    text_ctx: &mut TextCtx<'_>,
+) -> (Vec<ColoredGlyphQuad>, Vec<SpanDecoration>) {
+    let mut colored_glyphs = Vec::new();
+    let mut decorations = Vec::new();
+    let base_style = TextStyle::monospace((RICH_TEXT_SIZE - 1.5).max(11.0));
+
+    for (block, block_rect) in state.blocks().iter().zip(&layout.block_rects) {
+        if block_rect.origin.y >= desc.rect.max().y {
+            break;
+        }
+        let MarkdownBlock::CodeBlock { language, code } = block else {
+            continue;
+        };
+        let syntax_lang = SyntaxLanguage::from_tag(language.as_deref().unwrap_or(""));
+        let mut line_state = LineHighlightState::default();
+        let code_w = (block_rect.size.x - 16.0).max(0.0);
+
+        for (line_idx, code_line) in code.lines().enumerate() {
+            let y = block_rect.origin.y + 6.0 + (line_idx as f32) * desc.line_height;
+            if y >= desc.rect.max().y || y >= block_rect.max().y {
+                break;
+            }
+            let (syntax_spans, next_state) =
+                highlight_line_stateful(syntax_lang, code_line, line_state);
+            line_state = next_state;
+            let text_spans = spans_to_text_spans(&syntax_spans, &base_style);
+            let line_rect = Rect::new(block_rect.origin.x + 8.0, y, code_w, desc.line_height);
+            let rich_desc = RichTextLineDesc::new(line_rect, code_line, text_spans)
+                .with_base_style(base_style.clone())
+                .with_default_color(Token::CODE_TEXT)
+                .with_monospace(true)
+                .with_align(AlignX::Left, AlignY::Middle);
+            let (line_glyphs, line_decs) = text_ctx.shape_rich_line(&rich_desc);
+            colored_glyphs.extend(line_glyphs);
+            decorations.extend(line_decs);
+        }
+    }
+
+    (colored_glyphs, decorations)
+}
+
+/// 发射 `MarkdownTextBlock` 块级装饰图元、选区高亮、文本字形与链接子热区（向后兼容接口）。
 #[must_use]
 pub fn emit_markdown_text_block(
     node: u64,
@@ -1106,9 +1163,48 @@ pub fn emit_markdown_text_block(
     control: ControlState,
     text_glyphs: &[GlyphQuad],
 ) -> WidgetOutput {
+    emit_markdown_text_block_colored(node, desc, state, control, text_glyphs, &[], &[])
+}
+
+/// 借助 [`TextCtx`] 自动为围栏代码块执行多语言语法高亮与富文本塑形并完成发射。
+#[must_use]
+pub fn emit_markdown_text_block_with_text_ctx(
+    node: u64,
+    desc: &MarkdownTextBlockDesc,
+    state: &MarkdownTextBlockState,
+    control: ControlState,
+    text_glyphs: &[GlyphQuad],
+    text_ctx: &mut TextCtx<'_>,
+) -> WidgetOutput {
     let layout = desc.layout(state);
-    let mut primitives = Vec::with_capacity(layout.block_rects.len() * 3 + text_glyphs.len() + 4);
-    let mut payloads = Vec::with_capacity(text_glyphs.len());
+    let (colored_glyphs, decorations) = shape_markdown_code_blocks(desc, state, &layout, text_ctx);
+    emit_markdown_text_block_colored(
+        node,
+        desc,
+        state,
+        control,
+        text_glyphs,
+        &colored_glyphs,
+        &decorations,
+    )
+}
+
+/// 发射带多色语法字形与片段装饰的 `MarkdownTextBlock`。
+#[must_use]
+pub fn emit_markdown_text_block_colored(
+    node: u64,
+    desc: &MarkdownTextBlockDesc,
+    state: &MarkdownTextBlockState,
+    control: ControlState,
+    text_glyphs: &[GlyphQuad],
+    colored_glyphs: &[ColoredGlyphQuad],
+    decorations: &[SpanDecoration],
+) -> WidgetOutput {
+    let layout = desc.layout(state);
+    let mut primitives = Vec::with_capacity(
+        layout.block_rects.len() * 3 + text_glyphs.len() + colored_glyphs.len() + decorations.len() + 4,
+    );
+    let mut payloads = Vec::with_capacity(text_glyphs.len() + colored_glyphs.len());
 
     // 1. 块级背景与结构装饰图元。
     for (block, rect) in state.blocks().iter().zip(&layout.block_rects) {
@@ -1259,7 +1355,15 @@ pub fn emit_markdown_text_block(
         ));
     }
 
-    // 4. 文本字形与焦点环。
+    // 4. 围栏代码块片段装饰、多色语法字形、普通文本字形与焦点环。
+    for dec in decorations {
+        let color = if control.disabled {
+            SpanColor::Token(Token::SURFACE_SUNKEN)
+        } else {
+            dec.color
+        };
+        primitives.push(surface_colored(dec.rect, 0.0, color, desc.z + 3));
+    }
     if !text_glyphs.is_empty() {
         emit_glyphs(
             text_glyphs,
@@ -1268,6 +1372,21 @@ pub fn emit_markdown_text_block(
             } else {
                 Token::TEXT_PRIMARY
             },
+            desc.z + 4,
+            &mut primitives,
+            &mut payloads,
+        );
+    }
+    for cg in colored_glyphs {
+        let color = if control.disabled {
+            SpanColor::Token(Token::TEXT_DISABLED)
+        } else {
+            cg.color
+        };
+        glyphs_colored(
+            &[cg.quad],
+            color,
+            cg.opacity,
             desc.z + 4,
             &mut primitives,
             &mut payloads,
@@ -1493,5 +1612,66 @@ fn answer() -> u32 { 42 }
         assert_eq!(out.sub_hits.len(), 1);
         assert_eq!(out.sub_a11y.len(), 1);
         assert!(!out.primitives.is_empty());
+    }
+
+    #[test]
+    fn emit_markdown_text_block_colored_preserves_stable_shape() {
+        let md = "```rust
+/* multi
+line */
+let answer = 42;
+```";
+        let state = MarkdownTextBlockState::from_markdown(md);
+        let desc = MarkdownTextBlockDesc::new(Rect::new(0.0, 0.0, 420.0, 200.0));
+        let colored = [ColoredGlyphQuad {
+            quad: GlyphQuad {
+                rect: Rect::new(12.0, 12.0, 8.0, 12.0),
+                uv: [0.0, 0.0, 0.5, 0.5],
+                layer: 0,
+                phase: 0,
+                color: false,
+                msdf: false,
+            },
+            color: SpanColor::Token(Token::PRIMARY),
+            opacity: 1.0,
+        }];
+        let decs = [SpanDecoration {
+            rect: Rect::new(12.0, 24.0, 20.0, 1.0),
+            color: SpanColor::Token(Token::SUCCESS),
+        }];
+
+        let mut counts = Vec::new();
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let control = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        let out = emit_markdown_text_block_colored(
+                            201,
+                            &desc,
+                            &state,
+                            control,
+                            &[],
+                            &colored,
+                            &decs,
+                        );
+                        counts.push(out.primitives.len());
+                    }
+                }
+            }
+        }
+        assert!(
+            counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "{counts:?}"
+        );
     }
 }

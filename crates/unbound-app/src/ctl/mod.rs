@@ -13,11 +13,11 @@ use serde_json::{Value, json};
 
 use crate::control_plane::ipc::{IpcStream, cleanup_stale_ipc_endpoint, connect_ipc};
 use crate::control_plane::{
-    ClipboardOutcome, ClipboardRequest, ControlStatus, CursorSnapshot, DevToolsNavigateRequest,
-    DevToolsNavigateResponse, DevToolsPanelTarget, DndInjectSpec, DndIntegrityLevelSpec,
-    DndInterruptSpec, DndPayloadSpec, HoverOutcome, HoverRequest, InspectJson, InstanceManifest,
-    KeyOutcome, KeyRequest, NodeSnapshot, PerfCaptureFrameResponse, PerfDiffAction,
-    PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartResponse,
+    ClipboardOutcome, ClipboardRequest, ConsoleQueryResponse, ControlStatus, CursorSnapshot,
+    DevToolsNavigateRequest, DevToolsNavigateResponse, DevToolsPanelTarget, DndInjectSpec,
+    DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, HoverOutcome, HoverRequest,
+    InspectJson, InstanceManifest, KeyOutcome, KeyRequest, NodeSnapshot, PerfCaptureFrameResponse,
+    PerfDiffAction, PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartResponse,
     PerfRecordStopResponse, PerfSnapshotResponse, PerformanceSubViewTarget, ResizeOutcome,
     ResizeRequest, TreeSnapshot, WindowSummary, decode_base64, list_active_manifests,
     remove_manifest, resolve_instances_dir, select_manifest_with_path,
@@ -663,6 +663,9 @@ fn execute_ctl_subcommand(
         }
         "devtools" => {
             execute_devtools_subcommand(endpoint, opts, tail)?;
+        }
+        "console" => {
+            execute_console_subcommand(endpoint, opts, tail)?;
         }
         "repro" => {
             let val = http_call(endpoint, "GET", "/repro", None)?;
@@ -1954,7 +1957,7 @@ fn execute_devtools_subcommand(
     let sub = tail.first().map(String::as_str).unwrap_or("");
     if sub != "navigate" {
         return Err(CtlCallError::from(
-            "usage: ctl devtools navigate [--open|--close] [--panel <elements|performance>] [--perf-view <timeline|memory-vram|frame-capture>] [--highlight-node <id>] [--highlight-primitive <idx>]"
+            "usage: ctl devtools navigate [--open|--close] [--panel <elements|console|performance>] [--perf-view <timeline|memory-vram|frame-capture>] [--highlight-node <id>] [--highlight-primitive <idx>]"
                 .to_owned(),
         ));
     }
@@ -1979,7 +1982,157 @@ fn execute_devtools_subcommand(
     Ok(())
 }
 
-fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateRequest, String> {
+/// 解析后的 `ctl console` 子命令参数。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConsoleCtlArgs {
+    /// 是否执行清空操作（`--clear`）。
+    pub clear: bool,
+    /// 可选起始序列号（`--since`）。
+    pub since: Option<String>,
+    /// 可选最大返回条数（`--limit`）。
+    pub limit: Option<String>,
+    /// 可选最低日志级别（`--level`）。
+    pub level: Option<String>,
+    /// 可选来源通道过滤（`--source`）。
+    pub source: Option<String>,
+    /// 可选子串检索关键字（`--search`）。
+    pub search: Option<String>,
+}
+
+/// 解析 `ctl console` 子命令参数列表。
+pub fn parse_console_args(args: &[String]) -> Result<ConsoleCtlArgs, String> {
+    let mut parsed = ConsoleCtlArgs::default();
+    let mut idx = 0usize;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--clear" => {
+                parsed.clear = true;
+                idx += 1;
+            }
+            "--since" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--since`".to_owned())?;
+                parsed.since = Some(raw.clone());
+                idx += 2;
+            }
+            "--limit" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--limit`".to_owned())?;
+                parsed.limit = Some(raw.clone());
+                idx += 2;
+            }
+            "--level" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--level`".to_owned())?;
+                parsed.level = Some(raw.clone());
+                idx += 2;
+            }
+            "--source" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--source`".to_owned())?;
+                parsed.source = Some(raw.clone());
+                idx += 2;
+            }
+            "--search" => {
+                let raw = args
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing value after `--search`".to_owned())?;
+                parsed.search = Some(raw.clone());
+                idx += 2;
+            }
+            other => {
+                return Err(format!("unknown `ctl console` flag `{other}`"));
+            }
+        }
+    }
+    Ok(parsed)
+}
+
+fn execute_console_subcommand(
+    endpoint: &ResolvedEndpoint,
+    opts: &CtlConnectionOptions,
+    args: &[String],
+) -> Result<(), CtlCallError> {
+    let ConsoleCtlArgs {
+        clear,
+        since,
+        limit,
+        level,
+        source,
+        search,
+    } = parse_console_args(args).map_err(CtlCallError::from)?;
+
+    if clear {
+        let val = http_call(endpoint, "POST", "/console/clear", Some(&json!({})))?;
+        if opts.json {
+            println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+        } else {
+            println!("cleared=true");
+        }
+        return Ok(());
+    }
+
+    let mut params: Vec<String> = Vec::new();
+    if let Some(v) = since {
+        params.push(format!("since_seq={}", percent_encode_query(&v)));
+    }
+    if let Some(v) = limit {
+        params.push(format!("limit={}", percent_encode_query(&v)));
+    }
+    if let Some(v) = level {
+        params.push(format!("level={}", percent_encode_query(&v)));
+    }
+    if let Some(v) = source {
+        params.push(format!("source={}", percent_encode_query(&v)));
+    }
+    if let Some(v) = search {
+        params.push(format!("search={}", percent_encode_query(&v)));
+    }
+    let path = if params.is_empty() {
+        "/console".to_owned()
+    } else {
+        format!("/console?{}", params.join("&"))
+    };
+    let val = http_call(endpoint, "GET", &path, None)?;
+    if opts.json {
+        println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+    } else {
+        let resp: ConsoleQueryResponse =
+            serde_json::from_value(val).map_err(|e| format!("invalid console response: {e}"))?;
+        for entry in &resp.entries {
+            println!(
+                "#{} [{}][{}] {}",
+                entry.seq, entry.level, entry.source, entry.text
+            );
+        }
+        if resp.entries.is_empty() {
+            println!(
+                "entries=0 dropped={} capture_active={}",
+                resp.stats.dropped_entries, resp.stats.capture_active
+            );
+        }
+    }
+    Ok(())
+}
+
+fn percent_encode_query(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// 解析 `ctl devtools` 面板导航子命令参数列表。
+pub fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateRequest, String> {
     let mut req = DevToolsNavigateRequest::default();
     let mut idx = 0;
     while idx < args.len() {
@@ -1998,10 +2151,11 @@ fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateReque
                     .ok_or_else(|| "missing value after `--panel`".to_owned())?;
                 req.panel = Some(match raw.to_ascii_lowercase().as_str() {
                     "elements" => DevToolsPanelTarget::Elements,
+                    "console" => DevToolsPanelTarget::Console,
                     "performance" | "perf" => DevToolsPanelTarget::Performance,
                     _ => {
                         return Err(format!(
-                            "invalid `--panel` value `{raw}` (expected `elements` or `performance`)"
+                            "invalid `--panel` value `{raw}` (expected `elements`, `console`, or `performance`)"
                         ));
                     }
                 });

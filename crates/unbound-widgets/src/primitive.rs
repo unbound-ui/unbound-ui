@@ -7,9 +7,10 @@
 
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+    pack_rgba8,
 };
 use unbound_math::{Rect, Vec2, f16};
-use unbound_text::GlyphQuad;
+use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 use unbound_vector::cubic_to_quads;
 
@@ -64,6 +65,19 @@ pub fn surface(rect: Rect, radius: f32, fill: Token, z: u16) -> GpuPrimitiveInst
         SubElement::Background,
         z,
     )
+}
+
+/// 使用 [`SpanColor`] 填充圆角矩形（支持主题 LUT 令牌或 `PrimFlags::DIRECT_RGBA_FILL` 直接 sRGB RGBA8）。
+pub fn surface_colored(rect: Rect, radius: f32, fill: SpanColor, z: u16) -> GpuPrimitiveInstance {
+    match fill {
+        SpanColor::Token(token) => surface(rect, radius, token, z),
+        SpanColor::Rgba(rgba) => {
+            let mut prim = surface(rect, radius, Token::NONE, z);
+            prim.fill_token_or_uv = pack_rgba8(rgba);
+            prim.prim_type_and_flags |= u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+            prim
+        }
+    }
 }
 
 /// 外凹圆角图元（`PrimType::ConcaveCorner`）。
@@ -213,6 +227,32 @@ pub fn glyphs_with_opacity(
             glyph.prim_type_and_flags |= u32::from(PrimFlags::MSDF.bits()) << 16;
         }
         primitives.push(glyph);
+    }
+}
+
+/// 使用 [`SpanColor`] 与显式不透明度发射已定位字形四边形（同一 GPU 批次支持直接 RGBA8 着色）。
+pub fn glyphs_colored(
+    quads: &[GlyphQuad],
+    color: SpanColor,
+    opacity: f32,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    match color {
+        SpanColor::Token(token) => {
+            glyphs_with_opacity(quads, token, opacity, z, primitives, payloads);
+        }
+        SpanColor::Rgba(rgba) => {
+            let start = primitives.len();
+            glyphs_with_opacity(quads, Token::NONE, opacity, z, primitives, payloads);
+            let packed = pack_rgba8(rgba);
+            let flag = u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+            for prim in &mut primitives[start..] {
+                prim.fill_token_or_uv = packed;
+                prim.prim_type_and_flags |= flag;
+            }
+        }
     }
 }
 

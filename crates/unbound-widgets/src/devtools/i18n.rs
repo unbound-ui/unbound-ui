@@ -217,6 +217,54 @@ pub struct DevToolsStrings {
     pub panel_elements: &'static str,
     /// 顶层面板：Performance。
     pub panel_performance: &'static str,
+    /// 顶层面板：Console。
+    pub panel_console: &'static str,
+    /// Console 工具条：清空日志按钮。
+    pub console_clear: &'static str,
+    /// Console 工具条：跟随底部自动滚动开关。
+    pub console_follow_tail: &'static str,
+    /// Console 工具条：自动折行开关。
+    pub console_wrap: &'static str,
+    /// Console 工具条：显示时间戳开关。
+    pub console_timestamps: &'static str,
+    /// Console 工具条：复制全部过滤后日志按钮。
+    pub console_copy_all: &'static str,
+    /// Console 搜索过滤框占位文案。
+    pub console_search_placeholder: &'static str,
+    /// Console 列表为空提示。
+    pub console_empty: &'static str,
+    /// Console 捕获尚未安装提示。
+    pub console_capture_inactive: &'static str,
+    /// Console 级别过滤：错误。
+    pub console_level_error: &'static str,
+    /// Console 级别过滤：警告。
+    pub console_level_warn: &'static str,
+    /// Console 级别过滤：信息。
+    pub console_level_info: &'static str,
+    /// Console 级别过滤：调试。
+    pub console_level_debug: &'static str,
+    /// Console 级别过滤：追踪。
+    pub console_level_trace: &'static str,
+    /// Console 来源过滤：全部。
+    pub console_source_all: &'static str,
+    /// Console 来源过滤：stdout。
+    pub console_source_stdout: &'static str,
+    /// Console 来源过滤：stderr。
+    pub console_source_stderr: &'static str,
+    /// Console 来源过滤：log。
+    pub console_source_log: &'static str,
+    /// Console 来源过滤：tracing。
+    pub console_source_tracing: &'static str,
+    /// Console 悬浮提示：清空控制台。
+    pub tooltip_console_clear: &'static str,
+    /// Console 悬浮提示：自动滚动到底部。
+    pub tooltip_console_follow: &'static str,
+    /// Console 悬浮提示：切换自动折行。
+    pub tooltip_console_wrap: &'static str,
+    /// Console 悬浮提示：切换时间戳列。
+    pub tooltip_console_timestamps: &'static str,
+    /// Console 悬浮提示：复制全部过滤后日志。
+    pub tooltip_console_copy_all: &'static str,
     /// Performance 子视图：Timeline。
     pub perf_subview_timeline: &'static str,
     /// Performance 子视图：Memory & VRAM。
@@ -414,6 +462,30 @@ impl DevToolsStrings {
         menu_copy_tab_summary: "Copy Tab Summary",
         panel_elements: "Elements",
         panel_performance: "Performance",
+        panel_console: "Console",
+        console_clear: "Clear",
+        console_follow_tail: "Follow",
+        console_wrap: "Wrap",
+        console_timestamps: "Time",
+        console_copy_all: "Copy All",
+        console_search_placeholder: "Filter logs...",
+        console_empty: "No console output yet",
+        console_capture_inactive: "Console capture not installed (call install_console_capture)",
+        console_level_error: "Errors",
+        console_level_warn: "Warnings",
+        console_level_info: "Info",
+        console_level_debug: "Debug",
+        console_level_trace: "Trace",
+        console_source_all: "All",
+        console_source_stdout: "stdout",
+        console_source_stderr: "stderr",
+        console_source_log: "log",
+        console_source_tracing: "tracing",
+        tooltip_console_clear: "Clear console (Ctrl+L)",
+        tooltip_console_follow: "Auto-scroll to latest output",
+        tooltip_console_wrap: "Toggle line wrapping",
+        tooltip_console_timestamps: "Show/hide timestamps",
+        tooltip_console_copy_all: "Copy all filtered logs",
         perf_subview_timeline: "Timeline",
         perf_subview_memory_vram: "Memory & VRAM",
         perf_subview_frame_capture: "Frame Capture",
@@ -558,6 +630,30 @@ impl DevToolsStrings {
         menu_copy_tab_summary: "复制当前页签摘要",
         panel_elements: "元素",
         panel_performance: "性能",
+        panel_console: "控制台",
+        console_clear: "清空",
+        console_follow_tail: "跟随底部",
+        console_wrap: "折行",
+        console_timestamps: "时间戳",
+        console_copy_all: "全部复制",
+        console_search_placeholder: "过滤日志...",
+        console_empty: "暂无控制台输出",
+        console_capture_inactive: "未启用控制台捕获（请调用 install_console_capture）",
+        console_level_error: "错误",
+        console_level_warn: "警告",
+        console_level_info: "信息",
+        console_level_debug: "调试",
+        console_level_trace: "追踪",
+        console_source_all: "全部",
+        console_source_stdout: "stdout",
+        console_source_stderr: "stderr",
+        console_source_log: "log",
+        console_source_tracing: "tracing",
+        tooltip_console_clear: "清空控制台 (Ctrl+L)",
+        tooltip_console_follow: "自动滚动至最新输出",
+        tooltip_console_wrap: "切换自动折行",
+        tooltip_console_timestamps: "显示/隐藏时间戳",
+        tooltip_console_copy_all: "复制全部过滤后日志",
         perf_subview_timeline: "时间线",
         perf_subview_memory_vram: "内存与显存",
         perf_subview_frame_capture: "单帧解剖",

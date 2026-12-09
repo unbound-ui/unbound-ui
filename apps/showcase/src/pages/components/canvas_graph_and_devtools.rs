@@ -1,6 +1,7 @@
 //! `canvas_graph_and_devtools` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use std::sync::Arc;
 use unbound_input::HitRegion;
 use unbound_math::{Color, Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -9,7 +10,7 @@ use unbound_widgets::canvas_toolbar::{
     CanvasTool, CanvasToolbarDesc, CanvasToolbarState, emit_canvas_toolbar,
 };
 use unbound_widgets::code_block::{
-    CODE_LINE_HEIGHT, CodeBlockDesc, CodeBlockState, emit_code_block, highlight_line,
+    CODE_LINE_HEIGHT, CodeBlockDesc, CodeBlockState, emit_code_block_colored,
 };
 use unbound_widgets::code_editor::{CodeEditorState, emit_code_editor};
 use unbound_widgets::curve_editor::{
@@ -31,8 +32,10 @@ use unbound_widgets::pipeline_visual::{
 use unbound_widgets::primitive::{glyphs as push_glyphs, surface as push_surface};
 use unbound_widgets::ruler::{GuideAxis, RulerDesc, RulerState, emit_rulers};
 use unbound_widgets::swap_chain_panel::{SwapChainPanelDesc, emit_swap_chain_panel_with_shaper};
+
+use unbound_widgets::UiWidget;
 use unbound_widgets::terminal_view::{
-    TERMINAL_LINE_HEIGHT, TerminalViewDesc, TerminalViewState, emit_terminal_view_with_glyphs,
+    ConsoleBuffer, LogLevel, LogStream, TERMINAL_LINE_HEIGHT, TerminalViewDesc,
 };
 use unbound_widgets::timeline_track::{Keyframe, TimelineTrackDesc, emit_timeline_track};
 use unbound_widgets::viewport_3d::{Viewport3DDesc, ViewportId, emit_viewport_3d};
@@ -1005,52 +1008,82 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             if hl_line > 0 {
                 desc.highlight_lines = vec![hl_line];
             }
-            let cb_state = CodeBlockState::new();
-            let mut out = emit_code_block(node, &desc, &cb_state, &[], state);
-            for (i, line) in code.lines().enumerate() {
-                let text_pos = desc.text_origin(i);
-                if text_pos.y + 14.0 > cb_rect.max().y {
-                    break;
-                }
-                if desc.show_numbers {
-                    let num_str = format!("{}", i + 1);
-                    let (num_g, _) = ctx.canvas.layout_text(
-                        &num_str,
-                        Rect::new(
+            let mut cb_state = CodeBlockState::new();
+            let syntax_lang = desc.syntax_language();
+            cb_state.set_language(syntax_lang);
+            let lines: Vec<&str> = code.lines().collect();
+            let visible = desc.visible_line_range(cb_state.scroll_y);
+            let base_style = unbound_text::TextStyle::monospace(12.5);
+            let mut colored_glyphs: Vec<unbound_widgets::rich_text_line::ColoredGlyphQuad> =
+                Vec::new();
+            let mut decorations: Vec<unbound_widgets::rich_text_line::SpanDecoration> = Vec::new();
+            let mut syntax_spans = Vec::new();
+            {
+                let mut text_ctx = ctx.canvas.text_ctx(1);
+                for i in visible {
+                    let Some(&line) = lines.get(i) else {
+                        continue;
+                    };
+                    let line_r = desc.line_rect(i);
+                    if line_r.origin.y >= cb_rect.max().y {
+                        break;
+                    }
+                    if desc.show_numbers {
+                        let num_r = Rect::new(
                             desc.gutter_rect().origin.x + 4.0,
-                            desc.line_rect(i).origin.y,
+                            line_r.origin.y,
                             (desc.gutter_rect().width() - 12.0).max(12.0),
                             CODE_LINE_HEIGHT,
-                        ),
-                        11.5,
-                        AlignX::End,
-                        AlignY::Center,
-                    );
-                    push_glyphs(
-                        &num_g,
-                        Token::TEXT_SECONDARY,
-                        desc.z + 2,
-                        &mut out.primitives,
-                        &mut out.payloads,
-                    );
-                }
-                let mut x_cursor = text_pos.x;
-                for span in highlight_line(line) {
-                    let seg = &line[span.range.clone()];
-                    if !seg.is_empty() {
-                        let seg_w = ctx.canvas.labels.metrics(seg, 12.5).width;
-                        let seg_g = ctx.canvas.shape(seg, Vec2::new(x_cursor, text_pos.y), 12.5);
-                        x_cursor += seg_w;
-                        push_glyphs(
-                            &seg_g,
-                            span.token.token(),
-                            desc.z + 2,
-                            &mut out.primitives,
-                            &mut out.payloads,
                         );
+                        for quad in text_ctx.shape_line(
+                            &format!("{}", i + 1),
+                            num_r,
+                            11.5,
+                            400,
+                            unbound_widgets::ergonomics::AlignX::Right,
+                            unbound_widgets::ergonomics::AlignY::Middle,
+                        ) {
+                            colored_glyphs.push(
+                                unbound_widgets::rich_text_line::ColoredGlyphQuad {
+                                    quad,
+                                    color: unbound_text::SpanColor::Token(Token::TEXT_SECONDARY),
+                                    opacity: 1.0,
+                                },
+                            );
+                        }
                     }
+                    cb_state.highlight_visible_line(&lines, i, &mut syntax_spans);
+                    let text_spans =
+                        unbound_text::syntax::spans_to_text_spans(&syntax_spans, &base_style);
+                    let code_r = Rect::new(
+                        desc.code_rect().origin.x + 12.0,
+                        line_r.origin.y,
+                        (desc.code_rect().width() - 20.0).max(16.0),
+                        CODE_LINE_HEIGHT,
+                    );
+                    let rich_desc = unbound_widgets::rich_text_line::RichTextLineDesc::new(
+                        code_r, line, text_spans,
+                    )
+                    .with_base_style(base_style.clone())
+                    .with_default_color(Token::CODE_TEXT)
+                    .with_monospace(true)
+                    .with_align(
+                        unbound_widgets::ergonomics::AlignX::Left,
+                        unbound_widgets::ergonomics::AlignY::Middle,
+                    );
+                    let (line_glyphs, line_decs) = text_ctx.shape_rich_line(&rich_desc);
+                    colored_glyphs.extend(line_glyphs);
+                    decorations.extend(line_decs);
                 }
             }
+            let out = emit_code_block_colored(
+                node,
+                &desc,
+                &cb_state,
+                &colored_glyphs,
+                &decorations,
+                state,
+            );
             ctx.canvas.widget_output(id, node, &out);
         }
 
@@ -1159,21 +1192,55 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             let default_cmd = ComponentSandboxState::default_text_for(id);
             let input_text = ctx.state.sandbox.get_text(id, default_cmd);
 
-            let mut lines = vec![
-                "$ cargo nextest run --workspace".to_owned(),
-                "PASS [ 0.14s] unbound-widgets::catalog".to_owned(),
-                "PASS [ 0.22s] unbound-gpu::pipeline".to_owned(),
-                "Summary: 142 passed, 0 failed".to_owned(),
-            ];
-            let prompt_base = lines.len();
+            let mut buffer = ConsoleBuffer::new();
+            buffer.push_line(
+                LogStream::System,
+                LogLevel::Info,
+                "\x1b[1;36m$\x1b[0m cargo nextest run --workspace \x1b[2m(ANSI 16 / 256 / TrueColor)\x1b[0m",
+            );
+            buffer.push_line(
+                LogStream::Stdout,
+                LogLevel::Info,
+                "\x1b[1;32mPASS\x1b[0m \x1b[2m[0.14s]\x1b[0m unbound-widgets::\x1b[4mterminal_view\x1b[0m",
+            );
+            buffer.push_line(
+                LogStream::Stdout,
+                LogLevel::Info,
+                "\x1b[38;5;208m256-color\x1b[0m \x1b[38;5;81mxterm\x1b[0m \x1b[38;2;96;205;255mTrueColor\x1b[0m \x1b[38;2;255;140;105mRGB(255,140,105)\x1b[0m",
+            );
+            buffer.push_chunk(
+                LogStream::Stdout,
+                LogLevel::Info,
+                "\x1b[36mCompiling\x1b[0m [###   ]  50%\r\x1b[1;32mCompiled \x1b[0m [######] 100% (\x1b[2m0.42s\x1b[0m)\n",
+            );
+            buffer.push_line(
+                LogStream::Stderr,
+                LogLevel::Warn,
+                "\x1b[33mWARN\x1b[0m: isolated stderr line untouched by stdout CR overwrite",
+            );
+            buffer.push_line(
+                LogStream::Stdout,
+                LogLevel::Info,
+                "\x1b[1;32mSummary\x1b[0m: 142 passed, 0 failed",
+            );
+            let prompt_base = buffer.len();
             for (i, cmd_line) in input_text.split('\n').enumerate() {
                 if i == 0 {
-                    lines.push(format!("$ {cmd_line}"));
+                    buffer.push_line(
+                        LogStream::Stdout,
+                        LogLevel::Info,
+                        &format!("\x1b[1;36m$\x1b[0m {cmd_line}"),
+                    );
                 } else {
-                    lines.push(format!("> {cmd_line}"));
+                    buffer.push_line(
+                        LogStream::Stdout,
+                        LogLevel::Info,
+                        &format!("\x1b[2m>\x1b[0m {cmd_line}"),
+                    );
                 }
             }
 
+            let total_rows = buffer.len();
             let (cursor_line, caret_prefix) = if text_focused {
                 let byte_pos = ctx
                     .state
@@ -1183,12 +1250,12 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 let (rel_line, prefix) = cursor_line_and_prefix(input_text, byte_pos);
                 let prompt_mark = if rel_line == 0 { "$ " } else { "> " };
                 (
-                    (prompt_base + rel_line).min(lines.len() - 1),
+                    (prompt_base + rel_line).min(total_rows.saturating_sub(1)),
                     Some(format!("{prompt_mark}{prefix}")),
                 )
             } else {
                 (
-                    (ctx.knob(0).round().max(0.0) as usize).min(lines.len() - 1),
+                    (ctx.knob(0).round().max(0.0) as usize).min(total_rows.saturating_sub(1)),
                     None,
                 )
             };
@@ -1204,48 +1271,32 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                 .max(1.0) as usize;
             let first_visible = if cursor_line >= max_lines {
                 cursor_line + 1 - max_lines
-            } else if follow_tail && lines.len() > max_lines {
-                lines.len() - max_lines
+            } else if follow_tail && total_rows > max_lines {
+                total_rows - max_lines
             } else {
                 0
             };
 
-            let mut desc = TerminalViewDesc::new(tv_rect).with_lines(lines.clone());
-            desc.follow_tail = follow_tail;
+            let mut desc = TerminalViewDesc::new(tv_rect)
+                .with_buffer(Arc::new(buffer))
+                .with_follow_tail(follow_tail);
             desc.radius = radius;
-            let mut tv_state = TerminalViewState::new();
-            tv_state.cursor_line = cursor_line;
-            tv_state.scroll_y = first_visible as f32 * TERMINAL_LINE_HEIGHT;
 
-            let gutter_w = 40.0_f32.min(tv_rect.width() * 0.25);
-            let mut glyphs = Vec::new();
-            for (idx, line) in lines.iter().enumerate().skip(first_visible).take(max_lines) {
-                let vis_idx = idx - first_visible;
-                let row_y = tv_rect.origin.y + 8.0 + vis_idx as f32 * TERMINAL_LINE_HEIGHT;
-                let (num_q, _) = ctx.canvas.layout_text(
-                    &format!("{}", idx + 1),
-                    Rect::new(
-                        tv_rect.origin.x + 2.0,
-                        row_y,
-                        (gutter_w - 8.0).max(12.0),
-                        TERMINAL_LINE_HEIGHT,
-                    ),
-                    11.5,
-                    AlignX::End,
-                    AlignY::Center,
-                );
-                glyphs.extend(num_q);
-                glyphs.extend(ctx.canvas.shape(
-                    line,
-                    Vec2::new(
-                        tv_rect.origin.x + gutter_w + 8.0,
-                        row_y + (TERMINAL_LINE_HEIGHT - 12.5) * 0.5,
-                    ),
-                    12.5,
-                ));
-            }
-            let mut out = emit_terminal_view_with_glyphs(node, &desc, &tv_state, state, &glyphs);
+            let tv_state_snapshot = {
+                let mut tv_state = ctx.state.sandbox.terminal_view_state.borrow_mut();
+                tv_state.cursor_line = cursor_line;
+                tv_state.follow_tail_active = follow_tail;
+                tv_state.scroll_y = f64::from(first_visible as f32 * TERMINAL_LINE_HEIGHT);
+                tv_state.refresh_cache(&desc);
+                tv_state.clone()
+            };
+
+            let mut out = {
+                let mut text_ctx = ctx.canvas.text_ctx(1);
+                desc.emit_laid_out(node, tv_rect, state, &tv_state_snapshot, &mut text_ctx)
+            };
             if let Some(prefix) = caret_prefix {
+                let gutter_w = desc.effective_gutter_width(tv_rect);
                 let vis_line = cursor_line.saturating_sub(first_visible);
                 let caret_y =
                     (tv_rect.origin.y + 8.0 + vis_line as f32 * TERMINAL_LINE_HEIGHT + 2.0)

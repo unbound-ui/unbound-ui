@@ -9,6 +9,7 @@ mod button_vector_icon;
 mod capability_scrollbar_contract;
 mod checkbox_states;
 mod code_editor_and_hex_view;
+mod console_and_codeblock;
 mod fluent_conformance;
 mod health;
 mod hit_routing_and_atlas_contract;

@@ -221,6 +221,23 @@ pub fn dark() -> Palette {
         (Token::HERO_END, c(120, 150, 255, 255)),
         (Token::ON_HERO, c(0, 20, 32, 255)),
         (Token::HERO_SCRIM, c(0, 0, 0, 180)),
+        // ---- ANSI 16 色暗色调色板（针对 #1A1A1A 代码背景校准）-----------
+        (Token::ANSI_BLACK, c(118, 118, 118, 255)),
+        (Token::ANSI_RED, c(231, 72, 86, 255)),
+        (Token::ANSI_GREEN, c(22, 198, 12, 255)),
+        (Token::ANSI_YELLOW, c(249, 241, 165, 255)),
+        (Token::ANSI_BLUE, c(59, 120, 255, 255)),
+        (Token::ANSI_MAGENTA, c(180, 0, 158, 255)),
+        (Token::ANSI_CYAN, c(97, 214, 214, 255)),
+        (Token::ANSI_WHITE, c(204, 204, 204, 255)),
+        (Token::ANSI_BRIGHT_BLACK, c(140, 140, 140, 255)),
+        (Token::ANSI_BRIGHT_RED, c(255, 107, 122, 255)),
+        (Token::ANSI_BRIGHT_GREEN, c(78, 201, 78, 255)),
+        (Token::ANSI_BRIGHT_YELLOW, c(252, 225, 0, 255)),
+        (Token::ANSI_BRIGHT_BLUE, c(96, 205, 255, 255)),
+        (Token::ANSI_BRIGHT_MAGENTA, c(216, 132, 232, 255)),
+        (Token::ANSI_BRIGHT_CYAN, c(122, 232, 232, 255)),
+        (Token::ANSI_BRIGHT_WHITE, c(242, 242, 242, 255)),
     ];
     entries.extend(swatch_ramp(true));
     Palette::new(ThemeKind::Dark, &entries)
@@ -381,6 +398,23 @@ pub fn light() -> Palette {
         (Token::HERO_END, c(0, 120, 212, 255)),
         (Token::ON_HERO, c(255, 255, 255, 255)),
         (Token::HERO_SCRIM, c(0, 0, 0, 160)),
+        // ---- ANSI 16 色浅色调色板（针对浅色代码背景校准）----------------
+        (Token::ANSI_BLACK, c(31, 31, 31, 255)),
+        (Token::ANSI_RED, c(197, 15, 31, 255)),
+        (Token::ANSI_GREEN, c(19, 161, 14, 255)),
+        (Token::ANSI_YELLOW, c(154, 103, 0, 255)),
+        (Token::ANSI_BLUE, c(0, 55, 218, 255)),
+        (Token::ANSI_MAGENTA, c(136, 23, 152, 255)),
+        (Token::ANSI_CYAN, c(10, 123, 131, 255)),
+        (Token::ANSI_WHITE, c(89, 89, 89, 255)),
+        (Token::ANSI_BRIGHT_BLACK, c(110, 110, 110, 255)),
+        (Token::ANSI_BRIGHT_RED, c(209, 52, 56, 255)),
+        (Token::ANSI_BRIGHT_GREEN, c(14, 122, 13, 255)),
+        (Token::ANSI_BRIGHT_YELLOW, c(138, 87, 0, 255)),
+        (Token::ANSI_BRIGHT_BLUE, c(0, 95, 184, 255)),
+        (Token::ANSI_BRIGHT_MAGENTA, c(154, 46, 166, 255)),
+        (Token::ANSI_BRIGHT_CYAN, c(0, 110, 117, 255)),
+        (Token::ANSI_BRIGHT_WHITE, c(17, 17, 17, 255)),
     ];
     entries.extend(swatch_ramp(false));
     Palette::new(ThemeKind::Light, &entries)

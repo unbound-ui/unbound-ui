@@ -779,6 +779,15 @@ impl Inspector {
             (TelemetryMode::Off, false, None, None, None, None, None)
         };
 
+        let console_store = crate::console_capture::ConsoleLogStore::global();
+        let console_panel_active = self.devtools.active_panel == DevToolsPanel::Console;
+        let console_stats = console_store.stats(self.devtools.console_last_seen_seq);
+        let console_entries = if console_panel_active {
+            console_store.snapshot_entries()
+        } else {
+            Vec::new()
+        };
+
         DevToolsSnapshot {
             viewport,
             nodes,
@@ -797,6 +806,8 @@ impl Inspector {
             tlsf_topology,
             frame_capture,
             last_recording,
+            console_entries,
+            console_stats,
         }
     }
 

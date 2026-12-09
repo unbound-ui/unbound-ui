@@ -6,6 +6,7 @@
 /// 进程级环境变量互斥锁，防止修改 `UNBOUND_TEXT_FORCE_DW_INIT_FAIL` 等钩子时与同二进制内其他测试并发竞态。
 pub(crate) static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+mod ansi_and_syntax;
 mod atlas_lazy_allocation;
 mod backend_matrix;
 #[cfg(all(windows, feature = "backend-directwrite"))]

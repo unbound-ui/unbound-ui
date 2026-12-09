@@ -17,13 +17,16 @@ use unbound_gpu::data::{
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
 use unbound_math::{Rect, Vec2};
-use unbound_text::GlyphQuad;
+use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY};
-use crate::primitive::{glyphs as emit_glyphs, instance, outlined, surface};
+use crate::primitive::{glyphs as emit_glyphs, glyphs_colored, instance, outlined, surface};
 use crate::{IconDrawCommand, WidgetOutput};
 
+use super::console_emit::{
+    console_sub_toolbar_height, emit_console_sub_toolbar, emit_console_workspace,
+};
 use super::perf_emit::{PERF_SUB_TOOLBAR_HEIGHT, emit_perf_sub_toolbar, emit_perf_workspace};
 use super::{
     BoxModelMetrics, DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsContextMenuState,
@@ -31,20 +34,21 @@ use super::{
     DevToolsSelectedDetail, DevToolsSnapshot, DevToolsSpanSection, DevToolsState, DevToolsStrings,
     DevToolsTab, DevToolsTextSelection, PerformanceSubView, PseudoStateKind, StylePropertyGroup,
     ancestor_chain_indices, devtools_breadcrumb_node_key, devtools_clear_overrides_key,
-    devtools_close_button_key, devtools_context_menu_item_key, devtools_context_menu_key,
-    devtools_copy_source_key, devtools_copy_summary_key, devtools_detail_scroll_key,
-    devtools_dock_menu_key, devtools_dock_option_key, devtools_dock_toggle_key,
-    devtools_event_filter_key, devtools_event_jump_key, devtools_event_row_key,
-    devtools_events_clear_key, devtools_events_pause_key, devtools_force_state_toggle_key,
-    devtools_forced_pseudo_state_key, devtools_panel_key, devtools_panel_tab_key,
-    devtools_perf_scroll_key, devtools_pick_button_key, devtools_resize_handle_key,
-    devtools_search_box_key, devtools_search_clear_key, devtools_search_next_key,
-    devtools_search_prev_key, devtools_selectable_span_key, devtools_splitter_handle_key,
-    devtools_style_filter_box_key, devtools_tab_key, devtools_target_window_button_key,
-    devtools_target_window_item_key, devtools_target_window_menu_key,
-    devtools_toggle_box_model_key, devtools_toggle_hit_regions_key,
-    devtools_toggle_layout_bounds_key, devtools_toggle_violations_key, devtools_tree_row_key,
-    devtools_tree_scroll_key, devtools_tree_toggle_key, devtools_violation_row_key,
+    devtools_close_button_key, devtools_console_scroll_key, devtools_context_menu_item_key,
+    devtools_context_menu_key, devtools_copy_source_key, devtools_copy_summary_key,
+    devtools_detail_scroll_key, devtools_dock_menu_key, devtools_dock_option_key,
+    devtools_dock_toggle_key, devtools_event_filter_key, devtools_event_jump_key,
+    devtools_event_row_key, devtools_events_clear_key, devtools_events_pause_key,
+    devtools_force_state_toggle_key, devtools_forced_pseudo_state_key, devtools_panel_key,
+    devtools_panel_tab_key, devtools_perf_scroll_key, devtools_pick_button_key,
+    devtools_resize_handle_key, devtools_search_box_key, devtools_search_clear_key,
+    devtools_search_next_key, devtools_search_prev_key, devtools_selectable_span_key,
+    devtools_splitter_handle_key, devtools_style_filter_box_key, devtools_tab_key,
+    devtools_target_window_button_key, devtools_target_window_item_key,
+    devtools_target_window_menu_key, devtools_toggle_box_model_key,
+    devtools_toggle_hit_regions_key, devtools_toggle_layout_bounds_key,
+    devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_scroll_key,
+    devtools_tree_toggle_key, devtools_violation_row_key,
 };
 
 /// 画布高亮覆盖层基准深度（位于 `ZBand::TopMost` 最大值 `64_999` 之上，区间 `65_000..=65_199`）。
@@ -211,7 +215,10 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
         0.52
     };
 
-    if state.active_panel == DevToolsPanel::Performance {
+    if matches!(
+        state.active_panel,
+        DevToolsPanel::Performance | DevToolsPanel::Console
+    ) {
         let (resize_handle_rect, inner_x, inner_y, inner_w, inner_h) = match state.dock {
             DevToolsDockSide::Right => {
                 let handle_w = RESIZE_HANDLE_THICKNESS.min(panel_rect.size.x);
@@ -273,7 +280,12 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
         let toolbar_rect = Rect::new(inner_x, cursor_y, inner_w, toolbar_h);
         cursor_y += toolbar_h;
 
-        let sub_bar_h = PERF_SUB_TOOLBAR_HEIGHT.min((bottom_y - cursor_y).max(0.0));
+        let raw_sub_h = if state.active_panel == DevToolsPanel::Console {
+            console_sub_toolbar_height(inner_w)
+        } else {
+            PERF_SUB_TOOLBAR_HEIGHT
+        };
+        let sub_bar_h = raw_sub_h.min((bottom_y - cursor_y).max(0.0));
         let tab_bar_rect = Rect::new(inner_x, cursor_y, inner_w, sub_bar_h);
         cursor_y += sub_bar_h;
 
@@ -661,6 +673,95 @@ where
         &mut emitter,
         &mut tooltip_targets,
     );
+
+    // Console 顶层面板独立主工作区路径。
+    if state.active_panel == DevToolsPanel::Console {
+        emit_console_sub_toolbar(
+            &layout.tab_bar_rect,
+            snapshot,
+            state,
+            z_chrome,
+            z_chrome_text,
+            &mut out,
+            &mut emitter,
+            &mut tooltip_targets,
+        );
+        if layout.detail_rect.size.x > 0.0 && layout.detail_rect.size.y > 0.0 {
+            out.primitives
+                .push(surface(layout.detail_rect, 0.0, Token::CODE_BG, z_bg + 2));
+        }
+        let console_start = out.primitives.len();
+        let console_content_height = emit_console_workspace(
+            &layout.detail_rect,
+            snapshot,
+            state,
+            z_content,
+            z_content_text,
+            &mut out,
+            &mut emitter,
+        );
+        let console_end = out.primitives.len();
+
+        // 注册 Console 工作区显式瞬态滚动容器（ADR-0062）。
+        out.scroll_areas.push(state.console_scrollable_area(
+            devtools_console_scroll_key(),
+            layout.detail_rect,
+            console_content_height,
+        ));
+
+        if state.dock_menu_open {
+            let anchor = Vec2::new(dock_btn_rect.origin.x, dock_btn_rect.max().y + 2.0);
+            emit_dock_dropdown_menu(
+                state,
+                anchor,
+                snapshot.viewport,
+                z_handle + 14,
+                &mut out,
+                &mut emitter,
+            );
+        } else if state.target_menu_open && !state.target_windows.is_empty() {
+            let anchor = Vec2::new(target_btn_rect.origin.x, target_btn_rect.max().y + 2.0);
+            emit_target_window_dropdown_menu(
+                state,
+                anchor,
+                snapshot.viewport,
+                z_handle + 14,
+                &mut out,
+                &mut emitter,
+            );
+        }
+
+        if !state.dock_menu_open
+            && !state.target_menu_open
+            && !state.context_menu.open
+            && let Some(hovered_key) = state.hovered_key
+            && let Some(&(_, anchor_rect, label)) =
+                tooltip_targets.iter().find(|(k, _, _)| *k == hovered_key)
+        {
+            emit_devtools_tooltip(
+                anchor_rect,
+                label,
+                layout.panel_rect,
+                z_handle + 30,
+                &mut out,
+                &mut emitter,
+            );
+        }
+
+        return DevToolsPanelOutput {
+            output: out,
+            layout,
+            tree_clip_rect: Rect::ZERO,
+            detail_clip_rect: layout.detail_rect,
+            tree_primitive_range: 0..0,
+            detail_primitive_range: console_start..console_end,
+            tree_content_height: 0.0,
+            detail_content_height: console_content_height,
+            selectable_spans: emitter.spans,
+            context_menu_rect: Rect::ZERO,
+            context_menu_item_rects: Vec::new(),
+        };
+    }
 
     // Performance 顶层面板独立主工作区路径。
     if state.active_panel == DevToolsPanel::Performance {
@@ -1841,7 +1942,7 @@ fn emit_toolbar(
     }
 
     // 3. Chrome / Fluent 2 无边框顶层面板 Tab（极窄 < 300px 自动省略图标，确保双 Tab 永不截断/丢弃）。
-    let show_tab_icons = toolbar_rect.size.x >= 300.0;
+    let show_tab_icons = toolbar_rect.size.x >= 360.0;
     let tab_gap = 2.0;
     let avail_tabs = (left_limit - cur_x).max(0.0);
     let tab_count = DevToolsPanel::ALL.len();
@@ -1923,6 +2024,7 @@ fn emit_toolbar(
         };
         let tab_icon = match panel {
             DevToolsPanel::Elements => FluentIcon::Code,
+            DevToolsPanel::Console => FluentIcon::Terminal,
             DevToolsPanel::Performance => FluentIcon::Pulse,
         };
 
@@ -1965,6 +2067,59 @@ fn emit_toolbar(
             );
         }
 
+        if panel == DevToolsPanel::Console {
+            let unread_err = snapshot.console_stats.unread_error_count;
+            let unread_warn = snapshot.console_stats.unread_warn_count;
+            let badge_count = if unread_err > 0 {
+                unread_err
+            } else {
+                unread_warn
+            };
+            if badge_count > 0 {
+                let badge_fill = if unread_err > 0 {
+                    Token::ERROR
+                } else {
+                    Token::WARNING
+                };
+                if toolbar_rect.size.x < 280.0 || tab_w < 54.0 {
+                    let dot_rect = Rect::new(
+                        (tab_rect.max().x - 8.0).max(tab_rect.origin.x),
+                        tab_rect.origin.y + 4.0,
+                        6.0,
+                        6.0,
+                    );
+                    out.primitives
+                        .push(surface(dot_rect, 3.0, badge_fill, z_text + 1));
+                } else {
+                    let badge_text = if badge_count > 99 {
+                        "99+".to_owned()
+                    } else {
+                        badge_count.to_string()
+                    };
+                    let bw = (badge_text.len() as f32 * 5.8 + 8.0).clamp(16.0, 28.0);
+                    let bh = 14.0;
+                    let badge_rect = Rect::new(
+                        (tab_rect.max().x - bw - 3.0).max(tab_rect.origin.x),
+                        tab_rect.origin.y + (tab_rect.size.y - bh) * 0.5,
+                        bw,
+                        bh,
+                    );
+                    out.primitives
+                        .push(surface(badge_rect, bh * 0.5, badge_fill, z_text));
+                    emitter.push_plain(
+                        out,
+                        &badge_text,
+                        badge_rect,
+                        9.5,
+                        700,
+                        AlignX::Center,
+                        AlignY::Middle,
+                        Token::SURFACE,
+                        z_text + 1,
+                    );
+                }
+            }
+        }
         out.sub_hits.push(
             HitRegion::new(tab_key, DEBUG_LAYER, u32::from(z_text + 1), tab_rect)
                 .with_cursor(CursorKind::Pointer),
@@ -4640,7 +4795,56 @@ pub(super) struct SpanTextEmitter<'a> {
     char_measurer: CharMeasurerFn<'a>,
 }
 
-impl SpanTextEmitter<'_> {
+impl<'a> SpanTextEmitter<'a> {
+    /// 构造文本发射器供独立子面板（如 `console_emit`）复用。
+    pub(super) fn new(
+        selection: Option<DevToolsTextSelection>,
+        shaper: TextShaperFn<'a>,
+        char_measurer: CharMeasurerFn<'a>,
+    ) -> Self {
+        Self {
+            spans: Vec::new(),
+            selection,
+            shaper,
+            char_measurer,
+        }
+    }
+
+    /// 以 [`SpanColor`] 与不透明度发射单段彩色文本（支持 ANSI 16 色与 256/TrueColor RGBA8），
+    /// 返回本次塑形字形的水平推进宽度（逻辑像素）。
+    #[expect(clippy::too_many_arguments)]
+    pub(super) fn push_colored(
+        &mut self,
+        out: &mut WidgetOutput,
+        text: &str,
+        rect: Rect,
+        size: f32,
+        weight: u16,
+        align_x: AlignX,
+        align_y: AlignY,
+        color: SpanColor,
+        opacity: f32,
+        z: u16,
+    ) -> f32 {
+        if rect.size.x <= 2.0 || rect.size.y <= 2.0 || text.is_empty() {
+            return 0.0;
+        }
+        let quads = (self.shaper)(text, rect, size, weight, align_x, align_y);
+        let max_x = quads
+            .iter()
+            .map(|q| q.rect.max().x)
+            .fold(rect.origin.x, f32::max);
+        glyphs_colored(
+            &quads,
+            color,
+            opacity,
+            z,
+            &mut out.primitives,
+            &mut out.payloads,
+        );
+        (max_x - rect.origin.x).max(0.0)
+    }
+
     /// 发射普通非可选中文本（按钮、分组标题、占位文案、菜单项等）。
     #[expect(clippy::too_many_arguments)]
     pub(super) fn push_plain(
@@ -5986,14 +6190,20 @@ mod tests {
                 .collect();
             assert!(emitted_icons.contains(&FluentIcon::Inspect));
             assert!(emitted_icons.contains(&FluentIcon::Close));
-            if panel == DevToolsPanel::Elements {
-                assert!(emitted_icons.contains(&FluentIcon::Search));
-                assert!(emitted_icons.contains(&FluentIcon::Layers));
-                assert!(emitted_icons.contains(&FluentIcon::Shield));
-            } else {
-                assert!(emitted_icons.contains(&FluentIcon::Dot));
-                assert!(emitted_icons.contains(&FluentIcon::Image));
-                assert!(emitted_icons.contains(&FluentIcon::Refresh));
+            match panel {
+                DevToolsPanel::Elements => {
+                    assert!(emitted_icons.contains(&FluentIcon::Search));
+                    assert!(emitted_icons.contains(&FluentIcon::Layers));
+                    assert!(emitted_icons.contains(&FluentIcon::Shield));
+                }
+                DevToolsPanel::Console => {
+                    assert!(emitted_icons.contains(&FluentIcon::Terminal));
+                }
+                DevToolsPanel::Performance => {
+                    assert!(emitted_icons.contains(&FluentIcon::Dot));
+                    assert!(emitted_icons.contains(&FluentIcon::Image));
+                    assert!(emitted_icons.contains(&FluentIcon::Refresh));
+                }
             }
         }
     }

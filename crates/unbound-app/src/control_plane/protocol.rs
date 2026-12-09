@@ -1073,6 +1073,8 @@ pub enum DevToolsPanelTarget {
     /// 元素检查器与语义树面板。
     #[default]
     Elements,
+    /// 实时控制台日志流面板。
+    Console,
     /// 性能剖析、显存与单帧解剖面板。
     Performance,
 }
@@ -1123,6 +1125,58 @@ pub struct DevToolsNavigateResponse {
     pub panel: DevToolsPanelTarget,
     /// 当前生效的性能面板子视图。
     pub perf_view: PerformanceSubViewTarget,
+}
+
+/// 控制面控制台日志单条 JSON 载荷（`GET /console` 与 MCP `console_read`）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsoleEntryJson {
+    /// 全局单调递增日志序列号。
+    pub seq: u64,
+    /// 相对启动捕获时刻的毫秒时间戳。
+    pub timestamp_ms: u64,
+    /// 日志来源（`stdout` / `stderr` / `log` / `tracing`）。
+    pub source: String,
+    /// 日志级别（`trace` / `debug` / `info` / `warn` / `error`）。
+    pub level: String,
+    /// 可选模块目标。
+    pub target: String,
+    /// 纯文本内容（或 `include_ansi = true` 时的原始 ANSI 文本）。
+    pub text: String,
+}
+
+/// 控制台日志查询请求参数（`GET /console` 与 MCP `console_read`）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsoleQueryRequest {
+    /// 仅返回 `seq > since_seq` 的增量日志。
+    #[serde(default)]
+    pub since_seq: Option<u64>,
+    /// 最多返回的最新条目数。
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// 最低日志级别过滤（`trace` / `debug` / `info` / `warn` / `error`）。
+    #[serde(default)]
+    pub min_level: Option<String>,
+    /// 日志来源过滤（`stdout` / `stderr` / `log` / `tracing`）。
+    #[serde(default)]
+    pub source: Option<String>,
+    /// 大小写不敏感子串搜索词。
+    #[serde(default)]
+    pub search: Option<String>,
+    /// 是否返回含原始 ANSI 转义序列的文本（默认 `false` 返回纯文本）。
+    #[serde(default)]
+    pub include_ansi: bool,
+}
+
+/// 控制台日志查询响应（`GET /console` 与 MCP `console_read`）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsoleQueryResponse {
+    /// 过滤后的日志条目列表。
+    pub entries: Vec<ConsoleEntryJson>,
+    /// 轻量控制台缓冲统计摘要。
+    pub stats: unbound_widgets::devtools::DevToolsConsoleStats,
 }
 
 /// 把二进制切片编码为标准 Base64 字符串。

@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use unbound_gpu::data::{GpuPayload, PrimType, SubElement};
 use unbound_gpu::{CLIP_NONE, GpuClipNode};
 use unbound_math::Rect;
-use unbound_text::{GlyphCache, GlyphQuad, TextEngine};
+use unbound_text::{GlyphCache, GlyphQuad, SpanColor, TextEngine};
 use unbound_theme::Token;
 use unbound_widgets::calendar_date_picker::{CalendarDatePickerDesc, CalendarDatePickerState};
 use unbound_widgets::date_picker::NaiveDate;
@@ -134,7 +134,8 @@ fn search_box_dropdown_relocates_row_glyph_payloads_and_clips_rows() {
                     msdf: false,
                     phase: 0,
                 },
-                color: Token::TEXT_PRIMARY,
+                color: SpanColor::Token(Token::TEXT_PRIMARY),
+                opacity: 1.0,
             })
             .collect()
     };
