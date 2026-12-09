@@ -1892,8 +1892,7 @@ fn devtools_undocked_frame_with_icons_resolves_icons_and_uploads_icon_atlas() {
 
 #[test]
 fn devtools_events_tab_toggles_rendering_overlays() {
-    let mut harness =
-        HeadlessTestHarness::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 900.0));
+    let mut harness = HeadlessTestHarness::new(DevToolsProbeApp::new(false), 1280, 900);
     harness.step_frames(1, 1.0 / 60.0);
 
     harness.key_tap(AppKey::F(12), Modifiers::default());
@@ -1931,8 +1930,7 @@ fn devtools_events_tab_toggles_rendering_overlays() {
     harness.step_frames(1, 1.0 / 60.0);
     assert!(harness.runtime().devtools_state().show_layout_bounds);
 
-    let hit_regions_pos =
-        devtools_hit_center(harness.runtime(), devtools_toggle_hit_regions_key());
+    let hit_regions_pos = devtools_hit_center(harness.runtime(), devtools_toggle_hit_regions_key());
     harness.click(hit_regions_pos);
     harness.step_frames(1, 1.0 / 60.0);
     assert!(harness.runtime().devtools_state().show_hit_regions);

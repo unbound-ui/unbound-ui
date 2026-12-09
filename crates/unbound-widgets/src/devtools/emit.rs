@@ -803,7 +803,7 @@ where
     // 7. 树区与详情区分隔拖拽手柄。
     emit_splitter(&layout, state, z_handle, &mut out);
 
-    // 8. 详情区 4 个 Tab 按钮。
+    // 8. 详情区 3 个 Tab 按钮。
     emit_tab_bar(
         &layout.tab_bar_rect,
         state,
@@ -2787,7 +2787,7 @@ fn emit_splitter(
     );
 }
 
-/// 发射详情区 4 个标签页切换按钮（Styles / A11y / Events / Perf）。
+/// 发射详情区 3 个标签页切换按钮（Styles / A11y / Events）。
 fn emit_tab_bar(
     tab_bar_rect: &Rect,
     state: &DevToolsState,
@@ -3869,7 +3869,7 @@ fn emit_a11y_tab(
     }
 }
 
-/// 发射 `Events & Health` 标签页：Pause/Resume + Clear + 分类过滤胶囊 + 可展开事件冒泡轨迹 + 可点击跳转违规列表。
+/// 发射 `Events & Health` 标签页：Pause/Resume + Clear + 分类过滤胶囊 + 可展开事件冒泡轨迹 + 可点击跳转违规列表 + 渲染诊断叠层复选开关组。
 #[expect(clippy::too_many_arguments)]
 fn emit_events_and_health_tab(
     detail_rect: &Rect,

@@ -730,11 +730,7 @@ pub enum DevToolsTab {
 
 impl DevToolsTab {
     /// 全部标签页，按工具栏展示顺序排列。
-    pub const ALL: [Self; 3] = [
-        Self::StylesAndLayout,
-        Self::A11y,
-        Self::EventsAndHealth,
-    ];
+    pub const ALL: [Self; 3] = [Self::StylesAndLayout, Self::A11y, Self::EventsAndHealth];
 
     /// 返回用于界面展示的英文标签名。
     #[must_use]
@@ -794,9 +790,9 @@ pub enum DevToolsHitTarget {
     ForcedPseudoStateCheckbox(PseudoStateKind),
     /// Styles 页签：一键清除全部实时调试覆写按钮。
     ClearOverridesButton,
-    /// Perf 页签：布局边界线框叠层开关。
+    /// Events & Health 页签：布局边界线框叠层开关。
     ToggleLayoutBoundsButton,
-    /// Perf 页签：命中热区线框叠层开关。
+    /// Events & Health 页签：命中热区线框叠层开关。
     ToggleHitRegionsButton,
     /// Events 页签：暂停/继续事件录制按钮。
     EventsPauseButton,
@@ -1714,7 +1710,7 @@ pub enum DevToolsSpanSection {
     A11y,
     /// Events & Health 页签：事件轨迹与布局违规记录。
     EventsAndHealth,
-    /// Perf 页签：帧性能指标行。
+    /// Performance 面板：性能剖析指标与明细行。
     Perf,
 }
 
