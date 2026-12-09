@@ -33,6 +33,7 @@ pub mod device;
 pub(crate) mod external_texture;
 pub mod frame;
 pub mod inspector;
+pub mod mesh_viewport;
 pub mod pipeline;
 pub mod pool;
 pub mod quarantine;
@@ -58,7 +59,8 @@ pub use bc7_atlas::{
 };
 pub use curve::{CurveDraw, cubic_to_draws};
 pub use custom_pass::{
-    CustomViewportPass, MAX_VIEWPORT_RENDER_SCALE, MIN_VIEWPORT_RENDER_SCALE, ViewportCamera3D,
+    CameraPresetTransition, CustomViewportPass, MAX_VIEWPORT_RENDER_SCALE,
+    MIN_VIEWPORT_RENDER_SCALE, ProjectionMode, ViewPreset, ViewportCamera3D,
     ViewportCameraConstraints, ViewportDepthMode, ViewportId, ViewportMsaa, ViewportPassContext,
     ViewportReadback, ViewportRenderPassDesc, clamp_render_scale, compute_viewport_physical_extent,
 };
@@ -89,6 +91,10 @@ pub use device::{
 pub use frame::{
     Camera, FrameStats, GpuMemoryLedger, GpuMemoryWatermark, ManagedExternalTextureDesc, Renderer,
     SceneUpload,
+};
+pub use mesh_viewport::{
+    MeshShadingMode, MeshVertex3D, MeshViewportParams, build_wireframe_edge_indices,
+    compute_mesh_aabb,
 };
 pub use pool::{PersistentPool, PoolHandle, PoolStats, ScatterPatch};
 pub use quarantine::{EpochQuarantine, QuarantinedBlock};

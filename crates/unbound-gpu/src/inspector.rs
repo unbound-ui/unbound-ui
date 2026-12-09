@@ -289,6 +289,43 @@ impl TextureInspectorParams {
             }
         }
     }
+
+    /// 将检视器通道掩码转换为 `GpuPayload` 对应的 [`crate::data::ImageChannelMask`] 与 Alpha 开关。
+    #[must_use]
+    pub const fn to_image_channel_and_alpha(self) -> (crate::data::ImageChannelMask, bool) {
+        match self.channel_mask {
+            ChannelMask::Rgba => (crate::data::ImageChannelMask::Rgba, true),
+            ChannelMask::Rgb => (crate::data::ImageChannelMask::Rgba, false),
+            ChannelMask::Red => (crate::data::ImageChannelMask::Red, false),
+            ChannelMask::Green => (crate::data::ImageChannelMask::Green, false),
+            ChannelMask::Blue => (crate::data::ImageChannelMask::Blue, false),
+            ChannelMask::Alpha => (crate::data::ImageChannelMask::Alpha, false),
+            ChannelMask::Luminance => (crate::data::ImageChannelMask::Luma, false),
+        }
+    }
+
+    /// 构造与当前检视器参数一一对应的 48B [`crate::data::GpuPayload`]。
+    #[must_use]
+    pub const fn to_gpu_payload(
+        self,
+        uv_min: [f32; 2],
+        uv_max: [f32; 2],
+        filter: crate::data::ExternalTextureFilter,
+        address_mode: crate::pipeline::TextureAddressMode,
+        linear_input: bool,
+    ) -> crate::data::GpuPayload {
+        let (ch_mask, enable_alpha) = self.to_image_channel_and_alpha();
+        crate::data::GpuPayload::image_sampled(uv_min, uv_max, ch_mask, enable_alpha, filter, false)
+            .with_image_address_mode(address_mode)
+            .with_image_linear_input(linear_input)
+            .with_image_inspector_params(
+                self.range_min,
+                self.range_max,
+                self.exposure,
+                self.gamma,
+                self.mip_level,
+            )
+    }
 }
 
 /// 已导入的外部共享纹理句柄包（持有 `VkImage`、`VkDeviceMemory`、`VkImageView` 与分配的 Bindless 槽位）。
@@ -347,6 +384,260 @@ impl ExternalMemoryImporter {
         let handle_type = Self::vk_handle_type(desc.handle_kind);
         Ok((format, handle_type))
     }
+
+    /// 通用 Win32 `VK_KHR_external_memory_win32` 图像与显存零拷贝导入辅助（供视频多平面与 2D 外部纹理共用）。
+    #[cfg(windows)]
+    pub(crate) fn import_win32_image_and_memory(
+        gpu: &crate::device::Gpu,
+        desc: &ExternalImageDesc,
+        image_flags: ash::vk::ImageCreateFlags,
+        usage: ash::vk::ImageUsageFlags,
+    ) -> Result<RawImportedWin32Image, crate::device::GpuError> {
+        use crate::device::{GpuError, MemoryKind};
+        use ash::vk;
+
+        if !gpu.features.external_memory_win32 {
+            return Err(GpuError::UnsupportedFeatures(vec![
+                "VK_KHR_external_memory_win32",
+            ]));
+        }
+        let (vk_format, handle_type) =
+            Self::prepare_import(desc).map_err(|msg| GpuError::InvalidArgument(msg.to_string()))?;
+
+        // SAFETY: 已校验设备启用 `VK_KHR_external_memory_win32` 且描述符参数合法；
+        // 导入前先查询物理设备外部图像格式支持与尺寸上限，失败时完整回滚已创建对象。
+        unsafe {
+            let mut ext_fmt_info =
+                vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(handle_type);
+            let fmt_info = vk::PhysicalDeviceImageFormatInfo2::default()
+                .format(vk_format)
+                .ty(vk::ImageType::TYPE_2D)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(usage)
+                .flags(image_flags)
+                .push_next(&mut ext_fmt_info);
+            let mut ext_fmt_props = vk::ExternalImageFormatProperties::default();
+            let mut fmt_props = vk::ImageFormatProperties2::default().push_next(&mut ext_fmt_props);
+            if let Err(err) = gpu.instance.get_physical_device_image_format_properties2(
+                gpu.physical,
+                &fmt_info,
+                &mut fmt_props,
+            ) {
+                return Err(GpuError::InvalidArgument(format!(
+                    "physical device does not support importing external format {vk_format:?} ({handle_type:?}): {err:?}"
+                )));
+            }
+            let max_extent = fmt_props.image_format_properties.max_extent;
+            let ext_features = ext_fmt_props
+                .external_memory_properties
+                .external_memory_features;
+            if !ext_features.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE) {
+                return Err(GpuError::InvalidArgument(format!(
+                    "external format {vk_format:?} ({handle_type:?}) lacks IMPORTABLE feature"
+                )));
+            }
+            if desc.width > max_extent.width || desc.height > max_extent.height {
+                return Err(GpuError::InvalidArgument(format!(
+                    "external image extent {}x{} exceeds driver limit {}x{}",
+                    desc.width, desc.height, max_extent.width, max_extent.height
+                )));
+            }
+
+            let device = &gpu.device;
+            let mut ext_image_info =
+                vk::ExternalMemoryImageCreateInfo::default().handle_types(handle_type);
+            let image = device
+                .create_image(
+                    &vk::ImageCreateInfo::default()
+                        .flags(image_flags)
+                        .image_type(vk::ImageType::TYPE_2D)
+                        .format(vk_format)
+                        .extent(vk::Extent3D {
+                            width: desc.width,
+                            height: desc.height,
+                            depth: 1,
+                        })
+                        .mip_levels(desc.mip_levels)
+                        .array_layers(desc.array_layers)
+                        .samples(vk::SampleCountFlags::TYPE_1)
+                        .tiling(vk::ImageTiling::OPTIMAL)
+                        .usage(usage)
+                        .initial_layout(vk::ImageLayout::UNDEFINED)
+                        .push_next(&mut ext_image_info),
+                    None,
+                )
+                .map_err(GpuError::from)?;
+
+            let requirements = device.get_image_memory_requirements(image);
+            let mut allowed_type_bits = requirements.memory_type_bits;
+            let is_opaque = matches!(
+                handle_type,
+                vk::ExternalMemoryHandleTypeFlags::OPAQUE_WIN32
+                    | vk::ExternalMemoryHandleTypeFlags::OPAQUE_WIN32_KMT
+            );
+            if !is_opaque {
+                let ext_win32 = ash::khr::external_memory_win32::Device::new(&gpu.instance, device);
+                let mut handle_props = vk::MemoryWin32HandlePropertiesKHR::default();
+                if let Err(err) = ext_win32.get_memory_win32_handle_properties(
+                    handle_type,
+                    desc.raw_handle as vk::HANDLE,
+                    &mut handle_props,
+                ) {
+                    device.destroy_image(image, None);
+                    return Err(GpuError::from(err));
+                }
+                allowed_type_bits &= handle_props.memory_type_bits;
+            }
+            let Some(type_index) =
+                gpu.memory_type_index_for_bits(allowed_type_bits, MemoryKind::DeviceLocal)
+            else {
+                device.destroy_image(image, None);
+                return Err(GpuError::Allocation(
+                    "no compatible device-local memory type for imported Win32 external image"
+                        .into(),
+                ));
+            };
+
+            let mut import_win32 = vk::ImportMemoryWin32HandleInfoKHR::default()
+                .handle_type(handle_type)
+                .handle(desc.raw_handle as vk::HANDLE);
+            let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
+            let alloc_size = requirements.size.max(desc.allocation_size);
+            let mut alloc_info = vk::MemoryAllocateInfo::default()
+                .allocation_size(alloc_size)
+                .memory_type_index(type_index)
+                .push_next(&mut import_win32);
+            if desc.handle_kind.requires_dedicated_allocation() {
+                alloc_info = alloc_info.push_next(&mut dedicated);
+            }
+
+            let memory = match device.allocate_memory(&alloc_info, None) {
+                Ok(mem) => mem,
+                Err(err) => {
+                    device.destroy_image(image, None);
+                    return Err(GpuError::from(err));
+                }
+            };
+            if let Err(err) = device.bind_image_memory(image, memory, 0) {
+                device.destroy_image(image, None);
+                device.free_memory(memory, None);
+                return Err(GpuError::from(err));
+            }
+
+            Ok(RawImportedWin32Image {
+                image,
+                memory,
+                vk_format,
+            })
+        }
+    }
+
+    /// 非 Windows 平台不支持 Win32 外部显存导入，返回明确的不支持错误。
+    #[cfg(not(windows))]
+    #[expect(
+        dead_code,
+        reason = "Keep unified internal signature on non-Windows for cfg callers"
+    )]
+    pub(crate) fn import_win32_image_and_memory(
+        _gpu: &crate::device::Gpu,
+        _desc: &ExternalImageDesc,
+        _image_flags: ash::vk::ImageCreateFlags,
+        _usage: ash::vk::ImageUsageFlags,
+    ) -> Result<RawImportedWin32Image, crate::device::GpuError> {
+        Err(crate::device::GpuError::UnsupportedFeatures(vec![
+            "VK_KHR_external_memory_win32",
+        ]))
+    }
+
+    /// 导入单色采样外部纹理，创建 `VkImageView` 并过渡至 `SHADER_READ_ONLY_OPTIMAL`。
+    #[cfg(windows)]
+    pub(crate) fn import_win32_sampled_image(
+        gpu: &crate::device::Gpu,
+        desc: &ExternalImageDesc,
+    ) -> Result<(ash::vk::Image, ash::vk::DeviceMemory, ash::vk::ImageView), crate::device::GpuError>
+    {
+        use crate::device::GpuError;
+        use ash::vk;
+
+        let raw = Self::import_win32_image_and_memory(
+            gpu,
+            desc,
+            vk::ImageCreateFlags::empty(),
+            vk::ImageUsageFlags::SAMPLED,
+        )?;
+        // SAFETY: `raw.image` 与 `raw.memory` 已成功绑定，失败时立即销毁视图、图像与显存。
+        // `u_atlas_rgba[]` 在 `uber.frag` 中为 `sampler2D`，多图层资源仅绑定 slice 0 为 `TYPE_2D`。
+        unsafe {
+            let view = match gpu.device.create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(raw.image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(raw.vk_format)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .level_count(desc.mip_levels)
+                            .layer_count(1),
+                    ),
+                None,
+            ) {
+                Ok(v) => v,
+                Err(err) => {
+                    gpu.device.destroy_image(raw.image, None);
+                    gpu.device.free_memory(raw.memory, None);
+                    return Err(GpuError::from(err));
+                }
+            };
+
+            let barrier = [vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
+                .src_access_mask(vk::AccessFlags2::NONE)
+                .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+                .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
+                .dst_queue_family_index(gpu.families.graphics)
+                .image(raw.image)
+                .subresource_range(
+                    vk::ImageSubresourceRange::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .level_count(desc.mip_levels)
+                        .layer_count(desc.array_layers),
+                )];
+            let cmd = match gpu.begin_single_time() {
+                Ok(cmd) => cmd,
+                Err(err) => {
+                    gpu.device.destroy_image_view(view, None);
+                    gpu.device.destroy_image(raw.image, None);
+                    gpu.device.free_memory(raw.memory, None);
+                    return Err(err);
+                }
+            };
+            gpu.device.cmd_pipeline_barrier2(
+                *cmd,
+                &vk::DependencyInfo::default().image_memory_barriers(&barrier),
+            );
+            if let Err(err) = gpu.end_single_time(cmd) {
+                gpu.device.destroy_image_view(view, None);
+                gpu.device.destroy_image(raw.image, None);
+                gpu.device.free_memory(raw.memory, None);
+                return Err(err);
+            }
+            Ok((raw.image, raw.memory, view))
+        }
+    }
+}
+
+/// Win32 外部显存导入的原始 `VkImage` 与 `VkDeviceMemory` 对。
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "Placeholder struct on non-Windows platforms")
+)]
+pub(crate) struct RawImportedWin32Image {
+    pub(crate) image: ash::vk::Image,
+    pub(crate) memory: ash::vk::DeviceMemory,
+    pub(crate) vk_format: ash::vk::Format,
 }
 
 #[cfg(test)]
@@ -421,5 +712,32 @@ mod tests {
         assert!(cam.orbit_pitch <= cam.constraints.max_pitch_rad + 1e-6);
         let eye = cam.eye_position();
         assert!(eye.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn texture_inspector_params_builds_gpu_payload() {
+        let params = TextureInspectorParams {
+            channel_mask: ChannelMask::Rgb,
+            exposure: 1.5,
+            gamma: 2.2,
+            mip_level: 2.0,
+            range_min: 0.1,
+            range_max: 4.0,
+            ..Default::default()
+        };
+        let payload = params.to_gpu_payload(
+            [0.0, 0.0],
+            [1.0, 1.0],
+            crate::data::ExternalTextureFilter::Nearest,
+            crate::pipeline::TextureAddressMode::ClampToEdge,
+            true,
+        );
+        assert!(payload.image_linear_input());
+        assert!(payload.image_has_inspector_params());
+        assert_ne!(payload.flags & crate::data::IMAGE_FLAG_DISABLE_ALPHA, 0);
+        assert_eq!(payload.image_inspector_range(), (0.1, 4.0));
+        assert_eq!(payload.image_inspector_exposure(), 1.5);
+        assert_eq!(payload.image_inspector_gamma(), 2.2);
+        assert_eq!(payload.image_inspector_mip_level(), 2.0);
     }
 }

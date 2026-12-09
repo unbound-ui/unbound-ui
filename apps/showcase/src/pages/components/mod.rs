@@ -274,6 +274,10 @@ pub const fn knobs_for_id(id: WidgetCatalogId) -> &'static [KnobSpec] {
         | WidgetCatalogId::RichTextLine
         | WidgetCatalogId::ScrollView
         | WidgetCatalogId::Overlay
+        | WidgetCatalogId::HexView
+        | WidgetCatalogId::OrientationGizmo3D
+        | WidgetCatalogId::PixelInspector
+        | WidgetCatalogId::Viewport2D
         | WidgetCatalogId::Viewport3D
         | WidgetCatalogId::TextBlock
         | WidgetCatalogId::RichTextBlockOverflow
@@ -721,6 +725,18 @@ pub const fn declarative_code_for_id(id: WidgetCatalogId) -> &'static str {
         }
         WidgetCatalogId::ImageCropper => {
             "view.add(ui_key!(\"crop\"), ImageCropperDesc::new(rect));"
+        }
+        WidgetCatalogId::HexView => {
+            "view.add(ui_key!(\"hex\"), HexViewDesc::from_bytes(rect, &bytes[..]));"
+        }
+        WidgetCatalogId::OrientationGizmo3D => {
+            "emit_orientation_gizmo_3d(node, rect, &OrientationGizmo3DDesc::new(cam), state);"
+        }
+        WidgetCatalogId::PixelInspector => {
+            "emit_pixel_inspector(node, &PixelInspectorDesc::new(rect), state);"
+        }
+        WidgetCatalogId::Viewport2D => {
+            "emit_viewport_2d(node, &Viewport2DDesc::new(rect), false, state);"
         }
         WidgetCatalogId::Viewport3D => {
             "view.add(ui_key!(\"vp3d\"), Viewport3DDesc::new(ViewportId::new(1)));"
@@ -1188,6 +1204,10 @@ define_showcase_components! {
     BladeView => "Blade view", "Horizontal multi-level blade panels with active headers.", 340.0,
     HeaderedContentControl => "Headered content", "Shared header strip above a content region.", 280.0,
     ImageCropper => "Image cropper", "Crop frame with eight resize handles and corner scrim.", 340.0,
+    HexView => "Hex View", "Virtualized hexadecimal buffer viewer with field span highlights.", 460.0,
+    OrientationGizmo3D => "Orientation Gizmo 3D", "Interactive 3D axis orientation indicator with preset snap.", 260.0,
+    PixelInspector => "Pixel Inspector", "Hover pixel probe HUD displaying coordinates and color values.", 280.0,
+    Viewport2D => "Viewport 2D", "Interactive 2D image/texture viewport with pan, zoom, and pixel grid.", 420.0,
     Viewport3D => "Viewport 3D", "Interactive 3D render viewport with orbit, pan, and zoom gestures.", 420.0,
     Grid => "Grid", "Row-and-column layout panel with star and fixed tracks.", 280.0,
     Canvas => "Canvas", "Absolute-coordinate panel positioning children by x/y.", 280.0,
@@ -1430,6 +1450,10 @@ pub const fn component_nav_label_localized(
         WidgetCatalogId::BladeView => "刀片面板 (Blade View)",
         WidgetCatalogId::HeaderedContentControl => "带标题内容容器 (Headered Content)",
         WidgetCatalogId::ImageCropper => "图像裁剪器 (Image Cropper)",
+        WidgetCatalogId::HexView => "十六进制视图 (Hex View)",
+        WidgetCatalogId::OrientationGizmo3D => "3D 方向轴指示器 (Orientation Gizmo 3D)",
+        WidgetCatalogId::PixelInspector => "像素探针 (Pixel Inspector)",
+        WidgetCatalogId::Viewport2D => "2D 视口 (Viewport 2D)",
         WidgetCatalogId::Viewport3D => "3D 视口 (Viewport 3D)",
         WidgetCatalogId::Grid => "网格面板 (Grid)",
         WidgetCatalogId::Canvas => "绝对画布 (Canvas)",
@@ -1683,6 +1707,14 @@ pub const fn component_description_localized(
         WidgetCatalogId::BladeView => "带激活标题栏的水平多级刀片展开面板。",
         WidgetCatalogId::HeaderedContentControl => "内容区域上方带共享标题条的组合容器。",
         WidgetCatalogId::ImageCropper => "带八个缩放手柄与四角遮罩的图像裁剪框。",
+        WidgetCatalogId::HexView => {
+            "支持百万字节级虚拟滚动、结构体字段高亮与偏移定位的十六进制查看器。"
+        }
+        WidgetCatalogId::OrientationGizmo3D => {
+            "实时投影 3D 坐标轴并支持点击吸附正交/透视机位的方向指示器。"
+        }
+        WidgetCatalogId::PixelInspector => "悬停显示像素坐标、RGBA 通道值与缩放倍率的探针浮层。",
+        WidgetCatalogId::Viewport2D => "支持缩放、平移、棋盘格背景与高倍率像素网格的 2D 纹理视口。",
         WidgetCatalogId::Viewport3D => "支持轨道旋转、平移与滚轮缩放手势的交互式 3D 渲染视口。",
         WidgetCatalogId::Grid => "支持比例星号与固定轨道的行列网格布局面板。",
         WidgetCatalogId::Canvas => "按绝对 X/Y 坐标定位子元素的自由画布布局面板。",
@@ -1930,6 +1962,10 @@ pub const fn component_search_keywords(id: WidgetCatalogId) -> &'static str {
         WidgetCatalogId::BladeView => "刀片面板 多级面板 blade view",
         WidgetCatalogId::HeaderedContentControl => "带标题内容容器 标题条 headered content control",
         WidgetCatalogId::ImageCropper => "图像裁剪 九宫格手柄 image cropper crop",
+        WidgetCatalogId::HexView => "十六进制 字节查看器 结构体高亮 hex view binary inspector",
+        WidgetCatalogId::OrientationGizmo3D => "方向轴 3D坐标轴 机位吸附 orientation gizmo 3d axis",
+        WidgetCatalogId::PixelInspector => "像素探针 色值采样 坐标 pixel inspector rgba",
+        WidgetCatalogId::Viewport2D => "2D视口 纹理视口 缩放平移 像素网格 viewport 2d pan zoom",
         WidgetCatalogId::Viewport3D => {
             "3D视口 三维视图 渲染视口 轨道相机 viewport 3d orbit pan zoom"
         }

@@ -8,12 +8,13 @@ use std::collections::HashMap;
 use ash::vk;
 
 use crate::custom_pass::{
-    CustomViewportPass, ViewportDepthMode, ViewportId, ViewportMsaa, ViewportPassContext,
-    ViewportReadback, ViewportRenderPassDesc, clamp_render_scale,
+    CustomViewportPass, ViewportCamera3D, ViewportDepthMode, ViewportId, ViewportMsaa,
+    ViewportPassContext, ViewportReadback, ViewportRenderPassDesc, clamp_render_scale,
 };
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Gpu, GpuError, MemoryKind};
 use crate::frame::image_barrier;
+use crate::mesh_viewport::{MeshVertex3D, MeshViewportParams, MeshViewportRenderer};
 use crate::pipeline::{DEPTH_FORMAT, EXTERNAL_TEXTURE_SLOTS, ExternalTextureSlots, Pipelines};
 
 /// 3D 视口离屏颜色附件格式（与托管外部纹理及 `uber.frag` 的 `srgb_to_linear` 路径保持一致）。
@@ -277,10 +278,17 @@ impl ViewportAttachments {
     }
 }
 
+/// 离屏 3D 视口的渲染后端类型：自定义回调或内置持久化网格管线。
+#[derive(Debug)]
+enum ViewportPassKind {
+    Custom(Box<dyn CustomViewportPass>),
+    BuiltInMesh(MeshViewportParams),
+}
+
 /// 渲染器托管的单个离屏 3D 视口实例与自定义 Pass 状态。
 #[derive(Debug)]
 struct ManagedViewport3D {
-    pass: Box<dyn CustomViewportPass>,
+    kind: ViewportPassKind,
     slot: u32,
     desc: ViewportRenderPassDesc,
     desired_extent: Option<(u32, u32)>,
@@ -290,13 +298,17 @@ struct ManagedViewport3D {
     has_rendered: bool,
 }
 
-/// 离屏 3D 视口子管理器：收拢已注册 Pass 映射、延迟销毁队列与调度统计。
+/// 离屏 3D 视口子管理器：收拢已注册 Pass 映射、内置网格渲染器、延迟销毁队列与调度统计。
 #[derive(Debug, Default)]
 pub(crate) struct Viewport3DManager {
     /// 已注册的自定义离屏 3D 视口渲染 Pass 映射表。
     passes: HashMap<ViewportId, ManagedViewport3D>,
     /// 视口重建或注销后等待在飞帧退役的旧附件延迟销毁队列。
     deferred_destroys: DeferredDestroyQueue<ViewportAttachments>,
+    /// 惰性初始化的内置持久化 VBO/IBO 三维网格渲染器。
+    mesh_renderer: Option<MeshViewportRenderer>,
+    /// 最近一次已知已完成的 GPU 时间线代数（用于持久化 VBO/IBO 原地复用安全检查）。
+    last_completed_generation: u64,
     /// 累计录制的自定义 3D 视口 Pass 调度次数（供测试与诊断读取后清零）。
     pass_dispatches: u32,
 }
@@ -308,8 +320,19 @@ impl Viewport3DManager {
         Self {
             passes: HashMap::new(),
             deferred_destroys: DeferredDestroyQueue::new(),
+            mesh_renderer: None,
+            last_completed_generation: 0,
             pass_dispatches: 0,
         }
+    }
+
+    fn ensure_mesh_renderer(&mut self, gpu: &Gpu) -> Result<&mut MeshViewportRenderer, GpuError> {
+        if self.mesh_renderer.is_none() {
+            self.mesh_renderer = Some(MeshViewportRenderer::new(gpu)?);
+        }
+        self.mesh_renderer
+            .as_mut()
+            .ok_or_else(|| GpuError::Allocation("mesh_renderer failed to initialize".into()))
     }
 
     /// 注册自定义离屏 3D 视口渲染 Pass 并返回其分配的 Bindless 槽位。
@@ -327,7 +350,7 @@ impl Viewport3DManager {
 
         if let Some(existing) = self.passes.get_mut(&id) {
             desc.bindless_slot = existing.slot;
-            existing.pass = pass;
+            existing.kind = ViewportPassKind::Custom(pass);
             existing.desc = desc;
             return Ok(existing.slot);
         }
@@ -345,7 +368,7 @@ impl Viewport3DManager {
         self.passes.insert(
             id,
             ManagedViewport3D {
-                pass,
+                kind: ViewportPassKind::Custom(pass),
                 slot,
                 desc,
                 desired_extent: None,
@@ -355,6 +378,129 @@ impl Viewport3DManager {
             },
         );
         Ok(slot)
+    }
+
+    /// 注册内置持久化 VBO/IBO 三维网格视口并返回分配的 Bindless 槽位。
+    pub(crate) fn register_mesh_viewport(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &Pipelines,
+        external_slots: &mut ExternalTextureSlots,
+        id: ViewportId,
+        mut desc: ViewportRenderPassDesc,
+        params: MeshViewportParams,
+    ) -> Result<u32, GpuError> {
+        let _ = self.ensure_mesh_renderer(gpu)?;
+        desc.viewport_id = id;
+        desc.render_scale = clamp_render_scale(desc.render_scale);
+
+        if let Some(existing) = self.passes.get_mut(&id) {
+            desc.bindless_slot = existing.slot;
+            existing.kind = ViewportPassKind::BuiltInMesh(params);
+            existing.desc = desc;
+            return Ok(existing.slot);
+        }
+
+        let slot = external_slots.allocate().ok_or_else(|| {
+            GpuError::InvalidArgument(format!(
+                "all {EXTERNAL_TEXTURE_SLOTS} external bindless slots are in use"
+            ))
+        })?;
+        if let Err(error) = pipelines.unbind_external_texture(gpu, slot) {
+            external_slots.release(slot);
+            return Err(error);
+        }
+        desc.bindless_slot = slot;
+        self.passes.insert(
+            id,
+            ManagedViewport3D {
+                kind: ViewportPassKind::BuiltInMesh(params),
+                slot,
+                desc,
+                desired_extent: None,
+                attachments: None,
+                pending_attachments: None,
+                has_rendered: false,
+            },
+        );
+        Ok(slot)
+    }
+
+    /// 上传或更新指定网格视口的持久化 VBO/IBO 数据。
+    pub(crate) fn upload_mesh(
+        &mut self,
+        gpu: &Gpu,
+        frame_index: u64,
+        id: ViewportId,
+        vertices: &[MeshVertex3D],
+        indices: Option<&[u32]>,
+    ) -> Result<(), GpuError> {
+        if !self.passes.contains_key(&id) {
+            return Err(GpuError::InvalidArgument(format!(
+                "viewport pass {} is not registered",
+                id.raw()
+            )));
+        }
+        let completed = self.last_completed_generation;
+        let renderer = self.ensure_mesh_renderer(gpu)?;
+        renderer.upload_mesh(gpu, frame_index, completed, id, vertices, indices)
+    }
+
+    /// 更新指定视口的 3D 轨道相机参数。
+    pub(crate) fn update_mesh_camera(
+        &mut self,
+        id: ViewportId,
+        camera: ViewportCamera3D,
+    ) -> Result<(), GpuError> {
+        let Some(entry) = self.passes.get_mut(&id) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "viewport pass {} is not registered",
+                id.raw()
+            )));
+        };
+        entry.desc.camera = camera;
+        Ok(())
+    }
+
+    /// 更新指定内置网格视口的着色与辅助线参数。
+    pub(crate) fn update_mesh_params(
+        &mut self,
+        id: ViewportId,
+        params: MeshViewportParams,
+    ) -> Result<(), GpuError> {
+        let Some(entry) = self.passes.get_mut(&id) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "viewport pass {} is not registered",
+                id.raw()
+            )));
+        };
+        entry.kind = ViewportPassKind::BuiltInMesh(params);
+        Ok(())
+    }
+
+    /// 清空指定视口的持久化网格缓冲。
+    pub(crate) fn clear_mesh(
+        &mut self,
+        gpu: &Gpu,
+        frame_index: u64,
+        id: ViewportId,
+    ) -> Result<(), GpuError> {
+        if !self.passes.contains_key(&id) {
+            return Err(GpuError::InvalidArgument(format!(
+                "viewport pass {} is not registered",
+                id.raw()
+            )));
+        }
+        if let Some(renderer) = self.mesh_renderer.as_mut() {
+            renderer.remove_slot(gpu, frame_index, id);
+        }
+        Ok(())
+    }
+
+    /// 返回内置网格渲染器占用的持久 VBO/IBO 显存总字节数。
+    #[must_use]
+    pub(crate) fn mesh_vram_bytes(&self) -> u64 {
+        self.mesh_renderer.as_ref().map_or(0, |r| r.vram_bytes())
     }
 
     /// 注销指定 3D 视口 Pass：解绑并归还 Bindless 槽位，旧离屏附件推入延迟销毁队列。
@@ -385,6 +531,9 @@ impl Viewport3DManager {
             self.deferred_destroys
                 .defer(frame_index, gpu.frames_in_flight(), attachments);
         }
+        if let Some(renderer) = self.mesh_renderer.as_mut() {
+            renderer.remove_slot(gpu, frame_index, id);
+        }
         Ok(())
     }
 
@@ -404,7 +553,10 @@ impl Viewport3DManager {
                     id.raw()
                 )));
             };
-            entry.pass.render_pass_desc()
+            match &entry.kind {
+                ViewportPassKind::Custom(pass) => pass.render_pass_desc(),
+                ViewportPassKind::BuiltInMesh(_) => entry.desc,
+            }
         };
         desc.bounds = bounds;
         desc.render_scale = clamp_render_scale(render_scale);
@@ -508,7 +660,9 @@ impl Viewport3DManager {
             .deferred_destroys
             .iter()
             .fold(0u64, |acc, att| acc.saturating_add(att.allocation_bytes));
-        active.saturating_add(deferred)
+        active
+            .saturating_add(deferred)
+            .saturating_add(self.mesh_vram_bytes())
     }
 
     /// 将指定 3D 视口的解析后离屏颜色图像回读为紧凑 RGBA8 像素数组。
@@ -643,11 +797,15 @@ impl Viewport3DManager {
 
     /// 回收已完成全部在飞帧引用的延迟销毁 3D 视口附件。
     pub(crate) fn reclaim_deferred(&mut self, gpu: &Gpu, completed_generation: u64) {
+        self.last_completed_generation = self.last_completed_generation.max(completed_generation);
         self.deferred_destroys
             .drain_ready_with(completed_generation, |attachments| {
                 // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用这些视口附件。
                 unsafe { attachments.destroy(gpu) };
             });
+        if let Some(renderer) = self.mesh_renderer.as_mut() {
+            renderer.reclaim_deferred(gpu, completed_generation);
+        }
     }
 
     /// 在前序帧围栏退役后，将挂起的新离屏视口附件提升为活跃附件并安全绑定至 Bindless 槽位。
@@ -687,7 +845,7 @@ impl Viewport3DManager {
     }
 
     /// 按 [`ViewportId`] 确定性升序录制全部活跃的离屏 3D 视口自定义 Pass。
-    pub(crate) fn record_passes(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer) {
+    pub(crate) fn record_passes(&mut self, gpu: &Gpu, cmd: vk::CommandBuffer, frame_index: u64) {
         if self.passes.is_empty() {
             return;
         }
@@ -825,16 +983,35 @@ impl Viewport3DManager {
                 device.cmd_set_scissor(cmd, 0, &[render_area]);
             }
 
-            let ctx = ViewportPassContext {
-                device,
-                cmd,
-                extent: (att.width, att.height),
-                color_format: VIEWPORT_COLOR_FORMAT,
-                depth_format: DEPTH_FORMAT,
-                sample_count: att.sample_count,
-                desc: &entry.desc,
-            };
-            entry.pass.record_pass(&ctx);
+            match &mut entry.kind {
+                ViewportPassKind::Custom(pass) => {
+                    let ctx = ViewportPassContext {
+                        device,
+                        cmd,
+                        extent: (att.width, att.height),
+                        color_format: VIEWPORT_COLOR_FORMAT,
+                        depth_format: DEPTH_FORMAT,
+                        sample_count: att.sample_count,
+                        desc: &entry.desc,
+                    };
+                    pass.record_pass(&ctx);
+                }
+                ViewportPassKind::BuiltInMesh(params) => {
+                    if let Some(mesh_renderer) = self.mesh_renderer.as_mut() {
+                        let _ = mesh_renderer.record_viewport(
+                            gpu,
+                            cmd,
+                            frame_index,
+                            id,
+                            (att.width, att.height),
+                            att.sample_count,
+                            att.depth_mode,
+                            &entry.desc,
+                            params,
+                        );
+                    }
+                }
+            }
 
             let post_barriers = [image_barrier(
                 att.resolve_image,
@@ -880,6 +1057,10 @@ impl Viewport3DManager {
             // SAFETY: 设备已空闲且管线已销毁，可立即排空全部延迟销毁的 3D 视口附件。
             unsafe { attachments.destroy(gpu) };
         });
+        if let Some(mut mesh_renderer) = self.mesh_renderer.take() {
+            // SAFETY: 设备已空闲且无在飞命令缓冲区引用内置网格渲染器资源。
+            unsafe { mesh_renderer.destroy(gpu) };
+        }
     }
 }
 

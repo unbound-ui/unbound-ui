@@ -63,6 +63,8 @@
 //   bit  7     : IMAGE_FLAG_HALO_UV
 //   bit  8     : IMAGE_FLAG_ROTATE_CCW90
 //   bits 9..=10: TextureAddressMode (0=ClampToEdge, 1=Repeat, 2=MirroredRepeat)
+//   bit  11    : IMAGE_FLAG_LINEAR_INPUT (跳过 srgb_to_linear，直通线性 HDR / R32F 纹素)
+//   bit  12    : IMAGE_FLAG_INSPECTOR_PARAMS (启用 p2/line_width/extra/pad0 检视器参数与显式 Mip)
 #define IMAGE_CHANNEL_MASK            0x7u
 #define IMAGE_FLAG_DISABLE_ALPHA      (1u << 3)
 #define IMAGE_FILTER_SHIFT            4u
@@ -74,6 +76,8 @@
 #define IMAGE_ADDRESS_CLAMP_TO_EDGE   0u
 #define IMAGE_ADDRESS_REPEAT          1u
 #define IMAGE_ADDRESS_MIRRORED_REPEAT 2u
+#define IMAGE_FLAG_LINEAR_INPUT       (1u << 11)
+#define IMAGE_FLAG_INSPECTOR_PARAMS   (1u << 12)
 
 #define IMAGE_FILTER_BILINEAR    0u
 #define IMAGE_FILTER_NEAREST     1u

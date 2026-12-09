@@ -11,7 +11,10 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::code_block::{CODE_LINE_HEIGHT, CodeSpan, highlight_line};
+use crate::code_block::{
+    CODE_LINE_HEIGHT, CodeLanguage, CodeSpan, SyntaxToken, highlight_line,
+    highlight_line_with_state, prescan_block_comments,
+};
 use crate::primitive::{focus_ring, glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -221,6 +224,97 @@ impl core::fmt::Debug for CodeHighlightProvider {
 impl PartialEq for CodeHighlightProvider {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+/// 内置多语言词法高亮器，支持 Rust/HLSL/GLSL/MSL/SPIR-V/JSON 与跨行 `/* */` 注释状态。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanguageHighlighter {
+    language: CodeLanguage,
+    line_in_block_comment: Vec<bool>,
+}
+
+impl LanguageHighlighter {
+    /// 创建单行模式的多语言高亮器。
+    #[must_use]
+    pub fn new(language: CodeLanguage) -> Self {
+        Self {
+            language,
+            line_in_block_comment: Vec::new(),
+        }
+    }
+
+    /// 基于完整行切片预扫描跨行 `/* */` 注释状态并创建高亮器。
+    #[must_use]
+    pub fn from_lines<S: AsRef<str>>(language: CodeLanguage, lines: &[S]) -> Self {
+        let line_in_block_comment = if matches!(
+            language,
+            CodeLanguage::Rust | CodeLanguage::Hlsl | CodeLanguage::Glsl | CodeLanguage::Msl
+        ) {
+            prescan_block_comments(lines)
+        } else {
+            Vec::new()
+        };
+        Self {
+            language,
+            line_in_block_comment,
+        }
+    }
+
+    /// 基于完整源码文本预扫描跨行 `/* */` 注释状态并创建高亮器。
+    #[must_use]
+    pub fn from_source(language: CodeLanguage, source: &str) -> Self {
+        if matches!(
+            language,
+            CodeLanguage::Rust | CodeLanguage::Hlsl | CodeLanguage::Glsl | CodeLanguage::Msl
+        ) && source.contains("/*")
+        {
+            let lines: Vec<&str> = source.split('\n').collect();
+            Self::from_lines(language, &lines)
+        } else {
+            Self::new(language)
+        }
+    }
+
+    /// 返回当前绑定的高亮语言。
+    #[must_use]
+    pub const fn language(&self) -> CodeLanguage {
+        self.language
+    }
+}
+
+impl CodeHighlighter for LanguageHighlighter {
+    fn highlight_line(&self, line_index: usize, line: &str) -> Vec<CodeHighlightSpan> {
+        let in_block_comment = self
+            .line_in_block_comment
+            .get(line_index)
+            .copied()
+            .unwrap_or(false);
+        let spans = highlight_line_with_state(line, self.language, in_block_comment);
+        let mut result = Vec::with_capacity(spans.len());
+        let mut cursor_byte = 0usize;
+        let mut cursor_col = 0usize;
+        for span in spans {
+            if span.token == SyntaxToken::Plain {
+                continue;
+            }
+            let s_byte = span.range.start.clamp(cursor_byte, line.len());
+            let e_byte = span.range.end.clamp(s_byte, line.len());
+            if e_byte == s_byte {
+                continue;
+            }
+            cursor_col += line[cursor_byte..s_byte].chars().count();
+            let start_col = cursor_col;
+            let span_cols = line[s_byte..e_byte].chars().count();
+            cursor_col += span_cols;
+            cursor_byte = e_byte;
+            result.push(CodeHighlightSpan {
+                start_col,
+                end_col: start_col + span_cols,
+                token: span.token.token(),
+            });
+        }
+        result
     }
 }
 
@@ -1113,6 +1207,10 @@ pub struct CodeEditorDesc {
     pub font_size: f32,
     /// 行高（逻辑像素）。
     pub line_height: f32,
+    /// 可选的内置高亮语言（通过 [`Self::with_language`] 自动绑定 [`LanguageHighlighter`]）。
+    pub language: Option<CodeLanguage>,
+    /// 需要高亮条带标注的 0-based 行号列表（诊断/指令高亮）。
+    pub highlight_lines: Vec<usize>,
     /// 可选的外部词法高亮提供器。
     pub highlighter: Option<CodeHighlightProvider>,
     /// 水平/垂直滚动偏移量。
@@ -1144,6 +1242,8 @@ impl CodeEditorDesc {
             ime_cursor: None,
             font_size: CODE_EDITOR_DEFAULT_FONT_SIZE,
             line_height: CODE_LINE_HEIGHT,
+            language: None,
+            highlight_lines: Vec::new(),
             highlighter: None,
             scroll: Vec2::ZERO,
             label: "Code Editor".to_owned(),
@@ -1156,6 +1256,11 @@ impl CodeEditorDesc {
     pub fn with_lines(mut self, lines: Vec<String>) -> Self {
         self.line_count = lines.len().max(1);
         self.lines = lines;
+        if let Some(language) = self.language {
+            self.highlighter = Some(CodeHighlightProvider::new(
+                LanguageHighlighter::from_lines(language, &self.lines),
+            ));
+        }
         self
     }
 
@@ -1240,6 +1345,23 @@ impl CodeEditorDesc {
     #[must_use]
     pub fn with_line_height(mut self, line_height: f32) -> Self {
         self.line_height = line_height;
+        self
+    }
+
+    /// 绑定内置高亮语言并自动配置 [`LanguageHighlighter`]。
+    #[must_use]
+    pub fn with_language(mut self, language: CodeLanguage) -> Self {
+        self.language = Some(language);
+        self.highlighter = Some(CodeHighlightProvider::new(
+            LanguageHighlighter::from_lines(language, &self.lines),
+        ));
+        self
+    }
+
+    /// 附加需要高亮条带标注的 0-based 行号列表（诊断/指令高亮）。
+    #[must_use]
+    pub fn with_highlight_lines(mut self, highlight_lines: Vec<usize>) -> Self {
+        self.highlight_lines = highlight_lines;
         self
     }
 
@@ -1624,7 +1746,26 @@ fn render_code_editor_chrome<'a>(
         state.focused,
     ));
 
-    // 以下为可选扩展图元（无跨行选区、无查找命中、无 IME 预编辑时不发射，保证 7 槽位契约）。
+    // 以下为可选扩展图元（无诊断高亮行、无跨行选区、无查找命中、无 IME 预编辑时不发射，保证 7 槽位契约）。
+
+    // 诊断/指令高亮行条带。
+    for &hl_line in &desc.highlight_lines {
+        if !is_line_visible(hl_line) {
+            continue;
+        }
+        let hy = line_y_for(hl_line);
+        primitives.push(surface(
+            Rect::new(
+                text_clip_left,
+                hy,
+                (text_clip_right - text_clip_left).max(0.0),
+                line_h,
+            ),
+            2.0,
+            Token::WARNING_SOFT,
+            desc.z + 1,
+        ));
+    }
 
     // 跨行选区的额外条带（第 2 条起）。
     for &extra_rect in sel_strips.iter().skip(1) {

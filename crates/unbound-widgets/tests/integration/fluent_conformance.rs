@@ -48,7 +48,7 @@ fn exactly_forty_five_exclusive_controls_are_registered() {
     let ids: Vec<WidgetCatalogId> =
         WidgetCatalogId::ids_in_class(ControlClass::Exclusive).collect();
     assert_eq!(ids.len(), EXCLUSIVE_COUNT);
-    assert_eq!(EXCLUSIVE_COUNT, 47);
+    assert_eq!(EXCLUSIVE_COUNT, 51);
     for id in ids {
         assert!(id.is_exclusive());
         assert!(!id.is_baseline_aligned());
