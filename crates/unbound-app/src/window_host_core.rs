@@ -584,12 +584,69 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
         entries: &[crate::Viewport3DFrameEntry],
         window: &NativeWindow,
     ) {
+        let mesh_ops = self.runtime.drain_mesh_viewport_ops();
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
         let mut active_ids = HashSet::with_capacity(entries.len());
         let mut slot_changed = false;
         let mut awaiting_first_render = false;
+        for op in mesh_ops {
+            match op {
+                crate::MeshViewportOp::Register { id, desc, params } => {
+                    if let Err(error) = renderer.register_mesh_viewport(id, desc, params) {
+                        eprintln!(
+                            "[unbound-app] Could not register mesh viewport {id:?}: {error:?}"
+                        );
+                    }
+                }
+                crate::MeshViewportOp::UploadMesh {
+                    id,
+                    vertices,
+                    indices,
+                } => {
+                    if let Err(error) =
+                        renderer.upload_viewport_mesh(id, &vertices, indices.as_deref())
+                    {
+                        eprintln!(
+                            "[unbound-app] Could not upload mesh for viewport {id:?}: {error:?}"
+                        );
+                    }
+                }
+                crate::MeshViewportOp::UpdateCamera { id, camera } => {
+                    if let Err(error) = renderer.update_viewport_camera(id, camera) {
+                        eprintln!(
+                            "[unbound-app] Could not update camera for viewport {id:?}: {error:?}"
+                        );
+                    }
+                }
+                crate::MeshViewportOp::UpdateParams { id, params } => {
+                    if let Err(error) = renderer.update_viewport_mesh_params(id, params) {
+                        eprintln!(
+                            "[unbound-app] Could not update params for viewport {id:?}: {error:?}"
+                        );
+                    }
+                }
+                crate::MeshViewportOp::ClearMesh { id } => {
+                    if let Err(error) = renderer.clear_viewport_mesh(id) {
+                        eprintln!(
+                            "[unbound-app] Could not clear mesh for viewport {id:?}: {error:?}"
+                        );
+                    }
+                }
+                crate::MeshViewportOp::Unregister { id } => {
+                    if self.runtime.viewport_3d_slot(id).is_some() {
+                        slot_changed = true;
+                    }
+                    self.runtime.commit_viewport_3d_slot(id, None);
+                    if let Err(error) = renderer.unregister_viewport_pass(id) {
+                        eprintln!(
+                            "[unbound-app] Could not unregister mesh viewport {id:?}: {error:?}"
+                        );
+                    }
+                }
+            }
+        }
         for entry in entries {
             active_ids.insert(entry.viewport_id);
             if let Err(error) = renderer.sync_viewport_layout(
