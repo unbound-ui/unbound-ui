@@ -654,7 +654,6 @@ impl DevToolsStrings {
         tooltip_console_wrap: "切换自动折行",
         tooltip_console_timestamps: "显示/隐藏时间戳",
         tooltip_console_copy_all: "复制全部过滤后日志",
-        open_performance_panel: "打开性能剖析面板 ->",
         perf_subview_timeline: "时间线",
         perf_subview_memory_vram: "内存与显存",
         perf_subview_frame_capture: "单帧解剖",

@@ -328,12 +328,6 @@ pub fn prescan_block_comments<S: AsRef<str>>(lines: &[S]) -> Vec<bool> {
     states
 }
 
-/// 对单行代码进行词法分类（默认按 Rust 语法）。
-#[must_use]
-pub fn highlight_line(line: &str) -> Vec<CodeSpan> {
-    highlight_line_with_language(line, CodeLanguage::Rust)
-}
-
 /// 按指定语言对单行代码进行词法分类（假定行首不处于跨行注释中）。
 #[must_use]
 pub fn highlight_line_with_language(line: &str, language: CodeLanguage) -> Vec<CodeSpan> {

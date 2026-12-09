@@ -15,7 +15,7 @@ use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 
 use crate::code_block::{
-    CODE_LINE_HEIGHT, CodeLanguage, CodeSpan, SyntaxToken, highlight_line,
+    CODE_LINE_HEIGHT, CodeLanguage, CodeSpan, SyntaxToken,
     highlight_line_for_language, highlight_line_with_state, prescan_block_comments,
 };
 use crate::primitive::{
