@@ -317,6 +317,7 @@ impl<A: Application> AppRuntime<A> {
                 WidgetSpec::ContextMenu { .. } => self.emit_context_menu(entry, ctx),
                 WidgetSpec::CommandPalette { .. } => self.emit_command_palette(entry, ctx),
                 WidgetSpec::BoxSurface { .. } => self.emit_box_surface(entry, ctx),
+                WidgetSpec::BoxOutline { .. } => self.emit_box_outline(entry, ctx),
                 WidgetSpec::InteractiveHit { .. } => self.emit_interactive_hit(entry, ctx),
                 WidgetSpec::CanvasDrawList { .. } => self.emit_canvas_draw_list(entry, ctx),
                 WidgetSpec::CanvasTileLayer { .. } => self.emit_canvas_tile_layer(entry, ctx),
