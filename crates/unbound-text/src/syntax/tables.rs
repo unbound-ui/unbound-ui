@@ -87,19 +87,15 @@ const RUST_KW: &[&str] = &[
 ];
 
 const RUST_CF: &[&str] = &[
-    "await", "break", "continue", "else", "for", "if", "loop", "match", "return", "while",
-    "yield",
+    "await", "break", "continue", "else", "for", "if", "loop", "match", "return", "while", "yield",
 ];
 
 const RUST_TY: &[&str] = &[
     "Arc", "Box", "Cow", "Option", "Rc", "Result", "String", "Vec", "bool", "char", "f32", "f64",
-    "i128", "i16", "i32", "i64", "i8", "isize", "str", "u128", "u16", "u32", "u64", "u8",
-    "usize",
+    "i128", "i16", "i32", "i64", "i8", "isize", "str", "u128", "u16", "u32", "u64", "u8", "usize",
 ];
 
-const RUST_CONST: &[&str] = &[
-    "Err", "None", "Ok", "Some", "false", "true",
-];
+const RUST_CONST: &[&str] = &["Err", "None", "Ok", "Some", "false", "true"];
 
 const C_KW: &[&str] = &[
     "auto", "const", "enum", "extern", "inline", "register", "restrict", "signed", "sizeof",
@@ -107,51 +103,180 @@ const C_KW: &[&str] = &[
 ];
 
 const C_CF: &[&str] = &[
-    "break", "case", "continue", "default", "do", "else", "for", "goto", "if", "return",
-    "switch", "while",
+    "break", "case", "continue", "default", "do", "else", "for", "goto", "if", "return", "switch",
+    "while",
 ];
 
 const C_TY: &[&str] = &[
-    "bool", "char", "double", "float", "int", "int16_t", "int32_t", "int64_t", "int8_t", "long",
-    "ptrdiff_t", "short", "size_t", "ssize_t", "uint16_t", "uint32_t", "uint64_t", "uint8_t",
+    "bool",
+    "char",
+    "double",
+    "float",
+    "int",
+    "int16_t",
+    "int32_t",
+    "int64_t",
+    "int8_t",
+    "long",
+    "ptrdiff_t",
+    "short",
+    "size_t",
+    "ssize_t",
+    "uint16_t",
+    "uint32_t",
+    "uint64_t",
+    "uint8_t",
     "void",
 ];
 
-const C_CONST: &[&str] = &[
-    "EOF", "NULL", "false", "nullptr", "true",
-];
+const C_CONST: &[&str] = &["EOF", "NULL", "false", "nullptr", "true"];
 
 const CPP_KW: &[&str] = &[
-    "alignas", "alignof", "auto", "class", "concept", "const", "consteval", "constexpr",
-    "constinit", "decltype", "delete", "enum", "explicit", "export", "extern", "friend",
-    "inline", "module", "mutable", "namespace", "new", "noexcept", "operator", "override",
-    "private", "protected", "public", "requires", "sizeof", "static", "static_assert", "struct",
-    "template", "this", "thread_local", "typedef", "typename", "union", "using", "virtual",
+    "alignas",
+    "alignof",
+    "auto",
+    "class",
+    "concept",
+    "const",
+    "consteval",
+    "constexpr",
+    "constinit",
+    "decltype",
+    "delete",
+    "enum",
+    "explicit",
+    "export",
+    "extern",
+    "friend",
+    "inline",
+    "module",
+    "mutable",
+    "namespace",
+    "new",
+    "noexcept",
+    "operator",
+    "override",
+    "private",
+    "protected",
+    "public",
+    "requires",
+    "sizeof",
+    "static",
+    "static_assert",
+    "struct",
+    "template",
+    "this",
+    "thread_local",
+    "typedef",
+    "typename",
+    "union",
+    "using",
+    "virtual",
     "volatile",
 ];
 
 const CPP_CF: &[&str] = &[
-    "break", "case", "catch", "co_await", "co_return", "co_yield", "continue", "default", "do",
-    "else", "for", "goto", "if", "return", "switch", "throw", "try", "while",
+    "break",
+    "case",
+    "catch",
+    "co_await",
+    "co_return",
+    "co_yield",
+    "continue",
+    "default",
+    "do",
+    "else",
+    "for",
+    "goto",
+    "if",
+    "return",
+    "switch",
+    "throw",
+    "try",
+    "while",
 ];
 
 const CPP_TY: &[&str] = &[
-    "bool", "char", "char16_t", "char32_t", "char8_t", "double", "float", "int", "int16_t",
-    "int32_t", "int64_t", "int8_t", "long", "short", "size_t", "std", "string", "string_view",
-    "uint16_t", "uint32_t", "uint64_t", "uint8_t", "unique_ptr", "vector", "void", "wchar_t",
+    "bool",
+    "char",
+    "char16_t",
+    "char32_t",
+    "char8_t",
+    "double",
+    "float",
+    "int",
+    "int16_t",
+    "int32_t",
+    "int64_t",
+    "int8_t",
+    "long",
+    "short",
+    "size_t",
+    "std",
+    "string",
+    "string_view",
+    "uint16_t",
+    "uint32_t",
+    "uint64_t",
+    "uint8_t",
+    "unique_ptr",
+    "vector",
+    "void",
+    "wchar_t",
 ];
 
-const CPP_CONST: &[&str] = &[
-    "NULL", "false", "nullptr", "true",
-];
+const CPP_CONST: &[&str] = &["NULL", "false", "nullptr", "true"];
 
 const CSHARP_KW: &[&str] = &[
-    "abstract", "as", "async", "base", "class", "const", "delegate", "enum", "event", "explicit",
-    "extern", "fixed", "get", "implicit", "in", "init", "interface", "internal", "is", "lock",
-    "namespace", "new", "operator", "out", "override", "params", "partial", "private",
-    "protected", "public", "readonly", "record", "ref", "required", "sealed", "set", "sizeof",
-    "stackalloc", "static", "struct", "this", "typeof", "unchecked", "unsafe", "using", "var",
-    "virtual", "volatile", "where",
+    "abstract",
+    "as",
+    "async",
+    "base",
+    "class",
+    "const",
+    "delegate",
+    "enum",
+    "event",
+    "explicit",
+    "extern",
+    "fixed",
+    "get",
+    "implicit",
+    "in",
+    "init",
+    "interface",
+    "internal",
+    "is",
+    "lock",
+    "namespace",
+    "new",
+    "operator",
+    "out",
+    "override",
+    "params",
+    "partial",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "record",
+    "ref",
+    "required",
+    "sealed",
+    "set",
+    "sizeof",
+    "stackalloc",
+    "static",
+    "struct",
+    "this",
+    "typeof",
+    "unchecked",
+    "unsafe",
+    "using",
+    "var",
+    "virtual",
+    "volatile",
+    "where",
 ];
 
 const CSHARP_CF: &[&str] = &[
@@ -165,34 +290,94 @@ const CSHARP_TY: &[&str] = &[
     "uint", "ulong", "ushort", "void",
 ];
 
-const CSHARP_CONST: &[&str] = &[
-    "false", "null", "true",
-];
+const CSHARP_CONST: &[&str] = &["false", "null", "true"];
 
 const GO_KW: &[&str] = &[
-    "chan", "const", "func", "import", "interface", "map", "package", "struct", "type", "var",
+    "chan",
+    "const",
+    "func",
+    "import",
+    "interface",
+    "map",
+    "package",
+    "struct",
+    "type",
+    "var",
 ];
 
 const GO_CF: &[&str] = &[
-    "break", "case", "continue", "default", "defer", "else", "fallthrough", "for", "go", "goto",
-    "if", "range", "return", "select", "switch",
+    "break",
+    "case",
+    "continue",
+    "default",
+    "defer",
+    "else",
+    "fallthrough",
+    "for",
+    "go",
+    "goto",
+    "if",
+    "range",
+    "return",
+    "select",
+    "switch",
 ];
 
 const GO_TY: &[&str] = &[
-    "any", "bool", "byte", "comparable", "complex128", "complex64", "error", "float32",
-    "float64", "int", "int16", "int32", "int64", "int8", "rune", "string", "uint", "uint16",
-    "uint32", "uint64", "uint8", "uintptr",
+    "any",
+    "bool",
+    "byte",
+    "comparable",
+    "complex128",
+    "complex64",
+    "error",
+    "float32",
+    "float64",
+    "int",
+    "int16",
+    "int32",
+    "int64",
+    "int8",
+    "rune",
+    "string",
+    "uint",
+    "uint16",
+    "uint32",
+    "uint64",
+    "uint8",
+    "uintptr",
 ];
 
-const GO_CONST: &[&str] = &[
-    "false", "iota", "nil", "true",
-];
+const GO_CONST: &[&str] = &["false", "iota", "nil", "true"];
 
 const JAVA_KW: &[&str] = &[
-    "abstract", "class", "enum", "extends", "final", "implements", "import", "instanceof",
-    "interface", "native", "new", "package", "permits", "private", "protected", "public",
-    "record", "sealed", "static", "strictfp", "super", "synchronized", "this", "throws",
-    "transient", "var", "volatile",
+    "abstract",
+    "class",
+    "enum",
+    "extends",
+    "final",
+    "implements",
+    "import",
+    "instanceof",
+    "interface",
+    "native",
+    "new",
+    "package",
+    "permits",
+    "private",
+    "protected",
+    "public",
+    "record",
+    "sealed",
+    "static",
+    "strictfp",
+    "super",
+    "synchronized",
+    "this",
+    "throws",
+    "transient",
+    "var",
+    "volatile",
 ];
 
 const JAVA_CF: &[&str] = &[
@@ -205,17 +390,58 @@ const JAVA_TY: &[&str] = &[
     "boolean", "byte", "char", "double", "float", "int", "long", "short", "void",
 ];
 
-const JAVA_CONST: &[&str] = &[
-    "false", "null", "true",
-];
+const JAVA_CONST: &[&str] = &["false", "null", "true"];
 
 const KOTLIN_KW: &[&str] = &[
-    "abstract", "actual", "annotation", "as", "by", "class", "companion", "const", "constructor",
-    "crossinline", "data", "enum", "expect", "external", "final", "fun", "get", "import", "in",
-    "infix", "init", "inline", "inner", "interface", "internal", "is", "lateinit", "noinline",
-    "object", "open", "operator", "out", "override", "package", "private", "protected", "public",
-    "reified", "sealed", "set", "super", "suspend", "tailrec", "this", "typealias", "val", "var",
-    "vararg", "where",
+    "abstract",
+    "actual",
+    "annotation",
+    "as",
+    "by",
+    "class",
+    "companion",
+    "const",
+    "constructor",
+    "crossinline",
+    "data",
+    "enum",
+    "expect",
+    "external",
+    "final",
+    "fun",
+    "get",
+    "import",
+    "in",
+    "infix",
+    "init",
+    "inline",
+    "inner",
+    "interface",
+    "internal",
+    "is",
+    "lateinit",
+    "noinline",
+    "object",
+    "open",
+    "operator",
+    "out",
+    "override",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "reified",
+    "sealed",
+    "set",
+    "super",
+    "suspend",
+    "tailrec",
+    "this",
+    "typealias",
+    "val",
+    "var",
+    "vararg",
+    "where",
 ];
 
 const KOTLIN_CF: &[&str] = &[
@@ -228,37 +454,126 @@ const KOTLIN_TY: &[&str] = &[
     "Nothing", "Set", "Short", "String", "Unit",
 ];
 
-const KOTLIN_CONST: &[&str] = &[
-    "false", "null", "true",
-];
+const KOTLIN_CONST: &[&str] = &["false", "null", "true"];
 
 const SWIFT_KW: &[&str] = &[
-    "Self", "actor", "as", "associatedtype", "async", "class", "deinit", "enum", "extension",
-    "fileprivate", "func", "import", "in", "indirect", "infix", "init", "inout", "internal",
-    "is", "isolated", "let", "mutating", "nonisolated", "open", "operator", "override",
-    "postfix", "prefix", "private", "protocol", "public", "rethrows", "self", "some", "static",
-    "struct", "subscript", "super", "throws", "typealias", "var", "weak", "where",
+    "Self",
+    "actor",
+    "as",
+    "associatedtype",
+    "async",
+    "class",
+    "deinit",
+    "enum",
+    "extension",
+    "fileprivate",
+    "func",
+    "import",
+    "in",
+    "indirect",
+    "infix",
+    "init",
+    "inout",
+    "internal",
+    "is",
+    "isolated",
+    "let",
+    "mutating",
+    "nonisolated",
+    "open",
+    "operator",
+    "override",
+    "postfix",
+    "prefix",
+    "private",
+    "protocol",
+    "public",
+    "rethrows",
+    "self",
+    "some",
+    "static",
+    "struct",
+    "subscript",
+    "super",
+    "throws",
+    "typealias",
+    "var",
+    "weak",
+    "where",
 ];
 
 const SWIFT_CF: &[&str] = &[
-    "await", "break", "case", "catch", "continue", "default", "defer", "do", "else",
-    "fallthrough", "for", "guard", "if", "repeat", "return", "switch", "throw", "try", "while",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "continue",
+    "default",
+    "defer",
+    "do",
+    "else",
+    "fallthrough",
+    "for",
+    "guard",
+    "if",
+    "repeat",
+    "return",
+    "switch",
+    "throw",
+    "try",
+    "while",
 ];
 
 const SWIFT_TY: &[&str] = &[
-    "Any", "Array", "Bool", "Character", "Dictionary", "Double", "Float", "Int", "Int32",
-    "Int64", "Optional", "Result", "Set", "String", "UInt", "Void",
+    "Any",
+    "Array",
+    "Bool",
+    "Character",
+    "Dictionary",
+    "Double",
+    "Float",
+    "Int",
+    "Int32",
+    "Int64",
+    "Optional",
+    "Result",
+    "Set",
+    "String",
+    "UInt",
+    "Void",
 ];
 
-const SWIFT_CONST: &[&str] = &[
-    "false", "nil", "true",
-];
+const SWIFT_CONST: &[&str] = &["false", "nil", "true"];
 
 const ZIG_KW: &[&str] = &[
-    "addrspace", "align", "allowzero", "and", "asm", "async", "comptime", "const", "enum",
-    "errdefer", "error", "export", "extern", "fn", "inline", "linksection", "noalias",
-    "nosuspend", "opaque", "or", "packed", "pub", "struct", "test", "threadlocal", "union",
-    "var", "volatile",
+    "addrspace",
+    "align",
+    "allowzero",
+    "and",
+    "asm",
+    "async",
+    "comptime",
+    "const",
+    "enum",
+    "errdefer",
+    "error",
+    "export",
+    "extern",
+    "fn",
+    "inline",
+    "linksection",
+    "noalias",
+    "nosuspend",
+    "opaque",
+    "or",
+    "packed",
+    "pub",
+    "struct",
+    "test",
+    "threadlocal",
+    "union",
+    "var",
+    "volatile",
 ];
 
 const ZIG_CF: &[&str] = &[
@@ -267,55 +582,178 @@ const ZIG_CF: &[&str] = &[
 ];
 
 const ZIG_TY: &[&str] = &[
-    "anyerror", "anyframe", "anyopaque", "anytype", "bool", "c_int", "comptime_float",
-    "comptime_int", "f16", "f32", "f64", "i16", "i32", "i64", "i8", "isize", "noreturn", "type",
-    "u16", "u32", "u64", "u8", "usize", "void",
+    "anyerror",
+    "anyframe",
+    "anyopaque",
+    "anytype",
+    "bool",
+    "c_int",
+    "comptime_float",
+    "comptime_int",
+    "f16",
+    "f32",
+    "f64",
+    "i16",
+    "i32",
+    "i64",
+    "i8",
+    "isize",
+    "noreturn",
+    "type",
+    "u16",
+    "u32",
+    "u64",
+    "u8",
+    "usize",
+    "void",
 ];
 
-const ZIG_CONST: &[&str] = &[
-    "false", "null", "true", "undefined",
-];
+const ZIG_CONST: &[&str] = &["false", "null", "true", "undefined"];
 
 const JS_KW: &[&str] = &[
-    "as", "async", "class", "const", "debugger", "delete", "export", "extends", "from",
-    "function", "get", "import", "in", "instanceof", "let", "new", "of", "set", "static",
-    "super", "this", "typeof", "var", "void",
+    "as",
+    "async",
+    "class",
+    "const",
+    "debugger",
+    "delete",
+    "export",
+    "extends",
+    "from",
+    "function",
+    "get",
+    "import",
+    "in",
+    "instanceof",
+    "let",
+    "new",
+    "of",
+    "set",
+    "static",
+    "super",
+    "this",
+    "typeof",
+    "var",
+    "void",
 ];
 
 const JS_CF: &[&str] = &[
-    "await", "break", "case", "catch", "continue", "default", "do", "else", "finally", "for",
-    "if", "return", "switch", "throw", "try", "while", "with", "yield",
+    "await", "break", "case", "catch", "continue", "default", "do", "else", "finally", "for", "if",
+    "return", "switch", "throw", "try", "while", "with", "yield",
 ];
 
 const JS_TY: &[&str] = &[
-    "Array", "BigInt", "Boolean", "Date", "Error", "Function", "Map", "Math", "Number", "Object",
-    "Promise", "RegExp", "Set", "String", "Symbol", "Uint8Array",
+    "Array",
+    "BigInt",
+    "Boolean",
+    "Date",
+    "Error",
+    "Function",
+    "Map",
+    "Math",
+    "Number",
+    "Object",
+    "Promise",
+    "RegExp",
+    "Set",
+    "String",
+    "Symbol",
+    "Uint8Array",
 ];
 
-const JS_CONST: &[&str] = &[
-    "Infinity", "NaN", "false", "null", "true", "undefined",
-];
+const JS_CONST: &[&str] = &["Infinity", "NaN", "false", "null", "true", "undefined"];
 
 const TS_KW: &[&str] = &[
-    "abstract", "as", "asserts", "async", "class", "const", "declare", "delete", "enum",
-    "export", "extends", "from", "function", "get", "implements", "import", "in", "infer",
-    "instanceof", "interface", "is", "keyof", "let", "module", "namespace", "new", "of",
-    "override", "private", "protected", "public", "readonly", "satisfies", "set", "static",
-    "super", "this", "type", "typeof", "var", "void",
+    "abstract",
+    "as",
+    "asserts",
+    "async",
+    "class",
+    "const",
+    "declare",
+    "delete",
+    "enum",
+    "export",
+    "extends",
+    "from",
+    "function",
+    "get",
+    "implements",
+    "import",
+    "in",
+    "infer",
+    "instanceof",
+    "interface",
+    "is",
+    "keyof",
+    "let",
+    "module",
+    "namespace",
+    "new",
+    "of",
+    "override",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "satisfies",
+    "set",
+    "static",
+    "super",
+    "this",
+    "type",
+    "typeof",
+    "var",
+    "void",
 ];
 
 const TS_TY: &[&str] = &[
-    "Array", "BigInt", "Boolean", "Date", "Error", "Map", "Number", "Object", "Partial",
-    "Promise", "Readonly", "Record", "Required", "Set", "String", "any", "bigint", "boolean",
-    "never", "number", "object", "string", "symbol", "unknown",
+    "Array", "BigInt", "Boolean", "Date", "Error", "Map", "Number", "Object", "Partial", "Promise",
+    "Readonly", "Record", "Required", "Set", "String", "any", "bigint", "boolean", "never",
+    "number", "object", "string", "symbol", "unknown",
 ];
 
 const DART_KW: &[&str] = &[
-    "abstract", "as", "async", "base", "class", "const", "covariant", "deferred", "enum",
-    "export", "extends", "extension", "external", "factory", "final", "get", "hide",
-    "implements", "import", "in", "interface", "is", "late", "library", "mixin", "new", "on",
-    "operator", "part", "required", "sealed", "set", "show", "static", "super", "sync", "this",
-    "typedef", "var", "with",
+    "abstract",
+    "as",
+    "async",
+    "base",
+    "class",
+    "const",
+    "covariant",
+    "deferred",
+    "enum",
+    "export",
+    "extends",
+    "extension",
+    "external",
+    "factory",
+    "final",
+    "get",
+    "hide",
+    "implements",
+    "import",
+    "in",
+    "interface",
+    "is",
+    "late",
+    "library",
+    "mixin",
+    "new",
+    "on",
+    "operator",
+    "part",
+    "required",
+    "sealed",
+    "set",
+    "show",
+    "static",
+    "super",
+    "sync",
+    "this",
+    "typedef",
+    "var",
+    "with",
 ];
 
 const DART_CF: &[&str] = &[
@@ -328,15 +766,42 @@ const DART_TY: &[&str] = &[
     "dynamic", "int", "num", "void",
 ];
 
-const DART_CONST: &[&str] = &[
-    "false", "null", "true",
-];
+const DART_CONST: &[&str] = &["false", "null", "true"];
 
 const SCALA_KW: &[&str] = &[
-    "abstract", "class", "def", "derives", "end", "enum", "export", "extends", "extension",
-    "final", "given", "implicit", "import", "inline", "lazy", "new", "object", "opaque", "open",
-    "override", "package", "private", "protected", "sealed", "super", "this", "trait",
-    "transparent", "type", "using", "val", "var", "with",
+    "abstract",
+    "class",
+    "def",
+    "derives",
+    "end",
+    "enum",
+    "export",
+    "extends",
+    "extension",
+    "final",
+    "given",
+    "implicit",
+    "import",
+    "inline",
+    "lazy",
+    "new",
+    "object",
+    "opaque",
+    "open",
+    "override",
+    "package",
+    "private",
+    "protected",
+    "sealed",
+    "super",
+    "this",
+    "trait",
+    "transparent",
+    "type",
+    "using",
+    "val",
+    "var",
+    "with",
 ];
 
 const SCALA_CF: &[&str] = &[
@@ -346,33 +811,86 @@ const SCALA_CF: &[&str] = &[
 
 const SCALA_TY: &[&str] = &[
     "Any", "AnyRef", "AnyVal", "Boolean", "Byte", "Char", "Double", "Either", "Float", "Int",
-    "List", "Long", "Map", "Nothing", "Option", "Seq", "Set", "Short", "String", "Unit",
-    "Vector",
+    "List", "Long", "Map", "Nothing", "Option", "Seq", "Set", "Short", "String", "Unit", "Vector",
 ];
 
-const SCALA_CONST: &[&str] = &[
-    "None", "Some", "false", "null", "true",
-];
+const SCALA_CONST: &[&str] = &["None", "Some", "false", "null", "true"];
 
 const OBJC_KW: &[&str] = &[
-    "auto", "const", "enum", "extern", "inline", "nonatomic", "readonly", "readwrite", "retain",
-    "sizeof", "static", "strong", "struct", "typedef", "union", "volatile", "weak",
+    "auto",
+    "const",
+    "enum",
+    "extern",
+    "inline",
+    "nonatomic",
+    "readonly",
+    "readwrite",
+    "retain",
+    "sizeof",
+    "static",
+    "strong",
+    "struct",
+    "typedef",
+    "union",
+    "volatile",
+    "weak",
 ];
 
 const OBJC_TY: &[&str] = &[
-    "BOOL", "CGFloat", "CGRect", "NSArray", "NSDictionary", "NSInteger", "NSObject", "NSString",
-    "NSUInteger", "SEL", "char", "double", "float", "id", "instancetype", "int", "long", "void",
+    "BOOL",
+    "CGFloat",
+    "CGRect",
+    "NSArray",
+    "NSDictionary",
+    "NSInteger",
+    "NSObject",
+    "NSString",
+    "NSUInteger",
+    "SEL",
+    "char",
+    "double",
+    "float",
+    "id",
+    "instancetype",
+    "int",
+    "long",
+    "void",
 ];
 
-const OBJC_CONST: &[&str] = &[
-    "NO", "NULL", "YES", "false", "nil", "nullptr", "true",
-];
+const OBJC_CONST: &[&str] = &["NO", "NULL", "YES", "false", "nil", "nullptr", "true"];
 
 const PHP_KW: &[&str] = &[
-    "abstract", "as", "class", "clone", "const", "declare", "echo", "enum", "extends", "final",
-    "fn", "function", "global", "implements", "include", "include_once", "instanceof",
-    "interface", "namespace", "new", "print", "private", "protected", "public", "readonly",
-    "require", "require_once", "static", "trait", "use", "var",
+    "abstract",
+    "as",
+    "class",
+    "clone",
+    "const",
+    "declare",
+    "echo",
+    "enum",
+    "extends",
+    "final",
+    "fn",
+    "function",
+    "global",
+    "implements",
+    "include",
+    "include_once",
+    "instanceof",
+    "interface",
+    "namespace",
+    "new",
+    "print",
+    "private",
+    "protected",
+    "public",
+    "readonly",
+    "require",
+    "require_once",
+    "static",
+    "trait",
+    "use",
+    "var",
 ];
 
 const PHP_CF: &[&str] = &[
@@ -385,34 +903,124 @@ const PHP_TY: &[&str] = &[
     "string", "void",
 ];
 
-const PHP_CONST: &[&str] = &[
-    "FALSE", "NULL", "TRUE", "false", "null", "true",
-];
+const PHP_CONST: &[&str] = &["FALSE", "NULL", "TRUE", "false", "null", "true"];
 
 const HLSL_KW: &[&str] = &[
-    "Buffer", "cbuffer", "const", "extern", "groupshared", "in", "inline", "inout", "namespace",
-    "nointerpolation", "out", "packoffset", "precise", "register", "row_major", "shared",
-    "static", "struct", "tbuffer", "typedef", "uniform", "unorm", "volatile",
+    "Buffer",
+    "cbuffer",
+    "const",
+    "extern",
+    "groupshared",
+    "in",
+    "inline",
+    "inout",
+    "namespace",
+    "nointerpolation",
+    "out",
+    "packoffset",
+    "precise",
+    "register",
+    "row_major",
+    "shared",
+    "static",
+    "struct",
+    "tbuffer",
+    "typedef",
+    "uniform",
+    "unorm",
+    "volatile",
 ];
 
 const HLSL_TY: &[&str] = &[
-    "RWBuffer", "RWStructuredBuffer", "RWTexture2D", "SamplerComparisonState", "SamplerState",
-    "StructuredBuffer", "Texture1D", "Texture2D", "Texture2DArray", "Texture3D", "TextureCube",
-    "bool", "bool2", "bool3", "bool4", "double", "float", "float2", "float2x2", "float3",
-    "float3x3", "float4", "float4x4", "half", "half2", "half3", "half4", "int", "int2", "int3",
-    "int4", "matrix", "min16float", "uint", "uint2", "uint3", "uint4", "void",
+    "RWBuffer",
+    "RWStructuredBuffer",
+    "RWTexture2D",
+    "SamplerComparisonState",
+    "SamplerState",
+    "StructuredBuffer",
+    "Texture1D",
+    "Texture2D",
+    "Texture2DArray",
+    "Texture3D",
+    "TextureCube",
+    "bool",
+    "bool2",
+    "bool3",
+    "bool4",
+    "double",
+    "float",
+    "float2",
+    "float2x2",
+    "float3",
+    "float3x3",
+    "float4",
+    "float4x4",
+    "half",
+    "half2",
+    "half3",
+    "half4",
+    "int",
+    "int2",
+    "int3",
+    "int4",
+    "matrix",
+    "min16float",
+    "uint",
+    "uint2",
+    "uint3",
+    "uint4",
+    "void",
 ];
 
 const HLSL_CONST: &[&str] = &[
-    "SV_Depth", "SV_DispatchThreadID", "SV_GroupID", "SV_GroupIndex", "SV_GroupThreadID",
-    "SV_InstanceID", "SV_Position", "SV_Target", "SV_Target0", "SV_VertexID", "false", "true",
+    "SV_Depth",
+    "SV_DispatchThreadID",
+    "SV_GroupID",
+    "SV_GroupIndex",
+    "SV_GroupThreadID",
+    "SV_InstanceID",
+    "SV_Position",
+    "SV_Target",
+    "SV_Target0",
+    "SV_VertexID",
+    "false",
+    "true",
 ];
 
 const GLSL_KW: &[&str] = &[
-    "attribute", "binding", "buffer", "centroid", "coherent", "const", "flat", "highp", "in",
-    "inout", "invariant", "layout", "location", "lowp", "mediump", "noperspective", "out",
-    "patch", "precise", "push_constant", "readonly", "restrict", "sample", "set", "shared",
-    "smooth", "std140", "std430", "struct", "uniform", "varying", "volatile", "writeonly",
+    "attribute",
+    "binding",
+    "buffer",
+    "centroid",
+    "coherent",
+    "const",
+    "flat",
+    "highp",
+    "in",
+    "inout",
+    "invariant",
+    "layout",
+    "location",
+    "lowp",
+    "mediump",
+    "noperspective",
+    "out",
+    "patch",
+    "precise",
+    "push_constant",
+    "readonly",
+    "restrict",
+    "sample",
+    "set",
+    "shared",
+    "smooth",
+    "std140",
+    "std430",
+    "struct",
+    "uniform",
+    "varying",
+    "volatile",
+    "writeonly",
 ];
 
 const GLSL_CF: &[&str] = &[
@@ -421,59 +1029,190 @@ const GLSL_CF: &[&str] = &[
 ];
 
 const GLSL_TY: &[&str] = &[
-    "bool", "bvec2", "bvec3", "bvec4", "dmat2", "dmat3", "dmat4", "double", "dvec2", "dvec3",
-    "dvec4", "float", "image2D", "int", "isampler2D", "ivec2", "ivec3", "ivec4", "mat2", "mat3",
-    "mat4", "sampler1D", "sampler2D", "sampler2DArray", "sampler3D", "samplerCube", "uint",
-    "usampler2D", "uvec2", "uvec3", "uvec4", "vec2", "vec3", "vec4", "void",
+    "bool",
+    "bvec2",
+    "bvec3",
+    "bvec4",
+    "dmat2",
+    "dmat3",
+    "dmat4",
+    "double",
+    "dvec2",
+    "dvec3",
+    "dvec4",
+    "float",
+    "image2D",
+    "int",
+    "isampler2D",
+    "ivec2",
+    "ivec3",
+    "ivec4",
+    "mat2",
+    "mat3",
+    "mat4",
+    "sampler1D",
+    "sampler2D",
+    "sampler2DArray",
+    "sampler3D",
+    "samplerCube",
+    "uint",
+    "usampler2D",
+    "uvec2",
+    "uvec3",
+    "uvec4",
+    "vec2",
+    "vec3",
+    "vec4",
+    "void",
 ];
 
 const GLSL_CONST: &[&str] = &[
-    "false", "gl_FragCoord", "gl_GlobalInvocationID", "gl_InstanceIndex", "gl_Position",
-    "gl_VertexIndex", "true",
+    "false",
+    "gl_FragCoord",
+    "gl_GlobalInvocationID",
+    "gl_InstanceIndex",
+    "gl_Position",
+    "gl_VertexIndex",
+    "true",
 ];
 
 const WGSL_KW: &[&str] = &[
-    "alias", "const", "const_assert", "diagnostic", "enable", "fn", "let", "override", "private",
-    "read", "read_write", "requires", "storage", "struct", "uniform", "var", "workgroup",
+    "alias",
+    "const",
+    "const_assert",
+    "diagnostic",
+    "enable",
+    "fn",
+    "let",
+    "override",
+    "private",
+    "read",
+    "read_write",
+    "requires",
+    "storage",
+    "struct",
+    "uniform",
+    "var",
+    "workgroup",
 ];
 
 const WGSL_CF: &[&str] = &[
-    "break", "case", "continue", "continuing", "default", "discard", "else", "fallthrough",
-    "for", "if", "loop", "return", "switch", "while",
+    "break",
+    "case",
+    "continue",
+    "continuing",
+    "default",
+    "discard",
+    "else",
+    "fallthrough",
+    "for",
+    "if",
+    "loop",
+    "return",
+    "switch",
+    "while",
 ];
 
 const WGSL_TY: &[&str] = &[
-    "array", "atomic", "bool", "f16", "f32", "i32", "mat2x2", "mat3x3", "mat4x4", "ptr",
-    "sampler", "sampler_comparison", "texture_1d", "texture_2d", "texture_2d_array",
-    "texture_3d", "texture_cube", "texture_depth_2d", "texture_storage_2d", "u32", "vec2",
-    "vec2f", "vec2i", "vec2u", "vec3", "vec3f", "vec3i", "vec3u", "vec4", "vec4f", "vec4i",
+    "array",
+    "atomic",
+    "bool",
+    "f16",
+    "f32",
+    "i32",
+    "mat2x2",
+    "mat3x3",
+    "mat4x4",
+    "ptr",
+    "sampler",
+    "sampler_comparison",
+    "texture_1d",
+    "texture_2d",
+    "texture_2d_array",
+    "texture_3d",
+    "texture_cube",
+    "texture_depth_2d",
+    "texture_storage_2d",
+    "u32",
+    "vec2",
+    "vec2f",
+    "vec2i",
+    "vec2u",
+    "vec3",
+    "vec3f",
+    "vec3i",
+    "vec3u",
+    "vec4",
+    "vec4f",
+    "vec4i",
     "vec4u",
 ];
 
-const WGSL_CONST: &[&str] = &[
-    "false", "true",
-];
+const WGSL_CONST: &[&str] = &["false", "true"];
 
 const MSL_KW: &[&str] = &[
-    "class", "const", "constant", "constexpr", "device", "enum", "fragment", "inline", "kernel",
-    "namespace", "private", "public", "static", "struct", "template", "thread", "threadgroup",
-    "typedef", "typename", "using", "vertex",
+    "class",
+    "const",
+    "constant",
+    "constexpr",
+    "device",
+    "enum",
+    "fragment",
+    "inline",
+    "kernel",
+    "namespace",
+    "private",
+    "public",
+    "static",
+    "struct",
+    "template",
+    "thread",
+    "threadgroup",
+    "typedef",
+    "typename",
+    "using",
+    "vertex",
 ];
 
 const MSL_TY: &[&str] = &[
-    "bool", "char", "float", "float2", "float2x2", "float3", "float3x3", "float4", "float4x4",
-    "half", "half2", "half3", "half4", "int", "int2", "int3", "int4", "sampler", "short",
-    "texture1d", "texture2d", "texture2d_array", "texture3d", "texturecube", "uchar", "uint",
-    "uint2", "uint3", "uint4", "ushort", "void",
+    "bool",
+    "char",
+    "float",
+    "float2",
+    "float2x2",
+    "float3",
+    "float3x3",
+    "float4",
+    "float4x4",
+    "half",
+    "half2",
+    "half3",
+    "half4",
+    "int",
+    "int2",
+    "int3",
+    "int4",
+    "sampler",
+    "short",
+    "texture1d",
+    "texture2d",
+    "texture2d_array",
+    "texture3d",
+    "texturecube",
+    "uchar",
+    "uint",
+    "uint2",
+    "uint3",
+    "uint4",
+    "ushort",
+    "void",
 ];
 
-const MSL_CONST: &[&str] = &[
-    "false", "nullptr", "true",
-];
+const MSL_CONST: &[&str] = &["false", "nullptr", "true"];
 
 const PY_KW: &[&str] = &[
-    "and", "as", "async", "class", "def", "del", "from", "global", "import", "in", "is",
-    "lambda", "nonlocal", "not", "or", "self", "with",
+    "and", "as", "async", "class", "def", "del", "from", "global", "import", "in", "is", "lambda",
+    "nonlocal", "not", "or", "self", "with",
 ];
 
 const PY_CF: &[&str] = &[
@@ -482,17 +1221,33 @@ const PY_CF: &[&str] = &[
 ];
 
 const PY_TY: &[&str] = &[
-    "Any", "Callable", "Dict", "List", "Optional", "Sequence", "Set", "Tuple", "Union", "bool",
-    "bytes", "dict", "float", "frozenset", "int", "list", "object", "set", "str", "tuple",
+    "Any",
+    "Callable",
+    "Dict",
+    "List",
+    "Optional",
+    "Sequence",
+    "Set",
+    "Tuple",
+    "Union",
+    "bool",
+    "bytes",
+    "dict",
+    "float",
+    "frozenset",
+    "int",
+    "list",
+    "object",
+    "set",
+    "str",
+    "tuple",
 ];
 
-const PY_CONST: &[&str] = &[
-    "Ellipsis", "False", "None", "NotImplemented", "True",
-];
+const PY_CONST: &[&str] = &["Ellipsis", "False", "None", "NotImplemented", "True"];
 
 const SH_KW: &[&str] = &[
-    "alias", "declare", "eval", "exec", "export", "function", "local", "readonly", "set",
-    "shift", "source", "trap", "typeset", "unset",
+    "alias", "declare", "eval", "exec", "export", "function", "local", "readonly", "set", "shift",
+    "source", "trap", "typeset", "unset",
 ];
 
 const SH_CF: &[&str] = &[
@@ -500,13 +1255,24 @@ const SH_CF: &[&str] = &[
     "in", "return", "select", "then", "until", "while",
 ];
 
-const SH_CONST: &[&str] = &[
-    "false", "true",
-];
+const SH_CONST: &[&str] = &["false", "true"];
 
 const PS_KW: &[&str] = &[
-    "begin", "class", "data", "dynamicparam", "end", "enum", "filter", "function", "hidden",
-    "in", "param", "process", "static", "using", "workflow",
+    "begin",
+    "class",
+    "data",
+    "dynamicparam",
+    "end",
+    "enum",
+    "filter",
+    "function",
+    "hidden",
+    "in",
+    "param",
+    "process",
+    "static",
+    "using",
+    "workflow",
 ];
 
 const PS_CF: &[&str] = &[
@@ -515,13 +1281,23 @@ const PS_CF: &[&str] = &[
 ];
 
 const PS_TY: &[&str] = &[
-    "array", "bool", "byte", "char", "datetime", "decimal", "double", "hashtable", "int", "long",
-    "object", "pscustomobject", "string", "void",
+    "array",
+    "bool",
+    "byte",
+    "char",
+    "datetime",
+    "decimal",
+    "double",
+    "hashtable",
+    "int",
+    "long",
+    "object",
+    "pscustomobject",
+    "string",
+    "void",
 ];
 
-const PS_CONST: &[&str] = &[
-    "false", "null", "true",
-];
+const PS_CONST: &[&str] = &["false", "null", "true"];
 
 const RUBY_KW: &[&str] = &[
     "alias", "and", "class", "def", "defined?", "end", "in", "module", "not", "or", "self",
@@ -529,18 +1305,15 @@ const RUBY_KW: &[&str] = &[
 ];
 
 const RUBY_CF: &[&str] = &[
-    "BEGIN", "END", "begin", "break", "case", "do", "else", "elsif", "ensure", "for", "if",
-    "next", "redo", "rescue", "retry", "return", "then", "unless", "until", "when", "while",
-    "yield",
+    "BEGIN", "END", "begin", "break", "case", "do", "else", "elsif", "ensure", "for", "if", "next",
+    "redo", "rescue", "retry", "return", "then", "unless", "until", "when", "while", "yield",
 ];
 
 const RUBY_TY: &[&str] = &[
     "Array", "Float", "Hash", "Integer", "Object", "Proc", "Range", "Regexp", "String", "Symbol",
 ];
 
-const RUBY_CONST: &[&str] = &[
-    "false", "nil", "true",
-];
+const RUBY_CONST: &[&str] = &["false", "nil", "true"];
 
 const PERL_KW: &[&str] = &[
     "local", "my", "our", "package", "require", "state", "sub", "use",
@@ -551,14 +1324,31 @@ const PERL_CF: &[&str] = &[
     "last", "next", "redo", "return", "unless", "until", "when", "while",
 ];
 
-const PERL_CONST: &[&str] = &[
-    "undef",
-];
+const PERL_CONST: &[&str] = &["undef"];
 
 const ELIXIR_KW: &[&str] = &[
-    "alias", "and", "def", "defdelegate", "defexception", "defimpl", "defmacro", "defmacrop",
-    "defmodule", "defp", "defprotocol", "defstruct", "end", "fn", "import", "in", "not", "or",
-    "quote", "require", "unquote", "use",
+    "alias",
+    "and",
+    "def",
+    "defdelegate",
+    "defexception",
+    "defimpl",
+    "defmacro",
+    "defmacrop",
+    "defmodule",
+    "defp",
+    "defprotocol",
+    "defstruct",
+    "end",
+    "fn",
+    "import",
+    "in",
+    "not",
+    "or",
+    "quote",
+    "require",
+    "unquote",
+    "use",
 ];
 
 const ELIXIR_CF: &[&str] = &[
@@ -566,90 +1356,183 @@ const ELIXIR_CF: &[&str] = &[
     "throw", "try", "unless", "when", "with",
 ];
 
-const ELIXIR_CONST: &[&str] = &[
-    "false", "nil", "true",
-];
+const ELIXIR_CONST: &[&str] = &["false", "nil", "true"];
 
-const R_KW: &[&str] = &[
-    "function", "in", "library", "require",
-];
+const R_KW: &[&str] = &["function", "in", "library", "require"];
 
 const R_CF: &[&str] = &[
     "break", "else", "for", "if", "next", "repeat", "return", "while",
 ];
 
 const R_TY: &[&str] = &[
-    "character", "complex", "data.frame", "factor", "integer", "list", "logical", "matrix",
-    "numeric", "vector",
+    "character",
+    "complex",
+    "data.frame",
+    "factor",
+    "integer",
+    "list",
+    "logical",
+    "matrix",
+    "numeric",
+    "vector",
 ];
 
-const R_CONST: &[&str] = &[
-    "F", "FALSE", "Inf", "NA", "NULL", "NaN", "T", "TRUE",
-];
+const R_CONST: &[&str] = &["F", "FALSE", "Inf", "NA", "NULL", "NaN", "T", "TRUE"];
 
 const NIX_KW: &[&str] = &[
     "builtins", "import", "in", "inherit", "let", "or", "rec", "with",
 ];
 
-const NIX_CF: &[&str] = &[
-    "assert", "else", "if", "then",
-];
+const NIX_CF: &[&str] = &["assert", "else", "if", "then"];
 
-const NIX_CONST: &[&str] = &[
-    "false", "null", "true",
-];
+const NIX_CONST: &[&str] = &["false", "null", "true"];
 
 const DOCKER_KW: &[&str] = &[
-    "ADD", "ARG", "CMD", "COPY", "ENTRYPOINT", "ENV", "EXPOSE", "FROM", "HEALTHCHECK", "LABEL",
-    "MAINTAINER", "ONBUILD", "RUN", "SHELL", "STOPSIGNAL", "USER", "VOLUME", "WORKDIR",
+    "ADD",
+    "ARG",
+    "CMD",
+    "COPY",
+    "ENTRYPOINT",
+    "ENV",
+    "EXPOSE",
+    "FROM",
+    "HEALTHCHECK",
+    "LABEL",
+    "MAINTAINER",
+    "ONBUILD",
+    "RUN",
+    "SHELL",
+    "STOPSIGNAL",
+    "USER",
+    "VOLUME",
+    "WORKDIR",
 ];
 
-const DOCKER_CF: &[&str] = &[
-    "AS",
-];
+const DOCKER_CF: &[&str] = &["AS"];
 
 const MAKE_KW: &[&str] = &[
     "define", "endef", "export", "include", "override", "private", "sinclude", "undefine",
     "unexport", "vpath",
 ];
 
-const MAKE_CF: &[&str] = &[
-    "else", "endif", "ifdef", "ifeq", "ifndef", "ifneq",
-];
+const MAKE_CF: &[&str] = &["else", "endif", "ifdef", "ifeq", "ifndef", "ifneq"];
 
 const CMAKE_KW: &[&str] = &[
-    "add_custom_command", "add_custom_target", "add_definitions", "add_executable",
-    "add_library", "add_subdirectory", "cmake_minimum_required", "configure_file", "file",
-    "find_package", "function", "include", "include_directories", "install", "list", "macro",
-    "message", "option", "project", "set", "set_target_properties", "string",
-    "target_compile_definitions", "target_compile_options", "target_include_directories",
+    "add_custom_command",
+    "add_custom_target",
+    "add_definitions",
+    "add_executable",
+    "add_library",
+    "add_subdirectory",
+    "cmake_minimum_required",
+    "configure_file",
+    "file",
+    "find_package",
+    "function",
+    "include",
+    "include_directories",
+    "install",
+    "list",
+    "macro",
+    "message",
+    "option",
+    "project",
+    "set",
+    "set_target_properties",
+    "string",
+    "target_compile_definitions",
+    "target_compile_options",
+    "target_include_directories",
     "target_link_libraries",
 ];
 
 const CMAKE_CF: &[&str] = &[
-    "break", "continue", "else", "elseif", "endforeach", "endfunction", "endif", "endmacro",
-    "endwhile", "foreach", "if", "return", "while",
+    "break",
+    "continue",
+    "else",
+    "elseif",
+    "endforeach",
+    "endfunction",
+    "endif",
+    "endmacro",
+    "endwhile",
+    "foreach",
+    "if",
+    "return",
+    "while",
 ];
 
 const CMAKE_CONST: &[&str] = &[
-    "FALSE", "INTERFACE", "OFF", "ON", "PRIVATE", "PUBLIC", "SHARED", "STATIC", "TRUE",
+    "FALSE",
+    "INTERFACE",
+    "OFF",
+    "ON",
+    "PRIVATE",
+    "PUBLIC",
+    "SHARED",
+    "STATIC",
+    "TRUE",
 ];
 
-const TOML_CONST: &[&str] = &[
-    "false", "inf", "nan", "true",
-];
+const TOML_CONST: &[&str] = &["false", "inf", "nan", "true"];
 
-const YAML_CONST: &[&str] = &[
-    "false", "no", "null", "off", "on", "true", "yes", "~",
-];
+const YAML_CONST: &[&str] = &["false", "no", "null", "off", "on", "true", "yes", "~"];
 
 const SQL_KW: &[&str] = &[
-    "add", "all", "alter", "and", "as", "asc", "between", "by", "column", "constraint", "create",
-    "cross", "database", "default", "delete", "desc", "distinct", "drop", "exists", "foreign",
-    "from", "full", "group", "having", "in", "index", "inner", "insert", "into", "is", "join",
-    "key", "left", "like", "limit", "not", "offset", "on", "or", "order", "outer", "primary",
-    "references", "right", "select", "set", "table", "union", "unique", "update", "values",
-    "view", "where", "with",
+    "add",
+    "all",
+    "alter",
+    "and",
+    "as",
+    "asc",
+    "between",
+    "by",
+    "column",
+    "constraint",
+    "create",
+    "cross",
+    "database",
+    "default",
+    "delete",
+    "desc",
+    "distinct",
+    "drop",
+    "exists",
+    "foreign",
+    "from",
+    "full",
+    "group",
+    "having",
+    "in",
+    "index",
+    "inner",
+    "insert",
+    "into",
+    "is",
+    "join",
+    "key",
+    "left",
+    "like",
+    "limit",
+    "not",
+    "offset",
+    "on",
+    "or",
+    "order",
+    "outer",
+    "primary",
+    "references",
+    "right",
+    "select",
+    "set",
+    "table",
+    "union",
+    "unique",
+    "update",
+    "values",
+    "view",
+    "where",
+    "with",
 ];
 
 const SQL_CF: &[&str] = &[
@@ -657,49 +1540,72 @@ const SQL_CF: &[&str] = &[
 ];
 
 const SQL_TY: &[&str] = &[
-    "bigint", "blob", "boolean", "char", "date", "decimal", "double", "float", "int", "integer",
-    "json", "jsonb", "numeric", "real", "serial", "smallint", "text", "timestamp", "uuid",
+    "bigint",
+    "blob",
+    "boolean",
+    "char",
+    "date",
+    "decimal",
+    "double",
+    "float",
+    "int",
+    "integer",
+    "json",
+    "jsonb",
+    "numeric",
+    "real",
+    "serial",
+    "smallint",
+    "text",
+    "timestamp",
+    "uuid",
     "varchar",
 ];
 
-const SQL_CONST: &[&str] = &[
-    "false", "null", "true",
-];
+const SQL_CONST: &[&str] = &["false", "null", "true"];
 
-const LUA_KW: &[&str] = &[
-    "and", "end", "function", "in", "local", "not", "or",
-];
+const LUA_KW: &[&str] = &["and", "end", "function", "in", "local", "not", "or"];
 
 const LUA_CF: &[&str] = &[
     "break", "do", "else", "elseif", "for", "goto", "if", "repeat", "return", "then", "until",
     "while",
 ];
 
-const LUA_CONST: &[&str] = &[
-    "false", "nil", "true",
-];
+const LUA_CONST: &[&str] = &["false", "nil", "true"];
 
 const HASKELL_KW: &[&str] = &[
-    "class", "data", "default", "deriving", "family", "foreign", "import", "in", "infix",
-    "infixl", "infixr", "instance", "let", "module", "newtype", "qualified", "type", "where",
+    "class",
+    "data",
+    "default",
+    "deriving",
+    "family",
+    "foreign",
+    "import",
+    "in",
+    "infix",
+    "infixl",
+    "infixr",
+    "instance",
+    "let",
+    "module",
+    "newtype",
+    "qualified",
+    "type",
+    "where",
 ];
 
-const HASKELL_CF: &[&str] = &[
-    "case", "do", "else", "if", "of", "then",
-];
+const HASKELL_CF: &[&str] = &["case", "do", "else", "if", "of", "then"];
 
 const HASKELL_TY: &[&str] = &[
     "Bool", "Char", "Double", "Either", "Float", "IO", "Int", "Integer", "Maybe", "String",
 ];
 
-const HASKELL_CONST: &[&str] = &[
-    "False", "Just", "Left", "Nothing", "Right", "True",
-];
+const HASKELL_CONST: &[&str] = &["False", "Just", "Left", "Nothing", "Right", "True"];
 
 const ASM_KW: &[&str] = &[
-    "add", "and", "call", "cmp", "dec", "div", "imul", "inc", "lea", "mov", "movzx", "mul",
-    "neg", "nop", "not", "or", "pop", "push", "sar", "section", "shl", "shr", "sub", "syscall",
-    "test", "xor",
+    "add", "and", "call", "cmp", "dec", "div", "imul", "inc", "lea", "mov", "movzx", "mul", "neg",
+    "nop", "not", "or", "pop", "push", "sar", "section", "shl", "shr", "sub", "syscall", "test",
+    "xor",
 ];
 
 const ASM_CF: &[&str] = &[
@@ -717,19 +1623,67 @@ const ASM_CONST: &[&str] = &[
 ];
 
 const SPIRV_KW: &[&str] = &[
-    "OpAccessChain", "OpBranch", "OpBranchConditional", "OpCapability", "OpCompositeConstruct",
-    "OpCompositeExtract", "OpConstant", "OpDecorate", "OpEntryPoint", "OpExecutionMode",
-    "OpExtInst", "OpExtInstImport", "OpFAdd", "OpFMul", "OpFunction", "OpFunctionEnd",
-    "OpFunctionParameter", "OpIAdd", "OpLabel", "OpLoad", "OpMemoryModel", "OpName", "OpReturn",
-    "OpReturnValue", "OpSampledImage", "OpStore", "OpTypeArray", "OpTypeBool", "OpTypeFloat",
-    "OpTypeFunction", "OpTypeImage", "OpTypeInt", "OpTypeMatrix", "OpTypePointer",
-    "OpTypeSampledImage", "OpTypeStruct", "OpTypeVector", "OpTypeVoid", "OpVariable",
+    "OpAccessChain",
+    "OpBranch",
+    "OpBranchConditional",
+    "OpCapability",
+    "OpCompositeConstruct",
+    "OpCompositeExtract",
+    "OpConstant",
+    "OpDecorate",
+    "OpEntryPoint",
+    "OpExecutionMode",
+    "OpExtInst",
+    "OpExtInstImport",
+    "OpFAdd",
+    "OpFMul",
+    "OpFunction",
+    "OpFunctionEnd",
+    "OpFunctionParameter",
+    "OpIAdd",
+    "OpLabel",
+    "OpLoad",
+    "OpMemoryModel",
+    "OpName",
+    "OpReturn",
+    "OpReturnValue",
+    "OpSampledImage",
+    "OpStore",
+    "OpTypeArray",
+    "OpTypeBool",
+    "OpTypeFloat",
+    "OpTypeFunction",
+    "OpTypeImage",
+    "OpTypeInt",
+    "OpTypeMatrix",
+    "OpTypePointer",
+    "OpTypeSampledImage",
+    "OpTypeStruct",
+    "OpTypeVector",
+    "OpTypeVoid",
+    "OpVariable",
 ];
 
 const SPIRV_CONST: &[&str] = &[
-    "Binding", "Block", "BuiltIn", "DescriptorSet", "Fragment", "Function", "GLCompute",
-    "GLSL450", "Input", "Location", "Logical", "Output", "Position", "PushConstant", "Shader",
-    "StorageBuffer", "Uniform", "UniformConstant", "Vertex",
+    "Binding",
+    "Block",
+    "BuiltIn",
+    "DescriptorSet",
+    "Fragment",
+    "Function",
+    "GLCompute",
+    "GLSL450",
+    "Input",
+    "Location",
+    "Logical",
+    "Output",
+    "Position",
+    "PushConstant",
+    "Shader",
+    "StorageBuffer",
+    "Uniform",
+    "UniformConstant",
+    "Vertex",
 ];
 
 const BATCH_KW: &[&str] = &[
@@ -739,13 +1693,41 @@ const BATCH_KW: &[&str] = &[
 ];
 
 const BATCH_CF: &[&str] = &[
-    "do", "else", "errorlevel", "exist", "exit", "for", "goto", "if", "in", "not",
+    "do",
+    "else",
+    "errorlevel",
+    "exist",
+    "exit",
+    "for",
+    "goto",
+    "if",
+    "in",
+    "not",
 ];
 
 const PROTO_KW: &[&str] = &[
-    "edition", "enum", "extend", "extensions", "import", "map", "message", "oneof", "option",
-    "optional", "package", "public", "repeated", "required", "reserved", "returns", "rpc",
-    "service", "stream", "syntax", "to", "weak",
+    "edition",
+    "enum",
+    "extend",
+    "extensions",
+    "import",
+    "map",
+    "message",
+    "oneof",
+    "option",
+    "optional",
+    "package",
+    "public",
+    "repeated",
+    "required",
+    "reserved",
+    "returns",
+    "rpc",
+    "service",
+    "stream",
+    "syntax",
+    "to",
+    "weak",
 ];
 
 const PROTO_TY: &[&str] = &[
@@ -753,22 +1735,30 @@ const PROTO_TY: &[&str] = &[
     "sfixed64", "sint32", "sint64", "string", "uint32", "uint64",
 ];
 
-const PROTO_CONST: &[&str] = &[
-    "false", "true",
-];
+const PROTO_CONST: &[&str] = &["false", "true"];
 
 const GRAPHQL_KW: &[&str] = &[
-    "directive", "enum", "extend", "fragment", "implements", "input", "interface", "mutation",
-    "on", "query", "repeatable", "scalar", "schema", "subscription", "type", "union",
+    "directive",
+    "enum",
+    "extend",
+    "fragment",
+    "implements",
+    "input",
+    "interface",
+    "mutation",
+    "on",
+    "query",
+    "repeatable",
+    "scalar",
+    "schema",
+    "subscription",
+    "type",
+    "union",
 ];
 
-const GRAPHQL_TY: &[&str] = &[
-    "Boolean", "Float", "ID", "Int", "String",
-];
+const GRAPHQL_TY: &[&str] = &["Boolean", "Float", "ID", "Int", "String"];
 
-const GRAPHQL_CONST: &[&str] = &[
-    "false", "null", "true",
-];
+const GRAPHQL_CONST: &[&str] = &["false", "null", "true"];
 
 const SPEC_RUST: LanguageSpec = LanguageSpec {
     keywords: RUST_KW,

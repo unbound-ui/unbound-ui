@@ -70,7 +70,10 @@ impl fmt::Debug for ConsoleCaptureConfig {
             .field("tee_to_original_stdio", &self.tee_to_original_stdio)
             .field("install_log_bridge", &self.install_log_bridge)
             .field("log_level", &self.log_level)
-            .field("install_tracing_subscriber", &self.install_tracing_subscriber)
+            .field(
+                "install_tracing_subscriber",
+                &self.install_tracing_subscriber,
+            )
             .field("tracing_level", &self.tracing_level)
             .field("has_on_entry", &self.on_entry.is_some())
             .finish()
@@ -549,7 +552,9 @@ impl ConsoleLogStore {
                     break;
                 }
                 match entry.level {
-                    ConsoleLevel::Error => unread_error_count = unread_error_count.saturating_add(1),
+                    ConsoleLevel::Error => {
+                        unread_error_count = unread_error_count.saturating_add(1)
+                    }
                     ConsoleLevel::Warn => unread_warn_count = unread_warn_count.saturating_add(1),
                     _ => {}
                 }
@@ -735,10 +740,8 @@ pub fn install_console_capture(config: ConsoleCaptureConfig) -> Arc<ConsoleLogSt
         }
 
         if config.install_tracing_subscriber {
-            let _ = ConsoleTracingSubscriber::install_global(
-                Arc::clone(&store),
-                config.tracing_level,
-            );
+            let _ =
+                ConsoleTracingSubscriber::install_global(Arc::clone(&store), config.tracing_level);
         }
 
         store.set_capture_active(true);
@@ -1135,7 +1138,10 @@ mod tests {
     #[test]
     fn cr_overwrite_replaces_in_place_until_newline() {
         let store = Arc::new(ConsoleLogStore::with_capacity(64, 64 * 1024));
-        store.push_stdio_chunk(StdioStream::Stdout, "progress 10%\rprogress 50%\rprogress 100%\n");
+        store.push_stdio_chunk(
+            StdioStream::Stdout,
+            "progress 10%\rprogress 50%\rprogress 100%\n",
+        );
         let entries = store.snapshot_entries();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].plain_text, "progress 100%");

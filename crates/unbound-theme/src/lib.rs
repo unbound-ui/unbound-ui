@@ -1134,12 +1134,24 @@ impl ThemeSet {
                 (Token::ANSI_MAGENTA, Color::from_srgb8(136, 23, 152, 255)),
                 (Token::ANSI_CYAN, Color::from_srgb8(10, 123, 131, 255)),
                 (Token::ANSI_WHITE, Color::from_srgb8(89, 89, 89, 255)),
-                (Token::ANSI_BRIGHT_BLACK, Color::from_srgb8(110, 110, 110, 255)),
+                (
+                    Token::ANSI_BRIGHT_BLACK,
+                    Color::from_srgb8(110, 110, 110, 255),
+                ),
                 (Token::ANSI_BRIGHT_RED, Color::from_srgb8(209, 52, 56, 255)),
-                (Token::ANSI_BRIGHT_GREEN, Color::from_srgb8(14, 122, 13, 255)),
-                (Token::ANSI_BRIGHT_YELLOW, Color::from_srgb8(138, 87, 0, 255)),
+                (
+                    Token::ANSI_BRIGHT_GREEN,
+                    Color::from_srgb8(14, 122, 13, 255),
+                ),
+                (
+                    Token::ANSI_BRIGHT_YELLOW,
+                    Color::from_srgb8(138, 87, 0, 255),
+                ),
                 (Token::ANSI_BRIGHT_BLUE, Color::from_srgb8(0, 95, 184, 255)),
-                (Token::ANSI_BRIGHT_MAGENTA, Color::from_srgb8(154, 46, 166, 255)),
+                (
+                    Token::ANSI_BRIGHT_MAGENTA,
+                    Color::from_srgb8(154, 46, 166, 255),
+                ),
                 (Token::ANSI_BRIGHT_CYAN, Color::from_srgb8(0, 110, 117, 255)),
                 (Token::ANSI_BRIGHT_WHITE, Color::from_srgb8(17, 17, 17, 255)),
             ],
@@ -1383,14 +1395,38 @@ impl ThemeSet {
                 (Token::ANSI_MAGENTA, Color::from_srgb8(180, 0, 158, 255)),
                 (Token::ANSI_CYAN, Color::from_srgb8(97, 214, 214, 255)),
                 (Token::ANSI_WHITE, Color::from_srgb8(204, 204, 204, 255)),
-                (Token::ANSI_BRIGHT_BLACK, Color::from_srgb8(140, 140, 140, 255)),
-                (Token::ANSI_BRIGHT_RED, Color::from_srgb8(255, 107, 122, 255)),
-                (Token::ANSI_BRIGHT_GREEN, Color::from_srgb8(78, 201, 78, 255)),
-                (Token::ANSI_BRIGHT_YELLOW, Color::from_srgb8(252, 225, 0, 255)),
-                (Token::ANSI_BRIGHT_BLUE, Color::from_srgb8(96, 205, 255, 255)),
-                (Token::ANSI_BRIGHT_MAGENTA, Color::from_srgb8(216, 132, 232, 255)),
-                (Token::ANSI_BRIGHT_CYAN, Color::from_srgb8(122, 232, 232, 255)),
-                (Token::ANSI_BRIGHT_WHITE, Color::from_srgb8(242, 242, 242, 255)),
+                (
+                    Token::ANSI_BRIGHT_BLACK,
+                    Color::from_srgb8(140, 140, 140, 255),
+                ),
+                (
+                    Token::ANSI_BRIGHT_RED,
+                    Color::from_srgb8(255, 107, 122, 255),
+                ),
+                (
+                    Token::ANSI_BRIGHT_GREEN,
+                    Color::from_srgb8(78, 201, 78, 255),
+                ),
+                (
+                    Token::ANSI_BRIGHT_YELLOW,
+                    Color::from_srgb8(252, 225, 0, 255),
+                ),
+                (
+                    Token::ANSI_BRIGHT_BLUE,
+                    Color::from_srgb8(96, 205, 255, 255),
+                ),
+                (
+                    Token::ANSI_BRIGHT_MAGENTA,
+                    Color::from_srgb8(216, 132, 232, 255),
+                ),
+                (
+                    Token::ANSI_BRIGHT_CYAN,
+                    Color::from_srgb8(122, 232, 232, 255),
+                ),
+                (
+                    Token::ANSI_BRIGHT_WHITE,
+                    Color::from_srgb8(242, 242, 242, 255),
+                ),
             ],
         );
 
@@ -1580,13 +1616,34 @@ impl ThemeSet {
             (Token::ANSI_MAGENTA, Color::from_srgb8(255, 100, 255, 255)),
             (Token::ANSI_CYAN, Color::from_srgb8(0, 230, 255, 255)),
             (Token::ANSI_WHITE, Color::WHITE),
-            (Token::ANSI_BRIGHT_BLACK, Color::from_srgb8(192, 192, 192, 255)),
-            (Token::ANSI_BRIGHT_RED, Color::from_srgb8(255, 120, 120, 255)),
-            (Token::ANSI_BRIGHT_GREEN, Color::from_srgb8(120, 255, 160, 255)),
-            (Token::ANSI_BRIGHT_YELLOW, Color::from_srgb8(255, 245, 120, 255)),
-            (Token::ANSI_BRIGHT_BLUE, Color::from_srgb8(130, 210, 255, 255)),
-            (Token::ANSI_BRIGHT_MAGENTA, Color::from_srgb8(255, 160, 255, 255)),
-            (Token::ANSI_BRIGHT_CYAN, Color::from_srgb8(120, 250, 255, 255)),
+            (
+                Token::ANSI_BRIGHT_BLACK,
+                Color::from_srgb8(192, 192, 192, 255),
+            ),
+            (
+                Token::ANSI_BRIGHT_RED,
+                Color::from_srgb8(255, 120, 120, 255),
+            ),
+            (
+                Token::ANSI_BRIGHT_GREEN,
+                Color::from_srgb8(120, 255, 160, 255),
+            ),
+            (
+                Token::ANSI_BRIGHT_YELLOW,
+                Color::from_srgb8(255, 245, 120, 255),
+            ),
+            (
+                Token::ANSI_BRIGHT_BLUE,
+                Color::from_srgb8(130, 210, 255, 255),
+            ),
+            (
+                Token::ANSI_BRIGHT_MAGENTA,
+                Color::from_srgb8(255, 160, 255, 255),
+            ),
+            (
+                Token::ANSI_BRIGHT_CYAN,
+                Color::from_srgb8(120, 250, 255, 255),
+            ),
             (Token::ANSI_BRIGHT_WHITE, Color::WHITE),
         ];
         for (idx, brand) in AccentBrand::ALL.iter().enumerate() {
@@ -2212,7 +2269,9 @@ mod tests {
             win11::light(),
             ThemeSet::standard().palette(ThemeKind::Dark).clone(),
             ThemeSet::standard().palette(ThemeKind::Light).clone(),
-            ThemeSet::standard().palette(ThemeKind::HighContrast).clone(),
+            ThemeSet::standard()
+                .palette(ThemeKind::HighContrast)
+                .clone(),
         ] {
             for idx in 0u8..16 {
                 let color = palette.color(Token::ansi16(idx));

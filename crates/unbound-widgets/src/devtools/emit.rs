@@ -34,20 +34,21 @@ use super::{
     DevToolsSelectedDetail, DevToolsSnapshot, DevToolsSpanSection, DevToolsState, DevToolsStrings,
     DevToolsTab, DevToolsTextSelection, PerformanceSubView, PseudoStateKind, StylePropertyGroup,
     ancestor_chain_indices, devtools_breadcrumb_node_key, devtools_clear_overrides_key,
-    devtools_close_button_key, devtools_context_menu_item_key, devtools_context_menu_key,
-    devtools_copy_source_key, devtools_copy_summary_key, devtools_detail_scroll_key,
-    devtools_dock_menu_key, devtools_dock_option_key, devtools_dock_toggle_key,
-    devtools_event_filter_key, devtools_event_jump_key, devtools_event_row_key,
-    devtools_events_clear_key, devtools_events_pause_key, devtools_force_state_toggle_key,
-    devtools_forced_pseudo_state_key, devtools_panel_key, devtools_panel_tab_key,
-    devtools_console_scroll_key, devtools_perf_scroll_key, devtools_pick_button_key, devtools_resize_handle_key,
-    devtools_search_box_key, devtools_search_clear_key, devtools_search_next_key,
-    devtools_search_prev_key, devtools_selectable_span_key, devtools_splitter_handle_key,
-    devtools_style_filter_box_key, devtools_tab_key, devtools_target_window_button_key,
-    devtools_target_window_item_key, devtools_target_window_menu_key,
-    devtools_toggle_box_model_key, devtools_toggle_hit_regions_key,
-    devtools_toggle_layout_bounds_key, devtools_toggle_violations_key, devtools_tree_row_key,
-    devtools_tree_scroll_key, devtools_tree_toggle_key, devtools_violation_row_key,
+    devtools_close_button_key, devtools_console_scroll_key, devtools_context_menu_item_key,
+    devtools_context_menu_key, devtools_copy_source_key, devtools_copy_summary_key,
+    devtools_detail_scroll_key, devtools_dock_menu_key, devtools_dock_option_key,
+    devtools_dock_toggle_key, devtools_event_filter_key, devtools_event_jump_key,
+    devtools_event_row_key, devtools_events_clear_key, devtools_events_pause_key,
+    devtools_force_state_toggle_key, devtools_forced_pseudo_state_key, devtools_panel_key,
+    devtools_panel_tab_key, devtools_perf_scroll_key, devtools_pick_button_key,
+    devtools_resize_handle_key, devtools_search_box_key, devtools_search_clear_key,
+    devtools_search_next_key, devtools_search_prev_key, devtools_selectable_span_key,
+    devtools_splitter_handle_key, devtools_style_filter_box_key, devtools_tab_key,
+    devtools_target_window_button_key, devtools_target_window_item_key,
+    devtools_target_window_menu_key, devtools_toggle_box_model_key,
+    devtools_toggle_hit_regions_key, devtools_toggle_layout_bounds_key,
+    devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_scroll_key,
+    devtools_tree_toggle_key, devtools_violation_row_key,
 };
 
 /// 画布高亮覆盖层基准深度（位于 `ZBand::TopMost` 最大值 `64_999` 之上，区间 `65_000..=65_199`）。
@@ -2093,7 +2094,11 @@ fn emit_toolbar(
         if panel == DevToolsPanel::Console {
             let unread_err = snapshot.console_stats.unread_error_count;
             let unread_warn = snapshot.console_stats.unread_warn_count;
-            let badge_count = if unread_err > 0 { unread_err } else { unread_warn };
+            let badge_count = if unread_err > 0 {
+                unread_err
+            } else {
+                unread_warn
+            };
             if badge_count > 0 {
                 let badge_fill = if unread_err > 0 {
                     Token::ERROR

@@ -109,7 +109,10 @@ fn ansi_256_color_cube_and_grayscale_decoding() {
     let line = parse_ansi_single_line("\x1b[38;5;196;48;5;240mX\x1b[0m");
     assert_eq!(line.plain, "X");
     assert_eq!(line.spans.len(), 1);
-    assert_eq!(line.spans[0].style.fg, Some(SpanColor::Rgba([255, 0, 0, 255])));
+    assert_eq!(
+        line.spans[0].style.fg,
+        Some(SpanColor::Rgba([255, 0, 0, 255]))
+    );
     assert_eq!(
         line.spans[0].style.bg,
         Some(SpanColor::Rgba([88, 88, 88, 255]))
@@ -136,7 +139,10 @@ fn ansi_truecolor_semicolon_and_iso_colon_variants() {
         line.spans[1].style.fg,
         Some(SpanColor::Rgba([255, 128, 0, 255]))
     );
-    assert_eq!(line.spans[1].style.bg, Some(SpanColor::Rgba([1, 2, 3, 255])));
+    assert_eq!(
+        line.spans[1].style.bg,
+        Some(SpanColor::Rgba([1, 2, 3, 255]))
+    );
 }
 
 #[test]
@@ -234,7 +240,10 @@ fn ansi_malformed_osc_4kib_guard_cursor_strip_and_utf8_interleaving() {
     // 4. 多字节 UTF-8 字符（希腊字母/emoji/符号）与 ESC 序列交错时字节区间必须严格落在字符边界上。
     let utf8_raw = "\u{03B1}\u{03B2}\x1b[32m\u{1F680}\u{2713}\x1b[0m\u{03C9}";
     let utf8_parsed = parse_ansi_single_line(utf8_raw);
-    assert_eq!(utf8_parsed.plain, "\u{03B1}\u{03B2}\u{1F680}\u{2713}\u{03C9}");
+    assert_eq!(
+        utf8_parsed.plain,
+        "\u{03B1}\u{03B2}\u{1F680}\u{2713}\u{03C9}"
+    );
     assert_eq!(utf8_parsed.spans.len(), 1);
     let r = utf8_parsed.spans[0].range.clone();
     assert!(utf8_parsed.plain.is_char_boundary(r.start));
@@ -386,8 +395,13 @@ fn syntax_multiline_stateful_constructs_across_languages() {
     assert!(s4.iter().any(|s| s.token == SyntaxToken::Number));
 
     // 2. 非嵌套 C / HLSL / GLSL 块注释：内层 `/*` 不增加深度，遇到首个 `*/` 即结束。
-    for lang in [SyntaxLanguage::C, SyntaxLanguage::Hlsl, SyntaxLanguage::Glsl] {
-        let (_, mid) = highlight_line_stateful(lang, "/* outer /* inner", LineHighlightState::default());
+    for lang in [
+        SyntaxLanguage::C,
+        SyntaxLanguage::Hlsl,
+        SyntaxLanguage::Glsl,
+    ] {
+        let (_, mid) =
+            highlight_line_stateful(lang, "/* outer /* inner", LineHighlightState::default());
         assert_eq!(mid.mode, MODE_BLOCK_COMMENT);
         assert_eq!(mid.depth_or_count, 1);
         let (end_spans, done) = highlight_line_stateful(lang, "close */ float x = 1.0;", mid);
@@ -406,8 +420,11 @@ fn syntax_multiline_stateful_constructs_across_languages() {
     assert_eq!(py3.mode, MODE_NORMAL);
 
     // 4. HTML 多行注释 `<!-- ... -->`。
-    let (_, html1) =
-        highlight_line_stateful(SyntaxLanguage::Html, "<!-- start", LineHighlightState::default());
+    let (_, html1) = highlight_line_stateful(
+        SyntaxLanguage::Html,
+        "<!-- start",
+        LineHighlightState::default(),
+    );
     assert_eq!(html1.mode, MODE_MARKUP_COMMENT);
     let (html_mid, html2) = highlight_line_stateful(SyntaxLanguage::Html, "body", html1);
     assert_eq!(html_mid[0].token, SyntaxToken::Comment);
@@ -415,8 +432,11 @@ fn syntax_multiline_stateful_constructs_across_languages() {
     assert_eq!(html3.mode, MODE_NORMAL);
 
     // 5. Lua 多行注释 `--[[ ... ]]`。
-    let (_, lua1) =
-        highlight_line_stateful(SyntaxLanguage::Lua, "--[[ block", LineHighlightState::default());
+    let (_, lua1) = highlight_line_stateful(
+        SyntaxLanguage::Lua,
+        "--[[ block",
+        LineHighlightState::default(),
+    );
     assert_eq!(lua1.mode, MODE_BLOCK_COMMENT);
     let (_, lua2) = highlight_line_stateful(SyntaxLanguage::Lua, "end ]] local a = 1", lua1);
     assert_eq!(lua2.mode, MODE_NORMAL);
@@ -436,8 +456,11 @@ fn syntax_multiline_stateful_constructs_across_languages() {
 fn syntax_json_diff_and_four_shader_builtins() {
     // 1. JSON：键为 `Attribute`，字符串值为 `String`，数值为 `Number`，布尔为 `Constant`。
     let json_line = "  \"name\": \"unbound\", \"count\": 42, \"ok\": true";
-    let (json_spans, _) =
-        highlight_line_stateful(SyntaxLanguage::Json, json_line, LineHighlightState::default());
+    let (json_spans, _) = highlight_line_stateful(
+        SyntaxLanguage::Json,
+        json_line,
+        LineHighlightState::default(),
+    );
     let key_span = json_spans
         .iter()
         .find(|s| &json_line[s.range.clone()] == "\"name\"")
@@ -452,10 +475,16 @@ fn syntax_json_diff_and_four_shader_builtins() {
     assert!(json_spans.iter().any(|s| s.token == SyntaxToken::Constant));
 
     // 2. Diff：`+` / `-` / `@@` 精确分类。
-    let (d_add, _) =
-        highlight_line_stateful(SyntaxLanguage::Diff, "+added line", LineHighlightState::default());
-    let (d_del, _) =
-        highlight_line_stateful(SyntaxLanguage::Diff, "-removed line", LineHighlightState::default());
+    let (d_add, _) = highlight_line_stateful(
+        SyntaxLanguage::Diff,
+        "+added line",
+        LineHighlightState::default(),
+    );
+    let (d_del, _) = highlight_line_stateful(
+        SyntaxLanguage::Diff,
+        "-removed line",
+        LineHighlightState::default(),
+    );
     let (d_hunk, _) = highlight_line_stateful(
         SyntaxLanguage::Diff,
         "@@ -10,4 +10,6 @@",
@@ -467,10 +496,22 @@ fn syntax_json_diff_and_four_shader_builtins() {
 
     // 3. 四大着色器语言（HLSL / GLSL / WGSL / MSL）内置类型与关键字识别。
     let shader_cases = [
-        (SyntaxLanguage::Hlsl, "cbuffer Frame { float4x4 mvp; Texture2D tex; };"),
-        (SyntaxLanguage::Glsl, "layout(binding = 0) uniform sampler2D u_tex; vec4 c;"),
-        (SyntaxLanguage::Wgsl, "@fragment fn fs_main() -> vec4f { var t: texture_2d<f32>; }"),
-        (SyntaxLanguage::Msl, "fragment float4 frag(texture2d<half> tex) { return float4(1.0); }"),
+        (
+            SyntaxLanguage::Hlsl,
+            "cbuffer Frame { float4x4 mvp; Texture2D tex; };",
+        ),
+        (
+            SyntaxLanguage::Glsl,
+            "layout(binding = 0) uniform sampler2D u_tex; vec4 c;",
+        ),
+        (
+            SyntaxLanguage::Wgsl,
+            "@fragment fn fs_main() -> vec4f { var t: texture_2d<f32>; }",
+        ),
+        (
+            SyntaxLanguage::Msl,
+            "fragment float4 frag(texture2d<half> tex) { return float4(1.0); }",
+        ),
     ];
     for (lang, line) in shader_cases {
         let (spans, _) = highlight_line_stateful(lang, line, LineHighlightState::default());
@@ -579,7 +620,10 @@ fn span_color_conversions_transparency_and_shape_rich_cache_invariance() {
     let _second = engine.shape_rich(text, &base, &spans_b, None);
     let stats_after_second = engine.stats();
 
-    assert_eq!(stats_after_second.shape_misses, stats_after_first.shape_misses);
+    assert_eq!(
+        stats_after_second.shape_misses,
+        stats_after_first.shape_misses
+    );
     assert_eq!(
         stats_after_second.shape_hits,
         stats_after_first.shape_hits + 1

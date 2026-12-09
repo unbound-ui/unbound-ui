@@ -503,9 +503,8 @@ fn install_stream(
                 if stop_flag.load(Ordering::Acquire) {
                     break;
                 }
-                let n = unsafe {
-                    libc::read(read_fd, buf.as_mut_ptr().cast::<c_void>(), buf.len())
-                };
+                let n =
+                    unsafe { libc::read(read_fd, buf.as_mut_ptr().cast::<c_void>(), buf.len()) };
                 if n < 0 {
                     let err = std::io::Error::last_os_error();
                     if err.raw_os_error() == Some(libc::EINTR) {

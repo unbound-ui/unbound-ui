@@ -163,7 +163,10 @@ fn console_tracing_writer_line_framing_level_inference_and_make_writer() {
     assert_eq!(entries.len(), 4);
     assert_eq!(entries[0].source, ConsoleSource::Tracing);
     assert_eq!(entries[0].level, ConsoleLevel::Warn);
-    assert_eq!(entries[0].plain_text, "2026-12-09 WARN shader fallback active");
+    assert_eq!(
+        entries[0].plain_text,
+        "2026-12-09 WARN shader fallback active"
+    );
 
     assert_eq!(entries[1].level, ConsoleLevel::Error);
     assert_eq!(entries[1].plain_text, "ERROR pipeline failed");
@@ -187,7 +190,10 @@ fn console_tracing_writer_line_framing_level_inference_and_make_writer() {
 #[test]
 fn console_log_store_push_stdio_chunk_cr_overwrite_and_query_filters() {
     let store = ConsoleLogStore::with_capacity(64, 64 * 1024);
-    store.push_stdio_chunk(StdioStream::Stdout, "download 10%\rdownload 50%\rdownload 100%\n");
+    store.push_stdio_chunk(
+        StdioStream::Stdout,
+        "download 10%\rdownload 50%\rdownload 100%\n",
+    );
     store.push_stdio_chunk(StdioStream::Stderr, "WARN disk slow\n");
     store.push_stdio_chunk(StdioStream::Stderr, "ERROR write timeout\n");
 
@@ -248,8 +254,7 @@ fn devtools_panel_target_console_serde_and_ctl_arg_parsing() {
         .iter()
         .map(|s| (*s).to_owned())
         .collect();
-    let parsed: ConsoleCtlArgs =
-        parse_console_args(&console_args).expect("parse ctl console args");
+    let parsed: ConsoleCtlArgs = parse_console_args(&console_args).expect("parse ctl console args");
     assert!(!parsed.clear);
     assert_eq!(parsed.level.as_deref(), Some("warn"));
     assert_eq!(parsed.limit.as_deref(), Some("50"));

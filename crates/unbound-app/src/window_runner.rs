@@ -1918,8 +1918,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
         #[cfg(feature = "control-plane")]
         self.ensure_control_gateway_started(Some(Arc::clone(&waker)));
-        crate::console_capture::ConsoleLogStore::global()
-            .register_waker(Arc::downgrade(&waker));
+        crate::console_capture::ConsoleLogStore::global().register_waker(Arc::downgrade(&waker));
         self.runtime.set_waker(Arc::new(SignalWaker(waker)));
     }
 

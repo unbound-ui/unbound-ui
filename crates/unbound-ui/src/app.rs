@@ -14,15 +14,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use raw_window_handle::HasDisplayHandle;
+use unbound_app::console_capture::{
+    ConsoleCaptureConfig, ConsoleLogStore, ConsoleSubscriptionGuard, install_console_capture,
+};
 #[cfg(feature = "control-plane")]
 pub use unbound_app::control_plane::ControlPlaneConfig;
 #[cfg(feature = "control-plane")]
 use unbound_app::control_plane::{
     ControlBridgeHandle, ControlPlaneGateway, FacadeControlHost, ResizeOutcome, ResizeRequest,
     WindowSummary,
-};
-use unbound_app::console_capture::{
-    ConsoleCaptureConfig, ConsoleLogStore, ConsoleSubscriptionGuard, install_console_capture,
 };
 use unbound_app::icon::AppIcon;
 pub use unbound_app::splash::WakeHandle;
@@ -1364,7 +1364,9 @@ impl<A: UnboundApp> RunnerHost<A> {
         if avail < 80.0 {
             return 0.0;
         }
-        (avail * 0.36).clamp(180.0, (avail * 0.65).max(180.0)).min(avail)
+        (avail * 0.36)
+            .clamp(180.0, (avail * 0.65).max(180.0))
+            .min(avail)
     }
 
     fn sync_console_drawer_state(&mut self) {
@@ -1440,10 +1442,8 @@ impl<A: UnboundApp> RunnerHost<A> {
                 let lines: Vec<String> = entries
                     .iter()
                     .filter(|e| {
-                        self.console_devtools.console_matches_entry_with_query(
-                            e.as_ref(),
-                            query_lower.as_deref(),
-                        )
+                        self.console_devtools
+                            .console_matches_entry_with_query(e.as_ref(), query_lower.as_deref())
                     })
                     .map(|e| self.console_devtools.format_console_entry_plain(e.as_ref()))
                     .collect();
@@ -1515,10 +1515,8 @@ impl<A: UnboundApp> RunnerHost<A> {
                 let target_seq = entries
                     .iter()
                     .filter(|e| {
-                        self.console_devtools.console_matches_entry_with_query(
-                            e.as_ref(),
-                            query_lower.as_deref(),
-                        )
+                        self.console_devtools
+                            .console_matches_entry_with_query(e.as_ref(), query_lower.as_deref())
                     })
                     .nth(filtered_idx)
                     .map(|e| e.seq);
@@ -1540,7 +1538,8 @@ impl<A: UnboundApp> RunnerHost<A> {
     }
 
     fn handle_console_drawer_wheel(&mut self, delta_y: f32) -> bool {
-        if !self.console_devtools.open || !self.console_drawer_rect.contains_point(self.ctx.cursor) {
+        if !self.console_devtools.open || !self.console_drawer_rect.contains_point(self.ctx.cursor)
+        {
             return false;
         }
         let max_scroll =
@@ -1565,7 +1564,8 @@ impl<A: UnboundApp> RunnerHost<A> {
         physical_key: Option<&PlatformKey>,
     ) -> bool {
         let effective = physical_key.unwrap_or(key);
-        let is_f12 = matches!(effective, PlatformKey::Named(name) if name.eq_ignore_ascii_case("F12"));
+        let is_f12 =
+            matches!(effective, PlatformKey::Named(name) if name.eq_ignore_ascii_case("F12"));
         let is_ctrl_shift_i = self.modifiers.control
             && self.modifiers.shift
             && !self.modifiers.alt
@@ -1736,57 +1736,54 @@ impl<A: UnboundApp> RunnerHost<A> {
         let scale = canvas.scale();
         let mut panel_out = {
             let mut text_ctx = canvas.text_ctx();
-            let mut shape_text = |text: &str,
-                                  r: Rect,
-                                  size: f32,
-                                  weight: u16,
-                                  align_x: AlignX,
-                                  align_y: AlignY| {
-                if text.is_empty() || r.size.x <= 1.0 || r.size.y <= 1.0 {
-                    return Vec::new();
-                }
-                let s = if scale.is_finite() && scale > 0.0 {
-                    scale
-                } else {
-                    1.0
+            let mut shape_text =
+                |text: &str, r: Rect, size: f32, weight: u16, align_x: AlignX, align_y: AlignY| {
+                    if text.is_empty() || r.size.x <= 1.0 || r.size.y <= 1.0 {
+                        return Vec::new();
+                    }
+                    let s = if scale.is_finite() && scale > 0.0 {
+                        scale
+                    } else {
+                        1.0
+                    };
+                    let style = unbound_text::TextStyle::sized(size * s);
+                    let shaped =
+                        text_ctx
+                            .engine
+                            .shape_elided(text, &style, (r.size.x * s).max(1.0));
+                    let origin = Vec2::new(r.origin.x * s, r.origin.y * s);
+                    let mut quads =
+                        text_ctx
+                            .cache
+                            .quads_for(text_ctx.engine, &shaped, origin, weight, false);
+                    if (s - 1.0).abs() > 1e-6 {
+                        for q in &mut quads {
+                            q.rect.origin.x /= s;
+                            q.rect.origin.y /= s;
+                            q.rect.size.x /= s;
+                            q.rect.size.y /= s;
+                        }
+                    }
+                    if let (Some(first), Some(last)) = (quads.first(), quads.last()) {
+                        let tw = (last.rect.max().x - first.rect.origin.x).max(0.0);
+                        let th = (last.rect.max().y - first.rect.origin.y).max(size);
+                        let dx = match align_x {
+                            AlignX::Left => 0.0,
+                            AlignX::Center => ((r.size.x - tw) * 0.5).max(0.0),
+                            AlignX::Right => (r.size.x - tw).max(0.0),
+                        };
+                        let dy = match align_y {
+                            AlignY::Top => 0.0,
+                            AlignY::Middle => ((r.size.y - th) * 0.5).max(0.0),
+                            AlignY::Bottom => (r.size.y - th).max(0.0),
+                        };
+                        for q in &mut quads {
+                            q.rect.origin.x += dx;
+                            q.rect.origin.y += dy;
+                        }
+                    }
+                    quads
                 };
-                let style = unbound_text::TextStyle::sized(size * s);
-                let shaped = text_ctx
-                    .engine
-                    .shape_elided(text, &style, (r.size.x * s).max(1.0));
-                let origin = Vec2::new(r.origin.x * s, r.origin.y * s);
-                let mut quads =
-                    text_ctx
-                        .cache
-                        .quads_for(text_ctx.engine, &shaped, origin, weight, false);
-                if (s - 1.0).abs() > 1e-6 {
-                    for q in &mut quads {
-                        q.rect.origin.x /= s;
-                        q.rect.origin.y /= s;
-                        q.rect.size.x /= s;
-                        q.rect.size.y /= s;
-                    }
-                }
-                if let (Some(first), Some(last)) = (quads.first(), quads.last()) {
-                    let tw = (last.rect.max().x - first.rect.origin.x).max(0.0);
-                    let th = (last.rect.max().y - first.rect.origin.y).max(size);
-                    let dx = match align_x {
-                        AlignX::Left => 0.0,
-                        AlignX::Center => ((r.size.x - tw) * 0.5).max(0.0),
-                        AlignX::Right => (r.size.x - tw).max(0.0),
-                    };
-                    let dy = match align_y {
-                        AlignY::Top => 0.0,
-                        AlignY::Middle => ((r.size.y - th) * 0.5).max(0.0),
-                        AlignY::Bottom => (r.size.y - th).max(0.0),
-                    };
-                    for q in &mut quads {
-                        q.rect.origin.x += dx;
-                        q.rect.origin.y += dy;
-                    }
-                }
-                quads
-            };
             emit_console_panel_standalone(
                 panel_rect,
                 &snapshot,
@@ -1798,9 +1795,8 @@ impl<A: UnboundApp> RunnerHost<A> {
         self.console_drawer_content_height = panel_out.detail_content_height;
         self.console_drawer_viewport_height = panel_out.detail_clip_rect.size.y;
         if self.console_devtools.console_follow_tail {
-            let max_scroll = (self.console_drawer_content_height
-                - self.console_drawer_viewport_height)
-                .max(0.0);
+            let max_scroll =
+                (self.console_drawer_content_height - self.console_drawer_viewport_height).max(0.0);
             self.console_devtools
                 .console_scroll
                 .set_offset_unclamped(Vec2::new(0.0, max_scroll));
@@ -1830,8 +1826,7 @@ impl<A: UnboundApp> RunnerHost<A> {
         self.console_drawer_hits.clear();
         for hit in &panel_out.output.sub_hits {
             if hit.receive_events {
-                self.console_drawer_hits
-                    .push((hit.node, hit.z, hit.bounds));
+                self.console_drawer_hits.push((hit.node, hit.z, hit.bounds));
             }
         }
         canvas.widget(panel_out.output);

@@ -713,7 +713,9 @@ impl DevToolsPanel {
 }
 
 /// 控制台日志严重级别（纯数据，供 `ConsoleLogStore` 与 `DevToolsPanel::Console` 共享）。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum ConsoleLevel {
     /// 追踪级详细日志。
@@ -744,7 +746,8 @@ impl ConsoleLevel {
     pub const MASK_ALL: u8 =
         Self::BIT_TRACE | Self::BIT_DEBUG | Self::BIT_INFO | Self::BIT_WARN | Self::BIT_ERROR;
     /// 默认开启掩码（Debug + Info + Warn + Error）。
-    pub const MASK_DEFAULT: u8 = Self::BIT_DEBUG | Self::BIT_INFO | Self::BIT_WARN | Self::BIT_ERROR;
+    pub const MASK_DEFAULT: u8 =
+        Self::BIT_DEBUG | Self::BIT_INFO | Self::BIT_WARN | Self::BIT_ERROR;
     /// 全部级别枚举顺序（按工具栏展示从高到低排列）。
     pub const ALL: [Self; 5] = [
         Self::Error,

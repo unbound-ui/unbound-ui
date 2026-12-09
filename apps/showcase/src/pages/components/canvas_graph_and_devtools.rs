@@ -1,6 +1,7 @@
 //! `canvas_graph_and_devtools` 分类组件的真实交互示例、专属旋钮与 API 代码片段。
 //! lang-allow: bilingual showcase labels and widget API snippets
 
+use std::sync::Arc;
 use unbound_input::HitRegion;
 use unbound_math::{Color, Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -31,7 +32,6 @@ use unbound_widgets::pipeline_visual::{
 use unbound_widgets::primitive::{glyphs as push_glyphs, surface as push_surface};
 use unbound_widgets::ruler::{GuideAxis, RulerDesc, RulerState, emit_rulers};
 use unbound_widgets::swap_chain_panel::{SwapChainPanelDesc, emit_swap_chain_panel_with_shaper};
-use std::sync::Arc;
 
 use unbound_widgets::UiWidget;
 use unbound_widgets::terminal_view::{

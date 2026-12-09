@@ -70,9 +70,8 @@ use crate::switch::{
 use crate::table::{ColumnSpec, TableDesc, TableRow, TableState, emit_table};
 use crate::task_hud::{TaskHudDesc, emit_task_hud};
 use crate::terminal_view::{
-    TERMINAL_VERTICAL_PADDING, TerminalViewDesc, TerminalViewState,
-    collect_visible_source_indices, emit_terminal_view_with_colored_glyphs,
-    plain_text_for_source_row,
+    TERMINAL_VERTICAL_PADDING, TerminalViewDesc, TerminalViewState, collect_visible_source_indices,
+    emit_terminal_view_with_colored_glyphs, plain_text_for_source_row,
 };
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, TextInputVisual, emit_text_input,
@@ -3627,7 +3626,11 @@ impl UiWidget for TerminalViewDesc {
                 }
                 let (vis_row, col) = terminal_hit_row_col(&desc, state, rect, *pos, row_count);
                 state.cursor_line = vis_row;
-                let source_row = state.visible_indices.get(vis_row).copied().unwrap_or(vis_row);
+                let source_row = state
+                    .visible_indices
+                    .get(vis_row)
+                    .copied()
+                    .unwrap_or(vis_row);
                 let plain = plain_text_for_source_row(&desc, source_row);
                 let line_chars = plain.chars().count();
                 if *click_count >= 3 {
@@ -3720,15 +3723,15 @@ impl UiWidget for TerminalViewDesc {
                     }
                     KeyName::Named("PageUp") => {
                         state.cursor_line = state.cursor_line.saturating_sub(page_rows);
-                        state.scroll_y =
-                            (state.scroll_y - f64::from(line_h) * (page_rows as f64)).clamp(0.0, max_scroll);
+                        state.scroll_y = (state.scroll_y - f64::from(line_h) * (page_rows as f64))
+                            .clamp(0.0, max_scroll);
                         state.follow_tail_active = false;
                         true
                     }
                     KeyName::Named("PageDown") => {
                         state.cursor_line = (state.cursor_line + page_rows).min(last_row);
-                        state.scroll_y =
-                            (state.scroll_y + f64::from(line_h) * (page_rows as f64)).clamp(0.0, max_scroll);
+                        state.scroll_y = (state.scroll_y + f64::from(line_h) * (page_rows as f64))
+                            .clamp(0.0, max_scroll);
                         state.follow_tail_active = max_scroll <= 0.0
                             || (max_scroll - state.scroll_y) <= f64::from(line_h) * 0.5;
                         true
@@ -3746,7 +3749,11 @@ impl UiWidget for TerminalViewDesc {
                         true
                     }
                     KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
-                        let last_src = state.visible_indices.get(last_row).copied().unwrap_or(last_row);
+                        let last_src = state
+                            .visible_indices
+                            .get(last_row)
+                            .copied()
+                            .unwrap_or(last_row);
                         let last_len = plain_text_for_source_row(&desc, last_src).chars().count();
                         state.selection = Some(((0, 0), (last_row, last_len)));
                         true
@@ -3840,8 +3847,8 @@ impl UiWidget for TerminalViewDesc {
         let default_fg = unbound_text::SpanColor::Token(unbound_theme::Token::CODE_TEXT);
         let query = desc.search_query.trim();
         let cache_fresh = state.is_cache_fresh(&desc);
-        let fallback_matcher = (!cache_fresh && !query.is_empty())
-            .then(unbound_text::search::SearchMatcher::new);
+        let fallback_matcher =
+            (!cache_fresh && !query.is_empty()).then(unbound_text::search::SearchMatcher::new);
 
         for vis_row in visible_range {
             let Some(&source_row) = visible_source_rows.get(vis_row) else {
@@ -3850,12 +3857,7 @@ impl UiWidget for TerminalViewDesc {
             let y = rect.origin.y + (vlist.item_offset_f64(vis_row) - effective_scroll_y) as f32;
 
             if desc.show_line_numbers {
-                let num_r = Rect::new(
-                    rect.origin.x + 4.0,
-                    y,
-                    (gutter_w - 8.0).max(8.0),
-                    line_h,
-                );
+                let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
                 let num_quads = text_ctx.shape_line(
                     &format!("{}", source_row + 1),
                     num_r,

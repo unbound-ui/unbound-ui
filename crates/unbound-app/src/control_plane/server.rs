@@ -22,11 +22,12 @@ use super::bridge::{
 };
 use super::ipc::IpcListener;
 use super::protocol::{
-    ClipboardRequest, CommandRisk, ControlCommandSpec, ControlStatus, DesktopScreenshotResult,
-    ConsoleEntryJson, ConsoleQueryRequest, ConsoleQueryResponse, DevToolsNavigateRequest, DndInjectSpec, HoverRequest, KeyRequest, NodeQuerySpec,
-    PerfDiffRequest, PerfRecordStartRequest, ReproBundle, ReproStep, ResizeRequest,
-    ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
-    WaitConditionSpec, WindowSummary, WindowTarget, encode_base64,
+    ClipboardRequest, CommandRisk, ConsoleEntryJson, ConsoleQueryRequest, ConsoleQueryResponse,
+    ControlCommandSpec, ControlStatus, DesktopScreenshotResult, DevToolsNavigateRequest,
+    DndInjectSpec, HoverRequest, KeyRequest, NodeQuerySpec, PerfDiffRequest,
+    PerfRecordStartRequest, ReproBundle, ReproStep, ResizeRequest, ScreenshotResult,
+    ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, WaitConditionSpec,
+    WindowSummary, WindowTarget, encode_base64,
 };
 
 /// 网关级虚拟桌面全景合成截屏回调（返回 `(width, height, rgba8_bytes, metadata)`）。
@@ -1176,8 +1177,7 @@ fn handle_connection<S: Read + Write>(
             let since_seq = parse_query_param(query_str, "since_seq")
                 .or_else(|| parse_query_param(query_str, "sinceSeq"))
                 .and_then(|v| v.parse::<u64>().ok());
-            let limit = parse_query_param(query_str, "limit")
-                .and_then(|v| v.parse::<usize>().ok());
+            let limit = parse_query_param(query_str, "limit").and_then(|v| v.parse::<usize>().ok());
             let min_level = parse_query_param(query_str, "level")
                 .or_else(|| parse_query_param(query_str, "minLevel"))
                 .and_then(|v| crate::console_capture::ConsoleLevel::from_str_loose(&v));
@@ -2074,7 +2074,8 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
         }
         "console_clear" => {
             crate::console_capture::ConsoleLogStore::global().clear();
-            let text = serde_json::to_string_pretty(&json!({ "cleared": true })).unwrap_or_default();
+            let text =
+                serde_json::to_string_pretty(&json!({ "cleared": true })).unwrap_or_default();
             Ok(json!({ "content": [{ "type": "text", "text": text }] }))
         }
         "devtools_navigate" => {

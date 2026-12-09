@@ -138,9 +138,8 @@ fn terminal_view_50k_lines_o1_virtualization_clip_and_ephemeral_scroll() {
     let mut state: TerminalViewState = desc.initial_state();
     assert_eq!(state.visible_row_count(&desc), 50_000);
 
-    let output = with_text_ctx(|ctx| {
-        desc.emit_laid_out(42, rect, ControlState::default(), &state, ctx)
-    });
+    let output =
+        with_text_ctx(|ctx| desc.emit_laid_out(42, rect, ControlState::default(), &state, ctx));
 
     // O(1) 虚拟化上界：50,000 行数据下仅发射视口可见行 + 越界行，总图元数必须远小于 2,000。
     assert!(
@@ -148,7 +147,10 @@ fn terminal_view_50k_lines_o1_virtualization_clip_and_ephemeral_scroll() {
         "expected O(visible) primitives < 2000 for 50k lines, got {}",
         output.primitives.len()
     );
-    assert!(!output.clips.is_empty(), "TerminalView must emit GpuClipNode");
+    assert!(
+        !output.clips.is_empty(),
+        "TerminalView must emit GpuClipNode"
+    );
     assert_eq!(output.scroll_areas.len(), 1);
     assert_eq!(
         output.scroll_areas[0].persistence,
@@ -239,12 +241,30 @@ fn terminal_view_filter_search_selection_and_plain_text_export() {
 #[test]
 fn code_block_multilanguage_emits_distinct_colored_glyphs() {
     let samples = [
-        ("hlsl", "cbuffer Ubo { float4x4 mvp; }; // comment\nfloat4 main() { return float4(1.0); }"),
-        ("glsl", "uniform sampler2D u_tex;\nvec4 shade(vec2 uv) { return vec4(1.0); }"),
-        ("wgsl", "@fragment fn fs_main() -> vec4f {\n    let v: f32 = 1.0;\n    return vec4f(v);\n}"),
-        ("rust", "pub fn add(a: usize, b: usize) -> usize {\n    // sum\n    return a + b;\n}"),
-        ("json", "{ \"title\": \"unbound\", \"count\": 42, \"enabled\": true }\n{ \"mode\": \"dark\" }"),
-        ("python", "def greet(name: str) -> str:\n    # greeting\n    return \"hello\""),
+        (
+            "hlsl",
+            "cbuffer Ubo { float4x4 mvp; }; // comment\nfloat4 main() { return float4(1.0); }",
+        ),
+        (
+            "glsl",
+            "uniform sampler2D u_tex;\nvec4 shade(vec2 uv) { return vec4(1.0); }",
+        ),
+        (
+            "wgsl",
+            "@fragment fn fs_main() -> vec4f {\n    let v: f32 = 1.0;\n    return vec4f(v);\n}",
+        ),
+        (
+            "rust",
+            "pub fn add(a: usize, b: usize) -> usize {\n    // sum\n    return a + b;\n}",
+        ),
+        (
+            "json",
+            "{ \"title\": \"unbound\", \"count\": 42, \"enabled\": true }\n{ \"mode\": \"dark\" }",
+        ),
+        (
+            "python",
+            "def greet(name: str) -> str:\n    # greeting\n    return \"hello\"",
+        ),
     ];
 
     with_text_ctx(|ctx| {
@@ -338,8 +358,12 @@ fn markdown_text_block_fenced_rust_and_hlsl_emit_highlighted_spans() {
     let desc = MarkdownTextBlockDesc::new(Rect::new(0.0, 0.0, 640.0, 480.0));
     let layout = desc.layout(&state);
 
-    let (glyphs, _decs) = with_text_ctx(|ctx| shape_markdown_code_blocks(&desc, &state, &layout, ctx));
-    assert!(!glyphs.is_empty(), "fenced code blocks must produce colored glyphs");
+    let (glyphs, _decs) =
+        with_text_ctx(|ctx| shape_markdown_code_blocks(&desc, &state, &layout, ctx));
+    assert!(
+        !glyphs.is_empty(),
+        "fenced code blocks must produce colored glyphs"
+    );
 
     let distinct_colors: HashSet<SpanColor> = glyphs.iter().map(|g| g.color).collect();
     assert!(

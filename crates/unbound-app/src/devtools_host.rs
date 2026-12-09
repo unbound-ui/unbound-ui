@@ -677,10 +677,9 @@ impl<A: Application> AppRuntime<A> {
             }
             unbound_widgets::DevToolsAction::ClearConsole => {
                 crate::console_capture::ConsoleLogStore::global().clear();
-                self.inspector.devtools_mut().apply_action(
-                    unbound_widgets::DevToolsAction::ClearConsole,
-                    viewport,
-                );
+                self.inspector
+                    .devtools_mut()
+                    .apply_action(unbound_widgets::DevToolsAction::ClearConsole, viewport);
             }
             unbound_widgets::DevToolsAction::CopyConsoleSelection => {
                 let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
@@ -1841,7 +1840,13 @@ impl<A: Application> AppRuntime<A> {
             }
             match key {
                 AppKey::Backspace => {
-                    if self.inspector.devtools_mut().console_search_query.pop().is_some() {
+                    if self
+                        .inspector
+                        .devtools_mut()
+                        .console_search_query
+                        .pop()
+                        .is_some()
+                    {
                         return Some(self.mark_devtools_paint());
                     }
                     return Some(DirtyFlags::NONE);
@@ -1883,10 +1888,12 @@ impl<A: Application> AppRuntime<A> {
             && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'l'))
         {
             let viewport = self.full_viewport;
-            return Some(self.handle_devtools_action(
-                unbound_widgets::DevToolsAction::ClearConsole,
-                viewport,
-            ));
+            return Some(
+                self.handle_devtools_action(
+                    unbound_widgets::DevToolsAction::ClearConsole,
+                    viewport,
+                ),
+            );
         }
 
         // 4. Ctrl+C / Cmd+C：优先复制 DevTools 面板内非空文本选区，否则若面板聚焦则复制当前选中树节点摘要。
@@ -2131,7 +2138,8 @@ impl<A: Application> AppRuntime<A> {
             self.inspector.devtools_mut().console_last_seen_seq = console_store.latest_seq();
             snapshot.console_entries = console_store.snapshot_entries();
         }
-        snapshot.console_stats = console_store.stats(self.inspector.devtools().console_last_seen_seq);
+        snapshot.console_stats =
+            console_store.stats(self.inspector.devtools().console_last_seen_seq);
 
         self.inspector
             .devtools_mut()

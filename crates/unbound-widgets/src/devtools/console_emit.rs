@@ -60,7 +60,11 @@ pub(super) fn console_sub_toolbar_height(panel_width: f32) -> f32 {
 
 /// 计算单条日志在给定视口宽度与折行配置下的逻辑行数。
 #[must_use]
-fn entry_visual_line_count(entry: &DevToolsConsoleEntry, max_chars_per_line: usize, wrap: bool) -> usize {
+fn entry_visual_line_count(
+    entry: &DevToolsConsoleEntry,
+    max_chars_per_line: usize,
+    wrap: bool,
+) -> usize {
     if !wrap || max_chars_per_line == 0 {
         return 1;
     }
@@ -79,7 +83,11 @@ pub fn compute_console_content_height(
     state: &DevToolsState,
     viewport_width: f32,
 ) -> f32 {
-    let prefix_w = if state.console_show_timestamps { 132.0 } else { 54.0 };
+    let prefix_w = if state.console_show_timestamps {
+        132.0
+    } else {
+        54.0
+    };
     let text_w = (viewport_width - CONSOLE_HPAD * 2.0 - prefix_w).max(60.0);
     let max_chars = ((text_w / CONSOLE_CHAR_ADVANCE_EST).floor() as usize).max(16);
     let query_lower = state.console_search_query_lower();
@@ -133,8 +141,17 @@ pub(super) fn emit_console_sub_toolbar(
 
     let strings = DevToolsStrings::for_locale(state.locale);
     let two_rows = bar_rect.size.y >= CONSOLE_SUB_TOOLBAR_COMPACT_HEIGHT - 4.0;
-    let row1_h = if two_rows { bar_rect.size.y * 0.5 } else { bar_rect.size.y };
-    let row1_rect = Rect::new(bar_rect.origin.x, bar_rect.origin.y, bar_rect.size.x, row1_h);
+    let row1_h = if two_rows {
+        bar_rect.size.y * 0.5
+    } else {
+        bar_rect.size.y
+    };
+    let row1_rect = Rect::new(
+        bar_rect.origin.x,
+        bar_rect.origin.y,
+        bar_rect.size.x,
+        row1_h,
+    );
     let row2_rect = if two_rows {
         Rect::new(
             bar_rect.origin.x,
@@ -219,7 +236,8 @@ pub(super) fn emit_console_sub_toolbar(
             z_text,
         );
         out.sub_hits.push(
-            HitRegion::new(chip_key, DEBUG_LAYER, u32::from(z_text + 2), rect).with_cursor(CursorKind::Pointer),
+            HitRegion::new(chip_key, DEBUG_LAYER, u32::from(z_text + 2), rect)
+                .with_cursor(CursorKind::Pointer),
         );
         cur_x += chip_w + gap;
     }
@@ -275,7 +293,11 @@ pub(super) fn emit_console_sub_toolbar(
 
     // 4. 第二行（或宽屏中段）：来源过滤胶囊 + 搜索框。
     let (mut sx, sy, s_limit) = if two_rows {
-        (row2_rect.origin.x + pad_x, row2_y, row2_rect.max().x - pad_x)
+        (
+            row2_rect.origin.x + pad_x,
+            row2_y,
+            row2_rect.max().x - pad_x,
+        )
     } else {
         (cur_x + 4.0, row1_y, rx)
     };
@@ -313,8 +335,10 @@ pub(super) fn emit_console_sub_toolbar(
             fg,
             z_text,
         );
-        out.sub_hits
-            .push(HitRegion::new(key, DEBUG_LAYER, u32::from(z_text + 2), rect).with_cursor(CursorKind::Pointer));
+        out.sub_hits.push(
+            HitRegion::new(key, DEBUG_LAYER, u32::from(z_text + 2), rect)
+                .with_cursor(CursorKind::Pointer),
+        );
         sx += w + gap;
     }
 
@@ -362,7 +386,8 @@ pub(super) fn emit_console_sub_toolbar(
             z_text,
         );
         out.sub_hits.push(
-            HitRegion::new(search_key, DEBUG_LAYER, u32::from(z_text + 2), search_rect).with_cursor(CursorKind::Text),
+            HitRegion::new(search_key, DEBUG_LAYER, u32::from(z_text + 2), search_rect)
+                .with_cursor(CursorKind::Text),
         );
 
         if has_query {
@@ -385,8 +410,13 @@ pub(super) fn emit_console_sub_toolbar(
                 z_text,
             );
             out.sub_hits.push(
-                HitRegion::new(clear_search_key, DEBUG_LAYER, u32::from(z_text + 3), clear_rect)
-                    .with_cursor(CursorKind::Pointer),
+                HitRegion::new(
+                    clear_search_key,
+                    DEBUG_LAYER,
+                    u32::from(z_text + 3),
+                    clear_rect,
+                )
+                .with_cursor(CursorKind::Pointer),
             );
         }
     }
@@ -445,7 +475,11 @@ pub(super) fn emit_console_workspace(
         return 0.0;
     }
 
-    let prefix_w = if state.console_show_timestamps { 132.0 } else { 54.0 };
+    let prefix_w = if state.console_show_timestamps {
+        132.0
+    } else {
+        54.0
+    };
     let text_w = (viewport_rect.size.x - CONSOLE_HPAD * 2.0 - prefix_w).max(60.0);
     let max_chars = ((text_w / CONSOLE_CHAR_ADVANCE_EST).floor() as usize).max(16);
 
@@ -466,11 +500,10 @@ pub(super) fn emit_console_workspace(
         let end_idx = (first_idx + visible_count).min(filtered.len());
 
         for (filtered_idx, entry) in filtered.iter().enumerate().take(end_idx).skip(first_idx) {
-            let row_y = viewport_rect.origin.y + CONSOLE_VPAD
-                + filtered_idx as f32 * CONSOLE_ROW_HEIGHT
-                - scroll_y;
-            if row_y + CONSOLE_ROW_HEIGHT < viewport_rect.origin.y
-                || row_y > viewport_rect.max().y
+            let row_y =
+                viewport_rect.origin.y + CONSOLE_VPAD + filtered_idx as f32 * CONSOLE_ROW_HEIGHT
+                    - scroll_y;
+            if row_y + CONSOLE_ROW_HEIGHT < viewport_rect.origin.y || row_y > viewport_rect.max().y
             {
                 continue;
             }
@@ -480,8 +513,8 @@ pub(super) fn emit_console_workspace(
                 viewport_rect.size.x,
                 CONSOLE_ROW_HEIGHT,
             );
-            let is_selected = selected_range
-                .is_some_and(|(lo, hi)| entry.seq >= lo && entry.seq <= hi);
+            let is_selected =
+                selected_range.is_some_and(|(lo, hi)| entry.seq >= lo && entry.seq <= hi);
             emit_console_row(
                 filtered_idx,
                 entry,
@@ -528,8 +561,7 @@ pub(super) fn emit_console_workspace(
             break;
         }
         let row_rect = Rect::new(viewport_rect.origin.x, cur_y, viewport_rect.size.x, h);
-        let is_selected =
-            selected_range.is_some_and(|(lo, hi)| entry.seq >= lo && entry.seq <= hi);
+        let is_selected = selected_range.is_some_and(|(lo, hi)| entry.seq >= lo && entry.seq <= hi);
         emit_console_row_wrapped(
             filtered_idx,
             entry,
@@ -804,8 +836,10 @@ fn emit_console_row_chrome(
         z_text,
     );
 
-    out.sub_hits
-        .push(HitRegion::new(row_key, DEBUG_LAYER, u32::from(z_text + 1), row_rect).with_cursor(CursorKind::Pointer));
+    out.sub_hits.push(
+        HitRegion::new(row_key, DEBUG_LAYER, u32::from(z_text + 1), row_rect)
+            .with_cursor(CursorKind::Pointer),
+    );
 }
 
 /// 按预解析 `AnsiSpan` 列表在单行内分段发射彩色字形与可选 ANSI 背景块。
@@ -861,7 +895,12 @@ fn emit_ansi_spans_single_line(
         let est_w = (seg.chars().count() as f32 * CONSOLE_CHAR_ADVANCE_EST).min(avail_w);
         if let Some(bg_color) = bg {
             out.primitives.push(surface_colored(
-                Rect::new(cur_x, line_rect.origin.y + 1.0, est_w, (line_rect.size.y - 2.0).max(1.0)),
+                Rect::new(
+                    cur_x,
+                    line_rect.origin.y + 1.0,
+                    est_w,
+                    (line_rect.size.y - 2.0).max(1.0),
+                ),
                 2.0,
                 bg_color,
                 z_span_bg,
@@ -995,8 +1034,10 @@ fn emit_small_icon_btn(
     out.primitives
         .push(outlined(rect, 3.0, fill, border, 1.0, 0.0, z_bg));
     push_fluent_icon(out, icon, rect, 13.0, fg, z_text);
-    out.sub_hits
-        .push(HitRegion::new(key, DEBUG_LAYER, u32::from(z_text + 2), rect).with_cursor(CursorKind::Pointer));
+    out.sub_hits.push(
+        HitRegion::new(key, DEBUG_LAYER, u32::from(z_text + 2), rect)
+            .with_cursor(CursorKind::Pointer),
+    );
 }
 
 /// 独立发射轻量 Console 抽屉（无 `Elements`/`Performance` 顶栏依赖，供 `unbound-ui` F12 底部抽屉复用）。
@@ -1036,19 +1077,38 @@ where
     out.primitives
         .push(surface(panel_rect, 0.0, Token::CODE_BG, z_bg));
     out.primitives.push(surface(
-        Rect::new(panel_rect.origin.x, panel_rect.origin.y, panel_rect.size.x, 1.0),
+        Rect::new(
+            panel_rect.origin.x,
+            panel_rect.origin.y,
+            panel_rect.size.x,
+            1.0,
+        ),
         0.0,
         Token::DIVIDER,
         z_bg + 1,
     ));
-    out.sub_hits
-        .push(HitRegion::new(devtools_panel_key(), DEBUG_LAYER, u32::from(z_bg), panel_rect));
+    out.sub_hits.push(HitRegion::new(
+        devtools_panel_key(),
+        DEBUG_LAYER,
+        u32::from(z_bg),
+        panel_rect,
+    ));
 
     let header_h = 26.0_f32.min(panel_rect.size.y);
-    let header_rect = Rect::new(panel_rect.origin.x, panel_rect.origin.y, panel_rect.size.x, header_h);
-    let sub_h = console_sub_toolbar_height(panel_rect.size.x)
-        .min((panel_rect.size.y - header_h).max(0.0));
-    let sub_rect = Rect::new(panel_rect.origin.x, header_rect.max().y, panel_rect.size.x, sub_h);
+    let header_rect = Rect::new(
+        panel_rect.origin.x,
+        panel_rect.origin.y,
+        panel_rect.size.x,
+        header_h,
+    );
+    let sub_h =
+        console_sub_toolbar_height(panel_rect.size.x).min((panel_rect.size.y - header_h).max(0.0));
+    let sub_rect = Rect::new(
+        panel_rect.origin.x,
+        header_rect.max().y,
+        panel_rect.size.x,
+        sub_h,
+    );
     let detail_rect = Rect::new(
         panel_rect.origin.x,
         sub_rect.max().y,
@@ -1099,7 +1159,13 @@ where
         z_chrome_text,
     );
     out.sub_hits.push(
-        HitRegion::new(close_key, DEBUG_LAYER, u32::from(z_chrome_text + 3), close_rect).with_cursor(CursorKind::Pointer),
+        HitRegion::new(
+            close_key,
+            DEBUG_LAYER,
+            u32::from(z_chrome_text + 3),
+            close_rect,
+        )
+        .with_cursor(CursorKind::Pointer),
     );
 
     emit_console_sub_toolbar(

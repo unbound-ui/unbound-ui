@@ -13,11 +13,11 @@ use serde_json::{Value, json};
 
 use crate::control_plane::ipc::{IpcStream, cleanup_stale_ipc_endpoint, connect_ipc};
 use crate::control_plane::{
-    ClipboardOutcome, ClipboardRequest, ControlStatus, CursorSnapshot, DevToolsNavigateRequest,
-    ConsoleQueryResponse, DevToolsNavigateResponse, DevToolsPanelTarget, DndInjectSpec, DndIntegrityLevelSpec,
-    DndInterruptSpec, DndPayloadSpec, HoverOutcome, HoverRequest, InspectJson, InstanceManifest,
-    KeyOutcome, KeyRequest, NodeSnapshot, PerfCaptureFrameResponse, PerfDiffAction,
-    PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartResponse,
+    ClipboardOutcome, ClipboardRequest, ConsoleQueryResponse, ControlStatus, CursorSnapshot,
+    DevToolsNavigateRequest, DevToolsNavigateResponse, DevToolsPanelTarget, DndInjectSpec,
+    DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, HoverOutcome, HoverRequest,
+    InspectJson, InstanceManifest, KeyOutcome, KeyRequest, NodeSnapshot, PerfCaptureFrameResponse,
+    PerfDiffAction, PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartResponse,
     PerfRecordStopResponse, PerfSnapshotResponse, PerformanceSubViewTarget, ResizeOutcome,
     ResizeRequest, TreeSnapshot, WindowSummary, decode_base64, list_active_manifests,
     remove_manifest, resolve_instances_dir, select_manifest_with_path,
@@ -2101,8 +2101,8 @@ fn execute_console_subcommand(
     if opts.json {
         println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
     } else {
-        let resp: ConsoleQueryResponse = serde_json::from_value(val)
-            .map_err(|e| format!("invalid console response: {e}"))?;
+        let resp: ConsoleQueryResponse =
+            serde_json::from_value(val).map_err(|e| format!("invalid console response: {e}"))?;
         for entry in &resp.entries {
             println!(
                 "#{} [{}][{}] {}",

@@ -97,7 +97,8 @@ impl SyntaxHighlightCache {
 
         let needed = max_line + 1;
         if self.line_states.len() < needed {
-            self.line_states.resize(needed, LineHighlightState::default());
+            self.line_states
+                .resize(needed, LineHighlightState::default());
         }
 
         let mut i = self.valid_up_to;
@@ -140,10 +141,7 @@ impl SyntaxHighlightCache {
     #[must_use]
     pub fn line_state(&self, line_idx: usize) -> LineHighlightState {
         if line_idx <= self.valid_up_to {
-            self.line_states
-                .get(line_idx)
-                .copied()
-                .unwrap_or_default()
+            self.line_states.get(line_idx).copied().unwrap_or_default()
         } else {
             LineHighlightState::default()
         }
@@ -162,12 +160,18 @@ mod tests {
             assert!(!lang.display_name().is_empty());
         }
         assert_eq!(SyntaxLanguage::from_tag("rs"), SyntaxLanguage::Rust);
-        assert_eq!(SyntaxLanguage::from_tag("rust,ignore"), SyntaxLanguage::Rust);
+        assert_eq!(
+            SyntaxLanguage::from_tag("rust,ignore"),
+            SyntaxLanguage::Rust
+        );
         assert_eq!(SyntaxLanguage::from_tag("c++"), SyntaxLanguage::Cpp);
         assert_eq!(SyntaxLanguage::from_tag("tsx"), SyntaxLanguage::TypeScript);
         assert_eq!(SyntaxLanguage::from_tag("ps1"), SyntaxLanguage::PowerShell);
         assert_eq!(SyntaxLanguage::from_tag("spvasm"), SyntaxLanguage::SpirvAsm);
-        assert_eq!(SyntaxLanguage::from_extension(".wgsl"), SyntaxLanguage::Wgsl);
+        assert_eq!(
+            SyntaxLanguage::from_extension(".wgsl"),
+            SyntaxLanguage::Wgsl
+        );
         assert_eq!(
             SyntaxLanguage::from_extension("CMakeLists.txt"),
             SyntaxLanguage::CMake

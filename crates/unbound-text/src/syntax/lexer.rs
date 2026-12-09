@@ -628,7 +628,9 @@ fn classify_identifier(
         if wb[0].is_ascii_uppercase() && wb[1..].iter().any(u8::is_ascii_lowercase) {
             return SyntaxToken::Type;
         }
-        if wb.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
+        if wb
+            .iter()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
             && wb.iter().any(u8::is_ascii_uppercase)
         {
             return SyntaxToken::Constant;
@@ -797,7 +799,11 @@ fn scan_triple_quote_close(bytes: &[u8], mut i: usize, state: &mut LineHighlight
     len
 }
 
-fn scan_delim_string_multiline(bytes: &[u8], mut i: usize, state: &mut LineHighlightState) -> usize {
+fn scan_delim_string_multiline(
+    bytes: &[u8],
+    mut i: usize,
+    state: &mut LineHighlightState,
+) -> usize {
     let q = state.delim;
     let escape_aware = (state.flags & FLAG_ESCAPE_AWARE) != 0;
     let len = bytes.len();
@@ -958,7 +964,9 @@ fn lex_markup_line(
             if is_ident_start(b) {
                 let start = i;
                 i += 1;
-                while i < len && (is_ident_continue(bytes[i]) || bytes[i] == b'-' || bytes[i] == b':') {
+                while i < len
+                    && (is_ident_continue(bytes[i]) || bytes[i] == b'-' || bytes[i] == b':')
+                {
                     i += 1;
                 }
                 emit(out, start, i, SyntaxToken::Attribute);
@@ -1079,7 +1087,9 @@ fn lex_css_line(
             emit(out, start, i, SyntaxToken::Number);
             continue;
         }
-        if is_ident_start(b) || (b == b'-' && i + 1 < len && (is_ident_start(bytes[i + 1]) || bytes[i + 1] == b'-')) {
+        if is_ident_start(b)
+            || (b == b'-' && i + 1 < len && (is_ident_start(bytes[i + 1]) || bytes[i + 1] == b'-'))
+        {
             let start = i;
             i += 1;
             while i < len && (is_ident_continue(bytes[i]) || bytes[i] == b'-') {

@@ -279,7 +279,11 @@ pub fn ansi_spans_to_text_spans(
     }
 
     if cursor < plain_len {
-        out.push(TextSpan::new(cursor..plain_len, base_style.clone(), default_fg));
+        out.push(TextSpan::new(
+            cursor..plain_len,
+            base_style.clone(),
+            default_fg,
+        ));
     }
 
     out
@@ -318,11 +322,7 @@ fn push_plain_segment(
 /// 从 `esc_idx`（指向 `0x1B`）消费一条转义序列并返回下一个待处理字节索引。
 ///
 /// 当 `state` 为 `Some` 且遇到合法 SGR（`CSI ... m`）时同步更新样式状态。
-fn consume_escape_sequence(
-    bytes: &[u8],
-    esc_idx: usize,
-    state: Option<&mut AnsiStyle>,
-) -> usize {
+fn consume_escape_sequence(bytes: &[u8], esc_idx: usize, state: Option<&mut AnsiStyle>) -> usize {
     let next = esc_idx + 1;
     if next >= bytes.len() {
         return bytes.len();
@@ -405,7 +405,9 @@ fn apply_sgr_params(param_bytes: &[u8], style: &mut AnsiStyle) {
     for &b in param_bytes {
         match b {
             b'0'..=b'9' => {
-                cur_val = cur_val.saturating_mul(10).saturating_add(u16::from(b - b'0'));
+                cur_val = cur_val
+                    .saturating_mul(10)
+                    .saturating_add(u16::from(b - b'0'));
                 has_digit = true;
             }
             b';' | b':' => {
@@ -548,15 +550,24 @@ mod tests {
         assert_eq!(line.spans.len(), 3);
 
         assert_eq!(&line.plain[line.spans[0].range.clone()], "ERR");
-        assert_eq!(line.spans[0].style.fg, Some(SpanColor::Token(Token::ANSI_RED)));
+        assert_eq!(
+            line.spans[0].style.fg,
+            Some(SpanColor::Token(Token::ANSI_RED))
+        );
         assert!(line.spans[0].style.is_bold());
 
         assert_eq!(&line.plain[line.spans[1].range.clone()], "hot");
         assert_eq!(line.spans[1].style.fg, Some(ansi_256_to_span_color(196)));
 
         assert_eq!(&line.plain[line.spans[2].range.clone()], "rgb");
-        assert_eq!(line.spans[2].style.fg, Some(SpanColor::Rgba([10, 20, 30, 255])));
-        assert_eq!(line.spans[2].style.bg, Some(SpanColor::Rgba([40, 50, 60, 255])));
+        assert_eq!(
+            line.spans[2].style.fg,
+            Some(SpanColor::Rgba([10, 20, 30, 255]))
+        );
+        assert_eq!(
+            line.spans[2].style.bg,
+            Some(SpanColor::Rgba([40, 50, 60, 255]))
+        );
         assert!(line.spans[2].style.is_dim());
         assert!(line.spans[2].style.is_italic());
         assert!(line.spans[2].style.is_underline());
@@ -565,7 +576,8 @@ mod tests {
 
     #[test]
     fn iso_colon_truecolor_and_osc_csi_stripping() {
-        let raw = "\x1b]8;;https://example.com\x07\x1b[38:2::255:128:64mLINK\x1b[2K\x1b[0m\x1b]8;;\x1b\\";
+        let raw =
+            "\x1b]8;;https://example.com\x07\x1b[38:2::255:128:64mLINK\x1b[2K\x1b[0m\x1b]8;;\x1b\\";
         let line = parse_ansi_single_line(raw);
         assert_eq!(line.plain, "LINK");
         assert_eq!(line.spans.len(), 1);
@@ -620,7 +632,10 @@ mod tests {
 
     #[test]
     fn ansi_256_palette_matches_xterm_formula() {
-        assert_eq!(ansi_256_to_span_color(0), SpanColor::Token(Token::ANSI_BLACK));
+        assert_eq!(
+            ansi_256_to_span_color(0),
+            SpanColor::Token(Token::ANSI_BLACK)
+        );
         assert_eq!(
             ansi_256_to_span_color(15),
             SpanColor::Token(Token::ANSI_BRIGHT_WHITE)

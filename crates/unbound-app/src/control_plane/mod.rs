@@ -46,16 +46,16 @@ pub use ipc::{
 pub use protocol::{
     ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
     ConsoleEntryJson, ConsoleQueryRequest, ConsoleQueryResponse, ControlStatus, CursorSnapshot,
-    DesktopScreenshotResult, DevToolsNavigateRequest,
-    DevToolsNavigateResponse, DevToolsPanelTarget, DndInjectOutcome, DndInjectSpec,
-    DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, GestureOutcome, GestureRequest,
-    HoverOutcome, HoverRequest, InspectDiagnostic, InspectJson, KeyOutcome, KeyRequest,
-    NodeQuerySpec, NodeSnapshot, PerfCaptureFrameResponse, PerfDiffAction, PerfDiffRequest,
-    PerfDiffResponse, PerfMemoryResponse, PerfRecordStartRequest, PerfRecordStartResponse,
-    PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfBucket, PerfTlsfSummary,
-    PerformanceSubViewTarget, ReproBundle, ReproStep, ResizeOutcome, ResizeRequest,
-    ScreenshotResult, ScreenshotScope, SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE,
-    TreeSnapshot, WaitConditionSpec, WindowSummary, WindowTarget, decode_base64, encode_base64,
+    DesktopScreenshotResult, DevToolsNavigateRequest, DevToolsNavigateResponse,
+    DevToolsPanelTarget, DndInjectOutcome, DndInjectSpec, DndIntegrityLevelSpec, DndInterruptSpec,
+    DndPayloadSpec, GestureOutcome, GestureRequest, HoverOutcome, HoverRequest, InspectDiagnostic,
+    InspectJson, KeyOutcome, KeyRequest, NodeQuerySpec, NodeSnapshot, PerfCaptureFrameResponse,
+    PerfDiffAction, PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartRequest,
+    PerfRecordStartResponse, PerfRecordStopResponse, PerfSnapshotResponse, PerfTlsfBucket,
+    PerfTlsfSummary, PerformanceSubViewTarget, ReproBundle, ReproStep, ResizeOutcome,
+    ResizeRequest, ScreenshotResult, ScreenshotScope, SemanticActionSpec,
+    TEST_INJECTORS_DISABLED_CODE, TreeSnapshot, WaitConditionSpec, WindowSummary, WindowTarget,
+    decode_base64, encode_base64,
 };
 pub use server::{DesktopScreenshotCallback, is_origin_allowed};
 use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server, spawn_ipc_gateway_server};

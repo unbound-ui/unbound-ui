@@ -4911,8 +4911,7 @@ impl<A: Application> Drop for MultiWindowCoordinator<A> {
 impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
     fn attach_waker(&mut self, waker: Arc<dyn Fn() + Send + Sync>) {
         self.waker = Some(Arc::clone(&waker));
-        crate::console_capture::ConsoleLogStore::global()
-            .register_waker(Arc::downgrade(&waker));
+        crate::console_capture::ConsoleLogStore::global().register_waker(Arc::downgrade(&waker));
         for slot in self.registry.iter_mut() {
             slot.context
                 .runtime

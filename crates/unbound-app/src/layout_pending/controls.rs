@@ -195,8 +195,7 @@ impl<A: Application> AppRuntime<A> {
                 None
             };
             if let Some(target_y) = pin_target {
-                let scroll_state =
-                    store_mut.use_state::<unbound_widgets::ScrollState>(scroll_key);
+                let scroll_state = store_mut.use_state::<unbound_widgets::ScrollState>(scroll_key);
                 scroll_state.set_offset_unclamped(Vec2::new(0.0, target_y as f32));
             }
         }
