@@ -995,7 +995,7 @@ mod tests {
     #[test]
     fn expander_header_hover_keeps_zero_size_delta_lights_border_and_enables_ancestor_hover() {
         let mut engine = TextEngine::new();
-        let mut cache = GlyphCache::new(256, 256);
+        let mut cache = GlyphCache::new();
         let mut text_ctx = TextCtx {
             engine: &mut engine,
             cache: &mut cache,
@@ -1034,17 +1034,17 @@ mod tests {
         assert!(hit.receive_ancestor_hover);
 
         // 物理宽高变化严格为 0×0px。
-        assert_eq!(idle.primitives[0].bounds, hovered.primitives[0].bounds);
-        assert_eq!(idle.primitives[0].bounds, pressed.primitives[0].bounds);
+        assert_eq!(idle.primitives[0].size, hovered.primitives[0].size);
+        assert_eq!(idle.primitives[0].size, pressed.primitives[0].size);
 
         // 描边点亮契约：Idle = CARD_BORDER，Hovered/Pressed = CARD_BORDER_HOVER。
-        assert_eq!(idle.primitives[0].border_token, u32::from(Token::CARD_BORDER.raw()));
+        assert_eq!(idle.primitives[0].border_token_or_tex, u32::from(Token::CARD_BORDER.raw()));
         assert_eq!(
-            hovered.primitives[0].border_token,
+            hovered.primitives[0].border_token_or_tex,
             u32::from(Token::CARD_BORDER_HOVER.raw())
         );
         assert_eq!(
-            pressed.primitives[0].border_token,
+            pressed.primitives[0].border_token_or_tex,
             u32::from(Token::CARD_BORDER_HOVER.raw())
         );
         assert_eq!(idle.primitives[1].z_and_opacity & 0xFFFF, 0);
@@ -1076,7 +1076,7 @@ mod tests {
             },
             &mut text_ctx,
         );
-        assert_eq!(expanded_idle.primitives[0].bounds, expanded_hover.primitives[0].bounds);
+        assert_eq!(expanded_idle.primitives[0].size, expanded_hover.primitives[0].size);
         assert_eq!(expanded_idle.primitives.len(), expanded_hover.primitives.len());
     }
 }

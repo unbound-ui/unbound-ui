@@ -709,27 +709,27 @@ mod tests {
         assert!(hit.receive_ancestor_hover);
 
         // 悬停物理尺寸变化严格为 0×0px。
-        assert_eq!(idle.primitives[0].bounds, hovered.primitives[0].bounds);
-        assert_eq!(idle.primitives[0].bounds, pressed.primitives[0].bounds);
+        assert_eq!(idle.primitives[0].size, hovered.primitives[0].size);
+        assert_eq!(idle.primitives[0].size, pressed.primitives[0].size);
 
         // 描边 Token：Idle = CARD_BORDER，Hovered/Pressed = CARD_BORDER_HOVER。
-        assert_eq!(idle.primitives[0].border_token, u32::from(Token::CARD_BORDER.raw()));
+        assert_eq!(idle.primitives[0].border_token_or_tex, u32::from(Token::CARD_BORDER.raw()));
         assert_eq!(
-            hovered.primitives[0].border_token,
+            hovered.primitives[0].border_token_or_tex,
             u32::from(Token::CARD_BORDER_HOVER.raw())
         );
         assert_eq!(
-            pressed.primitives[0].border_token,
+            pressed.primitives[0].border_token_or_tex,
             u32::from(Token::CARD_BORDER_HOVER.raw())
         );
 
         // 顶边 1px 高光与底边 1px 阴影仅在 Hovered 态点亮（opacity = 1.0）。
         assert_eq!(
-            hovered.primitives[1].fill_token,
+            hovered.primitives[1].fill_token_or_uv,
             u32::from(Token::CARD_BORDER_HOVER_TOP.raw())
         );
         assert_eq!(
-            hovered.primitives[2].fill_token,
+            hovered.primitives[2].fill_token_or_uv,
             u32::from(Token::CARD_BORDER_HOVER_BOTTOM.raw())
         );
         assert_eq!(idle.primitives[1].z_and_opacity & 0xFFFF, 0);
@@ -761,9 +761,9 @@ mod tests {
             &[],
         );
         assert!(hovered.hit.is_none());
-        assert_eq!(hovered.primitives[0].fill_token, u32::from(Token::CARD_BG.raw()));
+        assert_eq!(hovered.primitives[0].fill_token_or_uv, u32::from(Token::CARD_BG.raw()));
         assert_eq!(
-            hovered.primitives[0].border_token,
+            hovered.primitives[0].border_token_or_tex,
             u32::from(Token::CARD_BORDER.raw())
         );
         assert_eq!(hovered.primitives[1].z_and_opacity & 0xFFFF, 0);
