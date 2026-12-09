@@ -192,7 +192,7 @@ pub use unbound_widgets::{
     Placement, PopconfirmDesc, PopupPlacement, ProceduralGridDesc, ProgressDesc, ProgressState,
     QueryBuilderDesc, QueryCombinator, QueryRule, ReorderableListState, SchemaFieldKind,
     SchemaFieldSpec, SchemaFormDesc, SchemaFormEvent, SchemaFormRowLayout, SchemaFormState,
-    SchemaLabelColumnConfig, SchemaValue, ScrollBarDesc, ScrollBarOutput, ScrollBarStyle,
+    SchemaInheritanceLabels, SchemaLabelColumnConfig, SchemaValue, ScrollBarDesc, ScrollBarOutput, ScrollBarStyle,
     ScrollBarVisibility, ScrollbarAxis, SegmentedDesc, SegmentedKey, SegmentedState,
     SegmentedTokens, SelectDesc, SelectState, SeriesKind, Severity, ShellIconDesc, ShortcutBarDesc,
     ShortcutEntry, ShortcutManagerDesc, ShortcutManagerState, SliderDesc, SliderOrientation,

@@ -1021,7 +1021,8 @@ pub use schema_form::{
     DEFAULT_LABEL_MAX_RATIO, DEFAULT_LABEL_MAX_WIDTH, DEFAULT_LABEL_MIN_WIDTH,
     DEFAULT_TRAILING_ACTION_WIDTH, FieldInheritanceState, LABEL_CONTROL_GAP, LABEL_FONT_SIZE,
     SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc, SchemaFormEvent, SchemaFormRowLayout,
-    SchemaFormState, SchemaLabelColumnConfig, SchemaValue, TRAILING_ACTION_GAP, emit_schema_form,
+    SchemaFormState, SchemaInheritanceLabels, SchemaLabelColumnConfig, SchemaValue,
+    TRAILING_ACTION_GAP, emit_schema_form,
     estimate_label_text_width, schema_form_trailing_action_node,
 };
 pub use shortcut_bar::{

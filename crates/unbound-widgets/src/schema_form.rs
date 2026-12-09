@@ -249,16 +249,60 @@ impl SchemaFieldSpec {
         self
     }
 
-    /// 返回包含继承状态后缀的完整展示标签文本。
+    /// 返回包含默认继承状态后缀的完整展示标签文本。
     #[must_use]
     pub fn full_label_text(&self) -> String {
-        match &self.inheritance {
-            FieldInheritanceState::DefaultValue => self.label.clone(),
+        self.full_label_text_with(&SchemaInheritanceLabels::default())
+    }
+
+    /// 按自定义本地化文案返回包含继承状态后缀的完整展示标签文本。
+    #[must_use]
+    pub fn full_label_text_with(&self, labels: &SchemaInheritanceLabels) -> String {
+        labels.format_label(&self.label, &self.inheritance)
+    }
+}
+
+/// 字段继承状态后缀的本地化文案配置。
+///
+/// 默认采用英文 `[override]` 与 `[inherited:<parent>]`，调用方可通过
+/// [`SchemaFormDesc::with_inheritance_labels`] 覆写为中文或其他语言。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemaInheritanceLabels {
+    /// 覆写态后缀文案（不含方括号，默认 `"override"`，渲染为 `[override]`）。
+    pub overridden: String,
+    /// 继承态前缀文案（不含方括号与冒号，默认 `"inherited"`，渲染为 `[inherited:<parent>]`）。
+    pub inherited_prefix: String,
+}
+
+impl Default for SchemaInheritanceLabels {
+    fn default() -> Self {
+        Self {
+            overridden: "override".to_owned(),
+            inherited_prefix: "inherited".to_owned(),
+        }
+    }
+}
+
+impl SchemaInheritanceLabels {
+    /// 构造自定义继承状态后缀文案。
+    #[must_use]
+    pub fn new(overridden: impl Into<String>, inherited_prefix: impl Into<String>) -> Self {
+        Self {
+            overridden: overridden.into(),
+            inherited_prefix: inherited_prefix.into(),
+        }
+    }
+
+    /// 使用当前本地化配置格式化带继承状态后缀的完整字段标签。
+    #[must_use]
+    pub fn format_label(&self, label: &str, inheritance: &FieldInheritanceState) -> String {
+        match inheritance {
+            FieldInheritanceState::DefaultValue => label.to_owned(),
             FieldInheritanceState::InheritedFrom(parent) => {
-                format!("{} [inherited:{}]", self.label, parent)
+                format!("{label} [{}:{parent}]", self.inherited_prefix)
             }
             FieldInheritanceState::Overridden => {
-                format!("{} [override]", self.label)
+                format!("{label} [{}]", self.overridden)
             }
         }
     }
@@ -436,6 +480,8 @@ pub struct SchemaFormDesc {
     pub label_column: SchemaLabelColumnConfig,
     /// 行尾动作按钮预留宽度（逻辑像素，默认 `76.0`）。
     pub trailing_action_width: f32,
+    /// 字段继承状态后缀的本地化文案配置（默认英文 `[override]` / `[inherited:<parent>]`）。
+    pub inheritance_labels: SchemaInheritanceLabels,
 }
 
 impl SchemaFormDesc {
@@ -449,6 +495,7 @@ impl SchemaFormDesc {
             z: 10,
             label_column: SchemaLabelColumnConfig::default(),
             trailing_action_width: DEFAULT_TRAILING_ACTION_WIDTH,
+            inheritance_labels: SchemaInheritanceLabels::default(),
         }
     }
 
@@ -494,6 +541,19 @@ impl SchemaFormDesc {
         self
     }
 
+    /// 显式覆写字段继承状态后缀的本地化文案。
+    #[must_use]
+    pub fn with_inheritance_labels(mut self, labels: SchemaInheritanceLabels) -> Self {
+        self.inheritance_labels = labels;
+        self
+    }
+
+    /// 按当前表单的本地化配置格式化指定字段的完整标签文本。
+    #[must_use]
+    pub fn format_field_label(&self, field: &SchemaFieldSpec) -> String {
+        field.full_label_text_with(&self.inheritance_labels)
+    }
+
     /// 根据表单总宽度与当前字段标签集合计算最终标签列宽。
     ///
     /// 默认在 `[min_width, min(form_width * max_ratio, max_width)]` 区间内按字段最大显示宽度
@@ -516,7 +576,7 @@ impl SchemaFormDesc {
         }
 
         let max_text_w = self.fields.iter().fold(0.0_f32, |acc, field| {
-            let full = field.full_label_text();
+            let full = self.format_field_label(field);
             acc.max(estimate_label_text_width(&full, LABEL_FONT_SIZE))
         });
         let desired = LABEL_LEFT_INSET + max_text_w + LABEL_RIGHT_PADDING;
@@ -545,7 +605,7 @@ impl SchemaFormDesc {
             let label_w = (label_col_w - LABEL_LEFT_INSET).max(24.0);
             let label_rect = Rect::new(label_x, row_rect.origin.y, label_w, FIELD_HEIGHT);
 
-            let full_label = field.full_label_text();
+            let full_label = self.format_field_label(field);
             let elided = elide_text_with_measure(
                 &full_label,
                 label_rect.size.x,
@@ -813,5 +873,49 @@ mod tests {
 
         state.reset_field(&fields[0]);
         assert!(!state.is_modified(&fields[0]));
+    }
+
+    #[test]
+    fn schema_form_supports_localized_inheritance_labels() {
+        let fields = vec![
+            SchemaFieldSpec::new(
+                "fps_cap",
+                "帧率上限",
+                "性能",
+                SchemaFieldKind::Text {
+                    placeholder: "",
+                    required: false,
+                },
+                SchemaValue::Text("120".into()),
+            )
+            .with_inheritance(FieldInheritanceState::Overridden),
+            SchemaFieldSpec::new(
+                "backend",
+                "抓取后端",
+                "抓取",
+                SchemaFieldKind::Text {
+                    placeholder: "",
+                    required: false,
+                },
+                SchemaValue::Text("Vulkan".into()),
+            )
+            .with_inheritance(FieldInheritanceState::InheritedFrom("全局默认".into())),
+        ];
+
+        // 默认英文后缀保持兼容
+        let default_desc = SchemaFormDesc::new(Rect::new(0.0, 0.0, 800.0, 160.0), fields.clone());
+        let default_rows = default_desc.layout_rows();
+        assert_eq!(default_rows[0].display_label, "帧率上限 [override]");
+        assert_eq!(
+            default_rows[1].display_label,
+            "抓取后端 [inherited:全局默认]"
+        );
+
+        // 自定义中文后缀生效
+        let zh_desc = SchemaFormDesc::new(Rect::new(0.0, 0.0, 800.0, 160.0), fields)
+            .with_inheritance_labels(SchemaInheritanceLabels::new("已覆写", "继承自"));
+        let zh_rows = zh_desc.layout_rows();
+        assert_eq!(zh_rows[0].display_label, "帧率上限 [已覆写]");
+        assert_eq!(zh_rows[1].display_label, "抓取后端 [继承自:全局默认]");
     }
 }
