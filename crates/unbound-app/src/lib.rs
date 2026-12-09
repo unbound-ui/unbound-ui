@@ -162,6 +162,8 @@ pub use backdrop::{
 pub use bc7_assets::{Bc7GpuOp, CompressedAssetState, DEFAULT_BC7_VRAM_BUDGET_BYTES};
 pub use canvas_camera::CanvasCamera2D;
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
+#[cfg(feature = "control-plane")]
+pub use control_plane::GatewayExtensionCallback;
 pub use control_plane_types::{
     CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
 };
