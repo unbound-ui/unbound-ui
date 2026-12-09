@@ -1812,12 +1812,7 @@ impl<A: UnboundApp> RunnerHost<A> {
                     }
                     quads
                 };
-            emit_console_panel_standalone(
-                panel_rect,
-                &snapshot,
-                console_devtools,
-                &mut shape_text,
-            )
+            emit_console_panel_standalone(panel_rect, &snapshot, console_devtools, &mut shape_text)
         };
 
         *console_drawer_content_height = panel_out.detail_content_height;
