@@ -916,7 +916,8 @@ mod control_plane_vram_tests {
             stop_bg.store(true, Ordering::Relaxed);
         });
 
-        while !stop.load(Ordering::Relaxed) {
+        let cp_deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !stop.load(Ordering::Relaxed) && std::time::Instant::now() < cp_deadline {
             let (rt, renderer_opt) = harness.runtime_and_renderer_mut();
             let mut hooks = OffscreenVramHooks {
                 renderer: renderer_opt,
@@ -925,6 +926,10 @@ mod control_plane_vram_tests {
             handle.drain_with_hooks(rt, 1, None, Some(&mut hooks), None);
             std::thread::sleep(Duration::from_millis(5));
         }
+        assert!(
+            stop.load(Ordering::Relaxed),
+            "ControlPlane VRAM client timed out before signalling stop"
+        );
 
         client.join().expect("join ControlPlane VRAM test client");
         assert!(harness.runtime().inspector().is_open());
