@@ -10,13 +10,14 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
+use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{CursorKind, HitRegion, KeyName};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined};
+use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
 use crate::IconDrawCommand;
@@ -331,15 +332,23 @@ pub fn emit_settings_card(
 
     // Community Toolkit 的 SettingsCard 禁用态只衰减文字，卡片面与描边仍是
     // CardBackgroundFillColorDefault / CardStrokeColorDefault，不能换成通用禁用底板。
+    // 悬停/按下态采用语义描边 Token：深色由 `#1D1D1D` 点亮为 `#303030`（顶边 `#353535`），
+    // 浅色底边由 `#E5E5E5` 加深至 `#CCCCCC`，物理宽高变化严格为 `0×0px`。
     let (bg_token, border_token) = if desc.is_click_enabled && !disabled {
         match control.phase {
             PointerPhase::Idle => (Token::CARD_BG, Token::CARD_BORDER),
-            PointerPhase::Hovered => (Token::HOVER, Token::CARD_BORDER),
-            PointerPhase::Pressed => (Token::PRESSED, Token::CARD_BORDER),
+            PointerPhase::Hovered => (Token::HOVER, Token::CARD_BORDER_HOVER),
+            PointerPhase::Pressed => (Token::PRESSED, Token::CARD_BORDER_HOVER),
         }
     } else {
         (Token::CARD_BG, Token::CARD_BORDER)
     };
+    let hover_edge_opacity =
+        if desc.is_click_enabled && !disabled && control.phase == PointerPhase::Hovered {
+            1.0
+        } else {
+            0.0
+        };
 
     let mut primitives = Vec::with_capacity(
         16 + header_glyphs.len() + description_glyphs.len() + action_glyphs.len(),
@@ -348,7 +357,7 @@ pub fn emit_settings_card(
         Vec::with_capacity(header_glyphs.len() + description_glyphs.len() + action_glyphs.len() + 8);
     let mut icons = Vec::with_capacity(2);
 
-    // 1. 卡片背景与 1px Win11 边框
+    // 1. 卡片背景与 1px Win11 边框（物理尺寸 0×0px 零扩缩）
     primitives.push(outlined(
         rect,
         desc.corner_radius,
@@ -358,6 +367,31 @@ pub fn emit_settings_card(
         0.0,
         z,
     ));
+    // 1b. 悬停态 1px 顶边高光（深色 #353535）与底边抬升阴影（浅色 #CCCCCC）；
+    // 始终发射以保持 24 态 `stable_shape` 图元数严格恒定。
+    let edge_inset = desc.corner_radius.min(rect.width() * 0.5);
+    let edge_w = (rect.width() - edge_inset * 2.0).max(0.0);
+    let mut top_highlight = surface(
+        Rect::new(rect.origin.x + edge_inset, rect.origin.y, edge_w, 1.0),
+        0.0,
+        Token::CARD_BORDER_HOVER_TOP,
+        z + 1,
+    );
+    top_highlight.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, hover_edge_opacity);
+    primitives.push(top_highlight);
+    let mut bottom_accent = surface(
+        Rect::new(
+            rect.origin.x + edge_inset,
+            rect.max().y - 1.0,
+            edge_w,
+            1.0,
+        ),
+        0.0,
+        Token::CARD_BORDER_HOVER_BOTTOM,
+        z + 1,
+    );
+    bottom_accent.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, hover_edge_opacity);
+    primitives.push(bottom_accent);
 
     // 2. 左侧图标槽（仅在配置图标时绘制真实矢量图标，避免无图标卡片出现多余占位）
     let icon_ink = if disabled {
@@ -452,7 +486,9 @@ pub fn emit_settings_card(
     ));
 
     let hit = (!disabled && desc.is_click_enabled).then(|| {
-        HitRegion::new(node, CONTROL_LAYER, u32::from(z + 1), rect).with_cursor(CursorKind::Pointer)
+        HitRegion::new(node, CONTROL_LAYER, u32::from(z + 1), rect)
+            .with_cursor(CursorKind::Pointer)
+            .with_ancestor_hover(true)
     });
 
     let role = if desc.is_click_enabled {
@@ -609,5 +645,128 @@ impl UiWidget for SettingsCardDesc {
         let mut placed = self.clone();
         placed.rect = rect;
         shape_and_emit_settings_card(node, &placed, control, text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all_24_control_states() -> Vec<ControlState> {
+        let mut states = Vec::with_capacity(24);
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        states.push(ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        });
+                    }
+                }
+            }
+        }
+        states
+    }
+
+    #[test]
+    fn clickable_card_enables_ancestor_hover_and_zero_size_border_highlight() {
+        let rect = Rect::new(16.0, 24.0, 480.0, SETTINGS_CARD_MIN_HEIGHT);
+        let desc = SettingsCardDesc::new(rect, "Display").click_enabled(true);
+
+        let idle = emit_settings_card(1, &desc, ControlState::default(), &[], &[], &[]);
+        let hovered = emit_settings_card(
+            1,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &[],
+            &[],
+            &[],
+        );
+        let pressed = emit_settings_card(
+            1,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &[],
+            &[],
+            &[],
+        );
+
+        // 可点击卡片命中区自动开启祖先悬停冒泡。
+        let hit = hovered.hit.expect("clickable card must emit hit region");
+        assert!(hit.receive_ancestor_hover);
+
+        // 悬停物理尺寸变化严格为 0×0px。
+        assert_eq!(idle.primitives[0].size, hovered.primitives[0].size);
+        assert_eq!(idle.primitives[0].size, pressed.primitives[0].size);
+
+        // 描边 Token：Idle = CARD_BORDER，Hovered/Pressed = CARD_BORDER_HOVER。
+        assert_eq!(idle.primitives[0].border_token_or_tex, u32::from(Token::CARD_BORDER.raw()));
+        assert_eq!(
+            hovered.primitives[0].border_token_or_tex,
+            u32::from(Token::CARD_BORDER_HOVER.raw())
+        );
+        assert_eq!(
+            pressed.primitives[0].border_token_or_tex,
+            u32::from(Token::CARD_BORDER_HOVER.raw())
+        );
+
+        // 顶边 1px 高光与底边 1px 阴影仅在 Hovered 态点亮（opacity = 1.0）。
+        assert_eq!(
+            hovered.primitives[1].fill_token_or_uv,
+            u32::from(Token::CARD_BORDER_HOVER_TOP.raw())
+        );
+        assert_eq!(
+            hovered.primitives[2].fill_token_or_uv,
+            u32::from(Token::CARD_BORDER_HOVER_BOTTOM.raw())
+        );
+        assert_eq!(idle.primitives[1].z_and_opacity & 0xFFFF, 0);
+        assert_eq!(hovered.primitives[1].z_and_opacity & 0xFFFF, 0xFFFF);
+        assert_eq!(hovered.primitives[2].z_and_opacity & 0xFFFF, 0xFFFF);
+        assert_eq!(pressed.primitives[1].z_and_opacity & 0xFFFF, 0);
+
+        // 24 态 stable_shape 图元数严格恒定。
+        let expected_len = idle.primitives.len();
+        for st in all_24_control_states() {
+            let out = emit_settings_card(1, &desc, st, &[], &[], &[]);
+            assert_eq!(out.primitives.len(), expected_len);
+        }
+    }
+
+    #[test]
+    fn static_host_card_never_bubbles_or_highlights() {
+        let rect = Rect::new(0.0, 0.0, 480.0, SETTINGS_CARD_MIN_HEIGHT);
+        let desc = SettingsCardDesc::new(rect, "Static host").click_enabled(false);
+        let hovered = emit_settings_card(
+            2,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &[],
+            &[],
+            &[],
+        );
+        assert!(hovered.hit.is_none());
+        assert_eq!(hovered.primitives[0].fill_token_or_uv, u32::from(Token::CARD_BG.raw()));
+        assert_eq!(
+            hovered.primitives[0].border_token_or_tex,
+            u32::from(Token::CARD_BORDER.raw())
+        );
+        assert_eq!(hovered.primitives[1].z_and_opacity & 0xFFFF, 0);
+        assert_eq!(hovered.primitives[2].z_and_opacity & 0xFFFF, 0);
     }
 }

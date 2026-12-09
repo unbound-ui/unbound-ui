@@ -339,7 +339,13 @@ impl<A: Application> AppRuntime<A> {
     /// 注册可交互容器的纯命中区域。
     #[inline(never)]
     pub(super) fn emit_interactive_hit(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::InteractiveHit { z, cursor } = &entry.spec else {
+        let WidgetSpec::InteractiveHit {
+            z,
+            cursor,
+            receive_ancestor_hover,
+            block_ancestor_hover,
+        } = &entry.spec
+        else {
             return;
         };
         let rect = ctx.rect;
@@ -352,12 +358,17 @@ impl<A: Application> AppRuntime<A> {
             caret_blink_visible: true,
         };
         if rect.width() > 0.0 && rect.height() > 0.0 {
-            let hit = Some(if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-                unbound_input::HitRegion::new(entry.key, 2, u32::from(*z), rect)
-                    .with_cursor(*cursor)
-            } else {
-                unbound_input::HitRegion::ui(entry.key, u32::from(*z), rect).with_cursor(*cursor)
-            });
+            let hit = Some(
+                if i32::from(entry.z_base) >= PORTAL_Z_BASE {
+                    unbound_input::HitRegion::new(entry.key, 2, u32::from(*z), rect)
+                        .with_cursor(*cursor)
+                } else {
+                    unbound_input::HitRegion::ui(entry.key, u32::from(*z), rect)
+                        .with_cursor(*cursor)
+                }
+                .with_ancestor_hover(*receive_ancestor_hover)
+                .with_block_ancestor_hover(*block_ancestor_hover),
+            );
             push_resolved_widget_output(
                 &mut self.collector,
                 entry.key,
@@ -427,7 +438,8 @@ impl<A: Application> AppRuntime<A> {
                 .with_shape(unbound_input::Shape::Rounded {
                     radii: [*radius; 4],
                 })
-                .with_cursor(CursorKind::Default),
+                .with_cursor(CursorKind::Default)
+                .with_block_ancestor_hover(true),
             );
             if matches!(self.ctx.theme, ThemeKind::HighContrast)
                 || matches!(preset, unbound_theme::AcrylicPreset::Solid)

@@ -1461,8 +1461,10 @@ pub struct AppContext {
     pub focused: Option<u64>,
     /// 是否应绘制焦点环。
     pub focus_visible: bool,
-    /// 指针下方的节点。
+    /// 指针下方的最顶层直接命中节点。
     pub hovered: Option<u64>,
+    /// 因声明式祖先悬停冒泡而同步进入悬停态的同层祖先节点列表（不含顶层 `hovered` 自身）。
+    pub hovered_ancestors: Vec<u64>,
     /// 当前按下的节点。
     pub pressed: Option<u64>,
     /// 请求的光标样式。
@@ -1573,6 +1575,7 @@ impl core::fmt::Debug for AppContext {
             .field("focused", &self.focused)
             .field("focus_visible", &self.focus_visible)
             .field("hovered", &self.hovered)
+            .field("hovered_ancestors", &self.hovered_ancestors)
             .field("pressed", &self.pressed)
             .field("cursor", &self.cursor)
             .field("pointer", &self.pointer)
@@ -1655,6 +1658,7 @@ impl AppContext {
             focused: None,
             focus_visible: false,
             hovered: None,
+            hovered_ancestors: Vec::new(),
             pressed: None,
             cursor: CursorKind::Pointer,
             pointer: Vec2::ZERO,
@@ -1793,6 +1797,12 @@ impl AppContext {
     }
 
     /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
+    /// 判断 `key` 当前是否处于悬停态（直接命中或通过同层祖先悬停冒泡点亮）。
+    #[must_use]
+    pub fn is_hovered(&self, key: u64) -> bool {
+        self.hovered == Some(key) || self.hovered_ancestors.contains(&key)
+    }
+
     #[must_use]
     pub fn is_scrollbar_hovered(&self, key: u64) -> bool {
         let areas = self.scroll_areas.borrow();
@@ -3878,8 +3888,12 @@ pub struct ViewContext {
     pub theme_transition: unbound_theme::ThemeTransitionConfig,
     /// 当前进行中的前景主题过渡剩余时长（秒），供自绘后景叠化继承。
     pub theme_transition_remaining_secs: f32,
-    /// 指针下方的节点。
+    /// 指针下方的最顶层直接命中节点。
     pub hovered: Option<u64>,
+    /// 因声明式祖先悬停冒泡而同步进入悬停态的同层祖先节点槽位（有效前缀长度为 `hovered_ancestors_len`）。
+    pub hovered_ancestors: [u64; 8],
+    /// `hovered_ancestors` 中的有效条目数。
+    pub hovered_ancestors_len: u8,
     /// 当前按下的节点。
     pub pressed: Option<u64>,
     /// 当前聚焦的节点。
@@ -3934,6 +3948,19 @@ impl ViewContext {
         self.active_title_bar_height
     }
 
+    /// 返回因声明式祖先悬停冒泡而同步进入悬停态的同层祖先节点切片。
+    #[must_use]
+    pub fn hovered_ancestors(&self) -> &[u64] {
+        let len = usize::from(self.hovered_ancestors_len).min(self.hovered_ancestors.len());
+        &self.hovered_ancestors[..len]
+    }
+
+    /// 判断 `key` 当前是否处于悬停态（直接命中或通过同层祖先悬停冒泡点亮）。
+    #[must_use]
+    pub fn is_hovered(&self, key: u64) -> bool {
+        self.hovered == Some(key) || self.hovered_ancestors().contains(&key)
+    }
+
     /// 基于悬停 / 按下 / 聚焦解析出的键控控件状态。
     #[must_use]
     pub fn control_state(&self, key: u64, disabled: bool, selected: bool) -> ControlState {
@@ -3941,7 +3968,7 @@ impl ViewContext {
             unbound_widgets::PointerPhase::Idle
         } else if self.pressed == Some(key) {
             unbound_widgets::PointerPhase::Pressed
-        } else if self.hovered == Some(key) {
+        } else if self.is_hovered(key) {
             unbound_widgets::PointerPhase::Hovered
         } else {
             unbound_widgets::PointerPhase::Idle
@@ -4837,7 +4864,12 @@ pub enum WidgetSpec {
     /// 严格像素级正方形程序化棋盘格表面。
     Checkerboard(unbound_widgets::CheckerboardDesc),
     /// 可交互容器的纯命中区域注册（不发射绘制图元，直接绑定容器逻辑键）。
-    InteractiveHit { z: u16, cursor: CursorKind },
+    InteractiveHit {
+        z: u16,
+        cursor: CursorKind,
+        receive_ancestor_hover: bool,
+        block_ancestor_hover: bool,
+    },
     /// 轻量级 2D 批量绘制列表（单个 Taffy 节点承载任意数量 2D 原语，零子节点开销）。
     CanvasDrawList {
         commands: Vec<Draw2dCommand>,
@@ -6306,6 +6338,9 @@ impl<'a> ViewBuilder<'a> {
             && !pointer_through
             && i32::from(next_z_base) >= PORTAL_Z_BASE
             && fill_color == unbound_abi::FillColor::Token(unbound_theme::Token::SCRIM.raw());
+        let receive_ancestor_hover = desc.has(NodeFlags::RECEIVE_ANCESTOR_HOVER);
+        let is_portal_barrier =
+            desc.has(NodeFlags::PORTAL_ROOT) || i32::from(next_z_base) >= PORTAL_Z_BASE;
         let emits_interactive_hit =
             (is_interactive || declared_cursor.is_some()) && effective_key != 0;
         if emits_interactive_hit {
@@ -6319,6 +6354,8 @@ impl<'a> ViewBuilder<'a> {
                 spec: WidgetSpec::InteractiveHit {
                     z: hit_z,
                     cursor: declared_cursor.unwrap_or(CursorKind::Pointer),
+                    receive_ancestor_hover,
+                    block_ancestor_hover: is_portal_barrier,
                 },
                 z_base: next_z_base,
             });
@@ -6344,6 +6381,8 @@ impl<'a> ViewBuilder<'a> {
                 spec: WidgetSpec::InteractiveHit {
                     z: hit_z,
                     cursor: CursorKind::Default,
+                    receive_ancestor_hover: false,
+                    block_ancestor_hover: is_portal_barrier,
                 },
                 z_base: next_z_base,
             });
@@ -8873,6 +8912,8 @@ impl<'a> ViewBuilder<'a> {
                 spec: WidgetSpec::InteractiveHit {
                     z: self.z_base.saturating_add(depth_z),
                     cursor: CursorKind::Default,
+                    receive_ancestor_hover: false,
+                    block_ancestor_hover: false,
                 },
                 z_base: self.z_base,
             });
@@ -15089,6 +15130,7 @@ impl<A: Application> AppRuntime<A> {
                 unbound_widgets::compute_auto_scroll_velocity(pos - session.anchor, session.axes);
             session.direction = dir;
             self.ctx.hovered = None;
+            self.ctx.hovered_ancestors.clear();
             self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(session.axes, dir);
             self.mark(DirtyFlags::PAINT);
             return DirtyFlags::PAINT;
@@ -15442,6 +15484,7 @@ impl<A: Application> AppRuntime<A> {
                         direction: unbound_widgets::AutoScrollDirection::Center,
                     });
                     self.ctx.hovered = None;
+                    self.ctx.hovered_ancestors.clear();
                     self.ctx.pressed = None;
                     self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(
                         axes,
@@ -15546,6 +15589,7 @@ impl<A: Application> AppRuntime<A> {
                 );
                 session.direction = dir;
                 self.ctx.hovered = None;
+                self.ctx.hovered_ancestors.clear();
                 self.ctx.cursor = auto_scroll_cursor::auto_scroll_cursor_kind(session.axes, dir);
                 self.mark(DirtyFlags::PAINT);
                 return DirtyFlags::PAINT;
@@ -17167,6 +17211,11 @@ impl<A: Application> AppRuntime<A> {
                 .collect();
             self.active_select_popups.clear();
             self.dismissed_select_popups.clear();
+            let mut hovered_ancestors = [0u64; 8];
+            let router_ancestors = self.router.hovered_ancestors();
+            let hovered_ancestors_len = router_ancestors.len().min(hovered_ancestors.len());
+            hovered_ancestors[..hovered_ancestors_len]
+                .copy_from_slice(&router_ancestors[..hovered_ancestors_len]);
             let view_ctx = ViewContext {
                 viewport: self.ctx.viewport,
                 theme: self.ctx.theme,
@@ -17174,6 +17223,8 @@ impl<A: Application> AppRuntime<A> {
                 theme_transition: self.ctx.theme_transition,
                 theme_transition_remaining_secs: self.ctx.theme_transition_remaining_secs,
                 hovered: self.router.hover(),
+                hovered_ancestors,
+                hovered_ancestors_len: hovered_ancestors_len as u8,
                 pressed: self.router.pointer().pressed(),
                 focused: self.ctx.focused,
                 focus_visible: self.ctx.focus_visible,
@@ -21425,6 +21476,7 @@ impl<A: Application> AppRuntime<A> {
     fn sync_router_context(&mut self) {
         if let Some(session) = self.auto_scroll {
             self.ctx.hovered = None;
+            self.ctx.hovered_ancestors.clear();
             self.ctx.pressed = None;
             self.ctx.cursor =
                 auto_scroll_cursor::auto_scroll_cursor_kind(session.axes, session.direction);
@@ -21435,6 +21487,7 @@ impl<A: Application> AppRuntime<A> {
             if dock.is_docked() {
                 if self.inspector.devtools().resizing {
                     self.ctx.hovered = None;
+                    self.ctx.hovered_ancestors.clear();
                     self.ctx.pressed = None;
                     self.ctx.cursor = match dock {
                         unbound_widgets::DevToolsDockSide::Right
@@ -21446,6 +21499,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 if self.inspector.splitter_drag_origin().is_some() {
                     self.ctx.hovered = None;
+                    self.ctx.hovered_ancestors.clear();
                     self.ctx.pressed = None;
                     self.ctx.cursor = if dock.is_horizontal_split() {
                         CursorKind::ResizeEastWest
@@ -21461,6 +21515,7 @@ impl<A: Application> AppRuntime<A> {
                     .is_some_and(|sel| sel.dragging)
                 {
                     self.ctx.hovered = None;
+                    self.ctx.hovered_ancestors.clear();
                     self.ctx.cursor = CursorKind::Text;
                     return;
                 }
@@ -21470,6 +21525,7 @@ impl<A: Application> AppRuntime<A> {
                 let in_panel = hit_devtools.is_some() || layout.panel_rect.contains_point(pos);
                 if in_panel {
                     self.ctx.hovered = None;
+                    self.ctx.hovered_ancestors.clear();
                     self.ctx.pressed = self.router.pointer().pressed();
                     self.ctx.cursor =
                         hit_devtools.map_or(CursorKind::Default, |(_, cursor)| cursor);
@@ -21478,6 +21534,7 @@ impl<A: Application> AppRuntime<A> {
             }
             if self.inspector.devtools().pick_mode {
                 self.ctx.hovered = None;
+                self.ctx.hovered_ancestors.clear();
                 self.ctx.pressed = None;
                 self.ctx.cursor = CursorKind::Crosshair;
                 return;
@@ -21487,6 +21544,14 @@ impl<A: Application> AppRuntime<A> {
             .router
             .hover()
             .filter(|&k| !unbound_widgets::is_devtools_key(k));
+        self.ctx.hovered_ancestors.clear();
+        self.ctx.hovered_ancestors.extend(
+            self.router
+                .hovered_ancestors()
+                .iter()
+                .copied()
+                .filter(|&k| !unbound_widgets::is_devtools_key(k)),
+        );
         self.ctx.pressed = self.router.pointer().pressed();
         self.ctx.cursor = self
             .app_cursor_override

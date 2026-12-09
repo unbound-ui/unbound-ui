@@ -262,7 +262,7 @@ impl<A: Application> AppRuntime<A> {
             unbound_widgets::PointerPhase::Idle
         } else if forced.active || self.ctx.pressed == Some(key) {
             unbound_widgets::PointerPhase::Pressed
-        } else if forced.hover || self.ctx.hovered == Some(key) {
+        } else if forced.hover || self.ctx.is_hovered(key) {
             unbound_widgets::PointerPhase::Hovered
         } else {
             unbound_widgets::PointerPhase::Idle
@@ -440,6 +440,7 @@ impl<A: Application> AppRuntime<A> {
                 self.inspector.devtools_mut().context_menu.hovered_index = next_hover;
             }
             self.ctx.hovered = None;
+            self.ctx.hovered_ancestors.clear();
             self.ctx.cursor = if next_hover.is_some() {
                 CursorKind::Pointer
             } else {
@@ -462,6 +463,7 @@ impl<A: Application> AppRuntime<A> {
                     viewport,
                 );
                 self.ctx.hovered = None;
+                self.ctx.hovered_ancestors.clear();
                 self.ctx.cursor = CursorKind::Move;
                 return Some(self.mark_devtools_paint());
             }
@@ -474,6 +476,7 @@ impl<A: Application> AppRuntime<A> {
             if in_panel {
                 let pick_cleared = self.inspector.clear_pick();
                 self.ctx.hovered = None;
+                self.ctx.hovered_ancestors.clear();
                 self.ctx.cursor = hit_devtools.map_or(CursorKind::Default, |(_, cursor)| cursor);
 
                 let next_tree_hover = hit_devtools.and_then(|(key, _)| {
@@ -526,6 +529,7 @@ impl<A: Application> AppRuntime<A> {
                 self.inspector
                     .update_for_page_pick(&self.world, self.router.regions(), host_pos);
             self.ctx.hovered = None;
+            self.ctx.hovered_ancestors.clear();
             self.ctx.cursor = CursorKind::Crosshair;
             return Some(if pick_changed || any_hover_cleared {
                 self.mark_devtools_paint()

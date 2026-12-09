@@ -470,15 +470,22 @@ pub fn shape_and_emit_settings_expander(
     let z = desc.z;
     let header_r = desc.header_rect();
 
-    // 禁用态只衰减文字；社区 Toolkit 的头部和展开容器仍使用卡片面与卡片描边。
+    // 禁用态只衰减文字；头部卡片悬停/按下态采用语义描边 Token：
+    // 深色由 Rest `#1D1D1D`（CARD_BORDER）点亮为 Hover `#303030`（CARD_BORDER_HOVER）+ 顶高光 `#353535`，
+    // 浅色底边由 `#E5E5E5` 加深至 `#CCCCCC`，物理尺寸变化严格为 `0×0px`（#1048 实测）。
     let (header_bg, header_border) = if disabled {
-        (Token::CARD_BG, Token::CONTROL_STROKE_SUBTLE)
+        (Token::CARD_BG, Token::CARD_BORDER)
     } else {
         match control.phase {
-            PointerPhase::Idle => (Token::CARD_BG, Token::CONTROL_STROKE_SUBTLE),
-            PointerPhase::Hovered => (Token::HOVER, Token::CONTROL_STROKE_SUBTLE),
-            PointerPhase::Pressed => (Token::PRESSED, Token::CONTROL_STROKE_SUBTLE),
+            PointerPhase::Idle => (Token::CARD_BG, Token::CARD_BORDER),
+            PointerPhase::Hovered => (Token::HOVER, Token::CARD_BORDER_HOVER),
+            PointerPhase::Pressed => (Token::PRESSED, Token::CARD_BORDER_HOVER),
         }
+    };
+    let hover_edge_opacity = if !disabled && control.phase == PointerPhase::Hovered {
+        1.0
+    } else {
+        0.0
     };
 
     let mut primitives = Vec::with_capacity(24 + desc.items.len() * 12);
@@ -488,7 +495,7 @@ pub fn shape_and_emit_settings_expander(
     let progress = desc.effective_progress();
     let is_open = progress > 0.001 && !desc.items.is_empty();
     let r = desc.corner_radius;
-    // 1. 头部卡片背景与 1px 边框：展开态将底圆角归零 `[r, r, 0, 0]`，与展开区无缝衔接。
+    // 1. 头部卡片背景与 1px 边框（物理尺寸 0×0px 零扩缩）：展开态将底圆角归零 `[r, r, 0, 0]`，与展开区无缝衔接。
     let header_radii = if is_open { [r, r, 0.0, 0.0] } else { [r; 4] };
     primitives.push(instance(
         header_r,
@@ -501,6 +508,37 @@ pub fn shape_and_emit_settings_expander(
         SubElement::Background,
         z,
     ));
+    // 1b. 悬停态 1px 顶边高光（深色 #353535）与底边抬升阴影（浅色 #CCCCCC）；
+    // 始终发射以保持 24 态 `stable_shape` 图元数严格恒定。
+    let top_inset = r.min(header_r.width() * 0.5);
+    let top_w = (header_r.width() - top_inset * 2.0).max(0.0);
+    let mut top_highlight = surface(
+        Rect::new(header_r.origin.x + top_inset, header_r.origin.y, top_w, 1.0),
+        0.0,
+        Token::CARD_BORDER_HOVER_TOP,
+        z + 1,
+    );
+    top_highlight.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, hover_edge_opacity);
+    primitives.push(top_highlight);
+    let bottom_inset = if is_open {
+        1.0f32.min(header_r.width() * 0.5)
+    } else {
+        top_inset
+    };
+    let bottom_w = (header_r.width() - bottom_inset * 2.0).max(0.0);
+    let mut bottom_accent = surface(
+        Rect::new(
+            header_r.origin.x + bottom_inset,
+            header_r.max().y - 1.0,
+            bottom_w,
+            1.0,
+        ),
+        0.0,
+        Token::CARD_BORDER_HOVER_BOTTOM,
+        z + 1,
+    );
+    bottom_accent.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, hover_edge_opacity);
+    primitives.push(bottom_accent);
 
     // 2. 头部左侧图标
     let icon_ink = if disabled {
@@ -832,6 +870,7 @@ pub fn shape_and_emit_settings_expander(
     let hit = (!disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(z + 1), header_r)
             .with_cursor(CursorKind::Pointer)
+            .with_ancestor_hover(true)
     });
 
     let mut a11y = A11yNode::new(Role::DisclosureTriangle, desc.header.clone(), header_r)
@@ -922,5 +961,122 @@ impl UiWidget for SettingsExpanderDesc {
         let mut placed = self.clone();
         placed.rect = rect;
         emit_settings_expander(node, &placed, state, control, text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unbound_text::{GlyphCache, TextEngine};
+
+    fn all_24_control_states() -> Vec<ControlState> {
+        let mut states = Vec::with_capacity(24);
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        states.push(ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        });
+                    }
+                }
+            }
+        }
+        states
+    }
+
+    #[test]
+    fn expander_header_hover_keeps_zero_size_delta_lights_border_and_enables_ancestor_hover() {
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let desc = SettingsExpanderDesc::new(
+            Rect::new(0.0, 0.0, 480.0, SETTINGS_CARD_MIN_HEIGHT),
+            "Accent color",
+        )
+        .with_items(vec![SettingsExpanderItem::new("Windows mode")]);
+
+        let idle = shape_and_emit_settings_expander(10, &desc, ControlState::default(), &mut text_ctx);
+        let hovered = shape_and_emit_settings_expander(
+            10,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &mut text_ctx,
+        );
+        let pressed = shape_and_emit_settings_expander(
+            10,
+            &desc,
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &mut text_ctx,
+        );
+
+        let hit = hovered.hit.expect("expander header must emit hit region");
+        assert!(hit.receive_ancestor_hover);
+
+        // 物理宽高变化严格为 0×0px。
+        assert_eq!(idle.primitives[0].size, hovered.primitives[0].size);
+        assert_eq!(idle.primitives[0].size, pressed.primitives[0].size);
+
+        // 描边点亮契约：Idle = CARD_BORDER，Hovered/Pressed = CARD_BORDER_HOVER。
+        assert_eq!(idle.primitives[0].border_token_or_tex, u32::from(Token::CARD_BORDER.raw()));
+        assert_eq!(
+            hovered.primitives[0].border_token_or_tex,
+            u32::from(Token::CARD_BORDER_HOVER.raw())
+        );
+        assert_eq!(
+            pressed.primitives[0].border_token_or_tex,
+            u32::from(Token::CARD_BORDER_HOVER.raw())
+        );
+        assert_eq!(idle.primitives[1].z_and_opacity & 0xFFFF, 0);
+        assert_eq!(hovered.primitives[1].z_and_opacity & 0xFFFF, 0xFFFF);
+        assert_eq!(hovered.primitives[2].z_and_opacity & 0xFFFF, 0xFFFF);
+        assert_eq!(pressed.primitives[1].z_and_opacity & 0xFFFF, 0);
+
+        // 24 态 stable_shape 图元数恒定。
+        let expected_len = idle.primitives.len();
+        for st in all_24_control_states() {
+            let out = shape_and_emit_settings_expander(10, &desc, st, &mut text_ctx);
+            assert_eq!(out.primitives.len(), expected_len);
+        }
+
+        // reduced_motion 契约：瞬切展开且头部悬停仍保持 0×0px。
+        let mut state = SettingsExpanderState::new(false);
+        state.set_reduced_motion(true);
+        state.toggle();
+        assert!(state.expanded);
+        assert_eq!(state.progress, 1.0);
+        let expanded_idle = emit_settings_expander(10, &desc, &state, ControlState::default(), &mut text_ctx);
+        let expanded_hover = emit_settings_expander(
+            10,
+            &desc,
+            &state,
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            &mut text_ctx,
+        );
+        assert_eq!(expanded_idle.primitives[0].size, expanded_hover.primitives[0].size);
+        assert_eq!(expanded_idle.primitives.len(), expanded_hover.primitives.len());
     }
 }

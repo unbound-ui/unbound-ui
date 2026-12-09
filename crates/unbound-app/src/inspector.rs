@@ -1551,7 +1551,7 @@ fn build_appearance_style_group(desc: &RawNodeDesc, theme_lut: &ThemeLut) -> Sty
 
 /// 构造 `Flags` 样式属性分组，列出所有置位的 `NodeFlags`。
 fn build_flags_style_group(desc: &RawNodeDesc) -> StylePropertyGroup {
-    const NAMED_FLAGS: [(NodeFlags, &str); 18] = [
+    const NAMED_FLAGS: [(NodeFlags, &str); 19] = [
         (NodeFlags::CLIP, "CLIP"),
         (NodeFlags::SCROLL_X, "SCROLL_X"),
         (NodeFlags::SCROLL_Y, "SCROLL_Y"),
@@ -1570,6 +1570,7 @@ fn build_flags_style_group(desc: &RawNodeDesc) -> StylePropertyGroup {
         (NodeFlags::FILL_RGBA, "FILL_RGBA"),
         (NodeFlags::BORDER_RGBA, "BORDER_RGBA"),
         (NodeFlags::OUTLINE_RGBA, "OUTLINE_RGBA"),
+        (NodeFlags::RECEIVE_ANCESTOR_HOVER, "RECEIVE_ANCESTOR_HOVER"),
     ];
 
     let active: Vec<&str> = NAMED_FLAGS

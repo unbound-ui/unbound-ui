@@ -426,6 +426,12 @@ impl Token {
     pub const EXPANDER_CONTENT_BG: Self = Self(121);
     /// 透明云母壳层叠加表面色（对齐 WinUI 3 `LayerOnMicaBaseAltFillColorDefault`，供壳层选中标签、外凹角与地址栏共享）。
     pub const CHROME_SURFACE: Self = Self(122);
+    /// 卡片悬停/按下态基础外描边（深色 `#1D1D1D` → `#303030` 点亮产生 1px 视觉微扩感，浅色保持 `#E5E5E5`）。
+    pub const CARD_BORDER_HOVER: Self = Self(123);
+    /// 卡片悬停态顶部 `1px` 高光描边（深色 `#353535`，浅色透明）。
+    pub const CARD_BORDER_HOVER_TOP: Self = Self(124);
+    /// 卡片悬停态底部 `1px` 抬升阴影描边（浅色 `#CCCCCC`，深色透明）。
+    pub const CARD_BORDER_HOVER_BOTTOM: Self = Self(125);
 
     // ---- ANSI 16 色主题自适应终端/语法色板（128..=143）------------------
 
@@ -617,6 +623,9 @@ impl Token {
             Self::INFO_SOFT => Some("INFO_SOFT"),
             Self::EXPANDER_CONTENT_BG => Some("EXPANDER_CONTENT_BG"),
             Self::CHROME_SURFACE => Some("CHROME_SURFACE"),
+            Self::CARD_BORDER_HOVER => Some("CARD_BORDER_HOVER"),
+            Self::CARD_BORDER_HOVER_TOP => Some("CARD_BORDER_HOVER_TOP"),
+            Self::CARD_BORDER_HOVER_BOTTOM => Some("CARD_BORDER_HOVER_BOTTOM"),
             Self::ANSI_BLACK => Some("ANSI_BLACK"),
             Self::ANSI_RED => Some("ANSI_RED"),
             Self::ANSI_GREEN => Some("ANSI_GREEN"),
@@ -645,7 +654,7 @@ impl Token {
 ///
 /// [`Token::NONE`] 不在此列表中：它是引擎保留槽位，而非语义颜色。
 ///
-pub const TOKENS: [Token; 138] = [
+pub const TOKENS: [Token; 141] = [
     Token::SURFACE,
     Token::SURFACE_RAISED,
     Token::SURFACE_SUNKEN,
@@ -768,6 +777,9 @@ pub const TOKENS: [Token; 138] = [
     Token::INFO_SOFT,
     Token::EXPANDER_CONTENT_BG,
     Token::CHROME_SURFACE,
+    Token::CARD_BORDER_HOVER,
+    Token::CARD_BORDER_HOVER_TOP,
+    Token::CARD_BORDER_HOVER_BOTTOM,
     Token::ANSI_BLACK,
     Token::ANSI_RED,
     Token::ANSI_GREEN,
@@ -1053,6 +1065,18 @@ impl ThemeSet {
                 ),
                 (Token::CHROME_SURFACE, Color::from_srgb8(255, 255, 255, 179)),
                 (
+                    Token::CARD_BORDER_HOVER,
+                    Color::from_srgb8(228, 230, 238, 255),
+                ),
+                (
+                    Token::CARD_BORDER_HOVER_TOP,
+                    Color::from_srgb8(228, 230, 238, 255),
+                ),
+                (
+                    Token::CARD_BORDER_HOVER_BOTTOM,
+                    Color::from_srgb8(196, 200, 212, 255),
+                ),
+                (
                     Token::CONTROL_DISABLED_BG,
                     Color::from_srgb8(241, 242, 246, 255),
                 ),
@@ -1309,6 +1333,15 @@ impl ThemeSet {
                     Token::CHROME_SURFACE,
                     Color::from_srgb8(255, 255, 255, crate::win11::veil(20)),
                 ),
+                (Token::CARD_BORDER_HOVER, Color::from_srgb8(58, 62, 74, 255)),
+                (
+                    Token::CARD_BORDER_HOVER_TOP,
+                    Color::from_srgb8(68, 72, 86, 255),
+                ),
+                (
+                    Token::CARD_BORDER_HOVER_BOTTOM,
+                    Color::from_srgb8(58, 62, 74, 255),
+                ),
                 (
                     Token::CONTROL_DISABLED_BG,
                     Color::from_srgb8(34, 36, 43, 255),
@@ -1552,6 +1585,9 @@ impl ThemeSet {
             (Token::INFO_SOFT, Color::from_srgb8(0, 48, 60, 255)),
             (Token::EXPANDER_CONTENT_BG, Color::BLACK),
             (Token::CHROME_SURFACE, Color::BLACK),
+            (Token::CARD_BORDER_HOVER, Color::WHITE),
+            (Token::CARD_BORDER_HOVER_TOP, Color::WHITE),
+            (Token::CARD_BORDER_HOVER_BOTTOM, Color::WHITE),
             (
                 Token::CONTROL_DISABLED_BG,
                 Color::from_srgb8(32, 32, 32, 255),
@@ -2182,9 +2218,18 @@ mod tests {
             Some("EXPANDER_CONTENT_BG")
         );
         assert_eq!(Token::CHROME_SURFACE.name(), Some("CHROME_SURFACE"));
+        assert_eq!(Token::CARD_BORDER_HOVER.name(), Some("CARD_BORDER_HOVER"));
+        assert_eq!(
+            Token::CARD_BORDER_HOVER_TOP.name(),
+            Some("CARD_BORDER_HOVER_TOP")
+        );
+        assert_eq!(
+            Token::CARD_BORDER_HOVER_BOTTOM.name(),
+            Some("CARD_BORDER_HOVER_BOTTOM")
+        );
 
         // 未分配的槽位 ID 必须返回 None。
-        assert_eq!(Token::new(123).name(), None);
+        assert_eq!(Token::new(126).name(), None);
         assert_eq!(Token::new(256).name(), None);
         assert_eq!(Token::new(u16::MAX).name(), None);
     }

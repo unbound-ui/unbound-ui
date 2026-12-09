@@ -14,6 +14,8 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+use smallvec::SmallVec;
+use unbound_abi::ZBand;
 use unbound_math::Vec2;
 
 use crate::cursor::{CursorKind, CursorSource, CursorStack};
@@ -27,6 +29,8 @@ pub struct Router {
     pointer: PointerState,
     cursors: CursorStack,
     hover: Option<u64>,
+    /// 因声明式祖先悬停冒泡而同步处于悬停态的同层祖先节点列表（不含顶层 `hover` 自身）。
+    hovered_ancestors: Vec<u64>,
     tool_cursor: CursorKind,
     /// 最近一次观测到的指针画布坐标。
     ///
@@ -60,6 +64,7 @@ impl Router {
             pointer: PointerState::new(config),
             cursors: CursorStack::new(),
             hover: None,
+            hovered_ancestors: Vec::new(),
             tool_cursor: CursorKind::Default,
             last_position: None,
             last_wheel: Vec2::ZERO,
@@ -85,10 +90,22 @@ impl Router {
         &self.regions
     }
 
-    /// 当前位于指针下方的节点（若有）。
+    /// 当前位于指针下方的最顶层直接命中节点（若有）。
     #[must_use]
     pub fn hover(&self) -> Option<u64> {
         self.hover
+    }
+
+    /// 当前因声明式祖先悬停冒泡而同步进入悬停态的祖先节点集合（按从顶层到底层排序）。
+    #[must_use]
+    pub fn hovered_ancestors(&self) -> &[u64] {
+        &self.hovered_ancestors
+    }
+
+    /// 判断 `node` 当前是否处于悬停态（直接命中或通过同层祖先悬停冒泡点亮）。
+    #[must_use]
+    pub fn is_hovered(&self, node: u64) -> bool {
+        self.hover == Some(node) || self.hovered_ancestors.contains(&node)
     }
 
     /// 基于当前帧解析出的待显示光标。
@@ -167,8 +184,8 @@ impl Router {
         now: f64,
     ) -> Option<PointerEvent> {
         self.last_position = Some(position);
-        let target = pick(&self.regions, position).map(|r| r.node);
-        self.hover = target;
+        self.resolve_hover_at(position);
+        let target = self.hover;
         let event = self.pointer.on_down(target, position, button, now);
         self.refresh_cursor();
         event
@@ -182,7 +199,7 @@ impl Router {
         self.last_position = Some(position);
         let mut event = self.pointer.on_move(position);
         if self.pointer.capture().is_none() {
-            self.hover = pick(&self.regions, position).map(|r| r.node);
+            self.resolve_hover_at(position);
             if let Some(PointerEvent::Move { target, .. }) = event.as_mut() {
                 if target.is_none() {
                     *target = self.hover;
@@ -213,8 +230,8 @@ impl Router {
         self.last_position = Some(position);
         let pressed = self.pointer.pressed();
         let mut events = self.pointer.on_up(position, button, now);
-        let released_on = pick(&self.regions, position).map(|r| r.node);
-        self.hover = released_on;
+        self.resolve_hover_at(position);
+        let released_on = self.hover;
         if pressed.is_some() {
             let clicked = events
                 .iter()
@@ -295,9 +312,51 @@ impl Router {
     pub fn refresh_at(&mut self, position: Vec2) {
         self.last_position = Some(position);
         if self.pointer.capture().is_none() {
-            self.hover = pick(&self.regions, position).map(|r| r.node);
+            self.resolve_hover_at(position);
         }
         self.refresh_cursor_at(position);
+    }
+
+    /// 在 `position` 处解析顶层直接命中节点与同层同 `ZBand` 声明式祖先悬停集合。
+    ///
+    /// 三重遮挡隔离不变量（详见 ADR-0086）：
+    /// 1. 跨 `layer` 绝不穿透：`PORTAL_LAYER` / `DEBUG_LAYER` 浮层命中时立即阻断下层 `UI_LAYER`；
+    /// 2. 同 `layer` 跨 `ZBand` 绝不穿透：`Popup` / `Modal` / `TopMost` / `WindowOverlay` 绝不穿透至 `Flow`；
+    /// 3. 显式 `block_ancestor_hover` 屏障立即截断，防止同层浮岛背板或遮罩穿透。
+    fn resolve_hover_at(&mut self, position: Vec2) {
+        self.hovered_ancestors.clear();
+        let mut stack: SmallVec<[&HitRegion; 8]> =
+            self.regions.iter().filter(|r| r.hit(position)).collect();
+        if stack.is_empty() {
+            self.hover = None;
+            return;
+        }
+        stack.sort_by_key(|r| core::cmp::Reverse((r.layer, r.z, r.node)));
+        let top = stack[0];
+        self.hover = Some(top.node);
+        if top.block_ancestor_hover {
+            return;
+        }
+        let top_layer = top.layer;
+        let top_band = ZBand::classify(u16::try_from(top.z).unwrap_or(u16::MAX));
+        for region in &stack[1..] {
+            if region.layer != top_layer {
+                break;
+            }
+            let region_band = ZBand::classify(u16::try_from(region.z).unwrap_or(u16::MAX));
+            if region_band != top_band {
+                break;
+            }
+            if region.receive_ancestor_hover
+                && region.node != top.node
+                && !self.hovered_ancestors.contains(&region.node)
+            {
+                self.hovered_ancestors.push(region.node);
+            }
+            if region.block_ancestor_hover {
+                break;
+            }
+        }
     }
 
     /// 根据当前拾取路径重新计算光标栈。
@@ -930,5 +989,111 @@ mod tests {
         let regions = r.regions().to_vec();
         r.set_regions(regions);
         assert_eq!(r.cursor(), CursorKind::ResizeEastWest);
+    }
+
+    #[test]
+    fn ancestor_hover_bubbles_to_opted_in_card_but_not_static_card() {
+        let mut r = router();
+        let clickable_card =
+            HitRegion::new(100, crate::hit::UI_LAYER, 100, rect(0.0, 0.0, 400.0, 68.0))
+                .with_cursor(CursorKind::Pointer)
+                .with_ancestor_hover(true);
+        let child_switch = HitRegion::new(
+            101,
+            crate::hit::UI_LAYER,
+            700,
+            rect(320.0, 20.0, 44.0, 24.0),
+        )
+        .with_cursor(CursorKind::Pointer);
+        let static_card =
+            HitRegion::new(200, crate::hit::UI_LAYER, 100, rect(0.0, 80.0, 400.0, 68.0));
+        let static_child = HitRegion::new(
+            201,
+            crate::hit::UI_LAYER,
+            700,
+            rect(320.0, 100.0, 44.0, 24.0),
+        )
+        .with_cursor(CursorKind::Pointer);
+
+        r.set_regions(vec![
+            clickable_card,
+            child_switch,
+            static_card,
+            static_child,
+        ]);
+
+        // 悬停在可点击父卡的内部子控件上：顶层命中仍为子控件，父卡同步进入祖先悬停。
+        r.pointer_move(Vec2::new(340.0, 32.0));
+        assert_eq!(r.hover(), Some(101));
+        assert_eq!(r.hovered_ancestors(), &[100]);
+        assert!(r.is_hovered(101));
+        assert!(r.is_hovered(100));
+        assert!(!r.is_hovered(200));
+
+        // 点击仍由子控件独占消费，绝不误击父卡。
+        let down = r.pointer_down(Vec2::new(340.0, 32.0), 0.1).unwrap();
+        assert_eq!(down.target(), Some(101));
+        let up = r.pointer_up(Vec2::new(340.0, 32.0), 0.2);
+        assert!(
+            up.iter()
+                .any(|e| matches!(e, PointerEvent::Click { target: 101, .. }))
+        );
+
+        // 悬停在静态承载卡的子控件上：静态卡未声明 receive_ancestor_hover，保持静止不高亮。
+        r.pointer_move(Vec2::new(340.0, 112.0));
+        assert_eq!(r.hover(), Some(201));
+        assert!(r.hovered_ancestors().is_empty());
+        assert!(r.is_hovered(201));
+        assert!(!r.is_hovered(200));
+    }
+
+    #[test]
+    fn ancestor_hover_never_leaks_through_portal_zband_or_barrier() {
+        let mut r = router();
+        let card = HitRegion::new(100, crate::hit::UI_LAYER, 100, rect(0.0, 0.0, 400.0, 68.0))
+            .with_cursor(CursorKind::Pointer)
+            .with_ancestor_hover(true);
+        let child = HitRegion::new(
+            101,
+            crate::hit::UI_LAYER,
+            700,
+            rect(300.0, 20.0, 60.0, 28.0),
+        )
+        .with_cursor(CursorKind::Pointer);
+
+        // 1. PORTAL_LAYER 浮层覆盖在卡片上方：跨 layer 严格阻断，绝不误亮底层卡片。
+        let portal_popup = HitRegion::new(300, PORTAL_LAYER, 2100, rect(200.0, 0.0, 200.0, 120.0));
+        r.set_regions(vec![card.clone(), child.clone(), portal_popup]);
+        r.pointer_move(Vec2::new(320.0, 30.0));
+        assert_eq!(r.hover(), Some(300));
+        assert!(r.hovered_ancestors().is_empty());
+        assert!(!r.is_hovered(100));
+
+        // 2. 同 UI_LAYER 但更高 ZBand（Popup/Modal）：跨 ZBand 严格阻断，绝不穿透到 Flow 卡片。
+        let modal_scrim = HitRegion::new(
+            301,
+            crate::hit::UI_LAYER,
+            u32::from(ZBand::MODAL_BASE),
+            rect(0.0, 0.0, 400.0, 200.0),
+        );
+        r.set_regions(vec![card.clone(), child.clone(), modal_scrim]);
+        r.pointer_move(Vec2::new(320.0, 30.0));
+        assert_eq!(r.hover(), Some(301));
+        assert!(r.hovered_ancestors().is_empty());
+        assert!(!r.is_hovered(100));
+
+        // 3. 同 UI_LAYER 同 ZBand 的显式遮挡屏障（block_ancestor_hover = true）：严格截断。
+        let floating_island = HitRegion::new(
+            302,
+            crate::hit::UI_LAYER,
+            800,
+            rect(250.0, 0.0, 150.0, 80.0),
+        )
+        .with_block_ancestor_hover(true);
+        r.set_regions(vec![card, child, floating_island]);
+        r.pointer_move(Vec2::new(320.0, 30.0));
+        assert_eq!(r.hover(), Some(302));
+        assert!(r.hovered_ancestors().is_empty());
+        assert!(!r.is_hovered(100));
     }
 }

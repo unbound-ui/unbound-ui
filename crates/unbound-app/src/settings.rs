@@ -873,6 +873,19 @@ impl<'a> ViewBuilder<'a> {
             .unwrap_or_else(|| self.viewport_rect().size.x);
         let narrow = available_width < SETTINGS_CARD_COMPACT_THRESHOLD;
 
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
+        };
+        let is_pressed = self.ctx.pressed == Some(effective_key);
+        let is_hovered = self.ctx.is_hovered(effective_key);
+
+        let card_border_token = if is_hovered || is_pressed {
+            unbound_theme::Token::CARD_BORDER_HOVER
+        } else {
+            unbound_theme::Token::CARD_BORDER
+        };
         let mut card_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
@@ -880,16 +893,8 @@ impl<'a> ViewBuilder<'a> {
             .gap(0.0)
             .radius(card_radius)
             .fill_token(u32::from(unbound_theme::Token::CARD_BG.raw()))
-            .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0);
+            .border(u32::from(card_border_token.raw()), 1.0);
         card_desc.flex_shrink = 0.0;
-
-        let effective_key = if !self.key_scope.is_root() && key != 0 {
-            self.key_scope.key(key)
-        } else {
-            key
-        };
-        let is_pressed = self.ctx.pressed == Some(effective_key);
-        let is_hovered = self.ctx.hovered == Some(effective_key);
         let body_inner_key = mix_key(key, 0xe49a_b0d7);
         let body_clip_key = mix_key(key, 0xe49a_c119);
         let measured_now = self
@@ -960,7 +965,8 @@ impl<'a> ViewBuilder<'a> {
                     left_inset, pad_y, pad_right, pad_y,
                 ))
                 .gap(if narrow && has_header_ctrl { 8.0 } else { 2.0 })
-                .flags(NodeFlags::INTERACTIVE);
+                .flags(NodeFlags::INTERACTIVE)
+                .receive_ancestor_hover();
             header_desc.min_width = Dim::px(0.0);
             header_desc.min_height = Dim::px(min_height);
             header_desc.flex_shrink = 0.0;
@@ -1568,6 +1574,85 @@ mod tests {
         assert!(
             rt.context().select_is_open(SELECT_KEY),
             "clicking Select trigger should still open its popup"
+        );
+    }
+
+    #[test]
+    fn settings_expander_header_bubbles_hover_from_child_and_blocks_when_popup_covers() {
+        const EXPANDER_KEY: u64 = 0x9010_0040;
+        const SELECT_KEY: u64 = 0x9010_0041;
+        const MODAL_OVERLAY_KEY: u64 = 0x9010_0042;
+
+        struct AncestorHoverExpanderApp;
+        impl Application for AncestorHoverExpanderApp {
+            type State = bool; // show_modal
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                false
+            }
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, show_modal: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.settings_expander_with_header_control(
+                    EXPANDER_KEY,
+                    None,
+                    "Appearance",
+                    "Accent mode",
+                    false,
+                    |ctrl| {
+                        let mut desc =
+                            SelectDesc::new(Rect::ZERO, vec!["Auto".into(), "Manual".into()]);
+                        desc.initial_selection = Some(0);
+                        ctrl.select(SELECT_KEY, desc);
+                    },
+                    |_| {},
+                );
+                if *show_modal {
+                    let modal_desc = RawNodeDesc::container()
+                        .absolute()
+                        .inset(unbound_abi::Edges::all(0.0))
+                        .width(Dim::percent(100.0))
+                        .height(Dim::percent(100.0))
+                        .z_index(i32::from(unbound_abi::ZBand::MODAL_BASE))
+                        .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()))
+                        .flags(NodeFlags::PORTAL_ROOT | NodeFlags::INTERACTIVE);
+                    ui.container(MODAL_OVERLAY_KEY, modal_desc, |_| {});
+                }
+            }
+        }
+
+        let mut rt = AppRuntime::new(AncestorHoverExpanderApp, Vec2::new(640.0, 320.0));
+        let _ = rt.frame(0.0);
+
+        let select_rect = rt
+            .widget_rect(SELECT_KEY)
+            .expect("header Select should have layout rect");
+        let center = select_rect.center();
+
+        // 1. 悬停在折叠卡头内部 Select 控件上：Select 为顶层 hovered，折叠卡头进入 hovered_ancestors。
+        let _ = rt.pointer_move(center);
+        let _ = rt.frame(0.016);
+        assert_eq!(rt.context().hovered, Some(SELECT_KEY));
+        assert!(
+            rt.context().is_hovered(EXPANDER_KEY),
+            "expander header must remain hovered when pointer is over its inline child control"
+        );
+
+        // 2. 当模态浮层覆盖在卡片上方时，祖先悬停绝不穿透误亮底层折叠卡头。
+        *rt.state_mut() = true;
+        rt.invalidate();
+        let _ = rt.frame(0.032);
+        let _ = rt.pointer_move(center);
+        let _ = rt.frame(0.048);
+        assert_eq!(rt.context().hovered, Some(MODAL_OVERLAY_KEY));
+        assert!(
+            !rt.context().is_hovered(EXPANDER_KEY),
+            "modal overlay must block ancestor hover propagation to underlying expander header"
         );
     }
 }
