@@ -28,6 +28,7 @@ members = [
     "crates/unbound-kpi",
     "crates/unbound-workspace",
     "crates/unbound-updater",
+    "crates/unbound-mcp",
     "apps/gallery",
     "apps/showcase",
     "tools/uipi-probe",
@@ -68,6 +69,7 @@ unbound-widgets = { path = "crates/unbound-widgets" }
 unbound-ui = { path = "crates/unbound-ui" }
 unbound-workspace = { path = "crates/unbound-workspace" }
 unbound-updater = { path = "crates/unbound-updater" }
+unbound-mcp = { path = "crates/unbound-mcp" }
 
 crossbeam-channel = { version = "0.5", default-features = false, features = ["std"] }
 png = { version = "0.18", default-features = false }
