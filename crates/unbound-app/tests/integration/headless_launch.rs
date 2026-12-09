@@ -16,9 +16,7 @@ use unbound_app::control_plane::{
     HeadlessMultiWindowHooks, ipc::connect_ipc, run_headless_multi_window_host_with_hooks,
     run_headless_service_host, select_manifest_with_path,
 };
-use unbound_app::{
-    AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder,
-};
+use unbound_app::{AppContext, AppEvent, Application, DirtyFlags, EventOutcome, ViewBuilder};
 use unbound_math::Rect;
 use unbound_platform::{WindowConfig, WindowId};
 use unbound_widgets::button::emit_button;
@@ -88,7 +86,9 @@ fn ipc_json_request(
         req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
     }
     req.push_str("\r\n");
-    stream.write_all(req.as_bytes()).expect("write request head");
+    stream
+        .write_all(req.as_bytes())
+        .expect("write request head");
     if !body_bytes.is_empty() {
         stream.write_all(body_bytes).expect("write request body");
     }
@@ -136,7 +136,8 @@ fn headless_service_host_serves_status_ext_and_cleans_manifest_on_stop() {
 
     let (manifest, manifest_path) = (0..100)
         .find_map(|_| {
-            if let Ok(found) = select_manifest_with_path(&runtime_dir.join("instances"), Some("svc-test"), None)
+            if let Ok(found) =
+                select_manifest_with_path(&runtime_dir.join("instances"), Some("svc-test"), None)
             {
                 return Some(found);
             }
@@ -192,15 +193,17 @@ fn headless_smoke_multi_window_executes_before_render_and_inherits_viewport() {
         ..WindowConfig::default()
     };
     let hooks = HeadlessMultiWindowHooks {
-        on_before_render: Some(Box::new(move |_id: WindowId, rt: &mut unbound_app::AppRuntime<HeadlessHookApp>| {
-            calls_hook.fetch_add(1, Ordering::SeqCst);
-            let phys = rt.context().physical_viewport();
-            if let Ok(mut guard) = seen_size_hook.lock() {
-                *guard = (phys.x.round() as u32, phys.y.round() as u32);
-            }
-            rt.application_mut().before_render_seen += 1;
-            DirtyFlags::NONE
-        })),
+        on_before_render: Some(Box::new(
+            move |_id: WindowId, rt: &mut unbound_app::AppRuntime<HeadlessHookApp>| {
+                calls_hook.fetch_add(1, Ordering::SeqCst);
+                let phys = rt.context().physical_viewport();
+                if let Ok(mut guard) = seen_size_hook.lock() {
+                    *guard = (phys.x.round() as u32, phys.y.round() as u32);
+                }
+                rt.application_mut().before_render_seen += 1;
+                DirtyFlags::NONE
+            },
+        )),
         smoke_frames: Some(2),
         ..HeadlessMultiWindowHooks::default()
     };
@@ -242,10 +245,12 @@ fn headless_multi_window_host_preserves_hooks_extensions_and_viewport() {
             .with_runtime_dir(dir_bg)
             .with_transport(ControlPlaneTransport::LocalIpc);
         let hooks = HeadlessMultiWindowHooks {
-            on_before_render: Some(Box::new(|_id: WindowId, rt: &mut unbound_app::AppRuntime<HeadlessHookApp>| {
-                rt.application_mut().before_render_seen += 1;
-                DirtyFlags::NONE
-            })),
+            on_before_render: Some(Box::new(
+                |_id: WindowId, rt: &mut unbound_app::AppRuntime<HeadlessHookApp>| {
+                    rt.application_mut().before_render_seen += 1;
+                    DirtyFlags::NONE
+                },
+            )),
             control_extension: Some(Box::new(|rt, method, _params| match method {
                 "ui.ping" => Ok(json!({
                     "beforeRenderSeen": rt.app().before_render_seen,
@@ -279,9 +284,11 @@ fn headless_multi_window_host_preserves_hooks_extensions_and_viewport() {
 
     let (manifest, manifest_path) = (0..100)
         .find_map(|_| {
-            if let Ok(found) =
-                select_manifest_with_path(&runtime_dir.join("instances"), Some("mw-hooks-test"), None)
-            {
+            if let Ok(found) = select_manifest_with_path(
+                &runtime_dir.join("instances"),
+                Some("mw-hooks-test"),
+                None,
+            ) {
                 return Some(found);
             }
             std::thread::sleep(Duration::from_millis(20));

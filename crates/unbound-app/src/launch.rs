@@ -96,9 +96,7 @@ fn parse_viewport_size(raw: &str) -> Option<(u32, u32)> {
 /// 解析 `UNBOUND_HEADLESS` 环境变量取值。
 fn parse_headless_env(raw: &str) -> Option<LaunchMode> {
     let trimmed = raw.trim();
-    if trimmed == "1"
-        || trimmed.eq_ignore_ascii_case("true")
-        || trimmed.eq_ignore_ascii_case("ui")
+    if trimmed == "1" || trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("ui")
     {
         Some(LaunchMode::HeadlessUi)
     } else if trimmed.eq_ignore_ascii_case("service") {
@@ -291,10 +289,7 @@ mod tests {
     use std::collections::HashMap;
 
     fn parse_with_env(args: &[&str], env: &[(&str, &str)]) -> LaunchOptions {
-        let map: HashMap<&str, String> = env
-            .iter()
-            .map(|(k, v)| (*k, (*v).to_owned()))
-            .collect();
+        let map: HashMap<&str, String> = env.iter().map(|(k, v)| (*k, (*v).to_owned())).collect();
         parse_launch_options_from(args.iter().copied(), |k| map.get(k).cloned())
     }
 

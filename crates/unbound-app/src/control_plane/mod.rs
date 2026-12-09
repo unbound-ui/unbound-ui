@@ -61,8 +61,8 @@ pub use protocol::{
     decode_base64, encode_base64,
 };
 pub use server::{DesktopScreenshotCallback, GatewayExtensionCallback, is_origin_allowed};
-pub use signal::{install_graceful_shutdown_handler, is_shutdown_requested};
 use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server, spawn_ipc_gateway_server};
+pub use signal::{install_graceful_shutdown_handler, is_shutdown_requested};
 
 /// 控制面网关启动配置。
 #[derive(Clone, Debug)]
@@ -1176,7 +1176,10 @@ pub struct HeadlessMultiWindowHooks<A: Application> {
     /// 并发无锁后台网关扩展处理器。
     pub gateway_extension: Option<GatewayExtensionCallback>,
     /// 宿主就绪后、首帧步进前的一次性测试钩子。
-    #[expect(clippy::type_complexity, reason = "boxed FnMut virtual desktop harness hook")]
+    #[expect(
+        clippy::type_complexity,
+        reason = "boxed FnMut virtual desktop harness hook"
+    )]
     pub on_harness_ready: Option<Box<dyn FnMut(&mut VirtualDesktopHarness<A>)>>,
     /// 若为 `Some(n)` 则进入无头冒烟自检模式（`--headless-smoke`），步进 `n` 帧并校验基础不变量后退出。
     pub smoke_frames: Option<u32>,

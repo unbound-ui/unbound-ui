@@ -3380,7 +3380,8 @@ fn run_windowed_headless<A: Application + 'static>(
 ) -> Result<(), PlatformError> {
     #[cfg(feature = "control-plane")]
     {
-        let ctl_cfg = crate::control_plane::ControlPlaneConfig::default().apply_launch_options(launch);
+        let ctl_cfg =
+            crate::control_plane::ControlPlaneConfig::default().apply_launch_options(launch);
         match launch.mode {
             crate::launch::LaunchMode::HeadlessService => {
                 crate::control_plane::run_headless_service_host(ctl_cfg, Vec::new(), None, None)

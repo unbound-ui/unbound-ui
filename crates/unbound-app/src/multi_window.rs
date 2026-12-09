@@ -6845,11 +6845,12 @@ where
             ));
         }
         if launch.is_smoke() {
-            let (w, h) = launch
-                .resolve_viewport(config.primary_config.width, config.primary_config.height);
+            let (w, h) =
+                launch.resolve_viewport(config.primary_config.width, config.primary_config.height);
             config.primary_config.width = w;
             config.primary_config.height = h;
-            let mut harness = crate::testing::VirtualDesktopHarness::new(config.primary_config, factory);
+            let mut harness =
+                crate::testing::VirtualDesktopHarness::new(config.primary_config, factory);
             harness.coordinator_mut().on_before_render = config.on_before_render;
             for _ in 0..2 {
                 let _ = harness.step_frame(1.0 / 60.0);
