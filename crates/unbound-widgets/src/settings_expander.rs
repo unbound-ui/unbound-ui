@@ -16,11 +16,14 @@ use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, surface};
+use unbound_theme::typography::geometry as theme_geo;
+
 use crate::settings_card::{
-    SETTINGS_CARD_ACTION_GAP, SETTINGS_CARD_CHEVRON_SIZE, SETTINGS_CARD_DEFAULT_WIDTH,
-    SETTINGS_CARD_DESCRIPTION_FONT_SIZE, SETTINGS_CARD_HEADER_FONT_SIZE, SETTINGS_CARD_ICON_GAP,
-    SETTINGS_CARD_ICON_SIZE, SETTINGS_CARD_MIN_HEIGHT, SETTINGS_CARD_PADDING_X,
-    SETTINGS_CARD_PADDING_Y, SETTINGS_CARD_RADIUS,
+    SETTINGS_CARD_ACTION_GAP, SETTINGS_CARD_CHEVRON_BUTTON_SIZE, SETTINGS_CARD_CHEVRON_SIZE,
+    SETTINGS_CARD_DEFAULT_WIDTH, SETTINGS_CARD_DESCRIPTION_FONT_SIZE,
+    SETTINGS_CARD_HEADER_FONT_SIZE, SETTINGS_CARD_ICON_GAP, SETTINGS_CARD_ICON_SLOT_HEIGHT,
+    SETTINGS_CARD_ICON_SLOT_WIDTH, SETTINGS_CARD_PADDING_X, SETTINGS_CARD_PADDING_Y,
+    SETTINGS_CARD_RADIUS, SettingsCardIconPolicy, SettingsIconSlot, emit_settings_icon_slot,
 };
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 
@@ -28,12 +31,15 @@ use crate::IconDrawCommand;
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
-/// 子项行单行最小高度（52px）。
-pub const SETTINGS_EXPANDER_ITEM_HEIGHT: f32 = 52.0;
-/// 子项文本相对头部文本的额外右缩进：社区模板为子项预留图标槽。
-pub const SETTINGS_EXPANDER_ITEM_TEXT_INSET_X: f32 = 43.0;
-/// 子项右侧 Action 的额外右缩进：社区模板为子项预留尾部箭头槽。
-pub const SETTINGS_EXPANDER_ITEM_ACTION_INSET_RIGHT: f32 = 29.0;
+/// 展开体头卡高度（Phase 1 实测 **`68px`**）。
+pub const SETTINGS_EXPANDER_HEADER_HEIGHT: f32 = theme_geo::SETTINGS_EXPANDER_HEADER_HEIGHT;
+/// 展开体标准子行高度（Phase 1 实测 **`50px`**，配合 `1px` 分隔线节距 `51px`）。
+pub const SETTINGS_EXPANDER_ITEM_HEIGHT: f32 = theme_geo::SETTINGS_EXPANDER_ITEM_HEIGHT;
+/// 展开子行内容相对卡片外框左缘的统一缩进（Phase 1 实测 **`59px`**，与带图标头卡标题严格齐平）。
+pub const SETTINGS_EXPANDER_ITEM_TEXT_INSET_X: f32 = theme_geo::SETTINGS_ROW_TEXT_INSET;
+/// 展开子行与复合卡头内联控件相对卡片外框右缘的距离（Phase 1 实测 **`45px`**，较独立控件 `17px` 左移 `28px`）。
+pub const SETTINGS_EXPANDER_ITEM_ACTION_INSET_RIGHT: f32 =
+    theme_geo::SETTINGS_TRAILING_EXPANDER_INSET;
 /// 展开内容区次级表面令牌（对齐 WinUI `ExpanderContentBackground`：浅 #F4F4F4 / 深 #272727）。
 pub const EXPANDER_CONTENT_BG_TOKEN: Token = Token::EXPANDER_CONTENT_BG;
 /// 展开/收起动画时长（秒，对齐 Win11 180ms 缓动曲线）。
@@ -224,8 +230,10 @@ pub struct SettingsExpanderDesc {
     pub header: String,
     /// 头部卡片副标题描述。
     pub description: String,
-    /// 头部左侧图标槽图标（可选）。
+    /// 头部左侧图标槽旧版兼容字段（优先以 [`Self::icon_slot`] 为准）。
     pub icon: Option<FluentIcon>,
+    /// 头部左侧显式图标槽位策略（[`SettingsIconSlot`] / [`SettingsCardIconPolicy`]）。
+    pub icon_slot: SettingsIconSlot,
     /// 头部右侧辅助文本（可选）。
     pub action_label: String,
     /// 是否处于展开状态。
@@ -253,6 +261,7 @@ impl SettingsExpanderDesc {
             header: header.into(),
             description: String::new(),
             icon: None,
+            icon_slot: SettingsIconSlot::ExplicitlyIconless,
             action_label: String::new(),
             expanded: false,
             expand_progress: None,
@@ -277,7 +286,7 @@ impl SettingsExpanderDesc {
                 0.0,
                 0.0,
                 SETTINGS_CARD_DEFAULT_WIDTH,
-                SETTINGS_CARD_MIN_HEIGHT,
+                SETTINGS_EXPANDER_HEADER_HEIGHT,
             ),
             header,
         )
@@ -290,11 +299,38 @@ impl SettingsExpanderDesc {
         self
     }
 
-    /// 设置头部左侧图标。
+    /// 设置头部左侧图标（等价于 `SettingsIconSlot::fluent(icon)`）。
     #[must_use]
     pub fn with_icon(mut self, icon: FluentIcon) -> Self {
         self.icon = Some(icon);
+        self.icon_slot = SettingsIconSlot::fluent(icon);
         self
+    }
+
+    /// 设置头部左侧显式图标槽位策略（[`SettingsIconSlot`]）。
+    #[must_use]
+    pub fn with_icon_slot(mut self, slot: SettingsIconSlot) -> Self {
+        self.icon = None;
+        self.icon_slot = slot;
+        self
+    }
+
+    /// [`Self::with_icon_slot`] 的语义别名（显式图标策略）。
+    #[must_use]
+    pub fn with_icon_policy(self, policy: SettingsCardIconPolicy) -> Self {
+        self.with_icon_slot(policy)
+    }
+
+    /// 解析当前生效的显式图标槽位策略（兼容直接修改旧版 `icon` 字段）。
+    #[must_use]
+    pub fn effective_icon_slot(&self) -> SettingsIconSlot {
+        if self.icon_slot.has_icon() {
+            self.icon_slot.clone()
+        } else if let Some(icon) = self.icon {
+            SettingsIconSlot::fluent(icon)
+        } else {
+            SettingsIconSlot::ExplicitlyIconless
+        }
     }
 
     /// 设置头部右侧辅助文本。
@@ -354,10 +390,10 @@ impl SettingsExpanderDesc {
         self
     }
 
-    /// 头部卡片高度（固定 `68px`）。
+    /// 头部卡片高度（Phase 1 实测 `68px`）。
     #[must_use]
     pub fn header_height(&self) -> f32 {
-        SETTINGS_CARD_MIN_HEIGHT
+        SETTINGS_EXPANDER_HEADER_HEIGHT
     }
 
     /// 展开后子项区域总高度（随动画进度平滑缩放）。
@@ -411,48 +447,47 @@ impl SettingsExpanderDesc {
         )
     }
 
-    /// 头部左侧图标矩形。
+    /// 头部左侧图标槽矩形（`24×20px`，起始于 `dx = 17px`，垂直居中）。
     #[must_use]
     pub fn icon_rect(&self) -> Rect {
         let header = self.header_rect();
         let cy = header.origin.y + header.height() * 0.5;
         Rect::new(
             header.origin.x + self.padding[0],
-            cy - SETTINGS_CARD_ICON_SIZE * 0.5,
-            SETTINGS_CARD_ICON_SIZE,
-            SETTINGS_CARD_ICON_SIZE,
+            cy - SETTINGS_CARD_ICON_SLOT_HEIGHT * 0.5,
+            SETTINGS_CARD_ICON_SLOT_WIDTH,
+            SETTINGS_CARD_ICON_SLOT_HEIGHT,
         )
     }
 
-    /// 头部右侧展开指示箭头矩形。
+    /// 头部右侧展开指示箭头热区矩形（`32×32px`，距外框右缘 `9px`）。
     #[must_use]
     pub fn chevron_rect(&self) -> Rect {
         let header = self.header_rect();
         let cy = header.origin.y + header.height() * 0.5;
         Rect::new(
-            header.max().x - self.padding[2] - SETTINGS_CARD_CHEVRON_SIZE,
-            // 社区模板的展开箭头比卡片垂直中心低 2px（参考字形 y=47..57）。
-            cy - SETTINGS_CARD_CHEVRON_SIZE * 0.5 + 2.0,
-            SETTINGS_CARD_CHEVRON_SIZE,
-            SETTINGS_CARD_CHEVRON_SIZE,
+            header.max().x - 9.0 - SETTINGS_CARD_CHEVRON_BUTTON_SIZE,
+            cy - SETTINGS_CARD_CHEVRON_BUTTON_SIZE * 0.5,
+            SETTINGS_CARD_CHEVRON_BUTTON_SIZE,
+            SETTINGS_CARD_CHEVRON_BUTTON_SIZE,
         )
     }
 
-    /// 文本左缩进坐标（子项与头部文本左对齐）。
+    /// 头部文本左缩进坐标：带图标时 `dx = 59px`，显式无图标时直接 `dx = 17px`。
     #[must_use]
     pub fn text_left_x(&self) -> f32 {
         let base = self.rect.origin.x + self.padding[0];
-        if self.icon.is_some() {
-            base + SETTINGS_CARD_ICON_SIZE + SETTINGS_CARD_ICON_GAP
+        if self.effective_icon_slot().has_icon() {
+            base + SETTINGS_CARD_ICON_SLOT_WIDTH + SETTINGS_CARD_ICON_GAP
         } else {
             base
         }
     }
 
-    /// 展开子项文本左边界：子项使用真实 `SettingsCard`，即使无图标也预留图标槽。
+    /// 展开子行内容左边界：无论头卡或子行是否带图标，统一左缩进 **`59px`**。
     #[must_use]
     pub fn item_text_left_x(&self) -> f32 {
-        self.text_left_x() + SETTINGS_EXPANDER_ITEM_TEXT_INSET_X
+        self.rect.origin.x + SETTINGS_EXPANDER_ITEM_TEXT_INSET_X
     }
 }
 
@@ -540,21 +575,23 @@ pub fn shape_and_emit_settings_expander(
     bottom_accent.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, hover_edge_opacity);
     primitives.push(bottom_accent);
 
-    // 2. 头部左侧图标
+    // 2. 头部左侧显式图标槽（L3 单色 / L2 状态徽章 / L4 显式无图标）
     let icon_ink = if disabled {
         Token::TEXT_DISABLED
     } else {
         Token::TEXT_PRIMARY
     };
-    if let Some(icon) = desc.icon {
-        let icon_rect = desc.icon_rect();
-        let optical_size = icon_rect.width().min(icon_rect.height()).clamp(12.0, 20.0);
-        icons.push(IconDrawCommand::centered(
-            IconSource::fluent(icon),
-            icon_rect,
-            optical_size,
-            IconRenderOptions::new(icon_ink).with_z(z + 1),
-        ));
+    let effective_slot = desc.effective_icon_slot();
+    if effective_slot.has_icon() {
+        emit_settings_icon_slot(
+            &effective_slot,
+            desc.icon_rect(),
+            icon_ink,
+            disabled,
+            z + 1,
+            &mut primitives,
+            &mut icons,
+        );
     }
 
     // 3. 头部右侧展开/收起指示箭头（展开时向上，收起时向下）
@@ -569,14 +606,10 @@ pub fn shape_and_emit_settings_expander(
         Token::TEXT_PRIMARY
     };
     let chevron_rect = desc.chevron_rect();
-    let chevron_size = chevron_rect
-        .width()
-        .min(chevron_rect.height())
-        .clamp(12.0, 16.0);
     icons.push(IconDrawCommand::centered(
         IconSource::fluent(chevron_icon),
         chevron_rect,
-        chevron_size,
+        SETTINGS_CARD_CHEVRON_SIZE,
         IconRenderOptions::new(chevron_ink).with_z(z + 1),
     ));
 
@@ -810,7 +843,7 @@ pub fn shape_and_emit_settings_expander(
 
             if !item.action_label.is_empty() {
                 let item_action_right =
-                    item_r.max().x - desc.padding[2] - SETTINGS_EXPANDER_ITEM_ACTION_INSET_RIGHT;
+                    item_r.max().x - SETTINGS_EXPANDER_ITEM_ACTION_INSET_RIGHT;
                 let item_action_left = (item_action_right - 96.0).max(item_text_left);
                 let item_action_r = Rect::new(
                     item_action_left,
@@ -1005,7 +1038,7 @@ mod tests {
         };
 
         let desc = SettingsExpanderDesc::new(
-            Rect::new(0.0, 0.0, 480.0, SETTINGS_CARD_MIN_HEIGHT),
+            Rect::new(0.0, 0.0, 480.0, SETTINGS_EXPANDER_HEADER_HEIGHT),
             "Accent color",
         )
         .with_items(vec![SettingsExpanderItem::new("Windows mode")]);
@@ -1078,5 +1111,30 @@ mod tests {
         );
         assert_eq!(expanded_idle.primitives[0].size, expanded_hover.primitives[0].size);
         assert_eq!(expanded_idle.primitives.len(), expanded_hover.primitives.len());
+    }
+
+    #[test]
+    fn expander_enforces_explicit_icon_slot_59px_child_inset_and_50px_item_height() {
+        let iconless = SettingsExpanderDesc::new(
+            Rect::new(0.0, 0.0, 1000.0, SETTINGS_EXPANDER_HEADER_HEIGHT),
+            "Advanced display",
+        )
+        .with_icon_policy(SettingsCardIconPolicy::ExplicitlyIconless)
+        .expanded(true)
+        .with_items(vec![SettingsExpanderItem::new("Refresh rate").with_action_label("120 Hz")]);
+
+        assert!((iconless.header_height() - 68.0).abs() < f32::EPSILON);
+        assert!((iconless.text_left_x() - 17.0).abs() < f32::EPSILON);
+        // 即使头卡无图标，展开子行依然统一左缩进 59px。
+        assert!((iconless.item_text_left_x() - 59.0).abs() < f32::EPSILON);
+        assert!((iconless.items_height() - 50.0).abs() < f32::EPSILON);
+
+        let with_icon = SettingsExpanderDesc::new(
+            Rect::new(0.0, 0.0, 1000.0, SETTINGS_EXPANDER_HEADER_HEIGHT),
+            "Accent color",
+        )
+        .with_icon_slot(SettingsIconSlot::fluent(FluentIcon::Settings));
+        assert!((with_icon.text_left_x() - 59.0).abs() < f32::EPSILON);
+        assert!((with_icon.item_text_left_x() - 59.0).abs() < f32::EPSILON);
     }
 }

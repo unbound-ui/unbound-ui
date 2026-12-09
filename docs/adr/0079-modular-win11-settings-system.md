@@ -42,3 +42,20 @@
 
 - **正面**：所有基于 `unbound-app` 或 `unbound-ui` 的桌面应用共享同一套 Win11 视觉规范、三态系统主题跟随、背景/后景协同与全局搜索能力，消除重复样板代码。
 - **权衡**：下游应用只需将自身专属业务设置注册为自定义模块或行插槽，并消费 `SettingsEvent` 写入各自配置文件即可，无需再维护庞大的内置外观设置 UI。
+
+## Phase 1 实测间距契约与语义化设置容器族（2026-12-10 补充，关联 #1042 / #1052）
+
+基于 Windows 11 24H2 设置壳层（Build `26100.33828`，`96 DPI / 100%`）逐像素实测，将以下几何契约固化至 `unbound-theme::typography::geometry` 并通过高层语义容器族封闭管理：
+
+1. **实测几何常量契约（`unbound-theme`）**
+   - 同节相邻独立卡片外框间距 `SETTINGS_CARD_STACK_GAP = 3.0`（叠上下各 `1px` 描边形成 `5.0px` 视觉缝隙 `SETTINGS_CARD_VISUAL_GAP`）；
+   - 跨节纵向间距 `SETTINGS_SECTION_GAP = 32.0`，分节标题到首卡 `SETTINGS_SECTION_HEADER_GAP = 8.0`；
+   - 标准卡片最小高 `SETTINGS_CARD_MIN_HEIGHT = 69.0`（含开关行 `SETTINGS_CARD_TOGGLE_MIN_HEIGHT = 70.0`），统一圆角 `CARD_RADIUS = 4.0`；
+   - 显式图标槽位左缩进：带前置图标（`dx = 17.0` + `24×20px` 槽位 + `18.0px` 间隙）统一 `SETTINGS_ROW_TEXT_INSET = 59.0`；显式无图标行 `SETTINGS_ICONLESS_TEXT_INSET = 17.0`（废止旧版恒定 `56px` 空白占位）；
+   - 折叠展开体几何：头卡 `SETTINGS_EXPANDER_HEADER_HEIGHT = 68.0` + 全宽 `1px` 水平分隔线（`SETTINGS_EXPANDER_DIVIDER_THICKNESS = 1.0`）+ 标准子行 `SETTINGS_EXPANDER_ITEM_HEIGHT = 50.0`（子行统一 `59.0px` 左缩进）；
+   - 右侧 `28px` 双基线：独立控件距卡右 `SETTINGS_TRAILING_INSET = 17.0`；带尾随 `32×32px` 箭头或位于展开体内的子控件统一左移 `SETTINGS_TRAILING_CHEVRON_OFFSET = 28.0` 至 `SETTINGS_TRAILING_EXPANDER_INSET = 45.0`（与箭头热区保持 `4.0px` 安全间隙，无垂直分割线）。
+
+2. **语义化自动排布容器族与显式图标策略（`unbound-widgets` / `unbound-app` / `unbound-ui`）**
+   - **`SettingsPage` / `SettingsSection` / `SettingsCardGroup`**（及 `ViewBuilder::settings_page` / `settings_section` / `settings_card_group`）：由框架内部全权托管 `1000px` 限宽、`32px` 跨节间距、`8px` 节头间距与 `3px` 卡片间距，下游页面无需手写任何像素 gap；
+   - **增强 `SettingsExpander`（`SettingsExpanderBody`）**：支持在展开体内挂载任意声明式子控件行（开关、下拉框、滑块、按钮、属性行与自定义行），自动插入全宽 `1px` 分隔线、对齐 `59px / 45px` 左右基线、衔接 `[4,4,0,0]` / `[0,0,4,4]` 圆角并驱动 180ms 展开动画，彻底消除下游手拼“展开”按钮的需求；
+   - **显式图标槽位策略枚举（`SettingsIconSlot` / `SettingsCardIconPolicy`）**：提供 `Standard(WidgetIcon)`、`StatusBadge { base, badge_color }` 与 `ExplicitlyIconless` 三态策略，对齐 Win11 设置四层图标边界。

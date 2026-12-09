@@ -6,7 +6,7 @@
 //! 资源管理器、终端里全都一样。
 //!
 //! 本模块把这套约定收敛成常量，供 `unbound-app`（页面骨架）、
-//! `unbound-widgets`（控件几何）与 launcher（页面排版）共同消费：
+//! `unbound-widgets`（控件几何）与上层页面排版共同消费：
 //! 尺寸只在这里定义一次，任何一处偏离都会立刻在视觉上露馅。
 //!
 //! 全部数值均为 **100% 缩放下的逻辑像素**，由 `ui_scale` 统一缩放。
@@ -48,7 +48,7 @@ pub mod font_size {
 
 /// 几何阶梯。
 pub mod geometry {
-    /// 卡片圆角半径。
+    /// 卡片圆角半径（Win11 24H2 设置实测 `4px`）。
     ///
     /// Win11 的分组卡片是 **近乎方角** 的 4px 圆角 + 极细描边，
     /// 靠「同一层云母上叠一层薄纱」制造层次，而不是靠大圆角加阴影——
@@ -84,7 +84,7 @@ pub mod geometry {
     /// Pivot 标签自动测宽时左右各留出的内边距。
     pub const PIVOT_LABEL_PADDING: f32 = 12.0;
 
-    /// 卡片内边距（Win11 设置卡片的标准内边距）。
+    /// 卡片内边距（Win11 设置卡片的标准内边距，不含 1px 描边）。
     pub const CARD_PADDING: f32 = 16.0;
     /// 卡片内行间距。
     pub const CARD_GAP: f32 = 12.0;
@@ -92,7 +92,7 @@ pub mod geometry {
     pub const PAGE_PADDING: f32 = 32.0;
     /// 内容区与页面外边距之间的间距。
     pub const PAGE_GAP: f32 = 24.0;
-    /// 可读表单与设置页主内容列的最大宽度（Win11 设置页实测 1000px 限宽）。
+    /// 可读表单与设置页主内容列的最大宽度（Win11 设置页实测 `1000px` 限宽）。
     ///
     /// 在宽视口（如 1440p / 4K / 超宽屏）下将单列卡片与设置行钳制在该宽度内，
     /// 避免左侧标签与右侧控件被过度拉扯；在窄视口下配合 `width: 100%` 自动收缩。
@@ -114,22 +114,46 @@ pub mod geometry {
     /// 输入框高度。
     pub const INPUT_HEIGHT: f32 = 32.0;
 
-    /// Win11 设置行内文字相对**卡片左边缘**的缩进（`16px 左内边距 + 20px 图标 + 20px 间距 = 56px`）。
-    ///
-    /// 不论该行有没有前置图标，标题与副标题都严格对齐在同一条竖线上。
-    pub const SETTINGS_ROW_TEXT_INSET: f32 = 56.0;
-    /// Win11 设置行前置图标槽的边长（对齐 WinUI 3 `SettingsCard` 原生 `20px` 图标）。
+    /// Win11 设置行前置图标槽左起偏移（`1px` 外描边 + `16px` 左内边距 = `17px`）。
+    pub const SETTINGS_ROW_ICON_INSET: f32 = 17.0;
+    /// Win11 设置行前置图标槽宽度（Phase 1 实测 `24×20px` 字体图标槽 / `24×24px` 位图槽）。
+    pub const SETTINGS_ROW_ICON_SLOT_WIDTH: f32 = 24.0;
+    /// Win11 设置行前置图标槽高度（Phase 1 实测 `24×20px`）。
+    pub const SETTINGS_ROW_ICON_SLOT_HEIGHT: f32 = 20.0;
+    /// Win11 设置行前置图标光学边长（`20px`）。
     pub const SETTINGS_ROW_ICON_SIZE: f32 = 20.0;
-    /// 图标与文字之间的间距（`20px`）。
-    pub const SETTINGS_ROW_ICON_GAP: f32 = 20.0;
-    /// 带图标行的左内边距（= `16px`，对齐 WinUI 3 `SettingsCardPadding.Left`）。
-    pub const SETTINGS_ROW_ICON_INSET: f32 =
-        SETTINGS_ROW_TEXT_INSET - SETTINGS_ROW_ICON_SIZE - SETTINGS_ROW_ICON_GAP;
-    /// Win11 设置卡片单行默认最小高度（对齐 WinUI 3 `SettingsCardMinHeight = 68px`；内部换行时自动增高）。
-    pub const SETTINGS_CARD_MIN_HEIGHT: f32 = 68.0;
-    /// Win11 设置分节之间的垂直间距（如「亮度与颜色」与「缩放和布局」之间 `24px`）。
-    pub const SETTINGS_SECTION_GAP: f32 = 24.0;
-    /// Win11 设置分节标题与首张卡片之间的垂直间距（`8px`）。
+    /// 前置图标槽右缘到文案左缘的水平间距（Phase 1 实测 `18px`）。
+    pub const SETTINGS_ROW_ICON_GAP: f32 = 18.0;
+    /// Win11 带图标设置行与展开子行文案相对**卡片外框左边缘**的缩进
+    /// （`dx = 17px` + `24×20px` 图标槽 + `18px` 间距 = **`59px`**）。
+    pub const SETTINGS_ROW_TEXT_INSET: f32 =
+        SETTINGS_ROW_ICON_INSET + SETTINGS_ROW_ICON_SLOT_WIDTH + SETTINGS_ROW_ICON_GAP;
+    /// Win11 显式无图标（纯文本）设置行文案左缩进（Phase 1 实测 **`17px`**，绝不留空缩进）。
+    pub const SETTINGS_ICONLESS_TEXT_INSET: f32 = 17.0;
+    /// Win11 标准设置卡片最小高度（Phase 1 实测 **`69px`**；含 1px 上下描边，内填充 67px）。
+    pub const SETTINGS_CARD_MIN_HEIGHT: f32 = 69.0;
+    /// Win11 含 `ToggleSwitch` 设置卡片最小高度（Phase 1 实测 **`70px`**）。
+    pub const SETTINGS_CARD_TOGGLE_MIN_HEIGHT: f32 = 70.0;
+    /// Win11 折叠展开体头卡高度（Phase 1 实测 **`68px`**）。
+    pub const SETTINGS_EXPANDER_HEADER_HEIGHT: f32 = 68.0;
+    /// Win11 折叠展开体内部分隔线厚度（全宽 `1px` 无缩进）。
+    pub const SETTINGS_EXPANDER_DIVIDER_THICKNESS: f32 = 1.0;
+    /// Win11 折叠展开体标准子行高度（Phase 1 实测 **`50px`**，节距 `51px`）。
+    pub const SETTINGS_EXPANDER_ITEM_HEIGHT: f32 = 50.0;
+    /// Win11 设置卡独立控件右缘距卡外框右缘距离（Phase 1 实测 **`17px`**）。
+    pub const SETTINGS_TRAILING_INSET: f32 = 17.0;
+    /// Win11 带尾随箭头复合卡 / 展开子行右侧控件相对独立基线的左移偏移（Phase 1 实测 **`28px`**）。
+    pub const SETTINGS_TRAILING_CHEVRON_OFFSET: f32 = 28.0;
+    /// Win11 带尾随箭头复合卡 / 展开子行右侧控件距卡外框右缘距离（`17 + 28` = **`45px`**）。
+    pub const SETTINGS_TRAILING_EXPANDER_INSET: f32 =
+        SETTINGS_TRAILING_INSET + SETTINGS_TRAILING_CHEVRON_OFFSET;
+    /// Win11 复合卡内联控件与 `32×32px` 尾随箭头热区之间的安全间隙（Phase 1 实测 **`4px`**，无竖线）。
+    pub const SETTINGS_TRAILING_CHEVRON_GAP: f32 = 4.0;
+    /// Win11 尾随展开/导航箭头热区尺寸（Phase 1 实测 **`32×32px`**）。
+    pub const SETTINGS_TRAILING_CHEVRON_BUTTON_SIZE: f32 = 32.0;
+    /// Win11 设置分节之间的垂直间距（上节末卡底 → 下节标题顶，Phase 1 实测 **`32px`**）。
+    pub const SETTINGS_SECTION_GAP: f32 = 32.0;
+    /// Win11 设置分节标题与首张卡片之间的垂直间距（Phase 1 实测 **`8px`**）。
     pub const SETTINGS_SECTION_HEADER_GAP: f32 = 8.0;
     /// Win11 设置页侧边导航栏自动折叠为汉堡抽屉的默认视口宽度断点（`900px`）。
     pub const SETTINGS_NAV_COLLAPSE_BREAKPOINT: f32 = 900.0;
@@ -137,7 +161,7 @@ pub mod geometry {
     pub const SETTINGS_PAGE_PADDING_WIDE: f32 = 36.0;
     /// Win11 设置页窄屏水平页边距（`16px`）。
     pub const SETTINGS_PAGE_PADDING_NARROW: f32 = 16.0;
-    /// Win11 设置颜色色块边长（实测 50px 见方）。
+    /// Win11 设置颜色色块边长（实测 48–50px 见方）。
     pub const COLOR_SWATCH_SIZE: f32 = 48.0;
     /// 相邻色块之间的间距。
     pub const COLOR_SWATCH_GAP: f32 = 4.0;
@@ -154,8 +178,10 @@ pub mod geometry {
     pub const TREE_DIVIDER_HEIGHT: f32 = 14.0;
     /// 列表/网格项选中圆角半径（`4px`）。
     pub const ITEM_SELECTED_RADIUS: f32 = 4.0;
-    /// 设置页堆叠卡片之间的紧凑垂直间距（Win11 `SettingsCard` 实测 `3px`）。
-    pub const SETTINGS_CARD_STACK_GAP: f32 = 4.0;
+    /// 设置页同节相邻独立卡片外框间距（Phase 1 实测 **`3px`**，叠上下各 `1px` 描边形成 `5px` 视觉缝隙）。
+    pub const SETTINGS_CARD_STACK_GAP: f32 = 3.0;
+    /// 设置页同节相邻独立卡片视觉填充缝隙（`1px` 上卡底边 + `3px` 画布背景 + `1px` 下卡顶边 = **`5px`**）。
+    pub const SETTINGS_CARD_VISUAL_GAP: f32 = SETTINGS_CARD_STACK_GAP + 2.0;
     /// 浮层容器圆角半径（菜单、气泡、弹窗等，对齐 WinUI 3 `OverlayCornerRadius = 8`）。
     pub const OVERLAY_RADIUS: f32 = 8.0;
 }
@@ -182,7 +208,28 @@ mod tests {
         assert!((font_size::BODY_STRONG - 14.0).abs() < f32::EPSILON);
         assert!((font_size::BODY - 14.0).abs() < f32::EPSILON);
         assert!((font_size::CAPTION - 12.0).abs() < f32::EPSILON);
-        assert!((geometry::SETTINGS_CARD_STACK_GAP - 4.0).abs() < f32::EPSILON);
+        // Phase 1 实测 Win11 设置几何常量契约
+        assert!((geometry::SETTINGS_CARD_STACK_GAP - 3.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_CARD_VISUAL_GAP - 5.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_SECTION_GAP - 32.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_SECTION_HEADER_GAP - 8.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_CARD_MIN_HEIGHT - 69.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_CARD_TOGGLE_MIN_HEIGHT - 70.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_ROW_ICON_INSET - 17.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_ROW_ICON_SLOT_WIDTH - 24.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_ROW_ICON_SLOT_HEIGHT - 20.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_ROW_ICON_GAP - 18.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_ROW_TEXT_INSET - 59.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_ICONLESS_TEXT_INSET - 17.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_EXPANDER_HEADER_HEIGHT - 68.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_EXPANDER_DIVIDER_THICKNESS - 1.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_EXPANDER_ITEM_HEIGHT - 50.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_TRAILING_INSET - 17.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_TRAILING_CHEVRON_OFFSET - 28.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_TRAILING_EXPANDER_INSET - 45.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_TRAILING_CHEVRON_GAP - 4.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_TRAILING_CHEVRON_BUTTON_SIZE - 32.0).abs() < f32::EPSILON);
+        assert!((geometry::CARD_RADIUS - 4.0).abs() < f32::EPSILON);
         assert!((geometry::OVERLAY_RADIUS - 8.0).abs() < f32::EPSILON);
         assert!((TITLE_BAR_FUSED_HEIGHT - 48.0).abs() < f32::EPSILON);
         assert!((STATUS_BAR_HEIGHT - 32.0).abs() < f32::EPSILON);

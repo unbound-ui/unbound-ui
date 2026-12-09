@@ -258,8 +258,9 @@ pub use scene_upload::{
 };
 pub use scheduler::{AppWaker, TimerQueue, TimerRequest, TimerToken};
 pub use settings::{
-    SettingsCard, SettingsCardDensity, overflow_menu_item_key, overflow_menu_popup_key,
-    select_option_key, select_popup_key,
+    SettingsCard, SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy,
+    SettingsExpanderBody, SettingsIconSlot, SettingsIconSlotWidget, SettingsPage, SettingsSection,
+    overflow_menu_item_key, overflow_menu_popup_key, select_option_key, select_popup_key,
 };
 pub use settings_system::{
     AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule,
@@ -22155,9 +22156,12 @@ mod tests {
             .asset_hub_mut()
             .upload_external_texture(desc, vec![0u8; 16]);
         let logic_report = rt.step_logic_frame(0.0);
-        assert_eq!(logic_report.managed_external_texture_ops.len(), 1);
+        // `step_logic_frame` 无 GPU 消费方，会将本帧产生的通用外部纹理操作暂存到
+        // `deferred_managed_external_texture_ops`，留待下一次真正渲染帧 `frame()` 排空。
+        assert!(logic_report.managed_external_texture_ops.is_empty());
+        assert_eq!(rt.deferred_managed_external_texture_ops.len(), 1);
         assert!(matches!(
-            logic_report.managed_external_texture_ops[0],
+            rt.deferred_managed_external_texture_ops[0],
             ManagedExternalTextureOp::Upload { handle: h, .. } if h == handle
         ));
 

@@ -25,6 +25,10 @@ use unbound_widgets::{
 };
 
 pub use unbound_app::i18n::Locale;
+pub use unbound_app::settings::{
+    SettingsCard, SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy,
+    SettingsExpanderBody, SettingsIconSlot, SettingsIconSlotWidget, SettingsPage, SettingsSection,
+};
 pub use unbound_app::settings_system::{
     ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, BG_OPACITY_PRESETS, BG_SCRIM_PRESETS,
     BackdropPreferenceKind, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY,
