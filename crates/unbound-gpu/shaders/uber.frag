@@ -327,10 +327,14 @@ void main() {
 
     // 字形四边形是图集矩形而非圆角框：覆盖率已存储在字形位图中，圆角矩形 SDF
     // 绝不可对其裁剪或淡化。跳过它还能省去每个字形片元上的 `fwidth`/SDF 计算。
+    // 带 `FLAG_NO_AA` 的图片图元（如无缝拼接瓦片）跳过边缘抗锯齿过渡，但仍须保留
+    // 二值硬边 SDF 裁剪 `step(sd, 0.0)`，避免旋转/仿射图元在屏幕 AABB 外角溢出条纹。
     bool is_glyph = prim_type == PRIM_GLYPH || prim_type == PRIM_GLYPH_COLOR;
-    bool skip_edge_aa = is_glyph || (prim_type == PRIM_IMAGE && (flags & FLAG_NO_AA) != 0u);
+    bool is_no_aa_image = prim_type == PRIM_IMAGE && (flags & FLAG_NO_AA) != 0u;
     float sd = sd_rounded_box(p - center, half_size, v_radii);
-    float self_alpha = skip_edge_aa ? 1.0 : coverage_from_sd(sd, aa);
+    float self_alpha = is_glyph
+        ? 1.0
+        : (is_no_aa_image ? step(sd, 0.0) : coverage_from_sd(sd, aa));
 
     // `InnerShadow` 子元素绘制在矩形内部，绝不可同时投射外部投影。
     uint sub_element = flags & SUB_ELEMENT_MASK;
