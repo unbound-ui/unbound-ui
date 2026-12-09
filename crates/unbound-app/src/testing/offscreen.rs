@@ -809,8 +809,39 @@ impl<A: Application> OffscreenTestHarness<A> {
         renderer: &mut Renderer,
         entries: &[Viewport3DFrameEntry],
     ) -> bool {
+        let mesh_ops = self.runtime.drain_mesh_viewport_ops();
         let mut active_ids = FxHashSet::default();
         let mut slot_changed = false;
+        for op in mesh_ops {
+            match op {
+                crate::MeshViewportOp::Register { id, desc, params } => {
+                    let _ = renderer.register_mesh_viewport(id, desc, params);
+                }
+                crate::MeshViewportOp::UploadMesh {
+                    id,
+                    vertices,
+                    indices,
+                } => {
+                    let _ = renderer.upload_viewport_mesh(id, &vertices, indices.as_deref());
+                }
+                crate::MeshViewportOp::UpdateCamera { id, camera } => {
+                    let _ = renderer.update_viewport_camera(id, camera);
+                }
+                crate::MeshViewportOp::UpdateParams { id, params } => {
+                    let _ = renderer.update_viewport_mesh_params(id, params);
+                }
+                crate::MeshViewportOp::ClearMesh { id } => {
+                    let _ = renderer.clear_viewport_mesh(id);
+                }
+                crate::MeshViewportOp::Unregister { id } => {
+                    if self.runtime.viewport_3d_slot(id).is_some() {
+                        slot_changed = true;
+                    }
+                    self.runtime.commit_viewport_3d_slot(id, None);
+                    let _ = renderer.unregister_viewport_pass(id);
+                }
+            }
+        }
         for entry in entries {
             active_ids.insert(entry.viewport_id);
             let _ = renderer.sync_viewport_layout(

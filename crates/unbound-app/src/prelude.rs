@@ -1,6 +1,7 @@
 //! lang-allow: 中文注释与文档
 //! 常用图元、应用契约、描述符与运行时类型重导出。
 
+pub use crate::MeshViewportOp;
 pub use crate::appearance::{
     AppearanceCaps, AppearanceDiff, AppearanceIntent, BackdropChannel, WindowAppearance,
     apply_appearance_diff_to_platform, apply_appearance_diff_to_window, backdrop_channel_request,
@@ -104,9 +105,10 @@ pub use unbound_abi::{
 };
 pub use unbound_canvas::{Handle, HandleDrag, SnapGuide};
 pub use unbound_gpu::{
-    CustomViewportPass, ExternalTextureFilter, ImageChannelMask, TextureAddressMode,
-    ViewportCamera3D, ViewportCameraConstraints, ViewportDepthMode, ViewportId, ViewportMsaa,
-    ViewportPassContext, ViewportReadback, ViewportRenderPassDesc,
+    CameraPresetTransition, CustomViewportPass, ExternalTextureFilter, ImageChannelMask,
+    MeshShadingMode, MeshVertex3D, MeshViewportParams, ProjectionMode, TextureAddressMode,
+    ViewPreset, ViewportCamera3D, ViewportCameraConstraints, ViewportDepthMode, ViewportId,
+    ViewportMsaa, ViewportPassContext, ViewportReadback, ViewportRenderPassDesc,
 };
 pub use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource, IconVariant};
 pub use unbound_input::{
