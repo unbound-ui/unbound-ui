@@ -66,7 +66,9 @@ use crate::switch::{
 use crate::table::{ColumnSpec, TableDesc, TableRow, TableState, emit_table};
 use crate::task_hud::{TaskHudDesc, emit_task_hud};
 use crate::terminal_view::{
-    TERMINAL_LINE_HEIGHT, TerminalViewDesc, TerminalViewState, emit_terminal_view_with_glyphs,
+    TERMINAL_VERTICAL_PADDING, TerminalViewDesc, TerminalViewState,
+    collect_visible_source_indices, emit_terminal_view_with_colored_glyphs,
+    plain_text_for_source_row,
 };
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, TextInputVisual, emit_text_input,
@@ -2820,11 +2822,287 @@ impl UiWidget for VirtualMasonryDesc {
     }
 }
 
+/// 将终端检索命中字节区间叠加到 [`unbound_text::TextSpan`] 背景高亮上（保留原有 ANSI 前景色与样式）。
+fn apply_terminal_search_highlight(
+    spans: Vec<unbound_text::TextSpan>,
+    matches: &[std::ops::Range<usize>],
+    bg: unbound_text::SpanColor,
+) -> Vec<unbound_text::TextSpan> {
+    if matches.is_empty() || spans.is_empty() {
+        return spans;
+    }
+    let mut out = Vec::with_capacity(spans.len() + matches.len() * 2);
+    for span in spans {
+        let mut cursor = span.range.start;
+        let span_end = span.range.end;
+        for m in matches {
+            if m.end <= cursor {
+                continue;
+            }
+            if m.start >= span_end {
+                break;
+            }
+            let hi_start = m.start.max(cursor);
+            let hi_end = m.end.min(span_end);
+            if hi_start > cursor {
+                let mut before = span.clone();
+                before.range = cursor..hi_start;
+                out.push(before);
+            }
+            if hi_end > hi_start {
+                let mut hit = span.clone();
+                hit.range = hi_start..hi_end;
+                hit.background = Some(bg);
+                out.push(hit);
+            }
+            cursor = hi_end;
+        }
+        if cursor < span_end {
+            let mut tail = span;
+            tail.range = cursor..span_end;
+            out.push(tail);
+        }
+    }
+    out
+}
+
+/// 计算终端行内 `col` 字符位置所在的词边界（用于双击选词）。
+fn terminal_word_bounds_at_char(text: &str, col: usize) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return (0, 0);
+    }
+    let idx = col.min(chars.len() - 1);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    if !is_word(chars[idx]) {
+        return (idx, (idx + 1).min(chars.len()));
+    }
+    let mut start = idx;
+    while start > 0 && is_word(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = idx + 1;
+    while end < chars.len() && is_word(chars[end]) {
+        end += 1;
+    }
+    (start, end)
+}
+
+/// 将指针坐标换算为终端可见 `(row, char_col)` 位置。
+fn terminal_hit_row_col(
+    desc: &TerminalViewDesc,
+    state: &TerminalViewState,
+    rect: Rect,
+    pos: Vec2,
+    row_count: usize,
+) -> (usize, usize) {
+    if row_count == 0 {
+        return (0, 0);
+    }
+    let line_h = desc.effective_line_height(rect);
+    let rel_y = f64::from(pos.y - rect.origin.y - TERMINAL_VERTICAL_PADDING) + state.scroll_y;
+    let vis_row = if rel_y <= 0.0 {
+        0
+    } else {
+        ((rel_y / f64::from(line_h)).floor() as usize).min(row_count - 1)
+    };
+    let gutter_w = desc.effective_gutter_width(rect);
+    let char_w = (desc.font_size * 0.6).max(4.0);
+    let rel_x = (pos.x - (rect.origin.x + gutter_w + 8.0)).max(0.0);
+    let raw_col = (rel_x / char_w).round() as usize;
+    let source_row = state
+        .visible_indices
+        .get(vis_row)
+        .copied()
+        .unwrap_or(vis_row);
+    let max_col = plain_text_for_source_row(desc, source_row).chars().count();
+    (vis_row, raw_col.min(max_col))
+}
+
 impl UiWidget for TerminalViewDesc {
     type State = TerminalViewState;
 
+    fn initial_state(&self) -> Self::State {
+        let mut st = TerminalViewState::new();
+        st.follow_tail_active = self.follow_tail;
+        st.refresh_cache(self);
+        st
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        state.refresh_cache(self);
+    }
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(400.0), self.rect.height().max(200.0))
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        state.refresh_cache(&desc);
+
+        let row_count = state.visible_indices.len();
+        let line_h = desc.effective_line_height(rect);
+        let viewport_h = f64::from(desc.viewport_rect().height().max(1.0));
+        let vlist = crate::virtual_views::FixedVirtualList::new(row_count, line_h)
+            .with_padding(unbound_abi::Edges::xy(0.0, TERMINAL_VERTICAL_PADDING));
+        let max_scroll = (vlist.total_height_f64() - viewport_h).max(0.0);
+        let page_rows = (viewport_h / f64::from(line_h)).floor().max(1.0) as usize;
+
+        match event {
+            WidgetInputEvent::PointerDown { pos, click_count } => {
+                if row_count == 0 {
+                    state.selection = None;
+                    state.dragging_selection = false;
+                    return false;
+                }
+                let (vis_row, col) = terminal_hit_row_col(&desc, state, rect, *pos, row_count);
+                state.cursor_line = vis_row;
+                let source_row = state.visible_indices.get(vis_row).copied().unwrap_or(vis_row);
+                let plain = plain_text_for_source_row(&desc, source_row);
+                let line_chars = plain.chars().count();
+                if *click_count >= 3 {
+                    state.selection = Some(((vis_row, 0), (vis_row, line_chars)));
+                    state.dragging_selection = false;
+                } else if *click_count == 2 {
+                    let (w0, w1) = terminal_word_bounds_at_char(&plain, col);
+                    state.selection = Some(((vis_row, w0), (vis_row, w1)));
+                    state.dragging_selection = false;
+                } else {
+                    state.selection = Some(((vis_row, col), (vis_row, col)));
+                    state.dragging_selection = true;
+                }
+                true
+            }
+            WidgetInputEvent::PointerDrag { pos } => {
+                if !state.dragging_selection || row_count == 0 {
+                    return false;
+                }
+                let (vis_row, col) = terminal_hit_row_col(&desc, state, rect, *pos, row_count);
+                state.cursor_line = vis_row;
+                if let Some((anchor, _)) = state.selection {
+                    state.selection = Some((anchor, (vis_row, col)));
+                } else {
+                    state.selection = Some(((vis_row, col), (vis_row, col)));
+                }
+                true
+            }
+            WidgetInputEvent::PointerUp { .. } => {
+                if !state.dragging_selection {
+                    return false;
+                }
+                state.dragging_selection = false;
+                if let Some((anchor, head)) = state.selection {
+                    if anchor == head {
+                        state.selection = None;
+                    }
+                }
+                true
+            }
+            WidgetInputEvent::Wheel { delta } => {
+                if max_scroll <= 0.0 {
+                    return false;
+                }
+                let step = -f64::from(delta.y) * f64::from(line_h) * 3.0;
+                let next = (state.scroll_y + step).clamp(0.0, max_scroll);
+                if (next - state.scroll_y).abs() > 0.01 {
+                    state.scroll_y = next;
+                    state.follow_tail_active =
+                        max_scroll <= 0.0 || (max_scroll - next) <= f64::from(line_h) * 0.5;
+                    return true;
+                }
+                false
+            }
+            WidgetInputEvent::KeyDown(chord) => {
+                if row_count == 0 {
+                    return false;
+                }
+                let last_row = row_count - 1;
+                match chord.key {
+                    KeyName::Named("ArrowUp") => {
+                        let prev = state.cursor_line;
+                        state.cursor_line = state.cursor_line.saturating_sub(1);
+                        let row_top = vlist.item_offset_f64(state.cursor_line);
+                        if row_top < state.scroll_y {
+                            state.scroll_y = row_top.clamp(0.0, max_scroll);
+                        }
+                        state.follow_tail_active = false;
+                        if chord.shift {
+                            let anchor = state.selection.map_or((prev, 0), |(a, _)| a);
+                            state.selection = Some((anchor, (state.cursor_line, 0)));
+                        }
+                        true
+                    }
+                    KeyName::Named("ArrowDown") => {
+                        let prev = state.cursor_line;
+                        state.cursor_line = (state.cursor_line + 1).min(last_row);
+                        let row_bottom =
+                            vlist.item_offset_f64(state.cursor_line) + f64::from(line_h);
+                        if row_bottom > state.scroll_y + viewport_h {
+                            state.scroll_y = (row_bottom - viewport_h).clamp(0.0, max_scroll);
+                        }
+                        state.follow_tail_active = max_scroll <= 0.0
+                            || (max_scroll - state.scroll_y) <= f64::from(line_h) * 0.5;
+                        if chord.shift {
+                            let anchor = state.selection.map_or((prev, 0), |(a, _)| a);
+                            state.selection = Some((anchor, (state.cursor_line, 0)));
+                        }
+                        true
+                    }
+                    KeyName::Named("PageUp") => {
+                        state.cursor_line = state.cursor_line.saturating_sub(page_rows);
+                        state.scroll_y =
+                            (state.scroll_y - f64::from(line_h) * (page_rows as f64)).clamp(0.0, max_scroll);
+                        state.follow_tail_active = false;
+                        true
+                    }
+                    KeyName::Named("PageDown") => {
+                        state.cursor_line = (state.cursor_line + page_rows).min(last_row);
+                        state.scroll_y =
+                            (state.scroll_y + f64::from(line_h) * (page_rows as f64)).clamp(0.0, max_scroll);
+                        state.follow_tail_active = max_scroll <= 0.0
+                            || (max_scroll - state.scroll_y) <= f64::from(line_h) * 0.5;
+                        true
+                    }
+                    KeyName::Named("Home") => {
+                        state.cursor_line = 0;
+                        state.scroll_y = 0.0;
+                        state.follow_tail_active = false;
+                        true
+                    }
+                    KeyName::Named("End") => {
+                        state.cursor_line = last_row;
+                        state.scroll_y = max_scroll;
+                        state.follow_tail_active = true;
+                        true
+                    }
+                    KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
+                        let last_src = state.visible_indices.get(last_row).copied().unwrap_or(last_row);
+                        let last_len = plain_text_for_source_row(&desc, last_src).chars().count();
+                        state.selection = Some(((0, 0), (last_row, last_len)));
+                        true
+                    }
+                    KeyName::Named("F3") => {
+                        let target = if chord.shift {
+                            state.prev_match()
+                        } else {
+                            state.next_match()
+                        };
+                        if let Some(target_row) = target {
+                            state.scroll_y = vlist
+                                .scroll_offset_for_index_f64(target_row, viewport_h)
+                                .clamp(0.0, max_scroll);
+                            state.follow_tail_active = false;
+                            return true;
+                        }
+                        false
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
     }
 
     fn emit_laid_out(
@@ -2837,64 +3115,183 @@ impl UiWidget for TerminalViewDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        let gutter_w = 40.0_f32.min(rect.width() * 0.25);
-        let line_h = TERMINAL_LINE_HEIGHT.min((rect.height() - 8.0).max(4.0));
-        let max_lines = ((rect.height() - 12.0) / line_h).floor().max(1.0) as usize;
-        let mut glyphs = Vec::new();
-        if desc.lines.is_empty() {
+        let viewport = desc.viewport_rect();
+        let gutter_w = desc.effective_gutter_width(rect);
+        let line_h = desc.effective_line_height(rect);
+        let visible_source_rows = collect_visible_source_indices(&desc, state);
+        let row_count = visible_source_rows.len();
+
+        let mut colored_glyphs: Vec<crate::rich_text_line::ColoredGlyphQuad> = Vec::new();
+        let mut decorations: Vec<crate::rich_text_line::SpanDecoration> = Vec::new();
+
+        if row_count == 0 {
             if let Some(placeholder) = desc.placeholder.as_deref() {
                 let txt_r = Rect::new(
                     rect.origin.x + gutter_w + 8.0,
-                    rect.origin.y + 8.0,
+                    rect.origin.y + TERMINAL_VERTICAL_PADDING,
                     (rect.width() - gutter_w - 16.0).max(16.0),
                     line_h,
                 );
-                glyphs.extend(text_ctx.shape_line_ellipsized(
+                let quads = text_ctx.shape_line_ellipsized(
                     placeholder,
                     txt_r,
-                    12.5,
+                    desc.font_size,
                     400,
                     AlignX::Left,
                     AlignY::Middle,
-                ));
+                );
+                colored_glyphs.extend(quads.into_iter().map(|quad| {
+                    crate::rich_text_line::ColoredGlyphQuad {
+                        quad,
+                        color: unbound_text::SpanColor::Token(unbound_theme::Token::TEXT_SECONDARY),
+                        opacity: 1.0,
+                    }
+                }));
             }
-        } else {
-            let start_line = ((state.scroll_y.max(0.0) / line_h).floor() as usize)
-                .min(desc.lines.len().saturating_sub(1));
-            for (idx, line) in desc
-                .lines
-                .iter()
-                .skip(start_line)
-                .take(max_lines)
-                .enumerate()
-            {
-                let y = rect.origin.y + 8.0 + idx as f32 * line_h;
-                let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
-                let txt_r = Rect::new(
-                    rect.origin.x + gutter_w + 8.0,
+            return emit_terminal_view_with_colored_glyphs(
+                node,
+                &desc,
+                state,
+                control,
+                &colored_glyphs,
+                &decorations,
+            );
+        }
+
+        let vlist = crate::virtual_views::FixedVirtualList::new(row_count, line_h)
+            .with_padding(unbound_abi::Edges::xy(0.0, TERMINAL_VERTICAL_PADDING));
+        let max_scroll = (vlist.total_height_f64() - f64::from(viewport.height())).max(0.0);
+        let effective_scroll_y = state.scroll_y.clamp(0.0, max_scroll);
+        let visible_range = vlist.visible_range_f64(
+            effective_scroll_y,
+            f64::from(viewport.height()),
+            desc.overscan,
+        );
+
+        let base_style = unbound_text::TextStyle::monospace(desc.font_size);
+        let default_fg = unbound_text::SpanColor::Token(unbound_theme::Token::CODE_TEXT);
+        let query = desc.search_query.trim();
+        let cache_fresh = state.is_cache_fresh(&desc);
+        let fallback_matcher = (!cache_fresh && !query.is_empty())
+            .then(unbound_text::search::SearchMatcher::new);
+
+        for vis_row in visible_range {
+            let Some(&source_row) = visible_source_rows.get(vis_row) else {
+                continue;
+            };
+            let y = rect.origin.y + (vlist.item_offset_f64(vis_row) - effective_scroll_y) as f32;
+
+            if desc.show_line_numbers {
+                let num_r = Rect::new(
+                    rect.origin.x + 4.0,
                     y,
-                    (rect.width() - gutter_w - 16.0).max(16.0),
+                    (gutter_w - 8.0).max(8.0),
                     line_h,
                 );
-                glyphs.extend(text_ctx.shape_line(
-                    &format!("{}", start_line + idx + 1),
+                let num_quads = text_ctx.shape_line(
+                    &format!("{}", source_row + 1),
                     num_r,
-                    12.0,
+                    (desc.font_size - 0.5).max(10.0),
                     400,
                     AlignX::Right,
                     AlignY::Middle,
-                ));
-                glyphs.extend(text_ctx.shape_line_ellipsized(
-                    line,
-                    txt_r,
-                    12.5,
-                    400,
-                    AlignX::Left,
-                    AlignY::Middle,
-                ));
+                );
+                colored_glyphs.extend(num_quads.into_iter().map(|quad| {
+                    crate::rich_text_line::ColoredGlyphQuad {
+                        quad,
+                        color: unbound_text::SpanColor::Token(unbound_theme::Token::TEXT_SECONDARY),
+                        opacity: 1.0,
+                    }
+                }));
             }
+
+            let parsed_fallback;
+            let (plain, ansi_spans): (&str, &[unbound_text::ansi::AnsiSpan]) =
+                if let Some(buf) = &desc.buffer {
+                    match buf.lines().get(source_row) {
+                        Some(line) => (&line.plain, &line.spans),
+                        None => continue,
+                    }
+                } else {
+                    match desc.lines.get(source_row) {
+                        Some(raw) => {
+                            parsed_fallback = unbound_text::ansi::parse_ansi_single_line(raw);
+                            (&parsed_fallback.plain, &parsed_fallback.spans)
+                        }
+                        None => continue,
+                    }
+                };
+
+            if plain.is_empty() {
+                continue;
+            }
+
+            let mut text_spans = unbound_text::ansi::ansi_spans_to_text_spans(
+                plain.len(),
+                ansi_spans,
+                &base_style,
+                default_fg,
+            );
+
+            if !query.is_empty() {
+                if cache_fresh {
+                    if let Ok(match_idx) = state
+                        .search_matches
+                        .binary_search_by_key(&vis_row, |m| m.visible_row)
+                    {
+                        let is_active = state.active_match == Some(match_idx);
+                        let hi_bg = if is_active {
+                            unbound_text::SpanColor::Token(unbound_theme::Token::WARNING_SOFT)
+                        } else {
+                            unbound_text::SpanColor::Token(unbound_theme::Token::ACCENT_SOFT)
+                        };
+                        text_spans = apply_terminal_search_highlight(
+                            text_spans,
+                            &state.search_matches[match_idx].byte_ranges,
+                            hi_bg,
+                        );
+                    }
+                } else if let Some(matcher) = &fallback_matcher {
+                    if let Some(outcome) = matcher.match_text(plain, query) {
+                        if let Some(fm) = outcome.field_matches.first() {
+                            let ranges = unbound_text::search::char_ranges_to_byte_ranges(
+                                plain,
+                                &fm.char_ranges,
+                            );
+                            text_spans = apply_terminal_search_highlight(
+                                text_spans,
+                                &ranges,
+                                unbound_text::SpanColor::Token(unbound_theme::Token::ACCENT_SOFT),
+                            );
+                        }
+                    }
+                }
+            }
+
+            let txt_r = Rect::new(
+                rect.origin.x + gutter_w + 8.0,
+                y,
+                (rect.width() - gutter_w - 16.0).max(16.0),
+                line_h,
+            );
+            let rich_desc = crate::rich_text_line::RichTextLineDesc::new(txt_r, plain, text_spans)
+                .with_base_style(base_style.clone())
+                .with_default_color(default_fg)
+                .with_monospace(true)
+                .with_align(AlignX::Left, AlignY::Middle);
+            let (line_quads, line_decs) = text_ctx.shape_rich_line(&rich_desc);
+            colored_glyphs.extend(line_quads);
+            decorations.extend(line_decs);
         }
-        emit_terminal_view_with_glyphs(node, &desc, state, control, &glyphs)
+
+        emit_terminal_view_with_colored_glyphs(
+            node,
+            &desc,
+            state,
+            control,
+            &colored_glyphs,
+            &decorations,
+        )
     }
 }
 

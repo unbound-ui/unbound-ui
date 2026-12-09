@@ -1346,8 +1346,9 @@ pub use tag_input::{
     TagInputOutcome, TagInputState, TagKey, TagLayout, emit_tag_input, layout_tags,
 };
 pub use terminal_view::{
-    TERMINAL_LINE_HEIGHT, TerminalViewDesc, TerminalViewState, emit_terminal_view,
-    emit_terminal_view_with_glyphs,
+    ConsoleBuffer, ConsoleFilter, ConsoleLine, LogLevel, LogStream, TERMINAL_LINE_HEIGHT,
+    TerminalSearchMatch, TerminalViewDesc, TerminalViewState, emit_terminal_view,
+    emit_terminal_view_with_colored_glyphs, emit_terminal_view_with_glyphs,
 };
 pub use text_area::{
     AREA_PADDING, AREA_RADIUS, AreaLine, TextAreaDesc, TextAreaState, TextAreaVisual,
