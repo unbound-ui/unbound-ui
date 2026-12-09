@@ -350,15 +350,80 @@ impl Oklch {
         Self::from_oklab(c.to_oklab())
     }
 
-    /// 转换回线性 sRGB [`Color`]（将分量钳制在 `[0, 1]` SDR 安全色域内）。
+    /// 转换回线性 sRGB [`Color`]（超出色域时固定 `L` 与 `H` 二分降彩度，保色相映射至 sRGB 色域边界）。
     #[must_use]
     pub fn to_linear(self) -> Color {
+        #[inline]
+        fn in_srgb_gamut(c: Color) -> bool {
+            c.r >= 0.0 && c.r <= 1.0 && c.g >= 0.0 && c.g <= 1.0 && c.b >= 0.0 && c.b <= 1.0
+        }
+
+        let alpha = Color::new(0.0, 0.0, 0.0, self.alpha).alpha_clamped();
+        if self.l <= 0.0 {
+            return Color::new(0.0, 0.0, 0.0, alpha);
+        }
+        if self.l >= 1.0 {
+            return Color::new(1.0, 1.0, 1.0, alpha);
+        }
+        if self.c <= 0.0 || !self.c.is_finite() || !self.h_deg.is_finite() {
+            let gray = Oklab {
+                l: self.l,
+                a: 0.0,
+                b: 0.0,
+                alpha,
+            }
+            .to_linear();
+            return Color::new(
+                gray.r.clamp(0.0, 1.0),
+                gray.g.clamp(0.0, 1.0),
+                gray.b.clamp(0.0, 1.0),
+                alpha,
+            );
+        }
+
         let raw = self.to_oklab().to_linear();
+        if in_srgb_gamut(raw) {
+            return Color::new(raw.r, raw.g, raw.b, alpha);
+        }
+
+        // 线性 RGB 超出 [0, 1] 时禁止直接逐通道 clamp（会导致高饱和红/橙/蓝明显偏色相），
+        // 改为固定亮度 L 与色相 H，在 [0, self.c] 上二分查找 sRGB 色域边界最大合法彩度。
+        let h_rad = self.h_deg.to_radians();
+        let cos_h = h_rad.cos();
+        let sin_h = h_rad.sin();
+
+        let mut lo = 0.0_f32;
+        let mut hi = self.c;
+        let mut best = Oklab {
+            l: self.l,
+            a: 0.0,
+            b: 0.0,
+            alpha,
+        }
+        .to_linear();
+
+        for _ in 0..24 {
+            let mid = 0.5 * (lo + hi);
+            let candidate = Oklab {
+                l: self.l,
+                a: mid * cos_h,
+                b: mid * sin_h,
+                alpha,
+            }
+            .to_linear();
+            if in_srgb_gamut(candidate) {
+                lo = mid;
+                best = candidate;
+            } else {
+                hi = mid;
+            }
+        }
+
         Color::new(
-            raw.r.clamp(0.0, 1.0),
-            raw.g.clamp(0.0, 1.0),
-            raw.b.clamp(0.0, 1.0),
-            raw.alpha_clamped(),
+            best.r.clamp(0.0, 1.0),
+            best.g.clamp(0.0, 1.0),
+            best.b.clamp(0.0, 1.0),
+            alpha,
         )
     }
 }
@@ -477,5 +542,68 @@ mod tests {
     fn premultiply_is_componentwise() {
         let p = Color::new(0.8, 0.4, 0.2, 0.5).premultiplied();
         assert_eq!(p.to_array(), [0.4, 0.2, 0.1, 0.5]);
+    }
+
+    #[test]
+    fn oklch_to_linear_preserves_hue_for_out_of_gamut_red_orange_blue() {
+        fn hue_diff_deg(a: f32, b: f32) -> f32 {
+            let d = (a - b).rem_euclid(360.0);
+            d.min(360.0 - d)
+        }
+
+        // 高饱和红、橙、蓝在目标亮度下均超出 sRGB 色域，二分降彩度后应保持亮度与色相角不变。
+        let cases = [
+            ("red", Oklch::new(0.65, 0.30, 29.0, 1.0)),
+            ("orange", Oklch::new(0.72, 0.26, 55.0, 1.0)),
+            ("blue", Oklch::new(0.55, 0.32, 264.0, 1.0)),
+        ];
+        for (name, input) in cases {
+            let mapped = input.to_linear();
+            assert!(
+                mapped.r >= 0.0
+                    && mapped.r <= 1.0
+                    && mapped.g >= 0.0
+                    && mapped.g <= 1.0
+                    && mapped.b >= 0.0
+                    && mapped.b <= 1.0,
+                "{name}: mapped color out of sRGB gamut: {mapped:?}"
+            );
+            let back = mapped.to_oklch();
+            assert!(
+                (back.l - input.l).abs() < 1e-3,
+                "{name}: lightness drifted: expected {}, got {}",
+                input.l,
+                back.l
+            );
+            assert!(
+                hue_diff_deg(back.h_deg, input.h_deg) < 0.2,
+                "{name}: hue drifted: expected {}°, got {}°",
+                input.h_deg,
+                back.h_deg
+            );
+            assert!(
+                back.c > 0.05 && back.c <= input.c + 1e-4,
+                "{name}: chroma should stay vivid and within input bound: {}",
+                back.c
+            );
+        }
+    }
+
+    #[test]
+    fn oklch_to_linear_handles_in_gamut_and_achromatic_boundaries() {
+        let in_gamut = Color::from_srgb8(0x00, 0x78, 0xD4, 255);
+        let round_trip = in_gamut.to_oklch().to_linear();
+        assert!((round_trip.r - in_gamut.r).abs() < 1e-4);
+        assert!((round_trip.g - in_gamut.g).abs() < 1e-4);
+        assert!((round_trip.b - in_gamut.b).abs() < 1e-4);
+
+        assert_eq!(
+            Oklch::new(0.0, 0.2, 30.0, 0.8).to_linear(),
+            Color::new(0.0, 0.0, 0.0, 0.8)
+        );
+        assert_eq!(
+            Oklch::new(1.0, 0.2, 30.0, 0.8).to_linear(),
+            Color::new(1.0, 1.0, 1.0, 0.8)
+        );
     }
 }

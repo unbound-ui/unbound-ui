@@ -331,6 +331,7 @@ impl SettingsStrings {
         system_default: "System default",
         toggle_on: "On",
         toggle_off: "Off",
+        apply: "Apply",
 
         appearance_title: "Appearance",
         appearance_description: "Theme mode, accent colors, transparency, and backdrop material",
@@ -489,6 +490,7 @@ impl SettingsStrings {
         system_default: "跟随系统默认",
         toggle_on: "开",
         toggle_off: "关",
+        apply: "应用",
 
         appearance_title: "外观",
         appearance_description: "主题模式、强调色、透明效果与窗口后景材质",

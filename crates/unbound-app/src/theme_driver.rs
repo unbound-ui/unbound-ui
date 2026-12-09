@@ -10,8 +10,40 @@ use unbound_gpu::frame::Renderer;
 use unbound_math::color::Color;
 use unbound_theme::{
     AccentBrand, Palette, ProductPreset, ThemeKind, ThemeLut, ThemeSet, ThemeState,
-    ThemeTransition, ThemeTransitionConfig,
+    ThemeTransition, ThemeTransitionConfig, Win11AccentPalette,
 };
+
+fn build_theme_set(
+    preset: ProductPreset,
+    accent: AccentBrand,
+    system_accent: Option<Color>,
+) -> ThemeSet {
+    if let Some(color) = system_accent {
+        if let Some(pal) = unbound_platform::read_system_accent_palette() {
+            let base = pal.base_color();
+            if (base.r - color.r).abs() < 1e-3
+                && (base.g - color.g).abs() < 1e-3
+                && (base.b - color.b).abs() < 1e-3
+            {
+                let win11_pal = Win11AccentPalette {
+                    light3: pal.light3_color(),
+                    light2: pal.light2_color(),
+                    light1: pal.light1_color(),
+                    base,
+                    dark1: pal.dark1_color(),
+                    dark2: pal.dark2_color(),
+                    dark3: pal.dark3_color(),
+                };
+                return ThemeSet::for_product_with_win11_accent_palette(
+                    preset,
+                    accent,
+                    Some(win11_pal),
+                );
+            }
+        }
+    }
+    ThemeSet::for_product_with_system_accent(preset, accent, system_accent)
+}
 
 /// 主题快照识别键（明暗种类、产品预设、品牌强调色与系统强调色比特表示）。
 pub type ThemeSnapshotKey = (ThemeKind, ProductPreset, AccentBrand, Option<[u32; 4]>);
@@ -144,10 +176,7 @@ impl ThemeTransitionDriver {
         system_accent: Option<Color>,
         renderer: Option<&mut Renderer>,
     ) {
-        self.theme = ThemeState::new(
-            ThemeSet::for_product_with_system_accent(key.1, key.2, system_accent),
-            key.0,
-        );
+        self.theme = ThemeState::new(build_theme_set(key.1, key.2, system_accent), key.0);
         self.transition.snap_to(self.theme.active_palette());
         self.uploaded_preset = Some(key);
         if let Some(renderer) = renderer {
@@ -178,10 +207,7 @@ impl ThemeTransitionDriver {
         if key_changed {
             let prev_preset_accent = self.uploaded_preset.map(|(_, p, a, sa)| (p, a, sa));
             if prev_preset_accent != Some((key.1, key.2, key.3)) {
-                self.theme = ThemeState::new(
-                    ThemeSet::for_product_with_system_accent(key.1, key.2, system_accent),
-                    key.0,
-                );
+                self.theme = ThemeState::new(build_theme_set(key.1, key.2, system_accent), key.0);
             } else {
                 let _ = self.theme.switch(key.0);
             }

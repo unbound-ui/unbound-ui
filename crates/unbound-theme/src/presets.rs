@@ -276,40 +276,67 @@ impl ThemeSet {
         )
     }
 
+    fn apply_accent_ramp_to_palette(
+        palette: &Palette,
+        ramp: (Color, Color, Color, Color, Color),
+    ) -> Palette {
+        let mut entries: Vec<(Token, Color)> = crate::TOKENS
+            .iter()
+            .map(|&t| (t, palette.color(t)))
+            .collect();
+        let set_tok = |list: &mut Vec<(Token, Color)>, tok: Token, col: Color| {
+            if let Some(slot) = list.iter_mut().find(|(t, _)| *t == tok) {
+                slot.1 = col;
+            }
+        };
+        let (p, h, pr, soft, on) = ramp;
+        set_tok(&mut entries, Token::PRIMARY, p);
+        set_tok(&mut entries, Token::ON_PRIMARY, on);
+        set_tok(&mut entries, Token::PRIMARY_HOVER, h);
+        set_tok(&mut entries, Token::PRIMARY_PRESSED, pr);
+        set_tok(&mut entries, Token::PRIMARY_SOFT, soft);
+        set_tok(&mut entries, Token::ACCENT, p);
+        set_tok(&mut entries, Token::ON_ACCENT, on);
+        set_tok(&mut entries, Token::ACCENT_SOFT, soft);
+        set_tok(&mut entries, Token::FOCUS_RING, h);
+        set_tok(&mut entries, Token::SELECTION, p.with_alpha(0.22));
+        set_tok(&mut entries, Token::INDETERMINATE_FILL, p);
+        set_tok(&mut entries, Token::PREEDIT_UNDERLINE, p);
+        Palette::new(palette.kind(), &entries)
+    }
+
     /// 在当前主题集上注入操作系统主题强调色，透传至聚焦下划线、主强调与选中指示相关令牌。
     ///
     /// 高对比度调色板保持原样，不破坏无障碍对比度约定。
     #[must_use]
     pub fn with_system_accent(self, accent_color: Color) -> Self {
-        let apply_to_palette = |palette: &Palette, dark_mode: bool| -> Palette {
-            let mut entries: Vec<(Token, Color)> = crate::TOKENS
-                .iter()
-                .map(|&t| (t, palette.color(t)))
-                .collect();
-            let set_tok = |list: &mut Vec<(Token, Color)>, tok: Token, col: Color| {
-                if let Some(slot) = list.iter_mut().find(|(t, _)| *t == tok) {
-                    slot.1 = col;
-                }
-            };
-            let (p, h, pr, soft, on) =
-                crate::win11::accent_ramp_from_color(accent_color, dark_mode);
-            set_tok(&mut entries, Token::PRIMARY, p);
-            set_tok(&mut entries, Token::ON_PRIMARY, on);
-            set_tok(&mut entries, Token::PRIMARY_HOVER, h);
-            set_tok(&mut entries, Token::PRIMARY_PRESSED, pr);
-            set_tok(&mut entries, Token::PRIMARY_SOFT, soft);
-            set_tok(&mut entries, Token::ACCENT, p);
-            set_tok(&mut entries, Token::ON_ACCENT, on);
-            set_tok(&mut entries, Token::ACCENT_SOFT, soft);
-            set_tok(&mut entries, Token::FOCUS_RING, h);
-            set_tok(&mut entries, Token::SELECTION, p.with_alpha(0.22));
-            set_tok(&mut entries, Token::INDETERMINATE_FILL, p);
-            set_tok(&mut entries, Token::PREEDIT_UNDERLINE, p);
-            Palette::new(palette.kind(), &entries)
-        };
+        let light = Self::apply_accent_ramp_to_palette(
+            self.palette(ThemeKind::Light),
+            crate::win11::accent_ramp_from_color(accent_color, false),
+        );
+        let dark = Self::apply_accent_ramp_to_palette(
+            self.palette(ThemeKind::Dark),
+            crate::win11::accent_ramp_from_color(accent_color, true),
+        );
+        let high_contrast = self.palette(ThemeKind::HighContrast).clone();
+        Self::from_palettes(light, dark, high_contrast)
+    }
 
-        let light = apply_to_palette(self.palette(ThemeKind::Light), false);
-        let dark = apply_to_palette(self.palette(ThemeKind::Dark), true);
+    /// 使用 Windows 11 原生 `AccentPalette` 槽位（深色 `Light2`/`Light1`/`Light3`，浅色 `Dark1`/`Dark2`/`Dark3`）
+    /// 1:1 注入系统强调色至当前主题集；高对比度调色板保持原样。
+    #[must_use]
+    pub fn with_win11_accent_palette(
+        self,
+        accent_palette: crate::win11::Win11AccentPalette,
+    ) -> Self {
+        let light = Self::apply_accent_ramp_to_palette(
+            self.palette(ThemeKind::Light),
+            crate::win11::accent_ramp_from_palette(accent_palette, false),
+        );
+        let dark = Self::apply_accent_ramp_to_palette(
+            self.palette(ThemeKind::Dark),
+            crate::win11::accent_ramp_from_palette(accent_palette, true),
+        );
         let high_contrast = self.palette(ThemeKind::HighContrast).clone();
         Self::from_palettes(light, dark, high_contrast)
     }
@@ -327,6 +354,20 @@ impl ThemeSet {
         let base = Self::for_product(preset, accent);
         match system_accent {
             Some(color) => base.with_system_accent(color),
+            None => base,
+        }
+    }
+
+    /// 根据宿主产品预设、品牌强调色与可选 Win11 原生 `AccentPalette` 生成完整 3 主题调色板集合。
+    #[must_use]
+    pub fn for_product_with_win11_accent_palette(
+        preset: ProductPreset,
+        accent: AccentBrand,
+        accent_palette: Option<crate::win11::Win11AccentPalette>,
+    ) -> Self {
+        let base = Self::for_product(preset, accent);
+        match accent_palette {
+            Some(pal) => base.with_win11_accent_palette(pal),
             None => base,
         }
     }
@@ -522,5 +563,36 @@ mod tests {
         // 生成 4 KiB LUT 合法
         let lut = ThemeLut::from_palette(themed_dark);
         assert_eq!(lut.bytes().len(), 4096);
+    }
+
+    #[test]
+    fn with_win11_accent_palette_binds_exact_light2_and_dark1_slots() {
+        let pal = crate::win11::Win11AccentPalette {
+            light3: Color::from_srgb8(0xF5, 0xC6, 0xFF, 255),
+            light2: Color::from_srgb8(0xDB, 0x9A, 0xE5, 255),
+            light1: Color::from_srgb8(0xC7, 0x7A, 0xD4, 255),
+            base: Color::from_srgb8(0x9A, 0x4C, 0xA8, 255),
+            dark1: Color::from_srgb8(0x7B, 0x38, 0x87, 255),
+            dark2: Color::from_srgb8(0x61, 0x2B, 0x6B, 255),
+            dark3: Color::from_srgb8(0x47, 0x1E, 0x4F, 255),
+        };
+        let base = ThemeSet::for_product(ProductPreset::Win11, AccentBrand::Blue);
+        let themed = ThemeSet::for_product_with_win11_accent_palette(
+            ProductPreset::Win11,
+            AccentBrand::Blue,
+            Some(pal),
+        );
+        let dark = themed.palette(ThemeKind::Dark);
+        let light = themed.palette(ThemeKind::Light);
+        assert_eq!(dark.color(Token::PRIMARY), pal.light2);
+        assert_eq!(dark.color(Token::PRIMARY_HOVER), pal.light1);
+        assert_eq!(dark.color(Token::PRIMARY_PRESSED), pal.light3);
+        assert_eq!(light.color(Token::PRIMARY), pal.dark1);
+        assert_eq!(light.color(Token::PRIMARY_HOVER), pal.dark2);
+        assert_eq!(light.color(Token::PRIMARY_PRESSED), pal.dark3);
+        assert_eq!(
+            themed.palette(ThemeKind::HighContrast),
+            base.palette(ThemeKind::HighContrast)
+        );
     }
 }
