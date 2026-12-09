@@ -53,7 +53,8 @@ use crate::window_host_core::{
 };
 use crate::window_runner::TrayMenuWindowSurface;
 use crate::{
-    AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureOp, ImeUpdate, ThemeKind,
+    AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureOp, ImeUpdate,
+    ManagedExternalTextureOp, ThemeKind,
     TileAtlasOp, VideoSurfaceOp, WindowCommand,
 };
 
@@ -708,6 +709,15 @@ impl<A: Application> WindowContext<A> {
     ) -> bool {
         self.gpu_ops_context()
             .process_external_texture_ops(ops, window)
+    }
+
+    fn process_managed_external_texture_ops(
+        &mut self,
+        ops: Vec<ManagedExternalTextureOp>,
+        window: &NativeWindow,
+    ) -> bool {
+        self.gpu_ops_context()
+            .process_managed_external_texture_ops(ops, window)
     }
 
     /// 消费本窗口的视频表面上传、离屏驱逐与释放操作，并将分配结果回写至 `AssetHub`。
@@ -6171,6 +6181,12 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 .active_surfaces
                 > 0;
         if ctx.process_external_texture_ops(report.external_texture_ops, window) {
+            ctx.frame_dropped = true;
+            device_lost = true;
+        }
+        if !device_lost
+            && ctx.process_managed_external_texture_ops(report.managed_external_texture_ops, window)
+        {
             ctx.frame_dropped = true;
             device_lost = true;
         }

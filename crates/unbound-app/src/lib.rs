@@ -154,7 +154,7 @@ pub use appearance::{
 };
 pub use assets::{
     AssetHub, AssetResidency, ExternalTextureHandle, ExternalTextureOp, ExternalTextureState,
-    TextureBlurRequest,
+    ManagedExternalTextureOp, TextureBlurRequest,
 };
 pub use backdrop::{
     MICA_READY_EVENT_ID, MicaBackdrop, WindowBackdropController, fallback_reason_zh,
@@ -11710,6 +11710,8 @@ pub struct FrameReport {
     pub atlas_uploads: Vec<AtlasUpload>,
     /// 本帧待窗口运行器执行的外部纹理槽上传、更新与释放操作队列。
     pub external_texture_ops: Vec<ExternalTextureOp>,
+    /// 本帧待窗口运行器执行的通用外部纹理（HDR/R32F/Mipmap/Win32/外部视图）GPU 操作队列。
+    pub managed_external_texture_ops: Vec<ManagedExternalTextureOp>,
     /// 本帧待窗口运行器或测试驱动执行的视频表面上传、驱逐与释放操作队列。
     pub video_surface_ops: Vec<VideoSurfaceOp>,
     /// 本帧待 GPU 渲染运行器执行的外部纹理/视频表面零拷贝高斯模糊请求列表。
@@ -11900,6 +11902,8 @@ pub struct AppRuntime<A: Application> {
     deferred_atlas_uploads: Vec<AtlasUpload>,
     /// 无 GPU 消费方逻辑推进暂存的外部纹理操作队列。
     deferred_external_texture_ops: Vec<ExternalTextureOp>,
+    /// 无 GPU 消费方逻辑推进暂存的通用外部纹理操作队列。
+    deferred_managed_external_texture_ops: Vec<ManagedExternalTextureOp>,
     /// 无 GPU 消费方逻辑推进暂存的 BC7 图集操作队列。
     deferred_bc7_ops: Vec<Bc7GpuOp>,
     /// 无 GPU 消费方逻辑推进暂存的瓦片图集操作队列。
@@ -12148,6 +12152,7 @@ impl<A: Application> AppRuntime<A> {
             scene_revision: 0,
             deferred_atlas_uploads: Vec::new(),
             deferred_external_texture_ops: Vec::new(),
+            deferred_managed_external_texture_ops: Vec::new(),
             deferred_bc7_ops: Vec::new(),
             deferred_tile_atlas_ops: Vec::new(),
             force_rebuild: true,
@@ -15735,6 +15740,7 @@ impl<A: Application> AppRuntime<A> {
     pub fn clear_deferred_gpu_queues(&mut self) {
         self.deferred_atlas_uploads.clear();
         self.deferred_external_texture_ops.clear();
+        self.deferred_managed_external_texture_ops.clear();
         self.deferred_bc7_ops.clear();
         self.deferred_tile_atlas_ops.clear();
     }
@@ -15764,6 +15770,10 @@ impl<A: Application> AppRuntime<A> {
             self.deferred_external_texture_ops
                 .append(&mut report.external_texture_ops);
         }
+        if !report.managed_external_texture_ops.is_empty() {
+            self.deferred_managed_external_texture_ops
+                .append(&mut report.managed_external_texture_ops);
+        }
         if !report.bc7_ops.is_empty() {
             self.deferred_bc7_ops.append(&mut report.bc7_ops);
         }
@@ -15777,6 +15787,12 @@ impl<A: Application> AppRuntime<A> {
     fn take_external_texture_ops_merged(&mut self) -> Vec<ExternalTextureOp> {
         let mut ops = core::mem::take(&mut self.deferred_external_texture_ops);
         ops.extend(self.asset_hub.take_external_texture_ops());
+        ops
+    }
+
+    fn take_managed_external_texture_ops_merged(&mut self) -> Vec<ManagedExternalTextureOp> {
+        let mut ops = core::mem::take(&mut self.deferred_managed_external_texture_ops);
+        ops.extend(self.asset_hub.take_managed_external_texture_ops());
         ops
     }
 
@@ -15948,6 +15964,7 @@ impl<A: Application> AppRuntime<A> {
                 backdrops: self.backdrops.clone(),
                 atlas_uploads: self.collect_atlas_uploads(),
                 external_texture_ops: self.take_external_texture_ops_merged(),
+                managed_external_texture_ops: self.take_managed_external_texture_ops_merged(),
                 video_surface_ops: Vec::new(),
                 texture_blurs: self.last_texture_blurs.clone(),
                 video_frame_upload_count: video_metrics.frame_upload_count,
@@ -16717,6 +16734,7 @@ impl<A: Application> AppRuntime<A> {
             backdrops: self.backdrops.clone(),
             atlas_uploads: self.collect_atlas_uploads(),
             external_texture_ops: self.take_external_texture_ops_merged(),
+            managed_external_texture_ops: self.take_managed_external_texture_ops_merged(),
             video_surface_ops,
             texture_blurs: self.last_texture_blurs.clone(),
             video_frame_upload_count: video_metrics.frame_upload_count,
@@ -20864,6 +20882,60 @@ mod tests {
         assert!(rt.asset_hub_mut().release_external_texture(cancelled));
         let report3 = rt.frame(0.0);
         assert!(report3.external_texture_ops.is_empty());
+    }
+
+    #[test]
+    fn frame_report_drains_managed_external_texture_ops_in_order() {
+        struct EmptyApp;
+        impl Application for EmptyApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), _: AppEvent, _: &mut AppContext) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), _: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut rt = AppRuntime::new(EmptyApp, Vec2::new(640.0, 480.0));
+        let _ = rt.frame(0.0);
+
+        let desc = unbound_gpu::ManagedExternalTextureDesc::new_with_format(
+            2,
+            2,
+            unbound_gpu::frame::ExternalTextureFormat::R32Float,
+        );
+        let handle = rt
+            .asset_hub_mut()
+            .upload_external_texture(desc, vec![0u8; 16]);
+        let logic_report = rt.step_logic_frame(0.0);
+        assert_eq!(logic_report.managed_external_texture_ops.len(), 1);
+        assert!(matches!(
+            logic_report.managed_external_texture_ops[0],
+            ManagedExternalTextureOp::Upload { handle: h, .. } if h == handle
+        ));
+
+        let report1 = rt.frame(0.0);
+        assert_eq!(report1.managed_external_texture_ops.len(), 1);
+        assert!(matches!(
+            report1.managed_external_texture_ops[0],
+            ManagedExternalTextureOp::Upload { handle: h, .. } if h == handle
+        ));
+
+        rt.asset_hub_mut()
+            .commit_external_texture_slot(handle, Ok(51));
+        assert!(
+            rt.asset_hub_mut()
+                .update_external_texture(handle, desc, vec![1u8; 16])
+        );
+        assert!(rt.asset_hub_mut().release_external_texture(handle));
+        let report2 = rt.frame(0.0);
+        assert_eq!(
+            report2.managed_external_texture_ops,
+            vec![ManagedExternalTextureOp::Release { handle }]
+        );
+
+        let report3 = rt.frame(0.0);
+        assert!(report3.managed_external_texture_ops.is_empty());
     }
 
     #[test]
