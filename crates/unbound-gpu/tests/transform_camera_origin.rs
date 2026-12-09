@@ -11,11 +11,11 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use unbound_gpu::data::{
-    BlendMode, CLIP_NONE, GpuClipNode, GpuPrimitiveInstance, GpuTransform, PassLayer, PrimFlags,
-    PrimType, SubElement,
+    BlendMode, CLIP_NONE, ExternalTextureFilter, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
+    GpuTransform, ImageChannelMask, PassLayer, PrimFlags, PrimType, SubElement,
 };
 use unbound_gpu::device::{gpu_test_guard, test_device};
-use unbound_gpu::frame::{Camera, Renderer, SceneUpload};
+use unbound_gpu::frame::{Camera, ManagedExternalTextureDesc, Renderer, SceneUpload};
 use unbound_math::{Affine2, Color, Vec2};
 use unbound_theme::Token;
 
@@ -183,12 +183,13 @@ fn build_four_quadrants(transform_idx: u32, clip_idx: u32) -> [GpuPrimitiveInsta
     ]
 }
 
-/// 执行一次离屏渲染并回读完整帧缓冲（BGRA8）。
-fn render_and_readback(
+/// 执行一次离屏渲染（含自定义 `GpuPayload`）并回读完整帧缓冲（BGRA8）。
+fn render_and_readback_with_payloads(
     renderer: &mut Renderer,
     prims: &[GpuPrimitiveInstance],
     transforms: &[GpuTransform],
     clips: &[GpuClipNode],
+    payloads: &[GpuPayload],
     generation: u64,
 ) -> Vec<u8> {
     let camera = Camera::ui((VIEWPORT_W as f32, VIEWPORT_H as f32), 1.0);
@@ -202,7 +203,7 @@ fn render_and_readback(
         primitives: prims,
         transforms,
         clips,
-        payloads: &[],
+        payloads,
         generation,
         camera,
         key_prefix: (PassLayer::Ui as u64) << 56,
@@ -220,6 +221,17 @@ fn render_and_readback(
         "readback buffer size mismatch"
     );
     pixels
+}
+
+/// 执行一次离屏渲染并回读完整帧缓冲（BGRA8）。
+fn render_and_readback(
+    renderer: &mut Renderer,
+    prims: &[GpuPrimitiveInstance],
+    transforms: &[GpuTransform],
+    clips: &[GpuClipNode],
+    generation: u64,
+) -> Vec<u8> {
+    render_and_readback_with_payloads(renderer, prims, transforms, clips, &[], generation)
 }
 
 /// 从 BGRA8 回读缓冲中按 `(x, y)` 采样并转换为 RGBA8。
@@ -639,6 +651,430 @@ fn clip_node_preserves_transformed_target_and_clips_outside_pixels() {
         "mirror_x half clip removes blue",
     );
     assert_outside_clip_is_background(&mirror_half_pixels, mirror_half_clip, "mirror_x half clip");
+
+    renderer.destroy();
+}
+
+/// 上传 4x4 纯色 sRGB RGBA8 外部纹理（使用 `Nearest` 采样与默认 `ClampToEdge`）。
+fn upload_solid_rgba_texture(renderer: &mut Renderer, rgba: [u8; 4]) -> u32 {
+    let mut bytes = Vec::with_capacity(4 * 4 * 4);
+    for _ in 0..16 {
+        bytes.extend_from_slice(&rgba);
+    }
+    let desc =
+        ManagedExternalTextureDesc::new(4, 4, true).with_filter(ExternalTextureFilter::Nearest);
+    renderer
+        .upload_external_texture(desc, &bytes)
+        .expect("upload solid RGBA8 texture failed")
+}
+
+/// 上传 8x8 四象限 sRGB RGBA8 外部纹理（左上红、右上绿、左下蓝、右下黄）。
+fn upload_four_quadrant_texture(renderer: &mut Renderer) -> u32 {
+    let mut bytes = Vec::with_capacity(8 * 8 * 4);
+    for y in 0..8 {
+        for x in 0..8 {
+            let color = match (x < 4, y < 4) {
+                (true, true) => COLOR_RED,
+                (false, true) => COLOR_GREEN,
+                (true, false) => COLOR_BLUE,
+                (false, false) => COLOR_YELLOW,
+            };
+            bytes.extend_from_slice(&color);
+        }
+    }
+    let desc =
+        ManagedExternalTextureDesc::new(8, 8, true).with_filter(ExternalTextureFilter::Nearest);
+    renderer
+        .upload_external_texture(desc, &bytes)
+        .expect("upload four-quadrant RGBA8 texture failed")
+}
+
+/// 构造带 `PrimFlags::NO_AA` 的图片图元（用于无缝拼接瓦片与硬边裁剪回归）。
+#[allow(clippy::too_many_arguments)]
+fn no_aa_image_quad(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    slot: u32,
+    transform_idx: u32,
+    clip_idx: u32,
+    payload_idx: u32,
+) -> GpuPrimitiveInstance {
+    GpuPrimitiveInstance {
+        chunk_id: [0, 0],
+        local_pos: [x, y],
+        size: [w, h],
+        corner_radii: [0; 4],
+        border_width: 0,
+        shadow_blur: 0,
+        transform_idx,
+        clip_idx,
+        fill_token_or_uv: u32::from(Token::NONE.raw()),
+        border_token_or_tex: slot,
+        prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+            PrimType::Image,
+            BlendMode::Normal,
+            PrimFlags::with_sub(SubElement::Content, PrimFlags::NO_AA).bits(),
+        ),
+        z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(1000, 1.0),
+        extra_payload_idx: payload_idx,
+    }
+}
+
+/// 计算矩形 `[x, y, x+w, y+h]` 经仿射变换后的屏幕 AABB `[min_x, min_y, max_x, max_y]`。
+fn transformed_rect_aabb(x: f32, y: f32, w: f32, h: f32, affine: Affine2) -> [f32; 4] {
+    let corners = [
+        affine.apply(Vec2::new(x, y)),
+        affine.apply(Vec2::new(x + w, y)),
+        affine.apply(Vec2::new(x + w, y + h)),
+        affine.apply(Vec2::new(x, y + h)),
+    ];
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for c in corners {
+        min_x = min_x.min(c.x);
+        min_y = min_y.min(c.y);
+        max_x = max_x.max(c.x);
+        max_y = max_y.max(c.y);
+    }
+    [min_x, min_y, max_x, max_y]
+}
+
+#[test]
+fn rotated_no_aa_image_clips_aabb_corners_without_clamp_streaks() {
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    let slot = upload_four_quadrant_texture(&mut renderer);
+    let payload = GpuPayload::image_sampled(
+        [0.0, 0.0],
+        [1.0, 1.0],
+        ImageChannelMask::Rgba,
+        true,
+        ExternalTextureFilter::Nearest,
+        false,
+    );
+
+    // 将 160x120 图片居中放置于窗口中心，旋转 30° 与 45° 后其屏幕 AABB 四角位于旋转矩形之外。
+    let rect_x = WINDOW_CENTER.x - 80.0;
+    let rect_y = WINDOW_CENTER.y - 60.0;
+    let rect_w = 160.0;
+    let rect_h = 120.0;
+    let prim = no_aa_image_quad(rect_x, rect_y, rect_w, rect_h, slot, 1, CLIP_NONE, 0);
+
+    let local_quadrants = [
+        (
+            "top-left (red)",
+            Vec2::new(rect_x + 40.0, rect_y + 30.0),
+            COLOR_RED,
+        ),
+        (
+            "top-right (green)",
+            Vec2::new(rect_x + 120.0, rect_y + 30.0),
+            COLOR_GREEN,
+        ),
+        (
+            "bottom-left (blue)",
+            Vec2::new(rect_x + 40.0, rect_y + 90.0),
+            COLOR_BLUE,
+        ),
+        (
+            "bottom-right (yellow)",
+            Vec2::new(rect_x + 120.0, rect_y + 90.0),
+            COLOR_YELLOW,
+        ),
+    ];
+
+    for (idx, deg) in [30.0_f32, 45.0_f32].iter().enumerate() {
+        let affine = Affine2::around(WINDOW_CENTER, Vec2::ONE, deg.to_radians(), Vec2::ZERO);
+        let transforms = [GpuTransform::IDENTITY, GpuTransform::from_affine(affine)];
+        let pixels = render_and_readback_with_payloads(
+            &mut renderer,
+            &[prim],
+            &transforms,
+            &[],
+            &[payload],
+            (idx + 1) as u64,
+        );
+
+        // 校验旋转矩形内部四个象限中心颜色精确匹配。
+        for (q_name, local_pt, expected_rgba) in local_quadrants {
+            let screen_pt = affine.apply(local_pt);
+            let label = format!("rot {deg} deg NO_AA image {q_name}");
+            assert_pixel_at(&pixels, screen_pt, expected_rgba, &label);
+        }
+
+        // 校验屏幕 AABB 四角向内偏移 6px（仍在旋转矩形外、但在屏幕 AABB 内）必须为纯背景，
+        // 严禁因缺少 `step(sd, 0.0)` 硬边裁剪而绘出 `CLAMP_TO_EDGE` 边缘条纹。
+        let aabb = transformed_rect_aabb(rect_x, rect_y, rect_w, rect_h, affine);
+        let aabb_outer_corners = [
+            (
+                "AABB top-left corner",
+                Vec2::new(aabb[0] + 6.0, aabb[1] + 6.0),
+            ),
+            (
+                "AABB top-right corner",
+                Vec2::new(aabb[2] - 6.0, aabb[1] + 6.0),
+            ),
+            (
+                "AABB bottom-left corner",
+                Vec2::new(aabb[0] + 6.0, aabb[3] - 6.0),
+            ),
+            (
+                "AABB bottom-right corner",
+                Vec2::new(aabb[2] - 6.0, aabb[3] - 6.0),
+            ),
+        ];
+        for (corner_name, pt) in aabb_outer_corners {
+            let label = format!("rot {deg} deg NO_AA image {corner_name}");
+            assert_pixel_at(&pixels, pt, COLOR_BG, &label);
+        }
+
+        // 覆盖面积应接近原始矩形面积 160x120，不可膨胀为外接 AABB 面积。
+        let non_bg = count_non_background_pixels(&pixels);
+        assert!(
+            non_bg.abs_diff(EXPECTED_BLOCK_AREA) <= AREA_TOLERANCE,
+            "rot {deg} deg NO_AA image: non-background pixel count {non_bg} diverged from expected {EXPECTED_BLOCK_AREA} (+/-{AREA_TOLERANCE})"
+        );
+    }
+
+    renderer.destroy();
+}
+
+#[test]
+fn mirrored_and_rotated_no_aa_image_clips_aabb_corners_and_flips_quadrants() {
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    let slot = upload_four_quadrant_texture(&mut renderer);
+    let payload = GpuPayload::image_sampled(
+        [0.0, 0.0],
+        [1.0, 1.0],
+        ImageChannelMask::Rgba,
+        true,
+        ExternalTextureFilter::Nearest,
+        false,
+    );
+
+    let rect_x = WINDOW_CENTER.x - 80.0;
+    let rect_y = WINDOW_CENTER.y - 60.0;
+    let rect_w = 160.0;
+    let rect_h = 120.0;
+    let prim = no_aa_image_quad(rect_x, rect_y, rect_w, rect_h, slot, 1, CLIP_NONE, 0);
+
+    let local_quadrants = [
+        (
+            "top-left (red)",
+            Vec2::new(rect_x + 40.0, rect_y + 30.0),
+            COLOR_RED,
+        ),
+        (
+            "top-right (green)",
+            Vec2::new(rect_x + 120.0, rect_y + 30.0),
+            COLOR_GREEN,
+        ),
+        (
+            "bottom-left (blue)",
+            Vec2::new(rect_x + 40.0, rect_y + 90.0),
+            COLOR_BLUE,
+        ),
+        (
+            "bottom-right (yellow)",
+            Vec2::new(rect_x + 120.0, rect_y + 90.0),
+            COLOR_YELLOW,
+        ),
+    ];
+
+    let cases = [
+        ("mirror_x + rot 35 deg", Vec2::new(-1.0, 1.0), 35.0_f32),
+        ("mirror_y + rot 45 deg", Vec2::new(1.0, -1.0), 45.0_f32),
+    ];
+
+    for (idx, (case_name, scale, deg)) in cases.iter().enumerate() {
+        let affine = Affine2::around(WINDOW_CENTER, *scale, deg.to_radians(), Vec2::ZERO);
+        let transforms = [GpuTransform::IDENTITY, GpuTransform::from_affine(affine)];
+        let pixels = render_and_readback_with_payloads(
+            &mut renderer,
+            &[prim],
+            &transforms,
+            &[],
+            &[payload],
+            (idx + 1) as u64,
+        );
+
+        for (q_name, local_pt, expected_rgba) in local_quadrants {
+            let screen_pt = affine.apply(local_pt);
+            let label = format!("{case_name} NO_AA image {q_name}");
+            assert_pixel_at(&pixels, screen_pt, expected_rgba, &label);
+        }
+
+        let aabb = transformed_rect_aabb(rect_x, rect_y, rect_w, rect_h, affine);
+        let aabb_outer_corners = [
+            (
+                "AABB top-left corner",
+                Vec2::new(aabb[0] + 6.0, aabb[1] + 6.0),
+            ),
+            (
+                "AABB top-right corner",
+                Vec2::new(aabb[2] - 6.0, aabb[1] + 6.0),
+            ),
+            (
+                "AABB bottom-left corner",
+                Vec2::new(aabb[0] + 6.0, aabb[3] - 6.0),
+            ),
+            (
+                "AABB bottom-right corner",
+                Vec2::new(aabb[2] - 6.0, aabb[3] - 6.0),
+            ),
+        ];
+        for (corner_name, pt) in aabb_outer_corners {
+            let label = format!("{case_name} NO_AA image {corner_name}");
+            assert_pixel_at(&pixels, pt, COLOR_BG, &label);
+        }
+
+        let non_bg = count_non_background_pixels(&pixels);
+        assert!(
+            non_bg.abs_diff(EXPECTED_BLOCK_AREA) <= AREA_TOLERANCE,
+            "{case_name} NO_AA image: non-background pixel count {non_bg} diverged from expected {EXPECTED_BLOCK_AREA} (+/-{AREA_TOLERANCE})"
+        );
+    }
+
+    renderer.destroy();
+}
+
+#[test]
+fn adjacent_rotated_no_aa_image_tiles_stitch_seamlessly_without_aabb_overlap() {
+    let _guard = gpu_test_guard();
+    let Some(mut renderer) = create_test_renderer() else {
+        return;
+    };
+
+    let red_slot = upload_solid_rgba_texture(&mut renderer, COLOR_RED);
+    let green_slot = upload_solid_rgba_texture(&mut renderer, COLOR_GREEN);
+    let payload = GpuPayload::image_sampled(
+        [0.0, 0.0],
+        [1.0, 1.0],
+        ImageChannelMask::Rgba,
+        true,
+        ExternalTextureFilter::Nearest,
+        false,
+    );
+
+    // 两块相邻 100x120 瓦片在局部 x = 320.0 处无缝拼接，绕公共中心顺时针旋转 30°。
+    let tile_w = 100.0;
+    let tile_h = 120.0;
+    let left_x = WINDOW_CENTER.x - tile_w;
+    let right_x = WINDOW_CENTER.x;
+    let top_y = WINDOW_CENTER.y - tile_h * 0.5;
+
+    let left_tile = no_aa_image_quad(left_x, top_y, tile_w, tile_h, red_slot, 1, CLIP_NONE, 0);
+    let right_tile = no_aa_image_quad(right_x, top_y, tile_w, tile_h, green_slot, 1, CLIP_NONE, 0);
+
+    let affine = Affine2::around(WINDOW_CENTER, Vec2::ONE, 30.0_f32.to_radians(), Vec2::ZERO);
+    let transforms = [GpuTransform::IDENTITY, GpuTransform::from_affine(affine)];
+    let pixels = render_and_readback_with_payloads(
+        &mut renderer,
+        &[left_tile, right_tile],
+        &transforms,
+        &[],
+        &[payload],
+        1,
+    );
+
+    // 1. 公共边无缝拼接检查：沿公共边 x = 320.0（避开两端 8px 端点）及其 ±1px 邻域
+    //    不得出现任何背景色裂缝像素。
+    let mut seam_bg_leaks = 0usize;
+    for step in 0..=50 {
+        let local_y = top_y + 10.0 + (step as f32) * 2.0;
+        for dx in [-1.0_f32, 0.0, 1.0] {
+            let pt = affine.apply(Vec2::new(WINDOW_CENTER.x + dx, local_y));
+            let actual = sample_rgba(&pixels, pt.x.round() as u32, pt.y.round() as u32);
+            if rgba_matches(actual, COLOR_BG, CHANNEL_TOLERANCE) {
+                seam_bg_leaks += 1;
+            }
+        }
+    }
+    assert_eq!(
+        seam_bg_leaks, 0,
+        "rotated adjacent NO_AA tiles leaked {seam_bg_leaks} background pixels along shared seam"
+    );
+
+    // 2. 无 AABB 外角互盖检查：
+    //    在旋转 30° 下，右瓦片（绿）的屏幕 AABB 会向左上侵入左瓦片（红）的顶部内部区域，
+    //    左瓦片（红）的屏幕 AABB 会向右下侵入右瓦片（绿）的底部内部区域；
+    //    硬裁剪生效时，两侧采样点必须严格保持各自原色，绝不发生互盖。
+    let left_inside_samples = [
+        (
+            "left tile upper near seam",
+            Vec2::new(WINDOW_CENTER.x - 12.0, top_y + 12.0),
+        ),
+        (
+            "left tile center",
+            Vec2::new(left_x + 50.0, WINDOW_CENTER.y),
+        ),
+        (
+            "left tile lower near seam",
+            Vec2::new(WINDOW_CENTER.x - 12.0, top_y + tile_h - 12.0),
+        ),
+    ];
+    for (label, local_pt) in left_inside_samples {
+        assert_pixel_at(&pixels, affine.apply(local_pt), COLOR_RED, label);
+    }
+
+    let right_inside_samples = [
+        (
+            "right tile upper near seam",
+            Vec2::new(WINDOW_CENTER.x + 12.0, top_y + 12.0),
+        ),
+        (
+            "right tile center",
+            Vec2::new(right_x + 50.0, WINDOW_CENTER.y),
+        ),
+        (
+            "right tile lower near seam",
+            Vec2::new(WINDOW_CENTER.x + 12.0, top_y + tile_h - 12.0),
+        ),
+    ];
+    for (label, local_pt) in right_inside_samples {
+        assert_pixel_at(&pixels, affine.apply(local_pt), COLOR_GREEN, label);
+    }
+
+    // 3. 整体组合 AABB 四角外区域必须保持纯背景，且总面积接近 200x120 = 24000。
+    let combined_aabb = transformed_rect_aabb(left_x, top_y, tile_w * 2.0, tile_h, affine);
+    for (corner_name, pt) in [
+        (
+            "combined AABB top-left",
+            Vec2::new(combined_aabb[0] + 6.0, combined_aabb[1] + 6.0),
+        ),
+        (
+            "combined AABB top-right",
+            Vec2::new(combined_aabb[2] - 6.0, combined_aabb[1] + 6.0),
+        ),
+        (
+            "combined AABB bottom-left",
+            Vec2::new(combined_aabb[0] + 6.0, combined_aabb[3] - 6.0),
+        ),
+        (
+            "combined AABB bottom-right",
+            Vec2::new(combined_aabb[2] - 6.0, combined_aabb[3] - 6.0),
+        ),
+    ] {
+        assert_pixel_at(&pixels, pt, COLOR_BG, corner_name);
+    }
+
+    let expected_area = (tile_w as usize) * 2 * (tile_h as usize);
+    let non_bg = count_non_background_pixels(&pixels);
+    assert!(
+        non_bg.abs_diff(expected_area) <= AREA_TOLERANCE,
+        "adjacent rotated NO_AA tiles: non-background pixel count {non_bg} diverged from expected {expected_area} (+/-{AREA_TOLERANCE})"
+    );
 
     renderer.destroy();
 }

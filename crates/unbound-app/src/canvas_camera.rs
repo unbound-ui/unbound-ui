@@ -169,6 +169,9 @@ pub fn rotated_bounding_size(size: (f32, f32), rotation_deg: f32) -> (f32, f32) 
 }
 
 /// 计算在任意旋转角度下 `Contain` 或 `Cover` 的精确适应倍率。
+///
+/// - `cover == false`（`Contain`）：使旋转后的内容外接矩形完整落入视口；
+/// - `cover == true`（`Cover`）：按视口反向旋转投影跨度计算，使视口四角完整落入内容矩形内且无露边。
 #[inline]
 #[must_use]
 pub fn compute_rotated_fit_zoom(
@@ -179,12 +182,21 @@ pub fn compute_rotated_fit_zoom(
     min_zoom: f32,
     max_zoom: f32,
 ) -> f32 {
-    let (bw, bh) = rotated_bounding_size(content_world_size, rotation_deg);
+    let w = content_world_size.0.max(1.0);
+    let h = content_world_size.1.max(1.0);
     let vw = viewport_size.0.max(1.0);
     let vh = viewport_size.1.max(1.0);
-    let sx = vw / bw;
-    let sy = vh / bh;
-    let raw = if cover { sx.max(sy) } else { sx.min(sy) };
+    let raw = if cover {
+        let rad = rotation_deg.to_radians();
+        let cos_a = rad.cos().abs();
+        let sin_a = rad.sin().abs();
+        let proj_vw = vw * cos_a + vh * sin_a;
+        let proj_vh = vw * sin_a + vh * cos_a;
+        (proj_vw / w).max(proj_vh / h)
+    } else {
+        let (bw, bh) = rotated_bounding_size((w, h), rotation_deg);
+        (vw / bw).min(vh / bh)
+    };
     raw.clamp(min_zoom, max_zoom)
 }
 
@@ -1482,5 +1494,91 @@ mod tests {
         cam.step_animations(0.1, false);
         assert!(!cam.is_animating());
         assert!((cam.rotation_deg - 90.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn compute_rotated_fit_zoom_cover_keeps_all_viewport_corners_inside_content_tightly() {
+        let cases = [
+            ((1600.0_f32, 900.0_f32), (1280.0_f32, 720.0_f32)),
+            ((900.0, 1600.0), (1280.0, 720.0)),
+            ((1000.0, 1000.0), (1280.0, 720.0)),
+            ((1200.0, 800.0), (720.0, 1280.0)),
+        ];
+        let angles = [0.0_f32, 30.0, 45.0, 90.0, 135.0, 217.5, -37.0];
+
+        for &(content_size, viewport_size) in &cases {
+            let (w, h) = content_size;
+            let (vw, vh) = viewport_size;
+            let half_w = w * 0.5;
+            let half_h = h * 0.5;
+            let vp_corners = [
+                Vec2::new(-vw * 0.5, -vh * 0.5),
+                Vec2::new(vw * 0.5, -vh * 0.5),
+                Vec2::new(vw * 0.5, vh * 0.5),
+                Vec2::new(-vw * 0.5, vh * 0.5),
+            ];
+
+            for &deg in &angles {
+                let zoom =
+                    compute_rotated_fit_zoom(content_size, viewport_size, deg, true, 0.001, 100.0);
+                let mut max_ratio = 0.0_f32;
+                for &corner in &vp_corners {
+                    let inv = apply_ortho_view_inverse(corner, deg, false, false);
+                    let local = Vec2::new(inv.x / zoom, inv.y / zoom);
+                    assert!(
+                        local.x.abs() <= half_w + 1e-3 && local.y.abs() <= half_h + 1e-3,
+                        "cover corner out of bounds: content={content_size:?} viewport={viewport_size:?} deg={deg} zoom={zoom} local={local:?}"
+                    );
+                    max_ratio = max_ratio.max((local.x.abs() / half_w).max(local.y.abs() / half_h));
+                }
+                assert!(
+                    (max_ratio - 1.0).abs() < 1e-4,
+                    "cover zoom should touch at least one content boundary: content={content_size:?} viewport={viewport_size:?} deg={deg} max_ratio={max_ratio}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compute_rotated_fit_zoom_contain_preserves_aabb_fit_and_respects_clamp() {
+        let content_size = (1600.0_f32, 900.0_f32);
+        let viewport_size = (1280.0_f32, 720.0_f32);
+        let (w, h) = content_size;
+        let (vw, vh) = viewport_size;
+        let half_vw = vw * 0.5;
+        let half_vh = vh * 0.5;
+        let content_corners = [
+            Vec2::new(-w * 0.5, -h * 0.5),
+            Vec2::new(w * 0.5, -h * 0.5),
+            Vec2::new(w * 0.5, h * 0.5),
+            Vec2::new(-w * 0.5, h * 0.5),
+        ];
+
+        for &deg in &[0.0_f32, 30.0, 45.0, 90.0, 135.0, 217.5] {
+            let zoom =
+                compute_rotated_fit_zoom(content_size, viewport_size, deg, false, 0.001, 100.0);
+            let mut max_ratio = 0.0_f32;
+            for &corner in &content_corners {
+                let rot = apply_ortho_view_matrix(corner, deg, false, false);
+                let screen = Vec2::new(rot.x * zoom, rot.y * zoom);
+                assert!(
+                    screen.x.abs() <= half_vw + 1e-3 && screen.y.abs() <= half_vh + 1e-3,
+                    "contain corner out of viewport: deg={deg} zoom={zoom} screen={screen:?}"
+                );
+                max_ratio = max_ratio.max((screen.x.abs() / half_vw).max(screen.y.abs() / half_vh));
+            }
+            assert!(
+                (max_ratio - 1.0).abs() < 1e-4,
+                "contain zoom should touch at least one viewport edge: deg={deg} max_ratio={max_ratio}"
+            );
+        }
+
+        // 验证上下界截断。
+        let clamped_min =
+            compute_rotated_fit_zoom(content_size, viewport_size, 45.0, false, 2.0, 10.0);
+        assert!((clamped_min - 2.0).abs() < 1e-6);
+        let clamped_max =
+            compute_rotated_fit_zoom(content_size, viewport_size, 45.0, true, 0.1, 0.5);
+        assert!((clamped_max - 0.5).abs() < 1e-6);
     }
 }
