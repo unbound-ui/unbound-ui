@@ -11,6 +11,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// 重定向流解码回调类型别名（避免跨平台辅助函数重复书写复杂 trait 对象签名）。
+type StdioChunkCallback = Arc<dyn Fn(StdioStream, &str) + Send + Sync>;
+
 /// 被捕获的标准流类型。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum StdioStream {
@@ -179,7 +182,7 @@ impl StdioPipeRedirector {
     where
         F: Fn(StdioStream, &str) + Send + Sync + 'static,
     {
-        let callback: Arc<dyn Fn(StdioStream, &str) + Send + Sync> = Arc::new(on_chunk);
+        let callback: StdioChunkCallback = Arc::new(on_chunk);
         let stop_flag = Arc::new(AtomicBool::new(false));
         let mut stdout_active = false;
         let mut stderr_active = false;
@@ -234,7 +237,7 @@ impl Drop for StdioPipeRedirector {
 fn install_stream(
     stream: StdioStream,
     tee_to_original: bool,
-    callback: Arc<dyn Fn(StdioStream, &str) + Send + Sync>,
+    callback: StdioChunkCallback,
     stop_flag: Arc<AtomicBool>,
 ) -> Result<(), String> {
     use core::ffi::c_void;
@@ -431,7 +434,7 @@ fn install_stream(
 fn install_stream(
     stream: StdioStream,
     tee_to_original: bool,
-    callback: Arc<dyn Fn(StdioStream, &str) + Send + Sync>,
+    callback: StdioChunkCallback,
     stop_flag: Arc<AtomicBool>,
 ) -> Result<(), String> {
     use core::ffi::c_void;
@@ -585,7 +588,7 @@ fn install_stream(
 fn install_stream(
     _stream: StdioStream,
     _tee_to_original: bool,
-    _callback: Arc<dyn Fn(StdioStream, &str) + Send + Sync>,
+    _callback: StdioChunkCallback,
     _stop_flag: Arc<AtomicBool>,
 ) -> Result<(), String> {
     Ok(())

@@ -5187,6 +5187,11 @@ pub fn _register_text_ctx_emitters() {
     let _ = crate::hotkey_input::emit_hotkey_input_with_text_ctx;
     let _ = crate::kbd::emit_kbd_with_text_ctx;
     let _ = crate::shortcut_bar::emit_shortcut_bar_with_state;
+    let _ = crate::code_block::emit_code_block_colored;
+    let _ = crate::code_editor::emit_code_editor_colored;
+    let _ = crate::markdown_text_block::emit_markdown_text_block_colored;
+    let _ = crate::markdown_text_block::emit_markdown_text_block_with_text_ctx;
+    let _ = crate::terminal_view::emit_terminal_view_with_colored_glyphs;
     let _ = crate::split_menu_flyout_item::emit_split_menu_flyout_item_with_shaper::<
         fn(&str, Vec2, f32) -> Vec<GlyphQuad>,
     >;
