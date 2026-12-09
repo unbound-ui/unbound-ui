@@ -63,23 +63,15 @@ description: >-
 巡检结果以 `cargo nextest run -p unbound-widgets` 为准；新增控件或修改既有控件时必须让上述编译期门禁与集成测试 100% 通过，并对照 `REFERENCE.md` 第 8 节的规约执行验收。
 
 
-### 阶段 D：Windows 11 设置页底层布局与间距体系（Settings System Invariants）
+### 阶段 D：Windows 11 设置页设计规范索引
 
-所有使用 `unbound-ui` 的应用设置页必须直接消费框架预制组件（严禁业务侧手写硬编码卡片间距、侧边栏或自定义缩放档位）：
+Windows 11 设置界面的全部实测像素度量、分节与卡片间距、折叠展开体几何、双主题悬停亮度方向、祖先悬停冒泡、四层图标着色边界、组件选型决策树及页面范式，已独立沉淀为权威技能 **[`win11-settings-design`](../win11-settings-design/SKILL.md)**（基于 Win11 24H2 / Build 26100 逐像素调查报告 `#1044`–`#1048` 汇总）。
 
-- **三层正交间距体系（`unbound_theme::typography::geometry`）**：
-  1. **同节独立卡片间距**：`SETTINGS_CARD_STACK_GAP = 4.0px`（通过 `ViewBuilder::settings_card_stack` 托管）；
-  2. **分节标题到首张卡片**：`SETTINGS_SECTION_HEADER_GAP = 8.0px`（通过 `ViewBuilder::settings_section` 托管）；
-  3. **分节与分节之间**：`SETTINGS_SECTION_GAP = 24.0px`；
-  4. **展开体内部子项**：共享一张圆角外框，子项间由 `SettingsCard::auto_divider` 自动插入 `1px` 细线（仅用于逻辑从属于父项的展开子项，独立设置项必须拆成 `4px` 间距的独立 `SettingsCard`）。
-- **卡片默认几何与自适应增高**：
-  - `SETTINGS_CARD_MIN_HEIGHT = 68.0px`（`padding: 16, 12, 16, 12`，`Justify::Center`），仅当内部说明文本自动换行溢出单行时随内容自然增高；
-  - 前置图标 `SETTINGS_ROW_ICON_SIZE = 20.0px`，图标与文字间距 `20.0px`，无图标行文字左缩进恒定 `SETTINGS_ROW_TEXT_INSET = 56.0px`（`16 + 20 + 20`）；
-  - 换行文本高度必须以 `run.line_top + run.line_height` 计量（严禁误用基线 `run.line_y` 导致行高虚增）。
-- **响应式导航折叠与窗口最小尺寸**：
-  - 统一使用 `ViewBuilder::settings_page_scaffold` 与 `ViewBuilder::settings_sidebar_pane`；默认折叠断点 `SETTINGS_NAV_COLLAPSE_BREAKPOINT = 900.0px`，页边距宽屏 `36px` / 窄屏 `16px`，可读内容列限宽 `READABLE_FORM_MAX_WIDTH = 1000.0px`；
-  - 宿主窗口 `min_width` 不得高于折叠断点（建议 `360px`），以保证窄窗响应式折叠与抽屉可实机拖拽触发；窄窗标签栏标题必须经 `shape_line_ellipsized` 省略截断。
-- **界面缩放标度**：严格对齐 Windows 11 的 `100% ~ 350%` 9 档（`MIN_APP_ZOOM = 1.0`，`MAX_APP_ZOOM = 3.5`，禁止低于 `100%` 的档位与滑块）。
+所有设置页面与设置容器开发必须遵守以下分工：
+
+- **设置页布局、交互微行为、图标分层与组件选型**：以 [`win11-settings-design`](../win11-settings-design/SKILL.md) 为唯一真相源，严禁在业务侧手写裸卡片间距、隐式空白图标缩进或文字“展开”按钮。
+- **通用 WinUI 3 控件 Token、`Stable Shape` 与能力边界门禁**：仍以本技能阶段 A–C 及 [REFERENCE.md](./REFERENCE.md) 为准。
+- **响应式壳层与缩放标度**：统一消费框架设置页脚手架与侧栏导航（窄窗自动折叠，可读列限宽 `1000px`），界面缩放保持 `100% ~ 350%` 9 档（禁止低于 `100%`）。
 
 ## 详细数值与映射参考
 
