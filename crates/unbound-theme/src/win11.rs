@@ -111,11 +111,11 @@ pub fn dark() -> Palette {
         (Token::INFO_SOFT, c(255, 255, 255, veil(10))),
         (Token::SHADOW, c(0, 0, 0, 140)),
         (Token::SCRIM, c(0, 0, 0, 128)),
-        // ---- 强调色（WinUI 深色强调填充 = #60CDFF，前景为黑） -------------
-        (Token::PRIMARY, c(96, 205, 255, 255)),
+        // ---- 强调色（实测 #1048 深色 AccentButton 反向逐级变暗：#4CC2FF -> #47B2E9 -> #43A1D2） ----
+        (Token::PRIMARY, c(76, 194, 255, 255)),
         (Token::ON_PRIMARY, c(0, 0, 0, 255)),
-        (Token::PRIMARY_HOVER, c(130, 216, 255, 255)),
-        (Token::PRIMARY_PRESSED, c(76, 194, 255, 255)),
+        (Token::PRIMARY_HOVER, c(71, 178, 233, 255)),
+        (Token::PRIMARY_PRESSED, c(67, 161, 210, 255)),
         (Token::PRIMARY_SOFT, c(10, 46, 66, 255)),
         (Token::ACCENT, c(153, 235, 255, 255)),
         (Token::ON_ACCENT, c(0, 20, 32, 255)),
@@ -128,8 +128,9 @@ pub fn dark() -> Palette {
         // ---- 选区与控件状态（Win11 一律是白色薄纱） ----------------------
         (Token::SELECTION, c(96, 205, 255, 90)),
         (Token::ON_SELECTION, c(255, 255, 255, 255)),
-        (Token::HOVER, c(255, 255, 255, veil(12))),
-        (Token::PRESSED, c(255, 255, 255, veil(20))),
+        // 深色中性表面悬停变亮（#2B2B2B -> #323232）、按下压暗至低于 Rest（#272727）。
+        (Token::HOVER, c(255, 255, 255, veil(20))),
+        (Token::PRESSED, c(255, 255, 255, veil(8))),
         (Token::DISABLED, c(255, 255, 255, veil(15))),
         // `TextFillColorDisabled`：WinUI 深色下约 16.5% 白薄纱。
         // 像素对照实测禁用标签墨迹为 (120,120,120)，按线性空间反解得到该 alpha。
@@ -149,12 +150,13 @@ pub fn dark() -> Palette {
         // 与「197/255 白薄纱叠在轨道底 #282530 上」完全吻合。
         (Token::SWITCH_THUMB_OFF, c(255, 255, 255, veil(197))),
         (Token::CONTROL_THUMB, c(255, 255, 255, 255)),
-        (Token::CONTROL_HOVER, c(45, 45, 45, 255)),
+        // 深色控件悬停（ControlFillColorSecondary）：高于 CONTROL_FILL（veil(19)），确保卡片内下拉框/按钮悬停提亮至 #3C3C3C 附近。
+        (Token::CONTROL_HOVER, c(255, 255, 255, veil(26))),
         (Token::CONTROL_DISABLED_BG, c(42, 42, 42, 255)),
         (Token::CONTROL_DISABLED_BORDER, c(255, 255, 255, veil(10))),
         (Token::CONTROL_DISABLED_THUMB, c(116, 116, 116, 255)),
-        // WinUI 深色下复选框未选中与开关关闭态的实际填充（实测 #1D1D1D）。
-        (Token::CONTROL_ALT_FILL_SECONDARY, c(29, 29, 29, 255)),
+        // WinUI 深色下复选框未选中与开关关闭态的实际填充（实测 #272727）。
+        (Token::CONTROL_ALT_FILL_SECONDARY, c(39, 39, 39, 255)),
         (Token::CONTROL_ALT_FILL_DISABLED, c(36, 36, 36, 255)),
         // 禁用描边按 WinUI `ControlStrongStrokeColorDisabled`（light #37000000 /
         // dark #28FFFFFF）在基准表面上的合成结果取实色。交换链在线性空间混合，
@@ -295,10 +297,11 @@ pub fn light() -> Palette {
         (Token::INFO_SOFT, c(244, 244, 244, 255)),
         (Token::SHADOW, c(0, 0, 0, 36)),
         (Token::SCRIM, c(0, 0, 0, 90)),
-        (Token::PRIMARY, c(0, 95, 184, 255)),
+        // 实测 #1048 浅色 AccentButton 反向逐级变亮：#0067C0 -> #1875C5 -> #3183CB。
+        (Token::PRIMARY, c(0, 103, 192, 255)),
         (Token::ON_PRIMARY, c(255, 255, 255, 255)),
-        (Token::PRIMARY_HOVER, c(25, 118, 210, 255)),
-        (Token::PRIMARY_PRESSED, c(0, 78, 152, 255)),
+        (Token::PRIMARY_HOVER, c(24, 117, 197, 255)),
+        (Token::PRIMARY_PRESSED, c(49, 131, 203, 255)),
         (Token::PRIMARY_SOFT, c(219, 235, 250, 255)),
         (Token::ACCENT, c(0, 103, 192, 255)),
         (Token::ON_ACCENT, c(255, 255, 255, 255)),
@@ -330,7 +333,8 @@ pub fn light() -> Palette {
         // 若沿用深色的白色旋钮，浅色下旋钮会与白色轨道糊成一片，开关直接消失。
         (Token::SWITCH_THUMB_OFF, c(0, 0, 0, light_base_veil(158))),
         (Token::CONTROL_THUMB, c(255, 255, 255, 255)),
-        (Token::CONTROL_HOVER, c(245, 245, 245, 255)),
+        // 实测浅色控件悬停（#FBFBFB -> #F6F6F6 变暗）。
+        (Token::CONTROL_HOVER, c(246, 246, 246, 255)),
         // `ControlFillColorDisabled` 浅色值等价于 #F5F5F5（实测禁用按钮填充 245）。
         (Token::CONTROL_DISABLED_BG, c(245, 245, 245, 255)),
         (
@@ -338,7 +342,8 @@ pub fn light() -> Palette {
             c(0, 0, 0, light_base_veil(12)),
         ),
         (Token::CONTROL_DISABLED_THUMB, c(153, 153, 153, 255)),
-        (Token::CONTROL_ALT_FILL_SECONDARY, c(237, 237, 237, 255)),
+        // 实测浅色开关关闭态 Rest 轨道填充 #F5F5F5（Hover 时通过 Token::HOVER 压暗至 #E8E8E8）。
+        (Token::CONTROL_ALT_FILL_SECONDARY, c(245, 245, 245, 255)),
         (Token::CONTROL_ALT_FILL_DISABLED, c(240, 240, 240, 255)),
         (Token::CONTROL_STRONG_STROKE_DISABLED, c(191, 191, 191, 255)),
         (Token::SLIDER_TRACK_DISABLED, c(166, 166, 166, 255)),
@@ -446,8 +451,8 @@ pub fn accent_ramp(
         let chroma = chroma.min(0.10);
         (
             Oklch::new(0.80, chroma, hue, 1.0).to_linear(),
-            Oklch::new(0.86, chroma, hue, 1.0).to_linear(),
-            Oklch::new(0.73, chroma, hue, 1.0).to_linear(),
+            Oklch::new(0.75, chroma, hue, 1.0).to_linear(),
+            Oklch::new(0.70, chroma, hue, 1.0).to_linear(),
             Oklch::new(0.30, chroma * 0.45, hue, 1.0).to_linear(),
             Oklch::new(0.16, 0.02, hue, 1.0).to_linear(),
         )
@@ -455,8 +460,8 @@ pub fn accent_ramp(
         let chroma = chroma.min(0.12);
         (
             Oklch::new(0.52, chroma, hue, 1.0).to_linear(),
-            Oklch::new(0.58, chroma, hue, 1.0).to_linear(),
-            Oklch::new(0.45, chroma, hue, 1.0).to_linear(),
+            Oklch::new(0.57, chroma, hue, 1.0).to_linear(),
+            Oklch::new(0.62, chroma, hue, 1.0).to_linear(),
             Oklch::new(0.94, chroma * 0.18, hue, 1.0).to_linear(),
             Color::WHITE,
         )
@@ -555,8 +560,8 @@ pub fn accent_ramp_from_color(base: Color, dark_mode: bool) -> (Color, Color, Co
             0.74
         };
         let primary = Oklch::new(l_primary, chroma, hue, 1.0).to_linear();
-        let hover = Oklch::new((l_primary + 0.06).min(0.90), chroma, hue, 1.0).to_linear();
-        let pressed = Oklch::new((l_primary - 0.07).max(0.54), chroma, hue, 1.0).to_linear();
+        let hover = Oklch::new((l_primary - 0.05).max(0.56), chroma, hue, 1.0).to_linear();
+        let pressed = Oklch::new((l_primary - 0.10).max(0.50), chroma, hue, 1.0).to_linear();
         let soft = Oklch::new(0.30, (chroma * 0.45).min(0.08), hue, 1.0).to_linear();
         let on_primary = if primary.luminance_perceptual() > 0.62 {
             Oklch::new(0.16, 0.02, hue, 1.0).to_linear()
@@ -572,8 +577,8 @@ pub fn accent_ramp_from_color(base: Color, dark_mode: bool) -> (Color, Color, Co
             0.52
         };
         let primary = Oklch::new(l_primary, chroma, hue, 1.0).to_linear();
-        let hover = Oklch::new((l_primary + 0.06).min(0.66), chroma, hue, 1.0).to_linear();
-        let pressed = Oklch::new((l_primary - 0.07).max(0.34), chroma, hue, 1.0).to_linear();
+        let hover = Oklch::new((l_primary + 0.05).min(0.66), chroma, hue, 1.0).to_linear();
+        let pressed = Oklch::new((l_primary + 0.10).min(0.72), chroma, hue, 1.0).to_linear();
         let soft = Oklch::new(0.94, (chroma * 0.18).min(0.05), hue, 1.0).to_linear();
         (primary, hover, pressed, soft, Color::WHITE)
     }
@@ -699,5 +704,114 @@ mod tests {
         let hue_diff = (dp_oklch.h_deg - base_oklch.h_deg).abs();
         let hue_diff = hue_diff.min(360.0 - hue_diff);
         assert!(hue_diff < 1.0, "dark red hue drifted by {hue_diff}°");
+    }
+
+    fn composite_over(fg: Color, bg: Color) -> Color {
+        let inv = 1.0 - fg.a;
+        Color::new(
+            fg.r * fg.a + bg.r * inv,
+            fg.g * fg.a + bg.g * inv,
+            fg.b * fg.a + bg.b * inv,
+            fg.a + bg.a * inv,
+        )
+    }
+
+    #[test]
+    fn light_and_dark_hover_pressed_brightness_directions_match_measured_spec() {
+        let light = light();
+        let dark = dark();
+
+        // 浅色画布（#F3F3F3）与卡片（#FBFBFB）
+        let l_canvas = light.color(Token::SURFACE);
+        let l_card_rest = composite_over(light.color(Token::CARD_BG), l_canvas);
+        let l_card_hover = composite_over(light.color(Token::HOVER), l_canvas);
+        let l_card_pressed = composite_over(light.color(Token::PRESSED), l_canvas);
+        assert!(
+            l_card_rest.luminance() > l_card_hover.luminance()
+                && l_card_hover.luminance() > l_card_pressed.luminance(),
+            "light neutral card must darken monotonically: rest={}, hover={}, pressed={}",
+            l_card_rest.luminance(),
+            l_card_hover.luminance(),
+            l_card_pressed.luminance()
+        );
+
+        // 浅色标准控件（ComboBox / Button）在页面与卡片内均逐级变暗
+        for bg in [l_canvas, l_card_rest] {
+            let rest = composite_over(light.color(Token::CONTROL_FILL), bg);
+            let hover = composite_over(light.color(Token::CONTROL_HOVER), bg);
+            let pressed = composite_over(light.color(Token::SURFACE_SUNKEN), bg);
+            assert!(
+                rest.luminance() > hover.luminance() && hover.luminance() > pressed.luminance(),
+                "light neutral control must darken monotonically: rest={}, hover={}, pressed={}",
+                rest.luminance(),
+                hover.luminance(),
+                pressed.luminance()
+            );
+        }
+
+        // 浅色 AccentButton 反向逐级变亮（#0067C0 -> #1875C5 -> #3183CB）
+        let l_pri = light.color(Token::PRIMARY);
+        let l_pri_h = light.color(Token::PRIMARY_HOVER);
+        let l_pri_p = light.color(Token::PRIMARY_PRESSED);
+        assert_eq!(l_pri, c(0, 103, 192, 255));
+        assert_eq!(l_pri_h, c(24, 117, 197, 255));
+        assert_eq!(l_pri_p, c(49, 131, 203, 255));
+        assert!(
+            l_pri.luminance() < l_pri_h.luminance() && l_pri_h.luminance() < l_pri_p.luminance(),
+            "light AccentButton must brighten monotonically"
+        );
+
+        // 深色画布（#202020）与卡片（#2B2B2B）：中性控件 Hover 变亮、Pressed 比 Rest 更暗
+        let d_canvas = dark.color(Token::SURFACE);
+        let d_card_rest = composite_over(dark.color(Token::CARD_BG), d_canvas);
+        let d_card_hover = composite_over(dark.color(Token::HOVER), d_canvas);
+        let d_card_pressed = composite_over(dark.color(Token::PRESSED), d_canvas);
+        assert!(
+            d_card_hover.luminance() > d_card_rest.luminance()
+                && d_card_pressed.luminance() < d_card_rest.luminance(),
+            "dark neutral card must brighten on hover and darken below rest on pressed: rest={}, hover={}, pressed={}",
+            d_card_rest.luminance(),
+            d_card_hover.luminance(),
+            d_card_pressed.luminance()
+        );
+
+        // 深色标准控件（ComboBox / Button）在页面与卡片内均满足 Hover 变亮、Pressed 低于 Rest
+        for bg in [d_canvas, d_card_rest] {
+            let rest = composite_over(dark.color(Token::CONTROL_FILL), bg);
+            let hover = composite_over(dark.color(Token::CONTROL_HOVER), bg);
+            let pressed = composite_over(dark.color(Token::SURFACE_SUNKEN), bg);
+            assert!(
+                hover.luminance() > rest.luminance() && pressed.luminance() < rest.luminance(),
+                "dark neutral control must brighten on hover and darken below rest on pressed: rest={}, hover={}, pressed={}",
+                rest.luminance(),
+                hover.luminance(),
+                pressed.luminance()
+            );
+        }
+
+        // 深色 AccentButton 反向逐级变暗（#4CC2FF -> #47B2E9 -> #43A1D2）
+        let d_pri = dark.color(Token::PRIMARY);
+        let d_pri_h = dark.color(Token::PRIMARY_HOVER);
+        let d_pri_p = dark.color(Token::PRIMARY_PRESSED);
+        assert_eq!(d_pri, c(76, 194, 255, 255));
+        assert_eq!(d_pri_h, c(71, 178, 233, 255));
+        assert_eq!(d_pri_p, c(67, 161, 210, 255));
+        assert!(
+            d_pri.luminance() > d_pri_h.luminance() && d_pri_h.luminance() > d_pri_p.luminance(),
+            "dark AccentButton must darken monotonically"
+        );
+
+        // 10 套品牌强调色与任意系统强调色同样严格遵守浅色变亮、深色变暗契约
+        for brand in crate::AccentBrand::ALL {
+            let (lp, lh, lpr, _, _) = accent_ramp(brand, false);
+            assert!(lp.luminance() < lh.luminance() && lh.luminance() < lpr.luminance());
+            let (dp, dh, dpr, _, _) = accent_ramp(brand, true);
+            assert!(dp.luminance() > dh.luminance() && dh.luminance() > dpr.luminance());
+        }
+        let sample = c(0x00, 0x78, 0xD4, 255);
+        let (lp, lh, lpr, _, _) = accent_ramp_from_color(sample, false);
+        assert!(lp.luminance() < lh.luminance() && lh.luminance() < lpr.luminance());
+        let (dp, dh, dpr, _, _) = accent_ramp_from_color(sample, true);
+        assert!(dp.luminance() > dh.luminance() && dh.luminance() > dpr.luminance());
     }
 }
