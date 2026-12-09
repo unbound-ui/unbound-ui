@@ -3416,13 +3416,18 @@ fn run_app_headless<A: UnboundApp>(
     app.attach_wakeup(wake.clone());
     app.attach_startup(startup_handle);
 
+    let mut scale_osd = ManagedScaleOsd::new();
+    scale_osd.set_config(config.scale_osd);
     let mut ctx = AppContext {
         viewport: Rect::new(0.0, 0.0, width as f32, height as f32),
+        physical_size: (width, height),
         cursor: Vec2::ZERO,
         scale: 1.0,
+        ui_scale: 1.0,
         theme: resolved_theme,
         system_accent: None,
         transparency_enabled: true,
+        reduced_motion: true,
         title_bar_height,
         console_drawer_height: 0.0,
         backdrop_active: false,
@@ -3430,7 +3435,8 @@ fn run_app_headless<A: UnboundApp>(
         dirty: true,
         theme_dirty: false,
         animation_requested: false,
-        scale_osd: ManagedScaleOsd::with_config(config.scale_osd),
+        scale_osd,
+        pending_ops: Vec::new(),
         wake,
     };
     let mut text = TextSystem::new();
