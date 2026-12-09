@@ -98,6 +98,10 @@ pub fn dark() -> Palette {
         (Token::DIVIDER, c(255, 255, 255, veil(14))),
         // 深色 `CardStrokeColorDefault` 为 `#19000000`（10% 黑），叠在 `#202020` 上实测为 (29,29,29)。
         (Token::CARD_BORDER, c(0, 0, 0, 38)),
+        // 深色卡片悬停/按下外描边：由 `#1D1D1D` 点亮为 `#303030`（左/右/底）+ 顶部 `#353535` 高光边（#1048 实测）。
+        (Token::CARD_BORDER_HOVER, c(255, 255, 255, veil(18))),
+        (Token::CARD_BORDER_HOVER_TOP, c(255, 255, 255, veil(24))),
+        (Token::CARD_BORDER_HOVER_BOTTOM, c(0, 0, 0, 0)),
         // ---- 语义状态 ---------------------------------------------------
         (Token::ERROR, c(255, 153, 164, 255)),
         (Token::ON_ERROR, c(0, 0, 0, 255)),
@@ -284,6 +288,13 @@ pub fn light() -> Palette {
         (Token::DIVIDER, c(0, 0, 0, light_base_veil(18))),
         // 浅色 `CardStrokeColorDefault` 对齐 Win11 Fluent 2 6% 黑色薄纱，确保浅色卡片边框柔和自然。
         (Token::CARD_BORDER, c(0, 0, 0, light_base_veil(15))),
+        // 浅色卡片悬停外描边：顶/左/右保持 `#E5E5E5`，底边 1px 加深至 `#CCCCCC`（#1048 实测）。
+        (Token::CARD_BORDER_HOVER, c(0, 0, 0, light_base_veil(15))),
+        (Token::CARD_BORDER_HOVER_TOP, c(0, 0, 0, 0)),
+        (
+            Token::CARD_BORDER_HOVER_BOTTOM,
+            c(0, 0, 0, light_base_veil(41)),
+        ),
         (Token::ERROR, c(196, 43, 28, 255)),
         (Token::ON_ERROR, c(255, 255, 255, 255)),
         (Token::WARNING, c(157, 93, 0, 255)),

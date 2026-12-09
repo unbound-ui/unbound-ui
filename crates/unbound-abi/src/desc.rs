@@ -505,6 +505,10 @@ bitflags_like! {
         const STOP_WHEEL_BUBBLE   = 1 << 19;
         /// `RawNodeDesc::outline_color` carries a little-endian packed direct sRGB RGBA8 color instead of a theme token.
         const OUTLINE_RGBA        = 1 << 20;
+        /// 声明式祖先悬停冒泡接收标志：当指针悬停于同层同 ZBand 内位于本节点上方的子控件时，
+        /// 输入路由器将本节点同步纳入祖先悬停集合，使其保持父容器悬停高亮（如可点击设置卡片与折叠卡片头）；
+        /// 若指针被更高 `layer`、更高 `ZBand` 或显式遮挡屏障拦截，则严格阻断，绝不穿透。
+        const RECEIVE_ANCESTOR_HOVER = 1 << 21;
     }
 }
 
@@ -1128,6 +1132,16 @@ impl RawNodeDesc {
     #[must_use]
     pub fn stop_wheel_bubble(mut self) -> Self {
         self.flags |= NodeFlags::STOP_WHEEL_BUBBLE.bits();
+        self
+    }
+
+    /// 声明该容器接收来自同层同 ZBand 子控件的祖先悬停冒泡（opt-in）。
+    ///
+    /// 适用于整卡可点击设置卡片与可折叠卡片头，使指针悬停在内部子控件上时父卡片仍保持悬停高亮；
+    /// 不会影响点击事件归属，且严格受高层浮层/弹窗/遮罩隔离。
+    #[must_use]
+    pub fn receive_ancestor_hover(mut self) -> Self {
+        self.flags |= NodeFlags::RECEIVE_ANCESTOR_HOVER.bits();
         self
     }
 

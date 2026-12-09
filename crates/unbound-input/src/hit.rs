@@ -171,6 +171,15 @@ pub struct HitRegion {
     pub receive_events: bool,
     /// 指针悬停在该区域上时请求的光标类型（若有）。
     pub cursor: Option<CursorKind>,
+    /// 为 `true` 时声明该区域接收同层同 `ZBand` 子控件的祖先悬停冒泡（默认 `false`）。
+    ///
+    /// 适用于可点击设置卡片与可折叠卡片头：指针悬停在内部子控件上时同步保持父卡片悬停态，
+    /// 但点击归属仍由最顶层子控件独占，且被高层浮层/弹窗/遮罩拦截时绝不穿透。
+    pub receive_ancestor_hover: bool,
+    /// 为 `true` 时声明该区域为同层祖先悬停冒泡阻断屏障（默认 `false`）。
+    ///
+    /// 用于同层不透明浮岛背板、遮罩层或弹窗表面，防止祖先悬停向下穿透误亮被遮挡的底层卡片。
+    pub block_ancestor_hover: bool,
 }
 
 impl HitRegion {
@@ -186,6 +195,8 @@ impl HitRegion {
             clip: None,
             receive_events: true,
             cursor: None,
+            receive_ancestor_hover: false,
+            block_ancestor_hover: false,
         }
     }
 
@@ -240,6 +251,20 @@ impl HitRegion {
     #[must_use]
     pub fn pass_through(mut self) -> Self {
         self.receive_events = false;
+        self
+    }
+
+    /// 声明该区域是否接收同层同 `ZBand` 子控件的祖先悬停冒泡。
+    #[must_use]
+    pub fn with_ancestor_hover(mut self, enabled: bool) -> Self {
+        self.receive_ancestor_hover = enabled;
+        self
+    }
+
+    /// 声明该区域是否阻断同层祖先悬停继续向下冒泡（用于浮层/遮罩/浮岛背板）。
+    #[must_use]
+    pub fn with_block_ancestor_hover(mut self, blocked: bool) -> Self {
+        self.block_ancestor_hover = blocked;
         self
     }
 
