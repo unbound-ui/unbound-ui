@@ -963,8 +963,9 @@ pub use step_bar_wizard::{
 pub use markdown_text_block::{
     MARKDOWN_BLOCK_GAP, MARKDOWN_INDENT, MARKDOWN_LINE_HEIGHT, MarkdownAlignment, MarkdownBlock,
     MarkdownInline, MarkdownLayout, MarkdownLink, MarkdownLinkRect, MarkdownTextBlockDesc,
-    MarkdownTextBlockState, emit_markdown_text_block, markdown_link_node, parse_inline_markdown,
-    parse_markdown_document,
+    MarkdownTextBlockState, emit_markdown_text_block, emit_markdown_text_block_colored,
+    emit_markdown_text_block_with_text_ctx, markdown_link_node, parse_inline_markdown,
+    parse_markdown_document, shape_markdown_code_blocks,
 };
 pub use media_transport_controls::{
     MEDIA_DEFAULT_FPS, MEDIA_DEFAULT_PLAYBACK_RATES, MEDIA_DEFAULT_STEP_SECONDS, MEDIA_PREVIEW_GAP,
@@ -1075,9 +1076,12 @@ pub use chart::{
 pub use checkbox::{CheckState, CheckboxDesc, CheckboxTokens};
 pub use code_block::{
     CODE_GUTTER, CODE_LINE_HEIGHT, COPY_CONFIRM_SECONDS, CodeBlockDesc, CodeBlockState,
-    CodeLanguage, CodeSpan, SyntaxToken, emit_code_block, highlight_line,
+    CodeLanguage, CodeSpan, SyntaxToken, emit_code_block, emit_code_block_colored, highlight_line,
+    highlight_line_for_language, highlight_line_to_text_spans,
 };
-pub use code_editor::{CodeEditorDesc, CodeEditorState, emit_code_editor};
+pub use code_editor::{
+    CodeEditorDesc, CodeEditorState, emit_code_editor, emit_code_editor_colored,
+};
 pub use collapsible::{CollapsibleDesc, CollapsibleState, emit_collapsible};
 pub use color_picker::{
     ColorFormat, ColorPart, ColorPickerDesc, ColorPickerLayout, ColorPickerState, Hsva,

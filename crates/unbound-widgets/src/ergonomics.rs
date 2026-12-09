@@ -21,7 +21,7 @@ use crate::button::{ButtonDesc, ButtonSize, ButtonVariant, emit_button};
 use crate::callout::{CalloutDesc, CalloutState, emit_callout_with_glyphs};
 use crate::catalog::{CatalogParams, emit_widget_with_shaper};
 use crate::checkbox::{CheckState, CheckboxDesc, CheckboxTokens, emit_checkbox};
-use crate::code_editor::{CodeEditorDesc, CodeEditorState, emit_code_editor};
+use crate::code_editor::{CodeEditorDesc, CodeEditorState, emit_code_editor_colored};
 use crate::containers::{CardDesc, CardTokens, emit_card};
 use crate::data_grid::{DataGridDesc, DataGridState, emit_data_grid};
 use crate::descriptions::{
@@ -2098,6 +2098,10 @@ impl UiWidget for DataGridDesc {
 impl UiWidget for CodeEditorDesc {
     type State = CodeEditorState;
 
+    fn sync_state(&self, state: &mut Self::State) {
+        state.highlight_cache.set_language(self.language);
+    }
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         Vec2::new(self.rect.width().max(320.0), self.rect.height().max(180.0))
     }
@@ -2112,10 +2116,8 @@ impl UiWidget for CodeEditorDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        let gutter_w = 36.0_f32.min(rect.width() * 0.2);
-        let line_h = 20.0_f32;
-        let max_lines = ((rect.height() - 12.0) / line_h).floor().max(1.0) as usize;
-        let mut glyphs = Vec::new();
+        let gutter_w = 34.0_f32.min(rect.width() * 0.25);
+        let line_h = crate::code_block::CODE_LINE_HEIGHT;
         let source_lines: Vec<&str> = if !desc.lines.is_empty() {
             desc.lines.iter().map(String::as_str).collect()
         } else if !state.source.is_empty() {
@@ -2127,33 +2129,62 @@ impl UiWidget for CodeEditorDesc {
                 "}",
             ]
         };
-        for (i, line) in source_lines.into_iter().take(max_lines).enumerate() {
-            let y = rect.origin.y + 6.0 + i as f32 * line_h;
-            let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
+        let scroll_y = if desc.scroll.y.is_finite() {
+            desc.scroll.y.max(0.0)
+        } else {
+            0.0
+        };
+        let vlist = crate::virtual_views::FixedVirtualList::new(source_lines.len(), line_h);
+        let visible = vlist.visible_range_f64(
+            f64::from(scroll_y),
+            f64::from((rect.height() - 12.0).max(0.0)),
+            1,
+        );
+        let mut cache = state.highlight_cache.clone();
+        cache.set_language(desc.language);
+        let base_style = unbound_text::TextStyle::monospace(12.5);
+        let mut colored_glyphs: Vec<crate::rich_text_line::ColoredGlyphQuad> = Vec::new();
+        let mut decorations: Vec<crate::rich_text_line::SpanDecoration> = Vec::new();
+        let mut syntax_spans: Vec<unbound_text::syntax::SyntaxSpan> = Vec::new();
+
+        for line_idx in visible {
+            let Some(&line) = source_lines.get(line_idx) else {
+                continue;
+            };
+            let y = rect.origin.y + 6.0 + (line_idx as f32) * line_h - scroll_y;
+            let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 6.0).max(8.0), line_h);
             let code_r = Rect::new(
-                rect.origin.x + gutter_w + 8.0,
+                rect.origin.x + gutter_w + 10.0,
                 y,
-                (rect.width() - gutter_w - 16.0).max(16.0),
+                (rect.width() - gutter_w - 18.0).max(16.0),
                 line_h,
             );
-            glyphs.extend(text_ctx.shape_line(
-                &format!("{}", i + 1),
+            for quad in text_ctx.shape_line(
+                &format!("{}", line_idx + 1),
                 num_r,
                 12.0,
                 400,
                 AlignX::Right,
                 AlignY::Middle,
-            ));
-            glyphs.extend(text_ctx.shape_line(
-                line,
-                code_r,
-                12.5,
-                400,
-                AlignX::Left,
-                AlignY::Middle,
-            ));
+            ) {
+                colored_glyphs.push(crate::rich_text_line::ColoredGlyphQuad {
+                    quad,
+                    color: unbound_text::SpanColor::Token(Token::TEXT_SECONDARY),
+                    opacity: 1.0,
+                });
+            }
+            cache.highlight_visible_line(&source_lines, line_idx, &mut syntax_spans);
+            let text_spans = unbound_text::syntax::spans_to_text_spans(&syntax_spans, &base_style);
+            let rich_desc = crate::rich_text_line::RichTextLineDesc::new(code_r, line, text_spans)
+                .with_base_style(base_style.clone())
+                .with_default_color(Token::CODE_TEXT)
+                .with_monospace(true)
+                .with_align(AlignX::Left, AlignY::Middle);
+            let (line_glyphs, line_decs) = text_ctx.shape_rich_line(&rich_desc);
+            colored_glyphs.extend(line_glyphs);
+            decorations.extend(line_decs);
         }
-        emit_code_editor(node, &desc, control, &glyphs)
+        emit_code_editor_colored(node, &desc, control, &colored_glyphs, &decorations)
     }
 }
 
@@ -4198,6 +4229,10 @@ impl crate::code_block::CodeBlockDesc {
 impl UiWidget for crate::code_block::CodeBlockDesc {
     type State = crate::code_block::CodeBlockState;
 
+    fn sync_state(&self, state: &mut Self::State) {
+        state.highlight_cache.set_language(self.syntax_language());
+    }
+
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
         let lines = self.line_count().clamp(2, 32) as f32;
         Vec2::new(
@@ -4218,13 +4253,28 @@ impl UiWidget for crate::code_block::CodeBlockDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
-        let max_lines = (rect.height() / crate::code_block::CODE_LINE_HEIGHT)
-            .floor()
-            .max(1.0) as usize;
-        let mut glyphs = Vec::new();
+        let lang = desc.syntax_language();
+        let lines: Vec<&str> = desc.text.lines().collect();
+        let scroll_y = if state.scroll_y.is_finite() {
+            state.scroll_y.max(0.0)
+        } else {
+            0.0
+        };
+        let visible = desc.visible_line_range(scroll_y);
+        let mut cache = state.highlight_cache.clone();
+        cache.set_language(lang);
+        let base_style = unbound_text::TextStyle::monospace(12.0);
         let gutter_w = desc.gutter_width();
-        for (idx, line) in desc.text.lines().take(max_lines).enumerate() {
-            let line_r = desc.line_rect(idx);
+        let mut colored_glyphs: Vec<crate::rich_text_line::ColoredGlyphQuad> = Vec::new();
+        let mut decorations: Vec<crate::rich_text_line::SpanDecoration> = Vec::new();
+        let mut syntax_spans: Vec<unbound_text::syntax::SyntaxSpan> = Vec::new();
+
+        for idx in visible {
+            let Some(&line) = lines.get(idx) else {
+                continue;
+            };
+            let mut line_r = desc.line_rect(idx);
+            line_r.origin.y -= scroll_y;
             if desc.show_numbers {
                 let num_r = Rect::new(
                     rect.origin.x + 4.0,
@@ -4232,14 +4282,20 @@ impl UiWidget for crate::code_block::CodeBlockDesc {
                     (gutter_w - 10.0).max(8.0),
                     line_r.height(),
                 );
-                glyphs.extend(text_ctx.shape_line(
+                for quad in text_ctx.shape_line(
                     &format!("{}", desc.start_line + idx),
                     num_r,
                     11.5,
                     400,
                     AlignX::Right,
                     AlignY::Middle,
-                ));
+                ) {
+                    colored_glyphs.push(crate::rich_text_line::ColoredGlyphQuad {
+                        quad,
+                        color: unbound_text::SpanColor::Token(Token::TEXT_SECONDARY),
+                        opacity: 1.0,
+                    });
+                }
             }
             let code_r = Rect::new(
                 rect.origin.x + gutter_w + 10.0,
@@ -4247,16 +4303,43 @@ impl UiWidget for crate::code_block::CodeBlockDesc {
                 (rect.width() - gutter_w - 18.0).max(16.0),
                 line_r.height(),
             );
-            glyphs.extend(text_ctx.shape_line(
-                line,
-                code_r,
-                12.0,
-                400,
-                AlignX::Left,
-                AlignY::Middle,
-            ));
+            cache.highlight_visible_line(&lines, idx, &mut syntax_spans);
+            let text_spans = unbound_text::syntax::spans_to_text_spans(&syntax_spans, &base_style);
+            let rich_desc = crate::rich_text_line::RichTextLineDesc::new(code_r, line, text_spans)
+                .with_base_style(base_style.clone())
+                .with_default_color(Token::CODE_TEXT)
+                .with_monospace(true)
+                .with_align(AlignX::Left, AlignY::Middle);
+            let (line_glyphs, line_decs) = text_ctx.shape_rich_line(&rich_desc);
+            colored_glyphs.extend(line_glyphs);
+            decorations.extend(line_decs);
         }
-        crate::code_block::emit_code_block(node, &desc, state, &glyphs, control)
+
+        if let Some(badge_r) = desc.language_badge_rect() {
+            for quad in text_ctx.shape_line(
+                lang.display_name(),
+                badge_r,
+                11.0,
+                500,
+                AlignX::Center,
+                AlignY::Middle,
+            ) {
+                colored_glyphs.push(crate::rich_text_line::ColoredGlyphQuad {
+                    quad,
+                    color: unbound_text::SpanColor::Token(Token::TEXT_SECONDARY),
+                    opacity: 1.0,
+                });
+            }
+        }
+
+        crate::code_block::emit_code_block_colored(
+            node,
+            &desc,
+            state,
+            &colored_glyphs,
+            &decorations,
+            control,
+        )
     }
 }
 

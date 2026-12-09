@@ -1,15 +1,21 @@
 //! 可编辑代码编辑器（CodeEditor），支持行号槽、当前行高亮、选区、括号匹配、
-//! 只读/可编辑模式边界、键盘光标移动、选区复制、行内查找高亮与撤回/重做栈。
+//! 多语言增量语法高亮缓存（[`SyntaxHighlightCache`]）、只读/可编辑模式边界、
+//! 键盘光标移动、选区复制、行内查找高亮与撤回/重做栈。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
-use unbound_text::GlyphQuad;
+use unbound_text::syntax::{LineHighlightState, SyntaxHighlightCache, SyntaxLanguage, SyntaxSpan};
+use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 
-use crate::code_block::{CODE_LINE_HEIGHT, CodeSpan, highlight_line};
-use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::code_block::{CODE_LINE_HEIGHT, CodeSpan, highlight_line_for_language};
+use crate::primitive::{
+    focus_ring, glyphs, glyphs_colored, outlined, surface, surface_colored,
+};
+use crate::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -31,7 +37,7 @@ pub const CODE_EDITOR_MAX_UNDO_SNAPSHOTS: usize = 128;
 pub const CODE_EDITOR_MAX_UNDO_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 
 /// [`CodeEditorDesc`] 的交互状态。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct CodeEditorState {
     /// 源码缓冲区。
     pub source: String,
@@ -49,12 +55,38 @@ pub struct CodeEditorState {
     pub search_matches: Vec<(usize, usize, usize)>,
     /// 当前激活的查找命中索引。
     pub active_match: Option<usize>,
+    /// 惰性增量语法高亮状态缓存（随每次编辑自动从受影响行失效）。
+    pub highlight_cache: SyntaxHighlightCache,
     undo_stack: Vec<EditorSnapshot>,
     redo_stack: Vec<EditorSnapshot>,
 }
 
+impl Default for CodeEditorState {
+    fn default() -> Self {
+        Self::new("")
+    }
+}
+
+impl PartialEq for CodeEditorState {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+            && self.cursor_line == other.cursor_line
+            && self.cursor_col == other.cursor_col
+            && self.selection == other.selection
+            && self.read_only == other.read_only
+            && self.search_query == other.search_query
+            && self.search_matches == other.search_matches
+            && self.active_match == other.active_match
+            && self.highlight_cache.language() == other.highlight_cache.language()
+            && self.undo_stack == other.undo_stack
+            && self.redo_stack == other.redo_stack
+    }
+}
+
+impl Eq for CodeEditorState {}
+
 impl CodeEditorState {
-    /// 使用源码文本创建可编辑状态。
+    /// 使用源码文本创建可编辑状态（默认 Rust 语法高亮）。
     #[must_use]
     pub fn new(source: impl Into<String>) -> Self {
         Self {
@@ -66,9 +98,29 @@ impl CodeEditorState {
             search_query: String::new(),
             search_matches: Vec::new(),
             active_match: None,
+            highlight_cache: SyntaxHighlightCache::new(SyntaxLanguage::Rust),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
+    }
+
+    /// 切换语法高亮语言（语言变更时自动失效增量缓存）。
+    pub fn set_language(&mut self, language: SyntaxLanguage) {
+        self.highlight_cache.set_language(language);
+    }
+
+    /// 替换全部源码文本并重置光标、选区与语法高亮缓存（只读模式下不执行）。
+    pub fn set_text(&mut self, text: impl Into<String>) -> bool {
+        if self.read_only {
+            return false;
+        }
+        self.push_undo_snapshot();
+        self.source = text.into();
+        self.cursor_line = 0;
+        self.cursor_col = 0;
+        self.selection = None;
+        self.highlight_cache.invalidate_from_line(0);
+        true
     }
 
     /// 切换只读/可编辑模式。
@@ -254,6 +306,11 @@ impl CodeEditorState {
             return false;
         }
         self.push_undo_snapshot();
+        let edited_line = if let Some((a, b)) = self.selection {
+            a.0.min(b.0)
+        } else {
+            self.cursor_line
+        };
         let insert_at = if let Some((a, b)) = self.selection.take() {
             let (start, end) = if a <= b { (a, b) } else { (b, a) };
             let sb = self.line_col_to_byte(start.0, start.1);
@@ -274,6 +331,7 @@ impl CodeEditorState {
             self.cursor_line += added_lines.len() - 1;
             self.cursor_col = added_lines.last().map_or(0, |l| l.chars().count());
         }
+        self.highlight_cache.invalidate_from_line(edited_line);
         true
     }
 
@@ -291,6 +349,7 @@ impl CodeEditorState {
             self.cursor_line = start.0;
             self.cursor_col = start.1;
             self.selection = None;
+            self.highlight_cache.invalidate_from_line(start.0);
             return true;
         }
         let end_byte = self.line_col_to_byte(self.cursor_line, self.cursor_col);
@@ -314,6 +373,38 @@ impl CodeEditorState {
         } else {
             self.cursor_col = self.cursor_col.saturating_sub(1);
         }
+        self.highlight_cache.invalidate_from_line(self.cursor_line);
+        true
+    }
+
+    /// 删除选区或光标后一个字符（只读模式下拒绝修改并返回 `false`）。
+    pub fn delete(&mut self) -> bool {
+        if self.read_only {
+            return false;
+        }
+        if let Some((a, b)) = self.selection {
+            let (start, end) = if a <= b { (a, b) } else { (b, a) };
+            self.push_undo_snapshot();
+            let sb = self.line_col_to_byte(start.0, start.1);
+            let eb = self.line_col_to_byte(end.0, end.1);
+            self.source.replace_range(sb..eb, "");
+            self.cursor_line = start.0;
+            self.cursor_col = start.1;
+            self.selection = None;
+            self.highlight_cache.invalidate_from_line(start.0);
+            return true;
+        }
+        let start_byte = self.line_col_to_byte(self.cursor_line, self.cursor_col);
+        if start_byte >= self.source.len() {
+            return false;
+        }
+        let Some(next_char) = self.source[start_byte..].chars().next() else {
+            return false;
+        };
+        let end_byte = start_byte + next_char.len_utf8();
+        self.push_undo_snapshot();
+        self.source.replace_range(start_byte..end_byte, "");
+        self.highlight_cache.invalidate_from_line(self.cursor_line);
         true
     }
 
@@ -337,6 +428,7 @@ impl CodeEditorState {
         self.cursor_line = prev.cursor_line;
         self.cursor_col = prev.cursor_col;
         self.selection = None;
+        self.highlight_cache.invalidate_from_line(0);
         true
     }
 
@@ -360,6 +452,7 @@ impl CodeEditorState {
         self.cursor_line = next.cursor_line;
         self.cursor_col = next.cursor_col;
         self.selection = None;
+        self.highlight_cache.invalidate_from_line(0);
         true
     }
 
@@ -431,10 +524,29 @@ impl CodeEditorState {
         }
     }
 
-    /// 使用 [`highlight_line`] 高亮每一行。
+    /// 使用内部 [`SyntaxHighlightCache`] 增量高亮指定可见行并写入 `out`。
+    pub fn highlight_visible_line(&mut self, line_idx: usize, out: &mut Vec<SyntaxSpan>) {
+        let lines: Vec<String> = self
+            .split_lines()
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
+        self.highlight_cache
+            .highlight_visible_line(&lines, line_idx, out);
+    }
+
+    /// 使用统一多语言状态机按跨行状态高亮每一行。
     #[must_use]
     pub fn highlight_spans(&self) -> Vec<Vec<CodeSpan>> {
-        self.source.lines().map(highlight_line).collect()
+        let lang = self.highlight_cache.language();
+        let mut line_state = LineHighlightState::default();
+        let mut all = Vec::new();
+        for line in self.source.lines() {
+            let (spans, next_state) = highlight_line_for_language(lang, line, line_state);
+            line_state = next_state;
+            all.push(spans);
+        }
+        all
     }
 
     /// 若光标处为括号，则在 `(cursor_line, cursor_col)` 周围查找匹配的 `()`、`[]` 或 `{}`。
@@ -515,6 +627,7 @@ impl CodeEditorState {
             }
         });
         let mut desc = CodeEditorDesc::new(rect, lines.len(), self.cursor_line)
+            .with_language(self.highlight_cache.language())
             .with_lines(lines)
             .with_cursor_col(self.cursor_col)
             .with_selection(single_line_sel)
@@ -538,6 +651,8 @@ pub struct CodeEditorDesc {
     pub cursor_col: usize,
     /// 用于语法显示的可选行切片。
     pub lines: Vec<String>,
+    /// 语法高亮语言（默认 [`SyntaxLanguage::Rust`]）。
+    pub language: SyntaxLanguage,
     /// `cursor_line` 上可选的单行选区字节范围 `(start_col, end_col)`。
     pub selection: Option<(usize, usize)>,
     /// 可选的待高亮匹配括号坐标 `(line, col)`。
@@ -564,6 +679,7 @@ impl CodeEditorDesc {
             cursor_line,
             cursor_col: 0,
             lines: Vec::new(),
+            language: SyntaxLanguage::Rust,
             selection: None,
             matching_bracket: None,
             read_only: false,
@@ -572,6 +688,20 @@ impl CodeEditorDesc {
             label: "Code Editor".to_owned(),
             z: 600,
         }
+    }
+
+    /// 设置语法高亮语言。
+    #[must_use]
+    pub const fn with_language(mut self, language: SyntaxLanguage) -> Self {
+        self.language = language;
+        self
+    }
+
+    /// 通过语言标签字符串（如 `"rust"`、`"hlsl"`、`"ts"`）设置语法高亮语言。
+    #[must_use]
+    pub fn with_language_tag(mut self, tag: &str) -> Self {
+        self.language = SyntaxLanguage::from_tag(tag);
+        self
     }
 
     /// 附加源码行到描述符。
@@ -604,17 +734,12 @@ impl CodeEditorDesc {
     }
 }
 
-/// 发射固定形状的代码编辑器（背景 + 行号槽 + 当前行 + 选区 + 括号 + 光标 + 焦点环 = 7 个固定图元）。
-#[must_use]
-pub fn emit_code_editor(
-    node: u64,
+/// 发射代码编辑器的 7 个固定骨架图元（容器、行号槽、当前行、选区、匹配括号、插入符、焦点环）。
+fn push_code_editor_chrome(
     desc: &CodeEditorDesc,
     state: ControlState,
-    label_glyphs: &[GlyphQuad],
-) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(7 + label_glyphs.len());
-    let mut payloads = Vec::with_capacity(label_glyphs.len());
-
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+) {
     // 容器与只读代码块统一：CODE_BG 底、4px 圆角、1px `ControlStrokeColorDefault` 描边；
     // 悬停换成 `TextControlBorderBrushPointerOver`，聚焦改由外扩焦点环表达。
     let border = if state.disabled {
@@ -649,10 +774,13 @@ pub fn emit_code_editor(
     ));
 
     // 行高与只读代码块共用 `CODE_LINE_HEIGHT`（20px，匹配 14px 正文字号）。
-    let line_h = CODE_LINE_HEIGHT.min(desc.rect.height() * 0.35);
-    let visible_line = desc
-        .cursor_line
-        .saturating_sub((desc.scroll.y / line_h) as usize);
+    let line_h = CODE_LINE_HEIGHT.min(desc.rect.height() * 0.35).max(1.0);
+    let scroll_y = if desc.scroll.y.is_finite() {
+        desc.scroll.y.max(0.0)
+    } else {
+        0.0
+    };
+    let visible_line = desc.cursor_line.saturating_sub((scroll_y / line_h) as usize);
     let line_y = (desc.rect.origin.y + 6.0 + (visible_line % 16) as f32 * line_h)
         .min(desc.rect.max().y - line_h - 4.0);
     // 当前行高亮沿用 Win11 `SubtleFillColorSecondary`（HOVER 令牌），
@@ -687,8 +815,7 @@ pub fn emit_code_editor(
         Token::SELECTION,
         desc.z + 1,
     );
-    sel_prim.z_and_opacity =
-        unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 1, sel_alpha);
+    sel_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(desc.z + 1, sel_alpha);
     primitives.push(sel_prim);
 
     // 匹配括号高亮（无匹配时保持透明以维持固定形状）。
@@ -712,8 +839,7 @@ pub fn emit_code_editor(
         0.0,
         desc.z + 2,
     );
-    brk_prim.z_and_opacity =
-        unbound_gpu::data::GpuPrimitiveInstance::pack_z_opacity(desc.z + 2, brk_alpha);
+    brk_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(desc.z + 2, brk_alpha);
     primitives.push(brk_prim);
 
     let caret_min_x = desc.rect.origin.x + gutter_w + 6.0;
@@ -741,6 +867,20 @@ pub fn emit_code_editor(
         desc.z + 3,
         state.focused,
     ));
+}
+
+/// 发射固定形状的代码编辑器（背景 + 行号槽 + 当前行 + 选区 + 括号 + 光标 + 焦点环 = 7 个固定图元）。
+#[must_use]
+pub fn emit_code_editor(
+    node: u64,
+    desc: &CodeEditorDesc,
+    state: ControlState,
+    label_glyphs: &[GlyphQuad],
+) -> WidgetOutput {
+    let mut primitives = Vec::with_capacity(7 + label_glyphs.len());
+    let mut payloads = Vec::with_capacity(label_glyphs.len());
+
+    push_code_editor_chrome(desc, state, &mut primitives);
 
     if !label_glyphs.is_empty() {
         glyphs(
@@ -773,10 +913,101 @@ pub fn emit_code_editor(
     }
 }
 
+/// 发射带多色语法字形与片段装饰的代码编辑器（严格维持所有 24 种 [`ControlState`] 组合下恒定图元数）。
+#[must_use]
+pub fn emit_code_editor_colored(
+    node: u64,
+    desc: &CodeEditorDesc,
+    state: ControlState,
+    colored_glyphs: &[ColoredGlyphQuad],
+    decorations: &[SpanDecoration],
+) -> WidgetOutput {
+    let viewport = Rect::new(
+        desc.rect.origin.x + EDITOR_BORDER,
+        desc.rect.origin.y + EDITOR_BORDER,
+        (desc.rect.size.x - EDITOR_BORDER * 2.0).max(0.0),
+        (desc.rect.size.y - EDITOR_BORDER * 2.0).max(0.0),
+    );
+    let clip_node = GpuClipNode::from_aabb([
+        viewport.origin.x,
+        viewport.origin.y,
+        viewport.max().x,
+        viewport.max().y,
+    ]);
+    let clip_idx = 0u32;
+
+    let mut primitives = Vec::with_capacity(7 + decorations.len() + colored_glyphs.len());
+    let mut payloads = Vec::with_capacity(colored_glyphs.len());
+
+    push_code_editor_chrome(desc, state, &mut primitives);
+
+    for dec in decorations {
+        let color = if state.disabled {
+            SpanColor::Token(Token::SURFACE_SUNKEN)
+        } else {
+            dec.color
+        };
+        let mut prim = surface_colored(dec.rect, 0.0, color, desc.z + 3);
+        prim.clip_idx = clip_idx;
+        primitives.push(prim);
+    }
+
+    for cg in colored_glyphs {
+        let color = if state.disabled {
+            SpanColor::Token(Token::TEXT_DISABLED)
+        } else {
+            cg.color
+        };
+        let start = primitives.len();
+        glyphs_colored(
+            &[cg.quad],
+            color,
+            cg.opacity,
+            desc.z + 4,
+            &mut primitives,
+            &mut payloads,
+        );
+        for prim in &mut primitives[start..] {
+            prim.clip_idx = clip_idx;
+        }
+    }
+
+    let hit = (!state.disabled).then(|| {
+        HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
+            .with_cursor(CursorKind::Text)
+    });
+    let mut a11y = A11yNode::new(Role::TextInput, desc.label.clone(), desc.rect)
+        .read_only(desc.read_only)
+        .disabled(state.disabled);
+    if !desc.lines.is_empty() {
+        a11y.value = desc.lines.join("\n");
+    }
+
+    WidgetOutput {
+        primitives,
+        payloads,
+        clips: vec![clip_node],
+        hit,
+        a11y: Some(a11y),
+        focusable: !state.disabled,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
     use unbound_headless::{FrameBuilder, Harness, NodeKind};
+    use unbound_math::{Rect, Vec2};
+    use unbound_text::syntax::{SyntaxLanguage, SyntaxToken as EngineSyntaxToken};
+    use unbound_text::{GlyphQuad, SpanColor};
+    use unbound_theme::Token;
+
+    use crate::code_editor::{
+        CODE_EDITOR_MAX_UNDO_SNAPSHOTS, CODE_EDITOR_MAX_UNDO_TOTAL_BYTES, CodeEditorDesc,
+        CodeEditorState, emit_code_editor, emit_code_editor_colored,
+    };
+    use crate::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
+    use crate::{ControlState, PointerPhase};
 
     #[test]
     fn code_editor_cursor_selection_find_undo_redo_and_read_only() {
@@ -814,8 +1045,44 @@ mod tests {
         ed.set_read_only(true);
         assert!(!ed.insert_text("nope"));
         assert!(!ed.backspace());
+        assert!(!ed.delete());
         assert!(!ed.undo());
         assert_eq!(ed.find("bar"), 1);
+    }
+
+    #[test]
+    fn code_editor_highlight_cache_invalidates_on_edits() {
+        let mut ed = CodeEditorState::new("fn main() {\n    let x = 1;\n    return x;\n}");
+        let mut spans = Vec::new();
+        ed.highlight_visible_line(2, &mut spans);
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.token == EngineSyntaxToken::ControlFlow)
+        );
+
+        // 在第 1 行开头插入未闭合块注释，第 2 行应立即重算为注释。
+        ed.cursor_line = 1;
+        ed.cursor_col = 0;
+        assert!(ed.insert_text("/* "));
+        ed.highlight_visible_line(2, &mut spans);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].token, EngineSyntaxToken::Comment);
+
+        // 撤销后第 2 行恢复控制流关键字。
+        assert!(ed.undo());
+        ed.highlight_visible_line(2, &mut spans);
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.token == EngineSyntaxToken::ControlFlow)
+        );
+
+        // set_text 切换源码后缓存同步失效。
+        assert!(ed.set_text("/* block\nstill comment"));
+        ed.highlight_visible_line(1, &mut spans);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].token, EngineSyntaxToken::Comment);
     }
 
     #[test]
@@ -840,6 +1107,62 @@ mod tests {
         frame.close();
         frame.close();
         assert!(Harness::assert_clean(&frame.build()).is_clean());
+    }
+
+    #[test]
+    fn emit_code_editor_colored_preserves_stable_shape() {
+        let desc = CodeEditorDesc::new(Rect::new(0.0, 0.0, 420.0, 180.0), 4, 1)
+            .with_language_tag("wgsl");
+        assert_eq!(desc.language, SyntaxLanguage::Wgsl);
+
+        let sample_glyphs = [ColoredGlyphQuad {
+            quad: GlyphQuad {
+                rect: Rect::new(48.0, 10.0, 8.0, 12.0),
+                uv: [0.0, 0.0, 0.5, 0.5],
+                layer: 0,
+                color: false,
+                msdf: false,
+            },
+            color: SpanColor::Token(Token::PRIMARY),
+            opacity: 1.0,
+        }];
+        let sample_decs = [SpanDecoration {
+            rect: Rect::new(48.0, 22.0, 16.0, 1.0),
+            color: SpanColor::Token(Token::ACCENT),
+        }];
+
+        let mut counts = Vec::new();
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let control = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        let out = emit_code_editor_colored(
+                            9,
+                            &desc,
+                            control,
+                            &sample_glyphs,
+                            &sample_decs,
+                        );
+                        assert_eq!(out.clips.len(), 1);
+                        counts.push(out.primitives.len());
+                    }
+                }
+            }
+        }
+        assert!(
+            counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "{counts:?}"
+        );
     }
 
     #[test]

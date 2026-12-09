@@ -1,9 +1,8 @@
 //! 语法高亮代码块（CodeBlock）。
 //!
-//! 该组件是只读查看器而非编辑器：仅持有几何布局、粗粒度词法分类器、
-//! 高亮行背景条与复制控件。分类器刻意保持精简——仅识别关键字、数字、字符串、
-//! 注释与调用点。完整语法分析属于语言服务而非 UI 组件；此处关注的是用正确的
-//! 语义令牌绘制代码行并保持行号槽对齐。
+//! 该组件是只读查看器而非编辑器：持有几何布局、统一多语言增量词法高亮缓存
+//! （复用 [`unbound_text::syntax`] 引擎）、高亮行背景条、可选语言徽章、
+//! 虚拟化可见行窗口（[`FixedVirtualList`]）与复制控件。
 //!
 //! 复制操作是一个*请求*：[`CodeBlockState::mark_copied`] 记录上次确认复制的时间，
 //! 实际写入剪贴板由应用程序执行。
@@ -12,14 +11,23 @@ use std::ops::Range;
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Rect, Vec2};
-use unbound_text::GlyphQuad;
+use unbound_text::syntax::{
+    LineHighlightState, SyntaxHighlightCache, SyntaxLanguage, SyntaxSpan,
+    SyntaxToken as EngineSyntaxToken, highlight_line_stateful, spans_to_text_spans,
+};
+use unbound_text::{GlyphQuad, SpanColor, TextSpan, TextStyle};
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
+use crate::primitive::{
+    focus_ring, glyphs, glyphs_colored, instance, outlined, surface, surface_colored,
+};
+use crate::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
+use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::switch::CONTROL_LAYER;
+use crate::virtual_views::FixedVirtualList;
 use crate::{ControlState, WidgetOutput};
 
 /// 代码块的行高节奏。
@@ -33,8 +41,12 @@ pub const COPY_CONFIRM_SECONDS: f32 = 1.4;
 const CODE_RADIUS: f32 = 4.0;
 /// 代码容器描边宽度，对齐 WinUI `TextControlBorderThemeThickness`（1）。
 const CODE_BORDER: f32 = 1.0;
+/// 虚拟化可见行窗口的上下过扫描行数。
+const CODE_OVERSCAN: usize = 2;
+/// 滚动区域键混洗常量（`CBSC`）。
+const CODE_BLOCK_SCROLL_SALT: u64 = 0x4342_5343;
 
-/// 粗粒度语法分类。
+/// 粗粒度语法分类（向后兼容旧版 [`CodeSpan`] 视图）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SyntaxToken {
     /// 标识符、标点符号与空白字符。
@@ -46,7 +58,7 @@ pub enum SyntaxToken {
     Type,
     /// 引号包裹的字符串。
     String,
-    /// 单行注释。
+    /// 单行或块注释。
     Comment,
     /// 数字字面量。
     Number,
@@ -67,6 +79,26 @@ impl SyntaxToken {
             Self::Number => Token::ACCENT,
             Self::Function => Token::ERROR,
         }
+    }
+}
+
+/// 将统一多语言语法引擎的 16 槽位令牌映射到向后兼容的 7 槽位 [`SyntaxToken`]。
+#[inline]
+const fn map_engine_token(token: EngineSyntaxToken) -> SyntaxToken {
+    match token {
+        EngineSyntaxToken::Plain
+        | EngineSyntaxToken::Operator
+        | EngineSyntaxToken::Punctuation => SyntaxToken::Plain,
+        EngineSyntaxToken::Keyword
+        | EngineSyntaxToken::ControlFlow
+        | EngineSyntaxToken::Macro => SyntaxToken::Keyword,
+        EngineSyntaxToken::Type | EngineSyntaxToken::Attribute => SyntaxToken::Type,
+        EngineSyntaxToken::String | EngineSyntaxToken::DiffAdd => SyntaxToken::String,
+        EngineSyntaxToken::Comment => SyntaxToken::Comment,
+        EngineSyntaxToken::Number | EngineSyntaxToken::Constant => SyntaxToken::Number,
+        EngineSyntaxToken::Function
+        | EngineSyntaxToken::DiffDel
+        | EngineSyntaxToken::DiffHunk => SyntaxToken::Function,
     }
 }
 
@@ -93,6 +125,20 @@ pub enum CodeLanguage {
 }
 
 impl CodeLanguage {
+    /// 转换为统一语法引擎 [`SyntaxLanguage`]。
+    #[must_use]
+    pub const fn to_syntax_language(self) -> SyntaxLanguage {
+        match self {
+            Self::Rust => SyntaxLanguage::Rust,
+            Self::Hlsl => SyntaxLanguage::Hlsl,
+            Self::Glsl => SyntaxLanguage::Glsl,
+            Self::Msl => SyntaxLanguage::Msl,
+            Self::SpirvAsm => SyntaxLanguage::SpirvAsm,
+            Self::Json => SyntaxLanguage::Json,
+            Self::Hex => SyntaxLanguage::Hex,
+        }
+    }
+
     /// 该语言的核心关键字表。
     #[must_use]
     pub const fn keywords(self) -> &'static [&'static str] {
@@ -185,79 +231,41 @@ impl CodeLanguage {
     }
 }
 
-/// 对单行代码进行词法分类。
+/// 按指定语言与跨行入口状态对单行源码进行词法分类，返回 [`CodeSpan`] 列表与下一行入口状态。
+#[must_use]
+pub fn highlight_line_for_language(
+    lang: SyntaxLanguage,
+    line: &str,
+    state: LineHighlightState,
+) -> (Vec<CodeSpan>, LineHighlightState) {
+    let (spans, next_state) = highlight_line_stateful(lang, line, state);
+    let mapped = spans
+        .into_iter()
+        .map(|span| CodeSpan {
+            range: span.range,
+            token: map_engine_token(span.token),
+        })
+        .collect();
+    (mapped, next_state)
+}
+
+/// 按指定语言与跨行入口状态将单行源码高亮并转换为 [`TextSpan`] 列表与下一行入口状态。
+#[must_use]
+pub fn highlight_line_to_text_spans(
+    lang: SyntaxLanguage,
+    line: &str,
+    state: LineHighlightState,
+    base_style: &TextStyle,
+) -> (Vec<TextSpan>, LineHighlightState) {
+    let (spans, next_state) = highlight_line_stateful(lang, line, state);
+    let text_spans = spans_to_text_spans(&spans, base_style);
+    (text_spans, next_state)
+}
+
+/// 对单行 Rust 代码进行词法分类（向后兼容薄包装，委托至 [`highlight_line_stateful`]）。
 #[must_use]
 pub fn highlight_line(line: &str) -> Vec<CodeSpan> {
-    const KEYWORDS: [&str; 24] = [
-        "fn", "let", "mut", "if", "else", "match", "for", "while", "loop", "return", "struct",
-        "enum", "impl", "trait", "pub", "use", "mod", "const", "static", "async", "await", "self",
-        "Self", "where",
-    ];
-    let mut spans = Vec::new();
-    let mut index = 0usize;
-    let bytes = line.as_bytes();
-    while index < bytes.len() {
-        let rest = &line[index..];
-        if rest.starts_with("//") {
-            spans.push(CodeSpan {
-                range: index..line.len(),
-                token: SyntaxToken::Comment,
-            });
-            break;
-        }
-        if rest.starts_with('"') || rest.starts_with('\'') {
-            let quote = rest.as_bytes()[0] as char;
-            let end = rest[1..]
-                .find(quote)
-                .map_or(line.len(), |close| index + 1 + close + 1);
-            spans.push(CodeSpan {
-                range: index..end,
-                token: SyntaxToken::String,
-            });
-            index = end;
-            continue;
-        }
-        let ch = rest.chars().next().unwrap_or(' ');
-        if ch.is_ascii_digit() {
-            let end = rest
-                .find(|c: char| !c.is_ascii_digit() && c != '.' && c != '_')
-                .map_or(line.len(), |close| index + close);
-            spans.push(CodeSpan {
-                range: index..end,
-                token: SyntaxToken::Number,
-            });
-            index = end;
-            continue;
-        }
-        if ch.is_alphabetic() || ch == '_' {
-            let end = rest
-                .find(|c: char| !c.is_alphanumeric() && c != '_')
-                .map_or(line.len(), |close| index + close);
-            let word = &line[index..end];
-            let after = line[end..].trim_start();
-            let token = if KEYWORDS.contains(&word) {
-                SyntaxToken::Keyword
-            } else if word.chars().next().is_some_and(char::is_uppercase) {
-                SyntaxToken::Type
-            } else if after.starts_with('(') {
-                SyntaxToken::Function
-            } else {
-                SyntaxToken::Plain
-            };
-            spans.push(CodeSpan {
-                range: index..end,
-                token,
-            });
-            index = end;
-            continue;
-        }
-        spans.push(CodeSpan {
-            range: index..index + ch.len_utf8(),
-            token: SyntaxToken::Plain,
-        });
-        index += ch.len_utf8();
-    }
-    spans
+    highlight_line_for_language(SyntaxLanguage::Rust, line, LineHighlightState::default()).0
 }
 
 /// 代码块的纯描述符。
@@ -277,6 +285,8 @@ pub struct CodeBlockDesc {
     pub show_numbers: bool,
     /// 是否显示复制控件。
     pub copyable: bool,
+    /// 是否在右上角显示语言徽章。
+    pub show_language_badge: bool,
     /// 绘制顺序键。
     pub z: u16,
 }
@@ -293,8 +303,22 @@ impl CodeBlockDesc {
             highlight_lines: Vec::new(),
             show_numbers: true,
             copyable: true,
+            show_language_badge: false,
             z: 520,
         }
+    }
+
+    /// 设置是否显示语言徽章。
+    #[must_use]
+    pub const fn with_language_badge(mut self, show: bool) -> Self {
+        self.show_language_badge = show;
+        self
+    }
+
+    /// 解析语言标签对应的统一语法引擎语言。
+    #[must_use]
+    pub fn syntax_language(&self) -> SyntaxLanguage {
+        SyntaxLanguage::from_tag(&self.language)
     }
 
     /// 代码总行数。
@@ -303,14 +327,29 @@ impl CodeBlockDesc {
         self.text.lines().count()
     }
 
+    /// 构造固定行高虚拟列表模型，用于 O(1) 可见行裁剪与总高度计算。
+    #[must_use]
+    pub fn virtual_list(&self) -> FixedVirtualList {
+        FixedVirtualList::new(self.line_count(), CODE_LINE_HEIGHT)
+    }
+
+    /// 根据当前垂直滚动偏移计算需要塑形与高亮的可见行索引区间。
+    #[must_use]
+    pub fn visible_line_range(&self, scroll_y: f32) -> Range<usize> {
+        let vlist = self.virtual_list();
+        let viewport_h = f64::from((self.rect.size.y - CODE_BORDER * 2.0).max(0.0));
+        let clamped_scroll = if scroll_y.is_finite() {
+            f64::from(scroll_y.max(0.0))
+        } else {
+            0.0
+        };
+        vlist.visible_range_f64(clamped_scroll, viewport_h, CODE_OVERSCAN)
+    }
+
     /// 行号槽宽度（隐藏行号时为 `0`）。
     #[must_use]
     pub fn gutter_width(&self) -> f32 {
-        if self.show_numbers {
-            CODE_GUTTER
-        } else {
-            0.0
-        }
+        if self.show_numbers { CODE_GUTTER } else { 0.0 }
     }
 
     /// 排除行号槽后的源码区域。
@@ -367,6 +406,25 @@ impl CodeBlockDesc {
         ))
     }
 
+    /// 可选右上角语言徽章矩形（启用复制按钮时排布在其左侧）。
+    #[must_use]
+    pub fn language_badge_rect(&self) -> Option<Rect> {
+        if !self.show_language_badge {
+            return None;
+        }
+        let badge_w = 56.0_f32.min((self.rect.size.x - self.gutter_width() - 48.0).max(0.0));
+        if badge_w <= 0.0 {
+            return None;
+        }
+        let right_offset = if self.copyable { 38.0 } else { 6.0 };
+        Some(Rect::new(
+            self.rect.max().x - right_offset - badge_w,
+            self.rect.origin.y + 6.0,
+            badge_w,
+            22.0,
+        ))
+    }
+
     /// 判断指定 1-based 行号是否处于高亮条带中。
     #[must_use]
     pub fn is_highlighted(&self, line: usize) -> bool {
@@ -374,10 +432,14 @@ impl CodeBlockDesc {
     }
 }
 
-/// 代码块的可变状态。
+/// 代码块的可变状态（包含复制确认时间戳、垂直滚动偏移与增量语法高亮缓存）。
 #[derive(Clone, Debug, Default)]
 pub struct CodeBlockState {
     copied_at: Option<f32>,
+    /// 垂直滚动偏移（逻辑像素）。
+    pub scroll_y: f32,
+    /// 惰性增量语法高亮状态缓存。
+    pub highlight_cache: SyntaxHighlightCache,
 }
 
 impl CodeBlockState {
@@ -398,9 +460,39 @@ impl CodeBlockState {
         self.copied_at
             .is_some_and(|at| now - at < COPY_CONFIRM_SECONDS)
     }
+
+    /// 设置垂直滚动偏移（非有限值或负值钳制为 `0.0`）。
+    pub fn set_scroll_y(&mut self, scroll_y: f32) {
+        self.scroll_y = if scroll_y.is_finite() {
+            scroll_y.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// 同步语法高亮缓存的目标语言（语言变更时自动失效全表）。
+    pub fn set_language(&mut self, language: SyntaxLanguage) {
+        self.highlight_cache.set_language(language);
+    }
+
+    /// 失效全部语法高亮缓存（源码替换时调用）。
+    pub fn invalidate_highlight_cache(&mut self) {
+        self.highlight_cache.invalidate_all();
+    }
+
+    /// 借助内部增量缓存高亮指定可见行并写入 `out`。
+    pub fn highlight_visible_line<S: AsRef<str>>(
+        &mut self,
+        lines: &[S],
+        line_idx: usize,
+        out: &mut Vec<SyntaxSpan>,
+    ) {
+        self.highlight_cache
+            .highlight_visible_line(lines, line_idx, out);
+    }
 }
 
-/// 发射行号槽、高亮行条带、字形与复制按钮。
+/// 发射行号槽、高亮行条带、单色字形与复制按钮（向后兼容接口）。
 #[must_use]
 pub fn emit_code_block(
     node: u64,
@@ -536,6 +628,226 @@ pub fn emit_code_block(
     }
 }
 
+/// 发射带多色语法字形与片段装饰（下划线/背景/删除线）的只读代码块。
+///
+/// 严格维持所有 24 种 [`ControlState`] 组合下恒定图元数（`Stable Shape` 不变量），
+/// 并在内部注册视口裁剪节点（[`GpuClipNode`]）与按需临时垂直滚动区（[`ScrollPersistence::Ephemeral`]）。
+#[must_use]
+pub fn emit_code_block_colored(
+    node: u64,
+    desc: &CodeBlockDesc,
+    state: &CodeBlockState,
+    colored_glyphs: &[ColoredGlyphQuad],
+    decorations: &[SpanDecoration],
+    control: ControlState,
+) -> WidgetOutput {
+    let visible = desc.visible_line_range(state.scroll_y);
+    let scroll_y = if state.scroll_y.is_finite() {
+        state.scroll_y.max(0.0)
+    } else {
+        0.0
+    };
+    let viewport = Rect::new(
+        desc.rect.origin.x + CODE_BORDER,
+        desc.rect.origin.y + CODE_BORDER,
+        (desc.rect.size.x - CODE_BORDER * 2.0).max(0.0),
+        (desc.rect.size.y - CODE_BORDER * 2.0).max(0.0),
+    );
+    let clip_node = GpuClipNode::from_aabb([
+        viewport.origin.x,
+        viewport.origin.y,
+        viewport.max().x,
+        viewport.max().y,
+    ]);
+    let clip_idx = 0u32;
+
+    let mut primitives = Vec::with_capacity(
+        8 + desc.highlight_lines.len() + decorations.len() + colored_glyphs.len(),
+    );
+    let mut payloads = Vec::with_capacity(colored_glyphs.len());
+
+    // 1. 代码容器外框。
+    primitives.push(outlined(
+        desc.rect,
+        CODE_RADIUS,
+        Token::CODE_BG,
+        Token::CONTROL_STROKE,
+        CODE_BORDER,
+        0.0,
+        desc.z,
+    ));
+
+    // 2. 行号槽及分隔线（受视口裁剪约束）。
+    if desc.show_numbers {
+        let mut gutter_bg = instance(
+            Rect::new(
+                desc.rect.origin.x,
+                desc.rect.origin.y,
+                CODE_GUTTER,
+                desc.rect.size.y,
+            ),
+            [CODE_RADIUS, 0.0, 0.0, CODE_RADIUS],
+            Token::SURFACE_RAISED,
+            Token::NONE,
+            0.0,
+            0.0,
+            PrimType::RoundedRect,
+            SubElement::Background,
+            desc.z + 1,
+        );
+        gutter_bg.clip_idx = clip_idx;
+        primitives.push(gutter_bg);
+
+        let mut divider = line(
+            Rect::new(
+                desc.rect.origin.x + CODE_GUTTER - 1.0,
+                desc.rect.origin.y,
+                1.0,
+                desc.rect.size.y,
+            ),
+            Token::DIVIDER,
+            desc.z + 2,
+        );
+        divider.clip_idx = clip_idx;
+        primitives.push(divider);
+    }
+
+    // 3. 可见范围内的高亮行背景条带。
+    for index in visible {
+        if !desc.is_highlighted(desc.start_line + index) {
+            continue;
+        }
+        let mut hl_rect = desc.line_rect(index);
+        hl_rect.origin.y -= scroll_y;
+        let mut hl = surface(hl_rect, CODE_RADIUS, Token::SELECTION, desc.z + 1);
+        hl.clip_idx = clip_idx;
+        primitives.push(hl);
+    }
+
+    // 4. 片段装饰（行内背景、下划线、删除线）。
+    for dec in decorations {
+        let color = if control.disabled {
+            SpanColor::Token(Token::SURFACE_SUNKEN)
+        } else {
+            dec.color
+        };
+        let mut prim = surface_colored(dec.rect, 0.0, color, desc.z + 2);
+        prim.clip_idx = clip_idx;
+        primitives.push(prim);
+    }
+
+    // 5. 多色语法字形（禁用态仅切换颜色，绝不改变图元数量）。
+    for cg in colored_glyphs {
+        let color = if control.disabled {
+            SpanColor::Token(Token::TEXT_DISABLED)
+        } else {
+            cg.color
+        };
+        let start = primitives.len();
+        glyphs_colored(
+            &[cg.quad],
+            color,
+            cg.opacity,
+            desc.z + 3,
+            &mut primitives,
+            &mut payloads,
+        );
+        for prim in &mut primitives[start..] {
+            prim.clip_idx = clip_idx;
+        }
+    }
+
+    // 6. 可选右上角语言徽章底板。
+    if let Some(badge) = desc.language_badge_rect() {
+        primitives.push(outlined(
+            badge,
+            CODE_RADIUS,
+            Token::SURFACE_RAISED,
+            Token::CONTROL_STROKE,
+            CODE_BORDER,
+            0.0,
+            desc.z + 4,
+        ));
+    }
+
+    // 7. 复制按钮与固定占位悬停层。
+    if let Some(button) = desc.copy_rect() {
+        let fill = if state.copied_at.is_some() {
+            Token::SUCCESS_SOFT
+        } else {
+            Token::SURFACE_RAISED
+        };
+        primitives.push(outlined(
+            button,
+            CODE_RADIUS,
+            fill,
+            Token::CONTROL_STROKE,
+            CODE_BORDER,
+            0.0,
+            desc.z + 4,
+        ));
+        let mut hover = surface(button, CODE_RADIUS, Token::HOVER, desc.z + 5);
+        hover.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
+            hover.depth_u16(),
+            if control.phase == crate::PointerPhase::Hovered {
+                1.0
+            } else {
+                0.0
+            },
+        );
+        primitives.push(hover);
+    }
+
+    // 8. 焦点环（始终存在，通过不透明度切换可见性）。
+    primitives.push(focus_ring(
+        desc.rect,
+        CODE_RADIUS,
+        Token::FOCUS_RING,
+        2.0,
+        desc.z + 6,
+        control.focused,
+    ));
+
+    // 9. 超出视口时注册临时垂直滚动区域（ADR-0062：`ScrollPersistence::Ephemeral`）。
+    let vlist = desc.virtual_list();
+    let mut scroll_areas = smallvec::SmallVec::new();
+    if vlist.total_height() > viewport.height() + 0.5 {
+        scroll_areas.push(ScrollableArea::vertical(
+            node ^ CODE_BLOCK_SCROLL_SALT,
+            viewport,
+            vlist.total_height(),
+            ScrollPersistence::Ephemeral,
+        ));
+    }
+
+    let mut a11y = A11yNode::new(
+        Role::Code,
+        format!("{} code block", desc.language),
+        desc.rect,
+    )
+    .clickable();
+    a11y.value = desc.text.clone();
+    a11y.description = format!("{} lines", desc.line_count());
+    a11y.disabled = control.disabled;
+
+    WidgetOutput {
+        primitives,
+        payloads,
+        clips: vec![clip_node],
+        scroll_areas,
+        hit: Some(
+            HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), desc.rect)
+                .with_shape(Shape::Rounded {
+                    radii: [CODE_RADIUS; 4],
+                })
+                .with_cursor(CursorKind::Text),
+        ),
+        a11y: Some(a11y),
+        focusable: !control.disabled,
+        ..Default::default()
+    }
+}
+
 /// 实心线段图元。
 fn line(rect: Rect, color: Token, z: u16) -> GpuPrimitiveInstance {
     instance(
@@ -553,7 +865,20 @@ fn line(rect: Rect, color: Token, z: u16) -> GpuPrimitiveInstance {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use accesskit::Role;
+    use unbound_input::CursorKind;
+    use unbound_math::Rect;
+    use unbound_text::syntax::{LineHighlightState, SyntaxLanguage};
+    use unbound_text::{GlyphQuad, SpanColor};
+    use unbound_theme::Token;
+
+    use crate::code_block::{
+        CODE_GUTTER, CODE_LINE_HEIGHT, CodeBlockDesc, CodeBlockState, SyntaxToken, emit_code_block,
+        emit_code_block_colored, highlight_line, highlight_line_for_language,
+    };
+    use crate::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
+    use crate::scroll::ScrollPersistence;
+    use crate::{ControlState, PointerPhase};
 
     fn desc() -> CodeBlockDesc {
         CodeBlockDesc::new(
@@ -588,6 +913,23 @@ mod tests {
             .find(|span| span.token == SyntaxToken::String)
             .expect("string");
         assert_eq!(&"let s = \"hi\";"[string.range.clone()], "\"hi\"");
+    }
+
+    #[test]
+    fn highlight_line_for_language_supports_hlsl_and_multiline_comments() {
+        let (spans_0, st_1) = highlight_line_for_language(
+            SyntaxLanguage::Hlsl,
+            "cbuffer FrameData /* open",
+            LineHighlightState::default(),
+        );
+        assert!(spans_0.iter().any(|s| s.token == SyntaxToken::Keyword));
+        assert!(spans_0.iter().any(|s| s.token == SyntaxToken::Comment));
+
+        let (spans_1, st_2) =
+            highlight_line_for_language(SyntaxLanguage::Hlsl, "still comment */ float4 v;", st_1);
+        assert_eq!(spans_1[0].token, SyntaxToken::Comment);
+        assert!(spans_1.iter().any(|s| s.token == SyntaxToken::Type));
+        assert_eq!(st_2, LineHighlightState::default());
     }
 
     #[test]
@@ -650,9 +992,9 @@ mod tests {
         let state = CodeBlockState::new();
         let mut counts = Vec::new();
         for phase in [
-            crate::PointerPhase::Idle,
-            crate::PointerPhase::Hovered,
-            crate::PointerPhase::Pressed,
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
         ] {
             for focused in [false, true] {
                 for disabled in [false, true] {
@@ -664,6 +1006,71 @@ mod tests {
                             selected,
                         };
                         let output = emit_code_block(2, &desc, &state, &[], control);
+                        counts.push(output.primitives.len());
+                    }
+                }
+            }
+        }
+        assert!(
+            counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "{counts:?}"
+        );
+    }
+
+    #[test]
+    fn emit_code_block_colored_preserves_stable_shape_and_registers_ephemeral_scroll() {
+        let long_code = (0..40)
+            .map(|i| format!("let v_{i} = {i};"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let desc = CodeBlockDesc::new(Rect::new(0.0, 0.0, 420.0, 140.0), long_code, "rust")
+            .with_language_badge(true);
+        let state = CodeBlockState::new();
+        let sample_glyphs = [ColoredGlyphQuad {
+            quad: GlyphQuad {
+                rect: Rect::new(56.0, 4.0, 8.0, 12.0),
+                uv: [0.0, 0.0, 0.5, 0.5],
+                layer: 0,
+                color: false,
+                msdf: false,
+            },
+            color: SpanColor::Token(Token::PRIMARY),
+            opacity: 1.0,
+        }];
+        let sample_decs = [SpanDecoration {
+            rect: Rect::new(56.0, 16.0, 24.0, 1.0),
+            color: SpanColor::Token(Token::SUCCESS),
+        }];
+
+        let mut counts = Vec::new();
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let control = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        let output = emit_code_block_colored(
+                            7,
+                            &desc,
+                            &state,
+                            &sample_glyphs,
+                            &sample_decs,
+                            control,
+                        );
+                        assert_eq!(output.clips.len(), 1);
+                        assert_eq!(output.scroll_areas.len(), 1);
+                        assert_eq!(
+                            output.scroll_areas[0].persistence,
+                            ScrollPersistence::Ephemeral
+                        );
                         counts.push(output.primitives.len());
                     }
                 }

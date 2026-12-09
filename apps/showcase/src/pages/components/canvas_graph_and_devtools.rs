@@ -9,7 +9,7 @@ use unbound_widgets::canvas_toolbar::{
     CanvasTool, CanvasToolbarDesc, CanvasToolbarState, emit_canvas_toolbar,
 };
 use unbound_widgets::code_block::{
-    CODE_LINE_HEIGHT, CodeBlockDesc, CodeBlockState, emit_code_block, highlight_line,
+    CODE_LINE_HEIGHT, CodeBlockDesc, CodeBlockState, emit_code_block_colored,
 };
 use unbound_widgets::code_editor::{CodeEditorState, emit_code_editor};
 use unbound_widgets::curve_editor::{
@@ -1001,52 +1001,82 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             if hl_line > 0 {
                 desc.highlight_lines = vec![hl_line];
             }
-            let cb_state = CodeBlockState::new();
-            let mut out = emit_code_block(node, &desc, &cb_state, &[], state);
-            for (i, line) in code.lines().enumerate() {
-                let text_pos = desc.text_origin(i);
-                if text_pos.y + 14.0 > cb_rect.max().y {
-                    break;
-                }
-                if desc.show_numbers {
-                    let num_str = format!("{}", i + 1);
-                    let (num_g, _) = ctx.canvas.layout_text(
-                        &num_str,
-                        Rect::new(
+            let mut cb_state = CodeBlockState::new();
+            let syntax_lang = desc.syntax_language();
+            cb_state.set_language(syntax_lang);
+            let lines: Vec<&str> = code.lines().collect();
+            let visible = desc.visible_line_range(cb_state.scroll_y);
+            let base_style = unbound_text::TextStyle::monospace(12.5);
+            let mut colored_glyphs: Vec<unbound_widgets::rich_text_line::ColoredGlyphQuad> =
+                Vec::new();
+            let mut decorations: Vec<unbound_widgets::rich_text_line::SpanDecoration> = Vec::new();
+            let mut syntax_spans = Vec::new();
+            {
+                let mut text_ctx = ctx.canvas.text_ctx(1);
+                for i in visible {
+                    let Some(&line) = lines.get(i) else {
+                        continue;
+                    };
+                    let line_r = desc.line_rect(i);
+                    if line_r.origin.y >= cb_rect.max().y {
+                        break;
+                    }
+                    if desc.show_numbers {
+                        let num_r = Rect::new(
                             desc.gutter_rect().origin.x + 4.0,
-                            desc.line_rect(i).origin.y,
+                            line_r.origin.y,
                             (desc.gutter_rect().width() - 12.0).max(12.0),
                             CODE_LINE_HEIGHT,
-                        ),
-                        11.5,
-                        AlignX::End,
-                        AlignY::Center,
-                    );
-                    push_glyphs(
-                        &num_g,
-                        Token::TEXT_SECONDARY,
-                        desc.z + 2,
-                        &mut out.primitives,
-                        &mut out.payloads,
-                    );
-                }
-                let mut x_cursor = text_pos.x;
-                for span in highlight_line(line) {
-                    let seg = &line[span.range.clone()];
-                    if !seg.is_empty() {
-                        let seg_w = ctx.canvas.labels.metrics(seg, 12.5).width;
-                        let seg_g = ctx.canvas.shape(seg, Vec2::new(x_cursor, text_pos.y), 12.5);
-                        x_cursor += seg_w;
-                        push_glyphs(
-                            &seg_g,
-                            span.token.token(),
-                            desc.z + 2,
-                            &mut out.primitives,
-                            &mut out.payloads,
                         );
+                        for quad in text_ctx.shape_line(
+                            &format!("{}", i + 1),
+                            num_r,
+                            11.5,
+                            400,
+                            unbound_widgets::ergonomics::AlignX::Right,
+                            unbound_widgets::ergonomics::AlignY::Middle,
+                        ) {
+                            colored_glyphs.push(
+                                unbound_widgets::rich_text_line::ColoredGlyphQuad {
+                                    quad,
+                                    color: unbound_text::SpanColor::Token(Token::TEXT_SECONDARY),
+                                    opacity: 1.0,
+                                },
+                            );
+                        }
                     }
+                    cb_state.highlight_visible_line(&lines, i, &mut syntax_spans);
+                    let text_spans =
+                        unbound_text::syntax::spans_to_text_spans(&syntax_spans, &base_style);
+                    let code_r = Rect::new(
+                        desc.code_rect().origin.x + 12.0,
+                        line_r.origin.y,
+                        (desc.code_rect().width() - 20.0).max(16.0),
+                        CODE_LINE_HEIGHT,
+                    );
+                    let rich_desc = unbound_widgets::rich_text_line::RichTextLineDesc::new(
+                        code_r, line, text_spans,
+                    )
+                    .with_base_style(base_style.clone())
+                    .with_default_color(Token::CODE_TEXT)
+                    .with_monospace(true)
+                    .with_align(
+                        unbound_widgets::ergonomics::AlignX::Left,
+                        unbound_widgets::ergonomics::AlignY::Middle,
+                    );
+                    let (line_glyphs, line_decs) = text_ctx.shape_rich_line(&rich_desc);
+                    colored_glyphs.extend(line_glyphs);
+                    decorations.extend(line_decs);
                 }
             }
+            let out = emit_code_block_colored(
+                node,
+                &desc,
+                &cb_state,
+                &colored_glyphs,
+                &decorations,
+                state,
+            );
             ctx.canvas.widget_output(id, node, &out);
         }
 
