@@ -3125,9 +3125,37 @@ fn ui_control_tool_provider_gated_by_mcp_capability_tier() {
     let tools_off = list_off_json["result"]["tools"]
         .as_array()
         .expect("tools array");
+    // UiControl tools (e.g. status, snapshot, click) must be hidden when UiControl tier is
+    // disabled; only independently-gated Admin-tier test injectors may remain visible.
+    let tool_names_off: Vec<&str> = tools_off
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
     assert!(
-        tools_off.is_empty(),
+        tool_names_off
+            .iter()
+            .all(|name| matches!(*name, "dnd_inject" | "clock_advance")),
         "UiControl tools must be hidden when tier is disabled: {body_list_off}"
+    );
+    gateway
+        .mcp_policy()
+        .disable_tier(&unbound_mcp::McpCapabilityTier::Admin);
+    let (st_list_none, body_list_none) = raw_http_request(
+        &addr,
+        "POST",
+        "/mcp",
+        Some(&addr),
+        None,
+        Some(r#"{"jsonrpc":"2.0","id":11,"method":"tools/list"}"#),
+    );
+    assert_eq!(st_list_none, 200);
+    let list_none_json: Value = serde_json::from_str(&body_list_none).expect("parse tools/list");
+    assert!(
+        list_none_json["result"]["tools"]
+            .as_array()
+            .expect("tools array")
+            .is_empty(),
+        "all tools must be hidden once both UiControl and Admin tiers are disabled: {body_list_none}"
     );
 
     let (st_call_off, body_call_off) = raw_http_request(

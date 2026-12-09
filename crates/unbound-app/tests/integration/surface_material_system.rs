@@ -78,10 +78,10 @@ impl Application for SurfaceTestApp {
     }
 }
 
-fn node_primitives<'a>(
-    rt: &'a AppRuntime<SurfaceTestApp>,
+fn node_primitives(
+    rt: &AppRuntime<SurfaceTestApp>,
     key: u64,
-) -> &'a [unbound_gpu::data::GpuPrimitiveInstance] {
+) -> &[unbound_gpu::data::GpuPrimitiveInstance] {
     let scene = rt.scene();
     let &(start, end) = scene
         .node_spans
