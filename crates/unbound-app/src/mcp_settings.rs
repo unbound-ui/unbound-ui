@@ -1182,10 +1182,12 @@ mod tests {
                 }
             }));
 
-        let mut cfg = McpSettingsConfig::default();
-        cfg.enabled = true;
-        cfg.port = 0; // 测试中使用动态回环端口避免端口冲突
-        cfg.require_token_on_loopback = true;
+        let cfg = McpSettingsConfig {
+            enabled: true,
+            port: 0, // 测试中使用动态回环端口避免端口冲突
+            require_token_on_loopback: true,
+            ..Default::default()
+        };
 
         let mut ctrl =
             McpSettingsController::new(descriptor, cfg, hooks).expect("init McpSettingsController");
