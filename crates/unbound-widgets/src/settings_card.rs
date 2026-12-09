@@ -1,53 +1,313 @@
-//! Win11 Community Toolkit 风格设置卡片（`SettingsCard`）。
+//! Win11 Community Toolkit 风格设置卡片（`SettingsCard`）与显式图标槽位策略。
 //!
-//! 复刻 Windows Community Toolkit `SettingsCard` 的标准几何度量与交互状态：
-//! - 左侧可选图标槽（16×16px，距左内边距 16px，与文本间距 16px）；
+//! 复刻 Windows 11 24H2 实测 `SettingsCard` 的标准几何度量、显式图标槽位与交互状态：
+//! - **显式图标槽位策略（[`SettingsIconSlot`] / [`SettingsCardIconPolicy`]）**：
+//!   - [`SettingsIconSlot::Standard`]：L3 单色 Fluent 线框图标（`24×20px` 槽位于 `dx = 17px`，`18px` 间隙 → 正文 `dx = 59px`）；
+//!   - [`SettingsIconSlot::StatusBadge`]：L2 单色底图（`20px`）+ 右下角 `12×12px` 语义彩色状态徽章 → 正文 `dx = 59px`；
+//!   - [`SettingsIconSlot::ExplicitlyIconless`]：L4 显式无图标纯文本卡片 → 正文直接左对齐 `dx = 17px`（绝不留隐式空白占位）；
 //! - 中间垂直堆叠的标题（14px `Body`）与副标题描述（12px `Caption`）；
-//! - 右侧内容槽（可放置开关、下拉框、操作文本或自定义控件）；
-//! - 支持整行可点击导航模式（`is_click_enabled = true`），右侧自动显示导航箭头
-//!   `ChevronRight`，并响应悬停、按下、聚焦与禁用态；
-//! - 严格遵循 Win11 `ControlCornerRadius = 4.0` 与标准内边距 `[16, 12, 16, 12]`。
+//! - 右侧双基线对齐：无尾随箭头的独立控件距卡右 `17px`；带尾随箭头（`32×32px`）的复合卡内联控件左移 `28px` 至距卡右 `45px`（保留 `4px` 安全间隙，无垂直分割线）；
+//! - 严格遵循 Win11 `ControlCornerRadius = 4.0`、最小高度 `69px`（含开关行 `70px`）与悬停物理 `0×0px` 零扩缩。
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, KeyName};
-use unbound_math::{Rect, Vec2};
-use unbound_text::GlyphQuad;
+use unbound_math::color::linear_to_srgb;
+use unbound_math::{Color, Rect, Vec2};
+use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
+use unbound_theme::typography::geometry as theme_geo;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
-use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-
-use crate::IconDrawCommand;
+use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface, surface_colored};
+use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::switch::CONTROL_LAYER;
-use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::{ControlState, IconDrawCommand, PointerPhase, WidgetOutput};
 
-/// 对齐 WinUI `ControlCornerRadius` 的卡片圆角半径（4px）。
-pub const SETTINGS_CARD_RADIUS: f32 = 4.0;
-/// 水平内边距（左右各 16px）。
-pub const SETTINGS_CARD_PADDING_X: f32 = 16.0;
-/// 垂直内边距（上下各 12px）。
+/// 对齐 WinUI `ControlCornerRadius` 的卡片圆角半径（`4px`）。
+pub const SETTINGS_CARD_RADIUS: f32 = theme_geo::CARD_RADIUS;
+/// 水平内边距（不含 `1px` 描边为 `16px`，外框起算 `dx = 17px`）。
+pub const SETTINGS_CARD_PADDING_X: f32 = theme_geo::SETTINGS_ROW_ICON_INSET;
+/// 垂直内边距（上下各 `12px`）。
 pub const SETTINGS_CARD_PADDING_Y: f32 = 12.0;
-/// 带描述行时的标准最小高度（68px）。
-pub const SETTINGS_CARD_MIN_HEIGHT: f32 = 68.0;
-/// 紧凑单行模式最小高度（56px）。
+/// 标准设置卡片最小高度（Phase 1 实测 **`69px`**）。
+pub const SETTINGS_CARD_MIN_HEIGHT: f32 = theme_geo::SETTINGS_CARD_MIN_HEIGHT;
+/// 含 `ToggleSwitch` 的设置卡片最小高度（Phase 1 实测 **`70px`**）。
+pub const SETTINGS_CARD_TOGGLE_MIN_HEIGHT: f32 = theme_geo::SETTINGS_CARD_TOGGLE_MIN_HEIGHT;
+/// 紧凑单行模式最小高度（`56px`）。
 pub const SETTINGS_CARD_COMPACT_HEIGHT: f32 = 56.0;
-/// 默认标准宽度（360px）。
+/// 默认标准宽度（`360px`）。
 pub const SETTINGS_CARD_DEFAULT_WIDTH: f32 = 360.0;
-/// 左侧图标槽尺寸（16×16px）。
-pub const SETTINGS_CARD_ICON_SIZE: f32 = 16.0;
-/// 左侧图标与标题区域之间的水平间距（16px）。
-pub const SETTINGS_CARD_ICON_GAP: f32 = 16.0;
-/// 右侧导航箭头槽尺寸（16×16px）。
-pub const SETTINGS_CARD_CHEVRON_SIZE: f32 = 16.0;
-/// 右侧内容槽与导航箭头之间的间距（12px）。
-pub const SETTINGS_CARD_ACTION_GAP: f32 = 12.0;
-/// 标题字体大小（WinUI `BodyTextBlockStyle` = 14px）。
+/// 左侧图标槽宽度（Phase 1 实测 `24×20px`）。
+pub const SETTINGS_CARD_ICON_SLOT_WIDTH: f32 = theme_geo::SETTINGS_ROW_ICON_SLOT_WIDTH;
+/// 左侧图标槽高度（Phase 1 实测 `24×20px`）。
+pub const SETTINGS_CARD_ICON_SLOT_HEIGHT: f32 = theme_geo::SETTINGS_ROW_ICON_SLOT_HEIGHT;
+/// 左侧图标光学边长（`20px`）。
+pub const SETTINGS_CARD_ICON_SIZE: f32 = theme_geo::SETTINGS_ROW_ICON_SIZE;
+/// 左侧图标槽与标题区域之间的水平间距（Phase 1 实测 `18px`）。
+pub const SETTINGS_CARD_ICON_GAP: f32 = theme_geo::SETTINGS_ROW_ICON_GAP;
+/// 带图标行文案相对卡片外框左边缘的缩进（`17 + 24 + 18 = 59px`）。
+pub const SETTINGS_CARD_TEXT_INSET: f32 = theme_geo::SETTINGS_ROW_TEXT_INSET;
+/// 无图标行文案相对卡片外框左边缘的缩进（`17px`）。
+pub const SETTINGS_CARD_ICONLESS_TEXT_INSET: f32 = theme_geo::SETTINGS_ICONLESS_TEXT_INSET;
+/// L2 语义状态徽章直径（`12×12px`）。
+pub const SETTINGS_CARD_STATUS_BADGE_SIZE: f32 = 12.0;
+/// 右侧导航/展开箭头热区尺寸（Phase 1 实测 `32×32px`）。
+pub const SETTINGS_CARD_CHEVRON_BUTTON_SIZE: f32 = theme_geo::SETTINGS_TRAILING_CHEVRON_BUTTON_SIZE;
+/// 右侧导航箭头光学字形尺寸（`14×14px`）。
+pub const SETTINGS_CARD_CHEVRON_SIZE: f32 = 14.0;
+/// 右侧内联控件与 `32×32px` 箭头热区之间的安全间隙（Phase 1 实测 `4px`，无垂直分割线）。
+pub const SETTINGS_CARD_ACTION_GAP: f32 = theme_geo::SETTINGS_TRAILING_CHEVRON_GAP;
+/// 右侧独立控件基线距卡外框右缘距离（`17px`）。
+pub const SETTINGS_CARD_TRAILING_INSET: f32 = theme_geo::SETTINGS_TRAILING_INSET;
+/// 带尾随箭头复合卡内联控件距卡外框右缘距离（`45px`，较独立基线左移 `28px`）。
+pub const SETTINGS_CARD_TRAILING_EXPANDER_INSET: f32 = theme_geo::SETTINGS_TRAILING_EXPANDER_INSET;
+/// 标题字体大小（WinUI `BodyTextBlockStyle` = `14px`）。
 pub const SETTINGS_CARD_HEADER_FONT_SIZE: f32 = 14.0;
-/// 描述字体大小（WinUI `CaptionTextBlockStyle` = 12px）。
+/// 描述字体大小（WinUI `CaptionTextBlockStyle` = `12px`）。
 pub const SETTINGS_CARD_DESCRIPTION_FONT_SIZE: f32 = 12.0;
+
+/// Win11 L2 正常状态徽章颜色（`#128B44`）。
+pub const SETTINGS_STATUS_BADGE_OK_RGB: [u8; 3] = [0x12, 0x8B, 0x44];
+/// Win11 L2 警告状态徽章颜色（`#FDC214`）。
+pub const SETTINGS_STATUS_BADGE_WARNING_RGB: [u8; 3] = [0xFD, 0xC2, 0x14];
+/// Win11 L2 错误状态徽章颜色（`#D82429`）。
+pub const SETTINGS_STATUS_BADGE_ERROR_RGB: [u8; 3] = [0xD8, 0x24, 0x29];
+
+/// 设置卡片与折叠展开卡头的显式图标槽位策略（对齐 Win11 设置四层图标边界）。
+///
+/// 彻底消除隐式无图标占位与旧版恒定 `56px` 左缩进：
+/// - [`Self::Standard`]（L3 默认单色线框 / 常规 `WidgetIcon`）：图标槽位于 `dx = 17px`（`24×20px`），正文左缩进 `59px`；
+/// - [`Self::StatusBadge`]（L2 单色底图 + 右下角 `12×12px` 语义彩色状态徽章）：正文左缩进 `59px`；
+/// - [`Self::ExplicitlyIconless`]（L4 显式无图标纯文本卡片）：取消前置槽位，正文直接左对齐 `17px`。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum SettingsIconSlot {
+    /// L3 默认层级：单色 Fluent 线框图标或通用 [`WidgetIcon`]。
+    Standard(WidgetIcon),
+    /// L2 监测/安全层级：单色底图 + 右下角 `12×12px` 彩色语义状态徽章。
+    StatusBadge {
+        /// 单色底图图标。
+        base: WidgetIcon,
+        /// 状态徽章颜色（线性 RGBA [`Color`]，如 [`Self::status_ok`] / [`Self::status_warning`] / [`Self::status_error`]）。
+        badge_color: Color,
+    },
+    /// L4 显式声明无图标（纯文本卡片，正文左缩进 `17px`）。
+    #[default]
+    ExplicitlyIconless,
+}
+
+/// [`SettingsIconSlot`] 的语义别名（显式图标槽位策略枚举）。
+pub type SettingsCardIconPolicy = SettingsIconSlot;
+
+impl SettingsIconSlot {
+    /// 构造 L3 标准单色图标槽位。
+    #[must_use]
+    pub fn standard(icon: impl Into<WidgetIcon>) -> Self {
+        let widget_icon = icon.into();
+        if matches!(widget_icon, WidgetIcon::None) {
+            Self::ExplicitlyIconless
+        } else {
+            Self::Standard(widget_icon)
+        }
+    }
+
+    /// 构造 L3 标准内置 [`FluentIcon`] 槽位。
+    #[must_use]
+    pub const fn fluent(icon: FluentIcon) -> Self {
+        Self::Standard(WidgetIcon::fluent(icon))
+    }
+
+    /// 构造 L2 单色底图 + 自定义语义颜色徽章槽位。
+    #[must_use]
+    pub fn status_badge(base: impl Into<WidgetIcon>, badge_color: Color) -> Self {
+        Self::StatusBadge {
+            base: base.into(),
+            badge_color,
+        }
+    }
+
+    /// 构造 L2 正常状态徽章图标（`#128B44`）。
+    #[must_use]
+    pub fn status_ok(base: impl Into<WidgetIcon>) -> Self {
+        let [r, g, b] = SETTINGS_STATUS_BADGE_OK_RGB;
+        Self::status_badge(base, Color::from_srgb8(r, g, b, 0xFF))
+    }
+
+    /// 构造 L2 建议操作/警告状态徽章图标（`#FDC214`）。
+    #[must_use]
+    pub fn status_warning(base: impl Into<WidgetIcon>) -> Self {
+        let [r, g, b] = SETTINGS_STATUS_BADGE_WARNING_RGB;
+        Self::status_badge(base, Color::from_srgb8(r, g, b, 0xFF))
+    }
+
+    /// 构造 L2 错误/异常状态徽章图标（`#D82429`）。
+    #[must_use]
+    pub fn status_error(base: impl Into<WidgetIcon>) -> Self {
+        let [r, g, b] = SETTINGS_STATUS_BADGE_ERROR_RGB;
+        Self::status_badge(base, Color::from_srgb8(r, g, b, 0xFF))
+    }
+
+    /// 显式声明无图标（L4 纯文本，正文左对齐 `17px`）。
+    #[must_use]
+    pub const fn iconless() -> Self {
+        Self::ExplicitlyIconless
+    }
+
+    /// 是否占据前置图标槽位（`false` 仅当 [`Self::ExplicitlyIconless`] 或内部图标为 [`WidgetIcon::None`]）。
+    #[must_use]
+    pub fn has_icon(&self) -> bool {
+        match self {
+            Self::Standard(icon) => !matches!(icon, WidgetIcon::None),
+            Self::StatusBadge { base, .. } => !matches!(base, WidgetIcon::None),
+            Self::ExplicitlyIconless => false,
+        }
+    }
+
+    /// 返回当前图标策略对应的正文左缩进像素（带图标 `59.0`，显式无图标 `17.0`）。
+    #[must_use]
+    pub fn text_inset_x(&self) -> f32 {
+        if self.has_icon() {
+            SETTINGS_CARD_TEXT_INSET
+        } else {
+            SETTINGS_CARD_ICONLESS_TEXT_INSET
+        }
+    }
+}
+
+impl From<FluentIcon> for SettingsIconSlot {
+    fn from(icon: FluentIcon) -> Self {
+        Self::fluent(icon)
+    }
+}
+
+impl From<WidgetIcon> for SettingsIconSlot {
+    fn from(icon: WidgetIcon) -> Self {
+        Self::standard(icon)
+    }
+}
+
+/// 将线性 [`Color`] 编码为 sRGB RGBA8（供 `PrimFlags::DIRECT_RGBA_FILL` 使用）。
+#[inline]
+fn linear_color_to_srgb8(color: Color) -> [u8; 4] {
+    let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [
+        to_u8(linear_to_srgb(color.r)),
+        to_u8(linear_to_srgb(color.g)),
+        to_u8(linear_to_srgb(color.b)),
+        to_u8(color.a),
+    ]
+}
+
+/// 将 [`SettingsIconSlot`] 发射至图标指令队列与图元队列（供 `SettingsCard`、`SettingsExpander` 与声明式行复用）。
+pub(crate) fn emit_settings_icon_slot(
+    slot: &SettingsIconSlot,
+    icon_rect: Rect,
+    ink: Token,
+    disabled: bool,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    icons: &mut Vec<IconDrawCommand>,
+) {
+    let optical_size = icon_rect
+        .width()
+        .min(icon_rect.height())
+        .clamp(12.0, SETTINGS_CARD_ICON_SIZE);
+    match slot {
+        SettingsIconSlot::Standard(icon) => {
+            push_widget_icon_command(icon, icon_rect, optical_size, ink, disabled, z, icons);
+        }
+        SettingsIconSlot::StatusBadge { base, badge_color } => {
+            push_widget_icon_command(base, icon_rect, optical_size, ink, disabled, z, icons);
+            let badge_size = SETTINGS_CARD_STATUS_BADGE_SIZE;
+            let badge_rect = Rect::new(
+                icon_rect.max().x - badge_size * 0.75,
+                icon_rect.max().y - badge_size * 0.75,
+                badge_size,
+                badge_size,
+            );
+            primitives.push(surface_colored(
+                badge_rect,
+                badge_size * 0.5,
+                SpanColor::Rgba(linear_color_to_srgb8(*badge_color)),
+                z + 1,
+            ));
+        }
+        SettingsIconSlot::ExplicitlyIconless => {}
+    }
+}
+
+/// 供声明式布局挂载的 `24×20px` 显式图标槽位控件描述符（支持标准图标与 L2 语义状态徽章）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingsIconSlotWidget {
+    /// 显式图标槽位策略。
+    pub slot: SettingsIconSlot,
+    /// 前景色令牌（默认 `Token::TEXT_PRIMARY`）。
+    pub ink: Token,
+    /// 基础绘制顺序键。
+    pub z: u16,
+}
+
+impl SettingsIconSlotWidget {
+    /// 创建 `24×20px` 显式图标槽位描述符。
+    #[must_use]
+    pub fn new(slot: SettingsIconSlot) -> Self {
+        Self {
+            slot,
+            ink: Token::TEXT_PRIMARY,
+            z: 702,
+        }
+    }
+
+    /// 设置图标前景色令牌。
+    #[must_use]
+    pub const fn with_ink(mut self, ink: Token) -> Self {
+        self.ink = ink;
+        self
+    }
+
+    /// 设置绘制顺序键。
+    #[must_use]
+    pub const fn with_z(mut self, z: u16) -> Self {
+        self.z = z;
+        self
+    }
+}
+
+impl UiWidget for SettingsIconSlotWidget {
+    type State = ();
+
+    fn intrinsic_size(&self, _text: &mut TextCtx<'_>) -> Vec2 {
+        Vec2::new(
+            SETTINGS_CARD_ICON_SLOT_WIDTH,
+            SETTINGS_CARD_ICON_SLOT_HEIGHT,
+        )
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        rect: Rect,
+        control: ControlState,
+        _state: &Self::State,
+        _text: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut primitives = Vec::with_capacity(2);
+        let mut icons = Vec::with_capacity(1);
+        let ink = if control.disabled {
+            Token::TEXT_DISABLED
+        } else {
+            self.ink
+        };
+        emit_settings_icon_slot(&self.slot, rect, ink, control.disabled, self.z, &mut primitives, &mut icons);
+        WidgetOutput {
+            primitives,
+            icons,
+            ..Default::default()
+        }
+    }
+}
 
 /// [`SettingsCardDesc`] 的交互状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -93,8 +353,10 @@ pub struct SettingsCardDesc {
     pub header: String,
     /// 副标题描述文本（为空时按单行居中排版）。
     pub description: String,
-    /// 左侧图标槽图标（可选）。
+    /// 左侧图标槽旧版兼容字段（优先以 [`Self::icon_slot`] 为准；若 `icon_slot` 为 `ExplicitlyIconless` 且本字段为 `Some`，兼容映射为 `Standard`）。
     pub icon: Option<FluentIcon>,
+    /// 左侧显式图标槽位策略（[`SettingsIconSlot`] / [`SettingsCardIconPolicy`]）。
+    pub icon_slot: SettingsIconSlot,
     /// 右侧内容槽辅助文本（如当前值、状态标签或快捷提示）。
     pub action_label: String,
     /// 右侧为外部子控件（如徽标或操作按钮）预留的逻辑像素宽度。
@@ -122,6 +384,7 @@ impl SettingsCardDesc {
             header: header.into(),
             description: String::new(),
             icon: None,
+            icon_slot: SettingsIconSlot::ExplicitlyIconless,
             action_label: String::new(),
             trailing_width: 0.0,
             is_click_enabled: false,
@@ -142,7 +405,12 @@ impl SettingsCardDesc {
     #[must_use]
     pub fn labeled(header: impl Into<String>) -> Self {
         Self::new(
-            Rect::new(0.0, 0.0, SETTINGS_CARD_DEFAULT_WIDTH, SETTINGS_CARD_MIN_HEIGHT),
+            Rect::new(
+                0.0,
+                0.0,
+                SETTINGS_CARD_DEFAULT_WIDTH,
+                SETTINGS_CARD_MIN_HEIGHT,
+            ),
             header,
         )
     }
@@ -154,11 +422,38 @@ impl SettingsCardDesc {
         self
     }
 
-    /// 设置左侧图标槽图标。
+    /// 设置左侧图标槽图标（等价于 `SettingsIconSlot::fluent(icon)`）。
     #[must_use]
     pub fn with_icon(mut self, icon: FluentIcon) -> Self {
         self.icon = Some(icon);
+        self.icon_slot = SettingsIconSlot::fluent(icon);
         self
+    }
+
+    /// 设置左侧显式图标槽位策略（[`SettingsIconSlot`]）。
+    #[must_use]
+    pub fn with_icon_slot(mut self, slot: SettingsIconSlot) -> Self {
+        self.icon = None;
+        self.icon_slot = slot;
+        self
+    }
+
+    /// [`Self::with_icon_slot`] 的语义别名（显式图标策略）。
+    #[must_use]
+    pub fn with_icon_policy(self, policy: SettingsCardIconPolicy) -> Self {
+        self.with_icon_slot(policy)
+    }
+
+    /// 解析当前生效的显式图标槽位策略（兼容直接修改旧版 `icon` 字段的调用方）。
+    #[must_use]
+    pub fn effective_icon_slot(&self) -> SettingsIconSlot {
+        if self.icon_slot.has_icon() {
+            self.icon_slot.clone()
+        } else if let Some(icon) = self.icon {
+            SettingsIconSlot::fluent(icon)
+        } else {
+            SettingsIconSlot::ExplicitlyIconless
+        }
     }
 
     /// 设置右侧内容槽辅助文本。
@@ -175,14 +470,21 @@ impl SettingsCardDesc {
         self
     }
 
+    /// 返回右侧控件对齐右缘坐标：无箭头独立基线距右 `17px`，带尾随箭头左移 `28px` 至距右 `45px`。
+    #[must_use]
+    pub fn trailing_right_x(&self) -> f32 {
+        let show_chevron = self.is_click_enabled && self.is_action_icon_visible;
+        if show_chevron {
+            self.rect.max().x - SETTINGS_CARD_TRAILING_EXPANDER_INSET
+        } else {
+            self.rect.max().x - self.padding[2]
+        }
+    }
+
     /// 返回右侧为外部子控件预留的逻辑矩形区域。
     #[must_use]
     pub fn trailing_rect(&self) -> Rect {
-        let show_chevron = self.is_click_enabled && self.is_action_icon_visible;
-        let mut right = self.rect.max().x - self.padding[2];
-        if show_chevron {
-            right -= SETTINGS_CARD_CHEVRON_SIZE + SETTINGS_CARD_ACTION_GAP;
-        }
+        let right = self.trailing_right_x();
         let max_w = (right - self.text_left_x()).max(0.0);
         let w = self.trailing_width.min(max_w);
         let top = self.rect.origin.y + self.padding[1];
@@ -232,7 +534,7 @@ impl SettingsCardDesc {
         self
     }
 
-    /// 卡片固有高度：有副标题时为 `68px`，无副标题时为 `56px`。
+    /// 卡片固有高度：有副标题时为 `69px`，无副标题时为 `56px`。
     #[must_use]
     pub fn intrinsic_height(&self) -> f32 {
         if self.description.is_empty() {
@@ -242,53 +544,48 @@ impl SettingsCardDesc {
         }
     }
 
-    /// 左侧图标槽矩形（16×16px，垂直居中）。
+    /// 左侧图标槽矩形（`24×20px`，起始于 `dx = 17px`，垂直居中）。
     #[must_use]
     pub fn icon_rect(&self) -> Rect {
         let left = self.rect.origin.x + self.padding[0];
         let cy = self.rect.origin.y + self.rect.height() * 0.5;
         Rect::new(
             left,
-            cy - SETTINGS_CARD_ICON_SIZE * 0.5,
-            SETTINGS_CARD_ICON_SIZE,
-            SETTINGS_CARD_ICON_SIZE,
+            cy - SETTINGS_CARD_ICON_SLOT_HEIGHT * 0.5,
+            SETTINGS_CARD_ICON_SLOT_WIDTH,
+            SETTINGS_CARD_ICON_SLOT_HEIGHT,
         )
     }
 
-    /// 右侧导航箭头矩形（16×16px，垂直居中）。
+    /// 右侧导航箭头热区矩形（`32×32px`，距外框右缘 `9px`，与左侧内联控件保持 `4px` 间隙）。
     #[must_use]
     pub fn chevron_rect(&self) -> Rect {
-        let right = self.rect.max().x - self.padding[2];
+        let right = self.rect.max().x - 9.0;
         let cy = self.rect.origin.y + self.rect.height() * 0.5;
         Rect::new(
-            right - SETTINGS_CARD_CHEVRON_SIZE,
-            cy - SETTINGS_CARD_CHEVRON_SIZE * 0.5,
-            SETTINGS_CARD_CHEVRON_SIZE,
-            SETTINGS_CARD_CHEVRON_SIZE,
+            right - SETTINGS_CARD_CHEVRON_BUTTON_SIZE,
+            cy - SETTINGS_CARD_CHEVRON_BUTTON_SIZE * 0.5,
+            SETTINGS_CARD_CHEVRON_BUTTON_SIZE,
+            SETTINGS_CARD_CHEVRON_BUTTON_SIZE,
         )
     }
 
-    /// 右侧内容槽可用矩形区域（位于导航箭头左侧）。
+    /// 右侧内容槽可用矩形区域（位于双基线右缘左侧）。
     #[must_use]
     pub fn content_slot_rect(&self) -> Rect {
-        let show_chevron = self.is_click_enabled && self.is_action_icon_visible;
-        let slot_right = if show_chevron {
-            self.chevron_rect().origin.x - SETTINGS_CARD_ACTION_GAP
-        } else {
-            self.rect.max().x - self.padding[2]
-        };
+        let slot_right = self.trailing_right_x();
         let slot_w = (slot_right - self.text_area_rect().max().x).clamp(0.0, 160.0);
         let top = self.rect.origin.y + self.padding[1];
         let h = (self.rect.height() - self.padding[1] - self.padding[3]).max(0.0);
         Rect::new(slot_right - slot_w, top, slot_w, h)
     }
 
-    /// 文本区域左边界（包含左侧图标槽与间距）。
+    /// 文本区域左边界：带图标时 `dx = 59px`（`padding[0] + 24 + 18`），显式无图标时直接 `dx = 17px`（`padding[0]`）。
     #[must_use]
     pub fn text_left_x(&self) -> f32 {
         let base = self.rect.origin.x + self.padding[0];
-        if self.icon.is_some() {
-            base + SETTINGS_CARD_ICON_SIZE + SETTINGS_CARD_ICON_GAP
+        if self.effective_icon_slot().has_icon() {
+            base + SETTINGS_CARD_ICON_SLOT_WIDTH + SETTINGS_CARD_ICON_GAP
         } else {
             base
         }
@@ -298,13 +595,9 @@ impl SettingsCardDesc {
     #[must_use]
     pub fn text_area_rect(&self) -> Rect {
         let left = self.text_left_x();
-        let show_chevron = self.is_click_enabled && self.is_action_icon_visible;
-        let mut right = self.rect.max().x - self.padding[2];
-        if show_chevron {
-            right -= SETTINGS_CARD_CHEVRON_SIZE + SETTINGS_CARD_ACTION_GAP;
-        }
+        let mut right = self.trailing_right_x();
         if self.trailing_width > 0.0 {
-            right -= self.trailing_width + SETTINGS_CARD_ACTION_GAP;
+            right -= self.trailing_width + 12.0;
         } else if !self.action_label.is_empty() {
             right -= 96.0;
         }
@@ -393,21 +686,23 @@ pub fn emit_settings_card(
     bottom_accent.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, hover_edge_opacity);
     primitives.push(bottom_accent);
 
-    // 2. 左侧图标槽（仅在配置图标时绘制真实矢量图标，避免无图标卡片出现多余占位）
+    // 2. 左侧显式图标槽（L3 标准单色 / L2 单色+语义状态徽章 / L4 显式无图标）
     let icon_ink = if disabled {
         Token::TEXT_DISABLED
     } else {
         Token::TEXT_PRIMARY
     };
-    if let Some(icon) = desc.icon {
-        let icon_rect = desc.icon_rect();
-        let optical_size = icon_rect.width().min(icon_rect.height()).clamp(12.0, 20.0);
-        icons.push(IconDrawCommand::centered(
-            IconSource::fluent(icon),
-            icon_rect,
-            optical_size,
-            IconRenderOptions::new(icon_ink).with_z(z + 1),
-        ));
+    let effective_slot = desc.effective_icon_slot();
+    if effective_slot.has_icon() {
+        emit_settings_icon_slot(
+            &effective_slot,
+            desc.icon_rect(),
+            icon_ink,
+            disabled,
+            z + 1,
+            &mut primitives,
+            &mut icons,
+        );
     }
 
     // 3. 右侧导航箭头（仅在可点击且显示操作图标时发射延迟图标指令）
@@ -418,14 +713,10 @@ pub fn emit_settings_card(
             Token::TEXT_SECONDARY
         };
         let chevron_rect = desc.chevron_rect();
-        let chevron_size = chevron_rect
-            .width()
-            .min(chevron_rect.height())
-            .clamp(12.0, 16.0);
         icons.push(IconDrawCommand::centered(
             IconSource::fluent(FluentIcon::ChevronRight),
             chevron_rect,
-            chevron_size,
+            SETTINGS_CARD_CHEVRON_SIZE,
             IconRenderOptions::new(chevron_ink).with_z(z + 1),
         ));
     }
@@ -571,12 +862,7 @@ pub fn shape_and_emit_settings_card(
     };
 
     let action_quads = if !desc.action_label.is_empty() {
-        let show_chevron = desc.is_click_enabled && desc.is_action_icon_visible;
-        let action_right = if show_chevron {
-            desc.chevron_rect().origin.x - SETTINGS_CARD_ACTION_GAP
-        } else {
-            desc.rect.max().x - desc.padding[2]
-        };
+        let action_right = desc.trailing_right_x();
         let action_left = (action_right - 120.0).max(text_area.origin.x);
         let action_rect = Rect::new(
             action_left,
@@ -713,7 +999,10 @@ mod tests {
         assert_eq!(idle.primitives[0].size, pressed.primitives[0].size);
 
         // 描边 Token：Idle = CARD_BORDER，Hovered/Pressed = CARD_BORDER_HOVER。
-        assert_eq!(idle.primitives[0].border_token_or_tex, u32::from(Token::CARD_BORDER.raw()));
+        assert_eq!(
+            idle.primitives[0].border_token_or_tex,
+            u32::from(Token::CARD_BORDER.raw())
+        );
         assert_eq!(
             hovered.primitives[0].border_token_or_tex,
             u32::from(Token::CARD_BORDER_HOVER.raw())
@@ -761,12 +1050,67 @@ mod tests {
             &[],
         );
         assert!(hovered.hit.is_none());
-        assert_eq!(hovered.primitives[0].fill_token_or_uv, u32::from(Token::CARD_BG.raw()));
+        assert_eq!(
+            hovered.primitives[0].fill_token_or_uv,
+            u32::from(Token::CARD_BG.raw())
+        );
         assert_eq!(
             hovered.primitives[0].border_token_or_tex,
             u32::from(Token::CARD_BORDER.raw())
         );
         assert_eq!(hovered.primitives[1].z_and_opacity & 0xFFFF, 0);
         assert_eq!(hovered.primitives[2].z_and_opacity & 0xFFFF, 0);
+    }
+
+    #[test]
+    fn explicit_icon_slot_enforces_59px_vs_17px_insets_and_status_badge_emission() {
+        let rect = Rect::new(0.0, 0.0, 1000.0, SETTINGS_CARD_MIN_HEIGHT);
+
+        // 1. L4 显式无图标：正文严格左对齐 17px，不发射图标。
+        let iconless = SettingsCardDesc::new(rect, "Rename this PC")
+            .with_icon_policy(SettingsCardIconPolicy::ExplicitlyIconless);
+        assert!((iconless.text_left_x() - 17.0).abs() < f32::EPSILON);
+        assert!((iconless.trailing_right_x() - (1000.0 - 17.0)).abs() < f32::EPSILON);
+        let out_iconless = emit_settings_card(10, &iconless, ControlState::default(), &[], &[], &[]);
+        assert!(out_iconless.icons.is_empty());
+
+        // 2. L3 标准单色图标：图标槽 24×20 位于 dx=17，正文严格左缩进 59px。
+        let standard = SettingsCardDesc::new(rect, "Display")
+            .with_icon_slot(SettingsIconSlot::standard(WidgetIcon::fluent(
+                FluentIcon::Settings,
+            )))
+            .click_enabled(true);
+        assert!((standard.icon_rect().origin.x - 17.0).abs() < f32::EPSILON);
+        assert!((standard.icon_rect().width() - 24.0).abs() < f32::EPSILON);
+        assert!((standard.icon_rect().height() - 20.0).abs() < f32::EPSILON);
+        assert!((standard.text_left_x() - 59.0).abs() < f32::EPSILON);
+        // 带尾随箭头时右侧双基线左移 28px 至距右 45px。
+        assert!((standard.trailing_right_x() - (1000.0 - 45.0)).abs() < f32::EPSILON);
+        let out_std = emit_settings_card(11, &standard, ControlState::default(), &[], &[], &[]);
+        assert_eq!(out_std.icons.len(), 2); // 左侧标准图标 + 右侧导航箭头
+
+        // 3. L2 单色底图 + 彩色语义状态徽章：正文 59px + 发射 12×12 状态徽章图元且 24 态图元数恒定。
+        let badge = SettingsCardDesc::new(rect, "Virus & threat protection")
+            .with_icon_slot(SettingsIconSlot::status_ok(WidgetIcon::fluent(
+                FluentIcon::Shield,
+            )));
+        assert!((badge.text_left_x() - 59.0).abs() < f32::EPSILON);
+        let out_badge = emit_settings_card(12, &badge, ControlState::default(), &[], &[], &[]);
+        assert_eq!(out_badge.icons.len(), 1);
+        assert!(
+            out_badge
+                .primitives
+                .iter()
+                .any(|p| (p.size[0] - 12.0).abs() < f32::EPSILON
+                    && (p.size[1] - 12.0).abs() < f32::EPSILON),
+            "StatusBadge must emit a 12×12 semantic status badge primitive"
+        );
+        let badge_prim_len = out_badge.primitives.len();
+        for st in all_24_control_states() {
+            assert_eq!(
+                emit_settings_card(12, &badge, st, &[], &[], &[]).primitives.len(),
+                badge_prim_len
+            );
+        }
     }
 }
