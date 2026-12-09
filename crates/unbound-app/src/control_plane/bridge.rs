@@ -1426,6 +1426,8 @@ fn apply_devtools_navigate_targets<A: Application>(
             unbound_widgets::DevToolsPanel::Elements => DevToolsPanelTarget::Elements,
             unbound_widgets::DevToolsPanel::Console => DevToolsPanelTarget::Console,
             unbound_widgets::DevToolsPanel::Performance => DevToolsPanelTarget::Performance,
+            // 控制面 Vram 目标枚举扩展留待 #978 完成。
+            unbound_widgets::DevToolsPanel::Vram => DevToolsPanelTarget::Performance,
         };
         let view_out = match state.active_perf_view {
             unbound_widgets::PerformanceSubView::Timeline => PerformanceSubViewTarget::Timeline,

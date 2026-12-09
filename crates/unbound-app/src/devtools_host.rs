@@ -1248,6 +1248,8 @@ impl<A: Application> AppRuntime<A> {
                 | unbound_widgets::DevToolsHitTarget::ContextMenuItem(_),
             )
             | None => {}
+            // VRAM 宿主完整事件接线留待 #978 完成。
+            Some(_) => {}
         }
 
         changed

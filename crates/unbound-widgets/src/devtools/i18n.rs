@@ -369,6 +369,270 @@ pub struct DevToolsStrings {
     pub tooltip_search_next: &'static str,
     /// 工具提示：清除搜索过滤。
     pub tooltip_search_clear: &'static str,
+    /// 顶层面板：VRAM 显存检查器。
+    pub panel_vram: &'static str,
+    /// Performance VRAM 卡片：在显存检查器中查看按钮（完整文案）。
+    pub perf_open_vram_inspector: &'static str,
+    /// Performance VRAM 卡片：在显存检查器中查看按钮（窄宽紧凑文案）。
+    pub perf_open_vram_short: &'static str,
+    /// Elements 树空态：无 UI 节点。
+    pub tree_empty_no_nodes: &'static str,
+    /// Elements 树空态：无匹配节点。
+    pub tree_empty_no_matches: &'static str,
+    /// 面包屑底栏空态：未选中节点。
+    pub breadcrumb_no_selection: &'static str,
+    /// 通用不可用缩写。
+    pub perf_na: &'static str,
+    /// Timeline 预算线前缀。
+    pub perf_budget_prefix: &'static str,
+    /// 录制摘要：时长。
+    pub perf_rec_duration: &'static str,
+    /// 录制摘要：帧数。
+    pub perf_rec_frames: &'static str,
+    /// 录制摘要：活跃帧单位。
+    pub perf_rec_active_word: &'static str,
+    /// 录制摘要：总帧数单位。
+    pub perf_rec_total_word: &'static str,
+    /// 录制摘要：丢帧。
+    pub perf_rec_dropped: &'static str,
+    /// 录制摘要：尖峰词。
+    pub perf_rec_spikes_word: &'static str,
+    /// 录制摘要：FPS / 1% Low。
+    pub perf_rec_fps_1_low: &'static str,
+    /// 录制摘要：平均 / P95 / 峰值。
+    pub perf_rec_avg_p95_max: &'static str,
+    /// 录制摘要：平均 GPU。
+    pub perf_rec_avg_gpu: &'static str,
+    /// 录制摘要：峰值图元 / 绘制。
+    pub perf_rec_peak_prims_draws: &'static str,
+    /// 录制摘要：总上传量。
+    pub perf_rec_total_upload: &'static str,
+    /// 录制摘要空态引导。
+    pub perf_rec_empty_hint: &'static str,
+    /// RAM 账本：UiWorld。
+    pub perf_ram_ui_world: &'static str,
+    /// RAM 账本：布局缓存。
+    pub perf_ram_layout_cache: &'static str,
+    /// RAM 账本：字形缓存。
+    pub perf_ram_glyph_cache: &'static str,
+    /// RAM 账本：场景缓冲。
+    pub perf_ram_scene_buffer: &'static str,
+    /// RAM 账本：资源缓存。
+    pub perf_ram_resource_cache: &'static str,
+    /// RAM 账本：自定义分配器默认名。
+    pub perf_ram_custom_alloc: &'static str,
+    /// RAM 账本：峰值词。
+    pub perf_ram_peak_word: &'static str,
+    /// VRAM 账本：设备本地显存。
+    pub perf_vram_device_local: &'static str,
+    /// VRAM 账本：持久显存池。
+    pub perf_vram_persistent_pool: &'static str,
+    /// VRAM 账本：瞬态环形缓冲。
+    pub perf_vram_transient_ring: &'static str,
+    /// VRAM 账本：暂存缓冲。
+    pub perf_vram_staging: &'static str,
+    /// VRAM 账本：图集汇总。
+    pub perf_vram_atlases: &'static str,
+    /// VRAM 账本：表面汇总。
+    pub perf_vram_surfaces: &'static str,
+    /// VRAM 账本：已追踪总计。
+    pub perf_vram_tracked_total: &'static str,
+    /// TLSF：容量 / 已用。
+    pub perf_tlsf_capacity_used: &'static str,
+    /// TLSF：空闲词。
+    pub perf_tlsf_free_word: &'static str,
+    /// TLSF：块数词。
+    pub perf_tlsf_blocks_word: &'static str,
+    /// 单帧捕获：帧号 / 视口。
+    pub perf_cap_frame_viewport: &'static str,
+    /// 单帧捕获：图元可见/剔除。
+    pub perf_cap_prims_vis_cull: &'static str,
+    /// 单帧捕获：绘制调用/间接绘制。
+    pub perf_cap_draws_indirect: &'static str,
+    /// 单帧捕获：CPU / GPU 耗时。
+    pub perf_cap_cpu_gpu_time: &'static str,
+    /// 单帧捕获：均值词。
+    pub perf_cap_avg_word: &'static str,
+    /// 单帧捕获：峰值词。
+    pub perf_cap_max_word: &'static str,
+    /// 单帧捕获：图元单位。
+    pub perf_cap_prims_unit: &'static str,
+    /// 单帧捕获：绘制单位。
+    pub perf_cap_draws_unit: &'static str,
+    /// VRAM 12 类：GlyphAtlas。
+    pub vram_cat_glyph_atlas: &'static str,
+    /// VRAM 12 类：ImageAtlas。
+    pub vram_cat_image_atlas: &'static str,
+    /// VRAM 12 类：TileAtlas。
+    pub vram_cat_tile_atlas: &'static str,
+    /// VRAM 12 类：Bc7Atlas。
+    pub vram_cat_bc7_atlas: &'static str,
+    /// VRAM 12 类：ExternalTexture。
+    pub vram_cat_external_texture: &'static str,
+    /// VRAM 12 类：VideoSurface。
+    pub vram_cat_video_surface: &'static str,
+    /// VRAM 12 类：Viewport3D。
+    pub vram_cat_viewport_3d: &'static str,
+    /// VRAM 12 类：BackdropBlur。
+    pub vram_cat_backdrop_blur: &'static str,
+    /// VRAM 12 类：Swapchain。
+    pub vram_cat_swapchain: &'static str,
+    /// VRAM 12 类：PersistentPool。
+    pub vram_cat_persistent_pool: &'static str,
+    /// VRAM 12 类：TransientRing。
+    pub vram_cat_transient_ring: &'static str,
+    /// VRAM 12 类：Staging。
+    pub vram_cat_staging: &'static str,
+    /// VRAM 总览：已追踪总显存标签。
+    pub vram_tracked_total: &'static str,
+    /// VRAM 总览：驱动预算标签。
+    pub vram_driver_label: &'static str,
+    /// VRAM 总览：未分类差值标签。
+    pub vram_uncategorized_label: &'static str,
+    /// VRAM 总览：未分类差值说明 Tooltip。
+    pub vram_uncategorized_tooltip: &'static str,
+    /// VRAM 总览：软光栅徽章。
+    pub vram_sw_rasterizer_badge: &'static str,
+    /// VRAM 总览：资源项单位。
+    pub vram_items_unit: &'static str,
+    /// VRAM 总览：点击筛选提示。
+    pub vram_click_to_filter: &'static str,
+    /// VRAM 空态：尚未采集快照。
+    pub vram_no_snapshot: &'static str,
+    /// VRAM 工具栏：树形视图。
+    pub vram_view_tree: &'static str,
+    /// VRAM 工具栏：列表视图。
+    pub vram_view_list: &'static str,
+    /// VRAM 工具栏：搜索占位。
+    pub vram_search_placeholder: &'static str,
+    /// VRAM 工具栏：全部分类。
+    pub vram_category_all: &'static str,
+    /// VRAM 工具栏：排序前缀。
+    pub vram_sort_prefix: &'static str,
+    /// VRAM 排序：字节数。
+    pub vram_sort_bytes: &'static str,
+    /// VRAM 排序：名称。
+    pub vram_sort_name: &'static str,
+    /// VRAM 排序：格式。
+    pub vram_sort_format: &'static str,
+    /// VRAM 排序：分类。
+    pub vram_sort_category: &'static str,
+    /// VRAM 工具栏：实时刷新态。
+    pub vram_live: &'static str,
+    /// VRAM 工具栏：冻结态。
+    pub vram_frozen: &'static str,
+    /// VRAM 工具栏：复制 Markdown。
+    pub vram_copy_md: &'static str,
+    /// VRAM 工具栏：复制 JSON。
+    pub vram_copy_json: &'static str,
+    /// VRAM 工具栏：刷新按钮提示。
+    pub vram_refresh_tooltip: &'static str,
+    /// VRAM 工具栏：冻结开关提示。
+    pub vram_freeze_tooltip: &'static str,
+    /// VRAM 树空类说明。
+    pub vram_no_allocated_resources: &'static str,
+    /// VRAM 过滤空态说明。
+    pub vram_no_matching_resources: &'static str,
+    /// VRAM 软上限放开按钮。
+    pub vram_show_all: &'static str,
+    /// VRAM 子项范围提示模板前缀。
+    pub vram_showing_word: &'static str,
+    /// VRAM 子项匹配计数前缀。
+    pub vram_matched_word: &'static str,
+    /// VRAM 列表表头：名称。
+    pub vram_col_name: &'static str,
+    /// VRAM 列表表头：分类。
+    pub vram_col_category: &'static str,
+    /// VRAM 列表表头：格式/尺寸。
+    pub vram_col_format: &'static str,
+    /// VRAM 列表表头：字节。
+    pub vram_col_bytes: &'static str,
+    /// VRAM 列表表头：占比。
+    pub vram_col_percent: &'static str,
+    /// VRAM 列表表头：预览。
+    pub vram_col_preview: &'static str,
+    /// VRAM 预览控制条：适配画布。
+    pub vram_preview_fit: &'static str,
+    /// VRAM 预览控制条：1:1 像素。
+    pub vram_preview_one_to_one: &'static str,
+    /// VRAM 预览控制条：子项框线开关。
+    pub vram_preview_bounds: &'static str,
+    /// VRAM 预览控制条：导出 PNG。
+    pub vram_preview_export_png: &'static str,
+    /// VRAM 预览控制条：导出中状态。
+    pub vram_preview_exporting: &'static str,
+    /// VRAM 预览空态提示。
+    pub vram_preview_select_hint: &'static str,
+    /// VRAM 冻结态底层释放降级提示。
+    pub vram_preview_frozen_fallback: &'static str,
+    /// VRAM 3D 视口快捷按钮：预览 Resolve 目标。
+    pub vram_preview_resolve_btn: &'static str,
+    /// VRAM 预览棋盘格按钮提示。
+    pub vram_preview_checkerboard_tooltip: &'static str,
+    /// 不可采样原因：深度或 MSAA 无采样用途。
+    pub vram_reason_depth_msaa: &'static str,
+    /// 不可采样原因：交换链仅用于呈现。
+    pub vram_reason_swapchain: &'static str,
+    /// 不可采样原因：BackdropScratch 活跃颜色附件。
+    pub vram_reason_backdrop_scratch: &'static str,
+    /// 不可采样原因：BlurTargets 常驻 GENERAL 布局。
+    pub vram_reason_blur_general: &'static str,
+    /// 不可采样原因：视频 YUV 多平面源。
+    pub vram_reason_video_yuv: &'static str,
+    /// 不可采样原因：非纹理线性缓冲。
+    pub vram_reason_non_texture: &'static str,
+    /// 降级视图：理论估算徽章。
+    pub vram_estimated_badge: &'static str,
+    /// 降级视图：TransientRing 槽位前缀。
+    pub vram_transient_slot: &'static str,
+    /// 降级视图：TransientRing 历史高水位。
+    pub vram_transient_high_water: &'static str,
+    /// 降级视图：TransientRing 溢出计数。
+    pub vram_transient_overflows: &'static str,
+    /// 降级视图：Staging 核心渲染器。
+    pub vram_staging_core: &'static str,
+    /// 降级视图：Staging TileAtlas。
+    pub vram_staging_tile: &'static str,
+    /// 降级视图：Staging BC7。
+    pub vram_staging_bc7: &'static str,
+    /// 降级视图：Staging Video。
+    pub vram_staging_video: &'static str,
+    /// 降级视图：Staging AtlasSet。
+    pub vram_staging_atlas: &'static str,
+    /// 降级视图：Staging 延迟回收汇总。
+    pub vram_staging_deferred: &'static str,
+    /// 属性卡：一键复制摘要。
+    pub vram_props_copy_summary: &'static str,
+    /// 属性卡：显示名称。
+    pub vram_props_display_name: &'static str,
+    /// 属性卡：调试标签。
+    pub vram_props_debug_label: &'static str,
+    /// 属性卡：默认回退占位。
+    pub vram_props_default_fallback: &'static str,
+    /// 属性卡：资源 ID。
+    pub vram_props_resource_id: &'static str,
+    /// 属性卡：Bindless 槽位。
+    pub vram_props_bindless_slot: &'static str,
+    /// 属性卡：像素/缓冲格式。
+    pub vram_props_format: &'static str,
+    /// 属性卡：尺寸/容量。
+    pub vram_props_dimensions: &'static str,
+    /// 属性卡：显存字节。
+    pub vram_props_bytes: &'static str,
+    /// 属性卡：驱动分配单位。
+    pub vram_props_driver_unit: &'static str,
+    /// 属性卡：理论估算单位。
+    pub vram_props_est_unit: &'static str,
+    /// 属性卡：仅估算标注。
+    pub vram_props_estimated_only: &'static str,
+    /// 属性卡：用途与可预览状态。
+    pub vram_props_usage_preview: &'static str,
+    /// 属性卡：支持预览。
+    pub vram_props_preview_yes: &'static str,
+    /// 属性卡：不支持预览。
+    pub vram_props_preview_no: &'static str,
+    /// 属性卡：装箱占用率。
+    pub vram_props_occupancy: &'static str,
 }
 
 impl DevToolsStrings {
@@ -538,6 +802,138 @@ impl DevToolsStrings {
         tooltip_search_prev: "Previous match (Shift+Enter)",
         tooltip_search_next: "Next match (Enter)",
         tooltip_search_clear: "Clear filter",
+        panel_vram: "VRAM",
+        perf_open_vram_inspector: "Open in VRAM Inspector",
+        perf_open_vram_short: "Inspect VRAM",
+        tree_empty_no_nodes: "No UI nodes",
+        tree_empty_no_matches: "No matching nodes",
+        breadcrumb_no_selection: "No node selected",
+        perf_na: "N/A",
+        perf_budget_prefix: "Budget",
+        perf_rec_duration: "Duration",
+        perf_rec_frames: "Frames",
+        perf_rec_active_word: "active",
+        perf_rec_total_word: "total",
+        perf_rec_dropped: "Dropped",
+        perf_rec_spikes_word: "spikes",
+        perf_rec_fps_1_low: "FPS / 1% Low",
+        perf_rec_avg_p95_max: "Avg / P95 / Max",
+        perf_rec_avg_gpu: "Avg GPU",
+        perf_rec_peak_prims_draws: "Peak Prims / Draws",
+        perf_rec_total_upload: "Total Upload",
+        perf_rec_empty_hint: "Click Record to capture a session summary",
+        perf_ram_ui_world: "UiWorld",
+        perf_ram_layout_cache: "Layout Cache",
+        perf_ram_glyph_cache: "Glyph Cache",
+        perf_ram_scene_buffer: "Scene Buffer",
+        perf_ram_resource_cache: "Resource Cache",
+        perf_ram_custom_alloc: "Custom",
+        perf_ram_peak_word: "peak",
+        perf_vram_device_local: "Device Local",
+        perf_vram_persistent_pool: "Persistent Pool",
+        perf_vram_transient_ring: "Transient Ring",
+        perf_vram_staging: "Staging",
+        perf_vram_atlases: "Atlases (Glyph/Img/Tile/BC7)",
+        perf_vram_surfaces: "Surfaces (3D/Blur/Vid/Swap)",
+        perf_vram_tracked_total: "Tracked Total",
+        perf_tlsf_capacity_used: "Capacity / Used",
+        perf_tlsf_free_word: "free",
+        perf_tlsf_blocks_word: "blocks",
+        perf_cap_frame_viewport: "Frame / Viewport",
+        perf_cap_prims_vis_cull: "Primitives (Vis / Cull)",
+        perf_cap_draws_indirect: "Draw Calls / Indirect",
+        perf_cap_cpu_gpu_time: "CPU / GPU Time",
+        perf_cap_avg_word: "avg",
+        perf_cap_max_word: "max",
+        perf_cap_prims_unit: "prims",
+        perf_cap_draws_unit: "draws",
+        vram_cat_glyph_atlas: "Glyph Atlas",
+        vram_cat_image_atlas: "Image Atlas",
+        vram_cat_tile_atlas: "Tile Atlas",
+        vram_cat_bc7_atlas: "BC7 Atlas",
+        vram_cat_external_texture: "External Texture",
+        vram_cat_video_surface: "Video Surface",
+        vram_cat_viewport_3d: "3D Viewport",
+        vram_cat_backdrop_blur: "Backdrop Blur",
+        vram_cat_swapchain: "Swapchain",
+        vram_cat_persistent_pool: "Persistent Pool",
+        vram_cat_transient_ring: "Transient Ring",
+        vram_cat_staging: "Staging",
+        vram_tracked_total: "Tracked Total",
+        vram_driver_label: "Driver",
+        vram_uncategorized_label: "Uncategorized",
+        vram_uncategorized_tooltip: "Includes driver internal allocations, pipeline scratch buffers, and DevTools window surface overhead",
+        vram_sw_rasterizer_badge: "SW Rasterizer",
+        vram_items_unit: "items",
+        vram_click_to_filter: "Click to filter",
+        vram_no_snapshot: "No VRAM inventory snapshot yet - click Refresh",
+        vram_view_tree: "Tree",
+        vram_view_list: "List",
+        vram_search_placeholder: "Search name, label, ID, format...",
+        vram_category_all: "All (12)",
+        vram_sort_prefix: "Sort",
+        vram_sort_bytes: "Size",
+        vram_sort_name: "Name",
+        vram_sort_format: "Format",
+        vram_sort_category: "Category",
+        vram_live: "Live",
+        vram_frozen: "Frozen",
+        vram_copy_md: "Copy MD",
+        vram_copy_json: "JSON",
+        vram_refresh_tooltip: "Refresh VRAM inventory snapshot",
+        vram_freeze_tooltip: "Toggle Live / Frozen snapshot mode",
+        vram_no_allocated_resources: "No allocated resources",
+        vram_no_matching_resources: "No matching resources",
+        vram_show_all: "Show all",
+        vram_showing_word: "Showing",
+        vram_matched_word: "Matched",
+        vram_col_name: "Name / Label",
+        vram_col_category: "Category",
+        vram_col_format: "Dimensions / Format",
+        vram_col_bytes: "Bytes",
+        vram_col_percent: "% Total",
+        vram_col_preview: "Preview",
+        vram_preview_fit: "Fit",
+        vram_preview_one_to_one: "1:1",
+        vram_preview_bounds: "Bounds",
+        vram_preview_export_png: "Export PNG",
+        vram_preview_exporting: "Exporting...",
+        vram_preview_select_hint: "Select a VRAM resource or atlas item to inspect",
+        vram_preview_frozen_fallback: "Underlying GPU texture was released or reallocated while frozen; preview unavailable",
+        vram_preview_resolve_btn: "Preview Resolve Target",
+        vram_preview_checkerboard_tooltip: "Toggle transparency checkerboard",
+        vram_reason_depth_msaa: "Depth or MSAA attachment lacks SAMPLED usage flag",
+        vram_reason_swapchain: "Swapchain backbuffer is present-only without guaranteed SAMPLED usage",
+        vram_reason_backdrop_scratch: "BackdropScratch is an active color attachment this frame (sampling skipped to avoid read/write hazard)",
+        vram_reason_blur_general: "BlurTargets reside in GENERAL layout and are not bound to read-only Bindless slots",
+        vram_reason_video_yuv: "Video planar YUV source is multi-planar; preview the resolved RGBA target instead",
+        vram_reason_non_texture: "Linear device or host-visible buffer is not a sampleable texture image",
+        vram_estimated_badge: "Estimated",
+        vram_transient_slot: "Slot",
+        vram_transient_high_water: "High Water",
+        vram_transient_overflows: "Overflows",
+        vram_staging_core: "Core Staging",
+        vram_staging_tile: "TileAtlas Staging",
+        vram_staging_bc7: "BC7 Atlas Staging",
+        vram_staging_video: "Video Staging",
+        vram_staging_atlas: "Glyph/Image Atlas Staging",
+        vram_staging_deferred: "Deferred Retirement",
+        vram_props_copy_summary: "Copy Summary",
+        vram_props_display_name: "Display Name",
+        vram_props_debug_label: "Debug Label",
+        vram_props_default_fallback: "- (default fallback)",
+        vram_props_resource_id: "Resource ID",
+        vram_props_bindless_slot: "Bindless Slot",
+        vram_props_format: "Format",
+        vram_props_dimensions: "Dimensions",
+        vram_props_bytes: "Bytes",
+        vram_props_driver_unit: "driver",
+        vram_props_est_unit: "est.",
+        vram_props_estimated_only: "estimated",
+        vram_props_usage_preview: "Usage / Previewable",
+        vram_props_preview_yes: "Yes",
+        vram_props_preview_no: "No",
+        vram_props_occupancy: "Packing Occupancy",
     };
 
     /// 简体中文文案表。
@@ -706,6 +1102,138 @@ impl DevToolsStrings {
         tooltip_search_prev: "上一个匹配 (Shift+Enter)",
         tooltip_search_next: "下一个匹配 (Enter)",
         tooltip_search_clear: "清除过滤",
+        panel_vram: "显存",
+        perf_open_vram_inspector: "在显存检查器中查看",
+        perf_open_vram_short: "查看显存",
+        tree_empty_no_nodes: "暂无 UI 节点",
+        tree_empty_no_matches: "无匹配节点",
+        breadcrumb_no_selection: "未选中节点",
+        perf_na: "不适用",
+        perf_budget_prefix: "预算",
+        perf_rec_duration: "录制时长",
+        perf_rec_frames: "帧数",
+        perf_rec_active_word: "活跃",
+        perf_rec_total_word: "总计",
+        perf_rec_dropped: "丢帧",
+        perf_rec_spikes_word: "尖峰",
+        perf_rec_fps_1_low: "平均帧率 / 1% Low",
+        perf_rec_avg_p95_max: "平均 / P95 / 峰值",
+        perf_rec_avg_gpu: "平均 GPU",
+        perf_rec_peak_prims_draws: "峰值图元 / 绘制",
+        perf_rec_total_upload: "总上传量",
+        perf_rec_empty_hint: "点击录制以捕获性能会话摘要",
+        perf_ram_ui_world: "UI 世界树",
+        perf_ram_layout_cache: "布局缓存",
+        perf_ram_glyph_cache: "字形缓存",
+        perf_ram_scene_buffer: "场景缓冲",
+        perf_ram_resource_cache: "资源缓存",
+        perf_ram_custom_alloc: "自定义",
+        perf_ram_peak_word: "峰值",
+        perf_vram_device_local: "设备本地显存",
+        perf_vram_persistent_pool: "持久显存池",
+        perf_vram_transient_ring: "瞬态环形缓冲",
+        perf_vram_staging: "暂存缓冲",
+        perf_vram_atlases: "图集 (字形/图片/瓦片/BC7)",
+        perf_vram_surfaces: "表面 (3D/模糊/视频/交换链)",
+        perf_vram_tracked_total: "已追踪总计",
+        perf_tlsf_capacity_used: "容量 / 已用",
+        perf_tlsf_free_word: "空闲",
+        perf_tlsf_blocks_word: "块",
+        perf_cap_frame_viewport: "帧号 / 视口",
+        perf_cap_prims_vis_cull: "图元 (可见 / 剔除)",
+        perf_cap_draws_indirect: "绘制调用 / 间接绘制",
+        perf_cap_cpu_gpu_time: "CPU / GPU 耗时",
+        perf_cap_avg_word: "均值",
+        perf_cap_max_word: "峰值",
+        perf_cap_prims_unit: "图元",
+        perf_cap_draws_unit: "绘制",
+        vram_cat_glyph_atlas: "字形图集",
+        vram_cat_image_atlas: "图像图集",
+        vram_cat_tile_atlas: "瓦片图集",
+        vram_cat_bc7_atlas: "BC7 图集",
+        vram_cat_external_texture: "外部纹理",
+        vram_cat_video_surface: "视频表面",
+        vram_cat_viewport_3d: "3D 视口",
+        vram_cat_backdrop_blur: "背景模糊",
+        vram_cat_swapchain: "交换链",
+        vram_cat_persistent_pool: "持久显存池",
+        vram_cat_transient_ring: "瞬态环形缓冲",
+        vram_cat_staging: "暂存缓冲",
+        vram_tracked_total: "已追踪总显存",
+        vram_driver_label: "驱动",
+        vram_uncategorized_label: "未分类差值",
+        vram_uncategorized_tooltip: "含驱动内部分配、管线辅助缓冲及独立窗口模式下 DevTools 自身开销",
+        vram_sw_rasterizer_badge: "软件光栅化",
+        vram_items_unit: "项",
+        vram_click_to_filter: "点击筛选",
+        vram_no_snapshot: "尚无显存盘点快照 — 请点击刷新",
+        vram_view_tree: "树视图",
+        vram_view_list: "列表",
+        vram_search_placeholder: "搜索名称、标签、ID、格式...",
+        vram_category_all: "全部 (12)",
+        vram_sort_prefix: "排序",
+        vram_sort_bytes: "大小",
+        vram_sort_name: "名称",
+        vram_sort_format: "格式",
+        vram_sort_category: "分类",
+        vram_live: "实时",
+        vram_frozen: "已冻结",
+        vram_copy_md: "复制 MD",
+        vram_copy_json: "JSON",
+        vram_refresh_tooltip: "刷新显存盘点快照",
+        vram_freeze_tooltip: "切换实时 / 冻结快照模式",
+        vram_no_allocated_resources: "无已分配资源",
+        vram_no_matching_resources: "无匹配资源",
+        vram_show_all: "显示全部",
+        vram_showing_word: "显示",
+        vram_matched_word: "匹配",
+        vram_col_name: "名称 / 标签",
+        vram_col_category: "分类",
+        vram_col_format: "尺寸 / 格式",
+        vram_col_bytes: "字节",
+        vram_col_percent: "占比",
+        vram_col_preview: "预览",
+        vram_preview_fit: "适配",
+        vram_preview_one_to_one: "1:1",
+        vram_preview_bounds: "框线",
+        vram_preview_export_png: "导出 PNG",
+        vram_preview_exporting: "导出中...",
+        vram_preview_select_hint: "请选择显存资源或图集子项进行检视",
+        vram_preview_frozen_fallback: "冻结期间底层 GPU 纹理已释放或重分配，预览不可用",
+        vram_preview_resolve_btn: "预览 Resolve 目标",
+        vram_preview_checkerboard_tooltip: "切换透明棋盘格背景",
+        vram_reason_depth_msaa: "深度缓冲或 MSAA 附件未启用 SAMPLED 用途位",
+        vram_reason_swapchain: "交换链后备缓冲仅用于呈现，不保证具备 SAMPLED 用途",
+        vram_reason_backdrop_scratch: "BackdropScratch 为本帧活跃颜色附件，跳过主通道采样以避免读写冒险",
+        vram_reason_blur_general: "BlurTargets 常驻 GENERAL 布局，未绑定到只读 Bindless 槽位",
+        vram_reason_video_yuv: "视频原始 YUV 为多平面源，请预览已转换的 RGBA 目标",
+        vram_reason_non_texture: "线性存储或宿主可见缓冲，非可采样纹理图像",
+        vram_estimated_badge: "理论估算",
+        vram_transient_slot: "槽位",
+        vram_transient_high_water: "高水位",
+        vram_transient_overflows: "溢出次数",
+        vram_staging_core: "核心 Staging",
+        vram_staging_tile: "TileAtlas Staging",
+        vram_staging_bc7: "BC7 图集 Staging",
+        vram_staging_video: "视频 Staging",
+        vram_staging_atlas: "字形/图像图集 Staging",
+        vram_staging_deferred: "延迟退役队列",
+        vram_props_copy_summary: "复制摘要",
+        vram_props_display_name: "显示名称",
+        vram_props_debug_label: "调试标签",
+        vram_props_default_fallback: "- (默认回退)",
+        vram_props_resource_id: "资源 ID",
+        vram_props_bindless_slot: "Bindless 槽位",
+        vram_props_format: "格式",
+        vram_props_dimensions: "尺寸 / 容量",
+        vram_props_bytes: "字节",
+        vram_props_driver_unit: "驱动",
+        vram_props_est_unit: "估算",
+        vram_props_estimated_only: "理论估算",
+        vram_props_usage_preview: "用途 / 可预览",
+        vram_props_preview_yes: "是",
+        vram_props_preview_no: "否",
+        vram_props_occupancy: "装箱占用率",
     };
 
     /// 根据面板语言返回对应的静态本地化文案表引用。

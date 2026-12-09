@@ -808,6 +808,8 @@ impl Inspector {
             last_recording,
             console_entries,
             console_stats,
+            vram_inventory: None,
+            vram_sub_items: Default::default(),
         }
     }
 

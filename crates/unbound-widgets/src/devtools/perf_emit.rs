@@ -27,8 +27,8 @@ use super::{
     DEVTOOLS_PERF_HISTORY_CAPACITY, DevToolsSnapshot, DevToolsSpanSection, DevToolsState,
     DevToolsStrings, PerformanceSubView, devtools_capture_pass_row_key,
     devtools_capture_primitive_jump_key, devtools_capture_primitive_row_key,
-    devtools_perf_capture_frame_key, devtools_perf_record_key, devtools_perf_refresh_tlsf_key,
-    devtools_perf_subview_key,
+    devtools_perf_capture_frame_key, devtools_perf_open_vram_inspector_key,
+    devtools_perf_record_key, devtools_perf_refresh_tlsf_key, devtools_perf_subview_key,
 };
 
 /// Performance 子视图工具条高度（逻辑像素）。
@@ -383,6 +383,7 @@ pub(super) fn emit_perf_workspace(
             content_w,
             wide,
             snapshot,
+            state,
             strings,
             clip,
             z_base,
@@ -434,9 +435,10 @@ fn emit_timeline_subview(
     } else {
         perf.frame_ms
     };
-    let gpu_text = stats
-        .gpu_timing
-        .map_or_else(|| "N/A".to_owned(), |g| format!("{:.2} ms", g.total_ms));
+    let gpu_text = stats.gpu_timing.map_or_else(
+        || strings.perf_na.to_owned(),
+        |g| format!("{:.2} ms", g.total_ms),
+    );
     let kpis = [
         (strings.perf_fps, format!("{:.1}", perf.fps)),
         (
@@ -658,7 +660,7 @@ fn emit_timeline_charts_and_stages(
                 0.0,
                 z_base + 3,
             );
-            let budget_tag = format!("Budget {budget_ms:.1}ms");
+            let budget_tag = format!("{} {budget_ms:.1}ms", strings.perf_budget_prefix);
             emitter.push_plain(
                 out,
                 &budget_tag,
@@ -888,37 +890,51 @@ fn emit_last_recording_card(
     let rows: Vec<(&str, String)> = if let Some(rec) = snapshot.last_recording.as_ref() {
         let gpu_avg = rec
             .avg_gpu_ms
-            .map_or_else(|| "N/A".to_owned(), |v| format!("{v:.2} ms"));
+            .map_or_else(|| strings.perf_na.to_owned(), |v| format!("{v:.2} ms"));
         vec![
-            ("Duration", format!("{:.0} ms", rec.duration_ms)),
             (
-                "Frames",
+                strings.perf_rec_duration,
+                format!("{:.0} ms", rec.duration_ms),
+            ),
+            (
+                strings.perf_rec_frames,
                 format!(
-                    "{} active / {} total",
-                    rec.active_frame_count, rec.frame_count
+                    "{} {} / {} {}",
+                    rec.active_frame_count,
+                    strings.perf_rec_active_word,
+                    rec.frame_count,
+                    strings.perf_rec_total_word,
                 ),
             ),
             (
-                "Dropped",
-                format!("{} (spikes: {})", rec.dropped_frame_count, rec.spikes.len()),
+                strings.perf_rec_dropped,
+                format!(
+                    "{} ({}: {})",
+                    rec.dropped_frame_count,
+                    strings.perf_rec_spikes_word,
+                    rec.spikes.len()
+                ),
             ),
             (
-                "FPS / 1% Low",
+                strings.perf_rec_fps_1_low,
                 format!("{:.1} / {:.1}", rec.avg_fps, rec.fps_1_percent_low),
             ),
             (
-                "Avg / P95 / Max",
+                strings.perf_rec_avg_p95_max,
                 format!(
                     "{:.2} / {:.2} / {:.2} ms",
                     rec.avg_work_ms, rec.p95_work_ms, rec.max_work_ms
                 ),
             ),
-            ("Avg GPU", gpu_avg),
+            (strings.perf_rec_avg_gpu, gpu_avg),
             (
-                "Peak Prims / Draws",
+                strings.perf_rec_peak_prims_draws,
                 format!("{} / {}", rec.peak_primitives, rec.peak_draw_calls),
             ),
-            ("Total Upload", format_bytes(rec.total_upload_bytes)),
+            (
+                strings.perf_rec_total_upload,
+                format_bytes(rec.total_upload_bytes),
+            ),
         ]
     } else {
         Vec::new()
@@ -961,7 +977,7 @@ fn emit_last_recording_card(
         if rows.is_empty() {
             emitter.push_plain(
                 out,
-                "Click Record to capture a session summary",
+                strings.perf_rec_empty_hint,
                 Rect::new(x + CARD_PAD, cur_y, (w - CARD_PAD * 2.0).max(0.0), 22.0),
                 10.0,
                 400,
@@ -999,6 +1015,7 @@ fn emit_memory_vram_subview(
     w: f32,
     wide: bool,
     snapshot: &DevToolsSnapshot,
+    state: &DevToolsState,
     strings: &DevToolsStrings,
     clip: ClipRect,
     z_base: u16,
@@ -1028,6 +1045,7 @@ fn emit_memory_vram_subview(
             y,
             right_w,
             snapshot.vram_ledger.as_ref(),
+            state,
             strings,
             clip,
             z_base,
@@ -1071,6 +1089,7 @@ fn emit_memory_vram_subview(
             y,
             w,
             snapshot.vram_ledger.as_ref(),
+            state,
             strings,
             clip,
             z_base,
@@ -1133,11 +1152,23 @@ fn emit_ram_card(
     }
 
     // 框架可控子系统账本明细。
-    rows.push(("UiWorld", format_bytes(ram.ui_world_bytes)));
-    rows.push(("Layout Cache", format_bytes(ram.layout_cache_bytes)));
-    rows.push(("Glyph Cache", format_bytes(ram.glyph_cache_bytes)));
-    rows.push(("Scene Buffer", format_bytes(ram.scene_buffer_bytes)));
-    rows.push(("Resource Cache", format_bytes(ram.resource_cache_bytes)));
+    rows.push((strings.perf_ram_ui_world, format_bytes(ram.ui_world_bytes)));
+    rows.push((
+        strings.perf_ram_layout_cache,
+        format_bytes(ram.layout_cache_bytes),
+    ));
+    rows.push((
+        strings.perf_ram_glyph_cache,
+        format_bytes(ram.glyph_cache_bytes),
+    ));
+    rows.push((
+        strings.perf_ram_scene_buffer,
+        format_bytes(ram.scene_buffer_bytes),
+    ));
+    rows.push((
+        strings.perf_ram_resource_cache,
+        format_bytes(ram.resource_cache_bytes),
+    ));
     rows.push((
         strings.perf_framework_ledger,
         format_bytes(ram.framework_tracked_total_bytes()),
@@ -1147,10 +1178,15 @@ fn emit_ram_card(
     if let Some(unavail) = format_unavailable(&ram.allocator.availability, strings) {
         rows.push((strings.perf_allocator, unavail));
     } else {
-        let name = ram.allocator.allocator_name.as_deref().unwrap_or("Custom");
+        let name = ram
+            .allocator
+            .allocator_name
+            .as_deref()
+            .unwrap_or(strings.perf_ram_custom_alloc);
         let alloc_str = format!(
-            "{name}: {} / peak {}",
+            "{name}: {} / {} {}",
             format_opt_bytes(ram.allocator.allocated_bytes),
+            strings.perf_ram_peak_word,
             format_opt_bytes(ram.allocator.peak_allocated_bytes)
         );
         rows.push((strings.perf_allocator, alloc_str));
@@ -1211,6 +1247,7 @@ fn emit_vram_card(
     y: f32,
     w: f32,
     vram_opt: Option<&VramLedgerSnapshot>,
+    state: &DevToolsState,
     strings: &DevToolsStrings,
     clip: ClipRect,
     z_base: u16,
@@ -1235,12 +1272,12 @@ fn emit_vram_card(
             ),
         ));
         rows.push((
-            "Device Local",
+            strings.perf_vram_device_local,
             format_bytes(snap.vram.device_local_total_bytes),
         ));
     }
     rows.push((
-        "Persistent Pool",
+        strings.perf_vram_persistent_pool,
         format!(
             "{} / {}",
             format_bytes(ledger.persistent_pool_used_bytes),
@@ -1252,16 +1289,19 @@ fn emit_vram_card(
         format_bytes(ledger.quarantined_bytes),
     ));
     rows.push((
-        "Transient Ring",
+        strings.perf_vram_transient_ring,
         format!(
             "{} / {}",
             format_bytes(ledger.transient_ring_used_bytes),
             format_bytes(ledger.transient_ring_bytes)
         ),
     ));
-    rows.push(("Staging", format_bytes(ledger.staging_bytes)));
     rows.push((
-        "Atlases (Glyph/Img/Tile/BC7)",
+        strings.perf_vram_staging,
+        format_bytes(ledger.staging_bytes),
+    ));
+    rows.push((
+        strings.perf_vram_atlases,
         format_bytes(
             ledger
                 .glyph_atlas_bytes
@@ -1271,7 +1311,7 @@ fn emit_vram_card(
         ),
     ));
     rows.push((
-        "Surfaces (3D/Blur/Vid/Swap)",
+        strings.perf_vram_surfaces,
         format_bytes(
             ledger
                 .external_texture_bytes
@@ -1281,7 +1321,10 @@ fn emit_vram_card(
                 .saturating_add(ledger.swapchain_bytes),
         ),
     ));
-    rows.push(("Tracked Total", format_bytes(snap.tracked_total_bytes())));
+    rows.push((
+        strings.perf_vram_tracked_total,
+        format_bytes(snap.tracked_total_bytes()),
+    ));
 
     let sw_banner_h = if snap.is_software_rasterizer {
         24.0
@@ -1301,15 +1344,24 @@ fn emit_vram_card(
             0.0,
             z_base,
         ));
+        let open_label = if w < 340.0 {
+            strings.perf_open_vram_short
+        } else {
+            strings.perf_open_vram_inspector
+        };
+        let open_btn_w = (open_label.chars().count() as f32 * 6.4 + 26.0)
+            .clamp(78.0, (w - CARD_PAD * 2.0).max(78.0) * 0.65);
+        let open_btn_rect = Rect::new(
+            x + w - CARD_PAD - open_btn_w,
+            y + CARD_PAD + (HEADER_H - 20.0) * 0.5,
+            open_btn_w,
+            20.0,
+        );
+        let title_w = (open_btn_rect.origin.x - (x + CARD_PAD) - 6.0).max(0.0);
         emitter.push_plain(
             out,
             strings.perf_gpu_vram,
-            Rect::new(
-                x + CARD_PAD,
-                y + CARD_PAD,
-                (w - CARD_PAD * 2.0).max(0.0),
-                HEADER_H,
-            ),
+            Rect::new(x + CARD_PAD, y + CARD_PAD, title_w, HEADER_H),
             11.0,
             600,
             AlignX::Left,
@@ -1317,6 +1369,58 @@ fn emit_vram_card(
             Token::TEXT_PRIMARY,
             z_text,
         );
+        if open_btn_w >= 48.0 && open_btn_rect.origin.x > x + CARD_PAD {
+            let open_key = devtools_perf_open_vram_inspector_key();
+            let hovered = state.hovered_key == Some(open_key);
+            out.primitives.push(outlined(
+                open_btn_rect,
+                4.0,
+                if hovered {
+                    Token::CONTROL_HOVER
+                } else {
+                    Token::PRIMARY_SOFT
+                },
+                Token::PRIMARY,
+                1.0,
+                0.0,
+                z_base + 1,
+            ));
+            let icon_rect = Rect::new(
+                open_btn_rect.origin.x + 6.0,
+                open_btn_rect.origin.y,
+                11.0,
+                open_btn_rect.size.y,
+            );
+            push_fluent_icon(
+                out,
+                FluentIcon::ExternalLink,
+                icon_rect,
+                11.0,
+                Token::PRIMARY,
+                z_text,
+            );
+            emitter.push_plain(
+                out,
+                open_label,
+                Rect::new(
+                    icon_rect.max().x + 4.0,
+                    open_btn_rect.origin.y,
+                    (open_btn_rect.max().x - icon_rect.max().x - 8.0).max(0.0),
+                    open_btn_rect.size.y,
+                ),
+                9.5,
+                600,
+                AlignX::Left,
+                AlignY::Middle,
+                Token::PRIMARY,
+                z_text,
+            );
+            out.sub_hits.push(
+                HitRegion::new(open_key, DEBUG_LAYER, u32::from(z_text + 1), open_btn_rect)
+                    .with_cursor(CursorKind::Pointer)
+                    .with_clip(clip),
+            );
+        }
 
         let mut cur_y = y + CARD_PAD + HEADER_H + 6.0;
         if snap.is_software_rasterizer {
@@ -1477,7 +1581,7 @@ fn emit_tlsf_grid_card(
 
     let metrics = [
         (
-            "Capacity / Used",
+            strings.perf_tlsf_capacity_used,
             format!(
                 "{} / {}",
                 format_bytes(tlsf.capacity_bytes),
@@ -1495,10 +1599,12 @@ fn emit_tlsf_grid_card(
         (
             strings.perf_fragmentation,
             format!(
-                "{:.1}% ({} free / {} blocks)",
+                "{:.1}% ({} {} / {} {})",
                 tlsf.fragmentation_ratio * 100.0,
                 tlsf.free_block_count,
-                tlsf.block_count
+                strings.perf_tlsf_free_word,
+                tlsf.block_count,
+                strings.perf_tlsf_blocks_word,
             ),
         ),
     ];
@@ -1633,6 +1739,137 @@ fn emit_tlsf_grid_card(
         }
     }
     y + card_h
+}
+
+/// 共享 TLSF 块级色带与指标渲染辅助函数（供 `Performance > Memory & VRAM` 与 `VRAM > PersistentPool` 复用）。
+#[expect(clippy::too_many_arguments)]
+pub(super) fn emit_tlsf_block_map(
+    x: f32,
+    y: f32,
+    w: f32,
+    wide: bool,
+    tlsf: &TlsfTopologySnapshot,
+    strings: &DevToolsStrings,
+    span_section: DevToolsSpanSection,
+    clip: ClipRect,
+    z_base: u16,
+    z_text: u16,
+    out: &mut WidgetOutput,
+    emitter: &mut SpanTextEmitter<'_>,
+) -> f32 {
+    let (bucket_count, cols, rows_cnt, grid_h) = if wide {
+        (TLSF_WIDE_BUCKETS, 16usize, 8usize, 112.0_f32)
+    } else {
+        (TLSF_NARROW_BUCKETS, TLSF_NARROW_BUCKETS, 1usize, 26.0_f32)
+    };
+    let cells = tlsf.project_buckets(bucket_count);
+
+    let grid_rect = Rect::new(x, y, w.max(0.0), grid_h);
+    out.primitives.push(outlined(
+        grid_rect,
+        4.0,
+        Token::SURFACE_SUNKEN,
+        Token::DIVIDER,
+        1.0,
+        0.0,
+        z_base + 1,
+    ));
+
+    let inner_x = grid_rect.origin.x + 3.0;
+    let inner_y = grid_rect.origin.y + 3.0;
+    let inner_w = (grid_rect.size.x - 6.0).max(0.0);
+    let inner_h = (grid_rect.size.y - 6.0).max(0.0);
+    if inner_w > 2.0 && inner_h > 2.0 && cols > 0 && rows_cnt > 0 {
+        let cell_gap = if wide { 2.0 } else { 1.0 };
+        let cell_w = ((inner_w - cell_gap * ((cols - 1) as f32)) / (cols as f32)).max(1.0);
+        let cell_h = ((inner_h - cell_gap * ((rows_cnt - 1) as f32)) / (rows_cnt as f32)).max(2.0);
+        for (idx, cell) in cells.iter().enumerate() {
+            let col = idx % cols;
+            let row = idx / cols;
+            let cx = inner_x + (col as f32) * (cell_w + cell_gap);
+            let cy = inner_y + (row as f32) * (cell_h + cell_gap);
+            let rgba = match cell.dominant_state {
+                TlsfBlockState::Allocated => TLSF_ALLOCATED_RGBA,
+                TlsfBlockState::Quarantined => TLSF_QUARANTINED_RGBA,
+                TlsfBlockState::Free => TLSF_FREE_RGBA,
+            };
+            push_rgba_rect(
+                &mut out.primitives,
+                Rect::new(cx, cy, cell_w, cell_h),
+                rgba,
+                if wide { 1.5 } else { 0.0 },
+                z_base + 2,
+            );
+        }
+    }
+
+    let legend_h = 18.0;
+    let legend_y = grid_rect.max().y + 8.0;
+    let legend_items = [
+        (strings.perf_allocated, TLSF_ALLOCATED_RGBA),
+        (strings.perf_quarantined, TLSF_QUARANTINED_RGBA),
+        (strings.perf_free, TLSF_FREE_RGBA),
+    ];
+    let seg_w = (grid_rect.size.x / 3.0).max(52.0);
+    for (idx, (label, rgba)) in legend_items.iter().enumerate() {
+        let lx = grid_rect.origin.x + (idx as f32) * seg_w;
+        push_rgba_rect(
+            &mut out.primitives,
+            Rect::new(lx, legend_y + 4.0, 9.0, 9.0),
+            *rgba,
+            2.0,
+            z_base + 2,
+        );
+        emitter.push_plain(
+            out,
+            label,
+            Rect::new(lx + 13.0, legend_y, (seg_w - 16.0).max(0.0), legend_h),
+            9.5,
+            500,
+            AlignX::Left,
+            AlignY::Middle,
+            Token::TEXT_SECONDARY,
+            z_text,
+        );
+    }
+
+    let metrics = [
+        (
+            strings.perf_tlsf_capacity_used,
+            format!(
+                "{} / {}",
+                format_bytes(tlsf.capacity_bytes),
+                format_bytes(tlsf.used_bytes)
+            ),
+        ),
+        (
+            strings.perf_quarantined,
+            format_bytes(tlsf.quarantined_bytes),
+        ),
+        (
+            strings.perf_largest_free,
+            format_bytes(tlsf.largest_free_bytes),
+        ),
+        (
+            strings.perf_fragmentation,
+            format!(
+                "{:.1}% ({} {} / {} {})",
+                tlsf.fragmentation_ratio * 100.0,
+                tlsf.free_block_count,
+                strings.perf_tlsf_free_word,
+                tlsf.block_count,
+                strings.perf_tlsf_blocks_word,
+            ),
+        ),
+    ];
+
+    let mut cur_y = legend_y + legend_h + 6.0;
+    for (k, v) in &metrics {
+        let row_rect = Rect::new(x, cur_y, w.max(0.0), ROW_H);
+        emit_kv_row(row_rect, k, v, span_section, clip, z_text, out, emitter);
+        cur_y += ROW_H + ROW_GAP;
+    }
+    cur_y
 }
 
 /// 发射 `Frame Capture` 子视图（空态引导 / 帧摘要 / Pass 筛选列表 / 有界图元列表 / 中间资源列表）。
@@ -1785,38 +2022,41 @@ fn emit_capture_summary_card(
 ) -> f32 {
     let gpu_ms_text = capture
         .gpu_total_ms
-        .map_or_else(|| "N/A".to_owned(), |v| format!("{v:.2} ms"));
+        .map_or_else(|| strings.perf_na.to_owned(), |v| format!("{v:.2} ms"));
     let rows = [
         (
-            "Frame / Viewport",
+            strings.perf_cap_frame_viewport,
             format!(
                 "#{} ({:.0}x{:.0})",
                 capture.frame_id, capture.viewport[0], capture.viewport[1]
             ),
         ),
         (
-            "Primitives (Vis / Cull)",
+            strings.perf_cap_prims_vis_cull,
             format!(
                 "{} ({} / {})",
                 capture.total_primitives, capture.visible_primitives, capture.culled_primitives
             ),
         ),
         (
-            "Draw Calls / Indirect",
+            strings.perf_cap_draws_indirect,
             format!(
                 "{} / {}",
                 capture.recorded_draw_calls, capture.indirect_draw_runs
             ),
         ),
         (
-            "CPU / GPU Time",
+            strings.perf_cap_cpu_gpu_time,
             format!("{:.2} ms / {gpu_ms_text}", capture.cpu_total_ms),
         ),
         (
             strings.perf_overdraw,
             format!(
-                "avg {:.2}x / max {}x",
-                capture.overdraw.avg_overdraw, capture.overdraw.max_overdraw
+                "{} {:.2}x / {} {}x",
+                strings.perf_cap_avg_word,
+                capture.overdraw.avg_overdraw,
+                strings.perf_cap_max_word,
+                capture.overdraw.max_overdraw
             ),
         ),
     ];
@@ -1947,8 +2187,13 @@ fn emit_capture_passes_card(
                     z_base + 1,
                 ));
                 let text = format!(
-                    "{} [{}] - {} prims, {} draws",
-                    pass.name, pass.layer, pass.primitive_count, pass.draw_calls
+                    "{} [{}] - {} {}, {} {}",
+                    pass.name,
+                    pass.layer,
+                    pass.primitive_count,
+                    strings.perf_cap_prims_unit,
+                    pass.draw_calls,
+                    strings.perf_cap_draws_unit,
                 );
                 emitter.push_plain(
                     out,
@@ -2277,7 +2522,7 @@ fn format_opt_bytes(bytes: Option<u64>) -> String {
 }
 
 /// 将字节数格式化为人类可读的 `B` / `KiB` / `MiB` / `GiB` 字符串。
-fn format_bytes(bytes: u64) -> String {
+pub(super) fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = 1024.0 * 1024.0;
     const GIB: f64 = 1024.0 * 1024.0 * 1024.0;

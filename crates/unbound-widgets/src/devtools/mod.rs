@@ -20,7 +20,8 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use unbound_gpu::TlsfTopologySnapshot;
+use unbound_gpu::data::ImageChannelMask;
+use unbound_gpu::{GpuVramInventorySnapshot, TlsfTopologySnapshot, VramCategory, VramSubItem};
 use unbound_math::{Rect, Vec2};
 use unbound_text::ansi::AnsiSpan;
 
@@ -34,8 +35,16 @@ mod console_emit;
 mod emit;
 mod i18n;
 mod perf_emit;
+mod vram_emit;
 
 pub use i18n::{DevToolsLocale, DevToolsStrings};
+pub use unbound_gpu::VramCategory as DevToolsVramCategory;
+pub use vram_emit::{
+    VRAM_CATEGORY_COLORS, VRAM_MAX_OVERLAY_BOUNDS, VRAM_PAGE_SOFT_CAP, VRAM_ROW_HEIGHT,
+    VRAM_VIRTUAL_OVERSCAN, VramPreviewBinding, format_vram_resource_display_name,
+    format_vram_selected_props_summary, format_vram_summary_json, format_vram_summary_markdown,
+    vram_category_label,
+};
 
 pub use console_emit::{
     CONSOLE_ROW_HEIGHT, CONSOLE_SUB_TOOLBAR_HEIGHT, compute_console_content_height,
@@ -54,10 +63,10 @@ pub use emit::{
 pub const DEVTOOLS_KEY_BASE: u64 = 0xDEAD_7001_0000_0000;
 /// DevTools 面板热区命名空间高 32 位掩码。
 pub const DEVTOOLS_KEY_MASK: u64 = 0xFFFF_FFFF_0000_0000;
-/// DevTools 键低 32 位中的类型标签掩码（bit 28..32）。
-pub const DEVTOOLS_KEY_KIND_MASK: u64 = 0x0000_0000_F000_0000;
-/// DevTools 键低 28 位载荷掩码（用于携带节点快照下标、事件索引或违规行索引）。
-pub const DEVTOOLS_KEY_PAYLOAD_MASK: u64 = 0x0000_0000_0FFF_FFFF;
+/// DevTools 键低 32 位中的类型标签掩码（bit 24..32）。
+pub const DEVTOOLS_KEY_KIND_MASK: u64 = 0x0000_0000_FF00_0000;
+/// DevTools 键低 24 位载荷掩码（用于携带节点快照下标、事件索引或违规行索引）。
+pub const DEVTOOLS_KEY_PAYLOAD_MASK: u64 = 0x0000_0000_00FF_FFFF;
 
 const KIND_STATIC: u64 = 0x0000_0000_0000_0000;
 const KIND_TREE_ROW: u64 = 0x0000_0000_1000_0000;
@@ -73,6 +82,9 @@ const KIND_CAPTURE_PASS: u64 = 0x0000_0000_A000_0000;
 const KIND_CAPTURE_PRIMITIVE: u64 = 0x0000_0000_B000_0000;
 const KIND_CAPTURE_PRIMITIVE_JUMP: u64 = 0x0000_0000_C000_0000;
 const KIND_CONSOLE_ROW: u64 = 0x0000_0000_D000_0000;
+const KIND_VRAM_ROW: u64 = 0x0000_0000_E000_0000;
+const KIND_VRAM_ROW_TOGGLE: u64 = 0x0000_0000_F000_0000;
+const KIND_VRAM_SUBITEM_OVERLAY: u64 = 0x0000_0000_1100_0000;
 
 /// 统一上下文菜单自动注入的「Inspect Element」保留项语义标识符。
 pub const DEVTOOLS_INSPECT_CONTEXT_MENU_ID: &str = "devtools.inspect_element";
@@ -149,6 +161,36 @@ const STATIC_CONSOLE_SOURCE_STDOUT: u64 = 0x0046;
 const STATIC_CONSOLE_SOURCE_STDERR: u64 = 0x0047;
 const STATIC_CONSOLE_SOURCE_LOG: u64 = 0x0048;
 const STATIC_CONSOLE_SOURCE_TRACING: u64 = 0x0049;
+const STATIC_PANEL_VRAM: u64 = 0x0050;
+const STATIC_PERF_OPEN_VRAM_INSPECTOR: u64 = 0x0051;
+const STATIC_VRAM_STACKED_SEG_BASE: u64 = 0x0052; // 0x0052..=0x005D (12 类)
+const STATIC_VRAM_VIEW_TREE: u64 = 0x005E;
+const STATIC_VRAM_VIEW_LIST: u64 = 0x005F;
+const STATIC_VRAM_SEARCH_BOX: u64 = 0x0060;
+const STATIC_VRAM_SEARCH_CLEAR: u64 = 0x0061;
+const STATIC_VRAM_CAT_DROPDOWN: u64 = 0x0062;
+const STATIC_VRAM_CAT_CLEAR: u64 = 0x0063;
+const STATIC_VRAM_CAT_OPT_ALL: u64 = 0x0064;
+const STATIC_VRAM_CAT_OPT_BASE: u64 = 0x0065; // 0x0065..=0x0070 (12 类)
+const STATIC_VRAM_SORT_DROPDOWN: u64 = 0x0071;
+const STATIC_VRAM_SORT_COL_BASE: u64 = 0x0072; // 0x0072..=0x0075 (4 字段)
+const STATIC_VRAM_REFRESH: u64 = 0x0076;
+const STATIC_VRAM_FREEZE: u64 = 0x0077;
+const STATIC_VRAM_COPY_MD: u64 = 0x0078;
+const STATIC_VRAM_COPY_JSON: u64 = 0x0079;
+const STATIC_VRAM_PREVIEW_CANVAS: u64 = 0x007A;
+const STATIC_VRAM_ZOOM_FIT: u64 = 0x007B;
+const STATIC_VRAM_ZOOM_1_1: u64 = 0x007C;
+const STATIC_VRAM_CH_BASE: u64 = 0x007D; // 0x007D..=0x0083 (7 通道)
+const STATIC_VRAM_CH_DROPDOWN: u64 = 0x0084;
+const STATIC_VRAM_CHECKERBOARD: u64 = 0x0085;
+const STATIC_VRAM_OVERLAY_BOUNDS: u64 = 0x0086;
+const STATIC_VRAM_EXPORT_PNG: u64 = 0x0087;
+const STATIC_VRAM_PROPS_COPY: u64 = 0x0088;
+const STATIC_VRAM_LIST_SCROLL: u64 = 0x0089;
+const STATIC_VRAM_PROPS_SCROLL: u64 = 0x008A;
+const STATIC_VRAM_PREVIEW_RESOLVE: u64 = 0x008B;
+const STATIC_VRAM_DELTA_INFO: u64 = 0x008C;
 
 /// 右侧停靠默认抽屉宽度（逻辑像素）。
 pub const DEVTOOLS_DEFAULT_RIGHT_WIDTH: f32 = 380.0;
@@ -684,11 +726,13 @@ pub enum DevToolsPanel {
     Console,
     /// 性能剖析面板（时间线、内存与显存拓扑、单帧渲染解剖）。
     Performance,
+    /// 显存检查器面板（12 类显存盘点、图集装箱明细与零拷贝纹理预览）。
+    Vram,
 }
 
 impl DevToolsPanel {
-    /// 全部顶层面板，按顶部工具栏展示顺序排列（Elements | Console | Performance）。
-    pub const ALL: [Self; 3] = [Self::Elements, Self::Console, Self::Performance];
+    /// 全部顶层面板，按顶部工具栏展示顺序排列（Elements | Console | Performance | VRAM）。
+    pub const ALL: [Self; 4] = [Self::Elements, Self::Console, Self::Performance, Self::Vram];
 
     /// 返回用于界面展示的英文面板名。
     #[must_use]
@@ -697,6 +741,7 @@ impl DevToolsPanel {
             Self::Elements => "Elements",
             Self::Console => "Console",
             Self::Performance => "Performance",
+            Self::Vram => "VRAM",
         }
     }
 
@@ -707,6 +752,355 @@ impl DevToolsPanel {
             Self::Elements => strings.panel_elements,
             Self::Console => strings.panel_console,
             Self::Performance => strings.panel_performance,
+            Self::Vram => strings.panel_vram,
+        }
+    }
+}
+
+/// 显存检查器视图模式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VramViewMode {
+    /// 三层折叠树视图（`Category -> Resource/Page -> Packed Sub-Item`）。
+    #[default]
+    Tree,
+    /// 6 列可排序扁平列表视图。
+    List,
+}
+
+impl VramViewMode {
+    /// 全部视图模式。
+    pub const ALL: [Self; 2] = [Self::Tree, Self::List];
+}
+
+/// 显存检查器排序字段。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VramSortBy {
+    /// 按分配/估算字节数排序。
+    #[default]
+    Bytes,
+    /// 按资源名称/标签排序。
+    Name,
+    /// 按像素/缓冲格式排序。
+    Format,
+    /// 按 12 类显存分类排序。
+    Category,
+}
+
+impl VramSortBy {
+    /// 全部可排序字段。
+    pub const ALL: [Self; 4] = [Self::Bytes, Self::Name, Self::Format, Self::Category];
+
+    /// 返回对应的下标（`0..4`）。
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Bytes => 0,
+            Self::Name => 1,
+            Self::Format => 2,
+            Self::Category => 3,
+        }
+    }
+
+    /// 从下标恢复排序字段。
+    #[must_use]
+    pub const fn from_index(idx: usize) -> Option<Self> {
+        match idx {
+            0 => Some(Self::Bytes),
+            1 => Some(Self::Name),
+            2 => Some(Self::Format),
+            3 => Some(Self::Category),
+            _ => None,
+        }
+    }
+}
+
+/// 显存检查器排序方向。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VramSortOrder {
+    /// 降序（默认）。
+    #[default]
+    Desc,
+    /// 升序。
+    Asc,
+}
+
+impl VramSortOrder {
+    /// 切换升/降序。
+    #[must_use]
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Desc => Self::Asc,
+            Self::Asc => Self::Desc,
+        }
+    }
+}
+
+/// 纹理预览 7 态通道过滤模式（1-to-1 映射 `uber.frag` `ImageChannelMask` + `IMAGE_FLAG_DISABLE_ALPHA`）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VramChannelFilter {
+    /// 标准 RGBA 四通道混合预览。
+    #[default]
+    Rgba,
+    /// 忽略 Alpha 通道（置位 `IMAGE_FLAG_DISABLE_ALPHA`）。
+    Rgb,
+    /// 仅预览 R 通道（灰度广播）。
+    Red,
+    /// 仅预览 G 通道（灰度广播）。
+    Green,
+    /// 仅预览 B 通道（灰度广播）。
+    Blue,
+    /// 仅预览 A 通道（灰度广播）。
+    Alpha,
+    /// 预览 Rec.709 感知亮度。
+    Luma,
+}
+
+impl VramChannelFilter {
+    /// 全部 7 态通道过滤模式。
+    pub const ALL: [Self; 7] = [
+        Self::Rgba,
+        Self::Rgb,
+        Self::Red,
+        Self::Green,
+        Self::Blue,
+        Self::Alpha,
+        Self::Luma,
+    ];
+
+    /// 返回对应的下标（`0..7`）。
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Rgba => 0,
+            Self::Rgb => 1,
+            Self::Red => 2,
+            Self::Green => 3,
+            Self::Blue => 4,
+            Self::Alpha => 5,
+            Self::Luma => 6,
+        }
+    }
+
+    /// 从下标恢复通道过滤模式。
+    #[must_use]
+    pub const fn from_index(idx: usize) -> Option<Self> {
+        match idx {
+            0 => Some(Self::Rgba),
+            1 => Some(Self::Rgb),
+            2 => Some(Self::Red),
+            3 => Some(Self::Green),
+            4 => Some(Self::Blue),
+            5 => Some(Self::Alpha),
+            6 => Some(Self::Luma),
+            _ => None,
+        }
+    }
+
+    /// 返回控制条按钮短标签（英文稳定技术标识符）。
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Rgba => "RGBA",
+            Self::Rgb => "RGB",
+            Self::Red => "R",
+            Self::Green => "G",
+            Self::Blue => "B",
+            Self::Alpha => "A",
+            Self::Luma => "Luma",
+        }
+    }
+
+    /// 转换为着色器 [`ImageChannelMask`] 与是否启用 Alpha 混合（`false` 时置位 `IMAGE_FLAG_DISABLE_ALPHA`）。
+    #[must_use]
+    pub const fn to_shader_params(self) -> (ImageChannelMask, bool) {
+        match self {
+            Self::Rgba => (ImageChannelMask::Rgba, true),
+            Self::Rgb => (ImageChannelMask::Rgba, false),
+            Self::Red => (ImageChannelMask::Red, false),
+            Self::Green => (ImageChannelMask::Green, false),
+            Self::Blue => (ImageChannelMask::Blue, false),
+            Self::Alpha => (ImageChannelMask::Alpha, false),
+            Self::Luma => (ImageChannelMask::Luma, false),
+        }
+    }
+}
+
+/// 显存摘要剪贴板导出格式。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum VramExportFormat {
+    /// 结构化 Markdown 表格与账本。
+    Markdown,
+    /// 稳定英文键名 JSON。
+    Json,
+}
+
+/// 显存检查器当前选中目标。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum VramSelection {
+    /// 选中 12 类聚合节点。
+    Category(VramCategory),
+    /// 选中单个显存资源或图集页。
+    Resource(u64),
+    /// 选中图集页内的具体装箱子项。
+    SubItem {
+        /// 所属图集页资源 ID。
+        resource_id: u64,
+        /// 子项在 `vram_sub_items` 中的下标。
+        sub_item_index: u32,
+    },
+}
+
+/// 异步 PNG 导出状态。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum VramExportState {
+    /// 空闲态。
+    #[default]
+    Idle,
+    /// 离屏读回与编码进行中（禁用导出按钮防止重复提交）。
+    InProgress {
+        /// 正在导出的资源 ID。
+        resource_id: u64,
+    },
+    /// 导出成功（浮现 90 帧自动消隐 Toast）。
+    Completed {
+        /// 反馈消息。
+        message: String,
+        /// 剩余显示帧数。
+        frames_remaining: u8,
+    },
+    /// 导出失败（浮现 90 帧自动消隐 Toast）。
+    Failed {
+        /// 错误消息。
+        message: String,
+        /// 剩余显示帧数。
+        frames_remaining: u8,
+    },
+}
+
+/// 显存检查器纯交互状态（挂载于 `DevToolsState::vram`）。
+#[derive(Clone, Debug)]
+pub struct VramInspectorState {
+    /// 当前视图模式（树视图 / 列表视图）。
+    pub view_mode: VramViewMode,
+    /// 当前排序字段。
+    pub sort_by: VramSortBy,
+    /// 当前排序方向。
+    pub sort_order: VramSortOrder,
+    /// 当前分类过滤器（`None` 表示全部 12 类）。
+    pub category_filter: Option<VramCategory>,
+    /// 搜索过滤关键词。
+    pub search_query: String,
+    /// 搜索输入框是否聚焦。
+    pub search_focused: bool,
+    /// 分类筛选下拉菜单是否展开。
+    pub category_dropdown_open: bool,
+    /// 排序选择下拉菜单是否展开。
+    pub sort_dropdown_open: bool,
+    /// 窄屏（`< 420px`）通道下拉菜单是否展开。
+    pub channel_dropdown_open: bool,
+    /// 是否冻结快照自动刷新。
+    pub frozen: bool,
+    /// 左右/上下分割比例（默认 `0.48`，宽屏 `0.28..=0.72`，窄屏 `0.25..=0.75`）。
+    pub split_ratio: f32,
+    /// 树视图已展开的分类集合。
+    pub expanded_categories: FxHashSet<VramCategory>,
+    /// 已执行首次非空默认展开的分类集合（防止手动折叠后被重复自动展开）。
+    pub initialized_categories: FxHashSet<VramCategory>,
+    /// 树视图已展开的资源/图集页集合（默认全折叠）。
+    pub expanded_pages: FxHashSet<u64>,
+    /// 已放开 `512` 软上限限制的图集页集合。
+    pub uncapped_pages: FxHashSet<u64>,
+    /// 当前选中项。
+    pub selection: Option<VramSelection>,
+    /// 顶部堆叠条悬停的分类。
+    pub hovered_category: Option<VramCategory>,
+    /// 预览区悬停的图集子项下标。
+    pub hovered_sub_item: Option<u32>,
+    /// 预览区缩放倍率（`0.1..=32.0`）。
+    pub zoom: f32,
+    /// 是否处于自动 Fit 适配画布模式。
+    pub fit_mode: bool,
+    /// 预览画布平移偏移（相对画布中心的逻辑像素）。
+    pub pan: Vec2,
+    /// 是否正在左键拖拽平移预览画布。
+    pub panning: bool,
+    /// 当前通道过滤模式。
+    pub channel: VramChannelFilter,
+    /// 是否绘制透明棋盘格底纹。
+    pub checkerboard: bool,
+    /// 是否在图集页预览上叠加子项框线。
+    pub overlay_bounds: bool,
+    /// 从左侧树/列表点击子项时是否自动居中并适度放大。
+    pub auto_center_sub_item: bool,
+    /// 预览画布上次左键点击时间戳（用于 350ms 双击重置 Fit）。
+    pub last_canvas_click_ms: Option<u64>,
+    /// 异步 PNG 导出状态。
+    pub export_state: VramExportState,
+    /// 标志位：下次发射时将当前选中项滚动至左侧列表可视区中部。
+    pub pending_scroll_to_selection: bool,
+    /// 左侧树/列表主区滚动状态。
+    pub list_scroll: ScrollState,
+    /// 左侧树/列表显式滚动持久化策略（强制 [`ScrollPersistence::Ephemeral`]，ADR-0062）。
+    pub list_scroll_persistence: ScrollPersistence,
+    /// 右侧底部属性卡滚动状态。
+    pub props_scroll: ScrollState,
+    /// 右侧底部属性卡显式滚动持久化策略（强制 [`ScrollPersistence::Ephemeral`]，ADR-0062）。
+    pub props_scroll_persistence: ScrollPersistence,
+}
+
+impl Default for VramInspectorState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VramInspectorState {
+    /// 创建默认显存检查器交互状态。
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            view_mode: VramViewMode::Tree,
+            sort_by: VramSortBy::Bytes,
+            sort_order: VramSortOrder::Desc,
+            category_filter: None,
+            search_query: String::new(),
+            search_focused: false,
+            category_dropdown_open: false,
+            sort_dropdown_open: false,
+            channel_dropdown_open: false,
+            frozen: false,
+            split_ratio: 0.48,
+            expanded_categories: FxHashSet::default(),
+            initialized_categories: FxHashSet::default(),
+            expanded_pages: FxHashSet::default(),
+            uncapped_pages: FxHashSet::default(),
+            selection: None,
+            hovered_category: None,
+            hovered_sub_item: None,
+            zoom: 1.0,
+            fit_mode: true,
+            pan: Vec2::ZERO,
+            panning: false,
+            channel: VramChannelFilter::Rgba,
+            checkerboard: true,
+            overlay_bounds: true,
+            auto_center_sub_item: true,
+            last_canvas_click_ms: None,
+            export_state: VramExportState::Idle,
+            pending_scroll_to_selection: false,
+            list_scroll: ScrollState::new(),
+            list_scroll_persistence: ScrollPersistence::Ephemeral,
+            props_scroll: ScrollState::new(),
+            props_scroll_persistence: ScrollPersistence::Ephemeral,
+        }
+    }
+
+    /// 首次见到非空分类时自动展开其 Level 0 行，同时允许用户后续手动折叠。
+    pub fn sync_default_categories(&mut self, snapshot: &GpuVramInventorySnapshot) {
+        for cat in VramCategory::ALL {
+            if snapshot.bytes_for(cat) > 0 && self.initialized_categories.insert(cat) {
+                self.expanded_categories.insert(cat);
+            }
         }
     }
 }
@@ -1129,6 +1523,60 @@ pub enum DevToolsHitTarget {
     ConsoleSourceChip(ConsoleSourceFilter),
     /// Console 虚拟化日志视口单行（携带当前过滤列表下标）。
     ConsoleRow(usize),
+    /// Performance VRAM 卡片：跳转至显存检查器按钮。
+    PerfOpenVramInspectorButton,
+    /// VRAM 总览：12 类彩色堆叠条单段。
+    VramStackedBarSegment(VramCategory),
+    /// VRAM 总览：未分类差值说明图标。
+    VramDeltaInfoIcon,
+    /// VRAM 工具栏：视图模式切换按钮（Tree / List）。
+    VramViewModeButton(VramViewMode),
+    /// VRAM 工具栏：搜索过滤框。
+    VramSearchBox,
+    /// VRAM 工具栏：清空搜索按钮。
+    VramSearchClearButton,
+    /// VRAM 工具栏：分类筛选下拉触发按钮。
+    VramCategoryDropdownButton,
+    /// VRAM 工具栏：清除分类筛选按钮。
+    VramCategoryClearButton,
+    /// VRAM 工具栏：分类筛选下拉菜单条目。
+    VramCategoryOption(Option<VramCategory>),
+    /// VRAM 工具栏：排序下拉触发按钮。
+    VramSortDropdownButton,
+    /// VRAM 工具栏/List 表头：指定排序字段列头或菜单项。
+    VramSortColumnHeader(VramSortBy),
+    /// VRAM 工具栏：单次刷新快照按钮。
+    VramRefreshButton,
+    /// VRAM 工具栏：Live / Frozen 冻结开关按钮。
+    VramFreezeButton,
+    /// VRAM 工具栏：复制摘要按钮（Markdown / JSON）。
+    VramCopySummaryButton(VramExportFormat),
+    /// VRAM 树/列表：可见行（携带可见列表下标）。
+    VramRow(usize),
+    /// VRAM 树/列表：行展开箭头或「Show all」按钮（携带可见列表下标）。
+    VramRowToggle(usize),
+    /// VRAM 预览控制条：Fit 适配画布按钮。
+    VramPreviewFitButton,
+    /// VRAM 预览控制条：1:1 像素按钮。
+    VramPreviewOneToOneButton,
+    /// VRAM 预览控制条：7 态通道切换按钮。
+    VramChannelButton(VramChannelFilter),
+    /// VRAM 预览控制条：窄屏通道下拉按钮。
+    VramChannelDropdownButton,
+    /// VRAM 预览控制条：棋盘格底纹开关按钮。
+    VramCheckerboardToggle,
+    /// VRAM 预览控制条：图集子项框线叠加开关按钮。
+    VramOverlayBoundsToggle,
+    /// VRAM 预览控制条：导出 PNG 按钮。
+    VramExportPngButton,
+    /// VRAM 预览区：2D 纹理交互画布。
+    VramPreviewCanvas,
+    /// VRAM 预览区：叠加子项热区（携带 `sub_item_index`）。
+    VramSubItemOverlay(u32),
+    /// VRAM 降级视图：Viewport3D 跳转预览 Resolve 目标按钮。
+    VramPreviewResolveButton,
+    /// VRAM 属性卡：一键复制摘要按钮。
+    VramPropsCopySummaryButton,
 }
 
 /// 判断给定 `u64` 节点键是否属于 DevTools 高位保留命名空间。
@@ -1409,6 +1857,7 @@ pub const fn devtools_panel_tab_key(panel: DevToolsPanel) -> u64 {
         DevToolsPanel::Elements => STATIC_PANEL_ELEMENTS,
         DevToolsPanel::Console => STATIC_PANEL_CONSOLE,
         DevToolsPanel::Performance => STATIC_PANEL_PERFORMANCE,
+        DevToolsPanel::Vram => STATIC_PANEL_VRAM,
     };
     DEVTOOLS_KEY_BASE | KIND_STATIC | code
 }
@@ -1548,6 +1997,194 @@ pub const fn devtools_capture_primitive_jump_key(prim_index: u32) -> u64 {
         | ((prim_index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
 }
 
+/// 构造 Performance VRAM 卡片跳转显存检查器按钮热区键。
+#[must_use]
+pub const fn devtools_perf_open_vram_inspector_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_PERF_OPEN_VRAM_INSPECTOR
+}
+
+/// 构造 VRAM 堆叠占比条指定分类分段热区键。
+#[must_use]
+pub const fn devtools_vram_stacked_segment_key(category: VramCategory) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | (STATIC_VRAM_STACKED_SEG_BASE + category as u64)
+}
+
+/// 构造 VRAM 未分类差值说明图标热区键。
+#[must_use]
+pub const fn devtools_vram_delta_info_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_DELTA_INFO
+}
+
+/// 构造 VRAM 视图模式切换按钮热区键。
+#[must_use]
+pub const fn devtools_vram_view_mode_key(mode: VramViewMode) -> u64 {
+    let code = match mode {
+        VramViewMode::Tree => STATIC_VRAM_VIEW_TREE,
+        VramViewMode::List => STATIC_VRAM_VIEW_LIST,
+    };
+    DEVTOOLS_KEY_BASE | KIND_STATIC | code
+}
+
+/// 构造 VRAM 搜索过滤框热区键。
+#[must_use]
+pub const fn devtools_vram_search_box_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_SEARCH_BOX
+}
+
+/// 构造 VRAM 清空搜索按钮热区键。
+#[must_use]
+pub const fn devtools_vram_search_clear_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_SEARCH_CLEAR
+}
+
+/// 构造 VRAM 分类筛选下拉触发按钮热区键。
+#[must_use]
+pub const fn devtools_vram_category_dropdown_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_CAT_DROPDOWN
+}
+
+/// 构造 VRAM 清除分类筛选按钮热区键。
+#[must_use]
+pub const fn devtools_vram_category_clear_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_CAT_CLEAR
+}
+
+/// 构造 VRAM 分类筛选下拉条目热区键。
+#[must_use]
+pub const fn devtools_vram_category_option_key(category: Option<VramCategory>) -> u64 {
+    let code = match category {
+        None => STATIC_VRAM_CAT_OPT_ALL,
+        Some(cat) => STATIC_VRAM_CAT_OPT_BASE + cat as u64,
+    };
+    DEVTOOLS_KEY_BASE | KIND_STATIC | code
+}
+
+/// 构造 VRAM 排序下拉触发按钮热区键。
+#[must_use]
+pub const fn devtools_vram_sort_dropdown_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_SORT_DROPDOWN
+}
+
+/// 构造 VRAM 排序字段列头或下拉条目热区键。
+#[must_use]
+pub const fn devtools_vram_sort_column_key(sort_by: VramSortBy) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | (STATIC_VRAM_SORT_COL_BASE + sort_by.index() as u64)
+}
+
+/// 构造 VRAM 刷新快照按钮热区键。
+#[must_use]
+pub const fn devtools_vram_refresh_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_REFRESH
+}
+
+/// 构造 VRAM Live / Frozen 冻结开关按钮热区键。
+#[must_use]
+pub const fn devtools_vram_freeze_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_FREEZE
+}
+
+/// 构造 VRAM 剪贴板摘要复制按钮热区键。
+#[must_use]
+pub const fn devtools_vram_copy_summary_key(format: VramExportFormat) -> u64 {
+    let code = match format {
+        VramExportFormat::Markdown => STATIC_VRAM_COPY_MD,
+        VramExportFormat::Json => STATIC_VRAM_COPY_JSON,
+    };
+    DEVTOOLS_KEY_BASE | KIND_STATIC | code
+}
+
+/// 构造 VRAM 树/列表可见行热区键（携带可见行下标）。
+#[must_use]
+pub const fn devtools_vram_row_key(visible_index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_VRAM_ROW | ((visible_index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造 VRAM 树行展开箭头或「Show all」按钮热区键（携带可见行下标）。
+#[must_use]
+pub const fn devtools_vram_row_toggle_key(visible_index: usize) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_VRAM_ROW_TOGGLE | ((visible_index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造 VRAM 预览画布 Fit 按钮热区键。
+#[must_use]
+pub const fn devtools_vram_preview_fit_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_ZOOM_FIT
+}
+
+/// 构造 VRAM 预览画布 1:1 按钮热区键。
+#[must_use]
+pub const fn devtools_vram_preview_one_to_one_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_ZOOM_1_1
+}
+
+/// 构造 VRAM 预览通道切换按钮热区键。
+#[must_use]
+pub const fn devtools_vram_channel_key(channel: VramChannelFilter) -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | (STATIC_VRAM_CH_BASE + channel.index() as u64)
+}
+
+/// 构造 VRAM 窄屏通道下拉触发按钮热区键。
+#[must_use]
+pub const fn devtools_vram_channel_dropdown_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_CH_DROPDOWN
+}
+
+/// 构造 VRAM 预览棋盘格开关按钮热区键。
+#[must_use]
+pub const fn devtools_vram_checkerboard_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_CHECKERBOARD
+}
+
+/// 构造 VRAM 预览图集子项框线叠加开关按钮热区键。
+#[must_use]
+pub const fn devtools_vram_overlay_bounds_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_OVERLAY_BOUNDS
+}
+
+/// 构造 VRAM 预览导出 PNG 按钮热区键。
+#[must_use]
+pub const fn devtools_vram_export_png_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_EXPORT_PNG
+}
+
+/// 构造 VRAM 预览 2D 画布热区键。
+#[must_use]
+pub const fn devtools_vram_preview_canvas_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_PREVIEW_CANVAS
+}
+
+/// 构造 VRAM 预览图集子项叠加框热区键。
+#[must_use]
+pub const fn devtools_vram_subitem_overlay_key(sub_item_index: u32) -> u64 {
+    DEVTOOLS_KEY_BASE
+        | KIND_VRAM_SUBITEM_OVERLAY
+        | ((sub_item_index as u64) & DEVTOOLS_KEY_PAYLOAD_MASK)
+}
+
+/// 构造 VRAM Viewport3D 跳转预览 Resolve 目标按钮热区键。
+#[must_use]
+pub const fn devtools_vram_preview_resolve_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_PREVIEW_RESOLVE
+}
+
+/// 构造 VRAM 属性卡一键复制摘要按钮热区键。
+#[must_use]
+pub const fn devtools_vram_props_copy_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_PROPS_COPY
+}
+
+/// 构造 VRAM 树/列表主区滚动容器静态子键。
+#[must_use]
+pub const fn devtools_vram_list_scroll_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_LIST_SCROLL
+}
+
+/// 构造 VRAM 底部属性卡滚动容器静态子键。
+#[must_use]
+pub const fn devtools_vram_props_scroll_key() -> u64 {
+    DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_VRAM_PROPS_SCROLL
+}
+
 /// 将 [`DevToolsHitTarget`] 编码为确定性 `u64` 热区键。
 #[must_use]
 pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
@@ -1612,6 +2249,33 @@ pub const fn encode_devtools_key(target: DevToolsHitTarget) -> u64 {
         DevToolsHitTarget::ConsoleLevelChip(level) => devtools_console_level_chip_key(level),
         DevToolsHitTarget::ConsoleSourceChip(filter) => devtools_console_source_chip_key(filter),
         DevToolsHitTarget::ConsoleRow(idx) => devtools_console_row_key(idx),
+        DevToolsHitTarget::PerfOpenVramInspectorButton => devtools_perf_open_vram_inspector_key(),
+        DevToolsHitTarget::VramStackedBarSegment(cat) => devtools_vram_stacked_segment_key(cat),
+        DevToolsHitTarget::VramDeltaInfoIcon => devtools_vram_delta_info_key(),
+        DevToolsHitTarget::VramViewModeButton(mode) => devtools_vram_view_mode_key(mode),
+        DevToolsHitTarget::VramSearchBox => devtools_vram_search_box_key(),
+        DevToolsHitTarget::VramSearchClearButton => devtools_vram_search_clear_key(),
+        DevToolsHitTarget::VramCategoryDropdownButton => devtools_vram_category_dropdown_key(),
+        DevToolsHitTarget::VramCategoryClearButton => devtools_vram_category_clear_key(),
+        DevToolsHitTarget::VramCategoryOption(cat) => devtools_vram_category_option_key(cat),
+        DevToolsHitTarget::VramSortDropdownButton => devtools_vram_sort_dropdown_key(),
+        DevToolsHitTarget::VramSortColumnHeader(by) => devtools_vram_sort_column_key(by),
+        DevToolsHitTarget::VramRefreshButton => devtools_vram_refresh_key(),
+        DevToolsHitTarget::VramFreezeButton => devtools_vram_freeze_key(),
+        DevToolsHitTarget::VramCopySummaryButton(fmt) => devtools_vram_copy_summary_key(fmt),
+        DevToolsHitTarget::VramRow(idx) => devtools_vram_row_key(idx),
+        DevToolsHitTarget::VramRowToggle(idx) => devtools_vram_row_toggle_key(idx),
+        DevToolsHitTarget::VramPreviewFitButton => devtools_vram_preview_fit_key(),
+        DevToolsHitTarget::VramPreviewOneToOneButton => devtools_vram_preview_one_to_one_key(),
+        DevToolsHitTarget::VramChannelButton(ch) => devtools_vram_channel_key(ch),
+        DevToolsHitTarget::VramChannelDropdownButton => devtools_vram_channel_dropdown_key(),
+        DevToolsHitTarget::VramCheckerboardToggle => devtools_vram_checkerboard_key(),
+        DevToolsHitTarget::VramOverlayBoundsToggle => devtools_vram_overlay_bounds_key(),
+        DevToolsHitTarget::VramExportPngButton => devtools_vram_export_png_key(),
+        DevToolsHitTarget::VramPreviewCanvas => devtools_vram_preview_canvas_key(),
+        DevToolsHitTarget::VramSubItemOverlay(idx) => devtools_vram_subitem_overlay_key(idx),
+        DevToolsHitTarget::VramPreviewResolveButton => devtools_vram_preview_resolve_key(),
+        DevToolsHitTarget::VramPropsCopySummaryButton => devtools_vram_props_copy_key(),
     }
 }
 
@@ -1751,6 +2415,64 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             STATIC_PERF_RECORD_TOGGLE => Some(DevToolsHitTarget::PerfRecordButton),
             STATIC_PERF_CAPTURE_FRAME => Some(DevToolsHitTarget::PerfCaptureFrameButton),
             STATIC_PERF_REFRESH_TLSF => Some(DevToolsHitTarget::PerfRefreshTlsfButton),
+            STATIC_PANEL_VRAM => Some(DevToolsHitTarget::PanelTab(DevToolsPanel::Vram)),
+            STATIC_PERF_OPEN_VRAM_INSPECTOR => Some(DevToolsHitTarget::PerfOpenVramInspectorButton),
+            STATIC_VRAM_VIEW_TREE => {
+                Some(DevToolsHitTarget::VramViewModeButton(VramViewMode::Tree))
+            }
+            STATIC_VRAM_VIEW_LIST => {
+                Some(DevToolsHitTarget::VramViewModeButton(VramViewMode::List))
+            }
+            STATIC_VRAM_SEARCH_BOX => Some(DevToolsHitTarget::VramSearchBox),
+            STATIC_VRAM_SEARCH_CLEAR => Some(DevToolsHitTarget::VramSearchClearButton),
+            STATIC_VRAM_CAT_DROPDOWN => Some(DevToolsHitTarget::VramCategoryDropdownButton),
+            STATIC_VRAM_CAT_CLEAR => Some(DevToolsHitTarget::VramCategoryClearButton),
+            STATIC_VRAM_CAT_OPT_ALL => Some(DevToolsHitTarget::VramCategoryOption(None)),
+            STATIC_VRAM_SORT_DROPDOWN => Some(DevToolsHitTarget::VramSortDropdownButton),
+            STATIC_VRAM_REFRESH => Some(DevToolsHitTarget::VramRefreshButton),
+            STATIC_VRAM_FREEZE => Some(DevToolsHitTarget::VramFreezeButton),
+            STATIC_VRAM_COPY_MD => Some(DevToolsHitTarget::VramCopySummaryButton(
+                VramExportFormat::Markdown,
+            )),
+            STATIC_VRAM_COPY_JSON => Some(DevToolsHitTarget::VramCopySummaryButton(
+                VramExportFormat::Json,
+            )),
+            STATIC_VRAM_PREVIEW_CANVAS => Some(DevToolsHitTarget::VramPreviewCanvas),
+            STATIC_VRAM_ZOOM_FIT => Some(DevToolsHitTarget::VramPreviewFitButton),
+            STATIC_VRAM_ZOOM_1_1 => Some(DevToolsHitTarget::VramPreviewOneToOneButton),
+            STATIC_VRAM_CH_DROPDOWN => Some(DevToolsHitTarget::VramChannelDropdownButton),
+            STATIC_VRAM_CHECKERBOARD => Some(DevToolsHitTarget::VramCheckerboardToggle),
+            STATIC_VRAM_OVERLAY_BOUNDS => Some(DevToolsHitTarget::VramOverlayBoundsToggle),
+            STATIC_VRAM_EXPORT_PNG => Some(DevToolsHitTarget::VramExportPngButton),
+            STATIC_VRAM_PROPS_COPY => Some(DevToolsHitTarget::VramPropsCopySummaryButton),
+            STATIC_VRAM_PREVIEW_RESOLVE => Some(DevToolsHitTarget::VramPreviewResolveButton),
+            STATIC_VRAM_DELTA_INFO => Some(DevToolsHitTarget::VramDeltaInfoIcon),
+            p if p >= STATIC_VRAM_STACKED_SEG_BASE && p < STATIC_VRAM_STACKED_SEG_BASE + 12 => {
+                let idx = (p - STATIC_VRAM_STACKED_SEG_BASE) as usize;
+                Some(DevToolsHitTarget::VramStackedBarSegment(
+                    VramCategory::ALL[idx],
+                ))
+            }
+            p if p >= STATIC_VRAM_CAT_OPT_BASE && p < STATIC_VRAM_CAT_OPT_BASE + 12 => {
+                let idx = (p - STATIC_VRAM_CAT_OPT_BASE) as usize;
+                Some(DevToolsHitTarget::VramCategoryOption(Some(
+                    VramCategory::ALL[idx],
+                )))
+            }
+            p if p >= STATIC_VRAM_SORT_COL_BASE && p < STATIC_VRAM_SORT_COL_BASE + 4 => {
+                let idx = (p - STATIC_VRAM_SORT_COL_BASE) as usize;
+                match VramSortBy::from_index(idx) {
+                    Some(v) => Some(DevToolsHitTarget::VramSortColumnHeader(v)),
+                    None => None,
+                }
+            }
+            p if p >= STATIC_VRAM_CH_BASE && p < STATIC_VRAM_CH_BASE + 7 => {
+                let idx = (p - STATIC_VRAM_CH_BASE) as usize;
+                match VramChannelFilter::from_index(idx) {
+                    Some(v) => Some(DevToolsHitTarget::VramChannelButton(v)),
+                    None => None,
+                }
+            }
             _ => None,
         },
         KIND_TREE_ROW => Some(DevToolsHitTarget::TreeRow(payload as usize)),
@@ -1768,6 +2490,9 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             payload as u32,
         )),
         KIND_CONSOLE_ROW => Some(DevToolsHitTarget::ConsoleRow(payload as usize)),
+        KIND_VRAM_ROW => Some(DevToolsHitTarget::VramRow(payload as usize)),
+        KIND_VRAM_ROW_TOGGLE => Some(DevToolsHitTarget::VramRowToggle(payload as usize)),
+        KIND_VRAM_SUBITEM_OVERLAY => Some(DevToolsHitTarget::VramSubItemOverlay(payload as u32)),
         _ => None,
     }
 }
@@ -2023,6 +2748,10 @@ pub struct DevToolsSnapshot {
     pub console_entries: Vec<Arc<DevToolsConsoleEntry>>,
     /// 轻量 O(1) 控制台统计摘要（全面板常驻填充，用于 Console Tab 未读错误/警告徽标）。
     pub console_stats: DevToolsConsoleStats,
+    /// 最近一次采样的 L1 显存资源只读盘点快照。
+    pub vram_inventory: Option<GpuVramInventorySnapshot>,
+    /// 按需采集的 L2 图集装箱子项明细映射（`resource_id -> Arc<[VramSubItem]>`）。
+    pub vram_sub_items: FxHashMap<u64, Arc<[VramSubItem]>>,
 }
 
 /// DevTools 交互动作枚举（由面板点击、快捷键或拖拽事件翻译而来）。
@@ -2140,6 +2869,90 @@ pub enum DevToolsAction {
     CopyConsoleSelection,
     /// 复制当前全部过滤后的控制台日志行。
     CopyConsoleAll,
+    /// 从 Performance 等入口跳转至 `VRAM` 面板（可选自动聚焦分类）。
+    OpenVramInspector {
+        /// 若为 `Some(cat)`，自动按该分类筛选并展开其树节点。
+        focus_category: Option<VramCategory>,
+    },
+    /// 点击顶部 12 类堆叠条切换分类筛选。
+    VramToggleCategoryFilter(VramCategory),
+    /// 显式设置分类筛选（`None` 表示全部 12 类）。
+    VramSetCategoryFilter(Option<VramCategory>),
+    /// 切换树视图与列表视图。
+    VramSetViewMode(VramViewMode),
+    /// 设置 VRAM 搜索框聚焦状态。
+    VramFocusSearch(bool),
+    /// 更新 VRAM 搜索过滤词。
+    VramSetSearchQuery(String),
+    /// 清空 VRAM 搜索过滤词。
+    VramClearSearch,
+    /// 展开或收起分类筛选下拉菜单。
+    VramToggleCategoryDropdown,
+    /// 展开或收起排序下拉菜单。
+    VramToggleSortDropdown,
+    /// 展开或收起窄屏通道下拉菜单。
+    VramToggleChannelDropdown,
+    /// 显式设置排序字段与方向。
+    VramSetSort {
+        /// 排序字段。
+        by: VramSortBy,
+        /// 排序方向。
+        order: VramSortOrder,
+    },
+    /// 点击列表表头列切换排序字段或反转方向。
+    VramClickSortColumn(VramSortBy),
+    /// 触发宿主单次刷新 `GpuVramInventorySnapshot`。
+    VramRefreshSnapshot,
+    /// 切换 `Live / Frozen` 快照冻结模式。
+    VramToggleFreeze,
+    /// 复制当前筛选/排序后的显存账本摘要（Markdown / JSON）。
+    VramCopySummary(VramExportFormat),
+    /// 展开或折叠树视图分类节点。
+    VramToggleCategoryExpand(VramCategory),
+    /// 展开或折叠树视图图集页节点。
+    VramTogglePageExpand(u64),
+    /// 放开指定图集页的 `512` 子项显示软上限。
+    VramUncapPageSubItems(u64),
+    /// 选中 12 类聚合节点。
+    VramSelectCategory(VramCategory),
+    /// 选中单个显存资源或图集页。
+    VramSelectResource(u64),
+    /// 选中图集页内指定装箱子项（支持预览区与左侧树双向联动）。
+    VramSelectSubItem {
+        /// 所属图集页资源 ID。
+        resource_id: u64,
+        /// 子项索引。
+        sub_item_index: u32,
+        /// 是否需要自动将左侧树/列表滚动至目标行可见位置。
+        scroll_into_view: bool,
+    },
+    /// 更新堆叠条悬停分类。
+    VramHoverCategory(Option<VramCategory>),
+    /// 更新预览画布悬停子项下标。
+    VramHoverSubItem(Option<u32>),
+    /// 以指针相对画布中心坐标为基准缩放预览画布。
+    VramPreviewZoomAt {
+        /// 相对当前缩放倍率的乘数因子。
+        factor: f32,
+        /// 指针相对预览画布中心点的偏移。
+        cursor_rel: Vec2,
+    },
+    /// 平移预览画布。
+    VramPreviewPanDelta(Vec2),
+    /// 重置预览画布至 Fit 适配模式。
+    VramPreviewResetFit,
+    /// 将预览画布缩放设为 1:1（100%）。
+    VramPreviewSetOneToOne,
+    /// 切换纹理预览 7 态通道模式。
+    VramSetChannelFilter(VramChannelFilter),
+    /// 切换预览棋盘格透明底纹。
+    VramToggleCheckerboard,
+    /// 切换图集子项框线叠加。
+    VramToggleOverlayBounds,
+    /// 请求宿主异步导出指定资源为 PNG。
+    VramExportPng(u64),
+    /// 一键复制当前选中资源/子项属性卡摘要。
+    VramCopySelectedPropsSummary,
 }
 
 /// DevTools 可选中文本跨度所属面板分区。
@@ -2163,6 +2976,8 @@ pub enum DevToolsSpanSection {
     EventsAndHealth,
     /// Performance 面板：性能剖析指标与明细行。
     Perf,
+    /// VRAM 页签：底部紧凑属性卡键值行。
+    VramProperties,
 }
 
 /// 当帧注册的单段可选中文本跨度（用于拖选、双击全选、选区高亮与右键复制）。
@@ -2550,6 +3365,8 @@ pub struct DevToolsState {
     initialized_roots: FxHashSet<u64>,
     /// 记录是否执行过任意手动展开/折叠操作。
     has_toggled_any: bool,
+    /// 显存检查器（`DevToolsPanel::Vram`）独立交互状态。
+    pub vram: VramInspectorState,
 }
 
 impl Default for DevToolsState {
@@ -2631,6 +3448,7 @@ impl DevToolsState {
             context_menu: DevToolsContextMenuState::default(),
             initialized_roots: FxHashSet::default(),
             has_toggled_any: false,
+            vram: VramInspectorState::new(),
         }
     }
 
@@ -2933,6 +3751,38 @@ impl DevToolsState {
         line.push(' ');
         line.push_str(&entry.plain_text);
         line
+
+    /// 构造 VRAM 树/列表主区滚动容器描述符（显式声明 [`ScrollPersistence::Ephemeral`]，ADR-0062）。
+    #[must_use]
+    pub fn vram_list_scrollable_area(
+        &self,
+        id: u64,
+        viewport: Rect,
+        content_height: f32,
+    ) -> ScrollableArea {
+        ScrollableArea::vertical(
+            id,
+            viewport,
+            content_height,
+            self.vram.list_scroll_persistence.clone(),
+        )
+    }
+
+    /// 构造 VRAM 底部属性卡滚动容器描述符（显式声明 [`ScrollPersistence::Ephemeral`]，ADR-0062）。
+    #[must_use]
+    pub fn vram_props_scrollable_area(
+        &self,
+        id: u64,
+        viewport: Rect,
+        content_height: f32,
+    ) -> ScrollableArea {
+        ScrollableArea::vertical(
+            id,
+            viewport,
+            content_height,
+            self.vram.props_scroll_persistence.clone(),
+        )
+
     }
 
     /// 首次见到根节点时自动将其加入 `expanded_keys`，确保初始打开即展示顶层子树，
@@ -3561,6 +4411,200 @@ impl DevToolsState {
                 self.panel_has_focus = true;
             }
             DevToolsAction::CopyConsoleSelection | DevToolsAction::CopyConsoleAll => {}
+            DevToolsAction::OpenVramInspector { focus_category } => {
+                self.active_panel = DevToolsPanel::Vram;
+                self.pick_mode = false;
+                self.dock_menu_open = false;
+                self.target_menu_open = false;
+                self.search_focused = false;
+                self.style_filter_focused = false;
+                self.clear_text_selection();
+                if let Some(cat) = focus_category {
+                    self.vram.category_filter = Some(cat);
+                    self.vram.expanded_categories.insert(cat);
+                    self.vram.initialized_categories.insert(cat);
+                }
+            }
+            DevToolsAction::VramToggleCategoryFilter(cat) => {
+                if self.vram.category_filter == Some(cat) {
+                    self.vram.category_filter = None;
+                } else {
+                    self.vram.category_filter = Some(cat);
+                    self.vram.expanded_categories.insert(cat);
+                    self.vram.initialized_categories.insert(cat);
+                }
+                self.vram.category_dropdown_open = false;
+                self.vram.list_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::VramSetCategoryFilter(cat) => {
+                self.vram.category_filter = cat;
+                if let Some(c) = cat {
+                    self.vram.expanded_categories.insert(c);
+                    self.vram.initialized_categories.insert(c);
+                }
+                self.vram.category_dropdown_open = false;
+                self.vram.list_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::VramSetViewMode(mode) => {
+                self.vram.view_mode = mode;
+                self.vram.category_dropdown_open = false;
+                self.vram.sort_dropdown_open = false;
+                self.vram.channel_dropdown_open = false;
+                self.vram.list_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::VramFocusSearch(focused) => {
+                self.vram.search_focused = focused;
+                if focused {
+                    self.search_focused = false;
+                    self.style_filter_focused = false;
+                    self.vram.category_dropdown_open = false;
+                    self.vram.sort_dropdown_open = false;
+                    self.vram.channel_dropdown_open = false;
+                }
+            }
+            DevToolsAction::VramSetSearchQuery(query) => {
+                self.vram.search_query = query;
+                self.vram.list_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::VramClearSearch => {
+                self.vram.search_query.clear();
+                self.vram.list_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::VramToggleCategoryDropdown => {
+                self.vram.category_dropdown_open = !self.vram.category_dropdown_open;
+                if self.vram.category_dropdown_open {
+                    self.vram.sort_dropdown_open = false;
+                    self.vram.channel_dropdown_open = false;
+                }
+            }
+            DevToolsAction::VramToggleSortDropdown => {
+                self.vram.sort_dropdown_open = !self.vram.sort_dropdown_open;
+                if self.vram.sort_dropdown_open {
+                    self.vram.category_dropdown_open = false;
+                    self.vram.channel_dropdown_open = false;
+                }
+            }
+            DevToolsAction::VramToggleChannelDropdown => {
+                self.vram.channel_dropdown_open = !self.vram.channel_dropdown_open;
+                if self.vram.channel_dropdown_open {
+                    self.vram.category_dropdown_open = false;
+                    self.vram.sort_dropdown_open = false;
+                }
+            }
+            DevToolsAction::VramSetSort { by, order } => {
+                self.vram.sort_by = by;
+                self.vram.sort_order = order;
+                self.vram.sort_dropdown_open = false;
+            }
+            DevToolsAction::VramClickSortColumn(by) => {
+                if self.vram.sort_by == by {
+                    self.vram.sort_order = self.vram.sort_order.toggled();
+                } else {
+                    self.vram.sort_by = by;
+                    self.vram.sort_order = match by {
+                        VramSortBy::Bytes => VramSortOrder::Desc,
+                        VramSortBy::Name | VramSortBy::Format | VramSortBy::Category => {
+                            VramSortOrder::Asc
+                        }
+                    };
+                }
+                self.vram.sort_dropdown_open = false;
+            }
+            DevToolsAction::VramRefreshSnapshot => {}
+            DevToolsAction::VramToggleFreeze => {
+                self.vram.frozen = !self.vram.frozen;
+            }
+            DevToolsAction::VramCopySummary(_) => {}
+            DevToolsAction::VramToggleCategoryExpand(cat) => {
+                self.vram.initialized_categories.insert(cat);
+                if !self.vram.expanded_categories.remove(&cat) {
+                    self.vram.expanded_categories.insert(cat);
+                }
+            }
+            DevToolsAction::VramTogglePageExpand(resource_id) => {
+                if !self.vram.expanded_pages.remove(&resource_id) {
+                    self.vram.expanded_pages.insert(resource_id);
+                }
+            }
+            DevToolsAction::VramUncapPageSubItems(resource_id) => {
+                self.vram.uncapped_pages.insert(resource_id);
+            }
+            DevToolsAction::VramSelectCategory(cat) => {
+                self.vram.selection = Some(VramSelection::Category(cat));
+                self.vram.hovered_sub_item = None;
+                self.vram.props_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::VramSelectResource(resource_id) => {
+                self.vram.selection = Some(VramSelection::Resource(resource_id));
+                self.vram.hovered_sub_item = None;
+                self.vram.fit_mode = true;
+                self.vram.pan = Vec2::ZERO;
+                self.vram.props_scroll.set_offset_unclamped(Vec2::ZERO);
+            }
+            DevToolsAction::VramSelectSubItem {
+                resource_id,
+                sub_item_index,
+                scroll_into_view,
+            } => {
+                self.vram.selection = Some(VramSelection::SubItem {
+                    resource_id,
+                    sub_item_index,
+                });
+                self.vram.expanded_pages.insert(resource_id);
+                self.vram.overlay_bounds = true;
+                self.vram.props_scroll.set_offset_unclamped(Vec2::ZERO);
+                if scroll_into_view {
+                    if sub_item_index as usize >= VRAM_PAGE_SOFT_CAP {
+                        self.vram.uncapped_pages.insert(resource_id);
+                    }
+                    self.vram.pending_scroll_to_selection = true;
+                }
+            }
+            DevToolsAction::VramHoverCategory(cat) => {
+                self.vram.hovered_category = cat;
+            }
+            DevToolsAction::VramHoverSubItem(idx) => {
+                self.vram.hovered_sub_item = idx;
+            }
+            DevToolsAction::VramPreviewZoomAt { factor, cursor_rel } => {
+                if factor.is_finite() && factor > 0.0 {
+                    let old_zoom = self.vram.zoom.clamp(0.1, 32.0);
+                    let new_zoom = (old_zoom * factor).clamp(0.1, 32.0);
+                    let ratio = new_zoom / old_zoom;
+                    if cursor_rel.x.is_finite() && cursor_rel.y.is_finite() {
+                        self.vram.pan = cursor_rel - (cursor_rel - self.vram.pan) * ratio;
+                    }
+                    self.vram.zoom = new_zoom;
+                    self.vram.fit_mode = false;
+                }
+            }
+            DevToolsAction::VramPreviewPanDelta(delta) => {
+                if delta.x.is_finite() && delta.y.is_finite() {
+                    self.vram.pan += delta;
+                    self.vram.fit_mode = false;
+                }
+            }
+            DevToolsAction::VramPreviewResetFit => {
+                self.vram.fit_mode = true;
+                self.vram.pan = Vec2::ZERO;
+            }
+            DevToolsAction::VramPreviewSetOneToOne => {
+                self.vram.fit_mode = false;
+                self.vram.zoom = 1.0;
+                self.vram.pan = Vec2::ZERO;
+            }
+            DevToolsAction::VramSetChannelFilter(channel) => {
+                self.vram.channel = channel;
+                self.vram.channel_dropdown_open = false;
+            }
+            DevToolsAction::VramToggleCheckerboard => {
+                self.vram.checkerboard = !self.vram.checkerboard;
+            }
+            DevToolsAction::VramToggleOverlayBounds => {
+                self.vram.overlay_bounds = !self.vram.overlay_bounds;
+            }
+            DevToolsAction::VramExportPng(_) => {}
+            DevToolsAction::VramCopySelectedPropsSummary => {}
         }
     }
 
@@ -3585,6 +4629,21 @@ impl DevToolsState {
             } else {
                 *ttl -= 1;
             }
+        }
+        match &mut self.vram.export_state {
+            VramExportState::Completed {
+                frames_remaining, ..
+            }
+            | VramExportState::Failed {
+                frames_remaining, ..
+            } => {
+                if *frames_remaining <= 1 {
+                    self.vram.export_state = VramExportState::Idle;
+                } else {
+                    *frames_remaining -= 1;
+                }
+            }
+            VramExportState::Idle | VramExportState::InProgress { .. } => {}
         }
     }
 
