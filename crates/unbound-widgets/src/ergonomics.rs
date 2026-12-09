@@ -3618,7 +3618,9 @@ impl UiWidget for TerminalViewDesc {
         let page_rows = (viewport_h / f64::from(line_h)).floor().max(1.0) as usize;
 
         match event {
-            WidgetInputEvent::PointerDown { pos, click_count } => {
+            WidgetInputEvent::PointerDown {
+                pos, click_count, ..
+            } => {
                 if row_count == 0 {
                     state.selection = None;
                     state.dragging_selection = false;
@@ -5451,7 +5453,7 @@ impl UiWidget for crate::code_block::CodeBlockDesc {
                 ) {
                     colored_glyphs.push(crate::rich_text_line::ColoredGlyphQuad {
                         quad,
-                        color: unbound_text::SpanColor::Token(Token::TEXT_SECONDARY),
+                        color: unbound_text::SpanColor::Token(unbound_theme::Token::TEXT_SECONDARY),
                         opacity: 1.0,
                     });
                 }
@@ -5466,7 +5468,7 @@ impl UiWidget for crate::code_block::CodeBlockDesc {
             let text_spans = unbound_text::syntax::spans_to_text_spans(&syntax_spans, &base_style);
             let rich_desc = crate::rich_text_line::RichTextLineDesc::new(code_r, line, text_spans)
                 .with_base_style(base_style.clone())
-                .with_default_color(Token::CODE_TEXT)
+                .with_default_color(unbound_theme::Token::CODE_TEXT)
                 .with_monospace(true)
                 .with_align(AlignX::Left, AlignY::Middle);
             let (line_glyphs, line_decs) = text_ctx.shape_rich_line(&rich_desc);
@@ -5485,7 +5487,7 @@ impl UiWidget for crate::code_block::CodeBlockDesc {
             ) {
                 colored_glyphs.push(crate::rich_text_line::ColoredGlyphQuad {
                     quad,
-                    color: unbound_text::SpanColor::Token(Token::TEXT_SECONDARY),
+                    color: unbound_text::SpanColor::Token(unbound_theme::Token::TEXT_SECONDARY),
                     opacity: 1.0,
                 });
             }

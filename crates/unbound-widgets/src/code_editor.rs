@@ -1752,20 +1752,6 @@ fn render_code_editor_chrome<'a>(
         desc.z + 3,
         state.focused,
     ));
-}
-
-/// 发射固定形状的代码编辑器（背景 + 行号槽 + 当前行 + 选区 + 括号 + 光标 + 焦点环 = 7 个固定图元）。
-#[must_use]
-pub fn emit_code_editor(
-    node: u64,
-    desc: &CodeEditorDesc,
-    state: ControlState,
-    label_glyphs: &[GlyphQuad],
-) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(7 + label_glyphs.len());
-    let mut payloads = Vec::with_capacity(label_glyphs.len());
-
-    push_code_editor_chrome(desc, state, &mut primitives);
 
     // 以下为可选扩展图元（无跨行选区、无查找命中、无 IME 预编辑时不发射，保证 7 槽位契约）。
 
