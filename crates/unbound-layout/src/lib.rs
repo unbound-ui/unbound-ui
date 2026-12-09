@@ -407,6 +407,17 @@ struct NodeSyncCache {
     children: Vec<taffy::NodeId>,
 }
 
+/// 创建禁用逻辑像素取整的 `TaffyTree`。
+///
+/// GPU 着色器（`uber.vert`）已在物理像素空间对轴对齐图元执行确定性 `floor(... + 0.5)` 对齐；
+/// 在布局层统一关闭 Taffy 逻辑取整，可避免全量求解（基于世界树累积浮点原点）与增量边界求解
+/// （独立子树以 `(0.0, 0.0)` 为原点）在取整策略上分裂，彻底消除 ±1px 布局抖动。
+fn new_taffy_tree() -> TaffyTree<NodeId> {
+    let mut tree = TaffyTree::new();
+    tree.disable_rounding();
+    tree
+}
+
 /// 基于 UI 世界树（UiWorld）的持久化布局引擎。
 pub struct LayoutEngine {
     taffy: TaffyTree<NodeId>,
@@ -435,7 +446,7 @@ impl LayoutEngine {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            taffy: TaffyTree::new(),
+            taffy: new_taffy_tree(),
             map: FxHashMap::default(),
             cache: FxHashMap::default(),
             rects: FxHashMap::default(),
@@ -445,7 +456,7 @@ impl LayoutEngine {
 
     /// 丢弃所有缓存节点（用于世界重建或视口重置）。
     pub fn clear(&mut self) {
-        self.taffy = TaffyTree::new();
+        self.taffy = new_taffy_tree();
         self.map.clear();
         self.cache.clear();
         self.rects.clear();
@@ -465,7 +476,7 @@ impl LayoutEngine {
     fn rebuild_tree(&mut self, world: &UiWorld, root: NodeId) {
         let order = preorder(world, root);
         let live: FxHashSet<NodeId> = order.iter().copied().collect();
-        self.taffy = TaffyTree::new();
+        self.taffy = new_taffy_tree();
         self.map.clear();
         self.cache.clear();
         self.rects.clear();
@@ -1117,7 +1128,7 @@ fn solve_isolated(world: &UiWorld, root: NodeId, viewport: Vec2) -> Vec<(NodeId,
     if order.is_empty() {
         return Vec::new();
     }
-    let mut tree: TaffyTree<NodeId> = TaffyTree::new();
+    let mut tree = new_taffy_tree();
     let mut created: FxHashMap<NodeId, taffy::NodeId> =
         FxHashMap::with_capacity_and_hasher(order.len(), Default::default());
     for id in &order {
@@ -1169,7 +1180,7 @@ where
     if order.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let mut tree: TaffyTree<NodeId> = TaffyTree::new();
+    let mut tree = new_taffy_tree();
     let mut created: FxHashMap<NodeId, taffy::NodeId> =
         FxHashMap::with_capacity_and_hasher(order.len(), Default::default());
     for id in &order {
@@ -1953,5 +1964,226 @@ mod tests {
         );
         assert_eq!(w.node(col0).rect.origin, expected_col0);
         assert_eq!(w.node(col2).rect.origin, expected_col2);
+    }
+
+    /// 带浮点祖先偏移与浮点固定尺寸的 `RELAYOUT_BOUNDARY` 容器在全量求解与增量边界求解间交替时，
+    /// 容器本身与所有未变更子节点的 `world_rect` 必须完全一致（零 ±1px 取整分裂）。
+    #[test]
+    fn fractional_boundary_full_and_incremental_solve_produce_identical_world_rects() {
+        fn assert_rect_close(actual: Rect, expected: Rect, label: &str) {
+            const EPS: f32 = 1e-4;
+            assert!(
+                (actual.origin.x - expected.origin.x).abs() < EPS
+                    && (actual.origin.y - expected.origin.y).abs() < EPS
+                    && (actual.size.x - expected.size.x).abs() < EPS
+                    && (actual.size.y - expected.size.y).abs() < EPS,
+                "{label} world_rect mismatch: actual={actual:?}, expected={expected:?}"
+            );
+        }
+
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(800.0);
+        w.node_mut(root).desc.height = Dim::px(600.0);
+        w.node_mut(root).desc.padding = Edges::trbl(100.3, 50.7, 0.0, 0.0);
+
+        let mut boundary_desc = RawNodeDesc::container()
+            .size(143.4, 81.6)
+            .flags(NodeFlags::CLIP);
+        boundary_desc.justify = Justify::Center as u8;
+        boundary_desc.align_items = Align::Center as u8;
+        let boundary = w.insert(root, boundary_desc, loc());
+        assert!(w.node(boundary).is_relayout_boundary());
+
+        let centered = w.insert(boundary, RawNodeDesc::container().size(51.2, 23.4), loc());
+        let mut progress_desc = RawNodeDesc::container().size(24.5, 4.0).absolute();
+        progress_desc.inset = Edges::trbl(0.0, 77.6, 0.0, 0.0);
+        let progress = w.insert(boundary, progress_desc, loc());
+
+        let viewport = Vec2::new(800.0, 600.0);
+        let mut engine = LayoutEngine::new();
+        engine.solve_with_measurer(&mut w, root, viewport, |_, _, _| Vec2::ZERO);
+        w.clear_dirty();
+
+        let full_boundary = engine
+            .world_rect(&w, boundary)
+            .expect("boundary world_rect");
+        let full_centered = engine
+            .world_rect(&w, centered)
+            .expect("centered world_rect");
+
+        // 修改同容器内的绝对定位进度条节点，并执行带测量回调的增量边界求解。
+        w.node_mut(progress).desc.width = Dim::px(88.7);
+        w.mark_layout_dirty(progress);
+        let boundaries = w.dirty_boundaries();
+        assert_eq!(boundaries, vec![boundary]);
+        engine.solve_boundaries_with_measurer(&mut w, &boundaries, viewport, |_, _, _| Vec2::ZERO);
+
+        assert_rect_close(
+            engine
+                .world_rect(&w, boundary)
+                .expect("boundary after measurer incremental"),
+            full_boundary,
+            "boundary (solve_boundaries_with_measurer)",
+        );
+        assert_rect_close(
+            engine
+                .world_rect(&w, centered)
+                .expect("centered after measurer incremental"),
+            full_centered,
+            "centered (solve_boundaries_with_measurer)",
+        );
+
+        // 再次修改进度条宽度并执行无测量回调的增量边界求解。
+        w.clear_dirty();
+        w.node_mut(progress).desc.width = Dim::px(112.9);
+        w.mark_layout_dirty(progress);
+        let boundaries = w.dirty_boundaries();
+        assert_eq!(boundaries, vec![boundary]);
+        engine.solve_boundaries(&mut w, &boundaries, viewport);
+
+        assert_rect_close(
+            engine
+                .world_rect(&w, boundary)
+                .expect("boundary after incremental"),
+            full_boundary,
+            "boundary (solve_boundaries)",
+        );
+        assert_rect_close(
+            engine
+                .world_rect(&w, centered)
+                .expect("centered after incremental"),
+            full_centered,
+            "centered (solve_boundaries)",
+        );
+
+        // 增量后再切回全量求解，容器、居中节点与进度条均不得发生 ±1px 跳变。
+        let inc_progress = engine
+            .world_rect(&w, progress)
+            .expect("progress after incremental");
+        engine.solve_with_measurer(&mut w, root, viewport, |_, _, _| Vec2::ZERO);
+        assert_rect_close(
+            engine
+                .world_rect(&w, boundary)
+                .expect("boundary after second full"),
+            full_boundary,
+            "boundary (second full solve)",
+        );
+        assert_rect_close(
+            engine
+                .world_rect(&w, centered)
+                .expect("centered after second full"),
+            full_centered,
+            "centered (second full solve)",
+        );
+        assert_rect_close(
+            engine
+                .world_rect(&w, progress)
+                .expect("progress after second full"),
+            inc_progress,
+            "progress (second full solve)",
+        );
+    }
+
+    /// 多边界并行/批量增量求解在浮点偏移与浮点尺寸下同样必须与全量求解产出完全一致的 `world_rect`。
+    #[test]
+    fn fractional_multi_boundary_incremental_solve_matches_full_solve() {
+        fn assert_rect_close(actual: Rect, expected: Rect, label: &str) {
+            const EPS: f32 = 1e-4;
+            assert!(
+                (actual.origin.x - expected.origin.x).abs() < EPS
+                    && (actual.origin.y - expected.origin.y).abs() < EPS
+                    && (actual.size.x - expected.size.x).abs() < EPS
+                    && (actual.size.y - expected.size.y).abs() < EPS,
+                "{label} world_rect mismatch: actual={actual:?}, expected={expected:?}"
+            );
+        }
+
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(800.0);
+        w.node_mut(root).desc.height = Dim::px(600.0);
+        w.node_mut(root).desc.direction = FlexDirection::Row as u8;
+        w.node_mut(root).desc.padding = Edges::trbl(100.3, 50.7, 0.0, 0.0);
+        w.node_mut(root).desc.gap_column = 11.4;
+
+        let make_card = |w: &mut UiWorld| -> (NodeId, NodeId, NodeId) {
+            let mut card_desc = RawNodeDesc::container()
+                .size(143.4, 81.6)
+                .flags(NodeFlags::CLIP);
+            card_desc.justify = Justify::Center as u8;
+            card_desc.align_items = Align::Center as u8;
+            let card = w.insert(root, card_desc, loc());
+            assert!(w.node(card).is_relayout_boundary());
+            let centered = w.insert(card, RawNodeDesc::container().size(51.2, 23.4), loc());
+            let mut bar_desc = RawNodeDesc::container().size(18.5, 4.0).absolute();
+            bar_desc.inset = Edges::trbl(0.0, 77.6, 0.0, 0.0);
+            let bar = w.insert(card, bar_desc, loc());
+            (card, centered, bar)
+        };
+
+        let (card_a, centered_a, bar_a) = make_card(&mut w);
+        let (card_b, centered_b, bar_b) = make_card(&mut w);
+
+        let viewport = Vec2::new(800.0, 600.0);
+        let mut engine = LayoutEngine::new();
+        engine.solve_with_measurer(&mut w, root, viewport, |_, _, _| Vec2::ZERO);
+        w.clear_dirty();
+
+        let full_a = engine.world_rect(&w, card_a).expect("card_a");
+        let full_ca = engine.world_rect(&w, centered_a).expect("centered_a");
+        let full_b = engine.world_rect(&w, card_b).expect("card_b");
+        let full_cb = engine.world_rect(&w, centered_b).expect("centered_b");
+
+        w.node_mut(bar_a).desc.width = Dim::px(63.2);
+        w.node_mut(bar_b).desc.width = Dim::px(97.8);
+        w.mark_layout_dirty(bar_a);
+        w.mark_layout_dirty(bar_b);
+        let boundaries = w.dirty_boundaries();
+        assert_eq!(boundaries.len(), 2);
+
+        engine.solve_boundaries_with_measurer(&mut w, &boundaries, viewport, |_, _, _| Vec2::ZERO);
+        assert_rect_close(
+            engine.world_rect(&w, card_a).expect("card_a"),
+            full_a,
+            "card_a measurer",
+        );
+        assert_rect_close(
+            engine.world_rect(&w, centered_a).expect("centered_a"),
+            full_ca,
+            "centered_a measurer",
+        );
+        assert_rect_close(
+            engine.world_rect(&w, card_b).expect("card_b"),
+            full_b,
+            "card_b measurer",
+        );
+        assert_rect_close(
+            engine.world_rect(&w, centered_b).expect("centered_b"),
+            full_cb,
+            "centered_b measurer",
+        );
+
+        engine.solve_boundaries(&mut w, &boundaries, viewport);
+        assert_rect_close(
+            engine.world_rect(&w, card_a).expect("card_a"),
+            full_a,
+            "card_a parallel",
+        );
+        assert_rect_close(
+            engine.world_rect(&w, centered_a).expect("centered_a"),
+            full_ca,
+            "centered_a parallel",
+        );
+        assert_rect_close(
+            engine.world_rect(&w, card_b).expect("card_b"),
+            full_b,
+            "card_b parallel",
+        );
+        assert_rect_close(
+            engine.world_rect(&w, centered_b).expect("centered_b"),
+            full_cb,
+            "centered_b parallel",
+        );
     }
 }
