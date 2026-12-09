@@ -101,8 +101,6 @@ const EVENT_TRACE_EXPANDED_EXTRA: f32 = 46.0;
 const EVENTS_CONTROL_BAR_HEIGHT: f32 = 24.0;
 /// Events 页签分类过滤胶囊条高度（逻辑像素）。
 const EVENTS_FILTER_BAR_HEIGHT: f32 = 24.0;
-/// Perf 页签实时帧耗时柱状图高度（逻辑像素）。
-const PERF_CHART_HEIGHT: f32 = 96.0;
 /// Rendering 叠层开关单行高度（逻辑像素）。
 const OVERLAY_TOGGLE_ROW_HEIGHT: f32 = 24.0;
 /// 布局边界与热区诊断叠层单帧最大绘制数量上限（防止超大型树导致卡顿）。
@@ -130,12 +128,6 @@ const CAPTURE_PRIM_FILL_RGBA: [u8; 4] = [56, 189, 248, 56];
 const CAPTURE_PRIM_BORDER_RGBA: [u8; 4] = [56, 189, 248, 245];
 /// Elements 树行覆写指示圆点（琥珀橙）。
 const OVERRIDE_DOT_RGBA: [u8; 4] = [245, 158, 11, 255];
-/// 性能柱状图阈值色板（<=8.3ms 绿 / <=16.6ms 黄 / >16.6ms 红）及参考线。
-const PERF_BAR_GOOD_RGBA: [u8; 4] = [34, 197, 94, 220];
-const PERF_BAR_WARN_RGBA: [u8; 4] = [245, 158, 11, 225];
-const PERF_BAR_BAD_RGBA: [u8; 4] = [239, 68, 68, 235];
-const PERF_REF_60_RGBA: [u8; 4] = [245, 158, 11, 150];
-const PERF_REF_120_RGBA: [u8; 4] = [34, 197, 94, 135];
 /// 文本选区半透明蓝高亮背景（`rgba(56, 132, 255, 0.35)`）。
 const SELECTION_HIGHLIGHT_RGBA: [u8; 4] = [56, 132, 255, 89];
 /// Chrome DevTools 风格深色上下文/下拉菜单色板与几何常量。
@@ -552,25 +544,9 @@ pub fn compute_detail_content_height(snapshot: &DevToolsSnapshot, state: &DevToo
             } else {
                 h += (snapshot.violations.len() as f32) * (VIOLATION_ROW_HEIGHT + 4.0);
             }
+            // Rendering 诊断叠层复选开关组。
+            h += 10.0 + SECTION_HEADER_HEIGHT + 4.0 + 3.0 * (OVERLAY_TOGGLE_ROW_HEIGHT + 4.0);
             h
-        }
-        DevToolsTab::Perf => {
-            // 性能摘要标题 + 9 项指标 + 帧耗时图表标题 + 图表区 + Rendering 叠层标题 + 3 项叠层开关。
-            DETAIL_PADDING * 2.0
-                + SECTION_HEADER_HEIGHT
-                + 6.0
-                + 9.0 * (DETAIL_ROW_HEIGHT + 4.0)
-                + 8.0
-                + SECTION_HEADER_HEIGHT
-                + 4.0
-                + PERF_CHART_HEIGHT
-                + 10.0
-                + SECTION_HEADER_HEIGHT
-                + 4.0
-                + 3.0 * (OVERLAY_TOGGLE_ROW_HEIGHT + 4.0)
-                + 10.0
-                + 26.0
-                + 8.0
         }
     }
 }
@@ -584,7 +560,7 @@ pub fn emit_devtools_panel(
     emit_devtools_panel_with_shaper(snapshot, state, |_, _, _, _, _, _| Vec::new())
 }
 
-/// 完整发射 DevTools 可交互面板（含工具栏、搜索框、虚拟化 Elements 树区与 4 个详情标签页）。
+/// 完整发射 DevTools 可交互面板（含工具栏、搜索框、虚拟化 Elements 树区与 3 个详情标签页）。
 ///
 /// 所有热区均强制落入 [`DEBUG_LAYER`]（`255`）与 [`super::DEVTOOLS_KEY_BASE`] 命名空间，
 /// 所有图元绘制深度严格位于 `65_200..=65_535`。
@@ -827,7 +803,7 @@ where
     // 7. 树区与详情区分隔拖拽手柄。
     emit_splitter(&layout, state, z_handle, &mut out);
 
-    // 8. 详情区 4 个 Tab 按钮。
+    // 8. 详情区 3 个 Tab 按钮。
     emit_tab_bar(
         &layout.tab_bar_rect,
         state,
@@ -2811,7 +2787,7 @@ fn emit_splitter(
     );
 }
 
-/// 发射详情区 4 个标签页切换按钮（Styles / A11y / Events / Perf）。
+/// 发射详情区 3 个标签页切换按钮（Styles / A11y / Events）。
 fn emit_tab_bar(
     tab_bar_rect: &Rect,
     state: &DevToolsState,
@@ -2859,7 +2835,6 @@ fn emit_tab_bar(
             DevToolsTab::StylesAndLayout => strings.tab_styles,
             DevToolsTab::A11y => strings.tab_a11y,
             DevToolsTab::EventsAndHealth => strings.tab_events,
-            DevToolsTab::Perf => strings.tab_perf,
         };
         emitter.push_plain(
             out,
@@ -2939,20 +2914,6 @@ fn emit_detail_pane(
             emitter,
         ),
         DevToolsTab::EventsAndHealth => emit_events_and_health_tab(
-            detail_rect,
-            content_x,
-            content_w,
-            start_y,
-            snapshot,
-            state,
-            DevToolsStrings::for_locale(state.locale),
-            clip,
-            z_base,
-            z_text,
-            out,
-            emitter,
-        ),
-        DevToolsTab::Perf => emit_perf_tab(
             detail_rect,
             content_x,
             content_w,
@@ -3908,7 +3869,7 @@ fn emit_a11y_tab(
     }
 }
 
-/// 发射 `Events & Health` 标签页：Pause/Resume + Clear + 分类过滤胶囊 + 可展开事件冒泡轨迹 + 可点击跳转违规列表。
+/// 发射 `Events & Health` 标签页：Pause/Resume + Clear + 分类过滤胶囊 + 可展开事件冒泡轨迹 + 可点击跳转违规列表 + 渲染诊断叠层复选开关组。
 #[expect(clippy::too_many_arguments)]
 fn emit_events_and_health_tab(
     detail_rect: &Rect,
@@ -4307,256 +4268,69 @@ fn emit_events_and_health_tab(
                 z_text,
             );
         }
-        return;
-    }
-
-    for (idx, violation) in snapshot.violations.iter().enumerate() {
-        let row_rect = Rect::new(x, y, w, VIOLATION_ROW_HEIGHT);
-        if rect_intersects_y(row_rect, *detail_rect) {
-            out.primitives.push(outlined(
-                row_rect,
-                4.0,
-                Token::ERROR_SOFT,
-                Token::ERROR,
-                1.0,
-                0.0,
-                z_base,
-            ));
-            let title = format!("{}  (#{})", violation.rule, violation.node_key);
-            emitter.push_selectable(
-                out,
-                &title,
-                Rect::new(x + 8.0, y + 3.0, (w - 16.0).max(0.0), 16.0),
-                10.5,
-                600,
-                AlignX::Left,
-                AlignY::Middle,
-                Token::ERROR,
-                z_text,
-                DevToolsSpanSection::EventsAndHealth,
-                Some(&violation.rule),
-                Some(&title),
-                false,
-                Some(clip),
-            );
-            emitter.push_selectable(
-                out,
-                &violation.message,
-                Rect::new(x + 8.0, y + 19.0, (w - 16.0).max(0.0), 16.0),
-                10.0,
-                400,
-                AlignX::Left,
-                AlignY::Middle,
-                Token::TEXT_PRIMARY,
-                z_text,
-                DevToolsSpanSection::EventsAndHealth,
-                Some(&violation.rule),
-                Some(&violation.message),
-                false,
-                Some(clip),
-            );
-            out.sub_hits.push(
-                HitRegion::new(
-                    devtools_violation_row_key(idx),
-                    DEBUG_LAYER,
-                    u32::from(z_text + 1),
-                    row_rect,
-                )
-                .with_cursor(CursorKind::Pointer)
-                .with_clip(clip),
-            );
-        }
-        y += VIOLATION_ROW_HEIGHT + 4.0;
-    }
-}
-
-/// 发射 `Perf` 标签页：9 项核心与扩展性能指标 + 120 帧柱状耗时图（含 16.6ms / 8.3ms 参考线）+ Rendering 诊断叠层开关组。
-#[expect(clippy::too_many_arguments)]
-fn emit_perf_tab(
-    detail_rect: &Rect,
-    x: f32,
-    w: f32,
-    mut y: f32,
-    snapshot: &DevToolsSnapshot,
-    state: &DevToolsState,
-    strings: &DevToolsStrings,
-    clip: ClipRect,
-    z_base: u16,
-    z_text: u16,
-    out: &mut WidgetOutput,
-    emitter: &mut SpanTextEmitter<'_>,
-) {
-    let header_rect = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
-    if rect_intersects_y(header_rect, *detail_rect) {
-        out.primitives
-            .push(surface(header_rect, 3.0, Token::SURFACE_RAISED, z_base));
-        emitter.push_plain(
-            out,
-            strings.perf_summary,
-            Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
-            11.0,
-            600,
-            AlignX::Left,
-            AlignY::Middle,
-            Token::TEXT_PRIMARY,
-            z_text,
-        );
-    }
-    y += SECTION_HEADER_HEIGHT + 6.0;
-
-    let perf = snapshot.perf;
-    let stats = &state.perf_stats;
-    let p95_max = format!("{:.2} / {:.2} ms", stats.p95_frame_ms, stats.max_frame_ms);
-    let hit_count = if stats.hit_region_count > 0 {
-        stats.hit_region_count
+        y += DETAIL_ROW_HEIGHT;
     } else {
-        snapshot.hit_region_rects.len()
-    };
-    let metrics = [
-        (strings.perf_fps, format!("{:.1}", perf.fps)),
-        (strings.perf_frame_time, format!("{:.2} ms", perf.frame_ms)),
-        (strings.perf_p95_max, p95_max),
-        (strings.perf_layout_time, format!("{} us", perf.layout_us)),
-        (
-            strings.perf_render_time,
-            format!("{} us", stats.last_render_us),
-        ),
-        (strings.perf_nodes, format!("{}", perf.node_count)),
-        (strings.perf_primitives, format!("{}", perf.primitive_count)),
-        (strings.perf_hit_regions, format!("{hit_count}")),
-        (strings.perf_glyphs, format!("{}", stats.glyph_count)),
-    ];
-
-    for (label, value) in metrics {
-        let row_rect = Rect::new(x, y, w, DETAIL_ROW_HEIGHT);
-        if rect_intersects_y(row_rect, *detail_rect) {
-            out.primitives.push(outlined(
-                row_rect,
-                4.0,
-                Token::CARD_BG,
-                Token::DIVIDER,
-                1.0,
-                0.0,
-                z_base,
-            ));
-            emit_kv_row(
-                row_rect,
-                label,
-                &value,
-                DevToolsSpanSection::Perf,
-                clip,
-                z_text,
-                out,
-                emitter,
-            );
-        }
-        y += DETAIL_ROW_HEIGHT + 4.0;
-    }
-
-    y += 8.0;
-
-    // 2. 实时帧耗时垂直柱状图（120 帧滚动历史 + 16.6ms / 8.3ms 参考线）。
-    let chart_header = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
-    if rect_intersects_y(chart_header, *detail_rect) {
-        out.primitives
-            .push(surface(chart_header, 3.0, Token::SURFACE_RAISED, z_base));
-        emitter.push_plain(
-            out,
-            strings.perf_frame_chart,
-            Rect::new(x + 6.0, y, (w - 12.0).max(0.0), SECTION_HEADER_HEIGHT),
-            11.0,
-            600,
-            AlignX::Left,
-            AlignY::Middle,
-            Token::TEXT_PRIMARY,
-            z_text,
-        );
-    }
-    y += SECTION_HEADER_HEIGHT + 4.0;
-
-    let chart_rect = Rect::new(x, y, w, PERF_CHART_HEIGHT);
-    if rect_intersects_y(chart_rect, *detail_rect) {
-        out.primitives.push(outlined(
-            chart_rect,
-            4.0,
-            Token::SURFACE_SUNKEN,
-            Token::DIVIDER,
-            1.0,
-            0.0,
-            z_base,
-        ));
-        let plot_pad = 4.0;
-        let plot_x = chart_rect.origin.x + plot_pad;
-        let plot_y = chart_rect.origin.y + plot_pad;
-        let plot_w = (chart_rect.size.x - plot_pad * 2.0).max(0.0);
-        let plot_h = (chart_rect.size.y - plot_pad * 2.0).max(0.0);
-        if plot_w > 4.0 && plot_h > 4.0 {
-            let max_scale = 33.3_f32.max(stats.max_frame_ms * 1.15);
-            let samples: Vec<f32> = if stats.frame_time_history_ms.is_empty() {
-                if perf.frame_ms > 0.0 {
-                    vec![perf.frame_ms]
-                } else {
-                    Vec::new()
-                }
-            } else {
-                stats.frame_time_history_ms.iter().copied().collect()
-            };
-
-            let capacity = super::DEVTOOLS_PERF_HISTORY_CAPACITY
-                .max(samples.len())
-                .max(1);
-            let bar_slot_w = plot_w / (capacity as f32);
-            let bar_w = (bar_slot_w * 0.78).max(1.0);
-            let start_slot = capacity.saturating_sub(samples.len());
-            for (idx, &ms) in samples.iter().enumerate() {
-                let ratio = (ms / max_scale).clamp(0.0, 1.0);
-                let bar_h = (plot_h * ratio).max(1.5);
-                let bx = plot_x + ((start_slot + idx) as f32) * bar_slot_w;
-                let by = plot_y + plot_h - bar_h;
-                let rgba = if ms <= 8.3 {
-                    PERF_BAR_GOOD_RGBA
-                } else if ms <= 16.6 {
-                    PERF_BAR_WARN_RGBA
-                } else {
-                    PERF_BAR_BAD_RGBA
-                };
-                push_rgba_rect(
-                    &mut out.primitives,
-                    Rect::new(bx, by, bar_w, bar_h),
-                    rgba,
+        for (idx, violation) in snapshot.violations.iter().enumerate() {
+            let row_rect = Rect::new(x, y, w, VIOLATION_ROW_HEIGHT);
+            if rect_intersects_y(row_rect, *detail_rect) {
+                out.primitives.push(outlined(
+                    row_rect,
+                    4.0,
+                    Token::ERROR_SOFT,
+                    Token::ERROR,
+                    1.0,
                     0.0,
-                    z_base + 1,
-                );
-            }
-
-            // 16.6ms (60fps) 与 8.3ms (120fps) 参考线。
-            for (target_ms, rgba, tag) in [
-                (16.6_f32, PERF_REF_60_RGBA, "16.6ms"),
-                (8.3_f32, PERF_REF_120_RGBA, "8.3ms"),
-            ] {
-                let line_y = plot_y + plot_h * (1.0 - (target_ms / max_scale).clamp(0.0, 1.0));
-                push_rgba_rect(
-                    &mut out.primitives,
-                    Rect::new(plot_x, line_y, plot_w, 1.0),
-                    rgba,
-                    0.0,
-                    z_base + 2,
-                );
-                emitter.push_plain(
+                    z_base,
+                ));
+                let title = format!("{}  (#{})", violation.rule, violation.node_key);
+                emitter.push_selectable(
                     out,
-                    tag,
-                    Rect::new(plot_x + 2.0, (line_y - 12.0).max(plot_y), 44.0, 12.0),
-                    8.5,
-                    500,
+                    &title,
+                    Rect::new(x + 8.0, y + 3.0, (w - 16.0).max(0.0), 16.0),
+                    10.5,
+                    600,
                     AlignX::Left,
                     AlignY::Middle,
-                    Token::TEXT_SECONDARY,
+                    Token::ERROR,
                     z_text,
+                    DevToolsSpanSection::EventsAndHealth,
+                    Some(&violation.rule),
+                    Some(&title),
+                    false,
+                    Some(clip),
+                );
+                emitter.push_selectable(
+                    out,
+                    &violation.message,
+                    Rect::new(x + 8.0, y + 19.0, (w - 16.0).max(0.0), 16.0),
+                    10.0,
+                    400,
+                    AlignX::Left,
+                    AlignY::Middle,
+                    Token::TEXT_PRIMARY,
+                    z_text,
+                    DevToolsSpanSection::EventsAndHealth,
+                    Some(&violation.rule),
+                    Some(&violation.message),
+                    false,
+                    Some(clip),
+                );
+                out.sub_hits.push(
+                    HitRegion::new(
+                        devtools_violation_row_key(idx),
+                        DEBUG_LAYER,
+                        u32::from(z_text + 1),
+                        row_rect,
+                    )
+                    .with_cursor(CursorKind::Pointer)
+                    .with_clip(clip),
                 );
             }
+            y += VIOLATION_ROW_HEIGHT + 4.0;
         }
     }
-    y += PERF_CHART_HEIGHT + 10.0;
+
+    y += 10.0;
 
     // 3. Rendering 诊断叠层复选开关组。
     let render_header = Rect::new(x, y, w, SECTION_HEADER_HEIGHT);
@@ -4652,42 +4426,6 @@ fn emit_perf_tab(
             );
         }
         y += OVERLAY_TOGGLE_ROW_HEIGHT + 4.0;
-    }
-
-    // 4. 底部一键跳转至顶层 Performance 剖析面板按钮。
-    y += 10.0;
-    let jump_rect = Rect::new(x, y, w, 26.0);
-    if rect_intersects_y(jump_rect, *detail_rect) {
-        out.primitives.push(outlined(
-            jump_rect,
-            4.0,
-            Token::PRIMARY_SOFT,
-            Token::PRIMARY,
-            1.0,
-            0.0,
-            z_base,
-        ));
-        emitter.push_plain(
-            out,
-            strings.open_performance_panel,
-            jump_rect,
-            10.5,
-            600,
-            AlignX::Center,
-            AlignY::Middle,
-            Token::PRIMARY,
-            z_text,
-        );
-        out.sub_hits.push(
-            HitRegion::new(
-                devtools_panel_tab_key(DevToolsPanel::Performance),
-                DEBUG_LAYER,
-                u32::from(z_text + 1),
-                jump_rect,
-            )
-            .with_cursor(CursorKind::Pointer)
-            .with_clip(clip),
-        );
     }
 }
 
@@ -5718,16 +5456,14 @@ mod tests {
     }
 
     #[test]
-    fn all_four_tabs_emit_primitives_and_upgraded_interactive_hits() {
+    fn all_three_tabs_emit_primitives_and_upgraded_interactive_hits() {
+        assert_eq!(DevToolsTab::ALL.len(), 3);
         let snapshot = make_rich_snapshot(8);
         let mut state = DevToolsState::new();
         state.open = true;
         state.selected_key = Some(2);
         state.show_force_state_bar = true;
         state.expanded_event_index = Some(0);
-        state.record_perf_frame(6.5, 250, 420, 12, 340);
-        state.record_perf_frame(14.0, 310, 500, 12, 340);
-        state.record_perf_frame(21.0, 450, 720, 12, 340);
 
         for tab in DevToolsTab::ALL {
             state.active_tab = tab;
@@ -5776,18 +5512,23 @@ mod tests {
                     decode_devtools_key(h.node) == Some(DevToolsHitTarget::ViolationRow(0))
                         && h.clip.is_some()
                 }));
-            }
-            if tab == DevToolsTab::Perf {
-                // 向下滚动以覆盖底部的 Rendering 叠层开关。
+
+                // 向下滚动以覆盖底部的 Rendering 诊断叠层开关组。
                 state
                     .detail_scroll
                     .set_offset_unclamped(Vec2::new(0.0, 260.0));
-                let scrolled_perf = emit_devtools_panel(&snapshot, &state);
-                assert!(scrolled_perf.output.sub_hits.iter().any(|h| {
+                let scrolled_events = emit_devtools_panel(&snapshot, &state);
+                assert!(scrolled_events.output.sub_hits.iter().any(|h| {
                     decode_devtools_key(h.node) == Some(DevToolsHitTarget::ToggleLayoutBoundsButton)
+                        && h.clip.is_some()
                 }));
-                assert!(scrolled_perf.output.sub_hits.iter().any(|h| {
+                assert!(scrolled_events.output.sub_hits.iter().any(|h| {
                     decode_devtools_key(h.node) == Some(DevToolsHitTarget::ToggleHitRegionsButton)
+                        && h.clip.is_some()
+                }));
+                assert!(scrolled_events.output.sub_hits.iter().any(|h| {
+                    decode_devtools_key(h.node) == Some(DevToolsHitTarget::ToggleViolationsButton)
+                        && h.clip.is_some()
                 }));
                 state.detail_scroll.set_offset_unclamped(Vec2::ZERO);
             }

@@ -80,7 +80,6 @@ const STATIC_SPLITTER_HANDLE: u64 = 0x0009;
 const STATIC_TAB_STYLES_AND_LAYOUT: u64 = 0x000A;
 const STATIC_TAB_A11Y: u64 = 0x000B;
 const STATIC_TAB_EVENTS_AND_HEALTH: u64 = 0x000C;
-const STATIC_TAB_PERF: u64 = 0x000D;
 const STATIC_COPY_SOURCE: u64 = 0x000E;
 const STATIC_TREE_SCROLL: u64 = 0x000F;
 const STATIC_DETAIL_SCROLL: u64 = 0x0010;
@@ -725,20 +724,13 @@ pub enum DevToolsTab {
     StylesAndLayout,
     /// 无障碍语义树投影。
     A11y,
-    /// 事件冒泡追踪与几何体检违规列表。
+    /// 事件冒泡追踪、几何体检违规列表与渲染诊断叠层开关。
     EventsAndHealth,
-    /// 帧耗时与节点/图元统计摘要。
-    Perf,
 }
 
 impl DevToolsTab {
     /// 全部标签页，按工具栏展示顺序排列。
-    pub const ALL: [Self; 4] = [
-        Self::StylesAndLayout,
-        Self::A11y,
-        Self::EventsAndHealth,
-        Self::Perf,
-    ];
+    pub const ALL: [Self; 3] = [Self::StylesAndLayout, Self::A11y, Self::EventsAndHealth];
 
     /// 返回用于界面展示的英文标签名。
     #[must_use]
@@ -747,7 +739,6 @@ impl DevToolsTab {
             Self::StylesAndLayout => "Styles & Layout",
             Self::A11y => "A11y",
             Self::EventsAndHealth => "Events & Health",
-            Self::Perf => "Perf",
         }
     }
 }
@@ -799,9 +790,9 @@ pub enum DevToolsHitTarget {
     ForcedPseudoStateCheckbox(PseudoStateKind),
     /// Styles 页签：一键清除全部实时调试覆写按钮。
     ClearOverridesButton,
-    /// Perf 页签：布局边界线框叠层开关。
+    /// Events & Health 页签：布局边界线框叠层开关。
     ToggleLayoutBoundsButton,
-    /// Perf 页签：命中热区线框叠层开关。
+    /// Events & Health 页签：命中热区线框叠层开关。
     ToggleHitRegionsButton,
     /// Events 页签：暂停/继续事件录制按钮。
     EventsPauseButton,
@@ -970,7 +961,6 @@ pub const fn devtools_tab_key(tab: DevToolsTab) -> u64 {
         DevToolsTab::StylesAndLayout => STATIC_TAB_STYLES_AND_LAYOUT,
         DevToolsTab::A11y => STATIC_TAB_A11Y,
         DevToolsTab::EventsAndHealth => STATIC_TAB_EVENTS_AND_HEALTH,
-        DevToolsTab::Perf => STATIC_TAB_PERF,
     };
     DEVTOOLS_KEY_BASE | KIND_STATIC | code
 }
@@ -1005,13 +995,13 @@ pub const fn devtools_clear_overrides_key() -> u64 {
     DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_CLEAR_OVERRIDES
 }
 
-/// 构造 Perf 页签布局边界线框叠层开关热区键。
+/// 构造 Events & Health 页签布局边界线框叠层开关热区键。
 #[must_use]
 pub const fn devtools_toggle_layout_bounds_key() -> u64 {
     DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_TOGGLE_LAYOUT_BOUNDS
 }
 
-/// 构造 Perf 页签命中热区线框叠层开关热区键。
+/// 构造 Events & Health 页签命中热区线框叠层开关热区键。
 #[must_use]
 pub const fn devtools_toggle_hit_regions_key() -> u64 {
     DEVTOOLS_KEY_BASE | KIND_STATIC | STATIC_TOGGLE_HIT_REGIONS
@@ -1285,7 +1275,6 @@ pub const fn decode_devtools_key(key: u64) -> Option<DevToolsHitTarget> {
             STATIC_TAB_EVENTS_AND_HEALTH => {
                 Some(DevToolsHitTarget::Tab(DevToolsTab::EventsAndHealth))
             }
-            STATIC_TAB_PERF => Some(DevToolsHitTarget::Tab(DevToolsTab::Perf)),
             STATIC_STYLE_FILTER_BOX => Some(DevToolsHitTarget::StyleFilterBox),
             STATIC_FORCE_STATE_TOGGLE => Some(DevToolsHitTarget::ForceStateToggleButton),
             STATIC_FORCE_HOVER => Some(DevToolsHitTarget::ForcedPseudoStateCheckbox(
@@ -1721,7 +1710,7 @@ pub enum DevToolsSpanSection {
     A11y,
     /// Events & Health 页签：事件轨迹与布局违规记录。
     EventsAndHealth,
-    /// Perf 页签：帧性能指标行。
+    /// Performance 面板：性能剖析指标与明细行。
     Perf,
 }
 
@@ -3255,24 +3244,6 @@ impl DevToolsState {
                     lines.push(format!("{} (#{}): {}", v.rule, v.node_key, v.message));
                 }
             }
-            DevToolsTab::Perf => {
-                let p = snapshot.perf;
-                lines.push(format!("FPS: {:.1}", p.fps));
-                lines.push(format!("Frame Time: {:.2} ms", p.frame_ms));
-                lines.push(format!(
-                    "P95 / Max: {:.2} / {:.2} ms",
-                    self.perf_stats.p95_frame_ms, self.perf_stats.max_frame_ms
-                ));
-                lines.push(format!("Layout Time: {} us", p.layout_us));
-                lines.push(format!(
-                    "Render Time: {} us",
-                    self.perf_stats.last_render_us
-                ));
-                lines.push(format!("Nodes: {}", p.node_count));
-                lines.push(format!("Primitives: {}", p.primitive_count));
-                lines.push(format!("Hit Regions: {}", self.perf_stats.hit_region_count));
-                lines.push(format!("Glyphs: {}", self.perf_stats.glyph_count));
-            }
         }
         lines.join("\n")
     }
@@ -3576,10 +3547,6 @@ mod tests {
             (
                 devtools_tab_key(DevToolsTab::EventsAndHealth),
                 DevToolsHitTarget::Tab(DevToolsTab::EventsAndHealth),
-            ),
-            (
-                devtools_tab_key(DevToolsTab::Perf),
-                DevToolsHitTarget::Tab(DevToolsTab::Perf),
             ),
             (
                 devtools_style_filter_box_key(),
@@ -4062,7 +4029,7 @@ mod tests {
             dock_side: DevToolsDockSide::Left,
             panel_size: 410.0,
             split_ratio: 0.6,
-            active_tab: DevToolsTab::Perf,
+            active_tab: DevToolsTab::EventsAndHealth,
             show_box_model: false,
             show_layout_bounds: true,
             show_hit_regions: true,
@@ -4144,8 +4111,19 @@ mod tests {
         assert!(state.show_layout_bounds);
         assert!(state.show_hit_regions);
 
-        state.apply_action(DevToolsAction::SelectTab(DevToolsTab::Perf), viewport);
-        assert_eq!(state.active_tab, DevToolsTab::Perf);
+        assert_eq!(
+            DevToolsTab::ALL,
+            [
+                DevToolsTab::StylesAndLayout,
+                DevToolsTab::A11y,
+                DevToolsTab::EventsAndHealth,
+            ]
+        );
+        state.apply_action(
+            DevToolsAction::SelectTab(DevToolsTab::EventsAndHealth),
+            viewport,
+        );
+        assert_eq!(state.active_tab, DevToolsTab::EventsAndHealth);
 
         state.apply_action(DevToolsAction::FocusSearch(true), viewport);
         assert!(state.search_focused);
