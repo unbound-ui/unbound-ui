@@ -8,7 +8,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::elided_text::{elide_text_with_measure, ElideMode};
+use crate::elided_text::{ElideMode, elide_text_with_measure};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -606,12 +606,10 @@ impl SchemaFormDesc {
             let label_rect = Rect::new(label_x, row_rect.origin.y, label_w, FIELD_HEIGHT);
 
             let full_label = self.format_field_label(field);
-            let elided = elide_text_with_measure(
-                &full_label,
-                label_rect.size.x,
-                ElideMode::End,
-                |sample| estimate_label_text_width(sample, LABEL_FONT_SIZE),
-            );
+            let elided =
+                elide_text_with_measure(&full_label, label_rect.size.x, ElideMode::End, |sample| {
+                    estimate_label_text_width(sample, LABEL_FONT_SIZE)
+                });
 
             // 输入控件左边界严格从 `label_rect.max().x + gap` 起算，保证至少 12px 间距与零重叠。
             let ctrl_x = label_rect.max().x + gap;
@@ -624,7 +622,12 @@ impl SchemaFormDesc {
                     let cw = (action_x - TRAILING_ACTION_GAP - ctrl_x).max(MIN_CONTROL_WIDTH);
                     (
                         cw,
-                        Some(Rect::new(action_x, row_rect.origin.y, action_w, FIELD_HEIGHT)),
+                        Some(Rect::new(
+                            action_x,
+                            row_rect.origin.y,
+                            action_w,
+                            FIELD_HEIGHT,
+                        )),
                     )
                 } else {
                     (available.max(MIN_CONTROL_WIDTH), None)
@@ -750,9 +753,10 @@ pub fn emit_schema_form(
         ));
 
         // 可选行尾动作按钮（仅取决于描述符定义，24 态下图元数严格恒定）。
-        if let (Some(action_r), Some(action_label)) =
-            (row.trailing_action_rect, field.trailing_action_label.as_ref())
-        {
+        if let (Some(action_r), Some(action_label)) = (
+            row.trailing_action_rect,
+            field.trailing_action_label.as_ref(),
+        ) {
             let (action_fill, action_border) = if !enabled {
                 (Token::CONTROL_DISABLED_BG, Token::CONTROL_DISABLED_BORDER)
             } else {
@@ -772,8 +776,8 @@ pub fn emit_schema_form(
                 let sub_id = schema_form_trailing_action_node(node, row.index);
                 let hit = HitRegion::new(sub_id, LAYER, u32::from(z + 2), action_r)
                     .with_cursor(CursorKind::Pointer);
-                let a11y = A11yNode::new(Role::Button, action_label.clone(), action_r)
-                    .disabled(!enabled);
+                let a11y =
+                    A11yNode::new(Role::Button, action_label.clone(), action_r).disabled(!enabled);
                 pending_sub_controls.push((sub_id, hit, a11y, enabled));
             }
         }
@@ -916,6 +920,9 @@ mod tests {
             .with_inheritance_labels(SchemaInheritanceLabels::new("custom", "from"));
         let custom_rows = custom_desc.layout_rows();
         assert_eq!(custom_rows[0].display_label, "FPS Cap [custom]");
-        assert_eq!(custom_rows[1].display_label, "Capture Backend [from:global]");
+        assert_eq!(
+            custom_rows[1].display_label,
+            "Capture Backend [from:global]"
+        );
     }
 }

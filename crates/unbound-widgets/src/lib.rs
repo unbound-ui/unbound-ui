@@ -1022,8 +1022,8 @@ pub use schema_form::{
     DEFAULT_TRAILING_ACTION_WIDTH, FieldInheritanceState, LABEL_CONTROL_GAP, LABEL_FONT_SIZE,
     SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc, SchemaFormEvent, SchemaFormRowLayout,
     SchemaFormState, SchemaInheritanceLabels, SchemaLabelColumnConfig, SchemaValue,
-    TRAILING_ACTION_GAP, emit_schema_form,
-    estimate_label_text_width, schema_form_trailing_action_node,
+    TRAILING_ACTION_GAP, emit_schema_form, estimate_label_text_width,
+    schema_form_trailing_action_node,
 };
 pub use shortcut_bar::{
     BindingOrigin, KeybindingManagerState, ShortcutBarDesc, ShortcutEntry, emit_shortcut_bar,
