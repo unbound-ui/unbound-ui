@@ -120,7 +120,7 @@ fn console_log_store_zero_power_idle_wake_and_burst_coalescing() {
     }
     let wakes_after_burst = wake_count.load(Ordering::Acquire);
     assert!(
-        wakes_after_burst >= 1 && wakes_after_burst <= 5,
+        (1..=5).contains(&wakes_after_burst),
         "expected coalesced wake count in 1..=5, got {wakes_after_burst}"
     );
 

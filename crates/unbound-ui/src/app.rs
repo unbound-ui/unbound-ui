@@ -1723,7 +1723,7 @@ impl<A: UnboundApp> RunnerHost<A> {
         ctx: &mut AppContext,
         console_devtools: &mut DevToolsState,
         console_drawer_rect: &mut Rect,
-        console_drawer_hits: &mut Vec<(NodeId, i32, Rect)>,
+        console_drawer_hits: &mut Vec<(unbound_world::NodeId, i32, Rect)>,
         console_drawer_content_height: &mut f32,
         console_drawer_viewport_height: &mut f32,
         console_last_observed_revision: &mut u64,
