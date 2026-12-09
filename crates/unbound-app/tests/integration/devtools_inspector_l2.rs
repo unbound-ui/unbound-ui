@@ -5,7 +5,7 @@
 //! 2. Pick 模式拾取与防穿透、零自拾取（含配对 `pointer_up` 吞噬）；
 //! 3. DevTools 抽屉面板完全阻断底层按钮点击与滚轮事件穿透；
 //! 4. 面板完整交互：搜索框焦点与键盘隔离、祖先路径保留与清空恢复、树折叠/展开/悬停/选中、
-//!    四详情 Tab 切换、源码位置复制、违规项点击跳转、停靠切换与拖拽调宽；
+//!    三详情 Tab 切换、源码位置复制、违规项点击跳转、渲染诊断叠层切换、停靠切换与拖拽调宽；
 //! 5. ADR-0071 零自激重绘：含几何违规节点并开启 DevTools 后，连续静置 5 帧保持 `DirtyFlags::NONE`。
 
 use unbound_abi::{Dim, Edges, NodeFlags, RawNodeDesc};
@@ -20,8 +20,10 @@ use unbound_widgets::{
     ButtonDesc, ButtonVariant, DevToolsDockSide, DevToolsEventFilter, DevToolsLayoutSnapshot,
     DevToolsTab, DevToolsTargetWindow, PointerPhase, PseudoStateKind, ScrollPersistence,
     ScrollableArea, devtools_copy_source_key, devtools_dock_option_key, devtools_dock_toggle_key,
-    devtools_resize_handle_key, devtools_search_box_key, devtools_tab_key, devtools_tree_row_key,
-    devtools_tree_toggle_key, devtools_violation_row_key, is_devtools_key,
+    devtools_resize_handle_key, devtools_search_box_key, devtools_tab_key,
+    devtools_toggle_hit_regions_key, devtools_toggle_layout_bounds_key,
+    devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_toggle_key,
+    devtools_violation_row_key, is_devtools_key,
 };
 
 const ROOT_KEY: u64 = 1000;
@@ -555,11 +557,11 @@ fn devtools_panel_tree_tabs_search_and_keyboard_isolation() {
         Some(TARGET_BTN_KEY)
     );
 
-    // 3. 依次点击 4 个详情 Tab 验证 active_tab 切换。
+    // 3. 依次点击 3 个详情 Tab 验证 active_tab 切换（已移除冗余的 Perf 子页签）。
+    assert_eq!(DevToolsTab::ALL.len(), 3);
     for tab in [
         DevToolsTab::A11y,
         DevToolsTab::EventsAndHealth,
-        DevToolsTab::Perf,
         DevToolsTab::StylesAndLayout,
     ] {
         let tab_pos = devtools_hit_center(harness.runtime(), devtools_tab_key(tab));
@@ -1726,7 +1728,7 @@ fn devtools_layout_snapshot_roundtrip_persists_dock_size_tab_and_overlays() {
         dock_side: DevToolsDockSide::Left,
         panel_size: 420.0,
         split_ratio: 0.6,
-        active_tab: DevToolsTab::Perf,
+        active_tab: DevToolsTab::EventsAndHealth,
         show_box_model: false,
         show_layout_bounds: true,
         show_hit_regions: true,
@@ -1739,7 +1741,7 @@ fn devtools_layout_snapshot_roundtrip_persists_dock_size_tab_and_overlays() {
     assert_eq!(restored.dock_side, DevToolsDockSide::Left);
     assert!((restored.panel_size - 420.0).abs() < 1e-3);
     assert!((restored.split_ratio - 0.6).abs() < 1e-3);
-    assert_eq!(restored.active_tab, DevToolsTab::Perf);
+    assert_eq!(restored.active_tab, DevToolsTab::EventsAndHealth);
     assert!(!restored.show_box_model);
     assert!(restored.show_layout_bounds);
     assert!(restored.show_hit_regions);
@@ -1886,4 +1888,57 @@ fn devtools_undocked_frame_with_icons_resolves_icons_and_uploads_icon_atlas() {
     );
     assert!(changed);
     assert_eq!(rt.devtools_state().hovered_key, None);
+}
+
+#[test]
+fn devtools_events_tab_toggles_rendering_overlays() {
+    let mut harness =
+        HeadlessTestHarness::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 900.0));
+    harness.step_frames(1, 1.0 / 60.0);
+
+    harness.key_tap(AppKey::F(12), Modifiers::default());
+    harness.step_frames(1, 1.0 / 60.0);
+    assert!(harness.runtime().devtools_state().open);
+    assert_eq!(DevToolsTab::ALL.len(), 3);
+
+    // 切换至 EventsAndHealth 详情页签。
+    let events_tab_pos = devtools_hit_center(
+        harness.runtime(),
+        devtools_tab_key(DevToolsTab::EventsAndHealth),
+    );
+    harness.click(events_tab_pos);
+    harness.step_frames(1, 1.0 / 60.0);
+    assert_eq!(
+        harness.runtime().devtools_state().active_tab,
+        DevToolsTab::EventsAndHealth
+    );
+
+    // 滚动详情区到底部以确保 Rendering Overlays 复选开关组完全可见。
+    harness
+        .runtime_mut()
+        .devtools_state_mut()
+        .detail_scroll
+        .set_offset_unclamped(Vec2::new(0.0, 400.0));
+    harness.step_frames(1, 1.0 / 60.0);
+
+    assert!(!harness.runtime().devtools_state().show_layout_bounds);
+    assert!(!harness.runtime().devtools_state().show_hit_regions);
+    assert!(harness.runtime().devtools_state().show_violations);
+
+    // 依次点击布局边界、命中热区与几何体检叠层复选框并验证状态切换。
+    let bounds_pos = devtools_hit_center(harness.runtime(), devtools_toggle_layout_bounds_key());
+    harness.click(bounds_pos);
+    harness.step_frames(1, 1.0 / 60.0);
+    assert!(harness.runtime().devtools_state().show_layout_bounds);
+
+    let hit_regions_pos =
+        devtools_hit_center(harness.runtime(), devtools_toggle_hit_regions_key());
+    harness.click(hit_regions_pos);
+    harness.step_frames(1, 1.0 / 60.0);
+    assert!(harness.runtime().devtools_state().show_hit_regions);
+
+    let violations_pos = devtools_hit_center(harness.runtime(), devtools_toggle_violations_key());
+    harness.click(violations_pos);
+    harness.step_frames(1, 1.0 / 60.0);
+    assert!(!harness.runtime().devtools_state().show_violations);
 }
