@@ -190,6 +190,49 @@ impl ViewportCameraConstraints {
     }
 }
 
+/// 3D 视口相机投影模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ProjectionMode {
+    /// 透视投影（默认）。
+    #[default]
+    Perspective,
+    /// 正交投影。
+    Orthographic,
+}
+
+/// 3D 视口六向标准预设视角。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ViewPreset {
+    /// 正视图（沿 +Z 看向原点）。
+    Front,
+    /// 背视图（沿 -Z 看向原点）。
+    Back,
+    /// 左视图（沿 -X 看向原点）。
+    Left,
+    /// 右视图（沿 +X 看向原点）。
+    Right,
+    /// 俯视图（沿 +Y 看向原点）。
+    Top,
+    /// 仰视图（沿 -Y 看向原点）。
+    Bottom,
+}
+
+impl ViewPreset {
+    /// 返回预设视角对应的 `(orbit_yaw, orbit_pitch)` 弧度角。
+    #[must_use]
+    pub const fn yaw_pitch(self) -> (f32, f32) {
+        let top_pitch = 89.0_f32 * core::f32::consts::PI / 180.0;
+        match self {
+            Self::Front => (0.0, 0.0),
+            Self::Back => (core::f32::consts::PI, 0.0),
+            Self::Left => (-core::f32::consts::FRAC_PI_2, 0.0),
+            Self::Right => (core::f32::consts::FRAC_PI_2, 0.0),
+            Self::Top => (0.0, top_pitch),
+            Self::Bottom => (0.0, -top_pitch),
+        }
+    }
+}
+
 /// 3D 视口轨道相机参数（用于 3D 模型/材质球预览与网格检视）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewportCamera3D {
@@ -207,6 +250,8 @@ pub struct ViewportCamera3D {
     pub near: f32,
     /// 远裁剪面。
     pub far: f32,
+    /// 投影模式（透视或正交）。
+    pub projection: ProjectionMode,
     /// 俯仰角与距离约束。
     pub constraints: ViewportCameraConstraints,
 }
@@ -221,6 +266,7 @@ impl Default for ViewportCamera3D {
             fov_y_rad: core::f32::consts::FRAC_PI_4,
             near: 0.05,
             far: 1000.0,
+            projection: ProjectionMode::default(),
             constraints: ViewportCameraConstraints::default(),
         }
     }
@@ -288,6 +334,255 @@ impl ViewportCamera3D {
             self.target[1] + self.distance * sp,
             self.target[2] + self.distance * cp * cy,
         ]
+    }
+
+    /// 切换透视/正交投影模式并返回切换后的模式。
+    pub fn toggle_projection(&mut self) -> ProjectionMode {
+        self.projection = match self.projection {
+            ProjectionMode::Perspective => ProjectionMode::Orthographic,
+            ProjectionMode::Orthographic => ProjectionMode::Perspective,
+        };
+        self.projection
+    }
+
+    /// 显式设置投影模式。
+    pub fn set_projection(&mut self, mode: ProjectionMode) {
+        self.projection = mode;
+    }
+
+    /// 按包围盒最小/最大角点计算包围球，自动居中目标点并调整观察距离。
+    pub fn focus_bounds(&mut self, min: [f32; 3], max: [f32; 3]) {
+        let valid = min.iter().all(|v| v.is_finite()) && max.iter().all(|v| v.is_finite());
+        if !valid {
+            return;
+        }
+        let lo = [min[0].min(max[0]), min[1].min(max[1]), min[2].min(max[2])];
+        let hi = [min[0].max(max[0]), min[1].max(max[1]), min[2].max(max[2])];
+        let center = [
+            (lo[0] + hi[0]) * 0.5,
+            (lo[1] + hi[1]) * 0.5,
+            (lo[2] + hi[2]) * 0.5,
+        ];
+        let dx = hi[0] - lo[0];
+        let dy = hi[1] - lo[1];
+        let dz = hi[2] - lo[2];
+        let radius = 0.5 * (dx * dx + dy * dy + dz * dz).sqrt();
+        let safe_radius = if radius.is_finite() && radius > 1e-5 {
+            radius
+        } else {
+            1.0
+        };
+        let half_fov = (self.fov_y_rad * 0.5).clamp(0.05, 1.5);
+        let fit_distance = (safe_radius / half_fov.sin()) * 1.15;
+        self.target = center;
+        self.distance = self.constraints.clamp_distance(fit_distance);
+    }
+
+    /// 立即对齐到指定的六向预设视角。
+    pub fn snap_to_preset(&mut self, preset: ViewPreset) {
+        let (yaw, pitch) = preset.yaw_pitch();
+        self.orbit_yaw = yaw;
+        self.orbit_pitch = self.constraints.clamp_pitch(pitch);
+    }
+
+    /// 按插值因子 `t`（`[0.0, 1.0]`）向目标预设视角平滑插值，返回是否仍在过渡中。
+    pub fn interpolate_preset(&mut self, preset: ViewPreset, t: f32) -> bool {
+        let (target_yaw, raw_target_pitch) = preset.yaw_pitch();
+        let target_pitch = self.constraints.clamp_pitch(raw_target_pitch);
+        let alpha = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+
+        let two_pi = core::f32::consts::TAU;
+        let mut dyaw = (target_yaw - self.orbit_yaw) % two_pi;
+        if dyaw > core::f32::consts::PI {
+            dyaw -= two_pi;
+        } else if dyaw < -core::f32::consts::PI {
+            dyaw += two_pi;
+        }
+        let dpitch = target_pitch - self.orbit_pitch;
+
+        if dyaw.abs() < 1e-4 && dpitch.abs() < 1e-4 {
+            self.orbit_yaw = target_yaw;
+            self.orbit_pitch = target_pitch;
+            return false;
+        }
+
+        self.orbit_yaw += dyaw * alpha;
+        self.orbit_pitch = self
+            .constraints
+            .clamp_pitch(self.orbit_pitch + dpitch * alpha);
+        true
+    }
+
+    /// 返回当前相机在世界空间中的正交基向量 `(right, up, forward)`。
+    #[must_use]
+    pub fn basis_vectors(&self) -> ([f32; 3], [f32; 3], [f32; 3]) {
+        let cp = self.orbit_pitch.cos();
+        let sp = self.orbit_pitch.sin();
+        let cy = self.orbit_yaw.cos();
+        let sy = self.orbit_yaw.sin();
+        let right = [cy, 0.0, -sy];
+        let up = [-sp * sy, cp, -sp * cy];
+        let forward = [-cp * sy, -sp, -cp * cy];
+        (right, up, forward)
+    }
+
+    /// 计算列主序右手系视图矩阵（`mat4`）。
+    #[must_use]
+    pub fn view_matrix(&self) -> [[f32; 4]; 4] {
+        let eye = self.eye_position();
+        let (s, u, f) = self.basis_vectors();
+        [
+            [s[0], u[0], -f[0], 0.0],
+            [s[1], u[1], -f[1], 0.0],
+            [s[2], u[2], -f[2], 0.0],
+            [
+                -(s[0] * eye[0] + s[1] * eye[1] + s[2] * eye[2]),
+                -(u[0] * eye[0] + u[1] * eye[1] + u[2] * eye[2]),
+                f[0] * eye[0] + f[1] * eye[1] + f[2] * eye[2],
+                1.0,
+            ],
+        ]
+    }
+
+    /// 计算列主序 Vulkan NDC 投影矩阵（支持透视/正交与 Standard/Reverse-Z，Y 轴向下翻转）。
+    #[must_use]
+    pub fn projection_matrix(&self, aspect: f32, depth_mode: ViewportDepthMode) -> [[f32; 4]; 4] {
+        let safe_aspect = if aspect.is_finite() && aspect > 1e-4 {
+            aspect
+        } else {
+            1.0
+        };
+        let near = if self.near.is_finite() && self.near > 1e-4 {
+            self.near
+        } else {
+            0.05
+        };
+        let far = if self.far.is_finite() && self.far > near + 1e-2 {
+            self.far
+        } else {
+            near + 1000.0
+        };
+        let fov = if self.fov_y_rad.is_finite() {
+            self.fov_y_rad.clamp(0.05, core::f32::consts::PI - 0.05)
+        } else {
+            core::f32::consts::FRAC_PI_4
+        };
+        let half_tan = (fov * 0.5).tan();
+
+        match self.projection {
+            ProjectionMode::Perspective => {
+                let f = 1.0 / half_tan;
+                let (m22, m32) = match depth_mode {
+                    ViewportDepthMode::Standard => {
+                        (far / (near - far), (near * far) / (near - far))
+                    }
+                    ViewportDepthMode::ReverseZ => {
+                        (near / (far - near), (near * far) / (far - near))
+                    }
+                };
+                [
+                    [f / safe_aspect, 0.0, 0.0, 0.0],
+                    [0.0, -f, 0.0, 0.0],
+                    [0.0, 0.0, m22, -1.0],
+                    [0.0, 0.0, m32, 0.0],
+                ]
+            }
+            ProjectionMode::Orthographic => {
+                let half_h = (self.distance * half_tan).max(1e-4);
+                let half_w = (half_h * safe_aspect).max(1e-4);
+                let (m22, m32) = match depth_mode {
+                    ViewportDepthMode::Standard => (-1.0 / (far - near), -near / (far - near)),
+                    ViewportDepthMode::ReverseZ => (1.0 / (far - near), far / (far - near)),
+                };
+                [
+                    [1.0 / half_w, 0.0, 0.0, 0.0],
+                    [0.0, -1.0 / half_h, 0.0, 0.0],
+                    [0.0, 0.0, m22, 0.0],
+                    [0.0, 0.0, m32, 1.0],
+                ]
+            }
+        }
+    }
+
+    /// 计算列主序 `projection * view` 联合矩阵。
+    #[must_use]
+    pub fn view_projection_matrix(
+        &self,
+        aspect: f32,
+        depth_mode: ViewportDepthMode,
+    ) -> [[f32; 4]; 4] {
+        let p = self.projection_matrix(aspect, depth_mode);
+        let v = self.view_matrix();
+        let mut out = [[0.0_f32; 4]; 4];
+        for col in 0..4 {
+            for row in 0..4 {
+                out[col][row] = p[0][row] * v[col][0]
+                    + p[1][row] * v[col][1]
+                    + p[2][row] * v[col][2]
+                    + p[3][row] * v[col][3];
+            }
+        }
+        out
+    }
+}
+
+/// 预设视角平滑插值控制器（按帧步进 `dt_seconds` 驱动 [`ViewportCamera3D`]）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraPresetTransition {
+    /// 目标预设视角。
+    pub target: ViewPreset,
+    /// 指数衰减速率（1/秒，默认 `12.0`）。
+    pub speed: f32,
+    /// 是否正在过渡中。
+    pub active: bool,
+}
+
+impl Default for CameraPresetTransition {
+    fn default() -> Self {
+        Self {
+            target: ViewPreset::Front,
+            speed: 12.0,
+            active: false,
+        }
+    }
+}
+
+impl CameraPresetTransition {
+    /// 返回当前是否处于预设视角过渡动画中。
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// 启动向指定预设视角的平滑过渡。
+    pub fn start(&mut self, preset: ViewPreset) {
+        self.target = preset;
+        self.active = true;
+    }
+
+    /// 推进一帧过渡动画；若仍在过渡中返回 `true`，收敛后自动停止并返回 `false`。
+    pub fn step(&mut self, camera: &mut ViewportCamera3D, dt_seconds: f32) -> bool {
+        if !self.active {
+            return false;
+        }
+        let dt = if dt_seconds.is_finite() && dt_seconds > 0.0 {
+            dt_seconds
+        } else {
+            0.0
+        };
+        let rate = if self.speed.is_finite() && self.speed > 0.0 {
+            self.speed
+        } else {
+            12.0
+        };
+        let t = 1.0 - (-rate * dt).exp();
+        let still_active = camera.interpolate_preset(self.target, t);
+        self.active = still_active;
+        still_active
     }
 }
 
@@ -610,5 +905,41 @@ mod tests {
         let mut desc = ViewportRenderPassDesc::new(ViewportId::new(7));
         desc.render_scale = 0.1;
         assert_eq!(desc.clamped_render_scale(), MIN_VIEWPORT_RENDER_SCALE);
+    }
+
+    #[test]
+    fn camera_projection_focus_bounds_and_preset_transition_work() {
+        let mut cam = ViewportCamera3D::default();
+        assert_eq!(cam.projection, ProjectionMode::Perspective);
+        assert_eq!(cam.toggle_projection(), ProjectionMode::Orthographic);
+        assert_eq!(cam.toggle_projection(), ProjectionMode::Perspective);
+
+        cam.focus_bounds([-2.0, -2.0, -2.0], [4.0, 4.0, 4.0]);
+        assert!((cam.target[0] - 1.0).abs() < 1e-5);
+        assert!((cam.target[1] - 1.0).abs() < 1e-5);
+        assert!((cam.target[2] - 1.0).abs() < 1e-5);
+        assert!(cam.distance > 5.0);
+
+        let mut transition = CameraPresetTransition::default();
+        transition.start(ViewPreset::Right);
+        assert!(transition.active);
+        for _ in 0..120 {
+            if !transition.step(&mut cam, 1.0 / 60.0) {
+                break;
+            }
+        }
+        assert!(!transition.active);
+        let (right_yaw, right_pitch) = ViewPreset::Right.yaw_pitch();
+        assert!((cam.orbit_yaw - right_yaw).abs() < 1e-3);
+        assert!((cam.orbit_pitch - right_pitch).abs() < 1e-3);
+
+        // 验证透视与正交矩阵在 Standard / Reverse-Z 下均输出有限值。
+        for mode in [ProjectionMode::Perspective, ProjectionMode::Orthographic] {
+            cam.set_projection(mode);
+            for depth in [ViewportDepthMode::Standard, ViewportDepthMode::ReverseZ] {
+                let vp = cam.view_projection_matrix(16.0 / 9.0, depth);
+                assert!(vp.iter().flatten().all(|v| v.is_finite()));
+            }
+        }
     }
 }

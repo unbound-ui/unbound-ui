@@ -122,6 +122,7 @@ pub mod tile_assets;
 pub mod tray;
 pub mod tray_menu_host;
 pub mod video;
+pub mod viewport_2d_state;
 pub mod window_content_overlay;
 pub mod window_geometry_debouncer;
 mod window_host_core;
@@ -160,7 +161,17 @@ pub use backdrop::{
     is_mica_ready_event, material_name_zh, plan_summary_zh,
 };
 pub use bc7_assets::{Bc7GpuOp, CompressedAssetState, DEFAULT_BC7_VRAM_BUDGET_BYTES};
-pub use canvas_camera::CanvasCamera2D;
+pub use canvas_camera::{
+    ABSOLUTE_MIN_ZOOM, CanvasCamera2D, DEFAULT_MIN_ZOOM, MIDDLE_DOUBLE_CLICK_MAX_DIST_PX,
+    MIDDLE_DOUBLE_CLICK_MS, MIDDLE_ROTATE_SHIFT_STEP_DEG, MIDDLE_ROTATE_SNAP_STEP_DEG,
+    MIDDLE_ROTATE_SNAP_TOLERANCE_DEG, MiddleRotateSessionState, ROTATE_ANIM_DURATION_SECS,
+    ROTATE_STEP_DEG, RotationSnapResult, SyncAngleTransition, SyncViewportTransition,
+    TransitionCoordMode, VIEWPORT_TRANSITION_DURATION_SECS, ViewportCamera2D,
+    apply_ortho_view_inverse, apply_ortho_view_matrix, compute_dynamic_min_zoom,
+    compute_rotated_fit_zoom, compute_rotation_snap, format_zoom_percent,
+    format_zoom_percent_value, is_right_angle_multiple, normalize_angle_360, rotated_bounding_size,
+    shortest_angle_delta_deg,
+};
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
 pub use control_plane_types::{
     CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
@@ -274,8 +285,9 @@ pub use theme_driver::{
     ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver, make_theme_snapshot_key,
 };
 pub use tile_assets::{
-    DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES, ResolvedTile, TileAtlasEntryState, TileAtlasHandle,
-    TileAtlasOp, TileAtlasPool,
+    DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES, DEFAULT_TILE_UPLOAD_BUDGET_PER_FRAME, ResolvedTile,
+    TileAtlasEntryState, TileAtlasHandle, TileAtlasOp, TileAtlasPool, TileUploadBudgetThrottler,
+    fill_tile_cell_rgba8, fill_tile_cell_with_halo_rgba8,
 };
 pub use tray::{
     DEFAULT_CUSTOM_MENU_TIMEOUT_MS, ManagedTrayHost, TrayCustomMenuHost,
@@ -313,6 +325,10 @@ pub use unbound_workspace::{
     DragTypeId, DropContext, DropEffect, DropResponse, DropTarget, HoldGate, StandardPayload,
     TabHoverActivateTimer, TabHoverActivated, TabHoverTarget, VirtualFileDesc,
     negotiate_drop_target, resolve_file_drop_effect,
+};
+pub use viewport_2d_state::{
+    PanConstraint, PixelZoomToggleState, ProgressiveTextureResolve, ProgressiveTextureTransition,
+    TextureQualityTier, TextureSource, TextureTransitionEntry, ViewportFitMode, ViewportSnapshot,
 };
 pub use window_content_overlay::{
     ActiveWindowContentOverlay, OcclusionCullingStats, WINDOW_CONTENT_OVERLAY_Z_BASE,

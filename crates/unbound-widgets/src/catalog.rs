@@ -4351,6 +4351,50 @@ where
             let mut glyphs = shape_centered(&mut shape, "Crop", desc.crop_rect(), 11.0);
             crate::image_cropper::emit_image_cropper(node, &desc, state, &mut glyphs)
         }
+        WidgetCatalogId::HexView => {
+            let hv_r = Rect::new(o.x, o.y, rect.size.x.min(480.0), rect.size.y.max(120.0));
+            let bytes = [
+                0x44u8, 0x58, 0x42, 0x43, 0x01, 0x02, 0x03, 0x04, 0x41, 0x42, 0x43, 0x44, 0x00,
+                0x10, 0x20, 0x30,
+            ];
+            let desc =
+                crate::hex_view::HexViewDesc::from_bytes(hv_r, &bytes[..]).with_field_spans(vec![
+                    crate::hex_view::HexFieldSpan::new(0, 4, "Magic", Token::PRIMARY),
+                ]);
+            crate::hex_view::emit_hex_view(node, &desc, state, &[])
+        }
+        WidgetCatalogId::OrientationGizmo3D => {
+            let vp_r = Rect::new(o.x, o.y, rect.size.x.min(320.0), rect.size.y.max(120.0));
+            let desc = crate::orientation_gizmo_3d::OrientationGizmo3DDesc::new(
+                crate::viewport_3d::ViewportCamera3D::default(),
+            );
+            crate::orientation_gizmo_3d::emit_orientation_gizmo_3d(node, vp_r, &desc, state)
+        }
+        WidgetCatalogId::PixelInspector => {
+            let pi_r = Rect::new(o.x, o.y, rect.size.x.min(220.0), 72.0);
+            let desc = crate::pixel_inspector::PixelInspectorDesc::new(pi_r);
+            crate::pixel_inspector::emit_pixel_inspector_with_shaper(
+                node,
+                &desc,
+                state,
+                |s, p, fs| shape(s, p, fs),
+            )
+        }
+        WidgetCatalogId::Viewport2D => {
+            let vp_r = Rect::new(o.x, o.y, rect.size.x.min(320.0), rect.size.y.max(120.0));
+            let desc = crate::viewport_2d::Viewport2DDesc::new(vp_r);
+            let (mut out, hit) = crate::viewport_2d::emit_viewport_2d_with_shaper(
+                node,
+                &desc,
+                false,
+                state,
+                |s, p, fs| shape(s, p, fs),
+            );
+            if out.hit.is_none() {
+                out.hit = Some(hit);
+            }
+            out
+        }
         WidgetCatalogId::Viewport3D => {
             let vp_r = Rect::new(o.x, o.y, rect.size.x.min(320.0), rect.size.y.max(120.0));
             let desc =

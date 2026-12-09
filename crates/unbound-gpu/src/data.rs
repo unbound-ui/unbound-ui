@@ -572,6 +572,12 @@ pub const IMAGE_ADDRESS_MODE_SHIFT: u32 = 9;
 /// [`GpuPayload::flags`] 第 9..=10 位：图像采样 UV 寻址模式掩码。
 pub const IMAGE_ADDRESS_MODE_MASK: u32 = 0x3 << IMAGE_ADDRESS_MODE_SHIFT;
 
+/// [`GpuPayload::flags`] 第 11 位：置位时表示源纹理已是线性空间（如 HDR / R32F），跳过 `srgb_to_linear` 解码。
+pub const IMAGE_FLAG_LINEAR_INPUT: u32 = 1 << 11;
+
+/// [`GpuPayload::flags`] 第 12 位：置位时启用 24B 贴图检视器参数（`p2 = [range_min, range_max]`、`line_width = exposure_ev`、`extra = gamma.to_bits()`、`_reserved[0] = mip_level.to_bits()`）。
+pub const IMAGE_FLAG_INSPECTOR_PARAMS: u32 = 1 << 12;
+
 /// 统一 7 档图像采样重建滤波模式。
 ///
 /// 供 `unbound-gpu`、`ExternalTextureDesc` 与 `Draw2dCommand::ExternalImage` 共享，
@@ -882,7 +888,7 @@ impl GpuPayload {
 
     /// 构造携带通道掩码与 Alpha 预览开关的图像采样载荷（默认双线性采样、无 Halo 标志）。
     #[must_use]
-    pub fn image_with_channel(
+    pub const fn image_with_channel(
         uv_min: [f32; 2],
         uv_max: [f32; 2],
         channel_mask: ImageChannelMask,
@@ -900,7 +906,7 @@ impl GpuPayload {
 
     /// 构造携带通道掩码、Alpha 预览开关、7 档采样重建滤波与可选 Halo UV 标志的图像采样载荷。
     #[must_use]
-    pub fn image_sampled(
+    pub const fn image_sampled(
         uv_min: [f32; 2],
         uv_max: [f32; 2],
         channel_mask: ImageChannelMask,
@@ -981,6 +987,79 @@ impl GpuPayload {
         crate::pipeline::TextureAddressMode::from_u8(
             ((self.flags & IMAGE_ADDRESS_MODE_MASK) >> IMAGE_ADDRESS_MODE_SHIFT) as u8,
         )
+    }
+
+    /// 为图像载荷附加或清除线性输入标志（跳过片元着色器 `srgb_to_linear` 解码）。
+    #[inline]
+    #[must_use]
+    pub const fn with_image_linear_input(mut self, linear_input: bool) -> Self {
+        if linear_input {
+            self.flags |= IMAGE_FLAG_LINEAR_INPUT;
+        } else {
+            self.flags &= !IMAGE_FLAG_LINEAR_INPUT;
+        }
+        self
+    }
+
+    /// 判断图像载荷是否启用了线性输入标志。
+    #[inline]
+    #[must_use]
+    pub const fn image_linear_input(&self) -> bool {
+        (self.flags & IMAGE_FLAG_LINEAR_INPUT) != 0
+    }
+
+    /// 为图像载荷写入 24B 贴图检视器参数（值域重映射、曝光 EV、Gamma 与显式 Mip 层级）。
+    #[inline]
+    #[must_use]
+    pub const fn with_image_inspector_params(
+        mut self,
+        range_min: f32,
+        range_max: f32,
+        exposure_ev: f32,
+        gamma: f32,
+        mip_level: f32,
+    ) -> Self {
+        self.flags |= IMAGE_FLAG_INSPECTOR_PARAMS;
+        self.p2 = [range_min, range_max];
+        self.line_width = exposure_ev;
+        self.extra = gamma.to_bits();
+        self._reserved[0] = mip_level.to_bits();
+        self
+    }
+
+    /// 判断图像载荷是否启用了贴图检视器参数。
+    #[inline]
+    #[must_use]
+    pub const fn image_has_inspector_params(&self) -> bool {
+        (self.flags & IMAGE_FLAG_INSPECTOR_PARAMS) != 0
+    }
+
+    /// 读取贴图检视器值域映射上下界 `(range_min, range_max)`。
+    #[inline]
+    #[must_use]
+    pub const fn image_inspector_range(&self) -> (f32, f32) {
+        (self.p2[0], self.p2[1])
+    }
+
+    /// 读取贴图检视器曝光补偿（EV）。
+    #[inline]
+    #[must_use]
+    pub const fn image_inspector_exposure(&self) -> f32 {
+        self.line_width
+    }
+
+    /// 读取贴图检视器显示 Gamma。
+    #[inline]
+    #[must_use]
+    pub const fn image_inspector_gamma(&self) -> f32 {
+        f32::from_bits(self.extra)
+    }
+
+    /// 读取贴图检视器显式采样 Mipmap 层级。
+    #[inline]
+    #[must_use]
+    pub const fn image_inspector_mip_level(&self) -> f32 {
+        f32::from_bits(self._reserved[0])
     }
 
     /// 构造程序化 SDF 网格载荷（次网格与主网格两级间距、线宽及颜色打包在同一 48B 载荷中）。
@@ -1697,6 +1776,20 @@ mod tests {
         assert_eq!(IMAGE_ADDRESS_MODE_MASK & IMAGE_FILTER_MASK, 0);
         assert_eq!(IMAGE_ADDRESS_MODE_MASK & IMAGE_FLAG_HALO_UV, 0);
         assert_eq!(IMAGE_ADDRESS_MODE_MASK & IMAGE_FLAG_ROTATE_CCW90, 0);
+        assert_eq!(IMAGE_ADDRESS_MODE_MASK & IMAGE_FLAG_LINEAR_INPUT, 0);
+        assert_eq!(IMAGE_FLAG_LINEAR_INPUT & IMAGE_FLAG_INSPECTOR_PARAMS, 0);
+
+        let inspector_pl =
+            GpuPayload::image_with_channel([0.0, 0.0], [1.0, 1.0], ImageChannelMask::Rgba, true)
+                .with_image_linear_input(true)
+                .with_image_inspector_params(-0.5, 2.5, 1.25, 2.2, 3.0);
+        assert_eq!(size_of::<GpuPayload>(), 48);
+        assert!(inspector_pl.image_linear_input());
+        assert!(inspector_pl.image_has_inspector_params());
+        assert_eq!(inspector_pl.image_inspector_range(), (-0.5, 2.5));
+        assert_eq!(inspector_pl.image_inspector_exposure(), 1.25);
+        assert_eq!(inspector_pl.image_inspector_gamma(), 2.2);
+        assert_eq!(inspector_pl.image_inspector_mip_level(), 3.0);
 
         let base = GpuPayload::image_sampled(
             [0.0, 0.0],

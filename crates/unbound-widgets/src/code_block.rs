@@ -185,17 +185,427 @@ impl CodeLanguage {
     }
 }
 
-/// 对单行代码进行词法分类。
+/// 推进单行的 `/* ... */` 跨行注释状态。
+#[must_use]
+pub fn advance_block_comment_state(line: &str, mut in_comment: bool) -> bool {
+    let mut index = 0usize;
+    let bytes = line.as_bytes();
+    while index < bytes.len() {
+        let rest = &line[index..];
+        if in_comment {
+            if rest.starts_with("*/") {
+                in_comment = false;
+                index += 2;
+            } else {
+                let ch = rest.chars().next().unwrap_or(' ');
+                index += ch.len_utf8();
+            }
+        } else if rest.starts_with("//") {
+            break;
+        } else if rest.starts_with("/*") {
+            in_comment = true;
+            index += 2;
+        } else if rest.starts_with('"') {
+            index += 1;
+            let mut escaped = false;
+            while index < bytes.len() {
+                let c = line[index..].chars().next().unwrap_or(' ');
+                index += c.len_utf8();
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    break;
+                }
+            }
+        } else {
+            let ch = rest.chars().next().unwrap_or(' ');
+            index += ch.len_utf8();
+        }
+    }
+    in_comment
+}
+
+/// 预扫描多行源码，返回每一行进入时是否处于 `/* ... */` 跨行注释状态。
+#[must_use]
+pub fn prescan_block_comments<S: AsRef<str>>(lines: &[S]) -> Vec<bool> {
+    let mut states = Vec::with_capacity(lines.len());
+    let mut in_comment = false;
+    for line in lines {
+        states.push(in_comment);
+        in_comment = advance_block_comment_state(line.as_ref(), in_comment);
+    }
+    states
+}
+
+/// 对单行代码进行词法分类（默认按 Rust 语法）。
 #[must_use]
 pub fn highlight_line(line: &str) -> Vec<CodeSpan> {
-    const KEYWORDS: [&str; 24] = [
-        "fn", "let", "mut", "if", "else", "match", "for", "while", "loop", "return", "struct",
-        "enum", "impl", "trait", "pub", "use", "mod", "const", "static", "async", "await", "self",
-        "Self", "where",
-    ];
+    highlight_line_with_language(line, CodeLanguage::Rust)
+}
+
+/// 按指定语言对单行代码进行词法分类（假定行首不处于跨行注释中）。
+#[must_use]
+pub fn highlight_line_with_language(line: &str, language: CodeLanguage) -> Vec<CodeSpan> {
+    highlight_line_with_state(line, language, false)
+}
+
+/// 按指定语言与行首 `/* ... */` 跨行注释状态对单行代码进行词法分类。
+#[must_use]
+pub fn highlight_line_with_state(
+    line: &str,
+    language: CodeLanguage,
+    in_block_comment: bool,
+) -> Vec<CodeSpan> {
+    match language {
+        CodeLanguage::Rust => highlight_c_like_line(line, CodeLanguage::Rust, in_block_comment),
+        CodeLanguage::Hlsl | CodeLanguage::Glsl | CodeLanguage::Msl => {
+            highlight_c_like_line(line, language, in_block_comment)
+        }
+        CodeLanguage::SpirvAsm => highlight_spirv_asm_line(line),
+        CodeLanguage::Json => highlight_json_line(line),
+        CodeLanguage::Hex => highlight_hex_line(line),
+    }
+}
+
+fn find_quoted_end(line: &str, start_quote_idx: usize, quote: char) -> usize {
+    let mut idx = start_quote_idx + quote.len_utf8();
+    let mut escaped = false;
+    while idx < line.len() {
+        let ch = line[idx..].chars().next().unwrap_or(' ');
+        idx += ch.len_utf8();
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == quote {
+            return idx;
+        }
+    }
+    line.len()
+}
+
+fn scan_number_end(rest: &str) -> usize {
+    if rest.starts_with("0x")
+        || rest.starts_with("0X")
+        || rest.starts_with("0b")
+        || rest.starts_with("0B")
+        || rest.starts_with("0o")
+        || rest.starts_with("0O")
+    {
+        let mut end = 2usize;
+        for ch in rest[2..].chars() {
+            if ch.is_ascii_hexdigit() || ch == '_' {
+                end += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        return end;
+    }
+    let mut end = 0usize;
+    let mut prev_exp = false;
+    for ch in rest.chars() {
+        if ch.is_ascii_digit() || ch == '.' || ch == '_' {
+            end += ch.len_utf8();
+            prev_exp = false;
+        } else if ch == 'e' || ch == 'E' {
+            end += ch.len_utf8();
+            prev_exp = true;
+        } else if prev_exp && (ch == '+' || ch == '-') {
+            end += ch.len_utf8();
+            prev_exp = false;
+        } else if matches!(ch, 'f' | 'h' | 'u' | 'i') {
+            // 仅消费常见字面量后缀起点，避免吞掉紧邻的标识符。
+            end += ch.len_utf8();
+            prev_exp = false;
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+fn classify_c_like_word(language: CodeLanguage, word: &str, followed_by_paren: bool) -> SyntaxToken {
+    if language.keywords().contains(&word) {
+        return SyntaxToken::Keyword;
+    }
+    match language {
+        CodeLanguage::Rust => {
+            if matches!(
+                word,
+                "type" | "crate" | "super" | "in" | "as" | "ref" | "true" | "false" | "unsafe"
+                    | "dyn" | "move"
+            ) {
+                SyntaxToken::Keyword
+            } else if matches!(
+                word,
+                "u8" | "u16"
+                    | "u32"
+                    | "u64"
+                    | "u128"
+                    | "usize"
+                    | "i8"
+                    | "i16"
+                    | "i32"
+                    | "i64"
+                    | "i128"
+                    | "isize"
+                    | "f32"
+                    | "f64"
+                    | "bool"
+                    | "char"
+                    | "str"
+            ) || word.chars().next().is_some_and(char::is_uppercase)
+            {
+                SyntaxToken::Type
+            } else if followed_by_paren {
+                SyntaxToken::Function
+            } else {
+                SyntaxToken::Plain
+            }
+        }
+        CodeLanguage::Hlsl => {
+            if matches!(
+                word,
+                "struct"
+                    | "tbuffer"
+                    | "do"
+                    | "switch"
+                    | "case"
+                    | "default"
+                    | "break"
+                    | "continue"
+                    | "discard"
+                    | "const"
+                    | "static"
+                    | "uniform"
+                    | "in"
+                    | "out"
+                    | "inout"
+                    | "groupshared"
+                    | "technique"
+                    | "pass"
+                    | "true"
+                    | "false"
+            ) {
+                SyntaxToken::Keyword
+            } else if word.starts_with("SV_")
+                || matches!(
+                    word,
+                    "float"
+                        | "float2"
+                        | "float3"
+                        | "float4"
+                        | "float2x2"
+                        | "float3x3"
+                        | "float3x4"
+                        | "float4x4"
+                        | "half"
+                        | "half2"
+                        | "half3"
+                        | "half4"
+                        | "int"
+                        | "int2"
+                        | "int3"
+                        | "int4"
+                        | "uint"
+                        | "uint2"
+                        | "uint3"
+                        | "uint4"
+                        | "bool"
+                        | "void"
+                        | "matrix"
+                        | "vector"
+                        | "Texture2D"
+                        | "Texture3D"
+                        | "TextureCube"
+                        | "Texture2DArray"
+                        | "RWTexture2D"
+                        | "RWTexture3D"
+                        | "StructuredBuffer"
+                        | "RWStructuredBuffer"
+                        | "ByteAddressBuffer"
+                        | "RWByteAddressBuffer"
+                        | "Buffer"
+                        | "RWBuffer"
+                        | "SamplerState"
+                        | "SamplerComparisonState"
+                )
+                || word.chars().next().is_some_and(char::is_uppercase)
+            {
+                SyntaxToken::Type
+            } else if followed_by_paren {
+                SyntaxToken::Function
+            } else {
+                SyntaxToken::Plain
+            }
+        }
+        CodeLanguage::Glsl => {
+            if matches!(
+                word,
+                "smooth"
+                    | "noperspective"
+                    | "const"
+                    | "struct"
+                    | "while"
+                    | "do"
+                    | "switch"
+                    | "case"
+                    | "default"
+                    | "break"
+                    | "continue"
+                    | "discard"
+                    | "shared"
+                    | "coherent"
+                    | "volatile"
+                    | "restrict"
+                    | "readonly"
+                    | "writeonly"
+                    | "location"
+                    | "binding"
+                    | "set"
+                    | "push_constant"
+                    | "std140"
+                    | "std430"
+                    | "local_size_x"
+                    | "local_size_y"
+                    | "local_size_z"
+                    | "true"
+                    | "false"
+            ) {
+                SyntaxToken::Keyword
+            } else if word.starts_with("gl_")
+                || word.starts_with("vec")
+                || word.starts_with("ivec")
+                || word.starts_with("uvec")
+                || word.starts_with("bvec")
+                || word.starts_with("mat")
+                || matches!(
+                    word,
+                    "void"
+                        | "bool"
+                        | "int"
+                        | "uint"
+                        | "float"
+                        | "double"
+                        | "sampler2D"
+                        | "sampler3D"
+                        | "samplerCube"
+                        | "image2D"
+                        | "image3D"
+                        | "uimage2D"
+                        | "iimage2D"
+                )
+                || word.chars().next().is_some_and(char::is_uppercase)
+            {
+                SyntaxToken::Type
+            } else if followed_by_paren {
+                SyntaxToken::Function
+            } else {
+                SyntaxToken::Plain
+            }
+        }
+        CodeLanguage::Msl => {
+            if matches!(
+                word,
+                "const"
+                    | "struct"
+                    | "class"
+                    | "namespace"
+                    | "using"
+                    | "if"
+                    | "else"
+                    | "for"
+                    | "while"
+                    | "do"
+                    | "switch"
+                    | "case"
+                    | "default"
+                    | "break"
+                    | "continue"
+                    | "discard_fragment"
+                    | "stage_in"
+                    | "attribute"
+                    | "buffer"
+                    | "texture"
+                    | "true"
+                    | "false"
+            ) {
+                SyntaxToken::Keyword
+            } else if matches!(
+                word,
+                "void"
+                    | "bool"
+                    | "int"
+                    | "uint"
+                    | "short"
+                    | "ushort"
+                    | "half"
+                    | "half2"
+                    | "half3"
+                    | "half4"
+                    | "float"
+                    | "float2"
+                    | "float3"
+                    | "float4"
+                    | "float2x2"
+                    | "float3x3"
+                    | "float4x4"
+                    | "int2"
+                    | "int3"
+                    | "int4"
+                    | "uint2"
+                    | "uint3"
+                    | "uint4"
+                    | "texture2d"
+                    | "texture3d"
+                    | "texturecube"
+                    | "depth2d"
+                    | "sampler"
+            ) || word.chars().next().is_some_and(char::is_uppercase)
+            {
+                SyntaxToken::Type
+            } else if followed_by_paren {
+                SyntaxToken::Function
+            } else {
+                SyntaxToken::Plain
+            }
+        }
+        CodeLanguage::SpirvAsm | CodeLanguage::Json | CodeLanguage::Hex => SyntaxToken::Plain,
+    }
+}
+
+fn highlight_c_like_line(
+    line: &str,
+    language: CodeLanguage,
+    in_block_comment: bool,
+) -> Vec<CodeSpan> {
     let mut spans = Vec::new();
     let mut index = 0usize;
     let bytes = line.as_bytes();
+
+    if in_block_comment {
+        if let Some(close) = line.find("*/") {
+            let end = close + 2;
+            spans.push(CodeSpan {
+                range: 0..end,
+                token: SyntaxToken::Comment,
+            });
+            index = end;
+        } else {
+            if !line.is_empty() {
+                spans.push(CodeSpan {
+                    range: 0..line.len(),
+                    token: SyntaxToken::Comment,
+                });
+            }
+            return spans;
+        }
+    }
+
+    let mut expect_include_path = false;
     while index < bytes.len() {
         let rest = &line[index..];
         if rest.starts_with("//") {
@@ -205,23 +615,73 @@ pub fn highlight_line(line: &str) -> Vec<CodeSpan> {
             });
             break;
         }
-        if rest.starts_with('"') || rest.starts_with('\'') {
-            let quote = rest.as_bytes()[0] as char;
+        if let Some(after) = rest.strip_prefix("/*") {
+            let end = after
+                .find("*/")
+                .map_or(line.len(), |close| index + 2 + close + 2);
+            spans.push(CodeSpan {
+                range: index..end,
+                token: SyntaxToken::Comment,
+            });
+            index = end;
+            continue;
+        }
+        if language != CodeLanguage::Rust && rest.starts_with('#') {
+            let directive_end = rest[1..]
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .map_or(line.len(), |close| index + 1 + close);
+            let directive = &line[index..directive_end];
+            spans.push(CodeSpan {
+                range: index..directive_end,
+                token: SyntaxToken::Keyword,
+            });
+            expect_include_path = directive == "#include";
+            index = directive_end;
+            continue;
+        }
+        if expect_include_path && rest.starts_with('<') {
             let end = rest[1..]
-                .find(quote)
+                .find('>')
                 .map_or(line.len(), |close| index + 1 + close + 1);
             spans.push(CodeSpan {
                 range: index..end,
                 token: SyntaxToken::String,
             });
+            expect_include_path = false;
             index = end;
             continue;
         }
+        if rest.starts_with('"') {
+            let end = find_quoted_end(line, index, '"');
+            spans.push(CodeSpan {
+                range: index..end,
+                token: SyntaxToken::String,
+            });
+            expect_include_path = false;
+            index = end;
+            continue;
+        }
+        if rest.starts_with('\'') && language == CodeLanguage::Rust {
+            // 区分字符字面量 `'a'` / `'\n'` 与生命周期 `'a`。
+            let mut chars = rest[1..].chars();
+            let is_char_lit = match chars.next() {
+                Some('\\') => chars.next().is_some() && chars.next() == Some('\''),
+                Some(c) if c != '\'' => chars.next() == Some('\''),
+                _ => false,
+            };
+            if is_char_lit {
+                let end = find_quoted_end(line, index, '\'');
+                spans.push(CodeSpan {
+                    range: index..end,
+                    token: SyntaxToken::String,
+                });
+                index = end;
+                continue;
+            }
+        }
         let ch = rest.chars().next().unwrap_or(' ');
         if ch.is_ascii_digit() {
-            let end = rest
-                .find(|c: char| !c.is_ascii_digit() && c != '.' && c != '_')
-                .map_or(line.len(), |close| index + close);
+            let end = index + scan_number_end(rest);
             spans.push(CodeSpan {
                 range: index..end,
                 token: SyntaxToken::Number,
@@ -235,12 +695,140 @@ pub fn highlight_line(line: &str) -> Vec<CodeSpan> {
                 .map_or(line.len(), |close| index + close);
             let word = &line[index..end];
             let after = line[end..].trim_start();
-            let token = if KEYWORDS.contains(&word) {
+            let followed_by_paren = after.starts_with('(') || (language == CodeLanguage::Rust && after.starts_with('!'));
+            let token = classify_c_like_word(language, word, followed_by_paren);
+            spans.push(CodeSpan {
+                range: index..end,
+                token,
+            });
+            index = end;
+            continue;
+        }
+        spans.push(CodeSpan {
+            range: index..index + ch.len_utf8(),
+            token: SyntaxToken::Plain,
+        });
+        index += ch.len_utf8();
+    }
+    spans
+}
+
+fn is_spirv_type_or_storage_word(word: &str) -> bool {
+    matches!(
+        word,
+        "Input"
+            | "Output"
+            | "Uniform"
+            | "UniformConstant"
+            | "StorageBuffer"
+            | "Function"
+            | "Private"
+            | "Workgroup"
+            | "CrossWorkgroup"
+            | "PushConstant"
+            | "Image"
+            | "SampledImage"
+            | "PhysicalStorageBuffer"
+            | "Vertex"
+            | "TessellationControl"
+            | "TessellationEvaluation"
+            | "Geometry"
+            | "Fragment"
+            | "GLCompute"
+            | "Kernel"
+            | "OriginUpperLeft"
+            | "OriginLowerLeft"
+            | "Location"
+            | "Binding"
+            | "DescriptorSet"
+            | "BuiltIn"
+            | "Position"
+            | "FragCoord"
+            | "GlobalInvocationId"
+            | "LocalInvocationId"
+            | "WorkgroupId"
+            | "Block"
+            | "BufferBlock"
+            | "ColMajor"
+            | "RowMajor"
+            | "MatrixStride"
+            | "ArrayStride"
+            | "Offset"
+            | "Logical"
+            | "Simple"
+            | "GLSL450"
+            | "Shader"
+            | "Void"
+            | "Bool"
+            | "Int"
+            | "Float"
+            | "Vector"
+            | "Matrix"
+            | "Array"
+            | "RuntimeArray"
+            | "Struct"
+            | "Pointer"
+            | "None"
+    )
+}
+
+fn highlight_spirv_asm_line(line: &str) -> Vec<CodeSpan> {
+    let mut spans = Vec::new();
+    let mut index = 0usize;
+    let bytes = line.as_bytes();
+    while index < bytes.len() {
+        let rest = &line[index..];
+        if rest.starts_with(';') {
+            spans.push(CodeSpan {
+                range: index..line.len(),
+                token: SyntaxToken::Comment,
+            });
+            break;
+        }
+        if rest.starts_with('"') {
+            let end = find_quoted_end(line, index, '"');
+            spans.push(CodeSpan {
+                range: index..end,
+                token: SyntaxToken::String,
+            });
+            index = end;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix('%') {
+            let end = after
+                .find(|c: char| !c.is_alphanumeric() && c != '_' && c != '.')
+                .map_or(line.len(), |close| index + 1 + close);
+            spans.push(CodeSpan {
+                range: index..end,
+                token: SyntaxToken::Function,
+            });
+            index = end;
+            continue;
+        }
+        let ch = rest.chars().next().unwrap_or(' ');
+        if ch.is_ascii_digit()
+            || (ch == '-' && rest[1..].chars().next().is_some_and(|c| c.is_ascii_digit()))
+        {
+            let num_rest = if ch == '-' { &rest[1..] } else { rest };
+            let num_end = scan_number_end(num_rest);
+            let end = index + usize::from(ch == '-') + num_end;
+            spans.push(CodeSpan {
+                range: index..end,
+                token: SyntaxToken::Number,
+            });
+            index = end;
+            continue;
+        }
+        if ch.is_alphabetic() || ch == '_' {
+            let end = rest
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .map_or(line.len(), |close| index + close);
+            let word = &line[index..end];
+            let token = if word.starts_with("Op") || CodeLanguage::SpirvAsm.keywords().contains(&word)
+            {
                 SyntaxToken::Keyword
-            } else if word.chars().next().is_some_and(char::is_uppercase) {
+            } else if is_spirv_type_or_storage_word(word) {
                 SyntaxToken::Type
-            } else if after.starts_with('(') {
-                SyntaxToken::Function
             } else {
                 SyntaxToken::Plain
             };
@@ -251,6 +839,90 @@ pub fn highlight_line(line: &str) -> Vec<CodeSpan> {
             index = end;
             continue;
         }
+        spans.push(CodeSpan {
+            range: index..index + ch.len_utf8(),
+            token: SyntaxToken::Plain,
+        });
+        index += ch.len_utf8();
+    }
+    spans
+}
+
+fn highlight_json_line(line: &str) -> Vec<CodeSpan> {
+    let mut spans = Vec::new();
+    let mut index = 0usize;
+    let bytes = line.as_bytes();
+    while index < bytes.len() {
+        let rest = &line[index..];
+        if rest.starts_with('"') {
+            let end = find_quoted_end(line, index, '"');
+            let is_key = line[end..].trim_start().starts_with(':');
+            spans.push(CodeSpan {
+                range: index..end,
+                token: if is_key {
+                    SyntaxToken::Keyword
+                } else {
+                    SyntaxToken::String
+                },
+            });
+            index = end;
+            continue;
+        }
+        let ch = rest.chars().next().unwrap_or(' ');
+        if ch.is_ascii_digit()
+            || (ch == '-' && rest[1..].chars().next().is_some_and(|c| c.is_ascii_digit()))
+        {
+            let num_rest = if ch == '-' { &rest[1..] } else { rest };
+            let end = index + usize::from(ch == '-') + scan_number_end(num_rest);
+            spans.push(CodeSpan {
+                range: index..end,
+                token: SyntaxToken::Number,
+            });
+            index = end;
+            continue;
+        }
+        if ch.is_alphabetic() || ch == '_' {
+            let end = rest
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .map_or(line.len(), |close| index + close);
+            let word = &line[index..end];
+            let token = if matches!(word, "true" | "false" | "null") {
+                SyntaxToken::Type
+            } else {
+                SyntaxToken::Plain
+            };
+            spans.push(CodeSpan {
+                range: index..end,
+                token,
+            });
+            index = end;
+            continue;
+        }
+        spans.push(CodeSpan {
+            range: index..index + ch.len_utf8(),
+            token: SyntaxToken::Plain,
+        });
+        index += ch.len_utf8();
+    }
+    spans
+}
+
+fn highlight_hex_line(line: &str) -> Vec<CodeSpan> {
+    let mut spans = Vec::new();
+    let mut index = 0usize;
+    let bytes = line.as_bytes();
+    while index < bytes.len() {
+        let rest = &line[index..];
+        if rest.starts_with("0x") || rest.starts_with("0X") {
+            let end = index + scan_number_end(rest);
+            spans.push(CodeSpan {
+                range: index..end,
+                token: SyntaxToken::Number,
+            });
+            index = end;
+            continue;
+        }
+        let ch = rest.chars().next().unwrap_or(' ');
         spans.push(CodeSpan {
             range: index..index + ch.len_utf8(),
             token: SyntaxToken::Plain,

@@ -1789,130 +1789,18 @@ fn import_win32_external_video_image(
     handle: &VideoExternalHandleDesc,
 ) -> Result<ImportedExternalVideoImage, GpuError> {
     let desc = build_external_image_desc(width, height, format, handle);
-    let (vk_format, handle_type) = ExternalMemoryImporter::prepare_import(&desc)
-        .map_err(|msg| GpuError::InvalidArgument(msg.to_string()))?;
+    let raw = ExternalMemoryImporter::import_win32_image_and_memory(
+        gpu,
+        &desc,
+        vk::ImageCreateFlags::MUTABLE_FORMAT | vk::ImageCreateFlags::EXTENDED_USAGE,
+        vk::ImageUsageFlags::SAMPLED,
+    )?;
+    let image = raw.image;
+    let memory = raw.memory;
+    let device = &gpu.device;
 
-    // SAFETY: 已校验设备启用 `VK_KHR_external_memory_win32` 且描述符合法；导入前先通过物理设备
-    // 外部图像格式能力查询确认驱动支持 `IMPORTABLE` 与尺寸上限，失败时完整回滚已创建句柄。
+    // SAFETY: `image` 与 `memory` 已通过通用 Win32 导入辅助绑定成功，失败时完整回滚已创建视图与图像。
     unsafe {
-        let image_flags =
-            vk::ImageCreateFlags::MUTABLE_FORMAT | vk::ImageCreateFlags::EXTENDED_USAGE;
-        let mut ext_fmt_info =
-            vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(handle_type);
-        let fmt_info = vk::PhysicalDeviceImageFormatInfo2::default()
-            .format(vk_format)
-            .ty(vk::ImageType::TYPE_2D)
-            .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(vk::ImageUsageFlags::SAMPLED)
-            .flags(image_flags)
-            .push_next(&mut ext_fmt_info);
-        let mut ext_fmt_props = vk::ExternalImageFormatProperties::default();
-        let mut fmt_props = vk::ImageFormatProperties2::default().push_next(&mut ext_fmt_props);
-        if let Err(err) = gpu.instance.get_physical_device_image_format_properties2(
-            gpu.physical,
-            &fmt_info,
-            &mut fmt_props,
-        ) {
-            return Err(GpuError::InvalidArgument(format!(
-                "physical device does not support importing external video format {vk_format:?} ({handle_type:?}): {err:?}"
-            )));
-        }
-        let max_extent = fmt_props.image_format_properties.max_extent;
-        let ext_features = ext_fmt_props
-            .external_memory_properties
-            .external_memory_features;
-        if !ext_features.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE) {
-            return Err(GpuError::InvalidArgument(format!(
-                "external video format {vk_format:?} ({handle_type:?}) lacks IMPORTABLE feature"
-            )));
-        }
-        if width > max_extent.width || height > max_extent.height {
-            return Err(GpuError::InvalidArgument(format!(
-                "external video extent {width}x{height} exceeds driver limit {}x{}",
-                max_extent.width, max_extent.height
-            )));
-        }
-
-        let device = &gpu.device;
-        let mut ext_image_info =
-            vk::ExternalMemoryImageCreateInfo::default().handle_types(handle_type);
-        let image = device
-            .create_image(
-                &vk::ImageCreateInfo::default()
-                    .flags(image_flags)
-                    .image_type(vk::ImageType::TYPE_2D)
-                    .format(vk_format)
-                    .extent(vk::Extent3D {
-                        width,
-                        height,
-                        depth: 1,
-                    })
-                    .mip_levels(1)
-                    .array_layers(1)
-                    .samples(vk::SampleCountFlags::TYPE_1)
-                    .tiling(vk::ImageTiling::OPTIMAL)
-                    .usage(vk::ImageUsageFlags::SAMPLED)
-                    .initial_layout(vk::ImageLayout::UNDEFINED)
-                    .push_next(&mut ext_image_info),
-                None,
-            )
-            .map_err(GpuError::from)?;
-
-        let requirements = device.get_image_memory_requirements(image);
-        let mut allowed_type_bits = requirements.memory_type_bits;
-        let is_opaque = matches!(
-            handle_type,
-            vk::ExternalMemoryHandleTypeFlags::OPAQUE_WIN32
-                | vk::ExternalMemoryHandleTypeFlags::OPAQUE_WIN32_KMT
-        );
-        if !is_opaque {
-            let ext_win32 = ash::khr::external_memory_win32::Device::new(&gpu.instance, device);
-            let mut handle_props = vk::MemoryWin32HandlePropertiesKHR::default();
-            if let Err(err) = ext_win32.get_memory_win32_handle_properties(
-                handle_type,
-                handle.raw_handle as vk::HANDLE,
-                &mut handle_props,
-            ) {
-                device.destroy_image(image, None);
-                return Err(GpuError::from(err));
-            }
-            allowed_type_bits &= handle_props.memory_type_bits;
-        }
-        let Some(type_index) =
-            gpu.memory_type_index_for_bits(allowed_type_bits, MemoryKind::DeviceLocal)
-        else {
-            device.destroy_image(image, None);
-            return Err(GpuError::Allocation(
-                "no compatible device-local memory type for imported Win32 video image".into(),
-            ));
-        };
-
-        let mut import_win32 = vk::ImportMemoryWin32HandleInfoKHR::default()
-            .handle_type(handle_type)
-            .handle(handle.raw_handle as vk::HANDLE);
-        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
-        let alloc_size = requirements.size.max(desc.allocation_size);
-        let mut alloc_info = vk::MemoryAllocateInfo::default()
-            .allocation_size(alloc_size)
-            .memory_type_index(type_index)
-            .push_next(&mut import_win32);
-        if desc.handle_kind.requires_dedicated_allocation() {
-            alloc_info = alloc_info.push_next(&mut dedicated);
-        }
-
-        let memory = match device.allocate_memory(&alloc_info, None) {
-            Ok(mem) => mem,
-            Err(err) => {
-                device.destroy_image(image, None);
-                return Err(GpuError::from(err));
-            }
-        };
-        if let Err(err) = device.bind_image_memory(image, memory, 0) {
-            device.destroy_image(image, None);
-            device.free_memory(memory, None);
-            return Err(GpuError::from(err));
-        }
-
         let plane_formats = source_plane_vk_formats(format);
         let plane_aspects = [
             vk::ImageAspectFlags::PLANE_0,

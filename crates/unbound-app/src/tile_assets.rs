@@ -600,6 +600,149 @@ impl TileAtlasPool {
     }
 }
 
+/// 默认单帧瓦片上传预算（常规显存下的基线值）。
+pub const DEFAULT_TILE_UPLOAD_BUDGET_PER_FRAME: usize = 8;
+
+/// 单帧瓦片上传预算节流器。
+///
+/// 用于控制每帧提交到 [`TileAtlasPool`] 的纹理上传数量，避免突发解码集中上传造成帧时间抖动。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TileUploadBudgetThrottler {
+    budget_per_frame: usize,
+    uploaded_this_frame: usize,
+}
+
+impl Default for TileUploadBudgetThrottler {
+    fn default() -> Self {
+        Self::new(DEFAULT_TILE_UPLOAD_BUDGET_PER_FRAME)
+    }
+}
+
+impl TileUploadBudgetThrottler {
+    /// 以指定单帧上传上限构造节流器（下限自动钳制为 `1`）。
+    #[must_use]
+    pub fn new(budget_per_frame: usize) -> Self {
+        Self {
+            budget_per_frame: budget_per_frame.max(1),
+            uploaded_this_frame: 0,
+        }
+    }
+
+    /// 返回当前单帧上传预算上限。
+    #[inline]
+    #[must_use]
+    pub const fn budget_per_frame(&self) -> usize {
+        self.budget_per_frame
+    }
+
+    /// 动态调整单帧上传预算上限（下限自动钳制为 `1`）。
+    pub fn set_budget_per_frame(&mut self, budget: usize) {
+        self.budget_per_frame = budget.max(1);
+    }
+
+    /// 返回本帧已消耗的上传配额。
+    #[inline]
+    #[must_use]
+    pub const fn uploaded_this_frame(&self) -> usize {
+        self.uploaded_this_frame
+    }
+
+    /// 返回本帧剩余可用的上传配额。
+    #[inline]
+    #[must_use]
+    pub const fn remaining_this_frame(&self) -> usize {
+        self.budget_per_frame
+            .saturating_sub(self.uploaded_this_frame)
+    }
+
+    /// 在每帧开始时重置本帧已上传计数。
+    pub fn begin_frame(&mut self) {
+        self.uploaded_this_frame = 0;
+    }
+
+    /// 尝试消耗 1 次单帧上传配额；若已达预算上限则返回 `false`。
+    pub fn try_consume(&mut self) -> bool {
+        if self.uploaded_this_frame < self.budget_per_frame {
+            self.uploaded_this_frame += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 尝试消耗最多 `count` 次单帧上传配额，返回实际获准的次数。
+    pub fn try_consume_n(&mut self, count: usize) -> usize {
+        let allowed = count.min(self.remaining_this_frame());
+        self.uploaded_this_frame += allowed;
+        allowed
+    }
+}
+
+/// 将含 Halo 边距的瓦片像素钳边填充至图集物理格边长（如 `520×520×4`）。
+///
+/// 当源缓冲尺寸小于 `cell_px`（如图像右边缘/底边缘不足整格的残片瓦片）时，
+/// 对右/下越界像素自动复制源图像末列/末行像素，避免双线性采样渗入未定义透明黑边。
+#[must_use]
+pub fn fill_tile_cell_rgba8(pixels: &[u8], width: u32, height: u32, cell_px: u32) -> Vec<u8> {
+    let src_w = width as usize;
+    let src_h = height as usize;
+    let target = cell_px as usize;
+    if src_w == target && src_h == target && pixels.len() == target * target * 4 {
+        return pixels.to_vec();
+    }
+    let mut output = vec![0_u8; target * target * 4];
+    if src_w == 0 || src_h == 0 || target == 0 {
+        return output;
+    }
+    for y in 0..target {
+        let sy = y.min(src_h - 1);
+        for x in 0..target {
+            let sx = x.min(src_w - 1);
+            let src_off = (sy * src_w + sx) * 4;
+            let dst_off = (y * target + x) * 4;
+            if src_off + 4 <= pixels.len() {
+                output[dst_off..dst_off + 4].copy_from_slice(&pixels[src_off..src_off + 4]);
+            }
+        }
+    }
+    output
+}
+
+/// 将无 Halo 的有效内容瓦片像素（`width × height`）按指定 `halo_px` 进行四周钳边扩展并填充至
+/// `(tile_px + 2 * halo_px)` 物理格边长。
+#[must_use]
+pub fn fill_tile_cell_with_halo_rgba8(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    tile_px: u32,
+    halo_px: u32,
+) -> Vec<u8> {
+    let cell_px = tile_px.saturating_add(halo_px.saturating_mul(2));
+    let target = cell_px as usize;
+    let mut output = vec![0_u8; target * target * 4];
+    let src_w = width as usize;
+    let src_h = height as usize;
+    if src_w == 0 || src_h == 0 || target == 0 {
+        return output;
+    }
+    let halo = halo_px as isize;
+    let max_x = (src_w - 1) as isize;
+    let max_y = (src_h - 1) as isize;
+    for y in 0..target {
+        let sy = (y as isize - halo).clamp(0, max_y) as usize;
+        for x in 0..target {
+            let sx = (x as isize - halo).clamp(0, max_x) as usize;
+            let src_off = (sy * src_w + sx) * 4;
+            let dst_off = (y * target + x) * 4;
+            if src_off + 4 <= pixels.len() {
+                output[dst_off..dst_off + 4].copy_from_slice(&pixels[src_off..src_off + 4]);
+            }
+        }
+    }
+    output
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -684,5 +827,40 @@ mod tests {
         assert!(pool.update_tile(h0, cell_bytes).is_ok());
         assert!(pool.resolve(h0).is_some());
         assert_eq!(pool.take_evicted_handles(), vec![h1]);
+    }
+
+    #[test]
+    fn tile_cell_clamp_fill_and_upload_budget_throttler_invariants() {
+        let mut throttler = TileUploadBudgetThrottler::new(0);
+        assert_eq!(throttler.budget_per_frame(), 1);
+        assert_eq!(throttler.remaining_this_frame(), 1);
+        assert!(throttler.try_consume());
+        assert!(!throttler.try_consume());
+        throttler.begin_frame();
+        assert_eq!(throttler.uploaded_this_frame(), 0);
+        throttler.set_budget_per_frame(4);
+        assert_eq!(throttler.try_consume_n(10), 4);
+        assert_eq!(throttler.remaining_this_frame(), 0);
+
+        let src = [
+            10, 20, 30, 255, // (0,0)
+            40, 50, 60, 255, // (1,0)
+            70, 80, 90, 255, // (0,1)
+            100, 110, 120, 255, // (1,1)
+        ];
+        let filled = fill_tile_cell_rgba8(&src, 2, 2, 4);
+        assert_eq!(filled.len(), 4 * 4 * 4);
+        let corner_off = (3 * 4 + 3) * 4;
+        assert_eq!(&filled[corner_off..corner_off + 4], &[100, 110, 120, 255]);
+
+        let halo_filled = fill_tile_cell_with_halo_rgba8(&src, 2, 2, 2, 1);
+        assert_eq!(halo_filled.len(), 4 * 4 * 4);
+        // 左上角 Halo (0,0) 应钳边复制源 (0,0)
+        assert_eq!(&halo_filled[0..4], &[10, 20, 30, 255]);
+        // 右下角 Halo (3,3) 应钳边复制源 (1,1)
+        assert_eq!(
+            &halo_filled[corner_off..corner_off + 4],
+            &[100, 110, 120, 255]
+        );
     }
 }

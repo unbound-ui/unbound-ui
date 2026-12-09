@@ -17,10 +17,11 @@ use unbound_asset::{
 };
 use unbound_gpu::atlas::{AtlasKind, AtlasUpload, PAGE_SIZE};
 use unbound_gpu::device::CompressedTextureCapabilities;
+use unbound_gpu::frame::{ExternalTextureFormat, ManagedExternalTextureDesc};
 use unbound_gpu::pipeline::EXTERNAL_TEXTURE_BASE;
 use unbound_gpu::{
-    ExternalTextureFilter, MAX_SUB_REGION_BLUR_SLOTS, TextureAddressMode, TextureBlurParams,
-    TextureBlurSourceKey, VideoUploadTier,
+    ExternalImageDesc, ExternalTextureFilter, MAX_SUB_REGION_BLUR_SLOTS, TextureAddressMode,
+    TextureBlurParams, TextureBlurSourceKey, VideoUploadTier,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::TextEngine;
@@ -107,6 +108,54 @@ pub enum ExternalTextureOp {
     },
 }
 
+/// 供渲染宿主消费的通用外部纹理与零拷贝句柄 GPU 操作队列项（支持 HDR/R32F、多级 Mipmap、Win32 导入与外部视图注册）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ManagedExternalTextureOp {
+    /// 分配外部纹理槽并上传通用格式像素数据（含完整 Mipmap 链）。
+    Upload {
+        /// 逻辑句柄。
+        handle: ExternalTextureHandle,
+        /// 纹理格式、尺寸、Mip 层数与采样器描述。
+        desc: ManagedExternalTextureDesc,
+        /// 紧凑像素数据（含完整 Mipmap 链）。
+        data: Vec<u8>,
+    },
+    /// 对已存在的外部纹理执行同描述原地像素更新。
+    Update {
+        /// 逻辑句柄。
+        handle: ExternalTextureHandle,
+        /// 纹理格式、尺寸与 Mip 层数描述。
+        desc: ManagedExternalTextureDesc,
+        /// 紧凑像素数据（含完整 Mipmap 链）。
+        data: Vec<u8>,
+    },
+    /// 通过 `VK_KHR_external_memory_win32` 零拷贝导入共享 Win32 句柄并绑定至外部槽位。
+    ImportWin32 {
+        /// 逻辑句柄。
+        handle: ExternalTextureHandle,
+        /// Win32 外部图像导入描述符。
+        desc: ExternalImageDesc,
+    },
+    /// 将外部已创建的 `VkImageView` 与 `VkSampler`（原始 `u64` 句柄）零拷贝注册至外部槽位。
+    RegisterView {
+        /// 逻辑句柄。
+        handle: ExternalTextureHandle,
+        /// 外部 `VkImageView` 原始句柄值（`ash::vk::Handle::as_raw`）。
+        raw_image_view: u64,
+        /// 外部 `VkSampler` 原始句柄值（`ash::vk::Handle::as_raw`）。
+        raw_sampler: u64,
+        /// 纹理宽度（像素）。
+        width: u32,
+        /// 纹理高度（像素）。
+        height: u32,
+    },
+    /// 销毁或解绑外部纹理并归还其 GPU Bindless 槽位。
+    Release {
+        /// 逻辑句柄。
+        handle: ExternalTextureHandle,
+    },
+}
+
 /// 单帧中请求对外部纹理、视频表面或图集子区域执行零拷贝 GPU 高斯模糊的任务条目。
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct TextureBlurRequest {
@@ -139,8 +188,11 @@ struct ExternalTextureRecord {
     state: ExternalTextureState,
     width: u32,
     height: u32,
+    format: ExternalTextureFormat,
+    mip_levels: u32,
     filter: ExternalTextureFilter,
     address_mode: TextureAddressMode,
+    managed_pipeline: bool,
 }
 
 fn validate_rgba8_len(width: u32, height: u32, len: usize) -> bool {
@@ -264,6 +316,7 @@ pub struct AssetHub {
     next_id: u32,
     external_textures: FxHashMap<ExternalTextureHandle, ExternalTextureRecord>,
     external_ops: Vec<ExternalTextureOp>,
+    managed_external_ops: Vec<ManagedExternalTextureOp>,
     next_external_id: u64,
     external_dirty: bool,
     blurred_slots: FxHashMap<TextureBlurSourceKey, u32>,
@@ -308,6 +361,7 @@ impl AssetHub {
             next_id: 1,
             external_textures: FxHashMap::default(),
             external_ops: Vec::new(),
+            managed_external_ops: Vec::new(),
             next_external_id: 1,
             external_dirty: false,
             blurred_slots: FxHashMap::default(),
@@ -500,8 +554,11 @@ impl AssetHub {
                     state: ExternalTextureState::Failed,
                     width,
                     height,
+                    format: ExternalTextureFormat::Rgba8Unorm,
+                    mip_levels: 1,
                     filter,
                     address_mode,
+                    managed_pipeline: false,
                 },
             );
             self.external_dirty = true;
@@ -513,8 +570,11 @@ impl AssetHub {
                 state: ExternalTextureState::Pending,
                 width,
                 height,
+                format: ExternalTextureFormat::Rgba8Unorm,
+                mip_levels: 1,
                 filter,
                 address_mode,
+                managed_pipeline: false,
             },
         );
         self.external_ops.push(ExternalTextureOp::Upload {
@@ -584,6 +644,248 @@ impl AssetHub {
         Some((record.filter, record.address_mode))
     }
 
+    /// 提交通用格式外部纹理像素（支持 `Rgba8Unorm`、`Rgba16Float`、`R32Float` 与多级 Mipmap 链）。
+    ///
+    /// 若宽高、Mip 层数或字节长度非法，则直接将该句柄标记为 [`ExternalTextureState::Failed`]。
+    /// 对于单级 `Rgba8Unorm` 纹理会自动复用既有 [`ExternalTextureOp::Upload`] 通道；
+    /// HDR/R32F 或多 Mip 纹理则入队 [`ManagedExternalTextureOp::Upload`]。
+    pub fn upload_external_texture(
+        &mut self,
+        desc: ManagedExternalTextureDesc,
+        data: Vec<u8>,
+    ) -> ExternalTextureHandle {
+        if desc.format == ExternalTextureFormat::Rgba8Unorm && desc.mip_levels == 1 {
+            return self.upload_external_rgba8_with_sampler(
+                desc.width,
+                desc.height,
+                desc.srgb,
+                desc.filter,
+                desc.address_mode,
+                data,
+            );
+        }
+        let handle = ExternalTextureHandle(self.next_external_id);
+        self.next_external_id = self.next_external_id.wrapping_add(1).max(1);
+        if desc.validate_bytes(&data).is_err() {
+            self.external_textures.insert(
+                handle,
+                ExternalTextureRecord {
+                    state: ExternalTextureState::Failed,
+                    width: desc.width,
+                    height: desc.height,
+                    format: desc.format,
+                    mip_levels: desc.mip_levels,
+                    filter: desc.filter,
+                    address_mode: desc.address_mode,
+                    managed_pipeline: true,
+                },
+            );
+            self.external_dirty = true;
+            return handle;
+        }
+        self.external_textures.insert(
+            handle,
+            ExternalTextureRecord {
+                state: ExternalTextureState::Pending,
+                width: desc.width,
+                height: desc.height,
+                format: desc.format,
+                mip_levels: desc.mip_levels,
+                filter: desc.filter,
+                address_mode: desc.address_mode,
+                managed_pipeline: true,
+            },
+        );
+        self.managed_external_ops
+            .push(ManagedExternalTextureOp::Upload { handle, desc, data });
+        self.external_dirty = true;
+        handle
+    }
+
+    /// 按逐级 Mipmap 切片组提交通用格式外部纹理上传。
+    pub fn upload_external_texture_mips(
+        &mut self,
+        desc: ManagedExternalTextureDesc,
+        mips: &[&[u8]],
+    ) -> ExternalTextureHandle {
+        let Ok(packed) = desc.pack_mip_slices(mips) else {
+            let handle = ExternalTextureHandle(self.next_external_id);
+            self.next_external_id = self.next_external_id.wrapping_add(1).max(1);
+            self.external_textures.insert(
+                handle,
+                ExternalTextureRecord {
+                    state: ExternalTextureState::Failed,
+                    width: desc.width,
+                    height: desc.height,
+                    format: desc.format,
+                    mip_levels: desc.mip_levels,
+                    filter: desc.filter,
+                    address_mode: desc.address_mode,
+                    managed_pipeline: true,
+                },
+            );
+            self.external_dirty = true;
+            return handle;
+        };
+        self.upload_external_texture(desc, packed)
+    }
+
+    /// 请求原地更新已注册通用外部纹理的像素（支持 `Rgba8Unorm`/`Rgba16Float`/`R32Float` 与多级 Mipmap）。
+    pub fn update_external_texture(
+        &mut self,
+        handle: ExternalTextureHandle,
+        desc: ManagedExternalTextureDesc,
+        data: Vec<u8>,
+    ) -> bool {
+        if desc.validate_bytes(&data).is_err() {
+            return false;
+        }
+        let Some(record) = self.external_textures.get_mut(&handle) else {
+            return false;
+        };
+        if !record.managed_pipeline
+            && desc.format == ExternalTextureFormat::Rgba8Unorm
+            && desc.mip_levels == 1
+        {
+            return self.update_external_rgba8(handle, desc.width, desc.height, data);
+        }
+        match record.state {
+            ExternalTextureState::Pending | ExternalTextureState::Ready { .. } => {
+                record.width = desc.width;
+                record.height = desc.height;
+                record.format = desc.format;
+                record.mip_levels = desc.mip_levels;
+                if let ExternalTextureState::Ready { slot, .. } = record.state {
+                    record.state = ExternalTextureState::Ready {
+                        slot,
+                        width: desc.width,
+                        height: desc.height,
+                    };
+                    let generation = self.slot_generations.entry(slot).or_insert(0);
+                    *generation = generation.saturating_add(1).max(1);
+                }
+                self.managed_external_ops
+                    .push(ManagedExternalTextureOp::Update { handle, desc, data });
+                self.external_dirty = true;
+                true
+            }
+            ExternalTextureState::Failed | ExternalTextureState::Released => false,
+        }
+    }
+
+    /// 按逐级 Mipmap 切片组原地更新已注册通用外部纹理。
+    pub fn update_external_texture_mips(
+        &mut self,
+        handle: ExternalTextureHandle,
+        desc: ManagedExternalTextureDesc,
+        mips: &[&[u8]],
+    ) -> bool {
+        let Ok(packed) = desc.pack_mip_slices(mips) else {
+            return false;
+        };
+        self.update_external_texture(handle, desc, packed)
+    }
+
+    /// 入队 Win32 外部共享显存句柄零拷贝导入操作，返回逻辑句柄。
+    pub fn import_external_image_win32(
+        &mut self,
+        desc: ExternalImageDesc,
+    ) -> ExternalTextureHandle {
+        let handle = ExternalTextureHandle(self.next_external_id);
+        self.next_external_id = self.next_external_id.wrapping_add(1).max(1);
+        if desc.validate().is_err() {
+            self.external_textures.insert(
+                handle,
+                ExternalTextureRecord {
+                    state: ExternalTextureState::Failed,
+                    width: desc.width,
+                    height: desc.height,
+                    format: ExternalTextureFormat::Rgba8Unorm,
+                    mip_levels: desc.mip_levels,
+                    filter: ExternalTextureFilter::Linear,
+                    address_mode: TextureAddressMode::ClampToEdge,
+                    managed_pipeline: true,
+                },
+            );
+            self.external_dirty = true;
+            return handle;
+        }
+        self.external_textures.insert(
+            handle,
+            ExternalTextureRecord {
+                state: ExternalTextureState::Pending,
+                width: desc.width,
+                height: desc.height,
+                format: ExternalTextureFormat::Rgba8Unorm,
+                mip_levels: desc.mip_levels,
+                filter: ExternalTextureFilter::Linear,
+                address_mode: TextureAddressMode::ClampToEdge,
+                managed_pipeline: true,
+            },
+        );
+        self.managed_external_ops
+            .push(ManagedExternalTextureOp::ImportWin32 { handle, desc });
+        self.external_dirty = true;
+        handle
+    }
+
+    /// 入队外部原始 `VkImageView` 与 `VkSampler`（`u64` 句柄）零拷贝注册操作，返回逻辑句柄。
+    pub fn register_external_image_view(
+        &mut self,
+        raw_image_view: u64,
+        raw_sampler: u64,
+        width: u32,
+        height: u32,
+    ) -> ExternalTextureHandle {
+        let handle = ExternalTextureHandle(self.next_external_id);
+        self.next_external_id = self.next_external_id.wrapping_add(1).max(1);
+        if raw_image_view == 0 || raw_sampler == 0 || width == 0 || height == 0 {
+            self.external_textures.insert(
+                handle,
+                ExternalTextureRecord {
+                    state: ExternalTextureState::Failed,
+                    width,
+                    height,
+                    format: ExternalTextureFormat::Rgba8Unorm,
+                    mip_levels: 1,
+                    filter: ExternalTextureFilter::Linear,
+                    address_mode: TextureAddressMode::ClampToEdge,
+                    managed_pipeline: true,
+                },
+            );
+            self.external_dirty = true;
+            return handle;
+        }
+        self.external_textures.insert(
+            handle,
+            ExternalTextureRecord {
+                state: ExternalTextureState::Pending,
+                width,
+                height,
+                format: ExternalTextureFormat::Rgba8Unorm,
+                mip_levels: 1,
+                filter: ExternalTextureFilter::Linear,
+                address_mode: TextureAddressMode::ClampToEdge,
+                managed_pipeline: true,
+            },
+        );
+        self.managed_external_ops
+            .push(ManagedExternalTextureOp::RegisterView {
+                handle,
+                raw_image_view,
+                raw_sampler,
+                width,
+                height,
+            });
+        self.external_dirty = true;
+        handle
+    }
+
+    /// 取出并清空本帧待执行的通用外部纹理与零拷贝句柄 GPU 操作队列。
+    pub fn take_managed_external_texture_ops(&mut self) -> Vec<ManagedExternalTextureOp> {
+        core::mem::take(&mut self.managed_external_ops)
+    }
+
     /// 请求原地更新已注册外部纹理的 RGBA8 像素。
     ///
     /// 对不存在、已释放、已失败的句柄或非法像素缓冲区返回 `false`。
@@ -637,18 +939,38 @@ impl AssetHub {
         if record.state == ExternalTextureState::Released {
             return false;
         }
-        let had_pending_upload = self.external_ops.iter().any(|op| {
-            matches!(
-                op,
-                ExternalTextureOp::Upload { handle: h, .. } if *h == handle
-            )
-        });
+        let is_managed_pipeline = record.managed_pipeline;
+        let had_pending_upload = if is_managed_pipeline {
+            self.managed_external_ops.iter().any(|op| {
+                matches!(
+                    op,
+                    ManagedExternalTextureOp::Upload { handle: h, .. }
+                        | ManagedExternalTextureOp::ImportWin32 { handle: h, .. }
+                        | ManagedExternalTextureOp::RegisterView { handle: h, .. }
+                        if *h == handle
+                )
+            })
+        } else {
+            self.external_ops.iter().any(|op| {
+                matches!(
+                    op,
+                    ExternalTextureOp::Upload { handle: h, .. } if *h == handle
+                )
+            })
+        };
         // 丢弃该句柄尚未出队的上传或更新操作。
         self.external_ops.retain(|op| match op {
             ExternalTextureOp::Upload { handle: h, .. }
             | ExternalTextureOp::Update { handle: h, .. }
             | ExternalTextureOp::SetSampler { handle: h, .. } => *h != handle,
             ExternalTextureOp::Release { .. } => true,
+        });
+        self.managed_external_ops.retain(|op| match op {
+            ManagedExternalTextureOp::Upload { handle: h, .. }
+            | ManagedExternalTextureOp::Update { handle: h, .. }
+            | ManagedExternalTextureOp::ImportWin32 { handle: h, .. }
+            | ManagedExternalTextureOp::RegisterView { handle: h, .. } => *h != handle,
+            ManagedExternalTextureOp::Release { .. } => true,
         });
         let prev_slot = match record.state {
             ExternalTextureState::Ready { slot, .. } => Some(slot),
@@ -661,8 +983,13 @@ impl AssetHub {
             self.slot_generations.remove(&slot);
         }
         if !had_pending_upload && !was_failed {
-            self.external_ops
-                .push(ExternalTextureOp::Release { handle });
+            if is_managed_pipeline {
+                self.managed_external_ops
+                    .push(ManagedExternalTextureOp::Release { handle });
+            } else {
+                self.external_ops
+                    .push(ExternalTextureOp::Release { handle });
+            }
         }
         self.external_dirty = true;
         true
@@ -732,6 +1059,7 @@ impl AssetHub {
     /// 防止渲染阶段继续采样失效的外部槽位索引。
     pub fn invalidate_all_external_textures(&mut self) {
         self.external_ops.clear();
+        self.managed_external_ops.clear();
         self.blurred_slots.clear();
         self.blurred_region_lru.clear();
         self.slot_generations.clear();
@@ -1615,5 +1943,84 @@ mod tests {
         );
         assert_eq!(hub.rgba_atlas_pages(), 1);
         assert_eq!(hub.take_uploads().len(), 1);
+    }
+
+    #[test]
+    fn managed_external_texture_hdr_mip_and_import_ops_round_trip() {
+        let mut hub = AssetHub::new();
+        let hdr_desc =
+            ManagedExternalTextureDesc::new_with_format(2, 2, ExternalTextureFormat::Rgba16Float)
+                .with_mip_levels(2);
+        let mip0 = vec![0u8; 2 * 2 * 8];
+        let mip1 = vec![1u8; 8];
+        let hdr_handle = hub.upload_external_texture_mips(hdr_desc, &[&mip0, &mip1]);
+        assert_eq!(
+            hub.external_texture_state(hdr_handle),
+            Some(ExternalTextureState::Pending)
+        );
+        let ops = hub.take_managed_external_texture_ops();
+        assert_eq!(ops.len(), 1);
+        assert!(matches!(
+            &ops[0],
+            ManagedExternalTextureOp::Upload { handle, desc, data }
+            if *handle == hdr_handle && *desc == hdr_desc && data.len() == 40
+        ));
+
+        hub.commit_external_texture_slot(hdr_handle, Ok(52));
+        assert!(hub.update_external_texture_mips(hdr_handle, hdr_desc, &[&mip0, &mip1]));
+        let update_ops = hub.take_managed_external_texture_ops();
+        assert!(matches!(
+            &update_ops[0],
+            ManagedExternalTextureOp::Update { handle, .. } if *handle == hdr_handle
+        ));
+        assert!(hub.release_external_texture(hdr_handle));
+        let rel_ops = hub.take_managed_external_texture_ops();
+        assert_eq!(
+            rel_ops,
+            vec![ManagedExternalTextureOp::Release { handle: hdr_handle }]
+        );
+
+        let view_handle = hub.register_external_image_view(0x100, 0x200, 64, 64);
+        assert_eq!(
+            hub.external_texture_state(view_handle),
+            Some(ExternalTextureState::Pending)
+        );
+        let invalid_view = hub.register_external_image_view(0, 0x200, 64, 64);
+        assert_eq!(
+            hub.external_texture_state(invalid_view),
+            Some(ExternalTextureState::Failed)
+        );
+
+        let win32_desc = ExternalImageDesc {
+            width: 32,
+            height: 32,
+            mip_levels: 1,
+            array_layers: 1,
+            vk_format_raw: 97,
+            handle_kind: unbound_gpu::ExternalMemoryHandleKind::D3D12Resource,
+            raw_handle: 0x1234,
+            allocation_size: 32 * 32 * 8,
+        };
+        let win32_handle = hub.import_external_image_win32(win32_desc);
+        assert_eq!(
+            hub.external_texture_state(win32_handle),
+            Some(ExternalTextureState::Pending)
+        );
+        let reg_ops = hub.take_managed_external_texture_ops();
+        assert_eq!(reg_ops.len(), 2);
+        assert!(matches!(
+            reg_ops[0],
+            ManagedExternalTextureOp::RegisterView {
+                handle,
+                raw_image_view: 0x100,
+                raw_sampler: 0x200,
+                width: 64,
+                height: 64,
+            } if handle == view_handle
+        ));
+        assert!(matches!(
+            reg_ops[1],
+            ManagedExternalTextureOp::ImportWin32 { handle, .. } if handle == win32_handle
+        ));
     }
 }

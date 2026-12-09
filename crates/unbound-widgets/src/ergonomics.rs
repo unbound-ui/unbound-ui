@@ -2218,6 +2218,7 @@ fn shape_highlighted_code_line(
     text_ctx: &mut TextCtx<'_>,
     buckets: &mut Vec<(unbound_theme::Token, Vec<GlyphQuad>)>,
     highlighter: Option<&crate::code_editor::CodeHighlightProvider>,
+    language: Option<crate::code_block::CodeLanguage>,
     line_idx: usize,
     line: &str,
     start_visual_col: usize,
@@ -2304,7 +2305,7 @@ fn shape_highlighted_code_line(
         return visual_col;
     }
 
-    let spans = crate::code_block::highlight_line(line);
+    let spans = crate::code_block::highlight_line_with_language(line, language.unwrap_or_default());
     let mut cursor_byte = 0usize;
     let mut visual_col = start_visual_col;
     for span in spans {
@@ -2417,7 +2418,26 @@ impl UiWidget for CodeEditorDesc {
         if self.line_height.is_finite() && self.line_height > 0.0 {
             state.line_height = self.line_height;
         }
-        if state.source.is_empty() && !self.lines.is_empty() {
+        if self.read_only && !self.lines.is_empty() {
+            let unchanged = state
+                .source
+                .split('\n')
+                .eq(self.lines.iter().map(String::as_str));
+            if !unchanged {
+                state.source = self.lines.join("\n");
+                state.cursor_line = 0;
+                state.cursor_col = 0;
+                state.selection = None;
+                state.scroll_x = 0.0;
+                state.scroll_y = 0.0;
+                state.drag_selecting = false;
+                state.drag_anchor = None;
+                state.ime_preedit = None;
+                state.ime_cursor = None;
+                state.search_matches.clear();
+                state.active_match = None;
+            }
+        } else if state.source.is_empty() && !self.lines.is_empty() {
             state.source = self.lines.join("\n");
         }
     }
@@ -2629,13 +2649,11 @@ impl UiWidget for CodeEditorDesc {
                         false
                     }
                 }
-                KeyName::Char('y' | 'Y') if chord.ctrl && !chord.alt && !chord.meta => {
-                    if !read_only && state.redo() {
-                        state.ensure_cursor_visible(rect);
-                        true
-                    } else {
-                        false
-                    }
+                KeyName::Char('y' | 'Y')
+                    if !read_only && chord.ctrl && !chord.alt && !chord.meta && state.redo() =>
+                {
+                    state.ensure_cursor_visible(rect);
+                    true
                 }
                 _ => false,
             },
@@ -2727,6 +2745,17 @@ impl UiWidget for CodeEditorDesc {
         let clip_right = (rect.max().x - 4.0).max(clip_left);
         let line_num_font_size = (desc.font_size - 1.0).max(10.0);
         let mut buckets: Vec<(unbound_theme::Token, Vec<GlyphQuad>)> = Vec::with_capacity(8);
+        let active_highlighter = if let Some(lang) = desc.language {
+            if use_state_source {
+                Some(crate::code_editor::CodeHighlightProvider::new(
+                    crate::code_editor::LanguageHighlighter::from_source(lang, &state.source),
+                ))
+            } else {
+                desc.highlighter.clone()
+            }
+        } else {
+            desc.highlighter.clone()
+        };
 
         for (offset, &raw_line) in visible_lines.iter().enumerate() {
             let line_idx = first_line + offset;
@@ -2764,7 +2793,8 @@ impl UiWidget for CodeEditorDesc {
                 let after_prefix = shape_highlighted_code_line(
                     text_ctx,
                     &mut buckets,
-                    desc.highlighter.as_ref(),
+                    active_highlighter.as_ref(),
+                    desc.language,
                     line_idx,
                     prefix,
                     0,
@@ -2811,7 +2841,8 @@ impl UiWidget for CodeEditorDesc {
                 let _ = shape_highlighted_code_line(
                     text_ctx,
                     &mut buckets,
-                    desc.highlighter.as_ref(),
+                    active_highlighter.as_ref(),
+                    desc.language,
                     line_idx,
                     raw_line,
                     0,
