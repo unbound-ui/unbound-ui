@@ -11,8 +11,9 @@ use unbound_icons::{IconAtlas, IconRenderOptions, IconSource};
 use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::Token;
 use unbound_widgets::ergonomics::UiWidget;
+use unbound_widgets::overlay::BackdropRequest;
 use unbound_widgets::primitive::{glyphs as emit_glyphs, outlined, surface};
-use unbound_widgets::{ControlState, IconEmitContext, TextCtx, WidgetOutput};
+use unbound_widgets::{ControlState, IconEmitContext, OverlaySurface, TextCtx, WidgetOutput};
 
 use crate::text::TextSystem;
 
@@ -22,6 +23,7 @@ pub struct UiCanvas<'a> {
     pub(crate) transforms: Vec<GpuTransform>,
     pub(crate) clips: Vec<GpuClipNode>,
     pub(crate) payloads: Vec<GpuPayload>,
+    pub(crate) backdrops: Vec<BackdropRequest>,
     pub(crate) semantic_regions: Vec<unbound_app::SemanticRegion>,
     clip_stack: Vec<u32>,
     next_depth: u16,
@@ -48,6 +50,7 @@ impl<'a> UiCanvas<'a> {
             transforms: vec![GpuTransform::IDENTITY],
             clips: Vec::new(),
             payloads: Vec::new(),
+            backdrops: Vec::new(),
             semantic_regions: Vec::new(),
             clip_stack: Vec::new(),
             next_depth: 10,
@@ -138,6 +141,41 @@ impl<'a> UiCanvas<'a> {
         let mut prim = outlined(rect, radius, fill, border, border_width, 0.0, z);
         prim.clip_idx = self.current_clip();
         self.primitives.push(prim);
+    }
+
+    /// 绘制带不透明度的描边圆角矩形（用于浮层淡入/淡出自定义外观）。
+    pub fn outlined_alpha(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        fill: Token,
+        border: Token,
+        border_width: f32,
+        opacity: f32,
+    ) {
+        let alpha = opacity.clamp(0.0, 1.0);
+        if alpha <= 0.0 || rect.size.x <= 0.0 || rect.size.y <= 0.0 {
+            return;
+        }
+        let z = self.alloc_depth();
+        let mut prim = outlined(rect, radius, fill, border, border_width, 0.0, z);
+        prim.clip_idx = self.current_clip();
+        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, alpha);
+        self.primitives.push(prim);
+    }
+
+    /// 只读访问本帧收集到的应用内亚克力/毛玻璃背板请求。
+    #[must_use]
+    pub fn backdrops(&self) -> &[BackdropRequest] {
+        &self.backdrops
+    }
+
+    /// 手动提交一条应用内亚克力/毛玻璃背板请求（深度自动对齐当前画布层级）。
+    pub fn push_backdrop(&mut self, mut request: BackdropRequest) {
+        if request.z == 0 {
+            request.z = self.next_depth;
+        }
+        self.backdrops.push(request);
     }
 
     /// 在指定逻辑矩形内绘制已上传到外部 Bindless 槽位的 RGBA 图像。
@@ -322,6 +360,89 @@ impl<'a> UiCanvas<'a> {
             self.primitives.push(prim);
         }
         self.next_depth = max_z.saturating_add(1);
+
+        // 浮层表面脱离外层裁剪栈并按自身相对深度抬升到当前最顶层，同时保留亚克力背板请求。
+        for overlay in output.overlays {
+            let ov_payload_offset = self.payloads.len() as u32;
+            self.payloads.extend(overlay.payloads);
+
+            let ov_clip_offset = self.clips.len() as u32;
+            self.clips.extend(overlay.clips);
+            let bounds_clip = if overlay.clip_to_bounds {
+                let idx = self.clips.len() as u32;
+                self.clips.push(GpuClipNode::from_aabb([
+                    overlay.bounds.origin.x,
+                    overlay.bounds.origin.y,
+                    overlay.bounds.origin.x + overlay.bounds.size.x,
+                    overlay.bounds.origin.y + overlay.bounds.size.y,
+                ]));
+                idx
+            } else {
+                CLIP_NONE
+            };
+
+            let ov_base_z = self.alloc_depth();
+            if let Some(mut req) = overlay.backdrop {
+                req.z = ov_base_z;
+                self.backdrops.push(req);
+            }
+            let mut ov_max_z = ov_base_z;
+            for mut prim in overlay.primitives {
+                if WidgetOutput::primitive_uses_payload(&prim) {
+                    prim.extra_payload_idx =
+                        prim.extra_payload_idx.saturating_add(ov_payload_offset);
+                }
+                if prim.clip_idx == CLIP_NONE {
+                    prim.clip_idx = bounds_clip;
+                } else {
+                    prim.clip_idx = prim.clip_idx.saturating_add(ov_clip_offset);
+                }
+                let z = ov_base_z.saturating_add(prim.depth_u16().min(100));
+                ov_max_z = ov_max_z.max(z);
+                prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, prim.opacity());
+                self.primitives.push(prim);
+            }
+            self.next_depth = ov_max_z.saturating_add(1);
+        }
+    }
+
+    /// 将当前画布收集到的图元、载荷、裁剪与背板请求打包为普通 [`WidgetOutput`] 及背板列表（供 `Application` 适配器使用）。
+    pub(crate) fn into_widget_output(self) -> (WidgetOutput, Vec<BackdropRequest>) {
+        let out = WidgetOutput {
+            primitives: self.primitives,
+            payloads: self.payloads,
+            clips: self.clips,
+            ..Default::default()
+        };
+        (out, self.backdrops)
+    }
+
+    /// 将当前画布收集到的内容打包为 `ZBand::TopMost` 顶层浮层 [`WidgetOutput`]（供 `draw_scale_osd` 自定义外观使用）。
+    pub(crate) fn into_topmost_overlay_output(self, key: u64, bounds: Rect) -> WidgetOutput {
+        let mut overlay = OverlaySurface::tooltip(key, bounds).with_clip_to_bounds(false);
+        let min_z = self
+            .primitives
+            .iter()
+            .map(GpuPrimitiveInstance::depth_u16)
+            .min()
+            .unwrap_or(0);
+        overlay.primitives = self
+            .primitives
+            .into_iter()
+            .map(|mut prim| {
+                let rel_z = prim.depth_u16().saturating_sub(min_z);
+                prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(rel_z, prim.opacity());
+                prim
+            })
+            .collect();
+        overlay.payloads = self.payloads;
+        overlay.clips = self.clips;
+        if let Some(first_backdrop) = self.backdrops.into_iter().next() {
+            overlay = overlay.with_backdrop(first_backdrop);
+        }
+        let mut out = WidgetOutput::default();
+        out.overlays.push(overlay);
+        out
     }
 
     /// 一行式排版并发射任意实现 [`UiWidget`] 的标准控件（自动接管 `TextCtx` 与图元提交）。
@@ -528,6 +649,37 @@ mod semantic_region_tests {
     use super::*;
     use unbound_app::prelude::Role;
     use unbound_app::{SemanticRegion, SemanticRegionSpace};
+
+    #[test]
+    fn widget_ingests_overlay_surface_primitives_and_acrylic_backdrop() {
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let mut canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
+        let desc = unbound_widgets::ScaleOsdDesc::new(Rect::new(0.0, 0.0, 800.0, 600.0), 1.25)
+            .with_visible(true)
+            .with_opacity(1.0);
+        let out = unbound_widgets::emit_scale_osd(
+            unbound_app::MANAGED_SCALE_OSD_KEY,
+            &desc,
+            ControlState::default(),
+            &[],
+        );
+        canvas.widget(out);
+        assert!(
+            canvas.primitives.len() >= 7,
+            "UiCanvas::widget must ingest OverlaySurface primitives from emit_scale_osd"
+        );
+        assert_eq!(
+            canvas.backdrops().len(),
+            1,
+            "UiCanvas::widget must preserve OverlaySurface BackdropRequest"
+        );
+        assert_eq!(
+            canvas.backdrops()[0].node,
+            unbound_app::MANAGED_SCALE_OSD_KEY
+        );
+    }
 
     #[test]
     fn ui_canvas_registers_semantic_regions_without_emitting_gpu_primitives() {

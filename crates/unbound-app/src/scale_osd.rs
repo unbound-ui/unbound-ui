@@ -205,7 +205,7 @@ pub(crate) enum ScaleOsdPhase {
 
 /// 运行时托管的界面缩放浮层状态机（聚合 [`ScaleOsdConfig`]、[`ScaleOsdState`] 与透明度动效）。
 #[derive(Clone, Debug)]
-pub(crate) struct ManagedScaleOsd {
+pub struct ManagedScaleOsd {
     pub(crate) config: ScaleOsdConfig,
     pub(crate) state: ScaleOsdState,
     pub(crate) phase: ScaleOsdPhase,
@@ -223,7 +223,8 @@ impl Default for ManagedScaleOsd {
 }
 
 impl ManagedScaleOsd {
-    pub(crate) fn new() -> Self {
+    #[must_use]
+    pub fn new() -> Self {
         let config = ScaleOsdConfig::default();
         let state = ScaleOsdState::new()
             .with_timeout_ms(config.timeout_ms)
@@ -240,22 +241,63 @@ impl ManagedScaleOsd {
         }
     }
 
+    /// 读取当前缩放浮层配置。
+    #[must_use]
+    pub const fn config(&self) -> ScaleOsdConfig {
+        self.config
+    }
+
+    /// 只读借用底层 [`ScaleOsdState`] 状态机。
+    #[must_use]
+    pub const fn state(&self) -> &ScaleOsdState {
+        &self.state
+    }
+
+    /// 返回当前淡入/淡出不透明度（`0.0..=1.0`）。
+    #[must_use]
+    pub fn opacity(&self) -> f32 {
+        if self.is_visible_on_screen() {
+            self.opacity
+        } else {
+            0.0
+        }
+    }
+
+    /// 读取当前按下的胶囊子按钮。
+    #[must_use]
+    pub const fn pressed_button(&self) -> Option<ScaleOsdButton> {
+        self.pressed_button
+    }
+
+    /// 设置当前按下的胶囊子按钮；状态变更时返回 `true`。
+    pub fn set_pressed_button(&mut self, btn: Option<ScaleOsdButton>) -> bool {
+        let changed = self.pressed_button != btn;
+        self.pressed_button = btn;
+        if changed {
+            self.dirty = true;
+        }
+        changed
+    }
+
     /// 是否正在屏幕上显示（包含淡入、保持与淡出阶段）。
     #[inline]
-    pub(crate) fn is_visible_on_screen(&self) -> bool {
+    #[must_use]
+    pub fn is_visible_on_screen(&self) -> bool {
         self.config.enabled && self.phase != ScaleOsdPhase::Hidden && self.opacity > 0.0
     }
 
     /// 是否处于可交互态（淡入或保持阶段；淡出与隐藏态不拦截点击）。
     #[inline]
-    pub(crate) fn is_interactive(&self) -> bool {
+    #[must_use]
+    pub fn is_interactive(&self) -> bool {
         self.config.enabled
             && matches!(self.phase, ScaleOsdPhase::FadingIn | ScaleOsdPhase::Showing)
     }
 
     /// 是否需要帧节拍器持续推进（倒计时中、淡入中或淡出中返回 `true`；悬停暂停且满透明度时返回 `false`）。
     #[inline]
-    pub(crate) fn needs_animation(&self) -> bool {
+    #[must_use]
+    pub fn needs_animation(&self) -> bool {
         if !self.config.enabled {
             return false;
         }
@@ -272,7 +314,8 @@ impl ManagedScaleOsd {
 
     /// 返回兼容 `AppContext::scale_osd_remaining` 字段的剩余秒数。
     #[inline]
-    pub(crate) fn remaining_secs(&self) -> f32 {
+    #[must_use]
+    pub fn remaining_secs(&self) -> f32 {
         if !self.config.enabled {
             return 0.0;
         }
@@ -286,12 +329,12 @@ impl ManagedScaleOsd {
     }
 
     /// 消费并重置脏标志。
-    pub(crate) fn take_dirty(&mut self) -> bool {
+    pub fn take_dirty(&mut self) -> bool {
         core::mem::take(&mut self.dirty)
     }
 
     /// 更新配置（同步超时参数；若禁用则立即隐藏）。
-    pub(crate) fn set_config(&mut self, mut config: ScaleOsdConfig) {
+    pub fn set_config(&mut self, mut config: ScaleOsdConfig) {
         config.timeout_ms = config.timeout_ms.max(100);
         config.hover_exit_timeout_ms = config.hover_exit_timeout_ms.max(100);
         let was_visible = self.is_visible_on_screen();
@@ -328,7 +371,7 @@ impl ManagedScaleOsd {
     }
 
     /// 切换启用状态（禁用时立即隐藏）。
-    pub(crate) fn set_enabled(&mut self, enabled: bool) {
+    pub fn set_enabled(&mut self, enabled: bool) {
         if self.config.enabled == enabled {
             return;
         }
@@ -341,7 +384,7 @@ impl ManagedScaleOsd {
     }
 
     /// 静默同步缩放比例而不唤醒浮层。
-    pub(crate) fn sync_scale_silent(&mut self, scale: f32) {
+    pub fn sync_scale_silent(&mut self, scale: f32) {
         let _ = self.state.set_scale_silent(scale);
         if self.is_visible_on_screen() {
             self.dirty = true;
@@ -349,7 +392,7 @@ impl ManagedScaleOsd {
     }
 
     /// 同步缩放比例并在启用时唤醒浮层（刷新倒计时与淡入动画）。
-    pub(crate) fn trigger_show(&mut self, scale: f32, reduced_motion: bool) {
+    pub fn trigger_show(&mut self, scale: f32, reduced_motion: bool) {
         if !self.config.enabled {
             let _ = self.state.set_scale_silent(scale);
             return;
@@ -370,7 +413,7 @@ impl ManagedScaleOsd {
     }
 
     /// 立即隐藏浮层并清零不透明度（用于 `Esc` 关闭、显式 `dismiss_scale_osd()` 或禁用）。
-    pub(crate) fn hide_immediately(&mut self) {
+    pub fn hide_immediately(&mut self) {
         let changed = self.phase != ScaleOsdPhase::Hidden
             || self.opacity > 0.0
             || self.state.is_visible()
@@ -388,7 +431,7 @@ impl ManagedScaleOsd {
     }
 
     /// 外部点击触发立即开始收起（减弱动画时瞬时隐藏，常规模式下平滑淡出）。
-    pub(crate) fn begin_fade_out(&mut self, reduced_motion: bool) {
+    pub fn begin_fade_out(&mut self, reduced_motion: bool) {
         if self.phase == ScaleOsdPhase::Hidden {
             return;
         }
@@ -406,7 +449,7 @@ impl ManagedScaleOsd {
     }
 
     /// 更新指针在胶囊上的悬停态与悬停子按钮。返回是否产生视觉或状态变化。
-    pub(crate) fn update_pointer_hover(
+    pub fn update_pointer_hover(
         &mut self,
         inside_pill: bool,
         hovered_button: Option<ScaleOsdButton>,
@@ -426,7 +469,7 @@ impl ManagedScaleOsd {
     }
 
     /// 同步宿主窗口聚焦/失焦状态（失焦时取消悬停并立即恢复倒计时）。
-    pub(crate) fn on_window_focus_changed(&mut self, focused: bool) -> bool {
+    pub fn on_window_focus_changed(&mut self, focused: bool) -> bool {
         if focused {
             self.state.on_window_focus();
             false
@@ -447,7 +490,7 @@ impl ManagedScaleOsd {
     }
 
     /// 推进淡入/倒计时/淡出动效 `dt_secs` 秒；若视觉外观或可见性变更则返回 `true`。
-    pub(crate) fn tick(&mut self, dt_secs: f32, reduced_motion: bool) -> bool {
+    pub fn tick(&mut self, dt_secs: f32, reduced_motion: bool) -> bool {
         if !self.config.enabled || self.phase == ScaleOsdPhase::Hidden || dt_secs <= 0.0 {
             return false;
         }
@@ -515,7 +558,7 @@ impl ManagedScaleOsd {
 
     /// 基于当前视口与全局主题/透明开关构造 [`ScaleOsdDesc`]。
     #[must_use]
-    pub(crate) fn build_desc(
+    pub fn build_desc(
         &self,
         viewport: Rect,
         transparency_enabled: bool,
@@ -564,7 +607,7 @@ impl ManagedScaleOsd {
 
     /// 构造供自定义外观渲染钩子使用的只读快照（隐藏时返回 `None`）。
     #[must_use]
-    pub(crate) fn build_frame(
+    pub fn build_frame(
         &self,
         viewport: Rect,
         transparency_enabled: bool,
@@ -597,7 +640,7 @@ impl ManagedScaleOsd {
 
     /// 命中测试：返回点 `pos`（宿主逻辑坐标系）是否落在胶囊内以及命中的子按钮。
     #[must_use]
-    pub(crate) fn hit_test(&self, viewport: Rect, pos: Vec2) -> (bool, Option<ScaleOsdButton>) {
+    pub fn hit_test(&self, viewport: Rect, pos: Vec2) -> (bool, Option<ScaleOsdButton>) {
         if !self.is_interactive() {
             return (false, None);
         }
