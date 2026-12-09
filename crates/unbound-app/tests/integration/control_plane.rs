@@ -2755,3 +2755,345 @@ fn dual_transport_exposes_both_ipc_and_loopback_http() {
     drop(gw);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn gateway_extension_handles_ok_err_non_app_rejection_and_concurrent_non_blocking() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::mpsc;
+
+    let dir = temp_runtime_dir("gateway_extension_concurrent");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("gw-ext-concurrent")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::LoopbackHttp)
+        .with_no_auth(true)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+
+    // 注册窗口但不排空 UI 主线程，验证 gateway_extension 完全在后台连接工作线程执行且不受 UI 线程阻塞。
+    let _handle = gw.register_window(WindowSummary {
+        id: 1,
+        title: "Main".to_owned(),
+        is_main: true,
+        is_focused: true,
+        width: 800,
+        height: 600,
+    });
+
+    let slow_entered = Arc::new(AtomicBool::new(false));
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+    let non_app_calls = Arc::new(AtomicUsize::new(0));
+
+    let slow_entered_cb = Arc::clone(&slow_entered);
+    let release_rx_cb = Arc::clone(&release_rx);
+    let non_app_calls_cb = Arc::clone(&non_app_calls);
+    let callback: unbound_app::GatewayExtensionCallback = Arc::new(move |method, params| {
+        if !method.starts_with("app.") {
+            non_app_calls_cb.fetch_add(1, Ordering::SeqCst);
+        }
+        match method {
+            "app.slow" => {
+                slow_entered_cb.store(true, Ordering::SeqCst);
+                let _ = release_rx_cb
+                    .lock()
+                    .ok()
+                    .and_then(|rx| rx.recv_timeout(Duration::from_secs(3)).ok());
+                Some(Ok(json!({ "kind": "slow", "echo": params })))
+            }
+            "app.fast" => Some(Ok(json!({ "kind": "fast", "echo": params }))),
+            "app.fail" => Some(Err("background extension failed".to_owned())),
+            _ => None,
+        }
+    });
+    gw.set_gateway_extension(callback);
+
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
+
+    // 1. 先在后台线程发起阻塞的 app.slow 请求。
+    let slow_addr = addr.clone();
+    let slow_thread = std::thread::spawn(move || {
+        raw_http_request(
+            &slow_addr,
+            "POST",
+            "/ext",
+            Some(&slow_addr),
+            None,
+            Some(r#"{"method":"app.slow","params":{"seq":1}}"#),
+        )
+    });
+
+    // 等待 app.slow 进入网关扩展回调。
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !slow_entered.load(Ordering::SeqCst) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "app.slow did not enter gateway_extension in time"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // 2. 在 app.slow 仍阻塞期间并发发起 app.fast，必须立即返回且格式与 BridgeResponse::Extension 一致。
+    let (fast_status, fast_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext",
+        Some(&addr),
+        None,
+        Some(r#"{"method":"app.fast","params":{"n":42}}"#),
+    );
+    assert_eq!(fast_status, 200, "app.fast failed: {fast_body}");
+    let fast_json: Value = serde_json::from_str(&fast_body).expect("parse fast json");
+    assert_eq!(fast_json["ok"], json!(true));
+    assert_eq!(fast_json["settledFrames"], json!(0));
+    assert_eq!(
+        fast_json["result"],
+        json!({ "kind": "fast", "echo": { "n": 42 } })
+    );
+
+    // 3. 并发发起 app.fail，返回 400 + {"error": ...}。
+    let (err_status, err_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext",
+        Some(&addr),
+        None,
+        Some(r#"{"method":"app.fail","params":{}}"#),
+    );
+    assert_eq!(err_status, 400, "app.fail should return 400: {err_body}");
+    let err_json: Value = serde_json::from_str(&err_body).expect("parse err json");
+    assert_eq!(err_json["error"], json!("background extension failed"));
+
+    // 4. 非 app. 前缀请求被直接拒绝，且绝不调用 gateway_extension。
+    let (bad_status, bad_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext",
+        Some(&addr),
+        None,
+        Some(r#"{"method":"sys.hack","params":{}}"#),
+    );
+    assert_eq!(
+        bad_status, 400,
+        "non-app method should return 400: {bad_body}"
+    );
+    assert!(
+        bad_body.contains("must start with `app.`"),
+        "unexpected non-app error body: {bad_body}"
+    );
+    assert_eq!(non_app_calls.load(Ordering::SeqCst), 0);
+
+    // 5. 释放 app.slow 并核实其成功返回。
+    let _ = release_tx.send(());
+    let (slow_status, slow_body) = slow_thread.join().expect("slow thread join");
+    assert_eq!(slow_status, 200, "app.slow failed: {slow_body}");
+    let slow_json: Value = serde_json::from_str(&slow_body).expect("parse slow json");
+    assert_eq!(slow_json["ok"], json!(true));
+    assert_eq!(slow_json["settledFrames"], json!(0));
+    assert_eq!(
+        slow_json["result"],
+        json!({ "kind": "slow", "echo": { "seq": 1 } })
+    );
+
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn gateway_extension_returns_none_falls_back_to_ui_control_extension() {
+    let dir = temp_runtime_dir("gateway_extension_fallback");
+    let cfg = ControlPlaneConfig::default()
+        .with_app_name("gw-ext-fallback")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::LoopbackHttp)
+        .with_no_auth(true)
+        .with_runtime_dir(dir.clone());
+    let gw = ControlPlaneGateway::start(cfg).expect("start gateway");
+
+    let handle = gw.register_window(WindowSummary {
+        id: 1,
+        title: "Main".to_owned(),
+        is_main: true,
+        is_focused: true,
+        width: 800,
+        height: 600,
+    });
+
+    // 后台扩展仅处理 app.bg，对其余方法返回 None 触发 UI 主线程回落。
+    let gw_cb: unbound_app::GatewayExtensionCallback = Arc::new(|method, params| {
+        if method == "app.bg" {
+            Some(Ok(json!({ "handledBy": "gateway", "params": params })))
+        } else {
+            None
+        }
+    });
+    gw.set_gateway_extension(gw_cb);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_ui = Arc::clone(&stop);
+    let ui_thread = std::thread::spawn(move || {
+        let mut runtime = AppRuntime::new(ControlTestApp::new("Fallback"), Vec2::new(800.0, 600.0));
+        let mut ui_ext: ExtensionCallback<ControlTestApp> =
+            Box::new(|rt, method, params| match method {
+                "app.ui_only" => {
+                    rt.state_mut().ext_note = "from-ui-ext".to_owned();
+                    Ok(json!({ "handledBy": "ui", "params": params }))
+                }
+                other => Err(format!("unknown ui method `{other}`")),
+            });
+        while !stop_ui.load(Ordering::Relaxed) {
+            handle.drain(&mut runtime, 1, Some(&mut ui_ext), None, None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
+
+    // 命中后台扩展。
+    let (bg_status, bg_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext",
+        Some(&addr),
+        None,
+        Some(r#"{"method":"app.bg","params":{"v":1}}"#),
+    );
+    assert_eq!(bg_status, 200, "app.bg failed: {bg_body}");
+    let bg_json: Value = serde_json::from_str(&bg_body).expect("parse bg json");
+    assert_eq!(bg_json["ok"], json!(true));
+    assert_eq!(bg_json["settledFrames"], json!(0));
+    assert_eq!(bg_json["result"]["handledBy"], json!("gateway"));
+
+    // 未命中后台扩展（返回 None）-> 回落到 UI 主线程 control_extension。
+    let (ui_status, ui_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext",
+        Some(&addr),
+        None,
+        Some(r#"{"method":"app.ui_only","params":{"v":2}}"#),
+    );
+    assert_eq!(ui_status, 200, "app.ui_only fallback failed: {ui_body}");
+    let ui_json: Value = serde_json::from_str(&ui_body).expect("parse ui json");
+    assert_eq!(ui_json["ok"], json!(true));
+    assert_eq!(ui_json["result"]["handledBy"], json!("ui"));
+    assert_eq!(ui_json["result"]["params"], json!({ "v": 2 }));
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = ui_thread.join();
+    drop(gw);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn multi_window_coordinator_exposes_custom_commands_and_gateway_extension_over_http() {
+    use unbound_app::{CommandRisk, ControlCommandSpec, MultiWindowConfig, MultiWindowCoordinator};
+    use unbound_platform::{WindowConfig, WindowId};
+
+    let dir = temp_runtime_dir("mw_custom_commands");
+    let primary_cfg = WindowConfig::default().with_title("MWControl");
+    let ctl_cfg = ControlPlaneConfig::default()
+        .with_app_name("mw-custom-cmds")
+        .with_policy(ControlPlanePolicy::Enabled)
+        .with_transport(ControlPlaneTransport::LoopbackHttp)
+        .with_no_auth(true)
+        .with_runtime_dir(dir.clone());
+    let custom_cmds = vec![ControlCommandSpec {
+        name: "app.bg_status".to_owned(),
+        description: "Return background worker status".to_owned(),
+        params_schema: json!({
+            "type": "object",
+            "properties": { "detail": { "type": "boolean" } }
+        }),
+        risk: CommandRisk::ReadOnly,
+    }];
+    let gw_ext: unbound_app::GatewayExtensionCallback = Arc::new(|method, params| {
+        if method == "app.bg_status" {
+            Some(Ok(json!({ "healthy": true, "params": params })))
+        } else {
+            None
+        }
+    });
+
+    let mw_cfg = MultiWindowConfig::<ControlTestApp>::new(primary_cfg.clone())
+        .with_control_plane_config(ctl_cfg)
+        .with_custom_commands(custom_cmds)
+        .with_gateway_extension(gw_ext);
+
+    let mut coord =
+        MultiWindowCoordinator::new(primary_cfg.clone(), |_id: WindowId, _: &WindowConfig| {
+            ControlTestApp::new("MW")
+        })
+        .with_control_plane_config(mw_cfg.control_plane_config)
+        .with_custom_commands(mw_cfg.custom_commands);
+    if let Some(ext) = mw_cfg.gateway_extension {
+        coord = coord.with_gateway_extension(ext);
+    }
+
+    coord.register_headless_window(WindowId(1), primary_cfg);
+    coord.register_control_window(WindowId(1), "MWControl", true, true, 800, 600);
+
+    let gw = coord
+        .control_gateway()
+        .expect("gateway must be started by register_control_window");
+    let addr = gw.tcp_addr().expect("tcp addr").to_string();
+
+    // 1. GET /commands 需可见通过 MultiWindowConfig 注册的自定义命令。
+    let addr_cmd = addr.clone();
+    let req_thread = std::thread::spawn(move || {
+        raw_http_request(&addr_cmd, "GET", "/commands", Some(&addr_cmd), None, None)
+    });
+    // 驱动协调器排空一次以响应 GET /commands 的窗口内建命令查询。
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !req_thread.is_finished() && std::time::Instant::now() < deadline {
+        coord.drain_control_window(WindowId(1));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (cmd_status, cmd_body) = req_thread.join().expect("GET /commands thread");
+    assert_eq!(cmd_status, 200, "GET /commands failed: {cmd_body}");
+    assert!(
+        cmd_body.contains("app.bg_status"),
+        "GET /commands must include custom command `app.bg_status`: {cmd_body}"
+    );
+
+    // 2. POST /ext 调用 app.bg_status 直接命中后台 gateway_extension（无需排空 UI 线程）。
+    let (ext_status, ext_body) = raw_http_request(
+        &addr,
+        "POST",
+        "/ext",
+        Some(&addr),
+        None,
+        Some(r#"{"method":"app.bg_status","params":{"detail":true}}"#),
+    );
+    assert_eq!(
+        ext_status, 200,
+        "POST /ext app.bg_status failed: {ext_body}"
+    );
+    let ext_json: Value = serde_json::from_str(&ext_body).expect("parse ext json");
+    assert_eq!(ext_json["ok"], json!(true));
+    assert_eq!(ext_json["settledFrames"], json!(0));
+    assert_eq!(ext_json["result"]["healthy"], json!(true));
+    assert_eq!(ext_json["result"]["params"]["detail"], json!(true));
+
+    // 3. MCP tools/call 直接调用自定义命令也命中后台 gateway_extension（无需排空 UI 线程）。
+    let mcp_req = json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "tools/call",
+        "params": {
+            "name": "app.bg_status",
+            "arguments": { "detail": false }
+        }
+    })
+    .to_string();
+    let (mcp_status, mcp_body) =
+        raw_http_request(&addr, "POST", "/mcp", Some(&addr), None, Some(&mcp_req));
+    assert_eq!(mcp_status, 200, "POST /mcp custom tool failed: {mcp_body}");
+    assert!(
+        mcp_body.contains("healthy"),
+        "MCP custom tool should hit gateway_extension: {mcp_body}"
+    );
+
+    drop(coord);
+    let _ = std::fs::remove_dir_all(dir);
+}
