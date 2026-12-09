@@ -1334,7 +1334,16 @@ impl<A: UnboundApp> RunnerHost<A> {
         }
 
         if self.console_devtools.open && !splash_showing {
-            self.draw_console_drawer(&mut canvas);
+            Self::draw_console_drawer(
+                &mut self.ctx,
+                &mut self.console_devtools,
+                &mut self.console_drawer_rect,
+                &mut self.console_drawer_hits,
+                &mut self.console_drawer_content_height,
+                &mut self.console_drawer_viewport_height,
+                &mut self.console_last_observed_revision,
+                &mut canvas,
+            );
         } else {
             self.console_drawer_hits.clear();
             self.console_drawer_rect = Rect::ZERO;
@@ -1709,33 +1718,52 @@ impl<A: UnboundApp> RunnerHost<A> {
         }
     }
 
-    fn draw_console_drawer(&mut self, canvas: &mut UiCanvas<'_>) {
-        let drawer_h = self.compute_console_drawer_height();
-        self.ctx.console_drawer_height = drawer_h;
+    #[allow(clippy::too_many_arguments)]
+    fn draw_console_drawer(
+        ctx: &mut AppContext,
+        console_devtools: &mut DevToolsState,
+        console_drawer_rect: &mut Rect,
+        console_drawer_hits: &mut Vec<(NodeId, i32, Rect)>,
+        console_drawer_content_height: &mut f32,
+        console_drawer_viewport_height: &mut f32,
+        console_last_observed_revision: &mut u64,
+        canvas: &mut UiCanvas<'_>,
+    ) {
+        let avail = (ctx.viewport.size.y - ctx.title_bar_height).max(0.0);
+        let drawer_h = if !console_devtools.open || avail < 80.0 {
+            0.0
+        } else {
+            (avail * 0.36)
+                .clamp(180.0, (avail * 0.65).max(180.0))
+                .min(avail)
+        };
+        ctx.console_drawer_height = drawer_h;
         if drawer_h <= 2.0 {
-            self.console_drawer_hits.clear();
-            self.console_drawer_rect = Rect::ZERO;
+            console_drawer_hits.clear();
+            *console_drawer_rect = Rect::ZERO;
             return;
         }
-        let vp = self.ctx.viewport;
+        let vp = ctx.viewport;
         let panel_rect = Rect::new(0.0, (vp.size.y - drawer_h).max(0.0), vp.size.x, drawer_h);
-        self.console_drawer_rect = panel_rect;
+        *console_drawer_rect = panel_rect;
 
         let store = ConsoleLogStore::global();
         let entries = store.snapshot_entries();
         let latest = store.latest_seq();
-        self.console_last_observed_revision = store.revision();
-        self.console_devtools.console_last_seen_seq = latest;
+        *console_last_observed_revision = store.revision();
+        console_devtools.console_last_seen_seq = latest;
         let stats = store.stats(latest);
 
-        let mut snapshot = DevToolsSnapshot::default();
-        snapshot.viewport = vp.size;
-        snapshot.console_entries = entries;
-        snapshot.console_stats = stats;
+        let snapshot = DevToolsSnapshot {
+            viewport: vp.size,
+            console_entries: entries,
+            console_stats: stats,
+            ..DevToolsSnapshot::default()
+        };
 
         let scale = canvas.scale();
         let mut panel_out = {
-            let mut text_ctx = canvas.text_ctx();
+            let text_ctx = canvas.text_ctx();
             let mut shape_text =
                 |text: &str, r: Rect, size: f32, weight: u16, align_x: AlignX, align_y: AlignY| {
                     if text.is_empty() || r.size.x <= 1.0 || r.size.y <= 1.0 {
@@ -1787,17 +1815,17 @@ impl<A: UnboundApp> RunnerHost<A> {
             emit_console_panel_standalone(
                 panel_rect,
                 &snapshot,
-                &self.console_devtools,
+                console_devtools,
                 &mut shape_text,
             )
         };
 
-        self.console_drawer_content_height = panel_out.detail_content_height;
-        self.console_drawer_viewport_height = panel_out.detail_clip_rect.size.y;
-        if self.console_devtools.console_follow_tail {
+        *console_drawer_content_height = panel_out.detail_content_height;
+        *console_drawer_viewport_height = panel_out.detail_clip_rect.size.y;
+        if console_devtools.console_follow_tail {
             let max_scroll =
-                (self.console_drawer_content_height - self.console_drawer_viewport_height).max(0.0);
-            self.console_devtools
+                (*console_drawer_content_height - *console_drawer_viewport_height).max(0.0);
+            console_devtools
                 .console_scroll
                 .set_offset_unclamped(Vec2::new(0.0, max_scroll));
         }
@@ -1823,10 +1851,10 @@ impl<A: UnboundApp> RunnerHost<A> {
             }
         }
 
-        self.console_drawer_hits.clear();
+        console_drawer_hits.clear();
         for hit in &panel_out.output.sub_hits {
             if hit.receive_events {
-                self.console_drawer_hits.push((hit.node, hit.z, hit.bounds));
+                console_drawer_hits.push((hit.node, hit.z, hit.bounds));
             }
         }
         canvas.widget(panel_out.output);
