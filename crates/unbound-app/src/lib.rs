@@ -6493,6 +6493,16 @@ impl<'a> ViewBuilder<'a> {
         self.add(key, desc)
     }
 
+    /// 声明式只读可选中复制输入框快捷方式（只读不可编辑，支持选区复制与尾部内嵌复制按钮 1500ms 反馈）。
+    #[track_caller]
+    pub fn read_only_input(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::ReadOnlyInputDesc,
+    ) -> NodeId {
+        self.add(key, desc)
+    }
+
     /// 注册文本框变更的双向状态绑定。
     pub fn bind_text<S: 'static>(
         &mut self,
@@ -13504,9 +13514,35 @@ impl<A: Application> AppRuntime<A> {
                 .process(ShortcutInputEvent::Tick { now: self.time }, &ctx_names);
             shortcut_dirty = self.dispatch_shortcut_matches(matches);
         }
+        let mut readonly_tick_dirty = DirtyFlags::NONE;
+        let dt_ms = (clock_dt.max(0.0) * 1000.0).round() as u32;
+        if dt_ms > 0 {
+            let mounted_keys: Vec<u64> = self
+                .mounted_widgets
+                .iter()
+                .filter_map(|(&k, (_, w))| {
+                    w.as_any()
+                        .is::<unbound_widgets::ReadOnlyInputDesc>()
+                        .then_some(k)
+                })
+                .collect();
+            if !mounted_keys.is_empty() {
+                let mut store = self.widget_state.borrow_mut();
+                for k in mounted_keys {
+                    if let Some(st) = store.get_mut::<unbound_widgets::ReadOnlyInputState>(k)
+                        && st.tick(dt_ms)
+                    {
+                        readonly_tick_dirty = readonly_tick_dirty.merge(DirtyFlags::PAINT);
+                    }
+                }
+            }
+        }
         let tick_dirty = self.dispatch(AppEvent::Tick { dt: anim_dt });
         self.last_frame_cpu_timing.tick_ms = tick_started.elapsed().as_secs_f32() * 1000.0;
-        timer_dirty.merge(tick_dirty).merge(shortcut_dirty)
+        timer_dirty
+            .merge(tick_dirty)
+            .merge(shortcut_dirty)
+            .merge(readonly_tick_dirty)
     }
 
     /// 获取当前应用上下文。
@@ -19560,6 +19596,7 @@ impl<A: Application> AppRuntime<A> {
                             && (widget.as_any().is::<unbound_widgets::TabsDesc>()
                                 || widget.as_any().is::<unbound_widgets::ThemeModeToggleDesc>()
                                 || widget.as_any().is::<unbound_widgets::TextInputDesc>()
+                                || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
                                 || widget.as_any().is::<unbound_widgets::AddressBarDesc>()
                                 || widget.as_any().is::<unbound_widgets::CodeEditorDesc>());
                         if !skip_non_left_widget {
@@ -19570,7 +19607,20 @@ impl<A: Application> AppRuntime<A> {
                             };
                             let mut store = self.widget_state.borrow_mut();
                             let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                            let pending_ro_copy = if widget
+                                .as_any()
+                                .is::<unbound_widgets::ReadOnlyInputDesc>()
+                            {
+                                store
+                                    .get_mut::<unbound_widgets::ReadOnlyInputState>(owner_key)
+                                    .and_then(unbound_widgets::ReadOnlyInputState::take_pending_clipboard_copy)
+                            } else {
+                                None
+                            };
                             drop(store);
+                            if let Some(copy_text) = pending_ro_copy {
+                                self.ctx.clipboard_set(&copy_text);
+                            }
                             if changed {
                                 let is_split_pane = self
                                     .widget_state
@@ -19613,6 +19663,7 @@ impl<A: Application> AppRuntime<A> {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
                         if widget.as_any().is::<SliderDesc>()
                             || widget.as_any().is::<unbound_widgets::CodeEditorDesc>()
+                            || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
                         {
                             let w_evt =
                                 unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
@@ -19846,7 +19897,20 @@ impl<A: Application> AppRuntime<A> {
                             let mut store = self.widget_state.borrow_mut();
                             let changed =
                                 widget.reduce_erased(target_key, rect, &w_evt, &mut store);
+                            let pending_ro_copy = if widget
+                                .as_any()
+                                .is::<unbound_widgets::ReadOnlyInputDesc>()
+                            {
+                                store
+                                    .get_mut::<unbound_widgets::ReadOnlyInputState>(target_key)
+                                    .and_then(unbound_widgets::ReadOnlyInputState::take_pending_clipboard_copy)
+                            } else {
+                                None
+                            };
                             drop(store);
+                            if let Some(copy_text) = pending_ro_copy {
+                                self.ctx.clipboard_set(&copy_text);
+                            }
                             if changed {
                                 if self.sync_form_binding(target_key) {
                                     widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
