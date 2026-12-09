@@ -1031,9 +1031,11 @@ pub use query_builder::{
     emit_query_builder, evaluate_rule,
 };
 pub use scale_osd::{
-    SCALE_OSD_DEFAULT_TIMEOUT_MS, SCALE_OSD_HEIGHT, SCALE_OSD_MARGIN, SCALE_OSD_WIDTH,
-    ScaleOsdAnchor, ScaleOsdDesc, ScaleOsdState, emit_scale_osd, scale_osd_reset_node,
-    scale_osd_zoom_in_node, scale_osd_zoom_out_node,
+    SCALE_OSD_BORDER_WIDTH, SCALE_OSD_BUTTON_DIAMETER, SCALE_OSD_DEFAULT_TIMEOUT_MS,
+    SCALE_OSD_FONT_SIZE, SCALE_OSD_HEIGHT, SCALE_OSD_HOVER_LEAVE_TIMEOUT_MS, SCALE_OSD_ICON_SIZE,
+    SCALE_OSD_INNER_GAP, SCALE_OSD_MARGIN, SCALE_OSD_PADDING, SCALE_OSD_RESET_CORNER_RADIUS,
+    SCALE_OSD_SHADOW_BLUR, SCALE_OSD_WIDTH, ScaleOsdDesc, ScaleOsdState, emit_scale_osd,
+    scale_osd_reset_node, scale_osd_zoom_in_node, scale_osd_zoom_out_node,
 };
 pub use schema_form::{
     DEFAULT_LABEL_MAX_RATIO, DEFAULT_LABEL_MAX_WIDTH, DEFAULT_LABEL_MIN_WIDTH,
