@@ -1295,30 +1295,33 @@ fn parse_optional_bool_flag(next: Option<&String>) -> (bool, bool) {
     }
 }
 
-/// 运行 stdio ↔ 本地控制面 `/mcp` 桥接循环（供 MCP 客户端零配置接入）。
+/// 运行 stdio ↔ 本地控制面 `/mcp` 桥接循环（供 MCP 客户端零配置接入，底层复用 `unbound-mcp`）。
 pub fn run_stdio_mcp_bridge(endpoint: &ResolvedEndpoint) -> Result<(), String> {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    let mut out = stdout.lock();
-    for line in stdin.lock().lines() {
-        let line = line.map_err(|e| format!("stdin read failed: {e}"))?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+    run_stdio_mcp_bridge_with_io(stdin.lock(), stdout.lock(), endpoint)
+}
+
+/// 使用自定义读写流运行 stdio ↔ 本地控制面 `/mcp` 桥接循环（底层委托给 `unbound_mcp::run_stdio_bridge`）。
+pub fn run_stdio_mcp_bridge_with_io<R, W>(
+    reader: R,
+    writer: W,
+    endpoint: &ResolvedEndpoint,
+) -> Result<(), String>
+where
+    R: BufRead,
+    W: Write,
+{
+    unbound_mcp::run_stdio_bridge(reader, writer, |req| {
+        let is_notification = req.get("id").is_none()
+            || req.get("method").and_then(Value::as_str) == Some("notifications/initialized");
+        let resp = http_call(endpoint, "POST", "/mcp", Some(&req)).map_err(String::from)?;
+        if is_notification {
+            Ok(None)
+        } else {
+            Ok(Some(resp))
         }
-        let body: Value =
-            serde_json::from_str(trimmed).map_err(|e| format!("invalid JSON-RPC line: {e}"))?;
-        let resp = http_call(endpoint, "POST", "/mcp", Some(&body))?;
-        if body.get("id").is_some()
-            && body.get("method").and_then(Value::as_str) != Some("notifications/initialized")
-        {
-            let serialized = serde_json::to_string(&resp).unwrap_or_default();
-            writeln!(out, "{serialized}").map_err(|e| format!("stdout write failed: {e}"))?;
-            out.flush()
-                .map_err(|e| format!("stdout flush failed: {e}"))?;
-        }
-    }
-    Ok(())
+    })
 }
 
 /// 解析后的目标网关连接信息。

@@ -1,0 +1,884 @@
+//! 将 `unbound-app` 既有的底层 UI 控制面能力封装为标准 `unbound_mcp::ToolProvider`。
+//!
+//! 所有 UI 控制面工具统一归入 [`McpCapabilityTier::UiControl`] 高危权限档位，
+//! 受运行时 [`unbound_mcp::McpPolicyStore`] 策略过滤：关闭时在 `tools/list` 隐藏且 `tools/call` 被拒，
+//! 开启后按原有语义与返回格式执行。
+
+use std::sync::Weak;
+
+use serde_json::{Value, json};
+use unbound_mcp::{
+    JsonRpcError, McpCapabilityTier, McpContent, McpToolSpec, ToolAnnotations, ToolCallResult,
+    ToolProvider,
+};
+
+use crate::gesture::StagedGestureAction;
+
+use super::bridge::BridgeCommand;
+use super::protocol::{
+    ClipboardRequest, CommandRisk, ConsoleEntryJson, ConsoleQueryRequest, ConsoleQueryResponse,
+    ControlStatus, DevToolsNavigateRequest, DndInjectSpec, HoverRequest, KeyRequest, NodeQuerySpec,
+    PerfDiffRequest, PerfRecordStartRequest, PerfVramResourcesQuery, ReproBundle, ResizeRequest,
+    SemanticActionSpec, TEST_INJECTORS_DISABLED_CODE, WaitConditionSpec, WindowTarget,
+};
+use super::server::{
+    GatewayState, execute_on_window, execute_screenshot, extract_screenshot_scope,
+    extract_window_target, list_commands_with_custom, try_call_gateway_extension,
+};
+
+/// `unbound-app` 原生底层 UI 控制面工具提供者。
+///
+/// 统一暴露窗口状态、语义树、节点动作、截屏、手势、键鼠/剪贴板/视口注入、性能遥测与控制台日志工具，
+/// 所有工具均要求 [`McpCapabilityTier::UiControl`] 权限档位。
+#[derive(Clone)]
+pub struct UiControlToolProvider {
+    state: Weak<GatewayState>,
+}
+
+impl UiControlToolProvider {
+    /// 绑定指定网关共享状态弱引用构造 `UiControlToolProvider`（避免与 `GatewayState` 形成强引用环）。
+    #[must_use]
+    pub(crate) fn new(state: Weak<GatewayState>) -> Self {
+        Self { state }
+    }
+}
+
+impl ToolProvider for UiControlToolProvider {
+    fn provider_id(&self) -> &str {
+        "unbound-app.ui-control"
+    }
+
+    fn namespace(&self) -> Option<&str> {
+        Some("ui")
+    }
+
+    fn group(&self) -> Option<&str> {
+        Some("control-plane")
+    }
+
+    fn list_tools(&self) -> Vec<McpToolSpec> {
+        let mut specs = builtin_ui_control_specs();
+        if let Some(state) = self.state.upgrade() {
+            for cmd in state.custom_commands_snapshot() {
+                let input_schema = if cmd.params_schema.is_object() {
+                    cmd.params_schema
+                } else {
+                    json!({ "type": "object", "properties": {} })
+                };
+                specs.push(
+                    McpToolSpec::new(
+                        cmd.name,
+                        format!("[risk: {}] {}", cmd.risk.as_str(), cmd.description),
+                        input_schema,
+                        McpCapabilityTier::UiControl,
+                    )
+                    .with_annotations(ToolAnnotations {
+                        read_only_hint: Some(cmd.risk == CommandRisk::ReadOnly),
+                        destructive_hint: Some(cmd.risk == CommandRisk::Destructive),
+                        ..Default::default()
+                    }),
+                );
+            }
+        }
+        specs
+    }
+
+    fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolCallResult, JsonRpcError> {
+        let state = self.state.upgrade().ok_or_else(|| {
+            JsonRpcError::internal_error("control plane gateway state has been dropped")
+        })?;
+        call_ui_control_tool(&state, name, arguments)
+    }
+}
+
+fn ui_spec(name: &str, description: &str, input_schema: Value) -> McpToolSpec {
+    McpToolSpec::new(
+        name,
+        description,
+        input_schema,
+        McpCapabilityTier::UiControl,
+    )
+}
+
+fn ui_spec_annotated(
+    name: &str,
+    description: &str,
+    input_schema: Value,
+    read_only_hint: bool,
+    destructive_hint: bool,
+) -> McpToolSpec {
+    McpToolSpec::new(
+        name,
+        description,
+        input_schema,
+        McpCapabilityTier::UiControl,
+    )
+    .with_annotations(ToolAnnotations {
+        read_only_hint: Some(read_only_hint),
+        destructive_hint: Some(destructive_hint),
+        ..Default::default()
+    })
+}
+
+fn builtin_ui_control_specs() -> Vec<McpToolSpec> {
+    vec![
+        ui_spec(
+            "status",
+            "Get control plane status and active window list",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        ui_spec(
+            "list_windows",
+            "List all windows in the running application",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        ui_spec(
+            "get_tree",
+            "Read the settled semantic accessibility tree for a window",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string", "description": "main, focused, or numeric window id" }
+                }
+            }),
+        ),
+        ui_spec(
+            "find_nodes",
+            "Find semantic nodes matching role, label, or value filters",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "role": { "type": "string" },
+                    "name": { "type": "string" },
+                    "nameContains": { "type": "string" },
+                    "value": { "type": "string" }
+                }
+            }),
+        ),
+        ui_spec(
+            "perform_action",
+            "Execute a semantic action (click, focus, toggle, setText, setValue, expand, scroll) on a node id",
+            json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "settle": { "type": "boolean" },
+                    "action": { "type": "object" }
+                }
+            }),
+        ),
+        ui_spec(
+            "wait_condition",
+            "Wait for a semantic or settle condition",
+            json!({
+                "type": "object",
+                "required": ["condition"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "timeoutMs": { "type": "integer" },
+                    "condition": { "type": "object" }
+                }
+            }),
+        ),
+        ui_spec(
+            "list_commands",
+            "List registered CommandRegistry commands and active shortcuts",
+            json!({
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            }),
+        ),
+        ui_spec(
+            "run_command",
+            "Execute a CommandRegistry command by id",
+            json!({
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "id": { "type": "string" },
+                    "settle": { "type": "boolean" }
+                }
+            }),
+        ),
+        ui_spec(
+            "call_extension",
+            "Call a host-registered app.* extension handler",
+            json!({
+                "type": "object",
+                "required": ["method"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "method": { "type": "string" },
+                    "params": {}
+                }
+            }),
+        ),
+        ui_spec(
+            "screenshot",
+            "Capture a PNG frame readback of the target window or Z-ordered virtual desktop composite (preserves transient preview when a gesture is active)",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string", "description": "main, focused, or numeric window id" },
+                    "desktop": { "type": "boolean", "description": "Capture Z-ordered virtual desktop composite PNG with window bounds metadata" },
+                    "scope": { "type": "string", "enum": ["window", "desktop"], "description": "Screenshot scope: single window or virtual desktop composite" }
+                }
+            }),
+        ),
+        ui_spec(
+            "gesture",
+            "Execute a staged stateful gesture step (begin, move, hover, modifier, key, wheel, status, commit, cancel)",
+            json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "allowRawCoords": { "type": "boolean" },
+                    "action": { "type": "object" }
+                }
+            }),
+        ),
+        McpToolSpec::new(
+            "dnd_inject",
+            "Inject virtual platform drag-and-drop events or system interrupts (headless/test mode only)",
+            json!({
+                "type": "object",
+                "required": ["dnd"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "dnd": { "type": "object" }
+                }
+            }),
+            McpCapabilityTier::Admin,
+        ),
+        McpToolSpec::new(
+            "clock_advance",
+            "Deterministically advance the virtual test clock by fixed frame steps (headless/test mode only)",
+            json!({
+                "type": "object",
+                "required": ["ms"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "ms": { "type": "integer" }
+                }
+            }),
+            McpCapabilityTier::Admin,
+        ),
+        ui_spec(
+            "drag_status",
+            "Read the read-only DragDiagnosticsSnapshot without settling or ending any active gesture",
+            json!({
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            }),
+        ),
+        ui_spec(
+            "hover",
+            "Move the pointer without pressing any mouse button to inspect hover state and cursor changes",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string", "description": "main, focused, or numeric window id" },
+                    "node": { "type": "integer", "description": "Semantic node id to hover at center" },
+                    "target": { "type": "object", "description": "SemanticAnchorTarget (node, outsideWindow, or rawWindowPoint)" },
+                    "allowRawCoords": { "type": "boolean" },
+                    "holdMs": { "type": "integer" },
+                    "settle": { "type": "boolean" }
+                }
+            }),
+        ),
+        ui_spec(
+            "cursor",
+            "Read the current logical cursor kind, pointer coordinates, and hovered node without settling",
+            json!({
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            }),
+        ),
+        ui_spec(
+            "clipboard",
+            "Read, write, or clear the runtime clipboard (uses in-memory clipboard in headless/test mode)",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "op": { "type": "string", "enum": ["read", "get", "write", "set", "clear"] },
+                    "text": { "type": "string" }
+                }
+            }),
+        ),
+        ui_spec(
+            "resize",
+            "Dynamically resize the logical viewport and optional DPI scale factor",
+            json!({
+                "type": "object",
+                "required": ["width", "height"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "width": { "type": "integer", "minimum": 1 },
+                    "height": { "type": "integer", "minimum": 1 },
+                    "scaleFactor": { "type": "number" },
+                    "settle": { "type": "boolean" }
+                }
+            }),
+        ),
+        ui_spec(
+            "key",
+            "Inject a standalone keyboard key press and release (e.g. PageDown, Escape, Tab, Enter, a, F5) with optional modifiers without starting a gesture session",
+            json!({
+                "type": "object",
+                "required": ["key"],
+                "properties": {
+                    "window": { "type": "string" },
+                    "key": { "type": "string", "description": "Key name such as PageDown, Escape, Tab, Enter, Space, ArrowDown, F5, or single character" },
+                    "modifiers": {
+                        "type": "object",
+                        "properties": {
+                            "shift": { "type": "boolean" },
+                            "ctrl": { "type": "boolean" },
+                            "alt": { "type": "boolean" },
+                            "meta": { "type": "boolean" }
+                        }
+                    },
+                    "settle": { "type": "boolean" }
+                }
+            }),
+        ),
+        ui_spec(
+            "inspect",
+            "Run the 7 pure headless layout geometry rules on the current frame and return InspectJson with diagnostics and active semantic nodes",
+            json!({
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            }),
+        ),
+        ui_spec_annotated(
+            "perf_snapshot",
+            "Read a read-only performance telemetry snapshot (FPS, work time, GPU timing, RAM/VRAM availability) without triggering settle or redraw",
+            json!({
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            }),
+            true,
+            false,
+        ),
+        ui_spec_annotated(
+            "perf_memory",
+            "Read cross-platform RAM ledger, GPU VRAM ledger, and on-demand TLSF pool topology bucket projection without triggering settle or redraw",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "includeTlsfBuckets": { "type": "integer", "minimum": 0, "maximum": 1024 }
+                }
+            }),
+            true,
+            false,
+        ),
+        ui_spec_annotated(
+            "perf_vram_resources",
+            "Read-only L1/L2 GPU VRAM resource inventory, 12-category breakdown, staging breakdown, and hardware budget availability without triggering settle or redraw",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "category": { "type": "string" },
+                    "includeSubItems": { "type": "boolean" },
+                    "resourceId": { "type": "integer", "minimum": 0 },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 0, "maximum": 1000 }
+                }
+            }),
+            true,
+            false,
+        ),
+        ui_spec_annotated(
+            "perf_record_start",
+            "Start a non-blocking two-stage performance recording session and activate the ControlPlane telemetry consumer",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "label": { "type": "string" }
+                }
+            }),
+            false,
+            false,
+        ),
+        ui_spec_annotated(
+            "perf_record_stop",
+            "Stop the active performance recording session and return the structured PerformanceRecordingSummary",
+            json!({
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            }),
+            false,
+            false,
+        ),
+        ui_spec_annotated(
+            "perf_capture_frame",
+            "Capture a deterministic CPU-side FrameCaptureSnapshot from the frozen host scene or queue a capture for the next frame",
+            json!({
+                "type": "object",
+                "properties": { "window": { "type": "string" } }
+            }),
+            false,
+            false,
+        ),
+        ui_spec_annotated(
+            "perf_diff",
+            "Save a named performance baseline or compute a deterministic PerformanceDiffReport against a saved baseline",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "baselineName": { "type": "string" },
+                    "saveCurrentAs": { "type": "string" },
+                    "action": {
+                        "type": "object",
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["saveBaseline", "compareBaseline"] },
+                            "name": { "type": "string" }
+                        },
+                        "required": ["kind", "name"]
+                    }
+                }
+            }),
+            false,
+            false,
+        ),
+        ui_spec_annotated(
+            "devtools_navigate",
+            "Control DevTools open state, top-level panel, performance sub-view, and optional node or primitive highlighting",
+            json!({
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string" },
+                    "open": { "type": "boolean" },
+                    "panel": { "type": "string", "enum": ["elements", "console", "performance", "vram"] },
+                    "perfView": { "type": "string", "enum": ["timeline", "memoryVram", "frameCapture"] },
+                    "highlightNodeKey": { "type": "integer" },
+                    "highlightPrimitive": { "type": "integer" }
+                }
+            }),
+            false,
+            false,
+        ),
+        ui_spec_annotated(
+            "console_read",
+            "Read captured console logs (stdout, stderr, log, tracing) non-blockingly without disturbing idle rendering",
+            json!({
+                "type": "object",
+                "properties": {
+                    "sinceSeq": { "type": "integer" },
+                    "limit": { "type": "integer" },
+                    "minLevel": { "type": "string", "enum": ["trace", "debug", "info", "warn", "error"] },
+                    "source": { "type": "string", "enum": ["stdout", "stderr", "log", "tracing"] },
+                    "search": { "type": "string" },
+                    "includeAnsi": { "type": "boolean" }
+                }
+            }),
+            true,
+            false,
+        ),
+        ui_spec_annotated(
+            "console_clear",
+            "Clear the in-memory captured console log ring buffer",
+            json!({ "type": "object", "properties": {} }),
+            false,
+            false,
+        ),
+        ui_spec(
+            "export_repro",
+            "Export recorded control plane actions as a minimal reproduction bundle",
+            json!({ "type": "object", "properties": {} }),
+        ),
+    ]
+}
+
+fn call_ui_control_tool(
+    state: &GatewayState,
+    name: &str,
+    args: Value,
+) -> Result<ToolCallResult, JsonRpcError> {
+    let target = extract_window_target(&args, None).map_err(JsonRpcError::invalid_params)?;
+    match name {
+        "status" => {
+            let status = ControlStatus {
+                pid: std::process::id(),
+                app_name: state.app_name.clone(),
+                addr: state.addr.map(|a| a.to_string()).unwrap_or_default(),
+                ipc_endpoint: state.ipc_endpoint.clone(),
+                headless: state.headless,
+                offscreen: state.offscreen,
+                no_auth: state.token.is_none(),
+                windows: state.windows_snapshot(),
+                uptime_ms: state.started_at.elapsed().as_millis() as u64,
+            };
+            let val = serde_json::to_value(status).unwrap_or(Value::Null);
+            Ok(ToolCallResult::json(&val))
+        }
+        "list_windows" => {
+            let val = serde_json::to_value(state.windows_snapshot()).unwrap_or(Value::Null);
+            Ok(ToolCallResult::json(&val))
+        }
+        "get_tree" => mcp_window_call(state, &target, BridgeCommand::QueryTree),
+        "find_nodes" => {
+            let query: NodeQuerySpec = serde_json::from_value(args)
+                .map_err(|e| JsonRpcError::invalid_params(format!("invalid query: {e}")))?;
+            mcp_window_call(state, &target, BridgeCommand::FindNodes { query })
+        }
+        "perform_action" => {
+            let settle = args.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            let action_val = args.get("action").cloned().unwrap_or(args);
+            let action: SemanticActionSpec = serde_json::from_value(action_val)
+                .map_err(|e| JsonRpcError::invalid_params(format!("invalid action: {e}")))?;
+            mcp_window_call(
+                state,
+                &target,
+                BridgeCommand::PerformAction {
+                    action,
+                    settle,
+                    include_tree: true,
+                },
+            )
+        }
+        "wait_condition" => {
+            let timeout_ms = args
+                .get("timeoutMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(5000);
+            let cond_val = args.get("condition").cloned().unwrap_or(args);
+            let condition: WaitConditionSpec = serde_json::from_value(cond_val)
+                .map_err(|e| JsonRpcError::invalid_params(format!("invalid condition: {e}")))?;
+            mcp_window_call(
+                state,
+                &target,
+                BridgeCommand::WaitCondition {
+                    condition,
+                    timeout_ms,
+                },
+            )
+        }
+        "list_commands" => Ok(ToolCallResult::from_json_result(list_commands_with_custom(
+            state, &target,
+        ))),
+        "run_command" => {
+            let id = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| JsonRpcError::invalid_params("missing `id`"))?;
+            let settle = args.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            mcp_window_call(state, &target, BridgeCommand::RunCommand { id, settle })
+        }
+        "call_extension" => {
+            let method = args
+                .get("method")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| JsonRpcError::invalid_params("missing `method`"))?;
+            let params = args.get("params").cloned().unwrap_or(Value::Null);
+            let settle = args.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            if let Some(outcome) = try_call_gateway_extension(state, &method, &params) {
+                return Ok(ToolCallResult::from_json_result(outcome));
+            }
+            mcp_window_call(
+                state,
+                &target,
+                BridgeCommand::CallExtension {
+                    method,
+                    params,
+                    settle,
+                },
+            )
+        }
+        "screenshot" => {
+            let scope =
+                extract_screenshot_scope(&args, "").map_err(JsonRpcError::invalid_params)?;
+            let shot = execute_screenshot(state, &target, scope)
+                .map_err(|e| JsonRpcError::new(-32000, e))?;
+            let mut content = vec![McpContent::Image {
+                data: shot.base64,
+                mime_type: "image/png".to_owned(),
+            }];
+            if let Some(ref meta) = shot.desktop_metadata {
+                let text = serde_json::to_string_pretty(meta).unwrap_or_default();
+                content.push(McpContent::Text { text });
+            }
+            Ok(ToolCallResult {
+                content,
+                is_error: None,
+            })
+        }
+        "gesture" => {
+            let allow_raw_coords = args
+                .get("allowRawCoords")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let action_val = args.get("action").cloned().unwrap_or(args);
+            let action: StagedGestureAction = serde_json::from_value(action_val).map_err(|e| {
+                JsonRpcError::invalid_params(format!("invalid gesture action: {e}"))
+            })?;
+            mcp_window_call(
+                state,
+                &target,
+                BridgeCommand::Gesture {
+                    action,
+                    allow_raw_coords,
+                },
+            )
+        }
+        "dnd_inject" => {
+            if !state.test_injectors_enabled() {
+                return Err(JsonRpcError::new(
+                    -32003,
+                    format!(
+                        "{TEST_INJECTORS_DISABLED_CODE}: dnd_inject is disabled in release GUI mode"
+                    ),
+                ));
+            }
+            let dnd_val = args.get("dnd").cloned().unwrap_or(args);
+            let spec: DndInjectSpec = serde_json::from_value(dnd_val)
+                .map_err(|e| JsonRpcError::invalid_params(format!("invalid dnd payload: {e}")))?;
+            mcp_window_call(state, &target, BridgeCommand::DndInject { spec })
+        }
+        "clock_advance" => {
+            if !state.test_injectors_enabled() {
+                return Err(JsonRpcError::new(
+                    -32003,
+                    format!(
+                        "{TEST_INJECTORS_DISABLED_CODE}: clock_advance is disabled in release GUI mode"
+                    ),
+                ));
+            }
+            let ms = args
+                .get("ms")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| JsonRpcError::invalid_params("missing integer `ms`"))?;
+            mcp_window_call(state, &target, BridgeCommand::ClockAdvance { ms })
+        }
+        "drag_status" => mcp_window_call(state, &target, BridgeCommand::DragStatus),
+        "hover" => {
+            let request: HoverRequest = serde_json::from_value(args)
+                .map_err(|e| JsonRpcError::invalid_params(format!("invalid hover request: {e}")))?;
+            mcp_window_call(state, &target, BridgeCommand::Hover { request })
+        }
+        "cursor" => mcp_window_call(state, &target, BridgeCommand::Cursor),
+        "clipboard" => {
+            let request = parse_clipboard_request(args).map_err(|e| {
+                JsonRpcError::invalid_params(format!("invalid clipboard request: {e}"))
+            })?;
+            mcp_window_call(state, &target, BridgeCommand::Clipboard { request })
+        }
+        "resize" => {
+            let request: ResizeRequest = serde_json::from_value(args).map_err(|e| {
+                JsonRpcError::invalid_params(format!("invalid resize request: {e}"))
+            })?;
+            mcp_window_call(state, &target, BridgeCommand::Resize { request })
+        }
+        "key" => {
+            let request: KeyRequest = serde_json::from_value(args)
+                .map_err(|e| JsonRpcError::invalid_params(format!("invalid key request: {e}")))?;
+            mcp_window_call(state, &target, BridgeCommand::Key { request })
+        }
+        "inspect" => mcp_window_call(state, &target, BridgeCommand::Inspect),
+        "perf_snapshot" => mcp_window_call(state, &target, BridgeCommand::PerfSnapshot),
+        "perf_memory" => {
+            let include_tlsf_buckets = match args
+                .get("includeTlsfBuckets")
+                .or_else(|| args.get("buckets"))
+            {
+                None | Some(Value::Null) => None,
+                Some(raw) => Some(
+                    raw.as_u64()
+                        .and_then(|v| usize::try_from(v).ok())
+                        .ok_or_else(|| {
+                            JsonRpcError::invalid_params(
+                                "invalid `includeTlsfBuckets`: expected non-negative integer",
+                            )
+                        })?,
+                ),
+            };
+            mcp_window_call(
+                state,
+                &target,
+                BridgeCommand::PerfMemory {
+                    include_tlsf_buckets,
+                },
+            )
+        }
+        "perf_vram_resources" => {
+            let query: PerfVramResourcesQuery = serde_json::from_value(args).map_err(|e| {
+                JsonRpcError::invalid_params(format!("invalid perf vram resources query: {e}"))
+            })?;
+            mcp_window_call(state, &target, BridgeCommand::PerfVramResources(query))
+        }
+        "perf_record_start" => {
+            let request: PerfRecordStartRequest = serde_json::from_value(args).map_err(|e| {
+                JsonRpcError::invalid_params(format!("invalid perf record start request: {e}"))
+            })?;
+            mcp_window_call(
+                state,
+                &target,
+                BridgeCommand::PerfRecordStart {
+                    label: request.label,
+                },
+            )
+        }
+        "perf_record_stop" => mcp_window_call(state, &target, BridgeCommand::PerfRecordStop),
+        "perf_capture_frame" => mcp_window_call(state, &target, BridgeCommand::PerfCaptureFrame),
+        "perf_diff" => {
+            let request: PerfDiffRequest = serde_json::from_value(args).map_err(|e| {
+                JsonRpcError::invalid_params(format!("invalid perf diff request: {e}"))
+            })?;
+            mcp_window_call(state, &target, BridgeCommand::PerfDiff(request))
+        }
+        "console_read" => {
+            let request: ConsoleQueryRequest = serde_json::from_value(args).map_err(|e| {
+                JsonRpcError::invalid_params(format!("invalid console read request: {e}"))
+            })?;
+            let min_level = request
+                .min_level
+                .as_deref()
+                .and_then(crate::console_capture::ConsoleLevel::from_str_loose);
+            let source = request
+                .source
+                .as_deref()
+                .and_then(crate::console_capture::ConsoleSource::from_str_loose);
+            let (raw_entries, stats) = crate::console_capture::ConsoleLogStore::global()
+                .query_entries(
+                    request.since_seq,
+                    request.limit,
+                    min_level,
+                    source,
+                    request.search.as_deref(),
+                );
+            let entries = raw_entries
+                .into_iter()
+                .map(|e| ConsoleEntryJson {
+                    seq: e.seq,
+                    timestamp_ms: e.timestamp_ms,
+                    source: e.source.as_str().to_owned(),
+                    level: e.level.as_str().to_owned(),
+                    target: e.target.clone(),
+                    text: if request.include_ansi {
+                        e.raw_text.clone()
+                    } else {
+                        e.plain_text.clone()
+                    },
+                })
+                .collect();
+            let resp = ConsoleQueryResponse { entries, stats };
+            let val = serde_json::to_value(resp).unwrap_or(Value::Null);
+            Ok(ToolCallResult::json(&val))
+        }
+        "console_clear" => {
+            crate::console_capture::ConsoleLogStore::global().clear();
+            Ok(ToolCallResult::json(&json!({ "cleared": true })))
+        }
+        "devtools_navigate" => {
+            let request: DevToolsNavigateRequest = serde_json::from_value(args).map_err(|e| {
+                JsonRpcError::invalid_params(format!("invalid devtools navigate request: {e}"))
+            })?;
+            mcp_window_call(state, &target, BridgeCommand::DevToolsNavigate(request))
+        }
+        "export_repro" => {
+            let steps = state
+                .repro_steps
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let bundle = ReproBundle {
+                app_name: state.app_name.clone(),
+                steps,
+            };
+            let val = serde_json::to_value(bundle).unwrap_or(Value::Null);
+            Ok(ToolCallResult::json(&val))
+        }
+        other => {
+            let custom_spec = state
+                .custom_commands_snapshot()
+                .into_iter()
+                .find(|spec| spec.name == other);
+            if let Some(spec) = custom_spec {
+                let has_settle_prop = schema_declares_property(&spec.params_schema, "settle");
+                let has_window_prop = schema_declares_property(&spec.params_schema, "window");
+                let has_params_prop = schema_declares_property(&spec.params_schema, "params");
+                let settle = if has_settle_prop {
+                    true
+                } else {
+                    args.get("settle").and_then(Value::as_bool).unwrap_or(true)
+                };
+                let is_envelope_only = args.as_object().is_some_and(|map| {
+                    map.contains_key("params")
+                        && map
+                            .keys()
+                            .all(|k| k == "params" || k == "window" || k == "settle")
+                });
+                let params = if !has_params_prop && is_envelope_only {
+                    args.get("params").cloned().unwrap_or(Value::Null)
+                } else {
+                    let mut obj = args;
+                    if let Some(map) = obj.as_object_mut() {
+                        if !has_window_prop {
+                            map.remove("window");
+                        }
+                        if !has_settle_prop {
+                            map.remove("settle");
+                        }
+                    }
+                    obj
+                };
+                if let Some(outcome) = try_call_gateway_extension(state, other, &params) {
+                    return Ok(ToolCallResult::from_json_result(outcome));
+                }
+                mcp_window_call(
+                    state,
+                    &target,
+                    BridgeCommand::CallExtension {
+                        method: other.to_owned(),
+                        params,
+                        settle,
+                    },
+                )
+            } else {
+                Err(JsonRpcError::method_not_found(format!(
+                    "unknown tool `{other}`"
+                )))
+            }
+        }
+    }
+}
+
+fn schema_declares_property(schema: &Value, key: &str) -> bool {
+    schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|props| props.contains_key(key))
+}
+
+fn mcp_window_call(
+    state: &GatewayState,
+    target: &WindowTarget,
+    command: BridgeCommand,
+) -> Result<ToolCallResult, JsonRpcError> {
+    Ok(ToolCallResult::from_json_result(execute_on_window(
+        state, target, command,
+    )))
+}
+
+pub(crate) fn parse_clipboard_request(body: Value) -> Result<ClipboardRequest, String> {
+    if body.get("op").is_none() {
+        if let Some(text) = body.get("text").and_then(Value::as_str) {
+            return Ok(ClipboardRequest::Write {
+                text: text.to_owned(),
+            });
+        }
+        return Ok(ClipboardRequest::Read);
+    }
+    serde_json::from_value(body).map_err(|e| e.to_string())
+}
