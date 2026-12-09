@@ -53,6 +53,7 @@ pub mod video;
 pub(crate) mod viewport_3d;
 pub mod vram_inventory;
 
+pub use ash::vk;
 pub use atlas::AtlasPageInfo;
 pub use atlas::{AtlasKind, AtlasSet, AtlasTexture, AtlasUpload};
 pub use bc7_atlas::{

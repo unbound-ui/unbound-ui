@@ -126,6 +126,85 @@ pub struct VramPreviewBinding {
     pub linear_source: bool,
 }
 
+/// VRAM 树/列表可见行解析结果（供宿主点击热区 `VramRow(idx)` / `VramRowToggle(idx)` 映射到业务目标）。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum VramVisibleRowKind {
+    /// 12 类显存分类行。
+    Category(VramCategory),
+    /// 单资源或图集页行（携带 `VramResourceSummary::id`）。
+    Resource(u64),
+    /// 展开图集页下的子项行。
+    SubItem {
+        /// 所属图集页资源 ID。
+        resource_id: u64,
+        /// 子项下标。
+        sub_item_index: u32,
+    },
+    /// 「Show all」放开 `512` 软上限按钮行（携带所属图集页资源 ID）。
+    UncapPage(u64),
+    /// 空分类占位行。
+    EmptyCategory,
+}
+
+/// 解析当前筛选/排序/搜索状态下的全部可见行目标，与发射期 `VramRow(idx)` 下标严格一致。
+#[must_use]
+pub fn resolve_vram_visible_rows(
+    snapshot: &super::DevToolsSnapshot,
+    state: &DevToolsState,
+) -> Vec<VramVisibleRowKind> {
+    let Some(inv) = snapshot.vram_inventory.as_ref() else {
+        return Vec::new();
+    };
+    let strings = DevToolsStrings::for_locale(state.locale);
+    let ctx = VramRowsContext {
+        snapshot: inv,
+        sub_items_map: &snapshot.vram_sub_items,
+    };
+    build_visible_rows_with_subs(&ctx, state, strings)
+        .into_iter()
+        .map(|row| match row {
+            VramVisibleRow::Category { category, .. } => VramVisibleRowKind::Category(category),
+            VramVisibleRow::Resource { resource_index, .. } => {
+                VramVisibleRowKind::Resource(inv.resources[resource_index].id)
+            }
+            VramVisibleRow::SubItem {
+                resource_id,
+                sub_item_index,
+                ..
+            } => VramVisibleRowKind::SubItem {
+                resource_id,
+                sub_item_index,
+            },
+            VramVisibleRow::SubItemShowAll { resource_id, .. } => {
+                VramVisibleRowKind::UncapPage(resource_id)
+            }
+            VramVisibleRow::EmptyCategory { .. } => VramVisibleRowKind::EmptyCategory,
+        })
+        .collect()
+}
+
+/// 计算 VRAM 面板右下角紧凑属性卡区域矩形（供滚轮滚动命中判定）。
+#[must_use]
+pub fn vram_props_area_rect(layout: &DevToolsPanelLayout) -> Rect {
+    let rect = layout.detail_rect;
+    if rect.size.x <= 4.0 || rect.size.y <= 4.0 {
+        return Rect::ZERO;
+    }
+    let props_h = if layout.panel_rect.size.x >= VRAM_RESPONSIVE_BREAKPOINT {
+        VRAM_PROPS_HEIGHT_WIDE
+    } else {
+        VRAM_PROPS_HEIGHT_NARROW
+    }
+    .min((rect.size.y * 0.45).max(0.0));
+    let preview_h = (rect.size.y - props_h).max(0.0);
+    Rect::new(
+        rect.origin.x,
+        rect.origin.y + preview_h,
+        rect.size.x,
+        props_h,
+    )
+}
+
 /// 返回 12 类显存分类的本地化显示名称。
 #[must_use]
 pub const fn vram_category_label(
@@ -1198,8 +1277,14 @@ pub(super) fn emit_vram_panel(
             .push(surface(layout.detail_rect, 0.0, Token::SURFACE, z_bg + 2));
     }
 
-    let detail_start = out.primitives.len();
-    let (props_viewport, props_content_height, ch_btn_rect, preview_binding) = emit_vram_right_pane(
+    let (
+        props_viewport,
+        props_content_height,
+        props_start,
+        ch_btn_rect,
+        preview_binding,
+        preview_prim_idx,
+    ) = emit_vram_right_pane(
         layout.detail_rect,
         layout.panel_rect.size.x,
         snapshot,
@@ -1213,6 +1298,7 @@ pub(super) fn emit_vram_panel(
         &mut emitter,
         &mut local_tooltips,
     );
+    let detail_start = props_start;
     let detail_end = out.primitives.len();
 
     out.scroll_areas.push(state.vram_props_scrollable_area(
@@ -1324,6 +1410,7 @@ pub(super) fn emit_vram_panel(
         context_menu_rect: Rect::ZERO,
         context_menu_item_rects: Vec::new(),
         vram_preview_binding: preview_binding,
+        vram_preview_primitive_index: preview_prim_idx,
     }
 }
 
@@ -2598,9 +2685,23 @@ fn emit_vram_right_pane(
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_>,
     tooltips: &mut Vec<(u64, Rect, &'static str)>,
-) -> (Rect, f32, Rect, Option<VramPreviewBinding>) {
+) -> (
+    Rect,
+    f32,
+    usize,
+    Rect,
+    Option<VramPreviewBinding>,
+    Option<usize>,
+) {
     if rect.size.x <= 4.0 || rect.size.y <= 4.0 {
-        return (Rect::ZERO, 0.0, Rect::ZERO, None);
+        return (
+            Rect::ZERO,
+            0.0,
+            out.primitives.len(),
+            Rect::ZERO,
+            None,
+            None,
+        );
     }
 
     let props_h = if panel_width >= VRAM_RESPONSIVE_BREAKPOINT {
@@ -2620,7 +2721,7 @@ fn emit_vram_right_pane(
     );
 
     let selected_res = find_selected_resource(snapshot, state);
-    let (ch_btn_rect, binding) = if let Some(res) = selected_res {
+    let (ch_btn_rect, binding, preview_prim_idx) = if let Some(res) = selected_res {
         if res.previewable {
             emit_vram_preview_area(
                 preview_area,
@@ -2648,7 +2749,7 @@ fn emit_vram_right_pane(
                 out,
                 emitter,
             );
-            (Rect::ZERO, None)
+            (Rect::ZERO, None, None)
         }
     } else {
         emitter.push_plain(
@@ -2662,9 +2763,10 @@ fn emit_vram_right_pane(
             Token::TEXT_SECONDARY,
             z_text,
         );
-        (Rect::ZERO, None)
+        (Rect::ZERO, None, None)
     };
 
+    let props_start = out.primitives.len();
     let (props_viewport, props_content_h) = emit_vram_properties_card(
         props_area,
         selected_res,
@@ -2677,7 +2779,14 @@ fn emit_vram_right_pane(
         emitter,
     );
 
-    (props_viewport, props_content_h, ch_btn_rect, binding)
+    (
+        props_viewport,
+        props_content_h,
+        props_start,
+        ch_btn_rect,
+        binding,
+        preview_prim_idx,
+    )
 }
 
 fn find_selected_resource<'a>(
@@ -2708,7 +2817,7 @@ fn emit_vram_preview_area(
     out: &mut WidgetOutput,
     emitter: &mut SpanTextEmitter<'_>,
     tooltips: &mut Vec<(u64, Rect, &'static str)>,
-) -> (Rect, Option<VramPreviewBinding>) {
+) -> (Rect, Option<VramPreviewBinding>, Option<usize>) {
     let ctrl_h = VRAM_PREVIEW_CTRL_HEIGHT.min(area.size.y);
     let ctrl_rect = Rect::new(area.origin.x, area.origin.y, area.size.x, ctrl_h);
     let canvas_rect = Rect::new(
@@ -2750,7 +2859,7 @@ fn emit_vram_preview_area(
     );
 
     if canvas_rect.size.x <= 4.0 || canvas_rect.size.y <= 4.0 {
-        return (ch_btn_rect, None);
+        return (ch_btn_rect, None, None);
     }
 
     out.primitives.push(outlined(
@@ -2786,7 +2895,7 @@ fn emit_vram_preview_area(
     let vis_w = (clip_x1 - clip_x0).max(0.0);
     let vis_h = (clip_y1 - clip_y0).max(0.0);
     if vis_w <= 1.0 || vis_h <= 1.0 {
-        return (ch_btn_rect, None);
+        return (ch_btn_rect, None, None);
     }
     let vis_rect = Rect::new(clip_x0, clip_y0, vis_w, vis_h);
 
@@ -2855,6 +2964,7 @@ fn emit_vram_preview_area(
     );
     img_prim.border_token_or_tex = res.bindless_slot.or(res.layer_index).unwrap_or(0);
     img_prim.extra_payload_idx = img_payload_idx;
+    let preview_prim_idx = out.primitives.len();
     out.primitives.push(img_prim);
 
     // 图集子项框线叠加（按可见 UV 裁剪 + 512 硬上限）。
@@ -2963,7 +3073,7 @@ fn emit_vram_preview_area(
         filter,
         linear_source,
     };
-    (ch_btn_rect, Some(binding))
+    (ch_btn_rect, Some(binding), Some(preview_prim_idx))
 }
 
 #[expect(clippy::too_many_arguments)]

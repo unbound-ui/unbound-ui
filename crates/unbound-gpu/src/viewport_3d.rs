@@ -1136,6 +1136,22 @@ impl Viewport3DManager {
     }
 }
 
+/// 单个 3D 视口的只读显存元信息。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Viewport3DInfo {
+    pub id: ViewportId,
+    pub bindless_slot: u32,
+    pub debug_label: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub sample_count: ViewportMsaa,
+    pub depth_mode: ViewportDepthMode,
+    pub resolve_bytes: u64,
+    pub msaa_bytes: u64,
+    pub depth_bytes: u64,
+    pub total_bytes: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use ash::vk;
@@ -1186,20 +1202,4 @@ mod tests {
         assert!(default_manager.viewport_ids().is_empty());
         assert_eq!(default_manager.pending_destroys(), 0);
     }
-}
-
-/// 单个 3D 视口的只读显存元信息。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Viewport3DInfo {
-    pub id: ViewportId,
-    pub bindless_slot: u32,
-    pub debug_label: Option<String>,
-    pub width: u32,
-    pub height: u32,
-    pub sample_count: ViewportMsaa,
-    pub depth_mode: ViewportDepthMode,
-    pub resolve_bytes: u64,
-    pub msaa_bytes: u64,
-    pub depth_bytes: u64,
-    pub total_bytes: u64,
 }

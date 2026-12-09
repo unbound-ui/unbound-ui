@@ -1542,6 +1542,26 @@ impl BackdropBlurPipeline {
     }
 }
 
+/// 单个背景模糊金字塔桶纹理的只读显存元信息。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BlurTargetInfo {
+    pub slot: usize,
+    pub width: u32,
+    pub height: u32,
+    pub format: vk::Format,
+    pub allocation_bytes: u64,
+}
+
+/// 离屏中转颜色附件的只读显存元信息。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BackdropScratchInfo {
+    pub width: u32,
+    pub height: u32,
+    pub format: vk::Format,
+    pub allocation_bytes: u64,
+    pub active_this_frame: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1696,24 +1716,4 @@ mod tests {
         assert_eq!(second.source_uv_rect, TextureBlurSourceKey::FULL_UV_RECT);
         assert!(!second.dst_newly_created);
     }
-}
-
-/// 单个背景模糊金字塔桶纹理的只读显存元信息。
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct BlurTargetInfo {
-    pub slot: usize,
-    pub width: u32,
-    pub height: u32,
-    pub format: vk::Format,
-    pub allocation_bytes: u64,
-}
-
-/// 离屏中转颜色附件的只读显存元信息。
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct BackdropScratchInfo {
-    pub width: u32,
-    pub height: u32,
-    pub format: vk::Format,
-    pub allocation_bytes: u64,
-    pub active_this_frame: bool,
 }

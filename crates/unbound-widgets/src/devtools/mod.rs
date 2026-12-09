@@ -41,9 +41,10 @@ pub use i18n::{DevToolsLocale, DevToolsStrings};
 pub use unbound_gpu::VramCategory as DevToolsVramCategory;
 pub use vram_emit::{
     VRAM_CATEGORY_COLORS, VRAM_MAX_OVERLAY_BOUNDS, VRAM_PAGE_SOFT_CAP, VRAM_ROW_HEIGHT,
-    VRAM_VIRTUAL_OVERSCAN, VramPreviewBinding, format_vram_resource_display_name,
-    format_vram_selected_props_summary, format_vram_summary_json, format_vram_summary_markdown,
-    vram_category_label,
+    VRAM_VIRTUAL_OVERSCAN, VramPreviewBinding, VramVisibleRowKind,
+    format_vram_resource_display_name, format_vram_selected_props_summary,
+    format_vram_summary_json, format_vram_summary_markdown, resolve_vram_visible_rows,
+    vram_category_label, vram_props_area_rect,
 };
 
 pub use console_emit::{

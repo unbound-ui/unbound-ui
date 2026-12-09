@@ -194,6 +194,8 @@ pub struct DevToolsPanelOutput {
     pub context_menu_item_rects: Vec<Rect>,
     /// VRAM 面板独立窗口（Undocked）零拷贝预览纹理逻辑绑定描述符。
     pub vram_preview_binding: Option<VramPreviewBinding>,
+    /// VRAM 面板预览 `PrimType::Image` 图元在 `output.primitives` 中的下标（供宿主回填瞬态槽位）。
+    pub vram_preview_primitive_index: Option<usize>,
 }
 
 /// 计算 DevTools 面板的确定性区域切分。
@@ -629,6 +631,7 @@ where
             context_menu_rect: Rect::ZERO,
             context_menu_item_rects: Vec::new(),
             vram_preview_binding: None,
+            vram_preview_primitive_index: None,
         };
     }
 
@@ -878,6 +881,7 @@ where
             context_menu_rect: Rect::ZERO,
             context_menu_item_rects: Vec::new(),
             vram_preview_binding: None,
+            vram_preview_primitive_index: None,
         };
     }
 
@@ -1042,6 +1046,7 @@ where
         context_menu_rect,
         context_menu_item_rects,
         vram_preview_binding: None,
+        vram_preview_primitive_index: None,
     }
 }
 

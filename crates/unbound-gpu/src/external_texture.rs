@@ -973,6 +973,16 @@ impl ExternalTextureManager {
     }
 }
 
+/// 单个托管外部 RGBA8 纹理的只读显存元信息。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ExternalTextureEntryInfo {
+    pub slot: u32,
+    pub desc: ManagedExternalTextureDesc,
+    pub storage_capable: bool,
+    pub allocation_bytes: u64,
+    pub estimated_bytes: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use ash::vk;
@@ -1064,14 +1074,4 @@ mod tests {
         let default_manager = ExternalTextureManager::default();
         assert_eq!(default_manager.pending_destroys(), 0);
     }
-}
-
-/// 单个托管外部 RGBA8 纹理的只读显存元信息。
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ExternalTextureEntryInfo {
-    pub slot: u32,
-    pub desc: ManagedExternalTextureDesc,
-    pub storage_capable: bool,
-    pub allocation_bytes: u64,
-    pub estimated_bytes: u64,
 }

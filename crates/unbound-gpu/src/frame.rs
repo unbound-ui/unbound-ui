@@ -702,6 +702,8 @@ pub struct Renderer {
     atlases: Option<std::sync::Arc<crate::atlas::AtlasSet>>,
     /// 供调用方注册外部纹理的 Bindless 槽位（`48..304`）簿记器。
     external_slots: ExternalTextureSlots,
+    /// DevTools VRAM 检查器零拷贝预览复用的瞬态 `u_atlas_rgba` 外部槽位。
+    vram_preview_slot: Option<u32>,
     /// 由渲染器全权托管生命周期的外部 RGBA8 纹理子管理器。
     external_textures: ExternalTextureManager,
     /// 双路径视频表面上传管理器（Tier 1 零拷贝导入 + Tier 2 异步 Staging 环 + 延迟销毁）。
@@ -1137,6 +1139,7 @@ impl Renderer {
             staging_patches: Vec::new(),
             atlases: None,
             external_slots: ExternalTextureSlots::default(),
+            vram_preview_slot: None,
             external_textures: ExternalTextureManager::new(),
             video,
             viewport_3d: Viewport3DManager::new(),
@@ -3200,8 +3203,9 @@ impl Renderer {
         swapchain: crate::vram_inventory::SwapchainVramMeta,
     ) -> crate::vram_inventory::GpuVramInventorySnapshot {
         use crate::vram_inventory::{
-            GpuVramInventorySnapshot, TransientRingInventoryInfo, VramBudgetSummary, VramCategory,
-            VramResourceKind, VramResourceSummary, VramUnsampleableReason, encode_vram_resource_id,
+            GpuVramInventorySnapshot, ReadbackTextureSource, TransientRingInventoryInfo,
+            VramBudgetSummary, VramCategory, VramResourceKind, VramResourceSummary,
+            VramUnsampleableReason, encode_vram_resource_id,
         };
 
         let ledger = self.memory_ledger(swapchain.estimated_bytes);
@@ -3315,7 +3319,11 @@ impl Renderer {
                 sub_item_count: 0,
                 previewable: true,
                 unsampleable_reason: None,
-                generation: 0,
+                generation: self
+                    .resolve_readback_source_view(ReadbackTextureSource::ExternalSlot(
+                        page.bindless_slot,
+                    ))
+                    .map_or(0, vk::Handle::as_raw),
             });
         }
         let tile_deferred = self.tile_atlas.deferred_image_bytes();
@@ -3361,7 +3369,11 @@ impl Renderer {
                 sub_item_count: 0,
                 previewable: true,
                 unsampleable_reason: None,
-                generation: 0,
+                generation: self
+                    .resolve_readback_source_view(ReadbackTextureSource::ExternalSlot(
+                        page.bindless_slot,
+                    ))
+                    .map_or(0, vk::Handle::as_raw),
             });
         }
         for ext in bc7_externals {
@@ -3386,7 +3398,11 @@ impl Renderer {
                 sub_item_count: 1,
                 previewable: true,
                 unsampleable_reason: None,
-                generation: 0,
+                generation: self
+                    .resolve_readback_source_view(ReadbackTextureSource::ExternalSlot(
+                        ext.bindless_slot,
+                    ))
+                    .map_or(0, vk::Handle::as_raw),
             });
         }
         if bc7_deferred > 0 {
@@ -3439,7 +3455,9 @@ impl Renderer {
                 sub_item_count: 0,
                 previewable: true,
                 unsampleable_reason: None,
-                generation: 0,
+                generation: self
+                    .resolve_readback_source_view(ReadbackTextureSource::ExternalSlot(entry.slot))
+                    .map_or(0, vk::Handle::as_raw),
             });
         }
         if ext_deferred > 0 {
@@ -3490,7 +3508,11 @@ impl Renderer {
                 sub_item_count: info.plane_count,
                 previewable: true,
                 unsampleable_reason: None,
-                generation: 0,
+                generation: self
+                    .resolve_readback_source_view(ReadbackTextureSource::ExternalSlot(
+                        info.bindless_slot,
+                    ))
+                    .map_or(0, vk::Handle::as_raw),
             });
         }
         if video_deferred > 0 {
@@ -3542,7 +3564,14 @@ impl Renderer {
                 } else {
                     None
                 },
-                generation: 0,
+                generation: if vp.resolve_bytes > 0 {
+                    self.resolve_readback_source_view(ReadbackTextureSource::ExternalSlot(
+                        vp.bindless_slot,
+                    ))
+                    .map_or(0, vk::Handle::as_raw)
+                } else {
+                    0
+                },
             });
         }
         if vp_deferred > 0 {
@@ -3805,6 +3834,95 @@ impl Renderer {
                 .or_else(|| self.video.slot_view_and_size(slot).map(|(v, _, _)| v))
                 .or_else(|| self.viewport_3d.slot_view(slot)),
         }
+    }
+
+    /// 解析 DevTools VRAM 检查器零拷贝预览目标的底层 `vk::ImageView`（含 R8 图集页）。
+    #[must_use]
+    pub fn resolve_vram_preview_view(
+        &self,
+        source: crate::vram_inventory::ReadbackTextureSource,
+    ) -> Option<vk::ImageView> {
+        self.resolve_readback_source_view(source)
+    }
+
+    /// 查询指定显存资源当前在 GPU 侧的存活代次；若底层资源已释放则立即返回 `None`。
+    #[must_use]
+    pub fn vram_resource_generation(
+        &self,
+        source: crate::vram_inventory::ReadbackTextureSource,
+    ) -> Option<u64> {
+        use crate::vram_inventory::ReadbackTextureSource;
+        match source {
+            ReadbackTextureSource::AtlasR8Layer(layer) => {
+                let atlas = self.atlases.as_ref()?.get(AtlasKind::R8);
+                atlas.layer_view(layer).map(|_| atlas.binding_generation())
+            }
+            ReadbackTextureSource::AtlasRgba8Layer(layer) => {
+                let atlas = self.atlases.as_ref()?.get(AtlasKind::Rgba8);
+                atlas.layer_view(layer).map(|_| atlas.binding_generation())
+            }
+            ReadbackTextureSource::ExternalSlot(_) => self
+                .resolve_readback_source_view(source)
+                .map(vk::Handle::as_raw),
+        }
+    }
+
+    /// 借用或复用预留的瞬态 `u_atlas_rgba` 外部槽位，将指定 `vk::ImageView` 绑定用于零拷贝预览。
+    ///
+    /// # Errors
+    /// 当外部槽位耗尽或描述符更新失败时返回 [`GpuError`]。
+    pub fn bind_vram_preview_view(&mut self, view: vk::ImageView) -> Result<u32, GpuError> {
+        let slot = if let Some(existing) = self.vram_preview_slot {
+            existing
+        } else {
+            let allocated = self.external_slots.allocate().ok_or_else(|| {
+                GpuError::InvalidArgument(
+                    "no external bindless slot available for VRAM preview".to_string(),
+                )
+            })?;
+            self.vram_preview_slot = Some(allocated);
+            allocated
+        };
+        let sampler = self.pipelines.sampler;
+        self.pipelines
+            .bind_external_texture(&self.gpu, slot, view, sampler)?;
+        Ok(slot)
+    }
+
+    /// 将预留的瞬态 VRAM 预览槽位重绑为 `dummy_rgba`（不释放槽位保留号，防止复用碰撞）。
+    ///
+    /// # Errors
+    /// 当描述符更新失败时返回 [`GpuError`]。
+    pub fn unbind_vram_preview(&mut self) -> Result<(), GpuError> {
+        if let Some(slot) = self.vram_preview_slot {
+            self.pipelines.unbind_external_texture(&self.gpu, slot)?;
+        }
+        Ok(())
+    }
+
+    /// 返回当前预留的瞬态 VRAM 预览槽位（若已分配）。
+    #[must_use]
+    pub const fn vram_preview_slot(&self) -> Option<u32> {
+        self.vram_preview_slot
+    }
+
+    /// 等待当前渲染器自身全部在飞帧围栏完成后，将瞬态预览槽位重绑为 `dummy_rgba`（严禁调用 `vkDeviceWaitIdle`）。
+    ///
+    /// # Errors
+    /// 当描述符更新失败时返回 [`GpuError`]。
+    pub fn wait_all_in_flight_and_unbind_preview(&mut self) -> Result<(), GpuError> {
+        self.wait_all_in_flight_fences();
+        self.unbind_vram_preview()
+    }
+
+    /// 查询当前渲染器是否持有待在 `reap_retired` 中释放的延迟退役资源。
+    #[must_use]
+    pub fn has_retired_vram_resources(&self) -> bool {
+        self.tile_atlas.deferred_image_bytes() > 0
+            || self.bc7_atlas.inventory().2 > 0
+            || self.external_textures.entry_infos().1 > 0
+            || self.video.surface_infos().1 > 0
+            || self.viewport_3d.viewport_infos().1 > 0
     }
 
     /// 提交一次轻量离屏采样 Blit 读回任务到临时 `RGBA8_UNORM` 目标并拷贝至 host-visible staging buffer。
@@ -5358,6 +5476,9 @@ impl Renderer {
             scope.destroy(&self.gpu);
         }
         let mut this = self;
+        if let Some(slot) = this.vram_preview_slot.take() {
+            let _ = this.external_slots.release(slot);
+        }
         // 管线描述符集引用了外部纹理与 3D 视口视图；先销毁管线与描述符池，再释放底层图像与视图。
         // SAFETY: 设备处于空闲状态。
         unsafe {

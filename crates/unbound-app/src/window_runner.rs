@@ -1675,7 +1675,8 @@ impl<A: Application> WindowedRunner<A> {
     fn sync_devtools_window_lifecycle(&mut self) {
         if !self.runtime.devtools_wants_undocked_window() {
             self.devtools_window_pending = false;
-            if let Some(surf) = self.devtools_window.take() {
+            if let Some(mut surf) = self.devtools_window.take() {
+                surf.wait_all_in_flight_and_unbind_preview();
                 let wid = surf.window_id();
                 surf.destroy();
                 self.pending_devtools_close = Some(wid);
@@ -1685,7 +1686,8 @@ impl<A: Application> WindowedRunner<A> {
 
     fn destroy_vulkan(&mut self) {
         self.devtools_window_pending = false;
-        if let Some(devtools_surface) = self.devtools_window.take() {
+        if let Some(mut devtools_surface) = self.devtools_window.take() {
+            devtools_surface.wait_all_in_flight_and_unbind_preview();
             let wid = devtools_surface.window_id();
             devtools_surface.destroy();
             self.pending_devtools_close = Some(wid);
@@ -2717,7 +2719,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 if surf.dirty {
                     let vp = surf.viewport();
                     let scale = surf.scale();
-                    let frame = {
+                    let mut frame = {
                         let (text_engine, glyph_cache, icon_atlas) = surf.render_caches_mut();
                         self.runtime.render_undocked_devtools_frame_with_icons(
                             vp,
@@ -2727,6 +2729,20 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             icon_atlas,
                         )
                     };
+                    let target = self.renderer.as_ref().and_then(|r| {
+                        self.runtime
+                            .resolve_undocked_vram_preview(r, frame.vram_preview_binding)
+                    });
+                    let bound_slot = surf.sync_vram_preview_binding(target);
+                    if let Some(prim_idx) = frame.vram_preview_primitive_index {
+                        if let Some(slot) = bound_slot {
+                            if let Some(prim) = frame.primitives.get_mut(prim_idx) {
+                                prim.border_token_or_tex = slot;
+                            }
+                        } else if let Some(prim) = frame.primitives.get_mut(prim_idx) {
+                            prim.size = [0.0; 2];
+                        }
+                    }
                     if let Err(err) = surf.render(&frame, &theme_lut) {
                         eprintln!("[unbound-app] {err}");
                     }
@@ -2914,6 +2930,22 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             return Flow::Continue;
         }
 
+        let has_gpu_resource_ops = !report.external_texture_ops.is_empty()
+            || !report.video_surface_ops.is_empty()
+            || !report.bc7_ops.is_empty()
+            || !report.tile_atlas_ops.is_empty()
+            || !report.viewports_3d.is_empty()
+            || self
+                .renderer
+                .as_ref()
+                .is_some_and(unbound_gpu::Renderer::has_retired_vram_resources);
+        if has_gpu_resource_ops
+            && let Some(surf) = self.devtools_window.as_mut()
+            && surf.bound_preview_target().is_some()
+        {
+            surf.wait_all_in_flight_and_unbind_preview();
+            surf.mark_dirty();
+        }
         self.process_external_texture_ops(report.external_texture_ops, window);
         self.process_video_surface_ops(report.video_surface_ops, window);
         let blur_backfilled = self.process_texture_blurs(&report.texture_blurs, window);
@@ -2987,6 +3019,14 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             &active_palette,
                             true,
                         );
+                        if renderer.has_retired_vram_resources()
+                            && let Some(surf) = self.devtools_window.as_mut()
+                            && surf.bound_preview_target().is_some()
+                        {
+                            surf.wait_all_in_flight_and_unbind_preview();
+                            surf.mark_dirty();
+                        }
+                        self.runtime.prepare_docked_vram_preview(renderer);
                         let canvas_camera = self.runtime.resolved_canvas_gpu_camera();
                         let scene_data = self.runtime.scene();
                         let scene = crate::scene_upload_with_canvas_camera(
@@ -3036,6 +3076,18 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                 render_ms,
                                 incremental_upload,
                             );
+                            if self
+                                .runtime
+                                .sync_vram_inspector(renderer, swapchain.vram_meta())
+                            {
+                                window.request_redraw();
+                                if let Some(surf) = self.devtools_window.as_mut() {
+                                    surf.mark_dirty();
+                                }
+                            }
+                            if self.runtime.has_active_vram_export() {
+                                window.request_redraw();
+                            }
                             true
                         };
 

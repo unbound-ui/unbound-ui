@@ -2198,6 +2198,19 @@ pub fn convert_video_frame_cpu(frame: &VideoFramePayload) -> Result<Vec<u8>, Gpu
     Ok(out)
 }
 
+/// 单个视频表面的只读显存元信息。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VideoSurfaceInfo {
+    pub bindless_slot: u32,
+    pub width: u32,
+    pub height: u32,
+    pub format: VideoPixelFormat,
+    pub target_rgba_bytes: u64,
+    pub source_planes_bytes: u64,
+    pub plane_count: u32,
+    pub total_bytes: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2580,17 +2593,4 @@ mod tests {
         assert_eq!(ring.acquire(25), (1, None));
         assert_eq!(ring.slot_timeline(0), 30);
     }
-}
-
-/// 单个视频表面的只读显存元信息。
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct VideoSurfaceInfo {
-    pub bindless_slot: u32,
-    pub width: u32,
-    pub height: u32,
-    pub format: VideoPixelFormat,
-    pub target_rgba_bytes: u64,
-    pub source_planes_bytes: u64,
-    pub plane_count: u32,
-    pub total_bytes: u64,
 }
