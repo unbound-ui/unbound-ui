@@ -992,8 +992,7 @@ impl TerminalViewState {
         }
         let last_row = end_row.min(rows.len() - 1);
         let mut out = String::new();
-        for vis_row in start_row..=last_row {
-            let source_row = rows[vis_row];
+        for (vis_row, &source_row) in rows.iter().enumerate().take(last_row + 1).skip(start_row) {
             let plain = plain_text_for_source_row(desc, source_row);
             let chars_len = plain.chars().count();
             let c0 = if vis_row == start_row {
