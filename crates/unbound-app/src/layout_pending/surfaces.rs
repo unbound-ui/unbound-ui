@@ -484,4 +484,24 @@ impl<A: Application> AppRuntime<A> {
             }
         }
     }
+
+    pub(super) fn emit_surface_chrome(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
+        let WidgetSpec::SurfaceChrome(template) = &entry.spec else {
+            return;
+        };
+        let EmitCtx { rect, .. } = ctx;
+        if rect.is_empty() {
+            return;
+        }
+        let mut chrome = *template;
+        chrome.rect = rect;
+        chrome.z = entry.z_base;
+        if chrome.node == 0 {
+            chrome.node = entry.key;
+        }
+        self.collector.push(
+            entry.key,
+            unbound_widgets::WidgetOutput::default().with_surface(chrome),
+        );
+    }
 }

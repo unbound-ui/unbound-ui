@@ -9,15 +9,15 @@
 
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
-use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance};
 use unbound_input::{CursorKind, HitRegion, KeyName};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, surface};
+use crate::primitive::{focus_ring, glyphs as emit_glyphs, surface};
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use unbound_theme::typography::geometry as theme_geo;
-
 use crate::settings_card::{
     SETTINGS_CARD_ACTION_GAP, SETTINGS_CARD_CHEVRON_BUTTON_SIZE, SETTINGS_CARD_CHEVRON_SIZE,
     SETTINGS_CARD_DEFAULT_WIDTH, SETTINGS_CARD_DESCRIPTION_FONT_SIZE,
@@ -250,6 +250,8 @@ pub struct SettingsExpanderDesc {
     pub disabled: bool,
     /// 基础绘制顺序键。
     pub z: u16,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl SettingsExpanderDesc {
@@ -275,6 +277,7 @@ impl SettingsExpanderDesc {
             ],
             disabled: false,
             z: 700,
+            surface_override: None,
         }
     }
 
@@ -387,6 +390,13 @@ impl SettingsExpanderDesc {
     #[must_use]
     pub fn with_z(mut self, z: u16) -> Self {
         self.z = z;
+        self
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
         self
     }
 
@@ -530,19 +540,17 @@ pub fn shape_and_emit_settings_expander(
     let progress = desc.effective_progress();
     let is_open = progress > 0.001 && !desc.items.is_empty();
     let r = desc.corner_radius;
-    // 1. 头部卡片背景与 1px 边框（物理尺寸 0×0px 零扩缩）：展开态将底圆角归零 `[r, r, 0, 0]`，与展开区无缝衔接。
+    // 1. 头部卡片背景与 1px 边框（统一经 SurfaceChrome::card 解析，展开态将底圆角归零 `[r, r, 0, 0]`）
     let header_radii = if is_open { [r, r, 0.0, 0.0] } else { [r; 4] };
-    primitives.push(instance(
-        header_r,
-        header_radii,
-        header_bg,
-        header_border,
-        1.0,
-        0.0,
-        PrimType::RoundedRect,
-        SubElement::Background,
-        z,
-    ));
+    let mut header_chrome = SurfaceChrome::card(header_r, z)
+        .with_node(node)
+        .with_corner_radii(header_radii)
+        .with_border_token(header_border)
+        .with_border_width(1.0)
+        .with_override_opt(desc.surface_override);
+    if header_bg != Token::CARD_BG {
+        header_chrome = header_chrome.with_fill_token(header_bg);
+    }
     // 1b. 悬停态 1px 顶边高光（深色 #353535）与底边抬升阴影（浅色 #CCCCCC）；
     // 始终发射以保持 24 态 `stable_shape` 图元数严格恒定。
     let top_inset = r.min(header_r.width() * 0.5);
@@ -720,6 +728,7 @@ pub fn shape_and_emit_settings_expander(
 
     // 5. 展开态子项容器与带 1px 分隔线的子项列表（按 progress 驱动高度与裁剪）
     let mut clips = Vec::new();
+    let mut items_chrome = None;
     if is_open {
         let items_r = desc.items_container_rect();
         // 展开区顶边与头部底边重叠 1px，顶圆角归零 `[0, 0, r, r]`，共享单条 `1px Token::DIVIDER` 接缝。
@@ -731,17 +740,15 @@ pub fn shape_and_emit_settings_expander(
         );
         let content_bg = EXPANDER_CONTENT_BG_TOKEN;
         let content_border = Token::CONTROL_STROKE_SUBTLE;
-        primitives.push(instance(
-            joined_items_r,
-            [0.0, 0.0, r, r],
-            content_bg,
-            content_border,
-            1.0,
-            0.0,
-            PrimType::RoundedRect,
-            SubElement::Background,
-            z,
-        ));
+        items_chrome = Some(
+            SurfaceChrome::card(joined_items_r, z)
+                .with_node(node)
+                .with_corner_radii([0.0, 0.0, r, r])
+                .with_fill_token(content_bg)
+                .with_border_token(content_border)
+                .with_border_width(1.0)
+                .with_override_opt(desc.surface_override),
+        );
         // 头部与展开区共享的单条 1px 分隔接缝（消除双边框与内角发圆）。
         primitives.push(surface(
             Rect::new(
@@ -924,7 +931,7 @@ pub fn shape_and_emit_settings_expander(
         ]);
     }
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         clips,
@@ -934,6 +941,11 @@ pub fn shape_and_emit_settings_expander(
         focusable: !disabled,
         ..Default::default()
     }
+    .with_surface(header_chrome);
+    if let Some(chrome) = items_chrome {
+        out = out.with_surface(chrome);
+    }
+    out
 }
 
 /// 绑定 [`SettingsExpanderState`] 的便捷发射入口，自动将 `state.expanded` 与 `state.progress` 同步到描述符。
@@ -1000,7 +1012,50 @@ impl UiWidget for SettingsExpanderDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{SceneCollector, SurfaceContext, SurfaceRole, SurfaceStyle};
     use unbound_text::{GlyphCache, TextEngine};
+    use unbound_theme::ThemeKind;
+
+    #[test]
+    fn settings_expander_emits_card_surfaces_with_zero_blur_in_acrylic() {
+        let desc = SettingsExpanderDesc::new(Rect::new(0.0, 0.0, 360.0, 172.0), "Graphics")
+            .expanded(true)
+            .with_items(vec![
+                SettingsExpanderItem::new("VSync").with_action_label("On"),
+                SettingsExpanderItem::new("HDR").with_action_label("Off"),
+            ]);
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let out = shape_and_emit_settings_expander(20, &desc, ControlState::default(), &mut text_ctx);
+        assert_eq!(out.surfaces.len(), 2);
+        assert!(out.surfaces.iter().all(|s| s.role == SurfaceRole::Card));
+
+        let mut collector = SceneCollector::new(0);
+        collector.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+        });
+        collector.push(20, out);
+        assert!(collector.backdrops.is_empty());
+        assert!(collector.primitives[0].opacity() < 1.0);
+
+        let locked = desc.with_surface_override(SurfaceOverride::Style(SurfaceStyle::Solid));
+        let locked_out =
+            shape_and_emit_settings_expander(21, &locked, ControlState::default(), &mut text_ctx);
+        let mut locked_col = SceneCollector::new(0);
+        locked_col.set_surface_context(SurfaceContext::default());
+        locked_col.push(21, locked_out);
+        assert!(locked_col.backdrops.is_empty());
+        assert_eq!(locked_col.primitives[0].opacity(), 1.0);
+    }
 
     fn all_24_control_states() -> Vec<ControlState> {
         let mut states = Vec::with_capacity(24);
@@ -1066,24 +1121,28 @@ mod tests {
         let hit = hovered.hit.expect("expander header must emit hit region");
         assert!(hit.receive_ancestor_hover);
 
+        let idle_bg = idle.surfaces[0].resolve(SurfaceContext::default()).primitives[0];
+        let hovered_bg = hovered.surfaces[0].resolve(SurfaceContext::default()).primitives[0];
+        let pressed_bg = pressed.surfaces[0].resolve(SurfaceContext::default()).primitives[0];
+
         // 物理宽高变化严格为 0×0px。
-        assert_eq!(idle.primitives[0].size, hovered.primitives[0].size);
-        assert_eq!(idle.primitives[0].size, pressed.primitives[0].size);
+        assert_eq!(idle_bg.size, hovered_bg.size);
+        assert_eq!(idle_bg.size, pressed_bg.size);
 
         // 描边点亮契约：Idle = CARD_BORDER，Hovered/Pressed = CARD_BORDER_HOVER。
-        assert_eq!(idle.primitives[0].border_token_or_tex, u32::from(Token::CARD_BORDER.raw()));
+        assert_eq!(idle_bg.border_token_or_tex, u32::from(Token::CARD_BORDER.raw()));
         assert_eq!(
-            hovered.primitives[0].border_token_or_tex,
+            hovered_bg.border_token_or_tex,
             u32::from(Token::CARD_BORDER_HOVER.raw())
         );
         assert_eq!(
-            pressed.primitives[0].border_token_or_tex,
+            pressed_bg.border_token_or_tex,
             u32::from(Token::CARD_BORDER_HOVER.raw())
         );
-        assert_eq!(idle.primitives[1].z_and_opacity & 0xFFFF, 0);
+        assert_eq!(idle.primitives[0].z_and_opacity & 0xFFFF, 0);
+        assert_eq!(hovered.primitives[0].z_and_opacity & 0xFFFF, 0xFFFF);
         assert_eq!(hovered.primitives[1].z_and_opacity & 0xFFFF, 0xFFFF);
-        assert_eq!(hovered.primitives[2].z_and_opacity & 0xFFFF, 0xFFFF);
-        assert_eq!(pressed.primitives[1].z_and_opacity & 0xFFFF, 0);
+        assert_eq!(pressed.primitives[0].z_and_opacity & 0xFFFF, 0);
 
         // 24 态 stable_shape 图元数恒定。
         let expected_len = idle.primitives.len();

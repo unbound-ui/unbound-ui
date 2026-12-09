@@ -45,16 +45,17 @@ pub use navigation::{
     NavigationViewState,
 };
 pub use settings::{
-    AccentBrand, AccentMode, AppearanceSettings, BackdropPreferenceKind, BackgroundFit,
-    BackgroundMode, BackgroundSettings, BuiltinSettingsModule, DisplaySettings, FontSettings,
-    JsonSettingsStore, LanguageSettings, Locale, LocaleOption, MotionSettings, NoopSettingsHooks,
-    ReducedMotionMode, SettingsActionDecoder, SettingsCanvasView, SettingsCard,
+    AccentBrand, AccentMode, AppearanceSettings, AppearanceStylePreset, BackdropPreferenceKind,
+    BackgroundFit, BackgroundMode, BackgroundSettings, BuiltinSettingsModule, DisplaySettings,
+    FontSettings, JsonSettingsStore, LanguageSettings, Locale, LocaleOption, MotionSettings,
+    NoopSettingsHooks, ReducedMotionMode, SettingsActionDecoder, SettingsCanvasView, SettingsCard,
     SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy, SettingsEvent,
     SettingsExpanderBody, SettingsIconSlot, SettingsIconSlotWidget, SettingsItemMeta,
     SettingsModuleDescriptor, SettingsModuleId, SettingsPage, SettingsPreviewCardDesc,
     SettingsRegistry, SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsSection,
     SettingsState, SettingsStrings, SettingsViewConfig, SettingsViewState, ThemeModeToggleDesc,
     WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, apply_event, compute_readability_scrim,
+    compute_readability_scrim_for_surface,
 };
 pub use text::TextSystem;
 pub use unbound_app::icon::AppIcon;
@@ -103,8 +104,9 @@ pub use unbound_widgets::{
     AcrylicPreset, ControlState, IconDrawCommand, IconEmitContext, InputDropdownDesc,
     InputDropdownFooter, InputDropdownItem, InputDropdownLayout, InputDropdownShortcutItem,
     InputDropdownState, InputDropdownStyle, NestedHoverPopoverState, Placement, PointerPhase,
-    WidgetIcon, WidgetOutput, compute_input_dropdown_layout, emit_input_dropdown,
-    emit_input_dropdown_with_shaper,
+    ResolvedSurfaceChrome, SurfaceChrome, SurfaceContext, SurfaceOverride, SurfaceRecipe,
+    SurfaceRole, SurfaceStyle, WidgetIcon, WidgetOutput, compute_input_dropdown_layout,
+    emit_input_dropdown, emit_input_dropdown_with_shaper,
 };
 
 pub use unbound_widgets::{

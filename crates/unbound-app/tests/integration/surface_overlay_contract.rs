@@ -1,0 +1,441 @@
+//! Overlay 浮层原语接入 `SurfaceChrome(SurfaceRole::Overlay)`（ADR-0085 / Issue #1058）
+//! 的 L2 集成契约测试。
+//!
+//! 验证内容：
+//! 1. 通过 `AppRuntime` 渲染真实 `Popover`（含默认与 `SurfaceOverride` 锁定实例），
+//!    在 `Acrylic` / `Solid` / `Translucent` / `Flat` 四档全局风格、系统透明关闭与高对比度
+//!    降级场景下正确切换填充令牌、不透明度、海拔阴影与 `BackdropRequest`，且降级不改写用户保存的 `surface_style`。
+//! 2. 将 `AppRuntime` 实时维护的 `SurfaceContext` 同步至 `SceneCollector`，
+//!    覆盖全部 11 个核心浮层原语（`Menu`、`ContextMenu`、`Popover`、`Combobox`、`InputDropdown`、
+//!    `HoverCard`、`AddressBar` 下拉、`ScaleOsd`、`AlertDialog`、`Modal`、`AnchoredFlyoutFrame`）。
+
+use unbound_app::{AppEvent, AppRuntime, Application, EventOutcome};
+use unbound_math::{Rect, Vec2};
+use unbound_theme::{
+    AcrylicPreset, SurfaceOverride, SurfaceRecipe, SurfaceStyle, ThemeKind, Token,
+};
+use unbound_widgets::address_bar::{AddressBarDesc, AddressBarState, emit_address_bar};
+use unbound_widgets::alert_dialog::{AlertDialogDesc, emit_alert_dialog};
+use unbound_widgets::combobox::{ComboItem, ComboboxDesc, ComboboxState, emit_combobox_popup};
+use unbound_widgets::context_menu::ContextMenuService;
+use unbound_widgets::hover_card::{HoverCardDesc, emit_hover_card};
+use unbound_widgets::input_dropdown::{
+    InputDropdownDesc, InputDropdownItem, InputDropdownState, emit_input_dropdown,
+};
+use unbound_widgets::menu::{MenuDesc, MenuItem, MenuState, emit_menu};
+use unbound_widgets::modal::{ModalDesc, emit_modal};
+use unbound_widgets::overlay::{
+    ACRYLIC_OVERLAY_SHADOW, AnchoredFlyoutFrame, AnchoredFlyoutStyle, Placement,
+};
+use unbound_widgets::popover::{PopoverDesc, emit_popover};
+use unbound_widgets::scale_osd::{ScaleOsdDesc, emit_scale_osd};
+use unbound_widgets::{ButtonDesc, ControlState, SceneCollector, SurfaceContext};
+
+const ANCHOR_KEY: u64 = 2001;
+const POPOVER_KEY: u64 = 2002;
+const POPOVER_BODY_KEY: u64 = 2003;
+const LOCKED_POPOVER_KEY: u64 = 2004;
+const LOCKED_POPOVER_BODY_KEY: u64 = 2005;
+
+struct OverlaySurfaceApp {
+    show_locked_popover: bool,
+}
+
+impl Application for OverlaySurfaceApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut unbound_app::AppContext) -> Self::State {}
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut unbound_app::AppContext,
+    ) -> EventOutcome {
+        EventOutcome::default()
+    }
+
+    fn view(&mut self, _state: &Self::State, view: &mut unbound_app::ViewBuilder) {
+        let anchor_rect = Rect::new(32.0, 32.0, 96.0, 32.0);
+        view.button(ANCHOR_KEY, ButtonDesc::new(anchor_rect, "Anchor"));
+        view.popover(
+            POPOVER_KEY,
+            ANCHOR_KEY,
+            PopoverDesc::new(anchor_rect, view.viewport_rect(), Vec2::new(200.0, 110.0)),
+            |pop| {
+                pop.spacer(POPOVER_BODY_KEY);
+            },
+        );
+        if self.show_locked_popover {
+            view.popover(
+                LOCKED_POPOVER_KEY,
+                ANCHOR_KEY,
+                PopoverDesc::new(anchor_rect, view.viewport_rect(), Vec2::new(180.0, 90.0))
+                    .with_surface_override(SurfaceOverride::Style(SurfaceStyle::Solid)),
+                |pop| {
+                    pop.spacer(LOCKED_POPOVER_BODY_KEY);
+                },
+            );
+        }
+    }
+}
+
+fn node_primitives(
+    rt: &AppRuntime<OverlaySurfaceApp>,
+    key: u64,
+) -> Vec<unbound_gpu::data::GpuPrimitiveInstance> {
+    let expected_w = if key == LOCKED_POPOVER_KEY {
+        180.0
+    } else {
+        200.0
+    };
+    rt.scene()
+        .primitives
+        .iter()
+        .copied()
+        .filter(|p| (p.size[0] - expected_w).abs() < 0.5)
+        .collect()
+}
+
+fn collect_overlay_with_context(
+    kind: &str,
+    ctx: SurfaceContext,
+    override_opt: Option<SurfaceOverride>,
+) -> SceneCollector {
+    let vp = Rect::new(0.0, 0.0, 1280.0, 720.0);
+    let anchor = Rect::new(80.0, 80.0, 120.0, 32.0);
+    let mut collector = SceneCollector::new(0);
+    collector.set_surface_context(ctx);
+
+    match kind {
+        "menu" => {
+            let mut desc = MenuDesc::context_menu(
+                Rect::new(40.0, 40.0, 200.0, 80.0),
+                vec![MenuItem::action("Open")],
+            );
+            desc.surface_override = override_opt;
+            let (out, _) = emit_menu(301, 1, &desc, &MenuState::new(), ControlState::default());
+            collector.push(301, out);
+        }
+        "context_menu" => {
+            let mut svc = ContextMenuService::new();
+            svc.set_surface_override(override_opt);
+            svc.open(
+                Vec2::new(60.0, 60.0),
+                1,
+                None,
+                vec![MenuItem::action("Rename")],
+            );
+            let desc = svc
+                .current_desc(180.0, 320.0, vp)
+                .expect("open context menu desc");
+            let (out, _) = emit_menu(302, 1, &desc, &MenuState::new(), ControlState::default());
+            collector.push(302, out);
+        }
+        "popover" => {
+            let mut desc = PopoverDesc::new(anchor, vp, Vec2::new(200.0, 120.0));
+            desc.surface_override = override_opt;
+            let pop = emit_popover(303, 1, &desc, ControlState::default());
+            collector.push(303, pop.output);
+        }
+        "combobox" => {
+            let mut desc = ComboboxDesc::new(anchor, vec![ComboItem::new("a", "Alpha")]);
+            desc.surface_override = override_opt;
+            let state = ComboboxState::new(&desc);
+            let out = emit_combobox_popup(
+                &desc,
+                &state,
+                Rect::new(80.0, 116.0, 180.0, 120.0),
+                None,
+                &mut [],
+            );
+            collector.push(304, out);
+        }
+        "input_dropdown" => {
+            let mut desc = InputDropdownDesc::new(anchor, vp)
+                .with_items(vec![InputDropdownItem::new("1", "Recent")]);
+            desc.surface_override = override_opt;
+            let mut state = InputDropdownState {
+                open: true,
+                ..InputDropdownState::default()
+            };
+            let out = emit_input_dropdown(305, &desc, &mut state);
+            collector.push(305, out);
+        }
+        "hover_card" => {
+            let mut desc = HoverCardDesc::new(anchor, vp, Vec2::new(220.0, 100.0));
+            desc.surface_override = override_opt;
+            let (out, _) = emit_hover_card(306, 1, &desc, &[], ControlState::default());
+            collector.push(306, out);
+        }
+        "address_bar" => {
+            let mut desc = AddressBarDesc::new(
+                Rect::new(40.0, 24.0, 420.0, 32.0),
+                vec!["Home".to_owned(), "Projects".to_owned()],
+            )
+            .with_history_paths(vec![
+                "/Home/Projects".to_owned(),
+                "/Home/Archive".to_owned(),
+            ]);
+            desc.viewport = Some(vp);
+            desc.surface_override = override_opt;
+            let mut state = AddressBarState::new();
+            assert!(state.open_history_dropdown(&desc));
+            let out = emit_address_bar(307, &desc, &state, ControlState::default(), &[]);
+            collector.push(307, out);
+        }
+        "scale_osd" => {
+            let mut desc = ScaleOsdDesc::new(vp, 1.5);
+            desc.visible = true;
+            desc.opacity = 1.0;
+            desc.surface_override = override_opt;
+            let out = emit_scale_osd(308, &desc, ControlState::default(), &[]);
+            collector.push(308, out);
+        }
+        "alert_dialog" => {
+            let mut desc =
+                AlertDialogDesc::new(Rect::new(400.0, 220.0, 380.0, 180.0), "Delete item");
+            desc.surface_override = override_opt;
+            let out = emit_alert_dialog(309, vp, &desc, &[], ControlState::default());
+            collector.push(309, out.output);
+        }
+        "modal" => {
+            let mut desc = ModalDesc::new(Rect::new(360.0, 180.0, 440.0, 260.0));
+            desc.surface_override = override_opt;
+            let out = emit_modal(310, vp, &desc, &[310], ControlState::default());
+            collector.push(310, out.output);
+        }
+        "anchored_flyout" => {
+            let mut style = AnchoredFlyoutStyle::default().with_shadow_blur(ACRYLIC_OVERLAY_SHADOW);
+            style.surface_override = override_opt;
+            let frame = AnchoredFlyoutFrame::place(
+                anchor,
+                Vec2::new(240.0, 140.0),
+                vp,
+                Placement::BottomStart,
+                style,
+            );
+            let mut wrap = unbound_widgets::WidgetOutput::default();
+            wrap.overlays.push(frame.build_popover_surface(311));
+            collector.push(311, wrap);
+        }
+        other => panic!("unknown overlay kind: {other}"),
+    }
+
+    collector
+}
+
+const ALL_OVERLAY_KINDS: [&str; 11] = [
+    "menu",
+    "context_menu",
+    "popover",
+    "combobox",
+    "input_dropdown",
+    "hover_card",
+    "address_bar",
+    "scale_osd",
+    "alert_dialog",
+    "modal",
+    "anchored_flyout",
+];
+
+#[test]
+fn runtime_popover_follows_four_surface_styles_and_degrades_gracefully() {
+    let mut rt = AppRuntime::new(
+        OverlaySurfaceApp {
+            show_locked_popover: false,
+        },
+        Vec2::new(800.0, 600.0),
+    );
+
+    // 1. Acrylic：产出 Transient 毛玻璃背板请求与半透明 ACRYLIC_TINT_TRANSIENT 底板
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.frame(0.016);
+    assert_eq!(rt.scene().backdrops.len(), 1);
+    assert_eq!(rt.scene().backdrops[0].preset, AcrylicPreset::Transient);
+    let acrylic_prims = node_primitives(&rt, POPOVER_KEY);
+    assert!(acrylic_prims.iter().any(|p| {
+        p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw()) && p.opacity() < 0.5
+    }));
+    assert!(acrylic_prims.iter().any(|p| p.shadow_blur > 0));
+
+    // 2. Solid：0 模糊请求，全不透明 ACRYLIC_FALLBACK + 海拔阴影
+    rt.context_mut().set_surface_style(SurfaceStyle::Solid);
+    rt.frame(0.016);
+    assert!(rt.scene().backdrops.is_empty());
+    let solid_prims = node_primitives(&rt, POPOVER_KEY);
+    assert!(solid_prims.iter().any(|p| {
+        p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+            && (p.opacity() - 1.0).abs() < 0.01
+    }));
+    assert!(solid_prims.iter().any(|p| p.shadow_blur > 0));
+
+    // 3. Translucent：0 模糊请求，半透明薄纱 ACRYLIC_FALLBACK + 海拔阴影
+    rt.context_mut()
+        .set_surface_style(SurfaceStyle::Translucent);
+    rt.frame(0.016);
+    assert!(rt.scene().backdrops.is_empty());
+    let translucent_prims = node_primitives(&rt, POPOVER_KEY);
+    assert!(translucent_prims.iter().any(|p| {
+        p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+            && p.opacity() > 0.70
+            && p.opacity() < 0.95
+    }));
+
+    // 4. Flat：0 模糊请求，全不透明实色 + CARD_BORDER + 0 阴影图元
+    rt.context_mut().set_surface_style(SurfaceStyle::Flat);
+    rt.frame(0.016);
+    assert!(rt.scene().backdrops.is_empty());
+    let flat_prims = node_primitives(&rt, POPOVER_KEY);
+    assert!(flat_prims.iter().all(|p| p.shadow_blur == 0));
+    assert!(
+        flat_prims
+            .iter()
+            .any(|p| p.border_token_or_tex == u32::from(Token::CARD_BORDER.raw()))
+    );
+
+    // 5. 系统关闭透明效果与高对比度降级：无损回退 Solid 且不篡改用户保存的 surface_style
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.context_mut().set_transparency_enabled(false);
+    rt.frame(0.016);
+    assert_eq!(rt.context().surface_style(), SurfaceStyle::Acrylic);
+    assert!(rt.scene().backdrops.is_empty());
+    assert!(node_primitives(&rt, POPOVER_KEY).iter().any(|p| {
+        p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+            && (p.opacity() - 1.0).abs() < 0.01
+    }));
+
+    // 恢复系统透明效果后自动重新发射毛玻璃请求
+    rt.context_mut().set_transparency_enabled(true);
+    rt.frame(0.016);
+    assert_eq!(rt.scene().backdrops.len(), 1);
+
+    // 切换高对比度主题后再次无损降级为不透明实色
+    rt.set_theme(ThemeKind::HighContrast);
+    rt.frame(0.016);
+    assert_eq!(rt.context().surface_style(), SurfaceStyle::Acrylic);
+    assert!(rt.scene().backdrops.is_empty());
+}
+
+#[test]
+fn runtime_popover_surface_override_isolates_from_global_style() {
+    let mut rt = AppRuntime::new(
+        OverlaySurfaceApp {
+            show_locked_popover: true,
+        },
+        Vec2::new(800.0, 600.0),
+    );
+
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.frame(0.016);
+    // 默认 Popover 产出 1 个毛玻璃请求；显式锁定 Solid 的 Popover 不产出毛玻璃请求。
+    assert_eq!(rt.scene().backdrops.len(), 1);
+    assert!(node_primitives(&rt, LOCKED_POPOVER_KEY).iter().any(|p| {
+        p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+            && (p.opacity() - 1.0).abs() < 0.01
+    }));
+
+    // 切换全局至 Flat：锁定 Solid 的 Popover 依然保留海拔阴影与 FLYOUT_STROKE。
+    rt.context_mut().set_surface_style(SurfaceStyle::Flat);
+    rt.frame(0.016);
+    let locked_flat = node_primitives(&rt, LOCKED_POPOVER_KEY);
+    assert!(locked_flat.iter().any(|p| p.shadow_blur > 0));
+    assert!(
+        locked_flat
+            .iter()
+            .any(|p| p.border_token_or_tex == u32::from(Token::FLYOUT_STROKE.raw()))
+    );
+}
+
+#[test]
+fn runtime_surface_context_drives_all_eleven_overlay_primitives() {
+    let mut rt = AppRuntime::new(
+        OverlaySurfaceApp {
+            show_locked_popover: false,
+        },
+        Vec2::new(1280.0, 720.0),
+    );
+
+    // 1. Acrylic
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.context_mut().set_transparency_enabled(true);
+    let acrylic_ctx = rt.context().surface_context();
+    for kind in ALL_OVERLAY_KINDS {
+        let c = collect_overlay_with_context(kind, acrylic_ctx, None);
+        assert_eq!(
+            c.backdrops.len(),
+            1,
+            "{kind}: Acrylic must emit 1 BackdropRequest"
+        );
+        assert_eq!(c.backdrops[0].preset, AcrylicPreset::Transient);
+    }
+
+    // 2. Solid / Translucent / Flat
+    for style in [
+        SurfaceStyle::Solid,
+        SurfaceStyle::Translucent,
+        SurfaceStyle::Flat,
+    ] {
+        rt.context_mut().set_surface_style(style);
+        let ctx = rt.context().surface_context();
+        for kind in ALL_OVERLAY_KINDS {
+            let c = collect_overlay_with_context(kind, ctx, None);
+            assert!(
+                c.backdrops.is_empty(),
+                "{kind}: {style:?} must emit 0 BackdropRequests"
+            );
+            if style == SurfaceStyle::Flat {
+                assert!(
+                    c.primitives.iter().all(|p| p.shadow_blur == 0),
+                    "{kind}: Flat must suppress shadow primitives"
+                );
+            }
+        }
+    }
+
+    // 3. 系统透明关闭与高对比度降级（不修改 surface_style）
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.context_mut().set_transparency_enabled(false);
+    let no_trans_ctx = rt.context().surface_context();
+    assert_eq!(rt.context().surface_style(), SurfaceStyle::Acrylic);
+    for kind in ALL_OVERLAY_KINDS {
+        let c = collect_overlay_with_context(kind, no_trans_ctx, None);
+        assert!(
+            c.backdrops.is_empty(),
+            "{kind}: transparency off must drop blur"
+        );
+    }
+
+    rt.context_mut().set_transparency_enabled(true);
+    rt.set_theme(ThemeKind::HighContrast);
+    let hc_ctx = rt.context().surface_context();
+    assert_eq!(rt.context().surface_style(), SurfaceStyle::Acrylic);
+    for kind in ALL_OVERLAY_KINDS {
+        let c = collect_overlay_with_context(kind, hc_ctx, None);
+        assert!(
+            c.backdrops.is_empty(),
+            "{kind}: HighContrast must drop blur"
+        );
+    }
+
+    // 4. 显式自定义配方逃生舱
+    let custom = SurfaceRecipe {
+        fill_token: Token::SURFACE_SUNKEN,
+        fill_opacity: 0.89,
+        border_token: Token::CARD_BORDER,
+        border_width: 1.5,
+        top_highlight_token: Token::NONE,
+        shadow_scale: 0.0,
+        acrylic_preset: None,
+        blur_radius: None,
+    };
+    for kind in ALL_OVERLAY_KINDS {
+        let c =
+            collect_overlay_with_context(kind, acrylic_ctx, Some(SurfaceOverride::Recipe(custom)));
+        assert!(c.backdrops.is_empty());
+        assert!(c.primitives.iter().any(|p| {
+            p.fill_token_or_uv == u32::from(Token::SURFACE_SUNKEN.raw())
+                && (p.opacity() - 0.89).abs() < 0.02
+        }));
+    }
+}

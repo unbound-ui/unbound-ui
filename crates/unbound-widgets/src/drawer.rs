@@ -6,7 +6,7 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_input::{HitRegion, PORTAL_LAYER};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
@@ -14,7 +14,8 @@ use unbound_theme::Token;
 
 use crate::modal::MODAL_LAYER;
 use crate::overlay::{BackdropRequest, OverlayEntry};
-use crate::primitive::{instance, surface};
+use crate::primitive::surface;
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::{ControlState, WidgetOutput};
 
 /// 抽屉滑入的边缘方向。
@@ -54,6 +55,8 @@ pub struct DrawerDesc {
     pub dismissible: bool,
     /// 绘制顺序键。
     pub z: u16,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl DrawerDesc {
@@ -68,6 +71,7 @@ impl DrawerDesc {
             backdrop_blur: DRAWER_BLUR,
             dismissible: true,
             z: 930,
+            surface_override: None,
         }
     }
 
@@ -82,6 +86,13 @@ impl DrawerDesc {
     #[must_use]
     pub fn permanent(mut self) -> Self {
         self.dismissible = false;
+        self
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
         self
     }
 
@@ -227,32 +238,13 @@ pub fn emit_drawer(
 ) -> DrawerOutput {
     let rect = drawer_rect(desc, state.openness());
     let radius = desc.radius.max(0.0);
-    let primitives: Vec<GpuPrimitiveInstance> = vec![
-        surface(desc.viewport, 0.0, Token::SCRIM, desc.z),
-        instance(
-            rect,
-            [radius; 4],
-            Token::NONE,
-            Token::NONE,
-            0.0,
-            DRAWER_SHADOW,
-            PrimType::Shadow,
-            SubElement::Shadow,
-            desc.z,
-        ),
-        surface(rect, radius, Token::SURFACE_RAISED, desc.z),
-        instance(
-            rect,
-            [radius; 4],
-            Token::NONE,
-            Token::OUTLINE,
-            1.0,
-            0.0,
-            PrimType::RoundedRect,
-            SubElement::Border,
-            desc.z,
-        ),
-    ];
+    let primitives: Vec<GpuPrimitiveInstance> =
+        vec![surface(desc.viewport, 0.0, Token::SCRIM, desc.z)];
+    let panel_chrome = SurfaceChrome::panel(rect, desc.z)
+        .with_node(node)
+        .with_radius(radius)
+        .with_shadow(DRAWER_SHADOW)
+        .with_override_opt(desc.surface_override);
 
     let a11y = A11yNode::new(Role::Dialog, String::new(), rect).disabled(control.disabled);
 
@@ -264,7 +256,8 @@ pub fn emit_drawer(
             a11y: Some(a11y),
             focusable: false,
             ..Default::default()
-        },
+        }
+        .with_surface(panel_chrome),
         scrim: HitRegion::new(node ^ (1 << 63), PORTAL_LAYER, 0, desc.viewport),
         entry: OverlayEntry::modal(node, rect, focus_scope.to_vec()),
         backdrop: BackdropRequest::new(node, desc.viewport, desc.backdrop_blur),
@@ -377,5 +370,42 @@ mod tests {
         )
         .backdrop
         .is_none());
+    }
+
+    #[test]
+    fn drawer_panel_surface_chrome_requests_pane_blur_in_acrylic_and_degrades_cleanly() {
+        let desc = DrawerDesc::new(viewport(), DrawerSide::Right, 320.0);
+        let state = DrawerState::new(true);
+        let emitted = emit_drawer(7, &desc, &state, &[], &[], ControlState::default());
+        assert_eq!(emitted.output.surfaces.len(), 1);
+        assert_eq!(emitted.output.surfaces[0].role, crate::SurfaceRole::Panel);
+
+        // Acrylic：产出 Pane 档亚克力背板模糊请求
+        let mut acrylic = crate::SceneCollector::new(0);
+        acrylic.set_surface_context(crate::SurfaceContext::default());
+        acrylic.push(7, emitted.output.clone());
+        assert_eq!(acrylic.backdrops.len(), 1);
+        assert_eq!(acrylic.backdrops[0].preset, unbound_theme::AcrylicPreset::Pane);
+
+        // Flat：0 模糊 + 阴影归零 + 全不透明
+        let mut flat = crate::SceneCollector::new(0);
+        flat.set_surface_context(crate::SurfaceContext {
+            theme: unbound_theme::ThemeKind::Dark,
+            style: crate::SurfaceStyle::Flat,
+            system_transparency_enabled: true,
+        });
+        flat.push(7, emitted.output.clone());
+        assert!(flat.backdrops.is_empty());
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
+        assert_eq!(flat.primitives[0].opacity(), 1.0);
+
+        // SurfaceOverride::Style(Solid) 锁定纯色不产出模糊
+        let locked_desc = desc.with_surface_override(SurfaceOverride::Style(crate::SurfaceStyle::Solid));
+        let locked = emit_drawer(8, &locked_desc, &state, &[], &[], ControlState::default());
+        let mut locked_col = crate::SceneCollector::new(0);
+        locked_col.set_surface_context(crate::SurfaceContext::default());
+        locked_col.push(8, locked.output);
+        assert!(locked_col.backdrops.is_empty());
+        assert_eq!(locked_col.primitives[0].opacity(), 1.0);
     }
 }

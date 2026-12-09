@@ -202,9 +202,6 @@ impl<A: Application> AppRuntime<A> {
             unbound_theme::typography::font_size::BODY,
             &mut text_ctx,
         );
-        if let Some(backdrop) = desc.backdrop_request(entry.key) {
-            self.collector.backdrops.push(backdrop);
-        }
         if out.a11y.is_none() {
             out.a11y = Some(A11yNode::new(Role::Menu, "ContextMenu", desc.rect));
         }
@@ -315,9 +312,6 @@ impl<A: Application> AppRuntime<A> {
                 unbound_theme::typography::font_size::BODY,
                 &mut text_ctx,
             );
-            if let Some(backdrop) = sub_desc.backdrop_request(panel_key) {
-                self.collector.backdrops.push(backdrop);
-            }
             if let Some(hit) = sub_out.hit.as_mut() {
                 hit.layer = unbound_input::PORTAL_LAYER;
                 hit.z = hit.z.saturating_add(u32::from(entry.z_base));

@@ -984,7 +984,7 @@ mod tests {
         );
 
         assert_eq!(out.overlays.len(), 1);
-        assert!(out.overlays[0].backdrop.is_some());
+        assert!(out.overlays[0].surface_chrome.is_some());
         assert_eq!(out.scroll_areas.len(), 1);
         assert_eq!(
             out.scroll_areas[0].persistence,

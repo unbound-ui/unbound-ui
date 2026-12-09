@@ -841,7 +841,7 @@ mod offscreen_pixel_gates {
                             .absolute()
                             .bounds(40.0, 60.0, 200.0, 120.0),
                         true,
-                        ScrollBarVisibility::Always,
+                        ScrollBarVisibility::AlwaysExpanded,
                         ScrollBarStyle::DEFAULT,
                         |sc| {
                             sc.container(

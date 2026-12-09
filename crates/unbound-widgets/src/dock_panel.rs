@@ -10,7 +10,8 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined};
+use crate::primitive::{focus_ring, glyphs as emit_glyphs};
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -72,6 +73,8 @@ pub struct DockPanelDesc {
     pub label: String,
     /// 绘制深度。
     pub z: f32,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl DockPanelDesc {
@@ -86,6 +89,7 @@ impl DockPanelDesc {
             items,
             label: "DockPanel".to_owned(),
             z: 712.0,
+            surface_override: None,
         }
     }
 
@@ -101,6 +105,13 @@ impl DockPanelDesc {
     #[must_use]
     pub const fn with_last_child_fill(mut self, fill: bool) -> Self {
         self.last_child_fill = fill;
+        self
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
         self
     }
 
@@ -224,16 +235,26 @@ pub fn emit_dock_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
     let mut primitives = Vec::with_capacity(rects.len() + 1);
     let mut payloads = Vec::new();
 
+    let panel_chrome = SurfaceChrome::panel(desc.rect, base_z)
+        .with_node(node)
+        .with_radius(ITEM_RADIUS)
+        .with_border_width(1.0)
+        .with_override_opt(desc.surface_override);
+    let mut item_surfaces = Vec::with_capacity(rects.len());
+
     for (item, rect) in desc.items.iter().zip(rects.iter()) {
-        primitives.push(outlined(
-            *rect,
-            ITEM_RADIUS,
-            item_bg,
-            item_border,
-            1.0,
-            0.0,
-            base_z.saturating_add(1),
-        ));
+        let mut item_chrome = SurfaceChrome::card(*rect, base_z.saturating_add(1))
+            .with_node(node)
+            .with_radius(ITEM_RADIUS)
+            .with_border_width(1.0)
+            .with_override_opt(desc.surface_override);
+        if item_bg != Token::CARD_BG {
+            item_chrome = item_chrome.with_fill_token(item_bg);
+        }
+        if item_border != Token::CARD_BORDER {
+            item_chrome = item_chrome.with_border_token(item_border);
+        }
+        item_surfaces.push(item_chrome);
         if !item.label.is_empty() && rect.width() > 6.0 && rect.height() > 6.0 {
             let est_w = item.label.chars().count() as f32 * (ITEM_FONT_SIZE * 0.56);
             let tx = rect.origin.x + ((rect.width() - est_w) * 0.5).max(4.0);
@@ -260,7 +281,7 @@ pub fn emit_dock_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             .disabled(disabled),
     );
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         clips: Vec::new(),
@@ -269,6 +290,9 @@ pub fn emit_dock_panel_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         focusable: !disabled,
         ..Default::default()
     }
+    .with_surface(panel_chrome);
+    out.surfaces.extend(item_surfaces);
+    out
 }
 
 #[cfg(test)]
@@ -300,5 +324,30 @@ mod tests {
         ] {
             assert_eq!(emit_dock_panel(1, &desc, st).primitives.len(), base);
         }
+    }
+
+    #[test]
+    fn dock_panel_surface_chrome_emits_pane_backdrop_in_acrylic_and_respects_override() {
+        let desc = DockPanelDesc::default_parity(Rect::new(0.0, 0.0, 220.0, 92.0));
+        let out = emit_dock_panel(30, &desc, ControlState::default());
+        assert_eq!(out.surfaces.len(), 4);
+        assert_eq!(out.surfaces[0].role, crate::SurfaceRole::Panel);
+        assert!(out.surfaces[1..].iter().all(|s| s.role == crate::SurfaceRole::Card));
+
+        let mut collector = crate::SceneCollector::new(0);
+        collector.set_surface_context(crate::SurfaceContext::default());
+        collector.push(30, out);
+        assert_eq!(collector.backdrops.len(), 1);
+        assert_eq!(
+            collector.backdrops[0].preset,
+            unbound_theme::AcrylicPreset::Pane
+        );
+
+        let locked = desc.with_surface_override(SurfaceOverride::Style(crate::SurfaceStyle::Solid));
+        let locked_out = emit_dock_panel(31, &locked, ControlState::default());
+        let mut locked_col = crate::SceneCollector::new(0);
+        locked_col.set_surface_context(crate::SurfaceContext::default());
+        locked_col.push(31, locked_out);
+        assert!(locked_col.backdrops.is_empty());
     }
 }

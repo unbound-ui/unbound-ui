@@ -21,6 +21,7 @@ use crate::button::BUTTON_LAYER;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -549,6 +550,8 @@ pub struct FeatureCardDesc {
     pub radius: f32,
     /// 绘制深度。
     pub z: u16,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl FeatureCardDesc {
@@ -566,6 +569,7 @@ impl FeatureCardDesc {
             height: 84.0,
             radius: 12.0,
             z: 610,
+            surface_override: None,
         }
     }
 
@@ -610,6 +614,13 @@ impl FeatureCardDesc {
     #[must_use]
     pub const fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
         self
     }
 
@@ -686,16 +697,19 @@ pub fn emit_feature_card(
     let mut payloads = Vec::with_capacity(title_glyphs.len() + subtitle_glyphs.len());
     let mut icons = Vec::with_capacity(2);
 
-    // 卡片主体表面
-    primitives.push(outlined(
-        desc.rect,
-        desc.radius,
-        fill,
-        border,
-        if selected { 1.5 } else { 1.0 },
-        4.0,
-        desc.z,
-    ));
+    // 卡片主体表面（统一经 SurfaceChrome::card 解析，ADR-0085）
+    let mut chrome = SurfaceChrome::card(desc.rect, desc.z)
+        .with_node(node)
+        .with_radius(desc.radius)
+        .with_shadow(4.0)
+        .with_border_width(if selected { 1.5 } else { 1.0 })
+        .with_override_opt(desc.surface_override);
+    if fill != Token::CARD_BG {
+        chrome = chrome.with_fill_token(fill);
+    }
+    if border != Token::CARD_BORDER {
+        chrome = chrome.with_border_token(border);
+    }
 
     // 左上角 36x36 圆角语义色图标底座 + 居中统一图标指令
     let icon_box = desc.icon_box_rect();
@@ -762,6 +776,7 @@ pub fn emit_feature_card(
         focusable: !control.disabled,
         ..Default::default()
     }
+    .with_surface(chrome)
 }
 
 impl UiWidget for FeatureCardDesc {
@@ -1301,5 +1316,60 @@ mod tests {
         assert!(icons[1].rect.max().x <= icon_rect.max().x);
         assert!(icons[1].rect.min().y >= icon_rect.min().y);
         assert!(icons[1].rect.max().y <= icon_rect.max().y);
+    }
+
+    #[test]
+    fn feature_card_surface_chrome_follows_styles_flat_shadow_and_override() {
+        let desc = FeatureCardDesc::new("Canvas", "Floating card", FluentIcon::Sparkles)
+            .with_rect(Rect::new(0.0, 0.0, 280.0, 84.0));
+        let out = emit_feature_card(50, &desc, ControlState::default(), &[], &[]);
+        assert_eq!(out.surfaces.len(), 1);
+        assert_eq!(out.surfaces[0].role, crate::SurfaceRole::Card);
+
+        // Acrylic：0 常驻模糊 Pass + 半透明透底 + 1px 顶部微高光
+        let mut acrylic = crate::SceneCollector::new(0);
+        acrylic.set_surface_context(crate::SurfaceContext::default());
+        acrylic.push(50, out.clone());
+        assert!(acrylic.backdrops.is_empty());
+        assert!(acrylic.primitives[0].opacity() < 1.0);
+        assert_ne!(acrylic.primitives[0].shadow_blur, 0);
+        assert_eq!(
+            acrylic.primitives[1].fill_token_or_uv,
+            u32::from(Token::FLYOUT_STROKE.raw())
+        );
+
+        // Flat：阴影归零 + 全不透明
+        let mut flat = crate::SceneCollector::new(0);
+        flat.set_surface_context(crate::SurfaceContext {
+            theme: unbound_theme::ThemeKind::Dark,
+            style: crate::SurfaceStyle::Flat,
+            system_transparency_enabled: true,
+        });
+        flat.push(50, out);
+        assert!(flat.backdrops.is_empty());
+        assert_eq!(flat.primitives[0].shadow_blur, 0);
+        assert_eq!(flat.primitives[0].opacity(), 1.0);
+
+        // 悬浮画布卡片通过 SurfaceOverride::Recipe 显式启用 Pane 模糊
+        let floating_recipe = crate::SurfaceRecipe {
+            fill_token: Token::CARD_BG,
+            fill_opacity: 0.72,
+            border_token: Token::FLYOUT_STROKE,
+            border_width: 1.0,
+            top_highlight_token: Token::NONE,
+            shadow_scale: 1.0,
+            acrylic_preset: Some(unbound_theme::AcrylicPreset::Pane),
+            blur_radius: Some(unbound_theme::AcrylicPreset::Pane.default_blur()),
+        };
+        let floating_desc = desc.with_surface_override(SurfaceOverride::Recipe(floating_recipe));
+        let floating_out = emit_feature_card(51, &floating_desc, ControlState::default(), &[], &[]);
+        let mut floating_col = crate::SceneCollector::new(0);
+        floating_col.set_surface_context(crate::SurfaceContext::default());
+        floating_col.push(51, floating_out);
+        assert_eq!(floating_col.backdrops.len(), 1);
+        assert_eq!(
+            floating_col.backdrops[0].preset,
+            unbound_theme::AcrylicPreset::Pane
+        );
     }
 }

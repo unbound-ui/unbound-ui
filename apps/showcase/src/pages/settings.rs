@@ -353,7 +353,8 @@ pub fn render_settings_page(
     let config = SettingsViewConfig::new(state.locale)
         .with_sidebar(true)
         .with_system_dark(state.system_dark)
-        .with_system_accent(state.system_accent);
+        .with_system_accent(state.system_accent)
+        .with_system_transparency(state.system_transparency_enabled);
 
     let theme_summary = match state.settings_state.appearance.theme {
         ThemePreference::System => format!(
@@ -434,7 +435,7 @@ fn nearest_zoom_step(scale: f32) -> usize {
 }
 
 /// 将设置系统的后景偏好映射为 `unbound_backdrop::MaterialKind`。
-const fn map_backdrop_material(kind: BackdropPreferenceKind) -> MaterialKind {
+pub const fn map_backdrop_material(kind: BackdropPreferenceKind) -> MaterialKind {
     match kind {
         BackdropPreferenceKind::Mica => MaterialKind::Mica,
         BackdropPreferenceKind::Tabbed => MaterialKind::MicaAlt,
@@ -453,11 +454,20 @@ fn sync_all_settings_to_showcase(state: &mut GalleryState, ctx: &mut AppContext)
         .resolve_accent_color(state.system_accent);
     state.backdrop_accent_tint = color_to_acrylic_tint_argb(accent);
 
-    state.backdrop_selection.material = if state.settings_state.appearance.transparency_enabled {
+    let allow_backdrop = state.system_transparency_enabled && ctx.theme != ThemeKind::HighContrast;
+    state.backdrop_selection.material = if allow_backdrop {
         map_backdrop_material(state.settings_state.appearance.backdrop)
     } else {
         MaterialKind::None
     };
+    ctx.set_surface_style(state.settings_state.appearance.surface_style);
+    ctx.set_backdrop(Some(
+        state
+            .settings_state
+            .appearance
+            .backdrop
+            .to_window_backdrop(allow_backdrop),
+    ));
 
     let scale = state.settings_state.display.clamped_ui_scale();
     state.custom_ui_scale = None;
@@ -499,20 +509,30 @@ pub fn apply_settings_event_to_showcase(
         SettingsEvent::ThemeChanged(_) => {
             sync_theme_from_preference(state);
             ctx.theme = state.settings_state.effective_theme_kind(state.system_dark);
-        }
-        SettingsEvent::TransparencyChanged(enabled) => {
-            state.backdrop_selection.material = if *enabled {
-                map_backdrop_material(state.settings_state.appearance.backdrop)
+            let allow_backdrop =
+                state.system_transparency_enabled && ctx.theme != ThemeKind::HighContrast;
+            let backdrop = state.settings_state.appearance.backdrop;
+            state.backdrop_selection.material = if allow_backdrop {
+                map_backdrop_material(backdrop)
             } else {
                 MaterialKind::None
             };
-            ctx.set_backdrop(Some(
-                state
-                    .settings_state
-                    .appearance
-                    .backdrop
-                    .to_window_backdrop(*enabled),
-            ));
+            ctx.set_backdrop(Some(backdrop.to_window_backdrop(allow_backdrop)));
+        }
+        SettingsEvent::AppearancePresetApplied(_) => {
+            let allow_backdrop =
+                state.system_transparency_enabled && ctx.theme != ThemeKind::HighContrast;
+            let backdrop = state.settings_state.appearance.backdrop;
+            state.backdrop_selection.material = if allow_backdrop {
+                map_backdrop_material(backdrop)
+            } else {
+                MaterialKind::None
+            };
+            ctx.set_surface_style(state.settings_state.appearance.surface_style);
+            ctx.set_backdrop(Some(backdrop.to_window_backdrop(allow_backdrop)));
+        }
+        SettingsEvent::SurfaceStyleChanged(style) => {
+            ctx.set_surface_style(*style);
         }
         SettingsEvent::AccentModeChanged(_) => {
             let accent = state
@@ -521,15 +541,14 @@ pub fn apply_settings_event_to_showcase(
             state.backdrop_accent_tint = color_to_acrylic_tint_argb(accent);
         }
         SettingsEvent::BackdropChanged(backdrop) => {
-            state.backdrop_selection.material =
-                if state.settings_state.appearance.transparency_enabled {
-                    map_backdrop_material(*backdrop)
-                } else {
-                    MaterialKind::None
-                };
-            ctx.set_backdrop(Some(backdrop.to_window_backdrop(
-                state.settings_state.appearance.transparency_enabled,
-            )));
+            let allow_backdrop =
+                state.system_transparency_enabled && ctx.theme != ThemeKind::HighContrast;
+            state.backdrop_selection.material = if allow_backdrop {
+                map_backdrop_material(*backdrop)
+            } else {
+                MaterialKind::None
+            };
+            ctx.set_backdrop(Some(backdrop.to_window_backdrop(allow_backdrop)));
         }
         SettingsEvent::UiScaleChanged(_) => {
             let scale = state.settings_state.display.clamped_ui_scale();

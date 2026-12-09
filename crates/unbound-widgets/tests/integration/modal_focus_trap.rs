@@ -156,7 +156,12 @@ fn the_close_button_sits_in_the_title_bar_and_paints_two_strokes() {
     let plain = ModalDesc::new(Rect::new(340.0, 160.0, 600.0, 400.0));
     assert!(plain.close_button_rect().is_none(), "opt-in only");
     let plain_output = emit_modal(1, viewport(), &plain, &[], ControlState::default());
-    assert_eq!(plain_output.output.primitives.len(), 4);
+    assert_eq!(plain_output.output.surfaces.len(), 1);
+    assert_eq!(
+        plain_output.output.primitives.len(),
+        1,
+        "scrim only before surface resolve"
+    );
 
     let dialog = ModalDesc::new(Rect::new(340.0, 160.0, 600.0, 400.0)).with_close_button();
     let button = dialog.close_button_rect().expect("enabled");
@@ -168,10 +173,11 @@ fn the_close_button_sits_in_the_title_bar_and_paints_two_strokes() {
     );
 
     let output = emit_modal(1, viewport(), &dialog, &[], ControlState::default());
+    assert_eq!(output.output.surfaces.len(), 1);
     assert_eq!(
         output.output.primitives.len(),
-        6,
-        "card + two cross strokes"
+        3,
+        "scrim + two cross strokes"
     );
     assert_eq!(output.output.payloads.len(), 2);
 }

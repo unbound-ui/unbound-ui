@@ -30,10 +30,11 @@ fn an_arrow_adds_two_bezier_edges_that_start_at_the_arrow_tip() {
     };
     let output = emit_popover(1, 2, &desc, ControlState::default());
 
-    assert_eq!(output.output.primitives.len(), 5, "3 surfaces + 2 edges");
+    assert_eq!(output.output.surfaces.len(), 1, "1 overlay SurfaceChrome");
+    assert_eq!(output.output.primitives.len(), 2, "2 arrow edges");
     assert_eq!(output.output.payloads.len(), 2);
 
-    let edges = &output.output.primitives[3..];
+    let edges = &output.output.primitives[..];
     assert!(edges.iter().all(|primitive| {
         primitive.prim_type_and_flags
             == unbound_gpu::data::GpuPrimitiveInstance::pack_type(
@@ -58,7 +59,8 @@ fn an_arrow_adds_two_bezier_edges_that_start_at_the_arrow_tip() {
 #[test]
 fn an_arrow_is_off_by_default() {
     let output = emit_popover(1, 2, &desc(), ControlState::default());
-    assert_eq!(output.output.primitives.len(), 3);
+    assert_eq!(output.output.surfaces.len(), 1);
+    assert!(output.output.primitives.is_empty());
     assert!(output.output.payloads.is_empty());
 }
 

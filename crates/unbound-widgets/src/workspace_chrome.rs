@@ -18,6 +18,7 @@ use crate::button::BUTTON_LAYER;
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{curve_stroke, glyphs, glyphs_with_opacity, instance, outlined, surface};
 use crate::shell::icon_badge_rect;
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
 use crate::title_bar::{
     TITLE_BAR_CAPTION_Z, TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TITLE_BAR_MIN_DRAG_WIDTH,
@@ -1964,6 +1965,8 @@ pub struct WorkspacePaneFrameWidget {
     pub focused: bool,
     /// 图元基准深度。
     pub z: u16,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl WorkspacePaneFrameWidget {
@@ -1974,7 +1977,15 @@ impl WorkspacePaneFrameWidget {
             nesting_depth,
             focused,
             z: WORKSPACE_Z_PANE,
+            surface_override: None,
         }
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
     }
 }
 
@@ -1987,7 +1998,7 @@ impl UiWidget for WorkspacePaneFrameWidget {
 
     fn emit_laid_out(
         &self,
-        _node: u64,
+        node: u64,
         rect: Rect,
         _control: ControlState,
         _state: &Self::State,
@@ -2004,15 +2015,16 @@ impl UiWidget for WorkspacePaneFrameWidget {
             metrics.border_token
         };
         let border_width = if self.focused { 1.5 } else { 1.0 };
-        out.primitives.push(outlined(
-            rect,
-            0.0,
-            metrics.surface_token,
-            border_token,
-            border_width,
-            0.0,
-            self.z,
-        ));
+        let mut chrome = SurfaceChrome::panel(rect, self.z)
+            .with_node(node)
+            .with_radius(0.0)
+            .with_border_token(border_token)
+            .with_border_width(border_width)
+            .with_override_opt(self.surface_override);
+        if self.nesting_depth > 0 {
+            chrome = chrome.with_fill_token(metrics.surface_token);
+        }
+        out.surfaces.push(chrome);
         out
     }
 }
@@ -2531,5 +2543,52 @@ mod tests {
             p.prim_type() == PrimType::RoundedRect
                 && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
         }));
+    }
+
+    #[test]
+    fn workspace_pane_frame_emits_panel_surface_chrome_and_honors_override() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 0,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let frame = WorkspacePaneFrameWidget::new(0, true);
+        let out = frame.emit_laid_out(
+            80,
+            Rect::new(0.0, 0.0, 480.0, 320.0),
+            ControlState::default(),
+            &(),
+            &mut ctx,
+        );
+        assert_eq!(out.surfaces.len(), 1);
+        assert_eq!(out.surfaces[0].role, crate::SurfaceRole::Panel);
+
+        let mut acrylic = crate::SceneCollector::new(0);
+        acrylic.set_surface_context(crate::SurfaceContext::default());
+        acrylic.push(80, out);
+        assert_eq!(acrylic.backdrops.len(), 1);
+        assert_eq!(
+            acrylic.backdrops[0].preset,
+            unbound_theme::AcrylicPreset::Pane
+        );
+
+        let locked =
+            frame.with_surface_override(SurfaceOverride::Style(crate::SurfaceStyle::Solid));
+        let locked_out = locked.emit_laid_out(
+            81,
+            Rect::new(0.0, 0.0, 480.0, 320.0),
+            ControlState::default(),
+            &(),
+            &mut ctx,
+        );
+        let mut locked_col = crate::SceneCollector::new(0);
+        locked_col.set_surface_context(crate::SurfaceContext::default());
+        locked_col.push(81, locked_out);
+        assert!(locked_col.backdrops.is_empty());
+        assert_eq!(locked_col.primitives[0].opacity(), 1.0);
     }
 }

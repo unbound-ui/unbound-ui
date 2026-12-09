@@ -16,8 +16,9 @@ use unbound_gpu::data::{
 use unbound_math::color::linear_to_srgb;
 use unbound_math::{Color, Rect, Vec2};
 use unbound_theme::{
-    BackgroundMode, DEFAULT_BACKGROUND_SCRIM_STRENGTH, DEFAULT_SOLID_BACKGROUND_COLOR, ThemeKind,
-    Token, compute_readability_scrim,
+    BackgroundMode, DEFAULT_BACKGROUND_SCRIM_STRENGTH, DEFAULT_SOLID_BACKGROUND_COLOR,
+    SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemeKind, Token,
+    compute_readability_scrim_for_surface,
 };
 
 use crate::ergonomics::{TextCtx, UiWidget};
@@ -47,8 +48,10 @@ pub struct SettingsPreviewCardDesc {
     pub background_mode: BackgroundMode,
     /// 纯色背景模式下的填充色或回退底色。
     pub solid_color: Color,
-    /// 是否开启透明/薄纱预览效果。
+    /// 是否开启只读系统透明策略预览（关闭时所有表面无损回退纯色底板）。
     pub transparency_enabled: bool,
+    /// 全局表面材质风格（毛玻璃 / 纯色 / 半透明薄纱 / 极简扁平，默认 [`SurfaceStyle::Acrylic`]）。
+    pub surface_style: SurfaceStyle,
     /// 前景可读性保护薄纱强度（`0.0..=1.0`，默认 [`DEFAULT_BACKGROUND_SCRIM_STRENGTH`]）。
     pub scrim_strength: f32,
     /// 可选无障碍与后景标签描述（为空时使用默认英文标签）。
@@ -69,6 +72,7 @@ impl Default for SettingsPreviewCardDesc {
             background_mode: BackgroundMode::FollowDesktop,
             solid_color: Color::from_hex(DEFAULT_SOLID_BACKGROUND_COLOR),
             transparency_enabled: true,
+            surface_style: SurfaceStyle::Acrylic,
             scrim_strength: DEFAULT_BACKGROUND_SCRIM_STRENGTH,
             backdrop_label: None,
             width: SETTINGS_PREVIEW_CARD_WIDTH,
@@ -103,10 +107,17 @@ impl SettingsPreviewCardDesc {
         self
     }
 
-    /// 设置透明/薄纱预览开关。
+    /// 设置只读系统透明策略预览标志。
     #[must_use]
     pub const fn with_transparency(mut self, enabled: bool) -> Self {
         self.transparency_enabled = enabled;
+        self
+    }
+
+    /// 设置全局表面材质风格（默认 [`SurfaceStyle::Acrylic`]）。
+    #[must_use]
+    pub const fn with_surface_style(mut self, style: SurfaceStyle) -> Self {
+        self.surface_style = style;
         self
     }
 
@@ -398,7 +409,7 @@ fn resolve_backdrop_palette(
 /// 发射 Win11 设置预览卡图元与无障碍节点。
 ///
 /// 当 `rect` 宽高非正或非有限时安全返回空 [`WidgetOutput`]；正常尺寸下在所有
-/// [`ThemeKind`]、[`BackgroundMode`] 与透明开关组合下输出恒定数量（14 个）解析图元。
+/// [`ThemeKind`]、[`BackgroundMode`] 与透明开关组合下输出恒定数量（20 个）解析图元。
 #[must_use]
 pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) -> WidgetOutput {
     if !rect.width().is_finite()
@@ -421,12 +432,31 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
     } else {
         DEFAULT_BACKGROUND_SCRIM_STRENGTH
     };
-    let (scrim_color, scrim_alpha) =
-        compute_readability_scrim(desc.theme_kind, desc.transparency_enabled, scrim_strength);
+    let card_recipe = SurfaceRecipe::resolve(
+        desc.theme_kind,
+        desc.surface_style,
+        SurfaceRole::Card,
+        desc.transparency_enabled,
+    );
+    let overlay_recipe = SurfaceRecipe::resolve(
+        desc.theme_kind,
+        desc.surface_style,
+        SurfaceRole::Overlay,
+        desc.transparency_enabled,
+    );
+    let (scrim_color, scrim_alpha) = compute_readability_scrim_for_surface(
+        desc.theme_kind,
+        desc.surface_style,
+        desc.transparency_enabled,
+        scrim_strength,
+    );
     let scrim_rgba = color_to_srgb8(scrim_color.with_alpha(1.0));
+    let allow_translucent = desc.transparency_enabled
+        && desc.surface_style.uses_transparency()
+        && desc.theme_kind != ThemeKind::HighContrast;
 
-    let mut primitives = Vec::with_capacity(14);
-    let mut payloads = Vec::with_capacity(12);
+    let mut primitives = Vec::with_capacity(20);
+    let mut payloads = Vec::with_capacity(16);
 
     // 1. 微型桌面底板（纯色或优雅对角渐变，单图元完成）
     push_rgba_linear(
@@ -492,7 +522,7 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
         rect.width(),
         taskbar_h,
     );
-    let taskbar_alpha = if desc.transparency_enabled {
+    let taskbar_alpha = if allow_translucent {
         (scrim_alpha * 0.92).clamp(0.45, 0.96)
     } else {
         1.0
@@ -537,17 +567,24 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
         &mut payloads,
     );
 
-    // 6. 右上角偏内的微型应用窗口卡片主体（应用 compute_readability_scrim 薄纱与明暗表面色）
+    // 6. 右上角偏内的微型应用窗口卡片主体（按 SurfaceRecipe 呈现 4 档材质不透明度差异）
     let win_rect = SettingsPreviewCardDesc::mini_window_rect(rect);
     let win_radius = SETTINGS_PREVIEW_WINDOW_RADIUS
         .min(win_rect.width() * 0.5)
         .min(win_rect.height() * 0.5);
+    let win_body_alpha = if card_recipe.fill_opacity >= 0.999 {
+        1.0
+    } else if matches!(desc.surface_style, SurfaceStyle::Translucent) {
+        (scrim_alpha * 1.06).clamp(0.45, 0.86)
+    } else {
+        scrim_alpha
+    };
     push_rgba_solid(
         win_rect,
         [win_radius; 4],
         scrim_rgba,
-        scrim_alpha,
-        z + 4,
+        win_body_alpha,
+        z + 5,
         &mut primitives,
         &mut payloads,
     );
@@ -564,7 +601,7 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
         win_border_token,
         1.0,
         0.0,
-        z + 5,
+        z + 6,
     ));
 
     // 8. 微型窗口内部布局基准
@@ -582,7 +619,7 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
         [indicator_w * 0.5; 4],
         accent_rgba,
         1.0,
-        z + 6,
+        z + 7,
         &mut primitives,
         &mut payloads,
     );
@@ -606,7 +643,7 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
         [title_h * 0.5; 4],
         title_bar_rgba,
         0.95,
-        z + 6,
+        z + 7,
         &mut primitives,
         &mut payloads,
     );
@@ -638,7 +675,7 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
         [line_h * 0.5; 4],
         skeleton_rgba,
         0.92,
-        z + 6,
+        z + 7,
         &mut primitives,
         &mut payloads,
     );
@@ -647,7 +684,7 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
         [line_h * 0.5; 4],
         skeleton_rgba,
         0.78,
-        z + 6,
+        z + 7,
         &mut primitives,
         &mut payloads,
     );
@@ -656,7 +693,7 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
         [line_h * 0.5; 4],
         skeleton_rgba,
         0.64,
-        z + 6,
+        z + 7,
         &mut primitives,
         &mut payloads,
     );
@@ -677,12 +714,125 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
         [(btn_h * 0.3).min(4.0); 4],
         accent_rgba,
         1.0,
-        z + 7,
+        z + 8,
         &mut primitives,
         &mut payloads,
     );
 
-    // 9. 外层预览卡 1px 圆角边框
+    // 9. 微型应用窗口海拔阴影层（Flat 风格 shadow_scale = 0.0 时完全隐藏，保持恒定图元数）
+    let shadow_rgba = match desc.theme_kind {
+        ThemeKind::Light => [12, 16, 24, 180],
+        ThemeKind::Dark => [0, 0, 0, 220],
+        ThemeKind::HighContrast => [0, 0, 0, 0],
+    };
+    let win_shadow_alpha = if desc.theme_kind == ThemeKind::HighContrast {
+        0.0
+    } else {
+        (0.24 * card_recipe.shadow_scale).clamp(0.0, 1.0)
+    };
+    let win_shadow_y = (win_rect.origin.y + 2.0).min(rect.max().y - win_rect.height());
+    push_rgba_solid(
+        Rect::new(win_rect.origin.x, win_shadow_y, win_rect.width(), win_rect.height()),
+        [win_radius; 4],
+        shadow_rgba,
+        win_shadow_alpha,
+        z + 4,
+        &mut primitives,
+        &mut payloads,
+    );
+
+    // 10. 微型应用窗口顶部 1px 微高光描边（仅 Acrylic 有效透明态可见，体现毛玻璃高光质感）
+    let top_highlight_alpha = if card_recipe.top_highlight_token != Token::NONE {
+        match desc.theme_kind {
+            ThemeKind::Light => 0.65,
+            ThemeKind::Dark => 0.38,
+            ThemeKind::HighContrast => 0.0,
+        }
+    } else {
+        0.0
+    };
+    let hl_inset = (win_radius * 0.5).min(win_rect.width() * 0.25);
+    push_rgba_solid(
+        Rect::new(
+            win_rect.origin.x + hl_inset,
+            win_rect.origin.y + 1.0_f32.min(win_rect.height() * 0.25),
+            (win_rect.width() - hl_inset * 2.0).max(0.0),
+            1.0_f32.min(win_rect.height()),
+        ),
+        [0.5; 4],
+        [255, 255, 255, 255],
+        top_highlight_alpha,
+        z + 6,
+        &mut primitives,
+        &mut payloads,
+    );
+
+    // 11. 左下角微型浮层卡片（Overlay 角色：直观呈现毛玻璃 / 纯色 / 薄纱 / 扁平去阴影差异）
+    let overlay_w = (rect.width() * 0.34).min((rect.width() - 8.0).max(0.0));
+    let overlay_h = (rect.height() * 0.28).min((rect.height() - taskbar_h - 8.0).max(0.0));
+    let overlay_x = (rect.origin.x + rect.width() * 0.14).min(rect.max().x - overlay_w);
+    let overlay_y = (rect.max().y - taskbar_h - overlay_h - 6.0)
+        .max(rect.origin.y)
+        .min(rect.max().y - overlay_h);
+    let overlay_rect = Rect::new(overlay_x, overlay_y, overlay_w, overlay_h);
+    let overlay_radius = 4.0_f32.min(overlay_w * 0.5).min(overlay_h * 0.5);
+    let overlay_shadow_alpha = if desc.theme_kind == ThemeKind::HighContrast {
+        0.0
+    } else {
+        (0.28 * overlay_recipe.shadow_scale).clamp(0.0, 1.0)
+    };
+    let overlay_shadow_y =
+        (overlay_rect.origin.y + 2.0).min(rect.max().y - overlay_rect.height());
+    push_rgba_solid(
+        Rect::new(
+            overlay_rect.origin.x,
+            overlay_shadow_y,
+            overlay_rect.width(),
+            overlay_rect.height(),
+        ),
+        [overlay_radius; 4],
+        shadow_rgba,
+        overlay_shadow_alpha,
+        z + 8,
+        &mut primitives,
+        &mut payloads,
+    );
+    let overlay_rgba = if overlay_recipe.acrylic_preset.is_some() {
+        match desc.theme_kind {
+            ThemeKind::Light => [248, 250, 255, 255],
+            ThemeKind::Dark => [44, 48, 58, 255],
+            ThemeKind::HighContrast => [0, 0, 0, 255],
+        }
+    } else {
+        scrim_rgba
+    };
+    let overlay_body_alpha = if overlay_recipe.fill_opacity >= 0.999 {
+        1.0
+    } else if overlay_recipe.acrylic_preset.is_some() {
+        0.62
+    } else {
+        overlay_recipe.fill_opacity
+    };
+    push_rgba_solid(
+        overlay_rect,
+        [overlay_radius; 4],
+        overlay_rgba,
+        overlay_body_alpha,
+        z + 9,
+        &mut primitives,
+        &mut payloads,
+    );
+    primitives.push(outlined(
+        overlay_rect,
+        overlay_radius,
+        Token::NONE,
+        win_border_token,
+        1.0,
+        0.0,
+        z + 10,
+    ));
+
+    // 12. 外层预览卡 1px 圆角边框
     primitives.push(outlined(
         rect,
         card_radius,
@@ -690,7 +840,7 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
         Token::CARD_BORDER,
         1.0,
         0.0,
-        z + 8,
+        z + 11,
     ));
 
     let label = desc
@@ -729,7 +879,7 @@ impl UiWidget for SettingsPreviewCardDesc {
 #[cfg(test)]
 mod tests {
     use unbound_math::{Color, Rect};
-    use unbound_theme::{BackgroundMode, ThemeKind};
+    use unbound_theme::{BackgroundMode, SurfaceStyle, ThemeKind};
 
     use crate::settings_preview_card::{
         SETTINGS_PREVIEW_CARD_HEIGHT, SETTINGS_PREVIEW_CARD_WIDTH, SettingsPreviewCardDesc,
@@ -777,35 +927,85 @@ mod tests {
                 BackgroundMode::Slideshow,
             ] {
                 for transparency_enabled in [false, true] {
-                    let desc = SettingsPreviewCardDesc::new(theme_kind, Color::from_hex(0x00_78D4))
-                        .with_background_mode(mode)
-                        .with_solid_color(Color::from_hex(0x1F_3A5F))
-                        .with_transparency(transparency_enabled)
-                        .with_backdrop_label("Windows desktop preview");
+                    for surface_style in SurfaceStyle::ALL {
+                        let desc = SettingsPreviewCardDesc::new(theme_kind, Color::from_hex(0x00_78D4))
+                            .with_background_mode(mode)
+                            .with_solid_color(Color::from_hex(0x1F_3A5F))
+                            .with_transparency(transparency_enabled)
+                            .with_surface_style(surface_style)
+                            .with_backdrop_label("Windows desktop preview");
 
-                    let out = emit_settings_preview_card(&desc, rect);
-                    assert_bounds_inside(rect, &out);
-                    assert!(out.a11y.is_some());
+                        let out = emit_settings_preview_card(&desc, rect);
+                        assert_bounds_inside(rect, &out);
+                        assert!(out.a11y.is_some());
 
-                    // 校验所有使用载荷的图元索引均不越界。
-                    for prim in &out.primitives {
-                        if crate::WidgetOutput::primitive_uses_payload(prim) {
-                            assert!(
-                                (prim.extra_payload_idx as usize) < out.payloads.len(),
-                                "payload index {} out of bounds {}",
-                                prim.extra_payload_idx,
-                                out.payloads.len()
-                            );
+                        // 校验所有使用载荷的图元索引均不越界。
+                        for prim in &out.primitives {
+                            if crate::WidgetOutput::primitive_uses_payload(prim) {
+                                assert!(
+                                    (prim.extra_payload_idx as usize) < out.payloads.len(),
+                                    "payload index {} out of bounds {}",
+                                    prim.extra_payload_idx,
+                                    out.payloads.len()
+                                );
+                            }
                         }
-                    }
 
-                    match expected_count {
-                        Some(count) => assert_eq!(out.primitives.len(), count),
-                        None => expected_count = Some(out.primitives.len()),
+                        match expected_count {
+                            Some(count) => assert_eq!(out.primitives.len(), count),
+                            None => expected_count = Some(out.primitives.len()),
+                        }
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn surface_styles_reflect_distinct_opacity_highlight_and_shadow_in_preview_card() {
+        let rect = preview_rect();
+        let acrylic = emit_settings_preview_card(
+            &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
+                .with_surface_style(SurfaceStyle::Acrylic),
+            rect,
+        );
+        let solid = emit_settings_preview_card(
+            &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
+                .with_surface_style(SurfaceStyle::Solid),
+            rect,
+        );
+        let translucent = emit_settings_preview_card(
+            &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
+                .with_surface_style(SurfaceStyle::Translucent),
+            rect,
+        );
+        let flat = emit_settings_preview_card(
+            &SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
+                .with_surface_style(SurfaceStyle::Flat),
+            rect,
+        );
+
+        // 索引 6=微型窗口主体，14=窗口阴影，15=顶部高光，16=浮层阴影，17=浮层主体。
+        assert!(acrylic.primitives[6].opacity() < 0.9);
+        assert!(acrylic.primitives[14].opacity() > 0.0);
+        assert!(acrylic.primitives[15].opacity() > 0.0);
+        assert!(acrylic.primitives[17].opacity() < 0.9);
+
+        assert!((solid.primitives[6].opacity() - 1.0).abs() < 0.02);
+        assert!(solid.primitives[14].opacity() > 0.0);
+        assert_eq!(solid.primitives[15].opacity(), 0.0);
+        assert!((solid.primitives[17].opacity() - 1.0).abs() < 0.02);
+
+        assert!(translucent.primitives[6].opacity() < 0.9);
+        assert!(translucent.primitives[14].opacity() > 0.0);
+        assert_eq!(translucent.primitives[15].opacity(), 0.0);
+        assert!(translucent.primitives[17].opacity() < 0.9);
+
+        assert!((flat.primitives[6].opacity() - 1.0).abs() < 0.02);
+        assert_eq!(flat.primitives[14].opacity(), 0.0);
+        assert_eq!(flat.primitives[15].opacity(), 0.0);
+        assert_eq!(flat.primitives[16].opacity(), 0.0);
+        assert!((flat.primitives[17].opacity() - 1.0).abs() < 0.02);
     }
 
     #[test]

@@ -30,23 +30,24 @@ pub use unbound_app::settings::{
     SettingsExpanderBody, SettingsIconSlot, SettingsIconSlotWidget, SettingsPage, SettingsSection,
 };
 pub use unbound_app::settings_system::{
-    ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, BG_OPACITY_PRESETS, BG_SCRIM_PRESETS,
-    BackdropPreferenceKind, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY,
-    DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LOCALE_TAG,
-    DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, DisplaySettings,
-    FONT_SCALE_PRESETS, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
+    ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, AppearanceStylePreset,
+    BG_OPACITY_PRESETS, BG_SCRIM_PRESETS, BackdropPreferenceKind, BuiltinSettingsModule,
+    CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB,
+    DEFAULT_LOCALE_TAG, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH,
+    DisplaySettings, FONT_SCALE_PRESETS, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
     MONO_FONT_PRESETS, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SETTINGS_ACCENT_HEX_INPUT_KEY,
-    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SLIDESHOW_INTERVAL_PRESETS,
-    SettingsActionDecoder, SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor,
-    SettingsModuleId, SettingsRegistry, SettingsRenderHooks, SettingsSearchHit,
-    SettingsSearchIndex, SettingsState, SettingsStrings, SettingsViewConfig, SettingsViewState,
-    UI_FONT_PRESETS, UI_SCALE_PRESETS, apply_event, decode_action_key, encode_action_key,
-    format_hex_rgb, parse_hex_rgb, render_settings_view,
+    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_STYLE_PRESET_KEY,
+    SETTINGS_SELECT_SURFACE_STYLE_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
+    SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
+    SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
+    SettingsViewConfig, SettingsViewState, UI_FONT_PRESETS, UI_SCALE_PRESETS, apply_event,
+    decode_action_key, encode_action_key, format_hex_rgb, parse_hex_rgb, render_settings_view,
 };
 pub use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, FontSettings, MotionSettings,
-    ReducedMotionMode, ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
-    compute_readability_scrim,
+    ReducedMotionMode, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemePreference,
+    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, compute_readability_scrim,
+    compute_readability_scrim_for_surface,
 };
 pub use unbound_widgets::{
     SettingsPreviewCardDesc, ThemeModeToggleDesc, emit_settings_preview_card,
@@ -157,6 +158,8 @@ pub struct SettingsCanvasView {
     pub system_dark: bool,
     /// 可选操作系统强调色。
     pub system_accent: Option<Color>,
+    /// 只读操作系统透明效果策略（关闭时预览卡同步回退纯色展示，不改写用户偏好）。
+    pub system_transparency_enabled: bool,
     /// 是否在画布内部渲染左侧模块导航栏（若外层已由 `NavigationShell` 接管可设为 `false`）。
     pub show_sidebar: bool,
     scroll_y: f32,
@@ -187,6 +190,7 @@ impl SettingsCanvasView {
             view_state,
             system_dark: true,
             system_accent: None,
+            system_transparency_enabled: true,
             show_sidebar: true,
             scroll_y: 0.0,
             max_scroll_y: 0.0,
@@ -221,6 +225,11 @@ impl SettingsCanvasView {
     /// 更新当前操作系统强调色。
     pub fn apply_system_accent(&mut self, accent: Option<Color>) {
         self.system_accent = accent;
+    }
+
+    /// 更新只读操作系统透明效果策略（供顶部预览卡同步降级展示）。
+    pub fn apply_system_transparency(&mut self, enabled: bool) {
+        self.system_transparency_enabled = enabled;
     }
 
     /// 解析当前实际生效的 [`ThemeKind`]。
@@ -710,6 +719,57 @@ impl SettingsCanvasView {
     ) -> f32 {
         y = self.draw_preview_card(canvas, x, y);
 
+        // 顶层界面风格快捷预设选择行（一键联动窗口后景与表面材质，ADR-0085）。
+        let active_preset = self.state.appearance.active_style_preset();
+        let mut preset_options = vec![
+            (
+                strings.style_preset_acrylic,
+                active_preset == AppearanceStylePreset::Acrylic,
+                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
+                    AppearanceStylePreset::Acrylic,
+                )),
+            ),
+            (
+                strings.style_preset_solid,
+                active_preset == AppearanceStylePreset::Solid,
+                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
+                    AppearanceStylePreset::Solid,
+                )),
+            ),
+            (
+                strings.style_preset_translucent,
+                active_preset == AppearanceStylePreset::Translucent,
+                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
+                    AppearanceStylePreset::Translucent,
+                )),
+            ),
+            (
+                strings.style_preset_flat,
+                active_preset == AppearanceStylePreset::Flat,
+                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
+                    AppearanceStylePreset::Flat,
+                )),
+            ),
+        ];
+        if active_preset == AppearanceStylePreset::Custom {
+            preset_options.push((
+                strings.style_preset_custom,
+                true,
+                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
+                    AppearanceStylePreset::Custom,
+                )),
+            ));
+        }
+        y = self.draw_option_card(
+            canvas,
+            x,
+            y,
+            w,
+            strings.style_preset_label,
+            Some("appearance.style_preset"),
+            &preset_options,
+        );
+
         // 主题模式选择行。
         y = self.draw_option_card(
             canvas,
@@ -742,19 +802,38 @@ impl SettingsCanvasView {
             ],
         );
 
-        // 透明效果开关行。
-        y = self.draw_switch_card(
+        // 表面材质选择行（Acrylic / Solid / Translucent / Flat）。
+        y = self.draw_option_card(
             canvas,
             x,
             y,
             w,
-            strings.transparency_label,
-            Some("appearance.transparency"),
-            self.state.appearance.transparency_enabled,
-            strings,
-            CanvasAction::Emit(SettingsEvent::TransparencyChanged(
-                !self.state.appearance.transparency_enabled,
-            )),
+            strings.surface_style_label,
+            Some("appearance.surface_style"),
+            &[
+                (
+                    strings.surface_style_acrylic,
+                    self.state.appearance.surface_style == SurfaceStyle::Acrylic,
+                    CanvasAction::Emit(SettingsEvent::SurfaceStyleChanged(SurfaceStyle::Acrylic)),
+                ),
+                (
+                    strings.surface_style_solid,
+                    self.state.appearance.surface_style == SurfaceStyle::Solid,
+                    CanvasAction::Emit(SettingsEvent::SurfaceStyleChanged(SurfaceStyle::Solid)),
+                ),
+                (
+                    strings.surface_style_translucent,
+                    self.state.appearance.surface_style == SurfaceStyle::Translucent,
+                    CanvasAction::Emit(SettingsEvent::SurfaceStyleChanged(
+                        SurfaceStyle::Translucent,
+                    )),
+                ),
+                (
+                    strings.surface_style_flat,
+                    self.state.appearance.surface_style == SurfaceStyle::Flat,
+                    CanvasAction::Emit(SettingsEvent::SurfaceStyleChanged(SurfaceStyle::Flat)),
+                ),
+            ],
         );
 
         // 后景材质选择行。
@@ -1517,13 +1596,21 @@ impl SettingsCanvasView {
 
     /// 绘制顶部实时 Win11 设置预览卡。
     fn draw_preview_card(&self, canvas: &mut UiCanvas<'_>, x: f32, y: f32) -> f32 {
+        let effective_bg_mode = if self.state.background.mode == BackgroundMode::FollowDesktop
+            && self.state.appearance.backdrop == BackdropPreferenceKind::None
+        {
+            BackgroundMode::SolidColor
+        } else {
+            self.state.background.mode
+        };
         let preview_desc = SettingsPreviewCardDesc::new(
             self.effective_theme_kind(),
             self.state.resolve_accent_color(self.system_accent),
         )
-        .with_background_mode(self.state.background.mode)
+        .with_background_mode(effective_bg_mode)
         .with_solid_color(Color::from_hex(self.state.background.solid_color))
-        .with_transparency(self.state.appearance.transparency_enabled)
+        .with_transparency(self.system_transparency_enabled)
+        .with_surface_style(self.state.appearance.surface_style)
         .with_scrim_strength(self.state.background.clamped_scrim_strength());
         let size = preview_desc.effective_size();
         let preview_rect = Rect::new(x, y, size.x, size.y);

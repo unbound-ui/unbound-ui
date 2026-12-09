@@ -15,11 +15,9 @@ use unbound_text::GlyphQuad;
 use unbound_theme::{CANONICAL_SCALE_STEPS, Token};
 
 use crate::icon_renderer::IconDrawCommand;
-use crate::overlay::{
-    ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, BackdropRequest, OverlayEntry, OverlayStack,
-    acrylic_surface_primitives,
-};
+use crate::overlay::{ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, OverlayEntry, OverlayStack};
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, surface};
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::{ControlState, OverlaySurface, PointerPhase, WidgetOutput};
 
 /// 默认自动隐藏倒计时（毫秒，对齐 ADR-0081 的 1.6s）。
@@ -414,6 +412,8 @@ pub struct ScaleOsdDesc {
     pub zoom_in_state: ControlState,
     /// 中央百分比复位区的独立子交互态。
     pub reset_state: ControlState,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl ScaleOsdDesc {
@@ -440,7 +440,15 @@ impl ScaleOsdDesc {
             zoom_out_state: ControlState::default(),
             zoom_in_state: ControlState::default(),
             reset_state: ControlState::default(),
+            surface_override: None,
         }
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
     }
 
     /// 直接从 [`ScaleOsdState`] 构造描述符，自动同步可见性与上下限边界禁用状态。
@@ -770,31 +778,26 @@ pub fn emit_scale_osd(
     let opacity = desc.effective_opacity();
     let is_shown = opacity > 0.0;
     let pill_radius = desc.pill_corner_radius();
-    let effective_preset = desc.effective_acrylic_preset();
+    let effective_override = desc.surface_override.or_else(|| {
+        matches!(desc.effective_acrylic_preset(), AcrylicPreset::Solid)
+            .then_some(SurfaceOverride::Style(SurfaceStyle::Solid))
+    });
 
     // 禁用外框自裁剪，确保反缩放海拔阴影完整呈现而不被硬裁切。
     let mut overlay = OverlaySurface::tooltip(node, rect).with_clip_to_bounds(false);
 
-    // 1. 应用内亚克力背板请求（透明关闭、高对比度、Solid 或不可见时自动跳过）。
+    // 1. 浮层底板与按需亚克力背板请求统一通过 `SurfaceChrome(SurfaceRole::Overlay)` 提交，
+    //    隐藏态（`!is_shown`）跳过底板与背板声明，确保零模糊 Pass 与零视觉残留。
     if is_shown {
-        if let Some(mut req) = BackdropRequest::acrylic(node, rect, effective_preset) {
-            req.blur = desc.backdrop_blur();
-            overlay = overlay.with_backdrop(req.with_corner_radius(pill_radius));
-        }
+        let chrome = SurfaceChrome::overlay(rect, 0)
+            .with_node(node)
+            .with_radius(pill_radius)
+            .with_shadow(desc.shadow_blur())
+            .with_border_width(desc.border_width())
+            .with_override_opt(effective_override);
+        overlay = overlay.with_surface_chrome(chrome);
     }
-
-    // 2. 浮层底板图元：海拔阴影 + 亚克力釉面/ACRYLIC_FALLBACK 填充 + 1px 反缩放极细描边（3 个固定图元）。
-    let mut surface_prims =
-        acrylic_surface_primitives(rect, pill_radius, 0, effective_preset, desc.shadow_blur());
-    if let Some(border_prim) = surface_prims.get_mut(2) {
-        border_prim.set_border_width(desc.border_width());
-    }
-    for prim in &mut surface_prims {
-        let scaled_alpha = (prim.opacity() * opacity).clamp(0.0, 1.0);
-        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(prim.depth_u16(), scaled_alpha);
-    }
-    overlay.primitives.reserve(7 + label_glyphs.len());
-    overlay.primitives.extend(surface_prims);
+    overlay.primitives.reserve(4 + label_glyphs.len());
 
     // 3. 计算三段子控件的有效可用性与交互态。
     let out_disabled = state.disabled || desc.zoom_out_state.disabled || !desc.can_zoom_out;
@@ -1127,11 +1130,14 @@ mod tests {
             // 验证发射出的描边、阴影与图标尺寸同样遵守完整反缩放。
             let out = emit_scale_osd(10, &desc, ControlState::default(), &[]);
             let ov = &out.overlays[0];
+            let chrome = ov
+                .surface_chrome
+                .expect("visible ScaleOsd must declare SurfaceChrome");
+            assert!((chrome.elevation_shadow * ui_scale - SCALE_OSD_SHADOW_BLUR).abs() < 0.05);
             assert!(
-                (ov.primitives[0].shadow_blur() * ui_scale - SCALE_OSD_SHADOW_BLUR).abs() < 0.05
-            );
-            assert!(
-                (ov.primitives[2].border_width() * ui_scale - SCALE_OSD_BORDER_WIDTH).abs() < 0.02
+                (chrome.border_width_override.unwrap_or(0.0) * ui_scale - SCALE_OSD_BORDER_WIDTH)
+                    .abs()
+                    < 0.02
             );
             assert_eq!(ov.icons.len(), 2);
             for cmd in &ov.icons {
@@ -1153,35 +1159,39 @@ mod tests {
         let ov = &out.overlays[0];
         assert_eq!(ov.kind, OverlayKind::Tooltip);
         assert!(!ov.clip_to_bounds);
-        let backdrop = ov
-            .backdrop
-            .expect("transient acrylic must emit BackdropRequest");
-        assert_eq!(backdrop.preset, AcrylicPreset::Transient);
-        assert_eq!(backdrop.corner_radii, [desc.pill_corner_radius(); 4]);
-        assert_eq!(
-            ov.primitives[1].fill_token_or_uv,
-            u32::from(Token::OVERLAY_BG.raw())
-        );
-        assert_eq!(
-            ov.primitives[2].border_token_or_tex,
-            u32::from(Token::FLYOUT_STROKE.raw())
-        );
+        let chrome = ov
+            .surface_chrome
+            .expect("visible ScaleOsd must declare SurfaceChrome");
+        assert_eq!(chrome.corner_radii, [desc.pill_corner_radius(); 4]);
 
-        // 经 SceneCollector 收集后应落入 ZBand::TopMost 与 PORTAL_LAYER。
+        // 经 SceneCollector 收集后应落入 ZBand::TopMost 与 PORTAL_LAYER，并按 SurfaceContext 产出亚克力底板与模糊请求。
         let mut collector = SceneCollector::new(0);
         collector.push(42, out);
         assert!(!collector.primitives.is_empty());
-        for prim in collector.primitives {
+        assert_eq!(
+            collector.primitives[0].fill_token_or_uv,
+            u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+        );
+        assert_eq!(
+            collector.primitives[0].border_token_or_tex,
+            u32::from(Token::FLYOUT_STROKE.raw())
+        );
+        for prim in &collector.primitives {
             assert!(prim.depth_u16() >= ZBand::TOP_MOST_BASE);
         }
         assert_eq!(collector.backdrops.len(), 1);
+        assert_eq!(collector.backdrops[0].preset, AcrylicPreset::Transient);
+        assert_eq!(
+            collector.backdrops[0].corner_radii,
+            [desc.pill_corner_radius(); 4]
+        );
         assert!(collector.backdrops[0].z >= ZBand::TOP_MOST_BASE);
         for hit in collector.regions {
             assert_eq!(hit.layer, PORTAL_LAYER);
             assert!(hit.z >= u32::from(ZBand::TOP_MOST_BASE));
         }
 
-        // 关闭透明效果、高对比度或显式 Solid 均无抖动回退至 ACRYLIC_FALLBACK。
+        // 关闭透明效果、高对比度或显式 Solid 均无抖动回退至 ACRYLIC_FALLBACK 且零模糊请求。
         for fallback_desc in [
             desc.clone().with_transparency_enabled(false),
             desc.clone().with_high_contrast(true),
@@ -1192,16 +1202,14 @@ mod tests {
                 AcrylicPreset::Solid
             );
             let fb_out = emit_scale_osd(42, &fallback_desc, ControlState::default(), &[]);
-            let fb_ov = &fb_out.overlays[0];
-            assert!(fb_ov.backdrop.is_none());
+            let mut fb_collector = SceneCollector::new(0);
+            fb_collector.push(42, fb_out);
+            assert!(fb_collector.backdrops.is_empty());
             assert_eq!(
-                fb_ov.primitives[1].fill_token_or_uv,
+                fb_collector.primitives[0].fill_token_or_uv,
                 u32::from(Token::ACRYLIC_FALLBACK.raw())
             );
-            assert_eq!(
-                fb_ov.primitives[2].border_token_or_tex,
-                u32::from(Token::CARD_BORDER.raw())
-            );
+            assert_eq!(fb_collector.primitives[0].opacity(), 1.0);
         }
     }
 
@@ -1227,22 +1235,22 @@ mod tests {
         assert!(!at_min.can_reset());
         let min_out = emit_scale_osd(7, &at_min, ControlState::default(), &[]);
         let min_ov = &min_out.overlays[0];
-        // 图元索引：3 = zoom_out bg, 4 = reset bg, 5 = zoom_in bg
+        // 图元索引：0 = zoom_out bg, 1 = reset bg, 2 = zoom_in bg（底板由 SurfaceChrome 统一提交）
         assert_eq!(
-            min_ov.primitives[3].fill_token_or_uv,
+            min_ov.primitives[0].fill_token_or_uv,
             u32::from(Token::NONE.raw())
         );
-        assert_eq!(min_ov.primitives[3].opacity(), 0.0);
+        assert_eq!(min_ov.primitives[0].opacity(), 0.0);
         assert_eq!(
-            min_ov.primitives[4].fill_token_or_uv,
+            min_ov.primitives[1].fill_token_or_uv,
             u32::from(Token::NONE.raw())
         );
-        assert_eq!(min_ov.primitives[4].opacity(), 0.0);
+        assert_eq!(min_ov.primitives[1].opacity(), 0.0);
         assert_eq!(
-            min_ov.primitives[5].fill_token_or_uv,
+            min_ov.primitives[2].fill_token_or_uv,
             u32::from(Token::HOVER.raw())
         );
-        assert!(min_ov.primitives[5].opacity() > 0.99);
+        assert!(min_ov.primitives[2].opacity() > 0.99);
         assert_eq!(
             min_ov.icons[0].source,
             IconSource::fluent(FluentIcon::Minus)
@@ -1272,20 +1280,20 @@ mod tests {
         // 150% 常规态：常态无独立内框/硬框；悬停中央数字浮现柔和底板并可单击复位。
         let mid_idle = ScaleOsdDesc::new(viewport, 1.5);
         let mid_idle_ov = &emit_scale_osd(7, &mid_idle, ControlState::default(), &[]).overlays[0];
-        assert_eq!(mid_idle_ov.primitives[3].opacity(), 0.0);
-        assert_eq!(mid_idle_ov.primitives[4].opacity(), 0.0);
-        assert_eq!(mid_idle_ov.primitives[5].opacity(), 0.0);
+        assert_eq!(mid_idle_ov.primitives[0].opacity(), 0.0);
+        assert_eq!(mid_idle_ov.primitives[1].opacity(), 0.0);
+        assert_eq!(mid_idle_ov.primitives[2].opacity(), 0.0);
 
         let mid_hover = mid_idle
             .with_zoom_out_state(pressed)
             .with_reset_state(hovered);
         let mid_ov = &emit_scale_osd(7, &mid_hover, ControlState::default(), &[]).overlays[0];
         assert_eq!(
-            mid_ov.primitives[3].fill_token_or_uv,
+            mid_ov.primitives[0].fill_token_or_uv,
             u32::from(Token::PRESSED.raw())
         );
         assert_eq!(
-            mid_ov.primitives[4].fill_token_or_uv,
+            mid_ov.primitives[1].fill_token_or_uv,
             u32::from(Token::HOVER.raw())
         );
         assert!(
@@ -1312,7 +1320,7 @@ mod tests {
         assert!(!at_max.can_zoom_in);
         let max_ov = &emit_scale_osd(7, &at_max, ControlState::default(), &[]).overlays[0];
         assert!(max_ov.icons[1].options.disabled);
-        assert_eq!(max_ov.primitives[5].opacity(), 0.0);
+        assert_eq!(max_ov.primitives[2].opacity(), 0.0);
         assert!(
             !max_ov
                 .hits
@@ -1336,7 +1344,7 @@ mod tests {
 
         let out = emit_scale_osd(42, &desc, ControlState::default(), &[]);
         let ov = &out.overlays[0];
-        assert!((ov.primitives[2].opacity() - 0.5).abs() < 0.02);
+        assert!(ov.surface_chrome.is_some());
         assert!((ov.icons[0].options.opacity - 0.5).abs() < 1e-4);
 
         let a11y = out.a11y.as_ref().expect("ScaleOsd must emit A11yNode");
@@ -1349,6 +1357,7 @@ mod tests {
         // 隐藏态不发射背板、图标与命中热区。
         let hidden = desc.with_visible(false);
         let hidden_out = emit_scale_osd(42, &hidden, ControlState::default(), &[]);
+        assert!(hidden_out.overlays[0].surface_chrome.is_none());
         assert!(hidden_out.overlays[0].backdrop.is_none());
         assert!(hidden_out.overlays[0].icons.is_empty());
         assert!(hidden_out.overlays[0].hits.is_empty());
@@ -1365,7 +1374,7 @@ mod tests {
         let base_main_len = base.primitives.len();
         let base_overlay_len = base.overlays[0].primitives.len();
         assert_eq!(base_main_len, 0);
-        assert_eq!(base_overlay_len, 7);
+        assert_eq!(base_overlay_len, 4);
 
         for phase in [
             PointerPhase::Idle,

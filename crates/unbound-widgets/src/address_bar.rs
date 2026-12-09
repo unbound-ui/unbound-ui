@@ -11,7 +11,7 @@ use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
-use unbound_theme::Token;
+use unbound_theme::{SurfaceOverride, Token};
 
 use crate::icon_renderer::IconDrawCommand;
 use crate::input_dropdown::{
@@ -20,10 +20,8 @@ use crate::input_dropdown::{
     compute_shortcut_popover_rect, emit_input_dropdown_footer_and_popover_with_shaper,
     emit_input_dropdown_row_highlight,
 };
-use crate::overlay::{
-    ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, BackdropRequest,
-    NestedHoverPopoverState, acrylic_surface_primitives,
-};
+use crate::overlay::{ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, NestedHoverPopoverState};
+use crate::surface_chrome::SurfaceChrome;
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, glyphs_with_opacity, outlined, surface};
 use crate::rich_text_line::RichTextLineDesc;
 use crate::search_box::{
@@ -884,6 +882,8 @@ pub struct AddressBarDesc {
     pub viewport: Option<Rect>,
     /// 可选历史/补全下拉浮层底部 Footer（运行时传 `None` 或 `visible: false` 即可隐藏）。
     pub dropdown_footer: Option<InputDropdownFooter>,
+    /// 可选的地址栏下拉浮层局部表面材质覆写（ADR-0085；默认 `None`，跟随全局 `SurfaceStyle`）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl AddressBarDesc {
@@ -931,6 +931,7 @@ impl AddressBarDesc {
             z: DEFAULT_ADDRESS_BAR_Z,
             viewport: None,
             dropdown_footer: None,
+            surface_override: None,
         }
     }
 
@@ -968,7 +969,15 @@ impl AddressBarDesc {
             z: DEFAULT_ADDRESS_BAR_Z,
             viewport: None,
             dropdown_footer: None,
+            surface_override: None,
         }
+    }
+
+    /// 显式锁定地址栏下拉浮层的表面材质覆写（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
     }
 
     /// 配置后退、前进与向上导航按钮的可用状态。
@@ -4795,16 +4804,14 @@ where
             state.editing,
         ) {
             let overlay_key = address_bar_breadcrumb_dropdown_overlay_key(node);
-            let mut overlay = crate::OverlaySurface::menu(overlay_key, bdd.popup_rect);
-            overlay.primitives.push(outlined(
-                bdd.popup_rect,
-                8.0,
-                Token::OVERLAY_BG,
-                Token::CARD_BORDER,
-                1.0,
-                6.0,
-                0,
-            ));
+            let mut overlay = crate::OverlaySurface::menu(overlay_key, bdd.popup_rect)
+                .with_surface_chrome(
+                    SurfaceChrome::overlay(bdd.popup_rect, 0)
+                        .with_node(overlay_key)
+                        .with_radius(ACRYLIC_OVERLAY_RADIUS)
+                        .with_shadow(ACRYLIC_OVERLAY_SHADOW)
+                        .with_override_opt(desc.surface_override),
+                );
             // 浮层底板命中遮挡：防止点击条目间隙或内边距时事件穿透到底层常规流控件。
             overlay.hits.push(
                 HitRegion::new(overlay_key, LAYER, 0, bdd.popup_rect)
@@ -4923,19 +4930,14 @@ where
                     .active_dropdown_items(state.editing)
                     .map_or(&[][..], |(_, slice)| slice);
                 let overlay_key = address_bar_dropdown_overlay_key(node);
-                let mut overlay = crate::OverlaySurface::menu(overlay_key, dd.popup_rect);
-                if let Some(backdrop) =
-                    BackdropRequest::acrylic(overlay_key, dd.popup_rect, AcrylicPreset::Transient)
-                {
-                    overlay.backdrop = Some(backdrop.with_corner_radius(ACRYLIC_OVERLAY_RADIUS));
-                }
-                overlay.primitives.extend(acrylic_surface_primitives(
-                    dd.popup_rect,
-                    ACRYLIC_OVERLAY_RADIUS,
-                    0,
-                    AcrylicPreset::Transient,
-                    ACRYLIC_OVERLAY_SHADOW,
-                ));
+                let mut overlay = crate::OverlaySurface::menu(overlay_key, dd.popup_rect)
+                    .with_surface_chrome(
+                        SurfaceChrome::overlay(dd.popup_rect, 0)
+                            .with_node(overlay_key)
+                            .with_radius(ACRYLIC_OVERLAY_RADIUS)
+                            .with_shadow(ACRYLIC_OVERLAY_SHADOW)
+                            .with_override_opt(desc.surface_override),
+                    );
                 overlay.hits.push(
                     HitRegion::new(overlay_key, LAYER, 0, dd.popup_rect)
                         .with_cursor(CursorKind::Default),
@@ -6043,11 +6045,12 @@ mod tests {
         );
         let ov = &out.overlays[0];
         assert!(
-            ov.primitives
-                .iter()
-                .any(|p| p.fill_token_or_uv == u32::from(Token::OVERLAY_BG.raw())),
-            "open dropdown must emit OVERLAY_BG popup surface"
+            ov.surface_chrome.is_some(),
+            "open dropdown must emit Overlay SurfaceChrome"
         );
+        let mut collector = crate::SceneCollector::new(0);
+        collector.push(1, out.clone());
+        assert_eq!(collector.backdrops.len(), 1);
         for idx in 0..3 {
             let item_sub = address_bar_sub_node(1, AddressBarHitKind::DropdownItem(idx));
             assert!(

@@ -18,6 +18,7 @@ use unbound_theme::Token;
 use crate::modal::{MODAL_ACTION_GAP, MODAL_ACTION_WIDTH, MODAL_LAYER};
 use crate::overlay::{BackdropRequest, OverlayEntry};
 use crate::primitive::{instance, surface};
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::{ControlState, WidgetOutput};
 
 /// 对话框内容区内边距。对齐 WinUI `ContentDialogPadding = 24`。
@@ -122,6 +123,8 @@ pub struct AlertDialogDesc {
     pub backdrop_blur: f32,
     /// 绘制顺序键。
     pub z: u16,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl AlertDialogDesc {
@@ -138,7 +141,15 @@ impl AlertDialogDesc {
             radius: DIALOG_RADIUS,
             backdrop_blur: 8.0,
             z: 960,
+            surface_override: None,
         }
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
     }
 
     /// 附加正文文案。
@@ -334,32 +345,11 @@ pub fn emit_alert_dialog(
 ) -> AlertDialogOutput {
     let layout = desc.layout();
     let accent = desc.tone.accent();
+    // 遮罩层位于相对深度 `0`（`desc.z`），对话框底板经 `SurfaceChrome(SurfaceRole::Overlay)` 置于相对深度 `1`，
+    // 图标/分隔线/按钮置于相对深度 `2`（`desc.z + 2`），字形与图标前景色置于相对深度 `3`（`desc.z + 3`）。
     let mut primitives: Vec<GpuPrimitiveInstance> = vec![
         surface(viewport, 0.0, Token::SCRIM, desc.z),
-        instance(
-            desc.rect,
-            [desc.radius; 4],
-            Token::NONE,
-            Token::NONE,
-            0.0,
-            DIALOG_SHADOW,
-            PrimType::Shadow,
-            SubElement::Shadow,
-            desc.z,
-        ),
-        surface(desc.rect, desc.radius, Token::OVERLAY_BG, desc.z),
-        instance(
-            desc.rect,
-            [desc.radius; 4],
-            Token::NONE,
-            Token::CARD_BORDER,
-            DIALOG_BORDER_WIDTH,
-            0.0,
-            PrimType::RoundedRect,
-            SubElement::Border,
-            desc.z,
-        ),
-        surface(layout.icon, layout.icon.size.x * 0.5, accent, desc.z + 1),
+        surface(layout.icon, layout.icon.size.x * 0.5, accent, desc.z + 2),
         surface(
             Rect::new(
                 layout.icon.origin.x + layout.icon.size.x * 0.5 - 1.0,
@@ -369,7 +359,7 @@ pub fn emit_alert_dialog(
             ),
             1.0,
             Token::ON_PRIMARY,
-            desc.z + 2,
+            desc.z + 3,
         ),
         surface(
             Rect::new(
@@ -380,7 +370,7 @@ pub fn emit_alert_dialog(
             ),
             1.0,
             Token::ON_PRIMARY,
-            desc.z + 2,
+            desc.z + 3,
         ),
         surface(
             Rect::new(
@@ -391,7 +381,7 @@ pub fn emit_alert_dialog(
             ),
             0.0,
             Token::DIVIDER,
-            desc.z + 1,
+            desc.z + 2,
         ),
         // 取消按钮：描边表面。圆角对齐 WinUI `ControlCornerRadius = 4`。
         instance(
@@ -403,16 +393,16 @@ pub fn emit_alert_dialog(
             0.0,
             PrimType::RoundedRect,
             SubElement::Background,
-            desc.z + 1,
+            desc.z + 2,
         ),
         // 确认按钮：按色调填充。
-        surface(layout.confirm, 4.0, desc.tone.fill(), desc.z + 1),
+        surface(layout.confirm, 4.0, desc.tone.fill(), desc.z + 2),
     ];
     let mut payloads = Vec::with_capacity(glyphs.len());
     crate::primitive::glyphs(
         glyphs,
         Token::TEXT_PRIMARY,
-        desc.z + 2,
+        desc.z + 3,
         &mut primitives,
         &mut payloads,
     );
@@ -464,16 +454,23 @@ pub fn emit_alert_dialog(
             true,
         );
     }
-    let mut overlay = crate::OverlaySurface::from_widget_output(
+    let effective_override = desc.surface_override.or_else(|| {
+        (desc.backdrop_blur <= 0.0).then_some(SurfaceOverride::Style(SurfaceStyle::Solid))
+    });
+    let chrome = SurfaceChrome::overlay(desc.rect, 1)
+        .with_node(node)
+        .with_radius(desc.radius)
+        .with_shadow(DIALOG_SHADOW)
+        .with_border_width(DIALOG_BORDER_WIDTH)
+        .with_override_opt(effective_override);
+    let overlay = crate::OverlaySurface::from_widget_output(
         node,
         crate::overlay::OverlayKind::Modal,
         viewport,
         raw_output,
     )
-    .with_clip_to_bounds(false);
-    if let Some(bd) = BackdropRequest::new(node, desc.rect, desc.backdrop_blur) {
-        overlay.backdrop = Some(bd);
-    }
+    .with_clip_to_bounds(false)
+    .with_surface_chrome(chrome);
     let mut output = WidgetOutput::default();
     output.overlays.push(overlay);
 
@@ -482,7 +479,8 @@ pub fn emit_alert_dialog(
         scrim,
         actions,
         entry: OverlayEntry::modal(node, desc.rect, Vec::new()),
-        backdrop: BackdropRequest::new(node, viewport, desc.backdrop_blur),
+        // 背板模糊请求由 `overlay.surface_chrome` 随运行时 `SurfaceContext` 统一解析产出。
+        backdrop: None,
         layout,
     }
 }
@@ -599,12 +597,19 @@ mod tests {
     fn the_backdrop_request_follows_the_blur_setting() {
         let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
         let output = emit_alert_dialog(7, viewport, &desc(), &[], ControlState::default());
-        assert_eq!(output.backdrop.map(|request| request.blur), Some(8.0));
+        assert!(output.output.overlays[0].surface_chrome.is_some());
+        let mut collector = crate::SceneCollector::new(0);
+        collector.push(7, output.output);
+        assert_eq!(collector.backdrops.len(), 1);
+        assert_eq!(collector.backdrops[0].rect, desc().rect);
+
         let sharp = AlertDialogDesc {
             backdrop_blur: 0.0,
             ..desc()
         };
         let output = emit_alert_dialog(7, viewport, &sharp, &[], ControlState::default());
-        assert!(output.backdrop.is_none());
+        let mut solid_collector = crate::SceneCollector::new(0);
+        solid_collector.push(7, output.output);
+        assert!(solid_collector.backdrops.is_empty());
     }
 }

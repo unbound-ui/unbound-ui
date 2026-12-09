@@ -10,6 +10,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::primitive::{instance, outlined, surface};
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::WidgetOutput;
 
 /// 卡片可使用的海拔层级。
@@ -48,6 +49,8 @@ pub struct CardDesc {
     pub footer_height: Option<f32>,
     /// 绘制顺序键。
     pub z: u16,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl Default for CardDesc {
@@ -67,6 +70,7 @@ impl CardDesc {
             header_height: None,
             footer_height: None,
             z: 100,
+            surface_override: None,
         }
     }
 
@@ -74,6 +78,13 @@ impl CardDesc {
     #[must_use]
     pub fn elevated(mut self, elevation: u8) -> Self {
         self.elevation = elevation.min(CARD_ELEVATIONS.len() as u8 - 1);
+        self
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
         self
     }
 
@@ -170,16 +181,18 @@ impl CardTokens {
 /// 发射卡片表面、边框、条带与分隔线。
 #[must_use]
 pub fn emit_card(desc: &CardDesc, tokens: CardTokens) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(5);
-    primitives.push(outlined(
-        desc.rect,
-        desc.radius,
-        tokens.surface,
-        tokens.border,
-        CARD_BORDER_WIDTH,
-        desc.shadow(),
-        desc.z,
-    ));
+    let mut chrome = SurfaceChrome::card(desc.rect, desc.z)
+        .with_radius(desc.radius)
+        .with_shadow(desc.shadow())
+        .with_border_width(CARD_BORDER_WIDTH)
+        .with_override_opt(desc.surface_override);
+    if tokens.surface != Token::CARD_BG {
+        chrome = chrome.with_fill_token(tokens.surface);
+    }
+    if tokens.border != Token::CARD_BORDER {
+        chrome = chrome.with_border_token(tokens.border);
+    }
+    let mut primitives = Vec::with_capacity(4);
     if let Some(header) = desc.header_rect() {
         primitives.push(outlined(
             header,
@@ -220,6 +233,7 @@ pub fn emit_card(desc: &CardDesc, tokens: CardTokens) -> WidgetOutput {
         focusable: false,
         ..Default::default()
     }
+    .with_surface(chrome)
 }
 
 /// 发射边框容器（Border）。
@@ -443,8 +457,19 @@ mod tests {
             .with_header(40.0)
             .with_footer(30.0);
         let output = emit_card(&desc, CardTokens::standard());
-        assert_eq!(output.primitives.len(), 5);
+        assert_eq!(output.surfaces.len(), 1);
+        assert_eq!(output.primitives.len(), 4);
         assert!(output.hit.is_none());
+
+        let mut collector = crate::SceneCollector::new(0);
+        collector.set_surface_context(crate::SurfaceContext {
+            theme: unbound_theme::ThemeKind::Dark,
+            style: crate::SurfaceStyle::Solid,
+            system_transparency_enabled: true,
+        });
+        collector.push(1, output);
+        assert_eq!(collector.primitives.len(), 5);
+        assert!(collector.backdrops.is_empty());
     }
 
     #[test]

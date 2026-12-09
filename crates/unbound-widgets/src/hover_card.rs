@@ -6,14 +6,14 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::overlay::{place_anchored_popup, OverlayEntry, PlacedPopup, Placement};
-use crate::primitive::{instance, surface};
+use crate::primitive::surface;
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::{ControlState, WidgetOutput};
 
 /// 指针必须在触发器上停留的时长。
@@ -43,6 +43,8 @@ pub struct HoverCardDesc {
     pub radius: f32,
     /// 绘制顺序键。
     pub z: u16,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl HoverCardDesc {
@@ -58,7 +60,15 @@ impl HoverCardDesc {
             grace_ms: HOVER_CARD_GRACE_MS,
             radius: HOVER_CARD_RADIUS,
             z: 935,
+            surface_override: None,
         }
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
     }
 
     /// 将卡片放置到另一侧。
@@ -177,32 +187,14 @@ pub fn emit_hover_card(
     state: ControlState,
 ) -> (WidgetOutput, OverlayEntry) {
     let rect = desc.rect();
-    let mut overlay = crate::OverlaySurface::popover(node, rect).with_clip_to_bounds(false);
-    overlay.primitives = vec![
-        instance(
-            rect,
-            [desc.radius; 4],
-            Token::NONE,
-            Token::NONE,
-            0.0,
-            HOVER_CARD_SHADOW,
-            PrimType::Shadow,
-            SubElement::Shadow,
-            0,
-        ),
-        surface(rect, desc.radius, Token::OVERLAY_BG, 0),
-        instance(
-            rect,
-            [desc.radius; 4],
-            Token::NONE,
-            Token::OUTLINE,
-            1.0,
-            0.0,
-            PrimType::RoundedRect,
-            SubElement::Border,
-            0,
-        ),
-    ];
+    let chrome = SurfaceChrome::overlay(rect, 0)
+        .with_node(node)
+        .with_radius(desc.radius)
+        .with_shadow(HOVER_CARD_SHADOW)
+        .with_override_opt(desc.surface_override);
+    let mut overlay = crate::OverlaySurface::popover(node, rect)
+        .with_clip_to_bounds(false)
+        .with_surface_chrome(chrome);
     crate::primitive::glyphs(
         card_glyphs,
         Token::TEXT_PRIMARY,
@@ -492,7 +484,11 @@ mod tests {
         assert_eq!(hit.node, 9);
         assert_eq!(hit.cursor, Some(CursorKind::Default));
         assert_eq!(entry.anchor, Some(4));
-        assert_eq!(output.overlays[0].primitives.len(), 3);
+        assert!(output.overlays[0].surface_chrome.is_some());
+        let mut collector = crate::SceneCollector::new(0);
+        collector.push(9, output);
+        assert_eq!(collector.primitives.len(), 1);
+        assert_eq!(collector.backdrops.len(), 1);
     }
 
     fn empty() -> EmptyStateDesc {
