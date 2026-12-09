@@ -975,7 +975,7 @@ pub fn build_mcp_settings_section(
                         snapshot.config.transport.as_str()
                     ),
                     |ctrl, _| {
-                        ctrl.row(mix_key(keys.expander, 0x101), 6.0, |btns| {
+                        ctrl.row(mix_key(keys.expander, 0x101), |btns| {
                             let is_loopback =
                                 snapshot.config.transport == McpTransportMode::LoopbackHttp;
                             let loopback_btn =
@@ -1005,7 +1005,7 @@ pub fn build_mcp_settings_section(
                     "Bearer token",
                     format!("Active token: {}", snapshot.token_preview),
                     |ctrl, _| {
-                        ctrl.row(mix_key(keys.expander, 0x102), 6.0, |btns| {
+                        ctrl.row(mix_key(keys.expander, 0x102), |btns| {
                             btns.button(
                                 keys.rotate_token_btn,
                                 ButtonDesc::label("Rotate token").variant(ButtonVariant::Secondary),
