@@ -420,6 +420,11 @@ impl<A: Application> OffscreenTestHarness<A> {
         &mut self.runtime
     }
 
+    /// 同时可变借用内部 [`AppRuntime`] 与离屏 [`Renderer`]（供测试校验 GPU 槽位绑定与异步导出）。
+    pub fn runtime_and_renderer_mut(&mut self) -> (&mut AppRuntime<A>, Option<&mut Renderer>) {
+        (&mut self.runtime, self.renderer.as_mut())
+    }
+
     /// 设置当前离屏测试宿主活跃的 2D 画布世界相机。
     pub fn set_canvas_camera(&mut self, camera: Option<crate::CanvasCamera2D>) {
         self.runtime.set_canvas_camera(camera);
@@ -547,6 +552,7 @@ impl<A: Application> OffscreenTestHarness<A> {
                 self.scene_generation = self.scene_generation.wrapping_add(1).max(1);
             }
             let (actual_w, actual_h) = renderer.size();
+            self.runtime.prepare_docked_vram_preview(&mut renderer);
             let effective_scale = self.runtime.context().effective_scale();
             let camera = Camera::ui((actual_w as f32, actual_h as f32), effective_scale);
             let backdrops = crate::collect_backdrops(&report.backdrops, effective_scale);
@@ -572,6 +578,16 @@ impl<A: Application> OffscreenTestHarness<A> {
             );
             renderer.set_clear_alpha(appearance.applied_clear_alpha());
             renderer.render(&scene).map_err(|e| e.to_string())?;
+            let swapchain_meta = unbound_gpu::vram_inventory::SwapchainVramMeta {
+                width: actual_w,
+                height: actual_h,
+                image_count: 1,
+                format: unbound_gpu::vk::Format::B8G8R8A8_SRGB,
+                estimated_bytes: u64::from(actual_w) * u64::from(actual_h) * 4,
+            };
+            let _ = self
+                .runtime
+                .sync_vram_inspector(&mut renderer, swapchain_meta);
             self.uploaded_scene_revision = Some(current_revision);
             let bgra = renderer.read_pixels().map_err(|e| e.to_string())?;
             let image = RgbaImage::from_bgra8(actual_w, actual_h, bgra);

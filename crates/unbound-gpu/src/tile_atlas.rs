@@ -846,9 +846,12 @@ struct TileAtlasImage {
     view: vk::ImageView,
     width: u32,
     height: u32,
+    format: vk::Format,
     layout: TileAtlasLayout,
     bindless_slot: u32,
     image_layout: vk::ImageLayout,
+    /// 驱动实际分配的设备本地显存字节数（`requirements.size`）。
+    allocation_bytes: u64,
 }
 
 impl TileAtlasImage {
@@ -937,9 +940,11 @@ impl TileAtlasImage {
                 view,
                 width,
                 height,
+                format,
                 layout,
                 bindless_slot,
                 image_layout: vk::ImageLayout::UNDEFINED,
+                allocation_bytes: requirements.size,
             })
         }
     }
@@ -1676,12 +1681,29 @@ impl TileAtlasManager {
         }
     }
 
-    /// 当前所有 Staging 环槽位持有的宿主可见缓冲总字节数。
+    /// 当前所有 Staging 环槽位及延迟销毁队列持有的宿主可见缓冲总字节数。
     #[must_use]
     pub fn staging_bytes(&self) -> u64 {
-        self.staging_slots.iter().fold(0u64, |acc, slot| {
+        let active = self.staging_slots.iter().fold(0u64, |acc, slot| {
             acc.saturating_add(slot.buffer.as_ref().map_or(0, |b| b.size))
-        })
+        });
+        active.saturating_add(self.deferred_staging_bytes())
+    }
+
+    /// 当前处于延迟销毁队列中的瓦片 Staging 缓冲字节数。
+    #[must_use]
+    pub fn deferred_staging_bytes(&self) -> u64 {
+        self.deferred_staging
+            .iter()
+            .fold(0u64, |acc, buf| acc.saturating_add(buf.size))
+    }
+
+    /// 当前处于延迟销毁队列中的瓦片图集页显存字节数。
+    #[must_use]
+    pub fn deferred_image_bytes(&self) -> u64 {
+        self.deferred_images
+            .iter()
+            .fold(0u64, |acc, img| acc.saturating_add(img.allocation_bytes))
     }
 
     /// 主动裁剪超过保底水位的 Staging 槽位缓冲并推入延迟销毁队列，返回计划回收的字节数。
@@ -1729,7 +1751,15 @@ impl TileAtlasManager {
     }
 
     /// 查询指定图集页当前绑定的外部 Bindless 槽位。
+    /// 根据外部 Bindless 槽位查找对应瓦片图集页的图像视图句柄。
     #[must_use]
+    pub(crate) fn slot_view(&self, slot: u32) -> Option<vk::ImageView> {
+        self.pages
+            .values()
+            .find(|p| p.bindless_slot == slot)
+            .map(|p| p.view)
+    }
+
     pub fn page_bindless_slot(&self, page_id: u32) -> Option<u32> {
         self.pages.get(&page_id).map(|p| p.bindless_slot)
     }
@@ -1752,13 +1782,57 @@ impl TileAtlasManager {
         self.pending_uploads.len()
     }
 
-    /// 当前所有活跃页占用的估算显存字节数（按各页实际几何布局累加）。
+    /// 当前所有活跃页与延迟销毁页占用的驱动显存总字节数。
     #[must_use]
     pub fn vram_bytes(&self) -> u64 {
-        self.pages.values().fold(0u64, |acc, page| {
-            acc.saturating_add(page.layout.page_vram_bytes())
-        })
+        let active = self
+            .pages
+            .values()
+            .fold(0u64, |acc, page| acc.saturating_add(page.allocation_bytes));
+        active.saturating_add(self.deferred_image_bytes())
     }
+
+    /// 枚举当前所有活跃瓦片图集页只读元信息（按 `page_id` 升序）。
+    #[must_use]
+    pub fn page_infos(&self) -> Vec<TileAtlasPageInfo> {
+        let mut infos: Vec<TileAtlasPageInfo> = self
+            .pages
+            .iter()
+            .map(|(&page_id, page)| TileAtlasPageInfo {
+                page_id,
+                width: page.width,
+                height: page.height,
+                format: page.format,
+                bindless_slot: page.bindless_slot,
+                allocation_bytes: page.allocation_bytes,
+                estimated_bytes: page.layout.page_vram_bytes(),
+                is_srgb: page.format == vk::Format::R8G8B8A8_SRGB,
+            })
+            .collect();
+        infos.sort_unstable_by_key(|info| info.page_id);
+        infos
+    }
+}
+
+/// 单个活跃 RGBA8 瓦片图集页的只读显存元信息。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct TileAtlasPageInfo {
+    /// 逻辑页 ID。
+    pub page_id: u32,
+    /// 页宽度（像素）。
+    pub width: u32,
+    /// 页高度（像素）。
+    pub height: u32,
+    /// Vulkan 像素格式（`R8G8B8A8_UNORM` 或 `R8G8B8A8_SRGB`）。
+    pub format: vk::Format,
+    /// 绑定的外部 Bindless 槽位（`48..560`）。
+    pub bindless_slot: u32,
+    /// 驱动实际分配字节数（`requirements.size`）。
+    pub allocation_bytes: u64,
+    /// 理论估算字节数。
+    pub estimated_bytes: u64,
+    /// 是否启用了硬件 sRGB 格式。
+    pub is_srgb: bool,
 }
 
 #[cfg(test)]
@@ -1773,9 +1847,11 @@ mod tests {
             view: vk::ImageView::null(),
             width: page_px,
             height: page_px,
+            format: vk::Format::R8G8B8A8_UNORM,
             layout,
             bindless_slot,
             image_layout: vk::ImageLayout::UNDEFINED,
+            allocation_bytes: layout.page_vram_bytes(),
         }
     }
 

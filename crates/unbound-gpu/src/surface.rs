@@ -1059,6 +1059,18 @@ impl Swapchain {
         u32::try_from(self.images.len()).unwrap_or(u32::MAX)
     }
 
+    /// 导出供显存盘点使用的交换链几何与估算显存元数据。
+    #[must_use]
+    pub fn vram_meta(&self) -> crate::vram_inventory::SwapchainVramMeta {
+        crate::vram_inventory::SwapchainVramMeta {
+            width: self.extent.0,
+            height: self.extent.1,
+            image_count: self.image_count(),
+            format: self.format,
+            estimated_bytes: self.estimated_vram_bytes(),
+        }
+    }
+
     /// 当前交换链全部图像占用的估算显存字节数（`width × height × bpp × image_count`）。
     #[must_use]
     pub fn estimated_vram_bytes(&self) -> u64 {

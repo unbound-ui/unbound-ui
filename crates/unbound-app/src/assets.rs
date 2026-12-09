@@ -8,6 +8,8 @@
 //!
 //!
 
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 
 use unbound_asset::{
@@ -304,6 +306,27 @@ impl ShelfAtlas {
     }
 }
 
+/// BC7 动态图集页内的只读 L2 装箱子项描述。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Bc7PagePackingItem<'a> {
+    /// 压缩纹理资产编号。
+    pub asset_id: AssetId,
+    /// 可选调试标签。
+    pub label: Option<&'a str>,
+    /// 页内左上角 X（像素）。
+    pub x: u32,
+    /// 页内左上角 Y（像素）。
+    pub y: u32,
+    /// 占用宽度（像素）。
+    pub width: u32,
+    /// 占用高度（像素）。
+    pub height: u32,
+    /// 归一化 UV 边界 `[u0, v0, u1, v1]`。
+    pub uv_bounds: [f32; 4],
+    /// 显存占用字节数。
+    pub vram_bytes: u64,
+}
+
 /// 主线程侧的资产前端。
 ///
 /// 持有解码管线与驻留表；帧循环仅需调用 [`AssetHub::poll`]。
@@ -315,6 +338,9 @@ pub struct AssetHub {
     uploads: Vec<AtlasUpload>,
     next_id: u32,
     external_textures: FxHashMap<ExternalTextureHandle, ExternalTextureRecord>,
+    external_texture_labels: FxHashMap<ExternalTextureHandle, Arc<str>>,
+    video_surface_labels: FxHashMap<VideoSurfaceHandle, Arc<str>>,
+    asset_labels: FxHashMap<AssetId, Arc<str>>,
     external_ops: Vec<ExternalTextureOp>,
     managed_external_ops: Vec<ManagedExternalTextureOp>,
     next_external_id: u64,
@@ -360,6 +386,9 @@ impl AssetHub {
             uploads: Vec::new(),
             next_id: 1,
             external_textures: FxHashMap::default(),
+            external_texture_labels: FxHashMap::default(),
+            video_surface_labels: FxHashMap::default(),
+            asset_labels: FxHashMap::default(),
             external_ops: Vec::new(),
             managed_external_ops: Vec::new(),
             next_external_id: 1,
@@ -374,14 +403,44 @@ impl AssetHub {
         }
     }
 
+    /// 为指定 [`AssetId`] 设置或清除可读调试标签（供 VRAM 盘点视图展示）。
+    pub fn set_asset_label(&mut self, id: AssetId, label: impl Into<Arc<str>>) {
+        let label: Arc<str> = label.into();
+        if label.is_empty() {
+            self.asset_labels.remove(&id);
+        } else {
+            self.asset_labels.insert(id, label);
+        }
+    }
+
+    /// 查询指定 [`AssetId`] 的可读调试标签。
+    #[must_use]
+    pub fn asset_label(&self, id: AssetId) -> Option<&str> {
+        self.asset_labels.get(&id).map(AsRef::as_ref)
+    }
+
     /// 提交已编码的 PNG 进行后台解码。
     pub fn request_png(&mut self, bytes: Vec<u8>) -> AssetId {
         self.request(AssetKind::Image, bytes)
     }
 
+    /// 提交已编码的 PNG 进行后台解码并附加可读调试标签。
+    pub fn request_png_labeled(&mut self, label: impl Into<Arc<str>>, bytes: Vec<u8>) -> AssetId {
+        let id = self.request_png(bytes);
+        self.set_asset_label(id, label);
+        id
+    }
+
     /// 提交字体文件进行后台解析。
     pub fn request_font(&mut self, bytes: Vec<u8>) -> AssetId {
         self.request(AssetKind::Font, bytes)
+    }
+
+    /// 提交字体文件进行后台解析并附加可读调试标签。
+    pub fn request_font_labeled(&mut self, label: impl Into<Arc<str>>, bytes: Vec<u8>) -> AssetId {
+        let id = self.request_font(bytes);
+        self.set_asset_label(id, label);
+        id
     }
 
     fn request(&mut self, kind: AssetKind, bytes: Vec<u8>) -> AssetId {
@@ -518,6 +577,30 @@ impl AssetHub {
     ///
     /// 若宽高为 0 或像素字节长度不等于 `width * height * 4`，则直接将该句柄标记为
     /// [`ExternalTextureState::Failed`] 且不入队 GPU 上传操作。
+    /// 为指定外部纹理逻辑句柄设置或清除可读调试标签（不破坏 [`unbound_gpu::ManagedExternalTextureDesc`] 的 `Copy` 约束）。
+    pub fn set_external_texture_label(
+        &mut self,
+        handle: ExternalTextureHandle,
+        label: impl Into<Arc<str>>,
+    ) {
+        let label: Arc<str> = label.into();
+        if label.is_empty() {
+            self.external_texture_labels.remove(&handle);
+        } else {
+            self.external_texture_labels.insert(handle, label);
+        }
+    }
+
+    /// 查询指定外部纹理逻辑句柄的可读调试标签。
+    #[must_use]
+    pub fn external_texture_label(&self, handle: ExternalTextureHandle) -> Option<&str> {
+        self.external_texture_labels.get(&handle).map(AsRef::as_ref)
+    }
+
+    /// 提交原始 RGBA8 像素上传至独立外部纹理槽，返回逻辑句柄。
+    ///
+    /// 若宽高为 0 或像素字节长度不等于 `width * height * 4`，则直接将该句柄标记为
+    /// [`ExternalTextureState::Failed`] 且不入队 GPU 上传操作。
     pub fn upload_external_rgba8(
         &mut self,
         width: u32,
@@ -533,6 +616,47 @@ impl AssetHub {
             TextureAddressMode::ClampToEdge,
             rgba,
         )
+    }
+
+    /// 提交原始 RGBA8 像素并附加可读调试标签。
+    pub fn upload_external_rgba8_labeled(
+        &mut self,
+        label: impl Into<Arc<str>>,
+        width: u32,
+        height: u32,
+        srgb: bool,
+        rgba: Vec<u8>,
+    ) -> ExternalTextureHandle {
+        let handle = self.upload_external_rgba8(width, height, srgb, rgba);
+        self.set_external_texture_label(handle, label);
+        handle
+    }
+
+    /// 提交原始 RGBA8 像素、显式采样参数并附加可读调试标签。
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "convenience wrapper forwarding full sampler and extent parameters"
+    )]
+    pub fn upload_external_rgba8_with_sampler_labeled(
+        &mut self,
+        label: impl Into<Arc<str>>,
+        width: u32,
+        height: u32,
+        srgb: bool,
+        filter: ExternalTextureFilter,
+        address_mode: TextureAddressMode,
+        rgba: Vec<u8>,
+    ) -> ExternalTextureHandle {
+        let handle = self.upload_external_rgba8_with_sampler(
+            width,
+            height,
+            srgb,
+            filter,
+            address_mode,
+            rgba,
+        );
+        self.set_external_texture_label(handle, label);
+        handle
     }
 
     /// 提交原始 RGBA8 像素并显式指定采样过滤模式与 UV 寻址模式（支持 `Nearest` 与 `Repeat`）。
@@ -978,6 +1102,7 @@ impl AssetHub {
         };
         let was_failed = record.state == ExternalTextureState::Failed;
         record.state = ExternalTextureState::Released;
+        self.external_texture_labels.remove(&handle);
         if let Some(slot) = prev_slot {
             self.remove_blurred_slots_for_source(slot);
             self.slot_generations.remove(&slot);
@@ -1074,9 +1199,39 @@ impl AssetHub {
         self.external_dirty = true;
     }
 
+    /// 为指定视频表面逻辑句柄设置或清除可读调试标签。
+    pub fn set_video_surface_label(
+        &mut self,
+        handle: VideoSurfaceHandle,
+        label: impl Into<Arc<str>>,
+    ) {
+        let label: Arc<str> = label.into();
+        if label.is_empty() {
+            self.video_surface_labels.remove(&handle);
+        } else {
+            self.video_surface_labels.insert(handle, label);
+        }
+    }
+
+    /// 查询指定视频表面逻辑句柄的可读调试标签。
+    #[must_use]
+    pub fn video_surface_label(&self, handle: VideoSurfaceHandle) -> Option<&str> {
+        self.video_surface_labels.get(&handle).map(AsRef::as_ref)
+    }
+
     /// 创建一个新的视频表面逻辑句柄，初始状态为 [`VideoSurfaceState::PendingFirstFrame`]。
     pub fn create_video_surface(&mut self) -> VideoSurfaceHandle {
         self.video_surfaces.create_surface()
+    }
+
+    /// 创建一个新的视频表面逻辑句柄并附加可读调试标签。
+    pub fn create_video_surface_labeled(
+        &mut self,
+        label: impl Into<Arc<str>>,
+    ) -> VideoSurfaceHandle {
+        let handle = self.create_video_surface();
+        self.set_video_surface_label(handle, label);
+        handle
     }
 
     /// 向指定视频表面提交一帧载荷，采用 Latest-Wins 覆盖策略并累计丢帧数。
@@ -1093,6 +1248,7 @@ impl AssetHub {
     /// 主动释放指定视频表面，并入队对应的 GPU 槽位回收操作。
     pub fn release_video_surface(&mut self, handle: VideoSurfaceHandle) {
         self.video_surfaces.release_surface(handle);
+        self.video_surface_labels.remove(&handle);
     }
 
     /// 查询指定视频表面当前的生命周期状态。
@@ -1332,7 +1488,12 @@ impl AssetHub {
     ) -> Result<AssetId, AssetError> {
         let id = AssetId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1).max(1);
-        self.bc7.submit_for(id, payload)
+        let label = payload.debug_label().map(str::to_owned);
+        let res = self.bc7.submit_for(id, payload)?;
+        if let Some(label) = label {
+            self.set_asset_label(res, label);
+        }
+        Ok(res)
     }
 
     /// 为指定 [`AssetId`] 提交 BC7 压缩纹理载荷（用于同 ID 去重覆写或在驱逐 / `recover_gpu` 失效后无缝恢复）。
@@ -1347,7 +1508,12 @@ impl AssetHub {
         if id.raw() >= self.next_id {
             self.next_id = id.raw().saturating_add(1).max(1);
         }
-        self.bc7.submit_for(id, payload)
+        let label = payload.debug_label().map(str::to_owned);
+        let res = self.bc7.submit_for(id, payload)?;
+        if let Some(label) = label {
+            self.set_asset_label(res, label);
+        }
+        Ok(res)
     }
 
     /// 立即取消待传队列中尚未上传的 BC7 压缩纹理任务。
@@ -1553,6 +1719,71 @@ impl AssetHub {
     /// 在视图构建开始前清空上一帧由 `resolve` 采集的 BC7 可见保护集。
     pub(crate) fn begin_bc7_view_pass(&mut self) {
         self.bc7.begin_view_pass();
+    }
+
+    /// 按 Bindless 槽位号反查外部纹理、视频表面或独立 BC7 资产的可读调试标签。
+    #[must_use]
+    pub fn slot_debug_label(&self, slot: u32) -> Option<&str> {
+        for (handle, record) in &self.external_textures {
+            if matches!(record.state, ExternalTextureState::Ready { slot: s, .. } if s == slot) {
+                if let Some(label) = self.external_texture_label(*handle) {
+                    return Some(label);
+                }
+            }
+        }
+        for (handle, label) in &self.video_surface_labels {
+            if matches!(self.video_surfaces.slot(*handle), Some((s, _, _)) if s == slot) {
+                return Some(label.as_ref());
+            }
+        }
+        if let Some(asset_id) = self.bc7.standalone_asset_by_slot(slot) {
+            return self.asset_label(asset_id);
+        }
+        None
+    }
+
+    /// 导出共享 RGBA8 内部图集指定物理层的只读装箱子项列表：
+    /// `(asset_id, label, uv, size)`。
+    #[must_use]
+    pub fn rgba_atlas_items_on_layer(
+        &self,
+        layer: u32,
+    ) -> Vec<(AssetId, Option<&str>, Rect, Vec2)> {
+        let mut items: Vec<_> = self
+            .residency
+            .iter()
+            .filter_map(|(&id, state)| match *state {
+                AssetResidency::Ready {
+                    layer: item_layer,
+                    uv,
+                    size,
+                } if item_layer == layer && size != Vec2::ZERO => {
+                    Some((id, self.asset_label(id), uv, size))
+                }
+                _ => None,
+            })
+            .collect();
+        items.sort_by_key(|item| item.0.raw());
+        items
+    }
+
+    /// 导出指定 Bindless 槽位所属 BC7 动态图集页的只读装箱子项列表。
+    #[must_use]
+    pub fn bc7_page_items_by_slot(&self, slot: u32) -> Vec<Bc7PagePackingItem<'_>> {
+        self.bc7
+            .page_items_by_slot(slot)
+            .into_iter()
+            .map(|item| Bc7PagePackingItem {
+                asset_id: item.asset_id,
+                label: self.asset_label(item.asset_id),
+                x: item.x,
+                y: item.y,
+                width: item.width,
+                height: item.height,
+                uv_bounds: item.uv_bounds,
+                vram_bytes: item.vram_bytes,
+            })
+            .collect()
     }
 
     /// 在帧末执行 BC7 显存预算检查与离屏 LRU 驱逐，返回是否发生了驱逐。
@@ -2022,5 +2253,33 @@ mod tests {
             reg_ops[1],
             ManagedExternalTextureOp::ImportWin32 { handle, .. } if handle == win32_handle
         ));
+    }
+
+    #[test]
+    fn debug_label_side_tables_and_slot_lookup_work() {
+        let mut hub = AssetHub::new();
+
+        let ext =
+            hub.upload_external_rgba8_labeled("preview://photo-1", 2, 2, true, vec![255u8; 16]);
+        assert_eq!(hub.external_texture_label(ext), Some("preview://photo-1"));
+        hub.commit_external_texture_slot(ext, Ok(52));
+        assert_eq!(hub.slot_debug_label(52), Some("preview://photo-1"));
+        hub.set_external_texture_label(ext, "preview://photo-1-updated");
+        assert_eq!(hub.slot_debug_label(52), Some("preview://photo-1-updated"));
+        assert!(hub.release_external_texture(ext));
+        assert_eq!(hub.external_texture_label(ext), None);
+        assert_eq!(hub.slot_debug_label(52), None);
+
+        let video = hub.create_video_surface_labeled("video://player-main");
+        assert_eq!(hub.video_surface_label(video), Some("video://player-main"));
+        hub.release_video_surface(video);
+        assert_eq!(hub.video_surface_label(video), None);
+
+        let payload =
+            unbound_asset::CompressedTexturePayload::bc7_unorm(1024, 1024, vec![0u8; 1024 * 1024])
+                .expect("valid bc7 payload")
+                .with_debug_label("bc7://hero-banner");
+        let bc7_id = hub.submit_compressed_bc7(payload).expect("submit bc7");
+        assert_eq!(hub.asset_label(bc7_id), Some("bc7://hero-banner"));
     }
 }

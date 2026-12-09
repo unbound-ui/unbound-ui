@@ -105,6 +105,27 @@ pub struct IconAtlasStats {
     pub page_resets: u64,
 }
 
+/// 图标图集指定页的只读装箱子项描述（供显存盘点 L2 视图消费）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct IconAtlasPackingItem {
+    /// 图标缓存键。
+    pub key: IconCacheKey,
+    /// 物理图集层号。
+    pub layer: u32,
+    /// 有效内容区左上角 X（像素，已跳过 `1px` padding）。
+    pub x: u32,
+    /// 有效内容区左上角 Y（像素，已跳过 `1px` padding）。
+    pub y: u32,
+    /// 有效物理像素宽度。
+    pub phys_w: u16,
+    /// 有效物理像素高度。
+    pub phys_h: u16,
+    /// 归一化 UV 区域 `[u0, v0, u1, v1]`。
+    pub uv_rect: [f32; 4],
+    /// 像素格式。
+    pub format: IconAtlasFormat,
+}
+
 #[derive(Clone, Debug)]
 struct Shelf {
     y: u32,
@@ -179,6 +200,8 @@ impl AtlasPage {
 struct CachedEntry {
     slot: IconAtlasSlot,
     page_idx: usize,
+    x: u32,
+    y: u32,
     last_used_frame: u64,
 }
 
@@ -291,6 +314,8 @@ impl AtlasBank {
             CachedEntry {
                 slot,
                 page_idx,
+                x: x + 1,
+                y: y + 1,
                 last_used_frame: frame,
             },
         );
@@ -304,6 +329,26 @@ impl AtlasBank {
             data: padded_bytes,
         });
         slot
+    }
+
+    fn packing_snapshot(&self, layer: u32) -> Vec<IconAtlasPackingItem> {
+        let mut items: Vec<IconAtlasPackingItem> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.slot.layer == layer)
+            .map(|(key, entry)| IconAtlasPackingItem {
+                key: *key,
+                layer,
+                x: entry.x,
+                y: entry.y,
+                phys_w: entry.slot.phys_w,
+                phys_h: entry.slot.phys_h,
+                uv_rect: entry.slot.uv_rect,
+                format: entry.slot.format,
+            })
+            .collect();
+        items.sort_by_key(|item| (item.y, item.x, item.key.source_hash));
+        items
     }
 
     fn clear(&mut self) {
@@ -407,6 +452,18 @@ impl IconAtlas {
         self.pending_uploads.clear();
     }
 
+    /// 导出 R8 图标图集指定物理层的只读装箱子项列表。
+    #[must_use]
+    pub fn packing_snapshot_r8(&self, layer: u32) -> Vec<IconAtlasPackingItem> {
+        self.r8.packing_snapshot(layer)
+    }
+
+    /// 导出 RGBA8 图标图集指定物理层的只读装箱子项列表。
+    #[must_use]
+    pub fn packing_snapshot_rgba8(&self, layer: u32) -> Vec<IconAtlasPackingItem> {
+        self.rgba8.packing_snapshot(layer)
+    }
+
     /// 读取运行期图集统计快照。
     #[must_use]
     pub fn stats(&self) -> IconAtlasStats {
@@ -419,5 +476,60 @@ impl IconAtlas {
             rasterizations: self.rasterizations,
             page_resets: self.r8.page_resets + self.rgba8.page_resets,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packing_snapshot_exposes_r8_and_rgba8_items() {
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let k_r8 = IconCacheKey {
+            source_hash: 0xABCD,
+            phys_w: 16,
+            phys_h: 16,
+            mode: IconRasterMode::Monochrome,
+        };
+        let k_rgba = IconCacheKey {
+            source_hash: 0x1234,
+            phys_w: 24,
+            phys_h: 24,
+            mode: IconRasterMode::Multicolor,
+        };
+        let s_r8 = atlas
+            .get_or_insert_r8(k_r8, || Some(vec![255u8; 18 * 18]))
+            .unwrap();
+        let s_rgba = atlas
+            .get_or_insert_rgba8(k_rgba, || Some(vec![255u8; 26 * 26 * 4]))
+            .unwrap();
+
+        let r8_items = atlas.packing_snapshot_r8(s_r8.layer);
+        assert_eq!(r8_items.len(), 1);
+        assert_eq!(r8_items[0].key, k_r8);
+        assert_eq!(
+            (
+                r8_items[0].x,
+                r8_items[0].y,
+                r8_items[0].phys_w,
+                r8_items[0].phys_h
+            ),
+            (1, 1, 16, 16)
+        );
+
+        let rgba_items = atlas.packing_snapshot_rgba8(s_rgba.layer);
+        assert_eq!(rgba_items.len(), 1);
+        assert_eq!(rgba_items[0].key, k_rgba);
+        assert_eq!(
+            (
+                rgba_items[0].x,
+                rgba_items[0].y,
+                rgba_items[0].phys_w,
+                rgba_items[0].phys_h
+            ),
+            (1, 1, 24, 24)
+        );
     }
 }

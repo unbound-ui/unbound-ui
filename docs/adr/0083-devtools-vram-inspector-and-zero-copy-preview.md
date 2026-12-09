@@ -1,0 +1,57 @@
+# ADR 0082: 显存资源只读盘点（L1/L2）、双层 `debug_label` 与零拷贝预览 / 非阻塞离屏读回
+
+## 状态
+
+已采纳（2026-12-08）
+
+## 背景
+
+ADR-0080 为 `unbound-ui` 建立了 `GpuMemoryLedger` 12 类标量分类账、TLSF 块级拓扑快照（`TlsfTopologySnapshot`）与纯 CPU 单帧渲染解剖（`FrameCaptureSnapshot`），但在面向实际显存泄漏排查、图集碎片审计与 DevTools 纹理检视器（VRAM Inspector）落地时仍存在四项关键缺口：
+
+1. **分类账仅有标量总和，缺乏逐页/逐资源与装箱子项明细**：`GpuMemoryLedger` 仅汇报 12 个分类的总字节数，开发者无法得知某分类具体驻留了哪些页或外部纹理、各自的像素格式与真实对齐分配字节（`VkMemoryRequirements::size`），更无法展开查看 `GlyphAtlas`、`IconAtlas`、`TileAtlasPool` 或 `Bc7AssetPool` 页内的子项装箱矩形与占用率。
+2. **`staging_bytes` 缺少细粒度归因，且延迟回收 Staging 未完整入账**：部分子系统（`TileAtlasManager`、`Bc7AtlasManager`、`VideoSurfaceManager`）在生命周期内持有待回收的 `deferred_staging` 缓冲区；若不拆出 `VramStagingBreakdown` 五路细分并将延迟释放队列精确入账，调试器将漏报临时传输峰值。
+3. **底层 GPU 纹理与句柄描述符缺少可读 `debug_label`，且受 `Copy` 约束限制**：`ManagedExternalTextureDesc` 与 `ViewportRenderPassDesc` 均为严格 `Copy` 类型，直接塞入 `String` 或 `Arc<str>` 会破坏现有 ABI 与大量调用点；但缺少可读命名时，DevTools 只能展示冰冷的槽位号与整数句柄。
+4. **纹理导出与像素吸管需要读回，但运行时纹理不应强加 `TRANSFER_SRC`**：为全部运行时纹理默认附加 `VK_IMAGE_USAGE_TRANSFER_SRC_BIT` 可能在某些移动/平铺架构（TBDR）或压缩格式上禁用隐式压缩或增加驱动开销；同时在渲染主循环内调用 `vkDeviceWaitIdle` 做同步读回会直接卡顿掉帧。
+
+## 决策
+
+### 1. L1/L2 分级只读显存盘点与 `GpuMemoryLedger` 严格对齐
+
+- 保持 `GpuMemoryLedger` 现有 12 个核心字段向后完全兼容，不破坏现有遥测与基线 Diff 契约。
+- 在 `unbound-gpu::vram_inventory` 新增 `VramCategory`（12 类与 `GpuMemoryLedger` 一一对应）、`VramResourceKind`、`VramResourceSummary`、`VramSubItem`、`VramStagingBreakdown`、`VramBudgetSummary` 与 `GpuVramInventorySnapshot`：
+  - **L1 全局摘要**：包含 12 类分类账、`pipeline_internal_bytes`、5 路 `staging_breakdown`（含 `deferred_staging`）、`budget` 摘要以及全部显存资源/图集页的头信息列表 `resources: Vec<VramResourceSummary>`（含编码 `id`、`kind`、`category`、`debug_label`、`format`、`width`/`height`、`allocation_bytes`、`estimated_bytes`、`bindless_slot`、`occupancy_ratio`、`sub_item_count`、`previewable`、`unsampleable_reason`、`generation`），**严禁在 L1 携带子项数组**。
+  - **L2 按需子项明细**：仅当 DevTools 或控制面针对指定 `resource_id` 发起检视请求时，按需采集 `Vec<VramSubItem>`（含 `label`、`pixel_rect`、`uv_rect`、`bytes`、`meta`）；其中 `GlyphAtlas` 与 `IconAtlas` 由 `unbound-text` / `unbound-icons` 分别暴露只读 `packing_snapshot_*` 接口，`TileAtlasPool` / `AssetHub` / `Bc7AssetPool` 由 `unbound-app` 暴露按槽位/层号查询的只读装箱子项接口。
+- 为 `AtlasTexture`、`TileAtlasManager`、`Bc7AtlasManager`、`ExternalTextureManager`、`VideoSurfaceManager`、`Viewport3DManager`、`BackdropBlur`（`BlurTargets`/`BackdropScratch`）、`Swapchain`（显式标记 `is_estimated = true`）、`PersistentPool`（复用 `export_topology_into`）、`TransientRing` 与 `Staging` 补齐只读枚举与精确 `requirements.size` 记录，并通过单元测试严格校验 L1 分类字节求和与 `GpuMemoryLedger` 12 类字段完全一致。
+
+### 2. 双层非侵入式 `debug_label` 命名契约
+
+- 严禁破坏 `ManagedExternalTextureDesc` 与 `ViewportRenderPassDesc` 的 `Copy` 约束。
+- **句柄侧旁路表（`unbound-app`）**：在 `AssetHub` 与 `TileAtlasPool` 内部维护 `FxHashMap<Handle, Arc<str>>` 旁路表，新增 `set_external_texture_label`、`set_video_surface_label`、`set_asset_label`、`TileAtlasPool::set_tile_label` 以及 `*_labeled` 便捷构造入口，并在句柄释放时自动清理；同时提供 `slot_debug_label(slot)` 供运行时反查。
+- **载荷与通道特征扩展**：在 `CompressedTexturePayload` 新增 `debug_label: Option<String>` 与 `with_debug_label` / `debug_label()`（提交到 `AssetHub` 时自动同步写入 `asset_labels` 旁路表）；在 `CustomViewportPass` trait 新增默认返回 `None` 的 `debug_label(&self) -> Option<&str>` 方法，由 `Viewport3DManager` 自动同步至 `Viewport3DInfo`。
+
+### 3. `IMAGE_FLAG_LINEAR_SOURCE` 着色器扩展与零改动运行时 `ImageUsageFlags` 的非阻塞离屏读回
+
+- 在 `shaders/common.glsl` 与 `data.rs` 新增 `IMAGE_FLAG_LINEAR_SOURCE = 1 << 12`，并在 `uber.frag` 的 `PRIM_IMAGE` 分支对 RGB 与 Alpha 跳过 `srgb_to_linear` 转换，确保线性格式纹理（如 R8、BC7/UNORM 或线性渲染目标）在预览或离屏 Blit 时保持原始数值而不被二次伽马解码。
+- **零拷贝预览与非阻塞读回分离**：
+  - DevTools UI 纹理缩略图直接复用现有 Bindless 纹理槽与 UV 矩形进行零拷贝 GPU 采样渲染，不产生额外读回缓冲。
+  - 当用户主动请求导出 PNG 或像素吸管读回时，`Renderer::submit_texture_readback` 通过轻量离屏采样 Blit（复用 `Pipelines::graphics_for_format(..., vk::Format::R8G8B8A8_UNORM)`，支持整页或裁切区域、`ImageChannelMask`、`IMAGE_FLAG_DISABLE_ALPHA`、`IMAGE_FLAG_LINEAR_SOURCE` 与 `IMAGE_FLAG_ROTATE_CCW90`）绘制到临时 `RGBA8_UNORM`（`COLOR_ATTACHMENT | TRANSFER_SRC`）目标，随后执行 `cmd_copy_image_to_buffer` 拷贝至临时 host-visible staging buffer，提交独立围栏并立即返回 `TextureReadbackJob`；调用方通过非阻塞 `Renderer::poll_texture_readback`（`vkGetFenceStatus`）轮询回收像素与临时 GPU 资源。
+  - 全程**零改动**运行时纹理的 `ImageUsageFlags`，且对于不可直接采样的资源（如 `Depth`、`Swapchain`、Linear Staging Buffer）在 L1 快照中诚实标注 `previewable = false` 与 `VramUnsampleableReason`。
+
+## 备选方案对比
+
+- **方案 A：每帧在 L1 快照内全量打包所有图集子项矩形与标签**
+  - 否决原因：重型工作台场景下字形与瓦片子项可达数千至上万条，每帧克隆导出会造成显著 CPU 与内存分配抖动；L1/L2 分级按需采集可将常态开销控制在常数级别。
+- **方案 B：破坏 `ManagedExternalTextureDesc` 与 `ViewportRenderPassDesc` 的 `Copy` 约束以直接内嵌 `String`**
+  - 否决原因：大量现有控件与多窗录制代码依赖其 `Copy` 语义，破坏该约束会导致大面积级联修改且增加帧内克隆成本；旁路表 + trait 默认方法在零破坏的前提下实现了同等命名能力。
+- **方案 C：为全部运行时 `VkImage` 附加 `TRANSFER_SRC` 并使用同步 `vkDeviceWaitIdle` 读回**
+  - 否决原因：全局附加 `TRANSFER_SRC` 可能影响驱动对渲染目标或压缩纹理的布局优化，而同步等空闲会直接导致主渲染线程掉帧；离屏采样 Blit + 独立围栏非阻塞轮询兼顾了零运行时侵入、格式统一与像素精确性。
+
+## 权衡与后果
+
+- **正面**：
+  - L1 快照与 `GpuMemoryLedger` 12 类字段严格对齐，为上层 DevTools UI 与 Control Plane 提供单一可信数据源。
+  - L2 子项盘点、双层 `debug_label` 与零拷贝预览共同构成完整的可观测性底座，且对未开启 DevTools 的常态帧保持零额外 GPU 读回与零纹理用途污染。
+  - `IMAGE_FLAG_LINEAR_SOURCE` 使 R8/线性数据纹理的预览与读回免受错误 sRGB 解码失真。
+- **约束**：
+  - 交换链（`Swapchain`）图像在不同平台与合成器下不一定暴露独立显存分配句柄，其字节数仍通过尺寸、格式与图像数估算并显式标注 `is_estimated = true`。
+  - 非阻塞离屏读回在请求发起后需等待目标 GPU 围栏就绪（通常 1–2 帧），调用方应通过 `poll_texture_readback` 异步消费结果。

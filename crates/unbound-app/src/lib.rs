@@ -11899,6 +11899,10 @@ pub struct DevToolsUndockedFrame {
     pub clips: Vec<GpuClipNode>,
     /// 本帧新增光栅化字形的图集上传指令。
     pub atlas_uploads: Vec<AtlasUpload>,
+    /// 当前帧 VRAM 预览画布零拷贝绑定描述符（若处于预览态）。
+    pub vram_preview_binding: Option<unbound_widgets::devtools::VramPreviewBinding>,
+    /// 预览纹理图元在 `primitives` 中的索引（供独立窗口回填瞬态 `u_atlas_rgba` 槽位）。
+    pub vram_preview_primitive_index: Option<usize>,
 }
 
 /// 帧内零拷贝模糊图元回填目标：`(primitive_index, blur_source_key, optional_full_uv_p0_p1)`。
@@ -11907,6 +11911,19 @@ type BlurPrimitiveTarget = (
     unbound_gpu::TextureBlurSourceKey,
     Option<([f32; 2], [f32; 2])>,
 );
+
+/// 进行中的 GPU 异步纹理 Blit 读回状态。
+struct ActiveVramReadback {
+    job: unbound_gpu::TextureReadbackJob,
+    output_path: std::path::PathBuf,
+    started_at: std::time::Instant,
+}
+
+/// 进行中的后台线程 PNG 编码与写盘任务。
+struct ActiveVramEncodeTask {
+    started_at: std::time::Instant,
+    rx: Receiver<Result<std::path::PathBuf, String>>,
+}
 
 pub struct AppRuntime<A: Application> {
     app: A,
@@ -11985,6 +12002,20 @@ pub struct AppRuntime<A: Application> {
     devtools_undocked_modifiers: Modifiers,
     /// 独立 DevTools 窗口最近一次目标窗口切换请求（供多窗协调器平滑迁移绑定）。
     devtools_pending_target_switch: Option<u64>,
+    /// 停靠模式下本帧发射的 VRAM 预览图元回填目标：`(collector_primitive_idx, binding)`。
+    pending_docked_vram_preview: Option<(usize, unbound_widgets::devtools::VramPreviewBinding)>,
+    /// 待提交给 GPU 的 VRAM PNG 导出请求资源 ID。
+    pending_vram_export: Option<u64>,
+    /// 进行中的 GPU 异步 Blit 纹理读回任务。
+    active_vram_readback: Option<ActiveVramReadback>,
+    /// 进行中的后台线程 PNG 编码与落盘接收端。
+    active_vram_encode_rx: Option<ActiveVramEncodeTask>,
+    /// 可配置 VRAM PNG 导出目录（默认回退系统临时目录）。
+    vram_export_dir: Option<std::path::PathBuf>,
+    /// VRAM 预览画布左键拖拽平移的上一指针坐标。
+    vram_pan_last_pos: Option<Vec2>,
+    /// VRAM 预览画布最近一次左键点击时间戳（毫秒，用于双击重置 Fit）。
+    vram_last_canvas_click_ms: Option<u64>,
     performance: PerformanceCollector,
     /// 本帧冻结的纯宿主图元数量（不含 F9 浮层、DevTools 高亮/面板等诊断覆盖层）。
     host_primitive_count: usize,
@@ -12224,6 +12255,13 @@ impl<A: Application> AppRuntime<A> {
             devtools_undocked_pointer: Vec2::ZERO,
             devtools_undocked_modifiers: Modifiers::default(),
             devtools_pending_target_switch: None,
+            pending_docked_vram_preview: None,
+            pending_vram_export: None,
+            active_vram_readback: None,
+            active_vram_encode_rx: None,
+            vram_export_dir: None,
+            vram_pan_last_pos: None,
+            vram_last_canvas_click_ms: None,
             performance: PerformanceCollector::new(),
             host_primitive_count: 0,
             host_glyph_count: 0,
@@ -12887,6 +12925,712 @@ impl<A: Application> AppRuntime<A> {
                 self.capture_current_frame(gpu_stats, gpu_timing, incremental_upload, ledger);
             self.performance.store_frame_capture(capture);
         }
+    }
+
+    /// 设置 VRAM PNG 导出目标目录（测试或宿主配置使用）。
+    pub fn set_vram_export_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        self.vram_export_dir = dir;
+    }
+
+    /// 返回当前生效的 VRAM PNG 导出目录（默认回退至系统临时目录 `unbound-ui-vram-exports`）。
+    #[must_use]
+    pub fn vram_export_dir_or_default(&self) -> std::path::PathBuf {
+        self.vram_export_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("unbound-ui-vram-exports"))
+    }
+
+    /// 查询当前是否存在排队或进行中的异步 VRAM PNG 导出任务。
+    #[must_use]
+    pub fn has_active_vram_export(&self) -> bool {
+        self.pending_vram_export.is_some()
+            || self.active_vram_readback.is_some()
+            || self.active_vram_encode_rx.is_some()
+    }
+
+    /// 排入指定资源 ID 的异步 PNG 导出请求，由下一轮 `sync_vram_inspector` 提交 GPU Blit 读回。
+    pub fn queue_vram_png_export(&mut self, resource_id: u64) {
+        self.pending_vram_export = Some(resource_id);
+        self.inspector.devtools_mut().vram.export_state =
+            unbound_widgets::devtools::VramExportState::InProgress { resource_id };
+    }
+
+    /// 帧末同步 VRAM 检查器：严格守卫 ADR-0071 按需采集 L1/L2，并轮询异步 PNG 导出任务。
+    pub fn sync_vram_inspector(
+        &mut self,
+        renderer: &mut unbound_gpu::Renderer,
+        swapchain_meta: unbound_gpu::vram_inventory::SwapchainVramMeta,
+    ) -> bool {
+        let mut changed = self.poll_vram_export_tasks(renderer);
+
+        if !self.inspector.enabled()
+            || self.inspector.devtools().active_panel != unbound_widgets::DevToolsPanel::Vram
+        {
+            return changed;
+        }
+
+        let now_ms = self.ctx.time * 1000.0;
+        if self.inspector.should_sample_vram(now_ms) {
+            let snapshot = self.collect_vram_inventory_l1(renderer, swapchain_meta);
+            self.inspector.set_vram_inventory(snapshot, now_ms);
+            changed = true;
+        }
+
+        // L2 按需采集：仅针对当前选中或展开的单页资源收集 `Vec<VramSubItem>` 并缓存。
+        let target_ids = self.collect_active_vram_l2_targets();
+        if let Some(inventory) = self.inspector.vram_inventory().cloned() {
+            for res_id in target_ids {
+                if self.inspector.vram_sub_items_for(res_id).is_some() {
+                    continue;
+                }
+                if let Some(res) = inventory.resources.iter().find(|r| r.id == res_id) {
+                    let items = self.collect_vram_sub_items_l2(res);
+                    self.inspector.insert_vram_sub_items(res_id, items);
+                    changed = true;
+                }
+            }
+        }
+
+        changed
+    }
+
+    /// 采集 L1 `GpuVramInventorySnapshot` 并从宿主 `GlyphCache` / `IconAtlas` / `AssetHub` 注入语义标签与子项计数。
+    pub fn collect_vram_inventory_l1(
+        &self,
+        renderer: &unbound_gpu::Renderer,
+        swapchain_meta: unbound_gpu::vram_inventory::SwapchainVramMeta,
+    ) -> unbound_gpu::vram_inventory::GpuVramInventorySnapshot {
+        use unbound_gpu::vram_inventory::VramResourceKind;
+        let mut snapshot = renderer.vram_inventory_snapshot(swapchain_meta);
+        for res in &mut snapshot.resources {
+            let page_pixels = u64::from(res.width)
+                .saturating_mul(u64::from(res.height))
+                .max(1);
+            match res.kind {
+                VramResourceKind::GlyphAtlasPage => {
+                    if let Some(layer) = res.layer_index {
+                        if layer >= unbound_icons::ICON_R8_BASE_LAYER {
+                            let items = self.icon_atlas.packing_snapshot_r8(layer);
+                            let used_px: u64 = items
+                                .iter()
+                                .map(|i| u64::from(i.phys_w) * u64::from(i.phys_h))
+                                .sum();
+                            res.debug_label = Some(format!("IconAtlas R8 Page {layer}"));
+                            res.sub_item_count = items.len() as u32;
+                            res.occupancy_ratio =
+                                Some((used_px as f32 / page_pixels as f32).clamp(0.0, 1.0));
+                        } else {
+                            let items = self.glyph_cache.atlas.packing_snapshot_r8(layer);
+                            let used_px: u64 = items
+                                .iter()
+                                .map(|(_, s)| u64::from(s.w) * u64::from(s.h))
+                                .sum();
+                            res.debug_label = Some(format!("GlyphAtlas R8 Page {layer}"));
+                            res.sub_item_count = items.len() as u32;
+                            res.occupancy_ratio =
+                                Some((used_px as f32 / page_pixels as f32).clamp(0.0, 1.0));
+                        }
+                    }
+                }
+                VramResourceKind::ImageAtlasPage => {
+                    if let Some(layer) = res.layer_index {
+                        if layer >= unbound_icons::ICON_RGBA8_BASE_LAYER {
+                            let items = self.icon_atlas.packing_snapshot_rgba8(layer);
+                            let used_px: u64 = items
+                                .iter()
+                                .map(|i| u64::from(i.phys_w) * u64::from(i.phys_h))
+                                .sum();
+                            res.debug_label = Some(format!("IconAtlas RGBA8 Page {layer}"));
+                            res.sub_item_count = items.len() as u32;
+                            res.occupancy_ratio =
+                                Some((used_px as f32 / page_pixels as f32).clamp(0.0, 1.0));
+                        } else {
+                            let asset_items = self.asset_hub.rgba_atlas_items_on_layer(layer);
+                            let glyph_items = self.glyph_cache.atlas.packing_snapshot_rgba(layer);
+                            let used_px: u64 = asset_items
+                                .iter()
+                                .map(|(_, _, _, sz)| {
+                                    (sz.x.max(0.0) as u64) * (sz.y.max(0.0) as u64)
+                                })
+                                .sum::<u64>()
+                                + glyph_items
+                                    .iter()
+                                    .map(|(_, s)| u64::from(s.w) * u64::from(s.h))
+                                    .sum::<u64>();
+                            res.debug_label = Some(format!("ImageAtlas RGBA8 Page {layer}"));
+                            res.sub_item_count = (asset_items.len() + glyph_items.len()) as u32;
+                            res.occupancy_ratio =
+                                Some((used_px as f32 / page_pixels as f32).clamp(0.0, 1.0));
+                        }
+                    }
+                }
+                VramResourceKind::TileAtlasPage => {
+                    if let Some(slot) = res.bindless_slot {
+                        let items = self.asset_hub.tile_atlas().page_items_by_slot(slot);
+                        if res.debug_label.is_none() {
+                            res.debug_label = Some(format!("TileAtlas Page (slot {slot})"));
+                        }
+                        res.sub_item_count = items.len() as u32;
+                    }
+                }
+                VramResourceKind::Bc7AtlasPage => {
+                    if let Some(slot) = res.bindless_slot {
+                        let items = self.asset_hub.bc7_page_items_by_slot(slot);
+                        if res.debug_label.is_none() {
+                            res.debug_label = Some(format!("Bc7Atlas Page (slot {slot})"));
+                        }
+                        res.sub_item_count = items.len() as u32;
+                    }
+                }
+                VramResourceKind::ExternalTexture
+                | VramResourceKind::ExternalBlurTexture
+                | VramResourceKind::Bc7ExternalImage => {
+                    if let Some(slot) = res.bindless_slot
+                        && let Some(label) = self.asset_hub.slot_debug_label(slot)
+                    {
+                        res.debug_label = Some(label.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        snapshot
+    }
+
+    /// 收集当前展开或选中的 L2 资源 ID 列表。
+    fn collect_active_vram_l2_targets(&self) -> Vec<u64> {
+        let vram = &self.inspector.devtools().vram;
+        let mut ids: Vec<u64> = vram.expanded_pages.iter().copied().collect();
+        if let Some(sel) = vram.selection {
+            let sel_id = match sel {
+                unbound_widgets::devtools::VramSelection::Resource(id)
+                | unbound_widgets::devtools::VramSelection::SubItem {
+                    resource_id: id, ..
+                } => Some(id),
+                unbound_widgets::devtools::VramSelection::Category(_) => None,
+            };
+            if let Some(id) = sel_id
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+        ids
+    }
+
+    /// 按需采集指定图集页的 L2 `Vec<VramSubItem>` 明细。
+    pub fn collect_vram_sub_items_l2(
+        &self,
+        res: &unbound_gpu::vram_inventory::VramResourceSummary,
+    ) -> Vec<unbound_gpu::vram_inventory::VramSubItem> {
+        use unbound_gpu::vram_inventory::{VramResourceKind, VramSubItem, VramSubItemRect};
+        match res.kind {
+            VramResourceKind::GlyphAtlasPage => {
+                let Some(layer) = res.layer_index else {
+                    return Vec::new();
+                };
+                if layer >= unbound_icons::ICON_R8_BASE_LAYER {
+                    self.icon_atlas
+                        .packing_snapshot_r8(layer)
+                        .into_iter()
+                        .map(|item| VramSubItem {
+                            label: format!("Icon {:?}", item.key),
+                            pixel_rect: VramSubItemRect {
+                                x: item.x,
+                                y: item.y,
+                                width: u32::from(item.phys_w),
+                                height: u32::from(item.phys_h),
+                            },
+                            uv_rect: item.uv_rect,
+                            bytes: u64::from(item.phys_w) * u64::from(item.phys_h),
+                            meta: format!("{:?} L{}", item.format, item.layer),
+                        })
+                        .collect()
+                } else {
+                    self.glyph_cache
+                        .atlas
+                        .packing_snapshot_r8(layer)
+                        .into_iter()
+                        .map(|(key, slot)| VramSubItem {
+                            label: format!("Glyph face:{} id:{}", key.face, key.glyph_id),
+                            pixel_rect: VramSubItemRect {
+                                x: slot.x,
+                                y: slot.y,
+                                width: slot.w,
+                                height: slot.h,
+                            },
+                            uv_rect: slot.uv,
+                            bytes: u64::from(slot.w) * u64::from(slot.h),
+                            meta: format!(
+                                "size_q4:{} w:{} sdf:{}",
+                                key.size_q4, key.weight, key.sdf
+                            ),
+                        })
+                        .collect()
+                }
+            }
+            VramResourceKind::ImageAtlasPage => {
+                let Some(layer) = res.layer_index else {
+                    return Vec::new();
+                };
+                if layer >= unbound_icons::ICON_RGBA8_BASE_LAYER {
+                    self.icon_atlas
+                        .packing_snapshot_rgba8(layer)
+                        .into_iter()
+                        .map(|item| VramSubItem {
+                            label: format!("Icon {:?}", item.key),
+                            pixel_rect: VramSubItemRect {
+                                x: item.x,
+                                y: item.y,
+                                width: u32::from(item.phys_w),
+                                height: u32::from(item.phys_h),
+                            },
+                            uv_rect: item.uv_rect,
+                            bytes: u64::from(item.phys_w) * u64::from(item.phys_h) * 4,
+                            meta: format!("{:?} L{}", item.format, item.layer),
+                        })
+                        .collect()
+                } else {
+                    let rw = res.width.max(1) as f32;
+                    let rh = res.height.max(1) as f32;
+                    let mut out: Vec<VramSubItem> = self
+                        .asset_hub
+                        .rgba_atlas_items_on_layer(layer)
+                        .into_iter()
+                        .map(|(asset_id, label, uv, size)| {
+                            let pw = size.x.round().max(1.0) as u32;
+                            let ph = size.y.round().max(1.0) as u32;
+                            VramSubItem {
+                                label: label.map_or_else(
+                                    || format!("Asset #{}", asset_id.raw()),
+                                    str::to_string,
+                                ),
+                                pixel_rect: VramSubItemRect {
+                                    x: (uv.origin.x * rw).round().max(0.0) as u32,
+                                    y: (uv.origin.y * rh).round().max(0.0) as u32,
+                                    width: pw,
+                                    height: ph,
+                                },
+                                uv_rect: [uv.origin.x, uv.origin.y, uv.max().x, uv.max().y],
+                                bytes: u64::from(pw) * u64::from(ph) * 4,
+                                meta: format!("RGBA8 {}x{}", pw, ph),
+                            }
+                        })
+                        .collect();
+                    out.extend(
+                        self.glyph_cache
+                            .atlas
+                            .packing_snapshot_rgba(layer)
+                            .into_iter()
+                            .map(|(key, slot)| VramSubItem {
+                                label: format!("ColorGlyph face:{} id:{}", key.face, key.glyph_id),
+                                pixel_rect: VramSubItemRect {
+                                    x: slot.x,
+                                    y: slot.y,
+                                    width: slot.w,
+                                    height: slot.h,
+                                },
+                                uv_rect: slot.uv,
+                                bytes: u64::from(slot.w) * u64::from(slot.h) * 4,
+                                meta: format!("size_q4:{} w:{}", key.size_q4, key.weight),
+                            }),
+                    );
+                    out
+                }
+            }
+            VramResourceKind::TileAtlasPage => {
+                let Some(slot) = res.bindless_slot else {
+                    return Vec::new();
+                };
+                self.asset_hub
+                    .tile_atlas()
+                    .page_items_by_slot(slot)
+                    .into_iter()
+                    .map(|item| VramSubItem {
+                        label: item
+                            .label
+                            .map_or_else(|| format!("Tile #{}", item.cell_index), str::to_string),
+                        pixel_rect: VramSubItemRect {
+                            x: item.x,
+                            y: item.y,
+                            width: item.content_width,
+                            height: item.content_height,
+                        },
+                        uv_rect: item.uv_bounds,
+                        bytes: u64::from(item.content_width) * u64::from(item.content_height) * 4,
+                        meta: format!("cell {}", item.cell_index),
+                    })
+                    .collect()
+            }
+            VramResourceKind::Bc7AtlasPage => {
+                let Some(slot) = res.bindless_slot else {
+                    return Vec::new();
+                };
+                self.asset_hub
+                    .bc7_page_items_by_slot(slot)
+                    .into_iter()
+                    .map(|item| VramSubItem {
+                        label: item.label.map_or_else(
+                            || format!("BC7 Asset #{}", item.asset_id.raw()),
+                            str::to_string,
+                        ),
+                        pixel_rect: VramSubItemRect {
+                            x: item.x,
+                            y: item.y,
+                            width: item.width,
+                            height: item.height,
+                        },
+                        uv_rect: item.uv_bounds,
+                        bytes: item.vram_bytes,
+                        meta: format!("BC7 {}x{}", item.width, item.height),
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// 将 `VramPreviewBinding` 映射为 GPU 只读回源描述符。
+    fn vram_preview_source(
+        binding: &unbound_widgets::devtools::VramPreviewBinding,
+    ) -> Option<unbound_gpu::vram_inventory::ReadbackTextureSource> {
+        use unbound_gpu::vram_inventory::{ReadbackTextureSource, VramResourceKind};
+        match binding.kind {
+            VramResourceKind::GlyphAtlasPage => {
+                binding.layer_index.map(ReadbackTextureSource::AtlasR8Layer)
+            }
+            VramResourceKind::ImageAtlasPage => binding
+                .layer_index
+                .map(ReadbackTextureSource::AtlasRgba8Layer),
+            _ => binding
+                .bindless_slot
+                .map(ReadbackTextureSource::ExternalSlot),
+        }
+    }
+
+    /// 停靠模式下为当前帧发射的 VRAM 预览图元绑定瞬态 `u_atlas_rgba` 外部槽位并校验代次。
+    pub fn prepare_docked_vram_preview(&mut self, renderer: &mut unbound_gpu::Renderer) -> bool {
+        let Some((prim_idx, binding)) = self.pending_docked_vram_preview else {
+            return false;
+        };
+        let frozen = self.inspector.devtools().vram.frozen;
+        let expected_gen = self
+            .inspector
+            .vram_inventory()
+            .and_then(|inv| inv.resources.iter().find(|r| r.id == binding.resource_id))
+            .map(|r| r.generation)
+            .unwrap_or(0);
+        let resolved = Self::vram_preview_source(&binding).and_then(|src| {
+            let view = renderer.resolve_vram_preview_view(src)?;
+            let live_gen = renderer.vram_resource_generation(src)?;
+            Some((view, live_gen))
+        });
+        match resolved {
+            Some((view, live_gen)) if !frozen || live_gen == expected_gen => {
+                if let Ok(slot) = renderer.bind_vram_preview_view(view)
+                    && let Some(prim) = self.collector.primitives.get_mut(prim_idx)
+                {
+                    prim.border_token_or_tex = slot;
+                    return true;
+                }
+            }
+            _ => {
+                if frozen {
+                    self.inspector
+                        .mark_frozen_vram_resource_stale(binding.resource_id);
+                }
+                if let Some(prim) = self.collector.primitives.get_mut(prim_idx) {
+                    prim.size = [0.0; 2];
+                }
+                let _ = renderer.unbind_vram_preview();
+            }
+        }
+        false
+    }
+
+    /// 独立窗口模式下解析当前帧 VRAM 预览绑定目标的宿主 `vk::ImageView` 与代次校验。
+    pub fn resolve_undocked_vram_preview(
+        &mut self,
+        renderer: &unbound_gpu::Renderer,
+        binding: Option<unbound_widgets::devtools::VramPreviewBinding>,
+    ) -> Option<(
+        crate::devtools_window::VramPreviewTargetKey,
+        unbound_gpu::vk::ImageView,
+    )> {
+        let binding = binding?;
+        let frozen = self.inspector.devtools().vram.frozen;
+        let expected_gen = self
+            .inspector
+            .vram_inventory()
+            .and_then(|inv| inv.resources.iter().find(|r| r.id == binding.resource_id))
+            .map(|r| r.generation)
+            .unwrap_or(0);
+        let resolved = Self::vram_preview_source(&binding).and_then(|src| {
+            let view = renderer.resolve_vram_preview_view(src)?;
+            let live_gen = renderer.vram_resource_generation(src)?;
+            Some((view, live_gen))
+        });
+        match resolved {
+            Some((view, live_gen)) if !frozen || live_gen == expected_gen => Some((
+                crate::devtools_window::VramPreviewTargetKey {
+                    kind: binding.kind,
+                    resource_id: binding.resource_id,
+                    slot_or_layer: binding.bindless_slot.or(binding.layer_index).unwrap_or(0),
+                    generation: live_gen,
+                },
+                view,
+            )),
+            _ => {
+                if frozen {
+                    self.inspector
+                        .mark_frozen_vram_resource_stale(binding.resource_id);
+                }
+                None
+            }
+        }
+    }
+
+    /// 提交待处理的异步 PNG 导出任务，并轮询在途 GPU 读回与后台线程 PNG 编码落盘状态。
+    fn poll_vram_export_tasks(&mut self, renderer: &mut unbound_gpu::Renderer) -> bool {
+        let mut changed = false;
+
+        // 1. 轮询后台 PNG 编码与写盘线程。
+        if let Some(task) = self.active_vram_encode_rx.take() {
+            match task.rx.try_recv() {
+                Ok(Ok(path)) => {
+                    let elapsed_ms = task
+                        .started_at
+                        .elapsed()
+                        .as_millis()
+                        .min(u128::from(u32::MAX)) as u32;
+                    self.inspector.devtools_mut().vram.export_state =
+                        unbound_widgets::devtools::VramExportState::Completed {
+                            message: format!("{} ({elapsed_ms} ms)", path.display()),
+                            frames_remaining: 180,
+                        };
+                    changed = true;
+                }
+                Ok(Err(err)) => {
+                    self.inspector.devtools_mut().vram.export_state =
+                        unbound_widgets::devtools::VramExportState::Failed {
+                            message: err,
+                            frames_remaining: 180,
+                        };
+                    changed = true;
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => {
+                    self.active_vram_encode_rx = Some(task);
+                }
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    self.inspector.devtools_mut().vram.export_state =
+                        unbound_widgets::devtools::VramExportState::Failed {
+                            message: "PNG encoder worker disconnected".to_string(),
+                            frames_remaining: 180,
+                        };
+                    changed = true;
+                }
+            }
+        }
+
+        // 2. 非阻塞轮询 GPU 异步 Blit 读回围栏。
+        if let Some(mut readback) = self.active_vram_readback.take() {
+            match renderer.poll_texture_readback(&mut readback.job) {
+                Ok(Some(pixels)) => {
+                    self.spawn_vram_png_encode(readback.output_path, readback.started_at, pixels);
+                    changed = true;
+                }
+                Ok(None) => {
+                    self.active_vram_readback = Some(readback);
+                }
+                Err(err) => {
+                    self.inspector.devtools_mut().vram.export_state =
+                        unbound_widgets::devtools::VramExportState::Failed {
+                            message: format!("{err:?}"),
+                            frames_remaining: 180,
+                        };
+                    changed = true;
+                }
+            }
+        }
+
+        // 3. 若当前无在途读回与编码任务，启动排队的 PNG 导出请求。
+        if self.active_vram_readback.is_none()
+            && self.active_vram_encode_rx.is_none()
+            && let Some(resource_id) = self.pending_vram_export.take()
+        {
+            match self.build_vram_readback_request(renderer, resource_id) {
+                Ok((req, filename)) => match renderer.submit_texture_readback(req) {
+                    Ok(job) => {
+                        let output_path = self.vram_export_dir_or_default().join(filename);
+                        self.active_vram_readback = Some(ActiveVramReadback {
+                            job,
+                            output_path,
+                            started_at: std::time::Instant::now(),
+                        });
+                        self.inspector.devtools_mut().vram.export_state =
+                            unbound_widgets::devtools::VramExportState::InProgress { resource_id };
+                        changed = true;
+                    }
+                    Err(err) => {
+                        self.inspector.devtools_mut().vram.export_state =
+                            unbound_widgets::devtools::VramExportState::Failed {
+                                message: format!("{err:?}"),
+                                frames_remaining: 180,
+                            };
+                        changed = true;
+                    }
+                },
+                Err(err) => {
+                    self.inspector.devtools_mut().vram.export_state =
+                        unbound_widgets::devtools::VramExportState::Failed {
+                            message: err,
+                            frames_remaining: 180,
+                        };
+                    changed = true;
+                }
+            }
+        }
+
+        changed
+    }
+
+    /// 查询当前是否存在尚未完成 GPU 围栏的在途 VRAM 离屏读回任务。
+    #[must_use]
+    pub fn has_active_vram_readback(&self) -> bool {
+        self.active_vram_readback.is_some()
+    }
+
+    fn spawn_vram_png_encode(
+        &mut self,
+        out_path: std::path::PathBuf,
+        started_at: std::time::Instant,
+        pixels: unbound_gpu::vram_inventory::TextureReadbackResult,
+    ) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        std::thread::spawn(move || {
+            let res =
+                crate::control_plane::encode_rgba_png(pixels.width, pixels.height, &pixels.rgba8)
+                    .and_then(|bytes| {
+                        if let Some(parent) = out_path.parent() {
+                            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                        }
+                        std::fs::write(&out_path, bytes).map_err(|e| e.to_string())?;
+                        Ok(out_path)
+                    });
+            let _ = tx.send(res);
+        });
+        self.active_vram_encode_rx = Some(ActiveVramEncodeTask { started_at, rx });
+    }
+
+    /// 在宿主触发 `reclaim_deferred` 前推进或短暂等待在途 VRAM 读回围栏完成，
+    /// 消除独立读回围栏与主帧退役资源释放之间的跨围栏悬空引用窗口期。
+    pub fn flush_active_vram_readback_before_reclaim(&mut self, renderer: &unbound_gpu::Renderer) {
+        let Some(mut readback) = self.active_vram_readback.take() else {
+            return;
+        };
+        let res = match renderer.poll_texture_readback(&mut readback.job) {
+            Ok(Some(pixels)) => Ok(Some(pixels)),
+            Ok(None) => renderer.wait_and_poll_texture_readback(&mut readback.job, 50_000_000),
+            Err(err) => Err(err),
+        };
+        match res {
+            Ok(Some(pixels)) => {
+                self.spawn_vram_png_encode(readback.output_path, readback.started_at, pixels);
+            }
+            Ok(None) => {
+                self.active_vram_readback = Some(readback);
+            }
+            Err(err) => {
+                self.inspector.devtools_mut().vram.export_state =
+                    unbound_widgets::devtools::VramExportState::Failed {
+                        message: format!("{err:?}"),
+                        frames_remaining: 180,
+                    };
+            }
+        }
+    }
+
+    /// 根据当前 VRAM 检查器选中状态构造离屏采样 Blit 读回请求（支持子项裁切、通道滤镜与冻结代次校验）。
+    fn build_vram_readback_request(
+        &mut self,
+        renderer: &unbound_gpu::Renderer,
+        resource_id: u64,
+    ) -> Result<(unbound_gpu::vram_inventory::TextureReadbackRequest, String), String> {
+        use unbound_gpu::vram_inventory::{
+            ReadbackTextureSource, TextureReadbackRequest, VramResourceKind,
+        };
+        let frozen = self.inspector.devtools().vram.frozen;
+        let (source, expected_gen, width, height, linear_source) = {
+            let inv = self
+                .inspector
+                .vram_inventory()
+                .ok_or_else(|| "VRAM inventory snapshot unavailable".to_string())?;
+            let res = inv
+                .resources
+                .iter()
+                .find(|r| r.id == resource_id)
+                .ok_or_else(|| format!("VRAM resource {resource_id:#x} not found"))?;
+            if !res.previewable {
+                return Err("Selected VRAM resource is not sampleable".to_string());
+            }
+            let source = match res.kind {
+                VramResourceKind::GlyphAtlasPage => ReadbackTextureSource::AtlasR8Layer(
+                    res.layer_index.ok_or("Missing R8 layer index")?,
+                ),
+                VramResourceKind::ImageAtlasPage => ReadbackTextureSource::AtlasRgba8Layer(
+                    res.layer_index.ok_or("Missing RGBA8 layer index")?,
+                ),
+                _ => ReadbackTextureSource::ExternalSlot(
+                    res.bindless_slot.ok_or("Missing Bindless slot")?,
+                ),
+            };
+            (
+                source,
+                res.generation,
+                res.width.max(1),
+                res.height.max(1),
+                !res.format.contains("SRGB"),
+            )
+        };
+        match renderer.vram_resource_generation(source) {
+            Some(live_gen) if !frozen || live_gen == expected_gen => {}
+            _ => {
+                if frozen {
+                    self.inspector.mark_frozen_vram_resource_stale(resource_id);
+                }
+                return Err(if frozen {
+                    "Frozen VRAM resource was released or reallocated; export aborted".to_string()
+                } else {
+                    "Selected VRAM resource was released; export aborted".to_string()
+                });
+            }
+        }
+        let mut req = TextureReadbackRequest::full(source, width, height);
+        let vram_state = &self.inspector.devtools().vram;
+        let (mask, enable_alpha) = vram_state.channel.to_shader_params();
+        let disable_alpha = !enable_alpha;
+        req.channel_mask = mask;
+        req.disable_alpha = disable_alpha;
+        req.linear_source = linear_source;
+        let mut suffix = String::from("full");
+        if let Some(unbound_widgets::devtools::VramSelection::SubItem {
+            resource_id: sel_res,
+            sub_item_index,
+        }) = vram_state.selection
+            && sel_res == resource_id
+            && let Some(items) = self.inspector.vram_sub_items_for(resource_id)
+            && let Some(sub) = items.get(sub_item_index as usize)
+            && sub.pixel_rect.width > 0
+            && sub.pixel_rect.height > 0
+        {
+            req.src_x = sub.pixel_rect.x;
+            req.src_y = sub.pixel_rect.y;
+            req.width = sub.pixel_rect.width;
+            req.height = sub.pixel_rect.height;
+            suffix = format!("sub{sub_item_index}");
+        }
+        let filename = format!("vram_{resource_id:016x}_{suffix}.png");
+        Ok((req, filename))
     }
 
     /// 将 [`AppContext`] 中排队的监测器控制命令同步回 [`PerformanceCollector`]。
@@ -16496,6 +17240,7 @@ impl<A: Application> AppRuntime<A> {
 
                 // 2. 仅在停靠模式下于宿主窗口发射可交互 DevTools 面板（Z 65_200..=65_535）；
                 //    `Undocked` 独立窗口模式下宿主窗口仅渲染高亮叠层，面板由独立原生窗口负责渲染。
+                self.pending_docked_vram_preview = None;
                 if docked {
                     let mut panel_out = unbound_widgets::emit_devtools_panel_with_shaper(
                         &snapshot,
@@ -16547,6 +17292,14 @@ impl<A: Application> AppRuntime<A> {
                         CLIP_NONE
                     };
 
+                    let panel_prim_base = self.collector.primitives.len();
+                    if let (Some(rel_idx), Some(binding)) = (
+                        panel_out.vram_preview_primitive_index,
+                        panel_out.vram_preview_binding,
+                    ) {
+                        self.pending_docked_vram_preview =
+                            Some((panel_prim_base + rel_idx, binding));
+                    }
                     let panel_payload_base = self.collector.payloads.len() as u32;
                     self.collector.payloads.extend(panel_out.output.payloads);
                     for (idx, mut prim) in panel_out.output.primitives.into_iter().enumerate() {

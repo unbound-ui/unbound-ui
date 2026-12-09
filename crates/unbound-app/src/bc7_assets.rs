@@ -145,6 +145,18 @@ struct Bc7Entry {
     last_used_frame: u64,
 }
 
+/// BC7 动态图集页内的只读装箱子项信息。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct Bc7PoolPackingItem {
+    pub(crate) asset_id: AssetId,
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) uv_bounds: [f32; 4],
+    pub(crate) vram_bytes: u64,
+}
+
 /// 嵌入 [`crate::AssetHub`] 内部的 BC7 压缩资产池状态机。
 #[derive(Debug)]
 pub(crate) struct Bc7AssetPool {
@@ -851,6 +863,49 @@ impl Bc7AssetPool {
     /// 取出并清空最近新进入 [`CompressedAssetState::Ready`] 状态的 BC7 资产列表。
     pub(crate) fn take_newly_ready(&mut self) -> Vec<AssetId> {
         core::mem::take(&mut self.newly_ready)
+    }
+
+    /// 返回指定 Bindless 槽位对应的独立 BC7 资产 ID（若存在）。
+    #[must_use]
+    pub(crate) fn standalone_asset_by_slot(&self, slot: u32) -> Option<AssetId> {
+        self.entries
+            .iter()
+            .find_map(|(&id, entry)| match entry.storage {
+                Bc7EntryStorage::Standalone { slot: Some(s) } if s == slot => Some(id),
+                _ => None,
+            })
+    }
+
+    /// 导出指定 Bindless 槽位所属 BC7 图集页的只读装箱子项列表。
+    #[must_use]
+    pub(crate) fn page_items_by_slot(&self, slot: u32) -> Vec<Bc7PoolPackingItem> {
+        let Some((&page_id, _)) = self
+            .page_slots
+            .iter()
+            .find(|(_, state)| matches!(state, Bc7PageSlotState::Ready(s) if *s == slot))
+        else {
+            return Vec::new();
+        };
+        let mut items: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|(&id, entry)| match entry.storage {
+                Bc7EntryStorage::Atlas(alloc) if alloc.page == page_id => {
+                    Some(Bc7PoolPackingItem {
+                        asset_id: id,
+                        x: alloc.x,
+                        y: alloc.y,
+                        width: alloc.width,
+                        height: alloc.height,
+                        uv_bounds: alloc.uv_bounds(),
+                        vram_bytes: entry.vram_bytes,
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        items.sort_by_key(|item| (item.y, item.x, item.asset_id.raw()));
+        items
     }
 
     /// 判断指定 `AssetId` 当前是否驻留在独立 Bindless 外部槽（而非多页图集）。

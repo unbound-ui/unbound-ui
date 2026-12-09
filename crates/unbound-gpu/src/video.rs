@@ -1675,6 +1675,50 @@ impl VideoSurfaceManager {
         self.surfaces.len()
     }
 
+    /// 枚举当前所有活跃视频表面只读信息与延迟销毁字节数。
+    #[must_use]
+    pub(crate) fn surface_infos(&self) -> (Vec<VideoSurfaceInfo>, u64) {
+        let mut infos: Vec<VideoSurfaceInfo> = self
+            .surfaces
+            .iter()
+            .map(|(&slot, surface)| {
+                let source_planes_bytes = surface
+                    .source_planes
+                    .iter()
+                    .fold(0u64, |acc, img| acc.saturating_add(img.allocation_bytes));
+                VideoSurfaceInfo {
+                    bindless_slot: slot,
+                    width: surface.width,
+                    height: surface.height,
+                    format: surface.format,
+                    target_rgba_bytes: surface.target_rgba.allocation_bytes,
+                    source_planes_bytes,
+                    plane_count: surface.source_planes.len() as u32,
+                    total_bytes: surface.vram_bytes(),
+                }
+            })
+            .collect();
+        infos.sort_unstable_by_key(|info| info.bindless_slot);
+        let deferred = self.deferred_destroys.iter().fold(0u64, |acc, res| {
+            let bytes = match res {
+                VideoDeferredResource::Surface(surface) => surface.vram_bytes(),
+                #[cfg(windows)]
+                VideoDeferredResource::Imported(_) => 0,
+            };
+            acc.saturating_add(bytes)
+        });
+        (infos, deferred)
+    }
+
+    /// 返回视频异步 Staging 环当前处于延迟销毁队列中的 Staging 字节数。
+    #[must_use]
+    pub(crate) fn deferred_staging_bytes(&self) -> u64 {
+        self.ring
+            .deferred_staging
+            .iter()
+            .fold(0u64, |acc, (_, buf)| acc.saturating_add(buf.size))
+    }
+
     /// 返回当前活跃及延迟销毁队列中所有视频表面占用的显存总字节数。
     #[must_use]
     pub(crate) fn vram_bytes(&self) -> u64 {
@@ -2152,6 +2196,19 @@ pub fn convert_video_frame_cpu(frame: &VideoFramePayload) -> Result<Vec<u8>, Gpu
     }
 
     Ok(out)
+}
+
+/// 单个视频表面的只读显存元信息。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VideoSurfaceInfo {
+    pub bindless_slot: u32,
+    pub width: u32,
+    pub height: u32,
+    pub format: VideoPixelFormat,
+    pub target_rgba_bytes: u64,
+    pub source_planes_bytes: u64,
+    pub plane_count: u32,
+    pub total_bytes: u64,
 }
 
 #[cfg(test)]

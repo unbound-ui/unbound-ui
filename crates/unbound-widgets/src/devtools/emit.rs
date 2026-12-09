@@ -28,6 +28,7 @@ use super::console_emit::{
     console_sub_toolbar_height, emit_console_sub_toolbar, emit_console_workspace,
 };
 use super::perf_emit::{PERF_SUB_TOOLBAR_HEIGHT, emit_perf_sub_toolbar, emit_perf_workspace};
+use super::vram_emit::{VramPreviewBinding, compute_vram_panel_layout, emit_vram_panel};
 use super::{
     BoxModelMetrics, DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MIN_SPLIT_RATIO, DevToolsContextMenuState,
     DevToolsDockSide, DevToolsEventFilter, DevToolsNodeItem, DevToolsPanel, DevToolsSelectableSpan,
@@ -191,6 +192,10 @@ pub struct DevToolsPanelOutput {
     pub context_menu_rect: Rect,
     /// 本帧渲染的独立右键菜单各条目矩形列表。
     pub context_menu_item_rects: Vec<Rect>,
+    /// VRAM 面板独立窗口（Undocked）零拷贝预览纹理逻辑绑定描述符。
+    pub vram_preview_binding: Option<VramPreviewBinding>,
+    /// VRAM 面板预览 `PrimType::Image` 图元在 `output.primitives` 中的下标（供宿主回填瞬态槽位）。
+    pub vram_preview_primitive_index: Option<usize>,
 }
 
 /// 计算 DevTools 面板的确定性区域切分。
@@ -214,6 +219,10 @@ pub fn compute_panel_layout(state: &DevToolsState, viewport: Vec2) -> DevToolsPa
     } else {
         0.52
     };
+
+    if state.active_panel == DevToolsPanel::Vram {
+        return compute_vram_panel_layout(state, viewport);
+    }
 
     if matches!(
         state.active_panel,
@@ -621,6 +630,8 @@ where
             selectable_spans: Vec::new(),
             context_menu_rect: Rect::ZERO,
             context_menu_item_rects: Vec::new(),
+            vram_preview_binding: None,
+            vram_preview_primitive_index: None,
         };
     }
 
@@ -760,7 +771,29 @@ where
             selectable_spans: emitter.spans,
             context_menu_rect: Rect::ZERO,
             context_menu_item_rects: Vec::new(),
+            vram_preview_binding: None,
+            vram_preview_primitive_index: None,
         };
+    }
+
+    // VRAM 顶层面板独立主工作区路径。
+    if state.active_panel == DevToolsPanel::Vram {
+        return emit_vram_panel(
+            &layout,
+            dock_btn_rect,
+            target_btn_rect,
+            snapshot,
+            state,
+            z_bg,
+            z_chrome,
+            z_chrome_text,
+            z_content,
+            z_content_text,
+            z_handle,
+            out,
+            emitter,
+            &tooltip_targets,
+        );
     }
 
     // Performance 顶层面板独立主工作区路径。
@@ -849,6 +882,8 @@ where
             selectable_spans: emitter.spans,
             context_menu_rect: Rect::ZERO,
             context_menu_item_rects: Vec::new(),
+            vram_preview_binding: None,
+            vram_preview_primitive_index: None,
         };
     }
 
@@ -1012,6 +1047,8 @@ where
         selectable_spans: emitter.spans,
         context_menu_rect,
         context_menu_item_rects,
+        vram_preview_binding: None,
+        vram_preview_primitive_index: None,
     }
 }
 
@@ -2026,6 +2063,7 @@ fn emit_toolbar(
             DevToolsPanel::Elements => FluentIcon::Code,
             DevToolsPanel::Console => FluentIcon::Terminal,
             DevToolsPanel::Performance => FluentIcon::Pulse,
+            DevToolsPanel::Vram => FluentIcon::GpuChip,
         };
 
         if show_tab_icons && tab_w >= 54.0 {
@@ -2131,7 +2169,7 @@ fn emit_toolbar(
 }
 
 /// 发射工具栏停靠模式下拉菜单（Undock / Left / Bottom / Right，使用主题语义 Token 与矢量图标）。
-fn emit_dock_dropdown_menu(
+pub(super) fn emit_dock_dropdown_menu(
     state: &DevToolsState,
     anchor: Vec2,
     viewport: Vec2,
@@ -2166,7 +2204,7 @@ fn emit_dock_dropdown_menu(
 }
 
 /// 发射多窗口目标选择器下拉菜单（使用主题语义 Token 与矢量图标）。
-fn emit_target_window_dropdown_menu(
+pub(super) fn emit_target_window_dropdown_menu(
     state: &DevToolsState,
     anchor: Vec2,
     viewport: Vec2,
@@ -2337,7 +2375,7 @@ fn emit_toolbar_dropdown_list(
 }
 
 /// 发射轻量 Fluent 2 浮动 Tooltip（鼠标穿透，自动夹紧至面板边界内）。
-fn emit_devtools_tooltip(
+pub(super) fn emit_devtools_tooltip(
     anchor_rect: Rect,
     label: &str,
     bounds: Rect,
@@ -2631,10 +2669,11 @@ fn emit_tree_pane(
     }
 
     if visible_indices.is_empty() {
+        let strings = DevToolsStrings::for_locale(state.locale);
         let empty_msg = if state.search_query.trim().is_empty() {
-            "No UI nodes"
+            strings.tree_empty_no_nodes
         } else {
-            "No matching nodes"
+            strings.tree_empty_no_matches
         };
         emitter.push_plain(
             out,
@@ -4611,9 +4650,10 @@ fn emit_breadcrumb_bar(
         .or_else(|| snapshot.selected.as_ref().map(|d| d.key));
     let chain = ancestor_chain_indices(&snapshot.nodes, selected_key);
     if chain.is_empty() {
+        let strings = DevToolsStrings::for_locale(state.locale);
         emitter.push_plain(
             out,
-            "No node selected",
+            strings.breadcrumb_no_selection,
             Rect::new(
                 rect.origin.x + 8.0,
                 rect.origin.y,
@@ -4789,7 +4829,7 @@ type CharMeasurerFn<'a> = &'a mut dyn FnMut(&str, f32, u16) -> Option<Vec<f32>>;
 
 /// 带可选中文本跨度登记与半透明蓝选区高亮的文本发射器。
 pub(super) struct SpanTextEmitter<'a> {
-    spans: Vec<DevToolsSelectableSpan>,
+    pub(super) spans: Vec<DevToolsSelectableSpan>,
     selection: Option<DevToolsTextSelection>,
     shaper: TextShaperFn<'a>,
     char_measurer: CharMeasurerFn<'a>,
@@ -6202,6 +6242,11 @@ mod tests {
                 DevToolsPanel::Performance => {
                     assert!(emitted_icons.contains(&FluentIcon::Dot));
                     assert!(emitted_icons.contains(&FluentIcon::Image));
+                    assert!(emitted_icons.contains(&FluentIcon::Refresh));
+                }
+                DevToolsPanel::Vram => {
+                    assert!(emitted_icons.contains(&FluentIcon::GpuChip));
+                    assert!(emitted_icons.contains(&FluentIcon::Search));
                     assert!(emitted_icons.contains(&FluentIcon::Refresh));
                 }
             }

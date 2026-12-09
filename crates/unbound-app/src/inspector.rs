@@ -129,13 +129,119 @@ pub struct Inspector {
     resize_drag_origin: Option<(Vec2, f32)>,
     /// Elements 树区与详情区分隔条拖拽的起始指针位置与初始分割比例。
     splitter_drag_origin: Option<(Vec2, f32)>,
+    /// VRAM 面板按需采集的 L1 显存资源总览快照缓存。
+    vram_inventory: Option<unbound_gpu::GpuVramInventorySnapshot>,
+    /// VRAM 面板按需采集的 L2 图集装箱子项明细缓存（仅针对展开或选中的页）。
+    vram_sub_items: FxHashMap<u64, std::sync::Arc<[unbound_gpu::VramSubItem]>>,
+    /// 最近一次采集 VRAM L1 快照的时间戳（毫秒，用于 250ms 节流）。
+    vram_last_sample_ms: Option<f64>,
+    /// 一次性主动刷新 VRAM 快照请求（在 Freeze 模式下或首次打开无快照时触发单帧采集）。
+    vram_refresh_requested: bool,
 }
+
+/// VRAM L1 显存快照自动采样最小节流间隔（毫秒，ADR-0083）。
+pub const VRAM_INVENTORY_SAMPLE_INTERVAL_MS: f64 = 250.0;
 
 impl Inspector {
     /// 创建默认关闭的检查器实例。
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 请求在下一帧立即采集一帧 L1 VRAM 快照（即使当前处于 Frozen 冻结态）。
+    pub fn request_vram_refresh(&mut self) {
+        self.vram_refresh_requested = true;
+    }
+
+    /// 严格守卫 ADR-0071：仅当 `open && active_panel == DevToolsPanel::Vram` 且未冻结（或存在显式单帧刷新请求）时返回 `true`。
+    #[must_use]
+    pub fn should_sample_vram(&self, now_ms: f64) -> bool {
+        if !self.enabled || self.devtools.active_panel != DevToolsPanel::Vram {
+            return false;
+        }
+        if self.vram_refresh_requested || self.vram_inventory.is_none() {
+            return true;
+        }
+        if self.devtools.vram.frozen {
+            return false;
+        }
+        if let Some(last_ms) = self.vram_last_sample_ms
+            && now_ms - last_ms < VRAM_INVENTORY_SAMPLE_INTERVAL_MS
+        {
+            return false;
+        }
+        true
+    }
+
+    /// 写入最新采集的 L1 显存总览快照与采样时间戳。
+    pub fn set_vram_inventory(&mut self, inv: unbound_gpu::GpuVramInventorySnapshot, now_ms: f64) {
+        self.vram_inventory = Some(inv);
+        self.vram_last_sample_ms = Some(now_ms);
+        self.vram_refresh_requested = false;
+    }
+
+    /// 只读访问当前缓存的 L1 显存总览快照。
+    #[must_use]
+    pub const fn vram_inventory(&self) -> Option<&unbound_gpu::GpuVramInventorySnapshot> {
+        self.vram_inventory.as_ref()
+    }
+
+    /// 写入按需采集的 L2 图集子项明细缓存。
+    pub fn set_vram_sub_items(
+        &mut self,
+        items: FxHashMap<u64, std::sync::Arc<[unbound_gpu::VramSubItem]>>,
+    ) {
+        self.vram_sub_items = items;
+    }
+
+    /// 只读访问当前缓存的 L2 图集子项明细。
+    #[must_use]
+    pub const fn vram_sub_items(
+        &self,
+    ) -> &FxHashMap<u64, std::sync::Arc<[unbound_gpu::VramSubItem]>> {
+        &self.vram_sub_items
+    }
+
+    /// 只读查询指定资源的 L2 图集子项明细。
+    #[must_use]
+    pub fn vram_sub_items_for(&self, resource_id: u64) -> Option<&[unbound_gpu::VramSubItem]> {
+        self.vram_sub_items
+            .get(&resource_id)
+            .map(std::sync::Arc::as_ref)
+    }
+
+    /// 写入或更新指定资源的 L2 图集子项明细缓存。
+    pub fn insert_vram_sub_items(
+        &mut self,
+        resource_id: u64,
+        items: Vec<unbound_gpu::VramSubItem>,
+    ) {
+        self.vram_sub_items
+            .insert(resource_id, std::sync::Arc::from(items));
+    }
+
+    /// 清空 VRAM L1/L2 缓存（面板关闭或切换至其他页签时释放内存）。
+    pub fn clear_vram_cache(&mut self) {
+        self.vram_inventory = None;
+        self.vram_sub_items.clear();
+        self.vram_last_sample_ms = None;
+        self.vram_refresh_requested = false;
+    }
+
+    /// 冻结态下当底层资源已销毁或代次变更时，将缓存快照中对应资源诚实降级为不可预览。
+    pub fn mark_frozen_vram_resource_stale(&mut self, resource_id: u64) {
+        if let Some(inv) = self.vram_inventory.as_mut()
+            && let Some(res) = inv.resources.iter_mut().find(|r| r.id == resource_id)
+        {
+            res.previewable = false;
+        }
+        if let Some(snap) = self.last_snapshot.as_mut()
+            && let Some(inv) = snap.vram_inventory.as_mut()
+            && let Some(res) = inv.resources.iter_mut().find(|r| r.id == resource_id)
+        {
+            res.previewable = false;
+        }
     }
 
     /// 切换开关状态；返回新状态，并同步 `DevToolsState::open`。
@@ -808,6 +914,16 @@ impl Inspector {
             last_recording,
             console_entries,
             console_stats,
+            vram_inventory: if self.enabled && self.devtools.active_panel == DevToolsPanel::Vram {
+                self.vram_inventory.clone()
+            } else {
+                None
+            },
+            vram_sub_items: if self.enabled && self.devtools.active_panel == DevToolsPanel::Vram {
+                self.vram_sub_items.clone()
+            } else {
+                FxHashMap::default()
+            },
         }
     }
 

@@ -56,6 +56,55 @@ pub type ViewportPassFactory =
 /// 复用 `Renderer` 内置独立离屏 `RenderTarget` 按需渲染当前帧并回读 RGBA8 像素（完全不依赖 Swapchain）。
 ///
 /// 当窗口最小化或物理视口为 `0x0` 时，自动沿用 `fallback_size`（若有效）或回退 `1280x720`。
+/// 宿主渲染器控制面作用域钩子：同时提供按需只读显存盘点与离屏截图能力。
+#[cfg(feature = "control-plane")]
+pub(crate) struct RendererControlHooks<'a> {
+    pub(crate) renderer: &'a mut Option<Renderer>,
+    pub(crate) swapchain_meta: unbound_gpu::vram_inventory::SwapchainVramMeta,
+    #[cfg(feature = "offscreen")]
+    pub(crate) scene_generation: &'a mut u64,
+    #[cfg(feature = "offscreen")]
+    pub(crate) fallback_size: (u32, u32),
+    #[cfg(feature = "offscreen")]
+    pub(crate) clear_alpha: f32,
+}
+
+#[cfg(feature = "control-plane")]
+impl<A: Application> crate::control_plane::ScopedHostHooks<A> for RendererControlHooks<'_> {
+    fn capture_screenshot(
+        &mut self,
+        rt: &mut AppRuntime<A>,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        #[cfg(feature = "offscreen")]
+        {
+            let Some(renderer) = self.renderer.as_mut() else {
+                return Err("offscreen screenshot renderer is not initialized".to_owned());
+            };
+            capture_runtime_offscreen_rgba(
+                rt,
+                renderer,
+                self.scene_generation,
+                self.fallback_size,
+                self.clear_alpha,
+            )
+        }
+        #[cfg(not(feature = "offscreen"))]
+        {
+            let _ = rt;
+            Err("screenshot readback is not available on this window".to_owned())
+        }
+    }
+
+    fn collect_vram_inventory(
+        &mut self,
+        rt: &mut AppRuntime<A>,
+    ) -> Option<unbound_gpu::GpuVramInventorySnapshot> {
+        self.renderer
+            .as_ref()
+            .map(|renderer| rt.collect_vram_inventory_l1(renderer, self.swapchain_meta))
+    }
+}
+
 #[cfg(all(feature = "control-plane", feature = "offscreen"))]
 pub(crate) fn capture_runtime_offscreen_rgba<A: Application>(
     runtime: &mut AppRuntime<A>,
@@ -735,43 +784,35 @@ impl<A: Application> WindowedRunner<A> {
         }
     }
 
-    /// 排空主窗口控制面请求；启用 `offscreen` 特性时提供不依赖交换链的按需离屏截图回调。
+    /// 排空主窗口控制面请求；同步提供按需只读显存盘点与（启用 `offscreen` 时）离屏截图回调。
     #[cfg(feature = "control-plane")]
     fn drain_control_plane(&mut self) {
         let Some(handle) = self.control_handle.as_ref() else {
             return;
         };
         let mut step_repro = Vec::new();
-        #[cfg(feature = "offscreen")]
-        {
-            let fallback_size = self.committed_request;
-            let clear_alpha = self.appearance.applied_clear_alpha();
-            let renderer_slot = &mut self.renderer;
-            let scene_gen = &mut self.scene_generation;
-            let mut capture = |rt: &mut AppRuntime<A>| -> Result<(u32, u32, Vec<u8>), String> {
-                let Some(renderer) = renderer_slot.as_mut() else {
-                    return Err("offscreen screenshot renderer is not initialized".to_owned());
-                };
-                capture_runtime_offscreen_rgba(rt, renderer, scene_gen, fallback_size, clear_alpha)
-            };
-            handle.drain_with_screenshot(
-                &mut self.runtime,
-                1,
-                self.control_extension.as_mut(),
-                Some(&mut capture),
-                Some(&mut step_repro),
-            );
-        }
-        #[cfg(not(feature = "offscreen"))]
-        {
-            handle.drain(
-                &mut self.runtime,
-                1,
-                self.control_extension.as_mut(),
-                None,
-                Some(&mut step_repro),
-            );
-        }
+        let swapchain_meta = self
+            .swapchain
+            .as_ref()
+            .map(Swapchain::vram_meta)
+            .unwrap_or_default();
+        let mut hooks = RendererControlHooks {
+            renderer: &mut self.renderer,
+            swapchain_meta,
+            #[cfg(feature = "offscreen")]
+            scene_generation: &mut self.scene_generation,
+            #[cfg(feature = "offscreen")]
+            fallback_size: self.committed_request,
+            #[cfg(feature = "offscreen")]
+            clear_alpha: self.appearance.applied_clear_alpha(),
+        };
+        handle.drain_with_hooks(
+            &mut self.runtime,
+            1,
+            self.control_extension.as_mut(),
+            Some(&mut hooks),
+            Some(&mut step_repro),
+        );
         if let Some(gw) = self.control_gateway.as_ref() {
             gw.record_repro_steps(step_repro);
         }
@@ -1675,7 +1716,8 @@ impl<A: Application> WindowedRunner<A> {
     fn sync_devtools_window_lifecycle(&mut self) {
         if !self.runtime.devtools_wants_undocked_window() {
             self.devtools_window_pending = false;
-            if let Some(surf) = self.devtools_window.take() {
+            if let Some(mut surf) = self.devtools_window.take() {
+                surf.wait_all_in_flight_and_unbind_preview();
                 let wid = surf.window_id();
                 surf.destroy();
                 self.pending_devtools_close = Some(wid);
@@ -1685,7 +1727,8 @@ impl<A: Application> WindowedRunner<A> {
 
     fn destroy_vulkan(&mut self) {
         self.devtools_window_pending = false;
-        if let Some(devtools_surface) = self.devtools_window.take() {
+        if let Some(mut devtools_surface) = self.devtools_window.take() {
+            devtools_surface.wait_all_in_flight_and_unbind_preview();
             let wid = devtools_surface.window_id();
             devtools_surface.destroy();
             self.pending_devtools_close = Some(wid);
@@ -2717,7 +2760,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                 if surf.dirty {
                     let vp = surf.viewport();
                     let scale = surf.scale();
-                    let frame = {
+                    let mut frame = {
                         let (text_engine, glyph_cache, icon_atlas) = surf.render_caches_mut();
                         self.runtime.render_undocked_devtools_frame_with_icons(
                             vp,
@@ -2727,6 +2770,20 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             icon_atlas,
                         )
                     };
+                    let target = self.renderer.as_ref().and_then(|r| {
+                        self.runtime
+                            .resolve_undocked_vram_preview(r, frame.vram_preview_binding)
+                    });
+                    let bound_slot = surf.sync_vram_preview_binding(target);
+                    if let Some(prim_idx) = frame.vram_preview_primitive_index {
+                        if let Some(slot) = bound_slot {
+                            if let Some(prim) = frame.primitives.get_mut(prim_idx) {
+                                prim.border_token_or_tex = slot;
+                            }
+                        } else if let Some(prim) = frame.primitives.get_mut(prim_idx) {
+                            prim.size = [0.0; 2];
+                        }
+                    }
                     if let Err(err) = surf.render(&frame, &theme_lut) {
                         eprintln!("[unbound-app] {err}");
                     }
@@ -2914,6 +2971,22 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             return Flow::Continue;
         }
 
+        let has_gpu_resource_ops = !report.external_texture_ops.is_empty()
+            || !report.video_surface_ops.is_empty()
+            || !report.bc7_ops.is_empty()
+            || !report.tile_atlas_ops.is_empty()
+            || !report.viewports_3d.is_empty()
+            || self
+                .renderer
+                .as_ref()
+                .is_some_and(unbound_gpu::Renderer::has_retired_vram_resources);
+        if has_gpu_resource_ops
+            && let Some(surf) = self.devtools_window.as_mut()
+            && surf.bound_preview_target().is_some()
+        {
+            surf.wait_all_in_flight_and_unbind_preview();
+            surf.mark_dirty();
+        }
         self.process_external_texture_ops(report.external_texture_ops, window);
         self.process_video_surface_ops(report.video_surface_ops, window);
         let blur_backfilled = self.process_texture_blurs(&report.texture_blurs, window);
@@ -2987,6 +3060,19 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             &active_palette,
                             true,
                         );
+                        if renderer.has_retired_vram_resources() {
+                            if self.runtime.has_active_vram_readback() {
+                                self.runtime
+                                    .flush_active_vram_readback_before_reclaim(renderer);
+                            }
+                            if let Some(surf) = self.devtools_window.as_mut()
+                                && surf.bound_preview_target().is_some()
+                            {
+                                surf.wait_all_in_flight_and_unbind_preview();
+                                surf.mark_dirty();
+                            }
+                        }
+                        self.runtime.prepare_docked_vram_preview(renderer);
                         let canvas_camera = self.runtime.resolved_canvas_gpu_camera();
                         let scene_data = self.runtime.scene();
                         let scene = crate::scene_upload_with_canvas_camera(
@@ -3036,6 +3122,18 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                                 render_ms,
                                 incremental_upload,
                             );
+                            if self
+                                .runtime
+                                .sync_vram_inspector(renderer, swapchain.vram_meta())
+                            {
+                                window.request_redraw();
+                                if let Some(surf) = self.devtools_window.as_mut() {
+                                    surf.mark_dirty();
+                                }
+                            }
+                            if self.runtime.has_active_vram_export() {
+                                window.request_redraw();
+                            }
                             true
                         };
 

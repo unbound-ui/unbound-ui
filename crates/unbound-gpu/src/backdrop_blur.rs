@@ -477,6 +477,51 @@ impl BackdropBlurPipeline {
             .saturating_add(scratch_deferred)
     }
 
+    /// 枚举当前背景虚化池桶纹理、中转颜色附件与延迟销毁字节数。
+    #[must_use]
+    pub(crate) fn inventory(&self) -> (Vec<BlurTargetInfo>, Option<BackdropScratchInfo>, u64) {
+        let targets: Vec<BlurTargetInfo> = self
+            .blur
+            .textures
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, opt)| {
+                opt.as_ref().map(|tex| BlurTargetInfo {
+                    slot,
+                    width: tex.desc.width,
+                    height: tex.desc.height,
+                    format: match tex.desc.format {
+                        unbound_graph::TextureFormat::Rgba8 => vk::Format::R8G8B8A8_UNORM,
+                        unbound_graph::TextureFormat::Rgba16f => vk::Format::R16G16B16A16_SFLOAT,
+                        unbound_graph::TextureFormat::R8 => vk::Format::R8_UNORM,
+                    },
+                    allocation_bytes: tex.allocation_bytes,
+                })
+            })
+            .collect();
+        let scratch = self.backdrop_scratch.as_ref().map(|s| BackdropScratchInfo {
+            width: s.width,
+            height: s.height,
+            format: s.format,
+            allocation_bytes: s.allocation_bytes,
+            active_this_frame: self.using_backdrop_scratch,
+        });
+        let pool_deferred = self
+            .blur
+            .deferred_destroys
+            .iter()
+            .fold(0u64, |acc, tex| acc.saturating_add(tex.allocation_bytes));
+        let scratch_deferred = self
+            .deferred_scratch_destroys
+            .iter()
+            .fold(0u64, |acc, s| acc.saturating_add(s.allocation_bytes));
+        (
+            targets,
+            scratch,
+            pool_deferred.saturating_add(scratch_deferred),
+        )
+    }
+
     /// 在每帧录制开始时重置描述符集游标并按需启用离屏中转颜色缓冲。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_frame(
@@ -1495,6 +1540,26 @@ impl BackdropBlurPipeline {
             *layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
         }
     }
+}
+
+/// 单个背景模糊金字塔桶纹理的只读显存元信息。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BlurTargetInfo {
+    pub slot: usize,
+    pub width: u32,
+    pub height: u32,
+    pub format: vk::Format,
+    pub allocation_bytes: u64,
+}
+
+/// 离屏中转颜色附件的只读显存元信息。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BackdropScratchInfo {
+    pub width: u32,
+    pub height: u32,
+    pub format: vk::Format,
+    pub allocation_bytes: u64,
+    pub active_this_frame: bool,
 }
 
 #[cfg(test)]

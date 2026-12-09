@@ -74,8 +74,23 @@ pub struct DevToolsWindowSurface {
     title: String,
     scene_generation: u64,
     swapchain_dirty: bool,
+    /// 当前独立窗口预留槽位所绑定的宿主纹理目标与代次（用于防 UAF 同步解绑）。
+    bound_preview_target: Option<VramPreviewTargetKey>,
     /// 是否需要重绘独立 DevTools 窗口。
     pub dirty: bool,
+}
+
+/// 独立 DevTools 窗口零拷贝预览当前绑定的宿主纹理标识与代次快照。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct VramPreviewTargetKey {
+    /// 物理资源细分类别。
+    pub kind: unbound_gpu::VramResourceKind,
+    /// 快照资源 ID。
+    pub resource_id: u64,
+    /// 外部 Bindless 槽位或内部图集页层号。
+    pub slot_or_layer: u32,
+    /// 宿主侧资源代次。
+    pub generation: u64,
 }
 
 impl DevToolsWindowSurface {
@@ -151,6 +166,7 @@ impl DevToolsWindowSurface {
             title,
             scene_generation: 0,
             swapchain_dirty: false,
+            bound_preview_target: None,
             dirty: true,
         })
     }
@@ -159,6 +175,42 @@ impl DevToolsWindowSurface {
     #[must_use]
     pub const fn window_id(&self) -> WindowId {
         self.window_id
+    }
+
+    /// 返回当前独立窗口零拷贝预览绑定的宿主纹理目标（若未绑定则为空）。
+    #[must_use]
+    pub const fn bound_preview_target(&self) -> Option<VramPreviewTargetKey> {
+        self.bound_preview_target
+    }
+
+    /// 等待独立窗口自身全部在飞帧围栏完成后，将瞬态预览槽位重绑为 `dummy_rgba`（严禁调用 `vkDeviceWaitIdle`）。
+    pub fn wait_all_in_flight_and_unbind_preview(&mut self) {
+        let _ = self.renderer.wait_all_in_flight_and_unbind_preview();
+        self.bound_preview_target = None;
+    }
+
+    /// 同步独立窗口瞬态 `u_atlas_rgba` 外部槽位绑定：目标变化时绑定新视图，失活时等待在飞帧后解绑。
+    pub fn sync_vram_preview_binding(
+        &mut self,
+        target: Option<(VramPreviewTargetKey, unbound_gpu::vk::ImageView)>,
+    ) -> Option<u32> {
+        match target {
+            Some((key, view)) => {
+                if self.bound_preview_target != Some(key) {
+                    let slot = self.renderer.bind_vram_preview_view(view).ok()?;
+                    self.bound_preview_target = Some(key);
+                    Some(slot)
+                } else {
+                    self.renderer.vram_preview_slot()
+                }
+            }
+            None => {
+                if self.bound_preview_target.is_some() {
+                    self.wait_all_in_flight_and_unbind_preview();
+                }
+                None
+            }
+        }
     }
 
     /// 返回独立 DevTools 窗口当前逻辑视口尺寸。

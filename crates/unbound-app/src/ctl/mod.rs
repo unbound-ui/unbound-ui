@@ -18,9 +18,10 @@ use crate::control_plane::{
     DndIntegrityLevelSpec, DndInterruptSpec, DndPayloadSpec, HoverOutcome, HoverRequest,
     InspectJson, InstanceManifest, KeyOutcome, KeyRequest, NodeSnapshot, PerfCaptureFrameResponse,
     PerfDiffAction, PerfDiffRequest, PerfDiffResponse, PerfMemoryResponse, PerfRecordStartResponse,
-    PerfRecordStopResponse, PerfSnapshotResponse, PerformanceSubViewTarget, ResizeOutcome,
-    ResizeRequest, TreeSnapshot, WindowSummary, decode_base64, list_active_manifests,
-    remove_manifest, resolve_instances_dir, select_manifest_with_path,
+    PerfRecordStopResponse, PerfSnapshotResponse, PerfVramResourcesResponse,
+    PerformanceSubViewTarget, ResizeOutcome, ResizeRequest, TreeSnapshot, WindowSummary,
+    decode_base64, list_active_manifests, remove_manifest, resolve_instances_dir,
+    select_manifest_with_path,
 };
 use crate::gesture::{
     DragDiagnosticsSnapshot, DragModifiersSnapshot, GesturePointerButton, SemanticAnchor,
@@ -1643,6 +1644,46 @@ fn build_perf_memory_path(window: Option<&str>, buckets: Option<usize>) -> Strin
     }
 }
 
+fn build_perf_vram_path(
+    window: Option<&str>,
+    category: Option<&str>,
+    resource_id: Option<u64>,
+    include_sub_items: bool,
+    offset: usize,
+    limit: Option<usize>,
+) -> String {
+    let mut params = Vec::new();
+    if let Some(w) = window {
+        let trimmed = w.trim();
+        if !trimmed.is_empty() {
+            params.push(format!("window={trimmed}"));
+        }
+    }
+    if let Some(cat) = category {
+        let trimmed = cat.trim();
+        if !trimmed.is_empty() {
+            params.push(format!("category={trimmed}"));
+        }
+    }
+    if let Some(id) = resource_id {
+        params.push(format!("resourceId={id}"));
+    }
+    if include_sub_items {
+        params.push("includeSubItems=true".to_owned());
+    }
+    if offset > 0 {
+        params.push(format!("offset={offset}"));
+    }
+    if let Some(lim) = limit {
+        params.push(format!("limit={lim}"));
+    }
+    if params.is_empty() {
+        "/perf/vram/resources".to_owned()
+    } else {
+        format!("/perf/vram/resources?{}", params.join("&"))
+    }
+}
+
 fn execute_perf_subcommand(
     endpoint: &ResolvedEndpoint,
     opts: &CtlConnectionOptions,
@@ -1863,9 +1904,95 @@ fn execute_perf_subcommand(
                 }
             }
         }
+        "vram" => {
+            let mut category: Option<String> = None;
+            let mut resource_id: Option<u64> = None;
+            let mut include_sub_items = false;
+            let mut offset = 0usize;
+            let mut limit: Option<usize> = None;
+            let mut idx = 0;
+            while idx < flags.len() {
+                match flags[idx].as_str() {
+                    "--category" => {
+                        let raw = flags
+                            .get(idx + 1)
+                            .ok_or_else(|| "missing value after `--category`".to_owned())?;
+                        category = Some(raw.clone());
+                        idx += 2;
+                    }
+                    "--resource-id" => {
+                        let raw = flags
+                            .get(idx + 1)
+                            .ok_or_else(|| "missing value after `--resource-id`".to_owned())?;
+                        let parsed = if let Some(hex) =
+                            raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X"))
+                        {
+                            u64::from_str_radix(hex, 16)
+                        } else {
+                            raw.parse::<u64>()
+                        }
+                        .map_err(|_| format!("invalid `--resource-id` value `{raw}`"))?;
+                        resource_id = Some(parsed);
+                        idx += 2;
+                    }
+                    "--include-sub-items" => {
+                        include_sub_items = true;
+                        idx += 1;
+                    }
+                    "--offset" => {
+                        let raw = flags
+                            .get(idx + 1)
+                            .ok_or_else(|| "missing value after `--offset`".to_owned())?;
+                        offset = raw
+                            .parse::<usize>()
+                            .map_err(|_| format!("invalid `--offset` value `{raw}`"))?;
+                        idx += 2;
+                    }
+                    "--limit" => {
+                        let raw = flags
+                            .get(idx + 1)
+                            .ok_or_else(|| "missing value after `--limit`".to_owned())?;
+                        limit = Some(
+                            raw.parse::<usize>()
+                                .map_err(|_| format!("invalid `--limit` value `{raw}`"))?,
+                        );
+                        idx += 2;
+                    }
+                    other => {
+                        return Err(CtlCallError::from(format!(
+                            "unknown perf vram flag `{other}` (usage: ctl perf vram [--category <name>] [--resource-id <id>] [--include-sub-items] [--offset <N>] [--limit <N>])"
+                        )));
+                    }
+                }
+            }
+            let path = build_perf_vram_path(
+                opts.window.as_deref(),
+                category.as_deref(),
+                resource_id,
+                include_sub_items,
+                offset,
+                limit,
+            );
+            let val = http_call(endpoint, "GET", &path, None)?;
+            if opts.json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_default());
+            } else {
+                let resp: PerfVramResourcesResponse = serde_json::from_value(val)
+                    .map_err(|e| format!("invalid perf vram response: {e}"))?;
+                println!(
+                    "tracked_total_bytes={} pipeline_internal_bytes={} total_resources={} returned={} offset={} limit={}",
+                    resp.tracked_total_bytes,
+                    resp.pipeline_internal_bytes,
+                    resp.total_resources,
+                    resp.resources.len(),
+                    resp.offset,
+                    resp.limit,
+                );
+            }
+        }
         _ => {
             return Err(CtlCallError::from(
-                "usage: ctl perf <snapshot|memory|record-start|record-stop|capture-frame|diff> [flags...]"
+                "usage: ctl perf <snapshot|memory|vram|record-start|record-stop|capture-frame|diff> [flags...]"
                     .to_owned(),
             ));
         }
@@ -1957,7 +2084,7 @@ fn execute_devtools_subcommand(
     let sub = tail.first().map(String::as_str).unwrap_or("");
     if sub != "navigate" {
         return Err(CtlCallError::from(
-            "usage: ctl devtools navigate [--open|--close] [--panel <elements|console|performance>] [--perf-view <timeline|memory-vram|frame-capture>] [--highlight-node <id>] [--highlight-primitive <idx>]"
+            "usage: ctl devtools navigate [--open|--close] [--panel <elements|console|performance|vram>] [--perf-view <timeline|memory-vram|frame-capture>] [--highlight-node <id>] [--highlight-primitive <idx>]" 
                 .to_owned(),
         ));
     }
@@ -2153,9 +2280,10 @@ pub fn parse_devtools_navigate_args(args: &[String]) -> Result<DevToolsNavigateR
                     "elements" => DevToolsPanelTarget::Elements,
                     "console" => DevToolsPanelTarget::Console,
                     "performance" | "perf" => DevToolsPanelTarget::Performance,
+                    "vram" => DevToolsPanelTarget::Vram,
                     _ => {
                         return Err(format!(
-                            "invalid `--panel` value `{raw}` (expected `elements`, `console`, or `performance`)"
+                            "invalid `--panel` value `{raw}` (expected `elements`, `console`, `performance`, or `vram`)"
                         ));
                     }
                 });
@@ -2655,8 +2783,8 @@ fn print_usage() {
          \x20 drag status\n\
          \x20 cmd list | cmd run <command-id>\n\
          \x20 ext <app.method> [json-params]\n\
-         \x20 perf <snapshot|memory|record-start|record-stop|capture-frame|diff> [flags...]\n\
-         \x20 devtools navigate [--open|--close] [--panel <elements|performance>] [--perf-view <timeline|memory-vram|frame-capture>] [--highlight-node <id>] [--highlight-primitive <idx>]\n\
+         \x20 perf <snapshot|memory|vram|record-start|record-stop|capture-frame|diff> [flags...]\n\
+         \x20 devtools navigate [--open|--close] [--panel <elements|performance|vram>] [--perf-view <timeline|memory-vram|frame-capture>] [--highlight-node <id>] [--highlight-primitive <idx>]\n\
          \x20 screenshot [--desktop] [<out.png>] | repro | mcp"
     );
 }

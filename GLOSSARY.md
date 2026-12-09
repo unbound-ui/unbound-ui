@@ -1056,3 +1056,21 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 **矩形九宫格锚点（`RectAnchor`）**：
 定义于 `unbound-math` 的通用九宫格容器停靠点枚举（`TopLeft` / `TopCenter` / `TopRight` / `CenterLeft` / `Center` / `CenterRight` / `BottomLeft` / `BottomCenter` / `BottomRight`），提供归一化坐标与容器内安全边距定位能力，供 `ScaleOsd` 及所有浮层、通知、HUD 统一复用；与画布变换操纵手柄（`unbound-canvas::select::Handle`）保持语义分离。
 *避免使用*：ScaleOsdAnchor、CornerAnchor、把画布 Handle 混用作浮层停靠点
+
+## 显存资源盘点与零拷贝预览（ADR-0083）
+
+**显存资源只读盘点（VRAM Resource Inventory）**：
+在不修改运行时纹理 `ImageUsageFlags`、不阻断主渲染帧的前提下，将 GPU 端 12 类显存资源（含 Bindless 图集页、外部纹理、瓦片页、BC7 压缩页与独立槽、视频表面、3D 视口附件、后景模糊、交换链、TLSF 持久化池、瞬态环形缓冲及 Staging 临时缓冲）统一盘点为精确 `requirements.size` 字节归因视图的只读诊断能力，且 L1 分类求和与 `GpuMemoryLedger` 12 核心字段严格一致。
+*避免使用*：用逻辑宽高×4 粗略估算显存、绕过 `requirements.size` 猜字节
+
+**L1/L2 分级显存快照（Two-Tier L1/L2 VRAM Snapshot）**：
+将显存盘点拆分为常态轻量的 L1 全局摘要（12 类分类账 + 5 路 Staging 细分 + 逐页/逐资源头信息 `VramResourceSummary`，零子项数组）与按需针对指定 `resource_id` 采集的 L2 子项明细（`Vec<VramSubItem>`，含 `label`、`pixel_rect`、`uv_rect`、`bytes` 与 `meta`），防止每帧全量导出数万字形或瓦片子项造成卡顿。
+*避免使用*：每帧全量展开全部图集子项、无分页/按需隔离的单层大快照
+
+**双层调试命名（Dual-Layer `debug_label`）**：
+在保持 `ManagedExternalTextureDesc` 与 `ViewportRenderPassDesc` 的 `Copy` 约束零破坏的前提下，分别通过 `unbound-app` 句柄侧 `Option<Arc<str>>` 元数据旁路表（`AssetHub` / `TileAtlasPool`）与 `CustomViewportPass::debug_label()` / `CompressedTexturePayload::with_debug_label()` 载荷链为显存资源注入人类可读调试标签的双层命名机制。
+*避免使用*：在 `Copy` 描述符结构体里直接塞 `String` 破坏 ABI/Copy 约束
+
+**零拷贝预览与非阻塞离屏读回（Zero-Copy Preview & Non-Blocking Offscreen Readback）**：
+DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切做零拷贝 GPU 采样；仅当用户主动触发导出或像素吸管时，通过离屏采样 Blit（支持 `IMAGE_FLAG_LINEAR_SOURCE` 跳过 sRGB 转线性、通道掩码与预旋转还原）写入临时 `RGBA8_UNORM` 目标并经 `cmd_copy_image_to_buffer` 与独立围栏非阻塞 `poll_texture_readback` 回收，全程零改动运行时纹理的 `TRANSFER_SRC` 用途标志。
+*避免使用*：为运行时全部纹理强加 `TRANSFER_SRC`、在渲染线程同步 `vkDeviceWaitIdle` 阻塞读回

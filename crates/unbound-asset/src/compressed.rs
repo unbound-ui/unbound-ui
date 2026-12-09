@@ -192,6 +192,7 @@ pub struct CompressedTexturePayload {
     logical_width: u32,
     logical_height: u32,
     pre_rotated_cw90: bool,
+    debug_label: Option<String>,
     bytes: Vec<u8>,
 }
 
@@ -240,6 +241,7 @@ impl CompressedTexturePayload {
             logical_width: width,
             logical_height: height,
             pre_rotated_cw90: false,
+            debug_label: None,
             bytes,
         })
     }
@@ -332,6 +334,22 @@ impl CompressedTexturePayload {
     #[must_use]
     pub const fn height(&self) -> u32 {
         self.height
+    }
+
+    /// 为当前压缩纹理载荷附加可读调试标签（供 VRAM 盘点视图展示）。
+    #[must_use]
+    pub fn with_debug_label(mut self, label: impl Into<String>) -> Self {
+        let label = label.into();
+        if !label.is_empty() {
+            self.debug_label = Some(label);
+        }
+        self
+    }
+
+    /// 返回可选调试标签。
+    #[must_use]
+    pub fn debug_label(&self) -> Option<&str> {
+        self.debug_label.as_deref()
     }
 
     /// 返回底层压缩块字节切片。

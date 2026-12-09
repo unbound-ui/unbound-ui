@@ -243,6 +243,18 @@ impl Atlas {
         self.slots.len()
     }
 
+    /// 枚举指定图集层中所有已装箱字形的只读槽位与键信息（按 `(y, x)` 升序）。
+    #[must_use]
+    pub fn layer_slots(&self, layer: u32) -> Vec<(GlyphKey, GlyphSlot)> {
+        let mut entries: Vec<(GlyphKey, GlyphSlot)> = self
+            .slots
+            .iter()
+            .filter_map(|(&key, &slot)| (slot.layer == layer).then_some((key, slot)))
+            .collect();
+        entries.sort_unstable_by_key(|(_, slot)| (slot.y, slot.x));
+        entries
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
@@ -705,6 +717,26 @@ impl GlyphAtlas {
     #[must_use]
     pub fn has_rgba(&self) -> bool {
         self.rgba.is_some()
+    }
+
+    /// 导出 R8 图集指定层的只读装箱子项矩形与字形键列表。
+    #[must_use]
+    pub fn packing_snapshot_r8(&self, layer: u32) -> Vec<(GlyphKey, GlyphSlot)> {
+        let Some(local_layer) = layer.checked_sub(self.base_layer) else {
+            return Vec::new();
+        };
+        self.r8.layer_slots(local_layer)
+    }
+
+    /// 导出 RGBA8 图集指定层的只读装箱子项矩形与字形键列表。
+    #[must_use]
+    pub fn packing_snapshot_rgba(&self, layer: u32) -> Vec<(GlyphKey, GlyphSlot)> {
+        let Some(local_layer) = layer.checked_sub(self.base_layer) else {
+            return Vec::new();
+        };
+        self.rgba
+            .as_deref()
+            .map_or_else(Vec::new, |rgba| rgba.layer_slots(local_layer))
     }
 
     /// 按需初始化并返回 RGBA 图集的可变引用。
@@ -1195,5 +1227,41 @@ mod tests {
         }
         let occ = a.occupancy();
         assert!(occ > 0.05 && occ < 0.9, "occupancy {occ}");
+    }
+
+    #[test]
+    fn packing_snapshot_exposes_r8_and_rgba_slots() {
+        let mut evicted = Vec::new();
+        let mut atlas = GlyphAtlas::new(small());
+        atlas.set_base_layer(8);
+        atlas.begin_frame(1);
+        let k_r8 = GlyphKey::new(11, 16.0, 0, false, 2);
+        let k_rgba = GlyphKey::new(22, 20.0, 1, true, 3);
+        let s_r8 = atlas.allocate_coverage(k_r8, 12, 14, &mut evicted).unwrap();
+        let s_rgba = atlas.allocate_color(k_rgba, 16, 16, &mut evicted).unwrap();
+
+        let r8_items = atlas.packing_snapshot_r8(8 + s_r8.layer);
+        assert_eq!(r8_items.len(), 1);
+        assert_eq!(r8_items[0].0, k_r8);
+        assert_eq!(
+            (
+                r8_items[0].1.x,
+                r8_items[0].1.y,
+                r8_items[0].1.w,
+                r8_items[0].1.h
+            ),
+            (s_r8.x, s_r8.y, 12, 14)
+        );
+
+        let rgba_items = atlas.packing_snapshot_rgba(8 + s_rgba.layer);
+        assert_eq!(rgba_items.len(), 1);
+        assert_eq!(rgba_items[0].0, k_rgba);
+        assert_eq!((rgba_items[0].1.x, rgba_items[0].1.y), (s_rgba.x, s_rgba.y));
+        assert!(atlas.packing_snapshot_r8(99).is_empty());
+        // 小于 base_layer 的全局层索引绝不能 saturating_sub 成 local_layer == 0 而越界混叠。
+        assert!(atlas.packing_snapshot_r8(0).is_empty());
+        assert!(atlas.packing_snapshot_r8(7).is_empty());
+        assert!(atlas.packing_snapshot_rgba(0).is_empty());
+        assert!(atlas.packing_snapshot_rgba(7).is_empty());
     }
 }

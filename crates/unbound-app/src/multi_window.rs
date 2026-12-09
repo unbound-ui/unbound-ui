@@ -1399,42 +1399,28 @@ impl<A: Application> MultiWindowCoordinator<A> {
             return;
         };
         let mut step_repro = Vec::new();
-        #[cfg(feature = "offscreen")]
-        {
-            let fallback_size = ctx.committed_request;
-            let clear_alpha = ctx.appearance.applied_clear_alpha();
-            let renderer_slot = &mut ctx.renderer;
-            let scene_gen = &mut ctx.scene_generation;
-            let mut capture = |rt: &mut AppRuntime<A>| -> Result<(u32, u32, Vec<u8>), String> {
-                let Some(renderer) = renderer_slot.as_mut() else {
-                    return Err("offscreen screenshot renderer is not initialized".to_owned());
-                };
-                crate::window_runner::capture_runtime_offscreen_rgba(
-                    rt,
-                    renderer,
-                    scene_gen,
-                    fallback_size,
-                    clear_alpha,
-                )
-            };
-            handle.drain_with_screenshot(
-                &mut ctx.runtime,
-                id.0,
-                self.control_extension.as_mut(),
-                Some(&mut capture),
-                Some(&mut step_repro),
-            );
-        }
-        #[cfg(not(feature = "offscreen"))]
-        {
-            handle.drain(
-                &mut ctx.runtime,
-                id.0,
-                self.control_extension.as_mut(),
-                None,
-                Some(&mut step_repro),
-            );
-        }
+        let swapchain_meta = ctx
+            .swapchain
+            .as_ref()
+            .map(Swapchain::vram_meta)
+            .unwrap_or_default();
+        let mut hooks = crate::window_runner::RendererControlHooks {
+            renderer: &mut ctx.renderer,
+            swapchain_meta,
+            #[cfg(feature = "offscreen")]
+            scene_generation: &mut ctx.scene_generation,
+            #[cfg(feature = "offscreen")]
+            fallback_size: ctx.committed_request,
+            #[cfg(feature = "offscreen")]
+            clear_alpha: ctx.appearance.applied_clear_alpha(),
+        };
+        handle.drain_with_hooks(
+            &mut ctx.runtime,
+            id.0,
+            self.control_extension.as_mut(),
+            Some(&mut hooks),
+            Some(&mut step_repro),
+        );
         if let Some(ref gw) = self.control_gateway {
             gw.record_repro_steps(step_repro);
         }
@@ -3368,11 +3354,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 continue;
             }
             if let Some(mut surf) = self.devtools_windows.remove(&old_host) {
+                surf.wait_all_in_flight_and_unbind_preview();
                 if let Some(old_ctx) = self.registry.get_mut(old_host) {
                     old_ctx.runtime.inspector_mut().close();
                 }
                 // 若新目标原本已绑定独立 DevTools 窗口，先销毁旧窗口避免重复。
-                if let Some(existing) = self.devtools_windows.remove(&new_host) {
+                if let Some(mut existing) = self.devtools_windows.remove(&new_host) {
+                    existing.wait_all_in_flight_and_unbind_preview();
                     let existing_dt_id = existing.window_id();
                     self.devtools_window_to_target.remove(&existing_dt_id);
                     existing.destroy();
@@ -3406,7 +3394,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
             })
             .collect();
         for host_id in stale_hosts {
-            if let Some(surf) = self.devtools_windows.remove(&host_id) {
+            if let Some(mut surf) = self.devtools_windows.remove(&host_id) {
+                surf.wait_all_in_flight_and_unbind_preview();
                 let dt_wid = surf.window_id();
                 self.devtools_window_to_target.remove(&dt_wid);
                 surf.destroy();
@@ -3428,7 +3417,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
         {
             let _ = self.finish_cross_window_drag(true);
         }
-        if let Some(devtools_surf) = self.devtools_windows.remove(&id) {
+        if let Some(mut devtools_surf) = self.devtools_windows.remove(&id) {
+            devtools_surf.wait_all_in_flight_and_unbind_preview();
             let dt_wid = devtools_surf.window_id();
             self.devtools_window_to_target.remove(&dt_wid);
             devtools_surf.destroy();
@@ -3484,6 +3474,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
         } else if !self.registry.is_empty() {
             let remaining_ids: Vec<WindowId> = self.registry.iter().map(|slot| slot.id).collect();
             for rem_id in remaining_ids {
+                if let Some(mut devtools_surf) = self.devtools_windows.remove(&rem_id) {
+                    devtools_surf.wait_all_in_flight_and_unbind_preview();
+                    let dt_wid = devtools_surf.window_id();
+                    self.devtools_window_to_target.remove(&dt_wid);
+                    devtools_surf.destroy();
+                    self.pending_window_close_requests.push(dt_wid);
+                }
+                self.pending_devtools_creations
+                    .retain(|&host_id| host_id != rem_id);
                 let _ = self.floating_host.unregister(rem_id);
                 self.pending_floating_live_syncs.remove(&rem_id);
                 if self.focused_window_id == Some(rem_id) {
@@ -5205,7 +5204,8 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             return;
         }
         if let Some(host_id) = self.devtools_window_to_target.remove(&id) {
-            if let Some(surf) = self.devtools_windows.remove(&host_id) {
+            if let Some(mut surf) = self.devtools_windows.remove(&host_id) {
+                surf.wait_all_in_flight_and_unbind_preview();
                 surf.destroy();
             }
             if let Some(host_ctx) = self.registry.get_mut(host_id) {
@@ -5912,7 +5912,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 if surf.dirty {
                     let vp = surf.viewport();
                     let scale = surf.scale();
-                    let frame = {
+                    let mut frame = {
                         let (text_engine, glyph_cache, icon_atlas) = surf.render_caches_mut();
                         host_ctx.runtime.render_undocked_devtools_frame_with_icons(
                             vp,
@@ -5922,6 +5922,21 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             icon_atlas,
                         )
                     };
+                    let target = host_ctx.renderer.as_ref().and_then(|r| {
+                        host_ctx
+                            .runtime
+                            .resolve_undocked_vram_preview(r, frame.vram_preview_binding)
+                    });
+                    let bound_slot = surf.sync_vram_preview_binding(target);
+                    if let Some(prim_idx) = frame.vram_preview_primitive_index {
+                        if let Some(slot) = bound_slot {
+                            if let Some(prim) = frame.primitives.get_mut(prim_idx) {
+                                prim.border_token_or_tex = slot;
+                            }
+                        } else if let Some(prim) = frame.primitives.get_mut(prim_idx) {
+                            prim.size = [0.0; 2];
+                        }
+                    }
                     if let Err(err) = surf.render(&frame, &theme_lut) {
                         eprintln!("[unbound-app] {err}");
                     }
@@ -6177,6 +6192,22 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 .video_surface_metrics()
                 .active_surfaces
                 > 0;
+        let has_gpu_resource_ops = !report.external_texture_ops.is_empty()
+            || !report.video_surface_ops.is_empty()
+            || !report.bc7_ops.is_empty()
+            || !report.tile_atlas_ops.is_empty()
+            || !report.viewports_3d.is_empty()
+            || ctx
+                .renderer
+                .as_ref()
+                .is_some_and(unbound_gpu::Renderer::has_retired_vram_resources);
+        if has_gpu_resource_ops
+            && let Some(surf) = self.devtools_windows.get_mut(&id)
+            && surf.bound_preview_target().is_some()
+        {
+            surf.wait_all_in_flight_and_unbind_preview();
+            surf.mark_dirty();
+        }
         if ctx.process_external_texture_ops(report.external_texture_ops, window) {
             ctx.frame_dropped = true;
             device_lost = true;
@@ -6351,6 +6382,19 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             None
                         };
 
+                        if renderer.has_retired_vram_resources() {
+                            if ctx.runtime.has_active_vram_readback() {
+                                ctx.runtime
+                                    .flush_active_vram_readback_before_reclaim(renderer);
+                            }
+                            if let Some(surf) = self.devtools_windows.get_mut(&id)
+                                && surf.bound_preview_target().is_some()
+                            {
+                                surf.wait_all_in_flight_and_unbind_preview();
+                                surf.mark_dirty();
+                            }
+                        }
+                        ctx.runtime.prepare_docked_vram_preview(renderer);
                         let render_started = Instant::now();
                         let scene_data = ctx.runtime.scene();
                         let render_result = if let Some((
@@ -6434,6 +6478,18 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 render_ms,
                                 incremental_upload,
                             );
+                            if ctx
+                                .runtime
+                                .sync_vram_inspector(renderer, swapchain.vram_meta())
+                            {
+                                window.request_redraw();
+                                if let Some(surf) = self.devtools_windows.get_mut(&id) {
+                                    surf.mark_dirty();
+                                }
+                            }
+                            if ctx.runtime.has_active_vram_export() {
+                                window.request_redraw();
+                            }
                             true
                         };
                         if render_ok && !device_lost {

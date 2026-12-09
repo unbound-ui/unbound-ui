@@ -162,8 +162,21 @@ struct ViewportAttachments {
     depth_image: vk::Image,
     depth_memory: vk::DeviceMemory,
     depth_view: vk::ImageView,
-    /// 本视口全部附件（Resolve + 可选 4x MSAA + 深度）的实际显存总字节数。
-    allocation_bytes: u64,
+    /// 解析颜色目标实际显存字节数。
+    resolve_bytes: u64,
+    /// 可选 4x MSAA 颜色附件实际显存字节数。
+    msaa_bytes: u64,
+    /// 深度附件实际显存字节数。
+    depth_bytes: u64,
+}
+
+impl ViewportAttachments {
+    #[inline]
+    const fn allocation_bytes(&self) -> u64 {
+        self.resolve_bytes
+            .saturating_add(self.msaa_bytes)
+            .saturating_add(self.depth_bytes)
+    }
 }
 
 impl ViewportAttachments {
@@ -248,9 +261,9 @@ impl ViewportAttachments {
                 depth_image,
                 depth_memory,
                 depth_view,
-                allocation_bytes: resolve_bytes
-                    .saturating_add(msaa_bytes)
-                    .saturating_add(depth_bytes),
+                resolve_bytes,
+                msaa_bytes,
+                depth_bytes,
             })
         }
     }
@@ -640,26 +653,88 @@ impl Viewport3DManager {
     }
 
     /// 当前处于延迟销毁队列中等待在飞帧退役的 3D 视口附件数量。
+    /// 根据外部 Bindless 槽位查找对应 3D 视口的解析颜色图像视图句柄。
     #[must_use]
+    pub(crate) fn slot_view(&self, slot: u32) -> Option<vk::ImageView> {
+        self.passes
+            .values()
+            .find(|entry| entry.slot == slot)
+            .and_then(|entry| entry.attachments.as_ref().map(|att| att.resolve_view))
+    }
+
     pub(crate) fn pending_destroys(&self) -> usize {
         self.deferred_destroys.len()
+    }
+
+    /// 枚举当前所有已注册 3D 视口只读显存元信息与延迟销毁字节数。
+    #[must_use]
+    pub(crate) fn viewport_infos(&self) -> (Vec<Viewport3DInfo>, u64) {
+        let mut infos: Vec<Viewport3DInfo> = self
+            .passes
+            .iter()
+            .map(|(&id, entry)| {
+                let (width, height, resolve_bytes, msaa_bytes, depth_bytes) =
+                    entry.attachments.as_ref().map_or((0, 0, 0, 0, 0), |att| {
+                        (
+                            att.width,
+                            att.height,
+                            att.resolve_bytes,
+                            att.msaa_bytes,
+                            att.depth_bytes,
+                        )
+                    });
+                let pending_bytes = entry
+                    .pending_attachments
+                    .as_ref()
+                    .map_or(0, ViewportAttachments::allocation_bytes);
+                let total_bytes = resolve_bytes
+                    .saturating_add(msaa_bytes)
+                    .saturating_add(depth_bytes)
+                    .saturating_add(pending_bytes);
+                Viewport3DInfo {
+                    id,
+                    bindless_slot: entry.slot,
+                    debug_label: match &entry.kind {
+                        ViewportPassKind::Custom(pass) => pass.debug_label().map(str::to_owned),
+                        ViewportPassKind::BuiltInMesh(_) => Some("BuiltInMesh".to_string()),
+                    },
+                    width,
+                    height,
+                    sample_count: entry.desc.sample_count,
+                    depth_mode: entry.desc.depth_mode,
+                    resolve_bytes,
+                    msaa_bytes,
+                    depth_bytes,
+                    total_bytes,
+                }
+            })
+            .collect();
+        infos.sort_unstable_by_key(|info| info.id);
+        let deferred = self
+            .deferred_destroys
+            .iter()
+            .fold(0u64, |acc, att| acc.saturating_add(att.allocation_bytes()));
+        (infos, deferred)
     }
 
     /// 当前活跃、挂起与延迟销毁队列中所有 3D 视口附件占用的显存总字节数。
     #[must_use]
     pub(crate) fn vram_bytes(&self) -> u64 {
         let active = self.passes.values().fold(0u64, |acc, entry| {
-            let cur = entry.attachments.as_ref().map_or(0, |a| a.allocation_bytes);
+            let cur = entry
+                .attachments
+                .as_ref()
+                .map_or(0, ViewportAttachments::allocation_bytes);
             let pending = entry
                 .pending_attachments
                 .as_ref()
-                .map_or(0, |a| a.allocation_bytes);
+                .map_or(0, ViewportAttachments::allocation_bytes);
             acc.saturating_add(cur).saturating_add(pending)
         });
         let deferred = self
             .deferred_destroys
             .iter()
-            .fold(0u64, |acc, att| acc.saturating_add(att.allocation_bytes));
+            .fold(0u64, |acc, att| acc.saturating_add(att.allocation_bytes()));
         active
             .saturating_add(deferred)
             .saturating_add(self.mesh_vram_bytes())
@@ -1062,6 +1137,22 @@ impl Viewport3DManager {
             unsafe { mesh_renderer.destroy(gpu) };
         }
     }
+}
+
+/// 单个 3D 视口的只读显存元信息。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Viewport3DInfo {
+    pub id: ViewportId,
+    pub bindless_slot: u32,
+    pub debug_label: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub sample_count: ViewportMsaa,
+    pub depth_mode: ViewportDepthMode,
+    pub resolve_bytes: u64,
+    pub msaa_bytes: u64,
+    pub depth_bytes: u64,
+    pub total_bytes: u64,
 }
 
 #[cfg(test)]

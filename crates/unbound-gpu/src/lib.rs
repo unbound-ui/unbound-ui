@@ -51,7 +51,10 @@ pub mod timing;
 pub mod tlsf;
 pub mod video;
 pub(crate) mod viewport_3d;
+pub mod vram_inventory;
 
+pub use ash::vk;
+pub use atlas::AtlasPageInfo;
 pub use atlas::{AtlasKind, AtlasSet, AtlasTexture, AtlasUpload};
 pub use bc7_atlas::{
     BC7_BLOCK_BYTES, BC7_BLOCK_DIM, BC7_MODE6_TRANSPARENT_BLACK, BC7_PAGE_SIZE,
@@ -68,10 +71,11 @@ pub use data::{
     BlendMode, CLIP_NONE, DrawIndirectCommand, FramePushConstants, GRADIENT_FLAG_DIRECT_RGBA,
     GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuScatterPatch, GpuTransform,
     IMAGE_ADDRESS_MODE_MASK, IMAGE_ADDRESS_MODE_SHIFT, IMAGE_FILTER_MASK, IMAGE_FILTER_SHIFT,
-    IMAGE_FLAG_DISABLE_ALPHA, IMAGE_FLAG_HALO_UV, IMAGE_FLAG_ROTATE_CCW90, ImageChannelMask,
-    PRIMITIVE_STRIDE, PassLayer, PrimFlags, PrimType, PushConstants, SortedEntry, SubElement,
-    TRANSFORM_ANIMATED_BIT, TRIANGLE_EDGE_AA_0, TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2,
-    TRIANGLE_EDGE_AA_ALL, TransformFlags, pack_rgba8, unpack_rgba8,
+    IMAGE_FLAG_DISABLE_ALPHA, IMAGE_FLAG_HALO_UV, IMAGE_FLAG_LINEAR_SOURCE,
+    IMAGE_FLAG_ROTATE_CCW90, ImageChannelMask, PRIMITIVE_STRIDE, PassLayer, PrimFlags, PrimType,
+    PushConstants, SortedEntry, SubElement, TRANSFORM_ANIMATED_BIT, TRIANGLE_EDGE_AA_0,
+    TRIANGLE_EDGE_AA_1, TRIANGLE_EDGE_AA_2, TRIANGLE_EDGE_AA_ALL, TransformFlags, pack_rgba8,
+    unpack_rgba8,
 };
 pub use debug::{
     RecoveryError, RecoveryPolicy, RenderDoc, VALIDATION, ValidationCounter, is_device_lost,
@@ -90,7 +94,7 @@ pub use device::{
 };
 pub use frame::{
     Camera, FrameStats, GpuMemoryLedger, GpuMemoryWatermark, ManagedExternalTextureDesc, Renderer,
-    SceneUpload,
+    SceneUpload, TextureReadbackJob,
 };
 pub use mesh_viewport::{
     MeshShadingMode, MeshVertex3D, MeshViewportParams, build_wireframe_edge_indices,
@@ -107,10 +111,17 @@ pub use staging_policy::{
 };
 pub use surface::{Surface, Swapchain};
 pub use swapchain::{PresentConfig, PresentMode, ResizeBehaviour, is_supported};
+pub use tile_atlas::TileAtlasPageInfo;
 pub use timing::{FrameTiming, TimestampRing, TimestampScope, TimestampSlotTracker};
 pub use tlsf::{
     AllocError, MIN_BLOCK, Tlsf, TlsfBlockSegment, TlsfBlockState, TlsfBucketCell, TlsfStats,
     TlsfTopologySnapshot,
+};
+pub use vram_inventory::{
+    GpuVramInventorySnapshot, ReadbackTextureSource, SwapchainVramMeta, TextureReadbackRequest,
+    TextureReadbackResult, TransientRingInventoryInfo, VramBudgetSummary, VramCategory,
+    VramResourceKind, VramResourceSummary, VramStagingBreakdown, VramSubItem, VramSubItemRect,
+    VramUnsampleableReason, encode_vram_resource_id,
 };
 
 pub use inspector::{

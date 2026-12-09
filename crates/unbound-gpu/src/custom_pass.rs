@@ -712,6 +712,11 @@ pub trait CustomViewportPass: Send + Sync + core::fmt::Debug {
     /// 返回视口唯一标识。
     fn viewport_id(&self) -> ViewportId;
 
+    /// 返回宿主注入的可选调试标签（用于 DevTools VRAM 盘点命名）。
+    fn debug_label(&self) -> Option<&str> {
+        None
+    }
+
     /// 返回初始或默认渲染 Pass 描述符。
     fn render_pass_desc(&self) -> ViewportRenderPassDesc {
         ViewportRenderPassDesc::new(self.viewport_id())
