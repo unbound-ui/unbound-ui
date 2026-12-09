@@ -3348,13 +3348,243 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
     }
 }
 
+/// 门面应用无头模式自动分流实现（ADR-0082）。
+fn run_app_headless<A: UnboundApp>(
+    config: AppConfig,
+    mut app: A,
+    launch: unbound_app::LaunchOptions,
+) -> Result<(), String> {
+    if launch.offscreen && !launch.is_service() {
+        return Err(
+            "unbound-ui Facade run_app does not support --offscreen Vulkan rendering yet; use unbound_app::run_multi_window_with_config or omit --offscreen"
+                .to_owned(),
+        );
+    }
+
+    let resolved_theme = resolve_theme_preference(
+        config.theme_preference,
+        system_prefers_dark_mode(),
+        config.initial_theme,
+    );
+    let mut title_bar = config.title_bar;
+    if !config.custom_title_bar {
+        title_bar.enabled = false;
+    }
+    let title_bar_height = title_bar.resolved_height();
+    let (width, height) = launch.resolve_viewport(config.width, config.height);
+
+    #[cfg(feature = "control-plane")]
+    let ctl_cfg = {
+        let runtime_dir = std::env::var("UNBOUND_RUNTIME_DIR")
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from);
+        ControlPlaneConfig {
+            policy: config.control_plane_policy,
+            transport: config.control_plane_transport,
+            no_auth: false,
+            app_name: derive_control_plane_app_name(
+                config.control_plane_app_name.as_deref(),
+                &config.title,
+            ),
+            runtime_dir,
+            headless: true,
+            offscreen: false,
+            allow_test_injectors: true,
+        }
+        .apply_launch_options(launch)
+    };
+
+    if launch.is_service() {
+        #[cfg(feature = "control-plane")]
+        {
+            let commands = collect_app_control_commands(&app);
+            return unbound_app::control_plane::run_headless_service_host(
+                ctl_cfg, commands, None, None,
+            )
+            .map_err(|err| format!("headless service host failed: {err}"));
+        }
+        #[cfg(not(feature = "control-plane"))]
+        {
+            return Err("headless service host requires the `control-plane` feature".to_owned());
+        }
+    }
+
+    let wake = WakeHandle::new();
+    let startup_handle = StartupHandle::new(wake.clone());
+    app.attach_wakeup(wake.clone());
+    app.attach_startup(startup_handle);
+
+    let mut scale_osd = ManagedScaleOsd::new();
+    scale_osd.set_config(config.scale_osd);
+    let mut ctx = AppContext {
+        viewport: Rect::new(0.0, 0.0, width as f32, height as f32),
+        physical_size: (width, height),
+        cursor: Vec2::ZERO,
+        scale: 1.0,
+        ui_scale: 1.0,
+        theme: resolved_theme,
+        system_accent: None,
+        transparency_enabled: true,
+        reduced_motion: true,
+        title_bar_height,
+        console_drawer_height: 0.0,
+        backdrop_active: false,
+        window_focused: true,
+        dirty: true,
+        theme_dirty: false,
+        animation_requested: false,
+        scale_osd,
+        pending_ops: Vec::new(),
+        wake,
+    };
+    let mut text = TextSystem::new();
+    let mut icon_atlas = IconAtlas::new();
+
+    if launch.is_smoke() {
+        for frame_idx in 1..=2u64 {
+            app.poll_updates(&mut ctx);
+            icon_atlas.begin_frame(frame_idx);
+            let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, ctx.scale);
+            app.draw(&ctx, &mut canvas);
+        }
+        return Ok(());
+    }
+
+    #[cfg(feature = "control-plane")]
+    {
+        struct HeadlessFacadeHost<'a, A: UnboundApp> {
+            app: &'a mut A,
+            ctx: &'a mut AppContext,
+            gateway: &'a ControlPlaneGateway,
+            title: &'a str,
+        }
+
+        impl<A: UnboundApp> FacadeControlHost for HeadlessFacadeHost<'_, A> {
+            fn viewport_logical(&self) -> [f32; 2] {
+                [self.ctx.viewport.size.x, self.ctx.viewport.size.y]
+            }
+
+            fn viewport_physical(&self) -> [u32; 2] {
+                [
+                    (self.ctx.viewport.size.x * self.ctx.scale).round().max(1.0) as u32,
+                    (self.ctx.viewport.size.y * self.ctx.scale).round().max(1.0) as u32,
+                ]
+            }
+
+            fn scale_factor(&self) -> f32 {
+                self.ctx.scale
+            }
+
+            fn cursor_position(&self) -> [f32; 2] {
+                [self.ctx.cursor.x, self.ctx.cursor.y]
+            }
+
+            fn call_extension(
+                &mut self,
+                method: &str,
+                params: serde_json::Value,
+            ) -> Result<serde_json::Value, String> {
+                let result = dispatch_app_control_command(self.app, method, params)?;
+                if method != CONTROL_INSPECT_COMMAND {
+                    self.ctx.dirty = true;
+                }
+                Ok(result)
+            }
+
+            fn resize(&mut self, request: ResizeRequest) -> Result<ResizeOutcome, String> {
+                let next_w = request.width.max(1);
+                let next_h = request.height.max(1);
+                if let Some(scale) = request.scale_factor {
+                    self.ctx.scale = scale.max(0.25);
+                }
+                self.ctx.viewport = Rect::new(0.0, 0.0, next_w as f32, next_h as f32);
+                self.ctx.dirty = true;
+                let phys_w = (next_w as f32 * self.ctx.scale).round().max(1.0) as u32;
+                let phys_h = (next_h as f32 * self.ctx.scale).round().max(1.0) as u32;
+                self.gateway.update_window(WindowSummary {
+                    id: MAIN_WINDOW_ID,
+                    title: self.title.to_owned(),
+                    is_main: true,
+                    is_focused: self.ctx.window_focused,
+                    width: phys_w,
+                    height: phys_h,
+                });
+                Ok(ResizeOutcome {
+                    ok: true,
+                    logical_size: [next_w as f32, next_h as f32],
+                    physical_size: [phys_w, phys_h],
+                    scale_factor: self.ctx.scale,
+                    settled_frames: 0,
+                })
+            }
+
+            fn hover_raw(&mut self, x: f32, y: f32) {
+                self.ctx.cursor = Vec2::new(x, y);
+                self.app.on_pointer_move(self.ctx, x, y);
+            }
+        }
+
+        unbound_app::control_plane::install_graceful_shutdown_handler();
+        let gateway = ControlPlaneGateway::start(ctl_cfg)
+            .map_err(|err| format!("failed to start headless control plane gateway: {err}"))?;
+        gateway.register_custom_commands(collect_app_control_commands(&app));
+        let handle = gateway.register_window(WindowSummary {
+            id: MAIN_WINDOW_ID,
+            title: config.title.clone(),
+            is_main: true,
+            is_focused: true,
+            width,
+            height,
+        });
+
+        let mut frame_idx = 0u64;
+        while !unbound_app::control_plane::is_shutdown_requested(None) {
+            let mut step_repro = Vec::new();
+            {
+                let mut facade = HeadlessFacadeHost {
+                    app: &mut app,
+                    ctx: &mut ctx,
+                    gateway: &gateway,
+                    title: &config.title,
+                };
+                let _ = handle.drain_facade(MAIN_WINDOW_ID, &mut facade, Some(&mut step_repro));
+            }
+            gateway.record_repro_steps(step_repro);
+            app.poll_updates(&mut ctx);
+            if ctx.dirty {
+                ctx.dirty = false;
+                frame_idx = frame_idx.saturating_add(1);
+                icon_atlas.begin_frame(frame_idx);
+                let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, ctx.scale);
+                app.draw(&ctx, &mut canvas);
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+
+        drop(gateway);
+        Ok(())
+    }
+
+    #[cfg(not(feature = "control-plane"))]
+    {
+        Err("headless UI host requires the `control-plane` feature".to_owned())
+    }
+}
+
 /// 启动并运行桌面应用事件循环直至窗口关闭。
 ///
 /// # Errors
 /// 窗口创建失败或 Vulkan 渲染后端初始化失败时返回人类可读错误说明。
-pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
-    if let Some(capture_cfg) = config.console_capture {
+pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), String> {
+    if let Some(capture_cfg) = config.console_capture.take() {
         let _ = install_console_capture(capture_cfg);
+    }
+
+    let launch = unbound_app::launch_options();
+    if launch.is_headless() {
+        return run_app_headless(config, app, launch);
     }
     let resolved_icon = config.icon.unwrap_or_else(AppIcon::framework_default);
     let resolved_theme = resolve_theme_preference(
@@ -4023,6 +4253,7 @@ mod tests {
         );
     }
 
+    #[derive(Default)]
     struct TestControlApp {
         counter: i64,
         last_action: Option<String>,
@@ -4251,5 +4482,22 @@ mod tests {
             (ctx.ui_scale() - 3.5).abs() < 1e-4,
             "disabled ZoomIn at 350% must not change ui_scale"
         );
+    }
+
+    #[test]
+    fn run_app_headless_rejects_offscreen_for_ui_and_smoke_modes() {
+        for mode in [
+            unbound_app::LaunchMode::HeadlessUi,
+            unbound_app::LaunchMode::HeadlessSmoke,
+        ] {
+            let opts = unbound_app::LaunchOptions {
+                mode,
+                offscreen: true,
+                ..unbound_app::LaunchOptions::default()
+            };
+            let err = run_app_headless(AppConfig::default(), TestControlApp::default(), opts)
+                .expect_err("run_app_headless must reject --offscreen");
+            assert!(err.contains("--offscreen"), "unexpected error: {err}");
+        }
     }
 }

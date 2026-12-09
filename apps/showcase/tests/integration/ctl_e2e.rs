@@ -22,6 +22,19 @@ fn showcase_ctl_help_exits_without_window_or_gpu() {
 }
 
 #[test]
+fn showcase_headless_smoke_exits_zero() {
+    let output = Command::new(showcase_bin())
+        .args(["--headless-smoke"])
+        .output()
+        .expect("run showcase --headless-smoke");
+    assert!(
+        output.status.success(),
+        "showcase --headless-smoke failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn showcase_headless_ctl_and_stdio_mcp_end_to_end() {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

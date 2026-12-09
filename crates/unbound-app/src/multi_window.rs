@@ -1106,7 +1106,7 @@ pub struct MultiWindowCoordinator<A: Application> {
     primary_config: WindowConfig,
     factory: Box<dyn MultiWindowFactory<A>>,
     on_window_created: Option<WindowCreatedHook>,
-    on_before_render: Option<BeforeRenderHook<A>>,
+    pub(crate) on_before_render: Option<BeforeRenderHook<A>>,
     app_icon: crate::icon::AppIcon,
     primary_splash: crate::splash::SplashConfig,
     primary_startup_handle: Option<crate::splash::StartupHandle>,
@@ -6755,6 +6755,11 @@ where
     A: Application + 'static,
     F: MultiWindowFactory<A> + 'static,
 {
+    let launch = crate::launch::launch_options();
+    if launch.is_headless() {
+        return run_multi_window_headless(config, factory, launch);
+    }
+
     config.primary_config.decorations = false;
     let resolved_icon = config
         .app_icon
@@ -6779,6 +6784,84 @@ where
         coordinator.control_gateway_extension = config.gateway_extension;
     }
     PlatformWindow::new(&primary_config)?.run(coordinator)
+}
+
+/// 当运行器检测到无头启动模式时，自动分流至对应无头宿主（ADR-0082）。
+fn run_multi_window_headless<A, F>(
+    mut config: MultiWindowConfig<A>,
+    factory: F,
+    launch: crate::launch::LaunchOptions,
+) -> Result<(), PlatformError>
+where
+    A: Application + 'static,
+    F: MultiWindowFactory<A> + 'static,
+{
+    #[cfg(feature = "control-plane")]
+    {
+        let ctl_cfg = config.control_plane_config.apply_launch_options(launch);
+        match launch.mode {
+            crate::launch::LaunchMode::HeadlessService => {
+                crate::control_plane::run_headless_service_host(
+                    ctl_cfg,
+                    config.custom_commands,
+                    config.gateway_extension,
+                    None,
+                )
+                .map_err(|err| PlatformError::EventLoop(err.to_string()))
+            }
+            crate::launch::LaunchMode::HeadlessUi | crate::launch::LaunchMode::HeadlessSmoke => {
+                let (w, h) = launch
+                    .resolve_viewport(config.primary_config.width, config.primary_config.height);
+                config.primary_config.width = w;
+                config.primary_config.height = h;
+                let hooks = crate::control_plane::HeadlessMultiWindowHooks {
+                    on_before_render: config.on_before_render,
+                    control_extension: config.control_extension,
+                    custom_commands: config.custom_commands,
+                    gateway_extension: config.gateway_extension,
+                    on_harness_ready: None,
+                    smoke_frames: launch.is_smoke().then_some(2),
+                };
+                crate::control_plane::run_headless_multi_window_host_with_hooks(
+                    config.primary_config,
+                    factory,
+                    ctl_cfg,
+                    hooks,
+                    None,
+                )
+                .map_err(|err| PlatformError::EventLoop(err.to_string()))
+            }
+            crate::launch::LaunchMode::Windowed => Ok(()),
+        }
+    }
+
+    #[cfg(not(feature = "control-plane"))]
+    {
+        if launch.offscreen {
+            let _ = factory;
+            return Err(PlatformError::EventLoop(
+                "offscreen headless rendering requires the `control-plane` and `offscreen` features"
+                    .to_owned(),
+            ));
+        }
+        if launch.is_smoke() {
+            let (w, h) =
+                launch.resolve_viewport(config.primary_config.width, config.primary_config.height);
+            config.primary_config.width = w;
+            config.primary_config.height = h;
+            let mut harness =
+                crate::testing::VirtualDesktopHarness::new(config.primary_config, factory);
+            harness.coordinator_mut().on_before_render = config.on_before_render;
+            for _ in 0..2 {
+                let _ = harness.step_frame(1.0 / 60.0);
+            }
+            return Ok(());
+        }
+        let _ = factory;
+        Err(PlatformError::EventLoop(
+            "headless host requires the `control-plane` feature".to_owned(),
+        ))
+    }
 }
 
 #[cfg(test)]

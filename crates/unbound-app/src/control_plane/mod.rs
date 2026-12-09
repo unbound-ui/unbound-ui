@@ -9,6 +9,7 @@ pub mod discovery;
 pub mod ipc;
 pub mod protocol;
 pub mod server;
+pub mod signal;
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpListener};
@@ -61,6 +62,7 @@ pub use protocol::{
 };
 pub use server::{DesktopScreenshotCallback, GatewayExtensionCallback, is_origin_allowed};
 use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server, spawn_ipc_gateway_server};
+pub use signal::{install_graceful_shutdown_handler, is_shutdown_requested};
 
 /// 控制面网关启动配置。
 #[derive(Clone, Debug)]
@@ -92,17 +94,8 @@ impl Default for ControlPlaneConfig {
             .ok()
             .and_then(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_owned))
             .unwrap_or_else(|| "unbound-app".to_owned());
-        let args: Vec<String> = std::env::args().collect();
-        let no_auth = args.iter().any(|a| a == "--ctl-no-auth")
-            || std::env::var("UNBOUND_CTL_NO_AUTH")
-                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let offscreen = args.iter().any(|a| a == "--offscreen")
-            || std::env::var("UNBOUND_OFFSCREEN")
-                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let enable_http = args.iter().any(|a| a == "--ctl-http")
-            || std::env::var("UNBOUND_CTL_HTTP")
-                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-        let transport = if enable_http {
+        let launch = crate::launch::launch_options();
+        let transport = if launch.ctl_http {
             ControlPlaneTransport::Dual
         } else {
             ControlPlaneTransport::LocalIpc
@@ -110,12 +103,12 @@ impl Default for ControlPlaneConfig {
         Self {
             policy: ControlPlanePolicy::Auto,
             transport,
-            no_auth,
+            no_auth: launch.ctl_no_auth,
             app_name,
             runtime_dir: None,
             headless: false,
-            offscreen,
-            allow_test_injectors: cfg!(debug_assertions),
+            offscreen: launch.offscreen,
+            allow_test_injectors: cfg!(debug_assertions) || launch.ctl_test_injectors,
         }
     }
 }
@@ -193,6 +186,31 @@ impl ControlPlaneConfig {
     #[must_use]
     pub const fn with_test_injectors(mut self, allow: bool) -> Self {
         self.allow_test_injectors = allow;
+        self
+    }
+
+    /// 将进程启动选项 [`crate::launch::LaunchOptions`] 合并到当前控制面配置中（ADR-0082）。
+    #[must_use]
+    pub const fn apply_launch_options(mut self, launch: crate::launch::LaunchOptions) -> Self {
+        if launch.is_headless() {
+            self.policy = ControlPlanePolicy::Enabled;
+            self.headless = true;
+            self.allow_test_injectors = true;
+        } else if launch.ctl && matches!(self.policy, ControlPlanePolicy::Auto) {
+            self.policy = ControlPlanePolicy::Enabled;
+        }
+        if launch.offscreen {
+            self.offscreen = true;
+        }
+        if launch.ctl_no_auth {
+            self.no_auth = true;
+        }
+        if launch.ctl_http {
+            self = self.with_http_loopback(true);
+        }
+        if launch.ctl_test_injectors {
+            self.allow_test_injectors = true;
+        }
         self
     }
 
@@ -718,6 +736,68 @@ impl Drop for ControlPlaneGateway {
     }
 }
 
+/// 纯服务无头宿主（`--headless=service` / `UNBOUND_HEADLESS=service`）：
+/// 不创建 [`AppRuntime`] 或任何 UI 树与帧循环，仅托管 [`ControlPlaneGateway`]、
+/// `custom_commands` 与并发无锁 `gateway_extension`，阻塞等待退出信号后干净退出并清理发现清单。
+pub fn run_headless_service_host(
+    config: ControlPlaneConfig,
+    custom_commands: Vec<ControlCommandSpec>,
+    gateway_extension: Option<GatewayExtensionCallback>,
+    stop_signal: Option<Arc<AtomicBool>>,
+) -> std::io::Result<()> {
+    signal::install_graceful_shutdown_handler();
+    let config = config
+        .with_headless(true)
+        .with_test_injectors(true)
+        .with_policy(ControlPlanePolicy::Enabled);
+    let gateway = ControlPlaneGateway::start(config)?;
+    if !custom_commands.is_empty() {
+        gateway.register_custom_commands(custom_commands);
+    }
+    if let Some(ext) = gateway_extension {
+        gateway.set_gateway_extension(ext);
+    }
+
+    while !signal::is_shutdown_requested(stop_signal.as_ref()) {
+        std::thread::sleep(Duration::from_millis(16));
+    }
+
+    drop(gateway);
+    Ok(())
+}
+
+/// 单窗无头宿主每帧回调类型别名。
+pub type HeadlessFrameCallback<A> = Box<dyn FnMut(&mut AppRuntime<A>)>;
+
+/// 单窗无头宿主扩展钩子配置（供运行器自动分流与高级调用方复用）。
+pub struct HeadlessSingleWindowHooks<A: Application> {
+    /// 每帧步进前执行的宿主回调（与 `run_windowed_with_hooks` 的 `on_frame` 同构）。
+    pub on_frame: Option<HeadlessFrameCallback<A>>,
+    /// UI 线程 `app.*` 控制面扩展处理器。
+    pub extension: Option<ExtensionCallback<A>>,
+    /// 可选自定义截图回调。
+    pub screenshot: Option<ScreenshotCallback<A>>,
+    /// 应用级自定义控制面业务命令元信息。
+    pub custom_commands: Vec<ControlCommandSpec>,
+    /// 并发无锁后台网关扩展处理器。
+    pub gateway_extension: Option<GatewayExtensionCallback>,
+    /// 若为 `Some(n)` 则进入无头冒烟自检模式（`--headless-smoke`），步进 `n` 帧并校验基础不变量后退出。
+    pub smoke_frames: Option<u32>,
+}
+
+impl<A: Application> Default for HeadlessSingleWindowHooks<A> {
+    fn default() -> Self {
+        Self {
+            on_frame: None,
+            extension: None,
+            screenshot: None,
+            custom_commands: Vec::new(),
+            gateway_extension: None,
+            smoke_frames: None,
+        }
+    }
+}
+
 /// 在无窗口后台宿主模式下运行 [`Application`] 并托管控制面网关（`<app> --headless --ctl`）。
 ///
 /// 当 `config.offscreen == true` 且启用 `offscreen` 特性时，自动在无 OS 窗口与交换链的条件下
@@ -731,6 +811,29 @@ pub fn run_headless_control_host<A: Application>(
     screenshot: Option<ScreenshotCallback<A>>,
     stop_signal: Option<Arc<AtomicBool>>,
 ) -> std::io::Result<()> {
+    run_headless_control_host_with_hooks(
+        app,
+        config,
+        width,
+        height,
+        HeadlessSingleWindowHooks {
+            extension,
+            screenshot,
+            ..HeadlessSingleWindowHooks::default()
+        },
+        stop_signal,
+    )
+}
+
+/// 带完整帧回调、自定义命令与冒烟模式支持的单窗无头宿主入口。
+pub fn run_headless_control_host_with_hooks<A: Application>(
+    app: A,
+    config: ControlPlaneConfig,
+    width: u32,
+    height: u32,
+    mut hooks: HeadlessSingleWindowHooks<A>,
+    stop_signal: Option<Arc<AtomicBool>>,
+) -> std::io::Result<()> {
     if config.offscreen {
         #[cfg(feature = "offscreen")]
         {
@@ -739,8 +842,7 @@ pub fn run_headless_control_host<A: Application>(
                 config,
                 width,
                 height,
-                extension,
-                screenshot,
+                hooks,
                 stop_signal,
             );
         }
@@ -753,32 +855,56 @@ pub fn run_headless_control_host<A: Application>(
         }
     }
 
+    let w = width.max(1);
+    let h = height.max(1);
+    let mut runtime = AppRuntime::new(app, Vec2::new(w as f32, h as f32));
+
+    if let Some(smoke_frames) = hooks.smoke_frames {
+        let frames = smoke_frames.max(1);
+        for _ in 0..frames {
+            if let Some(ref mut cb) = hooks.on_frame {
+                cb(&mut runtime);
+            }
+            let _ = runtime.tick(1.0 / 60.0);
+            let _ = runtime.frame(0.0);
+        }
+        verify_smoke_runtime(&runtime)?;
+        return Ok(());
+    }
+
+    signal::install_graceful_shutdown_handler();
     let config = config
         .with_headless(true)
         .with_test_injectors(true)
         .with_policy(ControlPlanePolicy::Enabled);
     let gateway = ControlPlaneGateway::start(config)?;
+    if !hooks.custom_commands.is_empty() {
+        gateway.register_custom_commands(hooks.custom_commands);
+    }
+    if let Some(gw_ext) = hooks.gateway_extension {
+        gateway.set_gateway_extension(gw_ext);
+    }
     let handle = gateway.register_window(WindowSummary {
         id: 1,
         title: "Headless Main".to_owned(),
         is_main: true,
         is_focused: true,
-        width: width.max(1),
-        height: height.max(1),
+        width: w,
+        height: h,
     });
 
-    let mut runtime = AppRuntime::new(app, Vec2::new(width.max(1) as f32, height.max(1) as f32));
+    if let Some(ref mut cb) = hooks.on_frame {
+        cb(&mut runtime);
+    }
     let _ = runtime.tick(1.0 / 60.0);
     let _ = runtime.frame(0.0);
 
-    let mut ext = extension;
-    let mut shot = screenshot;
+    let mut ext = hooks.extension;
+    let mut shot = hooks.screenshot;
 
     loop {
-        if let Some(ref flag) = stop_signal {
-            if flag.load(Ordering::Relaxed) {
-                break;
-            }
+        if signal::is_shutdown_requested(stop_signal.as_ref()) {
+            break;
         }
         let mut step_repro = Vec::new();
         handle.drain(
@@ -799,6 +925,9 @@ pub fn run_headless_control_host<A: Application>(
             height: phys.y.round().max(1.0) as u32,
         });
         if !handle.has_active_gesture() {
+            if let Some(ref mut cb) = hooks.on_frame {
+                cb(&mut runtime);
+            }
             let _ = runtime.tick(1.0 / 60.0);
             let _ = runtime.frame(0.0);
         }
@@ -815,15 +944,34 @@ pub fn run_headless_control_host<A: Application>(
     Ok(())
 }
 
+/// 校验无头冒烟自检模式下单窗运行时的基础不变量（视口有效且语义树快照可正常构建）。
+fn verify_smoke_runtime<A: Application>(runtime: &AppRuntime<A>) -> std::io::Result<()> {
+    let phys = runtime.context().physical_viewport();
+    if phys.x < 1.0 || phys.y < 1.0 {
+        return Err(std::io::Error::other(format!(
+            "headless smoke check failed: invalid viewport {}x{}",
+            phys.x, phys.y
+        )));
+    }
+    let tree = snapshot_tree(runtime.semantics());
+    if tree.nodes.is_empty() {
+        return Err(std::io::Error::other(
+            "headless smoke check failed: semantic tree is empty",
+        ));
+    }
+    Ok(())
+}
+
 /// 单窗无头离屏 Vulkan 控制面宿主实现（`offscreen` 特性下启用）。
+///
+/// 离屏 Vulkan 初始化失败时直接返回 `Err`，严禁静默降级至 L2。
 #[cfg(feature = "offscreen")]
 fn run_headless_offscreen_control_host<A: Application>(
     app: A,
     config: ControlPlaneConfig,
     width: u32,
     height: u32,
-    extension: Option<ExtensionCallback<A>>,
-    screenshot: Option<ScreenshotCallback<A>>,
+    mut hooks: HeadlessSingleWindowHooks<A>,
     stop_signal: Option<Arc<AtomicBool>>,
 ) -> std::io::Result<()> {
     use crate::testing::{DesktopWindowCompositeEntry, OffscreenTestHarness};
@@ -831,7 +979,26 @@ fn run_headless_offscreen_control_host<A: Application>(
     let w = width.max(1);
     let h = height.max(1);
     let mut harness = OffscreenTestHarness::try_new(app, w, h)
-        .map_err(|err| std::io::Error::other(err.to_string()))?;
+        .map_err(|err| std::io::Error::other(format!("offscreen Vulkan init failed: {err}")))?;
+
+    if let Some(smoke_frames) = hooks.smoke_frames {
+        let frames = smoke_frames.max(1);
+        for _ in 0..frames {
+            if let Some(ref mut cb) = hooks.on_frame {
+                cb(harness.runtime_mut());
+            }
+            let _ = harness
+                .render_frame(1.0 / 60.0)
+                .map_err(std::io::Error::other)?;
+        }
+        verify_smoke_runtime(harness.runtime())?;
+        return Ok(());
+    }
+
+    signal::install_graceful_shutdown_handler();
+    if let Some(ref mut cb) = hooks.on_frame {
+        cb(harness.runtime_mut());
+    }
     let initial_frame = harness.render_frame(0.0).map_err(std::io::Error::other)?;
     let latest_frame = Arc::new(Mutex::new(initial_frame));
 
@@ -841,6 +1008,12 @@ fn run_headless_offscreen_control_host<A: Application>(
         .with_test_injectors(true)
         .with_policy(ControlPlanePolicy::Enabled);
     let gateway = ControlPlaneGateway::start(config)?;
+    if !hooks.custom_commands.is_empty() {
+        gateway.register_custom_commands(hooks.custom_commands);
+    }
+    if let Some(gw_ext) = hooks.gateway_extension {
+        gateway.set_gateway_extension(gw_ext);
+    }
     let handle = gateway.register_window(WindowSummary {
         id: 1,
         title: "Headless Offscreen Main".to_owned(),
@@ -871,8 +1044,8 @@ fn run_headless_offscreen_control_host<A: Application>(
 
     let mut current_phys_size = (w, h);
     let mut current_scale_bits = harness.runtime().context().effective_scale().to_bits();
-    let mut ext = extension;
-    let mut shot: Option<ScreenshotCallback<A>> = match screenshot {
+    let mut ext = hooks.extension;
+    let mut shot: Option<ScreenshotCallback<A>> = match hooks.screenshot {
         Some(custom) => Some(custom),
         None => {
             let frame_ref = Arc::clone(&latest_frame);
@@ -886,10 +1059,8 @@ fn run_headless_offscreen_control_host<A: Application>(
     };
 
     loop {
-        if let Some(ref flag) = stop_signal {
-            if flag.load(Ordering::Relaxed) {
-                break;
-            }
+        if signal::is_shutdown_requested(stop_signal.as_ref()) {
+            break;
         }
 
         let mut step_repro = Vec::new();
@@ -920,10 +1091,10 @@ fn run_headless_offscreen_control_host<A: Application>(
             if resize_ok {
                 current_phys_size = next_phys;
                 current_scale_bits = next_scale_bits;
-                if let Ok(img) = harness.render_frame(0.0) {
-                    if let Ok(mut guard) = latest_frame.lock() {
-                        *guard = img;
-                    }
+                if let Ok(img) = harness.render_frame(0.0)
+                    && let Ok(mut guard) = latest_frame.lock()
+                {
+                    *guard = img;
                 }
             }
             gateway.update_window(WindowSummary {
@@ -937,17 +1108,19 @@ fn run_headless_offscreen_control_host<A: Application>(
         }
 
         if !handle.has_active_gesture() {
-            if let Ok(img) = harness.render_frame(1.0 / 60.0) {
-                if let Ok(mut guard) = latest_frame.lock() {
-                    *guard = img;
-                }
+            if let Some(ref mut cb) = hooks.on_frame {
+                cb(harness.runtime_mut());
             }
-        } else if had_mutating_step {
-            if let Ok(img) = harness.render_frame(0.0) {
-                if let Ok(mut guard) = latest_frame.lock() {
-                    *guard = img;
-                }
+            if let Ok(img) = harness.render_frame(1.0 / 60.0)
+                && let Ok(mut guard) = latest_frame.lock()
+            {
+                *guard = img;
             }
+        } else if had_mutating_step
+            && let Ok(img) = harness.render_frame(0.0)
+            && let Ok(mut guard) = latest_frame.lock()
+        {
+            *guard = img;
         }
 
         while let Ok(reply_tx) = desktop_rx.try_recv() {
@@ -992,6 +1165,39 @@ fn run_headless_offscreen_control_host<A: Application>(
     Ok(())
 }
 
+/// 多窗无头宿主钩子与冒烟模式配置（与 [`crate::MultiWindowConfig`] 100% 同构）。
+pub struct HeadlessMultiWindowHooks<A: Application> {
+    /// 每帧渲染前钩子（与桌面多窗路径复用同一份 `BeforeRenderHook`）。
+    pub on_before_render: Option<crate::multi_window::BeforeRenderHook<A>>,
+    /// 多窗口共享的 UI 主线程 `app.*` 控制面扩展处理器。
+    pub control_extension: Option<ExtensionCallback<A>>,
+    /// 应用级自定义控制面业务命令元信息。
+    pub custom_commands: Vec<ControlCommandSpec>,
+    /// 并发无锁后台网关扩展处理器。
+    pub gateway_extension: Option<GatewayExtensionCallback>,
+    /// 宿主就绪后、首帧步进前的一次性测试钩子。
+    #[expect(
+        clippy::type_complexity,
+        reason = "boxed FnMut virtual desktop harness hook"
+    )]
+    pub on_harness_ready: Option<Box<dyn FnMut(&mut VirtualDesktopHarness<A>)>>,
+    /// 若为 `Some(n)` 则进入无头冒烟自检模式（`--headless-smoke`），步进 `n` 帧并校验基础不变量后退出。
+    pub smoke_frames: Option<u32>,
+}
+
+impl<A: Application> Default for HeadlessMultiWindowHooks<A> {
+    fn default() -> Self {
+        Self {
+            on_before_render: None,
+            control_extension: None,
+            custom_commands: Vec::new(),
+            gateway_extension: None,
+            on_harness_ready: None,
+            smoke_frames: None,
+        }
+    }
+}
+
 /// 在无窗口多窗协调器宿主模式下运行 [`Application`] 并托管控制面网关。
 ///
 /// 当 `config.offscreen == true` 且启用 `offscreen` 特性时，复用 [`VirtualDesktopHarness`]
@@ -1002,7 +1208,32 @@ pub fn run_headless_multi_window_control_host<A, F>(
     primary_config: WindowConfig,
     factory: F,
     config: ControlPlaneConfig,
-    mut on_harness_ready: Option<Box<dyn FnMut(&mut VirtualDesktopHarness<A>)>>,
+    on_harness_ready: Option<Box<dyn FnMut(&mut VirtualDesktopHarness<A>)>>,
+    stop_signal: Option<Arc<AtomicBool>>,
+) -> std::io::Result<()>
+where
+    A: Application,
+    F: MultiWindowFactory<A> + 'static,
+{
+    run_headless_multi_window_host_with_hooks(
+        primary_config,
+        factory,
+        config,
+        HeadlessMultiWindowHooks {
+            on_harness_ready,
+            ..HeadlessMultiWindowHooks::default()
+        },
+        stop_signal,
+    )
+}
+
+/// 带完整 `MultiWindowConfig` 钩子（`on_before_render` / `control_extension` / `custom_commands` /
+/// `gateway_extension`）与冒烟自检模式支持的多窗无头宿主入口（ADR-0082）。
+pub fn run_headless_multi_window_host_with_hooks<A, F>(
+    primary_config: WindowConfig,
+    factory: F,
+    config: ControlPlaneConfig,
+    mut hooks: HeadlessMultiWindowHooks<A>,
     stop_signal: Option<Arc<AtomicBool>>,
 ) -> std::io::Result<()>
 where
@@ -1023,7 +1254,7 @@ where
     #[cfg(feature = "offscreen")]
     let mut harness = if offscreen_enabled {
         VirtualDesktopHarness::try_new_offscreen(primary_config, factory)
-            .map_err(|err| std::io::Error::other(err.to_string()))?
+            .map_err(|err| std::io::Error::other(format!("offscreen Vulkan init failed: {err}")))?
     } else {
         VirtualDesktopHarness::new(primary_config, factory)
     };
@@ -1031,9 +1262,38 @@ where
     #[cfg(not(feature = "offscreen"))]
     let mut harness = VirtualDesktopHarness::new(primary_config, factory);
 
-    if let Some(ref mut setup) = on_harness_ready {
+    // 100% 复用桌面路径的 `on_before_render` 钩子。
+    harness.coordinator_mut().on_before_render = hooks.on_before_render;
+
+    if let Some(ref mut setup) = hooks.on_harness_ready {
         setup(&mut harness);
     }
+
+    if let Some(smoke_frames) = hooks.smoke_frames {
+        let frames = smoke_frames.max(1);
+        for _ in 0..frames {
+            let _ = harness.step_frame(1.0 / 60.0);
+        }
+        let primary_id = harness.primary_window_id();
+        if harness.window_ids().is_empty() {
+            return Err(std::io::Error::other(
+                "headless smoke check failed: no active windows remained",
+            ));
+        }
+        #[cfg(feature = "offscreen")]
+        if offscreen_enabled {
+            let _ = harness
+                .render_window(primary_id)
+                .map_err(std::io::Error::other)?;
+        }
+        let primary_rt = harness.runtime(primary_id).ok_or_else(|| {
+            std::io::Error::other("headless smoke check failed: primary window runtime missing")
+        })?;
+        verify_smoke_runtime(primary_rt)?;
+        return Ok(());
+    }
+
+    signal::install_graceful_shutdown_handler();
     let _ = harness.step_frame(1.0 / 60.0);
 
     let config = config
@@ -1041,6 +1301,12 @@ where
         .with_test_injectors(true)
         .with_policy(ControlPlanePolicy::Enabled);
     let gateway = ControlPlaneGateway::start(config)?;
+    if !hooks.custom_commands.is_empty() {
+        gateway.register_custom_commands(hooks.custom_commands);
+    }
+    if let Some(gw_ext) = hooks.gateway_extension {
+        gateway.set_gateway_extension(gw_ext);
+    }
 
     let (desktop_tx, desktop_rx) = std::sync::mpsc::channel::<
         std::sync::mpsc::Sender<Result<(u32, u32, Vec<u8>, DesktopCompositeMetadata), String>>,
@@ -1064,6 +1330,7 @@ where
     let mut handles: HashMap<u64, ControlBridgeHandle> = HashMap::new();
     #[cfg(feature = "offscreen")]
     let mut cached_frames: HashMap<u64, Arc<Mutex<crate::testing::RgbaImage>>> = HashMap::new();
+    let mut control_ext = hooks.control_extension;
 
     sync_virtual_desktop_windows(&gateway, &harness, &mut handles);
     #[cfg(feature = "offscreen")]
@@ -1072,10 +1339,8 @@ where
     }
 
     loop {
-        if let Some(ref flag) = stop_signal {
-            if flag.load(Ordering::Relaxed) {
-                break;
-            }
+        if signal::is_shutdown_requested(stop_signal.as_ref()) {
+            break;
         }
 
         sync_virtual_desktop_windows(&gateway, &harness, &mut handles);
@@ -1110,7 +1375,7 @@ where
                 handle.drain(
                     runtime,
                     win_id.0,
-                    None,
+                    control_ext.as_mut(),
                     shot_cb.as_mut(),
                     Some(&mut step_repro),
                 );
