@@ -110,6 +110,7 @@ pub mod persistence;
 pub mod prelude;
 pub mod resource;
 pub mod router;
+pub mod scale_osd;
 pub mod scene_upload;
 pub mod scheduler;
 pub mod settings;
@@ -243,6 +244,10 @@ pub use resource::{
     ResourceKey, ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
 };
 pub use router::{RouteEntry, RouterStack, TransitionDirection};
+pub use scale_osd::{
+    MANAGED_SCALE_OSD_KEY, SCALE_OSD_FADE_IN_MS, SCALE_OSD_FADE_OUT_MS, ScaleOsdButton,
+    ScaleOsdConfig, ScaleOsdFrame, is_managed_scale_osd_key,
+};
 pub use scene_upload::{
     collect_backdrops, collect_backdrops_for_theme, scene_upload, scene_upload_with_canvas_camera,
 };
@@ -302,6 +307,7 @@ pub use tray::{
 };
 pub use unbound_abi::{FillColor, NodeCursorIcon};
 pub use unbound_input::CustomCursorId;
+pub use unbound_math::RectAnchor;
 pub use unbound_widgets::{
     CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, CheckerboardDesc,
     DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dColor,
@@ -1415,6 +1421,8 @@ pub struct AppContext {
     pending_backdrop: Option<Option<WindowBackdropMaterial>>,
     /// 当前原生窗口的系统后景材质（如 Mica / Acrylic）是否实际激活（由窗口运行器自动同步）。
     pub backdrop_active: bool,
+    /// 全局透明效果开关（默认 `true`；关闭时 `ScaleOsd` 等应用内亚克力浮层无抖动回退纯色底板）。
+    pub transparency_enabled: bool,
     /// 本帧主标题栏的实际逻辑高度（每帧根据主标题栏绑定自动刷新，未注册时为 `0.0`）。
     pub active_title_bar_height: f32,
     /// 当前原生窗口是否处于系统级真全屏状态（由窗口运行器自动同步）。
@@ -1427,8 +1435,10 @@ pub struct AppContext {
     pub ui_scale: f32,
     /// 当前渲染表面物理像素尺寸基准（用于缩放档位或 DPI 变更时同步推导逻辑 `viewport`）。
     physical_viewport: Vec2,
-    /// 缩放 OSD 浮层剩余显示秒数（`> 0.0` 时在右上角渲染当前缩放百分比胶囊）。
+    /// 缩放 OSD 浮层剩余显示秒数（与运行时托管的 `ScaleOsd` 倒计时与淡出动画保持同步）。
     pub scale_osd_remaining: f32,
+    /// 运行时托管的界面缩放浮层配置、状态机与透明度动效控制器（ADR-0081）。
+    scale_osd: scale_osd::ManagedScaleOsd,
     /// 应用内建的国际化资源包与当前语言区域（默认 `en-US`）。
     pub i18n: Rc<RefCell<I18nBundle>>,
     /// 东亚文字显式绑定的系统字体族（`None` 表示按文本内容自动判定）。
@@ -1623,6 +1633,7 @@ impl AppContext {
             window_backdrop: None,
             pending_backdrop: None,
             backdrop_active: false,
+            transparency_enabled: true,
             active_title_bar_height: 0.0,
             window_fullscreen: false,
             window_occluded: false,
@@ -1630,6 +1641,7 @@ impl AppContext {
             ui_scale: 1.0,
             physical_viewport: viewport,
             scale_osd_remaining: 0.0,
+            scale_osd: scale_osd::ManagedScaleOsd::new(),
             i18n: Rc::new(RefCell::new(I18nBundle::with_locale(Locale::EnUs))),
             cjk_family: None,
             ui_font_family: None,
@@ -2664,8 +2676,20 @@ impl AppContext {
         valid
     }
 
-    /// 设置全局 UI 缩放比例（钳制在 `MIN_APP_ZOOM..=MAX_APP_ZOOM`、同步逻辑视口并激活 1.5 秒缩放 OSD 提示）。
-    pub fn set_ui_scale(&mut self, scale: f32) -> f32 {
+    /// 设置全局透明效果开关（关闭时应用内亚克力浮层自动回退纯色底板）。
+    pub fn set_transparency_enabled(&mut self, enabled: bool) {
+        self.transparency_enabled = enabled;
+    }
+
+    /// 读取全局透明效果开关。
+    #[must_use]
+    pub const fn transparency_enabled(&self) -> bool {
+        self.transparency_enabled
+    }
+
+    /// 静默设置全局 UI 缩放比例（钳制在 `MIN_APP_ZOOM..=MAX_APP_ZOOM` 并同步逻辑视口），
+    /// 不唤醒界面缩放浮层（适用于冷启动恢复持久化缩放比）。
+    pub fn set_ui_scale_silent(&mut self, scale: f32) -> f32 {
         let clamped = if scale.is_finite() {
             scale.clamp(
                 unbound_theme::zoom::MIN_APP_ZOOM,
@@ -2675,7 +2699,32 @@ impl AppContext {
             1.0
         };
         self.ui_scale = clamped;
-        self.scale_osd_remaining = 1.5;
+        self.scale_osd.sync_scale_silent(clamped);
+        self.scale_osd_remaining = self.scale_osd.remaining_secs();
+        self.sync_viewport_from_physical();
+        clamped
+    }
+
+    /// 设置全局 UI 缩放比例（钳制在 `MIN_APP_ZOOM..=MAX_APP_ZOOM` 并同步逻辑视口）；
+    /// 仅在缩放比例实际变更时唤醒界面缩放浮层，传入相同值不无故闪现。
+    pub fn set_ui_scale(&mut self, scale: f32) -> f32 {
+        let clamped = if scale.is_finite() {
+            scale.clamp(
+                unbound_theme::zoom::MIN_APP_ZOOM,
+                unbound_theme::zoom::MAX_APP_ZOOM,
+            )
+        } else {
+            1.0
+        };
+        let changed = (clamped - self.ui_scale).abs() > 1e-4;
+        self.ui_scale = clamped;
+        if changed {
+            self.scale_osd
+                .trigger_show(clamped, self.motion_policy.reduced_motion);
+        } else {
+            self.scale_osd.sync_scale_silent(clamped);
+        }
+        self.scale_osd_remaining = self.scale_osd.remaining_secs();
         self.sync_viewport_from_physical();
         clamped
     }
@@ -2738,12 +2787,141 @@ impl AppContext {
     }
 
     /// 按档位步进全局 UI 缩放比例（`delta_steps = 1` 放大一档，`-1` 缩小一档，同步重算逻辑视口）。
+    ///
+    /// 无论是否已撞击 `100%` / `350%` 上下限边界，都会唤醒界面缩放浮层向用户提供即时反馈。
     pub fn step_ui_scale(&mut self, delta_steps: i32) -> f32 {
         let next = unbound_theme::presets::step_ui_scale(self.ui_scale, delta_steps);
         self.ui_scale = next;
-        self.scale_osd_remaining = 1.5;
+        self.scale_osd
+            .trigger_show(next, self.motion_policy.reduced_motion);
+        self.scale_osd_remaining = self.scale_osd.remaining_secs();
         self.sync_viewport_from_physical();
         next
+    }
+
+    /// 运行期开启或关闭运行时托管的界面缩放浮层（禁用时立即隐藏）。
+    pub fn set_scale_osd_enabled(&mut self, enabled: bool) {
+        self.scale_osd.set_enabled(enabled);
+        self.scale_osd_remaining = self.scale_osd.remaining_secs();
+    }
+
+    /// 返回运行时托管的界面缩放浮层当前是否启用。
+    #[must_use]
+    pub const fn scale_osd_enabled(&self) -> bool {
+        self.scale_osd.config.enabled
+    }
+
+    /// 更新运行时托管的界面缩放浮层配置（锚点、倒计时、尺寸与 `Ctrl+滚轮` 开关等）。
+    pub fn set_scale_osd_config(&mut self, config: ScaleOsdConfig) {
+        self.scale_osd.set_config(config);
+        self.scale_osd_remaining = self.scale_osd.remaining_secs();
+    }
+
+    /// 读取当前界面缩放浮层配置。
+    #[must_use]
+    pub const fn scale_osd_config(&self) -> ScaleOsdConfig {
+        self.scale_osd.config
+    }
+
+    /// 立即关闭当前显示的界面缩放浮层。
+    pub fn dismiss_scale_osd(&mut self) {
+        self.scale_osd.hide_immediately();
+        self.scale_osd_remaining = 0.0;
+    }
+
+    /// 返回界面缩放浮层当前是否在屏幕上可见（包含淡入、保持与淡出阶段）。
+    #[must_use]
+    pub fn is_scale_osd_visible(&self) -> bool {
+        self.scale_osd.is_visible_on_screen()
+    }
+
+    /// 返回界面缩放浮层是否仍需帧节拍器保活（倒计时、淡入或淡出进行中）。
+    #[must_use]
+    pub fn is_scale_osd_animating(&self) -> bool {
+        self.scale_osd.needs_animation()
+    }
+
+    /// 返回界面缩放浮层当前淡入/淡出不透明度（`0.0..=1.0`）。
+    #[must_use]
+    pub fn scale_osd_opacity(&self) -> f32 {
+        if self.scale_osd.is_visible_on_screen() {
+            self.scale_osd.opacity
+        } else {
+            0.0
+        }
+    }
+
+    /// 只读借用底层 [`unbound_widgets::ScaleOsdState`] 状态机。
+    #[must_use]
+    pub const fn scale_osd_state(&self) -> &unbound_widgets::ScaleOsdState {
+        &self.scale_osd.state
+    }
+
+    /// 构建当前帧的界面缩放浮层只读快照（未显示或已禁用时返回 `None`）。
+    #[must_use]
+    pub fn scale_osd_frame(&self) -> Option<ScaleOsdFrame> {
+        let viewport = Rect::new(0.0, 0.0, self.viewport.x, self.viewport.y);
+        self.scale_osd.build_frame(
+            viewport,
+            self.transparency_enabled,
+            self.theme == ThemeKind::HighContrast,
+        )
+    }
+
+    pub(crate) fn tick_scale_osd(&mut self, dt_secs: f32) -> bool {
+        let changed = self
+            .scale_osd
+            .tick(dt_secs, self.motion_policy.reduced_motion);
+        self.scale_osd_remaining = self.scale_osd.remaining_secs();
+        changed
+    }
+
+    pub(crate) fn take_scale_osd_dirty(&mut self) -> bool {
+        self.scale_osd.take_dirty()
+    }
+
+    pub(crate) fn begin_scale_osd_fade_out(&mut self) {
+        self.scale_osd
+            .begin_fade_out(self.motion_policy.reduced_motion);
+        self.scale_osd_remaining = self.scale_osd.remaining_secs();
+    }
+
+    pub(crate) fn on_scale_osd_window_focus_changed(&mut self, focused: bool) -> bool {
+        let changed = self.scale_osd.on_window_focus_changed(focused);
+        self.scale_osd_remaining = self.scale_osd.remaining_secs();
+        changed
+    }
+
+    pub(crate) fn update_scale_osd_hover(&mut self, pos: Vec2) -> bool {
+        let viewport = Rect::new(0.0, 0.0, self.viewport.x, self.viewport.y);
+        let (inside, btn) = self.scale_osd.hit_test(viewport, pos);
+        let changed = self.scale_osd.update_pointer_hover(inside, btn);
+        self.scale_osd_remaining = self.scale_osd.remaining_secs();
+        changed
+    }
+
+    pub(crate) fn hit_test_scale_osd(&self, pos: Vec2) -> (bool, Option<ScaleOsdButton>) {
+        let viewport = Rect::new(0.0, 0.0, self.viewport.x, self.viewport.y);
+        self.scale_osd.hit_test(viewport, pos)
+    }
+
+    pub(crate) fn set_scale_osd_pressed(&mut self, btn: Option<ScaleOsdButton>) -> bool {
+        let changed = self.scale_osd.pressed_button != btn;
+        self.scale_osd.pressed_button = btn;
+        changed
+    }
+
+    pub(crate) const fn scale_osd_pressed(&self) -> Option<ScaleOsdButton> {
+        self.scale_osd.pressed_button
+    }
+
+    pub(crate) fn build_scale_osd_desc(&self) -> unbound_widgets::ScaleOsdDesc {
+        let viewport = Rect::new(0.0, 0.0, self.viewport.x, self.viewport.y);
+        self.scale_osd.build_desc(
+            viewport,
+            self.transparency_enabled,
+            self.theme == ThemeKind::HighContrast,
+        )
     }
 
     pub fn spawn(&self, task: impl FnOnce() -> AppEvent + Send + 'static) {
@@ -11102,6 +11280,19 @@ pub trait Application {
     /// 为当前状态发射场景。
     fn view(&mut self, state: &Self::State, view: &mut ViewBuilder<'_>);
 
+    /// 自定义绘制界面缩放浮层（`ScaleOsd`）外观的可选钩子（ADR-0081）。
+    ///
+    /// 当运行时托管的缩放浮层可见或处于淡出阶段时调用；应用可根据只读快照 [`ScaleOsdFrame`]
+    /// 通过 `view` 接管视觉绘制并返回 `true`。默认返回 `false`，由运行时自动渲染标准居中反缩放亚克力胶囊。
+    fn draw_scale_osd(
+        &mut self,
+        _state: &Self::State,
+        _frame: &ScaleOsdFrame,
+        _view: &mut ViewBuilder<'_>,
+    ) -> bool {
+        false
+    }
+
     /// 在本帧首次布局求解完成后触发的只读几何观察与有界收敛钩子。
     ///
     /// 当应用依赖弹性容器的实际布局矩形（如虚拟列表、自适应网格或视口舞台）时，
@@ -12176,6 +12367,8 @@ pub struct AppRuntime<A: Application> {
     waker: SharedAppWaker,
     /// 运行时级输入框光标闪烁与低功耗定时唤醒控制器。
     caret_blink: CaretBlinkController,
+    /// 当前左键按下是否已被运行时托管的 `ScaleOsd` 胶囊捕获（用于配对消费释放事件）。
+    scale_osd_captured_left: bool,
 }
 
 impl<A: Application> AppRuntime<A> {
@@ -12354,6 +12547,7 @@ impl<A: Application> AppRuntime<A> {
             tray_host,
             waker,
             caret_blink: CaretBlinkController::new(),
+            scale_osd_captured_left: false,
         };
         // `init` 中调度的定时器相对于零时钟可能已到期；
         // 在首帧推进越过它之前先将其入队。
@@ -14919,6 +15113,10 @@ impl<A: Application> AppRuntime<A> {
             self.force_rebuild = true;
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
+        if self.ctx.update_scale_osd_hover(host_pos) {
+            self.force_rebuild = true;
+            flags = flags.merge(DirtyFlags::PAINT);
+        }
         if self.update_managed_tooltip_pointer() {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
@@ -15013,6 +15211,26 @@ impl<A: Application> AppRuntime<A> {
             return flags.merge(DirtyFlags::PAINT);
         }
         let mut flags = self.reset_caret_blink_on_interaction();
+        if self.ctx.scale_osd.is_interactive() {
+            let host_pos = self.to_host_pointer(pos);
+            let (inside_pill, hit_btn) = self.ctx.hit_test_scale_osd(host_pos);
+            if inside_pill {
+                self.ctx.pointer = host_pos;
+                let _ = self.ctx.update_scale_osd_hover(host_pos);
+                if button == PointerButton::Left {
+                    self.scale_osd_captured_left = true;
+                    let _ = self.ctx.set_scale_osd_pressed(hit_btn);
+                }
+                self.force_rebuild = true;
+                let consumed_flags = flags.merge(DirtyFlags::PAINT);
+                self.mark(consumed_flags);
+                return consumed_flags;
+            }
+            // 点击胶囊外部区域不阻断业务点击，同时让胶囊立即开始收起。
+            self.ctx.begin_scale_osd_fade_out();
+            self.force_rebuild = true;
+            flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
         if self.dismiss_managed_tooltip(false) {
             flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
@@ -15231,6 +15449,51 @@ impl<A: Application> AppRuntime<A> {
         if let Some(flags) = self.handle_devtools_pointer_up(pos, button) {
             return flags;
         }
+        if button == PointerButton::Left && self.scale_osd_captured_left {
+            self.scale_osd_captured_left = false;
+            let old_eff = self.ctx.effective_scale();
+            let prev_scale = self.ctx.ui_scale;
+            let host_pos = self.to_host_pointer(pos);
+            self.ctx.pointer = host_pos;
+            let pressed_btn = self.ctx.scale_osd_pressed();
+            let _ = self.ctx.set_scale_osd_pressed(None);
+            let (inside_pill, up_btn) = self.ctx.hit_test_scale_osd(host_pos);
+            let mut osd_dirty = DirtyFlags::PAINT;
+            if inside_pill && pressed_btn.is_some() && pressed_btn == up_btn {
+                match up_btn {
+                    Some(ScaleOsdButton::ZoomOut) if self.ctx.scale_osd_state().can_zoom_out() => {
+                        let _ = self.ctx.step_ui_scale(-1);
+                        osd_dirty = DirtyFlags::ALL;
+                    }
+                    Some(ScaleOsdButton::ZoomIn) if self.ctx.scale_osd_state().can_zoom_in() => {
+                        let _ = self.ctx.step_ui_scale(1);
+                        osd_dirty = DirtyFlags::ALL;
+                    }
+                    Some(ScaleOsdButton::Reset) if self.ctx.scale_osd_state().can_reset() => {
+                        let _ = self.ctx.set_ui_scale(1.0);
+                        osd_dirty = DirtyFlags::ALL;
+                    }
+                    _ => {}
+                }
+            }
+            let next_scale = self.ctx.ui_scale;
+            let new_eff = self.ctx.effective_scale();
+            let adjusted_pos = if (new_eff - old_eff).abs() > f32::EPSILON {
+                let ratio = old_eff / new_eff;
+                Vec2::new(host_pos.x * ratio, host_pos.y * ratio)
+            } else {
+                host_pos
+            };
+            self.ctx.pointer = adjusted_pos;
+            let _ = self.ctx.update_scale_osd_hover(adjusted_pos);
+            if (next_scale - prev_scale).abs() > f32::EPSILON {
+                let event_dirty = self.dispatch(AppEvent::UiScaleChanged { scale: next_scale });
+                osd_dirty = osd_dirty.merge(event_dirty);
+            }
+            self.force_rebuild = true;
+            self.mark(osd_dirty);
+            return osd_dirty;
+        }
         if self.suppress_pointer_up_button == Some(button) {
             self.suppress_pointer_up_button = None;
             self.ctx.pointer = pos;
@@ -15314,6 +15577,8 @@ impl<A: Application> AppRuntime<A> {
     ///
     pub fn cancel_pointer(&mut self) -> DirtyFlags {
         self.suppress_pointer_up_button = None;
+        self.scale_osd_captured_left = false;
+        let _ = self.ctx.set_scale_osd_pressed(None);
         self.app_cursor_override = None;
         self.inspector.cancel_drags();
         self.inspector.clear_pick_swallow_next_up();
@@ -15348,11 +15613,21 @@ impl<A: Application> AppRuntime<A> {
     ///
     ///
     pub fn wheel(&mut self, pos: Vec2, delta: Vec2) -> DirtyFlags {
+        self.wheel_consumed(pos, delta).0
+    }
+
+    /// 在 `pos` 处触发一次滚轮事件，并返回 `(脏标记, 是否已被消费)`。
+    ///
+    /// 按画布/3D 视口优先仲裁策略（ADR-0081）：当按住 `Ctrl` 键时跳过常规滚动区，
+    /// 优先将滚轮交给交互式 3D 视口、画布或应用层 `AppEvent::Wheel` 处理器以及快捷键引擎；
+    /// 仅当事件未被上述任何目标消费且 `scale_osd_config().ctrl_wheel_zoom` 为 `true` 时，
+    /// 才回落执行全局 `step_ui_scale` 并唤醒界面缩放浮层。
+    pub fn wheel_consumed(&mut self, pos: Vec2, delta: Vec2) -> (DirtyFlags, bool) {
         if let Some(flags) = self.handle_devtools_wheel(pos, delta) {
-            return flags;
+            return (flags, true);
         }
         if self.auto_scroll.is_some() {
-            return DirtyFlags::NONE;
+            return (DirtyFlags::NONE, true);
         }
         let mut scroll_dirty = DirtyFlags::NONE;
         if self.dismiss_managed_tooltip(false) {
@@ -15364,13 +15639,13 @@ impl<A: Application> AppRuntime<A> {
                     unbound_widgets::Viewport3DPointerTracker::on_wheel(viewport_id, delta.y, 1.0)
                 {
                     self.viewport_3d_pending_gestures.push(gesture_event);
-                    // 交互式 3D 视口消费滚轮缩放手势：派发给目标节点/应用归约后提前返回，防止外层 `ScrollView` 同时滚动。
+                    // 交互式 3D 视口消费滚轮缩放手势：派发给目标节点/应用归约后提前返回，防止外层 `ScrollView` 或全局 UI 缩放同时触发。
                     let wheel_dirty = self.dispatch(AppEvent::Wheel {
                         pos,
                         delta,
                         target: Some(hit.node),
                     });
-                    return wheel_dirty.merge(scroll_dirty);
+                    return (wheel_dirty.merge(scroll_dirty), true);
                 }
             }
         }
@@ -15395,75 +15670,78 @@ impl<A: Application> AppRuntime<A> {
             .is_some_and(|boundary| self.is_key_wheel_bubble_boundary(*boundary));
         let shift_horizontal =
             self.current_modifiers.shift && delta.x.abs() <= 1e-4 && delta.y.abs() > 1e-4;
-        for area in self.scroll_areas.iter().rev().cloned() {
-            if top_hit_blocked_by_boundary
-                && top_hit_path
-                    .as_ref()
-                    .is_some_and(|path| !path.contains(&area.id))
-            {
-                continue;
-            }
-            let in_portal = area.layer == unbound_input::PORTAL_LAYER
-                || self.node_keys.get(&area.id).copied().is_some_and(|id| {
-                    let mut cur = id;
-                    for _ in 0..MAX_BUBBLE_DEPTH {
-                        let Some(d) = self.world.get(cur) else {
-                            break;
-                        };
-                        if d.desc.has(NodeFlags::PORTAL_ROOT)
-                            || d.desc.z_index >= PORTAL_Z_BASE
-                            || self.overlays.stack().contains(d.desc.key)
-                        {
-                            return true;
+        if !self.current_modifiers.ctrl {
+            for area in self.scroll_areas.iter().rev().cloned() {
+                if top_hit_blocked_by_boundary
+                    && top_hit_path
+                        .as_ref()
+                        .is_some_and(|path| !path.contains(&area.id))
+                {
+                    continue;
+                }
+                let in_portal = area.layer == unbound_input::PORTAL_LAYER
+                    || self.node_keys.get(&area.id).copied().is_some_and(|id| {
+                        let mut cur = id;
+                        for _ in 0..MAX_BUBBLE_DEPTH {
+                            let Some(d) = self.world.get(cur) else {
+                                break;
+                            };
+                            if d.desc.has(NodeFlags::PORTAL_ROOT)
+                                || d.desc.z_index >= PORTAL_Z_BASE
+                                || self.overlays.stack().contains(d.desc.key)
+                            {
+                                return true;
+                            }
+                            if d.parent == cur {
+                                break;
+                            }
+                            cur = d.parent;
                         }
-                        if d.parent == cur {
-                            break;
-                        }
-                        cur = d.parent;
-                    }
-                    false
-                });
-            if has_portal_layer && !in_portal {
-                continue;
-            }
-            if !area.viewport.contains_point(pos) {
-                continue;
-            }
-            // User-Interrupt-Wins：用户对视口触发滚轮时立即作废该区域的待恢复票据。
-            self.scroll_persistence.cancel_on_user_interrupt(area.id);
-            let desc = area.to_scroll_view_desc();
-            let effective_delta = if shift_horizontal && desc.axis.horizontal() {
-                Vec2::new(delta.y, 0.0)
-            } else {
-                delta
-            };
-            let step_px = Vec2::new(-effective_delta.x * 44.0, -effective_delta.y * 44.0);
-            let moved_offset = {
-                let mut store = self.widget_state.borrow_mut();
-                let state = store.use_state_or_init::<unbound_widgets::ScrollState>(
-                    area.id,
-                    unbound_widgets::ScrollState::new,
-                );
-                let before = state.offset();
-                state.jump_to(&desc, before + step_px);
-                let after = state.offset();
-                ((after - before).length() > 0.01).then_some(after)
-            };
-            if let Some(after) = moved_offset {
-                scroll_dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
-                self.force_rebuild = true;
-                let app_dirty = self.dispatch(AppEvent::ScrollChanged {
-                    target: area.id,
-                    offset: after,
-                });
-                scroll_dirty = scroll_dirty.merge(app_dirty);
-                self.mark(scroll_dirty);
-                return scroll_dirty;
-            }
-            // 对齐 CSS `overscroll-behavior: contain` 与 Portal 模态隔离：到达边界时阻断滚动链冒泡。
-            if in_portal || area.overscroll_behavior == unbound_widgets::OverscrollBehavior::Contain
-            {
-                return scroll_dirty;
+                        false
+                    });
+                if has_portal_layer && !in_portal {
+                    continue;
+                }
+                if !area.viewport.contains_point(pos) {
+                    continue;
+                }
+                // User-Interrupt-Wins：用户对视口触发滚轮时立即作废该区域的待恢复票据。
+                self.scroll_persistence.cancel_on_user_interrupt(area.id);
+                let desc = area.to_scroll_view_desc();
+                let effective_delta = if shift_horizontal && desc.axis.horizontal() {
+                    Vec2::new(delta.y, 0.0)
+                } else {
+                    delta
+                };
+                let step_px = Vec2::new(-effective_delta.x * 44.0, -effective_delta.y * 44.0);
+                let moved_offset = {
+                    let mut store = self.widget_state.borrow_mut();
+                    let state = store.use_state_or_init::<unbound_widgets::ScrollState>(
+                        area.id,
+                        unbound_widgets::ScrollState::new,
+                    );
+                    let before = state.offset();
+                    state.jump_to(&desc, before + step_px);
+                    let after = state.offset();
+                    ((after - before).length() > 0.01).then_some(after)
+                };
+                if let Some(after) = moved_offset {
+                    scroll_dirty = DirtyFlags::PAINT | DirtyFlags::LAYOUT;
+                    self.force_rebuild = true;
+                    let app_dirty = self.dispatch(AppEvent::ScrollChanged {
+                        target: area.id,
+                        offset: after,
+                    });
+                    scroll_dirty = scroll_dirty.merge(app_dirty);
+                    self.mark(scroll_dirty);
+                    return (scroll_dirty, true);
+                }
+                // 对齐 CSS `overscroll-behavior: contain` 与 Portal 模态隔离：到达边界时阻断滚动链冒泡。
+                if in_portal
+                    || area.overscroll_behavior == unbound_widgets::OverscrollBehavior::Contain
+                {
+                    return (scroll_dirty, true);
+                }
             }
         }
         // 路由器的命中路径借用 `self.router`，先物化为节点键以结束可变借用，
@@ -15520,44 +15798,48 @@ impl<A: Application> AppRuntime<A> {
         } else {
             path
         };
-        if path.is_empty() {
-            if overlay_blocks_wheel {
-                return scroll_dirty;
-            }
-            return self
-                .dispatch(AppEvent::Wheel {
-                    pos,
-                    delta,
-                    target: None,
-                })
-                .merge(scroll_dirty);
-        }
-
-        let mut remaining = delta;
         let mut flags = scroll_dirty;
-        let mut trace = BubbleTrace::new("Wheel", self.inspector.enabled());
-        for node in path {
-            if remaining.length() <= 0.01 {
-                break;
+        let mut consumed = if path.is_empty() {
+            if overlay_blocks_wheel {
+                return (scroll_dirty, true);
             }
-            trace.visit(node);
             self.ctx.scroll_consumed = Vec2::ZERO;
-            self.ctx.event_target = Some(node);
             let outcome = self.dispatch_outcome(AppEvent::Wheel {
                 pos,
-                delta: remaining,
-                target: Some(node),
+                delta,
+                target: None,
             });
-            remaining -= self.ctx.scroll_consumed;
             flags = flags.merge(outcome.dirty);
-            if outcome.propagation == Propagation::Stop {
-                trace.stop(node);
-                break;
+            self.ctx.scroll_consumed.length() > 0.01 || outcome.propagation == Propagation::Stop
+        } else {
+            let mut remaining = delta;
+            let mut stopped = false;
+            let mut trace = BubbleTrace::new("Wheel", self.inspector.enabled());
+            for node in path {
+                if remaining.length() <= 0.01 {
+                    break;
+                }
+                trace.visit(node);
+                self.ctx.scroll_consumed = Vec2::ZERO;
+                self.ctx.event_target = Some(node);
+                let outcome = self.dispatch_outcome(AppEvent::Wheel {
+                    pos,
+                    delta: remaining,
+                    target: Some(node),
+                });
+                remaining -= self.ctx.scroll_consumed;
+                flags = flags.merge(outcome.dirty);
+                if outcome.propagation == Propagation::Stop {
+                    stopped = true;
+                    trace.stop(node);
+                    break;
+                }
             }
-        }
-        self.ctx.event_target = None;
-        trace.finish(&mut self.inspector);
-        if (remaining - delta).length() <= 0.01
+            self.ctx.event_target = None;
+            trace.finish(&mut self.inspector);
+            (remaining - delta).length() > 0.01 || stopped
+        };
+        if !consumed
             && !overlay_blocks_wheel
             && !self.shortcut_engine.bindings().is_empty()
             && !self.ctx.ime_preedit_active
@@ -15594,10 +15876,24 @@ impl<A: Application> AppRuntime<A> {
                 );
                 if !matches.is_empty() {
                     flags = flags.merge(self.dispatch_shortcut_matches(matches));
+                    consumed = true;
                 }
             }
         }
-        flags
+        if !consumed
+            && !overlay_blocks_wheel
+            && self.current_modifiers.ctrl
+            && self.ctx.scale_osd_config().ctrl_wheel_zoom
+            && delta.y.abs() > f32::EPSILON
+        {
+            let step = if delta.y > 0.0 { 1 } else { -1 };
+            let _ = self.ctx.step_ui_scale(step);
+            self.force_rebuild = true;
+            flags = flags.merge(DirtyFlags::ALL);
+            self.mark(flags);
+            consumed = true;
+        }
+        (flags, consumed)
     }
 
     /// 处理原始指针事件，供自行持有路由器的外壳使用。
@@ -15826,6 +16122,13 @@ impl<A: Application> AppRuntime<A> {
             };
             if let Some(node) = closed_overlay {
                 flags = self.finalize_escape_dismissed_overlay(node, flags);
+                self.mark(flags);
+                return (flags, true);
+            }
+            if key == AppKey::Escape && !cancelled_marquee && self.ctx.is_scale_osd_visible() {
+                self.ctx.dismiss_scale_osd();
+                self.force_rebuild = true;
+                flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                 self.mark(flags);
                 return (flags, true);
             }
@@ -16334,12 +16637,9 @@ impl<A: Application> AppRuntime<A> {
         let clock_step = clock_dt.max(step);
         self.time += f64::from(clock_step);
         self.ctx.time = self.time;
-        if self.ctx.scale_osd_remaining > 0.0 {
-            self.ctx.scale_osd_remaining = (self.ctx.scale_osd_remaining - step).max(0.0);
-            if self.ctx.scale_osd_remaining == 0.0 {
-                self.force_rebuild = true;
-                self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
-            }
+        if self.ctx.tick_scale_osd(step) {
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
         if let Some(session) = self.auto_scroll {
             let found = self
@@ -16707,6 +17007,10 @@ impl<A: Application> AppRuntime<A> {
         // 已解码的资产以与归约相同的方式触发失效。
         let asset_dirty = self.asset_hub.poll(&mut self.text_engine);
         self.dirty = self.dirty.merge(asset_dirty);
+        if self.ctx.take_scale_osd_dirty() {
+            self.force_rebuild = true;
+            self.dirty |= DirtyFlags::LAYOUT | DirtyFlags::PAINT;
+        }
         let dirty = core::mem::replace(&mut self.dirty, DirtyFlags::NONE);
         if dirty == DirtyFlags::NONE && !self.force_rebuild {
             let video_metrics = self.asset_hub.video_surface_metrics();
@@ -16790,7 +17094,9 @@ impl<A: Application> AppRuntime<A> {
         let mut focus_groups = Vec::new();
         let mut view_elapsed_ms = 0.0_f32;
         let mut layout_elapsed_ms = 0.0_f32;
+        let mut custom_scale_osd_drawn = false;
         for convergence_pass in 0..2u8 {
+            let scale_osd_frame_snapshot = self.ctx.scale_osd_frame();
             let view_started = Instant::now();
             focus_groups.clear();
             self.asset_hub.begin_bc7_view_pass();
@@ -16927,6 +17233,11 @@ impl<A: Application> AppRuntime<A> {
             );
             self.app.view(&self.state, &mut view);
             view.render_open_select_popups();
+            custom_scale_osd_drawn = if let Some(ref osd_frame) = scale_osd_frame_snapshot {
+                self.app.draw_scale_osd(&self.state, osd_frame, &mut view)
+            } else {
+                false
+            };
             let canvas_camera_override = view.canvas_camera_override;
             let devtools_top_inset_hint = view.devtools_top_inset_hint;
             drop(view);
@@ -17020,6 +17331,40 @@ impl<A: Application> AppRuntime<A> {
         self.apply_semantic_intents();
         // 语义层级依据世界树重建，使 Agent 看到的嵌套与界面视觉一致。
         self.collector.rebuild_semantic_hierarchy(&self.world);
+        if !custom_scale_osd_drawn && self.ctx.is_scale_osd_visible() {
+            let desc = self.ctx.build_scale_osd_desc();
+            let pct_text = self.ctx.scale_osd_state().formatted_percentage();
+            let scale = self.ctx.effective_scale();
+            let mut text_ctx = unbound_widgets::TextCtx {
+                engine: &mut self.text_engine,
+                cache: &mut self.glyph_cache,
+                atlas_clock: self.frame_count,
+                raster_scale: scale,
+                caret_blink_visible: true,
+            };
+            let label_glyphs = text_ctx.shape_line(
+                &pct_text,
+                desc.reset_rect(),
+                desc.recommended_font_size(),
+                600,
+                unbound_widgets::AlignX::Center,
+                unbound_widgets::AlignY::Middle,
+            );
+            let out = unbound_widgets::emit_scale_osd(
+                MANAGED_SCALE_OSD_KEY,
+                &desc,
+                ControlState::default(),
+                &label_glyphs,
+            );
+            push_resolved_widget_output(
+                &mut self.collector,
+                MANAGED_SCALE_OSD_KEY,
+                out,
+                &mut self.icon_atlas,
+                &mut text_ctx,
+                scale,
+            );
+        }
         self.apply_semantic_regions();
         self.dispatch_lifecycle();
 
@@ -18430,6 +18775,7 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.window_focused = focused;
             let now_ms = self.now_ms();
             self.caret_blink.on_window_focus_changed(focused, now_ms);
+            let _ = self.ctx.on_scale_osd_window_focus_changed(focused);
             let mut extra_flags = DirtyFlags::NONE;
             if !focused {
                 self.set_modifiers(Modifiers::default());

@@ -398,6 +398,7 @@ pub fn apply_settings_to_context(
         .appearance
         .backdrop
         .to_window_backdrop(state.appearance.transparency_enabled);
+    ctx.set_transparency_enabled(state.appearance.transparency_enabled);
     ctx.set_backdrop(Some(target_backdrop));
     let _ = ctx.set_ui_scale(state.display.clamped_ui_scale());
     ctx.set_ui_font_family(state.display.font.ui_font_family.clone());

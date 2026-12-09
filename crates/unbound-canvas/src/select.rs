@@ -12,7 +12,7 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
-use unbound_math::{Rect, Vec2};
+use unbound_math::{Rect, RectAnchor, Vec2};
 
 use crate::obb::{Obb, quad_intersects_rect};
 use crate::quadtree::LooseQuadtree;
@@ -68,6 +68,23 @@ impl Handle {
             self,
             Self::NorthWest | Self::NorthEast | Self::SouthEast | Self::SouthWest
         )
+    }
+
+    /// 将 8 方向缩放控制柄映射至通用九宫格锚点；旋转控制柄无对应锚点，返回 `None`。
+    #[inline]
+    #[must_use]
+    pub const fn to_rect_anchor(&self) -> Option<RectAnchor> {
+        match self {
+            Self::NorthWest => Some(RectAnchor::TopLeft),
+            Self::North => Some(RectAnchor::TopCenter),
+            Self::NorthEast => Some(RectAnchor::TopRight),
+            Self::East => Some(RectAnchor::CenterRight),
+            Self::SouthEast => Some(RectAnchor::BottomRight),
+            Self::South => Some(RectAnchor::BottomCenter),
+            Self::SouthWest => Some(RectAnchor::BottomLeft),
+            Self::West => Some(RectAnchor::CenterLeft),
+            Self::Rotate => None,
+        }
     }
 
     /// 控制柄在 `bounds` 上对应的世界空间位置。
@@ -1137,6 +1154,24 @@ mod tests {
         let padded = Obb::new(group.bounds.inflate(1e-3), group.rotation);
         for corner in o1.corners().into_iter().chain(o2.corners()) {
             assert!(padded.contains_point(corner));
+        }
+    }
+
+    #[test]
+    fn handle_maps_eight_directions_to_rect_anchor_and_rotate_to_none() {
+        let cases = [
+            (Handle::NorthWest, Some(RectAnchor::TopLeft)),
+            (Handle::North, Some(RectAnchor::TopCenter)),
+            (Handle::NorthEast, Some(RectAnchor::TopRight)),
+            (Handle::East, Some(RectAnchor::CenterRight)),
+            (Handle::SouthEast, Some(RectAnchor::BottomRight)),
+            (Handle::South, Some(RectAnchor::BottomCenter)),
+            (Handle::SouthWest, Some(RectAnchor::BottomLeft)),
+            (Handle::West, Some(RectAnchor::CenterLeft)),
+            (Handle::Rotate, None),
+        ];
+        for (handle, expected) in cases {
+            assert_eq!(handle.to_rect_anchor(), expected);
         }
     }
 }

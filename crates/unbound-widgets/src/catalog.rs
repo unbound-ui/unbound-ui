@@ -5292,9 +5292,14 @@ mod interactive_tests {
 
     #[test]
     fn workbench_extension_widgets_keep_stable_shape_across_24_states() {
-        let base_counts: Vec<usize> = probe_workbench_widgets(ControlState::default())
+        let base_counts: Vec<(usize, usize)> = probe_workbench_widgets(ControlState::default())
             .into_iter()
-            .map(|o| o.primitives.len())
+            .map(|o| {
+                (
+                    o.primitives.len(),
+                    o.overlays.iter().map(|ov| ov.primitives.len()).sum(),
+                )
+            })
             .collect();
         for phase in [
             PointerPhase::Idle,
@@ -5310,9 +5315,14 @@ mod interactive_tests {
                             disabled,
                             selected,
                         };
-                        let counts: Vec<usize> = probe_workbench_widgets(st)
+                        let counts: Vec<(usize, usize)> = probe_workbench_widgets(st)
                             .into_iter()
-                            .map(|o| o.primitives.len())
+                            .map(|o| {
+                                (
+                                    o.primitives.len(),
+                                    o.overlays.iter().map(|ov| ov.primitives.len()).sum(),
+                                )
+                            })
                             .collect();
                         assert_eq!(counts, base_counts);
                     }

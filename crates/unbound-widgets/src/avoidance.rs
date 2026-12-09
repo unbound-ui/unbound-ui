@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use unbound_math::{Rect, Vec2};
+use unbound_math::{Rect, RectAnchor, Vec2};
 
 /// 默认避让间距（逻辑像素）。
 pub const DEFAULT_AVOIDANCE_GAP: f32 = 8.0;
@@ -852,6 +852,22 @@ pub enum EdgeAnchor {
     BottomRight,
 }
 
+impl From<EdgeAnchor> for RectAnchor {
+    #[inline]
+    fn from(anchor: EdgeAnchor) -> Self {
+        match anchor {
+            EdgeAnchor::TopLeft => Self::TopLeft,
+            EdgeAnchor::TopCenter => Self::TopCenter,
+            EdgeAnchor::TopRight => Self::TopRight,
+            EdgeAnchor::CenterLeft => Self::CenterLeft,
+            EdgeAnchor::CenterRight => Self::CenterRight,
+            EdgeAnchor::BottomLeft => Self::BottomLeft,
+            EdgeAnchor::BottomCenter => Self::BottomCenter,
+            EdgeAnchor::BottomRight => Self::BottomRight,
+        }
+    }
+}
+
 /// 视口缩放稳定的浮岛边缘锚定偏移坐标。
 ///
 /// `offset_x` / `offset_y` 始终以逻辑像素记录相对对应锚点基准位的增量：
@@ -1253,5 +1269,22 @@ mod floating_panel_tests {
         assert!(!solved_dragged.displaced);
         assert!(solved_sibling.displaced);
         assert!(!solved_sibling.overlapped);
+    }
+
+    #[test]
+    fn edge_anchor_converts_losslessly_to_rect_anchor() {
+        let pairs = [
+            (EdgeAnchor::TopLeft, RectAnchor::TopLeft),
+            (EdgeAnchor::TopCenter, RectAnchor::TopCenter),
+            (EdgeAnchor::TopRight, RectAnchor::TopRight),
+            (EdgeAnchor::CenterLeft, RectAnchor::CenterLeft),
+            (EdgeAnchor::CenterRight, RectAnchor::CenterRight),
+            (EdgeAnchor::BottomLeft, RectAnchor::BottomLeft),
+            (EdgeAnchor::BottomCenter, RectAnchor::BottomCenter),
+            (EdgeAnchor::BottomRight, RectAnchor::BottomRight),
+        ];
+        for (edge, expected) in pairs {
+            assert_eq!(RectAnchor::from(edge), expected);
+        }
     }
 }

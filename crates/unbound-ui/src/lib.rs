@@ -22,6 +22,7 @@ pub mod text;
 pub use unbound_app::console_capture as console;
 pub use unbound_app::console_capture::ConsoleCaptureConfig;
 pub use unbound_app::icon;
+pub use unbound_app::scale_osd;
 pub use unbound_app::splash;
 
 #[cfg(feature = "control-plane")]
@@ -29,8 +30,8 @@ pub use app::ControlPlaneConfig;
 pub use app::{
     AppConfig, AppContext, BackdropPreference, CONTROL_ACTION_COMMAND, CONTROL_INDICATOR_TTL,
     CONTROL_INSPECT_COMMAND, CommandRisk, ControlCommandSpec, ControlPlanePolicy,
-    ControlPlaneTransport, CustomControlInfo, DEFAULT_TITLE_BAR_HEIGHT, ThemePreference,
-    TitleBarConfig, TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle,
+    ControlPlaneTransport, CustomControlInfo, DEFAULT_TITLE_BAR_HEIGHT, FacadeAppAdapter,
+    ThemePreference, TitleBarConfig, TitleBarHit, TitleBarRegions, UnboundApp, WakeHandle,
     collect_app_control_commands, dispatch_app_control_command, hit_test_title_bar,
     is_control_indicator_visible, run_app,
 };
@@ -55,6 +56,7 @@ pub use settings::{
 };
 pub use text::TextSystem;
 pub use unbound_app::icon::AppIcon;
+pub use unbound_app::scale_osd::{ScaleOsdButton, ScaleOsdConfig, ScaleOsdFrame};
 pub use unbound_app::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, SplashTickResult,
     StartupHandle,
@@ -77,7 +79,7 @@ pub use unbound_icons::{
     LineJoin, PathIconSource, PathPaint, StockIconId, SvgColorMode, SvgData, SvgIconSource, Symbol,
     SymbolIconSource, SystemIconKind, SystemIconSource,
 };
-pub use unbound_math::{Rect, Vec2};
+pub use unbound_math::{Rect, RectAnchor, Vec2};
 pub use unbound_platform::window::{Modifiers, PlatformKey};
 pub use unbound_platform::{WindowCornerPreference, WindowIcon, WindowIconFrame};
 pub use unbound_text::{SpanColor, ansi, syntax};
@@ -119,3 +121,13 @@ pub use unbound_world::NodeDebugMeta;
 
 #[cfg(feature = "updater")]
 pub use unbound_updater;
+
+#[cfg(test)]
+mod reexport_tests {
+    use super::RectAnchor;
+
+    #[test]
+    fn facade_and_widgets_reexport_rect_anchor() {
+        assert_eq!(RectAnchor::default(), unbound_widgets::RectAnchor::Center);
+    }
+}

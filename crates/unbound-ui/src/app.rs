@@ -25,9 +25,16 @@ use unbound_app::control_plane::{
     WindowSummary,
 };
 use unbound_app::icon::AppIcon;
+use unbound_app::scale_osd::{
+    MANAGED_SCALE_OSD_KEY, ManagedScaleOsd, ScaleOsdButton, ScaleOsdConfig, ScaleOsdFrame,
+};
 pub use unbound_app::splash::WakeHandle;
 use unbound_app::splash::{
     SplashBackground, SplashConfig, SplashController, SplashFrame, SplashPhase, StartupHandle,
+};
+use unbound_app::{
+    AppContext as RuntimeAppContext, AppEvent, Application, DirtyFlags, EventOutcome, LayoutQuery,
+    ViewBuilder,
 };
 pub use unbound_app::{
     CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
@@ -50,6 +57,7 @@ use unbound_platform::{
     Extent, FrameHitMetrics, NativeWindow, WindowBackdropMaterial, system_prefers_dark_mode,
 };
 use unbound_theme::{ThemeKind, ThemeLut, ThemeSet, Token};
+use unbound_widgets::overlay::BackdropRequest;
 use unbound_widgets::title_bar::{
     TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID, TITLE_BAR_HEIGHT,
     TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID, TitleBarBackdropMode,
@@ -58,7 +66,7 @@ use unbound_widgets::title_bar::{
 use unbound_widgets::{
     AlignX, AlignY, ControlState, DevToolsAction, DevToolsDockSide, DevToolsHitTarget,
     DevToolsPanel, DevToolsPolicy, DevToolsSnapshot, DevToolsState, PointerPhase, UiWidget,
-    decode_devtools_key, emit_console_panel_standalone,
+    decode_devtools_key, emit_console_panel_standalone, emit_scale_osd,
 };
 
 use crate::canvas::UiCanvas;
@@ -314,6 +322,8 @@ pub struct AppConfig {
     pub console_capture: Option<ConsoleCaptureConfig>,
     /// 轻量内置 Console 抽屉热键策略（`F12` / `Ctrl+Shift+I`，默认 [`DevToolsPolicy::Enabled`]）。
     pub devtools_policy: DevToolsPolicy,
+    /// 运行时托管的界面缩放浮层（`ScaleOsd`）配置（默认开启、居中、应用内亚克力，ADR-0081）。
+    pub scale_osd: ScaleOsdConfig,
 }
 
 impl Default for AppConfig {
@@ -340,6 +350,7 @@ impl Default for AppConfig {
             show_control_indicator: true,
             console_capture: None,
             devtools_policy: DevToolsPolicy::Enabled,
+            scale_osd: ScaleOsdConfig::default(),
         }
     }
 }
@@ -423,17 +434,46 @@ impl AppConfig {
         self.devtools_policy = policy;
         self
     }
+
+    /// 配置运行时托管的界面缩放浮层（开关、9 宫格锚点、倒计时、尺寸与 `Ctrl+滚轮` 缩放等）。
+    #[must_use]
+    pub const fn with_scale_osd(mut self, scale_osd: ScaleOsdConfig) -> Self {
+        self.scale_osd = scale_osd;
+        self
+    }
+
+    /// 显式关闭运行时托管的界面缩放浮层。
+    #[must_use]
+    pub fn disable_scale_osd(mut self) -> Self {
+        self.scale_osd = ScaleOsdConfig::disabled();
+        self
+    }
+}
+
+#[derive(Debug, Clone)]
+enum PendingContextOp {
+    SetUiScale(f32),
+    SetUiScaleSilent(f32),
+    StepUiScale(i32),
+    SetScaleOsdEnabled(bool),
+    SetScaleOsdConfig(ScaleOsdConfig),
+    DismissScaleOsd,
+    SetTheme(ThemeKind),
+    SetTransparencyEnabled(bool),
 }
 
 /// 传递给业务应用的只读/交互上下文。
 #[derive(Debug)]
 pub struct AppContext {
     viewport: Rect,
+    physical_size: (u32, u32),
     cursor: Vec2,
     scale: f32,
+    ui_scale: f32,
     theme: ThemeKind,
     system_accent: Option<unbound_math::Color>,
     transparency_enabled: bool,
+    reduced_motion: bool,
     title_bar_height: f32,
     console_drawer_height: f32,
     backdrop_active: bool,
@@ -441,6 +481,8 @@ pub struct AppContext {
     dirty: bool,
     theme_dirty: bool,
     animation_requested: bool,
+    scale_osd: ManagedScaleOsd,
+    pending_ops: Vec<PendingContextOp>,
     wake: WakeHandle,
 }
 
@@ -504,6 +546,289 @@ impl AppContext {
         self.window_focused
     }
 
+    /// 当前全局 UI 逻辑缩放比例（默认 `1.0`，范围 `1.0..=3.5`）。
+    #[must_use]
+    pub const fn ui_scale(&self) -> f32 {
+        self.ui_scale
+    }
+
+    /// 当前生效的物理/逻辑总缩放比例（`os_scale * ui_scale`，钳制在 `0.5..=4.0`）。
+    #[must_use]
+    pub fn effective_scale(&self) -> f32 {
+        let os = if self.scale.is_finite() && self.scale > 0.0 {
+            self.scale.max(0.5)
+        } else {
+            1.0
+        };
+        let ui = if self.ui_scale.is_finite() && self.ui_scale > 0.0 {
+            self.ui_scale.clamp(
+                unbound_theme::zoom::MIN_APP_ZOOM,
+                unbound_theme::zoom::MAX_APP_ZOOM,
+            )
+        } else {
+            1.0
+        };
+        (os * ui).clamp(0.5, 4.0)
+    }
+
+    fn sync_viewport_from_physical(&mut self) {
+        let (pw, ph) = self.physical_size;
+        if pw == 0 || ph == 0 {
+            return;
+        }
+        let eff = self.effective_scale();
+        self.viewport = Rect::new(0.0, 0.0, pw as f32 / eff, ph as f32 / eff);
+    }
+
+    /// 设置全局 UI 缩放比例（仅在实际变更时唤醒界面缩放浮层，传入相同值不无故闪现）。
+    pub fn set_ui_scale(&mut self, scale: f32) -> f32 {
+        let clamped = if scale.is_finite() {
+            scale.clamp(
+                unbound_theme::zoom::MIN_APP_ZOOM,
+                unbound_theme::zoom::MAX_APP_ZOOM,
+            )
+        } else {
+            1.0
+        };
+        let changed = (clamped - self.ui_scale).abs() > 1e-4;
+        self.ui_scale = clamped;
+        if changed {
+            self.scale_osd.trigger_show(clamped, self.reduced_motion);
+            self.sync_viewport_from_physical();
+            self.dirty = true;
+        } else {
+            self.scale_osd.sync_scale_silent(clamped);
+        }
+        self.pending_ops.push(PendingContextOp::SetUiScale(clamped));
+        clamped
+    }
+
+    /// 静默设置全局 UI 缩放比例（同步逻辑视口，但不唤醒界面缩放浮层，适用于冷启动恢复）。
+    pub fn set_ui_scale_silent(&mut self, scale: f32) -> f32 {
+        let clamped = if scale.is_finite() {
+            scale.clamp(
+                unbound_theme::zoom::MIN_APP_ZOOM,
+                unbound_theme::zoom::MAX_APP_ZOOM,
+            )
+        } else {
+            1.0
+        };
+        let changed = (clamped - self.ui_scale).abs() > 1e-4;
+        self.ui_scale = clamped;
+        self.scale_osd.sync_scale_silent(clamped);
+        if changed {
+            self.sync_viewport_from_physical();
+            self.dirty = true;
+        }
+        self.pending_ops
+            .push(PendingContextOp::SetUiScaleSilent(clamped));
+        clamped
+    }
+
+    /// 按档位步进全局 UI 缩放比例（`delta = 1` 放大一档、`-1` 缩小一档；撞击上下限边界仍唤醒浮层）。
+    pub fn step_ui_scale(&mut self, delta: i32) -> f32 {
+        let next = unbound_theme::presets::step_ui_scale(self.ui_scale, delta);
+        self.ui_scale = next;
+        self.scale_osd.trigger_show(next, self.reduced_motion);
+        self.sync_viewport_from_physical();
+        self.dirty = true;
+        self.pending_ops.push(PendingContextOp::StepUiScale(delta));
+        next
+    }
+
+    /// 返回运行时托管的界面缩放浮层当前是否启用。
+    #[must_use]
+    pub const fn scale_osd_enabled(&self) -> bool {
+        self.scale_osd.config().enabled
+    }
+
+    /// 运行期开启或关闭运行时托管的界面缩放浮层（禁用时立即隐藏）。
+    pub fn set_scale_osd_enabled(&mut self, enabled: bool) {
+        self.scale_osd.set_enabled(enabled);
+        if self.scale_osd.take_dirty() {
+            self.dirty = true;
+        }
+        self.pending_ops
+            .push(PendingContextOp::SetScaleOsdEnabled(enabled));
+    }
+
+    /// 读取当前界面缩放浮层配置。
+    #[must_use]
+    pub const fn scale_osd_config(&self) -> ScaleOsdConfig {
+        self.scale_osd.config()
+    }
+
+    /// 更新运行时托管的界面缩放浮层配置（开关、9 宫格锚点、倒计时、尺寸与 `Ctrl+滚轮` 开关等）。
+    pub fn set_scale_osd_config(&mut self, config: ScaleOsdConfig) {
+        self.scale_osd.set_config(config);
+        if self.scale_osd.take_dirty() {
+            self.dirty = true;
+        }
+        self.pending_ops
+            .push(PendingContextOp::SetScaleOsdConfig(config));
+    }
+
+    /// 立即关闭当前显示的界面缩放浮层。
+    pub fn dismiss_scale_osd(&mut self) {
+        self.scale_osd.hide_immediately();
+        if self.scale_osd.take_dirty() {
+            self.dirty = true;
+        }
+        self.pending_ops.push(PendingContextOp::DismissScaleOsd);
+    }
+
+    /// 返回界面缩放浮层当前是否在屏幕上可见（包含淡入、保持与淡出阶段）。
+    #[must_use]
+    pub fn is_scale_osd_visible(&self) -> bool {
+        self.scale_osd.is_visible_on_screen()
+    }
+
+    /// 返回界面缩放浮层是否仍需帧节拍器保活（倒计时、淡入或淡出进行中）。
+    #[must_use]
+    pub fn is_scale_osd_animating(&self) -> bool {
+        self.scale_osd.needs_animation()
+    }
+
+    /// 返回界面缩放浮层当前淡入/淡出不透明度（`0.0..=1.0`）。
+    #[must_use]
+    pub fn scale_osd_opacity(&self) -> f32 {
+        self.scale_osd.opacity()
+    }
+
+    /// 构建当前帧的界面缩放浮层只读快照（未显示或已禁用时返回 `None`）。
+    #[must_use]
+    pub fn scale_osd_frame(&self) -> Option<ScaleOsdFrame> {
+        self.scale_osd.build_frame(
+            self.viewport,
+            self.transparency_enabled,
+            self.theme == ThemeKind::HighContrast,
+        )
+    }
+
+    /// 设置全局透明效果开关（关闭时应用内亚克力浮层无抖动回退纯色底板）。
+    pub fn set_transparency_enabled(&mut self, enabled: bool) {
+        if self.transparency_enabled != enabled {
+            self.transparency_enabled = enabled;
+            self.dirty = true;
+        }
+        self.pending_ops
+            .push(PendingContextOp::SetTransparencyEnabled(enabled));
+    }
+
+    fn build_scale_osd_desc(&self) -> unbound_widgets::ScaleOsdDesc {
+        self.scale_osd.build_desc(
+            self.viewport,
+            self.transparency_enabled,
+            self.theme == ThemeKind::HighContrast,
+        )
+    }
+
+    fn tick_scale_osd(&mut self, dt_secs: f32) -> bool {
+        self.scale_osd.tick(dt_secs, self.reduced_motion)
+    }
+
+    fn take_scale_osd_dirty(&mut self) -> bool {
+        self.scale_osd.take_dirty()
+    }
+
+    fn begin_scale_osd_fade_out(&mut self) {
+        self.scale_osd.begin_fade_out(self.reduced_motion);
+        if self.scale_osd.take_dirty() {
+            self.dirty = true;
+        }
+    }
+
+    fn on_scale_osd_window_focus_changed(&mut self, focused: bool) -> bool {
+        let changed = self.scale_osd.on_window_focus_changed(focused);
+        if changed || self.scale_osd.take_dirty() {
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn update_scale_osd_hover(&mut self, pos: Vec2) -> bool {
+        let (inside, btn) = self.scale_osd.hit_test(self.viewport, pos);
+        let changed = self.scale_osd.update_pointer_hover(inside, btn);
+        if changed || self.scale_osd.take_dirty() {
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn hit_test_scale_osd(&self, pos: Vec2) -> (bool, Option<ScaleOsdButton>) {
+        self.scale_osd.hit_test(self.viewport, pos)
+    }
+
+    fn set_scale_osd_pressed(&mut self, btn: Option<ScaleOsdButton>) -> bool {
+        let changed = self.scale_osd.set_pressed_button(btn);
+        if changed || self.scale_osd.take_dirty() {
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    const fn scale_osd_pressed(&self) -> Option<ScaleOsdButton> {
+        self.scale_osd.pressed_button()
+    }
+
+    fn physical_to_logical(&self, x: f64, y: f64) -> Vec2 {
+        let eff = self.effective_scale();
+        Vec2::new(x as f32 / eff, y as f32 / eff)
+    }
+
+    fn handle_scale_osd_left_press(&mut self, pos: Vec2, captured: &mut bool) -> bool {
+        let (in_osd, osd_btn) = self.hit_test_scale_osd(pos);
+        if in_osd {
+            *captured = true;
+            let _ = self.set_scale_osd_pressed(osd_btn);
+            true
+        } else {
+            if self.is_scale_osd_visible() {
+                self.begin_scale_osd_fade_out();
+            }
+            false
+        }
+    }
+
+    fn handle_scale_osd_left_release(&mut self, captured: &mut bool) -> bool {
+        if !*captured {
+            return false;
+        }
+        *captured = false;
+        let pressed_osd = self.scale_osd_pressed();
+        let _ = self.set_scale_osd_pressed(None);
+        let old_eff = self.effective_scale();
+        let pos = self.cursor;
+        let (inside, released_btn) = self.hit_test_scale_osd(pos);
+        if inside && pressed_osd.is_some() && released_btn == pressed_osd {
+            match pressed_osd {
+                Some(ScaleOsdButton::ZoomOut) if self.scale_osd.state().can_zoom_out() => {
+                    let _ = self.step_ui_scale(-1);
+                }
+                Some(ScaleOsdButton::ZoomIn) if self.scale_osd.state().can_zoom_in() => {
+                    let _ = self.step_ui_scale(1);
+                }
+                Some(ScaleOsdButton::Reset) if self.scale_osd.state().can_reset() => {
+                    let _ = self.set_ui_scale(1.0);
+                }
+                _ => {}
+            }
+        }
+        let new_eff = self.effective_scale();
+        if (new_eff - old_eff).abs() > f32::EPSILON {
+            let ratio = old_eff / new_eff;
+            self.cursor = Vec2::new(pos.x * ratio, pos.y * ratio);
+        }
+        let _ = self.update_scale_osd_hover(self.cursor);
+        true
+    }
+
     /// 切换目标主题并触发重绘。
     pub fn set_theme(&mut self, theme: ThemeKind) {
         if self.theme != theme {
@@ -511,6 +836,7 @@ impl AppContext {
             self.theme_dirty = true;
             self.dirty = true;
         }
+        self.pending_ops.push(PendingContextOp::SetTheme(theme));
     }
 
     /// 在暗色与浅色主题间切换。
@@ -569,6 +895,20 @@ pub trait UnboundApp {
         &mut self,
         _ctx: &AppContext,
         _frame: &SplashFrame,
+        _canvas: &mut UiCanvas<'_>,
+    ) -> bool {
+        false
+    }
+
+    /// 自定义绘制界面缩放浮层（`ScaleOsd`）外观的可选钩子（ADR-0081）。
+    ///
+    /// 当运行时托管的缩放浮层可见或处于淡出阶段时调用；应用可根据只读快照 [`ScaleOsdFrame`]
+    /// 通过 `canvas` 接管视觉绘制并返回 `true`，同时无缝复用框架托管的触发时机、倒计时、
+    /// 悬停保活与 `-` / `+` / 复位点击动作。默认返回 `false`，由框架绘制默认应用内亚克力居中胶囊。
+    fn draw_scale_osd(
+        &mut self,
+        _ctx: &AppContext,
+        _frame: &ScaleOsdFrame,
         _canvas: &mut UiCanvas<'_>,
     ) -> bool {
         false
@@ -946,6 +1286,7 @@ struct BuiltFrameScene {
     transforms: Vec<GpuTransform>,
     clips: Vec<GpuClipNode>,
     payloads: Vec<GpuPayload>,
+    backdrops: Vec<BackdropRequest>,
 }
 
 struct RunnerHost<A: UnboundApp> {
@@ -965,6 +1306,7 @@ struct RunnerHost<A: UnboundApp> {
     splash_timer_spawned: bool,
     hovered_caption: Option<TitleBarHit>,
     pressed_caption: Option<TitleBarHit>,
+    scale_osd_pointer_captured: bool,
     frame_metrics: Arc<FrameHitMetrics>,
     theme_set: ThemeSet,
     text: TextSystem,
@@ -975,6 +1317,8 @@ struct RunnerHost<A: UnboundApp> {
     scene_generation: u64,
     swapchain_dirty: bool,
     last_title_press: Option<(Instant, Vec2)>,
+    modifiers: Modifiers,
+    last_frame_instant: Option<Instant>,
     show_control_indicator: bool,
     last_control_activity: Option<Instant>,
     #[cfg(feature = "control-plane")]
@@ -988,7 +1332,6 @@ struct RunnerHost<A: UnboundApp> {
     #[cfg(feature = "control-plane")]
     control_offscreen_size_override: Option<(u32, u32)>,
     devtools_policy: DevToolsPolicy,
-    modifiers: Modifiers,
     console_devtools: DevToolsState,
     console_subscription: Option<ConsoleSubscriptionGuard>,
     console_last_observed_revision: u64,
@@ -1052,8 +1395,9 @@ impl<A: UnboundApp> RunnerHost<A> {
         } else {
             None
         };
+        let eff = self.ctx.effective_scale();
         self.frame_metrics
-            .apply_caption_hit_contract(max_rect, self.ctx.scale, self.ctx.scale);
+            .apply_caption_hit_contract(max_rect, eff, eff);
     }
 
     fn spawn_splash_wake_timer(&mut self) {
@@ -1269,7 +1613,7 @@ impl<A: UnboundApp> RunnerHost<A> {
     }
 
     fn build_frame_scene(&mut self, now: Instant, window_maximized: bool) -> BuiltFrameScene {
-        let scale = self.ctx.scale;
+        let scale = self.ctx.effective_scale();
         let splash_phase = self.splash.phase();
         let splash_showing = matches!(splash_phase, SplashPhase::Showing);
         let is_dark = self.ctx.theme == ThemeKind::Dark;
@@ -1357,11 +1701,38 @@ impl<A: UnboundApp> RunnerHost<A> {
             Self::draw_control_plane_badge(&self.ctx, &mut canvas);
         }
 
+        if let Some(osd_frame) = self.ctx.scale_osd_frame() {
+            let custom = self.app.draw_scale_osd(&self.ctx, &osd_frame, &mut canvas);
+            if !custom {
+                let desc = self.ctx.build_scale_osd_desc();
+                let pct_text = osd_frame.formatted_percentage();
+                let label_glyphs = {
+                    let mut text_ctx = canvas.text_ctx();
+                    text_ctx.shape_line(
+                        &pct_text,
+                        desc.reset_rect(),
+                        desc.recommended_font_size(),
+                        600,
+                        AlignX::Center,
+                        AlignY::Middle,
+                    )
+                };
+                let out = emit_scale_osd(
+                    MANAGED_SCALE_OSD_KEY,
+                    &desc,
+                    ControlState::default(),
+                    &label_glyphs,
+                );
+                canvas.widget(out);
+            }
+        }
+
         BuiltFrameScene {
             primitives: canvas.primitives,
             transforms: canvas.transforms,
             clips: canvas.clips,
             payloads: canvas.payloads,
+            backdrops: canvas.backdrops,
         }
     }
 
@@ -1923,7 +2294,7 @@ impl<A: UnboundApp> RunnerHost<A> {
             (1120, 720)
         };
 
-        let scale = self.ctx.scale.max(0.5);
+        let scale = self.ctx.effective_scale();
         let saved_viewport = self.ctx.viewport;
         if self.ctx.viewport.size.x <= 0.0 || self.ctx.viewport.size.y <= 0.0 {
             self.ctx.viewport = Rect::new(0.0, 0.0, w as f32 / scale, h as f32 / scale);
@@ -1955,6 +2326,13 @@ impl<A: UnboundApp> RunnerHost<A> {
             renderer
                 .resize(w, h)
                 .map_err(|err| format!("offscreen renderer resize failed: {err}"))?;
+            let gpu_backdrops = unbound_app::collect_backdrops_for_theme(
+                &scene_data.backdrops,
+                scale,
+                self.ctx.theme,
+                self.theme_set.palette(self.ctx.theme),
+                self.ctx.transparency_enabled,
+            );
             let upload = SceneUpload {
                 primitives: &scene_data.primitives,
                 transforms: &scene_data.transforms,
@@ -1965,7 +2343,7 @@ impl<A: UnboundApp> RunnerHost<A> {
                 key_prefix: (PassLayer::Ui as u64) << 56,
                 dirty_ranges: &[],
                 aux_changed: true,
-                backdrops: &[],
+                backdrops: &gpu_backdrops,
                 canvas_camera: None,
                 canvas_primitive_count: 0,
             };
@@ -2219,13 +2597,9 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             self.control_offscreen_size_override = None;
             self.sync_control_window_summary(width, height);
         }
+        self.ctx.physical_size = (width, height);
         self.ctx.scale = (window.scale_factor() as f32).max(0.5);
-        self.ctx.viewport = Rect::new(
-            0.0,
-            0.0,
-            width as f32 / self.ctx.scale,
-            height as f32 / self.ctx.scale,
-        );
+        self.ctx.sync_viewport_from_physical();
         self.ctx.dirty = true;
         self.sync_frame_hit_metrics();
 
@@ -2392,12 +2766,8 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             PlatformEvent::CloseRequested => Flow::Exit,
             PlatformEvent::Resized(extent) | PlatformEvent::RecreateSwapchain(extent) => {
                 if !window.is_minimized() && extent.width > 0 && extent.height > 0 {
-                    self.ctx.viewport = Rect::new(
-                        0.0,
-                        0.0,
-                        extent.width as f32 / self.ctx.scale,
-                        extent.height as f32 / self.ctx.scale,
-                    );
+                    self.ctx.physical_size = (extent.width, extent.height);
+                    self.ctx.sync_viewport_from_physical();
                     #[cfg(feature = "control-plane")]
                     {
                         self.fallback_physical_size = (extent.width, extent.height);
@@ -2417,12 +2787,8 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 self.ctx.scale = (factor as f32).max(0.5);
                 let size = window.inner_size();
                 if size.width > 0 && size.height > 0 {
-                    self.ctx.viewport = Rect::new(
-                        0.0,
-                        0.0,
-                        size.width as f32 / self.ctx.scale,
-                        size.height as f32 / self.ctx.scale,
-                    );
+                    self.ctx.physical_size = (size.width, size.height);
+                    self.ctx.sync_viewport_from_physical();
                     self.sync_frame_hit_metrics();
                     self.ctx.dirty = true;
                     state.pacer.request_immediate(Instant::now());
@@ -2437,6 +2803,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                         self.hovered_caption = None;
                         self.pressed_caption = None;
                     }
+                    let _ = self.ctx.on_scale_osd_window_focus_changed(focused);
                     #[cfg(feature = "control-plane")]
                     {
                         let (w, h) = self.fallback_physical_size;
@@ -2500,11 +2867,16 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 window.request_redraw();
                 Flow::Continue
             }
+            PlatformEvent::ModifiersChanged(mods) => {
+                self.modifiers = mods;
+                Flow::Continue
+            }
             PlatformEvent::CursorMoved { x, y } => {
-                let pos = Vec2::new(x as f32, y as f32);
+                let pos = self.ctx.physical_to_logical(x, y);
                 self.ctx.cursor = pos;
 
-                let mut caption_changed = false;
+                let osd_hover_changed = self.ctx.update_scale_osd_hover(pos);
+                let mut caption_changed = osd_hover_changed;
                 if self.title_bar.enabled {
                     let regions = TitleBarRegions::compute_for_config(
                         self.ctx.viewport.size.x,
@@ -2554,6 +2926,15 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 button: MouseButton::Left,
             } => {
                 let pos = self.ctx.cursor;
+                if !self.splash.is_showing()
+                    && self
+                        .ctx
+                        .handle_scale_osd_left_press(pos, &mut self.scale_osd_pointer_captured)
+                {
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                    return Flow::Continue;
+                }
                 if self.title_bar.enabled {
                     let regions = TitleBarRegions::compute_for_config(
                         self.ctx.viewport.size.x,
@@ -2614,6 +2995,14 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 state: ButtonState::Released,
                 button: MouseButton::Left,
             } => {
+                if self
+                    .ctx
+                    .handle_scale_osd_left_release(&mut self.scale_osd_pointer_captured)
+                {
+                    state.pacer.request_immediate(Instant::now());
+                    window.request_redraw();
+                    return Flow::Continue;
+                }
                 if let Some(pressed) = self.pressed_caption.take() {
                     self.ctx.dirty = true;
                     let pos = self.ctx.cursor;
@@ -2640,10 +3029,6 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                 }
                 Flow::Continue
             }
-            PlatformEvent::ModifiersChanged(mods) => {
-                self.modifiers = mods;
-                Flow::Continue
-            }
             PlatformEvent::MouseWheel { delta_x, delta_y } => {
                 if !self.splash.is_showing() {
                     if self.handle_console_drawer_wheel(delta_y as f32) {
@@ -2651,6 +3036,16 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                             state.pacer.request_immediate(Instant::now());
                             window.request_redraw();
                         }
+                        return Flow::Continue;
+                    }
+                    if self.modifiers.control
+                        && self.ctx.scale_osd_config().ctrl_wheel_zoom
+                        && delta_y.abs() > 1e-4
+                    {
+                        let delta_steps = if delta_y > 0.0 { 1 } else { -1 };
+                        let _ = self.ctx.step_ui_scale(delta_steps);
+                        state.pacer.request_immediate(Instant::now());
+                        window.request_redraw();
                         return Flow::Continue;
                     }
                     self.app
@@ -2675,6 +3070,35 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
                             state.pacer.request_immediate(Instant::now());
                             window.request_redraw();
                         }
+                        return Flow::Continue;
+                    }
+                    let osd_handled = match &key {
+                        PlatformKey::Named(name)
+                            if name == "Escape" && self.ctx.is_scale_osd_visible() =>
+                        {
+                            self.ctx.dismiss_scale_osd();
+                            true
+                        }
+                        PlatformKey::Character(ch) if self.modifiers.control => match ch.as_str() {
+                            "+" | "=" => {
+                                let _ = self.ctx.step_ui_scale(1);
+                                true
+                            }
+                            "-" | "_" => {
+                                let _ = self.ctx.step_ui_scale(-1);
+                                true
+                            }
+                            "0" => {
+                                let _ = self.ctx.set_ui_scale(1.0);
+                                true
+                            }
+                            _ => false,
+                        },
+                        _ => false,
+                    };
+                    if osd_handled {
+                        state.pacer.request_immediate(Instant::now());
+                        window.request_redraw();
                         return Flow::Continue;
                     }
                     self.app.on_key(&mut self.ctx, &key, self.modifiers, repeat);
@@ -2713,6 +3137,12 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         self.app.poll_updates(&mut self.ctx);
 
         let now = Instant::now();
+        let dt_secs = self.last_frame_instant.replace(now).map_or(0.0, |prev| {
+            now.saturating_duration_since(prev).as_secs_f32()
+        });
+        if self.ctx.tick_scale_osd(dt_secs) || self.ctx.take_scale_osd_dirty() {
+            self.ctx.dirty = true;
+        }
         if let Some(last_at) = self.last_control_activity {
             if !is_control_indicator_visible(self.show_control_indicator, Some(last_at), now) {
                 self.last_control_activity = None;
@@ -2747,6 +3177,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         if !self.ctx.dirty
             && !self.swapchain_dirty
             && !self.splash.is_active()
+            && !self.ctx.is_scale_osd_animating()
             && !state.pacer.should_render(now)
         {
             return Flow::Continue;
@@ -2801,12 +3232,13 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         }
 
         // 在借用 GPU 之前构建本帧场景并光栅化所需字形。
-        let scale = self.ctx.scale;
+        let scale = self.ctx.effective_scale();
         let BuiltFrameScene {
             primitives,
             transforms,
             clips,
             payloads,
+            backdrops,
         } = self.build_frame_scene(now, window.is_maximized());
         if self.title_bar.enabled {
             self.sync_frame_hit_metrics();
@@ -2854,6 +3286,13 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             }
         };
 
+        let gpu_backdrops = unbound_app::collect_backdrops_for_theme(
+            &backdrops,
+            scale,
+            self.ctx.theme,
+            self.theme_set.palette(self.ctx.theme),
+            self.ctx.transparency_enabled,
+        );
         let upload = SceneUpload {
             primitives: &primitives,
             transforms: &transforms,
@@ -2864,7 +3303,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             key_prefix: (PassLayer::Ui as u64) << 56,
             dirty_ranges: &[],
             aux_changed: true,
-            backdrops: &[],
+            backdrops: &gpu_backdrops,
             canvas_camera: None,
             canvas_primitive_count: 0,
         };
@@ -2897,6 +3336,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
         if matches!(self.splash.phase(), SplashPhase::FadingOut)
             || (matches!(self.splash.phase(), SplashPhase::Showing)
                 && self.splash.config().show_progress_ring)
+            || self.ctx.is_scale_osd_animating()
             || self.ctx.animation_requested
         {
             self.ctx.animation_requested = false;
@@ -3027,24 +3467,32 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
     let wake = WakeHandle::new();
     let startup_handle = StartupHandle::new(wake.clone());
     let init_error = Arc::new(Mutex::new(None));
+    let mut ctx = AppContext {
+        viewport: Rect::new(0.0, 0.0, config.width as f32, config.height as f32),
+        physical_size: (config.width.max(1), config.height.max(1)),
+        cursor: Vec2::ZERO,
+        scale: 1.0,
+        ui_scale: 1.0,
+        theme: resolved_theme,
+        system_accent: None,
+        transparency_enabled: true,
+        reduced_motion: false,
+        title_bar_height,
+        console_drawer_height: 0.0,
+        backdrop_active: false,
+        window_focused: true,
+        dirty: true,
+        theme_dirty: true,
+        animation_requested: false,
+        scale_osd: ManagedScaleOsd::new(),
+        pending_ops: Vec::new(),
+        wake,
+    };
+    ctx.set_scale_osd_config(config.scale_osd);
+    ctx.pending_ops.clear();
     let host = RunnerHost {
         app,
-        ctx: AppContext {
-            viewport: Rect::new(0.0, 0.0, config.width as f32, config.height as f32),
-            cursor: Vec2::ZERO,
-            scale: 1.0,
-            theme: resolved_theme,
-            system_accent: None,
-            transparency_enabled: true,
-            title_bar_height,
-            console_drawer_height: 0.0,
-            backdrop_active: false,
-            window_focused: true,
-            dirty: true,
-            theme_dirty: true,
-            animation_requested: false,
-            wake,
-        },
+        ctx,
         title_bar,
         backdrop_preference: config.backdrop,
         theme_preference: config.theme_preference,
@@ -3059,6 +3507,7 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         splash_timer_spawned: false,
         hovered_caption: None,
         pressed_caption: None,
+        scale_osd_pointer_captured: false,
         frame_metrics: Arc::new(FrameHitMetrics::new()),
         theme_set: ThemeSet::default_set(),
         text: TextSystem::new(),
@@ -3069,6 +3518,8 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         scene_generation: 0,
         swapchain_dirty: false,
         last_title_press: None,
+        modifiers: Modifiers::default(),
+        last_frame_instant: None,
         show_control_indicator: config.show_control_indicator,
         last_control_activity: None,
         #[cfg(feature = "control-plane")]
@@ -3082,7 +3533,6 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         #[cfg(feature = "control-plane")]
         control_offscreen_size_override: None,
         devtools_policy: config.devtools_policy,
-        modifiers: Modifiers::default(),
         console_devtools: {
             let mut dt = DevToolsState::default();
             dt.active_panel = DevToolsPanel::Console;
@@ -3107,6 +3557,223 @@ pub fn run_app<A: UnboundApp>(config: AppConfig, app: A) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// 门面内容图元在 `unbound-app` 运行时中的固定节点键。
+const FACADE_CONTENT_NODE_KEY: u64 = 0x554E_4246_4143_4144;
+
+/// 将高层 [`UnboundApp`] 适配为 [`unbound_app::Application`] 的运行时宿主适配器。
+///
+/// 在 `AppRuntime` 与 `OffscreenTestHarness` 中复用 `unbound-app` 完整的事件仲裁、
+/// 托管 [`ScaleOsdConfig`] 生命周期与离屏 Vulkan 渲染管线，并将 [`Application::draw_scale_osd`]
+/// 透传给 [`UnboundApp::draw_scale_osd`]。
+pub struct FacadeAppAdapter<A: UnboundApp> {
+    config: AppConfig,
+    app: A,
+    ui_ctx: AppContext,
+    text: TextSystem,
+    icon_atlas: IconAtlas,
+    icon_frame_counter: u64,
+}
+
+impl<A: UnboundApp> FacadeAppAdapter<A> {
+    /// 基于 [`AppConfig`] 与高层 [`UnboundApp`] 创建适配器实例。
+    #[must_use]
+    pub fn new(config: AppConfig, app: A) -> Self {
+        let title_bar_height = if config.custom_title_bar {
+            config.title_bar.resolved_height()
+        } else {
+            0.0
+        };
+        let resolved_theme =
+            resolve_theme_preference(config.theme_preference, None, config.initial_theme);
+        let mut ui_ctx = AppContext {
+            viewport: Rect::new(0.0, 0.0, config.width as f32, config.height as f32),
+            physical_size: (config.width.max(1), config.height.max(1)),
+            cursor: Vec2::ZERO,
+            scale: 1.0,
+            ui_scale: 1.0,
+            theme: resolved_theme,
+            system_accent: None,
+            transparency_enabled: true,
+            reduced_motion: false,
+            title_bar_height,
+            console_drawer_height: 0.0,
+            backdrop_active: false,
+            window_focused: true,
+            dirty: true,
+            theme_dirty: false,
+            animation_requested: false,
+            scale_osd: ManagedScaleOsd::new(),
+            pending_ops: Vec::new(),
+            wake: WakeHandle::new(),
+        };
+        ui_ctx.set_scale_osd_config(config.scale_osd);
+        ui_ctx.pending_ops.clear();
+        Self {
+            config,
+            app,
+            ui_ctx,
+            text: TextSystem::new(),
+            icon_atlas: IconAtlas::new(),
+            icon_frame_counter: 0,
+        }
+    }
+
+    /// 只读访问内部封装的 [`UnboundApp`]。
+    #[must_use]
+    pub const fn app(&self) -> &A {
+        &self.app
+    }
+
+    /// 可变访问内部封装的 [`UnboundApp`]。
+    pub fn app_mut(&mut self) -> &mut A {
+        &mut self.app
+    }
+
+    /// 只读访问同步后的门面 [`AppContext`]。
+    #[must_use]
+    pub const fn ui_context(&self) -> &AppContext {
+        &self.ui_ctx
+    }
+
+    fn sync_from_runtime_ctx(&mut self, rt_ctx: &RuntimeAppContext) {
+        self.ui_ctx.viewport = Rect::new(0.0, 0.0, rt_ctx.viewport.x, rt_ctx.viewport.y);
+        self.ui_ctx.scale = rt_ctx.os_scale;
+        self.ui_ctx.ui_scale = rt_ctx.ui_scale;
+        self.ui_ctx.theme = rt_ctx.theme;
+        self.ui_ctx.transparency_enabled = rt_ctx.transparency_enabled();
+        self.ui_ctx.window_focused = rt_ctx.window_focused;
+        self.ui_ctx.scale_osd.set_config(rt_ctx.scale_osd_config());
+        self.ui_ctx.scale_osd.sync_scale_silent(rt_ctx.ui_scale);
+        let _ = self.ui_ctx.scale_osd.take_dirty();
+    }
+
+    fn flush_pending_ops_to_runtime(&mut self, rt_ctx: &mut RuntimeAppContext) -> bool {
+        if self.ui_ctx.pending_ops.is_empty() {
+            return false;
+        }
+        let ops = core::mem::take(&mut self.ui_ctx.pending_ops);
+        for op in ops {
+            match op {
+                PendingContextOp::SetUiScale(s) => {
+                    let _ = rt_ctx.set_ui_scale(s);
+                }
+                PendingContextOp::SetUiScaleSilent(s) => {
+                    let _ = rt_ctx.set_ui_scale_silent(s);
+                }
+                PendingContextOp::StepUiScale(d) => {
+                    let _ = rt_ctx.step_ui_scale(d);
+                }
+                PendingContextOp::SetScaleOsdEnabled(enabled) => {
+                    rt_ctx.set_scale_osd_enabled(enabled);
+                }
+                PendingContextOp::SetScaleOsdConfig(cfg) => {
+                    rt_ctx.set_scale_osd_config(cfg);
+                }
+                PendingContextOp::DismissScaleOsd => {
+                    rt_ctx.dismiss_scale_osd();
+                }
+                PendingContextOp::SetTheme(theme) => {
+                    rt_ctx.theme = theme;
+                }
+                PendingContextOp::SetTransparencyEnabled(enabled) => {
+                    rt_ctx.set_transparency_enabled(enabled);
+                }
+            }
+        }
+        self.sync_from_runtime_ctx(rt_ctx);
+        true
+    }
+}
+
+impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
+    type State = ();
+
+    fn init(&mut self, ctx: &mut RuntimeAppContext) -> Self::State {
+        ctx.set_scale_osd_config(self.config.scale_osd);
+        self.sync_from_runtime_ctx(ctx);
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        ctx: &mut RuntimeAppContext,
+    ) -> EventOutcome {
+        self.sync_from_runtime_ctx(ctx);
+        match event {
+            AppEvent::Click { pos, .. } => {
+                self.ui_ctx.cursor = pos;
+                self.app.on_click(&mut self.ui_ctx, pos.x, pos.y);
+            }
+            AppEvent::PointerMove { pos, .. } => {
+                self.ui_ctx.cursor = pos;
+                self.app.on_pointer_move(&mut self.ui_ctx, pos.x, pos.y);
+            }
+            _ => {}
+        }
+        let mutated =
+            self.flush_pending_ops_to_runtime(ctx) || core::mem::take(&mut self.ui_ctx.dirty);
+        if mutated {
+            EventOutcome::new(DirtyFlags::PAINT)
+        } else {
+            EventOutcome::default()
+        }
+    }
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
+        self.ui_ctx.viewport = Rect::new(0.0, 0.0, view.ctx.viewport.x, view.ctx.viewport.y);
+        self.ui_ctx.theme = view.ctx.theme;
+        let scale = view.ctx.effective_scale;
+        self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
+        self.icon_atlas.begin_frame(self.icon_frame_counter);
+        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale);
+        self.app.draw(&self.ui_ctx, &mut canvas);
+        let (out, backdrops) = canvas.into_widget_output();
+        view.push(FACADE_CONTENT_NODE_KEY, out);
+        for req in backdrops {
+            view.request_backdrop(req);
+        }
+    }
+
+    fn draw_scale_osd(
+        &mut self,
+        _state: &Self::State,
+        frame: &ScaleOsdFrame,
+        view: &mut ViewBuilder<'_>,
+    ) -> bool {
+        self.ui_ctx.viewport = Rect::new(0.0, 0.0, view.ctx.viewport.x, view.ctx.viewport.y);
+        self.ui_ctx.theme = view.ctx.theme;
+        self.ui_ctx.ui_scale = frame.scale;
+        let scale = view.ctx.effective_scale;
+        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale);
+        let taken = self.app.draw_scale_osd(&self.ui_ctx, frame, &mut canvas);
+        if taken {
+            let out = canvas.into_topmost_overlay_output(MANAGED_SCALE_OSD_KEY, frame.pill_rect);
+            view.push(MANAGED_SCALE_OSD_KEY, out);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn on_after_layout(
+        &mut self,
+        _state: &mut Self::State,
+        _layout: &LayoutQuery<'_>,
+        ctx: &mut RuntimeAppContext,
+    ) -> DirtyFlags {
+        self.sync_from_runtime_ctx(ctx);
+        self.app.poll_updates(&mut self.ui_ctx);
+        let mutated =
+            self.flush_pending_ops_to_runtime(ctx) || core::mem::take(&mut self.ui_ctx.dirty);
+        if mutated {
+            DirtyFlags::PAINT
+        } else {
+            DirtyFlags::NONE
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3144,6 +3811,63 @@ mod tests {
         // 极窄窗口仍保证拖拽区至少保留 48px。
         let narrow = TitleBarRegions::compute(160.0, DEFAULT_TITLE_BAR_HEIGHT);
         assert!(narrow.drag.size.x >= TITLE_BAR_MIN_DRAG_WIDTH);
+    }
+
+    #[test]
+    fn app_context_scale_osd_runtime_controls_and_silent_sync() {
+        let mut ctx = AppContext {
+            viewport: Rect::new(0.0, 0.0, 1000.0, 600.0),
+            physical_size: (1000, 600),
+            cursor: Vec2::ZERO,
+            scale: 1.0,
+            ui_scale: 1.0,
+            theme: ThemeKind::Dark,
+            system_accent: None,
+            transparency_enabled: true,
+            reduced_motion: true,
+            title_bar_height: 32.0,
+            console_drawer_height: 0.0,
+            backdrop_active: false,
+            window_focused: true,
+            dirty: false,
+            theme_dirty: false,
+            animation_requested: false,
+            scale_osd: ManagedScaleOsd::new(),
+            pending_ops: Vec::new(),
+            wake: WakeHandle::new(),
+        };
+        assert_eq!(ctx.ui_scale(), 1.0);
+        assert!(ctx.scale_osd_enabled());
+        assert_eq!(
+            ctx.scale_osd_config().anchor,
+            unbound_math::RectAnchor::Center
+        );
+        assert!(!ctx.is_scale_osd_visible());
+
+        // 静默缩放不唤醒浮层。
+        assert!((ctx.set_ui_scale_silent(1.5) - 1.5).abs() < 1e-4);
+        assert!((ctx.ui_scale() - 1.5).abs() < 1e-4);
+        assert!(!ctx.is_scale_osd_visible());
+
+        // 显式缩放唤醒浮层，dismiss 立即关闭。
+        assert!((ctx.set_ui_scale(1.75) - 1.75).abs() < 1e-4);
+        assert!(ctx.is_scale_osd_visible());
+        ctx.dismiss_scale_osd();
+        assert!(!ctx.is_scale_osd_visible());
+
+        // 步进缩放唤醒浮层，运行期关闭立即隐藏。
+        assert!((ctx.step_ui_scale(1) - 2.0).abs() < 1e-4);
+        assert!(ctx.is_scale_osd_visible());
+        ctx.set_scale_osd_config(
+            ScaleOsdConfig::default().with_anchor(unbound_math::RectAnchor::BottomLeft),
+        );
+        assert_eq!(
+            ctx.scale_osd_config().anchor,
+            unbound_math::RectAnchor::BottomLeft
+        );
+        ctx.set_scale_osd_enabled(false);
+        assert!(!ctx.scale_osd_enabled());
+        assert!(!ctx.is_scale_osd_visible());
     }
 
     #[test]
@@ -3423,6 +4147,109 @@ mod tests {
         );
         assert!(
             dispatch_app_control_command(&mut app, "app.missing", serde_json::Value::Null).is_err()
+        );
+    }
+
+    #[test]
+    fn runner_host_hidpi_scale_osd_hit_top_anchor_priority_and_boundary_guards() {
+        let mut ctx = AppContext {
+            viewport: Rect::new(0.0, 0.0, 1000.0, 600.0),
+            physical_size: (2000, 1200),
+            cursor: Vec2::ZERO,
+            scale: 2.0,
+            ui_scale: 1.0,
+            theme: ThemeKind::Dark,
+            system_accent: None,
+            transparency_enabled: true,
+            reduced_motion: true,
+            title_bar_height: 32.0,
+            console_drawer_height: 0.0,
+            backdrop_active: false,
+            window_focused: true,
+            dirty: false,
+            theme_dirty: false,
+            animation_requested: false,
+            scale_osd: ManagedScaleOsd::new(),
+            pending_ops: Vec::new(),
+            wake: WakeHandle::new(),
+        };
+        // 1. TopCenter 锚点与 32px 标题栏重叠，且 HiDPI os_scale = 2.0。
+        ctx.set_scale_osd_config(
+            ScaleOsdConfig::default()
+                .with_anchor(unbound_math::RectAnchor::TopCenter)
+                .with_margin(4.0),
+        );
+        let _ = ctx.set_ui_scale(1.25);
+        assert!((ctx.effective_scale() - 2.5).abs() < 1e-4);
+
+        let frame = ctx.scale_osd_frame().expect("TopCenter OSD visible");
+        assert!(
+            frame.pill_rect.origin.y < 32.0,
+            "TopCenter OSD should overlap title bar region"
+        );
+        let title_regions = TitleBarRegions::compute_for_config(
+            ctx.viewport.size.x,
+            &TitleBarConfig::default(),
+            false,
+        );
+        let reset_center = frame.reset_rect.center();
+        assert_eq!(
+            hit_test_title_bar(title_regions, reset_center.x, reset_center.y),
+            Some(TitleBarHit::Drag),
+            "same coordinate lies inside title bar drag strip"
+        );
+
+        // 2. 物理坐标 (eff = 2.5) 经 physical_to_logical 换算后准确命中胶囊，优先于标题栏捕获。
+        let phys_x = (reset_center.x * ctx.effective_scale()) as f64;
+        let phys_y = (reset_center.y * ctx.effective_scale()) as f64;
+        let logical = ctx.physical_to_logical(phys_x, phys_y);
+        assert!((logical.x - reset_center.x).abs() < 1e-3);
+        assert!((logical.y - reset_center.y).abs() < 1e-3);
+        ctx.cursor = logical;
+
+        let mut captured = false;
+        assert!(ctx.handle_scale_osd_left_press(logical, &mut captured));
+        assert!(captured);
+        assert_eq!(ctx.scale_osd_pressed(), Some(ScaleOsdButton::Reset));
+        assert!(ctx.handle_scale_osd_left_release(&mut captured));
+        assert!(!captured);
+        assert!((ctx.ui_scale() - 1.0).abs() < 1e-4);
+        // 缩放从 1.25 -> 1.0 后指针按 old_eff/new_eff 换算并保持在胶囊内悬停。
+        assert!((ctx.cursor.x - reset_center.x * 1.25).abs() < 1e-2);
+        assert!(ctx.scale_osd.state().is_hovered());
+
+        // 3. 点击胶囊空白边缘区域也应被捕获并在释放时吞掉，不透传。
+        let frame_100 = ctx.scale_osd_frame().expect("OSD still visible at 100%");
+        let blank_pt = Vec2::new(
+            frame_100.pill_rect.origin.x + 2.0,
+            frame_100.pill_rect.origin.y + 2.0,
+        );
+        ctx.cursor = blank_pt;
+        assert!(ctx.handle_scale_osd_left_press(blank_pt, &mut captured));
+        assert!(captured);
+        assert_eq!(ctx.scale_osd_pressed(), None);
+        assert!(ctx.handle_scale_osd_left_release(&mut captured));
+        assert!(!captured);
+
+        // 4. 边界禁用守卫：100% 时点 `-` 不降标，350% 时点 `+` 不升标。
+        let zoom_out_pt = frame_100.zoom_out_rect.center();
+        ctx.cursor = zoom_out_pt;
+        assert!(ctx.handle_scale_osd_left_press(zoom_out_pt, &mut captured));
+        assert!(ctx.handle_scale_osd_left_release(&mut captured));
+        assert!(
+            (ctx.ui_scale() - 1.0).abs() < 1e-4,
+            "disabled ZoomOut at 100% must not change ui_scale"
+        );
+
+        let _ = ctx.set_ui_scale(3.5);
+        let frame_max = ctx.scale_osd_frame().expect("OSD visible at 350%");
+        let zoom_in_pt = frame_max.zoom_in_rect.center();
+        ctx.cursor = zoom_in_pt;
+        assert!(ctx.handle_scale_osd_left_press(zoom_in_pt, &mut captured));
+        assert!(ctx.handle_scale_osd_left_release(&mut captured));
+        assert!(
+            (ctx.ui_scale() - 3.5).abs() < 1e-4,
+            "disabled ZoomIn at 350% must not change ui_scale"
         );
     }
 }

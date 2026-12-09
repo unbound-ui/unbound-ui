@@ -15,7 +15,7 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPayload;
 use unbound_gpu::{FrameTiming, GpuMemoryWatermark, GpuPrimitiveInstance};
 use unbound_input::{CursorKind, HitRegion};
-use unbound_math::{Rect, Vec2};
+use unbound_math::{Rect, RectAnchor, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
@@ -554,6 +554,18 @@ impl PerformanceMonitorCorner {
             Self::BottomLeft => Self::TopLeft,
             Self::TopLeft => Self::TopRight,
             Self::TopRight => Self::BottomRight,
+        }
+    }
+}
+
+impl From<PerformanceMonitorCorner> for RectAnchor {
+    #[inline]
+    fn from(corner: PerformanceMonitorCorner) -> Self {
+        match corner {
+            PerformanceMonitorCorner::TopLeft => Self::TopLeft,
+            PerformanceMonitorCorner::TopRight => Self::TopRight,
+            PerformanceMonitorCorner::BottomLeft => Self::BottomLeft,
+            PerformanceMonitorCorner::BottomRight => Self::BottomRight,
         }
     }
 }
@@ -2436,5 +2448,21 @@ mod tests {
             state.handle_action(9, copy_button_key(9)),
             PerformanceMonitorAction::CopySnapshot
         );
+    }
+
+    #[test]
+    fn performance_monitor_corner_converts_losslessly_to_rect_anchor() {
+        let pairs = [
+            (PerformanceMonitorCorner::TopLeft, RectAnchor::TopLeft),
+            (PerformanceMonitorCorner::TopRight, RectAnchor::TopRight),
+            (PerformanceMonitorCorner::BottomLeft, RectAnchor::BottomLeft),
+            (
+                PerformanceMonitorCorner::BottomRight,
+                RectAnchor::BottomRight,
+            ),
+        ];
+        for (corner, expected) in pairs {
+            assert_eq!(RectAnchor::from(corner), expected);
+        }
     }
 }

@@ -46,6 +46,7 @@ mod read_only_input;
 mod router_navigation;
 mod runtime_headless;
 mod runtime_subsystems;
+mod scale_osd_runtime;
 mod scroll_persistence;
 mod settings_and_select;
 mod shortcut_command_system;

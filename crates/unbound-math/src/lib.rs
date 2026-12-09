@@ -8,12 +8,14 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 #![warn(missing_debug_implementations)]
 
+pub mod anchor;
 pub mod color;
 pub mod f16;
 pub mod rect;
 pub mod transform;
 pub mod vec2;
 
+pub use anchor::RectAnchor;
 pub use color::{Color, Oklab, Oklch, Srgba};
 pub use f16::{f16_to_f32, f32_to_f16};
 pub use rect::{Rect, project_rounded_radii};

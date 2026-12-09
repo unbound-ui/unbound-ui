@@ -5591,32 +5591,26 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             }
             PlatformEvent::MouseWheel { delta_x, delta_y } => {
                 ctx.pacer.note_activity(Instant::now());
-                if ctx.modifiers.control {
-                    let step = if delta_y > 0.0 {
-                        1
-                    } else if delta_y < 0.0 {
-                        -1
-                    } else {
-                        0
-                    };
-                    if step != 0 {
-                        let prev_scale = ctx.runtime.context().ui_scale;
-                        let next_scale = ctx.runtime.context_mut().step_ui_scale(step);
+                let prev_scale = ctx.runtime.context().ui_scale;
+                let was_osd_visible = ctx.runtime.context().is_scale_osd_visible();
+                let _ = ctx
+                    .runtime
+                    .wheel(ctx.pointer, Vec2::new(delta_x as f32, delta_y as f32));
+                let next_scale = ctx.runtime.context().ui_scale;
+                let scale_changed = (next_scale - prev_scale).abs() > 1e-4;
+                let osd_woke = !was_osd_visible && ctx.runtime.context().is_scale_osd_visible();
+                if scale_changed || osd_woke {
+                    if scale_changed {
                         let size = window.inner_size();
                         ctx.runtime.sync_physical_viewport(
                             Vec2::new(size.width.max(1) as f32, size.height.max(1) as f32),
                             os_scale,
                         );
-                        if (next_scale - prev_scale).abs() > f32::EPSILON {
-                            let _ = ctx
-                                .runtime
-                                .dispatch(crate::AppEvent::UiScaleChanged { scale: next_scale });
-                        }
-                        window.request_redraw();
+                        let _ = ctx
+                            .runtime
+                            .dispatch(crate::AppEvent::UiScaleChanged { scale: next_scale });
                     }
-                } else {
-                    ctx.runtime
-                        .wheel(ctx.pointer, Vec2::new(delta_x as f32, delta_y as f32));
+                    window.request_redraw();
                 }
             }
             PlatformEvent::KeyInput {
@@ -6303,7 +6297,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             effective_scale,
                             active_theme,
                             &active_palette,
-                            true,
+                            ctx.runtime.context().transparency_enabled,
                         );
                         let canvas_camera = ctx.runtime.resolved_canvas_gpu_camera();
                         let mut splash_keep_animating = false;
@@ -6674,7 +6668,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
 
         let pointer_local = ctx.pointer;
-        let keep_animating = ctx.runtime.context().scale_osd_remaining > 0.0
+        let keep_animating = ctx.runtime.context().is_scale_osd_animating()
             || report.dirty.needs_rebuild()
             || before_render_dirty != DirtyFlags::NONE;
         ctx.pacer.set_animating(keep_animating);
