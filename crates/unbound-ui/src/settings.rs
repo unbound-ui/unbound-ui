@@ -27,7 +27,9 @@ use unbound_widgets::{
 pub use unbound_app::i18n::Locale;
 pub use unbound_app::settings::{
     SettingsCard, SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy,
-    SettingsExpanderBody, SettingsIconSlot, SettingsIconSlotWidget, SettingsPage, SettingsSection,
+    SettingsExpandableListItem, SettingsExpanderBody, SettingsHeroHeader, SettingsIconSlot,
+    SettingsIconSlotWidget, SettingsListItemCard, SettingsListToolbar, SettingsPage,
+    SettingsSection, SettingsUpdateHero, format_settings_metadata,
 };
 pub use unbound_app::settings_system::{
     ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, AppearanceStylePreset,

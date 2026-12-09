@@ -182,6 +182,45 @@ pub mod geometry {
     pub const SETTINGS_CARD_STACK_GAP: f32 = 3.0;
     /// 设置页同节相邻独立卡片视觉填充缝隙（`1px` 上卡底边 + `3px` 画布背景 + `1px` 下卡顶边 = **`5px`**）。
     pub const SETTINGS_CARD_VISUAL_GAP: f32 = SETTINGS_CARD_STACK_GAP + 2.0;
+    /// Win11 更新页无框 Hero 状态大图标槽边长（Phase 1 实测 **`96×96px`**）。
+    pub const SETTINGS_UPDATE_HERO_ICON_SIZE: f32 = 96.0;
+    /// Win11 更新页 Hero 大图标右缘到主状态文案左缘的水平间距（Phase 1 实测 **`18px`**）。
+    pub const SETTINGS_UPDATE_HERO_ICON_GAP: f32 = 18.0;
+    /// Win11 更新页 Hero 主状态标题字号（Phase 1 实测 **`18px` Semibold**）。
+    pub const SETTINGS_UPDATE_HERO_TITLE_SIZE: f32 = 18.0;
+    /// Win11 更新页 Hero 副状态文案字号（Phase 1 实测 **`14px` Regular**）。
+    pub const SETTINGS_UPDATE_HERO_SUBTITLE_SIZE: f32 = 14.0;
+    /// Win11 更新页 Hero 右侧强调色主按钮宽度（Phase 1 实测 **`136px`**，右缘与下方 1000px 卡片 0px 齐平）。
+    pub const SETTINGS_UPDATE_HERO_BUTTON_WIDTH: f32 = 136.0;
+    /// Win11 更新页 Hero 右侧强调色主按钮高度（Phase 1 实测 **`32px`**）。
+    pub const SETTINGS_UPDATE_HERO_BUTTON_HEIGHT: f32 = 32.0;
+    /// Win11 更新页 Hero 检查中态强调色进度条宽度（Phase 1 实测 **`293px`**）。
+    pub const SETTINGS_UPDATE_HERO_PROGRESS_WIDTH: f32 = 293.0;
+    /// Win11 更新页 Hero 检查中态强调色进度条高度（Phase 1 实测 **`3px`**）。
+    pub const SETTINGS_UPDATE_HERO_PROGRESS_HEIGHT: f32 = 3.0;
+    /// Win11 更新页 Hero 容器底到下方分节标题的垂直间距（Phase 1 实测 **`14px`**）。
+    pub const SETTINGS_UPDATE_HERO_BOTTOM_GAP: f32 = 14.0;
+    /// Win11 系统/概览页顶部 Hero 缩略图/媒体槽默认宽度（Phase 1 实测 **`112px`**）。
+    pub const SETTINGS_HERO_MEDIA_WIDTH: f32 = 112.0;
+    /// Win11 系统/概览页顶部 Hero 缩略图/媒体槽默认高度（Phase 1 实测 **`82px`**）。
+    pub const SETTINGS_HERO_MEDIA_HEIGHT: f32 = 82.0;
+    /// Win11 可管理列表页工具栏搜索输入框宽度（Phase 1 实测 **`367px`**）。
+    pub const SETTINGS_LIST_SEARCH_WIDTH: f32 = 367.0;
+    /// Win11 可管理列表页工具栏搜索输入框高度（Phase 1 实测 **`32px`**）。
+    pub const SETTINGS_LIST_SEARCH_HEIGHT: f32 = 32.0;
+    /// Win11 可管理列表页双行工具栏行间距（Row 1 到 Row 2，Phase 1 实测 **`26px`**）。
+    pub const SETTINGS_LIST_TOOLBAR_ROW_GAP: f32 = 26.0;
+    /// Win11 可管理列表页工具栏到首张列表卡片的垂直间距（Phase 1 实测 **`10px`**）。
+    pub const SETTINGS_LIST_TOOLBAR_BOTTOM_GAP: f32 = 10.0;
+    /// Win11 可管理列表项卡片前置图标槽边长（Phase 1 实测 **`24×24px`**）。
+    pub const SETTINGS_LIST_ITEM_ICON_SIZE: f32 = 24.0;
+    /// Win11 可管理列表项图标槽右缘到文案左缘间距（`17 + 24 + 16 = 57px`）。
+    pub const SETTINGS_LIST_ITEM_ICON_GAP: f32 = 16.0;
+    /// Win11 可管理列表项文案相对卡片外框左缘缩进（Phase 1 实测 **`57px`**）。
+    pub const SETTINGS_LIST_ITEM_TEXT_INSET: f32 =
+        SETTINGS_ROW_ICON_INSET + SETTINGS_LIST_ITEM_ICON_SIZE + SETTINGS_LIST_ITEM_ICON_GAP;
+    /// Win11 可管理列表项右侧三点更多菜单触发器尺寸（Phase 1 实测 **`40×40px`**）。
+    pub const SETTINGS_LIST_ITEM_MORE_BUTTON_SIZE: f32 = 40.0;
     /// 浮层容器圆角半径（菜单、气泡、弹窗等，对齐 WinUI 3 `OverlayCornerRadius = 8`）。
     pub const OVERLAY_RADIUS: f32 = 8.0;
 }
@@ -229,6 +268,21 @@ mod tests {
         assert!((geometry::SETTINGS_TRAILING_EXPANDER_INSET - 45.0).abs() < f32::EPSILON);
         assert!((geometry::SETTINGS_TRAILING_CHEVRON_GAP - 4.0).abs() < f32::EPSILON);
         assert!((geometry::SETTINGS_TRAILING_CHEVRON_BUTTON_SIZE - 32.0).abs() < f32::EPSILON);
+        // Phase 1 实测 Win11 页面范式几何常量（#1045 / #1047）
+        assert!((geometry::SETTINGS_UPDATE_HERO_ICON_SIZE - 96.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_UPDATE_HERO_ICON_GAP - 18.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_UPDATE_HERO_BUTTON_WIDTH - 136.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_UPDATE_HERO_BUTTON_HEIGHT - 32.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_UPDATE_HERO_PROGRESS_WIDTH - 293.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_UPDATE_HERO_PROGRESS_HEIGHT - 3.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_UPDATE_HERO_BOTTOM_GAP - 14.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_LIST_SEARCH_WIDTH - 367.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_LIST_SEARCH_HEIGHT - 32.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_LIST_TOOLBAR_ROW_GAP - 26.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_LIST_TOOLBAR_BOTTOM_GAP - 10.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_LIST_ITEM_ICON_SIZE - 24.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_LIST_ITEM_TEXT_INSET - 57.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_LIST_ITEM_MORE_BUTTON_SIZE - 40.0).abs() < f32::EPSILON);
         assert!((geometry::CARD_RADIUS - 4.0).abs() < f32::EPSILON);
         assert!((geometry::OVERLAY_RADIUS - 8.0).abs() < f32::EPSILON);
         assert!((TITLE_BAR_FUSED_HEIGHT - 48.0).abs() < f32::EPSILON);
