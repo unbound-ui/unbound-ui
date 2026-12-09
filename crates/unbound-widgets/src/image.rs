@@ -7,7 +7,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_asset::AssetId;
-pub use unbound_gpu::TextureBlurParams;
+pub use unbound_gpu::{TextureAddressMode, TextureBlurParams};
 pub use unbound_gpu::data::{ExternalTextureFilter, ImageChannelMask};
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{HitRegion, Shape};
@@ -235,6 +235,8 @@ pub struct ImageDesc {
     pub opacity: f32,
     /// 无限平铺模式（默认 [`TilingMode::None`]）。
     pub tiling_mode: TilingMode,
+    /// 平铺纹理 UV 寻址模式（默认 [`TextureAddressMode::ClampToEdge`]，开启平铺时未显式指定则按 `tiling_mode` 自动推导）。
+    pub address_mode: TextureAddressMode,
     /// 可选平铺可见裁剪视口（`None` 时退化为图元自身包围盒）。
     pub tiling_viewport: Option<Rect>,
     /// 可选基准单瓦片矩形（`None` 时退化为图元自身包围盒）。
@@ -274,6 +276,7 @@ impl ImageDesc {
             flip_y: false,
             opacity: 1.0,
             tiling_mode: TilingMode::None,
+            address_mode: TextureAddressMode::ClampToEdge,
             tiling_viewport: None,
             tile_rect: None,
             blur: TextureBlurParams::NONE,
@@ -433,6 +436,13 @@ impl ImageDesc {
     #[must_use]
     pub fn with_tiling_mode(mut self, tiling_mode: TilingMode) -> Self {
         self.tiling_mode = tiling_mode;
+        self
+    }
+
+    /// 设置平铺纹理 UV 寻址模式（`Repeat` / `MirroredRepeat` / `ClampToEdge`）。
+    #[must_use]
+    pub fn with_address_mode(mut self, address_mode: TextureAddressMode) -> Self {
+        self.address_mode = address_mode;
         self
     }
 
