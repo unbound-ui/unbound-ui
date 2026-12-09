@@ -5590,12 +5590,18 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         0
                     };
                     if step != 0 {
-                        let _ = ctx.runtime.context_mut().step_ui_scale(step);
+                        let prev_scale = ctx.runtime.context().ui_scale;
+                        let next_scale = ctx.runtime.context_mut().step_ui_scale(step);
                         let size = window.inner_size();
                         ctx.runtime.sync_physical_viewport(
                             Vec2::new(size.width.max(1) as f32, size.height.max(1) as f32),
                             os_scale,
                         );
+                        if (next_scale - prev_scale).abs() > f32::EPSILON {
+                            let _ = ctx
+                                .runtime
+                                .dispatch(crate::AppEvent::UiScaleChanged { scale: next_scale });
+                        }
                         window.request_redraw();
                     }
                 } else {

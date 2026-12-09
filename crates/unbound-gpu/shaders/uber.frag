@@ -44,6 +44,18 @@ float clip_slot_coverage(vec4 rect, uvec2 radii_packed) {
     if (half_size.x >= 1.0e8 || half_size.y >= 1.0e8) {
         return 1.0;
     }
+    float scale = pc.camera_zoom * pc.dpi_scale;
+    if (scale > 1e-5) {
+        // 与顶点阶段一致：将轴对齐裁剪槽边界外扩对齐至整数物理像素边缘，
+        // 避免分数缩放下紧贴 CLIP 容器边缘的 1px 边框被亚像素 SDF 裁剪削薄。
+        vec2 half_vp = pc.viewport_size * 0.5;
+        vec2 min_s = floor(rel_to_screen(center_rel - half_size, scale, half_vp) + 1e-4);
+        vec2 max_s = ceil(rel_to_screen(center_rel + half_size, scale, half_vp) - 1e-4);
+        if (max_s.x > min_s.x && max_s.y > min_s.y) {
+            center_rel = screen_to_rel((min_s + max_s) * 0.5, scale, half_vp);
+            half_size = (max_s - min_s) * (0.5 / scale);
+        }
+    }
     float sd = sd_rounded_box(v_rel - center_rel, half_size, unpack_radii(radii_packed));
     // 世界空间单位下的抗锯齿宽度：varying 的导数给出每像素对应的世界单位，
     // 使边缘在任意缩放下恒为 1 像素宽。
@@ -586,7 +598,8 @@ void main() {
         // 描边即无填充的边框：颜色存放在边框令牌中，填充令牌保持为“无”，
         // 与有边框无内部填充的圆角矩形完全一致。
         vec4 stroke = resolve_color(v_tokens.y, (flags & FLAG_DIRECT_RGBA_BORDER) != 0u);
-        float bw = max(v_border_pad.x, 0.5);
+        float inv_scale = 1.0 / max(pc.camera_zoom * pc.dpi_scale, 1e-5);
+        float bw = v_border_pad.x > 0.0 ? v_border_pad.x : inv_scale;
         float outer = self_alpha;
         float inner = coverage_from_sd(sd + bw, aa);
         float ring = clamp(outer - inner, 0.0, 1.0);

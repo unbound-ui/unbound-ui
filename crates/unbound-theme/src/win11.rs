@@ -429,10 +429,77 @@ pub fn accent_ramp(
     }
 }
 
-/// 从操作系统实时强调色派生 Win11 强调色五元组 `(primary, hover, pressed, soft, on_primary)`。
+/// Windows 11 原生系统强调色调色板（线性 RGBA，对应 `Explorer\Accent\AccentPalette` 7 个有效槽位）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Win11AccentPalette {
+    /// `SystemAccentColorLight3`（深色模式按压态）。
+    pub light3: Color,
+    /// `SystemAccentColorLight2`（深色模式主强调色）。
+    pub light2: Color,
+    /// `SystemAccentColorLight1`（深色模式悬停态）。
+    pub light1: Color,
+    /// `SystemAccentColor`（系统基准强调色）。
+    pub base: Color,
+    /// `SystemAccentColorDark1`（浅色模式主强调色）。
+    pub dark1: Color,
+    /// `SystemAccentColorDark2`（浅色模式悬停态）。
+    pub dark2: Color,
+    /// `SystemAccentColorDark3`（浅色模式按压态）。
+    pub dark3: Color,
+}
+
+/// 直接使用 Windows 11 系统原生 `AccentPalette` 槽位构建强调色五元组
+/// `(primary, hover, pressed, soft, on_primary)`，1:1 对齐 WinUI 3 系统强调色。
 ///
-/// 保留原始系统强调色的 OKLCH 色相，在暗色模式下确保足够亮度可读性（避免深蓝/暗紫在深灰表面上发闷），
-/// 在浅色模式下钳制亮度保证白字对比度。
+/// - 深色模式：主色 = `Light2`，悬停 = `Light1`，按压 = `Light3`；
+/// - 浅色模式：主色 = `Dark1`，悬停 = `Dark2`，按压 = `Dark3`。
+#[must_use]
+pub fn accent_ramp_from_palette(
+    palette: Win11AccentPalette,
+    dark_mode: bool,
+) -> (Color, Color, Color, Color, Color) {
+    let base_oklch = palette.base.to_oklch();
+    let hue = if base_oklch.h_deg.is_finite() {
+        base_oklch.h_deg
+    } else {
+        255.0
+    };
+    let raw_chroma = if base_oklch.c.is_finite() {
+        base_oklch.c.max(0.0)
+    } else {
+        0.10
+    };
+
+    if dark_mode {
+        let primary = palette.light2;
+        let hover = palette.light1;
+        let pressed = palette.light3;
+        let soft = Oklch::new(0.30, (raw_chroma * 0.45).min(0.08), hue, 1.0).to_linear();
+        let on_primary = if primary.luminance_perceptual() > 0.62 {
+            Oklch::new(0.16, 0.02, hue, 1.0).to_linear()
+        } else {
+            Color::WHITE
+        };
+        (primary, hover, pressed, soft, on_primary)
+    } else {
+        let primary = palette.dark1;
+        let hover = palette.dark2;
+        let pressed = palette.dark3;
+        let soft = Oklch::new(0.94, (raw_chroma * 0.18).min(0.05), hue, 1.0).to_linear();
+        let on_primary = if primary.luminance_perceptual() > 0.72 {
+            Oklch::new(0.16, 0.02, hue, 1.0).to_linear()
+        } else {
+            Color::WHITE
+        };
+        (primary, hover, pressed, soft, on_primary)
+    }
+}
+
+/// 从任意强调色（手动选色或非 Windows 回退色）派生 Win11 强调色五元组
+/// `(primary, hover, pressed, soft, on_primary)`。
+///
+/// 保留原始颜色的鲜艳彩度与 OKLCH 色相（配合 [`Oklch::to_linear`] 的保色相二分降彩度映射，
+/// 避免高饱和红/橙/蓝发灰发粉），仅在亮度维度做可读对比度保障。
 #[must_use]
 pub fn accent_ramp_from_color(base: Color, dark_mode: bool) -> (Color, Color, Color, Color, Color) {
     let oklch = base.to_oklch();
@@ -442,21 +509,21 @@ pub fn accent_ramp_from_color(base: Color, dark_mode: bool) -> (Color, Color, Co
         255.0
     };
     let raw_chroma = if oklch.c.is_finite() {
-        oklch.c.max(0.0)
+        oklch.c.clamp(0.0, 0.37)
     } else {
-        0.10
+        0.14
     };
     if dark_mode {
-        let chroma = raw_chroma.min(0.14);
+        let chroma = raw_chroma;
         let l_primary = if oklch.l.is_finite() {
-            oklch.l.clamp(0.70, 0.84)
+            oklch.l.clamp(0.64, 0.84)
         } else {
-            0.78
+            0.74
         };
         let primary = Oklch::new(l_primary, chroma, hue, 1.0).to_linear();
         let hover = Oklch::new((l_primary + 0.06).min(0.90), chroma, hue, 1.0).to_linear();
-        let pressed = Oklch::new((l_primary - 0.07).max(0.58), chroma, hue, 1.0).to_linear();
-        let soft = Oklch::new(0.30, (chroma * 0.45).min(0.06), hue, 1.0).to_linear();
+        let pressed = Oklch::new((l_primary - 0.07).max(0.54), chroma, hue, 1.0).to_linear();
+        let soft = Oklch::new(0.30, (chroma * 0.45).min(0.08), hue, 1.0).to_linear();
         let on_primary = if primary.luminance_perceptual() > 0.62 {
             Oklch::new(0.16, 0.02, hue, 1.0).to_linear()
         } else {
@@ -464,16 +531,16 @@ pub fn accent_ramp_from_color(base: Color, dark_mode: bool) -> (Color, Color, Co
         };
         (primary, hover, pressed, soft, on_primary)
     } else {
-        let chroma = raw_chroma.min(0.16);
+        let chroma = raw_chroma;
         let l_primary = if oklch.l.is_finite() {
-            oklch.l.clamp(0.44, 0.58)
+            oklch.l.clamp(0.42, 0.58)
         } else {
             0.52
         };
         let primary = Oklch::new(l_primary, chroma, hue, 1.0).to_linear();
         let hover = Oklch::new((l_primary + 0.06).min(0.66), chroma, hue, 1.0).to_linear();
-        let pressed = Oklch::new((l_primary - 0.07).max(0.36), chroma, hue, 1.0).to_linear();
-        let soft = Oklch::new(0.94, (chroma * 0.18).min(0.04), hue, 1.0).to_linear();
+        let pressed = Oklch::new((l_primary - 0.07).max(0.34), chroma, hue, 1.0).to_linear();
+        let soft = Oklch::new(0.94, (chroma * 0.18).min(0.05), hue, 1.0).to_linear();
         (primary, hover, pressed, soft, Color::WHITE)
     }
 }
@@ -548,5 +615,55 @@ mod tests {
         // 浅色强调色更深、配白色前景
         assert!(lp.luminance_perceptual() < dp.luminance_perceptual());
         assert_eq!(lon, Color::WHITE);
+    }
+
+    #[test]
+    fn accent_ramp_from_palette_uses_win11_native_slots_1to1() {
+        let pal = Win11AccentPalette {
+            light3: Color::from_srgb8(0x99, 0xEB, 0xFF, 255),
+            light2: Color::from_srgb8(0x60, 0xCD, 0xFF, 255),
+            light1: Color::from_srgb8(0x4C, 0xC2, 0xFF, 255),
+            base: Color::from_srgb8(0x00, 0x78, 0xD4, 255),
+            dark1: Color::from_srgb8(0x00, 0x5F, 0xB8, 255),
+            dark2: Color::from_srgb8(0x00, 0x4E, 0x98, 255),
+            dark3: Color::from_srgb8(0x00, 0x3D, 0x73, 255),
+        };
+        let (dp, dh, dpr, dsoft, don) = accent_ramp_from_palette(pal, true);
+        assert_eq!(dp, pal.light2);
+        assert_eq!(dh, pal.light1);
+        assert_eq!(dpr, pal.light3);
+        assert!(dsoft.is_finite() && don.is_finite());
+
+        let (lp, lh, lpr, lsoft, lon) = accent_ramp_from_palette(pal, false);
+        assert_eq!(lp, pal.dark1);
+        assert_eq!(lh, pal.dark2);
+        assert_eq!(lpr, pal.dark3);
+        assert!(lsoft.is_finite());
+        assert_eq!(lon, Color::WHITE);
+    }
+
+    #[test]
+    fn accent_ramp_from_color_retains_vivid_chroma_and_hue_for_red() {
+        let vivid_red = Color::from_srgb8(0xE8, 0x11, 0x23, 255);
+        let base_oklch = vivid_red.to_oklch();
+        let (dp, _, _, _, _) = accent_ramp_from_color(vivid_red, true);
+        let (lp, _, _, _, _) = accent_ramp_from_color(vivid_red, false);
+        let dp_oklch = dp.to_oklch();
+        let lp_oklch = lp.to_oklch();
+
+        // 放宽彩度上限后，鲜艳正红不再被压成 0.14 灰粉色
+        assert!(
+            lp_oklch.c > 0.18,
+            "light red chroma should stay vivid, got {}",
+            lp_oklch.c
+        );
+        assert!(
+            dp_oklch.c > 0.16,
+            "dark red chroma should stay vivid, got {}",
+            dp_oklch.c
+        );
+        let hue_diff = (dp_oklch.h_deg - base_oklch.h_deg).abs();
+        let hue_diff = hue_diff.min(360.0 - hue_diff);
+        assert!(hue_diff < 1.0, "dark red hue drifted by {hue_diff}°");
     }
 }
