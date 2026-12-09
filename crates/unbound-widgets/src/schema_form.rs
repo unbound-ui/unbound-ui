@@ -880,8 +880,8 @@ mod tests {
         let fields = vec![
             SchemaFieldSpec::new(
                 "fps_cap",
-                "帧率上限",
-                "性能",
+                "FPS Cap",
+                "Performance",
                 SchemaFieldKind::Text {
                     placeholder: "",
                     required: false,
@@ -891,31 +891,31 @@ mod tests {
             .with_inheritance(FieldInheritanceState::Overridden),
             SchemaFieldSpec::new(
                 "backend",
-                "抓取后端",
-                "抓取",
+                "Capture Backend",
+                "Capture",
                 SchemaFieldKind::Text {
                     placeholder: "",
                     required: false,
                 },
                 SchemaValue::Text("Vulkan".into()),
             )
-            .with_inheritance(FieldInheritanceState::InheritedFrom("全局默认".into())),
+            .with_inheritance(FieldInheritanceState::InheritedFrom("global".into())),
         ];
 
-        // 默认英文后缀保持兼容
+        // 默认后缀保持向后兼容
         let default_desc = SchemaFormDesc::new(Rect::new(0.0, 0.0, 800.0, 160.0), fields.clone());
         let default_rows = default_desc.layout_rows();
-        assert_eq!(default_rows[0].display_label, "帧率上限 [override]");
+        assert_eq!(default_rows[0].display_label, "FPS Cap [override]");
         assert_eq!(
             default_rows[1].display_label,
-            "抓取后端 [inherited:全局默认]"
+            "Capture Backend [inherited:global]"
         );
 
-        // 自定义中文后缀生效
-        let zh_desc = SchemaFormDesc::new(Rect::new(0.0, 0.0, 800.0, 160.0), fields)
-            .with_inheritance_labels(SchemaInheritanceLabels::new("已覆写", "继承自"));
-        let zh_rows = zh_desc.layout_rows();
-        assert_eq!(zh_rows[0].display_label, "帧率上限 [已覆写]");
-        assert_eq!(zh_rows[1].display_label, "抓取后端 [继承自:全局默认]");
+        // 自定义本地化后缀生效
+        let custom_desc = SchemaFormDesc::new(Rect::new(0.0, 0.0, 800.0, 160.0), fields)
+            .with_inheritance_labels(SchemaInheritanceLabels::new("custom", "from"));
+        let custom_rows = custom_desc.layout_rows();
+        assert_eq!(custom_rows[0].display_label, "FPS Cap [custom]");
+        assert_eq!(custom_rows[1].display_label, "Capture Backend [from:global]");
     }
 }
