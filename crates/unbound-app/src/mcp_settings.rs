@@ -974,7 +974,7 @@ pub fn build_mcp_settings_section(
                         snapshot.config.port,
                         snapshot.config.transport.as_str()
                     ),
-                    |ctrl| {
+                    |ctrl, _| {
                         ctrl.row(mix_key(keys.expander, 0x101), 6.0, |btns| {
                             let is_loopback =
                                 snapshot.config.transport == McpTransportMode::LoopbackHttp;
@@ -1004,7 +1004,7 @@ pub fn build_mcp_settings_section(
                     FluentIcon::Lock,
                     "Bearer token",
                     format!("Active token: {}", snapshot.token_preview),
-                    |ctrl| {
+                    |ctrl, _| {
                         ctrl.row(mix_key(keys.expander, 0x102), 6.0, |btns| {
                             btns.button(
                                 keys.rotate_token_btn,
@@ -1023,7 +1023,7 @@ pub fn build_mcp_settings_section(
                     FluentIcon::Shield,
                     "Read-only business tools",
                     "Expose ReadOnly tier tools to connected MCP clients",
-                    |ctrl| {
+                    |ctrl, _| {
                         ctrl.switch(
                             keys.read_only_switch,
                             SwitchDesc::on(snapshot.config.read_only_enabled),
@@ -1036,7 +1036,7 @@ pub fn build_mcp_settings_section(
                     FluentIcon::Shield,
                     "Write & mutation tools",
                     "Allow Write tier tools to modify application data",
-                    |ctrl| {
+                    |ctrl, _| {
                         ctrl.switch(
                             keys.write_switch,
                             SwitchDesc::on(snapshot.config.write_enabled),
@@ -1049,7 +1049,7 @@ pub fn build_mcp_settings_section(
                     FluentIcon::Shield,
                     "UI automation & screenshots (High risk)",
                     "Opt-in: expose UiControlToolProvider for clicking, typing, and screenshots",
-                    |ctrl| {
+                    |ctrl, _| {
                         ctrl.switch(
                             keys.ui_control_switch,
                             SwitchDesc::on(snapshot.config.ui_control_enabled),
@@ -1071,7 +1071,7 @@ pub fn build_mcp_settings_section(
                             FluentIcon::Shield,
                             toggle.label.clone(),
                             toggle.description.clone(),
-                            |ctrl| {
+                            |ctrl, _| {
                                 ctrl.switch(sw_key, SwitchDesc::on(enabled));
                             },
                         );
