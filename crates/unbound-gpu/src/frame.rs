@@ -7653,13 +7653,20 @@ mod tests {
         let mut job = renderer
             .submit_texture_readback(req)
             .expect("submit readback");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut result = None;
-        for _ in 0..10_000 {
+        while std::time::Instant::now() < deadline {
             if let Some(res) = renderer.poll_texture_readback(&mut job).expect("poll") {
                 result = Some(res);
                 break;
             }
-            std::thread::yield_now();
+            if let Some(res) = renderer
+                .wait_and_poll_texture_readback(&mut job, 50_000_000)
+                .expect("wait_and_poll")
+            {
+                result = Some(res);
+                break;
+            }
         }
         let res = result.expect("readback timed out");
         assert_eq!(res.width, 2);

@@ -45,5 +45,5 @@ final-status-level = "slow"
 gpu-serial = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = "package(unbound-gpu) | test(gallery::)"
+filter = "package(unbound-gpu) | test(gallery::) | test(devtools_vram_suite::)"
 test-group = "gpu-serial"
