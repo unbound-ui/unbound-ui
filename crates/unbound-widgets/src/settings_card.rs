@@ -211,23 +211,40 @@ pub(crate) fn emit_settings_icon_slot(
     primitives: &mut Vec<GpuPrimitiveInstance>,
     icons: &mut Vec<IconDrawCommand>,
 ) {
-    let optical_size = icon_rect
-        .width()
-        .min(icon_rect.height())
-        .clamp(12.0, SETTINGS_CARD_ICON_SIZE);
+    let min_side = icon_rect.width().min(icon_rect.height());
+    let (optical_size, badge_size) = if min_side > 28.0 {
+        // Hero 大图标槽（如 96×96px 更新状态图标）：主图标 75%（72px）+ 右下角 1/3（32px）状态徽章。
+        ((min_side * 0.75).round(), (min_side / 3.0).round())
+    } else if (min_side - 24.0).abs() <= 0.5 && (icon_rect.width() - icon_rect.height()).abs() <= 0.5 {
+        // 列表项 24×24px 图标槽。
+        (24.0, SETTINGS_CARD_STATUS_BADGE_SIZE)
+    } else {
+        (
+            min_side.clamp(12.0, SETTINGS_CARD_ICON_SIZE),
+            SETTINGS_CARD_STATUS_BADGE_SIZE,
+        )
+    };
     match slot {
         SettingsIconSlot::Standard(icon) => {
             push_widget_icon_command(icon, icon_rect, optical_size, ink, disabled, z, icons);
         }
         SettingsIconSlot::StatusBadge { base, badge_color } => {
             push_widget_icon_command(base, icon_rect, optical_size, ink, disabled, z, icons);
-            let badge_size = SETTINGS_CARD_STATUS_BADGE_SIZE;
-            let badge_rect = Rect::new(
-                icon_rect.max().x - badge_size * 0.75,
-                icon_rect.max().y - badge_size * 0.75,
-                badge_size,
-                badge_size,
-            );
+            let badge_rect = if min_side > 28.0 {
+                Rect::new(
+                    icon_rect.max().x - badge_size,
+                    icon_rect.max().y - badge_size,
+                    badge_size,
+                    badge_size,
+                )
+            } else {
+                Rect::new(
+                    icon_rect.max().x - badge_size * 0.75,
+                    icon_rect.max().y - badge_size * 0.75,
+                    badge_size,
+                    badge_size,
+                )
+            };
             primitives.push(surface_colored(
                 badge_rect,
                 badge_size * 0.5,
@@ -248,6 +265,8 @@ pub struct SettingsIconSlotWidget {
     pub ink: Token,
     /// 基础绘制顺序键。
     pub z: u16,
+    /// 可选自定义槽位尺寸（`None` 时采用标准 `24×20px` 槽位）。
+    pub slot_size: Option<Vec2>,
 }
 
 impl SettingsIconSlotWidget {
@@ -258,6 +277,7 @@ impl SettingsIconSlotWidget {
             slot,
             ink: Token::TEXT_PRIMARY,
             z: 702,
+            slot_size: None,
         }
     }
 
@@ -274,16 +294,25 @@ impl SettingsIconSlotWidget {
         self.z = z;
         self
     }
+
+    /// 覆盖槽位固有尺寸（如 `96×96px` Hero 大图标或 `24×24px` 列表项图标）。
+    #[must_use]
+    pub const fn with_slot_size(mut self, size: Vec2) -> Self {
+        self.slot_size = Some(size);
+        self
+    }
 }
 
 impl UiWidget for SettingsIconSlotWidget {
     type State = ();
 
     fn intrinsic_size(&self, _text: &mut TextCtx<'_>) -> Vec2 {
-        Vec2::new(
-            SETTINGS_CARD_ICON_SLOT_WIDTH,
-            SETTINGS_CARD_ICON_SLOT_HEIGHT,
-        )
+        self.slot_size.unwrap_or_else(|| {
+            Vec2::new(
+                SETTINGS_CARD_ICON_SLOT_WIDTH,
+                SETTINGS_CARD_ICON_SLOT_HEIGHT,
+            )
+        })
     }
 
     fn emit_laid_out(

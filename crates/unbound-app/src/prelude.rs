@@ -36,8 +36,10 @@ pub use crate::scale_osd::{
 pub use crate::scheduler::{AppWaker, TimerRequest, TimerToken};
 pub use crate::settings::{
     SettingsCard, SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy,
-    SettingsExpanderBody, SettingsIconSlot, SettingsIconSlotWidget, SettingsPage, SettingsSection,
-    overflow_menu_item_key, overflow_menu_popup_key, select_option_key, select_popup_key,
+    SettingsExpandableListItem, SettingsExpanderBody, SettingsHeroHeader, SettingsIconSlot,
+    SettingsIconSlotWidget, SettingsListItemCard, SettingsListToolbar, SettingsPage,
+    SettingsSection, SettingsUpdateHero, format_settings_metadata, overflow_menu_item_key,
+    overflow_menu_popup_key, select_option_key, select_popup_key,
 };
 pub use crate::settings_system::{
     AccentMode, AppearanceSettings, AppearanceStylePreset, BackdropPreferenceKind,

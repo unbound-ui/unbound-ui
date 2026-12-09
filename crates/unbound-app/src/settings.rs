@@ -7,6 +7,10 @@
 //!    彻底消除调用方手工计算键值或追加分隔线的样板代码；
 //! 3. 下拉选择框弹出浮层（ComboBox Popup Overlay）与行尾溢出菜单（Overflow Menu）的确定性键派生及组合基元。
 
+pub use crate::settings_archetypes::{
+    SettingsExpandableListItem, SettingsHeroHeader, SettingsListItemCard, SettingsListToolbar,
+    SettingsUpdateHero, format_settings_metadata,
+};
 use accesskit::Role;
 use unbound_a11y::SemanticIntent;
 use unbound_abi::{Dim, Edges, Justify, NodeFlags, RawNodeDesc};
@@ -844,14 +848,34 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         subtitle: impl Into<String>,
         control: impl FnOnce(&mut ViewBuilder<'_>, u64),
     ) -> NodeId {
+        self.card_highlighted(key, icon_slot, title, subtitle, false, control)
+    }
+
+    /// 声明一张支持搜索命中高亮的独立静态承载设置卡（`69px` 最小高）。
+    pub fn card_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
+        control: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
         let raw_key = key.into_u64();
+        let mut control = Some(control);
         self.view.settings_card(raw_key, |card| {
-            card.row_with_icon_slot(
+            card.build_settings_row_with_icon_slot_dyn(
                 mix_key(raw_key, 0xca2d_0001),
                 icon_slot,
-                title,
-                subtitle,
-                control,
+                title.into(),
+                subtitle.into(),
+                highlighted,
+                None,
+                &mut |ui, k| {
+                    if let Some(c) = control.take() {
+                        c(ui, k);
+                    }
+                },
             );
         })
     }
@@ -865,6 +889,19 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
         subtitle: impl Into<String>,
         control: impl FnOnce(&mut ViewBuilder<'_>, u64),
     ) -> NodeId {
+        self.toggle_card_highlighted(key, icon_slot, title, subtitle, false, control)
+    }
+
+    /// 声明一张支持搜索命中高亮的 `ToggleSwitch` 独立设置卡（`70px` 最小高）。
+    pub fn toggle_card_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
+        control: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
         let raw_key = key.into_u64();
         let mut control = Some(control);
         self.view.settings_card(raw_key, |card| {
@@ -873,7 +910,7 @@ impl<'a, 'b> SettingsCardGroup<'a, 'b> {
                 icon_slot,
                 title.into(),
                 subtitle.into(),
-                false,
+                highlighted,
                 Some(unbound_theme::typography::geometry::SETTINGS_CARD_TOGGLE_MIN_HEIGHT),
                 &mut |ui, k| {
                     if let Some(c) = control.take() {
@@ -1128,6 +1165,34 @@ impl<'a, 'b> SettingsSection<'a, 'b> {
     ) -> NodeId {
         self.group
             .toggle_card(key, icon_slot, title, subtitle, control)
+    }
+
+    /// 声明一张支持搜索命中高亮的独立静态承载设置卡（`69px` 最小高）。
+    pub fn card_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
+        control: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        self.group
+            .card_highlighted(key, icon_slot, title, subtitle, highlighted, control)
+    }
+
+    /// 声明一张支持搜索命中高亮的 `ToggleSwitch` 独立设置卡（`70px` 最小高）。
+    pub fn toggle_card_highlighted(
+        &mut self,
+        key: impl KeyDiscriminator,
+        icon_slot: SettingsIconSlot,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        highlighted: bool,
+        control: impl FnOnce(&mut ViewBuilder<'_>, u64),
+    ) -> NodeId {
+        self.group
+            .toggle_card_highlighted(key, icon_slot, title, subtitle, highlighted, control)
     }
 
     /// 声明一张整卡可点击钻入卡（`69px` 最小高 + 祖先悬停冒泡 + `32×32px` 尾随箭头）。

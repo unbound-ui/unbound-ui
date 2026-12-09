@@ -26,13 +26,15 @@ use unbound_theme::{
 use unbound_widgets::primitive::{focus_ring, instance, outlined};
 use unbound_widgets::{
     BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, ColorFormat, ColorPickerDesc,
-    ColorPickerState, ControlState, PointerPhase, ProgressDesc, SelectDesc,
-    SettingsPreviewCardDesc, ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc,
-    ThemeModeToggleDesc, UiWidget, WidgetOutput,
+    ColorPickerState, ControlState, PointerPhase, SelectDesc, SettingsPreviewCardDesc,
+    ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc, UiWidget, WidgetIcon,
+    WidgetOutput,
 };
 
 use crate::i18n::Locale;
-use crate::settings::select_option_key;
+use crate::settings::{
+    SettingsIconSlot, SettingsListItemCard, SettingsUpdateHero, select_option_key,
+};
 use crate::{AppContext, NodeId, ViewBuilder, mix_key};
 
 use super::event::{SettingsEvent, SettingsViewState};
@@ -1856,166 +1858,154 @@ fn render_appearance_module(
         });
     }
 
-    // 顶层界面风格快捷预设、主题模式、表面材质与窗口后景材质拆分为 4 张独立设置卡片（移除手动透明开关，ADR-0085）。
-    col.col_stretch(
-        mix_key(mod_key, 0x10),
-        typography::geometry::SETTINGS_CARD_STACK_GAP,
-        |stack| {
-            stack.settings_card(mix_key(mod_key, 0x100), |card| {
-                card.row_with_icon_highlighted(
-                    mix_key(mod_key, 0x10a),
-                    FluentIcon::Sparkles,
-                    strings.style_preset_label,
-                    strings.style_preset_description,
-                    hl("appearance.style_preset"),
-                    |right, _| {
-                        let active_preset = state.appearance.active_style_preset();
-                        let mut options = vec![
-                            strings.style_preset_acrylic.to_owned(),
-                            strings.style_preset_solid.to_owned(),
-                            strings.style_preset_translucent.to_owned(),
-                            strings.style_preset_flat.to_owned(),
-                        ];
-                        if active_preset == AppearanceStylePreset::Custom {
-                            options.push(strings.style_preset_custom.to_owned());
-                        }
-                        let selected = match active_preset {
-                            AppearanceStylePreset::Acrylic => 0,
-                            AppearanceStylePreset::Solid => 1,
-                            AppearanceStylePreset::Translucent => 2,
-                            AppearanceStylePreset::Flat => 3,
-                            AppearanceStylePreset::Custom => 4,
+    // 顶层界面风格快捷预设、主题模式、表面材质与窗口后景材质由语义化 SettingsCardGroup 自动管理 3px 卡间间距与显式图标槽位（ADR-0085）。
+    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+        group.card_highlighted(
+            mix_key(mod_key, 0x100),
+            SettingsIconSlot::fluent(FluentIcon::Sparkles),
+            strings.style_preset_label,
+            strings.style_preset_description,
+            hl("appearance.style_preset"),
+            |right, _| {
+                let active_preset = state.appearance.active_style_preset();
+                let mut options = vec![
+                    strings.style_preset_acrylic.to_owned(),
+                    strings.style_preset_solid.to_owned(),
+                    strings.style_preset_translucent.to_owned(),
+                    strings.style_preset_flat.to_owned(),
+                ];
+                if active_preset == AppearanceStylePreset::Custom {
+                    options.push(strings.style_preset_custom.to_owned());
+                }
+                let selected = match active_preset {
+                    AppearanceStylePreset::Acrylic => 0,
+                    AppearanceStylePreset::Solid => 1,
+                    AppearanceStylePreset::Translucent => 2,
+                    AppearanceStylePreset::Flat => 3,
+                    AppearanceStylePreset::Custom => 4,
+                };
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_STYLE_PRESET_KEY, desc, |idx| {
+                        let preset = match idx {
+                            0 => AppearanceStylePreset::Acrylic,
+                            1 => AppearanceStylePreset::Solid,
+                            2 => AppearanceStylePreset::Translucent,
+                            3 => AppearanceStylePreset::Flat,
+                            _ => AppearanceStylePreset::Custom,
                         };
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected);
-                        right.unscoped(|ui| {
-                            ui.select_action(SETTINGS_SELECT_STYLE_PRESET_KEY, desc, |idx| {
-                                let preset = match idx {
-                                    0 => AppearanceStylePreset::Acrylic,
-                                    1 => AppearanceStylePreset::Solid,
-                                    2 => AppearanceStylePreset::Translucent,
-                                    3 => AppearanceStylePreset::Flat,
-                                    _ => AppearanceStylePreset::Custom,
-                                };
-                                SettingsEvent::AppearancePresetApplied(preset)
-                            });
-                        });
-                    },
-                );
-            });
+                        SettingsEvent::AppearancePresetApplied(preset)
+                    });
+                });
+            },
+        );
 
-            stack.settings_card(mix_key(mod_key, 0x101), |card| {
-                card.row_with_icon_highlighted(
-                    mix_key(mod_key, 0x11),
-                    FluentIcon::Palette,
-                    strings.theme_label,
-                    strings.theme_description,
-                    hl("appearance.theme"),
-                    |right, _| {
-                        let options = vec![
-                            strings.theme_system.to_owned(),
-                            strings.theme_light.to_owned(),
-                            strings.theme_dark.to_owned(),
-                            strings.theme_high_contrast.to_owned(),
-                        ];
-                        let selected = match state.appearance.theme {
-                            ThemePreference::System => 0,
-                            ThemePreference::Light => 1,
-                            ThemePreference::Dark => 2,
-                            ThemePreference::HighContrast => 3,
+        group.card_highlighted(
+            mix_key(mod_key, 0x101),
+            SettingsIconSlot::fluent(FluentIcon::Palette),
+            strings.theme_label,
+            strings.theme_description,
+            hl("appearance.theme"),
+            |right, _| {
+                let options = vec![
+                    strings.theme_system.to_owned(),
+                    strings.theme_light.to_owned(),
+                    strings.theme_dark.to_owned(),
+                    strings.theme_high_contrast.to_owned(),
+                ];
+                let selected = match state.appearance.theme {
+                    ThemePreference::System => 0,
+                    ThemePreference::Light => 1,
+                    ThemePreference::Dark => 2,
+                    ThemePreference::HighContrast => 3,
+                };
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_THEME_KEY, desc, |idx| {
+                        let pref = match idx {
+                            1 => ThemePreference::Light,
+                            2 => ThemePreference::Dark,
+                            3 => ThemePreference::HighContrast,
+                            _ => ThemePreference::System,
                         };
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected);
-                        right.unscoped(|ui| {
-                            ui.select_action(SETTINGS_SELECT_THEME_KEY, desc, |idx| {
-                                let pref = match idx {
-                                    1 => ThemePreference::Light,
-                                    2 => ThemePreference::Dark,
-                                    3 => ThemePreference::HighContrast,
-                                    _ => ThemePreference::System,
-                                };
-                                SettingsEvent::ThemeChanged(pref)
-                            });
-                        });
-                    },
-                );
-            });
+                        SettingsEvent::ThemeChanged(pref)
+                    });
+                });
+            },
+        );
 
-            stack.settings_card(mix_key(mod_key, 0x102), |card| {
-                card.row_with_icon_highlighted(
-                    mix_key(mod_key, 0x12),
-                    FluentIcon::Layers,
-                    strings.surface_style_label,
-                    strings.surface_style_description,
-                    hl("appearance.surface_style"),
-                    |right, _| {
-                        let options = vec![
-                            strings.surface_style_acrylic.to_owned(),
-                            strings.surface_style_solid.to_owned(),
-                            strings.surface_style_translucent.to_owned(),
-                            strings.surface_style_flat.to_owned(),
-                        ];
-                        let selected = match state.appearance.surface_style {
-                            SurfaceStyle::Acrylic => 0,
-                            SurfaceStyle::Solid => 1,
-                            SurfaceStyle::Translucent => 2,
-                            SurfaceStyle::Flat => 3,
+        group.card_highlighted(
+            mix_key(mod_key, 0x102),
+            SettingsIconSlot::fluent(FluentIcon::Layers),
+            strings.surface_style_label,
+            strings.surface_style_description,
+            hl("appearance.surface_style"),
+            |right, _| {
+                let options = vec![
+                    strings.surface_style_acrylic.to_owned(),
+                    strings.surface_style_solid.to_owned(),
+                    strings.surface_style_translucent.to_owned(),
+                    strings.surface_style_flat.to_owned(),
+                ];
+                let selected = match state.appearance.surface_style {
+                    SurfaceStyle::Acrylic => 0,
+                    SurfaceStyle::Solid => 1,
+                    SurfaceStyle::Translucent => 2,
+                    SurfaceStyle::Flat => 3,
+                };
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_SURFACE_STYLE_KEY, desc, |idx| {
+                        let style = match idx {
+                            1 => SurfaceStyle::Solid,
+                            2 => SurfaceStyle::Translucent,
+                            3 => SurfaceStyle::Flat,
+                            _ => SurfaceStyle::Acrylic,
                         };
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected);
-                        right.unscoped(|ui| {
-                            ui.select_action(SETTINGS_SELECT_SURFACE_STYLE_KEY, desc, |idx| {
-                                let style = match idx {
-                                    1 => SurfaceStyle::Solid,
-                                    2 => SurfaceStyle::Translucent,
-                                    3 => SurfaceStyle::Flat,
-                                    _ => SurfaceStyle::Acrylic,
-                                };
-                                SettingsEvent::SurfaceStyleChanged(style)
-                            });
-                        });
-                    },
-                );
-            });
+                        SettingsEvent::SurfaceStyleChanged(style)
+                    });
+                });
+            },
+        );
 
-            stack.settings_card(mix_key(mod_key, 0x103), |card| {
-                card.row_with_icon_highlighted(
-                    mix_key(mod_key, 0x13),
-                    FluentIcon::Layers,
-                    strings.backdrop_label,
-                    strings.backdrop_description,
-                    hl("appearance.backdrop"),
-                    |right, _| {
-                        let options = vec![
-                            strings.backdrop_mica.to_owned(),
-                            strings.backdrop_tabbed.to_owned(),
-                            strings.backdrop_acrylic.to_owned(),
-                            strings.backdrop_none.to_owned(),
-                        ];
-                        let selected = match state.appearance.backdrop {
-                            BackdropPreferenceKind::Mica => 0,
-                            BackdropPreferenceKind::Tabbed => 1,
-                            BackdropPreferenceKind::Acrylic => 2,
-                            BackdropPreferenceKind::None => 3,
+        group.card_highlighted(
+            mix_key(mod_key, 0x103),
+            SettingsIconSlot::fluent(FluentIcon::Layers),
+            strings.backdrop_label,
+            strings.backdrop_description,
+            hl("appearance.backdrop"),
+            |right, _| {
+                let options = vec![
+                    strings.backdrop_mica.to_owned(),
+                    strings.backdrop_tabbed.to_owned(),
+                    strings.backdrop_acrylic.to_owned(),
+                    strings.backdrop_none.to_owned(),
+                ];
+                let selected = match state.appearance.backdrop {
+                    BackdropPreferenceKind::Mica => 0,
+                    BackdropPreferenceKind::Tabbed => 1,
+                    BackdropPreferenceKind::Acrylic => 2,
+                    BackdropPreferenceKind::None => 3,
+                };
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_BACKDROP_KEY, desc, |idx| {
+                        let kind = match idx {
+                            1 => BackdropPreferenceKind::Tabbed,
+                            2 => BackdropPreferenceKind::Acrylic,
+                            3 => BackdropPreferenceKind::None,
+                            _ => BackdropPreferenceKind::Mica,
                         };
-                        let mut desc = SelectDesc::new(Rect::ZERO, options);
-                        desc.initial_selection = Some(selected);
-                        right.unscoped(|ui| {
-                            ui.select_action(SETTINGS_SELECT_BACKDROP_KEY, desc, |idx| {
-                                let kind = match idx {
-                                    1 => BackdropPreferenceKind::Tabbed,
-                                    2 => BackdropPreferenceKind::Acrylic,
-                                    3 => BackdropPreferenceKind::None,
-                                    _ => BackdropPreferenceKind::Mica,
-                                };
-                                SettingsEvent::BackdropChanged(kind)
-                            });
-                        });
-                    },
-                );
-            });
-        },
-    );
+                        SettingsEvent::BackdropChanged(kind)
+                    });
+                });
+            },
+        );
+    });
 
     // 强调色可动画折叠卡片（遵循 Win11 规范：折叠头内置「跟随系统 / 手动」下拉框，展开体直出响应式 48 色板与自定义 Hex）。
     let accent_expanded = view_state.is_section_expanded("appearance.accent");
@@ -2036,9 +2026,9 @@ fn render_appearance_module(
     };
 
     col.unscoped(|ui| {
-        ui.settings_expander_with_header_control(
+        ui.settings_expander_with_header_control_and_icon_slot(
             SETTINGS_EXPANDER_ACCENT_KEY,
-            Some(FluentIcon::Palette),
+            SettingsIconSlot::fluent(FluentIcon::Palette),
             strings.accent_label,
             accent_summary,
             accent_expanded,
@@ -2640,136 +2630,128 @@ fn render_display_module(
     let current_scale = state.display.clamped_ui_scale();
     let scale_pct = (current_scale * 100.0).round() as u32;
 
-    col.settings_card_stack(mix_key(mod_key, 0x10), |stack| {
-        stack.settings_card(mix_key(mod_key, 0x101), |card| {
-            card.row_with_icon_highlighted(
-                mix_key(mod_key, 0x11),
-                FluentIcon::Desktop,
-                strings.ui_scale_label,
-                format!("{scale_pct}%"),
-                hl("display.ui_scale"),
-                |right, _| {
-                    let options: Vec<String> = UI_SCALE_DROPDOWN_PRESETS
-                        .iter()
-                        .map(|&p| format!("{}%", (p * 100.0).round() as u32))
-                        .collect();
-                    let selected = nearest_preset_index(&UI_SCALE_DROPDOWN_PRESETS, current_scale);
-                    let mut desc = SelectDesc::new(Rect::ZERO, options);
-                    desc.initial_selection = Some(selected);
-                    right.unscoped(|ui| {
-                        ui.select_action(SETTINGS_SELECT_UI_SCALE_KEY, desc, |idx| {
-                            let scale = UI_SCALE_DROPDOWN_PRESETS.get(idx).copied().unwrap_or(1.0);
-                            SettingsEvent::UiScaleChanged(scale)
-                        });
+    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+        group.card_highlighted(
+            mix_key(mod_key, 0x101),
+            SettingsIconSlot::fluent(FluentIcon::Desktop),
+            strings.ui_scale_label,
+            format!("{scale_pct}%"),
+            hl("display.ui_scale"),
+            |right, _| {
+                let options: Vec<String> = UI_SCALE_DROPDOWN_PRESETS
+                    .iter()
+                    .map(|&p| format!("{}%", (p * 100.0).round() as u32))
+                    .collect();
+                let selected = nearest_preset_index(&UI_SCALE_DROPDOWN_PRESETS, current_scale);
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_UI_SCALE_KEY, desc, |idx| {
+                        let scale = UI_SCALE_DROPDOWN_PRESETS.get(idx).copied().unwrap_or(1.0);
+                        SettingsEvent::UiScaleChanged(scale)
                     });
-                },
-            );
-        });
-        stack.settings_card(mix_key(mod_key, 0x102), |card| {
-            card.row_with_icon_highlighted(
-                mix_key(mod_key, 0x12),
-                FluentIcon::Info,
-                strings.ui_font_label,
-                state
-                    .display
-                    .font
-                    .ui_font_family
-                    .as_deref()
-                    .unwrap_or(strings.system_default),
-                hl("display.ui_font"),
-                |right, _| {
-                    let options: Vec<String> = UI_FONT_PRESETS
-                        .iter()
-                        .map(|&p| p.unwrap_or(strings.system_default).to_owned())
-                        .collect();
-                    let selected = UI_FONT_PRESETS
-                        .iter()
-                        .position(|&p| p == state.display.font.ui_font_family.as_deref())
-                        .unwrap_or(0);
-                    let mut desc = SelectDesc::new(Rect::ZERO, options);
-                    desc.initial_selection = Some(selected);
-                    let base_font = state.display.font.clone();
-                    right.unscoped(|ui| {
-                        ui.select_action(SETTINGS_SELECT_UI_FONT_KEY, desc, move |idx| {
-                            let mut next_font = base_font.clone();
-                            next_font.ui_font_family = UI_FONT_PRESETS
-                                .get(idx)
-                                .copied()
-                                .flatten()
-                                .map(str::to_owned);
-                            SettingsEvent::FontChanged(next_font)
-                        });
+                });
+            },
+        );
+        group.card_highlighted(
+            mix_key(mod_key, 0x102),
+            SettingsIconSlot::fluent(FluentIcon::Info),
+            strings.ui_font_label,
+            state
+                .display
+                .font
+                .ui_font_family
+                .as_deref()
+                .unwrap_or(strings.system_default),
+            hl("display.ui_font"),
+            |right, _| {
+                let options: Vec<String> = UI_FONT_PRESETS
+                    .iter()
+                    .map(|&p| p.unwrap_or(strings.system_default).to_owned())
+                    .collect();
+                let selected = UI_FONT_PRESETS
+                    .iter()
+                    .position(|&p| p == state.display.font.ui_font_family.as_deref())
+                    .unwrap_or(0);
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                let base_font = state.display.font.clone();
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_UI_FONT_KEY, desc, move |idx| {
+                        let mut next_font = base_font.clone();
+                        next_font.ui_font_family = UI_FONT_PRESETS
+                            .get(idx)
+                            .copied()
+                            .flatten()
+                            .map(str::to_owned);
+                        SettingsEvent::FontChanged(next_font)
                     });
-                },
-            );
-        });
-        stack.settings_card(mix_key(mod_key, 0x103), |card| {
-            card.row_with_icon_highlighted(
-                mix_key(mod_key, 0x13),
-                FluentIcon::Code,
-                strings.mono_font_label,
-                state
-                    .display
-                    .font
-                    .mono_font_family
-                    .as_deref()
-                    .unwrap_or(strings.system_default),
-                hl("display.mono_font"),
-                |right, _| {
-                    let options: Vec<String> = MONO_FONT_PRESETS
-                        .iter()
-                        .map(|&p| p.unwrap_or(strings.system_default).to_owned())
-                        .collect();
-                    let selected = MONO_FONT_PRESETS
-                        .iter()
-                        .position(|&p| p == state.display.font.mono_font_family.as_deref())
-                        .unwrap_or(0);
-                    let mut desc = SelectDesc::new(Rect::ZERO, options);
-                    desc.initial_selection = Some(selected);
-                    let base_font = state.display.font.clone();
-                    right.unscoped(|ui| {
-                        ui.select_action(SETTINGS_SELECT_MONO_FONT_KEY, desc, move |idx| {
-                            let mut next_font = base_font.clone();
-                            next_font.mono_font_family = MONO_FONT_PRESETS
-                                .get(idx)
-                                .copied()
-                                .flatten()
-                                .map(str::to_owned);
-                            SettingsEvent::FontChanged(next_font)
-                        });
+                });
+            },
+        );
+        group.card_highlighted(
+            mix_key(mod_key, 0x103),
+            SettingsIconSlot::fluent(FluentIcon::Code),
+            strings.mono_font_label,
+            state
+                .display
+                .font
+                .mono_font_family
+                .as_deref()
+                .unwrap_or(strings.system_default),
+            hl("display.mono_font"),
+            |right, _| {
+                let options: Vec<String> = MONO_FONT_PRESETS
+                    .iter()
+                    .map(|&p| p.unwrap_or(strings.system_default).to_owned())
+                    .collect();
+                let selected = MONO_FONT_PRESETS
+                    .iter()
+                    .position(|&p| p == state.display.font.mono_font_family.as_deref())
+                    .unwrap_or(0);
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                let base_font = state.display.font.clone();
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_MONO_FONT_KEY, desc, move |idx| {
+                        let mut next_font = base_font.clone();
+                        next_font.mono_font_family = MONO_FONT_PRESETS
+                            .get(idx)
+                            .copied()
+                            .flatten()
+                            .map(str::to_owned);
+                        SettingsEvent::FontChanged(next_font)
                     });
-                },
-            );
-        });
+                });
+            },
+        );
         let font_scale = state.display.font.clamped_scale();
-        stack.settings_card(mix_key(mod_key, 0x104), |card| {
-            card.row_with_icon_highlighted(
-                mix_key(mod_key, 0x14),
-                FluentIcon::Search,
-                strings.font_scale_label,
-                format!("{font_scale:.2}x"),
-                hl("display.font_scale"),
-                |right, _| {
-                    let options: Vec<String> = FONT_SCALE_PRESETS
-                        .iter()
-                        .map(|&p| format!("{p:.2}x"))
-                        .collect();
-                    let selected = nearest_preset_index(&FONT_SCALE_PRESETS, font_scale);
-                    let mut desc = SelectDesc::new(Rect::ZERO, options);
-                    desc.initial_selection = Some(selected);
-                    let base_font = state.display.font.clone();
-                    right.unscoped(|ui| {
-                        ui.select_action(SETTINGS_SELECT_FONT_SCALE_KEY, desc, move |idx| {
-                            let scale = FONT_SCALE_PRESETS.get(idx).copied().unwrap_or(1.0);
-                            SettingsEvent::FontChanged(FontSettings {
-                                font_scale: scale,
-                                ..base_font.clone()
-                            })
-                        });
+        group.card_highlighted(
+            mix_key(mod_key, 0x104),
+            SettingsIconSlot::fluent(FluentIcon::Search),
+            strings.font_scale_label,
+            format!("{font_scale:.2}x"),
+            hl("display.font_scale"),
+            |right, _| {
+                let options: Vec<String> = FONT_SCALE_PRESETS
+                    .iter()
+                    .map(|&p| format!("{p:.2}x"))
+                    .collect();
+                let selected = nearest_preset_index(&FONT_SCALE_PRESETS, font_scale);
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                let base_font = state.display.font.clone();
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_FONT_SCALE_KEY, desc, move |idx| {
+                        let scale = FONT_SCALE_PRESETS.get(idx).copied().unwrap_or(1.0);
+                        SettingsEvent::FontChanged(FontSettings {
+                            font_scale: scale,
+                            ..base_font.clone()
+                        })
                     });
-                },
-            );
-        });
+                });
+            },
+        );
     });
 }
 
@@ -2784,7 +2766,7 @@ fn render_language_module(
 ) {
     let mod_key = mix_key(root_key, 0x1a19_0000);
     let hl_locale = view_state.highlighted_item_id.as_deref() == Some("language.locale");
-    col.settings_card(mix_key(mod_key, 0x10), |card| {
+    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
         let locales = registry.locales();
         let options: Vec<String> = locales
             .iter()
@@ -2795,9 +2777,9 @@ fn render_language_module(
             .position(|opt| opt.tag == state.language.locale_tag)
             .unwrap_or(0);
         let tags: Vec<String> = locales.iter().map(|opt| opt.tag.clone()).collect();
-        card.row_with_icon_highlighted(
-            mix_key(mod_key, 0x11),
-            FluentIcon::Globe,
+        group.card_highlighted(
+            mix_key(mod_key, 0x101),
+            SettingsIconSlot::fluent(FluentIcon::Globe),
             strings.display_language_label,
             "",
             hl_locale,
@@ -2828,103 +2810,97 @@ fn render_motion_module(
 ) {
     let mod_key = mix_key(root_key, 0x0010_7100);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
-    col.settings_card_stack(mix_key(mod_key, 0x10), |stack| {
-        stack.settings_card(mix_key(mod_key, 0x101), |card| {
-            card.row_with_icon_highlighted(
-                mix_key(mod_key, 0x11),
-                FluentIcon::Sparkles,
-                strings.animation_speed_label,
-                "",
-                hl("motion.animation_speed"),
-                |right, _| {
-                    let options: Vec<String> = ANIMATION_SPEED_PRESETS
-                        .iter()
-                        .map(|&speed| {
-                            if speed.abs() < 1e-4 {
-                                "0.0x Off".to_owned()
-                            } else {
-                                format!("{speed:.1}x")
-                            }
+    col.settings_card_group(mix_key(mod_key, 0x10), |group| {
+        group.card_highlighted(
+            mix_key(mod_key, 0x101),
+            SettingsIconSlot::fluent(FluentIcon::Sparkles),
+            strings.animation_speed_label,
+            "",
+            hl("motion.animation_speed"),
+            |right, _| {
+                let options: Vec<String> = ANIMATION_SPEED_PRESETS
+                    .iter()
+                    .map(|&speed| {
+                        if speed.abs() < 1e-4 {
+                            "0.0x Off".to_owned()
+                        } else {
+                            format!("{speed:.1}x")
+                        }
+                    })
+                    .collect();
+                let selected =
+                    nearest_preset_index(&ANIMATION_SPEED_PRESETS, state.motion.animation_speed);
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                let base_motion = state.motion.clone();
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_ANIM_SPEED_KEY, desc, move |idx| {
+                        let speed = ANIMATION_SPEED_PRESETS.get(idx).copied().unwrap_or(1.0);
+                        SettingsEvent::MotionChanged(MotionSettings {
+                            animation_speed: speed,
+                            ..base_motion.clone()
                         })
-                        .collect();
-                    let selected = nearest_preset_index(
-                        &ANIMATION_SPEED_PRESETS,
-                        state.motion.animation_speed,
+                    });
+                });
+            },
+        );
+        group.card_highlighted(
+            mix_key(mod_key, 0x102),
+            SettingsIconSlot::fluent(FluentIcon::Layers),
+            strings.reduced_motion_label,
+            "",
+            hl("motion.reduced_motion"),
+            |right, _| {
+                let options = vec![
+                    strings.reduced_motion_system.to_owned(),
+                    strings.reduced_motion_on.to_owned(),
+                    strings.reduced_motion_off.to_owned(),
+                ];
+                let selected = match state.motion.reduced_motion {
+                    ReducedMotionMode::FollowSystem => 0,
+                    ReducedMotionMode::AlwaysOn => 1,
+                    ReducedMotionMode::AlwaysOff => 2,
+                };
+                let mut desc = SelectDesc::new(Rect::ZERO, options);
+                desc.initial_selection = Some(selected);
+                let base_motion = state.motion.clone();
+                right.unscoped(|ui| {
+                    ui.select_action(SETTINGS_SELECT_REDUCED_MOTION_KEY, desc, move |idx| {
+                        let mode = match idx {
+                            1 => ReducedMotionMode::AlwaysOn,
+                            2 => ReducedMotionMode::AlwaysOff,
+                            _ => ReducedMotionMode::FollowSystem,
+                        };
+                        SettingsEvent::MotionChanged(MotionSettings {
+                            reduced_motion: mode,
+                            ..base_motion.clone()
+                        })
+                    });
+                });
+            },
+        );
+        group.toggle_card_highlighted(
+            mix_key(mod_key, 0x103),
+            SettingsIconSlot::fluent(FluentIcon::Refresh),
+            strings.smooth_scrolling_label,
+            "",
+            hl("motion.smooth_scrolling"),
+            |right, _| {
+                let k = encode_action_key(KIND_SMOOTH_SCROLLING, 0);
+                let next_motion = MotionSettings {
+                    smooth_scrolling: !state.motion.smooth_scrolling,
+                    ..state.motion.clone()
+                };
+                right.unscoped(|ui| {
+                    ui.bind_action(k, SettingsEvent::MotionChanged(next_motion));
+                    ui.switch(
+                        k,
+                        SwitchDesc::labeled("", state.motion.smooth_scrolling)
+                            .with_state_labels(strings.toggle_on, strings.toggle_off),
                     );
-                    let mut desc = SelectDesc::new(Rect::ZERO, options);
-                    desc.initial_selection = Some(selected);
-                    let base_motion = state.motion.clone();
-                    right.unscoped(|ui| {
-                        ui.select_action(SETTINGS_SELECT_ANIM_SPEED_KEY, desc, move |idx| {
-                            let speed = ANIMATION_SPEED_PRESETS.get(idx).copied().unwrap_or(1.0);
-                            SettingsEvent::MotionChanged(MotionSettings {
-                                animation_speed: speed,
-                                ..base_motion.clone()
-                            })
-                        });
-                    });
-                },
-            );
-        });
-        stack.settings_card(mix_key(mod_key, 0x102), |card| {
-            card.row_with_icon_highlighted(
-                mix_key(mod_key, 0x12),
-                FluentIcon::Layers,
-                strings.reduced_motion_label,
-                "",
-                hl("motion.reduced_motion"),
-                |right, _| {
-                    let options = vec![
-                        strings.reduced_motion_system.to_owned(),
-                        strings.reduced_motion_on.to_owned(),
-                        strings.reduced_motion_off.to_owned(),
-                    ];
-                    let selected = match state.motion.reduced_motion {
-                        ReducedMotionMode::FollowSystem => 0,
-                        ReducedMotionMode::AlwaysOn => 1,
-                        ReducedMotionMode::AlwaysOff => 2,
-                    };
-                    let mut desc = SelectDesc::new(Rect::ZERO, options);
-                    desc.initial_selection = Some(selected);
-                    let base_motion = state.motion.clone();
-                    right.unscoped(|ui| {
-                        ui.select_action(SETTINGS_SELECT_REDUCED_MOTION_KEY, desc, move |idx| {
-                            let mode = match idx {
-                                1 => ReducedMotionMode::AlwaysOn,
-                                2 => ReducedMotionMode::AlwaysOff,
-                                _ => ReducedMotionMode::FollowSystem,
-                            };
-                            SettingsEvent::MotionChanged(MotionSettings {
-                                reduced_motion: mode,
-                                ..base_motion.clone()
-                            })
-                        });
-                    });
-                },
-            );
-
-            card.row_highlighted(
-                mix_key(mod_key, 0x13),
-                strings.smooth_scrolling_label,
-                "",
-                hl("motion.smooth_scrolling"),
-                |right, _| {
-                    let k = encode_action_key(KIND_SMOOTH_SCROLLING, 0);
-                    let next_motion = MotionSettings {
-                        smooth_scrolling: !state.motion.smooth_scrolling,
-                        ..state.motion.clone()
-                    };
-                    right.unscoped(|ui| {
-                        ui.bind_action(k, SettingsEvent::MotionChanged(next_motion));
-                        ui.switch(
-                            k,
-                            SwitchDesc::labeled("", state.motion.smooth_scrolling)
-                                .with_state_labels(strings.toggle_on, strings.toggle_off),
-                        );
-                    });
-                },
-            );
-        });
+                });
+            },
+        );
     });
 }
 
@@ -3318,154 +3294,171 @@ fn render_network_module(
                 } else {
                     rule.target.clone()
                 };
-                let subtitle = format!(
-                    "#{} | {} | {}",
-                    rule.priority,
+                let meta_items = vec![
+                    format!("#{}", rule.priority),
                     rule.source_hosts.join(", "),
-                    target_summary
+                    target_summary,
+                ];
+                let list_desc = SettingsListItemCard::new(
+                    SettingsIconSlot::fluent(FluentIcon::Link),
+                    rule.name.as_str(),
+                    meta_items,
                 );
-                card.row(row_key, rule.name.as_str(), subtitle, |right, _| {
-                    right.row_start(mix_key(row_key, 0x1), 6.0, |ctrls| {
-                        // 延迟颜色分层徽标：<300ms 绿 / 300..1000ms 黄 / >=1000ms 或失败红。
-                        match &rule.probe_status {
-                            MirrorProbeStatus::Reachable { latency_ms } => {
-                                let variant = if *latency_ms < 300 {
-                                    BadgeVariant::Success
-                                } else if *latency_ms < 1000 {
-                                    BadgeVariant::Warning
-                                } else {
-                                    BadgeVariant::Error
+                card.custom_row(mix_key(row_key, 0x700), |wrap| {
+                    wrap.settings_list_item_card(row_key, list_desc, |right| {
+                        right.row_start(mix_key(row_key, 0x1), 6.0, |ctrls| {
+                            // 延迟颜色分层徽标：<300ms 绿 / 300..1000ms 黄 / >=1000ms 或失败红。
+                            match &rule.probe_status {
+                                MirrorProbeStatus::Reachable { latency_ms } => {
+                                    let variant = if *latency_ms < 300 {
+                                        BadgeVariant::Success
+                                    } else if *latency_ms < 1000 {
+                                        BadgeVariant::Warning
+                                    } else {
+                                        BadgeVariant::Error
+                                    };
+                                    ctrls.badge(
+                                        mix_key(row_key, 0x2),
+                                        BadgeDesc::new(Rect::ZERO, format!("{latency_ms} ms"))
+                                            .variant(variant),
+                                    );
+                                }
+                                MirrorProbeStatus::Failed { reason } => {
+                                    ctrls.badge(
+                                        mix_key(row_key, 0x2),
+                                        BadgeDesc::new(Rect::ZERO, reason.clone())
+                                            .variant(BadgeVariant::Error),
+                                    );
+                                }
+                                MirrorProbeStatus::Probing => {
+                                    ctrls.badge(
+                                        mix_key(row_key, 0x2),
+                                        BadgeDesc::new(Rect::ZERO, "...")
+                                            .variant(BadgeVariant::Neutral),
+                                    );
+                                }
+                                MirrorProbeStatus::Idle => {}
+                            }
+
+                            ctrls.unscoped(|ui| {
+                                let mode_label = match rule.mode {
+                                    MirrorRewriteMode::PrefixWrap => {
+                                        strings.network_mirror_mode_prefix
+                                    }
+                                    MirrorRewriteMode::HostReplace => {
+                                        strings.network_mirror_mode_host
+                                    }
                                 };
-                                ctrls.badge(
-                                    mix_key(row_key, 0x2),
-                                    BadgeDesc::new(Rect::ZERO, format!("{latency_ms} ms"))
-                                        .variant(variant),
-                                );
-                            }
-                            MirrorProbeStatus::Failed { reason } => {
-                                ctrls.badge(
-                                    mix_key(row_key, 0x2),
-                                    BadgeDesc::new(Rect::ZERO, reason.clone())
-                                        .variant(BadgeVariant::Error),
-                                );
-                            }
-                            MirrorProbeStatus::Probing => {
-                                ctrls.badge(
-                                    mix_key(row_key, 0x2),
-                                    BadgeDesc::new(Rect::ZERO, "...")
-                                        .variant(BadgeVariant::Neutral),
-                                );
-                            }
-                            MirrorProbeStatus::Idle => {}
-                        }
-
-                        ctrls.unscoped(|ui| {
-                            let mode_label = match rule.mode {
-                                MirrorRewriteMode::PrefixWrap => strings.network_mirror_mode_prefix,
-                                MirrorRewriteMode::HostReplace => strings.network_mirror_mode_host,
-                            };
-                            let mut toggled_mode = net.clone();
-                            if let Some(r) = toggled_mode.mirror_rules.get_mut(idx) {
-                                r.mode = match r.mode {
-                                    MirrorRewriteMode::PrefixWrap => MirrorRewriteMode::HostReplace,
-                                    MirrorRewriteMode::HostReplace => MirrorRewriteMode::PrefixWrap,
-                                };
-                                toggled_mode.is_dirty = true;
-                            }
-                            ui.button_action(
-                                encode_action_key(KIND_MIRROR_TOGGLE_MODE, idx as u32),
-                                ButtonDesc::label(mode_label)
-                                    .variant(ButtonVariant::Subtle)
-                                    .size(ButtonSize::Sm),
-                                SettingsEvent::NetworkSettingsDraftChanged(toggled_mode),
-                            );
-
-                            let mut toggled_bypass = net.clone();
-                            if let Some(r) = toggled_bypass.mirror_rules.get_mut(idx) {
-                                r.bypass_proxy = !r.bypass_proxy;
-                                toggled_bypass.is_dirty = true;
-                            }
-                            ui.button_action(
-                                encode_action_key(KIND_MIRROR_TOGGLE_BYPASS, idx as u32),
-                                segment_button(
-                                    strings.network_mirror_bypass_proxy,
-                                    rule.bypass_proxy,
-                                ),
-                                SettingsEvent::NetworkSettingsDraftChanged(toggled_bypass),
-                            );
-
-                            let mut toggled_fb = net.clone();
-                            if let Some(r) = toggled_fb.mirror_rules.get_mut(idx) {
-                                r.fallback_to_origin = !r.fallback_to_origin;
-                                toggled_fb.is_dirty = true;
-                            }
-                            ui.button_action(
-                                encode_action_key(KIND_MIRROR_TOGGLE_FALLBACK, idx as u32),
-                                segment_button(
-                                    strings.network_mirror_fallback,
-                                    rule.fallback_to_origin,
-                                ),
-                                SettingsEvent::NetworkSettingsDraftChanged(toggled_fb),
-                            );
-
-                            if idx > 0 {
+                                let mut toggled_mode = net.clone();
+                                if let Some(r) = toggled_mode.mirror_rules.get_mut(idx) {
+                                    r.mode = match r.mode {
+                                        MirrorRewriteMode::PrefixWrap => {
+                                            MirrorRewriteMode::HostReplace
+                                        }
+                                        MirrorRewriteMode::HostReplace => {
+                                            MirrorRewriteMode::PrefixWrap
+                                        }
+                                    };
+                                    toggled_mode.is_dirty = true;
+                                }
                                 ui.button_action(
-                                    encode_action_key(KIND_MIRROR_MOVE_UP, idx as u32),
-                                    ButtonDesc::label(strings.network_mirror_move_up)
+                                    encode_action_key(KIND_MIRROR_TOGGLE_MODE, idx as u32),
+                                    ButtonDesc::label(mode_label)
                                         .variant(ButtonVariant::Subtle)
                                         .size(ButtonSize::Sm),
-                                    SettingsEvent::MirrorRuleReordered {
-                                        from: idx,
-                                        to: idx - 1,
-                                    },
+                                    SettingsEvent::NetworkSettingsDraftChanged(toggled_mode),
                                 );
-                            }
-                            if idx + 1 < total {
+
+                                let mut toggled_bypass = net.clone();
+                                if let Some(r) = toggled_bypass.mirror_rules.get_mut(idx) {
+                                    r.bypass_proxy = !r.bypass_proxy;
+                                    toggled_bypass.is_dirty = true;
+                                }
                                 ui.button_action(
-                                    encode_action_key(KIND_MIRROR_MOVE_DOWN, idx as u32),
-                                    ButtonDesc::label(strings.network_mirror_move_down)
+                                    encode_action_key(KIND_MIRROR_TOGGLE_BYPASS, idx as u32),
+                                    segment_button(
+                                        strings.network_mirror_bypass_proxy,
+                                        rule.bypass_proxy,
+                                    ),
+                                    SettingsEvent::NetworkSettingsDraftChanged(toggled_bypass),
+                                );
+
+                                let mut toggled_fb = net.clone();
+                                if let Some(r) = toggled_fb.mirror_rules.get_mut(idx) {
+                                    r.fallback_to_origin = !r.fallback_to_origin;
+                                    toggled_fb.is_dirty = true;
+                                }
+                                ui.button_action(
+                                    encode_action_key(KIND_MIRROR_TOGGLE_FALLBACK, idx as u32),
+                                    segment_button(
+                                        strings.network_mirror_fallback,
+                                        rule.fallback_to_origin,
+                                    ),
+                                    SettingsEvent::NetworkSettingsDraftChanged(toggled_fb),
+                                );
+
+                                if idx > 0 {
+                                    ui.button_action(
+                                        encode_action_key(KIND_MIRROR_MOVE_UP, idx as u32),
+                                        ButtonDesc::label(strings.network_mirror_move_up)
+                                            .variant(ButtonVariant::Subtle)
+                                            .size(ButtonSize::Sm),
+                                        SettingsEvent::MirrorRuleReordered {
+                                            from: idx,
+                                            to: idx - 1,
+                                        },
+                                    );
+                                }
+                                if idx + 1 < total {
+                                    ui.button_action(
+                                        encode_action_key(KIND_MIRROR_MOVE_DOWN, idx as u32),
+                                        ButtonDesc::label(strings.network_mirror_move_down)
+                                            .variant(ButtonVariant::Subtle)
+                                            .size(ButtonSize::Sm),
+                                        SettingsEvent::MirrorRuleReordered {
+                                            from: idx,
+                                            to: idx + 1,
+                                        },
+                                    );
+                                }
+
+                                ui.button_action(
+                                    encode_action_key(KIND_MIRROR_PROBE_ONE, idx as u32),
+                                    ButtonDesc::label(strings.network_mirror_probe_one)
                                         .variant(ButtonVariant::Subtle)
                                         .size(ButtonSize::Sm),
-                                    SettingsEvent::MirrorRuleReordered {
-                                        from: idx,
-                                        to: idx + 1,
-                                    },
+                                    SettingsEvent::NetworkProbeSingleMirrorRequested(
+                                        rule.id.clone(),
+                                    ),
                                 );
-                            }
 
-                            ui.button_action(
-                                encode_action_key(KIND_MIRROR_PROBE_ONE, idx as u32),
-                                ButtonDesc::label(strings.network_mirror_probe_one)
-                                    .variant(ButtonVariant::Subtle)
-                                    .size(ButtonSize::Sm),
-                                SettingsEvent::NetworkProbeSingleMirrorRequested(rule.id.clone()),
-                            );
+                                let mut toggled_en = net.clone();
+                                if let Some(r) = toggled_en.mirror_rules.get_mut(idx) {
+                                    r.enabled = !r.enabled;
+                                    toggled_en.is_dirty = true;
+                                }
+                                let en_key =
+                                    encode_action_key(KIND_MIRROR_TOGGLE_ENABLED, idx as u32);
+                                ui.bind_action(
+                                    en_key,
+                                    SettingsEvent::NetworkSettingsDraftChanged(toggled_en),
+                                );
+                                ui.switch(en_key, SwitchDesc::on(rule.enabled));
 
-                            let mut toggled_en = net.clone();
-                            if let Some(r) = toggled_en.mirror_rules.get_mut(idx) {
-                                r.enabled = !r.enabled;
-                                toggled_en.is_dirty = true;
-                            }
-                            let en_key = encode_action_key(KIND_MIRROR_TOGGLE_ENABLED, idx as u32);
-                            ui.bind_action(
-                                en_key,
-                                SettingsEvent::NetworkSettingsDraftChanged(toggled_en),
-                            );
-                            ui.switch(en_key, SwitchDesc::on(rule.enabled));
-
-                            let mut removed = net.clone();
-                            if idx < removed.mirror_rules.len() {
-                                removed.mirror_rules.remove(idx);
-                                removed.is_dirty = true;
-                            }
-                            ui.button_action(
-                                encode_action_key(KIND_MIRROR_REMOVE, idx as u32),
-                                ButtonDesc::label(strings.network_mirror_remove)
-                                    .variant(ButtonVariant::Subtle)
-                                    .size(ButtonSize::Sm)
-                                    .shell_icon(FluentIcon::Delete),
-                                SettingsEvent::NetworkSettingsDraftChanged(removed),
-                            );
+                                let mut removed = net.clone();
+                                if idx < removed.mirror_rules.len() {
+                                    removed.mirror_rules.remove(idx);
+                                    removed.is_dirty = true;
+                                }
+                                ui.button_action(
+                                    encode_action_key(KIND_MIRROR_REMOVE, idx as u32),
+                                    ButtonDesc::label(strings.network_mirror_remove)
+                                        .variant(ButtonVariant::Subtle)
+                                        .size(ButtonSize::Sm)
+                                        .shell_icon(FluentIcon::Delete),
+                                    SettingsEvent::NetworkSettingsDraftChanged(removed),
+                                );
+                            });
                         });
                     });
                 });
@@ -3493,278 +3486,274 @@ fn render_updates_module(
     let is_read_only = upd.install_capability == UpdateInstallCapability::ManagedReadOnly
         || matches!(upd.phase, UpdatePhaseState::ExternallyManaged { .. });
 
-    // 1. 顶部 Win11 Hero 状态区（48×48 语义图标 + 状态主标题/版本/上次检查 + 右侧唯一主操作按钮）。
-    let (hero_icon, hero_title) = match &upd.phase {
-        UpdatePhaseState::Idle => (FluentIcon::Sync, strings.updates_status_idle),
-        UpdatePhaseState::Checking => (FluentIcon::Refresh, strings.updates_status_checking),
-        UpdatePhaseState::UpToDate => (FluentIcon::Check, strings.updates_status_up_to_date),
-        UpdatePhaseState::Available { .. } => {
-            (FluentIcon::Download, strings.updates_status_available)
-        }
-        UpdatePhaseState::Downloading { .. } => {
-            (FluentIcon::Download, strings.updates_status_downloading)
-        }
-        UpdatePhaseState::Verifying { .. } => {
-            (FluentIcon::Shield, strings.updates_status_verifying)
-        }
-        UpdatePhaseState::Staging { .. } => (FluentIcon::Package, strings.updates_status_staging),
-        UpdatePhaseState::ReadyToRestart { .. } => {
-            (FluentIcon::Rocket, strings.updates_status_ready_restart)
-        }
-        UpdatePhaseState::Failed { .. } => (FluentIcon::Error, strings.updates_status_failed),
-        UpdatePhaseState::Cancelled => (FluentIcon::Warning, strings.updates_status_cancelled),
-        UpdatePhaseState::ExternallyManaged { .. } => {
-            (FluentIcon::Lock, strings.updates_status_managed)
-        }
+    // 1. 顶部 Win11 更新页无框 Hero 状态横幅（96×96px 状态大图标 + 18px/14px 居中状态 + 136×32px 强调色主按钮 + Checking 态 293×3px 进度条零跳动）。
+    let (hero_icon_slot, hero_title) = match &upd.phase {
+        UpdatePhaseState::Idle => (
+            SettingsIconSlot::fluent(FluentIcon::Sync),
+            strings.updates_status_idle,
+        ),
+        UpdatePhaseState::Checking => (
+            SettingsIconSlot::fluent(FluentIcon::Sync),
+            strings.updates_status_checking,
+        ),
+        UpdatePhaseState::UpToDate => (
+            SettingsIconSlot::status_ok(WidgetIcon::fluent(FluentIcon::Sync)),
+            strings.updates_status_up_to_date,
+        ),
+        UpdatePhaseState::Available { .. } => (
+            SettingsIconSlot::fluent(FluentIcon::Download),
+            strings.updates_status_available,
+        ),
+        UpdatePhaseState::Downloading { .. } => (
+            SettingsIconSlot::fluent(FluentIcon::Download),
+            strings.updates_status_downloading,
+        ),
+        UpdatePhaseState::Verifying { .. } => (
+            SettingsIconSlot::fluent(FluentIcon::Shield),
+            strings.updates_status_verifying,
+        ),
+        UpdatePhaseState::Staging { .. } => (
+            SettingsIconSlot::fluent(FluentIcon::Package),
+            strings.updates_status_staging,
+        ),
+        UpdatePhaseState::ReadyToRestart { .. } => (
+            SettingsIconSlot::status_ok(WidgetIcon::fluent(FluentIcon::Rocket)),
+            strings.updates_status_ready_restart,
+        ),
+        UpdatePhaseState::Failed { .. } => (
+            SettingsIconSlot::status_error(WidgetIcon::fluent(FluentIcon::Sync)),
+            strings.updates_status_failed,
+        ),
+        UpdatePhaseState::Cancelled => (
+            SettingsIconSlot::status_warning(WidgetIcon::fluent(FluentIcon::Sync)),
+            strings.updates_status_cancelled,
+        ),
+        UpdatePhaseState::ExternallyManaged { .. } => (
+            SettingsIconSlot::status_warning(WidgetIcon::fluent(FluentIcon::Lock)),
+            strings.updates_status_managed,
+        ),
     };
 
-    let mut hero_desc = RawNodeDesc::container()
-        .column()
-        .width(Dim::percent(100.0))
-        .padding(Edges::all(20.0))
-        .gap(12.0)
-        .radius(typography::geometry::CARD_RADIUS)
-        .fill_token(u32::from(Token::CARD_BG.raw()))
-        .border(
-            u32::from(if hl("updates.check") {
-                Token::PRIMARY.raw()
-            } else {
-                Token::CARD_BORDER.raw()
-            }),
-            1.0,
-        );
-    hero_desc.flex_shrink = 0.0;
+    let ver_text = if upd.current_version.is_empty() {
+        "-".to_owned()
+    } else {
+        upd.current_version.clone()
+    };
+    let checked_text = upd
+        .last_checked_display
+        .as_deref()
+        .unwrap_or(strings.updates_never_checked);
+    let summary_line = format!(
+        "{}: {} | {}: {}",
+        strings.updates_current_version_label,
+        ver_text,
+        strings.updates_last_checked_label,
+        checked_text
+    );
 
-    col.container(mix_key(mod_key, 0x10), hero_desc, |hero| {
-        hero.row_start(mix_key(mod_key, 0x11), 16.0, |top| {
-            top.shell_icon(
-                mix_key(mod_key, 0x12),
-                ShellIconDesc::new(hero_icon).size(48.0),
-            );
-            top.col_grow(mix_key(mod_key, 0x13), 4.0, |meta| {
-                meta.text_primary(
-                    mix_key(mod_key, 0x14),
-                    hero_title,
-                    typography::font_size::TITLE,
-                    typography::weight::SEMIBOLD,
-                );
-                let ver_text = if upd.current_version.is_empty() {
-                    "-".to_owned()
-                } else {
-                    upd.current_version.clone()
-                };
-                let checked_text = upd
-                    .last_checked_display
-                    .as_deref()
-                    .unwrap_or(strings.updates_never_checked);
-                let summary_line = format!(
-                    "{}: {} | {}: {}",
-                    strings.updates_current_version_label,
-                    ver_text,
-                    strings.updates_last_checked_label,
-                    checked_text
-                );
-                meta.text_muted(
-                    mix_key(mod_key, 0x15),
-                    summary_line,
-                    typography::font_size::CAPTION,
-                );
-            });
+    let (primary_key, primary_label, primary_icon, primary_event, primary_disabled) =
+        match &upd.phase {
+            UpdatePhaseState::ReadyToRestart { .. } if !is_read_only => (
+                encode_action_key(KIND_UPDATE_RESTART, 0),
+                strings.updates_btn_restart_now,
+                Some(FluentIcon::Rocket),
+                Some(SettingsEvent::UpdateRestartNowRequested),
+                false,
+            ),
+            UpdatePhaseState::Available { .. } if !is_read_only => (
+                encode_action_key(KIND_UPDATE_DOWNLOAD, 0),
+                strings.updates_btn_download,
+                Some(FluentIcon::Download),
+                Some(SettingsEvent::UpdateDownloadRequested),
+                false,
+            ),
+            UpdatePhaseState::Downloading { .. } => (
+                encode_action_key(KIND_UPDATE_DOWNLOAD, 0),
+                strings.updates_status_downloading,
+                None,
+                None,
+                true,
+            ),
+            UpdatePhaseState::Checking
+            | UpdatePhaseState::Verifying { .. }
+            | UpdatePhaseState::Staging { .. } => (
+                encode_action_key(KIND_UPDATE_CHECK, 0),
+                strings.updates_btn_check,
+                None,
+                None,
+                true,
+            ),
+            UpdatePhaseState::Failed { .. } if !is_read_only => (
+                encode_action_key(KIND_UPDATE_CHECK, 0),
+                strings.updates_btn_retry,
+                Some(FluentIcon::Refresh),
+                Some(SettingsEvent::UpdateCheckRequested),
+                false,
+            ),
+            _ if is_read_only => (
+                encode_action_key(KIND_UPDATE_CHECK, 0),
+                strings.updates_status_managed,
+                None,
+                None,
+                true,
+            ),
+            _ => (
+                encode_action_key(KIND_UPDATE_CHECK, 0),
+                strings.updates_btn_check,
+                None,
+                (!is_busy).then_some(SettingsEvent::UpdateCheckRequested),
+                is_busy,
+            ),
+        };
 
-            // 右侧主操作与可选次操作按钮（忙碌态禁用主按钮防重入）。
-            top.row_start(mix_key(mod_key, 0x16), 8.0, |actions| {
-                actions.unscoped(|ui| match &upd.phase {
-                    UpdatePhaseState::ReadyToRestart { .. } if !is_read_only => {
-                        ui.button_action(
-                            encode_action_key(KIND_UPDATE_RESTART, 0),
-                            ButtonDesc::label(strings.updates_btn_restart_now)
-                                .variant(ButtonVariant::Primary)
-                                .size(ButtonSize::Md)
-                                .shell_icon(FluentIcon::Rocket),
-                            SettingsEvent::UpdateRestartNowRequested,
-                        );
-                    }
-                    UpdatePhaseState::Available { .. } if !is_read_only => {
-                        ui.button_action(
-                            encode_action_key(KIND_UPDATE_DOWNLOAD, 0),
-                            ButtonDesc::label(strings.updates_btn_download)
-                                .variant(ButtonVariant::Primary)
-                                .size(ButtonSize::Md)
-                                .shell_icon(FluentIcon::Download),
-                            SettingsEvent::UpdateDownloadRequested,
-                        );
-                    }
-                    UpdatePhaseState::Downloading { .. } => {
-                        ui.button(
-                            encode_action_key(KIND_UPDATE_DOWNLOAD, 0),
-                            ButtonDesc::label(strings.updates_status_downloading)
-                                .variant(ButtonVariant::Primary)
-                                .size(ButtonSize::Md)
-                                .with_loading(true),
-                        );
-                        ui.button_action(
-                            encode_action_key(KIND_UPDATE_CANCEL, 0),
-                            ButtonDesc::label(strings.updates_btn_cancel)
-                                .variant(ButtonVariant::Secondary)
-                                .size(ButtonSize::Md),
-                            SettingsEvent::UpdateCancelRequested,
-                        );
-                    }
-                    UpdatePhaseState::Checking
-                    | UpdatePhaseState::Verifying { .. }
-                    | UpdatePhaseState::Staging { .. } => {
-                        ui.button(
-                            encode_action_key(KIND_UPDATE_CHECK, 0),
-                            ButtonDesc::label(hero_title)
-                                .variant(ButtonVariant::Primary)
-                                .size(ButtonSize::Md)
-                                .with_loading(true),
-                        );
-                    }
-                    UpdatePhaseState::Failed { .. } if !is_read_only => {
-                        ui.button_action(
-                            encode_action_key(KIND_UPDATE_CHECK, 0),
-                            ButtonDesc::label(strings.updates_btn_retry)
-                                .variant(ButtonVariant::Primary)
-                                .size(ButtonSize::Md)
-                                .shell_icon(FluentIcon::Refresh),
-                            SettingsEvent::UpdateCheckRequested,
-                        );
-                    }
-                    _ if is_read_only => {
-                        ui.badge(
-                            mix_key(mod_key, 0x17),
-                            BadgeDesc::new(Rect::ZERO, strings.updates_status_managed)
-                                .variant(BadgeVariant::Warning),
-                        );
-                    }
-                    _ => {
-                        let btn = ButtonDesc::label(strings.updates_btn_check)
-                            .variant(ButtonVariant::Primary)
-                            .size(ButtonSize::Md)
-                            .with_loading(is_busy);
-                        if is_busy {
-                            ui.button(encode_action_key(KIND_UPDATE_CHECK, 0), btn);
-                        } else {
-                            ui.button_action(
-                                encode_action_key(KIND_UPDATE_CHECK, 0),
-                                btn,
-                                SettingsEvent::UpdateCheckRequested,
-                            );
-                        }
-                    }
-                });
-            });
+    if let Some(ev) = primary_event {
+        col.unscoped(|ui| {
+            ui.bind_action(primary_key, ev);
         });
+    }
 
-        // 下载中进度条与真实速率/镜像展示。
-        if let UpdatePhaseState::Downloading {
-            target_version,
-            downloaded_bytes,
-            total_bytes,
-            bytes_per_sec,
-            progress_percent,
-            stage_detail,
-            active_mirror_name,
-        } = &upd.phase
-        {
-            let prog_desc = match progress_percent {
-                Some(pct) => ProgressDesc::new(Rect::ZERO).value(f32::from(*pct) / 100.0),
-                None => ProgressDesc::new(Rect::ZERO).indeterminate(),
-            };
-            hero.progress(mix_key(mod_key, 0x18), prog_desc);
-            let total_str = total_bytes.map_or_else(|| "?".to_owned(), format_bytes_human);
-            let mirror_suffix = active_mirror_name
-                .as_deref()
-                .map(|m| format!(" | {m}"))
-                .unwrap_or_default();
-            let detail = format!(
-                "{target_version} | {} / {} ({}/s) | {stage_detail}{mirror_suffix}",
-                format_bytes_human(*downloaded_bytes),
-                total_str,
-                format_bytes_human(*bytes_per_sec),
-            );
-            hero.text_muted(
-                mix_key(mod_key, 0x19),
-                detail,
-                typography::font_size::CAPTION,
-            );
-        }
+    let hero_progress = match &upd.phase {
+        UpdatePhaseState::Downloading {
+            progress_percent: Some(pct),
+            ..
+        } => Some(f32::from(*pct) / 100.0),
+        _ => None,
+    };
 
-        // 只读 / 外部受管权限提示。
-        if is_read_only {
-            let hint = match &upd.phase {
-                UpdatePhaseState::ExternallyManaged { manager_hint }
-                    if !manager_hint.trim().is_empty() =>
-                {
-                    manager_hint.as_str()
-                }
-                _ => strings.updates_readonly_hint,
-            };
-            hero.text_muted(mix_key(mod_key, 0x1A), hint, typography::font_size::CAPTION);
-        }
+    let hero_desc = SettingsUpdateHero::new(
+        hero_icon_slot,
+        hero_title,
+        summary_line,
+        primary_key,
+        primary_label,
+    )
+    .with_checking(is_busy)
+    .with_progress(hero_progress)
+    .with_primary_disabled(primary_disabled)
+    .with_primary_icon(primary_icon)
+    .with_highlighted(hl("updates.check"));
 
-        // ReadyToRestart UAC 提权提示。
-        if let UpdatePhaseState::ReadyToRestart {
-            target_version,
-            requires_elevation,
-        } = &upd.phase
-        {
-            let ready_line = if *requires_elevation
-                || upd.install_capability == UpdateInstallCapability::RequiresElevationUac
+    col.settings_update_hero_with_extras(
+        mix_key(mod_key, 0x10),
+        hero_desc,
+        |secondary| {
+            if matches!(upd.phase, UpdatePhaseState::Downloading { .. }) {
+                secondary.unscoped(|ui| {
+                    ui.button_action(
+                        encode_action_key(KIND_UPDATE_CANCEL, 0),
+                        ButtonDesc::label(strings.updates_btn_cancel)
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Md),
+                        SettingsEvent::UpdateCancelRequested,
+                    );
+                });
+            }
+        },
+        |extras| {
+            // 下载中真实速率与镜像详情。
+            if let UpdatePhaseState::Downloading {
+                target_version,
+                downloaded_bytes,
+                total_bytes,
+                bytes_per_sec,
+                stage_detail,
+                active_mirror_name,
+                ..
+            } = &upd.phase
             {
-                format!("{target_version} — {}", strings.updates_uac_hint)
-            } else {
-                target_version.clone()
-            };
-            hero.text_muted(
-                mix_key(mod_key, 0x1B),
-                ready_line,
-                typography::font_size::CAPTION,
-            );
-        }
-
-        // 错误态：摘要 + 脱敏诊断详情 + 直达「前往网络设置」按钮。
-        if let UpdatePhaseState::Failed {
-            summary,
-            diagnostic_detail,
-            is_network_related,
-        } = &upd.phase
-        {
-            hero.text_primary(
-                mix_key(mod_key, 0x1C),
-                summary.as_str(),
-                typography::font_size::BODY,
-                typography::weight::REGULAR,
-            );
-            if let Some(detail) = diagnostic_detail.as_deref().filter(|d| !d.is_empty()) {
-                hero.text_muted(
-                    mix_key(mod_key, 0x1D),
+                let total_str = total_bytes.map_or_else(|| "?".to_owned(), format_bytes_human);
+                let mirror_suffix = active_mirror_name
+                    .as_deref()
+                    .map(|m| format!(" | {m}"))
+                    .unwrap_or_default();
+                let detail = format!(
+                    "{target_version} | {} / {} ({}/s) | {stage_detail}{mirror_suffix}",
+                    format_bytes_human(*downloaded_bytes),
+                    total_str,
+                    format_bytes_human(*bytes_per_sec),
+                );
+                extras.text_muted(
+                    mix_key(mod_key, 0x19),
                     detail,
                     typography::font_size::CAPTION,
                 );
             }
-            if *is_network_related {
-                hero.row_start(mix_key(mod_key, 0x1E), 8.0, |row| {
-                    row.unscoped(|ui| {
-                        ui.button_action(
-                            encode_action_key(KIND_UPDATE_OPEN_NETWORK, 0),
-                            ButtonDesc::label(strings.updates_btn_open_network)
-                                .variant(ButtonVariant::Secondary)
-                                .size(ButtonSize::Sm)
-                                .shell_icon(FluentIcon::Cloud),
-                            SettingsEvent::ModuleNavigated {
-                                module_id: SettingsModuleId::Builtin(
-                                    BuiltinSettingsModule::Network,
-                                ),
-                                subpage_id: None,
-                            },
-                        );
-                    });
-                });
+
+            // 只读 / 外部受管权限提示。
+            if is_read_only {
+                let hint = match &upd.phase {
+                    UpdatePhaseState::ExternallyManaged { manager_hint }
+                        if !manager_hint.trim().is_empty() =>
+                    {
+                        manager_hint.as_str()
+                    }
+                    _ => strings.updates_readonly_hint,
+                };
+                extras.text_muted(mix_key(mod_key, 0x1A), hint, typography::font_size::CAPTION);
             }
-        }
-    });
+
+            // ReadyToRestart UAC 提权提示。
+            if let UpdatePhaseState::ReadyToRestart {
+                target_version,
+                requires_elevation,
+            } = &upd.phase
+            {
+                let ready_line = if *requires_elevation
+                    || upd.install_capability == UpdateInstallCapability::RequiresElevationUac
+                {
+                    format!("{target_version} — {}", strings.updates_uac_hint)
+                } else {
+                    target_version.clone()
+                };
+                extras.text_muted(
+                    mix_key(mod_key, 0x1B),
+                    ready_line,
+                    typography::font_size::CAPTION,
+                );
+            }
+
+            // 错误态：摘要 + 脱敏诊断详情 + 直达「前往网络设置」按钮。
+            if let UpdatePhaseState::Failed {
+                summary,
+                diagnostic_detail,
+                is_network_related,
+            } = &upd.phase
+            {
+                extras.text_primary(
+                    mix_key(mod_key, 0x1C),
+                    summary.as_str(),
+                    typography::font_size::BODY,
+                    typography::weight::REGULAR,
+                );
+                if let Some(detail) = diagnostic_detail.as_deref().filter(|d| !d.is_empty()) {
+                    extras.text_muted(
+                        mix_key(mod_key, 0x1D),
+                        detail,
+                        typography::font_size::CAPTION,
+                    );
+                }
+                if *is_network_related {
+                    extras.row_start(mix_key(mod_key, 0x1E), 8.0, |row| {
+                        row.unscoped(|ui| {
+                            ui.button_action(
+                                encode_action_key(KIND_UPDATE_OPEN_NETWORK, 0),
+                                ButtonDesc::label(strings.updates_btn_open_network)
+                                    .variant(ButtonVariant::Secondary)
+                                    .size(ButtonSize::Sm)
+                                    .shell_icon(FluentIcon::Cloud),
+                                SettingsEvent::ModuleNavigated {
+                                    module_id: SettingsModuleId::Builtin(
+                                        BuiltinSettingsModule::Network,
+                                    ),
+                                    subpage_id: None,
+                                },
+                            );
+                        });
+                    });
+                }
+            }
+        },
+    );
 
     // 2. 发现新版本时的增量收益展示 + 默认折叠的脱敏 Release Notes。
     if let UpdatePhaseState::Available {
@@ -3799,10 +3788,20 @@ fn render_updates_module(
             )
         };
 
-        col.settings_card(mix_key(mod_key, 0x20), |card| {
-            card.row_with_icon(
+        // 渲染前二次防呆净化器（纯内存确定性过滤）。
+        let allowed_repo = upd.allowed_release_repo.as_deref();
+        let sanitized_groups = if !release_notes.is_empty() {
+            sanitize_release_notes_groups(release_notes, allowed_repo)
+        } else if let Some(raw_md) = raw_release_notes.as_deref() {
+            sanitize_release_notes_markdown(raw_md, allowed_repo)
+        } else {
+            Vec::new()
+        };
+
+        col.settings_card_group(mix_key(mod_key, 0x20), |group| {
+            group.card(
                 mix_key(mod_key, 0x21),
-                FluentIcon::Package,
+                SettingsIconSlot::fluent(FluentIcon::Package),
                 delta_title,
                 delta_summary,
                 |right, _| {
@@ -3815,70 +3814,60 @@ fn render_updates_module(
                     }
                 },
             );
-        });
 
-        // 渲染前二次防呆净化器（纯内存确定性过滤）。
-        let allowed_repo = upd.allowed_release_repo.as_deref();
-        let sanitized_groups = if !release_notes.is_empty() {
-            sanitize_release_notes_groups(release_notes, allowed_repo)
-        } else if let Some(raw_md) = raw_release_notes.as_deref() {
-            sanitize_release_notes_markdown(raw_md, allowed_repo)
-        } else {
-            Vec::new()
-        };
-
-        col.unscoped(|ui| {
-            ui.bind_action(
-                SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
-                SettingsEvent::UpdateReleaseNotesToggled(!upd.release_notes_expanded),
-            );
-            ui.settings_expander(
-                SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
-                Some(FluentIcon::FileText),
-                strings.updates_release_notes_title,
-                strings.updates_release_notes_subtitle,
-                upd.release_notes_expanded,
-                |body| {
-                    body.custom_row(mix_key(mod_key, 0x25), |notes_col| {
-                        if sanitized_groups.is_empty() {
-                            notes_col.text_muted(
-                                mix_key(mod_key, 0x26),
-                                strings.updates_release_notes_empty,
-                                typography::font_size::BODY,
-                            );
-                        } else {
-                            notes_col.col_stretch(mix_key(mod_key, 0x27), 8.0, |list| {
-                                for (g_idx, group) in sanitized_groups.iter().enumerate() {
-                                    let g_key = mix_key(mod_key, 0x300 + g_idx as u64);
-                                    if !group.heading.is_empty() {
-                                        list.text_primary(
-                                            mix_key(g_key, 0x1),
-                                            group.heading.as_str(),
-                                            typography::font_size::BODY,
-                                            typography::weight::SEMIBOLD,
-                                        );
+            group.unscoped(|ui| {
+                ui.bind_action(
+                    SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+                    SettingsEvent::UpdateReleaseNotesToggled(!upd.release_notes_expanded),
+                );
+                ui.settings_expander_with_icon_slot(
+                    SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
+                    SettingsIconSlot::fluent(FluentIcon::FileText),
+                    strings.updates_release_notes_title,
+                    strings.updates_release_notes_subtitle,
+                    upd.release_notes_expanded,
+                    |body| {
+                        body.custom_row(mix_key(mod_key, 0x25), |notes_col| {
+                            if sanitized_groups.is_empty() {
+                                notes_col.text_muted(
+                                    mix_key(mod_key, 0x26),
+                                    strings.updates_release_notes_empty,
+                                    typography::font_size::BODY,
+                                );
+                            } else {
+                                notes_col.col_stretch(mix_key(mod_key, 0x27), 8.0, |list| {
+                                    for (g_idx, group) in sanitized_groups.iter().enumerate() {
+                                        let g_key = mix_key(mod_key, 0x300 + g_idx as u64);
+                                        if !group.heading.is_empty() {
+                                            list.text_primary(
+                                                mix_key(g_key, 0x1),
+                                                group.heading.as_str(),
+                                                typography::font_size::BODY,
+                                                typography::weight::SEMIBOLD,
+                                            );
+                                        }
+                                        for (i_idx, item) in group.items.iter().enumerate() {
+                                            list.text_muted(
+                                                mix_key(g_key, 0x10 + i_idx as u64),
+                                                format!("- {item}"),
+                                                typography::font_size::CAPTION,
+                                            );
+                                        }
                                     }
-                                    for (i_idx, item) in group.items.iter().enumerate() {
-                                        list.text_muted(
-                                            mix_key(g_key, 0x10 + i_idx as u64),
-                                            format!("- {item}"),
-                                            typography::font_size::CAPTION,
-                                        );
-                                    }
-                                }
-                            });
-                        }
-                    });
-                },
-            );
+                                });
+                            }
+                        });
+                    },
+                );
+            });
         });
     }
 
-    // 3. 更新偏好设置卡片（发布通道、自动检查、退出时自动应用）。
-    col.settings_card(mix_key(mod_key, 0x40), |card| {
-        card.row_with_icon_highlighted(
+    // 3. 更新偏好设置卡片组（发布通道 + 自动检查开关卡 + 退出时自动应用开关卡，显式图标齐备）。
+    col.settings_card_group(mix_key(mod_key, 0x40), |group| {
+        group.card_highlighted(
             mix_key(mod_key, 0x41),
-            FluentIcon::Tag,
+            SettingsIconSlot::fluent(FluentIcon::Tag),
             strings.updates_channel_label,
             "",
             hl("updates.channel"),
@@ -3915,8 +3904,9 @@ fn render_updates_module(
             },
         );
 
-        card.row_highlighted(
+        group.toggle_card_highlighted(
             mix_key(mod_key, 0x42),
+            SettingsIconSlot::fluent(FluentIcon::Refresh),
             strings.updates_auto_check_label,
             "",
             hl("updates.auto_check"),
@@ -3929,13 +3919,18 @@ fn render_updates_module(
                 };
                 right.unscoped(|ui| {
                     ui.bind_action(k, ev);
-                    ui.switch(k, SwitchDesc::on(upd.auto_check));
+                    ui.switch(
+                        k,
+                        SwitchDesc::labeled("", upd.auto_check)
+                            .with_state_labels(strings.toggle_on, strings.toggle_off),
+                    );
                 });
             },
         );
 
-        card.row(
+        group.toggle_card(
             mix_key(mod_key, 0x43),
+            SettingsIconSlot::fluent(FluentIcon::Rocket),
             strings.updates_apply_on_exit_label,
             "",
             |right, _| {
@@ -3947,7 +3942,11 @@ fn render_updates_module(
                 };
                 right.unscoped(|ui| {
                     ui.bind_action(k, ev);
-                    ui.switch(k, SwitchDesc::on(upd.apply_on_exit));
+                    ui.switch(
+                        k,
+                        SwitchDesc::labeled("", upd.apply_on_exit)
+                            .with_state_labels(strings.toggle_on, strings.toggle_off),
+                    );
                 });
             },
         );
@@ -4258,5 +4257,111 @@ mod tests {
             view_state.highlighted_item_id.as_deref(),
             Some("appearance.backdrop")
         );
+    }
+
+    #[test]
+    fn builtin_settings_modules_use_semantic_containers_and_update_hero_template() {
+        use crate::settings_system::{NoopSettingsHooks, SettingsViewConfig, UpdatePhaseState};
+        use crate::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+        use unbound_abi::Dim;
+        use unbound_math::Vec2;
+
+        const ROOT_KEY: u64 = 0x9200_0001;
+
+        struct BuiltinSettingsTestApp {
+            module: BuiltinSettingsModule,
+            checking: bool,
+        }
+        impl Application for BuiltinSettingsTestApp {
+            type State = (SettingsState, SettingsViewState, SettingsRegistry);
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                let mut state = SettingsState::default();
+                if self.checking {
+                    state.updates.phase = UpdatePhaseState::Checking;
+                }
+                let mut vs = SettingsViewState::new();
+                vs.active_module = SettingsModuleId::Builtin(self.module);
+                (state, vs, SettingsRegistry::with_default_modules())
+            }
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, state: &Self::State, ui: &mut crate::ViewBuilder<'_>) {
+                let cfg = SettingsViewConfig::new(Locale::EnUs);
+                let mut vs = state.1.clone();
+                let mut hooks = NoopSettingsHooks;
+                super::render_settings_view(
+                    ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks,
+                );
+            }
+        }
+
+        // 1. Appearance: SettingsCardGroup (3px gap) + 70px toggle card
+        let mut rt = AppRuntime::new(
+            BuiltinSettingsTestApp {
+                module: BuiltinSettingsModule::Appearance,
+                checking: false,
+            },
+            Vec2::new(1280.0, 900.0),
+        );
+        let _ = rt.frame(0.0);
+        let mod_key = crate::mix_key(ROOT_KEY, 0xa99e_a200);
+        let group_node = rt
+            .world
+            .get(rt.world.find_key(crate::mix_key(mod_key, 0x10)).unwrap())
+            .unwrap();
+        assert_eq!(group_node.desc.gap_row, 3.0);
+        let toggle_row = rt
+            .world
+            .get(
+                rt.world
+                    .find_key(crate::mix_key(crate::mix_key(mod_key, 0x102), 0xca2d_0001))
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(toggle_row.desc.min_height, Dim::px(70.0));
+
+        // 2. Updates: SettingsUpdateHero (96×96 icon + 14px bottom gap) + Checking 态 293×3px 进度条与零跳动
+        let mut rt_upd = AppRuntime::new(
+            BuiltinSettingsTestApp {
+                module: BuiltinSettingsModule::Updates,
+                checking: false,
+            },
+            Vec2::new(1280.0, 900.0),
+        );
+        let _ = rt_upd.frame(0.0);
+        let upd_mod = crate::mix_key(ROOT_KEY, 0x09da_7e00);
+        let hero_key = crate::mix_key(upd_mod, 0x10);
+        let idle_hero_rect = rt_upd.widget_rect(hero_key).unwrap();
+        let idle_btn_rect = rt_upd
+            .widget_rect(encode_action_key(super::KIND_UPDATE_CHECK, 0))
+            .unwrap();
+
+        rt_upd.state.0.updates.phase = UpdatePhaseState::Checking;
+        rt_upd.request_full_rebuild();
+        let _ = rt_upd.frame(0.016);
+        let checking_hero_rect = rt_upd.widget_rect(hero_key).unwrap();
+        let checking_btn_rect = rt_upd
+            .widget_rect(encode_action_key(super::KIND_UPDATE_CHECK, 0))
+            .unwrap();
+        assert_eq!(idle_hero_rect.size, checking_hero_rect.size);
+        assert_eq!(idle_btn_rect, checking_btn_rect);
+
+        // 更新偏好自动检查开关卡最小高 70px
+        let auto_check_row = rt_upd
+            .world
+            .get(
+                rt_upd
+                    .world
+                    .find_key(crate::mix_key(crate::mix_key(upd_mod, 0x42), 0xca2d_0001))
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(auto_check_row.desc.min_height, Dim::px(70.0));
     }
 }
