@@ -29116,6 +29116,9 @@ mod tests {
         assert!(!editable.contains(&RO_CODE));
         assert!(editable.contains(&RW_CODE));
         assert!(!readonly.contains(&RW_CODE));
+    }
+
+    #[test]
     fn mesh_viewport_op_queue_preserves_order_and_marks_paint_dirty() {
         struct DummyMeshApp;
         impl Application for DummyMeshApp {
