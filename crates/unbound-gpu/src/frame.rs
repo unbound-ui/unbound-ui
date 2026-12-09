@@ -28,7 +28,7 @@ use crate::backdrop_blur::{
 };
 use crate::bc7_atlas::Bc7AtlasManager;
 use crate::custom_pass::{
-    CustomViewportPass, ViewportId, ViewportReadback, ViewportRenderPassDesc,
+    CustomViewportPass, ViewportCamera3D, ViewportId, ViewportReadback, ViewportRenderPassDesc,
 };
 use crate::data::{
     FramePushConstants, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuScatterPatch,
@@ -37,6 +37,7 @@ use crate::data::{
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, CompressedTextureCapabilities, FrameSync, Gpu, GpuError, MemoryKind};
 use crate::external_texture::ExternalTextureManager;
+use crate::mesh_viewport::{MeshVertex3D, MeshViewportParams};
 use crate::pipeline::{
     COLOR_FORMAT, DEPTH_FORMAT, ExternalTextureSlots, GraphicsPipelineSet, Pipelines,
 };
@@ -48,7 +49,7 @@ use crate::tlsf::TlsfTopologySnapshot;
 use crate::viewport_3d::Viewport3DManager;
 
 pub use crate::backdrop_blur::{BackdropRequest, MAX_BACKDROP_TIERS};
-pub use crate::external_texture::ManagedExternalTextureDesc;
+pub use crate::external_texture::{ExternalTextureFormat, ManagedExternalTextureDesc};
 
 /// 完整 64 位键所需的基数位趟数（每趟 8 位）。
 const RADIX_PASSES: u32 = 8;
@@ -1880,7 +1881,8 @@ impl Renderer {
             .graphics_for_format(&self.gpu, active_format)?;
 
         // 在 UI 主 Pass 开启前录制全部活跃的离屏 3D 视口 Pass，确保同帧 UI 可直接采样无黑帧。
-        self.viewport_3d.record_passes(&self.gpu, cmd);
+        self.viewport_3d
+            .record_passes(&self.gpu, cmd, self.frame_index);
 
         let total_prims = scene.primitives.len() as u32;
         let canvas_count = scene.canvas_primitive_count.min(total_prims);
@@ -2278,6 +2280,127 @@ impl Renderer {
             .set_sampler(&self.gpu, &self.pipelines, slot, filter, address_mode)
     }
 
+    /// 上传通用格式像素数据（支持 `Rgba8Unorm`/`Rgba16Float`/`R32Float` 与多级 Mipmap 链）并由渲染器托管槽位。
+    ///
+    /// # Errors
+    /// 当尺寸/Mip 非法、字节长度不匹配或外部槽位已满时返回 [`GpuError::InvalidArgument`]；
+    /// 底层 Vulkan 分配或上传失败时透传对应 [`GpuError`]。
+    pub fn upload_external_texture(
+        &mut self,
+        desc: ManagedExternalTextureDesc,
+        data: &[u8],
+    ) -> Result<u32, GpuError> {
+        self.external_textures.upload_texture(
+            &self.gpu,
+            &self.pipelines,
+            &mut self.external_slots,
+            desc,
+            data,
+        )
+    }
+
+    /// 按逐级 Mipmap 切片组上传通用格式外部纹理并由渲染器托管槽位。
+    ///
+    /// # Errors
+    /// 当尺寸/Mip 数量或任一 Mip 字节长度不匹配时返回 [`GpuError::InvalidArgument`]。
+    pub fn upload_external_texture_mips(
+        &mut self,
+        desc: ManagedExternalTextureDesc,
+        mips: &[&[u8]],
+    ) -> Result<u32, GpuError> {
+        let packed = desc.pack_mip_slices(mips)?;
+        self.upload_external_texture(desc, &packed)
+    }
+
+    /// 对已托管外部纹理槽执行同尺寸/同格式/同 Mip 数的原地像素覆写。
+    ///
+    /// # Errors
+    /// 当 `slot` 非托管外部槽位或 `data.len()` 与既有描述不匹配时返回
+    /// [`GpuError::InvalidArgument`]；底层传输失败时透传对应 [`GpuError`]。
+    pub fn update_external_texture(&mut self, slot: u32, data: &[u8]) -> Result<(), GpuError> {
+        self.external_textures.update_texture(&self.gpu, slot, data)
+    }
+
+    /// 对已托管外部纹理槽按逐级 Mipmap 切片组执行原地像素覆写。
+    ///
+    /// # Errors
+    /// 当 `slot` 非托管外部槽位或任一 Mip 切片长度不匹配时返回 [`GpuError::InvalidArgument`]。
+    pub fn update_external_texture_mips(
+        &mut self,
+        slot: u32,
+        mips: &[&[u8]],
+    ) -> Result<(), GpuError> {
+        self.external_textures
+            .update_texture_mips(&self.gpu, slot, mips)
+    }
+
+    /// 通过 `VK_KHR_external_memory_win32` 零拷贝导入外部共享 Win32 纹理句柄并绑定至 Bindless 槽位。
+    ///
+    /// 导入后的资源由渲染器托管，可通过 [`Self::release_imported_external_texture`] 或
+    /// [`Self::release_external_texture`] 延迟安全回收。
+    ///
+    /// # Errors
+    /// 非 Windows 平台或设备未启用 `VK_KHR_external_memory_win32` 时返回
+    /// [`GpuError::UnsupportedFeatures`]；参数非法或句柄导入失败时返回对应 [`GpuError`]。
+    #[cfg(windows)]
+    pub fn import_external_image_win32(
+        &mut self,
+        desc: crate::inspector::ExternalImageDesc,
+    ) -> Result<crate::inspector::ImportedExternalTexture, GpuError> {
+        let (image, memory, view) =
+            crate::inspector::ExternalMemoryImporter::import_win32_sampled_image(&self.gpu, &desc)?;
+        let sampler = self.pipelines.sampler_for(
+            crate::pipeline::ExternalTextureFilter::Linear,
+            crate::pipeline::TextureAddressMode::ClampToEdge,
+        );
+        let slot = match self.register_external_texture(view, sampler) {
+            Ok(slot) => slot,
+            Err(err) => {
+                // SAFETY: 尚未绑定至任何命令缓冲区，失败时立即销毁刚导入的句柄。
+                unsafe {
+                    self.gpu.device.destroy_image_view(view, None);
+                    self.gpu.device.destroy_image(image, None);
+                    self.gpu.device.free_memory(memory, None);
+                }
+                return Err(err);
+            }
+        };
+        let imported = crate::inspector::ImportedExternalTexture {
+            bindless_slot: slot,
+            image,
+            memory,
+            view,
+            extent: (desc.width, desc.height),
+        };
+        self.external_textures.register_imported(imported);
+        Ok(imported)
+    }
+
+    /// 非 Windows 平台不支持 Win32 零拷贝外部纹理导入，返回明确的不支持错误。
+    ///
+    /// # Errors
+    /// 恒返回 [`GpuError::UnsupportedFeatures`]。
+    #[cfg(not(windows))]
+    pub fn import_external_image_win32(
+        &mut self,
+        _desc: crate::inspector::ExternalImageDesc,
+    ) -> Result<crate::inspector::ImportedExternalTexture, GpuError> {
+        Err(GpuError::UnsupportedFeatures(vec![
+            "VK_KHR_external_memory_win32",
+        ]))
+    }
+
+    /// 释放通过 [`Self::import_external_image_win32`] 导入的外部共享纹理并延迟回收其底层句柄。
+    ///
+    /// # Errors
+    /// 若该槽位已释放或非有效外部纹理槽位则返回 [`GpuError::InvalidArgument`]。
+    pub fn release_imported_external_texture(
+        &mut self,
+        imported: crate::inspector::ImportedExternalTexture,
+    ) -> Result<(), GpuError> {
+        self.release_external_texture(imported.bindless_slot)
+    }
+
     /// 对已托管外部 RGBA8 纹理槽执行同尺寸原地像素覆写。
     ///
     /// # Errors
@@ -2572,6 +2695,78 @@ impl Renderer {
         id: ViewportId,
     ) -> Result<ViewportReadback, GpuError> {
         self.viewport_3d.readback_rgba8(&self.gpu, id)
+    }
+
+    /// 注册内置持久化 VBO/IBO 三维网格视口并返回分配的 Bindless 槽位。
+    ///
+    /// # Errors
+    /// 当外部 Bindless 槽位耗尽或底层着色器/管线初始化失败时返回 [`GpuError`]。
+    pub fn register_mesh_viewport(
+        &mut self,
+        id: ViewportId,
+        desc: ViewportRenderPassDesc,
+        params: MeshViewportParams,
+    ) -> Result<u32, GpuError> {
+        self.viewport_3d.register_mesh_viewport(
+            &self.gpu,
+            &self.pipelines,
+            &mut self.external_slots,
+            id,
+            desc,
+            params,
+        )
+    }
+
+    /// 上传或更新指定 3D 视口的持久化顶点与索引缓冲（支持容量复用与边线索引自动构建）。
+    ///
+    /// # Errors
+    /// 当 `id` 未注册或 GPU 缓冲区分配失败时返回 [`GpuError`]。
+    pub fn upload_viewport_mesh(
+        &mut self,
+        id: ViewportId,
+        vertices: &[MeshVertex3D],
+        indices: Option<&[u32]>,
+    ) -> Result<(), GpuError> {
+        self.viewport_3d
+            .upload_mesh(&self.gpu, self.frame_index, id, vertices, indices)
+    }
+
+    /// 更新指定 3D 视口的轨道相机参数。
+    ///
+    /// # Errors
+    /// 当 `id` 未注册时返回 [`GpuError`]。
+    pub fn update_viewport_camera(
+        &mut self,
+        id: ViewportId,
+        camera: ViewportCamera3D,
+    ) -> Result<(), GpuError> {
+        self.viewport_3d.update_mesh_camera(id, camera)
+    }
+
+    /// 更新指定内置网格视口的着色模式与辅助显示参数。
+    ///
+    /// # Errors
+    /// 当 `id` 未注册时返回 [`GpuError`]。
+    pub fn update_viewport_mesh_params(
+        &mut self,
+        id: ViewportId,
+        params: MeshViewportParams,
+    ) -> Result<(), GpuError> {
+        self.viewport_3d.update_mesh_params(id, params)
+    }
+
+    /// 清空指定 3D 视口的持久化网格缓冲并推入延迟销毁队列。
+    ///
+    /// # Errors
+    /// 当 `id` 未注册时返回 [`GpuError`]。
+    pub fn clear_viewport_mesh(&mut self, id: ViewportId) -> Result<(), GpuError> {
+        self.viewport_3d.clear_mesh(&self.gpu, self.frame_index, id)
+    }
+
+    /// 返回内置网格视口持久化 VBO/IBO 占用的显存总字节数。
+    #[must_use]
+    pub fn viewport_mesh_vram_bytes(&self) -> u64 {
+        self.viewport_3d.mesh_vram_bytes()
     }
 
     /// 返回当前设备的压缩纹理（BC7）硬件能力与生效后端快照。

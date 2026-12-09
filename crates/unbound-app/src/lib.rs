@@ -124,6 +124,7 @@ pub mod tile_assets;
 pub mod tray;
 pub mod tray_menu_host;
 pub mod video;
+pub mod viewport_2d_state;
 pub mod window_content_overlay;
 pub mod window_geometry_debouncer;
 mod window_host_core;
@@ -162,8 +163,20 @@ pub use backdrop::{
     is_mica_ready_event, material_name_zh, plan_summary_zh,
 };
 pub use bc7_assets::{Bc7GpuOp, CompressedAssetState, DEFAULT_BC7_VRAM_BUDGET_BYTES};
-pub use canvas_camera::CanvasCamera2D;
+pub use canvas_camera::{
+    ABSOLUTE_MIN_ZOOM, CanvasCamera2D, DEFAULT_MIN_ZOOM, MIDDLE_DOUBLE_CLICK_MAX_DIST_PX,
+    MIDDLE_DOUBLE_CLICK_MS, MIDDLE_ROTATE_SHIFT_STEP_DEG, MIDDLE_ROTATE_SNAP_STEP_DEG,
+    MIDDLE_ROTATE_SNAP_TOLERANCE_DEG, MiddleRotateSessionState, ROTATE_ANIM_DURATION_SECS,
+    ROTATE_STEP_DEG, RotationSnapResult, SyncAngleTransition, SyncViewportTransition,
+    TransitionCoordMode, VIEWPORT_TRANSITION_DURATION_SECS, ViewportCamera2D,
+    apply_ortho_view_inverse, apply_ortho_view_matrix, compute_dynamic_min_zoom,
+    compute_rotated_fit_zoom, compute_rotation_snap, format_zoom_percent,
+    format_zoom_percent_value, is_right_angle_multiple, normalize_angle_360, rotated_bounding_size,
+    shortest_angle_delta_deg,
+};
 pub use clock::{ClockAdvanceReport, ClockMode, TestClock, VIRTUAL_FRAME_DT_SECS};
+#[cfg(feature = "control-plane")]
+pub use control_plane::GatewayExtensionCallback;
 pub use control_plane_types::{
     CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
 };
@@ -276,8 +289,9 @@ pub use theme_driver::{
     ThemeSnapshotKey, ThemeSyncOutcome, ThemeTransitionDriver, make_theme_snapshot_key,
 };
 pub use tile_assets::{
-    DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES, ResolvedTile, TileAtlasEntryState, TileAtlasHandle,
-    TileAtlasOp, TileAtlasPool,
+    DEFAULT_TILE_ATLAS_VRAM_BUDGET_BYTES, DEFAULT_TILE_UPLOAD_BUDGET_PER_FRAME, ResolvedTile,
+    TileAtlasEntryState, TileAtlasHandle, TileAtlasOp, TileAtlasPool, TileUploadBudgetThrottler,
+    fill_tile_cell_rgba8, fill_tile_cell_with_halo_rgba8,
 };
 pub use tray::{
     DEFAULT_CUSTOM_MENU_TIMEOUT_MS, ManagedTrayHost, TrayCustomMenuHost,
@@ -315,6 +329,10 @@ pub use unbound_workspace::{
     DragTypeId, DropContext, DropEffect, DropResponse, DropTarget, HoldGate, StandardPayload,
     TabHoverActivateTimer, TabHoverActivated, TabHoverTarget, VirtualFileDesc,
     negotiate_drop_target, resolve_file_drop_effect,
+};
+pub use viewport_2d_state::{
+    PanConstraint, PixelZoomToggleState, ProgressiveTextureResolve, ProgressiveTextureTransition,
+    TextureQualityTier, TextureSource, TextureTransitionEntry, ViewportFitMode, ViewportSnapshot,
 };
 pub use window_content_overlay::{
     ActiveWindowContentOverlay, OcclusionCullingStats, WINDOW_CONTENT_OVERLAY_Z_BASE,
@@ -6040,6 +6058,11 @@ impl<'a> ViewBuilder<'a> {
         } else {
             self.z_base
         };
+        let sub_portal_z = if desc.z_index > 0 && desc.z_index < PORTAL_Z_BASE {
+            u16::try_from(desc.z_index).unwrap_or(0)
+        } else {
+            0
+        };
         let has_clip = desc.has(NodeFlags::CLIP);
         let has_transform = raw_transform_to_affine(desc.transform).is_some();
         let (effective_key, node) = self.reconcile_node(key, desc, caller);
@@ -6062,7 +6085,9 @@ impl<'a> ViewBuilder<'a> {
         let emits_interactive_hit =
             (is_interactive || declared_cursor.is_some()) && effective_key != 0;
         if emits_interactive_hit {
-            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6)))
+                .min(480)
+                .max(sub_portal_z);
             let hit_z = next_z_base.saturating_add(depth_z);
             self.pending.push(PendingWidget {
                 key: effective_key,
@@ -6077,7 +6102,9 @@ impl<'a> ViewBuilder<'a> {
             // 具备可见背景表面的容器默认注册不透明命中拦截（保持默认光标），
             // 防止浮层/菜单/面板/卡片漏加 `NodeFlags::INTERACTIVE` 时指针穿透到底层舞台；
             // 纯透明无填充的布局包装容器（`!has_surface`）与显式标注 `NodeFlags::POINTER_THROUGH` 的容器不拦截指针。
-            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6)))
+                .min(480)
+                .max(sub_portal_z);
             let hit_z = next_z_base.saturating_add(depth_z);
             let barrier_key = if effective_key != 0 {
                 effective_key
@@ -6098,7 +6125,9 @@ impl<'a> ViewBuilder<'a> {
             });
         }
         if has_surface {
-            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6)))
+                .min(480)
+                .max(sub_portal_z);
             let surface_z = next_z_base.saturating_add(depth_z);
             self.pending.push(PendingWidget {
                 key: effective_key
@@ -6490,6 +6519,16 @@ impl<'a> ViewBuilder<'a> {
     /// 声明式搜索框快捷方式（支持行内过滤 `SearchBoxMode::InlineFilter`、搜索图标与一键清除按钮）。
     #[track_caller]
     pub fn search_box(&mut self, key: u64, desc: unbound_widgets::SearchBoxDesc) -> NodeId {
+        self.add(key, desc)
+    }
+
+    /// 声明式只读可选中复制输入框快捷方式（只读不可编辑，支持选区复制与尾部内嵌复制按钮 1500ms 反馈）。
+    #[track_caller]
+    pub fn read_only_input(
+        &mut self,
+        key: u64,
+        desc: unbound_widgets::ReadOnlyInputDesc,
+    ) -> NodeId {
         self.add(key, desc)
     }
 
@@ -7349,7 +7388,9 @@ impl<'a> ViewBuilder<'a> {
         layout_desc: RawNodeDesc,
         desc: Draw2dListDesc,
     ) -> NodeId {
-        let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+        let depth_z = desc
+            .z
+            .unwrap_or_else(|| (80u16.saturating_add(self.depth.saturating_mul(6))).min(480));
         self.widget(
             id,
             layout_desc,
@@ -7397,7 +7438,9 @@ impl<'a> ViewBuilder<'a> {
         if desc.tiles.is_empty() {
             return;
         }
-        let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+        let depth_z = desc
+            .z
+            .unwrap_or_else(|| (80u16.saturating_add(self.depth.saturating_mul(6))).min(480));
         self.pending.push(PendingWidget {
             key: 0,
             node: self.parent,
@@ -8927,7 +8970,9 @@ impl<'a> ViewBuilder<'a> {
                 .padding(unbound_abi::Edges::all(0.0))
                 .gap(0.0)
                 .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
-                .border(u32::from(unbound_theme::Token::OUTLINE_STRONG.raw()), 1.0);
+                .border(u32::from(unbound_theme::Token::OUTLINE_STRONG.raw()), 1.0)
+                .flags(NodeFlags::INTERACTIVE)
+                .stop_pointer_bubble();
             // ABI 未提供 `shadow_blur` 链式构造器，直接写 POD 字段。
             drawer_desc.shadow_blur = 24.0;
             overlay.container(drawer_key, drawer_desc, build);
@@ -10773,6 +10818,7 @@ impl<'a> ViewBuilder<'a> {
                 )
                 .z_index(popup_z)
                 .portal_root()
+                .flags(NodeFlags::INTERACTIVE)
                 .padding(unbound_abi::Edges::all(0.0))
                 .gap(0.0)
                 .radius(radius)
@@ -13510,9 +13556,35 @@ impl<A: Application> AppRuntime<A> {
                 .process(ShortcutInputEvent::Tick { now: self.time }, &ctx_names);
             shortcut_dirty = self.dispatch_shortcut_matches(matches);
         }
+        let mut readonly_tick_dirty = DirtyFlags::NONE;
+        let dt_ms = (clock_dt.max(0.0) * 1000.0).round() as u32;
+        if dt_ms > 0 {
+            let mounted_keys: Vec<u64> = self
+                .mounted_widgets
+                .iter()
+                .filter_map(|(&k, (_, w))| {
+                    w.as_any()
+                        .is::<unbound_widgets::ReadOnlyInputDesc>()
+                        .then_some(k)
+                })
+                .collect();
+            if !mounted_keys.is_empty() {
+                let mut store = self.widget_state.borrow_mut();
+                for k in mounted_keys {
+                    if let Some(st) = store.get_mut::<unbound_widgets::ReadOnlyInputState>(k)
+                        && st.tick(dt_ms)
+                    {
+                        readonly_tick_dirty = readonly_tick_dirty.merge(DirtyFlags::PAINT);
+                    }
+                }
+            }
+        }
         let tick_dirty = self.dispatch(AppEvent::Tick { dt: anim_dt });
         self.last_frame_cpu_timing.tick_ms = tick_started.elapsed().as_secs_f32() * 1000.0;
-        timer_dirty.merge(tick_dirty).merge(shortcut_dirty)
+        timer_dirty
+            .merge(tick_dirty)
+            .merge(shortcut_dirty)
+            .merge(readonly_tick_dirty)
     }
 
     /// 获取当前应用上下文。
@@ -14082,6 +14154,11 @@ impl<A: Application> AppRuntime<A> {
                 self.active_select_popups.clear();
                 self.sync_overlay_context();
                 flags = flags.merge(DirtyFlags::ALL);
+                self.ctx.pointer = pos;
+                self.suppress_pointer_up_button = Some(button);
+                self.sync_router_context();
+                self.mark(flags.merge(DirtyFlags::PAINT));
+                return flags;
             }
         }
         if !self.active_address_bars.is_empty() || !self.active_search_boxes.is_empty() {
@@ -19537,6 +19614,23 @@ impl<A: Application> AppRuntime<A> {
                 if self.handle_select_option_click(*node) {
                     widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                     widget_consumed = true;
+                } else if self
+                    .resolve_mounted_widget_key(*node)
+                    .and_then(|owner| self.mounted_widgets.get(&owner))
+                    .is_some_and(|(_, widget)| widget.as_any().is::<unbound_widgets::SelectDesc>())
+                {
+                    widget_consumed = true;
+                }
+            }
+            AppEvent::PointerDown {
+                target: None,
+                button,
+                ..
+            } if !matches!(*button, PointerButton::Back | PointerButton::Forward) => {
+                if self.focus.focused().is_some() {
+                    self.focus.blur();
+                    self.sync_focus_context();
+                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                 }
             }
             AppEvent::PointerDown {
@@ -19554,11 +19648,25 @@ impl<A: Application> AppRuntime<A> {
                             })
                     })
                     .unwrap_or(*target_key);
-                if self.focus.order().contains(&focus_target)
-                    && self.focus.focus(focus_target, FocusCause::Pointer)
-                {
-                    self.sync_focus_context();
-                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                if self.focus.order().contains(&focus_target) {
+                    if self.focus.focus(focus_target, FocusCause::Pointer) {
+                        self.sync_focus_context();
+                        widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                    }
+                } else if self.focus.focused().is_some() {
+                    let has_focusable_ancestor =
+                        self.ancestors_of(*target_key).iter().any(|ancestor| {
+                            let resolved = self
+                                .resolve_mounted_widget_key(*ancestor)
+                                .unwrap_or(*ancestor);
+                            self.focus.order().contains(ancestor)
+                                || self.focus.order().contains(&resolved)
+                        });
+                    if !has_focusable_ancestor {
+                        self.focus.blur();
+                        self.sync_focus_context();
+                        widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                    }
                 }
                 if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
@@ -19566,6 +19674,7 @@ impl<A: Application> AppRuntime<A> {
                             && (widget.as_any().is::<unbound_widgets::TabsDesc>()
                                 || widget.as_any().is::<unbound_widgets::ThemeModeToggleDesc>()
                                 || widget.as_any().is::<unbound_widgets::TextInputDesc>()
+                                || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
                                 || widget.as_any().is::<unbound_widgets::AddressBarDesc>()
                                 || widget.as_any().is::<unbound_widgets::CodeEditorDesc>());
                         if !skip_non_left_widget {
@@ -19576,7 +19685,20 @@ impl<A: Application> AppRuntime<A> {
                             };
                             let mut store = self.widget_state.borrow_mut();
                             let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                            let pending_ro_copy = if widget
+                                .as_any()
+                                .is::<unbound_widgets::ReadOnlyInputDesc>()
+                            {
+                                store
+                                    .get_mut::<unbound_widgets::ReadOnlyInputState>(owner_key)
+                                    .and_then(unbound_widgets::ReadOnlyInputState::take_pending_clipboard_copy)
+                            } else {
+                                None
+                            };
                             drop(store);
+                            if let Some(copy_text) = pending_ro_copy {
+                                self.ctx.clipboard_set(&copy_text);
+                            }
                             if changed {
                                 let is_split_pane = self
                                     .widget_state
@@ -19619,6 +19741,7 @@ impl<A: Application> AppRuntime<A> {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
                         if widget.as_any().is::<SliderDesc>()
                             || widget.as_any().is::<unbound_widgets::CodeEditorDesc>()
+                            || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
                         {
                             let w_evt =
                                 unbound_widgets::WidgetInputEvent::PointerDrag { pos: *pos };
@@ -19852,7 +19975,20 @@ impl<A: Application> AppRuntime<A> {
                             let mut store = self.widget_state.borrow_mut();
                             let changed =
                                 widget.reduce_erased(target_key, rect, &w_evt, &mut store);
+                            let pending_ro_copy = if widget
+                                .as_any()
+                                .is::<unbound_widgets::ReadOnlyInputDesc>()
+                            {
+                                store
+                                    .get_mut::<unbound_widgets::ReadOnlyInputState>(target_key)
+                                    .and_then(unbound_widgets::ReadOnlyInputState::take_pending_clipboard_copy)
+                            } else {
+                                None
+                            };
                             drop(store);
+                            if let Some(copy_text) = pending_ro_copy {
+                                self.ctx.clipboard_set(&copy_text);
+                            }
                             if changed {
                                 if self.sync_form_binding(target_key) {
                                     widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
@@ -20235,14 +20371,19 @@ impl<A: Application> AppRuntime<A> {
                 } else {
                     editable.insert(widget_key);
                 }
+            } else if let Some(desc) = any.downcast_ref::<unbound_widgets::TextAreaDesc>() {
+                if desc.read_only || desc.disabled {
+                    readonly.insert(widget_key);
+                } else {
+                    editable.insert(widget_key);
+                }
             } else if let Some(desc) = any.downcast_ref::<unbound_widgets::CodeEditorDesc>() {
                 if desc.read_only {
                     readonly.insert(widget_key);
                 } else {
                     editable.insert(widget_key);
                 }
-            } else if any.is::<unbound_widgets::TextAreaDesc>()
-                || any.is::<unbound_widgets::AutoCompleteDesc>()
+            } else if any.is::<unbound_widgets::AutoCompleteDesc>()
                 || any.is::<unbound_widgets::ComboboxDesc>()
             {
                 editable.insert(widget_key);
@@ -28545,5 +28686,341 @@ mod tests {
         assert!(rt.pending_focus_request.is_none());
         assert_eq!(rt.focus().focused(), Some(DEFERRED_TARGET_KEY));
         assert_eq!(rt.context().focused, Some(DEFERRED_TARGET_KEY));
+    }
+
+    #[test]
+    fn canvas_layer_with_z_and_sub_portal_container_z_index_preserve_stacking() {
+        const FLOATING_KEY: u64 = 0xAA01_0001;
+        const DRAW_LIST_KEY: u64 = 0xAA01_0002;
+        const CHILD_LIST_KEY: u64 = 0xAA01_0003;
+
+        struct StackingApp;
+        impl Application for StackingApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let tile = CanvasTileDraw::bindless_slot(
+                    1,
+                    Rect::new(0.0, 0.0, 200.0, 200.0),
+                    [0.0, 0.0, 1.0, 1.0],
+                );
+                ui.canvas_tile_layer_desc(CanvasTileLayerDesc::new(vec![tile]).with_z(12));
+
+                let list_desc = Draw2dListDesc::new(vec![Draw2dCommand::rect(
+                    Rect::new(0.0, 0.0, 40.0, 40.0),
+                    unbound_theme::Token::ACCENT,
+                )])
+                .with_z(25);
+                ui.canvas_draw_list_desc(
+                    DRAW_LIST_KEY,
+                    RawNodeDesc::container().size(40.0, 40.0),
+                    list_desc,
+                );
+
+                let floating_desc = RawNodeDesc::container()
+                    .column()
+                    .absolute()
+                    .bounds(10.0, 10.0, 120.0, 80.0)
+                    .z_index(200)
+                    .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()));
+                ui.container(FLOATING_KEY, floating_desc, |panel| {
+                    let child_list = Draw2dListDesc::new(vec![Draw2dCommand::rect(
+                        Rect::new(0.0, 0.0, 20.0, 20.0),
+                        unbound_theme::Token::TEXT_PRIMARY,
+                    )])
+                    .with_z(15);
+                    panel.canvas_draw_list_desc(
+                        CHILD_LIST_KEY,
+                        RawNodeDesc::container().size(20.0, 20.0),
+                        child_list,
+                    );
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(StackingApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        let tile_z = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.prim_type() == unbound_gpu::PrimType::Image)
+            .map(|p| p.depth_u16())
+            .expect("canvas tile primitive");
+        assert_eq!(tile_z, 12);
+
+        let low_list_z = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.fill_token_or_uv == u32::from(unbound_theme::Token::ACCENT.raw()))
+            .map(|p| p.depth_u16())
+            .expect("explicit-z draw list primitive");
+        assert_eq!(low_list_z, 25);
+
+        let floating_box_z = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.fill_token_or_uv == u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
+            .map(|p| p.depth_u16())
+            .expect("elevated floating container BoxSurface");
+        assert!(
+            floating_box_z >= 200 && i32::from(floating_box_z) < PORTAL_Z_BASE,
+            "sub-portal z_index=200 should elevate BoxSurface above low-z layers without crossing PORTAL_Z_BASE, got {floating_box_z}"
+        );
+        assert!(floating_box_z > tile_z);
+        assert!(floating_box_z > low_list_z);
+
+        let child_list_z = rt
+            .scene()
+            .primitives
+            .iter()
+            .find(|p| p.fill_token_or_uv == u32::from(unbound_theme::Token::TEXT_PRIMARY.raw()))
+            .map(|p| p.depth_u16())
+            .expect("child draw list inside elevated container");
+        assert_eq!(child_list_z, 15);
+    }
+
+    #[test]
+    fn pointer_down_on_non_focusable_card_or_blank_area_blurs_previous_focus() {
+        const INPUT_KEY: u64 = 0xAA02_0001;
+        const CARD_KEY: u64 = 0xAA02_0002;
+
+        struct FocusBlurApp;
+        impl Application for FocusBlurApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let root = RawNodeDesc::container()
+                    .column()
+                    .size(400.0, 300.0)
+                    .gap(12.0);
+                ui.container(0xAA02_0000, root, |col| {
+                    col.add(
+                        INPUT_KEY,
+                        unbound_widgets::TextInputDesc::new(Rect::new(0.0, 0.0, 180.0, 32.0)),
+                    );
+                    let card_desc = RawNodeDesc::container()
+                        .size(180.0, 60.0)
+                        .fill_token(u32::from(unbound_theme::Token::CARD_BG.raw()));
+                    col.container(CARD_KEY, card_desc, |_| {});
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(FocusBlurApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        let input_center = rt.widget_rect(INPUT_KEY).expect("input rect").center();
+        let _ = rt.pointer_down(input_center, PointerButton::Left);
+        let _ = rt.pointer_up(input_center, PointerButton::Left);
+        assert_eq!(rt.context().focused, Some(INPUT_KEY));
+
+        let card_center = rt.widget_rect(CARD_KEY).expect("card rect").center();
+        let _ = rt.pointer_down(card_center, PointerButton::Left);
+        let _ = rt.pointer_up(card_center, PointerButton::Left);
+        assert_eq!(
+            rt.context().focused,
+            None,
+            "clicking a non-focusable card must blur the previously focused widget"
+        );
+
+        let _ = rt.pointer_down(input_center, PointerButton::Left);
+        let _ = rt.pointer_up(input_center, PointerButton::Left);
+        assert_eq!(rt.context().focused, Some(INPUT_KEY));
+
+        let _ = rt.pointer_down(Vec2::new(350.0, 260.0), PointerButton::Left);
+        let _ = rt.pointer_up(Vec2::new(350.0, 260.0), PointerButton::Left);
+        assert_eq!(
+            rt.context().focused,
+            None,
+            "clicking blank area must blur the previously focused widget"
+        );
+    }
+
+    #[test]
+    fn drawer_left_click_inside_does_not_bubble_to_scrim() {
+        const SCRIM_KEY: u64 = 0xAA03_0001;
+        const DRAWER_KEY: u64 = 0xAA03_0002;
+
+        struct DrawerApp;
+        impl Application for DrawerApp {
+            type State = Vec<u64>;
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                Vec::new()
+            }
+            fn reduce(
+                &mut self,
+                clicked: &mut Self::State,
+                event: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Click { node, .. } = event {
+                    clicked.push(node);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.drawer_left(SCRIM_KEY, DRAWER_KEY, 260.0, |_| {});
+            }
+        }
+
+        let mut rt = AppRuntime::new(DrawerApp, Vec2::new(600.0, 400.0));
+        let _ = rt.frame(0.0);
+
+        let drawer_node = rt.world.find_key(DRAWER_KEY).expect("drawer node");
+        assert!(
+            rt.world
+                .get(drawer_node)
+                .expect("drawer data")
+                .desc
+                .has(NodeFlags::INTERACTIVE)
+        );
+
+        let inside_drawer = Vec2::new(100.0, 200.0);
+        let _ = rt.pointer_down(inside_drawer, PointerButton::Left);
+        let _ = rt.pointer_up(inside_drawer, PointerButton::Left);
+
+        assert!(
+            !rt.state().contains(&SCRIM_KEY),
+            "clicking inside drawer_left must not bubble to scrim_key, got {:?}",
+            rt.state()
+        );
+    }
+
+    #[test]
+    fn select_popup_outside_click_closes_without_clicking_underlying_button() {
+        const SELECT_KEY: u64 = 0xAA04_0001;
+        const UNDERLYING_BTN: u64 = 0xAA04_0002;
+
+        struct SelectOutsideApp;
+        impl Application for SelectOutsideApp {
+            type State = usize;
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                0
+            }
+            fn reduce(
+                &mut self,
+                clicks: &mut Self::State,
+                event: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Click { node, .. } = event
+                    && node == UNDERLYING_BTN
+                {
+                    *clicks += 1;
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let root = RawNodeDesc::container().row().size(500.0, 300.0).gap(40.0);
+                ui.container(0xAA04_0000, root, |row| {
+                    let mut sel = unbound_widgets::SelectDesc::new(
+                        Rect::ZERO,
+                        vec!["One".into(), "Two".into()],
+                    );
+                    sel.initial_selection = Some(0);
+                    row.select(SELECT_KEY, sel);
+                    row.button(UNDERLYING_BTN, ButtonDesc::label("Underlying"));
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(SelectOutsideApp, Vec2::new(500.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        let sel_center = rt.widget_rect(SELECT_KEY).expect("select rect").center();
+        let _ = rt.pointer_down(sel_center, PointerButton::Left);
+        let _ = rt.pointer_up(sel_center, PointerButton::Left);
+        let _ = rt.frame(0.0);
+        assert!(rt.context().select_is_open(SELECT_KEY));
+
+        let btn_center = rt
+            .widget_rect(UNDERLYING_BTN)
+            .expect("underlying button rect")
+            .center();
+        let _ = rt.pointer_down(btn_center, PointerButton::Left);
+        let _ = rt.pointer_up(btn_center, PointerButton::Left);
+
+        assert!(
+            !rt.context().select_is_open(SELECT_KEY),
+            "outside pointer_down should close the open Select popup"
+        );
+        assert_eq!(
+            *rt.state(),
+            0,
+            "outside click that closes Select popup must be consumed and not click underlying button"
+        );
+    }
+
+    #[test]
+    fn readonly_text_area_and_code_editor_register_in_readonly_set() {
+        const RO_AREA: u64 = 0xAA05_0001;
+        const RW_AREA: u64 = 0xAA05_0002;
+        const RO_CODE: u64 = 0xAA05_0003;
+        const RW_CODE: u64 = 0xAA05_0004;
+
+        struct TextRegApp;
+        impl Application for TextRegApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let ro_area = unbound_widgets::TextInputDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0))
+                    .read_only(true);
+                ui.add(RO_AREA, ro_area);
+
+                let rw_area = unbound_widgets::TextInputDesc::new(Rect::new(0.0, 0.0, 120.0, 32.0));
+                ui.add(RW_AREA, rw_area);
+
+                let mut ro_code =
+                    unbound_widgets::CodeEditorDesc::new(Rect::new(0.0, 0.0, 120.0, 60.0), 1, 0);
+                ro_code.read_only = true;
+                ui.add(RO_CODE, ro_code);
+
+                let rw_code =
+                    unbound_widgets::CodeEditorDesc::new(Rect::new(0.0, 0.0, 120.0, 60.0), 1, 0);
+                ui.add(RW_CODE, rw_code);
+            }
+        }
+
+        let mut rt = AppRuntime::new(TextRegApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        let readonly = rt.ctx.readonly_text_widget_keys.borrow();
+        let editable = rt.ctx.text_editable_widget_keys.borrow();
+        assert!(readonly.contains(&RO_AREA));
+        assert!(!editable.contains(&RO_AREA));
+        assert!(editable.contains(&RW_AREA));
+        assert!(!readonly.contains(&RW_AREA));
+        assert!(readonly.contains(&RO_CODE));
+        assert!(!editable.contains(&RO_CODE));
+        assert!(editable.contains(&RW_CODE));
+        assert!(!readonly.contains(&RW_CODE));
     }
 }

@@ -57,7 +57,7 @@ pub use protocol::{
     TEST_INJECTORS_DISABLED_CODE, TreeSnapshot, WaitConditionSpec, WindowSummary, WindowTarget,
     decode_base64, encode_base64,
 };
-pub use server::{DesktopScreenshotCallback, is_origin_allowed};
+pub use server::{DesktopScreenshotCallback, GatewayExtensionCallback, is_origin_allowed};
 use server::{GatewayState, GatewayWindowEntry, spawn_gateway_server, spawn_ipc_gateway_server};
 
 /// 控制面网关启动配置。
@@ -423,6 +423,7 @@ impl ControlPlaneGateway {
             windows: Mutex::new(HashMap::new()),
             waker: Mutex::new(None),
             desktop_screenshot: Mutex::new(None),
+            gateway_extension: RwLock::new(None),
             custom_commands: Arc::new(RwLock::new(Vec::new())),
             repro_steps: Mutex::new(Vec::new()),
             shutdown: AtomicBool::new(false),
@@ -512,6 +513,16 @@ impl ControlPlaneGateway {
     /// 注册虚拟桌面全景合成截屏回调（供 `GET/POST /screenshot?desktop=true` 与 MCP `desktop: true` 使用）。
     pub fn set_desktop_screenshot(&self, callback: DesktopScreenshotCallback) {
         if let Ok(mut guard) = self.state.desktop_screenshot.lock() {
+            *guard = Some(callback);
+        }
+    }
+
+    /// 注册并发无锁的网关后台扩展处理器（供 `POST /ext` 与 `/mcp` 在连接工作线程直接执行）。
+    ///
+    /// 返回 `Some(Ok(value))` / `Some(Err(err))` 时直接响应客户端；返回 `None` 时自动回落至
+    /// UI 主线程的 `control_extension`（`BridgeCommand::CallExtension`）。
+    pub fn set_gateway_extension(&self, callback: GatewayExtensionCallback) {
+        if let Ok(mut guard) = self.state.gateway_extension.write() {
             *guard = Some(callback);
         }
     }

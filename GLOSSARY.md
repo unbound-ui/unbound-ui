@@ -1046,3 +1046,13 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 **`DevToolsPanel::Console`**：
 内置 UI DevTools 顶层面板注册表中与 `Elements`、`Performance` 并列的控制台一级页签，复用 `ConsoleBuffer` 与虚拟化 `TerminalView` 管线实时展示带 ANSI 色彩的诊断与宿主日志，支持流向/级别过滤、搜索高亮与尾随滚动，并严格遵守 ADR-0080 观察者效应隔离。
 *避免使用*：在 DevTools 内另造一套独立日志渲染器、将控制台日志混入 `Elements` 详情面板
+
+## 界面缩放浮层与反缩放反馈
+
+**界面缩放浮层（`ScaleOsd`）**：
+由 `unbound-app` 运行时默认托管、挂载于 `ZBand::TopMost` 浮层通道的横向胶囊状缩放提示与步进控制器，默认居中显示并以 `1.0 / ui_scale` 反缩放保持恒定物理可读尺寸；采用应用内亚克力（`AcrylicPreset::Transient`）材质并随全局透明与高对比度开关自动回退，提供 `-` / `+` 步进、中央数字隐式单击复位 `100%`、悬停保活与业务侧配置/自绘扩展能力。
+*避免使用*：Zoom Toast、缩放下拉弹窗、随界面等比放大的缩放提示框
+
+**矩形九宫格锚点（`RectAnchor`）**：
+定义于 `unbound-math` 的通用九宫格容器停靠点枚举（`TopLeft` / `TopCenter` / `TopRight` / `CenterLeft` / `Center` / `CenterRight` / `BottomLeft` / `BottomCenter` / `BottomRight`），提供归一化坐标与容器内安全边距定位能力，供 `ScaleOsd` 及所有浮层、通知、HUD 统一复用；与画布变换操纵手柄（`unbound-canvas::select::Handle`）保持语义分离。
+*避免使用*：ScaleOsdAnchor、CornerAnchor、把画布 Handle 混用作浮层停靠点

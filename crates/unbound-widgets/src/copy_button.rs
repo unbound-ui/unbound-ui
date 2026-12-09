@@ -15,11 +15,11 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::elided_text::{elide_text_with_measure, ElideMode, ElideResult};
-use crate::tooltip::TooltipDesc;
+use crate::elided_text::{ElideMode, ElideResult, elide_text_with_measure};
 use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
-use crate::text_input::{TextEditState, TEXT_INPUT_RADIUS};
+use crate::text_input::{TEXT_INPUT_RADIUS, TextEditState};
+use crate::tooltip::TooltipDesc;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 复制成功瞬态反馈的默认持续时长（毫秒）。
@@ -128,11 +128,7 @@ impl CopyButtonState {
     /// 返回当前按钮的英文提示文案（`"Copied"` 或 `"Copy"`）。
     #[must_use]
     pub const fn status_label(&self) -> &'static str {
-        if self.copied {
-            "Copied"
-        } else {
-            "Copy"
-        }
+        if self.copied { "Copied" } else { "Copy" }
     }
 }
 
@@ -216,18 +212,14 @@ pub fn emit_copy_button(
     } else if state.phase == PointerPhase::Hovered {
         (Token::HOVER, Token::INPUT_BORDER_HOVER, Token::TEXT_PRIMARY)
     } else {
-        (Token::CONTROL_FILL, Token::CONTROL_STROKE, Token::TEXT_PRIMARY)
+        (
+            Token::CONTROL_FILL,
+            Token::CONTROL_STROKE,
+            Token::TEXT_PRIMARY,
+        )
     };
 
-    primitives.push(outlined(
-        r,
-        COPY_CONTROL_RADIUS,
-        fill,
-        border,
-        1.0,
-        0.0,
-        z,
-    ));
+    primitives.push(outlined(r, COPY_CONTROL_RADIUS, fill, border, 1.0, 0.0, z));
 
     // 图标区域：无论是否已复制，均固定发射 2 条线段图元，确保 24 态与反馈态图元数恒定。
     let cx = if label_glyphs.is_empty() {
@@ -288,7 +280,13 @@ pub fn emit_copy_button(
     ));
 
     if !label_glyphs.is_empty() {
-        emit_glyphs(label_glyphs, icon_color, z + 3, &mut primitives, &mut payloads);
+        emit_glyphs(
+            label_glyphs,
+            icon_color,
+            z + 3,
+            &mut primitives,
+            &mut payloads,
+        );
     }
 
     let active_label = if desc.copied {
@@ -322,6 +320,8 @@ pub fn emit_copy_button(
 pub struct ReadOnlyInputState {
     edit: TextEditState,
     copy_button: CopyButtonState,
+    dragging: bool,
+    pending_clipboard_copy: Option<String>,
 }
 
 impl ReadOnlyInputState {
@@ -331,7 +331,55 @@ impl ReadOnlyInputState {
         Self {
             edit: TextEditState::with_text(value),
             copy_button: CopyButtonState::new(),
+            dragging: false,
+            pending_clipboard_copy: None,
         }
+    }
+
+    /// 同步外部只读数据源；仅在文本实际变更时覆盖缓冲区，避免破坏现有选区。
+    pub fn sync_external_value(&mut self, value: &str) {
+        if self.edit.text() != value {
+            self.edit.set_text(value);
+        }
+    }
+
+    /// 访问内部文本编辑状态（仅用于只读光标与选区查询）。
+    #[must_use]
+    pub const fn edit(&self) -> &TextEditState {
+        &self.edit
+    }
+
+    /// 可变访问内部文本编辑状态（仅限光标移动与选区调整）。
+    pub fn edit_mut(&mut self) -> &mut TextEditState {
+        &mut self.edit
+    }
+
+    /// 是否处于指针拖选状态。
+    #[must_use]
+    pub const fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    /// 设置指针拖选状态。
+    pub fn set_dragging(&mut self, dragging: bool) {
+        self.dragging = dragging;
+    }
+
+    /// 排队一次复制请求（优先选区，无选区则全文），同时触发 1500ms 勾选态反馈。
+    pub fn queue_copy_selection_or_all(&mut self) -> String {
+        let payload = self
+            .edit
+            .selected_text()
+            .unwrap_or_else(|| self.edit.text())
+            .to_owned();
+        self.pending_clipboard_copy = Some(payload.clone());
+        self.copy_button.mark_copied();
+        payload
+    }
+
+    /// 取出待写入系统剪贴板的待复制文本（由运行时消费）。
+    pub fn take_pending_clipboard_copy(&mut self) -> Option<String> {
+        self.pending_clipboard_copy.take()
     }
 
     /// 返回当前只读文本值。
@@ -410,6 +458,12 @@ pub struct ReadOnlyInputDesc {
 }
 
 impl ReadOnlyInputDesc {
+    /// 创建无初始矩形的只读复制输入框描述符（适用于 `ViewBuilder` 声明式自动布局）。
+    #[must_use]
+    pub fn value_only(value: impl Into<String>) -> Self {
+        Self::new(Rect::ZERO, value)
+    }
+
     /// 创建默认带内嵌复制按钮的只读输入框描述符。
     #[must_use]
     pub fn new(rect: Rect, value: impl Into<String>) -> Self {
@@ -473,7 +527,9 @@ impl ReadOnlyInputDesc {
         F: FnMut(&str) -> f32,
     {
         match self.elide_mode {
-            Some(mode) => elide_text_with_measure(&self.value, self.text_rect().width(), mode, measure),
+            Some(mode) => {
+                elide_text_with_measure(&self.value, self.text_rect().width(), mode, measure)
+            }
             None => ElideResult {
                 display: self.value.clone(),
                 was_elided: false,
@@ -487,7 +543,11 @@ impl ReadOnlyInputDesc {
         if !was_elided || self.value.is_empty() {
             return None;
         }
-        Some(TooltipDesc::labeled(self.rect, viewport, self.value.clone()))
+        Some(TooltipDesc::labeled(
+            self.rect,
+            viewport,
+            self.value.clone(),
+        ))
     }
 
     /// 返回尾部内嵌复制按钮矩形。
@@ -568,7 +628,15 @@ pub fn emit_read_only_input(
     } else {
         Token::CONTROL_STROKE
     };
-    let mut copy_prim = outlined(copy_r, COPY_CONTROL_RADIUS, copy_fill, copy_border, 1.0, 0.0, z + 1);
+    let mut copy_prim = outlined(
+        copy_r,
+        COPY_CONTROL_RADIUS,
+        copy_fill,
+        copy_border,
+        1.0,
+        0.0,
+        z + 1,
+    );
     let copy_alpha = if desc.show_copy_button { 1.0 } else { 0.0 };
     copy_prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, copy_alpha);
     primitives.push(copy_prim);
@@ -585,11 +653,43 @@ pub fn emit_read_only_input(
     let icy = copy_r.origin.y + copy_r.height() * 0.5;
     let icon_start = primitives.len();
     if desc.copied {
-        curve_stroke([icx - 3.5, icy], [icx - 1.0, icy + 2.5], 1.5, copy_icon_tok, z + 2, &mut primitives, &mut payloads);
-        curve_stroke([icx - 1.0, icy + 2.5], [icx + 4.0, icy - 2.5], 1.5, copy_icon_tok, z + 2, &mut primitives, &mut payloads);
+        curve_stroke(
+            [icx - 3.5, icy],
+            [icx - 1.0, icy + 2.5],
+            1.5,
+            copy_icon_tok,
+            z + 2,
+            &mut primitives,
+            &mut payloads,
+        );
+        curve_stroke(
+            [icx - 1.0, icy + 2.5],
+            [icx + 4.0, icy - 2.5],
+            1.5,
+            copy_icon_tok,
+            z + 2,
+            &mut primitives,
+            &mut payloads,
+        );
     } else {
-        curve_stroke([icx - 3.0, icy - 2.5], [icx + 3.0, icy - 2.5], 1.4, copy_icon_tok, z + 2, &mut primitives, &mut payloads);
-        curve_stroke([icx - 3.0, icy + 2.5], [icx + 3.0, icy + 2.5], 1.4, copy_icon_tok, z + 2, &mut primitives, &mut payloads);
+        curve_stroke(
+            [icx - 3.0, icy - 2.5],
+            [icx + 3.0, icy - 2.5],
+            1.4,
+            copy_icon_tok,
+            z + 2,
+            &mut primitives,
+            &mut payloads,
+        );
+        curve_stroke(
+            [icx - 3.0, icy + 2.5],
+            [icx + 3.0, icy + 2.5],
+            1.4,
+            copy_icon_tok,
+            z + 2,
+            &mut primitives,
+            &mut payloads,
+        );
     }
     if !desc.show_copy_button {
         for p in &mut primitives[icon_start..] {
@@ -599,14 +699,23 @@ pub fn emit_read_only_input(
 
     // 聚焦底部强调线（2px PRIMARY，未聚焦时透明保持固定形状）。
     let mut underline = surface(
-        Rect::new(r.origin.x + 1.0, r.max().y - 2.0, (r.width() - 2.0).max(0.0), 2.0),
+        Rect::new(
+            r.origin.x + 1.0,
+            r.max().y - 2.0,
+            (r.width() - 2.0).max(0.0),
+            2.0,
+        ),
         0.0,
         Token::PRIMARY,
         z + 1,
     );
     underline.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
         z + 1,
-        if state.focused && !state.disabled { 1.0 } else { 0.0 },
+        if state.focused && !state.disabled {
+            1.0
+        } else {
+            0.0
+        },
     );
     primitives.push(underline);
 
@@ -753,7 +862,11 @@ mod tests {
             .primitives
             .len();
 
-        for phase in [PointerPhase::Idle, PointerPhase::Hovered, PointerPhase::Pressed] {
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
             for focused in [false, true] {
                 for disabled in [false, true] {
                     for selected in [false, true] {

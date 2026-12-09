@@ -121,10 +121,20 @@ void main() {
     // ---- 5. 裁剪 ---------------------------------------------------------
     if (p.clip_idx != CLIP_NONE) {
         ClipNode c = clips.c[p.clip_idx];
-        vec2 clip_min = rel_to_screen(chunk_base + c.aabb.xy, scale, half_vp);
-        vec2 clip_max = rel_to_screen(chunk_base + c.aabb.zw, scale, half_vp);
-        bb_min = max(bb_min, min(clip_min, clip_max));
-        bb_max = min(bb_max, max(clip_min, clip_max));
+        vec2 clip_a = rel_to_screen(chunk_base + c.aabb.xy, scale, half_vp);
+        vec2 clip_b = rel_to_screen(chunk_base + c.aabb.zw, scale, half_vp);
+        vec2 raw_min = min(clip_a, clip_b);
+        vec2 raw_max = max(clip_a, clip_b);
+        if (raw_min.x >= raw_max.x || raw_min.y >= raw_max.y) {
+            bb_min = vec2(1.0);
+            bb_max = vec2(0.0);
+        } else {
+            // 轴对齐裁剪边界外扩对齐至整数物理像素边缘，防止紧贴 CLIP 边界的边框被亚像素裁剪啃掉一侧。
+            vec2 clip_min = floor(raw_min + 1e-4);
+            vec2 clip_max = ceil(raw_max - 1e-4);
+            bb_min = max(bb_min, clip_min);
+            bb_max = min(bb_max, clip_max);
+        }
     }
 
     // 交集为空：折叠图元。光栅化器会零开销丢弃它——不会执行任何片元。
@@ -158,7 +168,16 @@ void main() {
     v_rel = p_rel;
     v_size = eff_size;
     v_radii = unpack_radii(p.radii_packed);
-    v_border_pad = vec2(unpack_border(p.border_and_shadow), pad);    v_tokens = uvec4(p.fill, p.border_or_tex, p.type_flags, p.clip_idx);
+    float raw_border = unpack_border(p.border_and_shadow);
+    float snapped_border = raw_border;
+    if (raw_border > 0.0 && scale > 1e-5) {
+        // 将非零边框宽度换算为物理像素并四舍五入至整数物理像素（最小 1px），
+        // 再换算回逻辑空间，消除分数缩放（125%/150%）或 1.5dp 线宽导致的四边粗细不均。
+        float bw_px = max(floor(raw_border * scale + 0.5), 1.0);
+        snapped_border = bw_px / scale;
+    }
+    v_border_pad = vec2(snapped_border, pad);
+    v_tokens = uvec4(p.fill, p.border_or_tex, p.type_flags, p.clip_idx);
     v_opacity = unpack_opacity(p.z_opacity);
     v_shadow = shadow_blur;
     v_misc = uvec2(p.extra_payload_idx, p.z_opacity >> 16);

@@ -1,7 +1,8 @@
-//! 托管外部 RGBA8 纹理生命周期管理器。
+//! 托管外部纹理生命周期管理器。
 //!
-//! 负责外部 Bindless 槽位（`48..304`）上由渲染器全权托管的 RGBA8 纹理的创建、
-//! 像素上传与原地覆写、采样器热切换、零拷贝模糊输出存储槽位分配以及基于
+//! 负责外部 Bindless 槽位（`48..304`）上由渲染器全权托管的纹理（支持 `Rgba8Unorm`、
+//! `Rgba16Float`、`R32Float` 与多级 Mipmap 链）的创建、像素上传与原地覆写、
+//! 采样器热切换、零拷贝模糊输出存储槽位分配、Win32 导入纹理托管以及基于
 //! [`DeferredDestroyQueue`] 的安全延迟销毁。
 
 use std::collections::HashMap;
@@ -10,21 +11,64 @@ use ash::vk;
 
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Gpu, GpuError, MemoryKind};
-use crate::frame::image_barrier;
+use crate::inspector::ImportedExternalTexture;
 use crate::pipeline::{
     EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, ExternalTextureFilter, ExternalTextureSlots,
     MAX_RGBA_BINDLESS_SLOTS, Pipelines, TextureAddressMode,
 };
 
-/// 渲染器托管的外部 RGBA8 纹理描述。
+/// 托管外部纹理的像素格式。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ExternalTextureFormat {
+    /// 8 位无符号归一化 RGBA（每像素 4 字节，对应 `VK_FORMAT_R8G8B8A8_UNORM`）。
+    #[default]
+    Rgba8Unorm,
+    /// 16 位半精度浮点 HDR RGBA（每像素 8 字节，对应 `VK_FORMAT_R16G16B16A16_SFLOAT`）。
+    Rgba16Float,
+    /// 32 位单精度浮点单通道（每像素 4 字节，对应 `VK_FORMAT_R32_SFLOAT`）。
+    R32Float,
+}
+
+impl ExternalTextureFormat {
+    /// 返回单个像素占用的字节数（`Rgba8Unorm` = 4、`Rgba16Float` = 8、`R32Float` = 4）。
+    #[must_use]
+    pub const fn bytes_per_pixel(self) -> usize {
+        match self {
+            Self::Rgba8Unorm | Self::R32Float => 4,
+            Self::Rgba16Float => 8,
+        }
+    }
+
+    /// 返回对应的 Vulkan `VkFormat` 枚举。
+    #[must_use]
+    pub const fn vk_format(self) -> vk::Format {
+        match self {
+            Self::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
+            Self::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
+            Self::R32Float => vk::Format::R32_SFLOAT,
+        }
+    }
+
+    /// 该格式是否天然处于线性色彩/数值空间（无需 `srgb_to_linear` 解码）。
+    #[must_use]
+    pub const fn is_linear(self) -> bool {
+        !matches!(self, Self::Rgba8Unorm)
+    }
+}
+
+/// 渲染器托管的外部纹理描述。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ManagedExternalTextureDesc {
     /// 纹理宽度（像素，必须大于 0）。
     pub width: u32,
     /// 纹理高度（像素，必须大于 0）。
     pub height: u32,
-    /// 标记源像素语义是否为 sRGB（底层统一按 `R8G8B8A8_UNORM` 创建，由片元着色器统一执行单次 `srgb_to_linear` 解码）。
+    /// 标记 `Rgba8Unorm` 源像素语义是否为 sRGB（由片元着色器统一执行单次 `srgb_to_linear` 解码）。
     pub srgb: bool,
+    /// 纹理像素格式（默认 [`ExternalTextureFormat::Rgba8Unorm`]）。
+    pub format: ExternalTextureFormat,
+    /// Mipmap 层级总数（默认 `1`）。
+    pub mip_levels: u32,
     /// 纹理采样过滤模式（默认线性过滤）。
     pub filter: ExternalTextureFilter,
     /// 纹理 UV 寻址模式（默认边缘钳制，可切换为 `Repeat` 零缝隙平铺）。
@@ -32,16 +76,46 @@ pub struct ManagedExternalTextureDesc {
 }
 
 impl ManagedExternalTextureDesc {
-    /// 构造外部 RGBA8 纹理描述（默认线性过滤 + 边缘钳制）。
+    /// 构造外部 RGBA8 纹理描述（默认线性过滤、边缘钳制、单 Mip）。
     #[must_use]
     pub const fn new(width: u32, height: u32, srgb: bool) -> Self {
         Self {
             width,
             height,
             srgb,
+            format: ExternalTextureFormat::Rgba8Unorm,
+            mip_levels: 1,
             filter: ExternalTextureFilter::Linear,
             address_mode: TextureAddressMode::ClampToEdge,
         }
+    }
+
+    /// 按指定像素格式构造外部纹理描述（默认线性过滤、边缘钳制、单 Mip）。
+    #[must_use]
+    pub const fn new_with_format(width: u32, height: u32, format: ExternalTextureFormat) -> Self {
+        Self {
+            width,
+            height,
+            srgb: false,
+            format,
+            mip_levels: 1,
+            filter: ExternalTextureFilter::Linear,
+            address_mode: TextureAddressMode::ClampToEdge,
+        }
+    }
+
+    /// 设置外部纹理像素格式。
+    #[must_use]
+    pub const fn with_format(mut self, format: ExternalTextureFormat) -> Self {
+        self.format = format;
+        self
+    }
+
+    /// 设置外部纹理 Mipmap 层级总数。
+    #[must_use]
+    pub const fn with_mip_levels(mut self, mip_levels: u32) -> Self {
+        self.mip_levels = mip_levels;
+        self
     }
 
     /// 设置外部纹理采样过滤模式。
@@ -58,10 +132,55 @@ impl ManagedExternalTextureDesc {
         self
     }
 
-    /// 计算该描述对应的 RGBA8 像素字节长度，并校验尺寸合法性与乘法不溢出。
+    /// 返回给定基础尺寸允许的最大 Mipmap 层级数（`0` 表示基础尺寸非法）。
+    #[must_use]
+    pub const fn max_mip_levels(width: u32, height: u32) -> u32 {
+        if width == 0 || height == 0 {
+            return 0;
+        }
+        let max_dim = if width > height { width } else { height };
+        32 - max_dim.leading_zeros()
+    }
+
+    /// 计算第 `level` 级 Mipmap 的像素尺寸 `(w, h)`；若层级越界或基础尺寸为 0 则返回 `None`。
+    #[must_use]
+    pub const fn mip_extent(self, level: u32) -> Option<(u32, u32)> {
+        if self.width == 0 || self.height == 0 || level >= self.mip_levels {
+            return None;
+        }
+        let shift = if level > 31 { 31 } else { level };
+        let w = self.width >> shift;
+        let h = self.height >> shift;
+        Some((if w == 0 { 1 } else { w }, if h == 0 { 1 } else { h }))
+    }
+
+    /// 计算单个 Mipmap 层级期望的字节长度。
     ///
     /// # Errors
-    /// 当宽高任意一维为 0 或字节总数溢出时返回 [`GpuError::InvalidArgument`]。
+    /// 当尺寸非法、层级越界或乘法溢出时返回 [`GpuError::InvalidArgument`]。
+    pub fn expected_mip_byte_len(self, level: u32) -> Result<usize, GpuError> {
+        let Some((w, h)) = self.mip_extent(level) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "invalid mip level {level} for {}x{} (mip_levels={})",
+                self.width, self.height, self.mip_levels
+            )));
+        };
+        let bpp = self.format.bytes_per_pixel() as u64;
+        u64::from(w)
+            .checked_mul(u64::from(h))
+            .and_then(|pixels| pixels.checked_mul(bpp))
+            .and_then(|total| usize::try_from(total).ok())
+            .ok_or_else(|| {
+                GpuError::InvalidArgument(format!(
+                    "managed external texture mip {level} byte size overflows usize for {w}x{h}"
+                ))
+            })
+    }
+
+    /// 计算该描述（含完整 Mipmap 链）对应的像素总字节长度，并校验尺寸与 Mip 层数合法性。
+    ///
+    /// # Errors
+    /// 当宽高为 0、`mip_levels` 非法或字节总数溢出时返回 [`GpuError::InvalidArgument`]。
     pub fn expected_byte_len(self) -> Result<usize, GpuError> {
         if self.width == 0 || self.height == 0 {
             return Err(GpuError::InvalidArgument(format!(
@@ -69,49 +188,94 @@ impl ManagedExternalTextureDesc {
                 self.width, self.height
             )));
         }
-        let bytes = u64::from(self.width)
-            .checked_mul(u64::from(self.height))
-            .and_then(|pixels| pixels.checked_mul(4))
-            .and_then(|total| usize::try_from(total).ok())
-            .ok_or_else(|| {
+        let max_mips = Self::max_mip_levels(self.width, self.height);
+        if self.mip_levels == 0 || self.mip_levels > max_mips {
+            return Err(GpuError::InvalidArgument(format!(
+                "managed external texture mip_levels {} out of range 1..={max_mips} for {}x{}",
+                self.mip_levels, self.width, self.height
+            )));
+        }
+        let mut total = 0usize;
+        for level in 0..self.mip_levels {
+            let level_bytes = self.expected_mip_byte_len(level)?;
+            total = total.checked_add(level_bytes).ok_or_else(|| {
                 GpuError::InvalidArgument(format!(
-                    "managed external texture byte size overflows usize for {}x{}",
+                    "managed external texture mip chain byte size overflows usize for {}x{}",
                     self.width, self.height
                 ))
             })?;
-        Ok(bytes)
+        }
+        Ok(total)
     }
 
-    /// 校验 RGBA8 像素切片长度与纹理描述是否严格匹配。
+    /// 校验紧凑像素缓冲区长度（含全部 Mipmap 层）与纹理描述是否严格匹配。
     ///
     /// # Errors
-    /// 当尺寸非法或 `rgba.len()` 不等于 `width * height * 4` 时返回 [`GpuError::InvalidArgument`]。
-    pub fn validate_rgba(self, rgba: &[u8]) -> Result<usize, GpuError> {
+    /// 当尺寸/Mip 非法或 `data.len()` 与期望字节数不一致时返回 [`GpuError::InvalidArgument`]。
+    pub fn validate_bytes(self, data: &[u8]) -> Result<usize, GpuError> {
         let expected = self.expected_byte_len()?;
-        if rgba.len() != expected {
+        if data.len() != expected {
             return Err(GpuError::InvalidArgument(format!(
-                "managed external texture expects {expected} RGBA8 bytes for {}x{}, got {}",
+                "managed external texture ({:?}, {}x{}, {} mips) expects {expected} bytes, got {}",
+                self.format,
                 self.width,
                 self.height,
-                rgba.len()
+                self.mip_levels,
+                data.len()
             )));
         }
         Ok(expected)
     }
 
-    /// 返回该纹理对应的 Vulkan 像素格式。
+    /// 校验 RGBA8 像素切片长度与纹理描述是否严格匹配。
     ///
-    /// 外部 RGBA8 纹理统一采用 `R8G8B8A8_UNORM`（与内部 RGBA 图集页保持一致），
-    /// 由 `uber.frag` 的 `PRIM_IMAGE` 分支统一执行单次 `srgb_to_linear` 解码，
-    /// 避免硬件 sRGB 采样与着色器重复解码叠加造成双重压暗。
+    /// # Errors
+    /// 当格式非 `Rgba8Unorm`、尺寸非法或字节数不匹配时返回 [`GpuError::InvalidArgument`]。
+    pub fn validate_rgba(self, rgba: &[u8]) -> Result<usize, GpuError> {
+        if self.format != ExternalTextureFormat::Rgba8Unorm {
+            return Err(GpuError::InvalidArgument(format!(
+                "validate_rgba requires Rgba8Unorm format, got {:?}",
+                self.format
+            )));
+        }
+        self.validate_bytes(rgba)
+    }
+
+    /// 将多级 Mipmap 切片组校验并打包为紧凑缓冲区。
+    ///
+    /// # Errors
+    /// 当 `mips.len() != self.mip_levels` 或任一 Mip 长度不匹配时返回 [`GpuError::InvalidArgument`]。
+    pub fn pack_mip_slices(self, mips: &[&[u8]]) -> Result<Vec<u8>, GpuError> {
+        let total = self.expected_byte_len()?;
+        if mips.len() != self.mip_levels as usize {
+            return Err(GpuError::InvalidArgument(format!(
+                "managed external texture expects {} mip slices, got {}",
+                self.mip_levels,
+                mips.len()
+            )));
+        }
+        let mut packed = Vec::with_capacity(total);
+        for (idx, slice) in mips.iter().enumerate() {
+            let expected = self.expected_mip_byte_len(idx as u32)?;
+            if slice.len() != expected {
+                return Err(GpuError::InvalidArgument(format!(
+                    "managed external texture mip {idx} expects {expected} bytes, got {}",
+                    slice.len()
+                )));
+            }
+            packed.extend_from_slice(slice);
+        }
+        Ok(packed)
+    }
+
+    /// 返回该纹理对应的 Vulkan 像素格式。
     #[must_use]
     pub const fn vk_format(self) -> vk::Format {
-        let _ = self.srgb;
-        vk::Format::R8G8B8A8_UNORM
+        self.format.vk_format()
     }
 }
 
-/// 渲染器托管的单个外部 RGBA8 纹理及其底层 Vulkan 资源。
+/// 渲染器托管的单个外部纹理及其底层 Vulkan 资源。
 #[derive(Debug)]
 struct ManagedExternalTexture {
     desc: ManagedExternalTextureDesc,
@@ -138,7 +302,55 @@ impl ManagedExternalTexture {
     }
 }
 
-/// 创建托管外部 RGBA8 纹理的底层 Vulkan 图像、显存与图像视图。
+/// 托管的 Win32 零拷贝导入外部纹理资源包装（供延迟销毁队列回收）。
+#[derive(Debug)]
+struct OwnedImportedTexture(ImportedExternalTexture);
+
+impl OwnedImportedTexture {
+    /// # Safety
+    /// 调用方须确保已无在飞命令缓冲区引用该导入纹理。
+    unsafe fn destroy(self, gpu: &Gpu) {
+        // SAFETY: 调用方保证已无在飞命令缓冲区引用该导入纹理。
+        unsafe {
+            gpu.device.destroy_image_view(self.0.view, None);
+            gpu.device.destroy_image(self.0.image, None);
+            gpu.device.free_memory(self.0.memory, None);
+        }
+    }
+}
+
+/// 构造覆盖全部 Mipmap 层级的颜色图像内存屏障。
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Maps 1-to-1 to Vulkan image barrier parameters"
+)]
+fn external_image_barrier(
+    image: vk::Image,
+    old_layout: vk::ImageLayout,
+    new_layout: vk::ImageLayout,
+    src_stage: vk::PipelineStageFlags2,
+    src_access: vk::AccessFlags2,
+    dst_stage: vk::PipelineStageFlags2,
+    dst_access: vk::AccessFlags2,
+    mip_levels: u32,
+) -> vk::ImageMemoryBarrier2<'static> {
+    vk::ImageMemoryBarrier2::default()
+        .src_stage_mask(src_stage)
+        .src_access_mask(src_access)
+        .dst_stage_mask(dst_stage)
+        .dst_access_mask(dst_access)
+        .old_layout(old_layout)
+        .new_layout(new_layout)
+        .image(image)
+        .subresource_range(
+            vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .level_count(mip_levels.max(1))
+                .layer_count(1),
+        )
+}
+
+/// 创建托管外部纹理的底层 Vulkan 图像、显存与图像视图。
 fn create_managed_external_image(
     gpu: &Gpu,
     desc: ManagedExternalTextureDesc,
@@ -151,7 +363,7 @@ fn create_managed_external_image(
     )
 }
 
-/// 创建支持计算存储写入的托管外部 RGBA8 纹理。
+/// 创建支持计算存储写入的托管外部纹理。
 fn create_managed_external_storage_image(
     gpu: &Gpu,
     desc: ManagedExternalTextureDesc,
@@ -172,6 +384,7 @@ fn create_managed_external_image_with_usage(
     usage: vk::ImageUsageFlags,
     storage_capable: bool,
 ) -> Result<ManagedExternalTexture, GpuError> {
+    desc.expected_byte_len()?;
     let format = desc.vk_format();
     // SAFETY: 顺序创建图像、显存与视图；任意步骤失败都会回滚已创建对象。
     unsafe {
@@ -186,7 +399,7 @@ fn create_managed_external_image_with_usage(
                         height: desc.height,
                         depth: 1,
                     })
-                    .mip_levels(1)
+                    .mip_levels(desc.mip_levels)
                     .array_layers(1)
                     .samples(vk::SampleCountFlags::TYPE_1)
                     .tiling(vk::ImageTiling::OPTIMAL)
@@ -232,7 +445,7 @@ fn create_managed_external_image_with_usage(
                 .subresource_range(
                     vk::ImageSubresourceRange::default()
                         .aspect_mask(vk::ImageAspectFlags::COLOR)
-                        .level_count(1)
+                        .level_count(desc.mip_levels)
                         .layer_count(1),
                 ),
             None,
@@ -255,24 +468,55 @@ fn create_managed_external_image_with_usage(
     }
 }
 
-/// 经临时 Staging 缓冲区将紧凑 RGBA8 像素上传至目标图像并转换为 `SHADER_READ_ONLY_OPTIMAL`。
-fn upload_rgba8_to_image(
+/// 经临时 Staging 缓冲区将紧凑像素数据（含完整 Mipmap 链）上传至目标图像并转换为 `SHADER_READ_ONLY_OPTIMAL`。
+fn upload_pixels_to_image(
     gpu: &Gpu,
+    desc: ManagedExternalTextureDesc,
     image: vk::Image,
-    width: u32,
-    height: u32,
     old_layout: vk::ImageLayout,
-    rgba: &[u8],
+    data: &[u8],
 ) -> Result<(), GpuError> {
+    desc.validate_bytes(data)?;
+    let mut regions = Vec::with_capacity(desc.mip_levels as usize);
+    let mut offset = 0u64;
+    for level in 0..desc.mip_levels {
+        let Some((mip_w, mip_h)) = desc.mip_extent(level) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "invalid mip level {level}"
+            )));
+        };
+        let level_bytes = desc.expected_mip_byte_len(level)? as u64;
+        regions.push(
+            vk::BufferImageCopy::default()
+                .buffer_offset(offset)
+                .buffer_row_length(0)
+                .buffer_image_height(0)
+                .image_subresource(
+                    vk::ImageSubresourceLayers::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .mip_level(level)
+                        .base_array_layer(0)
+                        .layer_count(1),
+                )
+                .image_offset(vk::Offset3D { x: 0, y: 0, z: 0 })
+                .image_extent(vk::Extent3D {
+                    width: mip_w,
+                    height: mip_h,
+                    depth: 1,
+                }),
+        );
+        offset = offset.saturating_add(level_bytes);
+    }
+
     let staging = gpu.create_buffer(
-        rgba.len() as u64,
+        data.len() as u64,
         vk::BufferUsageFlags::TRANSFER_SRC,
         MemoryKind::HostVisible,
         "managed-external-staging",
     )?;
     // SAFETY: `staging` 由本次调用独占，写入并刷写后经一次性命令缓冲区拷贝并等待完成再释放。
     let upload_result = unsafe {
-        if !gpu.write_host(&staging, 0, rgba) {
+        if !gpu.write_host(&staging, 0, data) {
             Err(GpuError::Allocation(
                 "managed external staging buffer is not host mapped".into(),
             ))
@@ -285,7 +529,7 @@ fn upload_rgba8_to_image(
                     vk::AccessFlags2::SHADER_SAMPLED_READ,
                 )
             };
-            let to_copy = [image_barrier(
+            let to_copy = [external_image_barrier(
                 image,
                 old_layout,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
@@ -293,9 +537,9 @@ fn upload_rgba8_to_image(
                 src_access,
                 vk::PipelineStageFlags2::COPY,
                 vk::AccessFlags2::TRANSFER_WRITE,
-                false,
+                desc.mip_levels,
             )];
-            let to_shader_read = [image_barrier(
+            let to_shader_read = [external_image_barrier(
                 image,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
@@ -303,7 +547,7 @@ fn upload_rgba8_to_image(
                 vk::AccessFlags2::TRANSFER_WRITE,
                 vk::PipelineStageFlags2::FRAGMENT_SHADER,
                 vk::AccessFlags2::SHADER_SAMPLED_READ,
-                false,
+                desc.mip_levels,
             )];
             let cmd = gpu.begin_single_time()?;
             gpu.device.cmd_pipeline_barrier2(
@@ -315,23 +559,7 @@ fn upload_rgba8_to_image(
                 staging.raw,
                 image,
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &[vk::BufferImageCopy::default()
-                    .buffer_offset(0)
-                    .buffer_row_length(0)
-                    .buffer_image_height(0)
-                    .image_subresource(
-                        vk::ImageSubresourceLayers::default()
-                            .aspect_mask(vk::ImageAspectFlags::COLOR)
-                            .mip_level(0)
-                            .base_array_layer(0)
-                            .layer_count(1),
-                    )
-                    .image_offset(vk::Offset3D { x: 0, y: 0, z: 0 })
-                    .image_extent(vk::Extent3D {
-                        width,
-                        height,
-                        depth: 1,
-                    })],
+                &regions,
             );
             gpu.device.cmd_pipeline_barrier2(
                 *cmd,
@@ -347,11 +575,13 @@ fn upload_rgba8_to_image(
     upload_result
 }
 
-/// 托管外部 RGBA8 纹理子管理器：维护活跃纹理表与按帧代次延迟销毁队列。
+/// 托管外部纹理子管理器：维护活跃纹理表、Win32 导入纹理表与按帧代次延迟销毁队列。
 #[derive(Debug, Default)]
 pub(crate) struct ExternalTextureManager {
     managed: HashMap<u32, ManagedExternalTexture>,
+    imported: HashMap<u32, OwnedImportedTexture>,
     deferred_destroys: DeferredDestroyQueue<ManagedExternalTexture>,
+    deferred_imported_destroys: DeferredDestroyQueue<OwnedImportedTexture>,
 }
 
 impl ExternalTextureManager {
@@ -360,14 +590,22 @@ impl ExternalTextureManager {
     pub(crate) fn new() -> Self {
         Self {
             managed: HashMap::new(),
+            imported: HashMap::new(),
             deferred_destroys: DeferredDestroyQueue::new(),
+            deferred_imported_destroys: DeferredDestroyQueue::new(),
         }
     }
 
-    /// 检查 `slot` 是否属于当前托管的外部 RGBA8 纹理。
+    /// 检查 `slot` 是否属于当前托管或导入的外部纹理。
     #[must_use]
     pub(crate) fn contains(&self, slot: u32) -> bool {
-        self.managed.contains_key(&slot)
+        self.managed.contains_key(&slot) || self.imported.contains_key(&slot)
+    }
+
+    /// 登记通过 Win32 零拷贝导入的外部纹理资源，使其随槽位释放与渲染器销毁自动回收。
+    pub(crate) fn register_imported(&mut self, imported: ImportedExternalTexture) {
+        self.imported
+            .insert(imported.bindless_slot, OwnedImportedTexture(imported));
     }
 
     /// 查询指定外部槽位对应的托管纹理描述；若槽位未托管则返回 `None`。
@@ -379,25 +617,35 @@ impl ExternalTextureManager {
     /// 查询指定托管外部纹理的图像视图。
     #[must_use]
     pub(crate) fn slot_view(&self, slot: u32) -> Option<vk::ImageView> {
-        self.managed.get(&slot).map(|tex| tex.view)
+        self.managed
+            .get(&slot)
+            .map(|tex| tex.view)
+            .or_else(|| self.imported.get(&slot).map(|imp| imp.0.view))
     }
 
     /// 查询指定托管外部纹理的底层图像句柄与图像视图。
     #[must_use]
     pub(crate) fn slot_image_and_view(&self, slot: u32) -> Option<(vk::Image, vk::ImageView)> {
-        self.managed.get(&slot).map(|tex| (tex.image, tex.view))
+        self.managed
+            .get(&slot)
+            .map(|tex| (tex.image, tex.view))
+            .or_else(|| {
+                self.imported
+                    .get(&slot)
+                    .map(|imp| (imp.0.image, imp.0.view))
+            })
     }
 
     /// 当前处于延迟销毁队列中等待在飞帧退役的托管外部纹理数量。
     #[must_use]
     pub(crate) fn pending_destroys(&self) -> usize {
-        self.deferred_destroys.len()
+        self.deferred_destroys.len() + self.deferred_imported_destroys.len()
     }
 
     /// 当前活跃的托管外部纹理数量。
     #[must_use]
     pub(crate) fn active_count(&self) -> usize {
-        self.managed.len()
+        self.managed.len() + self.imported.len()
     }
 
     /// 当前活跃及延迟销毁队列中所有托管外部纹理占用的显存总字节数。
@@ -414,16 +662,16 @@ impl ExternalTextureManager {
         active.saturating_add(deferred)
     }
 
-    /// 上传 RGBA8 像素并由管理器全权托管该外部 Bindless 纹理槽。
-    pub(crate) fn upload_rgba8(
+    /// 上传通用格式像素数据（支持 `Rgba8Unorm`/`Rgba16Float`/`R32Float` 与多级 Mipmap 链）并托管槽位。
+    pub(crate) fn upload_texture(
         &mut self,
         gpu: &Gpu,
         pipelines: &Pipelines,
         external_slots: &mut ExternalTextureSlots,
         desc: ManagedExternalTextureDesc,
-        rgba: &[u8],
+        data: &[u8],
     ) -> Result<u32, GpuError> {
-        desc.validate_rgba(rgba)?;
+        desc.validate_bytes(data)?;
         let slot = external_slots.allocate().ok_or_else(|| {
             GpuError::InvalidArgument(format!(
                 "all {EXTERNAL_TEXTURE_SLOTS} external bindless slots are in use"
@@ -436,14 +684,9 @@ impl ExternalTextureManager {
                 return Err(error);
             }
         };
-        if let Err(error) = upload_rgba8_to_image(
-            gpu,
-            texture.image,
-            desc.width,
-            desc.height,
-            vk::ImageLayout::UNDEFINED,
-            rgba,
-        ) {
+        if let Err(error) =
+            upload_pixels_to_image(gpu, desc, texture.image, vk::ImageLayout::UNDEFINED, data)
+        {
             // SAFETY: 图像尚未绑定到任何描述符集，可立即销毁。
             unsafe { texture.destroy(gpu) };
             external_slots.release(slot);
@@ -460,7 +703,20 @@ impl ExternalTextureManager {
         Ok(slot)
     }
 
-    /// 动态切换已托管外部 RGBA8 纹理槽的采样过滤与 UV 寻址模式（零像素重传）。
+    /// 上传 RGBA8 像素并由管理器全权托管该外部 Bindless 纹理槽。
+    pub(crate) fn upload_rgba8(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &Pipelines,
+        external_slots: &mut ExternalTextureSlots,
+        desc: ManagedExternalTextureDesc,
+        rgba: &[u8],
+    ) -> Result<u32, GpuError> {
+        desc.validate_rgba(rgba)?;
+        self.upload_texture(gpu, pipelines, external_slots, desc, rgba)
+    }
+
+    /// 动态切换已托管外部纹理槽的采样过滤与 UV 寻址模式（零像素重传）。
     pub(crate) fn set_sampler(
         &mut self,
         gpu: &Gpu,
@@ -474,16 +730,70 @@ impl ExternalTextureManager {
                 "bindless slot {slot} is not an external texture slot ({EXTERNAL_TEXTURE_BASE}..{MAX_RGBA_BINDLESS_SLOTS})"
             )));
         }
-        let Some(texture) = self.managed.get_mut(&slot) else {
+        if let Some(texture) = self.managed.get_mut(&slot) {
+            let sampler = pipelines.sampler_for(filter, address_mode);
+            pipelines.bind_external_texture(gpu, slot, texture.view, sampler)?;
+            texture.desc.filter = filter;
+            texture.desc.address_mode = address_mode;
+            return Ok(());
+        }
+        if let Some(imported) = self.imported.get(&slot) {
+            let sampler = pipelines.sampler_for(filter, address_mode);
+            pipelines.bind_external_texture(gpu, slot, imported.0.view, sampler)?;
+            return Ok(());
+        }
+        Err(GpuError::InvalidArgument(format!(
+            "bindless slot {slot} is not a managed external texture"
+        )))
+    }
+
+    /// 对已托管外部纹理槽执行同尺寸/同格式/同 Mip 数的原地像素覆写。
+    pub(crate) fn update_texture(&self, gpu: &Gpu, slot: u32, data: &[u8]) -> Result<(), GpuError> {
+        if !ExternalTextureSlots::owns(slot) {
+            return Err(GpuError::InvalidArgument(format!(
+                "bindless slot {slot} is not an external texture slot ({EXTERNAL_TEXTURE_BASE}..{MAX_RGBA_BINDLESS_SLOTS})"
+            )));
+        }
+        let Some(texture) = self.managed.get(&slot) else {
             return Err(GpuError::InvalidArgument(format!(
                 "bindless slot {slot} is not a managed external texture"
             )));
         };
-        let sampler = pipelines.sampler_for(filter, address_mode);
-        pipelines.bind_external_texture(gpu, slot, texture.view, sampler)?;
-        texture.desc.filter = filter;
-        texture.desc.address_mode = address_mode;
-        Ok(())
+        texture.desc.validate_bytes(data)?;
+        upload_pixels_to_image(
+            gpu,
+            texture.desc,
+            texture.image,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            data,
+        )
+    }
+
+    /// 对已托管外部纹理槽按逐级 Mipmap 切片执行原地像素覆写。
+    pub(crate) fn update_texture_mips(
+        &self,
+        gpu: &Gpu,
+        slot: u32,
+        mips: &[&[u8]],
+    ) -> Result<(), GpuError> {
+        if !ExternalTextureSlots::owns(slot) {
+            return Err(GpuError::InvalidArgument(format!(
+                "bindless slot {slot} is not an external texture slot ({EXTERNAL_TEXTURE_BASE}..{MAX_RGBA_BINDLESS_SLOTS})"
+            )));
+        }
+        let Some(texture) = self.managed.get(&slot) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "bindless slot {slot} is not a managed external texture"
+            )));
+        };
+        let packed = texture.desc.pack_mip_slices(mips)?;
+        upload_pixels_to_image(
+            gpu,
+            texture.desc,
+            texture.image,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            &packed,
+        )
     }
 
     /// 对已托管外部 RGBA8 纹理槽执行同尺寸原地像素覆写。
@@ -499,14 +809,7 @@ impl ExternalTextureManager {
             )));
         };
         texture.desc.validate_rgba(rgba)?;
-        upload_rgba8_to_image(
-            gpu,
-            texture.image,
-            texture.desc.width,
-            texture.desc.height,
-            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            rgba,
-        )
+        self.update_texture(gpu, slot, rgba)
     }
 
     /// 立即解除托管外部纹理槽的描述符绑定并归还槽位，底层 Vulkan 对象推入延迟销毁队列。
@@ -524,19 +827,29 @@ impl ExternalTextureManager {
                 "bindless slot {slot} is not an external texture slot"
             )));
         }
-        let Some(texture) = self.managed.remove(&slot) else {
-            return Err(GpuError::InvalidArgument(format!(
-                "bindless slot {slot} is not a managed external texture"
-            )));
-        };
-        if let Err(error) = pipelines.unbind_external_texture(gpu, slot) {
-            self.managed.insert(slot, texture);
-            return Err(error);
+        if let Some(texture) = self.managed.remove(&slot) {
+            if let Err(error) = pipelines.unbind_external_texture(gpu, slot) {
+                self.managed.insert(slot, texture);
+                return Err(error);
+            }
+            external_slots.release(slot);
+            self.deferred_destroys
+                .defer(frame_index, frames_in_flight, texture);
+            return Ok(());
         }
-        external_slots.release(slot);
-        self.deferred_destroys
-            .defer(frame_index, frames_in_flight, texture);
-        Ok(())
+        if let Some(imported) = self.imported.remove(&slot) {
+            if let Err(error) = pipelines.unbind_external_texture(gpu, slot) {
+                self.imported.insert(slot, imported);
+                return Err(error);
+            }
+            external_slots.release(slot);
+            self.deferred_imported_destroys
+                .defer(frame_index, frames_in_flight, imported);
+            return Ok(());
+        }
+        Err(GpuError::InvalidArgument(format!(
+            "bindless slot {slot} is not a managed external texture"
+        )))
     }
 
     /// 复用同尺寸可存储模糊输出槽位，或分配新的托管外部存储纹理槽位。
@@ -556,6 +869,7 @@ impl ExternalTextureManager {
             && existing.storage_capable
             && existing.desc.width == dst_w
             && existing.desc.height == dst_h
+            && existing.desc.format == ExternalTextureFormat::Rgba8Unorm
         {
             return Ok((existing_slot, false));
         }
@@ -603,6 +917,11 @@ impl ExternalTextureManager {
                 // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该纹理。
                 unsafe { texture.destroy(gpu) };
             });
+        self.deferred_imported_destroys
+            .drain_ready_with(completed_generation, |imported| {
+                // SAFETY: 对应在飞帧围栏已退役，GPU 不再引用该导入纹理。
+                unsafe { imported.destroy(gpu) };
+            });
     }
 
     /// 销毁全部存活及延迟销毁队列中的托管外部纹理。
@@ -614,9 +933,17 @@ impl ExternalTextureManager {
             // SAFETY: 设备已空闲，可直接销毁托管外部纹理。
             unsafe { texture.destroy(gpu) };
         }
+        for (_, imported) in self.imported.drain() {
+            // SAFETY: 设备已空闲，可直接销毁 Win32 导入外部纹理。
+            unsafe { imported.destroy(gpu) };
+        }
         self.deferred_destroys.drain_all_with(|texture| {
             // SAFETY: 设备已空闲，可立即排空全部延迟销毁对象。
             unsafe { texture.destroy(gpu) };
+        });
+        self.deferred_imported_destroys.drain_all_with(|imported| {
+            // SAFETY: 设备已空闲，可立即排空全部延迟销毁导入对象。
+            unsafe { imported.destroy(gpu) };
         });
     }
 }
@@ -625,7 +952,7 @@ impl ExternalTextureManager {
 mod tests {
     use ash::vk;
 
-    use super::{ExternalTextureManager, ManagedExternalTextureDesc};
+    use super::{ExternalTextureFormat, ExternalTextureManager, ManagedExternalTextureDesc};
     use crate::device::GpuError;
     use crate::pipeline::EXTERNAL_TEXTURE_BASE;
 
@@ -664,6 +991,38 @@ mod tests {
         // 极大尺寸触发乘法溢出时也必须安全返回 InvalidArgument。
         assert!(matches!(
             ManagedExternalTextureDesc::new(u32::MAX, u32::MAX, false).expected_byte_len(),
+            Err(GpuError::InvalidArgument(_))
+        ));
+    }
+
+    #[test]
+    fn managed_external_desc_supports_hdr_r32f_and_mip_chains() {
+        let hdr =
+            ManagedExternalTextureDesc::new_with_format(4, 4, ExternalTextureFormat::Rgba16Float)
+                .with_mip_levels(3);
+        assert_eq!(hdr.vk_format(), vk::Format::R16G16B16A16_SFLOAT);
+        assert!(hdr.format.is_linear());
+        // 4x4*8 (128) + 2x2*8 (32) + 1x1*8 (8) = 168 bytes
+        assert_eq!(hdr.expected_byte_len().unwrap(), 168);
+        assert_eq!(hdr.mip_extent(0), Some((4, 4)));
+        assert_eq!(hdr.mip_extent(1), Some((2, 2)));
+        assert_eq!(hdr.mip_extent(2), Some((1, 1)));
+        assert_eq!(hdr.mip_extent(3), None);
+
+        let r32f =
+            ManagedExternalTextureDesc::new_with_format(4, 2, ExternalTextureFormat::R32Float)
+                .with_mip_levels(3);
+        assert_eq!(r32f.vk_format(), vk::Format::R32_SFLOAT);
+        // 4x2*4 (32) + 2x1*4 (8) + 1x1*4 (4) = 44 bytes
+        assert_eq!(r32f.expected_byte_len().unwrap(), 44);
+
+        // 超过最大层级数或 0 级均返回 InvalidArgument。
+        assert!(matches!(
+            hdr.with_mip_levels(4).expected_byte_len(),
+            Err(GpuError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            hdr.with_mip_levels(0).expected_byte_len(),
             Err(GpuError::InvalidArgument(_))
         ));
     }

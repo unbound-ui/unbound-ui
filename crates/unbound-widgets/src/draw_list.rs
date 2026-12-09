@@ -831,6 +831,8 @@ pub struct Draw2dListDesc {
     pub clip: bool,
     pub pass_layer: PassLayer,
     pub chunk_id: [i32; 2],
+    /// 可选显式相对深度偏移（为 `None` 时沿用容器层级默认 `depth_z`）。
+    pub z: Option<u16>,
 }
 
 impl Default for Draw2dListDesc {
@@ -841,6 +843,7 @@ impl Default for Draw2dListDesc {
             clip: true,
             pass_layer: PassLayer::Ui,
             chunk_id: [0, 0],
+            z: None,
         }
     }
 }
@@ -864,6 +867,7 @@ impl Draw2dListDesc {
             clip: false,
             pass_layer: PassLayer::Canvas,
             chunk_id: [0, 0],
+            z: None,
         }
     }
 
@@ -893,6 +897,13 @@ impl Draw2dListDesc {
         self.chunk_id = chunk_id;
         self
     }
+
+    /// 显式指定相对当前堆叠上下文 `z_base` 的深度偏移。
+    #[must_use]
+    pub const fn with_z(mut self, z: u16) -> Self {
+        self.z = Some(z);
+        self
+    }
 }
 
 /// 零 Taffy 节点的画布瓦片直通层描述（支持显式路由至 [`PassLayer::Canvas`] 与世界 chunk 原点）。
@@ -902,6 +913,8 @@ pub struct CanvasTileLayerDesc {
     pub clip: bool,
     pub pass_layer: PassLayer,
     pub chunk_id: [i32; 2],
+    /// 可选显式相对深度偏移（为 `None` 时沿用容器层级默认 `depth_z`）。
+    pub z: Option<u16>,
 }
 
 impl Default for CanvasTileLayerDesc {
@@ -911,6 +924,7 @@ impl Default for CanvasTileLayerDesc {
             clip: true,
             pass_layer: PassLayer::Ui,
             chunk_id: [0, 0],
+            z: None,
         }
     }
 }
@@ -933,6 +947,7 @@ impl CanvasTileLayerDesc {
             clip: false,
             pass_layer: PassLayer::Canvas,
             chunk_id: [0, 0],
+            z: None,
         }
     }
 
@@ -954,6 +969,13 @@ impl CanvasTileLayerDesc {
     #[must_use]
     pub const fn with_chunk_id(mut self, chunk_id: [i32; 2]) -> Self {
         self.chunk_id = chunk_id;
+        self
+    }
+
+    /// 显式指定相对当前堆叠上下文 `z_base` 的深度偏移。
+    #[must_use]
+    pub const fn with_z(mut self, z: u16) -> Self {
+        self.z = Some(z);
         self
     }
 }
@@ -2675,5 +2697,18 @@ mod tests {
             "expected shared atlas reuse, got {} resident glyphs",
             cache.resident_glyphs()
         );
+    }
+
+    #[test]
+    fn draw_list_and_tile_layer_desc_with_z_defaults_to_none_and_sets_offset() {
+        let default_list = Draw2dListDesc::new(Vec::new());
+        assert_eq!(default_list.z, None);
+        let canvas_list = Draw2dListDesc::canvas(Vec::new()).with_z(12);
+        assert_eq!(canvas_list.z, Some(12));
+
+        let default_tiles = CanvasTileLayerDesc::new(Vec::new());
+        assert_eq!(default_tiles.z, None);
+        let canvas_tiles = CanvasTileLayerDesc::canvas(Vec::new()).with_z(24);
+        assert_eq!(canvas_tiles.z, Some(24));
     }
 }

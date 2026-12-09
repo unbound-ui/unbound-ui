@@ -44,6 +44,18 @@ float clip_slot_coverage(vec4 rect, uvec2 radii_packed) {
     if (half_size.x >= 1.0e8 || half_size.y >= 1.0e8) {
         return 1.0;
     }
+    float scale = pc.camera_zoom * pc.dpi_scale;
+    if (scale > 1e-5) {
+        // 与顶点阶段一致：将轴对齐裁剪槽边界外扩对齐至整数物理像素边缘，
+        // 避免分数缩放下紧贴 CLIP 容器边缘的 1px 边框被亚像素 SDF 裁剪削薄。
+        vec2 half_vp = pc.viewport_size * 0.5;
+        vec2 min_s = floor(rel_to_screen(center_rel - half_size, scale, half_vp) + 1e-4);
+        vec2 max_s = ceil(rel_to_screen(center_rel + half_size, scale, half_vp) - 1e-4);
+        if (max_s.x > min_s.x && max_s.y > min_s.y) {
+            center_rel = screen_to_rel((min_s + max_s) * 0.5, scale, half_vp);
+            half_size = (max_s - min_s) * (0.5 / scale);
+        }
+    }
     float sd = sd_rounded_box(v_rel - center_rel, half_size, unpack_radii(radii_packed));
     // 世界空间单位下的抗锯齿宽度：varying 的导数给出每像素对应的世界单位，
     // 使边缘在任意缩放下恒为 1 像素宽。
@@ -155,12 +167,20 @@ vec4 sample_image_filtered(
     vec2 uv_hi,
     uint filter_mode,
     bool halo_uv,
-    uint address_mode
+    uint address_mode,
+    bool explicit_mip,
+    float mip_level,
+    bool linear_input
 ) {
+    float lod = max(mip_level, 0.0);
     if (filter_mode == IMAGE_FILTER_BILINEAR || filter_mode == IMAGE_FILTER_TRILINEAR) {
+        if (explicit_mip) {
+            return textureLod(u_atlas_rgba[nonuniformEXT(layer)], uv, lod);
+        }
         return texture(u_atlas_rgba[nonuniformEXT(layer)], uv);
     }
-    ivec2 tex_dim = max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], 0), ivec2(1));
+    int mip_i = explicit_mip ? int(floor(lod + 0.5)) : 0;
+    ivec2 tex_dim = max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], mip_i), ivec2(1));
     vec2 tex_size = vec2(tex_dim);
     vec2 inv_tex = 1.0 / tex_size;
     vec2 half_texel = 0.5 * inv_tex;
@@ -170,11 +190,12 @@ vec4 sample_image_filtered(
     clamp_lo = min(clamp_lo, mid_uv);
     clamp_hi = max(clamp_hi, mid_uv);
 
+    float sample_lod = explicit_mip ? lod : 0.0;
     if (filter_mode == IMAGE_FILTER_NEAREST) {
         ivec2 ti = ivec2(floor(uv * tex_size));
         float sx = resolve_texel_uv(ti.x, tex_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode);
         float sy = resolve_texel_uv(ti.y, tex_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode);
-        return textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), 0.0);
+        return textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), sample_lod);
     }
 
     vec2 pos = uv * tex_size - 0.5;
@@ -201,11 +222,12 @@ vec4 sample_image_filtered(
                     base.x + i - 2, tex_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode
                 );
                 float w = wx[i] * wj;
-                acc += textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), 0.0) * w;
+                acc += textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), sample_lod) * w;
                 w_sum += w;
             }
         }
-        return clamp(acc / max(w_sum, 1e-6), vec4(0.0), vec4(1.0));
+        vec4 res = acc / max(w_sum, 1e-6);
+    return (linear_input || explicit_mip) ? res : clamp(res, vec4(0.0), vec4(1.0));
     }
 
     float wx[4];
@@ -237,11 +259,12 @@ vec4 sample_image_filtered(
                 base.x + i - 1, tex_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode
             );
             float w = wx[i] * wj;
-            acc += textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), 0.0) * w;
+            acc += textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), sample_lod) * w;
             w_sum += w;
         }
     }
-    return clamp(acc / max(w_sum, 1e-6), vec4(0.0), vec4(1.0));
+    vec4 res = acc / max(w_sum, 1e-6);
+    return (linear_input || explicit_mip) ? res : clamp(res, vec4(0.0), vec4(1.0));
 }
 
 void main() {
@@ -346,13 +369,27 @@ void main() {
             texel = fill.rgb;
         } else {
             vec4 t;
+            bool linear_input = (pl.flags & IMAGE_FLAG_LINEAR_INPUT) != 0u;
+            bool inspector_params = (pl.flags & IMAGE_FLAG_INSPECTOR_PARAMS) != 0u;
             if (prim_type == PRIM_IMAGE && (flags & FLAG_MSDF) == 0u) {
                 uint filter_mode = (pl.flags >> IMAGE_FILTER_SHIFT) & IMAGE_FILTER_MASK;
                 bool halo_uv = (pl.flags & IMAGE_FLAG_HALO_UV) != 0u;
                 uint address_mode = (pl.flags >> IMAGE_ADDRESS_MODE_SHIFT) & IMAGE_ADDRESS_MODE_MASK;
+                float mip_level = inspector_params ? uintBitsToFloat(pl.pad0) : 0.0;
                 vec2 uv_lo = min(pl.p0, pl.p1);
                 vec2 uv_hi = max(pl.p0, pl.p1);
-                t = sample_image_filtered(layer, uv, uv_lo, uv_hi, filter_mode, halo_uv, address_mode);
+                t = sample_image_filtered(
+                    layer,
+                    uv,
+                    uv_lo,
+                    uv_hi,
+                    filter_mode,
+                    halo_uv,
+                    address_mode,
+                    inspector_params,
+                    mip_level,
+                    linear_input
+                );
             } else {
                 t = texture(u_atlas_rgba[nonuniformEXT(layer)], uv);
             }
@@ -377,8 +414,45 @@ void main() {
                 }
                 uint ch_mask = pl.flags & IMAGE_CHANNEL_MASK;
                 bool disable_alpha = (pl.flags & IMAGE_FLAG_DISABLE_ALPHA) != 0u;
-                vec3 lin = srgb_to_linear(t.rgb);
-                if (ch_mask == 1u) {
+                vec3 lin = linear_input ? t.rgb : srgb_to_linear(t.rgb);
+                if (inspector_params) {
+                    float range_min = pl.p2.x;
+                    float span = max(pl.p2.y - range_min, 1e-6);
+                    vec3 mapped = (lin - vec3(range_min)) / span;
+                    float exp_scale = exp2(pl.line_width);
+                    float inv_gamma = 1.0 / max(uintBitsToFloat(pl.extra), 1e-4);
+                    bool apply_gamma = abs(inv_gamma - 1.0) > 1e-4;
+                    vec3 toned = max(mapped * exp_scale, vec3(0.0));
+                    if (apply_gamma) {
+                        toned = pow(toned, vec3(inv_gamma));
+                    }
+                    toned = clamp(toned, vec3(0.0), vec3(1.0));
+                    if (ch_mask == 1u) {
+                        texel = vec3(toned.r) * tint;
+                        tex_a = 1.0;
+                    } else if (ch_mask == 2u) {
+                        texel = vec3(toned.g) * tint;
+                        tex_a = 1.0;
+                    } else if (ch_mask == 3u) {
+                        texel = vec3(toned.b) * tint;
+                        tex_a = 1.0;
+                    } else if (ch_mask == 4u) {
+                        float a_norm = clamp((t.a - range_min) / span, 0.0, 1.0);
+                        texel = vec3(a_norm) * tint;
+                        tex_a = 1.0;
+                    } else if (ch_mask == 5u) {
+                        float luma_raw = dot(mapped, vec3(0.2126, 0.7152, 0.0722));
+                        float luma_toned = max(luma_raw * exp_scale, 0.0);
+                        if (apply_gamma) {
+                            luma_toned = pow(luma_toned, inv_gamma);
+                        }
+                        texel = vec3(clamp(luma_toned, 0.0, 1.0)) * tint;
+                        tex_a = 1.0;
+                    } else {
+                        texel = toned * tint;
+                        tex_a = disable_alpha ? 1.0 : clamp(t.a, 0.0, 1.0);
+                    }
+                } else if (ch_mask == 1u) {
                     // 仅隔离 R 通道并灰度广播。
                     texel = vec3(lin.r) * tint;
                     tex_a = 1.0;
@@ -524,7 +598,8 @@ void main() {
         // 描边即无填充的边框：颜色存放在边框令牌中，填充令牌保持为“无”，
         // 与有边框无内部填充的圆角矩形完全一致。
         vec4 stroke = resolve_color(v_tokens.y, (flags & FLAG_DIRECT_RGBA_BORDER) != 0u);
-        float bw = max(v_border_pad.x, 0.5);
+        float inv_scale = 1.0 / max(pc.camera_zoom * pc.dpi_scale, 1e-5);
+        float bw = v_border_pad.x > 0.0 ? v_border_pad.x : inv_scale;
         float outer = self_alpha;
         float inner = coverage_from_sd(sd + bw, aa);
         float ring = clamp(outer - inner, 0.0, 1.0);

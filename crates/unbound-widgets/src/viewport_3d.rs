@@ -11,8 +11,8 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 pub use unbound_gpu::{
-    clamp_render_scale, compute_viewport_physical_extent, ViewportCamera3D,
-    ViewportCameraConstraints, ViewportId,
+    CameraPresetTransition, ProjectionMode, ViewPreset, ViewportCamera3D,
+    ViewportCameraConstraints, ViewportId, clamp_render_scale, compute_viewport_physical_extent,
 };
 use unbound_input::{CursorKind, HitRegion, PointerButton, Shape};
 use unbound_math::{f16, Rect, Vec2};

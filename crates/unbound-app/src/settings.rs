@@ -1001,7 +1001,11 @@ impl<'a> ViewBuilder<'a> {
                         });
                         r.row_center(mix_key(key, 0x6), 8.0, |right| {
                             if let Some(ctrl) = inline_ctrl {
-                                ctrl(right);
+                                let ctrl_desc = RawNodeDesc::container()
+                                    .row()
+                                    .align(unbound_abi::Align::Center)
+                                    .stop_pointer_bubble();
+                                right.container(mix_key(key, 0x9), ctrl_desc, ctrl);
                             }
                             right.shell_icon(
                                 mix_key(key, 0x7),
@@ -1023,7 +1027,11 @@ impl<'a> ViewBuilder<'a> {
                         });
                         r.row_center(mix_key(key, 0x5), 8.0, |right| {
                             if let Some(ctrl) = inline_ctrl {
-                                ctrl(right);
+                                let ctrl_desc = RawNodeDesc::container()
+                                    .row()
+                                    .align(unbound_abi::Align::Center)
+                                    .stop_pointer_bubble();
+                                right.container(mix_key(key, 0x9), ctrl_desc, ctrl);
                             }
                             right.shell_icon(
                                 mix_key(key, 0x6),
@@ -1033,7 +1041,12 @@ impl<'a> ViewBuilder<'a> {
                     });
                 }
                 if let Some(ctrl) = deferred_ctrl {
-                    header.row_start(mix_key(key, 0x8), 8.0, ctrl);
+                    let ctrl_desc = RawNodeDesc::container()
+                        .row()
+                        .align(unbound_abi::Align::Center)
+                        .gap(8.0)
+                        .stop_pointer_bubble();
+                    header.container(mix_key(key, 0x8), ctrl_desc, ctrl);
                 }
             });
 
@@ -1493,5 +1506,68 @@ mod tests {
             .expect("带自定义布局的下拉选择节点应已挂载");
         let node = rt.world.get(node_id).expect("下拉选择节点数据应存在");
         assert_eq!(node.desc.min_width, Dim::px(136.0));
+    }
+
+    #[test]
+    fn settings_expander_header_select_click_does_not_toggle_expander() {
+        const EXPANDER_KEY: u64 = 0x9010_0030;
+        const SELECT_KEY: u64 = 0x9010_0031;
+
+        struct ExpanderHeaderSelectApp;
+        impl Application for ExpanderHeaderSelectApp {
+            type State = bool;
+            fn init(&mut self, _: &mut AppContext) -> Self::State {
+                false
+            }
+            fn reduce(
+                &mut self,
+                state: &mut Self::State,
+                event: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                if let AppEvent::Click { node, .. } = event
+                    && node == EXPANDER_KEY
+                {
+                    *state = !*state;
+                    return EventOutcome::new(DirtyFlags::ALL);
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, expanded: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.settings_expander_with_header_control(
+                    EXPANDER_KEY,
+                    None,
+                    "Appearance",
+                    "Accent mode",
+                    *expanded,
+                    |ctrl| {
+                        let mut desc =
+                            SelectDesc::new(Rect::ZERO, vec!["Auto".into(), "Manual".into()]);
+                        desc.initial_selection = Some(0);
+                        ctrl.select(SELECT_KEY, desc);
+                    },
+                    |_| {},
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(ExpanderHeaderSelectApp, Vec2::new(640.0, 320.0));
+        let _ = rt.frame(0.0);
+
+        let select_rect = rt
+            .widget_rect(SELECT_KEY)
+            .expect("header Select should have layout rect");
+        let center = select_rect.center();
+        let _ = rt.pointer_down(center, crate::PointerButton::Left);
+        let _ = rt.pointer_up(center, crate::PointerButton::Left);
+
+        assert!(
+            !*rt.state(),
+            "clicking Select inside settings_expander_with_header_control must not bubble and toggle the expander"
+        );
+        assert!(
+            rt.context().select_is_open(SELECT_KEY),
+            "clicking Select trigger should still open its popup"
+        );
     }
 }

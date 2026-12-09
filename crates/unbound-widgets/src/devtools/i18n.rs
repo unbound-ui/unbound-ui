@@ -79,8 +79,6 @@ pub struct DevToolsStrings {
     pub tab_a11y: &'static str,
     /// 页签：事件与体检。
     pub tab_events: &'static str,
-    /// 页签：性能。
-    pub tab_perf: &'static str,
     /// 未选中节点提示。
     pub select_node_hint: &'static str,
     /// 无源码位置占位。
@@ -161,29 +159,11 @@ pub struct DevToolsStrings {
     pub violations: &'static str,
     /// Events 页签：无违规提示。
     pub no_layout_violations: &'static str,
-    /// Perf 页签：标题。
-    pub perf_summary: &'static str,
-    /// Perf 字段：帧率。
+    /// Performance 面板字段：帧率。
     pub perf_fps: &'static str,
-    /// Perf 字段：帧耗时。
-    pub perf_frame_time: &'static str,
-    /// Perf 字段：P95 / 最大帧耗时。
-    pub perf_p95_max: &'static str,
-    /// Perf 字段：布局耗时。
-    pub perf_layout_time: &'static str,
-    /// Perf 字段：渲染耗时。
-    pub perf_render_time: &'static str,
-    /// Perf 字段：节点总数。
-    pub perf_nodes: &'static str,
-    /// Perf 字段：图元总数。
-    pub perf_primitives: &'static str,
-    /// Perf 字段：命中热区总数。
-    pub perf_hit_regions: &'static str,
-    /// Perf 字段：字形总数。
-    pub perf_glyphs: &'static str,
-    /// Perf 页签：实时帧耗时曲线标题。
+    /// Performance 面板：实时帧耗时曲线标题。
     pub perf_frame_chart: &'static str,
-    /// Perf 页签：渲染诊断叠层区块标题。
+    /// Events & Health 页签：渲染诊断叠层区块标题。
     pub rendering_overlays: &'static str,
     /// Rendering 叠层开关：布局边界线框。
     pub overlay_layout_bounds: &'static str,
@@ -285,8 +265,6 @@ pub struct DevToolsStrings {
     pub tooltip_console_timestamps: &'static str,
     /// Console 悬浮提示：复制全部过滤后日志。
     pub tooltip_console_copy_all: &'static str,
-    /// Elements Perf 摘要底部跳转按钮。
-    pub open_performance_panel: &'static str,
     /// Performance 子视图：Timeline。
     pub perf_subview_timeline: &'static str,
     /// Performance 子视图：Memory & VRAM。
@@ -415,7 +393,6 @@ impl DevToolsStrings {
         tab_styles: "Styles",
         tab_a11y: "A11y",
         tab_events: "Events",
-        tab_perf: "Perf",
         select_node_hint: "Select a node to inspect",
         no_source_location: "No source location",
         copy: "Copy",
@@ -456,16 +433,7 @@ impl DevToolsStrings {
         stopped_at: "Stopped at",
         violations: "Violations",
         no_layout_violations: "No layout violations",
-        perf_summary: "Frame Performance Summary",
         perf_fps: "FPS",
-        perf_frame_time: "Frame Time",
-        perf_p95_max: "P95 / Max",
-        perf_layout_time: "Layout Time",
-        perf_render_time: "Render Time",
-        perf_nodes: "Nodes",
-        perf_primitives: "Primitives",
-        perf_hit_regions: "Hit Regions",
-        perf_glyphs: "Glyphs",
         perf_frame_chart: "Frame Time History (120f)",
         rendering_overlays: "Rendering Overlays",
         overlay_layout_bounds: "Layout Bounds",
@@ -518,7 +486,6 @@ impl DevToolsStrings {
         tooltip_console_wrap: "Toggle line wrapping",
         tooltip_console_timestamps: "Show/hide timestamps",
         tooltip_console_copy_all: "Copy all filtered logs",
-        open_performance_panel: "Open Performance Panel ->",
         perf_subview_timeline: "Timeline",
         perf_subview_memory_vram: "Memory & VRAM",
         perf_subview_frame_capture: "Frame Capture",
@@ -594,7 +561,6 @@ impl DevToolsStrings {
         tab_styles: "样式",
         tab_a11y: "无障碍",
         tab_events: "事件",
-        tab_perf: "性能",
         select_node_hint: "请选择要检查的节点",
         no_source_location: "无源码位置",
         copy: "复制",
@@ -635,16 +601,7 @@ impl DevToolsStrings {
         stopped_at: "拦截于",
         violations: "布局违规",
         no_layout_violations: "无布局违规",
-        perf_summary: "帧性能摘要",
         perf_fps: "帧率",
-        perf_frame_time: "帧耗时",
-        perf_p95_max: "P95 / 峰值",
-        perf_layout_time: "布局耗时",
-        perf_render_time: "渲染耗时",
-        perf_nodes: "节点数",
-        perf_primitives: "图元数",
-        perf_hit_regions: "热区数",
-        perf_glyphs: "字形数",
         perf_frame_chart: "实时帧耗时历史 (120帧)",
         rendering_overlays: "渲染诊断叠层",
         overlay_layout_bounds: "布局边界线框",

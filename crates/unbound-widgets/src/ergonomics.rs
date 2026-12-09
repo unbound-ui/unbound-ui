@@ -2428,7 +2428,26 @@ impl UiWidget for CodeEditorDesc {
         if self.line_height.is_finite() && self.line_height > 0.0 {
             state.line_height = self.line_height;
         }
-        if state.source.is_empty() && !self.lines.is_empty() {
+        if self.read_only && !self.lines.is_empty() {
+            let unchanged = state
+                .source
+                .split('\n')
+                .eq(self.lines.iter().map(String::as_str));
+            if !unchanged {
+                state.source = self.lines.join("\n");
+                state.cursor_line = 0;
+                state.cursor_col = 0;
+                state.selection = None;
+                state.scroll_x = 0.0;
+                state.scroll_y = 0.0;
+                state.drag_selecting = false;
+                state.drag_anchor = None;
+                state.ime_preedit = None;
+                state.ime_cursor = None;
+                state.search_matches.clear();
+                state.active_match = None;
+            }
+        } else if state.source.is_empty() && !self.lines.is_empty() {
             state.source = self.lines.join("\n");
         }
     }
@@ -2640,13 +2659,11 @@ impl UiWidget for CodeEditorDesc {
                         false
                     }
                 }
-                KeyName::Char('y' | 'Y') if chord.ctrl && !chord.alt && !chord.meta => {
-                    if !read_only && state.redo() {
-                        state.ensure_cursor_visible(rect);
-                        true
-                    } else {
-                        false
-                    }
+                KeyName::Char('y' | 'Y')
+                    if !read_only && chord.ctrl && !chord.alt && !chord.meta && state.redo() =>
+                {
+                    state.ensure_cursor_visible(rect);
+                    true
                 }
                 _ => false,
             },
@@ -6970,6 +6987,206 @@ fn shape_rich_cached(
         });
     });
     shaped
+}
+
+impl UiWidget for crate::copy_button::ReadOnlyInputDesc {
+    type State = crate::copy_button::ReadOnlyInputState;
+
+    fn initial_state(&self) -> Self::State {
+        crate::copy_button::ReadOnlyInputState::new(self.value.clone())
+    }
+
+    fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let font_size = crate::text_input::TEXT_INPUT_FONT_SIZE;
+        let width = if self.rect.width() > 0.0 {
+            self.rect.width()
+        } else {
+            let measured = text_ctx.measure_line(&self.value, font_size, 400);
+            let copy_pad = if self.show_copy_button { 44.0 } else { 20.0 };
+            (measured.x + copy_pad).max(180.0)
+        };
+        Vec2::new(
+            width,
+            self.rect
+                .height()
+                .max(unbound_theme::typography::geometry::INPUT_HEIGHT),
+        )
+    }
+
+    fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        state.sync_external_value(&self.value);
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let font_size = crate::text_input::TEXT_INPUT_FONT_SIZE;
+        let byte_index_at = |x: f32, text: &str| -> usize {
+            let text_start_x = desc.text_rect().origin.x;
+            let approx_char_w = (font_size * 0.56).max(6.0);
+            let rel_x = (x - text_start_x).max(0.0);
+            let target_chars = (rel_x / approx_char_w).round() as usize;
+            text.char_indices()
+                .nth(target_chars)
+                .map_or(text.len(), |(idx, _)| idx)
+        };
+        match event {
+            WidgetInputEvent::PointerDown {
+                pos,
+                click_count,
+                shift,
+            } => {
+                if desc.show_copy_button && desc.copy_button_rect().contains_point(*pos) {
+                    let _ = state.queue_copy_selection_or_all();
+                    state.set_dragging(false);
+                    return true;
+                }
+                if !rect.contains_point(*pos) {
+                    return false;
+                }
+                if *click_count >= 2 {
+                    state.select_all();
+                    state.set_dragging(false);
+                } else {
+                    let idx = byte_index_at(pos.x, state.value());
+                    state.edit_mut().set_cursor(idx, *shift);
+                    state.set_dragging(true);
+                }
+                true
+            }
+            WidgetInputEvent::PointerDrag { pos } => {
+                if !state.is_dragging() {
+                    return false;
+                }
+                let idx = byte_index_at(pos.x, state.value());
+                state.edit_mut().set_cursor(idx, true);
+                true
+            }
+            WidgetInputEvent::PointerUp { .. } => {
+                if state.is_dragging() {
+                    state.set_dragging(false);
+                    return true;
+                }
+                false
+            }
+            WidgetInputEvent::KeyDown(chord) => match chord.key {
+                KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt => {
+                    state.select_all();
+                    true
+                }
+                KeyName::Char('c' | 'C') if chord.ctrl && !chord.alt => {
+                    let _ = state.queue_copy_selection_or_all();
+                    true
+                }
+                KeyName::Named("ArrowLeft") => {
+                    let ev = if chord.ctrl {
+                        TextInputEvent::MoveWordLeft {
+                            extend: chord.shift,
+                        }
+                    } else {
+                        TextInputEvent::MoveLeft {
+                            extend: chord.shift,
+                        }
+                    };
+                    let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
+                    let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                    true
+                }
+                KeyName::Named("ArrowRight") => {
+                    let ev = if chord.ctrl {
+                        TextInputEvent::MoveWordRight {
+                            extend: chord.shift,
+                        }
+                    } else {
+                        TextInputEvent::MoveRight {
+                            extend: chord.shift,
+                        }
+                    };
+                    let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
+                    let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                    true
+                }
+                KeyName::Named("Home") => {
+                    let ev = TextInputEvent::Home {
+                        extend: chord.shift,
+                    };
+                    let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
+                    let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                    true
+                }
+                KeyName::Named("End") => {
+                    let ev = TextInputEvent::End {
+                        extend: chord.shift,
+                    };
+                    let ti_desc = crate::text_input::TextInputDesc::new(rect).read_only(true);
+                    let _ = crate::text_input::reduce_text_input(&ti_desc, state.edit_mut(), &ev);
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn emit_laid_out(
+        &self,
+        node: u64,
+        rect: Rect,
+        control: ControlState,
+        state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        desc.copied = self.copied || state.copy_button().is_copied();
+        let font_size = crate::text_input::TEXT_INPUT_FONT_SIZE;
+        let resolved = desc.resolved_display_text(|s| text_ctx.measure_line(s, font_size, 400).x);
+        let text_r = desc.text_rect();
+        let glyphs = text_ctx.shape_line(
+            &resolved.display,
+            text_r,
+            font_size,
+            400,
+            AlignX::Left,
+            AlignY::Middle,
+        );
+        let mut out = crate::copy_button::emit_read_only_input(node, &desc, control, &glyphs);
+        if !control.disabled
+            && let Some((sel_start, sel_end)) = state.edit().selection()
+        {
+            let full_len = state.value().len().max(1);
+            let display_text = &resolved.display;
+            let (sel_x0, sel_x1) = if sel_start == 0 && sel_end >= state.value().len() {
+                let w = text_ctx
+                    .measure_line(display_text, font_size, 400)
+                    .x
+                    .min(text_r.width());
+                (text_r.origin.x, text_r.origin.x + w)
+            } else {
+                let start_ratio = (sel_start as f32) / (full_len as f32);
+                let end_ratio = (sel_end as f32) / (full_len as f32);
+                let total_w = text_ctx
+                    .measure_line(display_text, font_size, 400)
+                    .x
+                    .min(text_r.width());
+                (
+                    text_r.origin.x + total_w * start_ratio,
+                    text_r.origin.x + total_w * end_ratio,
+                )
+            };
+            let sel_w = (sel_x1 - sel_x0).max(2.0).min(text_r.width());
+            let sel_rect = Rect::new(
+                sel_x0,
+                text_r.origin.y + 4.0,
+                sel_w,
+                (text_r.height() - 8.0).max(8.0),
+            );
+            out.primitives.push(crate::primitive::surface(
+                sel_rect,
+                2.0,
+                unbound_theme::Token::PRIMARY_SOFT,
+                desc.z + 2,
+            ));
+        }
+        out
+    }
 }
 
 #[cfg(test)]

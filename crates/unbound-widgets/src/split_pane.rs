@@ -876,6 +876,8 @@ pub struct SplitPane {
     pub pane_border: Token,
     /// 可选的外部布局分隔条矩形（缺省时由 `desc.rect` 与当前比例推算）。
     pub gutter_rect: Option<Rect>,
+    /// 是否允许聚焦后通过方向键微调分隔条比例（默认 `true`）。
+    pub keyboard_resize: bool,
     /// 实时预览比例变更回调（拖拽预览、双击复位与键盘微调时调用）。
     on_ratio_change: Option<Arc<dyn Fn(f32) + Send + Sync>>,
     /// 单次提交回调（拖拽松手、双击复位与键盘微调时触发）。
@@ -889,6 +891,7 @@ impl fmt::Debug for SplitPane {
             .field("initial_ratio", &self.initial_ratio)
             .field("tokens", &self.tokens)
             .field("paint_panes", &self.paint_panes)
+            .field("keyboard_resize", &self.keyboard_resize)
             .field("has_on_ratio_change", &self.on_ratio_change.is_some())
             .field("has_on_ratio_commit", &self.on_ratio_commit.is_some())
             .finish()
@@ -913,6 +916,7 @@ impl SplitPane {
             pane_fill: Token::SURFACE_RAISED,
             pane_border: Token::DIVIDER,
             gutter_rect: None,
+            keyboard_resize: true,
             on_ratio_change: None,
             on_ratio_commit: None,
         }
@@ -1031,6 +1035,13 @@ impl SplitPane {
         self
     }
 
+    /// 开启或关闭键盘方向键调宽（默认 `true`；关闭后方向键不会被分隔条消费）。
+    #[must_use]
+    pub fn with_keyboard_resize(mut self, enabled: bool) -> Self {
+        self.keyboard_resize = enabled;
+        self
+    }
+
     /// 注册比例预览/变更回调（在拖拽预览、双击复位或键盘微调导致有效比例变更时调用）。
     #[must_use]
     pub fn on_ratio_change(mut self, cb: impl Fn(f32) + Send + Sync + 'static) -> Self {
@@ -1122,7 +1133,9 @@ impl UiWidget for SplitPane {
                     committed = state.commit_drag(&desc);
                 }
             }
-            WidgetInputEvent::KeyDown(chord) if !chord.ctrl && !chord.alt && !chord.meta => {
+            WidgetInputEvent::KeyDown(chord)
+                if self.keyboard_resize && !chord.ctrl && !chord.alt && !chord.meta =>
+            {
                 let split_key = match (desc.is_horizontal(), chord.key) {
                     (true, KeyName::Named("ArrowLeft")) => Some(SplitKey::Back),
                     (true, KeyName::Named("ArrowRight")) => Some(SplitKey::Forward),
@@ -1582,5 +1595,25 @@ mod tests {
         let overridden_center_x = overridden_div.local_pos[0] + overridden_div.size[0] * 0.5;
         assert!((overridden_center_x - 354.0).abs() < 1e-3);
         assert!((overridden.hit.expect("hit").bounds.center().x - 354.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn keyboard_resize_guard_blocks_arrow_keys_when_disabled() {
+        let rect = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let chord = unbound_input::KeyChord::named("ArrowRight");
+
+        let enabled = SplitPane::horizontal().with_ratio(0.5);
+        assert!(enabled.keyboard_resize);
+        let mut enabled_state = enabled.initial_state();
+        assert!(enabled.reduce(&mut enabled_state, rect, &WidgetInputEvent::KeyDown(chord),));
+        assert!(enabled_state.ratio > 0.5);
+
+        let disabled = SplitPane::horizontal()
+            .with_ratio(0.5)
+            .with_keyboard_resize(false);
+        assert!(!disabled.keyboard_resize);
+        let mut disabled_state = disabled.initial_state();
+        assert!(!disabled.reduce(&mut disabled_state, rect, &WidgetInputEvent::KeyDown(chord),));
+        assert!((disabled_state.ratio - 0.5).abs() < 1e-6);
     }
 }

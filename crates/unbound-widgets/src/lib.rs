@@ -339,6 +339,7 @@ define_widget_catalog! {
         form,
         generic_data_table,
         gizmo,
+        hex_view,
         hotkey_input,
         hover_card,
         hyperlink_button,
@@ -359,6 +360,7 @@ define_widget_catalog! {
         password_box,
         pin_input,
         pipeline_view,
+        pixel_inspector,
         pivot,
         popconfirm,
         popover,
@@ -431,6 +433,8 @@ define_widget_catalog! {
         preset_number_input,
         kbd,
         virtual_grid,
+        orientation_gizmo_3d,
+        viewport_2d,
         viewport_3d,
         settings_card,
         settings_expander,
@@ -663,6 +667,10 @@ define_widget_catalog! {
         RichEditBox => rich_edit_box,
         SwipeControl => swipe_control,
         TeachingTip => teaching_tip,
+        HexView => hex_view,
+        OrientationGizmo3D => orientation_gizmo_3d,
+        PixelInspector => pixel_inspector,
+        Viewport2D => viewport_2d,
         Viewport3D => viewport_3d,
         SettingsCard => settings_card,
         SettingsExpander => settings_expander,
@@ -1091,13 +1099,15 @@ pub use chart::{
 pub use checkbox::{CheckState, CheckboxDesc, CheckboxTokens};
 pub use code_block::{
     CODE_GUTTER, CODE_LINE_HEIGHT, COPY_CONFIRM_SECONDS, CodeBlockDesc, CodeBlockState,
-    CodeLanguage, CodeSpan, SyntaxToken, emit_code_block, emit_code_block_colored, highlight_line,
-    highlight_line_for_language, highlight_line_to_text_spans,
+    CodeLanguage, CodeSpan, SyntaxToken, advance_block_comment_state, emit_code_block,
+    emit_code_block_colored, highlight_line, highlight_line_for_language,
+    highlight_line_to_text_spans, highlight_line_with_language, highlight_line_with_state,
+    prescan_block_comments,
 };
 pub use code_editor::{
     CODE_EDITOR_DEFAULT_FONT_SIZE, CODE_EDITOR_MAX_UNDO_SNAPSHOTS,
     CODE_EDITOR_MAX_UNDO_TOTAL_BYTES, CodeEditorDesc, CodeEditorState, CodeHighlightProvider,
-    CodeHighlightSpan, CodeHighlighter, char_display_cols, emit_code_editor,
+    CodeHighlightSpan, CodeHighlighter, LanguageHighlighter, char_display_cols, emit_code_editor,
     emit_code_editor_colored, gutter_width_for_lines, line_visual_cols_up_to,
     monospace_col_advance, render_code_editor_with_blink, render_code_editor_with_colored_glyphs,
 };
@@ -1173,6 +1183,12 @@ pub use gizmo::{
     GRIP_SIZE, GizmoDesc, GizmoOutput, ROTATE_GRIP, ROTATE_OFFSET, SIZE_BUBBLE, emit_gizmo,
     grip_rect_for, grip_rect_rotated,
 };
+pub use hex_view::{
+    HEX_VIEW_BYTES_PER_ROW, HEX_VIEW_DEFAULT_FONT_SIZE, HEX_VIEW_DEFAULT_LINE_HEIGHT,
+    HEX_VIEW_PADDING_X, HEX_VIEW_PADDING_Y, HexDataSource, HexFieldSpan, HexPageReader,
+    HexViewDesc, HexViewLayout, HexViewState, emit_hex_view, format_ascii_row, format_hex_offset,
+    format_hex_row_bytes, visible_hex_row_range,
+};
 pub use hotkey_input::{HotkeyInputDesc, HotkeyInputState, emit_hotkey_input};
 pub use hover_card::{
     EMPTY_ACTION_SIZE, EMPTY_ICON, EmptyStateDesc, EmptyStateOutput, HOVER_CARD_DELAY_MS,
@@ -1220,7 +1236,12 @@ pub use menubar::{
     MenuBarDesc, MenuBarItem, MenuBarKey, MenuBarState, MenuBarTokens, emit_menubar,
     emit_menubar_item, reduce_menubar_key,
 };
-pub use minimap::{MINIMAP_INSET, MinimapDesc, MinimapItem, MinimapState, emit_minimap};
+pub use minimap::{
+    MINIMAP_INSET, MinimapDesc, MinimapDisplayMode, MinimapItem, MinimapScrubMode, MinimapState,
+    clip_polygon_rect, clip_polygon_unit_square, compute_inside_relative_pan_delta,
+    compute_minimap_aspect_rect, compute_norm_scrub_pan, compute_rotated_viewport_polygon,
+    emit_minimap, point_in_convex_quad,
+};
 pub use modal::{
     DraggableModalState, ModalDesc, ModalFocus, ModalOutput, ModalSizePreset, ModalWidget,
     emit_modal,
@@ -1563,6 +1584,14 @@ pub use image_cropper::{ImageCropperDesc, emit_image_cropper};
 pub use items_view::{ItemsLayout, ItemsViewDesc, emit_items_view};
 pub use list_box::{ListBoxDesc, emit_list_box};
 pub use orbit_view::{OrbitViewDesc, emit_orbit_view};
+pub use orientation_gizmo_3d::{
+    GizmoAxis, GizmoCorner, ORIENTATION_GIZMO_DEFAULT_MARGIN, ORIENTATION_GIZMO_DEFAULT_SIZE,
+    ORIENTATION_GIZMO_DEFAULT_Z, OrientationGizmo3DDesc, ProjectedGizmoAxis,
+    emit_orientation_gizmo_3d, hit_test_gizmo_axis, project_gizmo_axes,
+};
+pub use pixel_inspector::{
+    PixelInspectorDesc, PixelSample, emit_pixel_inspector, emit_pixel_inspector_with_shaper,
+};
 pub use radial_gauge::{RadialGaugeDesc, emit_radial_gauge};
 pub use range_selector::{RangeSelectorDesc, emit_range_selector};
 pub use refresh_container::{RefreshContainerDesc, emit_refresh_container};
@@ -1571,11 +1600,17 @@ pub use rich_edit_box::{
 };
 pub use swipe_control::{SwipeControlDesc, SwipeSide, emit_swipe_control};
 pub use teaching_tip::{TeachingTipDesc, TeachingTipTail, emit_teaching_tip};
+pub use viewport_2d::{
+    VIEWPORT_2D_ABSOLUTE_MIN_ZOOM, VIEWPORT_2D_DEFAULT_MAX_ZOOM, VIEWPORT_2D_DEFAULT_MIN_ZOOM,
+    VIEWPORT_2D_DEFAULT_Z, VIEWPORT_2D_PIXEL_GRID_MIN_ZOOM, VIEWPORT_2D_TRANSITION_SECS,
+    Viewport2DController, Viewport2DDesc, Viewport2DSnapshot, compute_viewport_2d_min_zoom,
+    emit_viewport_2d, emit_viewport_2d_with_shaper,
+};
 pub use viewport_3d::{
-    VIEWPORT_3D_DEFAULT_Z, VIEWPORT_3D_RADIUS, Viewport3DDesc, Viewport3DDragMode,
-    Viewport3DGesture, Viewport3DGestureEvent, Viewport3DPointerTracker, ViewportCamera3D,
-    ViewportCameraConstraints, ViewportId, clamp_render_scale, compute_viewport_physical_extent,
-    emit_viewport_3d,
+    CameraPresetTransition, ProjectionMode, VIEWPORT_3D_DEFAULT_Z, VIEWPORT_3D_RADIUS, ViewPreset,
+    Viewport3DDesc, Viewport3DDragMode, Viewport3DGesture, Viewport3DGestureEvent,
+    Viewport3DPointerTracker, ViewportCamera3D, ViewportCameraConstraints, ViewportId,
+    clamp_render_scale, compute_viewport_physical_extent, emit_viewport_3d,
 };
 
 // ---------------------------------------------------------------------------

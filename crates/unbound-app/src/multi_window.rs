@@ -38,7 +38,8 @@ use unbound_widgets::context_menu::ContextMenuState;
 use crate::appearance::WindowAppearance;
 #[cfg(feature = "control-plane")]
 use crate::control_plane::{
-    ControlBridgeHandle, ControlPlaneConfig, ControlPlaneGateway, ExtensionCallback, WindowSummary,
+    ControlBridgeHandle, ControlCommandSpec, ControlPlaneConfig, ControlPlaneGateway,
+    ExtensionCallback, GatewayExtensionCallback, WindowSummary,
 };
 use crate::floating_host::FloatingHost;
 use crate::theme_driver::{ThemeSnapshotKey, ThemeTransitionDriver, make_theme_snapshot_key};
@@ -790,6 +791,18 @@ pub struct MultiWindowConfig<A: Application> {
     pub splash: crate::splash::SplashConfig,
     /// 可选的外部启动就绪句柄（未提供时主窗首帧自动就绪并在最短防闪烁驻留后淡出）。
     pub startup_handle: Option<crate::splash::StartupHandle>,
+    /// 多窗口共享的控制面网关启动配置。
+    #[cfg(feature = "control-plane")]
+    pub control_plane_config: ControlPlaneConfig,
+    /// 多窗口共享的 UI 主线程 `app.*` 控制面扩展处理器。
+    #[cfg(feature = "control-plane")]
+    pub control_extension: Option<ExtensionCallback<A>>,
+    /// 应用级自定义控制面业务命令元信息列表（网关启动后自动注册）。
+    #[cfg(feature = "control-plane")]
+    pub custom_commands: Vec<ControlCommandSpec>,
+    /// 并发无锁的后台网关扩展处理器（网关启动后自动绑定，在连接工作线程直接执行）。
+    #[cfg(feature = "control-plane")]
+    pub gateway_extension: Option<GatewayExtensionCallback>,
 }
 
 impl<A: Application> Default for MultiWindowConfig<A> {
@@ -809,6 +822,14 @@ impl<A: Application> MultiWindowConfig<A> {
             app_icon: None,
             splash: crate::splash::SplashConfig::disabled(),
             startup_handle: None,
+            #[cfg(feature = "control-plane")]
+            control_plane_config: ControlPlaneConfig::default(),
+            #[cfg(feature = "control-plane")]
+            control_extension: None,
+            #[cfg(feature = "control-plane")]
+            custom_commands: Vec::new(),
+            #[cfg(feature = "control-plane")]
+            gateway_extension: None,
         }
     }
 
@@ -850,6 +871,38 @@ impl<A: Application> MultiWindowConfig<A> {
     #[must_use]
     pub fn with_startup_handle(mut self, handle: crate::splash::StartupHandle) -> Self {
         self.startup_handle = Some(handle);
+        self
+    }
+
+    /// 覆盖多窗口控制面网关启动配置。
+    #[cfg(feature = "control-plane")]
+    #[must_use]
+    pub fn with_control_plane_config(mut self, config: ControlPlaneConfig) -> Self {
+        self.control_plane_config = config;
+        self
+    }
+
+    /// 绑定多窗口共享的 UI 主线程 `app.*` 控制面扩展处理器。
+    #[cfg(feature = "control-plane")]
+    #[must_use]
+    pub fn with_control_extension(mut self, extension: ExtensionCallback<A>) -> Self {
+        self.control_extension = Some(extension);
+        self
+    }
+
+    /// 注册应用级自定义控制面业务命令元信息（供 `GET /commands` 与 `/mcp` 自省暴露）。
+    #[cfg(feature = "control-plane")]
+    #[must_use]
+    pub fn with_custom_commands(mut self, commands: Vec<ControlCommandSpec>) -> Self {
+        self.custom_commands = commands;
+        self
+    }
+
+    /// 绑定并发无锁的后台网关扩展处理器（在连接工作线程直接执行，返回 `None` 时回落至 `control_extension`）。
+    #[cfg(feature = "control-plane")]
+    #[must_use]
+    pub fn with_gateway_extension(mut self, extension: GatewayExtensionCallback) -> Self {
+        self.gateway_extension = Some(extension);
         self
     }
 }
@@ -1086,6 +1139,12 @@ pub struct MultiWindowCoordinator<A: Application> {
     /// 宿主自定义 `app.*` 扩展处理器。
     #[cfg(feature = "control-plane")]
     control_extension: Option<ExtensionCallback<A>>,
+    /// 宿主注册的自定义控制面业务命令元信息列表（网关启动后自动写入）。
+    #[cfg(feature = "control-plane")]
+    control_custom_commands: Vec<ControlCommandSpec>,
+    /// 宿主注册的并发无锁后台网关扩展处理器（网关启动后自动绑定）。
+    #[cfg(feature = "control-plane")]
+    control_gateway_extension: Option<GatewayExtensionCallback>,
     /// 自绘 Fluent 托盘上下文菜单宿主状态机。
     tray_menu_host: TrayCustomMenuHost,
     /// 预热隐藏托盘菜单原生窗的独立 Vulkan 呈现态（共享 `shared_gpu`，隐藏态 0 FPS 绝不渲染）。
@@ -1202,6 +1261,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
             control_handles: FxHashMap::default(),
             #[cfg(feature = "control-plane")]
             control_extension: None,
+            #[cfg(feature = "control-plane")]
+            control_custom_commands: Vec::new(),
+            #[cfg(feature = "control-plane")]
+            control_gateway_extension: None,
             tray_menu_host: TrayCustomMenuHost::new(),
             tray_menu_surface: None,
             tray_menu_owner: None,
@@ -1271,6 +1334,22 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self
     }
 
+    /// 注册应用级自定义控制面业务命令元信息（网关启动后自动写入 `ControlPlaneGateway`）。
+    #[cfg(feature = "control-plane")]
+    #[must_use]
+    pub fn with_custom_commands(mut self, commands: Vec<ControlCommandSpec>) -> Self {
+        self.control_custom_commands = commands;
+        self
+    }
+
+    /// 绑定并发无锁的后台网关扩展处理器（网关启动后自动绑定到 `ControlPlaneGateway`）。
+    #[cfg(feature = "control-plane")]
+    #[must_use]
+    pub fn with_gateway_extension(mut self, extension: GatewayExtensionCallback) -> Self {
+        self.control_gateway_extension = Some(extension);
+        self
+    }
+
     /// 确保多窗口控制面网关按策略启动并注册指定窗口。
     #[cfg(feature = "control-plane")]
     pub fn register_control_window(
@@ -1287,6 +1366,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
             {
                 if let Some(ref waker) = self.waker {
                     gw.set_waker(Arc::clone(waker));
+                }
+                if !self.control_custom_commands.is_empty() {
+                    gw.register_custom_commands(self.control_custom_commands.clone());
+                }
+                if let Some(ref ext) = self.control_gateway_extension {
+                    gw.set_gateway_extension(Arc::clone(ext));
                 }
                 self.control_gateway = Some(gw);
             }
@@ -5506,12 +5591,18 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                         0
                     };
                     if step != 0 {
-                        let _ = ctx.runtime.context_mut().step_ui_scale(step);
+                        let prev_scale = ctx.runtime.context().ui_scale;
+                        let next_scale = ctx.runtime.context_mut().step_ui_scale(step);
                         let size = window.inner_size();
                         ctx.runtime.sync_physical_viewport(
                             Vec2::new(size.width.max(1) as f32, size.height.max(1) as f32),
                             os_scale,
                         );
+                        if (next_scale - prev_scale).abs() > f32::EPSILON {
+                            let _ = ctx
+                                .runtime
+                                .dispatch(crate::AppEvent::UiScaleChanged { scale: next_scale });
+                        }
                         window.request_redraw();
                     }
                 } else {
@@ -6615,6 +6706,13 @@ where
     coordinator.primary_splash = config.splash;
     coordinator.primary_startup_handle = config.startup_handle;
     coordinator.primary_deferred_show = deferred_show;
+    #[cfg(feature = "control-plane")]
+    {
+        coordinator.control_config = config.control_plane_config;
+        coordinator.control_extension = config.control_extension;
+        coordinator.control_custom_commands = config.custom_commands;
+        coordinator.control_gateway_extension = config.gateway_extension;
+    }
     PlatformWindow::new(&primary_config)?.run(coordinator)
 }
 
@@ -9744,5 +9842,78 @@ mod tests {
         let recovered = ctx.runtime.frame(0.0);
         assert!(!recovered.atlas_uploads.is_empty());
         assert!(recovered.external_texture_ops.is_empty());
+    }
+
+    #[cfg(feature = "control-plane")]
+    #[test]
+    fn multi_window_config_passes_through_control_plane_builders_and_registers_gateway() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "unbound-mw-ctl-unit-{}-{nanos}",
+            std::process::id()
+        ));
+        let primary_cfg = WindowConfig::default().with_title("Primary");
+        let ctl_cfg = ControlPlaneConfig::default()
+            .with_app_name("mw-ctl-unit")
+            .with_policy(crate::ControlPlanePolicy::Enabled)
+            .with_transport(crate::ControlPlaneTransport::LoopbackHttp)
+            .with_no_auth(true)
+            .with_runtime_dir(dir.clone());
+        let custom_cmd = ControlCommandSpec {
+            name: "app.ping_unit".to_owned(),
+            description: "Unit test custom command".to_owned(),
+            params_schema: serde_json::json!({ "type": "object" }),
+            risk: crate::CommandRisk::ReadOnly,
+        };
+        let gw_ext: GatewayExtensionCallback = Arc::new(|method, _params| {
+            if method == "app.ping_unit" {
+                Some(Ok(serde_json::json!({ "pong": true })))
+            } else {
+                None
+            }
+        });
+        let ui_ext: ExtensionCallback<TaggedApp> =
+            Box::new(|_rt, method, _params| Ok(serde_json::json!({ "ui": method })));
+
+        let config = MultiWindowConfig::<TaggedApp>::new(primary_cfg.clone())
+            .with_control_plane_config(ctl_cfg)
+            .with_control_extension(ui_ext)
+            .with_custom_commands(vec![custom_cmd.clone()])
+            .with_gateway_extension(gw_ext);
+
+        assert_eq!(config.control_plane_config.app_name, "mw-ctl-unit");
+        assert!(config.control_extension.is_some());
+        assert_eq!(config.custom_commands.len(), 1);
+        assert!(config.gateway_extension.is_some());
+
+        let mut coord =
+            MultiWindowCoordinator::new(primary_cfg.clone(), |id: WindowId, _: &WindowConfig| {
+                TaggedApp {
+                    window_id: id,
+                    events: Vec::new(),
+                }
+            })
+            .with_control_plane_config(config.control_plane_config)
+            .with_custom_commands(config.custom_commands);
+        coord.control_extension = config.control_extension;
+        if let Some(ext) = config.gateway_extension {
+            coord = coord.with_gateway_extension(ext);
+        }
+
+        coord.register_headless_window(WindowId(1), primary_cfg);
+        coord.register_control_window(WindowId(1), "Primary", true, true, 800, 600);
+
+        let gw = coord
+            .control_gateway()
+            .expect("control gateway must start after register_control_window");
+        let cmds = gw.custom_commands();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].name, custom_cmd.name);
+
+        drop(coord);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

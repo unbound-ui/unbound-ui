@@ -358,6 +358,10 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             | WidgetCatalogId::CodeBlock
             | WidgetCatalogId::CodeEditor
             | WidgetCatalogId::TerminalView
+            | WidgetCatalogId::HexView
+            | WidgetCatalogId::OrientationGizmo3D
+            | WidgetCatalogId::PixelInspector
+            | WidgetCatalogId::Viewport2D
             | WidgetCatalogId::Viewport3D
             | WidgetCatalogId::SwapChainPanel
             | WidgetCatalogId::InkCanvas
@@ -1308,6 +1312,52 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
                     Token::PRIMARY,
                     704,
                 ));
+            }
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::HexView => {
+            let state_c = ctx.canvas.control_state(node, false, selected);
+            let bytes = [
+                0x44u8, 0x58, 0x42, 0x43, 0x01, 0x02, 0x03, 0x04, 0x41, 0x42, 0x43, 0x44, 0x00,
+                0x10, 0x20, 0x30,
+            ];
+            let desc = unbound_widgets::hex_view::HexViewDesc::from_bytes(stage, &bytes[..])
+                .with_field_spans(vec![unbound_widgets::hex_view::HexFieldSpan::new(
+                    0,
+                    4,
+                    "Magic",
+                    Token::PRIMARY,
+                )]);
+            let out = unbound_widgets::hex_view::emit_hex_view(node, &desc, state_c, &[]);
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::OrientationGizmo3D => {
+            let state_c = ctx.canvas.control_state(node, false, selected);
+            let desc = unbound_widgets::orientation_gizmo_3d::OrientationGizmo3DDesc::new(
+                unbound_widgets::viewport_3d::ViewportCamera3D::default(),
+            );
+            let out = unbound_widgets::orientation_gizmo_3d::emit_orientation_gizmo_3d(
+                node, stage, &desc, state_c,
+            );
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::PixelInspector => {
+            let state_c = ctx.canvas.control_state(node, false, selected);
+            let desc = unbound_widgets::pixel_inspector::PixelInspectorDesc::new(stage);
+            let out = unbound_widgets::pixel_inspector::emit_pixel_inspector(node, &desc, state_c);
+            ctx.canvas.widget_output(id, node, &out);
+        }
+
+        WidgetCatalogId::Viewport2D => {
+            let state_c = ctx.canvas.control_state(node, false, selected);
+            let desc = unbound_widgets::viewport_2d::Viewport2DDesc::new(stage);
+            let (mut out, hit) =
+                unbound_widgets::viewport_2d::emit_viewport_2d(node, &desc, false, state_c);
+            if out.hit.is_none() {
+                out.hit = Some(hit);
             }
             ctx.canvas.widget_output(id, node, &out);
         }

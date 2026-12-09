@@ -34,6 +34,17 @@ use super::protocol::{
 pub type DesktopScreenshotCallback =
     Arc<dyn Fn() -> Result<(u32, u32, Vec<u8>, DesktopCompositeMetadata), String> + Send + Sync>;
 
+/// 并发无锁的网关后台扩展回调（在连接工作线程直接执行，不阻塞 UI 主线程）。
+///
+/// 返回 `Some(Ok(value))` 或 `Some(Err(err))` 时直接响应客户端；返回 `None` 时
+/// 无缝回落至 UI 主线程的 `BridgeCommand::CallExtension`（`control_extension`）。
+pub type GatewayExtensionCallback = Arc<
+    dyn Fn(&str, serde_json::Value) -> Option<Result<serde_json::Value, String>>
+        + Send
+        + Sync
+        + 'static,
+>;
+
 /// 注册在网关内的单窗口端点。
 #[derive(Clone)]
 pub(crate) struct GatewayWindowEntry {
@@ -63,6 +74,7 @@ pub(crate) struct GatewayState {
     pub(crate) windows: Mutex<HashMap<u64, GatewayWindowEntry>>,
     pub(crate) waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     pub(crate) desktop_screenshot: Mutex<Option<DesktopScreenshotCallback>>,
+    pub(crate) gateway_extension: RwLock<Option<GatewayExtensionCallback>>,
     pub(crate) custom_commands: Arc<RwLock<Vec<ControlCommandSpec>>>,
     pub(crate) repro_steps: Mutex<Vec<ReproStep>>,
     pub(crate) shutdown: AtomicBool,
@@ -78,6 +90,13 @@ impl GatewayState {
         if let Some(cb) = self.waker.lock().ok().and_then(|g| g.clone()) {
             cb();
         }
+    }
+
+    pub(crate) fn gateway_extension(&self) -> Option<GatewayExtensionCallback> {
+        self.gateway_extension
+            .read()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     pub(crate) fn custom_commands_snapshot(&self) -> Vec<ControlCommandSpec> {
@@ -678,6 +697,15 @@ fn handle_connection<S: Read + Write>(
             };
             let params = body.get("params").cloned().unwrap_or(Value::Null);
             let settle = body.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            if let Some(outcome) = try_call_gateway_extension(state, &method, &params) {
+                match outcome {
+                    Ok(val) => write_json(&mut stream, 200, "OK", &val),
+                    Err(err) => {
+                        write_json(&mut stream, 400, "Bad Request", &json!({ "error": err }));
+                    }
+                }
+                return Ok(());
+            }
             dispatch_window_json(
                 &mut stream,
                 state,
@@ -1293,6 +1321,33 @@ fn list_commands_with_custom(state: &GatewayState, target: &WindowTarget) -> Res
     Ok(val)
 }
 
+/// 尝试在当前连接工作线程直接执行后台网关扩展处理器。
+///
+/// - 非 `app.` 前缀直接返回 `Some(Err(...))`，与既有 UI Bridge 校验保持一致；
+/// - 已注册 `gateway_extension` 且返回 `Some(...)` 时直接产出 JSON 响应（`settledFrames: 0`）；
+/// - 返回 `None` 时由调用方回落至 UI 主线程的 `BridgeCommand::CallExtension`。
+fn try_call_gateway_extension(
+    state: &GatewayState,
+    method: &str,
+    params: &Value,
+) -> Option<Result<Value, String>> {
+    if !method.starts_with("app.") {
+        return Some(Err(format!(
+            "extension method `{method}` must start with `app.`"
+        )));
+    }
+    let cb = state.gateway_extension()?;
+    match cb(method, params.clone()) {
+        Some(Ok(result)) => Some(Ok(json!({
+            "ok": true,
+            "result": result,
+            "settledFrames": 0
+        }))),
+        Some(Err(err)) => Some(Err(err)),
+        None => None,
+    }
+}
+
 fn dispatch_window_json<W: Write>(
     stream: &mut W,
     state: &GatewayState,
@@ -1898,6 +1953,9 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
                 .ok_or_else(|| (-32602, "missing `method`".to_owned()))?;
             let params = args.get("params").cloned().unwrap_or(Value::Null);
             let settle = args.get("settle").and_then(Value::as_bool).unwrap_or(true);
+            if let Some(outcome) = try_call_gateway_extension(state, &method, &params) {
+                return Ok(mcp_json_outcome(outcome));
+            }
             mcp_window_call(
                 state,
                 &target,
@@ -2135,6 +2193,9 @@ fn call_mcp_tool(name: &str, args: Value, state: &GatewayState) -> Result<Value,
                     }
                     obj
                 };
+                if let Some(outcome) = try_call_gateway_extension(state, other, &params) {
+                    return Ok(mcp_json_outcome(outcome));
+                }
                 mcp_window_call(
                     state,
                     &target,
@@ -2158,21 +2219,25 @@ fn schema_declares_property(schema: &Value, key: &str) -> bool {
         .is_some_and(|props| props.contains_key(key))
 }
 
+fn mcp_json_outcome(outcome: Result<Value, String>) -> Value {
+    match outcome {
+        Ok(val) => {
+            let text = serde_json::to_string_pretty(&val).unwrap_or_default();
+            json!({ "content": [{ "type": "text", "text": text }] })
+        }
+        Err(err) => json!({
+            "isError": true,
+            "content": [{ "type": "text", "text": err }]
+        }),
+    }
+}
+
 fn mcp_window_call(
     state: &GatewayState,
     target: &WindowTarget,
     command: BridgeCommand,
 ) -> Result<Value, (i32, String)> {
-    match execute_on_window(state, target, command) {
-        Ok(val) => {
-            let text = serde_json::to_string_pretty(&val).unwrap_or_default();
-            Ok(json!({ "content": [{ "type": "text", "text": text }] }))
-        }
-        Err(err) => Ok(json!({
-            "isError": true,
-            "content": [{ "type": "text", "text": err }]
-        })),
-    }
+    Ok(mcp_json_outcome(execute_on_window(state, target, command)))
 }
 
 fn parse_clipboard_request(body: Value) -> Result<ClipboardRequest, String> {
@@ -2375,6 +2440,7 @@ mod tests {
             windows: Mutex::new(HashMap::new()),
             waker: Mutex::new(None),
             desktop_screenshot: Mutex::new(None),
+            gateway_extension: RwLock::new(None),
             custom_commands: Arc::new(RwLock::new(Vec::new())),
             repro_steps: Mutex::new(Vec::new()),
             shutdown: AtomicBool::new(false),

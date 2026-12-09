@@ -25,9 +25,10 @@ use unbound_theme::{
 };
 use unbound_widgets::primitive::{focus_ring, instance, outlined};
 use unbound_widgets::{
-    BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, ControlState, PointerPhase,
-    ProgressDesc, SelectDesc, SettingsPreviewCardDesc, ShellIconDesc, SwitchDesc, TextCtx,
-    TextInputDesc, ThemeModeToggleDesc, UiWidget, WidgetOutput,
+    BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, ColorFormat, ColorPickerDesc,
+    ColorPickerState, ControlState, PointerPhase, ProgressDesc, SelectDesc,
+    SettingsPreviewCardDesc, ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc,
+    ThemeModeToggleDesc, UiWidget, WidgetOutput,
 };
 
 use crate::i18n::Locale;
@@ -123,6 +124,8 @@ pub const SETTINGS_PROXY_HOST_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIEL
 pub const SETTINGS_PROXY_PORT_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 5);
 /// 代理绕过列表输入框确定性节点键。
 pub const SETTINGS_PROXY_BYPASS_INPUT_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 6);
+/// 自定义强调色拾色器（2D 色盘 + 色相滑块）确定性节点键。
+pub const SETTINGS_ACCENT_COLOR_PICKER_KEY: u64 = encode_action_key(KIND_INPUT_FIELD, 7);
 
 /// 折叠卡片与 Win11 下拉选择框确定性节点键。
 const KIND_SELECT_DROPDOWN: u16 = 0x0071;
@@ -269,6 +272,16 @@ pub fn parse_hex_rgb(raw: &str) -> Option<u32> {
 
 /// 将 24 位 RGB 格式化为标准大写 `#RRGGBB` 字符串。
 #[must_use]
+/// 将线性 RGBA 颜色转换为 `0xRRGGBB` 24 位 sRGB 十六进制整数。
+fn color_to_hex_rgb(color: Color) -> u32 {
+    let to_u8 = |v: f32| -> u32 {
+        (unbound_math::color::linear_to_srgb(v.clamp(0.0, 1.0)) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u32
+    };
+    (to_u8(color.r) << 16) | (to_u8(color.g) << 8) | to_u8(color.b)
+}
+
 pub fn format_hex_rgb(rgb: u32) -> String {
     format!("#{:06X}", rgb & 0x00FF_FFFF)
 }
@@ -449,9 +462,37 @@ impl SettingsActionDecoder {
             _ => None,
         };
         if let Some(hex_key) = active_hex_key {
+            let mut text_changed = false;
             if let Some(hex) = ctx.text_input_value(hex_key) {
                 if view_state.hex_input != hex {
                     view_state.hex_input = hex;
+                    text_changed = true;
+                }
+            }
+            if view_state.active_module
+                == SettingsModuleId::Builtin(BuiltinSettingsModule::Appearance)
+            {
+                if text_changed {
+                    if let Some(rgb) = parse_hex_rgb(&view_state.hex_input) {
+                        let mut store = ctx.state_store_mut();
+                        let picker =
+                            store.entry::<ColorPickerState>(SETTINGS_ACCENT_COLOR_PICKER_KEY);
+                        if picker.active().is_none() {
+                            picker.set_color(Color::from_hex(rgb));
+                        }
+                    }
+                } else {
+                    let picker_rgb = ctx
+                        .state_store()
+                        .get::<ColorPickerState>(SETTINGS_ACCENT_COLOR_PICKER_KEY)
+                        .map(|picker| color_to_hex_rgb(picker.color()));
+                    if let Some(rgb) = picker_rgb {
+                        let formatted = format_hex_rgb(rgb);
+                        if view_state.hex_input != formatted {
+                            view_state.hex_input = formatted.clone();
+                            ctx.set_text_input_value(SETTINGS_ACCENT_HEX_INPUT_KEY, formatted);
+                        }
+                    }
                 }
             }
         }
@@ -695,6 +736,11 @@ impl SettingsActionDecoder {
         if action_key == SETTINGS_EXPANDER_ACCENT_KEY {
             view_state.toggle_section("appearance.accent");
             return None;
+        }
+        if action_key == SETTINGS_ACCENT_COLOR_PICKER_KEY {
+            let rgb = parse_hex_rgb(&view_state.hex_input)?;
+            view_state.hex_input = format_hex_rgb(rgb);
+            return Some(SettingsEvent::AccentModeChanged(AccentMode::Custom(rgb)));
         }
         if action_key == SETTINGS_NAV_DRAWER_TOGGLE_KEY {
             view_state.nav_drawer_open = !view_state.nav_drawer_open;
@@ -1957,11 +2003,42 @@ fn render_appearance_module(
                     });
                 });
 
-                // 自定义 #RRGGBB Hex 输入与应用按钮。
+                // 自定义颜色区域：Win11 风格 ColorPicker（二维色盘 + 色相滑块）与 #RRGGBB 输入框联动。
+                let mut picker_rgb =
+                    parse_hex_rgb(&view_state.hex_input).unwrap_or(fallback_manual_rgb);
+                card.custom_row(mix_key(mod_key, 0x260), |row| {
+                    row.col_stretch(mix_key(mod_key, 0x261), 8.0, |inner| {
+                        inner.text_muted(
+                            mix_key(mod_key, 0x262),
+                            strings.accent_custom,
+                            typography::font_size::CAPTION,
+                        );
+                        inner.unscoped(|ui| {
+                            let current_rgb = {
+                                let st = ui.use_state::<ColorPickerState>(
+                                    SETTINGS_ACCENT_COLOR_PICKER_KEY,
+                                );
+                                color_to_hex_rgb(st.color())
+                            };
+                            picker_rgb = current_rgb;
+                            let mut desc = ColorPickerDesc::picker().with_format(ColorFormat::Hex);
+                            desc.rect = Rect::new(0.0, 0.0, 280.0, 200.0);
+                            desc.swatches.clear();
+                            desc.label = strings.accent_custom.to_owned();
+                            ui.bind_action(
+                                SETTINGS_ACCENT_COLOR_PICKER_KEY,
+                                SettingsEvent::AccentModeChanged(AccentMode::Custom(current_rgb)),
+                            );
+                            ui.color_picker(SETTINGS_ACCENT_COLOR_PICKER_KEY, desc);
+                        });
+                    });
+                });
+
+                // 自定义 #RRGGBB Hex 输入与应用按钮（按钮文案随语言本地化）。
                 card.row(
                     mix_key(mod_key, 0x26),
                     strings.accent_custom,
-                    "#RRGGBB",
+                    format_hex_rgb(parse_hex_rgb(&view_state.hex_input).unwrap_or(picker_rgb)),
                     |right, _| {
                         right.unscoped(|ui| {
                             ui.text_input(
@@ -1972,15 +2049,13 @@ fn render_appearance_module(
                             let apply_btn = ButtonDesc::label(strings.action_apply)
                                 .variant(ButtonVariant::Primary)
                                 .size(ButtonSize::Sm);
-                            if let Some(rgb) = parse_hex_rgb(&view_state.hex_input) {
-                                ui.button_action(
-                                    apply_key,
-                                    apply_btn,
-                                    SettingsEvent::AccentModeChanged(AccentMode::Custom(rgb)),
-                                );
-                            } else {
-                                ui.button(apply_key, apply_btn);
-                            }
+                            let target_rgb =
+                                parse_hex_rgb(&view_state.hex_input).unwrap_or(picker_rgb);
+                            ui.button_action(
+                                apply_key,
+                                apply_btn,
+                                SettingsEvent::AccentModeChanged(AccentMode::Custom(target_rgb)),
+                            );
                         });
                     },
                 );
@@ -3804,12 +3879,13 @@ mod tests {
         KIND_ACCENT_BRAND, KIND_ACCENT_HEX_APPLY, KIND_ACCENT_PALETTE, KIND_ANIM_SPEED_PRESET,
         KIND_BACKDROP, KIND_BG_FIT, KIND_BG_MODE, KIND_BG_SOLID_PALETTE, KIND_LOCALE_SELECT,
         KIND_NAV_MODULE, KIND_REDUCED_MOTION, KIND_RESET_MODULE, KIND_SEARCH_HIT, KIND_THEME_PREF,
-        KIND_TRANSPARENCY, KIND_UI_SCALE_PRESET, SettingsActionDecoder, decode_action_key,
-        encode_action_key, format_hex_rgb, parse_hex_rgb,
+        KIND_TRANSPARENCY, KIND_UI_SCALE_PRESET, SETTINGS_ACCENT_COLOR_PICKER_KEY,
+        SettingsActionDecoder, decode_action_key, encode_action_key, format_hex_rgb, parse_hex_rgb,
     };
+    use crate::i18n::Locale;
     use crate::settings_system::{
         AccentMode, BackdropPreferenceKind, BuiltinSettingsModule, SettingsEvent, SettingsModuleId,
-        SettingsRegistry, SettingsState, SettingsViewState, apply_event,
+        SettingsRegistry, SettingsState, SettingsStrings, SettingsViewState, apply_event,
     };
 
     #[test]
@@ -3905,6 +3981,26 @@ mod tests {
             Some(SettingsEvent::AccentModeChanged(AccentMode::Custom(
                 0x11_2233
             )))
+        );
+        let ev_picker = SettingsActionDecoder::decode(
+            SETTINGS_ACCENT_COLOR_PICKER_KEY,
+            &state,
+            &mut view_state,
+            &registry,
+        );
+        assert_eq!(
+            ev_picker,
+            Some(SettingsEvent::AccentModeChanged(AccentMode::Custom(
+                0x11_2233
+            )))
+        );
+        assert_eq!(
+            SettingsStrings::for_locale(Locale::EnUs).action_apply,
+            "Apply"
+        );
+        assert_ne!(
+            SettingsStrings::for_locale(Locale::ZhCn).action_apply,
+            "Apply"
         );
 
         // 背景模式、24 色纯色与契合方式。

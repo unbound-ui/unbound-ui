@@ -29,6 +29,8 @@ const SHADERS: &[&str] = &[
     "backdrop.vert",
     "backdrop.frag",
     "video_convert.comp",
+    "mesh_viewport.vert",
+    "mesh_viewport.frag",
 ];
 
 fn exe(name: &str) -> String {
