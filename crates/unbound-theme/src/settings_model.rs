@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use unbound_math::color::Color;
 
-use crate::ThemeKind;
+use crate::{SurfaceStyle, ThemeKind};
 
 /// 最近使用背景图列表的最大保留条数。
 pub const MAX_RECENT_PICTURES: usize = 6;
@@ -218,7 +218,7 @@ impl BackgroundSettings {
     }
 }
 
-/// 根据当前主题模式、透明效果开关与薄纱强度，计算叠加在自定义背景图上的保护薄纱颜色与不透明度，
+/// 根据当前主题模式、只读系统透明策略与薄纱强度，计算叠加在自定义背景图上的保护薄纱颜色与不透明度，
 /// 以在云母/亚克力或复杂壁纸场景下维持前景文字的 WCAG 可读性。
 ///
 /// 返回的 `(color, alpha)` 中 `color.a` 与 `alpha` 保持一致。
@@ -265,6 +265,23 @@ pub fn compute_readability_scrim(
     };
 
     (base.with_alpha(alpha), alpha)
+}
+
+/// 结合当前表面材质风格（[`SurfaceStyle`]）与只读系统透明策略，计算可读性保护薄纱颜色与不透明度（ADR-0085）。
+///
+/// 当系统关闭透明效果、处于高对比度主题或表面材质为不透明风格（`Solid` / `Flat`）时，
+/// 无损回退至完全不透明底板（`alpha = 1.0`），确保文字对比度安全。
+#[must_use]
+pub fn compute_readability_scrim_for_surface(
+    kind: ThemeKind,
+    surface_style: SurfaceStyle,
+    system_transparency_enabled: bool,
+    scrim_strength: f32,
+) -> (Color, f32) {
+    let allow_transparency = system_transparency_enabled
+        && surface_style.uses_transparency()
+        && !matches!(kind, ThemeKind::HighContrast);
+    compute_readability_scrim(kind, allow_transparency, scrim_strength)
 }
 
 /// 字体与排版偏好配置。
@@ -365,14 +382,14 @@ impl MotionSettings {
 
 #[cfg(test)]
 mod tests {
-    use crate::ThemeKind;
     use crate::settings_model::{
         BackgroundFit, BackgroundMode, BackgroundSettings, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
         DEFAULT_SLIDESHOW_INTERVAL_SECS, DEFAULT_SOLID_BACKGROUND_COLOR, FontSettings,
         MAX_FONT_SCALE, MAX_RECENT_PICTURES, MIN_FONT_SCALE, MotionSettings, ReducedMotionMode,
         ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
-        compute_readability_scrim,
+        compute_readability_scrim, compute_readability_scrim_for_surface,
     };
+    use crate::{SurfaceStyle, ThemeKind};
 
     #[test]
     fn theme_preference_resolve_and_cycle_three_state() {
@@ -495,6 +512,42 @@ mod tests {
 
         let (_, hc_low) = compute_readability_scrim(ThemeKind::HighContrast, true, 0.0);
         assert!(hc_low >= 0.85);
+
+        // 表面材质适配：Acrylic / Translucent 保留半透明薄纱，Solid / Flat / 关闭系统透明 / 高对比回退不透明。
+        let (_, acrylic_a) = compute_readability_scrim_for_surface(
+            ThemeKind::Dark,
+            SurfaceStyle::Acrylic,
+            true,
+            0.55,
+        );
+        let (_, translucent_a) = compute_readability_scrim_for_surface(
+            ThemeKind::Dark,
+            SurfaceStyle::Translucent,
+            true,
+            0.55,
+        );
+        let (_, solid_a) =
+            compute_readability_scrim_for_surface(ThemeKind::Dark, SurfaceStyle::Solid, true, 0.55);
+        let (_, flat_a) =
+            compute_readability_scrim_for_surface(ThemeKind::Dark, SurfaceStyle::Flat, true, 0.55);
+        let (_, sys_off_a) = compute_readability_scrim_for_surface(
+            ThemeKind::Dark,
+            SurfaceStyle::Acrylic,
+            false,
+            0.55,
+        );
+        let (_, hc_a) = compute_readability_scrim_for_surface(
+            ThemeKind::HighContrast,
+            SurfaceStyle::Acrylic,
+            true,
+            0.55,
+        );
+        assert!((acrylic_a - dark_mid).abs() < 1e-6);
+        assert!((translucent_a - dark_mid).abs() < 1e-6);
+        assert!((solid_a - 1.0).abs() < 1e-6);
+        assert!((flat_a - 1.0).abs() < 1e-6);
+        assert!((sys_off_a - 1.0).abs() < 1e-6);
+        assert!((hc_a - 1.0).abs() < 1e-6);
     }
 
     #[test]

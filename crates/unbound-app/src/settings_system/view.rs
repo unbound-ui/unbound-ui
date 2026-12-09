@@ -20,8 +20,8 @@ use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::{Color, Rect, Vec2};
 use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM,
-    MotionSettings, ReducedMotionMode, ThemeKind, ThemePreference, Token, WIN11_ACCENT_PALETTE,
-    WIN11_SOLID_BACKGROUND_PALETTE, step_ui_scale, typography,
+    MotionSettings, ReducedMotionMode, SurfaceStyle, ThemeKind, ThemePreference, Token,
+    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, step_ui_scale, typography,
 };
 use unbound_widgets::primitive::{focus_ring, instance, outlined};
 use unbound_widgets::{
@@ -41,9 +41,9 @@ use super::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
 use super::release_notes::{sanitize_release_notes_groups, sanitize_release_notes_markdown};
 use super::search::SettingsSearchIndex;
 use super::state::{
-    AccentMode, BackdropPreferenceKind, MirrorProbeStatus, MirrorRewriteMode, NetworkProfileMode,
-    ProxyMode, ProxyProtocol, SettingsState, UpdateChannel, UpdateInstallCapability,
-    UpdatePhaseState,
+    AccentMode, AppearanceStylePreset, BackdropPreferenceKind, MirrorProbeStatus,
+    MirrorRewriteMode, NetworkProfileMode, ProxyMode, ProxyProtocol, SettingsState, UpdateChannel,
+    UpdateInstallCapability, UpdatePhaseState,
 };
 
 /// 确定性动作键高 16 位魔数标记，避免与业务应用自定义节点键碰撞。
@@ -55,8 +55,9 @@ const KIND_NAV_MODULE: u16 = 0x0001;
 const KIND_SEARCH_HIT: u16 = 0x0002;
 const KIND_NAV_BACK: u16 = 0x0003;
 const KIND_THEME_PREF: u16 = 0x0010;
-const KIND_TRANSPARENCY: u16 = 0x0011;
+const KIND_STYLE_PRESET: u16 = 0x0011;
 const KIND_BACKDROP: u16 = 0x0012;
+const KIND_SURFACE_STYLE: u16 = 0x0019;
 const KIND_ACCENT_SYSTEM: u16 = 0x0013;
 const KIND_ACCENT_BRAND: u16 = 0x0014;
 const KIND_ACCENT_PALETTE: u16 = 0x0015;
@@ -177,6 +178,11 @@ pub const SETTINGS_SELECT_NETWORK_TIMEOUT_KEY: u64 =
 /// 应用更新发布通道下拉选择框确定性键。
 pub const SETTINGS_SELECT_UPDATE_CHANNEL_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 20 << 16);
+/// 界面风格快捷预设下拉选择框确定性键。
+pub const SETTINGS_SELECT_STYLE_PRESET_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 21 << 16);
+/// 表面材质风格下拉选择框确定性键。
+pub const SETTINGS_SELECT_SURFACE_STYLE_KEY: u64 =
+    encode_action_key(KIND_SELECT_DROPDOWN, 22 << 16);
 /// 强调色折叠卡片展开/收起触发键。
 pub const SETTINGS_EXPANDER_ACCENT_KEY: u64 = encode_action_key(KIND_EXPANDER_TOGGLE, 1);
 const KIND_NAV_DRAWER: u16 = 0x0073;
@@ -299,6 +305,8 @@ pub struct SettingsViewConfig<'a> {
     pub system_dark: bool,
     /// 可选操作系统强调色（用于实时解析 `AccentMode::System`）。
     pub system_accent: Option<Color>,
+    /// 只读操作系统透明效果策略（`false` 时顶部预览卡同步展示纯色降级效果）。
+    pub system_transparency_enabled: bool,
     /// 右侧居中阅读列最大宽度（默认 `1000.0`）。
     pub max_content_width: f32,
     /// 左侧导航栏宽度（默认 `248.0`）。
@@ -317,6 +325,7 @@ impl Default for SettingsViewConfig<'_> {
             locale: Locale::EnUs,
             system_dark: true,
             system_accent: None,
+            system_transparency_enabled: true,
             max_content_width: typography::geometry::READABLE_FORM_MAX_WIDTH,
             sidebar_width: DEFAULT_SETTINGS_SIDEBAR_WIDTH,
             max_search_results: DEFAULT_SETTINGS_MAX_SEARCH_RESULTS,
@@ -360,6 +369,13 @@ impl<'a> SettingsViewConfig<'a> {
     #[must_use]
     pub const fn with_system_accent(mut self, system_accent: Option<Color>) -> Self {
         self.system_accent = system_accent;
+        self
+    }
+
+    /// 设置只读操作系统透明效果策略（供预览卡同步降级展示）。
+    #[must_use]
+    pub const fn with_system_transparency(mut self, enabled: bool) -> Self {
+        self.system_transparency_enabled = enabled;
         self
     }
 
@@ -547,6 +563,27 @@ impl SettingsActionDecoder {
                 _ => return None,
             };
             return Some(SettingsEvent::ThemeChanged(pref));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_STYLE_PRESET_KEY, 5) {
+            let preset = match idx {
+                0 => AppearanceStylePreset::Acrylic,
+                1 => AppearanceStylePreset::Solid,
+                2 => AppearanceStylePreset::Translucent,
+                3 => AppearanceStylePreset::Flat,
+                4 => AppearanceStylePreset::Custom,
+                _ => return None,
+            };
+            return Some(SettingsEvent::AppearancePresetApplied(preset));
+        }
+        if let Some(idx) = match_idx(SETTINGS_SELECT_SURFACE_STYLE_KEY, 4) {
+            let style = match idx {
+                0 => SurfaceStyle::Acrylic,
+                1 => SurfaceStyle::Solid,
+                2 => SurfaceStyle::Translucent,
+                3 => SurfaceStyle::Flat,
+                _ => return None,
+            };
+            return Some(SettingsEvent::SurfaceStyleChanged(style));
         }
         if let Some(idx) = match_idx(SETTINGS_SELECT_BACKDROP_KEY, 4) {
             let kind = match idx {
@@ -799,9 +836,27 @@ impl SettingsActionDecoder {
                 };
                 Some(SettingsEvent::ThemeChanged(pref))
             }
-            KIND_TRANSPARENCY => Some(SettingsEvent::TransparencyChanged(
-                !state.appearance.transparency_enabled,
-            )),
+            KIND_STYLE_PRESET => {
+                let preset = match payload {
+                    0 => AppearanceStylePreset::Acrylic,
+                    1 => AppearanceStylePreset::Solid,
+                    2 => AppearanceStylePreset::Translucent,
+                    3 => AppearanceStylePreset::Flat,
+                    4 => AppearanceStylePreset::Custom,
+                    _ => return None,
+                };
+                Some(SettingsEvent::AppearancePresetApplied(preset))
+            }
+            KIND_SURFACE_STYLE => {
+                let style = match payload {
+                    0 => SurfaceStyle::Acrylic,
+                    1 => SurfaceStyle::Solid,
+                    2 => SurfaceStyle::Translucent,
+                    3 => SurfaceStyle::Flat,
+                    _ => return None,
+                };
+                Some(SettingsEvent::SurfaceStyleChanged(style))
+            }
             KIND_BACKDROP => {
                 let backdrop = match payload {
                     0 => BackdropPreferenceKind::Mica,
@@ -1697,10 +1752,18 @@ fn build_preview_card(
 ) -> SettingsPreviewCardDesc {
     let resolved_theme = state.effective_theme_kind(config.system_dark);
     let accent_color = state.resolve_accent_color(config.system_accent);
+    let effective_bg_mode = if state.background.mode == BackgroundMode::FollowDesktop
+        && state.appearance.backdrop == BackdropPreferenceKind::None
+    {
+        BackgroundMode::SolidColor
+    } else {
+        state.background.mode
+    };
     SettingsPreviewCardDesc::new(resolved_theme, accent_color)
-        .with_background_mode(state.background.mode)
+        .with_background_mode(effective_bg_mode)
         .with_solid_color(Color::from_hex(state.background.solid_color))
-        .with_transparency(state.appearance.transparency_enabled)
+        .with_transparency(config.system_transparency_enabled)
+        .with_surface_style(state.appearance.surface_style)
         .with_scrim_strength(state.background.clamped_scrim_strength())
 }
 
@@ -1793,11 +1856,54 @@ fn render_appearance_module(
         });
     }
 
-    // 主题模式、透明效果与窗口后景材质拆分为 3 张独立设置卡片（卡间间距对齐 Win11 3px 规范）。
+    // 顶层界面风格快捷预设、主题模式、表面材质与窗口后景材质拆分为 4 张独立设置卡片（移除手动透明开关，ADR-0085）。
     col.col_stretch(
         mix_key(mod_key, 0x10),
         typography::geometry::SETTINGS_CARD_STACK_GAP,
         |stack| {
+            stack.settings_card(mix_key(mod_key, 0x100), |card| {
+                card.row_with_icon_highlighted(
+                    mix_key(mod_key, 0x10a),
+                    FluentIcon::Sparkles,
+                    strings.style_preset_label,
+                    strings.style_preset_description,
+                    hl("appearance.style_preset"),
+                    |right, _| {
+                        let active_preset = state.appearance.active_style_preset();
+                        let mut options = vec![
+                            strings.style_preset_acrylic.to_owned(),
+                            strings.style_preset_solid.to_owned(),
+                            strings.style_preset_translucent.to_owned(),
+                            strings.style_preset_flat.to_owned(),
+                        ];
+                        if active_preset == AppearanceStylePreset::Custom {
+                            options.push(strings.style_preset_custom.to_owned());
+                        }
+                        let selected = match active_preset {
+                            AppearanceStylePreset::Acrylic => 0,
+                            AppearanceStylePreset::Solid => 1,
+                            AppearanceStylePreset::Translucent => 2,
+                            AppearanceStylePreset::Flat => 3,
+                            AppearanceStylePreset::Custom => 4,
+                        };
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
+                        right.unscoped(|ui| {
+                            ui.select_action(SETTINGS_SELECT_STYLE_PRESET_KEY, desc, |idx| {
+                                let preset = match idx {
+                                    0 => AppearanceStylePreset::Acrylic,
+                                    1 => AppearanceStylePreset::Solid,
+                                    2 => AppearanceStylePreset::Translucent,
+                                    3 => AppearanceStylePreset::Flat,
+                                    _ => AppearanceStylePreset::Custom,
+                                };
+                                SettingsEvent::AppearancePresetApplied(preset)
+                            });
+                        });
+                    },
+                );
+            });
+
             stack.settings_card(mix_key(mod_key, 0x101), |card| {
                 card.row_with_icon_highlighted(
                     mix_key(mod_key, 0x11),
@@ -1838,20 +1944,35 @@ fn render_appearance_module(
             stack.settings_card(mix_key(mod_key, 0x102), |card| {
                 card.row_with_icon_highlighted(
                     mix_key(mod_key, 0x12),
-                    FluentIcon::Sparkles,
-                    strings.transparency_label,
-                    strings.transparency_description,
-                    hl("appearance.transparency"),
+                    FluentIcon::Layers,
+                    strings.surface_style_label,
+                    strings.surface_style_description,
+                    hl("appearance.surface_style"),
                     |right, _| {
-                        let k = encode_action_key(KIND_TRANSPARENCY, 0);
-                        let next = !state.appearance.transparency_enabled;
+                        let options = vec![
+                            strings.surface_style_acrylic.to_owned(),
+                            strings.surface_style_solid.to_owned(),
+                            strings.surface_style_translucent.to_owned(),
+                            strings.surface_style_flat.to_owned(),
+                        ];
+                        let selected = match state.appearance.surface_style {
+                            SurfaceStyle::Acrylic => 0,
+                            SurfaceStyle::Solid => 1,
+                            SurfaceStyle::Translucent => 2,
+                            SurfaceStyle::Flat => 3,
+                        };
+                        let mut desc = SelectDesc::new(Rect::ZERO, options);
+                        desc.initial_selection = Some(selected);
                         right.unscoped(|ui| {
-                            ui.bind_action(k, SettingsEvent::TransparencyChanged(next));
-                            ui.switch(
-                                k,
-                                SwitchDesc::labeled("", state.appearance.transparency_enabled)
-                                    .with_state_labels(strings.toggle_on, strings.toggle_off),
-                            );
+                            ui.select_action(SETTINGS_SELECT_SURFACE_STYLE_KEY, desc, |idx| {
+                                let style = match idx {
+                                    1 => SurfaceStyle::Solid,
+                                    2 => SurfaceStyle::Translucent,
+                                    3 => SurfaceStyle::Flat,
+                                    _ => SurfaceStyle::Acrylic,
+                                };
+                                SettingsEvent::SurfaceStyleChanged(style)
+                            });
                         });
                     },
                 );
@@ -3878,14 +3999,18 @@ mod tests {
     use super::{
         KIND_ACCENT_BRAND, KIND_ACCENT_HEX_APPLY, KIND_ACCENT_PALETTE, KIND_ANIM_SPEED_PRESET,
         KIND_BACKDROP, KIND_BG_FIT, KIND_BG_MODE, KIND_BG_SOLID_PALETTE, KIND_LOCALE_SELECT,
-        KIND_NAV_MODULE, KIND_REDUCED_MOTION, KIND_RESET_MODULE, KIND_SEARCH_HIT, KIND_THEME_PREF,
-        KIND_TRANSPARENCY, KIND_UI_SCALE_PRESET, SETTINGS_ACCENT_COLOR_PICKER_KEY,
-        SettingsActionDecoder, decode_action_key, encode_action_key, format_hex_rgb, parse_hex_rgb,
+        KIND_NAV_MODULE, KIND_REDUCED_MOTION, KIND_RESET_MODULE, KIND_SEARCH_HIT,
+        KIND_STYLE_PRESET, KIND_SURFACE_STYLE, KIND_THEME_PREF, KIND_UI_SCALE_PRESET,
+        SETTINGS_ACCENT_COLOR_PICKER_KEY, SettingsActionDecoder, decode_action_key,
+        encode_action_key, format_hex_rgb, parse_hex_rgb,
     };
     use crate::i18n::Locale;
+    use unbound_theme::SurfaceStyle;
+
     use crate::settings_system::{
-        AccentMode, BackdropPreferenceKind, BuiltinSettingsModule, SettingsEvent, SettingsModuleId,
-        SettingsRegistry, SettingsState, SettingsStrings, SettingsViewState, apply_event,
+        AccentMode, AppearanceStylePreset, BackdropPreferenceKind, BuiltinSettingsModule,
+        SettingsEvent, SettingsModuleId, SettingsRegistry, SettingsState, SettingsStrings,
+        SettingsViewState, apply_event,
     };
 
     #[test]
@@ -3923,14 +4048,29 @@ mod tests {
         }
         assert_eq!(state.appearance.theme, ThemePreference::Dark);
 
-        // 透明开关与后景材质。
+        // 界面风格快捷预设、表面材质与后景材质。
         let ev = SettingsActionDecoder::decode(
-            encode_action_key(KIND_TRANSPARENCY, 0),
+            encode_action_key(KIND_STYLE_PRESET, 1),
             &state,
             &mut view_state,
             &registry,
         );
-        assert_eq!(ev, Some(SettingsEvent::TransparencyChanged(false)));
+        assert_eq!(
+            ev,
+            Some(SettingsEvent::AppearancePresetApplied(
+                AppearanceStylePreset::Solid
+            ))
+        );
+        let ev = SettingsActionDecoder::decode(
+            encode_action_key(KIND_SURFACE_STYLE, 3),
+            &state,
+            &mut view_state,
+            &registry,
+        );
+        assert_eq!(
+            ev,
+            Some(SettingsEvent::SurfaceStyleChanged(SurfaceStyle::Flat))
+        );
         let ev = SettingsActionDecoder::decode(
             encode_action_key(KIND_BACKDROP, 2),
             &state,

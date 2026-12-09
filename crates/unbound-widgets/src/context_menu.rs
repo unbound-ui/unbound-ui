@@ -6,6 +6,7 @@
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use unbound_math::{Rect, Vec2};
+use unbound_theme::SurfaceOverride;
 
 use crate::menu::{
     MENU_PANEL_PADDING, MENU_QUICK_ACTION_MIN_WIDTH, MenuDesc, MenuItem, MenuItemId,
@@ -116,6 +117,8 @@ pub struct ContextMenuService {
     quick_actions: Vec<MenuQuickAction>,
     items: Vec<MenuItem>,
     state: ContextMenuState,
+    /// 可选的局部表面材质覆写（ADR-0085；透传至生成的 [`MenuDesc`]）。
+    surface_override: Option<SurfaceOverride>,
 }
 
 impl ContextMenuService {
@@ -123,6 +126,18 @@ impl ContextMenuService {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 设置或清除上下文菜单的局部表面材质覆写（ADR-0085）。
+    pub fn set_surface_override(&mut self, surface_override: Option<SurfaceOverride>) {
+        self.surface_override = surface_override;
+    }
+
+    /// 链式配置上下文菜单的局部表面材质覆写（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
     }
 
     /// 当前是否存在打开的菜单会话。
@@ -386,8 +401,10 @@ impl ContextMenuService {
         if !self.open || (self.items.is_empty() && self.quick_actions.is_empty()) {
             return None;
         }
-        let base = MenuDesc::context_menu(Rect::new(0.0, 0.0, min_width, 0.0), self.items.clone())
-            .with_quick_actions(self.quick_actions.clone());
+        let mut base =
+            MenuDesc::context_menu(Rect::new(0.0, 0.0, min_width, 0.0), self.items.clone())
+                .with_quick_actions(self.quick_actions.clone());
+        base.surface_override = self.surface_override;
         Some(
             self.state
                 .desc_at_auto_width(base, min_width, max_width, viewport),

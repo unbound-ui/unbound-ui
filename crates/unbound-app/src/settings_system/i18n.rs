@@ -71,10 +71,32 @@ pub struct SettingsStrings {
     pub theme_dark: &'static str,
     /// 主题：高对比度。
     pub theme_high_contrast: &'static str,
-    /// 透明效果开关标题。
-    pub transparency_label: &'static str,
-    /// 透明效果行说明副标题。
-    pub transparency_description: &'static str,
+    /// 界面风格快捷预设行标题。
+    pub style_preset_label: &'static str,
+    /// 界面风格快捷预设行说明副标题。
+    pub style_preset_description: &'static str,
+    /// 界面风格快捷预设：毛玻璃（Mica + Acrylic）。
+    pub style_preset_acrylic: &'static str,
+    /// 界面风格快捷预设：经典纯色（None + Solid）。
+    pub style_preset_solid: &'static str,
+    /// 界面风格快捷预设：通透薄纱（Mica + Translucent）。
+    pub style_preset_translucent: &'static str,
+    /// 界面风格快捷预设：极简扁平（None + Flat）。
+    pub style_preset_flat: &'static str,
+    /// 界面风格快捷预设：自定义组合。
+    pub style_preset_custom: &'static str,
+    /// 表面材质行标题。
+    pub surface_style_label: &'static str,
+    /// 表面材质行说明副标题。
+    pub surface_style_description: &'static str,
+    /// 表面材质：毛玻璃（Acrylic）。
+    pub surface_style_acrylic: &'static str,
+    /// 表面材质：不透明纯色（Solid）。
+    pub surface_style_solid: &'static str,
+    /// 表面材质：半透明薄纱（Translucent）。
+    pub surface_style_translucent: &'static str,
+    /// 表面材质：极简扁平（Flat）。
+    pub surface_style_flat: &'static str,
     /// 强调色区块标题。
     pub accent_label: &'static str,
     /// 强调色：跟随系统。
@@ -333,7 +355,7 @@ impl SettingsStrings {
         toggle_off: "Off",
 
         appearance_title: "Appearance",
-        appearance_description: "Theme mode, accent colors, transparency, and backdrop material",
+        appearance_description: "Theme mode, style presets, surface material, accent colors, and backdrop material",
         background_title: "Background",
         background_description: "Wallpaper image, solid color, slideshow, and readability scrim",
         display_title: "Display & Fonts",
@@ -353,8 +375,19 @@ impl SettingsStrings {
         theme_light: "Light",
         theme_dark: "Dark",
         theme_high_contrast: "High contrast",
-        transparency_label: "Transparency effects",
-        transparency_description: "Windows and surfaces appear translucent",
+        style_preset_label: "Interface style preset",
+        style_preset_description: "Switch window backdrop and surface material together",
+        style_preset_acrylic: "Acrylic (Mica + Frosted)",
+        style_preset_solid: "Classic Solid",
+        style_preset_translucent: "Translucent Veil",
+        style_preset_flat: "Minimal Flat",
+        style_preset_custom: "Custom",
+        surface_style_label: "Surface material",
+        surface_style_description: "Choose how cards, panels, and overlays are rendered",
+        surface_style_acrylic: "Acrylic (Frosted)",
+        surface_style_solid: "Solid",
+        surface_style_translucent: "Translucent",
+        surface_style_flat: "Flat",
         accent_label: "Accent color",
         accent_system: "Follow system",
         accent_manual: "Manual",
@@ -491,7 +524,7 @@ impl SettingsStrings {
         toggle_off: "关",
 
         appearance_title: "外观",
-        appearance_description: "主题模式、强调色、透明效果与窗口后景材质",
+        appearance_description: "主题模式、界面风格预设、表面材质、强调色与窗口后景材质",
         background_title: "背景",
         background_description: "背景图片、纯色、幻灯片放映与前景可读性薄纱",
         display_title: "显示与字体",
@@ -511,8 +544,19 @@ impl SettingsStrings {
         theme_light: "浅色",
         theme_dark: "深色",
         theme_high_contrast: "高对比度",
-        transparency_label: "透明效果",
-        transparency_description: "使窗口与界面表面呈现半透明视觉层次",
+        style_preset_label: "界面风格预设",
+        style_preset_description: "一键联动切换窗口后景与内部表面材质风格",
+        style_preset_acrylic: "毛玻璃 (Mica + 亚克力)",
+        style_preset_solid: "经典纯色",
+        style_preset_translucent: "通透薄纱",
+        style_preset_flat: "极简扁平",
+        style_preset_custom: "自定义",
+        surface_style_label: "表面材质",
+        surface_style_description: "选择卡片、侧栏面板与浮层的内部表面材质风格",
+        surface_style_acrylic: "毛玻璃 (Acrylic)",
+        surface_style_solid: "不透明纯色 (Solid)",
+        surface_style_translucent: "半透明薄纱 (Translucent)",
+        surface_style_flat: "极简扁平 (Flat)",
         accent_label: "强调色",
         accent_system: "跟随系统",
         accent_manual: "手动",

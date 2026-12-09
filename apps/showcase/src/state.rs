@@ -970,6 +970,8 @@ pub struct GalleryState {
     pub system_dark: bool,
     /// 最近一次操作系统强调色（供设置页 `AccentMode::System` 实时解析与预览）。
     pub system_accent: Option<unbound_math::Color>,
+    /// 只读操作系统透明效果策略信号（`false` 时无损降级纯色，不改写用户外观偏好）。
+    pub system_transparency_enabled: bool,
     /// 模块化 Win11 设置系统持久化纯数据状态。
     pub settings_state: SettingsState,
     /// 模块化 Win11 设置视图瞬态交互状态（搜索词、展开分组、滚动区等）。
@@ -1054,6 +1056,7 @@ impl Default for GalleryState {
             theme: ThemeMode::Dark,
             system_dark: true,
             system_accent: None,
+            system_transparency_enabled: true,
             settings_state: SettingsState::default(),
             settings_view_state: SettingsViewState::new(),
             settings_registry: crate::pages::settings::build_showcase_settings_registry(),

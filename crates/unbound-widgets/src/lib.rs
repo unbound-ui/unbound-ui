@@ -36,6 +36,7 @@ pub mod procedural_grid;
 pub mod search_box;
 pub mod shell;
 pub mod slot_fixture;
+pub mod surface_chrome;
 pub mod surface_fill;
 pub mod tab_actions_flyout;
 pub mod tiling;
@@ -188,6 +189,10 @@ pub use shell::{
     ShellIconDesc, WidgetIcon, emit_brand_badge, emit_feature_card, emit_hero_backdrop,
     emit_icon_button, icon_badge_rect, push_icon_badge_command, push_widget_icon_command,
     push_widget_icon_command_with_opacity,
+};
+pub use surface_chrome::{
+    ResolvedSurfaceChrome, SurfaceChrome, SurfaceContext, SurfaceOverride, SurfaceRecipe,
+    SurfaceRole, SurfaceStyle,
 };
 pub use surface_fill::{
     CheckerboardDesc, GradientDirection, GradientSurfaceDesc, checkerboard_cell_parity,
@@ -1837,6 +1842,8 @@ pub struct OverlaySurface {
     pub focus_order: smallvec::SmallVec<[u64; 4]>,
     /// 可选毛玻璃背板请求（收集时自动将其 `z` 同步为最终分配的 `overlay_z`）。
     pub backdrop: Option<crate::overlay::BackdropRequest>,
+    /// 可选声明式表面材质原语（ADR-0085，收集时由 [`SceneCollector`] 统一解析底板图元与背板模糊）。
+    pub surface_chrome: Option<SurfaceChrome>,
     /// 是否自动以 `bounds` 作为浮层内 `CLIP_NONE` 图元与热区的自裁剪边界（默认 `true`）。
     pub clip_to_bounds: bool,
     /// 浮层嵌套层级（`0` 为常规一级浮层，`>= 1` 为二级及以上嵌套弹层，抬升至 `TOP_MOST` Z 域与 `PORTAL_LAYER + nested_level`）。
@@ -1857,6 +1864,7 @@ impl Default for OverlaySurface {
             a11y: smallvec::SmallVec::new(),
             focus_order: smallvec::SmallVec::new(),
             backdrop: None,
+            surface_chrome: None,
             clip_to_bounds: true,
             nested_level: 0,
         }
@@ -1933,6 +1941,13 @@ impl OverlaySurface {
     #[must_use]
     pub fn with_backdrop(mut self, backdrop: crate::overlay::BackdropRequest) -> Self {
         self.backdrop = Some(backdrop);
+        self
+    }
+
+    /// 附带声明式表面材质原语（ADR-0085）。
+    #[must_use]
+    pub fn with_surface_chrome(mut self, chrome: SurfaceChrome) -> Self {
+        self.surface_chrome = Some(chrome);
         self
     }
 
@@ -2049,6 +2064,7 @@ impl OverlaySurface {
             a11y,
             focus_order,
             backdrop: None,
+            surface_chrome: None,
             clip_to_bounds: true,
             nested_level: 0,
         }
@@ -2101,6 +2117,8 @@ pub struct WidgetOutput {
     pub overlays: smallvec::SmallVec<[OverlaySurface; 1]>,
     /// 控件发射的延迟图标绘制指令（ADR-0078，收集时由宿主经共享 [`IconAtlas`] 统一解析）。
     pub icons: Vec<IconDrawCommand>,
+    /// 控件声明的表面材质原语列表（ADR-0085，收集时按当前 [`SurfaceContext`] 统一解析）。
+    pub surfaces: smallvec::SmallVec<[SurfaceChrome; 1]>,
 }
 
 impl Default for WidgetOutput {
@@ -2120,6 +2138,7 @@ impl Default for WidgetOutput {
             sub_focus_order: smallvec::SmallVec::new(),
             overlays: smallvec::SmallVec::new(),
             icons: Vec::new(),
+            surfaces: smallvec::SmallVec::new(),
         }
     }
 }
@@ -2129,6 +2148,13 @@ impl WidgetOutput {
     #[must_use]
     pub const fn with_pass_layer(mut self, pass_layer: PassLayer) -> Self {
         self.pass_layer = pass_layer;
+        self
+    }
+
+    /// 附加声明式表面材质原语（ADR-0085）。
+    #[must_use]
+    pub fn with_surface(mut self, chrome: SurfaceChrome) -> Self {
+        self.surfaces.push(chrome);
         self
     }
     /// 注册带独立键、命中区域、无障碍节点与键盘可聚焦性的子控件（例如行内确认按钮或关闭按钮）。
@@ -2328,7 +2354,7 @@ impl WidgetOutput {
         }
     }
 
-    /// 合并子控件输出的图元、载荷、局部裁剪节点与延迟图标指令，并在拼接前自动重定位索引。
+    /// 合并子控件输出的图元、载荷、局部裁剪节点、表面材质与延迟图标指令，并在拼接前自动重定位索引。
     pub fn append_child_primitives(&mut self, child: WidgetOutput) {
         let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
         relocate_and_append_primitives(
@@ -2340,6 +2366,7 @@ impl WidgetOutput {
             child.clips,
         );
         relocate_and_append_icons(&mut self.icons, child.icons, clip_base, 0);
+        self.surfaces.extend(child.surfaces);
     }
 }
 
@@ -2506,6 +2533,8 @@ pub struct SceneCollector {
     pub node_spans: FxHashMap<u64, (u32, u32)>,
     /// 本帧浮层产生的背景模糊请求。
     pub backdrops: Vec<crate::overlay::BackdropRequest>,
+    /// 当前帧表面材质解析上下文（ADR-0085，由宿主每帧同步）。
+    surface_context: SurfaceContext,
     /// 当前激活的裁剪作用域：`(clip index, screen-space bounds)`。
     clip_stack: Vec<(u32, Rect)>,
     /// 当前激活的变换作用域：`(transform index, cumulative translation)`。
@@ -2544,6 +2573,17 @@ impl SceneCollector {
             semantics: Semantics::new(root),
             ..Self::default()
         }
+    }
+
+    /// 设置当前帧表面材质解析上下文（ADR-0085）。
+    pub const fn set_surface_context(&mut self, ctx: SurfaceContext) {
+        self.surface_context = ctx;
+    }
+
+    /// 返回当前帧表面材质解析上下文。
+    #[must_use]
+    pub const fn surface_context(&self) -> SurfaceContext {
+        self.surface_context
     }
 
     /// 为新的一帧重置收集器，复用既有内存分配。
@@ -2966,6 +3006,28 @@ impl SceneCollector {
     /// 适用于 `TreeView` 行、`Dock` 标签、`CommandPalette` 候选项等在控件内部发射子图元的场景：
     /// 维持既有 `node_spans[&span_key]` 契约，并确保 `hit_owners` 指向已登记在 `seen_keys` 中的宿主控件键。
     pub fn push_with_owner(&mut self, span_key: u64, owner_key: u64, mut output: WidgetOutput) {
+        if !output.surfaces.is_empty() {
+            let active_transform = self.transform_stack.last().copied();
+            let mut surface_primitives = Vec::with_capacity(output.surfaces.len() * 2);
+            for mut chrome in output.surfaces.drain(..) {
+                if chrome.node == 0 {
+                    chrome.node = owner_key;
+                }
+                let resolved = chrome.resolve(self.surface_context);
+                surface_primitives.extend(resolved.primitives);
+                if let Some(mut backdrop) = resolved.backdrop {
+                    if let Some((_, affine)) = active_transform {
+                        backdrop.rect = affine.transform_rect_bounds(&backdrop.rect);
+                    }
+                    self.backdrops.push(backdrop);
+                }
+            }
+            if !surface_primitives.is_empty() {
+                surface_primitives.extend(output.primitives);
+                output.primitives = surface_primitives;
+            }
+        }
+
         let active_opacity = self.current_opacity();
         if active_opacity < 0.9999 {
             for primitive in &mut output.primitives {
@@ -3235,6 +3297,23 @@ impl SceneCollector {
         active_opacity: f32,
     ) -> u16 {
         let overlay_z = self.allocate_overlay_z(overlay.key, overlay.kind, overlay.nested_level);
+
+        if let Some(mut chrome) = overlay.surface_chrome.take() {
+            if chrome.node == 0 {
+                chrome.node = overlay.key;
+            }
+            let resolved = chrome.resolve(self.surface_context);
+            if !resolved.primitives.is_empty() {
+                let mut merged =
+                    Vec::with_capacity(resolved.primitives.len() + overlay.primitives.len());
+                merged.extend(resolved.primitives);
+                merged.extend(overlay.primitives);
+                overlay.primitives = merged;
+            }
+            if overlay.backdrop.is_none() {
+                overlay.backdrop = resolved.backdrop;
+            }
+        }
 
         // 1. 屏幕空间锚定：若存在祖先变换，仅按锚点平移到屏幕空间并保持 `transform_idx = 0`（避免缩放扭曲弹层）。
         let delta = if let Some((_, affine)) = active_transform {

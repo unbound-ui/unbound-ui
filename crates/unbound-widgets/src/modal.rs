@@ -16,6 +16,7 @@ use unbound_theme::Token;
 
 use crate::overlay::{BackdropRequest, OverlayEntry};
 use crate::primitive::{instance, surface};
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::{ControlState, WidgetDesc, WidgetOutput};
 
 /// 模态框的命中测试层级：高于普通浮层。
@@ -92,6 +93,8 @@ pub struct ModalDesc {
     pub title_bar_height: f32,
     /// 底部操作栏高度；`0.0` 表示隐藏底部栏。
     pub footer_height: f32,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl ModalDesc {
@@ -107,7 +110,15 @@ impl ModalDesc {
             close_button: false,
             title_bar_height: 44.0,
             footer_height: 0.0,
+            surface_override: None,
         }
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
     }
 
     /// 设置无障碍标题。
@@ -304,34 +315,17 @@ pub fn emit_modal(
     state: ControlState,
 ) -> ModalOutput {
     let rect = desc.rect;
-    let radii = [desc.radius; 4];
-    // 依次绘制遮罩层、阴影、卡片及其边框。
-    let mut primitives: Vec<GpuPrimitiveInstance> = vec![
-        surface(viewport, 0.0, Token::SCRIM, desc.z),
-        instance(
-            rect,
-            radii,
-            Token::NONE,
-            Token::NONE,
-            0.0,
-            MODAL_SHADOW,
-            PrimType::Shadow,
-            SubElement::Shadow,
-            desc.z,
-        ),
-        surface(rect, desc.radius, Token::OVERLAY_BG, desc.z),
-        instance(
-            rect,
-            radii,
-            Token::NONE,
-            Token::CARD_BORDER,
-            MODAL_BORDER_WIDTH,
-            0.0,
-            PrimType::RoundedRect,
-            SubElement::Border,
-            desc.z,
-        ),
-    ];
+    let card_z = desc.z.saturating_add(1);
+    let content_z = desc.z.saturating_add(2);
+    // 遮罩层位于 `desc.z`，模态卡片经 `SurfaceChrome(SurfaceRole::Overlay)` 置于 `card_z`，关闭叉号置于 `content_z`。
+    let chrome = SurfaceChrome::overlay(rect, card_z)
+        .with_node(node)
+        .with_radius(desc.radius)
+        .with_shadow(MODAL_SHADOW)
+        .with_border_width(MODAL_BORDER_WIDTH)
+        .with_override_opt(desc.surface_override);
+    let mut primitives: Vec<GpuPrimitiveInstance> =
+        vec![surface(viewport, 0.0, Token::SCRIM, desc.z)];
     let mut payloads: Vec<GpuPayload> = Vec::new();
 
     if let Some(button) = desc.close_button_rect() {
@@ -341,7 +335,8 @@ pub fn emit_modal(
         let c = (button.max().x - inset, button.origin.y + inset);
         let d = (button.origin.x + inset, button.max().y - inset);
         for (from, to) in [(a, b), (c, d)] {
-            let (mut primitive, payload) = close_stroke(from, to, Token::TEXT_SECONDARY, desc.z);
+            let (mut primitive, payload) =
+                close_stroke(from, to, Token::TEXT_SECONDARY, content_z);
             primitive.extra_payload_idx = payloads.len() as u32;
             primitives.push(primitive);
             payloads.push(payload);
@@ -363,7 +358,8 @@ pub fn emit_modal(
             a11y: Some(a11y),
             focusable: false,
             ..Default::default()
-        },
+        }
+        .with_surface(chrome),
         scrim,
         entry,
         backdrop,
@@ -466,7 +462,8 @@ mod tests {
     fn a_modal_paints_a_scrim_card_and_border() {
         let desc = ModalDesc::new(Rect::new(340.0, 160.0, 600.0, 400.0)).with_label("Settings");
         let output = emit_modal(5, viewport(), &desc, &[10, 11], ControlState::default());
-        assert_eq!(output.output.primitives.len(), 4);
+        assert_eq!(output.output.primitives.len(), 1);
+        assert_eq!(output.output.surfaces.len(), 1);
         assert_eq!(output.scrim.bounds, viewport());
         assert_eq!(output.scrim.layer, PORTAL_LAYER);
         assert_eq!(output.output.hit.as_ref().unwrap().layer, MODAL_LAYER);
@@ -475,6 +472,10 @@ mod tests {
             output.output.a11y.as_ref().map(|node| node.role),
             Some(Role::Dialog)
         );
+        let mut collector = crate::SceneCollector::new(0);
+        collector.push(5, output.output);
+        assert_eq!(collector.primitives.len(), 2);
+        assert_eq!(collector.backdrops.len(), 1);
     }
 
     #[test]

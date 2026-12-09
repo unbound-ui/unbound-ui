@@ -18,6 +18,7 @@ use crate::primitive::{
     chevron_down_strokes, focus_ring, glyphs as emit_glyphs, outlined, surface,
 };
 use crate::scroll::{ScrollPersistence, ScrollableArea};
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, reduce_text_input,
@@ -87,6 +88,8 @@ pub struct ComboboxDesc {
     pub disabled: bool,
     /// 绘制顺序键。
     pub z: u16,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl ComboboxDesc {
@@ -101,7 +104,15 @@ impl ComboboxDesc {
             max_visible: None,
             disabled: false,
             z: 740,
+            surface_override: None,
         }
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
     }
 
     /// 显式设置弹出列表最多同时显示的可见行数（兼容调用方显式上限配置）。
@@ -638,28 +649,12 @@ pub fn emit_combobox_popup(
     glyphs: &mut [GlyphQuad],
 ) -> WidgetOutput {
     let overlay_key = 0x4342_4F56_0001u64;
-    let mut overlay = crate::OverlaySurface::menu(overlay_key, popup);
-    overlay.backdrop = crate::overlay::BackdropRequest::acrylic(
-        overlay_key,
-        popup,
-        crate::overlay::AcrylicPreset::Transient,
-    )
-    .map(|b| b.with_corner_radius(COMBO_POPUP_RADIUS));
-    let mut cb_bg = surface(popup, COMBO_POPUP_RADIUS, Token::OVERLAY_BG, 0);
-    cb_bg.z_and_opacity = unbound_gpu::GpuPrimitiveInstance::pack_z_opacity(
-        0,
-        crate::overlay::ACRYLIC_SURFACE_GLAZE_OPACITY,
-    );
-    overlay.primitives.push(cb_bg);
-    overlay.primitives.push(outlined(
-        popup,
-        COMBO_POPUP_RADIUS,
-        Token::NONE,
-        Token::FLYOUT_STROKE,
-        1.0,
-        0.0,
-        0,
-    ));
+    let chrome = SurfaceChrome::overlay(popup, 0)
+        .with_node(overlay_key)
+        .with_radius(COMBO_POPUP_RADIUS)
+        .with_shadow(crate::overlay::ACRYLIC_OVERLAY_SHADOW)
+        .with_override_opt(desc.surface_override);
+    let mut overlay = crate::OverlaySurface::menu(overlay_key, popup).with_surface_chrome(chrome);
 
     let list_viewport = Rect::new(
         popup.origin.x + COMBO_ROW_INSET,
@@ -894,12 +889,17 @@ mod tests {
         let popup = Rect::new(10.0, 50.0, 200.0, 4.0 * COMBO_ROW + COMBO_PADDING * 2.0);
         let output = emit_combobox_popup(&desc, &state, popup, Some(1), &mut []);
         assert_eq!(output.overlays.len(), 1);
+        assert!(output.overlays[0].surface_chrome.is_some());
         assert_eq!(
             output.overlays[0].primitives.len(),
-            2 + state.filtered().len(),
-            "chrome plus one row surface each"
+            state.filtered().len(),
+            "one row surface per visible match"
         );
         assert_eq!(output.overlays[0].a11y[0].1.role, Role::ListBox);
+        let mut collector = crate::SceneCollector::new(0);
+        collector.push(1, output);
+        assert_eq!(collector.primitives.len(), 1 + state.filtered().len());
+        assert_eq!(collector.backdrops.len(), 1);
     }
 
     #[test]

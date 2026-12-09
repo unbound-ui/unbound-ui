@@ -120,10 +120,11 @@ fn a_tall_menu_clamps_to_the_viewport_and_embeds_a_scroll_state() {
     assert_eq!(state.scroll_offset().y, 100.0);
 
     let output = emit_menu(1, 2, &desc, &state, ControlState::default()).0;
-    // 行图元随滚动偏移一起移动；高亮胶囊相对行上下各内缩 2px。
-    assert_eq!(output.primitives[2].local_pos[1], -98.0);
-    // 2 个外框图元 + 20 行 * 2 + 边框 + 溢出态按需叠加滚动条 2 个稳定槽位。
-    assert_eq!(output.primitives.len(), 45);
+    // 表面底板迁入 SurfaceChrome 后，首行高亮胶囊位于索引 0，随滚动偏移一起移动。
+    assert_eq!(output.surfaces.len(), 1);
+    assert_eq!(output.primitives[0].local_pos[1], -98.0);
+    // 20 行 * 2 + 溢出态按需叠加滚动条 2 个稳定槽位（外框由 SurfaceChrome 解析）。
+    assert_eq!(output.primitives.len(), 42);
     assert!(output.sub_hits.iter().any(|h| {
         h.node
             == unbound_widgets::scroll::scrollbar_thumb_node(

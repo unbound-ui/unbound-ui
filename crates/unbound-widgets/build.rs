@@ -48,6 +48,7 @@ fn main() {
         "search_box",
         "shell",
         "slot_fixture",
+        "surface_chrome",
         "surface_fill",
         "tab_actions_flyout",
         "tiling",

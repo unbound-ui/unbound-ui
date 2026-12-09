@@ -13,7 +13,8 @@ use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
 use crate::overlay::{OverlayEntry, PlacedPopup, Placement};
-use crate::primitive::{instance, surface};
+use crate::primitive::instance;
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::{ControlState, SceneCollector, WidgetDesc, WidgetOutput};
 
 /// 气泡框的命中测试层：Portal 层级。
@@ -48,6 +49,8 @@ pub struct PopoverDesc {
     pub backdrop_blur: f32,
     /// 是否绘制指向锚点的箭头。
     pub show_arrow: bool,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl PopoverDesc {
@@ -63,7 +66,15 @@ impl PopoverDesc {
             z: 900,
             backdrop_blur: crate::overlay::AcrylicPreset::Transient.default_blur(),
             show_arrow: false,
+            surface_override: None,
         }
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
     }
 
     /// 已放置的弹窗信息，包含选定方向与箭头尖端。
@@ -131,53 +142,18 @@ pub fn emit_popover(
     let placed = desc.placed();
     let rect = placed.rect;
     let radii = [desc.radius; 4];
-    let mut primitives: Vec<GpuPrimitiveInstance> = vec![
-        instance(
-            rect,
-            radii,
-            Token::NONE,
-            Token::NONE,
-            0.0,
-            POPOVER_SHADOW,
-            PrimType::Shadow,
-            SubElement::Shadow,
-            desc.z,
-        ),
-        {
-            let mut bg = surface(
-                rect,
-                desc.radius,
-                if desc.backdrop_blur > 0.0 && !state.disabled {
-                    Token::OVERLAY_BG
-                } else {
-                    Token::ACRYLIC_FALLBACK
-                },
-                desc.z,
-            );
-            if desc.backdrop_blur > 0.0 && !state.disabled {
-                bg.z_and_opacity = unbound_gpu::GpuPrimitiveInstance::pack_z_opacity(
-                    desc.z,
-                    crate::overlay::ACRYLIC_SURFACE_GLAZE_OPACITY,
-                );
-            }
-            bg
-        },
-        instance(
-            rect,
-            radii,
-            Token::NONE,
-            if desc.backdrop_blur > 0.0 && !state.disabled {
-                Token::FLYOUT_STROKE
-            } else {
-                Token::CARD_BORDER
-            },
-            POPOVER_BORDER_WIDTH,
-            0.0,
-            PrimType::RoundedRect,
-            SubElement::Border,
-            desc.z,
-        ),
-    ];
+    let effective_override = desc.surface_override.or_else(|| {
+        (desc.backdrop_blur <= 0.0 || state.disabled)
+            .then_some(SurfaceOverride::Style(SurfaceStyle::Solid))
+    });
+    let chrome = SurfaceChrome::overlay(rect, desc.z)
+        .with_node(node)
+        .with_radius(desc.radius)
+        .with_shadow(POPOVER_SHADOW)
+        .with_border_width(POPOVER_BORDER_WIDTH)
+        .with_override_opt(effective_override);
+
+    let mut primitives: Vec<GpuPrimitiveInstance> = Vec::new();
     let mut payloads = Vec::new();
     if desc.show_arrow {
         arrow_edges(
@@ -204,10 +180,11 @@ pub fn emit_popover(
             a11y: Some(a11y),
             focusable: false,
             ..Default::default()
-        },
+        }
+        .with_surface(chrome),
         entry: OverlayEntry::popover(node, anchor_node, rect),
-        backdrop: crate::overlay::BackdropRequest::new(node, rect, desc.backdrop_blur)
-            .map(|req| req.with_corner_radius(desc.radius).with_z(desc.z)),
+        // 背板模糊请求现由 `output.surfaces` 中的 `SurfaceChrome(SurfaceRole::Overlay)` 随运行时 `SurfaceContext` 统一产出。
+        backdrop: None,
     }
 }
 
@@ -341,6 +318,12 @@ mod tests {
         let output = emit_popover(1, 2, &desc, ControlState::default());
         assert!(desc.viewport.contains_rect(&output.entry.bounds));
         assert_eq!(output.output.hit.as_ref().unwrap().layer, POPOVER_LAYER);
-        assert_eq!(output.output.primitives.len(), 3);
+        assert_eq!(output.output.surfaces.len(), 1);
+        assert!(output.backdrop.is_none());
+
+        let mut collector = SceneCollector::new(0);
+        collector.push(1, output.output);
+        assert_eq!(collector.primitives.len(), 1);
+        assert_eq!(collector.backdrops.len(), 1);
     }
 }

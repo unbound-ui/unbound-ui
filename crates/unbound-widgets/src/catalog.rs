@@ -101,9 +101,15 @@ pub struct CatalogProbe {
 #[deny(unreachable_patterns)]
 pub fn probe_widget(id: WidgetCatalogId, state: ControlState) -> CatalogProbe {
     let output = emit_widget(id, 1, state, RECT, &mut label());
+    let surface_ctx = crate::SurfaceContext::default();
+    let mut primitives = Vec::with_capacity(output.primitives.len() + output.surfaces.len() * 2);
+    for surface in &output.surfaces {
+        primitives.extend(surface.resolve(surface_ctx).primitives);
+    }
+    primitives.extend(output.primitives);
     CatalogProbe {
         witness: WidgetShowcaseWitness::new(id),
-        primitives: output.primitives,
+        primitives,
     }
 }
 

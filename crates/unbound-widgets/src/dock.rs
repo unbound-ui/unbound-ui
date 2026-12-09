@@ -14,6 +14,7 @@ use unbound_theme::Token;
 
 use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
 use crate::scroll::ScrollAxis;
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -181,6 +182,7 @@ impl DockTree {
                 rect,
                 tabs: tabs.clone(),
                 active: *active,
+                surface_override: None,
             }),
             Some(DockNode::Split {
                 axis,
@@ -320,6 +322,8 @@ pub struct DockPane {
     pub tabs: Vec<DockTab>,
     /// 当前可见标签页索引。
     pub active: usize,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl DockPane {
@@ -375,6 +379,13 @@ impl DockPane {
     #[must_use]
     pub fn active_tab(&self) -> Option<&DockTab> {
         self.tabs.get(self.active)
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
     }
 }
 
@@ -636,17 +647,17 @@ impl DockTokens {
 /// 发射面板框架：表面、边框与标签栏。
 #[must_use]
 pub fn emit_dock_pane(pane: &DockPane, tokens: DockTokens, z: u16) -> WidgetOutput {
-    let mut primitives = Vec::with_capacity(3);
-    // 面板框：1px 描边 + 4px 圆角，与 WinUI 的 `ControlCornerRadius` / 1px 分隔线同档。
-    primitives.push(outlined(
-        pane.rect,
-        DOCK_CORNER,
-        tokens.panel,
-        tokens.border,
-        DOCK_BORDER,
-        0.0,
-        z,
-    ));
+    let mut chrome = SurfaceChrome::panel(pane.rect, z)
+        .with_radius(DOCK_CORNER)
+        .with_border_width(DOCK_BORDER)
+        .with_override_opt(pane.surface_override);
+    if tokens.panel != Token::SURFACE {
+        chrome = chrome.with_fill_token(tokens.panel);
+    }
+    if tokens.border != Token::OUTLINE {
+        chrome = chrome.with_border_token(tokens.border);
+    }
+    let mut primitives = Vec::with_capacity(2);
     // 标签栏是面板内部的横向条带，保持方角：面板的圆角描边在它外侧，
     // 条带若也画圆角，底边会在面板底色上留下两处多余的缺口。
     primitives.push(surface(pane.tab_bar(), 0.0, tokens.tab_bar, z));
@@ -675,6 +686,7 @@ pub fn emit_dock_pane(pane: &DockPane, tokens: DockTokens, z: u16) -> WidgetOutp
         focusable: false,
         ..Default::default()
     }
+    .with_surface(chrome)
 }
 
 /// 发射单个停靠标签页。
@@ -973,5 +985,31 @@ mod tests {
             panic!("root became a split");
         };
         assert_eq!(*ratio, SPLIT_LIMIT);
+    }
+
+    #[test]
+    fn dock_pane_emits_panel_surface_chrome_with_pane_blur_in_acrylic() {
+        let tree = tree();
+        let pane = tree.layout(Rect::new(0.0, 0.0, 400.0, 300.0)).remove(0);
+        let out = emit_dock_pane(&pane, DockTokens::standard(), 10);
+        assert_eq!(out.surfaces.len(), 1);
+        assert_eq!(out.surfaces[0].role, crate::SurfaceRole::Panel);
+
+        let mut collector = crate::SceneCollector::new(0);
+        collector.set_surface_context(crate::SurfaceContext::default());
+        collector.push(60, out);
+        assert_eq!(collector.backdrops.len(), 1);
+        assert_eq!(
+            collector.backdrops[0].preset,
+            unbound_theme::AcrylicPreset::Pane
+        );
+
+        let locked = pane.with_surface_override(SurfaceOverride::Style(crate::SurfaceStyle::Solid));
+        let locked_out = emit_dock_pane(&locked, DockTokens::standard(), 10);
+        let mut locked_col = crate::SceneCollector::new(0);
+        locked_col.set_surface_context(crate::SurfaceContext::default());
+        locked_col.push(61, locked_out);
+        assert!(locked_col.backdrops.is_empty());
+        assert_eq!(locked_col.primitives[0].opacity(), 1.0);
     }
 }

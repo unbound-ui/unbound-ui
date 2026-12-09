@@ -21,8 +21,9 @@ use unbound_theme::Token;
 use unbound_theme::typography::geometry as theme_geo;
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface, surface_colored};
+use crate::primitive::{focus_ring, glyphs as emit_glyphs, surface, surface_colored};
 use crate::shell::{WidgetIcon, push_widget_icon_command};
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, IconDrawCommand, PointerPhase, WidgetOutput};
 
@@ -373,6 +374,8 @@ pub struct SettingsCardDesc {
     pub disabled: bool,
     /// 基础绘制顺序键。
     pub z: u16,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl SettingsCardDesc {
@@ -398,6 +401,7 @@ impl SettingsCardDesc {
             ],
             disabled: false,
             z: 700,
+            surface_override: None,
         }
     }
 
@@ -534,6 +538,13 @@ impl SettingsCardDesc {
         self
     }
 
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
+    }
+
     /// 卡片固有高度：有副标题时为 `69px`，无副标题时为 `56px`。
     #[must_use]
     pub fn intrinsic_height(&self) -> f32 {
@@ -650,16 +661,18 @@ pub fn emit_settings_card(
         Vec::with_capacity(header_glyphs.len() + description_glyphs.len() + action_glyphs.len() + 8);
     let mut icons = Vec::with_capacity(2);
 
-    // 1. 卡片背景与 1px Win11 边框（物理尺寸 0×0px 零扩缩）
-    primitives.push(outlined(
-        rect,
-        desc.corner_radius,
-        bg_token,
-        border_token,
-        1.0,
-        0.0,
-        z,
-    ));
+    // 1. 卡片背景与 1px Win11 边框（统一经 SurfaceChrome::card 解析，ADR-0085）
+    let mut chrome = SurfaceChrome::card(rect, z)
+        .with_node(node)
+        .with_radius(desc.corner_radius)
+        .with_border_width(1.0)
+        .with_override_opt(desc.surface_override);
+    if bg_token != Token::CARD_BG {
+        chrome = chrome.with_fill_token(bg_token);
+    }
+    if border_token != Token::CARD_BORDER {
+        chrome = chrome.with_border_token(border_token);
+    }
     // 1b. 悬停态 1px 顶边高光（深色 #353535）与底边抬升阴影（浅色 #CCCCCC）；
     // 始终发射以保持 24 态 `stable_shape` 图元数严格恒定。
     let edge_inset = desc.corner_radius.min(rect.width() * 0.5);
@@ -805,6 +818,7 @@ pub fn emit_settings_card(
         focusable: desc.is_click_enabled && !disabled,
         ..Default::default()
     }
+    .with_surface(chrome)
 }
 
 /// 整形文本并直接发射 `SettingsCard` 输出。
@@ -937,6 +951,66 @@ impl UiWidget for SettingsCardDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{SceneCollector, SurfaceContext, SurfaceRole, SurfaceStyle};
+    use unbound_theme::ThemeKind;
+
+    #[test]
+    fn settings_card_resolves_card_surface_chrome_across_styles_and_override() {
+        let desc = SettingsCardDesc::new(Rect::new(0.0, 0.0, 360.0, 68.0), "Appearance")
+            .with_description("Choose global surface material");
+        let out = emit_settings_card(10, &desc, ControlState::default(), &[], &[], &[]);
+        assert_eq!(out.surfaces.len(), 1);
+        assert_eq!(out.surfaces[0].role, SurfaceRole::Card);
+
+        // Acrylic：0 常驻模糊 Pass + 半透明底板 + 1px 顶部微高光
+        let mut acrylic = SceneCollector::new(0);
+        acrylic.set_surface_context(SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+        });
+        acrylic.push(10, out.clone());
+        assert!(acrylic.backdrops.is_empty());
+        assert!(acrylic.primitives[0].opacity() < 1.0);
+        assert_eq!(
+            acrylic.primitives[1].fill_token_or_uv,
+            u32::from(Token::FLYOUT_STROKE.raw())
+        );
+
+        // Flat / Solid / HighContrast：全不透明实色且 0 模糊
+        for ctx in [
+            SurfaceContext {
+                theme: ThemeKind::Dark,
+                style: SurfaceStyle::Solid,
+                system_transparency_enabled: true,
+            },
+            SurfaceContext {
+                theme: ThemeKind::Dark,
+                style: SurfaceStyle::Flat,
+                system_transparency_enabled: true,
+            },
+            SurfaceContext {
+                theme: ThemeKind::HighContrast,
+                style: SurfaceStyle::Acrylic,
+                system_transparency_enabled: true,
+            },
+        ] {
+            let mut collector = SceneCollector::new(0);
+            collector.set_surface_context(ctx);
+            collector.push(10, out.clone());
+            assert!(collector.backdrops.is_empty());
+            assert_eq!(collector.primitives[0].opacity(), 1.0);
+        }
+
+        // SurfaceOverride::Style(Solid) 锁定纯色不受全局 Acrylic 影响
+        let locked = desc.with_surface_override(SurfaceOverride::Style(SurfaceStyle::Solid));
+        let locked_out = emit_settings_card(11, &locked, ControlState::default(), &[], &[], &[]);
+        let mut locked_col = SceneCollector::new(0);
+        locked_col.set_surface_context(SurfaceContext::default());
+        locked_col.push(11, locked_out);
+        assert!(locked_col.backdrops.is_empty());
+        assert_eq!(locked_col.primitives[0].opacity(), 1.0);
+    }
 
     fn all_24_control_states() -> Vec<ControlState> {
         let mut states = Vec::with_capacity(24);
@@ -994,37 +1068,41 @@ mod tests {
         let hit = hovered.hit.expect("clickable card must emit hit region");
         assert!(hit.receive_ancestor_hover);
 
+        let idle_bg = idle.surfaces[0].resolve(SurfaceContext::default()).primitives[0];
+        let hovered_bg = hovered.surfaces[0].resolve(SurfaceContext::default()).primitives[0];
+        let pressed_bg = pressed.surfaces[0].resolve(SurfaceContext::default()).primitives[0];
+
         // 悬停物理尺寸变化严格为 0×0px。
-        assert_eq!(idle.primitives[0].size, hovered.primitives[0].size);
-        assert_eq!(idle.primitives[0].size, pressed.primitives[0].size);
+        assert_eq!(idle_bg.size, hovered_bg.size);
+        assert_eq!(idle_bg.size, pressed_bg.size);
 
         // 描边 Token：Idle = CARD_BORDER，Hovered/Pressed = CARD_BORDER_HOVER。
         assert_eq!(
-            idle.primitives[0].border_token_or_tex,
+            idle_bg.border_token_or_tex,
             u32::from(Token::CARD_BORDER.raw())
         );
         assert_eq!(
-            hovered.primitives[0].border_token_or_tex,
+            hovered_bg.border_token_or_tex,
             u32::from(Token::CARD_BORDER_HOVER.raw())
         );
         assert_eq!(
-            pressed.primitives[0].border_token_or_tex,
+            pressed_bg.border_token_or_tex,
             u32::from(Token::CARD_BORDER_HOVER.raw())
         );
 
         // 顶边 1px 高光与底边 1px 阴影仅在 Hovered 态点亮（opacity = 1.0）。
         assert_eq!(
-            hovered.primitives[1].fill_token_or_uv,
+            hovered.primitives[0].fill_token_or_uv,
             u32::from(Token::CARD_BORDER_HOVER_TOP.raw())
         );
         assert_eq!(
-            hovered.primitives[2].fill_token_or_uv,
+            hovered.primitives[1].fill_token_or_uv,
             u32::from(Token::CARD_BORDER_HOVER_BOTTOM.raw())
         );
-        assert_eq!(idle.primitives[1].z_and_opacity & 0xFFFF, 0);
+        assert_eq!(idle.primitives[0].z_and_opacity & 0xFFFF, 0);
+        assert_eq!(hovered.primitives[0].z_and_opacity & 0xFFFF, 0xFFFF);
         assert_eq!(hovered.primitives[1].z_and_opacity & 0xFFFF, 0xFFFF);
-        assert_eq!(hovered.primitives[2].z_and_opacity & 0xFFFF, 0xFFFF);
-        assert_eq!(pressed.primitives[1].z_and_opacity & 0xFFFF, 0);
+        assert_eq!(pressed.primitives[0].z_and_opacity & 0xFFFF, 0);
 
         // 24 态 stable_shape 图元数严格恒定。
         let expected_len = idle.primitives.len();
@@ -1050,15 +1128,16 @@ mod tests {
             &[],
         );
         assert!(hovered.hit.is_none());
+        let hovered_bg = hovered.surfaces[0].resolve(SurfaceContext::default()).primitives[0];
         assert_eq!(
-            hovered.primitives[0].fill_token_or_uv,
+            hovered_bg.fill_token_or_uv,
             u32::from(Token::CARD_BG.raw())
         );
         assert_eq!(
-            hovered.primitives[0].border_token_or_tex,
+            hovered_bg.border_token_or_tex,
             u32::from(Token::CARD_BORDER.raw())
         );
-        assert_eq!(hovered.primitives[1].z_and_opacity & 0xFFFF, 0);
+        assert_eq!(hovered.primitives[0].z_and_opacity & 0xFFFF, 0);
         assert_eq!(hovered.primitives[2].z_and_opacity & 0xFFFF, 0);
     }
 

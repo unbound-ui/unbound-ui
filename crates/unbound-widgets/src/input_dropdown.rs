@@ -19,11 +19,11 @@ use unbound_theme::Token;
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{
     ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, ANCHORED_FLYOUT_DEFAULT_BLUR, AcrylicPreset,
-    BackdropRequest, FixedRowVirtualWindow, NestedHoverPopoverState, Placement,
-    acrylic_surface_primitives, place_anchored_popup_detailed,
+    FixedRowVirtualWindow, NestedHoverPopoverState, Placement, place_anchored_popup_detailed,
 };
 use crate::primitive::{glyphs as emit_glyphs, surface};
 use crate::shortcut_key_visual::{ShortcutKeyVisualDesc, emit_shortcut_key_visual_with_shaper};
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, OverlaySurface, WidgetOutput};
 
@@ -272,6 +272,8 @@ pub struct InputDropdownStyle {
     pub body_font_size: f32,
     /// 副文本与 Footer 文案字号（默认 `12.0`）。
     pub caption_font_size: f32,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl Default for InputDropdownStyle {
@@ -290,6 +292,7 @@ impl Default for InputDropdownStyle {
             acrylic_preset: AcrylicPreset::Transient,
             body_font_size: INPUT_DROPDOWN_BODY_FONT_SIZE,
             caption_font_size: INPUT_DROPDOWN_CAPTION_FONT_SIZE,
+            surface_override: None,
         }
     }
 }
@@ -321,6 +324,8 @@ pub struct InputDropdownDesc {
     pub highlight_query: Option<String>,
     /// Fluent 2 视觉样式配置。
     pub style: InputDropdownStyle,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085，优先级高于 `style.surface_override`）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl InputDropdownDesc {
@@ -340,7 +345,15 @@ impl InputDropdownDesc {
             footer: None,
             highlight_query: None,
             style: InputDropdownStyle::default(),
+            surface_override: None,
         }
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
+        self
     }
 
     /// 设置下拉条目列表。
@@ -854,19 +867,12 @@ pub fn emit_input_dropdown_footer_and_popover_with_shaper<F>(
 
         if shortcut_popover.open && !popover_rect.is_empty() {
             let pop_key = input_dropdown_shortcut_popover_key(node);
-            let mut pop_surface = OverlaySurface::nested_popover(pop_key, popover_rect);
-            if let Some(backdrop) =
-                BackdropRequest::acrylic(pop_key, popover_rect, AcrylicPreset::Transient)
-            {
-                pop_surface.backdrop = Some(backdrop.with_corner_radius(ACRYLIC_OVERLAY_RADIUS));
-            }
-            pop_surface.primitives.extend(acrylic_surface_primitives(
-                popover_rect,
-                ACRYLIC_OVERLAY_RADIUS,
-                0,
-                AcrylicPreset::Transient,
-                INPUT_DROPDOWN_POPOVER_SHADOW,
-            ));
+            let pop_chrome = SurfaceChrome::overlay(popover_rect, 0)
+                .with_node(pop_key)
+                .with_radius(ACRYLIC_OVERLAY_RADIUS)
+                .with_shadow(INPUT_DROPDOWN_POPOVER_SHADOW);
+            let mut pop_surface = OverlaySurface::nested_popover(pop_key, popover_rect)
+                .with_surface_chrome(pop_chrome);
             pop_surface.hits.push(
                 HitRegion::new(pop_key, CONTROL_LAYER, 0, popover_rect)
                     .with_cursor(CursorKind::Default),
@@ -991,19 +997,21 @@ where
     state.hovered_index = desc.hovered_index.or(state.hovered_index);
 
     let overlay_key = input_dropdown_overlay_key(node);
-    let mut overlay = OverlaySurface::popover(overlay_key, layout.popup_rect);
-    if let Some(backdrop) =
-        BackdropRequest::acrylic(overlay_key, layout.popup_rect, desc.style.acrylic_preset)
-    {
-        overlay.backdrop = Some(backdrop.with_corner_radius(desc.style.corner_radius));
-    }
-    overlay.primitives.extend(acrylic_surface_primitives(
-        layout.popup_rect,
-        desc.style.corner_radius,
-        0,
-        desc.style.acrylic_preset,
-        desc.style.shadow_blur,
-    ));
+    let effective_override = desc
+        .surface_override
+        .or(desc.style.surface_override)
+        .or_else(|| {
+            (matches!(desc.style.acrylic_preset, AcrylicPreset::Solid)
+                || desc.style.blur_radius <= 0.0)
+                .then_some(SurfaceOverride::Style(SurfaceStyle::Solid))
+        });
+    let chrome = SurfaceChrome::overlay(layout.popup_rect, 0)
+        .with_node(overlay_key)
+        .with_radius(desc.style.corner_radius)
+        .with_shadow(desc.style.shadow_blur)
+        .with_override_opt(effective_override);
+    let mut overlay =
+        OverlaySurface::popover(overlay_key, layout.popup_rect).with_surface_chrome(chrome);
     overlay.hits.push(
         HitRegion::new(overlay_key, CONTROL_LAYER, 0, layout.popup_rect)
             .with_cursor(CursorKind::Default),

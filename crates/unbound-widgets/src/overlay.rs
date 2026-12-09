@@ -759,6 +759,8 @@ pub struct AnchoredFlyoutStyle {
     pub shadow_blur: f32,
     /// 浮层底板不透明度（默认 `0.94`）。
     pub surface_opacity: f32,
+    /// 可选的局部表面材质覆写（ADR-0085；默认 `None`，跟随全局 `SurfaceStyle`）。
+    pub surface_override: Option<unbound_theme::SurfaceOverride>,
 }
 
 impl Default for AnchoredFlyoutStyle {
@@ -772,6 +774,7 @@ impl Default for AnchoredFlyoutStyle {
             border_width: 1.0,
             shadow_blur: 0.0,
             surface_opacity: ANCHORED_FLYOUT_DEFAULT_SURFACE_OPACITY,
+            surface_override: None,
         }
     }
 }
@@ -802,6 +805,16 @@ impl AnchoredFlyoutStyle {
     #[must_use]
     pub const fn with_shadow_blur(mut self, shadow_blur: f32) -> Self {
         self.shadow_blur = shadow_blur;
+        self
+    }
+
+    /// 显式锁定该锚定浮层的表面材质覆写（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(
+        mut self,
+        surface_override: unbound_theme::SurfaceOverride,
+    ) -> Self {
+        self.surface_override = Some(surface_override);
         self
     }
 }
@@ -880,44 +893,20 @@ impl AnchoredFlyoutFrame {
         self.placed.rect
     }
 
-    /// 构建标准锚定亚克力 [`crate::OverlaySurface`]（`OverlayKind::Popover` + `BackdropRequest` + 底板/描边/可选阴影图元）。
+    /// 构建标准锚定亚克力 [`crate::OverlaySurface`]（`OverlayKind::Popover` + `SurfaceChrome(SurfaceRole::Overlay)`）。
     #[must_use]
     pub fn build_popover_surface(&self, overlay_key: u64) -> crate::OverlaySurface {
-        use unbound_gpu::{GpuPrimitiveInstance, PrimType, SubElement};
-        use unbound_theme::Token;
-
         let popup_rect = self.placed.rect;
-        let mut overlay = crate::OverlaySurface::popover(overlay_key, popup_rect);
-        if let Some(backdrop) =
-            BackdropRequest::new(overlay_key, popup_rect, self.style.blur_radius)
-        {
-            overlay.backdrop = Some(backdrop.with_corner_radius(self.style.corner_radius));
-        }
-        if self.style.shadow_blur > 0.0 {
-            overlay.primitives.push(crate::primitive::instance(
-                popup_rect,
-                [self.style.corner_radius; 4],
-                Token::NONE,
-                Token::NONE,
-                0.0,
-                self.style.shadow_blur,
-                PrimType::Shadow,
-                SubElement::Shadow,
-                0,
-            ));
-        }
-        let mut bg = crate::primitive::outlined(
-            popup_rect,
-            self.style.corner_radius,
-            self.style.fill_token,
-            self.style.border_token,
-            self.style.border_width,
-            0.0,
-            0,
-        );
-        bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(0, self.style.surface_opacity);
-        overlay.primitives.push(bg);
-        overlay
+        let effective_override = self.style.surface_override.or_else(|| {
+            (self.style.blur_radius <= 0.0)
+                .then_some(unbound_theme::SurfaceOverride::Style(unbound_theme::SurfaceStyle::Solid))
+        });
+        let chrome = crate::surface_chrome::SurfaceChrome::overlay(popup_rect, 0)
+            .with_node(overlay_key)
+            .with_radius(self.style.corner_radius)
+            .with_shadow(self.style.shadow_blur)
+            .with_override_opt(effective_override);
+        crate::OverlaySurface::popover(overlay_key, popup_rect).with_surface_chrome(chrome)
     }
 }
 
@@ -2419,21 +2408,23 @@ mod tests {
         assert_eq!(surface.key, 0xCAFE);
         assert_eq!(surface.kind, OverlayKind::Popover);
         assert_eq!(surface.bounds, frame.popup_rect());
-        let backdrop = surface
-            .backdrop
-            .expect("default blur_radius = 16.0 should emit BackdropRequest");
-        assert!((backdrop.blur - ANCHORED_FLYOUT_DEFAULT_BLUR).abs() < 0.01);
-        assert_eq!(backdrop.corner_radii, [ACRYLIC_OVERLAY_RADIUS; 4]);
-        // shadow_blur > 0 时应同时发射阴影与底板两个图元。
-        assert_eq!(surface.primitives.len(), 2);
-        assert_eq!(
-            surface.primitives[0].prim_type(),
-            unbound_gpu::data::PrimType::Shadow
+        assert!(
+            surface.surface_chrome.is_some(),
+            "anchored flyout must attach Overlay SurfaceChrome"
         );
+
+        let mut collector = crate::SceneCollector::new(0);
+        let mut wrap = crate::WidgetOutput::default(); wrap.overlays.push(surface); collector.push(1, wrap);
+        assert_eq!(collector.backdrops.len(), 1);
+        assert_eq!(collector.backdrops[0].corner_radii, [ACRYLIC_OVERLAY_RADIUS; 4]);
+        // 经 SceneCollector 展开为 1 个统一 SDF RoundedRect 图元（同时携带阴影、底板与描边）。
+        assert_eq!(collector.primitives.len(), 1);
         assert_eq!(
-            surface.primitives[1].prim_type(),
+            collector.primitives[0].prim_type(),
             unbound_gpu::data::PrimType::RoundedRect
         );
+        assert!(collector.primitives[0].shadow_blur > 0);
+        assert!(collector.primitives[0].border_width > 0);
     }
 
     #[test]
@@ -2685,5 +2676,398 @@ mod tests {
         assert_eq!(entry.bounds, bounds);
         assert!(!entry.kind.light_dismiss());
         assert!(!entry.kind.escape_closes());
+    }
+
+    /// 针对指定浮层原语名称与 [`crate::surface_chrome::SurfaceContext`] 采集场景，
+    /// 便于在所有 11 个核心浮层原语上统一验证四档风格、降级与覆写契约。
+    fn collect_overlay_case(
+        kind: &str,
+        ctx: crate::surface_chrome::SurfaceContext,
+        override_opt: Option<unbound_theme::SurfaceOverride>,
+    ) -> crate::SceneCollector {
+        let vp = viewport();
+        let anchor = Rect::new(80.0, 80.0, 120.0, 32.0);
+        let mut collector = crate::SceneCollector::new(0);
+        collector.set_surface_context(ctx);
+
+        match kind {
+            "menu" => {
+                let mut desc = crate::menu::MenuDesc::context_menu(
+                    Rect::new(40.0, 40.0, 200.0, 80.0),
+                    vec![crate::menu::MenuItem::action("Open")],
+                );
+                desc.surface_override = override_opt;
+                let (out, _) = crate::menu::emit_menu(
+                    101,
+                    1,
+                    &desc,
+                    &crate::menu::MenuState::new(),
+                    crate::ControlState::default(),
+                );
+                collector.push(101, out);
+            }
+            "context_menu" => {
+                let mut svc = crate::context_menu::ContextMenuService::new();
+                svc.set_surface_override(override_opt);
+                svc.open(
+                    Vec2::new(60.0, 60.0),
+                    1,
+                    None,
+                    vec![crate::menu::MenuItem::action("Copy")],
+                );
+                let desc = svc
+                    .current_desc(180.0, 320.0, vp)
+                    .expect("context menu desc");
+                let (out, _) = crate::menu::emit_menu(
+                    102,
+                    1,
+                    &desc,
+                    &crate::menu::MenuState::new(),
+                    crate::ControlState::default(),
+                );
+                collector.push(102, out);
+            }
+            "popover" => {
+                let mut desc = crate::popover::PopoverDesc::new(anchor, vp, Vec2::new(200.0, 120.0));
+                desc.surface_override = override_opt;
+                let pop = crate::popover::emit_popover(103, 1, &desc, crate::ControlState::default());
+                collector.push(103, pop.output);
+            }
+            "combobox" => {
+                let mut desc = crate::combobox::ComboboxDesc::new(
+                    anchor,
+                    vec![crate::combobox::ComboItem::new("a", "Alpha")],
+                );
+                desc.surface_override = override_opt;
+                let state = crate::combobox::ComboboxState::new(&desc);
+                let out = crate::combobox::emit_combobox_popup(
+                    &desc,
+                    &state,
+                    Rect::new(80.0, 116.0, 180.0, 120.0),
+                    None,
+                    &mut [],
+                );
+                collector.push(104, out);
+            }
+            "input_dropdown" => {
+                let mut desc = crate::input_dropdown::InputDropdownDesc::new(anchor, vp).with_items(
+                    vec![crate::input_dropdown::InputDropdownItem::new("1", "Item 1")],
+                );
+                desc.surface_override = override_opt;
+                let mut state = crate::input_dropdown::InputDropdownState {
+                    open: true,
+                    ..crate::input_dropdown::InputDropdownState::default()
+                };
+                let out = crate::input_dropdown::emit_input_dropdown(105, &desc, &mut state);
+                collector.push(105, out);
+            }
+            "hover_card" => {
+                let mut desc =
+                    crate::hover_card::HoverCardDesc::new(anchor, vp, Vec2::new(220.0, 100.0));
+                desc.surface_override = override_opt;
+                let (out, _) = crate::hover_card::emit_hover_card(
+                    106,
+                    1,
+                    &desc,
+                    &[],
+                    crate::ControlState::default(),
+                );
+                collector.push(106, out);
+            }
+            "address_bar" => {
+                let mut desc = crate::address_bar::AddressBarDesc::new(
+                    Rect::new(40.0, 24.0, 420.0, 32.0),
+                    vec!["Home".to_owned(), "Docs".to_owned()],
+                )
+                .with_history_paths(vec!["/Home/Docs".to_owned(), "/Home/Work".to_owned()]);
+                desc.viewport = Some(vp);
+                desc.surface_override = override_opt;
+                let mut state = crate::address_bar::AddressBarState::new();
+                assert!(state.open_history_dropdown(&desc));
+                let out = crate::address_bar::emit_address_bar(
+                    107,
+                    &desc,
+                    &state,
+                    crate::ControlState::default(),
+                    &[],
+                );
+                collector.push(107, out);
+            }
+            "scale_osd" => {
+                let mut desc = crate::scale_osd::ScaleOsdDesc::new(vp, 1.25);
+                desc.visible = true;
+                desc.opacity = 1.0;
+                desc.surface_override = override_opt;
+                let out = crate::scale_osd::emit_scale_osd(
+                    108,
+                    &desc,
+                    crate::ControlState::default(),
+                    &[],
+                );
+                collector.push(108, out);
+            }
+            "alert_dialog" => {
+                let mut desc = crate::alert_dialog::AlertDialogDesc::new(
+                    Rect::new(400.0, 220.0, 380.0, 180.0),
+                    "Confirm action",
+                );
+                desc.surface_override = override_opt;
+                let out = crate::alert_dialog::emit_alert_dialog(
+                    109,
+                    vp,
+                    &desc,
+                    &[],
+                    crate::ControlState::default(),
+                );
+                collector.push(109, out.output);
+            }
+            "modal" => {
+                let mut desc =
+                    crate::modal::ModalDesc::new(Rect::new(360.0, 180.0, 440.0, 260.0));
+                desc.surface_override = override_opt;
+                let out = crate::modal::emit_modal(
+                    110,
+                    vp,
+                    &desc,
+                    &[110],
+                    crate::ControlState::default(),
+                );
+                collector.push(110, out.output);
+            }
+            "anchored_flyout" => {
+                let mut style =
+                    AnchoredFlyoutStyle::default().with_shadow_blur(ACRYLIC_OVERLAY_SHADOW);
+                style.surface_override = override_opt;
+                let frame = AnchoredFlyoutFrame::place(
+                    anchor,
+                    Vec2::new(240.0, 140.0),
+                    vp,
+                    Placement::BottomStart,
+                    style,
+                );
+                let mut wrap = crate::WidgetOutput::default(); wrap.overlays.push(frame.build_popover_surface(111)); collector.push(111, wrap);
+            }
+            other => panic!("unknown overlay case: {other}"),
+        }
+
+        collector
+    }
+
+    const ALL_OVERLAY_CASES: [&str; 11] = [
+        "menu",
+        "context_menu",
+        "popover",
+        "combobox",
+        "input_dropdown",
+        "hover_card",
+        "address_bar",
+        "scale_osd",
+        "alert_dialog",
+        "modal",
+        "anchored_flyout",
+    ];
+
+    #[test]
+    fn all_overlay_primitives_follow_four_surface_styles() {
+        use unbound_gpu::data::PrimType;
+        use unbound_theme::{SurfaceStyle, ThemeKind, Token};
+
+        for kind in ALL_OVERLAY_CASES {
+            // 1. Acrylic：产出 Transient 档毛玻璃背板请求与半透明釉面填充。
+            let acrylic = collect_overlay_case(
+                kind,
+                crate::surface_chrome::SurfaceContext {
+                    theme: ThemeKind::Dark,
+                    style: SurfaceStyle::Acrylic,
+                    system_transparency_enabled: true,
+                },
+                None,
+            );
+            assert_eq!(
+                acrylic.backdrops.len(),
+                1,
+                "{kind}: Acrylic must emit exactly 1 BackdropRequest"
+            );
+            assert_eq!(acrylic.backdrops[0].preset, AcrylicPreset::Transient);
+            assert!(
+                acrylic.primitives.iter().any(|p| {
+                    p.fill_token_or_uv == u32::from(Token::ACRYLIC_TINT_TRANSIENT.raw())
+                        && p.opacity() < 0.5
+                }),
+                "{kind}: Acrylic must emit translucent ACRYLIC_TINT_TRANSIENT fill"
+            );
+
+            // 2. Solid：0 毛玻璃请求，全不透明 ACRYLIC_FALLBACK + FLYOUT_STROKE。
+            let solid = collect_overlay_case(
+                kind,
+                crate::surface_chrome::SurfaceContext {
+                    theme: ThemeKind::Dark,
+                    style: SurfaceStyle::Solid,
+                    system_transparency_enabled: true,
+                },
+                None,
+            );
+            assert!(
+                solid.backdrops.is_empty(),
+                "{kind}: Solid must emit 0 BackdropRequests"
+            );
+            assert!(
+                solid.primitives.iter().any(|p| {
+                    p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                        && (p.opacity() - 1.0).abs() < 0.01
+                }),
+                "{kind}: Solid must emit opaque ACRYLIC_FALLBACK fill"
+            );
+
+            // 3. Translucent：0 毛玻璃请求，半透明薄纱 ACRYLIC_FALLBACK（0.70..0.95）。
+            let translucent = collect_overlay_case(
+                kind,
+                crate::surface_chrome::SurfaceContext {
+                    theme: ThemeKind::Dark,
+                    style: SurfaceStyle::Translucent,
+                    system_transparency_enabled: true,
+                },
+                None,
+            );
+            assert!(
+                translucent.backdrops.is_empty(),
+                "{kind}: Translucent must emit 0 BackdropRequests"
+            );
+            assert!(
+                translucent.primitives.iter().any(|p| {
+                    p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                        && p.opacity() > 0.70
+                        && p.opacity() < 0.95
+                }),
+                "{kind}: Translucent must emit frosted ACRYLIC_FALLBACK fill"
+            );
+
+            // 4. Flat：0 毛玻璃请求，全不透明实色 + CARD_BORDER + 0 阴影图元。
+            let flat = collect_overlay_case(
+                kind,
+                crate::surface_chrome::SurfaceContext {
+                    theme: ThemeKind::Dark,
+                    style: SurfaceStyle::Flat,
+                    system_transparency_enabled: true,
+                },
+                None,
+            );
+            assert!(
+                flat.backdrops.is_empty(),
+                "{kind}: Flat must emit 0 BackdropRequests"
+            );
+            assert!(
+                flat.primitives
+                    .iter()
+                    .all(|p| p.prim_type() != PrimType::Shadow),
+                "{kind}: Flat must suppress overlay shadow primitives"
+            );
+            assert!(
+                flat.primitives
+                    .iter()
+                    .any(|p| p.border_token_or_tex == u32::from(Token::CARD_BORDER.raw())),
+                "{kind}: Flat must use CARD_BORDER stroke"
+            );
+        }
+    }
+
+    #[test]
+    fn all_overlay_primitives_degrade_under_high_contrast_and_disabled_transparency() {
+        use unbound_theme::{SurfaceStyle, ThemeKind, Token};
+
+        let degraded_contexts = [
+            (
+                "high_contrast",
+                crate::surface_chrome::SurfaceContext {
+                    theme: ThemeKind::HighContrast,
+                    style: SurfaceStyle::Acrylic,
+                    system_transparency_enabled: true,
+                },
+            ),
+            (
+                "transparency_disabled",
+                crate::surface_chrome::SurfaceContext {
+                    theme: ThemeKind::Light,
+                    style: SurfaceStyle::Acrylic,
+                    system_transparency_enabled: false,
+                },
+            ),
+        ];
+
+        for (label, ctx) in degraded_contexts {
+            for kind in ALL_OVERLAY_CASES {
+                let collector = collect_overlay_case(kind, ctx, None);
+                assert!(
+                    collector.backdrops.is_empty(),
+                    "{kind} under {label}: must emit 0 BackdropRequests"
+                );
+                assert!(
+                    collector.primitives.iter().any(|p| {
+                        p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                            && (p.opacity() - 1.0).abs() < 0.01
+                    }),
+                    "{kind} under {label}: must degrade to opaque ACRYLIC_FALLBACK"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn all_overlay_primitives_honor_explicit_surface_override() {
+        use unbound_theme::{SurfaceOverride, SurfaceRecipe, SurfaceStyle, ThemeKind, Token};
+
+        let acrylic_ctx = crate::surface_chrome::SurfaceContext {
+            theme: ThemeKind::Dark,
+            style: SurfaceStyle::Acrylic,
+            system_transparency_enabled: true,
+        };
+        let custom_recipe = SurfaceRecipe {
+            fill_token: Token::SURFACE_SUNKEN,
+            fill_opacity: 0.91,
+            border_token: Token::CARD_BORDER,
+            border_width: 1.5,
+            top_highlight_token: Token::NONE,
+            shadow_scale: 0.5,
+            acrylic_preset: None,
+            blur_radius: None,
+        };
+
+        for kind in ALL_OVERLAY_CASES {
+            // 1. 显式锁定 Solid：即使全局 Acrylic 也必须抑制毛玻璃请求并保持全不透明。
+            let locked_solid = collect_overlay_case(
+                kind,
+                acrylic_ctx,
+                Some(SurfaceOverride::Style(SurfaceStyle::Solid)),
+            );
+            assert!(
+                locked_solid.backdrops.is_empty(),
+                "{kind}: SurfaceOverride::Style(Solid) must suppress BackdropRequest"
+            );
+            assert!(
+                locked_solid.primitives.iter().any(|p| {
+                    p.fill_token_or_uv == u32::from(Token::ACRYLIC_FALLBACK.raw())
+                        && (p.opacity() - 1.0).abs() < 0.01
+                }),
+                "{kind}: SurfaceOverride::Style(Solid) must emit opaque ACRYLIC_FALLBACK"
+            );
+
+            // 2. 显式锁定自定义配方：必须按自定义填充令牌与不透明度发射。
+            let locked_recipe = collect_overlay_case(
+                kind,
+                acrylic_ctx,
+                Some(SurfaceOverride::Recipe(custom_recipe)),
+            );
+            assert!(
+                locked_recipe.backdrops.is_empty(),
+                "{kind}: custom recipe without acrylic_preset must emit 0 BackdropRequests"
+            );
+            assert!(
+                locked_recipe.primitives.iter().any(|p| {
+                    p.fill_token_or_uv == u32::from(Token::SURFACE_SUNKEN.raw())
+                        && (p.opacity() - 0.91).abs() < 0.02
+                }),
+                "{kind}: custom recipe must emit SURFACE_SUNKEN with opacity 0.91"
+            );
+        }
     }
 }

@@ -15,7 +15,7 @@ use unbound_input::{
 };
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
-use unbound_theme::Token;
+use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
 
 use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::icon_renderer::IconDrawCommand;
@@ -27,6 +27,7 @@ use crate::scroll::{
 };
 use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
+use crate::surface_chrome::SurfaceChrome;
 use crate::{ControlState, PointerPhase, WidgetDesc, WidgetOutput};
 
 /// 菜单的命中测试层级。
@@ -945,6 +946,8 @@ pub struct MenuDesc {
     compact_separators: bool,
     /// 菜单亚克力毛玻璃模糊半径（`MenuDesc::context_menu` 默认启用 [`MENU_BACKDROP_BLUR`]）。
     backdrop_blur: f32,
+    /// 可选的局部表面材质覆写（ADR-0085；默认 `None`，跟随全局 `SurfaceStyle`）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl MenuDesc {
@@ -962,6 +965,7 @@ impl MenuDesc {
             panel_padding: 0.0,
             compact_separators: false,
             backdrop_blur: MENU_BACKDROP_BLUR,
+            surface_override: None,
         }
     }
 
@@ -980,6 +984,7 @@ impl MenuDesc {
             panel_padding: MENU_PANEL_PADDING,
             compact_separators: true,
             backdrop_blur: MENU_BACKDROP_BLUR,
+            surface_override: None,
         }
     }
 
@@ -1007,6 +1012,13 @@ impl MenuDesc {
     #[must_use]
     pub fn with_backdrop_blur(mut self, blur: f32) -> Self {
         self.backdrop_blur = blur.max(0.0);
+        self
+    }
+
+    /// 显式锁定该菜单的表面材质覆写（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
         self
     }
 
@@ -1623,39 +1635,26 @@ pub fn emit_menu_with_rows_and_quick_actions(
     quick_renders: &[MenuQuickActionRender<'_>],
 ) -> (WidgetOutput, OverlayEntry) {
     let rect = desc.rect;
-    let radii = [desc.radius; 4];
     let offset = state.scroll_offset();
-    let mut primitives: Vec<GpuPrimitiveInstance> = Vec::with_capacity(3 + desc.items.len() * 3);
+    let mut primitives: Vec<GpuPrimitiveInstance> = Vec::with_capacity(desc.items.len() * 3);
     let mut payloads = Vec::new();
     let mut out = WidgetOutput::default();
 
-    primitives.push(instance(
-        rect,
-        radii,
-        Token::NONE,
-        Token::NONE,
-        0.0,
-        MENU_SHADOW,
-        PrimType::Shadow,
-        SubElement::Shadow,
-        desc.z,
-    ));
-    let mut panel_bg = surface(
-        rect,
-        desc.radius,
-        if control.disabled {
-            Token::SURFACE_SUNKEN
+    // 统一通过 `SurfaceChrome(SurfaceRole::Overlay)` 提交底板、描边、海拔阴影与按需毛玻璃请求；
+    // 禁用态或显式将 `backdrop_blur` 设为 `0.0` 时降级为 `SurfaceStyle::Solid`（若未显式覆写）。
+    let effective_override = desc.surface_override.or({
+        if control.disabled || desc.backdrop_blur <= 0.0 {
+            Some(SurfaceOverride::Style(SurfaceStyle::Solid))
         } else {
-            Token::OVERLAY_BG
-        },
-        desc.z,
-    );
-    if desc.backdrop_blur > 0.0 && !control.disabled {
-        // 启用 Win11 亚克力底板时降低菜单表面不透明度，让底层模糊纹理透过半透明叠色显现。
-        panel_bg.z_and_opacity =
-            GpuPrimitiveInstance::pack_z_opacity(desc.z, MENU_ACRYLIC_SURFACE_OPACITY);
-    }
-    primitives.push(panel_bg);
+            None
+        }
+    });
+    let panel_chrome = SurfaceChrome::overlay(rect, desc.z)
+        .with_node(node)
+        .with_radius(desc.radius)
+        .with_shadow(MENU_SHADOW)
+        .with_override_opt(effective_override);
+    out = out.with_surface(panel_chrome);
 
     // 菜单行元素统一抬升至 `row_z = desc.z + 1`，与菜单底板严格分层：
     // 面板阴影/底板(desc.z) < 行胶囊(row_z, Background) < 图标/字形/分隔线(row_z, Content) < 强调条/外框(row_z, Border)。
@@ -2028,23 +2027,7 @@ pub fn emit_menu_with_rows_and_quick_actions(
         }
     }
 
-    primitives.push(instance(
-        rect,
-        radii,
-        Token::NONE,
-        // `MenuFlyoutPresenterBorderBrush` = SurfaceStrokeColorFlyout。
-        if desc.backdrop_blur > 0.0 && !control.disabled {
-            Token::FLYOUT_STROKE
-        } else {
-            Token::CARD_BORDER
-        },
-        MENU_BORDER_WIDTH,
-        0.0,
-        PrimType::RoundedRect,
-        SubElement::Border,
-        row_z,
-    ));
-
+    // 面板外描边已由 `SurfaceChrome::overlay` 按当前 `SurfaceContext` 统一发射。
     // 仅当菜单内容高度超出视口可用高度时发射按需叠加滚动条；常规短菜单保持 0 滚动条图元。
     let overflow = desc.content_height() > desc.rect.height() + f32::EPSILON;
     if overflow {
@@ -2634,13 +2617,20 @@ mod tests {
         assert_eq!(req.z, 1100);
 
         let (out, _) = emit_menu(42, 1, &desc, &MenuState::new(), ControlState::default());
-        // 索引 1 为菜单面板背景：应处于 desc.z 且为半透明亚克力叠色。
-        let panel_bg = out.primitives[1];
-        assert_eq!(panel_bg.depth_u16(), 1100);
-        assert!((panel_bg.opacity() - MENU_ACRYLIC_SURFACE_OPACITY).abs() < 0.02);
+        assert_eq!(out.surfaces.len(), 1);
+        assert_eq!(out.surfaces[0].z, 1100);
 
-        // 索引 2 为首行胶囊：应严格位于面板背景之上（desc.z + 1）。
-        let row_pill = out.primitives[2];
+        let mut collector = crate::SceneCollector::new(0);
+        collector.push(42, out.clone());
+        // `SurfaceChrome::overlay` 展开为 1 个统一 SDF 面板图元（含阴影、半透明底板与描边）与 1 个毛玻璃请求。
+        assert_eq!(collector.backdrops.len(), 1);
+        assert_eq!(collector.backdrops[0].z, 1100);
+        let panel_bg = collector.primitives[0];
+        assert_eq!(panel_bg.depth_u16(), 1100);
+        assert!(panel_bg.opacity() < 0.5);
+
+        // 首行胶囊应严格位于面板背景之上（desc.z + 1）。
+        let row_pill = out.primitives[0];
         assert_eq!(row_pill.depth_u16(), 1101);
         assert_eq!(
             (row_pill.prim_type_and_flags >> 16) & 0x7,
@@ -2691,8 +2681,9 @@ mod tests {
         let tall_desc = MenuDesc::new(Rect::new(40.0, 40.0, 220.0, 200.0), items);
         let mut tall_state = MenuState::new();
         let idle_out = emit_menu(node, 1, &tall_desc, &tall_state, ControlState::default()).0;
-        // 2 个外框图元 + 20 行 * 2 + 1 边框 + 2 滚动条槽位 = 45。
-        assert_eq!(idle_out.primitives.len(), 45);
+        // 外框迁入 SurfaceChrome 后：20 行 * 2 + 2 滚动条槽位 = 42，外框 1 条 SurfaceChrome。
+        assert_eq!(idle_out.surfaces.len(), 1);
+        assert_eq!(idle_out.primitives.len(), 42);
         let track_hit = idle_out
             .sub_hits
             .iter()
@@ -2707,15 +2698,16 @@ mod tests {
         assert_eq!(thumb_hit.layer, MENU_LAYER);
         assert!(tall_desc.rect.contains_rect(&track_hit.bounds));
         assert!(tall_desc.rect.contains_rect(&thumb_hit.bounds));
-        assert_eq!(idle_out.primitives[43].opacity(), 0.0);
-        assert!((idle_out.primitives[44].size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
+        assert_eq!(idle_out.primitives[40].opacity(), 0.0);
+        assert!((idle_out.primitives[41].size[0] - SCROLLBAR_THUMB_IDLE_WIDTH).abs() < 0.01);
 
         // 悬停展开为 6px 粗滑块与半透明轨道胶囊，图元总数保持恒定。
         tall_state.set_scrollbar_hovered(true);
         let hovered_out = emit_menu(node, 1, &tall_desc, &tall_state, ControlState::default()).0;
-        assert_eq!(hovered_out.primitives.len(), 45);
-        assert!(hovered_out.primitives[43].opacity() > 0.0);
-        assert!((hovered_out.primitives[44].size[0] - SCROLLBAR_THUMB_WIDTH).abs() < 0.01);
+        assert_eq!(hovered_out.surfaces.len(), 1);
+        assert_eq!(hovered_out.primitives.len(), 42);
+        assert!(hovered_out.primitives[40].opacity() > 0.0);
+        assert!((hovered_out.primitives[41].size[0] - SCROLLBAR_THUMB_WIDTH).abs() < 0.01);
 
         // 点击轨道翻页与拖拽滑块。
         let track_click = Vec2::new(track_hit.bounds.center().x, track_hit.bounds.max().y - 4.0);

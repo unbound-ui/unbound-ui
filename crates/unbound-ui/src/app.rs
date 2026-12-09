@@ -460,6 +460,7 @@ enum PendingContextOp {
     DismissScaleOsd,
     SetTheme(ThemeKind),
     SetTransparencyEnabled(bool),
+    SetSurfaceStyle(unbound_theme::SurfaceStyle),
 }
 
 /// 传递给业务应用的只读/交互上下文。
@@ -473,6 +474,7 @@ pub struct AppContext {
     theme: ThemeKind,
     system_accent: Option<unbound_math::Color>,
     transparency_enabled: bool,
+    surface_style: unbound_theme::SurfaceStyle,
     reduced_motion: bool,
     title_bar_height: f32,
     console_drawer_height: f32,
@@ -534,10 +536,16 @@ impl AppContext {
         self.system_accent
     }
 
-    /// 操作系统当前的透明效果开关状态（默认为 `true`）。
+    /// 操作系统当前的透明效果开关状态（只读系统策略信号，默认为 `true`）。
     #[must_use]
     pub const fn transparency_enabled(&self) -> bool {
         self.transparency_enabled
+    }
+
+    /// 当前全局表面材质风格（默认 [`unbound_theme::SurfaceStyle::Acrylic`]，ADR-0085）。
+    #[must_use]
+    pub const fn surface_style(&self) -> unbound_theme::SurfaceStyle {
+        self.surface_style
     }
 
     /// 当前窗口是否处于激活聚焦态。
@@ -705,7 +713,7 @@ impl AppContext {
         )
     }
 
-    /// 设置全局透明效果开关（关闭时应用内亚克力浮层无抖动回退纯色底板）。
+    /// 设置只读系统透明策略状态（关闭时所有表面无抖动回退纯色底板且不改写 `surface_style`）。
     pub fn set_transparency_enabled(&mut self, enabled: bool) {
         if self.transparency_enabled != enabled {
             self.transparency_enabled = enabled;
@@ -713,6 +721,16 @@ impl AppContext {
         }
         self.pending_ops
             .push(PendingContextOp::SetTransparencyEnabled(enabled));
+    }
+
+    /// 设置全局表面材质风格（毛玻璃 / 纯色 / 半透明薄纱 / 极简扁平，ADR-0085）。
+    pub fn set_surface_style(&mut self, style: unbound_theme::SurfaceStyle) {
+        if self.surface_style != style {
+            self.surface_style = style;
+            self.dirty = true;
+        }
+        self.pending_ops
+            .push(PendingContextOp::SetSurfaceStyle(style));
     }
 
     fn build_scale_osd_desc(&self) -> unbound_widgets::ScaleOsdDesc {
@@ -3427,6 +3445,7 @@ fn run_app_headless<A: UnboundApp>(
         theme: resolved_theme,
         system_accent: None,
         transparency_enabled: true,
+        surface_style: unbound_theme::SurfaceStyle::Acrylic,
         reduced_motion: true,
         title_bar_height,
         console_drawer_height: 0.0,
@@ -3706,6 +3725,7 @@ pub fn run_app<A: UnboundApp>(mut config: AppConfig, app: A) -> Result<(), Strin
         theme: resolved_theme,
         system_accent: None,
         transparency_enabled: true,
+        surface_style: unbound_theme::SurfaceStyle::Acrylic,
         reduced_motion: false,
         title_bar_height,
         console_drawer_height: 0.0,
@@ -3826,6 +3846,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
             theme: resolved_theme,
             system_accent: None,
             transparency_enabled: true,
+            surface_style: unbound_theme::SurfaceStyle::Acrylic,
             reduced_motion: false,
             title_bar_height,
             console_drawer_height: 0.0,
@@ -3873,6 +3894,7 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
         self.ui_ctx.ui_scale = rt_ctx.ui_scale;
         self.ui_ctx.theme = rt_ctx.theme;
         self.ui_ctx.transparency_enabled = rt_ctx.transparency_enabled();
+        self.ui_ctx.surface_style = rt_ctx.surface_style();
         self.ui_ctx.window_focused = rt_ctx.window_focused;
         self.ui_ctx.scale_osd.set_config(rt_ctx.scale_osd_config());
         self.ui_ctx.scale_osd.sync_scale_silent(rt_ctx.ui_scale);
@@ -3909,6 +3931,9 @@ impl<A: UnboundApp> FacadeAppAdapter<A> {
                 }
                 PendingContextOp::SetTransparencyEnabled(enabled) => {
                     rt_ctx.set_transparency_enabled(enabled);
+                }
+                PendingContextOp::SetSurfaceStyle(style) => {
+                    rt_ctx.set_surface_style(style);
                 }
             }
         }
@@ -4054,6 +4079,7 @@ mod tests {
             theme: ThemeKind::Dark,
             system_accent: None,
             transparency_enabled: true,
+            surface_style: unbound_theme::SurfaceStyle::Acrylic,
             reduced_motion: true,
             title_bar_height: 32.0,
             console_drawer_height: 0.0,
@@ -4392,6 +4418,7 @@ mod tests {
             theme: ThemeKind::Dark,
             system_accent: None,
             transparency_enabled: true,
+            surface_style: unbound_theme::SurfaceStyle::Acrylic,
             reduced_motion: true,
             title_bar_height: 32.0,
             console_drawer_height: 0.0,

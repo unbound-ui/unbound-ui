@@ -1,0 +1,416 @@
+//! ADR-0085 / Issue #1061 全局表面材质体系 L2 预算不变量与 L3 离屏 GPU 像素验收测试。
+//!
+//! - L2（无条件运行）：
+//!   1. 静止纯卡片页面（仅含 `Card` 无 `Panel`/`Overlay`）在全部 4 档风格下严格 0 常驻模糊 Pass；
+//!   2. 多层嵌套 `Panel` + `Overlay` 场景严格遵守 ADR-0069 `MAX_BACKDROP_TIERS = 4` 分层预算不变量。
+//! - L3（`#[cfg(feature = "offscreen-test")]`，在真实 Vulkan / Lavapipe 离屏设备运行）：
+//!   在单帧内同时渲染高对比度红/青双色底图 + `Card` + `Panel` + `Overlay`，逐像素验证：
+//!   1. `Acrylic`：毛玻璃透底混色 + 接缝模糊过渡 + 海拔阴影；
+//!   2. `Solid`：全不透明实色零透底 + 保留海拔阴影；
+//!   3. `Translucent`：0 模糊 Pass + 半透明透底薄纱；
+//!   4. `Flat`：全不透明实色零透底 + 阴影彻底归零（外沿像素与 `Solid` 存在可测量差异）；
+//!   5. `system_transparency_enabled = false` 与 `ThemeKind::HighContrast`：无损回退纯色零透底，且不篡改用户保存的 `surface_style`。
+
+use std::collections::BTreeSet;
+use unbound_app::prelude::*;
+use unbound_gpu::frame::MAX_BACKDROP_TIERS;
+use unbound_math::{Rect, Vec2};
+use unbound_theme::SurfaceStyle;
+use unbound_widgets::settings_card::{SettingsCardDesc, emit_settings_card};
+use unbound_widgets::shell::{FeatureCardDesc, emit_feature_card};
+use unbound_widgets::{ControlState, FluentIcon, SurfaceChrome, WidgetOutput};
+
+const STATIC_CARD_BASE_KEY: u64 = 6100;
+const NESTED_SURFACE_BASE_KEY: u64 = 6200;
+
+/// 仅含多张流内 `Card`（无 `Panel`/`Overlay`）的静止页面。
+#[derive(Default)]
+struct StaticCardsOnlyApp;
+
+impl Application for StaticCardsOnlyApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::default()
+    }
+
+    fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        // 混合多种已迁移至 SurfaceChrome::card 的流内卡片原语。
+        for i in 0..4u64 {
+            let y = 16.0 + (i as f32) * 88.0;
+            let card_rect = Rect::new(24.0, y, 280.0, 72.0);
+            let sc = emit_settings_card(
+                STATIC_CARD_BASE_KEY + i,
+                &SettingsCardDesc::new(card_rect, "Card Title"),
+                ControlState::default(),
+                &mut [],
+                &mut [],
+                &[],
+            );
+            ui.push(STATIC_CARD_BASE_KEY + i, sc);
+
+            let fc_rect = Rect::new(320.0, y, 260.0, 72.0);
+            let fc = emit_feature_card(
+                STATIC_CARD_BASE_KEY + 10 + i,
+                &FeatureCardDesc::new("Feature", "Summary", FluentIcon::Home).with_rect(fc_rect),
+                ControlState::default(),
+                &mut [],
+                &mut [],
+            );
+            ui.push(STATIC_CARD_BASE_KEY + 10 + i, fc);
+        }
+    }
+}
+
+/// 含 6 层不同 z 深度 `Panel` + `Overlay` 嵌套表面的预算测试应用。
+#[derive(Default)]
+struct DeepNestedBackdropsApp;
+
+impl Application for DeepNestedBackdropsApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        _event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        EventOutcome::default()
+    }
+
+    fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+        let z_levels = [100u16, 200, 300, 1200, 1400, 1600];
+        for (idx, &z) in z_levels.iter().enumerate() {
+            let key = NESTED_SURFACE_BASE_KEY + idx as u64;
+            let inset = (idx as f32) * 20.0;
+            let rect = Rect::new(40.0 + inset, 40.0 + inset, 300.0, 180.0);
+            let chrome = if idx < 2 {
+                SurfaceChrome::panel(rect, z).with_node(key)
+            } else {
+                SurfaceChrome::overlay(rect, z).with_node(key)
+            };
+            ui.push(key, WidgetOutput::default().with_surface(chrome));
+        }
+    }
+}
+
+#[test]
+fn l2_static_card_only_page_emits_zero_blur_passes() {
+    let mut rt = AppRuntime::new(StaticCardsOnlyApp, Vec2::new(640.0, 420.0));
+    for style in [
+        SurfaceStyle::Acrylic,
+        SurfaceStyle::Solid,
+        SurfaceStyle::Translucent,
+        SurfaceStyle::Flat,
+    ] {
+        rt.context_mut().set_surface_style(style);
+        rt.frame(0.016);
+        assert!(
+            rt.scene().backdrops.is_empty(),
+            "static card-only frame must emit 0 persistent blur passes under {style:?}, got {}",
+            rt.scene().backdrops.len()
+        );
+    }
+}
+
+#[test]
+fn l2_nested_surfaces_respect_max_backdrop_tiers_budget() {
+    assert_eq!(
+        MAX_BACKDROP_TIERS, 4,
+        "ADR-0069 MAX_BACKDROP_TIERS must be 4"
+    );
+
+    let mut rt = AppRuntime::new(DeepNestedBackdropsApp, Vec2::new(640.0, 420.0));
+    rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
+    rt.frame(0.016);
+
+    // 6 个不同 z 的 Panel/Overlay 表面均发出 BackdropRequest；GPU 渲染器按 MAX_BACKDROP_TIERS=4 截断分层。
+    assert_eq!(rt.scene().backdrops.len(), 6);
+    let distinct_z: BTreeSet<u16> = rt
+        .scene()
+        .backdrops
+        .iter()
+        .filter(|b| b.z > 0)
+        .map(|b| b.z)
+        .collect();
+    assert_eq!(distinct_z.len(), 6);
+    let capped_tiers: Vec<u16> = distinct_z.into_iter().take(MAX_BACKDROP_TIERS).collect();
+    assert_eq!(capped_tiers.len(), MAX_BACKDROP_TIERS);
+    assert_eq!(capped_tiers, vec![100, 200, 300, 1200]);
+
+    // 切到 Solid / Translucent / Flat 后，全部 6 个嵌套表面均 0 模糊 Pass。
+    for style in [
+        SurfaceStyle::Solid,
+        SurfaceStyle::Translucent,
+        SurfaceStyle::Flat,
+    ] {
+        rt.context_mut().set_surface_style(style);
+        rt.frame(0.016);
+        assert!(
+            rt.scene().backdrops.is_empty(),
+            "nested surfaces must emit 0 backdrop blurs under {style:?}"
+        );
+    }
+}
+
+#[cfg(feature = "offscreen-test")]
+mod l3_offscreen_pixel_acceptance {
+    use super::*;
+    use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness};
+    use unbound_gpu::data::{BlendMode, CLIP_NONE, GpuPrimitiveInstance, PrimType, SubElement};
+    use unbound_theme::{ThemeKind, Token};
+
+    const CARD_RECT: Rect = Rect::new(40.0, 40.0, 200.0, 110.0);
+    const PANEL_RECT: Rect = Rect::new(280.0, 40.0, 200.0, 110.0);
+    const OVERLAY_RECT: Rect = Rect::new(140.0, 210.0, 240.0, 110.0);
+
+    fn rect_prim(rect: Rect, fill: Token, z: u16) -> GpuPrimitiveInstance {
+        GpuPrimitiveInstance {
+            chunk_id: [0, 0],
+            local_pos: [rect.origin.x, rect.origin.y],
+            size: [rect.size.x, rect.size.y],
+            corner_radii: [0; 4],
+            border_width: 0,
+            shadow_blur: 0,
+            z_and_opacity: GpuPrimitiveInstance::pack_z_opacity(z, 1.0),
+            fill_token_or_uv: u32::from(fill.raw()),
+            border_token_or_tex: u32::from(Token::NONE.raw()),
+            prim_type_and_flags: GpuPrimitiveInstance::pack_type(
+                PrimType::RoundedRect,
+                BlendMode::Normal,
+                SubElement::Background as u16,
+            ),
+            extra_payload_idx: 0,
+            clip_idx: CLIP_NONE,
+            transform_idx: 0,
+        }
+    }
+
+    /// 单帧内同时渲染高对比度底图（各表面下方左红 DANGER 右绿 SUCCESS 拼色，外沿亮底 ON_SURFACE 供阴影观测）+ Card + Panel + Overlay。
+    #[derive(Default)]
+    struct SurfaceMaterialL3App;
+
+    impl Application for SurfaceMaterialL3App {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::default()
+        }
+
+        fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+            // 全部底图与表面通过 ui.push 按严格从后到前顺序提交（z=1 底板 < z=10 条带 < z=200/300/1200 表面）。
+            let mut bg_out = WidgetOutput::default();
+            bg_out.primitives.push(rect_prim(
+                Rect::new(0.0, 0.0, 560.0, 400.0),
+                Token::ON_SURFACE,
+                1,
+            ));
+            let stripes = [
+                // Card 底层左红右绿（接缝 x=140）
+                (Rect::new(40.0, 40.0, 100.0, 110.0), Token::ERROR),
+                (Rect::new(140.0, 40.0, 100.0, 110.0), Token::SUCCESS),
+                // Panel 底层左红右绿（接缝 x=380）
+                (Rect::new(280.0, 40.0, 100.0, 110.0), Token::ERROR),
+                (Rect::new(380.0, 40.0, 100.0, 110.0), Token::SUCCESS),
+                // Overlay 底层左红右绿（接缝 x=260，外沿保持亮底 ON_SURFACE 供测阴影）
+                (Rect::new(140.0, 210.0, 120.0, 110.0), Token::ERROR),
+                (Rect::new(260.0, 210.0, 120.0, 110.0), Token::SUCCESS),
+            ];
+            for (rect, token) in stripes {
+                bg_out.primitives.push(rect_prim(rect, token, 10));
+            }
+            ui.push(1, bg_out);
+
+            // 三个 SurfaceRole 原语均覆盖在对应红/青接缝之上。
+            let card_chrome = SurfaceChrome::card(CARD_RECT, 200)
+                .with_node(20)
+                .with_corner_radii([8.0; 4])
+                .with_shadow(0.0);
+            ui.push(20, WidgetOutput::default().with_surface(card_chrome));
+
+            let panel_chrome = SurfaceChrome::panel(PANEL_RECT, 300)
+                .with_node(21)
+                .with_corner_radii([8.0; 4])
+                .with_shadow(0.0);
+            ui.push(21, WidgetOutput::default().with_surface(panel_chrome));
+
+            let overlay_chrome = SurfaceChrome::overlay(OVERLAY_RECT, 1200)
+                .with_node(22)
+                .with_corner_radii([8.0; 4])
+                .with_shadow(18.0);
+            ui.push(22, WidgetOutput::default().with_surface(overlay_chrome));
+        }
+    }
+
+    fn sample_rgb(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 3] {
+        let idx = ((y * width + x) * 4) as usize;
+        [rgba[idx], rgba[idx + 1], rgba[idx + 2]]
+    }
+
+    fn channel_diff(a: [u8; 3], b: [u8; 3]) -> i32 {
+        (i32::from(a[0]) - i32::from(b[0])).abs()
+            + (i32::from(a[1]) - i32::from(b[1])).abs()
+            + (i32::from(a[2]) - i32::from(b[2])).abs()
+    }
+
+    fn luma(rgb: [u8; 3]) -> i32 {
+        (i32::from(rgb[0]) * 30 + i32::from(rgb[1]) * 59 + i32::from(rgb[2]) * 11) / 100
+    }
+
+    #[test]
+    fn l3_offscreen_four_surface_styles_and_degradation_pixel_acceptance() {
+        let mut harness = match OffscreenTestHarness::try_new(SurfaceMaterialL3App, 560, 400) {
+            Ok(h) => h,
+            Err(OffscreenInitError::NoVulkanDevice(reason)) => {
+                eprintln!("skipping L3 surface material pixel acceptance test: {reason}");
+                return;
+            }
+            Err(err) => panic!("OffscreenTestHarness init failed: {err}"),
+        };
+
+        let render_mode = |h: &mut OffscreenTestHarness<SurfaceMaterialL3App>,
+                           theme: ThemeKind,
+                           style: SurfaceStyle,
+                           sys_transparency: bool| {
+            h.runtime_mut().set_theme(theme);
+            h.runtime_mut().context_mut().set_surface_style(style);
+            h.runtime_mut()
+                .context_mut()
+                .set_transparency_enabled(sys_transparency);
+            h.runtime_mut().invalidate();
+            h.render_frame(1.0 / 60.0)
+                .expect("render surface material L3 frame")
+        };
+
+        // 1. Acrylic（Dark + 系统透明开启）：Panel/Overlay 产出毛玻璃模糊 + 透底混色；Card 半透明透底但 0 模糊。
+        let acrylic = render_mode(&mut harness, ThemeKind::Dark, SurfaceStyle::Acrylic, true);
+        assert_eq!(
+            harness.runtime().scene().backdrops.len(),
+            2,
+            "Acrylic frame with 1 Card + 1 Panel + 1 Overlay must emit exactly 2 backdrop blurs (Panel + Overlay, 0 for Card)"
+        );
+        let acrylic_card_l = sample_rgb(&acrylic.rgba, acrylic.width, 80, 95);
+        let acrylic_card_r = sample_rgb(&acrylic.rgba, acrylic.width, 200, 95);
+        let acrylic_ov_l = sample_rgb(&acrylic.rgba, acrylic.width, 180, 265);
+        let acrylic_ov_r = sample_rgb(&acrylic.rgba, acrylic.width, 340, 265);
+        assert!(
+            acrylic_card_l[0] > acrylic_card_r[0] && acrylic_card_r[1] > acrylic_card_l[1],
+            "Acrylic Card must transmit underlying crimson/cyan tint: left={acrylic_card_l:?}, right={acrylic_card_r:?}"
+        );
+        assert!(
+            acrylic_ov_l[0] > acrylic_ov_r[0] && acrylic_ov_r[1] > acrylic_ov_l[1],
+            "Acrylic Overlay must transmit blurred crimson/cyan backdrop: left={acrylic_ov_l:?}, right={acrylic_ov_r:?}"
+        );
+
+        // 2. Solid：全不透明实底，红/青底色完全不透出，且保留 Overlay 外沿海拔阴影。
+        let solid = render_mode(&mut harness, ThemeKind::Dark, SurfaceStyle::Solid, true);
+        assert!(harness.runtime().scene().backdrops.is_empty());
+        let solid_card_l = sample_rgb(&solid.rgba, solid.width, 80, 95);
+        let solid_card_r = sample_rgb(&solid.rgba, solid.width, 200, 95);
+        let solid_ov_l = sample_rgb(&solid.rgba, solid.width, 180, 265);
+        let solid_ov_r = sample_rgb(&solid.rgba, solid.width, 340, 265);
+        assert!(
+            channel_diff(solid_card_l, solid_card_r) <= 2,
+            "Solid Card must be opaque with zero color bleed: left={solid_card_l:?}, right={solid_card_r:?}"
+        );
+        assert!(
+            channel_diff(solid_ov_l, solid_ov_r) <= 2,
+            "Solid Overlay must be opaque with zero color bleed: left={solid_ov_l:?}, right={solid_ov_r:?}"
+        );
+        // 采样 Overlay 正下方外沿 4px 处的浅灰背景（y = 324），验证阴影使像素比纯浅灰底（y = 385）更暗。
+        let solid_shadow_px = sample_rgb(&solid.rgba, solid.width, 260, 324);
+        let bg_ref_px = sample_rgb(&solid.rgba, solid.width, 260, 385);
+        assert!(
+            luma(solid_shadow_px) < luma(bg_ref_px) - 3,
+            "Solid Overlay must cast visible elevation shadow: shadow={solid_shadow_px:?}, bg={bg_ref_px:?}"
+        );
+
+        // 3. Translucent：0 模糊 Pass，但红/青底色仍通过半透明薄纱清晰透出。
+        let translucent = render_mode(
+            &mut harness,
+            ThemeKind::Dark,
+            SurfaceStyle::Translucent,
+            true,
+        );
+        assert!(harness.runtime().scene().backdrops.is_empty());
+        let trans_ov_l = sample_rgb(&translucent.rgba, translucent.width, 180, 265);
+        let trans_ov_r = sample_rgb(&translucent.rgba, translucent.width, 340, 265);
+        assert!(
+            trans_ov_l[0] > trans_ov_r[0] && trans_ov_r[1] > trans_ov_l[1],
+            "Translucent Overlay must transmit underlying color without blur: left={trans_ov_l:?}, right={trans_ov_r:?}"
+        );
+        assert!(
+            channel_diff(trans_ov_l, solid_ov_l) > 8,
+            "Translucent pixels must differ measurably from Solid: trans={trans_ov_l:?}, solid={solid_ov_l:?}"
+        );
+
+        // 4. Flat：0 模糊 Pass，全不透明实色，且 Overlay 外沿零阴影（与浅灰底色一致，显著亮于 Solid 阴影像素）。
+        let flat = render_mode(&mut harness, ThemeKind::Dark, SurfaceStyle::Flat, true);
+        assert!(harness.runtime().scene().backdrops.is_empty());
+        let flat_ov_l = sample_rgb(&flat.rgba, flat.width, 180, 265);
+        let flat_ov_r = sample_rgb(&flat.rgba, flat.width, 340, 265);
+        assert!(
+            channel_diff(flat_ov_l, flat_ov_r) <= 2,
+            "Flat Overlay must be opaque: left={flat_ov_l:?}, right={flat_ov_r:?}"
+        );
+        let flat_outer_px = sample_rgb(&flat.rgba, flat.width, 260, 324);
+        let flat_bg_ref = sample_rgb(&flat.rgba, flat.width, 260, 385);
+        assert!(
+            channel_diff(flat_outer_px, flat_bg_ref) <= 2,
+            "Flat Overlay must emit zero drop shadow outside bounds: outer={flat_outer_px:?}, bg={flat_bg_ref:?}"
+        );
+        assert!(
+            luma(flat_outer_px) > luma(solid_shadow_px) + 3,
+            "Flat outer edge must be measurably brighter than Solid shadow: flat={flat_outer_px:?}, solid={solid_shadow_px:?}"
+        );
+
+        // 5. OS 系统透明关闭降级：Acrylic 无损回退为纯色实底，且不篡改用户保存的 surface_style。
+        let degraded_sys = render_mode(&mut harness, ThemeKind::Dark, SurfaceStyle::Acrylic, false);
+        assert_eq!(
+            harness.runtime().context().surface_style(),
+            SurfaceStyle::Acrylic
+        );
+        assert!(harness.runtime().scene().backdrops.is_empty());
+        let deg_ov_l = sample_rgb(&degraded_sys.rgba, degraded_sys.width, 180, 265);
+        let deg_ov_r = sample_rgb(&degraded_sys.rgba, degraded_sys.width, 340, 265);
+        assert!(
+            channel_diff(deg_ov_l, deg_ov_r) <= 2,
+            "System transparency disabled must degrade Acrylic to opaque solid: left={deg_ov_l:?}, right={deg_ov_r:?}"
+        );
+
+        // 6. HighContrast 高对比度主题降级：Acrylic 无损回退为高对比度纯色实底，且不篡改 surface_style。
+        let degraded_hc = render_mode(
+            &mut harness,
+            ThemeKind::HighContrast,
+            SurfaceStyle::Acrylic,
+            true,
+        );
+        assert_eq!(
+            harness.runtime().context().surface_style(),
+            SurfaceStyle::Acrylic
+        );
+        assert!(harness.runtime().scene().backdrops.is_empty());
+        let hc_ov_l = sample_rgb(&degraded_hc.rgba, degraded_hc.width, 180, 265);
+        let hc_ov_r = sample_rgb(&degraded_hc.rgba, degraded_hc.width, 340, 265);
+        assert!(
+            channel_diff(hc_ov_l, hc_ov_r) <= 2,
+            "HighContrast must degrade Acrylic to opaque solid: left={hc_ov_l:?}, right={hc_ov_r:?}"
+        );
+    }
+}

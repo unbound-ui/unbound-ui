@@ -345,6 +345,21 @@ impl<'a> UiCanvas<'a> {
 
         let base_z = self.alloc_depth();
         let mut max_z = base_z;
+        let surface_ctx = unbound_widgets::SurfaceContext::default();
+        for chrome in output.surfaces {
+            let resolved = chrome.resolve(surface_ctx);
+            if let Some(mut req) = resolved.backdrop {
+                req.z = base_z;
+                self.backdrops.push(req);
+            }
+            for mut prim in resolved.primitives {
+                prim.clip_idx = current_clip;
+                let z = base_z.saturating_add(prim.depth_u16().min(100));
+                max_z = max_z.max(z);
+                prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, prim.opacity());
+                self.primitives.push(prim);
+            }
+        }
         for mut prim in output.primitives {
             if WidgetOutput::primitive_uses_payload(&prim) {
                 prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_offset);
@@ -382,11 +397,29 @@ impl<'a> UiCanvas<'a> {
             };
 
             let ov_base_z = self.alloc_depth();
+            let mut ov_max_z = ov_base_z;
+            let mut has_ov_backdrop = false;
             if let Some(mut req) = overlay.backdrop {
                 req.z = ov_base_z;
                 self.backdrops.push(req);
+                has_ov_backdrop = true;
             }
-            let mut ov_max_z = ov_base_z;
+            if let Some(chrome) = overlay.surface_chrome {
+                let resolved = chrome.resolve(surface_ctx);
+                if !has_ov_backdrop {
+                    if let Some(mut req) = resolved.backdrop {
+                        req.z = ov_base_z;
+                        self.backdrops.push(req);
+                    }
+                }
+                for mut prim in resolved.primitives {
+                    prim.clip_idx = bounds_clip;
+                    let z = ov_base_z.saturating_add(prim.depth_u16().min(100));
+                    ov_max_z = ov_max_z.max(z);
+                    prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, prim.opacity());
+                    self.primitives.push(prim);
+                }
+            }
             for mut prim in overlay.primitives {
                 if WidgetOutput::primitive_uses_payload(&prim) {
                     prim.extra_payload_idx =
@@ -667,7 +700,7 @@ mod semantic_region_tests {
         );
         canvas.widget(out);
         assert!(
-            canvas.primitives.len() >= 7,
+            canvas.primitives.len() >= 5,
             "UiCanvas::widget must ingest OverlaySurface primitives from emit_scale_osd"
         );
         assert_eq!(

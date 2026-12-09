@@ -5,18 +5,18 @@ use unbound_icons::FluentIcon;
 use unbound_math::color::Color;
 use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, FontSettings, MAX_APP_ZOOM,
-    MIN_APP_ZOOM, MotionSettings, ReducedMotionMode, ThemeKind, ThemePreference,
+    MIN_APP_ZOOM, MotionSettings, ReducedMotionMode, SurfaceStyle, ThemeKind, ThemePreference,
 };
 use unbound_widgets::{PersistKey, ScrollPersistence};
 
 use crate::i18n::Locale;
 
 use super::{
-    AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule,
-    CONTENT_SCROLL_PERSIST_KEY, DEFAULT_FALLBACK_ACCENT_RGB, DisplaySettings, LocaleOption,
-    MAX_RECENT_ACCENT_COLORS, NAV_SCROLL_PERSIST_KEY, SettingsEvent, SettingsItemMeta,
-    SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry, SettingsSearchIndex,
-    SettingsState, SettingsStrings, SettingsViewState, apply_event,
+    AccentMode, AppearanceSettings, AppearanceStylePreset, BackdropPreferenceKind,
+    BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY, DEFAULT_FALLBACK_ACCENT_RGB,
+    DisplaySettings, LocaleOption, MAX_RECENT_ACCENT_COLORS, NAV_SCROLL_PERSIST_KEY, SettingsEvent,
+    SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
+    SettingsSearchIndex, SettingsState, SettingsStrings, SettingsViewState, apply_event,
 };
 
 #[test]
@@ -210,8 +210,15 @@ fn state_theme_resolution_accent_recent_colors_and_event_reducer() {
     );
     assert_eq!(state.effective_theme_kind(false), ThemeKind::Dark);
 
-    apply_event(&mut state, &SettingsEvent::TransparencyChanged(false));
-    assert!(!state.appearance.transparency_enabled);
+    apply_event(
+        &mut state,
+        &SettingsEvent::SurfaceStyleChanged(SurfaceStyle::Translucent),
+    );
+    assert_eq!(state.appearance.surface_style, SurfaceStyle::Translucent);
+    assert_eq!(
+        state.appearance.active_style_preset(),
+        AppearanceStylePreset::Translucent
+    );
 
     apply_event(
         &mut state,
@@ -313,7 +320,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
     let state = SettingsState {
         appearance: AppearanceSettings {
             theme: ThemePreference::HighContrast,
-            transparency_enabled: false,
+            surface_style: SurfaceStyle::Flat,
             accent_mode: AccentMode::Brand(AccentBrand::Violet),
             recent_accent_colors: vec![0x00_78D4, 0xE8_1123],
             backdrop: BackdropPreferenceKind::Tabbed,
@@ -499,11 +506,11 @@ fn select_dropdown_keys_decode_backdrop_scale_theme_and_motion() {
 }
 
 #[test]
-fn apply_settings_to_context_syncs_backdrop_scale_and_motion() {
+fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
     let mut state = SettingsState::default();
     state.appearance.theme = ThemePreference::Light;
     state.appearance.backdrop = BackdropPreferenceKind::Tabbed;
-    state.appearance.transparency_enabled = true;
+    state.appearance.surface_style = SurfaceStyle::Translucent;
     state.display.ui_scale = 1.25;
     state.motion.animation_speed = 1.5;
     state.motion.smooth_scrolling = false;
@@ -512,6 +519,7 @@ fn apply_settings_to_context_syncs_backdrop_scale_and_motion() {
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);
     assert_eq!(ctx.theme, unbound_theme::ThemeKind::Light);
     assert!(!ctx.follow_system_theme);
+    assert_eq!(ctx.surface_style(), SurfaceStyle::Translucent);
     assert_eq!(
         ctx.backdrop(),
         Some(unbound_platform::WindowBackdropMaterial::Tabbed)
@@ -520,12 +528,208 @@ fn apply_settings_to_context_syncs_backdrop_scale_and_motion() {
     assert!((ctx.motion_policy().speed_scale - 1.5).abs() < 1e-4);
     assert!(!ctx.smooth_scrolling());
 
-    // 关闭透明效果时，窗口后景自动切为 None。
-    state.appearance.transparency_enabled = false;
+    // 只读 OS 透明策略关闭时，窗口后景自动降级为 None，但不改写已保存的 surface_style 与 backdrop 偏好。
+    ctx.set_transparency_enabled(false);
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert!(!ctx.transparency_enabled());
     assert_eq!(
         ctx.backdrop(),
         Some(unbound_platform::WindowBackdropMaterial::None)
+    );
+    assert_eq!(ctx.surface_style(), SurfaceStyle::Translucent);
+    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Tabbed);
+    assert_eq!(state.appearance.surface_style, SurfaceStyle::Translucent);
+
+    // 恢复 OS 透明策略后，窗口后景无损恢复。
+    ctx.set_transparency_enabled(true);
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(
+        ctx.backdrop(),
+        Some(unbound_platform::WindowBackdropMaterial::Tabbed)
+    );
+}
+
+#[test]
+fn appearance_style_presets_link_backdrop_and_surface_style_and_fallback_to_custom() {
+    let mut state = SettingsState::default();
+    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
+    assert_eq!(state.appearance.surface_style, SurfaceStyle::Acrylic);
+    assert_eq!(
+        state.appearance.active_style_preset(),
+        AppearanceStylePreset::Acrylic
+    );
+
+    // 依次应用四档内置快捷预设，验证 backdrop 与 surface_style 同步联动。
+    apply_event(
+        &mut state,
+        &SettingsEvent::AppearancePresetApplied(AppearanceStylePreset::Solid),
+    );
+    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::None);
+    assert_eq!(state.appearance.surface_style, SurfaceStyle::Solid);
+    assert_eq!(
+        state.appearance.active_style_preset(),
+        AppearanceStylePreset::Solid
+    );
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::AppearancePresetApplied(AppearanceStylePreset::Translucent),
+    );
+    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
+    assert_eq!(state.appearance.surface_style, SurfaceStyle::Translucent);
+    assert_eq!(
+        state.appearance.active_style_preset(),
+        AppearanceStylePreset::Translucent
+    );
+
+    apply_event(
+        &mut state,
+        &SettingsEvent::AppearancePresetApplied(AppearanceStylePreset::Flat),
+    );
+    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::None);
+    assert_eq!(state.appearance.surface_style, SurfaceStyle::Flat);
+    assert_eq!(
+        state.appearance.active_style_preset(),
+        AppearanceStylePreset::Flat
+    );
+
+    // 单独微调 backdrop 时自动回落为 Custom。
+    apply_event(
+        &mut state,
+        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Mica),
+    );
+    assert_eq!(
+        state.appearance.active_style_preset(),
+        AppearanceStylePreset::Custom
+    );
+
+    // 应用 Custom 变体保持现有自定义组合不变。
+    apply_event(
+        &mut state,
+        &SettingsEvent::AppearancePresetApplied(AppearanceStylePreset::Custom),
+    );
+    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
+    assert_eq!(state.appearance.surface_style, SurfaceStyle::Flat);
+
+    // 单独调回匹配内置组合时自动重新命中对应预设。
+    apply_event(
+        &mut state,
+        &SettingsEvent::SurfaceStyleChanged(SurfaceStyle::Acrylic),
+    );
+    assert_eq!(
+        state.appearance.active_style_preset(),
+        AppearanceStylePreset::Acrylic
+    );
+}
+
+#[test]
+fn legacy_appearance_json_with_transparency_enabled_deserializes_losslessly() {
+    let legacy_json = r#"{
+        "appearance": {
+            "theme": "Dark",
+            "transparency_enabled": false,
+            "accent_mode": "System",
+            "recent_accent_colors": [],
+            "backdrop": "Tabbed",
+            "show_accent_on_title_bar": true
+        }
+    }"#;
+    let decoded: SettingsState = match serde_json::from_str(legacy_json) {
+        Ok(value) => value,
+        Err(err) => panic!("legacy JSON must deserialize cleanly: {err}"),
+    };
+    assert_eq!(decoded.appearance.theme, ThemePreference::Dark);
+    assert_eq!(decoded.appearance.backdrop, BackdropPreferenceKind::Tabbed);
+    assert_eq!(decoded.appearance.surface_style, SurfaceStyle::Acrylic);
+    assert!(decoded.appearance.show_accent_on_title_bar);
+}
+
+#[test]
+fn appearance_registry_removes_manual_transparency_and_matches_bilingual_surface_keywords() {
+    let registry = SettingsRegistry::with_default_modules();
+    let appearance = registry
+        .find_module(&SettingsModuleId::Builtin(
+            BuiltinSettingsModule::Appearance,
+        ))
+        .expect("appearance module must exist");
+    assert!(
+        appearance
+            .items
+            .iter()
+            .all(|item| item.item_id != "appearance.transparency"),
+        "manual transparency toggle item must be removed from appearance module"
+    );
+    assert!(
+        appearance
+            .items
+            .iter()
+            .any(|item| item.item_id == "appearance.style_preset")
+    );
+    assert!(
+        appearance
+            .items
+            .iter()
+            .any(|item| item.item_id == "appearance.surface_style")
+    );
+
+    // 旧项 ID 不应再被搜出。
+    assert!(
+        SettingsSearchIndex::search(&registry, "appearance.transparency", Locale::EnUs, 10)
+            .is_empty()
+    );
+
+    // 中英双语关键词检索覆盖风格预设与表面材质。
+    for (query, locale) in [
+        ("毛玻璃", Locale::ZhCn),
+        ("表面材质", Locale::ZhCn),
+        ("风格预设", Locale::ZhCn),
+        ("扁平", Locale::ZhCn),
+        ("薄纱", Locale::ZhCn),
+        ("Acrylic", Locale::EnUs),
+        ("Surface Style", Locale::EnUs),
+        ("Flat", Locale::EnUs),
+        ("Translucent", Locale::EnUs),
+        ("Style Preset", Locale::EnUs),
+    ] {
+        let hits = SettingsSearchIndex::search(&registry, query, locale, 10);
+        assert!(
+            hits.iter().any(|h| h.item_id == "appearance.style_preset"
+                || h.item_id == "appearance.surface_style"),
+            "query `{query}` ({locale:?}) should match style_preset or surface_style, got: {hits:?}"
+        );
+    }
+}
+
+#[test]
+fn select_dropdown_keys_decode_style_preset_and_surface_style() {
+    use super::view::{
+        SETTINGS_SELECT_STYLE_PRESET_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY, SettingsActionDecoder,
+    };
+    use crate::settings::select_option_key;
+
+    let state = SettingsState::default();
+    let mut view_state = SettingsViewState::default();
+    let registry = SettingsRegistry::with_default_modules();
+
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            select_option_key(SETTINGS_SELECT_STYLE_PRESET_KEY, 2),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::AppearancePresetApplied(
+            AppearanceStylePreset::Translucent
+        ))
+    );
+    assert_eq!(
+        SettingsActionDecoder::decode(
+            select_option_key(SETTINGS_SELECT_SURFACE_STYLE_KEY, 3),
+            &state,
+            &mut view_state,
+            &registry,
+        ),
+        Some(SettingsEvent::SurfaceStyleChanged(SurfaceStyle::Flat))
     );
 }
 

@@ -1142,11 +1142,20 @@ impl PlatformApp for Showcase {
                 self.app.invalidate();
             }
             PlatformEvent::TransparencyChanged { enabled } => {
-                self.shell_mut()
-                    .state
-                    .settings_state
-                    .appearance
-                    .transparency_enabled = enabled;
+                // 只读 OS `EnableTransparency` 信号：仅驱动运行时降级闸门与窗口后景，绝不改写用户已保存的偏好。
+                self.shell_mut().state.system_transparency_enabled = enabled;
+                self.app.context_mut().set_transparency_enabled(enabled);
+                let backdrop = self.shell().state.settings_state.appearance.backdrop;
+                let allow_backdrop =
+                    enabled && self.app.context().theme != unbound_theme::ThemeKind::HighContrast;
+                self.shell_mut().state.backdrop_selection.material = if allow_backdrop {
+                    showcase::pages::settings::map_backdrop_material(backdrop)
+                } else {
+                    unbound_backdrop::MaterialKind::None
+                };
+                self.app
+                    .context_mut()
+                    .set_backdrop(Some(backdrop.to_window_backdrop(allow_backdrop)));
                 self.app.invalidate();
             }
             PlatformEvent::FileHover(ev) => {

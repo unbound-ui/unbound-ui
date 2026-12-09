@@ -15,7 +15,7 @@
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_anim::{Spring, SpringPreset};
-use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_gpu::data::{GpuClipNode, GpuPrimitiveInstance};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
     ClipRect, CommandId, CommandRegistry, CursorKind, HitRegion, KeyChord, KeyName,
@@ -29,7 +29,8 @@ use unbound_theme::Token;
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::{BackdropRequest, Placement, place_anchored_popup_detailed};
-use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
+use crate::primitive::{focus_ring, glyphs, outlined, surface};
+use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::scroll::{SCROLLBAR_HOLD, ScrollBarDesc, ScrollBarVisibility, emit_scrollbar};
 use crate::search_box::SearchBoxState;
 use crate::switch::CONTROL_LAYER;
@@ -1540,6 +1541,8 @@ pub struct NavigationViewDesc {
     pub label: String,
     /// 基础绘制深度。
     pub z: u16,
+    /// 可选局部表面材质覆写逃生舱（ADR-0085）。
+    pub surface_override: Option<SurfaceOverride>,
 }
 
 impl NavigationViewDesc {
@@ -1576,6 +1579,7 @@ impl NavigationViewDesc {
             transparent_content: false,
             label: "NavigationView".to_owned(),
             z: 610,
+            surface_override: None,
         }
     }
 
@@ -1583,6 +1587,13 @@ impl NavigationViewDesc {
     #[must_use]
     pub const fn pane_display_mode(mut self, mode: NavigationViewPaneDisplayMode) -> Self {
         self.pane_display_mode = mode;
+        self
+    }
+
+    /// 附加局部表面材质覆写逃生舱（ADR-0085）。
+    #[must_use]
+    pub const fn with_surface_override(mut self, surface_override: SurfaceOverride) -> Self {
+        self.surface_override = Some(surface_override);
         self
     }
 
@@ -2468,9 +2479,18 @@ pub fn emit_navigation_view(
     let disabled = control.disabled;
     let z = desc.z;
 
-    // 1. 窗格背景：Left 常驻与 Top 保持透明以透出窗口级原生 Mica，绝不铺实色遮挡后景。
+    // 1. 窗格背景：保留占位图元以兼容既有图元索引契约，同时经 SurfaceChrome::panel 统一声明侧栏表面材质（ADR-0085）。
     out.primitives
         .push(surface(layout.pane_rect, 0.0, Token::NONE, z));
+    if !layout.is_overlay && layout.pane_rect.width() > 0.0 && layout.pane_rect.height() > 0.0 {
+        out.surfaces.push(
+            SurfaceChrome::panel(layout.pane_rect, z)
+                .with_node(node)
+                .with_radius(0.0)
+                .with_border_width(0.0)
+                .with_override_opt(desc.surface_override),
+        );
+    }
 
     // 2. 右侧/下方内容区圆角表面（对齐 Windows 11 LayerFillColorDefault + 1px 描边）；
     //    当 `transparent_content` 为 `true` 时跳过背景与外框绘制，直接透出底层 Mica。
@@ -2526,38 +2546,17 @@ pub fn emit_navigation_view(
         );
     }
 
-    // 4. Overlay 浮层背景（原生 In-App Acrylic：Dual-Kawase BackdropRequest + 半透明叠色 + 描边 + 阴影）。
+    // 4. Overlay 浮层面板背景（统一经 SurfaceChrome::panel 解析，ADR-0085；保留 NavigationViewOutput.backdrop 兼容旧调用方）。
     let mut backdrop = None;
     let active_z = if let Some(ov_r) = layout.overlay_rect {
-        backdrop = BackdropRequest::new(node, ov_r, NAVIGATION_VIEW_OVERLAY_BLUR);
-        // 阴影单独一层并向右下偏移 2px：WinUI 的 `ThemeShadow` 只在下/右侧可见，
-        // 左侧与顶部被控件边界裁掉。居中的模糊阴影会向上溢到 (10,10)，
-        // 让内容包围盒比参考图大 5~6px，直接卡住包围盒门禁。
-        out.primitives.push(instance(
-            Rect::new(
-                ov_r.origin.x + NAVIGATION_VIEW_OVERLAY_SHADOW_OFFSET_X,
-                ov_r.origin.y + NAVIGATION_VIEW_OVERLAY_SHADOW_OFFSET_Y,
-                ov_r.width(),
-                ov_r.height(),
-            ),
-            [NAVIGATION_VIEW_CONTENT_CORNER_RADIUS; 4],
-            Token::NONE,
-            Token::NONE,
-            0.0,
-            NAVIGATION_VIEW_OVERLAY_SHADOW_BLUR,
-            PrimType::Shadow,
-            SubElement::Shadow,
-            z + 19,
-        ));
-        out.primitives.push(outlined(
-            ov_r,
-            NAVIGATION_VIEW_CONTENT_CORNER_RADIUS,
-            Token::OVERLAY_BG,
-            Token::CARD_BORDER,
-            1.0,
-            0.0,
-            z + 20,
-        ));
+        backdrop = BackdropRequest::acrylic(node, ov_r, unbound_theme::AcrylicPreset::Pane);
+        out.surfaces.push(
+            SurfaceChrome::panel(ov_r, z + 20)
+                .with_node(node)
+                .with_radius(NAVIGATION_VIEW_CONTENT_CORNER_RADIUS)
+                .with_shadow(NAVIGATION_VIEW_OVERLAY_SHADOW_BLUR)
+                .with_override_opt(desc.surface_override),
+        );
         z + 22
     } else {
         z + 2
@@ -3735,6 +3734,7 @@ impl UiWidget for NavigationViewDesc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_gpu::data::PrimType;
     use crate::scroll::{ScrollbarAxis, scrollbar_track_node};
     use unbound_gpu::data::CLIP_NONE;
     use unbound_text::{GlyphCache, SymbolFontPolicy, TextEngine};
@@ -4450,5 +4450,72 @@ mod tests {
             .expect("second row");
         assert!(state.handle_pointer_down(&desc, &layout, second_row.rect.center()));
         assert_eq!(state.focused_item_id, None);
+    }
+
+    #[test]
+    fn navigation_view_pane_and_overlay_emit_panel_surface_chrome() {
+        let items = vec![
+            NavigationViewMenuItem::item(NavigationViewItem::new(1, "Home")),
+            NavigationViewMenuItem::item(NavigationViewItem::new(2, "Settings")),
+        ];
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+        let mut ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        // 1. Left 常驻侧栏：声明 SurfaceRole::Panel 并在 Acrylic 下产出 Pane 模糊
+        let left_desc = NavigationViewDesc::new(Rect::new(0.0, 0.0, 1200.0, 720.0), items.clone())
+            .pane_display_mode(NavigationViewPaneDisplayMode::Left);
+        let mut left_state = NavigationViewState::from_desc(&left_desc);
+        left_state.set_animations_enabled(false, &left_desc);
+        let left_out =
+            emit_navigation_view(90, &left_desc, ControlState::default(), &left_state, &mut ctx);
+        assert_eq!(left_out.output.surfaces.len(), 1);
+        assert_eq!(left_out.output.surfaces[0].role, crate::SurfaceRole::Panel);
+
+        let mut left_col = crate::SceneCollector::new(0);
+        left_col.set_surface_context(crate::SurfaceContext::default());
+        left_col.push(90, left_out.output);
+        assert_eq!(left_col.backdrops.len(), 1);
+        assert_eq!(
+            left_col.backdrops[0].preset,
+            unbound_theme::AcrylicPreset::Pane
+        );
+
+        // 2. LeftCompact 展开 Overlay 浮层面板：在 Flat 风格下阴影归零且 0 模糊
+        let compact_desc =
+            NavigationViewDesc::new(Rect::new(0.0, 0.0, 800.0, 600.0), items)
+                .pane_display_mode(NavigationViewPaneDisplayMode::LeftCompact)
+                .is_pane_open(true);
+        let mut compact_state = NavigationViewState::from_desc(&compact_desc);
+        compact_state.set_animations_enabled(false, &compact_desc);
+        let compact_out = emit_navigation_view(
+            91,
+            &compact_desc,
+            ControlState::default(),
+            &compact_state,
+            &mut ctx,
+        );
+        assert_eq!(compact_out.output.surfaces.len(), 1);
+        assert_eq!(
+            compact_out.output.surfaces[0].role,
+            crate::SurfaceRole::Panel
+        );
+
+        let mut flat_col = crate::SceneCollector::new(0);
+        flat_col.set_surface_context(crate::SurfaceContext {
+            theme: unbound_theme::ThemeKind::Dark,
+            style: crate::SurfaceStyle::Flat,
+            system_transparency_enabled: true,
+        });
+        flat_col.push(91, compact_out.output);
+        assert!(flat_col.backdrops.is_empty());
+        assert_eq!(flat_col.primitives[0].shadow_blur, 0);
+        assert_eq!(flat_col.primitives[0].opacity(), 1.0);
     }
 }
