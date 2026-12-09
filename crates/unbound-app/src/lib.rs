@@ -29127,7 +29127,7 @@ mod tests {
                 _event: AppEvent,
                 _ctx: &mut AppContext,
             ) -> EventOutcome {
-                EventOutcome::Ignored
+                EventOutcome::new(DirtyFlags::NONE)
             }
             fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
         }
