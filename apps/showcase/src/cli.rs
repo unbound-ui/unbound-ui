@@ -36,12 +36,6 @@ pub struct GalleryOptions {
     pub page: Option<String>,
     /// 直接以独立旗舰演示窗口模式启动（`multi-window` / `workbench` / `docking` / `window-chrome`）。
     pub demo: Option<String>,
-    /// 以无窗后台控制宿主模式运行（`<app> --headless --ctl`）。
-    pub headless: bool,
-    /// 显式开启控制面网关。
-    pub ctl: bool,
-    /// 开发调试期显式关闭控制面鉴权。
-    pub ctl_no_auth: bool,
 }
 
 /// 差分参数：路径、缓存开关与用例筛选。
@@ -165,9 +159,6 @@ fn parse_gallery(args: &[String]) -> Result<GalleryOptions, String> {
             "--demo" => {
                 options.demo = Some(take_value(args, &mut index, "--demo")?.to_string());
             }
-            "--headless" => options.headless = true,
-            "--ctl" => options.ctl = true,
-            "--ctl-no-auth" => options.ctl_no_auth = true,
             other => {
                 return Err(format!("unexpected argument `{other}`\n{USAGE}"));
             }
@@ -426,5 +417,33 @@ mod tests {
     #[test]
     fn demo_flag_requires_a_value() {
         assert!(parse_args(&["--demo"]).is_err());
+    }
+
+    #[test]
+    fn framework_flags_stripped_transparently_before_parse() {
+        let stripped = unbound_app::strip_framework_args([
+            "showcase",
+            "--headless",
+            "--offscreen",
+            "--headless-size",
+            "1280x800",
+            "--ctl",
+            "--ctl-no-auth",
+            "--page",
+            "Buttons",
+        ]);
+        assert_eq!(
+            parse(&stripped).unwrap(),
+            Command::Gallery(GalleryOptions {
+                page: Some("Buttons".to_string()),
+                demo: None,
+            })
+        );
+
+        let smoke_stripped = unbound_app::strip_framework_args(["showcase", "--headless-smoke"]);
+        assert_eq!(
+            parse(&smoke_stripped).unwrap(),
+            Command::Gallery(GalleryOptions::default())
+        );
     }
 }

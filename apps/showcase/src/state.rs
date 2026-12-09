@@ -3745,7 +3745,11 @@ pub fn reduce_showcase_component(
         | WidgetCatalogId::PerformanceMonitor
         | WidgetCatalogId::TaskHud
         | WidgetCatalogId::RefreshContainer
-        | WidgetCatalogId::RadialGauge => false,
+        | WidgetCatalogId::RadialGauge
+        | WidgetCatalogId::HexView
+        | WidgetCatalogId::OrientationGizmo3D
+        | WidgetCatalogId::PixelInspector
+        | WidgetCatalogId::Viewport2D => false,
         // `TagInput`：点击芯片关闭按钮删除该标签，点击芯片选中，点击空白区聚焦真实输入框。
         WidgetCatalogId::TagInput => {
             if let (Some(pos), Some(rect)) =

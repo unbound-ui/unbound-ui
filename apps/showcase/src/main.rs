@@ -1752,53 +1752,6 @@ fn page_by_name(name: &str) -> Option<showcase::pages::PageId> {
 
 /// 打开交互式展厅；`--page` 可指定启动后停留的页面。
 fn run_gallery(options: GalleryOptions) {
-    if options.headless {
-        let mut app = GalleryRuntime::new();
-        if let Some(ref page_name) = options.page {
-            let Some(page) = page_by_name(page_name) else {
-                eprintln!("unknown page: {page_name}");
-                std::process::exit(2);
-            };
-            app.state.active_page = page;
-        }
-        let cfg = unbound_app::control_plane::ControlPlaneConfig::default()
-            .with_app_name("showcase")
-            .with_no_auth(options.ctl_no_auth);
-        let ext: unbound_app::control_plane::ExtensionCallback<GalleryRuntime> =
-            Box::new(|rt, method, params| match method {
-                "app.info" => Ok(serde_json::json!({
-                    "app": "showcase",
-                    "page": format!("{:?}", rt.app().state.active_page),
-                })),
-                "app.navigate" => {
-                    let name = params
-                        .get("page")
-                        .and_then(serde_json::Value::as_str)
-                        .ok_or_else(|| "missing `page` parameter".to_owned())?;
-                    let page =
-                        page_by_name(name).ok_or_else(|| format!("unknown page `{name}`"))?;
-                    rt.application_mut().state.active_page = page;
-                    rt.invalidate();
-                    Ok(serde_json::json!({
-                        "page": format!("{:?}", rt.app().state.active_page),
-                    }))
-                }
-                other => Err(format!("unknown showcase extension `{other}`")),
-            });
-        if let Err(err) = unbound_app::control_plane::run_headless_control_host(
-            app,
-            cfg,
-            1280,
-            800,
-            Some(ext),
-            None,
-            None,
-        ) {
-            eprintln!("headless control host failed: {err}");
-            std::process::exit(1);
-        }
-        return;
-    }
     let hub = DemoSessionHub::new();
 
     if let Some(slug) = options.demo.as_deref() {
@@ -1810,15 +1763,19 @@ fn run_gallery(options: GalleryOptions) {
         };
         let primary_config = kind.default_window_config(Locale::EnUs);
         let mut initialized_windows = FxHashSet::default();
-        let mw_config = MultiWindowConfig::new(primary_config).with_on_before_render(
-            move |window_id, runtime: &mut AppRuntime<ShowcaseWindowApp>| {
-                if initialized_windows.insert(window_id) {
-                    // 物理隔离运行时字形缓存到高位图集层（8..），避免与自持字形缓存（0..8）槽位冲突。
-                    runtime.set_glyph_base_layer(8);
-                }
-                DirtyFlags::NONE
-            },
-        );
+        let mw_config = MultiWindowConfig::new(primary_config)
+            .with_control_plane_config(
+                unbound_app::control_plane::ControlPlaneConfig::default().with_app_name("showcase"),
+            )
+            .with_on_before_render(
+                move |window_id, runtime: &mut AppRuntime<ShowcaseWindowApp>| {
+                    if initialized_windows.insert(window_id) {
+                        // 物理隔离运行时字形缓存到高位图集层（8..），避免与自持字形缓存（0..8）槽位冲突。
+                        runtime.set_glyph_base_layer(8);
+                    }
+                    DirtyFlags::NONE
+                },
+            );
         let mut primary_created = false;
         let factory_hub = Arc::clone(&hub);
         if let Err(error) = run_multi_window_with_config(
@@ -1839,6 +1796,7 @@ fn run_gallery(options: GalleryOptions) {
             },
         ) {
             eprintln!("the multi-window demo event loop failed: {error}");
+            std::process::exit(1);
         }
         return;
     }
@@ -1866,19 +1824,58 @@ fn run_gallery(options: GalleryOptions) {
         ..Default::default()
     };
     let mut initialized_windows = FxHashSet::default();
-    let mw_config = MultiWindowConfig::new(primary_config).with_on_before_render(
-        move |window_id, runtime: &mut AppRuntime<ShowcaseWindowApp>| {
-            if initialized_windows.insert(window_id) {
-                // 物理隔离运行时字形缓存到高位图集层（8..），避免与展厅/独立演示自持字形缓存（0..8）冲突。
-                runtime.set_glyph_base_layer(8);
-                let backend_name = runtime.tray_host().backend_name().to_owned();
-                if let ShowcaseWindowApp::Gallery(app) = runtime.application_mut() {
-                    app.state.tray.backend_name = backend_name;
+    let control_ext: unbound_app::control_plane::ExtensionCallback<ShowcaseWindowApp> =
+        Box::new(|rt, method, params| match method {
+            "app.info" => match rt.app() {
+                ShowcaseWindowApp::Gallery(app) => Ok(serde_json::json!({
+                    "app": "showcase",
+                    "page": format!("{:?}", app.state.active_page),
+                })),
+                ShowcaseWindowApp::Standalone(_) => Ok(serde_json::json!({
+                    "app": "showcase",
+                    "mode": "standalone-demo",
+                })),
+            },
+            "app.navigate" => {
+                let name = params
+                    .get("page")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| "missing `page` parameter".to_owned())?;
+                let page = page_by_name(name).ok_or_else(|| format!("unknown page `{name}`"))?;
+                match rt.application_mut() {
+                    ShowcaseWindowApp::Gallery(app) => {
+                        app.state.active_page = page;
+                        let active_page = format!("{:?}", app.state.active_page);
+                        rt.invalidate();
+                        Ok(serde_json::json!({
+                            "page": active_page,
+                        }))
+                    }
+                    ShowcaseWindowApp::Standalone(_) => {
+                        Err("app.navigate is only supported in gallery mode".to_owned())
+                    }
                 }
             }
-            DirtyFlags::NONE
-        },
-    );
+            other => Err(format!("unknown showcase extension `{other}`")),
+        });
+    let mw_config = MultiWindowConfig::new(primary_config)
+        .with_control_plane_config(
+            unbound_app::control_plane::ControlPlaneConfig::default().with_app_name("showcase"),
+        )
+        .with_control_extension(control_ext)
+        .with_on_before_render(
+            move |window_id, runtime: &mut AppRuntime<ShowcaseWindowApp>| {
+                if initialized_windows.insert(window_id) {
+                    // 物理隔离运行时字形缓存到高位图集层（8..），避免与展厅/独立演示自持字形缓存（0..8）冲突。
+                    runtime.set_glyph_base_layer(8);
+                    let backend_name = runtime.tray_host().backend_name().to_owned();
+                    if let ShowcaseWindowApp::Gallery(app) = runtime.application_mut() {
+                        app.state.tray.backend_name = backend_name;
+                    }
+                }
+                DirtyFlags::NONE
+            },
+        );
 
     let mut primary_created = false;
     let factory_hub = Arc::clone(&hub);
@@ -1912,6 +1909,7 @@ fn run_gallery(options: GalleryOptions) {
         },
     ) {
         eprintln!("the multi-window event loop failed: {error}");
+        std::process::exit(1);
     }
 }
 
@@ -2056,7 +2054,7 @@ fn main() {
         std::process::exit(code);
     }
 
-    let args: Vec<String> = std::env::args().collect();
+    let args = unbound_app::app_args();
     let command = match cli::parse(&args) {
         Ok(command) => command,
         Err(error) => {
@@ -2065,11 +2063,9 @@ fn main() {
         }
     };
 
-    let interactive_crash_dialog =
-        matches!(&command, Command::Gallery(options) if !options.headless);
     unbound_app::crash::install_panic_hook(
         unbound_app::crash::CrashReportConfig::new("unbound-showcase", env!("CARGO_PKG_VERSION"))
-            .with_interactive_dialog(interactive_crash_dialog)
+            .with_interactive_dialog(matches!(&command, Command::Gallery(_)))
             .with_copy_to_clipboard(true)
             .with_issue_url("https://github.com/unbound-ui/unbound-ui/issues/new"),
     );
