@@ -118,13 +118,13 @@ fn headless_service_host_serves_status_ext_and_cleans_manifest_on_stop() {
             .with_runtime_dir(dir_bg)
             .with_transport(ControlPlaneTransport::LocalIpc);
         let commands = vec![ControlCommandSpec {
-            name: "service.ping".to_owned(),
+            name: "app.service_ping".to_owned(),
             description: "Ping background service host".to_owned(),
             risk: CommandRisk::ReadOnly,
             params_schema: json!({ "type": "object" }),
         }];
         let gw_ext = Arc::new(|method: &str, params: Value| match method {
-            "service.ping" => Some(Ok(json!({
+            "app.service_ping" => Some(Ok(json!({
                 "ok": true,
                 "echo": params.get("echo").cloned().unwrap_or(Value::Null),
             }))),
@@ -163,7 +163,7 @@ fn headless_service_host_serves_status_ext_and_cleans_manifest_on_stop() {
         "POST",
         "/ext",
         token,
-        Some(r#"{"method":"service.ping","params":{"echo":42}}"#),
+        Some(r#"{"method":"app.service_ping","params":{"echo":42}}"#),
     );
     assert_eq!(ext_code, 200);
     assert_eq!(ext_json["result"]["ok"], true);
@@ -252,19 +252,19 @@ fn headless_multi_window_host_preserves_hooks_extensions_and_viewport() {
                 },
             )),
             control_extension: Some(Box::new(|rt, method, _params| match method {
-                "ui.ping" => Ok(json!({
+                "app.ui_ping" => Ok(json!({
                     "beforeRenderSeen": rt.app().before_render_seen,
                 })),
                 other => Err(format!("unknown ui extension: {other}")),
             })),
             custom_commands: vec![ControlCommandSpec {
-                name: "gw.ping".to_owned(),
+                name: "app.gw_ping".to_owned(),
                 description: "Gateway level ping".to_owned(),
                 risk: CommandRisk::ReadOnly,
                 params_schema: json!({ "type": "object" }),
             }],
             gateway_extension: Some(Arc::new(|method: &str, _params: Value| match method {
-                "gw.ping" => Some(Ok(json!({ "layer": "gateway" }))),
+                "app.gw_ping" => Some(Ok(json!({ "layer": "gateway" }))),
                 _ => None,
             })),
             on_harness_ready: None,
@@ -311,7 +311,7 @@ fn headless_multi_window_host_preserves_hooks_extensions_and_viewport() {
         "POST",
         "/ext",
         token,
-        Some(r#"{"method":"gw.ping","params":{}}"#),
+        Some(r#"{"method":"app.gw_ping","params":{}}"#),
     );
     assert_eq!(gw_code, 200);
     assert_eq!(gw_json["result"]["layer"], "gateway");
@@ -321,7 +321,7 @@ fn headless_multi_window_host_preserves_hooks_extensions_and_viewport() {
         "POST",
         "/ext",
         token,
-        Some(r#"{"method":"ui.ping","params":{}}"#),
+        Some(r#"{"method":"app.ui_ping","params":{}}"#),
     );
     assert_eq!(ui_code, 200);
     assert!(
