@@ -375,16 +375,16 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
     ]));
 
     let has_rotation = desc.rotation.abs() > 1e-6 && desc.rotation.is_finite();
-    let use_hardware_repeat = desc.sample_uv.is_none()
-        && !desc.pre_rotated_cw90
-        && ((desc.address_mode == TextureAddressMode::Repeat
-            && desc.tiling_mode.supports_hardware_repeat())
-            || (desc.address_mode == TextureAddressMode::MirroredRepeat
-                && desc.tiling_mode.supports_hardware_mirror_repeat()));
+    let supports_single_quad = (desc.address_mode == TextureAddressMode::Repeat
+        && desc.tiling_mode.supports_hardware_repeat())
+        || (desc.address_mode == TextureAddressMode::MirroredRepeat
+            && desc.tiling_mode.supports_hardware_mirror_repeat());
     let opacity = desc.opacity.clamp(0.0, 1.0);
 
-    if use_hardware_repeat {
-        // 在基准瓦片的局部未旋转空间中扩展整个可见晶格区间，配合硬件 REPEAT / MIRRORED_REPEAT 零缝隙覆盖。
+    if supports_single_quad {
+        // 统一单扩展四边形平铺管线：
+        // - 整图无预旋转走硬件 REPEAT / MIRRORED_REPEAT 采样；
+        // - 图集子区（如 BC7 缩略图）或预旋转纹理走同一几何 + 着色器子区连续折叠采样，零几何接缝、零黑边渗色。
         let span_x = range.count_x() as f32;
         let span_y = range.count_y() as f32;
         let expanded_rect = Rect::new(
@@ -404,15 +404,30 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
         } else {
             (range.min_y as f32, range.max_y as f32 + 1.0)
         };
-        let payload = GpuPayload::image_sampled(
-            [u0, v0],
-            [u1, v1],
-            desc.channel_mask,
-            desc.enable_alpha,
-            desc.filter,
-            false,
-        )
-        .with_image_address_mode(desc.address_mode);
+        let payload = if desc.sample_uv.is_none() && !desc.pre_rotated_cw90 {
+            GpuPayload::image_sampled(
+                [u0, v0],
+                [u1, v1],
+                desc.channel_mask,
+                desc.enable_alpha,
+                desc.filter,
+                false,
+            )
+            .with_image_address_mode(desc.address_mode)
+        } else {
+            let uv = desc.sample_uv.unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0));
+            GpuPayload::image_sampled(
+                [uv.origin.x, uv.origin.y],
+                [uv.origin.x + uv.width(), uv.origin.y + uv.height()],
+                desc.channel_mask,
+                desc.enable_alpha,
+                desc.filter,
+                false,
+            )
+            .with_image_address_mode(desc.address_mode)
+            .with_image_rotate_ccw90(desc.pre_rotated_cw90)
+            .with_image_subrect_tiling([u0, v0], [u1, v1])
+        };
         let mut prim = instance(
             expanded_rect,
             [0.0; 4],
@@ -1117,20 +1132,64 @@ mod tests {
     }
 
     #[test]
+    fn subrect_and_prerotated_tiling_unify_onto_single_quad_pipeline() {
+        for (mode, addr) in [
+            (TilingMode::FourWay, TextureAddressMode::Repeat),
+            (TilingMode::Mirror, TextureAddressMode::MirroredRepeat),
+        ] {
+            let desc = TiledImageDesc {
+                tile_rect: Rect::new(100.0, 100.0, 50.0, 50.0),
+                viewport: Rect::new(0.0, 0.0, 200.0, 200.0),
+                texture_layer: 77,
+                tiling_mode: mode,
+                address_mode: addr,
+                sample_uv: Some(Rect::new(0.2, 0.1, 0.4, 0.3)),
+                filter: ExternalTextureFilter::Mitchell,
+                pre_rotated_cw90: true,
+                flip_x: true,
+                flip_y: false,
+                ..TiledImageDesc::default()
+            };
+            let (out, tf) = emit_tiled_image(&desc);
+            assert!(tf.is_none());
+            assert_eq!(
+                out.primitives.len(),
+                1,
+                "mode={mode:?} should reuse single-quad tiling pipeline"
+            );
+            assert_eq!(out.payloads.len(), 1);
+            let pl = out.payloads[0];
+            assert_eq!(pl.image_address_mode(), addr);
+            assert_eq!(pl.image_filter(), ExternalTextureFilter::Mitchell);
+            assert!(pl.image_rotate_ccw90());
+            assert!((pl.p0[0] - 0.2).abs() < 1e-5 && (pl.p0[1] - 0.1).abs() < 1e-5);
+            assert!((pl.p1[0] - 0.6).abs() < 1e-5 && (pl.p1[1] - 0.4).abs() < 1e-5);
+            let (t0, t1) = pl
+                .image_subrect_tiling()
+                .expect("single-quad subrect tiling must record tile grid UV span");
+            assert!(t0[0] > t1[0], "flip_x should invert logical tile U span");
+            assert!(
+                t0[1] < t1[1],
+                "unflipped flip_y should keep logical tile V span ascending"
+            );
+        }
+    }
+
+    #[test]
     fn multi_quad_fallback_sets_no_aa_and_maps_prerotated_cw90_flip_axes() {
         let desc = TiledImageDesc {
             tile_rect: Rect::new(100.0, 100.0, 50.0, 50.0),
             viewport: Rect::new(0.0, 0.0, 200.0, 200.0),
             texture_layer: 77,
             tiling_mode: TilingMode::Mirror,
-            address_mode: TextureAddressMode::MirroredRepeat,
+            address_mode: TextureAddressMode::ClampToEdge,
             sample_uv: Some(Rect::new(0.2, 0.1, 0.4, 0.3)),
             filter: ExternalTextureFilter::Mitchell,
             pre_rotated_cw90: true,
             ..TiledImageDesc::default()
         };
         let (out, _) = emit_tiled_image(&desc);
-        // `sample_uv.is_some()` 且 `pre_rotated_cw90 == true` 必须走多 Quad 实例化路径。
+        // `ClampToEdge` 显式回退至多 Quad 实例化路径。
         assert!(out.primitives.len() > 1);
         assert_eq!(out.payloads.len(), 4);
 

@@ -143,23 +143,25 @@ int wrap_texel_index(int idx, int dim, uint address_mode) {
     return clamp(idx, 0, dim - 1);
 }
 
-// 将整数纹素索引解析为归一化纹素中心坐标：重复/镜像模式按整张纹理周期折叠，钳制模式维持子区防渗色区间。
+// 将整数纹素索引解析为归一化纹素中心坐标：重复/镜像模式按 `[sub_min, sub_min + sub_dim)` 周期折叠，
+// 钳制模式维持子区防渗色区间。
 float resolve_texel_uv(
     int texel_idx,
-    int dim,
+    int sub_min,
+    int sub_dim,
     float inv_dim,
     float clamp_lo,
     float clamp_hi,
     uint address_mode
 ) {
     if (address_mode != IMAGE_ADDRESS_CLAMP_TO_EDGE) {
-        int wrapped = wrap_texel_index(texel_idx, dim, address_mode);
+        int wrapped = sub_min + wrap_texel_index(texel_idx - sub_min, sub_dim, address_mode);
         return (float(wrapped) + 0.5) * inv_dim;
     }
     return clamp((float(texel_idx) + 0.5) * inv_dim, clamp_lo, clamp_hi);
 }
 
-// 按 7 档滤波模式与 UV 寻址模式采样 `u_atlas_rgba[layer]`；支持重复/镜像边界连续滤波与子区防渗色钳制。
+// 按 7 档滤波模式与 UV 寻址模式采样 `u_atlas_rgba[layer]`；支持整图与图集子区的重复/镜像连续滤波与半纹素防渗色钳制。
 vec4 sample_image_filtered(
     uint layer,
     vec2 uv,
@@ -168,12 +170,18 @@ vec4 sample_image_filtered(
     uint filter_mode,
     bool halo_uv,
     uint address_mode,
+    bool subrect_tile,
     bool explicit_mip,
     float mip_level,
     bool linear_input
 ) {
     float lod = max(mip_level, 0.0);
-    if (filter_mode == IMAGE_FILTER_BILINEAR || filter_mode == IMAGE_FILTER_TRILINEAR) {
+    bool is_subrect_clamped = !halo_uv
+        && address_mode == IMAGE_ADDRESS_CLAMP_TO_EDGE
+        && (uv_lo.x > 0.0 || uv_lo.y > 0.0 || uv_hi.x < 1.0 || uv_hi.y < 1.0);
+    if ((filter_mode == IMAGE_FILTER_BILINEAR || filter_mode == IMAGE_FILTER_TRILINEAR)
+        && !subrect_tile
+        && !is_subrect_clamped) {
         if (explicit_mip) {
             return textureLod(u_atlas_rgba[nonuniformEXT(layer)], uv, lod);
         }
@@ -190,11 +198,41 @@ vec4 sample_image_filtered(
     clamp_lo = min(clamp_lo, mid_uv);
     clamp_hi = max(clamp_hi, mid_uv);
 
+    ivec2 sub_min = ivec2(0);
+    ivec2 sub_dim = tex_dim;
+    if (subrect_tile) {
+        sub_min = clamp(ivec2(floor(uv_lo * tex_size + 0.5)), ivec2(0), tex_dim - ivec2(1));
+        ivec2 sub_max = clamp(ivec2(floor(uv_hi * tex_size + 0.5)), sub_min + ivec2(1), tex_dim);
+        sub_dim = max(sub_max - sub_min, ivec2(1));
+    }
+
     float sample_lod = explicit_mip ? lod : 0.0;
+    if (filter_mode == IMAGE_FILTER_BILINEAR || filter_mode == IMAGE_FILTER_TRILINEAR) {
+        if (subrect_tile && address_mode != IMAGE_ADDRESS_CLAMP_TO_EDGE) {
+            vec2 pos = uv * tex_size - 0.5;
+            ivec2 base = ivec2(floor(pos));
+            vec2 f = pos - vec2(base);
+            float sx0 = resolve_texel_uv(base.x, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode);
+            float sx1 = resolve_texel_uv(base.x + 1, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode);
+            float sy0 = resolve_texel_uv(base.y, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode);
+            float sy1 = resolve_texel_uv(base.y + 1, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode);
+            vec4 c00 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx0, sy0), sample_lod);
+            vec4 c10 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx1, sy0), sample_lod);
+            vec4 c01 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx0, sy1), sample_lod);
+            vec4 c11 = textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx1, sy1), sample_lod);
+            return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+        }
+        vec2 safe_uv = clamp(uv, clamp_lo, clamp_hi);
+        if (explicit_mip) {
+            return textureLod(u_atlas_rgba[nonuniformEXT(layer)], safe_uv, lod);
+        }
+        return texture(u_atlas_rgba[nonuniformEXT(layer)], safe_uv);
+    }
+
     if (filter_mode == IMAGE_FILTER_NEAREST) {
         ivec2 ti = ivec2(floor(uv * tex_size));
-        float sx = resolve_texel_uv(ti.x, tex_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode);
-        float sy = resolve_texel_uv(ti.y, tex_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode);
+        float sx = resolve_texel_uv(ti.x, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode);
+        float sy = resolve_texel_uv(ti.y, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode);
         return textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), sample_lod);
     }
 
@@ -214,12 +252,12 @@ vec4 sample_image_filtered(
         float w_sum = 0.0;
         for (int j = 0; j < 6; ++j) {
             float sy = resolve_texel_uv(
-                base.y + j - 2, tex_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode
+                base.y + j - 2, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode
             );
             float wj = wy[j];
             for (int i = 0; i < 6; ++i) {
                 float sx = resolve_texel_uv(
-                    base.x + i - 2, tex_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode
+                    base.x + i - 2, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode
                 );
                 float w = wx[i] * wj;
                 acc += textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), sample_lod) * w;
@@ -227,7 +265,7 @@ vec4 sample_image_filtered(
             }
         }
         vec4 res = acc / max(w_sum, 1e-6);
-    return (linear_input || explicit_mip) ? res : clamp(res, vec4(0.0), vec4(1.0));
+        return (linear_input || explicit_mip) ? res : clamp(res, vec4(0.0), vec4(1.0));
     }
 
     float wx[4];
@@ -251,12 +289,12 @@ vec4 sample_image_filtered(
     float w_sum = 0.0;
     for (int j = 0; j < 4; ++j) {
         float sy = resolve_texel_uv(
-            base.y + j - 1, tex_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode
+            base.y + j - 1, sub_min.y, sub_dim.y, inv_tex.y, clamp_lo.y, clamp_hi.y, address_mode
         );
         float wj = wy[j];
         for (int i = 0; i < 4; ++i) {
             float sx = resolve_texel_uv(
-                base.x + i - 1, tex_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode
+                base.x + i - 1, sub_min.x, sub_dim.x, inv_tex.x, clamp_lo.x, clamp_hi.x, address_mode
             );
             float w = wx[i] * wj;
             acc += textureLod(u_atlas_rgba[nonuniformEXT(layer)], vec2(sx, sy), sample_lod) * w;
@@ -358,9 +396,27 @@ void main() {
         Payload pl = PayloadBuf(pc.payloads_bda).p[v_misc.x];
         uint layer = v_tokens.y;
         vec2 tile = v_local / size;
-        vec2 sample_tile = (prim_type == PRIM_IMAGE && (flags & FLAG_MSDF) == 0u && (pl.flags & IMAGE_FLAG_ROTATE_CCW90) != 0u)
-            ? vec2(1.0 - tile.y, tile.x)
-            : tile;
+        bool is_bitmap_image = prim_type == PRIM_IMAGE && (flags & FLAG_MSDF) == 0u;
+        bool inspector_params = is_bitmap_image && (pl.flags & IMAGE_FLAG_INSPECTOR_PARAMS) != 0u;
+        bool subrect_tile = is_bitmap_image && !inspector_params && (pl.flags & IMAGE_FLAG_SUBRECT_TILE) != 0u;
+        uint address_mode = (pl.flags >> IMAGE_ADDRESS_MODE_SHIFT) & IMAGE_ADDRESS_MODE_MASK;
+        vec2 resolved_tile = tile;
+        if (subrect_tile) {
+            vec2 tile_uv0 = pl.p2;
+            vec2 tile_uv1 = vec2(pl.line_width, uintBitsToFloat(pl.extra));
+            vec2 tile_grid = mix(tile_uv0, tile_uv1, tile);
+            if (address_mode == IMAGE_ADDRESS_REPEAT) {
+                resolved_tile = fract(tile_grid);
+            } else if (address_mode == IMAGE_ADDRESS_MIRRORED_REPEAT) {
+                vec2 m = mod(tile_grid, 2.0);
+                resolved_tile = 1.0 - abs(m - 1.0);
+            } else {
+                resolved_tile = clamp(tile_grid, vec2(0.0), vec2(1.0));
+            }
+        }
+        vec2 sample_tile = (is_bitmap_image && (pl.flags & IMAGE_FLAG_ROTATE_CCW90) != 0u)
+            ? vec2(1.0 - resolved_tile.y, resolved_tile.x)
+            : resolved_tile;
         vec2 uv = mix(pl.p0, pl.p1, sample_tile);
         bool on_dark = glyph_on_dark_surface(fill.rgb, flags);
         if (prim_type == PRIM_GLYPH) {
@@ -370,11 +426,9 @@ void main() {
         } else {
             vec4 t;
             bool linear_input = (pl.flags & IMAGE_FLAG_LINEAR_INPUT) != 0u;
-            bool inspector_params = (pl.flags & IMAGE_FLAG_INSPECTOR_PARAMS) != 0u;
-            if (prim_type == PRIM_IMAGE && (flags & FLAG_MSDF) == 0u) {
+            if (is_bitmap_image) {
                 uint filter_mode = (pl.flags >> IMAGE_FILTER_SHIFT) & IMAGE_FILTER_MASK;
                 bool halo_uv = (pl.flags & IMAGE_FLAG_HALO_UV) != 0u;
-                uint address_mode = (pl.flags >> IMAGE_ADDRESS_MODE_SHIFT) & IMAGE_ADDRESS_MODE_MASK;
                 float mip_level = inspector_params ? uintBitsToFloat(pl.pad0) : 0.0;
                 vec2 uv_lo = min(pl.p0, pl.p1);
                 vec2 uv_hi = max(pl.p0, pl.p1);
@@ -386,6 +440,7 @@ void main() {
                     filter_mode,
                     halo_uv,
                     address_mode,
+                    subrect_tile,
                     inspector_params,
                     mip_level,
                     linear_input

@@ -7512,6 +7512,98 @@ mod tests {
         renderer.destroy();
     }
 
+    /// 验证图集子区在单四边重复/镜像平铺（含 `pre_rotated_cw90`）与 `ClampToEdge` 双线性采样下零黑边接缝。
+    #[test]
+    fn subrect_atlas_tiling_and_clamped_bilinear_produce_zero_black_seams() {
+        let _guard = crate::device::gpu_test_guard();
+        let Some(gpu) = crate::device::test_device() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gpu, 64, 64).expect("renderer");
+        // 构造 16×16 模拟图集：周围全部为透明黑 (0,0,0,0)，仅 (4..8, 4..8) 为纯亮色内容子区。
+        let mut atlas_rgba = vec![0u8; 16 * 16 * 4];
+        for y in 4..8 {
+            for x in 4..8 {
+                let off = (y * 16 + x) * 4;
+                atlas_rgba[off..off + 4].copy_from_slice(&[220, 180, 140, 255]);
+            }
+        }
+        let slot = renderer
+            .upload_external_rgba8(ManagedExternalTextureDesc::new(16, 16, true), &atlas_rgba)
+            .expect("upload atlas rgba8");
+
+        let cases = [
+            (
+                1u64,
+                "repeat_subrect",
+                GpuPayload::image_sampled(
+                    [0.25, 0.25],
+                    [0.5, 0.5],
+                    crate::data::ImageChannelMask::Rgba,
+                    true,
+                    crate::data::ExternalTextureFilter::Bilinear,
+                    false,
+                )
+                .with_image_address_mode(crate::pipeline::TextureAddressMode::Repeat)
+                .with_image_subrect_tiling([-1.0, -1.0], [2.0, 2.0]),
+            ),
+            (
+                2u64,
+                "mirror_subrect_prerotated",
+                GpuPayload::image_sampled(
+                    [0.25, 0.25],
+                    [0.5, 0.5],
+                    crate::data::ImageChannelMask::Rgba,
+                    true,
+                    crate::data::ExternalTextureFilter::Bilinear,
+                    false,
+                )
+                .with_image_address_mode(crate::pipeline::TextureAddressMode::MirroredRepeat)
+                .with_image_rotate_ccw90(true)
+                .with_image_subrect_tiling([-1.0, -1.0], [2.0, 2.0]),
+            ),
+            (
+                3u64,
+                "clamped_subrect_bilinear",
+                GpuPayload::image_sampled(
+                    [0.25, 0.25],
+                    [0.5, 0.5],
+                    crate::data::ImageChannelMask::Rgba,
+                    true,
+                    crate::data::ExternalTextureFilter::Bilinear,
+                    false,
+                )
+                .with_image_address_mode(crate::pipeline::TextureAddressMode::ClampToEdge),
+            ),
+        ];
+
+        for (generation, label, payload) in cases {
+            let prims = [image_quad(0.0, 0.0, 64.0, 64.0, slot, 1000)];
+            let payloads = [payload];
+            let scene = SceneUpload {
+                payloads: &payloads,
+                ..scene_at(&prims, &[], generation, (64.0, 64.0))
+            };
+            renderer.render(&scene).expect("render subrect tiling");
+            let px = renderer.read_pixels().expect("read pixels");
+            for y in 0..64usize {
+                for x in 0..64usize {
+                    let off = (y * 64 + x) * 4;
+                    let (b, g, r, a) = (px[off], px[off + 1], px[off + 2], px[off + 3]);
+                    assert!(
+                        r.abs_diff(220) <= 4
+                            && g.abs_diff(180) <= 4
+                            && b.abs_diff(140) <= 4
+                            && a >= 250,
+                        "{label}: pixel ({x},{y}) expected ~RGBA(220,180,140,255), got RGBA({r},{g},{b},{a})"
+                    );
+                }
+            }
+        }
+
+        renderer.destroy();
+    }
+
     /// 验证 `PrimType::ProceduralGrid` 单图元渲染次/主两级解析抗锯齿网格线。
     #[test]
     fn procedural_grid_renders_minor_and_major_lines_in_single_primitive() {

@@ -789,12 +789,14 @@ impl<A: Application> OffscreenTestHarness<A> {
                         continue;
                     };
                     let same_layout =
-                        renderer.managed_external_texture_desc(slot).is_some_and(|cur| {
-                            cur.width == desc.width
-                                && cur.height == desc.height
-                                && cur.format == desc.format
-                                && cur.mip_levels == desc.mip_levels
-                        });
+                        renderer
+                            .managed_external_texture_desc(slot)
+                            .is_some_and(|cur| {
+                                cur.width == desc.width
+                                    && cur.height == desc.height
+                                    && cur.format == desc.format
+                                    && cur.mip_levels == desc.mip_levels
+                            });
                     if same_layout {
                         if let Err(error) = renderer.update_external_texture(slot, &data) {
                             self.runtime

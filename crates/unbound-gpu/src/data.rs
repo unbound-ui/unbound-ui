@@ -584,6 +584,10 @@ pub const IMAGE_FLAG_INSPECTOR_PARAMS: u32 = 1 << 12;
 /// [`GpuPayload::flags`] 第 13 位：置位时跳过 `PRIM_IMAGE` 的 `srgb_to_linear` 软件解码（用于线性数据源、`*_SRGB` 硬件纹理及直通读回）。
 pub const IMAGE_FLAG_LINEAR_SOURCE: u32 = 1 << 13;
 
+/// [`GpuPayload::flags`] 第 14 位：置位时启用单扩展四边形图集子区连续平铺
+/// （`p0/p1` 保存图集子区 UV，`p2 = tile_uv0`、`line_width = tile_uv1[0]`、`extra = tile_uv1[1].to_bits()`）。
+pub const IMAGE_FLAG_SUBRECT_TILE: u32 = 1 << 14;
+
 /// 统一 7 档图像采样重建滤波模式。
 ///
 /// 供 `unbound-gpu`、`ExternalTextureDesc` 与 `Draw2dCommand::ExternalImage` 共享，
@@ -1066,6 +1070,35 @@ impl GpuPayload {
     #[must_use]
     pub const fn image_inspector_mip_level(&self) -> f32 {
         f32::from_bits(self._reserved[0])
+    }
+
+    /// 为图像载荷启用单四边图集子区连续平铺，写入扩展四边形对应的晶格 UV 起止区间。
+    ///
+    /// 与 [`Self::with_image_inspector_params`] 互斥：平铺路径复用 `p2`、`line_width` 与 `extra`
+    /// 传递逻辑晶格坐标范围，同时保持 `p0/p1` 存放图集子区边界以彻底消除双线性边缘渗色。
+    #[inline]
+    #[must_use]
+    pub const fn with_image_subrect_tiling(
+        mut self,
+        tile_uv0: [f32; 2],
+        tile_uv1: [f32; 2],
+    ) -> Self {
+        self.flags = (self.flags & !IMAGE_FLAG_INSPECTOR_PARAMS) | IMAGE_FLAG_SUBRECT_TILE;
+        self.p2 = tile_uv0;
+        self.line_width = tile_uv1[0];
+        self.extra = tile_uv1[1].to_bits();
+        self
+    }
+
+    /// 若图像载荷启用了单四边图集子区平铺，则返回其逻辑晶格 UV 起止区间 `(tile_uv0, tile_uv1)`。
+    #[inline]
+    #[must_use]
+    pub const fn image_subrect_tiling(&self) -> Option<([f32; 2], [f32; 2])> {
+        if (self.flags & IMAGE_FLAG_SUBRECT_TILE) != 0 {
+            Some((self.p2, [self.line_width, f32::from_bits(self.extra)]))
+        } else {
+            None
+        }
     }
 
     /// 构造程序化 SDF 网格载荷（次网格与主网格两级间距、线宽及颜色打包在同一 48B 载荷中）。
@@ -1784,6 +1817,25 @@ mod tests {
         assert_eq!(IMAGE_ADDRESS_MODE_MASK & IMAGE_FLAG_ROTATE_CCW90, 0);
         assert_eq!(IMAGE_ADDRESS_MODE_MASK & IMAGE_FLAG_LINEAR_INPUT, 0);
         assert_eq!(IMAGE_FLAG_LINEAR_INPUT & IMAGE_FLAG_INSPECTOR_PARAMS, 0);
+        assert_eq!(IMAGE_FLAG_INSPECTOR_PARAMS & IMAGE_FLAG_SUBRECT_TILE, 0);
+        assert_eq!(IMAGE_FLAG_LINEAR_SOURCE & IMAGE_FLAG_SUBRECT_TILE, 0);
+
+        let subrect_pl = GpuPayload::image_sampled(
+            [0.25, 0.25],
+            [0.5, 0.5],
+            ImageChannelMask::Rgba,
+            true,
+            ExternalTextureFilter::Bilinear,
+            false,
+        )
+        .with_image_address_mode(crate::pipeline::TextureAddressMode::MirroredRepeat)
+        .with_image_rotate_ccw90(true)
+        .with_image_subrect_tiling([-1.0, -2.0], [3.0, 4.0]);
+        assert_eq!(
+            subrect_pl.image_subrect_tiling(),
+            Some(([-1.0, -2.0], [3.0, 4.0]))
+        );
+        assert!(!subrect_pl.image_has_inspector_params());
 
         let inspector_pl =
             GpuPayload::image_with_channel([0.0, 0.0], [1.0, 1.0], ImageChannelMask::Rgba, true)

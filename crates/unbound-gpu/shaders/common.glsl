@@ -66,6 +66,7 @@
 //   bit  11    : IMAGE_FLAG_LINEAR_INPUT (跳过 srgb_to_linear，直通线性 HDR / R32F 纹素)
 //   bit  12    : IMAGE_FLAG_INSPECTOR_PARAMS (启用 p2/line_width/extra/pad0 检视器参数与显式 Mip)
 //   bit  13    : IMAGE_FLAG_LINEAR_SOURCE (跳过 srgb_to_linear 软件解码)
+//   bit  14    : IMAGE_FLAG_SUBRECT_TILE (启用单四边图集子区连续平铺，p2=tile_uv0、line_width/extra=tile_uv1)
 #define IMAGE_CHANNEL_MASK            0x7u
 #define IMAGE_FLAG_DISABLE_ALPHA      (1u << 3)
 #define IMAGE_FILTER_SHIFT            4u
@@ -80,6 +81,7 @@
 #define IMAGE_ADDRESS_MIRRORED_REPEAT 2u
 #define IMAGE_FLAG_LINEAR_INPUT       (1u << 11)
 #define IMAGE_FLAG_INSPECTOR_PARAMS   (1u << 12)
+#define IMAGE_FLAG_SUBRECT_TILE       (1u << 14)
 
 #define IMAGE_FILTER_BILINEAR    0u
 #define IMAGE_FILTER_NEAREST     1u

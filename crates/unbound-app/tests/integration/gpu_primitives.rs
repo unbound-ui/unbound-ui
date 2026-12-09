@@ -226,7 +226,7 @@ impl Application for MirroredAndAtlasTilingApp {
                 ui.image_external_with(11, ext);
             }
 
-            // 图集图像镜像平铺（含顺时针 90° 预旋转）：应通过多 Quad + NO_AA 路径发射。
+            // 图集图像镜像平铺（含顺时针 90° 预旋转）：应与外部纹理统一复用单 Quad 子区平铺路径。
             let atlas_tiled =
                 ImageDesc::new(Rect::new(80.0, 80.0, 64.0, 64.0), Vec2::new(64.0, 64.0), 7)
                     .with_pre_rotated_cw90(true)
@@ -293,21 +293,20 @@ fn headless_runtime_emits_mirrored_repeat_and_atlas_image_tiling() {
     );
     assert!(ext_pl.p0[0] > ext_pl.p1[0], "flip_x should invert U span");
 
-    // 2. 图集图像镜像平铺：多 Quad、FLAG_NO_AA、透传滤镜与逆时针 90° 旋正标志。
+    // 2. 图集图像镜像平铺：与外部纹理统一走单 Quad 子区平铺路径，保留滤镜、寻址模式与逆时针 90° 旋正标志。
     let atlas_tiles: Vec<&GpuPrimitiveInstance> = scene
         .primitives
         .iter()
         .filter(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 7)
         .collect();
-    assert!(atlas_tiles.len() > 1);
-    for tile in &atlas_tiles {
-        let (_, _, flags) = GpuPrimitiveInstance::unpack_type(tile.prim_type_and_flags);
-        assert_ne!(flags & PrimFlags::NO_AA.bits(), 0);
-        assert!((tile.opacity() - 0.8).abs() < 1e-2);
-        let pl = scene.payloads[tile.extra_payload_idx as usize];
-        assert_eq!(pl.image_filter(), ExternalTextureFilter::Mitchell);
-        assert!(pl.image_rotate_ccw90());
-    }
+    assert_eq!(atlas_tiles.len(), 1);
+    let tile = atlas_tiles[0];
+    assert!((tile.opacity() - 0.8).abs() < 1e-2);
+    let pl = scene.payloads[tile.extra_payload_idx as usize];
+    assert_eq!(pl.image_filter(), ExternalTextureFilter::Mitchell);
+    assert_eq!(pl.image_address_mode(), TextureAddressMode::MirroredRepeat);
+    assert!(pl.image_rotate_ccw90());
+    assert!(pl.image_subrect_tiling().is_some());
 
     // 3. 非平铺旋转图集图像：推入非单位局部旋转变换且水平翻转 UV。
     let rotated_prim = scene

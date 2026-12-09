@@ -74,12 +74,22 @@ impl<A: Application> AppRuntime<A> {
                 } else {
                     1.0
                 };
+                let resolved_address_mode =
+                    if desc.address_mode != unbound_gpu::TextureAddressMode::ClampToEdge {
+                        desc.address_mode
+                    } else if desc.tiling_mode.supports_hardware_mirror_repeat() {
+                        unbound_gpu::TextureAddressMode::MirroredRepeat
+                    } else if desc.tiling_mode.supports_hardware_repeat() {
+                        unbound_gpu::TextureAddressMode::Repeat
+                    } else {
+                        unbound_gpu::TextureAddressMode::ClampToEdge
+                    };
                 let tiled_desc = unbound_widgets::TiledImageDesc {
                     tile_rect,
                     viewport,
                     texture_layer: image.layer,
                     tiling_mode: desc.tiling_mode,
-                    address_mode: unbound_gpu::TextureAddressMode::ClampToEdge,
+                    address_mode: resolved_address_mode,
                     rotation: desc.rotation,
                     flip_x: desc.flip_x,
                     flip_y: desc.flip_y,

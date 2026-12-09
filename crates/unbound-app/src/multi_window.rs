@@ -54,8 +54,7 @@ use crate::window_host_core::{
 use crate::window_runner::TrayMenuWindowSurface;
 use crate::{
     AppKey, AppRuntime, Application, Bc7GpuOp, DirtyFlags, ExternalTextureOp, ImeUpdate,
-    ManagedExternalTextureOp, ThemeKind,
-    TileAtlasOp, VideoSurfaceOp, WindowCommand,
+    ManagedExternalTextureOp, ThemeKind, TileAtlasOp, VideoSurfaceOp, WindowCommand,
 };
 
 pub use unbound_platform::window::{GhostPurpose, WindowLaunchToken};
