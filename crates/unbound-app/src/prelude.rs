@@ -25,6 +25,10 @@ pub use crate::multi_window::{
     run_multi_window, run_multi_window_with_config,
 };
 pub use crate::router::{RouteEntry, RouterStack, TransitionDirection};
+pub use crate::scale_osd::{
+    MANAGED_SCALE_OSD_KEY, SCALE_OSD_FADE_IN_MS, SCALE_OSD_FADE_OUT_MS, ScaleOsdButton,
+    ScaleOsdConfig, ScaleOsdFrame, is_managed_scale_osd_key,
+};
 pub use crate::scheduler::{AppWaker, TimerRequest, TimerToken};
 pub use crate::settings::{
     SettingsCard, SettingsCardDensity, overflow_menu_item_key, overflow_menu_popup_key,
@@ -120,7 +124,7 @@ pub use unbound_input::{
     TriggerConfig, TriggerPhase, WheelDirection, builtin_commands, detect_conflicts,
     is_forbidden_global_left_click, should_isolate_for_text_input,
 };
-pub use unbound_math::{Affine2, Color, Rect, Vec2};
+pub use unbound_math::{Affine2, Color, Rect, RectAnchor, Vec2};
 pub use unbound_platform::{
     DEFAULT_HEARTBEAT_TIMEOUT_MS, DisplayWorkArea, ExternalDragFeedback, FileDialogConfig,
     FileDragEffect, FrameHitMetrics, FullscreenStateMachine, GhostPurpose, MainLoopHeartbeat,
@@ -193,13 +197,15 @@ pub use unbound_widgets::{
     PathPickerDesc, PathPickerMode, PathSegment, PathValidationError, PathValidationStatus,
     PipelineStageItem, PipelineViewDesc, PlacedPopup, Placement, PopconfirmDesc, PopupPlacement,
     ProceduralGridDesc, ProgressDesc, ProgressState, QueryBuilderDesc, QueryCombinator, QueryRule,
-    ReadOnlyInputDesc, ReadOnlyInputState, ReorderableListState, SchemaFieldKind, SchemaFieldSpec,
-    SchemaFormDesc, SchemaFormEvent, SchemaFormRowLayout, SchemaFormState, SchemaInheritanceLabels,
-    SchemaLabelColumnConfig, SchemaValue, ScrollBarDesc, ScrollBarOutput, ScrollBarStyle,
-    ScrollBarVisibility, ScrollbarAxis, SegmentedDesc, SegmentedKey, SegmentedState,
-    SegmentedTokens, SelectDesc, SelectState, SeriesKind, Severity, ShellIconDesc, ShortcutBarDesc,
-    ShortcutEntry, ShortcutManagerDesc, ShortcutManagerState, SliderDesc, SliderOrientation,
-    SmoothWheel2D, SmoothWheelConfig, SmoothWheelHandler, SortDir, SortDirection, SplitButtonDesc,
+    ReadOnlyInputDesc, ReadOnlyInputState, ReorderableListState, SCALE_OSD_DEFAULT_TIMEOUT_MS,
+    SCALE_OSD_HEIGHT, SCALE_OSD_HOVER_LEAVE_TIMEOUT_MS, SCALE_OSD_MARGIN, SCALE_OSD_WIDTH,
+    ScaleOsdDesc, ScaleOsdState, SchemaFieldKind, SchemaFieldSpec, SchemaFormDesc, SchemaFormEvent,
+    SchemaFormRowLayout, SchemaFormState, SchemaInheritanceLabels, SchemaLabelColumnConfig,
+    SchemaValue, ScrollBarDesc, ScrollBarOutput, ScrollBarStyle, ScrollBarVisibility,
+    ScrollbarAxis, SegmentedDesc, SegmentedKey, SegmentedState, SegmentedTokens, SelectDesc,
+    SelectState, SeriesKind, Severity, ShellIconDesc, ShortcutBarDesc, ShortcutEntry,
+    ShortcutManagerDesc, ShortcutManagerState, SliderDesc, SliderOrientation, SmoothWheel2D,
+    SmoothWheelConfig, SmoothWheelHandler, SortDir, SortDirection, SplitButtonDesc,
     SplitButtonState, SplitPane, SplitPaneDesc, SplitPaneState, SwitchDesc, TAB_ADD_DROPDOWN_WIDTH,
     TAB_ADD_SPLIT_DIVIDER_W, TAB_CLOSE, TAB_SHELL_ITEM_HEIGHT, TAB_SHELL_LEFT_INSET,
     TAB_STRIP_HEIGHT, TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID,

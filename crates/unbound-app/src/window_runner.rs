@@ -2519,32 +2519,26 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
             }
             PlatformEvent::MouseWheel { delta_x, delta_y } => {
                 state.pacer.note_activity(Instant::now());
-                if self.modifiers.control {
-                    let step = if delta_y > 0.0 {
-                        1
-                    } else if delta_y < 0.0 {
-                        -1
-                    } else {
-                        0
-                    };
-                    if step != 0 {
-                        let prev_scale = self.runtime.context().ui_scale;
-                        let next_scale = self.runtime.context_mut().step_ui_scale(step);
+                let prev_scale = self.runtime.context().ui_scale;
+                let was_osd_visible = self.runtime.context().is_scale_osd_visible();
+                let _ = self
+                    .runtime
+                    .wheel(self.pointer, Vec2::new(delta_x as f32, delta_y as f32));
+                let next_scale = self.runtime.context().ui_scale;
+                let scale_changed = (next_scale - prev_scale).abs() > 1e-4;
+                let osd_woke = !was_osd_visible && self.runtime.context().is_scale_osd_visible();
+                if scale_changed || osd_woke {
+                    if scale_changed {
                         let size = window.inner_size();
                         self.runtime.sync_physical_viewport(
                             Vec2::new(size.width.max(1) as f32, size.height.max(1) as f32),
                             os_scale,
                         );
-                        if (next_scale - prev_scale).abs() > f32::EPSILON {
-                            let _ = self
-                                .runtime
-                                .dispatch(crate::AppEvent::UiScaleChanged { scale: next_scale });
-                        }
-                        window.request_redraw();
+                        let _ = self
+                            .runtime
+                            .dispatch(crate::AppEvent::UiScaleChanged { scale: next_scale });
                     }
-                } else {
-                    self.runtime
-                        .wheel(self.pointer, Vec2::new(delta_x as f32, delta_y as f32));
+                    window.request_redraw();
                 }
             }
             PlatformEvent::KeyInput {
@@ -3069,7 +3063,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                             effective_scale,
                             active_theme,
                             &active_palette,
-                            true,
+                            self.runtime.context().transparency_enabled,
                         );
                         if renderer.has_retired_vram_resources() {
                             if self.runtime.has_active_vram_readback() {
@@ -3228,8 +3222,9 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         if let Some(surf) = self.devtools_window.as_mut() {
             surf.mark_dirty();
         }
-        let keep_animating =
-            self.runtime.context().scale_osd_remaining > 0.0 || report.dirty.needs_rebuild();
+        let keep_animating = self.runtime.context().is_scale_osd_animating()
+            || self.runtime.context().scale_osd_remaining > 0.0
+            || report.dirty.needs_rebuild();
         state.pacer.set_animating(keep_animating);
         if keep_animating {
             window.request_redraw();
