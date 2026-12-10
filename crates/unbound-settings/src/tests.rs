@@ -512,6 +512,7 @@ fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
     state.appearance.backdrop = BackdropPreferenceKind::Tabbed;
     state.appearance.surface_style = SurfaceStyle::Translucent;
     state.display.ui_scale = 1.25;
+    state.motion.reduced_motion = unbound_theme::ReducedMotionMode::Off;
     state.motion.animation_speed = 1.5;
     state.motion.smooth_scrolling = false;
 
