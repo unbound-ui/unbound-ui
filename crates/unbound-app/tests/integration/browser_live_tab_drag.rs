@@ -34,7 +34,7 @@ use unbound_workspace::{
 #[derive(Default)]
 struct BrowserWindowApp {
     label: String,
-    accent: u32,
+    accent: [u8; 4],
 }
 
 impl Application for BrowserWindowApp {
@@ -64,8 +64,8 @@ impl Application for BrowserWindowApp {
             let bar = RawNodeDesc::container()
                 .row()
                 .width(Dim::percent(100.0))
-                .height(Dim::px(36.0))
-                .fill(accent);
+                .height(Dim::px(48.0))
+                .fill_rgba(accent);
             col.container(unbound_app::ui_key!("browser_live_tabbar"), bar, |row| {
                 row.text_primary(unbound_app::ui_key!("browser_live_title"), label, 13.0, 600);
             });
@@ -125,7 +125,7 @@ fn browser_live_detach_reattach_roundtrip_spawns_real_windows_and_zero_ghosts() 
         make_window_config("MainWindow", 900, 600),
         |_id: PlatformWindowId, cfg: &WindowConfig| BrowserWindowApp {
             label: cfg.title.clone(),
-            accent: 0xFF25_63EB,
+            accent: [0x25, 0x63, 0xEB, 0xFF],
         },
     );
     let main_plat_id = harness.primary_window_id();
@@ -503,7 +503,7 @@ fn l3_offscreen_detached_live_window_renders_real_content_with_zero_ghosts() {
         make_window_config("MainWindow", 640, 400),
         |_id: PlatformWindowId, cfg: &WindowConfig| BrowserWindowApp {
             label: cfg.title.clone(),
-            accent: 0xFF25_63EB,
+            accent: [0x25, 0x63, 0xEB, 0xFF],
         },
     ) else {
         // 无可用 Vulkan 软/硬驱动环境时优雅跳过离屏 GPU 用例
