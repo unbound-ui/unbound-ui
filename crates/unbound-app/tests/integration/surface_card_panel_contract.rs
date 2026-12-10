@@ -143,7 +143,11 @@ fn card_widgets_emit_zero_blur_in_acrylic_and_follow_all_surface_styles() {
         let prims = node_primitives(&rt, key);
         assert!(!prims.is_empty());
         assert!(prims[0].opacity() < 1.0);
-        assert!(prims.iter().all(|p| p.fill_token_or_uv != u32::from(Token::FLYOUT_STROKE.raw())));
+        assert!(
+            prims
+                .iter()
+                .all(|p| p.fill_token_or_uv != u32::from(Token::FLYOUT_STROKE.raw()))
+        );
     }
     assert_ne!(node_primitives(&rt, FEATURE_CARD_KEY)[0].shadow_blur, 0);
 
