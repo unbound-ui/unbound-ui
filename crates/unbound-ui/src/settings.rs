@@ -44,10 +44,12 @@ pub use unbound_settings::{
     SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
     SettingsViewBuilderExt, SettingsViewConfig, SettingsViewState, UI_FONT_PRESETS,
     UI_SCALE_PRESETS, apply_event, decode_action_key, encode_action_key, format_hex_rgb,
-    parse_hex_rgb, render_settings_view,
+    PreviewBackdropVisual, backdrop_preference_to_window_backdrop, parse_hex_rgb,
+    render_settings_preview_card, render_settings_view,
 };
 pub use unbound_theme::{
-    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, FontSettings, MotionSettings,
+    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CustomBackdropFusionParams,
+    FontSettings, MotionSettings, resolve_custom_backdrop_fusion,
     ReducedMotionMode, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemePreference,
     WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, compute_readability_scrim,
     compute_readability_scrim_for_surface,
@@ -986,11 +988,42 @@ impl SettingsCanvasView {
                     bg.mode == BackgroundMode::Slideshow,
                     make_mode(BackgroundMode::Slideshow),
                 ),
+                (
+                    strings.background_video,
+                    bg.mode == BackgroundMode::Video,
+                    make_mode(BackgroundMode::Video),
+                ),
             ],
         );
 
         match bg.mode {
             BackgroundMode::FollowDesktop => {
+                y = self.draw_scrim_card(canvas, x, y, w, strings);
+            }
+            BackgroundMode::Video => {
+                let row_rect = Rect::new(x, y, w, 52.0);
+                let (vid_border, vid_bw) = self.card_border_style(Some("background.video"));
+                canvas.outlined(row_rect, 4.0, Token::CARD_BG, vid_border, vid_bw);
+                let current_video = bg
+                    .video_path
+                    .as_deref()
+                    .unwrap_or(strings.background_no_video_selected);
+                canvas.text_elided(
+                    Rect::new(x + 16.0, y + 12.0, (w - 170.0).max(0.0), 28.0),
+                    current_video,
+                    typography::font_size::BODY,
+                    Token::TEXT_PRIMARY,
+                );
+                self.draw_button(
+                    canvas,
+                    Rect::new(x + w - 144.0, y + 12.0, 128.0, 28.0),
+                    strings.background_browse_video,
+                    true,
+                    CanvasAction::Emit(SettingsEvent::BrowseVideoRequested),
+                );
+                y += 60.0;
+                y = self.draw_fit_card(canvas, x, y, w, strings);
+                y = self.draw_opacity_card(canvas, x, y, w, strings);
                 y = self.draw_scrim_card(canvas, x, y, w, strings);
             }
             BackgroundMode::Picture => {

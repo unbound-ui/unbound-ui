@@ -122,6 +122,9 @@ pub enum BackgroundMode {
     SolidColor,
     /// 从指定目录定时轮播幻灯片图片。
     Slideshow,
+    /// 使用本地视频文件作为实时循环背景。
+    #[serde(rename = "video", alias = "Video")]
+    Video,
 }
 
 /// 背景图片的铺放适应方式（对齐 Windows 11 壁纸契合模式）。
@@ -160,6 +163,9 @@ pub struct BackgroundSettings {
     pub slideshow_interval_secs: u64,
     /// 幻灯片是否随机乱序播放（默认 `false`）。
     pub slideshow_shuffle: bool,
+    /// 动态视频模式下的本地视频文件路径。
+    #[serde(default)]
+    pub video_path: Option<String>,
     /// 背景图片铺放适应方式。
     pub fit: BackgroundFit,
     /// 背景层不透明度（`0.0..=1.0`，默认 `1.0`）。
@@ -178,6 +184,7 @@ impl Default for BackgroundSettings {
             slideshow_folder: None,
             slideshow_interval_secs: DEFAULT_SLIDESHOW_INTERVAL_SECS,
             slideshow_shuffle: false,
+            video_path: None,
             fit: BackgroundFit::Fill,
             opacity: 1.0,
             scrim_strength: DEFAULT_BACKGROUND_SCRIM_STRENGTH,
@@ -282,6 +289,81 @@ pub fn compute_readability_scrim_for_surface(
         && surface_style.uses_transparency()
         && !matches!(kind, ThemeKind::HighContrast);
     compute_readability_scrim(kind, allow_transparency, scrim_strength)
+}
+
+/// 窗口后景材质偏好。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BackdropPreferenceKind {
+    /// Windows 11 标准 Mica 云母材质（默认）。
+    #[default]
+    Mica,
+    /// Windows 11 Tabbed（Mica Alt）高对比度云母材质。
+    Tabbed,
+    /// 透明模糊 Acrylic 亚克力材质。
+    Acrylic,
+    /// 禁用系统后景材质，使用纯色表面。
+    None,
+}
+
+/// 自定义背景（图片 / 幻灯片 / 视频）与窗口后景材质融合时的物理合成参数（单一真源）。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct CustomBackdropFusionParams {
+    /// 推荐 GPU 高斯模糊半径（逻辑像素，`0.0` 表示无模糊清晰展示）。
+    pub blur_radius: f32,
+    /// 推荐叠加可读性薄纱强度（`0.0..=1.0`）。
+    pub scrim_strength: f32,
+    /// 是否启用亚克力微噪点层次。
+    pub noise_enabled: bool,
+}
+
+/// 计算自定义背景（图片 / 幻灯片 / 视频）在指定 [`BackdropPreferenceKind`] 下的 GPU 模糊与薄纱融合参数。
+///
+/// 主窗口底层背景渲染与顶部设置预览卡共用此函数作为单一真源：
+/// - `Mica`：大半径柔化（`56.0`）+ 较高薄纱权重，保留柔和动态光影；
+/// - `Tabbed`（Mica Alt）：更大半径柔化（`64.0`）+ 更高薄纱权重，增强前景层次对比；
+/// - `Acrylic`：中等磨砂模糊（`28.0`）+ 微噪点与中等薄纱；
+/// - `None`：无模糊清晰展示（`0.0`），完全遵循用户配置的薄纱强度。
+#[must_use]
+pub fn resolve_custom_backdrop_fusion(
+    backdrop: BackdropPreferenceKind,
+    theme: ThemeKind,
+    system_transparency_enabled: bool,
+    user_scrim_strength: f32,
+) -> CustomBackdropFusionParams {
+    let user_scrim = if user_scrim_strength.is_finite() {
+        user_scrim_strength.clamp(0.0, 1.0)
+    } else {
+        DEFAULT_BACKGROUND_SCRIM_STRENGTH
+    };
+    if matches!(theme, ThemeKind::HighContrast) || !system_transparency_enabled {
+        return CustomBackdropFusionParams {
+            blur_radius: 0.0,
+            scrim_strength: 1.0,
+            noise_enabled: false,
+        };
+    }
+    match backdrop {
+        BackdropPreferenceKind::Mica => CustomBackdropFusionParams {
+            blur_radius: 56.0,
+            scrim_strength: user_scrim.max(0.62),
+            noise_enabled: false,
+        },
+        BackdropPreferenceKind::Tabbed => CustomBackdropFusionParams {
+            blur_radius: 64.0,
+            scrim_strength: user_scrim.max(0.72),
+            noise_enabled: false,
+        },
+        BackdropPreferenceKind::Acrylic => CustomBackdropFusionParams {
+            blur_radius: 28.0,
+            scrim_strength: user_scrim.max(0.45),
+            noise_enabled: true,
+        },
+        BackdropPreferenceKind::None => CustomBackdropFusionParams {
+            blur_radius: 0.0,
+            scrim_strength: user_scrim,
+            noise_enabled: false,
+        },
+    }
 }
 
 /// 字体与排版偏好配置。
@@ -619,6 +701,7 @@ mod tests {
             slideshow_folder: Some("C:/Wallpapers".to_string()),
             slideshow_interval_secs: 600,
             slideshow_shuffle: true,
+            video_path: Some("C:/Wallpapers/loop.mp4".to_string()),
             fit: BackgroundFit::Fit,
             opacity: 0.85,
             scrim_strength: 0.4,
@@ -664,5 +747,53 @@ mod tests {
             Err(err) => panic!("failed to deserialize MotionSettings: {err}"),
         };
         assert_eq!(motion_back, motion);
+    }
+
+    #[test]
+    fn video_background_mode_serializes_lowercase_and_fusion_params_follow_backdrop() {
+        let mode_json = serde_json::to_string(&BackgroundMode::Video).expect("serialize video");
+        assert_eq!(mode_json, "\"video\"");
+        let parsed: BackgroundMode =
+            serde_json::from_str(&mode_json).expect("deserialize video");
+        assert_eq!(parsed, BackgroundMode::Video);
+
+        let mica = super::resolve_custom_backdrop_fusion(
+            super::BackdropPreferenceKind::Mica,
+            ThemeKind::Dark,
+            true,
+            0.3,
+        );
+        let tabbed = super::resolve_custom_backdrop_fusion(
+            super::BackdropPreferenceKind::Tabbed,
+            ThemeKind::Dark,
+            true,
+            0.3,
+        );
+        let acrylic = super::resolve_custom_backdrop_fusion(
+            super::BackdropPreferenceKind::Acrylic,
+            ThemeKind::Dark,
+            true,
+            0.3,
+        );
+        let none = super::resolve_custom_backdrop_fusion(
+            super::BackdropPreferenceKind::None,
+            ThemeKind::Dark,
+            true,
+            0.3,
+        );
+        let hc = super::resolve_custom_backdrop_fusion(
+            super::BackdropPreferenceKind::Mica,
+            ThemeKind::HighContrast,
+            true,
+            0.3,
+        );
+
+        assert!(mica.blur_radius >= 48.0 && mica.blur_radius <= 64.0);
+        assert!(tabbed.blur_radius >= mica.blur_radius && tabbed.scrim_strength >= mica.scrim_strength);
+        assert!(acrylic.blur_radius >= 24.0 && acrylic.blur_radius <= 32.0 && acrylic.noise_enabled);
+        assert_eq!(none.blur_radius, 0.0);
+        assert!((none.scrim_strength - 0.3).abs() < 1e-6);
+        assert_eq!(hc.blur_radius, 0.0);
+        assert!((hc.scrim_strength - 1.0).abs() < 1e-6);
     }
 }

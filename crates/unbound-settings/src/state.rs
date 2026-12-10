@@ -95,36 +95,22 @@ pub enum AccentMode {
     Custom(u32),
 }
 
-/// 窗口后景材质偏好。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum BackdropPreferenceKind {
-    /// Windows 11 标准 Mica 云母材质（默认）。
-    #[default]
-    Mica,
-    /// Windows 11 Tabbed（Mica Alt）高对比度云母材质。
-    Tabbed,
-    /// 透明模糊 Acrylic 亚克力材质。
-    Acrylic,
-    /// 禁用系统后景材质，使用纯色表面。
-    None,
-}
+pub use unbound_theme::BackdropPreferenceKind;
 
-impl BackdropPreferenceKind {
-    /// 结合只读系统透明策略解析对应的平台窗口后景材质。
-    #[must_use]
-    pub const fn to_window_backdrop(
-        self,
-        system_transparency_enabled: bool,
-    ) -> unbound_platform::WindowBackdropMaterial {
-        if !system_transparency_enabled {
-            return unbound_platform::WindowBackdropMaterial::None;
-        }
-        match self {
-            Self::Mica => unbound_platform::WindowBackdropMaterial::Mica,
-            Self::Tabbed => unbound_platform::WindowBackdropMaterial::Tabbed,
-            Self::Acrylic => unbound_platform::WindowBackdropMaterial::Acrylic,
-            Self::None => unbound_platform::WindowBackdropMaterial::None,
-        }
+/// 结合只读系统透明策略将 [`BackdropPreferenceKind`] 解析为平台窗口后景材质。
+#[must_use]
+pub const fn backdrop_preference_to_window_backdrop(
+    kind: BackdropPreferenceKind,
+    system_transparency_enabled: bool,
+) -> unbound_platform::WindowBackdropMaterial {
+    if !system_transparency_enabled {
+        return unbound_platform::WindowBackdropMaterial::None;
+    }
+    match kind {
+        BackdropPreferenceKind::Mica => unbound_platform::WindowBackdropMaterial::Mica,
+        BackdropPreferenceKind::Tabbed => unbound_platform::WindowBackdropMaterial::Tabbed,
+        BackdropPreferenceKind::Acrylic => unbound_platform::WindowBackdropMaterial::Acrylic,
+        BackdropPreferenceKind::None => unbound_platform::WindowBackdropMaterial::None,
     }
 }
 

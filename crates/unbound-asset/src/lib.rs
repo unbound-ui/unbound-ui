@@ -46,7 +46,8 @@ pub use transfer::{
 pub use video::{
     LatestFrameMailbox, VideoColorMatrix, VideoColorRange, VideoColorSpace,
     VideoExternalHandleDesc, VideoExternalHandleKind, VideoFrameError, VideoFramePayload,
-    VideoFramePlane, VideoFrameStorage, VideoPixelFormat, VideoTransferFunction,
+    VideoFramePlane, VideoFrameStorage, VideoPixelFormat, VideoSurfaceHandle,
+    VideoTransferFunction,
 };
 
 /// 在渲染线程之外从磁盘读取文件。

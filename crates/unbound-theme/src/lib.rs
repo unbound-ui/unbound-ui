@@ -25,11 +25,13 @@ pub use presets::{
     AccentBrand, CANONICAL_SCALE_STEPS, ProductPreset, snap_ui_scale, step_ui_scale,
 };
 pub use settings_model::{
-    BackgroundFit, BackgroundMode, BackgroundSettings, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
+    BackdropPreferenceKind, BackgroundFit, BackgroundMode, BackgroundSettings,
+    CustomBackdropFusionParams, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
     DEFAULT_SLIDESHOW_INTERVAL_SECS, DEFAULT_SOLID_BACKGROUND_COLOR, FontSettings,
     MAX_ANIMATION_SPEED, MAX_FONT_SCALE, MAX_RECENT_PICTURES, MIN_FONT_SCALE, MotionSettings,
     ReducedMotionMode, ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
     compute_readability_scrim, compute_readability_scrim_for_surface,
+    resolve_custom_backdrop_fusion,
 };
 pub use snapping::{edge_screen, edge_screen_snapped, jitter, snap_error, snap_screen};
 pub use surface::{SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle};

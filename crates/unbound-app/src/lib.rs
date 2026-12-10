@@ -5068,6 +5068,7 @@ pub enum WidgetSpec {
     OpacityScopeEnd,
     /// 声明式视频表面控件（未就绪或被驱逐时绘制受控圆角占位图元，就绪后采样绑定槽位）。
     VideoSurface(VideoSurfaceDesc),
+    SettingsPreviewCard(unbound_widgets::SettingsPreviewCardDesc),
     /// 3D 视口控件（绑定离屏 Vulkan 渲染目标或软件降级外部纹理）。
     Viewport3D {
         /// 3D 视口逻辑标识。
@@ -6779,6 +6780,7 @@ impl<'a> ViewBuilder<'a> {
             WidgetSpec::VideoSurface(desc) => {
                 Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
             }
+            WidgetSpec::SettingsPreviewCard(desc) => Some(desc.effective_size()),
             WidgetSpec::Viewport3D { size, .. } => (size.x > 0.0 && size.y > 0.0).then_some(*size),
             WidgetSpec::CanvasDrawList { bounds_hint, .. } => {
                 bounds_hint.filter(|s| s.x.is_finite() && s.y.is_finite() && s.x > 0.0 && s.y > 0.0)
@@ -7771,6 +7773,17 @@ impl<'a> ViewBuilder<'a> {
     pub fn video_surface(&mut self, key: u64, desc: VideoSurfaceDesc) -> NodeId {
         let node_desc = RawNodeDesc::container().size(desc.size.x.max(0.0), desc.size.y.max(0.0));
         self.widget(key, node_desc, WidgetSpec::VideoSurface(desc))
+    }
+
+    /// 声明式 Win11 设置实时预览卡（自动通过 `AssetHub` 解析真实壁纸图片与共享视频表面句柄）。
+    #[track_caller]
+    pub fn settings_preview_card_with_layout(
+        &mut self,
+        key: u64,
+        layout_desc: RawNodeDesc,
+        desc: unbound_widgets::SettingsPreviewCardDesc,
+    ) -> NodeId {
+        self.widget(key, layout_desc, WidgetSpec::SettingsPreviewCard(desc))
     }
 
     /// 声明式轻量级 2D 批量绘制列表（单 Taffy 节点承载高频 2D 矢量图元，默认启用容器 AABB 裁剪）。
@@ -19915,6 +19928,7 @@ impl<A: Application> AppRuntime<A> {
                     WidgetSpec::VideoSurface(desc) => {
                         Some(Vec2::new(desc.size.x.max(0.0), desc.size.y.max(0.0)))
                     }
+                    WidgetSpec::SettingsPreviewCard(desc) => Some(desc.effective_size()),
                     WidgetSpec::Viewport3D { size, .. } => {
                         (size.x > 0.0 && size.y > 0.0).then_some(*size)
                     }

@@ -14,12 +14,7 @@ use unbound_widgets::ObjectFit;
 /// 默认视频表面 VRAM 预算上限（256 MiB）。
 pub const DEFAULT_VIDEO_VRAM_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
 
-/// 视频表面逻辑句柄。
-///
-/// 由 [`crate::AssetHub::create_video_surface`] 分配，在首帧到达前即可绑定至视图；
-/// 切分辨率、切像素格式或离屏驱逐后均保持句柄稳定，不会导致调用方重绑。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct VideoSurfaceHandle(pub u64);
+pub use unbound_asset::VideoSurfaceHandle;
 
 /// 视频表面生命周期状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
