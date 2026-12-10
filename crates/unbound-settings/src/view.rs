@@ -31,11 +31,12 @@ use unbound_widgets::{
     WidgetOutput,
 };
 
-use crate::i18n::Locale;
-use crate::settings::{
+use unbound_app::i18n::Locale;
+use unbound_app::settings::{
     SettingsIconSlot, SettingsListItemCard, SettingsUpdateHero, select_option_key,
 };
-use crate::{AppContext, NodeId, ViewBuilder, mix_key};
+use unbound_app::{AppContext, ViewBuilder, mix_key};
+use unbound_world::NodeId;
 
 use super::event::{SettingsEvent, SettingsViewState};
 use super::i18n::SettingsStrings;
@@ -1391,7 +1392,7 @@ pub fn render_settings_view(
     hooks: &mut dyn SettingsRenderHooks,
 ) -> NodeId {
     let strings = SettingsStrings::for_locale(config.locale);
-    if view.overlays.is_dismissed(SETTINGS_NAV_DRAWER_SCRIM_KEY) {
+    if view.overlays().is_dismissed(SETTINGS_NAV_DRAWER_SCRIM_KEY) {
         view_state.nav_drawer_open = false;
     }
     if config.show_sidebar {
@@ -2494,7 +2495,7 @@ fn render_background_module(
 
 /// 渲染背景图片适应模式设置行（Win11 下拉菜单）。
 fn render_fit_row(
-    card: &mut crate::SettingsCard<'_, '_>,
+    card: &mut unbound_app::SettingsCard<'_, '_>,
     row_key: u64,
     state: &SettingsState,
     strings: &SettingsStrings,
@@ -2545,7 +2546,7 @@ fn render_fit_row(
 
 /// 渲染背景不透明度预设调节行（Win11 下拉菜单）。
 fn render_opacity_row(
-    card: &mut crate::SettingsCard<'_, '_>,
+    card: &mut unbound_app::SettingsCard<'_, '_>,
     row_key: u64,
     state: &SettingsState,
     strings: &SettingsStrings,
@@ -2582,7 +2583,7 @@ fn render_opacity_row(
 
 /// 渲染前景可读性薄纱强度预设调节行（Win11 下拉菜单）。
 fn render_scrim_row(
-    card: &mut crate::SettingsCard<'_, '_>,
+    card: &mut unbound_app::SettingsCard<'_, '_>,
     row_key: u64,
     state: &SettingsState,
     strings: &SettingsStrings,
@@ -3957,9 +3958,31 @@ fn render_updates_module(
     hooks.render_slot(col, SettingsExtensionSlot::UpdatesFooterSections);
 }
 
-impl<'a> ViewBuilder<'a> {
+/// 为 [`ViewBuilder`] 提供模块化设置视图与三态明暗切换按钮的扩展声明方法。
+pub trait SettingsViewBuilderExt {
     /// 声明式挂载完整的 Win11 模块化设置视图。
-    pub fn settings_system(
+    fn settings_system(
+        &mut self,
+        key: u64,
+        config: &SettingsViewConfig<'_>,
+        state: &SettingsState,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        hooks: &mut dyn SettingsRenderHooks,
+    ) -> NodeId;
+
+    /// 声明式挂载三态明暗切换按钮（[`ThemeModeToggleDesc`]），点击自动绑定下一主题偏好动作。
+    fn theme_mode_toggle(
+        &mut self,
+        key: u64,
+        preference: ThemePreference,
+        resolved_kind: ThemeKind,
+        show_label: bool,
+    ) -> NodeId;
+}
+
+impl SettingsViewBuilderExt for ViewBuilder<'_> {
+    fn settings_system(
         &mut self,
         key: u64,
         config: &SettingsViewConfig<'_>,
@@ -3971,8 +3994,7 @@ impl<'a> ViewBuilder<'a> {
         render_settings_view(self, key, config, state, view_state, registry, hooks)
     }
 
-    /// 声明式挂载三态明暗切换按钮（[`ThemeModeToggleDesc`]），点击自动绑定下一主题偏好动作。
-    pub fn theme_mode_toggle(
+    fn theme_mode_toggle(
         &mut self,
         key: u64,
         preference: ThemePreference,
@@ -4003,10 +4025,10 @@ mod tests {
         SETTINGS_ACCENT_COLOR_PICKER_KEY, SettingsActionDecoder, decode_action_key,
         encode_action_key, format_hex_rgb, parse_hex_rgb,
     };
-    use crate::i18n::Locale;
+    use unbound_app::i18n::Locale;
     use unbound_theme::SurfaceStyle;
 
-    use crate::settings_system::{
+    use crate::{
         AccentMode, AppearanceStylePreset, BackdropPreferenceKind, BuiltinSettingsModule,
         SettingsEvent, SettingsModuleId, SettingsRegistry, SettingsState, SettingsStrings,
         SettingsViewState, apply_event,
@@ -4261,9 +4283,11 @@ mod tests {
 
     #[test]
     fn builtin_settings_modules_use_semantic_containers_and_update_hero_template() {
-        use crate::settings_system::{NoopSettingsHooks, SettingsViewConfig, UpdatePhaseState};
-        use crate::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+        use crate::{NoopSettingsHooks, SettingsViewConfig, UpdatePhaseState};
         use unbound_abi::Dim;
+        use unbound_app::{
+            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome,
+        };
         use unbound_math::Vec2;
 
         const ROOT_KEY: u64 = 0x9200_0001;
@@ -4291,7 +4315,7 @@ mod tests {
             ) -> EventOutcome {
                 EventOutcome::new(DirtyFlags::NONE)
             }
-            fn view(&mut self, state: &Self::State, ui: &mut crate::ViewBuilder<'_>) {
+            fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
                 let cfg = SettingsViewConfig::new(Locale::EnUs);
                 let mut vs = state.1.clone();
                 let mut hooks = NoopSettingsHooks;
@@ -4310,17 +4334,24 @@ mod tests {
             Vec2::new(1280.0, 900.0),
         );
         let _ = rt.frame(0.0);
-        let mod_key = crate::mix_key(ROOT_KEY, 0xa99e_a200);
+        let mod_key = unbound_app::mix_key(ROOT_KEY, 0xa99e_a200);
         let group_node = rt
-            .world
-            .get(rt.world.find_key(crate::mix_key(mod_key, 0x10)).unwrap())
+            .world()
+            .get(
+                rt.world()
+                    .find_key(unbound_app::mix_key(mod_key, 0x10))
+                    .unwrap(),
+            )
             .unwrap();
         assert_eq!(group_node.desc.gap_row, 3.0);
         let surface_row = rt
-            .world
+            .world()
             .get(
-                rt.world
-                    .find_key(crate::mix_key(crate::mix_key(mod_key, 0x102), 0xca2d_0001))
+                rt.world()
+                    .find_key(unbound_app::mix_key(
+                        unbound_app::mix_key(mod_key, 0x102),
+                        0xca2d_0001,
+                    ))
                     .unwrap(),
             )
             .unwrap();
@@ -4335,14 +4366,14 @@ mod tests {
             Vec2::new(1280.0, 900.0),
         );
         let _ = rt_upd.frame(0.0);
-        let upd_mod = crate::mix_key(ROOT_KEY, 0x09da_7e00);
-        let hero_key = crate::mix_key(upd_mod, 0x10);
+        let upd_mod = unbound_app::mix_key(ROOT_KEY, 0x09da_7e00);
+        let hero_key = unbound_app::mix_key(upd_mod, 0x10);
         let idle_hero_rect = rt_upd.widget_rect(hero_key).unwrap();
         let idle_btn_rect = rt_upd
             .widget_rect(encode_action_key(super::KIND_UPDATE_CHECK, 0))
             .unwrap();
 
-        rt_upd.state.0.updates.phase = UpdatePhaseState::Checking;
+        rt_upd.state_mut().0.updates.phase = UpdatePhaseState::Checking;
         rt_upd.request_full_rebuild();
         let _ = rt_upd.frame(0.016);
         let checking_hero_rect = rt_upd.widget_rect(hero_key).unwrap();
@@ -4354,11 +4385,14 @@ mod tests {
 
         // 更新偏好自动检查开关卡最小高 70px
         let auto_check_row = rt_upd
-            .world
+            .world()
             .get(
                 rt_upd
-                    .world
-                    .find_key(crate::mix_key(crate::mix_key(upd_mod, 0x42), 0xca2d_0001))
+                    .world()
+                    .find_key(unbound_app::mix_key(
+                        unbound_app::mix_key(upd_mod, 0x42),
+                        0xca2d_0001,
+                    ))
                     .unwrap(),
             )
             .unwrap();

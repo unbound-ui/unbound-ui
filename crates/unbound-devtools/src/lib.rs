@@ -1,7 +1,7 @@
 //! Chrome 风格可视化 UI 调试工具（DevTools）纯数据只读快照与状态机模型。
 //!
 //! 本模块仅依赖 `unbound-widgets` 既有底层基础能力（`unbound-math`、`rustc-hash` 与
-//! [`crate::scroll`]），严禁反向依赖 `unbound-app`、`unbound-world` 或 `unbound-layout`。
+//! [`unbound_widgets::scroll`]），严禁反向依赖 `unbound-app`、`unbound-world` 或 `unbound-layout`。
 //!
 //! 关键架构契约：
 //! * **高位保留键命名空间**：所有面板交互部件的热区键均落在 [`DEVTOOLS_KEY_BASE`]
@@ -25,11 +25,11 @@ use unbound_gpu::{GpuVramInventorySnapshot, TlsfTopologySnapshot, VramCategory, 
 use unbound_math::{Rect, Vec2};
 use unbound_text::ansi::AnsiSpan;
 
-use crate::performance_monitor::{
+use unbound_widgets::performance_monitor::{
     CpuStageTiming, FrameCaptureSnapshot, GpuStageTiming, PerformanceRecordingSummary, RamLedger,
     TelemetryMode, VramLedgerSnapshot,
 };
-use crate::scroll::{ScrollPersistence, ScrollState, ScrollableArea};
+use unbound_widgets::scroll::{ScrollPersistence, ScrollState, ScrollableArea};
 
 mod console_emit;
 mod emit;
@@ -621,14 +621,14 @@ impl DevToolsPerfStats {
         self.recompute_summary();
     }
 
-    /// 从 [`crate::PerformanceSnapshot`] 单一事实源投影同步历史与汇总统计。
+    /// 从 [`unbound_widgets::PerformanceSnapshot`] 单一事实源投影同步历史与汇总统计。
     ///
     /// 当快照已含采集器滑动历史时，直接投影过滤空闲唤醒后的工作耗时序列及 P95/Avg/Max，
     /// 彻底消除 `DevToolsPerfStats` 与 `PerformanceCollector` 的重复统计与口径分叉；
     /// 当处于无头单元测试尚未推入采集器历史时，安全回退为单帧记录以兼容既有测试。
     pub fn sync_from_snapshot(
         &mut self,
-        snapshot: &crate::PerformanceSnapshot,
+        snapshot: &unbound_widgets::PerformanceSnapshot,
         layout_us: u64,
         render_us: u64,
         hit_region_count: usize,
@@ -4128,10 +4128,10 @@ impl DevToolsState {
         );
     }
 
-    /// 从 [`crate::PerformanceSnapshot`] 单一事实源投影同步 DevTools 性能统计。
+    /// 从 [`unbound_widgets::PerformanceSnapshot`] 单一事实源投影同步 DevTools 性能统计。
     pub fn sync_perf_from_snapshot(
         &mut self,
-        snapshot: &crate::PerformanceSnapshot,
+        snapshot: &unbound_widgets::PerformanceSnapshot,
         layout_us: u64,
         render_us: u64,
         hit_region_count: usize,
@@ -5124,9 +5124,9 @@ mod tests {
         devtools_tree_scroll_key, devtools_tree_toggle_key, devtools_violation_row_key,
         encode_devtools_key, is_devtools_key,
     };
-    use crate::scroll::ScrollPersistence;
     use rustc_hash::FxHashSet;
     use unbound_math::{Rect, Vec2};
+    use unbound_widgets::scroll::ScrollPersistence;
 
     fn sample_node(
         key: u64,

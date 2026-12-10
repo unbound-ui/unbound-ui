@@ -28,6 +28,7 @@
 
 pub mod mica;
 pub mod plan;
+pub mod rgba_image;
 pub mod selection;
 pub mod state;
 pub mod stats;
@@ -45,6 +46,7 @@ pub use plan::{
     MaterialRequest, PixelRect, UvRect, WallpaperTexture, material_channel, sample_uv,
     system_material_request,
 };
+pub use rgba_image::RgbaImage;
 pub use selection::{
     ACCENT_POLICY_ACRYLIC_MIN_BUILD, BackdropCapabilities, BackdropCombination, BackdropSelection,
     BackdropSource, FallbackReason, IMMERSIVE_BACKDROP_MIN_BUILD, MaterialKind,

@@ -113,13 +113,15 @@ pub use unbound_widgets::{
     toggle_split_main_node,
 };
 
+pub use unbound_devtools::{
+    ConsoleLevel, ConsoleSource, ConsoleSourceFilter, DevToolsConsoleEntry, DevToolsConsoleStats,
+    DevToolsDockSide, DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsLocale, DevToolsPanel,
+    DevToolsPerfStats, DevToolsPolicy, DevToolsStrings, DevToolsTab, DevToolsTargetWindow,
+    ForcedPseudoStates, PseudoStateKind,
+};
 pub use unbound_widgets::{
-    CodeBlockDesc, CodeBlockState, ConsoleLevel, ConsoleSource, ConsoleSourceFilter,
-    DevToolsConsoleEntry, DevToolsConsoleStats, DevToolsDockSide, DevToolsEventFilter,
-    DevToolsLayoutSnapshot, DevToolsLocale, DevToolsPanel, DevToolsPerfStats, DevToolsPolicy,
-    DevToolsStrings, DevToolsTab, DevToolsTargetWindow, ForcedPseudoStates, PseudoStateKind,
-    TERMINAL_LINE_HEIGHT, TerminalViewDesc, TerminalViewState, emit_code_block, emit_terminal_view,
-    emit_terminal_view_with_glyphs,
+    CodeBlockDesc, CodeBlockState, TERMINAL_LINE_HEIGHT, TerminalViewDesc, TerminalViewState,
+    emit_code_block, emit_terminal_view, emit_terminal_view_with_glyphs,
 };
 pub use unbound_widgets::{
     CpuStageTiming, CustomMetric, GpuStageTiming, PerfMetricSection, PerfSeverity,

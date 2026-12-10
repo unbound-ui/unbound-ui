@@ -9,7 +9,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use unbound_anim::{Spring, SpringPreset};
-use unbound_app::settings_system::{SettingsRegistry, SettingsState, SettingsViewState};
 use unbound_app::{AssetHub, I18nBundle, Locale, TrayMenuPresentationOutcome, set_global_locale};
 use unbound_asset::{AssetId, StagingRing};
 use unbound_backdrop::{
@@ -23,6 +22,7 @@ use unbound_math::{Rect, Vec2};
 use unbound_platform::{
     DEFAULT_CUSTOM_MENU_TIMEOUT_MS, TrayId, TrayMenuPresentationPolicy, TrayStatus,
 };
+use unbound_settings::{SettingsRegistry, SettingsState, SettingsViewState};
 use unbound_widgets::curve_editor::CurveEditorState;
 use unbound_widgets::progress::ProgressState;
 use unbound_widgets::text_input::TextEditState;

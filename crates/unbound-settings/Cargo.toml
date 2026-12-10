@@ -1,0 +1,35 @@
+[package]
+name = "unbound-settings"
+description = "Modular Win11 Fluent 2 Settings system: state, search index, event reduction and declarative view"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+unbound-app.workspace = true
+unbound-widgets = { workspace = true, default-features = false }
+unbound-math.workspace = true
+unbound-theme.workspace = true
+unbound-icons.workspace = true
+unbound-input.workspace = true
+unbound-gpu.workspace = true
+unbound-abi.workspace = true
+unbound-a11y.workspace = true
+unbound-world.workspace = true
+unbound-platform.workspace = true
+unbound-anim.workspace = true
+accesskit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+unbound-text.workspace = true
+
+[target.'cfg(not(windows))'.dev-dependencies]
+unbound-text = { workspace = true, features = ["backend-swash"] }
+
+[lints]
+workspace = true

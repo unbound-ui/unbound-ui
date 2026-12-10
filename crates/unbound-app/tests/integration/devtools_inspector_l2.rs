@@ -14,17 +14,17 @@ use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
     ViewBuilder,
 };
-use unbound_input::PointerButton;
-use unbound_math::{Rect, Vec2};
-use unbound_widgets::{
-    ButtonDesc, ButtonVariant, DevToolsDockSide, DevToolsEventFilter, DevToolsLayoutSnapshot,
-    DevToolsTab, DevToolsTargetWindow, PointerPhase, PseudoStateKind, ScrollPersistence,
-    ScrollableArea, devtools_copy_source_key, devtools_dock_option_key, devtools_dock_toggle_key,
-    devtools_resize_handle_key, devtools_search_box_key, devtools_tab_key,
-    devtools_toggle_hit_regions_key, devtools_toggle_layout_bounds_key,
+use unbound_devtools::{
+    DevToolsDockSide, DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsTab,
+    DevToolsTargetWindow, PseudoStateKind, devtools_copy_source_key, devtools_dock_option_key,
+    devtools_dock_toggle_key, devtools_resize_handle_key, devtools_search_box_key,
+    devtools_tab_key, devtools_toggle_hit_regions_key, devtools_toggle_layout_bounds_key,
     devtools_toggle_violations_key, devtools_tree_row_key, devtools_tree_toggle_key,
     devtools_violation_row_key, is_devtools_key,
 };
+use unbound_input::PointerButton;
+use unbound_math::{Rect, Vec2};
+use unbound_widgets::{ButtonDesc, ButtonVariant, PointerPhase, ScrollPersistence, ScrollableArea};
 
 const ROOT_KEY: u64 = 1000;
 const LEFT_SECTION_KEY: u64 = 1100;
@@ -754,7 +754,7 @@ fn devtools_breadcrumb_and_copy_summary_work_end_to_end() {
     let _ = rt.frame(1.0 / 60.0);
 
     // 点击 CopySummaryButton：写入紧凑诊断摘要并回填 last_copied_summary。
-    let summary_hit = devtools_hit_center(&rt, unbound_widgets::devtools_copy_summary_key());
+    let summary_hit = devtools_hit_center(&rt, unbound_devtools::devtools_copy_summary_key());
     rt.pointer_down(summary_hit, PointerButton::Left);
     rt.pointer_up(summary_hit, PointerButton::Left);
     let _ = rt.frame(1.0 / 60.0);
@@ -767,7 +767,7 @@ fn devtools_breadcrumb_and_copy_summary_work_end_to_end() {
     assert!(summary.contains("primitives="));
 
     // 底栏必须产出祖先面包屑热区，点击根面包屑可将选中切换到根节点。
-    let root_crumb = devtools_hit_center(&rt, unbound_widgets::devtools_breadcrumb_node_key(0));
+    let root_crumb = devtools_hit_center(&rt, unbound_devtools::devtools_breadcrumb_node_key(0));
     rt.pointer_down(root_crumb, PointerButton::Left);
     rt.pointer_up(root_crumb, PointerButton::Left);
     let _ = rt.frame(1.0 / 60.0);
@@ -841,10 +841,10 @@ fn devtools_fallback_projected_tree_populates_non_world_views() {
 
 #[test]
 fn devtools_resize_and_splitter_cursors_stay_stable_across_redraw_frames() {
-    use unbound_input::CursorKind;
-    use unbound_widgets::{
+    use unbound_devtools::{
         compute_panel_layout, devtools_pick_button_key, devtools_splitter_handle_key,
     };
+    use unbound_input::CursorKind;
 
     let viewport = Vec2::new(1280.0, 800.0);
     let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), viewport);
@@ -1167,7 +1167,7 @@ const fn ctrl_only() -> Modifiers {
 /// 辅助：在当前打开的 DevTools 右键菜单中按动作枚举查找条目下标并左键点击。
 fn click_devtools_menu_action<A: Application>(
     rt: &mut AppRuntime<A>,
-    action: unbound_widgets::DevToolsContextAction,
+    action: unbound_devtools::DevToolsContextAction,
 ) {
     let idx = rt
         .devtools_state()
@@ -1176,7 +1176,7 @@ fn click_devtools_menu_action<A: Application>(
         .iter()
         .position(|item| item.action == action && item.enabled)
         .unwrap_or_else(|| panic!("expected enabled DevTools menu action {action:?}"));
-    let pos = devtools_hit_center(rt, unbound_widgets::devtools_context_menu_item_key(idx));
+    let pos = devtools_hit_center(rt, unbound_devtools::devtools_context_menu_item_key(idx));
     rt.pointer_move(pos);
     rt.pointer_down(pos, PointerButton::Left);
     rt.pointer_up(pos, PointerButton::Left);
@@ -1185,8 +1185,8 @@ fn click_devtools_menu_action<A: Application>(
 
 #[test]
 fn devtools_detail_text_drag_double_click_and_ctrl_c_copy() {
+    use unbound_devtools::DevToolsSpanSection;
     use unbound_input::CursorKind;
-    use unbound_widgets::DevToolsSpanSection;
 
     let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
     assert!(rt.toggle_devtools());
@@ -1258,7 +1258,7 @@ fn devtools_detail_text_drag_double_click_and_ctrl_c_copy() {
 
 #[test]
 fn devtools_tree_context_menu_isolated_and_all_actions_work() {
-    use unbound_widgets::DevToolsContextAction;
+    use unbound_devtools::DevToolsContextAction;
 
     let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
     assert!(rt.toggle_devtools());
@@ -1368,7 +1368,7 @@ fn devtools_tree_context_menu_isolated_and_all_actions_work() {
 
 #[test]
 fn devtools_detail_span_context_menu_copy_value_property_and_selection() {
-    use unbound_widgets::{
+    use unbound_devtools::{
         DevToolsContextAction, DevToolsSpanSection, devtools_selectable_span_key,
     };
 
@@ -1434,7 +1434,7 @@ fn devtools_detail_span_context_menu_copy_value_property_and_selection() {
 #[test]
 fn devtools_context_menu_tracks_zh_cn_locale_and_closes_on_escape_or_outside_click() {
     use unbound_app::{DevToolsLocale, DevToolsStrings};
-    use unbound_widgets::DevToolsContextAction;
+    use unbound_devtools::DevToolsContextAction;
 
     let mut rt = AppRuntime::new(DevToolsUxProbeApp, Vec2::new(1280.0, 800.0));
     assert!(rt.toggle_devtools());
@@ -1514,7 +1514,7 @@ fn devtools_top_level_viewport_split_right_bottom_left_and_undocked_restore() {
     // 2. 切换到底部停靠：宿主宽度恢复 1280，高度收缩。
     let full_vp = rt.full_viewport();
     rt.devtools_state_mut().apply_action(
-        unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Bottom),
+        unbound_devtools::DevToolsAction::SetDockSide(DevToolsDockSide::Bottom),
         full_vp,
     );
     let _ = rt.frame(1.0 / 60.0);
@@ -1530,7 +1530,7 @@ fn devtools_top_level_viewport_split_right_bottom_left_and_undocked_restore() {
     // 3. 切换到左侧停靠：宿主视口 origin.x > 0，宿主图元与热区向右平移 +origin.x，点击宿主按钮仍精准命中。
     let full_vp = rt.full_viewport();
     rt.devtools_state_mut().apply_action(
-        unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Left),
+        unbound_devtools::DevToolsAction::SetDockSide(DevToolsDockSide::Left),
         full_vp,
     );
     let _ = rt.frame(1.0 / 60.0);
@@ -1561,7 +1561,7 @@ fn devtools_top_level_viewport_split_right_bottom_left_and_undocked_restore() {
     // 4. 切换到 Undocked 独立窗口模式：宿主恢复完整视口，且宿主路由器不再含面板热区。
     let full_vp = rt.full_viewport();
     rt.devtools_state_mut().apply_action(
-        unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Undocked),
+        unbound_devtools::DevToolsAction::SetDockSide(DevToolsDockSide::Undocked),
         full_vp,
     );
     let _ = rt.frame(1.0 / 60.0);
@@ -1583,7 +1583,7 @@ fn devtools_undocked_window_render_and_event_bridge_roundtrip() {
     rt.key_tap(AppKey::F(12), Modifiers::default());
     let full_vp = rt.full_viewport();
     rt.devtools_state_mut().apply_action(
-        unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Undocked),
+        unbound_devtools::DevToolsAction::SetDockSide(DevToolsDockSide::Undocked),
         full_vp,
     );
     rt.set_devtools_target_windows(
@@ -1754,7 +1754,7 @@ fn devtools_layout_snapshot_roundtrip_persists_dock_size_tab_and_overlays() {
 
 #[test]
 fn devtools_docked_toolbar_hover_updates_key_deduplicates_redraws_and_clears_on_exit() {
-    use unbound_widgets::{devtools_close_button_key, devtools_pick_button_key};
+    use unbound_devtools::{devtools_close_button_key, devtools_pick_button_key};
 
     let mut rt = AppRuntime::new(DevToolsProbeApp::new(false), Vec2::new(1280.0, 800.0));
     let _ = rt.frame(0.0);
@@ -1818,7 +1818,7 @@ fn devtools_undocked_frame_with_icons_resolves_icons_and_uploads_icon_atlas() {
     rt.key_tap(AppKey::F(12), Modifiers::default());
     let full_vp = rt.full_viewport();
     rt.devtools_state_mut().apply_action(
-        unbound_widgets::DevToolsAction::SetDockSide(DevToolsDockSide::Undocked),
+        unbound_devtools::DevToolsAction::SetDockSide(DevToolsDockSide::Undocked),
         full_vp,
     );
     let _ = rt.frame(1.0 / 60.0);

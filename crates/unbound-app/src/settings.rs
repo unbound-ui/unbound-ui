@@ -114,20 +114,20 @@ fn emit_wrapped_row_labels(
 
 /// `ViewBuilder::settings_expander` 运行时展开/收起动画状态（存储于 `WidgetStateStore`）。
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SettingsExpanderAnimState {
+pub struct SettingsExpanderAnimState {
     /// 目标展开状态。
-    pub(crate) target_expanded: bool,
+    pub target_expanded: bool,
     /// 线性归一化进度 `[0.0, 1.0]`。
-    pub(crate) linear_progress: f32,
+    pub linear_progress: f32,
     /// 缓动后的视觉展开进度 `[0.0, 1.0]`。
-    pub(crate) progress: f32,
+    pub progress: f32,
     /// 最近一帧测得的内容区自然高度（用于平滑裁切过渡）。
-    pub(crate) measured_body_height: f32,
+    pub measured_body_height: f32,
 }
 
 impl SettingsExpanderAnimState {
     #[must_use]
-    pub(crate) fn new(expanded: bool) -> Self {
+    pub fn new(expanded: bool) -> Self {
         let initial = if expanded { 1.0 } else { 0.0 };
         Self {
             target_expanded: expanded,
@@ -138,7 +138,7 @@ impl SettingsExpanderAnimState {
     }
 
     /// 按帧步长与全局 [`unbound_anim::MotionPolicy`] 推进展开/收起进度；返回视觉进度是否变化。
-    pub(crate) fn step(&mut self, dt: f32, policy: unbound_anim::MotionPolicy) -> bool {
+    pub fn step(&mut self, dt: f32, policy: unbound_anim::MotionPolicy) -> bool {
         let target = if self.target_expanded {
             1.0_f32
         } else {

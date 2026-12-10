@@ -6,8 +6,7 @@
 //! 纵向以 [`VERTICAL_PERIOD`] 行为周期且首尾无缝，横版与竖版壁纸因此覆盖的是
 //! 同一套图案，壁纸分辨率或宽高比变化时统计量才可比。
 
-use image::imageops::FilterType;
-use image::{DynamicImage, ImageBuffer, Rgba};
+use crate::rgba_image::RgbaImage;
 
 /// 基准画面尺寸。
 pub const CANONICAL_SIZE: (u32, u32) = (1920, 1080);
@@ -27,23 +26,18 @@ const BLOBS: [(f64, f64, f64, [f64; 3]); 7] = [
 ];
 
 /// 生成基准画面。
-pub fn synthetic_picture() -> ImageBuffer<Rgba<u8>, Vec<u8>> {
+pub fn synthetic_picture() -> RgbaImage {
     let (width, height) = CANONICAL_SIZE;
-    ImageBuffer::from_fn(width, height, |x, y| pattern(f64::from(x), f64::from(y)))
+    RgbaImage::from_fn(width, height, |x, y| pattern(f64::from(x), f64::from(y)))
 }
 
 /// 把基准画面缩放到指定分辨率，得到同一张画面的另一份壁纸。
-pub fn wallpaper_at(width: u32, height: u32) -> DynamicImage {
+pub fn wallpaper_at(width: u32, height: u32) -> RgbaImage {
     let picture = synthetic_picture();
     if (width, height) == CANONICAL_SIZE {
-        return DynamicImage::ImageRgba8(picture);
+        return picture;
     }
-    DynamicImage::ImageRgba8(image::imageops::resize(
-        &picture,
-        width,
-        height,
-        FilterType::Triangle,
-    ))
+    picture.resize_triangle(width, height)
 }
 
 /// 生成竖版壁纸：可见带里放基准画面，其余部分是无缝重复的画面段。
@@ -54,43 +48,38 @@ pub fn wallpaper_at(width: u32, height: u32) -> DynamicImage {
 ///
 /// 画布高度取宽度的 21/16：可见带起点落在图案周期的整数倍上，竖版壁纸看到
 /// 的画面与横版壁纸逐周期对齐。
-pub fn portrait_wallpaper(width: u32) -> DynamicImage {
+pub fn portrait_wallpaper(width: u32) -> RgbaImage {
     // 16:9 屏在竖版壁纸上的可见带高度，以及让可见带起点对齐周期的画布高度。
     let band_height = (width * 9 / 16).max(1);
     let height = width * 21 / 16;
-    let band = image::imageops::resize(
-        &synthetic_picture(),
-        width,
-        band_height,
-        FilterType::Triangle,
-    );
-    let mut canvas = ImageBuffer::new(width, height);
+    let band = synthetic_picture().resize_triangle(width, band_height);
+    let mut canvas = RgbaImage::new(width, height);
     for y in 0..height {
         let source_y = y % band_height;
         for x in 0..width {
-            canvas.put_pixel(x, y, *band.get_pixel(x, source_y));
+            canvas.put_pixel(x, y, band.get_pixel(x, source_y));
         }
     }
-    DynamicImage::ImageRgba8(canvas)
+    canvas
 }
 
 /// 生成一张带硬边的壁纸：左半深色、右半浅色，中间是一条锐利的分界。
 ///
 /// 这条分界代表壁纸里最刺眼的大尺度轮廓；磨砂之后它必须摊成一道缓坡，
 /// 因此它用来守住磨砂强度的下限。
-pub fn hard_edge_wallpaper(width: u32, height: u32) -> DynamicImage {
-    let mut image = ImageBuffer::new(width, height);
+pub fn hard_edge_wallpaper(width: u32, height: u32) -> RgbaImage {
+    let mut image = RgbaImage::new(width, height);
     for y in 0..height {
         for x in 0..width {
             let level = if x < width / 2 { 20 } else { 235 };
-            image.put_pixel(x, y, Rgba([level, level, level, 255]));
+            image.put_pixel(x, y, [level, level, level, 255]);
         }
     }
-    DynamicImage::ImageRgba8(image)
+    image
 }
 
 /// 画面图案：低频底色叠加若干软斑，纵向偏移按周期折返。
-fn pattern(x: f64, y: f64) -> Rgba<u8> {
+fn pattern(x: f64, y: f64) -> [u8; 4] {
     let period = f64::from(VERTICAL_PERIOD);
     let base = 0.40
         + 0.14 * (std::f64::consts::TAU * x / f64::from(CANONICAL_SIZE.0)).cos()
@@ -105,12 +94,12 @@ fn pattern(x: f64, y: f64) -> Rgba<u8> {
             *channel += offset * weight;
         }
     }
-    Rgba([
+    [
         to_u8(channels[0]),
         to_u8(channels[1]),
         to_u8(channels[2]),
         255,
-    ])
+    ]
 }
 
 /// 把偏移折回 `[-period/2, period/2)`，保证纵向无缝。

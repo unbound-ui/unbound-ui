@@ -4,7 +4,7 @@
 //! 覆盖全部七大内置模块（外观、背景、显示与字体、语言、动效、网络、更新）的标题、
 //! 简介、选项标签、操作按钮与搜索占位符，零堆分配，供渲染层与宿主设置壳直接消费。
 
-use crate::i18n::Locale;
+use unbound_app::i18n::Locale;
 
 /// 设置系统静态本地化文案集。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

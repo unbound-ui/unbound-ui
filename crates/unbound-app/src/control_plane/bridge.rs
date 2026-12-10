@@ -31,12 +31,10 @@ use crate::gesture_session::{GestureSessionManager, GestureStepOutcome, GestureT
 use crate::performance::TelemetryConsumer;
 use crate::{AppEvent, AppKey, AppRuntime, Application, DirtyFlags, Modifiers};
 
+use unbound_devtools::{DevToolsStrings, format_vram_resource_display_name, vram_category_label};
 use unbound_gpu::VramBudgetAvailability;
 use unbound_gpu::vram_inventory::{VramCategory, VramResourceKind, VramUnsampleableReason};
 use unbound_widgets::MetricAvailability;
-use unbound_widgets::devtools::{
-    DevToolsStrings, format_vram_resource_display_name, vram_category_label,
-};
 
 use super::protocol::{
     ActionOutcome, ClipboardOutcome, ClipboardRequest, ClockAdvanceOutcome, CommandInfo,
@@ -1472,20 +1470,22 @@ fn apply_devtools_navigate_targets<A: Application>(
         let state = runtime.devtools_state_mut();
         if let Some(target_panel) = panel {
             state.active_panel = match target_panel {
-                DevToolsPanelTarget::Elements => unbound_widgets::DevToolsPanel::Elements,
-                DevToolsPanelTarget::Console => unbound_widgets::DevToolsPanel::Console,
-                DevToolsPanelTarget::Performance => unbound_widgets::DevToolsPanel::Performance,
-                DevToolsPanelTarget::Vram => unbound_widgets::DevToolsPanel::Vram,
+                DevToolsPanelTarget::Elements => unbound_devtools::DevToolsPanel::Elements,
+                DevToolsPanelTarget::Console => unbound_devtools::DevToolsPanel::Console,
+                DevToolsPanelTarget::Performance => unbound_devtools::DevToolsPanel::Performance,
+                DevToolsPanelTarget::Vram => unbound_devtools::DevToolsPanel::Vram,
             };
         }
         if let Some(target_view) = perf_view {
             state.active_perf_view = match target_view {
-                PerformanceSubViewTarget::Timeline => unbound_widgets::PerformanceSubView::Timeline,
+                PerformanceSubViewTarget::Timeline => {
+                    unbound_devtools::PerformanceSubView::Timeline
+                }
                 PerformanceSubViewTarget::MemoryVram => {
-                    unbound_widgets::PerformanceSubView::MemoryVram
+                    unbound_devtools::PerformanceSubView::MemoryVram
                 }
                 PerformanceSubViewTarget::FrameCapture => {
-                    unbound_widgets::PerformanceSubView::FrameCapture
+                    unbound_devtools::PerformanceSubView::FrameCapture
                 }
             };
         }
@@ -1496,15 +1496,17 @@ fn apply_devtools_navigate_targets<A: Application>(
     let (resolved_panel, resolved_perf_view) = {
         let state = runtime.devtools_state();
         let panel_out = match state.active_panel {
-            unbound_widgets::DevToolsPanel::Elements => DevToolsPanelTarget::Elements,
-            unbound_widgets::DevToolsPanel::Console => DevToolsPanelTarget::Console,
-            unbound_widgets::DevToolsPanel::Performance => DevToolsPanelTarget::Performance,
-            unbound_widgets::DevToolsPanel::Vram => DevToolsPanelTarget::Vram,
+            unbound_devtools::DevToolsPanel::Elements => DevToolsPanelTarget::Elements,
+            unbound_devtools::DevToolsPanel::Console => DevToolsPanelTarget::Console,
+            unbound_devtools::DevToolsPanel::Performance => DevToolsPanelTarget::Performance,
+            unbound_devtools::DevToolsPanel::Vram => DevToolsPanelTarget::Vram,
         };
         let view_out = match state.active_perf_view {
-            unbound_widgets::PerformanceSubView::Timeline => PerformanceSubViewTarget::Timeline,
-            unbound_widgets::PerformanceSubView::MemoryVram => PerformanceSubViewTarget::MemoryVram,
-            unbound_widgets::PerformanceSubView::FrameCapture => {
+            unbound_devtools::PerformanceSubView::Timeline => PerformanceSubViewTarget::Timeline,
+            unbound_devtools::PerformanceSubView::MemoryVram => {
+                PerformanceSubViewTarget::MemoryVram
+            }
+            unbound_devtools::PerformanceSubView::FrameCapture => {
                 PerformanceSubViewTarget::FrameCapture
             }
         };

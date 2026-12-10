@@ -210,7 +210,7 @@ pub const STANDARD_PILL_HEIGHT: f32 = 16.0;
 pub const STANDARD_PILL_RADIUS: f32 = 1.5;
 
 /// WinUI 3 官方禁用态不透明度衰减系数（36%）。
-pub const WINUI_DISABLED_OPACITY: f32 = 0.36;
+pub use crate::WINUI_DISABLED_OPACITY;
 
 /// 插桩状态配置契约。
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]

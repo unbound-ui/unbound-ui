@@ -16,6 +16,12 @@ use unbound_a11y::{MAX_TREE_DEPTH, Semantics};
 use unbound_abi::{
     Dim, DimUnit, Display, NodeFlags, NodeTag, PORTAL_Z_BASE, RawNodeDesc, unpack_rgba8,
 };
+use unbound_devtools::{
+    A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem, DevToolsPanel,
+    DevToolsPanelLayout, DevToolsSelectableSpan, DevToolsSelectedDetail, DevToolsSnapshot,
+    DevToolsState, EventTraceEntry, PerfSummary, StyleProperty, StylePropertyGroup, ViolationEntry,
+    is_devtools_key,
+};
 use unbound_gpu::data::{
     CLIP_NONE, GpuPayload, GpuPrimitiveInstance, PassLayer, PrimType, SubElement,
 };
@@ -25,12 +31,7 @@ use unbound_layout::LayoutStats;
 use unbound_math::color::{Color, linear_to_srgb};
 use unbound_math::{Rect, Vec2, f16};
 use unbound_theme::{ThemeLut, Token};
-use unbound_widgets::{
-    A11yNodeInfo, BoxModelMetrics, DevToolsAction, DevToolsNodeItem, DevToolsPanel,
-    DevToolsPanelLayout, DevToolsSelectableSpan, DevToolsSelectedDetail, DevToolsSnapshot,
-    DevToolsState, EventTraceEntry, PerfSummary, PerformanceSnapshot, SceneCollector,
-    StyleProperty, StylePropertyGroup, TelemetryMode, ViolationEntry, is_devtools_key,
-};
+use unbound_widgets::{PerformanceSnapshot, SceneCollector, TelemetryMode};
 use unbound_world::{NodeDebugMeta, NodeId, UiWorld};
 
 use crate::i18n::I18nBundle;
@@ -2275,13 +2276,13 @@ mod tests {
         let regions = vec![
             HitRegion::new(42, 1, 1, Rect::new(100.0, 100.0, 120.0, 32.0)),
             HitRegion::new(
-                unbound_widgets::devtools_panel_key(),
+                unbound_devtools::devtools_panel_key(),
                 DEBUG_LAYER,
                 65_200,
                 Rect::new(0.0, 0.0, 800.0, 600.0),
             ),
             HitRegion::new(
-                unbound_widgets::devtools_pick_button_key(),
+                unbound_devtools::devtools_pick_button_key(),
                 1,
                 99_999,
                 Rect::new(100.0, 100.0, 120.0, 32.0),

@@ -31,6 +31,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yAction, A11yNode, SemanticIntent};
 pub use unbound_a11y::{SemanticRegion, SemanticRegionSpace};
 use unbound_abi::{Dim, NodeFlags, PORTAL_Z_BASE, RawNodeDesc, ZBand};
+pub use unbound_devtools::{DevToolsLocale, DevToolsStrings};
 use unbound_gpu::atlas::AtlasUpload;
 use unbound_gpu::data::{
     BlendMode, CLIP_NONE, GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform, PrimFlags,
@@ -58,7 +59,6 @@ use unbound_widgets::progress::{ProgressDesc, ProgressState};
 use unbound_widgets::slider::SliderDesc;
 use unbound_widgets::switch::SwitchDesc;
 use unbound_widgets::{BackdropRequest, ControlState, SceneCollector, WidgetOutput};
-pub use unbound_widgets::{DevToolsLocale, DevToolsStrings};
 pub use unbound_world::NodeDebugMeta;
 use unbound_world::{NodeId, UiWorld};
 
@@ -104,6 +104,7 @@ pub mod launch;
 pub mod layer_transition;
 mod layout_pending;
 pub mod local_hover;
+#[cfg(feature = "control-plane")]
 pub mod mcp_settings;
 pub mod multi_window;
 pub mod overlay_manager;
@@ -117,7 +118,6 @@ pub mod scene_upload;
 pub mod scheduler;
 pub mod settings;
 pub mod settings_archetypes;
-pub mod settings_system;
 pub(crate) mod shell_context_menu;
 pub mod splash;
 pub mod state_store;
@@ -228,6 +228,7 @@ pub use layer_transition::{
     OpacityEasing, OpacityTransitionConfig,
 };
 pub use local_hover::LocalHoverState;
+#[cfg(feature = "control-plane")]
 pub use mcp_settings::{
     DEFAULT_MCP_HTTP_PORT, McpCapabilityToggle, McpClientKind, McpClientSnippet, McpExtensionHooks,
     McpSettingsAction, McpSettingsCardKeys, McpSettingsConfig, McpSettingsController,
@@ -272,30 +273,6 @@ pub use settings::{
     SettingsSection, SettingsUpdateHero, format_settings_metadata, overflow_menu_item_key,
     overflow_menu_popup_key, select_option_key, select_popup_key,
 };
-pub use settings_system::{
-    AccentMode, AppearanceSettings, AppearanceStylePreset, BackdropPreferenceKind,
-    BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS,
-    DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LOCALE_TAG, DEFAULT_NETWORK_TIMEOUT_SECS,
-    DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, DisplaySettings,
-    LanguageSettings, LocaleOption, MAX_NETWORK_TIMEOUT_SECS, MAX_RECENT_ACCENT_COLORS,
-    MIN_NETWORK_TIMEOUT_SECS, MirrorProbeStatus, MirrorRewriteMode, MirrorRuleView,
-    NAV_SCROLL_PERSIST_KEY, NETWORK_TIMEOUT_PRESETS, NetworkProfileMode, NetworkSettingsState,
-    NoopSettingsHooks, ProxyMode, ProxyProtocol, ProxySettingsView, ReleaseNotesGroup,
-    SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_EXPANDER_RELEASE_NOTES_KEY,
-    SETTINGS_PROXY_BYPASS_INPUT_KEY, SETTINGS_PROXY_HOST_INPUT_KEY, SETTINGS_PROXY_PORT_INPUT_KEY,
-    SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_NETWORK_PROFILE_KEY,
-    SETTINGS_SELECT_NETWORK_TIMEOUT_KEY, SETTINGS_SELECT_PROXY_MODE_KEY,
-    SETTINGS_SELECT_PROXY_PROTOCOL_KEY, SETTINGS_SELECT_STYLE_PRESET_KEY,
-    SETTINGS_SELECT_SURFACE_STYLE_KEY, SETTINGS_SELECT_UPDATE_CHANNEL_KEY, SettingsActionDecoder,
-    SettingsEvent, SettingsExtensionSlot, SettingsItemMeta, SettingsModuleDescriptor,
-    SettingsModuleId, SettingsRegistry, SettingsRenderHooks, SettingsSearchHit,
-    SettingsSearchIndex, SettingsState, SettingsStrings, SettingsViewConfig, SettingsViewState,
-    UpdateChannel, UpdateDeltaSummary, UpdateInstallCapability, UpdatePhaseState,
-    UpdateSettingsState, apply_event, apply_settings_to_context, decode_action_key,
-    encode_action_key, format_hex_rgb, parse_hex_rgb, render_builtin_module_cards,
-    render_builtin_module_cards_with_hooks, render_settings_view, sanitize_release_notes_groups,
-    sanitize_release_notes_line, sanitize_release_notes_markdown,
-};
 pub use state_store::{LifecycleChanges, LifecycleEvent, WidgetStateStore};
 pub use telemetry::{
     AllocatorStatsProvider, AllocatorStatsSnapshot, DEFAULT_RAM_SAMPLE_INTERVAL,
@@ -323,6 +300,10 @@ pub use tray::{
     compute_tray_menu_popup_rect,
 };
 pub use unbound_abi::{FillColor, NodeCursorIcon};
+pub use unbound_devtools::{
+    DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsPerfStats, DevToolsPolicy,
+    DevToolsTargetWindow, ForcedPseudoStates, PseudoStateKind,
+};
 pub use unbound_input::CustomCursorId;
 pub use unbound_math::RectAnchor;
 pub use unbound_widgets::{
@@ -341,10 +322,6 @@ pub use unbound_widgets::{
     PerfStatusLabels, PerfStatusNoisePolicy, PerformanceChartMetric, PerformanceFrameSample,
     PerformanceMonitorAction, PerformanceMonitorCorner, PerformanceMonitorDesc,
     PerformanceMonitorMode, PerformanceMonitorState, PerformanceSnapshot, ResourceWatermarks,
-};
-pub use unbound_widgets::{
-    DevToolsEventFilter, DevToolsLayoutSnapshot, DevToolsPerfStats, DevToolsPolicy,
-    DevToolsTargetWindow, ForcedPseudoStates, PseudoStateKind,
 };
 pub use unbound_workspace::{
     ActiveDragKind, DragConflict, DragGatePhase, DragImageData, DragModifiers, DragMoveOutcome,
@@ -1411,9 +1388,9 @@ pub struct AppContext {
     /// 当前 UI DevTools 是否处于开启状态（只读镜像，每帧由运行时同步）。
     pub devtools_open: bool,
     /// 当前生效的 UI DevTools 策略（只读镜像，每帧由运行时同步）。
-    pub devtools_policy: unbound_widgets::DevToolsPolicy,
+    pub devtools_policy: unbound_devtools::DevToolsPolicy,
     /// 待同步回运行时的 UI DevTools 策略覆写。
-    pending_devtools_policy: Option<unbound_widgets::DevToolsPolicy>,
+    pending_devtools_policy: Option<unbound_devtools::DevToolsPolicy>,
     /// 待同步回运行时的 UI DevTools 开关切换请求。
     pending_devtools_toggle: bool,
     /// 待同步回运行时的 UI DevTools Pick 模式切换请求。
@@ -1421,9 +1398,9 @@ pub struct AppContext {
     /// 待同步回运行时的 UI DevTools 坐标直达检查请求。
     pending_devtools_inspect_at: Option<Vec2>,
     /// 当前 DevTools 布局与诊断叠层快照（只读镜像，每帧由运行时同步）。
-    devtools_layout_snapshot: unbound_widgets::DevToolsLayoutSnapshot,
+    devtools_layout_snapshot: unbound_devtools::DevToolsLayoutSnapshot,
     /// 待同步回运行时的 DevTools 布局快照覆写。
-    pending_devtools_layout_snapshot: Option<unbound_widgets::DevToolsLayoutSnapshot>,
+    pending_devtools_layout_snapshot: Option<unbound_devtools::DevToolsLayoutSnapshot>,
     /// 当前宿主产品主题风格预设（如 `ProductPreset::RenderWorkbench`）。
     pub preset: unbound_theme::ProductPreset,
     /// 当前 OKLCH 品牌强调色预设（共 10 套）。
@@ -1630,7 +1607,9 @@ impl AppContext {
         self.active_title_bar_height
     }
 
-    fn new(viewport: Vec2) -> Self {
+    /// 构造默认应用上下文（供测试与扩展设置系统 crate 复用）。
+    #[must_use]
+    pub fn new(viewport: Vec2) -> Self {
         Self {
             viewport,
             theme: ThemeKind::Dark,
@@ -1644,12 +1623,12 @@ impl AppContext {
             pending_perf_click_through: None,
             pending_perf_hotkey: None,
             devtools_open: false,
-            devtools_policy: unbound_widgets::DevToolsPolicy::Enabled,
+            devtools_policy: unbound_devtools::DevToolsPolicy::Enabled,
             pending_devtools_policy: None,
             pending_devtools_toggle: false,
             pending_devtools_pick: false,
             pending_devtools_inspect_at: None,
-            devtools_layout_snapshot: unbound_widgets::DevToolsState::new().layout_snapshot(),
+            devtools_layout_snapshot: unbound_devtools::DevToolsState::new().layout_snapshot(),
             pending_devtools_layout_snapshot: None,
             preset: unbound_theme::ProductPreset::Win11,
             accent: unbound_theme::AccentBrand::Blue,
@@ -2621,7 +2600,7 @@ impl AppContext {
     }
 
     /// 设置窗口级 UI DevTools 启用策略（`Enabled` / `HotkeyOnly` / `Disabled`）。
-    pub fn set_devtools_policy(&mut self, policy: unbound_widgets::DevToolsPolicy) {
+    pub fn set_devtools_policy(&mut self, policy: unbound_devtools::DevToolsPolicy) {
         self.devtools_policy = policy;
         self.pending_devtools_policy = Some(policy);
     }
@@ -2643,14 +2622,14 @@ impl AppContext {
 
     /// 导出当前 UI DevTools 的可持久化布局与诊断叠层快照。
     #[must_use]
-    pub fn devtools_layout_snapshot(&self) -> unbound_widgets::DevToolsLayoutSnapshot {
+    pub fn devtools_layout_snapshot(&self) -> unbound_devtools::DevToolsLayoutSnapshot {
         self.devtools_layout_snapshot.clone()
     }
 
     /// 应用持久化 UI DevTools 布局与诊断叠层快照（在下一帧同步到运行时状态机）。
     pub fn apply_devtools_layout_snapshot(
         &mut self,
-        snapshot: &unbound_widgets::DevToolsLayoutSnapshot,
+        snapshot: &unbound_devtools::DevToolsLayoutSnapshot,
     ) {
         self.devtools_layout_snapshot = snapshot.clone();
         self.pending_devtools_layout_snapshot = Some(snapshot.clone());
@@ -5357,6 +5336,12 @@ pub struct ViewBuilder<'a> {
 }
 
 impl<'a> ViewBuilder<'a> {
+    /// 只读访问当前浮层管理器（供外部设置系统等扩展 crate 查询浮层状态）。
+    #[must_use]
+    pub fn overlays(&self) -> &OverlayManager {
+        self.overlays
+    }
+
     /// 上报本帧 DevTools 右侧停靠抽屉的顶部标题栏避让高度（逻辑像素）。
     ///
     /// 由 `WorkspaceWindowShell` 等自绘标题栏外壳在 `view()` 期间调用；若宿主已通过
@@ -12315,7 +12300,7 @@ pub struct DevToolsUndockedFrame {
     /// 本帧新增光栅化字形的图集上传指令。
     pub atlas_uploads: Vec<AtlasUpload>,
     /// 当前帧 VRAM 预览画布零拷贝绑定描述符（若处于预览态）。
-    pub vram_preview_binding: Option<unbound_widgets::devtools::VramPreviewBinding>,
+    pub vram_preview_binding: Option<unbound_devtools::VramPreviewBinding>,
     /// 预览纹理图元在 `primitives` 中的索引（供独立窗口回填瞬态 `u_atlas_rgba` 槽位）。
     pub vram_preview_primitive_index: Option<usize>,
 }
@@ -12401,8 +12386,8 @@ pub struct AppRuntime<A: Application> {
     console_subscription: Option<crate::console_capture::ConsoleSubscriptionGuard>,
     /// 上次同步至 DevTools 渲染帧的控制台日志序列号。
     last_observed_console_revision: u64,
-    /// UI DevTools 内置启用策略（默认 [`unbound_widgets::DevToolsPolicy::Enabled`]）。
-    devtools_policy: unbound_widgets::DevToolsPolicy,
+    /// UI DevTools 内置启用策略（默认 [`unbound_devtools::DevToolsPolicy::Enabled`]）。
+    devtools_policy: unbound_devtools::DevToolsPolicy,
     /// 最近一次右键按下的逻辑坐标（供上下文菜单「Inspect Element」精准锁定原目标节点）。
     last_right_click_pos: Option<Vec2>,
     /// 宿主通过 [`Self::set_devtools_top_inset`] 显式设置的兼容记录值（顶层视口切分后不再影响布局）。
@@ -12420,7 +12405,7 @@ pub struct AppRuntime<A: Application> {
     /// 独立 DevTools 窗口最近一次目标窗口切换请求（供多窗协调器平滑迁移绑定）。
     devtools_pending_target_switch: Option<u64>,
     /// 停靠模式下本帧发射的 VRAM 预览图元回填目标：`(collector_primitive_idx, binding)`。
-    pending_docked_vram_preview: Option<(usize, unbound_widgets::devtools::VramPreviewBinding)>,
+    pending_docked_vram_preview: Option<(usize, unbound_devtools::VramPreviewBinding)>,
     /// 待提交给 GPU 的 VRAM PNG 导出请求资源 ID。
     pending_vram_export: Option<u64>,
     /// 进行中的 GPU 异步 Blit 纹理读回任务。
@@ -12671,7 +12656,7 @@ impl<A: Application> AppRuntime<A> {
             inspector: Inspector::new(),
             console_subscription: None,
             last_observed_console_revision: 0,
-            devtools_policy: unbound_widgets::DevToolsPolicy::Enabled,
+            devtools_policy: unbound_devtools::DevToolsPolicy::Enabled,
             last_right_click_pos: None,
             devtools_top_inset_override: None,
             full_viewport: viewport,
@@ -13381,7 +13366,7 @@ impl<A: Application> AppRuntime<A> {
     pub fn queue_vram_png_export(&mut self, resource_id: u64) {
         self.pending_vram_export = Some(resource_id);
         self.inspector.devtools_mut().vram.export_state =
-            unbound_widgets::devtools::VramExportState::InProgress { resource_id };
+            unbound_devtools::VramExportState::InProgress { resource_id };
     }
 
     /// 帧末同步 VRAM 检查器：严格守卫 ADR-0071 按需采集 L1/L2，并轮询异步 PNG 导出任务。
@@ -13393,7 +13378,7 @@ impl<A: Application> AppRuntime<A> {
         let mut changed = self.poll_vram_export_tasks(renderer);
 
         if !self.inspector.enabled()
-            || self.inspector.devtools().active_panel != unbound_widgets::DevToolsPanel::Vram
+            || self.inspector.devtools().active_panel != unbound_devtools::DevToolsPanel::Vram
         {
             return changed;
         }
@@ -13532,11 +13517,11 @@ impl<A: Application> AppRuntime<A> {
         let mut ids: Vec<u64> = vram.expanded_pages.iter().copied().collect();
         if let Some(sel) = vram.selection {
             let sel_id = match sel {
-                unbound_widgets::devtools::VramSelection::Resource(id)
-                | unbound_widgets::devtools::VramSelection::SubItem {
+                unbound_devtools::VramSelection::Resource(id)
+                | unbound_devtools::VramSelection::SubItem {
                     resource_id: id, ..
                 } => Some(id),
-                unbound_widgets::devtools::VramSelection::Category(_) => None,
+                unbound_devtools::VramSelection::Category(_) => None,
             };
             if let Some(id) = sel_id
                 && !ids.contains(&id)
@@ -13721,7 +13706,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 将 `VramPreviewBinding` 映射为 GPU 只读回源描述符。
     fn vram_preview_source(
-        binding: &unbound_widgets::devtools::VramPreviewBinding,
+        binding: &unbound_devtools::VramPreviewBinding,
     ) -> Option<unbound_gpu::vram_inventory::ReadbackTextureSource> {
         use unbound_gpu::vram_inventory::{ReadbackTextureSource, VramResourceKind};
         match binding.kind {
@@ -13781,7 +13766,7 @@ impl<A: Application> AppRuntime<A> {
     pub fn resolve_undocked_vram_preview(
         &mut self,
         renderer: &unbound_gpu::Renderer,
-        binding: Option<unbound_widgets::devtools::VramPreviewBinding>,
+        binding: Option<unbound_devtools::VramPreviewBinding>,
     ) -> Option<(
         crate::devtools_window::VramPreviewTargetKey,
         unbound_gpu::vk::ImageView,
@@ -13833,7 +13818,7 @@ impl<A: Application> AppRuntime<A> {
                         .as_millis()
                         .min(u128::from(u32::MAX)) as u32;
                     self.inspector.devtools_mut().vram.export_state =
-                        unbound_widgets::devtools::VramExportState::Completed {
+                        unbound_devtools::VramExportState::Completed {
                             message: format!("{} ({elapsed_ms} ms)", path.display()),
                             frames_remaining: 180,
                         };
@@ -13841,7 +13826,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 Ok(Err(err)) => {
                     self.inspector.devtools_mut().vram.export_state =
-                        unbound_widgets::devtools::VramExportState::Failed {
+                        unbound_devtools::VramExportState::Failed {
                             message: err,
                             frames_remaining: 180,
                         };
@@ -13852,7 +13837,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 Err(crossbeam_channel::TryRecvError::Disconnected) => {
                     self.inspector.devtools_mut().vram.export_state =
-                        unbound_widgets::devtools::VramExportState::Failed {
+                        unbound_devtools::VramExportState::Failed {
                             message: "PNG encoder worker disconnected".to_string(),
                             frames_remaining: 180,
                         };
@@ -13873,7 +13858,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 Err(err) => {
                     self.inspector.devtools_mut().vram.export_state =
-                        unbound_widgets::devtools::VramExportState::Failed {
+                        unbound_devtools::VramExportState::Failed {
                             message: format!("{err:?}"),
                             frames_remaining: 180,
                         };
@@ -13897,12 +13882,12 @@ impl<A: Application> AppRuntime<A> {
                             started_at: std::time::Instant::now(),
                         });
                         self.inspector.devtools_mut().vram.export_state =
-                            unbound_widgets::devtools::VramExportState::InProgress { resource_id };
+                            unbound_devtools::VramExportState::InProgress { resource_id };
                         changed = true;
                     }
                     Err(err) => {
                         self.inspector.devtools_mut().vram.export_state =
-                            unbound_widgets::devtools::VramExportState::Failed {
+                            unbound_devtools::VramExportState::Failed {
                                 message: format!("{err:?}"),
                                 frames_remaining: 180,
                             };
@@ -13911,7 +13896,7 @@ impl<A: Application> AppRuntime<A> {
                 },
                 Err(err) => {
                     self.inspector.devtools_mut().vram.export_state =
-                        unbound_widgets::devtools::VramExportState::Failed {
+                        unbound_devtools::VramExportState::Failed {
                             message: err,
                             frames_remaining: 180,
                         };
@@ -13937,15 +13922,26 @@ impl<A: Application> AppRuntime<A> {
     ) {
         let (tx, rx) = crossbeam_channel::unbounded();
         std::thread::spawn(move || {
-            let res =
-                crate::control_plane::encode_rgba_png(pixels.width, pixels.height, &pixels.rgba8)
-                    .and_then(|bytes| {
-                        if let Some(parent) = out_path.parent() {
-                            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                        }
-                        std::fs::write(&out_path, bytes).map_err(|e| e.to_string())?;
-                        Ok(out_path)
-                    });
+            let res = (|| -> Result<Vec<u8>, String> {
+                let mut out = Vec::new();
+                {
+                    let mut encoder = png::Encoder::new(&mut out, pixels.width, pixels.height);
+                    encoder.set_color(png::ColorType::Rgba);
+                    encoder.set_depth(png::BitDepth::Eight);
+                    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+                    writer
+                        .write_image_data(&pixels.rgba8)
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(out)
+            })()
+            .and_then(|bytes| {
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&out_path, bytes).map_err(|e| e.to_string())?;
+                Ok(out_path)
+            });
             let _ = tx.send(res);
         });
         self.active_vram_encode_rx = Some(ActiveVramEncodeTask { started_at, rx });
@@ -13971,7 +13967,7 @@ impl<A: Application> AppRuntime<A> {
             }
             Err(err) => {
                 self.inspector.devtools_mut().vram.export_state =
-                    unbound_widgets::devtools::VramExportState::Failed {
+                    unbound_devtools::VramExportState::Failed {
                         message: format!("{err:?}"),
                         frames_remaining: 180,
                     };
@@ -14042,7 +14038,7 @@ impl<A: Application> AppRuntime<A> {
         req.disable_alpha = disable_alpha;
         req.linear_source = linear_source;
         let mut suffix = String::from("full");
-        if let Some(unbound_widgets::devtools::VramSelection::SubItem {
+        if let Some(unbound_devtools::VramSelection::SubItem {
             resource_id: sel_res,
             sub_item_index,
         }) = vram_state.selection
@@ -16809,7 +16805,7 @@ impl<A: Application> AppRuntime<A> {
         let tag = locale.into();
         self.ctx.set_locale(tag.clone());
         self.inspector.devtools_mut().locale =
-            unbound_widgets::DevToolsLocale::from_locale_tag(&tag);
+            unbound_devtools::DevToolsLocale::from_locale_tag(&tag);
         self.force_rebuild = true;
         let flags = self
             .dispatch(AppEvent::LocaleChanged { locale: tag })
@@ -17734,7 +17730,7 @@ impl<A: Application> AppRuntime<A> {
             }
             if self.inspector.enabled() {
                 let next_locale =
-                    unbound_widgets::DevToolsLocale::from_locale_tag(self.ctx.locale().tag());
+                    unbound_devtools::DevToolsLocale::from_locale_tag(self.ctx.locale().tag());
                 let dt_state = self.inspector.devtools_mut();
                 if dt_state.locale != next_locale {
                     dt_state.locale = next_locale;
@@ -17766,7 +17762,7 @@ impl<A: Application> AppRuntime<A> {
                     .iter()
                     .filter(|r| {
                         r.layer != unbound_input::DEBUG_LAYER
-                            && !unbound_widgets::is_devtools_key(r.node)
+                            && !unbound_devtools::is_devtools_key(r.node)
                             && r.bounds.size.x > 0.0
                             && r.bounds.size.y > 0.0
                     })
@@ -17862,7 +17858,7 @@ impl<A: Application> AppRuntime<A> {
                     };
 
                 // 1. 发射画布四层盒模型、布局边界、命中热区与静态违规红框高亮层（Z 65_000..=65_199，零热区）。
-                let highlight_out = unbound_widgets::emit_devtools_highlight_overlay_with_shaper(
+                let highlight_out = unbound_devtools::emit_devtools_highlight_overlay_with_shaper(
                     &snapshot,
                     self.inspector.devtools(),
                     &mut shape_text,
@@ -17881,7 +17877,7 @@ impl<A: Application> AppRuntime<A> {
                 //    `Undocked` 独立窗口模式下宿主窗口仅渲染高亮叠层，面板由独立原生窗口负责渲染。
                 self.pending_docked_vram_preview = None;
                 if docked {
-                    let mut panel_out = unbound_widgets::emit_devtools_panel_with_shaper(
+                    let mut panel_out = unbound_devtools::emit_devtools_panel_with_shaper(
                         &snapshot,
                         self.inspector.devtools(),
                         &mut shape_text,
@@ -21879,10 +21875,10 @@ impl<A: Application> AppRuntime<A> {
                     self.ctx.hovered_ancestors.clear();
                     self.ctx.pressed = None;
                     self.ctx.cursor = match dock {
-                        unbound_widgets::DevToolsDockSide::Right
-                        | unbound_widgets::DevToolsDockSide::Left => CursorKind::ResizeEastWest,
-                        unbound_widgets::DevToolsDockSide::Bottom => CursorKind::ResizeNorthSouth,
-                        unbound_widgets::DevToolsDockSide::Undocked => CursorKind::Default,
+                        unbound_devtools::DevToolsDockSide::Right
+                        | unbound_devtools::DevToolsDockSide::Left => CursorKind::ResizeEastWest,
+                        unbound_devtools::DevToolsDockSide::Bottom => CursorKind::ResizeNorthSouth,
+                        unbound_devtools::DevToolsDockSide::Undocked => CursorKind::Default,
                     };
                     return;
                 }
@@ -21932,14 +21928,14 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.hovered = self
             .router
             .hover()
-            .filter(|&k| !unbound_widgets::is_devtools_key(k));
+            .filter(|&k| !unbound_devtools::is_devtools_key(k));
         self.ctx.hovered_ancestors.clear();
         self.ctx.hovered_ancestors.extend(
             self.router
                 .hovered_ancestors()
                 .iter()
                 .copied()
-                .filter(|&k| !unbound_widgets::is_devtools_key(k)),
+                .filter(|&k| !unbound_devtools::is_devtools_key(k)),
         );
         self.ctx.pressed = self.router.pointer().pressed();
         self.ctx.cursor = self

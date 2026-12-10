@@ -30,12 +30,12 @@ impl<A: Application> AppRuntime<A> {
 
     /// 返回当前生效的 UI DevTools 内置策略。
     #[must_use]
-    pub const fn devtools_policy(&self) -> unbound_widgets::DevToolsPolicy {
+    pub const fn devtools_policy(&self) -> unbound_devtools::DevToolsPolicy {
         self.devtools_policy
     }
 
-    /// 设置 UI DevTools 内置策略；切为 [`unbound_widgets::DevToolsPolicy::Disabled`] 时自动关闭面板。
-    pub fn set_devtools_policy(&mut self, policy: unbound_widgets::DevToolsPolicy) {
+    /// 设置 UI DevTools 内置策略；切为 [`unbound_devtools::DevToolsPolicy::Disabled`] 时自动关闭面板。
+    pub fn set_devtools_policy(&mut self, policy: unbound_devtools::DevToolsPolicy) {
         self.devtools_policy = policy;
         self.ctx.devtools_policy = policy;
         if policy.is_disabled() && self.inspector.enabled() {
@@ -52,7 +52,7 @@ impl<A: Application> AppRuntime<A> {
     pub(super) fn sync_devtools_perf_consumer(&mut self) {
         let active = self.inspector.enabled()
             && self.inspector.devtools().active_panel
-                == unbound_widgets::DevToolsPanel::Performance;
+                == unbound_devtools::DevToolsPanel::Performance;
         self.performance
             .set_consumer_active(TelemetryConsumer::DevToolsPerf, active);
         self.sync_devtools_console_subscriber();
@@ -65,7 +65,7 @@ impl<A: Application> AppRuntime<A> {
             if self.console_subscription.is_none() {
                 self.console_subscription = Some(store.subscribe());
             }
-            if self.inspector.devtools().active_panel == unbound_widgets::DevToolsPanel::Console {
+            if self.inspector.devtools().active_panel == unbound_devtools::DevToolsPanel::Console {
                 self.inspector.devtools_mut().console_last_seen_seq = store.latest_seq();
             }
         } else {
@@ -86,10 +86,10 @@ impl<A: Application> AppRuntime<A> {
             return false;
         }
         self.last_observed_console_revision = rev;
-        if self.inspector.devtools().active_panel == unbound_widgets::DevToolsPanel::Console {
+        if self.inspector.devtools().active_panel == unbound_devtools::DevToolsPanel::Console {
             self.inspector.devtools_mut().console_last_seen_seq = store.latest_seq();
         }
-        if self.inspector.devtools().dock != unbound_widgets::DevToolsDockSide::Undocked {
+        if self.inspector.devtools().dock != unbound_devtools::DevToolsDockSide::Undocked {
             let _ = self.mark_devtools_paint();
         }
         true
@@ -147,14 +147,14 @@ impl<A: Application> AppRuntime<A> {
 
     /// 开启 UI DevTools 并立即检查逻辑坐标 `pos` 处的页面元素（展开祖先链并锁定选中）。
     ///
-    /// 若当前策略为 [`unbound_widgets::DevToolsPolicy::Disabled`]，返回 `None` 且不开启面板。
+    /// 若当前策略为 [`unbound_devtools::DevToolsPolicy::Disabled`]，返回 `None` 且不开启面板。
     pub fn inspect_at(&mut self, pos: Vec2) -> Option<u64> {
         if self.devtools_policy.is_disabled() {
             return None;
         }
         let was_open = self.inspector.enabled();
         self.inspector.set_enabled(true);
-        self.inspector.devtools_mut().active_panel = unbound_widgets::DevToolsPanel::Elements;
+        self.inspector.devtools_mut().active_panel = unbound_devtools::DevToolsPanel::Elements;
         self.ctx.devtools_open = true;
         self.sync_devtools_perf_consumer();
         let host_pos = self.to_host_pointer(pos);
@@ -180,25 +180,25 @@ impl<A: Application> AppRuntime<A> {
 
     /// 只读访问 UI DevTools 状态机。
     #[must_use]
-    pub const fn devtools_state(&self) -> &unbound_widgets::DevToolsState {
+    pub const fn devtools_state(&self) -> &unbound_devtools::DevToolsState {
         self.inspector.devtools()
     }
 
     /// 可变访问 UI DevTools 状态机。
-    pub fn devtools_state_mut(&mut self) -> &mut unbound_widgets::DevToolsState {
+    pub fn devtools_state_mut(&mut self) -> &mut unbound_devtools::DevToolsState {
         &mut *self.inspector.devtools_mut()
     }
 
     /// 导出当前 UI DevTools 的可持久化布局与诊断叠层快照。
     #[must_use]
-    pub fn devtools_layout_snapshot(&self) -> unbound_widgets::DevToolsLayoutSnapshot {
+    pub fn devtools_layout_snapshot(&self) -> unbound_devtools::DevToolsLayoutSnapshot {
         self.inspector.devtools().layout_snapshot()
     }
 
     /// 应用持久化 UI DevTools 布局与诊断叠层快照（在当前完整视口尺寸下安全钳制并触发重排）。
     pub fn apply_devtools_layout_snapshot(
         &mut self,
-        snapshot: &unbound_widgets::DevToolsLayoutSnapshot,
+        snapshot: &unbound_devtools::DevToolsLayoutSnapshot,
     ) {
         let full_vp = self.full_viewport;
         self.inspector
@@ -255,7 +255,7 @@ impl<A: Application> AppRuntime<A> {
         let forced = if self.inspector.enabled() {
             self.inspector.devtools().forced_state_for(key)
         } else {
-            unbound_widgets::ForcedPseudoStates::default()
+            unbound_devtools::ForcedPseudoStates::default()
         };
         let eff_disabled = disabled || forced.disabled;
         let phase = if eff_disabled {
@@ -279,7 +279,7 @@ impl<A: Application> AppRuntime<A> {
     #[must_use]
     pub fn devtools_wants_undocked_window(&self) -> bool {
         self.inspector.enabled()
-            && self.inspector.devtools().dock == unbound_widgets::DevToolsDockSide::Undocked
+            && self.inspector.devtools().dock == unbound_devtools::DevToolsDockSide::Undocked
     }
 
     /// 取出独立 DevTools 窗口发起的目标窗口切换请求（供多窗协调器平滑迁移绑定）。
@@ -290,7 +290,7 @@ impl<A: Application> AppRuntime<A> {
     /// 同步多窗口宿主的可检查目标窗口列表与当前活跃目标窗口 ID。
     pub fn set_devtools_target_windows(
         &mut self,
-        windows: Vec<unbound_widgets::DevToolsTargetWindow>,
+        windows: Vec<unbound_devtools::DevToolsTargetWindow>,
         active_id: u64,
     ) {
         let dt = self.inspector.devtools_mut();
@@ -324,15 +324,15 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 计算当前完整窗口视口下的 DevTools 面板确定性布局矩形。
-    pub(super) fn devtools_layout(&self) -> unbound_widgets::DevToolsPanelLayout {
-        unbound_widgets::compute_panel_layout(self.inspector.devtools(), self.full_viewport)
+    pub(super) fn devtools_layout(&self) -> unbound_devtools::DevToolsPanelLayout {
+        unbound_devtools::compute_panel_layout(self.inspector.devtools(), self.full_viewport)
     }
 
     /// 检查 `pos` 处顶层命中热区是否归属 DevTools 调试层或高位保留键命名空间。
     pub(super) fn devtools_hit_at(&self, pos: Vec2) -> Option<(u64, CursorKind)> {
         self.router.pick(pos).and_then(|region| {
             if region.layer == unbound_input::DEBUG_LAYER
-                || unbound_widgets::is_devtools_key(region.node)
+                || unbound_devtools::is_devtools_key(region.node)
             {
                 Some((region.node, region.cursor.unwrap_or(CursorKind::Default)))
             } else {
@@ -357,19 +357,19 @@ impl<A: Application> AppRuntime<A> {
                 let viewport = self.full_viewport;
                 let dock = self.inspector.devtools().dock;
                 let next_size = match dock {
-                    unbound_widgets::DevToolsDockSide::Right => start_size - delta.x,
-                    unbound_widgets::DevToolsDockSide::Left => start_size + delta.x,
-                    unbound_widgets::DevToolsDockSide::Bottom => start_size - delta.y,
-                    unbound_widgets::DevToolsDockSide::Undocked => start_size,
+                    unbound_devtools::DevToolsDockSide::Right => start_size - delta.x,
+                    unbound_devtools::DevToolsDockSide::Left => start_size + delta.x,
+                    unbound_devtools::DevToolsDockSide::Bottom => start_size - delta.y,
+                    unbound_devtools::DevToolsDockSide::Undocked => start_size,
                 };
                 let dt = self.inspector.devtools_mut();
                 dt.panel_size = next_size;
                 dt.panel_size = dt.clamped_panel_size(viewport);
                 self.ctx.cursor = match dock {
-                    unbound_widgets::DevToolsDockSide::Right
-                    | unbound_widgets::DevToolsDockSide::Left => CursorKind::ResizeEastWest,
-                    unbound_widgets::DevToolsDockSide::Bottom => CursorKind::ResizeNorthSouth,
-                    unbound_widgets::DevToolsDockSide::Undocked => CursorKind::Default,
+                    unbound_devtools::DevToolsDockSide::Right
+                    | unbound_devtools::DevToolsDockSide::Left => CursorKind::ResizeEastWest,
+                    unbound_devtools::DevToolsDockSide::Bottom => CursorKind::ResizeNorthSouth,
+                    unbound_devtools::DevToolsDockSide::Undocked => CursorKind::Default,
                 };
                 let _ = self.sync_devtools_content_viewport();
                 return Some(self.mark_devtools_paint() | DirtyFlags::LAYOUT);
@@ -422,8 +422,8 @@ impl<A: Application> AppRuntime<A> {
         if docked && self.inspector.devtools().context_menu.open {
             let hit_devtools = self.devtools_hit_at(pos);
             let next_hover = hit_devtools.and_then(|(key, _)| {
-                let unbound_widgets::DevToolsHitTarget::ContextMenuItem(idx) =
-                    unbound_widgets::decode_devtools_key(key)?
+                let unbound_devtools::DevToolsHitTarget::ContextMenuItem(idx) =
+                    unbound_devtools::decode_devtools_key(key)?
                 else {
                     return None;
                 };
@@ -459,7 +459,7 @@ impl<A: Application> AppRuntime<A> {
                 self.vram_pan_last_pos = Some(pos);
                 let viewport = self.full_viewport;
                 self.inspector.devtools_mut().apply_action(
-                    unbound_widgets::DevToolsAction::VramPreviewPanDelta(delta),
+                    unbound_devtools::DevToolsAction::VramPreviewPanDelta(delta),
                     viewport,
                 );
                 self.ctx.hovered = None;
@@ -480,8 +480,8 @@ impl<A: Application> AppRuntime<A> {
                 self.ctx.cursor = hit_devtools.map_or(CursorKind::Default, |(_, cursor)| cursor);
 
                 let next_tree_hover = hit_devtools.and_then(|(key, _)| {
-                    let unbound_widgets::DevToolsHitTarget::TreeRow(node_idx) =
-                        unbound_widgets::decode_devtools_key(key)?
+                    let unbound_devtools::DevToolsHitTarget::TreeRow(node_idx) =
+                        unbound_devtools::decode_devtools_key(key)?
                     else {
                         return None;
                     };
@@ -498,7 +498,7 @@ impl<A: Application> AppRuntime<A> {
                 if hover_changed {
                     let viewport = self.full_viewport;
                     self.inspector.devtools_mut().apply_action(
-                        unbound_widgets::DevToolsAction::HoverNode(next_tree_hover),
+                        unbound_devtools::DevToolsAction::HoverNode(next_tree_hover),
                         viewport,
                     );
                 }
@@ -551,30 +551,30 @@ impl<A: Application> AppRuntime<A> {
 
     /// 根据指针命中的 DevTools 节点更新 VRAM 悬停子项与悬停分类状态。
     fn update_vram_hover_from_hit(&mut self, hit: Option<u64>) -> bool {
-        if self.inspector.devtools().active_panel != unbound_widgets::DevToolsPanel::Vram {
+        if self.inspector.devtools().active_panel != unbound_devtools::DevToolsPanel::Vram {
             return false;
         }
-        let target = hit.and_then(unbound_widgets::decode_devtools_key);
+        let target = hit.and_then(unbound_devtools::decode_devtools_key);
         let next_sub = match target {
-            Some(unbound_widgets::DevToolsHitTarget::VramSubItemOverlay(idx)) => Some(idx),
+            Some(unbound_devtools::DevToolsHitTarget::VramSubItemOverlay(idx)) => Some(idx),
             _ => None,
         };
         let next_cat = match target {
-            Some(unbound_widgets::DevToolsHitTarget::VramStackedBarSegment(cat)) => Some(cat),
+            Some(unbound_devtools::DevToolsHitTarget::VramStackedBarSegment(cat)) => Some(cat),
             _ => None,
         };
         let mut changed = false;
         let viewport = self.full_viewport;
         if self.inspector.devtools().vram.hovered_sub_item != next_sub {
             self.inspector.devtools_mut().apply_action(
-                unbound_widgets::DevToolsAction::VramHoverSubItem(next_sub),
+                unbound_devtools::DevToolsAction::VramHoverSubItem(next_sub),
                 viewport,
             );
             changed = true;
         }
         if self.inspector.devtools().vram.hovered_category != next_cat {
             self.inspector.devtools_mut().apply_action(
-                unbound_widgets::DevToolsAction::VramHoverCategory(next_cat),
+                unbound_devtools::DevToolsAction::VramHoverCategory(next_cat),
                 viewport,
             );
             changed = true;
@@ -593,24 +593,23 @@ impl<A: Application> AppRuntime<A> {
                     || res.format.contains("R8")
             });
         if is_r8 {
-            self.inspector.devtools_mut().vram.channel =
-                unbound_widgets::devtools::VramChannelFilter::Red;
+            self.inspector.devtools_mut().vram.channel = unbound_devtools::VramChannelFilter::Red;
         }
     }
 
     /// 复制当前 VRAM 检查器显存账本摘要（Markdown / JSON）至系统剪贴板。
-    pub fn copy_vram_summary(&mut self, format: unbound_widgets::devtools::VramExportFormat) {
+    pub fn copy_vram_summary(&mut self, format: unbound_devtools::VramExportFormat) {
         let Some(inv) = self.inspector.vram_inventory() else {
             return;
         };
         let dt = self.inspector.devtools();
-        let strings = unbound_widgets::devtools::DevToolsStrings::for_locale(dt.locale);
+        let strings = unbound_devtools::DevToolsStrings::for_locale(dt.locale);
         let text = match format {
-            unbound_widgets::devtools::VramExportFormat::Markdown => {
-                unbound_widgets::devtools::format_vram_summary_markdown(inv, &dt.vram, strings)
+            unbound_devtools::VramExportFormat::Markdown => {
+                unbound_devtools::format_vram_summary_markdown(inv, &dt.vram, strings)
             }
-            unbound_widgets::devtools::VramExportFormat::Json => {
-                unbound_widgets::devtools::format_vram_summary_json(inv, &dt.vram, strings)
+            unbound_devtools::VramExportFormat::Json => {
+                unbound_devtools::format_vram_summary_json(inv, &dt.vram, strings)
             }
         };
         if !text.is_empty() {
@@ -625,17 +624,16 @@ impl<A: Application> AppRuntime<A> {
             return;
         };
         let dt = self.inspector.devtools();
-        let strings = unbound_widgets::devtools::DevToolsStrings::for_locale(dt.locale);
+        let strings = unbound_devtools::DevToolsStrings::for_locale(dt.locale);
         let sub_items = match dt.vram.selection {
-            Some(unbound_widgets::devtools::VramSelection::Resource(id))
-            | Some(unbound_widgets::devtools::VramSelection::SubItem {
+            Some(unbound_devtools::VramSelection::Resource(id))
+            | Some(unbound_devtools::VramSelection::SubItem {
                 resource_id: id, ..
             }) => self.inspector.vram_sub_items_for(id),
             _ => None,
         };
-        let text = unbound_widgets::devtools::format_vram_selected_props_summary(
-            inv, sub_items, dt, strings,
-        );
+        let text =
+            unbound_devtools::format_vram_selected_props_summary(inv, sub_items, dt, strings);
         if !text.is_empty() {
             self.ctx.clipboard_set(&text);
             self.inspector.devtools_mut().trigger_copy_feedback();
@@ -645,8 +643,8 @@ impl<A: Application> AppRuntime<A> {
     /// 返回当前 VRAM 选中资源的 ID（若选中了资源或其子项）。
     fn selected_vram_resource_id(&self) -> Option<u64> {
         match self.inspector.devtools().vram.selection {
-            Some(unbound_widgets::devtools::VramSelection::Resource(id))
-            | Some(unbound_widgets::devtools::VramSelection::SubItem {
+            Some(unbound_devtools::VramSelection::Resource(id))
+            | Some(unbound_devtools::VramSelection::SubItem {
                 resource_id: id, ..
             }) => Some(id),
             _ => None,
@@ -656,7 +654,7 @@ impl<A: Application> AppRuntime<A> {
     /// 执行一条 DevTools 交互动作，处理全部新增状态与副作用并返回脏标记。
     pub fn dispatch_devtools_action(
         &mut self,
-        action: unbound_widgets::DevToolsAction,
+        action: unbound_devtools::DevToolsAction,
         viewport: Vec2,
     ) -> DirtyFlags {
         self.handle_devtools_action(action, viewport)
@@ -664,71 +662,72 @@ impl<A: Application> AppRuntime<A> {
 
     fn handle_devtools_action(
         &mut self,
-        action: unbound_widgets::DevToolsAction,
+        action: unbound_devtools::DevToolsAction,
         viewport: Vec2,
     ) -> DirtyFlags {
         let mut needs_layout = false;
         match action {
-            unbound_widgets::DevToolsAction::Close => {
+            unbound_devtools::DevToolsAction::Close => {
                 self.inspector.close();
                 self.ctx.devtools_open = false;
                 self.sync_devtools_perf_consumer();
                 needs_layout = true;
             }
-            unbound_widgets::DevToolsAction::SetDockSide(side) => {
-                self.inspector
-                    .devtools_mut()
-                    .apply_action(unbound_widgets::DevToolsAction::SetDockSide(side), viewport);
-                needs_layout = true;
-            }
-            unbound_widgets::DevToolsAction::ToggleDock => {
-                self.inspector
-                    .devtools_mut()
-                    .apply_action(unbound_widgets::DevToolsAction::ToggleDock, viewport);
-                needs_layout = true;
-            }
-            unbound_widgets::DevToolsAction::SelectTargetWindow(win_id) => {
+            unbound_devtools::DevToolsAction::SetDockSide(side) => {
                 self.inspector.devtools_mut().apply_action(
-                    unbound_widgets::DevToolsAction::SelectTargetWindow(win_id),
+                    unbound_devtools::DevToolsAction::SetDockSide(side),
+                    viewport,
+                );
+                needs_layout = true;
+            }
+            unbound_devtools::DevToolsAction::ToggleDock => {
+                self.inspector
+                    .devtools_mut()
+                    .apply_action(unbound_devtools::DevToolsAction::ToggleDock, viewport);
+                needs_layout = true;
+            }
+            unbound_devtools::DevToolsAction::SelectTargetWindow(win_id) => {
+                self.inspector.devtools_mut().apply_action(
+                    unbound_devtools::DevToolsAction::SelectTargetWindow(win_id),
                     viewport,
                 );
                 self.devtools_pending_target_switch = Some(win_id);
             }
-            unbound_widgets::DevToolsAction::SearchNext => {
+            unbound_devtools::DevToolsAction::SearchNext => {
                 if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
                     let _ = self.inspector.devtools_mut().search_next_match(&snapshot);
                 }
             }
-            unbound_widgets::DevToolsAction::SearchPrev => {
+            unbound_devtools::DevToolsAction::SearchPrev => {
                 if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
                     let _ = self.inspector.devtools_mut().search_prev_match(&snapshot);
                 }
             }
-            unbound_widgets::DevToolsAction::ClearSearch => {
+            unbound_devtools::DevToolsAction::ClearSearch => {
                 self.inspector.devtools_mut().clear_search();
                 if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
                     self.inspector.devtools_mut().sync_search_matches(&snapshot);
                 }
             }
-            unbound_widgets::DevToolsAction::SetSearchQuery(query) => {
+            unbound_devtools::DevToolsAction::SetSearchQuery(query) => {
                 self.inspector.devtools_mut().apply_action(
-                    unbound_widgets::DevToolsAction::SetSearchQuery(query),
+                    unbound_devtools::DevToolsAction::SetSearchQuery(query),
                     viewport,
                 );
                 if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
                     self.inspector.devtools_mut().sync_search_matches(&snapshot);
                 }
             }
-            unbound_widgets::DevToolsAction::ClearEvents => {
+            unbound_devtools::DevToolsAction::ClearEvents => {
                 self.inspector.clear_events();
             }
-            unbound_widgets::DevToolsAction::JumpToEventTarget(node_key) => {
+            unbound_devtools::DevToolsAction::JumpToEventTarget(node_key) => {
                 self.inspector.select_node_and_expand(node_key, viewport);
             }
-            unbound_widgets::DevToolsAction::JumpToViolation(node_key) => {
+            unbound_devtools::DevToolsAction::JumpToViolation(node_key) => {
                 self.inspector.select_node_and_expand(node_key, viewport);
             }
-            unbound_widgets::DevToolsAction::CopySourceLoc => {
+            unbound_devtools::DevToolsAction::CopySourceLoc => {
                 if let Some(loc) = self
                     .inspector
                     .last_snapshot()
@@ -742,12 +741,12 @@ impl<A: Application> AppRuntime<A> {
                     dt.trigger_copy_feedback();
                 }
             }
-            unbound_widgets::DevToolsAction::CopySummary => {
+            unbound_devtools::DevToolsAction::CopySummary => {
                 if let Some(summary) = self
                     .inspector
                     .last_snapshot()
                     .and_then(|snap| snap.selected.as_ref())
-                    .map(unbound_widgets::format_diagnostic_summary)
+                    .map(unbound_devtools::format_diagnostic_summary)
                 {
                     self.ctx.clipboard_set(&summary);
                     let dt = self.inspector.devtools_mut();
@@ -755,69 +754,68 @@ impl<A: Application> AppRuntime<A> {
                     dt.trigger_copy_feedback();
                 }
             }
-            unbound_widgets::DevToolsAction::ResizeDelta(delta) => {
+            unbound_devtools::DevToolsAction::ResizeDelta(delta) => {
                 self.inspector.devtools_mut().apply_action(
-                    unbound_widgets::DevToolsAction::ResizeDelta(delta),
+                    unbound_devtools::DevToolsAction::ResizeDelta(delta),
                     viewport,
                 );
                 needs_layout = true;
             }
-            unbound_widgets::DevToolsAction::SelectPanel(panel) => {
+            unbound_devtools::DevToolsAction::SelectPanel(panel) => {
                 self.inspector.devtools_mut().apply_action(
-                    unbound_widgets::DevToolsAction::SelectPanel(panel),
+                    unbound_devtools::DevToolsAction::SelectPanel(panel),
                     viewport,
                 );
                 self.sync_devtools_perf_consumer();
-                if panel == unbound_widgets::DevToolsPanel::Performance
+                if panel == unbound_devtools::DevToolsPanel::Performance
                     && self.performance.latest_tlsf_topology().is_none()
                 {
                     self.performance.request_tlsf_topology();
-                } else if panel == unbound_widgets::DevToolsPanel::Vram {
+                } else if panel == unbound_devtools::DevToolsPanel::Vram {
                     self.inspector.request_vram_refresh();
                 }
             }
-            unbound_widgets::DevToolsAction::OpenVramInspector { focus_category } => {
+            unbound_devtools::DevToolsAction::OpenVramInspector { focus_category } => {
                 self.inspector.devtools_mut().apply_action(
-                    unbound_widgets::DevToolsAction::OpenVramInspector { focus_category },
+                    unbound_devtools::DevToolsAction::OpenVramInspector { focus_category },
                     viewport,
                 );
                 self.inspector.request_vram_refresh();
                 self.sync_devtools_perf_consumer();
             }
-            unbound_widgets::DevToolsAction::VramRefreshSnapshot => {
+            unbound_devtools::DevToolsAction::VramRefreshSnapshot => {
                 self.inspector.request_vram_refresh();
             }
-            unbound_widgets::DevToolsAction::VramCopySummary(format) => {
+            unbound_devtools::DevToolsAction::VramCopySummary(format) => {
                 self.copy_vram_summary(format);
             }
-            unbound_widgets::DevToolsAction::VramCopySelectedPropsSummary => {
+            unbound_devtools::DevToolsAction::VramCopySelectedPropsSummary => {
                 self.copy_vram_selected_props_summary();
             }
-            unbound_widgets::DevToolsAction::VramExportPng(resource_id) => {
+            unbound_devtools::DevToolsAction::VramExportPng(resource_id) => {
                 self.queue_vram_png_export(resource_id);
             }
-            unbound_widgets::DevToolsAction::VramSelectResource(resource_id) => {
+            unbound_devtools::DevToolsAction::VramSelectResource(resource_id) => {
                 self.inspector.devtools_mut().apply_action(
-                    unbound_widgets::DevToolsAction::VramSelectResource(resource_id),
+                    unbound_devtools::DevToolsAction::VramSelectResource(resource_id),
                     viewport,
                 );
                 self.maybe_auto_switch_r8_channel(resource_id);
             }
-            unbound_widgets::DevToolsAction::VramSelectSubItem {
+            unbound_devtools::DevToolsAction::VramSelectSubItem {
                 resource_id,
                 sub_item_index,
                 scroll_into_view,
             } => {
                 let prev_res = match self.inspector.devtools().vram.selection {
-                    Some(unbound_widgets::devtools::VramSelection::Resource(id))
-                    | Some(unbound_widgets::devtools::VramSelection::SubItem {
-                        resource_id: id,
-                        ..
+                    Some(unbound_devtools::VramSelection::Resource(id))
+                    | Some(unbound_devtools::VramSelection::SubItem {
+                        resource_id: id, ..
                     }) => Some(id),
                     _ => None,
                 };
                 self.inspector.devtools_mut().apply_action(
-                    unbound_widgets::DevToolsAction::VramSelectSubItem {
+                    unbound_devtools::DevToolsAction::VramSelectSubItem {
                         resource_id,
                         sub_item_index,
                         scroll_into_view,
@@ -828,18 +826,18 @@ impl<A: Application> AppRuntime<A> {
                     self.maybe_auto_switch_r8_channel(resource_id);
                 }
             }
-            unbound_widgets::DevToolsAction::SelectPerfSubView(view) => {
+            unbound_devtools::DevToolsAction::SelectPerfSubView(view) => {
                 self.inspector.devtools_mut().apply_action(
-                    unbound_widgets::DevToolsAction::SelectPerfSubView(view),
+                    unbound_devtools::DevToolsAction::SelectPerfSubView(view),
                     viewport,
                 );
-                if view == unbound_widgets::PerformanceSubView::MemoryVram
+                if view == unbound_devtools::PerformanceSubView::MemoryVram
                     && self.performance.latest_tlsf_topology().is_none()
                 {
                     self.performance.request_tlsf_topology();
                 }
             }
-            unbound_widgets::DevToolsAction::TogglePerfRecording => {
+            unbound_devtools::DevToolsAction::TogglePerfRecording => {
                 let now_ms = self.now_ms() as f64;
                 if self.performance.is_recording() {
                     let _ = self.performance.stop_recording(now_ms);
@@ -847,27 +845,27 @@ impl<A: Application> AppRuntime<A> {
                     self.performance.start_recording(None, now_ms);
                 }
             }
-            unbound_widgets::DevToolsAction::TriggerFrameCapture => {
+            unbound_devtools::DevToolsAction::TriggerFrameCapture => {
                 self.performance.request_frame_capture();
             }
-            unbound_widgets::DevToolsAction::RefreshTlsfTopology => {
+            unbound_devtools::DevToolsAction::RefreshTlsfTopology => {
                 self.performance.request_tlsf_topology();
             }
-            unbound_widgets::DevToolsAction::JumpToElementByKey(node_key) => {
+            unbound_devtools::DevToolsAction::JumpToElementByKey(node_key) => {
                 self.inspector.devtools_mut().apply_action(
-                    unbound_widgets::DevToolsAction::JumpToElementByKey(node_key),
+                    unbound_devtools::DevToolsAction::JumpToElementByKey(node_key),
                     viewport,
                 );
                 self.inspector.select_node_and_expand(node_key, viewport);
                 self.sync_devtools_perf_consumer();
             }
-            unbound_widgets::DevToolsAction::ClearConsole => {
+            unbound_devtools::DevToolsAction::ClearConsole => {
                 crate::console_capture::ConsoleLogStore::global().clear();
                 self.inspector
                     .devtools_mut()
-                    .apply_action(unbound_widgets::DevToolsAction::ClearConsole, viewport);
+                    .apply_action(unbound_devtools::DevToolsAction::ClearConsole, viewport);
             }
-            unbound_widgets::DevToolsAction::CopyConsoleSelection => {
+            unbound_devtools::DevToolsAction::CopyConsoleSelection => {
                 let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
                 let dt = self.inspector.devtools();
                 if let Some((lo, hi)) = dt.console_selected_seq_range() {
@@ -890,7 +888,7 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
-            unbound_widgets::DevToolsAction::CopyConsoleAll => {
+            unbound_devtools::DevToolsAction::CopyConsoleAll => {
                 let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
                 let dt = self.inspector.devtools();
                 let query_lower = dt.console_search_query_lower();
@@ -917,10 +915,10 @@ impl<A: Application> AppRuntime<A> {
         self.mark_devtools_paint()
     }
 
-    /// 统一分发面板内左键命中的 [`unbound_widgets::DevToolsHitTarget`]（停靠与独立窗口复用）。
+    /// 统一分发面板内左键命中的 [`unbound_devtools::DevToolsHitTarget`]（停靠与独立窗口复用）。
     fn dispatch_devtools_panel_left_click(
         &mut self,
-        target: Option<unbound_widgets::DevToolsHitTarget>,
+        target: Option<unbound_devtools::DevToolsHitTarget>,
         pos: Vec2,
         viewport: Vec2,
     ) -> bool {
@@ -931,9 +929,9 @@ impl<A: Application> AppRuntime<A> {
             && !matches!(
                 target,
                 Some(
-                    unbound_widgets::DevToolsHitTarget::DockToggleButton
-                        | unbound_widgets::DevToolsHitTarget::DockMenu
-                        | unbound_widgets::DevToolsHitTarget::DockMenuOption(_)
+                    unbound_devtools::DevToolsHitTarget::DockToggleButton
+                        | unbound_devtools::DevToolsHitTarget::DockMenu
+                        | unbound_devtools::DevToolsHitTarget::DockMenuOption(_)
                 )
             )
         {
@@ -944,9 +942,9 @@ impl<A: Application> AppRuntime<A> {
             && !matches!(
                 target,
                 Some(
-                    unbound_widgets::DevToolsHitTarget::TargetWindowButton
-                        | unbound_widgets::DevToolsHitTarget::TargetWindowMenu
-                        | unbound_widgets::DevToolsHitTarget::TargetWindowItem(_)
+                    unbound_devtools::DevToolsHitTarget::TargetWindowButton
+                        | unbound_devtools::DevToolsHitTarget::TargetWindowMenu
+                        | unbound_devtools::DevToolsHitTarget::TargetWindowItem(_)
                 )
             )
         {
@@ -957,8 +955,8 @@ impl<A: Application> AppRuntime<A> {
             && !matches!(
                 target,
                 Some(
-                    unbound_widgets::DevToolsHitTarget::VramCategoryDropdownButton
-                        | unbound_widgets::DevToolsHitTarget::VramCategoryOption(_)
+                    unbound_devtools::DevToolsHitTarget::VramCategoryDropdownButton
+                        | unbound_devtools::DevToolsHitTarget::VramCategoryOption(_)
                 )
             )
         {
@@ -969,8 +967,8 @@ impl<A: Application> AppRuntime<A> {
             && !matches!(
                 target,
                 Some(
-                    unbound_widgets::DevToolsHitTarget::VramSortDropdownButton
-                        | unbound_widgets::DevToolsHitTarget::VramSortColumnHeader(_)
+                    unbound_devtools::DevToolsHitTarget::VramSortDropdownButton
+                        | unbound_devtools::DevToolsHitTarget::VramSortColumnHeader(_)
                 )
             )
         {
@@ -981,8 +979,8 @@ impl<A: Application> AppRuntime<A> {
             && !matches!(
                 target,
                 Some(
-                    unbound_widgets::DevToolsHitTarget::VramChannelDropdownButton
-                        | unbound_widgets::DevToolsHitTarget::VramChannelButton(_)
+                    unbound_devtools::DevToolsHitTarget::VramChannelDropdownButton
+                        | unbound_devtools::DevToolsHitTarget::VramChannelButton(_)
                 )
             )
         {
@@ -992,7 +990,7 @@ impl<A: Application> AppRuntime<A> {
         if self.inspector.devtools().vram.search_focused
             && !matches!(
                 target,
-                Some(unbound_widgets::DevToolsHitTarget::VramSearchBox)
+                Some(unbound_devtools::DevToolsHitTarget::VramSearchBox)
             )
         {
             self.inspector.devtools_mut().vram.search_focused = false;
@@ -1000,11 +998,11 @@ impl<A: Application> AppRuntime<A> {
         }
 
         // 点击面板内非搜索框区域时自动退出搜索聚焦。
-        if !matches!(target, Some(unbound_widgets::DevToolsHitTarget::SearchBox))
+        if !matches!(target, Some(unbound_devtools::DevToolsHitTarget::SearchBox))
             && self.inspector.devtools().search_focused
         {
             let _ = self.handle_devtools_action(
-                unbound_widgets::DevToolsAction::FocusSearch(false),
+                unbound_devtools::DevToolsAction::FocusSearch(false),
                 viewport,
             );
             changed = true;
@@ -1013,22 +1011,22 @@ impl<A: Application> AppRuntime<A> {
         // 点击面板内非样式过滤框区域时自动退出样式过滤聚焦。
         if !matches!(
             target,
-            Some(unbound_widgets::DevToolsHitTarget::StyleFilterBox)
+            Some(unbound_devtools::DevToolsHitTarget::StyleFilterBox)
         ) && self.inspector.devtools().style_filter_focused
         {
             let _ = self.handle_devtools_action(
-                unbound_widgets::DevToolsAction::FocusStyleFilter(false),
+                unbound_devtools::DevToolsAction::FocusStyleFilter(false),
                 viewport,
             );
             changed = true;
         }
         if !matches!(
             target,
-            Some(unbound_widgets::DevToolsHitTarget::ConsoleSearchBox)
+            Some(unbound_devtools::DevToolsHitTarget::ConsoleSearchBox)
         ) && self.inspector.devtools().console_search_focused
         {
             let _ = self.handle_devtools_action(
-                unbound_widgets::DevToolsAction::FocusConsoleSearch(false),
+                unbound_devtools::DevToolsAction::FocusConsoleSearch(false),
                 viewport,
             );
             changed = true;
@@ -1037,7 +1035,7 @@ impl<A: Application> AppRuntime<A> {
         // 点击面板内非可选中文本跨度时清空既有文本选区。
         if !matches!(
             target,
-            Some(unbound_widgets::DevToolsHitTarget::SelectableSpan(_))
+            Some(unbound_devtools::DevToolsHitTarget::SelectableSpan(_))
         ) && self.inspector.devtools().text_selection.is_some()
         {
             self.inspector.devtools_mut().clear_text_selection();
@@ -1045,33 +1043,33 @@ impl<A: Application> AppRuntime<A> {
         }
 
         match target {
-            Some(unbound_widgets::DevToolsHitTarget::PickButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::PickButton) => {
                 let _ = self
-                    .handle_devtools_action(unbound_widgets::DevToolsAction::TogglePick, viewport);
+                    .handle_devtools_action(unbound_devtools::DevToolsAction::TogglePick, viewport);
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::DockToggleButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::DockToggleButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ToggleDockMenu,
+                    unbound_devtools::DevToolsAction::ToggleDockMenu,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::DockMenuOption(side)) => {
+            Some(unbound_devtools::DevToolsHitTarget::DockMenuOption(side)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::SetDockSide(side),
+                    unbound_devtools::DevToolsAction::SetDockSide(side),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::TargetWindowButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::TargetWindowButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ToggleTargetMenu,
+                    unbound_devtools::DevToolsAction::ToggleTargetMenu,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::TargetWindowItem(idx)) => {
+            Some(unbound_devtools::DevToolsHitTarget::TargetWindowItem(idx)) => {
                 let target_id = self
                     .inspector
                     .devtools()
@@ -1080,68 +1078,70 @@ impl<A: Application> AppRuntime<A> {
                     .map(|w| w.id);
                 if let Some(win_id) = target_id {
                     let _ = self.handle_devtools_action(
-                        unbound_widgets::DevToolsAction::SelectTargetWindow(win_id),
+                        unbound_devtools::DevToolsAction::SelectTargetWindow(win_id),
                         viewport,
                     );
                     changed = true;
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::ToggleBoxModelButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::ToggleBoxModelButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ToggleBoxModel,
+                    unbound_devtools::DevToolsAction::ToggleBoxModel,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ToggleViolationsButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::ToggleViolationsButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ToggleViolations,
+                    unbound_devtools::DevToolsAction::ToggleViolations,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ToggleLayoutBoundsButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::ToggleLayoutBoundsButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ToggleLayoutBounds,
+                    unbound_devtools::DevToolsAction::ToggleLayoutBounds,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ToggleHitRegionsButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::ToggleHitRegionsButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ToggleHitRegions,
+                    unbound_devtools::DevToolsAction::ToggleHitRegions,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::CloseButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::CloseButton) => {
                 let _ =
-                    self.handle_devtools_action(unbound_widgets::DevToolsAction::Close, viewport);
+                    self.handle_devtools_action(unbound_devtools::DevToolsAction::Close, viewport);
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::SearchBox) => {
+            Some(unbound_devtools::DevToolsHitTarget::SearchBox) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::FocusSearch(true),
+                    unbound_devtools::DevToolsAction::FocusSearch(true),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::SearchPrevButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::SearchPrevButton) => {
                 let _ = self
-                    .handle_devtools_action(unbound_widgets::DevToolsAction::SearchPrev, viewport);
+                    .handle_devtools_action(unbound_devtools::DevToolsAction::SearchPrev, viewport);
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::SearchNextButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::SearchNextButton) => {
                 let _ = self
-                    .handle_devtools_action(unbound_widgets::DevToolsAction::SearchNext, viewport);
+                    .handle_devtools_action(unbound_devtools::DevToolsAction::SearchNext, viewport);
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::SearchClearButton) => {
-                let _ = self
-                    .handle_devtools_action(unbound_widgets::DevToolsAction::ClearSearch, viewport);
+            Some(unbound_devtools::DevToolsHitTarget::SearchClearButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::ClearSearch,
+                    viewport,
+                );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ResizeHandle) => {
+            Some(unbound_devtools::DevToolsHitTarget::ResizeHandle) => {
                 if self.inspector.devtools().dock.is_docked() {
                     let start_size = self.inspector.devtools().clamped_panel_size(viewport);
                     self.inspector.devtools_mut().resizing = true;
@@ -1150,76 +1150,78 @@ impl<A: Application> AppRuntime<A> {
                     changed = true;
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::SplitterHandle) => {
+            Some(unbound_devtools::DevToolsHitTarget::SplitterHandle) => {
                 let start_ratio = self.inspector.devtools().split_ratio;
                 self.inspector
                     .set_splitter_drag_origin(Some((pos, start_ratio)));
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::Tab(tab)) => {
+            Some(unbound_devtools::DevToolsHitTarget::Tab(tab)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::SelectTab(tab),
+                    unbound_devtools::DevToolsAction::SelectTab(tab),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::StyleFilterBox) => {
+            Some(unbound_devtools::DevToolsHitTarget::StyleFilterBox) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::FocusStyleFilter(true),
+                    unbound_devtools::DevToolsAction::FocusStyleFilter(true),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ForceStateToggleButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::ForceStateToggleButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ToggleForceStateBar,
+                    unbound_devtools::DevToolsAction::ToggleForceStateBar,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ForcedPseudoStateCheckbox(kind)) => {
+            Some(unbound_devtools::DevToolsHitTarget::ForcedPseudoStateCheckbox(kind)) => {
                 if let Some(sel_key) = self.inspector.devtools().selected_key {
                     let _ = self.handle_devtools_action(
-                        unbound_widgets::DevToolsAction::ToggleForcedPseudoState(sel_key, kind),
+                        unbound_devtools::DevToolsAction::ToggleForcedPseudoState(sel_key, kind),
                         viewport,
                     );
                     changed = true;
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::ClearOverridesButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::ClearOverridesButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ClearAllOverrides,
+                    unbound_devtools::DevToolsAction::ClearAllOverrides,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::EventsPauseButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::EventsPauseButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ToggleEventsPaused,
+                    unbound_devtools::DevToolsAction::ToggleEventsPaused,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::EventsClearButton) => {
-                let _ = self
-                    .handle_devtools_action(unbound_widgets::DevToolsAction::ClearEvents, viewport);
-                changed = true;
-            }
-            Some(unbound_widgets::DevToolsHitTarget::EventFilterChip(filter)) => {
+            Some(unbound_devtools::DevToolsHitTarget::EventsClearButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::SetEventFilter(filter),
+                    unbound_devtools::DevToolsAction::ClearEvents,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::EventRow(idx)) => {
+            Some(unbound_devtools::DevToolsHitTarget::EventFilterChip(filter)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ToggleEventExpanded(idx),
+                    unbound_devtools::DevToolsAction::SetEventFilter(filter),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::EventJumpTargetButton(idx)) => {
+            Some(unbound_devtools::DevToolsHitTarget::EventRow(idx)) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::ToggleEventExpanded(idx),
+                    viewport,
+                );
+                changed = true;
+            }
+            Some(unbound_devtools::DevToolsHitTarget::EventJumpTargetButton(idx)) => {
                 let node_key = self
                     .inspector
                     .last_snapshot()
@@ -1228,25 +1230,27 @@ impl<A: Application> AppRuntime<A> {
                     .filter(|&k| k != 0);
                 if let Some(node_key) = node_key {
                     let _ = self.handle_devtools_action(
-                        unbound_widgets::DevToolsAction::JumpToEventTarget(node_key),
+                        unbound_devtools::DevToolsAction::JumpToEventTarget(node_key),
                         viewport,
                     );
                     changed = true;
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::CopySourceButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::CopySourceButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::CopySourceLoc,
+                    unbound_devtools::DevToolsAction::CopySourceLoc,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::CopySummaryButton) => {
-                let _ = self
-                    .handle_devtools_action(unbound_widgets::DevToolsAction::CopySummary, viewport);
+            Some(unbound_devtools::DevToolsHitTarget::CopySummaryButton) => {
+                let _ = self.handle_devtools_action(
+                    unbound_devtools::DevToolsAction::CopySummary,
+                    viewport,
+                );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::BreadcrumbNode(node_idx)) => {
+            Some(unbound_devtools::DevToolsHitTarget::BreadcrumbNode(node_idx)) => {
                 let node_key = self
                     .inspector
                     .last_snapshot()
@@ -1256,38 +1260,38 @@ impl<A: Application> AppRuntime<A> {
                     changed = true;
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::TreeToggle(node_idx)) => {
+            Some(unbound_devtools::DevToolsHitTarget::TreeToggle(node_idx)) => {
                 let node_key = self
                     .inspector
                     .last_snapshot()
                     .and_then(|snap| snap.nodes.get(node_idx).map(|n| n.key));
                 if let Some(node_key) = node_key {
                     let _ = self.handle_devtools_action(
-                        unbound_widgets::DevToolsAction::ToggleExpand(node_key),
+                        unbound_devtools::DevToolsAction::ToggleExpand(node_key),
                         viewport,
                     );
                     changed = true;
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::TreeRow(node_idx)) => {
+            Some(unbound_devtools::DevToolsHitTarget::TreeRow(node_idx)) => {
                 let node_key = self
                     .inspector
                     .last_snapshot()
                     .and_then(|snap| snap.nodes.get(node_idx).map(|n| n.key));
                 if let Some(node_key) = node_key {
                     let _ = self.handle_devtools_action(
-                        unbound_widgets::DevToolsAction::SelectNode(node_key),
+                        unbound_devtools::DevToolsAction::SelectNode(node_key),
                         viewport,
                     );
                     changed = true;
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::ViolationRow(index)) => {
+            Some(unbound_devtools::DevToolsHitTarget::ViolationRow(index)) => {
                 if self.inspector.jump_to_violation_and_expand(index, viewport) {
                     changed = true;
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::SelectableSpan(span_id)) => {
+            Some(unbound_devtools::DevToolsHitTarget::SelectableSpan(span_id)) => {
                 let now_ms = self.now_ms();
                 let dt = self.inspector.devtools_mut();
                 if let Some(span) = dt.selectable_spans.iter().find(|s| s.id == span_id) {
@@ -1297,7 +1301,7 @@ impl<A: Application> AppRuntime<A> {
                         rec.span_id == span_id && now_ms.saturating_sub(rec.time_ms) <= 350
                     });
                     if is_double {
-                        dt.text_selection = Some(unbound_widgets::DevToolsTextSelection {
+                        dt.text_selection = Some(unbound_devtools::DevToolsTextSelection {
                             span_id,
                             anchor: 0,
                             focus: char_count,
@@ -1305,13 +1309,13 @@ impl<A: Application> AppRuntime<A> {
                         });
                         dt.last_span_click = None;
                     } else {
-                        dt.text_selection = Some(unbound_widgets::DevToolsTextSelection {
+                        dt.text_selection = Some(unbound_devtools::DevToolsTextSelection {
                             span_id,
                             anchor: idx,
                             focus: idx,
                             dragging: true,
                         });
-                        dt.last_span_click = Some(unbound_widgets::DevToolsSpanClickRecord {
+                        dt.last_span_click = Some(unbound_devtools::DevToolsSpanClickRecord {
                             span_id,
                             time_ms: now_ms,
                         });
@@ -1319,56 +1323,56 @@ impl<A: Application> AppRuntime<A> {
                     changed = true;
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::PanelTab(panel)) => {
+            Some(unbound_devtools::DevToolsHitTarget::PanelTab(panel)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::SelectPanel(panel),
+                    unbound_devtools::DevToolsAction::SelectPanel(panel),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::PerfSubViewTab(view)) => {
+            Some(unbound_devtools::DevToolsHitTarget::PerfSubViewTab(view)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::SelectPerfSubView(view),
+                    unbound_devtools::DevToolsAction::SelectPerfSubView(view),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::PerfRecordButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::PerfRecordButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::TogglePerfRecording,
+                    unbound_devtools::DevToolsAction::TogglePerfRecording,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::PerfCaptureFrameButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::PerfCaptureFrameButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::TriggerFrameCapture,
+                    unbound_devtools::DevToolsAction::TriggerFrameCapture,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::PerfRefreshTlsfButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::PerfRefreshTlsfButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::RefreshTlsfTopology,
+                    unbound_devtools::DevToolsAction::RefreshTlsfTopology,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::CapturePassRow(pass_idx)) => {
+            Some(unbound_devtools::DevToolsHitTarget::CapturePassRow(pass_idx)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::SelectCapturedPass(pass_idx),
+                    unbound_devtools::DevToolsAction::SelectCapturedPass(pass_idx),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::CapturePrimitiveRow(prim_idx)) => {
+            Some(unbound_devtools::DevToolsHitTarget::CapturePrimitiveRow(prim_idx)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::SelectCapturedPrimitive(prim_idx),
+                    unbound_devtools::DevToolsAction::SelectCapturedPrimitive(prim_idx),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::CapturePrimitiveJumpButton(prim_idx)) => {
+            Some(unbound_devtools::DevToolsHitTarget::CapturePrimitiveJumpButton(prim_idx)) => {
                 let node_key = self
                     .inspector
                     .last_snapshot()
@@ -1377,76 +1381,76 @@ impl<A: Application> AppRuntime<A> {
                     .and_then(|p| p.node_key);
                 if let Some(node_key) = node_key {
                     let _ = self.handle_devtools_action(
-                        unbound_widgets::DevToolsAction::JumpToElementByKey(node_key),
+                        unbound_devtools::DevToolsAction::JumpToElementByKey(node_key),
                         viewport,
                     );
                     changed = true;
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::ConsoleClearButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::ConsoleClearButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ClearConsole,
+                    unbound_devtools::DevToolsAction::ClearConsole,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ConsoleFollowTailButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::ConsoleFollowTailButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ToggleConsoleFollowTail,
+                    unbound_devtools::DevToolsAction::ToggleConsoleFollowTail,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ConsoleWrapButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::ConsoleWrapButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ToggleConsoleWrap,
+                    unbound_devtools::DevToolsAction::ToggleConsoleWrap,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ConsoleTimestampsButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::ConsoleTimestampsButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ToggleConsoleTimestamps,
+                    unbound_devtools::DevToolsAction::ToggleConsoleTimestamps,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ConsoleSearchBox) => {
+            Some(unbound_devtools::DevToolsHitTarget::ConsoleSearchBox) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::FocusConsoleSearch(true),
+                    unbound_devtools::DevToolsAction::FocusConsoleSearch(true),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ConsoleSearchClearButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::ConsoleSearchClearButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ClearConsoleSearch,
+                    unbound_devtools::DevToolsAction::ClearConsoleSearch,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ConsoleCopyAllButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::ConsoleCopyAllButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::CopyConsoleAll,
+                    unbound_devtools::DevToolsAction::CopyConsoleAll,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ConsoleLevelChip(level)) => {
+            Some(unbound_devtools::DevToolsHitTarget::ConsoleLevelChip(level)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ToggleConsoleLevel(level),
+                    unbound_devtools::DevToolsAction::ToggleConsoleLevel(level),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ConsoleSourceChip(filter)) => {
+            Some(unbound_devtools::DevToolsHitTarget::ConsoleSourceChip(filter)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::SetConsoleSourceFilter(filter),
+                    unbound_devtools::DevToolsAction::SetConsoleSourceFilter(filter),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::ConsoleRow(filtered_idx)) => {
+            Some(unbound_devtools::DevToolsHitTarget::ConsoleRow(filtered_idx)) => {
                 let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
                 let target_seq = {
                     let dt = self.inspector.devtools();
@@ -1461,7 +1465,7 @@ impl<A: Application> AppRuntime<A> {
                 };
                 if let Some(seq) = target_seq {
                     let _ = self.handle_devtools_action(
-                        unbound_widgets::DevToolsAction::SelectConsoleLine {
+                        unbound_devtools::DevToolsAction::SelectConsoleLine {
                             seq,
                             extend: self.devtools_undocked_modifiers.shift
                                 || self.ctx.modifiers.shift,
@@ -1472,134 +1476,134 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             Some(
-                unbound_widgets::DevToolsHitTarget::Panel
-                | unbound_widgets::DevToolsHitTarget::DockMenu
-                | unbound_widgets::DevToolsHitTarget::TargetWindowMenu
-                | unbound_widgets::DevToolsHitTarget::ContextMenu
-                | unbound_widgets::DevToolsHitTarget::ContextMenuItem(_),
+                unbound_devtools::DevToolsHitTarget::Panel
+                | unbound_devtools::DevToolsHitTarget::DockMenu
+                | unbound_devtools::DevToolsHitTarget::TargetWindowMenu
+                | unbound_devtools::DevToolsHitTarget::ContextMenu
+                | unbound_devtools::DevToolsHitTarget::ContextMenuItem(_),
             )
             | None => {}
-            Some(unbound_widgets::DevToolsHitTarget::PerfOpenVramInspectorButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::PerfOpenVramInspectorButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::OpenVramInspector {
+                    unbound_devtools::DevToolsAction::OpenVramInspector {
                         focus_category: None,
                     },
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramStackedBarSegment(cat)) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramStackedBarSegment(cat)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramToggleCategoryFilter(cat),
+                    unbound_devtools::DevToolsAction::VramToggleCategoryFilter(cat),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramDeltaInfoIcon) => {}
-            Some(unbound_widgets::DevToolsHitTarget::VramViewModeButton(mode)) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramDeltaInfoIcon) => {}
+            Some(unbound_devtools::DevToolsHitTarget::VramViewModeButton(mode)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramSetViewMode(mode),
+                    unbound_devtools::DevToolsAction::VramSetViewMode(mode),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramSearchBox) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramSearchBox) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramFocusSearch(true),
+                    unbound_devtools::DevToolsAction::VramFocusSearch(true),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramSearchClearButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramSearchClearButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramClearSearch,
+                    unbound_devtools::DevToolsAction::VramClearSearch,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramCategoryDropdownButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramCategoryDropdownButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramToggleCategoryDropdown,
+                    unbound_devtools::DevToolsAction::VramToggleCategoryDropdown,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramCategoryClearButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramCategoryClearButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramSetCategoryFilter(None),
+                    unbound_devtools::DevToolsAction::VramSetCategoryFilter(None),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramCategoryOption(cat)) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramCategoryOption(cat)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramSetCategoryFilter(cat),
+                    unbound_devtools::DevToolsAction::VramSetCategoryFilter(cat),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramSortDropdownButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramSortDropdownButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramToggleSortDropdown,
+                    unbound_devtools::DevToolsAction::VramToggleSortDropdown,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramSortColumnHeader(by)) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramSortColumnHeader(by)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramClickSortColumn(by),
+                    unbound_devtools::DevToolsAction::VramClickSortColumn(by),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramRefreshButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramRefreshButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramRefreshSnapshot,
+                    unbound_devtools::DevToolsAction::VramRefreshSnapshot,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramFreezeButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramFreezeButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramToggleFreeze,
+                    unbound_devtools::DevToolsAction::VramToggleFreeze,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramCopySummaryButton(fmt)) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramCopySummaryButton(fmt)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramCopySummary(fmt),
+                    unbound_devtools::DevToolsAction::VramCopySummary(fmt),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramRow(idx)) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramRow(idx)) => {
                 if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
-                    let rows = unbound_widgets::devtools::resolve_vram_visible_rows(
+                    let rows = unbound_devtools::resolve_vram_visible_rows(
                         &snapshot,
                         self.inspector.devtools(),
                     );
                     match rows.get(idx).copied() {
-                        Some(unbound_widgets::devtools::VramVisibleRowKind::Category(cat)) => {
+                        Some(unbound_devtools::VramVisibleRowKind::Category(cat)) => {
                             let _ = self.handle_devtools_action(
-                                unbound_widgets::DevToolsAction::VramSelectCategory(cat),
+                                unbound_devtools::DevToolsAction::VramSelectCategory(cat),
                                 viewport,
                             );
                             changed = true;
                         }
-                        Some(unbound_widgets::devtools::VramVisibleRowKind::Resource(res_id)) => {
+                        Some(unbound_devtools::VramVisibleRowKind::Resource(res_id)) => {
                             let _ = self.handle_devtools_action(
-                                unbound_widgets::DevToolsAction::VramSelectResource(res_id),
+                                unbound_devtools::DevToolsAction::VramSelectResource(res_id),
                                 viewport,
                             );
                             changed = true;
                         }
-                        Some(unbound_widgets::devtools::VramVisibleRowKind::SubItem {
+                        Some(unbound_devtools::VramVisibleRowKind::SubItem {
                             resource_id,
                             sub_item_index,
                         }) => {
                             let _ = self.handle_devtools_action(
-                                unbound_widgets::DevToolsAction::VramSelectSubItem {
+                                unbound_devtools::DevToolsAction::VramSelectSubItem {
                                     resource_id,
                                     sub_item_index,
                                     scroll_into_view: false,
@@ -1608,35 +1612,34 @@ impl<A: Application> AppRuntime<A> {
                             );
                             changed = true;
                         }
-                        Some(unbound_widgets::devtools::VramVisibleRowKind::UncapPage(res_id)) => {
+                        Some(unbound_devtools::VramVisibleRowKind::UncapPage(res_id)) => {
                             let _ = self.handle_devtools_action(
-                                unbound_widgets::DevToolsAction::VramUncapPageSubItems(res_id),
+                                unbound_devtools::DevToolsAction::VramUncapPageSubItems(res_id),
                                 viewport,
                             );
                             changed = true;
                         }
-                        Some(unbound_widgets::devtools::VramVisibleRowKind::EmptyCategory)
-                        | None => {}
+                        Some(unbound_devtools::VramVisibleRowKind::EmptyCategory) | None => {}
                     }
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramRowToggle(idx)) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramRowToggle(idx)) => {
                 if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
-                    let rows = unbound_widgets::devtools::resolve_vram_visible_rows(
+                    let rows = unbound_devtools::resolve_vram_visible_rows(
                         &snapshot,
                         self.inspector.devtools(),
                     );
                     match rows.get(idx).copied() {
-                        Some(unbound_widgets::devtools::VramVisibleRowKind::Category(cat)) => {
+                        Some(unbound_devtools::VramVisibleRowKind::Category(cat)) => {
                             let _ = self.handle_devtools_action(
-                                unbound_widgets::DevToolsAction::VramToggleCategoryExpand(cat),
+                                unbound_devtools::DevToolsAction::VramToggleCategoryExpand(cat),
                                 viewport,
                             );
                             changed = true;
                         }
-                        Some(unbound_widgets::devtools::VramVisibleRowKind::Resource(res_id)) => {
+                        Some(unbound_devtools::VramVisibleRowKind::Resource(res_id)) => {
                             let _ = self.handle_devtools_action(
-                                unbound_widgets::DevToolsAction::VramTogglePageExpand(res_id),
+                                unbound_devtools::DevToolsAction::VramTogglePageExpand(res_id),
                                 viewport,
                             );
                             changed = true;
@@ -1645,58 +1648,58 @@ impl<A: Application> AppRuntime<A> {
                     }
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramPreviewFitButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramPreviewFitButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramPreviewResetFit,
+                    unbound_devtools::DevToolsAction::VramPreviewResetFit,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramPreviewOneToOneButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramPreviewOneToOneButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramPreviewSetOneToOne,
+                    unbound_devtools::DevToolsAction::VramPreviewSetOneToOne,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramChannelButton(ch)) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramChannelButton(ch)) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramSetChannelFilter(ch),
+                    unbound_devtools::DevToolsAction::VramSetChannelFilter(ch),
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramChannelDropdownButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramChannelDropdownButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramToggleChannelDropdown,
+                    unbound_devtools::DevToolsAction::VramToggleChannelDropdown,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramCheckerboardToggle) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramCheckerboardToggle) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramToggleCheckerboard,
+                    unbound_devtools::DevToolsAction::VramToggleCheckerboard,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramOverlayBoundsToggle) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramOverlayBoundsToggle) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramToggleOverlayBounds,
+                    unbound_devtools::DevToolsAction::VramToggleOverlayBounds,
                     viewport,
                 );
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramExportPngButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramExportPngButton) => {
                 if let Some(res_id) = self.selected_vram_resource_id() {
                     let _ = self.handle_devtools_action(
-                        unbound_widgets::DevToolsAction::VramExportPng(res_id),
+                        unbound_devtools::DevToolsAction::VramExportPng(res_id),
                         viewport,
                     );
                     changed = true;
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramPreviewCanvas) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramPreviewCanvas) => {
                 let now_ms = self.now_ms();
                 let is_double = self
                     .vram_last_canvas_click_ms
@@ -1705,7 +1708,7 @@ impl<A: Application> AppRuntime<A> {
                     self.vram_last_canvas_click_ms = None;
                     self.vram_pan_last_pos = None;
                     let _ = self.handle_devtools_action(
-                        unbound_widgets::DevToolsAction::VramPreviewResetFit,
+                        unbound_devtools::DevToolsAction::VramPreviewResetFit,
                         viewport,
                     );
                 } else {
@@ -1714,10 +1717,10 @@ impl<A: Application> AppRuntime<A> {
                 }
                 changed = true;
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramSubItemOverlay(sub_idx)) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramSubItemOverlay(sub_idx)) => {
                 if let Some(resource_id) = self.selected_vram_resource_id() {
                     let _ = self.handle_devtools_action(
-                        unbound_widgets::DevToolsAction::VramSelectSubItem {
+                        unbound_devtools::DevToolsAction::VramSelectSubItem {
                             resource_id,
                             sub_item_index: sub_idx,
                             scroll_into_view: true,
@@ -1728,10 +1731,10 @@ impl<A: Application> AppRuntime<A> {
                     changed = true;
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramPreviewResolveButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramPreviewResolveButton) => {
                 if let Some(res_id) = self.selected_vram_resource_id() {
                     let _ = self.handle_devtools_action(
-                        unbound_widgets::DevToolsAction::VramExportPng(res_id),
+                        unbound_devtools::DevToolsAction::VramExportPng(res_id),
                         viewport,
                     );
                     changed = true;
@@ -1742,15 +1745,15 @@ impl<A: Application> AppRuntime<A> {
                         .map(|r| r.id)
                 }) {
                     let _ = self.handle_devtools_action(
-                        unbound_widgets::DevToolsAction::VramSelectResource(res_id),
+                        unbound_devtools::DevToolsAction::VramSelectResource(res_id),
                         viewport,
                     );
                     changed = true;
                 }
             }
-            Some(unbound_widgets::DevToolsHitTarget::VramPropsCopySummaryButton) => {
+            Some(unbound_devtools::DevToolsHitTarget::VramPropsCopySummaryButton) => {
                 let _ = self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::VramCopySelectedPropsSummary,
+                    unbound_devtools::DevToolsAction::VramCopySelectedPropsSummary,
                     viewport,
                 );
                 changed = true;
@@ -1780,7 +1783,7 @@ impl<A: Application> AppRuntime<A> {
         } else {
             None
         };
-        let target = hit_devtools.and_then(|(key, _)| unbound_widgets::decode_devtools_key(key));
+        let target = hit_devtools.and_then(|(key, _)| unbound_devtools::decode_devtools_key(key));
 
         // 0. DevTools 独立右键菜单打开期间优先拦截：点击菜单项执行动作并关闭；点击外部关闭并消费事件。
         if docked && self.inspector.devtools().context_menu.open {
@@ -1788,7 +1791,7 @@ impl<A: Application> AppRuntime<A> {
             self.inspector.set_panel_swallow_next_up(Some(button));
             match button {
                 PointerButton::Left => match target {
-                    Some(unbound_widgets::DevToolsHitTarget::ContextMenuItem(idx)) => {
+                    Some(unbound_devtools::DevToolsHitTarget::ContextMenuItem(idx)) => {
                         let maybe_action = self
                             .inspector
                             .devtools()
@@ -1803,7 +1806,7 @@ impl<A: Application> AppRuntime<A> {
                         }
                         return Some(DirtyFlags::NONE);
                     }
-                    Some(unbound_widgets::DevToolsHitTarget::ContextMenu) => {
+                    Some(unbound_devtools::DevToolsHitTarget::ContextMenu) => {
                         return Some(DirtyFlags::NONE);
                     }
                     _ => {
@@ -1909,20 +1912,20 @@ impl<A: Application> AppRuntime<A> {
     /// 面板内右键点击弹出 DevTools 独立上下文菜单（停靠与独立窗口共享）。
     fn handle_devtools_panel_right_click(
         &mut self,
-        target: Option<unbound_widgets::DevToolsHitTarget>,
+        target: Option<unbound_devtools::DevToolsHitTarget>,
         pos: Vec2,
         viewport: Vec2,
     ) -> DirtyFlags {
         match target {
             Some(
-                unbound_widgets::DevToolsHitTarget::TreeRow(node_idx)
-                | unbound_widgets::DevToolsHitTarget::TreeToggle(node_idx),
+                unbound_devtools::DevToolsHitTarget::TreeRow(node_idx)
+                | unbound_devtools::DevToolsHitTarget::TreeToggle(node_idx),
             ) => {
                 if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
                     if let Some(node) = snapshot.nodes.get(node_idx) {
                         let node_key = node.key;
                         self.inspector.devtools_mut().apply_action(
-                            unbound_widgets::DevToolsAction::SelectNode(node_key),
+                            unbound_devtools::DevToolsAction::SelectNode(node_key),
                             viewport,
                         );
                         let has_source_loc =
@@ -1945,7 +1948,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 DirtyFlags::NONE
             }
-            Some(unbound_widgets::DevToolsHitTarget::SelectableSpan(span_id)) => {
+            Some(unbound_devtools::DevToolsHitTarget::SelectableSpan(span_id)) => {
                 self.inspector
                     .devtools_mut()
                     .open_detail_context_menu(span_id, pos);
@@ -1956,11 +1959,11 @@ impl<A: Application> AppRuntime<A> {
     }
 
     /// 执行 DevTools 独立右键菜单语义动作（写入剪贴板、子树展开/折叠、选中父节点、隐显覆写、切盒模型或填过滤词）。
-    fn execute_devtools_context_action(&mut self, action: unbound_widgets::DevToolsContextAction) {
+    fn execute_devtools_context_action(&mut self, action: unbound_devtools::DevToolsContextAction) {
         let viewport = self.full_viewport;
         let target = self.inspector.devtools().context_menu.target;
         match target {
-            Some(unbound_widgets::DevToolsContextTarget::TreeNode { node_idx }) => {
+            Some(unbound_devtools::DevToolsContextTarget::TreeNode { node_idx }) => {
                 let Some(snapshot) = self.inspector.last_snapshot().cloned() else {
                     return;
                 };
@@ -1968,7 +1971,7 @@ impl<A: Application> AppRuntime<A> {
                     return;
                 };
                 match action {
-                    unbound_widgets::DevToolsContextAction::CopyDisplayName => {
+                    unbound_devtools::DevToolsContextAction::CopyDisplayName => {
                         let text = node
                             .display_name
                             .clone()
@@ -1983,7 +1986,7 @@ impl<A: Application> AppRuntime<A> {
                         self.ctx.clipboard_set(&text);
                         self.inspector.devtools_mut().trigger_copy_feedback();
                     }
-                    unbound_widgets::DevToolsContextAction::CopySemanticId => {
+                    unbound_devtools::DevToolsContextAction::CopySemanticId => {
                         if let Some(sem) =
                             node.semantic_id.as_deref().filter(|s| !s.trim().is_empty())
                         {
@@ -1991,18 +1994,18 @@ impl<A: Application> AppRuntime<A> {
                             self.inspector.devtools_mut().trigger_copy_feedback();
                         }
                     }
-                    unbound_widgets::DevToolsContextAction::CopyTreePath => {
+                    unbound_devtools::DevToolsContextAction::CopyTreePath => {
                         if !node.tree_path.trim().is_empty() {
                             self.ctx.clipboard_set(&node.tree_path);
                             self.inspector.devtools_mut().trigger_copy_feedback();
                         }
                     }
-                    unbound_widgets::DevToolsContextAction::CopyNodeKey => {
+                    unbound_devtools::DevToolsContextAction::CopyNodeKey => {
                         let text = format!("{:#x}", node.key);
                         self.ctx.clipboard_set(&text);
                         self.inspector.devtools_mut().trigger_copy_feedback();
                     }
-                    unbound_widgets::DevToolsContextAction::CopySourceLocation => {
+                    unbound_devtools::DevToolsContextAction::CopySourceLocation => {
                         let loc = snapshot
                             .selected
                             .as_ref()
@@ -2016,12 +2019,12 @@ impl<A: Application> AppRuntime<A> {
                             dt.trigger_copy_feedback();
                         }
                     }
-                    unbound_widgets::DevToolsContextAction::CopyNodeSummary => {
+                    unbound_devtools::DevToolsContextAction::CopyNodeSummary => {
                         let summary = snapshot
                             .selected
                             .as_ref()
                             .filter(|d| d.key == node.key)
-                            .map(unbound_widgets::format_diagnostic_summary)
+                            .map(unbound_devtools::format_diagnostic_summary)
                             .unwrap_or_else(|| {
                                 format!("{}#{:#x} ({})", node.tag, node.key, node.tree_path)
                             });
@@ -2030,48 +2033,48 @@ impl<A: Application> AppRuntime<A> {
                         dt.last_copied_summary = Some(summary);
                         dt.trigger_copy_feedback();
                     }
-                    unbound_widgets::DevToolsContextAction::ExpandRecursively => {
+                    unbound_devtools::DevToolsContextAction::ExpandRecursively => {
                         let _ = self
                             .inspector
                             .devtools_mut()
                             .expand_recursively(&snapshot, node_idx);
                     }
-                    unbound_widgets::DevToolsContextAction::CollapseChildren => {
+                    unbound_devtools::DevToolsContextAction::CollapseChildren => {
                         let _ = self
                             .inspector
                             .devtools_mut()
                             .collapse_children(&snapshot, node_idx);
                     }
-                    unbound_widgets::DevToolsContextAction::SelectParent => {
+                    unbound_devtools::DevToolsContextAction::SelectParent => {
                         let _ = self
                             .inspector
                             .devtools_mut()
                             .select_parent(&snapshot, node_idx);
                     }
-                    unbound_widgets::DevToolsContextAction::ToggleHideElement => {
+                    unbound_devtools::DevToolsContextAction::ToggleHideElement => {
                         let _ = self.handle_devtools_action(
-                            unbound_widgets::DevToolsAction::ToggleHideNode(node.key),
+                            unbound_devtools::DevToolsAction::ToggleHideNode(node.key),
                             viewport,
                         );
                     }
-                    unbound_widgets::DevToolsContextAction::ToggleBoxModel => {
+                    unbound_devtools::DevToolsContextAction::ToggleBoxModel => {
                         let _ = self.handle_devtools_action(
-                            unbound_widgets::DevToolsAction::ToggleBoxModel,
+                            unbound_devtools::DevToolsAction::ToggleBoxModel,
                             viewport,
                         );
                     }
-                    unbound_widgets::DevToolsContextAction::FilterByTag
+                    unbound_devtools::DevToolsContextAction::FilterByTag
                         if !node.tag.trim().is_empty() =>
                     {
                         let _ = self.handle_devtools_action(
-                            unbound_widgets::DevToolsAction::SetSearchQuery(node.tag.clone()),
+                            unbound_devtools::DevToolsAction::SetSearchQuery(node.tag.clone()),
                             viewport,
                         );
                     }
                     _ => {}
                 }
             }
-            Some(unbound_widgets::DevToolsContextTarget::DetailSpan { span_id }) => {
+            Some(unbound_devtools::DevToolsContextTarget::DetailSpan { span_id }) => {
                 let maybe_span = self
                     .inspector
                     .devtools()
@@ -2080,13 +2083,13 @@ impl<A: Application> AppRuntime<A> {
                     .find(|s| s.id == span_id)
                     .cloned();
                 match action {
-                    unbound_widgets::DevToolsContextAction::CopySelection => {
+                    unbound_devtools::DevToolsContextAction::CopySelection => {
                         if let Some(text) = self.inspector.devtools().selected_text() {
                             self.ctx.clipboard_set(&text);
                             self.inspector.devtools_mut().trigger_copy_feedback();
                         }
                     }
-                    unbound_widgets::DevToolsContextAction::CopyValue => {
+                    unbound_devtools::DevToolsContextAction::CopyValue => {
                         if let Some(span) = maybe_span {
                             let text = span.value_text.unwrap_or(span.text);
                             if !text.is_empty() {
@@ -2095,7 +2098,7 @@ impl<A: Application> AppRuntime<A> {
                             }
                         }
                     }
-                    unbound_widgets::DevToolsContextAction::CopyProperty => {
+                    unbound_devtools::DevToolsContextAction::CopyProperty => {
                         if let Some(span) = maybe_span {
                             if let Some(key_lbl) = span.key_label {
                                 let val = span.value_text.unwrap_or(span.text);
@@ -2105,7 +2108,7 @@ impl<A: Application> AppRuntime<A> {
                             }
                         }
                     }
-                    unbound_widgets::DevToolsContextAction::CopyTabSummary => {
+                    unbound_devtools::DevToolsContextAction::CopyTabSummary => {
                         if let Some(snapshot) = self.inspector.last_snapshot().cloned() {
                             let summary = self.inspector.devtools().format_tab_summary(&snapshot);
                             if !summary.is_empty() {
@@ -2185,7 +2188,7 @@ impl<A: Application> AppRuntime<A> {
         &mut self,
         pos: Vec2,
         delta: Vec2,
-        layout: unbound_widgets::DevToolsPanelLayout,
+        layout: unbound_devtools::DevToolsPanelLayout,
     ) -> Option<DirtyFlags> {
         let tree_content_height = self.inspector.last_tree_content_height();
         let detail_content_height = self.inspector.last_detail_content_height();
@@ -2435,13 +2438,13 @@ impl<A: Application> AppRuntime<A> {
         {
             let viewport = self.full_viewport;
             let action = match self.inspector.devtools().active_panel {
-                unbound_widgets::DevToolsPanel::Console => {
-                    unbound_widgets::DevToolsAction::FocusConsoleSearch(true)
+                unbound_devtools::DevToolsPanel::Console => {
+                    unbound_devtools::DevToolsAction::FocusConsoleSearch(true)
                 }
-                unbound_widgets::DevToolsPanel::Vram => {
-                    unbound_widgets::DevToolsAction::VramFocusSearch(true)
+                unbound_devtools::DevToolsPanel::Vram => {
+                    unbound_devtools::DevToolsAction::VramFocusSearch(true)
                 }
-                _ => unbound_widgets::DevToolsAction::FocusSearch(true),
+                _ => unbound_devtools::DevToolsAction::FocusSearch(true),
             };
             return Some(self.handle_devtools_action(action, viewport));
         }
@@ -2451,13 +2454,13 @@ impl<A: Application> AppRuntime<A> {
             && is_primary_mod
             && !modifiers.shift
             && self.inspector.devtools().panel_has_focus
-            && self.inspector.devtools().active_panel == unbound_widgets::DevToolsPanel::Console
+            && self.inspector.devtools().active_panel == unbound_devtools::DevToolsPanel::Console
             && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'l'))
         {
             let viewport = self.full_viewport;
             return Some(
                 self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::ClearConsole,
+                    unbound_devtools::DevToolsAction::ClearConsole,
                     viewport,
                 ),
             );
@@ -2475,11 +2478,12 @@ impl<A: Application> AppRuntime<A> {
                 return Some(self.mark_devtools_paint());
             }
             if self.inspector.devtools().panel_has_focus
-                && self.inspector.devtools().active_panel == unbound_widgets::DevToolsPanel::Console
+                && self.inspector.devtools().active_panel
+                    == unbound_devtools::DevToolsPanel::Console
             {
                 let viewport = self.full_viewport;
                 return Some(self.handle_devtools_action(
-                    unbound_widgets::DevToolsAction::CopyConsoleSelection,
+                    unbound_devtools::DevToolsAction::CopyConsoleSelection,
                     viewport,
                 ));
             }
@@ -2487,7 +2491,7 @@ impl<A: Application> AppRuntime<A> {
                 let node_text = self.inspector.last_snapshot().and_then(|snap| {
                     snap.selected
                         .as_ref()
-                        .map(unbound_widgets::format_diagnostic_summary)
+                        .map(unbound_devtools::format_diagnostic_summary)
                         .or_else(|| {
                             let sel_key = self.inspector.devtools().selected_key?;
                             snap.nodes.iter().find(|n| n.key == sel_key).map(|n| {
@@ -2517,24 +2521,24 @@ impl<A: Application> AppRuntime<A> {
         if pressed
             && self.inspector.devtools().panel_has_focus
             && no_ctrl_alt_meta
-            && self.inspector.devtools().active_panel == unbound_widgets::DevToolsPanel::Console
+            && self.inspector.devtools().active_panel == unbound_devtools::DevToolsPanel::Console
         {
             let step = match key {
-                AppKey::Up => Some(-unbound_widgets::CONSOLE_ROW_HEIGHT),
-                AppKey::Down => Some(unbound_widgets::CONSOLE_ROW_HEIGHT),
-                AppKey::PageUp => Some(-unbound_widgets::CONSOLE_ROW_HEIGHT * 12.0),
-                AppKey::PageDown => Some(unbound_widgets::CONSOLE_ROW_HEIGHT * 12.0),
+                AppKey::Up => Some(-unbound_devtools::CONSOLE_ROW_HEIGHT),
+                AppKey::Down => Some(unbound_devtools::CONSOLE_ROW_HEIGHT),
+                AppKey::PageUp => Some(-unbound_devtools::CONSOLE_ROW_HEIGHT * 12.0),
+                AppKey::PageDown => Some(unbound_devtools::CONSOLE_ROW_HEIGHT * 12.0),
                 AppKey::Home => Some(-1_000_000.0),
                 AppKey::End => Some(1_000_000.0),
                 _ => None,
             };
             if let Some(dy) = step {
-                let layout = unbound_widgets::compute_panel_layout(
+                let layout = unbound_devtools::compute_panel_layout(
                     self.inspector.devtools(),
                     self.full_viewport,
                 );
                 let entries = crate::console_capture::ConsoleLogStore::global().snapshot_entries();
-                let content_h = unbound_widgets::compute_console_content_height(
+                let content_h = unbound_devtools::compute_console_content_height(
                     &entries,
                     self.inspector.devtools(),
                     layout.detail_rect.size.x,
@@ -2705,7 +2709,7 @@ impl<A: Application> AppRuntime<A> {
         snapshot.viewport = devtools_viewport;
         let console_store = crate::console_capture::ConsoleLogStore::global();
         let console_active =
-            self.inspector.devtools().active_panel == unbound_widgets::DevToolsPanel::Console;
+            self.inspector.devtools().active_panel == unbound_devtools::DevToolsPanel::Console;
         if console_active {
             self.inspector.devtools_mut().console_last_seen_seq = console_store.latest_seq();
             snapshot.console_entries = console_store.snapshot_entries();
@@ -2758,7 +2762,7 @@ impl<A: Application> AppRuntime<A> {
             quads
         };
 
-        let mut panel_out = unbound_widgets::emit_devtools_panel_with_shaper(
+        let mut panel_out = unbound_devtools::emit_devtools_panel_with_shaper(
             &snapshot,
             self.inspector.devtools(),
             &mut shape_text,
@@ -2907,7 +2911,7 @@ impl<A: Application> AppRuntime<A> {
             return false;
         }
         let layout =
-            unbound_widgets::compute_panel_layout(self.inspector.devtools(), devtools_viewport);
+            unbound_devtools::compute_panel_layout(self.inspector.devtools(), devtools_viewport);
         match event {
             unbound_platform::PlatformEvent::CloseRequested => {
                 self.inspector.close();
@@ -2933,7 +2937,7 @@ impl<A: Application> AppRuntime<A> {
                     let delta = pos - last_pos;
                     self.vram_pan_last_pos = Some(pos);
                     self.inspector.devtools_mut().apply_action(
-                        unbound_widgets::DevToolsAction::VramPreviewPanDelta(delta),
+                        unbound_devtools::DevToolsAction::VramPreviewPanDelta(delta),
                         devtools_viewport,
                     );
                     return true;
@@ -2949,8 +2953,8 @@ impl<A: Application> AppRuntime<A> {
                 let hit = self.devtools_undocked_router.pick(pos).map(|r| r.node);
                 if self.inspector.devtools().context_menu.open {
                     let next_hover = hit.and_then(|key| {
-                        let unbound_widgets::DevToolsHitTarget::ContextMenuItem(idx) =
-                            unbound_widgets::decode_devtools_key(key)?
+                        let unbound_devtools::DevToolsHitTarget::ContextMenuItem(idx) =
+                            unbound_devtools::decode_devtools_key(key)?
                         else {
                             return None;
                         };
@@ -2974,8 +2978,8 @@ impl<A: Application> AppRuntime<A> {
                     self.inspector.devtools_mut().hovered_key = hit;
                 }
                 let next_tree_hover = hit.and_then(|key| {
-                    let unbound_widgets::DevToolsHitTarget::TreeRow(node_idx) =
-                        unbound_widgets::decode_devtools_key(key)?
+                    let unbound_devtools::DevToolsHitTarget::TreeRow(node_idx) =
+                        unbound_devtools::decode_devtools_key(key)?
                     else {
                         return None;
                     };
@@ -2986,7 +2990,7 @@ impl<A: Application> AppRuntime<A> {
                 let changed = self.inspector.devtools().hovered_tree_key != next_tree_hover;
                 if changed {
                     self.inspector.devtools_mut().apply_action(
-                        unbound_widgets::DevToolsAction::HoverNode(next_tree_hover),
+                        unbound_devtools::DevToolsAction::HoverNode(next_tree_hover),
                         devtools_viewport,
                     );
                     self.force_rebuild = true;
@@ -3035,12 +3039,12 @@ impl<A: Application> AppRuntime<A> {
                 let target = self
                     .devtools_undocked_router
                     .pick(pos)
-                    .and_then(|r| unbound_widgets::decode_devtools_key(r.node));
+                    .and_then(|r| unbound_devtools::decode_devtools_key(r.node));
 
                 if self.inspector.devtools().context_menu.open {
                     match ptr_btn {
                         PointerButton::Left => match target {
-                            Some(unbound_widgets::DevToolsHitTarget::ContextMenuItem(idx)) => {
+                            Some(unbound_devtools::DevToolsHitTarget::ContextMenuItem(idx)) => {
                                 let maybe_action = self
                                     .inspector
                                     .devtools()
@@ -3055,7 +3059,7 @@ impl<A: Application> AppRuntime<A> {
                                 }
                                 return false;
                             }
-                            Some(unbound_widgets::DevToolsHitTarget::ContextMenu) => return false,
+                            Some(unbound_devtools::DevToolsHitTarget::ContextMenu) => return false,
                             _ => {
                                 self.inspector.devtools_mut().close_context_menu();
                                 return true;
@@ -3179,9 +3183,9 @@ impl<A: Application> AppRuntime<A> {
     }
 }
 
-/// 推进 [`unbound_widgets::DevToolsState`] 内当前文本选区的拖选焦点位置，返回选区是否变化。
+/// 推进 [`unbound_devtools::DevToolsState`] 内当前文本选区的拖选焦点位置，返回选区是否变化。
 fn update_text_selection_drag_state(
-    devtools: &mut unbound_widgets::DevToolsState,
+    devtools: &mut unbound_devtools::DevToolsState,
     pointer_x: f32,
 ) -> bool {
     let Some(mut sel) = devtools.text_selection else {
@@ -3206,13 +3210,13 @@ fn update_text_selection_drag_state(
     true
 }
 
-/// 基于指定面板布局对 [`unbound_widgets::DevToolsState`] 的树区或详情区执行滚轮滚动；
+/// 基于指定面板布局对 [`unbound_devtools::DevToolsState`] 的树区或详情区执行滚轮滚动；
 /// 返回 `true` 表示指针落于面板内且事件已被消费。
 fn apply_devtools_wheel_to_state(
-    devtools: &mut unbound_widgets::DevToolsState,
+    devtools: &mut unbound_devtools::DevToolsState,
     pos: Vec2,
     delta: Vec2,
-    layout: unbound_widgets::DevToolsPanelLayout,
+    layout: unbound_devtools::DevToolsPanelLayout,
     tree_content_height: f32,
     detail_content_height: f32,
 ) -> bool {
@@ -3224,7 +3228,7 @@ fn apply_devtools_wheel_to_state(
     if !step_y.is_finite() {
         return true;
     }
-    if devtools.active_panel == unbound_widgets::DevToolsPanel::Console {
+    if devtools.active_panel == unbound_devtools::DevToolsPanel::Console {
         if layout.detail_rect.contains_point(pos) {
             let max_scroll = (detail_content_height - layout.detail_rect.size.y).max(0.0);
             let cur_y = if devtools.console_follow_tail {
@@ -3244,11 +3248,11 @@ fn apply_devtools_wheel_to_state(
         }
         return true;
     }
-    if devtools.active_panel == unbound_widgets::DevToolsPanel::Vram {
-        let props_rect = unbound_widgets::devtools::vram_props_area_rect(&layout);
+    if devtools.active_panel == unbound_devtools::DevToolsPanel::Vram {
+        let props_rect = unbound_devtools::vram_props_area_rect(&layout);
         if layout.tree_rect.contains_point(pos) {
             let area = devtools.vram_list_scrollable_area(
-                unbound_widgets::devtools::devtools_vram_list_scroll_key(),
+                unbound_devtools::devtools_vram_list_scroll_key(),
                 layout.tree_rect,
                 tree_content_height,
             );
@@ -3260,7 +3264,7 @@ fn apply_devtools_wheel_to_state(
                 .jump_to(&desc, before + Vec2::new(0.0, step_y));
         } else if props_rect.contains_point(pos) {
             let area = devtools.vram_props_scrollable_area(
-                unbound_widgets::devtools::devtools_vram_props_scroll_key(),
+                unbound_devtools::devtools_vram_props_scroll_key(),
                 props_rect,
                 detail_content_height,
             );
@@ -3283,13 +3287,13 @@ fn apply_devtools_wheel_to_state(
                 1.0
             };
             devtools.apply_action(
-                unbound_widgets::DevToolsAction::VramPreviewZoomAt { factor, cursor_rel },
+                unbound_devtools::DevToolsAction::VramPreviewZoomAt { factor, cursor_rel },
                 layout.panel_rect.size,
             );
         }
         return true;
     }
-    if devtools.active_panel == unbound_widgets::DevToolsPanel::Performance {
+    if devtools.active_panel == unbound_devtools::DevToolsPanel::Performance {
         if layout.detail_rect.contains_point(pos) {
             let max_scroll = (detail_content_height - layout.detail_rect.size.y).max(0.0);
             let cur = if devtools.perf_scroll_y.is_finite() {
@@ -3303,7 +3307,7 @@ fn apply_devtools_wheel_to_state(
     }
     if layout.tree_rect.contains_point(pos) {
         let area = devtools.tree_scrollable_area(
-            unbound_widgets::devtools_tree_scroll_key(),
+            unbound_devtools::devtools_tree_scroll_key(),
             layout.tree_rect,
             tree_content_height,
         );
@@ -3314,7 +3318,7 @@ fn apply_devtools_wheel_to_state(
             .jump_to(&desc, before + Vec2::new(0.0, step_y));
     } else if layout.detail_rect.contains_point(pos) {
         let area = devtools.detail_scrollable_area(
-            unbound_widgets::devtools_detail_scroll_key(),
+            unbound_devtools::devtools_detail_scroll_key(),
             layout.detail_rect,
             detail_content_height,
         );
@@ -3363,12 +3367,12 @@ fn translate_platform_key_for_devtools(key: &unbound_platform::PlatformKey) -> A
 
 #[cfg(test)]
 mod tests {
-    use unbound_math::{Rect, Vec2};
-    use unbound_platform::PlatformKey;
-    use unbound_widgets::{
+    use unbound_devtools::{
         DevToolsSelectableSpan, DevToolsSpanClickRecord, DevToolsSpanSection, DevToolsState,
         DevToolsTextSelection, compute_panel_layout,
     };
+    use unbound_math::{Rect, Vec2};
+    use unbound_platform::PlatformKey;
 
     use super::{
         apply_devtools_wheel_to_state, translate_platform_key_for_devtools,

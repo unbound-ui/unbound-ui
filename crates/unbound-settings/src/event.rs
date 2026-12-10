@@ -13,7 +13,7 @@ use unbound_theme::{
 };
 use unbound_widgets::{PersistKey, ScrollPersistence, ScrollableArea};
 
-use crate::const_fnv1a_hash;
+use unbound_app::const_fnv1a_hash;
 
 use super::module::{BuiltinSettingsModule, SettingsModuleId};
 use super::search::SettingsSearchHit;
@@ -379,10 +379,10 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
 }
 
 /// 将 [`SettingsState`] 中的主题、强调色、窗口后景材质、界面缩放、动效速度、减弱动态效果
-/// 与平滑滚动统一同步到 [`crate::AppContext`]，作为框架级标准同步入口。
+/// 与平滑滚动统一同步到 [`unbound_app::AppContext`]，作为框架级标准同步入口。
 pub fn apply_settings_to_context(
     state: &SettingsState,
-    ctx: &mut crate::AppContext,
+    ctx: &mut unbound_app::AppContext,
     system_dark: bool,
     system_accent: Option<unbound_math::Color>,
 ) {

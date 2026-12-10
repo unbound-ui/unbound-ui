@@ -9,7 +9,7 @@ use unbound_theme::{
 };
 use unbound_widgets::{PersistKey, ScrollPersistence};
 
-use crate::i18n::Locale;
+use unbound_app::i18n::Locale;
 
 use super::{
     AccentMode, AppearanceSettings, AppearanceStylePreset, BackdropPreferenceKind,
@@ -452,7 +452,7 @@ fn select_dropdown_keys_decode_backdrop_scale_theme_and_motion() {
         SETTINGS_SELECT_ANIM_SPEED_KEY, SETTINGS_SELECT_BACKDROP_KEY, SETTINGS_SELECT_THEME_KEY,
         SETTINGS_SELECT_UI_SCALE_KEY, SettingsActionDecoder, UI_SCALE_DROPDOWN_PRESETS,
     };
-    use crate::settings::select_option_key;
+    use unbound_app::settings::select_option_key;
 
     let state = SettingsState::default();
     let mut view_state = SettingsViewState::default();
@@ -512,10 +512,11 @@ fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
     state.appearance.backdrop = BackdropPreferenceKind::Tabbed;
     state.appearance.surface_style = SurfaceStyle::Translucent;
     state.display.ui_scale = 1.25;
+    state.motion.reduced_motion = unbound_theme::ReducedMotionMode::AlwaysOff;
     state.motion.animation_speed = 1.5;
     state.motion.smooth_scrolling = false;
 
-    let mut ctx = crate::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+    let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
     super::event::apply_settings_to_context(&state, &mut ctx, true, None);
     assert_eq!(ctx.theme, unbound_theme::ThemeKind::Light);
     assert!(!ctx.follow_system_theme);
@@ -705,7 +706,7 @@ fn select_dropdown_keys_decode_style_preset_and_surface_style() {
     use super::view::{
         SETTINGS_SELECT_STYLE_PRESET_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY, SettingsActionDecoder,
     };
-    use crate::settings::select_option_key;
+    use unbound_app::settings::select_option_key;
 
     let state = SettingsState::default();
     let mut view_state = SettingsViewState::default();
@@ -735,7 +736,7 @@ fn select_dropdown_keys_decode_style_preset_and_surface_style() {
 
 #[test]
 fn settings_expander_anim_state_interpolates_and_respects_reduced_motion() {
-    let mut anim = crate::settings::SettingsExpanderAnimState::new(false);
+    let mut anim = unbound_app::settings::SettingsExpanderAnimState::new(false);
     assert_eq!(anim.progress, 0.0);
     anim.target_expanded = true;
     let changed = anim.step(0.09, unbound_anim::MotionPolicy::new(false, 1.0));
@@ -941,7 +942,7 @@ fn settings_action_decoder_decodes_network_and_updates_controls() {
         SETTINGS_SELECT_PROXY_MODE_KEY, SETTINGS_SELECT_UPDATE_CHANNEL_KEY, SettingsActionDecoder,
     };
     use super::{NetworkProfileMode, ProxyMode, UpdateChannel};
-    use crate::settings::select_option_key;
+    use unbound_app::settings::select_option_key;
 
     let state = SettingsState::default();
     let mut view_state = SettingsViewState::default();

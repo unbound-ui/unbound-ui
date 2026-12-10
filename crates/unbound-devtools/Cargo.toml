@@ -1,0 +1,28 @@
+[package]
+name = "unbound-devtools"
+description = "In-app DevTools inspector, console, performance and VRAM diagnostic panel widgets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+unbound-widgets = { workspace = true, default-features = false }
+unbound-math.workspace = true
+unbound-theme.workspace = true
+unbound-text.workspace = true
+unbound-gpu.workspace = true
+unbound-input.workspace = true
+unbound-icons.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+
+# 非 Windows 平台在单包执行 `unbound-devtools` 测试时，默认特性 `backend-native`
+# 不会编译 DirectWrite，需在开发依赖中显式启用 `backend-swash` 保证字形光栅化可用。
+[target.'cfg(not(windows))'.dev-dependencies]
+unbound-text = { workspace = true, features = ["backend-swash"] }
+
+[lints]
+workspace = true

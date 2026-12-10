@@ -48,8 +48,8 @@ pub use view::{
     SETTINGS_SELECT_PROXY_MODE_KEY, SETTINGS_SELECT_PROXY_PROTOCOL_KEY,
     SETTINGS_SELECT_STYLE_PRESET_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY,
     SETTINGS_SELECT_UPDATE_CHANNEL_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
-    SettingsExtensionSlot, SettingsRenderHooks, SettingsViewConfig, UI_FONT_PRESETS,
-    UI_SCALE_DROPDOWN_PRESETS, UI_SCALE_PRESETS, decode_action_key, encode_action_key,
-    format_hex_rgb, parse_hex_rgb, render_builtin_module_cards,
+    SettingsExtensionSlot, SettingsRenderHooks, SettingsViewBuilderExt, SettingsViewConfig,
+    UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS, UI_SCALE_PRESETS, decode_action_key,
+    encode_action_key, format_hex_rgb, parse_hex_rgb, render_builtin_module_cards,
     render_builtin_module_cards_with_hooks, render_settings_view,
 };

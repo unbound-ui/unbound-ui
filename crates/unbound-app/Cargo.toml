@@ -10,7 +10,7 @@ description = "Application runtime: event reduction, scene rebuild and frame dif
 
 [features]
 default = ["control-plane", "offscreen"]
-control-plane = []
+control-plane = ["dep:unbound-mcp"]
 offscreen = []
 offscreen-test = ["offscreen"]
 
@@ -22,7 +22,8 @@ unbound-a11y.workspace = true
 unbound-theme.workspace = true
 unbound-gpu.workspace = true
 unbound-anim.workspace = true
-unbound-widgets.workspace = true
+unbound-widgets = { workspace = true, default-features = false }
+unbound-devtools.workspace = true
 unbound-workspace = { workspace = true }
 unbound-world.workspace = true
 unbound-layout.workspace = true
@@ -34,7 +35,7 @@ unbound-backdrop.workspace = true
 unbound-platform.workspace = true
 unbound-host.workspace = true
 unbound-headless.workspace = true
-unbound-mcp.workspace = true
+unbound-mcp = { workspace = true, optional = true }
 ash.workspace = true
 raw-window-handle.workspace = true
 accesskit.workspace = true

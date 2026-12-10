@@ -14,13 +14,12 @@ use unbound_app::{
     TelemetryConsumer, TelemetryConsumers, TelemetryMode, ViewBuilder, VramLedgerSnapshot,
     sample_process_ram,
 };
+use unbound_devtools::{DevToolsPanel, devtools_panel_tab_key};
 use unbound_gpu::{
     FrameStats, GpuMemoryLedger, TlsfBlockSegment, TlsfBlockState, TlsfTopologySnapshot,
 };
 use unbound_math::Vec2;
-use unbound_widgets::{
-    ButtonDesc, ButtonVariant, DevToolsPanel, MetricAvailability, devtools_panel_tab_key,
-};
+use unbound_widgets::{ButtonDesc, ButtonVariant, MetricAvailability};
 
 #[cfg(feature = "control-plane")]
 use std::io::{Read, Write};
@@ -44,7 +43,7 @@ use unbound_app::control_plane::{
     PerformanceSubViewTarget, WindowSummary,
 };
 #[cfg(feature = "control-plane")]
-use unbound_widgets::PerformanceSubView;
+use unbound_devtools::PerformanceSubView;
 
 const ROOT_KEY: u64 = 9000;
 const PRIMARY_BTN_KEY: u64 = 9001;

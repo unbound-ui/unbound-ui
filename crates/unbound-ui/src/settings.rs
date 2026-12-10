@@ -31,7 +31,7 @@ pub use unbound_app::settings::{
     SettingsIconSlotWidget, SettingsListItemCard, SettingsListToolbar, SettingsPage,
     SettingsSection, SettingsUpdateHero, format_settings_metadata,
 };
-pub use unbound_app::settings_system::{
+pub use unbound_settings::{
     ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, AppearanceStylePreset,
     BG_OPACITY_PRESETS, BG_SCRIM_PRESETS, BackdropPreferenceKind, BuiltinSettingsModule,
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB,
@@ -42,8 +42,9 @@ pub use unbound_app::settings_system::{
     SETTINGS_SELECT_SURFACE_STYLE_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
     SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
     SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
-    SettingsViewConfig, SettingsViewState, UI_FONT_PRESETS, UI_SCALE_PRESETS, apply_event,
-    decode_action_key, encode_action_key, format_hex_rgb, parse_hex_rgb, render_settings_view,
+    SettingsViewBuilderExt, SettingsViewConfig, SettingsViewState, UI_FONT_PRESETS,
+    UI_SCALE_PRESETS, apply_event, decode_action_key, encode_action_key, format_hex_rgb,
+    parse_hex_rgb, render_settings_view,
 };
 pub use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, FontSettings, MotionSettings,
@@ -1677,16 +1678,17 @@ impl SettingsCanvasView {
             &[
                 (
                     strings.network_profile_shared,
-                    self.state.network.profile_mode == unbound_app::NetworkProfileMode::Shared,
+                    self.state.network.profile_mode == unbound_settings::NetworkProfileMode::Shared,
                     CanvasAction::Emit(SettingsEvent::NetworkProfileModeChanged(
-                        unbound_app::NetworkProfileMode::Shared,
+                        unbound_settings::NetworkProfileMode::Shared,
                     )),
                 ),
                 (
                     strings.network_profile_override,
-                    self.state.network.profile_mode == unbound_app::NetworkProfileMode::AppOverride,
+                    self.state.network.profile_mode
+                        == unbound_settings::NetworkProfileMode::AppOverride,
                     CanvasAction::Emit(SettingsEvent::NetworkProfileModeChanged(
-                        unbound_app::NetworkProfileMode::AppOverride,
+                        unbound_settings::NetworkProfileMode::AppOverride,
                     )),
                 ),
             ],

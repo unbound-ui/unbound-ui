@@ -43,9 +43,9 @@ use super::{
     devtools_vram_stacked_segment_key, devtools_vram_subitem_overlay_key,
     devtools_vram_view_mode_key,
 };
-use crate::WidgetOutput;
-use crate::ergonomics::{AlignX, AlignY};
-use crate::primitive::{instance, outlined, surface};
+use unbound_widgets::WidgetOutput;
+use unbound_widgets::ergonomics::{AlignX, AlignY};
+use unbound_widgets::primitive::{instance, outlined, surface};
 
 /// 12 类显存资源标准调色板（按 [`VramCategory::ALL`] 索引顺序一一对应）。
 pub const VRAM_CATEGORY_COLORS: [[u8; 4]; 12] = [
@@ -4170,12 +4170,12 @@ mod tests {
     };
 
     use super::*;
-    use crate::devtools::{
+    use crate::{
         DevToolsAction, DevToolsDockSide, DevToolsHitTarget, DevToolsLocale, DevToolsPanel,
         DevToolsSnapshot, DevToolsState, decode_devtools_key, emit_devtools_panel,
         encode_devtools_key,
     };
-    use crate::scroll::ScrollPersistence;
+    use unbound_widgets::scroll::ScrollPersistence;
 
     fn make_mock_snapshot(sub_item_count: usize) -> DevToolsSnapshot {
         let mut category_bytes = [0u64; 12];

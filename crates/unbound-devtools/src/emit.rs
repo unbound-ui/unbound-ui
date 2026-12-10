@@ -1,6 +1,6 @@
 //! Chrome 风格可视化 UI 调试工具（DevTools）Direct-Rect 面板与画布高亮发射器。
 //!
-//! 本模块采用与 [`crate::performance_monitor`] 一致的纯函数 Direct-Rect 发射架构：
+//! 本模块采用与 [`unbound_widgets::performance_monitor`] 一致的纯函数 Direct-Rect 发射架构：
 //! * 不依赖 `UiWorld` 或 Taffy 布局节点，帧末可直接将产出的图元与热区合入 `SceneCollector`；
 //! * 严格遵守零私有图集不变式，所有文本塑形均通过外部传入的 `shaper` 回调完成；
 //! * 面板所有热区强制落入 [`DEBUG_LAYER`]（`255`）与 [`super::DEVTOOLS_KEY_BASE`] 命名空间，
@@ -20,9 +20,11 @@ use unbound_math::{Rect, Vec2};
 use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 
-use crate::ergonomics::{AlignX, AlignY};
-use crate::primitive::{glyphs as emit_glyphs, glyphs_colored, instance, outlined, surface};
-use crate::{IconDrawCommand, WidgetOutput};
+use unbound_widgets::ergonomics::{AlignX, AlignY};
+use unbound_widgets::primitive::{
+    glyphs as emit_glyphs, glyphs_colored, instance, outlined, surface,
+};
+use unbound_widgets::{IconDrawCommand, WidgetOutput};
 
 use super::console_emit::{
     console_sub_toolbar_height, emit_console_sub_toolbar, emit_console_workspace,
@@ -5477,7 +5479,7 @@ mod tests {
         DEVTOOLS_PANEL_Z_MAX, compute_char_x_offsets, compute_panel_layout,
         emit_devtools_highlight_overlay, emit_devtools_panel, emit_devtools_panel_with_shaper,
     };
-    use crate::devtools::{
+    use crate::{
         A11yNodeInfo, BoxModelMetrics, DEVTOOLS_MIN_RIGHT_WIDTH, DevToolsDockSide,
         DevToolsEventFilter, DevToolsHitTarget, DevToolsLocale, DevToolsNodeItem, DevToolsPanel,
         DevToolsSelectedDetail, DevToolsSnapshot, DevToolsState, DevToolsStrings, DevToolsTab,
@@ -5489,7 +5491,7 @@ mod tests {
         devtools_search_prev_key, devtools_toggle_box_model_key, devtools_toggle_violations_key,
         is_devtools_key,
     };
-    use crate::ergonomics::AlignX;
+    use unbound_widgets::ergonomics::AlignX;
 
     fn make_node(
         key: u64,
@@ -5833,7 +5835,7 @@ mod tests {
 
     #[test]
     fn panel_emits_selectable_spans_selection_highlight_and_clamped_context_menu() {
-        use crate::devtools::{DevToolsSpanSection, DevToolsTextSelection};
+        use crate::{DevToolsSpanSection, DevToolsTextSelection};
         use unbound_input::CursorKind;
 
         let snapshot = make_rich_snapshot(6);
@@ -5929,12 +5931,12 @@ mod tests {
 
     #[test]
     fn performance_panel_emits_wide_and_narrow_layouts_tlsf_grid_and_unavailable_reasons() {
-        use crate::performance_monitor::{
+        use unbound_gpu::{TlsfBlockSegment, TlsfBlockState, TlsfTopologySnapshot};
+        use unbound_widgets::performance_monitor::{
             CapturedPass, CapturedPrimitive, CapturedResourcePreview, FrameCaptureSnapshot,
             MetricAvailability, OverdrawSummary, RamLedger, TelemetryMode, VramLedgerSnapshot,
         };
-        use crate::scroll::ScrollPersistence;
-        use unbound_gpu::{TlsfBlockSegment, TlsfBlockState, TlsfTopologySnapshot};
+        use unbound_widgets::scroll::ScrollPersistence;
 
         let mut snapshot = make_rich_snapshot(6);
         snapshot.telemetry_mode = TelemetryMode::Live;

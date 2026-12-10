@@ -9,11 +9,10 @@
 //! 统计断言走真实的生成配方（铺满取样 → 降采样 → 屏幕锚定磨砂 → 材质色调），
 //! 不是另算一套近似。
 
-use image::{DynamicImage, ImageBuffer, Rgba};
 use unbound_backdrop::{
     BackdropInputs, BackdropPlan, BackdropSelection, BackdropSource, DEFAULT_MAX_WIDTH,
-    DEFAULT_SIGMA, MaterialKind, MicaRequest, PixelRect, StatisticsRequest, WallpaperTexture,
-    texture_statistics,
+    DEFAULT_SIGMA, MaterialKind, MicaRequest, PixelRect, RgbaImage, StatisticsRequest,
+    WallpaperTexture, texture_statistics,
 };
 
 /// 主屏物理矩形。
@@ -39,15 +38,14 @@ fn inputs(material: MaterialKind, source: BackdropSource) -> BackdropInputs {
 }
 
 /// 一张确定性的彩色渐变壁纸：有低频构图与色偏，适合度量色调差异。
-fn gradient_wallpaper(width: u32, height: u32) -> DynamicImage {
-    let image = ImageBuffer::from_fn(width, height, |x, y| {
+fn gradient_wallpaper(width: u32, height: u32) -> RgbaImage {
+    RgbaImage::from_fn(width, height, |x, y| {
         let fx = f64::from(x) / f64::from(width);
         let fy = f64::from(y) / f64::from(height);
         let base = 0.35 + 0.30 * fx + 0.15 * (fy * std::f64::consts::TAU).sin();
         let channel = |weight: f64| ((base * weight).clamp(0.0, 1.0) * 255.0).round() as u8;
-        Rgba([channel(1.05), channel(0.85), channel(0.70), 255])
-    });
-    DynamicImage::ImageRgba8(image)
+        [channel(1.05), channel(0.85), channel(0.70), 255]
+    })
 }
 
 /// 固定尺寸的纹理规格。
@@ -67,7 +65,7 @@ fn texture(material: MaterialKind) -> WallpaperTexture {
 
 /// 统计给定材质下的纹理指标。
 fn statistics(
-    wallpaper: &DynamicImage,
+    wallpaper: &RgbaImage,
     material: MaterialKind,
 ) -> unbound_backdrop::TextureStatistics {
     texture_statistics(&StatisticsRequest {
