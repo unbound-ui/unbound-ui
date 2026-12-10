@@ -39,14 +39,13 @@ fn inputs(material: MaterialKind, source: BackdropSource) -> BackdropInputs {
 
 /// 一张确定性的彩色渐变壁纸：有低频构图与色偏，适合度量色调差异。
 fn gradient_wallpaper(width: u32, height: u32) -> RgbaImage {
-    let image = RgbaImage::from_fn(width, height, |x, y| {
+    RgbaImage::from_fn(width, height, |x, y| {
         let fx = f64::from(x) / f64::from(width);
         let fy = f64::from(y) / f64::from(height);
         let base = 0.35 + 0.30 * fx + 0.15 * (fy * std::f64::consts::TAU).sin();
         let channel = |weight: f64| ((base * weight).clamp(0.0, 1.0) * 255.0).round() as u8;
         [channel(1.05), channel(0.85), channel(0.70), 255]
-    });
-    image
+    })
 }
 
 /// 固定尺寸的纹理规格。
