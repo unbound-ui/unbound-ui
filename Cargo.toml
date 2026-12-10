@@ -15,6 +15,8 @@ members = [
     "crates/unbound-a11y",
     "crates/unbound-theme",
     "crates/unbound-widgets",
+    "crates/unbound-devtools",
+    "crates/unbound-settings",
     "crates/unbound-ui",
     "crates/unbound-platform",
     "crates/unbound-app",
@@ -66,6 +68,8 @@ unbound-agent = { path = "crates/unbound-agent" }
 unbound-kpi = { path = "crates/unbound-kpi" }
 unbound-theme = { path = "crates/unbound-theme" }
 unbound-widgets = { path = "crates/unbound-widgets" }
+unbound-devtools = { path = "crates/unbound-devtools" }
+unbound-settings = { path = "crates/unbound-settings" }
 unbound-ui = { path = "crates/unbound-ui" }
 unbound-workspace = { path = "crates/unbound-workspace" }
 unbound-updater = { path = "crates/unbound-updater" }
@@ -75,7 +79,7 @@ crossbeam-channel = { version = "0.5", default-features = false, features = ["st
 png = { version = "0.18", default-features = false }
 resvg = { version = "0.50", default-features = false }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+zune-jpeg = "0.5"
 ash = { version = "0.38", default-features = false, features = ["loaded", "debug"] }
 raw-window-handle = "0.6"
 bytemuck = { version = "1.25", features = ["derive"] }

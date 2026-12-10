@@ -17,11 +17,11 @@ use unbound_text::SpanColor;
 use unbound_text::ansi::AnsiSpan;
 use unbound_theme::Token;
 
-use crate::WidgetOutput;
-use crate::ergonomics::{AlignX, AlignY};
-use crate::primitive::{outlined, surface, surface_colored};
-use crate::rich_text_line::DIM_GLYPH_OPACITY;
-use crate::terminal_view::TERMINAL_LINE_HEIGHT;
+use unbound_widgets::WidgetOutput;
+use unbound_widgets::ergonomics::{AlignX, AlignY};
+use unbound_widgets::primitive::{outlined, surface, surface_colored};
+use unbound_widgets::rich_text_line::DIM_GLYPH_OPACITY;
+use unbound_widgets::terminal_view::TERMINAL_LINE_HEIGHT;
 
 use super::emit::{SpanTextEmitter, push_fluent_icon, truncate_ascii_or_chars};
 use super::{

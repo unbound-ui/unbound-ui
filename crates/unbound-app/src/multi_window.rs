@@ -3331,10 +3331,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
 
         // 2. 构造全部存活目标窗口列表（标准窗与幽灵窗均纳入并标注 `is_ghost`）。
-        let targets: Vec<unbound_widgets::DevToolsTargetWindow> = self
+        let targets: Vec<unbound_devtools::DevToolsTargetWindow> = self
             .registry
             .iter()
-            .map(|slot| unbound_widgets::DevToolsTargetWindow {
+            .map(|slot| unbound_devtools::DevToolsTargetWindow {
                 id: slot.id.0,
                 title: slot.context.config.title.clone(),
                 is_active: self.focused_window_id == Some(slot.id),
@@ -3377,7 +3377,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
                 if let Some(new_ctx) = self.registry.get_mut(new_host) {
                     new_ctx.runtime.devtools_state_mut().dock =
-                        unbound_widgets::DevToolsDockSide::Undocked;
+                        unbound_devtools::DevToolsDockSide::Undocked;
                     new_ctx.runtime.inspector_mut().set_enabled(true);
                     new_ctx
                         .runtime

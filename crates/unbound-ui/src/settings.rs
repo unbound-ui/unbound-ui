@@ -31,7 +31,7 @@ pub use unbound_app::settings::{
     SettingsIconSlotWidget, SettingsListItemCard, SettingsListToolbar, SettingsPage,
     SettingsSection, SettingsUpdateHero, format_settings_metadata,
 };
-pub use unbound_app::settings_system::{
+pub use unbound_settings::{
     ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, AppearanceStylePreset,
     BG_OPACITY_PRESETS, BG_SCRIM_PRESETS, BackdropPreferenceKind, BuiltinSettingsModule,
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB,

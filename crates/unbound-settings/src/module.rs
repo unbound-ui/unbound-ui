@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use unbound_icons::FluentIcon;
 
-use crate::i18n::Locale;
+use unbound_app::i18n::Locale;
 
 use super::i18n::SettingsStrings;
 

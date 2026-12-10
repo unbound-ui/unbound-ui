@@ -4,7 +4,7 @@
 //! 提供大小写不敏感子串匹配、多词空格分词 AND 匹配以及跨语种中英关键词兜底检索，
 //! 按相关度得分降序、再按模块注册顺序稳定返回命中结果。
 
-use crate::i18n::Locale;
+use unbound_app::i18n::Locale;
 
 use super::module::{SettingsItemMeta, SettingsModuleId, SettingsRegistry};
 

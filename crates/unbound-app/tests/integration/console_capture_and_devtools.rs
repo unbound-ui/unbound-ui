@@ -21,8 +21,8 @@ use unbound_app::console_capture::{
 use unbound_app::control_plane::{DevToolsNavigateRequest, DevToolsPanelTarget};
 #[cfg(feature = "control-plane")]
 use unbound_app::ctl::{ConsoleCtlArgs, parse_console_args, parse_devtools_navigate_args};
+use unbound_devtools::{ConsoleLevel, ConsoleSource};
 use unbound_platform::StdioStream;
-use unbound_widgets::{ConsoleLevel, ConsoleSource};
 
 // ============================================================================
 // 一、`ConsoleLogStore` 双上限淘汰与 UTF-8 安全截断

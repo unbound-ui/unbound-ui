@@ -1,4 +1,4 @@
-//! 模块化 Win11 设置系统演示页（基于 `unbound_app::settings_system`）。
+//! 模块化 Win11 设置系统演示页（基于 `unbound_settings`）。
 //! lang-allow: bilingual settings module metadata; Chinese is the zh-CN half
 //!
 //! 展示下游桌面应用如何零样板接入框架级模块化设置系统：
@@ -9,15 +9,15 @@
 
 use unbound_abi::{Align, Dim, Edges, Position, RawNodeDesc};
 use unbound_anim::MotionPolicy;
-use unbound_app::settings_system::{
-    BackdropPreferenceKind, BuiltinSettingsModule, SettingsActionDecoder, SettingsEvent,
-    SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
-    SettingsRenderHooks, SettingsViewConfig, apply_event,
-};
 use unbound_app::{AppContext, Locale, ViewBuilder, mix_key};
 use unbound_backdrop::MaterialKind;
 use unbound_icons::FluentIcon;
 use unbound_math::{Color, Rect};
+use unbound_settings::{
+    BackdropPreferenceKind, BuiltinSettingsModule, SettingsActionDecoder, SettingsEvent,
+    SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
+    SettingsRenderHooks, SettingsViewConfig, apply_event,
+};
 use unbound_theme::{ReducedMotionMode, ThemeKind, ThemePreference, Token, typography};
 use unbound_widgets::SwitchDesc;
 

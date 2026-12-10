@@ -16,16 +16,13 @@ use unbound_app::{
     AppContext, AppEvent, AppKey, Application, DirtyFlags, EventOutcome, ExternalTextureDesc,
     ExternalTextureHandle, Modifiers, ViewBuilder,
 };
+use unbound_devtools::{DevToolsAction, DevToolsPanel};
+use unbound_devtools::{VramChannelFilter, VramExportFormat, VramExportState, VramPreviewBinding};
 use unbound_gpu::Renderer;
 use unbound_gpu::vram_inventory::{SwapchainVramMeta, VramResourceKind};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::{ThemeKind, Token};
-use unbound_widgets::devtools::{
-    VramChannelFilter, VramExportFormat, VramExportState, VramPreviewBinding,
-};
-use unbound_widgets::{
-    ButtonDesc, ButtonVariant, DevToolsAction, DevToolsPanel, ExternalTextureFilter, ObjectFit,
-};
+use unbound_widgets::{ButtonDesc, ButtonVariant, ExternalTextureFilter, ObjectFit};
 
 const ROOT_KEY: u64 = 9100;
 const LABEL_BTN_KEY: u64 = 9101;
@@ -469,6 +466,7 @@ mod control_plane_vram_tests {
         AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome,
         ExternalTextureDesc, ExternalTextureHandle, ViewBuilder,
     };
+    use unbound_devtools::DevToolsPanel;
     use unbound_gpu::vram_inventory::SwapchainVramMeta;
     use unbound_gpu::{
         CustomViewportPass, GpuVramInventorySnapshot, Renderer, ViewportId, ViewportPassContext,
@@ -477,7 +475,7 @@ mod control_plane_vram_tests {
     use unbound_math::Vec2;
     use unbound_theme::{ThemeKind, Token};
     use unbound_widgets::{
-        ButtonDesc, ButtonVariant, DevToolsPanel, MetricAvailability, ObjectFit, Viewport3DDesc,
+        ButtonDesc, ButtonVariant, MetricAvailability, ObjectFit, Viewport3DDesc,
     };
 
     #[derive(Default)]

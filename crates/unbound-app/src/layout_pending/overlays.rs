@@ -119,7 +119,7 @@ impl<A: Application> AppRuntime<A> {
         let mut inspect_item_index = desc.items.iter().position(|item| {
             item.id
                 .as_ref()
-                .is_some_and(|id| id.as_str() == unbound_widgets::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
+                .is_some_and(|id| id.as_str() == unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
         });
         if inspect_item_index.is_none() && self.devtools_policy.injects_context_menu_item() {
             if !desc.items.is_empty() {
@@ -128,7 +128,7 @@ impl<A: Application> AppRuntime<A> {
             inspect_item_index = Some(desc.items.len());
             desc.items.push(
                 unbound_widgets::MenuItem::action("Inspect Element")
-                    .with_id(unbound_widgets::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
+                    .with_id(unbound_devtools::DEVTOOLS_INSPECT_CONTEXT_MENU_ID)
                     .with_shortcut("Ctrl+Shift+C"),
             );
             let new_h = desc.content_height();

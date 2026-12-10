@@ -31,11 +31,12 @@ use unbound_widgets::{
     WidgetOutput,
 };
 
-use crate::i18n::Locale;
-use crate::settings::{
+use unbound_app::i18n::Locale;
+use unbound_app::settings::{
     SettingsIconSlot, SettingsListItemCard, SettingsUpdateHero, select_option_key,
 };
-use crate::{AppContext, NodeId, ViewBuilder, mix_key};
+use unbound_app::{AppContext, ViewBuilder, mix_key};
+use unbound_world::NodeId;
 
 use super::event::{SettingsEvent, SettingsViewState};
 use super::i18n::SettingsStrings;
@@ -2494,7 +2495,7 @@ fn render_background_module(
 
 /// 渲染背景图片适应模式设置行（Win11 下拉菜单）。
 fn render_fit_row(
-    card: &mut crate::SettingsCard<'_, '_>,
+    card: &mut unbound_app::SettingsCard<'_, '_>,
     row_key: u64,
     state: &SettingsState,
     strings: &SettingsStrings,
@@ -2545,7 +2546,7 @@ fn render_fit_row(
 
 /// 渲染背景不透明度预设调节行（Win11 下拉菜单）。
 fn render_opacity_row(
-    card: &mut crate::SettingsCard<'_, '_>,
+    card: &mut unbound_app::SettingsCard<'_, '_>,
     row_key: u64,
     state: &SettingsState,
     strings: &SettingsStrings,
@@ -2582,7 +2583,7 @@ fn render_opacity_row(
 
 /// 渲染前景可读性薄纱强度预设调节行（Win11 下拉菜单）。
 fn render_scrim_row(
-    card: &mut crate::SettingsCard<'_, '_>,
+    card: &mut unbound_app::SettingsCard<'_, '_>,
     row_key: u64,
     state: &SettingsState,
     strings: &SettingsStrings,
@@ -4003,10 +4004,10 @@ mod tests {
         SETTINGS_ACCENT_COLOR_PICKER_KEY, SettingsActionDecoder, decode_action_key,
         encode_action_key, format_hex_rgb, parse_hex_rgb,
     };
-    use crate::i18n::Locale;
+    use unbound_app::i18n::Locale;
     use unbound_theme::SurfaceStyle;
 
-    use crate::settings_system::{
+    use crate::{
         AccentMode, AppearanceStylePreset, BackdropPreferenceKind, BuiltinSettingsModule,
         SettingsEvent, SettingsModuleId, SettingsRegistry, SettingsState, SettingsStrings,
         SettingsViewState, apply_event,
@@ -4261,9 +4262,11 @@ mod tests {
 
     #[test]
     fn builtin_settings_modules_use_semantic_containers_and_update_hero_template() {
-        use crate::settings_system::{NoopSettingsHooks, SettingsViewConfig, UpdatePhaseState};
-        use crate::{AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome};
+        use crate::{NoopSettingsHooks, SettingsViewConfig, UpdatePhaseState};
         use unbound_abi::Dim;
+        use unbound_app::{
+            AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome,
+        };
         use unbound_math::Vec2;
 
         const ROOT_KEY: u64 = 0x9200_0001;
@@ -4291,7 +4294,7 @@ mod tests {
             ) -> EventOutcome {
                 EventOutcome::new(DirtyFlags::NONE)
             }
-            fn view(&mut self, state: &Self::State, ui: &mut crate::ViewBuilder<'_>) {
+            fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
                 let cfg = SettingsViewConfig::new(Locale::EnUs);
                 let mut vs = state.1.clone();
                 let mut hooks = NoopSettingsHooks;
@@ -4310,17 +4313,24 @@ mod tests {
             Vec2::new(1280.0, 900.0),
         );
         let _ = rt.frame(0.0);
-        let mod_key = crate::mix_key(ROOT_KEY, 0xa99e_a200);
+        let mod_key = unbound_app::mix_key(ROOT_KEY, 0xa99e_a200);
         let group_node = rt
             .world
-            .get(rt.world.find_key(crate::mix_key(mod_key, 0x10)).unwrap())
+            .get(
+                rt.world
+                    .find_key(unbound_app::mix_key(mod_key, 0x10))
+                    .unwrap(),
+            )
             .unwrap();
         assert_eq!(group_node.desc.gap_row, 3.0);
         let surface_row = rt
             .world
             .get(
                 rt.world
-                    .find_key(crate::mix_key(crate::mix_key(mod_key, 0x102), 0xca2d_0001))
+                    .find_key(unbound_app::mix_key(
+                        unbound_app::mix_key(mod_key, 0x102),
+                        0xca2d_0001,
+                    ))
                     .unwrap(),
             )
             .unwrap();
@@ -4335,8 +4345,8 @@ mod tests {
             Vec2::new(1280.0, 900.0),
         );
         let _ = rt_upd.frame(0.0);
-        let upd_mod = crate::mix_key(ROOT_KEY, 0x09da_7e00);
-        let hero_key = crate::mix_key(upd_mod, 0x10);
+        let upd_mod = unbound_app::mix_key(ROOT_KEY, 0x09da_7e00);
+        let hero_key = unbound_app::mix_key(upd_mod, 0x10);
         let idle_hero_rect = rt_upd.widget_rect(hero_key).unwrap();
         let idle_btn_rect = rt_upd
             .widget_rect(encode_action_key(super::KIND_UPDATE_CHECK, 0))
@@ -4358,7 +4368,10 @@ mod tests {
             .get(
                 rt_upd
                     .world
-                    .find_key(crate::mix_key(crate::mix_key(upd_mod, 0x42), 0xca2d_0001))
+                    .find_key(unbound_app::mix_key(
+                        unbound_app::mix_key(upd_mod, 0x42),
+                        0xca2d_0001,
+                    ))
                     .unwrap(),
             )
             .unwrap();

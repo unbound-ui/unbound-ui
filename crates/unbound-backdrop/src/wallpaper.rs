@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
-use image::{DynamicImage, ImageBuffer, Rgba};
+use crate::rgba_image::{RgbaImage, decode_image};
 
 /// 显式指定自绘云母壁纸路径的环境变量名（Linux 三级回退的第一级）。
 pub const WALLPAPER_ENV_VAR: &str = "UNBOUND_WALLPAPER_PATH";
@@ -66,11 +66,11 @@ fn injected_primary_screen_metrics() -> Option<PrimaryScreenMetrics> {
 struct CachedWallpaper {
     modified: SystemTime,
     len: u64,
-    image: Arc<DynamicImage>,
+    image: Arc<RgbaImage>,
 }
 
 static CACHE: OnceLock<Mutex<Option<CachedWallpaper>>> = OnceLock::new();
-static PROCEDURAL_FALLBACK: OnceLock<Arc<DynamicImage>> = OnceLock::new();
+static PROCEDURAL_FALLBACK: OnceLock<Arc<RgbaImage>> = OnceLock::new();
 
 /// Linux 壁纸三级回退的解析来源。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,11 +182,11 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 /// 采用多瓣柔和色彩渐变（冷蓝、青蓝与暖紫光晕），在经过 `sigma = 16.0` 的云母磨砂
 /// 与主题明度压缩后，仍保留清晰的明暗层次与色相过渡，确保 WSLg 无壁纸环境开箱可用。
 #[must_use]
-pub fn procedural_fallback_wallpaper() -> Arc<DynamicImage> {
+pub fn procedural_fallback_wallpaper() -> Arc<RgbaImage> {
     Arc::clone(PROCEDURAL_FALLBACK.get_or_init(|| {
         const W: u32 = 1280;
         const H: u32 = 720;
-        let mut buf = ImageBuffer::<Rgba<u8>, Vec<u8>>::new(W, H);
+        let mut buf = RgbaImage::new(W, H);
         let inv_w = 1.0 / f32::from(W as u16 - 1);
         let inv_h = 1.0 / f32::from(H as u16 - 1);
         for y in 0..H {
@@ -223,16 +223,16 @@ pub fn procedural_fallback_wallpaper() -> Arc<DynamicImage> {
                 buf.put_pixel(
                     x,
                     y,
-                    Rgba([
+                    [
                         r.clamp(0.0, 255.0).round() as u8,
                         g.clamp(0.0, 255.0).round() as u8,
                         b.clamp(0.0, 255.0).round() as u8,
                         255,
-                    ]),
+                    ],
                 );
             }
         }
-        Arc::new(DynamicImage::ImageRgba8(buf))
+        Arc::new(buf)
     }))
 }
 
@@ -352,7 +352,7 @@ pub fn wallpaper_stamp() -> Option<WallpaperStamp> {
 ///
 /// # Errors
 /// Windows 下路径不可用、读盘失败或图像解码失败时返回可读的错误文本。
-pub fn load_wallpaper() -> Result<(Arc<DynamicImage>, SystemTime, u64), String> {
+pub fn load_wallpaper() -> Result<(Arc<RgbaImage>, SystemTime, u64), String> {
     let Some(path) = wallpaper_path() else {
         #[cfg(not(target_os = "windows"))]
         {
@@ -381,7 +381,7 @@ pub fn load_wallpaper() -> Result<(Arc<DynamicImage>, SystemTime, u64), String> 
     }
 }
 
-fn load_wallpaper_from_path(path: &Path) -> Result<(Arc<DynamicImage>, SystemTime, u64), String> {
+fn load_wallpaper_from_path(path: &Path) -> Result<(Arc<RgbaImage>, SystemTime, u64), String> {
     let metadata =
         std::fs::metadata(path).map_err(|error| format!("wallpaper metadata failed: {error}"))?;
     let modified = metadata
@@ -404,7 +404,7 @@ fn load_wallpaper_from_path(path: &Path) -> Result<(Arc<DynamicImage>, SystemTim
     let bytes = std::fs::read(path)
         .map_err(|error| format!("reading wallpaper [{}] failed: {error}", path.display()))?;
     // `TranscodedWallpaper` 等文件没有扩展名，按内容嗅探格式。
-    let decoded = image::load_from_memory(&bytes)
+    let decoded = decode_image(&bytes)
         .map_err(|error| format!("decoding wallpaper [{}] failed: {error}", path.display()))?;
 
     let mut guard = cache

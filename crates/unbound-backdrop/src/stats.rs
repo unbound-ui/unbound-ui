@@ -8,7 +8,7 @@
 //! 相同的配方（cover 裁剪 → 降采样 → 屏幕锚定磨砂 → 主题色调），因此可以在
 //! 无头环境里直接调用。
 
-use image::{DynamicImage, ImageBuffer, Rgba};
+use crate::rgba_image::RgbaImage;
 
 use crate::mica::{TextureGeometry, ToneRecipe, render_texture, tint};
 use crate::selection::MaterialKind;
@@ -17,7 +17,7 @@ use crate::selection::MaterialKind;
 #[derive(Clone, Copy, Debug)]
 pub struct StatisticsRequest<'a> {
     /// 壁纸像素（已在内存中）；统计接缝从不读盘。
-    pub wallpaper: &'a DynamicImage,
+    pub wallpaper: &'a RgbaImage,
     /// 目标屏幕的物理像素尺寸。
     pub screen: (u32, u32),
     /// 纹理最大宽度（0 视为默认值）。
@@ -76,10 +76,7 @@ pub fn texture_statistics(request: &StatisticsRequest<'_>) -> Option<TextureStat
 /// 期望区间：纯色壁纸为 0；一般壁纸在 1e2..1e5 量级。磨砂越强、壁纸越柔和
 /// 数值越小。它与壁纸分辨率无关，却对磨砂强度敏感，因此最适合守住「强度锚定
 /// 屏幕物理像素」这条不变量。
-fn spatial_gradient_energy(
-    image: &ImageBuffer<Rgba<u8>, Vec<u8>>,
-    geometry: &TextureGeometry,
-) -> f64 {
+fn spatial_gradient_energy(image: &RgbaImage, geometry: &TextureGeometry) -> f64 {
     let (width, height) = image.dimensions();
     if width < 2 || height < 2 {
         return 0.0;
@@ -93,10 +90,10 @@ fn spatial_gradient_energy(
     let mut count = 0.0;
     for y in 0..height {
         for x in 0..width {
-            let left = luminance(image.get_pixel(x.saturating_sub(1), y));
-            let right = luminance(image.get_pixel((x + 1).min(width - 1), y));
-            let top = luminance(image.get_pixel(x, y.saturating_sub(1)));
-            let bottom = luminance(image.get_pixel(x, (y + 1).min(height - 1)));
+            let left = luminance(&image.get_pixel(x.saturating_sub(1), y));
+            let right = luminance(&image.get_pixel((x + 1).min(width - 1), y));
+            let top = luminance(&image.get_pixel(x, y.saturating_sub(1)));
+            let bottom = luminance(&image.get_pixel(x, (y + 1).min(height - 1)));
             let gradient_x = (right - left) / 2.0 / per_x;
             let gradient_y = (bottom - top) / 2.0 / per_y;
             sum += gradient_x * gradient_x + gradient_y * gradient_y;
@@ -114,7 +111,7 @@ fn spatial_gradient_energy(
 ///
 /// 期望区间：0..255；深色主题下明度被压缩到基准色的 18%，实际值只有个位数
 /// 到十几。它与空间尺度无关，只看取值分布，因此在分辨率组合下最稳定。
-fn luminance_bandwidth(image: &ImageBuffer<Rgba<u8>, Vec<u8>>) -> f64 {
+fn luminance_bandwidth(image: &RgbaImage) -> f64 {
     let mut sum = 0.0;
     let mut count = 0.0;
     for pixel in image.pixels() {
@@ -141,10 +138,7 @@ fn luminance_bandwidth(image: &ImageBuffer<Rgba<u8>, Vec<u8>>) -> f64 {
 ///
 /// 期望区间：0..1 的高值区（典型 0.9 以上）。灰度壁纸没有色偏可丢，约定为
 /// 1，保证结果始终有限。
-fn hue_fidelity(
-    finished: &ImageBuffer<Rgba<u8>, Vec<u8>>,
-    reference: &ImageBuffer<Rgba<u8>, Vec<u8>>,
-) -> f64 {
+fn hue_fidelity(finished: &RgbaImage, reference: &RgbaImage) -> f64 {
     let mut dot = 0.0;
     let mut norm_finished = 0.0;
     let mut norm_reference = 0.0;
@@ -174,7 +168,7 @@ fn hue_fidelity(
 }
 
 /// Rec.709 明度。
-fn luminance(pixel: &Rgba<u8>) -> f64 {
+fn luminance(pixel: &[u8]) -> f64 {
     0.2126 * f64::from(pixel[0]) + 0.7152 * f64::from(pixel[1]) + 0.0722 * f64::from(pixel[2])
 }
 
@@ -183,7 +177,6 @@ mod tests {
     use super::*;
     use crate::mica::{DEFAULT_MAX_WIDTH, DEFAULT_SIGMA};
     use crate::test_support::{hard_edge_wallpaper, portrait_wallpaper, wallpaper_at};
-    use image::GenericImageView;
 
     /// 壁纸分辨率变化时统计量允许的相对差。
     ///
@@ -198,13 +191,13 @@ mod tests {
     const SCREEN_TOLERANCE: f64 = 0.06;
 
     /// 统计一块壁纸在给定屏幕上的标准云母纹理指标。
-    fn statistics(wallpaper: &DynamicImage, screen: (u32, u32)) -> TextureStatistics {
+    fn statistics(wallpaper: &RgbaImage, screen: (u32, u32)) -> TextureStatistics {
         statistics_for(wallpaper, screen, MaterialKind::Mica)
     }
 
     /// 统计一块壁纸在给定屏幕、给定材质下的纹理指标。
     fn statistics_for(
-        wallpaper: &DynamicImage,
+        wallpaper: &RgbaImage,
         screen: (u32, u32),
         material: MaterialKind,
     ) -> TextureStatistics {
@@ -258,8 +251,7 @@ mod tests {
 
     #[test]
     fn a_flat_wallpaper_has_no_gradient_energy_and_no_luminance_bandwidth() {
-        let wallpaper =
-            DynamicImage::ImageRgba8(ImageBuffer::from_pixel(64, 64, Rgba([120, 120, 120, 255])));
+        let wallpaper = RgbaImage::from_pixel(64, 64, [120, 120, 120, 255]);
         let stats = statistics(&wallpaper, (1920, 1080));
         assert_eq!(stats.spatial_gradient_energy, 0.0);
         assert_eq!(stats.luminance_bandwidth, 0.0);
@@ -267,8 +259,7 @@ mod tests {
 
     #[test]
     fn a_greyscale_wallpaper_reports_a_finite_hue_fidelity() {
-        let wallpaper =
-            DynamicImage::ImageRgba8(ImageBuffer::from_pixel(64, 64, Rgba([120, 120, 120, 255])));
+        let wallpaper = RgbaImage::from_pixel(64, 64, [120, 120, 120, 255]);
         let stats = statistics(&wallpaper, (1920, 1080));
         assert!(
             (0.0..=1.0).contains(&stats.hue_fidelity),

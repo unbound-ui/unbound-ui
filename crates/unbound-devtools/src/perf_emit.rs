@@ -11,13 +11,13 @@ use unbound_input::{ClipRect, CursorKind, DEBUG_LAYER, HitRegion};
 use unbound_math::Rect;
 use unbound_theme::Token;
 
-use crate::WidgetOutput;
-use crate::ergonomics::{AlignX, AlignY};
-use crate::performance_monitor::{
+use unbound_widgets::WidgetOutput;
+use unbound_widgets::ergonomics::{AlignX, AlignY};
+use unbound_widgets::performance_monitor::{
     DEFAULT_PERF_BUDGET_MS, FrameCaptureSnapshot, MetricAvailability, RamLedger, TelemetryMode,
     VramLedgerSnapshot,
 };
-use crate::primitive::{outlined, surface};
+use unbound_widgets::primitive::{outlined, surface};
 
 use super::emit::{
     SpanTextEmitter, emit_kv_row, push_fluent_icon, push_rgba_rect, rect_intersects_y,

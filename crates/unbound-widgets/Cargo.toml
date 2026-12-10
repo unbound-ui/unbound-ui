@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["parity-fixtures"]
+parity-fixtures = []
+
 [dependencies]
 unbound-math.workspace = true
 unbound-abi.workspace = true

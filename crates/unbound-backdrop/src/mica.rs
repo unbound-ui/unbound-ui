@@ -1,9 +1,6 @@
 //! Mica 纹理生成：壁纸 cover 取样 → 降采样 → 磨砂 → 主题色调。
 
-use std::io::Cursor;
-
-use image::imageops::FilterType;
-use image::{DynamicImage, GenericImageView, ImageBuffer, Rgba};
+use crate::rgba_image::RgbaImage;
 
 use crate::selection::MaterialKind;
 use crate::wallpaper::load_wallpaper;
@@ -143,12 +140,11 @@ pub fn generate_from_rgba8(
     wallpaper_rgba: Vec<u8>,
     request: &MicaRequest,
 ) -> Option<Vec<u8>> {
-    let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(
+    let wallpaper = RgbaImage::from_raw(
         wallpaper_width.max(1),
         wallpaper_height.max(1),
         wallpaper_rgba,
     )?;
-    let wallpaper = DynamicImage::ImageRgba8(buffer);
     let screen = (request.screen_width.max(1), request.screen_height.max(1));
     let rendered = render_texture(
         &wallpaper,
@@ -182,25 +178,18 @@ pub fn generate(request: &MicaRequest) -> Option<MicaImage> {
 }
 
 /// 把像素图编码为 PNG。
-fn encode(image: ImageBuffer<Rgba<u8>, Vec<u8>>) -> Option<MicaImage> {
+fn encode(image: RgbaImage) -> Option<MicaImage> {
     let (width, height) = image.dimensions();
-    let mut buffer = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(image)
-        .write_to(&mut buffer, image::ImageFormat::Png)
-        .ok()?;
-    Some(MicaImage {
-        width,
-        height,
-        png: buffer.into_inner(),
-    })
+    let png = image.encode_png()?;
+    Some(MicaImage { width, height, png })
 }
 
 /// 渲染结果：磨砂后的纹理、降采样参考纹理与纹理几何。
 pub(crate) struct RenderedTexture {
     /// 磨砂后的纹理像素（未叠加主题色调）。
-    pub blurred: ImageBuffer<Rgba<u8>, Vec<u8>>,
+    pub blurred: RgbaImage,
     /// 降采样后未磨砂的纹理像素，用作色偏参考。
-    pub reference: ImageBuffer<Rgba<u8>, Vec<u8>>,
+    pub reference: RgbaImage,
     /// 纹理几何。
     pub geometry: TextureGeometry,
 }
@@ -260,7 +249,7 @@ impl TextureGeometry {
 /// 降采样先于模糊：Triangle 低通 + 小图模糊与原分辨率模糊视觉一致，成本低
 /// 一个量级；模糊半径按屏幕锚定换算，缩小不会削弱磨砂。
 pub(crate) fn render_texture(
-    wallpaper: &DynamicImage,
+    wallpaper: &RgbaImage,
     screen: (u32, u32),
     viewport: (i32, i32, u32, u32),
     max_width: u32,
@@ -282,12 +271,7 @@ pub(crate) fn render_texture(
     let ratio = (f64::from(max_width) / f64::from(crop_width)).min(1.0);
     let target_width = ((f64::from(crop_width) * ratio).round() as u32).max(1);
     let target_height = ((f64::from(crop_height) * ratio).round() as u32).max(1);
-    let small = image::imageops::resize(
-        &crop_image,
-        target_width,
-        target_height,
-        FilterType::Triangle,
-    );
+    let small = crop_image.resize_triangle(target_width, target_height);
 
     let geometry = TextureGeometry {
         scale: crop.scale,
@@ -447,11 +431,8 @@ impl ToneRecipe {
 /// - 明度以基准色为轴压缩，保留系数由配方给出，保证任何壁纸上的文字对比度；
 /// - 色偏按配方比例稀释并限幅，保留壁纸的低频色调，但不铺开彩雾；
 /// - 配方需要更深层次时再向第二层基准压缩一次。
-pub(crate) fn tint(
-    image: &ImageBuffer<Rgba<u8>, Vec<u8>>,
-    recipe: &ToneRecipe,
-) -> ImageBuffer<Rgba<u8>, Vec<u8>> {
-    ImageBuffer::from_fn(image.width(), image.height(), |x, y| {
+pub(crate) fn tint(image: &RgbaImage, recipe: &ToneRecipe) -> RgbaImage {
+    RgbaImage::from_fn(image.width(), image.height(), |x, y| {
         let pixel = image.get_pixel(x, y);
         let (r, g, b) = (
             f32::from(pixel[0]),
@@ -468,7 +449,7 @@ pub(crate) fn tint(
                 .clamp(-recipe.chroma_limit, recipe.chroma_limit);
             (depth + bias).clamp(0.0, 255.0).round() as u8
         };
-        Rgba([mix(r), mix(g), mix(b), 255])
+        [mix(r), mix(g), mix(b), 255]
     })
 }
 
@@ -476,7 +457,7 @@ pub(crate) fn tint(
 ///
 /// `imageops::blur` 对每个像素重新求邻域和（O(n×半径)），sigma=20 时 debug
 /// 构建约 1.27s；前缀和实现每像素 O(1)，同样参数约 30ms，视觉一致。
-fn blur(image: &ImageBuffer<Rgba<u8>, Vec<u8>>, sigma: f32) -> ImageBuffer<Rgba<u8>, Vec<u8>> {
+fn blur(image: &RgbaImage, sigma: f32) -> RgbaImage {
     // 三次 box blur 的等效方差 ≈ r(r+1)，反解 r ≈ sigma·√(3/4)+0.5。
     let radius = ((sigma * 0.866) as usize + 1).max(1);
     let mut result = image.clone();
@@ -487,10 +468,7 @@ fn blur(image: &ImageBuffer<Rgba<u8>, Vec<u8>>, sigma: f32) -> ImageBuffer<Rgba<
 }
 
 /// 单次 box blur（水平 + 垂直各一遍），边界 clamp 复制，前缀和实现 O(1) 窗口均值。
-fn box_blur_pass(
-    image: &ImageBuffer<Rgba<u8>, Vec<u8>>,
-    radius: usize,
-) -> ImageBuffer<Rgba<u8>, Vec<u8>> {
+fn box_blur_pass(image: &RgbaImage, radius: usize) -> RgbaImage {
     let (width, height) = image.dimensions();
     let (width, height) = (width as usize, height as usize);
     let radius = radius.max(1);
@@ -511,11 +489,12 @@ fn box_blur_pass(
                 let left = x.saturating_sub(radius);
                 let right = (x + radius).min(width - 1);
                 let count = (right - left + 1) as i64;
-                let pixel = result.get_pixel_mut(x as u32, y as u32);
+                let mut out = [0u8; 4];
                 for channel in 0..4 {
-                    pixel[channel] =
+                    out[channel] =
                         ((prefix[right + 1][channel] - prefix[left][channel]) / count) as u8;
                 }
+                result.put_pixel(x as u32, y as u32, out);
             }
         }
     }
@@ -534,11 +513,12 @@ fn box_blur_pass(
                 let top = y.saturating_sub(radius);
                 let bottom = (y + radius).min(height - 1);
                 let count = (bottom - top + 1) as i64;
-                let pixel = result.get_pixel_mut(x as u32, y as u32);
+                let mut out = [0u8; 4];
                 for channel in 0..4 {
-                    pixel[channel] =
+                    out[channel] =
                         ((prefix[bottom + 1][channel] - prefix[top][channel]) / count) as u8;
                 }
+                result.put_pixel(x as u32, y as u32, out);
             }
         }
     }
@@ -578,16 +558,12 @@ mod tests {
     }
 
     /// 按材质与主题给一张图上色。
-    fn tint_with(
-        image: &ImageBuffer<Rgba<u8>, Vec<u8>>,
-        material: MaterialKind,
-        dark: bool,
-    ) -> ImageBuffer<Rgba<u8>, Vec<u8>> {
+    fn tint_with(image: &RgbaImage, material: MaterialKind, dark: bool) -> RgbaImage {
         tint(image, &ToneRecipe::for_material(material, dark))
     }
 
     /// 一张纹理的平均明度。
-    fn mean_luminance(image: &ImageBuffer<Rgba<u8>, Vec<u8>>) -> f64 {
+    fn mean_luminance(image: &RgbaImage) -> f64 {
         let sum: f64 = image
             .pixels()
             .map(|pixel| {
@@ -601,32 +577,30 @@ mod tests {
 
     #[test]
     fn dark_mica_compresses_luminance_into_the_win11_band() {
-        let image = ImageBuffer::from_pixel(2, 2, Rgba([0, 0, 0, 255]));
+        let image = RgbaImage::from_pixel(2, 2, [0, 0, 0, 255]);
         let tinted = tint_with(&image, MaterialKind::Mica, true);
         assert_eq!(tinted.get_pixel(0, 0)[0], 28);
 
-        let image = ImageBuffer::from_pixel(2, 2, Rgba([255, 255, 255, 255]));
+        let image = RgbaImage::from_pixel(2, 2, [255, 255, 255, 255]);
         let tinted = tint_with(&image, MaterialKind::Mica, true);
         assert_eq!(tinted.get_pixel(0, 0)[0], 48);
     }
 
     #[test]
     fn light_mica_compresses_luminance_into_the_win11_band() {
-        let image = ImageBuffer::from_pixel(2, 2, Rgba([0, 0, 0, 255]));
+        let image = RgbaImage::from_pixel(2, 2, [0, 0, 0, 255]);
         let tinted = tint_with(&image, MaterialKind::Mica, false);
         assert_eq!(tinted.get_pixel(0, 0)[0], 228);
 
-        let image = ImageBuffer::from_pixel(2, 2, Rgba([255, 255, 255, 255]));
+        let image = RgbaImage::from_pixel(2, 2, [255, 255, 255, 255]);
         let tinted = tint_with(&image, MaterialKind::Mica, false);
         assert_eq!(tinted.get_pixel(0, 0)[0], 245);
     }
 
     #[test]
     fn tinting_keeps_a_trace_of_the_wallpaper_hue() {
-        let image = ImageBuffer::from_pixel(2, 2, Rgba([255, 0, 0, 255]));
-        let pixel = tint_with(&image, MaterialKind::Mica, true)
-            .get_pixel(0, 0)
-            .0;
+        let image = RgbaImage::from_pixel(2, 2, [255, 0, 0, 255]);
+        let pixel = tint_with(&image, MaterialKind::Mica, true).get_pixel(0, 0);
         assert!(pixel[0] > pixel[1], "red bias must survive tinting");
         assert!(pixel[0] - pixel[1] <= 10, "bias must stay subtle");
     }
@@ -634,7 +608,7 @@ mod tests {
     #[test]
     fn the_mica_variant_lays_a_deeper_tone_over_standard_mica() {
         // 同一张中灰壁纸：变体必须比标准云母更暗，且明度区间更窄。
-        let image = ImageBuffer::from_pixel(2, 2, Rgba([128, 128, 128, 255]));
+        let image = RgbaImage::from_pixel(2, 2, [128, 128, 128, 255]);
         let standard = tint_with(&image, MaterialKind::Mica, true);
         let variant = tint_with(&image, MaterialKind::MicaAlt, true);
         let standard_mean = mean_luminance(&standard);
@@ -651,7 +625,7 @@ mod tests {
 
     #[test]
     fn the_mica_variant_stays_darker_than_standard_mica_in_light_theme() {
-        let image = ImageBuffer::from_pixel(2, 2, Rgba([128, 128, 128, 255]));
+        let image = RgbaImage::from_pixel(2, 2, [128, 128, 128, 255]);
         let standard = tint_with(&image, MaterialKind::Mica, false);
         let variant = tint_with(&image, MaterialKind::MicaAlt, false);
         assert!(
@@ -721,10 +695,10 @@ mod tests {
 
     #[test]
     fn a_uniform_image_stays_uniform_after_blurring() {
-        let image = ImageBuffer::from_pixel(8, 8, Rgba([12, 34, 56, 255]));
+        let image = RgbaImage::from_pixel(8, 8, [12, 34, 56, 255]);
         let blurred = blur(&image, 4.0);
         for pixel in blurred.pixels() {
-            assert_eq!(pixel.0, [12, 34, 56, 255]);
+            assert_eq!(pixel, &[12, 34, 56, 255]);
         }
     }
 
@@ -763,10 +737,7 @@ mod tests {
     }
 
     /// 两张纹理的平均绝对差（0..255）。
-    fn mean_absolute_difference(
-        left: &ImageBuffer<Rgba<u8>, Vec<u8>>,
-        right: &ImageBuffer<Rgba<u8>, Vec<u8>>,
-    ) -> f64 {
+    fn mean_absolute_difference(left: &RgbaImage, right: &RgbaImage) -> f64 {
         let mut sum = 0.0;
         let mut count = 0.0;
         for (left_pixel, right_pixel) in left.pixels().zip(right.pixels()) {
@@ -836,14 +807,14 @@ mod tests {
     #[test]
     fn dark_mica_alt_keeps_low_saturation_neutral_gray_over_vivid_wallpaper() {
         for vivid in [
-            Rgba([255, 0, 0, 255]),
-            Rgba([0, 255, 0, 255]),
-            Rgba([0, 102, 255, 255]),
-            Rgba([255, 0, 255, 255]),
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 102, 255, 255],
+            [255, 0, 255, 255],
         ] {
-            let image = ImageBuffer::from_pixel(4, 4, vivid);
+            let image = RgbaImage::from_pixel(4, 4, vivid);
             let tinted = tint_with(&image, MaterialKind::MicaAlt, true);
-            let px = tinted.get_pixel(0, 0).0;
+            let px = tinted.get_pixel(0, 0);
             let max_c = px[0].max(px[1]).max(px[2]);
             let min_c = px[0].min(px[1]).min(px[2]);
             assert!(

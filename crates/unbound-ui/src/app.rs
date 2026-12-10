@@ -39,6 +39,10 @@ use unbound_app::{
 pub use unbound_app::{
     CommandRisk, ControlCommandSpec, ControlPlanePolicy, ControlPlaneTransport, CustomControlInfo,
 };
+use unbound_devtools::{
+    DevToolsAction, DevToolsDockSide, DevToolsHitTarget, DevToolsPanel, DevToolsPolicy,
+    DevToolsSnapshot, DevToolsState, decode_devtools_key, emit_console_panel_standalone,
+};
 use unbound_gpu::atlas::{AtlasKind, AtlasSet, AtlasUpload};
 use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransform};
 use unbound_gpu::frame::ManagedExternalTextureDesc;
@@ -63,11 +67,7 @@ use unbound_widgets::title_bar::{
     TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID, TitleBarBackdropMode,
     TitleBarChrome, TitleBarHeight, WindowCaptionButton, WindowCaptionKind,
 };
-use unbound_widgets::{
-    AlignX, AlignY, ControlState, DevToolsAction, DevToolsDockSide, DevToolsHitTarget,
-    DevToolsPanel, DevToolsPolicy, DevToolsSnapshot, DevToolsState, PointerPhase, UiWidget,
-    decode_devtools_key, emit_console_panel_standalone, emit_scale_osd,
-};
+use unbound_widgets::{AlignX, AlignY, ControlState, PointerPhase, UiWidget, emit_scale_osd};
 
 use crate::canvas::UiCanvas;
 use crate::text::TextSystem;

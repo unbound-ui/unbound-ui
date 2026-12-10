@@ -19,11 +19,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
-use unbound_platform::stdio_capture::{StdioCaptureConfig, StdioPipeRedirector, StdioStream};
-use unbound_text::ansi::{AnsiSpan, parse_ansi_single_line, strip_ansi};
-pub use unbound_widgets::devtools::{
+pub use unbound_devtools::{
     ConsoleLevel, ConsoleSource, ConsoleSourceFilter, DevToolsConsoleEntry, DevToolsConsoleStats,
 };
+use unbound_platform::stdio_capture::{StdioCaptureConfig, StdioPipeRedirector, StdioStream};
+use unbound_text::ansi::{AnsiSpan, parse_ansi_single_line, strip_ansi};
 
 /// 环形缓冲默认最大条目数。
 pub const DEFAULT_CONSOLE_MAX_ENTRIES: usize = 10_000;
@@ -32,7 +32,7 @@ pub const DEFAULT_CONSOLE_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// 订阅者存在时的最小唤醒合并间隔（毫秒，约 60 Hz 上限）。
 pub const DEFAULT_WAKE_COALESCE_MS: u64 = 16;
 
-/// 控制台日志条目类型别名（与 `unbound_widgets::devtools::DevToolsConsoleEntry` 共享纯数据结构）。
+/// 控制台日志条目类型别名（与 `unbound_devtools::DevToolsConsoleEntry` 共享纯数据结构）。
 pub type ConsoleEntry = DevToolsConsoleEntry;
 
 /// 进程级控制台捕获安装配置（严格按需启用，遵守 ADR-0068）。

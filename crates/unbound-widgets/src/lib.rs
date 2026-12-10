@@ -20,7 +20,6 @@ pub mod avoidance;
 pub mod canonical;
 pub mod catalog;
 pub mod column_header_bar;
-pub mod devtools;
 pub mod diff;
 pub mod docking_overlay;
 pub mod drag_hud;
@@ -35,6 +34,7 @@ pub mod primitive;
 pub mod procedural_grid;
 pub mod search_box;
 pub mod shell;
+#[cfg(feature = "parity-fixtures")]
 pub mod slot_fixture;
 pub mod surface_chrome;
 pub mod surface_fill;
@@ -46,6 +46,7 @@ pub mod vertical_tab_strip;
 pub mod workspace_chrome;
 pub mod workspace_spaces_flyout;
 
+#[cfg(feature = "parity-fixtures")]
 pub use slot_fixture::{
     AnnotatedScrollBarFixtureOutput, AppBarButtonFixtureOutput, AppBarToggleButtonFixtureOutput,
     CANONICAL_APP_BAR_BUTTON_GLYPH, CANONICAL_APP_BAR_BUTTON_HEIGHT,
@@ -118,53 +119,6 @@ pub use column_header_bar::{
     ColumnHeaderCellLayout, ColumnHeaderEvent, ColumnHeaderHitKind, ColumnHeaderSpec,
     ColumnResizeDrag, column_header_sub_node, compute_column_header_layout, emit_column_header_bar,
     emit_column_header_bar_chrome, emit_column_header_bar_text_layer,
-};
-pub use devtools::{
-    A11yNodeInfo, BoxModelMetrics, CONSOLE_ROW_HEIGHT, CONSOLE_SUB_TOOLBAR_HEIGHT, ConsoleLevel,
-    ConsoleSource, ConsoleSourceFilter, DEVTOOLS_DEFAULT_BOTTOM_HEIGHT,
-    DEVTOOLS_DEFAULT_LEFT_WIDTH, DEVTOOLS_DEFAULT_RIGHT_WIDTH, DEVTOOLS_DEFAULT_SPLIT_RATIO,
-    DEVTOOLS_HIGHLIGHT_Z_BASE, DEVTOOLS_HIGHLIGHT_Z_MAX, DEVTOOLS_INSPECT_CONTEXT_MENU_ID,
-    DEVTOOLS_KEY_BASE, DEVTOOLS_KEY_KIND_MASK, DEVTOOLS_KEY_MASK, DEVTOOLS_KEY_PAYLOAD_MASK,
-    DEVTOOLS_MAX_SPLIT_RATIO, DEVTOOLS_MAX_VIEWPORT_RATIO, DEVTOOLS_MIN_BOTTOM_HEIGHT,
-    DEVTOOLS_MIN_HOST_HEIGHT, DEVTOOLS_MIN_HOST_WIDTH, DEVTOOLS_MIN_LEFT_WIDTH,
-    DEVTOOLS_MIN_RIGHT_WIDTH, DEVTOOLS_MIN_SPLIT_RATIO, DEVTOOLS_PANEL_Z_BASE,
-    DEVTOOLS_PANEL_Z_MAX, DEVTOOLS_PERF_HISTORY_CAPACITY, DevToolsAction, DevToolsConsoleEntry,
-    DevToolsConsoleStats, DevToolsContextAction, DevToolsContextMenuItem, DevToolsContextMenuState,
-    DevToolsContextTarget, DevToolsDockSide, DevToolsEventFilter, DevToolsHitTarget,
-    DevToolsLayoutSnapshot, DevToolsLocale, DevToolsNodeItem, DevToolsPanel, DevToolsPanelLayout,
-    DevToolsPanelOutput, DevToolsPerfStats, DevToolsPolicy, DevToolsSelectableSpan,
-    DevToolsSelectedDetail, DevToolsSnapshot, DevToolsSpanClickRecord, DevToolsSpanSection,
-    DevToolsState, DevToolsStrings, DevToolsTab, DevToolsTargetWindow, DevToolsTextSelection,
-    EventTraceEntry, ForcedPseudoStates, PerfSummary, PerformanceSubView, PseudoStateKind,
-    StyleProperty, StylePropertyGroup, ViolationEntry, ancestor_chain_indices,
-    compute_char_x_offsets, compute_console_content_height, compute_detail_content_height,
-    compute_panel_layout, compute_tree_content_height, decode_devtools_key,
-    devtools_breadcrumb_node_key, devtools_capture_pass_row_key,
-    devtools_capture_primitive_jump_key, devtools_capture_primitive_row_key,
-    devtools_clear_overrides_key, devtools_close_button_key, devtools_console_clear_key,
-    devtools_console_copy_all_key, devtools_console_follow_tail_key,
-    devtools_console_level_chip_key, devtools_console_row_key, devtools_console_scroll_key,
-    devtools_console_search_box_key, devtools_console_search_clear_key,
-    devtools_console_source_chip_key, devtools_console_timestamps_key, devtools_console_wrap_key,
-    devtools_context_menu_item_key, devtools_context_menu_key, devtools_copy_source_key,
-    devtools_copy_summary_key, devtools_detail_scroll_key, devtools_dock_menu_key,
-    devtools_dock_option_key, devtools_dock_toggle_key, devtools_event_filter_key,
-    devtools_event_jump_key, devtools_event_row_key, devtools_events_clear_key,
-    devtools_events_pause_key, devtools_force_state_toggle_key, devtools_forced_pseudo_state_key,
-    devtools_panel_key, devtools_panel_tab_key, devtools_perf_capture_frame_key,
-    devtools_perf_record_key, devtools_perf_refresh_tlsf_key, devtools_perf_scroll_key,
-    devtools_perf_subview_key, devtools_pick_button_key, devtools_resize_handle_key,
-    devtools_search_box_key, devtools_search_clear_key, devtools_search_next_key,
-    devtools_search_prev_key, devtools_selectable_span_key, devtools_splitter_handle_key,
-    devtools_style_filter_box_key, devtools_tab_key, devtools_target_window_button_key,
-    devtools_target_window_item_key, devtools_target_window_menu_key,
-    devtools_toggle_box_model_key, devtools_toggle_hit_regions_key,
-    devtools_toggle_layout_bounds_key, devtools_toggle_violations_key, devtools_tree_row_key,
-    devtools_tree_scroll_key, devtools_tree_toggle_key, devtools_violation_row_key,
-    emit_console_panel_standalone, emit_devtools_highlight_overlay,
-    emit_devtools_highlight_overlay_with_shaper, emit_devtools_panel,
-    emit_devtools_panel_with_shaper, emit_devtools_panel_with_shaper_and_char_measurer,
-    encode_devtools_key, format_diagnostic_summary, is_devtools_key,
 };
 pub use drag_hud::{
     DRAG_HUD_BORDER_WIDTH, DRAG_HUD_CORNER_RADIUS, DRAG_HUD_CURSOR_OFFSET, DRAG_HUD_MAX_WIDTH,
