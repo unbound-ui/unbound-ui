@@ -161,7 +161,7 @@ float resolve_texel_uv(
     return clamp((float(texel_idx) + 0.5) * inv_dim, clamp_lo, clamp_hi);
 }
 
-// 按 7 档滤波模式与 UV 寻址模式采样 `u_atlas_rgba[layer]`；支持整图与图集子区的重复/镜像连续滤波与半纹素防渗色钳制。
+// 按 7 档滤波模式与 UV 寻址模式采样 `u_atlas_rgba[layer]`；支持整图与图集子区的重复/镜像连续滤波、隐式 Mip LOD 估算与半纹素防渗色钳制。
 vec4 sample_image_filtered(
     uint layer,
     vec2 uv,
@@ -171,23 +171,37 @@ vec4 sample_image_filtered(
     bool halo_uv,
     uint address_mode,
     bool subrect_tile,
+    vec2 tile_grid_dx,
+    vec2 tile_grid_dy,
     bool explicit_mip,
     float mip_level,
     bool linear_input
 ) {
     float lod = max(mip_level, 0.0);
-    bool is_subrect_clamped = !halo_uv
-        && address_mode == IMAGE_ADDRESS_CLAMP_TO_EDGE
-        && (uv_lo.x > 0.0 || uv_lo.y > 0.0 || uv_hi.x < 1.0 || uv_hi.y < 1.0);
+    bool is_edge_clamped = !halo_uv && address_mode == IMAGE_ADDRESS_CLAMP_TO_EDGE;
     if ((filter_mode == IMAGE_FILTER_BILINEAR || filter_mode == IMAGE_FILTER_TRILINEAR)
         && !subrect_tile
-        && !is_subrect_clamped) {
+        && !is_edge_clamped) {
         if (explicit_mip) {
             return textureLod(u_atlas_rgba[nonuniformEXT(layer)], uv, lod);
         }
         return texture(u_atlas_rgba[nonuniformEXT(layer)], uv);
     }
     int mip_i = explicit_mip ? int(floor(lod + 0.5)) : 0;
+    float sample_lod = explicit_mip ? lod : 0.0;
+    if (!explicit_mip && subrect_tile && address_mode != IMAGE_ADDRESS_CLAMP_TO_EDGE) {
+        int levels = textureQueryLevels(u_atlas_rgba[nonuniformEXT(layer)]);
+        if (levels > 1) {
+            vec2 base_size = vec2(max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], 0), ivec2(1)));
+            vec2 uv_span = (uv_hi - uv_lo) * base_size;
+            vec2 dx = tile_grid_dx * uv_span;
+            vec2 dy = tile_grid_dy * uv_span;
+            float rho_sq = max(dot(dx, dx), dot(dy, dy));
+            float implicit_lod = clamp(0.5 * log2(max(rho_sq, 1e-12)), 0.0, float(levels - 1));
+            mip_i = int(floor(implicit_lod + 0.5));
+            sample_lod = float(mip_i);
+        }
+    }
     ivec2 tex_dim = max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], mip_i), ivec2(1));
     vec2 tex_size = vec2(tex_dim);
     vec2 inv_tex = 1.0 / tex_size;
@@ -205,8 +219,6 @@ vec4 sample_image_filtered(
         ivec2 sub_max = clamp(ivec2(floor(uv_hi * tex_size + 0.5)), sub_min + ivec2(1), tex_dim);
         sub_dim = max(sub_max - sub_min, ivec2(1));
     }
-
-    float sample_lod = explicit_mip ? lod : 0.0;
     if (filter_mode == IMAGE_FILTER_BILINEAR || filter_mode == IMAGE_FILTER_TRILINEAR) {
         if (subrect_tile && address_mode != IMAGE_ADDRESS_CLAMP_TO_EDGE) {
             vec2 pos = uv * tex_size - 0.5;
@@ -405,10 +417,15 @@ void main() {
         bool subrect_tile = is_bitmap_image && !inspector_params && (pl.flags & IMAGE_FLAG_SUBRECT_TILE) != 0u;
         uint address_mode = (pl.flags >> IMAGE_ADDRESS_MODE_SHIFT) & IMAGE_ADDRESS_MODE_MASK;
         vec2 resolved_tile = tile;
+        vec2 tile_grid_dx = vec2(0.0);
+        vec2 tile_grid_dy = vec2(0.0);
         if (subrect_tile) {
             vec2 tile_uv0 = pl.p2;
             vec2 tile_uv1 = vec2(pl.line_width, uintBitsToFloat(pl.extra));
             vec2 tile_grid = mix(tile_uv0, tile_uv1, tile);
+            // 在周期折叠前对连续平铺网格求屏幕空间导数，避免瓦片接缝处导数跳变。
+            tile_grid_dx = dFdx(tile_grid);
+            tile_grid_dy = dFdy(tile_grid);
             if (address_mode == IMAGE_ADDRESS_REPEAT) {
                 resolved_tile = fract(tile_grid);
             } else if (address_mode == IMAGE_ADDRESS_MIRRORED_REPEAT) {
@@ -418,9 +435,14 @@ void main() {
                 resolved_tile = clamp(tile_grid, vec2(0.0), vec2(1.0));
             }
         }
-        vec2 sample_tile = (is_bitmap_image && (pl.flags & IMAGE_FLAG_ROTATE_CCW90) != 0u)
+        bool rotate_ccw90 = is_bitmap_image && (pl.flags & IMAGE_FLAG_ROTATE_CCW90) != 0u;
+        vec2 sample_tile = rotate_ccw90
             ? vec2(1.0 - resolved_tile.y, resolved_tile.x)
             : resolved_tile;
+        if (subrect_tile && rotate_ccw90) {
+            tile_grid_dx = vec2(-tile_grid_dx.y, tile_grid_dx.x);
+            tile_grid_dy = vec2(-tile_grid_dy.y, tile_grid_dy.x);
+        }
         vec2 uv = mix(pl.p0, pl.p1, sample_tile);
         bool on_dark = glyph_on_dark_surface(fill.rgb, flags);
         if (prim_type == PRIM_GLYPH) {
@@ -445,6 +467,8 @@ void main() {
                     halo_uv,
                     address_mode,
                     subrect_tile,
+                    tile_grid_dx,
+                    tile_grid_dy,
                     inspector_params,
                     mip_level,
                     linear_input

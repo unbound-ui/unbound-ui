@@ -165,7 +165,7 @@ fn headless_runtime_emits_direct_rgba_gradient_checkerboard_tiled_image_and_poly
     let cb_payload = scene.payloads[cb_prim.extra_payload_idx as usize];
     assert_eq!(cb_payload.p1[0], 12.0);
 
-    // 4. 外部纹理 REPEAT 零缝隙旋转平铺（直角零圆角 + 超出 0..1 的 UV 跨度）。
+    // 4. 外部纹理 REPEAT 零缝隙旋转平铺（直角零圆角 + 着色器子区连续平铺网格跨度）。
     let img_prim = scene
         .primitives
         .iter()
@@ -173,8 +173,14 @@ fn headless_runtime_emits_direct_rgba_gradient_checkerboard_tiled_image_and_poly
         .expect("tiled external texture primitive must be emitted");
     assert_eq!(img_prim.radii(), [0.0; 4]);
     let img_payload = scene.payloads[img_prim.extra_payload_idx as usize];
-    assert!(img_payload.p1[0] - img_payload.p0[0] > 1.0);
-    assert!(img_payload.p1[1] - img_payload.p0[1] > 1.0);
+    assert_eq!(img_payload.p0, [0.0, 0.0]);
+    assert_eq!(img_payload.p1, [1.0, 1.0]);
+    assert_eq!(img_payload.image_address_mode(), TextureAddressMode::Repeat);
+    let (tile_uv0, tile_uv1) = img_payload
+        .image_subrect_tiling()
+        .expect("tiled external texture must encode shader subrect tiling span");
+    assert!(tile_uv1[0] - tile_uv0[0] > 1.0);
+    assert!(tile_uv1[1] - tile_uv0[1] > 1.0);
 
     // 5. 半透明凹 L 形多边形（剖分为 4 个直接 RGBA8 三角形图元）。
     let tri_prims: Vec<&GpuPrimitiveInstance> = scene
@@ -251,7 +257,7 @@ impl Application for MirroredAndAtlasTilingApp {
 fn headless_runtime_emits_mirrored_repeat_and_atlas_image_tiling() {
     let mut rt = AppRuntime::new(MirroredAndAtlasTilingApp, Vec2::new(640.0, 480.0));
 
-    // 先以 ClampToEdge 上传外部纹理，验证渲染期间自动同步为 MirroredRepeat 采样器。
+    // 先以 ClampToEdge 上传外部纹理，验证渲染平铺期间不会隐式改写共享外部纹理硬件采样器。
     let ext = rt.asset_hub_mut().upload_external_rgba8_with_sampler(
         8,
         8,
@@ -264,21 +270,24 @@ fn headless_runtime_emits_mirrored_repeat_and_atlas_image_tiling() {
     rt.state_mut().ext_handle = Some(ext);
     let report = rt.frame(1.0 / 60.0);
     assert!(
-        report.external_texture_ops.iter().any(|op| matches!(
-            op,
-            ExternalTextureOp::SetSampler {
-                handle,
-                filter: ExternalTextureFilter::Bicubic,
-                address_mode: TextureAddressMode::MirroredRepeat,
-            } if *handle == ext
-        )),
-        "expected SetSampler with MirroredRepeat, got: {:?}",
+        !report
+            .external_texture_ops
+            .iter()
+            .any(|op| matches!(op, ExternalTextureOp::SetSampler { .. })),
+        "tiled external image must not emit SetSampler, got: {:?}",
         report.external_texture_ops
+    );
+    assert_eq!(
+        rt.asset_hub().external_texture_sampler(ext),
+        Some((
+            ExternalTextureFilter::Bilinear,
+            TextureAddressMode::ClampToEdge,
+        ))
     );
 
     let scene = rt.scene();
 
-    // 1. 外部纹理 MirroredRepeat 硬件单 Quad 镜像平铺。
+    // 1. 外部纹理 MirroredRepeat 单 Quad 着色器镜像平铺（保持硬件采样器为 ClampToEdge）。
     let ext_prims: Vec<&GpuPrimitiveInstance> = scene
         .primitives
         .iter()
@@ -291,7 +300,15 @@ fn headless_runtime_emits_mirrored_repeat_and_atlas_image_tiling() {
         ext_pl.image_address_mode(),
         TextureAddressMode::MirroredRepeat
     );
-    assert!(ext_pl.p0[0] > ext_pl.p1[0], "flip_x should invert U span");
+    assert_eq!(ext_pl.p0, [0.0, 0.0]);
+    assert_eq!(ext_pl.p1, [1.0, 1.0]);
+    let (ext_t0, ext_t1) = ext_pl
+        .image_subrect_tiling()
+        .expect("external mirrored tiling must encode shader subrect tiling span");
+    assert!(
+        ext_t0[0] > ext_t1[0],
+        "flip_x should invert logical tile U span"
+    );
 
     // 2. 图集图像镜像平铺：与外部纹理统一走单 Quad 子区平铺路径，保留滤镜、寻址模式与逆时针 90° 旋正标志。
     let atlas_tiles: Vec<&GpuPrimitiveInstance> = scene

@@ -171,13 +171,6 @@ impl<A: Application> AppRuntime<A> {
             ))
         });
         if ext.tiling_mode != unbound_widgets::TilingMode::None {
-            if ext.address_mode != unbound_gpu::TextureAddressMode::ClampToEdge {
-                self.asset_hub.ensure_external_texture_sampler(
-                    ext.handle,
-                    ext.filter,
-                    ext.address_mode,
-                );
-            }
             if let Some((slot, _, _)) = display_slot {
                 let viewport = resolve_tiling_viewport(
                     &self.world,
