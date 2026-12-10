@@ -21,7 +21,7 @@ use crate::ergonomics::{AlignX, AlignY, TextCtx};
 use crate::icon_renderer::IconDrawCommand;
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::overlay::OverlayEntry;
-use crate::primitive::{glyphs, instance, surface};
+use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::scroll::{
     ScrollBarDesc, ScrollPointerEvent, ScrollState, ScrollViewDesc, emit_scrollbar,
 };
@@ -85,6 +85,18 @@ pub const MENU_QUICK_ACTION_ICON_SIZE: f32 = 16.0;
 pub const MENU_QUICK_ACTION_LABEL_SIZE: f32 = 11.0;
 /// 顶部快捷操作按钮最小逻辑宽度（逻辑像素）。
 pub const MENU_QUICK_ACTION_MIN_WIDTH: f32 = 44.0;
+/// 菜单嵌入式滑块行默认高度（`52px`：上半行 24px 标签与尾标 + 下半行 28px 轨道与拇指）。
+pub const MENU_SLIDER_ITEM_HEIGHT: f32 = 52.0;
+/// 菜单嵌入式滑块上半行标签区高度（`24px`）。
+pub const MENU_SLIDER_HEADER_HEIGHT: f32 = 24.0;
+/// 菜单嵌入式滑块轨道高度（对齐 `SliderDesc` 的 `4px`）。
+pub const MENU_SLIDER_TRACK_HEIGHT: f32 = crate::slider::SLIDER_TRACK;
+/// 菜单嵌入式滑块拇指外盘直径（`16px`）。
+pub const MENU_SLIDER_THUMB_SIZE: f32 = 16.0;
+/// 菜单嵌入式滑块拇指内圆点直径（`8px`）。
+pub const MENU_SLIDER_THUMB_DOT: f32 = 8.0;
+/// 菜单嵌入式滑块最小推荐宽度（逻辑像素）。
+pub const MENU_SLIDER_MIN_WIDTH: f32 = 220.0;
 
 /// 窄空间行布局仲裁结果（左侧主文案可用宽度 + 右侧 `ShortcutHint` 描述符）。
 #[derive(Clone, Debug, PartialEq)]
@@ -259,7 +271,14 @@ pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) ->
             .chars()
             .map(|ch| if ch.is_ascii() { 7.6 } else { 14.0 })
             .sum();
-        let trailing_w = if item.has_submenu() {
+        let trailing_w = if let Some(spec) = item.slider.as_ref() {
+            let text = spec.display_trailing_text(item.disabled);
+            let tw: f32 = text
+                .chars()
+                .map(|ch| if ch.is_ascii() { 6.8 } else { 12.0 })
+                .sum();
+            24.0 + tw
+        } else if item.has_submenu() {
             28.0
         } else if let Some(spec) = item.effective_shortcut_spec() {
             let layout = ShortcutHintDesc::from_spec(Rect::ZERO, spec)
@@ -276,7 +295,10 @@ pub fn measure_menu_width(items: &[MenuItem], min_width: f32, max_width: f32) ->
         } else {
             8.0
         };
-        let row_w = base_horizontal + label_w + trailing_w;
+        let mut row_w = base_horizontal + label_w + trailing_w;
+        if item.slider.is_some() {
+            row_w = row_w.max(MENU_SLIDER_MIN_WIDTH);
+        }
         if row_w > width {
             width = row_w;
         }
@@ -413,6 +435,100 @@ impl SegmentOption {
     }
 }
 
+/// 菜单嵌入式保活滑块条目规格（`MenuItem::slider`）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuSliderSpec {
+    /// 最小值。
+    pub min: f32,
+    /// 最大值。
+    pub max: f32,
+    /// 步进值（`<= 0.0` 表示连续滑动；键盘步进回退为总跨度的 `1%`）。
+    pub step: f32,
+    /// 当前数值（已钳制在 `[min, max]`）。
+    pub value: f32,
+    /// 可选右对齐数值尾标文案（未设置时按 `step` 精度自动格式化 `value`）。
+    pub value_label: Option<String>,
+    /// 禁用态下右侧展示的提示文案（优先于 `value_label` 展示）。
+    pub disabled_hint: Option<String>,
+}
+
+impl MenuSliderSpec {
+    /// 返回规范化后的有序闭区间 `(lo, hi)`。
+    #[must_use]
+    pub fn normalized_bounds(&self) -> (f32, f32) {
+        (self.min.min(self.max), self.max.max(self.min))
+    }
+
+    /// 将原始数值按 `step`（相对于区间下界）步进量化并钳制在 `[min, max]` 内。
+    #[must_use]
+    pub fn quantize(&self, raw: f32) -> f32 {
+        let (lo, hi) = self.normalized_bounds();
+        let clamped = raw.clamp(lo, hi);
+        if self.step > 0.0 && self.step.is_finite() {
+            let steps = ((clamped - lo) / self.step).round();
+            (lo + steps * self.step).clamp(lo, hi)
+        } else {
+            clamped
+        }
+    }
+
+    /// 返回当前数值在 `[min, max]` 中的归一化比例 `[0.0, 1.0]`。
+    #[must_use]
+    pub fn ratio(&self) -> f32 {
+        let (lo, hi) = self.normalized_bounds();
+        let span = hi - lo;
+        if span.abs() < f32::EPSILON {
+            0.0
+        } else {
+            ((self.value - lo) / span).clamp(0.0, 1.0)
+        }
+    }
+
+    /// 按键盘方向（`-1` 减小，`+1` 增大）步进并返回钳制后的目标数值。
+    #[must_use]
+    pub fn step_delta(&self, direction: i32) -> f32 {
+        let (lo, hi) = self.normalized_bounds();
+        let delta = if self.step > 0.0 && self.step.is_finite() {
+            self.step
+        } else {
+            (hi - lo) * 0.01
+        };
+        self.quantize(self.value + delta * direction as f32)
+    }
+
+    /// 将给定滑块轨道矩形与指针横坐标映射为步进量化后的数值（钳制在 `[min, max]`）。
+    #[must_use]
+    pub fn value_from_track_x(&self, track: Rect, pointer_x: f32) -> f32 {
+        let (lo, hi) = self.normalized_bounds();
+        let ratio = if track.size.x.abs() < f32::EPSILON {
+            0.0
+        } else {
+            ((pointer_x - track.origin.x) / track.size.x).clamp(0.0, 1.0)
+        };
+        self.quantize(lo + ratio * (hi - lo))
+    }
+
+    /// 计算滑块行右上角应显示的尾标文案（禁用态优先使用 `disabled_hint`）。
+    #[must_use]
+    pub fn display_trailing_text(&self, disabled: bool) -> String {
+        if disabled {
+            if let Some(hint) = self.disabled_hint.as_deref().filter(|s| !s.is_empty()) {
+                return hint.to_owned();
+            }
+        }
+        if let Some(label) = self.value_label.as_deref() {
+            return label.to_owned();
+        }
+        if self.step >= 1.0 && (self.step - self.step.round()).abs() < 1e-4 {
+            format!("{:.0}", self.value.round())
+        } else if self.step >= 0.1 && (self.step * 10.0 - (self.step * 10.0).round()).abs() < 1e-3 {
+            format!("{:.1}", self.value)
+        } else {
+            format!("{:.2}", self.value)
+        }
+    }
+}
+
 /// 菜单中的单行条目。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuItem {
@@ -451,6 +567,8 @@ pub struct MenuItem {
     pub segments: Option<Vec<SegmentOption>>,
     /// 分段切换行当前激活的语义值。
     pub active_segment: Option<String>,
+    /// 嵌入式保活滑块规格（`Some` 表示滑块行，默认 `keep_open = true`）。
+    pub slider: Option<MenuSliderSpec>,
     /// 可选悬停提示文本。
     pub tooltip: Option<String>,
     /// 按 `ArrowRight` 打开的嵌套子菜单（若有）。
@@ -482,6 +600,7 @@ impl MenuItem {
             keep_open: false,
             segments: None,
             active_segment: None,
+            slider: None,
             tooltip: None,
             submenu: None,
             loading: false,
@@ -515,6 +634,7 @@ impl MenuItem {
             keep_open: true,
             segments: None,
             active_segment: None,
+            slider: None,
             tooltip: None,
             submenu: None,
             loading: false,
@@ -547,6 +667,51 @@ impl MenuItem {
             keep_open: true,
             segments: Some(options),
             active_segment: Some(active_value.into()),
+            slider: None,
+            tooltip: None,
+            submenu: None,
+            loading: false,
+            lazy_submenu: false,
+        }
+    }
+
+    /// 创建零解散保活嵌入式滑块行（默认 `keep_open = true`）。
+    #[must_use]
+    pub fn slider(
+        id: impl Into<MenuItemId>,
+        label: impl Into<String>,
+        min: f32,
+        max: f32,
+        step: f32,
+        value: f32,
+    ) -> Self {
+        let mut spec = MenuSliderSpec {
+            min,
+            max,
+            step: step.max(0.0),
+            value,
+            value_label: None,
+            disabled_hint: None,
+        };
+        spec.value = spec.quantize(value);
+        Self {
+            id: Some(id.into()),
+            label: label.into(),
+            shortcut: String::new(),
+            shortcut_spec: None,
+            command_id: None,
+            disabled: false,
+            separator: false,
+            selected: false,
+            danger: false,
+            widget_icon: WidgetIcon::None,
+            checked: None,
+            radio: None,
+            is_switch: false,
+            keep_open: true,
+            segments: None,
+            active_segment: None,
+            slider: Some(spec),
             tooltip: None,
             submenu: None,
             loading: false,
@@ -574,6 +739,7 @@ impl MenuItem {
             keep_open: false,
             segments: None,
             active_segment: None,
+            slider: None,
             tooltip: None,
             submenu: None,
             loading: false,
@@ -604,6 +770,7 @@ impl MenuItem {
             keep_open: true,
             segments: None,
             active_segment: None,
+            slider: None,
             tooltip: None,
             submenu: None,
             loading: true,
@@ -715,6 +882,30 @@ impl MenuItem {
         self
     }
 
+    /// 附加统一前置图标（[`Self::with_widget_icon`] 的链式别名）。
+    #[must_use]
+    pub fn with_icon(self, icon: WidgetIcon) -> Self {
+        self.with_widget_icon(icon)
+    }
+
+    /// 为嵌入式滑块行设置右对齐数值尾标文案（如 `"75%"`、`"1.5x"`）。
+    #[must_use]
+    pub fn with_value_label(mut self, label: impl Into<String>) -> Self {
+        if let Some(spec) = self.slider.as_mut() {
+            spec.value_label = Some(label.into());
+        }
+        self
+    }
+
+    /// 为嵌入式滑块行设置禁用态右侧提示文案（禁用时优先于数值尾标显示）。
+    #[must_use]
+    pub fn with_disabled_hint(mut self, hint: impl Into<String>) -> Self {
+        if let Some(spec) = self.slider.as_mut() {
+            spec.disabled_hint = Some(hint.into());
+        }
+        self
+    }
+
     /// 设为可勾选行（已勾选或未勾选）。
     #[must_use]
     pub fn checked(mut self, checked: bool) -> Self {
@@ -750,6 +941,25 @@ impl MenuItem {
         self
     }
 
+    /// 按布尔值配置菜单项的禁用状态。
+    #[must_use]
+    pub const fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// 判断菜单项是否为嵌入式滑块行。
+    #[must_use]
+    pub const fn is_slider(&self) -> bool {
+        self.slider.is_some()
+    }
+
+    /// 只读访问嵌入式滑块规格（非滑块行返回 `None`）。
+    #[must_use]
+    pub const fn slider_spec(&self) -> Option<&MenuSliderSpec> {
+        self.slider.as_ref()
+    }
+
     /// 判断菜单项是否为非交互加载占位行。
     #[must_use]
     pub const fn is_loading(&self) -> bool {
@@ -783,7 +993,7 @@ impl MenuItem {
     /// 返回点击该行后是否应保持菜单不关闭。
     #[must_use]
     pub fn is_keep_open(&self) -> bool {
-        self.keep_open || self.is_switch || self.segments.is_some()
+        self.keep_open || self.is_switch || self.segments.is_some() || self.slider.is_some()
     }
 }
 
@@ -843,6 +1053,49 @@ pub fn find_menu_item_by_path<'a>(items: &'a [MenuItem], path: &[usize]) -> Opti
     } else {
         find_menu_item_by_path(item.submenu.as_deref()?, rest)
     }
+}
+
+/// 按多级索引路径在菜单项树中可变定位目标条目。
+#[must_use]
+pub fn find_menu_item_by_path_mut<'a>(
+    items: &'a mut [MenuItem],
+    path: &[usize],
+) -> Option<&'a mut MenuItem> {
+    let (&first, rest) = path.split_first()?;
+    let item = items.get_mut(first)?;
+    if rest.is_empty() {
+        Some(item)
+    } else {
+        find_menu_item_by_path_mut(item.submenu.as_deref_mut()?, rest)
+    }
+}
+
+/// 按语义标识递归更新嵌入式滑块行的当前数值（步进量化并钳制至 `[min, max]`）。
+pub fn set_menu_item_slider_value_by_id(
+    items: &mut [MenuItem],
+    id: &str,
+    value: f32,
+) -> Option<f32> {
+    for item in items {
+        if item
+            .id
+            .as_ref()
+            .is_some_and(|item_id| item_id.as_str() == id)
+        {
+            if let Some(spec) = item.slider.as_mut() {
+                let quantized = spec.quantize(value);
+                spec.value = quantized;
+                return Some(quantized);
+            }
+            return None;
+        }
+        if let Some(sub) = item.submenu.as_deref_mut() {
+            if let Some(quantized) = set_menu_item_slider_value_by_id(sub, id, value) {
+                return Some(quantized);
+            }
+        }
+    }
+    None
 }
 
 /// 按语义标识递归更新菜单项的勾选/开关状态，返回是否命中并更新。
@@ -1029,11 +1282,13 @@ impl MenuDesc {
             .map(|req| req.with_corner_radius(self.radius).with_z(self.z))
     }
 
-    /// 返回单行的实际高度（分隔线在上下文菜单模式下采用 `MENU_SEPARATOR_HEIGHT`）。
+    /// 返回单行的实际高度（分隔线采用 `MENU_SEPARATOR_HEIGHT`，滑块行采用 `MENU_SLIDER_ITEM_HEIGHT`）。
     #[must_use]
     fn row_height(&self, item: &MenuItem) -> f32 {
         if item.separator && self.compact_separators {
             MENU_SEPARATOR_HEIGHT
+        } else if item.slider.is_some() {
+            MENU_SLIDER_ITEM_HEIGHT.max(self.item_height)
         } else {
             self.item_height
         }
@@ -1301,6 +1556,51 @@ impl MenuDesc {
         None
     }
 
+    /// 在给定滑块行矩形 `row` 内计算滑块轨道矩形（供渲染发射器与指针命中共用同一几何真相源）。
+    #[must_use]
+    pub fn slider_track_rect_in_row(&self, row: Rect) -> Rect {
+        let pill_left = row.origin.x + MENU_PANEL_PADDING;
+        let pill_right = row.max().x - MENU_PANEL_PADDING;
+        let half_thumb = MENU_SLIDER_THUMB_SIZE * 0.5;
+        let track_left = pill_left + self.label_inset_x() + half_thumb;
+        let track_right = (pill_right - 10.0 - half_thumb).max(track_left);
+        let lower_band_h =
+            (row.size.y - MENU_SLIDER_HEADER_HEIGHT - 2.0).max(MENU_SLIDER_TRACK_HEIGHT);
+        let track_center_y = row.origin.y + MENU_SLIDER_HEADER_HEIGHT + lower_band_h * 0.5;
+        Rect::new(
+            track_left,
+            track_center_y - MENU_SLIDER_TRACK_HEIGHT * 0.5,
+            (track_right - track_left).max(0.0),
+            MENU_SLIDER_TRACK_HEIGHT,
+        )
+    }
+
+    /// 计算指定索引滑块行在视口坐标系中的轨道矩形（已计入垂直滚动偏移 `scroll_offset_y`）。
+    ///
+    /// 非滑块行或越界索引返回 `None`。
+    #[must_use]
+    pub fn slider_track_rect_at(&self, index: usize, scroll_offset_y: f32) -> Option<Rect> {
+        let item = self.items.get(index)?;
+        item.slider.as_ref()?;
+        let row = self
+            .item_rect(index)
+            .translate(unbound_math::Vec2::new(0.0, -scroll_offset_y));
+        Some(self.slider_track_rect_in_row(row))
+    }
+
+    /// 将指针横坐标 `pointer_x` 映射到指定滑块行的步进量化数值（钳制至 `[min, max]`）。
+    #[must_use]
+    pub fn slider_value_from_pointer_x(
+        &self,
+        index: usize,
+        scroll_offset_y: f32,
+        pointer_x: f32,
+    ) -> Option<f32> {
+        let spec = self.items.get(index)?.slider.as_ref()?;
+        let track = self.slider_track_rect_at(index, scroll_offset_y)?;
+        Some(spec.value_from_track_x(track, pointer_x))
+    }
+
     /// 为持有 `Semantics` 的调用方构造单行的无障碍节点。
     #[must_use]
     pub fn item_a11y(&self, index: usize) -> Option<A11yNode> {
@@ -1308,8 +1608,13 @@ impl MenuDesc {
         if item.separator {
             return Some(A11yNode::new(Role::Unknown, "", self.item_rect(index)));
         }
+        let role = if item.slider.is_some() {
+            Role::Slider
+        } else {
+            Role::MenuItem
+        };
         Some(
-            A11yNode::new(Role::MenuItem, item.label.clone(), self.item_rect(index))
+            A11yNode::new(role, item.label.clone(), self.item_rect(index))
                 .clickable()
                 .disabled(item.disabled),
         )
@@ -1936,9 +2241,14 @@ pub fn emit_menu_with_rows_and_quick_actions(
 
         // 统一前置图标列（16×16px）：存在领先指示列时紧接其后，否则保持 `pill.origin.x + 10.0` 零回归。
         if item.widget_icon != WidgetIcon::None {
+            let icon_y = if item.slider.is_some() {
+                row.origin.y + 4.0 + (20.0 - MENU_ICON_SIZE) * 0.5
+            } else {
+                row.origin.y + (row.size.y - MENU_ICON_SIZE) * 0.5
+            };
             let icon_rect = Rect::new(
                 pill.origin.x + 10.0 + indicator_advance,
-                row.origin.y + (row.size.y - MENU_ICON_SIZE) * 0.5,
+                icon_y,
                 MENU_ICON_SIZE,
                 MENU_ICON_SIZE,
             );
@@ -1989,6 +2299,74 @@ pub fn emit_menu_with_rows_and_quick_actions(
             );
         }
 
+        // 嵌入式滑块行下半区：按 Win11 Fluent 2 规范固定发射 4 个图元（底轨 + 激活填充 + 拇指外盘 + 拇指内点），
+        // 严格满足 24 态 `Stable Shape` 图元数恒定，禁用态仅切换主题令牌。
+        if let Some(spec) = item.slider.as_ref() {
+            let track = desc.slider_track_rect_in_row(row);
+            let track_radius = MENU_SLIDER_TRACK_HEIGHT * 0.5;
+            let ratio = spec.ratio();
+            let fill_rect = Rect::new(
+                track.origin.x,
+                track.origin.y,
+                track.size.x * ratio,
+                track.size.y,
+            );
+            let half_thumb = MENU_SLIDER_THUMB_SIZE * 0.5;
+            let thumb_rect = Rect::new(
+                track.origin.x + track.size.x * ratio - half_thumb,
+                track.origin.y + track.size.y * 0.5 - half_thumb,
+                MENU_SLIDER_THUMB_SIZE,
+                MENU_SLIDER_THUMB_SIZE,
+            );
+            let dot_rect = Rect::new(
+                thumb_rect.origin.x + (MENU_SLIDER_THUMB_SIZE - MENU_SLIDER_THUMB_DOT) * 0.5,
+                thumb_rect.origin.y + (MENU_SLIDER_THUMB_SIZE - MENU_SLIDER_THUMB_DOT) * 0.5,
+                MENU_SLIDER_THUMB_DOT,
+                MENU_SLIDER_THUMB_DOT,
+            );
+            let track_token = if item_disabled {
+                Token::SLIDER_TRACK_DISABLED
+            } else {
+                Token::CONTROL_TRACK
+            };
+            let fill_token = if item_disabled {
+                Token::SLIDER_FILL_DISABLED
+            } else if row_phase == PointerPhase::Pressed {
+                Token::PRIMARY_PRESSED
+            } else if row_phase == PointerPhase::Hovered || active_row {
+                Token::PRIMARY_HOVER
+            } else {
+                Token::PRIMARY
+            };
+            let thumb_fill = if item_disabled {
+                Token::SLIDER_THUMB_DISABLED
+            } else {
+                Token::PRIMARY
+            };
+            let thumb_border = if item_disabled {
+                Token::CONTROL_DISABLED_BORDER
+            } else {
+                Token::OUTLINE
+            };
+            primitives.push(surface(track, track_radius, track_token, row_z));
+            primitives.push(surface(fill_rect, track_radius, fill_token, row_z));
+            primitives.push(outlined(
+                thumb_rect,
+                half_thumb,
+                Token::SLIDER_THUMB_DISK,
+                thumb_border,
+                1.0,
+                0.0,
+                row_z,
+            ));
+            primitives.push(surface(
+                dot_rect,
+                MENU_SLIDER_THUMB_DOT * 0.5,
+                thumb_fill,
+                row_z,
+            ));
+        }
+
         // 「当前值」标记：与高亮分开，键盘移到别的行时仍指示已选中的项。
         if item.selected {
             let bar_height = (row.size.y * 0.52).clamp(10.0, 16.0);
@@ -2020,7 +2398,12 @@ pub fn emit_menu_with_rows_and_quick_actions(
                 pill,
             )
             .with_cursor(CursorKind::Pointer);
-            let item_a11y = A11yNode::new(Role::MenuItem, item.label.clone(), pill)
+            let item_role = if item.slider.is_some() {
+                Role::Slider
+            } else {
+                Role::MenuItem
+            };
+            let item_a11y = A11yNode::new(item_role, item.label.clone(), pill)
                 .clickable()
                 .disabled(false);
             out.with_sub_control(item_key, item_hit, item_a11y, true);
@@ -2106,11 +2489,13 @@ pub fn emit_menu_with_quick_actions_text_ctx(
     let dialect = KeyDisplayDialect::host_default();
 
     let mut shaped_labels: Vec<Vec<GlyphQuad>> = Vec::with_capacity(desc.items.len());
+    let mut shaped_trailing: Vec<Vec<GlyphQuad>> = Vec::with_capacity(desc.items.len());
     let mut row_hints: Vec<Option<ShortcutHintDesc>> = Vec::with_capacity(desc.items.len());
 
     for (idx, item) in desc.items.iter().enumerate() {
         if item.separator {
             shaped_labels.push(Vec::new());
+            shaped_trailing.push(Vec::new());
             row_hints.push(None);
             continue;
         }
@@ -2126,6 +2511,62 @@ pub fn emit_menu_with_quick_actions_text_ctx(
         } else {
             (pill_right - 10.0).max(label_left)
         };
+
+        if let Some(slider_spec) = item.slider.as_ref() {
+            let item_disabled = control.disabled || item.disabled;
+            let header_y = row_rect.origin.y + 4.0;
+            let header_h = 20.0;
+            let total_w = (content_right - label_left).max(0.0);
+            let trailing_text = slider_spec.display_trailing_text(item_disabled);
+            let trailing_font_size = (label_font_size - 2.0).max(11.0);
+            let (trailing_w, trailing_glyphs) = if !trailing_text.is_empty() && total_w > 0.0 {
+                let raw_w = text_ctx
+                    .measure_line(&trailing_text, trailing_font_size, 400)
+                    .x
+                    .min(total_w);
+                let fitted_trailing =
+                    text_ctx.ellipsize_line(&trailing_text, trailing_font_size, 400, total_w);
+                let glyphs_vec = if fitted_trailing.is_empty() {
+                    Vec::new()
+                } else {
+                    text_ctx.shape_line(
+                        &fitted_trailing,
+                        Rect::new(label_left, header_y, total_w, header_h),
+                        trailing_font_size,
+                        400,
+                        AlignX::Right,
+                        AlignY::Middle,
+                    )
+                };
+                (raw_w, glyphs_vec)
+            } else {
+                (0.0, Vec::new())
+            };
+            let gap = if trailing_w > 0.0 { 8.0 } else { 0.0 };
+            let label_max_w = (total_w - trailing_w - gap).max(0.0);
+            let label_glyphs = if label_max_w > 0.0 && !item.label.is_empty() {
+                let fitted =
+                    text_ctx.ellipsize_line(&item.label, label_font_size, 400, label_max_w);
+                if fitted.is_empty() {
+                    Vec::new()
+                } else {
+                    text_ctx.shape_line(
+                        &fitted,
+                        Rect::new(label_left, header_y, label_max_w, header_h),
+                        label_font_size,
+                        400,
+                        AlignX::Left,
+                        AlignY::Middle,
+                    )
+                }
+            } else {
+                Vec::new()
+            };
+            shaped_labels.push(label_glyphs);
+            shaped_trailing.push(trailing_glyphs);
+            row_hints.push(None);
+            continue;
+        }
 
         let spec = if item.has_submenu() {
             None
@@ -2173,6 +2614,7 @@ pub fn emit_menu_with_quick_actions_text_ctx(
         };
 
         shaped_labels.push(label_glyphs);
+        shaped_trailing.push(Vec::new());
         row_hints.push(arb.shortcut_hint);
     }
 
@@ -2181,13 +2623,12 @@ pub fn emit_menu_with_quick_actions_text_ctx(
         .enumerate()
         .map(|(idx, label)| MenuItemRenderRow {
             label_glyphs: label.as_slice(),
-            shortcut_glyphs: &[],
+            shortcut_glyphs: shaped_trailing[idx].as_slice(),
             phase: row_phases.get(idx).copied().unwrap_or(PointerPhase::Idle),
         })
         .collect();
 
-    let mut shaped_quick_labels: Vec<Vec<GlyphQuad>> =
-        Vec::with_capacity(desc.quick_actions.len());
+    let mut shaped_quick_labels: Vec<Vec<GlyphQuad>> = Vec::with_capacity(desc.quick_actions.len());
     for (qa_idx, action) in desc.quick_actions.iter().enumerate() {
         let Some(raw_cell) = desc.quick_action_rect(qa_idx) else {
             shaped_quick_labels.push(Vec::new());
@@ -3090,8 +3531,16 @@ mod tests {
         assert_eq!(state.move_highlight(&desc, true), Some(1));
 
         let out = emit_menu(500, 1, &desc, &state, ControlState::default()).0;
-        assert!(!out.sub_hits.iter().any(|h| h.node == menu_item_node(500, 0)));
-        assert!(out.sub_hits.iter().any(|h| h.node == menu_item_node(500, 1)));
+        assert!(
+            !out.sub_hits
+                .iter()
+                .any(|h| h.node == menu_item_node(500, 0))
+        );
+        assert!(
+            out.sub_hits
+                .iter()
+                .any(|h| h.node == menu_item_node(500, 1))
+        );
         assert!(out.icons.iter().any(|cmd| {
             matches!(
                 cmd.source,
@@ -3134,5 +3583,162 @@ mod tests {
                     )
             )
         }));
+    }
+
+    #[test]
+    fn menu_item_slider_builders_quantization_geometry_and_disabled_hint() {
+        let item = MenuItem::slider("opt.scale", "Scale", 0.0, 100.0, 5.0, 47.0)
+            .with_value_label("45%")
+            .with_disabled_hint("Locked")
+            .with_icon(WidgetIcon::fluent(FluentIcon::Settings));
+
+        assert!(item.is_slider());
+        assert!(item.is_keep_open());
+        assert!(item.selectable());
+        assert!(!item.has_submenu());
+        assert_eq!(item.id, Some(MenuItemId::new("opt.scale")));
+        let spec = item.slider_spec().expect("slider spec");
+        assert!((spec.value - 45.0).abs() < 1e-4);
+        assert_eq!(spec.display_trailing_text(false), "45%");
+        assert_eq!(spec.display_trailing_text(true), "Locked");
+        assert!((spec.step_delta(1) - 50.0).abs() < 1e-4);
+        assert!((spec.step_delta(-1) - 40.0).abs() < 1e-4);
+
+        let disabled_item = MenuItem::slider("opt.locked", "Locked", 0.0, 10.0, 1.0, 5.0)
+            .with_disabled(true)
+            .with_disabled_hint("Unavailable");
+        assert!(!disabled_item.selectable());
+        assert_eq!(
+            disabled_item
+                .slider_spec()
+                .expect("disabled slider spec")
+                .display_trailing_text(true),
+            "Unavailable"
+        );
+
+        let width = measure_menu_width(&[item.clone(), disabled_item.clone()], 180.0, 360.0);
+        assert!(width >= MENU_SLIDER_MIN_WIDTH);
+
+        let mut desc = MenuDesc::context_menu(
+            Rect::new(20.0, 40.0, width, 0.0),
+            vec![
+                item,
+                disabled_item,
+                MenuItem::action("Reset").with_id("opt.reset"),
+            ],
+        );
+        desc.rect = Rect::new(20.0, 40.0, width, desc.content_height());
+
+        assert!((desc.item_rect(0).height() - MENU_SLIDER_ITEM_HEIGHT).abs() < 1e-4);
+        assert!((desc.item_rect(1).height() - MENU_SLIDER_ITEM_HEIGHT).abs() < 1e-4);
+        assert!((desc.item_rect(2).height() - CONTEXT_MENU_ITEM_HEIGHT).abs() < 1e-4);
+        assert!(desc.slider_track_rect_at(2, 0.0).is_none());
+
+        let track = desc
+            .slider_track_rect_at(0, 0.0)
+            .expect("slider 0 track rect");
+        assert!(track.width() > 0.0);
+        assert!((track.height() - MENU_SLIDER_TRACK_HEIGHT).abs() < 1e-4);
+        assert!(
+            (desc
+                .slider_value_from_pointer_x(0, 0.0, track.origin.x - 50.0)
+                .unwrap()
+                - 0.0)
+                .abs()
+                < 1e-4
+        );
+        assert!(
+            (desc
+                .slider_value_from_pointer_x(0, 0.0, track.max().x + 50.0)
+                .unwrap()
+                - 100.0)
+                .abs()
+                < 1e-4
+        );
+        assert!(
+            (desc
+                .slider_value_from_pointer_x(0, 0.0, track.origin.x + track.width() * 0.52)
+                .unwrap()
+                - 50.0)
+                .abs()
+                < 1e-4
+        );
+    }
+
+    #[test]
+    fn menu_item_slider_preserves_24_state_stable_shape_and_disabled_tokens() {
+        let mut desc = MenuDesc::context_menu(
+            Rect::new(10.0, 10.0, 240.0, 0.0),
+            vec![
+                MenuItem::slider("opt.gain", "Gain", 0.0, 100.0, 10.0, 50.0),
+                MenuItem::slider("opt.muted", "Muted", 0.0, 100.0, 10.0, 30.0)
+                    .with_disabled(true)
+                    .with_disabled_hint("Muted"),
+            ],
+        );
+        desc.rect = Rect::new(10.0, 10.0, 240.0, desc.content_height());
+
+        let state = MenuState::new();
+        let baseline = emit_menu(700, 1, &desc, &state, ControlState::default())
+            .0
+            .primitives
+            .len();
+
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let ctrl = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        let count = emit_menu(700, 1, &desc, &state, ctrl).0.primitives.len();
+                        assert_eq!(
+                            count, baseline,
+                            "menu with slider must keep constant primitive count for {ctrl:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        let enabled_out = emit_menu(700, 1, &desc, &state, ControlState::default()).0;
+        assert!(
+            enabled_out
+                .sub_hits
+                .iter()
+                .any(|h| h.node == menu_item_node(700, 0))
+        );
+        assert!(
+            !enabled_out
+                .sub_hits
+                .iter()
+                .any(|h| h.node == menu_item_node(700, 1))
+        );
+        assert!(
+            enabled_out
+                .primitives
+                .iter()
+                .any(|p| { p.fill_token_or_uv == u32::from(Token::CONTROL_TRACK.raw()) })
+        );
+        assert!(
+            enabled_out
+                .primitives
+                .iter()
+                .any(|p| { p.fill_token_or_uv == u32::from(Token::SLIDER_TRACK_DISABLED.raw()) })
+        );
+        assert!(
+            enabled_out
+                .primitives
+                .iter()
+                .any(|p| { p.fill_token_or_uv == u32::from(Token::SLIDER_THUMB_DISK.raw()) })
+        );
+        assert_eq!(desc.item_a11y(0).expect("slider a11y").role, Role::Slider);
     }
 }

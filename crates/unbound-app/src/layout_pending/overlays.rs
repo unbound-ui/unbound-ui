@@ -4,6 +4,7 @@ use super::EmitCtx;
 use crate::ActiveContextMenu;
 use crate::ActiveContextMenuItemMeta;
 use crate::ActiveContextMenuLevel;
+use crate::ActiveContextMenuSliderMeta;
 use crate::AppRuntime;
 use crate::Application;
 use crate::PendingWidget;
@@ -232,15 +233,24 @@ impl<A: Application> AppRuntime<A> {
             panel_key: entry.key,
             path: Vec::new(),
             rect: desc.rect,
+            highlighted: root_state.highlighted,
             items: desc
                 .items
                 .iter()
-                .map(|item| ActiveContextMenuItemMeta {
+                .enumerate()
+                .map(|(idx, item)| ActiveContextMenuItemMeta {
                     selectable: !state.disabled && item.selectable(),
                     has_submenu: item.has_submenu(),
                     keep_open: item.is_keep_open(),
                     needs_lazy_load: item.needs_lazy_submenu_load(),
                     id: item.id.clone(),
+                    slider: item.slider.as_ref().and_then(|spec| {
+                        desc.slider_track_rect_at(idx, scroll_offset.y)
+                            .map(|track_rect| ActiveContextMenuSliderMeta {
+                                track_rect,
+                                spec: spec.clone(),
+                            })
+                    }),
                 })
                 .collect(),
         });
@@ -334,15 +344,25 @@ impl<A: Application> AppRuntime<A> {
                 panel_key,
                 path: path_prefix.clone(),
                 rect: sub_desc.rect,
+                highlighted: sub_state.highlighted,
                 items: sub_desc
                     .items
                     .iter()
-                    .map(|item| ActiveContextMenuItemMeta {
+                    .enumerate()
+                    .map(|(idx, item)| ActiveContextMenuItemMeta {
                         selectable: !state.disabled && item.selectable(),
                         has_submenu: item.has_submenu(),
                         keep_open: item.is_keep_open(),
                         needs_lazy_load: item.needs_lazy_submenu_load(),
                         id: item.id.clone(),
+                        slider: item.slider.as_ref().and_then(|spec| {
+                            sub_desc.slider_track_rect_at(idx, 0.0).map(|track_rect| {
+                                ActiveContextMenuSliderMeta {
+                                    track_rect,
+                                    spec: spec.clone(),
+                                }
+                            })
+                        }),
                     })
                     .collect(),
             });
