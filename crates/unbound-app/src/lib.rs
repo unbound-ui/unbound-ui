@@ -308,13 +308,18 @@ pub use unbound_input::CustomCursorId;
 pub use unbound_math::RectAnchor;
 pub use unbound_widgets::{
     CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, CheckerboardDesc,
-    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dColor,
-    Draw2dCommand, Draw2dListDesc, ExternalDropHint, GradientDirection, GradientSurfaceDesc,
-    TiledImageDesc, TilingBasis, TilingMode, TilingRange, build_drag_hud_layout,
-    emit_canvas_tile_layer_in_layer, emit_checkerboard, emit_drag_feedback_hud,
-    emit_drag_feedback_hud_with_text, emit_draw_list, emit_draw_list_in_layer,
-    emit_draw_list_in_layer_with_text, emit_draw_list_with_text, emit_gradient_surface,
-    emit_tiled_image, position_drag_hud_rect, triangulate_polygon,
+    DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_HUD_MAX_GAP_DP,
+    DRAG_COMPOSITE_HUD_MIN_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP, DRAG_COUNT_BADGE_GAP_DP,
+    DRAG_COUNT_BADGE_HEIGHT_DP, DRAG_COUNT_BADGE_MAX_DISPLAY, DRAG_COUNT_BADGE_MIN_WIDTH_DP,
+    DragCompositeLayout, DragCompositeLayoutConfig, DragCompositeQuadrant, DragCountBadgeLayout,
+    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudPlacement, DragHudTokens, DragHudTone,
+    DragPreviewSource, Draw2dColor, Draw2dCommand, Draw2dListDesc, ExternalDropHint,
+    GradientDirection, GradientSurfaceDesc, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+    build_drag_hud_layout, emit_canvas_tile_layer_in_layer, emit_checkerboard, emit_drag_composite,
+    emit_drag_feedback_hud, emit_drag_feedback_hud_with_text, emit_draw_list,
+    emit_draw_list_in_layer, emit_draw_list_in_layer_with_text, emit_draw_list_with_text,
+    emit_gradient_surface, emit_tiled_image, format_drag_count_badge, position_drag_hud_rect,
+    triangulate_polygon,
 };
 pub use unbound_widgets::{
     CpuStageTiming, CustomMetric, GpuStageTiming, PerfMetricSection, PerfSeverity,
