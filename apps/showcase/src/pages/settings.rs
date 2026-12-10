@@ -583,6 +583,7 @@ pub fn apply_settings_event_to_showcase(
         | SettingsEvent::NetworkImportProfileRequested
         | SettingsEvent::NetworkExportProfileRequested
         | SettingsEvent::NetworkImportRulesFromUrlRequested(_)
+        | SettingsEvent::BrowseVideoRequested
         | SettingsEvent::ModuleNavigated { .. } => {}
     }
     state.bump();
