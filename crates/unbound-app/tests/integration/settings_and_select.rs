@@ -482,8 +482,8 @@ fn test_settings_expander_collapse_expand_and_header_click_hit() {
         .widget_rect(4020)
         .expect("展开态下主体第 2 行必须渲染");
     assert!(
-        runtime.widget_rect(mix_key(4000, 0xe49a_d171)).is_some(),
-        "展开态下头部与主体之间必须插入 1px 分隔线"
+        runtime.widget_rect(mix_key(4000, 0xe49a_d171)).is_none(),
+        "展开态下头/体由 1px 独立间隙与各自 CARD_BORDER 形成暗缝，不再发射旧分隔线"
     );
     assert!(
         runtime.widget_rect(mix_key(4020, 0xd171de)).is_some(),

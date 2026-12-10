@@ -1317,7 +1317,25 @@ fn execute_bridge_command<'h, A: Application>(
             } else {
                 runtime.collect_ram_ledger()
             };
-            let vram = runtime.performance().latest_vram_ledger().clone();
+            let cached_vram = runtime.performance().latest_vram_ledger().clone();
+            let vram = if cached_vram.tracked_total_bytes() > 0 {
+                cached_vram
+            } else if let Some(snapshot) = hooks.and_then(|h| h.collect_vram_inventory(runtime)) {
+                let budget = snapshot.budget;
+                let telemetry = unbound_gpu::GpuVramTelemetry {
+                    device_local_total_bytes: budget.driver_budget_bytes.unwrap_or(0),
+                    budget_bytes: budget.driver_budget_bytes.unwrap_or(0),
+                    usage_bytes: budget.driver_usage_bytes.unwrap_or(budget.tracked_total_bytes),
+                    supports_memory_budget_ext: budget.availability
+                        == VramBudgetAvailability::Available,
+                    max_image_dimension_2d: 0,
+                    is_software_rasterizer: budget.is_software_rasterizer,
+                    availability: budget.availability,
+                };
+                unbound_widgets::VramLedgerSnapshot::from_gpu(snapshot.ledger, telemetry)
+            } else {
+                cached_vram
+            };
             let tlsf = runtime
                 .performance()
                 .latest_tlsf_topology()
