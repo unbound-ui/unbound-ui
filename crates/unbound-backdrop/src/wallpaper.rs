@@ -860,7 +860,7 @@ fn windows_resolve_wallpaper_in_sta(query: WallpaperQuery) -> Option<ResolvedWal
             let mut info = MONITORINFOEXW::default();
             info.monitorInfo.cbSize = core::mem::size_of::<MONITORINFOEXW>() as u32;
             // SAFETY: `cbSize` 已按 `MONITORINFOEXW` 正确初始化。
-            let ok = unsafe { GetMonitorInfoW(hmon, (&raw mut info.monitorInfo)) };
+            let ok = unsafe { GetMonitorInfoW(hmon, &raw mut info.monitorInfo) };
             if !ok.as_bool() {
                 return None;
             }

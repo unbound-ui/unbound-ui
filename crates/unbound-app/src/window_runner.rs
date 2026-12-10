@@ -1038,7 +1038,8 @@ impl<A: Application> WindowedRunner<A> {
         .sync_appearance(&self.runtime, &self.theme_driver, window);
         let transparent_backdrop = self.appearance.applied_clear_alpha() < 0.999;
         self.runtime.context_mut().backdrop_active = transparent_backdrop;
-        self.theme_driver.set_transparent_backdrop(transparent_backdrop);
+        self.theme_driver
+            .set_transparent_backdrop(transparent_backdrop);
     }
 
     /// 判断给定平台窗口是否为原生弹出窗并返回其业务浮层 ID。

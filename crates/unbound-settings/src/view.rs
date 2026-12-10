@@ -12,6 +12,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
+use unbound_asset::AssetId;
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
 };
@@ -24,13 +25,11 @@ use unbound_theme::{
     WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, step_ui_scale, typography,
 };
 use unbound_widgets::primitive::{focus_ring, instance, outlined};
-use unbound_asset::AssetId;
 use unbound_widgets::{
-    PreviewBackdropVisual,
     BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, ColorFormat, ColorPickerDesc,
-    ColorPickerState, ControlState, PointerPhase, SelectDesc, SettingsPreviewCardDesc,
-    ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc, UiWidget, WidgetIcon,
-    WidgetOutput,
+    ColorPickerState, ControlState, PointerPhase, PreviewBackdropVisual, SelectDesc,
+    SettingsPreviewCardDesc, ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc,
+    ThemeModeToggleDesc, UiWidget, WidgetIcon, WidgetOutput,
 };
 
 use unbound_app::i18n::Locale;
@@ -46,9 +45,9 @@ use super::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
 use super::release_notes::{sanitize_release_notes_groups, sanitize_release_notes_markdown};
 use super::search::SettingsSearchIndex;
 use super::state::{
-    AccentMode, BackdropPreferenceKind, MirrorProbeStatus,
-    MirrorRewriteMode, NetworkProfileMode, ProxyMode, ProxyProtocol, SettingsState, UpdateChannel,
-    UpdateInstallCapability, UpdatePhaseState,
+    AccentMode, BackdropPreferenceKind, MirrorProbeStatus, MirrorRewriteMode, NetworkProfileMode,
+    ProxyMode, ProxyProtocol, SettingsState, UpdateChannel, UpdateInstallCapability,
+    UpdatePhaseState,
 };
 
 /// 确定性动作键高 16 位魔数标记，避免与业务应用自定义节点键碰撞。
@@ -379,10 +378,7 @@ impl<'a> SettingsViewConfig<'a> {
 
     /// 注入顶部预览卡底层真实壁纸、自定义图片或共享视频表面句柄。
     #[must_use]
-    pub const fn with_preview_backdrop_visual(
-        mut self,
-        visual: PreviewBackdropVisual,
-    ) -> Self {
+    pub const fn with_preview_backdrop_visual(mut self, visual: PreviewBackdropVisual) -> Self {
         self.preview_backdrop_visual = visual;
         self
     }
@@ -1689,64 +1685,64 @@ fn render_content_pane(
                                                 strings,
                                             );
                                         }
-                                    BuiltinSettingsModule::Display => {
-                                        render_display_module(
-                                            col, root_key, state, view_state, strings,
-                                        );
+                                        BuiltinSettingsModule::Display => {
+                                            render_display_module(
+                                                col, root_key, state, view_state, strings,
+                                            );
+                                        }
+                                        BuiltinSettingsModule::Language => {
+                                            render_language_module(
+                                                col, root_key, state, view_state, registry, strings,
+                                            );
+                                        }
+                                        BuiltinSettingsModule::Motion => {
+                                            render_motion_module(
+                                                col, root_key, state, view_state, strings,
+                                            );
+                                        }
+                                        BuiltinSettingsModule::Network => {
+                                            render_network_module(
+                                                col, root_key, state, view_state, strings, hooks,
+                                            );
+                                        }
+                                        BuiltinSettingsModule::Updates => {
+                                            render_updates_module(
+                                                col, root_key, state, view_state, strings, hooks,
+                                            );
+                                        }
                                     }
-                                    BuiltinSettingsModule::Language => {
-                                        render_language_module(
-                                            col, root_key, state, view_state, registry, strings,
-                                        );
-                                    }
-                                    BuiltinSettingsModule::Motion => {
-                                        render_motion_module(
-                                            col, root_key, state, view_state, strings,
-                                        );
-                                    }
-                                    BuiltinSettingsModule::Network => {
-                                        render_network_module(
-                                            col, root_key, state, view_state, strings, hooks,
-                                        );
-                                    }
-                                    BuiltinSettingsModule::Updates => {
-                                        render_updates_module(
-                                            col, root_key, state, view_state, strings, hooks,
-                                        );
-                                    }
-                                }
 
-                                hooks.render_module_extra(col, *builtin);
+                                    hooks.render_module_extra(col, *builtin);
 
-                                // 模块底部重置本页默认设置按钮。
-                                let reset_key = encode_action_key(
-                                    KIND_RESET_MODULE,
-                                    builtin_module_index(*builtin),
-                                );
-                                let reset_ev = SettingsEvent::ResetRequested(Some(*builtin));
-                                col.row_start(mix_key(root_key, 0x2e5e_7001), 8.0, |row| {
-                                    row.unscoped(|ui| {
-                                        ui.button_action(
-                                            reset_key,
-                                            ButtonDesc::label(strings.reset_module)
-                                                .variant(ButtonVariant::Subtle)
-                                                .size(ButtonSize::Sm)
-                                                .shell_icon(FluentIcon::Refresh),
-                                            reset_ev,
-                                        );
+                                    // 模块底部重置本页默认设置按钮。
+                                    let reset_key = encode_action_key(
+                                        KIND_RESET_MODULE,
+                                        builtin_module_index(*builtin),
+                                    );
+                                    let reset_ev = SettingsEvent::ResetRequested(Some(*builtin));
+                                    col.row_start(mix_key(root_key, 0x2e5e_7001), 8.0, |row| {
+                                        row.unscoped(|ui| {
+                                            ui.button_action(
+                                                reset_key,
+                                                ButtonDesc::label(strings.reset_module)
+                                                    .variant(ButtonVariant::Subtle)
+                                                    .size(ButtonSize::Sm)
+                                                    .shell_icon(FluentIcon::Refresh),
+                                                reset_ev,
+                                            );
+                                        });
                                     });
-                                });
+                                }
+                                SettingsModuleId::Custom(custom_id) => {
+                                    hooks.render_custom_module(
+                                        col,
+                                        custom_id,
+                                        view_state.current_subpage(),
+                                    );
+                                }
                             }
-                            SettingsModuleId::Custom(custom_id) => {
-                                hooks.render_custom_module(
-                                    col,
-                                    custom_id,
-                                    view_state.current_subpage(),
-                                );
-                            }
-                        }
-                    },
-                );
+                        },
+                    );
                 });
             },
         );
@@ -4121,9 +4117,8 @@ mod tests {
     use unbound_theme::SurfaceStyle;
 
     use crate::{
-        AccentMode, BackdropPreferenceKind, BuiltinSettingsModule,
-        SettingsEvent, SettingsModuleId, SettingsRegistry, SettingsState, SettingsStrings,
-        SettingsViewState, apply_event,
+        AccentMode, BackdropPreferenceKind, BuiltinSettingsModule, SettingsEvent, SettingsModuleId,
+        SettingsRegistry, SettingsState, SettingsStrings, SettingsViewState, apply_event,
     };
 
     #[test]

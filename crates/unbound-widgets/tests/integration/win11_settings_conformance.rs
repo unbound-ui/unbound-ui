@@ -398,7 +398,9 @@ fn settings_icon_slot_hero_and_list_sizes_are_preserved() {
 
 #[test]
 fn settings_icon_slot_status_badge_inner_glyph_and_animated_refresh_spin_contract() {
-    use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, FluentIcon, IconAtlas, IconSource};
+    use unbound_icons::{
+        AnimatedIconPreset, AnimatedIconSource, FluentIcon, IconAtlas, IconSource,
+    };
     use unbound_math::color::Color;
     use unbound_widgets::{
         ControlState, IconEmitContext, SettingsIconSlot, SettingsIconSlotWidget, UiWidget,
@@ -429,7 +431,11 @@ fn settings_icon_slot_status_badge_inner_glyph_and_animated_refresh_spin_contrac
         for (slot, expected_glyph, expected_ink) in cases {
             let widget = SettingsIconSlotWidget::new(slot).with_slot_size(Vec2::new(96.0, 96.0));
             let mut out = widget.emit_laid_out(100, hero_rect, ControlState::default(), &(), text);
-            assert_eq!(out.icons.len(), 2, "StatusBadge must emit base + inner glyph");
+            assert_eq!(
+                out.icons.len(),
+                2,
+                "StatusBadge must emit base + inner glyph"
+            );
             let badge_prim = out
                 .primitives
                 .iter()

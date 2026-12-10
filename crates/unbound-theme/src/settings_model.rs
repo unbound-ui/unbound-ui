@@ -753,8 +753,7 @@ mod tests {
     fn video_background_mode_serializes_lowercase_and_fusion_params_follow_backdrop() {
         let mode_json = serde_json::to_string(&BackgroundMode::Video).expect("serialize video");
         assert_eq!(mode_json, "\"video\"");
-        let parsed: BackgroundMode =
-            serde_json::from_str(&mode_json).expect("deserialize video");
+        let parsed: BackgroundMode = serde_json::from_str(&mode_json).expect("deserialize video");
         assert_eq!(parsed, BackgroundMode::Video);
 
         let mica = super::resolve_custom_backdrop_fusion(
@@ -789,8 +788,12 @@ mod tests {
         );
 
         assert!(mica.blur_radius >= 48.0 && mica.blur_radius <= 64.0);
-        assert!(tabbed.blur_radius >= mica.blur_radius && tabbed.scrim_strength >= mica.scrim_strength);
-        assert!(acrylic.blur_radius >= 24.0 && acrylic.blur_radius <= 32.0 && acrylic.noise_enabled);
+        assert!(
+            tabbed.blur_radius >= mica.blur_radius && tabbed.scrim_strength >= mica.scrim_strength
+        );
+        assert!(
+            acrylic.blur_radius >= 24.0 && acrylic.blur_radius <= 32.0 && acrylic.noise_enabled
+        );
         assert_eq!(none.blur_radius, 0.0);
         assert!((none.scrim_strength - 0.3).abs() < 1e-6);
         assert_eq!(hc.blur_radius, 0.0);

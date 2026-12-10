@@ -4998,7 +4998,9 @@ pub enum WidgetSpec {
         chunk_id: [i32; 2],
     },
     /// 开启容器裁剪作用域（由 `NodeFlags::CLIP` 触发）。
-    ClipScopeBegin { radii: [f32; 4] },
+    ClipScopeBegin {
+        radii: [f32; 4],
+    },
     /// 关闭容器裁剪作用域。
     ClipScopeEnd,
     /// 开启滚动裁剪与平移作用域。
@@ -5059,11 +5061,15 @@ pub enum WidgetSpec {
         guides: Vec<unbound_canvas::SnapGuide>,
     },
     /// Begin a 2D affine transform scope for a container and its descendants.
-    TransformScopeBegin { transform: [f32; 6] },
+    TransformScopeBegin {
+        transform: [f32; 6],
+    },
     /// End the innermost 2D affine transform scope.
     TransformScopeEnd,
     /// 开启嵌套不透明度作用域（累乘至子树全部图元）。
-    OpacityScopeBegin { opacity: f32 },
+    OpacityScopeBegin {
+        opacity: f32,
+    },
     /// 结束最内层不透明度作用域。
     OpacityScopeEnd,
     /// 声明式视频表面控件（未就绪或被驱逐时绘制受控圆角占位图元，就绪后采样绑定槽位）。
@@ -28044,7 +28050,12 @@ mod tests {
             fn view(&mut self, state: &usize, ui: &mut ViewBuilder<'_>) {
                 let mut desc = unbound_widgets::SelectDesc::new(
                     Rect::new(0.0, 0.0, 200.0, 32.0),
-                    vec!["Acrylic".into(), "Solid".into(), "Translucent".into(), "Flat".into()],
+                    vec![
+                        "Acrylic".into(),
+                        "Solid".into(),
+                        "Translucent".into(),
+                        "Flat".into(),
+                    ],
                 );
                 desc.initial_selection = Some(*state);
                 let _ = ui.select(SELECT_KEY, desc);
@@ -28061,7 +28072,8 @@ mod tests {
         assert_eq!(rt.active_select_popups.len(), 1);
 
         // 1. Acrylic：浮层应发出 Transient 亚克力模糊请求。
-        rt.context_mut().set_surface_style(unbound_theme::SurfaceStyle::Acrylic);
+        rt.context_mut()
+            .set_surface_style(unbound_theme::SurfaceStyle::Acrylic);
         let report_acrylic = rt.frame(0.048);
         assert_eq!(report_acrylic.backdrops.len(), 1);
         assert_eq!(
@@ -28070,17 +28082,20 @@ mod tests {
         );
 
         // 2. Solid：零模糊请求。
-        rt.context_mut().set_surface_style(unbound_theme::SurfaceStyle::Solid);
+        rt.context_mut()
+            .set_surface_style(unbound_theme::SurfaceStyle::Solid);
         let report_solid = rt.frame(0.064);
         assert!(report_solid.backdrops.is_empty());
 
         // 3. Translucent：零模糊请求。
-        rt.context_mut().set_surface_style(unbound_theme::SurfaceStyle::Translucent);
+        rt.context_mut()
+            .set_surface_style(unbound_theme::SurfaceStyle::Translucent);
         let report_translucent = rt.frame(0.080);
         assert!(report_translucent.backdrops.is_empty());
 
         // 4. Flat：零模糊请求且浮层底板阴影归零。
-        rt.context_mut().set_surface_style(unbound_theme::SurfaceStyle::Flat);
+        rt.context_mut()
+            .set_surface_style(unbound_theme::SurfaceStyle::Flat);
         let report_flat = rt.frame(0.096);
         assert!(report_flat.backdrops.is_empty());
         let popup_key = select_popup_key(SELECT_KEY);

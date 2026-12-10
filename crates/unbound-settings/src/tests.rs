@@ -12,11 +12,11 @@ use unbound_widgets::{PersistKey, ScrollPersistence};
 use unbound_app::i18n::Locale;
 
 use super::{
-    AccentMode, AppearanceSettings, BackdropPreferenceKind,
-    BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY, DEFAULT_FALLBACK_ACCENT_RGB,
-    DisplaySettings, LocaleOption, MAX_RECENT_ACCENT_COLORS, NAV_SCROLL_PERSIST_KEY, SettingsEvent,
-    SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
-    SettingsSearchIndex, SettingsState, SettingsStrings, SettingsViewState, apply_event,
+    AccentMode, AppearanceSettings, BackdropPreferenceKind, BuiltinSettingsModule,
+    CONTENT_SCROLL_PERSIST_KEY, DEFAULT_FALLBACK_ACCENT_RGB, DisplaySettings, LocaleOption,
+    MAX_RECENT_ACCENT_COLORS, NAV_SCROLL_PERSIST_KEY, SettingsEvent, SettingsItemMeta,
+    SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry, SettingsSearchIndex,
+    SettingsState, SettingsStrings, SettingsViewState, apply_event,
 };
 
 #[test]
@@ -969,7 +969,8 @@ fn video_background_mode_and_browse_video_action_decode_and_reduce() {
 
     // 浏览视频按钮动作应解码为 BrowseVideoRequested（纯意图事件，apply_event 不修改状态）。
     let browse_key = super::view::encode_action_key(0x002B, 0);
-    let ev_browse = super::view::SettingsActionDecoder::decode(browse_key, &state, &mut view_state, &registry);
+    let ev_browse =
+        super::view::SettingsActionDecoder::decode(browse_key, &state, &mut view_state, &registry);
     assert_eq!(ev_browse, Some(SettingsEvent::BrowseVideoRequested));
     let before = state.clone();
     apply_event(&mut state, &SettingsEvent::BrowseVideoRequested);

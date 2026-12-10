@@ -700,7 +700,8 @@ impl<A: Application> WindowContext<A> {
         .sync_appearance(&self.runtime, &self.theme_driver, window);
         let transparent_backdrop = self.appearance.applied_clear_alpha() < 0.999;
         self.runtime.context_mut().backdrop_active = transparent_backdrop;
-        self.theme_driver.set_transparent_backdrop(transparent_backdrop);
+        self.theme_driver
+            .set_transparent_backdrop(transparent_backdrop);
     }
 
     fn process_external_texture_ops(

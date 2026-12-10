@@ -7,10 +7,9 @@
 //! - 动态矢量图标 → 解析曲线图元（零图集抖动，支持 `reduced_motion` 静态关键帧降级）
 //! - 延迟图标指令（[`IconDrawCommand`]）与统一上下文（[`IconEmitContext`]）确保全部控件与宿主共享单一 `IconAtlas` 并满足 1:1 物理像素对齐。
 
-use unbound_math::color::{Color, linear_to_srgb};
-use unbound_gpu::data::{PrimFlags, pack_rgba8, 
-    CLIP_NONE, ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, ImageChannelMask, PrimType,
-    SubElement,
+use unbound_gpu::data::{
+    CLIP_NONE, ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, ImageChannelMask,
+    PrimFlags, PrimType, SubElement, pack_rgba8,
 };
 use unbound_icons::{
     AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, FluentIcon, FontIconSource,
@@ -21,6 +20,7 @@ use unbound_icons::{
     pack_rgba_straight_padded_bleed, physical_icon_size, rasterize_path_r8, rasterize_svg_r8,
     rasterize_svg_rgba8, resize_rgba8_bilinear, split_semantic_svg_layers,
 };
+use unbound_math::color::{Color, linear_to_srgb};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;

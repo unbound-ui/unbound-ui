@@ -708,7 +708,9 @@ mod win32 {
     };
     use ::windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use ::windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
-    use ::windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use ::windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+    };
     use ::windows::Win32::UI::Controls::WM_MOUSELEAVE;
     use ::windows::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
@@ -1009,22 +1011,35 @@ mod win32 {
         status.is_ok() && data == 0
     }
 
-    /// 查询系统当前是否开启高对比度模式（读 `HKCU\Control Panel\Accessibility\HighContrast\Flags` 第 0 位）。
+    /// 查询系统当前是否开启高对比度模式（读 `HKCU\Control Panel\Accessibility\HighContrast\Flags` 十进制 `REG_SZ` 的 `HCF_HIGHCONTRASTON` 位 `0x1`）。
     fn is_system_high_contrast() -> bool {
-        let mut data: u32 = 0;
-        let mut size = core::mem::size_of::<u32>() as u32;
+        let mut buf = [0u16; 32];
+        let mut size = core::mem::size_of_val(&buf) as u32;
+        // SAFETY: `buf` 已初始化为 32 个 `u16`（64 字节），`size` 与缓冲区字节长度严格一致。
         let status = unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
                 w!("Control Panel\\Accessibility\\HighContrast"),
                 w!("Flags"),
-                RRF_RT_REG_DWORD,
+                RRF_RT_REG_SZ,
                 None,
-                Some((&raw mut data).cast::<c_void>()),
+                Some(buf.as_mut_ptr().cast::<c_void>()),
                 Some(&raw mut size),
             )
         };
-        status.is_ok() && (data & 0x1) != 0
+        if status.is_err() || size < 2 {
+            return false;
+        }
+        let units = (size as usize / 2).min(buf.len());
+        let trimmed = &buf[..units];
+        let len = trimmed
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(trimmed.len());
+        String::from_utf16(&trimmed[..len])
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .is_some_and(|flags| (flags & 0x1) != 0)
     }
 
     /// 零 I/O 检测窗口所在显示器句柄是否变化，变化时推入 `PlatformEvent::MonitorChanged`。

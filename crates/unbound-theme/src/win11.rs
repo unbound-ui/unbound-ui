@@ -870,18 +870,26 @@ mod tests {
             (exp_srgb - 39.0).abs() <= 1.0,
             "dark EXPANDER_CONTENT_BG over #202020 should be ~39 (#272727), got {exp_srgb}"
         );
-        assert_eq!(dark_pal.color(Token::FLYOUT_STROKE), c(255, 255, 255, veil(18)));
+        assert_eq!(
+            dark_pal.color(Token::FLYOUT_STROKE),
+            c(255, 255, 255, veil(18))
+        );
 
         // 透明 Mica 暗色校准：CARD_BG / EXPANDER_CONTENT_BG / NAV_SELECTED 映射至 a=1 档位
         let mica_pal = dark_pal.with_transparent_mica_calibration(true);
         assert_eq!(mica_pal.color(Token::CARD_BG), c(255, 255, 255, 1));
-        assert_eq!(mica_pal.color(Token::EXPANDER_CONTENT_BG), c(230, 230, 230, 1));
+        assert_eq!(
+            mica_pal.color(Token::EXPANDER_CONTENT_BG),
+            c(230, 230, 230, 1)
+        );
         assert_eq!(mica_pal.color(Token::NAV_SELECTED), c(255, 255, 255, 1));
 
         // 浅色主题不受暗色透明 Mica 校准影响
         let light_pal = light();
         assert_eq!(
-            light_pal.with_transparent_mica_calibration(true).color(Token::CARD_BG),
+            light_pal
+                .with_transparent_mica_calibration(true)
+                .color(Token::CARD_BG),
             light_pal.color(Token::CARD_BG)
         );
     }
