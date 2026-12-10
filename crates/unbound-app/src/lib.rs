@@ -5336,6 +5336,12 @@ pub struct ViewBuilder<'a> {
 }
 
 impl<'a> ViewBuilder<'a> {
+    /// 只读访问当前浮层管理器（供外部设置系统等扩展 crate 查询浮层状态）。
+    #[must_use]
+    pub fn overlays(&self) -> &OverlayManager {
+        self.overlays
+    }
+
     /// 上报本帧 DevTools 右侧停靠抽屉的顶部标题栏避让高度（逻辑像素）。
     ///
     /// 由 `WorkspaceWindowShell` 等自绘标题栏外壳在 `view()` 期间调用；若宿主已通过

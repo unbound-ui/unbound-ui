@@ -20,12 +20,12 @@ unbound-abi.workspace = true
 unbound-a11y.workspace = true
 unbound-world.workspace = true
 unbound-platform.workspace = true
+unbound-anim.workspace = true
 accesskit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-unbound-anim.workspace = true
 unbound-text.workspace = true
 
 [target.'cfg(not(windows))'.dev-dependencies]
