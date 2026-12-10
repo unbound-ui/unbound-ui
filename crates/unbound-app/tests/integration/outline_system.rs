@@ -714,7 +714,7 @@ mod offscreen_pixel_gates {
         harness.assert_pixel_near(170, 80, ADJACENT_GREEN, 8, "adjacent card interior");
     }
 
-    // 5c. Elevated selected outline (+520) paints above adjacent normal hover outline (+500).
+    // 5c. Elevated selected outline (+696) paints above adjacent normal hover outline (+692).
 
     struct ElevatedOverHoverApp;
 
@@ -747,7 +747,7 @@ mod offscreen_pixel_gates {
                             .row()
                             .gap(0.0),
                         |ui| {
-                            // Card A emitted FIRST with elevated selected outline (+520).
+                            // Card A emitted FIRST with elevated selected outline (+696).
                             // Top outset band: y = 34..38, x = 14..126.
                             ui.container(
                                 522,
@@ -760,7 +760,7 @@ mod offscreen_pixel_gates {
                                     .outline_elevated(true),
                                 |_| {},
                             );
-                            // Card B emitted SECOND with normal hover outline (+500).
+                            // Card B emitted SECOND with normal hover outline (+692).
                             // Top outset band: y = 34..38, x = 114..226 (overlaps Card A at x = 114..126).
                             ui.container(
                                 523,
@@ -795,7 +795,7 @@ mod offscreen_pixel_gates {
             .render_frame(1.0 / 60.0)
             .expect("render elevated vs hover frame");
 
-        // Shared overlapping top-outline pixel (120, 36): Card A (+520) wins over Card B (+500)
+        // Shared overlapping top-outline pixel (120, 36): Card A (+696) wins over Card B (+692)
         // even though Card B is emitted later in tree order.
         harness.assert_pixel_near(
             120,
@@ -926,7 +926,7 @@ mod offscreen_pixel_gates {
             );
         }
 
-        // 4. Scrollbar primitives (+740) stay strictly above elevated outline (+520),
+        // 4. Scrollbar primitives (+740) stay strictly above elevated outline (+696),
         // and the scrollbar thumb center must not be overwritten by the red outline.
         let scrollbar_prim = harness
             .runtime()

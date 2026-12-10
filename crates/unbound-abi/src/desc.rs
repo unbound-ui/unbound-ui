@@ -345,9 +345,10 @@ impl Position {
 pub const PORTAL_Z_BASE: i32 = 1000;
 
 /// Flow-band foreground Z offset for normal/hover layout-independent outlines (ADR-0084).
-pub const OUTLINE_Z_NORMAL: u16 = 500;
+/// Strictly above `ImageDesc`/`ExternalTextureDesc` (`z = 690`) so adjacent thumbnails never occlude outset outlines.
+pub const OUTLINE_Z_NORMAL: u16 = 692;
 /// Flow-band foreground Z offset for elevated/selected/focused outlines (ADR-0084).
-pub const OUTLINE_Z_ELEVATED: u16 = 520;
+pub const OUTLINE_Z_ELEVATED: u16 = 696;
 /// Upper bound of the Flow-band outline sub-band, strictly below controls (+700..=720) and scrollbars (+740).
 pub const OUTLINE_Z_MAX: u16 = 699;
 
@@ -740,7 +741,7 @@ pub struct RawNodeDesc {
     pub outline_width: f32,
     /// Gap between the node outer edge and the outline inner edge in logical pixels (`0.0` = flush outset).
     pub outline_offset: f32,
-    /// Flow-band foreground Z elevation offset (`0` = normal `+500`, `> 0` = elevated `+520`, clamped `< 700`).
+    /// Flow-band foreground Z elevation offset (`0` = normal `+692`, `> 0` = elevated `+696`, clamped `< 700`).
     pub outline_z_offset: u16,
     /// Explicit zero-initialized padding preserving `bytemuck::Pod` alignment.
     pub _outline_pad: u16,
@@ -1040,7 +1041,7 @@ impl RawNodeDesc {
         self
     }
 
-    /// Marks the outline as elevated (selected/focused `+520`) or normal (default/hover `+500`).
+    /// Marks the outline as elevated (selected/focused `+696`) or normal (default/hover `+692`).
     #[must_use]
     pub fn outline_elevated(mut self, elevated: bool) -> Self {
         self.outline_z_offset = if elevated {
@@ -1066,7 +1067,7 @@ impl RawNodeDesc {
         }
     }
 
-    /// Resolves the Flow-band foreground Z offset (`500` normal, `520` elevated, clamped `<= 699`).
+    /// Resolves the Flow-band foreground Z offset (`692` normal, `696` elevated, clamped `<= 699`).
     #[inline]
     #[must_use]
     pub const fn resolved_outline_z_offset(&self) -> u16 {
@@ -1569,5 +1570,8 @@ mod tests {
             ..RawNodeDesc::default()
         };
         assert_eq!(clamped.resolved_outline_z_offset(), OUTLINE_Z_MAX);
+        assert!(OUTLINE_Z_NORMAL > 690, "outlines must paint above ImageDesc/ExternalTextureDesc z=690");
+        assert!(OUTLINE_Z_ELEVATED > OUTLINE_Z_NORMAL);
+        assert!(OUTLINE_Z_ELEVATED <= OUTLINE_Z_MAX && OUTLINE_Z_MAX < 700);
     }
 }
