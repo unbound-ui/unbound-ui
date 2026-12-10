@@ -605,10 +605,7 @@ impl IdeWorkspaceApp {
             .active_slot
             .or_else(|| group.slots.first().map(|slot| slot.id))?;
         let slot = group.find_slot(slot_id)?;
-        let content_id = match slot.kind {
-            TabSlotKind::Page(cid) => Some(cid),
-            TabSlotKind::Nested(_) => None,
-        };
+        let content_id = slot.leaf_content_ids().first().copied();
         Some((group_id, slot_id, content_id))
     }
 
@@ -891,15 +888,21 @@ impl IdeWorkspaceApp {
                     .detach_tab_for_transfer(req.slot_id)
                 {
                     if !became_empty {
-                        let sec_ws = Workspace::from_detached_slot(
+                        if let Ok(sec_ws) = Workspace::from_detached_slot(
                             SECONDARY_WINDOW_ID,
                             detached_slot,
                             WorkspacePolicy::default(),
-                        );
-                        self.secondary_workspace = Some(sec_ws);
-                        state.has_secondary_window = true;
-                        state.last_status =
-                            "Slot torn out into detached secondary window".to_owned();
+                        ) {
+                            let leaf_count = req
+                                .content_ids
+                                .len()
+                                .max(sec_ws.total_leaf_tab_count());
+                            self.secondary_workspace = Some(sec_ws);
+                            state.has_secondary_window = true;
+                            state.last_status = format!(
+                                "Slot torn out into detached secondary window ({leaf_count} leaf tabs)"
+                            );
+                        }
                     }
                 }
             }
