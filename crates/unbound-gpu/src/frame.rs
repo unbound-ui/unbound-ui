@@ -48,7 +48,11 @@ use crate::tile_atlas::{TileAtlasConfig, TileAtlasLayout, TileAtlasManager};
 use crate::tlsf::TlsfTopologySnapshot;
 use crate::viewport_3d::Viewport3DManager;
 
-pub use crate::backdrop_blur::{BackdropRequest, MAX_BACKDROP_TIERS};
+pub use crate::backdrop_blur::{
+    BackdropBlurPyramidKey, BackdropBlurStats, BackdropPyramidGroup, BackdropRequest,
+    MAX_BACKDROP_TIERS, TierBackdropPyramidPlan, plan_frame_backdrop_stats,
+    plan_tier_backdrop_pyramids,
+};
 pub use crate::external_texture::{ExternalTextureFormat, ManagedExternalTextureDesc};
 
 /// 完整 64 位键所需的基数位趟数（每趟 8 位）。
@@ -2153,6 +2157,18 @@ impl Renderer {
     #[must_use]
     pub fn blur_pool_creation_count(&self) -> u64 {
         self.backdrop_blur.pool_creation_count()
+    }
+
+    /// 最近一帧录制的确定性亚克力背景模糊统计（分段数、金字塔次数与合成次数）。
+    #[must_use]
+    pub const fn last_frame_backdrop_blur_stats(&self) -> BackdropBlurStats {
+        self.backdrop_blur.last_frame_stats()
+    }
+
+    /// 最近一帧实际执行的全屏 Dual-Kawase 模糊金字塔总次数。
+    #[must_use]
+    pub const fn last_frame_kawase_pyramid_count(&self) -> u32 {
+        self.backdrop_blur.last_frame_kawase_pyramid_count()
     }
 
     /// 为每个请求执行背景虚化链：采样、模糊、合成。
@@ -6008,6 +6024,186 @@ mod tests {
             renderer.blur_pool_creation_count(),
             created,
             "a steady-state frame must recycle the offscreen pool"
+        );
+        renderer.destroy();
+    }
+
+    /// 同 `tier_z` 多请求共享模糊金字塔的端到端 GPU 确定性计数器门禁。
+    #[test]
+    fn same_tier_backdrop_requests_reuse_kawase_pyramid_and_update_stats() {
+        let _guard = crate::device::gpu_test_guard();
+        let Some(gpu) = crate::device::test_device() else {
+            return;
+        };
+        let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
+        let mut theme = vec![[0u16; 4]; 512];
+        theme[2] = unbound_math::Color::from_srgb8(18, 18, 20, 255).to_rgba16f();
+        theme[5] = unbound_math::Color::from_srgb8(255, 255, 255, 255).to_rgba16f();
+        theme[6] = unbound_math::Color::from_srgb8(0, 0, 0, 255).to_rgba16f();
+        renderer.write_theme(&theme).unwrap();
+
+        let mut prims = Vec::new();
+        for y in 0..16 {
+            for x in 0..16 {
+                let token = if (x + y) % 2 == 0 { 5 } else { 6 };
+                let mut tile = quad(x as f32 * 8.0, y as f32 * 8.0, 8.0, 8.0, token);
+                tile.corner_radii = unbound_math::f16::pack_radii([0.0; 4]);
+                prims.push(tile);
+            }
+        }
+        let transforms = vec![GpuTransform::IDENTITY];
+        let base = scene(&prims, &transforms, 1);
+
+        // 1. 空背板请求帧：计数器全归零。
+        renderer.render(&base).expect("empty backdrop render");
+        assert_eq!(
+            renderer.last_frame_backdrop_blur_stats(),
+            BackdropBlurStats::default()
+        );
+        assert_eq!(renderer.last_frame_kawase_pyramid_count(), 0);
+        let baseline = renderer.read_pixels().expect("baseline readback");
+        let before = region_stddev(&baseline, 128, (8, 8, 56, 56));
+        assert!(before > 100.0, "the checkerboard must be sharp: {before}");
+
+        // 2. 同 tier_z 4 个同半径背板：仅执行 1 次金字塔 + 4 次裁剪合成，且四个象限均被模糊。
+        let same_tier_same_radius = [
+            BackdropRequest {
+                rect: [0.0, 0.0, 64.0, 64.0],
+                radius: 20.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                rect: [64.0, 0.0, 64.0, 64.0],
+                radius: 20.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                rect: [0.0, 64.0, 64.0, 64.0],
+                radius: 20.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                rect: [64.0, 64.0, 64.0, 64.0],
+                radius: 20.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+        ];
+        let same_tier_scene = SceneUpload {
+            backdrops: &same_tier_same_radius,
+            ..scene(&prims, &transforms, 1)
+        };
+        renderer
+            .render(&same_tier_scene)
+            .expect("shared pyramid render");
+        assert_eq!(
+            renderer.last_frame_backdrop_blur_stats(),
+            BackdropBlurStats {
+                tier_count: 1,
+                kawase_pyramid_count: 1,
+                composite_count: 4,
+            }
+        );
+        assert_eq!(renderer.last_frame_kawase_pyramid_count(), 1);
+        let shared_pixels = renderer.read_pixels().expect("shared pyramid readback");
+        for region in [
+            (8, 8, 56, 56),
+            (72, 8, 120, 56),
+            (8, 72, 56, 120),
+            (72, 72, 120, 120),
+        ] {
+            let after = region_stddev(&shared_pixels, 128, region);
+            assert!(
+                after <= before * 0.25,
+                "every shared-pyramid quadrant must be blurred: region={region:?}, before={before}, after={after}"
+            );
+        }
+
+        // 3. 同 tier_z 两种不同半径：拆为 2 次金字塔 + 4 次合成。
+        let mixed_radius = [
+            BackdropRequest {
+                rect: [0.0, 0.0, 64.0, 64.0],
+                radius: 6.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                rect: [64.0, 0.0, 64.0, 64.0],
+                radius: 20.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                rect: [0.0, 64.0, 64.0, 64.0],
+                radius: 6.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                rect: [64.0, 64.0, 64.0, 64.0],
+                radius: 20.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+        ];
+        let mixed_scene = SceneUpload {
+            backdrops: &mixed_radius,
+            ..scene(&prims, &transforms, 1)
+        };
+        renderer.render(&mixed_scene).expect("mixed radius render");
+        assert_eq!(
+            renderer.last_frame_backdrop_blur_stats(),
+            BackdropBlurStats {
+                tier_count: 1,
+                kawase_pyramid_count: 2,
+                composite_count: 4,
+            }
+        );
+
+        // 4. 跨 tier_z 同半径请求：各自独立计算金字塔（2 分段、2 金字塔、4 合成）。
+        let cross_tier = [
+            BackdropRequest {
+                rect: [0.0, 0.0, 64.0, 64.0],
+                radius: 20.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                rect: [64.0, 0.0, 64.0, 64.0],
+                radius: 20.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                rect: [0.0, 64.0, 64.0, 64.0],
+                radius: 20.0,
+                split_z: 1200,
+                ..Default::default()
+            },
+            BackdropRequest {
+                rect: [64.0, 64.0, 64.0, 64.0],
+                radius: 20.0,
+                split_z: 1200,
+                ..Default::default()
+            },
+        ];
+        let cross_tier_scene = SceneUpload {
+            backdrops: &cross_tier,
+            ..scene(&prims, &transforms, 1)
+        };
+        renderer
+            .render(&cross_tier_scene)
+            .expect("cross tier render");
+        assert_eq!(
+            renderer.last_frame_backdrop_blur_stats(),
+            BackdropBlurStats {
+                tier_count: 2,
+                kawase_pyramid_count: 2,
+                composite_count: 4,
+            }
         );
         renderer.destroy();
     }
