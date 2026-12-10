@@ -295,7 +295,9 @@ fn key_bubbles_before_overlay_escape_and_exposes_event_target() {
 
     rt.open_overlay(OverlayEntry {
         node: PORTAL_ROOT,
-        anchor: None,
+        geometry_anchor: None,
+        lifecycle_anchor: None,
+        exclusive_group: None,
         kind: OverlayKind::Modal,
         bounds: Rect::new(0.0, 0.0, 240.0, 140.0),
         focus_scope: vec![PORTAL_INPUT],

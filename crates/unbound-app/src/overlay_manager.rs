@@ -392,7 +392,7 @@ impl OverlayManager {
             if entry.kind != OverlayKind::Popover || !self.newly_declared.contains(&entry.node) {
                 continue;
             }
-            let Some(anchor) = entry.anchor else {
+            let Some(anchor) = entry.lifecycle_anchor else {
                 continue;
             };
             if !anchor_alive(anchor) {

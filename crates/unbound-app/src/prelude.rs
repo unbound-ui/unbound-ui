@@ -162,8 +162,8 @@ pub use unbound_widgets::marquee::{
     rects_strictly_intersect,
 };
 pub use unbound_widgets::overlay::{
-    OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind, OverlayLayerKind,
-    OverlayStack,
+    OverlayEntry, OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayHubEntry, OverlayKind,
+    OverlayLayerKind, OverlayStack,
 };
 pub use unbound_widgets::virtual_masonry::MasonryItem;
 pub use unbound_widgets::{
@@ -275,9 +275,10 @@ pub use unbound_text::{SpanColor, TextSpan};
 pub use crate::persistence::{PersistedScrollEntry, PersistedUiStateSnapshot, ScrollRestoreTicket};
 pub use unbound_widgets::{
     AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
-    AvoidanceOffsetAnimator, AvoidanceRole, AvoidanceSolution, AvoidanceSolvedItem,
-    DEFAULT_AVOIDANCE_ANIMATION_SPEED, DEFAULT_AVOIDANCE_DIRECTIONS, DEFAULT_AVOIDANCE_GAP,
-    LayeredAvoidanceSolver,
+    AvoidanceOverflowPolicy, AvoidancePlacementState, AvoidanceRectAnimator, AvoidanceRole,
+    AvoidanceShrinkAxes, AvoidanceSolution, AvoidanceSolvedItem, DEFAULT_AVOIDANCE_ANIMATION_SPEED,
+    DEFAULT_AVOIDANCE_DIRECTIONS, DEFAULT_AVOIDANCE_GAP, ExclusionZone, LayeredAvoidanceSolver,
+    MAX_DEGRADED_VARIANTS, axis_separated_detour_move, axis_separated_slide_move,
 };
 pub use unbound_widgets::{PersistKey, ScrollPersistence};
 

@@ -8632,7 +8632,7 @@ impl<'a> ViewBuilder<'a> {
         );
         // 指针定点右键菜单按点击坐标 `state.anchor` 定位，`state.target` 仅为语义目标元数据而非几何附着锚点；
         // 清除 `entry.anchor` 避免右键命中悬停瞬态子节点后，指针移入菜单导致子节点卸载时被 `prune_anchors` 误裁。
-        entry.anchor = None;
+        entry.lifecycle_anchor = None;
         let menu_state = state.menu.clone();
         let session_token = state.session_token;
         self.overlay_layer(key, entry, |ov| {

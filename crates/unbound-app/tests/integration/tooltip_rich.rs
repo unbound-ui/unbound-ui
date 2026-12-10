@@ -125,7 +125,8 @@ fn tooltip_with_mounts_tooltip_overlay_and_keeps_pointer_passthrough_and_non_foc
         .find(|e| e.node == RICH_TOOLTIP_KEY)
         .expect("rich tooltip should be mounted on OverlayStack");
     assert_eq!(entry.kind, OverlayKind::Tooltip);
-    assert_eq!(entry.anchor, Some(ANCHOR_BTN));
+    assert_eq!(entry.geometry_anchor, Some(ANCHOR_BTN));
+    assert_eq!(entry.lifecycle_anchor, Some(ANCHOR_BTN));
     assert!(!rt.overlays().is_modal_active());
 
     // 2. 鼠标穿透：点击落在富内容气泡矩形内部且重叠在 UNDERLYING_BTN 之上的点，
@@ -273,7 +274,7 @@ fn managed_tooltip_waits_for_timer_wake_uses_warmup_and_builds_rich_lazily() {
             .stack()
             .entries()
             .iter()
-            .any(|e| e.kind == OverlayKind::Tooltip && e.anchor == Some(MANAGED_BTN_A))
+            .any(|e| e.kind == OverlayKind::Tooltip && e.geometry_anchor == Some(MANAGED_BTN_A))
     );
     assert_eq!(rt.state().rich_builds.get(), 0);
 
