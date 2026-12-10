@@ -698,7 +698,10 @@ impl<A: Application> WindowContext<A> {
             applied_icon_dark: &mut self.applied_icon_dark,
         }
         .sync_appearance(&self.runtime, &self.theme_driver, window);
-        self.runtime.context_mut().backdrop_active = self.appearance.applied_clear_alpha() < 0.999;
+        let transparent_backdrop = self.appearance.applied_clear_alpha() < 0.999;
+        self.runtime.context_mut().backdrop_active = transparent_backdrop;
+        self.theme_driver
+            .set_transparent_backdrop(transparent_backdrop);
     }
 
     fn process_external_texture_ops(
@@ -5680,6 +5683,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 window.request_redraw();
             }
             PlatformEvent::ThemeChanged { dark } => {
+                ctx.runtime.context_mut().update_os_dark_mode(dark);
                 if ctx.runtime.follows_system_theme() {
                     ctx.runtime.set_theme(if dark {
                         ThemeKind::Dark
@@ -5688,6 +5692,39 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                     });
                 }
                 ctx.sync_appearance(window);
+            }
+            PlatformEvent::SystemAccentChanged { color } => {
+                let accent =
+                    unbound_math::Color::from_srgb8(color[0], color[1], color[2], color[3]);
+                let _ = ctx.runtime.notify_system_accent_changed(accent);
+                ctx.sync_appearance(window);
+                window.request_redraw();
+            }
+            PlatformEvent::TransparencyChanged { enabled } => {
+                let _ = ctx.runtime.notify_system_transparency_changed(enabled);
+                ctx.sync_appearance(window);
+                window.request_redraw();
+            }
+            PlatformEvent::WallpaperChanged => {
+                let _ = ctx.runtime.notify_system_wallpaper_changed();
+                window.request_redraw();
+            }
+            PlatformEvent::DisplayTopologyChanged => {
+                let _ = ctx.runtime.notify_display_topology_changed();
+                window.request_redraw();
+            }
+            PlatformEvent::MonitorChanged { monitor_id } => {
+                let _ = ctx.runtime.notify_monitor_changed(monitor_id);
+                window.request_redraw();
+            }
+            PlatformEvent::VirtualDesktopChanged => {
+                let _ = ctx.runtime.notify_virtual_desktop_changed();
+                window.request_redraw();
+            }
+            PlatformEvent::HighContrastChanged { enabled } => {
+                let _ = ctx.runtime.notify_high_contrast_changed(enabled);
+                ctx.sync_appearance(window);
+                window.request_redraw();
             }
             PlatformEvent::FileHover(ev) => {
                 if self.drag_arbitrator.allows_file_drop_zone() {

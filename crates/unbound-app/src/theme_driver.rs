@@ -88,6 +88,8 @@ pub struct ThemeTransitionDriver {
     uploaded_preset: Option<ThemeSnapshotKey>,
     /// 最近一次已同步的自定义调色板标识；`None` 表示尚未完成首帧同步（首帧强制瞬切）。
     uploaded_custom_id: Option<u64>,
+    /// 当前窗口是否处于透明 DWM（Mica/Tabbed）后景态；开启时对深色调色板应用 `mica_veil` 校准。
+    transparent_backdrop: bool,
 }
 
 impl ThemeTransitionDriver {
@@ -102,7 +104,23 @@ impl ThemeTransitionDriver {
             clock_epoch: Instant::now(),
             uploaded_preset: None,
             uploaded_custom_id: None,
+            transparent_backdrop: false,
         }
+    }
+
+    /// 同步透明 DWM（Mica/Tabbed）后景标志；状态变化时自动失效缓存快照以重算 `mica_veil` LUT。
+    pub fn set_transparent_backdrop(&mut self, transparent: bool) {
+        if self.transparent_backdrop != transparent {
+            self.transparent_backdrop = transparent;
+            self.uploaded_preset = None;
+            self.uploaded_custom_id = None;
+        }
+    }
+
+    /// 返回当前是否启用透明 DWM（Mica/Tabbed）深色薄纱校准。
+    #[must_use]
+    pub const fn transparent_backdrop(&self) -> bool {
+        self.transparent_backdrop
     }
 
     /// 标记已上传快照失效（如 Vulkan 设备重建后），确保下一帧强制瞬切重传 4 KiB LUT。
@@ -176,7 +194,9 @@ impl ThemeTransitionDriver {
         system_accent: Option<Color>,
         renderer: Option<&mut Renderer>,
     ) {
-        self.theme = ThemeState::new(build_theme_set(key.1, key.2, system_accent), key.0);
+        let set = build_theme_set(key.1, key.2, system_accent)
+            .with_transparent_mica_calibration(self.transparent_backdrop);
+        self.theme = ThemeState::new(set, key.0);
         self.transition.snap_to(self.theme.active_palette());
         self.uploaded_preset = Some(key);
         if let Some(renderer) = renderer {
@@ -207,7 +227,9 @@ impl ThemeTransitionDriver {
         if key_changed {
             let prev_preset_accent = self.uploaded_preset.map(|(_, p, a, sa)| (p, a, sa));
             if prev_preset_accent != Some((key.1, key.2, key.3)) {
-                self.theme = ThemeState::new(build_theme_set(key.1, key.2, system_accent), key.0);
+                let set = build_theme_set(key.1, key.2, system_accent)
+                    .with_transparent_mica_calibration(self.transparent_backdrop);
+                self.theme = ThemeState::new(set, key.0);
             } else {
                 let _ = self.theme.switch(key.0);
             }

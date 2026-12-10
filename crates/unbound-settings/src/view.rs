@@ -12,6 +12,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_abi::{Align, Dim, Edges, RawNodeDesc};
+use unbound_asset::AssetId;
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
 };
@@ -26,9 +27,9 @@ use unbound_theme::{
 use unbound_widgets::primitive::{focus_ring, instance, outlined};
 use unbound_widgets::{
     BadgeDesc, BadgeVariant, ButtonDesc, ButtonSize, ButtonVariant, ColorFormat, ColorPickerDesc,
-    ColorPickerState, ControlState, PointerPhase, SelectDesc, SettingsPreviewCardDesc,
-    ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc, ThemeModeToggleDesc, UiWidget, WidgetIcon,
-    WidgetOutput,
+    ColorPickerState, ControlState, PointerPhase, PreviewBackdropVisual, SelectDesc,
+    SettingsPreviewCardDesc, ShellIconDesc, SwitchDesc, TextCtx, TextInputDesc,
+    ThemeModeToggleDesc, UiWidget, WidgetIcon, WidgetOutput,
 };
 
 use unbound_app::i18n::Locale;
@@ -44,9 +45,9 @@ use super::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
 use super::release_notes::{sanitize_release_notes_groups, sanitize_release_notes_markdown};
 use super::search::SettingsSearchIndex;
 use super::state::{
-    AccentMode, AppearanceStylePreset, BackdropPreferenceKind, MirrorProbeStatus,
-    MirrorRewriteMode, NetworkProfileMode, ProxyMode, ProxyProtocol, SettingsState, UpdateChannel,
-    UpdateInstallCapability, UpdatePhaseState,
+    AccentMode, BackdropPreferenceKind, MirrorProbeStatus, MirrorRewriteMode, NetworkProfileMode,
+    ProxyMode, ProxyProtocol, SettingsState, UpdateChannel, UpdateInstallCapability,
+    UpdatePhaseState,
 };
 
 /// 确定性动作键高 16 位魔数标记，避免与业务应用自定义节点键碰撞。
@@ -58,7 +59,6 @@ const KIND_NAV_MODULE: u16 = 0x0001;
 const KIND_SEARCH_HIT: u16 = 0x0002;
 const KIND_NAV_BACK: u16 = 0x0003;
 const KIND_THEME_PREF: u16 = 0x0010;
-const KIND_STYLE_PRESET: u16 = 0x0011;
 const KIND_BACKDROP: u16 = 0x0012;
 const KIND_SURFACE_STYLE: u16 = 0x0019;
 const KIND_ACCENT_SYSTEM: u16 = 0x0013;
@@ -78,6 +78,7 @@ const KIND_BG_SOLID_HEX_APPLY: u16 = 0x0027;
 const KIND_BG_BROWSE_FOLDER: u16 = 0x0028;
 const KIND_BG_SLIDESHOW_INTERVAL: u16 = 0x0029;
 const KIND_BG_SLIDESHOW_SHUFFLE: u16 = 0x002A;
+const KIND_BG_BROWSE_VIDEO: u16 = 0x002B;
 const KIND_UI_SCALE_STEP: u16 = 0x0030;
 const KIND_UI_SCALE_PRESET: u16 = 0x0031;
 const KIND_UI_FONT_PRESET: u16 = 0x0032;
@@ -181,8 +182,6 @@ pub const SETTINGS_SELECT_NETWORK_TIMEOUT_KEY: u64 =
 /// 应用更新发布通道下拉选择框确定性键。
 pub const SETTINGS_SELECT_UPDATE_CHANNEL_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 20 << 16);
-/// 界面风格快捷预设下拉选择框确定性键。
-pub const SETTINGS_SELECT_STYLE_PRESET_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 21 << 16);
 /// 表面材质风格下拉选择框确定性键。
 pub const SETTINGS_SELECT_SURFACE_STYLE_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 22 << 16);
@@ -302,6 +301,12 @@ pub struct SettingsViewConfig<'a> {
     pub show_sidebar: bool,
     /// 是否在外观与背景模块顶部渲染紧凑实时预览卡（默认 `true`）。
     pub show_preview_card: bool,
+    /// 是否在完整设置视图中将外观/背景页顶部预览卡固定常驻于滚动区上方（默认 `true`）。
+    pub sticky_preview_card: bool,
+    /// 顶部预览卡底层真实壁纸/图片/共享视频表面句柄（默认回退至解析矢量渐变）。
+    pub preview_backdrop_visual: PreviewBackdropVisual,
+    /// 顶部预览卡微型窗口可选预模糊底板图像资源。
+    pub preview_blurred_backdrop_asset: Option<AssetId>,
     /// 当前界面显示语言。
     pub locale: Locale,
     /// 当前操作系统是否处于深色模式（用于实时解析 `ThemePreference::System`）。
@@ -325,6 +330,9 @@ impl Default for SettingsViewConfig<'_> {
         Self {
             show_sidebar: true,
             show_preview_card: true,
+            sticky_preview_card: true,
+            preview_backdrop_visual: PreviewBackdropVisual::None,
+            preview_blurred_backdrop_asset: None,
             locale: Locale::EnUs,
             system_dark: true,
             system_accent: None,
@@ -358,6 +366,27 @@ impl<'a> SettingsViewConfig<'a> {
     #[must_use]
     pub const fn with_preview_card(mut self, show_preview_card: bool) -> Self {
         self.show_preview_card = show_preview_card;
+        self
+    }
+
+    /// 控制是否将外观与背景页顶部预览卡固定吸顶于滚动内容区上方。
+    #[must_use]
+    pub const fn with_sticky_preview_card(mut self, sticky_preview_card: bool) -> Self {
+        self.sticky_preview_card = sticky_preview_card;
+        self
+    }
+
+    /// 注入顶部预览卡底层真实壁纸、自定义图片或共享视频表面句柄。
+    #[must_use]
+    pub const fn with_preview_backdrop_visual(mut self, visual: PreviewBackdropVisual) -> Self {
+        self.preview_backdrop_visual = visual;
+        self
+    }
+
+    /// 注入顶部预览卡微型窗口可选预模糊底板图像资源。
+    #[must_use]
+    pub const fn with_preview_blurred_backdrop_asset(mut self, asset: Option<AssetId>) -> Self {
+        self.preview_blurred_backdrop_asset = asset;
         self
     }
 
@@ -567,17 +596,6 @@ impl SettingsActionDecoder {
             };
             return Some(SettingsEvent::ThemeChanged(pref));
         }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_STYLE_PRESET_KEY, 5) {
-            let preset = match idx {
-                0 => AppearanceStylePreset::Acrylic,
-                1 => AppearanceStylePreset::Solid,
-                2 => AppearanceStylePreset::Translucent,
-                3 => AppearanceStylePreset::Flat,
-                4 => AppearanceStylePreset::Custom,
-                _ => return None,
-            };
-            return Some(SettingsEvent::AppearancePresetApplied(preset));
-        }
         if let Some(idx) = match_idx(SETTINGS_SELECT_SURFACE_STYLE_KEY, 4) {
             let style = match idx {
                 0 => SurfaceStyle::Acrylic,
@@ -616,12 +634,13 @@ impl SettingsActionDecoder {
                 )))
             };
         }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_MODE_KEY, 4) {
+        if let Some(idx) = match_idx(SETTINGS_SELECT_BG_MODE_KEY, 5) {
             let mode = match idx {
                 0 => BackgroundMode::FollowDesktop,
                 1 => BackgroundMode::Picture,
                 2 => BackgroundMode::SolidColor,
                 3 => BackgroundMode::Slideshow,
+                4 => BackgroundMode::Video,
                 _ => return None,
             };
             let mut bg = state.background.clone();
@@ -839,17 +858,6 @@ impl SettingsActionDecoder {
                 };
                 Some(SettingsEvent::ThemeChanged(pref))
             }
-            KIND_STYLE_PRESET => {
-                let preset = match payload {
-                    0 => AppearanceStylePreset::Acrylic,
-                    1 => AppearanceStylePreset::Solid,
-                    2 => AppearanceStylePreset::Translucent,
-                    3 => AppearanceStylePreset::Flat,
-                    4 => AppearanceStylePreset::Custom,
-                    _ => return None,
-                };
-                Some(SettingsEvent::AppearancePresetApplied(preset))
-            }
             KIND_SURFACE_STYLE => {
                 let style = match payload {
                     0 => SurfaceStyle::Acrylic,
@@ -902,6 +910,7 @@ impl SettingsActionDecoder {
                     1 => BackgroundMode::Picture,
                     2 => BackgroundMode::SolidColor,
                     3 => BackgroundMode::Slideshow,
+                    4 => BackgroundMode::Video,
                     _ => return None,
                 };
                 let mut bg = state.background.clone();
@@ -964,6 +973,7 @@ impl SettingsActionDecoder {
                 Some(SettingsEvent::BackgroundChanged(bg))
             }
             KIND_BG_BROWSE_FOLDER => Some(SettingsEvent::BrowseSlideshowFolderRequested),
+            KIND_BG_BROWSE_VIDEO => Some(SettingsEvent::BrowseVideoRequested),
             KIND_BG_SLIDESHOW_INTERVAL => {
                 let (secs, _) = *SLIDESHOW_INTERVAL_PRESETS.get(payload as usize)?;
                 let mut bg = state.background.clone();
@@ -1449,7 +1459,7 @@ fn render_sidebar(
         .column()
         .width(Dim::percent(100.0))
         .height(Dim::percent(100.0))
-        .padding(Edges::ltrb(12.0, 16.0, 12.0, 16.0))
+        .padding(Edges::ltrb(4.0, 16.0, 4.0, 16.0))
         .gap(10.0)
         .fill_token(u32::from(Token::NAV_BG.raw()))
         .border(u32::from(Token::DIVIDER.raw()), 1.0);
@@ -1573,108 +1583,170 @@ fn render_content_pane(
         } else {
             typography::geometry::SETTINGS_PAGE_PADDING_WIDE
         };
-    let mut scroll_desc = RawNodeDesc::container()
-        .column()
-        .height(Dim::percent(100.0))
-        .padding(Edges::ltrb(page_pad_x, 24.0, page_pad_x, 32.0));
-    scroll_desc.flex_grow = 1.0;
-    scroll_desc.min_width = Dim::px(0.0);
-    scroll_desc.min_height = Dim::px(0.0);
+    let use_sticky_preview = config.show_preview_card
+        && config.sticky_preview_card
+        && matches!(
+            view_state.active_module,
+            SettingsModuleId::Builtin(
+                BuiltinSettingsModule::Appearance | BuiltinSettingsModule::Background
+            )
+        );
+    let mut inline_config = config.clone();
+    if use_sticky_preview {
+        inline_config.show_preview_card = false;
+    }
 
-    root.scroll_view_with_persistence(
-        view_state.content_scroll.id,
-        scroll_desc,
-        true,
-        view_state.content_scroll.persistence.clone(),
-        |scroll| {
-            let mut center_desc = RawNodeDesc::container()
+    let mut pane_desc = RawNodeDesc::container()
+        .column()
+        .height(Dim::percent(100.0));
+    pane_desc.flex_grow = 1.0;
+    pane_desc.min_width = Dim::px(0.0);
+    pane_desc.min_height = Dim::px(0.0);
+
+    root.container(mix_key(root_key, 0xc017_a000), pane_desc, |pane| {
+        if use_sticky_preview {
+            let mut header_wrap = RawNodeDesc::container()
                 .column()
                 .width(Dim::percent(100.0))
-                .align(Align::Center);
-            center_desc.flex_shrink = 0.0;
-
-            scroll.container(mix_key(root_key, 0xc017_ee11), center_desc, |center| {
+                .align(Align::Center)
+                .padding(Edges::ltrb(page_pad_x, 24.0, page_pad_x, 12.0));
+            header_wrap.flex_shrink = 0.0;
+            pane.container(mix_key(root_key, 0xc017_a001), header_wrap, |center| {
                 center.readable_column_with_max_width(
-                    mix_key(root_key, 0xc017_c010),
+                    mix_key(root_key, 0xc017_a002),
                     config.max_content_width,
                     typography::geometry::SETTINGS_SECTION_GAP,
                     |col| {
                         render_module_header(col, root_key, config, view_state, registry, strings);
-
-                        match &view_state.active_module {
-                            SettingsModuleId::Builtin(builtin) => {
-                                match builtin {
-                                    BuiltinSettingsModule::Appearance => {
-                                        render_appearance_module(
-                                            col, root_key, config, state, view_state, strings,
-                                        );
-                                    }
-                                    BuiltinSettingsModule::Background => {
-                                        render_background_module(
-                                            col, root_key, config, state, view_state, strings,
-                                        );
-                                    }
-                                    BuiltinSettingsModule::Display => {
-                                        render_display_module(
-                                            col, root_key, state, view_state, strings,
-                                        );
-                                    }
-                                    BuiltinSettingsModule::Language => {
-                                        render_language_module(
-                                            col, root_key, state, view_state, registry, strings,
-                                        );
-                                    }
-                                    BuiltinSettingsModule::Motion => {
-                                        render_motion_module(
-                                            col, root_key, state, view_state, strings,
-                                        );
-                                    }
-                                    BuiltinSettingsModule::Network => {
-                                        render_network_module(
-                                            col, root_key, state, view_state, strings, hooks,
-                                        );
-                                    }
-                                    BuiltinSettingsModule::Updates => {
-                                        render_updates_module(
-                                            col, root_key, state, view_state, strings, hooks,
-                                        );
-                                    }
-                                }
-
-                                hooks.render_module_extra(col, *builtin);
-
-                                // 模块底部重置本页默认设置按钮。
-                                let reset_key = encode_action_key(
-                                    KIND_RESET_MODULE,
-                                    builtin_module_index(*builtin),
-                                );
-                                let reset_ev = SettingsEvent::ResetRequested(Some(*builtin));
-                                col.row_start(mix_key(root_key, 0x2e5e_7001), 8.0, |row| {
-                                    row.unscoped(|ui| {
-                                        ui.button_action(
-                                            reset_key,
-                                            ButtonDesc::label(strings.reset_module)
-                                                .variant(ButtonVariant::Subtle)
-                                                .size(ButtonSize::Sm)
-                                                .shell_icon(FluentIcon::Refresh),
-                                            reset_ev,
-                                        );
-                                    });
-                                });
-                            }
-                            SettingsModuleId::Custom(custom_id) => {
-                                hooks.render_custom_module(
-                                    col,
-                                    custom_id,
-                                    view_state.current_subpage(),
-                                );
-                            }
-                        }
+                        render_settings_preview_card(
+                            col,
+                            mix_key(root_key, 0xc017_a003),
+                            config,
+                            state,
+                        );
                     },
                 );
             });
-        },
-    );
+        }
+
+        let scroll_top_pad = if use_sticky_preview { 4.0 } else { 24.0 };
+        let mut scroll_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .padding(Edges::ltrb(page_pad_x, scroll_top_pad, page_pad_x, 32.0));
+        scroll_desc.flex_grow = 1.0;
+        scroll_desc.min_width = Dim::px(0.0);
+        scroll_desc.min_height = Dim::px(0.0);
+
+        pane.scroll_view_with_persistence(
+            view_state.content_scroll.id,
+            scroll_desc,
+            true,
+            view_state.content_scroll.persistence.clone(),
+            |scroll| {
+                let mut center_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .align(Align::Center);
+                center_desc.flex_shrink = 0.0;
+
+                scroll.container(mix_key(root_key, 0xc017_ee11), center_desc, |center| {
+                    center.readable_column_with_max_width(
+                        mix_key(root_key, 0xc017_c010),
+                        config.max_content_width,
+                        typography::geometry::SETTINGS_SECTION_GAP,
+                        |col| {
+                            if !use_sticky_preview {
+                                render_module_header(
+                                    col, root_key, config, view_state, registry, strings,
+                                );
+                            }
+
+                            match &view_state.active_module {
+                                SettingsModuleId::Builtin(builtin) => {
+                                    match builtin {
+                                        BuiltinSettingsModule::Appearance => {
+                                            render_appearance_module(
+                                                col,
+                                                root_key,
+                                                &inline_config,
+                                                state,
+                                                view_state,
+                                                strings,
+                                            );
+                                        }
+                                        BuiltinSettingsModule::Background => {
+                                            render_background_module(
+                                                col,
+                                                root_key,
+                                                &inline_config,
+                                                state,
+                                                view_state,
+                                                strings,
+                                            );
+                                        }
+                                        BuiltinSettingsModule::Display => {
+                                            render_display_module(
+                                                col, root_key, state, view_state, strings,
+                                            );
+                                        }
+                                        BuiltinSettingsModule::Language => {
+                                            render_language_module(
+                                                col, root_key, state, view_state, registry, strings,
+                                            );
+                                        }
+                                        BuiltinSettingsModule::Motion => {
+                                            render_motion_module(
+                                                col, root_key, state, view_state, strings,
+                                            );
+                                        }
+                                        BuiltinSettingsModule::Network => {
+                                            render_network_module(
+                                                col, root_key, state, view_state, strings, hooks,
+                                            );
+                                        }
+                                        BuiltinSettingsModule::Updates => {
+                                            render_updates_module(
+                                                col, root_key, state, view_state, strings, hooks,
+                                            );
+                                        }
+                                    }
+
+                                    hooks.render_module_extra(col, *builtin);
+
+                                    // 模块底部重置本页默认设置按钮。
+                                    let reset_key = encode_action_key(
+                                        KIND_RESET_MODULE,
+                                        builtin_module_index(*builtin),
+                                    );
+                                    let reset_ev = SettingsEvent::ResetRequested(Some(*builtin));
+                                    col.row_start(mix_key(root_key, 0x2e5e_7001), 8.0, |row| {
+                                        row.unscoped(|ui| {
+                                            ui.button_action(
+                                                reset_key,
+                                                ButtonDesc::label(strings.reset_module)
+                                                    .variant(ButtonVariant::Subtle)
+                                                    .size(ButtonSize::Sm)
+                                                    .shell_icon(FluentIcon::Refresh),
+                                                reset_ev,
+                                            );
+                                        });
+                                    });
+                                }
+                                SettingsModuleId::Custom(custom_id) => {
+                                    hooks.render_custom_module(
+                                        col,
+                                        custom_id,
+                                        view_state.current_subpage(),
+                                    );
+                                }
+                            }
+                        },
+                    );
+                });
+            },
+        );
+    });
 }
 
 /// 渲染页面标题与面包屑返回头。
@@ -1767,7 +1839,34 @@ fn build_preview_card(
         .with_solid_color(Color::from_hex(state.background.solid_color))
         .with_transparency(config.system_transparency_enabled)
         .with_surface_style(state.appearance.surface_style)
+        .with_backdrop_kind(state.appearance.backdrop)
+        .with_background_fit(state.background.fit)
+        .with_background_opacity(state.background.clamped_opacity())
+        .with_show_accent_on_title_bar(state.appearance.show_accent_on_title_bar)
+        .with_backdrop_visual(config.preview_backdrop_visual)
+        .with_blurred_backdrop_asset(config.preview_blurred_backdrop_asset)
         .with_scrim_strength(state.background.clamped_scrim_strength())
+}
+
+/// 声明式渲染外观/背景顶部实时预览卡（供固定顶部吸顶区与宿主自定义设置壳复用）。
+pub fn render_settings_preview_card(
+    col: &mut ViewBuilder<'_>,
+    key: u64,
+    config: &SettingsViewConfig<'_>,
+    state: &SettingsState,
+) {
+    col.row_start(mix_key(key, 0x0), 0.0, |row| {
+        let mut preview_layout = RawNodeDesc::container();
+        preview_layout.width = Dim::px(264.0);
+        preview_layout.height = Dim::px(148.0);
+        preview_layout.max_width = Dim::percent(100.0);
+        preview_layout.flex_shrink = 0.0;
+        row.settings_preview_card_with_layout(
+            mix_key(key, 0x1),
+            preview_layout,
+            build_preview_card(config, state),
+        );
+    });
 }
 
 /// 查找给定浮点数组中与目标值最接近的索引。
@@ -1845,63 +1944,11 @@ fn render_appearance_module(
     let mod_key = mix_key(root_key, 0xa99e_a200);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     if config.show_preview_card {
-        col.row_start(mix_key(mod_key, 0x0), 0.0, |row| {
-            let mut preview_layout = RawNodeDesc::container();
-            preview_layout.width = Dim::px(264.0);
-            preview_layout.height = Dim::px(148.0);
-            preview_layout.max_width = Dim::percent(100.0);
-            preview_layout.flex_shrink = 0.0;
-            row.add_with_layout(
-                mix_key(mod_key, 0x1),
-                preview_layout,
-                build_preview_card(config, state),
-            );
-        });
+        render_settings_preview_card(col, mod_key, config, state);
     }
 
-    // 顶层界面风格快捷预设、主题模式、表面材质与窗口后景材质由语义化 SettingsCardGroup 自动管理 3px 卡间间距与显式图标槽位（ADR-0085）。
+    // 主题模式、表面材质与窗口后景材质由语义化 SettingsCardGroup 自动管理 3px 卡间间距与显式图标槽位（ADR-0085）。
     col.settings_card_group(mix_key(mod_key, 0x10), |group| {
-        group.card_highlighted(
-            mix_key(mod_key, 0x100),
-            SettingsIconSlot::fluent(FluentIcon::Sparkles),
-            strings.style_preset_label,
-            strings.style_preset_description,
-            hl("appearance.style_preset"),
-            |right, _| {
-                let active_preset = state.appearance.active_style_preset();
-                let mut options = vec![
-                    strings.style_preset_acrylic.to_owned(),
-                    strings.style_preset_solid.to_owned(),
-                    strings.style_preset_translucent.to_owned(),
-                    strings.style_preset_flat.to_owned(),
-                ];
-                if active_preset == AppearanceStylePreset::Custom {
-                    options.push(strings.style_preset_custom.to_owned());
-                }
-                let selected = match active_preset {
-                    AppearanceStylePreset::Acrylic => 0,
-                    AppearanceStylePreset::Solid => 1,
-                    AppearanceStylePreset::Translucent => 2,
-                    AppearanceStylePreset::Flat => 3,
-                    AppearanceStylePreset::Custom => 4,
-                };
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_STYLE_PRESET_KEY, desc, |idx| {
-                        let preset = match idx {
-                            0 => AppearanceStylePreset::Acrylic,
-                            1 => AppearanceStylePreset::Solid,
-                            2 => AppearanceStylePreset::Translucent,
-                            3 => AppearanceStylePreset::Flat,
-                            _ => AppearanceStylePreset::Custom,
-                        };
-                        SettingsEvent::AppearancePresetApplied(preset)
-                    });
-                });
-            },
-        );
-
         group.card_highlighted(
             mix_key(mod_key, 0x101),
             SettingsIconSlot::fluent(FluentIcon::Palette),
@@ -2208,18 +2255,7 @@ fn render_background_module(
     let mod_key = mix_key(root_key, 0xbac4_0000);
     let hl = |id: &str| view_state.highlighted_item_id.as_deref() == Some(id);
     if config.show_preview_card {
-        col.row_start(mix_key(mod_key, 0x0), 0.0, |row| {
-            let mut preview_layout = RawNodeDesc::container();
-            preview_layout.width = Dim::px(264.0);
-            preview_layout.height = Dim::px(148.0);
-            preview_layout.max_width = Dim::percent(100.0);
-            preview_layout.flex_shrink = 0.0;
-            row.add_with_layout(
-                mix_key(mod_key, 0x1),
-                preview_layout,
-                build_preview_card(config, state),
-            );
-        });
+        render_settings_preview_card(col, mod_key, config, state);
     }
 
     col.settings_card(mix_key(mod_key, 0x10), |card| {
@@ -2235,12 +2271,14 @@ fn render_background_module(
                     strings.background_picture.to_owned(),
                     strings.background_solid_color.to_owned(),
                     strings.background_slideshow.to_owned(),
+                    strings.background_video.to_owned(),
                 ];
                 let selected = match state.background.mode {
                     BackgroundMode::FollowDesktop => 0,
                     BackgroundMode::Picture => 1,
                     BackgroundMode::SolidColor => 2,
                     BackgroundMode::Slideshow => 3,
+                    BackgroundMode::Video => 4,
                 };
                 let mut desc = SelectDesc::new(Rect::ZERO, options);
                 desc.initial_selection = Some(selected);
@@ -2252,6 +2290,7 @@ fn render_background_module(
                             1 => BackgroundMode::Picture,
                             2 => BackgroundMode::SolidColor,
                             3 => BackgroundMode::Slideshow,
+                            4 => BackgroundMode::Video,
                             _ => BackgroundMode::FollowDesktop,
                         };
                         SettingsEvent::BackgroundChanged(next_bg)
@@ -2487,6 +2526,55 @@ fn render_background_module(
                     state,
                     strings,
                     hl("background.fit"),
+                );
+            }
+            BackgroundMode::Video => {
+                let current_video = state
+                    .background
+                    .video_path
+                    .as_deref()
+                    .and_then(|raw| raw.rsplit(['/', '\\']).next())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or(strings.background_no_video_selected);
+                card.row_highlighted(
+                    mix_key(mod_key, 0x60),
+                    strings.background_video,
+                    current_video,
+                    hl("background.video"),
+                    |right, _| {
+                        let k = encode_action_key(KIND_BG_BROWSE_VIDEO, 0);
+                        right.unscoped(|ui| {
+                            ui.button_action(
+                                k,
+                                ButtonDesc::label(strings.background_browse_video)
+                                    .variant(ButtonVariant::Primary)
+                                    .size(ButtonSize::Sm)
+                                    .shell_icon(FluentIcon::Video),
+                                SettingsEvent::BrowseVideoRequested,
+                            );
+                        });
+                    },
+                );
+                render_fit_row(
+                    card,
+                    mix_key(mod_key, 0x61),
+                    state,
+                    strings,
+                    hl("background.fit"),
+                );
+                render_opacity_row(
+                    card,
+                    mix_key(mod_key, 0x62),
+                    state,
+                    strings,
+                    hl("background.scrim"),
+                );
+                render_scrim_row(
+                    card,
+                    mix_key(mod_key, 0x63),
+                    state,
+                    strings,
+                    hl("background.scrim"),
                 );
             }
         }
@@ -4021,7 +4109,7 @@ mod tests {
         KIND_ACCENT_BRAND, KIND_ACCENT_HEX_APPLY, KIND_ACCENT_PALETTE, KIND_ANIM_SPEED_PRESET,
         KIND_BACKDROP, KIND_BG_FIT, KIND_BG_MODE, KIND_BG_SOLID_PALETTE, KIND_LOCALE_SELECT,
         KIND_NAV_MODULE, KIND_REDUCED_MOTION, KIND_RESET_MODULE, KIND_SEARCH_HIT,
-        KIND_STYLE_PRESET, KIND_SURFACE_STYLE, KIND_THEME_PREF, KIND_UI_SCALE_PRESET,
+        KIND_SURFACE_STYLE, KIND_THEME_PREF, KIND_UI_SCALE_PRESET,
         SETTINGS_ACCENT_COLOR_PICKER_KEY, SettingsActionDecoder, decode_action_key,
         encode_action_key, format_hex_rgb, parse_hex_rgb,
     };
@@ -4029,9 +4117,8 @@ mod tests {
     use unbound_theme::SurfaceStyle;
 
     use crate::{
-        AccentMode, AppearanceStylePreset, BackdropPreferenceKind, BuiltinSettingsModule,
-        SettingsEvent, SettingsModuleId, SettingsRegistry, SettingsState, SettingsStrings,
-        SettingsViewState, apply_event,
+        AccentMode, BackdropPreferenceKind, BuiltinSettingsModule, SettingsEvent, SettingsModuleId,
+        SettingsRegistry, SettingsState, SettingsStrings, SettingsViewState, apply_event,
     };
 
     #[test]
@@ -4069,19 +4156,7 @@ mod tests {
         }
         assert_eq!(state.appearance.theme, ThemePreference::Dark);
 
-        // 界面风格快捷预设、表面材质与后景材质。
-        let ev = SettingsActionDecoder::decode(
-            encode_action_key(KIND_STYLE_PRESET, 1),
-            &state,
-            &mut view_state,
-            &registry,
-        );
-        assert_eq!(
-            ev,
-            Some(SettingsEvent::AppearancePresetApplied(
-                AppearanceStylePreset::Solid
-            ))
-        );
+        // 表面材质与后景材质。
         let ev = SettingsActionDecoder::decode(
             encode_action_key(KIND_SURFACE_STYLE, 3),
             &state,

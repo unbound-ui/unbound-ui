@@ -10,18 +10,21 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_asset::{AssetId, VideoSurfaceHandle};
 use unbound_gpu::data::{
-    BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement,
+    BlendMode, ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, ImageChannelMask,
+    PrimFlags, PrimType, SubElement,
 };
 use unbound_math::color::linear_to_srgb;
 use unbound_math::{Color, Rect, Vec2};
 use unbound_theme::{
-    BackgroundMode, DEFAULT_BACKGROUND_SCRIM_STRENGTH, DEFAULT_SOLID_BACKGROUND_COLOR,
-    SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemeKind, Token,
-    compute_readability_scrim_for_surface,
+    BackdropPreferenceKind, BackgroundFit, BackgroundMode, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
+    DEFAULT_SOLID_BACKGROUND_COLOR, SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemeKind, Token,
+    compute_readability_scrim_for_surface, resolve_custom_backdrop_fusion,
 };
 
 use crate::ergonomics::{TextCtx, UiWidget};
+use crate::image::{ImageAssetResolver, ObjectFit, ResolvedImage, fit_image};
 use crate::primitive::{instance, outlined};
 use crate::{ControlState, WidgetOutput};
 
@@ -37,6 +40,29 @@ pub const SETTINGS_PREVIEW_CARD_RADIUS: f32 = 8.0;
 /// 预览卡内部微型应用窗口圆角半径（逻辑像素）。
 pub const SETTINGS_PREVIEW_WINDOW_RADIUS: f32 = 6.0;
 
+/// 顶部设置预览卡的底层背景视觉源句柄（纯渲染句柄，零解码器依赖）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PreviewBackdropVisual {
+    /// 无外部纹理，回退至解析矢量渐变或纯色底板。
+    #[default]
+    None,
+    /// 已上传或解码中的静态图像资源（桌面壁纸、自定义图片或幻灯片当前帧）。
+    StaticImage(AssetId),
+    /// 与主窗口共享的实时视频表面句柄（零拷贝复用同一显存槽位）。
+    VideoSurface(VideoSurfaceHandle),
+}
+
+/// 将 [`BackgroundFit`] 映射为图像图元采样 [`ObjectFit`]。
+#[must_use]
+pub const fn background_fit_to_object_fit(fit: BackgroundFit) -> ObjectFit {
+    match fit {
+        BackgroundFit::Fill | BackgroundFit::Span => ObjectFit::Cover,
+        BackgroundFit::Fit => ObjectFit::Contain,
+        BackgroundFit::Stretch => ObjectFit::Fill,
+        BackgroundFit::Tile | BackgroundFit::Center => ObjectFit::None,
+    }
+}
+
 /// Win11 设置预览卡的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsPreviewCardDesc {
@@ -44,7 +70,7 @@ pub struct SettingsPreviewCardDesc {
     pub theme_kind: ThemeKind,
     /// 品牌强调色（用于微型窗口高亮按钮、强调指示条与背景柔光）。
     pub accent_color: Color,
-    /// 背景呈现模式（跟随桌面 / 图片 / 纯色 / 幻灯片）。
+    /// 背景呈现模式（跟随桌面 / 图片 / 纯色 / 幻灯片 / 视频）。
     pub background_mode: BackgroundMode,
     /// 纯色背景模式下的填充色或回退底色。
     pub solid_color: Color,
@@ -52,6 +78,18 @@ pub struct SettingsPreviewCardDesc {
     pub transparency_enabled: bool,
     /// 全局表面材质风格（毛玻璃 / 纯色 / 半透明薄纱 / 极简扁平，默认 [`SurfaceStyle::Acrylic`]）。
     pub surface_style: SurfaceStyle,
+    /// 窗口后景材质偏好（云母 / 云母替代 / 亚克力 / 无，默认 [`BackdropPreferenceKind::Mica`]）。
+    pub backdrop_kind: BackdropPreferenceKind,
+    /// 背景图或视频的契合方式（默认 [`BackgroundFit::Fill`]）。
+    pub background_fit: BackgroundFit,
+    /// 背景图层不透明度（`0.0..=1.0`，默认 `1.0`）。
+    pub background_opacity: f32,
+    /// 是否在微型窗口标题栏与边框上着色强调色（默认 `false`）。
+    pub show_accent_on_title_bar: bool,
+    /// 底层真实桌面壁纸、自定义图片或实时视频表面句柄。
+    pub backdrop_visual: PreviewBackdropVisual,
+    /// 可选预模糊底板图像资源（用于静态图/壁纸的微型窗口后景透出）。
+    pub blurred_backdrop_asset: Option<AssetId>,
     /// 前景可读性保护薄纱强度（`0.0..=1.0`，默认 [`DEFAULT_BACKGROUND_SCRIM_STRENGTH`]）。
     pub scrim_strength: f32,
     /// 可选无障碍与后景标签描述（为空时使用默认英文标签）。
@@ -73,6 +111,12 @@ impl Default for SettingsPreviewCardDesc {
             solid_color: Color::from_hex(DEFAULT_SOLID_BACKGROUND_COLOR),
             transparency_enabled: true,
             surface_style: SurfaceStyle::Acrylic,
+            backdrop_kind: BackdropPreferenceKind::Mica,
+            background_fit: BackgroundFit::Fill,
+            background_opacity: 1.0,
+            show_accent_on_title_bar: false,
+            backdrop_visual: PreviewBackdropVisual::None,
+            blurred_backdrop_asset: None,
             scrim_strength: DEFAULT_BACKGROUND_SCRIM_STRENGTH,
             backdrop_label: None,
             width: SETTINGS_PREVIEW_CARD_WIDTH,
@@ -118,6 +162,52 @@ impl SettingsPreviewCardDesc {
     #[must_use]
     pub const fn with_surface_style(mut self, style: SurfaceStyle) -> Self {
         self.surface_style = style;
+        self
+    }
+
+    /// 设置窗口后景材质偏好（云母 / 云母替代 / 亚克力 / 无）。
+    #[must_use]
+    pub const fn with_backdrop_kind(mut self, kind: BackdropPreferenceKind) -> Self {
+        self.backdrop_kind = kind;
+        self
+    }
+
+    /// 设置背景图或视频的契合方式。
+    #[must_use]
+    pub const fn with_background_fit(mut self, fit: BackgroundFit) -> Self {
+        self.background_fit = fit;
+        self
+    }
+
+    /// 设置背景图层不透明度（非有限值安全回退为 `1.0`）。
+    #[must_use]
+    pub fn with_background_opacity(mut self, opacity: f32) -> Self {
+        self.background_opacity = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self
+    }
+
+    /// 设置是否在微型窗口标题栏与边框上着色强调色。
+    #[must_use]
+    pub const fn with_show_accent_on_title_bar(mut self, enabled: bool) -> Self {
+        self.show_accent_on_title_bar = enabled;
+        self
+    }
+
+    /// 绑定底层真实桌面壁纸、自定义图片或实时视频表面句柄。
+    #[must_use]
+    pub const fn with_backdrop_visual(mut self, visual: PreviewBackdropVisual) -> Self {
+        self.backdrop_visual = visual;
+        self
+    }
+
+    /// 绑定可选预模糊底板图像资源（用于微型窗口内部云母/亚克力模糊透出）。
+    #[must_use]
+    pub const fn with_blurred_backdrop_asset(mut self, asset: Option<AssetId>) -> Self {
+        self.blurred_backdrop_asset = asset;
         self
     }
 
@@ -403,15 +493,104 @@ fn resolve_backdrop_palette(
             };
             (start, end, glow, wave, deco_opacity)
         }
+        BackgroundMode::Video => {
+            let start = match desc.theme_kind {
+                ThemeKind::Light => mix_rgba8([142, 168, 224, 255], accent_rgba, 0.25),
+                ThemeKind::Dark => mix_rgba8([18, 22, 42, 255], accent_rgba, 0.22),
+                ThemeKind::HighContrast => [6, 6, 6, 255],
+            };
+            let end = match desc.theme_kind {
+                ThemeKind::Light => mix_rgba8([212, 184, 232, 255], accent_rgba, 0.20),
+                ThemeKind::Dark => mix_rgba8([52, 28, 76, 255], accent_rgba, 0.28),
+                ThemeKind::HighContrast => [22, 22, 22, 255],
+            };
+            let glow = mix_rgba8([112, 164, 244, 200], accent_rgba, 0.45);
+            let wave = mix_rgba8([188, 108, 214, 185], accent_rgba, 0.35);
+            let deco_opacity = if desc.theme_kind == ThemeKind::HighContrast {
+                0.0
+            } else {
+                0.86
+            };
+            (start, end, glow, wave, deco_opacity)
+        }
     }
 }
 
-/// 发射 Win11 设置预览卡图元与无障碍节点。
+/// 向输出追加单个采样纹理图元（支持圆角与预旋转还原）。
+#[allow(clippy::too_many_arguments)]
+fn push_resolved_image(
+    target_rect: Rect,
+    radii: [f32; 4],
+    image: ResolvedImage,
+    sample_uv: Rect,
+    opacity: f32,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    let mapped_sample = if image.rotate_ccw90 {
+        Rect::new(
+            1.0 - sample_uv.max().y,
+            sample_uv.origin.x,
+            sample_uv.height(),
+            sample_uv.width(),
+        )
+    } else {
+        sample_uv
+    };
+    let uv = Rect::new(
+        image.uv.origin.x + mapped_sample.origin.x * image.uv.width(),
+        image.uv.origin.y + mapped_sample.origin.y * image.uv.height(),
+        mapped_sample.width() * image.uv.width(),
+        mapped_sample.height() * image.uv.height(),
+    );
+    let payload_idx = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
+    payloads.push(
+        GpuPayload::image_sampled(
+            [uv.origin.x, uv.origin.y],
+            [uv.max().x, uv.max().y],
+            ImageChannelMask::Rgba,
+            true,
+            ExternalTextureFilter::Linear,
+            false,
+        )
+        .with_image_rotate_ccw90(image.rotate_ccw90),
+    );
+    let mut prim = instance(
+        target_rect,
+        radii,
+        Token::NONE,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::Image,
+        SubElement::Content,
+        z,
+    );
+    prim.border_token_or_tex = image.layer;
+    prim.extra_payload_idx = payload_idx;
+    prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity.clamp(0.0, 1.0));
+    primitives.push(prim);
+}
+
+/// 发射 Win11 设置预览卡图元与无障碍节点（无外部纹理时自动回退至解析矢量渐变）。
 ///
-/// 当 `rect` 宽高非正或非有限时安全返回空 [`WidgetOutput`]；正常尺寸下在所有
+/// 当 `rect` 宽高非正或非有限时安全返回空 [`WidgetOutput`]；无外部纹理时在所有
 /// [`ThemeKind`]、[`BackgroundMode`] 与透明开关组合下输出恒定数量（20 个）解析图元。
 #[must_use]
 pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) -> WidgetOutput {
+    render_settings_preview_card_with_assets(desc, rect, None, None, None)
+}
+
+/// 发射支持真实壁纸/自定义图与共享视频表面句柄的 Win11 设置预览卡图元。
+#[must_use]
+pub fn render_settings_preview_card_with_assets(
+    desc: &SettingsPreviewCardDesc,
+    rect: Rect,
+    resolver: Option<&dyn ImageAssetResolver>,
+    resolved_video: Option<ResolvedImage>,
+    resolved_video_blurred: Option<ResolvedImage>,
+) -> WidgetOutput {
     if !rect.width().is_finite()
         || !rect.height().is_finite()
         || rect.width() <= 0.0
@@ -425,13 +604,40 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
         .min(rect.width() * 0.5)
         .min(rect.height() * 0.5);
     let accent_rgba = color_to_srgb8(desc.accent_color.with_alpha(1.0));
-    let (bg_start, bg_end, bloom_rgba, ridge_rgba, deco_opacity) =
+    let (bg_start, bg_end, bloom_rgba, ridge_rgba, raw_deco_opacity) =
         resolve_backdrop_palette(desc, accent_rgba);
+
+    let resolved_outer_image = if desc.background_mode == BackgroundMode::SolidColor {
+        None
+    } else {
+        match desc.backdrop_visual {
+            PreviewBackdropVisual::None => None,
+            PreviewBackdropVisual::StaticImage(id) => resolver.and_then(|r| r.resolve(id)),
+            PreviewBackdropVisual::VideoSurface(_) => resolved_video,
+        }
+    };
+    let deco_opacity = if resolved_outer_image.is_some() {
+        0.0
+    } else {
+        raw_deco_opacity
+    };
+
     let scrim_strength = if desc.scrim_strength.is_finite() {
         desc.scrim_strength.clamp(0.0, 1.0)
     } else {
         DEFAULT_BACKGROUND_SCRIM_STRENGTH
     };
+    let bg_opacity = if desc.background_opacity.is_finite() {
+        desc.background_opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let fusion = resolve_custom_backdrop_fusion(
+        desc.backdrop_kind,
+        desc.theme_kind,
+        desc.transparency_enabled,
+        scrim_strength,
+    );
     let card_recipe = SurfaceRecipe::resolve(
         desc.theme_kind,
         desc.surface_style,
@@ -448,15 +654,15 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
         desc.theme_kind,
         desc.surface_style,
         desc.transparency_enabled,
-        scrim_strength,
+        fusion.scrim_strength,
     );
     let scrim_rgba = color_to_srgb8(scrim_color.with_alpha(1.0));
     let allow_translucent = desc.transparency_enabled
         && desc.surface_style.uses_transparency()
         && desc.theme_kind != ThemeKind::HighContrast;
 
-    let mut primitives = Vec::with_capacity(20);
-    let mut payloads = Vec::with_capacity(16);
+    let mut primitives = Vec::with_capacity(22);
+    let mut payloads = Vec::with_capacity(18);
 
     // 1. 微型桌面底板（纯色或优雅对角渐变，单图元完成）
     push_rgba_linear(
@@ -572,7 +778,10 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
     let win_radius = SETTINGS_PREVIEW_WINDOW_RADIUS
         .min(win_rect.width() * 0.5)
         .min(win_rect.height() * 0.5);
-    let win_body_alpha = if card_recipe.fill_opacity >= 0.999 {
+    let win_body_alpha = if card_recipe.fill_opacity >= 0.999
+        || (desc.backdrop_kind == BackdropPreferenceKind::None
+            && desc.background_mode == BackgroundMode::FollowDesktop)
+    {
         1.0
     } else if matches!(desc.surface_style, SurfaceStyle::Translucent) {
         (scrim_alpha * 1.06).clamp(0.45, 0.86)
@@ -589,9 +798,10 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
         &mut payloads,
     );
 
-    // 7. 微型应用窗口边框（高对比或明暗均清晰可辨）
+    // 7. 微型应用窗口边框（开启标题栏强调色时同步着色边框）
     let win_border_token = match desc.theme_kind {
         ThemeKind::HighContrast => Token::OUTLINE_STRONG,
+        ThemeKind::Light | ThemeKind::Dark if desc.show_accent_on_title_bar => Token::PRIMARY,
         ThemeKind::Light | ThemeKind::Dark => Token::CARD_BORDER,
     };
     primitives.push(outlined(
@@ -628,10 +838,15 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
     let title_x = content_x + indicator_w + 5.0_f32.min(content_w * 0.1);
     let title_h = (win_rect.height() * 0.075).clamp(2.5, 6.0);
     let title_w = ((content_w - (title_x - content_x)) * 0.58).max(0.0);
-    let title_bar_rgba = match desc.theme_kind {
-        ThemeKind::Light => [42, 42, 46, 220],
-        ThemeKind::Dark => [232, 234, 240, 225],
-        ThemeKind::HighContrast => [255, 255, 255, 255],
+    let title_bar_rgba = if desc.show_accent_on_title_bar && desc.theme_kind != ThemeKind::HighContrast
+    {
+        accent_rgba
+    } else {
+        match desc.theme_kind {
+            ThemeKind::Light => [42, 42, 46, 220],
+            ThemeKind::Dark => [232, 234, 240, 225],
+            ThemeKind::HighContrast => [255, 255, 255, 255],
+        }
     };
     push_rgba_solid(
         Rect::new(
@@ -843,6 +1058,53 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
         z + 11,
     ));
 
+    // 13. 真实桌面壁纸 / 自定义图片 / 共享视频表面底层纹理（z + 1，位于纯色回退之上、任务栏之下）
+    let object_fit = background_fit_to_object_fit(desc.background_fit);
+    if let Some(outer_img) = resolved_outer_image {
+        let fitted = fit_image(rect, outer_img.size, object_fit);
+        push_resolved_image(
+            fitted.rect,
+            [card_radius; 4],
+            outer_img,
+            fitted.uv,
+            bg_opacity,
+            z + 1,
+            &mut primitives,
+            &mut payloads,
+        );
+    }
+
+    // 14. 微型应用窗口内部云母/亚克力预模糊底板（z + 4，按窗口相对 UV 子矩形对齐，位于窗口薄纱之下）
+    if allow_translucent && desc.backdrop_kind != BackdropPreferenceKind::None {
+        let blurred_img = desc
+            .blurred_backdrop_asset
+            .and_then(|id| resolver.and_then(|r| r.resolve(id)))
+            .or(resolved_video_blurred);
+        if let Some(blur_img) = blurred_img {
+            let fitted_outer = fit_image(rect, blur_img.size, object_fit);
+            let rx0 = ((win_rect.origin.x - rect.origin.x) / rect.width()).clamp(0.0, 1.0);
+            let ry0 = ((win_rect.origin.y - rect.origin.y) / rect.height()).clamp(0.0, 1.0);
+            let rw = (win_rect.width() / rect.width()).clamp(0.0, 1.0 - rx0);
+            let rh = (win_rect.height() / rect.height()).clamp(0.0, 1.0 - ry0);
+            let sub_uv = Rect::new(
+                fitted_outer.uv.origin.x + rx0 * fitted_outer.uv.width(),
+                fitted_outer.uv.origin.y + ry0 * fitted_outer.uv.height(),
+                rw * fitted_outer.uv.width(),
+                rh * fitted_outer.uv.height(),
+            );
+            push_resolved_image(
+                win_rect,
+                [win_radius; 4],
+                blur_img,
+                sub_uv,
+                bg_opacity,
+                z + 4,
+                &mut primitives,
+                &mut payloads,
+            );
+        }
+    }
+
     let label = desc
         .backdrop_label
         .as_deref()
@@ -925,6 +1187,7 @@ mod tests {
                 BackgroundMode::Picture,
                 BackgroundMode::SolidColor,
                 BackgroundMode::Slideshow,
+                BackgroundMode::Video,
             ] {
                 for transparency_enabled in [false, true] {
                     for surface_style in SurfaceStyle::ALL {
@@ -988,7 +1251,7 @@ mod tests {
         // 索引 6=微型窗口主体，14=窗口阴影，15=顶部高光，16=浮层阴影，17=浮层主体。
         assert!(acrylic.primitives[6].opacity() < 0.9);
         assert!(acrylic.primitives[14].opacity() > 0.0);
-        assert!(acrylic.primitives[15].opacity() > 0.0);
+        assert_eq!(acrylic.primitives[15].opacity(), 0.0);
         assert!(acrylic.primitives[17].opacity() < 0.9);
 
         assert!((solid.primitives[6].opacity() - 1.0).abs() < 0.02);
@@ -1056,5 +1319,88 @@ mod tests {
                 .primitives
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn real_static_and_video_handles_emit_image_primitives_and_accent_title_bar() {
+        use unbound_asset::{AssetId, VideoSurfaceHandle};
+        use unbound_gpu::data::PrimType;
+        use unbound_math::Vec2;
+        use unbound_theme::{BackdropPreferenceKind, BackgroundFit, Token};
+
+        use crate::image::{ImageAssetResolver, ResolvedImage};
+        use crate::settings_preview_card::{
+            PreviewBackdropVisual, render_settings_preview_card_with_assets,
+        };
+
+        struct StubResolver;
+        impl ImageAssetResolver for StubResolver {
+            fn resolve(&self, id: AssetId) -> Option<ResolvedImage> {
+                Some(ResolvedImage {
+                    layer: id.0,
+                    uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                    size: Vec2::new(1920.0, 1080.0),
+                    rotate_ccw90: false,
+                })
+            }
+        }
+
+        let rect = preview_rect();
+        let static_desc = SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
+            .with_background_mode(BackgroundMode::Picture)
+            .with_backdrop_kind(BackdropPreferenceKind::Mica)
+            .with_background_fit(BackgroundFit::Fill)
+            .with_background_opacity(0.85)
+            .with_show_accent_on_title_bar(true)
+            .with_backdrop_visual(PreviewBackdropVisual::StaticImage(AssetId(7)))
+            .with_blurred_backdrop_asset(Some(AssetId(8)));
+
+        let static_out =
+            render_settings_preview_card_with_assets(&static_desc, rect, Some(&StubResolver), None, None);
+        assert_bounds_inside(rect, &static_out);
+        let image_prims: Vec<_> = static_out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .collect();
+        assert_eq!(image_prims.len(), 2);
+        assert_eq!(image_prims[0].border_token_or_tex, 7);
+        assert_eq!(image_prims[1].border_token_or_tex, 8);
+        // 索引 7 为微型窗口边框，开启标题栏强调色时应着色为 ACCENT_PRIMARY。
+        assert_eq!(
+            static_out.primitives[7].border_token_or_tex,
+            u32::from(Token::PRIMARY.raw())
+        );
+
+        let video_desc = SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
+            .with_background_mode(BackgroundMode::Video)
+            .with_backdrop_kind(BackdropPreferenceKind::Acrylic)
+            .with_backdrop_visual(PreviewBackdropVisual::VideoSurface(VideoSurfaceHandle(42)));
+        let video_img = ResolvedImage {
+            layer: 99,
+            uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+            size: Vec2::new(1280.0, 720.0),
+            rotate_ccw90: false,
+        };
+        let video_blur = ResolvedImage {
+            layer: 100,
+            ..video_img
+        };
+        let video_out = render_settings_preview_card_with_assets(
+            &video_desc,
+            rect,
+            None,
+            Some(video_img),
+            Some(video_blur),
+        );
+        assert_bounds_inside(rect, &video_out);
+        let video_prims: Vec<_> = video_out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .collect();
+        assert_eq!(video_prims.len(), 2);
+        assert_eq!(video_prims[0].border_token_or_tex, 99);
+        assert_eq!(video_prims[1].border_token_or_tex, 100);
     }
 }

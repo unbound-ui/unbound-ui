@@ -8,8 +8,8 @@
 //! - 延迟图标指令（[`IconDrawCommand`]）与统一上下文（[`IconEmitContext`]）确保全部控件与宿主共享单一 `IconAtlas` 并满足 1:1 物理像素对齐。
 
 use unbound_gpu::data::{
-    CLIP_NONE, ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, ImageChannelMask, PrimType,
-    SubElement,
+    CLIP_NONE, ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, ImageChannelMask,
+    PrimFlags, PrimType, SubElement, pack_rgba8,
 };
 use unbound_icons::{
     AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, FluentIcon, FontIconSource,
@@ -20,6 +20,7 @@ use unbound_icons::{
     pack_rgba_straight_padded_bleed, physical_icon_size, rasterize_path_r8, rasterize_svg_r8,
     rasterize_svg_rgba8, resize_rgba8_bilinear, split_semantic_svg_layers,
 };
+use unbound_math::color::{Color, linear_to_srgb};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -52,6 +53,8 @@ pub struct IconDrawCommand {
     pub clip_idx: u32,
     /// 局部变换节点索引（默认 `0`）。
     pub transform_idx: u32,
+    /// 可选直传线性前景色（用于徽章内部字形等固定高对比色，解析时写入 `PrimFlags::DIRECT_RGBA_FILL`）。
+    pub direct_color: Option<Color>,
 }
 
 impl IconDrawCommand {
@@ -64,6 +67,7 @@ impl IconDrawCommand {
             options,
             clip_idx: CLIP_NONE,
             transform_idx: 0,
+            direct_color: None,
         }
     }
 
@@ -90,6 +94,13 @@ impl IconDrawCommand {
     #[must_use]
     pub const fn with_transform(mut self, transform_idx: u32) -> Self {
         self.transform_idx = transform_idx;
+        self
+    }
+
+    /// 绑定直传线性前景色（解析图元时自动编码为 sRGB RGBA8 并启用 `DIRECT_RGBA_FILL`）。
+    #[must_use]
+    pub const fn with_direct_color(mut self, color: Color) -> Self {
+        self.direct_color = Some(color);
         self
     }
 }
@@ -243,9 +254,22 @@ impl<'a> IconEmitContext<'a> {
         for cmd in commands.drain(..) {
             let start = primitives.len();
             self.emit_icon(&cmd.source, cmd.rect, cmd.options, primitives, payloads);
+            let direct_rgba = cmd.direct_color.map(|color| {
+                let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                pack_rgba8([
+                    to_u8(linear_to_srgb(color.r)),
+                    to_u8(linear_to_srgb(color.g)),
+                    to_u8(linear_to_srgb(color.b)),
+                    to_u8(color.a),
+                ])
+            });
             for prim in &mut primitives[start..] {
                 prim.clip_idx = cmd.clip_idx;
                 prim.transform_idx = cmd.transform_idx;
+                if let Some(packed) = direct_rgba {
+                    prim.fill_token_or_uv = packed;
+                    prim.prim_type_and_flags |= u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+                }
             }
         }
     }

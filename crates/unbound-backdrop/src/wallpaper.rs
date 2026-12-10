@@ -300,6 +300,202 @@ pub fn wallpaper_path() -> Option<PathBuf> {
     }
 }
 
+/// 壁纸查询上下文：可选携带目标窗口句柄与显示器句柄，用于多屏独立壁纸与虚拟桌面壁纸解析。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct WallpaperQuery {
+    /// 目标窗口原生句柄（Windows 下为 `HWND` 指针值；用于查询所在虚拟桌面 GUID 与显示器）。
+    pub hwnd: Option<isize>,
+    /// 目标显示器原生句柄（Windows 下为 `HMONITOR` 指针值；优先于 `hwnd` 自动推导）。
+    pub monitor_handle: Option<isize>,
+}
+
+impl WallpaperQuery {
+    /// 按目标窗口原生句柄构造壁纸查询。
+    #[must_use]
+    pub const fn for_window(hwnd: isize) -> Self {
+        Self {
+            hwnd: Some(hwnd),
+            monitor_handle: None,
+        }
+    }
+
+    /// 附加目标显示器原生句柄。
+    #[must_use]
+    pub const fn with_monitor(mut self, monitor_handle: isize) -> Self {
+        self.monitor_handle = Some(monitor_handle);
+        self
+    }
+}
+
+/// 解析出的桌面壁纸内容（静态图片路径或系统纯色背景）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WallpaperContent {
+    /// 本地静态壁纸文件路径。
+    ImagePath(PathBuf),
+    /// 系统纯色桌面背景（sRGB8 RGBA）。
+    SolidColor([u8; 4]),
+}
+
+/// 面向具体窗口/显示器解析出的桌面壁纸与屏幕几何结果。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedWallpaper {
+    /// 壁纸内容（图片路径或纯色背景）。
+    pub content: WallpaperContent,
+    /// 目标显示器旋转后的真实物理像素矩形（未知时为 `None`）。
+    pub monitor_rect: Option<crate::plan::PixelRect>,
+    /// 窗口所在虚拟桌面 GUID 字符串（仅 Windows 虚拟桌面模式可用）。
+    pub virtual_desktop_id: Option<String>,
+}
+
+/// 将 Windows `GUID` 四段字段格式化为注册表键使用的 `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}` 大写形式。
+#[must_use]
+pub fn format_guid_braced(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> String {
+    format!(
+        "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+        data1,
+        data2,
+        data3,
+        data4[0],
+        data4[1],
+        data4[2],
+        data4[3],
+        data4[4],
+        data4[5],
+        data4[6],
+        data4[7],
+    )
+}
+
+/// 将 Win32 `COLORREF`（`0x00BBGGRR`）转换为 sRGB8 RGBA。
+#[must_use]
+pub const fn colorref_to_rgba8(colorref: u32) -> [u8; 4] {
+    let r = (colorref & 0xFF) as u8;
+    let g = ((colorref >> 8) & 0xFF) as u8;
+    let b = ((colorref >> 16) & 0xFF) as u8;
+    [r, g, b, 255]
+}
+
+/// 按窗口/显示器上下文解析当前桌面壁纸（支持 Windows 多屏独立壁纸、虚拟桌面独立壁纸与显示器旋转几何）。
+#[must_use]
+pub fn resolve_wallpaper(query: WallpaperQuery) -> Option<ResolvedWallpaper> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_resolve_wallpaper_sta(query)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = query;
+        let path = wallpaper_path()?;
+        Some(ResolvedWallpaper {
+            content: WallpaperContent::ImagePath(path),
+            monitor_rect: primary_screen_rect(),
+            virtual_desktop_id: None,
+        })
+    }
+}
+
+/// 读取指定窗口/显示器上下文对应的壁纸源指纹。
+#[must_use]
+pub fn wallpaper_stamp_for_query(query: WallpaperQuery) -> Option<WallpaperStamp> {
+    use std::hash::{Hash, Hasher};
+
+    let Some(resolved) = resolve_wallpaper(query) else {
+        #[cfg(not(target_os = "windows"))]
+        {
+            return Some(PROCEDURAL_WALLPAPER_STAMP);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            return None;
+        }
+    };
+
+    match resolved.content {
+        WallpaperContent::ImagePath(path) => {
+            let metadata = std::fs::metadata(&path).ok()?;
+            let modified = metadata.modified().ok()?;
+            let since_epoch = modified.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            path.hash(&mut hasher);
+            if let Some(rect) = resolved.monitor_rect {
+                rect.width.hash(&mut hasher);
+                rect.height.hash(&mut hasher);
+            }
+            if let Some(vd) = resolved.virtual_desktop_id.as_deref() {
+                vd.hash(&mut hasher);
+            }
+            Some(WallpaperStamp {
+                path_hash: hasher.finish(),
+                modified_secs: since_epoch.as_secs(),
+                modified_nanos: since_epoch.subsec_nanos(),
+                len: metadata.len(),
+            })
+        }
+        WallpaperContent::SolidColor(rgba) => {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            0x0053_4F4C_4944_u64.hash(&mut hasher);
+            rgba.hash(&mut hasher);
+            if let Some(rect) = resolved.monitor_rect {
+                rect.width.hash(&mut hasher);
+                rect.height.hash(&mut hasher);
+            }
+            Some(WallpaperStamp {
+                path_hash: hasher.finish(),
+                modified_secs: 0,
+                modified_nanos: u32::from_le_bytes(rgba),
+                len: 0,
+            })
+        }
+    }
+}
+
+/// 按窗口/显示器上下文读取并解码壁纸图像（纯色背景生成紧凑 64×64 纯色图像）。
+///
+/// # Errors
+/// Windows 下壁纸路径不可用、读盘失败或图像解码失败时返回可读错误文本。
+pub fn load_wallpaper_for_query(
+    query: WallpaperQuery,
+) -> Result<(Arc<RgbaImage>, SystemTime, u64), String> {
+    if query == WallpaperQuery::default() {
+        return load_wallpaper();
+    }
+    let Some(resolved) = resolve_wallpaper(query) else {
+        #[cfg(not(target_os = "windows"))]
+        {
+            return Ok((procedural_fallback_wallpaper(), SystemTime::UNIX_EPOCH, 0));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            return Err("wallpaper unavailable for query".to_string());
+        }
+    };
+    match resolved.content {
+        WallpaperContent::ImagePath(path) => match load_wallpaper_from_path(&path) {
+            Ok(result) => Ok(result),
+            Err(err) => {
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = err;
+                    Ok((procedural_fallback_wallpaper(), SystemTime::UNIX_EPOCH, 0))
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    Err(err)
+                }
+            }
+        },
+        WallpaperContent::SolidColor(rgba) => {
+            let mut img = RgbaImage::new(64, 64);
+            for y in 0..64 {
+                for x in 0..64 {
+                    img.put_pixel(x, y, rgba);
+                }
+            }
+            Ok((Arc::new(img), SystemTime::UNIX_EPOCH, 0))
+        }
+    }
+}
+
 /// 壁纸源指纹：路径、修改时间与文件大小。
 ///
 /// 只用于判断“是否需要重新生成”，不参与纹理内容。幻灯片或动态壁纸拿不到静态
@@ -535,6 +731,256 @@ fn windows_wallpaper_path() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+#[cfg(target_os = "windows")]
+fn windows_transcoded_wallpaper_path() -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    let path = PathBuf::from(appdata)
+        .join("Microsoft")
+        .join("Windows")
+        .join("Themes")
+        .join("TranscodedWallpaper");
+    path.is_file().then_some(path)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_read_registry_sz(subkey: &str, value_name: &str) -> Option<String> {
+    use std::ffi::c_void;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::HSTRING;
+
+    let subkey_w = HSTRING::from(subkey);
+    let value_w = HSTRING::from(value_name);
+    let mut bytes_needed: u32 = 0;
+    // SAFETY: 首次调用仅查询字符串所需字节数，不写入缓冲区。
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &subkey_w,
+            &value_w,
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&raw mut bytes_needed),
+        )
+    };
+    if status.is_err() || bytes_needed < 2 {
+        return None;
+    }
+    let u16_len = (bytes_needed as usize).div_ceil(2);
+    let mut buf = vec![0u16; u16_len];
+    let mut actual_bytes = (buf.len() * 2) as u32;
+    // SAFETY: `buf` 具有 `actual_bytes` 字节可写空间。
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &subkey_w,
+            &value_w,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast::<c_void>()),
+            Some(&raw mut actual_bytes),
+        )
+    };
+    if status.is_err() {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let text = String::from_utf16_lossy(&buf[..end]).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_resolve_wallpaper_sta(query: WallpaperQuery) -> Option<ResolvedWallpaper> {
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+
+    struct ComGuard;
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            // SAFETY: 与成功返回 `S_OK`/`S_FALSE` 的 `CoInitializeEx` 严格配对。
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    // SAFETY: 在当前线程初始化 STA COM 套间；若当前线程已为 MTA（`RPC_E_CHANGED_MODE`），
+    // 则自动派生临时 STA 线程执行查询，确保绝不破坏调用方套间状态。
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if hr == RPC_E_CHANGED_MODE {
+        return std::thread::Builder::new()
+            .name("unbound-wallpaper-sta".to_owned())
+            .spawn(move || {
+                // SAFETY: 全新线程尚未初始化 COM，可安全进入 STA 套间。
+                let inner_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+                let _guard = inner_hr.is_ok().then_some(ComGuard);
+                windows_resolve_wallpaper_in_sta(query)
+            })
+            .ok()
+            .and_then(|handle| handle.join().ok())
+            .flatten();
+    }
+    let _guard = hr.is_ok().then_some(ComGuard);
+    windows_resolve_wallpaper_in_sta(query)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_resolve_wallpaper_in_sta(query: WallpaperQuery) -> Option<ResolvedWallpaper> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFOEXW, MonitorFromWindow,
+    };
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::{
+        DesktopWallpaper, IDesktopWallpaper, IVirtualDesktopManager, VirtualDesktopManager,
+    };
+    use windows::core::{PCWSTR, PWSTR};
+
+    // 1. 解析目标显示器物理矩形（Windows 旋转 90°/270° 后 `rcMonitor` 自动反映真实物理宽高）。
+    let target_hwnd = query
+        .hwnd
+        .filter(|&h| h != 0)
+        .map(|h| HWND(h as *mut c_void));
+    let target_hmon = query
+        .monitor_handle
+        .filter(|&m| m != 0)
+        .map(|m| HMONITOR(m as *mut c_void))
+        .or_else(|| {
+            target_hwnd.map(|hwnd| {
+                // SAFETY: `hwnd` 非空，仅执行只读显示器句柄查询。
+                unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }
+            })
+        });
+
+    let mut target_rc: Option<RECT> = None;
+    let monitor_rect = target_hmon
+        .and_then(|hmon| {
+            if hmon.0.is_null() {
+                return None;
+            }
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = core::mem::size_of::<MONITORINFOEXW>() as u32;
+            // SAFETY: `cbSize` 已按 `MONITORINFOEXW` 正确初始化。
+            let ok = unsafe { GetMonitorInfoW(hmon, &raw mut info.monitorInfo) };
+            if !ok.as_bool() {
+                return None;
+            }
+            let rc = info.monitorInfo.rcMonitor;
+            target_rc = Some(rc);
+            let w = (rc.right - rc.left).max(0) as u32;
+            let h = (rc.bottom - rc.top).max(0) as u32;
+            (w > 0 && h > 0).then(|| crate::plan::PixelRect::new(rc.left, rc.top, w, h))
+        })
+        .or_else(primary_screen_rect);
+
+    // 2. 优先尝试虚拟桌面独立壁纸（`IVirtualDesktopManager::GetWindowDesktopId`）。
+    let mut virtual_desktop_id: Option<String> = None;
+    if let Some(hwnd) = target_hwnd {
+        // SAFETY: 当前线程已处于 STA COM 套间。
+        if let Ok(vdm) = unsafe {
+            CoCreateInstance::<_, IVirtualDesktopManager>(&VirtualDesktopManager, None, CLSCTX_ALL)
+        } {
+            // SAFETY: `vdm` 为有效 COM 接口指针，`hwnd` 非空。
+            if let Ok(guid) = unsafe { vdm.GetWindowDesktopId(hwnd) } {
+                let guid_str = format_guid_braced(guid.data1, guid.data2, guid.data3, guid.data4);
+                let subkey = format!(
+                    "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops\\Desktops\\{guid_str}"
+                );
+                virtual_desktop_id = Some(guid_str);
+                if let Some(wp) = windows_read_registry_sz(&subkey, "Wallpaper") {
+                    let path = PathBuf::from(wp);
+                    if path.is_file() {
+                        return Some(ResolvedWallpaper {
+                            content: WallpaperContent::ImagePath(path),
+                            monitor_rect,
+                            virtual_desktop_id,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. 尝试多显示器独立壁纸（`IDesktopWallpaper::GetWallpaper(monitorID)`），并缓存纯色兜底。
+    let mut solid_fallback: Option<[u8; 4]> = None;
+    // SAFETY: 当前线程已处于 STA COM 套间。
+    if let Ok(dw) =
+        unsafe { CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL) }
+    {
+        let mut matched_path: Option<PathBuf> = None;
+        // SAFETY: 读取多显示器总数。
+        if let Ok(count) = unsafe { dw.GetMonitorDevicePathCount() } {
+            let mut first_valid: Option<PathBuf> = None;
+            for idx in 0..count {
+                // SAFETY: `idx < count`，返回的 `PWSTR` 由 `CoTaskMemFree` 释放。
+                let Ok(monitor_id) = (unsafe { dw.GetMonitorDevicePathAt(idx) }) else {
+                    continue;
+                };
+                let rect_matches = target_rc.is_some_and(|expected| {
+                    // SAFETY: `monitor_id` 为有效 COM 分配宽字符串。
+                    unsafe { dw.GetMonitorRECT(PCWSTR(monitor_id.0)) }.is_ok_and(|rc| {
+                        rc.left == expected.left
+                            && rc.top == expected.top
+                            && rc.right == expected.right
+                            && rc.bottom == expected.bottom
+                    })
+                });
+
+                // SAFETY: 查询该显示器对应壁纸路径。
+                let wp_pwstr: Option<PWSTR> = unsafe { dw.GetWallpaper(PCWSTR(monitor_id.0)) }.ok();
+                // SAFETY: 释放 `GetMonitorDevicePathAt` 返回的 COM 内存。
+                unsafe { CoTaskMemFree(Some(monitor_id.0.cast())) };
+
+                if let Some(wp) = wp_pwstr {
+                    // SAFETY: `wp` 为 COM 返回的 NUL 结尾 UTF-16 字符串。
+                    let text = unsafe { wp.to_string() }.ok();
+                    // SAFETY: 释放 `GetWallpaper` 返回的 COM 内存。
+                    unsafe { CoTaskMemFree(Some(wp.0.cast())) };
+                    if let Some(path_str) = text {
+                        let path = PathBuf::from(path_str.trim());
+                        if path.is_file() {
+                            if rect_matches {
+                                matched_path = Some(path);
+                                break;
+                            }
+                            if first_valid.is_none() {
+                                first_valid = Some(path);
+                            }
+                        }
+                    }
+                }
+            }
+            if matched_path.is_none() {
+                matched_path = first_valid;
+            }
+        }
+        if let Some(path) = matched_path {
+            return Some(ResolvedWallpaper {
+                content: WallpaperContent::ImagePath(path),
+                monitor_rect,
+                virtual_desktop_id,
+            });
+        }
+        // SAFETY: 无图片壁纸时读取系统桌面纯色背景作为兜底。
+        if let Ok(colorref) = unsafe { dw.GetBackgroundColor() } {
+            solid_fallback = Some(colorref_to_rgba8(colorref.0));
+        }
+    }
+
+    // 4. 兜底链：`SPI_GETDESKWALLPAPER` → `TranscodedWallpaper` → `GetBackgroundColor`。
+    if let Some(path) = windows_wallpaper_path().or_else(windows_transcoded_wallpaper_path) {
+        return Some(ResolvedWallpaper {
+            content: WallpaperContent::ImagePath(path),
+            monitor_rect,
+            virtual_desktop_id,
+        });
+    }
+    solid_fallback.map(|rgba| ResolvedWallpaper {
+        content: WallpaperContent::SolidColor(rgba),
+        monitor_rect,
+        virtual_desktop_id,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,5 +1089,21 @@ mod tests {
         assert!((primary_screen_scale() - 1.25).abs() < 1e-4);
         assert_eq!(primary_screen_logical_size(), Some((2048, 1152)));
         clear_primary_screen_metrics();
+    }
+
+    #[test]
+    fn guid_and_colorref_helpers_format_windows_values_accurately() {
+        let guid = format_guid_braced(
+            0x1234_5678,
+            0x9ABC,
+            0xDEF0,
+            [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88],
+        );
+        assert_eq!(guid, "{12345678-9ABC-DEF0-1122-334455667788}");
+        // COLORREF 格式为 0x00BBGGRR
+        assert_eq!(colorref_to_rgba8(0x00_AA_55_11), [0x11, 0x55, 0xAA, 255]);
+        let query = WallpaperQuery::for_window(42).with_monitor(99);
+        assert_eq!(query.hwnd, Some(42));
+        assert_eq!(query.monitor_handle, Some(99));
     }
 }

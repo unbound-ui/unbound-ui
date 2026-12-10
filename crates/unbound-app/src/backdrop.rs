@@ -17,11 +17,11 @@
 //! AppEvent::Custom { id, .. } if unbound_app::is_mica_ready_event(id) => DirtyFlags::ALL,
 //! ```
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use unbound_asset::AssetId;
 use unbound_backdrop::{
-    BackdropGenerator, MicaRequest, UvRect, WallpaperStamp, WallpaperTexture, wallpaper_stamp,
+    BackdropGenerator, MicaRequest, UvRect, WallpaperQuery, WallpaperStamp, WallpaperTexture,
 };
 use unbound_math::Rect;
 use unbound_widgets::ImageAssetResolver;
@@ -63,10 +63,10 @@ pub struct MicaBackdrop {
     enabled: bool,
     /// 当前纹理在窗口内的归一化采样区域。
     uv: Rect,
-    /// 缓存的壁纸源指纹：避免每帧查询注册表与文件元数据。
-    wallpaper: Option<WallpaperStamp>,
-    /// 上次查询壁纸指纹的时间。
-    wallpaper_checked: Option<Instant>,
+    /// 事件驱动的壁纸失效代次（每次 OS 壁纸/跨屏/虚拟桌面/旋转通知递增，主线程零同步 I/O）。
+    wallpaper_generation: u64,
+    /// 可选窗口/显示器查询上下文（供后台 STA COM 解析多屏与虚拟桌面独立壁纸）。
+    wallpaper_query: WallpaperQuery,
 }
 
 impl Default for MicaBackdrop {
@@ -81,8 +81,8 @@ impl Default for MicaBackdrop {
             visible: false,
             enabled: true,
             uv: Rect::new(0.0, 0.0, 1.0, 1.0),
-            wallpaper: None,
-            wallpaper_checked: None,
+            wallpaper_generation: 0,
+            wallpaper_query: WallpaperQuery::default(),
         }
     }
 }
@@ -117,6 +117,28 @@ impl MicaBackdrop {
         self.enabled
     }
 
+    /// 由外部 OS 事件（`SystemWallpaperChanged` / `MonitorChanged` / `VirtualDesktopChanged` /
+    /// `DisplayTopologyChanged`）触发壁纸失效，下次 [`Self::sync`] 将在后台线程异步重新生成纹理。
+    ///
+    /// 本方法为纯内存计数递增，在 UI 主线程零磁盘 I/O、零注册表查询。
+    pub fn notify_wallpaper_invalidated(&mut self) {
+        self.wallpaper_generation = self.wallpaper_generation.wrapping_add(1);
+    }
+
+    /// 设置多屏/虚拟桌面壁纸解析上下文；上下文变更时自动标记壁纸失效。
+    pub fn set_wallpaper_query(&mut self, query: WallpaperQuery) {
+        if self.wallpaper_query != query {
+            self.wallpaper_query = query;
+            self.notify_wallpaper_invalidated();
+        }
+    }
+
+    /// 当前事件驱动的壁纸代次（供诊断与单元测试观测）。
+    #[must_use]
+    pub const fn wallpaper_generation(&self) -> u64 {
+        self.wallpaper_generation
+    }
+
     /// 让纹理与后景计划保持同步，并返回采样区域是否变化。
     ///
     /// `texture` 为计划给出的纹理规格；`uv` 为窗口在纹理中的归一化子矩形。
@@ -133,16 +155,14 @@ impl MicaBackdrop {
             return false;
         }
         if let Some(texture) = texture {
-            let now = Instant::now();
-            let stale = self
-                .wallpaper_checked
-                .is_none_or(|checked| now.duration_since(checked) >= Duration::from_secs(2));
-            if stale {
-                self.wallpaper = wallpaper_stamp();
-                self.wallpaper_checked = Some(now);
-            }
+            let event_stamp = Some(WallpaperStamp {
+                path_hash: self.wallpaper_generation,
+                modified_secs: 0,
+                modified_nanos: 0,
+                len: 0,
+            });
             self.generator.sync(
-                MicaRequest::from_texture(&texture, self.wallpaper),
+                MicaRequest::from_texture(&texture, event_stamp).with_query(self.wallpaper_query),
                 move || {
                     if let Some(sender) = wake {
                         sender.send_custom(MICA_READY_EVENT_ID, "");
@@ -424,5 +444,22 @@ mod tests {
         assert!(mica.step_crossfade_for_test(0.15).is_none());
         assert_eq!(mica.previous_asset(), None);
         assert_eq!(mica.asset(), Some(new_id));
+    }
+
+    #[test]
+    fn event_driven_wallpaper_invalidation_advances_generation_without_polling() {
+        let mut mica = MicaBackdrop::new();
+        assert_eq!(mica.wallpaper_generation(), 0);
+
+        mica.notify_wallpaper_invalidated();
+        assert_eq!(mica.wallpaper_generation(), 1);
+
+        let query = WallpaperQuery::for_window(101).with_monitor(202);
+        mica.set_wallpaper_query(query);
+        assert_eq!(mica.wallpaper_generation(), 2);
+
+        // 传入相同查询上下文不应触发无谓失效。
+        mica.set_wallpaper_query(query);
+        assert_eq!(mica.wallpaper_generation(), 2);
     }
 }

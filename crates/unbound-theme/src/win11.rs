@@ -40,6 +40,18 @@ pub(crate) fn veil(alpha: u8) -> u8 {
     (linear * 255.0).round() as u8
 }
 
+/// 透明 Mica/Tabbed 暗色交换链（`B8G8R8A8_SRGB` + `clear_alpha = 0` + DWM 预乘合成）的薄纱校准表。
+///
+/// 在透明清屏的 sRGB 交换链上，低 alpha 白薄纱会因硬件 `lin_to_srgb(a)` 编码产生二次提亮
+/// （例如 `a = 3/255` 在 Mica 画布上实测抬升 `+28` 而非 `+12`）。本校准将深色透明后景下的
+/// `CARD_BG` / `EXPANDER_CONTENT_BG` / `NAV_SELECTED` 映射至 `a = 1` 档位，使实测 Mica 抬升
+/// 稳定落在 `+10.1..+12.6`（与真实 Win11 误差 ≤ ±1.6）。
+pub(crate) fn apply_transparent_mica_dark_calibration(entries: &mut [Color]) {
+    entries[Token::CARD_BG.index()] = c(255, 255, 255, 1);
+    entries[Token::EXPANDER_CONTENT_BG.index()] = c(230, 230, 230, 1);
+    entries[Token::NAV_SELECTED.index()] = c(255, 255, 255, 1);
+}
+
 /// 浅色基准面上的黑色薄纱换算（原理见 [`veil`]）。
 ///
 /// 浅色主题的薄纱是「压暗」而不是「提亮」：线性空间里黑色薄纱会显得比
@@ -83,7 +95,8 @@ pub fn dark() -> Palette {
         (Token::WORKSPACE_PANE_FOCUS_BORDER, c(96, 205, 255, 160)),
         (Token::ACRYLIC_TINT_TRANSIENT, c(44, 44, 44, 255)),
         (Token::ACRYLIC_FALLBACK, c(44, 44, 44, 255)),
-        (Token::FLYOUT_STROKE, c(255, 255, 255, 24)),
+        // 暗色浮层细描边经 veil(18) 线性校正（a=4），避免线性混合下发白至 #5C5C5C。
+        (Token::FLYOUT_STROKE, c(255, 255, 255, veil(18))),
         (Token::CAPTION_CLOSE_HOVER, c(196, 43, 28, 255)),
         (Token::CAPTION_CLOSE_PRESSED, c(178, 42, 26, 255)),
         (Token::ON_CAPTION_CLOSE, c(255, 255, 255, 255)),
@@ -177,13 +190,16 @@ pub fn dark() -> Palette {
         (Token::HEADER_BG, c(32, 32, 32, 0)),
         (Token::NAV_BG, c(32, 32, 32, 0)),
         (Token::NAV_HOVER, c(255, 255, 255, veil(12))),
-        (Token::NAV_SELECTED, c(255, 255, 255, veil(16))),
+        // 侧边栏选中态在 #202020 上线性混合至 #2D2D2D（Δ=+12.8），透明 Mica 下另由 mica_veil 校准。
+        (Token::NAV_SELECTED, c(255, 255, 255, 3)),
         (Token::NAV_TEXT, c(255, 255, 255, 255)),
         (Token::NAV_TEXT_MUTED, c(197, 197, 197, 255)),
         // 深色 `CardBackgroundFillColorDefault` 为 5.12% 白薄纱，叠在 `#202020` 上实测为 (43,43,43)。
-        (Token::CARD_BG, c(255, 255, 255, veil(13))),
+        // 不透明 #202020 暗色画布下线性混合精准命中 Win11 #2B2B2B（42.9，误差 -0.1）；透明 Mica 下另由 mica_veil 校准。
+        (Token::CARD_BG, c(235, 235, 235, 3)),
         // 对齐 WinUI 3 `ExpanderContentBackground`，比卡片背景略深一档的白薄纱。
-        (Token::EXPANDER_CONTENT_BG, c(255, 255, 255, veil(8))),
+        // 去双层叠加后在 #202020 上单层线性混合至 #262626（38.3，对照 Win11 #272727 误差 -0.7）；透明 Mica 下另由 mica_veil 校准。
+        (Token::EXPANDER_CONTENT_BG, c(215, 215, 215, 2)),
         // `NavigationViewContentBackground` = `LayerFillColorDefault`：深色实测 (39,39,39)。
         (Token::NAV_CONTENT_BG, c(255, 255, 255, veil(6))),
         // `ControlStrokeColorDefault` 深色为 15% 黑，叠在 `#202020` 上实测 (29,29,29)。
@@ -827,5 +843,54 @@ mod tests {
         assert!(lp.luminance() < lh.luminance() && lh.luminance() < lpr.luminance());
         let (dp, dh, dpr, _, _) = accent_ramp_from_color(sample, true);
         assert!(dp.luminance() > dh.luminance() && dh.luminance() > dpr.luminance());
+    }
+
+    #[test]
+    fn dark_card_and_expander_tokens_match_win11_opaque_and_transparent_mica_targets() {
+        let dark_pal = dark();
+        let canvas = dark_pal.color(Token::SURFACE);
+        let to_srgb8 = |v: f32| {
+            let s = if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            };
+            (s.clamp(0.0, 1.0) * 255.0).round()
+        };
+
+        // 不透明 #202020 上 CARD_BG 命中 #2B2B2B(43 ± 1)，EXPANDER_CONTENT_BG 命中 #272727(39 ± 1)
+        let card_srgb = to_srgb8(composite_over(dark_pal.color(Token::CARD_BG), canvas).r);
+        let exp_srgb =
+            to_srgb8(composite_over(dark_pal.color(Token::EXPANDER_CONTENT_BG), canvas).r);
+        assert!(
+            (card_srgb - 43.0).abs() <= 1.0,
+            "dark CARD_BG over #202020 should be ~43 (#2B2B2B), got {card_srgb}"
+        );
+        assert!(
+            (exp_srgb - 39.0).abs() <= 1.0,
+            "dark EXPANDER_CONTENT_BG over #202020 should be ~39 (#272727), got {exp_srgb}"
+        );
+        assert_eq!(
+            dark_pal.color(Token::FLYOUT_STROKE),
+            c(255, 255, 255, veil(18))
+        );
+
+        // 透明 Mica 暗色校准：CARD_BG / EXPANDER_CONTENT_BG / NAV_SELECTED 映射至 a=1 档位
+        let mica_pal = dark_pal.with_transparent_mica_calibration(true);
+        assert_eq!(mica_pal.color(Token::CARD_BG), c(255, 255, 255, 1));
+        assert_eq!(
+            mica_pal.color(Token::EXPANDER_CONTENT_BG),
+            c(230, 230, 230, 1)
+        );
+        assert_eq!(mica_pal.color(Token::NAV_SELECTED), c(255, 255, 255, 1));
+
+        // 浅色主题不受暗色透明 Mica 校准影响
+        let light_pal = light();
+        assert_eq!(
+            light_pal
+                .with_transparent_mica_calibration(true)
+                .color(Token::CARD_BG),
+            light_pal.color(Token::CARD_BG)
+        );
     }
 }

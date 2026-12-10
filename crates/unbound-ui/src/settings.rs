@@ -32,25 +32,27 @@ pub use unbound_app::settings::{
     SettingsSection, SettingsUpdateHero, format_settings_metadata,
 };
 pub use unbound_settings::{
-    ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, AppearanceStylePreset,
-    BG_OPACITY_PRESETS, BG_SCRIM_PRESETS, BackdropPreferenceKind, BuiltinSettingsModule,
-    CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB,
-    DEFAULT_LOCALE_TAG, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH,
-    DisplaySettings, FONT_SCALE_PRESETS, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
-    MONO_FONT_PRESETS, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SETTINGS_ACCENT_HEX_INPUT_KEY,
-    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_STYLE_PRESET_KEY,
+    ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, BG_OPACITY_PRESETS, BG_SCRIM_PRESETS,
+    BackdropPreferenceKind, BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY,
+    DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LOCALE_TAG,
+    DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH, DisplaySettings,
+    FONT_SCALE_PRESETS, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
+    MONO_FONT_PRESETS, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, PreviewBackdropVisual,
+    SETTINGS_ACCENT_HEX_INPUT_KEY, SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY,
     SETTINGS_SELECT_SURFACE_STYLE_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
     SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
     SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
     SettingsViewBuilderExt, SettingsViewConfig, SettingsViewState, UI_FONT_PRESETS,
-    UI_SCALE_PRESETS, apply_event, decode_action_key, encode_action_key, format_hex_rgb,
-    parse_hex_rgb, render_settings_view,
+    UI_SCALE_PRESETS, apply_event, backdrop_preference_to_window_backdrop, decode_action_key,
+    encode_action_key, format_hex_rgb, parse_hex_rgb, render_settings_preview_card,
+    render_settings_view,
 };
 pub use unbound_theme::{
-    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, FontSettings, MotionSettings,
-    ReducedMotionMode, SurfaceOverride, SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemePreference,
-    WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, compute_readability_scrim,
-    compute_readability_scrim_for_surface,
+    AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, CustomBackdropFusionParams,
+    FontSettings, MotionSettings, ReducedMotionMode, SurfaceOverride, SurfaceRecipe, SurfaceRole,
+    SurfaceStyle, ThemePreference, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE,
+    compute_readability_scrim, compute_readability_scrim_for_surface,
+    resolve_custom_backdrop_fusion,
 };
 pub use unbound_widgets::{
     SettingsPreviewCardDesc, ThemeModeToggleDesc, emit_settings_preview_card,
@@ -722,57 +724,6 @@ impl SettingsCanvasView {
     ) -> f32 {
         y = self.draw_preview_card(canvas, x, y);
 
-        // 顶层界面风格快捷预设选择行（一键联动窗口后景与表面材质，ADR-0085）。
-        let active_preset = self.state.appearance.active_style_preset();
-        let mut preset_options = vec![
-            (
-                strings.style_preset_acrylic,
-                active_preset == AppearanceStylePreset::Acrylic,
-                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
-                    AppearanceStylePreset::Acrylic,
-                )),
-            ),
-            (
-                strings.style_preset_solid,
-                active_preset == AppearanceStylePreset::Solid,
-                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
-                    AppearanceStylePreset::Solid,
-                )),
-            ),
-            (
-                strings.style_preset_translucent,
-                active_preset == AppearanceStylePreset::Translucent,
-                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
-                    AppearanceStylePreset::Translucent,
-                )),
-            ),
-            (
-                strings.style_preset_flat,
-                active_preset == AppearanceStylePreset::Flat,
-                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
-                    AppearanceStylePreset::Flat,
-                )),
-            ),
-        ];
-        if active_preset == AppearanceStylePreset::Custom {
-            preset_options.push((
-                strings.style_preset_custom,
-                true,
-                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
-                    AppearanceStylePreset::Custom,
-                )),
-            ));
-        }
-        y = self.draw_option_card(
-            canvas,
-            x,
-            y,
-            w,
-            strings.style_preset_label,
-            Some("appearance.style_preset"),
-            &preset_options,
-        );
-
         // 主题模式选择行。
         y = self.draw_option_card(
             canvas,
@@ -1037,11 +988,42 @@ impl SettingsCanvasView {
                     bg.mode == BackgroundMode::Slideshow,
                     make_mode(BackgroundMode::Slideshow),
                 ),
+                (
+                    strings.background_video,
+                    bg.mode == BackgroundMode::Video,
+                    make_mode(BackgroundMode::Video),
+                ),
             ],
         );
 
         match bg.mode {
             BackgroundMode::FollowDesktop => {
+                y = self.draw_scrim_card(canvas, x, y, w, strings);
+            }
+            BackgroundMode::Video => {
+                let row_rect = Rect::new(x, y, w, 52.0);
+                let (vid_border, vid_bw) = self.card_border_style(Some("background.video"));
+                canvas.outlined(row_rect, 4.0, Token::CARD_BG, vid_border, vid_bw);
+                let current_video = bg
+                    .video_path
+                    .as_deref()
+                    .unwrap_or(strings.background_no_video_selected);
+                canvas.text_elided(
+                    Rect::new(x + 16.0, y + 12.0, (w - 170.0).max(0.0), 28.0),
+                    current_video,
+                    typography::font_size::BODY,
+                    Token::TEXT_PRIMARY,
+                );
+                self.draw_button(
+                    canvas,
+                    Rect::new(x + w - 144.0, y + 12.0, 128.0, 28.0),
+                    strings.background_browse_video,
+                    true,
+                    CanvasAction::Emit(SettingsEvent::BrowseVideoRequested),
+                );
+                y += 60.0;
+                y = self.draw_fit_card(canvas, x, y, w, strings);
+                y = self.draw_opacity_card(canvas, x, y, w, strings);
                 y = self.draw_scrim_card(canvas, x, y, w, strings);
             }
             BackgroundMode::Picture => {

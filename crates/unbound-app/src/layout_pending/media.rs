@@ -291,6 +291,89 @@ impl<A: Application> AppRuntime<A> {
         }
     }
 
+    /// 发射 Win11 设置实时预览卡，从 `AssetHub` 解析真实壁纸图与共享视频表面句柄。
+    #[inline(never)]
+    pub(super) fn emit_settings_preview_card(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
+        let WidgetSpec::SettingsPreviewCard(desc) = &entry.spec else {
+            return;
+        };
+        let rect = ctx.rect;
+        if !rect.width().is_finite()
+            || !rect.height().is_finite()
+            || rect.width() <= 0.0
+            || rect.height() <= 0.0
+        {
+            return;
+        }
+        let mut resolved_video = None;
+        let mut resolved_video_blurred = None;
+        if let unbound_widgets::PreviewBackdropVisual::VideoSurface(handle) = desc.backdrop_visual {
+            self.asset_hub
+                .mark_video_surface_visible(handle, self.frame_count);
+            if let Some((slot, w, h)) = self.asset_hub.video_surface_slot(handle) {
+                let video_img = unbound_widgets::ResolvedImage {
+                    layer: slot,
+                    uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                    size: Vec2::new(w as f32, h as f32),
+                    rotate_ccw90: false,
+                };
+                resolved_video = Some(video_img);
+                let fusion = unbound_theme::resolve_custom_backdrop_fusion(
+                    desc.backdrop_kind,
+                    desc.theme_kind,
+                    desc.transparency_enabled,
+                    desc.scrim_strength,
+                );
+                if fusion.blur_radius > 0.0 {
+                    let generation = self.asset_hub.source_slot_generation(slot);
+                    let blur = unbound_gpu::TextureBlurParams {
+                        radius: fusion.blur_radius,
+                        darken_alpha: 0.0,
+                        darken_color: [0, 0, 0, 255],
+                    };
+                    record_texture_blur_request(
+                        &mut self.last_texture_blurs,
+                        slot,
+                        w,
+                        h,
+                        generation,
+                        blur,
+                    );
+                    if let Some(blur_slot) = self.asset_hub.blurred_texture_slot(slot) {
+                        resolved_video_blurred = Some(unbound_widgets::ResolvedImage {
+                            layer: blur_slot,
+                            ..video_img
+                        });
+                    }
+                }
+            }
+        }
+        let mut desc = desc.clone();
+        desc.z = entry.z_base.saturating_add(desc.z);
+        let output = unbound_widgets::render_settings_preview_card_with_assets(
+            &desc,
+            rect,
+            Some(&self.asset_hub),
+            resolved_video,
+            resolved_video_blurred,
+        );
+        let mut text_ctx = unbound_widgets::TextCtx {
+            engine: &mut self.text_engine,
+            cache: &mut self.glyph_cache,
+            atlas_clock: self.frame_count,
+            raster_scale: ctx.raster_scale,
+            caret_blink_visible: true,
+        };
+        push_resolved_widget_output(
+            &mut self.collector,
+            entry.key,
+            output,
+            &mut self.icon_atlas,
+            &mut text_ctx,
+            ctx.raster_scale,
+        );
+    }
+
     /// 发射声明式视频表面控件（含未就绪占位与模糊目标记录）。
     #[inline(never)]
     pub(super) fn emit_video_surface(&mut self, entry: &PendingWidget, ctx: EmitCtx) {

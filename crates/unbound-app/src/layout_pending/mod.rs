@@ -306,6 +306,7 @@ impl<A: Application> AppRuntime<A> {
                     self.collector.pop_opacity();
                 }
                 WidgetSpec::VideoSurface(..) => self.emit_video_surface(entry, ctx),
+                WidgetSpec::SettingsPreviewCard(..) => self.emit_settings_preview_card(entry, ctx),
                 WidgetSpec::Viewport3D { .. } => self.emit_viewport_3d(entry, ctx),
                 WidgetSpec::TreeView { .. } => self.emit_tree_view(entry, ctx),
                 WidgetSpec::AddressBar { .. } => self.emit_address_bar(entry, ctx),

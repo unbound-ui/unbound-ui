@@ -1457,6 +1457,7 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
         minimized: bool,
     ) -> bool {
         pacer.set_minimized(minimized);
+        let _ = self.runtime.set_window_minimized(minimized);
         if minimized {
             *self.was_suspended = true;
             false
@@ -1478,6 +1479,7 @@ impl<A: Application> WindowThrottleLifecycle<'_, A> {
     ) -> bool {
         pacer.set_visible(visible);
         self.residency.set_visible(visible);
+        let _ = self.runtime.set_window_visible(visible);
         if visible {
             let _ = self.deferred_reveal.cancel();
             *self.was_suspended = false;

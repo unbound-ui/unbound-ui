@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 
 use unbound_math::Rect;
 use unbound_theme::{
-    BackgroundSettings, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings, SurfaceStyle,
-    ThemeKind, ThemePreference,
+    BackgroundMode, BackgroundSettings, FontSettings, MAX_APP_ZOOM, MIN_APP_ZOOM, MotionSettings,
+    SurfaceStyle, ThemeKind, ThemePreference,
 };
 use unbound_widgets::{PersistKey, ScrollPersistence, ScrollableArea};
 
@@ -18,8 +18,8 @@ use unbound_app::const_fnv1a_hash;
 use super::module::{BuiltinSettingsModule, SettingsModuleId};
 use super::search::SettingsSearchHit;
 use super::state::{
-    AccentMode, AppearanceStylePreset, BackdropPreferenceKind, NetworkProfileMode,
-    NetworkSettingsState, SettingsState, UpdateChannel,
+    AccentMode, BackdropPreferenceKind, NetworkProfileMode, NetworkSettingsState, SettingsState,
+    UpdateChannel, backdrop_preference_to_window_backdrop,
 };
 
 /// 侧边导航栏滚动区的稳定持久化语义键（ADR-0062）。
@@ -46,8 +46,6 @@ pub const DEFAULT_EXPANDED_SECTIONS: [&str; 5] = [
 pub enum SettingsEvent {
     /// 切换主题模式（跟随系统 / 浅色 / 深色 / 高对比度）。
     ThemeChanged(ThemePreference),
-    /// 应用顶层界面风格快捷预设（同步联动 `backdrop` 与 `surface_style`，ADR-0085）。
-    AppearancePresetApplied(AppearanceStylePreset),
     /// 独立切换应用内部表面材质风格（Acrylic / Solid / Translucent / Flat，ADR-0085）。
     SurfaceStyleChanged(SurfaceStyle),
     /// 切换强调色来源（系统 / 品牌预设 / 自定义十六进制色）。
@@ -62,6 +60,8 @@ pub enum SettingsEvent {
     BrowsePictureRequested,
     /// 请求宿主弹出系统目录对话框以选择幻灯片图片目录（零阻塞 I/O 契约）。
     BrowseSlideshowFolderRequested,
+    /// 请求宿主弹出系统文件对话框以选择动态背景视频（零阻塞 I/O 契约）。
+    BrowseVideoRequested,
     /// 变更应用 UI 缩放比例。
     UiScaleChanged(f32),
     /// 变更字体族与字号缩放配置。
@@ -284,9 +284,6 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         SettingsEvent::ThemeChanged(theme) => {
             state.appearance.theme = *theme;
         }
-        SettingsEvent::AppearancePresetApplied(preset) => {
-            state.appearance.apply_style_preset(*preset);
-        }
         SettingsEvent::SurfaceStyleChanged(style) => {
             state.appearance.surface_style = *style;
         }
@@ -307,6 +304,7 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         }
         SettingsEvent::BrowsePictureRequested
         | SettingsEvent::BrowseSlideshowFolderRequested
+        | SettingsEvent::BrowseVideoRequested
         | SettingsEvent::UpdateCheckRequested
         | SettingsEvent::UpdateDownloadRequested
         | SettingsEvent::UpdateCancelRequested
@@ -402,12 +400,13 @@ pub fn apply_settings_to_context(
     }
     // 遵循 ADR-0085：不从用户外观设置写入只读 OS `transparency_enabled` 闸门，
     // 仅在只读 OS 透明开启且非高对比度主题时放行窗口后景，同时将用户表面材质同步到上下文。
-    let allow_backdrop_transparency =
-        ctx.transparency_enabled() && ctx.theme != ThemeKind::HighContrast;
-    let target_backdrop = state
-        .appearance
-        .backdrop
-        .to_window_backdrop(allow_backdrop_transparency);
+    let allow_backdrop_transparency = ctx.transparency_enabled()
+        && ctx.theme != ThemeKind::HighContrast
+        && state.background.mode == BackgroundMode::FollowDesktop;
+    let target_backdrop = backdrop_preference_to_window_backdrop(
+        state.appearance.backdrop,
+        allow_backdrop_transparency,
+    );
     ctx.set_surface_style(state.appearance.surface_style);
     ctx.set_backdrop(Some(target_backdrop));
     let _ = ctx.set_ui_scale(state.display.clamped_ui_scale());

@@ -157,7 +157,7 @@ impl SurfaceRecipe {
                 fill_opacity: if is_light { 0.72 } else { 0.68 },
                 border_token: Token::CARD_BORDER,
                 border_width: 1.0,
-                top_highlight_token: Token::FLYOUT_STROKE,
+                top_highlight_token: Token::NONE,
                 shadow_scale: 1.0,
                 acrylic_preset: None,
                 blur_radius: None,
@@ -297,14 +297,14 @@ mod tests {
     }
 
     #[test]
-    fn acrylic_card_has_zero_blur_and_top_highlight_while_panel_and_overlay_blur() {
+    fn acrylic_card_has_zero_blur_and_no_top_highlight_while_panel_and_overlay_blur() {
         for theme in [ThemeKind::Light, ThemeKind::Dark] {
             let card =
                 SurfaceRecipe::resolve(theme, SurfaceStyle::Acrylic, SurfaceRole::Card, true);
             assert_eq!(card.acrylic_preset, None);
             assert_eq!(card.effective_blur_radius(), None);
             assert!(card.fill_opacity > 0.5 && card.fill_opacity < 1.0);
-            assert_eq!(card.top_highlight_token, Token::FLYOUT_STROKE);
+            assert_eq!(card.top_highlight_token, Token::NONE);
             assert_eq!(card.shadow_scale, 1.0);
 
             let panel =
