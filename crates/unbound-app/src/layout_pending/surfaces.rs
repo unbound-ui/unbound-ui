@@ -499,9 +499,17 @@ impl<A: Application> AppRuntime<A> {
         if chrome.node == 0 {
             chrome.node = entry.key;
         }
-        self.collector.push(
-            entry.key,
-            unbound_widgets::WidgetOutput::default().with_surface(chrome),
-        );
+        let mut out = unbound_widgets::WidgetOutput::default().with_surface(chrome);
+        if chrome.role == unbound_widgets::SurfaceRole::Overlay
+            && i32::from(entry.z_base) >= PORTAL_Z_BASE
+        {
+            out.hit = Some(unbound_input::HitRegion::new(
+                entry.key,
+                unbound_input::PORTAL_LAYER,
+                u32::from(entry.z_base.saturating_add(1)),
+                rect,
+            ));
+        }
+        self.collector.push(entry.key, out);
     }
 }

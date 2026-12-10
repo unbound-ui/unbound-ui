@@ -6,9 +6,10 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_input::{FocusCause, FocusManager};
-use unbound_math::Vec2;
+use unbound_math::{Rect, Vec2};
 use unbound_widgets::overlay::{
-    OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayKind, OverlayLayerKind, OverlayStack,
+    OverlayEntry, OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayKind, OverlayLayerKind,
+    OverlayStack,
 };
 
 /// 协调已打开的覆盖层、确定性 [`OverlayHub`] 退栈表、模态焦点陷阱与焦点恢复。
@@ -20,6 +21,7 @@ pub struct OverlayManager {
     dismissed: FxHashSet<u64>,
     declarative: FxHashSet<u64>,
     newly_declared: FxHashSet<u64>,
+    pending_group_dismissed: Vec<u64>,
 }
 
 impl OverlayManager {
@@ -115,6 +117,9 @@ impl OverlayManager {
         if is_first_declared && !self.stack.contains(node) {
             self.newly_declared.insert(node);
         }
+        if let Some(group) = entry.exclusive_group {
+            self.dismiss_exclusive_group_peers(group, node, focus);
+        }
         let prev = focus.focused();
         if !self.stack.contains(node) {
             self.return_focus.push((node, prev));
@@ -135,6 +140,9 @@ impl OverlayManager {
         let node = entry.node;
         let layer_kind = OverlayLayerKind::from(entry.kind);
         self.dismissed.remove(&node);
+        if let Some(group) = entry.exclusive_group {
+            self.dismiss_exclusive_group_peers(group, node, focus);
+        }
         let prev = focus.focused();
         if !self.stack.contains(node) {
             self.return_focus.push((node, prev));
@@ -405,6 +413,44 @@ impl OverlayManager {
         }
         self.newly_declared.clear();
         self.prune_anchors(anchor_alive, focus)
+    }
+
+    /// 更新已入栈浮层条目的窗口空间边界矩形（供单帧自适应落位阶段回写）。
+    pub fn set_entry_bounds(&mut self, node: u64, bounds: Rect) -> bool {
+        self.stack.set_bounds(node, bounds)
+    }
+
+    /// 取出本帧因互斥组（`exclusive_group`）新条目入栈而被自动关闭的旧浮层节点键列表，
+    /// 供运行时统一派发 `AppEvent::OverlayDismissed`。
+    pub fn take_group_dismissed(&mut self) -> Vec<u64> {
+        core::mem::take(&mut self.pending_group_dismissed)
+    }
+
+    /// 关闭同互斥组内除 `incoming_node` 外的全部既有浮层条目，并记录待派发关闭回执。
+    fn dismiss_exclusive_group_peers(
+        &mut self,
+        group: OverlayGroupId,
+        incoming_node: u64,
+        focus: &mut FocusManager,
+    ) {
+        let peers: Vec<u64> = self
+            .stack
+            .entries()
+            .iter()
+            .filter(|e| e.node != incoming_node && e.exclusive_group == Some(group))
+            .map(|e| e.node)
+            .collect();
+        for peer in peers {
+            let closed_stack = self.stack.close(peer);
+            let closed_hub = self.hub.unregister(peer);
+            self.newly_declared.remove(&peer);
+            self.dismissed.insert(peer);
+            self.return_focus.retain(|(n, _)| *n != peer);
+            if (closed_stack || closed_hub) && !self.pending_group_dismissed.contains(&peer) {
+                self.pending_group_dismissed.push(peer);
+            }
+        }
+        self.sync_focus_trap(focus);
     }
 
     fn restore_and_sync(&mut self, closed: u64, focus: &mut FocusManager) {
@@ -749,5 +795,45 @@ mod tests {
                 == MODAL_INPUT
                 && top == MODAL_KEY)
         );
+    }
+
+    #[test]
+    fn exclusive_group_auto_dismisses_previous_peer_and_records_event() {
+        const GROUP_RIGHT: OverlayGroupId = OverlayGroupId::new(1);
+        const GROUP_LEFT: OverlayGroupId = OverlayGroupId::new(2);
+        const OVERLAY_A: u64 = 5001;
+        const OVERLAY_B: u64 = 5002;
+        const OVERLAY_C: u64 = 5003;
+
+        let mut manager = OverlayManager::new();
+        let mut focus = FocusManager::new(unbound_input::FocusConfig::default());
+
+        // 打开同组 A 与不同组 C。
+        manager.open(
+            OverlayEntry::popover(OVERLAY_A, 100, Rect::new(10.0, 10.0, 200.0, 150.0))
+                .with_exclusive_group(GROUP_RIGHT),
+            &mut focus,
+        );
+        manager.open(
+            OverlayEntry::popover(OVERLAY_C, 101, Rect::new(300.0, 10.0, 200.0, 150.0))
+                .with_exclusive_group(GROUP_LEFT),
+            &mut focus,
+        );
+        assert!(manager.stack().contains(OVERLAY_A));
+        assert!(manager.stack().contains(OVERLAY_C));
+        assert!(manager.take_group_dismissed().is_empty());
+
+        // 同组 B 入栈：应自动关闭 A 并记入待派发列表，但不影响不同组 C。
+        manager.open(
+            OverlayEntry::popover(OVERLAY_B, 102, Rect::new(20.0, 20.0, 200.0, 150.0))
+                .with_exclusive_group(GROUP_RIGHT),
+            &mut focus,
+        );
+        assert!(!manager.stack().contains(OVERLAY_A));
+        assert!(manager.is_dismissed(OVERLAY_A));
+        assert!(manager.stack().contains(OVERLAY_B));
+        assert!(manager.stack().contains(OVERLAY_C));
+        assert_eq!(manager.take_group_dismissed(), vec![OVERLAY_A]);
+        assert!(manager.take_group_dismissed().is_empty());
     }
 }

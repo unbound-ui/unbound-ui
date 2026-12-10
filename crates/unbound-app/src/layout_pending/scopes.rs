@@ -24,6 +24,8 @@ impl<A: Application> AppRuntime<A> {
             scrollbar_style,
             persistence,
             viewport_depth_z,
+            scrollbar_host_rect,
+            scrollbar_host_node,
         } = &entry.spec
         else {
             return;
@@ -35,12 +37,21 @@ impl<A: Application> AppRuntime<A> {
             .get(*content_node)
             .map(|n| n.world_rect.size)
             .unwrap_or(rect.size);
+        let effective_host_rect = scrollbar_host_rect
+            .or_else(|| {
+                scrollbar_host_node
+                    .and_then(|node_id| self.world.get(node_id))
+                    .map(|n| n.world_rect)
+                    .filter(|r| !r.is_empty())
+            })
+            .unwrap_or(rect);
         let mut scroll_desc = unbound_widgets::ScrollViewDesc::new(rect, content_size);
         scroll_desc.axis = *axis;
         scroll_desc.z = entry.z_base.saturating_add(740);
         scroll_desc.scrollbar_visibility = *scrollbar_visibility;
         scroll_desc.scrollbar_style = *scrollbar_style;
         scroll_desc.scrollbar_width = scrollbar_style.hit_width.max(1.0);
+        scroll_desc.scrollbar_host_rect = Some(effective_host_rect);
         let scroll_state = {
             let mut store = self.widget_state.borrow_mut();
             let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
@@ -81,7 +92,7 @@ impl<A: Application> AppRuntime<A> {
         }
         .with_visibility(*scrollbar_visibility)
         .with_scrollbar_style(*scrollbar_style)
-        .with_scrollbar_host_rect(rect)
+        .with_scrollbar_host_rect(effective_host_rect)
         .with_z(scroll_desc.z.saturating_add(1))
         .with_layer(sv_layer)
         .with_synthesize_scrollbar(false);
