@@ -51,6 +51,7 @@ pub mod tray;
 #[cfg(windows)]
 pub mod uia_win32;
 pub mod virtual_dnd;
+pub mod wallpaper_watch;
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
 pub mod wayland_backend;
 pub mod wayland_logic;
@@ -191,6 +192,7 @@ pub use tray::{
 pub use unbound_input::{
     CustomCursorId, RotatedCursorKind, quantize_cursor_angle_5deg, quantize_cursor_dpr,
 };
+pub use wallpaper_watch::{DEFAULT_DEBOUNCE_MS, WallpaperWatchEvent, WallpaperWatcher};
 pub use wayland_logic::{
     KeyRepeatState, PrimaryOutputMetrics, WaylandFrameThrottle, WaylandImeCursorRect,
     WaylandImeProtocolAction, WaylandImeState, WaylandPopupPlacement,

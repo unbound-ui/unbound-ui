@@ -209,6 +209,11 @@ impl WindowBackdropController {
         &mut self.mica
     }
 
+    /// 通知后景控制器桌面壁纸已失效（由 OS 事件驱动，零同步 I/O）。
+    pub fn notify_wallpaper_invalidated(&mut self) {
+        self.mica.notify_wallpaper_invalidated();
+    }
+
     /// 是否还需要后续帧才能完成云母呈现。
     #[must_use]
     pub fn needs_frame(&self) -> bool {

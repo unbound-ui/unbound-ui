@@ -1024,10 +1024,28 @@ pub enum AppEvent {
     CloseRequested,
     /// 窗口遮挡状态变更（`true` 表示窗口完全不可见/被遮挡，可跳过高耗渲染与后台动画）。
     Occluded(bool),
+    /// 窗口遮挡状态变更（与 [`Self::Occluded`] 同义，供新生命周期监听统一匹配）。
+    WindowOccluded(bool),
+    /// 窗口最小化状态变更（`true` 表示已最小化，后台动画/视频背景应自动暂停）。
+    WindowMinimized(bool),
+    /// 窗口可见性变更（`false` 表示隐藏或缩入托盘）。
+    WindowVisibilityChanged(bool),
     /// 原生窗口激活聚焦状态变更（`false` 表示窗口失去 OS 焦点，如 `Alt+Tab` 切窗）。
     WindowFocused(bool),
     /// 主题变更。
     Theme { kind: ThemeKind },
+    /// 操作系统主题强调色变更（由 OS 事件推送，无需轮询注册表）。
+    SystemAccentChanged { color: unbound_math::Color },
+    /// 操作系统透明效果开关变更（如 Windows `EnableTransparency`）。
+    SystemTransparencyChanged { enabled: bool },
+    /// 操作系统桌面壁纸变更（如 `SPI_SETDESKWALLPAPER` 或注册表事件）。
+    SystemWallpaperChanged,
+    /// 显示器拓扑、分辨率或旋转方向变更（如 Win32 `WM_DISPLAYCHANGE`）。
+    DisplayTopologyChanged,
+    /// 窗口所在显示器变更（携带平台显示器句柄标识，如 Win32 `HMONITOR`）。
+    MonitorChanged { monitor_id: isize },
+    /// 操作系统虚拟桌面切换或当前虚拟桌面壁纸变更。
+    VirtualDesktopChanged,
     /// 辅助技术请求执行动作。
     A11y {
         target: u64,
@@ -1405,8 +1423,16 @@ pub struct AppContext {
     pub preset: unbound_theme::ProductPreset,
     /// 当前 OKLCH 品牌强调色预设（共 10 套）。
     pub accent: unbound_theme::AccentBrand,
-    /// 可选操作系统主题强调色覆盖（`None` 时在默认 Win11 蓝色预设下自动读取平台系统强调色）。
+    /// 可选操作系统主题强调色覆盖（显式覆盖色，优先于系统跟随色）。
     pub system_accent: Option<unbound_math::Color>,
+    /// 操作系统最新强调色内存快照（由 OS 事件实时刷新，热路径零注册表/IPC 轮询）。
+    pub os_system_accent: Option<unbound_math::Color>,
+    /// 操作系统最新深色模式内存快照（由 OS `ThemeChanged` 事件实时刷新）。
+    pub os_dark_mode: bool,
+    /// 操作系统最新透明效果开关内存快照（由 OS `TransparencyChanged` 事件实时刷新）。
+    pub os_transparency_enabled: bool,
+    /// 是否跟随操作系统强调色（与显式覆盖 `system_accent` 解耦，默认开启）。
+    pub follow_system_accent: bool,
     /// 全局动效治理策略（默认同步平台 `prefers_reduced_motion()`，支持宿主与无头测试覆写）。
     pub motion_policy: unbound_anim::MotionPolicy,
     /// 是否启用框架级平滑滚动（默认 `true`；关闭时程序化平滑滚动自动退化为瞬时跳转）。
@@ -1419,6 +1445,10 @@ pub struct AppContext {
     pub window_maximized: bool,
     /// 当前原生窗口是否处于激活聚焦状态（由窗口运行器自动同步）。
     pub window_focused: bool,
+    /// 当前原生窗口是否处于最小化状态（由窗口运行器自动同步）。
+    pub window_minimized: bool,
+    /// 当前原生窗口是否处于可见状态（由窗口运行器自动同步）。
+    pub window_visible: bool,
     /// Whether the current native window is pinned above other windows (synced by the runner).
     pub window_always_on_top: bool,
     /// 当前窗口生效或最近请求的后景材质意图（供应用在 `init`/`reduce` 中查询）。
@@ -1633,6 +1663,11 @@ impl AppContext {
             preset: unbound_theme::ProductPreset::Win11,
             accent: unbound_theme::AccentBrand::Blue,
             system_accent: None,
+            os_system_accent: unbound_platform::read_system_accent_color(),
+            os_dark_mode: unbound_platform::system_prefers_dark_mode().unwrap_or(true),
+            os_transparency_enabled: unbound_platform::system_prefers_transparency()
+                .unwrap_or(true),
+            follow_system_accent: true,
             motion_policy: unbound_anim::MotionPolicy::new(
                 unbound_platform::prefers_reduced_motion(),
                 1.0,
@@ -1642,6 +1677,8 @@ impl AppContext {
             theme_transition_remaining_secs: 0.0,
             window_maximized: false,
             window_focused: true,
+            window_minimized: false,
+            window_visible: true,
             window_always_on_top: false,
             window_backdrop: None,
             pending_backdrop: None,
@@ -1974,6 +2011,50 @@ impl AppContext {
         self.system_accent = accent;
     }
 
+    /// 设置是否跟随操作系统强调色（与显式覆盖 `system_accent` 解耦）。
+    pub fn set_follow_system_accent(&mut self, follow: bool) {
+        self.follow_system_accent = follow;
+    }
+
+    /// 只读查询当前是否跟随操作系统强调色（纯内存快照）。
+    #[must_use]
+    pub const fn follow_system_accent(&self) -> bool {
+        self.follow_system_accent
+    }
+
+    /// 只读查询操作系统强调色内存快照（零注册表/IPC 同步 I/O）。
+    #[must_use]
+    pub const fn os_system_accent(&self) -> Option<unbound_math::Color> {
+        self.os_system_accent
+    }
+
+    /// 只读查询操作系统深色模式内存快照（零注册表/IPC 同步 I/O）。
+    #[must_use]
+    pub const fn os_dark_mode(&self) -> bool {
+        self.os_dark_mode
+    }
+
+    /// 只读查询操作系统透明效果开关内存快照（零注册表/IPC 同步 I/O）。
+    #[must_use]
+    pub const fn os_transparency_enabled(&self) -> bool {
+        self.os_transparency_enabled
+    }
+
+    /// 由 OS 事件更新操作系统强调色内存快照。
+    pub fn update_os_system_accent(&mut self, color: Option<unbound_math::Color>) {
+        self.os_system_accent = color;
+    }
+
+    /// 由 OS 事件更新操作系统深色模式内存快照。
+    pub fn update_os_dark_mode(&mut self, dark: bool) {
+        self.os_dark_mode = dark;
+    }
+
+    /// 由 OS 事件更新操作系统透明效果开关内存快照。
+    pub fn update_os_transparency_enabled(&mut self, enabled: bool) {
+        self.os_transparency_enabled = enabled;
+    }
+
     /// 配置框架级主题过渡（时长与开关；时长设为 `0` 表示强制瞬切）。
     pub fn set_theme_transition(&mut self, config: unbound_theme::ThemeTransitionConfig) {
         self.theme_transition = config;
@@ -1984,16 +2065,18 @@ impl AppContext {
         self.theme_transition = unbound_theme::ThemeTransitionConfig::from_millis(ms);
     }
 
-    /// 解析当前生效的系统强调色：优先取显式覆盖，其次在默认 Win11 预设下读取平台系统强调色。
+    /// 解析当前生效的系统强调色（纯内存读取，零热路径同步 I/O）：
+    /// 优先取显式覆盖 `system_accent`，其次在开启跟随且为默认 Win11 蓝色预设时取 `os_system_accent` 快照。
     #[must_use]
     pub fn resolved_system_accent(&self) -> Option<unbound_math::Color> {
         if let Some(color) = self.system_accent {
             return Some(color);
         }
-        if self.preset == unbound_theme::ProductPreset::Win11
+        if self.follow_system_accent
+            && self.preset == unbound_theme::ProductPreset::Win11
             && self.accent == unbound_theme::AccentBrand::Blue
         {
-            unbound_platform::read_system_accent_color()
+            self.os_system_accent
         } else {
             None
         }
@@ -19014,13 +19097,109 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 同步窗口遮挡状态并在状态变化时向应用派发 [`AppEvent::Occluded`]。
+    /// 同步窗口遮挡状态并在状态变化时向应用派发 [`AppEvent::Occluded`] 与 [`AppEvent::WindowOccluded`]。
     pub fn set_window_occluded(&mut self, occluded: bool) -> DirtyFlags {
         if self.ctx.window_occluded == occluded {
             return DirtyFlags::NONE;
         }
         self.ctx.window_occluded = occluded;
-        self.dispatch(AppEvent::Occluded(occluded))
+        let legacy = self.dispatch(AppEvent::Occluded(occluded));
+        let modern = self.dispatch(AppEvent::WindowOccluded(occluded));
+        legacy.merge(modern)
+    }
+
+    /// 同步窗口最小化状态并在状态变化时向应用派发 [`AppEvent::WindowMinimized`]。
+    pub fn set_window_minimized(&mut self, minimized: bool) -> DirtyFlags {
+        if self.ctx.window_minimized == minimized {
+            return DirtyFlags::NONE;
+        }
+        self.ctx.window_minimized = minimized;
+        self.dispatch(AppEvent::WindowMinimized(minimized))
+    }
+
+    /// 同步窗口可见性并在状态变化时向应用派发 [`AppEvent::WindowVisibilityChanged`]。
+    pub fn set_window_visible(&mut self, visible: bool) -> DirtyFlags {
+        if self.ctx.window_visible == visible {
+            return DirtyFlags::NONE;
+        }
+        self.ctx.window_visible = visible;
+        self.dispatch(AppEvent::WindowVisibilityChanged(visible))
+    }
+
+    /// 响应 OS 强调色变更事件：更新内存快照，若处于跟随状态则刷新主题并派发 [`AppEvent::SystemAccentChanged`]。
+    pub fn notify_system_accent_changed(&mut self, color: unbound_math::Color) -> DirtyFlags {
+        self.ctx.os_system_accent = Some(color);
+        let flags = self
+            .dispatch(AppEvent::SystemAccentChanged { color })
+            .merge(DirtyFlags::PAINT);
+        self.force_rebuild = true;
+        self.mark(flags);
+        flags
+    }
+
+    /// 响应 OS 透明效果开关变更事件：更新内存快照与生效透明闸门，并派发 [`AppEvent::SystemTransparencyChanged`]。
+    pub fn notify_system_transparency_changed(&mut self, enabled: bool) -> DirtyFlags {
+        self.ctx.os_transparency_enabled = enabled;
+        self.ctx.transparency_enabled = enabled;
+        let flags = self
+            .dispatch(AppEvent::SystemTransparencyChanged { enabled })
+            .merge(DirtyFlags::PAINT);
+        self.force_rebuild = true;
+        self.mark(flags);
+        flags
+    }
+
+    /// 响应 OS 桌面壁纸变更事件：派发 [`AppEvent::SystemWallpaperChanged`]。
+    pub fn notify_system_wallpaper_changed(&mut self) -> DirtyFlags {
+        let flags = self
+            .dispatch(AppEvent::SystemWallpaperChanged)
+            .merge(DirtyFlags::PAINT);
+        self.mark(flags);
+        flags
+    }
+
+    /// 响应显示器拓扑/分辨率/旋转变更事件：派发 [`AppEvent::DisplayTopologyChanged`]。
+    pub fn notify_display_topology_changed(&mut self) -> DirtyFlags {
+        let flags = self
+            .dispatch(AppEvent::DisplayTopologyChanged)
+            .merge(DirtyFlags::PAINT);
+        self.mark(flags);
+        flags
+    }
+
+    /// 响应窗口跨屏移动事件：派发 [`AppEvent::MonitorChanged`]。
+    pub fn notify_monitor_changed(&mut self, monitor_id: isize) -> DirtyFlags {
+        let flags = self
+            .dispatch(AppEvent::MonitorChanged { monitor_id })
+            .merge(DirtyFlags::PAINT);
+        self.mark(flags);
+        flags
+    }
+
+    /// 响应虚拟桌面切换或独立壁纸变更事件：派发 [`AppEvent::VirtualDesktopChanged`]。
+    pub fn notify_virtual_desktop_changed(&mut self) -> DirtyFlags {
+        let flags = self
+            .dispatch(AppEvent::VirtualDesktopChanged)
+            .merge(DirtyFlags::PAINT);
+        self.mark(flags);
+        flags
+    }
+
+    /// 响应 OS 高对比度模式变更事件：在跟随系统主题时同步切换至/退出 `ThemeKind::HighContrast`。
+    pub fn notify_high_contrast_changed(&mut self, enabled: bool) -> DirtyFlags {
+        if self.ctx.follow_system_theme {
+            let next = if enabled {
+                ThemeKind::HighContrast
+            } else if self.ctx.os_dark_mode {
+                ThemeKind::Dark
+            } else {
+                ThemeKind::Light
+            };
+            self.set_theme(next);
+            DirtyFlags::ALL
+        } else {
+            DirtyFlags::NONE
+        }
     }
 
     #[must_use]
@@ -24696,6 +24875,80 @@ mod tests {
 
         let _ = rt.pointer_down(Vec2::new(120.0, 14.0), PointerButton::Left);
         assert_eq!(rt.drain_window_commands(), vec![WindowCommand::StartDrag]);
+    }
+
+    #[test]
+    fn os_appearance_and_lifecycle_events_update_snapshots_and_dispatch() {
+        struct EventRecorder {
+            seen: Vec<String>,
+        }
+        impl Application for EventRecorder {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), event: AppEvent, _: &mut AppContext) -> EventOutcome {
+                match event {
+                    AppEvent::SystemAccentChanged { .. } => self.seen.push("accent".to_owned()),
+                    AppEvent::SystemTransparencyChanged { enabled } => {
+                        self.seen.push(format!("transparency:{enabled}"));
+                    }
+                    AppEvent::SystemWallpaperChanged => self.seen.push("wallpaper".to_owned()),
+                    AppEvent::DisplayTopologyChanged => self.seen.push("display".to_owned()),
+                    AppEvent::MonitorChanged { monitor_id } => {
+                        self.seen.push(format!("monitor:{monitor_id}"));
+                    }
+                    AppEvent::VirtualDesktopChanged => self.seen.push("vdesktop".to_owned()),
+                    AppEvent::WindowMinimized(m) => self.seen.push(format!("min:{m}")),
+                    AppEvent::WindowVisibilityChanged(v) => self.seen.push(format!("vis:{v}")),
+                    AppEvent::WindowOccluded(o) => self.seen.push(format!("occ:{o}")),
+                    _ => {}
+                }
+                EventOutcome::new(DirtyFlags::PAINT)
+            }
+            fn view(&mut self, _: &(), _: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut rt = AppRuntime::new(EventRecorder { seen: Vec::new() }, Vec2::new(640.0, 360.0));
+        let accent = unbound_math::Color::from_srgb8(0x12, 0x34, 0x56, 0xFF);
+        let _ = rt.notify_system_accent_changed(accent);
+        assert_eq!(rt.context().os_system_accent(), Some(accent));
+        assert_eq!(rt.context().resolved_system_accent(), Some(accent));
+
+        // 关闭跟随系统强调色后，不改变内存快照但解析结果为 None。
+        rt.context_mut().set_follow_system_accent(false);
+        assert_eq!(rt.context().os_system_accent(), Some(accent));
+        assert_eq!(rt.context().resolved_system_accent(), None);
+
+        // 显式覆盖色始终优先。
+        let custom = unbound_math::Color::from_srgb8(0xAA, 0xBB, 0xCC, 0xFF);
+        rt.context_mut().set_system_accent(Some(custom));
+        assert_eq!(rt.context().resolved_system_accent(), Some(custom));
+
+        let _ = rt.notify_system_transparency_changed(false);
+        assert!(!rt.context().os_transparency_enabled());
+        assert!(!rt.context().transparency_enabled());
+
+        let _ = rt.notify_system_wallpaper_changed();
+        let _ = rt.notify_display_topology_changed();
+        let _ = rt.notify_monitor_changed(77);
+        let _ = rt.notify_virtual_desktop_changed();
+        let _ = rt.set_window_minimized(true);
+        let _ = rt.set_window_visible(false);
+        let _ = rt.set_window_occluded(true);
+
+        assert_eq!(
+            rt.app().seen,
+            vec![
+                "accent",
+                "transparency:false",
+                "wallpaper",
+                "display",
+                "monitor:77",
+                "vdesktop",
+                "min:true",
+                "vis:false",
+                "occ:true",
+            ]
+        );
     }
 
     #[test]
