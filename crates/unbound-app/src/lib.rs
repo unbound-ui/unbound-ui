@@ -5361,6 +5361,7 @@ pub struct ViewBuilder<'a> {
     widget_state: Rc<RefCell<WidgetStateStore>>,
     scroll_areas: Rc<RefCell<Vec<unbound_widgets::ScrollableArea>>>,
     active_settings_expanders: Rc<RefCell<Vec<u64>>>,
+    has_active_icon_animations: Rc<std::cell::Cell<bool>>,
     pointer: Vec2,
     i18n: Rc<RefCell<I18nBundle>>,
     node_keys: &'a mut FxHashMap<u64, NodeId>,
@@ -10157,7 +10158,7 @@ impl<'a> ViewBuilder<'a> {
             .width(Dim::percent(100.0))
             .height(Dim::px(36.0))
             .align(unbound_abi::Align::Center)
-            .padding(unbound_abi::Edges::ltrb(3.0, 0.0, 12.0, 0.0))
+            .padding(unbound_abi::Edges::ltrb(0.0, 0.0, 12.0, 0.0))
             .gap(9.0)
             .radius(unbound_theme::typography::geometry::NAV_RADIUS)
             .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP);
@@ -12541,6 +12542,7 @@ pub struct AppRuntime<A: Application> {
     scroll_areas: Vec<unbound_widgets::ScrollableArea>,
     managed_scroll_area_persistence: FxHashMap<u64, unbound_widgets::ScrollPersistence>,
     active_settings_expanders: Rc<RefCell<Vec<u64>>>,
+    has_active_icon_animations: Rc<std::cell::Cell<bool>>,
     scroll_persistence: ScrollPersistenceManager,
     auto_scroll: Option<AutoScrollSession>,
     auto_scroll_disabled: FxHashSet<u64>,
@@ -12780,6 +12782,7 @@ impl<A: Application> AppRuntime<A> {
             scroll_areas: Vec::new(),
             managed_scroll_area_persistence: FxHashMap::default(),
             active_settings_expanders: Rc::new(RefCell::new(Vec::new())),
+            has_active_icon_animations: Rc::new(std::cell::Cell::new(false)),
             scroll_persistence: ScrollPersistenceManager::new(),
             auto_scroll: None,
             auto_scroll_disabled: FxHashSet::default(),
@@ -16917,7 +16920,7 @@ impl<A: Application> AppRuntime<A> {
             self.ctx.resolved_system_accent(),
         )
         .palette(self.ctx.theme)
-        .clone()
+        .with_transparent_mica_calibration(self.ctx.backdrop_active)
     }
 
     pub fn set_theme(&mut self, kind: ThemeKind) -> DirtyFlags {
@@ -17145,6 +17148,13 @@ impl<A: Application> AppRuntime<A> {
                 self.force_rebuild = true;
                 self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
+        }
+        if step > 0.0
+            && self.has_active_icon_animations.get()
+            && !self.ctx.motion_policy.reduced_motion
+        {
+            self.force_rebuild = true;
+            self.mark(DirtyFlags::PAINT);
         }
     }
 
@@ -17528,6 +17538,7 @@ impl<A: Application> AppRuntime<A> {
             self.glyph_cache.begin_frame(self.frame_count);
             let _ = self.flush_scroll_commands();
             self.active_settings_expanders.borrow_mut().clear();
+            self.has_active_icon_animations.set(false);
             let mut view = ViewBuilder {
                 collector: &mut self.collector,
                 ctx: view_ctx,
@@ -17538,6 +17549,7 @@ impl<A: Application> AppRuntime<A> {
                 widget_state: Rc::clone(&self.widget_state),
                 scroll_areas: Rc::clone(&self.ctx.scroll_areas),
                 active_settings_expanders: Rc::clone(&self.active_settings_expanders),
+                has_active_icon_animations: Rc::clone(&self.has_active_icon_animations),
                 pointer: self.ctx.pointer,
                 i18n: Rc::clone(&self.ctx.i18n),
                 node_keys: &mut self.node_keys,

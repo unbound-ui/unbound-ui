@@ -1424,7 +1424,7 @@ fn render_sidebar(
         .column()
         .width(Dim::percent(100.0))
         .height(Dim::percent(100.0))
-        .padding(Edges::ltrb(12.0, 16.0, 12.0, 16.0))
+        .padding(Edges::ltrb(4.0, 16.0, 4.0, 16.0))
         .gap(10.0)
         .fill_token(u32::from(Token::NAV_BG.raw()))
         .border(u32::from(Token::DIVIDER.raw()), 1.0);

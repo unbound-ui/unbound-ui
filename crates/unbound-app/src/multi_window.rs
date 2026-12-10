@@ -698,7 +698,9 @@ impl<A: Application> WindowContext<A> {
             applied_icon_dark: &mut self.applied_icon_dark,
         }
         .sync_appearance(&self.runtime, &self.theme_driver, window);
-        self.runtime.context_mut().backdrop_active = self.appearance.applied_clear_alpha() < 0.999;
+        let transparent_backdrop = self.appearance.applied_clear_alpha() < 0.999;
+        self.runtime.context_mut().backdrop_active = transparent_backdrop;
+        self.theme_driver.set_transparent_backdrop(transparent_backdrop);
     }
 
     fn process_external_texture_ops(

@@ -257,11 +257,25 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
         }
     }
 
+    /// 发射单条 1px 水平分隔线（折叠展开体内使用深色 `Token::CARD_BORDER`，常规卡片使用 `DividerDesc::rule()`）。
+    fn emit_row_divider(&mut self, div_key: u64) -> NodeId {
+        if self.in_expander {
+            let mut sep_desc = RawNodeDesc::container()
+                .width(Dim::percent(100.0))
+                .height(Dim::px(1.0))
+                .fill_token(u32::from(unbound_theme::Token::CARD_BORDER.raw()));
+            sep_desc.flex_shrink = 0.0;
+            self.view.container(div_key, sep_desc, |_| {})
+        } else {
+            self.view.divider(div_key, DividerDesc::rule())
+        }
+    }
+
     /// 若此前已添加过行，则自动插入一条 1px 分隔线并递增计数。
     pub fn auto_divider(&mut self, next_key: u64) {
         if self.row_count > 0 {
             let div_key = mix_key(next_key, 0xd171de);
-            self.view.divider(div_key, DividerDesc::rule());
+            let _ = self.emit_row_divider(div_key);
         }
         self.row_count += 1;
     }
@@ -270,7 +284,7 @@ impl<'a, 'b> SettingsCard<'a, 'b> {
     pub fn divider(&mut self) -> NodeId {
         let div_key = mix_key(self.card_key, 0xd17100 | (self.row_count as u64));
         self.row_count += 1;
-        self.view.divider(div_key, DividerDesc::rule())
+        self.emit_row_divider(div_key)
     }
 
     /// 判断当前卡片是否处于窄宽紧凑回流区间（容器可用宽度 `< 440.0px`）。
@@ -1501,7 +1515,7 @@ impl<'a> ViewBuilder<'a> {
             .column()
             .width(Dim::percent(100.0))
             .height(Dim::percent(100.0))
-            .padding(unbound_abi::Edges::ltrb(12.0, 16.0, 12.0, 16.0))
+            .padding(unbound_abi::Edges::ltrb(4.0, 16.0, 4.0, 16.0))
             .gap(10.0);
         pane_desc.min_width = Dim::px(0.0);
         pane_desc.min_height = Dim::px(0.0);
@@ -1787,14 +1801,12 @@ impl<'a> ViewBuilder<'a> {
         } else {
             unbound_theme::Token::CARD_BORDER
         };
+        // 外层仅作透明纵列容器并保持 1px 独立间隙，彻底消除头/体双层背景叠加与白色分隔线。
         let mut card_desc = RawNodeDesc::container()
             .column()
             .width(Dim::percent(100.0))
             .padding(unbound_abi::Edges::all(0.0))
-            .gap(0.0)
-            .radius(card_radius)
-            .fill_token(u32::from(unbound_theme::Token::CARD_BG.raw()))
-            .border(u32::from(card_border_token.raw()), 1.0);
+            .gap(1.0);
         card_desc.flex_shrink = 0.0;
         let body_inner_key = mix_key(key, 0xe49a_b0d7);
         let body_clip_key = mix_key(key, 0xe49a_c119);
@@ -1878,12 +1890,16 @@ impl<'a> ViewBuilder<'a> {
             } else {
                 [card_radius, card_radius, card_radius, card_radius]
             };
-            if is_pressed {
-                header_desc =
-                    header_desc.fill_token(u32::from(unbound_theme::Token::PRESSED.raw()));
+            let header_bg_token = if is_pressed {
+                unbound_theme::Token::PRESSED
             } else if is_hovered {
-                header_desc = header_desc.fill_token(u32::from(unbound_theme::Token::HOVER.raw()));
-            }
+                unbound_theme::Token::HOVER
+            } else {
+                unbound_theme::Token::CARD_BG
+            };
+            header_desc = header_desc
+                .fill_token(u32::from(header_bg_token.raw()))
+                .border(u32::from(card_border_token.raw()), 1.0);
 
             let mut icon_layout = RawNodeDesc::container();
             icon_layout.width = Dim::px(geo::SETTINGS_ROW_ICON_SLOT_WIDTH);
@@ -1982,13 +1998,13 @@ impl<'a> ViewBuilder<'a> {
             });
 
             if show_body {
-                ui.divider(mix_key(key, 0xe49a_d171), DividerDesc::rule());
                 let mut clip_desc = RawNodeDesc::container()
                     .column()
                     .width(Dim::percent(100.0))
                     .padding(unbound_abi::Edges::all(0.0))
                     .gap(0.0)
                     .fill_token(u32::from(unbound_theme::Token::EXPANDER_CONTENT_BG.raw()))
+                    .border(u32::from(unbound_theme::Token::CARD_BORDER.raw()), 1.0)
                     .flags(NodeFlags::CLIP);
                 clip_desc.radius = [0.0, 0.0, card_radius, card_radius];
                 clip_desc.flex_shrink = 0.0;

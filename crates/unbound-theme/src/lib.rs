@@ -862,6 +862,19 @@ impl Palette {
         &self.entries
     }
 
+    /// 按当前窗口是否处于透明 DWM（Mica/Tabbed）后景态返回校准后的调色板。
+    ///
+    /// 仅在 `ThemeKind::Dark` 且 `transparent_backdrop == true` 时启用 `mica_veil` 校准，
+    /// 消除 `B8G8R8A8_SRGB` 透明交换链在 DWM 预乘合成中的二次提亮偏差。
+    #[must_use]
+    pub fn with_transparent_mica_calibration(&self, transparent_backdrop: bool) -> Self {
+        let mut calibrated = self.clone();
+        if transparent_backdrop && calibrated.kind == ThemeKind::Dark {
+            crate::win11::apply_transparent_mica_dark_calibration(&mut calibrated.entries);
+        }
+        calibrated
+    }
+
     /// 从 8 位 sRGB 分量构建调色板。
     ///
     /// 供应用侧编写调色板的便捷形式：每个主题对应一组扁平的 `(token, rgba)` 对，
@@ -1711,6 +1724,19 @@ impl ThemeSet {
     }
 
     /// 指定主题对应的调色板。
+    /// 返回按透明 DWM（Mica/Tabbed）后景态校准深色调色板后的主题集副本。
+    #[must_use]
+    pub fn with_transparent_mica_calibration(&self, transparent_backdrop: bool) -> Self {
+        if !transparent_backdrop {
+            return self.clone();
+        }
+        Self {
+            light: self.light.clone(),
+            dark: self.dark.with_transparent_mica_calibration(true),
+            high_contrast: self.high_contrast.clone(),
+        }
+    }
+
     #[must_use]
     pub fn palette(&self, kind: ThemeKind) -> &Palette {
         match kind {

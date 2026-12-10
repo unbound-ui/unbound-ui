@@ -12,7 +12,7 @@
 use accesskit::Role;
 use unbound_a11y::{A11yAction, A11yActions, A11yNode};
 use unbound_gpu::data::GpuPrimitiveInstance;
-use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
+use unbound_icons::{AnimatedIconSource, FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion, KeyName};
 use unbound_math::color::linear_to_srgb;
 use unbound_math::{Color, Rect, Vec2};
@@ -87,12 +87,18 @@ pub const SETTINGS_STATUS_BADGE_ERROR_RGB: [u8; 3] = [0xD8, 0x24, 0x29];
 pub enum SettingsIconSlot {
     /// L3 默认层级：单色 Fluent 线框图标或通用 [`WidgetIcon`]。
     Standard(WidgetIcon),
-    /// L2 监测/安全层级：单色底图 + 右下角 `12×12px` 彩色语义状态徽章。
+    /// 连续动画矢量图标槽（例如更新检查中的 `AnimatedIconPreset::RefreshSpin`）。
+    Animated(AnimatedIconSource),
+    /// L2 监测/安全层级：单色底图 + 右下角彩色语义状态徽章（可内嵌居中状态字形）。
     StatusBadge {
         /// 单色底图图标。
         base: WidgetIcon,
-        /// 状态徽章颜色（线性 RGBA [`Color`]，如 [`Self::status_ok`] / [`Self::status_warning`] / [`Self::status_error`]）。
+        /// 状态徽章底圆颜色（线性 RGBA [`Color`]，如 [`Self::status_ok`] / [`Self::status_warning`] / [`Self::status_error`]）。
         badge_color: Color,
+        /// 徽章圆圈内部居中的状态字形（如 `FluentIcon::Check` / `Warning` / `Close`）。
+        badge_icon: Option<WidgetIcon>,
+        /// 徽章内部字形颜色（绿/红徽章默认纯白 `#FFFFFF`，黄/橙徽章默认深色 `#1A1A1A`）。
+        badge_ink: Color,
     },
     /// L4 显式声明无图标（纯文本卡片，正文左缩进 `17px`）。
     #[default]
@@ -120,34 +126,78 @@ impl SettingsIconSlot {
         Self::Standard(WidgetIcon::fluent(icon))
     }
 
-    /// 构造 L2 单色底图 + 自定义语义颜色徽章槽位。
+    /// 构造连续动画矢量图标槽位（零图集抖动，遵守 `reduced_motion`）。
+    #[must_use]
+    pub const fn animated(source: AnimatedIconSource) -> Self {
+        Self::Animated(source)
+    }
+
+    /// 构造 L2 单色底图 + 自定义语义颜色徽章槽位（默认无内嵌字形）。
     #[must_use]
     pub fn status_badge(base: impl Into<WidgetIcon>, badge_color: Color) -> Self {
         Self::StatusBadge {
             base: base.into(),
             badge_color,
+            badge_icon: None,
+            badge_ink: Color::WHITE,
         }
     }
 
-    /// 构造 L2 正常状态徽章图标（`#128B44`）。
+    /// 构造 L2 单色底图 + 带居中状态字形的语义颜色徽章槽位。
+    #[must_use]
+    pub fn status_badge_with_icon(
+        base: impl Into<WidgetIcon>,
+        badge_color: Color,
+        badge_icon: impl Into<WidgetIcon>,
+        badge_ink: Color,
+    ) -> Self {
+        let glyph = badge_icon.into();
+        Self::StatusBadge {
+            base: base.into(),
+            badge_color,
+            badge_icon: if matches!(glyph, WidgetIcon::None) {
+                None
+            } else {
+                Some(glyph)
+            },
+            badge_ink,
+        }
+    }
+
+    /// 构造 L2 正常状态徽章图标（`#128B44` 绿底 + 白色 `FluentIcon::Check`）。
     #[must_use]
     pub fn status_ok(base: impl Into<WidgetIcon>) -> Self {
         let [r, g, b] = SETTINGS_STATUS_BADGE_OK_RGB;
-        Self::status_badge(base, Color::from_srgb8(r, g, b, 0xFF))
+        Self::status_badge_with_icon(
+            base,
+            Color::from_srgb8(r, g, b, 0xFF),
+            WidgetIcon::fluent(FluentIcon::Check),
+            Color::WHITE,
+        )
     }
 
-    /// 构造 L2 建议操作/警告状态徽章图标（`#FDC214`）。
+    /// 构造 L2 建议操作/警告状态徽章图标（`#FDC214` 琥珀底 + 深色高对比 `FluentIcon::Warning`）。
     #[must_use]
     pub fn status_warning(base: impl Into<WidgetIcon>) -> Self {
         let [r, g, b] = SETTINGS_STATUS_BADGE_WARNING_RGB;
-        Self::status_badge(base, Color::from_srgb8(r, g, b, 0xFF))
+        Self::status_badge_with_icon(
+            base,
+            Color::from_srgb8(r, g, b, 0xFF),
+            WidgetIcon::fluent(FluentIcon::Warning),
+            Color::from_srgb8(0x1A, 0x1A, 0x1A, 0xFF),
+        )
     }
 
-    /// 构造 L2 错误/异常状态徽章图标（`#D82429`）。
+    /// 构造 L2 错误/异常状态徽章图标（`#D82429` 红底 + 白色 `FluentIcon::Close`）。
     #[must_use]
     pub fn status_error(base: impl Into<WidgetIcon>) -> Self {
         let [r, g, b] = SETTINGS_STATUS_BADGE_ERROR_RGB;
-        Self::status_badge(base, Color::from_srgb8(r, g, b, 0xFF))
+        Self::status_badge_with_icon(
+            base,
+            Color::from_srgb8(r, g, b, 0xFF),
+            WidgetIcon::fluent(FluentIcon::Close),
+            Color::WHITE,
+        )
     }
 
     /// 显式声明无图标（L4 纯文本，正文左对齐 `17px`）。
@@ -161,6 +211,7 @@ impl SettingsIconSlot {
     pub fn has_icon(&self) -> bool {
         match self {
             Self::Standard(icon) => !matches!(icon, WidgetIcon::None),
+            Self::Animated(_) => true,
             Self::StatusBadge { base, .. } => !matches!(base, WidgetIcon::None),
             Self::ExplicitlyIconless => false,
         }
@@ -213,8 +264,8 @@ pub(crate) fn emit_settings_icon_slot(
 ) {
     let min_side = icon_rect.width().min(icon_rect.height());
     let (optical_size, badge_size) = if min_side > 28.0 {
-        // Hero 大图标槽（如 96×96px 更新状态图标）：主图标 75%（72px）+ 右下角 1/3（32px）状态徽章。
-        ((min_side * 0.75).round(), (min_side / 3.0).round())
+        // Hero 大图标槽（如 96×96px 更新状态图标）：主图标 75%（72px）+ 右下角 0.35 倍（上限 34px）状态徽章。
+        ((min_side * 0.75).round(), (min_side * 0.35).clamp(14.0, 34.0))
     } else if (min_side - 24.0).abs() <= 0.5 && (icon_rect.width() - icon_rect.height()).abs() <= 0.5 {
         // 列表项 24×24px 图标槽。
         (24.0, SETTINGS_CARD_STATUS_BADGE_SIZE)
@@ -228,7 +279,23 @@ pub(crate) fn emit_settings_icon_slot(
         SettingsIconSlot::Standard(icon) => {
             push_widget_icon_command(icon, icon_rect, optical_size, ink, disabled, z, icons);
         }
-        SettingsIconSlot::StatusBadge { base, badge_color } => {
+        SettingsIconSlot::Animated(anim) => {
+            push_widget_icon_command(
+                &WidgetIcon::Source(IconSource::Animated(*anim)),
+                icon_rect,
+                optical_size,
+                ink,
+                disabled,
+                z,
+                icons,
+            );
+        }
+        SettingsIconSlot::StatusBadge {
+            base,
+            badge_color,
+            badge_icon,
+            badge_ink,
+        } => {
             push_widget_icon_command(base, icon_rect, optical_size, ink, disabled, z, icons);
             let badge_rect = if min_side > 28.0 {
                 Rect::new(
@@ -251,6 +318,17 @@ pub(crate) fn emit_settings_icon_slot(
                 SpanColor::Rgba(linear_color_to_srgb8(*badge_color)),
                 z + 1,
             ));
+            if let Some(WidgetIcon::Source(glyph_src)) = badge_icon {
+                let glyph_size = (badge_size * 0.54).round().max(6.0);
+                let opts = IconRenderOptions::new(ink)
+                    .with_size(glyph_size)
+                    .with_disabled(disabled)
+                    .with_z(z + 2);
+                icons.push(
+                    IconDrawCommand::centered(glyph_src.clone(), badge_rect, glyph_size, opts)
+                        .with_direct_color(*badge_ink),
+                );
+            }
         }
         SettingsIconSlot::ExplicitlyIconless => {}
     }
@@ -1206,7 +1284,10 @@ mod tests {
             )));
         assert!((badge.text_left_x() - 59.0).abs() < f32::EPSILON);
         let out_badge = emit_settings_card(12, &badge, ControlState::default(), &[], &[], &[]);
-        assert_eq!(out_badge.icons.len(), 1);
+        // 底图图标（z）+ 徽章内嵌白色打钩字形（z + 2）共 2 条图标指令。
+        assert_eq!(out_badge.icons.len(), 2);
+        assert_eq!(out_badge.icons[1].direct_color, Some(Color::WHITE));
+        assert_eq!(out_badge.icons[1].options.z, out_badge.icons[0].options.z + 2);
         assert!(
             out_badge
                 .primitives

@@ -395,3 +395,79 @@ fn settings_icon_slot_hero_and_list_sizes_are_preserved() {
     assert_eq!(geo::SETTINGS_LIST_ITEM_ICON_SIZE, 24.0);
     assert_eq!(geo::SETTINGS_LIST_ITEM_TEXT_INSET, 57.0);
 }
+
+#[test]
+fn settings_icon_slot_status_badge_inner_glyph_and_animated_refresh_spin_contract() {
+    use unbound_icons::{AnimatedIconPreset, AnimatedIconSource, FluentIcon, IconAtlas, IconSource};
+    use unbound_math::color::Color;
+    use unbound_widgets::{
+        ControlState, IconEmitContext, SettingsIconSlot, SettingsIconSlotWidget, UiWidget,
+        WidgetIcon,
+    };
+
+    let hero_rect = Rect::new(0.0, 0.0, 96.0, 96.0);
+
+    // 1. status_ok / status_warning / status_error 均应发射 33.6px 徽章底圆与 z+2 居中内嵌字形。
+    let cases = [
+        (
+            SettingsIconSlot::status_ok(WidgetIcon::fluent(FluentIcon::Sync)),
+            FluentIcon::Check,
+            Color::WHITE,
+        ),
+        (
+            SettingsIconSlot::status_warning(WidgetIcon::fluent(FluentIcon::Sync)),
+            FluentIcon::Warning,
+            Color::from_srgb8(0x1A, 0x1A, 0x1A, 0xFF),
+        ),
+        (
+            SettingsIconSlot::status_error(WidgetIcon::fluent(FluentIcon::Sync)),
+            FluentIcon::Close,
+            Color::WHITE,
+        ),
+    ];
+    with_text_ctx(|text| {
+        for (slot, expected_glyph, expected_ink) in cases {
+            let widget = SettingsIconSlotWidget::new(slot).with_slot_size(Vec2::new(96.0, 96.0));
+            let mut out = widget.emit_laid_out(100, hero_rect, ControlState::default(), &(), text);
+            assert_eq!(out.icons.len(), 2, "StatusBadge must emit base + inner glyph");
+            let badge_prim = out
+                .primitives
+                .iter()
+                .find(|p| (p.size[0] - 33.6).abs() < 0.1 && (p.size[1] - 33.6).abs() < 0.1)
+                .expect("96px Hero StatusBadge must emit ~33.6px circle primitive");
+            assert!(badge_prim.corner_radii.iter().all(|&r| r != 0));
+            let glyph_cmd = &out.icons[1];
+            assert!(matches!(
+                glyph_cmd.source,
+                IconSource::Fluent { icon, .. } if icon == expected_glyph
+            ));
+            assert_eq!(glyph_cmd.direct_color, Some(expected_ink));
+            assert_eq!(glyph_cmd.options.z, out.icons[0].options.z + 2);
+            assert_eq!(glyph_cmd.options.size, Some(18.0));
+
+            let mut atlas = IconAtlas::new();
+            let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
+            icon_ctx.resolve_widget_output(&mut out);
+            assert!(out.icons.is_empty());
+        }
+
+        // 2. Animated(RefreshSpin) 发射动态矢量图标指令且可无抖动解析为曲线图元。
+        let spin_slot = SettingsIconSlot::animated(AnimatedIconSource::new(
+            AnimatedIconPreset::RefreshSpin,
+            0.25,
+        ));
+        let spin_widget =
+            SettingsIconSlotWidget::new(spin_slot).with_slot_size(Vec2::new(96.0, 96.0));
+        let mut spin_out =
+            spin_widget.emit_laid_out(101, hero_rect, ControlState::default(), &(), text);
+        assert_eq!(spin_out.icons.len(), 1);
+        assert!(matches!(spin_out.icons[0].source, IconSource::Animated(_)));
+        let mut atlas = IconAtlas::new();
+        let mut icon_ctx = IconEmitContext::new(&mut atlas, 1.0);
+        icon_ctx.resolve_widget_output(&mut spin_out);
+        assert!(
+            !spin_out.primitives.is_empty(),
+            "RefreshSpin must resolve into vector primitives"
+        );
+    });
+}
