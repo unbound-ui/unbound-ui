@@ -108,7 +108,7 @@ pub use drag_bridge::{
     evaluate_drag_interrupt, extract_url_with_text_fallback, looks_like_url,
     modifiers_from_ole_key_state, physical_client_to_logical, probe_external_drag_feedback,
     sample_elevated_drag_hover, screen_physical_to_client_logical, select_inbound_drop_strategy,
-    should_dedup_drag_hover,
+    should_dedup_drag_hover, virtual_desktop_hit_to_client_logical,
 };
 pub use floating::{
     EdgeSnapResult, FloatingLiveSync, FloatingPlacementStrategy, FloatingWindowCapabilities,
@@ -129,7 +129,9 @@ pub use global_input::{
     logical_to_physical_cursor_pos, monitor_local_logical_to_physical, set_cursor_pos_logical,
     set_cursor_pos_physical,
 };
-pub use heartbeat::{MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopPhase};
+pub use heartbeat::{
+    MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopModalGuard, MainLoopPhase,
+};
 pub use latency::{BUDGET as LATENCY_BUDGET, LatencyTracker};
 pub use linux_backend::{
     LinuxBackendKind, LinuxBackendPreference, LinuxDisplayEnv, active_linux_backend,
@@ -137,14 +139,16 @@ pub use linux_backend::{
     set_active_linux_backend,
 };
 pub use linux_dnd::{
-    LinuxOutboundDragBackend, TabTearDragState, TabTearDropOutcome, TabTearPayload,
-    UNBOUND_TAB_TEAR_MIME, URI_LIST_MIME, decode_uri_list, dispatch_linux_outbound_file_drag,
-    encode_uri_list, register_linux_outbound_drag,
+    DragIconBitmap, LinuxOutboundDragBackend, TabTearDragState, TabTearDropOutcome, TabTearPayload,
+    UNBOUND_TAB_TEAR_MIME, URI_LIST_MIME, XdndSourceAction, XdndSourceState,
+    active_drag_icon_bitmap, decode_uri_list, dispatch_linux_outbound_file_drag, encode_uri_list,
+    register_linux_outbound_drag, set_active_drag_icon_bitmap,
 };
 pub use native_window::NativeWindow;
 pub use ole_drag::{
-    COM_LOW_MANDATORY_LABEL_SDDL, ComSecurityInitStatus, OleContinueAction, OutboundDragRequest,
-    OutboundFileDragOutcome, OutboundFileDragRequest, begin_outbound_drag,
+    COM_LOW_MANDATORY_LABEL_SDDL, ComSecurityInitStatus, DEFAULT_DRAG_MODAL_TIMER_INTERVAL_MS,
+    OleContinueAction, OutboundDragModalDriver, OutboundDragRequest, OutboundFileDragOutcome,
+    OutboundFileDragRequest, begin_outbound_drag, begin_outbound_drag_with_driver,
     begin_outbound_file_drag, build_cf_hdrop_payload, evaluate_ole_continue_drag,
     init_com_low_mandatory_security, parse_cf_hdrop_payload,
 };

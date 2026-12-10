@@ -1136,3 +1136,17 @@ DevTools UI 内实时缩略图直接复用现有 Bindless 纹理槽与 UV 裁切
 ## 背景视觉句柄
 
 宿主与渲染引擎之间用于引用当前已解码自定义背景图像纹理的轻量只读标识（纹理槽位或外部图像句柄）。它仅用于驱动背景层绘制与跨帧复用，不持有原始文件字节或解码状态，也不等同于系统原生窗口后景材质请求。
+
+## 跨窗原样拖拽与幽灵宿主（ADR-0087）
+
+**元素原样拖拽快照（Element Drag Snapshot）**：
+从已提交 `WidgetOutput` 场景按子树归属提取、剥离祖先滚动与视口裁切后归一化至 `(0, 0)` 的 1:1 控件图元快照（`ElementPrimitiveSnapshot`），经 `compose_drag_snapshot` 以至多 `K = 3` 层错位叠牌（视口外缺口自动合成同圆角主题底板）并在超出 `420×320dp` 安全包络时保持 1:1 裁切加右/下边缘透明羽化，最终光栅化为可被同 GPU 多窗零拷贝采样的离屏 `SharedSnapshotTexture`。它不是缩略模糊图或纯文案胶囊。
+*避免使用*：缩略图预览、整窗截图替代、等比缩放控件快照
+
+**防遮挡拖拽联合布局（Drag Composite Layout）**：
+由 `DragCompositeLayout::solve` 在目标显示器 `work_area` 内将拖拽预览主体、多选右上角数字徽章（`total_count >= 2`）与 `DragFeedbackHud` 胶囊作为单一联合刚体统一求解的防遮挡布局，按光标避让偏移、四象限与上下自动翻转保证三者互不重叠、不遮挡指针热点且不溢出屏幕边界，并输出严格递增的 `preview_z < badge_z < hud_z` 分层与紧包围幽灵窗尺寸。
+*避免使用*：各自独立定位的 HUD 与预览图、固定右下角硬编码偏移
+
+**常驻跨窗拖拽幽灵宿主（Persistent Drag Proxy Host）**：
+由 `FloatingHost` 常驻池化持有（空闲时隐藏保活）、在 Win32 下使用剔除 `CS_OWNDC`/`CS_CLASSDC` 的独立分层窗口类以避免 `WS_EX_LAYERED` 冲突的跨窗透明 `GhostPurpose::DragProxy` 宿主。它统一按虚拟桌面坐标跨屏定位，在指针跨越本进程窗口间隙时保持进程内直通、仅在确认进入第三方窗口时延迟触发 OLE `DoDragDrop`（同时禁用 `IDragSourceHelper` 防双影，并经 `QueryContinueDrag`/`GiveFeedback`/`16ms` 定时器与 `MainLoopModalGuard` 实时驱动），在 Linux X11/Wayland 上通过 `linux_dnd` 对等隔离代理窗并同步拖拽图标表面。
+*避免使用*：每次拖拽临时建拆幽灵窗、起拖即进入 OLE 并开启 `IDragSourceHelper`

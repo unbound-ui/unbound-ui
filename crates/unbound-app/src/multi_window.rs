@@ -27,11 +27,12 @@ use unbound_platform::window::{
 use unbound_platform::{
     ExternalDragFeedback, FloatingPlacementStrategy, FloatingWindowCapabilities,
     FloatingWindowPolicy, FramePacer, MonitorWorkArea, NativePlatformDragProbe, NativeWindow,
-    OutboundDragRequest, OutboundFileDragOutcome, PlatformDragPayload, PlatformDragProbe,
-    PlatformFileDropEvent, PopupHostRegistry, PopupWindowConfig, RelativeMonitorAnchor, WindowId,
-    WindowRegistry, WindowRole, WindowSlot, ZOrderHitTarget, ZOrderProbeFilter,
-    begin_outbound_drag, clamp_rect_to_work_area, resolve_floating_placement,
-    screen_physical_to_client_logical, solve_edge_snap,
+    OutboundDragModalDriver, OutboundDragRequest, OutboundFileDragOutcome, PlatformDragPayload,
+    PlatformDragProbe, PlatformFileDropEvent, PopupHostRegistry, PopupWindowConfig,
+    RelativeMonitorAnchor, WindowId, WindowRegistry, WindowRole, WindowSlot, ZOrderHitTarget,
+    ZOrderProbeFilter, begin_outbound_drag_with_driver, clamp_rect_to_work_area,
+    resolve_floating_placement, screen_physical_to_client_logical, solve_edge_snap,
+    virtual_desktop_hit_to_client_logical,
 };
 use unbound_theme::ThemeSet;
 use unbound_widgets::context_menu::ContextMenuState;
@@ -197,6 +198,8 @@ pub struct WindowContext<A: Application> {
     ime_cursor_sync: crate::window_runner::ImeCursorSyncState,
     /// 本帧是否已处理应用层显式下发的 `WindowCommand::SetImeCursorArea`。
     explicit_ime_area_set: bool,
+    /// Native Win32 HWND (stored as `isize`) for real-time modal drag ghost tracking.
+    native_hwnd: Option<isize>,
 }
 
 impl<A: Application> WindowContext<A> {
@@ -279,6 +282,7 @@ impl<A: Application> WindowContext<A> {
             ime_allowed: None,
             ime_cursor_sync: crate::window_runner::ImeCursorSyncState::new(),
             explicit_ime_area_set: false,
+            native_hwnd: None,
         }
     }
 
@@ -1089,6 +1093,23 @@ pub struct CrossWindowDragRoute {
 }
 
 /// 多窗口共享 `VkDevice` 的运行时协调器。
+/// Composite visual payload rendered inside the persistent `GhostPurpose::DragProxy` window.
+#[derive(Debug)]
+pub struct DragProxyCompositePayload {
+    /// Shared offscreen GPU snapshot texture of the dragged item (if captured).
+    pub snapshot: Option<unbound_gpu::SharedSnapshotTexture>,
+    /// Unified HUD specification rendered alongside the preview.
+    pub hud_spec: unbound_widgets::DragFeedbackHudSpec,
+    /// Logical size of the preview body in dp.
+    pub preview_size: Vec2,
+    /// Total selected item count (`>= 2` displays the count badge).
+    pub total_count: usize,
+    /// Rounded corner radius of the preview body in dp.
+    pub corner_radius: f32,
+    /// Preview opacity in `0.0..=1.0`.
+    pub opacity: f32,
+}
+
 pub struct MultiWindowCoordinator<A: Application> {
     registry: WindowRegistry<WindowContext<A>>,
     shared_gpu: Option<Arc<Gpu>>,
@@ -1138,8 +1159,12 @@ pub struct MultiWindowCoordinator<A: Application> {
     drag_arbitrator: unbound_workspace::DragSessionArbitrator,
     /// 当前驱动 `GhostPurpose::DragProxy` 展示的统一无焦点反馈胶囊规格。
     active_drag_hud: Option<unbound_widgets::DragFeedbackHudSpec>,
+    /// Composite visual payload (`SharedSnapshotTexture` + HUD + count badge) for `DragProxy`.
+    active_drag_composite: Option<DragProxyCompositePayload>,
     /// 当前驱动 `GhostPurpose::TearOutPreview` 幽灵窗贴图的真实帧 RGBA8 快照（若有）。
     active_tear_out_snapshot: Option<crate::TearOutFrameSnapshot>,
+    /// Count of cross-window hover wakes issued to target windows.
+    cross_drag_wake_count: u64,
     /// 窗口 `WindowDrag` 期间的可选不透明度覆写表（默认保持 `1.0` 不透明）。
     window_opacities: FxHashMap<WindowId, f32>,
     /// 数据拖拽悬停未激活 Tab 的 500ms 自动切页计时器。
@@ -1269,7 +1294,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             geometry_broadcast_count: 0,
             drag_arbitrator: unbound_workspace::DragSessionArbitrator::new(),
             active_drag_hud: None,
+            active_drag_composite: None,
             active_tear_out_snapshot: None,
+            cross_drag_wake_count: 0,
             window_opacities: FxHashMap::default(),
             tab_hover_timer: unbound_workspace::TabHoverActivateTimer::new(),
             #[cfg(feature = "control-plane")]
@@ -2373,6 +2400,67 @@ impl<A: Application> MultiWindowCoordinator<A> {
         None
     }
 
+    /// Hit-tests visible, non-click-through windows in unified virtual desktop physical pixel
+    /// coordinates and converts the hit point into target client logical coordinates using each
+    /// window's Per-Monitor DPI v2 scale factor.
+    #[must_use]
+    pub fn hit_test_window_physical(
+        &self,
+        screen_x: i32,
+        screen_y: i32,
+        exclude_window: Option<WindowId>,
+    ) -> Option<(WindowId, Vec2)> {
+        let mut candidates = Vec::new();
+        for slot in self.registry.iter() {
+            if exclude_window == Some(slot.id) {
+                continue;
+            }
+            let floating = self.floating_host.get(slot.id);
+            let visible = floating.map_or(slot.visible, |s| s.visible);
+            let role = floating.map_or(slot.context.config.role, |s| s.role);
+            let click_through = floating.map_or(
+                role != WindowRole::Standard && slot.context.config.floating_policy.click_through,
+                |s| s.effective_policy.click_through,
+            );
+            if !visible || click_through {
+                continue;
+            }
+            let bounds = slot.context.screen_bounds_physical();
+            let rect = ScreenRect::new(
+                bounds.origin.x.round() as i32,
+                bounds.origin.y.round() as i32,
+                bounds.size.x.round().max(1.0) as u32,
+                bounds.size.y.round().max(1.0) as u32,
+            );
+            let scale = f64::from(slot.context.runtime.context().effective_scale().max(0.01));
+            candidates.push((slot.id.0, rect, scale));
+        }
+        virtual_desktop_hit_to_client_logical(&candidates, screen_x, screen_y)
+            .map(|(id, (lx, ly))| (WindowId(id), Vec2::new(lx, ly)))
+    }
+
+    /// Wakes an in-process target window during cross-window drag hover so idle/throttled
+    /// windows immediately redraw their drop target highlight.
+    pub fn wake_window_for_cross_drag(&mut self, target_id: WindowId, now: Instant) -> bool {
+        let Some(target_ctx) = self.registry.get_mut(target_id) else {
+            return false;
+        };
+        target_ctx.pacer.request_immediate(now);
+        target_ctx.pacer.note_activity(now);
+        target_ctx.runtime.mark(crate::DirtyFlags::PAINT);
+        self.cross_drag_wake_count = self.cross_drag_wake_count.saturating_add(1);
+        if let Some(waker) = &self.waker {
+            waker();
+        }
+        true
+    }
+
+    /// Returns the total number of cross-window hover wakes issued.
+    #[must_use]
+    pub const fn cross_drag_wake_count(&self) -> u64 {
+        self.cross_drag_wake_count
+    }
+
     /// 执行单帧跨窗拖拽坐标映射与候选路由：
     /// `source_local_logical` → 屏幕物理坐标 → 命中目标 `WindowId` → 目标窗局部逻辑坐标，
     /// 并驱动 [`unbound_widgets::DockOverlayState`] 与 `TearOut` 拖拽代理协同。
@@ -2507,6 +2595,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.floating_host.drag_proxy()
     }
 
+    /// Returns the persistent pooled `GhostPurpose::DragProxy` window id, if bound.
+    #[must_use]
+    pub const fn pooled_drag_proxy_window_id(&self) -> Option<WindowId> {
+        self.floating_host.pooled_drag_proxy_window_id()
+    }
+
     /// 返回当前进程级唯一激活的拖拽会话类别。
     #[must_use]
     pub const fn active_drag_kind(&self) -> unbound_workspace::ActiveDragKind {
@@ -2532,7 +2626,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let ended = self.drag_arbitrator.end(expected);
         if ended {
             self.tab_hover_timer.reset();
-            if self.active_drag_hud.take().is_some() {
+            if self.active_drag_hud.take().is_some() || self.active_drag_composite.take().is_some()
+            {
                 self.close_drag_proxy_ghost_window();
             }
         }
@@ -2546,6 +2641,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let _ = self.finish_cross_window_drag(true);
         self.tab_hover_timer.reset();
         self.active_drag_hud = None;
+        self.active_drag_composite = None;
         self.close_drag_proxy_ghost_window();
         prev
     }
@@ -2625,6 +2721,88 @@ impl<A: Application> MultiWindowCoordinator<A> {
     /// 更新当前同步中的统一拖拽反馈胶囊规格（不单独重建幽灵窗）。
     pub fn set_active_drag_hud(&mut self, spec: Option<unbound_widgets::DragFeedbackHudSpec>) {
         self.active_drag_hud = spec;
+    }
+
+    /// Sets or clears the composite visual payload for `GhostPurpose::DragProxy`.
+    pub fn set_active_drag_composite(&mut self, payload: Option<DragProxyCompositePayload>) {
+        self.active_drag_composite = payload;
+    }
+
+    /// Returns the active composite visual payload for `GhostPurpose::DragProxy`, if any.
+    #[must_use]
+    pub fn active_drag_composite(&self) -> Option<&DragProxyCompositePayload> {
+        self.active_drag_composite.as_ref()
+    }
+
+    /// Returns `true` when the persistent `GhostPurpose::DragProxy` window is actively visible.
+    #[must_use]
+    pub fn is_drag_proxy_active(&self) -> bool {
+        self.floating_host
+            .drag_proxy()
+            .is_some_and(|p| p.purpose == GhostPurpose::DragProxy && p.visible)
+    }
+
+    /// Returns `false` when the persistent `DragProxy` ghost window is visible so the source
+    /// window suppresses its local drag overlay and prevents double-shadow artifacts.
+    #[must_use]
+    pub fn should_draw_local_drag_overlay(&self) -> bool {
+        !self.is_drag_proxy_active()
+    }
+
+    /// Emits GPU primitives for the active `DragProxyCompositePayload` using `SharedSnapshotTexture`
+    /// and [`unbound_widgets::emit_drag_composite`].
+    pub fn emit_drag_proxy_composite(
+        &self,
+        renderer: &mut Renderer,
+        cursor_local: Vec2,
+        work_area: unbound_math::Rect,
+        text_ctx: Option<&mut unbound_widgets::TextCtx<'_>>,
+        z_base: u16,
+    ) -> Option<(
+        unbound_widgets::WidgetOutput,
+        unbound_widgets::DragCompositeLayout,
+        Option<u32>,
+    )> {
+        let payload = self.active_drag_composite.as_ref()?;
+        let layout = unbound_widgets::DragCompositeLayout::solve(
+            cursor_local,
+            work_area,
+            payload.preview_size,
+            payload.total_count,
+            &payload.hud_spec,
+            &unbound_widgets::DragCompositeLayoutConfig::default(),
+            z_base,
+        );
+        let tokens = unbound_widgets::DragHudTokens::standard();
+        if let Some(snapshot) = payload.snapshot.as_ref() {
+            if let Ok(tex_slot) =
+                renderer.register_external_texture(snapshot.view(), snapshot.sampler())
+            {
+                let out = unbound_widgets::emit_drag_composite(
+                    unbound_widgets::DragPreviewSource::Texture {
+                        tex_slot,
+                        uv_rect: [0.0, 0.0, 1.0, 1.0],
+                        corner_radius: payload.corner_radius,
+                        opacity: payload.opacity,
+                    },
+                    &payload.hud_spec,
+                    &layout,
+                    tokens,
+                    text_ctx,
+                );
+                return Some((out, layout, Some(tex_slot)));
+            }
+        }
+        let out = unbound_widgets::emit_drag_feedback_hud_with_text(
+            &payload.hud_spec,
+            layout.hud_rect,
+            tokens,
+            &[],
+            &[],
+            text_ctx,
+            layout.hud_z,
+        );
+        Some((out, layout, None))
     }
 
     /// 返回当前同步中的 `TearOutPreview` 真实帧像素快照（若有）。
@@ -3000,14 +3178,40 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 return;
             }
             let token = self.allocate_launch_token();
-            let _ = self.floating_host.begin_drag_proxy_with_purpose(
-                source_window,
-                title,
-                clamped_rect,
-                true,
-                purpose,
-                Some(token),
-            );
+            let reused_id = self
+                .floating_host
+                .begin_drag_proxy_with_purpose(
+                    source_window,
+                    title,
+                    clamped_rect,
+                    true,
+                    purpose,
+                    Some(token),
+                )
+                .window_id;
+            if let Some(id) = reused_id {
+                self.registry.set_visible(id, true);
+                if let Some(ctx) = self.registry.get_mut(id) {
+                    ctx.config.visible = true;
+                    ctx.config.title = title.to_owned();
+                    ctx.config.ghost_purpose = Some(purpose);
+                    ctx.config.floating_policy.ghost_purpose = Some(purpose);
+                    ctx.set_screen_origin((clamped_rect.x, clamped_rect.y));
+                    ctx.set_outer_bounds(clamped_rect);
+                    ctx.pacer.set_visible(true);
+                }
+                self.geometries_dirty = true;
+                let sync = self.pending_floating_live_syncs.entry(id).or_default();
+                sync.visible = Some(true);
+                if self
+                    .floating_host
+                    .capabilities()
+                    .supports_global_positioning
+                {
+                    sync.outer_rect = Some(clamped_rect);
+                }
+                return;
+            }
             let (ghost_cfg, _) = crate::FloatingWindowSpec::drag_proxy_ghost(
                 title,
                 clamped_rect.width,
@@ -3032,6 +3236,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if let Some(id) = bound_id {
             self.registry.set_visible(id, applied_visible);
             if let Some(ctx) = self.registry.get_mut(id) {
+                ctx.config.visible = applied_visible;
                 ctx.config.title = title.to_owned();
                 ctx.config.ghost_purpose = Some(purpose);
                 ctx.config.floating_policy.ghost_purpose = Some(purpose);
@@ -3105,6 +3310,23 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 self.pending_windows.retain(|req| !should_drop(req));
                 self.pending_created_configs.retain(|req| !should_drop(req));
             }
+        }
+        self.active_drag_hud = None;
+        self.active_drag_composite = None;
+        if let Some(pooled_id) = self.floating_host.hide_pooled_drag_proxy() {
+            self.registry.set_visible(pooled_id, false);
+            if let Some(ctx) = self.registry.get_mut(pooled_id) {
+                ctx.config.visible = false;
+                ctx.runtime.set_cross_window_drag_target(None);
+                ctx.pacer.set_visible(false);
+            }
+            let sync = self
+                .pending_floating_live_syncs
+                .entry(pooled_id)
+                .or_default();
+            sync.visible = Some(false);
+            self.geometries_dirty = true;
+            return;
         }
         if let Some(ghost_id) = self.floating_host.end_drag_proxy() {
             if self.close_window(ghost_id) {
@@ -3219,10 +3441,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     .runtime
                     .set_cross_window_drag_target(Some(target_state));
             }
+            let _ = self.wake_window_for_cross_drag(target_id, Instant::now());
         } else if let Some(old_id) = prev_target {
             if let Some(old_ctx) = self.registry.get_mut(old_id) {
                 old_ctx.runtime.set_cross_window_drag_target(None);
             }
+            let _ = self.wake_window_for_cross_drag(old_id, Instant::now());
         }
 
         let proxy_rect = crate::compute_drag_proxy_rect(
@@ -4512,6 +4736,12 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.sync_theme_at(window, now_secs, trigger_secs);
         ctx.sync_appearance(window);
         ctx.last_frame = Instant::now();
+        #[cfg(windows)]
+        if let Some(raw_window_handle::RawWindowHandle::Win32(handle)) =
+            unbound_platform::backend::raw_window_handle(window)
+        {
+            ctx.native_hwnd = Some(handle.hwnd.get());
+        }
 
         let caps = window.capabilities();
         self.floating_host.set_capabilities(caps);
@@ -4609,6 +4839,15 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let mut deferred_visible = false;
         let mut deferred_floating = Vec::new();
         let mut deferred_cross_drag = Vec::new();
+        let pooled_ghost_hwnd = self
+            .floating_host
+            .drag_proxy()
+            .filter(|p| p.purpose == GhostPurpose::DragProxy)
+            .and_then(|p| p.window_id)
+            .or_else(|| self.floating_host.pooled_drag_proxy_window_id())
+            .and_then(|ghost_id| self.registry.get(ghost_id))
+            .and_then(|ghost_ctx| ghost_ctx.native_hwnd);
+        let mut outbound_drag_outcome = None;
 
         if let Some(ctx) = self.registry.get_mut(id) {
             for cmd in ctx.runtime.drain_window_commands() {
@@ -4792,33 +5031,35 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 }
             }
             if let Some(request) = outbound_drag {
-                let _ = ctx.runtime.cancel_pointer();
-                let feedback_log =
-                    std::rc::Rc::new(std::cell::RefCell::new(Vec::<ExternalDragFeedback>::new()));
-                let feedback_sink = std::rc::Rc::clone(&feedback_log);
-                let outcome = match begin_outbound_drag(
-                    &request,
-                    Some(Box::new(move |fb| {
-                        feedback_sink.borrow_mut().push(fb);
-                    })),
-                ) {
-                    Ok(outcome) => outcome,
-                    Err(error) => {
-                        eprintln!("[unbound-app] Outbound native drag failed: {error:?}");
-                        OutboundFileDragOutcome::Cancelled
-                    }
-                };
-                for fb in feedback_log.borrow_mut().drain(..) {
-                    let _ = ctx.runtime.notify_external_drag_feedback(fb);
+                let mut driver = OutboundDragModalDriver::default();
+                if let Some(hwnd) = pooled_ghost_hwnd {
+                    driver = driver.with_ghost_hwnd(hwnd, (14, 18));
                 }
-                let _ = ctx.runtime.notify_external_file_drag_finished(outcome);
-                ctx.pacer.note_activity(Instant::now());
-                window.request_redraw();
+                let outcome = run_outbound_drag_realtime(
+                    ctx,
+                    &request,
+                    driver,
+                    || window.request_redraw(),
+                    begin_outbound_drag_with_driver,
+                );
+                outbound_drag_outcome = Some(outcome);
             }
             let desired_cursor = crate::cursor_icon_from_kind(ctx.runtime.cursor());
             if window.current_cursor() != desired_cursor {
                 window.set_cursor(desired_cursor);
             }
+        }
+
+        if let Some(outcome) = outbound_drag_outcome {
+            // Atomically clean up cross-window drag & hide the pooled drag proxy on exit/cancel
+            // so moving back into the source window never freezes or leaves double-shadows.
+            let cancelled = matches!(outcome, OutboundFileDragOutcome::Cancelled);
+            if self.active_cross_window_drag.is_some() {
+                let _ = self.finish_cross_window_drag(cancelled);
+            }
+            self.close_drag_proxy_ghost_window();
+            self.active_drag_hud = None;
+            self.active_drag_composite = None;
         }
 
         if !deferred_floating.is_empty() {
@@ -7104,6 +7345,80 @@ where
     }
 }
 
+/// Runs an outbound drag request and dispatches [`ExternalDragFeedback`] events to
+/// `ctx.runtime` in real-time during the modal drag loop instead of buffering until exit,
+/// then atomically cleans up pointer and drag-finished state.
+pub(crate) fn run_outbound_drag_realtime<A: Application, R>(
+    ctx: &mut WindowContext<A>,
+    request: &OutboundDragRequest,
+    driver: OutboundDragModalDriver,
+    mut on_redraw: impl FnMut(),
+    runner: R,
+) -> OutboundFileDragOutcome
+where
+    R: FnOnce(
+        &OutboundDragRequest,
+        OutboundDragModalDriver,
+        Option<Box<dyn FnMut(ExternalDragFeedback)>>,
+    ) -> Result<OutboundFileDragOutcome, PlatformError>,
+{
+    struct ScopedModalGuard {
+        active: std::rc::Rc<std::cell::Cell<bool>>,
+    }
+    impl Drop for ScopedModalGuard {
+        fn drop(&mut self) {
+            self.active.set(false);
+        }
+    }
+
+    let _ = ctx.runtime.cancel_pointer();
+    let active = std::rc::Rc::new(std::cell::Cell::new(true));
+    let _guard = ScopedModalGuard {
+        active: std::rc::Rc::clone(&active),
+    };
+    let runtime_ptr = std::ptr::NonNull::from(&mut ctx.runtime);
+    let pacer_ptr = std::ptr::NonNull::from(&mut ctx.pacer);
+    let redraw_ref: &mut dyn FnMut() = &mut on_redraw;
+    let redraw_raw: *mut dyn FnMut() = std::ptr::from_mut(redraw_ref);
+    // Erase the stack lifetime behind raw parts guarded by `ScopedModalGuard`.
+    // SAFETY: `*mut dyn FnMut()` is a two-word fat pointer `(data, vtable)` on all Rust targets.
+    let redraw_parts: [usize; 2] = unsafe { std::mem::transmute(redraw_raw) };
+    let runtime_addr = runtime_ptr.as_ptr() as usize;
+    let pacer_addr = pacer_ptr.as_ptr() as usize;
+
+    let cb_active = std::rc::Rc::clone(&active);
+    let callback: Box<dyn FnMut(ExternalDragFeedback)> = Box::new(move |fb| {
+        if !cb_active.get() {
+            return;
+        }
+        // SAFETY: `ScopedModalGuard` guarantees `cb_active` is true strictly while `ctx`
+        // and `on_redraw` remain pinned on the caller's stack frame on the same UI thread.
+        unsafe {
+            let runtime = &mut *(runtime_addr as *mut AppRuntime<A>);
+            let pacer = &mut *(pacer_addr as *mut FramePacer);
+            let _ = runtime.notify_external_drag_feedback(fb);
+            let now = Instant::now();
+            pacer.note_activity(now);
+            pacer.request_immediate(now);
+            let redraw_fat: *mut dyn FnMut() = std::mem::transmute(redraw_parts);
+            (&mut *redraw_fat)();
+        }
+    });
+
+    let outcome = match runner(request, driver, Some(callback)) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            eprintln!("[unbound-app] Outbound native drag failed: {error:?}");
+            OutboundFileDragOutcome::Cancelled
+        }
+    };
+    drop(_guard);
+    let _ = ctx.runtime.notify_external_file_drag_finished(outcome);
+    ctx.pacer.note_activity(Instant::now());
+    on_redraw();
+    outcome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8408,8 +8723,10 @@ mod tests {
             .end_cross_window_drag(true);
         let _ = coord.route_window_commands(win_a);
         assert!(coord.drag_proxy_ghost().is_none());
-        assert!(coord.registry().get(ghost_id).is_none());
-        assert!(coord.take_window_close_requests().contains(&ghost_id));
+        assert_eq!(coord.pooled_drag_proxy_window_id(), Some(ghost_id));
+        assert_eq!(coord.window_visible(ghost_id), Some(false));
+        assert!(!coord.registry().get(ghost_id).unwrap().config.visible);
+        assert!(!coord.take_window_close_requests().contains(&ghost_id));
         assert_eq!(coord.focused_window_id(), Some(win_a));
     }
 
@@ -10460,5 +10777,90 @@ mod tests {
 
         drop(coord);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn outbound_drag_modal_dispatches_feedback_in_realtime_before_runner_returns() {
+        let seen_during_modal = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let seen_clone = std::rc::Rc::clone(&seen_during_modal);
+        struct FeedbackProbeApp {
+            seen: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        }
+        impl Application for FeedbackProbeApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), event: AppEvent, _: &mut AppContext) -> EventOutcome {
+                match event {
+                    AppEvent::ExternalDragFeedback(fb) => {
+                        self.seen.borrow_mut().push(format!(
+                            "feedback:{:?}:{:?}",
+                            fb.negotiated_effect, fb.target_hwnd
+                        ));
+                    }
+                    AppEvent::ExternalFileDragFinished(outcome) => {
+                        self.seen.borrow_mut().push(format!("finished:{outcome:?}"));
+                    }
+                    _ => {}
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), _: &mut ViewBuilder<'_>) {}
+        }
+
+        let cfg = WindowConfig::default().with_title("ModalProbe");
+        let mut ctx = WindowContext::new(FeedbackProbeApp { seen: seen_clone }, &cfg);
+        let req = OutboundDragRequest {
+            payload: PlatformDragPayload::from_files(vec![std::path::PathBuf::from("a.txt")]),
+            allow_copy: true,
+            allow_move: true,
+            allow_link: false,
+            excluded_hwnds: Vec::new(),
+        };
+        let driver = OutboundDragModalDriver::default().with_ghost_hwnd(0x1234, (14, 18));
+        assert!(driver.disable_drag_source_helper);
+        assert_eq!(driver.timer_interval_ms, 16);
+
+        let mut redraw_count = 0_u32;
+        let snapshot_before_return = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+        let snap_ref = std::rc::Rc::clone(&snapshot_before_return);
+        let seen_inside = std::rc::Rc::clone(&seen_during_modal);
+
+        let outcome = run_outbound_drag_realtime(
+            &mut ctx,
+            &req,
+            driver,
+            || redraw_count += 1,
+            |_req, _drv, cb| {
+                let mut cb = cb.expect("realtime feedback callback");
+                cb(ExternalDragFeedback {
+                    target_hwnd: Some(0xBEEF),
+                    target_process_id: None,
+                    target_process_name: None,
+                    target_integrity: unbound_platform::ProcessIntegrityLevel::Medium,
+                    cursor_is_no_drop: false,
+                    negotiated_effect: unbound_platform::FileDragEffect::Copy,
+                    reject_reason: None,
+                });
+                // Verify feedback was ALREADY dispatched before runner returns!
+                snap_ref.set(seen_inside.borrow().len());
+                Ok(OutboundFileDragOutcome::Completed(
+                    unbound_platform::FileDragEffect::Copy,
+                ))
+            },
+        );
+
+        assert_eq!(
+            outcome,
+            OutboundFileDragOutcome::Completed(unbound_platform::FileDragEffect::Copy)
+        );
+        assert_eq!(snapshot_before_return.get(), 1);
+        assert_eq!(
+            seen_during_modal.borrow().as_slice(),
+            &[
+                "feedback:Copy:Some(48879)".to_owned(),
+                "finished:Completed(Copy)".to_owned(),
+            ]
+        );
+        assert!(redraw_count >= 2);
     }
 }

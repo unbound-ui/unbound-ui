@@ -84,3 +84,86 @@ fn platform_take_window_close_requests_drains_deferred_closes_at_frame_end() {
     assert!(coord.registry().get(main_id).is_some());
     assert!(!coord.has_deferred_window_closes());
 }
+
+#[test]
+fn persistent_pooled_drag_proxy_hides_on_close_reuses_id_and_suppresses_local_overlay() {
+    use unbound_app::{
+        DragCompositeLayout, DragCompositeLayoutConfig, DragFeedbackHudSpec,
+        DragProxyCompositePayload,
+    };
+    use unbound_math::{Rect, Vec2};
+
+    let primary_cfg = WindowConfig::default().with_title("Primary");
+    let mut coord =
+        MultiWindowCoordinator::new(primary_cfg.clone(), |_: WindowId, _: &WindowConfig| NoopApp)
+            .with_window_acquire_strategy(WindowAcquireStrategy::OnDemand);
+    coord.set_headless_capabilities(FloatingWindowCapabilities::win32_full());
+    let main_id = WindowId(1);
+    coord.register_headless_window(main_id, primary_cfg);
+
+    // Before drag proxy is active, local drag overlay is allowed.
+    assert!(coord.should_draw_local_drag_overlay());
+
+    // First drag spawns a DragProxy ghost window and binds it.
+    coord.sync_drag_proxy_ghost_state_with_purpose(
+        main_id,
+        "Drag Item",
+        ScreenRect::new(120, 140, 220, 64),
+        true,
+        GhostPurpose::DragProxy,
+    );
+    let pending = coord
+        .take_window_request()
+        .expect("initial drag proxy must be queued");
+    let proxy_id = WindowId(99);
+    coord.register_headless_window(proxy_id, pending);
+    assert!(
+        coord
+            .drag_proxy_ghost()
+            .is_some_and(|g| g.window_id == Some(proxy_id))
+    );
+    assert!(!coord.should_draw_local_drag_overlay());
+
+    // Closing the drag proxy pools & hides it (`SW_HIDE`) instead of destroying it.
+    coord.close_drag_proxy_ghost_window();
+    assert!(coord.drag_proxy_ghost().is_none());
+    assert!(coord.should_draw_local_drag_overlay());
+    assert_eq!(coord.pooled_drag_proxy_window_id(), Some(proxy_id));
+    assert!(!coord.registry().get(proxy_id).unwrap().config.visible);
+    assert!(coord.take_window_request().is_none());
+
+    // Second drag reuses the pooled `WindowId(99)` without queueing a new window creation!
+    coord.set_active_drag_composite(Some(DragProxyCompositePayload {
+        snapshot: None,
+        hud_spec: DragFeedbackHudSpec::tab_drag("Copy to Desktop"),
+        preview_size: Vec2::new(180.0, 96.0),
+        total_count: 3,
+        corner_radius: 8.0,
+        opacity: 0.9,
+    }));
+    coord.sync_drag_proxy_ghost_state_with_purpose(
+        main_id,
+        "Drag Item 2",
+        ScreenRect::new(300, 260, 240, 80),
+        true,
+        GhostPurpose::DragProxy,
+    );
+    assert!(coord.take_window_request().is_none());
+    assert_eq!(
+        coord.drag_proxy_ghost().and_then(|g| g.window_id),
+        Some(proxy_id)
+    );
+    assert!(!coord.should_draw_local_drag_overlay());
+
+    let layout = DragCompositeLayout::solve(
+        Vec2::new(400.0, 300.0),
+        Rect::new(0.0, 0.0, 1920.0, 1080.0),
+        Vec2::new(180.0, 96.0),
+        3,
+        &coord.active_drag_composite().unwrap().hud_spec,
+        &DragCompositeLayoutConfig::default(),
+        10,
+    );
+    assert!(!layout.preview_rect.intersects(&layout.hud_rect));
+    assert!(layout.count_badge.is_some());
+}

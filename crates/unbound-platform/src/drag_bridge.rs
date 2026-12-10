@@ -453,13 +453,22 @@ impl InProcessFileDragSession {
         self.allowed_effect_mask
     }
 
-    /// 当前是否应该切入跨程序 OLE 外拖（位于外部区域、未武装 `HoldGate` 且尚未移交 OLE）。
+    /// Returns `true` only when the pointer is confirmed to land on a non-process third-party
+    /// window (`target_hwnd: Some(_)`), `HoldGate` is not armed, and OLE has not yet been handed off.
+    /// Inter-window gaps (`ZOrderHitTarget::DesktopBlank`, `target_hwnd: None`) stay in-process and do not
+    /// trigger OLE `DoDragDrop`.
     #[must_use]
     pub const fn should_handoff_to_external_ole(&self) -> bool {
         self.active
             && !self.hold_gate_armed
             && !self.external_ole_handed_off
-            && matches!(self.route, Some(InProcessDragRoute::External { .. }))
+            && matches!(
+                self.route,
+                Some(InProcessDragRoute::External {
+                    target_hwnd: Some(_),
+                    ..
+                })
+            )
     }
 
     /// 标记本次会话已交由系统 OLE `DoDragDrop` 接管。
@@ -1012,6 +1021,31 @@ pub fn screen_physical_to_client_logical(
         screen_y.saturating_sub(client_origin_y),
         scale_factor,
     )
+}
+
+/// Hit-tests candidate in-process windows in unified virtual desktop physical pixel coordinates
+/// and converts the pointer into the matched window's client-local logical coordinates using its
+/// own Per-Monitor DPI v2 `scale_factor`.
+#[must_use]
+pub fn virtual_desktop_hit_to_client_logical(
+    windows_in_z_order: &[(u64, crate::ScreenRect, f64)],
+    screen_x: i32,
+    screen_y: i32,
+) -> Option<(u64, (f32, f32))> {
+    for &(id, rect, scale_factor) in windows_in_z_order {
+        let max_x = rect
+            .x
+            .saturating_add(i32::try_from(rect.width).unwrap_or(i32::MAX));
+        let max_y = rect
+            .y
+            .saturating_add(i32::try_from(rect.height).unwrap_or(i32::MAX));
+        if screen_x >= rect.x && screen_x < max_x && screen_y >= rect.y && screen_y < max_y {
+            let local =
+                screen_physical_to_client_logical(screen_x, screen_y, rect.x, rect.y, scale_factor);
+            return Some((id, local));
+        }
+    }
+    None
 }
 
 /// 将 Win32 OLE `grfKeyState` 位掩码（`MK_SHIFT` / `MK_CONTROL` / `MK_ALT`）映射为 [`crate::window::Modifiers`]。
@@ -2253,5 +2287,86 @@ mod tests {
         assert!(should_dedup_drag_hover(last, Some((100.1, 200.1)), plain));
         assert!(!should_dedup_drag_hover(last, Some((101.0, 200.0)), plain));
         assert!(!should_dedup_drag_hover(last, Some((100.0, 200.0)), mods));
+    }
+
+    #[test]
+    fn inter_window_gap_does_not_trigger_external_ole_until_third_party_window_confirmed() {
+        let mut session = InProcessFileDragSession::new();
+        let payload = PlatformDragPayload::from_files(vec![PathBuf::from("C:\\tmp\\item.png")]);
+        assert!(session.begin(100, payload, 1, (50, 50)));
+
+        // Moving into an inter-window gap (`ZOrderHitTarget::DesktopBlank`) must NOT trigger OLE DoDragDrop.
+        let gap_route = session.update_pointer(
+            (850, 120),
+            Modifiers::default(),
+            &ZOrderHitTarget::DesktopBlank,
+        );
+        assert_eq!(
+            gap_route,
+            Some(InProcessDragRoute::External {
+                target_hwnd: None,
+                target_process_id: None,
+            })
+        );
+        assert!(!session.should_handoff_to_external_ole());
+
+        // Crossing into second in-process window keeps fast path active without OLE.
+        let win2_route = session.update_pointer(
+            (1020, 140),
+            Modifiers::default(),
+            &ZOrderHitTarget::AppWindow {
+                hwnd: 200,
+                rect: ScreenRect::new(960, 0, 800, 600),
+            },
+        );
+        assert_eq!(
+            win2_route,
+            Some(InProcessDragRoute::CrossWindow {
+                source_hwnd: 100,
+                target_hwnd: 200,
+            })
+        );
+        assert!(!session.should_handoff_to_external_ole());
+
+        // Only landing on a confirmed non-process third-party window triggers delayed OLE.
+        let ext_route = session.update_pointer(
+            (2200, 300),
+            Modifiers::default(),
+            &ZOrderHitTarget::ExternalWindow {
+                hwnd: 9001,
+                process_id: 4242,
+                rect: ScreenRect::new(1920, 0, 900, 700),
+            },
+        );
+        assert_eq!(
+            ext_route,
+            Some(InProcessDragRoute::External {
+                target_hwnd: Some(9001),
+                target_process_id: Some(4242),
+            })
+        );
+        assert!(session.should_handoff_to_external_ole());
+    }
+
+    #[test]
+    fn unified_virtual_desktop_mixed_dpi_hit_and_client_conversion() {
+        // Primary monitor at 100% DPI (1.0) and secondary monitor at 150% DPI (1.5) starting at x=1920.
+        let windows = [
+            (1u64, ScreenRect::new(100, 100, 800, 600), 1.0_f64),
+            (2u64, ScreenRect::new(2020, 150, 1200, 900), 1.5_f64),
+        ];
+
+        // Inter-window gap at physical (1500, 300) hits neither window.
+        assert_eq!(
+            virtual_desktop_hit_to_client_logical(&windows, 1500, 300),
+            None
+        );
+
+        // Hit on Window 2 on 150% DPI monitor converts using Window 2's own scale (1.5).
+        let (hit_id, (lx, ly)) = virtual_desktop_hit_to_client_logical(&windows, 2320, 450)
+            .expect("must hit secondary mixed-DPI window");
+        assert_eq!(hit_id, 2);
+        assert!((lx - 200.0).abs() < 0.01);
+        assert!((ly - 200.0).abs() < 0.01);
     }
 }
