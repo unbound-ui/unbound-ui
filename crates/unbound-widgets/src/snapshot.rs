@@ -654,7 +654,7 @@ pub fn compose_drag_snapshot(
                 prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_base);
             }
 
-            let src_z = (prim.z_and_opacity >> 16) as u32;
+            let src_z = prim.z_and_opacity >> 16;
             let mapped_z = z_base + ((src_z * (z_top - z_base)) / 65535);
             let src_alpha = f32::from((prim.z_and_opacity & 0xFFFF) as u16) / 65535.0;
             let combined_alpha = (src_alpha * style.opacity).clamp(0.0, 1.0);

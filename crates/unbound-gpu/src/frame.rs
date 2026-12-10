@@ -4724,8 +4724,6 @@ impl Renderer {
         let final_res = if pass1_res.is_ok() && needs_feather {
             let mut feather_prims = Vec::with_capacity(2);
             let mut feather_payloads = Vec::with_capacity(2);
-            let opaque_token = unbound_theme::Token::TEXT_PRIMARY.raw();
-            let transparent_token = unbound_theme::Token::NONE.raw();
             let flags = crate::data::PrimFlags::with_sub(
                 crate::data::SubElement::Content,
                 crate::data::PrimFlags::GRADIENT_LINEAR,
@@ -4741,11 +4739,11 @@ impl Renderer {
             if feather.right_dp > 0.0 {
                 let fw = feather.right_dp.min(safe_w);
                 let payload_idx = feather_payloads.len() as u32;
-                feather_payloads.push(crate::data::GpuPayload::gradient_linear(
+                feather_payloads.push(crate::data::GpuPayload::gradient_linear_rgba(
                     [0.0, 0.0],
                     [1.0, 0.0],
-                    u32::from(transparent_token),
-                    u32::from(opaque_token),
+                    [0, 0, 0, 0],
+                    [255, 255, 255, 255],
                     1.0,
                 ));
                 feather_prims.push(crate::data::GpuPrimitiveInstance {
@@ -4767,11 +4765,11 @@ impl Renderer {
             if feather.bottom_dp > 0.0 {
                 let fh = feather.bottom_dp.min(safe_h);
                 let payload_idx = feather_payloads.len() as u32;
-                feather_payloads.push(crate::data::GpuPayload::gradient_linear(
+                feather_payloads.push(crate::data::GpuPayload::gradient_linear_rgba(
                     [0.0, 0.0],
                     [0.0, 1.0],
-                    u32::from(transparent_token),
-                    u32::from(opaque_token),
+                    [0, 0, 0, 0],
+                    [255, 255, 255, 255],
                     1.0,
                 ));
                 feather_prims.push(crate::data::GpuPrimitiveInstance {
@@ -8013,8 +8011,13 @@ mod tests {
         let shared = Arc::new(gpu);
         let mut source =
             Renderer::new_shared(Arc::clone(&shared), 128, 128).expect("source renderer");
+        let mut theme_colors = vec![[0u16; 4]; 512];
+        theme_colors[usize::from(unbound_theme::Token::ACCENT.raw())] =
+            unbound_math::Color::from_srgb8(0, 120, 212, 255).to_rgba16f();
+        source.write_theme(&theme_colors).expect("source theme");
         let mut target =
             Renderer::new_shared(Arc::clone(&shared), 128, 128).expect("target renderer");
+        target.write_theme(&theme_colors).expect("target theme");
         target.set_clear_alpha(0.0);
 
         let rect_prim = GpuPrimitiveInstance {

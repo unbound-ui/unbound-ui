@@ -4810,7 +4810,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     &request,
                     driver,
                     || window.request_redraw(),
-                    |req, drv, cb| begin_outbound_drag_with_driver(req, drv, cb),
+                    begin_outbound_drag_with_driver,
                 );
                 outbound_drag_outcome = Some(outcome);
             }

@@ -436,7 +436,13 @@ pub fn begin_outbound_file_drag(
             unicode_text: None,
             url_w: None,
         };
-        win32::run_ole_drag(encoded, request.allowed_effect_mask(), &[], None)
+        win32::run_ole_drag(
+            encoded,
+            request.allowed_effect_mask(),
+            &[],
+            OutboundDragModalDriver::default(),
+            None,
+        )
     }
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     {
@@ -462,6 +468,9 @@ pub const DEFAULT_DRAG_MODAL_TIMER_INTERVAL_MS: u32 = 16;
 /// Drives the persistent `GhostPurpose::DragProxy` window directly inside `QueryContinueDrag`,
 /// `GiveFeedback`, and the `16ms` modal timer instead of buffering feedback until `DoDragDrop`
 /// returns. Keeps `IDragSourceHelper` disabled by default to avoid double-shadow artifacts.
+/// Real-time pointer position callback invoked during the OLE `DoDragDrop` modal loop.
+pub type DragModalPointerCallback = Box<dyn FnMut((i32, i32))>;
+
 pub struct OutboundDragModalDriver {
     /// Optional native ghost window handle (`HWND` on Windows) moved in real time during the modal loop.
     pub ghost_hwnd: Option<isize>,
@@ -472,7 +481,7 @@ pub struct OutboundDragModalDriver {
     /// Modal fallback timer interval in milliseconds (defaults to `16` ms).
     pub timer_interval_ms: u32,
     /// Optional real-time pointer position callback invoked in `QueryContinueDrag`, `GiveFeedback`, and the `16ms` timer.
-    pub on_pointer_move: Option<Box<dyn FnMut((i32, i32))>>,
+    pub on_pointer_move: Option<DragModalPointerCallback>,
 }
 
 impl Default for OutboundDragModalDriver {

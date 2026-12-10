@@ -990,39 +990,35 @@ mod l3_virtual_desktop {
 
     #[test]
     fn mixed_dpi_physical_hit_test_hover_wake_and_delayed_ole_arbitration() {
-        use unbound_platform::{InProcessFileDragSession, ZOrderHitTarget};
+        use unbound_platform::{
+            InProcessFileDragSession, Modifiers, PlatformDragPayload, ScreenRect, ZOrderHitTarget,
+        };
 
-        let mut harness = VirtualDesktopHarness::with_monitors(vec![
-            MonitorWorkArea {
-                origin: (0, 0),
-                size: (1920, 1080),
-                work_origin: (0, 0),
-                work_size: (1920, 1040),
-                scale_factor: 1.0,
-                is_primary: true,
-            },
-            MonitorWorkArea {
-                origin: (1920, 0),
-                size: (2880, 1620),
-                work_origin: (1920, 0),
-                work_size: (2880, 1560),
-                scale_factor: 1.5,
-                is_primary: false,
-            },
-        ]);
-
-        let win_a = harness.open_window(
-            WindowConfig::default()
-                .with_title("Source 1x")
-                .with_size(800, 600)
-                .with_position(WindowPosition::Physical { x: 100, y: 100 }),
-        );
-        let win_b = harness.open_window(
-            WindowConfig::default()
-                .with_title("Target 1.5x")
-                .with_size(900, 600)
-                .with_position(WindowPosition::Physical { x: 2020, y: 150 }),
-        );
+        let primary_mon = super::VirtualMonitor::new(0, 0, 1920, 1080)
+            .primary()
+            .with_bottom_taskbar(40)
+            .into_work_area();
+        let right_hidpi = super::VirtualMonitor::new(1920, 0, 2880, 1620)
+            .with_bottom_taskbar(60)
+            .into_work_area();
+        let win_a_cfg = WindowConfig {
+            title: "Source 1x".to_owned(),
+            width: 800,
+            height: 600,
+            position: WindowPosition::Physical { x: 100, y: 100 },
+            ..WindowConfig::default()
+        };
+        let mut harness = VirtualDesktopHarness::new(win_a_cfg, super::desktop_probe_factory)
+            .with_monitors([primary_mon, right_hidpi]);
+        let _ = harness.step_frame(0.0);
+        let win_b = harness.open_window(WindowConfig {
+            title: "Target 1.5x".to_owned(),
+            width: 900,
+            height: 600,
+            position: WindowPosition::Physical { x: 2020, y: 150 },
+            ..WindowConfig::default()
+        });
+        let _ = harness.step_frame(0.0);
         harness.coordinator_mut().set_window_os_scale(win_b, 1.5);
 
         // Unified virtual desktop physical pixel hit-test on win_b (1.5x DPI):
@@ -1042,15 +1038,45 @@ mod l3_virtual_desktop {
                 .hit_test_window_physical(1500, 300, None)
                 .is_none()
         );
-        let session =
-            InProcessFileDragSession::new(win_a, vec![std::path::PathBuf::from("/tmp/doc.txt")]);
-        assert!(!session.should_handoff_to_external_ole(ZOrderHitTarget::InProcessWindow(win_b)));
-        assert!(!session.should_handoff_to_external_ole(ZOrderHitTarget::None));
-        assert!(
-            session.should_handoff_to_external_ole(ZOrderHitTarget::ExternalWindow {
-                target_hwnd: Some(0xBEEF),
-            })
+        let mut session = InProcessFileDragSession::new();
+        assert!(session.begin(
+            101,
+            PlatformDragPayload::from_files(vec![std::path::PathBuf::from("/tmp/doc.txt")]),
+            1,
+            (200, 200),
+        ));
+        let rect_b = ScreenRect {
+            x: 2020,
+            y: 150,
+            width: 1350,
+            height: 900,
+        };
+        session.update_pointer(
+            (2170, 300),
+            Modifiers::default(),
+            &ZOrderHitTarget::AppWindow {
+                hwnd: 202,
+                rect: rect_b,
+            },
         );
+        assert!(!session.should_handoff_to_external_ole());
+        session.update_pointer((1500, 300), Modifiers::default(), &ZOrderHitTarget::None);
+        assert!(!session.should_handoff_to_external_ole());
+        session.update_pointer(
+            (50, 50),
+            Modifiers::default(),
+            &ZOrderHitTarget::ExternalWindow {
+                hwnd: 0xBEEF,
+                process_id: 9999,
+                rect: ScreenRect {
+                    x: 0,
+                    y: 0,
+                    width: 500,
+                    height: 500,
+                },
+            },
+        );
+        assert!(session.should_handoff_to_external_ole());
 
         // Cross-window hover wake increments wake count on win_b.
         let wakes_before = harness.coordinator().cross_drag_wake_count();

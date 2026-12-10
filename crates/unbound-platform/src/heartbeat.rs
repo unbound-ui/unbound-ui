@@ -155,12 +155,20 @@ impl MainLoopHeartbeat {
 
     /// 使用显式单调毫秒时间戳弹出一层操作系统模态循环（便于确定性测试）。
     pub fn pop_modal_loop_at(&self, now_ms: u64) {
-        let prev = self
-            .modal_depth
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |depth| {
-                Some(depth.saturating_sub(1))
-            });
-        if matches!(prev, Ok(0 | 1)) {
+        let mut cur = self.modal_depth.load(Ordering::Acquire);
+        let prev = loop {
+            let next = cur.saturating_sub(1);
+            match self.modal_depth.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(p) => break p,
+                Err(actual) => cur = actual,
+            }
+        };
+        if prev <= 1 {
             self.record_phase_at(MainLoopPhase::EventDispatch, now_ms);
         } else {
             self.record_phase_at(MainLoopPhase::ModalLoop, now_ms);
