@@ -5,14 +5,14 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_gpu::data::{PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
-use unbound_theme::Token;
+use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
 
 use crate::button::BUTTON_LAYER;
-use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, outlined, surface};
+use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::surface_chrome::SurfaceChrome;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 卡片圆角。对齐 WinUI `OverlayCornerRadius = 8`（TeachingTip 的 CornerRadius）。
@@ -206,43 +206,23 @@ pub fn emit_teaching_tip(
     let disabled = control.disabled || desc.disabled;
     let hovered = !disabled && control.phase == PointerPhase::Hovered;
 
-    let card_border = if disabled {
-        Token::CONTROL_DISABLED_BORDER
-    } else if hovered {
-        Token::FOCUS_RING
-    } else {
-        Token::CARD_BORDER
-    };
-
-    let mut primitives = Vec::with_capacity(8 + text_glyphs.len());
+    let mut primitives = Vec::with_capacity(6 + text_glyphs.len());
     let mut payloads = Vec::with_capacity(text_glyphs.len());
 
-    // 1. 引导气泡解析阴影（Elevation 阴影：24px）
-    primitives.push(instance(
-        rect,
-        [desc.radius; 4],
-        Token::NONE,
-        Token::NONE,
-        0.0,
-        TEACHING_TIP_SHADOW,
-        PrimType::Shadow,
-        SubElement::Shadow,
-        z,
-    ));
-    // 2. 气泡卡片表面与 1px 微描边（SurfaceStroke）
-    primitives.push(outlined(
-        rect,
-        desc.radius,
-        if disabled {
-            Token::CONTROL_DISABLED_BG
-        } else {
-            Token::OVERLAY_BG
-        },
-        card_border,
-        TEACHING_TIP_BORDER_WIDTH,
-        0.0,
-        z,
-    ));
+    // 1. 气泡卡片表面、1px 微描边与 24px 海拔阴影统一交由 `SurfaceChrome::overlay` 解析。
+    let mut chrome = SurfaceChrome::overlay(rect, z)
+        .with_node(node)
+        .with_radius(desc.radius)
+        .with_shadow(TEACHING_TIP_SHADOW)
+        .with_border_width(TEACHING_TIP_BORDER_WIDTH);
+    if disabled {
+        chrome = chrome
+            .with_fill_token(Token::CONTROL_DISABLED_BG)
+            .with_border_token(Token::CONTROL_DISABLED_BORDER)
+            .with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
+    } else if hovered {
+        chrome = chrome.with_border_token(Token::FOCUS_RING);
+    }
     primitives.push(surface(desc.tail_rect(), 2.0, Token::OVERLAY_BG, z + 1));
     primitives.push(outlined(
         desc.primary_rect(),
@@ -320,7 +300,8 @@ pub fn emit_teaching_tip(
         ),
         focusable: !disabled,
         ..Default::default()
-    };
+    }
+    .with_surface(chrome);
 
     if !disabled {
         let primary_key = node.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x800;

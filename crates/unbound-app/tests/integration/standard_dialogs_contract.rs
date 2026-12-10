@@ -695,13 +695,17 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 1. 底层悬浮亚克力浮岛（位于 FLOATING_ACRYLIC_Z_BASE = 960，内含按钮与文本）。
-            ui.floating_acrylic_column(
+            // 1. 底层悬浮亚克力浮岛（位于 WindowOverlay 层，严格低于 POPUP_BASE 与 MODAL_BASE）。
+            ui.flyout_simple(
                 ISLAND_KEY,
-                unbound_math::Rect::new(40.0, 40.0, 620.0, 400.0),
-                unbound_abi::Edges::all(20.0),
-                12.0,
-                unbound_theme::AcrylicPreset::Pane,
+                unbound_app::FlyoutDesc::floating(unbound_math::Rect::new(
+                    40.0, 40.0, 620.0, 400.0,
+                ))
+                .with_kind(unbound_widgets::overlay::OverlayKind::WindowOverlay)
+                .with_padding(unbound_app::FlyoutPadding::Custom(unbound_abi::Edges::all(
+                    20.0,
+                )))
+                .with_gap(12.0),
                 |island| {
                     island.text_primary(ISLAND_TEXT_KEY, "Floating Acrylic Island", 16.0, 600);
                     island.button(

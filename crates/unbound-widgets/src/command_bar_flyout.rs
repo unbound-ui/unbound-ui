@@ -8,10 +8,11 @@ use unbound_a11y::A11yNode;
 use unbound_input::{CursorKind, HitRegion, Shape};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
-use unbound_theme::Token;
+use unbound_theme::{SurfaceOverride, SurfaceStyle, Token};
 
 use crate::button::BUTTON_LAYER;
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::surface_chrome::SurfaceChrome;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 浮层圆角。
@@ -147,19 +148,16 @@ pub fn emit_command_bar_flyout(
     let mut primitives = Vec::with_capacity(desc.items + 4 + icon_glyphs.len());
     let mut payloads = Vec::with_capacity(icon_glyphs.len());
 
-    primitives.push(outlined(
-        rect,
-        desc.radius,
-        Token::OVERLAY_BG,
-        if disabled {
-            Token::CONTROL_DISABLED_BORDER
-        } else {
-            Token::CARD_BORDER
-        },
-        1.0,
-        4.0,
-        z,
-    ));
+    let mut chrome = SurfaceChrome::overlay(rect, z)
+        .with_node(node)
+        .with_radius(desc.radius)
+        .with_shadow(4.0)
+        .with_border_width(1.0);
+    if disabled {
+        chrome = chrome
+            .with_border_token(Token::CONTROL_DISABLED_BORDER)
+            .with_override(SurfaceOverride::Style(SurfaceStyle::Solid));
+    }
 
     let divider = desc.divider_rect();
     let more = desc.more_rect();
@@ -236,6 +234,7 @@ pub fn emit_command_bar_flyout(
         focusable: !disabled,
         ..Default::default()
     }
+    .with_surface(chrome)
 }
 
 #[cfg(test)]
@@ -276,12 +275,17 @@ mod tests {
             &mut [],
         );
         assert_eq!(
-            idle.primitives[1].fill_token_or_uv as u16,
+            idle.primitives[0].fill_token_or_uv as u16,
             Token::NONE.raw()
         );
         assert_eq!(
-            hovered.primitives[1].fill_token_or_uv as u16,
+            hovered.primitives[0].fill_token_or_uv as u16,
             Token::CONTROL_HOVER.raw()
+        );
+        assert_eq!(idle.surfaces.len(), 1);
+        assert_eq!(
+            idle.surfaces[0].role,
+            crate::surface_chrome::SurfaceRole::Overlay
         );
     }
 

@@ -316,7 +316,6 @@ impl<A: Application> AppRuntime<A> {
                 WidgetSpec::ColumnHeaderBar { .. } => self.emit_column_header_bar(entry, ctx),
                 WidgetSpec::Dock { .. } => self.emit_dock(entry, ctx),
                 WidgetSpec::Minimap { .. } => self.emit_minimap(entry, ctx),
-                WidgetSpec::Popover { .. } => self.emit_popover(entry, ctx),
                 WidgetSpec::TooltipShell { .. } => self.emit_tooltip_shell(entry, ctx),
                 WidgetSpec::ContextMenu { .. } => self.emit_context_menu(entry, ctx),
                 WidgetSpec::CommandPalette { .. } => self.emit_command_palette(entry, ctx),
@@ -342,7 +341,6 @@ impl<A: Application> AppRuntime<A> {
                     self.collector.pop_clip();
                 }
                 WidgetSpec::MarqueeOverlay { .. } => self.emit_marquee_overlay(entry, ctx),
-                WidgetSpec::AcrylicBackdrop { .. } => self.emit_acrylic_backdrop(entry, ctx),
                 WidgetSpec::SurfaceChrome(_) => self.emit_surface_chrome(entry, ctx),
                 WidgetSpec::TextInline { .. } => self.emit_text_inline(entry, ctx),
                 WidgetSpec::TitleBarSlotShield => {

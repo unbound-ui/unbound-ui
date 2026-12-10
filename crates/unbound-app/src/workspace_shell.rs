@@ -31,8 +31,8 @@ use unbound_widgets::{
     ChromeCollapseState, ColorSwatchDesc, ContextMenuDismissReason, ControlState,
     CrossSpaceJumpRequest, DRAG_HUD_CURSOR_OFFSET, DragFeedbackHudSpec, DragHudTokens, EditTrigger,
     ExternalSpaceTabEntry, FusedTitleBarLayout, InlineEditableTextDesc, InlineEditableTextState,
-    MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, PopoverDesc,
-    SWATCH_SIZE, SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
+    MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, SWATCH_SIZE,
+    SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
     TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction,
     TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
     VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripLayout, VerticalTabStripWidget,
@@ -3612,8 +3612,19 @@ impl WorkspaceWindowShell {
                 let input_key = self.color_group_editor_input_key();
                 let apply_key = self.color_group_editor_apply_key();
                 let anchor_rect = Rect::new(editor.anchor_pos.x, editor.anchor_pos.y, 1.0, 1.0);
-                let pop_desc = PopoverDesc::new(anchor_rect, viewport, Vec2::new(288.0, 212.0));
-                root_ui.popover(pop_key, editor.anchor_key, pop_desc, |pop| {
+                let placed = unbound_widgets::place_adaptive_popup(
+                    anchor_rect,
+                    Vec2::new(288.0, 212.0),
+                    Vec2::new(288.0, 212.0),
+                    viewport,
+                    unbound_widgets::Placement::BottomStart,
+                    8.0,
+                )
+                .rect;
+                let flyout_desc = crate::FlyoutDesc::floating(placed)
+                    .with_lifecycle_anchor(Some(editor.anchor_key))
+                    .with_padding(crate::FlyoutPadding::None);
+                root_ui.flyout_simple(pop_key, flyout_desc, |pop| {
                     let mut col_desc = RawNodeDesc::container()
                         .column()
                         .width(Dim::percent(100.0))

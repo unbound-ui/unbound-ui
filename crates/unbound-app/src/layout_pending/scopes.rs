@@ -145,7 +145,7 @@ impl<A: Application> AppRuntime<A> {
         // 注册 `sv_area`，此处移除 `emit_scroll_view` 默认生成的 Ephemeral 区域，避免覆盖持久化策略。
         sv_out.output.scroll_areas.clear();
         // 视口命中热区按树深度对齐至 `entry.z_base + viewport_depth_z`（80..=480），
-        // 严格高于外层有表面容器（如 `floating_acrylic_column`）的背景拦截热区，
+        // 严格高于外层有表面容器（如 `Flyout`）的背景拦截热区，
         // 同时严格低于内部子容器、按钮/输入框（+700..720）与滚动条（+740）。
         let viewport_hit_z = u32::from(entry.z_base.saturating_add(*viewport_depth_z));
         if let Some(hit) = sv_out.output.hit.as_mut() {
