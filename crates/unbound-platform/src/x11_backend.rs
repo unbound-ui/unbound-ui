@@ -317,6 +317,10 @@ impl X11WindowHandle {
         NativeWindowId(self.shared.xid as isize)
     }
 
+    pub(crate) fn xid(&self) -> X11WindowId {
+        self.shared.xid
+    }
+
     pub(crate) fn current_cursor(&self) -> CursorIcon {
         CursorIcon::from_u32(self.shared.cursor.load(Ordering::Acquire))
     }

@@ -223,9 +223,11 @@ pub use window::{
 pub use windows::{WindowId, WindowRegistry, WindowSlot};
 pub use windows_build::windows_build;
 pub use z_order::{
-    MAX_Z_ORDER_SCAN, TopLevelWindowEntry, ZOrderHitTarget, ZOrderProbeFilter,
-    enumerate_top_level_windows_z_order, probe_topmost_window_at_point,
-    resolve_topmost_window_at_point,
+    MAX_Z_ORDER_SCAN, TopLevelWindowEntry, X11WindowSnapshot, ZOrderHitTarget, ZOrderProbeFilter,
+    apply_x11_frame_extents, enumerate_top_level_windows_z_order,
+    parse_x11_stacking_list_top_to_bottom, probe_topmost_window_at_point,
+    resolve_topmost_window_at_point, resolve_x11_stacking_at_point, should_probe_linux_x11_z_order,
+    try_enumerate_top_level_windows_z_order, x11_window_snapshot_to_entry,
 };
 
 pub use overlay_host::{

@@ -208,6 +208,7 @@ struct VirtualPlatformDnDState {
     occluded_by_external: bool,
     external_target: VirtualExternalTarget,
     z_order_windows: Option<Vec<TopLevelWindowEntry>>,
+    z_order_unsupported: bool,
     external_drop_events: VecDeque<VirtualExternalDropEvent>,
     interrupts: VecDeque<PlatformDragInterrupt>,
 }
@@ -225,6 +226,7 @@ impl Default for VirtualPlatformDnDState {
             occluded_by_external: false,
             external_target: VirtualExternalTarget::default(),
             z_order_windows: None,
+            z_order_unsupported: false,
             external_drop_events: VecDeque::new(),
             interrupts: VecDeque::new(),
         }
@@ -390,6 +392,52 @@ impl VirtualPlatformDnD {
         self.lock_state().z_order_windows = None;
     }
 
+    /// 读取当前配置的显式模拟顶层窗口 Z 序快照（按从顶到底排序）。
+    #[must_use]
+    pub fn z_order_windows(&self) -> Option<Vec<TopLevelWindowEntry>> {
+        self.lock_state().z_order_windows.clone()
+    }
+
+    /// 设定当前虚拟平台是否模拟“不支持跨进程 Z 序探测”（如 Wayland / 无头环境）。
+    ///
+    /// 开启后 [`PlatformDragProbe::probe_topmost_window_at_point`] 稳定返回
+    /// [`ZOrderHitTarget::Unsupported`]，[`PlatformDragProbe::enumerate_top_level_windows_z_order`]
+    /// 返回 `None`。
+    pub fn set_z_order_unsupported(&self, unsupported: bool) {
+        self.lock_state().z_order_unsupported = unsupported;
+    }
+
+    /// 查询当前虚拟平台是否处于 Z 序探测不支持模式。
+    #[must_use]
+    pub fn is_z_order_unsupported(&self) -> bool {
+        self.lock_state().z_order_unsupported
+    }
+
+    /// 快捷构造“底自有窗 + 中第三方遮挡窗 + 顶自有窗”三层堆叠测试夹具（自动按自顶向下写入 Z 序表）。
+    ///
+    /// 写入后自动关闭 `z_order_unsupported` 与 `occluded_by_external` 全局覆盖开关，
+    /// 使各坐标点按真实几何重叠与排除集合精确仲裁。
+    pub fn set_z_order_sandwich_fixture(
+        &self,
+        app_process_id: u32,
+        bottom_app: (isize, ScreenRect),
+        middle_external: (isize, u32, ScreenRect),
+        top_app: (isize, ScreenRect),
+    ) {
+        let mut guard = self.lock_state();
+        guard.z_order_unsupported = false;
+        guard.occluded_by_external = false;
+        guard.z_order_windows = Some(vec![
+            TopLevelWindowEntry::visible_window(top_app.0, app_process_id, top_app.1),
+            TopLevelWindowEntry::visible_window(
+                middle_external.0,
+                middle_external.1,
+                middle_external.2,
+            ),
+            TopLevelWindowEntry::visible_window(bottom_app.0, app_process_id, bottom_app.1),
+        ]);
+    }
+
     /// 编程注入一条外部进程拖入生命周期事件至待消费队列尾部。
     pub fn push_external_drop_event(&self, event: VirtualExternalDropEvent) {
         self.lock_state().external_drop_events.push_back(event);
@@ -500,6 +548,9 @@ impl VirtualPlatformDnD {
         screen_y: i32,
         filter: &ZOrderProbeFilter,
     ) -> ZOrderHitTarget {
+        if state.z_order_unsupported {
+            return ZOrderHitTarget::Unsupported;
+        }
         if state.occluded_by_external {
             let hwnd = state
                 .external_target
@@ -544,7 +595,7 @@ impl VirtualPlatformDnD {
             }
         }
 
-        ZOrderHitTarget::None
+        ZOrderHitTarget::DesktopBlank
     }
 }
 
@@ -589,7 +640,9 @@ impl PlatformDragProbe for VirtualPlatformDnD {
                 cursor_is_no_drop,
                 negotiated_effect,
             ),
-            ZOrderHitTarget::AppWindow { .. } | ZOrderHitTarget::None => {
+            ZOrderHitTarget::AppWindow { .. }
+            | ZOrderHitTarget::DesktopBlank
+            | ZOrderHitTarget::Unsupported => {
                 classify_external_drag_feedback(
                     source_integrity,
                     None,
@@ -616,6 +669,14 @@ impl PlatformDragProbe for VirtualPlatformDnD {
             None
         };
         (left_down, hovered_app, cursor)
+    }
+
+    fn enumerate_top_level_windows_z_order(&self) -> Option<Vec<TopLevelWindowEntry>> {
+        let guard = self.lock_state();
+        if guard.z_order_unsupported {
+            return None;
+        }
+        guard.z_order_windows.clone()
     }
 }
 
@@ -1136,6 +1197,113 @@ mod tests {
         assert_eq!(
             dnd.drain_and_evaluate_interrupts(PlatformDragCategory::FileData),
             PlatformDragInterruptAction::CancelAndRollback(PlatformDragInterrupt::SessionLocked)
+        );
+    }
+
+    #[test]
+    fn virtual_dnd_sandwich_fixture_resolves_top_middle_bottom_blank_and_exclusions() {
+        let dnd = VirtualPlatformDnD::medium_il();
+        let app_pid = 3000;
+        let ext_pid = 9000;
+        let bottom_rect = ScreenRect::new(0, 0, 900, 700);
+        let middle_rect = ScreenRect::new(150, 150, 500, 400);
+        let top_rect = ScreenRect::new(300, 200, 250, 250);
+
+        dnd.set_z_order_sandwich_fixture(
+            app_pid,
+            (100, bottom_rect),
+            (555, ext_pid, middle_rect),
+            (200, top_rect),
+        );
+
+        let filter = ZOrderProbeFilter {
+            current_process_id: app_pid,
+            excluded_hwnds: Vec::new(),
+            app_target_hwnds: vec![100, 200],
+        };
+
+        // 枚举接口返回自顶向下完整三层堆叠：顶自有窗(200) -> 中第三方窗(555) -> 底自有窗(100)
+        let enumerated = dnd.enumerate_top_level_windows_z_order();
+        let enumerated_hwnds: Vec<isize> = enumerated
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| entry.hwnd)
+            .collect();
+        assert_eq!(enumerated_hwnds, vec![200, 555, 100]);
+
+        // 1. 三窗公共重叠区：命中视觉最顶层自有窗 200
+        assert_eq!(
+            dnd.probe_topmost_window_at_point(350, 250, &filter),
+            ZOrderHitTarget::AppWindow {
+                hwnd: 200,
+                rect: top_rect,
+            }
+        );
+
+        // 2. 中第三方窗遮挡底自有窗区域：立即短路返回外部窗 555，绝不穿透到 100
+        assert_eq!(
+            dnd.probe_topmost_window_at_point(200, 200, &filter),
+            ZOrderHitTarget::ExternalWindow {
+                hwnd: 555,
+                process_id: ext_pid,
+                rect: middle_rect,
+            }
+        );
+
+        // 3. 底自有窗裸露区：命中 100
+        assert_eq!(
+            dnd.probe_topmost_window_at_point(50, 50, &filter),
+            ZOrderHitTarget::AppWindow {
+                hwnd: 100,
+                rect: bottom_rect,
+            }
+        );
+
+        // 4. 所有窗口外空白区域：明确返回 DesktopBlank（非 Unsupported）
+        assert_eq!(
+            dnd.probe_topmost_window_at_point(1200, 900, &filter),
+            ZOrderHitTarget::DesktopBlank
+        );
+
+        // 5. 将顶自有窗 200（如拆出临时窗/被拖源窗）加入排除集后，重叠区落到中层第三方遮挡窗 555
+        let filter_excluding_top = filter.with_excluded_hwnd(200);
+        assert_eq!(
+            dnd.probe_topmost_window_at_point(350, 250, &filter_excluding_top),
+            ZOrderHitTarget::ExternalWindow {
+                hwnd: 555,
+                process_id: ext_pid,
+                rect: middle_rect,
+            }
+        );
+    }
+
+    #[test]
+    fn virtual_dnd_unsupported_mode_distinguishes_from_desktop_blank() {
+        let dnd = VirtualPlatformDnD::medium_il();
+        let filter = ZOrderProbeFilter::for_current_process();
+
+        // 默认无窗口配置时探测返回 DesktopBlank
+        assert_eq!(
+            dnd.probe_topmost_window_at_point(50, 50, &filter),
+            ZOrderHitTarget::DesktopBlank
+        );
+        assert!(!dnd.is_z_order_unsupported());
+
+        // 开启不支持模式（模拟 Wayland / 无头环境）后返回 Unsupported，枚举返回 None
+        dnd.set_z_order_unsupported(true);
+        assert!(dnd.is_z_order_unsupported());
+        assert_eq!(
+            dnd.probe_topmost_window_at_point(50, 50, &filter),
+            ZOrderHitTarget::Unsupported
+        );
+        assert_eq!(dnd.enumerate_top_level_windows_z_order(), None);
+
+        // 重置恢复默认态
+        dnd.reset();
+        assert!(!dnd.is_z_order_unsupported());
+        assert_eq!(
+            dnd.probe_topmost_window_at_point(50, 50, &filter),
+            ZOrderHitTarget::DesktopBlank
         );
     }
 }
