@@ -11588,7 +11588,6 @@ impl LayoutQuery<'_> {
             .get::<unbound_widgets::ScrollState>(key)
             .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
     }
-
 }
 
 pub trait Application {
