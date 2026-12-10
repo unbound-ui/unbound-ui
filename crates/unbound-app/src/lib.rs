@@ -25736,8 +25736,7 @@ mod tests {
     }
 
     #[test]
-    fn tiled_external_image_offsets_local_viewport_by_container_origin_and_switches_repeat_sampler()
-    {
+    fn tiled_external_image_offsets_local_viewport_without_mutating_external_sampler() {
         struct TiledOffsetState {
             handle: Option<ExternalTextureHandle>,
         }
@@ -25800,26 +25799,26 @@ mod tests {
         );
         let _ = rt.frame(0.0);
 
-        // 提交槽位后渲染平铺节点：应自动入队一次 Repeat 采样器切换操作，且裁剪视口按容器原点 (40, 72) 偏移。
+        // 提交槽位后渲染平铺节点：走着色器子区平铺，不改写共享外部纹理硬件采样器，且裁剪视口按容器原点 (40, 72) 偏移。
         rt.asset_hub_mut()
             .commit_external_texture_slot(handle, Ok(52));
         rt.state_mut().handle = Some(handle);
         rt.invalidate();
         let report = rt.frame(0.0);
 
-        assert!(report.external_texture_ops.iter().any(|op| matches!(
-            op,
-            ExternalTextureOp::SetSampler {
-                handle: h,
-                filter: unbound_gpu::ExternalTextureFilter::Linear,
-                address_mode: unbound_gpu::TextureAddressMode::Repeat,
-            } if *h == handle
-        )));
+        assert!(
+            !report
+                .external_texture_ops
+                .iter()
+                .any(|op| matches!(op, ExternalTextureOp::SetSampler { .. })),
+            "tiled external image must not emit SetSampler ops: {:?}",
+            report.external_texture_ops
+        );
         assert_eq!(
             rt.asset_hub().external_texture_sampler(handle),
             Some((
                 unbound_gpu::ExternalTextureFilter::Linear,
-                unbound_gpu::TextureAddressMode::Repeat,
+                unbound_gpu::TextureAddressMode::ClampToEdge,
             ))
         );
 
@@ -25829,13 +25828,21 @@ mod tests {
             .iter()
             .find(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 52)
             .expect("tiled image primitive must be emitted");
+        let tiled_pl = scene.payloads[tiled_prim.extra_payload_idx as usize];
+        assert_eq!(tiled_pl.p0, [0.0, 0.0]);
+        assert_eq!(tiled_pl.p1, [1.0, 1.0]);
+        assert_eq!(
+            tiled_pl.image_address_mode(),
+            unbound_gpu::TextureAddressMode::Repeat
+        );
+        assert!(tiled_pl.image_subrect_tiling().is_some());
         let clip = scene.clips[tiled_prim.clip_idx as usize];
         assert!((clip.aabb_clip[0] - 40.0).abs() < 1e-3);
         assert!((clip.aabb_clip[1] - 72.0).abs() < 1e-3);
         assert!((clip.aabb_clip[2] - 360.0).abs() < 1e-3);
         assert!((clip.aabb_clip[3] - 312.0).abs() < 1e-3);
 
-        // 下一帧采样器已为 Repeat，不应重复入队 SetSampler 造成无效重绘循环。
+        // 下一帧同样不应入队任何 SetSampler 操作。
         rt.invalidate();
         let report_next = rt.frame(0.0);
         assert!(report_next.external_texture_ops.is_empty());
