@@ -642,17 +642,15 @@ impl PlatformDragProbe for VirtualPlatformDnD {
             ),
             ZOrderHitTarget::AppWindow { .. }
             | ZOrderHitTarget::DesktopBlank
-            | ZOrderHitTarget::Unsupported => {
-                classify_external_drag_feedback(
-                    source_integrity,
-                    None,
-                    None,
-                    None,
-                    ProcessIntegrityLevel::Unknown,
-                    cursor_is_no_drop,
-                    negotiated_effect,
-                )
-            }
+            | ZOrderHitTarget::Unsupported => classify_external_drag_feedback(
+                source_integrity,
+                None,
+                None,
+                None,
+                ProcessIntegrityLevel::Unknown,
+                cursor_is_no_drop,
+                negotiated_effect,
+            ),
         }
     }
 

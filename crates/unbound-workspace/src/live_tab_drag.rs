@@ -22,9 +22,7 @@ use crate::events::WorkspaceLifecycleEvent;
 use crate::id::{ColorGroupId, ContentId, IdGenerator, NodeId, SlotId, WindowId};
 use crate::persistence::WorkAreaRect;
 use crate::policy::DragPolicy;
-use crate::tree::{
-    LayoutNode, SplitDirection, TabColorGroup, TabGroupNode, TabSlot, TabSlotKind,
-};
+use crate::tree::{LayoutNode, SplitDirection, TabColorGroup, TabGroupNode, TabSlot, TabSlotKind};
 use crate::undo::TopologyChangeKind;
 use crate::workspace::Workspace;
 
@@ -907,7 +905,11 @@ impl LiveTabDragSession {
                     };
                     if let Ok(events) = self.windows[win_idx]
                         .workspace
-                        .dock_tab_within_window_no_undo(slot_id, target_group_id, Some(target_index))
+                        .dock_tab_within_window_no_undo(
+                            slot_id,
+                            target_group_id,
+                            Some(target_index),
+                        )
                     {
                         let actual_index = self.windows[win_idx]
                             .workspace
@@ -1278,10 +1280,8 @@ impl LiveTabDragSession {
                         insert_index,
                         target_tab_bar_rect,
                         target_is_vertical,
-                    }) = self.probe_frozen_target_tab_bar(
-                        active.indicator.target_window_id,
-                        cursor,
-                    )
+                    }) =
+                        self.probe_frozen_target_tab_bar(active.indicator.target_window_id, cursor)
                 {
                     self.revert_active_live_dock(&mut shown_windows);
                     self.frozen_target = None;
@@ -1599,7 +1599,11 @@ impl LiveTabDragSession {
     }
 
     fn freeze_target_window(&mut self, target_window_id: WindowId) -> Result<(), LiveTabDragError> {
-        let Some(target) = self.windows.iter().find(|w| w.window_id == target_window_id) else {
+        let Some(target) = self
+            .windows
+            .iter()
+            .find(|w| w.window_id == target_window_id)
+        else {
             return Err(LiveTabDragError::WindowNotFound(target_window_id));
         };
         let snapshot =
@@ -3292,7 +3296,6 @@ mod tests {
         assert_eq!(fallback, (800.0, 360.0));
     }
 
-
     #[test]
     fn detach_nested_split_with_node_id_1_unwraps_cleanly_and_cross_window_docks_without_collision()
     {
@@ -3347,16 +3350,12 @@ mod tests {
                 Some("Desk2".to_string()),
             ));
         }
-        let ws_a = Workspace::from_tree(WindowId::new(1), true, raw_tree, WorkspacePolicy::default())
-            .expect("valid ws_a");
+        let ws_a =
+            Workspace::from_tree(WindowId::new(1), true, raw_tree, WorkspacePolicy::default())
+                .expect("valid ws_a");
 
         // 目标窗口 B 也包含初始 NodeId(1)/SlotId(1)。
-        let (win_b, _) = make_window(
-            2,
-            false,
-            LayoutRect::new(1000.0, 0.0, 800.0, 600.0),
-            &[100],
-        );
+        let (win_b, _) = make_window(2, false, LayoutRect::new(1000.0, 0.0, 800.0, 600.0), &[100]);
         let win_a = LiveWindowEntry::new(
             WindowId::new(1),
             true,
@@ -3400,7 +3399,10 @@ mod tests {
             }
             other => panic!("expected DetachedToNewLiveWindow, got {other:?}"),
         };
-        let new_ws = &session.window(new_win_id).expect("new detached window").workspace;
+        let new_ws = &session
+            .window(new_win_id)
+            .expect("new detached window")
+            .workspace;
         assert!(matches!(new_ws.root(), LayoutNode::Split(_)));
         assert_eq!(new_ws.root().max_nesting_depth(), 0);
         assert_eq!(new_ws.total_leaf_tab_count(), 2);
@@ -3434,12 +3436,7 @@ mod tests {
     fn live_edge_split_hysteresis_12dp_zero_oscillation_across_20_round_trips() {
         let (win_a, slots_a) =
             make_window(1, true, LayoutRect::new(0.0, 0.0, 800.0, 600.0), &[10, 20]);
-        let (win_b, _) = make_window(
-            2,
-            false,
-            LayoutRect::new(900.0, 0.0, 800.0, 600.0),
-            &[30],
-        );
+        let (win_b, _) = make_window(2, false, LayoutRect::new(900.0, 0.0, 800.0, 600.0), &[30]);
 
         let mut session = LiveTabDragSession::begin(
             vec![win_a, win_b],
@@ -3488,7 +3485,11 @@ mod tests {
             .expect("apply live right split");
         assert!(docked.live_dock_applied);
         assert!(matches!(
-            session.window(WindowId::new(2)).expect("win B").workspace.root(),
+            session
+                .window(WindowId::new(2))
+                .expect("win B")
+                .workspace
+                .root(),
             LayoutNode::Split(_)
         ));
         let docked_root = session
@@ -3522,7 +3523,11 @@ mod tests {
                 })
             ));
             assert_eq!(
-                session.window(WindowId::new(2)).expect("win B").workspace.root(),
+                session
+                    .window(WindowId::new(2))
+                    .expect("win B")
+                    .workspace
+                    .root(),
                 &docked_root
             );
         }
@@ -3539,7 +3544,11 @@ mod tests {
             .expect("exit 12dp hysteresis");
         assert!(!exited.live_dock_applied);
         assert!(matches!(
-            session.window(WindowId::new(2)).expect("win B").workspace.root(),
+            session
+                .window(WindowId::new(2))
+                .expect("win B")
+                .workspace
+                .root(),
             LayoutNode::TabGroup(_)
         ));
     }
@@ -3548,12 +3557,7 @@ mod tests {
     fn live_dock_80ms_anti_skim_dwell_vs_0ms_tab_bar_response() {
         let (win_a, slots_a) =
             make_window(1, true, LayoutRect::new(0.0, 0.0, 800.0, 600.0), &[10, 20]);
-        let (win_b, _) = make_window(
-            2,
-            false,
-            LayoutRect::new(900.0, 0.0, 800.0, 600.0),
-            &[30],
-        );
+        let (win_b, _) = make_window(2, false, LayoutRect::new(900.0, 0.0, 800.0, 600.0), &[30]);
 
         let mut session = LiveTabDragSession::begin(
             vec![win_a, win_b],
@@ -3597,7 +3601,11 @@ mod tests {
             assert!(!step.live_dock_applied);
             assert!(session.pending_dwell_target().is_some());
             assert!(matches!(
-                session.window(WindowId::new(2)).expect("win B").workspace.root(),
+                session
+                    .window(WindowId::new(2))
+                    .expect("win B")
+                    .workspace
+                    .root(),
                 LayoutNode::TabGroup(_)
             ));
             assert!(!session.is_window_hidden(temp_wid));
@@ -3617,7 +3625,11 @@ mod tests {
         assert_eq!(live_step.hidden_windows, vec![temp_wid]);
         assert!(session.is_window_hidden(temp_wid));
         assert!(matches!(
-            session.window(WindowId::new(2)).expect("win B").workspace.root(),
+            session
+                .window(WindowId::new(2))
+                .expect("win B")
+                .workspace
+                .root(),
             LayoutNode::Split(_)
         ));
 
@@ -3647,18 +3659,8 @@ mod tests {
     fn cross_window_live_dock_exit_switch_alt_nest_and_esc_rollback_with_zero_undo_pollution() {
         let (win_a, slots_a) =
             make_window(1, true, LayoutRect::new(0.0, 0.0, 700.0, 600.0), &[10, 20]);
-        let (win_b, _) = make_window(
-            2,
-            false,
-            LayoutRect::new(800.0, 0.0, 700.0, 600.0),
-            &[30],
-        );
-        let (win_c, _) = make_window(
-            3,
-            false,
-            LayoutRect::new(1600.0, 0.0, 700.0, 600.0),
-            &[40],
-        );
+        let (win_b, _) = make_window(2, false, LayoutRect::new(800.0, 0.0, 700.0, 600.0), &[30]);
+        let (win_c, _) = make_window(3, false, LayoutRect::new(1600.0, 0.0, 700.0, 600.0), &[40]);
         let orig_b_root = win_b.workspace.root().clone();
         let orig_c_root = win_c.workspace.root().clone();
 
@@ -3711,11 +3713,20 @@ mod tests {
             .expect("dock B top");
         assert!(dock_b.live_dock_applied);
         assert!(matches!(
-            session.window(WindowId::new(2)).expect("win B").workspace.root(),
+            session
+                .window(WindowId::new(2))
+                .expect("win B")
+                .workspace
+                .root(),
             LayoutNode::Split(_)
         ));
         assert_eq!(
-            session.window(WindowId::new(2)).expect("win B").workspace.undo_stack().undo_len(),
+            session
+                .window(WindowId::new(2))
+                .expect("win B")
+                .workspace
+                .undo_stack()
+                .undo_len(),
             0
         );
 
@@ -3732,7 +3743,11 @@ mod tests {
         assert_eq!(free_step.shown_windows, vec![temp_wid]);
         assert!(session.window(temp_wid).is_some());
         assert_eq!(
-            session.window(WindowId::new(2)).expect("win B").workspace.root(),
+            session
+                .window(WindowId::new(2))
+                .expect("win B")
+                .workspace
+                .root(),
             &orig_b_root
         );
 
@@ -3797,15 +3812,30 @@ mod tests {
         );
         // 试停全程撤销栈零污染。
         assert_eq!(
-            session.window(WindowId::new(1)).expect("win A").workspace.undo_stack().undo_len(),
+            session
+                .window(WindowId::new(1))
+                .expect("win A")
+                .workspace
+                .undo_stack()
+                .undo_len(),
             0
         );
         assert_eq!(
-            session.window(WindowId::new(2)).expect("win B").workspace.undo_stack().undo_len(),
+            session
+                .window(WindowId::new(2))
+                .expect("win B")
+                .workspace
+                .undo_stack()
+                .undo_len(),
             0
         );
         assert_eq!(
-            session.window(WindowId::new(3)).expect("win C").workspace.undo_stack().undo_len(),
+            session
+                .window(WindowId::new(3))
+                .expect("win C")
+                .workspace
+                .undo_stack()
+                .undo_len(),
             0
         );
 
@@ -3819,11 +3849,19 @@ mod tests {
             } if destroyed_temp_windows == &vec![temp_wid]
         ));
         assert_eq!(
-            session.window(WindowId::new(2)).expect("win B").workspace.root(),
+            session
+                .window(WindowId::new(2))
+                .expect("win B")
+                .workspace
+                .root(),
             &orig_b_root
         );
         assert_eq!(
-            session.window(WindowId::new(3)).expect("win C").workspace.root(),
+            session
+                .window(WindowId::new(3))
+                .expect("win C")
+                .workspace
+                .root(),
             &orig_c_root
         );
 
@@ -3869,7 +3907,12 @@ mod tests {
             )
             .expect("dock B right");
         assert_eq!(
-            session2.window(WindowId::new(2)).expect("win B").workspace.undo_stack().undo_len(),
+            session2
+                .window(WindowId::new(2))
+                .expect("win B")
+                .workspace
+                .undo_stack()
+                .undo_len(),
             0
         );
         let committed = session2.commit().expect("commit");
@@ -3894,12 +3937,7 @@ mod tests {
     fn single_tab_main_window_hidden_during_live_dock_no_closed_event_and_restores_on_cancel() {
         let (main_win, main_slots) =
             make_window(1, true, LayoutRect::new(0.0, 0.0, 800.0, 600.0), &[10]);
-        let (sec_win, _) = make_window(
-            2,
-            false,
-            LayoutRect::new(900.0, 0.0, 800.0, 600.0),
-            &[20],
-        );
+        let (sec_win, _) = make_window(2, false, LayoutRect::new(900.0, 0.0, 800.0, 600.0), &[20]);
         let main_orig_root = main_win.workspace.root().clone();
         let sec_orig_root = sec_win.workspace.root().clone();
 
@@ -3983,7 +4021,11 @@ mod tests {
         assert_eq!(exited.shown_windows, vec![WindowId::new(1)]);
         assert!(session.window(WindowId::new(1)).is_some());
         assert_eq!(
-            session.window(WindowId::new(2)).expect("sec").workspace.root(),
+            session
+                .window(WindowId::new(2))
+                .expect("sec")
+                .workspace
+                .root(),
             &sec_orig_root
         );
 
@@ -3997,7 +4039,11 @@ mod tests {
             } if destroyed_temp_windows.is_empty()
         ));
         assert_eq!(
-            session.window(WindowId::new(1)).expect("main").workspace.root(),
+            session
+                .window(WindowId::new(1))
+                .expect("main")
+                .workspace
+                .root(),
             &main_orig_root
         );
     }
@@ -4007,18 +4053,8 @@ mod tests {
         let (win_src, slots_src) =
             make_window(1, true, LayoutRect::new(0.0, 0.0, 600.0, 600.0), &[10, 20]);
         // 窗口 A(2) 与窗口 B(3) 完全重叠，且 A 在列表更靠前。
-        let (win_a, _) = make_window(
-            2,
-            false,
-            LayoutRect::new(700.0, 0.0, 800.0, 600.0),
-            &[30],
-        );
-        let (win_b, _) = make_window(
-            3,
-            false,
-            LayoutRect::new(700.0, 0.0, 800.0, 600.0),
-            &[40],
-        );
+        let (win_a, _) = make_window(2, false, LayoutRect::new(700.0, 0.0, 800.0, 600.0), &[30]);
+        let (win_b, _) = make_window(3, false, LayoutRect::new(700.0, 0.0, 800.0, 600.0), &[40]);
         let orig_b_root = win_b.workspace.root().clone();
 
         let mut session = LiveTabDragSession::begin(
@@ -4074,11 +4110,19 @@ mod tests {
             .expect("dock B");
         assert!(docked_b.live_dock_applied);
         assert!(matches!(
-            session.window(WindowId::new(2)).expect("win A").workspace.root(),
+            session
+                .window(WindowId::new(2))
+                .expect("win A")
+                .workspace
+                .root(),
             LayoutNode::TabGroup(_)
         ));
         assert!(matches!(
-            session.window(WindowId::new(3)).expect("win B").workspace.root(),
+            session
+                .window(WindowId::new(3))
+                .expect("win B")
+                .workspace
+                .root(),
             LayoutNode::Split(_)
         ));
 
@@ -4096,9 +4140,12 @@ mod tests {
         assert_eq!(occluded.shown_windows, vec![temp_wid]);
         assert!(session.active_live_dock_target().is_none());
         assert_eq!(
-            session.window(WindowId::new(3)).expect("win B").workspace.root(),
+            session
+                .window(WindowId::new(3))
+                .expect("win B")
+                .workspace
+                .root(),
             &orig_b_root
         );
     }
-
 }

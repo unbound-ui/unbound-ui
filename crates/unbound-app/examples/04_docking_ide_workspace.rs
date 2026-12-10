@@ -893,10 +893,8 @@ impl IdeWorkspaceApp {
                             detached_slot,
                             WorkspacePolicy::default(),
                         ) {
-                            let leaf_count = req
-                                .content_ids
-                                .len()
-                                .max(sec_ws.total_leaf_tab_count());
+                            let leaf_count =
+                                req.content_ids.len().max(sec_ws.total_leaf_tab_count());
                             self.secondary_workspace = Some(sec_ws);
                             state.has_secondary_window = true;
                             state.last_status = format!(

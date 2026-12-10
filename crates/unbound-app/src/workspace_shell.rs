@@ -31,9 +31,9 @@ use unbound_widgets::{
     CrossSpaceJumpRequest, DRAG_HUD_CURSOR_OFFSET, DragFeedbackHudSpec, DragHudTokens, EditTrigger,
     ExternalSpaceTabEntry, FusedTitleBarLayout, InlineEditableTextDesc, InlineEditableTextState,
     MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, PopoverDesc,
-    SWATCH_SIZE, ScrollAxis, SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
-    TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction,
-    TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
+    SWATCH_SIZE, ScrollAxis, SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID,
+    TITLE_BAR_FUSED_HEIGHT, TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget,
+    TabActionsTopAction, TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
     VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripLayout, VerticalTabStripWidget,
     WORKSPACE_TAB_ACTIONS_BUTTON_WIDTH, WORKSPACE_TAB_MAX_WIDTH, WORKSPACE_TAB_MIN_WIDTH,
     WidgetOutput, WindowCaptionButtons, WorkspaceContentOverlayScrim, WorkspacePaneFrameWidget,
@@ -59,13 +59,12 @@ use unbound_workspace::{
     BatchCloseScope, BatchRestoreItemPlan, CloneOutcome, CloseTabOutcome, ClosedEntry,
     ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ColorGroupId, ContentId,
     DockCandidate, DragSource, EscCancelContext, EscCancelStep, IdGenerator, LastTabPolicy,
-    LayoutNode,
-    LayoutRect, LevelStep, NodeId as WorkspaceNodeId, OpenSpaceInNewWindowOutcome, Point2D,
-    RestoreAnchor, RestoreContext, RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection,
-    SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome, TabGroupColor, TabGroupNode, TabSlot,
-    TabSlotKind, WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceCommand,
-    WorkspaceLifecycleEvent, WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId,
-    WorkspaceSpaceManager, remap_slot_ids, resolve_restore_plan, validate_tree,
+    LayoutNode, LayoutRect, LevelStep, NodeId as WorkspaceNodeId, OpenSpaceInNewWindowOutcome,
+    Point2D, RestoreAnchor, RestoreContext, RestorePlan, SlotId, SnapshotLayoutMetrics,
+    SplitDirection, SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome, TabGroupColor,
+    TabGroupNode, TabSlot, TabSlotKind, WindowId as WorkspaceWindowId, WorkAreaRect, Workspace,
+    WorkspaceCommand, WorkspaceLifecycleEvent, WorkspaceSpaceError, WorkspaceSpaceIcon,
+    WorkspaceSpaceId, WorkspaceSpaceManager, remap_slot_ids, resolve_restore_plan, validate_tree,
 };
 
 use crate::shell_context_menu::{
@@ -79,8 +78,8 @@ use crate::workspace_delegate::{
 use crate::workspace_drag::{
     DEFAULT_SECONDARY_DRAG_OPACITY, DragCancelReason, DragCoordinatorUpdate, LivePreviewRenderMode,
     SecondaryDockPackaging, SlotTransferRequest, TabDragPhase, TabDragStartParams,
-    TitleBarDragAction, WorkspaceDragCommit,
-    WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceWindowDescriptor,
+    TitleBarDragAction, WorkspaceDragCommit, WorkspaceDragCoordinator, WorkspaceDragModifiers,
+    WorkspaceWindowDescriptor,
 };
 use crate::{AppContext, AppEvent, AppKey, DirtyFlags, EventOutcome, ViewBuilder, mix_key};
 
