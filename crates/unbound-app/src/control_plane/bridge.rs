@@ -1325,7 +1325,9 @@ fn execute_bridge_command<'h, A: Application>(
                 let telemetry = unbound_gpu::GpuVramTelemetry {
                     device_local_total_bytes: budget.driver_budget_bytes.unwrap_or(0),
                     budget_bytes: budget.driver_budget_bytes.unwrap_or(0),
-                    usage_bytes: budget.driver_usage_bytes.unwrap_or(budget.tracked_total_bytes),
+                    usage_bytes: budget
+                        .driver_usage_bytes
+                        .unwrap_or(budget.tracked_total_bytes),
                     supports_memory_budget_ext: budget.availability
                         == VramBudgetAvailability::Available,
                     max_image_dimension_2d: 0,
