@@ -339,6 +339,63 @@ impl<A: Application> AppRuntime<A> {
             } else {
                 widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
             }
+        } else if let Some(tsb_desc) = widget
+            .as_any()
+            .downcast_ref::<unbound_widgets::ToggleSplitButtonDesc>()
+        {
+            let mut resolved = tsb_desc.clone();
+            if resolved
+                .widget_icon
+                .as_ref()
+                .and_then(unbound_widgets::WidgetIcon::external_texture_slot)
+                .is_some()
+            {
+                if let Some(icon) = resolved.widget_icon.take() {
+                    resolved.widget_icon = Some(resolve_widget_icon(&self.asset_hub, icon));
+                }
+            }
+            let tsb_state = store
+                .get::<unbound_widgets::ToggleSplitButtonState>(entry.key)
+                .copied()
+                .unwrap_or_else(|| unbound_widgets::UiWidget::initial_state(&resolved));
+            let focused_key = self.ctx.focused.filter(|_| self.ctx.focus_visible);
+            let hovered_key = self.ctx.hovered;
+            let pressed_key = self.ctx.pressed;
+            let main_key = unbound_widgets::toggle_split_main_node(entry.key);
+            let dropdown_key = unbound_widgets::toggle_split_dropdown_node(entry.key);
+            let disabled = state.disabled || resolved.disabled;
+            let resolve_part = |part_key: u64, root_focus: bool| -> ControlState {
+                let phase = if disabled {
+                    unbound_widgets::PointerPhase::Idle
+                } else if pressed_key == Some(part_key) {
+                    unbound_widgets::PointerPhase::Pressed
+                } else if hovered_key == Some(part_key) {
+                    unbound_widgets::PointerPhase::Hovered
+                } else {
+                    unbound_widgets::PointerPhase::Idle
+                };
+                ControlState {
+                    phase,
+                    focused: focused_key == Some(part_key)
+                        || (root_focus && focused_key == Some(entry.key)),
+                    disabled,
+                    selected: tsb_state.checked,
+                }
+            };
+            let tsb_out = resolved.emit_laid_out_with_part_states(
+                entry.key,
+                rect,
+                resolve_part(main_key, true),
+                resolve_part(dropdown_key, false),
+                &tsb_state,
+                &mut text_ctx,
+            );
+            let active_offset = self.collector.active_offset();
+            for sub_hit in &tsb_out.sub_hits {
+                self.sub_widget_rects
+                    .insert(sub_hit.node, sub_hit.bounds.translate(active_offset));
+            }
+            tsb_out
         } else {
             widget.emit_laid_out_erased(entry.key, rect, state, &store, &mut text_ctx)
         };
