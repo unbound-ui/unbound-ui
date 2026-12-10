@@ -42,8 +42,9 @@ pub use unbound_settings::{
     SETTINGS_SELECT_SURFACE_STYLE_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
     SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
     SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
-    SettingsViewConfig, SettingsViewState, UI_FONT_PRESETS, UI_SCALE_PRESETS, apply_event,
-    decode_action_key, encode_action_key, format_hex_rgb, parse_hex_rgb, render_settings_view,
+    SettingsViewBuilderExt, SettingsViewConfig, SettingsViewState, UI_FONT_PRESETS,
+    UI_SCALE_PRESETS, apply_event, decode_action_key, encode_action_key, format_hex_rgb,
+    parse_hex_rgb, render_settings_view,
 };
 pub use unbound_theme::{
     AccentBrand, BackgroundFit, BackgroundMode, BackgroundSettings, FontSettings, MotionSettings,

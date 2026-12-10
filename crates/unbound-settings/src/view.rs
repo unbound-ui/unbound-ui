@@ -1392,7 +1392,7 @@ pub fn render_settings_view(
     hooks: &mut dyn SettingsRenderHooks,
 ) -> NodeId {
     let strings = SettingsStrings::for_locale(config.locale);
-    if view.overlays.is_dismissed(SETTINGS_NAV_DRAWER_SCRIM_KEY) {
+    if view.overlays().is_dismissed(SETTINGS_NAV_DRAWER_SCRIM_KEY) {
         view_state.nav_drawer_open = false;
     }
     if config.show_sidebar {
@@ -3958,9 +3958,31 @@ fn render_updates_module(
     hooks.render_slot(col, SettingsExtensionSlot::UpdatesFooterSections);
 }
 
-impl<'a> ViewBuilder<'a> {
+/// 为 [`ViewBuilder`] 提供模块化设置视图与三态明暗切换按钮的扩展声明方法。
+pub trait SettingsViewBuilderExt {
     /// 声明式挂载完整的 Win11 模块化设置视图。
-    pub fn settings_system(
+    fn settings_system(
+        &mut self,
+        key: u64,
+        config: &SettingsViewConfig<'_>,
+        state: &SettingsState,
+        view_state: &mut SettingsViewState,
+        registry: &SettingsRegistry,
+        hooks: &mut dyn SettingsRenderHooks,
+    ) -> NodeId;
+
+    /// 声明式挂载三态明暗切换按钮（[`ThemeModeToggleDesc`]），点击自动绑定下一主题偏好动作。
+    fn theme_mode_toggle(
+        &mut self,
+        key: u64,
+        preference: ThemePreference,
+        resolved_kind: ThemeKind,
+        show_label: bool,
+    ) -> NodeId;
+}
+
+impl SettingsViewBuilderExt for ViewBuilder<'_> {
+    fn settings_system(
         &mut self,
         key: u64,
         config: &SettingsViewConfig<'_>,
@@ -3972,8 +3994,7 @@ impl<'a> ViewBuilder<'a> {
         render_settings_view(self, key, config, state, view_state, registry, hooks)
     }
 
-    /// 声明式挂载三态明暗切换按钮（[`ThemeModeToggleDesc`]），点击自动绑定下一主题偏好动作。
-    pub fn theme_mode_toggle(
+    fn theme_mode_toggle(
         &mut self,
         key: u64,
         preference: ThemePreference,
@@ -4315,18 +4336,18 @@ mod tests {
         let _ = rt.frame(0.0);
         let mod_key = unbound_app::mix_key(ROOT_KEY, 0xa99e_a200);
         let group_node = rt
-            .world
+            .world()
             .get(
-                rt.world
+                rt.world()
                     .find_key(unbound_app::mix_key(mod_key, 0x10))
                     .unwrap(),
             )
             .unwrap();
         assert_eq!(group_node.desc.gap_row, 3.0);
         let surface_row = rt
-            .world
+            .world()
             .get(
-                rt.world
+                rt.world()
                     .find_key(unbound_app::mix_key(
                         unbound_app::mix_key(mod_key, 0x102),
                         0xca2d_0001,
@@ -4352,7 +4373,7 @@ mod tests {
             .widget_rect(encode_action_key(super::KIND_UPDATE_CHECK, 0))
             .unwrap();
 
-        rt_upd.state.0.updates.phase = UpdatePhaseState::Checking;
+        rt_upd.state_mut().0.updates.phase = UpdatePhaseState::Checking;
         rt_upd.request_full_rebuild();
         let _ = rt_upd.frame(0.016);
         let checking_hero_rect = rt_upd.widget_rect(hero_key).unwrap();
@@ -4364,10 +4385,10 @@ mod tests {
 
         // 更新偏好自动检查开关卡最小高 70px
         let auto_check_row = rt_upd
-            .world
+            .world()
             .get(
                 rt_upd
-                    .world
+                    .world()
                     .find_key(unbound_app::mix_key(
                         unbound_app::mix_key(upd_mod, 0x42),
                         0xca2d_0001,

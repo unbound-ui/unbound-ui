@@ -16,7 +16,7 @@ use unbound_math::{Color, Rect};
 use unbound_settings::{
     BackdropPreferenceKind, BuiltinSettingsModule, SettingsActionDecoder, SettingsEvent,
     SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
-    SettingsRenderHooks, SettingsViewConfig, apply_event,
+    SettingsRenderHooks, SettingsViewBuilderExt, SettingsViewConfig, apply_event,
 };
 use unbound_theme::{ReducedMotionMode, ThemeKind, ThemePreference, Token, typography};
 use unbound_widgets::SwitchDesc;

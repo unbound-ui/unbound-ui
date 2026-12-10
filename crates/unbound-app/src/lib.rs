@@ -1607,7 +1607,9 @@ impl AppContext {
         self.active_title_bar_height
     }
 
-    fn new(viewport: Vec2) -> Self {
+    /// 构造默认应用上下文（供测试与扩展设置系统 crate 复用）。
+    #[must_use]
+    pub fn new(viewport: Vec2) -> Self {
         Self {
             viewport,
             theme: ThemeKind::Dark,
