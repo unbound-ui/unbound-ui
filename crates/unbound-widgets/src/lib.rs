@@ -106,9 +106,11 @@ pub use unbound_math::RectAnchor;
 
 pub use avoidance::{
     AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
-    AvoidanceOffsetAnimator, AvoidanceRole, AvoidanceSolution, AvoidanceSolvedItem,
-    DEFAULT_AVOIDANCE_ANIMATION_SPEED, DEFAULT_AVOIDANCE_DIRECTIONS, DEFAULT_AVOIDANCE_GAP,
-    LayeredAvoidanceSolver,
+    AvoidancePlacementState, AvoidanceRectAnimator, AvoidanceRole, AvoidanceShrinkAxes,
+    AvoidanceSolution, AvoidanceSolvedItem, DEFAULT_AVOIDANCE_ANIMATION_SPEED,
+    DEFAULT_AVOIDANCE_DIRECTIONS, DEFAULT_AVOIDANCE_GAP, ExclusionZone, LayeredAvoidanceSolver,
+    MAX_DEGRADED_VARIANTS, OverflowPolicy as AvoidanceOverflowPolicy, axis_separated_detour_move,
+    axis_separated_slide_move,
 };
 pub use avoidance::{
     DEFAULT_EDGE_SNAP_THRESHOLD, DRAGGING_AVOIDANCE_PRIORITY, DrawerExpandSide, EdgeAnchor,
@@ -1252,10 +1254,10 @@ pub use overlay::{
     ANCHORED_FLYOUT_DEFAULT_BLUR, ANCHORED_FLYOUT_DEFAULT_SURFACE_OPACITY, AcrylicPreset,
     AnchoredFlyoutFrame, AnchoredFlyoutStyle, BackdropRequest, DEFAULT_NESTED_HOVER_GRACE_MS,
     FixedRowVirtualWindow, NESTED_HOVER_BRIDGE_TOLERANCE, NestedHoverPopoverState, OverlayEntry,
-    OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind, OverlayLayerKind, OverlayStack,
-    PlacedPopup, Placement, PopupPlacement, TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives,
-    nested_hover_bridge_rect, place_adaptive_popup, place_anchored_popup, place_combo_popup,
-    place_tooltip_in_window,
+    OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayHubEntry, OverlayKind,
+    OverlayLayerKind, OverlayStack, PlacedPopup, Placement, PopupPlacement,
+    TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives, nested_hover_bridge_rect,
+    place_adaptive_popup, place_anchored_popup, place_combo_popup, place_tooltip_in_window,
 };
 pub use pagination::{
     PAGINATION_MAX_PAGE_SLOTS, PAGINATION_SLOT_GAP, PAGINATION_SLOT_PAD, PAGINATION_TOTAL_SLOTS,

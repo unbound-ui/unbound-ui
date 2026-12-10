@@ -483,7 +483,8 @@ mod tests {
         let hit = &output.overlays[0].hits[0];
         assert_eq!(hit.node, 9);
         assert_eq!(hit.cursor, Some(CursorKind::Default));
-        assert_eq!(entry.anchor, Some(4));
+        assert_eq!(entry.geometry_anchor, Some(4));
+        assert_eq!(entry.lifecycle_anchor, Some(4));
         assert!(output.overlays[0].surface_chrome.is_some());
         let mut collector = crate::SceneCollector::new(0);
         collector.push(9, output);
