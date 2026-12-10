@@ -84,20 +84,23 @@ pub use slot_fixture::{
     STANDARD_SCROLL_BAR_TRACK_WIDTH, STANDARD_SCROLL_BAR_WIDTH, STANDARD_STACK_SPACING,
     STANDARD_TREE_INDENT, STANDARD_TREE_ITEM_HEIGHT, SplitViewFixtureOutput, TabViewFixtureOutput,
     TextRowsFixtureOutput, TimePickerFixtureOutput, TitleBarFixtureOutput, TreeFixtureOutput,
-    WINUI_DISABLED_OPACITY, apply_recursive_disabled_propagation,
-    emit_canonical_annotated_scroll_bar_fixture, emit_canonical_app_bar_button_fixture,
-    emit_canonical_app_bar_toggle_button_fixture, emit_canonical_command_bar_fixture,
-    emit_canonical_expander_fixture, emit_canonical_flip_view_fixture,
-    emit_canonical_flyout_fixture, emit_canonical_font_icon_fixture, emit_canonical_grid_fixture,
-    emit_canonical_image_fixture, emit_canonical_info_bar_fixture,
-    emit_canonical_list_rows_fixture, emit_canonical_menu_bar_fixture,
-    emit_canonical_menu_flyout_fixture, emit_canonical_path_fixture,
-    emit_canonical_person_picture_fixture, emit_canonical_pips_pager_fixture,
-    emit_canonical_pivot_fixture, emit_canonical_refresh_fixture, emit_canonical_segmented_fixture,
+    apply_recursive_disabled_propagation, emit_canonical_annotated_scroll_bar_fixture,
+    emit_canonical_app_bar_button_fixture, emit_canonical_app_bar_toggle_button_fixture,
+    emit_canonical_command_bar_fixture, emit_canonical_expander_fixture,
+    emit_canonical_flip_view_fixture, emit_canonical_flyout_fixture,
+    emit_canonical_font_icon_fixture, emit_canonical_grid_fixture, emit_canonical_image_fixture,
+    emit_canonical_info_bar_fixture, emit_canonical_list_rows_fixture,
+    emit_canonical_menu_bar_fixture, emit_canonical_menu_flyout_fixture,
+    emit_canonical_path_fixture, emit_canonical_person_picture_fixture,
+    emit_canonical_pips_pager_fixture, emit_canonical_pivot_fixture,
+    emit_canonical_refresh_fixture, emit_canonical_segmented_fixture,
     emit_canonical_split_view_fixture, emit_canonical_tab_view_fixture,
     emit_canonical_text_rows_fixture, emit_canonical_time_picker_fixture,
     emit_canonical_title_bar_fixture, emit_canonical_tree_fixture, remap_token_to_disabled,
 };
+
+/// WinUI 3 控件禁用态统一不透明度（`0.36`）。
+pub const WINUI_DISABLED_OPACITY: f32 = 0.36;
 
 pub use unbound_math::RectAnchor;
 
