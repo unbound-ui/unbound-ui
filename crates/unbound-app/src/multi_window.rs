@@ -3178,14 +3178,40 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 return;
             }
             let token = self.allocate_launch_token();
-            let _ = self.floating_host.begin_drag_proxy_with_purpose(
-                source_window,
-                title,
-                clamped_rect,
-                true,
-                purpose,
-                Some(token),
-            );
+            let reused_id = self
+                .floating_host
+                .begin_drag_proxy_with_purpose(
+                    source_window,
+                    title,
+                    clamped_rect,
+                    true,
+                    purpose,
+                    Some(token),
+                )
+                .window_id;
+            if let Some(id) = reused_id {
+                self.registry.set_visible(id, true);
+                if let Some(ctx) = self.registry.get_mut(id) {
+                    ctx.config.visible = true;
+                    ctx.config.title = title.to_owned();
+                    ctx.config.ghost_purpose = Some(purpose);
+                    ctx.config.floating_policy.ghost_purpose = Some(purpose);
+                    ctx.set_screen_origin((clamped_rect.x, clamped_rect.y));
+                    ctx.set_outer_bounds(clamped_rect);
+                    ctx.pacer.set_visible(true);
+                }
+                self.geometries_dirty = true;
+                let sync = self.pending_floating_live_syncs.entry(id).or_default();
+                sync.visible = Some(true);
+                if self
+                    .floating_host
+                    .capabilities()
+                    .supports_global_positioning
+                {
+                    sync.outer_rect = Some(clamped_rect);
+                }
+                return;
+            }
             let (ghost_cfg, _) = crate::FloatingWindowSpec::drag_proxy_ghost(
                 title,
                 clamped_rect.width,
@@ -3210,6 +3236,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if let Some(id) = bound_id {
             self.registry.set_visible(id, applied_visible);
             if let Some(ctx) = self.registry.get_mut(id) {
+                ctx.config.visible = applied_visible;
                 ctx.config.title = title.to_owned();
                 ctx.config.ghost_purpose = Some(purpose);
                 ctx.config.floating_policy.ghost_purpose = Some(purpose);
