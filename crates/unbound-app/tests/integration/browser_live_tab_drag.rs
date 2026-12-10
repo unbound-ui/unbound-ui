@@ -281,7 +281,7 @@ fn watchdog_capture_lost_and_esc_atomically_roll_back_live_detached_window() {
         make_window_config("MainWindow", 900, 600),
         |_id: PlatformWindowId, cfg: &WindowConfig| BrowserWindowApp {
             label: cfg.title.clone(),
-            accent: 0xFF10_B981,
+            accent: [0x10, 0xB9, 0x81, 0xFF],
         },
     );
     let main_plat_id = harness.primary_window_id();
