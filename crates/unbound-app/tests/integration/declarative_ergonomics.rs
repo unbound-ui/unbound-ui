@@ -791,7 +791,7 @@ fn ime_commit_notifies_unbound_app_so_sync_text_updates_immediately() {
 }
 
 #[test]
-fn app_context_is_focused_text_editable_covers_all_editable_controls_and_ime() {
+fn app_context_is_text_input_active_covers_all_editable_controls_and_ime() {
     use unbound_widgets::{
         AddressBarDesc, AddressBarState, NavigationViewDesc, NavigationViewState, PasswordBoxDesc,
         TextAreaState,

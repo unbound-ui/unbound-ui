@@ -15,13 +15,13 @@ Status: accepted
 2. **复合控件混合模型、`TextInputMode` 唯一真相源与 6 级确定性 `InputArbiter`**：
    - 复合控件采用混合模型：外层声明自聚焦 `FocusScope`（`self_focusable: true`），内部按需条件挂载文本编辑 `FocusNode`（如 `AddressBar`、`SearchBox`、`Combobox`），同时允许单节点控件直接通过能力位在非编辑态与编辑态间切换。
    - 废弃启发式 `is_focused_text_editable()`，确立 `TextInputMode::{None, Active { ime_allowed, cursor_area }}` 为全链路唯一真相源，彻底解耦**文本编辑键位保护**（`Active` 即生效）与**平台 IME 启停**（由 `ime_allowed` 独立控制，例如 `PasswordBox` 与快捷键录制态强制 `ime_allowed: false`）。
-   - 废除旧独立 `Keymap`，统一收口至 `ShortcutEngine`，并建立 6 级全序确定性 `InputArbiter`：IME 预编辑独占 → 文本编辑受保护键位与上下文菜单键 → 焦点控件消费 → 作用域链快捷键（沿 `FocusScope` 祖先链由内向外自动匹配）→ 框架焦点导航与漫游键 → 全局快捷键；同时固化 `Esc` 三段逐层降级（取消 IME 预编辑 → 退出浮层/关闭内联编辑 → 控件自定义取消），明确废除无浮层场景下 `Esc` 清空焦点的反直觉行为。
+   - 废除旧独立 `Keymap`，统一收口至 `ShortcutEngine`，并建立 6 级全序确定性 `InputArbiter`：Step 1 引擎调试热键/瞬态手势/快捷键录制态 → Step 2 IME 预编辑独占 → Step 3 聚焦控件消费与文本编辑态受保护键位 → Step 4 框架托管焦点导航（`Tab`/`F6`/`Roving`/`ContextMenu`）与浮层 `Esc` → Step 5 作用域链快捷键（沿 `FocusScope` 祖先链由内向外自动匹配）→ 全局快捷键 → Step 6 无焦点兜底广播；同时固化 `Esc` 三段逐层降级（取消 IME 预编辑 → 退出内联编辑态 → 关闭顶层可关闭浮层），明确废除无浮层场景下 `Esc` 清空焦点的反直觉行为。
 
 3. **L1/L2/L3 键位分层、废除 `RovingRegistry` 与 4 级确定性失焦回退链**：
    - **L1（焦点遍历）**：`Tab` / `Shift+Tab` 严格过滤修饰键（携带 `Ctrl`/`Alt`/`Meta` 不触发框架遍历）并在被焦点控件显式消费时于 Step 4 短路；`F6` / `Shift+F6` 在模态陷阱激活时强隔离于模态作用域内，非模态下沿声明为 `is_landmark` 的地标区域自适应循环。
    - **L2（作用域内漫游）**：废除旁路 `RovingRegistry`，将方向键漫游收编为声明式 `FocusScope.roving`（`Linear` / `Grid` / `Tree`）配合 `TabNavigationMode::Once`，使 `Tabs`、`VerticalTabStrip`、`Toolbar`、`RadioGroup`/`RadioButtons`、`Segmented` 等小规模复合控件在 Tab 序中折叠为单个停点并在域内支持确定性漫游。
    - **L3（应用与控件动作）**：其余按键按仲裁序进入焦点控件与快捷键引擎。
-   - 当当前焦点节点在帧末 `reconcile` 中消失或被禁用时，执行 **4 级确定性失焦回退链**：同作用域内最近存活兄弟节点 → 祖先链上最近可聚焦作用域/记忆节点 → 当前活动陷阱或根节点首个可聚焦节点 → `None`（并标记 `FocusCause::Fallback`）。
+   - 当当前焦点节点在帧末 `reconcile` 中消失或被禁用时，执行 **4 级确定性失焦回退链**：1. 同作用域下一/上一存活兄弟节点 → 2. 所属作用域 `last_focused` 历史栈或 `self_focusable` 自身 → 3. 祖先 `FocusScope` 链逐级向上（查 `last_focused` → 首个可用子节点 → `self_focusable` 自身，严格截断于当前活跃模态边界）→ 4. `None`（触发回退统一标记 `FocusCause::Fallback` 并继承焦点环可见性）。
 
 4. **基于 `FocusScope` 的分级浮层焦点陷阱与统一 `ReturnFocusEntry` 恢复栈**：
    - `OverlayStack` 与 `OverlayEntry` 淘汰静态 `Vec<u64>` 焦点表与特例 `PORTAL_ROOT`，全面对齐 `ScopeId`：`Modal` 压入 `FocusTrapLevel::Modal`（`TabNavigationMode::Cycle`）并封堵外部指针穿透；`Menu`/`Popover` 轻关闭默认 `pass_through_outside_pointer = false`（吸收触发关闭的外部点击，避免误触底层按钮），按需显式 opt-in 透传；`WindowOverlay` 纳入普通 `FocusScope` 参与统一调度。

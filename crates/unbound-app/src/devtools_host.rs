@@ -139,8 +139,10 @@ impl<A: Application> AppRuntime<A> {
                             cause,
                         );
                     } else {
+                        // 目标节点尚未写入当前帧 `FocusTree`（例如首次开启停靠面板）：
+                        // 仅登记 `PendingFocus`，交由下一帧 `register_docked_devtools_focus_scope()` 后的
+                        // `reconcile_focus_tree()` 统一兑现，避免在旧树上提前丢弃挂起焦点。
                         self.focus.request_focus(id, cause);
-                        let _ = self.focus.reconcile(self.collector.focus_tree());
                     }
                 }
                 None => {

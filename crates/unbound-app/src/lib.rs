@@ -1001,7 +1001,7 @@ pub enum AppEvent {
     ScrollChanged { target: u64, offset: Vec2 },
     /// 在 `node` 上完成一次右键/辅助点击。
     ContextMenu { node: u64, pos: Vec2 },
-    /// 键盘快捷键匹配了 [`Keymap`] 绑定。
+    /// 键盘快捷键匹配了快捷键绑定（兼容历史动作事件）。
     Shortcut { action: u64 },
     /// 统一命令目录快捷键触发。
     Command {
@@ -16617,13 +16617,14 @@ impl<A: Application> AppRuntime<A> {
             return (flags, true);
         }
 
-        // 文本编辑保护键（裸字符 / Shift+字符 / 编辑导航键）在文本输入激活态下不再继续落入 L4/L5 快捷键。
+        // 文本编辑保护键（裸字符 / Shift+字符 / 编辑导航键）在文本输入激活态下不再继续落入 L4/L5 快捷键；
+        // 但返回 `consumed = false`，确保原生窗口层（如 `window_host_core`）继续向运行时补发 `AppEvent::Text`。
         if pressed && text_edit_protected {
             if self.dismiss_managed_tooltip(true) {
                 flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
             }
             self.mark(flags);
-            return (flags, dispatched_to_app);
+            return (flags, false);
         }
 
         // ── 第 4 级：L1 框架托管导航与浮层 Esc ──
@@ -21915,9 +21916,11 @@ impl<A: Application> AppRuntime<A> {
                     .unwrap_or(*target_key);
                 let focus_fid = FocusId::new(focus_target);
                 let tree = self.collector.focus_tree();
+                let blocked_by_modal_trap = self.focus.active_modal_scope().is_some()
+                    && !self.focus.is_allowed_by_trap(tree, focus_fid);
                 if tree.is_focusable(focus_fid) {
                     // 强制校验模态焦点陷阱，彻底封堵指针点击穿透模态陷阱。
-                    if self.focus.is_allowed_by_trap(tree, focus_fid)
+                    if !blocked_by_modal_trap
                         && self
                             .focus
                             .request_focus_in_tree(tree, focus_fid, FocusCause::Pointer)
@@ -21943,52 +21946,58 @@ impl<A: Application> AppRuntime<A> {
                         widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                     }
                 }
-                if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {
-                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
-                        let skip_non_left_widget = *button != PointerButton::Left
-                            && (widget.as_any().is::<unbound_widgets::TabsDesc>()
-                                || widget.as_any().is::<unbound_widgets::ThemeModeToggleDesc>()
-                                || widget.as_any().is::<unbound_widgets::TextInputDesc>()
-                                || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
-                                || widget.as_any().is::<unbound_widgets::AddressBarDesc>()
-                                || widget.as_any().is::<unbound_widgets::CodeEditorDesc>());
-                        if !skip_non_left_widget {
-                            let w_evt = unbound_widgets::WidgetInputEvent::PointerDown {
-                                pos: *pos,
-                                click_count: *click_count,
-                                shift: self.current_modifiers.shift,
-                            };
-                            let mut store = self.widget_state.borrow_mut();
-                            let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
-                            let pending_ro_copy = if widget
-                                .as_any()
-                                .is::<unbound_widgets::ReadOnlyInputDesc>()
-                            {
-                                store
+                if !blocked_by_modal_trap {
+                    if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {
+                        if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned()
+                        {
+                            let skip_non_left_widget = *button != PointerButton::Left
+                                && (widget.as_any().is::<unbound_widgets::TabsDesc>()
+                                    || widget
+                                        .as_any()
+                                        .is::<unbound_widgets::ThemeModeToggleDesc>()
+                                    || widget.as_any().is::<unbound_widgets::TextInputDesc>()
+                                    || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
+                                    || widget.as_any().is::<unbound_widgets::AddressBarDesc>()
+                                    || widget.as_any().is::<unbound_widgets::CodeEditorDesc>());
+                            if !skip_non_left_widget {
+                                let w_evt = unbound_widgets::WidgetInputEvent::PointerDown {
+                                    pos: *pos,
+                                    click_count: *click_count,
+                                    shift: self.current_modifiers.shift,
+                                };
+                                let mut store = self.widget_state.borrow_mut();
+                                let changed =
+                                    widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                                let pending_ro_copy = if widget
+                                    .as_any()
+                                    .is::<unbound_widgets::ReadOnlyInputDesc>()
+                                {
+                                    store
                                     .get_mut::<unbound_widgets::ReadOnlyInputState>(owner_key)
                                     .and_then(unbound_widgets::ReadOnlyInputState::take_pending_clipboard_copy)
-                            } else {
-                                None
-                            };
-                            drop(store);
-                            if let Some(copy_text) = pending_ro_copy {
-                                self.ctx.clipboard_set(&copy_text);
-                            }
-                            if changed {
-                                let is_split_pane = self
-                                    .widget_state
-                                    .borrow()
-                                    .get::<unbound_widgets::SplitPaneState>(owner_key)
-                                    .is_some();
-                                if is_split_pane {
-                                    self.force_rebuild = true;
-                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                                } else if self.sync_form_binding(owner_key) {
-                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                                 } else {
-                                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                    None
+                                };
+                                drop(store);
+                                if let Some(copy_text) = pending_ro_copy {
+                                    self.ctx.clipboard_set(&copy_text);
                                 }
-                                widget_consumed = true;
+                                if changed {
+                                    let is_split_pane = self
+                                        .widget_state
+                                        .borrow()
+                                        .get::<unbound_widgets::SplitPaneState>(owner_key)
+                                        .is_some();
+                                    if is_split_pane {
+                                        self.force_rebuild = true;
+                                        widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                    } else if self.sync_form_binding(owner_key) {
+                                        widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                    } else {
+                                        widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                    }
+                                    widget_consumed = true;
+                                }
                             }
                         }
                     }
@@ -31706,6 +31715,84 @@ mod tests {
                 (101, "after-first-waker".to_owned()),
                 (102, "after-rebind".to_owned()),
             ]
+        );
+    }
+
+    #[test]
+    fn unmasked_modal_trap_blocks_outside_mounted_widget_pointer_down() {
+        const OUTSIDE_INPUT: u64 = 99_801;
+        const MODAL_SCOPE: u64 = 99_810;
+        const MODAL_BTN: u64 = 99_811;
+
+        struct UnmaskedTrapApp;
+
+        impl Application for UnmaskedTrapApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+                view.column(99_800, |col| {
+                    col.text_input(
+                        OUTSIDE_INPUT,
+                        unbound_widgets::TextInputDesc::text("abcdef"),
+                    );
+                    col.focus_scope(FocusScope::new(ScopeId::from_raw(MODAL_SCOPE)), |scope| {
+                        scope.button(MODAL_BTN, ButtonDesc::label("Modal Action"));
+                    });
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(UnmaskedTrapApp, Vec2::new(800.0, 600.0));
+        let _ = rt.frame(0.0);
+
+        // 先将外部输入框光标置为 0，再直接向 FocusManager 压入无遮罩模态陷阱（不经 OverlayStack 全屏遮罩拦截）。
+        rt.widget_state
+            .borrow_mut()
+            .entry::<unbound_widgets::TextEditState>(OUTSIDE_INPUT)
+            .set_cursor(0, false);
+        rt.focus.push_trap(
+            ScopeId::from_raw(MODAL_SCOPE),
+            unbound_input::FocusTrapLevel::Modal,
+        );
+        rt.focus_node(Some(MODAL_BTN));
+        assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
+
+        let outside_rect = rt
+            .scene()
+            .semantics
+            .get(OUTSIDE_INPUT)
+            .expect("outside text input must have a semantic rect")
+            .bounds;
+        // 点击外部输入框右侧，若 PointerDown 被投递给 mounted_widgets，光标会被移动到文本末尾。
+        let outside_pos = Vec2::new(
+            outside_rect.origin.x + outside_rect.size.x - 4.0,
+            outside_rect.origin.y + outside_rect.size.y * 0.5,
+        );
+
+        let _ = rt.pointer_down(outside_pos, PointerButton::Left);
+        let _ = rt.pointer_up(outside_pos, PointerButton::Left);
+
+        assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
+        let cursor = rt
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::TextEditState>(OUTSIDE_INPUT)
+            .map(unbound_widgets::TextEditState::cursor);
+        assert_eq!(
+            cursor,
+            Some(0),
+            "unmasked modal trap must block PointerDown delivery to outside mounted_widgets"
         );
     }
 }

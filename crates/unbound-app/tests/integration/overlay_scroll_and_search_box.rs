@@ -192,7 +192,7 @@ fn floating_acrylic_overlay_search_box_focuses_types_and_clears() {
     assert_eq!(rt.context().focused_raw(), Some(SEARCH_KEY));
     assert!(
         rt.context().is_text_input_active(),
-        "focused declarative search_box must report is_focused_text_editable() == true"
+        "focused declarative search_box must report is_text_input_active() == true"
     );
 
     // 2. 键盘输入更新搜索词，AppRuntime 与双向绑定均可读取最新值。

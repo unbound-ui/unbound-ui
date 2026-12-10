@@ -1148,3 +1148,141 @@ fn focus_cause_variants_cover_keyboard_pointer_programmatic_restoration_and_fall
     ];
     assert_eq!(causes.len(), 5);
 }
+
+#[test]
+fn text_edit_protected_key_returns_unconsumed_so_host_emits_text_without_triggering_shortcut() {
+    const SCOPE_K: u64 = 10_800;
+    const INPUT_K: u64 = 10_801;
+    const CMD_GLOBAL_A: &str = "e2e.global_a";
+    const CMD_SCOPED_SPACE: &str = "e2e.scoped_space";
+
+    #[derive(Default)]
+    struct TextConsumedApp {
+        commands: Vec<String>,
+    }
+
+    impl Application for TextConsumedApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Command { id, .. } = event {
+                self.commands.push(id.as_str().to_owned());
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            let scope = ScopeId::from_raw(SCOPE_K);
+            view.bind_scope_shortcut_context(scope, "editor_canvas");
+            view.column(10_799, |col| {
+                col.focus_scope(FocusScope::new(scope), |sc| {
+                    sc.text_input(INPUT_K, TextInputDesc::text(""));
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(TextConsumedApp::default(), Vec2::new(800.0, 600.0));
+    rt.register_command(
+        CommandMeta::new(CMD_GLOBAL_A, "Global A", "Editing")
+            .with_default_binding(DefaultBinding::press(InputChord::character('a'))),
+    );
+    rt.register_command(
+        CommandMeta::new(CMD_SCOPED_SPACE, "Scoped Space", "Editing")
+            .with_default_binding(DefaultBinding::press(InputChord::named("Space")))
+            .with_context("editor_canvas"),
+    );
+    let _ = rt.frame(0.0);
+
+    rt.focus_node(Some(INPUT_K));
+    assert!(rt.context().is_text_input_active());
+
+    // 文本编辑态按普通可打印字符 'a' 与空格：必须返回 consumed == false 以放行原生窗口补发 AppEvent::Text，
+    // 同时严格阻断同键全局与作用域快捷键。
+    let (_flags_a, consumed_a) =
+        rt.key_with_repeat_consumed(AppKey::Character('a'), true, Modifiers::default(), false);
+    assert!(
+        !consumed_a,
+        "printable key in active text input must not be marked consumed so host can emit AppEvent::Text"
+    );
+    let (_flags_space, consumed_space) =
+        rt.key_with_repeat_consumed(AppKey::Space, true, Modifiers::default(), false);
+    assert!(
+        !consumed_space,
+        "space key in active text input must not be marked consumed so host can emit AppEvent::Text"
+    );
+    assert!(rt.application().commands.is_empty());
+
+    // 模拟平台层紧随其后补发文本输入，验证文本完整写入。
+    let _ = rt.text("a ");
+    assert_eq!(rt.text_input_value(INPUT_K).as_deref(), Some("a "));
+}
+
+#[test]
+fn unmasked_modal_trap_blocks_outside_pointer_down_to_mounted_widgets() {
+    const OUTSIDE_INPUT: u64 = 10_851;
+    const MODAL_SCOPE: u64 = 10_860;
+    const MODAL_BTN: u64 = 10_861;
+
+    struct UnmaskedModalApp;
+
+    impl Application for UnmaskedModalApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_850, |col| {
+                col.text_input(OUTSIDE_INPUT, TextInputDesc::text("initial"));
+                col.focus_scope(FocusScope::new(ScopeId::from_raw(MODAL_SCOPE)), |scope| {
+                    scope.button(MODAL_BTN, ButtonDesc::label("Modal Action"));
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(UnmaskedModalApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    // 仅压入模态陷阱（不通过 OverlayStack 全屏遮罩拦截），聚焦模态内按钮。
+    rt.focus_node(Some(MODAL_BTN));
+    rt.open_overlay(OverlayEntry::modal(
+        MODAL_SCOPE,
+        Rect::new(500.0, 400.0, 200.0, 100.0),
+        ScopeId::from_raw(MODAL_SCOPE),
+    ));
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
+
+    let outside_rect = rt
+        .scene()
+        .semantics
+        .get(OUTSIDE_INPUT)
+        .expect("outside text input must have a semantic rect")
+        .bounds;
+    let outside_pos = Vec2::new(
+        outside_rect.origin.x + outside_rect.size.x * 0.5,
+        outside_rect.origin.y + outside_rect.size.y * 0.5,
+    );
+
+    // 即使跳过遮罩直接点击模态外输入框，模态陷阱仍阻止焦点切换与 mounted_widgets 的 PointerDown 投递。
+    let _ = rt.pointer_down(outside_pos, PointerButton::Left);
+    let _ = rt.pointer_up(outside_pos, PointerButton::Left);
+    assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
+}

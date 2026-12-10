@@ -463,8 +463,9 @@ impl OverlayManager {
     ) -> Option<FocusChanged> {
         let scope = self.overlay_scopes.remove(&closed)?;
         let _ = focus.pop_trap(scope);
-        // 若目标节点尚未出现在当前 `tree`（例如纯逻辑测试或刚重挂载的视图），
-        // 预先查出待恢复条目并转交 `PendingFocus`，留待本帧 `FocusManager::reconcile` 兑现。
+        // 若目标节点尚未出现在当前 `tree`（例如声明式浮层卸载与原触发节点重挂载发生在同一帧，
+        // 或纯逻辑测试尚未构建树），统一弹出该恢复条目并转交 `PendingFocus`，
+        // 留待本帧 `layout_pending` 生成最新 `FocusTree` 后的 `FocusManager::reconcile` 兑现。
         if !skip_restore {
             if let Some(entry) = focus
                 .return_focus_stack()
@@ -474,7 +475,7 @@ impl OverlayManager {
                 .copied()
             {
                 if let Some(target) = entry.target {
-                    if !tree.is_focusable(target) && tree.node_count() == 0 {
+                    if !tree.is_focusable(target) {
                         let _ = focus.restore_return_focus(tree, scope, true);
                         focus.request_focus(
                             target,
