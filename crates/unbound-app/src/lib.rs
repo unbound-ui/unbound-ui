@@ -13922,15 +13922,26 @@ impl<A: Application> AppRuntime<A> {
     ) {
         let (tx, rx) = crossbeam_channel::unbounded();
         std::thread::spawn(move || {
-            let res =
-                crate::control_plane::encode_rgba_png(pixels.width, pixels.height, &pixels.rgba8)
-                    .and_then(|bytes| {
-                        if let Some(parent) = out_path.parent() {
-                            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                        }
-                        std::fs::write(&out_path, bytes).map_err(|e| e.to_string())?;
-                        Ok(out_path)
-                    });
+            let res = (|| -> Result<Vec<u8>, String> {
+                let mut out = Vec::new();
+                {
+                    let mut encoder = png::Encoder::new(&mut out, pixels.width, pixels.height);
+                    encoder.set_color(png::ColorType::Rgba);
+                    encoder.set_depth(png::BitDepth::Eight);
+                    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+                    writer
+                        .write_image_data(&pixels.rgba8)
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(out)
+            })()
+            .and_then(|bytes| {
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                std::fs::write(&out_path, bytes).map_err(|e| e.to_string())?;
+                Ok(out_path)
+            });
             let _ = tx.send(res);
         });
         self.active_vram_encode_rx = Some(ActiveVramEncodeTask { started_at, rx });
