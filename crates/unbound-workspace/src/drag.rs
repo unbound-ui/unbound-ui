@@ -1365,7 +1365,6 @@ impl TabHoverActivateTimer {
     }
 }
 
-
 // ============================================================================
 // 8. 慢拖自动成组纯逻辑状态机（25% / 50% / 25% + 400ms 防误触）
 // ============================================================================
@@ -2425,8 +2424,12 @@ mod tests {
         );
         let gid = layout.focused_group_id();
         let s1 = layout.root().find_group(gid).unwrap().slots[0].id;
-        let s2 = layout.add_tab(gid, crate::ContentId::new(2), false).unwrap();
-        let s3 = layout.add_tab(gid, crate::ContentId::new(3), false).unwrap();
+        let s2 = layout
+            .add_tab(gid, crate::ContentId::new(2), false)
+            .unwrap();
+        let s3 = layout
+            .add_tab(gid, crate::ContentId::new(3), false)
+            .unwrap();
 
         // 1. 慢拖成组：s1 + s2 合并为新建色彩组。
         let cg_id = layout

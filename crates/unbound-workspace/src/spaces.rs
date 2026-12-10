@@ -213,7 +213,8 @@ impl WorkspaceSpace {
         window_id: WindowId,
         is_main_window: bool,
         base_policy: &WorkspacePolicy,
-    ) -> Result<(WindowLayout, ClosedTabHistory, BTreeMap<SlotId, String>), WorkspaceSpaceError> {
+    ) -> Result<(WindowLayout, ClosedTabHistory, BTreeMap<SlotId, String>), WorkspaceSpaceError>
+    {
         let mut policy = base_policy.clone();
         policy.vertical_tabs = self.vertical_tabs;
         policy.vertical_strip_pinned = self.vertical_strip_pinned;
@@ -616,10 +617,11 @@ impl WorkspaceSpaceManager {
         while self.warm_lru_order.len() > self.warm_lru_capacity {
             if let Some(evicted_id) = self.warm_lru_order.pop_front() {
                 self.warm_suspended.remove(&evicted_id);
-                self.pending_transitions
-                    .push(WorkspaceLifecycleTransition::EvictedToColdSnapshot {
+                self.pending_transitions.push(
+                    WorkspaceLifecycleTransition::EvictedToColdSnapshot {
                         space_id: evicted_id,
-                    });
+                    },
+                );
             }
         }
     }
@@ -653,7 +655,8 @@ impl WorkspaceSpaceManager {
         window_id: WindowId,
         is_main_window: bool,
         base_policy: &WorkspacePolicy,
-    ) -> Result<(WindowLayout, ClosedTabHistory, BTreeMap<SlotId, String>), WorkspaceSpaceError> {
+    ) -> Result<(WindowLayout, ClosedTabHistory, BTreeMap<SlotId, String>), WorkspaceSpaceError>
+    {
         if let Some(mut warm) = self.remove_warm_entry(target_space_id) {
             warm.layout.rebind_window(window_id, is_main_window);
             self.pending_transitions
@@ -1034,8 +1037,7 @@ impl WorkspaceSpaceManager {
         F: FnMut(WorkspaceLifecycleTransition),
     {
         let start_idx = self.pending_transitions.len();
-        let outcome =
-            self.open_space_in_new_window(target_space_id, new_window_id, base_policy)?;
+        let outcome = self.open_space_in_new_window(target_space_id, new_window_id, base_policy)?;
         for transition in self.pending_transitions.drain(start_idx..) {
             on_transition(transition);
         }
@@ -1795,7 +1797,7 @@ mod tests {
         let s1 = mgr
             .create_space_with_default_tab(
                 "Docs",
-                WorkspaceIcon::Book,
+                WorkspaceIcon::Bookmark,
                 TabGroupColor::Orange,
                 ContentId::new(301),
                 &policy,

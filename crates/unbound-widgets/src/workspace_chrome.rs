@@ -1721,18 +1721,18 @@ impl UiWidget for WorkspaceTabStripWidget {
             out.primitives.push(card_prim);
 
             // 慢拖成组 400ms 目标预览色环轮廓。
-            if let Some((preview_slot, preview_rgba)) = self.group_merge_preview {
-                if preview_slot == item.slot_id {
-                    out.primitives.push(rgba_outlined(
-                        card_rect,
-                        TAB_SHELL_CORNER_RADIUS,
-                        [preview_rgba[0], preview_rgba[1], preview_rgba[2], 32],
-                        preview_rgba,
-                        2.0,
-                        card_z.saturating_add(6),
-                        opacity,
-                    ));
-                }
+            if let Some((preview_slot, preview_rgba)) = self.group_merge_preview
+                && preview_slot == item.slot_id
+            {
+                out.primitives.push(rgba_outlined(
+                    card_rect,
+                    TAB_SHELL_CORNER_RADIUS,
+                    [preview_rgba[0], preview_rgba[1], preview_rgba[2], 32],
+                    preview_rgba,
+                    2.0,
+                    card_z.saturating_add(6),
+                    opacity,
+                ));
             }
 
             // 非色彩组的嵌套工作台沿用顶部主题强调条；展开态色彩组改由下方连续 2px 整组连线统一绘制。
@@ -3067,8 +3067,14 @@ mod tests {
     fn horizontal_expanded_color_group_emits_continuous_2px_bar_and_high_contrast_pill() {
         let dark_blue = workspace_color_group_preset_rgba(0, true);
         let light_blue = workspace_color_group_preset_rgba(0, false);
-        assert_eq!(workspace_color_group_contrast_fg(dark_blue), [0x14, 0x14, 0x14, 0xFF]);
-        assert_eq!(workspace_color_group_contrast_fg(light_blue), [0xFF, 0xFF, 0xFF, 0xFF]);
+        assert_eq!(
+            workspace_color_group_contrast_fg(dark_blue),
+            [0x14, 0x14, 0x14, 0xFF]
+        );
+        assert_eq!(
+            workspace_color_group_contrast_fg(light_blue),
+            [0xFF, 0xFF, 0xFF, 0xFF]
+        );
 
         let cg = WorkspaceTabColorGroupTag {
             color_group_id: 7,
@@ -3114,7 +3120,11 @@ mod tests {
         };
         let out = widget.emit_laid_out(77, bounds, ControlState::default(), &(), &mut ctx);
         let packed_blue = pack_rgba8(light_blue);
-        assert!(out.primitives.iter().any(|p| p.border_token_or_tex == packed_blue));
+        assert!(
+            out.primitives
+                .iter()
+                .any(|p| p.border_token_or_tex == packed_blue)
+        );
     }
 
     #[test]
@@ -3145,9 +3155,21 @@ mod tests {
         assert_eq!(out.overlays.len(), 1);
         let ov = &out.overlays[0];
         assert!(ov.backdrop.is_some());
-        assert!(ov.hits.iter().any(|h| h.node == workspace_color_group_editor_input_node(55)));
-        assert!(ov.hits.iter().any(|h| h.node == workspace_color_group_editor_swatch_node(55, 8)));
-        assert!(ov.hits.iter().any(|h| h.node == workspace_color_group_editor_ungroup_node(55)));
+        assert!(
+            ov.hits
+                .iter()
+                .any(|h| h.node == workspace_color_group_editor_input_node(55))
+        );
+        assert!(
+            ov.hits
+                .iter()
+                .any(|h| h.node == workspace_color_group_editor_swatch_node(55, 8))
+        );
+        assert!(
+            ov.hits
+                .iter()
+                .any(|h| h.node == workspace_color_group_editor_ungroup_node(55))
+        );
         assert!(
             ov.hits
                 .iter()

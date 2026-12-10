@@ -25,10 +25,10 @@ use crate::scroll::{PersistKey, ScrollPersistence, ScrollableArea};
 use crate::shell::icon_badge_rect;
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_SHELL_CORNER_RADIUS};
 use crate::workspace_chrome::{
-    ColorGroupHeaderLayout, WorkspaceTabVisualItem, WorkspaceZLayer, workspace_color_group_add_node,
-    workspace_color_group_contrast_fg, workspace_color_group_edit_node,
-    workspace_color_group_header_node, workspace_tab_add_node, workspace_tab_card_node,
-    workspace_tab_close_node,
+    ColorGroupHeaderLayout, WorkspaceTabVisualItem, WorkspaceZLayer,
+    workspace_color_group_add_node, workspace_color_group_contrast_fg,
+    workspace_color_group_edit_node, workspace_color_group_header_node, workspace_tab_add_node,
+    workspace_tab_card_node, workspace_tab_close_node,
 };
 use crate::{
     AlignX, AlignY, ControlState, OverlaySurface, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
@@ -885,7 +885,13 @@ impl VerticalTabStripWidget {
                 } else {
                     6.0_f32.min(pill_r.size.y * 0.5)
                 };
-                primitives.push(rgba_surface(pill_r, pill_radius, header.rgba, z + 2, opacity));
+                primitives.push(rgba_surface(
+                    pill_r,
+                    pill_radius,
+                    header.rgba,
+                    z + 2,
+                    opacity,
+                ));
 
                 if header.contains_active && header.collapsed {
                     let mut ring = outlined(
@@ -903,31 +909,30 @@ impl VerticalTabStripWidget {
 
                 if !layout.collapsed_mode {
                     let fg_rgba = workspace_color_group_contrast_fg(header.rgba);
-                    let chevron = if header.collapsed {
-                        FluentIcon::ChevronRight
-                    } else {
-                        FluentIcon::ChevronDown
-                    };
+                    let chevron_glyph = if header.collapsed { ">" } else { "v" };
                     let chev_r = Rect::new(
                         pill_r.origin.x + 5.0,
                         pill_r.origin.y + (pill_r.size.y - 12.0).max(0.0) * 0.5,
                         12.0,
                         12.0,
                     );
-                    // 根据药丸明度挑选高对比度前景 Token，文本使用精确 `fg_rgba`。
-                    let chevron_token = if fg_rgba[0] < 128 {
-                        Token::ON_ACCENT
-                    } else {
-                        Token::ON_PRIMARY
-                    };
-                    icons.push(IconDrawCommand::centered(
-                        IconSource::fluent(chevron),
+                    // 折叠指示符与组标题统一使用精确 `fg_rgba`，确保亮色药丸（如黄色）在深浅色模式下均具备高对比度。
+                    let chev_shaped = ui_ctx.shape_line_ellipsized(
+                        chevron_glyph,
                         chev_r,
-                        11.0,
-                        IconRenderOptions::new(chevron_token)
-                            .with_opacity(opacity)
-                            .with_z(z + 3),
-                    ));
+                        10.5,
+                        600,
+                        AlignX::Center,
+                        AlignY::Middle,
+                    );
+                    glyphs_colored(
+                        &chev_shaped,
+                        SpanColor::Rgba(fg_rgba),
+                        opacity,
+                        z + 3,
+                        primitives,
+                        payloads,
+                    );
 
                     let title_text = if header.title.trim().is_empty() {
                         format!("{}", header.member_count)
@@ -1075,18 +1080,18 @@ impl VerticalTabStripWidget {
             }
 
             // 慢拖成组 400ms 目标预览轮廓色环。
-            if let Some((preview_slot, preview_rgba)) = self.group_merge_preview {
-                if preview_slot == item.slot_id {
-                    primitives.push(rgba_outlined(
-                        rect,
-                        TAB_SHELL_CORNER_RADIUS,
-                        [preview_rgba[0], preview_rgba[1], preview_rgba[2], 36],
-                        preview_rgba,
-                        2.0,
-                        z + 5,
-                        opacity,
-                    ));
-                }
+            if let Some((preview_slot, preview_rgba)) = self.group_merge_preview
+                && preview_slot == item.slot_id
+            {
+                primitives.push(rgba_outlined(
+                    rect,
+                    TAB_SHELL_CORNER_RADIUS,
+                    [preview_rgba[0], preview_rgba[1], preview_rgba[2], 36],
+                    preview_rgba,
+                    2.0,
+                    z + 5,
+                    opacity,
+                ));
             }
 
             let item_opacity = (opacity * item.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
@@ -1185,30 +1190,30 @@ impl VerticalTabStripWidget {
             }
             a11y_children.push((card_key, A11yNode::new(Role::Tab, item.title.clone(), rect)));
 
-            if show_close_btn {
-                if let Some(close_r) = layout.close_rects[idx] {
-                    if close_r.size.x > 1.0 && close_r.size.y > 1.0 {
-                        let close_key = workspace_tab_close_node(self.group_key, item.slot_id);
-                        emit_close_glyph(
-                            close_r,
-                            Token::TEXT_SECONDARY,
-                            z + 4,
-                            opacity,
-                            primitives,
-                            payloads,
-                        );
-                        if !self.interaction_blocked {
-                            hits.push(
-                                HitRegion::new(close_key, layer, u32::from(z + 4), close_r)
-                                    .with_cursor(CursorKind::Pointer),
-                            );
-                        }
-                        a11y_children.push((
-                            close_key,
-                            A11yNode::new(Role::Button, format!("Close {}", item.title), close_r),
-                        ));
-                    }
+            if show_close_btn
+                && let Some(close_r) = layout.close_rects[idx]
+                && close_r.size.x > 1.0
+                && close_r.size.y > 1.0
+            {
+                let close_key = workspace_tab_close_node(self.group_key, item.slot_id);
+                emit_close_glyph(
+                    close_r,
+                    Token::TEXT_SECONDARY,
+                    z + 4,
+                    opacity,
+                    primitives,
+                    payloads,
+                );
+                if !self.interaction_blocked {
+                    hits.push(
+                        HitRegion::new(close_key, layer, u32::from(z + 4), close_r)
+                            .with_cursor(CursorKind::Pointer),
+                    );
                 }
+                a11y_children.push((
+                    close_key,
+                    A11yNode::new(Role::Button, format!("Close {}", item.title), close_r),
+                ));
             }
         }
 
@@ -1273,28 +1278,25 @@ impl VerticalTabStripWidget {
                     primitives,
                     payloads,
                 );
-                if let Some(hint) = self.new_tab_shortcut_hint.as_deref() {
-                    if !hint.is_empty() && add_r.size.x >= 120.0 {
-                        let hint_r = Rect::new(
-                            add_r.max().x - 48.0,
-                            add_r.origin.y,
-                            42.0,
-                            add_r.size.y,
-                        );
-                        emit_vertical_text(
-                            ui_ctx,
-                            hint,
-                            hint_r,
-                            11.0,
-                            400,
-                            AlignX::Right,
-                            Token::TEXT_SECONDARY,
-                            opacity,
-                            z + 3,
-                            primitives,
-                            payloads,
-                        );
-                    }
+                if let Some(hint) = self.new_tab_shortcut_hint.as_deref()
+                    && !hint.is_empty()
+                    && add_r.size.x >= 120.0
+                {
+                    let hint_r =
+                        Rect::new(add_r.max().x - 48.0, add_r.origin.y, 42.0, add_r.size.y);
+                    emit_vertical_text(
+                        ui_ctx,
+                        hint,
+                        hint_r,
+                        11.0,
+                        400,
+                        AlignX::Right,
+                        Token::TEXT_SECONDARY,
+                        opacity,
+                        z + 3,
+                        primitives,
+                        payloads,
+                    );
                 }
             }
             if !self.interaction_blocked {
@@ -1600,9 +1602,7 @@ fn emit_close_glyph(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace_chrome::{
-        WorkspaceTabColorGroupTag, workspace_color_group_preset_rgba,
-    };
+    use crate::workspace_chrome::{WorkspaceTabColorGroupTag, workspace_color_group_preset_rgba};
 
     fn emit_for_test(widget: &VerticalTabStripWidget, rect: Rect) -> WidgetOutput {
         let mut engine = unbound_text::TextEngine::new();
@@ -1891,7 +1891,10 @@ mod tests {
             (layout.color_group_bars[0].0.size.x - VERTICAL_COLOR_GROUP_BAR_WIDTH).abs() < 0.01
         );
         let ctrl = layout.color_group_controls[0];
-        assert!(ctrl.pill_rect.size.x < 160.0, "pill must be compact, not full-width");
+        assert!(
+            ctrl.pill_rect.size.x < 160.0,
+            "pill must be compact, not full-width"
+        );
         assert!(ctrl.add_button_rect.is_some());
         assert!(ctrl.edit_button_rect.is_some());
 
