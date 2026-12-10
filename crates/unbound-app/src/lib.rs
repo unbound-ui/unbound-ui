@@ -7191,6 +7191,57 @@ impl<'a> ViewBuilder<'a> {
         node
     }
 
+    /// 声明式切换分裂按钮快捷方式（左侧主区与右侧 `▾` 下拉区分别绑定独立字符串动作）。
+    ///
+    /// 点击左侧主操作区派发 `primary_action`（`String`），点击右侧下拉区派发
+    /// `dropdown_action`（`String`），宿主在 `reduce` 中通过 `event.action::<String>(ctx)` 读取。
+    /// 当 `desc.disabled == true` 时，禁用态下两个区域均不派发动作。
+    #[track_caller]
+    pub fn toggle_split_button(
+        &mut self,
+        key: impl KeyDiscriminator,
+        desc: unbound_widgets::ToggleSplitButtonDesc,
+        primary_action: impl Into<String>,
+        dropdown_action: impl Into<String>,
+    ) -> NodeId {
+        self.toggle_split_button_action(key, desc, primary_action.into(), dropdown_action.into())
+    }
+
+    /// 声明式切换分裂按钮强类型 Action 绑定快捷方式。
+    ///
+    /// 分别为左侧主操作区（[`unbound_widgets::toggle_split_main_node`]）与右侧下拉区
+    /// （[`unbound_widgets::toggle_split_dropdown_node`]）预绑定独立强类型 Action；
+    /// 禁用态下跳过绑定并清理残留 Action，确保两侧均不派发动作。
+    #[track_caller]
+    pub fn toggle_split_button_action<A: Clone + Send + Sync + 'static>(
+        &mut self,
+        key: impl KeyDiscriminator,
+        desc: unbound_widgets::ToggleSplitButtonDesc,
+        primary_action: A,
+        dropdown_action: A,
+    ) -> NodeId {
+        let raw_key = key.into_u64();
+        let disabled = desc.disabled;
+        let node = self.add(raw_key, desc);
+        let effective_key = self.world.get(node).map_or(raw_key, |n| n.desc.key);
+        let main_key = unbound_widgets::toggle_split_main_node(effective_key);
+        let dropdown_key = unbound_widgets::toggle_split_dropdown_node(effective_key);
+        // `effective_key` 已包含当前 `KeyScope` 加盐，且 `ToggleSplitButtonDesc`
+        // 直接以 `toggle_split_main_node(effective_key)` 与 `toggle_split_dropdown_node(effective_key)`
+        // 注册子热区；因此在根作用域下绑定 Action，避免 `bind_action` 再次叠加当前 `key_scope`。
+        self.unscoped(|ui| {
+            if disabled {
+                let mut store = ui.widget_state.borrow_mut();
+                store.remove_state::<A>(main_key);
+                store.remove_state::<A>(dropdown_key);
+            } else {
+                ui.bind_action(main_key, primary_action);
+                ui.bind_action(dropdown_key, dropdown_action);
+            }
+        });
+        node
+    }
+
     /// 声明式徽章快捷方式。
     #[track_caller]
     pub fn badge(&mut self, key: u64, desc: BadgeDesc) -> NodeId {
@@ -20639,6 +20690,7 @@ impl<A: Application> AppRuntime<A> {
             || any.is::<unbound_widgets::SwitchDesc>()
             || any.is::<unbound_widgets::ButtonDesc>()
             || any.is::<unbound_widgets::ToggleButtonDesc>()
+            || any.is::<unbound_widgets::ToggleSplitButtonDesc>()
             || any.is::<unbound_widgets::IconButtonDesc>()
             || any.is::<unbound_widgets::SliderDesc>()
             || any.is::<unbound_widgets::TextInputDesc>()

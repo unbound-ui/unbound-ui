@@ -106,8 +106,11 @@ pub use unbound_widgets::{
     InputDropdownFooter, InputDropdownItem, InputDropdownLayout, InputDropdownShortcutItem,
     InputDropdownState, InputDropdownStyle, NestedHoverPopoverState, Placement, PointerPhase,
     ResolvedSurfaceChrome, SurfaceChrome, SurfaceContext, SurfaceOverride, SurfaceRecipe,
-    SurfaceRole, SurfaceStyle, WidgetIcon, WidgetOutput, compute_input_dropdown_layout,
-    emit_input_dropdown, emit_input_dropdown_with_shaper,
+    SurfaceRole, SurfaceStyle, ToggleSplitButtonDesc, ToggleSplitButtonState, ToggleSplitKey,
+    ToggleSplitPart, WidgetIcon, WidgetOutput, compute_input_dropdown_layout, emit_input_dropdown,
+    emit_input_dropdown_with_shaper, emit_toggle_split_button,
+    render_toggle_split_button_with_part_states, toggle_split_dropdown_node,
+    toggle_split_main_node,
 };
 
 pub use unbound_widgets::{

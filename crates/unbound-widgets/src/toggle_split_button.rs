@@ -1,26 +1,49 @@
 //! ToggleSplitButton：左侧主按钮带选中态、右侧为下拉区的组合按钮。
 //!
 //! 左侧是「保持选中」的动作按钮，右侧只负责打开菜单；两个区域各自拥有
-//! 命中区域与语义节点。选中态用强调色填充左侧，右侧保持中性表面。
+//! 命中区域、独立悬停/按压视觉反馈与语义节点。支持 `Secondary` 默认表面
+//! 与 `Subtle` 精简命令栏风格，以及可选前置 [`WidgetIcon`] 与紧凑工具栏高度适配。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
+use unbound_icons::FluentIcon;
 use unbound_input::{CursorKind, HitRegion, KeyName, Shape};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::button::BUTTON_LAYER;
+use crate::button::{BUTTON_LAYER, ButtonSize, ButtonVariant};
 use crate::ergonomics::{AlignX, AlignY, TextCtx, UiWidget, WidgetInputEvent};
 use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
+use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 右侧下拉区的固定宽度。对齐 WinUI `SplitButtonSecondaryButtonSize = 36`。
 pub const TOGGLE_SPLIT_DROPDOWN_WIDTH: f32 = 36.0;
+/// 紧凑工具栏模式下右侧下拉区的最小热区宽度（逻辑像素）。
+pub const TOGGLE_SPLIT_COMPACT_DROPDOWN_WIDTH: f32 = 28.0;
 /// 圆角半径。对齐 WinUI `ControlCornerRadius = 4`。
 pub const TOGGLE_SPLIT_RADIUS: f32 = 4.0;
 /// 标准控件高度。对齐 WinUI `ToggleSplitButton` 的 32px。
 pub const TOGGLE_SPLIT_HEIGHT: f32 = 32.0;
+/// 主区前置图标的标准渲染边长（逻辑像素）。
+pub const TOGGLE_SPLIT_ICON_SIZE: f32 = 16.0;
+/// 主区图标与文本之间的水平间距（逻辑像素）。
+pub const TOGGLE_SPLIT_ICON_GAP: f32 = 8.0;
+/// 主区水平内边距（逻辑像素，对齐 WinUI `ButtonPadding` 左右 11px）。
+pub const TOGGLE_SPLIT_PADDING_X: f32 = 11.0;
+
+/// 派生左侧主操作区的子热区节点键。
+#[must_use]
+pub const fn toggle_split_main_node(node: u64) -> u64 {
+    node ^ 0xFE
+}
+
+/// 派生右侧下拉区的子热区节点键。
+#[must_use]
+pub const fn toggle_split_dropdown_node(node: u64) -> u64 {
+    node ^ 0xFF
+}
 
 /// 切换分裂按钮支持的键盘按键。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +82,16 @@ pub struct ToggleSplitButtonDesc {
     pub disabled: bool,
     /// 绘制顺序键。
     pub z: u16,
+    /// 可选前置统一图标（支持内置矢量与外部彩色纹理）。
+    pub widget_icon: Option<WidgetIcon>,
+    /// 视觉角色（默认 [`ButtonVariant::Secondary`]；支持 [`ButtonVariant::Subtle`] 精简命令栏外观）。
+    pub variant: ButtonVariant,
+    /// 可选最小高度（逻辑像素，用于工具栏 28–32dp 紧凑高度适配）。
+    pub min_height: Option<f32>,
+    /// 标准尺寸档位（对齐 [`ButtonSize`]，默认 [`ButtonSize::Md`] 即 32px）。
+    pub size: ButtonSize,
+    /// 可选受控选中态；`Some(v)` 时每帧同步至 [`ToggleSplitButtonState::checked`]，`None` 时由控件自主切换。
+    pub checked: Option<bool>,
 }
 
 impl ToggleSplitButtonDesc {
@@ -72,13 +105,18 @@ impl ToggleSplitButtonDesc {
             split_width: TOGGLE_SPLIT_DROPDOWN_WIDTH,
             disabled: false,
             z: 708,
+            widget_icon: None,
+            variant: ButtonVariant::Secondary,
+            min_height: None,
+            size: ButtonSize::Md,
+            checked: None,
         }
     }
 
-    /// 使用标准高度便捷构造。
+    /// 声明式无矩形便捷构造（布局期自动按图标、文本与下拉区测量固有尺寸）。
     #[must_use]
     pub fn label(label: impl Into<String>) -> Self {
-        Self::new(Rect::new(0.0, 0.0, 180.0, TOGGLE_SPLIT_HEIGHT), label)
+        Self::new(Rect::ZERO, label)
     }
 
     /// 设置圆角半径。
@@ -88,10 +126,12 @@ impl ToggleSplitButtonDesc {
         self
     }
 
-    /// 设置下拉区分隔宽度。
+    /// 设置下拉区分隔宽度（自动钳制不低于紧凑热区下限 [`TOGGLE_SPLIT_COMPACT_DROPDOWN_WIDTH`]）。
     #[must_use]
     pub fn with_split_width(mut self, width: f32) -> Self {
-        self.split_width = width;
+        if width.is_finite() && width > 0.0 {
+            self.split_width = width.max(TOGGLE_SPLIT_COMPACT_DROPDOWN_WIDTH);
+        }
         self
     }
 
@@ -109,10 +149,92 @@ impl ToggleSplitButtonDesc {
         self
     }
 
+    /// 在主区标签前附加内置 [`FluentIcon`] 矢量图标。
+    #[must_use]
+    pub fn with_icon(mut self, icon: FluentIcon) -> Self {
+        self.widget_icon = Some(WidgetIcon::fluent(icon));
+        self
+    }
+
+    /// 在主区标签前附加统一图标（[`WidgetIcon`]，支持内置矢量与外部彩色纹理）。
+    #[must_use]
+    pub fn with_widget_icon(mut self, icon: WidgetIcon) -> Self {
+        self.widget_icon = (icon != WidgetIcon::None).then_some(icon);
+        self
+    }
+
+    /// 设置按钮视觉角色（如 [`ButtonVariant::Secondary`] 或 [`ButtonVariant::Subtle`]）。
+    #[must_use]
+    pub fn with_variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    /// [`Self::with_variant`] 的简写别名。
+    #[must_use]
+    pub fn variant(self, variant: ButtonVariant) -> Self {
+        self.with_variant(variant)
+    }
+
+    /// 显式指定控件最小高度（逻辑像素，如工具栏紧凑高度 `28.0`）。
+    ///
+    /// 非正或非有限值自动忽略。
+    #[must_use]
+    pub fn with_min_height(mut self, height: f32) -> Self {
+        self.min_height = (height.is_finite() && height > 0.0).then_some(height);
+        self
+    }
+
+    /// 设置标准尺寸档位（如 [`ButtonSize::Sm`] 对应 28px 紧凑工具栏高度）。
+    #[must_use]
+    pub fn with_size(mut self, size: ButtonSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// 设置受控选中态（每帧自动同步至内部状态）。
+    #[must_use]
+    pub fn with_checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
+        self
+    }
+
+    /// 返回当前生效的前置图标（忽略 [`WidgetIcon::None`]）。
+    #[must_use]
+    pub fn effective_widget_icon(&self) -> Option<&WidgetIcon> {
+        self.widget_icon
+            .as_ref()
+            .filter(|icon| **icon != WidgetIcon::None)
+    }
+
+    /// 解析当前生效的下拉区宽度（始终不低于 [`TOGGLE_SPLIT_COMPACT_DROPDOWN_WIDTH`]）。
+    #[must_use]
+    pub fn effective_split_width(&self) -> f32 {
+        if self.split_width.is_finite() && self.split_width > 0.0 {
+            self.split_width.max(TOGGLE_SPLIT_COMPACT_DROPDOWN_WIDTH)
+        } else {
+            TOGGLE_SPLIT_DROPDOWN_WIDTH
+        }
+    }
+
+    /// 解析当前生效的目标高度（优先 `min_height`，否则回退至 `size.height()`）。
+    #[must_use]
+    pub fn effective_height(&self) -> f32 {
+        self.min_height
+            .filter(|h| h.is_finite() && *h > 0.0)
+            .unwrap_or_else(|| self.size.height())
+    }
+
     /// 左侧主操作区矩形。
     #[must_use]
     pub fn main_rect(&self) -> Rect {
-        let split = self.split_width.min(self.rect.width() * 0.4);
+        let split_w = self.effective_split_width();
+        let max_split = if self.rect.width() >= split_w + 24.0 {
+            split_w
+        } else {
+            self.rect.width() * 0.4
+        };
+        let split = split_w.min(max_split).max(0.0);
         Rect::new(
             self.rect.origin.x,
             self.rect.origin.y,
@@ -130,6 +252,96 @@ impl ToggleSplitButtonDesc {
             self.rect.origin.y,
             (self.rect.size.x - main.size.x).max(0.0),
             self.rect.size.y,
+        )
+    }
+
+    /// 按真实文本整形结果测量控件固有尺寸（计入前置图标、图标-文字间距、分隔线与下拉区热区宽度）。
+    #[must_use]
+    pub fn measure_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let has_icon = self.effective_widget_icon().is_some();
+        let has_label = !self.label.is_empty();
+        let label_w = if has_label {
+            text_ctx.measure_line(&self.label, 14.0, 400).x.ceil()
+        } else {
+            0.0
+        };
+        let icon_w = if has_icon {
+            TOGGLE_SPLIT_ICON_SIZE
+        } else {
+            0.0
+        };
+        let icon_gap = if has_icon && has_label {
+            TOGGLE_SPLIT_ICON_GAP
+        } else {
+            0.0
+        };
+        let pad_x = if has_icon && !has_label {
+            8.0
+        } else {
+            TOGGLE_SPLIT_PADDING_X
+        };
+        let divider_w = 1.0;
+        let split_w = self.effective_split_width();
+        let main_w = pad_x * 2.0 + icon_w + icon_gap + label_w;
+        let min_total_w = if has_label {
+            64.0
+        } else {
+            32.0 + divider_w + split_w
+        };
+        let w = (main_w + divider_w + split_w)
+            .max(self.rect.width())
+            .max(min_total_w);
+        let h = self.effective_height().max(self.rect.height());
+        Vec2::new(w, h)
+    }
+
+    /// 以独立的主区与下拉区控制状态完成排版塑形并输出控件图元。
+    #[must_use]
+    pub fn render_laid_out_with_part_states(
+        &self,
+        node: u64,
+        rect: Rect,
+        main_control: ControlState,
+        dropdown_control: ControlState,
+        state: &ToggleSplitButtonState,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let mut desc = self.clone();
+        desc.rect = rect;
+        let main = desc.main_rect();
+        let has_icon = desc.effective_widget_icon().is_some();
+        let text_left = if has_icon {
+            main.origin.x + TOGGLE_SPLIT_PADDING_X + TOGGLE_SPLIT_ICON_SIZE + TOGGLE_SPLIT_ICON_GAP
+        } else {
+            main.origin.x + TOGGLE_SPLIT_PADDING_X
+        };
+        let content_r = Rect::new(
+            text_left,
+            main.origin.y,
+            (main.max().x - TOGGLE_SPLIT_PADDING_X - text_left).max(0.0),
+            main.height(),
+        );
+        let mut glyphs = if desc.label.is_empty() {
+            Vec::new()
+        } else {
+            let mut shaped = text_ctx.shape_line(
+                &desc.label,
+                content_r,
+                14.0,
+                400,
+                AlignX::Left,
+                AlignY::Middle,
+            );
+            shaped.retain(|quad| quad.rect.origin.x < main.max().x - TOGGLE_SPLIT_PADDING_X);
+            shaped
+        };
+        render_toggle_split_button_with_part_states(
+            node,
+            &desc,
+            state,
+            main_control,
+            dropdown_control,
+            &mut glyphs,
         )
     }
 }
@@ -223,11 +435,25 @@ pub fn emit_toggle_split_button(
     control: ControlState,
     glyphs: &mut [GlyphQuad],
 ) -> WidgetOutput {
+    render_toggle_split_button_with_part_states(node, desc, state, control, control, glyphs)
+}
+
+/// 使用独立的主区与下拉区控制状态输出切换分裂按钮的图元、图标、命中区域与语义节点。
+#[must_use]
+pub fn render_toggle_split_button_with_part_states(
+    node: u64,
+    desc: &ToggleSplitButtonDesc,
+    state: &ToggleSplitButtonState,
+    main_control: ControlState,
+    dropdown_control: ControlState,
+    glyphs: &mut [GlyphQuad],
+) -> WidgetOutput {
     let rect = desc.rect;
     let radius = desc.radius;
     let z = desc.z;
-    let disabled = control.disabled || desc.disabled;
-    let checked = state.checked || control.selected;
+    let disabled = main_control.disabled || dropdown_control.disabled || desc.disabled;
+    let checked = state.checked || main_control.selected || dropdown_control.selected;
+    let subtle = matches!(desc.variant, ButtonVariant::Subtle | ButtonVariant::Icon);
     let main_rect = desc.main_rect();
     let arrow_rect = desc.dropdown_rect();
     let divider_rect = Rect::new(
@@ -236,49 +462,99 @@ pub fn emit_toggle_split_button(
         1.0,
         (rect.height() - 2.0).max(0.0),
     );
+    let any_active = main_control.phase != PointerPhase::Idle
+        || dropdown_control.phase != PointerPhase::Idle
+        || state.menu_open;
 
-    // 左侧选中态：`AccentFillColorDefault` / `Secondary` / `Tertiary`；
-    // 未选中沿用 SplitButton 的中性表面。
+    // 左侧主区填充：`checked` 统一采用强调色阶梯；未选中时 `Subtle` 静息透明、
+    // 悬停/按下呈现精简命令栏薄纱，`Secondary` 沿用中性控件表面。
     let main_fill = if disabled {
-        Token::CONTROL_DISABLED_BG
+        if subtle && !checked {
+            Token::NONE
+        } else {
+            Token::CONTROL_DISABLED_BG
+        }
     } else if checked {
-        match control.phase {
+        match main_control.phase {
             PointerPhase::Pressed => Token::PRIMARY_PRESSED,
             PointerPhase::Hovered => Token::PRIMARY_HOVER,
             PointerPhase::Idle => Token::PRIMARY,
         }
+    } else if subtle {
+        match main_control.phase {
+            PointerPhase::Pressed => Token::SURFACE_SUNKEN,
+            PointerPhase::Hovered => Token::CONTROL_HOVER,
+            PointerPhase::Idle => Token::NONE,
+        }
     } else {
-        match control.phase {
+        match main_control.phase {
             PointerPhase::Pressed => Token::SURFACE_SUNKEN,
             PointerPhase::Hovered => Token::CONTROL_HOVER,
             PointerPhase::Idle => Token::CONTROL_FILL,
         }
     };
+
+    // 右侧下拉区独立响应悬停/按下与菜单展开态，避免悬停一侧时错误连带高亮另一侧。
     let arrow_fill = if disabled {
-        Token::CONTROL_DISABLED_BG
+        if subtle && !checked {
+            Token::NONE
+        } else {
+            Token::CONTROL_DISABLED_BG
+        }
     } else if state.menu_open {
         if checked {
             Token::PRIMARY_PRESSED
         } else {
             Token::SURFACE_SUNKEN
         }
+    } else if checked {
+        match dropdown_control.phase {
+            PointerPhase::Pressed => Token::PRIMARY_PRESSED,
+            PointerPhase::Hovered => Token::PRIMARY_HOVER,
+            PointerPhase::Idle => Token::PRIMARY,
+        }
+    } else if subtle {
+        match dropdown_control.phase {
+            PointerPhase::Pressed => Token::SURFACE_SUNKEN,
+            PointerPhase::Hovered => Token::CONTROL_HOVER,
+            PointerPhase::Idle => Token::NONE,
+        }
     } else {
-        main_fill
+        match dropdown_control.phase {
+            PointerPhase::Pressed => Token::SURFACE_SUNKEN,
+            PointerPhase::Hovered => Token::CONTROL_HOVER,
+            PointerPhase::Idle => Token::CONTROL_FILL,
+        }
     };
+
     let divider = if disabled {
-        Token::CONTROL_DISABLED_BORDER
+        if subtle && !checked {
+            Token::NONE
+        } else {
+            Token::CONTROL_DISABLED_BORDER
+        }
     } else if checked {
         Token::new(342)
+    } else if subtle {
+        if any_active {
+            Token::CONTROL_STROKE_SUBTLE
+        } else {
+            Token::NONE
+        }
     } else {
         Token::CONTROL_STROKE
     };
-    let border = if disabled {
+
+    let border = if subtle {
+        Token::NONE
+    } else if disabled {
         Token::CONTROL_DISABLED_BORDER
     } else if checked {
         Token::new(310)
     } else {
         Token::CONTROL_STROKE
     };
+
     let main_ink = if disabled {
         Token::TEXT_DISABLED
     } else if checked {
@@ -296,32 +572,27 @@ pub fn emit_toggle_split_button(
 
     let mut primitives = Vec::with_capacity(8 + glyphs.len());
     let mut payloads = Vec::with_capacity(glyphs.len() + 2);
+    let mut icons = Vec::with_capacity(usize::from(desc.effective_widget_icon().is_some()));
 
-    // 表面填满整个矩形，使外框 1px 半透明描边叠加在控件表面上，对齐 WinUI 实测描边亮度。
-    let fill_rect = rect;
-    let fill_radii = [radius; 4];
-
-    primitives.push(instance_rounded(fill_rect, fill_radii, main_fill, z));
-    if state.menu_open {
-        let arrow_fill_rect = Rect::new(
-            main_rect.max().x,
-            fill_rect.origin.y,
-            (fill_rect.max().x - main_rect.max().x).max(0.0),
-            fill_rect.height(),
-        );
-        primitives.push(instance_rounded(
-            arrow_fill_rect,
-            [0.0, fill_radii[1], fill_radii[2], 0.0],
-            arrow_fill,
-            z + 1,
-        ));
-    } else {
-        primitives.push(surface(Rect::ZERO, 0.0, Token::NONE, z + 1));
-    }
+    // 1. 左侧主区背景（左圆角）与 2. 右侧下拉区背景（右圆角），图元数严格恒定为 2。
+    primitives.push(instance_rounded(
+        main_rect,
+        [radius, 0.0, 0.0, radius],
+        main_fill,
+        z,
+    ));
+    primitives.push(instance_rounded(
+        arrow_rect,
+        [0.0, radius, radius, 0.0],
+        arrow_fill,
+        z + 1,
+    ));
+    // 3. 中间分隔线与 4. 外框轮廓（Subtle 态使用 Token::NONE 占位，保证 24 态图元数恒定）。
     primitives.push(surface(divider_rect, 0.0, divider, z + 2));
     primitives.push(outlined(rect, radius, Token::NONE, border, 1.0, 0.0, z + 3));
 
-    if !disabled {
+    // 5. 底边浮起高光线（Subtle 或禁用态以透明占位图元保持 Stable Shape）。
+    if !disabled && !subtle {
         let bottom_token = if checked {
             Token::new(311)
         } else {
@@ -338,6 +609,31 @@ pub fn emit_toggle_split_button(
         primitives.push(surface(Rect::ZERO, 0.0, Token::NONE, z + 3));
     }
 
+    // 主区可选前置图标（延迟图标通道渲染，不改变图元池数量）。
+    if let Some(icon) = desc.effective_widget_icon() {
+        let icon_left = if desc.label.is_empty() {
+            main_rect.center().x - TOGGLE_SPLIT_ICON_SIZE * 0.5
+        } else {
+            main_rect.origin.x + TOGGLE_SPLIT_PADDING_X
+        };
+        let icon_rect = Rect::new(
+            icon_left,
+            main_rect.center().y - TOGGLE_SPLIT_ICON_SIZE * 0.5,
+            TOGGLE_SPLIT_ICON_SIZE,
+            TOGGLE_SPLIT_ICON_SIZE,
+        );
+        push_widget_icon_command(
+            icon,
+            icon_rect,
+            TOGGLE_SPLIT_ICON_SIZE,
+            main_ink,
+            disabled,
+            z + 4,
+            &mut icons,
+        );
+    }
+
+    // 6-7. 下拉箭头 `▾`（两条解析矢量描边）。
     let acx = arrow_rect.center().x;
     let acy = arrow_rect.center().y + 0.5;
     curve_stroke(
@@ -359,21 +655,25 @@ pub fn emit_toggle_split_button(
         &mut payloads,
     );
     emit_glyphs(glyphs, main_ink, z + 4, &mut primitives, &mut payloads);
+
+    // 8. 键盘焦点环（始终发射以保证 Stable Shape，仅随聚焦态切换可见性）。
+    let any_focused = (main_control.focused || dropdown_control.focused) && !disabled;
     primitives.push(focus_ring(
         rect,
         radius,
         Token::FOCUS_RING,
         2.0,
         z + 5,
-        control.focused && !disabled,
+        any_focused,
     ));
 
-    let main_node = node ^ 0xFE;
-    let arrow_node = node ^ 0xFF;
+    let main_node = toggle_split_main_node(node);
+    let arrow_node = toggle_split_dropdown_node(node);
 
     let mut out = WidgetOutput {
         primitives,
         payloads,
+        icons,
         ..Default::default()
     };
     if !disabled {
@@ -424,16 +724,27 @@ pub fn emit_toggle_split_button(
 impl UiWidget for ToggleSplitButtonDesc {
     type State = ToggleSplitButtonState;
 
+    fn initial_state(&self) -> Self::State {
+        ToggleSplitButtonState {
+            checked: self.checked.unwrap_or(false),
+            menu_open: false,
+        }
+    }
+
+    fn sync_state(&self, state: &mut Self::State) {
+        if let Some(checked) = self.checked {
+            state.checked = checked;
+        }
+    }
+
     fn intrinsic_size(&self, text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        let measured = text_ctx.measure_line(&self.label, 14.0, 500);
-        let w = (measured.x + self.split_width + 24.0)
-            .max(self.rect.width())
-            .max(100.0);
-        let h = TOGGLE_SPLIT_HEIGHT.max(self.rect.height());
-        Vec2::new(w, h)
+        self.measure_size(text_ctx)
     }
 
     fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
+        if self.disabled {
+            return false;
+        }
         let mut desc = self.clone();
         desc.rect = rect;
         let main_r = desc.main_rect();
@@ -472,25 +783,7 @@ impl UiWidget for ToggleSplitButtonDesc {
         state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
-        let mut desc = self.clone();
-        desc.rect = rect;
-        let main = desc.main_rect();
-        let content_r = Rect::new(
-            main.origin.x + 11.0,
-            main.origin.y,
-            (main.width() - 11.0).max(0.0),
-            main.height(),
-        );
-        let mut glyphs = text_ctx.shape_line(
-            &desc.label,
-            content_r,
-            14.0,
-            400,
-            AlignX::Left,
-            AlignY::Middle,
-        );
-        glyphs.retain(|quad| quad.rect.origin.x < main.max().x - 11.0);
-        emit_toggle_split_button(node, &desc, state, control, &mut glyphs)
+        self.render_laid_out_with_part_states(node, rect, control, control, state, text_ctx)
     }
 }
 
@@ -521,6 +814,19 @@ mod tests {
         ToggleSplitButtonDesc::new(Rect::new(0.0, 0.0, 180.0, TOGGLE_SPLIT_HEIGHT), "Bold")
     }
 
+    fn with_text_ctx<R>(f: impl FnOnce(&mut TextCtx<'_>) -> R) -> R {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        f(&mut text_ctx)
+    }
+
     #[test]
     fn the_two_halves_have_separate_hit_regions() {
         let out = emit_toggle_split_button(
@@ -532,8 +838,8 @@ mod tests {
         );
         assert_eq!(out.sub_hits.len(), 2);
         assert!(out.sub_hits[0].bounds.max().x <= out.sub_hits[1].bounds.origin.x + 0.5);
-        assert_eq!(out.sub_hits[0].node, 1 ^ 0xFE);
-        assert_eq!(out.sub_hits[1].node, 1 ^ 0xFF);
+        assert_eq!(out.sub_hits[0].node, toggle_split_main_node(1));
+        assert_eq!(out.sub_hits[1].node, toggle_split_dropdown_node(1));
         assert_eq!(out.sub_focus_order.len(), 2);
     }
 
@@ -555,6 +861,183 @@ mod tests {
         );
         let node = out.sub_a11y[0].1.clone();
         assert!(node.selected);
+    }
+
+    #[test]
+    fn subtle_variant_is_transparent_at_rest_and_highlights_parts_independently() {
+        let subtle_desc = desc().with_variant(ButtonVariant::Subtle);
+        let rest = emit_toggle_split_button(
+            1,
+            &subtle_desc,
+            &ToggleSplitButtonState::new(),
+            ControlState::default(),
+            &mut [],
+        );
+        // 未选中静息态：主区、下拉区、分隔线与外框均为透明。
+        assert_eq!(
+            rest.primitives[0].fill_token_or_uv as u16,
+            Token::NONE.raw()
+        );
+        assert_eq!(
+            rest.primitives[1].fill_token_or_uv as u16,
+            Token::NONE.raw()
+        );
+        assert_eq!(
+            rest.primitives[2].fill_token_or_uv as u16,
+            Token::NONE.raw()
+        );
+        assert_eq!(
+            rest.primitives[3].border_token_or_tex as u16,
+            Token::NONE.raw()
+        );
+
+        // 仅悬停主区：主区呈悬停薄纱、下拉区保持透明、分隔线显露微妙描边。
+        let hovered_main = render_toggle_split_button_with_part_states(
+            1,
+            &subtle_desc,
+            &ToggleSplitButtonState::new(),
+            ControlState {
+                phase: PointerPhase::Hovered,
+                ..ControlState::default()
+            },
+            ControlState::default(),
+            &mut [],
+        );
+        assert_eq!(
+            hovered_main.primitives[0].fill_token_or_uv as u16,
+            Token::CONTROL_HOVER.raw()
+        );
+        assert_eq!(
+            hovered_main.primitives[1].fill_token_or_uv as u16,
+            Token::NONE.raw()
+        );
+        assert_eq!(
+            hovered_main.primitives[2].fill_token_or_uv as u16,
+            Token::CONTROL_STROKE_SUBTLE.raw()
+        );
+
+        // 仅按下下拉区：主区保持透明、下拉区呈按下底色。
+        let pressed_dropdown = render_toggle_split_button_with_part_states(
+            1,
+            &subtle_desc,
+            &ToggleSplitButtonState::new(),
+            ControlState::default(),
+            ControlState {
+                phase: PointerPhase::Pressed,
+                ..ControlState::default()
+            },
+            &mut [],
+        );
+        assert_eq!(
+            pressed_dropdown.primitives[0].fill_token_or_uv as u16,
+            Token::NONE.raw()
+        );
+        assert_eq!(
+            pressed_dropdown.primitives[1].fill_token_or_uv as u16,
+            Token::SURFACE_SUNKEN.raw()
+        );
+
+        // 选中态：主区高亮强调色。
+        let checked = emit_toggle_split_button(
+            1,
+            &subtle_desc,
+            &ToggleSplitButtonState {
+                checked: true,
+                menu_open: false,
+            },
+            ControlState::default(),
+            &mut [],
+        );
+        assert_eq!(
+            checked.primitives[0].fill_token_or_uv as u16,
+            Token::PRIMARY.raw()
+        );
+    }
+
+    #[test]
+    fn widget_icon_emits_icon_command_and_expands_measured_width() {
+        let plain = ToggleSplitButtonDesc::label("Filter").with_min_height(28.0);
+        let with_icon = ToggleSplitButtonDesc::label("Filter")
+            .with_icon(FluentIcon::Filter)
+            .with_min_height(28.0);
+        let icon_only = ToggleSplitButtonDesc::label("")
+            .with_widget_icon(WidgetIcon::fluent(FluentIcon::Filter))
+            .with_split_width(28.0)
+            .with_min_height(28.0);
+
+        let (plain_sz, icon_sz, only_sz) = with_text_ctx(|ctx| {
+            (
+                plain.intrinsic_size(ctx),
+                with_icon.intrinsic_size(ctx),
+                icon_only.intrinsic_size(ctx),
+            )
+        });
+
+        assert_eq!(plain_sz.y, 28.0);
+        assert_eq!(icon_sz.y, 28.0);
+        assert_eq!(only_sz.y, 28.0);
+        assert!(
+            (icon_sz.x - plain_sz.x - (TOGGLE_SPLIT_ICON_SIZE + TOGGLE_SPLIT_ICON_GAP)).abs() < 0.5,
+            "icon width + gap must be included: plain={}, with_icon={}",
+            plain_sz.x,
+            icon_sz.x
+        );
+        assert!(only_sz.x >= 32.0 + 1.0 + TOGGLE_SPLIT_COMPACT_DROPDOWN_WIDTH);
+
+        let laid_out = with_text_ctx(|ctx| {
+            with_icon.emit_laid_out(
+                10,
+                Rect::new(0.0, 0.0, icon_sz.x, icon_sz.y),
+                ControlState::default(),
+                &ToggleSplitButtonState::new(),
+                ctx,
+            )
+        });
+        assert_eq!(laid_out.icons.len(), 1);
+        assert!(laid_out.sub_hits[1].bounds.width() >= TOGGLE_SPLIT_COMPACT_DROPDOWN_WIDTH);
+    }
+
+    #[test]
+    fn compact_toolbar_height_and_dropdown_hotzone_are_preserved() {
+        let compact = ToggleSplitButtonDesc::label("Snap")
+            .with_size(ButtonSize::Sm)
+            .with_split_width(20.0);
+        assert_eq!(compact.effective_height(), 28.0);
+        assert_eq!(
+            compact.effective_split_width(),
+            TOGGLE_SPLIT_COMPACT_DROPDOWN_WIDTH
+        );
+        let rect = Rect::new(0.0, 0.0, 72.0, 28.0);
+        let mut sized = compact;
+        sized.rect = rect;
+        assert!(sized.dropdown_rect().width() >= TOGGLE_SPLIT_COMPACT_DROPDOWN_WIDTH);
+    }
+
+    #[test]
+    fn disabled_button_ignores_reduce_and_emits_no_hits() {
+        let disabled_desc = desc().disabled(true);
+        let mut state = ToggleSplitButtonState::new();
+        let rect = disabled_desc.rect;
+        let main_click = WidgetInputEvent::PointerDown {
+            pos: disabled_desc.main_rect().center(),
+            click_count: 1,
+            shift: false,
+        };
+        let drop_click = WidgetInputEvent::PointerDown {
+            pos: disabled_desc.dropdown_rect().center(),
+            click_count: 1,
+            shift: false,
+        };
+        assert!(!disabled_desc.reduce(&mut state, rect, &main_click));
+        assert!(!disabled_desc.reduce(&mut state, rect, &drop_click));
+        assert!(!state.checked);
+        assert!(!state.menu_open);
+
+        let out =
+            emit_toggle_split_button(1, &disabled_desc, &state, ControlState::default(), &mut []);
+        assert!(out.hit.is_none());
+        assert!(out.sub_hits.is_empty());
+        assert!(!out.focusable);
     }
 
     #[test]
@@ -596,38 +1079,47 @@ mod tests {
     }
 
     #[test]
-    fn the_primitive_count_is_constant_across_states() {
-        let mut counts = Vec::new();
-        for phase in [
-            PointerPhase::Idle,
-            PointerPhase::Hovered,
-            PointerPhase::Pressed,
+    fn the_primitive_count_is_constant_across_states_for_secondary_and_subtle() {
+        for candidate in [
+            desc(),
+            desc().with_variant(ButtonVariant::Subtle),
+            desc()
+                .with_variant(ButtonVariant::Subtle)
+                .with_icon(FluentIcon::Filter),
         ] {
-            for focused in [false, true] {
-                for disabled in [false, true] {
-                    for selected in [false, true] {
-                        let state = ControlState {
-                            phase,
-                            focused,
-                            disabled,
-                            selected,
-                        };
-                        let split = ToggleSplitButtonState {
-                            checked: selected,
-                            menu_open: focused,
-                        };
-                        counts.push(
-                            emit_toggle_split_button(1, &desc(), &split, state, &mut [])
-                                .primitives
-                                .len(),
-                        );
+            let mut counts = Vec::new();
+            for phase in [
+                PointerPhase::Idle,
+                PointerPhase::Hovered,
+                PointerPhase::Pressed,
+            ] {
+                for focused in [false, true] {
+                    for disabled in [false, true] {
+                        for selected in [false, true] {
+                            let state = ControlState {
+                                phase,
+                                focused,
+                                disabled,
+                                selected,
+                            };
+                            let split = ToggleSplitButtonState {
+                                checked: selected,
+                                menu_open: focused,
+                            };
+                            counts.push(
+                                emit_toggle_split_button(1, &candidate, &split, state, &mut [])
+                                    .primitives
+                                    .len(),
+                            );
+                        }
                     }
                 }
             }
+            assert!(
+                counts.windows(2).all(|pair| pair[0] == pair[1]),
+                "variant={:?} counts={counts:?}",
+                candidate.variant
+            );
         }
-        assert!(
-            counts.windows(2).all(|pair| pair[0] == pair[1]),
-            "{counts:?}"
-        );
     }
 }

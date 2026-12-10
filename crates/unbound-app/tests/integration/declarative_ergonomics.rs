@@ -1382,3 +1382,157 @@ fn controlled_widget_specs_respect_explicit_rect_and_raw_node_size() {
     assert!((bdg.width() - 96.0).abs() < 0.5);
     assert!((bdg.height() - 28.0).abs() < 0.5);
 }
+
+#[test]
+fn test_toggle_split_button_primary_dropdown_checked_and_disabled() {
+    use unbound_widgets::FluentIcon;
+
+    const TSB_KEY: u64 = 9701;
+    const TSB_DISABLED_KEY: u64 = 9702;
+
+    #[derive(Default)]
+    struct ToggleSplitTestApp;
+
+    #[derive(Default)]
+    struct ToggleSplitTestState {
+        checked: bool,
+        dispatched: Vec<String>,
+        last_hovered: Option<u64>,
+    }
+
+    impl Application for ToggleSplitTestApp {
+        type State = ToggleSplitTestState;
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
+            ToggleSplitTestState::default()
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match &event {
+                AppEvent::PointerMove { hovered, .. } => {
+                    state.last_hovered = *hovered;
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                AppEvent::Click { .. } => {
+                    if let Some(action) = event.action::<String>(ctx) {
+                        if action == "toolbar.filter.toggle" {
+                            state.checked = !state.checked;
+                        }
+                        state.dispatched.push(action);
+                        return EventOutcome::new(DirtyFlags::ALL);
+                    }
+                    EventOutcome::new(DirtyFlags::NONE)
+                }
+                _ => EventOutcome::new(DirtyFlags::NONE),
+            }
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
+            view.row(9700, |row| {
+                row.toggle_split_button(
+                    TSB_KEY,
+                    ToggleSplitButtonDesc::label("Filter")
+                        .with_icon(FluentIcon::Filter)
+                        .with_variant(ButtonVariant::Subtle)
+                        .with_min_height(28.0)
+                        .with_split_width(28.0)
+                        .with_checked(state.checked),
+                    "toolbar.filter.toggle",
+                    "toolbar.filter.dropdown",
+                );
+                row.toggle_split_button(
+                    TSB_DISABLED_KEY,
+                    ToggleSplitButtonDesc::label("Locked")
+                        .with_variant(ButtonVariant::Subtle)
+                        .with_min_height(28.0)
+                        .disabled(true),
+                    "toolbar.locked.toggle",
+                    "toolbar.locked.dropdown",
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ToggleSplitTestApp, Vec2::new(800.0, 200.0));
+    let _ = rt.frame(0.0);
+
+    let full_rect = rt
+        .widget_rect(TSB_KEY)
+        .expect("ToggleSplitButton should be mounted");
+    let main_key = toggle_split_main_node(TSB_KEY);
+    let dropdown_key = toggle_split_dropdown_node(TSB_KEY);
+    let main_rect = rt
+        .widget_rect(main_key)
+        .expect("ToggleSplitButton primary sub-hit should be recorded");
+    let dropdown_rect = rt
+        .widget_rect(dropdown_key)
+        .expect("ToggleSplitButton dropdown sub-hit should be recorded");
+
+    assert!((full_rect.height() - 28.0).abs() < 0.5);
+    assert!(
+        dropdown_rect.width() >= TOGGLE_SPLIT_COMPACT_DROPDOWN_WIDTH,
+        "dropdown hotzone must be at least 28dp: {}",
+        dropdown_rect.width()
+    );
+    assert!(
+        full_rect.width() > TOGGLE_SPLIT_ICON_SIZE + TOGGLE_SPLIT_ICON_GAP + dropdown_rect.width(),
+        "auto layout width must account for icon, gap, text, and dropdown: {}",
+        full_rect.width()
+    );
+
+    // 1. 悬停主区与下拉区应分别命中独立子热区键
+    rt.pointer_move(main_rect.center());
+    assert_eq!(rt.state().last_hovered, Some(main_key));
+    rt.pointer_move(dropdown_rect.center());
+    assert_eq!(rt.state().last_hovered, Some(dropdown_key));
+
+    // 2. 点击左侧主区应派发 primary_action 并切换 checked 态
+    rt.pointer_move(main_rect.center());
+    let _ = rt.pointer_down(main_rect.center(), PointerButton::Left);
+    let _ = rt.pointer_up(main_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.016);
+    assert!(rt.state().checked);
+    assert_eq!(
+        rt.state().dispatched,
+        vec!["toolbar.filter.toggle".to_string()]
+    );
+
+    // 3. 点击右侧下拉区应派发 dropdown_action 且不反转 checked 态
+    rt.pointer_move(dropdown_rect.center());
+    let _ = rt.pointer_down(dropdown_rect.center(), PointerButton::Left);
+    let _ = rt.pointer_up(dropdown_rect.center(), PointerButton::Left);
+    let _ = rt.frame(0.032);
+    assert!(rt.state().checked);
+    assert_eq!(
+        rt.state().dispatched,
+        vec![
+            "toolbar.filter.toggle".to_string(),
+            "toolbar.filter.dropdown".to_string(),
+        ]
+    );
+
+    // 4. 禁用态下点击主区与下拉区均不派发动作
+    let disabled_rect = rt
+        .widget_rect(TSB_DISABLED_KEY)
+        .expect("disabled ToggleSplitButton should be mounted");
+    let disabled_main = Vec2::new(disabled_rect.origin.x + 16.0, disabled_rect.center().y);
+    let disabled_drop = Vec2::new(disabled_rect.max().x - 10.0, disabled_rect.center().y);
+    rt.pointer_move(disabled_main);
+    let _ = rt.pointer_down(disabled_main, PointerButton::Left);
+    let _ = rt.pointer_up(disabled_main, PointerButton::Left);
+    rt.pointer_move(disabled_drop);
+    let _ = rt.pointer_down(disabled_drop, PointerButton::Left);
+    let _ = rt.pointer_up(disabled_drop, PointerButton::Left);
+    let _ = rt.frame(0.048);
+
+    assert_eq!(
+        rt.state().dispatched.len(),
+        2,
+        "disabled ToggleSplitButton must not dispatch primary or dropdown actions"
+    );
+}
