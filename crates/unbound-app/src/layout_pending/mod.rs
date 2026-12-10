@@ -116,18 +116,79 @@ impl<A: Application> AppRuntime<A> {
             let viewport = self.ctx.viewport;
             let root = self.world.root();
             let font_scale = self.ctx.font_scale();
-            if !self.layout_initialized || self.world.topology_dirty() || self.force_rebuild {
-                // 构建 `NodeId -> (&str, &TextStyle)` 哈希索引，将文本测量回调从 O(N) 线性扫描降为 O(1) 且避免拷贝。
-                let text_map: FxHashMap<NodeId, (&str, &TextStyle)> = self
-                    .pending
+            /// 布局求解期按父容器可用宽度动态测量的文本节点类型（普通换行段落或自动换行富文本）。
+            #[derive(Clone, Copy)]
+            enum MeasurableText<'a> {
+                Plain(&'a str, &'a TextStyle),
+                Rich(&'a unbound_widgets::RichTextLineDesc),
+            }
+
+            let build_text_map = |pending: &[crate::PendingWidget]| {
+                pending
                     .iter()
                     .filter_map(|entry| match &entry.spec {
                         WidgetSpec::Text { text, style, .. } => {
-                            Some((entry.node, (text.as_str(), style)))
+                            Some((entry.node, MeasurableText::Plain(text.as_str(), style)))
+                        }
+                        WidgetSpec::RichTextLine(desc) if desc.word_wrap => {
+                            Some((entry.node, MeasurableText::Rich(desc)))
                         }
                         _ => None,
                     })
-                    .collect();
+                    .collect::<FxHashMap<NodeId, MeasurableText<'_>>>()
+            };
+
+            let measure_node = |text_engine: &mut unbound_text::TextEngine,
+                                item: MeasurableText<'_>,
+                                known_width: Option<f32>,
+                                available_width: unbound_layout::AvailableSpace|
+             -> Vec2 {
+                let space = match available_width {
+                    unbound_layout::AvailableSpace::Definite(width) => Some(width),
+                    _ => None,
+                };
+                let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
+                match item {
+                    MeasurableText::Plain(text, style) => {
+                        let scaled = scale_text_style(style, font_scale);
+                        let wrapped = text_engine.wrap(text, &scaled, width);
+                        Vec2::new(wrapped.width, wrapped.height)
+                    }
+                    MeasurableText::Rich(desc) => {
+                        let scaled_base =
+                            scale_text_style(&desc.effective_base_style(), font_scale);
+                        let min_h = (scaled_base.font_size * 1.35).ceil();
+                        if desc.text.is_empty() {
+                            return Vec2::new(0.0, min_h);
+                        }
+                        let effective_w = desc
+                            .max_width
+                            .filter(|w| w.is_finite() && *w > 0.0)
+                            .unwrap_or(width)
+                            .max(1.0);
+                        let mut scaled_spans = desc.effective_spans();
+                        if (font_scale - 1.0).abs() > 1e-4 {
+                            for span in &mut scaled_spans {
+                                span.style = scale_text_style(&span.style, font_scale);
+                            }
+                        }
+                        let shaped = text_engine.shape_rich(
+                            &desc.text,
+                            &scaled_base,
+                            &scaled_spans,
+                            Some(effective_w),
+                        );
+                        Vec2::new(
+                            shaped.width.min(effective_w),
+                            shaped.height.max(min_h).ceil(),
+                        )
+                    }
+                }
+            };
+
+            if !self.layout_initialized || self.world.topology_dirty() || self.force_rebuild {
+                // 构建 `NodeId -> MeasurableText` 哈希索引，将文本测量回调从 O(N) 线性扫描降为 O(1) 且避免拷贝。
+                let text_map = build_text_map(&self.pending);
                 let world = &mut self.world;
                 let text_engine = &mut self.text_engine;
                 self.last_layout_stats = self.layout.solve_with_measurer(
@@ -135,33 +196,17 @@ impl<A: Application> AppRuntime<A> {
                     root,
                     viewport,
                     |id, known_width, available| {
-                        let Some((text, style)) = text_map.get(&id).copied() else {
+                        let Some(item) = text_map.get(&id).copied() else {
                             return Vec2::ZERO;
                         };
-                        let space = match available.width {
-                            unbound_layout::AvailableSpace::Definite(width) => Some(width),
-                            _ => None,
-                        };
-                        let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
-                        let scaled = scale_text_style(style, font_scale);
-                        let wrapped = text_engine.wrap(text, &scaled, width);
-                        Vec2::new(wrapped.width, wrapped.height)
+                        measure_node(text_engine, item, known_width, available.width)
                     },
                 );
                 self.layout_initialized = true;
                 self.world.clear_dirty();
             } else if !dirty_boundaries.is_empty() {
-                // 增量重排同样透传 `TextEngine::wrap` 测量闭包，确保窄缩窗口时自动换行文本实时重算高度。
-                let text_map: FxHashMap<NodeId, (&str, &TextStyle)> = self
-                    .pending
-                    .iter()
-                    .filter_map(|entry| match &entry.spec {
-                        WidgetSpec::Text { text, style, .. } => {
-                            Some((entry.node, (text.as_str(), style)))
-                        }
-                        _ => None,
-                    })
-                    .collect();
+                // 增量重排同样透传动态宽度测量闭包，确保窄缩窗口时自动换行文本与富文本实时重算高度。
+                let text_map = build_text_map(&self.pending);
                 let world = &mut self.world;
                 let text_engine = &mut self.text_engine;
                 self.last_layout_stats = self.layout.solve_boundaries_with_measurer(
@@ -169,17 +214,10 @@ impl<A: Application> AppRuntime<A> {
                     &dirty_boundaries,
                     viewport,
                     |id, known_width, available| {
-                        let Some((text, style)) = text_map.get(&id).copied() else {
+                        let Some(item) = text_map.get(&id).copied() else {
                             return Vec2::ZERO;
                         };
-                        let space = match available.width {
-                            unbound_layout::AvailableSpace::Definite(width) => Some(width),
-                            _ => None,
-                        };
-                        let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
-                        let scaled = scale_text_style(style, font_scale);
-                        let wrapped = text_engine.wrap(text, &scaled, width);
-                        Vec2::new(wrapped.width, wrapped.height)
+                        measure_node(text_engine, item, known_width, available.width)
                     },
                 );
                 self.world.clear_dirty();
