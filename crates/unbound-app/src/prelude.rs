@@ -331,6 +331,10 @@ pub use crate::rasterize_drag_snapshot_composite;
 pub use unbound_gpu::{SharedSnapshotTexture, SnapshotFeather, compute_snapshot_physical_size};
 pub use unbound_widgets::{
     DEFAULT_FEATHER_EXTENT_DP, DEFAULT_MAX_MULTI_SELECT_SAMPLES, DEFAULT_SNAPSHOT_ENVELOPE_SIZE,
-    DragSnapshotComposite, DragSnapshotCompositeConfig, DragSnapshotLayerStyle,
-    ElementPrimitiveSnapshot, compose_drag_snapshot,
+    DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP,
+    DRAG_COUNT_BADGE_GAP_DP, DRAG_COUNT_BADGE_HEIGHT_DP, DRAG_COUNT_BADGE_MAX_DISPLAY,
+    DragCompositeLayout, DragCompositeLayoutConfig, DragCompositeQuadrant, DragCountBadgeLayout,
+    DragHudPlacement, DragPreviewSource, DragSnapshotComposite, DragSnapshotCompositeConfig,
+    DragSnapshotLayerStyle, ElementPrimitiveSnapshot, compose_drag_snapshot, emit_drag_composite,
+    format_drag_count_badge,
 };
