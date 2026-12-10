@@ -184,7 +184,21 @@ pub fn emit_font_icon_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
             let ov_quads = shape(overlay.glyph.as_ref(), origin, font_size);
             let ov_color = match overlay.color {
                 IconLayerColor::Foreground => fg,
+                IconLayerColor::Secondary => {
+                    if disabled {
+                        Token::TEXT_DISABLED
+                    } else {
+                        Token::ICON_SECONDARY
+                    }
+                }
                 IconLayerColor::Accent => accent,
+                IconLayerColor::AccentSoft => {
+                    if disabled {
+                        Token::TEXT_DISABLED
+                    } else {
+                        Token::ICON_ACCENT_SOFT
+                    }
+                }
                 IconLayerColor::Token(tok) => {
                     if disabled {
                         Token::TEXT_DISABLED

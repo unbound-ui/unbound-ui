@@ -204,6 +204,11 @@ pub enum FluentIcon {
     Stop,
     SkipBack,
     SkipForward,
+    Volume,
+    VolumeMute,
+    Subtitles,
+    Repeat,
+    Shuffle,
 
     // ── Editing ──
     Bold,
@@ -260,6 +265,10 @@ pub enum FluentIcon {
     Maximize,
     Minimize,
     Restore,
+    Display,
+    Wifi,
+    Bluetooth,
+    Accessibility,
 
     // ── Layout ──
     Grid,
@@ -278,6 +287,8 @@ pub enum FluentIcon {
     DragHandle,
     Checkbox,
     Square,
+    Fullscreen,
+    FullscreenExit,
 }
 
 impl FluentIcon {
@@ -422,6 +433,17 @@ impl FluentIcon {
         Self::DragHandle,
         Self::Checkbox,
         Self::Square,
+        Self::Volume,
+        Self::VolumeMute,
+        Self::Subtitles,
+        Self::Repeat,
+        Self::Shuffle,
+        Self::Display,
+        Self::Wifi,
+        Self::Bluetooth,
+        Self::Accessibility,
+        Self::Fullscreen,
+        Self::FullscreenExit,
     ];
 
     /// 返回 Rust 枚举变体名（供 Showcase 搜索与一键复制）。
@@ -567,6 +589,17 @@ impl FluentIcon {
             Self::DragHandle => "DragHandle",
             Self::Checkbox => "Checkbox",
             Self::Square => "Square",
+            Self::Volume => "Volume",
+            Self::VolumeMute => "VolumeMute",
+            Self::Subtitles => "Subtitles",
+            Self::Repeat => "Repeat",
+            Self::Shuffle => "Shuffle",
+            Self::Display => "Display",
+            Self::Wifi => "Wifi",
+            Self::Bluetooth => "Bluetooth",
+            Self::Accessibility => "Accessibility",
+            Self::Fullscreen => "Fullscreen",
+            Self::FullscreenExit => "FullscreenExit",
         }
     }
 
@@ -645,9 +678,16 @@ impl FluentIcon {
             | Self::Desktop
             | Self::Cloud => FluentIconCategory::Files,
 
-            Self::Play | Self::Pause | Self::Stop | Self::SkipBack | Self::SkipForward => {
-                FluentIconCategory::Media
-            }
+            Self::Play
+            | Self::Pause
+            | Self::Stop
+            | Self::SkipBack
+            | Self::SkipForward
+            | Self::Volume
+            | Self::VolumeMute
+            | Self::Subtitles
+            | Self::Repeat
+            | Self::Shuffle => FluentIconCategory::Media,
 
             Self::Bold
             | Self::Italic
@@ -700,7 +740,11 @@ impl FluentIcon {
             | Self::Window
             | Self::Maximize
             | Self::Minimize
-            | Self::Restore => FluentIconCategory::System,
+            | Self::Restore
+            | Self::Display
+            | Self::Wifi
+            | Self::Bluetooth
+            | Self::Accessibility => FluentIconCategory::System,
 
             Self::Grid
             | Self::List
@@ -717,7 +761,9 @@ impl FluentIcon {
             | Self::Ungroup
             | Self::DragHandle
             | Self::Checkbox
-            | Self::Square => FluentIconCategory::Layout,
+            | Self::Square
+            | Self::Fullscreen
+            | Self::FullscreenExit => FluentIconCategory::Layout,
         }
     }
 
@@ -1186,6 +1232,49 @@ impl FluentIcon {
                 None,
             ),
             Self::Square => FluentGlyphSpec::stroke("M4.5 4.5H15.5V15.5H4.5Z", None),
+            Self::Volume => FluentGlyphSpec::stroke(
+                "M3.5 8H6.5L10.5 4.5V15.5L6.5 12H3.5V8ZM13.5 7.5C14.8 8.7 14.8 11.3 13.5 12.5M15.8 5.5C18 7.8 18 12.2 15.8 14.5",
+                None,
+            ),
+            Self::VolumeMute => FluentGlyphSpec::stroke(
+                "M3.5 8H6.5L10.5 4.5V15.5L6.5 12H3.5V8ZM13.5 8L17 12M17 8L13.5 12",
+                None,
+            ),
+            Self::Subtitles => FluentGlyphSpec::stroke(
+                "M3.5 5H16.5A1.5 1.5 0 0 1 18 6.5V13.5A1.5 1.5 0 0 1 16.5 15H3.5A1.5 1.5 0 0 1 2 13.5V6.5A1.5 1.5 0 0 1 3.5 5ZM5.5 10H10.5M12.5 10H14.5M5.5 12.5H8.5M10.5 12.5H14.5",
+                None,
+            ),
+            Self::Repeat => FluentGlyphSpec::stroke(
+                "M14.5 4.5L17 7L14.5 9.5M17 7H6.5A3 3 0 0 0 3.5 10V10.5M5.5 15.5L3 13L5.5 10.5M3 13H13.5A3 3 0 0 0 16.5 10V9.5",
+                None,
+            ),
+            Self::Shuffle => FluentGlyphSpec::stroke(
+                "M3 6H6.2L13.2 14H17M14.8 11.8L17 14L14.8 16.2M3 14H6.2L8.4 11.4M11.6 8.6L13.2 6H17M14.8 3.8L17 6L14.8 8.2",
+                None,
+            ),
+            Self::Display => FluentGlyphSpec::stroke(
+                "M3.5 4H16.5A1.5 1.5 0 0 1 18 5.5V12.5A1.5 1.5 0 0 1 16.5 14H3.5A1.5 1.5 0 0 1 2 12.5V5.5A1.5 1.5 0 0 1 3.5 4ZM10 14V16.5M6.5 16.5H13.5",
+                None,
+            ),
+            Self::Wifi => FluentGlyphSpec::stroke(
+                "M2.5 7.5C6.8 3.8 13.2 3.8 17.5 7.5M5.2 10.5C8 8.1 12 8.1 14.8 10.5M7.8 13.4C9.1 12.3 10.9 12.3 12.2 13.4M10 15.8A0.5 0.5 0 1 0 10.01 15.8Z",
+                None,
+            ),
+            Self::Bluetooth => {
+                FluentGlyphSpec::stroke("M6 6.5L14 13.5L10 17V3L14 6.5L6 13.5", None)
+            }
+            Self::Accessibility => FluentGlyphSpec::stroke(
+                "M10 4.5A1.3 1.3 0 1 0 10.01 4.5ZM4.5 7.5H15.5M10 7.5V11.8M10 11.8L7.2 16.5M10 11.8L12.8 16.5",
+                None,
+            ),
+            Self::Fullscreen => FluentGlyphSpec::stroke(
+                "M3.5 7.5V3.5H7.5M12.5 3.5H16.5V7.5M16.5 12.5V16.5H12.5M7.5 16.5H3.5V12.5",
+                None,
+            ),
+            Self::FullscreenExit => FluentGlyphSpec::stroke(
+                "M7.5 3.5V7.5H3.5M16.5 7.5H12.5V3.5M12.5 16.5V12.5H16.5M3.5 12.5H7.5V16.5",
+                None,
+            ),
         }
     }
 

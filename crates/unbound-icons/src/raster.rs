@@ -284,21 +284,395 @@ pub fn path_source_to_svg(path: &PathIconSource) -> String {
     )
 }
 
-/// 将同时包含主色（`currentColor`）与强调色（`var(--accent-color)` / `accentColor`）的 SVG
-/// 拆分为两张单色掩码 SVG，分别供双层 R8 零重光栅化管线渲染。
-///
-/// 返回 `(primary_layer_svg, accent_layer_svg)`。
+/// 多语义 SVG 拆层结果（最多 3 个语义槽，分别对应 `IconRasterMode::DuotoneLayer(0..=2)`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SemanticSvgLayers {
+    /// 第 0 槽：主色图层（`currentColor` / `var(--icon-primary)` / `var(--primary-color)`）。
+    pub primary: String,
+    /// 第 1 槽：强调色图层（`var(--accent-color)` / `accentColor` / `var(--icon-accent)`）。
+    pub accent: String,
+    /// 第 2 槽（可选）：次级辅助色图层（`var(--secondary-color)` / `secondaryColor` / `var(--icon-secondary)`）。
+    /// 仅当输入 SVG 中至少有一个图形节点解析到次级语义槽时为 `Some(...)`。
+    pub secondary: Option<String>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum SemanticSlot {
+    Primary,
+    Accent,
+    Secondary,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum PaintKind {
+    Inherit,
+    None,
+    Slot(SemanticSlot),
+    Other,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct InheritedPaint {
+    fill: PaintKind,
+    stroke: PaintKind,
+}
+
+fn classify_paint_value(raw: &str) -> PaintKind {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return PaintKind::Inherit;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "inherit" {
+        return PaintKind::Inherit;
+    }
+    if lower == "none" || lower == "transparent" {
+        return PaintKind::None;
+    }
+    if lower == "currentcolor"
+        || lower.starts_with("var(--icon-primary")
+        || lower.starts_with("var(--primary-color")
+    {
+        return PaintKind::Slot(SemanticSlot::Primary);
+    }
+    if lower == "accentcolor"
+        || lower.starts_with("var(--accent-color")
+        || lower.starts_with("var(--icon-accent")
+    {
+        return PaintKind::Slot(SemanticSlot::Accent);
+    }
+    if lower == "secondarycolor"
+        || lower.starts_with("var(--secondary-color")
+        || lower.starts_with("var(--icon-secondary")
+    {
+        return PaintKind::Slot(SemanticSlot::Secondary);
+    }
+    PaintKind::Other
+}
+
+fn is_shape_tag(tag: &str) -> bool {
+    matches!(
+        tag,
+        "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "use"
+    )
+}
+
+fn is_passthrough_defs_tag(tag: &str) -> bool {
+    matches!(tag, "defs" | "clipPath" | "mask" | "style")
+}
+
+/// 解析单个 XML 开始/自闭合标签中的属性列表，返回 `(name, quote, raw_value)`。
+fn parse_xml_attributes(attr_str: &str) -> Vec<(&str, char, &str)> {
+    let mut attrs = Vec::new();
+    let bytes = attr_str.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        let name_start = i;
+        while i < len && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'/' {
+            i += 1;
+        }
+        let name = &attr_str[name_start..i];
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1; // skip '='
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        let quote = bytes[i] as char;
+        if quote == '"' || quote == '\'' {
+            i += 1;
+            let val_start = i;
+            while i < len && bytes[i] as char != quote {
+                i += 1;
+            }
+            let val = &attr_str[val_start..i];
+            if i < len {
+                i += 1;
+            }
+            attrs.push((name, quote, val));
+        } else {
+            let val_start = i;
+            while i < len && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            attrs.push((name, '"', &attr_str[val_start..i]));
+        }
+    }
+    attrs
+}
+
+/// 解析内联 `style="..."`，抽取 `fill`/`stroke` 并返回剔除这两项后的剩余样式字符串。
+fn split_inline_style(style: &str) -> (PaintKind, PaintKind, String) {
+    let mut fill = PaintKind::Inherit;
+    let mut stroke = PaintKind::Inherit;
+    let mut kept = Vec::new();
+
+    for decl in style.split(';') {
+        let trimmed = decl.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            if key == "fill" {
+                fill = classify_paint_value(v);
+                continue;
+            }
+            if key == "stroke" {
+                stroke = classify_paint_value(v);
+                continue;
+            }
+        }
+        kept.push(trimmed);
+    }
+
+    (fill, stroke, kept.join(";"))
+}
+
+fn resolve_paint(local: PaintKind, inherited: PaintKind) -> PaintKind {
+    match local {
+        PaintKind::Inherit => inherited,
+        other => other,
+    }
+}
+
+fn paint_matches_slot(paint: PaintKind, target: SemanticSlot) -> bool {
+    match paint {
+        PaintKind::Slot(slot) => slot == target,
+        PaintKind::Other => target == SemanticSlot::Primary,
+        PaintKind::Inherit | PaintKind::None => false,
+    }
+}
+
+fn build_semantic_layer_svg(svg: &str, target: SemanticSlot) -> (String, bool) {
+    let mut out = String::with_capacity(svg.len() + 64);
+    let mut stack: Vec<InheritedPaint> = Vec::new();
+    let mut passthrough_depth: usize = 0;
+    let mut matched_any = false;
+
+    let bytes = svg.as_bytes();
+    let len = bytes.len();
+    let mut pos = 0;
+
+    while pos < len {
+        let Some(lt_rel) = svg[pos..].find('<') else {
+            out.push_str(&svg[pos..]);
+            break;
+        };
+        let lt = pos + lt_rel;
+        if lt > pos {
+            out.push_str(&svg[pos..lt]);
+        }
+
+        // 注释 `<!-- ... -->`
+        if svg[lt..].starts_with("<!--") {
+            if let Some(end_rel) = svg[lt + 4..].find("-->") {
+                let end = lt + 4 + end_rel + 3;
+                out.push_str(&svg[lt..end]);
+                pos = end;
+                continue;
+            }
+            out.push_str(&svg[lt..]);
+            break;
+        }
+
+        // 处理指令 `<? ... ?>` 或声明 `<! ... >`
+        if svg[lt..].starts_with("<?") || svg[lt..].starts_with("<!") {
+            if let Some(gt_rel) = svg[lt..].find('>') {
+                let end = lt + gt_rel + 1;
+                out.push_str(&svg[lt..end]);
+                pos = end;
+                continue;
+            }
+            out.push_str(&svg[lt..]);
+            break;
+        }
+
+        // 查找标签结束 `>`（忽略引号内部）
+        let mut gt = lt + 1;
+        let mut in_quote: Option<u8> = None;
+        while gt < len {
+            let b = bytes[gt];
+            if let Some(q) = in_quote {
+                if b == q {
+                    in_quote = None;
+                }
+            } else if b == b'"' || b == b'\'' {
+                in_quote = Some(b);
+            } else if b == b'>' {
+                break;
+            }
+            gt += 1;
+        }
+        if gt >= len {
+            out.push_str(&svg[lt..]);
+            break;
+        }
+
+        let token = &svg[lt..=gt];
+        pos = gt + 1;
+
+        let inner = token[1..token.len() - 1].trim();
+        if let Some(close_name) = inner.strip_prefix('/') {
+            let tag = close_name.trim();
+            if passthrough_depth > 0 {
+                if is_passthrough_defs_tag(tag) {
+                    passthrough_depth -= 1;
+                }
+                out.push_str(token);
+                continue;
+            }
+            let _ = stack.pop();
+            out.push_str(token);
+            continue;
+        }
+
+        let self_closing = inner.ends_with('/');
+        let body = if self_closing {
+            inner[..inner.len() - 1].trim_end()
+        } else {
+            inner
+        };
+        let (tag, attr_part) = match body.find(|c: char| c.is_ascii_whitespace()) {
+            Some(idx) => (&body[..idx], &body[idx..]),
+            None => (body, ""),
+        };
+
+        if passthrough_depth > 0 {
+            if !self_closing && is_passthrough_defs_tag(tag) {
+                passthrough_depth += 1;
+            }
+            out.push_str(token);
+            continue;
+        }
+        if is_passthrough_defs_tag(tag) {
+            if !self_closing {
+                passthrough_depth += 1;
+            }
+            out.push_str(token);
+            continue;
+        }
+
+        // SVG 规范：根元素默认填充为实体（归入 Primary），默认无描边。
+        let parent = stack.last().copied().unwrap_or(InheritedPaint {
+            fill: PaintKind::Other,
+            stroke: PaintKind::None,
+        });
+
+        let attrs = parse_xml_attributes(attr_part);
+        let mut attr_fill = PaintKind::Inherit;
+        let mut attr_stroke = PaintKind::Inherit;
+        let mut style_fill = PaintKind::Inherit;
+        let mut style_stroke = PaintKind::Inherit;
+        let mut filtered_attrs: Vec<(&str, char, String)> = Vec::with_capacity(attrs.len());
+
+        for (name, quote, val) in attrs {
+            if name.eq_ignore_ascii_case("fill") {
+                attr_fill = classify_paint_value(val);
+            } else if name.eq_ignore_ascii_case("stroke") {
+                attr_stroke = classify_paint_value(val);
+            } else if name.eq_ignore_ascii_case("style") {
+                let (sf, ss, kept_style) = split_inline_style(val);
+                style_fill = sf;
+                style_stroke = ss;
+                if !kept_style.is_empty() {
+                    filtered_attrs.push((name, quote, kept_style));
+                }
+            } else {
+                filtered_attrs.push((name, quote, val.to_owned()));
+            }
+        }
+
+        // CSS 内联 style 优先级高于同元素 presentation 属性。
+        let local_fill = resolve_paint(style_fill, attr_fill);
+        let local_stroke = resolve_paint(style_stroke, attr_stroke);
+        let effective = InheritedPaint {
+            fill: resolve_paint(local_fill, parent.fill),
+            stroke: resolve_paint(local_stroke, parent.stroke),
+        };
+
+        if !self_closing {
+            stack.push(effective);
+        }
+
+        if is_shape_tag(tag) {
+            let fill_hit = paint_matches_slot(effective.fill, target);
+            let stroke_hit = paint_matches_slot(effective.stroke, target);
+            if fill_hit || stroke_hit {
+                matched_any = true;
+            }
+            let out_fill = if fill_hit { "#ffffff" } else { "none" };
+            let out_stroke = if stroke_hit { "#ffffff" } else { "none" };
+            out.push('<');
+            out.push_str(tag);
+            for (name, quote, val) in filtered_attrs {
+                out.push(' ');
+                out.push_str(name);
+                out.push('=');
+                out.push(quote);
+                out.push_str(&val);
+                out.push(quote);
+            }
+            out.push_str(r#" fill=""#);
+            out.push_str(out_fill);
+            out.push_str(r#"" stroke=""#);
+            out.push_str(out_stroke);
+            out.push('"');
+            if self_closing {
+                out.push_str("/>");
+            } else {
+                out.push('>');
+            }
+        } else {
+            // 容器节点（如 <svg>/<g>）剥离颜色属性避免误屏蔽子元素，保留其余所有布局/变换/线宽属性。
+            out.push('<');
+            out.push_str(tag);
+            for (name, quote, val) in filtered_attrs {
+                out.push(' ');
+                out.push_str(name);
+                out.push('=');
+                out.push(quote);
+                out.push_str(&val);
+                out.push(quote);
+            }
+            if self_closing {
+                out.push_str("/>");
+            } else {
+                out.push('>');
+            }
+        }
+    }
+
+    (out, matched_any)
+}
+
+/// 属性/节点级多语义 SVG 拆层：正确处理 `<g fill="currentColor">` 等祖先属性继承，
+/// 并支持最多 3 个语义槽（`primary` / `accent` / 可选 `secondary`，对应 `DuotoneLayer(0..=2)`）。
 #[must_use]
-pub fn split_semantic_svg_layers(svg: &str) -> (String, String) {
-    let primary_svg = svg
-        .replace("var(--accent-color)", "none")
-        .replace("accentColor", "none")
-        .replace("currentColor", "#ffffff");
-    let accent_svg = svg
-        .replace("currentColor", "none")
-        .replace("var(--accent-color)", "#ffffff")
-        .replace("accentColor", "#ffffff");
-    (primary_svg, accent_svg)
+pub fn split_semantic_svg_layers(svg: &str) -> SemanticSvgLayers {
+    let (primary, _) = build_semantic_layer_svg(svg, SemanticSlot::Primary);
+    let (accent, _) = build_semantic_layer_svg(svg, SemanticSlot::Accent);
+    let (secondary_svg, has_secondary) = build_semantic_layer_svg(svg, SemanticSlot::Secondary);
+    SemanticSvgLayers {
+        primary,
+        accent,
+        secondary: has_secondary.then_some(secondary_svg),
+    }
 }
 
 /// 解码 PNG 字节流为直通 Alpha RGBA8 像素数据。

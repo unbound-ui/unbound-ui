@@ -167,6 +167,13 @@ impl<'a> IconEmitContext<'a> {
                     *icon, *variant, target, options, self.scale, self.atlas, primitives, payloads,
                 );
             }
+            // #1152 最小编译保持占位，高对比度回退与完整渲染路径由 #1153 补齐。
+            IconSource::FluentColor(color_icon) => {
+                let svg = SvgIconSource::multicolor_static(color_icon.svg());
+                emit_svg_icon(
+                    &svg, target, options, self.scale, self.atlas, primitives, payloads,
+                );
+            }
             IconSource::Svg(svg) => {
                 emit_svg_icon(
                     svg, target, options, self.scale, self.atlas, primitives, payloads,
@@ -568,7 +575,8 @@ fn emit_svg_icon(
             }
         }
         SvgColorMode::SemanticTokens { primary, accent } => {
-            let (layer0_svg, layer1_svg) = split_semantic_svg_layers(raw);
+            let layers = split_semantic_svg_layers(raw);
+            let (layer0_svg, layer1_svg) = (layers.primary, layers.accent);
             let primary_tok = if options.disabled {
                 Token::TEXT_DISABLED
             } else {

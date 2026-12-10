@@ -200,6 +200,8 @@ impl ThemeSet {
             set_tok(entries, Token::SELECTION, p.with_alpha(0.22));
             set_tok(entries, Token::INDETERMINATE_FILL, p);
             set_tok(entries, Token::PREEDIT_UNDERLINE, p);
+            set_tok(entries, Token::ICON_ACCENT, p);
+            set_tok(entries, Token::ICON_ACCENT_SOFT, p.with_alpha(0.26));
             if uses_win11_base {
                 set_tok(entries, Token::ON_PRIMARY, on);
             }
@@ -302,6 +304,8 @@ impl ThemeSet {
         set_tok(&mut entries, Token::SELECTION, p.with_alpha(0.22));
         set_tok(&mut entries, Token::INDETERMINATE_FILL, p);
         set_tok(&mut entries, Token::PREEDIT_UNDERLINE, p);
+        set_tok(&mut entries, Token::ICON_ACCENT, p);
+        set_tok(&mut entries, Token::ICON_ACCENT_SOFT, p.with_alpha(0.26));
         Palette::new(palette.kind(), &entries)
     }
 
