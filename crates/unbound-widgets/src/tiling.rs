@@ -87,9 +87,9 @@ impl TilingMode {
         matches!(self, Self::Mirror | Self::VerticalTwoWayMirror)
     }
 
-    /// 是否允许走硬件 `REPEAT` 单图元零缝隙路径。
+    /// 是否允许与 `TextureAddressMode::Repeat` 组合走着色器 `IMAGE_FLAG_SUBRECT_TILE` 单四边形平铺路径。
     ///
-    /// [`Self::Mirror`]（交替翻转 UV）需走硬件 `MIRRORED_REPEAT` 或实例化路径，
+    /// [`Self::Mirror`] 系列需与 `TextureAddressMode::MirroredRepeat` 组合走单四边形镜像折叠，
     /// [`Self::HalfBrick`]（奇数行半格错位）需走 GPU 实例化瓦片路径。
     #[inline]
     #[must_use]
@@ -100,7 +100,7 @@ impl TilingMode {
         )
     }
 
-    /// 是否允许走硬件 `MIRRORED_REPEAT` 单图元零缝隙镜像平铺路径。
+    /// 是否允许与 `TextureAddressMode::MirroredRepeat` 组合走着色器 `IMAGE_FLAG_SUBRECT_TILE` 单四边形镜像平铺路径。
     #[inline]
     #[must_use]
     pub const fn supports_hardware_mirror_repeat(self) -> bool {

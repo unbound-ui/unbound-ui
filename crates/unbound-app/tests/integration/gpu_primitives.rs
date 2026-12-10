@@ -305,7 +305,10 @@ fn headless_runtime_emits_mirrored_repeat_and_atlas_image_tiling() {
     let (ext_t0, ext_t1) = ext_pl
         .image_subrect_tiling()
         .expect("external mirrored tiling must encode shader subrect tiling span");
-    assert!(ext_t0[0] > ext_t1[0], "flip_x should invert logical tile U span");
+    assert!(
+        ext_t0[0] > ext_t1[0],
+        "flip_x should invert logical tile U span"
+    );
 
     // 2. 图集图像镜像平铺：与外部纹理统一走单 Quad 子区平铺路径，保留滤镜、寻址模式与逆时针 90° 旋正标志。
     let atlas_tiles: Vec<&GpuPrimitiveInstance> = scene
