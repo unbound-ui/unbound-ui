@@ -738,16 +738,17 @@ mod win32 {
         SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
         SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
         WINDOW_STYLE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
-        WM_DPICHANGED, WM_DROPFILES, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
-        WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST,
-        WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE,
-        WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE,
-        WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-        WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-        WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR,
-        WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW,
-        WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
+        WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+        WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
+        WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+        WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE,
+        WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+        WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW,
+        WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED,
+        WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW,
+        WS_EX_TOPMOST, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -765,6 +766,8 @@ mod win32 {
     const WM_NCUAHDRAWCAPTION: u32 = 0x00AE;
     /// 未公开的 Aero/Classic 非客户区边框绘制消息。
     const WM_NCUAHDRAWFRAME: u32 = 0x00AF;
+    /// DWM 强调色/着色变化广播消息（`WM_DWMCOLORIZATIONCOLORCHANGED`）。
+    const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 
     /// `CreateWaitableTimerExW` 高分辨率定时器标志（Windows 10 1803+）。
     const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
@@ -1004,6 +1007,44 @@ mod win32 {
             )
         };
         status.is_ok() && data == 0
+    }
+
+    /// 查询系统当前是否开启高对比度模式（读 `HKCU\Control Panel\Accessibility\HighContrast\Flags` 第 0 位）。
+    fn is_system_high_contrast() -> bool {
+        let mut data: u32 = 0;
+        let mut size = core::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Control Panel\\Accessibility\\HighContrast"),
+                w!("Flags"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&raw mut data).cast::<c_void>()),
+                Some(&raw mut size),
+            )
+        };
+        status.is_ok() && (data & 0x1) != 0
+    }
+
+    /// 零 I/O 检测窗口所在显示器句柄是否变化，变化时推入 `PlatformEvent::MonitorChanged`。
+    fn check_and_emit_monitor_change(hwnd: HWND, data: &WindowUserData) {
+        use ::windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+        // SAFETY: `hwnd` 为当前消息所属有效窗口句柄，`MonitorFromWindow` 仅做纯句柄查询，无 I/O。
+        let monitor_id = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }.0 as isize;
+        if monitor_id == 0 {
+            return;
+        }
+        let prev = data.last_monitor.get();
+        if prev == 0 {
+            data.last_monitor.set(monitor_id);
+        } else if prev != monitor_id {
+            data.last_monitor.set(monitor_id);
+            data.events
+                .borrow_mut()
+                .push(PlatformEvent::MonitorChanged { monitor_id });
+            data.redraw_requested.store(true, Ordering::Release);
+        }
     }
 
     /// 安全解码 `WM_SETTINGCHANGE` 的 `lparam` 宽字符串参数（限制最大长度防止越界扫描）。
@@ -1264,8 +1305,12 @@ mod win32 {
         last_system_dark: std::cell::Cell<Option<bool>>,
         /// 缓存的系统透明效果开关，用于 `WM_SETTINGCHANGE` 去重防抖。
         last_system_transparency: std::cell::Cell<Option<bool>>,
-        /// 缓存的系统强调色（sRGB8 RGBA），用于 `WM_SETTINGCHANGE` 去重防抖。
+        /// 缓存的系统强调色（sRGB8 RGBA），用于 `WM_SETTINGCHANGE` / `WM_DWMCOLORIZATIONCOLORCHANGED` 去重防抖。
         last_system_accent: std::cell::Cell<Option<[u8; 4]>>,
+        /// 缓存的系统高对比度模式状态，用于 `WM_THEMECHANGED` 去重防抖。
+        last_high_contrast: std::cell::Cell<Option<bool>>,
+        /// 缓存的窗口所在显示器句柄（`HMONITOR`），用于 `WM_MOVE` / `WM_WINDOWPOSCHANGED` 跨屏检测。
+        last_monitor: std::cell::Cell<isize>,
         is_ghost: bool,
         mouse_down_inside: std::cell::Cell<bool>,
         nc_mouse_down_or_sizemove: std::cell::Cell<bool>,
@@ -1655,7 +1700,57 @@ mod win32 {
                 let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 push_coalesced_event(&mut data.events.borrow_mut(), PlatformEvent::Moved { x, y });
+                check_and_emit_monitor_change(hwnd, data);
                 LRESULT(0)
+            }
+            WM_WINDOWPOSCHANGED => {
+                check_and_emit_monitor_change(hwnd, data);
+                // 必须继续交由 `DefWindowProcW` 派生 `WM_SIZE` 与 `WM_MOVE`。
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_DISPLAYCHANGE => {
+                data.events
+                    .borrow_mut()
+                    .push(PlatformEvent::DisplayTopologyChanged);
+                data.redraw_requested.store(true, Ordering::Release);
+                check_and_emit_monitor_change(hwnd, data);
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_DWMCOLORIZATIONCOLORCHANGED => {
+                if let Some(color) = crate::system_accent::read_system_accent_srgb8()
+                    && data.last_system_accent.get() != Some(color)
+                {
+                    data.last_system_accent.set(Some(color));
+                    data.events
+                        .borrow_mut()
+                        .push(PlatformEvent::SystemAccentChanged { color });
+                    data.redraw_requested.store(true, Ordering::Release);
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_THEMECHANGED => {
+                let mut events = data.events.borrow_mut();
+                let dark = is_system_dark_mode();
+                if data.last_system_dark.get() != Some(dark) {
+                    data.last_system_dark.set(Some(dark));
+                    events.push(PlatformEvent::ThemeChanged { dark });
+                }
+                let high_contrast = is_system_high_contrast();
+                if data.last_high_contrast.get() != Some(high_contrast) {
+                    data.last_high_contrast.set(Some(high_contrast));
+                    events.push(PlatformEvent::HighContrastChanged {
+                        enabled: high_contrast,
+                    });
+                }
+                if let Some(color) = crate::system_accent::read_system_accent_srgb8()
+                    && data.last_system_accent.get() != Some(color)
+                {
+                    data.last_system_accent.set(Some(color));
+                    events.push(PlatformEvent::SystemAccentChanged { color });
+                }
+                drop(events);
+                data.redraw_requested.store(true, Ordering::Release);
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_DPICHANGED => {
                 let new_dpi = (wparam.0 & 0xFFFF) as u32;
@@ -2381,6 +2476,8 @@ mod win32 {
             last_system_accent: std::cell::Cell::new(
                 crate::system_accent::read_system_accent_srgb8(),
             ),
+            last_high_contrast: std::cell::Cell::new(Some(is_system_high_contrast())),
+            last_monitor: std::cell::Cell::new(0),
             is_ghost: config.role == crate::floating::WindowRole::Ghost,
             mouse_down_inside: std::cell::Cell::new(false),
             nc_mouse_down_or_sizemove: std::cell::Cell::new(false),
@@ -2741,6 +2838,8 @@ mod win32 {
             last_system_accent: std::cell::Cell::new(
                 crate::system_accent::read_system_accent_srgb8(),
             ),
+            last_high_contrast: std::cell::Cell::new(Some(is_system_high_contrast())),
+            last_monitor: std::cell::Cell::new(0),
             is_ghost: true,
             mouse_down_inside: std::cell::Cell::new(false),
             nc_mouse_down_or_sizemove: std::cell::Cell::new(false),

@@ -3,7 +3,7 @@
 use crate::rgba_image::RgbaImage;
 
 use crate::selection::MaterialKind;
-use crate::wallpaper::load_wallpaper;
+use crate::wallpaper::{WallpaperQuery, load_wallpaper_for_query};
 
 /// 生成宽度上限：磨砂后降到 640 宽无感知，显著降低模糊、编码与上传成本
 /// （1920×1080 → 640×360）。
@@ -39,6 +39,8 @@ pub struct MicaRequest {
     pub wallpaper: Option<crate::wallpaper::WallpaperStamp>,
     /// 实际生效的材质种类；它决定色调配方，切换材质必须重建纹理。
     pub material: MaterialKind,
+    /// 可选窗口/显示器上下文，用于多屏与虚拟桌面独立壁纸取样。
+    pub query: WallpaperQuery,
 }
 
 impl MicaRequest {
@@ -54,6 +56,7 @@ impl MicaRequest {
             sigma: DEFAULT_SIGMA,
             wallpaper: None,
             material: MaterialKind::Mica,
+            query: WallpaperQuery::default(),
         }
     }
 
@@ -76,6 +79,7 @@ impl MicaRequest {
             sigma: texture.effective_sigma(),
             wallpaper,
             material: texture.material,
+            query: WallpaperQuery::default(),
         }
     }
 
@@ -110,7 +114,14 @@ impl MicaRequest {
         if (dpi(self.dpi_scale) - dpi(other.dpi_scale)).abs() > 1.0e-4 {
             return false;
         }
-        self.wallpaper == other.wallpaper
+        self.wallpaper == other.wallpaper && self.query == other.query
+    }
+
+    /// 附加窗口/显示器查询上下文（多屏与虚拟桌面独立壁纸解析）。
+    #[must_use]
+    pub const fn with_query(mut self, query: WallpaperQuery) -> Self {
+        self.query = query;
+        self
     }
 }
 
@@ -163,7 +174,7 @@ pub fn generate_from_rgba8(
 #[must_use]
 pub fn generate(request: &MicaRequest) -> Option<MicaImage> {
     let screen = (request.screen_width.max(1), request.screen_height.max(1));
-    let (wallpaper, ..) = load_wallpaper().ok()?;
+    let (wallpaper, ..) = load_wallpaper_for_query(request.query).ok()?;
     let rendered = render_texture(
         &wallpaper,
         screen,
