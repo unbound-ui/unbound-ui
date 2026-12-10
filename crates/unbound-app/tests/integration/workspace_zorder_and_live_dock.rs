@@ -784,12 +784,14 @@ fn gate_03_colliding_node1_slot1_split_secondary_redock_and_nested_transfer() {
             .expect("activate docked nested workbench");
     }
 
+    // sec_gid2 在 create_nested_workbench 后激活的是内层嵌套工作台（当前激活页为 50），
+    // 因此回靠后可见叶子为左分屏 30 与右分屏内层嵌套首叶 50。
     assert_three_layer_workspace_render(
         &mut rt,
         &handles,
         viewport,
         &[10, 20, 30, 40, 50, 60],
-        &[30, 40],
+        &[30, 50],
         "colliding_split_secondary_redock",
     );
 
@@ -817,7 +819,7 @@ fn gate_03_colliding_node1_slot1_split_secondary_redock_and_nested_transfer() {
         &handles,
         viewport,
         &[10, 20, 30, 40, 50, 60, 70, 80],
-        &[30, 40, 70],
+        &[30, 50, 70],
         "colliding_nested_attach_slot_as_split",
     );
 }
