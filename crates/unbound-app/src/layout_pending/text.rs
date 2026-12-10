@@ -98,6 +98,9 @@ impl<A: Application> AppRuntime<A> {
             let font_scale = self.ctx.font_scale();
             if (font_scale - 1.0).abs() > 1e-4 {
                 resolved.base_style = scale_text_style(&resolved.base_style, font_scale);
+                for span in &mut resolved.spans {
+                    span.style = scale_text_style(&span.style, font_scale);
+                }
             }
             let (colored_quads, decorations) = text_ctx.shape_rich_line(&resolved);
             let output = unbound_widgets::emit_rich_text_line(
