@@ -113,10 +113,10 @@ impl Application for CardPanelContractApp {
     }
 }
 
-fn node_primitives<'a>(
-    rt: &'a AppRuntime<CardPanelContractApp>,
+fn node_primitives(
+    rt: &AppRuntime<CardPanelContractApp>,
     key: u64,
-) -> &'a [unbound_gpu::data::GpuPrimitiveInstance] {
+) -> &[unbound_gpu::data::GpuPrimitiveInstance] {
     let scene = rt.scene();
     let &(start, end) = scene
         .node_spans

@@ -49,3 +49,4 @@ mod unified_icon_system_regression;
 mod viewport_2d_contract;
 mod viewport_3d_gizmo;
 mod win11_controls_and_transitions;
+mod win11_settings_conformance;

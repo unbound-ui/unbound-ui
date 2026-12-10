@@ -68,6 +68,7 @@ mod tray;
 mod video_surface;
 mod viewport_3d;
 mod virtual_desktop_harness;
+mod win11_settings_conformance;
 mod window_region_contract;
 mod workspace_acceptance_gates;
 mod workspace_live_drag;

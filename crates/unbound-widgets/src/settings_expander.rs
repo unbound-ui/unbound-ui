@@ -181,11 +181,16 @@ impl SettingsExpanderState {
             self.progress = target;
             return false;
         }
+        if (target - self.linear_progress).abs() <= 0.001 {
+            self.linear_progress = target;
+            self.progress = target;
+            return false;
+        }
         let step = dt_s.max(0.0) / SETTINGS_EXPANDER_ANIM_DURATION_S;
         if target > self.linear_progress {
-            self.linear_progress = (self.linear_progress + step).min(1.0);
+            self.linear_progress = (self.linear_progress + step).min(target);
         } else {
-            self.linear_progress = (self.linear_progress - step).max(0.0);
+            self.linear_progress = (self.linear_progress - step).max(target);
         }
         if (target - self.linear_progress).abs() <= 0.001 {
             self.linear_progress = target;

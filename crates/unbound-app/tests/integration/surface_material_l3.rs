@@ -50,8 +50,8 @@ impl Application for StaticCardsOnlyApp {
                 STATIC_CARD_BASE_KEY + i,
                 &SettingsCardDesc::new(card_rect, "Card Title"),
                 ControlState::default(),
-                &mut [],
-                &mut [],
+                &[],
+                &[],
                 &[],
             );
             ui.push(STATIC_CARD_BASE_KEY + i, sc);
@@ -61,8 +61,8 @@ impl Application for StaticCardsOnlyApp {
                 STATIC_CARD_BASE_KEY + 10 + i,
                 &FeatureCardDesc::new("Feature", "Summary", FluentIcon::Home).with_rect(fc_rect),
                 ControlState::default(),
-                &mut [],
-                &mut [],
+                &[],
+                &[],
             );
             ui.push(STATIC_CARD_BASE_KEY + 10 + i, fc);
         }

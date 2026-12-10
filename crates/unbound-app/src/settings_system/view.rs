@@ -4301,7 +4301,7 @@ mod tests {
             }
         }
 
-        // 1. Appearance: SettingsCardGroup (3px gap) + 70px toggle card
+        // 1. Appearance: SettingsCardGroup (3px gap) + 69px standard card
         let mut rt = AppRuntime::new(
             BuiltinSettingsTestApp {
                 module: BuiltinSettingsModule::Appearance,
@@ -4316,7 +4316,7 @@ mod tests {
             .get(rt.world.find_key(crate::mix_key(mod_key, 0x10)).unwrap())
             .unwrap();
         assert_eq!(group_node.desc.gap_row, 3.0);
-        let toggle_row = rt
+        let surface_row = rt
             .world
             .get(
                 rt.world
@@ -4324,7 +4324,7 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
-        assert_eq!(toggle_row.desc.min_height, Dim::px(70.0));
+        assert_eq!(surface_row.desc.min_height, Dim::px(69.0));
 
         // 2. Updates: SettingsUpdateHero (96×96 icon + 14px bottom gap) + Checking 态 293×3px 进度条与零跳动
         let mut rt_upd = AppRuntime::new(
