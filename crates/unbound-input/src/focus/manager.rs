@@ -1,0 +1,1098 @@
+//! 每窗口持久焦点状态机（[`FocusManager`]）。
+//!
+//! 管理当前逻辑焦点、有界 LRU `last_focused` 跨帧记忆、同帧优先 + 单帧 `PendingFocus` 调和、
+//! 4 级确定性失焦自动回退链、`Tab`/`F6`/`Roving` 导航、作用域焦点陷阱与 `ReturnFocusEntry` 恢复栈。
+
+use smallvec::SmallVec;
+
+use super::tree::FocusTree;
+use super::types::{
+    F6Result, FocusCause, FocusChanged, FocusConfig, FocusId, FocusKey, FocusTrapEntry,
+    FocusTrapLevel, FocusVisualPolicy, FocusVisualState, ReturnFocusEntry, RovingKey,
+    RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
+};
+
+/// 用于计算陷阱栈指纹的 FNV-1a 偏移基值。
+const TRAP_FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+/// 用于计算陷阱栈指纹的 FNV-1a 质数。
+const TRAP_FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// 有界 LRU 作用域焦点记忆表（默认上限 256 条）。
+#[derive(Clone, Debug)]
+struct LastFocusedLru {
+    entries: Vec<(ScopeId, FocusId)>,
+    capacity: usize,
+}
+
+impl LastFocusedLru {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            capacity: capacity.max(1),
+        }
+    }
+
+    fn record(&mut self, scope: ScopeId, target: FocusId) {
+        if let Some(pos) = self.entries.iter().position(|&(s, _)| s == scope) {
+            self.entries.remove(pos);
+        } else if self.entries.len() >= self.capacity {
+            self.entries.remove(0);
+        }
+        self.entries.push((scope, target));
+    }
+
+    fn get(&self, scope: ScopeId) -> Option<FocusId> {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|&(s, id)| (s == scope).then_some(id))
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+/// 每窗口持久键盘焦点状态机。
+#[derive(Debug)]
+pub struct FocusManager {
+    focused: Option<FocusId>,
+    last_focused: LastFocusedLru,
+    window_active: bool,
+    visual_active: bool,
+    visual_policy: FocusVisualPolicy,
+    pending_focus: Option<(FocusId, FocusCause)>,
+    trap_stack: Vec<FocusTrapEntry>,
+    return_focus_stack: Vec<ReturnFocusEntry>,
+    /// 当前焦点在同直接作用域内的前兄弟快照（O(1) 4 级回退 Level 1）。
+    prev_sibling: Option<FocusId>,
+    /// 当前焦点在同直接作用域内的后兄弟快照（O(1) 4 级回退 Level 1）。
+    next_sibling: Option<FocusId>,
+    /// 当前焦点所属直接作用域快照。
+    direct_scope: Option<ScopeId>,
+    /// 当前焦点在最近一次已调和树中的祖先作用域链（由内向外），用于失焦回退与 `left_scopes`。
+    focused_scopes: SmallVec<[ScopeId; 8]>,
+    /// 上次 `reconcile` 时的树拓扑指纹。
+    last_reconciled_tree_fingerprint: Option<u64>,
+    /// 上次 `reconcile` 时的陷阱栈指纹。
+    last_reconciled_trap_fingerprint: u64,
+    /// 外部状态变更标记（例如陷阱栈或焦点在 `reconcile` 外发生变化）。
+    reconcile_dirty: bool,
+    /// 记录最近一次 `reconcile` 是否命中 O(1) 快速跳过路径。
+    last_reconcile_fast_path: bool,
+}
+
+impl Default for FocusManager {
+    fn default() -> Self {
+        Self::new(FocusConfig::default())
+    }
+}
+
+impl FocusManager {
+    /// 按给定配置创建新的每窗口 [`FocusManager`]。
+    #[must_use]
+    pub fn new(config: FocusConfig) -> Self {
+        Self {
+            focused: None,
+            last_focused: LastFocusedLru::new(config.last_focused_capacity),
+            window_active: true,
+            visual_active: false,
+            visual_policy: config.visual_policy,
+            pending_focus: None,
+            trap_stack: Vec::new(),
+            return_focus_stack: Vec::new(),
+            prev_sibling: None,
+            next_sibling: None,
+            direct_scope: None,
+            focused_scopes: SmallVec::new(),
+            last_reconciled_tree_fingerprint: None,
+            last_reconciled_trap_fingerprint: TRAP_FNV_OFFSET,
+            reconcile_dirty: true,
+            last_reconcile_fast_path: false,
+        }
+    }
+
+    /// 返回当前逻辑聚焦节点（窗口失活时仍保留）。
+    #[must_use]
+    pub const fn focused(&self) -> Option<FocusId> {
+        self.focused
+    }
+
+    /// 判断指定节点当前是否拥有逻辑焦点。
+    #[must_use]
+    pub fn is_focused(&self, id: FocusId) -> bool {
+        self.focused == Some(id)
+    }
+
+    /// 判断当前焦点是否落在 `scope` 作用域内。
+    #[must_use]
+    pub fn is_focus_within(&self, tree: &FocusTree, scope: ScopeId) -> bool {
+        tree.is_focus_within(self.focused, scope)
+    }
+
+    /// 返回当前窗口激活状态。
+    #[must_use]
+    pub const fn window_active(&self) -> bool {
+        self.window_active
+    }
+
+    /// 更新窗口激活状态。
+    ///
+    /// 窗口失活时保留逻辑焦点、视觉态记忆与 `last_focused`，仅使焦点环隐藏并暂停 IME。
+    /// 返回激活状态是否发生变化。
+    pub fn set_window_active(&mut self, active: bool) -> bool {
+        if self.window_active == active {
+            return false;
+        }
+        self.window_active = active;
+        true
+    }
+
+    /// 返回当前视觉焦点环是否处于激活记忆态（未受 `window_active` 过滤）。
+    #[must_use]
+    pub const fn visual_active(&self) -> bool {
+        self.visual_active
+    }
+
+    /// 返回当前焦点环视觉策略。
+    #[must_use]
+    pub const fn visual_policy(&self) -> FocusVisualPolicy {
+        self.visual_policy
+    }
+
+    /// 设置焦点环视觉策略。
+    pub fn set_visual_policy(&mut self, policy: FocusVisualPolicy) {
+        self.visual_policy = policy;
+    }
+
+    /// 查询单个节点的逻辑焦点与焦点环绘制态。
+    #[must_use]
+    pub fn focus_visual(&self, id: FocusId) -> FocusVisualState {
+        let focused = self.focused == Some(id);
+        let show_focus_ring = if !focused || !self.window_active {
+            false
+        } else {
+            match self.visual_policy {
+                FocusVisualPolicy::Auto => self.visual_active,
+                FocusVisualPolicy::Always => true,
+                FocusVisualPolicy::Never => false,
+            }
+        };
+        FocusVisualState {
+            focused,
+            show_focus_ring,
+        }
+    }
+
+    /// 返回当前挂起的单帧 `PendingFocus` 请求。
+    #[must_use]
+    pub const fn pending_focus(&self) -> Option<(FocusId, FocusCause)> {
+        self.pending_focus
+    }
+
+    /// 查询指定作用域在有界 LRU 记忆表中上次聚焦的节点。
+    #[must_use]
+    pub fn last_focused_for(&self, scope: ScopeId) -> Option<FocusId> {
+        self.last_focused.get(scope)
+    }
+
+    /// 返回当前有界 LRU 记忆表的已用条目数。
+    #[must_use]
+    pub fn last_focused_len(&self) -> usize {
+        self.last_focused.len()
+    }
+
+    /// 返回有界 LRU 记忆表的容量上限。
+    #[must_use]
+    pub fn last_focused_capacity(&self) -> usize {
+        self.last_focused.capacity()
+    }
+
+    /// 清空跨帧作用域焦点记忆表。
+    pub fn clear_last_focused(&mut self) {
+        self.last_focused.clear();
+    }
+
+    /// 返回当前同作用域前兄弟快照。
+    #[must_use]
+    pub const fn prev_sibling(&self) -> Option<FocusId> {
+        self.prev_sibling
+    }
+
+    /// 返回当前同作用域后兄弟快照。
+    #[must_use]
+    pub const fn next_sibling(&self) -> Option<FocusId> {
+        self.next_sibling
+    }
+
+    /// 返回当前焦点所属直接作用域快照。
+    #[must_use]
+    pub const fn direct_scope(&self) -> Option<ScopeId> {
+        self.direct_scope
+    }
+
+    /// 返回最近一次 `reconcile` 是否命中 O(1) 脏指纹快速跳过路径。
+    #[must_use]
+    pub const fn last_reconcile_was_fast_path(&self) -> bool {
+        self.last_reconcile_fast_path
+    }
+
+    /// 查询当前聚焦节点的 [`TextInputMode`]。
+    #[must_use]
+    pub fn text_input_mode(&self, tree: &FocusTree) -> TextInputMode {
+        self.focused
+            .map_or(TextInputMode::None, |id| tree.text_input_mode(id))
+    }
+
+    /// 判断当前焦点是否处于文本编辑保护态（与 `ime_allowed` 解耦）。
+    #[must_use]
+    pub fn is_text_input_active(&self, tree: &FocusTree) -> bool {
+        self.text_input_mode(tree).is_active()
+    }
+
+    /// 判断当前是否允许启用平台 IME（窗口失活时自动返回 `false` 以暂停 IME）。
+    #[must_use]
+    pub fn is_ime_allowed(&self, tree: &FocusTree) -> bool {
+        self.window_active && self.text_input_mode(tree).is_ime_allowed()
+    }
+
+    /// 挂起一个单帧聚焦请求，等待下一帧 [`FocusManager::reconcile`] 校验并兑现。
+    pub fn request_focus(&mut self, id: FocusId, cause: FocusCause) {
+        self.pending_focus = Some((id, cause));
+        self.reconcile_dirty = true;
+    }
+
+    /// 同帧优先请求聚焦：若 `id` 在当前 `tree` 中合法可聚焦且未被活跃模态陷阱阻挡，
+    /// 则立即生效并返回 [`FocusChanged`]；否则降级记录为单帧 `PendingFocus`，留待 `reconcile` 兑现。
+    pub fn request_focus_in_tree(
+        &mut self,
+        tree: &FocusTree,
+        id: FocusId,
+        cause: FocusCause,
+    ) -> Option<FocusChanged> {
+        if tree.is_focusable(id) && self.is_allowed_by_trap(tree, id) {
+            self.pending_focus = None;
+            return self.apply_focus(tree, Some(id), cause);
+        }
+        self.pending_focus = Some((id, cause));
+        self.reconcile_dirty = true;
+        None
+    }
+
+    /// 显式清除当前逻辑焦点（不会触发 4 级失焦自动回退）。
+    pub fn blur(&mut self) -> Option<FocusChanged> {
+        self.pending_focus = None;
+        let from = self.focused?;
+        let mut left_scopes: SmallVec<[ScopeId; 4]> = SmallVec::new();
+        for &scope in &self.focused_scopes {
+            left_scopes.push(scope);
+        }
+        self.focused = None;
+        self.visual_active = false;
+        self.prev_sibling = None;
+        self.next_sibling = None;
+        self.direct_scope = None;
+        self.focused_scopes.clear();
+        self.reconcile_dirty = true;
+        Some(FocusChanged {
+            from: Some(from),
+            to: None,
+            cause: FocusCause::Programmatic,
+            left_scopes,
+            entered_scopes: SmallVec::new(),
+        })
+    }
+
+    /// 在每帧视图采集完成后将持久焦点状态与新 [`FocusTree`] 调和。
+    ///
+    /// * 当拓扑指纹、陷阱栈与挂起请求均未变化时走 O(1) 快速路径跳过；
+    /// * 先消费单帧 `PendingFocus`（合法且未受陷阱阻挡则兑现）；
+    /// * 若当前逻辑焦点在最新树中失效或被活跃模态陷阱阻挡，触发 4 级确定性失焦自动回退链。
+    pub fn reconcile(&mut self, tree: &FocusTree) -> Option<FocusChanged> {
+        let tree_fp = tree.fingerprint();
+        let trap_fp = self.trap_fingerprint();
+
+        if self.pending_focus.is_none()
+            && !self.reconcile_dirty
+            && self.last_reconciled_tree_fingerprint == Some(tree_fp)
+            && self.last_reconciled_trap_fingerprint == trap_fp
+        {
+            self.last_reconcile_fast_path = true;
+            return None;
+        }
+        self.last_reconcile_fast_path = false;
+
+        // 1. 单帧消费 PendingFocus。
+        if let Some((target, cause)) = self.pending_focus.take() {
+            if tree.is_focusable(target) && self.is_allowed_by_trap(tree, target) {
+                let changed = self.apply_focus(tree, Some(target), cause);
+                self.mark_reconciled(tree_fp, trap_fp);
+                return changed;
+            }
+        }
+
+        // 2. 校验当前焦点是否依然合法。
+        if let Some(current) = self.focused {
+            if tree.is_focusable(current) && self.is_allowed_by_trap(tree, current) {
+                self.refresh_snapshots(tree, current);
+                self.mark_reconciled(tree_fp, trap_fp);
+                return None;
+            }
+            // 当前焦点失效或越出活跃模态边界，执行 4 级确定性回退链。
+            let fallback_target = self.resolve_four_level_fallback(tree, current);
+            let changed = self.apply_focus(tree, fallback_target, FocusCause::Fallback);
+            self.mark_reconciled(tree_fp, trap_fp);
+            return changed;
+        }
+
+        self.mark_reconciled(tree_fp, trap_fp);
+        None
+    }
+
+    /// 处理 `Tab` / `Shift+Tab` 导航键。
+    pub fn handle_key(&mut self, tree: &FocusTree, key: FocusKey) -> Option<FocusChanged> {
+        match key {
+            FocusKey::Tab => self.handle_tab(tree, false),
+            FocusKey::ShiftTab => self.handle_tab(tree, true),
+        }
+    }
+
+    /// 执行 `Tab`（`backwards == false`）或 `Shift+Tab`（`backwards == true`）遍历。
+    ///
+    /// 遵循 `Local` / `Cycle` / `Once`、局部 `tab_index` 与活跃模态陷阱边界，
+    /// 跳过 `tab_stop == false` 与不可聚焦节点。
+    pub fn handle_tab(&mut self, tree: &FocusTree, backwards: bool) -> Option<FocusChanged> {
+        let modal_scope = self.active_modal_scope();
+        let effective_root = match modal_scope {
+            Some(modal) => {
+                if !tree.is_scope_enabled(modal) {
+                    return None;
+                }
+                modal
+            }
+            None => ScopeId::ROOT,
+        };
+
+        let traversal_root = match self.focused {
+            Some(cur) if tree.is_within_scope(cur, effective_root) => {
+                tree.nearest_cycle_scope(cur, effective_root)
+            }
+            _ => effective_root,
+        };
+
+        let walk = tree.collect_tab_stops(traversal_root, self.focused, None, &|scope| {
+            self.last_focused.get(scope)
+        });
+        if walk.stops.is_empty() {
+            return None;
+        }
+
+        let wraps = modal_scope == Some(traversal_root)
+            || tree
+                .scope(traversal_root)
+                .is_some_and(|s| s.navigation == TabNavigationMode::Cycle);
+
+        let len = walk.stops.len();
+        let next_idx = if let Some(cur_idx) = walk.current_stop_index {
+            if backwards {
+                if cur_idx > 0 {
+                    Some(cur_idx - 1)
+                } else if wraps {
+                    Some(len - 1)
+                } else {
+                    None
+                }
+            } else if cur_idx + 1 < len {
+                Some(cur_idx + 1)
+            } else if wraps {
+                Some(0)
+            } else {
+                None
+            }
+        } else if let Some(insert_idx) = walk.current_insert_index {
+            if backwards {
+                if insert_idx > 0 {
+                    Some(insert_idx - 1)
+                } else if wraps {
+                    Some(len - 1)
+                } else {
+                    None
+                }
+            } else if insert_idx < len {
+                Some(insert_idx)
+            } else if wraps {
+                Some(0)
+            } else {
+                None
+            }
+        } else if backwards {
+            Some(len - 1)
+        } else {
+            Some(0)
+        }?;
+
+        let target = walk.stops[next_idx];
+        self.pending_focus = None;
+        self.apply_focus(tree, Some(target), FocusCause::Keyboard)
+    }
+
+    /// 供捕获 `Tab` 的编辑器或表格在 `Ctrl+Tab` 时主动逃出当前直接作用域，移至作用域外的下一个停点。
+    pub fn focus_next_outside_scope(&mut self, tree: &FocusTree) -> Option<FocusChanged> {
+        self.focus_outside_scope(tree, false)
+    }
+
+    /// 供捕获 `Tab` 的编辑器或表格在 `Ctrl+Shift+Tab` 时主动逃出当前直接作用域，移至作用域外的上一个停点。
+    pub fn focus_prev_outside_scope(&mut self, tree: &FocusTree) -> Option<FocusChanged> {
+        self.focus_outside_scope(tree, true)
+    }
+
+    /// 处理 `F6` / `Shift+F6` 地标区域（Landmark）环切。
+    ///
+    /// * 模态内：仅在模态子树内的 Landmark 间环切；`<= 1` 时返回 [`F6Result::Consumed`] 防止逃逸。
+    /// * 非模态：Landmark `>= 2` 时环切并恢复目标区 `last_focused`；`<= 1` 时返回 [`F6Result::PassThrough`] 放行。
+    pub fn handle_f6(&mut self, tree: &FocusTree, backwards: bool) -> F6Result {
+        let modal_scope = self.active_modal_scope();
+        let landmarks = tree.landmarks(modal_scope);
+        if landmarks.len() <= 1 {
+            return if modal_scope.is_some() {
+                F6Result::Consumed
+            } else {
+                F6Result::PassThrough
+            };
+        }
+
+        // 若当前焦点处于嵌套地标中，定位最内层命中的地标。
+        let current_landmark_idx = self.focused.and_then(|focused| {
+            let mut matched = None;
+            for (idx, &lm) in landmarks.iter().enumerate() {
+                if tree.is_within_scope(focused, lm) {
+                    matched = Some(idx);
+                }
+            }
+            matched
+        });
+
+        let len = landmarks.len();
+        let next_idx = match current_landmark_idx {
+            Some(idx) if backwards => (idx + len - 1) % len,
+            Some(idx) => (idx + 1) % len,
+            None if backwards => len - 1,
+            None => 0,
+        };
+
+        let target_landmark = landmarks[next_idx];
+        let target_node = self
+            .last_focused
+            .get(target_landmark)
+            .filter(|&id| {
+                tree.is_focusable(id)
+                    && tree.is_within_scope(id, target_landmark)
+                    && self.is_allowed_by_trap(tree, id)
+            })
+            .or_else(|| tree.first_focusable_in_scope(target_landmark));
+
+        let Some(target) = target_node else {
+            return F6Result::Consumed;
+        };
+        self.pending_focus = None;
+        match self.apply_focus(tree, Some(target), FocusCause::Keyboard) {
+            Some(changed) => F6Result::Moved(changed),
+            None => F6Result::Consumed,
+        }
+    }
+
+    /// 沿当前聚焦节点最近带 [`RovingPolicy`] 的祖先作用域执行方向键漫游步进。
+    pub fn handle_roving(
+        &mut self,
+        tree: &FocusTree,
+        direction: RovingKey,
+    ) -> Option<FocusChanged> {
+        let current = self.focused?;
+        let modal_scope = self.active_modal_scope();
+        let (roving_scope, policy) = tree.nearest_roving_scope(current, modal_scope)?;
+        let items = tree.roving_items(roving_scope);
+        let len = items.len();
+        if len == 0 {
+            return None;
+        }
+        let cur = items.iter().position(|&id| id == current)?;
+
+        let next_idx = match policy {
+            RovingPolicy::Linear { orientation, wrap } => match (orientation, direction) {
+                (_, RovingKey::Home) => Some(0),
+                (_, RovingKey::End) => Some(len - 1),
+                (RovingOrientation::Horizontal | RovingOrientation::Both, RovingKey::Left)
+                | (RovingOrientation::Vertical | RovingOrientation::Both, RovingKey::Up) => {
+                    if cur > 0 {
+                        Some(cur - 1)
+                    } else if wrap {
+                        Some(len - 1)
+                    } else {
+                        None
+                    }
+                }
+                (RovingOrientation::Horizontal | RovingOrientation::Both, RovingKey::Right)
+                | (RovingOrientation::Vertical | RovingOrientation::Both, RovingKey::Down) => {
+                    if cur + 1 < len {
+                        Some(cur + 1)
+                    } else if wrap {
+                        Some(0)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            },
+            RovingPolicy::Grid { columns, wrap } => {
+                let cols = columns.max(1);
+                match direction {
+                    RovingKey::Home => Some(0),
+                    RovingKey::End => Some(len - 1),
+                    RovingKey::Left => {
+                        if cur > 0 {
+                            Some(cur - 1)
+                        } else if wrap {
+                            Some(len - 1)
+                        } else {
+                            None
+                        }
+                    }
+                    RovingKey::Right => {
+                        if cur + 1 < len {
+                            Some(cur + 1)
+                        } else if wrap {
+                            Some(0)
+                        } else {
+                            None
+                        }
+                    }
+                    RovingKey::Up => cur.checked_sub(cols),
+                    RovingKey::Down => (cur + cols < len).then_some(cur + cols),
+                }
+            }
+            RovingPolicy::Tree { wrap } => match direction {
+                RovingKey::Home => Some(0),
+                RovingKey::End => Some(len - 1),
+                RovingKey::Up => {
+                    if cur > 0 {
+                        Some(cur - 1)
+                    } else if wrap {
+                        Some(len - 1)
+                    } else {
+                        None
+                    }
+                }
+                RovingKey::Down => {
+                    if cur + 1 < len {
+                        Some(cur + 1)
+                    } else if wrap {
+                        Some(0)
+                    } else {
+                        None
+                    }
+                }
+                // 树形视图的 Left/Right 交由控件处理节点展开/折叠。
+                RovingKey::Left | RovingKey::Right => None,
+            },
+        }?;
+
+        let target = items[next_idx];
+        if target == current || !self.is_allowed_by_trap(tree, target) {
+            return None;
+        }
+        self.pending_focus = None;
+        self.apply_focus(tree, Some(target), FocusCause::Keyboard)
+    }
+
+    /// 推入一个作用域焦点陷阱（若同 `scope` 已存在则更新级别并置顶）。
+    pub fn push_trap(&mut self, scope: ScopeId, level: FocusTrapLevel) {
+        if let Some(pos) = self.trap_stack.iter().position(|e| e.scope == scope) {
+            self.trap_stack.remove(pos);
+        }
+        self.trap_stack.push(FocusTrapEntry { scope, level });
+        self.reconcile_dirty = true;
+    }
+
+    /// 弹出指定作用域的焦点陷阱。
+    pub fn pop_trap(&mut self, scope: ScopeId) -> Option<FocusTrapEntry> {
+        let pos = self.trap_stack.iter().rposition(|e| e.scope == scope)?;
+        self.reconcile_dirty = true;
+        Some(self.trap_stack.remove(pos))
+    }
+
+    /// 弹出栈顶焦点陷阱。
+    pub fn pop_top_trap(&mut self) -> Option<FocusTrapEntry> {
+        let entry = self.trap_stack.pop()?;
+        self.reconcile_dirty = true;
+        Some(entry)
+    }
+
+    /// 移除全部 [`FocusTrapLevel::LightDismiss`] 轻关闭浮层（通常用于窗口失活清理）。
+    pub fn clear_light_dismiss_traps(&mut self) -> SmallVec<[ScopeId; 4]> {
+        let mut removed = SmallVec::new();
+        self.trap_stack.retain(|entry| {
+            if entry.level == FocusTrapLevel::LightDismiss {
+                removed.push(entry.scope);
+                false
+            } else {
+                true
+            }
+        });
+        if !removed.is_empty() {
+            self.reconcile_dirty = true;
+        }
+        removed
+    }
+
+    /// 返回当前陷阱栈切片（由底到顶）。
+    #[must_use]
+    pub fn trap_stack(&self) -> &[FocusTrapEntry] {
+        &self.trap_stack
+    }
+
+    /// 返回栈顶焦点陷阱条目。
+    #[must_use]
+    pub fn active_trap(&self) -> Option<FocusTrapEntry> {
+        self.trap_stack.last().copied()
+    }
+
+    /// 返回最顶层 [`FocusTrapLevel::Modal`] 模态陷阱的作用域标识。
+    #[must_use]
+    pub fn active_modal_scope(&self) -> Option<ScopeId> {
+        self.trap_stack
+            .iter()
+            .rev()
+            .find_map(|entry| (entry.level == FocusTrapLevel::Modal).then_some(entry.scope))
+    }
+
+    /// 校验节点 `id` 是否被当前活跃模态陷阱放行（供指针点击防穿透与程序化聚焦统一调用）。
+    #[must_use]
+    pub fn is_allowed_by_trap(&self, tree: &FocusTree, id: FocusId) -> bool {
+        match self.active_modal_scope() {
+            Some(modal_scope) => tree.is_within_scope(id, modal_scope),
+            None => true,
+        }
+    }
+
+    /// 推入一条浮层焦点恢复记录（若同 `overlay_scope` 已存在则原地更新并置顶）。
+    pub fn push_return_focus(&mut self, entry: ReturnFocusEntry) {
+        if let Some(pos) = self
+            .return_focus_stack
+            .iter()
+            .position(|e| e.overlay_scope == entry.overlay_scope)
+        {
+            self.return_focus_stack.remove(pos);
+        }
+        self.return_focus_stack.push(entry);
+    }
+
+    /// 自动捕获当前逻辑焦点、所属作用域与视觉态，推入一条 [`ReturnFocusEntry`]。
+    pub fn push_return_focus_for(&mut self, overlay_scope: ScopeId) {
+        self.push_return_focus(ReturnFocusEntry {
+            overlay_scope,
+            target: self.focused,
+            fallback_scope: self.direct_scope,
+            prior_visual_active: self.visual_active,
+        });
+    }
+
+    /// 返回当前焦点恢复栈切片。
+    #[must_use]
+    pub fn return_focus_stack(&self) -> &[ReturnFocusEntry] {
+        &self.return_focus_stack
+    }
+
+    /// 浮层关闭时从恢复栈弹出对应条目并还原焦点。
+    ///
+    /// * 当 `skip_restore == true`（例如点击了外部另一个可聚焦控件触发轻关闭）时，仅出栈不覆盖焦点；
+    /// * 当原 `target` 已失效时，自动复用 4 级回退链从 `fallback_scope` 向上寻找可用节点；
+    /// * 恢复原因固定为 [`FocusCause::Restoration`] 并携带 `prior_visual_active`。
+    pub fn restore_return_focus(
+        &mut self,
+        tree: &FocusTree,
+        overlay_scope: ScopeId,
+        skip_restore: bool,
+    ) -> Option<FocusChanged> {
+        let pos = self
+            .return_focus_stack
+            .iter()
+            .rposition(|e| e.overlay_scope == overlay_scope)?;
+        let entry = self.return_focus_stack.remove(pos);
+        if skip_restore {
+            return None;
+        }
+
+        let cause = FocusCause::Restoration {
+            inherit_visible: entry.prior_visual_active,
+        };
+        self.pending_focus = None;
+
+        // 1. 优先恢复原聚焦节点。
+        if let Some(target) = entry.target {
+            if tree.is_focusable(target) && self.is_allowed_by_trap(tree, target) {
+                return self.apply_focus(tree, Some(target), cause);
+            }
+        }
+
+        // 2. 原节点失效时，按 fallback_scope 沿祖先链执行确定性回退（截断于活跃模态）。
+        let modal_scope = self.active_modal_scope();
+        if let Some(start_scope) = entry.fallback_scope {
+            if let Some(recovered) =
+                self.fallback_from_scope_chain(tree, start_scope, entry.target, modal_scope)
+            {
+                return self.apply_focus(tree, Some(recovered), cause);
+            }
+        }
+
+        // 3. 若打开浮层前原本存在目标但连同回退域一起失效，再尝试在活跃模态或根域兜底。
+        if entry.target.is_some() {
+            let root = modal_scope.unwrap_or(ScopeId::ROOT);
+            if let Some(recovered) = self.pick_scope_fallback(tree, root, entry.target, modal_scope)
+            {
+                return self.apply_focus(tree, Some(recovered), cause);
+            }
+        }
+
+        self.apply_focus(tree, None, cause)
+    }
+
+    /// 逃出当前直接作用域的内部共享实现。
+    fn focus_outside_scope(&mut self, tree: &FocusTree, backwards: bool) -> Option<FocusChanged> {
+        let current = self.focused?;
+        let modal_scope = self.active_modal_scope();
+        let effective_root = match modal_scope {
+            Some(modal) => {
+                if !tree.is_scope_enabled(modal) {
+                    return None;
+                }
+                modal
+            }
+            None => ScopeId::ROOT,
+        };
+
+        let escape_scope = tree.parent_scope(current)?;
+        if escape_scope == effective_root || !tree.is_scope_within(escape_scope, effective_root) {
+            return None;
+        }
+
+        let walk =
+            tree.collect_tab_stops(effective_root, self.focused, Some(escape_scope), &|scope| {
+                self.last_focused.get(scope)
+            });
+        let (range_start, range_end) = walk.escape_scope_range?;
+        let len = walk.stops.len();
+        if len == 0 {
+            return None;
+        }
+
+        let wraps = modal_scope == Some(effective_root)
+            || tree
+                .scope(effective_root)
+                .is_some_and(|s| s.navigation == TabNavigationMode::Cycle);
+
+        let candidate = if backwards {
+            // 先从 escape_scope 之前逆向查找，未找到且允许回绕则从尾部查到 range_end。
+            (0..range_start)
+                .rev()
+                .find_map(|i| {
+                    let id = walk.stops[i];
+                    (!tree.is_within_scope(id, escape_scope)).then_some(id)
+                })
+                .or_else(|| {
+                    if !wraps {
+                        return None;
+                    }
+                    (range_end..len).rev().find_map(|i| {
+                        let id = walk.stops[i];
+                        (!tree.is_within_scope(id, escape_scope)).then_some(id)
+                    })
+                })
+        } else {
+            // 先从 escape_scope 之后正向查找，未找到且允许回绕则从头部查到 range_start。
+            (range_end..len)
+                .find_map(|i| {
+                    let id = walk.stops[i];
+                    (!tree.is_within_scope(id, escape_scope)).then_some(id)
+                })
+                .or_else(|| {
+                    if !wraps {
+                        return None;
+                    }
+                    (0..range_start).find_map(|i| {
+                        let id = walk.stops[i];
+                        (!tree.is_within_scope(id, escape_scope)).then_some(id)
+                    })
+                })
+        }?;
+
+        self.pending_focus = None;
+        self.apply_focus(tree, Some(candidate), FocusCause::Keyboard)
+    }
+
+    /// 4 级确定性失焦自动回退链。
+    fn resolve_four_level_fallback(&self, tree: &FocusTree, lost_id: FocusId) -> Option<FocusId> {
+        let modal_scope = self.active_modal_scope();
+
+        // Level 1：同作用域相邻兄弟优先（next_sibling -> prev_sibling）。
+        if let Some(next) = self.next_sibling {
+            if next != lost_id && tree.is_focusable(next) && self.is_allowed_by_trap(tree, next) {
+                return Some(next);
+            }
+        }
+        if let Some(prev) = self.prev_sibling {
+            if prev != lost_id && tree.is_focusable(prev) && self.is_allowed_by_trap(tree, prev) {
+                return Some(prev);
+            }
+        }
+
+        // Level 2：所属作用域 last_focused 历史仍存活节点 -> 若 self_focusable 则落至作用域自身。
+        if let Some(scope) = self.direct_scope {
+            if self.is_scope_allowed_by_modal(tree, scope, modal_scope) {
+                if let Some(remembered) = self.last_focused.get(scope) {
+                    if remembered != lost_id
+                        && tree.is_focusable(remembered)
+                        && tree.is_within_scope(remembered, scope)
+                        && self.is_allowed_by_trap(tree, remembered)
+                    {
+                        return Some(remembered);
+                    }
+                }
+                if tree.is_scope_self_focusable(scope) {
+                    let scope_focus_id = scope.as_focus_id();
+                    if scope_focus_id != lost_id && self.is_allowed_by_trap(tree, scope_focus_id) {
+                        return Some(scope_focus_id);
+                    }
+                }
+            }
+        }
+
+        // Level 3：沿祖先 FocusScope 链逐级向上回退（严格截断于当前活跃模态陷阱边界）。
+        let mut crossed_modal = false;
+        for &anc in &self.focused_scopes {
+            if Some(anc) == self.direct_scope {
+                // 若所属域不可自聚焦且 last_focused 失效，在离开前检查其是否还有其他可用子节点。
+                if self.is_scope_allowed_by_modal(tree, anc, modal_scope) {
+                    if let Some(child) = tree.first_focusable_child_in_scope(anc) {
+                        if child != lost_id && self.is_allowed_by_trap(tree, child) {
+                            return Some(child);
+                        }
+                    }
+                }
+                if modal_scope == Some(anc) {
+                    crossed_modal = true;
+                    break;
+                }
+                continue;
+            }
+            if !self.is_scope_allowed_by_modal(tree, anc, modal_scope) {
+                if modal_scope.is_some() {
+                    break;
+                }
+                continue;
+            }
+            if let Some(found) = self.pick_scope_fallback(tree, anc, Some(lost_id), modal_scope) {
+                return Some(found);
+            }
+            if modal_scope == Some(anc) {
+                crossed_modal = true;
+                break;
+            }
+        }
+
+        // 若焦点原本位于新推入的模态陷阱之外，则将回退落入该模态陷阱内部。
+        if let Some(modal) = modal_scope {
+            if !crossed_modal {
+                if let Some(found) =
+                    self.pick_scope_fallback(tree, modal, Some(lost_id), modal_scope)
+                {
+                    return Some(found);
+                }
+            }
+        }
+
+        // Level 4：活跃模态或整树无可用节点，合法归 None。
+        None
+    }
+
+    /// 从指定作用域起沿树内父链向上回退（截断于活跃模态边界）。
+    fn fallback_from_scope_chain(
+        &self,
+        tree: &FocusTree,
+        start_scope: ScopeId,
+        exclude: Option<FocusId>,
+        modal_scope: Option<ScopeId>,
+    ) -> Option<FocusId> {
+        let mut cursor = Some(start_scope);
+        while let Some(scope) = cursor {
+            if !self.is_scope_allowed_by_modal(tree, scope, modal_scope) {
+                if modal_scope.is_some() {
+                    break;
+                }
+                cursor = tree.scope_parent(scope);
+                continue;
+            }
+            if let Some(found) = self.pick_scope_fallback(tree, scope, exclude, modal_scope) {
+                return Some(found);
+            }
+            if modal_scope == Some(scope) {
+                break;
+            }
+            cursor = tree.scope_parent(scope);
+        }
+        None
+    }
+
+    /// 单个作用域层的回退探测：`last_focused` -> 首个可用子节点 -> 作用域自身（若 `self_focusable`）。
+    fn pick_scope_fallback(
+        &self,
+        tree: &FocusTree,
+        scope: ScopeId,
+        exclude: Option<FocusId>,
+        modal_scope: Option<ScopeId>,
+    ) -> Option<FocusId> {
+        if !self.is_scope_allowed_by_modal(tree, scope, modal_scope) {
+            return None;
+        }
+        if let Some(remembered) = self.last_focused.get(scope) {
+            if Some(remembered) != exclude
+                && tree.is_focusable(remembered)
+                && tree.is_within_scope(remembered, scope)
+                && self.is_allowed_by_trap(tree, remembered)
+            {
+                return Some(remembered);
+            }
+        }
+        if let Some(child) = tree.first_focusable_child_in_scope(scope) {
+            if Some(child) != exclude && self.is_allowed_by_trap(tree, child) {
+                return Some(child);
+            }
+        }
+        if tree.is_scope_self_focusable(scope) {
+            let scope_focus_id = scope.as_focus_id();
+            if Some(scope_focus_id) != exclude && self.is_allowed_by_trap(tree, scope_focus_id) {
+                return Some(scope_focus_id);
+            }
+        }
+        None
+    }
+
+    fn is_scope_allowed_by_modal(
+        &self,
+        tree: &FocusTree,
+        scope: ScopeId,
+        modal_scope: Option<ScopeId>,
+    ) -> bool {
+        if !tree.is_scope_enabled(scope) {
+            return false;
+        }
+        match modal_scope {
+            Some(modal) => tree.is_scope_within(scope, modal),
+            None => true,
+        }
+    }
+
+    /// 统一提交逻辑焦点迁移，计算 `left_scopes` / `entered_scopes` 并刷新记忆与快照。
+    fn apply_focus(
+        &mut self,
+        tree: &FocusTree,
+        to: Option<FocusId>,
+        cause: FocusCause,
+    ) -> Option<FocusChanged> {
+        let next_visual = match (to, cause) {
+            (None, _) => false,
+            (Some(_), FocusCause::Keyboard) => true,
+            (Some(_), FocusCause::Pointer | FocusCause::Programmatic) => false,
+            (Some(_), FocusCause::Restoration { inherit_visible }) => inherit_visible,
+            (Some(_), FocusCause::Fallback) => self.visual_active,
+        };
+
+        if self.focused == to {
+            self.visual_active = next_visual;
+            if let Some(id) = to {
+                self.refresh_snapshots(tree, id);
+            }
+            return None;
+        }
+
+        let from = self.focused;
+        let new_scopes = to.map_or_else(SmallVec::new, |id| tree.ancestors(id));
+
+        let mut left_scopes: SmallVec<[ScopeId; 4]> = SmallVec::new();
+        for &old_scope in &self.focused_scopes {
+            if !new_scopes.contains(&old_scope) {
+                left_scopes.push(old_scope);
+            }
+        }
+
+        let mut entered_scopes: SmallVec<[ScopeId; 4]> = SmallVec::new();
+        for &new_scope in new_scopes.iter().rev() {
+            if !self.focused_scopes.contains(&new_scope) {
+                entered_scopes.push(new_scope);
+            }
+        }
+
+        self.focused = to;
+        self.visual_active = next_visual;
+        self.focused_scopes = new_scopes;
+
+        if let Some(target) = to {
+            for &scope in &self.focused_scopes {
+                self.last_focused.record(scope, target);
+            }
+            let (direct_scope, prev_sib, next_sib) = tree.direct_sibling_snapshot(target);
+            self.direct_scope = direct_scope;
+            self.prev_sibling = prev_sib;
+            self.next_sibling = next_sib;
+        } else {
+            self.direct_scope = None;
+            self.prev_sibling = None;
+            self.next_sibling = None;
+        }
+
+        Some(FocusChanged {
+            from,
+            to,
+            cause,
+            left_scopes,
+            entered_scopes,
+        })
+    }
+
+    /// 焦点未变化但树拓扑变化时，刷新邻接兄弟与祖先链快照。
+    fn refresh_snapshots(&mut self, tree: &FocusTree, id: FocusId) {
+        self.focused_scopes = tree.ancestors(id);
+        let (direct_scope, prev_sib, next_sib) = tree.direct_sibling_snapshot(id);
+        self.direct_scope = direct_scope;
+        self.prev_sibling = prev_sib;
+        self.next_sibling = next_sib;
+    }
+
+    fn mark_reconciled(&mut self, tree_fp: u64, trap_fp: u64) {
+        self.last_reconciled_tree_fingerprint = Some(tree_fp);
+        self.last_reconciled_trap_fingerprint = trap_fp;
+        self.reconcile_dirty = false;
+    }
+
+    fn trap_fingerprint(&self) -> u64 {
+        let mut h = TRAP_FNV_OFFSET;
+        for entry in &self.trap_stack {
+            h ^= entry.scope.raw();
+            h = h.wrapping_mul(TRAP_FNV_PRIME);
+            let level_bit = match entry.level {
+                FocusTrapLevel::Modal => 1_u64,
+                FocusTrapLevel::LightDismiss => 2_u64,
+            };
+            h ^= level_bit;
+            h = h.wrapping_mul(TRAP_FNV_PRIME);
+        }
+        h
+    }
+}
