@@ -978,3 +978,198 @@ fn runtime_lazy_submenu_deduplicates_opening_event_and_patches_in_place() {
     assert_eq!(rt.app().activated_ids, vec![MenuItemId::new("app.editor")]);
     assert!(!rt.app().service.is_open());
 }
+
+const SLIDER_MENU_KEY: u64 = 0xC009;
+
+struct SliderContextMenuApp {
+    service: ContextMenuService,
+    slider_events: Vec<(Vec<usize>, f32, bool)>,
+    action_events: Vec<Vec<usize>>,
+}
+
+impl SliderContextMenuApp {
+    fn new() -> Self {
+        let mut service = ContextMenuService::new();
+        let items = vec![
+            MenuItem::slider("opt.gain", "Gain", 0.0, 100.0, 10.0, 50.0)
+                .with_value_label("50%")
+                .with_disabled_hint("Locked"),
+            MenuItem::slider("opt.locked", "Locked", 0.0, 100.0, 10.0, 20.0)
+                .with_disabled(true)
+                .with_disabled_hint("Unavailable"),
+            MenuItem::action("Apply").with_id("opt.apply"),
+        ];
+        let _ = service.open(Vec2::new(40.0, 40.0), ANCHOR_KEY, None, items);
+        Self {
+            service,
+            slider_events: Vec::new(),
+            action_events: Vec::new(),
+        }
+    }
+}
+
+impl Application for SliderContextMenuApp {
+    type State = ();
+
+    fn init(&mut self, _ctx: &mut AppContext) {}
+
+    fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+        view.button(ANCHOR_KEY, ButtonDesc::label("Anchor"));
+        let viewport = view.viewport_rect();
+        if let Some(desc) = self.service.current_desc(220.0, 320.0, viewport) {
+            view.context_menu(SLIDER_MENU_KEY, desc, self.service.state());
+        }
+    }
+
+    fn reduce(
+        &mut self,
+        _state: &mut Self::State,
+        event: AppEvent,
+        _ctx: &mut AppContext,
+    ) -> EventOutcome {
+        match event {
+            AppEvent::ContextMenuSliderChanged {
+                menu,
+                path,
+                value,
+                committed,
+            } if menu == SLIDER_MENU_KEY => {
+                let token = self.service.session_token();
+                let _ = self.service.set_slider_value_by_path(&path, value, token);
+                self.slider_events.push((path, value, committed));
+                return EventOutcome::stopping(DirtyFlags::ALL);
+            }
+            AppEvent::ContextMenuAction { menu, path } if menu == SLIDER_MENU_KEY => {
+                self.action_events.push(path);
+                return EventOutcome::stopping(DirtyFlags::ALL);
+            }
+            AppEvent::OverlayDismissed { node } if node == SLIDER_MENU_KEY => {
+                let _ = self.service.dismiss(ContextMenuDismissReason::Escape);
+                return EventOutcome::new(DirtyFlags::ALL);
+            }
+            _ => {}
+        }
+        EventOutcome::new(DirtyFlags::NONE)
+    }
+}
+
+#[test]
+fn runtime_context_menu_slider_drag_outside_keeps_open_and_commits_on_release() {
+    let mut rt = AppRuntime::new(SliderContextMenuApp::new(), Vec2::new(800.0, 600.0));
+    rt.frame(0.0);
+
+    let viewport = Rect::new(0.0, 0.0, 800.0, 600.0);
+    let desc = rt
+        .app()
+        .service
+        .current_desc(220.0, 320.0, viewport)
+        .expect("slider menu desc");
+    let track = desc
+        .slider_track_rect_at(0, 0.0)
+        .expect("enabled slider track rect");
+
+    // 1. 点击禁用态滑块（索引 1）：完全忽略，不派发事件且不关闭菜单。
+    let disabled_track = desc
+        .slider_track_rect_at(1, 0.0)
+        .expect("disabled slider track rect");
+    let disabled_pos = disabled_track.center();
+    rt.pointer_move(disabled_pos);
+    rt.pointer_down(disabled_pos, PointerButton::Left);
+    rt.pointer_up(disabled_pos, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+
+    assert!(
+        rt.app().slider_events.is_empty(),
+        "disabled slider item must ignore pointer input"
+    );
+    assert!(rt.app().service.is_open());
+
+    // 2. 在启用滑块轨道 30% 位置按下：进入捕获态并派发 committed = false。
+    let press_pos = Vec2::new(track.origin.x + track.width() * 0.30, track.center().y);
+    rt.pointer_move(press_pos);
+    rt.pointer_down(press_pos, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.app().service.is_open());
+    assert!(rt.overlays().stack().contains(SLIDER_MENU_KEY));
+    assert_eq!(rt.app().slider_events.len(), 1);
+    assert_eq!(rt.app().slider_events[0].0, vec![0]);
+    assert!((rt.app().slider_events[0].1 - 30.0).abs() < 1e-4);
+    assert!(!rt.app().slider_events[0].2);
+
+    // 3. 拖拽到菜单外侧右侧（超出菜单边界）：菜单保持打开且持续派发 committed = false（钳制至 100.0）。
+    let outside_right = Vec2::new(desc.rect.max().x + 120.0, desc.rect.max().y + 80.0);
+    rt.pointer_move(outside_right);
+    rt.frame(1.0 / 60.0);
+
+    assert!(
+        rt.app().service.is_open(),
+        "dragging slider outside menu must not dismiss menu"
+    );
+    assert!(rt.overlays().stack().contains(SLIDER_MENU_KEY));
+    let last_drag = rt.app().slider_events.last().expect("drag event");
+    assert!((last_drag.1 - 100.0).abs() < 1e-4);
+    assert!(!last_drag.2);
+
+    // 4. 在菜单外部释放鼠标：派发 committed = true，菜单仍保持打开且不误发 ContextMenuAction。
+    rt.pointer_up(outside_right, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+
+    assert!(
+        rt.app().service.is_open(),
+        "releasing slider must keep menu open"
+    );
+    assert!(rt.overlays().stack().contains(SLIDER_MENU_KEY));
+    assert!(rt.app().action_events.is_empty());
+    let commit = rt.app().slider_events.last().expect("commit event");
+    assert_eq!(commit.0, vec![0]);
+    assert!((commit.1 - 100.0).abs() < 1e-4);
+    assert!(commit.2);
+
+    // 5. 键盘左右方向键微调（焦点停留在第 0 项，当前值 100.0）：ArrowLeft 步减 10 并直接提交。
+    let _ = rt.key(
+        unbound_app::AppKey::Left,
+        true,
+        unbound_app::Modifiers::default(),
+    );
+    rt.frame(1.0 / 60.0);
+    let step_left = rt.app().slider_events.last().expect("arrow left event");
+    assert_eq!(step_left.0, vec![0]);
+    assert!((step_left.1 - 90.0).abs() < 1e-4);
+    assert!(step_left.2);
+    assert!(rt.app().service.is_open());
+
+    let _ = rt.key(
+        unbound_app::AppKey::Right,
+        true,
+        unbound_app::Modifiers::default(),
+    );
+    rt.frame(1.0 / 60.0);
+    let step_right = rt.app().slider_events.last().expect("arrow right event");
+    assert_eq!(step_right.0, vec![0]);
+    assert!((step_right.1 - 100.0).abs() < 1e-4);
+    assert!(step_right.2);
+    assert!(rt.app().service.is_open());
+
+    // 6. 拖拽途中按 Escape：通过 OverlayManager LIFO 关闭菜单并清理捕获态。
+    rt.pointer_down(press_pos, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    let _ = rt.key(
+        unbound_app::AppKey::Escape,
+        true,
+        unbound_app::Modifiers::default(),
+    );
+    rt.frame(1.0 / 60.0);
+
+    assert!(!rt.app().service.is_open());
+    assert!(!rt.overlays().stack().contains(SLIDER_MENU_KEY));
+    let count_after_esc = rt.app().slider_events.len();
+    rt.pointer_move(outside_right);
+    rt.pointer_up(outside_right, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.app().slider_events.len(),
+        count_after_esc,
+        "Escape must clear active slider capture so subsequent pointer events do not fire"
+    );
+}

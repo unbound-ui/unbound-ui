@@ -1132,6 +1132,17 @@ pub enum AppEvent {
         /// 从根菜单到被激活叶子项的索引路径（顶层项长度为 1，子菜单项长度 >= 2）。
         path: Vec<usize>,
     },
+    /// 上下文菜单嵌入式滑块值变化（拖拽期间 `committed = false`，松手或键盘步进 `committed = true`）。
+    ContextMenuSliderChanged {
+        /// 调用 `ViewBuilder::context_menu` 时传入的有效菜单键。
+        menu: u64,
+        /// 从根菜单到目标滑块项的索引路径（顶层项长度为 1，子菜单项长度 >= 2）。
+        path: Vec<usize>,
+        /// 步进量化并钳制至 `[min, max]` 后的当前数值。
+        value: f32,
+        /// 是否为已提交值（指针释放或键盘步进为 `true`，指针按下与拖拽过程为 `false`）。
+        committed: bool,
+    },
     /// 上下文菜单顶部横向快捷操作按钮被点击激活。
     ContextMenuQuickAction {
         /// 调用 `ViewBuilder::context_menu` 时传入的有效菜单键。
@@ -1170,7 +1181,8 @@ impl AppEvent {
             | AppEvent::NodePointerMove { node, .. }
             | AppEvent::NodePointerLeave { node } => Some(*node),
             AppEvent::ContextMenuAction { menu, .. }
-            | AppEvent::ContextMenuQuickAction { menu, .. } => Some(*menu),
+            | AppEvent::ContextMenuQuickAction { menu, .. }
+            | AppEvent::ContextMenuSliderChanged { menu, .. } => Some(*menu),
             _ => None,
         }
     }
@@ -12110,6 +12122,30 @@ pub struct FrameReport {
     pub tile_atlas_ops: Vec<TileAtlasOp>,
 }
 
+/// 上下文菜单嵌入式滑块条目的实时轨道几何与规格快照。
+#[derive(Clone, Debug)]
+struct ActiveContextMenuSliderMeta {
+    /// 滑块轨道在视口中的矩形（已计入滚动偏移）。
+    track_rect: Rect,
+    /// 滑块规格（含 `min`/`max`/`step`/`value`）。
+    spec: unbound_widgets::MenuSliderSpec,
+}
+
+/// 正在进行指针捕获拖拽的上下文菜单嵌入式滑块会话。
+#[derive(Clone, Debug)]
+struct ActiveContextMenuSliderDrag {
+    /// 所属上下文菜单的用户键（`ViewBuilder::context_menu` 有效键）。
+    menu_owner_key: u64,
+    /// 目标滑块项的完整索引路径。
+    path: Vec<usize>,
+    /// 捕获开始时冻结的轨道矩形（视口坐标）。
+    track_rect: Rect,
+    /// 滑块规格（用于指针横坐标到 `[min, max]` 的步进量化映射）。
+    spec: unbound_widgets::MenuSliderSpec,
+    /// 最近一次派发的步进量化数值（用于拖动去重）。
+    last_value: f32,
+}
+
 /// 单条上下文菜单项的交互元数据快照。
 struct ActiveContextMenuItemMeta {
     /// 是否可交互选中。
@@ -12122,6 +12158,8 @@ struct ActiveContextMenuItemMeta {
     needs_lazy_load: bool,
     /// 稳定语义标识（供懒加载事件派发）。
     id: Option<unbound_widgets::MenuItemId>,
+    /// 若为嵌入式滑块行，记录其轨道几何与规格快照。
+    slider: Option<ActiveContextMenuSliderMeta>,
 }
 
 /// 单层已展开上下文菜单面板的布局与交互反解快照。
@@ -12132,6 +12170,8 @@ struct ActiveContextMenuLevel {
     path: Vec<usize>,
     /// 当前层级面板在视口中的实际矩形。
     rect: Rect,
+    /// 当前层级高亮行索引（用于无焦点环时的键盘方向键回退解析）。
+    highlighted: Option<usize>,
     /// 当前层级每项的交互元数据。
     items: Vec<ActiveContextMenuItemMeta>,
 }
@@ -12446,6 +12486,10 @@ pub struct AppRuntime<A: Application> {
     active_context_menus: Vec<ActiveContextMenu>,
     /// 跨帧持久化的上下文菜单级联子菜单展开路径（按 `owner_key` 索引）。
     context_menu_submenu_paths: FxHashMap<u64, Vec<usize>>,
+    /// 当前正在拖拽的上下文菜单嵌入式滑块捕获会话（拖拽期间阻止外点关闭）。
+    active_context_menu_slider_drag: Option<ActiveContextMenuSliderDrag>,
+    /// 刚完成嵌入式滑块指针释放时抑制紧随其后的合成 `Click`，避免误发 `ContextMenuAction`。
+    suppress_context_menu_slider_click: bool,
     context_menu_lazy_dispatched: FxHashMap<
         u64,
         (
@@ -12655,6 +12699,8 @@ impl<A: Application> AppRuntime<A> {
             dismissed_select_popups: FxHashSet::default(),
             active_context_menus: Vec::new(),
             context_menu_submenu_paths: FxHashMap::default(),
+            active_context_menu_slider_drag: None,
+            suppress_context_menu_slider_click: false,
             context_menu_lazy_dispatched: FxHashMap::default(),
             window_screen_origin: (0, 0),
             last_moved_pos: None,
@@ -15207,6 +15253,8 @@ impl<A: Application> AppRuntime<A> {
         let synced_cursor = self.ctx.cursor;
         if let Some(event) = event {
             flags = flags.merge(self.reduce_pointer(event));
+        } else if let Some(slider_dirty) = self.try_drag_active_context_menu_slider(pos) {
+            flags = flags.merge(slider_dirty);
         }
         if self.ctx.cursor != synced_cursor {
             self.app_cursor_override = Some(self.ctx.cursor);
@@ -15466,6 +15514,7 @@ impl<A: Application> AppRuntime<A> {
         }
         if button == PointerButton::Left
             && !select_popup_hit
+            && self.active_context_menu_slider_drag.is_none()
             && !self.pointer_hits_top_light_dismiss_overlay_subtree(pos)
         {
             let closed_nodes = self
@@ -16192,6 +16241,17 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
+        // 阶段 1.5：若当前上下文菜单聚焦/高亮在嵌入式滑块行上，`ArrowLeft`/`ArrowRight`
+        // 按 `step` 步进并直接提交 `committed: true`（滑块行无子菜单，不与级联子菜单展开冲突）。
+        if pressed && matches!(key, AppKey::Left | AppKey::Right) {
+            let direction = if key == AppKey::Right { 1 } else { -1 };
+            if let Some(slider_dirty) = self.try_step_focused_context_menu_slider(direction) {
+                flags = flags.merge(slider_dirty);
+                self.mark(flags);
+                return (flags, true);
+            }
+        }
+
         // 阶段 2（无顶层浮层，或焦点位于顶层浮层子树内部）：
         // 先沿当前聚焦节点的逻辑父链冒泡；若某一级消费并返回 `Propagation::Stop`，
         // 则不再交由外层覆盖层 Escape、焦点导航或全局快捷键兜底截胡。
@@ -16443,6 +16503,15 @@ impl<A: Application> AppRuntime<A> {
     ) -> DirtyFlags {
         self.context_menu_submenu_paths.remove(&node);
         self.context_menu_lazy_dispatched.remove(&node);
+        if self
+            .active_context_menu_slider_drag
+            .as_ref()
+            .is_some_and(|drag| drag.menu_owner_key == node)
+        {
+            self.active_context_menu_slider_drag = None;
+            self.suppress_context_menu_slider_click = false;
+            let _ = self.router.cancel();
+        }
         self.registered_address_bar_overlays.remove(&node);
         // 同步关闭对应运行时托管 `Select` 弹层状态。
         if let Some(pos) = self
@@ -19755,7 +19824,46 @@ impl<A: Application> AppRuntime<A> {
                     self.suppress_scrollbar_click = false;
                     self.suppress_scrollbar_double_click = false;
                     self.suppress_next_double_click = false;
+                    self.suppress_context_menu_slider_click = false;
                     self.last_click_consumed_target = None;
+                    if let Some(node) = target {
+                        if let Some((menu_owner_key, path, slider)) =
+                            self.resolve_context_menu_slider(node)
+                        {
+                            let value = slider
+                                .spec
+                                .value_from_track_x(slider.track_rect, position.x);
+                            self.active_context_menu_slider_drag =
+                                Some(ActiveContextMenuSliderDrag {
+                                    menu_owner_key,
+                                    path: path.clone(),
+                                    track_rect: slider.track_rect,
+                                    spec: slider.spec,
+                                    last_value: value,
+                                });
+                            self.update_active_context_menu_slider_value(
+                                menu_owner_key,
+                                &path,
+                                value,
+                            );
+                            let _ = self.focus.focus(node, FocusCause::Pointer);
+                            self.sync_focus_context();
+                            self.suppress_next_double_click = true;
+                            self.last_pointer_down_target = None;
+                            self.last_pointer_down_path.clear();
+                            self.force_rebuild = true;
+                            let dirty = self
+                                .dispatch(AppEvent::ContextMenuSliderChanged {
+                                    menu: menu_owner_key,
+                                    path,
+                                    value,
+                                    committed: false,
+                                })
+                                .merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT);
+                            self.mark(dirty);
+                            return dirty;
+                        }
+                    }
                     if self.current_modifiers.shift && self.try_jump_scrollbar_track(position) {
                         self.scrollbar_press_consumed = true;
                         self.suppress_scrollbar_click = true;
@@ -19889,6 +19997,9 @@ impl<A: Application> AppRuntime<A> {
                 delta: _,
                 target,
             } => {
+                if let Some(dirty) = self.try_drag_active_context_menu_slider(position) {
+                    return dirty;
+                }
                 if let Some(dirty) = self.try_drag_active_scrollbar(position) {
                     return dirty;
                 }
@@ -19904,6 +20015,9 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 button,
             } => {
+                if let Some(dirty) = self.try_drag_active_context_menu_slider(position) {
+                    return dirty;
+                }
                 if let Some(dirty) = self.try_drag_active_scrollbar(position) {
                     return dirty;
                 }
@@ -19919,6 +20033,9 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 delta,
             } => {
+                if let Some(dirty) = self.try_drag_active_context_menu_slider(position) {
+                    return dirty;
+                }
                 if let Some(dirty) = self.try_drag_active_scrollbar(position) {
                     return dirty;
                 }
@@ -19934,6 +20051,9 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 button,
             } => {
+                if button == PointerButton::Left && self.active_context_menu_slider_drag.is_some() {
+                    return DirtyFlags::NONE;
+                }
                 if button == PointerButton::Left
                     && (self.scrollbar_press_consumed
                         || self.suppress_scrollbar_click
@@ -19955,6 +20075,29 @@ impl<A: Application> AppRuntime<A> {
                 button,
             } => {
                 if button == PointerButton::Left {
+                    if let Some(drag) = self.active_context_menu_slider_drag.take() {
+                        let value = drag.spec.value_from_track_x(drag.track_rect, position.x);
+                        self.update_active_context_menu_slider_value(
+                            drag.menu_owner_key,
+                            &drag.path,
+                            value,
+                        );
+                        self.suppress_context_menu_slider_click = true;
+                        self.suppress_next_double_click = true;
+                        self.last_pointer_down_target = None;
+                        self.last_pointer_down_path.clear();
+                        self.force_rebuild = true;
+                        let dirty = self
+                            .dispatch(AppEvent::ContextMenuSliderChanged {
+                                menu: drag.menu_owner_key,
+                                path: drag.path,
+                                value,
+                                committed: true,
+                            })
+                            .merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT);
+                        self.mark(dirty);
+                        return dirty;
+                    }
                     let mut scroll_released = false;
                     for area in self.scroll_areas.iter().rev().cloned() {
                         let desc = area.to_scroll_view_desc();
@@ -20053,6 +20196,12 @@ impl<A: Application> AppRuntime<A> {
                 position,
                 count,
             } => {
+                if core::mem::take(&mut self.suppress_context_menu_slider_click) {
+                    self.suppress_next_double_click = true;
+                    self.last_pointer_down_target = None;
+                    self.last_pointer_down_path.clear();
+                    return DirtyFlags::NONE;
+                }
                 if core::mem::take(&mut self.suppress_scrollbar_click) {
                     self.suppress_scrollbar_double_click = true;
                     self.last_pointer_down_target = None;
@@ -20273,6 +20422,8 @@ impl<A: Application> AppRuntime<A> {
         self.suppress_scrollbar_click = false;
         self.suppress_scrollbar_double_click = false;
         self.suppress_next_double_click = false;
+        self.active_context_menu_slider_drag = None;
+        self.suppress_context_menu_slider_click = false;
         self.last_pointer_down_stopped_node = None;
         self.last_click_consumed_target = None;
         self.last_pointer_down_target = None;
@@ -20767,6 +20918,14 @@ impl<A: Application> AppRuntime<A> {
         self.sync_overlay_context();
         for &node in &closed {
             self.context_menu_submenu_paths.remove(&node);
+            if self
+                .active_context_menu_slider_drag
+                .as_ref()
+                .is_some_and(|drag| drag.menu_owner_key == node)
+            {
+                self.active_context_menu_slider_drag = None;
+                self.suppress_context_menu_slider_click = false;
+            }
             let _ = self.dispatch(AppEvent::OverlayDismissed { node });
         }
         self.force_rebuild = true;
@@ -20912,6 +21071,117 @@ impl<A: Application> AppRuntime<A> {
             self.mark(dirty);
         }
         dirty
+    }
+
+    /// 将命中的菜单项子热区反解为可用嵌入式滑块的归属菜单键、索引路径与轨道规格快照。
+    fn resolve_context_menu_slider(
+        &self,
+        target: u64,
+    ) -> Option<(u64, Vec<usize>, ActiveContextMenuSliderMeta)> {
+        for menu in self.active_context_menus.iter().rev() {
+            for level in menu.levels.iter().rev() {
+                for (idx, meta) in level.items.iter().enumerate() {
+                    if meta.selectable
+                        && target == unbound_widgets::menu_item_node(level.panel_key, idx)
+                    {
+                        if let Some(slider) = meta.slider.as_ref() {
+                            let mut full_path = level.path.clone();
+                            full_path.push(idx);
+                            return Some((menu.owner_key, full_path, slider.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 原地同步本帧菜单快照中的滑块当前值，确保同一帧连续按键步进不会读到陈旧数值。
+    fn update_active_context_menu_slider_value(
+        &mut self,
+        menu_owner_key: u64,
+        path: &[usize],
+        value: f32,
+    ) {
+        let Some((&item_idx, parent_path)) = path.split_last() else {
+            return;
+        };
+        for menu in self.active_context_menus.iter_mut().rev() {
+            if menu.owner_key != menu_owner_key {
+                continue;
+            }
+            for level in &mut menu.levels {
+                if level.path.as_slice() == parent_path {
+                    if let Some(meta) = level.items.get_mut(item_idx) {
+                        if let Some(slider) = meta.slider.as_mut() {
+                            slider.spec.value = value;
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    /// 在嵌入式滑块指针捕获拖拽期间，将当前指针位置映射为步进量化值并在变化时派发 `committed: false`。
+    fn try_drag_active_context_menu_slider(&mut self, position: Vec2) -> Option<DirtyFlags> {
+        let drag = self.active_context_menu_slider_drag.as_mut()?;
+        let next_value = drag.spec.value_from_track_x(drag.track_rect, position.x);
+        if (next_value - drag.last_value).abs() <= f32::EPSILON {
+            return Some(DirtyFlags::NONE);
+        }
+        drag.last_value = next_value;
+        let menu = drag.menu_owner_key;
+        let path = drag.path.clone();
+        self.update_active_context_menu_slider_value(menu, &path, next_value);
+        self.force_rebuild = true;
+        let dirty = self
+            .dispatch(AppEvent::ContextMenuSliderChanged {
+                menu,
+                path,
+                value: next_value,
+                committed: false,
+            })
+            .merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT);
+        self.mark(dirty);
+        Some(dirty)
+    }
+
+    /// 当键盘焦点（或顶层上下文菜单高亮行）位于可用嵌入式滑块行时，按 `direction`（`-1`/`+1`）步进并提交。
+    fn try_step_focused_context_menu_slider(&mut self, direction: i32) -> Option<DirtyFlags> {
+        let resolved = self
+            .ctx
+            .focused
+            .and_then(|focused| self.resolve_context_menu_slider(focused))
+            .or_else(|| {
+                let menu = self.active_context_menus.last()?;
+                let level = menu.levels.last()?;
+                let idx = level.highlighted?;
+                let meta = level.items.get(idx)?;
+                if !meta.selectable {
+                    return None;
+                }
+                let slider = meta.slider.as_ref()?.clone();
+                let mut full_path = level.path.clone();
+                full_path.push(idx);
+                Some((menu.owner_key, full_path, slider))
+            })?;
+        let (menu_owner_key, path, slider) = resolved;
+        let next_value = slider.spec.step_delta(direction);
+        self.update_active_context_menu_slider_value(menu_owner_key, &path, next_value);
+        self.force_rebuild = true;
+        let dirty = if (next_value - slider.spec.value).abs() > f32::EPSILON {
+            self.dispatch(AppEvent::ContextMenuSliderChanged {
+                menu: menu_owner_key,
+                path,
+                value: next_value,
+                committed: true,
+            })
+            .merge(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
+        } else {
+            DirtyFlags::NONE
+        };
+        Some(dirty)
     }
 
     fn handle_select_option_click(&mut self, target_key: u64) -> bool {

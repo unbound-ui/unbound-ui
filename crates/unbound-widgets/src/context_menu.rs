@@ -10,8 +10,9 @@ use unbound_theme::SurfaceOverride;
 
 use crate::menu::{
     MENU_PANEL_PADDING, MENU_QUICK_ACTION_MIN_WIDTH, MenuDesc, MenuItem, MenuItemId,
-    MenuQuickAction, MenuState, find_menu_item_by_id, find_menu_item_by_path, measure_menu_width,
-    sanitize_menu_separators, set_menu_item_checked_by_id, set_menu_item_segment_by_id,
+    MenuQuickAction, MenuState, find_menu_item_by_id, find_menu_item_by_path,
+    find_menu_item_by_path_mut, measure_menu_width, sanitize_menu_separators,
+    set_menu_item_checked_by_id, set_menu_item_segment_by_id,
 };
 use crate::overlay::{Placement, TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup};
 
@@ -395,6 +396,26 @@ impl ContextMenuService {
         })
     }
 
+    /// 按多级索引路径更新嵌入式滑块条目的当前数值（保持菜单打开，校验会话令牌）。
+    pub fn set_slider_value_by_path(
+        &mut self,
+        path: &[usize],
+        value: f32,
+        token: SessionToken,
+    ) -> Option<f32> {
+        if !self.open || token != self.session_token {
+            return None;
+        }
+        let item = find_menu_item_by_path_mut(&mut self.items, path)?;
+        if item.disabled || item.separator {
+            return None;
+        }
+        let spec = item.slider.as_mut()?;
+        let quantized = spec.quantize(value);
+        spec.value = quantized;
+        Some(quantized)
+    }
+
     /// 基于当前会话项自动测宽并在视口内锚定构造 Win11 上下文菜单描述符。
     #[must_use]
     pub fn current_desc(&self, min_width: f32, max_width: f32, viewport: Rect) -> Option<MenuDesc> {
@@ -705,7 +726,9 @@ impl Clone for DirectionLockCell {
 
 impl core::fmt::Debug for DirectionLockCell {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_tuple("DirectionLockCell").field(&self.get()).finish()
+        f.debug_tuple("DirectionLockCell")
+            .field(&self.get())
+            .finish()
     }
 }
 
@@ -1338,7 +1361,10 @@ mod tests {
             .expect("open succeeds");
 
         // 陈旧令牌不得修补。
-        assert!(!svc.patch_items(SessionToken(token.raw() + 99), vec![MenuItem::action("Bad")]));
+        assert!(!svc.patch_items(
+            SessionToken(token.raw() + 99),
+            vec![MenuItem::action("Bad")]
+        ));
         assert!(!svc.patch_submenu(
             SessionToken(token.raw() + 99),
             &MenuItemId::new("open_with"),
