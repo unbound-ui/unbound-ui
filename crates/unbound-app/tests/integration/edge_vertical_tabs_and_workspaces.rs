@@ -17,9 +17,8 @@ use unbound_input::PointerButton;
 use unbound_math::Vec2;
 use unbound_widgets::{
     VERTICAL_STRIP_COLLAPSED_WIDTH, VERTICAL_STRIP_DIVIDER_HEIGHT,
-    workspace_color_group_add_node, workspace_color_group_edit_node,
-    workspace_color_group_preset_rgba, workspace_tab_actions_node,
-    vertical_tab_workspace_menu_node,
+    vertical_tab_workspace_menu_node, workspace_color_group_add_node,
+    workspace_color_group_edit_node, workspace_color_group_preset_rgba, workspace_tab_actions_node,
 };
 use unbound_workspace::{
     ContentId, OpenSpaceInNewWindowOutcome, SlotId, SplitDirection, TabGroupColor, WindowId,
@@ -128,12 +127,7 @@ fn make_workspace_with_tabs(
         WorkspacePolicy::default(),
     );
     let root_group = ws.root().first_group_id().expect("root group");
-    let first_slot = ws
-        .root()
-        .find_group(root_group)
-        .expect("group")
-        .slots[0]
-        .id;
+    let first_slot = ws.root().find_group(root_group).expect("group").slots[0].id;
     let mut slots = vec![first_slot];
     for idx in 2..=tab_count {
         let slot_id = ws
@@ -262,7 +256,12 @@ fn vertical_tab_bar_dual_state_new_tab_pinned_divider_and_wheel_scroll() {
 fn vertical_unpinned_rail_120ms_open_200ms_close_and_overlay_collapse_lock() {
     let (mut ws, root_group, slots) = make_workspace_with_tabs(3);
     let cg_id = ws
-        .create_color_group(root_group, &[slots[0], slots[1]], "Alpha", TabGroupColor::Blue)
+        .create_color_group(
+            root_group,
+            &[slots[0], slots[1]],
+            "Alpha",
+            TabGroupColor::Blue,
+        )
         .expect("create color group");
 
     let (app, _) = EdgeShellApp::new(ws, WorkspaceShellConfig::default());
@@ -454,7 +453,11 @@ fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
     );
     let cg_id = {
         let shell = rt.app().shell.borrow();
-        let group = shell.workspace().root().find_group(root_group).expect("group");
+        let group = shell
+            .workspace()
+            .root()
+            .find_group(root_group)
+            .expect("group");
         assert_eq!(group.color_groups.len(), 1);
         let cg = &group.color_groups[0];
         assert_eq!(group.color_group_slot_ids(cg.id).len(), 2);
@@ -527,7 +530,11 @@ fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
     rt.frame(1.0 / 60.0);
 
     let shell = rt.app().shell.borrow();
-    let group = shell.workspace().root().find_group(root_group).expect("group");
+    let group = shell
+        .workspace()
+        .root()
+        .find_group(root_group)
+        .expect("group");
     assert!(group.color_groups.is_empty());
     assert_eq!(group.slots.len(), 3);
 }
@@ -581,7 +588,11 @@ fn vertical_slow_drag_400ms_inline_group_actions_reorder_and_4edge_split_dock() 
 
     let (group_key, cg_id) = {
         let shell = rt.app().shell.borrow();
-        let g = shell.workspace().root().find_group(root_group).expect("group");
+        let g = shell
+            .workspace()
+            .root()
+            .find_group(root_group)
+            .expect("group");
         assert_eq!(g.color_groups.len(), 1);
         (shell.group_node_key(root_group), g.color_groups[0].id)
     };
@@ -596,7 +607,11 @@ fn vertical_slow_drag_400ms_inline_group_actions_reorder_and_4edge_split_dock() 
 
     {
         let shell = rt.app().shell.borrow();
-        let g = shell.workspace().root().find_group(root_group).expect("group");
+        let g = shell
+            .workspace()
+            .root()
+            .find_group(root_group)
+            .expect("group");
         assert_eq!(g.color_group_slot_ids(cg_id).len(), 3);
     }
 
@@ -623,16 +638,16 @@ fn vertical_slow_drag_400ms_inline_group_actions_reorder_and_4edge_split_dock() 
         let (cg, moved_slots, _, emptied) = ws
             .detach_color_group_for_transfer(root_group, cg_id)
             .expect("detach color group");
-        assert!(!emptied, "remaining standalone tab keeps source group alive");
+        assert!(
+            !emptied,
+            "remaining standalone tab keeps source group alive"
+        );
         assert_eq!(moved_slots.len(), 3);
         let (new_group_id, _, _) = ws
             .attach_color_group_as_split(cg, moved_slots, root_group, SplitDirection::Right)
             .expect("attach color group as right split");
         assert!(validate_tree(ws.root()).is_ok());
-        let new_group = ws
-            .root()
-            .find_group(new_group_id)
-            .expect("new split group");
+        let new_group = ws.root().find_group(new_group_id).expect("new split group");
         assert_eq!(new_group.color_groups.len(), 1);
         assert_eq!(new_group.slots.len(), 3);
     }
@@ -659,8 +674,25 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
     let mut rt = AppRuntime::new(app, Vec2::new(1280.0, 760.0));
     rt.frame(0.0);
 
-    // 1. 水平多窗格分屏：验证副窗格绝不重复发射左上角 `TabActions` 按钮。
-    let right_key = rt.app().shell.borrow().group_node_key(right_group);
+    // 1. 水平多窗格分屏：验证窗口顶层保留且仅发射 1 个 `TabActions` 按钮与 1 个工作区切换药丸，副窗格零重复。
+    let (window_actions_key, right_key, pill_key) = {
+        let shell = rt.app().shell.borrow();
+        (
+            shell.window_tab_actions_key(),
+            shell.group_node_key(right_group),
+            shell.workspace_switcher_pill_key(),
+        )
+    };
+    let window_actions_count = rt
+        .scene()
+        .regions
+        .iter()
+        .filter(|r| r.node == window_actions_key)
+        .count();
+    assert_eq!(
+        window_actions_count, 1,
+        "multi-pane horizontal window must emit exactly one window-level TabActions trigger"
+    );
     let right_actions_count = rt
         .scene()
         .regions
@@ -670,6 +702,16 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
     assert_eq!(
         right_actions_count, 0,
         "secondary split pane must never duplicate window-level TabActions trigger"
+    );
+    let horiz_pill_count = rt
+        .scene()
+        .regions
+        .iter()
+        .filter(|r| r.node == pill_key)
+        .count();
+    assert_eq!(
+        horiz_pill_count, 1,
+        "multi-pane horizontal window must emit exactly one window-level WorkspaceSwitcherPill"
     );
 
     // 切换至垂直标签栏多窗格分屏：验证整窗仅发射唯一的垂直标签栏顶栏菜单按钮。
@@ -691,25 +733,28 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
         "multi-pane vertical window must emit exactly one window-level top-left trigger"
     );
 
-    // 2. 验证窗口顶层工作区切换药丸开关 `WorkspaceSpacesFlyout`（每窗唯一键）。
-    let pill_key = rt.app().shell.borrow().workspace_switcher_pill_key();
-    {
-        let mut ctx = AppContext::new(Vec2::new(1280.0, 760.0));
-        let mut shell = rt.app().shell.borrow_mut();
-        let mut delegate = rt.app().delegate.borrow_mut();
-        let res = shell.handle_event(
-            &AppEvent::Click {
-                node: pill_key,
-                pos: Vec2::new(36.0, 18.0),
-                count: 1,
-            },
-            &mut ctx,
-            &mut *delegate,
-        );
-        assert!(res.handled);
-        assert!(shell.is_workspace_spaces_flyout_open());
-        shell.close_workspace_spaces_flyout();
-    }
+    // 2. 验证窗口顶层工作区切换药丸通过真实 `AppRuntime` 指针命中开关 `WorkspaceSpacesFlyout`（每窗唯一）。
+    let vert_pill_count = rt
+        .scene()
+        .regions
+        .iter()
+        .filter(|r| r.node == pill_key)
+        .count();
+    assert_eq!(
+        vert_pill_count, 1,
+        "multi-pane vertical window must emit exactly one window-level WorkspaceSwitcherPill"
+    );
+    let pill_pos = hit_center_by_node(&rt, pill_key).expect("workspace switcher pill hit");
+    rt.pointer_move(pill_pos);
+    rt.pointer_down(pill_pos, PointerButton::Left);
+    rt.pointer_up(pill_pos, PointerButton::Left);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.app().shell.borrow().is_workspace_spaces_flyout_open(),
+        "clicking real WorkspaceSwitcherPill must open WorkspaceSpacesFlyout"
+    );
+    rt.app().shell.borrow_mut().close_workspace_spaces_flyout();
+    rt.frame(1.0 / 60.0);
 
     // 3. 三态休眠命名工作区：Active -> WarmSuspended (LRU=3) -> ColdSnapshot 淘汰 + 零后台帧渲染。
     let (default_id, ws2_id, ws3_id, ws4_id, ws5_id) = {
@@ -818,7 +863,9 @@ fn multi_pane_top_chrome_uniqueness_and_three_state_workspace_hibernation() {
     // 4. 验证热唤醒（WarmResumed）、冷懒激活（ColdHydrated）与全局单活跨窗防双写聚焦。
     {
         let mut shell = rt.app().shell.borrow_mut();
-        let _ = shell.switch_space_in_place(ws4_id).expect("warm resume ws4");
+        let _ = shell
+            .switch_space_in_place(ws4_id)
+            .expect("warm resume ws4");
         let t_warm = shell.drain_space_lifecycle_transitions();
         assert!(t_warm.iter().any(|ev| matches!(
             ev,
