@@ -2257,14 +2257,67 @@ impl WorkspaceDragCoordinator {
         Ok(initial_phase)
     }
 
+    /// 构造实时 Tab 拖拽期间的 OS 顶层窗口约束提示，自动排除拆出活窗与试停期隐藏窗口句柄。
+    fn compute_live_tab_drag_os_hint(
+        drag_probe: &dyn PlatformDragProbe,
+        excluded_native_handles: &[isize],
+        session: &LiveTabDragSession,
+        cursor: Point2D,
+    ) -> OsTopmostWindowHint {
+        // 排除当前跟随光标移动的拆出临时窗以及试停期已隐藏的窗口，防止其干扰 OS Z 序命中。
+        let detached_win_id = match session.phase() {
+            Some(LiveTabDragPhase::DetachedLiveWindow { live_window_id, .. }) => {
+                Some(*live_window_id)
+            }
+            _ => None,
+        };
+        let hidden_ids = session.hidden_window_ids();
+        let mut extra_excluded = Vec::new();
+        for &hidden_id in &hidden_ids {
+            if let Some(hidden_entry) = session.hidden_window(hidden_id)
+                && let Some(h) = hidden_entry.native_handle
+            {
+                extra_excluded.push(h);
+            }
+        }
+        let mut candidate_handles = Vec::new();
+        for entry in session.windows() {
+            if detached_win_id == Some(entry.window_id) || hidden_ids.contains(&entry.window_id) {
+                if let Some(h) = entry.native_handle {
+                    extra_excluded.push(h);
+                }
+            } else {
+                candidate_handles.push((entry.window_id, entry.native_handle));
+            }
+        }
+        resolve_os_topmost_hint_with_probe(
+            drag_probe,
+            excluded_native_handles,
+            cursor,
+            &candidate_handles,
+            &extra_excluded,
+        )
+    }
+
     /// 推进浏览器式实时 Tab 拖拽：标签栏内重排、超阈值立即拆真窗、进入他窗/原窗标签栏立即吸回，
-    /// 并先执行 OS 顶层 Z 序探测短路第三方窗口遮挡与桌面空白区域。
+    /// 并先执行 OS 顶层 Z 序探测短路第三方窗口遮挡与桌面空白区域（无外部时钟时启用即时驻留）。
     pub fn update_live_tab_drag(
         &mut self,
         cursor: Point2D,
         modifiers: WorkspaceDragModifiers,
     ) -> Option<LiveTabDragStep> {
-        self.update_live_tab_drag_at(cursor, modifiers, 0)
+        let session = self.live_tab_drag.as_mut()?;
+        // 浏览器式实时拆窗绝不产出空壳幽灵窗或「拖拽停靠」浮动卡片。
+        self.last_ghost_directive = None;
+
+        let os_hint = Self::compute_live_tab_drag_os_hint(
+            self.drag_probe.as_ref(),
+            &self.excluded_native_handles,
+            session,
+            cursor,
+        );
+        session.set_os_topmost_hint(os_hint);
+        session.update(cursor, modifiers.ctrl, modifiers.alt).ok()
     }
 
     /// 带单调时间戳推进浏览器式实时 Tab 拖拽（支持无预览实时停靠防抖与 OS Z 序短路）。
@@ -2278,28 +2331,11 @@ impl WorkspaceDragCoordinator {
         // 浏览器式实时拆窗绝不产出空壳幽灵窗或「拖拽停靠」浮动卡片。
         self.last_ghost_directive = None;
 
-        // 排除当前跟随光标移动的拆出临时窗本身，防止其遮挡下方真实目标窗口。
-        let detached_win_id = match session.phase() {
-            Some(LiveTabDragPhase::DetachedLiveWindow { window_id, .. }) => Some(*window_id),
-            _ => None,
-        };
-        let mut extra_excluded = Vec::new();
-        let mut candidate_handles = Vec::new();
-        for entry in session.windows() {
-            if detached_win_id == Some(entry.window_id) {
-                if let Some(h) = entry.native_handle {
-                    extra_excluded.push(h);
-                }
-            } else {
-                candidate_handles.push((entry.window_id, entry.native_handle));
-            }
-        }
-        let os_hint = resolve_os_topmost_hint_with_probe(
+        let os_hint = Self::compute_live_tab_drag_os_hint(
             self.drag_probe.as_ref(),
             &self.excluded_native_handles,
+            session,
             cursor,
-            &candidate_handles,
-            &extra_excluded,
         );
         session
             .update_with_context(cursor, modifiers.ctrl, modifiers.alt, now_ms, os_hint)
@@ -2400,10 +2436,10 @@ impl WorkspaceDragCoordinator {
         for ws_win_id in &step.hidden_windows {
             if let Some(&plat_id) = window_map.get(ws_win_id) {
                 let _ = coordinator.set_target_window_visible(plat_id, false);
-                if let Some(hwnd) = coordinator.window_hwnd(plat_id) {
-                    if !self.excluded_native_handles.contains(&hwnd) {
-                        self.excluded_native_handles.push(hwnd);
-                    }
+                if let Some(hwnd) = coordinator.window_hwnd(plat_id)
+                    && !self.excluded_native_handles.contains(&hwnd)
+                {
+                    self.excluded_native_handles.push(hwnd);
                 }
             }
         }
@@ -2488,16 +2524,19 @@ impl WorkspaceDragCoordinator {
                 destroyed_window_id,
                 ..
             } => {
-                if let Some(plat_id) = window_map.remove(destroyed_window_id) {
-                    if let Some(prev_hidden) = self.hidden_temp_window_id.replace(plat_id) {
-                        if prev_hidden != plat_id {
-                            let _ = coordinator.schedule_deferred_window_close(prev_hidden);
-                        }
-                    }
-                    let _ = coordinator.set_target_window_visible(plat_id, false);
-                }
                 if self.detached_temp_workspace_window == Some(*destroyed_window_id) {
                     self.detached_temp_workspace_window = None;
+                    if let Some(plat_id) = window_map.remove(destroyed_window_id) {
+                        if let Some(prev_hidden) = self.hidden_temp_window_id.replace(plat_id)
+                            && prev_hidden != plat_id
+                        {
+                            let _ = coordinator.schedule_deferred_window_close(prev_hidden);
+                        }
+                        let _ = coordinator.set_target_window_visible(plat_id, false);
+                    }
+                } else if let Some(&plat_id) = window_map.get(destroyed_window_id) {
+                    // 基线单标签源窗试停期仅隐藏挂起复用，绝不移出 window_map 或加入延迟关窗队列。
+                    let _ = coordinator.set_target_window_visible(plat_id, false);
                 }
                 coordinator.set_cross_window_drag_excluded_window(None);
                 None
@@ -2532,8 +2571,8 @@ impl WorkspaceDragCoordinator {
                 None
             }
             LiveTabDragAction::RolledBack {
+                restored_window_ids,
                 destroyed_temp_windows,
-                ..
             } => {
                 if let Some(hidden_plat_id) = self.hidden_temp_window_id.take() {
                     let _ = coordinator.schedule_deferred_window_close(hidden_plat_id);
@@ -2542,6 +2581,11 @@ impl WorkspaceDragCoordinator {
                 for ws_win_id in destroyed_temp_windows {
                     if let Some(plat_id) = window_map.remove(ws_win_id) {
                         let _ = coordinator.schedule_deferred_window_close(plat_id);
+                    }
+                }
+                for ws_win_id in restored_window_ids {
+                    if let Some(&plat_id) = window_map.get(ws_win_id) {
+                        let _ = coordinator.set_target_window_visible(plat_id, true);
                     }
                 }
                 coordinator.set_cross_window_drag_excluded_window(None);
@@ -3339,17 +3383,17 @@ fn resolve_os_topmost_hint_with_probe(
     filter.exclude_hwnds(base_excluded.iter().copied());
     filter.exclude_hwnds(extra_excluded.iter().copied());
     for &(_, hwnd) in candidate_handles {
-        if let Some(h) = hwnd {
-            if !filter.is_excluded(h) {
-                filter.app_target_hwnds.push(h);
-            }
+        if let Some(h) = hwnd
+            && !filter.is_excluded(h)
+        {
+            filter.app_target_hwnds.push(h);
         }
     }
     if filter.app_target_hwnds.is_empty() {
         return OsTopmostWindowHint::Unconstrained;
     }
     let screen_pt = (cursor.x.round() as i32, cursor.y.round() as i32);
-    match drag_probe.probe_topmost_window_at_point(screen_pt, &filter) {
+    match drag_probe.probe_topmost_window_at_point(screen_pt.0, screen_pt.1, &filter) {
         ZOrderHitTarget::AppWindow { hwnd, .. } => candidate_handles
             .iter()
             .find_map(|&(wid, h)| (h == Some(hwnd)).then_some(OsTopmostWindowHint::AppWindow(wid)))

@@ -1218,7 +1218,7 @@ impl LiveTabDragSession {
         Ok(step)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn update_detached(
         &mut self,
         live_window_id: WindowId,
@@ -1271,8 +1271,8 @@ impl LiveTabDragSession {
             };
             if os_allows_active {
                 // 标签栏磁吸带 0ms 优先响应。
-                if !alt_held {
-                    if let Some(FrozenHoverHit::ReattachTabStrip {
+                if !alt_held
+                    && let Some(FrozenHoverHit::ReattachTabStrip {
                         target_window_id,
                         target_group_id,
                         insert_index,
@@ -1281,22 +1281,22 @@ impl LiveTabDragSession {
                     }) = self.probe_frozen_target_tab_bar(
                         active.indicator.target_window_id,
                         cursor,
-                    ) {
-                        self.revert_active_live_dock(&mut shown_windows);
-                        self.frozen_target = None;
-                        self.pending_dwell = None;
-                        let mut step = self.reattach_into_tab_strip(
-                            live_window_id,
-                            slot_id,
-                            target_window_id,
-                            target_group_id,
-                            insert_index,
-                            target_tab_bar_rect,
-                            target_is_vertical,
-                        )?;
-                        step.shown_windows.extend(shown_windows);
-                        return Ok(step);
-                    }
+                    )
+                {
+                    self.revert_active_live_dock(&mut shown_windows);
+                    self.frozen_target = None;
+                    self.pending_dwell = None;
+                    let mut step = self.reattach_into_tab_strip(
+                        live_window_id,
+                        slot_id,
+                        target_window_id,
+                        target_group_id,
+                        insert_index,
+                        target_tab_bar_rect,
+                        target_is_vertical,
+                    )?;
+                    step.shown_windows.extend(shown_windows);
+                    return Ok(step);
                 }
 
                 // 修饰键未切换且仍在冻结热区的 12dp 退出滞回包络内：保持当前实时停靠零振荡。
@@ -1831,16 +1831,14 @@ impl LiveTabDragSession {
         let payload = self.extract_payload_from_live_window(live_window_id, slot_id)?;
 
         // 先恢复目标窗到冻结移入前快照，保证多次切换停靠边时目标窗状态完全干净无残留。
-        if let Some(frozen) = &self.frozen_target {
-            if frozen.window_id == indicator.target_window_id {
-                if let Some(target_win) = self
-                    .windows
-                    .iter_mut()
-                    .find(|w| w.window_id == indicator.target_window_id)
-                {
-                    target_win.workspace = frozen.pre_dock_workspace.clone();
-                }
-            }
+        if let Some(frozen) = &self.frozen_target
+            && frozen.window_id == indicator.target_window_id
+            && let Some(target_win) = self
+                .windows
+                .iter_mut()
+                .find(|w| w.window_id == indicator.target_window_id)
+        {
+            target_win.workspace = frozen.pre_dock_workspace.clone();
         }
 
         let Some(target_idx) = self
@@ -1961,16 +1959,14 @@ impl LiveTabDragSession {
         let Some(active) = self.active_live_dock.take() else {
             return;
         };
-        if let Some(frozen) = &self.frozen_target {
-            if frozen.window_id == active.indicator.target_window_id {
-                if let Some(target_win) = self
-                    .windows
-                    .iter_mut()
-                    .find(|w| w.window_id == active.indicator.target_window_id)
-                {
-                    target_win.workspace = frozen.pre_dock_workspace.clone();
-                }
-            }
+        if let Some(frozen) = &self.frozen_target
+            && frozen.window_id == active.indicator.target_window_id
+            && let Some(target_win) = self
+                .windows
+                .iter_mut()
+                .find(|w| w.window_id == active.indicator.target_window_id)
+        {
+            target_win.workspace = frozen.pre_dock_workspace.clone();
         }
         if let Some(pos) = self
             .hidden_windows
@@ -1985,7 +1981,7 @@ impl LiveTabDragSession {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     fn reattach_into_tab_strip(
         &mut self,
         live_window_id: WindowId,
@@ -2212,6 +2208,15 @@ impl LiveTabDragSession {
             }
         }
 
+        let mut shown_windows = Vec::new();
+        for hidden in &self.hidden_windows {
+            if baseline_ids.contains(&hidden.window_id)
+                && !shown_windows.contains(&hidden.window_id)
+            {
+                shown_windows.push(hidden.window_id);
+            }
+        }
+
         self.windows = self
             .baseline_windows
             .iter()
@@ -2221,14 +2226,16 @@ impl LiveTabDragSession {
         self.ephemeral_windows.clear();
         self.hidden_windows.clear();
 
-        LiveTabDragStep::new(
+        let mut step = LiveTabDragStep::new(
             LiveTabDragAction::RolledBack {
                 restored_window_ids,
                 destroyed_temp_windows,
             },
             None,
             Vec::new(),
-        )
+        );
+        step.shown_windows = shown_windows;
+        step
     }
 
     fn promote_window_to_top(&mut self, id: WindowId) {
