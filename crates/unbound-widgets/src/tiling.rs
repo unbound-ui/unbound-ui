@@ -1,10 +1,11 @@
-//! 外部纹理无限平铺几何计算与 GPU 实例化/硬件 `REPEAT` 无缝发射。
+//! 外部纹理无限平铺几何计算与单四边形着色器寻址/GPU 实例化无缝发射。
 //!
 //! 支持任意旋转角度下的正交基向量投影、四向/双向水平/双向垂直/镜像/半砖错位平铺，以及两类渲染路径：
-//! - **硬件 `REPEAT` 零缝隙单图元路径**：当外部纹理采用 [`TextureAddressMode::Repeat`]、无局部裁切
-//!   且平铺模式支持硬件重复（`FourWay`/`HorizontalTwoWay`/`VerticalTwoWay`）时，
-//!   在旋转后的局部坐标系中发射单个扩展四边形并设置超出 `[0, 1]` 的 UV 跨度，彻底消除图块接缝与抗锯齿发丝线；
-//! - **GPU 实例化平铺路径**：当使用 `ClampToEdge`、子矩形裁切或 `Mirror`/`HalfBrick` 模式时，
+//! - **着色器 `IMAGE_FLAG_SUBRECT_TILE` 零缝隙单图元路径**：当采用 `Repeat` 配合重复模式
+//!   （`FourWay`/`HorizontalTwoWay`/`VerticalTwoWay`）或 `MirroredRepeat` 配合镜像模式
+//!   （`Mirror`/`HorizontalTwoWayMirror`/`VerticalTwoWayMirror`）时，无论整图或子矩形、正置或
+//!   顺时针 90° 预旋转，均发射单个扩展四边形并由片元着色器完成连续周期折叠采样，彻底消除接缝且不污染共享纹理采样器；
+//! - **GPU 实例化平铺路径**：当使用 `ClampToEdge`、非匹配寻址模式或 `HalfBrick` 模式时，
 //!   按可见晶格范围发射逐图块实例并共享旋转变换。
 
 use unbound_gpu::TextureAddressMode;
@@ -345,10 +346,11 @@ impl Default for TiledImageDesc {
 /// 发射无限平铺外部纹理的 GPU 图元集合，并同时返回需推入渲染收集器的局部旋转变换（若存在）。
 ///
 /// 返回 `(WidgetOutput, Option<Affine2>)`：
-/// - 当 `address_mode == TextureAddressMode::Repeat`、`sample_uv.is_none()` 且
-///   `tiling_mode.supports_hardware_repeat()` 时，
-///   使用单个扩展四边形配合硬件 `REPEAT` 采样实现真正零缝隙无限平铺；
-/// - 否则（含 `Mirror` 镜像交替翻转 UV 与 `HalfBrick` 奇数行半格错位）按可见晶格范围发射 GPU 实例化瓦片
+/// - 当 `address_mode == TextureAddressMode::Repeat` 且 `tiling_mode.supports_hardware_repeat()`，
+///   或 `address_mode == TextureAddressMode::MirroredRepeat` 且
+///   `tiling_mode.supports_hardware_mirror_repeat()` 时，
+///   统一使用单个扩展四边形并编码 `IMAGE_FLAG_SUBRECT_TILE` 着色器平铺寻址实现零缝隙无限平铺；
+/// - 否则（如 `ClampToEdge` 或 `HalfBrick` 奇数行半格错位）按可见晶格范围发射 GPU 实例化瓦片
 ///   （受 [`MAX_TILING_INSTANCES`] 保护）。
 ///
 /// 注意：返回的 `output.clips[0]` 为未旋转的父/视口坐标系 `desc.viewport` 裁剪框；
@@ -382,9 +384,9 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
     let opacity = desc.opacity.clamp(0.0, 1.0);
 
     if supports_single_quad {
-        // 统一单扩展四边形平铺管线：
-        // - 整图无预旋转走硬件 REPEAT / MIRRORED_REPEAT 采样；
-        // - 图集子区（如 BC7 缩略图）或预旋转纹理走同一几何 + 着色器子区连续折叠采样，零几何接缝、零黑边渗色。
+        // 统一单扩展四边形着色器平铺管线：
+        // 整图与图集子区、正置与顺时针 90° 预旋转均编码为 `IMAGE_FLAG_SUBRECT_TILE`，
+        // 由片元着色器在 `[p0, p1]` 内完成连续折叠与隐式 LOD 采样，零几何接缝且不依赖硬件采样器改写。
         let span_x = range.count_x() as f32;
         let span_y = range.count_y() as f32;
         let expanded_rect = Rect::new(
@@ -404,30 +406,18 @@ pub fn emit_tiled_image(desc: &TiledImageDesc) -> (WidgetOutput, Option<Affine2>
         } else {
             (range.min_y as f32, range.max_y as f32 + 1.0)
         };
-        let payload = if desc.sample_uv.is_none() && !desc.pre_rotated_cw90 {
-            GpuPayload::image_sampled(
-                [u0, v0],
-                [u1, v1],
-                desc.channel_mask,
-                desc.enable_alpha,
-                desc.filter,
-                false,
-            )
-            .with_image_address_mode(desc.address_mode)
-        } else {
-            let uv = desc.sample_uv.unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0));
-            GpuPayload::image_sampled(
-                [uv.origin.x, uv.origin.y],
-                [uv.origin.x + uv.width(), uv.origin.y + uv.height()],
-                desc.channel_mask,
-                desc.enable_alpha,
-                desc.filter,
-                false,
-            )
-            .with_image_address_mode(desc.address_mode)
-            .with_image_rotate_ccw90(desc.pre_rotated_cw90)
-            .with_image_subrect_tiling([u0, v0], [u1, v1])
-        };
+        let uv = desc.sample_uv.unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0));
+        let payload = GpuPayload::image_sampled(
+            [uv.origin.x, uv.origin.y],
+            [uv.origin.x + uv.width(), uv.origin.y + uv.height()],
+            desc.channel_mask,
+            desc.enable_alpha,
+            desc.filter,
+            false,
+        )
+        .with_image_address_mode(desc.address_mode)
+        .with_image_rotate_ccw90(desc.pre_rotated_cw90)
+        .with_image_subrect_tiling([u0, v0], [u1, v1]);
         let mut prim = instance(
             expanded_rect,
             [0.0; 4],
@@ -677,8 +667,14 @@ mod tests {
         assert_eq!(out.clips.len(), 1);
         assert!(tf.is_some());
         let pl = out.payloads[0];
-        assert!(pl.p1[0] - pl.p0[0] >= 5.0);
-        assert!(pl.p1[1] - pl.p0[1] >= 4.0);
+        assert_eq!(pl.p0, [0.0, 0.0]);
+        assert_eq!(pl.p1, [1.0, 1.0]);
+        assert_eq!(pl.image_address_mode(), TextureAddressMode::Repeat);
+        let (t0, t1) = pl
+            .image_subrect_tiling()
+            .expect("full-image single-quad repeat must encode shader subrect tiling span");
+        assert!(t1[0] - t0[0] >= 5.0);
+        assert!(t1[1] - t0[1] >= 4.0);
         assert_eq!(out.primitives[0].border_token_or_tex, 52);
         assert_eq!(out.primitives[0].clip_idx, 0);
     }
@@ -1078,8 +1074,11 @@ mod tests {
             );
             assert_eq!(out.payloads.len(), 1);
             let pl = out.payloads[0];
+            assert_eq!(pl.p0, [0.0, 0.0]);
+            assert_eq!(pl.p1, [1.0, 1.0]);
             assert_eq!(pl.image_filter(), ExternalTextureFilter::Lanczos2);
             assert_eq!(pl.image_address_mode(), TextureAddressMode::MirroredRepeat);
+            assert!(pl.image_subrect_tiling().is_some());
         }
     }
 
@@ -1112,16 +1111,21 @@ mod tests {
                 assert_eq!(out.primitives.len(), 1);
                 let prim = out.primitives[0];
                 let pl = out.payloads[0];
+                assert_eq!(pl.p0, [0.0, 0.0]);
+                assert_eq!(pl.p1, [1.0, 1.0]);
+                let (t0, t1) = pl
+                    .image_subrect_tiling()
+                    .expect("single-quad mirror tiling must encode shader tile grid span");
 
                 let tx0 = (tile_rect.origin.x - prim.local_pos[0]) / prim.size[0];
                 let tx1 = (tile_rect.max().x - prim.local_pos[0]) / prim.size[0];
-                let u_left = pl.p0[0] + (pl.p1[0] - pl.p0[0]) * tx0;
-                let u_right = pl.p0[0] + (pl.p1[0] - pl.p0[0]) * tx1;
+                let u_left = t0[0] + (t1[0] - t0[0]) * tx0;
+                let u_right = t0[0] + (t1[0] - t0[0]) * tx1;
 
                 let ty0 = (tile_rect.origin.y - prim.local_pos[1]) / prim.size[1];
                 let ty1 = (tile_rect.max().y - prim.local_pos[1]) / prim.size[1];
-                let v_top = pl.p0[1] + (pl.p1[1] - pl.p0[1]) * ty0;
-                let v_bottom = pl.p0[1] + (pl.p1[1] - pl.p0[1]) * ty1;
+                let v_top = t0[1] + (t1[1] - t0[1]) * ty0;
+                let v_bottom = t0[1] + (t1[1] - t0[1]) * ty1;
 
                 let (exp_u0, exp_u1) = if flip_x { (1.0, 0.0) } else { (0.0, 1.0) };
                 let (exp_v0, exp_v1) = if flip_y { (1.0, 0.0) } else { (0.0, 1.0) };
