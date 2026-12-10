@@ -1097,6 +1097,7 @@ impl IncrReceiveManager {
 
 struct X11ToplevelEntry {
     xid: X11WindowId,
+    is_ghost: bool,
     native_window: NativeWindow,
     shared: Arc<X11WindowShared>,
     state: PlatformState,
@@ -1227,6 +1228,130 @@ fn set_x11_no_activate_hints(conn: &XCBConnection, atoms: &X11Atoms, window: X11
         atoms.wm_hints,
         &hints,
     );
+}
+
+#[must_use]
+const fn x11_ghost_override_redirect(role: WindowRole) -> u32 {
+    if matches!(role, WindowRole::Ghost) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Probes the top-level window under `(root_x, root_y)` and reads its `XdndAware` version (0 if absent).
+fn query_xdnd_target_at_root(
+    conn: &XCBConnection,
+    atoms: &X11Atoms,
+    root: X11WindowId,
+    root_x: i16,
+    root_y: i16,
+) -> (Option<X11WindowId>, u8) {
+    let mut current = root;
+    for _ in 0..8 {
+        let Ok(cookie) = conn.query_pointer(current) else {
+            break;
+        };
+        let Ok(reply) = cookie.reply() else {
+            break;
+        };
+        if reply.child == 0 {
+            break;
+        }
+        current = reply.child;
+        if let Ok(prop_cookie) =
+            conn.get_property(false, current, atoms.xdnd_aware, AtomEnum::ATOM, 0, 1)
+        {
+            if let Ok(prop) = prop_cookie.reply() {
+                if let Some(ver) = prop.value32().and_then(|mut it| it.next()) {
+                    return (Some(current), u8::try_from(ver.min(5)).unwrap_or(5));
+                }
+            }
+        }
+    }
+    let _ = (root_x, root_y);
+    (None, 0)
+}
+
+/// Dispatches [`crate::linux_dnd::XdndSourceAction`] items via X11 ClientMessage events.
+fn dispatch_xdnd_source_actions(
+    conn: &XCBConnection,
+    atoms: &X11Atoms,
+    source_xid: X11WindowId,
+    actions: &[crate::linux_dnd::XdndSourceAction],
+) {
+    use crate::linux_dnd::XdndSourceAction;
+    for action in actions {
+        match *action {
+            XdndSourceAction::SendEnter {
+                target_window,
+                xdnd_version,
+            } => {
+                let flags = (u32::from(xdnd_version) << 24) & 0xFF00_0000;
+                let msg = ClientMessageEvent {
+                    response_type: x11rb::protocol::xproto::CLIENT_MESSAGE_EVENT,
+                    format: 32,
+                    sequence: 0,
+                    window: target_window,
+                    type_: atoms.xdnd_enter,
+                    data: ClientMessageData::from([
+                        source_xid,
+                        flags,
+                        atoms.uri_list,
+                        atoms.gnome_copied_files,
+                        0,
+                    ]),
+                };
+                let _ = conn.send_event(false, target_window, EventMask::NO_EVENT, msg);
+            }
+            XdndSourceAction::SendPosition {
+                target_window,
+                root_x,
+                root_y,
+            } => {
+                let packed_xy = ((u32::from(root_x as u16)) << 16) | u32::from(root_y as u16);
+                let msg = ClientMessageEvent {
+                    response_type: x11rb::protocol::xproto::CLIENT_MESSAGE_EVENT,
+                    format: 32,
+                    sequence: 0,
+                    window: target_window,
+                    type_: atoms.xdnd_position,
+                    data: ClientMessageData::from([
+                        source_xid,
+                        0,
+                        packed_xy,
+                        x11rb::CURRENT_TIME,
+                        atoms.xdnd_action_copy,
+                    ]),
+                };
+                let _ = conn.send_event(false, target_window, EventMask::NO_EVENT, msg);
+            }
+            XdndSourceAction::SendLeave { target_window } => {
+                let msg = ClientMessageEvent {
+                    response_type: x11rb::protocol::xproto::CLIENT_MESSAGE_EVENT,
+                    format: 32,
+                    sequence: 0,
+                    window: target_window,
+                    type_: atoms.xdnd_leave,
+                    data: ClientMessageData::from([source_xid, 0, 0, 0, 0]),
+                };
+                let _ = conn.send_event(false, target_window, EventMask::NO_EVENT, msg);
+            }
+            XdndSourceAction::SendDrop { target_window } => {
+                let msg = ClientMessageEvent {
+                    response_type: x11rb::protocol::xproto::CLIENT_MESSAGE_EVENT,
+                    format: 32,
+                    sequence: 0,
+                    window: target_window,
+                    type_: atoms.xdnd_drop,
+                    data: ClientMessageData::from([source_xid, 0, x11rb::CURRENT_TIME, 0, 0]),
+                };
+                let _ = conn.send_event(false, target_window, EventMask::NO_EVENT, msg);
+            }
+            XdndSourceAction::Finish(_) => {}
+        }
+    }
+    let _ = conn.flush();
 }
 
 fn set_x11_click_through(conn: &XCBConnection, window: X11WindowId, click_through: bool) {
@@ -1459,6 +1584,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     let mut clipboard_owned_gnome_files = String::new();
     let mut clipboard_has_files = false;
     let mut xdnd_outbound_uri_list = String::new();
+    let mut xdnd_outbound_state = crate::linux_dnd::XdndSourceState::default();
+    let mut xdnd_outbound_source_xid: X11WindowId = 0;
     let x11_incr_chunk_size = compute_x11_incr_chunk_size(conn.maximum_request_bytes());
     let mut incr_transfers = IncrTransferManager::new();
     let mut incr_receives = IncrReceiveManager::new();
@@ -1549,7 +1676,9 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
             0,
             WindowClass::INPUT_OUTPUT,
             0,
-            &CreateWindowAux::new().event_mask(event_mask),
+            &CreateWindowAux::new()
+                .override_redirect(x11_ghost_override_redirect(cfg.role))
+                .event_mask(event_mask),
         )
         .map_err(|e| PlatformError::Window(format!("X11 create_window failed: {e}")))?;
 
@@ -1636,6 +1765,7 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         );
         Ok(X11ToplevelEntry {
             xid,
+            is_ghost: cfg.role == WindowRole::Ghost,
             native_window,
             shared,
             state,
@@ -1753,6 +1883,18 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     }
                 }
                 X11Event::MotionNotify(ev) => {
+                    if xdnd_outbound_state.is_active() && xdnd_outbound_source_xid != 0 {
+                        let (target, ver) =
+                            query_xdnd_target_at_root(&conn, &atoms, root, ev.root_x, ev.root_y);
+                        let actions = xdnd_outbound_state
+                            .on_pointer_motion(target, ver, ev.root_x, ev.root_y);
+                        dispatch_xdnd_source_actions(
+                            &conn,
+                            &atoms,
+                            xdnd_outbound_source_xid,
+                            &actions,
+                        );
+                    }
                     if let Some(res) = &active_resize {
                         let dx = i32::from(ev.root_x) - i32::from(res.start_root_x);
                         let dy = i32::from(ev.root_y) - i32::from(res.start_root_y);
@@ -1893,6 +2035,19 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                     }
                 }
                 X11Event::ButtonRelease(ev) => {
+                    if ev.detail == 1 && xdnd_outbound_state.is_active() {
+                        let actions = xdnd_outbound_state.on_pointer_release();
+                        if xdnd_outbound_source_xid != 0 {
+                            dispatch_xdnd_source_actions(
+                                &conn,
+                                &atoms,
+                                xdnd_outbound_source_xid,
+                                &actions,
+                            );
+                        }
+                        let _ = conn.ungrab_pointer(ev.time);
+                        let _ = conn.flush();
+                    }
                     if ev.detail == 1 && active_resize.take().is_some() {
                         let _ = conn.ungrab_pointer(ev.time);
                         let _ = conn.flush();
@@ -1998,6 +2153,17 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                             atoms.xdnd_prop,
                             ts,
                         );
+                    } else if ev.type_ == atoms.xdnd_status {
+                        let target_win = d[0];
+                        let accepted = (d[1] & 1) != 0;
+                        let action_atom = d[4];
+                        xdnd_outbound_state.on_xdnd_status(target_win, accepted, action_atom);
+                    } else if ev.type_ == atoms.xdnd_finished {
+                        let target_win = d[0];
+                        let accepted = (d[1] & 1) != 0;
+                        let _ = xdnd_outbound_state.on_xdnd_finished(target_win, accepted, 0);
+                        let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME);
+                        let _ = conn.flush();
                     }
                 }
                 X11Event::SelectionRequest(ev) => {
@@ -2472,11 +2638,30 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
                 X11Command::StartOutboundFileDrag { uri_list } => {
                     xdnd_outbound_uri_list = uri_list;
                     if let Some(first) = windows.first() {
+                        let source_xid = first.xid;
+                        xdnd_outbound_source_xid = source_xid;
+                        let excluded: Vec<u32> = windows
+                            .iter()
+                            .filter(|w| w.is_ghost)
+                            .map(|w| w.xid)
+                            .collect();
+                        xdnd_outbound_state.begin(source_xid, excluded);
                         let _ = conn.set_selection_owner(
-                            first.xid,
+                            source_xid,
                             atoms.xdnd_selection,
                             x11rb::CURRENT_TIME,
                         );
+                        let _ = conn.grab_pointer(
+                            false,
+                            root,
+                            EventMask::POINTER_MOTION | EventMask::BUTTON_RELEASE,
+                            GrabMode::ASYNC,
+                            GrabMode::ASYNC,
+                            x11rb::NONE,
+                            x11rb::NONE,
+                            x11rb::CURRENT_TIME,
+                        );
+                        let _ = conn.flush();
                     }
                 }
             }
@@ -3076,5 +3261,12 @@ mod tests {
             IncrReceiveOutcome::Ignored
         );
         assert!(!receiver.is_active(99, 100));
+    }
+
+    #[test]
+    fn x11_ghost_windows_enable_override_redirect() {
+        assert_eq!(x11_ghost_override_redirect(WindowRole::Ghost), 1);
+        assert_eq!(x11_ghost_override_redirect(WindowRole::Standard), 0);
+        assert_eq!(x11_ghost_override_redirect(WindowRole::FloatingIsland), 0);
     }
 }

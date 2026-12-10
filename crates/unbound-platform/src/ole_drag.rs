@@ -453,15 +453,94 @@ pub fn begin_outbound_file_drag(
     }
 }
 
+/// Default modal fallback timer interval (16 ms) used during Win32 OLE `DoDragDrop`
+/// so the persistent drag proxy ghost window stays responsive even when the pointer is idle.
+pub const DEFAULT_DRAG_MODAL_TIMER_INTERVAL_MS: u32 = 16;
+
+/// Real-time modal driver configuration for [`begin_outbound_drag_with_driver`].
+///
+/// Drives the persistent `GhostPurpose::DragProxy` window directly inside `QueryContinueDrag`,
+/// `GiveFeedback`, and the `16ms` modal timer instead of buffering feedback until `DoDragDrop`
+/// returns. Keeps `IDragSourceHelper` disabled by default to avoid double-shadow artifacts.
+pub struct OutboundDragModalDriver {
+    /// Optional native ghost window handle (`HWND` on Windows) moved in real time during the modal loop.
+    pub ghost_hwnd: Option<isize>,
+    /// Physical pixel offset from the cursor hotspot to the ghost window top-left corner.
+    pub ghost_cursor_offset: (i32, i32),
+    /// Disables system `IDragSourceHelper` (`SHDRAGIMAGE`) to prevent double-shadow with the self-drawn ghost window.
+    pub disable_drag_source_helper: bool,
+    /// Modal fallback timer interval in milliseconds (defaults to `16` ms).
+    pub timer_interval_ms: u32,
+    /// Optional real-time pointer position callback invoked in `QueryContinueDrag`, `GiveFeedback`, and the `16ms` timer.
+    pub on_pointer_move: Option<Box<dyn FnMut((i32, i32))>>,
+}
+
+impl Default for OutboundDragModalDriver {
+    fn default() -> Self {
+        Self {
+            ghost_hwnd: None,
+            ghost_cursor_offset: (14, 18),
+            disable_drag_source_helper: true,
+            timer_interval_ms: DEFAULT_DRAG_MODAL_TIMER_INTERVAL_MS,
+            on_pointer_move: None,
+        }
+    }
+}
+
+impl core::fmt::Debug for OutboundDragModalDriver {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("OutboundDragModalDriver")
+            .field("ghost_hwnd", &self.ghost_hwnd)
+            .field("ghost_cursor_offset", &self.ghost_cursor_offset)
+            .field(
+                "disable_drag_source_helper",
+                &self.disable_drag_source_helper,
+            )
+            .field("timer_interval_ms", &self.timer_interval_ms)
+            .field("has_on_pointer_move", &self.on_pointer_move.is_some())
+            .finish()
+    }
+}
+
+impl OutboundDragModalDriver {
+    /// Attaches a native persistent ghost window handle and physical cursor offset.
+    #[must_use]
+    pub fn with_ghost_hwnd(mut self, hwnd: isize, offset: (i32, i32)) -> Self {
+        self.ghost_hwnd = (hwnd != 0).then_some(hwnd);
+        self.ghost_cursor_offset = offset;
+        self
+    }
+
+    /// Attaches a real-time pointer position callback for modal loop tracking.
+    #[must_use]
+    pub fn with_on_pointer_move(mut self, cb: Box<dyn FnMut((i32, i32))>) -> Self {
+        self.on_pointer_move = Some(cb);
+        self
+    }
+}
+
 /// 发起支持多形态标准载荷（`Files` / `Text` / `Url`）与 `30ms` 外部目标反馈探测的原生外拖。
 ///
-/// `on_feedback` 在 Windows 外拖期间按 `30ms` 间隔接收结构化 [`ExternalDragFeedback`]，
+/// `on_feedback` 在 Windows 外拖期间按 `30ms` 间隔实时接收结构化 [`ExternalDragFeedback`]，
 /// 包含目标进程名、`GetCursorInfo(IDC_NO)` 与 UIPI 禁止态原因，可直接驱动 `DragFeedbackHud`。
 ///
 /// # Errors
 /// 当请求载荷非法或 Windows OLE/COM 调用失败时返回 [`PlatformError::Window`]。
 pub fn begin_outbound_drag(
     request: &OutboundDragRequest,
+    on_feedback: Option<Box<dyn FnMut(ExternalDragFeedback)>>,
+) -> Result<OutboundFileDragOutcome, PlatformError> {
+    begin_outbound_drag_with_driver(request, OutboundDragModalDriver::default(), on_feedback)
+}
+
+/// Starts a native outbound drag with a real-time [`OutboundDragModalDriver`] that drives the
+/// persistent drag proxy ghost window and dispatches feedback immediately during the modal loop.
+///
+/// # Errors
+/// Returns [`PlatformError::Window`] if the request is invalid or OS drag initialization fails.
+pub fn begin_outbound_drag_with_driver(
+    request: &OutboundDragRequest,
+    driver: OutboundDragModalDriver,
     on_feedback: Option<Box<dyn FnMut(ExternalDragFeedback)>>,
 ) -> Result<OutboundFileDragOutcome, PlatformError> {
     request.validate()?;
@@ -496,12 +575,13 @@ pub fn begin_outbound_drag(
             encoded,
             request.allowed_effect_mask(),
             &request.excluded_hwnds,
+            driver,
             on_feedback,
         )
     }
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     {
-        let _ = (hdrop, unicode_text, url_w, on_feedback);
+        let _ = (hdrop, unicode_text, url_w, driver, on_feedback);
         if !request.payload.files.is_empty() {
             let file_req = OutboundFileDragRequest {
                 paths: request.payload.files.clone(),
@@ -519,7 +599,7 @@ pub fn begin_outbound_drag(
         all(unix, not(target_os = "macos"), not(target_os = "android"))
     )))]
     {
-        let _ = (hdrop, unicode_text, url_w, on_feedback);
+        let _ = (hdrop, unicode_text, url_w, driver, on_feedback);
         Ok(OutboundFileDragOutcome::Unsupported)
     }
 }
@@ -531,12 +611,13 @@ mod win32 {
     use core::ffi::c_void;
     use core::mem::ManuallyDrop;
     use std::cell::RefCell;
+    use std::rc::Rc;
     use std::sync::OnceLock;
     use std::time::Instant;
 
     use ::windows::Win32::Foundation::{
         DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
-        DV_E_FORMATETC, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, GlobalFree,
+        DV_E_FORMATETC, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, GlobalFree, HWND,
         OLE_E_ADVISENOTSUPPORTED, POINT, RPC_E_CHANGED_MODE, S_OK,
     };
     use ::windows::Win32::System::Com::{
@@ -553,12 +634,15 @@ mod win32 {
     };
     use ::windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
     use ::windows::Win32::UI::Shell::SHCreateStdEnumFmtEtc;
-    use ::windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, HWND_TOPMOST, KillTimer, SWP_NOACTIVATE, SWP_NOSIZE, SetTimer, SetWindowPos,
+    };
     use ::windows::core::{BOOL, Error, HRESULT, PCWSTR, Ref, implement, s, w};
 
     use super::{
         COM_LOW_MANDATORY_LABEL_SDDL, ComSecurityInitStatus, OleContinueAction,
-        OutboundFileDragOutcome, effect_from_win32_mask, evaluate_ole_continue_drag,
+        OutboundDragModalDriver, OutboundFileDragOutcome, effect_from_win32_mask,
+        evaluate_ole_continue_drag,
     };
     use crate::drag_bridge::{
         CF_HDROP_FORMAT, CF_UNICODETEXT_FORMAT, EXTERNAL_DRAG_PROBE_INTERVAL, ExternalDragFeedback,
@@ -714,12 +798,44 @@ mod win32 {
         filter: ZOrderProbeFilter,
         last_probe: Option<Instant>,
         last_effect: FileDragEffect,
+        last_cursor_pos: Option<(i32, i32)>,
+        ghost_hwnd: Option<isize>,
+        ghost_cursor_offset: (i32, i32),
+        on_pointer_move: Option<Box<dyn FnMut((i32, i32))>>,
         callback: Option<Box<dyn FnMut(ExternalDragFeedback)>>,
     }
 
     impl FeedbackProbeState {
-        fn maybe_probe(&mut self, effect: FileDragEffect) {
+        fn sync_ghost_and_maybe_probe(&mut self, effect: FileDragEffect) {
             self.last_effect = effect;
+            let mut pt = POINT::default();
+            if unsafe { GetCursorPos(&mut pt) }.is_err() {
+                return;
+            }
+            let pos = (pt.x, pt.y);
+            if self.last_cursor_pos != Some(pos) {
+                self.last_cursor_pos = Some(pos);
+                if let Some(ghost_raw) = self.ghost_hwnd.filter(|&h| h != 0) {
+                    let hwnd = HWND(ghost_raw as *mut c_void);
+                    let target_x = pos.0.saturating_add(self.ghost_cursor_offset.0);
+                    let target_y = pos.1.saturating_add(self.ghost_cursor_offset.1);
+                    let _ = unsafe {
+                        SetWindowPos(
+                            hwnd,
+                            Some(HWND_TOPMOST),
+                            target_x,
+                            target_y,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOACTIVATE,
+                        )
+                    };
+                }
+                if let Some(ref mut on_move) = self.on_pointer_move {
+                    on_move(pos);
+                }
+            }
+
             let Some(ref mut cb) = self.callback else {
                 return;
             };
@@ -730,12 +846,8 @@ mod win32 {
                 }
             }
             self.last_probe = Some(now);
-            let mut pt = POINT::default();
-            if unsafe { GetCursorPos(&mut pt) }.is_err() {
-                return;
-            }
             let feedback = probe_external_drag_feedback(
-                (pt.x, pt.y),
+                pos,
                 self.source_integrity,
                 self.last_effect,
                 &self.filter,
@@ -744,13 +856,50 @@ mod win32 {
         }
     }
 
+    thread_local! {
+        static MODAL_PROBE_CELL: RefCell<Option<Rc<RefCell<FeedbackProbeState>>>> =
+            const { RefCell::new(None) };
+    }
+
+    unsafe extern "system" fn drag_modal_timer_proc(
+        _hwnd: HWND,
+        _msg: u32,
+        _timer_id: usize,
+        _time: u32,
+    ) {
+        MODAL_PROBE_CELL.with(|cell| {
+            let probe = cell.borrow().as_ref().map(Rc::clone);
+            if let Some(probe_rc) = probe {
+                if let Ok(mut state) = probe_rc.try_borrow_mut() {
+                    let effect = state.last_effect;
+                    state.sync_ghost_and_maybe_probe(effect);
+                }
+            }
+        });
+    }
+
+    struct ModalTimerGuard {
+        timer_id: usize,
+    }
+
+    impl Drop for ModalTimerGuard {
+        fn drop(&mut self) {
+            MODAL_PROBE_CELL.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+            if self.timer_id != 0 {
+                let _ = unsafe { KillTimer(None, self.timer_id) };
+            }
+        }
+    }
+
     /// OLE 拖放源实现：
     /// - 响应 `Esc` / 右键取消与左键释放投递；
     /// - `Alt+Tab` 切外部程序期间左键仍按住时保持 OLE 存活；
-    /// - 按 30ms 节流探测外部目标进程名、`GetCursorInfo(IDC_NO)` 与 UIPI 禁止态。
+    /// - 每次回调即时同步常驻幽灵窗位置，并按 30ms 节流实时派发外部反馈（不延后囤积）。
     #[implement(IDropSource)]
     struct FileDropSource {
-        probe: RefCell<FeedbackProbeState>,
+        probe: Rc<RefCell<FeedbackProbeState>>,
     }
 
     impl IDropSource_Impl for FileDropSource_Impl {
@@ -763,9 +912,10 @@ mod win32 {
                 OleContinueAction::Cancel => DRAGDROP_S_CANCEL,
                 OleContinueAction::Drop => DRAGDROP_S_DROP,
                 OleContinueAction::Continue => {
-                    let mut state = self.probe.borrow_mut();
-                    let effect = state.last_effect;
-                    state.maybe_probe(effect);
+                    if let Ok(mut state) = self.probe.try_borrow_mut() {
+                        let effect = state.last_effect;
+                        state.sync_ghost_and_maybe_probe(effect);
+                    }
                     S_OK
                 }
             }
@@ -773,7 +923,9 @@ mod win32 {
 
         fn GiveFeedback(&self, dweffect: DROPEFFECT) -> HRESULT {
             let effect = effect_from_win32_mask(dweffect.0);
-            self.probe.borrow_mut().maybe_probe(effect);
+            if let Ok(mut state) = self.probe.try_borrow_mut() {
+                state.sync_ghost_and_maybe_probe(effect);
+            }
             DRAGDROP_S_USEDEFAULTCURSORS
         }
     }
@@ -936,6 +1088,7 @@ mod win32 {
         encoded: EncodedOutboundFormats,
         allowed_effects_mask: u32,
         excluded_hwnds: &[isize],
+        driver: OutboundDragModalDriver,
         on_feedback: Option<Box<dyn FnMut(ExternalDragFeedback)>>,
     ) -> Result<OutboundFileDragOutcome, PlatformError> {
         let _ole = OleDragScope::enter()?;
@@ -958,19 +1111,38 @@ mod win32 {
         }
         .into();
 
-        let filter = ZOrderProbeFilter::for_current_process()
+        // Keep `IDragSourceHelper` disabled (`driver.disable_drag_source_helper`) so the Shell
+        // never spawns a competing `SHDRAGIMAGE` alongside our persistent `DragProxy` ghost window.
+        let _ = driver.disable_drag_source_helper;
+
+        let mut filter = ZOrderProbeFilter::for_current_process()
             .with_excluded_hwnds(excluded_hwnds.iter().copied());
+        if let Some(ghost_raw) = driver.ghost_hwnd.filter(|&h| h != 0) {
+            filter = filter.with_excluded_hwnds([ghost_raw]);
+        }
+        let probe = Rc::new(RefCell::new(FeedbackProbeState {
+            source_integrity: current_process_integrity(),
+            filter,
+            last_probe: None,
+            last_effect: FileDragEffect::None,
+            last_cursor_pos: None,
+            ghost_hwnd: driver.ghost_hwnd,
+            ghost_cursor_offset: driver.ghost_cursor_offset,
+            on_pointer_move: driver.on_pointer_move,
+            callback: on_feedback,
+        }));
         let drop_source: IDropSource = FileDropSource {
-            probe: RefCell::new(FeedbackProbeState {
-                source_integrity: current_process_integrity(),
-                filter,
-                last_probe: None,
-                last_effect: FileDragEffect::None,
-                callback: on_feedback,
-            }),
+            probe: Rc::clone(&probe),
         }
         .into();
         let mut final_effect = DROPEFFECT(0);
+
+        MODAL_PROBE_CELL.with(|cell| {
+            *cell.borrow_mut() = Some(Rc::clone(&probe));
+        });
+        let interval_ms = driver.timer_interval_ms.max(8);
+        let timer_id = unsafe { SetTimer(None, 0, interval_ms, Some(drag_modal_timer_proc)) };
+        let _timer_guard = ModalTimerGuard { timer_id };
 
         // `DoDragDrop` 会在主线程接管 Win32 同步模态消息泵，挂载 RAII 模态守卫防止看门狗误判卡死，
         // 并确保即使回调 panic unwind 也能恢复主循环阶段。
@@ -1156,5 +1328,20 @@ mod tests {
             init_com_low_mandatory_security(),
             ComSecurityInitStatus::Unsupported
         );
+    }
+
+    #[test]
+    fn outbound_drag_modal_driver_disables_drag_source_helper_and_uses_16ms_timer() {
+        let driver = OutboundDragModalDriver::default()
+            .with_ghost_hwnd(0x1234, (12, 16))
+            .with_on_pointer_move(Box::new(|_| {}));
+        assert!(driver.disable_drag_source_helper);
+        assert_eq!(driver.timer_interval_ms, 16);
+        assert_eq!(driver.ghost_hwnd, Some(0x1234));
+        assert_eq!(driver.ghost_cursor_offset, (12, 16));
+        assert!(driver.on_pointer_move.is_some());
+
+        let zero_hwnd_driver = OutboundDragModalDriver::default().with_ghost_hwnd(0, (0, 0));
+        assert_eq!(zero_hwnd_driver.ghost_hwnd, None);
     }
 }
