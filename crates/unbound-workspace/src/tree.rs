@@ -1,11 +1,11 @@
 //! N 路工作区布局树模型、自底向上归一化（Normalize）与全局不变量校验（Validate）。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::WorkspaceError;
-use crate::id::{ColorGroupId, ContentId, NodeId, SlotId};
+use crate::id::{ColorGroupId, ContentId, IdGenerator, NodeId, SlotId};
 use crate::policy::WorkspacePolicy;
 
 /// 权重归一化总和校验容差。
@@ -232,6 +232,14 @@ impl TabSlot {
             TabSlotKind::Page(cid) => out.push(*cid),
             TabSlotKind::Nested(sub) => sub.collect_content_ids_into(out),
         }
+    }
+
+    /// 递归收集并返回该槽位内部包含的全部叶子 `ContentId` 列表。
+    #[must_use]
+    pub fn leaf_content_ids(&self) -> Vec<ContentId> {
+        let mut out = Vec::new();
+        self.collect_content_ids(&mut out);
+        out
     }
 
     /// 判断该槽位内部包含的全部叶子页面是否均为全局单例。
@@ -1199,4 +1207,61 @@ fn first_surviving_in_subtree(old_subtree: &LayoutNode, new_root: &LayoutNode) -
         .collect_group_ids()
         .into_iter()
         .find(|&gid| new_root.find_group(gid).is_some())
+}
+
+/// 递归重映射整棵布局子树内部全部 `NodeId`、`SlotId` 与 `ColorGroupId`，
+/// 同时保持所有业务 `ContentId` 原封不动。
+///
+/// 用于跨窗迁移与跨窗停靠模拟：调用前应先用目标工作区树推进 `ids` 水位线，
+/// 以保证重映射后的全部节点与槽位标识与目标工作区零冲突。
+pub fn remap_subtree_ids(node: &mut LayoutNode, ids: &mut IdGenerator) {
+    match node {
+        LayoutNode::TabGroup(group) => {
+            group.id = ids.next_node_id();
+            let mut color_group_map: HashMap<ColorGroupId, ColorGroupId> = HashMap::new();
+            for cg in &mut group.color_groups {
+                let new_cg_id = ids.next_color_group_id();
+                color_group_map.insert(cg.id, new_cg_id);
+                cg.id = new_cg_id;
+            }
+            let old_active = group.active_slot;
+            let mut new_active = None;
+            for slot in &mut group.slots {
+                let old_sid = slot.id;
+                let new_sid = ids.next_slot_id();
+                slot.id = new_sid;
+                if old_active == Some(old_sid) {
+                    new_active = Some(new_sid);
+                }
+                if let Some(old_cg_id) = slot.color_group_id {
+                    slot.color_group_id = color_group_map.get(&old_cg_id).copied();
+                }
+                if let TabSlotKind::Nested(sub) = &mut slot.kind {
+                    remap_subtree_ids(sub, ids);
+                }
+            }
+            group.active_slot = new_active.or_else(|| group.slots.first().map(|s| s.id));
+        }
+        LayoutNode::Split(split) => {
+            split.id = ids.next_node_id();
+            for child in &mut split.children {
+                remap_subtree_ids(child, ids);
+            }
+        }
+    }
+}
+
+/// 若槽位为 `TabSlotKind::Nested`，递归重映射其内部子树全部 `NodeId`、`SlotId` 与 `ColorGroupId`，
+/// 保留外层 `slot.id` 与全部业务 `ContentId` 不变。
+pub fn remap_slot_subtree_ids(slot: &mut TabSlot, ids: &mut IdGenerator) {
+    if let TabSlotKind::Nested(sub) = &mut slot.kind {
+        remap_subtree_ids(sub, ids);
+    }
+}
+
+/// 重映射外层 `slot.id` 以及 `TabSlotKind::Nested` 内部全部 `NodeId`、`SlotId` 与 `ColorGroupId`，
+/// 保留全部业务 `ContentId` 不变。
+pub fn remap_slot_ids(slot: &mut TabSlot, ids: &mut IdGenerator) {
+    slot.id = ids.next_slot_id();
+    remap_slot_subtree_ids(slot, ids);
 }
