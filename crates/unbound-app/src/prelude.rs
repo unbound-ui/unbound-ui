@@ -326,3 +326,11 @@ pub use crate::{
     DevToolsTargetWindow, ForcedPseudoStates, PseudoStateKind,
 };
 pub use unbound_widgets::{NavigationTransitionInfo, PageTransitionState, PageTransitionTransform};
+
+pub use crate::rasterize_drag_snapshot_composite;
+pub use unbound_gpu::{SharedSnapshotTexture, SnapshotFeather, compute_snapshot_physical_size};
+pub use unbound_widgets::{
+    DEFAULT_FEATHER_EXTENT_DP, DEFAULT_MAX_MULTI_SELECT_SAMPLES, DEFAULT_SNAPSHOT_ENVELOPE_SIZE,
+    DragSnapshotComposite, DragSnapshotCompositeConfig, DragSnapshotLayerStyle,
+    ElementPrimitiveSnapshot, compose_drag_snapshot,
+};

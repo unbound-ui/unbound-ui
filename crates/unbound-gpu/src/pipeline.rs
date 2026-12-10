@@ -233,6 +233,7 @@ pub struct DummyTexture {
 pub struct GraphicsPipelineSet {
     pub uber_normal: vk::Pipeline,
     pub uber_additive: vk::Pipeline,
+    pub uber_alpha_erase: vk::Pipeline,
     pub opaque_core: vk::Pipeline,
     pub backdrop: vk::Pipeline,
 }
@@ -307,6 +308,7 @@ pub struct Pipelines {
     pub sets: Vec<vk::DescriptorSet>,
     pub uber_normal: vk::Pipeline,
     pub uber_additive: vk::Pipeline,
+    pub uber_alpha_erase: vk::Pipeline,
     pub opaque_core: vk::Pipeline,
     pub compute: [vk::Pipeline; ComputeStage::COUNT],
     /// 背景模糊描述符集布局：源采样器 + 存储图像。
@@ -627,6 +629,7 @@ impl Pipelines {
         let GraphicsPipelineSet {
             uber_normal,
             uber_additive,
+            uber_alpha_erase,
             opaque_core,
             backdrop,
         } = default_graphics;
@@ -748,6 +751,7 @@ impl Pipelines {
             sets,
             uber_normal,
             uber_additive,
+            uber_alpha_erase,
             opaque_core,
             compute,
             blur_set_layout,
@@ -1166,10 +1170,12 @@ impl Pipelines {
         let device = &gpu.device;
         device.destroy_pipeline(self.uber_normal, None);
         device.destroy_pipeline(self.uber_additive, None);
+        device.destroy_pipeline(self.uber_alpha_erase, None);
         device.destroy_pipeline(self.opaque_core, None);
         for (_, variant) in self.format_cache.variants() {
             device.destroy_pipeline(variant.uber_normal, None);
             device.destroy_pipeline(variant.uber_additive, None);
+            device.destroy_pipeline(variant.uber_alpha_erase, None);
             device.destroy_pipeline(variant.opaque_core, None);
             device.destroy_pipeline(variant.backdrop, None);
         }
@@ -1307,6 +1313,20 @@ unsafe fn build_graphics_pipeline_set(
     let color_blend_additive = vk::PipelineColorBlendStateCreateInfo::default()
         .logic_op_enable(false)
         .attachments(&additive_blends);
+    // Alpha-erase blend: preserves destination RGB and multiplies destination alpha by (1 - src_alpha).
+    let alpha_erase_blend = vk::PipelineColorBlendAttachmentState::default()
+        .blend_enable(true)
+        .src_color_blend_factor(vk::BlendFactor::ZERO)
+        .dst_color_blend_factor(vk::BlendFactor::ONE)
+        .color_blend_op(vk::BlendOp::ADD)
+        .src_alpha_blend_factor(vk::BlendFactor::ZERO)
+        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+        .alpha_blend_op(vk::BlendOp::ADD)
+        .color_write_mask(vk::ColorComponentFlags::A);
+    let alpha_erase_blends = [alpha_erase_blend];
+    let color_blend_alpha_erase = vk::PipelineColorBlendStateCreateInfo::default()
+        .logic_op_enable(false)
+        .attachments(&alpha_erase_blends);
 
     let create_graphics = |stages: &[vk::PipelineShaderStageCreateInfo],
                            depth: &vk::PipelineDepthStencilStateCreateInfo,
@@ -1344,6 +1364,12 @@ unsafe fn build_graphics_pipeline_set(
         &[vert_stage, frag_stage],
         &depth_test_no_write,
         &color_blend_additive,
+        &mut rendering,
+    )?;
+    let uber_alpha_erase = create_graphics(
+        &[vert_stage, frag_stage],
+        &depth_test_no_write,
+        &color_blend_alpha_erase,
         &mut rendering,
     )?;
 
@@ -1404,6 +1430,7 @@ unsafe fn build_graphics_pipeline_set(
     Ok(GraphicsPipelineSet {
         uber_normal,
         uber_additive,
+        uber_alpha_erase,
         opaque_core,
         backdrop,
     })

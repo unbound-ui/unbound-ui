@@ -36,6 +36,7 @@ pub mod search_box;
 pub mod shell;
 #[cfg(feature = "parity-fixtures")]
 pub mod slot_fixture;
+pub mod snapshot;
 pub mod surface_chrome;
 pub mod surface_fill;
 pub mod tab_actions_flyout;
@@ -45,6 +46,12 @@ pub mod tree_search_filter;
 pub mod vertical_tab_strip;
 pub mod workspace_chrome;
 pub mod workspace_spaces_flyout;
+
+pub use snapshot::{
+    DEFAULT_FEATHER_EXTENT_DP, DEFAULT_MAX_MULTI_SELECT_SAMPLES, DEFAULT_SNAPSHOT_ENVELOPE_SIZE,
+    DragSnapshotComposite, DragSnapshotCompositeConfig, DragSnapshotLayerStyle,
+    ElementPrimitiveSnapshot, compose_drag_snapshot,
+};
 
 #[cfg(feature = "parity-fixtures")]
 pub use slot_fixture::{
