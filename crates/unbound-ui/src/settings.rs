@@ -1678,16 +1678,17 @@ impl SettingsCanvasView {
             &[
                 (
                     strings.network_profile_shared,
-                    self.state.network.profile_mode == unbound_app::NetworkProfileMode::Shared,
+                    self.state.network.profile_mode == unbound_settings::NetworkProfileMode::Shared,
                     CanvasAction::Emit(SettingsEvent::NetworkProfileModeChanged(
-                        unbound_app::NetworkProfileMode::Shared,
+                        unbound_settings::NetworkProfileMode::Shared,
                     )),
                 ),
                 (
                     strings.network_profile_override,
-                    self.state.network.profile_mode == unbound_app::NetworkProfileMode::AppOverride,
+                    self.state.network.profile_mode
+                        == unbound_settings::NetworkProfileMode::AppOverride,
                     CanvasAction::Emit(SettingsEvent::NetworkProfileModeChanged(
-                        unbound_app::NetworkProfileMode::AppOverride,
+                        unbound_settings::NetworkProfileMode::AppOverride,
                     )),
                 ),
             ],
