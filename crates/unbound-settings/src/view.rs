@@ -44,7 +44,7 @@ use super::module::{BuiltinSettingsModule, SettingsModuleId, SettingsRegistry};
 use super::release_notes::{sanitize_release_notes_groups, sanitize_release_notes_markdown};
 use super::search::SettingsSearchIndex;
 use super::state::{
-    AccentMode, AppearanceStylePreset, BackdropPreferenceKind, MirrorProbeStatus,
+    AccentMode, BackdropPreferenceKind, MirrorProbeStatus,
     MirrorRewriteMode, NetworkProfileMode, ProxyMode, ProxyProtocol, SettingsState, UpdateChannel,
     UpdateInstallCapability, UpdatePhaseState,
 };
@@ -58,7 +58,6 @@ const KIND_NAV_MODULE: u16 = 0x0001;
 const KIND_SEARCH_HIT: u16 = 0x0002;
 const KIND_NAV_BACK: u16 = 0x0003;
 const KIND_THEME_PREF: u16 = 0x0010;
-const KIND_STYLE_PRESET: u16 = 0x0011;
 const KIND_BACKDROP: u16 = 0x0012;
 const KIND_SURFACE_STYLE: u16 = 0x0019;
 const KIND_ACCENT_SYSTEM: u16 = 0x0013;
@@ -181,8 +180,6 @@ pub const SETTINGS_SELECT_NETWORK_TIMEOUT_KEY: u64 =
 /// 应用更新发布通道下拉选择框确定性键。
 pub const SETTINGS_SELECT_UPDATE_CHANNEL_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 20 << 16);
-/// 界面风格快捷预设下拉选择框确定性键。
-pub const SETTINGS_SELECT_STYLE_PRESET_KEY: u64 = encode_action_key(KIND_SELECT_DROPDOWN, 21 << 16);
 /// 表面材质风格下拉选择框确定性键。
 pub const SETTINGS_SELECT_SURFACE_STYLE_KEY: u64 =
     encode_action_key(KIND_SELECT_DROPDOWN, 22 << 16);
@@ -567,17 +564,6 @@ impl SettingsActionDecoder {
             };
             return Some(SettingsEvent::ThemeChanged(pref));
         }
-        if let Some(idx) = match_idx(SETTINGS_SELECT_STYLE_PRESET_KEY, 5) {
-            let preset = match idx {
-                0 => AppearanceStylePreset::Acrylic,
-                1 => AppearanceStylePreset::Solid,
-                2 => AppearanceStylePreset::Translucent,
-                3 => AppearanceStylePreset::Flat,
-                4 => AppearanceStylePreset::Custom,
-                _ => return None,
-            };
-            return Some(SettingsEvent::AppearancePresetApplied(preset));
-        }
         if let Some(idx) = match_idx(SETTINGS_SELECT_SURFACE_STYLE_KEY, 4) {
             let style = match idx {
                 0 => SurfaceStyle::Acrylic,
@@ -838,17 +824,6 @@ impl SettingsActionDecoder {
                     _ => return None,
                 };
                 Some(SettingsEvent::ThemeChanged(pref))
-            }
-            KIND_STYLE_PRESET => {
-                let preset = match payload {
-                    0 => AppearanceStylePreset::Acrylic,
-                    1 => AppearanceStylePreset::Solid,
-                    2 => AppearanceStylePreset::Translucent,
-                    3 => AppearanceStylePreset::Flat,
-                    4 => AppearanceStylePreset::Custom,
-                    _ => return None,
-                };
-                Some(SettingsEvent::AppearancePresetApplied(preset))
             }
             KIND_SURFACE_STYLE => {
                 let style = match payload {
@@ -1859,49 +1834,8 @@ fn render_appearance_module(
         });
     }
 
-    // 顶层界面风格快捷预设、主题模式、表面材质与窗口后景材质由语义化 SettingsCardGroup 自动管理 3px 卡间间距与显式图标槽位（ADR-0085）。
+    // 主题模式、表面材质与窗口后景材质由语义化 SettingsCardGroup 自动管理 3px 卡间间距与显式图标槽位（ADR-0085）。
     col.settings_card_group(mix_key(mod_key, 0x10), |group| {
-        group.card_highlighted(
-            mix_key(mod_key, 0x100),
-            SettingsIconSlot::fluent(FluentIcon::Sparkles),
-            strings.style_preset_label,
-            strings.style_preset_description,
-            hl("appearance.style_preset"),
-            |right, _| {
-                let active_preset = state.appearance.active_style_preset();
-                let mut options = vec![
-                    strings.style_preset_acrylic.to_owned(),
-                    strings.style_preset_solid.to_owned(),
-                    strings.style_preset_translucent.to_owned(),
-                    strings.style_preset_flat.to_owned(),
-                ];
-                if active_preset == AppearanceStylePreset::Custom {
-                    options.push(strings.style_preset_custom.to_owned());
-                }
-                let selected = match active_preset {
-                    AppearanceStylePreset::Acrylic => 0,
-                    AppearanceStylePreset::Solid => 1,
-                    AppearanceStylePreset::Translucent => 2,
-                    AppearanceStylePreset::Flat => 3,
-                    AppearanceStylePreset::Custom => 4,
-                };
-                let mut desc = SelectDesc::new(Rect::ZERO, options);
-                desc.initial_selection = Some(selected);
-                right.unscoped(|ui| {
-                    ui.select_action(SETTINGS_SELECT_STYLE_PRESET_KEY, desc, |idx| {
-                        let preset = match idx {
-                            0 => AppearanceStylePreset::Acrylic,
-                            1 => AppearanceStylePreset::Solid,
-                            2 => AppearanceStylePreset::Translucent,
-                            3 => AppearanceStylePreset::Flat,
-                            _ => AppearanceStylePreset::Custom,
-                        };
-                        SettingsEvent::AppearancePresetApplied(preset)
-                    });
-                });
-            },
-        );
-
         group.card_highlighted(
             mix_key(mod_key, 0x101),
             SettingsIconSlot::fluent(FluentIcon::Palette),
@@ -4021,7 +3955,7 @@ mod tests {
         KIND_ACCENT_BRAND, KIND_ACCENT_HEX_APPLY, KIND_ACCENT_PALETTE, KIND_ANIM_SPEED_PRESET,
         KIND_BACKDROP, KIND_BG_FIT, KIND_BG_MODE, KIND_BG_SOLID_PALETTE, KIND_LOCALE_SELECT,
         KIND_NAV_MODULE, KIND_REDUCED_MOTION, KIND_RESET_MODULE, KIND_SEARCH_HIT,
-        KIND_STYLE_PRESET, KIND_SURFACE_STYLE, KIND_THEME_PREF, KIND_UI_SCALE_PRESET,
+        KIND_SURFACE_STYLE, KIND_THEME_PREF, KIND_UI_SCALE_PRESET,
         SETTINGS_ACCENT_COLOR_PICKER_KEY, SettingsActionDecoder, decode_action_key,
         encode_action_key, format_hex_rgb, parse_hex_rgb,
     };
@@ -4029,7 +3963,7 @@ mod tests {
     use unbound_theme::SurfaceStyle;
 
     use crate::{
-        AccentMode, AppearanceStylePreset, BackdropPreferenceKind, BuiltinSettingsModule,
+        AccentMode, BackdropPreferenceKind, BuiltinSettingsModule,
         SettingsEvent, SettingsModuleId, SettingsRegistry, SettingsState, SettingsStrings,
         SettingsViewState, apply_event,
     };
@@ -4069,19 +4003,7 @@ mod tests {
         }
         assert_eq!(state.appearance.theme, ThemePreference::Dark);
 
-        // 界面风格快捷预设、表面材质与后景材质。
-        let ev = SettingsActionDecoder::decode(
-            encode_action_key(KIND_STYLE_PRESET, 1),
-            &state,
-            &mut view_state,
-            &registry,
-        );
-        assert_eq!(
-            ev,
-            Some(SettingsEvent::AppearancePresetApplied(
-                AppearanceStylePreset::Solid
-            ))
-        );
+        // 表面材质与后景材质。
         let ev = SettingsActionDecoder::decode(
             encode_action_key(KIND_SURFACE_STYLE, 3),
             &state,

@@ -12,7 +12,7 @@ use unbound_widgets::{PersistKey, ScrollPersistence};
 use unbound_app::i18n::Locale;
 
 use super::{
-    AccentMode, AppearanceSettings, AppearanceStylePreset, BackdropPreferenceKind,
+    AccentMode, AppearanceSettings, BackdropPreferenceKind,
     BuiltinSettingsModule, CONTENT_SCROLL_PERSIST_KEY, DEFAULT_FALLBACK_ACCENT_RGB,
     DisplaySettings, LocaleOption, MAX_RECENT_ACCENT_COLORS, NAV_SCROLL_PERSIST_KEY, SettingsEvent,
     SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
@@ -215,10 +215,6 @@ fn state_theme_resolution_accent_recent_colors_and_event_reducer() {
         &SettingsEvent::SurfaceStyleChanged(SurfaceStyle::Translucent),
     );
     assert_eq!(state.appearance.surface_style, SurfaceStyle::Translucent);
-    assert_eq!(
-        state.appearance.active_style_preset(),
-        AppearanceStylePreset::Translucent
-    );
 
     apply_event(
         &mut state,
@@ -551,76 +547,27 @@ fn apply_settings_to_context_syncs_surface_style_backdrop_scale_and_motion() {
 }
 
 #[test]
-fn appearance_style_presets_link_backdrop_and_surface_style_and_fallback_to_custom() {
+fn surface_style_and_backdrop_are_orthogonal_independent_controls() {
     let mut state = SettingsState::default();
     assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
     assert_eq!(state.appearance.surface_style, SurfaceStyle::Acrylic);
-    assert_eq!(
-        state.appearance.active_style_preset(),
-        AppearanceStylePreset::Acrylic
-    );
 
-    // 依次应用四档内置快捷预设，验证 backdrop 与 surface_style 同步联动。
-    apply_event(
-        &mut state,
-        &SettingsEvent::AppearancePresetApplied(AppearanceStylePreset::Solid),
-    );
-    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::None);
-    assert_eq!(state.appearance.surface_style, SurfaceStyle::Solid);
-    assert_eq!(
-        state.appearance.active_style_preset(),
-        AppearanceStylePreset::Solid
-    );
+    for style in SurfaceStyle::ALL {
+        apply_event(&mut state, &SettingsEvent::SurfaceStyleChanged(style));
+        assert_eq!(state.appearance.surface_style, style);
+        assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
+    }
 
-    apply_event(
-        &mut state,
-        &SettingsEvent::AppearancePresetApplied(AppearanceStylePreset::Translucent),
-    );
-    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
-    assert_eq!(state.appearance.surface_style, SurfaceStyle::Translucent);
-    assert_eq!(
-        state.appearance.active_style_preset(),
-        AppearanceStylePreset::Translucent
-    );
-
-    apply_event(
-        &mut state,
-        &SettingsEvent::AppearancePresetApplied(AppearanceStylePreset::Flat),
-    );
-    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::None);
-    assert_eq!(state.appearance.surface_style, SurfaceStyle::Flat);
-    assert_eq!(
-        state.appearance.active_style_preset(),
-        AppearanceStylePreset::Flat
-    );
-
-    // 单独微调 backdrop 时自动回落为 Custom。
-    apply_event(
-        &mut state,
-        &SettingsEvent::BackdropChanged(BackdropPreferenceKind::Mica),
-    );
-    assert_eq!(
-        state.appearance.active_style_preset(),
-        AppearanceStylePreset::Custom
-    );
-
-    // 应用 Custom 变体保持现有自定义组合不变。
-    apply_event(
-        &mut state,
-        &SettingsEvent::AppearancePresetApplied(AppearanceStylePreset::Custom),
-    );
-    assert_eq!(state.appearance.backdrop, BackdropPreferenceKind::Mica);
-    assert_eq!(state.appearance.surface_style, SurfaceStyle::Flat);
-
-    // 单独调回匹配内置组合时自动重新命中对应预设。
-    apply_event(
-        &mut state,
-        &SettingsEvent::SurfaceStyleChanged(SurfaceStyle::Acrylic),
-    );
-    assert_eq!(
-        state.appearance.active_style_preset(),
-        AppearanceStylePreset::Acrylic
-    );
+    for backdrop in [
+        BackdropPreferenceKind::Tabbed,
+        BackdropPreferenceKind::Acrylic,
+        BackdropPreferenceKind::None,
+        BackdropPreferenceKind::Mica,
+    ] {
+        apply_event(&mut state, &SettingsEvent::BackdropChanged(backdrop));
+        assert_eq!(state.appearance.backdrop, backdrop);
+        assert_eq!(state.appearance.surface_style, SurfaceStyle::Flat);
+    }
 }
 
 #[test]
@@ -664,7 +611,8 @@ fn appearance_registry_removes_manual_transparency_and_matches_bilingual_surface
         appearance
             .items
             .iter()
-            .any(|item| item.item_id == "appearance.style_preset")
+            .all(|item| item.item_id != "appearance.style_preset"),
+        "style preset item must be removed from appearance module"
     );
     assert!(
         appearance
@@ -678,60 +626,55 @@ fn appearance_registry_removes_manual_transparency_and_matches_bilingual_surface
         SettingsSearchIndex::search(&registry, "appearance.transparency", Locale::EnUs, 10)
             .is_empty()
     );
+    assert!(
+        SettingsSearchIndex::search(&registry, "appearance.style_preset", Locale::EnUs, 10)
+            .is_empty()
+    );
 
-    // 中英双语关键词检索覆盖风格预设与表面材质。
+    // 中英双语关键词检索覆盖表面材质。
     for (query, locale) in [
         ("毛玻璃", Locale::ZhCn),
         ("表面材质", Locale::ZhCn),
-        ("风格预设", Locale::ZhCn),
         ("扁平", Locale::ZhCn),
         ("薄纱", Locale::ZhCn),
         ("Acrylic", Locale::EnUs),
         ("Surface Style", Locale::EnUs),
         ("Flat", Locale::EnUs),
         ("Translucent", Locale::EnUs),
-        ("Style Preset", Locale::EnUs),
     ] {
         let hits = SettingsSearchIndex::search(&registry, query, locale, 10);
         assert!(
-            hits.iter().any(|h| h.item_id == "appearance.style_preset"
-                || h.item_id == "appearance.surface_style"),
-            "query `{query}` ({locale:?}) should match style_preset or surface_style, got: {hits:?}"
+            hits.iter().any(|h| h.item_id == "appearance.surface_style"),
+            "query `{query}` ({locale:?}) should match surface_style, got: {hits:?}"
         );
     }
 }
 
 #[test]
-fn select_dropdown_keys_decode_style_preset_and_surface_style() {
-    use super::view::{
-        SETTINGS_SELECT_STYLE_PRESET_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY, SettingsActionDecoder,
-    };
+fn select_dropdown_keys_decode_surface_style_options() {
+    use super::view::{SETTINGS_SELECT_SURFACE_STYLE_KEY, SettingsActionDecoder};
     use unbound_app::settings::select_option_key;
 
     let state = SettingsState::default();
     let mut view_state = SettingsViewState::default();
     let registry = SettingsRegistry::with_default_modules();
 
-    assert_eq!(
-        SettingsActionDecoder::decode(
-            select_option_key(SETTINGS_SELECT_STYLE_PRESET_KEY, 2),
-            &state,
-            &mut view_state,
-            &registry,
-        ),
-        Some(SettingsEvent::AppearancePresetApplied(
-            AppearanceStylePreset::Translucent
-        ))
-    );
-    assert_eq!(
-        SettingsActionDecoder::decode(
-            select_option_key(SETTINGS_SELECT_SURFACE_STYLE_KEY, 3),
-            &state,
-            &mut view_state,
-            &registry,
-        ),
-        Some(SettingsEvent::SurfaceStyleChanged(SurfaceStyle::Flat))
-    );
+    for (idx, expected) in [
+        (0, SurfaceStyle::Acrylic),
+        (1, SurfaceStyle::Solid),
+        (2, SurfaceStyle::Translucent),
+        (3, SurfaceStyle::Flat),
+    ] {
+        assert_eq!(
+            SettingsActionDecoder::decode(
+                select_option_key(SETTINGS_SELECT_SURFACE_STYLE_KEY, idx),
+                &state,
+                &mut view_state,
+                &registry,
+            ),
+            Some(SettingsEvent::SurfaceStyleChanged(expected))
+        );
+    }
 }
 
 #[test]

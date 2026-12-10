@@ -45,7 +45,7 @@ pub use navigation::{
     NavigationViewState,
 };
 pub use settings::{
-    AccentBrand, AccentMode, AppearanceSettings, AppearanceStylePreset, BackdropPreferenceKind,
+    AccentBrand, AccentMode, AppearanceSettings, BackdropPreferenceKind,
     BackgroundFit, BackgroundMode, BackgroundSettings, BuiltinSettingsModule, DisplaySettings,
     FontSettings, JsonSettingsStore, LanguageSettings, Locale, LocaleOption, MotionSettings,
     NoopSettingsHooks, ReducedMotionMode, SettingsActionDecoder, SettingsCanvasView, SettingsCard,

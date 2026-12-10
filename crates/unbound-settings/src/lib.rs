@@ -30,7 +30,7 @@ pub use release_notes::{
 };
 pub use search::{SettingsSearchHit, SettingsSearchIndex};
 pub use state::{
-    AccentMode, AppearanceSettings, AppearanceStylePreset, BackdropPreferenceKind,
+    AccentMode, AppearanceSettings, BackdropPreferenceKind,
     DEFAULT_FALLBACK_ACCENT_RGB, DEFAULT_LOCALE_TAG, DEFAULT_NETWORK_TIMEOUT_SECS, DisplaySettings,
     LanguageSettings, MAX_NETWORK_TIMEOUT_SECS, MAX_RECENT_ACCENT_COLORS, MIN_NETWORK_TIMEOUT_SECS,
     MirrorProbeStatus, MirrorRewriteMode, MirrorRuleView, NetworkProfileMode, NetworkSettingsState,
@@ -46,7 +46,7 @@ pub use view::{
     SETTINGS_PROXY_HOST_INPUT_KEY, SETTINGS_PROXY_PORT_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY,
     SETTINGS_SELECT_NETWORK_PROFILE_KEY, SETTINGS_SELECT_NETWORK_TIMEOUT_KEY,
     SETTINGS_SELECT_PROXY_MODE_KEY, SETTINGS_SELECT_PROXY_PROTOCOL_KEY,
-    SETTINGS_SELECT_STYLE_PRESET_KEY, SETTINGS_SELECT_SURFACE_STYLE_KEY,
+    SETTINGS_SELECT_SURFACE_STYLE_KEY,
     SETTINGS_SELECT_UPDATE_CHANNEL_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
     SettingsExtensionSlot, SettingsRenderHooks, SettingsViewBuilderExt, SettingsViewConfig,
     UI_FONT_PRESETS, UI_SCALE_DROPDOWN_PRESETS, UI_SCALE_PRESETS, decode_action_key,

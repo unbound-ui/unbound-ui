@@ -519,18 +519,6 @@ pub fn apply_settings_event_to_showcase(
             };
             ctx.set_backdrop(Some(backdrop.to_window_backdrop(allow_backdrop)));
         }
-        SettingsEvent::AppearancePresetApplied(_) => {
-            let allow_backdrop =
-                state.system_transparency_enabled && ctx.theme != ThemeKind::HighContrast;
-            let backdrop = state.settings_state.appearance.backdrop;
-            state.backdrop_selection.material = if allow_backdrop {
-                map_backdrop_material(backdrop)
-            } else {
-                MaterialKind::None
-            };
-            ctx.set_surface_style(state.settings_state.appearance.surface_style);
-            ctx.set_backdrop(Some(backdrop.to_window_backdrop(allow_backdrop)));
-        }
         SettingsEvent::SurfaceStyleChanged(style) => {
             ctx.set_surface_style(*style);
         }

@@ -263,20 +263,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn acrylic_card_emits_translucent_base_and_top_highlight_with_zero_backdrop() {
+    fn acrylic_card_emits_translucent_base_without_top_highlight_or_backdrop() {
         let chrome = SurfaceChrome::card(Rect::new(10.0, 20.0, 240.0, 120.0), 100)
             .with_node(42)
             .with_radius(8.0)
             .with_shadow(6.0);
         let resolved = chrome.resolve(SurfaceContext::default());
         assert!(resolved.backdrop.is_none());
-        assert_eq!(resolved.primitives.len(), 2);
+        assert_eq!(resolved.primitives.len(), 1);
         assert!(resolved.primitives[0].opacity() < 1.0);
         assert!(resolved.primitives[0].opacity() > 0.5);
-        assert_eq!(
-            resolved.primitives[1].fill_token_or_uv,
-            u32::from(Token::FLYOUT_STROKE.raw())
-        );
     }
 
     #[test]

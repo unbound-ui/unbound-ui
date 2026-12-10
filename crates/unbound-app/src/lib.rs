@@ -11194,7 +11194,7 @@ impl<'a> ViewBuilder<'a> {
             let popup_z_u16 = u16::try_from(popup_z.max(0)).unwrap_or(u16::MAX);
             let popup_key = select_popup_key(select_key);
             let radius = unbound_widgets::ACRYLIC_OVERLAY_RADIUS;
-            let mut popup_desc = RawNodeDesc::container()
+            let popup_desc = RawNodeDesc::container()
                 .column()
                 .absolute()
                 .bounds(
@@ -11208,9 +11208,7 @@ impl<'a> ViewBuilder<'a> {
                 .flags(NodeFlags::INTERACTIVE)
                 .padding(unbound_abi::Edges::all(0.0))
                 .gap(0.0)
-                .radius(radius)
-                .border(u32::from(unbound_theme::Token::FLYOUT_STROKE.raw()), 1.0);
-            popup_desc.shadow_blur = unbound_widgets::ACRYLIC_OVERLAY_SHADOW;
+                .radius(radius);
 
             let needs_scroll = total_content_height > placed.height() + 0.5;
             let mut option_keys = Vec::with_capacity(desc.options.len());
@@ -11218,6 +11216,7 @@ impl<'a> ViewBuilder<'a> {
             let prev_z_base = self.z_base;
             self.key_scope = KeyScope::root();
             self.z_base = popup_z_u16;
+            let chrome_insert_idx = self.pending.len();
             let popup_node = self.container(popup_key, popup_desc, |popup| {
                 let mut emit_options = |list_host: &mut Self| {
                     for (idx, label) in desc.options.iter().enumerate() {
@@ -11353,15 +11352,19 @@ impl<'a> ViewBuilder<'a> {
                     emit_options(popup);
                 }
             });
-            self.pending.push(PendingWidget {
-                key: popup_key,
-                node: popup_node,
-                spec: WidgetSpec::AcrylicBackdrop {
-                    preset: unbound_theme::AcrylicPreset::Transient,
-                    radius,
+            let popup_chrome = unbound_widgets::SurfaceChrome::overlay(Rect::ZERO, popup_z_u16)
+                .with_node(popup_key)
+                .with_radius(radius)
+                .with_shadow(unbound_widgets::ACRYLIC_OVERLAY_SHADOW);
+            self.pending.insert(
+                chrome_insert_idx,
+                PendingWidget {
+                    key: popup_key,
+                    node: popup_node,
+                    spec: WidgetSpec::SurfaceChrome(popup_chrome),
+                    z_base: popup_z_u16,
                 },
-                z_base: popup_z_u16,
-            });
+            );
             self.z_base = prev_z_base;
             self.key_scope = old_scope;
             let _ = self.overlays.register_hub_overlay_with_escape(
@@ -15465,11 +15468,12 @@ impl<A: Application> AppRuntime<A> {
         }
         let mut select_popup_hit = false;
         if button == PointerButton::Left && !self.active_select_popups.is_empty() {
+            let host_pos = self.to_host_pointer(pos);
             let in_any = self.active_select_popups.iter().any(|p| {
-                p.bounds.contains_point(pos)
+                p.bounds.contains_point(host_pos)
                     || self
                         .widget_rect(p.select_key)
-                        .is_some_and(|r| r.contains_point(pos))
+                        .is_some_and(|r| r.contains_point(host_pos))
             });
             if in_any {
                 select_popup_hit = true;
@@ -27738,6 +27742,81 @@ mod tests {
         let _ = rt.frame(0.112);
         assert!(rt.active_select_popups.is_empty());
         assert_eq!(rt.app().received, vec![2]);
+    }
+
+    #[test]
+    fn select_popup_follows_all_four_global_surface_styles() {
+        const SELECT_KEY: u64 = 0x5701_9999;
+
+        struct SelectSurfaceApp;
+        impl Application for SelectSurfaceApp {
+            type State = usize;
+            fn init(&mut self, _ctx: &mut AppContext) -> usize {
+                0
+            }
+            fn reduce(
+                &mut self,
+                _state: &mut usize,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, state: &usize, ui: &mut ViewBuilder<'_>) {
+                let mut desc = unbound_widgets::SelectDesc::new(
+                    Rect::new(0.0, 0.0, 200.0, 32.0),
+                    vec!["Acrylic".into(), "Solid".into(), "Translucent".into(), "Flat".into()],
+                );
+                desc.initial_selection = Some(*state);
+                let _ = ui.select(SELECT_KEY, desc);
+            }
+        }
+
+        let mut rt = AppRuntime::new(SelectSurfaceApp, Vec2::new(480.0, 360.0));
+        let _ = rt.frame(0.0);
+        let trigger_rect = rt.widget_rect(SELECT_KEY).expect("select trigger rect");
+        let _ = rt.pointer_down(trigger_rect.center(), PointerButton::Left);
+        let _ = rt.frame(0.016);
+        let _ = rt.pointer_up(trigger_rect.center(), PointerButton::Left);
+        let _ = rt.frame(0.032);
+        assert_eq!(rt.active_select_popups.len(), 1);
+
+        // 1. Acrylic：浮层应发出 Transient 亚克力模糊请求。
+        rt.context_mut().set_surface_style(unbound_theme::SurfaceStyle::Acrylic);
+        let report_acrylic = rt.frame(0.048);
+        assert_eq!(report_acrylic.backdrops.len(), 1);
+        assert_eq!(
+            report_acrylic.backdrops[0].preset,
+            unbound_theme::AcrylicPreset::Transient
+        );
+
+        // 2. Solid：零模糊请求。
+        rt.context_mut().set_surface_style(unbound_theme::SurfaceStyle::Solid);
+        let report_solid = rt.frame(0.064);
+        assert!(report_solid.backdrops.is_empty());
+
+        // 3. Translucent：零模糊请求。
+        rt.context_mut().set_surface_style(unbound_theme::SurfaceStyle::Translucent);
+        let report_translucent = rt.frame(0.080);
+        assert!(report_translucent.backdrops.is_empty());
+
+        // 4. Flat：零模糊请求且浮层底板阴影归零。
+        rt.context_mut().set_surface_style(unbound_theme::SurfaceStyle::Flat);
+        let report_flat = rt.frame(0.096);
+        assert!(report_flat.backdrops.is_empty());
+        let popup_key = select_popup_key(SELECT_KEY);
+        let (start, end) = rt
+            .collector
+            .node_spans
+            .get(&popup_key)
+            .copied()
+            .expect("select popup surface chrome span");
+        assert!(
+            rt.collector.primitives[start as usize..end as usize]
+                .iter()
+                .all(|p| p.shadow_blur == 0),
+            "Flat surface style should zero select popup elevation shadow"
+        );
     }
 
     #[test]

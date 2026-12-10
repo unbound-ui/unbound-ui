@@ -32,13 +32,13 @@ pub use unbound_app::settings::{
     SettingsSection, SettingsUpdateHero, format_settings_metadata,
 };
 pub use unbound_settings::{
-    ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings, AppearanceStylePreset,
+    ANIMATION_SPEED_PRESETS, AccentMode, AppearanceSettings,
     BG_OPACITY_PRESETS, BG_SCRIM_PRESETS, BackdropPreferenceKind, BuiltinSettingsModule,
     CONTENT_SCROLL_PERSIST_KEY, DEFAULT_EXPANDED_SECTIONS, DEFAULT_FALLBACK_ACCENT_RGB,
     DEFAULT_LOCALE_TAG, DEFAULT_SETTINGS_MAX_SEARCH_RESULTS, DEFAULT_SETTINGS_SIDEBAR_WIDTH,
     DisplaySettings, FONT_SCALE_PRESETS, LanguageSettings, LocaleOption, MAX_RECENT_ACCENT_COLORS,
     MONO_FONT_PRESETS, NAV_SCROLL_PERSIST_KEY, NoopSettingsHooks, SETTINGS_ACCENT_HEX_INPUT_KEY,
-    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY, SETTINGS_SELECT_STYLE_PRESET_KEY,
+    SETTINGS_BG_HEX_INPUT_KEY, SETTINGS_SEARCH_INPUT_KEY,
     SETTINGS_SELECT_SURFACE_STYLE_KEY, SLIDESHOW_INTERVAL_PRESETS, SettingsActionDecoder,
     SettingsEvent, SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
     SettingsRenderHooks, SettingsSearchHit, SettingsSearchIndex, SettingsState, SettingsStrings,
@@ -721,57 +721,6 @@ impl SettingsCanvasView {
         strings: &SettingsStrings,
     ) -> f32 {
         y = self.draw_preview_card(canvas, x, y);
-
-        // 顶层界面风格快捷预设选择行（一键联动窗口后景与表面材质，ADR-0085）。
-        let active_preset = self.state.appearance.active_style_preset();
-        let mut preset_options = vec![
-            (
-                strings.style_preset_acrylic,
-                active_preset == AppearanceStylePreset::Acrylic,
-                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
-                    AppearanceStylePreset::Acrylic,
-                )),
-            ),
-            (
-                strings.style_preset_solid,
-                active_preset == AppearanceStylePreset::Solid,
-                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
-                    AppearanceStylePreset::Solid,
-                )),
-            ),
-            (
-                strings.style_preset_translucent,
-                active_preset == AppearanceStylePreset::Translucent,
-                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
-                    AppearanceStylePreset::Translucent,
-                )),
-            ),
-            (
-                strings.style_preset_flat,
-                active_preset == AppearanceStylePreset::Flat,
-                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
-                    AppearanceStylePreset::Flat,
-                )),
-            ),
-        ];
-        if active_preset == AppearanceStylePreset::Custom {
-            preset_options.push((
-                strings.style_preset_custom,
-                true,
-                CanvasAction::Emit(SettingsEvent::AppearancePresetApplied(
-                    AppearanceStylePreset::Custom,
-                )),
-            ));
-        }
-        y = self.draw_option_card(
-            canvas,
-            x,
-            y,
-            w,
-            strings.style_preset_label,
-            Some("appearance.style_preset"),
-            &preset_options,
-        );
 
         // 主题模式选择行。
         y = self.draw_option_card(

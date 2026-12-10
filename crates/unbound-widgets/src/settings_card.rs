@@ -991,7 +991,7 @@ mod tests {
         assert_eq!(out.surfaces.len(), 1);
         assert_eq!(out.surfaces[0].role, SurfaceRole::Card);
 
-        // Acrylic：0 常驻模糊 Pass + 半透明底板 + 1px 顶部微高光
+        // Acrylic：0 常驻模糊 Pass + 半透明底板（不再叠加 1px 顶部微高光白线）
         let mut acrylic = SceneCollector::new(0);
         acrylic.set_surface_context(SurfaceContext {
             theme: ThemeKind::Dark,
@@ -1001,9 +1001,11 @@ mod tests {
         acrylic.push(10, out.clone());
         assert!(acrylic.backdrops.is_empty());
         assert!(acrylic.primitives[0].opacity() < 1.0);
-        assert_eq!(
-            acrylic.primitives[1].fill_token_or_uv,
-            u32::from(Token::FLYOUT_STROKE.raw())
+        assert!(
+            acrylic
+                .primitives
+                .iter()
+                .all(|p| p.fill_token_or_uv != u32::from(Token::FLYOUT_STROKE.raw()))
         );
 
         // Flat / Solid / HighContrast：全不透明实色且 0 模糊

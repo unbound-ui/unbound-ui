@@ -5,11 +5,12 @@
 //
 // 采样全分辨率模糊背景，在单 Pass 内依次完成：
 // 1. 圆角矩形 SDF 抗锯齿遮罩；
-// 2. 可选色彩饱和度微调（Vibrancy）；
-// 3. Fluent 2 / WinUI 3 明度混合（Luminosity Blend）——保留下层色彩色相，
+// 2. 预乘 Alpha 感知背景还原（兼容实底内容与透明 DWM Mica/Tabbed 后景穿透区）；
+// 3. 可选色彩饱和度微调（Vibrancy）；
+// 4. Fluent 2 / WinUI 3 明度混合（Luminosity Blend）——保留下层色彩色相，
 //    将明度收敛至目标色调可读区间；
-// 4. 色调叠层（Tint Overlay）；
-// 5. 屏幕空间 Interleaved Gradient Noise 微噪点，消除深色渐变色带。
+// 5. 色调叠层（Tint Overlay）与透明后景连续 Alpha 混合；
+// 6. 屏幕空间 Interleaved Gradient Noise 微噪点，消除深色渐变色带。
 //
 // 当 tint_color.a、params.x、params.y 均为 0 且 params.z <= 0 时，严格退化为
 // 原始模糊纹理输出，保持与历史纯模糊调用的像素级兼容。
@@ -100,7 +101,13 @@ void main() {
         return;
     }
 
-    vec3 bg_srgb = linear_to_srgb(clamp(texel.rgb, 0.0, 1.0));
+    // 颜色附件中透明窗口后景像素为预乘清屏 (0,0,0,0)；对覆盖度大于阈值的区域反预乘还原
+    // 真实底层颜色，确保压在窗口内卡片/图片上保持完整应用内亚克力模糊。
+    float bg_cov = clamp(texel.a, 0.0, 1.0);
+    vec3 bg_linear = (bg_cov > 1e-4)
+        ? clamp(texel.rgb / bg_cov, 0.0, 1.0)
+        : vec3(0.0);
+    vec3 bg_srgb = linear_to_srgb(bg_linear);
     if (sat > 0.0) {
         float bg_l = luma(bg_srgb);
         bg_srgb = clamp(mix(vec3(bg_l), bg_srgb, sat), 0.0, 1.0);
@@ -110,15 +117,21 @@ void main() {
     vec3 after_lum = (lum_op > 0.0)
         ? mix(bg_srgb, set_lum(bg_srgb, luma(tint_srgb)), lum_op)
         : bg_srgb;
-    vec3 after_tint = (tint_op > 0.0)
+    vec3 opaque_srgb = (tint_op > 0.0)
         ? mix(after_lum, tint_srgb, tint_op)
         : after_lum;
+    // 在透明 DWM Mica/Tabbed 穿透区（bg_cov -> 0）避免将黑清屏底混暗，连续过渡至纯 tint_srgb。
+    vec3 final_srgb = mix(tint_srgb, opaque_srgb, bg_cov);
 
-    vec3 final_srgb = after_tint;
     if (noise_op > 0.0) {
         float ign = interleaved_gradient_noise(floor(gl_FragCoord.xy));
         final_srgb = clamp(final_srgb + vec3((ign - 0.5) * 2.0 * noise_op), 0.0, 1.0);
     }
 
-    out_color = vec4(srgb_to_linear(final_srgb), alpha);
+    // backdrop 管线（pipeline.rs）采用直通 alpha 混合（SRC_ALPHA / ONE_MINUS_SRC_ALPHA）：
+    // 压在实底内容上（bg_cov == 1）保持 1.0 覆盖；压在透明后景穿透区（bg_cov -> 0）时输出由
+    // tint_op 与 lum_op 推导的半透明有效 alpha，既透出底层 DWM 云母又保证前景文字可读性。
+    float translucent_alpha = clamp(tint_op + lum_op * 0.25, 0.58, 0.84);
+    float effective_alpha = mix(translucent_alpha, 1.0, bg_cov) * alpha;
+    out_color = vec4(srgb_to_linear(final_srgb), effective_alpha);
 }

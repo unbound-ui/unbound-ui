@@ -18,8 +18,8 @@ use unbound_app::const_fnv1a_hash;
 use super::module::{BuiltinSettingsModule, SettingsModuleId};
 use super::search::SettingsSearchHit;
 use super::state::{
-    AccentMode, AppearanceStylePreset, BackdropPreferenceKind, NetworkProfileMode,
-    NetworkSettingsState, SettingsState, UpdateChannel,
+    AccentMode, BackdropPreferenceKind, NetworkProfileMode, NetworkSettingsState, SettingsState,
+    UpdateChannel,
 };
 
 /// 侧边导航栏滚动区的稳定持久化语义键（ADR-0062）。
@@ -46,8 +46,6 @@ pub const DEFAULT_EXPANDED_SECTIONS: [&str; 5] = [
 pub enum SettingsEvent {
     /// 切换主题模式（跟随系统 / 浅色 / 深色 / 高对比度）。
     ThemeChanged(ThemePreference),
-    /// 应用顶层界面风格快捷预设（同步联动 `backdrop` 与 `surface_style`，ADR-0085）。
-    AppearancePresetApplied(AppearanceStylePreset),
     /// 独立切换应用内部表面材质风格（Acrylic / Solid / Translucent / Flat，ADR-0085）。
     SurfaceStyleChanged(SurfaceStyle),
     /// 切换强调色来源（系统 / 品牌预设 / 自定义十六进制色）。
@@ -283,9 +281,6 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
     match event {
         SettingsEvent::ThemeChanged(theme) => {
             state.appearance.theme = *theme;
-        }
-        SettingsEvent::AppearancePresetApplied(preset) => {
-            state.appearance.apply_style_preset(*preset);
         }
         SettingsEvent::SurfaceStyleChanged(style) => {
             state.appearance.surface_style = *style;
