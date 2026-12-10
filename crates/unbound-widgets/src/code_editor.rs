@@ -2534,9 +2534,9 @@ mod tests {
 
     #[test]
     fn code_editor_read_only_hides_caret_current_line_and_bracket_highlights() {
-        let mut desc = CodeEditorDesc::new(Rect::new(0.0, 0.0, 480.0, 200.0))
+        let mut desc = CodeEditorDesc::new(Rect::new(0.0, 0.0, 480.0, 200.0), 2, 0)
             .with_lines(vec!["fn main() {".to_owned(), "}".to_owned()])
-            .with_cursor(0, 10)
+            .with_cursor_col(10)
             .with_matching_bracket(Some((1, 0)));
         let focused = ControlState {
             focused: true,

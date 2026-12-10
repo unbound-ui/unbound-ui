@@ -1842,10 +1842,12 @@ impl AppContext {
     /// 只读查询运行时托管的 `ScrollableArea` 最大可滚距离（未注册过时返回 `Vec2::ZERO`）。
     #[must_use]
     pub fn scroll_max_offset(&self, area_id: u64) -> Vec2 {
-        self.widget_state
+        self.scroll_areas
             .borrow()
-            .get::<unbound_widgets::ScrollState>(area_id)
-            .map_or(Vec2::ZERO, unbound_widgets::ScrollState::max_offset)
+            .iter()
+            .rev()
+            .find(|area| area.id == area_id)
+            .map_or(Vec2::ZERO, |area| area.to_scroll_view_desc().max_offset())
     }
 
     /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
@@ -5618,10 +5620,12 @@ impl<'a> ViewBuilder<'a> {
         } else {
             area_id
         };
-        self.widget_state
+        self.scroll_areas
             .borrow()
-            .get::<unbound_widgets::ScrollState>(effective_key)
-            .map_or(Vec2::ZERO, unbound_widgets::ScrollState::max_offset)
+            .iter()
+            .rev()
+            .find(|area| area.id == effective_key)
+            .map_or(Vec2::ZERO, |area| area.to_scroll_view_desc().max_offset())
     }
 
     /// 查询指定滚动区域当前是否正处于滚动条滑块拖拽态。
@@ -11585,14 +11589,6 @@ impl LayoutQuery<'_> {
             .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
     }
 
-    /// 查询指定滚动容器当前的最大可滚距离（`content_size - viewport_size`，非负）。
-    #[must_use]
-    pub fn scroll_max_offset(&self, key: u64) -> Vec2 {
-        self.widget_state
-            .borrow()
-            .get::<unbound_widgets::ScrollState>(key)
-            .map_or(Vec2::ZERO, unbound_widgets::ScrollState::max_offset)
-    }
 }
 
 pub trait Application {

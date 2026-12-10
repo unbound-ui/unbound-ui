@@ -123,7 +123,9 @@ impl<A: Application> AppRuntime<A> {
                 Rich(&'a unbound_widgets::RichTextLineDesc),
             }
 
-            let build_text_map = |pending: &[crate::PendingWidget]| {
+            fn build_text_map(
+                pending: &[crate::PendingWidget],
+            ) -> FxHashMap<NodeId, MeasurableText<'_>> {
                 pending
                     .iter()
                     .filter_map(|entry| match &entry.spec {
@@ -135,8 +137,8 @@ impl<A: Application> AppRuntime<A> {
                         }
                         _ => None,
                     })
-                    .collect::<FxHashMap<NodeId, MeasurableText<'_>>>()
-            };
+                    .collect()
+            }
 
             let measure_node = |text_engine: &mut unbound_text::TextEngine,
                                 item: MeasurableText<'_>,

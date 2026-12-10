@@ -7627,7 +7627,7 @@ mod tests {
             &mut buckets,
             None,
             unbound_text::syntax::SyntaxLanguage::Rust,
-            unbound_text::syntax::LineHighlightState::Normal,
+            unbound_text::syntax::LineHighlightState::default(),
             0,
             line,
             None,
