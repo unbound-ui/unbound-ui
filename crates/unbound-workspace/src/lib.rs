@@ -30,7 +30,7 @@ pub use docking::{
     DockEdge, DockError, DockForbidReason, DockSession, DockSessionUpdate,
     DragModifiers as DockDragModifiers, DragSource, EvaluatedDockCandidate, GroupHitSnapshot,
     LayoutRect, LevelBreadcrumb, LevelStep, MAX_HYSTERESIS_MARGIN_DP, MIN_HYSTERESIS_MARGIN_DP,
-    NestingAncestor, Point2D, ROOT_EDGE_THRESHOLD_DP, SnapshotLayoutMetrics, TabCardHitSnapshot,
+    NestingAncestor, OsTopmostWindowHint, Point2D, ROOT_EDGE_THRESHOLD_DP, SnapshotLayoutMetrics, TabCardHitSnapshot,
     WindowHitSnapshot, is_group_visible_in_active_chain, is_nested_inner_page,
     is_target_inside_nested_body, simulate_drop, wrap_tree_as_nested,
 };
@@ -56,6 +56,7 @@ pub use history::{
 };
 pub use id::{ColorGroupId, ContentId, IdGenerator, NodeId, SlotId, WindowId};
 pub use live_tab_drag::{
+    DEFAULT_LIVE_DOCK_DWELL_MS, DEFAULT_LIVE_DOCK_EXIT_HYSTERESIS_DP,
     DEFAULT_TAB_REATTACH_MARGIN_DP, DEFAULT_TEAR_OUT_MIN_SIZE, DEFAULT_TEAR_OUT_SIZE_RATIO,
     LiveDockIndicator, LiveTabDragAction, LiveTabDragError, LiveTabDragPhase, LiveTabDragSession,
     LiveTabDragStartParams, LiveTabDragStep, LiveWindowEntry, TearOutWindowSizeSpec,
@@ -86,7 +87,8 @@ pub use transaction::{TransactionCommit, WorkspaceTransaction};
 pub use tree::{
     LayoutNode, NormalizedRect, SplitDirection, SplitNode, SplitOrientation, TabColorGroup,
     TabGroupColor, TabGroupNode, TabSlot, TabSlotKind, WEIGHT_SUM_EPSILON,
-    find_nearest_surviving_group, normalize_tree, validate_tree,
+    find_nearest_surviving_group, normalize_tree, remap_slot_ids, remap_slot_subtree_ids,
+    remap_subtree_ids, validate_tree,
 };
 pub use undo::{
     DEFAULT_TOPOLOGY_UNDO_LIMIT, TopologyChangeKind, TopologySnapshot, TopologyUndoStack,
