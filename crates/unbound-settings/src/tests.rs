@@ -325,6 +325,7 @@ fn settings_state_round_trips_json_across_all_accent_modes() {
         background: BackgroundSettings {
             mode: BackgroundMode::Picture,
             picture_path: Some("wallpapers/sunset.png".to_owned()),
+            video_path: None,
             recent_pictures: vec!["wallpapers/sunset.png".to_owned()],
             solid_color: 0x1F_3A5F,
             slideshow_folder: Some("wallpapers".to_owned()),
@@ -939,4 +940,71 @@ fn settings_action_decoder_decodes_network_and_updates_controls() {
         ev_notes,
         Some(SettingsEvent::UpdateReleaseNotesToggled(true))
     );
+}
+
+#[test]
+fn video_background_mode_and_browse_video_action_decode_and_reduce() {
+    let mut state = SettingsState::default();
+    let mut view_state = SettingsViewState::default();
+    let registry = SettingsRegistry::with_default_modules();
+
+    // 选择背景模式下拉第 5 项（索引 4）应解码为 BackgroundMode::Video。
+    let ev_mode = super::view::SettingsActionDecoder::decode(
+        unbound_app::select_option_key(super::view::SETTINGS_SELECT_BG_MODE_KEY, 4),
+        &state,
+        &mut view_state,
+        &registry,
+    );
+    let Some(SettingsEvent::BackgroundChanged(mut bg)) = ev_mode else {
+        panic!("expected BackgroundChanged for video mode, got {ev_mode:?}");
+    };
+    assert_eq!(bg.mode, BackgroundMode::Video);
+    bg.video_path = Some("C:/Media/ambient.mp4".to_owned());
+    apply_event(&mut state, &SettingsEvent::BackgroundChanged(bg));
+    assert_eq!(state.background.mode, BackgroundMode::Video);
+    assert_eq!(
+        state.background.video_path.as_deref(),
+        Some("C:/Media/ambient.mp4")
+    );
+
+    // 浏览视频按钮动作应解码为 BrowseVideoRequested（纯意图事件，apply_event 不修改状态）。
+    let browse_key = super::view::encode_action_key(0x002B, 0);
+    let ev_browse = super::view::SettingsActionDecoder::decode(browse_key, &state, &mut view_state, &registry);
+    assert_eq!(ev_browse, Some(SettingsEvent::BrowseVideoRequested));
+    let before = state.clone();
+    apply_event(&mut state, &SettingsEvent::BrowseVideoRequested);
+    assert_eq!(state, before);
+
+    // 自定义视频背景下，apply_settings_to_context 应自动让渡 DWM 后景为 None（避免桌面壁纸穿透）。
+    let mut ctx = unbound_app::AppContext::new(unbound_math::Vec2::new(1280.0, 800.0));
+    super::event::apply_settings_to_context(&state, &mut ctx, true, None);
+    assert_eq!(
+        ctx.backdrop(),
+        Some(unbound_platform::WindowBackdropMaterial::None)
+    );
+}
+
+#[test]
+fn preview_card_config_propagates_real_handles_and_backdrop_metadata() {
+    use unbound_asset::{AssetId, VideoSurfaceHandle};
+    use unbound_widgets::PreviewBackdropVisual;
+
+    let mut state = SettingsState::default();
+    state.appearance.backdrop = BackdropPreferenceKind::Acrylic;
+    state.appearance.show_accent_on_title_bar = true;
+    state.background.mode = BackgroundMode::Video;
+    state.background.fit = BackgroundFit::Fit;
+    state.background.opacity = 0.8;
+
+    let config = super::view::SettingsViewConfig::default()
+        .with_sticky_preview_card(true)
+        .with_preview_backdrop_visual(PreviewBackdropVisual::VideoSurface(VideoSurfaceHandle(19)))
+        .with_preview_blurred_backdrop_asset(Some(AssetId(23)));
+
+    assert!(config.sticky_preview_card);
+    assert_eq!(
+        config.preview_backdrop_visual,
+        PreviewBackdropVisual::VideoSurface(VideoSurfaceHandle(19))
+    );
+    assert_eq!(config.preview_blurred_backdrop_asset, Some(AssetId(23)));
 }

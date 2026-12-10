@@ -7,6 +7,13 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+/// 视频表面逻辑句柄。
+///
+/// 由应用运行时分配，在首帧到达前即可绑定至视图与设置预览卡；
+/// 切分辨率、切像素格式或离屏驱逐后均保持句柄稳定，不会导致调用方重绑。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VideoSurfaceHandle(pub u64);
+
 /// 视频帧像素格式（4:2:0 色度子采样）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VideoPixelFormat {

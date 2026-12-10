@@ -46,7 +46,8 @@ pub use navigation::{
 };
 pub use settings::{
     AccentBrand, AccentMode, AppearanceSettings, BackdropPreferenceKind,
-    BackgroundFit, BackgroundMode, BackgroundSettings, BuiltinSettingsModule, DisplaySettings,
+    BackgroundFit, BackgroundMode, BackgroundSettings, BuiltinSettingsModule,
+    CustomBackdropFusionParams, DisplaySettings, PreviewBackdropVisual,
     FontSettings, JsonSettingsStore, LanguageSettings, Locale, LocaleOption, MotionSettings,
     NoopSettingsHooks, ReducedMotionMode, SettingsActionDecoder, SettingsCanvasView, SettingsCard,
     SettingsCardDensity, SettingsCardGroup, SettingsCardIconPolicy, SettingsEvent,
@@ -57,6 +58,7 @@ pub use settings::{
     SettingsState, SettingsStrings, SettingsUpdateHero, SettingsViewConfig, SettingsViewState,
     ThemeModeToggleDesc, WIN11_ACCENT_PALETTE, WIN11_SOLID_BACKGROUND_PALETTE, apply_event,
     compute_readability_scrim, compute_readability_scrim_for_surface, format_settings_metadata,
+    resolve_custom_backdrop_fusion,
 };
 pub use text::TextSystem;
 pub use unbound_app::icon::AppIcon;
