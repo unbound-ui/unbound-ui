@@ -740,17 +740,17 @@ mod win32 {
         SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
         SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
         WINDOW_STYLE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
-        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
-        WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
-        WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-        WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-        WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE,
-        WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-        WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-        WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT, WM_SETTINGCHANGE, WM_SHOWWINDOW,
-        WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED,
-        WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW,
-        WS_EX_TOPMOST, WS_SYSMENU,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE,
+        WM_ERASEBKGND, WM_EXITMENULOOP, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION,
+        WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY, WM_IME_REQUEST, WM_IME_SETCONTEXT,
+        WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST,
+        WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT,
+        WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT,
+        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
+        WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WM_XBUTTONUP,
+        WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -1662,12 +1662,20 @@ mod win32 {
             }
             WM_ENTERSIZEMOVE => {
                 data.nc_mouse_down_or_sizemove.set(true);
-                MainLoopHeartbeat::global().set_phase(MainLoopPhase::ModalLoop);
+                MainLoopHeartbeat::global().push_modal_loop();
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_EXITSIZEMOVE => {
                 data.nc_mouse_down_or_sizemove.set(false);
-                MainLoopHeartbeat::global().set_phase(MainLoopPhase::EventDispatch);
+                MainLoopHeartbeat::global().pop_modal_loop();
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_ENTERMENULOOP => {
+                MainLoopHeartbeat::global().push_modal_loop();
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_EXITMENULOOP => {
+                MainLoopHeartbeat::global().pop_modal_loop();
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_SIZE => {
@@ -3085,6 +3093,8 @@ mod win32 {
         let mut elevated_hover_poller = crate::drag_bridge::ElevatedDropHoverPoller::new();
 
         'main_loop: while !windows.is_empty() {
+            // 每轮主循环顶部刷新 EventDispatch 心跳，确保连续重绘/动画走 continue 分支时仍按帧推进时间戳。
+            MainLoopHeartbeat::global().set_phase(MainLoopPhase::EventDispatch);
             let mut modal_exit = false;
             while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
                 if msg.message == WM_QUIT {
@@ -3321,6 +3331,7 @@ mod win32 {
                 }
             }
 
+            MainLoopHeartbeat::global().set_phase(MainLoopPhase::Rendering);
             for entry in &mut windows {
                 if app.frame(&mut entry.state, &entry.window) == Flow::Exit {
                     break 'main_loop;

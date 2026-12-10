@@ -2587,6 +2587,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     }
 
     while !wl.exit_requested && !wl.windows.is_empty() {
+        crate::heartbeat::MainLoopHeartbeat::global()
+            .set_phase(crate::heartbeat::MainLoopPhase::EventDispatch);
         let _ = event_queue.dispatch_pending(&mut wl);
         let woke = wake_pipe.drain();
 
@@ -2742,6 +2744,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         }
 
         // 7. 可见性驱动节流与出帧（仅在状态跃迁至 Suspended 时边沿触发 `app.suspended`）。
+        crate::heartbeat::MainLoopHeartbeat::global()
+            .set_phase(crate::heartbeat::MainLoopPhase::Rendering);
         let frame_now = Instant::now();
         let mut min_wait: Option<Duration> = None;
         for idx in 0..wl.windows.len() {

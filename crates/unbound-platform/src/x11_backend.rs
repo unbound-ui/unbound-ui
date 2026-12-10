@@ -1660,6 +1660,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
     let x11_fd = conn.as_raw_fd();
 
     while !exit_requested && !windows.is_empty() {
+        crate::heartbeat::MainLoopHeartbeat::global()
+            .set_phase(crate::heartbeat::MainLoopPhase::EventDispatch);
         let woke = wake_pipe.drain();
 
         // 1. 排空所有待处理 X11 事件（交互缩放期间将高频 MotionNotify 合并为单次 configure_window）
@@ -2694,6 +2696,8 @@ pub(crate) fn run_event_loop<A: PlatformApp>(
         }
 
         // 7. 出帧与休眠等待
+        crate::heartbeat::MainLoopHeartbeat::global()
+            .set_phase(crate::heartbeat::MainLoopPhase::Rendering);
         let frame_now = Instant::now();
         let mut min_wait: Option<Duration> = None;
         for entry in &mut windows {
