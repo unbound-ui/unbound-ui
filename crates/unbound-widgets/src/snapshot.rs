@@ -309,7 +309,7 @@ impl SceneCollector {
         spans.sort_unstable_by_key(|&(start, _)| start);
 
         let mut raw_prims = Vec::new();
-        for (start, end) in spans {
+        for &(start, end) in &spans {
             let s = usize::try_from(start).ok()?;
             let e = usize::try_from(end).ok()?;
             if let Some(slice) = self.primitives.get(s..e) {

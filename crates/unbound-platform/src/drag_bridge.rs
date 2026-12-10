@@ -455,7 +455,7 @@ impl InProcessFileDragSession {
 
     /// Returns `true` only when the pointer is confirmed to land on a non-process third-party
     /// window (`target_hwnd: Some(_)`), `HoldGate` is not armed, and OLE has not yet been handed off.
-    /// Inter-window gaps (`ZOrderHitTarget::None`, `target_hwnd: None`) stay in-process and do not
+    /// Inter-window gaps (`ZOrderHitTarget::DesktopBlank`, `target_hwnd: None`) stay in-process and do not
     /// trigger OLE `DoDragDrop`.
     #[must_use]
     pub const fn should_handoff_to_external_ole(&self) -> bool {
@@ -2295,9 +2295,12 @@ mod tests {
         let payload = PlatformDragPayload::from_files(vec![PathBuf::from("C:\\tmp\\item.png")]);
         assert!(session.begin(100, payload, 1, (50, 50)));
 
-        // Moving into an inter-window gap (`ZOrderHitTarget::None`) must NOT trigger OLE DoDragDrop.
-        let gap_route =
-            session.update_pointer((850, 120), Modifiers::default(), &ZOrderHitTarget::None);
+        // Moving into an inter-window gap (`ZOrderHitTarget::DesktopBlank`) must NOT trigger OLE DoDragDrop.
+        let gap_route = session.update_pointer(
+            (850, 120),
+            Modifiers::default(),
+            &ZOrderHitTarget::DesktopBlank,
+        );
         assert_eq!(
             gap_route,
             Some(InProcessDragRoute::External {

@@ -1060,7 +1060,11 @@ mod l3_virtual_desktop {
             },
         );
         assert!(!session.should_handoff_to_external_ole());
-        session.update_pointer((1500, 300), Modifiers::default(), &ZOrderHitTarget::None);
+        session.update_pointer(
+            (1500, 300),
+            Modifiers::default(),
+            &ZOrderHitTarget::DesktopBlank,
+        );
         assert!(!session.should_handoff_to_external_ole());
         session.update_pointer(
             (50, 50),
