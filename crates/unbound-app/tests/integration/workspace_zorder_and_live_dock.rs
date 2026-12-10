@@ -102,18 +102,20 @@ impl WorkspaceDelegate for ThreeLayerDelegate {
         host.min_height = Dim::px(0.0);
 
         let host_key = content_host_node_key(ctx.mount_key);
-        ui.container(host_key, host, |col| {
-            let banner = RawNodeDesc::container()
-                .width(Dim::percent(100.0))
-                .height(Dim::px(24.0))
-                .fill(Token::HEADER_BG.raw());
-            col.container(host_key ^ 0x1, banner, |bar| {
-                bar.text_primary(
-                    host_key ^ 0x2,
-                    format!("Content {}", content_id.raw()),
-                    12.0,
-                    600,
-                );
+        ui.unscoped(|unscoped_ui| {
+            unscoped_ui.container(host_key, host, |col| {
+                let banner = RawNodeDesc::container()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::px(24.0))
+                    .fill(Token::HEADER_BG.raw());
+                col.container(host_key ^ 0x1, banner, |bar| {
+                    bar.text_primary(
+                        host_key ^ 0x2,
+                        format!("Content {}", content_id.raw()),
+                        12.0,
+                        600,
+                    );
+                });
             });
         });
     }
@@ -332,12 +334,13 @@ fn assert_three_layer_workspace_render(
         );
     }
 
-    // 2. 布局与回调层校验（清空旧记录后连续跑多帧确保稳定）
+    // 2. 布局与回调层校验（清空旧记录并强制重建视图后连续跑多帧确保稳定）
     handles
         .rendered_mounts
         .lock()
         .expect("rendered_mounts lock")
         .clear();
+    rt.request_full_rebuild();
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
@@ -1084,19 +1087,26 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
         )
         .expect("begin single-tab main window drag");
 
-    // 拖动单标签主窗进入目标窗 B 右边缘并驻留 80ms 触发实时试停。
+    // 先拖出标签栏脱离阈值进入单标签整窗移动态，再进入目标窗 B 右边缘并驻留 >= 80ms 触发实时试停。
     let _ = single_coord
         .update_live_tab_drag_at(
             Point2D::new(1620.0, 300.0),
             WorkspaceDragModifiers::default(),
             100,
         )
-        .expect("move single-tab main into B right edge");
-    let live_step = single_coord
+        .expect("upgrade single-tab main window to live move");
+    let _ = single_coord
         .update_live_tab_drag_at(
             Point2D::new(1620.0, 300.0),
             WorkspaceDragModifiers::default(),
             200,
+        )
+        .expect("arm 80ms dwell on B right edge");
+    let live_step = single_coord
+        .update_live_tab_drag_at(
+            Point2D::new(1620.0, 300.0),
+            WorkspaceDragModifiers::default(),
+            290,
         )
         .expect("trigger live split with single-tab main window");
     assert!(live_step.live_dock_applied);

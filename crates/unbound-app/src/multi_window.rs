@@ -9686,6 +9686,8 @@ mod tests {
         let win_b = WindowId(2);
         coord.register_headless_window(win_a, cfg_a);
         coord.register_headless_window(win_b, cfg_b);
+        // 显式激活 win_a 使其处于 MRU 顶层，再验证不排除命中 win_a、排除 win_a 后命中 win_b。
+        coord.record_window_activated(win_a);
 
         // 重叠区域 (200, 100) 若不排除源窗会命中 win_a；排除 win_a 后必须穿透命中 win_b。
         assert_eq!(
