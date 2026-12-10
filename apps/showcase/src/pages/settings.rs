@@ -17,6 +17,7 @@ use unbound_settings::{
     BackdropPreferenceKind, BuiltinSettingsModule, SettingsActionDecoder, SettingsEvent,
     SettingsItemMeta, SettingsModuleDescriptor, SettingsModuleId, SettingsRegistry,
     SettingsRenderHooks, SettingsViewBuilderExt, SettingsViewConfig, apply_event,
+    backdrop_preference_to_window_backdrop,
 };
 use unbound_theme::{ReducedMotionMode, ThemeKind, ThemePreference, Token, typography};
 use unbound_widgets::SwitchDesc;
@@ -461,13 +462,10 @@ fn sync_all_settings_to_showcase(state: &mut GalleryState, ctx: &mut AppContext)
         MaterialKind::None
     };
     ctx.set_surface_style(state.settings_state.appearance.surface_style);
-    ctx.set_backdrop(Some(
-        state
-            .settings_state
-            .appearance
-            .backdrop
-            .to_window_backdrop(allow_backdrop),
-    ));
+    ctx.set_backdrop(Some(backdrop_preference_to_window_backdrop(
+        state.settings_state.appearance.backdrop,
+        allow_backdrop,
+    )));
 
     let scale = state.settings_state.display.clamped_ui_scale();
     state.custom_ui_scale = None;
@@ -517,7 +515,10 @@ pub fn apply_settings_event_to_showcase(
             } else {
                 MaterialKind::None
             };
-            ctx.set_backdrop(Some(backdrop.to_window_backdrop(allow_backdrop)));
+            ctx.set_backdrop(Some(backdrop_preference_to_window_backdrop(
+                backdrop,
+                allow_backdrop,
+            )));
         }
         SettingsEvent::SurfaceStyleChanged(style) => {
             ctx.set_surface_style(*style);
@@ -536,7 +537,10 @@ pub fn apply_settings_event_to_showcase(
             } else {
                 MaterialKind::None
             };
-            ctx.set_backdrop(Some(backdrop.to_window_backdrop(allow_backdrop)));
+            ctx.set_backdrop(Some(backdrop_preference_to_window_backdrop(
+                *backdrop,
+                allow_backdrop,
+            )));
         }
         SettingsEvent::UiScaleChanged(_) => {
             let scale = state.settings_state.display.clamped_ui_scale();
