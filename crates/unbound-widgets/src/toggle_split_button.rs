@@ -297,7 +297,7 @@ impl ToggleSplitButtonDesc {
 
     /// 以独立的主区与下拉区控制状态完成排版塑形并输出控件图元。
     #[must_use]
-    pub fn emit_laid_out_with_part_states(
+    pub fn render_laid_out_with_part_states(
         &self,
         node: u64,
         rect: Rect,
@@ -335,7 +335,7 @@ impl ToggleSplitButtonDesc {
             shaped.retain(|quad| quad.rect.origin.x < main.max().x - TOGGLE_SPLIT_PADDING_X);
             shaped
         };
-        emit_toggle_split_button_with_part_states(
+        render_toggle_split_button_with_part_states(
             node,
             &desc,
             state,
@@ -435,12 +435,12 @@ pub fn emit_toggle_split_button(
     control: ControlState,
     glyphs: &mut [GlyphQuad],
 ) -> WidgetOutput {
-    emit_toggle_split_button_with_part_states(node, desc, state, control, control, glyphs)
+    render_toggle_split_button_with_part_states(node, desc, state, control, control, glyphs)
 }
 
 /// 使用独立的主区与下拉区控制状态输出切换分裂按钮的图元、图标、命中区域与语义节点。
 #[must_use]
-pub fn emit_toggle_split_button_with_part_states(
+pub fn render_toggle_split_button_with_part_states(
     node: u64,
     desc: &ToggleSplitButtonDesc,
     state: &ToggleSplitButtonState,
@@ -783,7 +783,7 @@ impl UiWidget for ToggleSplitButtonDesc {
         state: &Self::State,
         text_ctx: &mut TextCtx<'_>,
     ) -> WidgetOutput {
-        self.emit_laid_out_with_part_states(node, rect, control, control, state, text_ctx)
+        self.render_laid_out_with_part_states(node, rect, control, control, state, text_ctx)
     }
 }
 
@@ -892,7 +892,7 @@ mod tests {
         );
 
         // 仅悬停主区：主区呈悬停薄纱、下拉区保持透明、分隔线显露微妙描边。
-        let hovered_main = emit_toggle_split_button_with_part_states(
+        let hovered_main = render_toggle_split_button_with_part_states(
             1,
             &subtle_desc,
             &ToggleSplitButtonState::new(),
@@ -917,7 +917,7 @@ mod tests {
         );
 
         // 仅按下下拉区：主区保持透明、下拉区呈按下底色。
-        let pressed_dropdown = emit_toggle_split_button_with_part_states(
+        let pressed_dropdown = render_toggle_split_button_with_part_states(
             1,
             &subtle_desc,
             &ToggleSplitButtonState::new(),

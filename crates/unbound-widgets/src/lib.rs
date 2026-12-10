@@ -1484,7 +1484,7 @@ pub use toggle_split_button::{
     TOGGLE_SPLIT_COMPACT_DROPDOWN_WIDTH, TOGGLE_SPLIT_DROPDOWN_WIDTH, TOGGLE_SPLIT_HEIGHT,
     TOGGLE_SPLIT_ICON_GAP, TOGGLE_SPLIT_ICON_SIZE, TOGGLE_SPLIT_PADDING_X, TOGGLE_SPLIT_RADIUS,
     ToggleSplitButtonDesc, ToggleSplitButtonState, ToggleSplitKey, ToggleSplitPart,
-    emit_toggle_split_button, emit_toggle_split_button_with_part_states,
+    emit_toggle_split_button, render_toggle_split_button_with_part_states,
     toggle_split_dropdown_node, toggle_split_main_node,
 };
 

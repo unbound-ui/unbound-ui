@@ -382,7 +382,7 @@ impl<A: Application> AppRuntime<A> {
                     selected: tsb_state.checked,
                 }
             };
-            let tsb_out = resolved.emit_laid_out_with_part_states(
+            let tsb_out = resolved.render_laid_out_with_part_states(
                 entry.key,
                 rect,
                 resolve_part(main_key, true),

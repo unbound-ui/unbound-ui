@@ -109,7 +109,8 @@ pub use unbound_widgets::{
     SurfaceRole, SurfaceStyle, ToggleSplitButtonDesc, ToggleSplitButtonState, ToggleSplitKey,
     ToggleSplitPart, WidgetIcon, WidgetOutput, compute_input_dropdown_layout, emit_input_dropdown,
     emit_input_dropdown_with_shaper, emit_toggle_split_button,
-    emit_toggle_split_button_with_part_states, toggle_split_dropdown_node, toggle_split_main_node,
+    render_toggle_split_button_with_part_states, toggle_split_dropdown_node,
+    toggle_split_main_node,
 };
 
 pub use unbound_widgets::{
