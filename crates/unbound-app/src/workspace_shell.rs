@@ -17,13 +17,12 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::FxHashMap;
-use unbound_abi::{Align, Dim, Edges, Justify, NodeFlags, RawNodeDesc};
-use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
+use unbound_abi::{Align, Dim, Edges, Justify, NodeCursorIcon, NodeFlags, RawNodeDesc};
 use unbound_input::{CursorKind, HitRegion, PointerButton, builtin_commands};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 use unbound_widgets::overlay::OverlayEntry;
-use unbound_widgets::primitive::{instance, surface};
+use unbound_widgets::primitive::surface;
 use unbound_widgets::search_box::{SearchBoxEscapeStage, SearchBoxEvent, search_box_clear_node};
 use unbound_widgets::text_input::TextInputEvent;
 use unbound_widgets::{
@@ -32,7 +31,7 @@ use unbound_widgets::{
     CrossSpaceJumpRequest, DRAG_HUD_CURSOR_OFFSET, DragFeedbackHudSpec, DragHudTokens, EditTrigger,
     ExternalSpaceTabEntry, FusedTitleBarLayout, InlineEditableTextDesc, InlineEditableTextState,
     MULTI_SPLIT_GUTTER_SIZE, MenuDesc, NestedFrameMetrics, OpenTabFlyoutEntry, PopoverDesc,
-    SWATCH_SIZE, SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
+    SWATCH_SIZE, ScrollAxis, SplitPane, TAB_ACTIONS_SEARCH_HEIGHT, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
     TITLE_BAR_HEIGHT, TabActionsFlyoutState, TabActionsFlyoutWidget, TabActionsTopAction,
     TabFlyoutRow, TabFlyoutRowKind, TextCtx, TitleBarDesc, UiWidget,
     VERTICAL_STRIP_COLLAPSED_WIDTH, VerticalTabStripLayout, VerticalTabStripWidget,
@@ -59,13 +58,14 @@ use unbound_widgets::{
 use unbound_workspace::{
     BatchCloseScope, BatchRestoreItemPlan, CloneOutcome, CloseTabOutcome, ClosedEntry,
     ClosedTabCapturePolicy, ClosedTabHistory, ClosedTabPayload, ColorGroupId, ContentId,
-    DockCandidate, DragSource, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode,
+    DockCandidate, DragSource, EscCancelContext, EscCancelStep, IdGenerator, LastTabPolicy,
+    LayoutNode,
     LayoutRect, LevelStep, NodeId as WorkspaceNodeId, OpenSpaceInNewWindowOutcome, Point2D,
     RestoreAnchor, RestoreContext, RestorePlan, SlotId, SnapshotLayoutMetrics, SplitDirection,
     SplitNode, SplitOrientation, SwitchSpaceInPlaceOutcome, TabGroupColor, TabGroupNode, TabSlot,
     TabSlotKind, WindowId as WorkspaceWindowId, WorkAreaRect, Workspace, WorkspaceCommand,
     WorkspaceLifecycleEvent, WorkspaceSpaceError, WorkspaceSpaceIcon, WorkspaceSpaceId,
-    WorkspaceSpaceManager, resolve_restore_plan,
+    WorkspaceSpaceManager, remap_slot_ids, resolve_restore_plan, validate_tree,
 };
 
 use crate::shell_context_menu::{
@@ -77,9 +77,9 @@ use crate::workspace_delegate::{
     WorkspaceContentRenderContext, WorkspaceDelegate,
 };
 use crate::workspace_drag::{
-    DEFAULT_PREVIEW_BORDER_ALPHA, DEFAULT_PREVIEW_BORDER_WIDTH_DP, DEFAULT_SECONDARY_DRAG_OPACITY,
-    DragCancelReason, DragCoordinatorUpdate, LivePreviewRenderMode, SecondaryDockPackaging,
-    SlotTransferRequest, TabDragStartParams, TitleBarDragAction, WorkspaceDragCommit,
+    DEFAULT_SECONDARY_DRAG_OPACITY, DragCancelReason, DragCoordinatorUpdate, LivePreviewRenderMode,
+    SecondaryDockPackaging, SlotTransferRequest, TabDragPhase, TabDragStartParams,
+    TitleBarDragAction, WorkspaceDragCommit,
     WorkspaceDragCoordinator, WorkspaceDragModifiers, WorkspaceWindowDescriptor,
 };
 use crate::{AppContext, AppEvent, AppKey, DirtyFlags, EventOutcome, ViewBuilder, mix_key};
@@ -419,59 +419,6 @@ impl UiWidget for DragFeedbackHudOverlayWidget {
     }
 }
 
-/// `L2 DockingOverlay` 实时布局预览目标落点高亮边框控件（严格非交互穿透）。
-#[derive(Clone, Debug)]
-struct LivePreviewBorderWidget {
-    border_token: Token,
-    border_width: f32,
-    alpha: f32,
-    z: u16,
-}
-
-impl UiWidget for LivePreviewBorderWidget {
-    type State = ();
-
-    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
-        Vec2::new(1.0, 1.0)
-    }
-
-    fn emit_laid_out(
-        &self,
-        _node: u64,
-        rect: Rect,
-        _control: ControlState,
-        _state: &Self::State,
-        _text_ctx: &mut TextCtx<'_>,
-    ) -> WidgetOutput {
-        let mut out = WidgetOutput::default();
-        if rect.size.x <= 1.0 || rect.size.y <= 1.0 {
-            return out;
-        }
-        let mut tint = surface(rect, 4.0, self.border_token, self.z);
-        tint.z_and_opacity =
-            GpuPrimitiveInstance::pack_z_opacity(self.z, (self.alpha * 0.25).clamp(0.04, 0.25));
-        out.primitives.push(tint);
-
-        let mut border = instance(
-            rect,
-            [4.0; 4],
-            Token::NONE,
-            self.border_token,
-            self.border_width.max(1.0),
-            0.0,
-            PrimType::Stroke,
-            SubElement::FocusRing,
-            self.z.saturating_add(1),
-        );
-        border.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(
-            self.z.saturating_add(1),
-            self.alpha.clamp(0.15, 1.0),
-        );
-        out.primitives.push(border);
-        out
-    }
-}
-
 /// N 路分屏（`N >= 3`）相邻子窗格之间的可拖拽分隔条热区控件。
 #[derive(Clone, Debug)]
 struct MultiSplitGutterWidget {
@@ -555,6 +502,8 @@ pub struct WorkspaceWindowShell {
     window_content_overlay_active: bool,
     modal_active: bool,
     docking_overlay_active: bool,
+    /// 当前是否处于禁止停靠悬停态（驱动 `CursorKind::NotAllowed` 光标覆写，不渲染半透明红框）。
+    dock_forbid_cursor_active: bool,
     hover_preview_suppressed_override: bool,
     live_preview_mode: Option<LivePreviewRenderMode>,
     overflow_menu_group: Option<WorkspaceNodeId>,
@@ -638,6 +587,7 @@ impl WorkspaceWindowShell {
             window_content_overlay_active: false,
             modal_active: false,
             docking_overlay_active: false,
+            dock_forbid_cursor_active: false,
             hover_preview_suppressed_override: false,
             live_preview_mode: None,
             overflow_menu_group: None,
@@ -1312,6 +1262,21 @@ impl WorkspaceWindowShell {
         }
     }
 
+    /// 设置禁止停靠悬停光标态（无预览实时停靠模式下以 `CursorKind::NotAllowed` 替代半透明红框）。
+    pub fn set_dock_forbid_cursor(&mut self, forbidden: bool) {
+        self.dock_forbid_cursor_active = forbidden;
+    }
+
+    /// 读取当前工作区停靠禁止态覆写光标（允许态返回 `None`）。
+    #[must_use]
+    pub const fn dock_cursor_override(&self) -> Option<CursorKind> {
+        if self.dock_forbid_cursor_active {
+            Some(CursorKind::NotAllowed)
+        } else {
+            None
+        }
+    }
+
     /// 当前是否存在上层内容覆盖层或模态框正在屏蔽底层工作区（分屏分隔条与标签页）交互。
     #[must_use]
     pub fn is_underlying_interaction_blocked(&self) -> bool {
@@ -1413,17 +1378,13 @@ impl WorkspaceWindowShell {
             return false;
         }
 
-        let allocate_unique_slot_id = |ws: &Workspace, slot: &mut TabSlot| -> SlotId {
-            if !ws.root().contains_slot(slot.id) {
-                return slot.id;
-            }
-            let mut next = slot.id.raw().saturating_add(1).max(1);
-            while ws.root().contains_slot(SlotId::new(next)) {
-                next = next.saturating_add(1);
-            }
-            slot.id = SlotId::new(next);
-            slot.id
-        };
+        // 递归重映射所有迁入槽位及内层嵌套子树的 NodeId / SlotId，杜绝跨窗合入时 ID 碰撞。
+        let mut remap_ids = IdGenerator::new();
+        remap_ids.sync_from_tree(self.workspace.root());
+        let mut remapped_slots = slots;
+        for slot in &mut remapped_slots {
+            remap_slot_ids(slot, &mut remap_ids);
+        }
 
         match candidate {
             DockCandidate::TabBarInsert {
@@ -1432,49 +1393,49 @@ impl WorkspaceWindowShell {
                 ..
             } => {
                 let mut applied = false;
-                for (offset, mut slot) in slots.into_iter().enumerate() {
-                    allocate_unique_slot_id(&self.workspace, &mut slot);
-                    if let Ok(events) = self.workspace.attach_tab_from_transfer(
+                for (offset, slot) in remapped_slots.into_iter().enumerate() {
+                    let Ok(events) = self.workspace.attach_tab_from_transfer(
                         slot,
                         *target_group_id,
                         Some(insert_index.saturating_add(offset)),
-                    ) {
-                        for ev in &events {
-                            delegate.on_lifecycle_event(ev);
-                        }
-                        applied = true;
+                    ) else {
+                        return false;
+                    };
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
                     }
+                    applied = true;
                 }
-                applied
+                applied && validate_tree(self.workspace.root(), self.workspace.policy()).is_ok()
             }
             DockCandidate::CenterMerge {
                 target_group_id, ..
             } => {
                 let mut applied = false;
-                for mut slot in slots {
-                    allocate_unique_slot_id(&self.workspace, &mut slot);
-                    if let Ok(events) =
+                for slot in remapped_slots {
+                    let Ok(events) =
                         self.workspace
                             .attach_tab_from_transfer(slot, *target_group_id, None)
-                    {
-                        for ev in &events {
-                            delegate.on_lifecycle_event(ev);
-                        }
-                        applied = true;
+                    else {
+                        return false;
+                    };
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
                     }
+                    applied = true;
                 }
-                applied
+                applied && validate_tree(self.workspace.root(), self.workspace.policy()).is_ok()
             }
             DockCandidate::EdgeSplit {
                 target_group_id,
                 edge,
                 ..
             } => {
-                let mut iter = slots.into_iter();
-                let Some(mut first) = iter.next() else {
+                let mut iter = remapped_slots.into_iter();
+                let Some(first) = iter.next() else {
                     return false;
                 };
-                let first_slot_id = allocate_unique_slot_id(&self.workspace, &mut first);
+                let first_slot_id = first.id;
                 let Ok(attach_events) =
                     self.workspace
                         .attach_tab_from_transfer(first, *target_group_id, None)
@@ -1489,31 +1450,31 @@ impl WorkspaceWindowShell {
                     *target_group_id,
                     edge.to_split_direction(),
                 ) else {
-                    return true;
+                    return false;
                 };
                 for ev in &split_events {
                     delegate.on_lifecycle_event(ev);
                 }
-                for mut extra in iter {
-                    allocate_unique_slot_id(&self.workspace, &mut extra);
-                    if let Ok(events) =
+                for extra in iter {
+                    let Ok(events) =
                         self.workspace
                             .attach_tab_from_transfer(extra, new_group_id, None)
-                    {
-                        for ev in &events {
-                            delegate.on_lifecycle_event(ev);
-                        }
+                    else {
+                        return false;
+                    };
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
                     }
                 }
-                true
+                validate_tree(self.workspace.root(), self.workspace.policy()).is_ok()
             }
             DockCandidate::RootEdge { edge, .. } => {
-                let mut iter = slots.into_iter();
-                let Some(mut first) = iter.next() else {
+                let mut iter = remapped_slots.into_iter();
+                let Some(first) = iter.next() else {
                     return false;
                 };
                 let anchor_group = self.workspace.focused_group_id();
-                let first_slot_id = allocate_unique_slot_id(&self.workspace, &mut first);
+                let first_slot_id = first.id;
                 let Ok(attach_events) =
                     self.workspace
                         .attach_tab_from_transfer(first, anchor_group, None)
@@ -1526,33 +1487,33 @@ impl WorkspaceWindowShell {
                 let Ok((new_group_id, split_events)) =
                     self.workspace.dock_root_edge(first_slot_id, *edge)
                 else {
-                    return true;
+                    return false;
                 };
                 for ev in &split_events {
                     delegate.on_lifecycle_event(ev);
                 }
-                for mut extra in iter {
-                    allocate_unique_slot_id(&self.workspace, &mut extra);
-                    if let Ok(events) =
+                for extra in iter {
+                    let Ok(events) =
                         self.workspace
                             .attach_tab_from_transfer(extra, new_group_id, None)
-                    {
-                        for ev in &events {
-                            delegate.on_lifecycle_event(ev);
-                        }
+                    else {
+                        return false;
+                    };
+                    for ev in &events {
+                        delegate.on_lifecycle_event(ev);
                     }
                 }
-                true
+                validate_tree(self.workspace.root(), self.workspace.policy()).is_ok()
             }
             DockCandidate::Nest {
                 target_group_id,
                 target_slot_id,
                 ..
             } => {
-                let Some(mut slot) = slots.into_iter().next() else {
+                let Some(slot) = remapped_slots.into_iter().next() else {
                     return false;
                 };
-                let slot_id = allocate_unique_slot_id(&self.workspace, &mut slot);
+                let slot_id = slot.id;
                 let Ok(attach_events) =
                     self.workspace
                         .attach_tab_from_transfer(slot, *target_group_id, None)
@@ -1562,15 +1523,16 @@ impl WorkspaceWindowShell {
                 for ev in &attach_events {
                     delegate.on_lifecycle_event(ev);
                 }
-                if let Ok((_, nest_events)) =
+                let Ok((_, nest_events)) =
                     self.workspace
                         .dock_nest(slot_id, *target_group_id, *target_slot_id, None)
-                {
-                    for ev in &nest_events {
-                        delegate.on_lifecycle_event(ev);
-                    }
+                else {
+                    return false;
+                };
+                for ev in &nest_events {
+                    delegate.on_lifecycle_event(ev);
                 }
-                true
+                validate_tree(self.workspace.root(), self.workspace.policy()).is_ok()
             }
             DockCandidate::NoOp
             | DockCandidate::TearOut
@@ -2979,42 +2941,23 @@ impl WorkspaceWindowShell {
             .flags(NodeFlags::CLIP);
         shell_desc.min_width = Dim::px(0.0);
         shell_desc.min_height = Dim::px(0.0);
+        if self.dock_forbid_cursor_active {
+            shell_desc.cursor_icon = NodeCursorIcon::NotAllowed as u8;
+        }
 
         let shell_root_key = self.config.base_key;
-        // 若存在活跃阶段 2 实时停靠预览预测树，本帧直接渲染预测树以呈现真实让位与落点效果。
-        let preview_overlay_spec = self.live_preview_mode.as_ref().map(|mode| match mode {
+        // 若存在活跃阶段 2 实时停靠预测树，本帧直接渲染真实拓扑重排（不再叠加半透明区域预览框）。
+        let predicted_root = self.live_preview_mode.as_ref().map(|mode| match mode {
             LivePreviewRenderMode::SameWindowLiveContent {
-                predicted_layout,
-                animated_panes,
-                preview_border_token,
-                preview_border_alpha,
-                preview_border_width_dp,
-                ..
-            } => (
-                predicted_layout.clone(),
-                animated_panes.clone(),
-                *preview_border_token,
-                *preview_border_alpha,
-                *preview_border_width_dp,
-            ),
-            LivePreviewRenderMode::CrossWindowStructuralPreview {
-                predicted_layout,
-                animated_panes,
-                preview_border_token,
-                ..
-            } => (
-                predicted_layout.clone(),
-                animated_panes.clone(),
-                *preview_border_token,
-                DEFAULT_PREVIEW_BORDER_ALPHA,
-                DEFAULT_PREVIEW_BORDER_WIDTH_DP,
-            ),
+                predicted_layout, ..
+            }
+            | LivePreviewRenderMode::CrossWindowStructuralPreview {
+                predicted_layout, ..
+            } => predicted_layout.clone(),
         });
-        let root_tree = preview_overlay_spec
-            .as_ref()
-            .map(|(predicted, ..)| predicted.clone())
-            .unwrap_or_else(|| self.workspace.root().clone());
-        let zoomed_group = if preview_overlay_spec.is_some() {
+        let has_predicted_root = predicted_root.is_some();
+        let root_tree = predicted_root.unwrap_or_else(|| self.workspace.root().clone());
+        let zoomed_group = if has_predicted_root {
             None
         } else {
             self.workspace.zoomed_group_id()
@@ -3143,19 +3086,21 @@ impl WorkspaceWindowShell {
                                         }
                                     });
 
-                                    let mut body_desc = RawNodeDesc::container()
-                                        .column()
-                                        .width(Dim::percent(100.0))
-                                        .flex_grow(1.0)
-                                        .flags(NodeFlags::CLIP);
-                                    body_desc.min_width = Dim::px(0.0);
-                                    body_desc.min_height = Dim::px(0.0);
                                     let body_rect = Rect::new(
                                         v_strip_w,
                                         effective_bar_h,
                                         right_w,
                                         (viewport.height() - effective_bar_h).max(1.0),
                                     );
+                                    let mut body_desc = RawNodeDesc::container()
+                                        .column()
+                                        .width(Dim::percent(100.0))
+                                        .height(Dim::px(body_rect.height()))
+                                        .flex_grow(1.0)
+                                        .flags(NodeFlags::CLIP);
+                                    body_desc.min_width = Dim::px(0.0);
+                                    body_desc.min_height = Dim::px(0.0);
+                                    body_desc.flex_shrink = 1.0;
                                     right_ui.container(
                                         mix_key(shell_root_key, 0x424F_4459),
                                         body_desc,
@@ -3191,14 +3136,15 @@ impl WorkspaceWindowShell {
                     tb_desc.software_drag = self.uses_software_drag();
                     root_ui.title_bar_with(tb_desc);
 
+                    let content_h = (viewport.height() - effective_bar_h).max(1.0);
                     let mut split_row_desc = RawNodeDesc::container()
                         .row()
                         .width(Dim::percent(100.0))
+                        .height(Dim::px(content_h))
                         .flex_grow(1.0)
                         .flags(NodeFlags::CLIP);
                     split_row_desc.min_width = Dim::px(0.0);
                     split_row_desc.min_height = Dim::px(0.0);
-                    let content_h = (viewport.height() - effective_bar_h).max(1.0);
                     let right_w = (viewport.width() - v_strip_w).max(1.0);
 
                     root_ui.container(
@@ -3408,21 +3354,21 @@ impl WorkspaceWindowShell {
                 // ----------------------------------------------------------------
                 // L0：工作区内容主体（递归渲染 LayoutNode，强制 min_size = 0 + CLIP）
                 // ----------------------------------------------------------------
-                let mut body_desc = RawNodeDesc::container()
-                    .column()
-                    .width(Dim::percent(100.0))
-                    .flex_grow(1.0)
-                    .flags(NodeFlags::CLIP);
-                body_desc.min_width = Dim::px(0.0);
-                body_desc.min_height = Dim::px(0.0);
-                body_desc.flex_shrink = 1.0;
-
                 let body_rect = Rect::new(
                     0.0,
                     effective_bar_h,
                     viewport.width().max(1.0),
                     (viewport.height() - effective_bar_h).max(1.0),
                 );
+                let mut body_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .height(Dim::px(body_rect.height()))
+                    .flex_grow(1.0)
+                    .flags(NodeFlags::CLIP);
+                body_desc.min_width = Dim::px(0.0);
+                body_desc.min_height = Dim::px(0.0);
+                body_desc.flex_shrink = 1.0;
 
                 root_ui.container(mix_key(shell_root_key, 0x424F_4459), body_desc, |body_ui| {
                     // 若存在 Pane Zoom 放大态，仅全幅渲染该目标标签组。
@@ -3456,42 +3402,9 @@ impl WorkspaceWindowShell {
             }
 
             // ----------------------------------------------------------------
-            // L2：DockingOverlay 实时预览落点高亮边框（淡强调色 / Alt 嵌套紫色）
+            // L2：无预览实时停靠模式已彻底移除半透明 Dock 区域色块与预览边框，
+            //     仅在标签栏内保留 2px 主题色插入线，禁止态由 `CursorKind::NotAllowed` 表达。
             // ----------------------------------------------------------------
-            if let Some((_, animated_panes, border_token, border_alpha, border_width)) =
-                &preview_overlay_spec
-            {
-                let z_dock = WorkspaceZLayer::DockingOverlay.z_base();
-                for (idx, pane) in animated_panes
-                    .iter()
-                    .filter(|p| p.is_preview_target)
-                    .enumerate()
-                {
-                    let r = pane.current_rect;
-                    let border_desc = RawNodeDesc::container()
-                        .absolute()
-                        .bounds(
-                            r.x as f32,
-                            r.y as f32,
-                            (r.width as f32).max(1.0),
-                            (r.height as f32).max(1.0),
-                        )
-                        .z_index(i32::from(z_dock));
-                    root_ui.add_with_layout(
-                        mix_key(
-                            shell_root_key ^ 0x4C50_5256,
-                            idx as u64 ^ pane.group_id.raw(),
-                        ),
-                        border_desc,
-                        LivePreviewBorderWidget {
-                            border_token: *border_token,
-                            border_width: *border_width,
-                            alpha: *border_alpha,
-                            z: z_dock,
-                        },
-                    );
-                }
-            }
 
             // ----------------------------------------------------------------
             // L3：WindowContentOverlay（位于 L0/L1/L2 之上、L4 窗口控制钮之下）
@@ -3837,12 +3750,12 @@ impl WorkspaceWindowShell {
         // 2 路分屏直接使用受控 `SplitPane`；3 路及以上展平分屏递归等权/按权重排布并强制 `min_size = 0 + CLIP`。
         if split.children.len() == 2 {
             let ratio = split.weights.first().copied().unwrap_or(0.5) as f32;
-            let mut pane = if is_horizontal {
-                SplitPane::horizontal()
+            let axis = if is_horizontal {
+                ScrollAxis::Horizontal
             } else {
-                SplitPane::vertical()
+                ScrollAxis::Vertical
             };
-            pane = pane
+            let mut pane = SplitPane::with_rect(bounds, axis)
                 .with_ratio(ratio)
                 .with_min_ratio(min_ratio)
                 .with_max_ratio(max_ratio)
@@ -4111,22 +4024,22 @@ impl WorkspaceWindowShell {
                 );
             }
 
-            // 窗格内容区：严格 `min_size = 0 + CLIP`。
-            let mut content_desc = RawNodeDesc::container()
-                .column()
-                .width(Dim::percent(100.0))
-                .flex_grow(1.0)
-                .flags(NodeFlags::CLIP);
-            content_desc.min_width = Dim::px(0.0);
-            content_desc.min_height = Dim::px(0.0);
-            content_desc.flex_shrink = 1.0;
-
             let content_bounds = Rect::new(
                 bounds.origin.x,
                 bounds.origin.y + own_header_h,
                 bounds.width().max(1.0),
                 (bounds.height() - own_header_h).max(1.0),
             );
+            // 窗格内容区：显式定高避免 `height: 100%` 嵌套子树在 `CLIP` 下塌陷为 0px，并严格保持 `min_size = 0 + CLIP`。
+            let mut content_desc = RawNodeDesc::container()
+                .column()
+                .width(Dim::percent(100.0))
+                .height(Dim::px(content_bounds.height()))
+                .flex_grow(1.0)
+                .flags(NodeFlags::CLIP);
+            content_desc.min_width = Dim::px(0.0);
+            content_desc.min_height = Dim::px(0.0);
+            content_desc.flex_shrink = 1.0;
 
             let active_slot = group
                 .active_slot
@@ -4636,6 +4549,10 @@ impl WorkspaceWindowShell {
         delegate: &D,
     ) {
         self.set_live_preview_mode(update.live_preview.clone());
+        self.dock_forbid_cursor_active = matches!(
+            &update.tab_phase,
+            Some(TabDragPhase::LiveDockPreview { hit, .. }) if !hit.validity.is_allowed()
+        );
         if let Some(directive) = &update.ghost_directive {
             if let Some(raw_spec) = &directive.hud_spec {
                 let (slot_id, content_id) = self
@@ -4646,10 +4563,7 @@ impl WorkspaceWindowShell {
                             .root()
                             .find_group(s.group_id)
                             .and_then(|g| g.find_slot(s.slot_id))
-                            .and_then(|slot| match slot.kind {
-                                TabSlotKind::Page(cid) => Some(cid),
-                                TabSlotKind::Nested(_) => None,
-                            });
+                            .and_then(|slot| slot.leaf_content_ids().first().copied());
                         (Some(s.slot_id), cid)
                     })
                     .unwrap_or((None, None));
@@ -4689,6 +4603,7 @@ impl WorkspaceWindowShell {
             return false;
         };
         self.set_live_preview_mode(None);
+        self.dock_forbid_cursor_active = false;
         self.active_hud_spec = None;
         self.active_hud_rect = None;
 
@@ -4802,6 +4717,7 @@ impl WorkspaceWindowShell {
     fn cancel_shell_drag(&mut self, reason: DragCancelReason) {
         self.tab_drag = None;
         self.set_live_preview_mode(None);
+        self.dock_forbid_cursor_active = false;
         self.active_hud_spec = None;
         self.active_hud_rect = None;
         if let Some(gutter) = self.multi_split_gutter_drag.take() {
@@ -5067,6 +4983,10 @@ impl WorkspaceWindowShell {
                 }
             }
             ShellContextAction::MoveTabToNewWindow { group_id, slot_id } => {
+                let content_ids = self
+                    .workspace
+                    .collect_slot_content_ids(slot_id)
+                    .unwrap_or_default();
                 self.pending_transfers.push(SlotTransferRequest {
                     source_window: self.workspace.window_id(),
                     source_group: group_id,
@@ -5076,6 +4996,7 @@ impl WorkspaceWindowShell {
                     candidate: DockCandidate::TearOut,
                     desired_window_bounds: None,
                     launch_token: None,
+                    content_ids,
                 });
             }
             ShellContextAction::MoveTabToGroup {
@@ -5258,6 +5179,10 @@ impl WorkspaceWindowShell {
                 if let Some(group) = self.workspace.root().find_group(group_id) {
                     let window_id = self.workspace.window_id();
                     for slot_id in group.color_group_slot_ids(color_group_id) {
+                        let content_ids = self
+                            .workspace
+                            .collect_slot_content_ids(slot_id)
+                            .unwrap_or_default();
                         self.pending_transfers.push(SlotTransferRequest {
                             source_window: window_id,
                             source_group: group_id,
@@ -5267,6 +5192,7 @@ impl WorkspaceWindowShell {
                             candidate: DockCandidate::TearOut,
                             desired_window_bounds: None,
                             launch_token: None,
+                            content_ids,
                         });
                     }
                 }

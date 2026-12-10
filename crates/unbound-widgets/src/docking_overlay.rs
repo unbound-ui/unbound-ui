@@ -57,9 +57,6 @@ pub const HINT_PILL_HEIGHT: f32 = 26.0;
 /// 光标提示胶囊相对光标的默认偏移。
 pub const HINT_PILL_OFFSET: Vec2 = Vec2::new(14.0, 18.0);
 
-/// 光标提示胶囊内边距。
-const HINT_PILL_PAD_X: f32 = 10.0;
-
 /// 边缘吸附方向。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DockEdge {
@@ -1166,10 +1163,10 @@ pub fn elide_hint_label(text: &str, max_chars: usize) -> String {
     out
 }
 
-/// 发射停靠预览叠加层图元：半透明高亮区域、`1px` 语义边框（或 `2px` 插入线）及光标提示胶囊。
+/// 发射无预览实时停靠模式的叠加层图元：仅在标签栏内允许重排时发射 `2px` 主题色插入线。
 ///
-/// 严格非交互穿透（`hit = None`、`focusable = false`、`a11y = None`），绝不发射五向指南针按钮；
-/// 无活跃目标、整窗未满 500ms 驻留防抖、处于 `TearOut` 或视口/面板尺寸 `<= 0` 时安全返回空输出。
+/// 严格非交互穿透（`hit = None`、`focusable = false`、`a11y = None`），绝不发射五向指南针、
+/// 半透明区域色块、边框预览或浮动提示胶囊；禁止态由宿主窗口光标（`CursorKind::NotAllowed`）表达。
 #[must_use]
 pub fn emit_docking_overlay(
     state: &DockOverlayState,
@@ -1181,14 +1178,14 @@ pub fn emit_docking_overlay(
     emit_docking_overlay_with_text(state, overlay_bounds, tokens, pill_glyphs, None, z)
 }
 
-/// 发射停靠预览叠加层图元，并在未提供预塑形字形时使用框架共享 [`TextCtx`] 兜底塑形提示胶囊文本。
+/// 发射无预览实时停靠模式的叠加层图元（保留签名以维持公开 API 编译兼容）。
 #[must_use]
 pub fn emit_docking_overlay_with_text(
     state: &DockOverlayState,
     overlay_bounds: Rect,
     tokens: DockOverlayTokens,
-    pill_glyphs: &[GlyphQuad],
-    text_ctx: Option<&mut TextCtx<'_>>,
+    _pill_glyphs: &[GlyphQuad],
+    _text_ctx: Option<&mut TextCtx<'_>>,
     z: u16,
 ) -> WidgetOutput {
     if !state.is_active() || overlay_bounds.size.x <= 0.0 || overlay_bounds.size.y <= 0.0 {
@@ -1205,123 +1202,29 @@ pub fn emit_docking_overlay_with_text(
         return WidgetOutput::default();
     };
 
-    let (fill_token, border_token, fill_alpha) = tokens.resolve_semantic(target.semantic);
-    let mut primitives = Vec::with_capacity(5 + pill_glyphs.len());
-    let mut payloads = Vec::with_capacity(pill_glyphs.len());
-
-    match target.kind {
-        DockDropKind::Reorder { .. } => {
-            let line_color = if target.semantic == DockDropSemantic::Blocked {
-                tokens.blocked_border
-            } else {
-                tokens.reorder_line
-            };
-            let mut line = instance(
-                preview_rect,
-                [1.0; 4],
-                line_color,
-                Token::NONE,
-                0.0,
-                0.0,
-                PrimType::RoundedRect,
-                SubElement::Content,
-                z,
-            );
-            line.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, progress);
-            primitives.push(line);
-        }
-        DockDropKind::TearOut => {
-            return WidgetOutput::default();
-        }
-        DockDropKind::Edge(_)
-        | DockDropKind::RootEdge(_)
-        | DockDropKind::Center
-        | DockDropKind::Nest => {
-            // 1. 半透明语义填充层（Allowed: 0.22 alpha / Blocked: 0.14 alpha / NestArmed: 0.22 alpha）。
-            let mut fill = surface(preview_rect, OVERLAY_CORNER, fill_token, z);
-            fill.z_and_opacity =
-                GpuPrimitiveInstance::pack_z_opacity(z, (fill_alpha * progress).clamp(0.0, 1.0));
-            primitives.push(fill);
-
-            // 2. 1px 清晰边框层。
-            let mut border = instance(
-                preview_rect,
-                [OVERLAY_CORNER; 4],
-                Token::NONE,
-                border_token,
-                PREVIEW_BORDER_WIDTH,
-                0.0,
-                PrimType::Stroke,
-                SubElement::Border,
-                z,
-            );
-            border.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, progress);
-            primitives.push(border);
-        }
+    // 无预览实时停靠模式彻底移除半透明区域色块与边框，仅保留允许态下的 2px 标签栏插入线。
+    if !matches!(target.kind, DockDropKind::Reorder { .. })
+        || target.semantic == DockDropSemantic::Blocked
+    {
+        return WidgetOutput::default();
     }
 
-    // 3. 紧贴光标的提示胶囊（贴边自动翻转并强钳制在叠加层边界内）。
-    let desired_pill_w =
-        (target.hint.chars().count() as f32 * 7.2 + HINT_PILL_PAD_X * 2.0).max(72.0);
-    if let Some(pill_rect) = layout_hint_pill(state.pointer(), desired_pill_w, overlay_bounds) {
-        let pill_z = z.saturating_add(1);
-        let mut pill = outlined(
-            pill_rect,
-            pill_rect.size.y * 0.5,
-            tokens.pill_bg,
-            tokens.pill_border,
-            PREVIEW_BORDER_WIDTH,
-            6.0,
-            pill_z,
-        );
-        pill.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(pill_z, progress);
-        primitives.push(pill);
-
-        if !pill_glyphs.is_empty() {
-            glyphs(
-                pill_glyphs,
-                tokens.pill_text,
-                pill_z,
-                &mut primitives,
-                &mut payloads,
-            );
-        } else if let Some(ctx) = text_ctx {
-            let hint_label = elide_hint_label(&target.hint, 32);
-            if !hint_label.is_empty() {
-                let text_rect = Rect::new(
-                    pill_rect.origin.x + HINT_PILL_PAD_X,
-                    pill_rect.origin.y,
-                    (pill_rect.size.x - HINT_PILL_PAD_X * 2.0).max(0.0),
-                    pill_rect.size.y,
-                );
-                let shaped = ctx.shape_line_ellipsized(
-                    &hint_label,
-                    text_rect,
-                    11.5,
-                    500,
-                    AlignX::Center,
-                    AlignY::Middle,
-                );
-                if !shaped.is_empty() {
-                    let prev_len = primitives.len();
-                    glyphs(
-                        &shaped,
-                        tokens.pill_text,
-                        pill_z,
-                        &mut primitives,
-                        &mut payloads,
-                    );
-                    for prim in &mut primitives[prev_len..] {
-                        prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(pill_z, progress);
-                    }
-                }
-            }
-        }
-    }
+    let mut line = instance(
+        preview_rect,
+        [1.0; 4],
+        tokens.reorder_line,
+        Token::NONE,
+        0.0,
+        0.0,
+        PrimType::RoundedRect,
+        SubElement::Content,
+        z,
+    );
+    line.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, progress);
 
     WidgetOutput {
-        primitives,
-        payloads,
+        primitives: vec![line],
+        payloads: Vec::new(),
         hit: None,
         a11y: None,
         focusable: false,
@@ -1769,19 +1672,47 @@ mod tests {
             emit_docking_overlay(&state, Rect::ZERO, DockOverlayTokens::standard(), &[], 10);
         assert!(zero_out.primitives.is_empty());
 
-        let normal_out = emit_docking_overlay(
+        // 区域停靠（Center/Edge/RootEdge/Nest）在无预览实时停靠模式下不再发射半透明预览框。
+        let area_out = emit_docking_overlay(
             &state,
             Rect::new(0.0, 0.0, 400.0, 300.0),
             DockOverlayTokens::standard(),
             &[],
             10,
         );
-        assert!(!normal_out.primitives.is_empty());
-        assert!(normal_out.hit.is_none());
-        assert!(!normal_out.focusable);
-        assert!(normal_out.a11y.is_none());
-        // 校验填充 alpha 接近 Allowed 0.22
-        assert!((normal_out.primitives[0].opacity() - ALLOWED_FILL_ALPHA).abs() < 0.01);
+        assert!(area_out.primitives.is_empty());
+        assert!(area_out.hit.is_none());
+        assert!(!area_out.focusable);
+        assert!(area_out.a11y.is_none());
+
+        // 标签栏内 Reorder 仍保留 2px 主题色插入指示线。
+        let mut reorder_state = DockOverlayState::new();
+        reorder_state.begin_drag(
+            DockDragSource::Tab {
+                window_id: 2,
+                pane_id: 1,
+                tab_id: 1,
+            },
+            Vec2::new(120.0, 14.0),
+        );
+        reorder_state.update(
+            Vec2::new(120.0, 14.0),
+            &[sample_window()],
+            0.2,
+            MotionPolicy::reduced(),
+        );
+        let reorder_out = emit_docking_overlay(
+            &reorder_state,
+            Rect::new(0.0, 0.0, 400.0, 300.0),
+            DockOverlayTokens::standard(),
+            &[],
+            10,
+        );
+        assert_eq!(reorder_out.primitives.len(), 1);
+        assert!(reorder_out.hit.is_none());
+        assert!(!reorder_out.focusable);
+        assert!(reorder_out.a11y.is_none());
+        assert!((reorder_out.primitives[0].size[0] - REORDER_INDICATOR_WIDTH).abs() < 0.01);
     }
 
     #[test]
