@@ -852,7 +852,8 @@ fn qa_04_nested_inner_tab_tear_out_and_whole_nested_auto_unwrap_with_proportiona
         WorkspaceWindowId::new(2),
         detached_inner,
         WorkspacePolicy::default(),
-    );
+    )
+    .expect("from_detached_slot inner");
     assert_eq!(sec_ws_inner.total_leaf_tab_count(), 1);
     assert_eq!(
         sec_ws_inner.root().collect_content_ids(),
@@ -921,11 +922,17 @@ fn qa_04_nested_inner_tab_tear_out_and_whole_nested_auto_unwrap_with_proportiona
         .workspace_mut()
         .detach_tab_for_transfer(req2.slot_id)
         .expect("detach nested slot");
+    assert_eq!(
+        req2.content_ids.len(),
+        3,
+        "SlotTransferRequest must recursively collect all nested leaf content IDs"
+    );
     let unwrapped_ws = Workspace::from_detached_slot(
         WorkspaceWindowId::new(3),
         detached_nested,
         WorkspacePolicy::default(),
-    );
+    )
+    .expect("from_detached_slot nested");
     assert!(
         matches!(unwrapped_ws.root(), LayoutNode::Split(_)),
         "tearing out whole nested workbench must unwrap outer shell so root is the inner Split"
@@ -1102,12 +1109,13 @@ fn qa_06_live_layout_preview_render_and_zero_residue_on_esc_right_click_focus_lo
             "hovering right pane edge must populate SameWindowLiveContent split preview"
         );
         assert!(shell.active_drag_hud().is_some());
-        let expected_border_z = WorkspaceZLayer::DockingOverlay.z_base().saturating_add(1);
+        // 无预览实时停靠模式彻底移除半透明 Dock 预览边框，不再发射 LivePreviewBorderWidget。
+        let forbidden_border_z = WorkspaceZLayer::DockingOverlay.z_base().saturating_add(1);
         assert!(
-            rt.scene().primitives.iter().any(|p| {
-                p.prim_type() == PrimType::Stroke && p.depth_u16() == expected_border_z
+            !rt.scene().primitives.iter().any(|p| {
+                p.prim_type() == PrimType::Stroke && p.depth_u16() == forbidden_border_z
             }),
-            "render_with_overlay must emit LivePreviewBorderWidget stroke primitive"
+            "preview-less live docking must not emit LivePreviewBorderWidget stroke primitive"
         );
     };
     let assert_zero_residue = |rt: &AppRuntime<QaShellApp>, label: &str| {
@@ -1416,7 +1424,8 @@ fn qa_08_pinned_tab_visual_partition_and_drag_out_auto_unpin() {
         WorkspaceWindowId::new(2),
         detached_pin,
         WorkspacePolicy::default(),
-    );
+    )
+    .expect("from_detached_slot pinned");
     let torn_gid = torn_ws.root().first_group_id().expect("torn group");
     assert!(
         !torn_ws.root().find_group(torn_gid).expect("g").slots[0].pinned,
@@ -1897,11 +1906,14 @@ fn qa_13_sequential_tear_outs_maintain_unique_content_ids_across_windows() {
             .expect("detach torn slot");
         rt.invalidate();
         rt.frame(1.0 / 60.0);
-        secondary_windows.push(Workspace::from_detached_slot(
-            WorkspaceWindowId::new((idx + 2) as u64),
-            detached,
-            WorkspacePolicy::default(),
-        ));
+        secondary_windows.push(
+            Workspace::from_detached_slot(
+                WorkspaceWindowId::new((idx + 2) as u64),
+                detached,
+                WorkspacePolicy::default(),
+            )
+            .expect("from_detached_slot stress"),
+        );
     }
 
     let mut all_cids: Vec<ContentId> = rt

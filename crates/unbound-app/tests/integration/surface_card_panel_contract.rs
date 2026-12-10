@@ -135,17 +135,18 @@ fn card_widgets_emit_zero_blur_in_acrylic_and_follow_all_surface_styles() {
         Vec2::new(960.0, 720.0),
     );
 
-    // 1. Acrylic：所有流内 Card 保持 0 常驻模糊 Pass + 半透明透底薄纱 + 1px 顶部微高光
+    // 1. Acrylic：所有流内 Card 保持 0 常驻模糊 Pass + 半透明透底薄纱（无 FLYOUT_STROKE 顶高光）
     rt.context_mut().set_surface_style(SurfaceStyle::Acrylic);
     rt.frame(0.016);
     assert!(rt.scene().backdrops.is_empty());
     for key in [SETTINGS_CARD_KEY, SETTINGS_EXPANDER_KEY, FEATURE_CARD_KEY] {
         let prims = node_primitives(&rt, key);
-        assert!(prims.len() >= 2);
+        assert!(!prims.is_empty());
         assert!(prims[0].opacity() < 1.0);
-        assert_eq!(
-            prims[1].fill_token_or_uv,
-            u32::from(Token::FLYOUT_STROKE.raw())
+        assert!(
+            prims
+                .iter()
+                .all(|p| p.fill_token_or_uv != u32::from(Token::FLYOUT_STROKE.raw()))
         );
     }
     assert_ne!(node_primitives(&rt, FEATURE_CARD_KEY)[0].shadow_blur, 0);

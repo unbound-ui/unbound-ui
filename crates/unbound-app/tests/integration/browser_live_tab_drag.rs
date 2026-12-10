@@ -34,7 +34,7 @@ use unbound_workspace::{
 #[derive(Default)]
 struct BrowserWindowApp {
     label: String,
-    accent: u32,
+    accent: [u8; 4],
 }
 
 impl Application for BrowserWindowApp {
@@ -64,8 +64,8 @@ impl Application for BrowserWindowApp {
             let bar = RawNodeDesc::container()
                 .row()
                 .width(Dim::percent(100.0))
-                .height(Dim::px(36.0))
-                .fill(accent);
+                .height(Dim::px(48.0))
+                .fill_rgba(accent);
             col.container(unbound_app::ui_key!("browser_live_tabbar"), bar, |row| {
                 row.text_primary(unbound_app::ui_key!("browser_live_title"), label, 13.0, 600);
             });
@@ -125,7 +125,7 @@ fn browser_live_detach_reattach_roundtrip_spawns_real_windows_and_zero_ghosts() 
         make_window_config("MainWindow", 900, 600),
         |_id: PlatformWindowId, cfg: &WindowConfig| BrowserWindowApp {
             label: cfg.title.clone(),
-            accent: 0xFF25_63EB,
+            accent: [0x25, 0x63, 0xEB, 0xFF],
         },
     );
     let main_plat_id = harness.primary_window_id();
@@ -281,7 +281,7 @@ fn watchdog_capture_lost_and_esc_atomically_roll_back_live_detached_window() {
         make_window_config("MainWindow", 900, 600),
         |_id: PlatformWindowId, cfg: &WindowConfig| BrowserWindowApp {
             label: cfg.title.clone(),
-            accent: 0xFF10_B981,
+            accent: [0x10, 0xB9, 0x81, 0xFF],
         },
     );
     let main_plat_id = harness.primary_window_id();
@@ -503,7 +503,7 @@ fn l3_offscreen_detached_live_window_renders_real_content_with_zero_ghosts() {
         make_window_config("MainWindow", 640, 400),
         |_id: PlatformWindowId, cfg: &WindowConfig| BrowserWindowApp {
             label: cfg.title.clone(),
-            accent: 0xFF25_63EB,
+            accent: [0x25, 0x63, 0xEB, 0xFF],
         },
     ) else {
         // 无可用 Vulkan 软/硬驱动环境时优雅跳过离屏 GPU 用例
@@ -552,11 +552,32 @@ fn l3_offscreen_detached_live_window_renders_real_content_with_zero_ghosts() {
         .render_window(live_plat_id)
         .expect("detached live window must render offscreen Vulkan surface");
     assert!(img.width >= 320 && img.height >= 240);
-    // 校验拆出真窗拥有真实非空像素（绝非透明空壳幽灵窗）
-    let non_transparent_pixels = img.rgba.chunks_exact(4).filter(|px| px[3] > 200).count();
+    // 校验拆出真窗拥有真实非空与非纯背景差异像素（绝不只判 alpha > 200 放过纯色空壳）
+    let bg = [img.rgba[0], img.rgba[1], img.rgba[2]];
+    let mut non_transparent_pixels = 0usize;
+    let mut non_bg_pixels = 0usize;
+    let mut unique_rgb = std::collections::HashSet::<[u8; 3]>::new();
+    for px in img.rgba.chunks_exact(4) {
+        if px[3] > 200 {
+            non_transparent_pixels += 1;
+            unique_rgb.insert([px[0], px[1], px[2]]);
+            let diff = u16::from(px[0].abs_diff(bg[0]))
+                + u16::from(px[1].abs_diff(bg[1]))
+                + u16::from(px[2].abs_diff(bg[2]));
+            if diff >= 24 {
+                non_bg_pixels += 1;
+            }
+        }
+    }
+    let total_pixels = img.width as usize * img.height as usize;
     assert!(
-        non_transparent_pixels > (img.width as usize * img.height as usize) / 2,
+        non_transparent_pixels > total_pixels / 2,
         "detached live window must be 100% opaque real content"
+    );
+    assert!(
+        unique_rgb.len() >= 2 && non_bg_pixels > total_pixels / 20,
+        "detached live window must contain non-background painted content, got {} colors and {non_bg_pixels}/{total_pixels} non-bg pixels",
+        unique_rgb.len()
     );
     assert!(
         harness

@@ -26,10 +26,11 @@ use unbound_platform::window::{
 };
 use unbound_platform::{
     ExternalDragFeedback, FloatingPlacementStrategy, FloatingWindowCapabilities,
-    FloatingWindowPolicy, FramePacer, MonitorWorkArea, NativeWindow, OutboundDragModalDriver,
-    OutboundDragRequest, OutboundFileDragOutcome, PlatformDragPayload, PlatformFileDropEvent,
-    PopupHostRegistry, PopupWindowConfig, RelativeMonitorAnchor, WindowId, WindowRegistry,
-    WindowRole, begin_outbound_drag_with_driver, clamp_rect_to_work_area,
+    FloatingWindowPolicy, FramePacer, MonitorWorkArea, NativePlatformDragProbe, NativeWindow,
+    OutboundDragModalDriver, OutboundDragRequest, OutboundFileDragOutcome, PlatformDragPayload,
+    PlatformDragProbe, PlatformFileDropEvent, PopupHostRegistry, PopupWindowConfig,
+    RelativeMonitorAnchor, WindowId, WindowRegistry, WindowRole, WindowSlot, ZOrderHitTarget,
+    ZOrderProbeFilter, begin_outbound_drag_with_driver, clamp_rect_to_work_area,
     resolve_floating_placement, screen_physical_to_client_logical, solve_edge_snap,
     virtual_desktop_hit_to_client_logical,
 };
@@ -1123,6 +1124,10 @@ pub struct MultiWindowCoordinator<A: Application> {
     floating_window_owners: FxHashMap<WindowId, WindowId>,
     floating_host: FloatingHost,
     focused_window_id: Option<WindowId>,
+    /// 进程内窗口最近激活序（MRU，索引 0 为最近激活窗口），在 OS Z 序探测不支持时作为回退序。
+    mru_window_order: Vec<WindowId>,
+    /// OS 顶层窗口 Z 序与拖拽探测接口（默认走真实平台，支持测试注入 `VirtualPlatformDnD`）。
+    drag_probe: Arc<dyn PlatformDragProbe>,
     headless_work_areas: Vec<MonitorWorkArea>,
     pending_floating_live_syncs: FxHashMap<WindowId, FloatingLiveSync>,
     /// 本轮事件泵末尾待激活并置顶到前台的目标原生窗口 ID 队列。
@@ -1266,6 +1271,8 @@ impl<A: Application> MultiWindowCoordinator<A> {
             floating_window_owners: FxHashMap::default(),
             floating_host: FloatingHost::with_current_platform(),
             focused_window_id: None,
+            mru_window_order: Vec::new(),
+            drag_probe: Arc::new(NativePlatformDragProbe),
             headless_work_areas: Vec::new(),
             pending_floating_live_syncs: FxHashMap::default(),
             pending_window_activations: Vec::new(),
@@ -1776,6 +1783,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             .set_window_screen_origin(ctx.screen_origin(), id);
         let _ = self.registry.insert(id, ctx);
         self.registry.set_visible(id, visible);
+        if visible {
+            self.record_window_activated(id);
+        }
         if self.focused_window_id.is_none() && visible {
             self.focused_window_id = Some(id);
         }
@@ -1862,6 +1872,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
         if focused {
             self.focused_window_id = Some(id);
+            self.record_window_activated(id);
         } else if self.focused_window_id == Some(id) {
             self.focused_window_id = None;
         }
@@ -2171,6 +2182,115 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.hit_test_screen_window_excluding(screen_physical, None)
     }
 
+    /// 注入自定义跨窗拖拽与 OS Z 序探测后端（测试可注入 `VirtualPlatformDnD`）。
+    pub fn set_drag_probe(&mut self, probe: Arc<dyn PlatformDragProbe>) {
+        self.drag_probe = probe;
+    }
+
+    /// 读取当前绑定的 OS Z 序与拖拽探测后端。
+    #[must_use]
+    pub fn drag_probe(&self) -> &Arc<dyn PlatformDragProbe> {
+        &self.drag_probe
+    }
+
+    /// 查询指定窗口绑定的 OS 原生句柄（Windows `HWND` / X11 `Window`）。
+    #[must_use]
+    pub fn window_hwnd(&self, id: WindowId) -> Option<isize> {
+        self.registry.hwnd(id)
+    }
+
+    /// 更新指定窗口绑定的 OS 原生句柄（无头测试或窗口句柄延迟绑定时使用）。
+    pub fn set_window_hwnd(&mut self, id: WindowId, hwnd: Option<isize>) -> bool {
+        self.registry.set_hwnd(id, hwnd)
+    }
+
+    /// 读取进程内窗口最近激活序（MRU，索引 0 为最近激活窗口）。
+    #[must_use]
+    pub fn mru_window_order(&self) -> &[WindowId] {
+        &self.mru_window_order
+    }
+
+    /// 记录指定窗口获得焦点或被用户激活，将其提升至进程内 MRU 栈顶。
+    pub fn record_window_activated(&mut self, id: WindowId) {
+        self.mru_window_order.retain(|&wid| wid != id);
+        self.mru_window_order.insert(0, id);
+    }
+
+    /// 将已销毁窗口从进程内 MRU 激活序中移除。
+    fn remove_from_mru(&mut self, id: WindowId) {
+        self.mru_window_order.retain(|&wid| wid != id);
+    }
+
+    /// 判断窗口槽位是否满足跨窗停靠命中条件（可见、非点击穿透、非幽灵窗、非原生弹窗）。
+    fn is_window_dock_hittable(&self, slot: &WindowSlot<WindowContext<A>>) -> bool {
+        if self.native_popup_owners.contains_key(&slot.id) {
+            return false;
+        }
+        let floating = self.floating_host.get(slot.id);
+        let visible = floating.map_or(slot.visible, |s| s.visible);
+        let role = floating.map_or(slot.context.config.role, |s| s.role);
+        let click_through = floating.map_or(
+            role != WindowRole::Standard && slot.context.config.floating_policy.click_through,
+            |s| s.effective_policy.click_through,
+        );
+        visible && !click_through && role != WindowRole::Ghost
+    }
+
+    /// 构造用于 OS 顶层窗口 Z 序探测的排除集与自有候选句柄过滤器。
+    ///
+    /// 自动排除 `excluded_windows`、所有幽灵窗、原生弹窗以及不可见/点击穿透窗口。
+    #[must_use]
+    pub fn build_z_order_probe_filter(&self, excluded_windows: &[WindowId]) -> ZOrderProbeFilter {
+        let mut filter = ZOrderProbeFilter::for_current_process();
+        for slot in self.registry.iter() {
+            let is_excluded =
+                excluded_windows.contains(&slot.id) || !self.is_window_dock_hittable(slot);
+            if is_excluded {
+                if let Some(hwnd) = slot.hwnd {
+                    filter.exclude_hwnd(hwnd);
+                }
+            } else if let Some(hwnd) = slot.hwnd {
+                filter.app_target_hwnds.push(hwnd);
+            }
+        }
+        filter
+    }
+
+    /// 基于 OS Z 序探测生成供 `unbound-workspace` 消费的顶层窗口约束提示。
+    #[must_use]
+    pub fn probe_os_topmost_window_hint(
+        &self,
+        screen_physical: Vec2,
+        excluded_windows: &[WindowId],
+    ) -> unbound_workspace::OsTopmostWindowHint {
+        let filter = self.build_z_order_probe_filter(excluded_windows);
+        if filter.app_target_hwnds.is_empty() {
+            return unbound_workspace::OsTopmostWindowHint::Unconstrained;
+        }
+        let screen_pt = (
+            screen_physical.x.round() as i32,
+            screen_physical.y.round() as i32,
+        );
+        match self
+            .drag_probe
+            .probe_topmost_window_at_point(screen_pt.0, screen_pt.1, &filter)
+        {
+            ZOrderHitTarget::AppWindow { hwnd, .. } => {
+                if let Some(wid) = self.registry.window_id_by_hwnd(hwnd) {
+                    unbound_workspace::OsTopmostWindowHint::AppWindow(unbound_workspace::WindowId(
+                        wid.0,
+                    ))
+                } else {
+                    unbound_workspace::OsTopmostWindowHint::OccludedOrExternal
+                }
+            }
+            ZOrderHitTarget::ExternalWindow { .. } | ZOrderHitTarget::DesktopBlank => {
+                unbound_workspace::OsTopmostWindowHint::OccludedOrExternal
+            }
+            ZOrderHitTarget::Unsupported => unbound_workspace::OsTopmostWindowHint::Unconstrained,
+        }
+    }
+
     /// 在全部已注册窗口中按屏幕物理坐标命中目标窗口，并可选排除指定窗口（如整窗拖拽时的源窗口或当前拆出的活窗）。
     #[must_use]
     pub fn hit_test_screen_window_excluding(
@@ -2178,18 +2298,92 @@ impl<A: Application> MultiWindowCoordinator<A> {
         screen_physical: Vec2,
         exclude_window: Option<WindowId>,
     ) -> Option<(WindowId, Vec2)> {
-        for slot in self.registry.iter() {
-            if exclude_window == Some(slot.id) {
+        if let Some(excluded) = exclude_window {
+            self.hit_test_screen_window_excluding_many(screen_physical, &[excluded])
+        } else {
+            self.hit_test_screen_window_excluding_many(screen_physical, &[])
+        }
+    }
+
+    /// 在全部已注册窗口中按屏幕物理坐标命中目标窗口，支持排除多个窗口并优先依据 OS Z 序短路遮挡/空白桌面。
+    ///
+    /// - 当存在绑定 OS 句柄的候选窗时，先调用 `drag_probe` 执行 OS 顶层 Z 序探测：
+    ///   - `AppWindow`：严格锁定该单一顶层自有窗；
+    ///   - `ExternalWindow` / `DesktopBlank`：直接短路返回 `None`（窗外自由空间），防止穿透第三方窗口；
+    ///   - `Unsupported`（Wayland / 无头）：回退至进程内 **MRU 激活序**。
+    #[must_use]
+    pub fn hit_test_screen_window_excluding_many(
+        &self,
+        screen_physical: Vec2,
+        excluded_windows: &[WindowId],
+    ) -> Option<(WindowId, Vec2)> {
+        let filter = self.build_z_order_probe_filter(excluded_windows);
+        if !filter.app_target_hwnds.is_empty() {
+            let screen_pt = (
+                screen_physical.x.round() as i32,
+                screen_physical.y.round() as i32,
+            );
+            match self
+                .drag_probe
+                .probe_topmost_window_at_point(screen_pt.0, screen_pt.1, &filter)
+            {
+                ZOrderHitTarget::AppWindow { hwnd, .. } => {
+                    let target_id = self.registry.window_id_by_hwnd(hwnd)?;
+                    if excluded_windows.contains(&target_id) {
+                        return None;
+                    }
+                    let slot = self.registry.iter().find(|s| s.id == target_id)?;
+                    if self.is_window_dock_hittable(slot)
+                        && slot
+                            .context
+                            .screen_bounds_physical()
+                            .contains_point(screen_physical)
+                    {
+                        return Some((
+                            slot.id,
+                            slot.context.screen_physical_to_local(screen_physical),
+                        ));
+                    }
+                    return None;
+                }
+                ZOrderHitTarget::ExternalWindow { .. } | ZOrderHitTarget::DesktopBlank => {
+                    return None;
+                }
+                ZOrderHitTarget::Unsupported => {
+                    // Wayland 或无头环境下回退至进程内 MRU 激活序。
+                }
+            }
+        }
+
+        // 回退路径：按进程内 MRU（最近激活序）优先命中，替代旧注册序。
+        for &mru_id in &self.mru_window_order {
+            if excluded_windows.contains(&mru_id) {
                 continue;
             }
-            let floating = self.floating_host.get(slot.id);
-            let visible = floating.map_or(slot.visible, |s| s.visible);
-            let role = floating.map_or(slot.context.config.role, |s| s.role);
-            let click_through = floating.map_or(
-                role != WindowRole::Standard && slot.context.config.floating_policy.click_through,
-                |s| s.effective_policy.click_through,
-            );
-            if !visible || click_through {
+            let Some(slot) = self.registry.iter().find(|s| s.id == mru_id) else {
+                continue;
+            };
+            if !self.is_window_dock_hittable(slot) {
+                continue;
+            }
+            if slot
+                .context
+                .screen_bounds_physical()
+                .contains_point(screen_physical)
+            {
+                return Some((
+                    slot.id,
+                    slot.context.screen_physical_to_local(screen_physical),
+                ));
+            }
+        }
+
+        // 安全兜底：扫描尚未进入 MRU 列表的可见窗口槽位。
+        for slot in self.registry.iter() {
+            if excluded_windows.contains(&slot.id) || self.mru_window_order.contains(&slot.id) {
+                continue;
+            }
+            if !self.is_window_dock_hittable(slot) {
                 continue;
             }
             if slot
@@ -3643,6 +3837,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if self.focused_window_id == Some(id) {
             self.focused_window_id = None;
         }
+        self.remove_from_mru(id);
         let Some(mut ctx) = self.registry.remove(id) else {
             return false;
         };
@@ -3697,6 +3892,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 if self.focused_window_id == Some(rem_id) {
                     self.focused_window_id = None;
                 }
+                self.remove_from_mru(rem_id);
                 if let Some(mut rem_ctx) = self.registry.remove(rem_id) {
                     for action in rem_ctx.popup_host.close_for_owner(rem_id) {
                         if let unbound_platform::PopupSyncAction::Close { id: popup_id, .. } =
@@ -3921,6 +4117,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         self.registry.set_visible(target, true);
         if !self.is_window_no_activate(target) {
             self.focused_window_id = Some(target);
+            self.record_window_activated(target);
         }
         if !self.pending_window_activations.contains(&target) {
             self.pending_window_activations.push(target);
@@ -4524,7 +4721,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let role = config.role;
         let policy = config.floating_policy;
         let visible = config.visible;
-        let _ = self.registry.insert(id, ctx);
+        let _ = self
+            .registry
+            .insert_with_hwnd(id, ctx, window.native_hwnd());
         self.registry.set_visible(id, visible);
         if role != WindowRole::Standard {
             let state = self
@@ -4576,8 +4775,11 @@ impl<A: Application> MultiWindowCoordinator<A> {
             if let Some(slot) = self.registry.get_mut(id) {
                 slot.runtime.sync_window_always_on_top(eff_topmost);
             }
-            if !policy.no_activate && visible && self.focused_window_id.is_none() {
-                self.focused_window_id = Some(id);
+            if !policy.no_activate && visible {
+                self.record_window_activated(id);
+                if self.focused_window_id.is_none() {
+                    self.focused_window_id = Some(id);
+                }
             }
         }
         self.geometries_dirty = true;
@@ -6079,6 +6281,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
             if !self.is_window_no_activate(id) {
                 if focused {
                     self.focused_window_id = Some(id);
+                    self.record_window_activated(id);
                 } else if self.focused_window_id == Some(id) {
                     self.focused_window_id = None;
                 }
@@ -7986,13 +8189,20 @@ mod tests {
             }
         }
 
+        // 1. 区域悬停（Center）在无预览实时停靠模式下不再发射半透明预览框。
         let win = unbound_widgets::DockCandidateWindow::new(
             1,
             unbound_math::Rect::new(0.0, 0.0, 400.0, 300.0),
-            vec![unbound_widgets::DockCandidatePane::new(
-                10,
-                unbound_math::Rect::new(0.0, 0.0, 400.0, 300.0),
-            )],
+            vec![
+                unbound_widgets::DockCandidatePane::new(
+                    10,
+                    unbound_math::Rect::new(0.0, 0.0, 400.0, 300.0),
+                )
+                .with_tab_rects(vec![
+                    unbound_math::Rect::new(0.0, 0.0, 120.0, 32.0),
+                    unbound_math::Rect::new(120.0, 0.0, 120.0, 32.0),
+                ]),
+            ],
         );
         let mut overlay = unbound_widgets::DockOverlayState::new();
         overlay.begin_drag(
@@ -8005,7 +8215,7 @@ mod tests {
         );
         overlay.update(
             Vec2::new(200.0, 150.0),
-            &[win],
+            std::slice::from_ref(&win),
             1.0 / 120.0,
             unbound_anim::MotionPolicy::reduced(),
         );
@@ -8013,12 +8223,160 @@ mod tests {
         let mut rt = AppRuntime::new(OverlayTestApp { overlay }, Vec2::new(400.0, 300.0));
         rt.set_reduced_motion(true);
         let _ = rt.frame(1.0 / 60.0);
-
-        // 停靠预览已发射图元，但不抢占焦点、不加入覆盖层轻关闭栈、且点击命中为空。
-        assert!(!rt.scene().primitives.is_empty());
+        assert!(rt.scene().primitives.is_empty());
         assert_eq!(rt.focus().focused(), None);
         assert!(rt.scene().regions.is_empty());
         assert!(rt.overlays().stack().is_empty());
+
+        // 2. 标签栏内 Reorder 仅发射 2px 主题色插入线，且同样不抢占焦点、点击穿透。
+        let mut reorder_overlay = unbound_widgets::DockOverlayState::new();
+        reorder_overlay.begin_drag(
+            unbound_widgets::DockDragSource::Tab {
+                window_id: 2,
+                pane_id: 99,
+                tab_id: 5,
+            },
+            Vec2::new(120.0, 14.0),
+        );
+        reorder_overlay.update(
+            Vec2::new(120.0, 14.0),
+            &[win],
+            1.0 / 120.0,
+            unbound_anim::MotionPolicy::reduced(),
+        );
+        let mut reorder_rt = AppRuntime::new(
+            OverlayTestApp {
+                overlay: reorder_overlay,
+            },
+            Vec2::new(400.0, 300.0),
+        );
+        reorder_rt.set_reduced_motion(true);
+        let _ = reorder_rt.frame(1.0 / 60.0);
+        assert_eq!(reorder_rt.scene().primitives.len(), 1);
+        assert_eq!(reorder_rt.focus().focused(), None);
+        assert!(reorder_rt.scene().regions.is_empty());
+        assert!(reorder_rt.overlays().stack().is_empty());
+    }
+
+    #[test]
+    fn hit_test_screen_window_short_circuits_on_external_occlusion_and_desktop_blank() {
+        let mut coord = MultiWindowCoordinator::new(
+            WindowConfig::default(),
+            |id: WindowId, _cfg: &WindowConfig| TaggedApp {
+                window_id: id,
+                events: Vec::new(),
+            },
+        );
+        let bottom_id = WindowId(10);
+        let top_id = WindowId(20);
+
+        let cfg_bottom = WindowConfig {
+            width: 600,
+            height: 400,
+            position: WindowPosition::Physical { x: 0, y: 0 },
+            ..WindowConfig::default()
+        };
+        coord.register_headless_window(bottom_id, cfg_bottom);
+        assert!(coord.set_window_hwnd(bottom_id, Some(1001)));
+
+        let cfg_top = WindowConfig {
+            width: 200,
+            height: 200,
+            position: WindowPosition::Physical { x: 400, y: 0 },
+            ..WindowConfig::default()
+        };
+        coord.register_headless_window(top_id, cfg_top);
+        assert!(coord.set_window_hwnd(top_id, Some(2002)));
+
+        let virtual_dnd = Arc::new(unbound_platform::VirtualPlatformDnD::new());
+        let app_pid = std::process::id();
+        virtual_dnd.set_z_order_sandwich_fixture(
+            app_pid,
+            (1001, ScreenRect::new(0, 0, 600, 400)),
+            (
+                9999,
+                app_pid.wrapping_add(77),
+                ScreenRect::new(100, 50, 300, 300),
+            ),
+            (2002, ScreenRect::new(400, 0, 200, 200)),
+        );
+        coord.set_drag_probe(virtual_dnd);
+
+        // 指针落在第三方遮挡窗区域内：必须严格短路返回 None（不穿透命中底层自有窗）。
+        assert_eq!(
+            coord.hit_test_screen_window_excluding(Vec2::new(200.0, 150.0), None),
+            None
+        );
+        assert_eq!(
+            coord.probe_os_topmost_window_hint(Vec2::new(200.0, 150.0), &[]),
+            unbound_workspace::OsTopmostWindowHint::OccludedOrExternal
+        );
+
+        // 指针落在未遮挡的底层自有窗露出区：准确命中 bottom_id。
+        let hit_bottom = coord.hit_test_screen_window_excluding(Vec2::new(40.0, 40.0), None);
+        assert_eq!(hit_bottom.map(|(id, _)| id), Some(bottom_id));
+
+        // 指针落在顶层自有窗区域：准确命中 top_id。
+        let hit_top = coord.hit_test_screen_window_excluding(Vec2::new(450.0, 80.0), None);
+        assert_eq!(hit_top.map(|(id, _)| id), Some(top_id));
+
+        // 指针落在纯桌面空白区域：短路返回 None 与 OccludedOrExternal。
+        assert_eq!(
+            coord.hit_test_screen_window_excluding(Vec2::new(900.0, 900.0), None),
+            None
+        );
+        assert_eq!(
+            coord.probe_os_topmost_window_hint(Vec2::new(900.0, 900.0), &[]),
+            unbound_workspace::OsTopmostWindowHint::OccludedOrExternal
+        );
+    }
+
+    #[test]
+    fn hit_test_screen_window_falls_back_to_mru_when_os_z_order_unsupported() {
+        let mut coord = MultiWindowCoordinator::new(
+            WindowConfig::default(),
+            |id: WindowId, _cfg: &WindowConfig| TaggedApp {
+                window_id: id,
+                events: Vec::new(),
+            },
+        );
+        let win_a = WindowId(1);
+        let win_b = WindowId(2);
+
+        let cfg_a = WindowConfig {
+            width: 400,
+            height: 300,
+            position: WindowPosition::Physical { x: 0, y: 0 },
+            ..WindowConfig::default()
+        };
+        coord.register_headless_window(win_a, cfg_a);
+        assert!(coord.set_window_hwnd(win_a, Some(3001)));
+
+        let cfg_b = WindowConfig {
+            width: 400,
+            height: 300,
+            position: WindowPosition::Physical { x: 0, y: 0 },
+            ..WindowConfig::default()
+        };
+        coord.register_headless_window(win_b, cfg_b);
+        assert!(coord.set_window_hwnd(win_b, Some(3002)));
+
+        let virtual_dnd = Arc::new(unbound_platform::VirtualPlatformDnD::new());
+        virtual_dnd.set_z_order_unsupported(true);
+        coord.set_drag_probe(virtual_dnd);
+
+        // win_b 后注册且自动进入 MRU 栈顶，Unsupported 回退优先命中 win_b。
+        let hit_b = coord.hit_test_screen_window_excluding(Vec2::new(100.0, 100.0), None);
+        assert_eq!(hit_b.map(|(id, _)| id), Some(win_b));
+
+        // 激活 win_a 后，MRU 栈顶切换为 win_a，同一重叠点命中 win_a。
+        coord.record_window_activated(win_a);
+        let hit_a = coord.hit_test_screen_window_excluding(Vec2::new(100.0, 100.0), None);
+        assert_eq!(hit_a.map(|(id, _)| id), Some(win_a));
+        assert_eq!(
+            coord.probe_os_topmost_window_hint(Vec2::new(100.0, 100.0), &[]),
+            unbound_workspace::OsTopmostWindowHint::Unconstrained
+        );
     }
 
     #[test]
@@ -9618,6 +9976,8 @@ mod tests {
         let win_b = WindowId(2);
         coord.register_headless_window(win_a, cfg_a);
         coord.register_headless_window(win_b, cfg_b);
+        // 显式激活 win_a 使其处于 MRU 顶层，再验证不排除命中 win_a、排除 win_a 后命中 win_b。
+        coord.record_window_activated(win_a);
 
         // 重叠区域 (200, 100) 若不排除源窗会命中 win_a；排除 win_a 后必须穿透命中 win_b。
         assert_eq!(

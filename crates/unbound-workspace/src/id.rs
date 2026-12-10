@@ -171,6 +171,27 @@ impl IdGenerator {
         id
     }
 
+    /// 推进 `NodeId` 水位线，确保后续分配不会与指定 `id` 冲突。
+    pub fn observe_node_id(&mut self, id: NodeId) {
+        if id.0 >= self.next_node {
+            self.next_node = id.0.saturating_add(1);
+        }
+    }
+
+    /// 推进 `SlotId` 水位线，确保后续分配不会与指定 `id` 冲突。
+    pub fn observe_slot_id(&mut self, id: SlotId) {
+        if id.0 >= self.next_slot {
+            self.next_slot = id.0.saturating_add(1);
+        }
+    }
+
+    /// 推进 `ColorGroupId` 水位线，确保后续分配不会与指定 `id` 冲突。
+    pub fn observe_color_group_id(&mut self, id: ColorGroupId) {
+        if id.0 >= self.next_color_group {
+            self.next_color_group = id.0.saturating_add(1);
+        }
+    }
+
     /// 根据现有布局树推进水位线，确保后续分配的 ID 不会与外部导入或反序列化树冲突。
     pub fn sync_from_tree(&mut self, root: &LayoutNode) {
         self.observe_node(root);
