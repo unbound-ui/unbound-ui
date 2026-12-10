@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::overlay_host::FileDragEffect;
 use crate::window::{Modifiers, PlatformError};
-use crate::z_order::{ZOrderHitTarget, ZOrderProbeFilter};
+use crate::z_order::{TopLevelWindowEntry, ZOrderHitTarget, ZOrderProbeFilter};
 
 /// Win32 标准剪贴板格式 `CF_UNICODETEXT`（值为 13）。
 pub const CF_UNICODETEXT_FORMAT: u16 = 13;
@@ -401,10 +401,12 @@ impl InProcessFileDragSession {
                 target_hwnd: Some(hwnd),
                 target_process_id: Some(process_id),
             },
-            ZOrderHitTarget::None => InProcessDragRoute::External {
-                target_hwnd: None,
-                target_process_id: None,
-            },
+            ZOrderHitTarget::DesktopBlank | ZOrderHitTarget::Unsupported => {
+                InProcessDragRoute::External {
+                    target_hwnd: None,
+                    target_process_id: None,
+                }
+            }
         };
         self.route = Some(route);
         Some(route)
@@ -843,6 +845,11 @@ pub trait PlatformDragProbe: Send + Sync {
         filter: &ZOrderProbeFilter,
     ) -> (bool, Option<isize>, (i32, i32));
 
+    /// 尝试按真实 OS Z 序自顶向下枚举顶层窗口快照；不支持跨进程探测的平台返回 `None`。
+    fn enumerate_top_level_windows_z_order(&self) -> Option<Vec<TopLevelWindowEntry>> {
+        None
+    }
+
     /// 按当前进程权限计算跨程序拖入通道策略（默认透传 [`select_inbound_drop_strategy`]）。
     fn inbound_drop_strategy(&self) -> InboundDropStrategy {
         select_inbound_drop_strategy(self.current_process_elevation())
@@ -886,6 +893,10 @@ impl PlatformDragProbe for NativePlatformDragProbe {
         filter: &ZOrderProbeFilter,
     ) -> (bool, Option<isize>, (i32, i32)) {
         sample_elevated_drag_hover(filter)
+    }
+
+    fn enumerate_top_level_windows_z_order(&self) -> Option<Vec<TopLevelWindowEntry>> {
+        crate::z_order::try_enumerate_top_level_windows_z_order()
     }
 }
 
@@ -1402,7 +1413,9 @@ mod win32 {
                     negotiated_effect,
                 )
             }
-            ZOrderHitTarget::AppWindow { .. } | ZOrderHitTarget::None => {
+            ZOrderHitTarget::AppWindow { .. }
+            | ZOrderHitTarget::DesktopBlank
+            | ZOrderHitTarget::Unsupported => {
                 classify_external_drag_feedback(
                     source_integrity,
                     None,
