@@ -38,19 +38,23 @@ impl Application for SwitchTilingApp {
     }
 
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
-        ui.container(0x1085_0001, RawNodeDesc::container().size(256.0, 256.0), |ui| {
-            if let Some(handle) = state.handle {
-                let mut desc =
-                    ExternalTextureDesc::sharp(handle, Vec2::new(64.0, 64.0), ObjectFit::Fill)
-                        .with_filter(ExternalTextureFilter::Bilinear)
-                        .with_address_mode(state.address_mode)
-                        .with_tiling_mode(state.tiling_mode);
-                if state.tiling_mode != TilingMode::None {
-                    desc = desc.with_tiling_viewport(Rect::new(0.0, 0.0, 192.0, 192.0));
+        ui.container(
+            0x1085_0001,
+            RawNodeDesc::container().size(256.0, 256.0),
+            |ui| {
+                if let Some(handle) = state.handle {
+                    let mut desc =
+                        ExternalTextureDesc::sharp(handle, Vec2::new(64.0, 64.0), ObjectFit::Fill)
+                            .with_filter(ExternalTextureFilter::Bilinear)
+                            .with_address_mode(state.address_mode)
+                            .with_tiling_mode(state.tiling_mode);
+                    if state.tiling_mode != TilingMode::None {
+                        desc = desc.with_tiling_viewport(Rect::new(0.0, 0.0, 192.0, 192.0));
+                    }
+                    ui.image_external_with(0x1085_0002, desc);
                 }
-                ui.image_external_with(0x1085_0002, desc);
-            }
-        });
+            },
+        );
     }
 }
 
@@ -127,7 +131,10 @@ fn tiling_to_non_tiling_switch_keeps_external_sampler_clamped_without_set_sample
         .expect("MirroredRepeat tiled image primitive must be emitted");
     let mirror_pl = rt.scene().payloads[mirror_prim.extra_payload_idx as usize];
     assert_ne!(mirror_pl.flags & IMAGE_FLAG_SUBRECT_TILE, 0);
-    assert_eq!(mirror_pl.image_address_mode(), TextureAddressMode::MirroredRepeat);
+    assert_eq!(
+        mirror_pl.image_address_mode(),
+        TextureAddressMode::MirroredRepeat
+    );
     assert!(mirror_pl.image_subrect_tiling().is_some());
 
     // 3. 切回 TilingMode::None 非平铺整图发射：硬件采样器恒为 ClampToEdge 且无残余平铺标志。
@@ -158,7 +165,10 @@ fn tiling_to_non_tiling_switch_keeps_external_sampler_clamped_without_set_sample
         .expect("Non-tiled image primitive must be emitted");
     let plain_pl = rt.scene().payloads[plain_prim.extra_payload_idx as usize];
     assert_eq!(plain_pl.flags & IMAGE_FLAG_SUBRECT_TILE, 0);
-    assert_eq!(plain_pl.image_address_mode(), TextureAddressMode::ClampToEdge);
+    assert_eq!(
+        plain_pl.image_address_mode(),
+        TextureAddressMode::ClampToEdge
+    );
     assert_eq!(plain_pl.p0, [0.0, 0.0]);
     assert_eq!(plain_pl.p1, [1.0, 1.0]);
     assert!(plain_pl.image_subrect_tiling().is_none());
@@ -188,47 +198,51 @@ impl Application for SameFrameCoexistApp {
     }
 
     fn view(&mut self, state: &Self::State, ui: &mut ViewBuilder<'_>) {
-        ui.container(0x1085_0010, RawNodeDesc::container().size(288.0, 160.0), |ui| {
-            if let Some(handle) = state.handle {
-                // 左侧容器：平铺控件。
-                ui.container(
-                    0x1085_0011,
-                    RawNodeDesc::container()
-                        .absolute()
-                        .bounds(16.0, 16.0, 128.0, 128.0),
-                    |ui| {
-                        let tiled = ExternalTextureDesc::sharp(
-                            handle,
-                            Vec2::new(32.0, 32.0),
-                            ObjectFit::Fill,
-                        )
-                        .with_filter(ExternalTextureFilter::Bilinear)
-                        .with_address_mode(TextureAddressMode::Repeat)
-                        .with_tiling_mode(TilingMode::FourWay)
-                        .with_tiling_viewport(Rect::new(0.0, 0.0, 128.0, 128.0));
-                        ui.image_external_with(0x1085_0012, tiled);
-                    },
-                );
-                // 右侧容器：同一句柄的非平铺 8x 放大控件。
-                ui.container(
-                    0x1085_0013,
-                    RawNodeDesc::container()
-                        .absolute()
-                        .bounds(176.0, 48.0, 64.0, 64.0),
-                    |ui| {
-                        let plain = ExternalTextureDesc::sharp(
-                            handle,
-                            Vec2::new(64.0, 64.0),
-                            ObjectFit::Fill,
-                        )
-                        .with_filter(ExternalTextureFilter::Bilinear)
-                        .with_address_mode(TextureAddressMode::ClampToEdge)
-                        .with_tiling_mode(TilingMode::None);
-                        ui.image_external_with(0x1085_0014, plain);
-                    },
-                );
-            }
-        });
+        ui.container(
+            0x1085_0010,
+            RawNodeDesc::container().size(288.0, 160.0),
+            |ui| {
+                if let Some(handle) = state.handle {
+                    // 左侧容器：平铺控件。
+                    ui.container(
+                        0x1085_0011,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(16.0, 16.0, 128.0, 128.0),
+                        |ui| {
+                            let tiled = ExternalTextureDesc::sharp(
+                                handle,
+                                Vec2::new(32.0, 32.0),
+                                ObjectFit::Fill,
+                            )
+                            .with_filter(ExternalTextureFilter::Bilinear)
+                            .with_address_mode(TextureAddressMode::Repeat)
+                            .with_tiling_mode(TilingMode::FourWay)
+                            .with_tiling_viewport(Rect::new(0.0, 0.0, 128.0, 128.0));
+                            ui.image_external_with(0x1085_0012, tiled);
+                        },
+                    );
+                    // 右侧容器：同一句柄的非平铺 8x 放大控件。
+                    ui.container(
+                        0x1085_0013,
+                        RawNodeDesc::container()
+                            .absolute()
+                            .bounds(176.0, 48.0, 64.0, 64.0),
+                        |ui| {
+                            let plain = ExternalTextureDesc::sharp(
+                                handle,
+                                Vec2::new(64.0, 64.0),
+                                ObjectFit::Fill,
+                            )
+                            .with_filter(ExternalTextureFilter::Bilinear)
+                            .with_address_mode(TextureAddressMode::ClampToEdge)
+                            .with_tiling_mode(TilingMode::None);
+                            ui.image_external_with(0x1085_0014, plain);
+                        },
+                    );
+                }
+            },
+        );
     }
 }
 
@@ -299,7 +313,6 @@ fn same_frame_tiled_and_non_tiled_external_image_share_slot_without_sampler_alia
 #[cfg(feature = "offscreen-test")]
 mod offscreen_pixel_regression {
     use unbound_app::prelude::*;
-    use unbound_app::testing::{OffscreenInitError, OffscreenTestHarness, RgbaImage};
     use unbound_widgets::ObjectFit;
 
     /// 构造 8x8 四象限高对比非对称 RGBA8 纹理，使左右与上下边缘颜色互斥：
@@ -460,8 +473,8 @@ mod offscreen_pixel_regression {
                                 .with_address_mode(state.address_mode)
                                 .with_tiling_mode(state.tiling_mode);
                                 if state.tiling_mode != TilingMode::None {
-                                    desc = desc
-                                        .with_tiling_viewport(Rect::new(0.0, 0.0, 64.0, 64.0));
+                                    desc =
+                                        desc.with_tiling_viewport(Rect::new(0.0, 0.0, 64.0, 64.0));
                                 }
                                 ui.image_external_with(0x1085_1003, desc);
                             }

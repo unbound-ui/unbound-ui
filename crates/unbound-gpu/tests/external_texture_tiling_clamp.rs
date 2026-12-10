@@ -240,7 +240,7 @@ fn forced_repeat_and_mirrored_hardware_samplers_clamp_full_image_edges() {
 }
 
 /// 场景 4（多级 Mipmap 纹理平铺隐式 LOD 与零接缝）：
-/// 构造 32x32 含完整 6 级 Mipmap 链的外部纹理（Mip 0..=1 为红，Mip 2..=5 为绿），
+/// 构造 32x32 含完整 6 级 Mipmap 链的外部纹理（Mip 0..=1 为红，Mip 2 为绿，Mip 3..=5 为蓝），
 /// 验证单四边形 `subrect_tile` 在 4x 缩小平铺（含 `Repeat`、`MirroredRepeat`、`rotate_ccw90`
 /// 与旋转变换）下正确走连续导数隐式 LOD 采样到缩小层级且瓦片接缝零撕裂/异常色带，
 /// 并在 1:1 比例对照下命中 Mip 0 红色以排除假阳性。
@@ -253,12 +253,13 @@ fn mipmap_external_texture_subrect_tiling_uses_implicit_lod_with_zero_seams() {
 
     let red = [240u8, 20, 20, 255];
     let green = [20u8, 220, 40, 255];
+    let blue = [20u8, 40, 240, 255];
     let mip0 = solid_rgba8_slice(32, 32, red);
     let mip1 = solid_rgba8_slice(16, 16, red);
     let mip2 = solid_rgba8_slice(8, 8, green);
-    let mip3 = solid_rgba8_slice(4, 4, green);
-    let mip4 = solid_rgba8_slice(2, 2, green);
-    let mip5 = solid_rgba8_slice(1, 1, green);
+    let mip3 = solid_rgba8_slice(4, 4, blue);
+    let mip4 = solid_rgba8_slice(2, 2, blue);
+    let mip5 = solid_rgba8_slice(1, 1, blue);
 
     let desc =
         ManagedExternalTextureDesc::new_with_format(32, 32, ExternalTextureFormat::Rgba8Unorm)
@@ -385,7 +386,7 @@ fn mipmap_external_texture_subrect_tiling_uses_implicit_lod_with_zero_seams() {
                 let px = sample_rgba(&pixels, x, y);
                 assert!(
                     px[1] >= 190 && px[0] <= 45 && px[2] <= 65 && px[3] >= 250,
-                    "{label}: pixel ({x},{y}) expected Mip 2+ green with zero seam tear, got {px:?}"
+                    "{label}: pixel ({x},{y}) expected Mip 2 green with zero seam jump, got {px:?}"
                 );
             }
         }
@@ -407,7 +408,7 @@ fn mipmap_external_texture_subrect_tiling_uses_implicit_lod_with_zero_seams() {
         false,
     )
     .with_image_address_mode(TextureAddressMode::MirroredRepeat)
-    .with_image_subrect_tiling([0.0, 0.0], [10.0, 10.0]);
+    .with_image_subrect_tiling([0.0, 0.0], [12.0, 12.0]);
     {
         let prim = image_quad(16.0, 16.0, 96.0, 96.0, slot, 0, 1);
         let scene = SceneUpload {
@@ -434,7 +435,7 @@ fn mipmap_external_texture_subrect_tiling_uses_implicit_lod_with_zero_seams() {
                 let px = sample_rgba(&pixels, x, y);
                 assert!(
                     px[1] >= 190 && px[0] <= 45 && px[2] <= 65 && px[3] >= 250,
-                    "rotated_mirror ({x},{y}) expected Mip 2+ green with zero seam tear, got {px:?}"
+                    "rotated_mirror ({x},{y}) expected Mip 2 green with zero seam jump, got {px:?}"
                 );
             }
         }
