@@ -14762,13 +14762,21 @@ impl<A: Application> AppRuntime<A> {
             return None;
         }
         let mut subtree_keys = Vec::new();
+        let mut push_with_derived = |k: u64| {
+            if k == 0 {
+                return;
+            }
+            let surface_k = k.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1);
+            let outline_k = k.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(2);
+            subtree_keys.push(k);
+            subtree_keys.push(surface_k);
+            subtree_keys.push(outline_k);
+        };
         if let Some(root_id) = self.world.find_key(key) {
             let mut stack = vec![root_id];
             while let Some(node_id) = stack.pop() {
                 if let Some(node) = self.world.get(node_id) {
-                    if node.desc.key != 0 {
-                        subtree_keys.push(node.desc.key);
-                    }
+                    push_with_derived(node.desc.key);
                     for child in self.world.children(node_id) {
                         stack.push(child);
                     }
@@ -14776,7 +14784,7 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         if !subtree_keys.contains(&key) {
-            subtree_keys.push(key);
+            push_with_derived(key);
         }
         self.collector.extract_subtree_snapshot(key, &subtree_keys)
     }
