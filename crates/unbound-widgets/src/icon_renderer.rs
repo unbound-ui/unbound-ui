@@ -13,12 +13,13 @@ use unbound_gpu::data::{
 };
 use unbound_icons::{
     AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, FluentIcon, FontIconSource,
-    IconAtlas, IconCacheKey, IconImageData, IconLayerSource, IconObjectFit, IconRasterMode,
-    IconRenderOptions, IconSource, IconVariant, ImageIconSource, LayeredIconSource, PathIconSource,
-    SvgColorMode, SvgIconSource, SymbolIconSource, SystemIconKind, SystemIconSource,
-    decode_png_rgba8, hash_bytes_fnv1a64, hash_extend_fnv1a64, pack_rgba_alpha_mask_padded,
-    pack_rgba_straight_padded_bleed, physical_icon_size, rasterize_path_r8, rasterize_svg_r8,
-    rasterize_svg_rgba8, resize_rgba8_bilinear, split_semantic_svg_layers,
+    IconAtlas, IconCacheKey, IconFilterMode, IconImageData, IconLayerColor, IconLayerSource,
+    IconObjectFit, IconRasterMode, IconRenderOptions, IconSource, IconVariant, ImageIconSource,
+    LayeredIconSource, PathIconSource, SvgColorMode, SvgIconSource, SymbolIconSource,
+    SystemIconKind, SystemIconSource, decode_png_rgba8, hash_bytes_fnv1a64, hash_extend_fnv1a64,
+    pack_rgba_alpha_mask_padded, pack_rgba_straight_padded_bleed, physical_icon_size,
+    rasterize_path_r8, rasterize_svg_r8, rasterize_svg_rgba8, resize_rgba8_bilinear,
+    split_semantic_svg_layers,
 };
 use unbound_math::color::{Color, linear_to_srgb};
 use unbound_math::{Rect, Vec2};
@@ -112,6 +113,7 @@ impl IconDrawCommand {
 pub struct IconEmitContext<'a> {
     atlas: &'a mut IconAtlas,
     scale: f32,
+    high_contrast: bool,
     system_extractor: Option<SystemIconExtractor<'a>>,
     symbol_shaper: Option<SymbolShaper<'a>>,
 }
@@ -128,9 +130,17 @@ impl<'a> IconEmitContext<'a> {
         Self {
             atlas,
             scale: normalized_scale,
+            high_contrast: false,
             system_extractor: None,
             symbol_shaper: None,
         }
+    }
+
+    /// 启用或关闭高对比度模式（启用时多色图标自动降级为单色 R8 掩码 + 文本前景令牌）。
+    #[must_use]
+    pub const fn with_high_contrast(mut self, high_contrast: bool) -> Self {
+        self.high_contrast = high_contrast;
+        self
     }
 
     /// 注入平台原生系统图标提取回调（如 `unbound_platform::extract_system_icon_rgba`）。
@@ -156,35 +166,81 @@ impl<'a> IconEmitContext<'a> {
         primitives: &mut Vec<GpuPrimitiveInstance>,
         payloads: &mut Vec<GpuPayload>,
     ) {
+        self.emit_icon_internal(source, rect, options, 0, None, primitives, payloads);
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn emit_icon_internal(
+        &mut self,
+        source: &IconSource,
+        rect: Rect,
+        options: IconRenderOptions,
+        transform_idx: u32,
+        direct_rgba: Option<u32>,
+        primitives: &mut Vec<GpuPrimitiveInstance>,
+        payloads: &mut Vec<GpuPayload>,
+    ) {
         let target = centered_icon_rect(rect, options.size);
         if target.width() <= 0.0 || target.height() <= 0.0 || options.opacity <= 0.0 {
             return;
         }
+        let filter = resolve_icon_texture_filter(options.filter, transform_idx);
 
         match source {
             IconSource::Fluent { icon, variant } => {
+                let start = primitives.len();
                 emit_fluent_icon(
                     *icon, *variant, target, options, self.scale, self.atlas, primitives, payloads,
                 );
+                apply_direct_color_to_glyphs(&mut primitives[start..], direct_rgba);
             }
-            // #1152 最小编译保持占位，高对比度回退与完整渲染路径由 #1153 补齐。
             IconSource::FluentColor(color_icon) => {
-                let svg = SvgIconSource::multicolor_static(color_icon.svg());
-                emit_svg_icon(
-                    &svg, target, options, self.scale, self.atlas, primitives, payloads,
-                );
+                if self.high_contrast {
+                    let mut hc_opts = options;
+                    hc_opts.color = Token::TEXT_PRIMARY;
+                    let start = primitives.len();
+                    emit_fluent_icon(
+                        color_icon.fallback_fluent(),
+                        IconVariant::Regular,
+                        target,
+                        hc_opts,
+                        self.scale,
+                        self.atlas,
+                        primitives,
+                        payloads,
+                    );
+                    apply_direct_color_to_glyphs(&mut primitives[start..], direct_rgba);
+                } else {
+                    let svg = SvgIconSource::multicolor_static(color_icon.svg());
+                    emit_svg_icon(
+                        &svg, target, options, self.scale, self.atlas, false, filter, None,
+                        primitives, payloads,
+                    );
+                }
             }
             IconSource::Svg(svg) => {
                 emit_svg_icon(
-                    svg, target, options, self.scale, self.atlas, primitives, payloads,
+                    svg,
+                    target,
+                    options,
+                    self.scale,
+                    self.atlas,
+                    self.high_contrast,
+                    filter,
+                    direct_rgba,
+                    primitives,
+                    payloads,
                 );
             }
             IconSource::Path(path) => {
+                let start = primitives.len();
                 emit_path_icon_source(
                     path, target, options, self.scale, self.atlas, primitives, payloads,
                 );
+                apply_direct_color_to_glyphs(&mut primitives[start..], direct_rgba);
             }
             IconSource::Symbol(sym) => {
+                let start = primitives.len();
                 emit_symbol_icon_source(
                     sym,
                     target,
@@ -195,6 +251,7 @@ impl<'a> IconEmitContext<'a> {
                     primitives,
                     payloads,
                 );
+                apply_direct_color_to_glyphs(&mut primitives[start..], direct_rgba);
             }
             IconSource::Font(font) => {
                 emit_font_icon_source(
@@ -204,18 +261,21 @@ impl<'a> IconEmitContext<'a> {
                     self.scale,
                     self.atlas,
                     &mut self.symbol_shaper,
+                    direct_rgba,
                     primitives,
                     payloads,
                 );
             }
             IconSource::Bitmap(bmp) => {
+                let start = primitives.len();
                 emit_bitmap_icon_source(
-                    bmp, target, options, self.scale, self.atlas, primitives, payloads,
+                    bmp, target, options, self.scale, self.atlas, filter, primitives, payloads,
                 );
+                apply_direct_color_to_glyphs(&mut primitives[start..], direct_rgba);
             }
             IconSource::Image(img) => {
                 emit_image_icon_source(
-                    img, target, options, self.scale, self.atlas, primitives, payloads,
+                    img, target, options, self.scale, self.atlas, filter, primitives, payloads,
                 );
             }
             IconSource::Layered(layered) => {
@@ -225,22 +285,28 @@ impl<'a> IconEmitContext<'a> {
                     options,
                     self.scale,
                     self.atlas,
+                    self.high_contrast,
+                    filter,
+                    direct_rgba,
                     &mut self.symbol_shaper,
                     primitives,
                     payloads,
                 );
             }
             IconSource::System(sys) => {
+                let start = primitives.len();
                 emit_system_icon_source(
                     sys,
                     target,
                     options,
                     self.scale,
                     self.atlas,
+                    filter,
                     self.system_extractor,
                     primitives,
                     payloads,
                 );
+                apply_direct_color_to_glyphs(&mut primitives[start..], direct_rgba);
             }
             IconSource::Animated(anim) => {
                 emit_animated_icon_source(*anim, target, options, primitives, payloads);
@@ -260,7 +326,6 @@ impl<'a> IconEmitContext<'a> {
         }
         for cmd in commands.drain(..) {
             let start = primitives.len();
-            self.emit_icon(&cmd.source, cmd.rect, cmd.options, primitives, payloads);
             let direct_rgba = cmd.direct_color.map(|color| {
                 let to_u8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
                 pack_rgba8([
@@ -270,13 +335,18 @@ impl<'a> IconEmitContext<'a> {
                     to_u8(color.a),
                 ])
             });
+            self.emit_icon_internal(
+                &cmd.source,
+                cmd.rect,
+                cmd.options,
+                cmd.transform_idx,
+                direct_rgba,
+                primitives,
+                payloads,
+            );
             for prim in &mut primitives[start..] {
                 prim.clip_idx = cmd.clip_idx;
                 prim.transform_idx = cmd.transform_idx;
-                if let Some(packed) = direct_rgba {
-                    prim.fill_token_or_uv = packed;
-                    prim.prim_type_and_flags |= u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
-                }
             }
         }
     }
@@ -390,6 +460,38 @@ fn effective_color_opacity(options: IconRenderOptions) -> f32 {
         base * WINUI_DISABLED_OPACITY
     } else {
         base
+    }
+}
+
+/// 根据 [`IconFilterMode`] 与局部变换节点索引推导最终 GPU 采样滤波模式。
+#[must_use]
+const fn resolve_icon_texture_filter(
+    mode: IconFilterMode,
+    transform_idx: u32,
+) -> ExternalTextureFilter {
+    match mode {
+        IconFilterMode::Auto => {
+            if transform_idx == 0 {
+                ExternalTextureFilter::Nearest
+            } else {
+                ExternalTextureFilter::Bilinear
+            }
+        }
+        IconFilterMode::Nearest => ExternalTextureFilter::Nearest,
+        IconFilterMode::Bilinear => ExternalTextureFilter::Bilinear,
+    }
+}
+
+/// 仅对主前景 `PrimType::Glyph` 应用直传 sRGB RGBA8 前景色，严禁覆写 `PrimType::Image` 原彩图元。
+fn apply_direct_color_to_glyphs(primitives: &mut [GpuPrimitiveInstance], direct_rgba: Option<u32>) {
+    let Some(packed) = direct_rgba else {
+        return;
+    };
+    for prim in primitives {
+        if prim.prim_type() == PrimType::Glyph {
+            prim.fill_token_or_uv = packed;
+            prim.prim_type_and_flags |= u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+        }
     }
 }
 
@@ -516,12 +618,16 @@ fn emit_fluent_icon(
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn emit_svg_icon(
     svg: &SvgIconSource,
     rect: Rect,
     options: IconRenderOptions,
     scale: f32,
     atlas: &mut IconAtlas,
+    high_contrast: bool,
+    filter: ExternalTextureFilter,
+    direct_rgba: Option<u32>,
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
 ) {
@@ -539,6 +645,7 @@ fn emit_svg_icon(
                 mode: IconRasterMode::Monochrome,
             };
             if let Some(slot) = atlas.get_or_insert_r8(key, || rasterize_svg_r8(raw, phys, phys)) {
+                let start = primitives.len();
                 push_r8_slot_prim(
                     snapped,
                     slot.layer,
@@ -549,6 +656,34 @@ fn emit_svg_icon(
                     primitives,
                     payloads,
                 );
+                apply_direct_color_to_glyphs(&mut primitives[start..], direct_rgba);
+            }
+        }
+        SvgColorMode::Multicolor if high_contrast => {
+            let key = IconCacheKey {
+                source_hash: base_hash,
+                phys_w: phys as u16,
+                phys_h: phys as u16,
+                mode: IconRasterMode::Monochrome,
+            };
+            let color = if options.disabled {
+                Token::TEXT_DISABLED
+            } else {
+                Token::TEXT_PRIMARY
+            };
+            if let Some(slot) = atlas.get_or_insert_r8(key, || rasterize_svg_r8(raw, phys, phys)) {
+                let start = primitives.len();
+                push_r8_slot_prim(
+                    snapped,
+                    slot.layer,
+                    slot.uv_rect,
+                    color,
+                    options.opacity,
+                    options.z,
+                    primitives,
+                    payloads,
+                );
+                apply_direct_color_to_glyphs(&mut primitives[start..], direct_rgba);
             }
         }
         SvgColorMode::Multicolor => {
@@ -567,7 +702,7 @@ fn emit_svg_icon(
                     slot.uv_rect,
                     Token::NONE,
                     effective_color_opacity(options),
-                    ExternalTextureFilter::Nearest,
+                    filter,
                     options.z,
                     primitives,
                     payloads,
@@ -576,16 +711,24 @@ fn emit_svg_icon(
         }
         SvgColorMode::SemanticTokens { primary, accent } => {
             let layers = split_semantic_svg_layers(raw);
-            let (layer0_svg, layer1_svg) = (layers.primary, layers.accent);
             let primary_tok = if options.disabled {
                 Token::TEXT_DISABLED
+            } else if primary == Token::NONE {
+                Token::ICON_PRIMARY
             } else {
                 primary
             };
             let accent_tok = if options.disabled {
                 Token::TEXT_DISABLED
+            } else if accent == Token::NONE {
+                Token::ICON_ACCENT
             } else {
                 accent
+            };
+            let secondary_tok = if options.disabled {
+                Token::TEXT_DISABLED
+            } else {
+                Token::ICON_SECONDARY
             };
 
             let key0 = IconCacheKey {
@@ -595,8 +738,9 @@ fn emit_svg_icon(
                 mode: IconRasterMode::DuotoneLayer(0),
             };
             if let Some(slot0) =
-                atlas.get_or_insert_r8(key0, || rasterize_svg_r8(&layer0_svg, phys, phys))
+                atlas.get_or_insert_r8(key0, || rasterize_svg_r8(&layers.primary, phys, phys))
             {
+                let start0 = primitives.len();
                 push_r8_slot_prim(
                     snapped,
                     slot0.layer,
@@ -607,6 +751,7 @@ fn emit_svg_icon(
                     primitives,
                     payloads,
                 );
+                apply_direct_color_to_glyphs(&mut primitives[start0..], direct_rgba);
             }
 
             let key1 = IconCacheKey {
@@ -616,7 +761,7 @@ fn emit_svg_icon(
                 mode: IconRasterMode::DuotoneLayer(1),
             };
             if let Some(slot1) =
-                atlas.get_or_insert_r8(key1, || rasterize_svg_r8(&layer1_svg, phys, phys))
+                atlas.get_or_insert_r8(key1, || rasterize_svg_r8(&layers.accent, phys, phys))
             {
                 push_r8_slot_prim(
                     snapped,
@@ -628,6 +773,29 @@ fn emit_svg_icon(
                     primitives,
                     payloads,
                 );
+            }
+
+            if let Some(layer2_svg) = layers.secondary {
+                let key2 = IconCacheKey {
+                    source_hash: base_hash,
+                    phys_w: phys as u16,
+                    phys_h: phys as u16,
+                    mode: IconRasterMode::DuotoneLayer(2),
+                };
+                if let Some(slot2) =
+                    atlas.get_or_insert_r8(key2, || rasterize_svg_r8(&layer2_svg, phys, phys))
+                {
+                    push_r8_slot_prim(
+                        snapped,
+                        slot2.layer,
+                        slot2.uv_rect,
+                        secondary_tok,
+                        options.opacity,
+                        options.z.saturating_add(2),
+                        primitives,
+                        payloads,
+                    );
+                }
             }
         }
     }
@@ -730,6 +898,7 @@ fn emit_font_icon_source(
     scale: f32,
     atlas: &mut IconAtlas,
     symbol_shaper: &mut Option<SymbolShaper<'_>>,
+    direct_rgba: Option<u32>,
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
 ) {
@@ -753,6 +922,7 @@ fn emit_font_icon_source(
             p.z_and_opacity =
                 GpuPrimitiveInstance::pack_z_opacity(options.z, options.opacity.clamp(0.0, 1.0));
         }
+        apply_direct_color_to_glyphs(&mut primitives[start..], direct_rgba);
         for (idx, overlay) in font.overlay_layers.iter().enumerate() {
             let ov_quads = symbol_shaper
                 .as_deref_mut()
@@ -771,12 +941,16 @@ fn emit_font_icon_source(
                     p.z_and_opacity =
                         GpuPrimitiveInstance::pack_z_opacity(ov_z, options.opacity.clamp(0.0, 1.0));
                 }
+                if overlay.color == IconLayerColor::Foreground {
+                    apply_direct_color_to_glyphs(&mut primitives[ov_start..], direct_rgba);
+                }
             }
         }
         return;
     }
 
     let fallback = font.fallback.unwrap_or(FluentIcon::AllApps);
+    let start = primitives.len();
     emit_fluent_icon(
         fallback,
         IconVariant::Regular,
@@ -787,6 +961,7 @@ fn emit_font_icon_source(
         primitives,
         payloads,
     );
+    apply_direct_color_to_glyphs(&mut primitives[start..], direct_rgba);
 }
 
 fn hash_image_data(data: &IconImageData) -> u64 {
@@ -855,12 +1030,14 @@ fn fit_icon_subrect(rect: Rect, natural_w: u32, natural_h: u32, fit: IconObjectF
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn emit_bitmap_icon_source(
     bmp: &BitmapIconSource,
     rect: Rect,
     options: IconRenderOptions,
     scale: f32,
     atlas: &mut IconAtlas,
+    filter: ExternalTextureFilter,
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
 ) {
@@ -879,7 +1056,7 @@ fn emit_bitmap_icon_source(
             [0.0, 0.0, 1.0, 1.0],
             tint,
             effective_color_opacity(options),
-            ExternalTextureFilter::Nearest,
+            filter,
             options.z,
             primitives,
             payloads,
@@ -939,7 +1116,7 @@ fn emit_bitmap_icon_source(
                 slot.uv_rect,
                 Token::NONE,
                 effective_color_opacity(options),
-                ExternalTextureFilter::Nearest,
+                filter,
                 options.z,
                 primitives,
                 payloads,
@@ -948,12 +1125,14 @@ fn emit_bitmap_icon_source(
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn emit_image_icon_source(
     img: &ImageIconSource,
     rect: Rect,
     options: IconRenderOptions,
     scale: f32,
     atlas: &mut IconAtlas,
+    filter: ExternalTextureFilter,
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
 ) {
@@ -967,7 +1146,7 @@ fn emit_image_icon_source(
             [0.0, 0.0, 1.0, 1.0],
             Token::NONE,
             effective_color_opacity(options),
-            ExternalTextureFilter::Nearest,
+            filter,
             options.z,
             primitives,
             payloads,
@@ -1006,7 +1185,7 @@ fn emit_image_icon_source(
             slot.uv_rect,
             Token::NONE,
             effective_color_opacity(options),
-            ExternalTextureFilter::Nearest,
+            filter,
             options.z,
             primitives,
             payloads,
@@ -1021,6 +1200,9 @@ fn emit_layered_icon_source(
     options: IconRenderOptions,
     scale: f32,
     atlas: &mut IconAtlas,
+    high_contrast: bool,
+    filter: ExternalTextureFilter,
+    direct_rgba: Option<u32>,
     symbol_shaper: &mut Option<SymbolShaper<'_>>,
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
@@ -1038,23 +1220,41 @@ fn emit_layered_icon_source(
         let mut layer_opts = options;
         layer_opts.color = layer.color.resolve(options);
         layer_opts.opacity = (options.opacity * layer.opacity).clamp(0.0, 1.0);
-        layer_opts.disabled = false;
+        // 透传禁用态：单色子层走 Token::TEXT_DISABLED，原彩子层应用 WINUI_DISABLED_OPACITY。
+        layer_opts.disabled = options.disabled;
         layer_opts.z = options.z.saturating_add(idx as u16);
+
+        let layer_direct = matches!(layer.color, IconLayerColor::Foreground)
+            .then_some(direct_rgba)
+            .flatten();
 
         match &layer.source {
             IconLayerSource::Fluent { icon, variant } => {
+                let start = primitives.len();
                 emit_fluent_icon(
                     *icon, *variant, sub_rect, layer_opts, scale, atlas, primitives, payloads,
                 );
+                apply_direct_color_to_glyphs(&mut primitives[start..], layer_direct);
             }
             IconLayerSource::Path(path) => {
+                let start = primitives.len();
                 emit_path_icon_source(
                     path, sub_rect, layer_opts, scale, atlas, primitives, payloads,
                 );
+                apply_direct_color_to_glyphs(&mut primitives[start..], layer_direct);
             }
             IconLayerSource::Svg(svg) => {
                 emit_svg_icon(
-                    svg, sub_rect, layer_opts, scale, atlas, primitives, payloads,
+                    svg,
+                    sub_rect,
+                    layer_opts,
+                    scale,
+                    atlas,
+                    high_contrast,
+                    filter,
+                    layer_direct,
+                    primitives,
+                    payloads,
                 );
             }
             IconLayerSource::Font(font) => {
@@ -1065,14 +1265,17 @@ fn emit_layered_icon_source(
                     scale,
                     atlas,
                     symbol_shaper,
+                    layer_direct,
                     primitives,
                     payloads,
                 );
             }
             IconLayerSource::Bitmap(bmp) => {
+                let start = primitives.len();
                 emit_bitmap_icon_source(
-                    bmp, sub_rect, layer_opts, scale, atlas, primitives, payloads,
+                    bmp, sub_rect, layer_opts, scale, atlas, filter, primitives, payloads,
                 );
+                apply_direct_color_to_glyphs(&mut primitives[start..], layer_direct);
             }
         }
     }
@@ -1103,6 +1306,7 @@ fn emit_system_icon_source(
     options: IconRenderOptions,
     scale: f32,
     atlas: &mut IconAtlas,
+    filter: ExternalTextureFilter,
     system_extractor: Option<SystemIconExtractor<'_>>,
     primitives: &mut Vec<GpuPrimitiveInstance>,
     payloads: &mut Vec<GpuPayload>,
@@ -1129,7 +1333,7 @@ fn emit_system_icon_source(
                 slot.uv_rect,
                 Token::NONE,
                 effective_color_opacity(options),
-                ExternalTextureFilter::Nearest,
+                filter,
                 options.z,
                 primitives,
                 payloads,
@@ -1481,5 +1685,472 @@ mod tests {
         assert_eq!(output.overlays[0].primitives.len(), 1);
         assert_eq!(output.overlays[0].primitives[0].clip_idx, 1);
         assert_eq!(output.overlays[0].primitives[0].depth_u16(), 5);
+    }
+
+    #[test]
+    fn widget_icon_fluent_color_and_from_conversions_emit_image_with_zero_reraster() {
+        use unbound_gpu::data::PrimType;
+        use unbound_icons::FluentColorIcon;
+
+        use crate::icon_renderer::{IconDrawCommand, IconEmitContext};
+        use crate::{WidgetIcon, push_widget_icon_command};
+
+        let color_icon: WidgetIcon = FluentColorIcon::Settings.into();
+        assert_eq!(
+            color_icon,
+            WidgetIcon::fluent_color(FluentColorIcon::Settings)
+        );
+
+        let duotone_icon: WidgetIcon = DuotonePreset::NavigationPane.into();
+        assert_eq!(
+            duotone_icon,
+            WidgetIcon::duotone_source(DuotonePreset::NavigationPane)
+        );
+
+        let rect = Rect::new(0.0, 0.0, 24.0, 24.0);
+        let mut cmds = Vec::new();
+        push_widget_icon_command(
+            &color_icon,
+            rect,
+            20.0,
+            Token::TEXT_PRIMARY,
+            false,
+            1,
+            &mut cmds,
+        );
+        assert_eq!(cmds.len(), 1);
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let mut prims = Vec::new();
+        let mut payloads = Vec::new();
+        IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
+            &mut cmds,
+            &mut prims,
+            &mut payloads,
+        );
+
+        assert_eq!(prims.len(), 1);
+        assert_eq!(prims[0].prim_type(), PrimType::Image);
+        assert_eq!(prims[0].fill_token_or_uv, Token::NONE.index() as u32);
+        assert_eq!(atlas.stats().rasterizations, 1);
+
+        // 模拟 Light -> Dark 主题切换：FluentColorIcon 再次发射零重光栅化。
+        atlas.begin_frame(2);
+        let mut cmds2 = vec![IconDrawCommand::centered(
+            IconSource::from(FluentColorIcon::Settings),
+            rect,
+            20.0,
+            IconRenderOptions::new(Token::ICON_PRIMARY),
+        )];
+        prims.clear();
+        payloads.clear();
+        IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
+            &mut cmds2,
+            &mut prims,
+            &mut payloads,
+        );
+        assert_eq!(prims.len(), 1);
+        assert_eq!(prims[0].prim_type(), PrimType::Image);
+        assert_eq!(atlas.stats().rasterizations, 1);
+        assert_eq!(atlas.stats().cache_hits, 1);
+    }
+
+    #[test]
+    fn high_contrast_downgrades_fluent_color_and_external_multicolor_svg_to_r8_glyphs() {
+        use unbound_gpu::data::PrimType;
+        use unbound_icons::{FluentColorIcon, SvgIconSource};
+
+        use crate::icon_renderer::IconEmitContext;
+
+        let rect = Rect::new(0.0, 0.0, 20.0, 20.0);
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+
+        let multicolor_svg = IconSource::Svg(SvgIconSource::multicolor_static(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8" fill="#ff5500"/></svg>"##,
+        ));
+
+        // 高对比度启用态：FluentColorIcon 与外部多色 SVG 均降级为 R8 PRIM_GLYPH + Token::TEXT_PRIMARY。
+        let mut prims = Vec::new();
+        let mut payloads = Vec::new();
+        {
+            let mut ctx = IconEmitContext::new(&mut atlas, 1.0).with_high_contrast(true);
+            ctx.emit_icon(
+                &IconSource::fluent_color(FluentColorIcon::Folder),
+                rect,
+                IconRenderOptions::new(Token::ACCENT),
+                &mut prims,
+                &mut payloads,
+            );
+            ctx.emit_icon(
+                &multicolor_svg,
+                rect,
+                IconRenderOptions::new(Token::ACCENT),
+                &mut prims,
+                &mut payloads,
+            );
+        }
+        assert_eq!(prims.len(), 2);
+        for prim in &prims {
+            assert_eq!(prim.prim_type(), PrimType::Glyph);
+            assert_eq!(prim.fill_token_or_uv, Token::TEXT_PRIMARY.index() as u32);
+        }
+
+        // 高对比度禁用态：自动衰减为 Token::TEXT_DISABLED。
+        prims.clear();
+        payloads.clear();
+        {
+            let mut ctx = IconEmitContext::new(&mut atlas, 1.0).with_high_contrast(true);
+            ctx.emit_icon(
+                &IconSource::fluent_color(FluentColorIcon::Folder),
+                rect,
+                IconRenderOptions::new(Token::ACCENT).with_disabled(true),
+                &mut prims,
+                &mut payloads,
+            );
+            ctx.emit_icon(
+                &multicolor_svg,
+                rect,
+                IconRenderOptions::new(Token::ACCENT).with_disabled(true),
+                &mut prims,
+                &mut payloads,
+            );
+        }
+        assert_eq!(prims.len(), 2);
+        for prim in &prims {
+            assert_eq!(prim.prim_type(), PrimType::Glyph);
+            assert_eq!(prim.fill_token_or_uv, Token::TEXT_DISABLED.index() as u32);
+        }
+    }
+
+    #[test]
+    fn semantic_tokens_svg_emits_three_r8_layers_with_icon_semantic_tokens() {
+        use unbound_gpu::data::PrimType;
+        use unbound_icons::SvgIconSource;
+
+        use crate::icon_renderer::IconEmitContext;
+
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+            <g fill="currentColor"><rect x="2" y="2" width="16" height="4"/></g>
+            <circle cx="10" cy="10" r="3" fill="var(--accent-color)"/>
+            <rect x="4" y="15" width="12" height="3" fill="var(--secondary-color)"/>
+        </svg>"#;
+        let src = IconSource::Svg(SvgIconSource::semantic_static(
+            svg,
+            Token::ICON_PRIMARY,
+            Token::ICON_ACCENT,
+        ));
+        let rect = Rect::new(0.0, 0.0, 20.0, 20.0);
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let mut prims = Vec::new();
+        let mut payloads = Vec::new();
+        IconEmitContext::new(&mut atlas, 1.0).emit_icon(
+            &src,
+            rect,
+            IconRenderOptions::default().with_z(10),
+            &mut prims,
+            &mut payloads,
+        );
+
+        assert_eq!(prims.len(), 3);
+        assert_eq!(prims[0].prim_type(), PrimType::Glyph);
+        assert_eq!(prims[1].prim_type(), PrimType::Glyph);
+        assert_eq!(prims[2].prim_type(), PrimType::Glyph);
+        assert_eq!(
+            prims[0].fill_token_or_uv,
+            Token::ICON_PRIMARY.index() as u32
+        );
+        assert_eq!(prims[1].fill_token_or_uv, Token::ICON_ACCENT.index() as u32);
+        assert_eq!(
+            prims[2].fill_token_or_uv,
+            Token::ICON_SECONDARY.index() as u32
+        );
+        assert_eq!(prims[0].depth_u16(), 10);
+        assert_eq!(prims[1].depth_u16(), 11);
+        assert_eq!(prims[2].depth_u16(), 12);
+
+        // 禁用态三槽均衰减为 TEXT_DISABLED 且图集零重光栅化。
+        atlas.begin_frame(2);
+        prims.clear();
+        payloads.clear();
+        IconEmitContext::new(&mut atlas, 1.0).emit_icon(
+            &src,
+            rect,
+            IconRenderOptions::default().with_disabled(true),
+            &mut prims,
+            &mut payloads,
+        );
+        assert_eq!(prims.len(), 3);
+        for prim in &prims {
+            assert_eq!(prim.fill_token_or_uv, Token::TEXT_DISABLED.index() as u32);
+        }
+        assert_eq!(atlas.stats().rasterizations, 3);
+        assert_eq!(atlas.stats().cache_hits, 3);
+    }
+
+    #[test]
+    fn direct_color_only_overrides_primary_foreground_glyph_and_protects_image_and_other_layers() {
+        use unbound_gpu::data::{PrimFlags, PrimType};
+        use unbound_icons::{
+            FluentColorIcon, IconLayer, IconLayerColor, IconLayerSource, IconVariant,
+            LayeredIconSource, SvgIconSource,
+        };
+        use unbound_math::color::Color;
+
+        use crate::icon_renderer::{IconDrawCommand, IconEmitContext};
+
+        let rect = Rect::new(0.0, 0.0, 24.0, 24.0);
+        let direct = Color::rgb(1.0, 0.25, 0.0);
+        let direct_flag = u32::from(PrimFlags::DIRECT_RGBA_FILL.bits()) << 16;
+
+        let layered = IconSource::Layered(LayeredIconSource::new(vec![
+            IconLayer::new(
+                IconLayerSource::Fluent {
+                    icon: FluentIcon::Home,
+                    variant: IconVariant::Regular,
+                },
+                IconLayerColor::Foreground,
+            ),
+            IconLayer::new(
+                IconLayerSource::Fluent {
+                    icon: FluentIcon::Star,
+                    variant: IconVariant::Filled,
+                },
+                IconLayerColor::Accent,
+            ),
+            IconLayer::new(
+                IconLayerSource::Fluent {
+                    icon: FluentIcon::Folder,
+                    variant: IconVariant::Regular,
+                },
+                IconLayerColor::Secondary,
+            ),
+            IconLayer::new(
+                IconLayerSource::Fluent {
+                    icon: FluentIcon::Search,
+                    variant: IconVariant::Regular,
+                },
+                IconLayerColor::AccentSoft,
+            ),
+            IconLayer::new(
+                IconLayerSource::Fluent {
+                    icon: FluentIcon::Settings,
+                    variant: IconVariant::Regular,
+                },
+                IconLayerColor::Token(Token::WARNING),
+            ),
+            IconLayer::new(
+                IconLayerSource::Svg(SvgIconSource::multicolor_static(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect x="2" y="2" width="16" height="16" fill="#00aaff"/></svg>"##,
+                )),
+                IconLayerColor::Foreground,
+            ),
+        ]));
+
+        let mut cmds = vec![
+            IconDrawCommand::centered(layered, rect, 20.0, IconRenderOptions::default())
+                .with_direct_color(direct),
+            IconDrawCommand::centered(
+                IconSource::fluent_color(FluentColorIcon::Home),
+                rect,
+                20.0,
+                IconRenderOptions::default(),
+            )
+            .with_direct_color(direct),
+        ];
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let mut prims = Vec::new();
+        let mut payloads = Vec::new();
+        IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
+            &mut cmds,
+            &mut prims,
+            &mut payloads,
+        );
+
+        assert_eq!(prims.len(), 7);
+        // Layer 0: Foreground Glyph -> 应用 direct_color。
+        assert_eq!(prims[0].prim_type(), PrimType::Glyph);
+        assert_ne!(prims[0].prim_type_and_flags & direct_flag, 0);
+
+        // Layer 1..4: Accent / Secondary / AccentSoft / Token -> 保持原语义令牌，无 DIRECT_RGBA_FILL。
+        assert_eq!(prims[1].prim_type_and_flags & direct_flag, 0);
+        assert_eq!(prims[1].fill_token_or_uv, Token::ACCENT.index() as u32);
+        assert_eq!(prims[2].prim_type_and_flags & direct_flag, 0);
+        assert_eq!(
+            prims[2].fill_token_or_uv,
+            Token::ICON_SECONDARY.index() as u32
+        );
+        assert_eq!(prims[3].prim_type_and_flags & direct_flag, 0);
+        assert_eq!(
+            prims[3].fill_token_or_uv,
+            Token::ICON_ACCENT_SOFT.index() as u32
+        );
+        assert_eq!(prims[4].prim_type_and_flags & direct_flag, 0);
+        assert_eq!(prims[4].fill_token_or_uv, Token::WARNING.index() as u32);
+
+        // Layer 5: Foreground 槽位内的多色 SVG（PrimType::Image）-> 严禁被 direct_color 覆写。
+        assert_eq!(prims[5].prim_type(), PrimType::Image);
+        assert_eq!(prims[5].prim_type_and_flags & direct_flag, 0);
+        assert_eq!(prims[5].fill_token_or_uv, Token::NONE.index() as u32);
+
+        // FluentColorIcon（PrimType::Image）-> 严禁被 direct_color 覆写。
+        assert_eq!(prims[6].prim_type(), PrimType::Image);
+        assert_eq!(prims[6].prim_type_and_flags & direct_flag, 0);
+        assert_eq!(prims[6].fill_token_or_uv, Token::NONE.index() as u32);
+    }
+
+    #[test]
+    fn layered_disabled_applies_winui_disabled_opacity_to_full_color_sublayers_with_constant_count()
+    {
+        use unbound_gpu::data::PrimType;
+        use unbound_icons::{
+            BitmapIconSource, IconImageData, IconLayer, IconLayerColor, IconLayerSource,
+            IconVariant, LayeredIconSource, SvgIconSource,
+        };
+
+        use crate::WINUI_DISABLED_OPACITY;
+        use crate::icon_renderer::IconEmitContext;
+
+        let rgba_2x2 = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+        ];
+        let layered = IconSource::Layered(LayeredIconSource::new(vec![
+            IconLayer::new(
+                IconLayerSource::Fluent {
+                    icon: FluentIcon::Folder,
+                    variant: IconVariant::Regular,
+                },
+                IconLayerColor::Foreground,
+            ),
+            IconLayer::new(
+                IconLayerSource::Svg(SvgIconSource::multicolor_static(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" fill="#3399ff"/></svg>"##,
+                )),
+                IconLayerColor::Foreground,
+            ),
+            IconLayer::new(
+                IconLayerSource::Bitmap(BitmapIconSource {
+                    data: IconImageData::InlineRgba {
+                        width: 2,
+                        height: 2,
+                        pixels: std::sync::Arc::from(rgba_2x2),
+                    },
+                    show_as_monochrome: false,
+                }),
+                IconLayerColor::Foreground,
+            ),
+        ]));
+
+        let rect = Rect::new(0.0, 0.0, 20.0, 20.0);
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+
+        let mut enabled_prims = Vec::new();
+        let mut enabled_payloads = Vec::new();
+        IconEmitContext::new(&mut atlas, 1.0).emit_icon(
+            &layered,
+            rect,
+            IconRenderOptions::default(),
+            &mut enabled_prims,
+            &mut enabled_payloads,
+        );
+
+        let mut disabled_prims = Vec::new();
+        let mut disabled_payloads = Vec::new();
+        IconEmitContext::new(&mut atlas, 1.0).emit_icon(
+            &layered,
+            rect,
+            IconRenderOptions::default().with_disabled(true),
+            &mut disabled_prims,
+            &mut disabled_payloads,
+        );
+
+        // 启用态与禁用态图元数量严格恒定。
+        assert_eq!(enabled_prims.len(), 3);
+        assert_eq!(disabled_prims.len(), 3);
+
+        // 单色子层走 Token::TEXT_DISABLED，不叠加额外透明度衰减。
+        assert_eq!(disabled_prims[0].prim_type(), PrimType::Glyph);
+        assert_eq!(
+            disabled_prims[0].fill_token_or_uv,
+            Token::TEXT_DISABLED.index() as u32
+        );
+        assert!((disabled_prims[0].opacity() - 1.0).abs() < 0.02);
+
+        // 多色 SVG 与原彩位图子层均应用 WINUI_DISABLED_OPACITY。
+        for idx in [1usize, 2usize] {
+            assert_eq!(enabled_prims[idx].prim_type(), PrimType::Image);
+            assert_eq!(disabled_prims[idx].prim_type(), PrimType::Image);
+            assert!((enabled_prims[idx].opacity() - 1.0).abs() < 0.02);
+            assert!(
+                (disabled_prims[idx].opacity() - WINUI_DISABLED_OPACITY).abs() < 0.02,
+                "layer {idx} disabled opacity should match WINUI_DISABLED_OPACITY, got {}",
+                disabled_prims[idx].opacity()
+            );
+        }
+    }
+
+    #[test]
+    fn icon_filter_mode_auto_switches_on_transform_and_respects_explicit_modes() {
+        use unbound_gpu::data::ExternalTextureFilter;
+        use unbound_icons::{FluentColorIcon, IconFilterMode};
+
+        use crate::icon_renderer::{IconDrawCommand, IconEmitContext};
+
+        let rect = Rect::new(0.0, 0.0, 24.0, 24.0);
+        let mut cmds = vec![
+            // Auto + transform_idx == 0 -> Nearest
+            IconDrawCommand::centered(
+                IconSource::fluent_color(FluentColorIcon::Settings),
+                rect,
+                20.0,
+                IconRenderOptions::default().with_filter(IconFilterMode::Auto),
+            ),
+            // Auto + transform_idx != 0 -> Bilinear
+            IconDrawCommand::centered(
+                IconSource::fluent_color(FluentColorIcon::Settings),
+                rect,
+                20.0,
+                IconRenderOptions::default().with_filter(IconFilterMode::Auto),
+            )
+            .with_transform(3),
+            // Explicit Nearest + transform_idx != 0 -> Nearest
+            IconDrawCommand::centered(
+                IconSource::external_texture(7),
+                rect,
+                20.0,
+                IconRenderOptions::default().with_filter(IconFilterMode::Nearest),
+            )
+            .with_transform(4),
+            // Explicit Bilinear + transform_idx == 0 -> Bilinear
+            IconDrawCommand::centered(
+                IconSource::external_texture(8),
+                rect,
+                20.0,
+                IconRenderOptions::default().with_filter(IconFilterMode::Bilinear),
+            ),
+        ];
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let mut prims = Vec::new();
+        let mut payloads = Vec::new();
+        IconEmitContext::new(&mut atlas, 1.0).resolve_commands(
+            &mut cmds,
+            &mut prims,
+            &mut payloads,
+        );
+
+        assert_eq!(prims.len(), 4);
+        assert_eq!(payloads.len(), 4);
+        assert_eq!(payloads[0].image_filter(), ExternalTextureFilter::Nearest);
+        assert_eq!(payloads[1].image_filter(), ExternalTextureFilter::Bilinear);
+        assert_eq!(payloads[2].image_filter(), ExternalTextureFilter::Nearest);
+        assert_eq!(payloads[3].image_filter(), ExternalTextureFilter::Bilinear);
     }
 }

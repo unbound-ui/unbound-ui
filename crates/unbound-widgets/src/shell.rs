@@ -10,7 +10,9 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPayload, PrimType, SubElement};
-use unbound_icons::{DuotonePreset, FluentIcon, IconImageData, IconRenderOptions, IconSource};
+use unbound_icons::{
+    DuotonePreset, FluentColorIcon, FluentIcon, IconImageData, IconRenderOptions, IconSource,
+};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -40,6 +42,12 @@ impl WidgetIcon {
     #[must_use]
     pub const fn fluent(icon: FluentIcon) -> Self {
         Self::Source(IconSource::fluent(icon))
+    }
+
+    /// 以内置多色渐变 [`FluentColorIcon`] 构造统一图标。
+    #[must_use]
+    pub const fn fluent_color(icon: FluentColorIcon) -> Self {
+        Self::Source(IconSource::fluent_color(icon))
     }
 
     /// 以内置双色语义预设构造 [`IconSource`] 形式的统一图标。
@@ -80,6 +88,18 @@ impl WidgetIcon {
             },
             _ => None,
         }
+    }
+}
+
+impl From<FluentColorIcon> for WidgetIcon {
+    fn from(icon: FluentColorIcon) -> Self {
+        Self::fluent_color(icon)
+    }
+}
+
+impl From<DuotonePreset> for WidgetIcon {
+    fn from(preset: DuotonePreset) -> Self {
+        Self::duotone_source(preset)
     }
 }
 
