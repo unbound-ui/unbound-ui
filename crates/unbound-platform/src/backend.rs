@@ -468,6 +468,30 @@ pub(crate) mod style_bits {
     pub const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
     pub const WS_OVERLAPPEDWINDOW: u32 =
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+    pub const CS_VREDRAW: u32 = 0x0001;
+    pub const CS_HREDRAW: u32 = 0x0002;
+    pub const CS_OWNDC: u32 = 0x0020;
+    pub const CS_CLASSDC: u32 = 0x0040;
+
+    /// Returns `true` when the window should use the dedicated Win32 ghost class without `CS_OWNDC`
+    /// so `WS_EX_LAYERED` never conflicts with `CS_OWNDC` or `CS_CLASSDC`.
+    #[must_use]
+    pub const fn should_use_layered_ghost_class(
+        role: crate::floating::WindowRole,
+        policy: crate::floating::FloatingWindowPolicy,
+    ) -> bool {
+        matches!(role, crate::floating::WindowRole::Ghost) || policy.click_through
+    }
+
+    /// Computes Win32 `WNDCLASSEXW::style` bits for either the standard or layered ghost window class.
+    #[must_use]
+    pub const fn window_class_style_bits(use_ghost_class: bool) -> u32 {
+        if use_ghost_class {
+            CS_HREDRAW | CS_VREDRAW
+        } else {
+            CS_HREDRAW | CS_VREDRAW | CS_OWNDC
+        }
+    }
 }
 
 /// 向窗口事件队列推入新事件，并对同类的窗口几何变化（`Resized`、`Moved`）与鼠标移动（`CursorMoved`）
@@ -3034,6 +3058,7 @@ mod win32 {
             .map_err(|err| PlatformError::EventLoop(format!("GetModuleHandleW failed: {err}")))?;
         let hinstance = HINSTANCE(hmodule.0);
         let class_name = w!("UnboundUiWindowClass");
+        let ghost_class_name = w!("UnboundUiGhostClass");
         let default_cursor = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
 
         let wc = WNDCLASSEXW {
@@ -3052,7 +3077,33 @@ mod win32 {
         };
         unsafe { RegisterClassExW(&wc) };
 
-        let primary_entry = create_native_window(class_name, hinstance, &config)?;
+        // Register an independent ghost/layered window class without `CS_OWNDC`
+        // because Win32 forbids combining `WS_EX_LAYERED` with `CS_OWNDC`/`CS_CLASSDC`.
+        let ghost_wc = WNDCLASSEXW {
+            cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: Default::default(),
+            hCursor: default_cursor,
+            hbrBackground: Default::default(),
+            lpszMenuName: PCWSTR::null(),
+            lpszClassName: ghost_class_name,
+            hIconSm: Default::default(),
+        };
+        unsafe { RegisterClassExW(&ghost_wc) };
+
+        let primary_class = if super::style_bits::should_use_layered_ghost_class(
+            config.role,
+            config.floating_policy,
+        ) {
+            ghost_class_name
+        } else {
+            class_name
+        };
+        let primary_entry = create_native_window(primary_class, hinstance, &config)?;
         let mut primary_id = primary_entry.window.id();
         let primary_hwnd_atomic = Arc::new(AtomicIsize::new(primary_entry.window.raw_win32_hwnd()));
         let wake_pending = Arc::new(AtomicBool::new(false));
@@ -3410,7 +3461,15 @@ mod win32 {
             popup_windows.retain(|(_, entry)| !entry.window.is_destroyed());
 
             while let Some(extra_config) = app.take_window_request() {
-                let Ok(mut entry) = create_native_window(class_name, hinstance, &extra_config)
+                let target_class = if super::style_bits::should_use_layered_ghost_class(
+                    extra_config.role,
+                    extra_config.floating_policy,
+                ) {
+                    ghost_class_name
+                } else {
+                    class_name
+                };
+                let Ok(mut entry) = create_native_window(target_class, hinstance, &extra_config)
                 else {
                     break;
                 };
@@ -3658,6 +3717,36 @@ mod style_tests {
         let style = compute_window_style(&cfg);
         assert_eq!(style, WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
         assert_eq!(style & WS_CAPTION, 0);
+    }
+
+    #[test]
+    fn ghost_and_click_through_windows_use_layered_class_without_cs_owndc() {
+        let ghost_policy = crate::floating::FloatingWindowPolicy::drag_proxy_default();
+        assert!(should_use_layered_ghost_class(
+            crate::floating::WindowRole::Ghost,
+            ghost_policy,
+        ));
+        let ghost_bits = window_class_style_bits(true);
+        assert_eq!(ghost_bits & (CS_OWNDC | CS_CLASSDC), 0);
+        assert_ne!(ghost_bits & (CS_HREDRAW | CS_VREDRAW), 0);
+
+        let std_policy = crate::floating::FloatingWindowPolicy::default();
+        assert!(!should_use_layered_ghost_class(
+            crate::floating::WindowRole::Standard,
+            std_policy,
+        ));
+        let std_bits = window_class_style_bits(false);
+        assert_ne!(std_bits & CS_OWNDC, 0);
+
+        // Even a non-ghost floating window with click_through=true (which sets WS_EX_LAYERED)
+        // must select the non-CS_OWNDC class.
+        let mut click_through_policy =
+            crate::floating::FloatingWindowPolicy::floating_island_default();
+        click_through_policy.click_through = true;
+        assert!(should_use_layered_ghost_class(
+            crate::floating::WindowRole::FloatingIsland,
+            click_through_policy,
+        ));
     }
 
     #[test]
