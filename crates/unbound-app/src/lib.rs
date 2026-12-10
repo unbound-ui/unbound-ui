@@ -25831,7 +25831,10 @@ mod tests {
         let tiled_pl = scene.payloads[tiled_prim.extra_payload_idx as usize];
         assert_eq!(tiled_pl.p0, [0.0, 0.0]);
         assert_eq!(tiled_pl.p1, [1.0, 1.0]);
-        assert_eq!(tiled_pl.image_address_mode(), unbound_gpu::TextureAddressMode::Repeat);
+        assert_eq!(
+            tiled_pl.image_address_mode(),
+            unbound_gpu::TextureAddressMode::Repeat
+        );
         assert!(tiled_pl.image_subrect_tiling().is_some());
         let clip = scene.clips[tiled_prim.clip_idx as usize];
         assert!((clip.aabb_clip[0] - 40.0).abs() < 1e-3);
