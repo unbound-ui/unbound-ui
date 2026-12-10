@@ -2422,6 +2422,7 @@ impl WorkspaceDragCoordinator {
     /// - `StartedSingleTabWindowMove` / `MovedLiveWindow`：更新内存坐标并下发定向外框位移命令驱动原生窗口紧跟光标；
     /// - `ReattachedToTabStrip`：将刚拆出的临时窗口先隐藏挂起缓存到 `hidden_temp_window_id` 复用而非立刻销毁；
     /// - `CommittedInPlace` / `CommittedEdgeOrNestDock` / `RolledBack`：统一异步排入延迟关窗回收，若最终停留在拆出态松手则激活新窗。
+    ///
     /// 将包含隐藏/复显窗口指令的完整 [`LiveTabDragStep`] 同步到 [`MultiWindowCoordinator`]：
     /// - 执行 `step.hidden_windows`：仅隐藏（不销毁 Swapchain），并将对应 `hwnd` 加入 OS Z 序排除集；
     /// - 执行 `step.shown_windows`：复显对应窗口，并将对应 `hwnd` 移出 OS Z 序排除集；

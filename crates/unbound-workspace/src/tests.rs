@@ -9,9 +9,9 @@ use std::collections::HashSet;
 
 use crate::{
     AllowAllCloseHook, BaselineHitSnapshot, BatchCloseScope, BeforeCloseContext, CloneOutcome,
-    CloneProvider, CloseActivationOrder, CloseDecision, CloseReason, CloseTabOutcome,
-    ColorGroupId, ContentId, DockCandidate, DockDragModifiers, DockEdge, DockSession, DragPolicy,
-    DragSource, EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, LayoutRect, NodeId,
+    CloneProvider, CloseActivationOrder, CloseDecision, CloseReason, CloseTabOutcome, ColorGroupId,
+    ContentId, DockCandidate, DockDragModifiers, DockEdge, DockSession, DragPolicy, DragSource,
+    EscCancelContext, EscCancelStep, LastTabPolicy, LayoutNode, LayoutRect, NodeId,
     OsTopmostWindowHint, Point2D, SlotId, SnapshotLayoutMetrics, SplitDirection, SplitNode,
     SplitOrientation, TabColorGroup, TabGroupColor, TabGroupNode, TabSlot, TabSlotKind,
     WEIGHT_SUM_EPSILON, WindowId, Workspace, WorkspaceCommand, WorkspaceError,
@@ -1354,7 +1354,6 @@ fn vertical_tab_policy_defaults_clamping_and_command_roundtrip() {
     assert_eq!(decoded, WorkspaceCommand::ToggleVerticalTabs);
 }
 
-
 #[test]
 fn from_detached_slot_returns_error_on_empty_nested_subtree() {
     let empty_nested = TabSlot::nested(
@@ -1399,11 +1398,8 @@ fn remap_subtree_ids_and_cross_window_attach_avoid_node_id_1_collision() {
             )),
         ],
     ));
-    let incoming_slot = TabSlot::nested(
-        SlotId::new(1),
-        nested_split,
-        Some("WorkBench".to_string()),
-    );
+    let incoming_slot =
+        TabSlot::nested(SlotId::new(1), nested_split, Some("WorkBench".to_string()));
     assert_eq!(
         incoming_slot.leaf_content_ids(),
         vec![ContentId::new(201), ContentId::new(202)]

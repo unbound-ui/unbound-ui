@@ -4518,7 +4518,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
         let role = config.role;
         let policy = config.floating_policy;
         let visible = config.visible;
-        let _ = self.registry.insert_with_hwnd(id, ctx, window.native_hwnd());
+        let _ = self
+            .registry
+            .insert_with_hwnd(id, ctx, window.native_hwnd());
         self.registry.set_visible(id, visible);
         if role != WindowRole::Standard {
             let state = self
@@ -7903,14 +7905,16 @@ mod tests {
         let win = unbound_widgets::DockCandidateWindow::new(
             1,
             unbound_math::Rect::new(0.0, 0.0, 400.0, 300.0),
-            vec![unbound_widgets::DockCandidatePane::new(
-                10,
-                unbound_math::Rect::new(0.0, 0.0, 400.0, 300.0),
-            )
-            .with_tab_rects(vec![
-                unbound_math::Rect::new(0.0, 0.0, 120.0, 32.0),
-                unbound_math::Rect::new(120.0, 0.0, 120.0, 32.0),
-            ])],
+            vec![
+                unbound_widgets::DockCandidatePane::new(
+                    10,
+                    unbound_math::Rect::new(0.0, 0.0, 400.0, 300.0),
+                )
+                .with_tab_rects(vec![
+                    unbound_math::Rect::new(0.0, 0.0, 120.0, 32.0),
+                    unbound_math::Rect::new(120.0, 0.0, 120.0, 32.0),
+                ]),
+            ],
         );
         let mut overlay = unbound_widgets::DockOverlayState::new();
         overlay.begin_drag(
@@ -7978,17 +7982,21 @@ mod tests {
         let bottom_id = WindowId(10);
         let top_id = WindowId(20);
 
-        let mut cfg_bottom = WindowConfig::default();
-        cfg_bottom.width = 600;
-        cfg_bottom.height = 400;
-        cfg_bottom.position = WindowPosition::Physical { x: 0, y: 0 };
+        let cfg_bottom = WindowConfig {
+            width: 600,
+            height: 400,
+            position: WindowPosition::Physical { x: 0, y: 0 },
+            ..WindowConfig::default()
+        };
         coord.register_headless_window(bottom_id, cfg_bottom);
         assert!(coord.set_window_hwnd(bottom_id, Some(1001)));
 
-        let mut cfg_top = WindowConfig::default();
-        cfg_top.width = 200;
-        cfg_top.height = 200;
-        cfg_top.position = WindowPosition::Physical { x: 400, y: 0 };
+        let cfg_top = WindowConfig {
+            width: 200,
+            height: 200,
+            position: WindowPosition::Physical { x: 400, y: 0 },
+            ..WindowConfig::default()
+        };
         coord.register_headless_window(top_id, cfg_top);
         assert!(coord.set_window_hwnd(top_id, Some(2002)));
 
@@ -8047,17 +8055,21 @@ mod tests {
         let win_a = WindowId(1);
         let win_b = WindowId(2);
 
-        let mut cfg_a = WindowConfig::default();
-        cfg_a.width = 400;
-        cfg_a.height = 300;
-        cfg_a.position = WindowPosition::Physical { x: 0, y: 0 };
+        let cfg_a = WindowConfig {
+            width: 400,
+            height: 300,
+            position: WindowPosition::Physical { x: 0, y: 0 },
+            ..WindowConfig::default()
+        };
         coord.register_headless_window(win_a, cfg_a);
         assert!(coord.set_window_hwnd(win_a, Some(3001)));
 
-        let mut cfg_b = WindowConfig::default();
-        cfg_b.width = 400;
-        cfg_b.height = 300;
-        cfg_b.position = WindowPosition::Physical { x: 0, y: 0 };
+        let cfg_b = WindowConfig {
+            width: 400,
+            height: 300,
+            position: WindowPosition::Physical { x: 0, y: 0 },
+            ..WindowConfig::default()
+        };
         coord.register_headless_window(win_b, cfg_b);
         assert!(coord.set_window_hwnd(win_b, Some(3002)));
 

@@ -164,8 +164,8 @@ impl LiveDockShellApp {
     ) -> (Self, LiveDockShellHandles) {
         let rendered_mounts = Arc::new(Mutex::new(FxHashMap::default()));
         let lifecycle_events = Arc::new(Mutex::new(Vec::new()));
-        let shell = WorkspaceWindowShell::new(workspace, config)
-            .with_shared_drag_coordinator(coordinator);
+        let shell =
+            WorkspaceWindowShell::new(workspace, config).with_shared_drag_coordinator(coordinator);
         let app = Self {
             shell: RefCell::new(shell),
             delegate: RefCell::new(ThreeLayerDelegate::new(
@@ -362,9 +362,7 @@ fn assert_three_layer_workspace_render(
             .find(|r| r.node == host_key)
             .map(|r| r.bounds)
             .unwrap_or_else(|| {
-                panic!(
-                    "{label}: visible ContentId({cid_raw}) missing host layout region in router"
-                )
+                panic!("{label}: visible ContentId({cid_raw}) missing host layout region in router")
             });
         assert!(
             host_rect.width() > 20.0 && host_rect.height() > 20.0,
@@ -588,8 +586,7 @@ fn gate_01_third_party_zorder_sandwich_blocks_penetration_and_unsupported_uses_m
 fn gate_02_nested_tab_group_and_multiway_split_tear_out_three_layer_render() {
     // Part A：通过 LiveTabDragSession 拖出内含 2 路分屏的 TabSlotKind::Nested 槽位，
     // 自动解包外层嵌套壳后装入真实 WorkspaceWindowShell 跑三层防假绿断言。
-    let (mut ws_main, root_gid, _) =
-        make_workspace(1, true, &[10], WorkspacePolicy::default());
+    let (mut ws_main, root_gid, _) = make_workspace(1, true, &[10], WorkspacePolicy::default());
     let (nested_slot_id, inner_gid) = ws_main
         .create_nested_workbench(
             root_gid,
@@ -679,8 +676,7 @@ fn gate_02_nested_tab_group_and_multiway_split_tear_out_three_layer_render() {
 
     // Part B：3 路分屏嵌套工作台经 detach_tab_for_transfer + from_detached_slot 解包成独立副窗，
     // 装入真实 WorkspaceWindowShell 跑三层防假绿断言（全部 3 个可见窗格同时具备非零布局与独立绘制）。
-    let (mut ws_three, root_gid3, _) =
-        make_workspace(10, true, &[1], WorkspacePolicy::default());
+    let (mut ws_three, root_gid3, _) = make_workspace(10, true, &[1], WorkspacePolicy::default());
     let (nested3_slot, inner3_g1) = ws_three
         .create_nested_workbench(
             root_gid3,
@@ -692,7 +688,7 @@ fn gate_02_nested_tab_group_and_multiway_split_tear_out_three_layer_render() {
         .split_group(inner3_g1, SplitDirection::Right, ContentId::new(202))
         .expect("split 2nd pane");
     let _ = ws_three
-        .split_group(inner3_g2, SplitDirection::Bottom, ContentId::new(203))
+        .split_group(inner3_g2, SplitDirection::Down, ContentId::new(203))
         .expect("split 3rd pane");
 
     let (detached_slot3, _, _) = ws_three
@@ -924,7 +920,10 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
     assert!(docked_b.live_dock_applied);
     let docked_b_root = {
         let session = coord.live_tab_drag_session().expect("session");
-        let ws_b = &session.window(WorkspaceWindowId::new(2)).expect("win B").workspace;
+        let ws_b = &session
+            .window(WorkspaceWindowId::new(2))
+            .expect("win B")
+            .workspace;
         assert!(matches!(ws_b.root(), LayoutNode::Split(_)));
         assert_eq!(
             ws_b.undo_stack().undo_len(),
@@ -958,7 +957,11 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
             }) if *target_window_id == WorkspaceWindowId::new(2)
         ));
         assert_eq!(
-            session.window(WorkspaceWindowId::new(2)).expect("win B").workspace.root(),
+            session
+                .window(WorkspaceWindowId::new(2))
+                .expect("win B")
+                .workspace
+                .root(),
             &docked_b_root,
             "round {round}: hysteresis band must keep B topology completely stable"
         );
@@ -1014,7 +1017,7 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
 
     // Esc 取消并验证全部三个窗口 A/B/C 原子回滚。
     let rollback = coord
-        .cancel_live_tab_drag(DragCancelReason::Escape)
+        .cancel_live_tab_drag(DragCancelReason::EscapeKey)
         .expect("Esc cancel must emit RolledBack step");
     assert!(matches!(
         rollback.action,
@@ -1134,7 +1137,7 @@ fn gate_04_previewless_live_dock_hysteresis_dwell_rollback_and_single_tab_main_p
 
     // Esc 取消并同步回 MultiWindowCoordinator：单标签主窗必须立即复显。
     let cancel_step = single_coord
-        .cancel_live_tab_drag(DragCancelReason::Escape)
+        .cancel_live_tab_drag(DragCancelReason::EscapeKey)
         .expect("cancel single-tab drag");
     assert!(
         cancel_step
@@ -1191,8 +1194,7 @@ fn gate_05_two_real_workspace_window_shells_shared_coordinator_end_to_end_loop()
     mw.set_window_screen_origin(plat_main, (0, 0));
 
     // 主窗构造：普通页 300 + 含 2 路分屏（301 | 302）的嵌套工作台槽位。
-    let (mut ws_main, main_gid, _) =
-        make_workspace(1, true, &[300], WorkspacePolicy::default());
+    let (mut ws_main, main_gid, _) = make_workspace(1, true, &[300], WorkspacePolicy::default());
     let (nested_slot, inner_gid) = ws_main
         .create_nested_workbench(
             main_gid,
@@ -1241,7 +1243,11 @@ fn gate_05_two_real_workspace_window_shells_shared_coordinator_end_to_end_loop()
     rt_main.frame(1.0 / 60.0);
 
     let transfers = rt_main.app().shell.borrow_mut().drain_pending_transfers();
-    assert_eq!(transfers.len(), 1, "tear-out must emit 1 SlotTransferRequest");
+    assert_eq!(
+        transfers.len(),
+        1,
+        "tear-out must emit 1 SlotTransferRequest"
+    );
     let req = &transfers[0];
     assert_eq!(req.candidate, DockCandidate::TearOut);
     let mut transferred_ids: Vec<u64> = req.content_ids.iter().map(|c| c.raw()).collect();

@@ -73,12 +73,7 @@ impl<T> WindowRegistry<T> {
     /// 注册一个新窗口并同时绑定其原生 OS 窗口句柄（`Some(0)` 将被规范化为 `None`）。
     ///
     /// 若该 ID 已存在，则替换上下文与句柄并返回旧上下文。
-    pub fn insert_with_hwnd(
-        &mut self,
-        id: WindowId,
-        context: T,
-        hwnd: Option<isize>,
-    ) -> Option<T> {
+    pub fn insert_with_hwnd(&mut self, id: WindowId, context: T, hwnd: Option<isize>) -> Option<T> {
         let normalized = hwnd.filter(|&raw| raw != 0);
         if let Some(index) = self.index_of(id) {
             self.slots[index].hwnd = normalized;

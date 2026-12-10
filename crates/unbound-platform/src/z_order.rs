@@ -335,10 +335,7 @@ pub fn apply_x11_frame_extents(client_rect: ScreenRect, extents: Option<[u32; 4]
     let y = i64::from(client_rect.y)
         .saturating_sub(i64::from(top))
         .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-    let width = client_rect
-        .width
-        .saturating_add(left)
-        .saturating_add(right);
+    let width = client_rect.width.saturating_add(left).saturating_add(right);
     let height = client_rect
         .height
         .saturating_add(top)
@@ -818,12 +815,8 @@ mod x11 {
         let frame_extents = query_frame_extents(conn, window, atoms.net_frame_extents);
         let rect = apply_x11_frame_extents(client_rect, frame_extents);
         let net_wm_pid = query_cardinal_u32(conn, window, atoms.net_wm_pid);
-        let wm_state_hidden = query_wm_state_hidden(
-            conn,
-            window,
-            atoms.net_wm_state,
-            atoms.net_wm_state_hidden,
-        );
+        let wm_state_hidden =
+            query_wm_state_hidden(conn, window, atoms.net_wm_state, atoms.net_wm_state_hidden);
         let win_desktop = query_cardinal_u32(conn, window, atoms.net_wm_desktop);
         let other_desktop = match (current_desktop, win_desktop) {
             (Some(cur), Some(win_d)) => win_d != X11_ALL_DESKTOPS && win_d != cur,
@@ -995,8 +988,7 @@ mod tests {
         };
 
         let hidden = make_entry(1, 2000, ScreenRect::new(0, 0, 1000, 1000)).with_visible(false);
-        let minimized =
-            make_entry(2, 2000, ScreenRect::new(0, 0, 1000, 1000)).with_minimized(true);
+        let minimized = make_entry(2, 2000, ScreenRect::new(0, 0, 1000, 1000)).with_minimized(true);
         let cloaked = make_entry(3, 2000, ScreenRect::new(0, 0, 1000, 1000)).with_cloaked(true);
         let click_through =
             make_entry(4, 2000, ScreenRect::new(0, 0, 1000, 1000)).with_click_through(true);
@@ -1199,7 +1191,10 @@ mod tests {
             &x11_only
         ));
         assert!(should_probe_linux_x11_z_order(None, &x11_only));
-        assert!(!should_probe_linux_x11_z_order(None, &wayland_with_xwayland));
+        assert!(!should_probe_linux_x11_z_order(
+            None,
+            &wayland_with_xwayland
+        ));
         assert!(!should_probe_linux_x11_z_order(None, &wayland_socket_only));
         assert!(!should_probe_linux_x11_z_order(None, &headless));
     }
