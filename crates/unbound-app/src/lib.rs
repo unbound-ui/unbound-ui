@@ -1839,6 +1839,17 @@ impl AppContext {
             .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
     }
 
+    /// 只读查询运行时托管的 `ScrollableArea` 最大可滚距离（未注册过时返回 `Vec2::ZERO`）。
+    #[must_use]
+    pub fn scroll_max_offset(&self, area_id: u64) -> Vec2 {
+        self.scroll_areas
+            .borrow()
+            .iter()
+            .rev()
+            .find(|area| area.id == area_id)
+            .map_or(Vec2::ZERO, |area| area.to_scroll_view_desc().max_offset())
+    }
+
     /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
     /// 判断 `key` 当前是否处于悬停态（直接命中或通过同层祖先悬停冒泡点亮）。
     #[must_use]
@@ -5599,6 +5610,22 @@ impl<'a> ViewBuilder<'a> {
             .borrow()
             .get::<unbound_widgets::ScrollState>(effective_key)
             .map_or(Vec2::ZERO, unbound_widgets::ScrollState::offset)
+    }
+
+    /// 只读查询运行时托管的 `ScrollableArea` 最大可滚距离（未注册过时返回 `Vec2::ZERO`）。
+    #[must_use]
+    pub fn scroll_max_offset(&self, area_id: u64) -> Vec2 {
+        let effective_key = if !self.key_scope.is_root() && area_id != 0 {
+            self.key_scope.key(area_id)
+        } else {
+            area_id
+        };
+        self.scroll_areas
+            .borrow()
+            .iter()
+            .rev()
+            .find(|area| area.id == effective_key)
+            .map_or(Vec2::ZERO, |area| area.to_scroll_view_desc().max_offset())
     }
 
     /// 查询指定滚动区域当前是否正处于滚动条滑块拖拽态。
@@ -11021,11 +11048,20 @@ impl<'a> ViewBuilder<'a> {
         self.text_inline(key, text, style, unbound_theme::Token::PRIMARY)
     }
 
-    /// Place a single-line rich text widget rendering colored [`unbound_text::TextSpan`] runs.
+    /// Place a rich text widget rendering colored [`unbound_text::TextSpan`] runs.
+    ///
+    /// 当 `desc.word_wrap == true` 时自动设置 `width: 100%`、`min_width: 0px`、`flex_shrink: 1.0`
+    /// 与 [`NodeFlags::WRAP`]，使布局器在求解期按父容器可用宽度动态折行测量真实高度。
     #[track_caller]
     pub fn rich_text_line(&mut self, key: u64, desc: unbound_widgets::RichTextLineDesc) -> NodeId {
         let mut node_desc = RawNodeDesc::container().key(key);
-        node_desc.flex_shrink = 0.0;
+        if desc.word_wrap {
+            node_desc = node_desc.width(Dim::percent(100.0)).flags(NodeFlags::WRAP);
+            node_desc.min_width = Dim::px(0.0);
+            node_desc.flex_shrink = 1.0;
+        } else {
+            node_desc.flex_shrink = 0.0;
+        }
         if desc.rect.width() > 0.0 {
             node_desc = node_desc.width(Dim::px(desc.rect.width()));
         }
@@ -11055,6 +11091,22 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let desc = unbound_widgets::RichTextLineDesc::new(Rect::ZERO, text, spans)
             .with_base_style(base_style);
+        self.rich_text_line(key, desc)
+    }
+
+    /// 放置支持自动换行的彩色富文本控件，随父容器可用宽度动态折行并以顶部对齐绘制多行内容。
+    #[track_caller]
+    pub fn rich_text_spans_wrapped(
+        &mut self,
+        key: u64,
+        text: impl Into<String>,
+        spans: Vec<unbound_text::TextSpan>,
+        base_style: TextStyle,
+    ) -> NodeId {
+        let desc = unbound_widgets::RichTextLineDesc::new(Rect::ZERO, text, spans)
+            .with_base_style(base_style)
+            .with_word_wrap(true)
+            .with_align(unbound_widgets::AlignX::Left, unbound_widgets::AlignY::Top);
         self.rich_text_line(key, desc)
     }
 
@@ -19915,17 +19967,28 @@ impl<A: Application> AppRuntime<A> {
                         }
                     }
                     WidgetSpec::RichTextLine(desc) => {
-                        let font_scale = self.ctx.font_scale();
-                        let base = scale_text_style(&desc.effective_base_style(), font_scale);
-                        let spans = desc.effective_spans();
-                        if desc.text.is_empty() {
-                            Some(Vec2::new(0.0, (base.font_size * 1.35).ceil()))
+                        if desc.word_wrap {
+                            // 自动换行富文本交由布局求解期的动态宽度测量回调按父容器可用宽度实时计算高度。
+                            None
                         } else {
-                            let measured = text_ctx.measure_rich_line(&desc.text, &base, &spans);
-                            Some(Vec2::new(
-                                measured.x.ceil() + 2.0,
-                                measured.y.max(base.font_size * 1.35).ceil(),
-                            ))
+                            let font_scale = self.ctx.font_scale();
+                            let base = scale_text_style(&desc.effective_base_style(), font_scale);
+                            let mut spans = desc.effective_spans();
+                            if (font_scale - 1.0).abs() > 1e-4 {
+                                for span in &mut spans {
+                                    span.style = scale_text_style(&span.style, font_scale);
+                                }
+                            }
+                            if desc.text.is_empty() {
+                                Some(Vec2::new(0.0, (base.font_size * 1.35).ceil()))
+                            } else {
+                                let measured =
+                                    text_ctx.measure_rich_line(&desc.text, &base, &spans);
+                                Some(Vec2::new(
+                                    measured.x.ceil() + 2.0,
+                                    measured.y.max(base.font_size * 1.35).ceil(),
+                                ))
+                            }
                         }
                     }
                     WidgetSpec::Image(img) => (img.rect.width() > 0.0 || img.rect.height() > 0.0)
@@ -31360,6 +31423,153 @@ mod tests {
                 (101, "after-first-waker".to_owned()),
                 (102, "after-rebind".to_owned()),
             ]
+        );
+    }
+
+    #[test]
+    fn view_builder_scroll_max_offset_returns_scroll_bounds() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        const SCROLL_KEY: u64 = 99_101;
+        const UNKNOWN_KEY: u64 = 99_102;
+
+        struct ScrollMaxApp {
+            observed_max: Rc<Cell<Vec2>>,
+            observed_unknown: Rc<Cell<Vec2>>,
+        }
+
+        impl Application for ScrollMaxApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                self.observed_max.set(ui.scroll_max_offset(SCROLL_KEY));
+                self.observed_unknown.set(ui.scroll_max_offset(UNKNOWN_KEY));
+                let root = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(240.0))
+                    .height(Dim::px(120.0));
+                ui.container(99_100, root, |ui| {
+                    ui.scroll_view(SCROLL_KEY, true, |ui| {
+                        let tall = RawNodeDesc::container()
+                            .width(Dim::px(220.0))
+                            .height(Dim::px(420.0));
+                        ui.container(99_103, tall, |_| {});
+                    });
+                });
+            }
+        }
+
+        let observed_max = Rc::new(Cell::new(Vec2::ZERO));
+        let observed_unknown = Rc::new(Cell::new(Vec2::ZERO));
+        let mut rt = AppRuntime::new(
+            ScrollMaxApp {
+                observed_max: Rc::clone(&observed_max),
+                observed_unknown: Rc::clone(&observed_unknown),
+            },
+            Vec2::new(240.0, 120.0),
+        );
+        // 首帧完成布局与滚动容器注册，第二帧视图构建可读回上一帧写入的最大可滚距离。
+        let _ = rt.frame(0.016);
+        let ctx_max = rt.context().scroll_max_offset(SCROLL_KEY);
+        assert!(
+            ctx_max.y >= 290.0,
+            "expected vertical scroll_max_offset >= 290.0, got {ctx_max:?}"
+        );
+        assert_eq!(rt.context().scroll_max_offset(UNKNOWN_KEY), Vec2::ZERO);
+
+        rt.force_rebuild = true;
+        let _ = rt.frame(0.016);
+        assert!(
+            (observed_max.get().y - ctx_max.y).abs() < 1e-2,
+            "ViewBuilder::scroll_max_offset must match ScrollState::max_offset: vb={:?}, ctx={ctx_max:?}",
+            observed_max.get()
+        );
+        assert_eq!(observed_unknown.get(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn view_builder_rich_text_spans_wrapped_measures_height_by_container_width() {
+        const SINGLE_KEY: u64 = 99_201;
+        const WRAPPED_KEY: u64 = 99_202;
+
+        struct WrapRichApp {
+            container_width: f32,
+        }
+
+        impl Application for WrapRichApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                let text = "Markdown rich text paragraph with styled inline spans that must wrap cleanly inside narrow sidebars.";
+                let base = TextStyle::sized(14.0);
+                let spans = vec![
+                    unbound_text::TextSpan::new(0..8, base.clone(), unbound_theme::Token::PRIMARY),
+                    unbound_text::TextSpan::new(
+                        34..47,
+                        base.clone(),
+                        unbound_theme::Token::SUCCESS,
+                    ),
+                ];
+                let box_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::px(self.container_width))
+                    .gap(4.0);
+                ui.container(99_200, box_desc, |ui| {
+                    ui.rich_text_spans(SINGLE_KEY, text, spans.clone(), base.clone());
+                    ui.rich_text_spans_wrapped(WRAPPED_KEY, text, spans, base);
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(
+            WrapRichApp {
+                container_width: 180.0,
+            },
+            Vec2::new(640.0, 480.0),
+        );
+        let _ = rt.frame(0.016);
+
+        let single_node = rt
+            .world
+            .find_key(SINGLE_KEY)
+            .expect("single node must exist");
+        let wrapped_node = rt
+            .world
+            .find_key(WRAPPED_KEY)
+            .expect("wrapped node must exist");
+        let single_rect = rt.world.get(single_node).expect("single data").world_rect;
+        let wrapped_rect = rt.world.get(wrapped_node).expect("wrapped data").world_rect;
+
+        assert!(
+            wrapped_rect.width() <= 181.0,
+            "wrapped rich text width must respect container width, got {wrapped_rect:?}"
+        );
+        assert!(
+            wrapped_rect.height() > single_rect.height() * 1.5,
+            "wrapped rich text height must exceed single-line height: wrapped={wrapped_rect:?}, single={single_rect:?}"
         );
     }
 }
