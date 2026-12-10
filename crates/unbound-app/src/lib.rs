@@ -236,10 +236,10 @@ pub use mcp_settings::{
     mask_token_preview,
 };
 pub use multi_window::{
-    BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState, GhostPurpose,
-    MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory, WindowAcquireStrategy,
-    WindowContext, WindowCreatedHook, WindowGeometry, WindowLaunchToken, run_multi_window,
-    run_multi_window_with_config,
+    BeforeRenderHook, CrossWindowDragRoute, CrossWindowDragTargetState, DragProxyCompositePayload,
+    GhostPurpose, MultiWindowConfig, MultiWindowCoordinator, MultiWindowFactory,
+    WindowAcquireStrategy, WindowContext, WindowCreatedHook, WindowGeometry, WindowLaunchToken,
+    run_multi_window, run_multi_window_with_config,
 };
 pub use overlay_manager::OverlayManager;
 pub use performance::{
@@ -308,13 +308,18 @@ pub use unbound_input::CustomCursorId;
 pub use unbound_math::RectAnchor;
 pub use unbound_widgets::{
     CanvasTileDraw, CanvasTileLayerDesc, CanvasTileTexture, CheckerboardDesc,
-    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudTokens, DragHudTone, Draw2dColor,
-    Draw2dCommand, Draw2dListDesc, ExternalDropHint, GradientDirection, GradientSurfaceDesc,
-    TiledImageDesc, TilingBasis, TilingMode, TilingRange, build_drag_hud_layout,
-    emit_canvas_tile_layer_in_layer, emit_checkerboard, emit_drag_feedback_hud,
-    emit_drag_feedback_hud_with_text, emit_draw_list, emit_draw_list_in_layer,
-    emit_draw_list_in_layer_with_text, emit_draw_list_with_text, emit_gradient_surface,
-    emit_tiled_image, position_drag_hud_rect, triangulate_polygon,
+    DRAG_COMPOSITE_CURSOR_OFFSET, DRAG_COMPOSITE_HUD_GAP_DP, DRAG_COMPOSITE_HUD_MAX_GAP_DP,
+    DRAG_COMPOSITE_HUD_MIN_GAP_DP, DRAG_COMPOSITE_SHADOW_PAD_DP, DRAG_COUNT_BADGE_GAP_DP,
+    DRAG_COUNT_BADGE_HEIGHT_DP, DRAG_COUNT_BADGE_MAX_DISPLAY, DRAG_COUNT_BADGE_MIN_WIDTH_DP,
+    DragCompositeLayout, DragCompositeLayoutConfig, DragCompositeQuadrant, DragCountBadgeLayout,
+    DragFeedbackHudLayout, DragFeedbackHudSpec, DragHudPlacement, DragHudTokens, DragHudTone,
+    DragPreviewSource, Draw2dColor, Draw2dCommand, Draw2dListDesc, ExternalDropHint,
+    GradientDirection, GradientSurfaceDesc, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
+    build_drag_hud_layout, emit_canvas_tile_layer_in_layer, emit_checkerboard, emit_drag_composite,
+    emit_drag_feedback_hud, emit_drag_feedback_hud_with_text, emit_draw_list,
+    emit_draw_list_in_layer, emit_draw_list_in_layer_with_text, emit_draw_list_with_text,
+    emit_gradient_surface, emit_tiled_image, format_drag_count_badge, position_drag_hud_rect,
+    triangulate_polygon,
 };
 pub use unbound_widgets::{
     CpuStageTiming, CustomMetric, GpuStageTiming, PerfMetricSection, PerfSeverity,
@@ -14745,6 +14750,97 @@ impl<A: Application> AppRuntime<A> {
             })
     }
 
+    /// Captures a self-contained primitive snapshot of `key` and its entire subtree
+    /// normalized to `(0, 0)`, stripping ancestor scroll-container clipping while
+    /// preserving internal subtree rounded clips. Zero synchronous I/O.
+    #[must_use]
+    pub fn capture_element_snapshot(
+        &self,
+        key: u64,
+    ) -> Option<unbound_widgets::ElementPrimitiveSnapshot> {
+        if key == 0 {
+            return None;
+        }
+        let mut subtree_keys = Vec::new();
+        if let Some(root_id) = self.world.find_key(key) {
+            let mut stack = vec![root_id];
+            while let Some(node_id) = stack.pop() {
+                if let Some(node) = self.world.get(node_id) {
+                    if node.desc.key != 0 {
+                        subtree_keys.push(node.desc.key);
+                    }
+                    for child in self.world.children(node_id) {
+                        stack.push(child);
+                    }
+                }
+            }
+        }
+        if !subtree_keys.contains(&key) {
+            subtree_keys.push(key);
+        }
+        self.collector.extract_subtree_snapshot(key, &subtree_keys)
+    }
+
+    /// Captures a `K = 3` multi-selection drag snapshot composite (`primary_key` +
+    /// up to 2 visible `secondary_keys`, synthesizing congruent rounded theme
+    /// backplates for off-viewport selections) within the configured safe envelope.
+    #[must_use]
+    pub fn capture_drag_snapshot_composite(
+        &self,
+        primary_key: u64,
+        secondary_keys: &[u64],
+        total_selected: usize,
+        config: &unbound_widgets::DragSnapshotCompositeConfig,
+    ) -> Option<unbound_widgets::DragSnapshotComposite> {
+        let primary = self.capture_element_snapshot(primary_key)?;
+        let max_secondaries = config.max_samples.clamp(1, 3).saturating_sub(1);
+        let mut secondaries = Vec::with_capacity(max_secondaries);
+        for &sec_key in secondary_keys {
+            if sec_key == primary_key || sec_key == 0 {
+                continue;
+            }
+            if secondaries.len() >= max_secondaries {
+                break;
+            }
+            if let Some(snap) = self.capture_element_snapshot(sec_key) {
+                secondaries.push(snap);
+            }
+        }
+        Some(unbound_widgets::compose_drag_snapshot(
+            &primary,
+            &secondaries,
+            total_selected,
+            config,
+        ))
+    }
+
+    /// Captures and rasterizes a `K = 3` multi-selection drag snapshot composite
+    /// onto an offscreen [`unbound_gpu::SharedSnapshotTexture`] using the source
+    /// `Renderer` with transparent `RGBA(0, 0, 0, 0)` clear and optional right/bottom
+    /// alpha feathering.
+    ///
+    /// # Errors
+    /// Returns [`unbound_gpu::GpuError`] if GPU allocation or offscreen rendering fails.
+    pub fn rasterize_drag_snapshot_offscreen(
+        &self,
+        renderer: &mut unbound_gpu::Renderer,
+        primary_key: u64,
+        secondary_keys: &[u64],
+        total_selected: usize,
+        config: &unbound_widgets::DragSnapshotCompositeConfig,
+        dpi_scale: f32,
+    ) -> Result<Option<unbound_gpu::SharedSnapshotTexture>, unbound_gpu::GpuError> {
+        let Some(composite) = self.capture_drag_snapshot_composite(
+            primary_key,
+            secondary_keys,
+            total_selected,
+            config,
+        ) else {
+            return Ok(None);
+        };
+        rasterize_drag_snapshot_composite(renderer, &composite, dpi_scale).map(Some)
+    }
+
     /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
     #[must_use]
     pub fn is_scrollbar_hovered(&self, key: u64) -> bool {
@@ -22678,6 +22774,26 @@ fn scrollbar_thumb_rect_for(
     axis: unbound_widgets::ScrollbarAxis,
 ) -> Option<Rect> {
     visible_scrollbar_desc_for(scroll_areas, widget_state, key, axis).map(|bar| bar.thumb_rect())
+}
+
+/// Rasterizes a composed [`unbound_widgets::DragSnapshotComposite`] into a device-local
+/// [`unbound_gpu::SharedSnapshotTexture`] with transparent `RGBA(0, 0, 0, 0)` clear
+/// and right/bottom alpha feathering when the content exceeds the safe envelope.
+///
+/// # Errors
+/// Returns [`unbound_gpu::GpuError`] if GPU allocation or offscreen rendering fails.
+pub fn rasterize_drag_snapshot_composite(
+    renderer: &mut unbound_gpu::Renderer,
+    composite: &unbound_widgets::DragSnapshotComposite,
+    dpi_scale: f32,
+) -> Result<unbound_gpu::SharedSnapshotTexture, unbound_gpu::GpuError> {
+    let scene = composite.to_scene_upload(1, dpi_scale);
+    renderer.rasterize_primitives_offscreen(
+        &scene,
+        [composite.envelope_size.x, composite.envelope_size.y],
+        dpi_scale,
+        composite.feather,
+    )
 }
 
 #[cfg(test)]
