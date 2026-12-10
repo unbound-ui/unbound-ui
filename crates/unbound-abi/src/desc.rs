@@ -1570,7 +1570,10 @@ mod tests {
             ..RawNodeDesc::default()
         };
         assert_eq!(clamped.resolved_outline_z_offset(), OUTLINE_Z_MAX);
-        assert!(OUTLINE_Z_NORMAL > 690, "outlines must paint above ImageDesc/ExternalTextureDesc z=690");
+        assert!(
+            OUTLINE_Z_NORMAL > 690,
+            "outlines must paint above ImageDesc/ExternalTextureDesc z=690"
+        );
         assert!(OUTLINE_Z_ELEVATED > OUTLINE_Z_NORMAL);
         assert!(OUTLINE_Z_ELEVATED <= OUTLINE_Z_MAX && OUTLINE_Z_MAX < 700);
     }
