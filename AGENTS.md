@@ -35,7 +35,7 @@ issue 与 spec 存放在本仓库的 GitHub Issues 中，使用 `gh` CLI 操作�
 
 ### Triage labels
 
-沿用默认五角色同名标签：`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`。详见 `docs/agents/triage-labels.md`。
+工作流状态由 GitHub 原生 Issue Status（`Backlog` / `Todo` / `In progress` / `In review`）承载，例外分诊标签为 `needs-triage` / `needs-info` / `ready-for-human`（默认工单归 Agent）。详见 `docs/agents/triage-labels.md`。
 
 ### Domain docs
 
