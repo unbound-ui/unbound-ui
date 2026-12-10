@@ -4640,6 +4640,7 @@ impl WorkspaceWindowShell {
                             badge: meta.badge,
                             color_group,
                             opacity: 1.0,
+                            icon: unbound_widgets::WidgetIcon::None,
                             icon_badge: None,
                             border_highlight: None,
                         }
@@ -4667,6 +4668,7 @@ impl WorkspaceWindowShell {
                             badge: None,
                             color_group,
                             opacity: 1.0,
+                            icon: unbound_widgets::WidgetIcon::None,
                             icon_badge: None,
                             border_highlight: None,
                         }

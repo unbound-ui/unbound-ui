@@ -21,7 +21,7 @@ use crate::overlay::BackdropRequest;
 use crate::primitive::{
     curve_stroke, glyphs, glyphs_colored, glyphs_with_opacity, instance, outlined, surface,
 };
-use crate::shell::icon_badge_rect;
+use crate::shell::{WidgetIcon, icon_badge_rect};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_MAX_WIDTH, TAB_MIN_WIDTH, TAB_SHELL_CORNER_RADIUS};
 use crate::title_bar::{
@@ -464,6 +464,8 @@ pub struct WorkspaceTabVisualItem {
     pub color_group: Option<WorkspaceTabColorGroupTag>,
     /// Per-tab content opacity (`0.0..=1.0`, default `1.0`).
     pub opacity: f32,
+    /// 统一前置图标槽位（支持 `FluentIcon`、`FluentColorIcon`、`DuotonePreset` 等）。
+    pub icon: WidgetIcon,
     /// Optional overlay icon badge rendered at full relative opacity (`1.0`).
     pub icon_badge: Option<(FluentIcon, Option<Token>)>,
     /// 标签卡片外缘的可选 `1.5px` 语义高亮描边颜色令牌。
@@ -483,6 +485,7 @@ impl Default for WorkspaceTabVisualItem {
             badge: None,
             color_group: None,
             opacity: 1.0,
+            icon: WidgetIcon::None,
             icon_badge: None,
             border_highlight: None,
         }
@@ -504,9 +507,23 @@ impl WorkspaceTabVisualItem {
             badge: None,
             color_group: None,
             opacity: 1.0,
+            icon: WidgetIcon::None,
             icon_badge: None,
             border_highlight: None,
         }
+    }
+
+    /// 设置标签页统一前置图标（支持 `FluentIcon`、`FluentColorIcon`、`DuotonePreset`、`WidgetIcon` 等）。
+    #[must_use]
+    pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
+        self.icon = icon.into();
+        self
+    }
+
+    /// 返回当前标签页实际生效的前置图标。
+    #[must_use]
+    pub fn effective_icon(&self) -> WidgetIcon {
+        self.icon.clone()
     }
 
     /// Set optional compact text badge.
@@ -2599,6 +2616,7 @@ mod tests {
                 badge: None,
                 color_group: None,
                 opacity: 1.0,
+                icon: WidgetIcon::None,
                 icon_badge: None,
                 border_highlight: None,
             },
@@ -2613,6 +2631,7 @@ mod tests {
                 badge: None,
                 color_group: None,
                 opacity: 1.0,
+                icon: WidgetIcon::None,
                 icon_badge: None,
                 border_highlight: None,
             },
@@ -2731,6 +2750,7 @@ mod tests {
                 badge: None,
                 color_group: None,
                 opacity: 1.0,
+                icon: WidgetIcon::None,
                 icon_badge: None,
                 border_highlight: None,
             })
@@ -2780,6 +2800,7 @@ mod tests {
                 badge: None,
                 color_group: None,
                 opacity: 1.0,
+                icon: WidgetIcon::None,
                 icon_badge: None,
                 border_highlight: None,
             },
@@ -2794,6 +2815,7 @@ mod tests {
                 badge: None,
                 color_group: None,
                 opacity: 1.0,
+                icon: WidgetIcon::None,
                 icon_badge: None,
                 border_highlight: None,
             },
@@ -2808,6 +2830,7 @@ mod tests {
                 badge: Some("3".to_owned()),
                 color_group: None,
                 opacity: 1.0,
+                icon: WidgetIcon::None,
                 icon_badge: None,
                 border_highlight: None,
             },

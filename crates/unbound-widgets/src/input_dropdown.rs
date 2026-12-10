@@ -22,6 +22,7 @@ use crate::overlay::{
     FixedRowVirtualWindow, NestedHoverPopoverState, Placement, place_anchored_popup_detailed,
 };
 use crate::primitive::{glyphs as emit_glyphs, surface};
+use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::shortcut_key_visual::{ShortcutKeyVisualDesc, emit_shortcut_key_visual_with_shaper};
 use crate::surface_chrome::{SurfaceChrome, SurfaceOverride, SurfaceStyle};
 use crate::switch::CONTROL_LAYER;
@@ -184,7 +185,7 @@ impl InputDropdownFooter {
 }
 
 /// 输入下拉列表的单条数据项。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct InputDropdownItem {
     /// 稳定唯一标识符。
     pub id: String,
@@ -192,8 +193,8 @@ pub struct InputDropdownItem {
     pub label: String,
     /// 可选副文本。
     pub secondary: Option<String>,
-    /// 可选前置 `FluentIcon`（仅当 `show_leading_icons == true` 时渲染）。
-    pub leading_icon: Option<FluentIcon>,
+    /// 统一前置图标槽位（仅当 `show_leading_icons == true` 且非 `WidgetIcon::None` 时渲染）。
+    pub leading_icon: WidgetIcon,
     /// 可选右侧辅助文本。
     pub trailing_text: Option<String>,
     /// 是否允许交互。
@@ -208,7 +209,7 @@ impl InputDropdownItem {
             id: id.into(),
             label: label.into(),
             secondary: None,
-            leading_icon: None,
+            leading_icon: WidgetIcon::None,
             trailing_text: None,
             enabled: true,
         }
@@ -221,10 +222,10 @@ impl InputDropdownItem {
         self
     }
 
-    /// 设置前置 `FluentIcon`。
+    /// 设置前置图标（支持 `FluentIcon`、`FluentColorIcon`、`DuotonePreset`、`WidgetIcon` 等）。
     #[must_use]
-    pub const fn with_leading_icon(mut self, icon: FluentIcon) -> Self {
-        self.leading_icon = Some(icon);
+    pub fn with_leading_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
+        self.leading_icon = icon.into();
         self
     }
 
@@ -1054,28 +1055,27 @@ where
         );
 
         let mut text_left = row_rect.origin.x + 10.0;
-        if desc.show_leading_icons {
-            if let Some(icon) = item.leading_icon {
-                let icon_rect = Rect::new(
-                    text_left,
-                    row_rect.origin.y + (row_rect.height() - 16.0) * 0.5,
-                    16.0,
-                    16.0,
-                );
-                overlay.icons.push(IconDrawCommand::centered(
-                    IconSource::fluent(icon),
-                    icon_rect,
-                    16.0,
-                    IconRenderOptions::new(if item.enabled {
-                        Token::TEXT_SECONDARY
-                    } else {
-                        Token::TEXT_DISABLED
-                    })
-                    .with_disabled(!item.enabled)
-                    .with_z(2),
-                ));
-                text_left += 24.0;
-            }
+        if desc.show_leading_icons && item.leading_icon != WidgetIcon::None {
+            let icon_rect = Rect::new(
+                text_left,
+                row_rect.origin.y + (row_rect.height() - 16.0) * 0.5,
+                16.0,
+                16.0,
+            );
+            push_widget_icon_command(
+                &item.leading_icon,
+                icon_rect,
+                16.0,
+                if item.enabled {
+                    Token::TEXT_SECONDARY
+                } else {
+                    Token::TEXT_DISABLED
+                },
+                !item.enabled,
+                2,
+                &mut overlay.icons,
+            );
+            text_left += 24.0;
         }
 
         let label_y = row_rect.origin.y + (row_rect.height() - desc.style.body_font_size) * 0.5;
@@ -1249,5 +1249,71 @@ mod tests {
         assert_eq!(out.overlays[1].nested_level, 1);
         assert!(viewport.contains_rect(&out.overlays[1].bounds));
         assert!(state.owns_point(out.overlays[1].bounds.center()));
+    }
+
+    #[test]
+    fn input_dropdown_emits_fluent_color_and_duotone_leading_icons_with_stable_shape() {
+        use unbound_gpu::data::PrimType;
+        use unbound_icons::{DuotonePreset, FluentColorIcon, IconAtlas};
+
+        use crate::icon_renderer::IconEmitContext;
+
+        let items = vec![
+            InputDropdownItem::new("c0", "Folder").with_leading_icon(FluentColorIcon::Folder),
+            InputDropdownItem::new("c1", "Pane").with_leading_icon(DuotonePreset::NavigationPane),
+            InputDropdownItem::new("c2", "Disabled")
+                .with_leading_icon(FluentColorIcon::Settings)
+                .with_enabled(false),
+        ];
+        let base_desc = InputDropdownDesc::new(
+            Rect::new(0.0, 0.0, 280.0, 32.0),
+            Rect::new(0.0, 0.0, 800.0, 600.0),
+        )
+        .with_items(items)
+        .with_show_leading_icons(true);
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let mut icon_counts = Vec::new();
+        let mut prim_counts = Vec::new();
+
+        for selected in [None, Some(0), Some(1)] {
+            for hovered in [None, Some(0), Some(1), Some(2)] {
+                let desc = base_desc
+                    .clone()
+                    .with_selected_index(selected)
+                    .with_hovered_index(hovered);
+                let mut state = InputDropdownState {
+                    open: true,
+                    ..InputDropdownState::new()
+                };
+                let mut out = emit_input_dropdown(500, &desc, &mut state);
+                let ov = &out.overlays[0];
+                let raw_prim_len = ov.primitives.len();
+                icon_counts.push(ov.icons.len());
+                assert_eq!(ov.icons.len(), 3);
+                assert_eq!(
+                    ov.icons[0].source,
+                    IconSource::fluent_color(FluentColorIcon::Folder)
+                );
+                assert_eq!(
+                    ov.icons[1].source,
+                    IconSource::duotone(DuotonePreset::NavigationPane)
+                );
+                assert!(ov.icons[2].options.disabled);
+
+                IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                let resolved_ov = &out.overlays[0];
+                prim_counts.push(resolved_ov.primitives.len() - raw_prim_len);
+                let image_count = resolved_ov
+                    .primitives
+                    .iter()
+                    .filter(|p| p.prim_type() == PrimType::Image)
+                    .count();
+                assert_eq!(image_count, 2);
+            }
+        }
+        assert!(icon_counts.iter().all(|&c| c == 3));
+        assert!(prim_counts.iter().all(|&c| c == 4));
     }
 }
