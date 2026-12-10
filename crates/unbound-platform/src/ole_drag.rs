@@ -972,6 +972,10 @@ mod win32 {
         .into();
         let mut final_effect = DROPEFFECT(0);
 
+        // `DoDragDrop` 会在主线程接管 Win32 同步模态消息泵，挂载 RAII 模态守卫防止看门狗误判卡死，
+        // 并确保即使回调 panic unwind 也能恢复主循环阶段。
+        let _modal_guard = crate::heartbeat::MainLoopHeartbeat::global().enter_modal_guard();
+
         // SAFETY: `data_object` 与 `drop_source` 为合法 COM 对象，`final_effect` 为有效输出指针，
         // 且当前线程已由 `_ole` 确保处于 OLE STA 状态。
         let hr = unsafe {

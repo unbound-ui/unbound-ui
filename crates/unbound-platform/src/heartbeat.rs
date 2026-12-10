@@ -1,11 +1,11 @@
 //! 无锁主线程心跳探针（`MainLoopHeartbeat`）。
 //!
-//! 供平台主事件循环（Win32 / X11 / Wayland）在休眠等待、事件派发、渲染与系统模态拖拽
+//! 供平台主事件循环（Win32 / X11 / Wayland）在休眠等待、事件派发、渲染与系统模态循环
 //! 之间原子上报当前执行阶段与进入时间戳；外部看门狗线程可在完全无锁的前提下读取快照，
-//! 精准区分「合法零功耗休眠 / 系统模态拖拽」与「主线程真正卡死」。
+//! 精准区分「合法零功耗休眠 / 系统模态循环」与「主线程真正卡死」。
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
 /// 平台主事件循环的当前执行阶段。
@@ -18,7 +18,8 @@ pub enum MainLoopPhase {
     EventDispatch = 1,
     /// 正在执行布局、绘制或帧提交。
     Rendering = 2,
-    /// 处于操作系统托管的模态循环中（如 Win32 `WM_ENTERSIZEMOVE`..`WM_EXITSIZEMOVE`，绝不判定为卡死）。
+    /// 处于操作系统托管的模态循环中（如 Win32 `WM_ENTERSIZEMOVE`..`WM_EXITSIZEMOVE`、
+    /// `WM_ENTERMENULOOP`..`WM_EXITMENULOOP` 与 OLE `DoDragDrop`，绝不判定为卡死）。
     ModalLoop = 3,
 }
 
@@ -71,12 +72,13 @@ fn monotonic_now_ms() -> u64 {
 
 /// 无锁主线程心跳探针。
 ///
-/// 内部仅使用 `AtomicU8` 与 `AtomicU64`，主线程写入路径零锁、零分配；
+/// 内部仅使用 `AtomicU8`、`AtomicU32` 与 `AtomicU64`，主线程写入路径零锁、零分配；
 /// 看门狗线程可通过 [`Self::snapshot`]、[`Self::is_stalled_at`] 或 [`Self::is_stalled`]
 /// 安全采样当前主循环状态。
 #[derive(Debug)]
 pub struct MainLoopHeartbeat {
     phase: AtomicU8,
+    modal_depth: AtomicU32,
     entered_at_ms: AtomicU64,
     seq: AtomicU64,
 }
@@ -94,14 +96,28 @@ impl MainLoopHeartbeat {
         &GLOBAL_HEARTBEAT
     }
 
-    /// 创建一个新的主线程心跳探针（初始阶段为 [`MainLoopPhase::IdleSleep`]，时间戳与序号均为 `0`）。
+    /// 创建一个新的主线程心跳探针（初始阶段为 [`MainLoopPhase::IdleSleep`]，时间戳、深度与序号均为 `0`）。
     #[must_use]
     pub const fn new() -> Self {
         Self {
             phase: AtomicU8::new(MainLoopPhase::IdleSleep.as_u8()),
+            modal_depth: AtomicU32::new(0),
             entered_at_ms: AtomicU64::new(0),
             seq: AtomicU64::new(0),
         }
+    }
+
+    /// 内部无条件写入阶段、时间戳与递增序号。
+    fn record_phase_at(&self, phase: MainLoopPhase, now_ms: u64) {
+        self.entered_at_ms.store(now_ms, Ordering::Relaxed);
+        self.phase.store(phase.as_u8(), Ordering::Release);
+        self.seq.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// 返回当前活跃的模态循环嵌套深度（`0` 表示未处于受守卫的模态循环）。
+    #[must_use]
+    pub fn modal_depth(&self) -> u32 {
+        self.modal_depth.load(Ordering::Acquire)
     }
 
     /// 使用当前单调时钟记录主循环进入指定阶段，并原子递增单调序号。
@@ -110,10 +126,50 @@ impl MainLoopHeartbeat {
     }
 
     /// 使用调用方显式提供的单调毫秒时间戳记录主循环阶段切换（便于纯逻辑确定性测试）。
+    ///
+    /// 若当前仍处于嵌套模态循环中（`modal_depth > 0`），除显式传入 [`MainLoopPhase::ModalLoop`]
+    /// 外不会提前覆写阶段，防止嵌套消息或外部回调误解除模态保护。
     pub fn set_phase_at(&self, phase: MainLoopPhase, now_ms: u64) {
-        self.entered_at_ms.store(now_ms, Ordering::Relaxed);
-        self.phase.store(phase.as_u8(), Ordering::Release);
-        self.seq.fetch_add(1, Ordering::AcqRel);
+        if self.modal_depth.load(Ordering::Acquire) > 0 && phase != MainLoopPhase::ModalLoop {
+            self.record_phase_at(MainLoopPhase::ModalLoop, now_ms);
+            return;
+        }
+        self.record_phase_at(phase, now_ms);
+    }
+
+    /// 压入一层操作系统模态循环并切入 [`MainLoopPhase::ModalLoop`]（支持嵌套调用）。
+    pub fn push_modal_loop(&self) {
+        self.push_modal_loop_at(monotonic_now_ms());
+    }
+
+    /// 使用显式单调毫秒时间戳压入一层操作系统模态循环（便于确定性测试）。
+    pub fn push_modal_loop_at(&self, now_ms: u64) {
+        self.modal_depth.fetch_add(1, Ordering::AcqRel);
+        self.record_phase_at(MainLoopPhase::ModalLoop, now_ms);
+    }
+
+    /// 弹出一层操作系统模态循环；仅当嵌套深度归零时恢复为 [`MainLoopPhase::EventDispatch`]。
+    pub fn pop_modal_loop(&self) {
+        self.pop_modal_loop_at(monotonic_now_ms());
+    }
+
+    /// 使用显式单调毫秒时间戳弹出一层操作系统模态循环（便于确定性测试）。
+    pub fn pop_modal_loop_at(&self, now_ms: u64) {
+        let prev = self
+            .modal_depth
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |depth| {
+                Some(depth.saturating_sub(1))
+            });
+        if matches!(prev, Ok(0 | 1)) {
+            self.record_phase_at(MainLoopPhase::EventDispatch, now_ms);
+        } else {
+            self.record_phase_at(MainLoopPhase::ModalLoop, now_ms);
+        }
+    }
+
+    /// 进入嵌套安全的模态循环 RAII 守卫，确保正常返回或 panic unwind 时自动恢复阶段。
+    pub fn enter_modal_guard(&self) -> MainLoopModalGuard<'_> {
+        MainLoopModalGuard::enter(self)
     }
 
     /// 无锁读取当前主线程心跳一致性快照。
@@ -143,7 +199,7 @@ impl MainLoopHeartbeat {
     /// 基于指定当前时间戳 `now_ms` 与卡死阈值 `threshold_ms` 判断主线程是否卡死。
     ///
     /// [`MainLoopPhase::IdleSleep`] 与 [`MainLoopPhase::ModalLoop`] 永远返回 `false`，
-    /// 防止零功耗空闲休眠或操作系统模态拖拽缩放触发误报。
+    /// 防止零功耗空闲休眠或操作系统模态循环触发误报。
     #[must_use]
     pub fn is_stalled_at(&self, now_ms: u64, threshold_ms: u64) -> bool {
         let snap = self.snapshot();
@@ -162,9 +218,40 @@ impl MainLoopHeartbeat {
     }
 }
 
+/// 操作系统模态循环 RAII 心跳守卫。
+///
+/// 构造时通过 [`MainLoopHeartbeat::push_modal_loop`] 进入 [`MainLoopPhase::ModalLoop`]，
+/// 析构时（无论正常退出还是 panic unwind）自动调用 [`MainLoopHeartbeat::pop_modal_loop`]
+/// 递减嵌套计数并在最外层退出时恢复为 [`MainLoopPhase::EventDispatch`]。
+#[derive(Debug)]
+#[must_use = "guard must be bound for the duration of the modal loop"]
+pub struct MainLoopModalGuard<'a> {
+    heartbeat: &'a MainLoopHeartbeat,
+}
+
+impl<'a> MainLoopModalGuard<'a> {
+    /// 使用当前单调时钟进入受守卫的模态循环。
+    pub fn enter(heartbeat: &'a MainLoopHeartbeat) -> Self {
+        heartbeat.push_modal_loop();
+        Self { heartbeat }
+    }
+
+    /// 使用显式单调毫秒时间戳进入受守卫的模态循环（便于确定性单元测试）。
+    pub fn enter_at(heartbeat: &'a MainLoopHeartbeat, now_ms: u64) -> Self {
+        heartbeat.push_modal_loop_at(now_ms);
+        Self { heartbeat }
+    }
+}
+
+impl Drop for MainLoopModalGuard<'_> {
+    fn drop(&mut self) {
+        self.heartbeat.pop_modal_loop();
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopPhase};
+    use super::{MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopModalGuard, MainLoopPhase};
 
     #[test]
     fn initial_state_is_idle_sleep_and_never_stalled() {
@@ -177,6 +264,7 @@ mod tests {
                 seq: 0,
             }
         );
+        assert_eq!(hb.modal_depth(), 0);
         assert!(!hb.is_stalled_at(10_000_000, 1));
         assert!(!hb.is_stalled(1));
     }
@@ -258,5 +346,112 @@ mod tests {
         assert_eq!(after.phase, MainLoopPhase::IdleSleep);
         assert!(after.seq > before);
         assert!(!global.is_stalled(1));
+    }
+
+    #[test]
+    fn modal_guard_enters_modal_loop_and_restores_event_dispatch_on_drop() {
+        let hb = MainLoopHeartbeat::new();
+        hb.set_phase_at(MainLoopPhase::EventDispatch, 100);
+
+        {
+            let _guard = MainLoopModalGuard::enter_at(&hb, 200);
+            assert_eq!(hb.modal_depth(), 1);
+            assert_eq!(hb.snapshot().phase, MainLoopPhase::ModalLoop);
+            assert!(!hb.is_stalled_at(200 + 60_000, 5_000));
+        }
+
+        assert_eq!(hb.modal_depth(), 0);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::EventDispatch);
+    }
+
+    #[test]
+    fn nested_modal_guards_keep_modal_loop_until_outermost_exits() {
+        let hb = MainLoopHeartbeat::new();
+        hb.set_phase_at(MainLoopPhase::EventDispatch, 50);
+
+        let outer = MainLoopModalGuard::enter_at(&hb, 100);
+        assert_eq!(hb.modal_depth(), 1);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::ModalLoop);
+
+        {
+            let _inner = MainLoopModalGuard::enter_at(&hb, 150);
+            assert_eq!(hb.modal_depth(), 2);
+            assert_eq!(hb.snapshot().phase, MainLoopPhase::ModalLoop);
+        }
+
+        // 内层退出后外层仍活跃，必须保持 ModalLoop 绝不提前切回 EventDispatch。
+        assert_eq!(hb.modal_depth(), 1);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::ModalLoop);
+        assert!(!hb.is_stalled_at(100_000, 5_000));
+
+        drop(outer);
+        assert_eq!(hb.modal_depth(), 0);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::EventDispatch);
+    }
+
+    #[test]
+    fn modal_guard_restores_phase_on_panic_unwind() {
+        let hb = MainLoopHeartbeat::new();
+        hb.set_phase_at(MainLoopPhase::EventDispatch, 100);
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = MainLoopModalGuard::enter_at(&hb, 200);
+            assert_eq!(hb.modal_depth(), 1);
+            assert_eq!(hb.snapshot().phase, MainLoopPhase::ModalLoop);
+            panic!("simulated modal panic");
+        }));
+
+        assert!(result.is_err());
+        assert_eq!(hb.modal_depth(), 0);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::EventDispatch);
+    }
+
+    #[test]
+    fn unbalanced_pop_modal_loop_does_not_underflow() {
+        let hb = MainLoopHeartbeat::new();
+        hb.pop_modal_loop_at(100);
+        assert_eq!(hb.modal_depth(), 0);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::EventDispatch);
+    }
+
+    #[test]
+    fn set_phase_does_not_override_active_modal_loop() {
+        let hb = MainLoopHeartbeat::new();
+        let guard = MainLoopModalGuard::enter_at(&hb, 100);
+
+        hb.set_phase_at(MainLoopPhase::Rendering, 200);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::ModalLoop);
+        hb.set_phase_at(MainLoopPhase::IdleSleep, 300);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::ModalLoop);
+
+        drop(guard);
+        assert_eq!(hb.snapshot().phase, MainLoopPhase::EventDispatch);
+    }
+
+    #[test]
+    fn continuous_redraw_frame_advances_prevent_false_stall() {
+        let hb = MainLoopHeartbeat::new();
+        let mut last_seq = hb.snapshot().seq;
+
+        // 模拟连续 10 秒（625 帧 @ 16ms）持续重绘/动画而不进入 IdleSleep。
+        for frame in 0..625_u64 {
+            let t = frame * 16;
+            hb.set_phase_at(MainLoopPhase::EventDispatch, t);
+            let s_dispatch = hb.snapshot();
+            assert!(s_dispatch.seq > last_seq);
+            last_seq = s_dispatch.seq;
+
+            hb.set_phase_at(MainLoopPhase::Rendering, t + 4);
+            let s_render = hb.snapshot();
+            assert!(s_render.seq > last_seq);
+            assert_eq!(s_render.entered_at_ms, t + 4);
+            last_seq = s_render.seq;
+
+            assert!(!hb.is_stalled_at(t + 16, 5_000));
+        }
+
+        // 若渲染阶段真正卡死超过阈值，仍能准确检出。
+        let freeze_at = 625 * 16 + 4;
+        assert!(hb.is_stalled_at(freeze_at + 5_000, 5_000));
     }
 }
