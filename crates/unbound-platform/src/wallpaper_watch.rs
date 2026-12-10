@@ -224,6 +224,8 @@ mod win32_impl {
             let join = thread::Builder::new()
                 .name("unbound-wallpaper-watch".to_owned())
                 .spawn(move || {
+                    // Force capturing SendHandle as a whole instead of disjointly capturing *mut c_void.
+                    let worker_stop = worker_stop;
                     watch_loop(worker_stop.0, debounce_ms, &*callback);
                 })
                 .ok();
