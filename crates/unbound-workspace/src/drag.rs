@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::id::{NodeId, SlotId, WindowId};
+use crate::id::{ColorGroupId, NodeId, SlotId, WindowId};
 
 /// 默认起拖位移阈值（单位：dp）。
 pub const DEFAULT_DRAG_START_THRESHOLD_DP: f64 = 5.0;
@@ -36,6 +36,12 @@ pub const DEFAULT_HOLD_GATE_CHAIN_MS: u64 = 120;
 
 /// 默认数据拖拽悬停未激活标签页的切页延迟（单位：毫秒）。
 pub const DEFAULT_TAB_HOVER_ACTIVATE_MS: u64 = 500;
+
+/// 默认慢拖自动成组停留防误触仲裁时长（单位：毫秒）。
+pub const DEFAULT_SLOW_DRAG_GROUP_DWELL_MS: u64 = 400;
+
+/// 默认慢拖重排与成组热区沿主轴的两侧边缘比例（左/上 `25%` + 中间 `50%` + 右/下 `25%`）。
+pub const DEFAULT_SLOW_DRAG_EDGE_REORDER_RATIO: f32 = 0.25;
 
 // ============================================================================
 // 1. 进程级拖拽互斥仲裁器
@@ -1359,6 +1365,364 @@ impl TabHoverActivateTimer {
     }
 }
 
+
+// ============================================================================
+// 8. 慢拖自动成组纯逻辑状态机（25% / 50% / 25% + 400ms 防误触）
+// ============================================================================
+
+/// 标签栏主轴方向（水平标签栏沿 X 轴，垂直侧边标签栏沿 Y 轴镜像）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TabStripMainAxis {
+    /// 水平标签栏（沿 X 轴划分 25% / 50% / 25%）。
+    #[default]
+    Horizontal,
+    /// 垂直标签栏（沿 Y 轴镜像划分 25% / 50% / 25%）。
+    Vertical,
+}
+
+/// 被悬停普通标签沿主轴划分的三段热区。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SlowDragTabZone {
+    /// 前置 `25%` 边缘区：插在目标标签之前（仅重排）。
+    ReorderBefore,
+    /// 中间 `50%` 成组热区：停留满 `400ms` 进入成组/入组预览态，未满则仅重排。
+    GroupCenter,
+    /// 后置 `25%` 边缘区：插在目标标签之后（仅重排）。
+    ReorderAfter,
+}
+
+/// 慢拖状态机每帧输入的被悬停目标标签几何与归属快照。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SlowDragHoverTarget {
+    /// 被悬停的目标标签槽位标识。
+    pub slot_id: SlotId,
+    /// 目标标签是否为固定标签（固定标签免疫成组，仅允许重排）。
+    pub pinned: bool,
+    /// 目标标签当前所属色彩组（若未分组则为 `None`）。
+    pub color_group_id: Option<ColorGroupId>,
+    /// 目标标签沿主轴的起点坐标（水平为 `x`，垂直为 `y`）。
+    pub main_axis_start: f32,
+    /// 目标标签沿主轴的尺寸（水平为 `width`，垂直为 `height`）。
+    pub main_axis_extent: f32,
+    /// 目标标签在所属标签组中的槽位索引。
+    pub slot_index: usize,
+}
+
+/// 慢拖自动成组状态机的实时悬停意图。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SlowDragGroupIntent {
+    /// 常规重排（快速掠过、两侧 25% 边缘区、未满 400ms 或固定标签免疫）。
+    Reorder {
+        /// 建议插入的目标槽位索引。
+        target_index: usize,
+    },
+    /// 停留满 `400ms` 后的成组或入组预览态。
+    GroupPreview {
+        /// 被悬停的目标标签槽位标识。
+        target_slot_id: SlotId,
+        /// 若目标标签已属于色彩组则为 `Some(id)`（松手入组），否则为 `None`（松手新建色彩组）。
+        existing_color_group: Option<ColorGroupId>,
+    },
+    /// 已分组标签被拖至原色彩组外部的重排区，松手时将移出原色彩组。
+    LeaveGroup {
+        /// 被拖标签原先所属的色彩组标识。
+        previous_color_group: ColorGroupId,
+        /// 移出后建议插入的目标槽位索引。
+        target_index: usize,
+    },
+}
+
+/// 慢拖松手时的最终领域结算结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SlowDragDropOutcome {
+    /// 执行普通重排。
+    Reorder {
+        /// 被拖拽的标签槽位标识。
+        dragged_slot_id: SlotId,
+        /// 目标槽位索引。
+        target_index: usize,
+    },
+    /// 用被拖标签与目标标签新建标签色彩组。
+    FormNewColorGroup {
+        /// 被拖拽的标签槽位标识。
+        dragged_slot_id: SlotId,
+        /// 被悬停的目标标签槽位标识。
+        target_slot_id: SlotId,
+    },
+    /// 将被拖标签加入已有标签色彩组。
+    JoinColorGroup {
+        /// 被拖拽的标签槽位标识。
+        dragged_slot_id: SlotId,
+        /// 目标已有色彩组标识。
+        color_group_id: ColorGroupId,
+        /// 建议插入索引。
+        target_index: usize,
+    },
+    /// 将被拖标签从原色彩组移出并重排至目标索引。
+    LeaveColorGroup {
+        /// 被拖拽的标签槽位标识。
+        dragged_slot_id: SlotId,
+        /// 原所属色彩组标识。
+        previous_color_group: ColorGroupId,
+        /// 移出后的目标槽位索引。
+        target_index: usize,
+    },
+}
+
+/// 标签慢拖自动成组纯逻辑状态机（零平台与零渲染依赖）。
+///
+/// 规则：
+/// - 沿标签栏主轴（水平 X 或垂直 Y 镜像）将目标标签划分为 `25% / 50% / 25%` 三段；
+/// - 两侧 `25%` 边缘区始终仅触发重排（或移出原色彩组），绝不误触发成组；
+/// - 中间 `50%` 热区需连续停留满 `400ms`（可配置）才进入 [`SlowDragGroupIntent::GroupPreview`]；
+/// - 固定标签（无论被拖标签或目标标签为固定态）严格免疫成组，始终降级为重排。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlowDragGroupStateMachine {
+    dragged_slot_id: SlotId,
+    dragged_pinned: bool,
+    dragged_color_group: Option<ColorGroupId>,
+    axis: TabStripMainAxis,
+    dwell_ms: u64,
+    edge_ratio: f32,
+    pending_target: Option<SlotId>,
+    pending_since_ms: Option<u64>,
+    last_target_index: usize,
+    current_intent: Option<SlowDragGroupIntent>,
+}
+
+impl SlowDragGroupStateMachine {
+    /// 为一次单标签拖拽会话创建慢拖自动成组状态机。
+    #[must_use]
+    pub const fn new(
+        dragged_slot_id: SlotId,
+        dragged_pinned: bool,
+        dragged_color_group: Option<ColorGroupId>,
+        axis: TabStripMainAxis,
+    ) -> Self {
+        Self {
+            dragged_slot_id,
+            dragged_pinned,
+            dragged_color_group,
+            axis,
+            dwell_ms: DEFAULT_SLOW_DRAG_GROUP_DWELL_MS,
+            edge_ratio: DEFAULT_SLOW_DRAG_EDGE_REORDER_RATIO,
+            pending_target: None,
+            pending_since_ms: None,
+            last_target_index: 0,
+            current_intent: None,
+        }
+    }
+
+    /// 自定义慢拖成组停留防误触阈值（单位：毫秒）。
+    #[must_use]
+    pub const fn with_dwell_ms(mut self, dwell_ms: u64) -> Self {
+        self.dwell_ms = dwell_ms;
+        self
+    }
+
+    /// 自定义两侧重排边缘比例（自动钳制到 `0.0..=0.49`）。
+    #[must_use]
+    pub fn with_edge_ratio(mut self, edge_ratio: f32) -> Self {
+        self.edge_ratio = if edge_ratio.is_finite() {
+            edge_ratio.clamp(0.0, 0.49)
+        } else {
+            DEFAULT_SLOW_DRAG_EDGE_REORDER_RATIO
+        };
+        self
+    }
+
+    /// 按主轴坐标判定目标标签上的 `25% / 50% / 25%` 热区归属。
+    #[must_use]
+    pub fn classify_main_axis_zone(
+        cursor_main: f32,
+        tab_start: f32,
+        tab_extent: f32,
+        edge_ratio: f32,
+    ) -> SlowDragTabZone {
+        if !tab_extent.is_finite() || tab_extent <= 0.0 {
+            return if cursor_main <= tab_start {
+                SlowDragTabZone::ReorderBefore
+            } else {
+                SlowDragTabZone::ReorderAfter
+            };
+        }
+        let ratio = if edge_ratio.is_finite() {
+            edge_ratio.clamp(0.0, 0.49)
+        } else {
+            DEFAULT_SLOW_DRAG_EDGE_REORDER_RATIO
+        };
+        let normalized = (cursor_main - tab_start) / tab_extent;
+        if normalized < ratio {
+            SlowDragTabZone::ReorderBefore
+        } else if normalized > 1.0 - ratio {
+            SlowDragTabZone::ReorderAfter
+        } else {
+            SlowDragTabZone::GroupCenter
+        }
+    }
+
+    /// 返回当前已仲裁出的悬停意图。
+    #[must_use]
+    pub const fn current_intent(&self) -> Option<SlowDragGroupIntent> {
+        self.current_intent
+    }
+
+    /// 当前是否正处于成组或入组预览态。
+    #[must_use]
+    pub const fn is_group_preview_active(&self) -> bool {
+        matches!(
+            self.current_intent,
+            Some(SlowDragGroupIntent::GroupPreview { .. })
+        )
+    }
+
+    /// 返回当前距离成组停留阈值武装还剩余的毫秒数（未计时或已武装时返回 `None` / `Some(0)`）。
+    #[must_use]
+    pub fn remaining_dwell_ms(&self, now_ms: u64) -> Option<u64> {
+        let start = self.pending_since_ms?;
+        let elapsed = now_ms.saturating_sub(start);
+        Some(self.dwell_ms.saturating_sub(elapsed))
+    }
+
+    /// 重置悬停计时与当前意图（如指针离开标签栏或拖拽取消时调用）。
+    pub fn reset(&mut self) {
+        self.pending_target = None;
+        self.pending_since_ms = None;
+        self.current_intent = None;
+    }
+
+    /// 根据当前指针坐标、被悬停目标标签快照与单调毫秒时间戳推进状态机。
+    pub fn update(
+        &mut self,
+        cursor_x: f32,
+        cursor_y: f32,
+        hovered: Option<SlowDragHoverTarget>,
+        now_ms: u64,
+    ) -> Option<SlowDragGroupIntent> {
+        let Some(target) = hovered else {
+            self.reset();
+            return None;
+        };
+        if target.slot_id == self.dragged_slot_id {
+            self.reset();
+            return None;
+        }
+
+        let cursor_main = match self.axis {
+            TabStripMainAxis::Horizontal => cursor_x,
+            TabStripMainAxis::Vertical => cursor_y,
+        };
+        let zone = Self::classify_main_axis_zone(
+            cursor_main,
+            target.main_axis_start,
+            target.main_axis_extent,
+            self.edge_ratio,
+        );
+        let reorder_index = match zone {
+            SlowDragTabZone::ReorderBefore => target.slot_index,
+            SlowDragTabZone::GroupCenter | SlowDragTabZone::ReorderAfter => {
+                target.slot_index.saturating_add(1)
+            }
+        };
+        self.last_target_index = reorder_index;
+
+        // 固定标签（源或目标）严格免疫成组，始终仅执行普通重排。
+        if self.dragged_pinned || target.pinned {
+            self.pending_target = None;
+            self.pending_since_ms = None;
+            let intent = SlowDragGroupIntent::Reorder {
+                target_index: reorder_index,
+            };
+            self.current_intent = Some(intent);
+            return self.current_intent;
+        }
+
+        // 与目标标签已在同一色彩组内：仅做组内重排，不重复触发成组。
+        if self.dragged_color_group.is_some() && self.dragged_color_group == target.color_group_id {
+            self.pending_target = None;
+            self.pending_since_ms = None;
+            let intent = SlowDragGroupIntent::Reorder {
+                target_index: reorder_index,
+            };
+            self.current_intent = Some(intent);
+            return self.current_intent;
+        }
+
+        let fallback_reorder_or_leave = match self.dragged_color_group {
+            Some(prev_cg) if target.color_group_id != Some(prev_cg) => {
+                SlowDragGroupIntent::LeaveGroup {
+                    previous_color_group: prev_cg,
+                    target_index: reorder_index,
+                }
+            }
+            _ => SlowDragGroupIntent::Reorder {
+                target_index: reorder_index,
+            },
+        };
+
+        if zone != SlowDragTabZone::GroupCenter {
+            self.pending_target = None;
+            self.pending_since_ms = None;
+            self.current_intent = Some(fallback_reorder_or_leave);
+            return self.current_intent;
+        }
+
+        if self.pending_target != Some(target.slot_id) {
+            self.pending_target = Some(target.slot_id);
+            self.pending_since_ms = Some(now_ms);
+        }
+
+        let elapsed = now_ms.saturating_sub(self.pending_since_ms.unwrap_or(now_ms));
+        let intent = if elapsed >= self.dwell_ms {
+            SlowDragGroupIntent::GroupPreview {
+                target_slot_id: target.slot_id,
+                existing_color_group: target.color_group_id,
+            }
+        } else {
+            fallback_reorder_or_leave
+        };
+        self.current_intent = Some(intent);
+        self.current_intent
+    }
+
+    /// 在松手时刻将当前悬停意图结算为最终领域动作。
+    #[must_use]
+    pub const fn resolve_drop(&self) -> Option<SlowDragDropOutcome> {
+        let Some(intent) = self.current_intent else {
+            return None;
+        };
+        Some(match intent {
+            SlowDragGroupIntent::Reorder { target_index } => SlowDragDropOutcome::Reorder {
+                dragged_slot_id: self.dragged_slot_id,
+                target_index,
+            },
+            SlowDragGroupIntent::LeaveGroup {
+                previous_color_group,
+                target_index,
+            } => SlowDragDropOutcome::LeaveColorGroup {
+                dragged_slot_id: self.dragged_slot_id,
+                previous_color_group,
+                target_index,
+            },
+            SlowDragGroupIntent::GroupPreview {
+                target_slot_id,
+                existing_color_group: None,
+            } => SlowDragDropOutcome::FormNewColorGroup {
+                dragged_slot_id: self.dragged_slot_id,
+                target_slot_id,
+            },
+            SlowDragGroupIntent::GroupPreview {
+                existing_color_group: Some(color_group_id),
+                ..
+            } => SlowDragDropOutcome::JoinColorGroup {
+                dragged_slot_id: self.dragged_slot_id,
+                color_group_id,
+                target_index: self.last_target_index,
+            },
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1850,6 +2214,285 @@ mod tests {
                 group_id: NodeId::new(10),
                 slot_id: SlotId::new(3),
             })
+        );
+    }
+
+    #[test]
+    fn slow_drag_zone_classification_splits_25_50_25_on_horizontal_and_vertical_axes() {
+        // 水平标签 [100.0, 200.0]（宽 100）：<125 为前 25%，125..=175 为中 50%，>175 为后 25%。
+        assert_eq!(
+            SlowDragGroupStateMachine::classify_main_axis_zone(124.9, 100.0, 100.0, 0.25),
+            SlowDragTabZone::ReorderBefore
+        );
+        assert_eq!(
+            SlowDragGroupStateMachine::classify_main_axis_zone(125.0, 100.0, 100.0, 0.25),
+            SlowDragTabZone::GroupCenter
+        );
+        assert_eq!(
+            SlowDragGroupStateMachine::classify_main_axis_zone(150.0, 100.0, 100.0, 0.25),
+            SlowDragTabZone::GroupCenter
+        );
+        assert_eq!(
+            SlowDragGroupStateMachine::classify_main_axis_zone(175.0, 100.0, 100.0, 0.25),
+            SlowDragTabZone::GroupCenter
+        );
+        assert_eq!(
+            SlowDragGroupStateMachine::classify_main_axis_zone(175.1, 100.0, 100.0, 0.25),
+            SlowDragTabZone::ReorderAfter
+        );
+    }
+
+    #[test]
+    fn slow_drag_requires_400ms_center_dwell_and_prevents_fast_pass_accidental_grouping() {
+        let mut sm = SlowDragGroupStateMachine::new(
+            SlotId::new(1),
+            false,
+            None,
+            TabStripMainAxis::Horizontal,
+        );
+        let target = SlowDragHoverTarget {
+            slot_id: SlotId::new(2),
+            pinned: false,
+            color_group_id: None,
+            main_axis_start: 100.0,
+            main_axis_extent: 100.0,
+            slot_index: 1,
+        };
+
+        // 左侧 25% 重排区：即使停留很久也仅重排，不触发成组预览。
+        assert_eq!(
+            sm.update(110.0, 16.0, Some(target), 1_000),
+            Some(SlowDragGroupIntent::Reorder { target_index: 1 })
+        );
+        assert_eq!(
+            sm.update(110.0, 16.0, Some(target), 2_000),
+            Some(SlowDragGroupIntent::Reorder { target_index: 1 })
+        );
+        assert!(!sm.is_group_preview_active());
+
+        // 进入中间 50% 成组热区：未满 400ms 仅重排（防误触）。
+        assert_eq!(
+            sm.update(150.0, 16.0, Some(target), 2_100),
+            Some(SlowDragGroupIntent::Reorder { target_index: 2 })
+        );
+        assert_eq!(sm.remaining_dwell_ms(2_499), Some(1));
+        assert_eq!(
+            sm.update(150.0, 16.0, Some(target), 2_499),
+            Some(SlowDragGroupIntent::Reorder { target_index: 2 })
+        );
+        assert_eq!(
+            sm.resolve_drop(),
+            Some(SlowDragDropOutcome::Reorder {
+                dragged_slot_id: SlotId::new(1),
+                target_index: 2,
+            })
+        );
+
+        // 满 400ms 进入成组预览态，松手生成 FormNewColorGroup。
+        assert_eq!(
+            sm.update(150.0, 16.0, Some(target), 2_500),
+            Some(SlowDragGroupIntent::GroupPreview {
+                target_slot_id: SlotId::new(2),
+                existing_color_group: None,
+            })
+        );
+        assert!(sm.is_group_preview_active());
+        assert_eq!(
+            sm.resolve_drop(),
+            Some(SlowDragDropOutcome::FormNewColorGroup {
+                dragged_slot_id: SlotId::new(1),
+                target_slot_id: SlotId::new(2),
+            })
+        );
+
+        // 滑出到右侧 25% 边缘区立即退出成组预览态，恢复重排。
+        assert_eq!(
+            sm.update(190.0, 16.0, Some(target), 2_550),
+            Some(SlowDragGroupIntent::Reorder { target_index: 2 })
+        );
+        assert!(!sm.is_group_preview_active());
+    }
+
+    #[test]
+    fn slow_drag_vertical_mirror_pinned_immunity_and_join_leave_group_transitions() {
+        // 1. 垂直标签栏沿 Y 轴镜像：目标标签 Y=[200, 240]（高 40），中段 210..=230。
+        let mut vertical_sm = SlowDragGroupStateMachine::new(
+            SlotId::new(10),
+            false,
+            None,
+            TabStripMainAxis::Vertical,
+        );
+        let grouped_target = SlowDragHoverTarget {
+            slot_id: SlotId::new(11),
+            pinned: false,
+            color_group_id: Some(ColorGroupId::new(7)),
+            main_axis_start: 200.0,
+            main_axis_extent: 40.0,
+            slot_index: 3,
+        };
+        // X 任意变化，Y 落在中间 50% 满 400ms -> 进入入组预览态并结算为 JoinColorGroup。
+        let _ = vertical_sm.update(20.0, 220.0, Some(grouped_target), 500);
+        assert_eq!(
+            vertical_sm.update(80.0, 220.0, Some(grouped_target), 900),
+            Some(SlowDragGroupIntent::GroupPreview {
+                target_slot_id: SlotId::new(11),
+                existing_color_group: Some(ColorGroupId::new(7)),
+            })
+        );
+        assert_eq!(
+            vertical_sm.resolve_drop(),
+            Some(SlowDragDropOutcome::JoinColorGroup {
+                dragged_slot_id: SlotId::new(10),
+                color_group_id: ColorGroupId::new(7),
+                target_index: 4,
+            })
+        );
+
+        // 2. 固定标签严格免疫成组（无论是源固定还是目标固定）。
+        let mut pinned_source_sm = SlowDragGroupStateMachine::new(
+            SlotId::new(1),
+            true,
+            None,
+            TabStripMainAxis::Horizontal,
+        );
+        let ungrouped_target = SlowDragHoverTarget {
+            slot_id: SlotId::new(2),
+            pinned: false,
+            color_group_id: None,
+            main_axis_start: 0.0,
+            main_axis_extent: 100.0,
+            slot_index: 1,
+        };
+        let _ = pinned_source_sm.update(50.0, 10.0, Some(ungrouped_target), 0);
+        assert_eq!(
+            pinned_source_sm.update(50.0, 10.0, Some(ungrouped_target), 1_000),
+            Some(SlowDragGroupIntent::Reorder { target_index: 2 })
+        );
+        assert!(!pinned_source_sm.is_group_preview_active());
+
+        let mut regular_over_pinned = SlowDragGroupStateMachine::new(
+            SlotId::new(3),
+            false,
+            None,
+            TabStripMainAxis::Horizontal,
+        );
+        let pinned_target = SlowDragHoverTarget {
+            slot_id: SlotId::new(1),
+            pinned: true,
+            color_group_id: None,
+            main_axis_start: 0.0,
+            main_axis_extent: 40.0,
+            slot_index: 0,
+        };
+        let _ = regular_over_pinned.update(20.0, 10.0, Some(pinned_target), 0);
+        assert_eq!(
+            regular_over_pinned.update(20.0, 10.0, Some(pinned_target), 1_000),
+            Some(SlowDragGroupIntent::Reorder { target_index: 1 })
+        );
+        assert!(!regular_over_pinned.is_group_preview_active());
+
+        // 3. 已分组标签拖到组外边缘区 -> 结算为 LeaveColorGroup。
+        let mut leave_sm = SlowDragGroupStateMachine::new(
+            SlotId::new(20),
+            false,
+            Some(ColorGroupId::new(5)),
+            TabStripMainAxis::Horizontal,
+        );
+        assert_eq!(
+            leave_sm.update(10.0, 10.0, Some(ungrouped_target), 100),
+            Some(SlowDragGroupIntent::LeaveGroup {
+                previous_color_group: ColorGroupId::new(5),
+                target_index: 1,
+            })
+        );
+        assert_eq!(
+            leave_sm.resolve_drop(),
+            Some(SlowDragDropOutcome::LeaveColorGroup {
+                dragged_slot_id: SlotId::new(20),
+                previous_color_group: ColorGroupId::new(5),
+                target_index: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn window_layout_commits_slow_drag_form_join_and_leave_color_group_outcomes() {
+        let mut layout = crate::WindowLayout::new(
+            WindowId::new(1),
+            true,
+            crate::ContentId::new(1),
+            crate::WorkspacePolicy::default(),
+        );
+        let gid = layout.focused_group_id();
+        let s1 = layout.root().find_group(gid).unwrap().slots[0].id;
+        let s2 = layout.add_tab(gid, crate::ContentId::new(2), false).unwrap();
+        let s3 = layout.add_tab(gid, crate::ContentId::new(3), false).unwrap();
+
+        // 1. 慢拖成组：s1 + s2 合并为新建色彩组。
+        let cg_id = layout
+            .apply_slow_drag_drop_outcome(
+                gid,
+                SlowDragDropOutcome::FormNewColorGroup {
+                    dragged_slot_id: s1,
+                    target_slot_id: s2,
+                },
+                "Focus",
+                crate::TabGroupColor::Teal,
+            )
+            .unwrap()
+            .expect("must create new color group");
+        let g = layout.root().find_group(gid).unwrap();
+        assert_eq!(g.find_slot(s1).unwrap().color_group_id, Some(cg_id));
+        assert_eq!(g.find_slot(s2).unwrap().color_group_id, Some(cg_id));
+
+        // 2. 慢拖入组：s3 并入已有色彩组。
+        let joined = layout
+            .apply_slow_drag_drop_outcome(
+                gid,
+                SlowDragDropOutcome::JoinColorGroup {
+                    dragged_slot_id: s3,
+                    color_group_id: cg_id,
+                    target_index: 2,
+                },
+                "Unused",
+                crate::TabGroupColor::Blue,
+            )
+            .unwrap();
+        assert_eq!(joined, Some(cg_id));
+        assert_eq!(
+            layout
+                .root()
+                .find_group(gid)
+                .unwrap()
+                .find_slot(s3)
+                .unwrap()
+                .color_group_id,
+            Some(cg_id)
+        );
+
+        // 3. 拖出色彩组：s3 移出色彩组并重排。
+        let left = layout
+            .apply_slow_drag_drop_outcome(
+                gid,
+                SlowDragDropOutcome::LeaveColorGroup {
+                    dragged_slot_id: s3,
+                    previous_color_group: cg_id,
+                    target_index: 2,
+                },
+                "Unused",
+                crate::TabGroupColor::Blue,
+            )
+            .unwrap();
+        assert_eq!(left, None);
+        assert_eq!(
+            layout
+                .root()
+                .find_group(gid)
+                .unwrap()
+                .find_slot(s3)
+                .unwrap()
+                .color_group_id,
+            None
         );
     }
 }
