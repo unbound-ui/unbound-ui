@@ -2246,7 +2246,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         );
         match self
             .drag_probe
-            .probe_topmost_window_at_point(screen_pt, &filter)
+            .probe_topmost_window_at_point(screen_pt.0, screen_pt.1, &filter)
         {
             ZOrderHitTarget::AppWindow { hwnd, .. } => {
                 if let Some(wid) = self.registry.window_id_by_hwnd(hwnd) {
@@ -2298,7 +2298,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             );
             match self
                 .drag_probe
-                .probe_topmost_window_at_point(screen_pt, &filter)
+                .probe_topmost_window_at_point(screen_pt.0, screen_pt.1, &filter)
             {
                 ZOrderHitTarget::AppWindow { hwnd, .. } => {
                     let target_id = self.registry.window_id_by_hwnd(hwnd)?;

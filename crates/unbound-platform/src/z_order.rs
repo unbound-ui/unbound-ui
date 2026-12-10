@@ -872,20 +872,21 @@ mod x11 {
             if filter.is_excluded(raw) {
                 continue;
             }
-            if let Some(entry) = inspect_x11_window(&conn, root, xid, &atoms, current_desktop) {
-                if entry.is_hittable() && entry.contains_screen_point(screen_x, screen_y) {
-                    if filter.is_app_window(&entry) {
-                        return ZOrderHitTarget::AppWindow {
-                            hwnd: entry.hwnd,
-                            rect: entry.rect,
-                        };
-                    }
-                    return ZOrderHitTarget::ExternalWindow {
+            if let Some(entry) = inspect_x11_window(&conn, root, xid, &atoms, current_desktop)
+                && entry.is_hittable()
+                && entry.contains_screen_point(screen_x, screen_y)
+            {
+                if filter.is_app_window(&entry) {
+                    return ZOrderHitTarget::AppWindow {
                         hwnd: entry.hwnd,
-                        process_id: entry.process_id,
                         rect: entry.rect,
                     };
                 }
+                return ZOrderHitTarget::ExternalWindow {
+                    hwnd: entry.hwnd,
+                    process_id: entry.process_id,
+                    rect: entry.rect,
+                };
             }
         }
         ZOrderHitTarget::DesktopBlank
