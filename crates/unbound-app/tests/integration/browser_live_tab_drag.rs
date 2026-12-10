@@ -552,11 +552,32 @@ fn l3_offscreen_detached_live_window_renders_real_content_with_zero_ghosts() {
         .render_window(live_plat_id)
         .expect("detached live window must render offscreen Vulkan surface");
     assert!(img.width >= 320 && img.height >= 240);
-    // 校验拆出真窗拥有真实非空像素（绝非透明空壳幽灵窗）
-    let non_transparent_pixels = img.rgba.chunks_exact(4).filter(|px| px[3] > 200).count();
+    // 校验拆出真窗拥有真实非空与非纯背景差异像素（绝不只判 alpha > 200 放过纯色空壳）
+    let bg = [img.rgba[0], img.rgba[1], img.rgba[2]];
+    let mut non_transparent_pixels = 0usize;
+    let mut non_bg_pixels = 0usize;
+    let mut unique_rgb = std::collections::HashSet::<[u8; 3]>::new();
+    for px in img.rgba.chunks_exact(4) {
+        if px[3] > 200 {
+            non_transparent_pixels += 1;
+            unique_rgb.insert([px[0], px[1], px[2]]);
+            let diff = u16::from(px[0].abs_diff(bg[0]))
+                + u16::from(px[1].abs_diff(bg[1]))
+                + u16::from(px[2].abs_diff(bg[2]));
+            if diff >= 24 {
+                non_bg_pixels += 1;
+            }
+        }
+    }
+    let total_pixels = img.width as usize * img.height as usize;
     assert!(
-        non_transparent_pixels > (img.width as usize * img.height as usize) / 2,
+        non_transparent_pixels > total_pixels / 2,
         "detached live window must be 100% opaque real content"
+    );
+    assert!(
+        unique_rgb.len() >= 2 && non_bg_pixels > total_pixels / 20,
+        "detached live window must contain non-background painted content, got {} colors and {non_bg_pixels}/{total_pixels} non-bg pixels",
+        unique_rgb.len()
     );
     assert!(
         harness
