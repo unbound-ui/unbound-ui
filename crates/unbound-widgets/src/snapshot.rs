@@ -360,16 +360,22 @@ impl SceneCollector {
                 ancestor_clips.insert(area.clip_idx);
             }
         }
-        let outer_clip_idx = self.node_spans.get(&root_key).and_then(|&(start, end)| {
-            if start < end {
-                self.primitives
-                    .get(start as usize)
-                    .map(|p| p.clip_idx)
-                    .filter(|&c| c != CLIP_NONE)
-            } else {
-                None
-            }
-        });
+        let outer_clip_idx = self
+            .node_spans
+            .get(&root_key)
+            .copied()
+            .filter(|&(start, end)| start < end)
+            .or_else(|| spans.first().copied())
+            .and_then(|(start, end)| {
+                if start < end {
+                    self.primitives
+                        .get(start as usize)
+                        .map(|p| p.clip_idx)
+                        .filter(|&c| c != CLIP_NONE)
+                } else {
+                    None
+                }
+            });
         if let Some(outer_idx) = outer_clip_idx {
             ancestor_clips.insert(outer_idx);
         }

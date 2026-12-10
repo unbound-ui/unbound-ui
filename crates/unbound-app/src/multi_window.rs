@@ -3095,6 +3095,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         if let Some(pooled_id) = self.floating_host.hide_pooled_drag_proxy() {
             self.registry.set_visible(pooled_id, false);
             if let Some(ctx) = self.registry.get_mut(pooled_id) {
+                ctx.config.visible = false;
                 ctx.runtime.set_cross_window_drag_target(None);
                 ctx.pacer.set_visible(false);
             }
@@ -8337,8 +8338,10 @@ mod tests {
             .end_cross_window_drag(true);
         let _ = coord.route_window_commands(win_a);
         assert!(coord.drag_proxy_ghost().is_none());
-        assert!(coord.registry().get(ghost_id).is_none());
-        assert!(coord.take_window_close_requests().contains(&ghost_id));
+        assert_eq!(coord.pooled_drag_proxy_window_id(), Some(ghost_id));
+        assert_eq!(coord.window_visible(ghost_id), Some(false));
+        assert!(!coord.registry().get(ghost_id).unwrap().config.visible);
+        assert!(!coord.take_window_close_requests().contains(&ghost_id));
         assert_eq!(coord.focused_window_id(), Some(win_a));
     }
 
