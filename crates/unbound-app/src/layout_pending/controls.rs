@@ -167,7 +167,7 @@ impl<A: Application> AppRuntime<A> {
                 .as_any()
                 .downcast_ref::<unbound_widgets::CodeEditorDesc>()
                 .is_some();
-        if is_text_entry_widget && self.ctx.focused == Some(entry.key) {
+        if is_text_entry_widget && self.ctx.is_focused(entry.key) {
             state.focused = true;
         }
         let raster_scale = ctx.raster_scale;
@@ -231,7 +231,10 @@ impl<A: Application> AppRuntime<A> {
                 .get::<unbound_widgets::TabsState>(entry.key)
                 .cloned()
                 .unwrap_or_default();
-            let focused_key = self.ctx.focused.filter(|_| self.ctx.focus_visible);
+            let focused_key = self
+                .ctx
+                .focused_raw()
+                .filter(|&k| self.ctx.focus_visual(k).show_focus_ring);
             let hovered_key = self.ctx.hovered;
             let pressed_key = self.ctx.pressed;
             let resolve_sub = |sub_key: u64| -> ControlState {
@@ -358,7 +361,10 @@ impl<A: Application> AppRuntime<A> {
                 .get::<unbound_widgets::ToggleSplitButtonState>(entry.key)
                 .copied()
                 .unwrap_or_else(|| unbound_widgets::UiWidget::initial_state(&resolved));
-            let focused_key = self.ctx.focused.filter(|_| self.ctx.focus_visible);
+            let focused_key = self
+                .ctx
+                .focused_raw()
+                .filter(|&k| self.ctx.focus_visual(k).show_focus_ring);
             let hovered_key = self.ctx.hovered;
             let pressed_key = self.ctx.pressed;
             let main_key = unbound_widgets::toggle_split_main_node(entry.key);

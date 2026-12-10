@@ -219,6 +219,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::ClipScopeEnd
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
+                    | WidgetSpec::FocusScopeBegin(_)
+                    | WidgetSpec::FocusScopeEnd
             );
             if !is_scope_entry
                 && (hidden_node_ids.contains(&entry.node) || hidden_node_keys.contains(&entry.key))
@@ -228,7 +230,15 @@ impl<A: Application> AppRuntime<A> {
             let is_tooltip_entry = self.tooltip_pending_indices.contains(&entry_idx);
             let regions_before = self.collector.regions.len();
             let hit_owners_before = self.collector.hit_owners.len();
-            let focus_before = self.collector.focus_order.len();
+            if is_tooltip_entry {
+                // 强制守住 ADR-0030 纯展示契约：Tooltip 浮层禁用焦点作用域，绝不进入焦点树导航。
+                let disabled_scope =
+                    unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(
+                        entry.key.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x544F_4F4C_5449_5001,
+                    ))
+                    .with_enabled(false);
+                self.collector.begin_focus_scope(disabled_scope);
+            }
             let rect = self
                 .world
                 .get(entry.node)
@@ -245,6 +255,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::ClipScopeEnd
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
+                    | WidgetSpec::FocusScopeBegin(_)
+                    | WidgetSpec::FocusScopeEnd
             );
             let node_transform_pushed =
                 if !is_scope_spec && !active_transform_nodes.contains(&entry.node) {
@@ -338,6 +350,12 @@ impl<A: Application> AppRuntime<A> {
                     self.collector.pop_transform();
                     self.collector.pop_clip();
                 }
+                WidgetSpec::FocusScopeBegin(scope) => {
+                    self.collector.begin_focus_scope(*scope);
+                }
+                WidgetSpec::FocusScopeEnd => {
+                    self.collector.end_focus_scope();
+                }
                 WidgetSpec::MarqueeOverlay { .. } => self.emit_marquee_overlay(entry, ctx),
                 WidgetSpec::AcrylicBackdrop { .. } => self.emit_acrylic_backdrop(entry, ctx),
                 WidgetSpec::SurfaceChrome(_) => self.emit_surface_chrome(entry, ctx),
@@ -354,9 +372,9 @@ impl<A: Application> AppRuntime<A> {
             if is_tooltip_entry {
                 // 强制守住 ADR-0030 纯展示契约：Tooltip 浮层及其所有富内容子组件
                 // 绝不拦截指针命中、绝不进入键盘焦点顺序。
+                self.collector.end_focus_scope();
                 self.collector.regions.truncate(regions_before);
                 self.collector.hit_owners.truncate(hit_owners_before);
-                self.collector.focus_order.truncate(focus_before);
             }
         }
         for stale_key in self.registered_address_bar_overlays.drain() {

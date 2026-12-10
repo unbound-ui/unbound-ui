@@ -149,7 +149,7 @@ fn tooltip_with_mounts_tooltip_overlay_and_keeps_pointer_passthrough_and_non_foc
     //    绝不会聚焦到 RICH_TOOLTIP_KEY 或闭包内的 INNER_ROGUE_BTN。
     for _ in 0..6 {
         rt.key(AppKey::Tab, true, Modifiers::default());
-        let focused = rt.context().focused;
+        let focused = rt.context().focused_raw();
         assert_ne!(focused, Some(RICH_TOOLTIP_KEY));
         assert_ne!(focused, Some(INNER_ROGUE_BTN));
         assert_ne!(focused, Some(INNER_KBD_KEY));
@@ -295,8 +295,12 @@ fn managed_tooltip_keyboard_focus_shows_immediately_and_escape_suppresses_reopen
 
     // Tab 键盘导航聚焦按钮 A：0ms 立即显示。
     rt.key(AppKey::Tab, true, Modifiers::default());
-    assert_eq!(rt.context().focused, Some(MANAGED_BTN_A));
-    assert!(rt.context().focus_visible);
+    assert_eq!(rt.context().focused_raw(), Some(MANAGED_BTN_A));
+    assert!(
+        rt.focus()
+            .focus_visual(unbound_input::FocusId::new(MANAGED_BTN_A))
+            .show_focus_ring
+    );
     assert_eq!(rt.active_managed_tooltip(), Some(MANAGED_BTN_A));
 
     // 按任意操作键关闭后，对当前焦点锚点抑制重弹，直到焦点移走。
@@ -307,7 +311,7 @@ fn managed_tooltip_keyboard_focus_shows_immediately_and_escape_suppresses_reopen
 
     // Tab 切换到按钮 B：新焦点锚点立即显示。
     rt.key(AppKey::Tab, true, Modifiers::default());
-    assert_eq!(rt.context().focused, Some(MANAGED_BTN_B));
+    assert_eq!(rt.context().focused_raw(), Some(MANAGED_BTN_B));
     assert_eq!(rt.active_managed_tooltip(), Some(MANAGED_BTN_B));
 
     // 窗口失焦立即隐藏。

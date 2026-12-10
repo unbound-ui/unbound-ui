@@ -4065,162 +4065,167 @@ impl WorkspaceWindowShell {
         pane_desc.min_width = Dim::px(0.0);
         pane_desc.min_height = Dim::px(0.0);
 
-        ui.container(group_key, pane_desc, |pane_ui| {
-            // 窗格背景与聚焦轻量高亮边框（按嵌套深度递进主题 Token）。
-            let frame_desc = RawNodeDesc::container()
-                .absolute()
-                .inset(Edges::all(0.0))
-                .width(Dim::percent(100.0))
-                .height(Dim::percent(100.0));
-            pane_ui.add_with_layout(
-                mix_key(group_key, 0x4652_414D),
-                frame_desc,
-                WorkspacePaneFrameWidget::new(depth, is_focused),
-            );
-
-            // 非融合态：发射窗格内嵌标签栏（支持 100..=240dp 钳制、横向滚动与右侧溢出清单）。
-            if !omit_horizontal_strip {
-                let items = self.build_tab_items(group, delegate);
-                let scroll_x = self.tab_scroll_offset(group.id);
-                let strip_rect = Rect::new(
-                    bounds.origin.x,
-                    bounds.origin.y,
-                    bounds.width().max(1.0),
-                    own_header_h,
-                );
-                self.strip_rects.insert(group.id, strip_rect);
-
-                let mut strip_widget = WorkspaceTabStripWidget::embedded(group_key, items);
-                strip_widget.scroll_x = scroll_x;
-                strip_widget.min_tab_width = self.config.min_tab_width;
-                strip_widget.max_tab_width = self.config.max_tab_width;
-                strip_widget.allow_add = self.config.allow_add_tab;
-                strip_widget.interaction_blocked = interaction_blocked;
-
-                let mut strip_desc = RawNodeDesc::container()
+        let group_scope = unbound_workspace::Workspace::group_focus_scope(
+            unbound_input::ScopeId::from_raw(group_key),
+        );
+        ui.focus_scope(group_scope, |scope_ui| {
+            scope_ui.container(group_key, pane_desc, |pane_ui| {
+                // 窗格背景与聚焦轻量高亮边框（按嵌套深度递进主题 Token）。
+                let frame_desc = RawNodeDesc::container()
+                    .absolute()
+                    .inset(Edges::all(0.0))
                     .width(Dim::percent(100.0))
-                    .height(Dim::px(own_header_h))
-                    .flags(NodeFlags::CLIP);
-                strip_desc.min_width = Dim::px(0.0);
-                strip_desc.min_height = Dim::px(0.0);
-                strip_desc.flex_shrink = 0.0;
+                    .height(Dim::percent(100.0));
                 pane_ui.add_with_layout(
-                    self.tab_strip_node_key(group.id),
-                    strip_desc,
-                    strip_widget,
+                    mix_key(group_key, 0x4652_414D),
+                    frame_desc,
+                    WorkspacePaneFrameWidget::new(depth, is_focused),
                 );
-            }
 
-            // 窗格内容区：严格 `min_size = 0 + CLIP`。
-            let mut content_desc = RawNodeDesc::container()
-                .column()
-                .width(Dim::percent(100.0))
-                .flex_grow(1.0)
-                .flags(NodeFlags::CLIP);
-            content_desc.min_width = Dim::px(0.0);
-            content_desc.min_height = Dim::px(0.0);
-            content_desc.flex_shrink = 1.0;
+                // 非融合态：发射窗格内嵌标签栏（支持 100..=240dp 钳制、横向滚动与右侧溢出清单）。
+                if !omit_horizontal_strip {
+                    let items = self.build_tab_items(group, delegate);
+                    let scroll_x = self.tab_scroll_offset(group.id);
+                    let strip_rect = Rect::new(
+                        bounds.origin.x,
+                        bounds.origin.y,
+                        bounds.width().max(1.0),
+                        own_header_h,
+                    );
+                    self.strip_rects.insert(group.id, strip_rect);
 
-            let content_bounds = Rect::new(
-                bounds.origin.x,
-                bounds.origin.y + own_header_h,
-                bounds.width().max(1.0),
-                (bounds.height() - own_header_h).max(1.0),
-            );
+                    let mut strip_widget = WorkspaceTabStripWidget::embedded(group_key, items);
+                    strip_widget.scroll_x = scroll_x;
+                    strip_widget.min_tab_width = self.config.min_tab_width;
+                    strip_widget.max_tab_width = self.config.max_tab_width;
+                    strip_widget.allow_add = self.config.allow_add_tab;
+                    strip_widget.interaction_blocked = interaction_blocked;
 
-            let active_slot = group
-                .active_slot
-                .and_then(|sid| group.find_slot(sid))
-                .or_else(|| group.slots.first());
+                    let mut strip_desc = RawNodeDesc::container()
+                        .width(Dim::percent(100.0))
+                        .height(Dim::px(own_header_h))
+                        .flags(NodeFlags::CLIP);
+                    strip_desc.min_width = Dim::px(0.0);
+                    strip_desc.min_height = Dim::px(0.0);
+                    strip_desc.flex_shrink = 0.0;
+                    pane_ui.add_with_layout(
+                        self.tab_strip_node_key(group.id),
+                        strip_desc,
+                        strip_widget,
+                    );
+                }
 
-            if let Some(slot) = active_slot {
-                match &slot.kind {
-                    TabSlotKind::Page(content_id) => {
-                        let mount_key = Self::stable_content_mount_key(*content_id);
-                        let render_ctx = WorkspaceContentRenderContext {
-                            window_id: self.workspace.window_id(),
-                            group_id: group.id,
-                            slot_id: slot.id,
-                            content_id: *content_id,
-                            is_focused_pane: is_focused,
-                            nesting_depth: depth,
-                            top_inset: metrics.child_top_inset,
-                            mount_key,
-                        };
-                        let effective_inset = delegate
-                            .content_inset(*content_id)
-                            .unwrap_or(self.config.default_content_inset)
-                            .resolve();
-                        let page_content_desc = content_desc.padding(effective_inset);
-                        let existing_fault = self.faulted_contents.get(content_id).cloned();
-                        let retry_key = self.content_fault_retry_key(*content_id);
-                        let mut newly_faulted: Option<String> = None;
-                        // 关键不变量：脱离父级容器作用域，直接以 `ContentId` 派生稳定根作用域挂载，
-                        // 保证同窗内跨组/分屏迁移时 `WidgetStateStore` 局部状态 100% 零重建。
-                        pane_ui.container(
-                            mix_key(group_key, 0x434F_4E54),
-                            page_content_desc,
-                            |content_ui| {
-                                if let Some(summary) = existing_fault.as_deref() {
-                                    Self::render_content_fault_placeholder(
-                                        content_ui,
-                                        *content_id,
-                                        summary,
-                                        retry_key,
-                                    );
-                                } else {
-                                    content_ui.unscoped(|unscoped_ui| {
-                                        unscoped_ui.scope(mount_key, |scoped_ui| {
-                                            let boundary_key = mix_key(mount_key, 0x4552_5242);
-                                            scoped_ui.with_error_boundary(
-                                                boundary_key,
-                                                |inner_ui| {
-                                                    delegate.render_content(
-                                                        *content_id,
-                                                        &render_ctx,
-                                                        inner_ui,
-                                                    );
-                                                },
-                                                |summary, fallback_ui| {
-                                                    newly_faulted = Some(summary.to_owned());
-                                                    Self::render_content_fault_placeholder(
-                                                        fallback_ui,
-                                                        *content_id,
-                                                        summary,
-                                                        retry_key,
-                                                    );
-                                                },
-                                            );
+                // 窗格内容区：严格 `min_size = 0 + CLIP`。
+                let mut content_desc = RawNodeDesc::container()
+                    .column()
+                    .width(Dim::percent(100.0))
+                    .flex_grow(1.0)
+                    .flags(NodeFlags::CLIP);
+                content_desc.min_width = Dim::px(0.0);
+                content_desc.min_height = Dim::px(0.0);
+                content_desc.flex_shrink = 1.0;
+
+                let content_bounds = Rect::new(
+                    bounds.origin.x,
+                    bounds.origin.y + own_header_h,
+                    bounds.width().max(1.0),
+                    (bounds.height() - own_header_h).max(1.0),
+                );
+
+                let active_slot = group
+                    .active_slot
+                    .and_then(|sid| group.find_slot(sid))
+                    .or_else(|| group.slots.first());
+
+                if let Some(slot) = active_slot {
+                    match &slot.kind {
+                        TabSlotKind::Page(content_id) => {
+                            let mount_key = Self::stable_content_mount_key(*content_id);
+                            let render_ctx = WorkspaceContentRenderContext {
+                                window_id: self.workspace.window_id(),
+                                group_id: group.id,
+                                slot_id: slot.id,
+                                content_id: *content_id,
+                                is_focused_pane: is_focused,
+                                nesting_depth: depth,
+                                top_inset: metrics.child_top_inset,
+                                mount_key,
+                            };
+                            let effective_inset = delegate
+                                .content_inset(*content_id)
+                                .unwrap_or(self.config.default_content_inset)
+                                .resolve();
+                            let page_content_desc = content_desc.padding(effective_inset);
+                            let existing_fault = self.faulted_contents.get(content_id).cloned();
+                            let retry_key = self.content_fault_retry_key(*content_id);
+                            let mut newly_faulted: Option<String> = None;
+                            // 关键不变量：脱离父级容器作用域，直接以 `ContentId` 派生稳定根作用域挂载，
+                            // 保证同窗内跨组/分屏迁移时 `WidgetStateStore` 局部状态 100% 零重建。
+                            pane_ui.container(
+                                mix_key(group_key, 0x434F_4E54),
+                                page_content_desc,
+                                |content_ui| {
+                                    if let Some(summary) = existing_fault.as_deref() {
+                                        Self::render_content_fault_placeholder(
+                                            content_ui,
+                                            *content_id,
+                                            summary,
+                                            retry_key,
+                                        );
+                                    } else {
+                                        content_ui.unscoped(|unscoped_ui| {
+                                            unscoped_ui.scope(mount_key, |scoped_ui| {
+                                                let boundary_key = mix_key(mount_key, 0x4552_5242);
+                                                scoped_ui.with_error_boundary(
+                                                    boundary_key,
+                                                    |inner_ui| {
+                                                        delegate.render_content(
+                                                            *content_id,
+                                                            &render_ctx,
+                                                            inner_ui,
+                                                        );
+                                                    },
+                                                    |summary, fallback_ui| {
+                                                        newly_faulted = Some(summary.to_owned());
+                                                        Self::render_content_fault_placeholder(
+                                                            fallback_ui,
+                                                            *content_id,
+                                                            summary,
+                                                            retry_key,
+                                                        );
+                                                    },
+                                                );
+                                            });
                                         });
-                                    });
-                                }
-                            },
-                        );
-                        if let Some(summary) = newly_faulted {
-                            self.faulted_contents.insert(*content_id, summary);
+                                    }
+                                },
+                            );
+                            if let Some(summary) = newly_faulted {
+                                self.faulted_contents.insert(*content_id, summary);
+                            }
+                        }
+                        TabSlotKind::Nested(sub_tree) => {
+                            // 嵌套工作台：自动递增深度并级联传递累计 `top_inset` 避让外层标题栏。
+                            pane_ui.container(
+                                mix_key(group_key, 0x4E45_5354),
+                                content_desc,
+                                |nested_ui| {
+                                    self.render_layout_node(
+                                        nested_ui,
+                                        sub_tree,
+                                        content_bounds,
+                                        depth + 1,
+                                        metrics.child_top_inset,
+                                        false,
+                                        interaction_blocked,
+                                        delegate,
+                                    );
+                                },
+                            );
                         }
                     }
-                    TabSlotKind::Nested(sub_tree) => {
-                        // 嵌套工作台：自动递增深度并级联传递累计 `top_inset` 避让外层标题栏。
-                        pane_ui.container(
-                            mix_key(group_key, 0x4E45_5354),
-                            content_desc,
-                            |nested_ui| {
-                                self.render_layout_node(
-                                    nested_ui,
-                                    sub_tree,
-                                    content_bounds,
-                                    depth + 1,
-                                    metrics.child_top_inset,
-                                    false,
-                                    interaction_blocked,
-                                    delegate,
-                                );
-                            },
-                        );
-                    }
                 }
-            }
+            });
         });
     }
 

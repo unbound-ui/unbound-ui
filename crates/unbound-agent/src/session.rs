@@ -197,7 +197,11 @@ impl<'a, A: Application> AgentSession<'a, A> {
         AgentView::new(
             self.runtime.semantics(),
             self.runtime.router().regions(),
-            self.runtime.focus().focused().unwrap_or(0),
+            self.runtime
+                .focus()
+                .focused()
+                .map(|id| id.raw())
+                .unwrap_or(0),
             self.runtime.context().viewport,
         )
     }
@@ -257,7 +261,7 @@ impl<'a, A: Application> AgentSession<'a, A> {
         }
         SessionSnapshot {
             app_state,
-            focus: self.runtime.focus().focused(),
+            focus: self.runtime.focus().focused().map(|id| id.raw()),
             semantics,
             pointer: self.runtime.context().pointer,
         }

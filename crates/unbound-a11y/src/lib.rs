@@ -845,7 +845,22 @@ impl Semantics {
         self.dirty.insert(id);
     }
 
+    /// 由运行时根据 `FocusManager` 的焦点状态与窗口激活态单向只读同步语义焦点。
+    ///
+    /// 窗口失活或无逻辑焦点时回落至窗口根；仅在目标变化时标脏。
+    pub fn sync_focus(&mut self, focused: Option<u64>, window_active: bool) {
+        let target = if window_active {
+            focused.unwrap_or(self.root)
+        } else {
+            self.root
+        };
+        self.set_focus(target);
+    }
+
     /// 移除节点及其整棵子树。
+    ///
+    /// 不在此处擅自将焦点回退到 `self.root`；语义焦点由 `FocusManager` 经
+    /// [`Self::sync_focus`] / [`Self::set_focus`] 单向同步。
     pub fn remove(&mut self, id: u64) {
         let parent = self.parent_of(id);
         let mut stack = vec![id];
@@ -854,9 +869,6 @@ impl Semantics {
             if !seen.insert(current) {
                 // 子树里出现环：停止展开，避免无限增长。
                 continue;
-            }
-            if current == self.focus {
-                self.focus = self.root;
             }
             if let Some(children) = self.children.remove(&current) {
                 stack.extend(children);
@@ -1221,15 +1233,30 @@ mod tests {
     }
 
     #[test]
-    fn focus_falls_back_to_the_root_when_the_focused_node_dies() {
+    fn remove_does_not_unilaterally_reset_focus_and_sync_focus_drives_it() {
         let mut s = tree();
         s.upsert(
             2,
             A11yNode::new(Role::Button, "Save", rect(0.0, 0.0, 10.0, 10.0)),
         );
-        s.set_children(1, &[2]);
-        s.set_focus(2);
+        s.upsert(
+            3,
+            A11yNode::new(Role::Button, "Cancel", rect(12.0, 0.0, 10.0, 10.0)),
+        );
+        s.set_children(1, &[2, 3]);
+        s.sync_focus(Some(2), true);
+        assert_eq!(s.focus(), 2);
+
+        // `remove` 不擅自把焦点回退到 root，等待 FocusManager 单向同步新焦点。
         s.remove(2);
+        assert_eq!(s.focus(), 2);
+
+        // 模拟 FocusManager 4 级回退后单向推送新焦点到节点 3。
+        s.sync_focus(Some(3), true);
+        assert_eq!(s.focus(), 3);
+
+        // 窗口失活时单向同步为窗口根。
+        s.sync_focus(Some(3), false);
         assert_eq!(s.focus(), 1);
     }
 
@@ -1386,11 +1413,12 @@ mod tests {
         let _ = s.take_update();
 
         s.remove(2);
-        assert_eq!(s.focus(), 1);
+        assert_eq!(s.focus(), 3);
         let update = s
             .take_update()
             .expect("removing focused subtree must emit an update");
         assert_eq!(update.focus, NodeId(1));
+        assert_eq!(s.focus(), 1);
     }
 
     #[test]

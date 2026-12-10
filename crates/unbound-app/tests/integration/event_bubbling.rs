@@ -13,7 +13,7 @@ use unbound_app::{
     AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, Modifiers,
     TitleBarSlots, ViewBuilder, WindowCommand, ui_key,
 };
-use unbound_input::{HitRegion, PointerButton};
+use unbound_input::{FocusScope, HitRegion, PointerButton, ScopeId};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ergonomics::{TextCtx, UiWidget};
 use unbound_widgets::{
@@ -162,21 +162,23 @@ impl Application for BubbleApp {
                     } else {
                         portal_desc
                     };
-                    page.container(PORTAL_ROOT, portal_desc, |portal| {
-                        portal.container(
-                            PORTAL_PANEL,
-                            RawNodeDesc::container()
-                                .column()
-                                .width(Dim::px(240.0))
-                                .height(Dim::px(140.0)),
-                            |panel| {
-                                panel.button(
-                                    PORTAL_INPUT,
-                                    ButtonDesc::label("ModalAction")
-                                        .variant(ButtonVariant::Secondary),
-                                );
-                            },
-                        );
+                    page.focus_scope(FocusScope::new(ScopeId::from_raw(PORTAL_ROOT)), |scope| {
+                        scope.container(PORTAL_ROOT, portal_desc, |portal| {
+                            portal.container(
+                                PORTAL_PANEL,
+                                RawNodeDesc::container()
+                                    .column()
+                                    .width(Dim::px(240.0))
+                                    .height(Dim::px(140.0)),
+                                |panel| {
+                                    panel.button(
+                                        PORTAL_INPUT,
+                                        ButtonDesc::label("ModalAction")
+                                            .variant(ButtonVariant::Secondary),
+                                    );
+                                },
+                            );
+                        });
                     });
                 }
             },
@@ -298,14 +300,15 @@ fn key_bubbles_before_overlay_escape_and_exposes_event_target() {
         anchor: None,
         kind: OverlayKind::Modal,
         bounds: Rect::new(0.0, 0.0, 240.0, 140.0),
-        focus_scope: vec![PORTAL_INPUT],
+        focus_scope: Some(ScopeId::from_raw(PORTAL_ROOT)),
+        pass_through_outside_pointer: false,
         anchor_clipped: false,
         prefer_native_popup: false,
         parent_overlay: None,
     });
     // 当前浮层条目只安装焦点陷阱、不自动移动焦点，显式聚焦模态内的输入节点。
     rt.focus_node(Some(PORTAL_INPUT));
-    assert_eq!(rt.context().focused, Some(PORTAL_INPUT));
+    assert_eq!(rt.context().focused_raw(), Some(PORTAL_INPUT));
 
     // 1. 聚焦子控件消费 Escape 并返回 Stop：覆盖层保持打开，且不向父级继续冒泡。
     rt.key(AppKey::Escape, true, Modifiers::default());
