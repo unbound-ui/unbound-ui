@@ -16,7 +16,6 @@ use std::sync::Arc;
 use unbound_gpu::data::PrimType;
 use unbound_input::{KeyChord, KeyName};
 use unbound_math::{Rect, Vec2};
-use unbound_text::ansi::parse_ansi_single_line;
 use unbound_text::syntax::{LineHighlightState, SyntaxLanguage, SyntaxSpan, SyntaxToken};
 use unbound_text::{GlyphCache, SpanColor, TextEngine, TextStyle};
 use unbound_theme::Token;

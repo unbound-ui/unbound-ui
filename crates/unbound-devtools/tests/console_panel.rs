@@ -1,5 +1,6 @@
 //! `DevToolsPanel::Console` 纯 UI 发射器回归测试。
 
+use std::sync::Arc;
 use unbound_devtools::{
     ConsoleLevel, ConsoleSource, ConsoleSourceFilter, DevToolsConsoleEntry, DevToolsConsoleStats,
     DevToolsHitTarget, DevToolsLocale, DevToolsPanel, DevToolsSnapshot, DevToolsState,
@@ -10,8 +11,10 @@ use unbound_devtools::{
     devtools_console_source_chip_key, devtools_console_timestamps_key, devtools_console_wrap_key,
     emit_console_panel_standalone, emit_devtools_panel, is_devtools_key,
 };
-use unbound_math::Rect;
-use unbound_theme::ThemeKind;
+
+use unbound_math::{Rect, Vec2};
+use unbound_text::ansi::parse_ansi_single_line;
+use unbound_theme::Token;
 use unbound_widgets::scroll::ScrollPersistence;
 
 // ============================================================================
