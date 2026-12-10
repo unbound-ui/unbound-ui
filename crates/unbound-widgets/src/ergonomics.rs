@@ -7603,7 +7603,10 @@ mod tests {
         assert_eq!(wrapped_desc.align_y, AlignY::Top);
         let (quads, decos) = text_ctx.shape_rich_line(&wrapped_desc);
         assert!(!quads.is_empty(), "wrapped rich text must emit glyph quads");
-        assert!(!decos.is_empty(), "wrapped rich text must emit span decorations");
+        assert!(
+            !decos.is_empty(),
+            "wrapped rich text must emit span decorations"
+        );
     }
 
     #[test]

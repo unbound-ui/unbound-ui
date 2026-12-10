@@ -11052,9 +11052,7 @@ impl<'a> ViewBuilder<'a> {
     pub fn rich_text_line(&mut self, key: u64, desc: unbound_widgets::RichTextLineDesc) -> NodeId {
         let mut node_desc = RawNodeDesc::container().key(key);
         if desc.word_wrap {
-            node_desc = node_desc
-                .width(Dim::percent(100.0))
-                .flags(NodeFlags::WRAP);
+            node_desc = node_desc.width(Dim::percent(100.0)).flags(NodeFlags::WRAP);
             node_desc.min_width = Dim::px(0.0);
             node_desc.flex_shrink = 1.0;
         } else {
@@ -19989,7 +19987,8 @@ impl<A: Application> AppRuntime<A> {
                             if desc.text.is_empty() {
                                 Some(Vec2::new(0.0, (base.font_size * 1.35).ceil()))
                             } else {
-                                let measured = text_ctx.measure_rich_line(&desc.text, &base, &spans);
+                                let measured =
+                                    text_ctx.measure_rich_line(&desc.text, &base, &spans);
                                 Some(Vec2::new(
                                     measured.x.ceil() + 2.0,
                                     measured.y.max(base.font_size * 1.35).ceil(),
@@ -31533,7 +31532,11 @@ mod tests {
                 let base = TextStyle::sized(14.0);
                 let spans = vec![
                     unbound_text::TextSpan::new(0..8, base.clone(), unbound_theme::Token::PRIMARY),
-                    unbound_text::TextSpan::new(34..47, base.clone(), unbound_theme::Token::SUCCESS),
+                    unbound_text::TextSpan::new(
+                        34..47,
+                        base.clone(),
+                        unbound_theme::Token::SUCCESS,
+                    ),
                 ];
                 let box_desc = RawNodeDesc::container()
                     .column()
@@ -31546,11 +31549,22 @@ mod tests {
             }
         }
 
-        let mut rt = AppRuntime::new(WrapRichApp { container_width: 180.0 }, Vec2::new(640.0, 480.0));
+        let mut rt = AppRuntime::new(
+            WrapRichApp {
+                container_width: 180.0,
+            },
+            Vec2::new(640.0, 480.0),
+        );
         let _ = rt.frame(0.016);
 
-        let single_node = rt.world.find_key(SINGLE_KEY).expect("single node must exist");
-        let wrapped_node = rt.world.find_key(WRAPPED_KEY).expect("wrapped node must exist");
+        let single_node = rt
+            .world
+            .find_key(SINGLE_KEY)
+            .expect("single node must exist");
+        let wrapped_node = rt
+            .world
+            .find_key(WRAPPED_KEY)
+            .expect("wrapped node must exist");
         let single_rect = rt.world.get(single_node).expect("single data").world_rect;
         let wrapped_rect = rt.world.get(wrapped_node).expect("wrapped data").world_rect;
 
