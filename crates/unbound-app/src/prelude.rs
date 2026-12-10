@@ -327,3 +327,13 @@ pub use crate::{
     DevToolsTargetWindow, ForcedPseudoStates, PseudoStateKind,
 };
 pub use unbound_widgets::{NavigationTransitionInfo, PageTransitionState, PageTransitionTransform};
+
+pub use crate::avoidance_session::{
+    AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
+    DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP,
+};
+pub use crate::flyout::{
+    DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
+    FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
+    FlyoutTierAssignment, MAX_FLYOUT_BACKDROP_TIERS, assign_non_overlapping_flyout_tiers,
+};

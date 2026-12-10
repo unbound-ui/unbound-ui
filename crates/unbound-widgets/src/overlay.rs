@@ -1345,6 +1345,17 @@ impl OverlayStack {
         false
     }
 
+    /// 更新已入栈浮层条目的窗口空间边界（用于单帧自适应测量落位后回写命中与越界检测矩形）。
+    pub fn set_bounds(&mut self, node: u64, bounds: Rect) -> bool {
+        for entry in &mut self.entries {
+            if entry.node == node {
+                entry.bounds = bounds;
+                return true;
+            }
+        }
+        false
+    }
+
     /// 当前打开的浮层数量。
     #[must_use]
     pub fn len(&self) -> usize {

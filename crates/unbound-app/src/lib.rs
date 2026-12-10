@@ -86,9 +86,11 @@ pub use dialogs::{
     DIALOG_VIEWPORT_INSET, ModalDesc, ModalPlacement, ModalSizePreset, StandardAlertDialog,
     StandardModal, WrappedTextDesc, wrap_text_lines,
 };
+pub mod avoidance_session;
 mod devtools_host;
 pub mod devtools_window;
 pub mod floating_host;
+pub mod flyout;
 pub mod form;
 pub mod frame_capture;
 pub mod gesture;
@@ -108,6 +110,16 @@ pub mod local_hover;
 pub mod mcp_settings;
 pub mod multi_window;
 pub mod overlay_manager;
+
+pub use avoidance_session::{
+    AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
+    DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP,
+};
+pub use flyout::{
+    DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
+    FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
+    FlyoutTierAssignment, MAX_FLYOUT_BACKDROP_TIERS, assign_non_overlapping_flyout_tiers,
+};
 pub mod performance;
 pub mod persistence;
 pub mod prelude;
@@ -4927,6 +4939,10 @@ pub enum WidgetSpec {
         scrollbar_style: unbound_widgets::ScrollBarStyle,
         persistence: unbound_widgets::ScrollPersistence,
         viewport_depth_z: u16,
+        /// 可选滚动条锚定宿主外框矩形（如 Flyout 外框），使滚动条严格贴紧宿主最右缘。
+        scrollbar_host_rect: Option<Rect>,
+        /// 可选滚动条锚定宿主世界树节点（单帧自适应落位后动态读取其 `world_rect`）。
+        scrollbar_host_node: Option<NodeId>,
     },
     /// 关闭滚动裁剪与平移作用域。
     ScrollScopeEnd,
@@ -5308,6 +5324,8 @@ pub struct ViewBuilder<'a> {
     focus: &'a mut FocusManager,
     declared_overlays: &'a mut FxHashSet<u64>,
     overlay_pending_ranges: &'a mut Vec<(u64, NodeId, usize, usize)>,
+    pending_flyout_placements: &'a mut Vec<crate::flyout::PendingFlyoutPlacement>,
+    avoidance_exclusion_zones: &'a mut Vec<unbound_widgets::avoidance::ExclusionZone>,
     window_content_overlay: &'a mut WindowContentOverlayState,
     workspace_pending_ranges: &'a mut Vec<(usize, usize)>,
     /// 当前是否处于 `OverlayKind::Tooltip` 构建作用域内（用于强制剥离命中区与焦点）。
@@ -8763,6 +8781,8 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                scrollbar_host_rect: None,
+                scrollbar_host_node: None,
             },
             z_base: self.z_base,
         });
@@ -8854,6 +8874,8 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_style,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                scrollbar_host_rect: None,
+                scrollbar_host_node: None,
             },
             z_base: self.z_base,
         });
@@ -9026,6 +9048,8 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                scrollbar_host_rect: None,
+                scrollbar_host_node: None,
             },
             z_base: self.z_base,
         });
@@ -10491,6 +10515,8 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_style,
                 persistence,
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                scrollbar_host_rect: None,
+                scrollbar_host_node: None,
             },
             z_base: self.z_base,
         });
@@ -10571,6 +10597,8 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_style,
                 persistence,
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                scrollbar_host_rect: None,
+                scrollbar_host_node: None,
             },
             z_base: self.z_base,
         });
@@ -11332,6 +11360,8 @@ impl<'a> ViewBuilder<'a> {
                             persistence: unbound_widgets::ScrollPersistence::Ephemeral,
                             viewport_depth_z: (80u16.saturating_add(popup.depth.saturating_mul(6)))
                                 .min(480),
+                            scrollbar_host_rect: None,
+                            scrollbar_host_node: None,
                         },
                         z_base: popup_z_u16,
                     });
@@ -12543,6 +12573,14 @@ pub struct AppRuntime<A: Application> {
     active_native_popups: FxHashMap<u64, unbound_platform::PopupWindowConfig>,
     /// 本帧归属于 `OverlayKind::Tooltip` 浮层的 `pending` 索引集合（发射后强制剥离命中区与焦点）。
     tooltip_pending_indices: FxHashSet<usize>,
+    /// 视口级防震荡避让会话（封装四级避让求解内核、非对称滞回与跨层排除区）。
+    avoidance_session: crate::avoidance_session::AvoidanceSession,
+    /// 本帧待单帧自适应落位与非重叠合批的 Flyout 列表。
+    pending_flyout_placements: Vec<crate::flyout::PendingFlyoutPlacement>,
+    /// 本帧因可用空间不足触发局部子树重排的 Flyout 确定性计数器（快路径为 0，单压缩为 1）。
+    flyout_subtree_relayout_count: usize,
+    /// 本帧最终提交至 GPU 的唯一 split_z 分段数（供非重叠同级合批确定性门禁断言）。
+    last_frame_split_z_tiers: usize,
     /// 运行时全局唯一的托管工具提示状态机（ADR-0035）。
     managed_tooltip: ManagedTooltipState,
     /// 应用层在指针事件归约中显式覆写的光标形态（跨重绘帧保活，避免帧末 `sync_router_context` 冲刷导致闪烁）。
@@ -12743,6 +12781,10 @@ impl<A: Application> AppRuntime<A> {
             window_owner_id: unbound_platform::WindowId(0),
             active_native_popups: FxHashMap::default(),
             tooltip_pending_indices: FxHashSet::default(),
+            avoidance_session: crate::avoidance_session::AvoidanceSession::default(),
+            pending_flyout_placements: Vec::new(),
+            flyout_subtree_relayout_count: 0,
+            last_frame_split_z_tiers: 0,
             managed_tooltip: ManagedTooltipState::default(),
             app_cursor_override: None,
             viewport_3d_slots: FxHashMap::default(),
@@ -15365,6 +15407,29 @@ impl<A: Application> AppRuntime<A> {
         &self.overlays
     }
 
+    /// 只读访问视口级防震荡避让会话。
+    #[must_use]
+    pub fn avoidance_session(&self) -> &crate::avoidance_session::AvoidanceSession {
+        &self.avoidance_session
+    }
+
+    /// 可变访问视口级防震荡避让会话（用于注册跨层 `ExclusionZone` 或标记活跃 `resize` 状态）。
+    pub fn avoidance_session_mut(&mut self) -> &mut crate::avoidance_session::AvoidanceSession {
+        &mut self.avoidance_session
+    }
+
+    /// 查询最近一帧因空间不足触发 `solve_subtree_with_measurer` 局部子树重排的 Flyout 次数。
+    #[must_use]
+    pub const fn flyout_subtree_relayout_count(&self) -> usize {
+        self.flyout_subtree_relayout_count
+    }
+
+    /// 查询最近一帧提交至 GPU 管线的去重 `split_z` 分段数（供非重叠同级 Flyout 合批门禁断言）。
+    #[must_use]
+    pub const fn last_frame_split_z_tiers(&self) -> usize {
+        self.last_frame_split_z_tiers
+    }
+
     /// 可变借用运行时覆盖层与焦点陷阱管理器。
     pub fn overlays_mut(&mut self) -> &mut OverlayManager {
         &mut self.overlays
@@ -17429,6 +17494,10 @@ impl<A: Application> AppRuntime<A> {
             self.glyph_cache.begin_frame(self.frame_count);
             let mut declared_overlays = FxHashSet::default();
             let mut overlay_pending_ranges = Vec::new();
+            self.pending_flyout_placements.clear();
+            let mut frame_avoidance_exclusion_zones: Vec<
+                unbound_widgets::avoidance::ExclusionZone,
+            > = Vec::new();
             let mut workspace_pending_ranges = Vec::new();
             let prev_window_overlay_key = self.window_content_overlay.begin_frame();
             let event_sender = self.ctx.event_sender();
@@ -17475,6 +17544,8 @@ impl<A: Application> AppRuntime<A> {
                 focus: &mut self.focus,
                 declared_overlays: &mut declared_overlays,
                 overlay_pending_ranges: &mut overlay_pending_ranges,
+                pending_flyout_placements: &mut self.pending_flyout_placements,
+                avoidance_exclusion_zones: &mut frame_avoidance_exclusion_zones,
                 window_content_overlay: &mut self.window_content_overlay,
                 workspace_pending_ranges: &mut workspace_pending_ranges,
                 in_tooltip_overlay: false,
@@ -17539,8 +17610,11 @@ impl<A: Application> AppRuntime<A> {
                 &overlay_pending_ranges,
                 &workspace_pending_ranges,
             );
+            if !frame_avoidance_exclusion_zones.is_empty() {
+                self.avoidance_session
+                    .set_exclusion_zones(frame_avoidance_exclusion_zones);
+            }
             self.reconcile_managed_tooltip_after_view();
-            self.sync_native_popups();
             let vanished: Vec<(u64, NodeId)> = self
                 .node_keys
                 .iter()
@@ -17567,6 +17641,8 @@ impl<A: Application> AppRuntime<A> {
             );
             let layout_started = Instant::now();
             self.layout_pending(pass_dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
+            // 原生越界弹出窗检测放在 `layout_pending` 之后，确保直接使用本帧单帧自适应测量落位后的精确边界。
+            self.sync_native_popups();
             layout_elapsed_ms += layout_started.elapsed().as_secs_f32() * 1000.0;
             if convergence_pass == 0 {
                 let layout_query = LayoutQuery {
@@ -19290,8 +19366,14 @@ impl<A: Application> AppRuntime<A> {
         }
         // 此时 `ViewBuilder` 已释放且浮层延迟队列与世界树清理完成，安全派发锚点裁剪回执；
         // 保底标记 `PAINT`，避免应用在 `OverlayDismissed` 返回 `DirtyFlags::NONE` 时未调度下一帧清理 `dismissed`。
-        if !pruned_by_anchor.is_empty() {
-            for node in pruned_by_anchor {
+        let mut dismissed_nodes = self.overlays.take_group_dismissed();
+        for node in pruned_by_anchor {
+            if !dismissed_nodes.contains(&node) {
+                dismissed_nodes.push(node);
+            }
+        }
+        if !dismissed_nodes.is_empty() {
+            for node in dismissed_nodes {
                 let _ = self.dispatch(AppEvent::OverlayDismissed { node });
             }
             self.mark(DirtyFlags::PAINT);

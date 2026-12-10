@@ -25,6 +25,7 @@ mod devtools_inspector_l3;
 mod devtools_perf_suite;
 mod devtools_vram_suite;
 mod event_bubbling;
+mod flyout_runtime;
 mod form_binding;
 mod form_validation;
 mod gesture_session;

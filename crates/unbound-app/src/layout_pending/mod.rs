@@ -6,6 +6,7 @@
 mod address_bar;
 mod canvas;
 mod controls;
+mod flyouts;
 mod media;
 mod navigation;
 mod overlays;
@@ -190,6 +191,9 @@ impl<A: Application> AppRuntime<A> {
             self.last_layout_stats = LayoutStats::default();
         }
 
+        // 锚定浮层单帧自适应落位与非重叠同级 Flyout split_z 合批（位于 Taffy 求解后、图元发射前）。
+        self.resolve_adaptive_flyouts_and_batch_split_z(self.ctx.font_scale());
+
         self.mounted_widgets.clear();
         self.sub_widget_rects.clear();
         self.scroll_areas.clear();
@@ -370,6 +374,16 @@ impl<A: Application> AppRuntime<A> {
         self.caret_blink.end_frame(self.ctx.window_focused);
         self.finalize_title_bar_slot_shields(&pending_slot_shields);
         self.finalize_scroll_areas_and_overlays();
+        // 统计本帧提交至 GPU 的唯一 split_z 层级数，供同级合批确定性门禁断言。
+        let mut unique_split_z: Vec<u16> = self
+            .collector
+            .backdrops
+            .iter()
+            .filter_map(|b| (b.z > 0).then_some(b.z))
+            .collect();
+        unique_split_z.sort_unstable();
+        unique_split_z.dedup();
+        self.last_frame_split_z_tiers = unique_split_z.len();
         self.pending = pending;
     }
 }
