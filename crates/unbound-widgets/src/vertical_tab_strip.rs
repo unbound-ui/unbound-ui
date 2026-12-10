@@ -1,25 +1,32 @@
-//! 窗口级垂直标签栏控件：固定展开态（顶部 4–5 列固定图标网格 + 持久化滚动列表）、
-//! 右边缘拖拽调宽（`160..=360dp`）以及折叠窄图标条（`48dp`）悬停亚克力浮层展开（ADR-0060 / ADR-0069 / ADR-0070）。
+//! 窗口级 Edge 风格垂直标签栏控件：顶部紧凑标签操作与折叠/图钉矢量按钮、
+//! 顶部 4–5 列固定图标网格 + 1px 分割线、透明未激活行 + 悬停渐显关闭钮、
+//! 双态新建标签页按钮（未溢出紧跟末标签且带 `Ctrl+T` 提示 / 溢出吸底固定）、
+//! 右边缘拖拽调宽（`160..=360dp`）以及 `48dp` 窄图标条 `120ms`/`200ms` 防抖亚克力悬停展开与弹窗锁定
+//! （ADR-0060 / ADR-0069 / ADR-0070 / Spec #1143）。
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
-use unbound_icons::{IconRenderOptions, IconSource};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{CursorKind, HitRegion};
-use unbound_math::{Rect, Vec2};
+use unbound_math::{Rect, Vec2, f16};
+use unbound_text::SpanColor;
 use unbound_theme::Token;
 
 use crate::button::BUTTON_LAYER;
 use crate::icon_renderer::IconDrawCommand;
 use crate::overlay::BackdropRequest;
-use crate::primitive::{curve_stroke, glyphs_with_opacity, instance, outlined, surface};
+use crate::primitive::{
+    curve_stroke, glyphs_colored, glyphs_with_opacity, instance, outlined, surface,
+};
 use crate::scroll::{PersistKey, ScrollPersistence, ScrollableArea};
 use crate::shell::icon_badge_rect;
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_SHELL_CORNER_RADIUS};
 use crate::workspace_chrome::{
-    ColorGroupHeaderLayout, WorkspaceTabVisualItem, WorkspaceZLayer,
+    ColorGroupHeaderLayout, WorkspaceTabVisualItem, WorkspaceZLayer, workspace_color_group_add_node,
+    workspace_color_group_contrast_fg, workspace_color_group_edit_node,
     workspace_color_group_header_node, workspace_tab_add_node, workspace_tab_card_node,
     workspace_tab_close_node,
 };
@@ -42,7 +49,7 @@ pub const VERTICAL_STRIP_COLLAPSED_WIDTH: f32 = 48.0;
 /// 垂直标签栏右边缘调宽热区厚度（单位：dp）。
 pub const VERTICAL_STRIP_RESIZE_HANDLE_WIDTH: f32 = 5.0;
 
-/// 垂直标签栏顶部菜单/工作空间槽位高度（单位：dp）。
+/// 垂直标签栏顶部工具按钮槽位高度（单位：dp）。
 pub const VERTICAL_STRIP_HEADER_HEIGHT: f32 = 36.0;
 
 /// 垂直标签栏普通标签单行高度（单位：dp）。
@@ -66,8 +73,20 @@ pub const VERTICAL_COLOR_GROUP_HEADER_HEIGHT: f32 = 28.0;
 /// 垂直标签栏色彩组左侧色条宽度（单位：dp）。
 pub const VERTICAL_COLOR_GROUP_BAR_WIDTH: f32 = 3.0;
 
+/// 垂直标签栏色彩组右侧快捷操作图标按钮尺寸（单位：dp）。
+pub const VERTICAL_COLOR_GROUP_ACTION_SIZE: f32 = 22.0;
+
+/// 垂直标签栏 `1px` 分割线高度（单位：dp）。
+pub const VERTICAL_STRIP_DIVIDER_HEIGHT: f32 = 1.0;
+
 /// 折叠态悬停浮层应用内亚克力模糊半径（ADR-0069）。
 pub const VERTICAL_STRIP_FLYOUT_BLUR: f32 = 16.0;
+
+/// 折叠窄条指针进入后触发展开亚克力浮层的防抖延迟（毫秒）。
+pub const VERTICAL_STRIP_HOVER_OPEN_DELAY_MS: f32 = 120.0;
+
+/// 指针离开悬停亚克力浮层后触发收起的防抖延迟（毫秒）。
+pub const VERTICAL_STRIP_HOVER_CLOSE_DELAY_MS: f32 = 200.0;
 
 /// 垂直标签栏右边缘调宽手柄的确定性节点键。
 #[must_use]
@@ -81,7 +100,7 @@ pub const fn vertical_tab_pin_toggle_node(group_key: u64) -> u64 {
     group_key ^ 0x5654_5049_0000_0072u64
 }
 
-/// 垂直标签栏左上角菜单/工作空间按钮槽位的确定性节点键。
+/// 垂直标签栏左上角标签操作菜单触发按钮的确定性节点键。
 #[must_use]
 pub const fn vertical_tab_workspace_menu_node(group_key: u64) -> u64 {
     group_key ^ 0x5654_5753_0000_0073u64
@@ -99,6 +118,106 @@ pub const fn vertical_tab_flyout_overlay_node(group_key: u64) -> u64 {
     group_key ^ 0x5654_464C_0000_0075u64
 }
 
+/// 折叠态 `48dp` 窄图标条的 `120ms` 展开 / `200ms` 收起防抖与弹窗锁定状态机。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VerticalTabStripHoverState {
+    /// 亚克力浮层当前是否处于展开态。
+    pub flyout_open: bool,
+    /// 指针进入后累计等待展开的毫秒数。
+    pub pending_open_ms: f32,
+    /// 指针离开后累计等待收起的毫秒数。
+    pub pending_close_ms: f32,
+    /// 当前是否被右键菜单、色彩组编辑气泡或拖拽会话强制锁定展开态。
+    pub locked_by_overlay: bool,
+}
+
+impl VerticalTabStripHoverState {
+    /// 构造默认关闭态的悬停展开控制器。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            flyout_open: false,
+            pending_open_ms: 0.0,
+            pending_close_ms: 0.0,
+            locked_by_overlay: false,
+        }
+    }
+
+    /// 推进一帧悬停防抖状态机；若 `flyout_open` 发生变化则返回 `true`。
+    ///
+    /// - 当 `locked_by_overlay == true` 时（右键菜单、编辑气泡或拖拽打开），若已展开则强制锁定绝不塌陷；
+    /// - 指针进入且未展开：累计达 `120ms` 展开；
+    /// - 指针离开且已展开且未锁定：累计达 `200ms` 收起。
+    pub fn advance(&mut self, dt_ms: f32, pointer_inside: bool, locked_by_overlay: bool) -> bool {
+        let dt = dt_ms.max(0.0);
+        let prev = self.flyout_open;
+        self.locked_by_overlay = locked_by_overlay;
+
+        if locked_by_overlay {
+            self.pending_close_ms = 0.0;
+            if pointer_inside && !self.flyout_open {
+                self.pending_open_ms += dt;
+                if self.pending_open_ms >= VERTICAL_STRIP_HOVER_OPEN_DELAY_MS {
+                    self.flyout_open = true;
+                    self.pending_open_ms = 0.0;
+                }
+            } else {
+                self.pending_open_ms = 0.0;
+            }
+            return self.flyout_open != prev;
+        }
+
+        if pointer_inside {
+            self.pending_close_ms = 0.0;
+            if !self.flyout_open {
+                self.pending_open_ms += dt;
+                if self.pending_open_ms >= VERTICAL_STRIP_HOVER_OPEN_DELAY_MS {
+                    self.flyout_open = true;
+                    self.pending_open_ms = 0.0;
+                }
+            }
+        } else {
+            self.pending_open_ms = 0.0;
+            if self.flyout_open {
+                self.pending_close_ms += dt;
+                if self.pending_close_ms >= VERTICAL_STRIP_HOVER_CLOSE_DELAY_MS {
+                    self.flyout_open = false;
+                    self.pending_close_ms = 0.0;
+                }
+            }
+        }
+        self.flyout_open != prev
+    }
+
+    /// 立即强制展开亚克力浮层并清零防抖计时。
+    pub fn force_open(&mut self) {
+        self.flyout_open = true;
+        self.pending_open_ms = 0.0;
+        self.pending_close_ms = 0.0;
+    }
+
+    /// 立即强制收起亚克力浮层并清零防抖计时。
+    pub fn force_close(&mut self) {
+        self.flyout_open = false;
+        self.pending_open_ms = 0.0;
+        self.pending_close_ms = 0.0;
+        self.locked_by_overlay = false;
+    }
+}
+
+/// 垂直标签栏单个色彩组标题行的紧凑药丸与右侧快捷图标布局。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VerticalColorGroupHeaderControls {
+    /// 对应 `unbound_workspace::ColorGroupId` 的原始数值键。
+    pub color_group_id: u64,
+    /// 左侧紧凑彩色圆角药丸矩形（含折叠箭头与组名）。
+    pub pill_rect: Rect,
+    /// 右侧组内新建标签 (`+`) 图标按钮矩形（仅展开态可见）。
+    pub add_button_rect: Option<Rect>,
+    /// 右侧编辑分组 (`✎`) 图标按钮矩形（仅展开态可见）。
+    pub edit_button_rect: Option<Rect>,
+}
+
 /// 垂直标签栏几何布局计算结果。
 #[derive(Clone, Debug, PartialEq)]
 pub struct VerticalTabStripLayout {
@@ -108,17 +227,19 @@ pub struct VerticalTabStripLayout {
     pub collapsed_mode: bool,
     /// 顶部固定图标网格列数（展开态 `4..=5`，折叠态 `1`）。
     pub pinned_columns: usize,
-    /// 顶部菜单/工作空间槽位与固定钮区域矩形。
+    /// 顶部工具按钮行区域矩形。
     pub top_slot_rect: Option<Rect>,
-    /// 左上角工作空间/菜单按钮矩形。
+    /// 左上角紧凑标签操作（`v`）图标按钮矩形。
     pub workspace_menu_button_rect: Option<Rect>,
-    /// 固定/折叠切换按钮矩形。
+    /// 右上角固定/折叠切换矢量按钮矩形。
     pub pin_toggle_button_rect: Option<Rect>,
     /// 顶部固定标签图标网格矩形。
     pub pinned_grid_rect: Rect,
+    /// 固定标签网格下方的 `1px` 水平分割线矩形（有固定标签时存在）。
+    pub pinned_divider_rect: Option<Rect>,
     /// 下方普通标签与色彩组可滚动视口矩形。
     pub scroll_viewport_rect: Rect,
-    /// 滚动区内容总高度（含全部展开标签、色彩组头与新建按钮）。
+    /// 滚动区内容总高度（含全部展开标签与色彩组头）。
     pub total_scroll_content_height: f32,
     /// 最大可纵向滚动偏移。
     pub max_scroll_y: f32,
@@ -130,10 +251,18 @@ pub struct VerticalTabStripLayout {
     pub close_rects: Vec<Option<Rect>>,
     /// 所有标签色彩组标题头布局列表。
     pub color_group_headers: Vec<ColorGroupHeaderLayout>,
-    /// 展开态色彩组左侧纵向色条列表 `(rect, rgba)`。
+    /// 与 `color_group_headers` 等长的紧凑药丸与右侧 `+` / `✎` 按钮布局。
+    pub color_group_controls: Vec<VerticalColorGroupHeaderControls>,
+    /// 展开态色彩组左侧纵向 `3px` 色条列表 `(rect, rgba)`。
     pub color_group_bars: Vec<(Rect, [u8; 4])>,
-    /// 底部 `+` 新建标签按钮矩形。
+    /// 折叠态 `48dp` 窄条保留的组色点/短色条指示列表 `(rect, rgba)`。
+    pub collapsed_group_dots: Vec<(Rect, [u8; 4])>,
+    /// `+ New Tab` 上方的 `1px` 水平分割线矩形（双态定位）。
+    pub add_divider_rect: Option<Rect>,
+    /// `+ New Tab` 新建标签按钮矩形（未溢出紧跟末标签，溢出时吸底固定）。
     pub add_button_rect: Option<Rect>,
+    /// `+ New Tab` 当前是否处于溢出吸底固定态。
+    pub add_button_sticky: bool,
     /// 右边缘 `5dp` 调宽手柄矩形（仅非折叠展开态存在）。
     pub resize_edge_rect: Option<Rect>,
 }
@@ -162,21 +291,19 @@ impl VerticalTabStripLayout {
                 inner_w,
                 VERTICAL_STRIP_HEADER_HEIGHT - 6.0,
             );
-            let btn_size = 26.0_f32;
-            let menu_r = Rect::new(
-                slot_r.origin.x,
-                slot_r.origin.y + (slot_r.size.y - btn_size) * 0.5,
-                if collapsed_mode {
-                    inner_w.min(34.0)
-                } else {
-                    (inner_w - if show_pin_toggle { btn_size + 4.0 } else { 0.0 }).max(btn_size)
-                },
-                btn_size,
-            );
+            let btn_size = 28.0_f32.min(inner_w);
+            let btn_y = slot_r.origin.y + (slot_r.size.y - btn_size) * 0.5;
+            // 左上角改为 Edge 风格紧凑 `v` 图标钮（展开与 48dp 折叠态均居中/左对齐保持紧凑方块）。
+            let menu_x = if collapsed_mode {
+                slot_r.origin.x + (slot_r.size.x - btn_size) * 0.5
+            } else {
+                slot_r.origin.x
+            };
+            let menu_r = Rect::new(menu_x, btn_y, btn_size, btn_size);
             let pin_r = if show_pin_toggle && !collapsed_mode {
                 Some(Rect::new(
                     slot_r.max().x - btn_size,
-                    slot_r.origin.y + (slot_r.size.y - btn_size) * 0.5,
+                    btn_y,
                     btn_size,
                     btn_size,
                 ))
@@ -186,7 +313,7 @@ impl VerticalTabStripLayout {
             cursor_y = slot_r.max().y + 6.0;
             (Some(slot_r), Some(menu_r), pin_r)
         } else if show_pin_toggle && !collapsed_mode {
-            let btn_size = 24.0_f32;
+            let btn_size = 26.0_f32;
             let pin_r = Rect::new(
                 bounds.max().x - pad_x - btn_size,
                 cursor_y,
@@ -202,7 +329,7 @@ impl VerticalTabStripLayout {
         let mut tab_rects = vec![Rect::ZERO; count];
         let mut close_rects = vec![None; count];
 
-        // 1. 顶部固定标签网格（展开态每行 4–5 个，折叠态收为单列图标）。
+        // 1. 顶部固定标签网格（展开态每行 4–5 个，折叠态收为单列图标），下方增设 1px 分割线。
         let pinned_indices: Vec<usize> = items
             .iter()
             .enumerate()
@@ -225,6 +352,7 @@ impl VerticalTabStripLayout {
         };
 
         let pinned_start_y = cursor_y;
+        let mut pinned_divider_rect = None;
         if !pinned_indices.is_empty() {
             let cols = pinned_columns.max(1);
             let cell_w = if collapsed_mode {
@@ -242,10 +370,17 @@ impl VerticalTabStripLayout {
                 tab_rects[item_idx] = Rect::new(x, y, cell_w, tile_size);
             }
             let rows = pinned_indices.len().div_ceil(cols);
-            cursor_y = pinned_start_y
+            let grid_bottom = pinned_start_y
                 + rows as f32 * tile_size
-                + rows.saturating_sub(1) as f32 * VERTICAL_PINNED_TILE_GAP
-                + 8.0;
+                + rows.saturating_sub(1) as f32 * VERTICAL_PINNED_TILE_GAP;
+            let div_y = grid_bottom + 6.0;
+            pinned_divider_rect = Some(Rect::new(
+                bounds.origin.x + pad_x,
+                div_y,
+                inner_w,
+                VERTICAL_STRIP_DIVIDER_HEIGHT,
+            ));
+            cursor_y = div_y + VERTICAL_STRIP_DIVIDER_HEIGHT + 6.0;
         }
         let pinned_grid_rect = Rect::new(
             bounds.origin.x + pad_x,
@@ -254,22 +389,8 @@ impl VerticalTabStripLayout {
             (cursor_y - pinned_start_y).max(0.0),
         );
 
-        // 2. 下方普通标签与色彩组放入纵向可滚动区域。
+        // 2. 预扫描下方普通标签与色彩组总高度，用于判定双态 `+ New Tab` 是紧跟末标签还是吸底固定。
         let scroll_viewport_y = cursor_y;
-        let footer_reserve = if allow_add {
-            VERTICAL_TAB_ROW_HEIGHT + 10.0
-        } else {
-            6.0
-        };
-        let scroll_viewport_h = (bounds.max().y - scroll_viewport_y - footer_reserve).max(0.0);
-        let scroll_viewport_rect = Rect::new(
-            bounds.origin.x,
-            scroll_viewport_y,
-            bounds.size.x,
-            scroll_viewport_h,
-        );
-
-        // 预扫描滚动内容总高度以钳制 scroll_y。
         let mut content_h = 0.0_f32;
         let mut scan_idx = 0;
         while scan_idx < count {
@@ -306,12 +427,33 @@ impl VerticalTabStripLayout {
             }
         }
 
+        let add_section_h = if allow_add {
+            4.0 + VERTICAL_STRIP_DIVIDER_HEIGHT + 4.0 + VERTICAL_TAB_ROW_HEIGHT + 6.0
+        } else {
+            6.0
+        };
+        let avail_total_h = (bounds.max().y - scroll_viewport_y - 6.0).max(0.0);
+        let add_button_sticky = allow_add && (content_h + add_section_h > avail_total_h + 0.5);
+        let scroll_viewport_h = if add_button_sticky {
+            (bounds.max().y - scroll_viewport_y - add_section_h).max(0.0)
+        } else {
+            avail_total_h
+        };
+        let scroll_viewport_rect = Rect::new(
+            bounds.origin.x,
+            scroll_viewport_y,
+            bounds.size.x,
+            scroll_viewport_h,
+        );
+
         let max_scroll_y = (content_h - scroll_viewport_h).max(0.0);
         let clamped_scroll_y = scroll_y.clamp(0.0, max_scroll_y);
 
-        // 3. 按钳制后的 scroll_y 排布普通标签、色彩组头与左色条。
+        // 3. 按钳制后的 scroll_y 排布普通标签、色彩组紧凑药丸头、右侧 `+`/`✎` 钮与左 `3px` 色条。
         let mut color_group_headers = Vec::new();
+        let mut color_group_controls = Vec::new();
         let mut color_group_bars = Vec::new();
+        let mut collapsed_group_dots = Vec::new();
         let mut flow_y = scroll_viewport_y - clamped_scroll_y;
         let mut idx = 0;
         while idx < count {
@@ -355,14 +497,71 @@ impl VerticalTabStripLayout {
                     first_item_index: idx,
                     rect: header_clipped,
                 });
+
+                // 计算紧凑药丸宽度与右侧 `+` / `✎` 图标按钮矩形。
+                let (pill_rect, add_btn, edit_btn) = if header_clipped.size.y > 4.0 {
+                    if collapsed_mode {
+                        let dot_r = Rect::new(
+                            header_clipped.origin.x + (header_clipped.size.x - 16.0).max(0.0) * 0.5,
+                            header_clipped.origin.y + (header_clipped.size.y - 16.0).max(0.0) * 0.5,
+                            16.0_f32.min(header_clipped.size.x),
+                            16.0_f32.min(header_clipped.size.y),
+                        );
+                        collapsed_group_dots.push((dot_r, tag.rgba));
+                        (dot_r, None, None)
+                    } else {
+                        let act_sz = VERTICAL_COLOR_GROUP_ACTION_SIZE.min(header_raw.size.y - 2.0);
+                        let act_y = header_raw.origin.y + (header_raw.size.y - act_sz) * 0.5;
+                        let edit_r = clip_rect_vertical(
+                            Rect::new(header_raw.max().x - act_sz, act_y, act_sz, act_sz),
+                            scroll_viewport_rect,
+                        );
+                        let add_r = clip_rect_vertical(
+                            Rect::new(
+                                header_raw.max().x - act_sz * 2.0 - 2.0,
+                                act_y,
+                                act_sz,
+                                act_sz,
+                            ),
+                            scroll_viewport_rect,
+                        );
+                        let max_pill_w = (inner_w - act_sz * 2.0 - 10.0).max(36.0);
+                        let display_len = if tag.title.trim().is_empty() {
+                            format!("{}", end - idx).chars().count()
+                        } else {
+                            tag.title.trim().chars().count()
+                        };
+                        let pill_w = ((display_len as f32) * 7.2 + 30.0).clamp(40.0, max_pill_w);
+                        let pill_h = 22.0_f32.min(header_raw.size.y);
+                        let pill_y = header_raw.origin.y + (header_raw.size.y - pill_h) * 0.5;
+                        let pill_r = clip_rect_vertical(
+                            Rect::new(header_raw.origin.x, pill_y, pill_w, pill_h),
+                            scroll_viewport_rect,
+                        );
+                        (
+                            pill_r,
+                            (add_r.size.y > 4.0).then_some(add_r),
+                            (edit_r.size.y > 4.0).then_some(edit_r),
+                        )
+                    }
+                } else {
+                    (Rect::ZERO, None, None)
+                };
+                color_group_controls.push(VerticalColorGroupHeaderControls {
+                    color_group_id: cg_id,
+                    pill_rect,
+                    add_button_rect: add_btn,
+                    edit_button_rect: edit_btn,
+                });
+
                 flow_y += VERTICAL_COLOR_GROUP_HEADER_HEIGHT + VERTICAL_TAB_ROW_GAP;
 
                 if !tag.collapsed {
                     let bar_start_y = flow_y;
                     let member_x_indent = if collapsed_mode {
-                        0.0
+                        5.0
                     } else {
-                        VERTICAL_COLOR_GROUP_BAR_WIDTH + 5.0
+                        VERTICAL_COLOR_GROUP_BAR_WIDTH + 6.0
                     };
                     for m_idx in idx..end {
                         let row_raw = Rect::new(
@@ -408,15 +607,45 @@ impl VerticalTabStripLayout {
             }
         }
 
-        let add_button_rect = if allow_add {
-            Some(Rect::new(
-                bounds.origin.x + pad_x,
-                (bounds.max().y - VERTICAL_TAB_ROW_HEIGHT - 6.0).max(scroll_viewport_rect.max().y),
-                inner_w,
-                VERTICAL_TAB_ROW_HEIGHT,
-            ))
+        // 4. 双态 `+ New Tab` 按钮与上方 `1px` 分割线：未溢出紧跟末标签，溢出时吸底固定。
+        let (add_divider_rect, add_button_rect) = if allow_add {
+            if add_button_sticky {
+                let div_y = scroll_viewport_rect.max().y + 2.0;
+                let btn_y = div_y + VERTICAL_STRIP_DIVIDER_HEIGHT + 4.0;
+                (
+                    Some(Rect::new(
+                        bounds.origin.x + pad_x,
+                        div_y,
+                        inner_w,
+                        VERTICAL_STRIP_DIVIDER_HEIGHT,
+                    )),
+                    Some(Rect::new(
+                        bounds.origin.x + pad_x,
+                        btn_y,
+                        inner_w,
+                        VERTICAL_TAB_ROW_HEIGHT,
+                    )),
+                )
+            } else {
+                let div_y = flow_y + 4.0;
+                let btn_y = div_y + VERTICAL_STRIP_DIVIDER_HEIGHT + 4.0;
+                (
+                    Some(Rect::new(
+                        bounds.origin.x + pad_x,
+                        div_y,
+                        inner_w,
+                        VERTICAL_STRIP_DIVIDER_HEIGHT,
+                    )),
+                    Some(Rect::new(
+                        bounds.origin.x + pad_x,
+                        btn_y,
+                        inner_w,
+                        VERTICAL_TAB_ROW_HEIGHT,
+                    )),
+                )
+            }
         } else {
-            None
+            (None, None)
         };
 
         let resize_edge_rect = if !collapsed_mode {
@@ -438,6 +667,7 @@ impl VerticalTabStripLayout {
             workspace_menu_button_rect,
             pin_toggle_button_rect,
             pinned_grid_rect,
+            pinned_divider_rect,
             scroll_viewport_rect,
             total_scroll_content_height: content_h,
             max_scroll_y,
@@ -445,10 +675,20 @@ impl VerticalTabStripLayout {
             tab_rects,
             close_rects,
             color_group_headers,
+            color_group_controls,
             color_group_bars,
+            collapsed_group_dots,
+            add_divider_rect,
             add_button_rect,
+            add_button_sticky,
             resize_edge_rect,
         }
+    }
+
+    /// 将垂直滚轮增量应用至当前滚动偏移并钳制在 `0.0..=max_scroll_y`。
+    #[must_use]
+    pub fn apply_wheel_scroll(&self, wheel_delta_y: f32) -> f32 {
+        (self.scroll_y - wheel_delta_y).clamp(0.0, self.max_scroll_y)
     }
 }
 
@@ -469,7 +709,7 @@ fn compute_close_rect(raw: Rect, clipped: Rect) -> Rect {
     clip_rect_vertical(Rect::new(x, y, btn, btn), clipped)
 }
 
-/// 窗口级垂直标签栏控件。
+/// 窗口级 Edge 风格垂直标签栏控件。
 #[derive(Clone, Debug, PartialEq)]
 pub struct VerticalTabStripWidget {
     /// 所属标签组键（用于派生确定性子热区键）。
@@ -484,16 +724,26 @@ pub struct VerticalTabStripWidget {
     pub hover_flyout_open: bool,
     /// 浮层展开宽度（钳制在 `160..=360dp`）。
     pub flyout_width: f32,
-    /// 是否显示底部 `+` 新建标签按钮。
+    /// 是否显示 `+ New Tab` 新建标签按钮。
     pub allow_add: bool,
-    /// 是否在顶部预留菜单/工作空间按钮槽位（融合态）。
+    /// 是否在顶部预留标签操作与折叠/图钉按钮槽位。
     pub show_top_slot: bool,
-    /// 是否显示固定/折叠切换按钮。
+    /// 是否显示右上角固定/折叠切换按钮。
     pub show_pin_toggle: bool,
-    /// 当前是否已固定展开。
+    /// 当前是否已固定展开（`true` 显示向左折叠图标，`false` 在悬停浮层显示图钉图标）。
     pub is_pinned: bool,
     /// 拖拽重排/吸回时的水平 `2px` 插入线 Y 坐标（`None` 时不显示）。
     pub insert_indicator_y: Option<f32>,
+    /// 当前指针悬停的普通/固定标签槽位 ID（用于透明未激活行悬停高亮与悬停渐显关闭钮）。
+    pub hovered_slot_id: Option<u64>,
+    /// 当前指针是否悬停在 `+ New Tab` 按钮上。
+    pub hovered_add_button: bool,
+    /// 当前指针悬停的色彩组 ID。
+    pub hovered_color_group_id: Option<u64>,
+    /// 慢拖成组 400ms 预览态目标 `(slot_id, rgba)`，在对应标签行外缘绘制 `2px` 组色轮廓环。
+    pub group_merge_preview: Option<(u64, [u8; 4])>,
+    /// `+ New Tab` 右侧展示的快捷键提示（默认 `Some("Ctrl+T")`）。
+    pub new_tab_shortcut_hint: Option<String>,
     /// 控件整体不透明度。
     pub opacity: f32,
     /// 底层交互是否被高优先级遮罩屏蔽。
@@ -505,7 +755,7 @@ pub struct VerticalTabStripWidget {
 }
 
 impl VerticalTabStripWidget {
-    /// 构造默认垂直标签栏控件。
+    /// 构造默认 Edge 风格垂直标签栏控件。
     #[must_use]
     pub fn new(group_key: u64, items: Vec<WorkspaceTabVisualItem>) -> Self {
         Self {
@@ -520,6 +770,11 @@ impl VerticalTabStripWidget {
             show_pin_toggle: true,
             is_pinned: true,
             insert_indicator_y: None,
+            hovered_slot_id: None,
+            hovered_add_button: false,
+            hovered_color_group_id: None,
+            group_merge_preview: None,
+            new_tab_shortcut_hint: Some("Ctrl+T".to_owned()),
             opacity: 1.0,
             interaction_blocked: false,
             z: WorkspaceZLayer::FusedTabStrip.z_base(),
@@ -543,55 +798,56 @@ impl VerticalTabStripWidget {
     ) {
         let opacity = self.opacity.clamp(0.0, 1.0);
 
-        // 1. 顶部菜单/工作空间槽位与固定按钮。
+        // 1. 顶部双矢量图标按钮：左侧紧凑 `v` 标签操作菜单钮 + 右上角 `<|` 折叠 / `Pin` 图钉切换钮。
         if let Some(menu_r) = layout.workspace_menu_button_rect {
             let menu_key = vertical_tab_workspace_menu_node(self.group_key);
-            let mut bg = surface(menu_r, 6.0, Token::CARD_BG, z + 1);
-            bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity);
+            let mut bg = surface(menu_r, 6.0, Token::HOVER, z + 1);
+            bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity * 0.55);
             primitives.push(bg);
-            if !layout.collapsed_mode {
-                let label_rect = Rect::new(
-                    menu_r.origin.x + 8.0,
-                    menu_r.origin.y,
-                    (menu_r.size.x - 16.0).max(4.0),
-                    menu_r.size.y,
-                );
-                emit_vertical_text(
-                    ui_ctx,
-                    "Workspaces",
-                    label_rect,
-                    12.0,
-                    600,
-                    AlignX::Left,
-                    Token::TEXT_PRIMARY,
-                    opacity,
-                    z + 2,
-                    primitives,
-                    payloads,
-                );
-            }
+            icons.push(IconDrawCommand::centered(
+                IconSource::fluent(FluentIcon::ChevronDown),
+                menu_r,
+                14.0,
+                IconRenderOptions::new(Token::TEXT_PRIMARY)
+                    .with_opacity(opacity)
+                    .with_z(z + 3),
+            ));
             if !self.interaction_blocked {
                 hits.push(
-                    HitRegion::new(menu_key, layer, u32::from(z + 2), menu_r)
+                    HitRegion::new(menu_key, layer, u32::from(z + 3), menu_r)
                         .with_cursor(CursorKind::Pointer),
                 );
                 focus_order.push(menu_key);
             }
             a11y_children.push((
                 menu_key,
-                A11yNode::new(Role::Button, "Workspaces".to_owned(), menu_r),
+                A11yNode::new(Role::Button, "Tab Actions".to_owned(), menu_r),
             ));
         }
 
         if let Some(pin_r) = layout.pin_toggle_button_rect {
             let pin_key = vertical_tab_pin_toggle_node(self.group_key);
-            let mut bg = surface(pin_r, 6.0, Token::CARD_BG, z + 1);
-            bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity);
-            primitives.push(bg);
-            let pin_label = if self.is_pinned { "Unpin" } else { "Pin" };
+            let pin_icon = if self.is_pinned {
+                FluentIcon::ChevronsLeft
+            } else {
+                FluentIcon::Pin
+            };
+            let pin_label = if self.is_pinned {
+                "Collapse vertical tabs"
+            } else {
+                "Pin vertical tabs"
+            };
+            icons.push(IconDrawCommand::centered(
+                IconSource::fluent(pin_icon),
+                pin_r,
+                15.0,
+                IconRenderOptions::new(Token::TEXT_SECONDARY)
+                    .with_opacity(opacity)
+                    .with_z(z + 3),
+            ));
             if !self.interaction_blocked {
                 hits.push(
-                    HitRegion::new(pin_key, layer, u32::from(z + 2), pin_r)
+                    HitRegion::new(pin_key, layer, u32::from(z + 3), pin_r)
                         .with_cursor(CursorKind::Pointer),
                 );
                 focus_order.push(pin_key);
@@ -602,84 +858,188 @@ impl VerticalTabStripWidget {
             ));
         }
 
-        // 2. 色彩组左色条与可折叠组头。
+        // 1b. 固定标签网格下方 `1px` 水平分割线。
+        if let Some(div_r) = layout.pinned_divider_rect {
+            let mut div = surface(div_r, 0.0, Token::DIVIDER, z + 1);
+            div.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity);
+            primitives.push(div);
+        }
+
+        // 2. 色彩组左侧连续 `3px` 竖条、Edge 风格紧凑药丸组头与右侧 `+` / `✎` 快捷按钮。
         for (bar_r, rgba) in &layout.color_group_bars {
             primitives.push(rgba_surface(*bar_r, 1.5, *rgba, z + 1, opacity));
         }
-        for header in &layout.color_group_headers {
+        for (header, ctrl) in layout
+            .color_group_headers
+            .iter()
+            .zip(layout.color_group_controls.iter())
+        {
             if header.rect.size.x <= 1.0 || header.rect.size.y <= 1.0 {
                 continue;
             }
             let h_key = workspace_color_group_header_node(self.group_key, header.color_group_id);
-            let pill = rgba_surface(header.rect, 6.0, header.rgba, z + 2, opacity * 0.85);
-            primitives.push(pill);
-            if header.contains_active && header.collapsed {
-                let mut ring = outlined(
-                    header.rect,
-                    6.0,
-                    Token::NONE,
-                    Token::ACCENT,
-                    1.5,
-                    0.0,
-                    z + 2,
-                );
-                ring.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity);
-                primitives.push(ring);
-            }
+            let pill_r = ctrl.pill_rect;
+            if pill_r.size.x > 1.0 && pill_r.size.y > 1.0 {
+                let pill_radius = if layout.collapsed_mode {
+                    pill_r.size.x * 0.5
+                } else {
+                    6.0_f32.min(pill_r.size.y * 0.5)
+                };
+                primitives.push(rgba_surface(pill_r, pill_radius, header.rgba, z + 2, opacity));
 
-            if !layout.collapsed_mode {
-                let title_text = if header.title.trim().is_empty() {
-                    format!("Group ({})", header.member_count)
+                if header.contains_active && header.collapsed {
+                    let mut ring = outlined(
+                        pill_r,
+                        pill_radius,
+                        Token::NONE,
+                        Token::ACCENT,
+                        1.5,
+                        0.0,
+                        z + 3,
+                    );
+                    ring.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 3, opacity);
+                    primitives.push(ring);
+                }
+
+                if !layout.collapsed_mode {
+                    let fg_rgba = workspace_color_group_contrast_fg(header.rgba);
+                    let chevron = if header.collapsed {
+                        FluentIcon::ChevronRight
+                    } else {
+                        FluentIcon::ChevronDown
+                    };
+                    let chev_r = Rect::new(
+                        pill_r.origin.x + 5.0,
+                        pill_r.origin.y + (pill_r.size.y - 12.0).max(0.0) * 0.5,
+                        12.0,
+                        12.0,
+                    );
+                    // 根据药丸明度挑选高对比度前景 Token，文本使用精确 `fg_rgba`。
+                    let chevron_token = if fg_rgba[0] < 128 {
+                        Token::ON_ACCENT
+                    } else {
+                        Token::ON_PRIMARY
+                    };
+                    icons.push(IconDrawCommand::centered(
+                        IconSource::fluent(chevron),
+                        chev_r,
+                        11.0,
+                        IconRenderOptions::new(chevron_token)
+                            .with_opacity(opacity)
+                            .with_z(z + 3),
+                    ));
+
+                    let title_text = if header.title.trim().is_empty() {
+                        format!("{}", header.member_count)
+                    } else {
+                        header.title.clone()
+                    };
+                    let text_r = Rect::new(
+                        pill_r.origin.x + 20.0,
+                        pill_r.origin.y,
+                        (pill_r.size.x - 26.0).max(4.0),
+                        pill_r.size.y,
+                    );
+                    let shaped = ui_ctx.shape_line_ellipsized(
+                        &title_text,
+                        text_r,
+                        11.5,
+                        600,
+                        AlignX::Left,
+                        AlignY::Middle,
+                    );
+                    glyphs_colored(
+                        &shaped,
+                        SpanColor::Rgba(fg_rgba),
+                        opacity,
+                        z + 3,
+                        primitives,
+                        payloads,
+                    );
+                }
+
+                if !self.interaction_blocked {
+                    hits.push(
+                        HitRegion::new(h_key, layer, u32::from(z + 3), pill_r)
+                            .with_cursor(CursorKind::Pointer),
+                    );
+                    focus_order.push(h_key);
+                }
+                let group_a11y_label = if header.title.trim().is_empty() {
+                    format!("Tab Group ({})", header.member_count)
                 } else {
                     header.title.clone()
                 };
-                let text_r = Rect::new(
-                    header.rect.origin.x + 8.0,
-                    header.rect.origin.y,
-                    (header.rect.size.x - 16.0).max(4.0),
-                    header.rect.size.y,
-                );
-                emit_vertical_text(
-                    ui_ctx,
-                    &title_text,
-                    text_r,
-                    11.5,
-                    600,
-                    AlignX::Left,
-                    Token::TEXT_PRIMARY,
-                    opacity,
-                    z + 3,
-                    primitives,
-                    payloads,
-                );
+                a11y_children.push((h_key, A11yNode::new(Role::Button, group_a11y_label, pill_r)));
             }
-            if !self.interaction_blocked {
-                hits.push(
-                    HitRegion::new(h_key, layer, u32::from(z + 3), header.rect)
-                        .with_cursor(CursorKind::Pointer),
-                );
-                focus_order.push(h_key);
+
+            // 右侧快捷操作按钮：组内新建 (`+`) 与编辑分组 (`✎`)。
+            if let Some(add_r) = ctrl.add_button_rect {
+                let add_key = workspace_color_group_add_node(self.group_key, header.color_group_id);
+                icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::Plus),
+                    add_r,
+                    12.0,
+                    IconRenderOptions::new(Token::TEXT_SECONDARY)
+                        .with_opacity(opacity)
+                        .with_z(z + 3),
+                ));
+                if !self.interaction_blocked {
+                    hits.push(
+                        HitRegion::new(add_key, layer, u32::from(z + 4), add_r)
+                            .with_cursor(CursorKind::Pointer),
+                    );
+                    focus_order.push(add_key);
+                }
+                a11y_children.push((
+                    add_key,
+                    A11yNode::new(Role::Button, "Add tab to group".to_owned(), add_r),
+                ));
             }
-            a11y_children.push((
-                h_key,
-                A11yNode::new(Role::Button, header.title.clone(), header.rect),
-            ));
+            if let Some(edit_r) = ctrl.edit_button_rect {
+                let edit_key =
+                    workspace_color_group_edit_node(self.group_key, header.color_group_id);
+                icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::Edit),
+                    edit_r,
+                    12.0,
+                    IconRenderOptions::new(Token::TEXT_SECONDARY)
+                        .with_opacity(opacity)
+                        .with_z(z + 3),
+                ));
+                if !self.interaction_blocked {
+                    hits.push(
+                        HitRegion::new(edit_key, layer, u32::from(z + 4), edit_r)
+                            .with_cursor(CursorKind::Pointer),
+                    );
+                    focus_order.push(edit_key);
+                }
+                a11y_children.push((
+                    edit_key,
+                    A11yNode::new(Role::Button, "Edit tab group".to_owned(), edit_r),
+                ));
+            }
         }
 
-        // 3. 固定标签网格 + 普通标签行。
+        // 3. 固定标签网格 + 普通标签行（未激活普通行透明底 + 悬停高亮 + 仅激活/悬停显式关闭钮）。
         for (idx, item) in self.items.iter().enumerate() {
             let rect = layout.tab_rects[idx];
             if rect.size.x <= 1.0 || rect.size.y <= 1.0 {
                 continue;
             }
             let card_key = workspace_tab_card_node(self.group_key, item.slot_id);
-            let fill = if item.active {
-                Token::WORKSPACE_SURFACE
-            } else {
-                Token::CARD_BG
-            };
-            let mut card = if let Some(highlight) = item.border_highlight {
-                outlined(
+            let is_hovered = self.hovered_slot_id == Some(item.slot_id);
+
+            // 背景与边框：未激活普通标签保持透明底面，悬停时轻高亮，激活态显示实心卡片表面。
+            let card_opt = if let Some(highlight) = item.border_highlight {
+                let fill = if item.active {
+                    Token::WORKSPACE_SURFACE
+                } else if is_hovered {
+                    Token::HOVER
+                } else {
+                    Token::NONE
+                };
+                Some(outlined(
                     rect,
                     TAB_SHELL_CORNER_RADIUS,
                     fill,
@@ -687,22 +1047,47 @@ impl VerticalTabStripWidget {
                     1.5,
                     0.0,
                     z + 2,
-                )
+                ))
             } else if item.active {
-                outlined(
+                Some(outlined(
                     rect,
                     TAB_SHELL_CORNER_RADIUS,
-                    fill,
-                    Token::ACCENT,
+                    Token::WORKSPACE_SURFACE,
+                    Token::DIVIDER,
                     1.0,
                     0.0,
                     z + 2,
-                )
+                ))
+            } else if is_hovered {
+                Some(surface(rect, TAB_SHELL_CORNER_RADIUS, Token::HOVER, z + 2))
+            } else if item.pinned {
+                // 固定方块默认极轻底面，保持网格秩序感。
+                let mut tile = surface(rect, TAB_SHELL_CORNER_RADIUS, Token::SURFACE_RAISED, z + 2);
+                tile.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity * 0.45);
+                primitives.push(tile);
+                None
             } else {
-                surface(rect, TAB_SHELL_CORNER_RADIUS, fill, z + 2)
+                None
             };
-            card.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity);
-            primitives.push(card);
+            if let Some(mut card) = card_opt {
+                card.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity);
+                primitives.push(card);
+            }
+
+            // 慢拖成组 400ms 目标预览轮廓色环。
+            if let Some((preview_slot, preview_rgba)) = self.group_merge_preview {
+                if preview_slot == item.slot_id {
+                    primitives.push(rgba_outlined(
+                        rect,
+                        TAB_SHELL_CORNER_RADIUS,
+                        [preview_rgba[0], preview_rgba[1], preview_rgba[2], 36],
+                        preview_rgba,
+                        2.0,
+                        z + 5,
+                        opacity,
+                    ));
+                }
+            }
 
             let item_opacity = (opacity * item.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
             let default_badge_color = if item.active {
@@ -741,8 +1126,10 @@ impl VerticalTabStripWidget {
                 }
             }
 
+            let show_close_btn =
+                !item.pinned && !layout.collapsed_mode && (item.active || is_hovered);
             if !item.pinned && !layout.collapsed_mode {
-                let text_right_pad = if layout.close_rects[idx].is_some() {
+                let text_right_pad = if show_close_btn && layout.close_rects[idx].is_some() {
                     26.0
                 } else {
                     8.0
@@ -771,8 +1158,8 @@ impl VerticalTabStripWidget {
                     primitives,
                     payloads,
                 );
-            } else if !item.title.is_empty() {
-                // Pinned tile or collapsed rail: show centered initial glyph.
+            } else if item.icon_badge.is_none() && !item.title.is_empty() {
+                // 仅当无图标徽标时在固定方块或 48dp 折叠条绘制居中首字母，彻底消除重影。
                 let initial: String = item.title.chars().take(1).collect();
                 emit_vertical_text(
                     ui_ctx,
@@ -798,59 +1185,118 @@ impl VerticalTabStripWidget {
             }
             a11y_children.push((card_key, A11yNode::new(Role::Tab, item.title.clone(), rect)));
 
-            if let Some(close_r) = layout.close_rects[idx] {
-                if close_r.size.x > 1.0 && close_r.size.y > 1.0 {
-                    let close_key = workspace_tab_close_node(self.group_key, item.slot_id);
-                    emit_close_glyph(
-                        close_r,
-                        Token::TEXT_SECONDARY,
-                        z + 4,
-                        opacity,
-                        primitives,
-                        payloads,
-                    );
-                    if !self.interaction_blocked {
-                        hits.push(
-                            HitRegion::new(close_key, layer, u32::from(z + 4), close_r)
-                                .with_cursor(CursorKind::Pointer),
+            if show_close_btn {
+                if let Some(close_r) = layout.close_rects[idx] {
+                    if close_r.size.x > 1.0 && close_r.size.y > 1.0 {
+                        let close_key = workspace_tab_close_node(self.group_key, item.slot_id);
+                        emit_close_glyph(
+                            close_r,
+                            Token::TEXT_SECONDARY,
+                            z + 4,
+                            opacity,
+                            primitives,
+                            payloads,
                         );
+                        if !self.interaction_blocked {
+                            hits.push(
+                                HitRegion::new(close_key, layer, u32::from(z + 4), close_r)
+                                    .with_cursor(CursorKind::Pointer),
+                            );
+                        }
+                        a11y_children.push((
+                            close_key,
+                            A11yNode::new(Role::Button, format!("Close {}", item.title), close_r),
+                        ));
                     }
-                    a11y_children.push((
-                        close_key,
-                        A11yNode::new(Role::Button, format!("Close {}", item.title), close_r),
-                    ));
                 }
             }
         }
 
-        // 4. 底部 `+` 新建标签按钮。
+        // 4. 双态 `1px` 分割线 + 透明/悬停高亮 `+ New Tab` 按钮（右侧展示 `Ctrl+T` 提示）。
+        if let Some(div_r) = layout.add_divider_rect {
+            let mut div = surface(div_r, 0.0, Token::DIVIDER, z + 1);
+            div.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, opacity);
+            primitives.push(div);
+        }
         if let Some(add_r) = layout.add_button_rect {
             let add_key = workspace_tab_add_node(self.group_key);
-            let mut bg = surface(add_r, 6.0, Token::CARD_BG, z + 2);
-            bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity);
-            primitives.push(bg);
-            let label = if layout.collapsed_mode {
-                "+"
+            if self.hovered_add_button {
+                let mut bg = surface(add_r, 6.0, Token::HOVER, z + 2);
+                bg.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 2, opacity);
+                primitives.push(bg);
+            }
+            if layout.collapsed_mode {
+                icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::Plus),
+                    add_r,
+                    15.0,
+                    IconRenderOptions::new(Token::TEXT_SECONDARY)
+                        .with_opacity(opacity)
+                        .with_z(z + 3),
+                ));
             } else {
-                "+ New Tab"
-            };
-            emit_vertical_text(
-                ui_ctx,
-                label,
-                add_r,
-                12.0,
-                400,
-                if layout.collapsed_mode {
-                    AlignX::Center
+                let plus_r = Rect::new(
+                    add_r.origin.x + 8.0,
+                    add_r.origin.y + (add_r.size.y - 16.0).max(0.0) * 0.5,
+                    16.0,
+                    16.0,
+                );
+                icons.push(IconDrawCommand::centered(
+                    IconSource::fluent(FluentIcon::Plus),
+                    plus_r,
+                    14.0,
+                    IconRenderOptions::new(Token::TEXT_SECONDARY)
+                        .with_opacity(opacity)
+                        .with_z(z + 3),
+                ));
+                let shortcut_reserve = if self.new_tab_shortcut_hint.is_some() {
+                    52.0
                 } else {
-                    AlignX::Left
-                },
-                Token::TEXT_SECONDARY,
-                opacity,
-                z + 3,
-                primitives,
-                payloads,
-            );
+                    8.0
+                };
+                let label_r = Rect::new(
+                    add_r.origin.x + 28.0,
+                    add_r.origin.y,
+                    (add_r.size.x - 28.0 - shortcut_reserve).max(4.0),
+                    add_r.size.y,
+                );
+                emit_vertical_text(
+                    ui_ctx,
+                    "New Tab",
+                    label_r,
+                    12.5,
+                    400,
+                    AlignX::Left,
+                    Token::TEXT_PRIMARY,
+                    opacity,
+                    z + 3,
+                    primitives,
+                    payloads,
+                );
+                if let Some(hint) = self.new_tab_shortcut_hint.as_deref() {
+                    if !hint.is_empty() && add_r.size.x >= 120.0 {
+                        let hint_r = Rect::new(
+                            add_r.max().x - 48.0,
+                            add_r.origin.y,
+                            42.0,
+                            add_r.size.y,
+                        );
+                        emit_vertical_text(
+                            ui_ctx,
+                            hint,
+                            hint_r,
+                            11.0,
+                            400,
+                            AlignX::Right,
+                            Token::TEXT_SECONDARY,
+                            opacity,
+                            z + 3,
+                            primitives,
+                            payloads,
+                        );
+                    }
+                }
+            }
             if !self.interaction_blocked {
                 hits.push(
                     HitRegion::new(add_key, layer, u32::from(z + 3), add_r)
@@ -1089,6 +1535,39 @@ fn rgba_surface(
     prim
 }
 
+fn rgba_outlined(
+    rect: Rect,
+    radius: f32,
+    fill_rgba: [u8; 4],
+    border_rgba: [u8; 4],
+    border_width: f32,
+    z: u16,
+    opacity: f32,
+) -> GpuPrimitiveInstance {
+    let mut prim = instance(
+        rect,
+        [radius; 4],
+        Token::NONE,
+        Token::NONE,
+        border_width,
+        0.0,
+        PrimType::RoundedRect,
+        SubElement::Background,
+        z,
+    );
+    prim.fill_token_or_uv = pack_rgba8(fill_rgba);
+    prim.border_token_or_tex = pack_rgba8(border_rgba);
+    prim.border_width = f16::f32_to_f16(border_width);
+    let flags = PrimFlags::with_sub(
+        SubElement::Background,
+        PrimFlags(PrimFlags::DIRECT_RGBA_FILL.bits() | PrimFlags::DIRECT_RGBA_BORDER.bits()),
+    );
+    prim.prim_type_and_flags =
+        GpuPrimitiveInstance::pack_type(PrimType::RoundedRect, BlendMode::Normal, flags.bits());
+    prim.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z, opacity);
+    prim
+}
+
 fn emit_close_glyph(
     close_rect: Rect,
     color: Token,
@@ -1121,7 +1600,9 @@ fn emit_close_glyph(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace_chrome::WorkspaceTabColorGroupTag;
+    use crate::workspace_chrome::{
+        WorkspaceTabColorGroupTag, workspace_color_group_preset_rgba,
+    };
 
     fn emit_for_test(widget: &VerticalTabStripWidget, rect: Rect) -> WidgetOutput {
         let mut engine = unbound_text::TextEngine::new();
@@ -1137,7 +1618,7 @@ mod tests {
     }
 
     #[test]
-    fn expanded_pinned_tabs_arrange_as_compact_grid() {
+    fn expanded_pinned_tabs_arrange_as_compact_grid_with_1px_divider() {
         let mut items = Vec::new();
         for i in 1..=6 {
             let mut item = WorkspaceTabVisualItem::new(i, format!("Pinned {i}"));
@@ -1159,8 +1640,90 @@ mod tests {
         assert!((4..=5).contains(&layout.pinned_columns));
         assert!(layout.tab_rects[0].origin.y == layout.tab_rects[1].origin.y);
         assert!(layout.tab_rects[5].origin.y > layout.tab_rects[0].origin.y);
+        let div = layout
+            .pinned_divider_rect
+            .expect("pinned grid must have 1px divider below");
+        assert!((div.size.y - 1.0).abs() < 0.01);
+        assert!(div.origin.y > layout.tab_rects[5].max().y);
         assert!(layout.tab_rects[6].origin.y >= layout.scroll_viewport_rect.origin.y);
         assert!(layout.resize_edge_rect.is_some());
+    }
+
+    #[test]
+    fn dual_state_new_tab_button_follows_last_tab_and_sticks_on_overflow() {
+        let short_items = vec![
+            WorkspaceTabVisualItem::new(1, "Alpha"),
+            WorkspaceTabVisualItem::new(2, "Beta"),
+        ];
+        let short_layout = VerticalTabStripLayout::compute(
+            Rect::new(0.0, 0.0, 240.0, 600.0),
+            &short_items,
+            0.0,
+            true,
+            false,
+            true,
+            true,
+        );
+        assert!(!short_layout.add_button_sticky);
+        let short_add = short_layout.add_button_rect.expect("short add button");
+        let short_div = short_layout.add_divider_rect.expect("short add divider");
+        assert!(short_div.origin.y > short_layout.tab_rects[1].max().y);
+        assert!(short_add.origin.y > short_div.max().y);
+        assert!(
+            short_add.max().y < 300.0,
+            "non-overflowing New Tab button must follow last tab, not glue to bottom"
+        );
+
+        let long_items: Vec<WorkspaceTabVisualItem> = (1..=30)
+            .map(|i| WorkspaceTabVisualItem::new(i, format!("Tab {i}")))
+            .collect();
+        let long_layout = VerticalTabStripLayout::compute(
+            Rect::new(0.0, 0.0, 240.0, 400.0),
+            &long_items,
+            0.0,
+            true,
+            false,
+            true,
+            true,
+        );
+        assert!(long_layout.add_button_sticky);
+        assert!(long_layout.max_scroll_y > 0.0);
+        let long_add = long_layout.add_button_rect.expect("sticky add button");
+        assert!(
+            long_add.max().y >= 380.0,
+            "overflowing New Tab button must stick to bottom of strip"
+        );
+        // 校验滚轮滚动钳制链。
+        let scrolled = long_layout.apply_wheel_scroll(-120.0);
+        assert!((scrolled - 120.0_f32.min(long_layout.max_scroll_y)).abs() < 0.01);
+        assert_eq!(long_layout.apply_wheel_scroll(500.0), 0.0);
+    }
+
+    #[test]
+    fn hover_expand_debounce_120ms_open_200ms_close_and_overlay_lock() {
+        let mut hover = VerticalTabStripHoverState::new();
+        assert!(!hover.flyout_open);
+
+        // 指针进入 100ms (< 120ms)：不提前展开。
+        assert!(!hover.advance(100.0, true, false));
+        assert!(!hover.flyout_open);
+
+        // 累计达到 120ms：展开亚克力浮层。
+        assert!(hover.advance(25.0, true, false));
+        assert!(hover.flyout_open);
+
+        // 打开右键菜单或色彩组编辑气泡时指针移出 500ms：强制锁定绝不收起。
+        assert!(!hover.advance(500.0, false, true));
+        assert!(hover.flyout_open);
+        assert!(hover.locked_by_overlay);
+
+        // 释放锁定后指针移出 150ms (< 200ms)：仍保持展开。
+        assert!(!hover.advance(150.0, false, false));
+        assert!(hover.flyout_open);
+
+        // 累计离开达 200ms：平滑收起。
+        assert!(hover.advance(60.0, false, false));
+        assert!(!hover.flyout_open);
     }
 
     #[test]
@@ -1199,11 +1762,157 @@ mod tests {
             out.scroll_areas[0].persistence,
             ScrollPersistence::Persist(_)
         ));
+        // 折叠窄条左上角仍渲染 `ChevronDown` 图标钮，绝不空白。
+        assert!(
+            out.icons
+                .iter()
+                .any(|ic| ic.source == IconSource::fluent(FluentIcon::ChevronDown))
+        );
         assert_eq!(out.overlays.len(), 1);
         let overlay = &out.overlays[0];
         assert_eq!(overlay.kind, crate::overlay::OverlayKind::Popover);
         assert!((overlay.bounds.size.x - 240.0).abs() < 0.01);
         assert!(overlay.backdrop.is_some());
+        // 未固定悬停浮层右上角必须渲染 `Pin` 矢量图钉图标。
+        assert!(
+            overlay
+                .icons
+                .iter()
+                .any(|ic| ic.source == IconSource::fluent(FluentIcon::Pin))
+        );
+    }
+
+    #[test]
+    fn inactive_rows_are_transparent_and_close_button_reveals_only_on_active_or_hover() {
+        let mut t1 = WorkspaceTabVisualItem::new(1, "ActiveTab");
+        t1.active = true;
+        let t2 = WorkspaceTabVisualItem::new(2, "InactiveTab");
+        let mut p1 = WorkspaceTabVisualItem::new(3, "PinnedTab");
+        p1.pinned = true;
+
+        let mut widget = VerticalTabStripWidget::new(300, vec![p1, t1, t2]);
+        let out_idle = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 500.0));
+        // 空闲态仅激活页(1)显示关闭钮，非激活页(2)与固定页(3)不发射关闭钮热区。
+        assert!(
+            out_idle
+                .sub_hits
+                .iter()
+                .any(|h| h.node == workspace_tab_close_node(300, 1))
+        );
+        assert!(
+            !out_idle
+                .sub_hits
+                .iter()
+                .any(|h| h.node == workspace_tab_close_node(300, 2))
+        );
+        assert!(
+            !out_idle
+                .sub_hits
+                .iter()
+                .any(|h| h.node == workspace_tab_close_node(300, 3))
+        );
+
+        // 悬停非激活页(2)时渐显关闭钮。
+        widget.hovered_slot_id = Some(2);
+        let out_hover = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 500.0));
+        assert!(
+            out_hover
+                .sub_hits
+                .iter()
+                .any(|h| h.node == workspace_tab_close_node(300, 2))
+        );
+        // 固定页即使被悬停也绝不显示关闭钮。
+        widget.hovered_slot_id = Some(3);
+        let out_pin_hover = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 500.0));
+        assert!(
+            !out_pin_hover
+                .sub_hits
+                .iter()
+                .any(|h| h.node == workspace_tab_close_node(300, 3))
+        );
+    }
+
+    #[test]
+    fn pinned_icon_badge_suppresses_initial_letter_double_draw() {
+        let mut with_icon = WorkspaceTabVisualItem::new(1, "Alpha")
+            .with_icon_badge(Some((FluentIcon::Globe, Some(Token::PRIMARY))));
+        with_icon.pinned = true;
+
+        let mut widget = VerticalTabStripWidget::new(310, vec![with_icon]);
+        widget.allow_add = false;
+        widget.show_top_slot = false;
+        widget.show_pin_toggle = false;
+
+        let out = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 400.0));
+        assert!(
+            out.icons
+                .iter()
+                .any(|ic| ic.source == IconSource::fluent(FluentIcon::Globe))
+        );
+        // 固定方块带图标徽标时不得发射任何文字字形图元（零首字母重影）。
+        assert!(
+            !out.primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Glyph),
+            "pinned tile with icon_badge must not double-draw initial letter glyph"
+        );
+    }
+
+    #[test]
+    fn color_group_vertical_pill_quick_actions_3px_bar_and_slow_drag_merge_ring() {
+        let dark_teal = workspace_color_group_preset_rgba(1, true);
+        let cg = WorkspaceTabColorGroupTag {
+            color_group_id: 9,
+            title: "Docs".to_owned(),
+            rgba: dark_teal,
+            collapsed: false,
+        };
+        let mut t1 = WorkspaceTabVisualItem::new(1, "Spec").with_color_group(Some(cg.clone()));
+        t1.active = true;
+        let t2 = WorkspaceTabVisualItem::new(2, "Notes").with_color_group(Some(cg));
+        let t3 = WorkspaceTabVisualItem::new(3, "Solo");
+
+        let mut widget = VerticalTabStripWidget::new(320, vec![t1, t2, t3]);
+        let preview_rgba = workspace_color_group_preset_rgba(6, false);
+        widget.group_merge_preview = Some((3, preview_rgba));
+
+        let layout = VerticalTabStripLayout::compute(
+            Rect::new(0.0, 0.0, 240.0, 600.0),
+            &widget.items,
+            0.0,
+            true,
+            false,
+            true,
+            true,
+        );
+        assert_eq!(layout.color_group_headers.len(), 1);
+        assert_eq!(layout.color_group_bars.len(), 1);
+        assert!(
+            (layout.color_group_bars[0].0.size.x - VERTICAL_COLOR_GROUP_BAR_WIDTH).abs() < 0.01
+        );
+        let ctrl = layout.color_group_controls[0];
+        assert!(ctrl.pill_rect.size.x < 160.0, "pill must be compact, not full-width");
+        assert!(ctrl.add_button_rect.is_some());
+        assert!(ctrl.edit_button_rect.is_some());
+
+        let out = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 600.0));
+        assert!(
+            out.sub_hits
+                .iter()
+                .any(|h| h.node == workspace_color_group_add_node(320, 9))
+        );
+        assert!(
+            out.sub_hits
+                .iter()
+                .any(|h| h.node == workspace_color_group_edit_node(320, 9))
+        );
+        let packed_preview = pack_rgba8(preview_rgba);
+        assert!(
+            out.primitives
+                .iter()
+                .any(|p| p.border_token_or_tex == packed_preview),
+            "slow-drag group_merge_preview must emit 2px group color outline"
+        );
     }
 
     #[test]
@@ -1250,13 +1959,28 @@ mod tests {
     fn vertical_tab_item_opacity_and_icon_badge_propagate() {
         let item = WorkspaceTabVisualItem::new(1, "Alpha")
             .with_opacity(0.45)
-            .with_icon_badge(Some((unbound_icons::FluentIcon::Lock, Some(Token::ACCENT))));
+            .with_icon_badge(Some((FluentIcon::Lock, Some(Token::ACCENT))));
         assert!((item.opacity - 0.45).abs() < 0.001);
         let widget = VerticalTabStripWidget::new(201, vec![item]);
         let out = emit_for_test(&widget, Rect::new(0.0, 0.0, 240.0, 600.0));
-        assert_eq!(out.icons.len(), 1);
-        assert!((out.icons[0].options.opacity - 1.0).abs() < 0.001);
-        assert_eq!(out.icons[0].options.color, Token::ACCENT);
+        let lock_icon = out
+            .icons
+            .iter()
+            .find(|ic| ic.source == IconSource::fluent(FluentIcon::Lock))
+            .expect("Lock icon badge must be emitted");
+        assert!((lock_icon.options.opacity - 1.0).abs() < 0.001);
+        assert_eq!(lock_icon.options.color, Token::ACCENT);
+        // 展开态顶部双矢量按钮也必须同时发射。
+        assert!(
+            out.icons
+                .iter()
+                .any(|ic| ic.source == IconSource::fluent(FluentIcon::ChevronDown))
+        );
+        assert!(
+            out.icons
+                .iter()
+                .any(|ic| ic.source == IconSource::fluent(FluentIcon::ChevronsLeft))
+        );
     }
 
     #[test]
