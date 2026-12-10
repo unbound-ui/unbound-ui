@@ -13,7 +13,9 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{
+    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, ScopeId, Shape, TextInputMode,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::search::{
     SearchCache, SearchConfig, SearchField, SearchMatcher, SearchOutcome, build_highlight_spans,
@@ -1746,6 +1748,12 @@ pub fn build_search_row_rich_text(
         .with_z(z)
 }
 
+/// 生成 [`SearchBoxDesc`] 内部文本编辑节点的确定性焦点键。
+#[must_use]
+pub const fn search_box_input_node(node: u64) -> u64 {
+    node ^ 0x5352_4348_494E
+}
+
 /// 发射完整搜索框（顶栏输入区、折叠按钮、幽灵补全、校验告警条与视口虚拟化下拉浮层）。
 #[must_use]
 pub fn emit_search_box(
@@ -1827,7 +1835,7 @@ where
             .clickable()
             .disabled(control.disabled);
         a11y.expanded = Some(false);
-        return WidgetOutput {
+        let mut collapsed_out = WidgetOutput {
             primitives,
             icons,
             hit: (!control.disabled).then(|| {
@@ -1841,8 +1849,16 @@ where
             }),
             a11y: Some(a11y),
             focusable: !control.disabled,
+            text_input_mode: TextInputMode::None,
             ..Default::default()
         };
+        collapsed_out.with_focus_scope(
+            FocusScope::new(ScopeId::from_raw(node))
+                .with_self_focusable(true)
+                .with_enabled(!control.disabled),
+            |_| {},
+        );
+        return collapsed_out;
     }
 
     let ti_desc = desc.text_input_desc();
@@ -1854,6 +1870,22 @@ where
         &state.edit,
         &visual.text_visual,
         &mut input_glyphs,
+    );
+    // 按 #1121 混合模型包裹外层自聚焦 FocusScope，并在内部挂载携带 TextInputMode 的编辑节点。
+    let inner_emits = core::mem::take(&mut out.focus_emits);
+    let inner_input_mode = out.text_input_mode;
+    out.with_focus_scope(
+        FocusScope::new(ScopeId::from_raw(node))
+            .with_self_focusable(true)
+            .with_enabled(!control.disabled && !desc.disabled),
+        |o| {
+            o.push_focus_node(
+                FocusNode::new(FocusId::new(search_box_input_node(node)))
+                    .with_enabled(!control.disabled && !desc.disabled)
+                    .with_text_input(inner_input_mode),
+            );
+            o.focus_emits.extend(inner_emits);
+        },
     );
 
     // 将主无障碍角色升级为 Role::ComboBox 并附带展开状态。

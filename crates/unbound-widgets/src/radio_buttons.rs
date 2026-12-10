@@ -5,7 +5,10 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{
+    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, RovingOrientation, RovingPolicy,
+    ScopeId, Shape, TabNavigationMode,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -104,11 +107,7 @@ fn z_to_u16(z: f32) -> u16 {
 
 /// 发射单选按钮组图元（不含文本字形塑形）。
 #[must_use]
-pub fn emit_radio_buttons(
-    node: u64,
-    desc: &RadioButtonsDesc,
-    state: ControlState,
-) -> WidgetOutput {
+pub fn emit_radio_buttons(node: u64, desc: &RadioButtonsDesc, state: ControlState) -> WidgetOutput {
     emit_radio_buttons_with_shaper(node, desc, state, |_, _, _| Vec::new())
 }
 
@@ -284,7 +283,7 @@ pub fn emit_radio_buttons_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
         state.focused && !disabled,
     ));
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit: (!disabled).then(|| {
@@ -299,7 +298,26 @@ pub fn emit_radio_buttons_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad
         ),
         focusable: !disabled,
         ..Default::default()
-    }
+    };
+    let scope = FocusScope::new(ScopeId::from_raw(node))
+        .with_navigation(TabNavigationMode::Once)
+        .with_roving(RovingPolicy::linear(RovingOrientation::Both, true))
+        .with_enabled(!disabled);
+    out.with_focus_scope(scope, |o| {
+        for idx in 0..desc.items.len() {
+            o.push_focus_node(
+                FocusNode::new(FocusId::new(radio_button_item_node(node, idx)))
+                    .with_enabled(!disabled),
+            );
+        }
+    });
+    out
+}
+
+/// 生成 [`RadioButtonsDesc`] 第 `index` 个选项的确定性焦点子节点键。
+#[must_use]
+pub const fn radio_button_item_node(node: u64, index: usize) -> u64 {
+    node ^ (0x5241_4449_4F00 ^ (index as u64))
 }
 
 #[cfg(test)]
@@ -307,7 +325,7 @@ mod tests {
     use unbound_math::Rect;
     use unbound_theme::Token;
 
-    use crate::radio_buttons::{emit_radio_buttons, RadioButtonsDesc};
+    use crate::radio_buttons::{RadioButtonsDesc, emit_radio_buttons};
     use crate::{ControlState, PointerPhase};
 
     #[test]

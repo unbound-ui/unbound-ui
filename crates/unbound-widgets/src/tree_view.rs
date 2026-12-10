@@ -1906,13 +1906,14 @@ fn emit_tree_row_with_options_inner<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>
         a11y.expanded = Some(row.row.expanded);
     }
 
+    // 遵循 #1120 虚拟化大集合单焦点实体约束：单行不注册独立 FocusNode，由容器级焦点节点统一承载键盘导航。
     let mut out = WidgetOutput {
         primitives,
         payloads,
         icons,
         hit,
         a11y: Some(a11y),
-        focusable: !disabled,
+        focusable: false,
         ..Default::default()
     };
     if show_chevron && !disabled {
@@ -2032,6 +2033,37 @@ pub fn emit_tree_background_with_hit(
         u32::from(desc.z),
         desc.rect,
     ));
+    out.focusable = true;
+    out
+}
+
+/// 输出带单焦点容器语义与行内重命名 [`unbound_input::TextInputMode`] 的树形视图背景。
+///
+/// 遵循 #1120 虚拟化大集合单焦点实体约束：整棵树仅发射容器级单 `FocusNode`，
+/// 仅在进入行内重命名态（`state.rename_editor().is_some()`）且未禁用时声明 `TextInputMode::Active`。
+#[must_use]
+pub fn emit_tree_background_with_state(
+    node: u64,
+    desc: &TreeViewDesc,
+    state: &TreeViewState,
+    tokens: TreeViewTokens,
+    disabled: bool,
+) -> WidgetOutput {
+    let mut out = emit_tree_background_with_hit(node, desc, tokens);
+    out.focusable = !disabled;
+    out.text_input_mode = if !disabled && state.rename_editor().is_some() {
+        unbound_input::TextInputMode::active_with_cursor_area(
+            true,
+            [
+                desc.rect.origin.x,
+                desc.rect.origin.y,
+                desc.rect.size.x,
+                desc.rect.size.y,
+            ],
+        )
+    } else {
+        unbound_input::TextInputMode::None
+    };
     out
 }
 

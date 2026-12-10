@@ -5,9 +5,9 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_input::{
-    detect_conflicts, is_forbidden_global_left_click, CommandId, ConflictSeverity, CursorKind,
-    EffectiveBinding, HitRegion, InputChord, InputKey, InputSequence, KeyChord, KeyDisplayDialect,
-    KeyName, ShortcutConflict, ShortcutDisplaySpec, TriggerPhase,
+    CommandId, ConflictSeverity, CursorKind, EffectiveBinding, HitRegion, InputChord, InputKey,
+    InputSequence, KeyChord, KeyDisplayDialect, KeyName, ShortcutConflict, ShortcutDisplaySpec,
+    TriggerPhase, detect_conflicts, is_forbidden_global_left_click,
 };
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
@@ -16,7 +16,7 @@ use unbound_theme::Token;
 use crate::ergonomics::TextCtx;
 use crate::kbd::{KbdSize, KbdVariant};
 use crate::primitive::{focus_ring, glyphs, outlined, surface};
-use crate::shortcut_hint::{emit_shortcut_hint, OverflowPolicy, ShortcutHintDesc};
+use crate::shortcut_hint::{OverflowPolicy, ShortcutHintDesc, emit_shortcut_hint};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -546,12 +546,19 @@ pub fn emit_hotkey_input_with_text_ctx(
         A11yNode::new(Role::TextInput, desc.label.clone(), desc.rect).disabled(state.disabled);
     a11y.value = a11y_value;
 
+    let text_input_mode = if !state.disabled && desc.recording {
+        unbound_input::TextInputMode::active(false)
+    } else {
+        unbound_input::TextInputMode::None
+    };
+
     let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        text_input_mode,
         ..Default::default()
     };
 

@@ -9,13 +9,13 @@ use accesskit::Role;
 use rustc_hash::FxHashSet;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{PrimType, SubElement};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
-    parse_shortcut_str, CommandId, CommandRegistry, CursorKind, HitRegion, KeymapOverrides,
-    Shape, ShortcutDisplaySpec,
+    CommandId, CommandRegistry, CursorKind, HitRegion, KeymapOverrides, Shape, ShortcutDisplaySpec,
+    parse_shortcut_str,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
-use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
@@ -206,7 +206,9 @@ impl ToolbarItem {
         if let Some(cmd_id) = &self.shortcut_command {
             return registry.display_spec_for(cmd_id, overrides);
         }
-        self.tooltip_shortcut.clone().filter(|spec| !spec.is_empty())
+        self.tooltip_shortcut
+            .clone()
+            .filter(|spec| !spec.is_empty())
     }
 
     /// 该项是否可点击。
@@ -719,6 +721,17 @@ impl ToolbarTokens {
             focus_ring: Token::FOCUS_RING,
         }
     }
+}
+
+/// 构造工具栏的声明式 [`unbound_input::FocusScope`]（`TabNavigationMode::Once` + 水平循环漫游）。
+#[must_use]
+pub const fn toolbar_focus_scope(node: u64) -> unbound_input::FocusScope {
+    unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
+        .with_navigation(unbound_input::TabNavigationMode::Once)
+        .with_roving(unbound_input::RovingPolicy::linear(
+            unbound_input::RovingOrientation::Horizontal,
+            true,
+        ))
 }
 
 /// 输出工具栏背景及其底部细分隔线。

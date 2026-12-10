@@ -8,7 +8,10 @@ use unbound_a11y::A11yNode;
 use unbound_anim::Spring;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{
+    CursorKind, FocusScope, HitRegion, RovingOrientation, RovingPolicy, ScopeId, Shape,
+    TabNavigationMode,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -1848,6 +1851,14 @@ pub fn emit_tabs_add_dropdown(
     }
 }
 
+/// 构造水平标签栏的声明式 [`FocusScope`]（`TabNavigationMode::Once` + 水平循环漫游）。
+#[must_use]
+pub const fn tabs_focus_scope(node: u64) -> FocusScope {
+    FocusScope::new(ScopeId::from_raw(node))
+        .with_navigation(TabNavigationMode::Once)
+        .with_roving(RovingPolicy::linear(RovingOrientation::Horizontal, true))
+}
+
 /// 使用调用方提供的独立子部件 [`ControlState`] 解析函数发射完整标签页栏（支持 `+ | v` 独立下拉按钮态）。
 #[allow(clippy::too_many_arguments)]
 #[must_use]
@@ -1868,6 +1879,7 @@ pub fn emit_tabs_with_split_add_control_states(
         TabViewStyle::ShellChrome => TabsTokens::shell_chrome(),
     };
     let mut out = emit_tabs_strip(desc, &st, tokens);
+    out.begin_focus_scope(tabs_focus_scope(node));
     let align_x = match desc.style {
         TabViewStyle::Standard => crate::ergonomics::AlignX::Center,
         TabViewStyle::ShellChrome => crate::ergonomics::AlignX::Left,
@@ -1951,6 +1963,8 @@ pub fn emit_tabs_with_split_add_control_states(
             out.append_child_primitives(dropdown_out);
         }
     }
+
+    out.end_focus_scope();
 
     // 顶层标签栏兜底热区置于子热区之下（`z - 1`），避免抢占子标签、关闭按钮或新建组合按钮的命中。
     out.hit = Some(

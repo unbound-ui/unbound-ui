@@ -7,7 +7,10 @@ use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
 use unbound_icons::{IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion};
+use unbound_input::{
+    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, RovingOrientation, RovingPolicy,
+    ScopeId, TabNavigationMode,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
 
@@ -966,9 +969,16 @@ impl UiWidget for VerticalTabStripWidget {
             icons,
             sub_hits: hits.into(),
             sub_a11y: a11y_children.into(),
-            sub_focus_order: focus_order.into(),
             ..Default::default()
         };
+        let strip_scope = FocusScope::new(ScopeId::from_raw(self.group_key))
+            .with_navigation(TabNavigationMode::Once)
+            .with_roving(RovingPolicy::linear(RovingOrientation::Vertical, true));
+        out.with_focus_scope(strip_scope, |o| {
+            for key in focus_order {
+                o.push_focus_node(FocusNode::new(FocusId::new(key)));
+            }
+        });
 
         out.scroll_areas.push(ScrollableArea::vertical(
             vertical_tab_scroll_area_node(self.group_key),
@@ -1032,7 +1042,14 @@ impl UiWidget for VerticalTabStripWidget {
             overlay.icons = ov_icons;
             overlay.hits = ov_hits.into();
             overlay.a11y = ov_a11y.into();
-            overlay.focus_order = ov_focus.into();
+            let flyout_scope = FocusScope::new(ScopeId::from_raw(flyout_key))
+                .with_navigation(TabNavigationMode::Once)
+                .with_roving(RovingPolicy::linear(RovingOrientation::Vertical, true));
+            overlay.begin_focus_scope(flyout_scope);
+            for key in ov_focus {
+                overlay.push_focus_node(FocusNode::new(FocusId::new(key)));
+            }
+            overlay.end_focus_scope();
             overlay.backdrop =
                 BackdropRequest::new(flyout_key, flyout_rect, VERTICAL_STRIP_FLYOUT_BLUR);
             out.overlays.push(overlay);

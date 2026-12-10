@@ -212,12 +212,27 @@ pub fn emit_pin_input(
     let a11y =
         A11yNode::new(Role::TextInput, desc.label.clone(), desc.rect).disabled(state.disabled);
 
+    let text_input_mode = if !state.disabled {
+        unbound_input::TextInputMode::active_with_cursor_area(
+            !desc.masked,
+            [
+                desc.rect.origin.x,
+                desc.rect.origin.y,
+                desc.rect.size.x,
+                desc.rect.size.y,
+            ],
+        )
+    } else {
+        unbound_input::TextInputMode::None
+    };
+
     let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        text_input_mode,
         ..Default::default()
     };
 

@@ -7,7 +7,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::GpuPrimitiveInstance;
-use unbound_input::{HitRegion, PORTAL_LAYER};
+use unbound_input::{HitRegion, PORTAL_LAYER, ScopeId};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -232,7 +232,7 @@ pub fn emit_drawer(
     node: u64,
     desc: &DrawerDesc,
     state: &DrawerState,
-    focus_scope: &[u64],
+    focus_scope: ScopeId,
     _drawer_glyphs: &[GlyphQuad],
     control: ControlState,
 ) -> DrawerOutput {
@@ -259,7 +259,7 @@ pub fn emit_drawer(
         }
         .with_surface(panel_chrome),
         scrim: HitRegion::new(node ^ (1 << 63), PORTAL_LAYER, 0, desc.viewport),
-        entry: OverlayEntry::modal(node, rect, focus_scope.to_vec()),
+        entry: OverlayEntry::modal(node, rect, focus_scope),
         backdrop: BackdropRequest::new(node, desc.viewport, desc.backdrop_blur),
         rect,
     }
@@ -339,10 +339,17 @@ mod tests {
     fn the_emitter_reports_scrim_card_entry_and_backdrop() {
         let desc = DrawerDesc::new(viewport(), DrawerSide::Right, 320.0);
         let state = DrawerState::new(true);
-        let output = emit_drawer(5, &desc, &state, &[10, 11], &[], ControlState::default());
+        let output = emit_drawer(
+            5,
+            &desc,
+            &state,
+            ScopeId::from_raw(5),
+            &[],
+            ControlState::default(),
+        );
         assert_eq!(output.scrim.layer, PORTAL_LAYER);
         assert_eq!(output.output.hit.as_ref().unwrap().layer, MODAL_LAYER);
-        assert_eq!(output.entry.focus_scope, vec![10, 11]);
+        assert_eq!(output.entry.focus_scope, Some(ScopeId::from_raw(5)));
         assert_eq!(
             output.backdrop.map(|request| request.blur),
             Some(DRAWER_BLUR)
@@ -360,23 +367,32 @@ mod tests {
             .permanent()
             .with_backdrop(0.0);
         assert!(!escape_closes(&desc));
-        assert!(emit_drawer(
-            5,
-            &desc,
-            &DrawerState::new(true),
-            &[],
-            &[],
-            ControlState::default()
-        )
-        .backdrop
-        .is_none());
+        assert!(
+            emit_drawer(
+                5,
+                &desc,
+                &DrawerState::new(true),
+                ScopeId::from_raw(5),
+                &[],
+                ControlState::default()
+            )
+            .backdrop
+            .is_none()
+        );
     }
 
     #[test]
     fn drawer_panel_surface_chrome_requests_pane_blur_in_acrylic_and_degrades_cleanly() {
         let desc = DrawerDesc::new(viewport(), DrawerSide::Right, 320.0);
         let state = DrawerState::new(true);
-        let emitted = emit_drawer(7, &desc, &state, &[], &[], ControlState::default());
+        let emitted = emit_drawer(
+            7,
+            &desc,
+            &state,
+            ScopeId::from_raw(7),
+            &[],
+            ControlState::default(),
+        );
         assert_eq!(emitted.output.surfaces.len(), 1);
         assert_eq!(emitted.output.surfaces[0].role, crate::SurfaceRole::Panel);
 
@@ -385,7 +401,10 @@ mod tests {
         acrylic.set_surface_context(crate::SurfaceContext::default());
         acrylic.push(7, emitted.output.clone());
         assert_eq!(acrylic.backdrops.len(), 1);
-        assert_eq!(acrylic.backdrops[0].preset, unbound_theme::AcrylicPreset::Pane);
+        assert_eq!(
+            acrylic.backdrops[0].preset,
+            unbound_theme::AcrylicPreset::Pane
+        );
 
         // Flat：0 模糊 + 阴影归零 + 全不透明
         let mut flat = crate::SceneCollector::new(0);
@@ -400,8 +419,16 @@ mod tests {
         assert_eq!(flat.primitives[0].opacity(), 1.0);
 
         // SurfaceOverride::Style(Solid) 锁定纯色不产出模糊
-        let locked_desc = desc.with_surface_override(SurfaceOverride::Style(crate::SurfaceStyle::Solid));
-        let locked = emit_drawer(8, &locked_desc, &state, &[], &[], ControlState::default());
+        let locked_desc =
+            desc.with_surface_override(SurfaceOverride::Style(crate::SurfaceStyle::Solid));
+        let locked = emit_drawer(
+            8,
+            &locked_desc,
+            &state,
+            ScopeId::from_raw(8),
+            &[],
+            ControlState::default(),
+        );
         let mut locked_col = crate::SceneCollector::new(0);
         locked_col.set_surface_context(crate::SurfaceContext::default());
         locked_col.push(8, locked.output);

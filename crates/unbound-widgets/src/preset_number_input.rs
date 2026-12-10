@@ -471,12 +471,27 @@ pub fn emit_preset_number_input(
             .with_cursor(CursorKind::Text)
     });
 
+    let text_input_mode = if !state.disabled {
+        unbound_input::TextInputMode::active_with_cursor_area(
+            true,
+            [
+                desc.number.rect.origin.x,
+                desc.number.rect.origin.y,
+                desc.number.rect.size.x,
+                desc.number.rect.size.y,
+            ],
+        )
+    } else {
+        unbound_input::TextInputMode::None
+    };
+
     let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        text_input_mode,
         ..Default::default()
     };
 

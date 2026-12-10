@@ -5,15 +5,15 @@ use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::Rect;
-use unbound_text::search::{SearchMatcher, SearchOutcome};
 use unbound_text::GlyphQuad;
+use unbound_text::search::{SearchMatcher, SearchOutcome};
 use unbound_theme::Token;
 
 use crate::primitive::{focus_ring, glyphs, instance, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::table::ColumnSpec;
 use crate::text_input::{
-    reduce_text_input, TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome,
+    TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, reduce_text_input,
 };
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -557,12 +557,31 @@ pub fn emit_data_grid(
     });
     let a11y = A11yNode::new(Role::Grid, desc.label.clone(), desc.rect).disabled(state.disabled);
 
+    let text_input_mode = if !state.disabled && desc.editing {
+        let cell_r = desc.cell_rect(
+            desc.active_cell.0.saturating_sub(desc.row_offset),
+            desc.active_cell.1,
+        );
+        unbound_input::TextInputMode::active_with_cursor_area(
+            true,
+            [
+                cell_r.origin.x,
+                cell_r.origin.y,
+                cell_r.size.x,
+                cell_r.size.y,
+            ],
+        )
+    } else {
+        unbound_input::TextInputMode::None
+    };
+
     let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        text_input_mode,
         ..Default::default()
     };
 
@@ -604,15 +623,16 @@ mod tests {
 
     #[test]
     fn data_grid_text_edit_state_and_cell_search_work_together() {
-        let desc = DataGridDesc::new(Rect::new(0.0, 0.0, 300.0, 120.0), (0, 0), false)
-            .with_cells(vec![
+        let desc =
+            DataGridDesc::new(Rect::new(0.0, 0.0, 300.0, 120.0), (0, 0), false).with_cells(vec![
                 vec!["Alpha".into(), "Beta".into()],
                 vec!["Gamma".into(), "Delta".into()],
             ]);
         let mut state = DataGridState::default();
         let mut editor = DataGridEditor::new();
         state.begin_edit_with_text_state(0, 1, &mut editor.edit, "Be");
-        let outcome = editor.reduce_cell_input(&desc, &mut state, &TextInputEvent::Insert("ta2".into()));
+        let outcome =
+            editor.reduce_cell_input(&desc, &mut state, &TextInputEvent::Insert("ta2".into()));
         assert!(outcome.changed);
         assert_eq!(state.edit_buffer, "Beta2");
 

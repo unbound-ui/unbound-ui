@@ -7,7 +7,10 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion, KeyChord, KeyName};
+use unbound_input::{
+    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, KeyChord, KeyName, ScopeId,
+    TextInputMode,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchField, SearchMatcher};
@@ -21,7 +24,6 @@ use crate::input_dropdown::{
     emit_input_dropdown_row_highlight,
 };
 use crate::overlay::{ACRYLIC_OVERLAY_RADIUS, ACRYLIC_OVERLAY_SHADOW, NestedHoverPopoverState};
-use crate::surface_chrome::SurfaceChrome;
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, glyphs_with_opacity, outlined, surface};
 use crate::rich_text_line::RichTextLineDesc;
 use crate::search_box::{
@@ -33,6 +35,7 @@ use crate::shell::{
     WidgetIcon, push_icon_badge_command, push_widget_icon_command,
     push_widget_icon_command_with_opacity,
 };
+use crate::surface_chrome::SurfaceChrome;
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, TextInputVisual,
     floor_boundary, focus_underline, reduce_text_input,
@@ -4667,6 +4670,13 @@ where
         ..Default::default()
     };
 
+    // 按 #1121 混合模型发射外层自聚焦 FocusScope，并在内部按编辑/展开态声明子 FocusNode 的 TextInputMode。
+    out.begin_focus_scope(
+        FocusScope::new(ScopeId::from_raw(node))
+            .with_self_focusable(true)
+            .with_enabled(!control.disabled),
+    );
+
     // 注册独立子热区（便于输入路由器精确命中各按钮、分段与搜索框）
     if !control.disabled {
         for (slot_rect, kind, enabled, label) in [
@@ -4770,8 +4780,22 @@ where
             edit_sub,
             HitRegion::new(edit_sub, LAYER, u32::from(z) + 1, edit_r).with_cursor(CursorKind::Text),
             A11yNode::new(Role::TextInput, desc.full_path(), edit_r),
-            true,
+            false,
         );
+        let edit_mode = if state.editing {
+            TextInputMode::active_with_cursor_area(
+                true,
+                [
+                    edit_r.origin.x,
+                    edit_r.origin.y,
+                    edit_r.size.x,
+                    edit_r.size.y,
+                ],
+            )
+        } else {
+            TextInputMode::None
+        };
+        out.push_focus_node(FocusNode::new(FocusId::new(edit_sub)).with_text_input(edit_mode));
 
         if state.editing && !state.current_edit_text().is_empty() {
             if let Some(clear_r) = layout.edit_clear_rect {
@@ -5120,7 +5144,18 @@ where
                     },
                 ),
                 A11yNode::new(Role::SearchInput, search_label, sr),
-                true,
+                false,
+            );
+            let search_mode = if layout.search_collapsed {
+                TextInputMode::None
+            } else {
+                TextInputMode::active_with_cursor_area(
+                    true,
+                    [sr.origin.x, sr.origin.y, sr.size.x, sr.size.y],
+                )
+            };
+            out.push_focus_node(
+                FocusNode::new(FocusId::new(search_sub)).with_text_input(search_mode),
             );
             if let Some(clear_r) = layout.search_clear_rect {
                 if !state.search_core.text().is_empty() {
@@ -5137,6 +5172,7 @@ where
         }
     }
 
+    out.end_focus_scope();
     out
 }
 

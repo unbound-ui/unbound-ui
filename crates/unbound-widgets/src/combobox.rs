@@ -7,7 +7,9 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{
+    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, ScopeId, Shape, TextInputMode,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_text::search::{SearchConfig, SearchMatcher};
@@ -629,14 +631,44 @@ pub fn emit_combobox_trigger(
     a11y.value = state.display_text(desc);
     a11y.expanded = Some(state.open);
 
-    WidgetOutput {
+    let effective_disabled = control.disabled || desc.disabled;
+    let edit_mode = if !effective_disabled && state.open {
+        TextInputMode::active_with_cursor_area(
+            true,
+            [rect.origin.x, rect.origin.y, rect.size.x, rect.size.y],
+        )
+    } else {
+        TextInputMode::None
+    };
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
-        focusable: !control.disabled,
+        focusable: !effective_disabled,
+        text_input_mode: edit_mode,
         ..Default::default()
-    }
+    };
+    out.with_focus_scope(
+        FocusScope::new(ScopeId::from_raw(node))
+            .with_self_focusable(true)
+            .with_enabled(!effective_disabled),
+        |o| {
+            if !effective_disabled && state.open {
+                o.push_focus_node(
+                    FocusNode::new(FocusId::new(combobox_input_node(node)))
+                        .with_text_input(edit_mode),
+                );
+            }
+        },
+    );
+    out
+}
+
+/// 生成 [`ComboboxDesc`] 展开过滤/编辑态下内部输入节点的确定性焦点键。
+#[must_use]
+pub const fn combobox_input_node(node: u64) -> u64 {
+    node ^ 0x434F_4D42_494E
 }
 
 /// 发射弹出列表。浮层条目由调用方持有；超限时自动接入 [`ScrollableArea`]（[`ScrollPersistence::Ephemeral`]）。
