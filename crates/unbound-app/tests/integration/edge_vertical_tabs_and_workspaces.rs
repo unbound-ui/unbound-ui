@@ -470,8 +470,16 @@ fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
         assert_eq!(group.color_groups.len(), 1);
         let cg = &group.color_groups[0];
         assert_eq!(group.color_group_slot_ids(cg.id).len(), 2);
-        assert!(group.color_group_slot_ids(cg.id).contains(&expected_dragged_slot));
-        assert!(group.color_group_slot_ids(cg.id).contains(&expected_target_slot));
+        assert!(
+            group
+                .color_group_slot_ids(cg.id)
+                .contains(&expected_dragged_slot)
+        );
+        assert!(
+            group
+                .color_group_slot_ids(cg.id)
+                .contains(&expected_target_slot)
+        );
         cg.id
     };
 
