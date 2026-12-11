@@ -920,6 +920,10 @@ pub struct Gpu {
     pub features: GpuFeatures,
     /// 设备压缩纹理（BC7）能力探测结果。
     compressed_textures: CompressedTextureCapabilities,
+    /// 物理设备是否支持 `VK_FORMAT_R32_SFLOAT` 的最优平铺线性过滤采样（`SAMPLED_IMAGE_FILTER_LINEAR`）。
+    r32_float_filter_linear: bool,
+    /// 物理设备是否支持 `VK_FORMAT_R16G16B16A16_SFLOAT` 的最优平铺线性过滤采样（`SAMPLED_IMAGE_FILTER_LINEAR`）。
+    rgba16_float_filter_linear: bool,
     /// 缓存的物理设备单张 2D 纹理最大边长（`properties.limits.max_image_dimension2_d`）。
     max_image_dimension_2d: u32,
     /// 当前逻辑设备是否已启用 `VK_EXT_memory_budget` 扩展。
@@ -956,6 +960,11 @@ impl core::fmt::Debug for Gpu {
             .field("api", &self.api_version())
             .field("features", &self.features)
             .field("compressed_textures", &self.compressed_textures)
+            .field("r32_float_filter_linear", &self.r32_float_filter_linear)
+            .field(
+                "rgba16_float_filter_linear",
+                &self.rgba16_float_filter_linear,
+            )
             .field("frames_in_flight", &self.frames.len())
             .finish_non_exhaustive()
     }
@@ -2009,6 +2018,16 @@ impl Gpu {
             },
         };
 
+        // 探测浮点纹理格式（`R32_SFLOAT` / `R16G16B16A16_SFLOAT`）的最优平铺线性过滤能力。
+        let r32_float_filter_linear = instance
+            .get_physical_device_format_properties(physical, vk::Format::R32_SFLOAT)
+            .optimal_tiling_features
+            .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR);
+        let rgba16_float_filter_linear = instance
+            .get_physical_device_format_properties(physical, vk::Format::R16G16B16A16_SFLOAT)
+            .optimal_tiling_features
+            .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR);
+
         // 时间线信号量，供各子系统精确判断某帧何时在 GPU 上真正执行完毕。
         let sem_type = vk::SemaphoreTypeCreateInfo::default()
             .semaphore_type(vk::SemaphoreType::TIMELINE)
@@ -2087,6 +2106,8 @@ impl Gpu {
             transfer_queue,
             features,
             compressed_textures,
+            r32_float_filter_linear,
+            rgba16_float_filter_linear,
             max_image_dimension_2d,
             supports_memory_budget_ext,
             enabled_device_extensions,
@@ -2152,6 +2173,18 @@ impl Gpu {
     #[must_use]
     pub const fn compressed_texture_capabilities(&self) -> CompressedTextureCapabilities {
         self.compressed_textures
+    }
+
+    /// 返回物理设备是否支持 `VK_FORMAT_R32_SFLOAT` 的线性过滤采样（`SAMPLED_IMAGE_FILTER_LINEAR`）。
+    #[must_use]
+    pub const fn r32_float_filter_linear(&self) -> bool {
+        self.r32_float_filter_linear
+    }
+
+    /// 返回物理设备是否支持 `VK_FORMAT_R16G16B16A16_SFLOAT` 的线性过滤采样（`SAMPLED_IMAGE_FILTER_LINEAR`）。
+    #[must_use]
+    pub const fn rgba16_float_filter_linear(&self) -> bool {
+        self.rgba16_float_filter_linear
     }
 
     /// 返回物理设备支持的单张 2D 纹理最大边长（`limits.maxImageDimension2D`，像素）。
