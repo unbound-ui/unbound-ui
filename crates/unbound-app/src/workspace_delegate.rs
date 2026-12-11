@@ -169,7 +169,7 @@ impl WorkspaceContentSnapshot {
 }
 
 /// 标签右键菜单的宿主扩展动作描述。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WorkspaceMenuAction {
     /// 动作唯一英文标识符。
     pub id: String,
@@ -181,6 +181,8 @@ pub struct WorkspaceMenuAction {
     pub separator_before: bool,
     /// 可选右侧快捷键提示字符串（经 `MenuItem::with_shortcut` 解析为 `ShortcutHint`）。
     pub shortcut: Option<String>,
+    /// 可选前置图标（默认 [`WidgetIcon::None`]）。
+    pub icon: WidgetIcon,
     /// 可选二级子菜单扩展项列表。
     pub children: Vec<WorkspaceMenuAction>,
 }
@@ -195,6 +197,7 @@ impl WorkspaceMenuAction {
             enabled: true,
             separator_before: false,
             shortcut: None,
+            icon: WidgetIcon::None,
             children: Vec::new(),
         }
     }
@@ -217,6 +220,13 @@ impl WorkspaceMenuAction {
     #[must_use]
     pub fn with_shortcut(mut self, shortcut: impl Into<String>) -> Self {
         self.shortcut = Some(shortcut.into());
+        self
+    }
+
+    /// 设置可选前置图标（支持 `FluentIcon`、`FluentColorIcon`、`DuotonePreset`、`IconSource` 或 `WidgetIcon`）。
+    #[must_use]
+    pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
+        self.icon = icon.into();
         self
     }
 

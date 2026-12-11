@@ -728,7 +728,7 @@ impl<'a> MenuContributor<ShellMenuContext<'a>> for HostExtensionContributor {
 }
 
 fn build_host_menu_item(action: &WorkspaceMenuAction) -> MenuItem {
-    let mut item = MenuItem::action(action.label.clone());
+    let mut item = MenuItem::action(action.label.clone()).with_widget_icon(action.icon.clone());
     if let Some(ref shortcut) = action.shortcut {
         item = item.with_shortcut(shortcut.clone());
     }
@@ -1227,11 +1227,15 @@ mod tests {
         let host_actions = vec![
             WorkspaceMenuAction::new("ext.first", "First Host Action")
                 .with_separator_before(true)
-                .with_shortcut("Ctrl+Alt+F"),
+                .with_shortcut("Ctrl+Alt+F")
+                .with_icon(unbound_icons::FluentIcon::Settings),
             WorkspaceMenuAction::new("ext.group", "Host Group")
                 .with_separator_before(true)
+                .with_icon(unbound_icons::FluentIcon::Layers)
                 .with_children(vec![
-                    WorkspaceMenuAction::new("ext.sub.a", "Sub A").with_separator_before(true),
+                    WorkspaceMenuAction::new("ext.sub.a", "Sub A")
+                        .with_separator_before(true)
+                        .with_icon(unbound_icons::FluentIcon::Duplicate),
                     WorkspaceMenuAction::new("ext.sub.b", "Sub B")
                         .with_separator_before(true)
                         .with_enabled(false),
@@ -1258,6 +1262,25 @@ mod tests {
         let sub_b_path =
             find_menu_item_path_by_id(&items, "host:ext.sub.b").expect("host submenu child b");
         assert_eq!(sub_b_path.len(), 2);
+
+        let first_path =
+            find_menu_item_path_by_id(&items, "host:ext.first").expect("host first action");
+        assert_eq!(
+            items[first_path[0]].widget_icon,
+            unbound_widgets::WidgetIcon::fluent(unbound_icons::FluentIcon::Settings)
+        );
+        assert_eq!(
+            items[sub_a_path[0]].widget_icon,
+            unbound_widgets::WidgetIcon::fluent(unbound_icons::FluentIcon::Layers)
+        );
+        let sub_a = &items[sub_a_path[0]]
+            .submenu
+            .as_deref()
+            .expect("host submenu")[sub_a_path[1]];
+        assert_eq!(
+            sub_a.widget_icon,
+            unbound_widgets::WidgetIcon::fluent(unbound_icons::FluentIcon::Duplicate)
+        );
     }
 
     #[test]
