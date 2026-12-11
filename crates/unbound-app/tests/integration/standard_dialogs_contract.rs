@@ -364,7 +364,7 @@ fn alert_dialog_destructive_enter_triggers_safe_cancel_and_tab_traps_focus() {
 
     // 先把焦点放到弹窗外的背景按钮。
     rt.focus_node(Some(BG_BUTTON_KEY));
-    assert_eq!(rt.focus().focused(), Some(BG_BUTTON_KEY));
+    assert_eq!(rt.context().focused_raw(), Some(BG_BUTTON_KEY));
 
     // 打开高危 3 按钮 + 勾选框弹窗。
     {
@@ -379,7 +379,7 @@ fn alert_dialog_destructive_enter_triggers_safe_cancel_and_tab_traps_focus() {
     let _ = rt.frame(1.0 / 60.0);
 
     // 初始焦点必须严格落于安全取消按钮，绝不落于危险确认按钮。
-    assert_eq!(rt.focus().focused(), Some(ALERT_CANCEL_KEY));
+    assert_eq!(rt.context().focused_raw(), Some(ALERT_CANCEL_KEY));
 
     // 3 个按钮与勾选框均完成布局，且彼此互不重叠。
     let sec_rect = rt
@@ -419,7 +419,7 @@ fn alert_dialog_destructive_enter_triggers_safe_cancel_and_tab_traps_focus() {
         let _ = rt.key(AppKey::Tab, true, Modifiers::default());
         let _ = rt.key(AppKey::Tab, false, Modifiers::default());
         let _ = rt.frame(1.0 / 60.0);
-        let focused = rt.focus().focused();
+        let focused = rt.context().focused_raw();
         assert!(
             focused.is_some_and(|id| allowed_scope.contains(&id)),
             "focus {focused:?} escaped modal trap scope {allowed_scope:?}"

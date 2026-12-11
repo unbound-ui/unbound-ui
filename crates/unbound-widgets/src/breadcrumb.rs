@@ -11,8 +11,14 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{curve_stroke, focus_ring, glyphs};
+use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
+
+/// 面包屑项前置图标默认光学尺寸（标准样式）。
+pub const CRUMB_ICON_SIZE: f32 = 16.0;
+/// 面包屑项前置图标与文本之间的水平间距。
+pub const CRUMB_ICON_GAP: f32 = 6.0;
 
 /// 单个分隔符两侧的间距。
 ///
@@ -81,12 +87,14 @@ impl BreadcrumbStyle {
 }
 
 /// 单个面包屑项。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Crumb {
     /// 稳定标识，同时用作节点。
     pub id: u64,
     /// 可见标签文本。
     pub label: String,
+    /// 可选前置统一图标（默认 [`WidgetIcon::None`]）。
+    pub icon: WidgetIcon,
 }
 
 impl Crumb {
@@ -96,7 +104,15 @@ impl Crumb {
         Self {
             id,
             label: label.into(),
+            icon: WidgetIcon::None,
         }
+    }
+
+    /// 为面包屑项附加前置统一图标（支持单色、双色预设与多色图标）。
+    #[must_use]
+    pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
+        self.icon = icon.into();
+        self
     }
 }
 
@@ -150,10 +166,15 @@ impl BreadcrumbDesc {
             return Vec::new();
         }
         let width_of = |index: usize| {
-            widths
-                .get(index)
-                .copied()
-                .unwrap_or_else(|| self.crumbs[index].label.chars().count() as f32 * 8.0)
+            widths.get(index).copied().unwrap_or_else(|| {
+                let crumb = &self.crumbs[index];
+                let icon_extra = if crumb.icon != WidgetIcon::None {
+                    CRUMB_ICON_SIZE + CRUMB_ICON_GAP
+                } else {
+                    0.0
+                };
+                crumb.label.chars().count() as f32 * 8.0 + icon_extra
+            })
         };
         let step = |crumb_width: f32| crumb_width + self.gap * 2.0 + self.separator_width;
 
@@ -389,18 +410,48 @@ pub fn emit_crumb(
     let disabled = control.disabled;
     let mut primitives = Vec::with_capacity(2 + label.len());
     let mut payloads = Vec::with_capacity(label.len());
+    let mut icons = Vec::new();
+    let text_color = if current {
+        tokens.text_current
+    } else {
+        tokens.text
+    };
+    let icon_color = if disabled {
+        Token::TEXT_DISABLED
+    } else {
+        text_color
+    };
 
-    glyphs(
-        label,
-        if current {
-            tokens.text_current
+    if crumb.icon != WidgetIcon::None {
+        let base_icon_size = match desc.style {
+            BreadcrumbStyle::Standard => CRUMB_ICON_SIZE,
+            BreadcrumbStyle::PageHeader => 20.0,
+        };
+        let icon_size = base_icon_size
+            .min(slot.rect.height().max(0.0))
+            .min(slot.rect.width().max(0.0));
+        let icon_rect = if label.is_empty() {
+            slot.rect
         } else {
-            tokens.text
-        },
-        desc.z,
-        &mut primitives,
-        &mut payloads,
-    );
+            Rect::new(
+                slot.rect.origin.x,
+                slot.rect.origin.y + (slot.rect.height() - icon_size) * 0.5,
+                icon_size,
+                icon_size,
+            )
+        };
+        push_widget_icon_command(
+            &crumb.icon,
+            icon_rect,
+            icon_size,
+            icon_color,
+            disabled,
+            desc.z,
+            &mut icons,
+        );
+    }
+
+    glyphs(label, text_color, desc.z, &mut primitives, &mut payloads);
     primitives.push(focus_ring(
         slot.rect.inflate(1.0),
         4.0,
@@ -422,6 +473,7 @@ pub fn emit_crumb(
     WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: !disabled && !current,
@@ -498,10 +550,22 @@ pub fn emit_breadcrumb_header(
     let font_size = header_desc.style.font_size();
     let font_weight = header_desc.style.font_weight();
 
+    let header_icon_size = 20.0_f32;
     let widths: Vec<f32> = header_desc
         .crumbs
         .iter()
-        .map(|crumb| text_ctx.measure_line(&crumb.label, font_size, font_weight).x.ceil())
+        .map(|crumb| {
+            let icon_extra = if crumb.icon != WidgetIcon::None {
+                header_icon_size + CRUMB_ICON_GAP
+            } else {
+                0.0
+            };
+            text_ctx
+                .measure_line(&crumb.label, font_size, font_weight)
+                .x
+                .ceil()
+                + icon_extra
+        })
         .collect();
     let slots = header_desc.layout(&widths);
     let mut out = WidgetOutput::default();
@@ -510,9 +574,20 @@ pub fn emit_breadcrumb_header(
     for slot in &slots {
         if let Some(index) = slot.crumb {
             if let Some(crumb) = header_desc.crumbs.get(index) {
+                let text_rect = if crumb.icon != WidgetIcon::None {
+                    let offset = header_icon_size + CRUMB_ICON_GAP;
+                    Rect::new(
+                        slot.rect.origin.x + offset,
+                        slot.rect.origin.y,
+                        (slot.rect.width() - offset).max(0.0),
+                        slot.rect.height(),
+                    )
+                } else {
+                    slot.rect
+                };
                 let quads = text_ctx.shape_line_ellipsized(
                     &crumb.label,
-                    slot.rect,
+                    text_rect,
                     font_size,
                     font_weight,
                     crate::ergonomics::AlignX::Left,
@@ -713,5 +788,52 @@ mod tests {
         let tokens = BreadcrumbTokens::for_style(d.style);
         assert_eq!(tokens.text, Token::TEXT_SECONDARY);
         assert_eq!(tokens.text_current, Token::TEXT_PRIMARY);
+    }
+
+    #[test]
+    fn crumb_emits_leading_widget_icon_and_keeps_24_state_stable_shape() {
+        use crate::icon_renderer::IconEmitContext;
+        use unbound_icons::{FluentColorIcon, IconAtlas};
+
+        let d = BreadcrumbDesc::new(
+            Rect::new(0.0, 0.0, 400.0, 24.0),
+            vec![
+                Crumb::new(1, "Home").with_icon(FluentColorIcon::Home),
+                Crumb::new(2, "Documents").with_icon(FluentColorIcon::FolderDocuments),
+            ],
+        );
+        let slots = d.layout(&[80.0, 120.0]);
+        let tokens = BreadcrumbTokens::standard();
+        let mut atlas = IconAtlas::new();
+        let mut counts = Vec::new();
+
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let control = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        let mut out = emit_crumb(&d, &slots[0], control, &[], tokens);
+                        assert_eq!(out.icons.len(), 1);
+                        assert_eq!(out.icons[0].options.disabled, disabled);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                        counts.push(out.primitives.len());
+                    }
+                }
+            }
+        }
+        assert!(
+            counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "Crumb 24-state primitive counts diverged: {counts:?}"
+        );
+        assert_eq!(counts[0], 2);
     }
 }

@@ -1,23 +1,24 @@
 //! 运行时覆盖层栈与焦点陷阱管理器。
 //!
 //! 封装 [`OverlayStack`] 与不依赖焦点链的确定性 [`OverlayHub`]，协调 [`FocusManager`]
-//! 焦点陷阱、点击外部轻关闭、按 [`OverlayEscapeFilter`] 过滤的 `Escape` 逐层退栈
-//! 以及将焦点归还至触发元素。
+//! 作用域焦点陷阱（`Modal` / `LightDismiss`）、`ReturnFocusEntry` 全路径焦点恢复栈、
+//! 点击外部级联轻关闭、按 [`OverlayEscapeFilter`] 过滤的 `Escape` 逐层退栈。
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use unbound_input::{FocusCause, FocusManager};
+use unbound_input::{FocusCause, FocusChanged, FocusManager, FocusTrapLevel, FocusTree, ScopeId};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::overlay::{
     OverlayEntry, OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayKind, OverlayLayerKind,
     OverlayStack,
 };
 
-/// 协调已打开的覆盖层、确定性 [`OverlayHub`] 退栈表、模态焦点陷阱与焦点恢复。
+/// 协调已打开的覆盖层、确定性 [`OverlayHub`] 退栈表、作用域焦点陷阱与全路径焦点恢复栈。
 #[derive(Debug, Default)]
 pub struct OverlayManager {
     stack: OverlayStack,
     hub: OverlayHub,
-    return_focus: Vec<(u64, Option<u64>)>,
+    /// 记录已登记陷阱与恢复栈的浮层节点键到其声明式 [`ScopeId`] 的映射。
+    overlay_scopes: FxHashMap<u64, ScopeId>,
     dismissed: FxHashSet<u64>,
     declarative: FxHashSet<u64>,
     newly_declared: FxHashSet<u64>,
@@ -83,10 +84,33 @@ impl OverlayManager {
         self.stack.focus_scope().is_some()
     }
 
+    /// 返回指定浮层条目对应的焦点陷阱级别与作用域。
+    ///
+    /// - `Modal`：强制安装 [`FocusTrapLevel::Modal`]；
+    /// - `Menu` / `Popover`：登记 [`FocusTrapLevel::LightDismiss`]；
+    /// - `Tooltip` / `WindowOverlay`：不设陷阱、不抢焦、不压入恢复栈。
+    fn trap_spec_for(entry: &OverlayEntry) -> Option<(ScopeId, FocusTrapLevel)> {
+        match entry.kind {
+            OverlayKind::Modal => Some((
+                entry
+                    .focus_scope
+                    .unwrap_or_else(|| ScopeId::from_raw(entry.node)),
+                FocusTrapLevel::Modal,
+            )),
+            OverlayKind::Menu | OverlayKind::Popover => Some((
+                entry
+                    .focus_scope
+                    .unwrap_or_else(|| ScopeId::from_raw(entry.node)),
+                FocusTrapLevel::LightDismiss,
+            )),
+            OverlayKind::Tooltip | OverlayKind::WindowOverlay => None,
+        }
+    }
+
     /// 声明式打开覆盖层（由 `ViewBuilder::overlay_layer` 调用），并标记为声明式托管。
     ///
     /// 当后续帧不再声明该浮层时，`sync_declared_overlays` 会自动将其从浮层栈与 `OverlayHub` 中移除，
-    /// 避免残留幽灵浮层导致再次点击触发按钮时被误判为外部点击。
+    /// 并统一触发焦点恢复栈还原。
     pub fn open_declared(&mut self, entry: OverlayEntry, focus: &mut FocusManager) -> u64 {
         let node = entry.node;
         // 已被关闭（含锚点裁剪）的声明式浮层在应用停止声明前不得静默复活。
@@ -114,28 +138,25 @@ impl OverlayManager {
         }
         let layer_kind = OverlayLayerKind::from(entry.kind);
         let is_first_declared = self.declarative.insert(node);
-        if is_first_declared && !self.stack.contains(node) {
+        let already_open = self.stack.contains(node);
+        if is_first_declared && !already_open {
             self.newly_declared.insert(node);
         }
         if let Some(group) = entry.exclusive_group {
             self.dismiss_exclusive_group_peers(group, node, focus);
         }
-        let prev = focus.focused();
-        if !self.stack.contains(node) {
-            self.return_focus.push((node, prev));
-        }
+        self.register_focus_trap_on_open(&entry, already_open, focus);
         let key = self.stack.push(entry);
         let _ = self
             .hub
             .register_with_escape(node, layer_kind, 0, escape_dismissible);
-        self.sync_focus_trap(focus);
         key
     }
 
-    /// 打开覆盖层，记录当前焦点以便后续恢复，并在存在活跃模态作用域时安装焦点陷阱。
+    /// 打开覆盖层，按浮层类型登记作用域陷阱与 `ReturnFocusEntry` 恢复栈。
     ///
     /// 若同 `entry.node` 已存在于浮层栈中，则原地更新该条目而非重复压栈，
-    /// 确保 `stack.entries().len()` 与返回焦点记录严格有界。
+    /// 确保 `stack.entries().len()` 与恢复栈严格有界。
     pub fn open(&mut self, entry: OverlayEntry, focus: &mut FocusManager) -> u64 {
         let node = entry.node;
         let layer_kind = OverlayLayerKind::from(entry.kind);
@@ -143,18 +164,15 @@ impl OverlayManager {
         if let Some(group) = entry.exclusive_group {
             self.dismiss_exclusive_group_peers(group, node, focus);
         }
-        let prev = focus.focused();
-        if !self.stack.contains(node) {
-            self.return_focus.push((node, prev));
-        }
+        let already_open = self.stack.contains(node);
+        self.register_focus_trap_on_open(&entry, already_open, focus);
         let key = self.stack.push(entry);
         let _ = self.hub.register(node, layer_kind);
-        self.sync_focus_trap(focus);
         key
     }
 
-    /// 按 `node` 关闭指定覆盖层，恢复其触发元素焦点并更新陷阱。
-    pub fn close(&mut self, node: u64, focus: &mut FocusManager) -> bool {
+    /// 按 `node` 关闭指定覆盖层，释放作用域陷阱并统一触发恢复栈还原。
+    pub fn close(&mut self, node: u64, focus: &mut FocusManager, tree: &FocusTree) -> bool {
         let closed_stack = self.stack.close(node);
         let closed_hub = self.hub.unregister(node);
         if !closed_stack && !closed_hub {
@@ -163,31 +181,44 @@ impl OverlayManager {
         self.newly_declared.remove(&node);
         self.dismissed.insert(node);
         if closed_stack {
-            self.restore_and_sync(node, focus);
+            let _ = self.restore_and_sync(node, focus, tree, false);
         }
         true
     }
 
-    /// 处理 `point` 处的主指针按下事件，若点击落在最顶层可轻关闭覆盖层之外则将其关闭。
-    pub fn handle_pointer_down(&mut self, point: Vec2, focus: &mut FocusManager) -> Option<u64> {
+    /// 处理 `point` 处的主指针按下事件，若点击落在最顶层可轻关闭覆盖层之外则将其关闭并恢复焦点。
+    pub fn handle_pointer_down(
+        &mut self,
+        point: Vec2,
+        focus: &mut FocusManager,
+        tree: &FocusTree,
+    ) -> Option<u64> {
         let closed = self.stack.close_outside(point)?;
         self.hub.unregister(closed);
         self.dismissed.insert(closed);
-        self.restore_and_sync(closed, focus);
+        let _ = self.restore_and_sync(closed, focus, tree, false);
         Some(closed)
     }
 
     /// 处理 `point` 处的主指针按下事件，自栈顶向下多层级联关闭所有未命中的可轻关闭覆盖层。
+    ///
+    /// `skip_restore` 为 `true` 时（例如透传点击即将显式聚焦到下层目标控件），仅出栈陷阱与恢复记录，
+    /// 不覆盖新的目标焦点。
     pub fn handle_pointer_down_cascade(
         &mut self,
         point: Vec2,
         focus: &mut FocusManager,
+        tree: &FocusTree,
+        skip_restore: bool,
     ) -> Vec<u64> {
         let closed_nodes = self.stack.close_outside_cascade(point);
-        for &closed in &closed_nodes {
+        let last_idx = closed_nodes.len().saturating_sub(1);
+        for (idx, &closed) in closed_nodes.iter().enumerate() {
             self.hub.unregister(closed);
             self.dismissed.insert(closed);
-            self.restore_and_sync(closed, focus);
+            // 级联关闭多层时仅在最外层（最后弹出层）执行焦点恢复，避免中间已被卸载的子浮层反复写焦。
+            let skip_this = skip_restore || idx < last_idx;
+            let _ = self.restore_and_sync(closed, focus, tree, skip_this);
         }
         closed_nodes
     }
@@ -235,8 +266,8 @@ impl OverlayManager {
 
     /// 处理 `Escape` 键：按默认 [`OverlayEscapeFilter::TransientOnly`] 过滤，
     /// 跳过常驻浮层（`Persistent`），关闭最顶层临时弹层并恢复焦点。
-    pub fn handle_escape(&mut self, focus: &mut FocusManager) -> Option<u64> {
-        self.handle_escape_with_filter(OverlayEscapeFilter::TransientOnly, focus)
+    pub fn handle_escape(&mut self, focus: &mut FocusManager, tree: &FocusTree) -> Option<u64> {
+        self.handle_escape_with_filter(OverlayEscapeFilter::TransientOnly, focus, tree)
     }
 
     /// 按指定 [`OverlayEscapeFilter`] 确定性关闭最顶层匹配的浮层（不依赖焦点链）。
@@ -246,13 +277,14 @@ impl OverlayManager {
         &mut self,
         filter: OverlayEscapeFilter,
         focus: &mut FocusManager,
+        tree: &FocusTree,
     ) -> Option<u64> {
         if let Some(entry) = self.hub.dismiss_top_on_escape(filter) {
             let closed = entry.id;
             let closed_stack = self.stack.close(closed);
             self.dismissed.insert(closed);
             if closed_stack {
-                self.restore_and_sync(closed, focus);
+                let _ = self.restore_and_sync(closed, focus, tree, false);
             }
             return Some(closed);
         }
@@ -269,18 +301,19 @@ impl OverlayManager {
             {
                 let _ = self.stack.close(closed);
                 self.dismissed.insert(closed);
-                self.restore_and_sync(closed, focus);
+                let _ = self.restore_and_sync(closed, focus, tree, false);
                 return Some(closed);
             }
         }
         None
     }
 
-    /// 清理锚点已不存在的覆盖层、标记为已关闭并更新焦点陷阱，返回所有被裁剪的浮层节点键。
+    /// 清理锚点已不存在的覆盖层、标记为已关闭并统一触发恢复栈还原，返回所有被裁剪的浮层节点键。
     pub fn prune_anchors(
         &mut self,
         valid: impl FnMut(u64) -> bool,
         focus: &mut FocusManager,
+        tree: &FocusTree,
     ) -> Vec<u64> {
         let before_nodes: Vec<u64> = self.stack.entries().iter().map(|e| e.node).collect();
         let removed = self.stack.prune_anchors(valid);
@@ -295,20 +328,11 @@ impl OverlayManager {
                     pruned.push(node);
                 }
             }
-            self.return_focus
-                .retain(|(node, _)| self.stack.contains(*node));
-            self.sync_focus_trap(focus);
+            for &node in pruned.iter().rev() {
+                let _ = self.restore_and_sync(node, focus, tree, false);
+            }
         }
         pruned
-    }
-
-    /// 将 [`FocusManager`] 焦点陷阱与 [`OverlayStack`] 中最顶层模态同步。
-    pub fn sync_focus_trap(&self, focus: &mut FocusManager) {
-        if let Some(scope) = self.stack.focus_scope() {
-            focus.set_trap(scope.iter().copied());
-        } else {
-            focus.clear_trap();
-        }
     }
 
     /// 查询指定浮层节点是否已被用户交互（点击外部 / `Esc` / 显式关闭）关闭。
@@ -322,10 +346,13 @@ impl OverlayManager {
         self.dismissed.remove(&node);
     }
 
-    /// 批量关闭当前栈中全部可轻关闭临时浮层（供失焦或跨窗单会话互斥使用），返回已关闭节点键列表。
+    /// 批量关闭当前栈中全部可轻关闭临时浮层（供 `WindowFocused(false)` 失活或跨窗互斥使用）。
+    ///
+    /// 当 `restore_focus == false` 时仅弹出陷阱与恢复栈，跳过焦点覆盖以保留窗口失活前的逻辑焦点。
     pub fn dismiss_all_light_dismiss(
         &mut self,
         focus: &mut FocusManager,
+        tree: &FocusTree,
         restore_focus: bool,
     ) -> Vec<u64> {
         let targets: Vec<u64> = self
@@ -337,37 +364,36 @@ impl OverlayManager {
             .map(|entry| entry.node)
             .collect();
         let mut closed = Vec::with_capacity(targets.len());
-        for node in targets {
+        let last_idx = targets.len().saturating_sub(1);
+        for (idx, node) in targets.into_iter().enumerate() {
             let removed_stack = self.stack.close(node);
             let removed_hub = self.hub.unregister(node);
             if removed_stack || removed_hub {
                 self.dismissed.insert(node);
                 if removed_stack {
-                    if restore_focus {
-                        self.restore_and_sync(node, focus);
-                    } else {
-                        self.return_focus.retain(|(n, _)| *n != node);
-                        self.sync_focus_trap(focus);
-                    }
+                    let skip_restore = !restore_focus || idx < last_idx;
+                    let _ = self.restore_and_sync(node, focus, tree, skip_restore);
                 }
                 closed.push(node);
             }
+        }
+        if !restore_focus {
+            let _ = focus.clear_light_dismiss_traps();
         }
         closed
     }
 
     /// 在单帧视图声明结束后同步声明式浮层状态，返回因锚点消失而被裁剪的浮层节点键列表：
     /// 1. 清理本帧不再声明的浮层的已关闭标记，便于下次重新打开；
-    /// 2. 移除本帧不再声明的过期声明式浮层并同步焦点陷阱；
-    /// 3. 裁剪锚点已不在本帧活跃节点集合中的浮层，标记为已关闭并返回其节点键以供派发
-    ///    `OverlayDismissed` 回执；若锚点为控件生成的子热区键（例如标签页或树节点），
-    ///    会先经 `hit_owners` 折算为其宿主控件键，再校验宿主键是否存活于 `seen_keys`。
+    /// 2. 移除本帧不再声明的过期声明式浮层，并统一触发 `restore_return_focus` 经 `PendingFocus` 同帧兑现；
+    /// 3. 裁剪锚点已不在本帧活跃节点集合中的浮层，统一触发恢复栈还原并标记为已关闭。
     pub fn sync_declared_overlays(
         &mut self,
         declared: &FxHashSet<u64>,
         seen_keys: &FxHashSet<u64>,
         hit_owners: &FxHashMap<u64, u64>,
         focus: &mut FocusManager,
+        tree: &FocusTree,
     ) -> Vec<u64> {
         self.dismissed.retain(|node| declared.contains(node));
         let stale_declared: Vec<u64> = self
@@ -376,19 +402,16 @@ impl OverlayManager {
             .copied()
             .filter(|node| !declared.contains(node))
             .collect();
-        let mut removed_stale = false;
         for node in stale_declared {
             self.declarative.remove(&node);
             self.newly_declared.remove(&node);
             let closed_stack = self.stack.close(node);
             let closed_hub = self.hub.unregister(node);
-            if closed_stack || closed_hub {
-                removed_stale = true;
-                self.return_focus.retain(|(n, _)| *n != node);
+            if closed_stack {
+                let _ = self.restore_and_sync(node, focus, tree, false);
+            } else if closed_hub {
+                self.overlay_scopes.remove(&node);
             }
-        }
-        if removed_stale {
-            self.sync_focus_trap(focus);
         }
         let anchor_alive = |anchor: u64| {
             seen_keys.contains(&anchor)
@@ -412,7 +435,20 @@ impl OverlayManager {
             }
         }
         self.newly_declared.clear();
-        self.prune_anchors(anchor_alive, focus)
+        let clipped_nodes: Vec<u64> = self
+            .stack
+            .entries()
+            .iter()
+            .filter(|entry| entry.anchor_clipped && entry.kind.light_dismiss())
+            .map(|entry| entry.node)
+            .collect();
+        let mut pruned = self.prune_anchors(anchor_alive, focus, tree);
+        for node in clipped_nodes {
+            if self.close(node, focus, tree) && !pruned.contains(&node) {
+                pruned.push(node);
+            }
+        }
+        pruned
     }
 
     /// 更新已入栈浮层条目的窗口空间边界矩形（供单帧自适应落位阶段回写）。
@@ -440,35 +476,88 @@ impl OverlayManager {
             .filter(|e| e.node != incoming_node && e.exclusive_group == Some(group))
             .map(|e| e.node)
             .collect();
+        let empty_tree = FocusTree::default();
         for peer in peers {
             let closed_stack = self.stack.close(peer);
             let closed_hub = self.hub.unregister(peer);
             self.newly_declared.remove(&peer);
             self.dismissed.insert(peer);
-            self.return_focus.retain(|(n, _)| *n != peer);
+            if let Some(scope) = self.overlay_scopes.remove(&peer) {
+                let _ = focus.pop_trap(scope);
+                let _ = focus.restore_return_focus(&empty_tree, scope, true);
+            }
             if (closed_stack || closed_hub) && !self.pending_group_dismissed.contains(&peer) {
                 self.pending_group_dismissed.push(peer);
             }
         }
-        self.sync_focus_trap(focus);
     }
 
-    fn restore_and_sync(&mut self, closed: u64, focus: &mut FocusManager) {
-        self.sync_focus_trap(focus);
-        if let Some(pos) = self.return_focus.iter().rposition(|(n, _)| *n == closed) {
-            let (_, prev) = self.return_focus.remove(pos);
-            if let Some(target) = prev {
-                if focus.is_trapped(target) {
-                    focus.focus(target, FocusCause::Programmatic);
+    /// 打开浮层时向 [`FocusManager`] 登记作用域陷阱与恢复栈条目。
+    fn register_focus_trap_on_open(
+        &mut self,
+        entry: &OverlayEntry,
+        already_open: bool,
+        focus: &mut FocusManager,
+    ) {
+        let Some((scope, level)) = Self::trap_spec_for(entry) else {
+            return;
+        };
+        if !already_open {
+            self.overlay_scopes.insert(entry.node, scope);
+            focus.push_return_focus_for(scope);
+            focus.push_trap(scope, level);
+        } else if let Some(&prev_scope) = self.overlay_scopes.get(&entry.node) {
+            if prev_scope != scope {
+                let _ = focus.pop_trap(prev_scope);
+                self.overlay_scopes.insert(entry.node, scope);
+                focus.push_trap(scope, level);
+            }
+        }
+    }
+
+    /// 统一在浮层关闭时释放陷阱并执行 `restore_return_focus`（同帧立即或经 `PendingFocus` 兑现）。
+    fn restore_and_sync(
+        &mut self,
+        closed: u64,
+        focus: &mut FocusManager,
+        tree: &FocusTree,
+        skip_restore: bool,
+    ) -> Option<FocusChanged> {
+        let scope = self.overlay_scopes.remove(&closed)?;
+        let _ = focus.pop_trap(scope);
+        // 若目标节点尚未出现在当前 `tree`（例如声明式浮层卸载与原触发节点重挂载发生在同一帧，
+        // 或纯逻辑测试尚未构建树），统一弹出该恢复条目并转交 `PendingFocus`，
+        // 留待本帧 `layout_pending` 生成最新 `FocusTree` 后的 `FocusManager::reconcile` 兑现。
+        if !skip_restore {
+            if let Some(entry) = focus
+                .return_focus_stack()
+                .iter()
+                .rev()
+                .find(|e| e.overlay_scope == scope)
+                .copied()
+            {
+                if let Some(target) = entry.target {
+                    if !tree.is_focusable(target) {
+                        let _ = focus.restore_return_focus(tree, scope, true);
+                        focus.request_focus(
+                            target,
+                            FocusCause::Restoration {
+                                inherit_visible: entry.prior_visual_active,
+                            },
+                        );
+                        return None;
+                    }
                 }
             }
         }
+        focus.restore_return_focus(tree, scope, skip_restore)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unbound_input::{FocusConfig, FocusId, FocusNode, FocusScope};
     use unbound_math::Rect;
 
     #[test]
@@ -478,7 +567,8 @@ mod tests {
         const MENU_KEY: u64 = 2000;
 
         let mut manager = OverlayManager::new();
-        let mut focus = FocusManager::new(unbound_input::FocusConfig::default());
+        let mut focus = FocusManager::new(FocusConfig::default());
+        let tree = FocusTree::new();
         manager.open(
             OverlayEntry::menu(
                 MENU_KEY,
@@ -496,13 +586,15 @@ mod tests {
         hit_owners.insert(SUB_HIT_TAB_KEY, HOST_TABS_KEY);
 
         // 子热区键未直接出现在 seen_keys，但宿主键存活时不得被裁剪。
-        let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+        let pruned =
+            manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus, &tree);
         assert!(pruned.is_empty());
         assert!(manager.stack().contains(MENU_KEY));
 
         // 当宿主控件从本帧移除后，对应浮层应被正常裁剪并标记为已关闭。
         seen_keys.remove(&HOST_TABS_KEY);
-        let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+        let pruned =
+            manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus, &tree);
         assert_eq!(pruned, vec![MENU_KEY]);
         assert!(!manager.stack().contains(MENU_KEY));
         assert!(!manager.hub().contains(MENU_KEY));
@@ -512,13 +604,18 @@ mod tests {
     #[test]
     fn repeated_open_updates_existing_node_without_growing_stack() {
         let mut manager = OverlayManager::new();
-        let mut focus = FocusManager::new(unbound_input::FocusConfig::default());
+        let mut focus = FocusManager::new(FocusConfig::default());
         for frame in 0..60u32 {
             let bounds = Rect::new(20.0 + frame as f32, 40.0, 380.0, 300.0);
-            let _ = manager.open(OverlayEntry::modal(77, bounds, Vec::new()), &mut focus);
+            let _ = manager.open(
+                OverlayEntry::modal(77, bounds, ScopeId::from_raw(77)),
+                &mut focus,
+            );
         }
         assert_eq!(manager.stack().entries().len(), 1);
         assert_eq!(manager.hub().len(), 1);
+        assert_eq!(focus.trap_stack().len(), 1);
+        assert_eq!(focus.return_focus_stack().len(), 1);
         assert_eq!(
             manager.stack().entries()[0].bounds,
             Rect::new(79.0, 40.0, 380.0, 300.0)
@@ -526,10 +623,49 @@ mod tests {
     }
 
     #[test]
+    fn declarative_unmount_and_anchor_prune_both_restore_return_focus() {
+        const TRIGGER: u64 = 100;
+        const POPOVER: u64 = 200;
+        const POPOVER_BTN: u64 = 201;
+
+        let mut tree = FocusTree::new();
+        tree.push_node(FocusNode::new(FocusId::new(TRIGGER)));
+        tree.begin_scope(FocusScope::new(ScopeId::from_raw(POPOVER)));
+        tree.push_node(FocusNode::new(FocusId::new(POPOVER_BTN)));
+        tree.end_scope();
+
+        let mut focus = FocusManager::new(FocusConfig::default());
+        let _ = focus.request_focus_in_tree(&tree, FocusId::new(TRIGGER), FocusCause::Keyboard);
+        assert_eq!(focus.focused(), Some(FocusId::new(TRIGGER)));
+
+        let mut manager = OverlayManager::new();
+        let mut declared = FxHashSet::default();
+        declared.insert(POPOVER);
+        let mut seen_keys = FxHashSet::default();
+        seen_keys.insert(TRIGGER);
+        let hit_owners = FxHashMap::default();
+
+        manager.open_declared(
+            OverlayEntry::popover(POPOVER, TRIGGER, Rect::new(10.0, 10.0, 120.0, 80.0)),
+            &mut focus,
+        );
+        let _ = focus.request_focus_in_tree(&tree, FocusId::new(POPOVER_BTN), FocusCause::Keyboard);
+        assert_eq!(focus.focused(), Some(FocusId::new(POPOVER_BTN)));
+
+        // 声明式卸载：不再声明 POPOVER 后，自动触发 restore_return_focus 归还焦点至 TRIGGER。
+        declared.clear();
+        let _ =
+            manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus, &tree);
+        assert_eq!(focus.focused(), Some(FocusId::new(TRIGGER)));
+        assert!(focus.focus_visual(FocusId::new(TRIGGER)).show_focus_ring);
+    }
+
+    #[test]
     fn overlay_hub_escape_is_focus_independent_and_passes_through_persistent_panels() {
         let mut manager = OverlayManager::new();
         // 故意保持 FocusManager 无任何焦点，验证退栈完全不依赖焦点链。
-        let mut focus = FocusManager::new(unbound_input::FocusConfig::default());
+        let mut focus = FocusManager::new(FocusConfig::default());
+        let tree = FocusTree::new();
         assert_eq!(focus.focused(), None);
 
         const INFO_PANEL: u64 = 101;
@@ -543,16 +679,19 @@ mod tests {
         manager.register_hub_overlay(INSPECTOR_HUD, OverlayLayerKind::Persistent);
 
         // 第一次 Esc 跳过栈顶 Persistent(INSPECTOR_HUD)，精准关闭 ContextMenu(POPUP_MENU)。
-        assert_eq!(manager.handle_escape(&mut focus), Some(POPUP_MENU));
+        assert_eq!(manager.handle_escape(&mut focus, &tree), Some(POPUP_MENU));
         assert!(manager.is_dismissed(POPUP_MENU));
         assert!(manager.hub().contains(INSPECTOR_HUD));
 
         // 第二次 Esc 关闭下层 Transient(PREVIEW_OVERLAY)。
-        assert_eq!(manager.handle_escape(&mut focus), Some(PREVIEW_OVERLAY));
+        assert_eq!(
+            manager.handle_escape(&mut focus, &tree),
+            Some(PREVIEW_OVERLAY)
+        );
         assert!(manager.is_dismissed(PREVIEW_OVERLAY));
 
         // 仅剩 Persistent 常驻浮层时，Esc 返回 None 实现透传，且两个常驻面板保持打开。
-        assert_eq!(manager.handle_escape(&mut focus), None);
+        assert_eq!(manager.handle_escape(&mut focus, &tree), None);
         assert!(manager.hub().contains(INFO_PANEL));
         assert!(manager.hub().contains(INSPECTOR_HUD));
     }
@@ -601,7 +740,8 @@ mod tests {
 
         tracing::subscriber::with_default(subscriber, || {
             let mut manager = OverlayManager::new();
-            let mut focus = FocusManager::new(unbound_input::FocusConfig::default());
+            let mut focus = FocusManager::new(FocusConfig::default());
+            let tree = FocusTree::new();
             let bounds = Rect::new(16.0, 24.0, 200.0, 140.0);
 
             let mut declared = FxHashSet::default();
@@ -614,8 +754,13 @@ mod tests {
                 OverlayEntry::popover(POPOVER_KEY, UNMOUNTED_ANCHOR, bounds),
                 &mut focus,
             );
-            let pruned =
-                manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+            let pruned = manager.sync_declared_overlays(
+                &declared,
+                &seen_keys,
+                &hit_owners,
+                &mut focus,
+                &tree,
+            );
             assert_eq!(pruned, vec![POPOVER_KEY]);
             assert_eq!(warn_count.load(Ordering::Relaxed), 1);
             assert!(!manager.stack().contains(POPOVER_KEY));
@@ -626,8 +771,13 @@ mod tests {
                 OverlayEntry::popover(POPOVER_KEY, UNMOUNTED_ANCHOR, bounds),
                 &mut focus,
             );
-            let pruned_again =
-                manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+            let pruned_again = manager.sync_declared_overlays(
+                &declared,
+                &seen_keys,
+                &hit_owners,
+                &mut focus,
+                &tree,
+            );
             assert!(pruned_again.is_empty());
             assert!(!manager.stack().contains(POPOVER_KEY));
             assert!(manager.is_dismissed(POPOVER_KEY));
@@ -650,7 +800,8 @@ mod tests {
 
         tracing::subscriber::with_default(subscriber, || {
             let mut manager = OverlayManager::new();
-            let mut focus = FocusManager::new(unbound_input::FocusConfig::default());
+            let mut focus = FocusManager::new(FocusConfig::default());
+            let tree = FocusTree::new();
             let bounds = Rect::new(16.0, 24.0, 200.0, 140.0);
 
             let mut declared = FxHashSet::default();
@@ -664,8 +815,13 @@ mod tests {
                 OverlayEntry::popover(POPOVER_KEY, ANCHOR_KEY, bounds),
                 &mut focus,
             );
-            let pruned =
-                manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+            let pruned = manager.sync_declared_overlays(
+                &declared,
+                &seen_keys,
+                &hit_owners,
+                &mut focus,
+                &tree,
+            );
             assert!(pruned.is_empty());
             assert_eq!(warn_count.load(Ordering::Relaxed), 0);
             assert!(manager.stack().contains(POPOVER_KEY));
@@ -676,8 +832,13 @@ mod tests {
                 OverlayEntry::popover(POPOVER_KEY, ANCHOR_KEY, bounds),
                 &mut focus,
             );
-            let pruned =
-                manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+            let pruned = manager.sync_declared_overlays(
+                &declared,
+                &seen_keys,
+                &hit_owners,
+                &mut focus,
+                &tree,
+            );
             assert_eq!(pruned, vec![POPOVER_KEY]);
             assert_eq!(warn_count.load(Ordering::Relaxed), 0);
             assert!(!manager.stack().contains(POPOVER_KEY));
@@ -691,7 +852,8 @@ mod tests {
         const ANCHOR_KEY: u64 = 4003;
 
         let mut manager = OverlayManager::new();
-        let mut focus = FocusManager::new(unbound_input::FocusConfig::default());
+        let mut focus = FocusManager::new(FocusConfig::default());
+        let tree = FocusTree::new();
         let bounds = Rect::new(24.0, 32.0, 180.0, 120.0);
 
         let mut declared = FxHashSet::default();
@@ -705,7 +867,8 @@ mod tests {
             OverlayEntry::popover(POPOVER_KEY, ANCHOR_KEY, bounds),
             &mut focus,
         );
-        let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+        let pruned =
+            manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus, &tree);
         assert!(pruned.is_empty());
         assert!(manager.stack().contains(POPOVER_KEY));
         assert!(!manager.is_dismissed(POPOVER_KEY));
@@ -716,7 +879,8 @@ mod tests {
             OverlayEntry::popover(POPOVER_KEY, ANCHOR_KEY, bounds),
             &mut focus,
         );
-        let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+        let pruned =
+            manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus, &tree);
         assert_eq!(pruned, vec![POPOVER_KEY]);
         assert!(!manager.stack().contains(POPOVER_KEY));
         assert!(!manager.hub().contains(POPOVER_KEY));
@@ -728,14 +892,16 @@ mod tests {
             OverlayEntry::popover(POPOVER_KEY, ANCHOR_KEY, bounds),
             &mut focus,
         );
-        let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+        let pruned =
+            manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus, &tree);
         assert!(pruned.is_empty());
         assert!(!manager.stack().contains(POPOVER_KEY));
         assert!(manager.is_dismissed(POPOVER_KEY));
 
         // 4. 第四帧：应用响应 OverlayDismissed 停止声明后，dismissed 标记自动清除。
         declared.remove(&POPOVER_KEY);
-        let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+        let pruned =
+            manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus, &tree);
         assert!(pruned.is_empty());
         assert!(!manager.is_dismissed(POPOVER_KEY));
 
@@ -745,7 +911,8 @@ mod tests {
             OverlayEntry::popover(POPOVER_KEY, ANCHOR_KEY, bounds),
             &mut focus,
         );
-        let pruned = manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus);
+        let pruned =
+            manager.sync_declared_overlays(&declared, &seen_keys, &hit_owners, &mut focus, &tree);
         assert!(pruned.is_empty());
         assert!(manager.stack().contains(POPOVER_KEY));
         assert!(!manager.is_dismissed(POPOVER_KEY));
@@ -760,7 +927,7 @@ mod tests {
         const HUD_KEY: u64 = 5005;
 
         let mut manager = OverlayManager::new();
-        let mut focus = FocusManager::new(unbound_input::FocusConfig::default());
+        let mut focus = FocusManager::new(FocusConfig::default());
 
         // 空栈或仅含常驻浮层时返回 false。
         assert_eq!(manager.top_escape_dismissible_layer(), None);
@@ -774,7 +941,7 @@ mod tests {
             OverlayEntry::modal(
                 MODAL_KEY,
                 Rect::new(40.0, 40.0, 320.0, 220.0),
-                vec![MODAL_INPUT],
+                ScopeId::from_raw(MODAL_KEY),
             ),
             &mut focus,
         );

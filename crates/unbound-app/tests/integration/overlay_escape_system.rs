@@ -132,7 +132,7 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
     rt.focus_node(Some(INPUT_KEY));
     let _ = rt.text("hello");
     let _ = rt.frame(0.016);
-    assert_eq!(rt.context().focused, Some(INPUT_KEY));
+    assert_eq!(rt.context().focused_raw(), Some(INPUT_KEY));
     assert_eq!(rt.text_input_value(INPUT_KEY).as_deref(), Some("hello"));
 
     // 1. 底层输入框保持聚焦时打开右键菜单，按 Esc 必须仅关闭菜单，不透传给输入框。
@@ -142,7 +142,7 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
     rt.invalidate();
     let _ = rt.frame(0.032);
     assert!(rt.overlays().stack().contains(MENU_KEY));
-    assert_eq!(rt.context().focused, Some(INPUT_KEY));
+    assert_eq!(rt.context().focused_raw(), Some(INPUT_KEY));
 
     let (_, consumed) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
@@ -159,7 +159,7 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
         "Escape must not leak to app.reduce or focused TextInput"
     );
     assert_eq!(
-        rt.context().focused,
+        rt.context().focused_raw(),
         Some(INPUT_KEY),
         "underlying TextInput must retain focus after dismissing ContextMenu"
     );
@@ -174,7 +174,7 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
     rt.invalidate();
     let _ = rt.frame(0.064);
     assert!(rt.overlays().stack().contains(POPOVER_KEY));
-    assert_eq!(rt.context().focused, Some(INPUT_KEY));
+    assert_eq!(rt.context().focused_raw(), Some(INPUT_KEY));
 
     let (_, consumed) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
@@ -190,7 +190,7 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
         0,
         "Escape must not leak to app.reduce after dismissing Popover"
     );
-    assert_eq!(rt.context().focused, Some(INPUT_KEY));
+    assert_eq!(rt.context().focused_raw(), Some(INPUT_KEY));
     assert_eq!(rt.text_input_value(INPUT_KEY).as_deref(), Some("hello"));
 }
 
@@ -300,7 +300,7 @@ fn unfocused_overlays_close_on_escape_without_leaking_key_to_app_reduce() {
         Vec2::new(800.0, 600.0),
     );
     let _ = rt.frame(0.0);
-    assert_eq!(rt.context().focused, None);
+    assert_eq!(rt.context().focused_raw(), None);
 
     // 1. 无焦点 ContextMenu。
     rt.application_mut()

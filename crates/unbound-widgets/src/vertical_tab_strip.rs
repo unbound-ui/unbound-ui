@@ -10,7 +10,10 @@ use unbound_gpu::data::{
     BlendMode, GpuPayload, GpuPrimitiveInstance, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion};
+use unbound_input::{
+    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, RovingOrientation, RovingPolicy,
+    ScopeId, TabNavigationMode,
+};
 use unbound_math::{Rect, Vec2, f16};
 use unbound_text::SpanColor;
 use unbound_theme::Token;
@@ -22,7 +25,7 @@ use crate::primitive::{
     curve_stroke, glyphs_colored, glyphs_with_opacity, instance, outlined, surface,
 };
 use crate::scroll::{PersistKey, ScrollPersistence, ScrollableArea};
-use crate::shell::icon_badge_rect;
+use crate::shell::{WidgetIcon, icon_badge_rect, push_widget_icon_command_with_opacity};
 use crate::tabs::{TAB_CLOSE_HIT_SIZE, TAB_SHELL_CORNER_RADIUS};
 use crate::workspace_chrome::{
     ColorGroupHeaderLayout, WorkspaceTabVisualItem, WorkspaceZLayer,
@@ -1100,23 +1103,37 @@ impl VerticalTabStripWidget {
             } else {
                 Token::TEXT_SECONDARY
             };
+            let effective_icon = item.effective_icon();
+            let has_leading_icon = effective_icon != WidgetIcon::None;
+            let anchor_rect = if !item.pinned && !layout.collapsed_mode {
+                Rect::new(
+                    rect.origin.x + 8.0,
+                    rect.origin.y + (rect.size.y - 16.0).max(0.0) * 0.5,
+                    16.0_f32.min(rect.size.x.max(0.0)),
+                    16.0_f32.min(rect.size.y.max(0.0)),
+                )
+            } else {
+                let side = 16.0_f32.min(rect.size.x.max(0.0)).min(rect.size.y.max(0.0));
+                Rect::new(
+                    rect.origin.x + (rect.size.x - side) * 0.5,
+                    rect.origin.y + (rect.size.y - side) * 0.5,
+                    side,
+                    side,
+                )
+            };
+            if has_leading_icon && anchor_rect.width() > 0.0 && anchor_rect.height() > 0.0 {
+                push_widget_icon_command_with_opacity(
+                    &effective_icon,
+                    anchor_rect,
+                    anchor_rect.width().min(anchor_rect.height()),
+                    default_badge_color,
+                    item_opacity,
+                    false,
+                    z + 3,
+                    icons,
+                );
+            }
             if let Some((badge_icon, badge_color)) = item.icon_badge {
-                let anchor_rect = if !item.pinned && !layout.collapsed_mode {
-                    Rect::new(
-                        rect.origin.x + 8.0,
-                        rect.origin.y + (rect.size.y - 16.0).max(0.0) * 0.5,
-                        16.0_f32.min(rect.size.x.max(0.0)),
-                        16.0_f32.min(rect.size.y.max(0.0)),
-                    )
-                } else {
-                    let side = 16.0_f32.min(rect.size.x.max(0.0)).min(rect.size.y.max(0.0));
-                    Rect::new(
-                        rect.origin.x + (rect.size.x - side) * 0.5,
-                        rect.origin.y + (rect.size.y - side) * 0.5,
-                        side,
-                        side,
-                    )
-                };
                 let badge_rect = icon_badge_rect(anchor_rect);
                 if badge_rect.width() > 0.0 && badge_rect.height() > 0.0 {
                     icons.push(IconDrawCommand::centered(
@@ -1139,7 +1156,7 @@ impl VerticalTabStripWidget {
                 } else {
                     8.0
                 };
-                let text_left_pad = if item.icon_badge.is_some() {
+                let text_left_pad = if has_leading_icon || item.icon_badge.is_some() {
                     28.0
                 } else {
                     10.0
@@ -1163,8 +1180,8 @@ impl VerticalTabStripWidget {
                     primitives,
                     payloads,
                 );
-            } else if item.icon_badge.is_none() && !item.title.is_empty() {
-                // 仅当无图标徽标时在固定方块或 48dp 折叠条绘制居中首字母，彻底消除重影。
+            } else if !has_leading_icon && item.icon_badge.is_none() && !item.title.is_empty() {
+                // 仅当无前置图标与图标徽标时在固定方块或 48dp 折叠条绘制居中首字母，彻底消除重影。
                 let initial: String = item.title.chars().take(1).collect();
                 emit_vertical_text(
                     ui_ctx,
@@ -1414,9 +1431,16 @@ impl UiWidget for VerticalTabStripWidget {
             icons,
             sub_hits: hits.into(),
             sub_a11y: a11y_children.into(),
-            sub_focus_order: focus_order.into(),
             ..Default::default()
         };
+        let strip_scope = FocusScope::new(ScopeId::from_raw(self.group_key))
+            .with_navigation(TabNavigationMode::Once)
+            .with_roving(RovingPolicy::linear(RovingOrientation::Vertical, true));
+        out.with_focus_scope(strip_scope, |o| {
+            for key in focus_order {
+                o.push_focus_node(FocusNode::new(FocusId::new(key)));
+            }
+        });
 
         out.scroll_areas.push(ScrollableArea::vertical(
             vertical_tab_scroll_area_node(self.group_key),
@@ -1480,7 +1504,14 @@ impl UiWidget for VerticalTabStripWidget {
             overlay.icons = ov_icons;
             overlay.hits = ov_hits.into();
             overlay.a11y = ov_a11y.into();
-            overlay.focus_order = ov_focus.into();
+            let flyout_scope = FocusScope::new(ScopeId::from_raw(flyout_key))
+                .with_navigation(TabNavigationMode::Once)
+                .with_roving(RovingPolicy::linear(RovingOrientation::Vertical, true));
+            overlay.begin_focus_scope(flyout_scope);
+            for key in ov_focus {
+                overlay.push_focus_node(FocusNode::new(FocusId::new(key)));
+            }
+            overlay.end_focus_scope();
             overlay.backdrop =
                 BackdropRequest::new(flyout_key, flyout_rect, VERTICAL_STRIP_FLYOUT_BLUR);
             out.overlays.push(overlay);
@@ -1997,5 +2028,96 @@ mod tests {
             p.prim_type() == PrimType::RoundedRect
                 && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
         }));
+    }
+
+    #[test]
+    fn vertical_tab_strip_emits_effective_icon_for_fluent_color_and_duotone_with_stable_shape() {
+        use unbound_gpu::data::PrimType;
+        use unbound_icons::{DuotonePreset, FluentColorIcon, IconAtlas, IconSource};
+        use unbound_text::{GlyphCache, TextEngine};
+
+        use crate::PointerPhase;
+        use crate::icon_renderer::IconEmitContext;
+
+        let mut pinned_color =
+            WorkspaceTabVisualItem::new(1, "Pinned").with_icon(FluentColorIcon::Folder);
+        pinned_color.pinned = true;
+        let regular_color =
+            WorkspaceTabVisualItem::new(2, "Settings").with_icon(FluentColorIcon::Settings);
+        let regular_duotone =
+            WorkspaceTabVisualItem::new(3, "Nav").with_icon(DuotonePreset::NavigationPane);
+
+        assert_eq!(
+            regular_color.effective_icon(),
+            WidgetIcon::fluent_color(FluentColorIcon::Settings)
+        );
+        assert_eq!(
+            regular_duotone.effective_icon(),
+            WidgetIcon::duotone_source(DuotonePreset::NavigationPane)
+        );
+
+        let widget =
+            VerticalTabStripWidget::new(300, vec![pinned_color, regular_color, regular_duotone]);
+        let rect = Rect::new(0.0, 0.0, 240.0, 420.0);
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let mut engine = TextEngine::new();
+        let mut cache = GlyphCache::new();
+
+        let mut prim_counts = Vec::with_capacity(24);
+        let mut icon_counts = Vec::with_capacity(24);
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let ctrl = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        let mut text_ctx = TextCtx {
+                            engine: &mut engine,
+                            cache: &mut cache,
+                            atlas_clock: 1,
+                            raster_scale: 1.0,
+                            caret_blink_visible: true,
+                        };
+                        let state = ();
+                        let mut out = widget.emit_laid_out(300, rect, ctrl, &state, &mut text_ctx);
+                        icon_counts.push(out.icons.len());
+                        assert_eq!(out.icons.len(), 6);
+                        assert!(
+                            out.icons
+                                .iter()
+                                .any(|c| c.source
+                                    == IconSource::fluent_color(FluentColorIcon::Folder))
+                        );
+                        assert!(out.icons.iter().any(
+                            |c| c.source == IconSource::fluent_color(FluentColorIcon::Settings)
+                        ));
+                        assert!(out.icons.iter().any(
+                            |c| c.source == IconSource::duotone(DuotonePreset::NavigationPane)
+                        ));
+
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                        prim_counts.push(out.primitives.len());
+                        let image_count = out
+                            .primitives
+                            .iter()
+                            .filter(|p| p.prim_type() == PrimType::Image)
+                            .count();
+                        assert_eq!(image_count, 2);
+                    }
+                }
+            }
+        }
+        assert!(icon_counts.iter().all(|&c| c == 6));
+        assert!(prim_counts.iter().all(|&c| c == prim_counts[0]));
     }
 }

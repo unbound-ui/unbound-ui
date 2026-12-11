@@ -26,7 +26,7 @@ fn the_first_frame_builds_the_whole_scene() {
         "the first frame has no predecessor to patch"
     );
     assert!(
-        !runtime.scene().focus_order.is_empty(),
+        runtime.scene().focus_tree().node_count() > 0,
         "the tab order must reach the runtime"
     );
     assert!(

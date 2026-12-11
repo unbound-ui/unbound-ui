@@ -15,6 +15,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{instance, surface};
+use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, WidgetOutput};
 
@@ -94,6 +95,8 @@ pub struct AlertDesc {
     pub title: String,
     /// 可选正文文案。
     pub message: String,
+    /// 可选自定义统一图标；非 [`WidgetIcon::None`] 时替代默认按严重级别绘制的几何图标。
+    pub icon: WidgetIcon,
     /// 是否显示关闭控件。
     pub dismissible: bool,
     /// 圆角半径。
@@ -111,10 +114,18 @@ impl AlertDesc {
             severity,
             title: title.into(),
             message: String::new(),
+            icon: WidgetIcon::None,
             dismissible: false,
             radius: ALERT_RADIUS,
             z: 540,
         }
+    }
+
+    /// 附加自定义统一图标（非 [`WidgetIcon::None`] 时替代默认严重级别几何图标）。
+    #[must_use]
+    pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
+        self.icon = icon.into();
+        self
     }
 
     /// 附加正文文案。
@@ -204,16 +215,33 @@ pub fn emit_alert(
     ));
     primitives.push(surface(desc.accent_rect(), 2.0, accent, desc.z + 1));
 
+    let mut icons = Vec::new();
     let icon = desc.icon_rect();
-    primitives.push(surface(icon, icon.size.x * 0.5, accent, desc.z + 1));
-    severity_mark(
-        desc.severity,
-        icon,
-        Token::ON_PRIMARY,
-        desc.z + 2,
-        &mut primitives,
-        &mut payloads,
-    );
+    if desc.icon == WidgetIcon::None {
+        primitives.push(surface(icon, icon.size.x * 0.5, accent, desc.z + 1));
+        severity_mark(
+            desc.severity,
+            icon,
+            Token::ON_PRIMARY,
+            desc.z + 2,
+            &mut primitives,
+            &mut payloads,
+        );
+    } else {
+        push_widget_icon_command(
+            &desc.icon,
+            icon,
+            ALERT_ICON_SIZE,
+            if control.disabled {
+                Token::TEXT_DISABLED
+            } else {
+                accent
+            },
+            control.disabled,
+            desc.z + 2,
+            &mut icons,
+        );
+    }
 
     crate::primitive::glyphs(
         alert_glyphs,
@@ -269,6 +297,7 @@ pub fn emit_alert(
     WidgetOutput {
         primitives,
         payloads,
+        icons,
         hit,
         a11y: Some(a11y),
         focusable: desc.dismissible && !control.disabled,
@@ -532,5 +561,52 @@ mod tests {
             counts.windows(2).all(|pair| pair[0] == pair[1]),
             "{counts:?}"
         );
+    }
+
+    #[test]
+    fn custom_widget_icon_replaces_default_severity_geometry_and_keeps_24_state_stable_shape() {
+        use crate::icon_renderer::IconEmitContext;
+        use unbound_icons::{DuotonePreset, IconAtlas};
+
+        let default_alert = desc();
+        let default_out = emit_alert(9, &default_alert, &[], ControlState::default());
+        assert!(default_out.icons.is_empty());
+        // 默认：背景 + 强调条 + 圆形底 + 2 个严重级别标记 + 焦点环 = 6。
+        assert_eq!(default_out.primitives.len(), 6);
+
+        let custom_alert = desc().with_icon(DuotonePreset::Info);
+        let mut atlas = IconAtlas::new();
+        let mut counts = Vec::new();
+        for phase in [
+            crate::PointerPhase::Idle,
+            crate::PointerPhase::Hovered,
+            crate::PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let control = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        let mut out = emit_alert(9, &custom_alert, &[], control);
+                        // 显式覆写图标时跳过默认圆形底与 2 个严重级别几何标记：背景 + 强调条 + 焦点环 = 3。
+                        assert_eq!(out.primitives.len(), 3);
+                        assert_eq!(out.icons.len(), 1);
+                        assert_eq!(out.icons[0].rect, custom_alert.icon_rect());
+                        assert_eq!(out.icons[0].options.disabled, disabled);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                        counts.push(out.primitives.len());
+                    }
+                }
+            }
+        }
+        assert!(
+            counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "Alert custom icon 24-state primitive counts diverged: {counts:?}"
+        );
+        assert!(counts[0] > 3);
     }
 }

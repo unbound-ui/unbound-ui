@@ -1361,13 +1361,34 @@ pub fn emit_text_input(
     a11y.actions.insert(A11yAction::SetValue);
     a11y.actions.insert(A11yAction::Focus);
 
+    let effective_disabled = state.disabled || desc.disabled;
+    let caret_rect = if visual.caret.size.y > 0.0 {
+        visual.caret
+    } else {
+        rect
+    };
+    let text_input_mode = if !effective_disabled && !desc.read_only {
+        unbound_input::TextInputMode::active_with_cursor_area(
+            !desc.password,
+            [
+                caret_rect.origin.x,
+                caret_rect.origin.y,
+                caret_rect.size.x,
+                caret_rect.size.y,
+            ],
+        )
+    } else {
+        unbound_input::TextInputMode::None
+    };
+
     let mut out = WidgetOutput {
         primitives,
         payloads,
         clips,
         hit,
         a11y: Some(a11y),
-        focusable: !state.disabled,
+        focusable: !effective_disabled,
+        text_input_mode,
         ..Default::default()
     };
     if desc.clearable && !edit.text().is_empty() && !state.disabled && !desc.read_only {

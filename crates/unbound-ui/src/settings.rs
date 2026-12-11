@@ -565,16 +565,18 @@ impl SettingsCanvasView {
             } else if ctrl.phase == PointerPhase::Hovered {
                 canvas.rect(item_rect, 4.0, Token::NAV_HOVER);
             }
-            canvas.icon(
-                Rect::new(
-                    item_rect.origin.x + 12.0,
-                    item_rect.origin.y + 10.0,
-                    16.0,
-                    16.0,
-                ),
-                &IconSource::fluent(module.icon),
-                Token::TEXT_PRIMARY,
-            );
+            if let unbound_widgets::WidgetIcon::Source(source) = &module.icon {
+                canvas.icon(
+                    Rect::new(
+                        item_rect.origin.x + 12.0,
+                        item_rect.origin.y + 10.0,
+                        16.0,
+                        16.0,
+                    ),
+                    source,
+                    Token::TEXT_PRIMARY,
+                );
+            }
             canvas.text_elided(
                 Rect::new(
                     item_rect.origin.x + 36.0,

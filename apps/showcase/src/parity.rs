@@ -384,8 +384,10 @@ impl ParitySession {
                 let mut shaper = |glyph: &str, target: Rect, size: f32| {
                     text_ctx.shape_symbol_glyph(glyph, target, size)
                 };
+                let high_contrast = case.theme == "high_contrast" || case.theme == "high-contrast";
                 let mut icon_ctx =
                     unbound_widgets::IconEmitContext::new(&mut self.labels.icon_atlas, 1.0)
+                        .with_high_contrast(high_contrast)
                         .with_system_extractor(&extractor)
                         .with_symbol_shaper(&mut shaper);
                 icon_ctx.resolve_commands(

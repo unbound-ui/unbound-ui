@@ -60,6 +60,7 @@ impl<A: Application> AppRuntime<A> {
             &mut self.icon_atlas,
             &mut text_ctx,
             raster_scale,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
     }
 
@@ -192,6 +193,7 @@ impl<A: Application> AppRuntime<A> {
             &mut self.icon_atlas,
             &mut text_ctx,
             raster_scale,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
 
         let quick_actions: Vec<(bool, unbound_widgets::MenuItemId)> = desc
@@ -310,6 +312,7 @@ impl<A: Application> AppRuntime<A> {
                 &mut self.icon_atlas,
                 &mut text_ctx,
                 raster_scale,
+                self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
             levels.push(ActiveContextMenuLevel {
                 panel_key,
@@ -390,6 +393,7 @@ impl<A: Application> AppRuntime<A> {
             &mut self.icon_atlas,
             &mut text_ctx,
             raster_scale,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
         let visible = cp_state.visible_results(&desc);
         for (vis_idx, cmd_idx) in visible.into_iter().enumerate() {
@@ -411,6 +415,7 @@ impl<A: Application> AppRuntime<A> {
                     &mut self.icon_atlas,
                     &mut text_ctx,
                     raster_scale,
+                    self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
                 );
             }
         }

@@ -9,17 +9,18 @@ use accesskit::Role;
 use rustc_hash::FxHashSet;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{PrimType, SubElement};
+use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_input::{
-    parse_shortcut_str, CommandId, CommandRegistry, CursorKind, HitRegion, KeymapOverrides,
-    Shape, ShortcutDisplaySpec,
+    CommandId, CommandRegistry, CursorKind, HitRegion, KeymapOverrides, Shape, ShortcutDisplaySpec,
+    parse_shortcut_str,
 };
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
-use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
 use unbound_theme::Token;
 
 use crate::icon_renderer::IconDrawCommand;
 use crate::primitive::{focus_ring, glyphs, instance, outlined};
+use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
@@ -67,6 +68,8 @@ pub struct ToolbarItem {
     pub kind: ToolbarItemKind,
     /// 标签或工具提示文本。
     pub label: String,
+    /// 可选统一图标槽位（默认 [`WidgetIcon::None`]）。
+    pub icon: WidgetIcon,
     /// 是否固定在右侧主操作区（窄窗下永不折叠进 `...` 溢出菜单）。
     pub pinned_right: bool,
     /// 可选显式宽度覆盖（如带文本标签的命令按钮）。
@@ -85,6 +88,7 @@ impl ToolbarItem {
             id,
             kind: ToolbarItemKind::Button,
             label: label.into(),
+            icon: WidgetIcon::None,
             pinned_right: false,
             custom_width: None,
             tooltip_shortcut: None,
@@ -99,6 +103,7 @@ impl ToolbarItem {
             id,
             kind: ToolbarItemKind::Toggle,
             label: label.into(),
+            icon: WidgetIcon::None,
             pinned_right: false,
             custom_width: None,
             tooltip_shortcut: None,
@@ -113,6 +118,7 @@ impl ToolbarItem {
             id: 0,
             kind: ToolbarItemKind::Separator,
             label: String::new(),
+            icon: WidgetIcon::None,
             pinned_right: false,
             custom_width: None,
             tooltip_shortcut: None,
@@ -127,6 +133,7 @@ impl ToolbarItem {
             id: 0,
             kind: ToolbarItemKind::Spacer,
             label: String::new(),
+            icon: WidgetIcon::None,
             pinned_right: false,
             custom_width: None,
             tooltip_shortcut: None,
@@ -141,11 +148,19 @@ impl ToolbarItem {
             id: 0,
             kind: ToolbarItemKind::Label,
             label: text.into(),
+            icon: WidgetIcon::None,
             pinned_right: false,
             custom_width: None,
             tooltip_shortcut: None,
             shortcut_command: None,
         }
+    }
+
+    /// 为工具栏项附加统一图标（支持单色、双色预设与多色图标）。
+    #[must_use]
+    pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
+        self.icon = icon.into();
+        self
     }
 
     /// 标记为右侧固定主操作区项（窄窗溢出时优先保留，不进入 `...` 菜单）。
@@ -206,7 +221,9 @@ impl ToolbarItem {
         if let Some(cmd_id) = &self.shortcut_command {
             return registry.display_spec_for(cmd_id, overrides);
         }
-        self.tooltip_shortcut.clone().filter(|spec| !spec.is_empty())
+        self.tooltip_shortcut
+            .clone()
+            .filter(|spec| !spec.is_empty())
     }
 
     /// 该项是否可点击。
@@ -721,6 +738,17 @@ impl ToolbarTokens {
     }
 }
 
+/// 构造工具栏的声明式 [`unbound_input::FocusScope`]（`TabNavigationMode::Once` + 水平循环漫游）。
+#[must_use]
+pub const fn toolbar_focus_scope(node: u64) -> unbound_input::FocusScope {
+    unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(node))
+        .with_navigation(unbound_input::TabNavigationMode::Once)
+        .with_roving(unbound_input::RovingPolicy::linear(
+            unbound_input::RovingOrientation::Horizontal,
+            true,
+        ))
+}
+
 /// 输出工具栏背景及其底部细分隔线。
 #[must_use]
 pub fn emit_toolbar(desc: &ToolbarDesc, tokens: ToolbarTokens) -> WidgetOutput {
@@ -806,6 +834,7 @@ pub fn emit_toolbar_item(
             let disabled = control.disabled;
             let mut primitives = Vec::with_capacity(3 + label.len());
             let mut payloads = Vec::with_capacity(label.len());
+            let mut icons = Vec::new();
             let fill = if on {
                 tokens.item_on
             } else if control.phase == PointerPhase::Hovered {
@@ -813,8 +842,39 @@ pub fn emit_toolbar_item(
             } else {
                 tokens.item
             };
+            let ink = if disabled {
+                Token::TEXT_DISABLED
+            } else if on {
+                tokens.icon_on
+            } else {
+                tokens.icon
+            };
             // WinUI `ControlCornerRadius` = 4。
             primitives.push(outlined(rect, 4.0, fill, Token::NONE, 0.0, 0.0, desc.z));
+            if item.icon != WidgetIcon::None {
+                let icon_size = 16.0_f32
+                    .min(rect.width().max(0.0))
+                    .min(rect.height().max(0.0));
+                let icon_rect = if label.is_empty() {
+                    rect
+                } else {
+                    Rect::new(
+                        rect.origin.x + 8.0,
+                        rect.origin.y + (rect.height() - icon_size) * 0.5,
+                        icon_size,
+                        icon_size,
+                    )
+                };
+                push_widget_icon_command(
+                    &item.icon,
+                    icon_rect,
+                    icon_size,
+                    ink,
+                    disabled,
+                    desc.z + 1,
+                    &mut icons,
+                );
+            }
             glyphs(
                 label,
                 if on { tokens.icon_on } else { tokens.icon },
@@ -844,6 +904,7 @@ pub fn emit_toolbar_item(
             WidgetOutput {
                 primitives,
                 payloads,
+                icons,
                 hit,
                 a11y: Some(a11y),
                 focusable: !disabled,
@@ -947,6 +1008,26 @@ pub fn emit_toolbar_overflow_menu(
             0.0,
             1,
         ));
+        if item.icon != WidgetIcon::None {
+            let icon_size = 16.0_f32
+                .min(entry.rect.width().max(0.0))
+                .min(entry.rect.height().max(0.0));
+            let icon_rect = Rect::new(
+                entry.rect.origin.x + 8.0,
+                entry.rect.origin.y + (entry.rect.height() - icon_size) * 0.5,
+                icon_size,
+                icon_size,
+            );
+            push_widget_icon_command(
+                &item.icon,
+                icon_rect,
+                icon_size,
+                if on { tokens.icon_on } else { tokens.icon },
+                false,
+                2,
+                &mut overlay.icons,
+            );
+        }
         let mut a11y = A11yNode::new(Role::MenuItem, item.label.clone(), entry.rect).clickable();
         a11y.selected = on;
         overlay.with_sub_control(
@@ -1387,5 +1468,61 @@ mod tests {
             Some(expected_id)
         );
         assert!(!state.overflow_open);
+    }
+
+    #[test]
+    fn toolbar_item_emits_duotone_icon_with_stable_shape_across_24_states() {
+        use crate::icon_renderer::IconEmitContext;
+        use unbound_icons::{DuotonePreset, IconAtlas};
+
+        let desc = ToolbarDesc::new(
+            Rect::new(0.0, 0.0, 200.0, 32.0),
+            vec![
+                ToolbarItem::button(1, "Copy").with_icon(DuotonePreset::Copy),
+                ToolbarItem::toggle(2, "Filter").with_icon(DuotonePreset::Filter),
+            ],
+        );
+        let layout = desc.layout();
+        let tokens = ToolbarTokens::standard();
+        let state = ToolbarState::new();
+        let mut atlas = IconAtlas::new();
+        let mut counts = Vec::new();
+
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let control = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        let mut out = emit_toolbar_item(
+                            &desc,
+                            &state,
+                            0,
+                            layout.rects[0].expect("button"),
+                            control,
+                            &[],
+                            tokens,
+                        );
+                        assert_eq!(out.icons.len(), 1);
+                        assert_eq!(out.icons[0].options.disabled, disabled);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                        counts.push(out.primitives.len());
+                    }
+                }
+            }
+        }
+        assert!(
+            counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "ToolbarItem 24-state primitive counts diverged: {counts:?}"
+        );
+        assert!(counts[0] > 2);
     }
 }

@@ -1322,19 +1322,25 @@ impl<'a> ViewBuilder<'a> {
         }
 
         let was_open = self.overlays.stack().contains(effective_key);
-        let entry = OverlayEntry::modal(effective_key, spec.card_rect, spec.scoped_focus.clone());
+        let modal_scope_id = unbound_input::ScopeId::from_raw(effective_key);
+        let entry = OverlayEntry::modal(effective_key, spec.card_rect, modal_scope_id);
         let _ = self
             .overlays
             .open_declared_with_escape(entry, spec.escape_dismissible, self.focus);
 
         if let Some(init_key) = spec.initial_focus_key {
-            let current_in_scope = self
-                .focus
-                .focused()
-                .is_some_and(|focused| spec.scoped_focus.contains(&focused));
+            let current_in_scope = self.focus.focused().is_some_and(|focused| {
+                spec.scoped_focus.contains(&focused.raw())
+                    || self
+                        .focus
+                        .is_focus_within(self.collector.focus_tree(), modal_scope_id)
+            });
             if !was_open || !current_in_scope {
                 let scoped_init = self.scoped_key(init_key);
-                self.focus.focus(scoped_init, FocusCause::Programmatic);
+                self.focus.request_focus(
+                    unbound_input::FocusId::new(scoped_init),
+                    FocusCause::Programmatic,
+                );
             }
         }
 
@@ -1355,7 +1361,21 @@ impl<'a> ViewBuilder<'a> {
                 .cursor_icon(NodeCursorIcon::Default);
         }
 
-        self.container(spec.scrim_key, scrim_desc, build)
+        let scoped_scrim_key = self.scoped_key(spec.scrim_key);
+        if scoped_scrim_key != effective_key {
+            self.collector
+                .hit_owners
+                .push((scoped_scrim_key, effective_key));
+        }
+        let scope = unbound_input::FocusScope::new(modal_scope_id)
+            .with_navigation(unbound_input::TabNavigationMode::Cycle);
+        self.focus_scope(scope, |vb| {
+            vb.container(spec.scrim_key, scrim_desc, build);
+        });
+        self.node_keys
+            .get(&self.scoped_key(spec.scrim_key))
+            .copied()
+            .unwrap_or_else(|| self.world.root())
     }
 
     /// 沿父链推导当前节点可用的最大折行宽度（逻辑像素）。

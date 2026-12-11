@@ -1049,7 +1049,8 @@ pub fn emit_media_progress_bar(
         a11y: Some(a11y),
         sub_a11y: smallvec::SmallVec::new(),
         focusable: !control.disabled,
-        sub_focus_order: smallvec::SmallVec::new(),
+        text_input_mode: unbound_input::TextInputMode::None,
+        focus_emits: smallvec::SmallVec::new(),
         overlays: smallvec::SmallVec::new(),
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),
@@ -1140,11 +1141,7 @@ impl MediaTransportControlsState {
     /// 返回当前有效音量（静音时返回 `0.0`）。
     #[must_use]
     pub const fn effective_volume(&self) -> f32 {
-        if self.muted {
-            0.0
-        } else {
-            self.volume
-        }
+        if self.muted { 0.0 } else { self.volume }
     }
 
     /// 返回音量设置值（`0.0..=1.0`）。
@@ -1887,7 +1884,8 @@ pub fn emit_media_transport_controls(
         ),
         sub_a11y: smallvec::SmallVec::new(),
         focusable: !control.disabled,
-        sub_focus_order: smallvec::SmallVec::new(),
+        text_input_mode: unbound_input::TextInputMode::None,
+        focus_emits: smallvec::SmallVec::new(),
         overlays: smallvec::SmallVec::new(),
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),

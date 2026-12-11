@@ -28,6 +28,7 @@ pub struct UiCanvas<'a> {
     clip_stack: Vec<u32>,
     next_depth: u16,
     scale: f32,
+    high_contrast: bool,
     text: &'a mut TextSystem,
     icon_atlas: &'a mut IconAtlas,
 }
@@ -55,9 +56,22 @@ impl<'a> UiCanvas<'a> {
             clip_stack: Vec::new(),
             next_depth: 10,
             scale: if scale > 0.0 { scale } else { 1.0 },
+            high_contrast: false,
             text,
             icon_atlas,
         }
+    }
+
+    /// 配置是否启用高对比度模式（透传至 [`IconEmitContext::with_high_contrast`]）。
+    #[must_use]
+    pub const fn with_high_contrast(mut self, high_contrast: bool) -> Self {
+        self.high_contrast = high_contrast;
+        self
+    }
+
+    /// 动态更新当前画布的高对比度标志。
+    pub fn set_high_contrast(&mut self, high_contrast: bool) {
+        self.high_contrast = high_contrast;
     }
 
     /// 创建绑定每窗持久化 [`IconAtlas`] 的绘图画布（[`Self::new`] 的兼容别名）。
@@ -238,6 +252,7 @@ impl<'a> UiCanvas<'a> {
         let mut shaper =
             |glyph: &str, target: Rect, size: f32| text_ctx.shape_symbol_glyph(glyph, target, size);
         let mut icon_ctx = IconEmitContext::new(self.icon_atlas, scale)
+            .with_high_contrast(self.high_contrast)
             .with_system_extractor(&extractor)
             .with_symbol_shaper(&mut shaper);
         icon_ctx.emit_icon(
@@ -314,6 +329,7 @@ impl<'a> UiCanvas<'a> {
                 text_ctx.shape_symbol_glyph(glyph, target, size)
             };
             let mut icon_ctx = IconEmitContext::new(self.icon_atlas, scale)
+                .with_high_contrast(self.high_contrast)
                 .with_system_extractor(&extractor)
                 .with_symbol_shaper(&mut shaper);
             icon_ctx.resolve_widget_output(&mut output);
@@ -735,5 +751,80 @@ mod semantic_region_tests {
         assert_eq!(canvas.semantic_regions()[0].key, 501);
         assert_eq!(canvas.semantic_regions()[0].z_index, 5);
         assert_eq!(canvas.semantic_regions()[0].tags, vec!["custom-drawn"]);
+    }
+
+    #[test]
+    fn ui_canvas_high_contrast_downgrades_fluent_color_in_icon_and_widget_paths() {
+        use unbound_icons::FluentColorIcon;
+        use unbound_widgets::{IconDrawCommand, WidgetIcon};
+
+        let mut text = TextSystem::new();
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+
+        // 1. 常规模式：icon_with_options 与 widget 均保留 RGBA8 原彩 PrimType::Image。
+        let mut normal_canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
+        normal_canvas.icon_with_options(
+            Rect::new(0.0, 0.0, 20.0, 20.0),
+            &IconSource::FluentColor(FluentColorIcon::Appearance),
+            IconRenderOptions::new(Token::TEXT_PRIMARY),
+        );
+        assert!(
+            normal_canvas
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Image),
+            "normal UiCanvas must emit PrimType::Image for FluentColorIcon"
+        );
+
+        let mut widget_out = WidgetOutput::default();
+        widget_out.icons.push(IconDrawCommand::centered(
+            IconSource::FluentColor(FluentColorIcon::Network),
+            Rect::new(0.0, 0.0, 20.0, 20.0),
+            16.0,
+            IconRenderOptions::new(Token::TEXT_PRIMARY),
+        ));
+        let mut normal_widget_canvas = UiCanvas::new(&mut text, &mut atlas, 1.0);
+        normal_widget_canvas.widget(widget_out.clone());
+        assert!(
+            normal_widget_canvas
+                .primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Image),
+            "normal UiCanvas::widget must emit PrimType::Image for FluentColorIcon"
+        );
+
+        // 2. 高对比度模式：自动降级为 R8 PrimType::Glyph + Token::TEXT_PRIMARY。
+        let mut hc_canvas = UiCanvas::new(&mut text, &mut atlas, 1.0).with_high_contrast(true);
+        hc_canvas.icon_with_options(
+            Rect::new(0.0, 0.0, 20.0, 20.0),
+            &IconSource::FluentColor(FluentColorIcon::Appearance),
+            IconRenderOptions::new(Token::TEXT_PRIMARY),
+        );
+        assert!(
+            hc_canvas
+                .primitives
+                .iter()
+                .all(|p| p.prim_type() == PrimType::Glyph),
+            "high-contrast UiCanvas must downgrade FluentColorIcon to PrimType::Glyph"
+        );
+        assert!(
+            hc_canvas
+                .primitives
+                .iter()
+                .any(|p| p.fill_token_or_uv == Token::TEXT_PRIMARY.index() as u32)
+        );
+
+        let mut hc_widget_canvas =
+            UiCanvas::new(&mut text, &mut atlas, 1.0).with_high_contrast(true);
+        let _ = WidgetIcon::fluent_color(FluentColorIcon::Network);
+        hc_widget_canvas.widget(widget_out);
+        assert!(
+            hc_widget_canvas
+                .primitives
+                .iter()
+                .all(|p| p.prim_type() == PrimType::Glyph),
+            "high-contrast UiCanvas::widget must downgrade FluentColorIcon to PrimType::Glyph"
+        );
     }
 }

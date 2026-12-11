@@ -817,15 +817,16 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
     }
 
     /// 同步本帧活跃的 3D 视口离屏渲染目标、暂停未挂载/零尺寸视口，并回写 Bindless 槽位及派发计数。
+    /// 返回 `true` 表示同步过程中捕获到 `DeviceLost`，调用方应短路并触发设备恢复。
     pub(crate) fn sync_viewports_3d(
         &mut self,
         entries: &[crate::Viewport3DFrameEntry],
         window: &NativeWindow,
-    ) {
-        let mesh_ops = self.runtime.drain_mesh_viewport_ops();
+    ) -> bool {
         let Some(renderer) = self.renderer.as_mut() else {
-            return;
+            return false;
         };
+        let mesh_ops = self.runtime.drain_mesh_viewport_ops();
         let mut active_ids = HashSet::with_capacity(entries.len());
         let mut slot_changed = false;
         let mut awaiting_first_render = false;
@@ -836,6 +837,9 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                         eprintln!(
                             "[unbound-app] Could not register mesh viewport {id:?}: {error:?}"
                         );
+                        if is_device_lost(&error) {
+                            return true;
+                        }
                     }
                 }
                 crate::MeshViewportOp::UploadMesh {
@@ -849,6 +853,9 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                         eprintln!(
                             "[unbound-app] Could not upload mesh for viewport {id:?}: {error:?}"
                         );
+                        if is_device_lost(&error) {
+                            return true;
+                        }
                     }
                 }
                 crate::MeshViewportOp::UpdateCamera { id, camera } => {
@@ -856,6 +863,9 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                         eprintln!(
                             "[unbound-app] Could not update camera for viewport {id:?}: {error:?}"
                         );
+                        if is_device_lost(&error) {
+                            return true;
+                        }
                     }
                 }
                 crate::MeshViewportOp::UpdateParams { id, params } => {
@@ -863,6 +873,9 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                         eprintln!(
                             "[unbound-app] Could not update params for viewport {id:?}: {error:?}"
                         );
+                        if is_device_lost(&error) {
+                            return true;
+                        }
                     }
                 }
                 crate::MeshViewportOp::ClearMesh { id } => {
@@ -870,6 +883,9 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                         eprintln!(
                             "[unbound-app] Could not clear mesh for viewport {id:?}: {error:?}"
                         );
+                        if is_device_lost(&error) {
+                            return true;
+                        }
                     }
                 }
                 crate::MeshViewportOp::Unregister { id } => {
@@ -881,6 +897,9 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                         eprintln!(
                             "[unbound-app] Could not unregister mesh viewport {id:?}: {error:?}"
                         );
+                        if is_device_lost(&error) {
+                            return true;
+                        }
                     }
                 }
             }
@@ -897,6 +916,9 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                     "[unbound-app] Could not sync 3D viewport target {:?}: {error:?}",
                     entry.viewport_id
                 );
+                if is_device_lost(&error) {
+                    return true;
+                }
             }
             let committed = renderer.viewport_bindless_slot(entry.viewport_id);
             if self.runtime.viewport_3d_slot(entry.viewport_id) != committed {
@@ -919,6 +941,9 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
                 eprintln!(
                     "[unbound-app] Could not pause inactive 3D viewport target {id:?}: {error:?}"
                 );
+                if is_device_lost(&error) {
+                    return true;
+                }
             }
         }
         let dispatches = renderer.take_viewport_pass_dispatches();
@@ -931,6 +956,7 @@ impl<A: Application> WindowGpuOpsContext<'_, A> {
         } else if awaiting_first_render {
             window.request_redraw();
         }
+        false
     }
 
     /// 消费本帧 BC7 压缩纹理图集页与独立大图操作（不支持 BC7 时自动降级至 RGBA8 软解码路径）。

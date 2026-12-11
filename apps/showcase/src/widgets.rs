@@ -571,9 +571,11 @@ pub fn dropdown_menu(
             a11y.selected = is_selected;
         }
     }
-    for focus_id in &mut output.sub_focus_order {
-        if let Some(&(target_node, _)) = key_map.get(focus_id) {
-            *focus_id = target_node;
+    for emit in &mut output.focus_emits {
+        if let unbound_widgets::FocusEmit::Node(focus_node) = emit {
+            if let Some(&(target_node, _)) = key_map.get(&focus_node.id.raw()) {
+                focus_node.id = unbound_input::FocusId::new(target_node);
+            }
         }
     }
     // 外壳自身管理面板外点击关闭逻辑，避免菜单底板容器热区干扰 `target::decode`。

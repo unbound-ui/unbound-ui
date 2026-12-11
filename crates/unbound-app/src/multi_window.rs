@@ -678,6 +678,7 @@ impl<A: Application> WindowContext<A> {
             .invalidate_all_external_textures();
         self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
         self.runtime.invalidate_all_viewport_3d_slots();
+        self.runtime.replay_mesh_viewports_after_device_lost();
         self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
         self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
         self.runtime.asset_hub_mut().invalidate_all_rgba_atlas();
@@ -749,12 +750,13 @@ impl<A: Application> WindowContext<A> {
     }
 
     /// 同步本窗口活跃的 3D 视口离屏渲染目标、暂停未挂载/零尺寸视口，并回写 Bindless 槽位及派发计数。
+    /// 返回 `true` 表示同步过程中捕获到 `DeviceLost`，调用方须立即短路并触发共享设备恢复。
     fn sync_viewports_3d(
         &mut self,
         entries: &[crate::Viewport3DFrameEntry],
         window: &NativeWindow,
-    ) {
-        self.gpu_ops_context().sync_viewports_3d(entries, window);
+    ) -> bool {
+        self.gpu_ops_context().sync_viewports_3d(entries, window)
     }
 
     fn process_bc7_ops(&mut self, ops: Vec<Bc7GpuOp>, window: &NativeWindow) {
@@ -4458,6 +4460,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.surface = Some(surface);
         ctx.renderer = Some(renderer);
         ctx.register_all_viewport_passes();
+        ctx.runtime.replay_mesh_viewports_after_device_lost();
         state.set_present_extensions(&gpu.enabled_device_extensions);
         ctx.sync_appearance(window);
         window.request_redraw();
@@ -6708,9 +6711,14 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         let blur_backfilled = if !device_lost {
             let backfilled = ctx.process_texture_blurs(&report.texture_blurs, window);
-            ctx.sync_viewports_3d(&report.viewports_3d, window);
-            ctx.process_bc7_ops(report.bc7_ops, window);
-            ctx.process_tile_atlas_ops(report.tile_atlas_ops, window);
+            if ctx.sync_viewports_3d(&report.viewports_3d, window) {
+                ctx.frame_dropped = true;
+                device_lost = true;
+            }
+            if !device_lost {
+                ctx.process_bc7_ops(report.bc7_ops, window);
+                ctx.process_tile_atlas_ops(report.tile_atlas_ops, window);
+            }
             backfilled
         } else {
             false
@@ -7184,7 +7192,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         // 每帧渲染后同步 IME 门控与聚焦文本控件光标区域：仅在状态或物理像素区域变化时调用平台层。
         if let Some(ctx) = self.registry.get_mut(id) {
-            let ime_needed = crate::window_runner::is_text_input_focused(&ctx.runtime);
+            let ime_needed = ctx.runtime.context().is_ime_allowed();
             if ctx.ime_allowed != Some(ime_needed) {
                 ctx.ime_allowed = Some(ime_needed);
                 window.set_ime_allowed(ime_needed);

@@ -1648,7 +1648,8 @@ impl<A: UnboundApp> RunnerHost<A> {
         let splash_frame = self.splash.frame_snapshot(now, active_splash_slot);
         self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
         self.icon_atlas.begin_frame(self.icon_frame_counter);
-        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale);
+        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
+            .with_high_contrast(self.ctx.theme == ThemeKind::HighContrast);
 
         match splash_phase {
             SplashPhase::Showing => {
@@ -3483,7 +3484,8 @@ fn run_app_headless<A: UnboundApp>(
         for frame_idx in 1..=2u64 {
             app.poll_updates(&mut ctx);
             icon_atlas.begin_frame(frame_idx);
-            let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, ctx.scale);
+            let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, ctx.scale)
+                .with_high_contrast(ctx.theme == ThemeKind::HighContrast);
             app.draw(&ctx, &mut canvas);
         }
         return Ok(());
@@ -3594,7 +3596,8 @@ fn run_app_headless<A: UnboundApp>(
                 ctx.dirty = false;
                 frame_idx = frame_idx.saturating_add(1);
                 icon_atlas.begin_frame(frame_idx);
-                let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, ctx.scale);
+                let mut canvas = UiCanvas::new(&mut text, &mut icon_atlas, ctx.scale)
+                    .with_high_contrast(ctx.theme == ThemeKind::HighContrast);
                 app.draw(&ctx, &mut canvas);
             }
             std::thread::sleep(Duration::from_millis(16));
@@ -4001,7 +4004,8 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
         let scale = view.ctx.effective_scale;
         self.icon_frame_counter = self.icon_frame_counter.saturating_add(1);
         self.icon_atlas.begin_frame(self.icon_frame_counter);
-        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale);
+        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
+            .with_high_contrast(self.ui_ctx.theme == ThemeKind::HighContrast);
         self.app.draw(&self.ui_ctx, &mut canvas);
         let (out, backdrops) = canvas.into_widget_output();
         view.push(FACADE_CONTENT_NODE_KEY, out);
@@ -4020,7 +4024,8 @@ impl<A: UnboundApp> Application for FacadeAppAdapter<A> {
         self.ui_ctx.theme = view.ctx.theme;
         self.ui_ctx.ui_scale = frame.scale;
         let scale = view.ctx.effective_scale;
-        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale);
+        let mut canvas = UiCanvas::new(&mut self.text, &mut self.icon_atlas, scale)
+            .with_high_contrast(self.ui_ctx.theme == ThemeKind::HighContrast);
         let taken = self.app.draw_scale_osd(&self.ui_ctx, frame, &mut canvas);
         if taken {
             let out = canvas.into_topmost_overlay_output(MANAGED_SCALE_OSD_KEY, frame.pill_rect);

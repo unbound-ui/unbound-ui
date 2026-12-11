@@ -10,7 +10,9 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPayload, PrimType, SubElement};
-use unbound_icons::{DuotonePreset, FluentIcon, IconImageData, IconRenderOptions, IconSource};
+use unbound_icons::{
+    DuotonePreset, FluentColorIcon, FluentIcon, IconImageData, IconRenderOptions, IconSource,
+};
 use unbound_input::{CursorKind, HitRegion};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
@@ -40,6 +42,12 @@ impl WidgetIcon {
     #[must_use]
     pub const fn fluent(icon: FluentIcon) -> Self {
         Self::Source(IconSource::fluent(icon))
+    }
+
+    /// 以内置多色渐变 [`FluentColorIcon`] 构造统一图标。
+    #[must_use]
+    pub const fn fluent_color(icon: FluentColorIcon) -> Self {
+        Self::Source(IconSource::fluent_color(icon))
     }
 
     /// 以内置双色语义预设构造 [`IconSource`] 形式的统一图标。
@@ -80,6 +88,30 @@ impl WidgetIcon {
             },
             _ => None,
         }
+    }
+}
+
+impl From<FluentIcon> for WidgetIcon {
+    fn from(icon: FluentIcon) -> Self {
+        Self::fluent(icon)
+    }
+}
+
+impl From<IconSource> for WidgetIcon {
+    fn from(source: IconSource) -> Self {
+        Self::source(source)
+    }
+}
+
+impl From<FluentColorIcon> for WidgetIcon {
+    fn from(icon: FluentColorIcon) -> Self {
+        Self::fluent_color(icon)
+    }
+}
+
+impl From<DuotonePreset> for WidgetIcon {
+    fn from(preset: DuotonePreset) -> Self {
+        Self::duotone_source(preset)
     }
 }
 
@@ -267,8 +299,8 @@ impl UiWidget for ShellIconDesc {
 pub struct IconButtonDesc {
     /// 边界矩形（声明式模式下由布局引擎填充）。
     pub rect: Rect,
-    /// 图标类型。
-    pub icon: FluentIcon,
+    /// 统一图标槽位（支持 `FluentIcon`、`FluentColorIcon`、`DuotonePreset` 等）。
+    pub icon: WidgetIcon,
     /// 无障碍标签。
     pub label: String,
     /// 是否处于激活/选中状态。
@@ -286,10 +318,10 @@ pub struct IconButtonDesc {
 impl IconButtonDesc {
     /// 创建带图标与无障碍标签的图标按钮。
     #[must_use]
-    pub fn new(icon: FluentIcon, label: impl Into<String>) -> Self {
+    pub fn new(icon: impl Into<WidgetIcon>, label: impl Into<String>) -> Self {
         Self {
             rect: Rect::ZERO,
-            icon,
+            icon: icon.into(),
             label: label.into(),
             selected: false,
             size: 32.0,
@@ -359,14 +391,16 @@ pub fn emit_icon_button(node: u64, desc: &IconButtonDesc, control: ControlState)
     let optical_size = 16.0_f32
         .min(desc.rect.width().min(desc.rect.height()))
         .max(10.0);
-    let icons = vec![IconDrawCommand::centered(
-        IconSource::fluent(desc.icon),
+    let mut icons = Vec::with_capacity(1);
+    push_widget_icon_command(
+        &desc.icon,
         desc.rect,
         optical_size,
-        IconRenderOptions::new(fg)
-            .with_disabled(control.disabled)
-            .with_z(desc.z + 1),
-    )];
+        fg,
+        control.disabled,
+        desc.z + 1,
+        &mut icons,
+    );
     primitives.push(focus_ring(
         desc.rect.inflate(1.0),
         desc.radius + 1.0,
@@ -1373,5 +1407,76 @@ mod tests {
             floating_col.backdrops[0].preset,
             unbound_theme::AcrylicPreset::Pane
         );
+    }
+
+    #[test]
+    fn icon_button_supports_fluent_color_and_duotone_with_stable_shape_across_24_states() {
+        use unbound_gpu::data::PrimType;
+        use unbound_icons::{DuotonePreset, FluentColorIcon, IconAtlas, IconSource};
+
+        let rect = Rect::new(0.0, 0.0, 32.0, 32.0);
+        let color_btn = IconButtonDesc::new(FluentColorIcon::Settings, "Settings").with_rect(rect);
+        let duotone_btn =
+            IconButtonDesc::new(DuotonePreset::NavigationPane, "Navigation").with_rect(rect);
+
+        assert_eq!(
+            color_btn.icon,
+            WidgetIcon::fluent_color(FluentColorIcon::Settings)
+        );
+        assert_eq!(
+            duotone_btn.icon,
+            WidgetIcon::duotone_source(DuotonePreset::NavigationPane)
+        );
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+
+        for (desc, expected_prim_type, expected_resolved_prims) in [
+            (&color_btn, PrimType::Image, 3usize),
+            (&duotone_btn, PrimType::Glyph, 4usize),
+        ] {
+            let mut raw_counts = Vec::with_capacity(24);
+            let mut icon_counts = Vec::with_capacity(24);
+            let mut resolved_counts = Vec::with_capacity(24);
+
+            for phase in [
+                PointerPhase::Idle,
+                PointerPhase::Hovered,
+                PointerPhase::Pressed,
+            ] {
+                for focused in [false, true] {
+                    for disabled in [false, true] {
+                        for selected in [false, true] {
+                            let state = ControlState {
+                                phase,
+                                focused,
+                                disabled,
+                                selected,
+                            };
+                            let mut out = emit_icon_button(99, desc, state);
+                            raw_counts.push(out.primitives.len());
+                            icon_counts.push(out.icons.len());
+                            assert_eq!(out.icons.len(), 1);
+                            if matches!(expected_prim_type, PrimType::Image) {
+                                assert_eq!(
+                                    out.icons[0].source,
+                                    IconSource::fluent_color(FluentColorIcon::Settings)
+                                );
+                            }
+                            IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                            resolved_counts.push(out.primitives.len());
+                            assert_eq!(out.primitives[2].prim_type(), expected_prim_type);
+                        }
+                    }
+                }
+            }
+            assert!(raw_counts.iter().all(|&c| c == 2));
+            assert!(icon_counts.iter().all(|&c| c == 1));
+            assert!(
+                resolved_counts
+                    .iter()
+                    .all(|&c| c == expected_resolved_prims)
+            );
+        }
     }
 }

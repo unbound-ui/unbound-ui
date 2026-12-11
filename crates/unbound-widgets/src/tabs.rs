@@ -8,7 +8,10 @@ use unbound_a11y::A11yNode;
 use unbound_anim::Spring;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_icons::{FluentIcon, IconRenderOptions, IconSource};
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{
+    CursorKind, FocusScope, HitRegion, RovingOrientation, RovingPolicy, ScopeId, Shape,
+    TabNavigationMode,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -1848,6 +1851,14 @@ pub fn emit_tabs_add_dropdown(
     }
 }
 
+/// 构造水平标签栏的声明式 [`FocusScope`]（`TabNavigationMode::Once` + 水平循环漫游）。
+#[must_use]
+pub const fn tabs_focus_scope(node: u64) -> FocusScope {
+    FocusScope::new(ScopeId::from_raw(node))
+        .with_navigation(TabNavigationMode::Once)
+        .with_roving(RovingPolicy::linear(RovingOrientation::Horizontal, true))
+}
+
 /// 使用调用方提供的独立子部件 [`ControlState`] 解析函数发射完整标签页栏（支持 `+ | v` 独立下拉按钮态）。
 #[allow(clippy::too_many_arguments)]
 #[must_use]
@@ -1868,6 +1879,7 @@ pub fn emit_tabs_with_split_add_control_states(
         TabViewStyle::ShellChrome => TabsTokens::shell_chrome(),
     };
     let mut out = emit_tabs_strip(desc, &st, tokens);
+    out.begin_focus_scope(tabs_focus_scope(node));
     let align_x = match desc.style {
         TabViewStyle::Standard => crate::ergonomics::AlignX::Center,
         TabViewStyle::ShellChrome => crate::ergonomics::AlignX::Left,
@@ -1875,12 +1887,14 @@ pub fn emit_tabs_with_split_add_control_states(
     let active_idx = st.active_index(desc);
     let base_z = u32::from(desc.z);
     let close_hit_z = base_z.saturating_add(1);
+    let mut shell_content_right = desc.rect.origin.x;
 
     for idx in 0..desc.count() {
         let tab_r = desc.tab_rect(idx, st.scroll_x);
         if tab_r.width() <= 0.0 {
             continue;
         }
+        shell_content_right = shell_content_right.max(tab_r.max().x);
         let label_r = desc.label_rect(idx, st.scroll_x);
         let title = &desc.items[idx].title;
         let glyphs = if label_r.width() > 0.0 {
@@ -1920,6 +1934,9 @@ pub fn emit_tabs_with_split_add_control_states(
     }
 
     if desc.addable {
+        if let Some(add_r) = desc.add_rect_scrolled(st.scroll_x) {
+            shell_content_right = shell_content_right.max(add_r.max().x);
+        }
         let add_key = tab_add_node(node);
         let add_out = emit_tabs_add_scrolled(add_key, desc, st.scroll_x, add_control, tokens);
         if let (Some(mut add_hit), Some(add_a11y)) = (add_out.hit.clone(), add_out.a11y.clone()) {
@@ -1929,6 +1946,9 @@ pub fn emit_tabs_with_split_add_control_states(
         out.append_child_primitives(add_out);
 
         if desc.add_dropdown {
+            if let Some(drop_r) = desc.add_dropdown_rect_scrolled(st.scroll_x) {
+                shell_content_right = shell_content_right.max(drop_r.max().x);
+            }
             let dropdown_key = tab_add_dropdown_node(node);
             let dropdown_out = emit_tabs_add_dropdown(
                 dropdown_key,
@@ -1952,11 +1972,30 @@ pub fn emit_tabs_with_split_add_control_states(
         }
     }
 
+    out.end_focus_scope();
+
     // 顶层标签栏兜底热区置于子热区之下（`z - 1`），避免抢占子标签、关闭按钮或新建组合按钮的命中。
-    out.hit = Some(
-        HitRegion::new(node, CONTROL_LAYER, base_z.saturating_sub(1), desc.rect)
-            .with_cursor(CursorKind::Pointer),
-    );
+    // `ShellChrome` 模式下仅收缩至实际内容包围盒（左缘至最右侧标签/`+`/`v` 右缘），
+    // 右侧视觉空白不再发射 `CONTROL_LAYER` 兜底热区，从而天然透传给底层 `TITLE_BAR_DRAG_ID`。
+    let fallback_hit_rect = match desc.style {
+        TabViewStyle::Standard => Some(desc.rect),
+        TabViewStyle::ShellChrome => {
+            let content_w =
+                (shell_content_right - desc.rect.origin.x).clamp(0.0, desc.rect.size.x);
+            (content_w > 0.0 && desc.rect.size.y > 0.0).then(|| {
+                Rect::new(
+                    desc.rect.origin.x,
+                    desc.rect.origin.y,
+                    content_w,
+                    desc.rect.size.y,
+                )
+            })
+        }
+    };
+    out.hit = fallback_hit_rect.map(|bounds| {
+        HitRegion::new(node, CONTROL_LAYER, base_z.saturating_sub(1), bounds)
+            .with_cursor(CursorKind::Pointer)
+    });
     out.a11y = Some(A11yNode::new(Role::TabList, "Tabs", desc.rect));
     out
 }
@@ -2812,5 +2851,199 @@ mod tests {
             p.prim_type() == PrimType::RoundedRect
                 && p.border_token_or_tex == u32::from(Token::PRIMARY.raw())
         }));
+    }
+
+    #[test]
+    fn shell_chrome_empty_right_space_passes_hit_through_to_title_bar_drag() {
+        use crate::ergonomics::TextCtx;
+        use crate::title_bar::TITLE_BAR_DRAG_ID;
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let tabs_key = 9001u64;
+        let title_bar_rect = Rect::new(0.0, 0.0, 960.0, TAB_STRIP_HEIGHT);
+        let collect_regions = |out: &WidgetOutput| -> Vec<HitRegion> {
+            let mut regions = vec![HitRegion::new(TITLE_BAR_DRAG_ID, 0, 0, title_bar_rect)];
+            if let Some(hit) = out.hit.clone() {
+                regions.push(hit);
+            }
+            regions.extend(out.sub_hits.iter().cloned());
+            regions
+        };
+
+        // 1) ShellChrome 含 `+ | v` 组合按钮：兜底热区止于 `v` 右缘，右侧空白透传给 TITLE_BAR_DRAG_ID。
+        let desc_split = TabsDesc::new(Rect::new(40.0, 0.0, 720.0, TAB_STRIP_HEIGHT), &[])
+            .with_items(vec![TabItem::new(1, "Alpha"), TabItem::new(2, "Beta")])
+            .with_addable(true)
+            .with_add_dropdown(true)
+            .with_style(TabViewStyle::ShellChrome)
+            .with_width_mode(TabWidthMode::adaptive_default());
+        let state = TabsState::new(0);
+        let out_split = emit_tabs_with_split_add_control_states(
+            tabs_key,
+            &desc_split,
+            &state,
+            &mut text_ctx,
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+            ControlState::default(),
+            ControlState::default(),
+        );
+        let add_r = desc_split.add_rect().expect("add button rect");
+        let drop_r = desc_split.add_dropdown_rect().expect("dropdown rect");
+        let fallback_hit = out_split
+            .hit
+            .as_ref()
+            .expect("ShellChrome with content must emit contracted fallback hit");
+        assert!((fallback_hit.bounds.origin.x - desc_split.rect.origin.x).abs() < 1e-4);
+        assert!((fallback_hit.bounds.max().x - drop_r.max().x).abs() < 1e-4);
+        assert!(fallback_hit.bounds.max().x < desc_split.rect.max().x);
+
+        let regions_split = collect_regions(&out_split);
+        let tab0_center = desc_split.label_rect(0, 0.0).center();
+        assert_eq!(
+            unbound_input::pick(&regions_split, tab0_center).map(|h| h.node),
+            Some(tab_item_node(tabs_key, 0))
+        );
+        assert_eq!(
+            unbound_input::pick(&regions_split, add_r.center()).map(|h| h.node),
+            Some(tab_add_node(tabs_key))
+        );
+        assert_eq!(
+            unbound_input::pick(&regions_split, drop_r.center()).map(|h| h.node),
+            Some(tab_add_dropdown_node(tabs_key))
+        );
+        let gap_x = (desc_split.tab_rect(1, 0.0).max().x + add_r.origin.x) * 0.5;
+        assert_eq!(
+            unbound_input::pick(&regions_split, Vec2::new(gap_x, TAB_STRIP_HEIGHT * 0.5))
+                .map(|h| h.node),
+            Some(tabs_key)
+        );
+        let empty_right = Vec2::new(drop_r.max().x + 24.0, TAB_STRIP_HEIGHT * 0.5);
+        assert_eq!(
+            unbound_input::pick(&regions_split, empty_right).map(|h| h.node),
+            Some(TITLE_BAR_DRAG_ID)
+        );
+
+        // 2) ShellChrome 仅 `+` 按钮（无下拉）：兜底热区止于 `+` 右缘，右侧空白透传。
+        let desc_add = desc_split.clone().with_add_dropdown(false);
+        let out_add = emit_tabs_with_split_add_control_states(
+            tabs_key,
+            &desc_add,
+            &state,
+            &mut text_ctx,
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+            ControlState::default(),
+            ControlState::default(),
+        );
+        let add_only_r = desc_add.add_rect().expect("add-only rect");
+        let hit_add = out_add.hit.as_ref().expect("fallback hit");
+        assert!((hit_add.bounds.max().x - add_only_r.max().x).abs() < 1e-4);
+        let regions_add = collect_regions(&out_add);
+        assert_eq!(
+            unbound_input::pick(
+                &regions_add,
+                Vec2::new(add_only_r.max().x + 12.0, TAB_STRIP_HEIGHT * 0.5),
+            )
+            .map(|h| h.node),
+            Some(TITLE_BAR_DRAG_ID)
+        );
+
+        // 3) ShellChrome 无 `+` 按钮：兜底热区止于最后一个标签右缘，右侧空白透传。
+        let desc_no_add = desc_add.clone().with_addable(false);
+        let out_no_add = emit_tabs_with_split_add_control_states(
+            tabs_key,
+            &desc_no_add,
+            &state,
+            &mut text_ctx,
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+            ControlState::default(),
+            ControlState::default(),
+        );
+        let last_tab_r = desc_no_add.tab_rect(1, 0.0);
+        let hit_no_add = out_no_add.hit.as_ref().expect("fallback hit");
+        assert!((hit_no_add.bounds.max().x - last_tab_r.max().x).abs() < 1e-4);
+        let regions_no_add = collect_regions(&out_no_add);
+        assert_eq!(
+            unbound_input::pick(
+                &regions_no_add,
+                Vec2::new(last_tab_r.max().x + 12.0, TAB_STRIP_HEIGHT * 0.5),
+            )
+            .map(|h| h.node),
+            Some(TITLE_BAR_DRAG_ID)
+        );
+
+        // 4) ShellChrome 0 标签且无 `+` 按钮：不发射兜底热区，整条区域透传给 TITLE_BAR_DRAG_ID。
+        let desc_empty = TabsDesc::new(Rect::new(40.0, 0.0, 720.0, TAB_STRIP_HEIGHT), &[])
+            .with_addable(false)
+            .with_style(TabViewStyle::ShellChrome);
+        let out_empty = emit_tabs_with_split_add_control_states(
+            tabs_key,
+            &desc_empty,
+            &TabsState::default(),
+            &mut text_ctx,
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+            ControlState::default(),
+            ControlState::default(),
+        );
+        assert!(out_empty.hit.is_none());
+        let regions_empty = collect_regions(&out_empty);
+        assert_eq!(
+            unbound_input::pick(&regions_empty, Vec2::new(100.0, TAB_STRIP_HEIGHT * 0.5))
+                .map(|h| h.node),
+            Some(TITLE_BAR_DRAG_ID)
+        );
+    }
+
+    #[test]
+    fn standard_style_keeps_full_width_fallback_hit_region() {
+        use crate::ergonomics::TextCtx;
+        use crate::title_bar::TITLE_BAR_DRAG_ID;
+
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+        let tabs_key = 9002u64;
+        let desc = TabsDesc::new(Rect::new(0.0, 0.0, 720.0, TAB_STRIP_HEIGHT), &["One", "Two"])
+            .with_addable(false)
+            .with_style(TabViewStyle::Standard);
+        let state = TabsState::new(0);
+        let out = emit_tabs_with_split_add_control_states(
+            tabs_key,
+            &desc,
+            &state,
+            &mut text_ctx,
+            |_| ControlState::default(),
+            |_| ControlState::default(),
+            ControlState::default(),
+            ControlState::default(),
+        );
+        let hit = out.hit.as_ref().expect("Standard mode fallback hit");
+        assert_eq!(hit.bounds, desc.rect);
+
+        let mut regions = vec![HitRegion::new(TITLE_BAR_DRAG_ID, 0, 0, desc.rect)];
+        regions.push(hit.clone());
+        regions.extend(out.sub_hits.iter().cloned());
+        let right_empty = Vec2::new(680.0, TAB_STRIP_HEIGHT * 0.5);
+        assert_eq!(
+            unbound_input::pick(&regions, right_empty).map(|h| h.node),
+            Some(tabs_key)
+        );
     }
 }

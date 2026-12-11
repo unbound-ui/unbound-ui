@@ -672,18 +672,38 @@ fn targeted_21_high_value_controls_have_real_interaction() {
     ));
     assert_eq!(sandbox.get_selected(WidgetCatalogId::Gizmo), 1);
 
-    // 4. Viewport3D: 切换预设机位与线框/着色模式。
-    for _ in 0..3 {
-        assert!(reduce_showcase_component(
-            WidgetCatalogId::Viewport3D,
-            &mut sandbox,
-            Some(stage.center()),
-            Some(stage),
-            1,
-        ));
+    // 4. Viewport3D: 验证新版实时 3D 视口的旋钮切换（Mesh/Shading/Grid）与预设视角平滑过渡。
+    {
+        use showcase::mesh_presets::ShowcaseMeshPreset;
+        use showcase::pages::components::canvas_graph_and_devtools::{
+            VP3D_KNOB_GRID, VP3D_KNOB_MESH, VP3D_KNOB_SHADING,
+        };
+
+        let mut vp_app = GalleryApp::new();
+        vp_app.open_viewport_3d_page();
+        assert_eq!(
+            vp_app.state.active_component,
+            Some(WidgetCatalogId::Viewport3D)
+        );
+        vp_app.set_viewport_3d_knob(VP3D_KNOB_MESH, 1.0);
+        vp_app.set_viewport_3d_knob(VP3D_KNOB_SHADING, 2.0);
+        vp_app.set_viewport_3d_knob(VP3D_KNOB_GRID, 0.0);
+        let knobs = vp_app.state.viewport_3d_knobs();
+        assert_eq!(knobs.mesh_preset, ShowcaseMeshPreset::UvSphere);
+        assert_eq!(knobs.shading_mode, unbound_gpu::MeshShadingMode::Normals);
+        assert!(!knobs.show_grid);
+
+        let initial_pitch = vp_app.state.viewport_3d.camera.orbit_pitch;
+        vp_app
+            .state
+            .viewport_3d
+            .start_preset_transition(unbound_gpu::ViewPreset::Top);
+        assert!(vp_app.state.tick_viewport_3d(0.1));
+        assert!(
+            (vp_app.state.viewport_3d.camera.orbit_pitch - initial_pitch).abs() > 1e-3,
+            "preset transition should move camera pitch toward Top view"
+        );
     }
-    assert_eq!(sandbox.get_selected(WidgetCatalogId::Viewport3D), 3);
-    assert!(sandbox.get_toggle(WidgetCatalogId::Viewport3D));
 
     // 5. InkCanvas: 切换笔刷工具并更新笔画预览计数。
     assert!(reduce_showcase_component(

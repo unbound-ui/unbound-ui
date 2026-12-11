@@ -6,7 +6,10 @@
 
 use accesskit::Role;
 use unbound_a11y::A11yNode;
-use unbound_input::{CursorKind, HitRegion, Shape};
+use unbound_input::{
+    CursorKind, FocusId, FocusNode, FocusScope, HitRegion, RovingOrientation, RovingPolicy,
+    ScopeId, Shape, TabNavigationMode,
+};
 use unbound_math::{Rect, Vec2};
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -529,7 +532,7 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         state.focused && !disabled,
     ));
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit: (!disabled).then(|| {
@@ -540,7 +543,42 @@ pub fn emit_segmented_with_shaper<F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>>(
         a11y: Some(A11yNode::new(Role::TabList, "Segmented", desc.rect).disabled(disabled)),
         focusable: !disabled,
         ..Default::default()
-    }
+    };
+    emit_segmented_focus_scope(&mut out, node, desc, disabled);
+    out
+}
+
+/// 生成分段单选条第 `index` 段的确定性焦点子节点键。
+#[must_use]
+pub const fn segmented_item_node(node: u64, index: usize) -> u64 {
+    node ^ (0x5345_474D_0000 ^ (index as u64))
+}
+
+/// 构造分段单选条的声明式 [`FocusScope`]（`TabNavigationMode::Once` + 水平循环漫游）。
+#[must_use]
+pub const fn segmented_focus_scope(node: u64, enabled: bool) -> FocusScope {
+    FocusScope::new(ScopeId::from_raw(node))
+        .with_navigation(TabNavigationMode::Once)
+        .with_roving(RovingPolicy::linear(RovingOrientation::Horizontal, true))
+        .with_enabled(enabled)
+}
+
+fn emit_segmented_focus_scope(
+    out: &mut WidgetOutput,
+    node: u64,
+    desc: &SegmentedDesc,
+    disabled: bool,
+) {
+    let scope = segmented_focus_scope(node, !disabled);
+    out.with_focus_scope(scope, |o| {
+        for index in 0..desc.count() {
+            let slot_disabled = disabled || desc.is_disabled(index);
+            o.push_focus_node(
+                FocusNode::new(FocusId::new(segmented_item_node(node, index)))
+                    .with_enabled(!slot_disabled),
+            );
+        }
+    });
 }
 
 /// 整体发射分段单选条图元，并使用 [`crate::ergonomics::TextCtx::shape_line_ellipsized`] 居中塑形各段标签防溢出。
@@ -662,7 +700,7 @@ pub fn shape_and_emit_segmented(
         state.focused && !disabled,
     ));
 
-    WidgetOutput {
+    let mut out = WidgetOutput {
         primitives,
         payloads,
         hit: (!disabled).then(|| {
@@ -673,7 +711,9 @@ pub fn shape_and_emit_segmented(
         a11y: Some(A11yNode::new(Role::TabList, "Segmented", desc.rect).disabled(disabled)),
         focusable: !disabled,
         ..Default::default()
-    }
+    };
+    emit_segmented_focus_scope(&mut out, node, desc, disabled);
+    out
 }
 
 /// 结合 [`SegmentedState`] 发射分段单选条图元、精准单槽位悬停/按压反馈与独立子控件命中热区。

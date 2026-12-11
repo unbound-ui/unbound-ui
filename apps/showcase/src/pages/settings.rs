@@ -11,7 +11,7 @@ use unbound_abi::{Align, Dim, Edges, Position, RawNodeDesc};
 use unbound_anim::MotionPolicy;
 use unbound_app::{AppContext, Locale, ViewBuilder, mix_key};
 use unbound_backdrop::MaterialKind;
-use unbound_icons::FluentIcon;
+use unbound_icons::FluentColorIcon;
 use unbound_math::{Color, Rect};
 use unbound_settings::{
     BackdropPreferenceKind, BuiltinSettingsModule, SettingsActionDecoder, SettingsEvent,
@@ -113,7 +113,7 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
                 .to_owned(),
         description_zh: "通过 SettingsRegistry 零样板注册的自定义业务模块示例，支持全局搜索直达。"
             .to_owned(),
-        icon: FluentIcon::Grid,
+        icon: FluentColorIcon::Apps.into(),
         items: vec![
             SettingsItemMeta {
                 item_id: "showcase_custom.telemetry_opt_in".to_owned(),
@@ -658,4 +658,29 @@ pub fn handle_settings_click(node: u64, state: &mut GalleryState, ctx: &mut AppC
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unbound_icons::IconSource;
+    use unbound_widgets::WidgetIcon;
+
+    #[test]
+    fn showcase_settings_l1_sidebar_uses_fluent_color_icons() {
+        let registry = build_showcase_settings_registry();
+        let modules = registry.modules();
+        assert!(
+            modules.len() >= 6,
+            "expected 5 builtin modules + 1 showcase custom module"
+        );
+        for module in modules {
+            assert!(
+                matches!(module.icon, WidgetIcon::Source(IconSource::FluentColor(_))),
+                "settings L1 sidebar module {:?} should use FluentColorIcon, got {:?}",
+                module.id,
+                module.icon
+            );
+        }
+    }
 }

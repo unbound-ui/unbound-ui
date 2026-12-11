@@ -23,6 +23,7 @@ use rustc_hash::FxHashMap;
 use unbound_abi::PORTAL_Z_BASE;
 use unbound_gpu::data::GpuClipNode;
 use unbound_gpu::data::GpuPrimitiveInstance;
+use unbound_layout::LayoutEngine;
 use unbound_layout::LayoutStats;
 use unbound_math::Rect;
 use unbound_math::Vec2;
@@ -30,6 +31,7 @@ use unbound_text::TextStyle;
 use unbound_widgets::ControlState;
 use unbound_widgets::WidgetOutput;
 use unbound_world::NodeId;
+use unbound_world::UiWorld;
 
 /// 单条延迟控件发射上下文（小型只读值传递参数包，避免顶层栈帧膨胀与参数超限）。
 #[derive(Clone, Copy)]
@@ -65,6 +67,129 @@ pub(super) fn apply_z_base(mut out: WidgetOutput, z_base: u16) -> WidgetOutput {
         }
     }
     out
+}
+
+/// 布局求解期按父容器可用宽度动态测量的文本节点类型（普通换行段落或自动换行富文本）。
+#[derive(Clone, Copy)]
+enum MeasurableText<'a> {
+    Plain(&'a str, &'a TextStyle),
+    Rich(&'a unbound_widgets::RichTextLineDesc),
+}
+
+fn build_measurable_text_map(
+    pending: &[crate::PendingWidget],
+) -> FxHashMap<NodeId, MeasurableText<'_>> {
+    pending
+        .iter()
+        .filter_map(|entry| match &entry.spec {
+            WidgetSpec::Text { text, style, .. } => {
+                Some((entry.node, MeasurableText::Plain(text.as_str(), style)))
+            }
+            WidgetSpec::RichTextLine(desc) if desc.word_wrap => {
+                Some((entry.node, MeasurableText::Rich(desc)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn measure_text_node(
+    text_engine: &mut unbound_text::TextEngine,
+    item: MeasurableText<'_>,
+    known_width: Option<f32>,
+    available_width: unbound_layout::AvailableSpace,
+    viewport_width: f32,
+    font_scale: f32,
+) -> Vec2 {
+    let space = match available_width {
+        unbound_layout::AvailableSpace::Definite(width) => Some(width),
+        _ => None,
+    };
+    let width = known_width.or(space).unwrap_or(viewport_width).max(1.0);
+    match item {
+        MeasurableText::Plain(text, style) => {
+            let scaled = scale_text_style(style, font_scale);
+            let wrapped = text_engine.wrap(text, &scaled, width);
+            Vec2::new(wrapped.width, wrapped.height)
+        }
+        MeasurableText::Rich(desc) => {
+            let scaled_base = scale_text_style(&desc.effective_base_style(), font_scale);
+            let min_h = (scaled_base.font_size * 1.35).ceil();
+            if desc.text.is_empty() {
+                return Vec2::new(0.0, min_h);
+            }
+            let effective_w = desc
+                .max_width
+                .filter(|w| w.is_finite() && *w > 0.0)
+                .unwrap_or(width)
+                .max(1.0);
+            let mut scaled_spans = desc.effective_spans();
+            if (font_scale - 1.0).abs() > 1e-4 {
+                for span in &mut scaled_spans {
+                    span.style = scale_text_style(&span.style, font_scale);
+                }
+            }
+            let shaped =
+                text_engine.shape_rich(&desc.text, &scaled_base, &scaled_spans, Some(effective_w));
+            Vec2::new(
+                shaped.width.min(effective_w),
+                shaped.height.max(min_h).ceil(),
+            )
+        }
+    }
+}
+
+/// 非泛型布局求解入口：隔离 `taffy` 测量闭包，避免对每个 `Application` 泛型重复单态化布局求解器。
+#[inline(never)]
+fn solve_pending_layout(
+    layout: &mut LayoutEngine,
+    world: &mut UiWorld,
+    text_engine: &mut unbound_text::TextEngine,
+    pending: &[crate::PendingWidget],
+    viewport: Vec2,
+    font_scale: f32,
+    dirty_boundaries: Option<&[NodeId]>,
+) -> LayoutStats {
+    let text_map = build_measurable_text_map(pending);
+    let viewport_width = viewport.x;
+    let stats = match dirty_boundaries {
+        None => {
+            let root = world.root();
+            layout.solve_with_measurer(world, root, viewport, |id, known_width, available| {
+                let Some(item) = text_map.get(&id).copied() else {
+                    return Vec2::ZERO;
+                };
+                measure_text_node(
+                    text_engine,
+                    item,
+                    known_width,
+                    available.width,
+                    viewport_width,
+                    font_scale,
+                )
+            })
+        }
+        Some(boundaries) => layout.solve_boundaries_with_measurer(
+            world,
+            boundaries,
+            viewport,
+            |id, known_width, available| {
+                let Some(item) = text_map.get(&id).copied() else {
+                    return Vec2::ZERO;
+                };
+                measure_text_node(
+                    text_engine,
+                    item,
+                    known_width,
+                    available.width,
+                    viewport_width,
+                    font_scale,
+                )
+            },
+        ),
+    };
+    world.clear_dirty();
+    stats
 }
 
 impl<A: Application> AppRuntime<A> {
@@ -115,115 +240,28 @@ impl<A: Application> AppRuntime<A> {
 
         if needs_layout {
             let viewport = self.ctx.viewport;
-            let root = self.world.root();
             let font_scale = self.ctx.font_scale();
-            /// 布局求解期按父容器可用宽度动态测量的文本节点类型（普通换行段落或自动换行富文本）。
-            #[derive(Clone, Copy)]
-            enum MeasurableText<'a> {
-                Plain(&'a str, &'a TextStyle),
-                Rich(&'a unbound_widgets::RichTextLineDesc),
-            }
-
-            fn build_text_map(
-                pending: &[crate::PendingWidget],
-            ) -> FxHashMap<NodeId, MeasurableText<'_>> {
-                pending
-                    .iter()
-                    .filter_map(|entry| match &entry.spec {
-                        WidgetSpec::Text { text, style, .. } => {
-                            Some((entry.node, MeasurableText::Plain(text.as_str(), style)))
-                        }
-                        WidgetSpec::RichTextLine(desc) if desc.word_wrap => {
-                            Some((entry.node, MeasurableText::Rich(desc)))
-                        }
-                        _ => None,
-                    })
-                    .collect()
-            }
-
-            let measure_node = |text_engine: &mut unbound_text::TextEngine,
-                                item: MeasurableText<'_>,
-                                known_width: Option<f32>,
-                                available_width: unbound_layout::AvailableSpace|
-             -> Vec2 {
-                let space = match available_width {
-                    unbound_layout::AvailableSpace::Definite(width) => Some(width),
-                    _ => None,
-                };
-                let width = known_width.or(space).unwrap_or(viewport.x).max(1.0);
-                match item {
-                    MeasurableText::Plain(text, style) => {
-                        let scaled = scale_text_style(style, font_scale);
-                        let wrapped = text_engine.wrap(text, &scaled, width);
-                        Vec2::new(wrapped.width, wrapped.height)
-                    }
-                    MeasurableText::Rich(desc) => {
-                        let scaled_base =
-                            scale_text_style(&desc.effective_base_style(), font_scale);
-                        let min_h = (scaled_base.font_size * 1.35).ceil();
-                        if desc.text.is_empty() {
-                            return Vec2::new(0.0, min_h);
-                        }
-                        let effective_w = desc
-                            .max_width
-                            .filter(|w| w.is_finite() && *w > 0.0)
-                            .unwrap_or(width)
-                            .max(1.0);
-                        let mut scaled_spans = desc.effective_spans();
-                        if (font_scale - 1.0).abs() > 1e-4 {
-                            for span in &mut scaled_spans {
-                                span.style = scale_text_style(&span.style, font_scale);
-                            }
-                        }
-                        let shaped = text_engine.shape_rich(
-                            &desc.text,
-                            &scaled_base,
-                            &scaled_spans,
-                            Some(effective_w),
-                        );
-                        Vec2::new(
-                            shaped.width.min(effective_w),
-                            shaped.height.max(min_h).ceil(),
-                        )
-                    }
-                }
-            };
-
             if !self.layout_initialized || self.world.topology_dirty() || self.force_rebuild {
-                // 构建 `NodeId -> MeasurableText` 哈希索引，将文本测量回调从 O(N) 线性扫描降为 O(1) 且避免拷贝。
-                let text_map = build_text_map(&self.pending);
-                let world = &mut self.world;
-                let text_engine = &mut self.text_engine;
-                self.last_layout_stats = self.layout.solve_with_measurer(
-                    world,
-                    root,
+                self.last_layout_stats = solve_pending_layout(
+                    &mut self.layout,
+                    &mut self.world,
+                    &mut self.text_engine,
+                    &self.pending,
                     viewport,
-                    |id, known_width, available| {
-                        let Some(item) = text_map.get(&id).copied() else {
-                            return Vec2::ZERO;
-                        };
-                        measure_node(text_engine, item, known_width, available.width)
-                    },
+                    font_scale,
+                    None,
                 );
                 self.layout_initialized = true;
-                self.world.clear_dirty();
             } else if !dirty_boundaries.is_empty() {
-                // 增量重排同样透传动态宽度测量闭包，确保窄缩窗口时自动换行文本与富文本实时重算高度。
-                let text_map = build_text_map(&self.pending);
-                let world = &mut self.world;
-                let text_engine = &mut self.text_engine;
-                self.last_layout_stats = self.layout.solve_boundaries_with_measurer(
-                    world,
-                    &dirty_boundaries,
+                self.last_layout_stats = solve_pending_layout(
+                    &mut self.layout,
+                    &mut self.world,
+                    &mut self.text_engine,
+                    &self.pending,
                     viewport,
-                    |id, known_width, available| {
-                        let Some(item) = text_map.get(&id).copied() else {
-                            return Vec2::ZERO;
-                        };
-                        measure_node(text_engine, item, known_width, available.width)
-                    },
+                    font_scale,
+                    Some(&dirty_boundaries),
                 );
-                self.world.clear_dirty();
             } else {
                 self.last_layout_stats = LayoutStats::default();
             }
@@ -263,6 +301,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::ClipScopeEnd
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
+                    | WidgetSpec::FocusScopeBegin(_)
+                    | WidgetSpec::FocusScopeEnd
             );
             if !is_scope_entry
                 && (hidden_node_ids.contains(&entry.node) || hidden_node_keys.contains(&entry.key))
@@ -272,7 +312,15 @@ impl<A: Application> AppRuntime<A> {
             let is_tooltip_entry = self.tooltip_pending_indices.contains(&entry_idx);
             let regions_before = self.collector.regions.len();
             let hit_owners_before = self.collector.hit_owners.len();
-            let focus_before = self.collector.focus_order.len();
+            if is_tooltip_entry {
+                // 强制守住 ADR-0030 纯展示契约：Tooltip 浮层禁用焦点作用域，绝不进入焦点树导航。
+                let disabled_scope =
+                    unbound_input::FocusScope::new(unbound_input::ScopeId::from_raw(
+                        entry.key.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x544F_4F4C_5449_5001,
+                    ))
+                    .with_enabled(false);
+                self.collector.begin_focus_scope(disabled_scope);
+            }
             let rect = self
                 .world
                 .get(entry.node)
@@ -289,6 +337,8 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::ClipScopeEnd
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
+                    | WidgetSpec::FocusScopeBegin(_)
+                    | WidgetSpec::FocusScopeEnd
             );
             let node_transform_pushed =
                 if !is_scope_spec && !active_transform_nodes.contains(&entry.node) {
@@ -381,6 +431,15 @@ impl<A: Application> AppRuntime<A> {
                     self.collector.pop_transform();
                     self.collector.pop_clip();
                 }
+                WidgetSpec::FocusScopeBegin(scope) => {
+                    self.collector.begin_focus_scope(*scope);
+                }
+                WidgetSpec::FocusScopeEnd => {
+                    self.collector.end_focus_scope();
+                }
+                WidgetSpec::RawOutput(out) => {
+                    self.collector.push(entry.key, (**out).clone());
+                }
                 WidgetSpec::MarqueeOverlay { .. } => self.emit_marquee_overlay(entry, ctx),
                 WidgetSpec::SurfaceChrome(_) => self.emit_surface_chrome(entry, ctx),
                 WidgetSpec::TextInline { .. } => self.emit_text_inline(entry, ctx),
@@ -396,9 +455,9 @@ impl<A: Application> AppRuntime<A> {
             if is_tooltip_entry {
                 // 强制守住 ADR-0030 纯展示契约：Tooltip 浮层及其所有富内容子组件
                 // 绝不拦截指针命中、绝不进入键盘焦点顺序。
+                self.collector.end_focus_scope();
                 self.collector.regions.truncate(regions_before);
                 self.collector.hit_owners.truncate(hit_owners_before);
-                self.collector.focus_order.truncate(focus_before);
             }
         }
         for stale_key in self.registered_address_bar_overlays.drain() {

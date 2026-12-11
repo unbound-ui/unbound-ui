@@ -477,7 +477,14 @@ pub fn render(ctx: &mut DemoCtx<'_, '_>, id: WidgetCatalogId) -> bool {
             if show_footer {
                 desc = desc.with_footer(52.0);
             }
-            let mut out = emit_modal(node, stage, &desc, &[10, 11], state).output;
+            let mut out = emit_modal(
+                node,
+                stage,
+                &desc,
+                unbound_input::ScopeId::from_raw(node),
+                state,
+            )
+            .output;
             let title_r = desc.title_bar_rect();
             let title_g = shape_centered_y(
                 ctx.canvas,

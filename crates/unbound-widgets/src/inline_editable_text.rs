@@ -14,7 +14,7 @@ use unbound_theme::Token;
 
 use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
-use crate::text_input::{TextEditState, ValidationState, TEXT_INPUT_RADIUS};
+use crate::text_input::{TEXT_INPUT_RADIUS, TextEditState, ValidationState};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 进入编辑态的触发手势策略。
@@ -366,7 +366,12 @@ impl InlineEditableTextDesc {
     /// 返回校验错误提示文案的布局矩形（位于输入框下方 4px）。
     #[must_use]
     pub fn error_message_rect(&self) -> Rect {
-        Rect::new(self.rect.origin.x, self.rect.max().y + 4.0, self.rect.width(), 18.0)
+        Rect::new(
+            self.rect.origin.x,
+            self.rect.max().y + 4.0,
+            self.rect.width(),
+            18.0,
+        )
     }
 
     /// 返回尾部编辑铅笔图标区域矩形。
@@ -436,18 +441,28 @@ pub fn emit_inline_editable_text(
         Token::PRIMARY
     };
     let mut accent = surface(
-        Rect::new(r.origin.x + 1.0, r.max().y - accent_h, (r.width() - 2.0).max(0.0), accent_h),
+        Rect::new(
+            r.origin.x + 1.0,
+            r.max().y - accent_h,
+            (r.width() - 2.0).max(0.0),
+            accent_h,
+        ),
         0.0,
         accent_token,
         z + 1,
     );
-    let accent_alpha = if desc.editing && !state.disabled { 1.0 } else { 0.0 };
+    let accent_alpha = if desc.editing && !state.disabled {
+        1.0
+    } else {
+        0.0
+    };
     accent.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(z + 1, accent_alpha);
     primitives.push(accent);
 
     // 3. 展示态悬停编辑铅笔图标暗示（始终发射单个线段图元，不可见时透明保持固定形状）。
     let icon_r = desc.edit_icon_rect();
-    let show_icon = desc.show_edit_hint && !desc.editing && (hovered || state.focused) && !state.disabled;
+    let show_icon =
+        desc.show_edit_hint && !desc.editing && (hovered || state.focused) && !state.disabled;
     let icon_idx = primitives.len();
     curve_stroke(
         [icon_r.origin.x + 2.0, icon_r.max().y - 2.0],
@@ -502,7 +517,13 @@ pub fn emit_inline_editable_text(
         } else {
             Token::TEXT_PRIMARY
         };
-        emit_glyphs(label_glyphs, text_tok, z + 3, &mut primitives, &mut payloads);
+        emit_glyphs(
+            label_glyphs,
+            text_tok,
+            z + 3,
+            &mut primitives,
+            &mut payloads,
+        );
     }
 
     let cursor = if desc.editing {
@@ -533,12 +554,22 @@ pub fn emit_inline_editable_text(
         a11y = a11y.with_description(err.clone());
     }
 
+    let text_input_mode = if !state.disabled && desc.editing {
+        unbound_input::TextInputMode::active_with_cursor_area(
+            true,
+            [r.origin.x, r.origin.y, r.size.x, r.size.y],
+        )
+    } else {
+        unbound_input::TextInputMode::None
+    };
+
     WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        text_input_mode,
         ..Default::default()
     }
 }
@@ -631,7 +662,11 @@ mod tests {
 
         // 24 态恒定图元数。
         let base = display_out.primitives.len();
-        for phase in [PointerPhase::Idle, PointerPhase::Hovered, PointerPhase::Pressed] {
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
             for focused in [false, true] {
                 for disabled in [false, true] {
                     for selected in [false, true] {
@@ -642,7 +677,9 @@ mod tests {
                             selected,
                         };
                         assert_eq!(
-                            emit_inline_editable_text(1, &display_desc, st, &[]).primitives.len(),
+                            emit_inline_editable_text(1, &display_desc, st, &[])
+                                .primitives
+                                .len(),
                             base
                         );
                     }

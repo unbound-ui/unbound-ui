@@ -195,6 +195,7 @@ impl<A: Application> AppRuntime<A> {
             &mut self.icon_atlas,
             &mut text_ctx,
             raster_scale,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
 
         // Path region with independent GPU clip scope and per-segment opacity runs.
@@ -328,6 +329,7 @@ impl<A: Application> AppRuntime<A> {
             &mut self.icon_atlas,
             &mut text_ctx,
             raster_scale,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
         self.collector.pop_clip();
 
@@ -424,6 +426,7 @@ impl<A: Application> AppRuntime<A> {
                     &mut self.icon_atlas,
                     &mut text_ctx,
                     raster_scale,
+                    self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
                 );
             }
         }
@@ -512,6 +515,7 @@ impl<A: Application> AppRuntime<A> {
                         &mut self.icon_atlas,
                         &mut text_ctx,
                         raster_scale,
+                        self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
                     );
                 }
             }
@@ -622,6 +626,7 @@ impl<A: Application> AppRuntime<A> {
                     &mut self.icon_atlas,
                     &mut text_ctx,
                     raster_scale,
+                    self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
                 );
                 self.collector.pop_clip();
             }

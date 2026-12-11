@@ -202,7 +202,13 @@ fn collect_overlay_with_context(
         "modal" => {
             let mut desc = ModalDesc::new(Rect::new(360.0, 180.0, 440.0, 260.0));
             desc.surface_override = override_opt;
-            let out = emit_modal(310, vp, &desc, &[310], ControlState::default());
+            let out = emit_modal(
+                310,
+                vp,
+                &desc,
+                unbound_input::ScopeId::from_raw(310),
+                ControlState::default(),
+            );
             collector.push(310, out.output);
         }
         "anchored_flyout" => {

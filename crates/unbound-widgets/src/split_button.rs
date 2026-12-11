@@ -7,20 +7,27 @@ use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
-use crate::button::{ButtonVariant, BUTTON_LAYER};
+use crate::button::{BUTTON_LAYER, ButtonVariant};
 use crate::primitive::{
     curve_stroke, focus_ring, glyphs as emit_glyphs, instance, outlined, surface,
 };
+use crate::shell::{WidgetIcon, push_widget_icon_command};
 use crate::{ControlState, PointerPhase, WidgetOutput};
 
 /// 下拉触发器的固定宽度。对齐 WinUI `SplitButtonSecondaryButtonSize = 36`。
 pub const DROPDOWN_WIDTH: f32 = 36.0;
+/// 分裂按钮前置图标默认光学尺寸。
+pub const SPLIT_BUTTON_ICON_SIZE: f32 = 16.0;
+/// 分裂按钮前置图标与标签之间的水平间距。
+pub const SPLIT_BUTTON_ICON_GAP: f32 = 8.0;
 
 /// 分裂按钮描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SplitButtonDesc {
     pub rect: Rect,
     pub label: String,
+    /// 可选前置统一图标（默认 [`WidgetIcon::None`]）。
+    pub icon: WidgetIcon,
     pub variant: ButtonVariant,
     pub radius: f32,
     pub disabled: bool,
@@ -32,6 +39,7 @@ impl SplitButtonDesc {
         Self {
             rect,
             label: label.into(),
+            icon: WidgetIcon::None,
             // WinUI DefaultSplitButtonStyle 的底色是 ControlFillColorDefault，
             // 不是强调色；Primary 变体保留给「已选中」的 SplitButton。
             variant: ButtonVariant::Secondary,
@@ -44,6 +52,13 @@ impl SplitButtonDesc {
     #[must_use]
     pub fn label(label: impl Into<String>) -> Self {
         Self::new(Rect::ZERO, label)
+    }
+
+    /// 附加前置统一图标（支持单色、双色预设与多色图标）。
+    #[must_use]
+    pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
+        self.icon = icon.into();
+        self
     }
 
     #[must_use]
@@ -241,9 +256,57 @@ pub fn emit_split_button_with_glyphs(
         &mut out.primitives,
         &mut out.payloads,
     );
-    if !label_glyphs.is_empty() {
+    let mut shifted_glyphs: Option<Vec<GlyphQuad>> = None;
+    if desc.icon != WidgetIcon::None {
+        let icon_size = SPLIT_BUTTON_ICON_SIZE
+            .min(main_rect.width().max(0.0))
+            .min(main_rect.height().max(0.0));
+        let icon_rect = if label_glyphs.is_empty() {
+            main_rect
+        } else {
+            let r = Rect::new(
+                main_rect.origin.x + 11.0,
+                main_rect.origin.y + (main_rect.height() - icon_size) * 0.5,
+                icon_size,
+                icon_size,
+            );
+            let min_text_x = r.max().x + SPLIT_BUTTON_ICON_GAP;
+            if let Some(first_x) = label_glyphs
+                .iter()
+                .map(|q| q.rect.origin.x)
+                .reduce(f32::min)
+            {
+                if first_x < min_text_x {
+                    let dx = min_text_x - first_x;
+                    shifted_glyphs = Some(
+                        label_glyphs
+                            .iter()
+                            .copied()
+                            .map(|mut quad| {
+                                quad.rect.origin.x += dx;
+                                quad
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            r
+        };
+        push_widget_icon_command(
+            &desc.icon,
+            icon_rect,
+            icon_size,
+            ink,
+            disabled,
+            z + 4,
+            &mut out.icons,
+        );
+    }
+
+    let final_glyphs = shifted_glyphs.as_deref().unwrap_or(label_glyphs);
+    if !final_glyphs.is_empty() {
         emit_glyphs(
-            label_glyphs,
+            final_glyphs,
             ink,
             z + 4,
             &mut out.primitives,
@@ -309,4 +372,66 @@ pub fn emit_split_button_with_glyphs(
     out.focusable = !disabled;
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::icon_renderer::IconEmitContext;
+    use unbound_icons::{DuotonePreset, FluentColorIcon, IconAtlas};
+
+    #[test]
+    fn default_split_button_has_no_icon_and_keeps_baseline_primitives() {
+        let desc = SplitButtonDesc::new(Rect::new(0.0, 0.0, 140.0, 32.0), "New");
+        assert_eq!(desc.icon, WidgetIcon::None);
+        let out = emit_split_button(1, &desc, &SplitButtonState::new(), ControlState::default());
+        assert!(out.icons.is_empty());
+        assert_eq!(out.primitives.len(), 7);
+    }
+
+    #[test]
+    fn split_button_emits_icon_and_keeps_24_state_stable_shape() {
+        let desc = SplitButtonDesc::new(Rect::new(0.0, 0.0, 152.0, 32.0), "New")
+            .with_icon(DuotonePreset::NewAdd);
+        let state = SplitButtonState::new();
+        let mut atlas = IconAtlas::new();
+        let mut counts = Vec::new();
+
+        for phase in [
+            PointerPhase::Idle,
+            PointerPhase::Hovered,
+            PointerPhase::Pressed,
+        ] {
+            for focused in [false, true] {
+                for disabled in [false, true] {
+                    for selected in [false, true] {
+                        let control = ControlState {
+                            phase,
+                            focused,
+                            disabled,
+                            selected,
+                        };
+                        let mut out = emit_split_button(1, &desc, &state, control);
+                        assert_eq!(out.icons.len(), 1);
+                        assert_eq!(out.icons[0].options.disabled, disabled);
+                        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
+                        counts.push(out.primitives.len());
+                    }
+                }
+            }
+        }
+
+        assert!(
+            counts.windows(2).all(|pair| pair[0] == pair[1]),
+            "SplitButton 24-state primitive counts diverged: {counts:?}"
+        );
+        assert!(counts[0] > 7);
+
+        let color_desc = SplitButtonDesc::new(Rect::new(0.0, 0.0, 152.0, 32.0), "Folder")
+            .with_icon(FluentColorIcon::Folder);
+        let mut color_out = emit_split_button(2, &color_desc, &state, ControlState::default());
+        assert_eq!(color_out.icons.len(), 1);
+        IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut color_out);
+        assert_eq!(color_out.primitives.len(), 8);
+    }
 }

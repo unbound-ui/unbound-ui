@@ -6,6 +6,7 @@
 pub mod atlas;
 pub mod duotone;
 pub mod fluent;
+pub mod fluent_color;
 pub mod raster;
 pub mod types;
 
@@ -14,25 +15,30 @@ pub use atlas::{
     ICON_RGBA8_MAX_PAGES, IconAtlas, IconAtlasFormat, IconAtlasPackingItem, IconAtlasSlot,
     IconAtlasStats, IconAtlasUpload, IconCacheKey, IconRasterMode,
 };
-pub use duotone::DuotonePreset;
+pub use duotone::{DuotonePreset, DuotonePresetCategory};
 pub use fluent::{FluentGlyphSpec, FluentIcon, FluentIconCategory};
+pub use fluent_color::{FluentColorCategory, FluentColorIcon};
 pub use raster::{
-    MAX_ICON_ATLAS_DIM, apply_alpha_bleeding_1pass, decode_png_rgba8, hash_bytes_fnv1a64,
-    hash_extend_fnv1a64, pack_r8_with_padding, pack_rgba_alpha_mask_padded,
+    MAX_ICON_ATLAS_DIM, SemanticSvgLayers, apply_alpha_bleeding_1pass, decode_png_rgba8,
+    hash_bytes_fnv1a64, hash_extend_fnv1a64, pack_r8_with_padding, pack_rgba_alpha_mask_padded,
     pack_rgba_straight_padded_bleed, path_source_to_svg, physical_icon_size, rasterize_path_r8,
     rasterize_svg_r8, rasterize_svg_rgba8, resize_rgba8_bilinear, split_semantic_svg_layers,
     unpremultiply_rgba8,
 };
 pub use types::{
     AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, FillRule, FontIconFamily,
-    FontIconLayer, FontIconSource, IconImageData, IconLayer, IconLayerColor, IconLayerSource,
-    IconObjectFit, IconRenderOptions, IconSource, IconVariant, ImageIconSource, LayeredIconSource,
-    LineCap, LineJoin, PathIconSource, PathPaint, StockIconId, SvgColorMode, SvgData,
-    SvgIconSource, Symbol, SymbolIconSource, SystemIconKind, SystemIconSource,
+    FontIconLayer, FontIconSource, IconFilterMode, IconImageData, IconLayer, IconLayerColor,
+    IconLayerSource, IconObjectFit, IconRenderOptions, IconSource, IconVariant, ImageIconSource,
+    LayeredIconSource, LineCap, LineJoin, PathIconSource, PathPaint, StockIconId, SvgColorMode,
+    SvgData, SvgIconSource, Symbol, SymbolIconSource, SystemIconKind, SystemIconSource,
 };
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
+    use unbound_theme::Token;
+
     use super::*;
 
     #[test]
@@ -71,11 +77,29 @@ mod tests {
     }
 
     #[test]
-    fn all_duotone_presets_produce_two_non_empty_layers() {
+    fn all_46_duotone_presets_use_icon_semantic_tokens_and_rasterize_non_empty() {
+        assert_eq!(DuotonePreset::ALL.len(), 46);
+        let mut names = HashSet::new();
         for &preset in DuotonePreset::ALL {
+            assert!(
+                names.insert(preset.name()),
+                "duplicate DuotonePreset name: {}",
+                preset.name()
+            );
             let layered = preset.to_layered_source();
             assert_eq!(layered.layers.len(), 2, "{preset:?} must have 2 layers");
             for (idx, layer) in layered.layers.iter().enumerate() {
+                assert!(
+                    matches!(
+                        layer.color,
+                        IconLayerColor::Token(Token::ICON_PRIMARY)
+                            | IconLayerColor::Token(Token::ICON_ACCENT)
+                            | IconLayerColor::Secondary
+                            | IconLayerColor::AccentSoft
+                    ),
+                    "{preset:?} layer {idx} must consume dedicated icon semantic tokens, got {:?}",
+                    layer.color
+                );
                 let IconLayerSource::Path(ref path) = layer.source else {
                     panic!("{preset:?} layer {idx} expected Path");
                 };
@@ -84,6 +108,173 @@ mod tests {
                 assert!(non_zero > 0, "{preset:?} layer {idx} produced empty mask");
             }
         }
+    }
+
+    #[test]
+    fn all_44_fluent_color_icons_meet_svg_budget_rasterize_and_bind_fallback() {
+        assert_eq!(FluentColorIcon::ALL.len(), 44);
+        let mut names = HashSet::new();
+        let mut settings_count = 0usize;
+        let mut files_count = 0usize;
+
+        for &icon in FluentColorIcon::ALL {
+            assert!(
+                names.insert(icon.name()),
+                "duplicate FluentColorIcon name: {}",
+                icon.name()
+            );
+            match icon.category() {
+                FluentColorCategory::Settings => settings_count += 1,
+                FluentColorCategory::FilesAndWorkspace => files_count += 1,
+            }
+
+            let svg = icon.svg();
+            assert!(
+                svg.contains(r#"viewBox="0 0 20 20""#),
+                "{icon:?} must use canonical 20x20 viewBox"
+            );
+
+            // 预算守卫：每项 <= 6 个图形元素、1..=2 个渐变。
+            let shape_count = ["<path", "<rect", "<circle", "<ellipse", "<polygon", "<line"]
+                .iter()
+                .map(|tag| svg.matches(tag).count())
+                .sum::<usize>();
+            let gradient_count =
+                svg.matches("<linearGradient").count() + svg.matches("<radialGradient").count();
+            assert!(
+                (1..=6).contains(&shape_count),
+                "{icon:?} shape count {shape_count} must be in 1..=6"
+            );
+            assert!(
+                (1..=2).contains(&gradient_count),
+                "{icon:?} gradient count {gradient_count} must be in 1..=2"
+            );
+
+            // 全量 RGBA8 光栅化非空 Alpha 像素验证。
+            for dim in [20u32, 32u32] {
+                let rgba = rasterize_svg_rgba8(svg, dim, dim)
+                    .unwrap_or_else(|| panic!("{icon:?} failed RGBA8 rasterization at {dim}px"));
+                assert_eq!(rgba.len(), ((dim + 2) * (dim + 2) * 4) as usize);
+                let non_zero_alpha = rgba.chunks_exact(4).filter(|px| px[3] > 0).count();
+                assert!(
+                    non_zero_alpha > 0,
+                    "{icon:?} at {dim}px produced empty alpha channel"
+                );
+            }
+
+            // 编译期穷举绑定的 fallback_fluent() 也必须可无损光栅化。
+            let fb_svg = icon.fallback_fluent().to_svg(IconVariant::Regular);
+            let fb_mask = rasterize_svg_r8(&fb_svg, 20, 20)
+                .unwrap_or_else(|| panic!("{icon:?} fallback {:?} failed", icon.fallback_fluent()));
+            assert!(
+                fb_mask.iter().any(|&a| a > 0),
+                "{icon:?} fallback {:?} produced empty mask",
+                icon.fallback_fluent()
+            );
+        }
+
+        assert_eq!(settings_count, 21);
+        assert_eq!(files_count, 23);
+    }
+
+    #[test]
+    fn icon_render_options_default_keeps_text_primary_and_auto_filter() {
+        let opts = IconRenderOptions::default();
+        assert_eq!(opts.color, Token::TEXT_PRIMARY);
+        assert_eq!(opts.filter, IconFilterMode::Auto);
+        assert_eq!(
+            opts.with_filter(IconFilterMode::Bilinear).filter,
+            IconFilterMode::Bilinear
+        );
+
+        assert_eq!(
+            IconLayerColor::Secondary.resolve(opts),
+            Token::ICON_SECONDARY
+        );
+        assert_eq!(
+            IconLayerColor::AccentSoft.resolve(opts),
+            Token::ICON_ACCENT_SOFT
+        );
+        let disabled = opts.with_disabled(true);
+        assert_eq!(
+            IconLayerColor::Secondary.resolve(disabled),
+            Token::TEXT_DISABLED
+        );
+        assert_eq!(
+            IconLayerColor::AccentSoft.resolve(disabled),
+            Token::TEXT_DISABLED
+        );
+
+        assert_eq!(
+            IconSource::from(FluentColorIcon::Home),
+            IconSource::FluentColor(FluentColorIcon::Home)
+        );
+        assert_eq!(
+            IconSource::from(DuotonePreset::NewFolder),
+            IconSource::duotone(DuotonePreset::NewFolder)
+        );
+    }
+
+    #[test]
+    fn node_level_split_semantic_svg_handles_group_inheritance_and_three_slots() {
+        // 1. `<g fill="currentColor">` 祖先继承：左侧矩形继承 primary，右侧矩形显式覆写 accent。
+        let inherited_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g fill="currentColor"><rect x="2" y="2" width="6" height="16"/><rect x="12" y="2" width="6" height="16" fill="var(--accent-color)"/></g></svg>"#;
+        let layers = split_semantic_svg_layers(inherited_svg);
+        assert!(layers.secondary.is_none());
+
+        let p_mask = rasterize_svg_r8(&layers.primary, 20, 20).expect("primary raster");
+        let a_mask = rasterize_svg_r8(&layers.accent, 20, 20).expect("accent raster");
+        let px_at = |mask: &[u8], x: usize, y: usize| mask[(y + 1) * 22 + (x + 1)];
+
+        // 左侧中心 (5, 10) 只出现在 primary；右侧中心 (15, 10) 只出现在 accent（不得被祖先 <g> 误删）。
+        assert!(px_at(&p_mask, 5, 10) > 200);
+        assert_eq!(px_at(&p_mask, 15, 10), 0);
+        assert!(px_at(&a_mask, 15, 10) > 200);
+        assert_eq!(px_at(&a_mask, 5, 10), 0);
+
+        // 2. 3 语义槽（primary / accent / secondary）+ 祖先描边继承，映射到 DuotoneLayer(0..=2)。
+        let tri_slot_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="2"><line x1="2" y1="4" x2="18" y2="4"/><line x1="2" y1="10" x2="18" y2="10" stroke="var(--accent-color)"/><line x1="2" y1="16" x2="18" y2="16" stroke="var(--secondary-color)"/></g></svg>"#;
+        let tri = split_semantic_svg_layers(tri_slot_svg);
+        let secondary_svg = tri
+            .secondary
+            .as_deref()
+            .expect("3-slot SVG must emit secondary layer");
+
+        let mut atlas = IconAtlas::new();
+        atlas.begin_frame(1);
+        let hash = hash_bytes_fnv1a64(tri_slot_svg.as_bytes());
+        for (slot_idx, layer_svg) in [tri.primary.as_str(), tri.accent.as_str(), secondary_svg]
+            .into_iter()
+            .enumerate()
+        {
+            let mask = rasterize_svg_r8(layer_svg, 20, 20).expect("tri-slot raster");
+            let y_row = match slot_idx {
+                0 => 4,
+                1 => 10,
+                _ => 16,
+            };
+            assert!(
+                px_at(&mask, 10, y_row) > 200,
+                "slot {slot_idx} must keep its stroke at y={y_row}"
+            );
+            let key = IconCacheKey {
+                source_hash: hash,
+                phys_w: 20,
+                phys_h: 20,
+                mode: IconRasterMode::DuotoneLayer(slot_idx as u8),
+            };
+            assert!(atlas.get_or_insert_r8(key, || Some(mask)).is_some());
+        }
+        assert_eq!(atlas.stats().r8_entries, 3);
+
+        // 3. 内联 style 同时包含主色填充与强调色描边。
+        let style_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect x="4" y="4" width="12" height="12" style="fill: currentColor; stroke: var(--accent-color); stroke-width: 2"/></svg>"#;
+        let styled = split_semantic_svg_layers(style_svg);
+        let sp = rasterize_svg_r8(&styled.primary, 20, 20).expect("style primary");
+        let sa = rasterize_svg_r8(&styled.accent, 20, 20).expect("style accent");
+        assert!(px_at(&sp, 10, 10) > 200);
+        assert_eq!(px_at(&sa, 10, 10), 0);
+        assert!(px_at(&sa, 4, 10) > 200);
     }
 
     #[test]

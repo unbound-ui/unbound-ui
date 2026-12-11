@@ -180,41 +180,6 @@ pub(crate) fn capture_runtime_offscreen_rgba<A: Application>(
     Ok((w, h, rgba))
 }
 
-/// 判断当前运行时是否存在处于聚焦状态的文本输入控件或文本输入作用域。
-pub(crate) fn is_text_input_focused<A: Application>(runtime: &AppRuntime<A>) -> bool {
-    if runtime.key_context.as_deref() == Some("TextInput") || runtime.ctx.is_focused_text_editable()
-    {
-        return true;
-    }
-    let Some(focused_key) = runtime.focus.focused().or(runtime.ctx.focused) else {
-        return false;
-    };
-    let store = runtime.widget_state.borrow();
-    if let Some((_, widget)) = runtime.mounted_widgets.get(&focused_key) {
-        let any = widget.as_any();
-        if let Some(desc) = any.downcast_ref::<unbound_widgets::TextInputDesc>() {
-            return !desc.read_only && !desc.disabled;
-        }
-        if let Some(desc) = any.downcast_ref::<unbound_widgets::PasswordBoxDesc>() {
-            return !desc.disabled;
-        }
-        if any.is::<unbound_widgets::TextAreaDesc>() {
-            return true;
-        }
-        if any.is::<unbound_widgets::AddressBarDesc>() {
-            return store
-                .get::<unbound_widgets::AddressBarState>(focused_key)
-                .is_some_and(|st| st.editing || st.search_focused);
-        }
-        if any.is::<unbound_widgets::NavigationViewDesc>() {
-            return store
-                .get::<unbound_widgets::NavigationViewState>(focused_key)
-                .is_some_and(|st| st.search_focused);
-        }
-    }
-    false
-}
-
 /// 将逻辑像素矩形按 `effective_scale` 安全换算为物理像素 IME 光标区域 `(x, y, width, height)`。
 ///
 /// 对非有限数值或非正缩放系数返回 `None`；负宽高会被钳制为 `0` 后再保证至少为 `1` 物理像素。
@@ -256,11 +221,19 @@ fn scale_logical_rect_to_physical_ime_area(
 pub(crate) fn focused_ime_cursor_area<A: Application>(
     runtime: &AppRuntime<A>,
 ) -> Option<(i32, i32, u32, u32)> {
-    if !is_text_input_focused(runtime) {
+    if !runtime.context().is_ime_allowed() {
         return None;
     }
-    let focused_key = runtime.focus.focused().or(runtime.ctx.focused)?;
-    let rect = runtime.widget_rect(focused_key)?;
+    let rect = match runtime.context().text_input_mode() {
+        unbound_input::TextInputMode::Active {
+            cursor_area: Some(area),
+            ..
+        } => unbound_math::Rect::new(area[0], area[1], area[2], area[3]),
+        _ => {
+            let focused_key = runtime.context().focused_raw()?;
+            runtime.widget_rect(focused_key)?
+        }
+    };
     scale_logical_rect_to_physical_ime_area(rect, runtime.ctx.effective_scale())
 }
 
@@ -1709,12 +1682,13 @@ impl<A: Application> WindowedRunner<A> {
     }
 
     /// 同步本帧活跃的 3D 视口离屏渲染目标、暂停未挂载/零尺寸视口，并回写 Bindless 槽位及派发计数。
+    /// 返回 `true` 表示同步过程中捕获到 `DeviceLost`，调用方应立即短路并触发设备恢复。
     fn sync_viewports_3d(
         &mut self,
         entries: &[crate::Viewport3DFrameEntry],
         window: &NativeWindow,
-    ) {
-        self.gpu_ops_context().sync_viewports_3d(entries, window);
+    ) -> bool {
+        self.gpu_ops_context().sync_viewports_3d(entries, window)
     }
 
     fn process_bc7_ops(&mut self, ops: Vec<Bc7GpuOp>, window: &NativeWindow) {
@@ -1805,6 +1779,7 @@ impl<A: Application> WindowedRunner<A> {
             .invalidate_all_external_textures();
         self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
         self.runtime.invalidate_all_viewport_3d_slots();
+        self.runtime.replay_mesh_viewports_after_device_lost();
         self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
         self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
         self.runtime.asset_hub_mut().invalidate_all_rgba_atlas();
@@ -1942,6 +1917,7 @@ impl<A: Application> WindowedRunner<A> {
                 self.surface = Some(surface);
                 self.atlases = Some(atlases);
                 self.register_all_viewport_passes();
+                self.runtime.replay_mesh_viewports_after_device_lost();
                 self.runtime.set_premultiplied_surface(premultiplied);
                 self.swapchain_dirty = true;
                 self.frame_dropped = true;
@@ -2364,6 +2340,16 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     let size = window.inner_size();
                     if let Some(surf) = self.devtools_window.as_mut() {
                         surf.resize(size.width, size.height, (*sf as f32).clamp(0.5, 4.0));
+                    }
+                    needs_redraw = true;
+                }
+                PlatformEvent::Focused(focused) => {
+                    if let Some(surf) = self.devtools_window.as_mut() {
+                        surf.set_window_focused(*focused);
+                    }
+                    self.runtime.set_devtools_undocked_window_focused(*focused);
+                    if let Some(surf) = self.devtools_window.as_mut() {
+                        surf.sync_ime(window, self.runtime.is_devtools_undocked_ime_allowed());
                     }
                     needs_redraw = true;
                 }
@@ -2829,6 +2815,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                     if let Err(err) = surf.render(&frame, &theme_lut) {
                         eprintln!("[unbound-app] {err}");
                     }
+                    surf.sync_ime(window, self.runtime.is_devtools_undocked_ime_allowed());
                 }
                 self.devtools_window = Some(surf);
             }
@@ -3033,7 +3020,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         self.process_managed_external_texture_ops(report.managed_external_texture_ops, window);
         self.process_video_surface_ops(report.video_surface_ops, window);
         let blur_backfilled = self.process_texture_blurs(&report.texture_blurs, window);
-        self.sync_viewports_3d(&report.viewports_3d, window);
+        if self.sync_viewports_3d(&report.viewports_3d, window) {
+            self.frame_dropped = true;
+            let _ = self.finish_deferred_reveal(state, window, true);
+            return self.recover_gpu_or_trip_breaker(window, "sync_viewports_3d: DeviceLost");
+        }
         self.process_bc7_ops(report.bc7_ops, window);
         self.process_tile_atlas_ops(report.tile_atlas_ops, window);
 
@@ -3268,7 +3259,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         }
 
         // 每帧渲染后同步 IME 门控与聚焦文本控件光标区域：仅在状态或物理像素区域变化时调用平台层。
-        let ime_needed = is_text_input_focused(&self.runtime);
+        let ime_needed = self.runtime.context().is_ime_allowed();
         if self.ime_allowed != Some(ime_needed) {
             self.ime_allowed = Some(ime_needed);
             window.set_ime_allowed(ime_needed);
@@ -3708,25 +3699,34 @@ mod tests {
     }
 
     #[test]
-    fn is_text_input_focused_tracks_widget_and_key_context() {
+    fn is_ime_allowed_tracks_focus_node_and_key_context() {
         let mut runner = WindowedRunner::new(DummyApp, &WindowConfig::default());
-        assert!(!is_text_input_focused(runner.runtime()));
+        assert!(!runner.runtime().context().is_ime_allowed());
 
         // 切换到 TextInput 快捷键作用域时应启用 IME。
         runner.runtime.set_key_context(Some("TextInput"));
-        assert!(is_text_input_focused(runner.runtime()));
+        assert!(runner.runtime().context().is_ime_allowed());
 
         // 切回列表作用域且无聚焦文本控件时应禁用 IME。
         runner.runtime.set_key_context(Some("FileList"));
-        assert!(!is_text_input_focused(runner.runtime()));
+        assert!(!runner.runtime().context().is_ime_allowed());
 
-        // 聚焦带有 TextEditState 的控件键时应启用 IME，失焦后恢复禁用。
-        runner.runtime.context().set_text_input_value(101, "hello");
+        // 聚焦带有 TextInputMode::active(true) 的焦点节点时应启用 IME，失焦后恢复禁用。
+        runner.runtime.collector.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(101))
+                .with_text_input(unbound_input::TextInputMode::active(true)),
+        );
         runner.runtime.focus_node(Some(101));
-        assert!(is_text_input_focused(runner.runtime()));
+        assert!(runner.runtime().context().is_ime_allowed());
+
+        // 窗口失活时暂停 IME，激活后自动恢复。
+        let _ = runner.runtime.set_window_focused(false);
+        assert!(!runner.runtime().context().is_ime_allowed());
+        let _ = runner.runtime.set_window_focused(true);
+        assert!(runner.runtime().context().is_ime_allowed());
 
         runner.runtime.focus_node(None);
-        assert!(!is_text_input_focused(runner.runtime()));
+        assert!(!runner.runtime().context().is_ime_allowed());
     }
 
     #[test]
@@ -3749,6 +3749,10 @@ mod tests {
                 Arc::new(unbound_widgets::TextInputDesc::new(input_rect)),
             ),
         );
+        runner.runtime.collector.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(201))
+                .with_text_input(unbound_input::TextInputMode::active(true)),
+        );
         runner.runtime.focus_node(Some(201));
         assert_eq!(
             focused_ime_cursor_area(runner.runtime()),
@@ -3763,13 +3767,17 @@ mod tests {
             .borrow_mut()
             .insert_state(202, unbound_widgets::TextAreaState::new());
         runner.runtime.sub_widget_rects.insert(202, area_rect);
+        runner.runtime.collector.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(202))
+                .with_text_input(unbound_input::TextInputMode::active(true)),
+        );
         runner.runtime.focus_node(Some(202));
         assert_eq!(
             focused_ime_cursor_area(runner.runtime()),
             Some((45, 75, 450, 180))
         );
 
-        // 聚焦 PasswordBoxDesc：按 1.5x 缩放为 (60, 120, 270, 54)。
+        // 聚焦 PasswordBoxDesc：按 ADR-0087 开启文本编辑保护但禁用平台 IME，光标区域返回 None。
         let pwd_rect = unbound_math::Rect::new(40.0, 80.0, 180.0, 36.0);
         runner.runtime.mounted_widgets.insert(
             203,
@@ -3778,11 +3786,14 @@ mod tests {
                 Arc::new(unbound_widgets::PasswordBoxDesc::new(pwd_rect)),
             ),
         );
-        runner.runtime.focus_node(Some(203));
-        assert_eq!(
-            focused_ime_cursor_area(runner.runtime()),
-            Some((60, 120, 270, 54))
+        runner.runtime.collector.push_focus_node(
+            unbound_input::FocusNode::new(unbound_input::FocusId::new(203))
+                .with_text_input(unbound_input::TextInputMode::active(false)),
         );
+        runner.runtime.focus_node(Some(203));
+        assert!(runner.runtime().context().is_text_input_active());
+        assert!(!runner.runtime().context().is_ime_allowed());
+        assert_eq!(focused_ime_cursor_area(runner.runtime()), None);
 
         // 聚焦非文本控件 ButtonDesc 返回 None。
         let btn_rect = unbound_math::Rect::new(10.0, 10.0, 120.0, 32.0);
@@ -3793,6 +3804,12 @@ mod tests {
                 Arc::new(unbound_widgets::ButtonDesc::new(btn_rect, "Submit")),
             ),
         );
+        runner
+            .runtime
+            .collector
+            .push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
+                204,
+            )));
         runner.runtime.focus_node(Some(204));
         assert_eq!(focused_ime_cursor_area(runner.runtime()), None);
 
