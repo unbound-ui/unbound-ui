@@ -27,7 +27,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{
-    chevron_strokes_shared_bbox, curve_stroke, glyphs as emit_glyphs, instance,
+    arc_stroke, chevron_strokes_shared_bbox, curve_stroke, glyphs as emit_glyphs, instance,
 };
 use crate::{OverlaySurface, WINUI_DISABLED_OPACITY, WidgetOutput};
 
@@ -1355,7 +1355,37 @@ fn emit_system_icon_source(
     );
 }
 
-/// 发射动态/状态矢量图标（解析曲线直绘，零图集页抖动，严格遵守 `reduced_motion`）。
+/// 在解析圆弧末端发射顺切线方向的对称 V 形箭头（共享包围盒避免 DPI 下两翼错位）。
+#[allow(clippy::too_many_arguments)]
+fn emit_arc_arrowhead(
+    center: [f32; 2],
+    radius: f32,
+    tip_angle: f32,
+    head_len: f32,
+    stroke: f32,
+    color: Token,
+    z: u16,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    let tip = [
+        center[0] + radius * tip_angle.cos(),
+        center[1] + radius * tip_angle.sin(),
+    ];
+    let tang = [-tip_angle.sin(), tip_angle.cos()];
+    let rad = [tip_angle.cos(), tip_angle.sin()];
+    let wing1 = [
+        tip[0] - tang[0] * head_len + rad[0] * (head_len * 0.62),
+        tip[1] - tang[1] * head_len + rad[1] * (head_len * 0.62),
+    ];
+    let wing2 = [
+        tip[0] - tang[0] * head_len - rad[0] * (head_len * 0.62),
+        tip[1] - tang[1] * head_len - rad[1] * (head_len * 0.62),
+    ];
+    chevron_strokes_shared_bbox(wing1, tip, wing2, stroke, color, z, primitives, payloads);
+}
+
+/// 发射动态/状态矢量图标（解析圆弧/曲线直绘，零图集页抖动，严格遵守 `reduced_motion`）。
 pub fn emit_animated_icon_source(
     anim: AnimatedIconSource,
     rect: Rect,
@@ -1368,7 +1398,8 @@ pub fn emit_animated_icon_source(
     let side = rect.width().min(rect.height()).max(4.0);
     let cx = rect.origin.x + rect.width() * 0.5;
     let cy = rect.origin.y + rect.height() * 0.5;
-    let stroke = (side * 0.085).clamp(1.2, 2.4);
+    // 按光学尺寸比例缩放线宽（覆盖 16px 小图标至 72px Hero 大图标，与静态 FluentIcon 笔触一致）。
+    let stroke = (side * 0.085).clamp(1.2, 7.0);
     let z = options.z;
 
     let start_idx = primitives.len();
@@ -1378,15 +1409,56 @@ pub fn emit_animated_icon_source(
         AnimatedIconPreset::RefreshSpin => {
             let angle = p * std::f32::consts::TAU;
             let r = side * 0.34;
-            let steps = 8usize;
             let sweep = 275.0_f32.to_radians();
             let base = -40.0_f32.to_radians() + angle;
-            for i in 0..steps {
-                let a0 = base + sweep * (i as f32 / steps as f32);
-                let a1 = base + sweep * ((i + 1) as f32 / steps as f32);
-                curve_stroke(
-                    [cx + r * a0.cos(), cy + r * a0.sin()],
-                    [cx + r * a1.cos(), cy + r * a1.sin()],
+            arc_stroke(
+                [cx, cy],
+                r,
+                base,
+                sweep,
+                stroke,
+                color,
+                final_opacity,
+                z,
+                primitives,
+                payloads,
+            );
+            emit_arc_arrowhead(
+                [cx, cy],
+                r,
+                base + sweep,
+                side * 0.16,
+                stroke,
+                color,
+                z,
+                primitives,
+                payloads,
+            );
+        }
+        AnimatedIconPreset::SyncSpin => {
+            let angle = p * std::f32::consts::TAU;
+            let r = side * 0.33;
+            let sweep = 125.0_f32.to_radians();
+            let base_top = -145.0_f32.to_radians() + angle;
+            for offset in [0.0_f32, std::f32::consts::PI] {
+                let start = base_top + offset;
+                arc_stroke(
+                    [cx, cy],
+                    r,
+                    start,
+                    sweep,
+                    stroke,
+                    color,
+                    final_opacity,
+                    z,
+                    primitives,
+                    payloads,
+                );
+                emit_arc_arrowhead(
+                    [cx, cy],
+                    r,
+                    start + sweep,
+                    side * 0.145,
                     stroke,
                     color,
                     z,
@@ -1394,42 +1466,24 @@ pub fn emit_animated_icon_source(
                     payloads,
                 );
             }
-            // 旋转同步的箭头尖。
-            let tip_a = base + sweep;
-            let tip = [cx + r * tip_a.cos(), cy + r * tip_a.sin()];
-            let tang = [-tip_a.sin(), tip_a.cos()];
-            let rad = [tip_a.cos(), tip_a.sin()];
-            let head = side * 0.16;
-            let wing1 = [
-                tip[0] - tang[0] * head + rad[0] * (head * 0.55),
-                tip[1] - tang[1] * head + rad[1] * (head * 0.55),
-            ];
-            let wing2 = [
-                tip[0] - tang[0] * head - rad[0] * (head * 0.65),
-                tip[1] - tang[1] * head - rad[1] * (head * 0.65),
-            ];
-            curve_stroke(wing1, tip, stroke, color, z, primitives, payloads);
-            curve_stroke(wing2, tip, stroke, color, z, primitives, payloads);
         }
         AnimatedIconPreset::Spinner => {
             let start_a = p * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
             let sweep =
                 (0.25 + 0.55 * (p * std::f32::consts::PI).sin().abs()) * std::f32::consts::TAU;
             let r = side * 0.35;
-            let steps = 8usize;
-            for i in 0..steps {
-                let a0 = start_a + sweep * (i as f32 / steps as f32);
-                let a1 = start_a + sweep * ((i + 1) as f32 / steps as f32);
-                curve_stroke(
-                    [cx + r * a0.cos(), cy + r * a0.sin()],
-                    [cx + r * a1.cos(), cy + r * a1.sin()],
-                    stroke * 1.1,
-                    color,
-                    z,
-                    primitives,
-                    payloads,
-                );
-            }
+            arc_stroke(
+                [cx, cy],
+                r,
+                start_a,
+                sweep,
+                stroke * 1.1,
+                color,
+                final_opacity,
+                z,
+                primitives,
+                payloads,
+            );
         }
         AnimatedIconPreset::ChevronRotate { from_deg, to_deg } => {
             let rad = (from_deg + (to_deg - from_deg) * p).to_radians();
@@ -1461,20 +1515,18 @@ pub fn emit_animated_icon_source(
             let wave = (p * std::f32::consts::TAU).sin() * 0.5 + 0.5;
             let r = side * (0.24 + 0.12 * wave);
             final_opacity *= 0.55 + 0.45 * wave;
-            let steps = 8usize;
-            for i in 0..steps {
-                let a0 = std::f32::consts::TAU * (i as f32 / steps as f32);
-                let a1 = std::f32::consts::TAU * ((i + 1) as f32 / steps as f32);
-                curve_stroke(
-                    [cx + r * a0.cos(), cy + r * a0.sin()],
-                    [cx + r * a1.cos(), cy + r * a1.sin()],
-                    stroke,
-                    color,
-                    z,
-                    primitives,
-                    payloads,
-                );
-            }
+            arc_stroke(
+                [cx, cy],
+                r,
+                0.0,
+                std::f32::consts::TAU,
+                stroke,
+                color,
+                final_opacity,
+                z,
+                primitives,
+                payloads,
+            );
         }
         AnimatedIconPreset::MenuToBack => {
             let hw = side * 0.30;
@@ -1520,6 +1572,7 @@ pub fn emit_animated_icon_source(
 
 #[cfg(test)]
 mod tests {
+    use unbound_gpu::data::PrimType;
     use unbound_icons::{
         AnimatedIconPreset, DuotonePreset, FluentIcon, IconAtlas, IconRenderOptions, IconSource,
         StockIconId, Symbol, SymbolIconSource,
@@ -1618,7 +1671,84 @@ mod tests {
             &mut prims,
             &mut payloads,
         );
-        assert!(prims.len() >= 10);
+        assert!(prims.len() >= 6);
+    }
+
+    #[test]
+    fn circular_animated_presets_emit_analytic_arcs_and_scale_stroke_with_size() {
+        let mut atlas = IconAtlas::new();
+        let hero_rect = Rect::new(0.0, 0.0, 72.0, 72.0);
+        let small_rect = Rect::new(0.0, 0.0, 16.0, 16.0);
+
+        for (preset, expected_arcs) in [
+            (AnimatedIconPreset::RefreshSpin, 1usize),
+            (AnimatedIconPreset::SyncSpin, 2usize),
+            (AnimatedIconPreset::Spinner, 1usize),
+            (AnimatedIconPreset::Pulse, 1usize),
+        ] {
+            let mut prims = Vec::new();
+            let mut payloads = Vec::new();
+            emit_icon_source(
+                &IconSource::animated(preset, 0.25),
+                hero_rect,
+                IconRenderOptions::default(),
+                1.0,
+                &mut atlas,
+                None,
+                &mut prims,
+                &mut payloads,
+            );
+            let arc_prims: Vec<_> = prims
+                .iter()
+                .filter(|p| (p.prim_type_and_flags & 0xFFFF) == PrimType::Arc as u32)
+                .collect();
+            assert_eq!(
+                arc_prims.len(),
+                expected_arcs,
+                "preset {preset:?} must emit analytic PrimType::Arc primitives instead of polygon chords"
+            );
+            for arc in arc_prims {
+                let pl = payloads[arc.extra_payload_idx as usize];
+                assert!(
+                    pl.line_width > 5.0,
+                    "72px hero preset {preset:?} must scale stroke proportionally (got {})",
+                    pl.line_width
+                );
+            }
+        }
+
+        // 校验 16px 小图标保持纤细笔触，且 SyncSpin 严格遵守 reduced_motion 降级。
+        let mut small_prims = Vec::new();
+        let mut small_payloads = Vec::new();
+        emit_icon_source(
+            &IconSource::animated(AnimatedIconPreset::SyncSpin, 0.5),
+            small_rect,
+            IconRenderOptions::default().with_reduced_motion(true),
+            1.0,
+            &mut atlas,
+            None,
+            &mut small_prims,
+            &mut small_payloads,
+        );
+        let mut zero_prims = Vec::new();
+        let mut zero_payloads = Vec::new();
+        emit_icon_source(
+            &IconSource::animated(AnimatedIconPreset::SyncSpin, 0.0),
+            small_rect,
+            IconRenderOptions::default(),
+            1.0,
+            &mut atlas,
+            None,
+            &mut zero_prims,
+            &mut zero_payloads,
+        );
+        assert_eq!(small_prims.len(), zero_prims.len());
+        assert_eq!(small_payloads[0].p2, zero_payloads[0].p2);
+        assert!(
+            (small_payloads[0].line_width - 1.36).abs() < 0.05,
+            "16px SyncSpin stroke should stay crisp near 1.36px (got {})",
+            small_payloads[0].line_width
+        );
     }
 
     #[test]

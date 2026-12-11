@@ -985,7 +985,7 @@ GPU 渲染器按同帧所有背板请求的去重升序 `split_z`（安全上限
 仅用于水平或垂直 1px 分隔/网格线的实心矩形图元（`PrimType::Line` 在 `uber.frag` 中按轴对齐矩形绘制，不得用于任意角度斜线或曲线）。
 
 **点阵拼线反模式（Dot-Stamping Anti-Pattern）**：
-在循环中沿圆周或参数曲线批量发射 `surface()` 小圆点来近似弧线、曲线或辅助线的遗留做法；已由 `scripts/check_no_dot_stamping.py` 静态门禁永久禁止。
+在三角函数或参数循环中批量发射 `surface()` 小圆点或 `curve_stroke()` 折线段来近似弧线、曲线或辅助线的反模式；已由 `scripts/check_no_dot_stamping.py` 静态门禁永久禁止（应改用 `primitive::arc_stroke` / `quad_bezier_stroke` / `cubic_bezier_stroke`）。
 
 ## UI 调试工具
 

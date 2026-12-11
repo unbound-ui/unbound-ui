@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Static gate banning dot-stamping curve/line/arc approximation in widgets.
+"""Static gate banning dot-stamping and polyline-arc approximation in widgets/app.
 
-Widgets must emit analytic GPU primitives (`primitive::curve_stroke`,
+Widgets and app templates must emit analytic GPU primitives (`primitive::arc_stroke`,
 `primitive::quad_bezier_stroke`, `primitive::cubic_bezier_stroke`,
-`primitive::polyline_stroke`, `primitive::dashed_line_stroke`, or
-`primitive::arc_stroke`) instead of stamping arrays of `surface(...)` dots
-inside trigonometric or parametric loops.
+`primitive::polyline_stroke`, `primitive::dashed_line_stroke`, or single-segment
+`primitive::curve_stroke`) instead of stamping `surface(...)` dots or chaining
+`curve_stroke(...)` straight chords inside trigonometric/parametric loops.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCAN_DIRS = [
     ROOT / "crates" / "unbound-widgets" / "src",
+    ROOT / "crates" / "unbound-app" / "src",
 ]
 
 LOOP_RE = re.compile(r"\bfor\b.*\bin\b.*0\.\.")
@@ -66,7 +67,7 @@ def scan_file(path: pathlib.Path) -> list[tuple[int, str]]:
         body = extract_loop_body(lines, idx)
         if ESCAPE_MARKER in body:
             continue
-        if "surface(" not in body:
+        if "surface(" not in body and "curve_stroke(" not in body:
             continue
         if any(marker in body for marker in CURVE_MATH_MARKERS):
             violations.append((idx + 1, stripped))

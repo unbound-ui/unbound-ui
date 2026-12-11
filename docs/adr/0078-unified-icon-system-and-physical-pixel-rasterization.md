@@ -63,7 +63,7 @@
 5. **位图与图像图标（`BitmapIconSource` & `ImageIconSource`）**：统一承载 `IconImageData::{ExternalTexture, Asset, InlineRgba, InlinePng}`；`BitmapIconSource` 对齐 WinUI 3 `show_as_monochrome`（默认 `true`，提取 Alpha 覆盖率走 R8 随主题着色，`false` 保持原彩），`ImageIconSource` 支持 `ObjectFit` 始终原彩渲染。
 6. **分层 / 双色语义图标（`LayeredIconSource` & `DuotonePreset`）**：支持 2+ 独立图层（`IconLayer`）按 `IconLayerColor::{Foreground, Accent, Token}` 与独立 `opacity`/`offset`/`scale` 叠绘；内置 8 组 Win11 资源管理器/导航风格双色预设（`NavigationPane`、`PreviewPane`、`DetailsPane`、`CompactView`、`ItemCheckboxes`、`FileNameExtensions`、`HiddenItems`、`FolderAccent`），全部基于 MIT Fluent 拆层或原创几何。
 7. **平台原生系统图标（`SystemIconSource`）**：支持 `SystemIconKind::{Stock(StockIconId), FileExtension, FilePath}`；Windows 运行时在 `crates/unbound-platform/src/win32_icon.rs` 通过公开 Win32 API 按需提取 RGBA8 像素并立即释放句柄，非 Windows、无头测试或调用失败时确定性回退至对应 `FluentIcon`。
-8. **动态 / 状态矢量图标（`AnimatedIconSource`）**：内置 7 种真实矢量动画预设（`RefreshSpin`、`Spinner`、`ChevronRotate`、`CheckmarkDraw`、`Pulse`、`MenuToBack`、`MenuToClose`），受 `progress` 与 `reduced_motion` 控制（`reduced_motion` 下循环类停在首帧、状态切换类在 `0.5` 处离散跳变终态且保持图元数恒定）。
+8. **动态 / 状态矢量图标（`AnimatedIconSource`）**：内置 8 种真实矢量动画预设（`RefreshSpin`、`SyncSpin`、`Spinner`、`ChevronRotate`、`CheckmarkDraw`、`Pulse`、`MenuToBack`、`MenuToClose`），圆弧类预设统一采用 `primitive::arc_stroke` 解析圆弧直绘并按光学尺寸比例缩放线宽，受 `progress` 与 `reduced_motion` 控制（`reduced_motion` 下循环类停在首帧、状态切换类在 `0.5` 处离散跳变终态且保持图元数恒定）。
 
 同步在 Showcase 新增 `PageId::Icons`（归属 `CategoryId::Design`，`PageTemplate::Workshop`），提供全局控制条与 8 大图标形态实时交互教程，并同步升级 6 个存量图标组件详情页。
 
