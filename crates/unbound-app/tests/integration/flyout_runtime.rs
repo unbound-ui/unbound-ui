@@ -444,7 +444,7 @@ fn single_frame_anchored_flyout_shrink_path_runs_exactly_one_subtree_relayout_an
 #[test]
 fn adaptive_flyout_grows_with_content_and_clamps_with_fixed_header_footer_and_right_edge_scrollbar()
 {
-    let mut runtime = AppRuntime::new(FlyoutTestApp, Vec2::new(800.0, 600.0));
+    let mut runtime = AppRuntime::new(FlyoutTestApp, Vec2::new(800.0, 500.0));
     runtime.state_mut().mode = FlyoutTestMode::SingleAnchored;
 
     // 1. 内容少时贴身收缩，零二次子树重排。
