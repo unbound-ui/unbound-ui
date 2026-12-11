@@ -1365,7 +1365,7 @@ impl<'a> ViewBuilder<'a> {
         if scoped_scrim_key != effective_key {
             self.collector
                 .hit_owners
-                .insert(scoped_scrim_key, effective_key);
+                .push((scoped_scrim_key, effective_key));
         }
         let scope = unbound_input::FocusScope::new(modal_scope_id)
             .with_navigation(unbound_input::TabNavigationMode::Cycle);

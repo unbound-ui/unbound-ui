@@ -16995,11 +16995,7 @@ impl<A: Application> AppRuntime<A> {
                 && let Some(focused_key) = self.ctx.focused_raw()
                 && let Some((rect, widget)) = self.mounted_widgets.get(&focused_key).cloned()
             {
-                let mut chord = InputChord::named("Escape");
-                chord.ctrl = modifiers.ctrl;
-                chord.shift = modifiers.shift;
-                chord.alt = modifiers.alt;
-                chord.meta = modifiers.meta;
+                let chord = key.chord(modifiers);
                 let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
                 let mut store = self.widget_state.borrow_mut();
                 let consumed = widget.reduce_erased(focused_key, rect, &w_evt, &mut store);
