@@ -16986,13 +16986,17 @@ impl<A: Application> AppRuntime<A> {
         }
 
         // 浮层与聚焦控件的 Escape 三段降级（第 2 段：聚焦文本/编辑态控件 → 第 3 段：顶层可关闭浮层）：
-        // 仅当聚焦控件未消费 Escape 时由 OverlayManager 关闭顶层浮层，避免向 `app.reduce` 泄漏 `Key(Escape)`。
+        // 当焦点位于顶层浮层子树内的应用自定义节点上时放行至第 3 级先冒泡；
+        // 其余场景（无焦点、顶层浮层高于焦点或聚焦于已挂载内置控件）由运行时短路收口，避免向 `app.reduce` 泄漏 `Key(Escape)`。
         if pressed
             && key == AppKey::Escape
             && self.overlays.top_escape_dismissible_layer().is_some()
         {
+            let focused_raw = self.ctx.focused_raw();
+            let focused_is_mounted_widget =
+                focused_raw.is_some_and(|k| self.mounted_widgets.contains_key(&k));
             if self.ctx.is_text_input_active()
-                && let Some(focused_key) = self.ctx.focused_raw()
+                && let Some(focused_key) = focused_raw
                 && let Some((rect, widget)) = self.mounted_widgets.get(&focused_key).cloned()
             {
                 let chord = key.chord(modifiers);
@@ -17008,9 +17012,15 @@ impl<A: Application> AppRuntime<A> {
                     return (flags, true);
                 }
             }
-            if let Some(node) = self
+            let overlay_above_focus = self
                 .overlays
-                .handle_escape(&mut self.focus, self.collector.focus_tree())
+                .has_escape_dismissible_above_focus(focused_raw, |focused, top_overlay| {
+                    self.is_node_descendant_of_overlay(focused, top_overlay)
+                });
+            if (overlay_above_focus || focused_is_mounted_widget)
+                && let Some(node) = self
+                    .overlays
+                    .handle_escape(&mut self.focus, self.collector.focus_tree())
             {
                 flags = self.finalize_escape_dismissed_overlay(node, flags);
                 self.mark(flags);
@@ -17197,6 +17207,7 @@ impl<A: Application> AppRuntime<A> {
             let legacy_chord = key.chord(modifiers);
             let input_chord = InputChord::from(legacy_chord);
             if !self.shortcut_engine.bindings().is_empty()
+                && !self.ctx.ime_preedit_active
                 && !InputArbiter::should_block_shortcut_in_text_input(
                     text_input_active,
                     key,
@@ -18511,9 +18522,12 @@ impl<A: Application> AppRuntime<A> {
         // 发布新的命中区域与焦点顺序。命中区域归属表与世界树同帧更新，
         // 使合成子命中键（sub_hits）能被映射回逻辑父链参与冒泡。
         let mut regions = core::mem::take(&mut self.collector.regions);
-        self.hit_owners = core::mem::take(&mut self.collector.hit_owners)
-            .into_iter()
-            .collect();
+        self.hit_owners.clear();
+        for (hit_key, owner_key) in core::mem::take(&mut self.collector.hit_owners) {
+            if hit_key != owner_key || !self.hit_owners.contains_key(&hit_key) {
+                self.hit_owners.insert(hit_key, owner_key);
+            }
+        }
         self.sync_performance_commands_from_ctx();
         // 观察者效应硬隔离：在注入 DevTools 高亮、停靠面板与 F9 浮层之前冻结纯宿主场景基线，
         // 确保诊断覆盖层绝不污染宿主图元数、字形数、`DevToolsSnapshot` 与 `FrameCaptureSnapshot`。
