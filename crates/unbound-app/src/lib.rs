@@ -7097,7 +7097,7 @@ impl<'a> ViewBuilder<'a> {
             .borrow()
             .get::<unbound_widgets::TextEditState>(effective_input_key)
             .map(|st| st.text().to_owned());
-        let effective_text = if self.ctx.focused_raw() == Some(effective_input_key) {
+        let effective_text = if self.ctx.focused == Some(effective_input_key) {
             stored_text.unwrap_or_else(|| desc.value.clone())
         } else if !desc.value.is_empty() {
             desc.value.clone()

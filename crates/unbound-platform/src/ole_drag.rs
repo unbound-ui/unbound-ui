@@ -522,7 +522,7 @@ impl OutboundDragModalDriver {
 
     /// Attaches a real-time pointer position callback for modal loop tracking.
     #[must_use]
-    pub fn with_on_pointer_move(mut self, cb: Box<dyn FnMut((i32, i32))>) -> Self {
+    pub fn with_on_pointer_move(mut self, cb: DragModalPointerCallback) -> Self {
         self.on_pointer_move = Some(cb);
         self
     }
@@ -810,7 +810,7 @@ mod win32 {
         last_cursor_pos: Option<(i32, i32)>,
         ghost_hwnd: Option<isize>,
         ghost_cursor_offset: (i32, i32),
-        on_pointer_move: Option<Box<dyn FnMut((i32, i32))>>,
+        on_pointer_move: Option<super::DragModalPointerCallback>,
         callback: Option<Box<dyn FnMut(ExternalDragFeedback)>>,
     }
 
