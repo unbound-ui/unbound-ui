@@ -1157,7 +1157,7 @@ impl BackdropBlurPipeline {
         backdrops: &[BackdropRequest],
         fallback_target: (u32, u32, vk::Image, vk::ImageView),
         internal_target_layout: Option<&mut vk::ImageLayout>,
-        backdrop_pipeline: vk::Pipeline,
+        backdrop_pipelines: (vk::Pipeline, vk::Pipeline),
         frame_slot: usize,
         frame_index: u64,
         frames_in_flight: u32,
@@ -1183,7 +1183,7 @@ impl BackdropBlurPipeline {
             color_image,
             color_view,
             internal_target_layout,
-            backdrop_pipeline,
+            backdrop_pipelines,
             frame_slot,
             frame_index,
             frames_in_flight,
@@ -1205,7 +1205,7 @@ impl BackdropBlurPipeline {
         backdrops: &[BackdropRequest],
         fallback_target: (u32, u32, vk::Image, vk::ImageView),
         internal_target_layout: Option<&mut vk::ImageLayout>,
-        backdrop_pipeline: vk::Pipeline,
+        backdrop_pipelines: (vk::Pipeline, vk::Pipeline),
         frame_slot: usize,
         frame_index: u64,
         frames_in_flight: u32,
@@ -1234,7 +1234,7 @@ impl BackdropBlurPipeline {
             color_image,
             color_view,
             internal_target_layout,
-            backdrop_pipeline,
+            backdrop_pipelines,
             frame_slot,
             frame_index,
             frames_in_flight,
@@ -1332,7 +1332,7 @@ impl BackdropBlurPipeline {
         color_image: vk::Image,
         color_view: vk::ImageView,
         mut internal_target_layout: Option<&mut vk::ImageLayout>,
-        backdrop_pipeline: vk::Pipeline,
+        backdrop_pipelines: (vk::Pipeline, vk::Pipeline),
         frame_slot: usize,
         frame_index: u64,
         frames_in_flight: u32,
@@ -1406,7 +1406,7 @@ impl BackdropBlurPipeline {
             color_image,
             color_view,
             internal_target_layout,
-            backdrop_pipeline,
+            backdrop_pipelines,
         );
 
         self.last_frame_stats.tier_count = self.last_frame_stats.tier_count.saturating_add(1);
@@ -1723,8 +1723,9 @@ impl BackdropBlurPipeline {
         color_image: vk::Image,
         color_view: vk::ImageView,
         internal_target_layout: Option<&mut vk::ImageLayout>,
-        backdrop_pipeline: vk::Pipeline,
+        backdrop_pipelines: (vk::Pipeline, vk::Pipeline),
     ) {
+        let (backdrop_erase_pipeline, backdrop_composite_pipeline) = backdrop_pipelines;
         let to_attachment = [image_barrier(
             color_image,
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
@@ -1758,7 +1759,6 @@ impl BackdropBlurPipeline {
                     .layer_count(1)
                     .color_attachments(&color_attachment),
             );
-            device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, backdrop_pipeline);
             let viewport = vk::Viewport {
                 x: 0.0,
                 y: 0.0,
@@ -1810,9 +1810,22 @@ impl BackdropBlurPipeline {
                     0,
                     bytemuck::bytes_of(&push),
                 );
+                // 逐请求先擦除（`dst * (1 - cov)`）再叠加预乘模糊（`ONE / ONE`），
+                // 避免同分段多个重叠背板在加法阶段互相累加。
+                device.cmd_bind_pipeline(
+                    cmd,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    backdrop_erase_pipeline,
+                );
                 device.cmd_draw(cmd, 3, 1, 0, 0);
-                stats.draw_calls += 1;
-                stats.recorded_draw_calls += 1;
+                device.cmd_bind_pipeline(
+                    cmd,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    backdrop_composite_pipeline,
+                );
+                device.cmd_draw(cmd, 3, 1, 0, 0);
+                stats.draw_calls += 2;
+                stats.recorded_draw_calls += 2;
             }
             device.cmd_end_rendering(cmd);
         }

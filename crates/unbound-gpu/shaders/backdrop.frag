@@ -1,20 +1,29 @@
 #version 460
 
 // ---------------------------------------------------------------------------
-// 应用内亚克力（In-App Acrylic）与背景虚化合成（ADR-0067）。
+// 应用内亚克力（In-App Acrylic）与背景虚化两 Pass 精确预乘合成（ADR-0069）。
 //
-// 采样全分辨率模糊背景，在单 Pass 内依次完成：
-// 1. 圆角矩形 SDF 抗锯齿遮罩；
-// 2. 预乘 Alpha 感知背景还原（兼容实底内容与透明 DWM Mica/Tabbed 后景穿透区）；
-// 3. 可选色彩饱和度微调（Vibrancy）；
-// 4. Fluent 2 / WinUI 3 明度混合（Luminosity Blend）——保留下层色彩色相，
-//    将明度收敛至目标色调可读区间；
-// 5. 色调叠层（Tint Overlay）与透明后景连续 Alpha 混合；
-// 6. 屏幕空间 Interleaved Gradient Noise 微噪点，消除深色渐变色带。
-//
-// 当 tint_color.a、params.x、params.y 均为 0 且 params.z <= 0 时，严格退化为
-// 原始模糊纹理输出，保持与历史纯模糊调用的像素级兼容。
+// 通过特化常量 `BACKDROP_PASS_MODE` 复用同一片元着色器模块：
+// - Pass 1（`BACKDROP_PASS_MODE == 1u`，`backdrop_erase`）：
+//   仅计算圆角矩形 SDF 覆盖率 `cov = clamp(0.5 - sd, 0.0, 1.0)` 并输出
+//   `vec4(0.0, 0.0, 0.0, cov)`，配合 Color/Alpha 均为 `ZERO / ONE_MINUS_SRC_ALPHA`
+//   的混合状态将圆角内原始未模糊像素擦除为 `dst * (1 - cov)`；
+// - Pass 2（`BACKDROP_PASS_MODE == 0u`，`backdrop_composite`）：
+//   采样全分辨率模糊背景，依次完成：
+//   1. 预乘 Alpha 感知背景还原（兼容实底内容与透明 DWM Mica/Tabbed 后景穿透区）；
+//   2. 可选色彩饱和度微调（Vibrancy）；
+//   3. Fluent 2 / WinUI 3 明度混合（Luminosity Blend）——保留下层色彩色相，
+//      将明度收敛至目标色调可读区间；
+//   4. 色调叠层（Tint Overlay）与透明后景连续 Alpha 混合；
+//   5. 屏幕空间 Interleaved Gradient Noise 微噪点，消除深色渐变色带；
+//   6. 输出预乘 `vec4(srgb_to_linear(final_srgb) * effective_alpha * cov, effective_alpha * cov)`
+//      （纯模糊回退分支输出 `texel * cov`），配合 Color/Alpha 均为 `ONE / ONE` 的
+//      混合状态得到精确 `dst * (1 - cov) + src_premul * cov`。
 // ---------------------------------------------------------------------------
+
+layout(constant_id = 0) const uint BACKDROP_PASS_MODE = 0u;
+const uint BACKDROP_PASS_COMPOSITE = 0u;
+const uint BACKDROP_PASS_ERASE = 1u;
 
 layout(set = 0, binding = 0) uniform sampler2D u_blurred;
 
@@ -81,14 +90,19 @@ float interleaved_gradient_noise(vec2 pixel) {
 }
 
 void main() {
-    vec2 size = vec2(textureSize(u_blurred, 0));
     vec2 center = pc.rect.xy + pc.rect.zw * 0.5;
     float sd = sd_rounded_box(gl_FragCoord.xy - center, pc.rect.zw * 0.5, pc.radii);
-    float alpha = clamp(0.5 - sd, 0.0, 1.0);
-    if (alpha <= 0.0) {
+    float cov = clamp(0.5 - sd, 0.0, 1.0);
+    if (cov <= 0.0) {
         discard;
     }
 
+    if (BACKDROP_PASS_MODE == BACKDROP_PASS_ERASE) {
+        out_color = vec4(0.0, 0.0, 0.0, cov);
+        return;
+    }
+
+    vec2 size = vec2(textureSize(u_blurred, 0));
     vec4 texel = texture(u_blurred, gl_FragCoord.xy / size);
 
     float tint_op = clamp(pc.tint_color.a, 0.0, 1.0);
@@ -97,13 +111,17 @@ void main() {
     float sat = pc.params.z;
 
     if (tint_op <= 0.0 && lum_op <= 0.0 && noise_op <= 0.0 && sat <= 0.0) {
-        out_color = vec4(texel.rgb, texel.a * alpha);
+        out_color = texel * cov;
         return;
     }
 
     // 颜色附件中透明窗口后景像素为预乘清屏 (0,0,0,0)；对覆盖度大于阈值的区域反预乘还原
     // 真实底层颜色，确保压在窗口内卡片/图片上保持完整应用内亚克力模糊。
     float bg_cov = clamp(texel.a, 0.0, 1.0);
+    // `rgba16f` Dual-Kawase 12 权重归一化在实底上可能产生 0.996..0.999 舍入误差，收敛至 1.0 保证实底 Alpha=255。
+    if (bg_cov >= 0.995) {
+        bg_cov = 1.0;
+    }
     vec3 bg_linear = (bg_cov > 1e-4)
         ? clamp(texel.rgb / bg_cov, 0.0, 1.0)
         : vec3(0.0);
@@ -128,10 +146,12 @@ void main() {
         final_srgb = clamp(final_srgb + vec3((ign - 0.5) * 2.0 * noise_op), 0.0, 1.0);
     }
 
-    // backdrop 管线（pipeline.rs）采用直通 alpha 混合（SRC_ALPHA / ONE_MINUS_SRC_ALPHA）：
-    // 压在实底内容上（bg_cov == 1）保持 1.0 覆盖；压在透明后景穿透区（bg_cov -> 0）时输出由
-    // tint_op 与 lum_op 推导的半透明有效 alpha，既透出底层 DWM 云母又保证前景文字可读性。
+    // Pass 2（`backdrop_composite`）采用 Color/Alpha 均为 `ONE / ONE` 的预乘加法混合：
+    // 压在实底内容上（bg_cov == 1）保持 `effective_alpha = 1.0`；压在透明后景穿透区
+    // （bg_cov -> 0）输出半透明预乘 `(final_linear * effective_alpha * cov, effective_alpha * cov)`，
+    // 既彻底消除未模糊 `SHARP_DST` 透射，又保留 DWM 云母通透感与圆角几何 AA。
     float translucent_alpha = clamp(tint_op + lum_op * 0.25, 0.58, 0.84);
-    float effective_alpha = mix(translucent_alpha, 1.0, bg_cov) * alpha;
-    out_color = vec4(srgb_to_linear(final_srgb), effective_alpha);
+    float effective_alpha = mix(translucent_alpha, 1.0, bg_cov);
+    float out_alpha = effective_alpha * cov;
+    out_color = vec4(srgb_to_linear(final_srgb) * out_alpha, out_alpha);
 }
