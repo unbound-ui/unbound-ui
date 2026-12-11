@@ -663,6 +663,8 @@ pub const MALGUN_GOTHIC: &str = "Malgun Gothic";
 
 /// Windows 平台符号图标字体候选链（Win11 优先 `Segoe Fluent Icons`，Win10 回退 `Segoe MDL2 Assets`）。
 pub const WINDOWS_SYMBOL_FALLBACKS: &[&str] = &["Segoe Fluent Icons", "Segoe MDL2 Assets"];
+/// Windows 平台优先等宽字体候选链（Win11 优先 `Cascadia Mono`，缺省回退 `Consolas` 与 `Courier New`）。
+pub const WINDOWS_MONO_FALLBACKS: &[&str] = &["Cascadia Mono", "Consolas", "Courier New"];
 
 /// 平台符号字体解析策略。
 ///
@@ -713,6 +715,16 @@ pub fn select_linux_mono_family(is_available: impl Fn(&str) -> bool) -> &'static
         .copied()
         .find(|family| is_available(family))
         .unwrap_or(LINUX_MONO_FALLBACKS[0])
+}
+
+/// 从 Windows 等宽候选链中选出首个系统已安装的字体族（`Cascadia Mono` → `Consolas` → `Courier New`）。
+#[must_use]
+pub fn select_windows_mono_family(is_available: impl Fn(&str) -> bool) -> &'static str {
+    WINDOWS_MONO_FALLBACKS
+        .iter()
+        .copied()
+        .find(|family| is_available(family))
+        .unwrap_or(WINDOWS_MONO_FALLBACKS[0])
 }
 
 /// 按界面语言标签选出应当使用的东亚字体族（Windows 走微软系，Linux 走 Noto CJK）。
@@ -893,7 +905,11 @@ impl TextEngine {
             } else {
                 "Segoe UI"
             });
-            db.set_monospace_family("Cascadia Mono");
+            let mono = select_windows_mono_family(|candidate| {
+                db.faces()
+                    .any(|face| face.families.iter().any(|(family, _)| family == candidate))
+            });
+            db.set_monospace_family(mono);
         }
         #[cfg(not(windows))]
         {
@@ -1800,6 +1816,24 @@ mod tests {
         assert_eq!(east_asian_family(HAN_ONLY, japanese_only), Some(ja_family));
         let none_available = |_: &str| false;
         assert_eq!(east_asian_family(HAN_ONLY, none_available), None);
+    }
+
+    #[test]
+    fn windows_mono_family_follows_fallback_chain() {
+        // 全部已安装时首选 Cascadia Mono。
+        assert_eq!(select_windows_mono_family(|_| true), "Cascadia Mono");
+        // 缺少 Cascadia Mono 时回退到 Consolas。
+        assert_eq!(
+            select_windows_mono_family(|f| matches!(f, "Consolas" | "Courier New")),
+            "Consolas"
+        );
+        // 缺少前两项时回退到 Courier New。
+        assert_eq!(
+            select_windows_mono_family(|f| f == "Courier New"),
+            "Courier New"
+        );
+        // 全部缺失时回退到首选项 Cascadia Mono，保持与 Linux 探测链一致的兜底契约。
+        assert_eq!(select_windows_mono_family(|_| false), "Cascadia Mono");
     }
 
     #[cfg(windows)]

@@ -23,8 +23,8 @@ use crate::catalog::{CatalogParams, emit_widget_with_shaper};
 use crate::checkbox::{CheckState, CheckboxDesc, CheckboxTokens, emit_checkbox};
 use crate::code_editor::{
     CODE_EDITOR_PADDING_Y, CODE_EDITOR_TAB_WIDTH, CODE_EDITOR_TEXT_GAP_X, CodeEditorDesc,
-    CodeEditorState, char_display_cols, effective_gutter_width, effective_line_height,
-    monospace_col_advance, render_code_editor_with_line_lookup, visible_line_range,
+    CodeEditorState, ShapedLineLayout, char_display_cols, effective_line_height,
+    monospace_col_advance, render_code_editor_with_shaped_lines, visible_line_range,
 };
 use crate::containers::{CardDesc, CardTokens, emit_card};
 use crate::data_grid::{DataGridDesc, DataGridState, emit_data_grid};
@@ -217,6 +217,27 @@ impl TextCtx<'_> {
         self.shape_line_styled(text, rect, size, weight, None, align_x, align_y)
     }
 
+    /// 在 `rect` 内按等宽字体对齐排版并光栅化单行文本（供行号槽、十六进制列等对齐场景使用）。
+    pub fn shape_line_monospace(
+        &mut self,
+        text: &str,
+        rect: Rect,
+        size: f32,
+        weight: u16,
+        align_x: AlignX,
+        align_y: AlignY,
+    ) -> Vec<GlyphQuad> {
+        self.shape_line_styled(
+            text,
+            rect,
+            size,
+            weight,
+            Some("monospace"),
+            align_x,
+            align_y,
+        )
+    }
+
     /// 与 [`Self::shape_line`] 相同，但允许显式指定字体族（例如 WinUI 的
     /// 「Segoe UI Variable Text」光学尺寸）。
     #[allow(clippy::too_many_arguments)]
@@ -344,8 +365,7 @@ impl TextCtx<'_> {
         Vec2::new(shaped.width / scale, (shaped.height / scale).max(min_h))
     }
 
-    /// Shape and rasterize a [`crate::rich_text_line::RichTextLineDesc`] into per-span colored glyph quads
-    /// and optional span decorations (background highlights and underlines), with zero monochrome fallback.
+    /// 将 [`crate::rich_text_line::RichTextLineDesc`] 塑形并光栅化为按片段着色的字形与装饰矩形。
     pub fn shape_rich_line(
         &mut self,
         desc: &crate::rich_text_line::RichTextLineDesc,
@@ -353,8 +373,21 @@ impl TextCtx<'_> {
         Vec<crate::rich_text_line::ColoredGlyphQuad>,
         Vec<crate::rich_text_line::SpanDecoration>,
     ) {
+        let (quads, decs, _) = self.shape_rich_line_with_shaped(desc);
+        (quads, decs)
+    }
+
+    /// 与 [`Self::shape_rich_line`] 相同，额外返回底层 [`unbound_text::ShapedText`] 供编辑器覆盖层精确查表。
+    pub(crate) fn shape_rich_line_with_shaped(
+        &mut self,
+        desc: &crate::rich_text_line::RichTextLineDesc,
+    ) -> (
+        Vec<crate::rich_text_line::ColoredGlyphQuad>,
+        Vec<crate::rich_text_line::SpanDecoration>,
+        Option<std::sync::Arc<unbound_text::ShapedText>>,
+    ) {
         if desc.text.is_empty() || desc.rect.width() <= 0.0 || desc.rect.height() <= 0.0 {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), None);
         }
         let scale = self.effective_raster_scale();
         let effective_base = desc.effective_base_style();
@@ -517,7 +550,7 @@ impl TextCtx<'_> {
             }
         }
 
-        (colored_quads, decorations)
+        (colored_quads, decorations, Some(shaped))
     }
 
     /// 返回当前平台与策略下解析出的可用符号字体族名称；不可用或被禁用时返回 `None`。
@@ -2301,19 +2334,20 @@ fn collect_code_line_token_ranges(
 }
 
 /// 将代码行中的制表符按固定列宽（[`CODE_EDITOR_TAB_WIDTH`]）展开为空格，
-/// 并同步映射高亮字节区间，使整行连续等宽塑形与光标列坐标系保持一致。
+/// 并同步映射高亮字节区间与原字节到展开字节的映射表，使整行连续等宽塑形与光标列坐标系保持一致。
 fn expand_code_line_tabs_for_rich(
     line: &str,
     token_ranges: &[(core::ops::Range<usize>, unbound_theme::Token)],
     mono_style: &unbound_text::TextStyle,
-) -> (String, Vec<unbound_text::TextSpan>) {
+) -> (String, Vec<unbound_text::TextSpan>, Vec<usize>) {
     if !line.contains('\t') {
+        let byte_map: Vec<usize> = (0..=line.len()).collect();
         let spans = token_ranges
             .iter()
             .filter(|(r, _)| r.start < r.end && r.end <= line.len())
             .map(|(r, tok)| unbound_text::TextSpan::new(r.clone(), mono_style.clone(), *tok))
             .collect();
-        return (line.to_owned(), spans);
+        return (line.to_owned(), spans, byte_map);
     }
 
     let mut byte_map = vec![0usize; line.len() + 1];
@@ -2346,10 +2380,59 @@ fn expand_code_line_tabs_for_rich(
             (s < e).then(|| unbound_text::TextSpan::new(s..e, mono_style.clone(), *tok))
         })
         .collect();
-    (expanded, spans)
+    (expanded, spans, byte_map)
 }
 
-/// 对整行高亮代码采用等宽字体单次连续 `shape_rich` 塑形，彻底避免按估算列宽切片拼接导致的字距错位与重叠。
+/// 在已塑形单行的字形簇序列中查表计算指定字节偏移处的逻辑 X 偏移（相对行起点）。
+fn shaped_x_at_byte(shaped: &unbound_text::ShapedText, byte_offset: usize, scale: f32) -> f32 {
+    if byte_offset == 0 {
+        return 0.0;
+    }
+    let total_w = (shaped.width / scale).max(0.0);
+    if shaped.glyphs.is_empty() {
+        return total_w;
+    }
+    let mut prev_cluster: Option<(usize, f32, f32)> = None;
+    for g in &shaped.glyphs {
+        let c = g.cluster as usize;
+        let gx = g.x / scale;
+        let gw = (g.w / scale).max(0.0);
+        if c == byte_offset {
+            return gx;
+        }
+        if c > byte_offset {
+            if let Some((pc, px, pw)) = prev_cluster {
+                let span = (c - pc).max(1) as f32;
+                let frac = (byte_offset - pc) as f32 / span;
+                let next_x = gx.max(px + pw);
+                return px + (next_x - px) * frac;
+            }
+            return gx;
+        }
+        match prev_cluster {
+            Some((pc, px, pw)) if pc == c => {
+                let left = px.min(gx);
+                let right = (px + pw).max(gx + gw);
+                prev_cluster = Some((pc, left, right - left));
+            }
+            _ => {
+                prev_cluster = Some((c, gx, gw));
+            }
+        }
+    }
+    let last_right = prev_cluster.map_or(0.0, |(_, px, pw)| px + pw);
+    total_w.max(last_right)
+}
+
+/// 光标行活动 IME 预编辑内联拼接参数。
+#[derive(Copy, Clone)]
+struct ImeInlinePreedit<'a> {
+    split_byte: usize,
+    text: &'a str,
+    cursor: Option<(usize, usize)>,
+}
+
+/// 对整行高亮代码采用等宽字体单次连续 `shape_rich` 塑形，并返回该行实测列 X 查找表供覆盖层对齐。
 #[expect(clippy::too_many_arguments)]
 fn shape_highlighted_code_line(
     text_ctx: &mut TextCtx<'_>,
@@ -2359,7 +2442,7 @@ fn shape_highlighted_code_line(
     line_state: unbound_text::syntax::LineHighlightState,
     line_idx: usize,
     line: &str,
-    ime_preedit: Option<(usize, &str)>,
+    ime_preedit: Option<ImeInlinePreedit<'_>>,
     text_origin_x: f32,
     scroll_x: f32,
     y: f32,
@@ -2367,40 +2450,68 @@ fn shape_highlighted_code_line(
     font_size: f32,
     clip_left: f32,
     clip_right: f32,
-) {
+) -> ShapedLineLayout {
     let mono_style = unbound_text::TextStyle::monospace(font_size);
+    let fallback_col_w = monospace_col_advance(font_size);
     let (full_line, raw_ranges): (String, Vec<(core::ops::Range<usize>, unbound_theme::Token)>) =
-        if let Some((split_byte, preedit)) = ime_preedit {
+        if let Some(ImeInlinePreedit {
+            split_byte,
+            text: preedit,
+            ..
+        }) = ime_preedit
+        {
             let split = split_byte.min(line.len());
-            let prefix = &line[..split];
-            let suffix = &line[split..];
-            let prefix_ranges =
-                collect_code_line_token_ranges(highlighter, language, line_state, line_idx, prefix);
-            let mut combined = String::with_capacity(line.len() + preedit.len());
-            combined.push_str(prefix);
+            let base_ranges =
+                collect_code_line_token_ranges(highlighter, language, line_state, line_idx, line);
+            let preedit_len = preedit.len();
+            let mut remapped = Vec::with_capacity(base_ranges.len() + 1);
+            for (r, tok) in base_ranges {
+                if r.end <= split {
+                    remapped.push((r, tok));
+                } else if r.start >= split {
+                    remapped.push(((r.start + preedit_len)..(r.end + preedit_len), tok));
+                } else {
+                    if r.start < split {
+                        remapped.push((r.start..split, tok));
+                    }
+                    if split < r.end {
+                        remapped.push(((split + preedit_len)..(r.end + preedit_len), tok));
+                    }
+                }
+            }
+            let mut combined = String::with_capacity(line.len() + preedit_len);
+            combined.push_str(&line[..split]);
             combined.push_str(preedit);
-            combined.push_str(suffix);
-            (combined, prefix_ranges)
+            combined.push_str(&line[split..]);
+            (combined, remapped)
         } else {
             if line.is_empty() {
-                return;
+                return ShapedLineLayout {
+                    char_x: vec![0.0],
+                    col_advance: fallback_col_w,
+                    ime_x: None,
+                };
             }
             let ranges =
                 collect_code_line_token_ranges(highlighter, language, line_state, line_idx, line);
             (line.to_owned(), ranges)
         };
 
-    if full_line.is_empty() || full_line.chars().all(|c| c == ' ' || c == '\t') {
-        return;
+    if full_line.is_empty() {
+        return ShapedLineLayout {
+            char_x: vec![0.0],
+            col_advance: fallback_col_w,
+            ime_x: None,
+        };
     }
 
-    let (expanded_line, spans) =
+    let (expanded_line, spans, byte_map) =
         expand_code_line_tabs_for_rich(&full_line, &raw_ranges, &mono_style);
     let line_x = text_origin_x - scroll_x;
     let line_w = (clip_right - line_x).max(1.0);
     let rich_desc = crate::rich_text_line::RichTextLineDesc::new(
         Rect::new(line_x, y, line_w, line_h),
-        expanded_line,
+        expanded_line.clone(),
         spans,
     )
     .with_base_style(mono_style)
@@ -2408,16 +2519,96 @@ fn shape_highlighted_code_line(
     .with_monospace(true)
     .with_align(AlignX::Left, AlignY::Middle);
 
-    let (colored_quads, _) = text_ctx.shape_rich_line(&rich_desc);
-    for colored in colored_quads {
-        if colored.quad.rect.max().x <= clip_left || colored.quad.rect.origin.x >= clip_right {
-            continue;
+    let scale = text_ctx.effective_raster_scale();
+    let (colored_quads, _, shaped_opt) = text_ctx.shape_rich_line_with_shaped(&rich_desc);
+    if clip_right > clip_left {
+        for colored in colored_quads {
+            if colored.quad.rect.max().x <= clip_left || colored.quad.rect.origin.x >= clip_right {
+                continue;
+            }
+            let token = match colored.color {
+                unbound_text::SpanColor::Token(tok) => tok,
+                unbound_text::SpanColor::Rgba(_) => unbound_theme::Token::CODE_TEXT,
+            };
+            push_code_editor_token_quads(buckets, token, core::iter::once(colored.quad));
         }
-        let token = match colored.color {
-            unbound_text::SpanColor::Token(tok) => tok,
-            unbound_text::SpanColor::Rgba(_) => unbound_theme::Token::CODE_TEXT,
+    }
+
+    let Some(shaped) = shaped_opt else {
+        return ShapedLineLayout {
+            char_x: vec![0.0],
+            col_advance: fallback_col_w,
+            ime_x: None,
         };
-        push_code_editor_token_quads(buckets, token, core::iter::once(colored.quad));
+    };
+
+    // 优先提取单字节 ASCII 字形的实测步进作为单列基准，保证行尾选区与括号框宽一致。
+    let col_advance = shaped
+        .glyphs
+        .iter()
+        .find_map(|g| {
+            let b = g.cluster as usize;
+            let ch = expanded_line.get(b..)?.chars().next()?;
+            (ch.is_ascii() && g.w > 0.0).then_some(g.w / scale)
+        })
+        .unwrap_or(fallback_col_w);
+
+    let mut raw_char_bytes: Vec<usize> = line.char_indices().map(|(b, _)| b).collect();
+    raw_char_bytes.push(line.len());
+
+    let (ime_split, ime_len, ime_x) = if let Some(ImeInlinePreedit {
+        split_byte,
+        text: preedit,
+        cursor: ime_cursor,
+    }) = ime_preedit
+    {
+        let split = split_byte.min(line.len());
+        let preedit_len = preedit.len();
+        let caret_in_preedit = if let Some((byte_pos, _)) = ime_cursor {
+            let mut clamped = byte_pos.min(preedit_len);
+            while clamped > 0 && !preedit.is_char_boundary(clamped) {
+                clamped -= 1;
+            }
+            clamped
+        } else {
+            preedit_len
+        };
+        let exp_start = byte_map.get(split).copied().unwrap_or(expanded_line.len());
+        let exp_caret = byte_map
+            .get(split + caret_in_preedit)
+            .copied()
+            .unwrap_or(expanded_line.len());
+        let exp_end = byte_map
+            .get(split + preedit_len)
+            .copied()
+            .unwrap_or(expanded_line.len());
+        let sx = shaped_x_at_byte(&shaped, exp_start, scale);
+        let cx = shaped_x_at_byte(&shaped, exp_caret, scale);
+        let ex = shaped_x_at_byte(&shaped, exp_end, scale);
+        (Some(split), preedit_len, Some((sx, cx, ex)))
+    } else {
+        (None, 0, None)
+    };
+
+    let char_x: Vec<f32> = raw_char_bytes
+        .into_iter()
+        .map(|raw_b| {
+            let combined_b = match ime_split {
+                Some(split) if raw_b > split => raw_b + ime_len,
+                _ => raw_b,
+            };
+            let exp_b = byte_map
+                .get(combined_b)
+                .copied()
+                .unwrap_or(expanded_line.len());
+            shaped_x_at_byte(&shaped, exp_b, scale)
+        })
+        .collect();
+
+    ShapedLineLayout {
+        char_x,
+        col_advance,
+        ime_x,
     }
 }
 
@@ -2481,8 +2672,12 @@ impl UiWidget for CodeEditorDesc {
                 .eq(self.lines.iter().map(String::as_str));
             if !unchanged {
                 state.source = self.lines.join("\n");
-                state.cursor_line = 0;
-                state.cursor_col = 0;
+                let max_line = state.line_count().saturating_sub(1);
+                state.cursor_line = self.cursor_line.min(max_line);
+                let max_col = state
+                    .line_str(state.cursor_line)
+                    .map_or(0, |l| l.chars().count());
+                state.cursor_col = self.cursor_col.min(max_col);
                 state.selection = None;
                 state.scroll_x = 0.0;
                 state.scroll_y = 0.0;
@@ -2492,6 +2687,7 @@ impl UiWidget for CodeEditorDesc {
                 state.ime_cursor = None;
                 state.search_matches.clear();
                 state.active_match = None;
+                state.highlight_cache.invalidate_from_line(0);
             }
         } else if state.source.is_empty() && !self.lines.is_empty() {
             state.source = self.lines.join("\n");
@@ -2504,6 +2700,10 @@ impl UiWidget for CodeEditorDesc {
 
     fn reduce(&self, state: &mut Self::State, rect: Rect, event: &WidgetInputEvent) -> bool {
         let read_only = self.read_only || state.read_only;
+        let ensure_visible = |state: &mut CodeEditorState| {
+            let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
+            state.ensure_cursor_visible_with_gutter(rect, gutter_w);
+        };
         match event {
             WidgetInputEvent::PointerDown {
                 pos,
@@ -2511,7 +2711,8 @@ impl UiWidget for CodeEditorDesc {
                 shift,
             } => {
                 let _ = state.cancel_ime();
-                let (line, col) = state.hit_test_line_col(rect, *pos);
+                let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
+                let (line, col) = state.hit_test_line_col_with_gutter(rect, *pos, gutter_w);
                 if *click_count >= 3 {
                     state.select_line(line);
                     state.drag_selecting = false;
@@ -2529,14 +2730,15 @@ impl UiWidget for CodeEditorDesc {
                         Some((line, col))
                     };
                 }
-                state.ensure_cursor_visible(rect);
+                ensure_visible(state);
                 true
             }
             WidgetInputEvent::PointerDrag { pos } => {
                 if !state.drag_selecting {
                     return false;
                 }
-                let (line, col) = state.hit_test_line_col(rect, *pos);
+                let gutter_w = self.effective_gutter_width(rect.width(), state.line_count());
+                let (line, col) = state.hit_test_line_col_with_gutter(rect, *pos, gutter_w);
                 let anchor = state
                     .drag_anchor
                     .unwrap_or((state.cursor_line, state.cursor_col));
@@ -2547,7 +2749,7 @@ impl UiWidget for CodeEditorDesc {
                 } else {
                     Some((anchor, (line, col)))
                 };
-                state.ensure_cursor_visible(rect);
+                ensure_visible(state);
                 true
             }
             WidgetInputEvent::PointerUp { .. } => {
@@ -2583,7 +2785,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 let changed = state.insert_text(&normalized);
                 if changed {
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                 }
                 changed
             }
@@ -2593,7 +2795,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 let changed = state.set_ime_preedit(text.clone(), cursor.map(|c| (c, c)));
                 if changed {
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                 }
                 changed
             }
@@ -2603,7 +2805,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 let changed = state.commit_ime(text);
                 if changed {
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                 }
                 changed
             }
@@ -2611,42 +2813,42 @@ impl UiWidget for CodeEditorDesc {
             WidgetInputEvent::KeyDown(chord) => match chord.key {
                 KeyName::Named("ArrowLeft") => {
                     state.move_left(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("ArrowRight") => {
                     state.move_right(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("ArrowUp") => {
                     state.move_up(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("ArrowDown") => {
                     state.move_down(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("Home") => {
                     state.move_line_start(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("End") => {
                     state.move_line_end(chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("PageUp") => {
                     state.page_up(rect.height(), chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Named("PageDown") => {
                     state.page_down(rect.height(), chord.shift);
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 KeyName::Char('a' | 'A') if chord.ctrl && !chord.alt && !chord.meta => {
@@ -2655,7 +2857,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 KeyName::Named("Enter") => {
                     if !read_only && state.insert_text("\n") {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2663,7 +2865,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 KeyName::Named("Tab") => {
                     if !read_only && state.insert_text("    ") {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2671,7 +2873,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 KeyName::Named("Backspace") => {
                     if !read_only && state.backspace() {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2679,7 +2881,7 @@ impl UiWidget for CodeEditorDesc {
                 }
                 KeyName::Named("Delete") => {
                     if !read_only && state.delete_forward() {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2689,7 +2891,7 @@ impl UiWidget for CodeEditorDesc {
                     if chord.ctrl && !chord.shift && !chord.alt && !chord.meta =>
                 {
                     if !read_only && state.undo() {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2699,7 +2901,7 @@ impl UiWidget for CodeEditorDesc {
                     if chord.ctrl && chord.shift && !chord.alt && !chord.meta =>
                 {
                     if !read_only && state.redo() {
-                        state.ensure_cursor_visible(rect);
+                        ensure_visible(state);
                         true
                     } else {
                         false
@@ -2708,7 +2910,7 @@ impl UiWidget for CodeEditorDesc {
                 KeyName::Char('y' | 'Y')
                     if !read_only && chord.ctrl && !chord.alt && !chord.meta && state.redo() =>
                 {
-                    state.ensure_cursor_visible(rect);
+                    ensure_visible(state);
                     true
                 }
                 _ => false,
@@ -2756,7 +2958,7 @@ impl UiWidget for CodeEditorDesc {
         desc.line_count = total_lines;
 
         let line_h = effective_line_height(desc.line_height, rect.height());
-        let gutter_w = effective_gutter_width(rect.width(), total_lines, desc.font_size);
+        let gutter_w = desc.effective_gutter_width(rect.width(), total_lines);
         let scroll_y = if desc.scroll.y.is_finite() {
             desc.scroll.y.max(0.0)
         } else {
@@ -2800,6 +3002,7 @@ impl UiWidget for CodeEditorDesc {
         let clip_right = (rect.max().x - 4.0).max(clip_left);
         let line_num_font_size = (desc.font_size - 1.0).max(10.0);
         let mut buckets: Vec<(unbound_theme::Token, Vec<GlyphQuad>)> = Vec::with_capacity(8);
+        let mut shaped_layouts: Vec<Option<ShapedLineLayout>> = vec![None; visible_lines.len()];
 
         for (offset, &raw_line) in visible_lines.iter().enumerate() {
             let line_idx = first_line + offset;
@@ -2807,22 +3010,23 @@ impl UiWidget for CodeEditorDesc {
             if y + line_h < rect.origin.y || y > rect.max().y {
                 continue;
             }
-            // 行号槽数字（使用等宽字体与 `Token::TEXT_SECONDARY`）。
-            let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
-            let num_quads = text_ctx.shape_line_styled(
-                &format!("{}", line_idx + 1),
-                num_r,
-                line_num_font_size,
-                400,
-                Some("monospace"),
-                AlignX::Right,
-                AlignY::Middle,
-            );
-            push_code_editor_token_quads(
-                &mut buckets,
-                unbound_theme::Token::TEXT_SECONDARY,
-                num_quads,
-            );
+            // 行号槽数字（支持 `start_line` 与 `line_numbers` 续行留空，统一走等宽塑形）。
+            if let Some(display_num) = desc.display_line_number(line_idx) {
+                let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
+                let num_quads = text_ctx.shape_line_monospace(
+                    &format!("{display_num}"),
+                    num_r,
+                    line_num_font_size,
+                    400,
+                    AlignX::Right,
+                    AlignY::Middle,
+                );
+                push_code_editor_token_quads(
+                    &mut buckets,
+                    unbound_theme::Token::TEXT_SECONDARY,
+                    num_quads,
+                );
+            }
 
             let line_state = state.highlight_cache.line_state(line_idx);
             // 光标行若存在活动 IME 预编辑文本，则在光标列处内联拼接后整行连续等宽塑形。
@@ -2835,12 +3039,16 @@ impl UiWidget for CodeEditorDesc {
                             .char_indices()
                             .nth(desc.cursor_col)
                             .map_or(raw_line.len(), |(b, _)| b);
-                        (split_byte, preedit)
+                        ImeInlinePreedit {
+                            split_byte,
+                            text: preedit,
+                            cursor: desc.ime_cursor,
+                        }
                     })
             } else {
                 None
             };
-            shape_highlighted_code_line(
+            let layout = shape_highlighted_code_line(
                 text_ctx,
                 &mut buckets,
                 desc.highlighter.as_ref(),
@@ -2857,9 +3065,10 @@ impl UiWidget for CodeEditorDesc {
                 clip_left,
                 clip_right,
             );
+            shaped_layouts[offset] = Some(layout);
         }
 
-        render_code_editor_with_line_lookup(
+        render_code_editor_with_shaped_lines(
             node,
             &desc,
             control,
@@ -2868,6 +3077,11 @@ impl UiWidget for CodeEditorDesc {
             |idx| {
                 idx.checked_sub(first_line)
                     .and_then(|off| visible_lines.get(off).copied())
+            },
+            |idx| {
+                idx.checked_sub(first_line)
+                    .and_then(|off| shaped_layouts.get(off))
+                    .and_then(Option::as_ref)
             },
         )
     }
@@ -3876,7 +4090,7 @@ impl UiWidget for TerminalViewDesc {
 
             if desc.show_line_numbers {
                 let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
-                let num_quads = text_ctx.shape_line(
+                let num_quads = text_ctx.shape_line_monospace(
                     &format!("{}", source_row + 1),
                     num_r,
                     (desc.font_size - 0.5).max(10.0),
@@ -5459,7 +5673,7 @@ impl UiWidget for crate::code_block::CodeBlockDesc {
                     (gutter_w - 10.0).max(8.0),
                     line_r.height(),
                 );
-                for quad in text_ctx.shape_line(
+                for quad in text_ctx.shape_line_monospace(
                     &format!("{}", desc.start_line + idx),
                     num_r,
                     11.5,

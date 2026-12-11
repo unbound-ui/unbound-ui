@@ -540,7 +540,11 @@ fn apply_font_families_to_engine(
     } else {
         #[cfg(windows)]
         {
-            db.set_monospace_family("Cascadia Mono");
+            let mono = unbound_text::shaping::select_windows_mono_family(|candidate| {
+                db.faces()
+                    .any(|face| face.families.iter().any(|(family, _)| family == candidate))
+            });
+            db.set_monospace_family(mono);
         }
         #[cfg(not(windows))]
         {
