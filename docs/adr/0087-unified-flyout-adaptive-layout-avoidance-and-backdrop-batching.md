@@ -1,7 +1,7 @@
 # ADR-0087：统一 `Flyout` 控件、单帧自适应测量管线、三层正交边界与多浮层亚克力合批
 
 - **状态**：已采纳（2026-12-10）
-- **关联工单**：`unbound-ui/unbound-ui#1100`、`#1101`、`#1102`、`#1103`
+- **关联工单**：`unbound-ui/unbound-ui#1100`、`#1101`、`#1102`、`#1103`、`#1205`、`#1207`
 - **关联 ADR**：ADR-0056、ADR-0060、ADR-0062、ADR-0063、ADR-0069、ADR-0071、ADR-0085
 
 ## 背景
@@ -21,7 +21,7 @@
   - **宽/高独立尺寸**：`FlyoutSizing` 由宽、高两个独立 `FlyoutExtent::{Auto { min, max }, Fixed(f32)}` 组成，上限默认受父容器/视口安全区钳制；
   - **双定位模式**：`FlyoutPlacement::Anchored { anchor_key, placement, gap }` 与 `FlyoutPlacement::Floating { desired_rect }`；
   - **内边距预设**：`FlyoutPadding::{Compact (4dp), Comfortable (16/14/12dp), None (0dp), Custom(Edges)}`；
-  - **标准槽位**：`FlyoutSlots` 支持固定不滚走的 `Header`（主标题栏 + 可选 `sticky_subheader` 吸顶区，自动带 1px 细分隔线）与固定 `Footer`（自动带 1px 细分隔线），中间 `Body` 自动接入贴最右缘滚动条（默认 `ScrollPersistence::Ephemeral`，支持显式 `Persist(PersistKey)` 与 `VirtualFixedRow` 固定行高虚拟化窗口，且动态继承当前 `overlay_z`）；
+  - **标准槽位与双向滚动轴**：`FlyoutSlots` 支持固定不滚走的 `Header`（主标题栏 + 可选 `sticky_subheader` 吸顶区，自动带 1px 细分隔线）与固定 `Footer`（自动带 1px 细分隔线）；中间 `Body` 的 `FlyoutScrollBody::Scrollable` 支持配置 `axis: ScrollAxis`（`Default` 与 `scrollable(persistence)` 默认 `ScrollAxis::Vertical` 保持向后兼容，经 `.with_axis(ScrollAxis::Horizontal | Both)` 启用横向或双向滚动），按 `axis` 配置 `SCROLL_X`/`SCROLL_Y` 与弹性零下限，启用横向滚动时允许内层内容容器按超宽子项自然撑开以按需叠加对应方向滚动条（并支持显式 `Persist(PersistKey)` 与 `VirtualFixedRow` 固定行高虚拟化窗口，动态继承当前 `overlay_z`）；
   - **一等生命周期与编排字段**：`prefer_native_popup`、`exclusive_group: Option<OverlayGroupId>`、`lifecycle_anchor: Option<u64>`、`parent_overlay` 与 `avoidance: Option<FlyoutAvoidanceConfig>`。
 
 ### 2. 单帧零闪烁局部自适应测量与落位管线
@@ -33,7 +33,7 @@
 3. **无压缩快路径**：`placed_rect` 未缩小固有尺寸时，仅原地平移子树 `world_rect`，不触发二次 Taffy（确定性计数器 `flyout_subtree_relayout_count() == 0`）；
 4. **空间不足压缩路径**：仅当可用空间小于固有尺寸时，覆写根节点目标尺寸并对该独立子树调用一次 `layout.solve_subtree_with_measurer`（$O(\text{overlay\_nodes})$，确定性计数器 `== 1`），不重跑 `view()` 且不重排主界面；
 5. 同步回写 `OverlayEntry.bounds`，并将 `sync_native_popups()` 后移至 `layout_pending()` 之后，确保越界原生弹出窗检测使用本帧最终精确边界；
-6. `ScrollScopeBegin` 新增 `scrollbar_host_rect: Option<Rect>` 与 `scrollbar_host_node: Option<NodeId>`，令垂直滚动条纵向限在固定 Header/Footer 之间、横向严格贴齐 `Flyout` 外框最右缘。
+6. `ScrollScopeBegin` 透传 `axis: ScrollAxis` 及 `scrollbar_host_rect: Option<Rect>` / `scrollbar_host_node: Option<NodeId>`，配合 `FlyoutExtent::Auto` 兑现「宽或高任一维度在安全区约束下显示不下时均自动激活对应方向按需滚动条、短/窄内容下紧贴收缩且不显示滚动条」的自适应契约，并令滚动条严格限在固定 Header/Footer 之间贴齐 `Flyout` 外框边缘。
 
 ### 3. 三层正交控件与避让边界
 

@@ -284,8 +284,11 @@ pub enum FlyoutSlot {
 pub enum FlyoutScrollBody {
     /// 禁用内部滚动（内容直接作为普通列布局）。
     None,
-    /// 声明式纵向滚动容器（默认 [`ScrollPersistence::Ephemeral`]，支持显式 `Persist`）。
+    /// 声明式滚动容器（默认 [`ScrollAxis::Vertical`]、[`ScrollPersistence::Ephemeral`]，
+    /// 支持显式 `Persist` 及 `Horizontal` / `Both` 滚动轴）。
     Scrollable {
+        /// 滚动轴方向（默认 [`ScrollAxis::Vertical`] 保持向后兼容）。
+        axis: ScrollAxis,
         /// 滚动位置持久化策略。
         persistence: ScrollPersistence,
         /// 滚动条显示策略。
@@ -311,6 +314,7 @@ pub enum FlyoutScrollBody {
 impl Default for FlyoutScrollBody {
     fn default() -> Self {
         Self::Scrollable {
+            axis: ScrollAxis::Vertical,
             persistence: ScrollPersistence::Ephemeral,
             scrollbar_visibility: ScrollBarVisibility::Auto,
             scrollbar_style: ScrollBarStyle::DEFAULT,
@@ -319,14 +323,28 @@ impl Default for FlyoutScrollBody {
 }
 
 impl FlyoutScrollBody {
-    /// 使用指定持久化策略构造声明式纵向滚动主体。
+    /// 使用指定持久化策略构造声明式滚动主体（默认 [`ScrollAxis::Vertical`]）。
     #[must_use]
     pub fn scrollable(persistence: ScrollPersistence) -> Self {
         Self::Scrollable {
+            axis: ScrollAxis::Vertical,
             persistence,
             scrollbar_visibility: ScrollBarVisibility::Auto,
             scrollbar_style: ScrollBarStyle::DEFAULT,
         }
+    }
+
+    /// 配置声明式滚动主体的滚动轴方向（仅对 [`Self::Scrollable`] 生效）。
+    #[must_use]
+    pub fn with_axis(mut self, axis: ScrollAxis) -> Self {
+        if let Self::Scrollable {
+            axis: ref mut target,
+            ..
+        } = self
+        {
+            *target = axis;
+        }
+        self
     }
 
     /// 构造固定行高虚拟化主体（默认 `Ephemeral` 持久化）。
@@ -865,7 +883,8 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
     }
 
     /// 声明中间主体内容区：
-    /// - `FlyoutScrollBody::Scrollable`：自动接入纵向滚动容器并将滚动条右缘贴齐 `Flyout` 最右缘；
+    /// - `FlyoutScrollBody::Scrollable`：按 `axis`（`Vertical` / `Horizontal` / `Both`）自动接入滚动容器，
+    ///   并将按需叠加滚动条贴齐 `Flyout` 外框边缘（纵向贴最右缘、横向贴底缘且均限在固定 Header/Footer 之间）；
     /// - `FlyoutScrollBody::None`：作为普通弹性列容器布局；
     /// - `FlyoutScrollBody::VirtualFixedRow`：退化为普通列容器（如需可见切片回调请调用 [`Self::body_virtual`]）。
     #[track_caller]
@@ -878,18 +897,31 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
         let body_key = mix_flyout_key(self.flyout_key, 0x464C_5942);
         match &self.desc.scroll {
             FlyoutScrollBody::Scrollable {
+                axis,
                 persistence,
                 scrollbar_visibility,
                 scrollbar_style,
             } => {
                 // 滚动视口本身保持横向零内边距，并透传 `scrollbar_host_node = Some(flyout_node)`，
-                // 使滚动条纵向严格限在固定 Header/Footer 之间、横向严格贴紧 Flyout 最右缘。
+                // 使滚动条纵向严格限在固定 Header/Footer 之间、横向严格贴紧 Flyout 外框边缘。
+                let mut scroll_flags = NodeFlags::CLIP;
+                if axis.horizontal() {
+                    scroll_flags |= NodeFlags::SCROLL_X;
+                }
+                if axis.vertical() {
+                    scroll_flags |= NodeFlags::SCROLL_Y;
+                }
                 let mut scroll_desc = RawNodeDesc::container()
                     .column()
                     .width(Dim::percent(100.0))
-                    .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
+                    .flags(scroll_flags);
+                if axis.horizontal() {
+                    // 启用横向滚动时关闭交叉轴默认 Stretch，避免 Taffy 将内层内容容器强行压回视口宽度。
+                    scroll_desc = scroll_desc.align(unbound_abi::Align::FlexStart);
+                }
                 scroll_desc.flex_grow = 1.0;
                 scroll_desc.flex_shrink = 1.0;
+                scroll_desc.min_width = Dim::px(0.0);
                 scroll_desc.min_height = Dim::px(0.0);
 
                 let (effective_scroll_key, scroll_node) =
@@ -903,9 +935,15 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
                 let parent_saved = core::mem::replace(&mut self.ui.parent, scroll_node);
                 let mut inner_desc = RawNodeDesc::container()
                     .column()
-                    .width(Dim::percent(100.0))
                     .padding(pad)
                     .gap(self.desc.gap);
+                if axis.horizontal() {
+                    // 启用横向滚动时允许内层内容容器按超宽子项自然撑开以触发横向溢出与水平滚动条，
+                    // 同时在内容较窄时至少填满视口宽度。
+                    inner_desc.min_width = Dim::percent(100.0);
+                } else {
+                    inner_desc = inner_desc.width(Dim::percent(100.0));
+                }
                 inner_desc.flex_shrink = 0.0;
                 let content_key = mix_flyout_key(effective_scroll_key, 0x464C_5943);
                 let (_, content_node) = self.ui.reconcile_node(
@@ -922,7 +960,7 @@ impl<'a, 'b> FlyoutSlots<'a, 'b> {
                     spec: WidgetSpec::ScrollScopeBegin {
                         scroll_key: effective_scroll_key,
                         content_node,
-                        axis: ScrollAxis::Vertical,
+                        axis: *axis,
                         scrollbar_visibility: *scrollbar_visibility,
                         scrollbar_style: *scrollbar_style,
                         persistence: persistence.clone(),
@@ -1461,6 +1499,43 @@ mod tests {
         assert_eq!(
             explicit.resolve_surface_override(5, true),
             Some(SurfaceOverride::Style(SurfaceStyle::Solid))
+        );
+    }
+
+    #[test]
+    fn flyout_scroll_body_defaults_to_vertical_and_supports_with_axis() {
+        assert!(matches!(
+            FlyoutScrollBody::default(),
+            FlyoutScrollBody::Scrollable {
+                axis: ScrollAxis::Vertical,
+                ..
+            }
+        ));
+        assert!(matches!(
+            FlyoutScrollBody::scrollable(ScrollPersistence::Ephemeral),
+            FlyoutScrollBody::Scrollable {
+                axis: ScrollAxis::Vertical,
+                ..
+            }
+        ));
+        assert!(matches!(
+            FlyoutScrollBody::scrollable(ScrollPersistence::Ephemeral)
+                .with_axis(ScrollAxis::Horizontal),
+            FlyoutScrollBody::Scrollable {
+                axis: ScrollAxis::Horizontal,
+                ..
+            }
+        ));
+        assert!(matches!(
+            FlyoutScrollBody::scrollable(ScrollPersistence::Ephemeral).with_axis(ScrollAxis::Both),
+            FlyoutScrollBody::Scrollable {
+                axis: ScrollAxis::Both,
+                ..
+            }
+        ));
+        assert_eq!(
+            FlyoutScrollBody::None.with_axis(ScrollAxis::Both),
+            FlyoutScrollBody::None
         );
     }
 }
