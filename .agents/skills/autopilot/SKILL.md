@@ -1,9 +1,12 @@
 ---
 name: autopilot
 description: >-
+
   全自动端到端工程托管编排器：只需抛出痛点、目标或 `/qa-accept` 指令，自动完成实证调研、串行分片 QA 巡检（Q 档）、对抗式双代理 Grill（Griller ↔ Commander）、不停步 Wayfinder 寻路接力（C 档）、原型/基准验证、长期最优架构拍板、由 Planner 子代理自读技能并发起单次合批反向请示的 `to-spec`/`to-tickets` 规划、带步数压缩与三态检查点续跑协议的有界上下文子 Agent 并发实现、既有与非目标问题直接根治、独立审查、远程 CI 验收、强制直合默认分支、全账号关联仓库级联同步适配，以及 `wait-what` 风格极简交付总结。
+
 disable-model-invocation: true
 ---
+
 
 # Autopilot（全自动端到端工程托管编排器）
 
@@ -70,7 +73,7 @@ disable-model-invocation: true
 | **A 档（极小清晰改动）** | 极小单行 typo/笔误，或单一切片可闭环、根因已实证且零方案分歧（非极小改动优先走 `to-spec` → `to-tickets`） | 原地规范化/建主 Issue（`create-issue` / `verify-issue --expect-status "In progress"`）与分支 → 实现子 Agent（`tdd`）→ 独立 `code-review`（+ 修复）→ 远程验证（`verify-routing`）→ 强制直合默认分支并验 `verify-issue --expect-status Done` → 下游级联 |
 | **B 档（明确中大型需求）** | 目标清晰但需多切片并发、架构重构或存在 ≥2 个候选方案 | 调研（遇分歧强制先跑原型/基准）→ 对抗式 Grill（`Griller ↔ Commander`）→ 全新 **Planner**（`to-spec` + `to-tickets` 单次合批反向请示 → `gh-issue-ops.mjs verify-spec`）→ 并发实现与合并 → 独立 `code-review`（+ 修复）→ 远程验证 → 强制直合默认分支 → 下游级联 |
 | **C 档（迷雾/大型架构变更）** | 问题边界模糊、涉及多维架构博弈或跨仓演进 | 不停步 `wayfinder` 接力（全新 **Planner** 绘制 `wayfinder:map` + 循环推进 `research` / `prototype` / `grilling` / `task` 直至迷雾清零）→ 对抗式 Grill → 无缝转入 **B 档**（全新 **Planner** `to-spec` + `to-tickets` → `implement-spec`）→ 强制直合默认分支 → 下游级联 |
-| **Q 档（QA 巡检驱动档）** | 通过 `/autopilot /qa-accept` 或 `/qa-accept --auto` 触发 | 极薄总控 + 串行分片 QA 子代理（3–5 批，真机零破坏隔离）→ 唯一 `Backlog` 草稿 `spec` 原地归集（`--draft`）→ 对抗式 Grill（`Griller ↔ Commander`）→ 全新 **Planner**（`to-spec` 定稿 + `to-tickets` 单次合批反向请示 → 不带 `--draft` 通过 `verify-spec`）→ `implement-spec` 并发修复与统一合并 → 合后终验与水位线推进 → 下游级联 |
+| **Q 档（QA 巡检驱动档）** | 通过 `/autopilot /qa-accept` 或 `/qa-accept --auto` 触发 | 极薄总控 + 串行分片 QA 子代理（3–5 批，物理显卡实机零破坏隔离）→ 唯一 `Backlog` 草稿 `spec` 原地归集（`--draft`）→ 对抗式 Grill（`Griller ↔ Commander`）→ 全新 **Planner**（`to-spec` 定稿 + `to-tickets` 单次合批反向请示 → 不带 `--draft` 通过 `verify-spec`）→ `implement-spec` 并发修复与统一合并 → 合后终验与水位线推进 → 下游级联 |
 
 ### 阶段 1：自主规划、对抗式 Grill 与实证决策
 
@@ -86,7 +89,7 @@ disable-model-invocation: true
 
 #### 1.2 串行分片 QA 巡检与唯一草稿 Spec 归集（Q 档）
 进入 **Q 档**（`/autopilot /qa-accept` 或 `/qa-accept --auto`）时：
-1. 严格执行 `qa-accept` 的 5 段式编排骨架与真机零破坏安全红线（隔离 worktree、共享 `CARGO_TARGET_DIR` + `bque` 排队、Windows 共享 target 禁 `sccache`、真机硬件 GPU 与云端 Lavapipe 自动切换）。
+1. 严格执行 `qa-accept` 的 5 段式编排骨架与物理显卡实机零破坏安全红线（隔离 worktree、共享 `CARGO_TARGET_DIR` + `bque` 排队、Windows 共享 target 禁 `sccache`、物理显卡实机 GPU 与云端桌面热机 Lavapipe 自动切换）。
 2. 将验收范围切分为 **3–5 个串行批次**，逐批派发有界 **QA 分片子 Agent** 执行，主上下文保持极薄。
 3. **严禁每批建零散裸 `bug` Issue**：首次发现缺陷时建立**唯一 1 份 `Backlog` 草稿 `spec` Issue**（`gh-issue-ops.mjs create-issue --draft`，`spec(<scope>): ...`），后续每批发现的缺陷与日志/截图证据原地追加至该草稿 `spec`。
 4. 全部批次巡检完成后，对归集完成的草稿 `spec` 执行**对抗式双代理 Grill**，锁死根因聚类、无冲突文件边界与验收门禁，随后派发全新 **Planner**（严禁复用 `Griller` 槽位）经单次合批反向请示完成 `to-spec` 定稿与 `to-tickets` 拆单（不带 `--draft` 通过 `verify-spec`）。
@@ -101,7 +104,7 @@ disable-model-invocation: true
 
 #### 1.4 顾问团、原型基准与 Planner 委派建单
 - **多视角顾问团（`six-thinking-hats`）**：在 **B / C 档**遇到复杂问题、产品体验痛点、跨角色权衡或迷雾需求需要跳出单一工程视角彻底梳理透彻时，主动调用 `six-thinking-hats` 技能召开真正的德博诺平行思维会议（自动在专属 GitHub Issue 中逐帽留档并在蓝帽收口后自动关闭），直接以会议结论输入 Grill / Spec / ADR 拍板。
-- **量化原型**：凡存在 ≥2 个可行方案且涉及性能、内存、接口演进或边界行为差异时，必须先派 **原型子 Agent（Prototyper）** 做一次性 Spike / Benchmark（重型编译与真机性能按 `verify-routing` 路由至远程 CI 或 Dagu），以量化数据拍板。
+- **量化原型**：凡存在 ≥2 个可行方案且涉及性能、内存、接口演进或边界行为差异时，必须先派 **原型子 Agent（Prototyper）** 做一次性 Spike / Benchmark（重型编译与物理显卡实机性能按 `verify-routing` 路由至远程 CI 或 Dagu），以量化数据拍板。
 - 概念与不可逆权衡落定时，同步更新 `GLOSSARY.md` 并起草/替代对应 ADR。
 - **Planner 单次合批反向请示与发布**：拉起全新上下文的 **Planner 子代理**（严禁复用 `Griller` 槽位），只传 `to-spec/SKILL.md` + `to-tickets/SKILL.md` 路径与《拷打裁决纪要》/调研/ADR 指针。Planner 首步实读两份技能，一次性向 Commander 发起**单次合批反向请示**（呈报测试接缝 + Spec 7 节骨架 + 拟拆工单表含标题/标签/阻塞边/同边界合包理由）；获批后，Planner 用**单次聚合脚本**调用 `gh-issue-ops.mjs` 完成批量建单（`create-issue --sub-ticket` 写前本地预检）、原生父子/阻塞绑定与 `Todo` 流转，并执行 `verify-spec`（不带 `--draft`）确认 100% 完整。
 
@@ -116,8 +119,9 @@ disable-model-invocation: true
 
 ### 阶段 3：强制直合默认分支、合后终验与联邦下游级联
 - **主仓库硬性合入门禁**：
-  1. 将 PR 转为 Ready for Review，按目标仓库允许的线性合并方式（优先 `rebase` / `squash`，仅仓库限制时回退 `merge`）**实际执行合并进默认分支**；整波多 PR 合并与核验关单使用带 `set -e` 的单次聚合脚本完成。
-  2. **合后强制核验与合并关单防呆**：**严禁将 `gh pr merge` 与 `gh issue close` / `set-status Done` 拼在同一条未设 `set -e`（或等价错误中止）的命令链中**；必须先执行合并并经 `gh pr view <N> --json state,mergedAt -q '.state == "MERGED"'`（或 REST API `.merged == true`；注意 `gh pr view --json` 不含 `merged` 字段）确认默认分支 HEAD 已推进后，才允许执行 Issue 关闭与 `set-status Done`。随后确认主 Issue 状态为 `CLOSED`（若关闭关键词未自动关闭则显式关闭）、原生 Status 已切为 `Done`，并运行 `node .agents/skills/setup-matt-pocock-skills/scripts/gh-issue-ops.mjs verify-issue --issue <N> --expect-status Done`（B/C/Q 档运行 `verify-spec`）通过。**主 PR 仍处于 OPEN 或 `verify-issue`/`verify-spec` 未通过时严禁进入阶段 4 汇报**（除非命中需要外部人工审批的硬分支保护）。
+  1. **合前强制视觉门禁核验**：凡改动命中 `.github/visual-manifest.toml` `ui_paths` 的 PR，合前必须核验 `gate.yml` 视觉交付门禁绿灯（已通过 `gh >= v2.107.0 --attach` 附原生 `user-attachments` 媒体或显式声明 `[skip-visual: <理由>]`）。将 PR 转为 Ready for Review，按目标仓库允许的线性合并方式（优先 `rebase` / `squash`，仅仓库限制时回退 `merge`）**实际执行合并进默认分支**；整波多 PR 合并与核验关单使用带 `set -e` 的单次聚合脚本完成。
+  2. **父 `spec` 关单前强制视觉收口与置顶总览刷新（涉及 UI 时）**：涉及 UI/视觉改动的父 `spec` 关单前，必须发布 1 条 4 段式**《视觉收口简报》**评论——① 核心效果演示（1 句话 + 经 `gh >= v2.107.0 --attach` 上传的端到端 `<= 20s, <= 10 MiB` H.264 MP4 或边界矩阵 PNG）；② 观测盲区 / 待**物理显卡实机（L4 硬件实机）**验证清单（无物理显卡依赖项时明确写“无”）；③ 已知残余 S2/S3 瑕疵；④ 下一步规划候选（2–3 项）——并原地更新（`gh issue edit`）仓库唯一置顶 `[Visual Status]` 活文档 Issue 正文的对应模块区块。
+  3. **合后强制核验与合并关单防呆**：**严禁将 `gh pr merge` 与 `gh issue close` / `set-status Done` 拼在同一条未设 `set -e`（或等价错误中止）的命令链中**；必须先执行合并并经 `gh pr view <N> --json state,mergedAt -q '.state == "MERGED"'`（或 REST API `.merged == true`；注意 `gh pr view --json` 不含 `merged` 字段）确认默认分支 HEAD 已推进后，才允许执行 Issue 关闭与 `set-status Done`。随后确认主 Issue 状态为 `CLOSED`（若关闭关键词未自动关闭则显式关闭）、原生 Status 已切为 `Done`，并运行 `node .agents/skills/setup-matt-pocock-skills/scripts/gh-issue-ops.mjs verify-issue --issue <N> --expect-status Done`（B/C/Q 档运行 `verify-spec`）通过。**主 PR 仍处于 OPEN 或 `verify-issue`/`verify-spec` 未通过时严禁进入阶段 4 汇报**（除非命中需要外部人工审批的硬分支保护）。
 - **Q 档合后终验与水位线推进**：全部修复 PR 合并进默认分支后，执行合后终验（优先通过 `send_message` 复用已完成槽位以节约会话额度），清理临时 worktree/DAG，确认 100% 绿灯后再推进 QA 水位线。
 - **联邦下游级联**：若本次合入涉及 `pengj-templates` 或任意上游库/子仓库，立即触发**联邦下游级联**（见 `references/cross-repo-topology.md`）：动态扫描可访问账号/组织下的受影响仓库，按拓扑序逐仓拉起独立子 Agent 执行同步/破坏性适配/审查/CI 验收，并**逐仓执行合并 + 核验 `state == "MERGED"`（或 REST `.merged == true`）** 进各自默认分支。
 
@@ -127,3 +131,4 @@ disable-model-invocation: true
 2. **只说重点，不写细节**：只交代核心结果（含 QA 巡检/下游级联结果）、顺路发现的**非缺陷类重大架构改进建议**（如有），以及硬熔断/硬分支保护阻塞点（如有）；**不写**实现过程、改动文件明细与排错细节。
 3. **必填主 PR 与主 Issue，不列子项**：必须明确写明**合并了哪个主 PR**（进默认分支）与**关闭了哪个主 Issue**（附编号/链接）；**不要列出子 Issue 和子 PR**。
 4. **末行三态哨兵**：回复最后一行必须独占输出精确三态哨兵（`AUTOPILOT_DONE` 或 `AUTOPILOT_BLOCKED_HUMAN:<reason>`；波次软预算主动交棒时输出 `AUTOPILOT_CONTINUE:<step_fingerprint>`）。
+

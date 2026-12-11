@@ -1,0 +1,145 @@
+name: 按需网页直连热机交互预览（Web VNC）
+
+# 支持在 PR / Issue 评论回复 `/preview`（默认 Windows 2025）或 `/preview linux` 显式切换，或通过 `workflow_dispatch` 手动触发。
+# 安全红线：严禁在公开工作流日志中打印 Web VNC URL 或一次性令牌（OTK）；OTK 阅后即焚换发 HttpOnly Cookie，仅经由受控私密通道下发。
+on:
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      os_mode:
+        description: "目标云端桌面热机系统（默认 windows）"
+        required: false
+        type: choice
+        default: "windows"
+        options:
+          - windows
+          - linux
+      ref:
+        description: "待预览的分支或提交 SHA（留空取默认分支）"
+        required: false
+        type: string
+        default: ""
+      lease_minutes:
+        description: "人工接管租期（分钟，默认 20）"
+        required: false
+        type: string
+        default: "20"
+      idle_timeout_minutes:
+        description: "无操作自动回收超时（分钟，默认 10）"
+        required: false
+        type: string
+        default: "10"
+
+concurrency:
+  group: visual-preview-${{ github.actor }}-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: read
+
+jobs:
+  parse_trigger:
+    name: 解析 /preview 触发指令
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) && startsWith(github.event.comment.body, '/preview'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.parse.outputs.should_run }}
+      os_mode: ${{ steps.parse.outputs.os_mode }}
+      target_ref: ${{ steps.parse.outputs.target_ref }}
+      lease_owner: ${{ steps.parse.outputs.lease_owner }}
+      lease_minutes: ${{ steps.parse.outputs.lease_minutes }}
+      idle_minutes: ${{ steps.parse.outputs.idle_minutes }}
+      issue_number: ${{ steps.parse.outputs.issue_number }}
+    steps:
+      - name: 解析系统模式、目标分支与人工租约标识
+        id: parse
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          COMMENT_BODY: ${{ github.event.comment.body || '' }}
+          INPUT_OS: ${{ inputs.os_mode || 'windows' }}
+          INPUT_REF: ${{ inputs.ref || '' }}
+          INPUT_LEASE: ${{ inputs.lease_minutes || '20' }}
+          INPUT_IDLE: ${{ inputs.idle_timeout_minutes || '10' }}
+          ACTOR: ${{ github.actor }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || '' }}
+          IS_PR: ${{ github.event.issue.pull_request != null && 'true' || 'false' }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - << 'PY'
+          import json, os, re, urllib.request
+
+          event_name = os.environ["EVENT_NAME"]
+          actor = os.environ["ACTOR"]
+          default_branch = os.environ["DEFAULT_BRANCH"]
+          lease_owner = f"human:{actor}"
+          os_mode = "windows"
+          target_ref = default_branch
+          lease_minutes = "20"
+          idle_minutes = "10"
+          should_run = "false"
+          issue_number = os.environ.get("ISSUE_NUMBER", "").strip()
+
+          if event_name == "workflow_dispatch":
+              os_mode = (os.environ.get("INPUT_OS") or "windows").strip().lower()
+              if os_mode not in ("windows", "linux"):
+                  raise SystemExit(f"Unsupported os_mode: {os_mode}")
+              target_ref = (os.environ.get("INPUT_REF") or "").strip() or default_branch
+              lease_minutes = (os.environ.get("INPUT_LEASE") or "20").strip()
+              idle_minutes = (os.environ.get("INPUT_IDLE") or "10").strip()
+              should_run = "true"
+          elif event_name == "issue_comment":
+              first_line = (os.environ.get("COMMENT_BODY") or "").strip().splitlines()[0].strip()
+              m = re.match(r"^/preview(?:\s+(windows|linux))?(?:\s+([A-Za-z0-9._/-]+))?\s*$", first_line, re.I)
+              if m:
+                  should_run = "true"
+                  os_mode = (m.group(1) or "windows").lower()
+                  explicit_ref = m.group(2)
+                  if explicit_ref:
+                      target_ref = explicit_ref
+                  elif os.environ.get("IS_PR") == "true" and issue_number:
+                      req = urllib.request.Request(
+                          f"https://api.github.com/repos/{os.environ['REPO']}/pulls/{issue_number}",
+                          headers={
+                              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                              "Accept": "application/vnd.github+json",
+                          },
+                      )
+                      with urllib.request.urlopen(req, timeout=15) as resp:
+                          pr = json.loads(resp.read().decode("utf-8"))
+                          target_ref = pr["head"]["sha"]
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              for k, v in {
+                  "should_run": should_run,
+                  "os_mode": os_mode,
+                  "target_ref": target_ref,
+                  "lease_owner": lease_owner,
+                  "lease_minutes": lease_minutes,
+                  "idle_minutes": idle_minutes,
+                  "issue_number": issue_number,
+              }.items():
+                  fh.write(f"{k}={v}\n")
+          PY
+
+  preview_desktop:
+    name: 拉起云端桌面热机预览会话
+    needs: parse_trigger
+    if: needs.parse_trigger.outputs.should_run == 'true'
+    uses: pengjiaxusz/pengj-templates/.github/workflows/live-desktop-reusable.yml@main
+    with:
+      os_mode: ${{ needs.parse_trigger.outputs.os_mode }}
+      enable_desktop: "true"
+      project_slug: unbound-ui
+      submodules: "false"
+      enable_lavapipe: true
+      enable_vdd: true
+      transport: "auto"
+      # 人工 Web VNC 租约隔离（human:<actor>）：默认租期 20 分钟、无操作自动回收，严禁在公开日志中打印访问 URL 或 OTK。
+      idle_timeout_minutes: "15"
+      max_duration_minutes: ${{ needs.parse_trigger.outputs.lease_minutes }}
