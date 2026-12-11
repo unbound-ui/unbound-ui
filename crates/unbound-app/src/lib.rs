@@ -31,7 +31,7 @@ use crossbeam_channel::{Receiver, Sender};
 use rustc_hash::{FxHashMap, FxHashSet};
 use unbound_a11y::{A11yAction, SemanticIntent};
 pub use unbound_a11y::{SemanticRegion, SemanticRegionSpace};
-use unbound_abi::{Dim, NodeFlags, PORTAL_Z_BASE, RawNodeDesc, ZBand};
+use unbound_abi::{Dim, DimUnit, NodeFlags, PORTAL_Z_BASE, RawNodeDesc, ZBand};
 pub use unbound_devtools::{DevToolsLocale, DevToolsStrings};
 use unbound_gpu::atlas::AtlasUpload;
 use unbound_gpu::data::{
@@ -7202,7 +7202,13 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::CanvasTileLayer { .. } => None,
         };
         if let Some(size) = intrinsic {
-            desc = desc.size(size.x, size.y);
+            // 仅在对应轴仍为 `DimUnit::Auto` 时回填固有尺寸，保留调用方显式声明的布局宽高约束。
+            if desc.width.kind() == DimUnit::Auto {
+                desc.width = Dim::px(size.x);
+            }
+            if desc.height.kind() == DimUnit::Auto {
+                desc.height = Dim::px(size.y);
+            }
         }
         let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
         if let Some(size) = intrinsic {
