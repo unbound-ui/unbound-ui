@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Unbound UI Showcase
+Comment=Interactive component gallery and reference showcase built with Unbound UI
+Exec=@EXEC_PATH@
+Icon=unbound-showcase
+Terminal=false
+Categories=Development;Utility;
+StartupNotify=true
+StartupWMClass=showcase

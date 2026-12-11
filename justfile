@@ -22,6 +22,8 @@ import '.pengj-templates/just/rust-ci.just'
 
 import '.pengj-templates/just/rust-workspace.just'
 
+import '.pengj-templates/just/release.just'
+
 
 # 列出所有可用任务
 default:
