@@ -1,0 +1,21 @@
+[package]
+name = "unbound-webview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Cross-platform WebView host abstraction, capabilities, runtime probing, and zero-dependency MockWebViewHost for Unbound UI"
+
+[features]
+default = ["mock"]
+# 启用全平台零依赖离线测试桩 MockWebViewHost
+mock = []
+# 预留 Windows WebView2 双模式宿主后端开关
+webview2 = []
+
+[dependencies]
+
+[lints]
+workspace = true
