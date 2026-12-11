@@ -23,6 +23,7 @@ pub mod a11y_linux;
 pub mod a11y_platform;
 pub mod a11y_win32;
 pub mod backend;
+pub mod child_window_host;
 pub mod clipboard;
 pub mod custom_cursor;
 pub mod dialogs;
@@ -73,6 +74,15 @@ pub use a11y_win32::Win32A11y;
 pub use backend::{
     Flow, PlatformApp, PlatformWindow, apply_floating_live_sync, is_alt_space_sys_command,
     should_suppress_mouse_leave, should_swallow_sys_command, should_swallow_sys_key_up,
+};
+pub use child_window_host::{
+    ActiveChildSnapshot, AirspaceCoordinationPlan, AirspaceSyncAction, ChildAirspaceCoordinator,
+    ChildAirspacePolicy, ChildFocusYieldState, ChildWindowConfig, ChildWindowHost, ChildWindowId,
+    ChildWindowOps, ChildWindowRect, FocusOwner, FocusYieldTransition, MainWindowMessageKind,
+    MessageDisposition, MockChildWindowEvent, MockChildWindowOps, PlatformChildWindowOps,
+    SafeAreaInsets, SharedMockChildWindowOps, child_window_style_bits, classify_win32_message_kind,
+    clip_rect_to_safe_area, is_win32_ime_message, is_win32_keyboard_message,
+    logical_rect_to_physical, raise_native_popup_topmost, should_yield_parent_message_to_child,
 };
 pub use clipboard::{
     ClipboardError, ClipboardFileDropEffect, ClipboardProvider, GNOME_COPIED_FILES_MIME,
@@ -165,7 +175,8 @@ pub use pacing::{
     RenderThrottlePolicy, RenderThrottleState, renderer_present_config,
 };
 pub use popup_host::{
-    PopupHostEntry, PopupHostRegistry, PopupSyncAction, PopupWindowConfig, clamp_popup_to_work_area,
+    PopupHostEntry, PopupHostRegistry, PopupSyncAction, PopupWindowConfig,
+    clamp_popup_to_work_area, screen_rects_intersect,
 };
 pub use portal_logic::{
     LinuxAppearanceSnapshot, PortalColorScheme, PortalFileFilter, convert_dialog_filters,

@@ -841,7 +841,7 @@ mod win32 {
         DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA,
         GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT,
         HTBOTTOMRIGHT, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP,
-        HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsIconic, IsZoomed,
+        HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsChild, IsIconic, IsZoomed,
         LoadCursorW, MA_NOACTIVATE, MINMAXINFO, MSG, MWMO_INPUTAVAILABLE,
         MsgWaitForMultipleObjectsEx, NCCALCSIZE_PARAMS, PM_REMOVE, PeekMessageW, PostMessageW,
         QS_ALLINPUT, RegisterClassExW, SC_KEYMENU, SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED,
@@ -1461,6 +1461,8 @@ mod win32 {
         nc_mouse_down_or_sizemove: std::cell::Cell<bool>,
         pressed_mouse_mask: std::cell::Cell<usize>,
         releasing_capture: std::cell::Cell<bool>,
+        /// 嵌入式子窗口（`ChildWindowHost` / WebView2 子树）当前是否持焦并要求主窗让渡键盘与 `WM_IME_*`。
+        child_focus_yielded: std::cell::Cell<bool>,
         inbound_drop_reg: std::cell::Cell<Option<crate::drag_bridge::InboundDropRegistration>>,
         inbound_payloads: RefCell<Vec<(crate::drag_bridge::PlatformDragPayload, bool)>>,
         events: RefCell<Vec<PlatformEvent>>,
@@ -1534,6 +1536,19 @@ mod win32 {
     /// 探测指定 Win32 窗口是否处于最小化、`DWMWA_CLOAKED` 或被上方至多 64 层不透明窗口完全遮挡。
     fn probe_window_occluded(hwnd: HWND) -> bool {
         crate::overlay_host::probe_hwnd_occluded(hwnd.0 as isize)
+    }
+
+    /// 判定当前是否应由嵌入式子窗口独占键盘与 `WM_IME_*` 消息。
+    ///
+    /// 同时检查 `WindowUserData::child_focus_yielded` 标记与系统实时焦点 `GetFocus()` 是否落在
+    /// 本窗口的 `WS_CHILD` 子孙树内，确保子窗口持焦期间主窗消息循环绝不吞噬键盘或中文 IME 消息。
+    fn is_child_focus_yielded(hwnd: HWND, data: &WindowUserData) -> bool {
+        let focused = unsafe { GetFocus() };
+        if !focused.0.is_null() && focused != hwnd && unsafe { IsChild(hwnd, focused) }.as_bool() {
+            data.child_focus_yielded.set(true);
+            return true;
+        }
+        data.child_focus_yielded.get()
     }
 
     unsafe extern "system" fn wnd_proc(
@@ -1979,12 +1994,20 @@ mod win32 {
                 LRESULT(0)
             }
             WM_SETFOCUS => {
+                // 主窗口重新获焦：立即撤销嵌入式子窗口焦点让渡态，恢复主画布快捷键与 IME。
+                data.child_focus_yielded.set(false);
                 refresh_modifiers(data);
                 data.events.borrow_mut().push(PlatformEvent::Focused(true));
                 LRESULT(0)
             }
             WM_KILLFOCUS => {
                 data.nc_mouse_down_or_sizemove.set(false);
+                // 若焦点流向本窗口的嵌入式子窗口（例如 ChildWindowHost / WebView2），激活焦点与 IME 让渡态。
+                let next_focus = HWND(wparam.0 as *mut c_void);
+                let yielded_to_child = !next_focus.0.is_null()
+                    && next_focus != hwnd
+                    && unsafe { IsChild(hwnd, next_focus) }.as_bool();
+                data.child_focus_yielded.set(yielded_to_child);
                 crate::win32_window::win32::destroy_win32_caret();
                 data.events.borrow_mut().push(PlatformEvent::Focused(false));
                 LRESULT(0)
@@ -2302,6 +2325,12 @@ mod win32 {
                 LRESULT(0)
             }
             WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
+                if crate::child_window_host::should_yield_parent_message_to_child(
+                    is_child_focus_yielded(hwnd, data),
+                    msg,
+                ) {
+                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                }
                 refresh_modifiers(data);
                 let pressed = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
                 let repeat = pressed && ((lparam.0 >> 30) & 1) != 0;
@@ -2392,6 +2421,12 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_CHAR | WM_SYSCHAR => {
+                if crate::child_window_host::should_yield_parent_message_to_child(
+                    is_child_focus_yielded(hwnd, data),
+                    msg,
+                ) {
+                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                }
                 // 无边框窗口（不含 WS_SYSMENU）按下 Alt+Space 后吞掉对应的 WM_SYSCHAR(VK_SPACE)
                 // 以消除系统提示音；其余系统字符（如 Alt+F4）继续交由 DefWindowProcW 处理。
                 if msg == WM_SYSCHAR {
@@ -2404,6 +2439,12 @@ mod win32 {
                 LRESULT(0)
             }
             WM_IME_SETCONTEXT => {
+                if crate::child_window_host::should_yield_parent_message_to_child(
+                    is_child_focus_yielded(hwnd, data),
+                    msg,
+                ) {
+                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                }
                 // 组合串最终由应用自己画进输入框，但“谁来画”这一步要等确认
                 // 组合串真的能拿到之后再切换：先保持输入法自带组合窗，
                 // 避免自绘还没生效时连输入法自己的提示也一起消失。
@@ -2414,6 +2455,12 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_IME_REQUEST => {
+                if crate::child_window_host::should_yield_parent_message_to_child(
+                    is_child_focus_yielded(hwnd, data),
+                    msg,
+                ) {
+                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                }
                 // 自绘组合串的应用必须回答“第 N 个字符在哪”，否则候选窗无法锚定到插入符，
                 // 输入法会反复重问（表现为 WM_IME_REQUEST 高频循环）。
                 // pt / rcDocument 都是屏幕坐标，而宿主上报的是客户区坐标。
@@ -2448,6 +2495,12 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_IME_STARTCOMPOSITION => {
+                if crate::child_window_host::should_yield_parent_message_to_child(
+                    is_child_focus_yielded(hwnd, data),
+                    msg,
+                ) {
+                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                }
                 if ime_trace_enabled() {
                     ime_trace(format!(
                         "ime start ime={:?} caret={:?}",
@@ -2466,6 +2519,12 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_IME_NOTIFY => {
+                if crate::child_window_host::should_yield_parent_message_to_child(
+                    is_child_focus_yielded(hwnd, data),
+                    msg,
+                ) {
+                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                }
                 // 通知里最要紧的是“候选窗/组合窗变了”，说明组合串也刚更新过。
                 // 有些输入法（Win11 微软拼音）只发通知不发 WM_IME_COMPOSITION，
                 // 这里顺手拉一次组合状态，把漏掉的预编辑补回来。
@@ -2473,6 +2532,12 @@ mod win32 {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_IME_COMPOSITION => {
+                if crate::child_window_host::should_yield_parent_message_to_child(
+                    is_child_focus_yielded(hwnd, data),
+                    msg,
+                ) {
+                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                }
                 ime_trace(format!("ime composition flags=0x{:08X}", lparam.0));
                 let himc = unsafe { ImmGetContext(hwnd) };
                 if !himc.is_invalid() {
@@ -2527,6 +2592,12 @@ mod win32 {
                 result
             }
             WM_IME_ENDCOMPOSITION => {
+                if crate::child_window_host::should_yield_parent_message_to_child(
+                    is_child_focus_yielded(hwnd, data),
+                    msg,
+                ) {
+                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                }
                 ime_trace("ime end");
                 data.events
                     .borrow_mut()
@@ -2697,6 +2768,7 @@ mod win32 {
             nc_mouse_down_or_sizemove: std::cell::Cell::new(false),
             pressed_mouse_mask: std::cell::Cell::new(0),
             releasing_capture: std::cell::Cell::new(false),
+            child_focus_yielded: std::cell::Cell::new(false),
             inbound_drop_reg: std::cell::Cell::new(None),
             inbound_payloads: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
@@ -3062,6 +3134,7 @@ mod win32 {
             nc_mouse_down_or_sizemove: std::cell::Cell::new(false),
             pressed_mouse_mask: std::cell::Cell::new(0),
             releasing_capture: std::cell::Cell::new(false),
+            child_focus_yielded: std::cell::Cell::new(false),
             inbound_drop_reg: std::cell::Cell::new(None),
             inbound_payloads: RefCell::new(Vec::new()),
             events: RefCell::new(Vec::new()),
