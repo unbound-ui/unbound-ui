@@ -22,9 +22,8 @@ use crate::callout::{CalloutDesc, CalloutState, emit_callout_with_glyphs};
 use crate::catalog::{CatalogParams, emit_widget_with_shaper};
 use crate::checkbox::{CheckState, CheckboxDesc, CheckboxTokens, emit_checkbox};
 use crate::code_editor::{
-    CODE_EDITOR_PADDING_Y, CODE_EDITOR_TAB_WIDTH, CODE_EDITOR_TEXT_GAP_X, CodeEditorDesc,
-    CodeEditorState, ShapedLineLayout, char_display_cols, effective_line_height,
-    monospace_col_advance, render_code_editor_with_shaped_lines, visible_line_range,
+    CODE_EDITOR_TAB_WIDTH, CodeEditorDesc, CodeEditorState, ShapedLineLayout, char_display_cols,
+    monospace_col_advance, render_code_editor_with_shaped_lines, visible_line_range_with_padding,
 };
 use crate::containers::{CardDesc, CardTokens, emit_card};
 use crate::data_grid::{DataGridDesc, DataGridState, emit_data_grid};
@@ -70,7 +69,7 @@ use crate::switch::{
 use crate::table::{ColumnSpec, TableDesc, TableRow, TableState, emit_table};
 use crate::task_hud::{TaskHudDesc, emit_task_hud};
 use crate::terminal_view::{
-    TERMINAL_VERTICAL_PADDING, TerminalViewDesc, TerminalViewState, collect_visible_source_indices,
+    TerminalViewDesc, TerminalViewState, collect_visible_source_indices,
     emit_terminal_view_with_colored_glyphs, plain_text_for_source_row,
 };
 use crate::text_input::{
@@ -2653,6 +2652,7 @@ impl UiWidget for CodeEditorDesc {
         if self.line_height.is_finite() && self.line_height > 0.0 {
             state.line_height = self.line_height;
         }
+        state.zoom = self.effective_zoom();
         state
     }
 
@@ -2665,6 +2665,7 @@ impl UiWidget for CodeEditorDesc {
         if self.line_height.is_finite() && self.line_height > 0.0 {
             state.line_height = self.line_height;
         }
+        state.zoom = self.effective_zoom();
         if self.read_only && !self.lines.is_empty() {
             let unchanged = state
                 .source
@@ -2768,7 +2769,8 @@ impl UiWidget for CodeEditorDesc {
                     state.scroll_by_lines(-delta.y * 3.0, rect.height());
                 }
                 if delta.x.abs() > 1e-4 {
-                    state.scroll_by_x(-delta.x * monospace_col_advance(state.font_size) * 4.0);
+                    let eff_font = state.font_size * crate::sanitize_widget_zoom(state.zoom);
+                    state.scroll_by_x(-delta.x * monospace_col_advance(eff_font) * 4.0);
                 }
                 (state.scroll_x - prev_x).abs() > 1e-4 || (state.scroll_y - prev_y).abs() > 1e-4
             }
@@ -2946,6 +2948,7 @@ impl UiWidget for CodeEditorDesc {
         desc.scroll = Vec2::new(state.scroll_x, state.scroll_y);
         desc.font_size = state.font_size;
         desc.line_height = state.line_height;
+        desc.zoom = state.zoom;
 
         let use_state_source = !state.source.is_empty() || self.lines.is_empty();
         let total_lines = if !state.source.is_empty() {
@@ -2957,7 +2960,12 @@ impl UiWidget for CodeEditorDesc {
         };
         desc.line_count = total_lines;
 
-        let line_h = effective_line_height(desc.line_height, rect.height());
+        let zoom = desc.effective_zoom();
+        let eff_font_size = desc.effective_font_size();
+        let line_h = desc.effective_line_height_for_rect(rect.height());
+        let pad_y = desc.effective_padding_y();
+        let text_gap_x = desc.effective_text_gap_x();
+        let clip_inset = desc.effective_clip_inset();
         let gutter_w = desc.effective_gutter_width(rect.width(), total_lines);
         let scroll_y = if desc.scroll.y.is_finite() {
             desc.scroll.y.max(0.0)
@@ -2969,8 +2977,13 @@ impl UiWidget for CodeEditorDesc {
         } else {
             0.0
         };
-        let (first_line, end_line) =
-            visible_line_range(rect.height(), scroll_y, desc.line_height, total_lines);
+        let (first_line, end_line) = visible_line_range_with_padding(
+            rect.height(),
+            scroll_y,
+            desc.effective_line_height_unclamped(),
+            pad_y,
+            total_lines,
+        );
 
         // 仅切片当前视口内可见行（O(视口行数)，禁止整文档 collect）。
         let visible_lines: Vec<&str> = if use_state_source {
@@ -2997,22 +3010,27 @@ impl UiWidget for CodeEditorDesc {
                 .collect()
         };
 
-        let text_origin_x = rect.origin.x + gutter_w + CODE_EDITOR_TEXT_GAP_X;
-        let clip_left = rect.origin.x + gutter_w + 4.0;
-        let clip_right = (rect.max().x - 4.0).max(clip_left);
-        let line_num_font_size = (desc.font_size - 1.0).max(10.0);
+        let text_origin_x = rect.origin.x + gutter_w + text_gap_x;
+        let clip_left = rect.origin.x + gutter_w + clip_inset;
+        let clip_right = (rect.max().x - clip_inset).max(clip_left);
+        let line_num_font_size = desc.effective_line_number_font_size();
         let mut buckets: Vec<(unbound_theme::Token, Vec<GlyphQuad>)> = Vec::with_capacity(8);
         let mut shaped_layouts: Vec<Option<ShapedLineLayout>> = vec![None; visible_lines.len()];
 
         for (offset, &raw_line) in visible_lines.iter().enumerate() {
             let line_idx = first_line + offset;
-            let y = rect.origin.y + CODE_EDITOR_PADDING_Y + line_idx as f32 * line_h - scroll_y;
+            let y = rect.origin.y + pad_y + line_idx as f32 * line_h - scroll_y;
             if y + line_h < rect.origin.y || y > rect.max().y {
                 continue;
             }
             // 行号槽数字（支持 `start_line` 与 `line_numbers` 续行留空，统一走等宽塑形）。
             if let Some(display_num) = desc.display_line_number(line_idx) {
-                let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
+                let num_r = Rect::new(
+                    rect.origin.x + clip_inset,
+                    y,
+                    (gutter_w - clip_inset * 2.0).max(8.0 * zoom),
+                    line_h,
+                );
                 let num_quads = text_ctx.shape_line_monospace(
                     &format!("{display_num}"),
                     num_r,
@@ -3061,7 +3079,7 @@ impl UiWidget for CodeEditorDesc {
                 scroll_x,
                 y,
                 line_h,
-                desc.font_size,
+                eff_font_size,
                 clip_left,
                 clip_right,
             );
@@ -3797,15 +3815,17 @@ fn terminal_hit_row_col(
         return (0, 0);
     }
     let line_h = desc.effective_line_height(rect);
-    let rel_y = f64::from(pos.y - rect.origin.y - TERMINAL_VERTICAL_PADDING) + state.scroll_y;
+    let pad_y = desc.effective_vertical_padding();
+    let pad_x = desc.effective_horizontal_padding();
+    let rel_y = f64::from(pos.y - rect.origin.y - pad_y) + state.scroll_y;
     let vis_row = if rel_y <= 0.0 {
         0
     } else {
         ((rel_y / f64::from(line_h)).floor() as usize).min(row_count - 1)
     };
     let gutter_w = desc.effective_gutter_width(rect);
-    let char_w = (desc.font_size * 0.6).max(4.0);
-    let rel_x = (pos.x - (rect.origin.x + gutter_w + 8.0)).max(0.0);
+    let char_w = monospace_col_advance(desc.effective_font_size());
+    let rel_x = (pos.x - (rect.origin.x + gutter_w + pad_x)).max(0.0);
     let raw_col = (rel_x / char_w).round() as usize;
     let source_row = state
         .visible_indices
@@ -3841,9 +3861,10 @@ impl UiWidget for TerminalViewDesc {
 
         let row_count = state.visible_indices.len();
         let line_h = desc.effective_line_height(rect);
+        let pad_y = desc.effective_vertical_padding();
         let viewport_h = f64::from(desc.viewport_rect().height().max(1.0));
         let vlist = crate::virtual_views::FixedVirtualList::new(row_count, line_h)
-            .with_padding(unbound_abi::Edges::xy(0.0, TERMINAL_VERTICAL_PADDING));
+            .with_padding(unbound_abi::Edges::xy(0.0, pad_y));
         let max_scroll = (vlist.total_height_f64() - viewport_h).max(0.0);
         let page_rows = (viewport_h / f64::from(line_h)).floor().max(1.0) as usize;
 
@@ -4023,6 +4044,11 @@ impl UiWidget for TerminalViewDesc {
         let mut desc = self.clone();
         desc.rect = rect;
         let viewport = desc.viewport_rect();
+        let zoom = desc.effective_zoom();
+        let eff_font_size = desc.effective_font_size();
+        let line_num_font_size = desc.effective_line_number_font_size();
+        let pad_y = desc.effective_vertical_padding();
+        let pad_x = desc.effective_horizontal_padding();
         let gutter_w = desc.effective_gutter_width(rect);
         let line_h = desc.effective_line_height(rect);
         let visible_source_rows = collect_visible_source_indices(&desc, state);
@@ -4034,15 +4060,15 @@ impl UiWidget for TerminalViewDesc {
         if row_count == 0 {
             if let Some(placeholder) = desc.placeholder.as_deref() {
                 let txt_r = Rect::new(
-                    rect.origin.x + gutter_w + 8.0,
-                    rect.origin.y + TERMINAL_VERTICAL_PADDING,
-                    (rect.width() - gutter_w - 16.0).max(16.0),
+                    rect.origin.x + gutter_w + pad_x,
+                    rect.origin.y + pad_y,
+                    (rect.width() - gutter_w - pad_x * 2.0).max(16.0 * zoom),
                     line_h,
                 );
                 let quads = text_ctx.shape_line_ellipsized(
                     placeholder,
                     txt_r,
-                    desc.font_size,
+                    eff_font_size,
                     400,
                     AlignX::Left,
                     AlignY::Middle,
@@ -4066,7 +4092,7 @@ impl UiWidget for TerminalViewDesc {
         }
 
         let vlist = crate::virtual_views::FixedVirtualList::new(row_count, line_h)
-            .with_padding(unbound_abi::Edges::xy(0.0, TERMINAL_VERTICAL_PADDING));
+            .with_padding(unbound_abi::Edges::xy(0.0, pad_y));
         let max_scroll = (vlist.total_height_f64() - f64::from(viewport.height())).max(0.0);
         let effective_scroll_y = state.scroll_y.clamp(0.0, max_scroll);
         let visible_range = vlist.visible_range_f64(
@@ -4075,12 +4101,13 @@ impl UiWidget for TerminalViewDesc {
             desc.overscan,
         );
 
-        let base_style = unbound_text::TextStyle::monospace(desc.font_size);
+        let base_style = unbound_text::TextStyle::monospace(eff_font_size);
         let default_fg = unbound_text::SpanColor::Token(unbound_theme::Token::CODE_TEXT);
         let query = desc.search_query.trim();
         let cache_fresh = state.is_cache_fresh(&desc);
         let fallback_matcher =
             (!cache_fresh && !query.is_empty()).then(unbound_text::search::SearchMatcher::new);
+        let num_inset = 4.0 * zoom;
 
         for vis_row in visible_range {
             let Some(&source_row) = visible_source_rows.get(vis_row) else {
@@ -4089,11 +4116,16 @@ impl UiWidget for TerminalViewDesc {
             let y = rect.origin.y + (vlist.item_offset_f64(vis_row) - effective_scroll_y) as f32;
 
             if desc.show_line_numbers {
-                let num_r = Rect::new(rect.origin.x + 4.0, y, (gutter_w - 8.0).max(8.0), line_h);
+                let num_r = Rect::new(
+                    rect.origin.x + num_inset,
+                    y,
+                    (gutter_w - num_inset * 2.0).max(8.0 * zoom),
+                    line_h,
+                );
                 let num_quads = text_ctx.shape_line_monospace(
                     &format!("{}", source_row + 1),
                     num_r,
-                    (desc.font_size - 0.5).max(10.0),
+                    line_num_font_size,
                     400,
                     AlignX::Right,
                     AlignY::Middle,
@@ -4171,9 +4203,9 @@ impl UiWidget for TerminalViewDesc {
             }
 
             let txt_r = Rect::new(
-                rect.origin.x + gutter_w + 8.0,
+                rect.origin.x + gutter_w + pad_x,
                 y,
-                (rect.width() - gutter_w - 16.0).max(16.0),
+                (rect.width() - gutter_w - pad_x * 2.0).max(16.0 * zoom),
                 line_h,
             );
             let rich_desc = crate::rich_text_line::RichTextLineDesc::new(txt_r, plain, text_spans)
@@ -5625,12 +5657,13 @@ impl UiWidget for crate::code_block::CodeBlockDesc {
     }
 
     fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        let z = self.effective_zoom();
         let lines = self.line_count().clamp(2, 32) as f32;
         Vec2::new(
             self.rect.width().max(320.0),
-            (lines * crate::code_block::CODE_LINE_HEIGHT + 12.0)
+            (lines * self.effective_line_height() + 12.0 * z)
                 .max(self.rect.height())
-                .max(48.0),
+                .max(48.0 * z),
         )
     }
 
@@ -5644,6 +5677,7 @@ impl UiWidget for crate::code_block::CodeBlockDesc {
     ) -> WidgetOutput {
         let mut desc = self.clone();
         desc.rect = rect;
+        let z = desc.effective_zoom();
         let lang = desc.syntax_language();
         let lines: Vec<&str> = desc.text.lines().collect();
         let scroll_y = if state.scroll_y.is_finite() {
@@ -5654,7 +5688,8 @@ impl UiWidget for crate::code_block::CodeBlockDesc {
         let visible = desc.visible_line_range(scroll_y);
         let mut cache = state.highlight_cache.clone();
         cache.set_language(lang);
-        let base_style = unbound_text::TextStyle::monospace(12.0);
+        let base_style = unbound_text::TextStyle::monospace(desc.effective_font_size());
+        let line_num_font_size = desc.effective_line_number_font_size();
         let gutter_w = desc.gutter_width();
         let mut colored_glyphs: Vec<crate::rich_text_line::ColoredGlyphQuad> = Vec::new();
         let mut decorations: Vec<crate::rich_text_line::SpanDecoration> = Vec::new();
@@ -5668,15 +5703,15 @@ impl UiWidget for crate::code_block::CodeBlockDesc {
             line_r.origin.y -= scroll_y;
             if desc.show_numbers {
                 let num_r = Rect::new(
-                    rect.origin.x + 4.0,
+                    rect.origin.x + 4.0 * z,
                     line_r.origin.y,
-                    (gutter_w - 10.0).max(8.0),
+                    (gutter_w - 10.0 * z).max(8.0 * z),
                     line_r.height(),
                 );
                 for quad in text_ctx.shape_line_monospace(
                     &format!("{}", desc.start_line + idx),
                     num_r,
-                    11.5,
+                    line_num_font_size,
                     400,
                     AlignX::Right,
                     AlignY::Middle,
@@ -5689,9 +5724,9 @@ impl UiWidget for crate::code_block::CodeBlockDesc {
                 }
             }
             let code_r = Rect::new(
-                rect.origin.x + gutter_w + 10.0,
+                rect.origin.x + gutter_w + 10.0 * z,
                 line_r.origin.y,
-                (rect.width() - gutter_w - 18.0).max(16.0),
+                (rect.width() - gutter_w - 18.0 * z).max(16.0 * z),
                 line_r.height(),
             );
             cache.highlight_visible_line(&lines, idx, &mut syntax_spans);
@@ -5710,7 +5745,7 @@ impl UiWidget for crate::code_block::CodeBlockDesc {
             for quad in text_ctx.shape_line(
                 lang.display_name(),
                 badge_r,
-                11.0,
+                desc.effective_badge_font_size(),
                 500,
                 AlignX::Center,
                 AlignY::Middle,
@@ -7535,7 +7570,12 @@ mod tests {
         let lines: Vec<String> = (1..=30).map(|i| format!("line-{i}")).collect();
         let populated = TerminalViewDesc::new(rect).with_lines(lines);
         let mut st = TerminalViewState::new();
-        st.scroll_by(200.0, 30, rect.height());
+        st.scroll_by(
+            200.0,
+            30,
+            populated.effective_line_height(rect),
+            rect.height(),
+        );
         assert!(st.scroll_y > 0.0);
         let scrolled_out =
             populated.emit_laid_out(22, rect, ControlState::default(), &st, &mut ctx);

@@ -553,6 +553,172 @@ pub(crate) fn scale_text_style(style: &TextStyle, font_scale: f32) -> TextStyle 
     scaled
 }
 
+/// 将控件局部缩放倍率 `local_zoom` 与全局字体缩放倍率 `font_scale` 按乘积叠加并应用安全钳制（`0.5..=4.0`）。
+#[inline]
+#[must_use]
+pub fn combine_widget_zoom(local_zoom: f32, font_scale: f32) -> f32 {
+    let local = unbound_widgets::sanitize_widget_zoom(local_zoom);
+    let global = if font_scale.is_finite() && font_scale > 0.0 {
+        font_scale
+    } else {
+        1.0
+    };
+    (local * global).clamp(0.5, 4.0)
+}
+
+/// 将七类文本/代码/富文本控件的局部 `zoom` 与全局 `font_scale` 按乘积叠加，返回归一化后的有效缩放倍率。
+fn apply_global_font_scale_to_widget(any: &mut dyn Any, font_scale: f32) -> Option<f32> {
+    let scale_active = font_scale.is_finite() && (font_scale - 1.0).abs() > 1e-4;
+    if let Some(d) = any.downcast_mut::<unbound_widgets::CodeEditorDesc>() {
+        if scale_active {
+            d.zoom = unbound_widgets::sanitize_widget_zoom(combine_widget_zoom(d.zoom, font_scale));
+        }
+        return Some(d.effective_zoom());
+    }
+    if let Some(d) = any.downcast_mut::<unbound_widgets::CodeBlockDesc>() {
+        if scale_active {
+            d.zoom = unbound_widgets::sanitize_widget_zoom(combine_widget_zoom(d.zoom, font_scale));
+        }
+        return Some(d.effective_zoom());
+    }
+    if let Some(d) = any.downcast_mut::<unbound_widgets::TerminalViewDesc>() {
+        if scale_active {
+            d.zoom = unbound_widgets::sanitize_widget_zoom(combine_widget_zoom(d.zoom, font_scale));
+        }
+        return Some(d.effective_zoom());
+    }
+    if let Some(d) = any.downcast_mut::<unbound_widgets::HexViewDesc>() {
+        if scale_active {
+            d.zoom = unbound_widgets::sanitize_widget_zoom(combine_widget_zoom(d.zoom, font_scale));
+        }
+        return Some(d.effective_zoom());
+    }
+    if let Some(d) = any.downcast_mut::<unbound_widgets::TextAreaDesc>() {
+        if scale_active {
+            d.zoom = unbound_widgets::sanitize_widget_zoom(combine_widget_zoom(d.zoom, font_scale));
+        }
+        return Some(d.effective_zoom());
+    }
+    if let Some(d) = any.downcast_mut::<unbound_widgets::MarkdownTextBlockDesc>() {
+        if scale_active {
+            d.zoom = unbound_widgets::sanitize_widget_zoom(combine_widget_zoom(d.zoom, font_scale));
+        }
+        return Some(d.effective_zoom());
+    }
+    if let Some(d) = any.downcast_mut::<unbound_widgets::RichTextDesc>() {
+        if scale_active {
+            d.zoom = unbound_widgets::sanitize_widget_zoom(combine_widget_zoom(d.zoom, font_scale));
+        }
+        return Some(d.effective_zoom());
+    }
+    None
+}
+
+/// 若擦除后的 [`ErasedUiWidget`] 属于支持局部缩放的文本/代码控件，按 `local_zoom * font_scale` 叠加并返回有效缩放倍率。
+fn scale_erased_ui_widget_for_font_scale(
+    widget: Arc<dyn ErasedUiWidget>,
+    font_scale: f32,
+) -> (Arc<dyn ErasedUiWidget>, Option<f32>) {
+    let scale_active = font_scale.is_finite() && (font_scale - 1.0).abs() > 1e-4;
+    let any = widget.as_any();
+    if let Some(d) = any.downcast_ref::<unbound_widgets::CodeEditorDesc>() {
+        if scale_active {
+            let scaled = d.clone().with_zoom(combine_widget_zoom(d.zoom, font_scale));
+            let zoom = scaled.effective_zoom();
+            return (Arc::new(scaled), Some(zoom));
+        }
+        let zoom = d.effective_zoom();
+        return (widget, Some(zoom));
+    }
+    if let Some(d) = any.downcast_ref::<unbound_widgets::CodeBlockDesc>() {
+        if scale_active {
+            let scaled = d.clone().with_zoom(combine_widget_zoom(d.zoom, font_scale));
+            let zoom = scaled.effective_zoom();
+            return (Arc::new(scaled), Some(zoom));
+        }
+        let zoom = d.effective_zoom();
+        return (widget, Some(zoom));
+    }
+    if let Some(d) = any.downcast_ref::<unbound_widgets::TerminalViewDesc>() {
+        if scale_active {
+            let scaled = d.clone().with_zoom(combine_widget_zoom(d.zoom, font_scale));
+            let zoom = scaled.effective_zoom();
+            return (Arc::new(scaled), Some(zoom));
+        }
+        let zoom = d.effective_zoom();
+        return (widget, Some(zoom));
+    }
+    if let Some(d) = any.downcast_ref::<unbound_widgets::HexViewDesc>() {
+        if scale_active {
+            let scaled = d.clone().with_zoom(combine_widget_zoom(d.zoom, font_scale));
+            let zoom = scaled.effective_zoom();
+            return (Arc::new(scaled), Some(zoom));
+        }
+        let zoom = d.effective_zoom();
+        return (widget, Some(zoom));
+    }
+    (widget, None)
+}
+
+/// 将单个 [`TextStyle`] 的全部排版测量参数写入确定性哈希器。
+fn hash_text_style_for_measure(style: &TextStyle, hasher: &mut rustc_hash::FxHasher) {
+    use core::hash::Hash as _;
+    style.font_size.to_bits().hash(hasher);
+    style.line_height.to_bits().hash(hasher);
+    style.letter_spacing.to_bits().hash(hasher);
+    style.weight.hash(hasher);
+    style.italic.hash(hasher);
+    style.family.as_deref().hash(hasher);
+}
+
+/// 计算纯文本或行内文本节点的确定性测量指纹（覆盖样式、折行开关与全局缩放倍率）。
+#[must_use]
+fn compute_text_measure_fingerprint(style: &TextStyle, word_wrap: bool, font_scale: f32) -> u64 {
+    use core::hash::{Hash as _, Hasher as _};
+    let mut hasher = rustc_hash::FxHasher::default();
+    0x5458_5431_u32.hash(&mut hasher);
+    hash_text_style_for_measure(style, &mut hasher);
+    word_wrap.hash(&mut hasher);
+    font_scale.to_bits().hash(&mut hasher);
+    let fp = hasher.finish();
+    if fp == 0 { 1 } else { fp }
+}
+
+/// 计算富文本行节点的确定性测量指纹（覆盖基础样式、等宽标志、全部 spans 样式与范围、折行策略、`max_width` 与全局缩放倍率）。
+#[must_use]
+fn compute_rich_text_line_measure_fingerprint(
+    desc: &unbound_widgets::RichTextLineDesc,
+    font_scale: f32,
+) -> u64 {
+    use core::hash::{Hash as _, Hasher as _};
+    let mut hasher = rustc_hash::FxHasher::default();
+    0x5254_4C31_u32.hash(&mut hasher);
+    hash_text_style_for_measure(&desc.base_style, &mut hasher);
+    desc.monospace.hash(&mut hasher);
+    desc.word_wrap.hash(&mut hasher);
+    desc.max_width.map(f32::to_bits).hash(&mut hasher);
+    font_scale.to_bits().hash(&mut hasher);
+    desc.spans.len().hash(&mut hasher);
+    for span in &desc.spans {
+        span.range.start.hash(&mut hasher);
+        span.range.end.hash(&mut hasher);
+        hash_text_style_for_measure(&span.style, &mut hasher);
+    }
+    let fp = hasher.finish();
+    if fp == 0 { 1 } else { fp }
+}
+
+/// 计算支持局部缩放控件的确定性测量指纹（纳入有效缩放倍率）。
+#[must_use]
+fn compute_zoom_measure_fingerprint(effective_zoom: f32) -> u64 {
+    use core::hash::{Hash as _, Hasher as _};
+    let mut hasher = rustc_hash::FxHasher::default();
+    0x5A4F_4F4D_u32.hash(&mut hasher);
+    effective_zoom.to_bits().hash(&mut hasher);
+    let fp = hasher.finish();
+    if fp == 0 { 1 } else { fp }
+}
+
 /// 将全局界面字体族与等宽字体族覆写同步至 [`TextEngine`] 底层字体数据库，并在变更后清空塑形缓存。
 fn apply_font_families_to_engine(
     engine: &mut TextEngine,
@@ -4345,6 +4511,22 @@ pub struct ViewContext {
 }
 
 impl ViewContext {
+    /// 返回归一化后的全局文字字号缩放因子（非有限值回退 `1.0`，钳制到 `0.75..=2.0`）。
+    #[must_use]
+    pub fn font_scale(&self) -> f32 {
+        if self.font_scale.is_finite() {
+            self.font_scale.clamp(0.75, 2.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// 将控件局部 `zoom` 与当前全局 `font_scale` 按乘积叠加并应用安全钳制。
+    #[must_use]
+    pub fn effective_widget_zoom(&self, local_zoom: f32) -> f32 {
+        combine_widget_zoom(local_zoom, self.font_scale())
+    }
+
     /// Returns whether the current window is pinned above other windows.
     #[must_use]
     pub const fn is_always_on_top(&self) -> bool {
@@ -7442,11 +7624,37 @@ impl<'a> ViewBuilder<'a> {
                 desc.height = Dim::px(size.y);
             }
         }
+        let font_scale = self.ctx.font_scale();
+        let mut measure_fp = match &spec {
+            WidgetSpec::Text { style, .. } => {
+                Some(compute_text_measure_fingerprint(style, true, font_scale))
+            }
+            WidgetSpec::TextInline { style, .. } => {
+                Some(compute_text_measure_fingerprint(style, false, font_scale))
+            }
+            WidgetSpec::RichTextLine(rich) => {
+                Some(compute_rich_text_line_measure_fingerprint(rich, font_scale))
+            }
+            _ => None,
+        };
+        let spec = match spec {
+            WidgetSpec::UiWidget(widget) => {
+                let (scaled, zoomed) = scale_erased_ui_widget_for_font_scale(widget, font_scale);
+                if let Some(effective_zoom) = zoomed {
+                    measure_fp = Some(compute_zoom_measure_fingerprint(effective_zoom));
+                }
+                WidgetSpec::UiWidget(scaled)
+            }
+            other => other,
+        };
         let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
         if let Some(size) = intrinsic {
             if let Some(data) = self.world.get_mut(node) {
                 data.measure = Some(size);
             }
+        }
+        if let Some(fp) = measure_fp {
+            self.world.set_measure_fingerprint(node, fp);
         }
         self.pending.push(PendingWidget {
             key: effective_key,
@@ -7471,10 +7679,16 @@ impl<'a> ViewBuilder<'a> {
         &mut self,
         key: u64,
         mut desc: RawNodeDesc,
-        widget: W,
+        mut widget: W,
     ) -> NodeId {
         desc.key = key;
+        let effective_zoom =
+            apply_global_font_scale_to_widget(&mut widget as &mut dyn Any, self.ctx.font_scale());
         let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
+        if let Some(zoom) = effective_zoom {
+            self.world
+                .set_measure_fingerprint(node, compute_zoom_measure_fingerprint(zoom));
+        }
         if let Some(select_desc) =
             (&widget as &dyn Any).downcast_ref::<unbound_widgets::SelectDesc>()
         {
@@ -11586,6 +11800,8 @@ impl<'a> ViewBuilder<'a> {
         }
         let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
         self.world.set_text(node, text.clone());
+        let fp = compute_text_measure_fingerprint(&style, is_long_paragraph, self.ctx.font_scale());
+        self.world.set_measure_fingerprint(node, fp);
         if is_long_paragraph {
             self.pending.push(PendingWidget {
                 key: effective_key,
@@ -11631,6 +11847,8 @@ impl<'a> ViewBuilder<'a> {
         desc.flex_shrink = 1.0;
         let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
         self.world.set_text(node, text.clone());
+        let fp = compute_text_measure_fingerprint(&style, true, self.ctx.font_scale());
+        self.world.set_measure_fingerprint(node, fp);
         self.pending.push(PendingWidget {
             key: effective_key,
             node,
@@ -11725,6 +11943,8 @@ impl<'a> ViewBuilder<'a> {
         }
         let (effective_key, node) = self.reconcile_node(key, desc, core::panic::Location::caller());
         self.world.set_text(node, text.clone());
+        let fp = compute_text_measure_fingerprint(&style, false, self.ctx.font_scale());
+        self.world.set_measure_fingerprint(node, fp);
         self.pending.push(PendingWidget {
             key: effective_key,
             node,
@@ -11809,6 +12029,8 @@ impl<'a> ViewBuilder<'a> {
         let (effective_key, node) =
             self.reconcile_node(key, node_desc, core::panic::Location::caller());
         self.world.set_text(node, desc.text.clone());
+        let fp = compute_rich_text_line_measure_fingerprint(&desc, self.ctx.font_scale());
+        self.world.set_measure_fingerprint(node, fp);
         self.pending.push(PendingWidget {
             key: effective_key,
             node,

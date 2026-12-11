@@ -28,7 +28,7 @@ use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, floor_boundary, focus_underline,
     reduce_text_input,
 };
-use crate::{ControlState, PointerPhase, WidgetOutput};
+use crate::{ControlState, PointerPhase, WidgetOutput, sanitize_widget_zoom};
 
 /// 边框与文本之间的水平内边距（左）。
 pub const AREA_PADDING: f32 = 10.0;
@@ -102,6 +102,8 @@ pub struct TextAreaDesc {
     pub radius: f32,
     /// 调用方塑形所用的行高。
     pub line_height: f32,
+    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
+    pub zoom: f32,
 }
 
 impl TextAreaDesc {
@@ -118,19 +120,68 @@ impl TextAreaDesc {
             z: 725,
             radius: AREA_RADIUS,
             line_height: 20.0,
+            zoom: 1.0,
         }
+    }
+
+    /// 设置局部缩放倍率（非有限值回退 `1.0`，钳制到 `0.5..=3.0`）。
+    #[must_use]
+    pub fn with_zoom(mut self, zoom: f32) -> Self {
+        self.zoom = sanitize_widget_zoom(zoom);
+        self
+    }
+
+    /// 返回归一化后的有效局部缩放倍率。
+    #[must_use]
+    pub fn effective_zoom(&self) -> f32 {
+        sanitize_widget_zoom(self.zoom)
+    }
+
+    /// 返回按局部缩放倍率联动后的有效行高（逻辑像素）。
+    #[must_use]
+    pub fn effective_line_height(&self) -> f32 {
+        let base = if self.line_height.is_finite() && self.line_height > 0.0 {
+            self.line_height
+        } else {
+            20.0
+        };
+        base * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的有效圆角半径（逻辑像素）。
+    #[must_use]
+    pub fn effective_radius(&self) -> f32 {
+        let base = if self.radius.is_finite() && self.radius >= 0.0 {
+            self.radius
+        } else {
+            AREA_RADIUS
+        };
+        base * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的四边内边距 `(left, top, right, bottom)`。
+    #[must_use]
+    pub fn effective_padding(&self) -> (f32, f32, f32, f32) {
+        let z = self.effective_zoom();
+        (
+            AREA_PADDING * z,
+            AREA_PADDING_TOP * z,
+            AREA_PADDING_RIGHT * z,
+            AREA_PADDING_BOTTOM * z,
+        )
     }
 
     /// 文本绘制的目标矩形。
     ///
-    /// 内边距对齐 WinUI `TextControlThemePadding = 10,5,6,6`。
+    /// 内边距按 `zoom` 等比缩放，基准对齐 WinUI `TextControlThemePadding = 10,5,6,6`。
     #[must_use]
     pub fn text_rect(&self) -> Rect {
+        let (pad_left, pad_top, pad_right, pad_bottom) = self.effective_padding();
         Rect::new(
-            self.rect.origin.x + AREA_PADDING,
-            self.rect.origin.y + AREA_PADDING_TOP,
-            (self.rect.size.x - AREA_PADDING - AREA_PADDING_RIGHT).max(0.0),
-            (self.rect.size.y - AREA_PADDING_TOP - AREA_PADDING_BOTTOM).max(0.0),
+            self.rect.origin.x + pad_left,
+            self.rect.origin.y + pad_top,
+            (self.rect.size.x - pad_left - pad_right).max(0.0),
+            (self.rect.size.y - pad_top - pad_bottom).max(0.0),
         )
     }
 
@@ -322,7 +373,8 @@ impl TextAreaState {
     /// 结合逻辑行数与外部排版高度估算当前内容总高度。
     #[must_use]
     pub fn effective_content_height(&self, desc: &TextAreaDesc) -> f32 {
-        let logical_height = logical_lines(self.edit.text()).len() as f32 * desc.line_height;
+        let logical_height =
+            logical_lines(self.edit.text()).len() as f32 * desc.effective_line_height();
         self.content_height
             .map_or(logical_height, |h| h.max(logical_height))
     }
@@ -455,7 +507,8 @@ pub fn emit_text_area(
     } else {
         Token::CONTROL_FILL
     };
-    primitives.push(surface(rect, desc.radius, fill, desc.z));
+    let radius = desc.effective_radius();
+    primitives.push(surface(rect, radius, fill, desc.z));
     // 描边 `ControlStrokeColorDefault` 为 1px（`TextControlBorderThemeThickness = 1`）。
     let border = if control.disabled {
         Token::CONTROL_DISABLED_BORDER
@@ -464,7 +517,7 @@ pub fn emit_text_area(
     };
     primitives.push(outlined(
         rect,
-        desc.radius,
+        radius,
         Token::NONE,
         border,
         1.0,
@@ -476,7 +529,7 @@ pub fn emit_text_area(
     // 始终写入图元池，仅调整不透明度。
     primitives.push(focus_underline(
         rect,
-        desc.radius,
+        radius,
         desc.z,
         if control.focused && !control.disabled {
             1.0
@@ -523,7 +576,7 @@ pub fn emit_text_area(
 
     primitives.push(focus_ring(
         rect.inflate(3.0),
-        desc.radius + 3.0,
+        radius + 3.0,
         Token::FOCUS_RING,
         2.0,
         desc.z,
@@ -542,7 +595,7 @@ pub fn emit_text_area(
     let hit = (!control.disabled).then(|| {
         HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
             .with_shape(Shape::Rounded {
-                radii: [desc.radius; 4],
+                radii: [radius; 4],
             })
             .with_cursor(CursorKind::Text)
     });

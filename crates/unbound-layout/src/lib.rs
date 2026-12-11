@@ -417,11 +417,12 @@ fn hash_text(text: Option<&str>) -> u64 {
     hasher.finish()
 }
 
-/// 节点最近一次同步到 Taffy 的样式、固有测量尺寸、文本指纹与子列表缓存。
+/// 节点最近一次同步到 Taffy 的样式、固有测量尺寸、文本指纹、通用测量指纹与子列表缓存。
 struct NodeSyncCache {
     style: Style,
     measure: Option<Vec2>,
     text_hash: u64,
+    measure_fingerprint: u64,
     children: Vec<taffy::NodeId>,
 }
 
@@ -502,6 +503,7 @@ impl LayoutEngine {
             let style = style_for(world, *id);
             let measure = world.get(*id).and_then(|n| n.measure);
             let text_hash = hash_text(world.text(*id));
+            let measure_fingerprint = world.measure_fingerprint(*id);
             if let Ok(t) = self.taffy.new_leaf_with_context(style.clone(), *id) {
                 self.map.insert(*id, t);
                 self.cache.insert(
@@ -510,6 +512,7 @@ impl LayoutEngine {
                         style,
                         measure,
                         text_hash,
+                        measure_fingerprint,
                         children: Vec::new(),
                     },
                 );
@@ -560,6 +563,7 @@ impl LayoutEngine {
             let style = style_for(world, *id);
             let measure = world.get(*id).and_then(|n| n.measure);
             let text_hash = hash_text(world.text(*id));
+            let measure_fingerprint = world.measure_fingerprint(*id);
             match self.map.get(id).copied() {
                 Some(t) => {
                     if let Some(cached) = self.cache.get_mut(id) {
@@ -568,10 +572,15 @@ impl LayoutEngine {
                             cached.style = style;
                             cached.measure = measure;
                             cached.text_hash = text_hash;
-                        } else if cached.measure != measure || cached.text_hash != text_hash {
+                            cached.measure_fingerprint = measure_fingerprint;
+                        } else if cached.measure != measure
+                            || cached.text_hash != text_hash
+                            || cached.measure_fingerprint != measure_fingerprint
+                        {
                             let _ = self.taffy.mark_dirty(t);
                             cached.measure = measure;
                             cached.text_hash = text_hash;
+                            cached.measure_fingerprint = measure_fingerprint;
                         }
                     } else {
                         let _ = self.taffy.set_style(t, style.clone());
@@ -581,6 +590,7 @@ impl LayoutEngine {
                                 style,
                                 measure,
                                 text_hash,
+                                measure_fingerprint,
                                 children: Vec::new(),
                             },
                         );
@@ -595,6 +605,7 @@ impl LayoutEngine {
                                 style,
                                 measure,
                                 text_hash,
+                                measure_fingerprint,
                                 children: Vec::new(),
                             },
                         );
@@ -2202,6 +2213,131 @@ mod tests {
             engine.world_rect(&w, centered_b).expect("centered_b"),
             full_cb,
             "centered_b parallel",
+        );
+    }
+
+    /// 节点在 `style`、`measure`、`text` 均未变化而仅 `measure_fingerprint` 变更时，
+    /// `LayoutEngine::sync` 必须标脏 Taffy 并触发重新测量以更新 `rect` 高度；指纹不变时不得重复测量。
+    #[test]
+    fn measure_fingerprint_change_triggers_taffy_remeasure_and_unchanged_skips_remeasure() {
+        use std::cell::Cell;
+
+        let mut w = UiWorld::new();
+        let root = w.root();
+        w.node_mut(root).desc.width = Dim::px(320.0);
+        w.node_mut(root).desc.height = Dim::px(600.0);
+        w.node_mut(root).desc.gap_row = 8.0;
+
+        let mut text_desc = RawNodeDesc::container()
+            .width(Dim::percent(100.0))
+            .flags(NodeFlags::WRAP);
+        text_desc.min_width = Dim::px(0.0);
+        text_desc.flex_shrink = 1.0;
+        let text_node = w.insert(root, text_desc, loc());
+        w.set_text(
+            text_node,
+            "Unchanged paragraph content for measure fingerprint relayout regression.",
+        );
+        w.set_measure_fingerprint(text_node, 1001);
+
+        let sibling = w.insert(root, RawNodeDesc::container().size(200.0, 24.0), loc());
+
+        let viewport = Vec2::new(320.0, 600.0);
+        let mut engine = LayoutEngine::new();
+        let measure_calls = Cell::new(0usize);
+        let simulated_height = Cell::new(40.0_f32);
+
+        // 第 1 帧：初始测量（1.0x 高度 = 40px）。
+        engine.solve_with_measurer(&mut w, root, viewport, |id, known_w, _| {
+            if id == text_node {
+                measure_calls.set(measure_calls.get() + 1);
+                let width = known_w.unwrap_or(320.0);
+                return Vec2::new(width, simulated_height.get());
+            }
+            Vec2::ZERO
+        });
+        let calls_after_first = measure_calls.get();
+        assert!(
+            calls_after_first >= 1,
+            "initial solve must measure text node"
+        );
+        let rect_first = engine.rect(text_node).expect("text_node rect");
+        let sibling_first = engine.rect(sibling).expect("sibling rect");
+        assert!(
+            (rect_first.size.y - 40.0).abs() <= 0.5,
+            "initial height should be 40px, got {}",
+            rect_first.size.y
+        );
+        assert!(
+            (sibling_first.origin.y - 48.0).abs() <= 0.5,
+            "sibling should start at y=48px (40 + 8 gap), got {}",
+            sibling_first.origin.y
+        );
+
+        // 第 2 帧：style / measure / text / measure_fingerprint 全部不变，不得重复触发测量。
+        w.set_measure_fingerprint(text_node, 1001);
+        simulated_height.set(120.0);
+        engine.solve_with_measurer(&mut w, root, viewport, |id, known_w, _| {
+            if id == text_node {
+                measure_calls.set(measure_calls.get() + 1);
+                let width = known_w.unwrap_or(320.0);
+                return Vec2::new(width, simulated_height.get());
+            }
+            Vec2::ZERO
+        });
+        assert_eq!(
+            measure_calls.get(),
+            calls_after_first,
+            "unchanged measure_fingerprint must not trigger redundant Taffy remeasure"
+        );
+        assert!(
+            (engine.rect(text_node).expect("text_node rect").size.y - 40.0).abs() <= 0.5,
+            "cached height must remain 40px when fingerprint is unchanged"
+        );
+
+        // 第 3 帧：仅变更 measure_fingerprint（style / measure / text 均完全不变），必须触发重新测量并推进兄弟节点位置。
+        w.set_measure_fingerprint(text_node, 2002);
+        engine.solve_with_measurer(&mut w, root, viewport, |id, known_w, _| {
+            if id == text_node {
+                measure_calls.set(measure_calls.get() + 1);
+                let width = known_w.unwrap_or(320.0);
+                return Vec2::new(width, simulated_height.get());
+            }
+            Vec2::ZERO
+        });
+        assert!(
+            measure_calls.get() > calls_after_first,
+            "changing measure_fingerprint must trigger Taffy remeasure"
+        );
+        let rect_zoomed = engine.rect(text_node).expect("text_node zoomed rect");
+        let sibling_zoomed = engine.rect(sibling).expect("sibling zoomed rect");
+        assert!(
+            (rect_zoomed.size.y - 120.0).abs() <= 0.5,
+            "updated height should be 120px, got {}",
+            rect_zoomed.size.y
+        );
+        assert!(
+            (sibling_zoomed.origin.y - 128.0).abs() <= 0.5,
+            "sibling must shift down to y=128px (120 + 8 gap), got {}",
+            sibling_zoomed.origin.y
+        );
+
+        // 第 4 帧：指纹回退回 1001 并恢复高度 40px，布局必须同步缩回原高度。
+        simulated_height.set(40.0);
+        w.set_measure_fingerprint(text_node, 1001);
+        engine.solve_with_measurer(&mut w, root, viewport, |id, known_w, _| {
+            if id == text_node {
+                measure_calls.set(measure_calls.get() + 1);
+                let width = known_w.unwrap_or(320.0);
+                return Vec2::new(width, simulated_height.get());
+            }
+            Vec2::ZERO
+        });
+        let rect_restored = engine.rect(text_node).expect("text_node restored rect");
+        assert!(
+            (rect_restored.size.y - 40.0).abs() <= 0.5,
+            "restored height should return to 40px, got {}",
+            rect_restored.size.y
         );
     }
 }

@@ -30,7 +30,8 @@ use crate::primitive::{focus_ring, glyphs_colored, instance, outlined, surface, 
 use crate::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
 use crate::virtual_views::FixedVirtualList;
-use crate::{ControlState, WidgetOutput};
+use crate::code_editor::monospace_col_advance;
+use crate::{ControlState, WidgetOutput, sanitize_widget_zoom};
 
 /// 终端行高：与只读代码块 `CODE_LINE_HEIGHT` 同档（20px，匹配 14px 正文）。
 pub const TERMINAL_LINE_HEIGHT: f32 = 20.0;
@@ -604,6 +605,10 @@ pub struct TerminalViewDesc {
     pub font_size: f32,
     /// 固定行高（默认 [`TERMINAL_LINE_HEIGHT`] = `20.0`）。
     pub line_height: f32,
+    /// 局部缩放倍率（默认 `1.0`，钳制在 `0.5..=3.0`）。
+    pub zoom: f32,
+    /// 是否由调用方显式指定过行高（未显式设置时调整字号自动派生行高）。
+    line_height_explicit: bool,
     /// 虚拟列表上下预渲染越界行数（默认 `4`）。
     pub overscan: usize,
     /// 流与日志级别过滤条件。
@@ -627,6 +632,8 @@ impl TerminalViewDesc {
             show_stream_gutter: true,
             font_size: TERMINAL_DEFAULT_FONT_SIZE,
             line_height: TERMINAL_LINE_HEIGHT,
+            zoom: 1.0,
+            line_height_explicit: false,
             overscan: TERMINAL_DEFAULT_OVERSCAN,
             filter: ConsoleFilter::default(),
             search_query: String::new(),
@@ -695,6 +702,79 @@ impl TerminalViewDesc {
         self
     }
 
+    /// 设置正文字号；若尚未显式调用 [`Self::with_line_height`]，按默认行高比自动派生行高。
+    #[must_use]
+    pub fn with_font_size(mut self, font_size: f32) -> Self {
+        self.font_size = font_size;
+        if !self.line_height_explicit && font_size.is_finite() && font_size > 0.0 {
+            self.line_height =
+                font_size * (TERMINAL_LINE_HEIGHT / TERMINAL_DEFAULT_FONT_SIZE);
+        }
+        self
+    }
+
+    /// 设置固定行高（显式覆盖自动派生行高）。
+    #[must_use]
+    pub fn with_line_height(mut self, line_height: f32) -> Self {
+        self.line_height = line_height;
+        self.line_height_explicit = true;
+        self
+    }
+
+    /// 设置局部缩放倍率（非有限值回退 `1.0`，钳制到 `0.5..=3.0`）。
+    #[must_use]
+    pub fn with_zoom(mut self, zoom: f32) -> Self {
+        self.zoom = sanitize_widget_zoom(zoom);
+        self
+    }
+
+    /// 返回归一化后的有效局部缩放倍率。
+    #[must_use]
+    pub fn effective_zoom(&self) -> f32 {
+        sanitize_widget_zoom(self.zoom)
+    }
+
+    /// 返回按局部缩放倍率联动后的有效正文字号（逻辑像素）。
+    #[must_use]
+    pub fn effective_font_size(&self) -> f32 {
+        let base = if self.font_size.is_finite() && self.font_size > 0.0 {
+            self.font_size
+        } else {
+            TERMINAL_DEFAULT_FONT_SIZE
+        };
+        base * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的有效行号字号（逻辑像素）。
+    #[must_use]
+    pub fn effective_line_number_font_size(&self) -> f32 {
+        let z = self.effective_zoom();
+        (self.effective_font_size() - 0.5 * z).max(5.0)
+    }
+
+    /// 返回按局部缩放倍率联动后的垂直内边距（逻辑像素）。
+    #[must_use]
+    pub fn effective_vertical_padding(&self) -> f32 {
+        TERMINAL_VERTICAL_PADDING * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的水平内边距（逻辑像素）。
+    #[must_use]
+    pub fn effective_horizontal_padding(&self) -> f32 {
+        8.0 * self.effective_zoom()
+    }
+
+    /// 返回按局部缩放倍率联动后的容器圆角半径（逻辑像素）。
+    #[must_use]
+    pub fn effective_radius(&self) -> f32 {
+        let base = if self.radius.is_finite() && self.radius >= 0.0 {
+            self.radius
+        } else {
+            4.0
+        };
+        base * self.effective_zoom()
+    }
+
     /// 计算内缩 1px 边框后的视口裁剪矩形。
     #[must_use]
     pub fn viewport_rect(&self) -> Rect {
@@ -706,24 +786,37 @@ impl TerminalViewDesc {
         )
     }
 
-    /// 计算在给定容器矩形下的有效单行高度。
+    /// 计算在给定容器矩形下的有效单行高度（含局部缩放）。
     #[must_use]
     pub fn effective_line_height(&self, rect: Rect) -> f32 {
+        let zoom = self.effective_zoom();
         let base = if self.line_height.is_finite() && self.line_height > 0.0 {
             self.line_height
         } else {
             TERMINAL_LINE_HEIGHT
-        };
-        base.min((rect.height() - 8.0).max(4.0)).max(4.0)
+        } * zoom;
+        if rect.height().is_finite() && rect.height() > 0.0 {
+            base.min((rect.height() - 8.0 * zoom).max(4.0)).max(4.0)
+        } else {
+            base.max(4.0)
+        }
     }
 
-    /// 计算左侧行号边栏实际宽度（隐藏时返回 `0.0`）。
+    /// 计算左侧行号边栏实际宽度（按局部缩放与行数位数动态计算，隐藏时返回 `0.0`）。
     #[must_use]
     pub fn effective_gutter_width(&self, rect: Rect) -> f32 {
-        if self.show_line_numbers {
-            TERMINAL_GUTTER_WIDTH.min(rect.width() * 0.25)
+        if !self.show_line_numbers {
+            return 0.0;
+        }
+        let zoom = self.effective_zoom();
+        let total_lines = self.buffer.as_ref().map_or(self.lines.len(), |b| b.len());
+        let digits = (total_lines.max(1).ilog10() as usize + 1).max(3);
+        let col_w = monospace_col_advance(self.effective_line_number_font_size());
+        let natural = (digits as f32 * col_w + 16.0 * zoom).max(TERMINAL_GUTTER_WIDTH * zoom);
+        if rect.width().is_finite() && rect.width() > 0.0 {
+            natural.min(rect.width() * 0.35)
         } else {
-            0.0
+            natural
         }
     }
 }
@@ -814,14 +907,29 @@ impl TerminalViewState {
         node ^ 0x5456_5343
     }
 
-    /// 按垂直增量更新滚动偏移并自动钳制在合法内容范围内。
-    pub fn scroll_by(&mut self, delta_y: f32, total_lines: usize, viewport_height: f32) {
+    /// 按实际生效行高更新垂直滚动偏移并自动钳制在合法内容范围内。
+    pub fn scroll_by(
+        &mut self,
+        delta_y: f32,
+        total_lines: usize,
+        line_height: f32,
+        viewport_height: f32,
+    ) {
         self.scroll_by_f64(
             f64::from(delta_y),
             total_lines,
-            TERMINAL_LINE_HEIGHT,
+            line_height,
             f64::from(viewport_height),
         );
+    }
+
+    /// 基于描述符当前的有效行高、垂直内边距与视口高度更新垂直滚动偏移。
+    pub fn scroll_by_desc(&mut self, desc: &TerminalViewDesc, delta_y: f32) {
+        let row_count = self.visible_row_count(desc);
+        let line_h = desc.effective_line_height(desc.rect);
+        let pad_y = desc.effective_vertical_padding();
+        let viewport_h = f64::from(desc.viewport_rect().height().max(0.0));
+        self.scroll_by_f64_with_padding(f64::from(delta_y), row_count, line_h, pad_y, viewport_h);
     }
 
     /// 高精度 `f64` 垂直滚动增量更新，并自动维护 `follow_tail_active`。
@@ -832,12 +940,40 @@ impl TerminalViewState {
         line_height: f32,
         viewport_height: f64,
     ) {
-        let vlist = FixedVirtualList::new(total_lines, line_height)
-            .with_padding(Edges::xy(0.0, TERMINAL_VERTICAL_PADDING));
+        let safe_lh = if line_height.is_finite() && line_height > 0.0 {
+            line_height
+        } else {
+            TERMINAL_LINE_HEIGHT
+        };
+        let pad_y = TERMINAL_VERTICAL_PADDING * (safe_lh / TERMINAL_LINE_HEIGHT);
+        self.scroll_by_f64_with_padding(delta_y, total_lines, safe_lh, pad_y, viewport_height);
+    }
+
+    /// 带显式垂直内边距的高精度 `f64` 垂直滚动增量更新，并自动维护 `follow_tail_active`。
+    pub fn scroll_by_f64_with_padding(
+        &mut self,
+        delta_y: f64,
+        total_lines: usize,
+        line_height: f32,
+        vertical_padding: f32,
+        viewport_height: f64,
+    ) {
+        let safe_lh = if line_height.is_finite() && line_height > 0.0 {
+            line_height
+        } else {
+            TERMINAL_LINE_HEIGHT
+        };
+        let safe_pad = if vertical_padding.is_finite() && vertical_padding >= 0.0 {
+            vertical_padding
+        } else {
+            TERMINAL_VERTICAL_PADDING
+        };
+        let vlist =
+            FixedVirtualList::new(total_lines, safe_lh).with_padding(Edges::xy(0.0, safe_pad));
         let max_scroll = (vlist.total_height_f64() - viewport_height.max(0.0)).max(0.0);
         self.scroll_y = (self.scroll_y + delta_y).clamp(0.0, max_scroll);
         self.follow_tail_active =
-            max_scroll <= 0.0 || (max_scroll - self.scroll_y) <= f64::from(line_height) * 0.5;
+            max_scroll <= 0.0 || (max_scroll - self.scroll_y) <= f64::from(safe_lh) * 0.5;
     }
 
     /// 按数据源版本号、过滤器与查询关键字按需刷新过滤索引与检索命中缓存（无变化时 O(1) 返回）。
@@ -1045,8 +1181,8 @@ impl TerminalViewState {
         self.refresh_cache(desc);
         let row_count = self.visible_indices.len();
         let line_h = desc.effective_line_height(desc.rect);
-        let vlist = FixedVirtualList::new(row_count, line_h)
-            .with_padding(Edges::xy(0.0, TERMINAL_VERTICAL_PADDING));
+        let pad_y = desc.effective_vertical_padding();
+        let vlist = FixedVirtualList::new(row_count, line_h).with_padding(Edges::xy(0.0, pad_y));
         let max_scroll = (vlist.total_height_f64() - viewport_height.max(0.0)).max(0.0);
 
         // 1. 处于自动跟随尾部且新日志到达（或首次挂载带 follow_tail）时，自动钉底。
@@ -1188,9 +1324,12 @@ pub fn emit_terminal_view_with_colored_glyphs(
     let rect = desc.rect;
     let z = 700u16;
 
+    let zoom = desc.effective_zoom();
+    let radius = desc.effective_radius();
+    let pad_y = desc.effective_vertical_padding();
+
     // 1. 终端背景：与只读代码块共用 CODE_BG / CODE_TEXT 令牌。
-    out.primitives
-        .push(surface(rect, desc.radius, Token::CODE_BG, z));
+    out.primitives.push(surface(rect, radius, Token::CODE_BG, z));
 
     // 2. 视口裁剪节点（确保行号、高亮、装饰与长文本字形绝不溢出外框）。
     let viewport = desc.viewport_rect();
@@ -1204,8 +1343,7 @@ pub fn emit_terminal_view_with_colored_glyphs(
     // 3. 虚拟列表几何与 ADR-0062 Ephemeral 垂直可滚动区域注册。
     let line_h = desc.effective_line_height(rect);
     let row_count = state.visible_row_count(desc);
-    let vlist = FixedVirtualList::new(row_count, line_h)
-        .with_padding(Edges::xy(0.0, TERMINAL_VERTICAL_PADDING));
+    let vlist = FixedVirtualList::new(row_count, line_h).with_padding(Edges::xy(0.0, pad_y));
     let total_height = vlist.total_height();
     let max_scroll = (vlist.total_height_f64() - f64::from(viewport.height())).max(0.0);
     let effective_scroll_y = state.scroll_y.clamp(0.0, max_scroll);
@@ -1224,7 +1362,7 @@ pub fn emit_terminal_view_with_colored_glyphs(
     let gutter_w = desc.effective_gutter_width(rect);
     let mut gutter_prim = instance(
         Rect::new(rect.origin.x, rect.origin.y, gutter_w, rect.height()),
-        [desc.radius, 0.0, 0.0, desc.radius],
+        [radius, 0.0, 0.0, radius],
         Token::SURFACE_RAISED,
         Token::NONE,
         0.0,
@@ -1242,8 +1380,9 @@ pub fn emit_terminal_view_with_colored_glyphs(
     // 5. 当前光标行高亮（始终发射以满足 stable_shape）。
     let raw_cursor_y =
         rect.origin.y + (vlist.item_offset_f64(state.cursor_line) - effective_scroll_y) as f32;
-    let max_y = (rect.max().y - line_h - 4.0).max(rect.origin.y + 4.0);
-    let cursor_y = raw_cursor_y.clamp(rect.origin.y + 4.0, max_y);
+    let cursor_inset = 4.0 * zoom;
+    let max_y = (rect.max().y - line_h - cursor_inset).max(rect.origin.y + cursor_inset);
+    let cursor_y = raw_cursor_y.clamp(rect.origin.y + cursor_inset, max_y);
     let cursor_rect = Rect::new(
         rect.origin.x + gutter_w,
         cursor_y,
@@ -1252,7 +1391,7 @@ pub fn emit_terminal_view_with_colored_glyphs(
     );
     let mut cursor_prim = instance(
         cursor_rect,
-        [0.0, desc.radius, desc.radius, 0.0],
+        [0.0, radius, radius, 0.0],
         Token::HOVER,
         Token::NONE,
         0.0,
@@ -1384,7 +1523,7 @@ pub fn emit_terminal_view_with_colored_glyphs(
     // 10. 外边框：1px `ControlStrokeColorDefault`（始终发射）。
     out.primitives.push(outlined(
         rect,
-        desc.radius,
+        radius,
         Token::NONE,
         Token::CONTROL_STROKE,
         1.0,
@@ -1395,7 +1534,7 @@ pub fn emit_terminal_view_with_colored_glyphs(
     // 11. 焦点环（始终发射，非聚焦态透明度为 0）。
     out.primitives.push(focus_ring(
         rect,
-        desc.radius,
+        radius,
         Token::FOCUS_RING,
         2.0,
         z + 5,
@@ -1405,7 +1544,7 @@ pub fn emit_terminal_view_with_colored_glyphs(
     out.hit = (!control.disabled).then(|| {
         HitRegion::new(node, BUTTON_LAYER, u32::from(z), rect)
             .with_shape(Shape::Rounded {
-                radii: [desc.radius; 4],
+                radii: [radius; 4],
             })
             .with_cursor(CursorKind::Text)
     });

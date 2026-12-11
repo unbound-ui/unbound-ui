@@ -131,6 +131,9 @@ pub struct NodeData {
     /// 预测量固有尺寸（文本、图像）。布局阶段从不调用文本引擎，
     /// 从而将文本塑形移出布局关键路径。
     pub measure: Option<Vec2>,
+    /// 通用测量指纹：当文本字号、行高、富文本样式、折行策略或全局缩放倍率等测量前提变更时更新，
+    /// 用于在不改动文本字符串与节点样式的情况下精准触发布局标脏与 Taffy 测量缓存失效。
+    pub measure_fingerprint: u64,
     /// `SCROLLABLE` 容器当前的滚动偏移量（逻辑像素）。
     ///
     /// 该偏移量会从子节点的世界位置中减去，使内容移动而容器自身保持原地。
@@ -172,6 +175,7 @@ impl NodeData {
             clip: None,
             rounded_clips: [None, None],
             measure: None,
+            measure_fingerprint: 0,
             scroll_offset: Vec2::ZERO,
             content_size: Vec2::ZERO,
             state_generation: 0,
@@ -801,6 +805,24 @@ impl UiWorld {
     #[must_use]
     pub fn text(&self, id: NodeId) -> Option<&str> {
         self.texts.get(&id).map(String::as_str)
+    }
+
+    /// 设置节点的通用测量指纹；仅当指纹实际发生变化时更新并立即调用 `mark_layout_dirty`。
+    pub fn set_measure_fingerprint(&mut self, id: NodeId, fingerprint: u64) {
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        if node.measure_fingerprint == fingerprint {
+            return;
+        }
+        node.measure_fingerprint = fingerprint;
+        self.mark_layout_dirty(id);
+    }
+
+    /// 读取节点的通用测量指纹（节点不存在时返回 `0`）。
+    #[must_use]
+    pub fn measure_fingerprint(&self, id: NodeId) -> u64 {
+        self.nodes.get(id).map_or(0, |n| n.measure_fingerprint)
     }
 
     /// 为节点设置或覆盖语义调试元数据（不触发布局或常规绘制标脏）。
