@@ -11187,6 +11187,141 @@ impl<'a> ViewBuilder<'a> {
         scroll_node
     }
 
+    /// 声明式自适应纵向滚动视图容器（与 `FlyoutScrollBody::Scrollable` 两趟自适应布局语义同构）。
+    ///
+    /// 外层视口默认配置 `height: Dim::AUTO`、`flex_basis: Dim::AUTO`、`flex_grow: 1.0`、
+    /// `flex_shrink: 1.0`、`min_height: Dim::px(0.0)`，内层内容容器配置 `flex_shrink: 0.0`、
+    /// `height: Dim::AUTO`：
+    /// - 空间充足时在首趟布局自然撑开至内容高度，不激活滚动条；
+    /// - 空间受限时随祖先弹性约束收缩至可用高度并自动激活纵向滚动条。
+    ///
+    /// 遵循 ADR-0062，调用方须显式声明 [`unbound_widgets::ScrollPersistence`]。
+    #[track_caller]
+    pub fn adaptive_scroll_view(
+        &mut self,
+        key: u64,
+        persistence: unbound_widgets::ScrollPersistence,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let mut desc = RawNodeDesc::container()
+            .column()
+            .height(Dim::AUTO)
+            .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
+        desc.flex_basis = Dim::AUTO;
+        desc.flex_grow = 1.0;
+        desc.flex_shrink = 1.0;
+        desc.min_width = Dim::px(0.0);
+        desc.min_height = Dim::px(0.0);
+        self.adaptive_scroll_view_with(key, desc, persistence, build)
+    }
+
+    /// 使用自定义布局描述符与显式 ADR-0062 持久化策略声明自适应纵向滚动视图容器。
+    ///
+    /// 描述符上的 `padding` 与 `gap` 会自动下沉至内层内容容器，以保持外层滚动视口贴边裁切且
+    /// 滚动条紧贴容器边缘；外层与内层弹性约束始终保持与 `FlyoutScrollBody::Scrollable` 同构。
+    #[track_caller]
+    pub fn adaptive_scroll_view_with(
+        &mut self,
+        key: u64,
+        desc: RawNodeDesc,
+        persistence: unbound_widgets::ScrollPersistence,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        self.adaptive_scroll_view_with_visibility(
+            key,
+            desc,
+            unbound_widgets::ScrollBarVisibility::Auto,
+            unbound_widgets::ScrollBarStyle::DEFAULT,
+            persistence,
+            build,
+        )
+    }
+
+    /// 使用完整布局描述符、滚动条可见性策略、样式与显式持久化策略声明自适应纵向滚动视图容器。
+    #[allow(clippy::too_many_arguments)]
+    #[track_caller]
+    pub fn adaptive_scroll_view_with_visibility(
+        &mut self,
+        key: u64,
+        mut desc: RawNodeDesc,
+        scrollbar_visibility: unbound_widgets::ScrollBarVisibility,
+        scrollbar_style: unbound_widgets::ScrollBarStyle,
+        persistence: unbound_widgets::ScrollPersistence,
+        build: impl FnOnce(&mut Self),
+    ) -> NodeId {
+        let content_padding = core::mem::replace(&mut desc.padding, unbound_abi::Edges::ZERO);
+        let content_gap_row = core::mem::replace(&mut desc.gap_row, 0.0);
+        let content_gap_column = core::mem::replace(&mut desc.gap_column, 0.0);
+
+        desc = desc
+            .column()
+            .height(Dim::AUTO)
+            .flags(NodeFlags::CLIP | NodeFlags::SCROLL_Y);
+        desc.flex_basis = Dim::AUTO;
+        desc.flex_grow = 1.0;
+        desc.flex_shrink = 1.0;
+        if desc.min_width == Dim::AUTO {
+            desc.min_width = Dim::px(0.0);
+        }
+        if desc.min_height == Dim::AUTO {
+            desc.min_height = Dim::px(0.0);
+        }
+
+        let (effective_key, scroll_node) =
+            self.reconcile_node(key, desc, core::panic::Location::caller());
+        self.world.set_debug_meta_if_absent(
+            scroll_node,
+            NodeDebugMeta::new("AdaptiveScrollView").with_role_name("ScrollView"),
+        );
+
+        let parent_saved = core::mem::replace(&mut self.parent, scroll_node);
+        let mut inner_desc = RawNodeDesc::container()
+            .column()
+            .width(Dim::percent(100.0))
+            .height(Dim::AUTO)
+            .padding(content_padding);
+        inner_desc.gap_row = content_gap_row;
+        inner_desc.gap_column = content_gap_column;
+        inner_desc.flex_shrink = 0.0;
+
+        let content_key = effective_key
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(17);
+        let (_, content_node) =
+            self.reconcile_node(content_key, inner_desc, core::panic::Location::caller());
+        self.pending.push(PendingWidget {
+            key: effective_key,
+            node: scroll_node,
+            spec: WidgetSpec::ScrollScopeBegin {
+                scroll_key: effective_key,
+                content_node,
+                axis: unbound_widgets::ScrollAxis::Vertical,
+                scrollbar_visibility,
+                scrollbar_style,
+                persistence,
+                viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                scrollbar_host_rect: None,
+                scrollbar_host_node: None,
+            },
+            z_base: self.z_base,
+        });
+        self.parent = content_node;
+        let prev_depth = self.depth;
+        self.depth = self.depth.saturating_add(1);
+        build(self);
+        self.depth = prev_depth;
+        self.pending.push(PendingWidget {
+            key: effective_key
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .wrapping_add(18),
+            node: scroll_node,
+            spec: WidgetSpec::ScrollScopeEnd,
+            z_base: self.z_base,
+        });
+        self.parent = parent_saved;
+        scroll_node
+    }
+
     /// 声明式双轴自动叠加滚动视图容器（当内容在纵向或横向任一方向溢出时自动显示对应悬浮滚动条）。
     #[track_caller]
     pub fn scroll_view_both_with_visibility(
