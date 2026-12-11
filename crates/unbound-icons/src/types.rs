@@ -1040,6 +1040,8 @@ impl SystemIconSource {
 pub enum AnimatedIconPreset {
     /// 刷新箭头顺时针旋转（`progress` 0..1 对应 0°..360°）。
     RefreshSpin,
+    /// 双对向同步箭头顺时针旋转（Win11 更新状态风格，与静态 `FluentIcon::Sync` 无缝衔接）。
+    SyncSpin,
     /// Fluent 环形加载弧动态扫角与旋转。
     Spinner,
     /// 展开/收起箭头角度插值（如 `0° → 90°` 或 `0° → 180°`）。
@@ -1095,6 +1097,7 @@ impl AnimatedIconSource {
         if self.reduced_motion || parent_reduced_motion {
             match self.preset {
                 AnimatedIconPreset::RefreshSpin
+                | AnimatedIconPreset::SyncSpin
                 | AnimatedIconPreset::Spinner
                 | AnimatedIconPreset::Pulse => 0.0,
                 AnimatedIconPreset::ChevronRotate { .. }

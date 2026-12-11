@@ -51,3 +51,8 @@ issue 与 spec 存放在本仓库的 GitHub Issues 中，使用 `gh` CLI 操作�
 - **默认无边框自绘标题栏**：`AppConfig::default()` 已启用 `custom_title_bar: true`（`decorations: false` + 内置 `TitleBarWidget` 拖拽、双击最大化与三键控制），应用只需绘制 `ctx.content_rect()` 内的内容区。
 - **文本与零卡顿刷新**：文本统一经 `UiCanvas::text` / `UiCanvas::text_elided` 渲染（自动走 `TextSystem` + `AtlasSet` 上传）；后台 I/O 必须在独立线程执行，并通过 `WakeHandle::wake()` 唤醒静止的 `FramePacer`，严禁在绘制或事件回调中阻塞网络/IPC。
 - **极简参考**：直接参照 `crates/unbound-ui/examples/hello_window.rs`（约 50 行即可完整运行）。
+
+## 解析矢量描边原语红线
+
+- 绘制圆弧或圆环必须使用单图元解析原语 `primitive::arc_stroke`（`PRIM_ARC`），绘制二/三次贝塞尔曲线使用 `quad_bezier_stroke` / `cubic_bezier_stroke`；严禁在三角函数或参数循环中通过 `surface()` 贴点或 `curve_stroke()` 折线逼近圆弧/曲线（由 `scripts/check_no_dot_stamping.py` 静态门禁强制拦截）。
+- 通用矢量与动画图标的描边线宽必须随光学尺寸比例缩放（覆盖 `16px` 控件图标至 `72px+` Hero 大图标），禁止写死小尺寸像素上限导致大图标笔触失真。
