@@ -30120,6 +30120,7 @@ mod tests {
                         ISLAND_KEY,
                         FlyoutDesc::floating(Rect::new(40.0, 40.0, 220.0, 48.0))
                             .with_kind(OverlayKind::WindowOverlay)
+                            .with_scroll(FlyoutScrollBody::None)
                             .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(16.0, 8.0)))
                             .with_gap(8.0),
                         |island| {
