@@ -306,6 +306,8 @@ pub struct MirrorRuleView {
     pub bypass_proxy: bool,
     /// 镜像失败或校验不通过时是否自动回退下一规则或原站（默认 `true`）。
     pub fallback_to_origin: bool,
+    /// 是否属于系统内置公开 HTTPS 镜像预设。
+    pub builtin: bool,
     /// 最近一次手动探针测速结果（不序列化）。
     #[serde(skip)]
     pub probe_status: MirrorProbeStatus,
@@ -323,6 +325,7 @@ impl Default for MirrorRuleView {
             priority: 100,
             bypass_proxy: true,
             fallback_to_origin: true,
+            builtin: false,
             probe_status: MirrorProbeStatus::Idle,
         }
     }
@@ -347,6 +350,7 @@ impl MirrorRuleView {
             priority,
             bypass_proxy: true,
             fallback_to_origin: true,
+            builtin: false,
             probe_status: MirrorProbeStatus::Idle,
         }
     }
@@ -605,6 +609,46 @@ pub struct ReleaseNotesGroup {
     pub items: Vec<String>,
 }
 
+/// 手动下载与发布页链接集合（纯内存视图数据，零网络 I/O）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateDownloadLinks {
+    /// 当前生效镜像重写直链（无启用镜像时为 `None`）。
+    pub mirror_url: Option<String>,
+    /// 原始发布源直链（例如 GitHub Release 资产直链）。
+    pub direct_url: Option<String>,
+    /// 发布页链接（例如 GitHub Release 页面）。
+    pub release_page_url: Option<String>,
+}
+
+impl UpdateDownloadLinks {
+    /// 是否包含至少一条非空下载或发布页链接。
+    #[must_use]
+    pub fn has_any(&self) -> bool {
+        self.mirror_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty())
+            || self
+                .direct_url
+                .as_deref()
+                .is_some_and(|u| !u.trim().is_empty())
+            || self
+                .release_page_url
+                .as_deref()
+                .is_some_and(|u| !u.trim().is_empty())
+    }
+}
+
+/// 已暂存更新包的校验等级。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UpdateVerificationLevel {
+    /// 已通过远端签名或完整 SHA-256 哈希校验（默认）。
+    #[default]
+    Verified,
+    /// 本地手动导入且未提供远端或手动参考哈希（仅通过归档结构安全检查）。
+    LocalUnverified,
+}
+
 /// 更新流程状态机阶段（纯内存视图投影）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum UpdatePhaseState {
@@ -645,6 +689,19 @@ pub enum UpdatePhaseState {
         /// 当前命中的镜像规则名称（直连原站时为 `None`）。
         active_mirror_name: Option<String>,
     },
+    /// 已暂停下载更新包（保留磁盘断点与下载上下文，支持恢复继续）。
+    Paused {
+        /// 目标版本号。
+        target_version: String,
+        /// 已下载字节数。
+        downloaded_bytes: u64,
+        /// 预计总字节数（`None` 表示未知总长）。
+        total_bytes: Option<u64>,
+        /// 暂停前的进度百分比（`0..=100`，`None` 表示未知总长）。
+        progress_percent: Option<u8>,
+        /// 暂停前命中的镜像规则名称（直连原站时为 `None`）。
+        active_mirror_name: Option<String>,
+    },
     /// 正在执行 SHA-256 与签名校验。
     Verifying {
         /// 目标版本号。
@@ -670,6 +727,12 @@ pub enum UpdatePhaseState {
         diagnostic_detail: Option<String>,
         /// 是否属于网络相关故障（为 `true` 时提供直达网络设置页入口）。
         is_network_related: bool,
+        /// 是否存在可续传的下载断点上下文（为 `true` 时主按钮直接「继续/重试下载」）。
+        can_resume: bool,
+        /// 失败前已执行的重试次数。
+        retry_count: u32,
+        /// 失败时当前命中的镜像规则名称（直连原站或未知时为 `None`）。
+        active_mirror_name: Option<String>,
     },
     /// 用户主动取消了本次更新。
     Cancelled,
@@ -722,6 +785,24 @@ pub struct UpdateSettingsState {
     /// 变更日志折叠卡当前是否展开（默认 `false` 折叠，不序列化）。
     #[serde(skip)]
     pub release_notes_expanded: bool,
+    /// 手动下载与发布页链接集合（不序列化）。
+    #[serde(skip)]
+    pub download_links: UpdateDownloadLinks,
+    /// 手动下载引导折叠卡展开态覆盖（`None` 时默认折叠、失败态自动展开，不序列化）。
+    #[serde(skip)]
+    pub manual_download_expanded: Option<bool>,
+    /// 当前在途更新的增量差分摘要（用于在下载/暂停进度卡展示节省流量徽章，不序列化）。
+    #[serde(skip)]
+    pub active_delta: Option<UpdateDeltaSummary>,
+    /// 本地离线安装包路径（`.zip` / `.tar.gz` / `.tgz`，不序列化）。
+    #[serde(skip)]
+    pub local_package_path: String,
+    /// 本地离线安装包可选 SHA-256 校验和（不序列化）。
+    #[serde(skip)]
+    pub local_package_sha256: String,
+    /// 已暂存更新包的校验等级（用于本地未校验远端哈希提示，不序列化）。
+    #[serde(skip)]
+    pub staged_verification_level: UpdateVerificationLevel,
 }
 
 impl Default for UpdateSettingsState {
@@ -736,6 +817,23 @@ impl Default for UpdateSettingsState {
             allowed_release_repo: None,
             phase: UpdatePhaseState::Idle,
             release_notes_expanded: false,
+            download_links: UpdateDownloadLinks::default(),
+            manual_download_expanded: None,
+            active_delta: None,
+            local_package_path: String::new(),
+            local_package_sha256: String::new(),
+            staged_verification_level: UpdateVerificationLevel::Verified,
+        }
+    }
+}
+
+impl UpdateSettingsState {
+    /// 计算手动下载引导折叠卡当前生效的展开状态（默认折叠，失败态自动展开，尊重用户手动切换）。
+    #[must_use]
+    pub const fn effective_manual_download_expanded(&self) -> bool {
+        match self.manual_download_expanded {
+            Some(expanded) => expanded,
+            None => matches!(self.phase, UpdatePhaseState::Failed { .. }),
         }
     }
 }
