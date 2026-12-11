@@ -43,3 +43,8 @@ workspace = true
 
 [dev-dependencies]
 unbound-platform.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "avoidance_bench"
+harness = false
