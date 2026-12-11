@@ -1156,7 +1156,11 @@ impl<'a> ViewBuilder<'a> {
             OverlayKind::WindowOverlay => {
                 OverlayEntry::window_overlay(effective_key, initial_bounds)
             }
-            OverlayKind::Modal => OverlayEntry::modal(effective_key, initial_bounds, Vec::new()),
+            OverlayKind::Modal => OverlayEntry::modal(
+                effective_key,
+                initial_bounds,
+                unbound_input::ScopeId::from_raw(effective_key),
+            ),
             OverlayKind::Popover => {
                 OverlayEntry::popover(effective_key, geometry_anchor.unwrap_or(0), initial_bounds)
             }
