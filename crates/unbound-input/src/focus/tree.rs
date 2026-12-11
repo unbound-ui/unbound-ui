@@ -449,7 +449,7 @@ impl FocusTree {
                 {
                     return node.config.text_input;
                 }
-                child = link.next_sibling;
+                child = link.next;
             }
         }
         TextInputMode::None
