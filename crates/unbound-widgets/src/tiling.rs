@@ -8,11 +8,11 @@
 //! - **GPU 实例化平铺路径**：当使用 `ClampToEdge`、非匹配寻址模式或 `HalfBrick` 模式时，
 //!   按可见晶格范围发射逐图块实例并共享旋转变换。
 
-use unbound_gpu::{HdrInspectorParams, TextureAddressMode};
 use unbound_gpu::data::{
     BlendMode, ExternalTextureFilter, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
     ImageChannelMask, PrimFlags, PrimType, SubElement,
 };
+use unbound_gpu::{HdrInspectorParams, TextureAddressMode};
 use unbound_math::{Affine2, Rect, Vec2};
 use unbound_theme::Token;
 

@@ -338,8 +338,7 @@ impl<'a> UiCanvas<'a> {
             icon_ctx.resolve_widget_output(&mut output);
         }
         if !output.inspector_params.is_empty() {
-            let inspector_offset =
-                u32::try_from(self.inspector_params.len()).unwrap_or(u32::MAX);
+            let inspector_offset = u32::try_from(self.inspector_params.len()).unwrap_or(u32::MAX);
             if inspector_offset != 0 {
                 for payload in &mut output.payloads {
                     if let Some(idx) = payload.image_extended_inspector_idx() {

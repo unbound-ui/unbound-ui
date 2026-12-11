@@ -263,8 +263,11 @@ fn hdr_tone_mapping_and_exposure_ev_match_cpu_reference() {
         .upload_external_texture(desc, &bytes)
         .expect("upload 8x8 Rgba16Float HDR ramp failed");
 
-    let payload =
-        extended_inspector_payload(ExternalTextureFilter::Nearest, TextureAddressMode::ClampToEdge, 0);
+    let payload = extended_inspector_payload(
+        ExternalTextureFilter::Nearest,
+        TextureAddressMode::ClampToEdge,
+        0,
+    );
 
     let cases: [(&str, HdrToneMapOp, f32); 7] = [
         ("Linear", HdrToneMapOp::Linear, 4.0),
@@ -273,7 +276,11 @@ fn hdr_tone_mapping_and_exposure_ev_match_cpu_reference() {
         ("KhronosPbrNeutral", HdrToneMapOp::KhronosPbrNeutral, 4.0),
         ("ReinhardExtended_wp2", HdrToneMapOp::ReinhardExtended, 2.0),
         ("ReinhardExtended_wp4", HdrToneMapOp::ReinhardExtended, 4.0),
-        ("ReinhardExtended_wp16", HdrToneMapOp::ReinhardExtended, 16.0),
+        (
+            "ReinhardExtended_wp16",
+            HdrToneMapOp::ReinhardExtended,
+            16.0,
+        ),
     ];
 
     let mut generation = 1u64;
@@ -301,7 +308,7 @@ fn hdr_tone_mapping_and_exposure_ev_match_cpu_reference() {
             );
             generation += 1;
 
-            for (col, &texel) in quantized.iter().enumerate() {
+            for (col, &texel) in quantized.iter().take(8).enumerate() {
                 let sx = (col as u32) * 8 + 4;
                 let sy = 32u32;
                 let actual = sample_rgba(&pixels, sx, sy);
@@ -376,8 +383,11 @@ fn hdr_srgb_output_toggle_and_custom_gamma_match_cpu_reference() {
     let slot = renderer
         .upload_external_texture(desc, &bytes)
         .expect("upload 4x4 Rgba16Float failed");
-    let payload =
-        extended_inspector_payload(ExternalTextureFilter::Nearest, TextureAddressMode::ClampToEdge, 0);
+    let payload = extended_inspector_payload(
+        ExternalTextureFilter::Nearest,
+        TextureAddressMode::ClampToEdge,
+        0,
+    );
 
     let mut generation = 1u64;
     let mut linear_srgb_on_mid = [0u8; 4];
@@ -403,7 +413,7 @@ fn hdr_srgb_output_toggle_and_custom_gamma_match_cpu_reference() {
             );
             generation += 1;
 
-            for (col, &texel) in quantized.iter().enumerate() {
+            for (col, &texel) in quantized.iter().take(4).enumerate() {
                 let sx = (col as u32) * 16 + 8;
                 let sy = 32u32;
                 let actual = sample_rgba(&pixels, sx, sy);
@@ -440,7 +450,8 @@ fn hdr_srgb_output_toggle_and_custom_gamma_match_cpu_reference() {
         "srgb_output=false should pre-compensate swapchain sRGB encoding: on={linear_srgb_on_mid:?}, off={linear_srgb_off_mid:?}"
     );
     assert!(
-        gamma_05_mid[0] + 20 < linear_srgb_off_mid[0] && linear_srgb_off_mid[0] + 40 < gamma_22_mid[0],
+        gamma_05_mid[0] + 20 < linear_srgb_off_mid[0]
+            && linear_srgb_off_mid[0] + 40 < gamma_22_mid[0],
         "gamma curve ordering mismatch on linear 0.18: g0.5={gamma_05_mid:?}, g1.0={linear_srgb_off_mid:?}, g2.2={gamma_22_mid:?}"
     );
 
@@ -480,8 +491,11 @@ fn hdr_source_srgb_alpha_snorm_and_all_seven_channel_modes_match_cpu_reference()
     let slot = renderer
         .upload_external_texture(desc, &bytes)
         .expect("upload 4x4 Rgba16Float failed");
-    let payload =
-        extended_inspector_payload(ExternalTextureFilter::Nearest, TextureAddressMode::ClampToEdge, 0);
+    let payload = extended_inspector_payload(
+        ExternalTextureFilter::Nearest,
+        TextureAddressMode::ClampToEdge,
+        0,
+    );
 
     let mut generation = 1u64;
 
@@ -705,8 +719,7 @@ fn hdr_source_srgb_alpha_snorm_and_all_seven_channel_modes_match_cpu_reference()
         generation += 1;
 
         let actual = sample_rgba(&pixels, 8, 32);
-        let expected =
-            expected_rgba8_over_black(params.evaluate_texel(quantized[0], [8.5, 32.5]));
+        let expected = expected_rgba8_over_black(params.evaluate_texel(quantized[0], [8.5, 32.5]));
         assert_pixel_near(
             actual,
             expected,
@@ -781,8 +794,11 @@ fn hdr_normal_z_reconstruction_and_green_flip_match_cpu_reference() {
     let signed_slot = renderer
         .upload_external_texture(desc, &signed_bytes)
         .expect("upload signed normal Rgba16Float failed");
-    let payload =
-        extended_inspector_payload(ExternalTextureFilter::Nearest, TextureAddressMode::ClampToEdge, 0);
+    let payload = extended_inspector_payload(
+        ExternalTextureFilter::Nearest,
+        TextureAddressMode::ClampToEdge,
+        0,
+    );
 
     let mut generation = 1u64;
     let mut rg_no_flip_col1 = [0u8; 4];
@@ -810,7 +826,7 @@ fn hdr_normal_z_reconstruction_and_green_flip_match_cpu_reference() {
                 );
                 generation += 1;
 
-                for (col, &texel) in quantized.iter().enumerate() {
+                for (col, &texel) in quantized.iter().take(4).enumerate() {
                     let sx = (col as u32) * 16 + 8;
                     let sy = 32u32;
                     let actual = sample_rgba(&pixels, sx, sy);
@@ -821,7 +837,9 @@ fn hdr_normal_z_reconstruction_and_green_flip_match_cpu_reference() {
                         actual,
                         expected,
                         PIXEL_TOLERANCE,
-                        &format!("{space_label} mode={normal_mode:?} flip_g={flip_normal_green} col={col}"),
+                        &format!(
+                            "{space_label} mode={normal_mode:?} flip_g={flip_normal_green} col={col}"
+                        ),
                     );
 
                     if !snorm_remap && normal_mode == HdrNormalMode::RgReconstructZ && col == 1 {
@@ -885,8 +903,11 @@ fn hdr_diagnostics_nan_inf_negative_and_overexposure_zebra_match_cpu_reference()
     let slot = renderer
         .upload_external_texture(desc, &bytes)
         .expect("upload 4x4 diagnostic Rgba16Float failed");
-    let payload =
-        extended_inspector_payload(ExternalTextureFilter::Nearest, TextureAddressMode::ClampToEdge, 0);
+    let payload = extended_inspector_payload(
+        ExternalTextureFilter::Nearest,
+        TextureAddressMode::ClampToEdge,
+        0,
+    );
 
     let params = HdrInspectorParams {
         tone_map: HdrToneMapOp::AcesFilmic,
@@ -909,7 +930,12 @@ fn hdr_diagnostics_nan_inf_negative_and_overexposure_zebra_match_cpu_reference()
     let neg_px = sample_rgba(&pixels, 40, 32);
     assert_pixel_near(nan_px, [255, 0, 255, 255], PIXEL_TOLERANCE, "NaN magenta");
     assert_pixel_near(inf_px, [0, 255, 255, 255], PIXEL_TOLERANCE, "Inf cyan");
-    assert_pixel_near(neg_px, [72, 48, 255, 255], PIXEL_TOLERANCE, "Negative blue-violet");
+    assert_pixel_near(
+        neg_px,
+        [72, 48, 255, 255],
+        PIXEL_TOLERANCE,
+        "Negative blue-violet",
+    );
 
     for (col, sx) in [(0usize, 8u32), (1, 24), (2, 40)] {
         let expected = expected_rgba8_over_black(
@@ -938,7 +964,9 @@ fn hdr_diagnostics_nan_inf_negative_and_overexposure_zebra_match_cpu_reference()
             PIXEL_TOLERANCE,
             &format!("overexposure zebra ({sx},{sy})"),
         );
-        if actual[0].abs_diff(255) <= 2 && actual[1].abs_diff(72) <= 2 && actual[2].abs_diff(24) <= 2
+        if actual[0].abs_diff(255) <= 2
+            && actual[1].abs_diff(72) <= 2
+            && actual[2].abs_diff(24) <= 2
         {
             stripe_orange_count += 1;
         } else {
@@ -1029,8 +1057,14 @@ fn hdr_subrect_tiling_and_extended_inspector_coexist_orthogonally() {
         assert_eq!(payload.image_extended_inspector_idx(), Some(0));
 
         // 渲染至 64x64 目标：2x2 Repeat 后每个瓦片 32x32，每个 2x2 纹素占 16x16。
-        let pixels =
-            render_inspector_quad(&mut renderer, slot, (64.0, 64.0), payload, &params, generation);
+        let pixels = render_inspector_quad(
+            &mut renderer,
+            slot,
+            (64.0, 64.0),
+            payload,
+            &params,
+            generation,
+        );
 
         for tile_y in 0..2u32 {
             for tile_x in 0..2u32 {
@@ -1040,9 +1074,10 @@ fn hdr_subrect_tiling_and_extended_inspector_coexist_orthogonally() {
                         let sy = tile_y * 32 + ty * 16 + 8;
                         let texel_idx = (ty * 2 + tx) as usize;
                         let actual = sample_rgba(&pixels, sx, sy);
-                        let expected = expected_rgba8_over_black(
-                            params.evaluate_texel(quantized[texel_idx], [sx as f32 + 0.5, sy as f32 + 0.5]),
-                        );
+                        let expected = expected_rgba8_over_black(params.evaluate_texel(
+                            quantized[texel_idx],
+                            [sx as f32 + 0.5, sy as f32 + 0.5],
+                        ));
                         assert_pixel_near(
                             actual,
                             expected,

@@ -2322,10 +2322,8 @@ mod tests {
         let hdr_desc =
             ManagedExternalTextureDesc::new_with_format(4, 4, ExternalTextureFormat::Rgba16Float)
                 .with_mip_levels(3);
-        let hdr_handle = hub.upload_external_texture_mips(
-            hdr_desc,
-            &[&[0u8; 128], &[0u8; 32], &[0u8; 8]],
-        );
+        let hdr_handle =
+            hub.upload_external_texture_mips(hdr_desc, &[&[0u8; 128], &[0u8; 32], &[0u8; 8]]);
         hub.commit_external_texture_slot(hdr_handle, Ok(49));
         assert_eq!(hub.estimated_tracked_vram_bytes(), 48 + 168);
 
@@ -2333,10 +2331,8 @@ mod tests {
         let r32f_desc =
             ManagedExternalTextureDesc::new_with_format(4, 2, ExternalTextureFormat::R32Float)
                 .with_mip_levels(3);
-        let r32f_handle = hub.upload_external_texture_mips(
-            r32f_desc,
-            &[&[0u8; 32], &[0u8; 8], &[0u8; 4]],
-        );
+        let r32f_handle =
+            hub.upload_external_texture_mips(r32f_desc, &[&[0u8; 32], &[0u8; 8], &[0u8; 4]]);
         hub.commit_external_texture_slot(r32f_handle, Ok(50));
         assert_eq!(hub.estimated_tracked_vram_bytes(), 48 + 168 + 44);
 

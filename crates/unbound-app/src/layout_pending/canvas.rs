@@ -174,8 +174,7 @@ impl<A: Application> AppRuntime<A> {
                         hdr_inspector,
                     } => {
                         let ext_handle = ExternalTextureHandle(*handle);
-                        if let Some((slot, _, _)) =
-                            self.asset_hub.external_texture_slot(ext_handle)
+                        if let Some((slot, _, _)) = self.asset_hub.external_texture_slot(ext_handle)
                         {
                             if self.asset_hub.external_texture_is_linear_float(ext_handle) {
                                 linear_float_slots.push(slot);

@@ -855,11 +855,7 @@ impl HdrInspectorParams {
 
         // 5. SNORM [-1, 1] -> [0, 1] 偏置重映射。
         if self.snorm_remap {
-            rgb = [
-                rgb[0] * 0.5 + 0.5,
-                rgb[1] * 0.5 + 0.5,
-                rgb[2] * 0.5 + 0.5,
-            ];
+            rgb = [rgb[0] * 0.5 + 0.5, rgb[1] * 0.5 + 0.5, rgb[2] * 0.5 + 0.5];
         }
 
         // 6. 值域映射（Range Control）[range_min, range_max] -> [0, 1]。
@@ -876,7 +872,9 @@ impl HdrInspectorParams {
         }
 
         // 7. 曝光 EV 乘法（2^EV）。
-        let ev = self.exposure_ev.clamp(HDR_EXPOSURE_EV_MIN, HDR_EXPOSURE_EV_MAX);
+        let ev = self
+            .exposure_ev
+            .clamp(HDR_EXPOSURE_EV_MIN, HDR_EXPOSURE_EV_MAX);
         let exposure_scale = if ev.abs() > 1.0e-6 { ev.exp2() } else { 1.0 };
         rgb = [
             rgb[0] * exposure_scale,
@@ -1385,7 +1383,10 @@ mod tests {
             },
         };
         let gpu = params.to_gpu_params();
-        assert_eq!(gpu.tone_map_op, crate::data::INSPECTOR_TONEMAP_REINHARD_EXTENDED);
+        assert_eq!(
+            gpu.tone_map_op,
+            crate::data::INSPECTOR_TONEMAP_REINHARD_EXTENDED
+        );
         assert_eq!(gpu.channel_mode, crate::data::INSPECTOR_CHANNEL_RGB);
         assert_eq!(gpu.alpha_mode, crate::data::INSPECTOR_ALPHA_PREMULTIPLIED);
         assert_eq!(gpu.normal_mode, crate::data::INSPECTOR_NORMAL_DXT5NM);

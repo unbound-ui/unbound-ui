@@ -247,7 +247,8 @@ impl<A: Application> AppRuntime<A> {
         if is_linear_float {
             for primitive in &out.primitives {
                 if primitive.prim_type() == PrimType::Image {
-                    if let Some(payload) = out.payloads.get_mut(primitive.extra_payload_idx as usize)
+                    if let Some(payload) =
+                        out.payloads.get_mut(primitive.extra_payload_idx as usize)
                     {
                         *payload = payload.with_image_linear_input(true);
                     }

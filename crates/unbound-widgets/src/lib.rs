@@ -191,10 +191,6 @@ pub use tiling::{
     MAX_TILING_INSTANCES, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
     compute_tiling_range, emit_tiled_image,
 };
-pub use unbound_gpu::{
-    HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode,
-    HdrToneMapOp,
-};
 pub use title_bar::{
     TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
     TITLE_BAR_HEIGHT, TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID,
@@ -202,6 +198,10 @@ pub use title_bar::{
     WindowCaptionButtonControlStates, WindowCaptionButtonEntry, WindowCaptionButtons,
     WindowCaptionButtonsLayout, WindowCaptionButtonsOutput, WindowCaptionFrameHitContract,
     WindowCaptionKind, WindowCaptionLabels, emit_window_caption_buttons,
+};
+pub use unbound_gpu::{
+    HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode,
+    HdrToneMapOp,
 };
 pub use unbound_icons::{
     DuotonePreset, DuotonePresetCategory, FluentColorCategory, FluentColorIcon, FluentIcon,
@@ -3513,8 +3513,7 @@ impl SceneCollector {
             self.node_spans.insert(span_key, (start, end));
         }
         if !output.inspector_params.is_empty() {
-            let inspector_base =
-                u32::try_from(self.inspector_params.len()).unwrap_or(u32::MAX);
+            let inspector_base = u32::try_from(self.inspector_params.len()).unwrap_or(u32::MAX);
             if inspector_base != 0 {
                 for payload in &mut output.payloads {
                     if let Some(idx) = payload.image_extended_inspector_idx() {
@@ -4572,8 +4571,14 @@ mod tests {
         assert_eq!(collector.inspector_params.len(), 2);
         assert_eq!(collector.inspector_params[0], hdr_a.to_gpu_params());
         assert_eq!(collector.inspector_params[1], hdr_b.to_gpu_params());
-        assert_eq!(collector.payloads[0].image_extended_inspector_idx(), Some(0));
-        assert_eq!(collector.payloads[1].image_extended_inspector_idx(), Some(1));
+        assert_eq!(
+            collector.payloads[0].image_extended_inspector_idx(),
+            Some(0)
+        );
+        assert_eq!(
+            collector.payloads[1].image_extended_inspector_idx(),
+            Some(1)
+        );
 
         collector.reset(1);
         assert!(collector.inspector_params.is_empty());
@@ -4607,17 +4612,15 @@ mod tests {
         let mut base = emit_image(20, &desc_a, ControlState::default());
         let mut ext = emit_image(21, &desc_b, ControlState::default());
         let mut overlay = OverlaySurface::popover(22, Rect::new(0.0, 0.0, 64.0, 64.0));
-        overlay
-            .payloads
-            .push(
-                GpuPayload::image_with_channel(
-                    [0.0, 0.0],
-                    [1.0, 1.0],
-                    unbound_gpu::data::ImageChannelMask::Rgba,
-                    true,
-                )
-                .with_extended_inspector_idx(0),
-            );
+        overlay.payloads.push(
+            GpuPayload::image_with_channel(
+                [0.0, 0.0],
+                [1.0, 1.0],
+                unbound_gpu::data::ImageChannelMask::Rgba,
+                true,
+            )
+            .with_extended_inspector_idx(0),
+        );
         ext.overlays.push(overlay);
 
         base.extend(ext);

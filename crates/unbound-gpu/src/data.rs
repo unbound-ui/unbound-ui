@@ -1432,10 +1432,7 @@ impl PushConstants {
     /// 复用计算阶段专用的 `scratch_bda5`（偏移 120）传递当前帧的 `GpuInspectorParams`
     /// 物理设备地址（无扩展检视参数时为 `0`），保持 128B 总尺寸零扩容。
     #[must_use]
-    pub fn from_frame_with_inspector(
-        frame: FramePushConstants,
-        inspector_params_bda: u64,
-    ) -> Self {
+    pub fn from_frame_with_inspector(frame: FramePushConstants, inspector_params_bda: u64) -> Self {
         Self {
             frame,
             scratch_bda5: inspector_params_bda,
@@ -1840,7 +1837,10 @@ mod tests {
     fn extended_inspector_and_subrect_tiling_are_orthogonal() {
         assert_eq!(IMAGE_FLAG_EXTENDED_INSPECTOR, 1 << 15);
         assert_eq!(IMAGE_FLAG_EXTENDED_INSPECTOR & IMAGE_FLAG_SUBRECT_TILE, 0);
-        assert_eq!(IMAGE_FLAG_EXTENDED_INSPECTOR & IMAGE_FLAG_INSPECTOR_PARAMS, 0);
+        assert_eq!(
+            IMAGE_FLAG_EXTENDED_INSPECTOR & IMAGE_FLAG_INSPECTOR_PARAMS,
+            0
+        );
 
         // 先平铺后扩展检视：两者标志与数据均完整保留。
         let tile_then_ext = GpuPayload::image_sampled(

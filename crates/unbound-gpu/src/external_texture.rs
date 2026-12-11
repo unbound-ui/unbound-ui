@@ -1208,8 +1208,14 @@ mod tests {
         assert_eq!(r32f_mips.total_bytes(), 44);
 
         // 非法零尺寸或零 Mip 返回 0；越界 Mip 层数按最大合法层级钳位。
-        assert_eq!(ManagedExternalTextureDesc::new(0, 4, false).total_bytes(), 0);
-        assert_eq!(ManagedExternalTextureDesc::new(4, 0, false).total_bytes(), 0);
+        assert_eq!(
+            ManagedExternalTextureDesc::new(0, 4, false).total_bytes(),
+            0
+        );
+        assert_eq!(
+            ManagedExternalTextureDesc::new(4, 0, false).total_bytes(),
+            0
+        );
         assert_eq!(hdr_mips.with_mip_levels(0).total_bytes(), 0);
         assert_eq!(hdr_mips.with_mip_levels(10).total_bytes(), 168);
     }

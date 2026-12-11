@@ -1273,7 +1273,8 @@ impl Renderer {
     pub fn write_inspector_params(&mut self, params: &[GpuInspectorParams]) {
         self.inspector_params_entries.clear();
         self.inspector_params_entries.extend_from_slice(params);
-        self.inspector_params_generation = self.inspector_params_generation.saturating_add(1).max(1);
+        self.inspector_params_generation =
+            self.inspector_params_generation.saturating_add(1).max(1);
     }
 
     /// 向当前帧扩展检视参数缓冲追加一条 64B 参数记录并返回对应的 `inspector_idx`。
@@ -1281,7 +1282,8 @@ impl Renderer {
     pub fn push_inspector_params(&mut self, params: GpuInspectorParams) -> u32 {
         let idx = self.inspector_params_entries.len() as u32;
         self.inspector_params_entries.push(params);
-        self.inspector_params_generation = self.inspector_params_generation.saturating_add(1).max(1);
+        self.inspector_params_generation =
+            self.inspector_params_generation.saturating_add(1).max(1);
         idx
     }
 
@@ -1291,7 +1293,8 @@ impl Renderer {
             return;
         }
         self.inspector_params_entries.clear();
-        self.inspector_params_generation = self.inspector_params_generation.saturating_add(1).max(1);
+        self.inspector_params_generation =
+            self.inspector_params_generation.saturating_add(1).max(1);
     }
 
     /// 返回指定在飞帧槽位对应的扩展检视参数 BDA 物理地址（无有效参数时返回 `0`）。
@@ -1332,11 +1335,10 @@ impl Renderer {
             .max(16);
         let needed_stride = align_up(raw_bytes.max(GpuInspectorParams::STRIDE as u64), align);
 
-        if self.inspector_params_buffer.is_none() || needed_stride > self.inspector_params_slot_stride {
-            let grown_stride = align_up(
-                needed_stride.next_power_of_two().max(4096),
-                align,
-            );
+        if self.inspector_params_buffer.is_none()
+            || needed_stride > self.inspector_params_slot_stride
+        {
+            let grown_stride = align_up(needed_stride.next_power_of_two().max(4096), align);
             let total_bytes = grown_stride.saturating_mul(slot_count as u64);
             let new_buf = self.gpu.create_buffer(
                 total_bytes,
@@ -1361,9 +1363,9 @@ impl Renderer {
             // SAFETY: `inspector_params_buffer` 为宿主可见映射缓冲，目标槽位已通过围栏退役，
             // 且 `bytes.len() <= inspector_params_slot_stride`。
             unsafe {
-                let ptr = buf
-                    .host_ptr(offset)
-                    .ok_or_else(|| GpuError::Allocation("inspector params buffer not mapped".into()))?;
+                let ptr = buf.host_ptr(offset).ok_or_else(|| {
+                    GpuError::Allocation("inspector params buffer not mapped".into())
+                })?;
                 core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
                 self.gpu.flush(buf, offset, flush_len);
             }
