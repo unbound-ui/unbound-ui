@@ -5422,7 +5422,7 @@ impl WorkspaceWindowShell {
                                 target_window: req.target_window,
                                 candidate: req.candidate.clone(),
                                 desired_window_bounds: req.desired_window_bounds,
-                                launch_token: req.launch_token.clone(),
+                                launch_token: req.launch_token,
                                 content_ids,
                             });
                         }

@@ -146,7 +146,7 @@ fn hit_center_by_node(rt: &AppRuntime<EdgeShellApp>, target_node: u64) -> Option
         .regions
         .iter()
         .find(|r| r.node == target_node)
-        .map(|r| r.rect.center())
+        .map(|r| r.bounds.center())
 }
 
 #[test]
@@ -476,22 +476,23 @@ fn horizontal_slow_drag_400ms_auto_group_and_editor_popover_lifecycle() {
 
     {
         let mut shell = rt.app().shell.borrow_mut();
-        let cg = shell
+        let cg_color = shell
             .workspace()
             .root()
             .find_group(root_group)
             .expect("group")
             .find_color_group(cg_id)
-            .expect("color group");
-        assert_eq!(cg.color, TabGroupColor::Green);
+            .expect("color group")
+            .color;
+        assert_eq!(cg_color, TabGroupColor::Green);
         assert_eq!(
-            cg.color.rgba(false),
+            cg_color.rgba(false),
             workspace_color_group_preset_rgba(2, false)
         );
         shell.set_dark_mode(true);
         assert!(shell.is_dark_mode());
         assert_eq!(
-            cg.color.rgba(true),
+            cg_color.rgba(true),
             workspace_color_group_preset_rgba(2, true)
         );
     }
@@ -646,7 +647,7 @@ fn vertical_slow_drag_400ms_inline_group_actions_reorder_and_4edge_split_dock() 
         let (new_group_id, _, _) = ws
             .attach_color_group_as_split(cg, moved_slots, root_group, SplitDirection::Right)
             .expect("attach color group as right split");
-        assert!(validate_tree(ws.root()).is_ok());
+        assert!(validate_tree(ws.root(), ws.policy()).is_ok());
         let new_group = ws.root().find_group(new_group_id).expect("new split group");
         assert_eq!(new_group.color_groups.len(), 1);
         assert_eq!(new_group.slots.len(), 3);
