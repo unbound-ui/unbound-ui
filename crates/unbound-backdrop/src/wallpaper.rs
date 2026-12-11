@@ -336,11 +336,157 @@ pub enum WallpaperContent {
     SolidColor([u8; 4]),
 }
 
+/// 系统桌面壁纸契合方式（对应 Windows `IDesktopWallpaper::GetPosition()` 的
+/// `DESKTOP_WALLPAPER_POSITION`）。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WallpaperPosition {
+    /// 居中（`DWPOS_CENTER = 0`）。
+    Center,
+    /// 平铺（`DWPOS_TILE = 1`）。
+    Tile,
+    /// 拉伸（`DWPOS_STRETCH = 2`）。
+    Stretch,
+    /// 适应（`DWPOS_FIT = 3`）。
+    Fit,
+    /// 填充（`DWPOS_FILL = 4`，默认契合方式）。
+    #[default]
+    Fill,
+    /// 跨屏（`DWPOS_SPAN = 5`；单屏渲染器可按跨屏虚拟桌面裁切或回退至填充）。
+    Span,
+}
+
+/// 将 Win32 `DESKTOP_WALLPAPER_POSITION` 原始整数值映射为 [`WallpaperPosition`]。
+///
+/// 未知取值安全回退至 [`WallpaperPosition::Fill`]。
+#[must_use]
+pub const fn wallpaper_position_from_dwpos(raw: i32) -> WallpaperPosition {
+    match raw {
+        0 => WallpaperPosition::Center,
+        1 => WallpaperPosition::Tile,
+        2 => WallpaperPosition::Stretch,
+        3 => WallpaperPosition::Fit,
+        4 => WallpaperPosition::Fill,
+        5 => WallpaperPosition::Span,
+        _ => WallpaperPosition::Fill,
+    }
+}
+
+/// Windows 单台显示器经 `IDesktopWallpaper` 查询得到的壁纸条目（纯逻辑接缝输入）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopMonitorWallpaper {
+    /// 该显示器矩形是否与目标窗口/显示器精确匹配。
+    pub rect_matches: bool,
+    /// `IDesktopWallpaper::GetWallpaper` 返回的原始路径文本：
+    /// `None` 表示 COM 查询失败，`Some("")` 表示该显示器明确处于纯色背景模式。
+    pub wallpaper_path: Option<String>,
+}
+
+/// Windows 壁纸解析链路的纯逻辑输入快照（与 Win32 COM / 注册表解耦，供跨平台单测覆盖）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowsWallpaperResolutionInput {
+    /// 虚拟桌面注册表 `Wallpaper` 键值（空串或缺失均视为未设置独立壁纸）。
+    pub virtual_desktop_wallpaper: Option<String>,
+    /// `IDesktopWallpaper` 枚举到的各显示器壁纸条目（COM 不可用时为空）。
+    pub desktop_monitors: Vec<DesktopMonitorWallpaper>,
+    /// `IDesktopWallpaper::GetBackgroundColor()` 解析出的纯色背景（sRGB8 RGBA）。
+    pub background_color: Option<[u8; 4]>,
+    /// `IDesktopWallpaper::GetPosition()` 映射出的系统壁纸契合方式。
+    pub position: WallpaperPosition,
+    /// `SPI_GETDESKWALLPAPER` 返回的传统壁纸路径。
+    pub spi_wallpaper_path: Option<PathBuf>,
+    /// `%APPDATA%\Microsoft\Windows\Themes\TranscodedWallpaper` 残留转码壁纸路径。
+    pub transcoded_wallpaper_path: Option<PathBuf>,
+}
+
+/// Windows 壁纸解析纯逻辑决策函数：
+///
+/// 1. 优先采用非空且文件存在的虚拟桌面独立壁纸；为空或缺失时正常回退至 `IDesktopWallpaper`；
+/// 2. 在 `IDesktopWallpaper` 条目中，若目标显示器精确匹配（`rect_matches == true`）：
+///    - 返回有效文件路径时直接采用该图片；
+///    - 返回空串 `""` 时**直接短路返回 `WallpaperContent::SolidColor`**，严禁穿透读取
+///      `SPI_GETDESKWALLPAPER` 或残留 `TranscodedWallpaper`；
+/// 3. 若未匹配到具体目标显示器，优先取首个有效显示器图片；若所有成功返回的显示器均为
+///    空串 `""`，同样短路返回 `WallpaperContent::SolidColor`；
+/// 4. 仅在 `IDesktopWallpaper` 不可用或未得出明确结论时，才回退至
+///    `SPI_GETDESKWALLPAPER` → `TranscodedWallpaper` → `background_color`。
+#[must_use]
+pub fn resolve_windows_wallpaper_content<F>(
+    input: &WindowsWallpaperResolutionInput,
+    is_file: F,
+) -> Option<WallpaperContent>
+where
+    F: Fn(&Path) -> bool,
+{
+    if let Some(raw) = input.virtual_desktop_wallpaper.as_deref() {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let path = PathBuf::from(trimmed);
+            if is_file(&path) {
+                return Some(WallpaperContent::ImagePath(path));
+            }
+        }
+    }
+
+    let mut first_valid: Option<PathBuf> = None;
+    let mut saw_empty_monitor = false;
+    for monitor in &input.desktop_monitors {
+        let Some(raw) = monitor.wallpaper_path.as_deref() else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            if monitor.rect_matches {
+                if let Some(rgba) = input.background_color {
+                    return Some(WallpaperContent::SolidColor(rgba));
+                }
+            }
+            saw_empty_monitor = true;
+            continue;
+        }
+        let path = PathBuf::from(trimmed);
+        if is_file(&path) {
+            if monitor.rect_matches {
+                return Some(WallpaperContent::ImagePath(path));
+            }
+            if first_valid.is_none() {
+                first_valid = Some(path);
+            }
+        }
+    }
+
+    if let Some(path) = first_valid {
+        return Some(WallpaperContent::ImagePath(path));
+    }
+    if saw_empty_monitor {
+        if let Some(rgba) = input.background_color {
+            return Some(WallpaperContent::SolidColor(rgba));
+        }
+    }
+
+    if let Some(path) = input
+        .spi_wallpaper_path
+        .as_ref()
+        .filter(|p| !p.as_os_str().is_empty() && is_file(p))
+    {
+        return Some(WallpaperContent::ImagePath(path.clone()));
+    }
+    if let Some(path) = input
+        .transcoded_wallpaper_path
+        .as_ref()
+        .filter(|p| !p.as_os_str().is_empty() && is_file(p))
+    {
+        return Some(WallpaperContent::ImagePath(path.clone()));
+    }
+    input.background_color.map(WallpaperContent::SolidColor)
+}
+
 /// 面向具体窗口/显示器解析出的桌面壁纸与屏幕几何结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedWallpaper {
     /// 壁纸内容（图片路径或纯色背景）。
     pub content: WallpaperContent,
+    /// 系统桌面壁纸契合方式（Windows 来自 `IDesktopWallpaper::GetPosition()`，其他平台默认 `Fill`）。
+    pub position: WallpaperPosition,
     /// 目标显示器旋转后的真实物理像素矩形（未知时为 `None`）。
     pub monitor_rect: Option<crate::plan::PixelRect>,
     /// 窗口所在虚拟桌面 GUID 字符串（仅 Windows 虚拟桌面模式可用）。
@@ -388,6 +534,7 @@ pub fn resolve_wallpaper(query: WallpaperQuery) -> Option<ResolvedWallpaper> {
         let path = wallpaper_path()?;
         Some(ResolvedWallpaper {
             content: WallpaperContent::ImagePath(path),
+            position: WallpaperPosition::Fill,
             monitor_rect: primary_screen_rect(),
             virtual_desktop_id: None,
         })
@@ -417,6 +564,7 @@ pub fn wallpaper_stamp_for_query(query: WallpaperQuery) -> Option<WallpaperStamp
             let since_epoch = modified.duration_since(SystemTime::UNIX_EPOCH).ok()?;
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             path.hash(&mut hasher);
+            resolved.position.hash(&mut hasher);
             if let Some(rect) = resolved.monitor_rect {
                 rect.width.hash(&mut hasher);
                 rect.height.hash(&mut hasher);
@@ -872,8 +1020,9 @@ fn windows_resolve_wallpaper_in_sta(query: WallpaperQuery) -> Option<ResolvedWal
         })
         .or_else(primary_screen_rect);
 
-    // 2. 优先尝试虚拟桌面独立壁纸（`IVirtualDesktopManager::GetWindowDesktopId`）。
+    // 2. 尝试读取虚拟桌面独立壁纸（`IVirtualDesktopManager::GetWindowDesktopId`）。
     let mut virtual_desktop_id: Option<String> = None;
+    let mut virtual_desktop_wallpaper: Option<String> = None;
     if let Some(hwnd) = target_hwnd {
         // SAFETY: 当前线程已处于 STA COM 套间。
         if let Ok(vdm) = unsafe {
@@ -886,30 +1035,30 @@ fn windows_resolve_wallpaper_in_sta(query: WallpaperQuery) -> Option<ResolvedWal
                     "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops\\Desktops\\{guid_str}"
                 );
                 virtual_desktop_id = Some(guid_str);
-                if let Some(wp) = windows_read_registry_sz(&subkey, "Wallpaper") {
-                    let path = PathBuf::from(wp);
-                    if path.is_file() {
-                        return Some(ResolvedWallpaper {
-                            content: WallpaperContent::ImagePath(path),
-                            monitor_rect,
-                            virtual_desktop_id,
-                        });
-                    }
-                }
+                virtual_desktop_wallpaper = windows_read_registry_sz(&subkey, "Wallpaper");
             }
         }
     }
 
-    // 3. 尝试多显示器独立壁纸（`IDesktopWallpaper::GetWallpaper(monitorID)`），并缓存纯色兜底。
-    let mut solid_fallback: Option<[u8; 4]> = None;
+    // 3. 通过 `IDesktopWallpaper` 采集壁纸契合方式、系统纯色背景及多显示器独立壁纸条目。
+    let mut position = WallpaperPosition::Fill;
+    let mut background_color: Option<[u8; 4]> = None;
+    let mut desktop_monitors = Vec::new();
     // SAFETY: 当前线程已处于 STA COM 套间。
     if let Ok(dw) =
         unsafe { CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL) }
     {
-        let mut matched_path: Option<PathBuf> = None;
-        // SAFETY: 读取多显示器总数。
+        // SAFETY: 查询系统全局壁纸契合方式（居中/平铺/拉伸/适应/填充/跨屏）。
+        if let Ok(raw_pos) = unsafe { dw.GetPosition() } {
+            position = wallpaper_position_from_dwpos(raw_pos.0);
+        }
+        // SAFETY: 读取系统桌面纯色背景，供纯色模式短路与最终兜底使用。
+        if let Ok(colorref) = unsafe { dw.GetBackgroundColor() } {
+            background_color = Some(colorref_to_rgba8(colorref.0));
+        }
+        // SAFETY: 读取多显示器总数并逐一查询对应壁纸路径。
         if let Ok(count) = unsafe { dw.GetMonitorDevicePathCount() } {
-            let mut first_valid: Option<PathBuf> = None;
+            desktop_monitors.reserve(count as usize);
             for idx in 0..count {
                 // SAFETY: `idx < count`，返回的 `PWSTR` 由 `CoTaskMemFree` 释放。
                 let Ok(monitor_id) = (unsafe { dw.GetMonitorDevicePathAt(idx) }) else {
@@ -925,57 +1074,47 @@ fn windows_resolve_wallpaper_in_sta(query: WallpaperQuery) -> Option<ResolvedWal
                     })
                 });
 
-                // SAFETY: 查询该显示器对应壁纸路径。
+                // SAFETY: 查询该显示器对应壁纸路径（纯色模式下返回空串 `""`）。
                 let wp_pwstr: Option<PWSTR> = unsafe { dw.GetWallpaper(PCWSTR(monitor_id.0)) }.ok();
                 // SAFETY: 释放 `GetMonitorDevicePathAt` 返回的 COM 内存。
                 unsafe { CoTaskMemFree(Some(monitor_id.0.cast())) };
 
-                if let Some(wp) = wp_pwstr {
+                let wallpaper_path = if let Some(wp) = wp_pwstr {
                     // SAFETY: `wp` 为 COM 返回的 NUL 结尾 UTF-16 字符串。
                     let text = unsafe { wp.to_string() }.ok();
                     // SAFETY: 释放 `GetWallpaper` 返回的 COM 内存。
                     unsafe { CoTaskMemFree(Some(wp.0.cast())) };
-                    if let Some(path_str) = text {
-                        let path = PathBuf::from(path_str.trim());
-                        if path.is_file() {
-                            if rect_matches {
-                                matched_path = Some(path);
-                                break;
-                            }
-                            if first_valid.is_none() {
-                                first_valid = Some(path);
-                            }
-                        }
-                    }
-                }
+                    text
+                } else {
+                    None
+                };
+                desktop_monitors.push(DesktopMonitorWallpaper {
+                    rect_matches,
+                    wallpaper_path,
+                });
             }
-            if matched_path.is_none() {
-                matched_path = first_valid;
-            }
-        }
-        if let Some(path) = matched_path {
-            return Some(ResolvedWallpaper {
-                content: WallpaperContent::ImagePath(path),
-                monitor_rect,
-                virtual_desktop_id,
-            });
-        }
-        // SAFETY: 无图片壁纸时读取系统桌面纯色背景作为兜底。
-        if let Ok(colorref) = unsafe { dw.GetBackgroundColor() } {
-            solid_fallback = Some(colorref_to_rgba8(colorref.0));
         }
     }
 
-    // 4. 兜底链：`SPI_GETDESKWALLPAPER` → `TranscodedWallpaper` → `GetBackgroundColor`。
-    if let Some(path) = windows_wallpaper_path().or_else(windows_transcoded_wallpaper_path) {
-        return Some(ResolvedWallpaper {
-            content: WallpaperContent::ImagePath(path),
-            monitor_rect,
-            virtual_desktop_id,
-        });
-    }
-    solid_fallback.map(|rgba| ResolvedWallpaper {
-        content: WallpaperContent::SolidColor(rgba),
+    // 4. 先走纯逻辑主链路（虚拟桌面 → IDesktopWallpaper 多屏与纯色短路），
+    //    仅在未命中明确结论时再查询传统 SPI / TranscodedWallpaper 兜底。
+    let mut input = WindowsWallpaperResolutionInput {
+        virtual_desktop_wallpaper,
+        desktop_monitors,
+        background_color,
+        position,
+        spi_wallpaper_path: None,
+        transcoded_wallpaper_path: None,
+    };
+    let content = resolve_windows_wallpaper_content(&input, Path::is_file).or_else(|| {
+        input.spi_wallpaper_path = windows_wallpaper_path();
+        input.transcoded_wallpaper_path = windows_transcoded_wallpaper_path();
+        resolve_windows_wallpaper_content(&input, Path::is_file)
+    })?;
+
+    Some(ResolvedWallpaper {
+        content,
+        position: input.position,
         monitor_rect,
         virtual_desktop_id,
     })
@@ -1105,5 +1244,137 @@ mod tests {
         let query = WallpaperQuery::for_window(42).with_monitor(99);
         assert_eq!(query.hwnd, Some(42));
         assert_eq!(query.monitor_handle, Some(99));
+    }
+
+    #[test]
+    fn wallpaper_position_maps_all_dwpos_values_and_defaults_unknown_to_fill() {
+        assert_eq!(wallpaper_position_from_dwpos(0), WallpaperPosition::Center);
+        assert_eq!(wallpaper_position_from_dwpos(1), WallpaperPosition::Tile);
+        assert_eq!(wallpaper_position_from_dwpos(2), WallpaperPosition::Stretch);
+        assert_eq!(wallpaper_position_from_dwpos(3), WallpaperPosition::Fit);
+        assert_eq!(wallpaper_position_from_dwpos(4), WallpaperPosition::Fill);
+        assert_eq!(wallpaper_position_from_dwpos(5), WallpaperPosition::Span);
+        assert_eq!(wallpaper_position_from_dwpos(-1), WallpaperPosition::Fill);
+        assert_eq!(wallpaper_position_from_dwpos(99), WallpaperPosition::Fill);
+        assert_eq!(WallpaperPosition::default(), WallpaperPosition::Fill);
+    }
+
+    #[test]
+    fn windows_wallpaper_short_circuits_solid_color_without_reading_transcoded_residue() {
+        let solid = [0x10, 0x20, 0x30, 0xFF];
+        let input = WindowsWallpaperResolutionInput {
+            virtual_desktop_wallpaper: None,
+            desktop_monitors: vec![
+                DesktopMonitorWallpaper {
+                    rect_matches: false,
+                    wallpaper_path: Some("C:\\Users\\demo\\other.jpg".to_owned()),
+                },
+                DesktopMonitorWallpaper {
+                    rect_matches: true,
+                    wallpaper_path: Some(String::new()),
+                },
+            ],
+            background_color: Some(solid),
+            position: WallpaperPosition::Center,
+            spi_wallpaper_path: Some(PathBuf::from("C:\\Users\\demo\\stale_spi.jpg")),
+            transcoded_wallpaper_path: Some(PathBuf::from(
+                "C:\\Users\\demo\\AppData\\Roaming\\Microsoft\\Windows\\Themes\\TranscodedWallpaper",
+            )),
+        };
+
+        assert_eq!(
+            resolve_windows_wallpaper_content(&input, |_| true),
+            Some(WallpaperContent::SolidColor(solid))
+        );
+    }
+
+    #[test]
+    fn windows_wallpaper_empty_virtual_desktop_falls_back_to_desktop_wallpaper() {
+        let mon_path = PathBuf::from("C:\\Users\\demo\\monitor_b.png");
+        let input_with_image = WindowsWallpaperResolutionInput {
+            virtual_desktop_wallpaper: Some("   ".to_owned()),
+            desktop_monitors: vec![DesktopMonitorWallpaper {
+                rect_matches: true,
+                wallpaper_path: Some(mon_path.to_string_lossy().into_owned()),
+            }],
+            background_color: Some([0x22, 0x33, 0x44, 0xFF]),
+            position: WallpaperPosition::Fit,
+            spi_wallpaper_path: None,
+            transcoded_wallpaper_path: None,
+        };
+        assert_eq!(
+            resolve_windows_wallpaper_content(&input_with_image, |p| p == mon_path),
+            Some(WallpaperContent::ImagePath(mon_path))
+        );
+
+        let solid = [0x05, 0x60, 0xA8, 0xFF];
+        let input_with_solid = WindowsWallpaperResolutionInput {
+            virtual_desktop_wallpaper: Some(String::new()),
+            desktop_monitors: vec![DesktopMonitorWallpaper {
+                rect_matches: true,
+                wallpaper_path: Some(String::new()),
+            }],
+            background_color: Some(solid),
+            position: WallpaperPosition::Span,
+            spi_wallpaper_path: None,
+            transcoded_wallpaper_path: Some(PathBuf::from("C:\\stale\\TranscodedWallpaper")),
+        };
+        assert_eq!(
+            resolve_windows_wallpaper_content(&input_with_solid, |_| true),
+            Some(WallpaperContent::SolidColor(solid))
+        );
+    }
+
+    #[test]
+    fn windows_wallpaper_prefers_valid_virtual_desktop_and_handles_com_fallback() {
+        let vd_path = PathBuf::from("C:\\Users\\demo\\desktop2.jpg");
+        let input_vd = WindowsWallpaperResolutionInput {
+            virtual_desktop_wallpaper: Some(vd_path.to_string_lossy().into_owned()),
+            desktop_monitors: vec![DesktopMonitorWallpaper {
+                rect_matches: true,
+                wallpaper_path: Some(String::new()),
+            }],
+            background_color: Some([0x11, 0x22, 0x33, 0xFF]),
+            position: WallpaperPosition::Stretch,
+            spi_wallpaper_path: None,
+            transcoded_wallpaper_path: None,
+        };
+        assert_eq!(
+            resolve_windows_wallpaper_content(&input_vd, |p| p == vd_path),
+            Some(WallpaperContent::ImagePath(vd_path))
+        );
+
+        // 未指定目标显示器且所有返回路径均为空串时同样短路为纯色，不穿透残留转码壁纸
+        let solid = [0x44, 0x55, 0x66, 0xFF];
+        let input_all_empty = WindowsWallpaperResolutionInput {
+            virtual_desktop_wallpaper: None,
+            desktop_monitors: vec![DesktopMonitorWallpaper {
+                rect_matches: false,
+                wallpaper_path: Some(String::new()),
+            }],
+            background_color: Some(solid),
+            position: WallpaperPosition::Tile,
+            spi_wallpaper_path: None,
+            transcoded_wallpaper_path: Some(PathBuf::from("C:\\stale\\TranscodedWallpaper")),
+        };
+        assert_eq!(
+            resolve_windows_wallpaper_content(&input_all_empty, |_| true),
+            Some(WallpaperContent::SolidColor(solid))
+        );
+
+        // IDesktopWallpaper COM 不可用时回退至 TranscodedWallpaper
+        let transcoded = PathBuf::from("C:\\Users\\demo\\TranscodedWallpaper");
+        let input_com_failed = WindowsWallpaperResolutionInput {
+            virtual_desktop_wallpaper: None,
+            desktop_monitors: Vec::new(),
+            background_color: None,
+            position: WallpaperPosition::Fill,
+            spi_wallpaper_path: None,
+            transcoded_wallpaper_path: Some(transcoded.clone()),
+        };
+        assert_eq!(
+            resolve_windows_wallpaper_content(&input_com_failed, |p| p == transcoded),
+            Some(WallpaperContent::ImagePath(transcoded))
+        );
     }
 }

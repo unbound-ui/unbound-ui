@@ -437,6 +437,7 @@ pub fn emit_canvas_toolbar(
             hit: (!control.disabled).then(|| {
                 HitRegion::new(node, CONTROL_LAYER, u32::from(desc.z), rect)
                     .with_cursor(CursorKind::Pointer)
+                    .with_block_ancestor_hover(true)
             }),
             sub_hits: sub_hits.into(),
             a11y: Some(a11y),
@@ -536,5 +537,34 @@ mod tests {
         let mut state = CanvasToolbarState::new(1.0);
         state.set_tool(CanvasTool::Pen);
         assert_eq!(state.active, CanvasTool::Pen);
+    }
+
+    #[test]
+    fn canvas_toolbar_background_blocks_ancestor_hover_to_stage() {
+        use unbound_input::{PointerConfig, Router};
+
+        let desc = desc();
+        let state = CanvasToolbarState::new(1.0);
+        let emitted = emit_canvas_toolbar(6, &desc, &state, &[], ControlState::default());
+        let bar_hit = emitted.output.hit.clone().expect("canvas toolbar hit");
+        assert!(bar_hit.block_ancestor_hover);
+
+        let stage_hit =
+            HitRegion::new(9001, CONTROL_LAYER, 1, desc.viewport).with_ancestor_hover(true);
+        let mut collector = crate::SceneCollector::default();
+        collector.push(
+            9001,
+            WidgetOutput {
+                hit: Some(stage_hit),
+                ..WidgetOutput::default()
+            },
+        );
+        collector.push(6, emitted.output);
+
+        let mut router = Router::new(PointerConfig::default());
+        router.set_regions(collector.regions);
+        let _ = router.pointer_move(desc.rect().center());
+        assert_eq!(router.hover(), Some(6));
+        assert!(!router.is_hovered(9001));
     }
 }

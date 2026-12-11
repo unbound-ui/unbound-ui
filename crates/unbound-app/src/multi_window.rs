@@ -4745,12 +4745,10 @@ impl<A: Application> MultiWindowCoordinator<A> {
         ctx.sync_theme_at(window, now_secs, trigger_secs);
         ctx.sync_appearance(window);
         ctx.last_frame = Instant::now();
-        #[cfg(windows)]
-        if let Some(raw_window_handle::RawWindowHandle::Win32(handle)) =
-            unbound_platform::backend::raw_window_handle(window)
-        {
-            ctx.native_hwnd = Some(handle.hwnd.get());
-        }
+        let (native_hwnd, monitor_id) = crate::extract_platform_window_handles(window);
+        ctx.native_hwnd = native_hwnd;
+        ctx.runtime.set_native_hwnd(native_hwnd);
+        ctx.runtime.set_monitor_id(monitor_id);
 
         let caps = window.capabilities();
         self.floating_host.set_capabilities(caps);

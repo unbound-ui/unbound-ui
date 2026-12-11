@@ -1403,3 +1403,291 @@ fn bilingual_strings_and_search_cover_new_updates_and_mirror_restore_entries() {
         );
     }
 }
+
+#[test]
+fn appearance_theme_preview_card_selector_decodes_all_four_cards_and_keeps_legacy_select() {
+    use super::view::{
+        SETTINGS_SELECT_THEME_KEY, SETTINGS_THEME_CARD_DARK_KEY,
+        SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY, SETTINGS_THEME_CARD_LIGHT_KEY,
+        SETTINGS_THEME_CARD_SYSTEM_KEY, SettingsActionDecoder,
+    };
+    use unbound_app::settings::select_option_key;
+
+    let state = SettingsState::default();
+    let mut view_state = SettingsViewState::default();
+    let registry = SettingsRegistry::with_default_modules();
+
+    // 4 张横向主题预览卡依次解码为对应 ThemePreference。
+    for (key, expected) in [
+        (SETTINGS_THEME_CARD_DARK_KEY, ThemePreference::Dark),
+        (SETTINGS_THEME_CARD_LIGHT_KEY, ThemePreference::Light),
+        (
+            SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY,
+            ThemePreference::HighContrast,
+        ),
+        (SETTINGS_THEME_CARD_SYSTEM_KEY, ThemePreference::System),
+    ] {
+        assert_eq!(
+            SettingsActionDecoder::decode(key, &state, &mut view_state, &registry),
+            Some(SettingsEvent::ThemeChanged(expected))
+        );
+    }
+
+    // 保留历史下拉键兼容解码，避免破坏既有单测与外部调用方。
+    for (idx, expected) in [
+        (0, ThemePreference::System),
+        (1, ThemePreference::Light),
+        (2, ThemePreference::Dark),
+        (3, ThemePreference::HighContrast),
+    ] {
+        assert_eq!(
+            SettingsActionDecoder::decode(
+                select_option_key(SETTINGS_SELECT_THEME_KEY, idx),
+                &state,
+                &mut view_state,
+                &registry,
+            ),
+            Some(SettingsEvent::ThemeChanged(expected))
+        );
+    }
+
+    // 确认 "appearance.theme" 搜索索引条目在双语环境下依然有效。
+    let en_hits = SettingsSearchIndex::search(&registry, "theme", Locale::EnUs, 10);
+    assert!(en_hits.iter().any(|h| h.item_id == "appearance.theme"));
+    let zh_hits = SettingsSearchIndex::search(&registry, "主题", Locale::ZhCn, 10);
+    assert!(zh_hits.iter().any(|h| h.item_id == "appearance.theme"));
+}
+
+#[test]
+fn appearance_module_renders_four_theme_preview_cards_in_order_wraps_and_highlights_search() {
+    use super::NoopSettingsHooks;
+    use super::view::{
+        SETTINGS_SELECT_THEME_KEY, SETTINGS_THEME_CARD_DARK_KEY,
+        SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY, SETTINGS_THEME_CARD_LIGHT_KEY,
+        SETTINGS_THEME_CARD_SYSTEM_KEY, SettingsViewConfig, render_settings_view,
+    };
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, mix_key,
+    };
+    use unbound_math::Vec2;
+    use unbound_theme::Token;
+
+    const ROOT_KEY: u64 = 0x9201_1201;
+
+    struct ThemeSelectorTestApp {
+        module: BuiltinSettingsModule,
+        sticky_preview: bool,
+    }
+
+    impl Application for ThemeSelectorTestApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            let state = SettingsState::default();
+            let mut vs = SettingsViewState::new();
+            vs.active_module = SettingsModuleId::Builtin(self.module);
+            (state, vs, SettingsRegistry::with_default_modules())
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg =
+                SettingsViewConfig::new(Locale::EnUs).with_sticky_preview_card(self.sticky_preview);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    // 1. 宽视口下 4 张主题预览卡按深色/浅色/高对比/跟随系统横向单行排列，且不再渲染旧下拉框。
+    let mut rt = AppRuntime::new(
+        ThemeSelectorTestApp {
+            module: BuiltinSettingsModule::Appearance,
+            sticky_preview: false,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt.frame(0.0);
+
+    let dark_rect = rt
+        .widget_rect(SETTINGS_THEME_CARD_DARK_KEY)
+        .expect("dark theme preview card must render");
+    let light_rect = rt
+        .widget_rect(SETTINGS_THEME_CARD_LIGHT_KEY)
+        .expect("light theme preview card must render");
+    let hc_rect = rt
+        .widget_rect(SETTINGS_THEME_CARD_HIGH_CONTRAST_KEY)
+        .expect("high-contrast theme preview card must render");
+    let system_rect = rt
+        .widget_rect(SETTINGS_THEME_CARD_SYSTEM_KEY)
+        .expect("system tri-split theme preview card must render");
+
+    assert!(dark_rect.origin.x < light_rect.origin.x);
+    assert!(light_rect.origin.x < hc_rect.origin.x);
+    assert!(hc_rect.origin.x < system_rect.origin.x);
+    assert!((dark_rect.origin.y - system_rect.origin.y).abs() < 1.0);
+    assert!(
+        rt.widget_rect(SETTINGS_SELECT_THEME_KEY).is_none(),
+        "legacy theme dropdown must be removed from Appearance module"
+    );
+
+    // 2. 搜索高亮 "appearance.theme" 时高亮 4 卡选择器外层容器。
+    let app_mod_key = mix_key(ROOT_KEY, 0xa99e_a200);
+    let selector_key = mix_key(app_mod_key, 0x100);
+    rt.state_mut().1.highlighted_item_id = Some("appearance.theme".to_owned());
+    rt.request_full_rebuild();
+    let _ = rt.frame(0.016);
+    let selector_node = rt
+        .world()
+        .get(
+            rt.world()
+                .find_key(selector_key)
+                .expect("selector container must exist"),
+        )
+        .expect("selector node must exist");
+    assert_eq!(
+        selector_node.desc.border_color,
+        u32::from(Token::PRIMARY.raw())
+    );
+    assert!((selector_node.desc.border_width - 2.0).abs() < 1e-4);
+
+    // 3. 窄视口下 4 卡选择器自动折行。
+    let mut rt_narrow = AppRuntime::new(
+        ThemeSelectorTestApp {
+            module: BuiltinSettingsModule::Appearance,
+            sticky_preview: false,
+        },
+        Vec2::new(640.0, 900.0),
+    );
+    let _ = rt_narrow.frame(0.0);
+    let narrow_dark = rt_narrow
+        .widget_rect(SETTINGS_THEME_CARD_DARK_KEY)
+        .expect("dark card must render on narrow viewport");
+    let narrow_system = rt_narrow
+        .widget_rect(SETTINGS_THEME_CARD_SYSTEM_KEY)
+        .expect("system card must render on narrow viewport");
+    assert!(
+        narrow_system.origin.y > narrow_dark.origin.y + 10.0,
+        "4-card theme selector should wrap across rows on narrow viewports"
+    );
+
+    // 4. Background 模块保留单张实时预览卡。
+    let mut rt_bg = AppRuntime::new(
+        ThemeSelectorTestApp {
+            module: BuiltinSettingsModule::Background,
+            sticky_preview: false,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_bg.frame(0.0);
+    let bg_mod_key = mix_key(ROOT_KEY, 0xbac4_0000);
+    assert!(
+        rt_bg.widget_rect(mix_key(bg_mod_key, 0x0)).is_some(),
+        "Background module must retain its single live preview card"
+    );
+
+    // 5. 吸顶预览区启用时依然保留单张预览卡。
+    let mut rt_sticky = AppRuntime::new(
+        ThemeSelectorTestApp {
+            module: BuiltinSettingsModule::Appearance,
+            sticky_preview: true,
+        },
+        Vec2::new(1280.0, 900.0),
+    );
+    let _ = rt_sticky.frame(0.0);
+    let sticky_preview_key = mix_key(ROOT_KEY, 0xc017_a003);
+    assert!(
+        rt_sticky
+            .widget_rect(mix_key(sticky_preview_key, 0x0))
+            .is_some(),
+        "sticky preview header must retain its single preview card"
+    );
+}
+
+#[test]
+fn settings_sidebar_aligns_win11_40px_pitch_and_16px_header_inset() {
+    use super::NoopSettingsHooks;
+    use super::view::{
+        SETTINGS_SEARCH_INPUT_KEY, SettingsViewConfig, encode_action_key, render_settings_view,
+    };
+    use unbound_app::{
+        AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, mix_key,
+    };
+    use unbound_math::Vec2;
+
+    const ROOT_KEY: u64 = 0x9201_51de;
+
+    struct SidebarTestApp;
+    impl Application for SidebarTestApp {
+        type State = (SettingsState, SettingsViewState, SettingsRegistry);
+
+        fn init(&mut self, _: &mut AppContext) -> Self::State {
+            (
+                SettingsState::default(),
+                SettingsViewState::new(),
+                SettingsRegistry::with_default_modules(),
+            )
+        }
+
+        fn reduce(&mut self, _: &mut Self::State, _: AppEvent, _: &mut AppContext) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, state: &Self::State, ui: &mut unbound_app::ViewBuilder<'_>) {
+            let cfg = SettingsViewConfig::new(Locale::EnUs);
+            let mut vs = state.1.clone();
+            let mut hooks = NoopSettingsHooks;
+            render_settings_view(ui, ROOT_KEY, &cfg, &state.0, &mut vs, &state.2, &mut hooks);
+        }
+    }
+
+    let mut rt = AppRuntime::new(SidebarTestApp, Vec2::new(1280.0, 900.0));
+    let _ = rt.frame(0.0);
+
+    let sidebar_key = mix_key(ROOT_KEY, 0x51de_ba20);
+    let sidebar_rect = rt
+        .widget_rect(sidebar_key)
+        .expect("settings sidebar must render on wide viewport");
+    let title_rect = rt
+        .widget_rect(mix_key(sidebar_key, 0x1))
+        .expect("sidebar title must render");
+    let search_rect = rt
+        .widget_rect(SETTINGS_SEARCH_INPUT_KEY)
+        .expect("sidebar search input must render");
+
+    // 导航项高 36px + 项间距 4px = 40px Win11 标准节距。
+    let nav0 = rt
+        .widget_rect(encode_action_key(0x0001, 0))
+        .expect("first nav item must render");
+    let nav1 = rt
+        .widget_rect(encode_action_key(0x0001, 1))
+        .expect("second nav item must render");
+
+    // 标题与搜索框相对导航项左缘额外内缩 12px（与导航项内图标左缘严格对齐，含侧栏 1px 边框 + 4px 内边距）。
+    assert!(
+        (nav0.origin.x - (sidebar_rect.origin.x + 5.0)).abs() < 1.0,
+        "nav item x ({}) should be sidebar.x ({}) + 5.0 (1px border + 4px padding)",
+        nav0.origin.x,
+        sidebar_rect.origin.x
+    );
+    assert!(
+        (title_rect.origin.x - (nav0.origin.x + 12.0)).abs() < 1.0,
+        "sidebar title x ({}) should align with nav icon left edge ({})",
+        title_rect.origin.x,
+        nav0.origin.x + 12.0
+    );
+    assert!(
+        (search_rect.origin.x - (nav0.origin.x + 12.0)).abs() < 1.0,
+        "sidebar search x ({}) should align with nav icon left edge ({})",
+        search_rect.origin.x,
+        nav0.origin.x + 12.0
+    );
+    assert!(
+        ((nav1.origin.y - nav0.origin.y) - 40.0).abs() < 1.0,
+        "sidebar nav pitch should be 40.0px, got {}",
+        nav1.origin.y - nav0.origin.y
+    );
+}

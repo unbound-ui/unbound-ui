@@ -636,6 +636,35 @@ pub(crate) const fn resolve_borderless_nc_action(
     }
 }
 
+/// 判定系统消息是否应触发桌面壁纸/纯色背景刷新事件（`PlatformEvent::WallpaperChanged`）。
+///
+/// 覆盖两类系统广播：
+/// - `WM_SYSCOLORCHANGE`（`0x0015`）：系统纯色桌面背景或调色板变更时广播；
+/// - `WM_SETTINGCHANGE`（`0x001A`）：`wparam == SPI_SETDESKWALLPAPER (0x0014)`，或 `lparam`
+///   区域名为 `"Wallpaper"` / `"Colors"`（忽略大小写）。
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn should_emit_wallpaper_changed_for_message(
+    msg: u32,
+    wparam: usize,
+    setting_area: Option<&str>,
+) -> bool {
+    const WM_SYSCOLORCHANGE_ID: u32 = 0x0015;
+    const WM_SETTINGCHANGE_ID: u32 = 0x001A;
+    const SPI_SETDESKWALLPAPER_ID: usize = 0x0014;
+
+    match msg {
+        WM_SYSCOLORCHANGE_ID => true,
+        WM_SETTINGCHANGE_ID => {
+            wparam == SPI_SETDESKWALLPAPER_ID
+                || setting_area.is_some_and(|s| {
+                    s.eq_ignore_ascii_case("Wallpaper") || s.eq_ignore_ascii_case("Colors")
+                })
+        }
+        _ => false,
+    }
+}
+
 /// 判定非模态 `WM_SIZE` / `WM_DPICHANGED` 是否需要投递 `WM_APP_WAKE` 唤醒主循环。
 ///
 /// 外部进程通过 `MoveWindow` / `SetWindowPos` / 系统贴靠跨进程发送的 `WM_SIZE` 与 `WM_DPICHANGED`
@@ -777,9 +806,9 @@ mod win32 {
         WM_MOUSEWHEEL, WM_MOVE, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST,
         WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCPAINT, WM_QUIT,
         WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETICON, WM_SETTEXT,
-        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSKEYDOWN,
-        WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN, WM_XBUTTONUP,
-        WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
+        WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSCOLORCHANGE, WM_SYSCOMMAND,
+        WM_SYSKEYDOWN, WM_SYSKEYUP, WM_THEMECHANGED, WM_WINDOWPOSCHANGED, WM_XBUTTONDOWN,
+        WM_XBUTTONUP, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_SYSMENU,
     };
     use ::windows::core::{BOOL, PCWSTR, s, w};
 
@@ -1020,8 +1049,7 @@ mod win32 {
         }
     }
 
-    /// Win32 `SPI_SETDESKWALLPAPER` 常量值，用于识别桌面壁纸变更广播。
-    const SPI_SETDESKWALLPAPER_PARAM: usize = 0x0014;
+    // 壁纸与系统纯色变更消息的判定统一复用跨平台纯逻辑 `should_emit_wallpaper_changed_for_message`。
 
     fn is_system_dark_mode() -> bool {
         let mut data: u32 = 1;
@@ -1854,12 +1882,22 @@ mod win32 {
                     .push(PlatformEvent::VisibilityChanged(wparam.0 != 0));
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
+            WM_SYSCOLORCHANGE => {
+                if super::should_emit_wallpaper_changed_for_message(msg, wparam.0, None) {
+                    data.events
+                        .borrow_mut()
+                        .push(PlatformEvent::WallpaperChanged);
+                    data.redraw_requested.store(true, Ordering::Release);
+                }
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
             WM_SETTINGCHANGE => {
                 let area = read_setting_change_area(lparam);
-                let is_wallpaper = wparam.0 == SPI_SETDESKWALLPAPER_PARAM
-                    || area
-                        .as_deref()
-                        .is_some_and(|s| s.eq_ignore_ascii_case("Wallpaper"));
+                let is_wallpaper = super::should_emit_wallpaper_changed_for_message(
+                    msg,
+                    wparam.0,
+                    area.as_deref(),
+                );
                 let check_appearance = area.is_none()
                     || area.as_deref().is_some_and(|s| {
                         s.eq_ignore_ascii_case("ImmersiveColorSet")
@@ -4187,5 +4225,39 @@ mod style_tests {
         assert!(!should_post_wake_on_size_change(0, 600, false));
         assert!(!should_post_wake_on_size_change(960, 0, false));
         assert!(!should_post_wake_on_size_change(1920, 1032, true));
+    }
+
+    #[test]
+    fn sys_color_change_and_wallpaper_setting_change_emit_wallpaper_refresh() {
+        const WM_SYSCOLORCHANGE_ID: u32 = 0x0015;
+        const WM_SETTINGCHANGE_ID: u32 = 0x001A;
+        const SPI_SETDESKWALLPAPER_ID: usize = 0x0014;
+
+        assert!(should_emit_wallpaper_changed_for_message(
+            WM_SYSCOLORCHANGE_ID,
+            0,
+            None,
+        ));
+        assert!(should_emit_wallpaper_changed_for_message(
+            WM_SETTINGCHANGE_ID,
+            SPI_SETDESKWALLPAPER_ID,
+            None,
+        ));
+        assert!(should_emit_wallpaper_changed_for_message(
+            WM_SETTINGCHANGE_ID,
+            0,
+            Some("Wallpaper"),
+        ));
+        assert!(should_emit_wallpaper_changed_for_message(
+            WM_SETTINGCHANGE_ID,
+            0,
+            Some("colors"),
+        ));
+        assert!(!should_emit_wallpaper_changed_for_message(
+            WM_SETTINGCHANGE_ID,
+            0,
+            Some("ImmersiveColorSet"),
+        ));
+        assert!(!should_emit_wallpaper_changed_for_message(0x000F, 0, None));
     }
 }

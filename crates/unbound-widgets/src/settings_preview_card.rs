@@ -12,11 +12,11 @@ use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_asset::{AssetId, VideoSurfaceHandle};
 use unbound_gpu::data::{
-    BlendMode, ExternalTextureFilter, GpuPayload, GpuPrimitiveInstance, ImageChannelMask,
-    PrimFlags, PrimType, SubElement,
+    BlendMode, CLIP_NONE, ExternalTextureFilter, GpuClipNode, GpuPayload, GpuPrimitiveInstance,
+    ImageChannelMask, PrimFlags, PrimType, SubElement, pack_rgba8,
 };
 use unbound_math::color::linear_to_srgb;
-use unbound_math::{Color, Rect, Vec2};
+use unbound_math::{Color, Rect, Vec2, f16};
 use unbound_theme::{
     BackdropPreferenceKind, BackgroundFit, BackgroundMode, DEFAULT_BACKGROUND_SCRIM_STRENGTH,
     DEFAULT_SOLID_BACKGROUND_COLOR, SurfaceRecipe, SurfaceRole, SurfaceStyle, ThemeKind, Token,
@@ -52,6 +52,30 @@ pub enum PreviewBackdropVisual {
     VideoSurface(VideoSurfaceHandle),
 }
 
+/// 预览卡微型窗口的主题渲染模式。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum PreviewThemeMode {
+    /// 单一主题模式（按指定 [`ThemeKind`] 绘制整张微型窗口与任务栏）。
+    Single(ThemeKind),
+    /// 三拼主题模式（共享底层背景，水平三等分依次裁剪绘制深色 / 浅色 / 高对比微型窗口与任务栏）。
+    TriSplit,
+}
+
+impl Default for PreviewThemeMode {
+    fn default() -> Self {
+        Self::Single(ThemeKind::Dark)
+    }
+}
+
+/// 高对比模式微型窗口强调色（对齐 `unbound-theme` 高对比选中/焦点黄）。
+const HIGH_CONTRAST_ACCENT_RGBA: [u8; 4] = [255, 230, 0, 255];
+
+/// 高对比模式微型窗口与浮层强对比边框色（纯白）。
+const HIGH_CONTRAST_BORDER_RGBA: [u8; 4] = [255, 255, 255, 255];
+
+/// 三拼模式相邻分区之间的 1px 柔和分割线颜色。
+const TRI_SPLIT_DIVIDER_RGBA: [u8; 4] = [200, 206, 216, 140];
+
 /// 将 [`BackgroundFit`] 映射为图像图元采样 [`ObjectFit`]。
 #[must_use]
 pub const fn background_fit_to_object_fit(fit: BackgroundFit) -> ObjectFit {
@@ -66,8 +90,10 @@ pub const fn background_fit_to_object_fit(fit: BackgroundFit) -> ObjectFit {
 /// Win11 设置预览卡的纯数据描述符。
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsPreviewCardDesc {
-    /// 当前生效的主题明暗/高对比模式。
+    /// 当前生效的主题明暗/高对比模式（`Single` 模式下决定微型窗口主题；`TriSplit` 模式下作为共享背景回退主题）。
     pub theme_kind: ThemeKind,
+    /// 预览卡微型窗口的主题渲染模式（默认 [`PreviewThemeMode::Single`]）。
+    pub theme_mode: PreviewThemeMode,
     /// 品牌强调色（用于微型窗口高亮按钮、强调指示条与背景柔光）。
     pub accent_color: Color,
     /// 背景呈现模式（跟随桌面 / 图片 / 纯色 / 幻灯片 / 视频）。
@@ -106,6 +132,7 @@ impl Default for SettingsPreviewCardDesc {
     fn default() -> Self {
         Self {
             theme_kind: ThemeKind::Dark,
+            theme_mode: PreviewThemeMode::Single(ThemeKind::Dark),
             accent_color: Color::from_hex(0x00_78D4),
             background_mode: BackgroundMode::FollowDesktop,
             solid_color: Color::from_hex(DEFAULT_SOLID_BACKGROUND_COLOR),
@@ -132,9 +159,20 @@ impl SettingsPreviewCardDesc {
     pub fn new(theme_kind: ThemeKind, accent_color: Color) -> Self {
         Self {
             theme_kind,
+            theme_mode: PreviewThemeMode::Single(theme_kind),
             accent_color,
             ..Self::default()
         }
+    }
+
+    /// 设置微型窗口主题渲染模式（单一主题或水平三拼主题）。
+    #[must_use]
+    pub const fn with_theme_mode(mut self, mode: PreviewThemeMode) -> Self {
+        self.theme_mode = mode;
+        if let PreviewThemeMode::Single(kind) = mode {
+            self.theme_kind = kind;
+        }
+        self
     }
 
     /// 设置背景模式。
@@ -424,13 +462,14 @@ fn push_rgba_radial(
 
 /// 根据背景模式、主题与强调色计算底层微型桌面画板的双色渐变起止点与柔光层不透明度。
 fn resolve_backdrop_palette(
+    theme_kind: ThemeKind,
     desc: &SettingsPreviewCardDesc,
     accent_rgba: [u8; 4],
 ) -> ([u8; 4], [u8; 4], [u8; 4], [u8; 4], f32) {
     let solid_rgba = color_to_srgb8(desc.solid_color.with_alpha(1.0));
     match desc.background_mode {
         BackgroundMode::SolidColor => (solid_rgba, solid_rgba, accent_rgba, solid_rgba, 0.0),
-        BackgroundMode::FollowDesktop => match desc.theme_kind {
+        BackgroundMode::FollowDesktop => match theme_kind {
             ThemeKind::Light => (
                 mix_rgba8([180, 214, 248, 255], accent_rgba, 0.16),
                 mix_rgba8([228, 240, 252, 255], accent_rgba, 0.08),
@@ -454,19 +493,19 @@ fn resolve_backdrop_palette(
             ),
         },
         BackgroundMode::Picture => {
-            let sky_top = match desc.theme_kind {
+            let sky_top = match theme_kind {
                 ThemeKind::Light => mix_rgba8([120, 178, 232, 255], accent_rgba, 0.24),
                 ThemeKind::Dark => mix_rgba8([22, 36, 68, 255], accent_rgba, 0.28),
                 ThemeKind::HighContrast => [8, 8, 8, 255],
             };
-            let horizon = match desc.theme_kind {
+            let horizon = match theme_kind {
                 ThemeKind::Light => mix_rgba8([236, 206, 176, 255], solid_rgba, 0.25),
                 ThemeKind::Dark => mix_rgba8([62, 52, 92, 255], solid_rgba, 0.30),
                 ThemeKind::HighContrast => [24, 24, 24, 255],
             };
             let glow = mix_rgba8([244, 196, 132, 200], accent_rgba, 0.35);
             let ridge = mix_rgba8([44, 86, 118, 215], solid_rgba, 0.40);
-            let deco_opacity = if desc.theme_kind == ThemeKind::HighContrast {
+            let deco_opacity = if theme_kind == ThemeKind::HighContrast {
                 0.0
             } else {
                 0.88
@@ -474,19 +513,19 @@ fn resolve_backdrop_palette(
             (sky_top, horizon, glow, ridge, deco_opacity)
         }
         BackgroundMode::Slideshow => {
-            let start = match desc.theme_kind {
+            let start = match theme_kind {
                 ThemeKind::Light => mix_rgba8([156, 214, 204, 255], accent_rgba, 0.22),
                 ThemeKind::Dark => mix_rgba8([26, 48, 62, 255], accent_rgba, 0.24),
                 ThemeKind::HighContrast => [10, 10, 10, 255],
             };
-            let end = match desc.theme_kind {
+            let end = match theme_kind {
                 ThemeKind::Light => mix_rgba8([218, 196, 240, 255], accent_rgba, 0.18),
                 ThemeKind::Dark => mix_rgba8([68, 42, 92, 255], accent_rgba, 0.26),
                 ThemeKind::HighContrast => [26, 26, 26, 255],
             };
             let glow = mix_rgba8([126, 210, 226, 195], accent_rgba, 0.40);
             let wave = mix_rgba8([154, 122, 214, 185], accent_rgba, 0.35);
-            let deco_opacity = if desc.theme_kind == ThemeKind::HighContrast {
+            let deco_opacity = if theme_kind == ThemeKind::HighContrast {
                 0.0
             } else {
                 0.85
@@ -494,19 +533,19 @@ fn resolve_backdrop_palette(
             (start, end, glow, wave, deco_opacity)
         }
         BackgroundMode::Video => {
-            let start = match desc.theme_kind {
+            let start = match theme_kind {
                 ThemeKind::Light => mix_rgba8([142, 168, 224, 255], accent_rgba, 0.25),
                 ThemeKind::Dark => mix_rgba8([18, 22, 42, 255], accent_rgba, 0.22),
                 ThemeKind::HighContrast => [6, 6, 6, 255],
             };
-            let end = match desc.theme_kind {
+            let end = match theme_kind {
                 ThemeKind::Light => mix_rgba8([212, 184, 232, 255], accent_rgba, 0.20),
                 ThemeKind::Dark => mix_rgba8([52, 28, 76, 255], accent_rgba, 0.28),
                 ThemeKind::HighContrast => [22, 22, 22, 255],
             };
             let glow = mix_rgba8([112, 164, 244, 200], accent_rgba, 0.45);
             let wave = mix_rgba8([188, 108, 214, 185], accent_rgba, 0.35);
-            let deco_opacity = if desc.theme_kind == ThemeKind::HighContrast {
+            let deco_opacity = if theme_kind == ThemeKind::HighContrast {
                 0.0
             } else {
                 0.86
@@ -582,6 +621,500 @@ pub fn emit_settings_preview_card(desc: &SettingsPreviewCardDesc, rect: Rect) ->
     render_settings_preview_card_with_assets(desc, rect, None, None, None)
 }
 
+/// 构造直接 RGBA8 描边的圆角边框图元（脱离宿主主题 LUT，供高对比与三拼切片使用）。
+fn outlined_rgba(
+    rect: Rect,
+    radius: f32,
+    border_rgba: [u8; 4],
+    border_width: f32,
+    z: u16,
+) -> GpuPrimitiveInstance {
+    let mut prim = outlined(rect, radius, Token::NONE, Token::NONE, border_width, 0.0, z);
+    prim.border_token_or_tex = pack_rgba8(border_rgba);
+    prim.border_width = f16::f32_to_f16(border_width.max(0.0));
+    let flags = PrimFlags::with_sub(SubElement::Background, PrimFlags::DIRECT_RGBA_BORDER);
+    prim.prim_type_and_flags =
+        GpuPrimitiveInstance::pack_type(PrimType::RoundedRect, BlendMode::Normal, flags.bits());
+    prim
+}
+
+/// 构造三拼模式的 3 个水平三等分局部裁剪节点（左黑 / 中白 / 右高对比，同时保留卡片外圆角裁剪）。
+fn tri_split_clip_nodes(rect: Rect, card_radius: f32) -> [GpuClipNode; 3] {
+    let x0 = rect.origin.x;
+    let third = rect.width() / 3.0;
+    let x1 = x0 + third;
+    let x2 = x0 + third * 2.0;
+    let x3 = rect.max().x;
+    let y0 = rect.origin.y;
+    let y1 = rect.max().y;
+    let rounded_rect = rect.to_center_half();
+    let radii = [f16::f32_to_f16(card_radius.max(0.0)); 4];
+    let make_slice = |min_x: f32, max_x: f32| {
+        let mut node = GpuClipNode::from_aabb([min_x, y0, max_x, y1]);
+        node.rounded_clip_0 = rounded_rect;
+        node.radii_0 = radii;
+        node
+    };
+    [make_slice(x0, x1), make_slice(x1, x2), make_slice(x2, x3)]
+}
+
+/// 按指定 [`ThemeKind`] 绘制预览卡前景层（任务栏 + 微型应用窗口 + 左下角微型浮层），并统一绑定 `clip_idx`。
+#[allow(clippy::too_many_arguments)]
+fn emit_theme_foreground_layers(
+    desc: &SettingsPreviewCardDesc,
+    theme_kind: ThemeKind,
+    rect: Rect,
+    card_radius: f32,
+    accent_rgba: [u8; 4],
+    scrim_strength: f32,
+    z: u16,
+    clip_idx: u32,
+    use_direct_border_rgba: bool,
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+) {
+    let slice_start = primitives.len();
+
+    let fusion = resolve_custom_backdrop_fusion(
+        desc.backdrop_kind,
+        theme_kind,
+        desc.transparency_enabled,
+        scrim_strength,
+    );
+    let card_recipe = SurfaceRecipe::resolve(
+        theme_kind,
+        desc.surface_style,
+        SurfaceRole::Card,
+        desc.transparency_enabled,
+    );
+    let overlay_recipe = SurfaceRecipe::resolve(
+        theme_kind,
+        desc.surface_style,
+        SurfaceRole::Overlay,
+        desc.transparency_enabled,
+    );
+    let (scrim_color, scrim_alpha) = compute_readability_scrim_for_surface(
+        theme_kind,
+        desc.surface_style,
+        desc.transparency_enabled,
+        fusion.scrim_strength,
+    );
+    let scrim_rgba = if theme_kind == ThemeKind::HighContrast {
+        [0, 0, 0, 255]
+    } else {
+        color_to_srgb8(scrim_color.with_alpha(1.0))
+    };
+    let effective_accent = if theme_kind == ThemeKind::HighContrast {
+        HIGH_CONTRAST_ACCENT_RGBA
+    } else {
+        accent_rgba
+    };
+    let allow_translucent = desc.transparency_enabled
+        && desc.surface_style.uses_transparency()
+        && theme_kind != ThemeKind::HighContrast;
+
+    // 4. 底部微型任务栏条（跟随明暗与透明薄纱 alpha）
+    let taskbar_h = (rect.height() * 0.10).clamp(6.0, 14.0).min(rect.height());
+    let taskbar_rect = Rect::new(
+        rect.origin.x,
+        rect.max().y - taskbar_h,
+        rect.width(),
+        taskbar_h,
+    );
+    let taskbar_alpha = if allow_translucent {
+        (scrim_alpha * 0.92).clamp(0.45, 0.96)
+    } else {
+        1.0
+    };
+    push_rgba_solid(
+        taskbar_rect,
+        [0.0, 0.0, card_radius, card_radius],
+        scrim_rgba,
+        taskbar_alpha,
+        z + 2,
+        primitives,
+        payloads,
+    );
+
+    // 5. 任务栏居中 2 枚微型应用图标指示块（1 枚强调色开始键 + 1 枚中性应用键）
+    let icon_size = (taskbar_h * 0.48).clamp(2.0, 6.0);
+    let icon_gap = (icon_size * 0.75).max(2.0);
+    let icons_total_w = icon_size * 2.0 + icon_gap;
+    let icon_y = taskbar_rect.origin.y + (taskbar_h - icon_size) * 0.5;
+    let icon_x0 = rect.origin.x + (rect.width() - icons_total_w) * 0.5;
+    push_rgba_solid(
+        Rect::new(icon_x0, icon_y, icon_size, icon_size),
+        [1.5; 4],
+        effective_accent,
+        1.0,
+        z + 3,
+        primitives,
+        payloads,
+    );
+    let neutral_ink_rgba = match theme_kind {
+        ThemeKind::Light => [92, 92, 96, 220],
+        ThemeKind::Dark => [196, 200, 208, 200],
+        ThemeKind::HighContrast => [255, 255, 255, 255],
+    };
+    push_rgba_solid(
+        Rect::new(icon_x0 + icon_size + icon_gap, icon_y, icon_size, icon_size),
+        [1.5; 4],
+        neutral_ink_rgba,
+        if theme_kind == ThemeKind::HighContrast {
+            1.0
+        } else {
+            0.85
+        },
+        z + 3,
+        primitives,
+        payloads,
+    );
+
+    // 6. 右上角偏内的微型应用窗口卡片主体（按 SurfaceRecipe 呈现 4 档材质不透明度差异）
+    let win_rect = SettingsPreviewCardDesc::mini_window_rect(rect);
+    let win_radius = SETTINGS_PREVIEW_WINDOW_RADIUS
+        .min(win_rect.width() * 0.5)
+        .min(win_rect.height() * 0.5);
+    let win_body_alpha = if theme_kind == ThemeKind::HighContrast
+        || card_recipe.fill_opacity >= 0.999
+        || (desc.backdrop_kind == BackdropPreferenceKind::None
+            && desc.background_mode == BackgroundMode::FollowDesktop)
+    {
+        1.0
+    } else if matches!(desc.surface_style, SurfaceStyle::Translucent) {
+        (scrim_alpha * 1.06).clamp(0.45, 0.86)
+    } else {
+        scrim_alpha
+    };
+    push_rgba_solid(
+        win_rect,
+        [win_radius; 4],
+        scrim_rgba,
+        win_body_alpha,
+        z + 5,
+        primitives,
+        payloads,
+    );
+
+    // 7. 微型应用窗口边框（高对比与三拼切片使用直接 RGBA 描边，避免受宿主主题 LUT 污染）
+    let direct_border_rgba = match theme_kind {
+        ThemeKind::HighContrast => HIGH_CONTRAST_BORDER_RGBA,
+        ThemeKind::Dark if desc.show_accent_on_title_bar => accent_rgba,
+        ThemeKind::Light if desc.show_accent_on_title_bar => accent_rgba,
+        ThemeKind::Dark => [255, 255, 255, 42],
+        ThemeKind::Light => [0, 0, 0, 32],
+    };
+    let win_border_token = match theme_kind {
+        ThemeKind::HighContrast => Token::OUTLINE_STRONG,
+        ThemeKind::Light | ThemeKind::Dark if desc.show_accent_on_title_bar => Token::PRIMARY,
+        ThemeKind::Light | ThemeKind::Dark => Token::CARD_BORDER,
+    };
+    if theme_kind == ThemeKind::HighContrast {
+        primitives.push(outlined_rgba(
+            win_rect,
+            win_radius,
+            HIGH_CONTRAST_BORDER_RGBA,
+            1.5,
+            z + 6,
+        ));
+    } else if use_direct_border_rgba {
+        primitives.push(outlined_rgba(
+            win_rect,
+            win_radius,
+            direct_border_rgba,
+            1.0,
+            z + 6,
+        ));
+    } else {
+        primitives.push(outlined(
+            win_rect,
+            win_radius,
+            Token::NONE,
+            win_border_token,
+            1.0,
+            0.0,
+            z + 6,
+        ));
+    }
+
+    // 8. 微型窗口内部布局基准
+    let inner_pad_x = (win_rect.width() * 0.08).clamp(4.0, 12.0);
+    let inner_pad_y = (win_rect.height() * 0.10).clamp(4.0, 10.0);
+    let content_x = win_rect.origin.x + inner_pad_x;
+    let content_w = (win_rect.width() - inner_pad_x * 2.0).max(0.0);
+
+    // 8a. 左上强调色指示条（模拟 Win11 导航选中指示条）
+    let indicator_w = (content_w * 0.05).clamp(2.0, 4.0).min(content_w);
+    let indicator_h = (win_rect.height() * 0.14).clamp(4.0, 12.0);
+    let title_y = win_rect.origin.y + inner_pad_y;
+    push_rgba_solid(
+        Rect::new(content_x, title_y, indicator_w, indicator_h),
+        [indicator_w * 0.5; 4],
+        effective_accent,
+        1.0,
+        z + 7,
+        primitives,
+        payloads,
+    );
+
+    // 8b. 微型标题条线条
+    let title_x = content_x + indicator_w + 5.0_f32.min(content_w * 0.1);
+    let title_h = (win_rect.height() * 0.075).clamp(2.5, 6.0);
+    let title_w = ((content_w - (title_x - content_x)) * 0.58).max(0.0);
+    let title_bar_rgba = if desc.show_accent_on_title_bar && theme_kind != ThemeKind::HighContrast
+    {
+        accent_rgba
+    } else {
+        match theme_kind {
+            ThemeKind::Light => [42, 42, 46, 220],
+            ThemeKind::Dark => [232, 234, 240, 225],
+            ThemeKind::HighContrast => [255, 255, 255, 255],
+        }
+    };
+    push_rgba_solid(
+        Rect::new(
+            title_x,
+            title_y + (indicator_h - title_h) * 0.5,
+            title_w,
+            title_h,
+        ),
+        [title_h * 0.5; 4],
+        title_bar_rgba,
+        if theme_kind == ThemeKind::HighContrast {
+            1.0
+        } else {
+            0.95
+        },
+        z + 7,
+        primitives,
+        payloads,
+    );
+
+    // 8c. 3 条内容骨架线（显式展开，杜绝任何循环贴点）
+    let line_h = (win_rect.height() * 0.055).clamp(2.0, 4.5);
+    let line_gap = (win_rect.height() * 0.075).clamp(3.0, 7.5);
+    let line_start_y = title_y + indicator_h + (win_rect.height() * 0.11).clamp(4.0, 11.0);
+    let skeleton_rgba = match theme_kind {
+        ThemeKind::Light => [110, 114, 122, 165],
+        ThemeKind::Dark => [164, 170, 180, 155],
+        ThemeKind::HighContrast => [230, 230, 230, 255],
+    };
+    let line1_rect = Rect::new(content_x, line_start_y, content_w * 0.84, line_h);
+    let line2_rect = Rect::new(
+        content_x,
+        line_start_y + line_h + line_gap,
+        content_w * 0.66,
+        line_h,
+    );
+    let line3_rect = Rect::new(
+        content_x,
+        line_start_y + (line_h + line_gap) * 2.0,
+        content_w * 0.48,
+        line_h,
+    );
+    push_rgba_solid(
+        line1_rect,
+        [line_h * 0.5; 4],
+        skeleton_rgba,
+        if theme_kind == ThemeKind::HighContrast {
+            1.0
+        } else {
+            0.92
+        },
+        z + 7,
+        primitives,
+        payloads,
+    );
+    push_rgba_solid(
+        line2_rect,
+        [line_h * 0.5; 4],
+        skeleton_rgba,
+        if theme_kind == ThemeKind::HighContrast {
+            0.92
+        } else {
+            0.78
+        },
+        z + 7,
+        primitives,
+        payloads,
+    );
+    push_rgba_solid(
+        line3_rect,
+        [line_h * 0.5; 4],
+        skeleton_rgba,
+        if theme_kind == ThemeKind::HighContrast {
+            0.84
+        } else {
+            0.64
+        },
+        z + 7,
+        primitives,
+        payloads,
+    );
+
+    // 8d. 右下角强调色主按钮圆角块
+    let btn_w = (content_w * 0.34).clamp(14.0, 44.0).min(content_w);
+    let btn_h = (win_rect.height() * 0.15)
+        .clamp(6.0, 14.0)
+        .min(win_rect.height() * 0.35);
+    let btn_rect = Rect::new(
+        (win_rect.max().x - inner_pad_x - btn_w).max(win_rect.origin.x),
+        (win_rect.max().y - inner_pad_y - btn_h).max(win_rect.origin.y),
+        btn_w,
+        btn_h,
+    );
+    push_rgba_solid(
+        btn_rect,
+        [(btn_h * 0.3).min(4.0); 4],
+        effective_accent,
+        1.0,
+        z + 8,
+        primitives,
+        payloads,
+    );
+
+    // 9. 微型应用窗口海拔阴影层（Flat 风格 shadow_scale = 0.0 时完全隐藏，保持恒定图元数）
+    let shadow_rgba = match theme_kind {
+        ThemeKind::Light => [12, 16, 24, 180],
+        ThemeKind::Dark => [0, 0, 0, 220],
+        ThemeKind::HighContrast => [0, 0, 0, 0],
+    };
+    let win_shadow_alpha = if theme_kind == ThemeKind::HighContrast {
+        0.0
+    } else {
+        (0.24 * card_recipe.shadow_scale).clamp(0.0, 1.0)
+    };
+    let win_shadow_y = (win_rect.origin.y + 2.0).min(rect.max().y - win_rect.height());
+    push_rgba_solid(
+        Rect::new(win_rect.origin.x, win_shadow_y, win_rect.width(), win_rect.height()),
+        [win_radius; 4],
+        shadow_rgba,
+        win_shadow_alpha,
+        z + 4,
+        primitives,
+        payloads,
+    );
+
+    // 10. 微型应用窗口顶部 1px 微高光描边（仅 Acrylic 有效透明态可见，体现毛玻璃高光质感）
+    let top_highlight_alpha = if card_recipe.top_highlight_token != Token::NONE {
+        match theme_kind {
+            ThemeKind::Light => 0.65,
+            ThemeKind::Dark => 0.38,
+            ThemeKind::HighContrast => 0.0,
+        }
+    } else {
+        0.0
+    };
+    let hl_inset = (win_radius * 0.5).min(win_rect.width() * 0.25);
+    push_rgba_solid(
+        Rect::new(
+            win_rect.origin.x + hl_inset,
+            win_rect.origin.y + 1.0_f32.min(win_rect.height() * 0.25),
+            (win_rect.width() - hl_inset * 2.0).max(0.0),
+            1.0_f32.min(win_rect.height()),
+        ),
+        [0.5; 4],
+        [255, 255, 255, 255],
+        top_highlight_alpha,
+        z + 6,
+        primitives,
+        payloads,
+    );
+
+    // 11. 左下角微型浮层卡片（Overlay 角色：直观呈现毛玻璃 / 纯色 / 薄纱 / 扁平去阴影差异）
+    let overlay_w = (rect.width() * 0.34).min((rect.width() - 8.0).max(0.0));
+    let overlay_h = (rect.height() * 0.28).min((rect.height() - taskbar_h - 8.0).max(0.0));
+    let overlay_x = (rect.origin.x + rect.width() * 0.14).min(rect.max().x - overlay_w);
+    let overlay_y = (rect.max().y - taskbar_h - overlay_h - 6.0)
+        .max(rect.origin.y)
+        .min(rect.max().y - overlay_h);
+    let overlay_rect = Rect::new(overlay_x, overlay_y, overlay_w, overlay_h);
+    let overlay_radius = 4.0_f32.min(overlay_w * 0.5).min(overlay_h * 0.5);
+    let overlay_shadow_alpha = if theme_kind == ThemeKind::HighContrast {
+        0.0
+    } else {
+        (0.28 * overlay_recipe.shadow_scale).clamp(0.0, 1.0)
+    };
+    let overlay_shadow_y =
+        (overlay_rect.origin.y + 2.0).min(rect.max().y - overlay_rect.height());
+    push_rgba_solid(
+        Rect::new(
+            overlay_rect.origin.x,
+            overlay_shadow_y,
+            overlay_rect.width(),
+            overlay_rect.height(),
+        ),
+        [overlay_radius; 4],
+        shadow_rgba,
+        overlay_shadow_alpha,
+        z + 8,
+        primitives,
+        payloads,
+    );
+    let overlay_rgba = if theme_kind == ThemeKind::HighContrast {
+        [0, 0, 0, 255]
+    } else if overlay_recipe.acrylic_preset.is_some() {
+        match theme_kind {
+            ThemeKind::Light => [248, 250, 255, 255],
+            ThemeKind::Dark => [44, 48, 58, 255],
+            ThemeKind::HighContrast => [0, 0, 0, 255],
+        }
+    } else {
+        scrim_rgba
+    };
+    let overlay_body_alpha = if theme_kind == ThemeKind::HighContrast
+        || overlay_recipe.fill_opacity >= 0.999
+    {
+        1.0
+    } else if overlay_recipe.acrylic_preset.is_some() {
+        0.62
+    } else {
+        overlay_recipe.fill_opacity
+    };
+    push_rgba_solid(
+        overlay_rect,
+        [overlay_radius; 4],
+        overlay_rgba,
+        overlay_body_alpha,
+        z + 9,
+        primitives,
+        payloads,
+    );
+    if theme_kind == ThemeKind::HighContrast {
+        primitives.push(outlined_rgba(
+            overlay_rect,
+            overlay_radius,
+            HIGH_CONTRAST_BORDER_RGBA,
+            1.5,
+            z + 10,
+        ));
+    } else if use_direct_border_rgba {
+        primitives.push(outlined_rgba(
+            overlay_rect,
+            overlay_radius,
+            direct_border_rgba,
+            1.0,
+            z + 10,
+        ));
+    } else {
+        primitives.push(outlined(
+            overlay_rect,
+            overlay_radius,
+            Token::NONE,
+            win_border_token,
+            1.0,
+            0.0,
+            z + 10,
+        ));
+    }
+
+    if clip_idx != CLIP_NONE {
+        for prim in &mut primitives[slice_start..] {
+            prim.clip_idx = clip_idx;
+        }
+    }
+}
+
 /// 发射支持真实壁纸/自定义图与共享视频表面句柄的 Win11 设置预览卡图元。
 #[must_use]
 pub fn render_settings_preview_card_with_assets(
@@ -604,8 +1137,12 @@ pub fn render_settings_preview_card_with_assets(
         .min(rect.width() * 0.5)
         .min(rect.height() * 0.5);
     let accent_rgba = color_to_srgb8(desc.accent_color.with_alpha(1.0));
+    let bg_theme_kind = match desc.theme_mode {
+        PreviewThemeMode::Single(kind) => kind,
+        PreviewThemeMode::TriSplit => desc.theme_kind,
+    };
     let (bg_start, bg_end, bloom_rgba, ridge_rgba, raw_deco_opacity) =
-        resolve_backdrop_palette(desc, accent_rgba);
+        resolve_backdrop_palette(bg_theme_kind, desc, accent_rgba);
 
     let resolved_outer_image = if desc.background_mode == BackgroundMode::SolidColor {
         None
@@ -632,39 +1169,13 @@ pub fn render_settings_preview_card_with_assets(
     } else {
         1.0
     };
-    let fusion = resolve_custom_backdrop_fusion(
-        desc.backdrop_kind,
-        desc.theme_kind,
-        desc.transparency_enabled,
-        scrim_strength,
-    );
-    let card_recipe = SurfaceRecipe::resolve(
-        desc.theme_kind,
-        desc.surface_style,
-        SurfaceRole::Card,
-        desc.transparency_enabled,
-    );
-    let overlay_recipe = SurfaceRecipe::resolve(
-        desc.theme_kind,
-        desc.surface_style,
-        SurfaceRole::Overlay,
-        desc.transparency_enabled,
-    );
-    let (scrim_color, scrim_alpha) = compute_readability_scrim_for_surface(
-        desc.theme_kind,
-        desc.surface_style,
-        desc.transparency_enabled,
-        fusion.scrim_strength,
-    );
-    let scrim_rgba = color_to_srgb8(scrim_color.with_alpha(1.0));
-    let allow_translucent = desc.transparency_enabled
-        && desc.surface_style.uses_transparency()
-        && desc.theme_kind != ThemeKind::HighContrast;
 
-    let mut primitives = Vec::with_capacity(22);
-    let mut payloads = Vec::with_capacity(18);
+    let is_tri_split = matches!(desc.theme_mode, PreviewThemeMode::TriSplit);
+    let mut primitives = Vec::with_capacity(if is_tri_split { 58 } else { 22 });
+    let mut payloads = Vec::with_capacity(if is_tri_split { 52 } else { 18 });
+    let mut clips = Vec::with_capacity(if is_tri_split { 3 } else { 0 });
 
-    // 1. 微型桌面底板（纯色或优雅对角渐变，单图元完成）
+    // 1. 微型桌面底板（纯色或优雅对角渐变，单图元完成；三拼模式下共享此 1 遍背景）
     push_rgba_linear(
         rect,
         [card_radius; 4],
@@ -720,332 +1231,69 @@ pub fn render_settings_preview_card_with_assets(
         &mut payloads,
     );
 
-    // 4. 底部微型任务栏条（跟随明暗与透明薄纱 alpha）
-    let taskbar_h = (rect.height() * 0.10).clamp(6.0, 14.0).min(rect.height());
-    let taskbar_rect = Rect::new(
-        rect.origin.x,
-        rect.max().y - taskbar_h,
-        rect.width(),
-        taskbar_h,
-    );
-    let taskbar_alpha = if allow_translucent {
-        (scrim_alpha * 0.92).clamp(0.45, 0.96)
-    } else {
-        1.0
-    };
-    push_rgba_solid(
-        taskbar_rect,
-        [0.0, 0.0, card_radius, card_radius],
-        scrim_rgba,
-        taskbar_alpha,
-        z + 2,
-        &mut primitives,
-        &mut payloads,
-    );
-
-    // 5. 任务栏居中 2 枚微型应用图标指示块（1 枚强调色开始键 + 1 枚中性应用键）
-    let icon_size = (taskbar_h * 0.48).clamp(2.0, 6.0);
-    let icon_gap = (icon_size * 0.75).max(2.0);
-    let icons_total_w = icon_size * 2.0 + icon_gap;
-    let icon_y = taskbar_rect.origin.y + (taskbar_h - icon_size) * 0.5;
-    let icon_x0 = rect.origin.x + (rect.width() - icons_total_w) * 0.5;
-    push_rgba_solid(
-        Rect::new(icon_x0, icon_y, icon_size, icon_size),
-        [1.5; 4],
-        accent_rgba,
-        1.0,
-        z + 3,
-        &mut primitives,
-        &mut payloads,
-    );
-    let neutral_ink_rgba = match desc.theme_kind {
-        ThemeKind::Light => [92, 92, 96, 220],
-        ThemeKind::Dark => [196, 200, 208, 200],
-        ThemeKind::HighContrast => [255, 255, 255, 255],
-    };
-    push_rgba_solid(
-        Rect::new(icon_x0 + icon_size + icon_gap, icon_y, icon_size, icon_size),
-        [1.5; 4],
-        neutral_ink_rgba,
-        0.85,
-        z + 3,
-        &mut primitives,
-        &mut payloads,
-    );
-
-    // 6. 右上角偏内的微型应用窗口卡片主体（按 SurfaceRecipe 呈现 4 档材质不透明度差异）
-    let win_rect = SettingsPreviewCardDesc::mini_window_rect(rect);
-    let win_radius = SETTINGS_PREVIEW_WINDOW_RADIUS
-        .min(win_rect.width() * 0.5)
-        .min(win_rect.height() * 0.5);
-    let win_body_alpha = if card_recipe.fill_opacity >= 0.999
-        || (desc.backdrop_kind == BackdropPreferenceKind::None
-            && desc.background_mode == BackgroundMode::FollowDesktop)
-    {
-        1.0
-    } else if matches!(desc.surface_style, SurfaceStyle::Translucent) {
-        (scrim_alpha * 1.06).clamp(0.45, 0.86)
-    } else {
-        scrim_alpha
-    };
-    push_rgba_solid(
-        win_rect,
-        [win_radius; 4],
-        scrim_rgba,
-        win_body_alpha,
-        z + 5,
-        &mut primitives,
-        &mut payloads,
-    );
-
-    // 7. 微型应用窗口边框（开启标题栏强调色时同步着色边框）
-    let win_border_token = match desc.theme_kind {
-        ThemeKind::HighContrast => Token::OUTLINE_STRONG,
-        ThemeKind::Light | ThemeKind::Dark if desc.show_accent_on_title_bar => Token::PRIMARY,
-        ThemeKind::Light | ThemeKind::Dark => Token::CARD_BORDER,
-    };
-    primitives.push(outlined(
-        win_rect,
-        win_radius,
-        Token::NONE,
-        win_border_token,
-        1.0,
-        0.0,
-        z + 6,
-    ));
-
-    // 8. 微型窗口内部布局基准
-    let inner_pad_x = (win_rect.width() * 0.08).clamp(4.0, 12.0);
-    let inner_pad_y = (win_rect.height() * 0.10).clamp(4.0, 10.0);
-    let content_x = win_rect.origin.x + inner_pad_x;
-    let content_w = (win_rect.width() - inner_pad_x * 2.0).max(0.0);
-
-    // 8a. 左上强调色指示条（模拟 Win11 导航选中指示条）
-    let indicator_w = (content_w * 0.05).clamp(2.0, 4.0).min(content_w);
-    let indicator_h = (win_rect.height() * 0.14).clamp(4.0, 12.0);
-    let title_y = win_rect.origin.y + inner_pad_y;
-    push_rgba_solid(
-        Rect::new(content_x, title_y, indicator_w, indicator_h),
-        [indicator_w * 0.5; 4],
-        accent_rgba,
-        1.0,
-        z + 7,
-        &mut primitives,
-        &mut payloads,
-    );
-
-    // 8b. 微型标题条线条
-    let title_x = content_x + indicator_w + 5.0_f32.min(content_w * 0.1);
-    let title_h = (win_rect.height() * 0.075).clamp(2.5, 6.0);
-    let title_w = ((content_w - (title_x - content_x)) * 0.58).max(0.0);
-    let title_bar_rgba = if desc.show_accent_on_title_bar && desc.theme_kind != ThemeKind::HighContrast
-    {
-        accent_rgba
-    } else {
-        match desc.theme_kind {
-            ThemeKind::Light => [42, 42, 46, 220],
-            ThemeKind::Dark => [232, 234, 240, 225],
-            ThemeKind::HighContrast => [255, 255, 255, 255],
+    // 4..=11. 微型任务栏、微型应用窗口与左下角微型浮层（Single 单主题 / TriSplit 左黑中白右高对比）
+    match desc.theme_mode {
+        PreviewThemeMode::Single(theme_kind) => {
+            emit_theme_foreground_layers(
+                desc,
+                theme_kind,
+                rect,
+                card_radius,
+                accent_rgba,
+                scrim_strength,
+                z,
+                CLIP_NONE,
+                false,
+                &mut primitives,
+                &mut payloads,
+            );
         }
-    };
-    push_rgba_solid(
-        Rect::new(
-            title_x,
-            title_y + (indicator_h - title_h) * 0.5,
-            title_w,
-            title_h,
-        ),
-        [title_h * 0.5; 4],
-        title_bar_rgba,
-        0.95,
-        z + 7,
-        &mut primitives,
-        &mut payloads,
-    );
+        PreviewThemeMode::TriSplit => {
+            let slice_clips = tri_split_clip_nodes(rect, card_radius);
+            clips.extend_from_slice(&slice_clips);
+            for (slice_idx, theme_kind) in [
+                ThemeKind::Dark,
+                ThemeKind::Light,
+                ThemeKind::HighContrast,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                emit_theme_foreground_layers(
+                    desc,
+                    theme_kind,
+                    rect,
+                    card_radius,
+                    accent_rgba,
+                    scrim_strength,
+                    z,
+                    slice_idx as u32,
+                    true,
+                    &mut primitives,
+                    &mut payloads,
+                );
+            }
 
-    // 8c. 3 条内容骨架线（显式展开，杜绝任何循环贴点）
-    let line_h = (win_rect.height() * 0.055).clamp(2.0, 4.5);
-    let line_gap = (win_rect.height() * 0.075).clamp(3.0, 7.5);
-    let line_start_y = title_y + indicator_h + (win_rect.height() * 0.11).clamp(4.0, 11.0);
-    let skeleton_rgba = match desc.theme_kind {
-        ThemeKind::Light => [110, 114, 122, 165],
-        ThemeKind::Dark => [164, 170, 180, 155],
-        ThemeKind::HighContrast => [230, 230, 230, 235],
-    };
-    let line1_rect = Rect::new(content_x, line_start_y, content_w * 0.84, line_h);
-    let line2_rect = Rect::new(
-        content_x,
-        line_start_y + line_h + line_gap,
-        content_w * 0.66,
-        line_h,
-    );
-    let line3_rect = Rect::new(
-        content_x,
-        line_start_y + (line_h + line_gap) * 2.0,
-        content_w * 0.48,
-        line_h,
-    );
-    push_rgba_solid(
-        line1_rect,
-        [line_h * 0.5; 4],
-        skeleton_rgba,
-        0.92,
-        z + 7,
-        &mut primitives,
-        &mut payloads,
-    );
-    push_rgba_solid(
-        line2_rect,
-        [line_h * 0.5; 4],
-        skeleton_rgba,
-        0.78,
-        z + 7,
-        &mut primitives,
-        &mut payloads,
-    );
-    push_rgba_solid(
-        line3_rect,
-        [line_h * 0.5; 4],
-        skeleton_rgba,
-        0.64,
-        z + 7,
-        &mut primitives,
-        &mut payloads,
-    );
-
-    // 8d. 右下角强调色主按钮圆角块
-    let btn_w = (content_w * 0.34).clamp(14.0, 44.0).min(content_w);
-    let btn_h = (win_rect.height() * 0.15)
-        .clamp(6.0, 14.0)
-        .min(win_rect.height() * 0.35);
-    let btn_rect = Rect::new(
-        (win_rect.max().x - inner_pad_x - btn_w).max(win_rect.origin.x),
-        (win_rect.max().y - inner_pad_y - btn_h).max(win_rect.origin.y),
-        btn_w,
-        btn_h,
-    );
-    push_rgba_solid(
-        btn_rect,
-        [(btn_h * 0.3).min(4.0); 4],
-        accent_rgba,
-        1.0,
-        z + 8,
-        &mut primitives,
-        &mut payloads,
-    );
-
-    // 9. 微型应用窗口海拔阴影层（Flat 风格 shadow_scale = 0.0 时完全隐藏，保持恒定图元数）
-    let shadow_rgba = match desc.theme_kind {
-        ThemeKind::Light => [12, 16, 24, 180],
-        ThemeKind::Dark => [0, 0, 0, 220],
-        ThemeKind::HighContrast => [0, 0, 0, 0],
-    };
-    let win_shadow_alpha = if desc.theme_kind == ThemeKind::HighContrast {
-        0.0
-    } else {
-        (0.24 * card_recipe.shadow_scale).clamp(0.0, 1.0)
-    };
-    let win_shadow_y = (win_rect.origin.y + 2.0).min(rect.max().y - win_rect.height());
-    push_rgba_solid(
-        Rect::new(win_rect.origin.x, win_shadow_y, win_rect.width(), win_rect.height()),
-        [win_radius; 4],
-        shadow_rgba,
-        win_shadow_alpha,
-        z + 4,
-        &mut primitives,
-        &mut payloads,
-    );
-
-    // 10. 微型应用窗口顶部 1px 微高光描边（仅 Acrylic 有效透明态可见，体现毛玻璃高光质感）
-    let top_highlight_alpha = if card_recipe.top_highlight_token != Token::NONE {
-        match desc.theme_kind {
-            ThemeKind::Light => 0.65,
-            ThemeKind::Dark => 0.38,
-            ThemeKind::HighContrast => 0.0,
+            // 两条 1px 柔和垂直分割线，区分左黑 / 中白 / 右高对比三等分区域
+            let divider_w = 1.0_f32.min(rect.width());
+            let max_div_x = (rect.max().x - divider_w).max(rect.origin.x);
+            let div_x1 =
+                (rect.origin.x + rect.width() / 3.0 - 0.5).clamp(rect.origin.x, max_div_x);
+            let div_x2 = (rect.origin.x + rect.width() * (2.0 / 3.0) - 0.5)
+                .clamp(rect.origin.x, max_div_x);
+            for div_x in [div_x1, div_x2] {
+                push_rgba_solid(
+                    Rect::new(div_x, rect.origin.y, divider_w, rect.height()),
+                    [0.0; 4],
+                    TRI_SPLIT_DIVIDER_RGBA,
+                    0.55,
+                    z + 10,
+                    &mut primitives,
+                    &mut payloads,
+                );
+            }
         }
-    } else {
-        0.0
-    };
-    let hl_inset = (win_radius * 0.5).min(win_rect.width() * 0.25);
-    push_rgba_solid(
-        Rect::new(
-            win_rect.origin.x + hl_inset,
-            win_rect.origin.y + 1.0_f32.min(win_rect.height() * 0.25),
-            (win_rect.width() - hl_inset * 2.0).max(0.0),
-            1.0_f32.min(win_rect.height()),
-        ),
-        [0.5; 4],
-        [255, 255, 255, 255],
-        top_highlight_alpha,
-        z + 6,
-        &mut primitives,
-        &mut payloads,
-    );
-
-    // 11. 左下角微型浮层卡片（Overlay 角色：直观呈现毛玻璃 / 纯色 / 薄纱 / 扁平去阴影差异）
-    let overlay_w = (rect.width() * 0.34).min((rect.width() - 8.0).max(0.0));
-    let overlay_h = (rect.height() * 0.28).min((rect.height() - taskbar_h - 8.0).max(0.0));
-    let overlay_x = (rect.origin.x + rect.width() * 0.14).min(rect.max().x - overlay_w);
-    let overlay_y = (rect.max().y - taskbar_h - overlay_h - 6.0)
-        .max(rect.origin.y)
-        .min(rect.max().y - overlay_h);
-    let overlay_rect = Rect::new(overlay_x, overlay_y, overlay_w, overlay_h);
-    let overlay_radius = 4.0_f32.min(overlay_w * 0.5).min(overlay_h * 0.5);
-    let overlay_shadow_alpha = if desc.theme_kind == ThemeKind::HighContrast {
-        0.0
-    } else {
-        (0.28 * overlay_recipe.shadow_scale).clamp(0.0, 1.0)
-    };
-    let overlay_shadow_y =
-        (overlay_rect.origin.y + 2.0).min(rect.max().y - overlay_rect.height());
-    push_rgba_solid(
-        Rect::new(
-            overlay_rect.origin.x,
-            overlay_shadow_y,
-            overlay_rect.width(),
-            overlay_rect.height(),
-        ),
-        [overlay_radius; 4],
-        shadow_rgba,
-        overlay_shadow_alpha,
-        z + 8,
-        &mut primitives,
-        &mut payloads,
-    );
-    let overlay_rgba = if overlay_recipe.acrylic_preset.is_some() {
-        match desc.theme_kind {
-            ThemeKind::Light => [248, 250, 255, 255],
-            ThemeKind::Dark => [44, 48, 58, 255],
-            ThemeKind::HighContrast => [0, 0, 0, 255],
-        }
-    } else {
-        scrim_rgba
-    };
-    let overlay_body_alpha = if overlay_recipe.fill_opacity >= 0.999 {
-        1.0
-    } else if overlay_recipe.acrylic_preset.is_some() {
-        0.62
-    } else {
-        overlay_recipe.fill_opacity
-    };
-    push_rgba_solid(
-        overlay_rect,
-        [overlay_radius; 4],
-        overlay_rgba,
-        overlay_body_alpha,
-        z + 9,
-        &mut primitives,
-        &mut payloads,
-    );
-    primitives.push(outlined(
-        overlay_rect,
-        overlay_radius,
-        Token::NONE,
-        win_border_token,
-        1.0,
-        0.0,
-        z + 10,
-    ));
+    }
 
     // 12. 外层预览卡 1px 圆角边框
     primitives.push(outlined(
@@ -1058,7 +1306,7 @@ pub fn render_settings_preview_card_with_assets(
         z + 11,
     ));
 
-    // 13. 真实桌面壁纸 / 自定义图片 / 共享视频表面底层纹理（z + 1，位于纯色回退之上、任务栏之下）
+    // 13. 真实桌面壁纸 / 自定义图片 / 共享视频表面底层纹理（z + 1，位于纯色回退之上、任务栏之下，仅绘制 1 遍）
     let object_fit = background_fit_to_object_fit(desc.background_fit);
     if let Some(outer_img) = resolved_outer_image {
         let fitted = fit_image(rect, outer_img.size, object_fit);
@@ -1074,8 +1322,16 @@ pub fn render_settings_preview_card_with_assets(
         );
     }
 
-    // 14. 微型应用窗口内部云母/亚克力预模糊底板（z + 4，按窗口相对 UV 子矩形对齐，位于窗口薄纱之下）
-    if allow_translucent && desc.backdrop_kind != BackdropPreferenceKind::None {
+    // 14. 微型应用窗口内部云母/亚克力预模糊底板（z + 4，按窗口相对 UV 子矩形对齐，位于窗口薄纱之下，仅绘制 1 遍）
+    let allow_blurred_window_backdrop = desc.transparency_enabled
+        && desc.surface_style.uses_transparency()
+        && desc.backdrop_kind != BackdropPreferenceKind::None
+        && !matches!(desc.theme_mode, PreviewThemeMode::Single(ThemeKind::HighContrast));
+    if allow_blurred_window_backdrop {
+        let win_rect = SettingsPreviewCardDesc::mini_window_rect(rect);
+        let win_radius = SETTINGS_PREVIEW_WINDOW_RADIUS
+            .min(win_rect.width() * 0.5)
+            .min(win_rect.height() * 0.5);
         let blurred_img = desc
             .blurred_backdrop_asset
             .and_then(|id| resolver.and_then(|r| r.resolve(id)))
@@ -1114,6 +1370,7 @@ pub fn render_settings_preview_card_with_assets(
     WidgetOutput {
         primitives,
         payloads,
+        clips,
         a11y: Some(a11y),
         ..WidgetOutput::default()
     }
@@ -1402,5 +1659,201 @@ mod tests {
         assert_eq!(video_prims.len(), 2);
         assert_eq!(video_prims[0].border_token_or_tex, 99);
         assert_eq!(video_prims[1].border_token_or_tex, 100);
+    }
+
+    #[test]
+    fn high_contrast_single_mode_uses_opaque_black_white_border_and_yellow_accent() {
+        use unbound_gpu::data::{PrimFlags, pack_rgba8, unpack_rgba8};
+
+        let rect = preview_rect();
+        let desc = SettingsPreviewCardDesc::new(ThemeKind::HighContrast, Color::from_hex(0x00_78D4))
+            .with_transparency(true)
+            .with_surface_style(SurfaceStyle::Acrylic);
+        let out = emit_settings_preview_card(&desc, rect);
+        assert_bounds_inside(rect, &out);
+        assert!(out.clips.is_empty());
+
+        // 索引 6=微型窗口主体（纯黑不透明），7=微型窗口边框（DIRECT_RGBA_BORDER 纯白），13=主按钮（高对比黄）。
+        assert!((out.primitives[6].opacity() - 1.0).abs() < 0.01);
+        let win_payload = out.payloads[out.primitives[6].extra_payload_idx as usize];
+        assert_eq!(unpack_rgba8(win_payload.extra), [0, 0, 0, 255]);
+
+        let border_prim = &out.primitives[7];
+        let border_flags = (border_prim.prim_type_and_flags >> 16) as u16;
+        assert_ne!(border_flags & PrimFlags::DIRECT_RGBA_BORDER.bits(), 0);
+        assert_eq!(
+            border_prim.border_token_or_tex,
+            pack_rgba8([255, 255, 255, 255])
+        );
+
+        let btn_payload = out.payloads[out.primitives[13].extra_payload_idx as usize];
+        assert_eq!(unpack_rgba8(btn_payload.extra), [255, 230, 0, 255]);
+    }
+
+    #[test]
+    fn tri_split_emits_three_horizontal_clips_shared_backdrop_and_dividers() {
+        use unbound_asset::AssetId;
+        use unbound_gpu::data::{CLIP_NONE, GpuClipNode, PrimType, pack_rgba8, unpack_rgba8};
+        use unbound_math::Vec2;
+        use unbound_theme::BackdropPreferenceKind;
+
+        use crate::image::{ImageAssetResolver, ResolvedImage};
+        use crate::settings_preview_card::{
+            PreviewBackdropVisual, PreviewThemeMode, render_settings_preview_card_with_assets,
+        };
+
+        struct StubResolver;
+        impl ImageAssetResolver for StubResolver {
+            fn resolve(&self, id: AssetId) -> Option<ResolvedImage> {
+                Some(ResolvedImage {
+                    layer: id.0,
+                    uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                    size: Vec2::new(1920.0, 1080.0),
+                    rotate_ccw90: false,
+                })
+            }
+        }
+
+        let rect = preview_rect();
+        let desc = SettingsPreviewCardDesc::new(ThemeKind::Dark, Color::from_hex(0x00_78D4))
+            .with_theme_mode(PreviewThemeMode::TriSplit)
+            .with_background_mode(BackgroundMode::Picture)
+            .with_backdrop_kind(BackdropPreferenceKind::Mica)
+            .with_backdrop_visual(PreviewBackdropVisual::StaticImage(AssetId(11)))
+            .with_blurred_backdrop_asset(Some(AssetId(12)));
+
+        let out = render_settings_preview_card_with_assets(
+            &desc,
+            rect,
+            Some(&StubResolver),
+            None,
+            None,
+        );
+        assert_bounds_inside(rect, &out);
+
+        // 局部裁剪表严格包含 3 个水平三等分节点（左黑 / 中白 / 右高对比）。
+        assert_eq!(out.clips.len(), 3);
+        let third = rect.width() / 3.0;
+        let expected_edges = [
+            (rect.origin.x, rect.origin.x + third),
+            (rect.origin.x + third, rect.origin.x + third * 2.0),
+            (rect.origin.x + third * 2.0, rect.max().x),
+        ];
+        for (idx, (min_x, max_x)) in expected_edges.into_iter().enumerate() {
+            let clip = out.clips[idx];
+            assert!((clip.aabb_clip[0] - min_x).abs() < 1e-3);
+            assert!((clip.aabb_clip[1] - rect.origin.y).abs() < 1e-3);
+            assert!((clip.aabb_clip[2] - max_x).abs() < 1e-3);
+            assert!((clip.aabb_clip[3] - rect.max().y).abs() < 1e-3);
+            assert_ne!(clip.radii_0, [0; 4]);
+        }
+
+        // 共享底层壁纸与预模糊底板各只绘制 1 遍（clip_idx == CLIP_NONE），不随三拼重复 3 次。
+        let image_prims: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .collect();
+        assert_eq!(image_prims.len(), 2);
+        assert_eq!(image_prims[0].border_token_or_tex, 11);
+        assert_eq!(image_prims[0].clip_idx, CLIP_NONE);
+        assert_eq!(image_prims[1].border_token_or_tex, 12);
+        assert_eq!(image_prims[1].clip_idx, CLIP_NONE);
+
+        // 三个切片均绑定了各自局部 clip_idx（0=Dark, 1=Light, 2=HighContrast）且数量一致。
+        let slice_counts: Vec<usize> = (0..3u32)
+            .map(|c| out.primitives.iter().filter(|p| p.clip_idx == c).count())
+            .collect();
+        assert_eq!(slice_counts, vec![16, 16, 16]);
+
+        // 校验三拼切片的微型窗口主体颜色顺序：左 Dark（暗）、中 Light（亮）、右 HighContrast（纯黑 + 纯白描边）。
+        let dark_win = out
+            .primitives
+            .iter()
+            .filter(|p| p.clip_idx == 0)
+            .nth(3)
+            .expect("dark mini window");
+        let light_win = out
+            .primitives
+            .iter()
+            .filter(|p| p.clip_idx == 1)
+            .nth(3)
+            .expect("light mini window");
+        let hc_win = out
+            .primitives
+            .iter()
+            .filter(|p| p.clip_idx == 2)
+            .nth(3)
+            .expect("high-contrast mini window");
+        let hc_border = out
+            .primitives
+            .iter()
+            .filter(|p| p.clip_idx == 2)
+            .nth(4)
+            .expect("high-contrast mini window border");
+
+        let dark_rgb = unpack_rgba8(out.payloads[dark_win.extra_payload_idx as usize].extra);
+        let light_rgb = unpack_rgba8(out.payloads[light_win.extra_payload_idx as usize].extra);
+        let hc_rgb = unpack_rgba8(out.payloads[hc_win.extra_payload_idx as usize].extra);
+        assert!(light_rgb[0] > dark_rgb[0], "Light slice should be brighter than Dark slice");
+        assert_eq!(hc_rgb, [0, 0, 0, 255]);
+        assert!((hc_win.opacity() - 1.0).abs() < 0.01);
+        assert_eq!(hc_border.border_token_or_tex, pack_rgba8([255, 255, 255, 255]));
+
+        // 校验两条 1px 垂直分割线存在且位于 1/3 与 2/3 边界附近。
+        let dividers: Vec<_> = out
+            .primitives
+            .iter()
+            .filter(|p| {
+                p.clip_idx == CLIP_NONE
+                    && (p.size[0] - 1.0).abs() < 1e-3
+                    && (p.size[1] - rect.height()).abs() < 1e-3
+            })
+            .collect();
+        assert_eq!(dividers.len(), 2);
+        assert!((dividers[0].local_pos[0] + 0.5 - (rect.origin.x + third)).abs() < 1.0);
+        assert!((dividers[1].local_pos[0] + 0.5 - (rect.origin.x + third * 2.0)).abs() < 1.0);
+
+        // 推入 SceneCollector 时，局部裁剪索引应随外层裁剪栈正确重定位并求交。
+        let mut collector = crate::SceneCollector::default();
+        let outer = Rect::new(0.0, 0.0, 1000.0, 1000.0);
+        collector.push_clip(GpuClipNode::from_aabb(outer.to_min_max_array()), outer);
+        collector.push(42, out);
+        assert_eq!(collector.clips.len(), 4);
+        assert!(collector.primitives.iter().any(|p| p.clip_idx == 1));
+        assert!(collector.primitives.iter().any(|p| p.clip_idx == 2));
+        assert!(collector.primitives.iter().any(|p| p.clip_idx == 3));
+    }
+
+    #[test]
+    fn tri_split_keeps_constant_primitive_count_without_external_assets() {
+        use crate::settings_preview_card::PreviewThemeMode;
+
+        let rect = preview_rect();
+        let mut expected = None;
+        for mode in [
+            BackgroundMode::FollowDesktop,
+            BackgroundMode::Picture,
+            BackgroundMode::SolidColor,
+            BackgroundMode::Slideshow,
+            BackgroundMode::Video,
+        ] {
+            for transparency in [false, true] {
+                for style in SurfaceStyle::ALL {
+                    let desc = SettingsPreviewCardDesc::default()
+                        .with_theme_mode(PreviewThemeMode::TriSplit)
+                        .with_background_mode(mode)
+                        .with_transparency(transparency)
+                        .with_surface_style(style);
+                    let out = emit_settings_preview_card(&desc, rect);
+                    assert_bounds_inside(rect, &out);
+                    assert_eq!(out.clips.len(), 3);
+                    match expected {
+                        Some(count) => assert_eq!(out.primitives.len(), count),
+                        None => expected = Some(out.primitives.len()),
+                    }
+                }
+            }
+        }
     }
 }

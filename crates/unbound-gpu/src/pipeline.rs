@@ -235,6 +235,9 @@ pub struct GraphicsPipelineSet {
     pub uber_additive: vk::Pipeline,
     pub uber_alpha_erase: vk::Pipeline,
     pub opaque_core: vk::Pipeline,
+    /// 后景合成 Pass 1：按圆角覆盖率 `cov` 擦除目标为 `dst * (1 - cov)`。
+    pub backdrop_erase: vk::Pipeline,
+    /// 后景合成 Pass 2：按 `ONE / ONE` 叠加预乘模糊与亚克力输出。
     pub backdrop: vk::Pipeline,
 }
 
@@ -327,7 +330,9 @@ pub struct Pipelines {
     pub blur_up: vk::Pipeline,
     pub backdrop_blur_down: vk::Pipeline,
     pub backdrop_blur_up: vk::Pipeline,
-    /// 全屏背景虚化合成图形管线。
+    /// 全屏背景虚化 Pass 1 擦除图形管线（`ZERO / ONE_MINUS_SRC_ALPHA`）。
+    pub backdrop_erase: vk::Pipeline,
+    /// 全屏背景虚化 Pass 2 预乘合成图形管线（`ONE / ONE`）。
     pub backdrop: vk::Pipeline,
     /// 视频 YUV/HDR 转 RGBA8 计算着色器的描述符集布局（3 个采样平面 + 1 个输出存储图像）。
     pub video_set_layout: vk::DescriptorSetLayout,
@@ -631,6 +636,7 @@ impl Pipelines {
             uber_additive,
             uber_alpha_erase,
             opaque_core,
+            backdrop_erase,
             backdrop,
         } = default_graphics;
         let format_cache = FormatPipelineCache::new(COLOR_FORMAT, default_graphics);
@@ -764,6 +770,7 @@ impl Pipelines {
             blur_up,
             backdrop_blur_down,
             backdrop_blur_up,
+            backdrop_erase,
             backdrop,
             video_set_layout,
             video_layout,
@@ -1177,6 +1184,7 @@ impl Pipelines {
             device.destroy_pipeline(variant.uber_additive, None);
             device.destroy_pipeline(variant.uber_alpha_erase, None);
             device.destroy_pipeline(variant.opaque_core, None);
+            device.destroy_pipeline(variant.backdrop_erase, None);
             device.destroy_pipeline(variant.backdrop, None);
         }
         for p in self.compute {
@@ -1188,6 +1196,7 @@ impl Pipelines {
         device.destroy_pipeline(self.blur_up, None);
         device.destroy_pipeline(self.backdrop_blur_down, None);
         device.destroy_pipeline(self.backdrop_blur_up, None);
+        device.destroy_pipeline(self.backdrop_erase, None);
         device.destroy_pipeline(self.backdrop, None);
         device.destroy_pipeline(self.video_convert, None);
         device.destroy_pipeline_layout(self.video_layout, None);
@@ -1391,9 +1400,43 @@ unsafe fn build_graphics_pipeline_set(
         &mut depth_only,
     )?;
 
-    // 合成管线为无深度附件的普通 Alpha 混合全屏三角形：在主 Pass 之后运行，
-    // 仅在请求矩形区域内绘制模糊背景。
-    let backdrop_stages = [
+    // 两 Pass 后景精确预乘合成管线（ADR-0069，零 `dualSrcBlend` 特性依赖）：
+    // - Pass 1 (`backdrop_erase`, `BACKDROP_PASS_MODE = 1`)：输出 `(0, 0, 0, cov)`，
+    //   RGBA 混合为 `ZERO / ONE_MINUS_SRC_ALPHA`，将圆角内原始未模糊像素擦除为 `dst * (1 - cov)`；
+    // - Pass 2 (`backdrop`, `BACKDROP_PASS_MODE = 0`)：输出预乘 `(final_linear * eff_a * cov, eff_a * cov)`
+    //   （纯模糊回退分支输出 `texel * cov`），RGBA 混合为 `ONE / ONE`，合成结果为
+    //   `dst * (1 - cov) + src_premul * cov`。
+    const BACKDROP_PASS_COMPOSITE: u32 = 0;
+    const BACKDROP_PASS_ERASE: u32 = 1;
+    let backdrop_spec_entries = [vk::SpecializationMapEntry {
+        constant_id: 0,
+        offset: 0,
+        size: core::mem::size_of::<u32>(),
+    }];
+    let erase_spec_data = BACKDROP_PASS_ERASE.to_ne_bytes();
+    let composite_spec_data = BACKDROP_PASS_COMPOSITE.to_ne_bytes();
+    let erase_spec_info = vk::SpecializationInfo::default()
+        .map_entries(&backdrop_spec_entries)
+        .data(&erase_spec_data);
+    let composite_spec_info = vk::SpecializationInfo::default()
+        .map_entries(&backdrop_spec_entries)
+        .data(&composite_spec_data);
+
+    let backdrop_erase_blend = vk::PipelineColorBlendAttachmentState::default()
+        .blend_enable(true)
+        .src_color_blend_factor(vk::BlendFactor::ZERO)
+        .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+        .color_blend_op(vk::BlendOp::ADD)
+        .src_alpha_blend_factor(vk::BlendFactor::ZERO)
+        .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+        .alpha_blend_op(vk::BlendOp::ADD)
+        .color_write_mask(vk::ColorComponentFlags::RGBA);
+    let backdrop_erase_blends = [backdrop_erase_blend];
+    let color_blend_backdrop_erase = vk::PipelineColorBlendStateCreateInfo::default()
+        .logic_op_enable(false)
+        .attachments(&backdrop_erase_blends);
+
+    let backdrop_erase_stages = [
         vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(shaders.backdrop_vert)
@@ -1401,37 +1444,68 @@ unsafe fn build_graphics_pipeline_set(
         vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::FRAGMENT)
             .module(shaders.backdrop_frag)
+            .name(c"main")
+            .specialization_info(&erase_spec_info),
+    ];
+    let backdrop_composite_stages = [
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(shaders.backdrop_vert)
             .name(c"main"),
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(shaders.backdrop_frag)
+            .name(c"main")
+            .specialization_info(&composite_spec_info),
     ];
     let tri = vk::PipelineInputAssemblyStateCreateInfo::default()
         .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
     let no_depth = vk::PipelineDepthStencilStateCreateInfo::default();
-    let mut backdrop_rendering =
+    let mut backdrop_erase_rendering =
         vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
-    let backdrop = device
+    let mut backdrop_composite_rendering =
+        vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&color_formats);
+    let backdrop_pipelines = device
         .create_graphics_pipelines(
             vk::PipelineCache::null(),
-            &[vk::GraphicsPipelineCreateInfo::default()
-                .stages(&backdrop_stages)
-                .vertex_input_state(&vertex_input)
-                .input_assembly_state(&tri)
-                .viewport_state(&viewport_state)
-                .rasterization_state(&raster)
-                .multisample_state(&multisample)
-                .depth_stencil_state(&no_depth)
-                .color_blend_state(&color_blend)
-                .dynamic_state(&dynamic)
-                .layout(blur_layout)
-                .push_next(&mut backdrop_rendering)],
+            &[
+                vk::GraphicsPipelineCreateInfo::default()
+                    .stages(&backdrop_erase_stages)
+                    .vertex_input_state(&vertex_input)
+                    .input_assembly_state(&tri)
+                    .viewport_state(&viewport_state)
+                    .rasterization_state(&raster)
+                    .multisample_state(&multisample)
+                    .depth_stencil_state(&no_depth)
+                    .color_blend_state(&color_blend_backdrop_erase)
+                    .dynamic_state(&dynamic)
+                    .layout(blur_layout)
+                    .push_next(&mut backdrop_erase_rendering),
+                vk::GraphicsPipelineCreateInfo::default()
+                    .stages(&backdrop_composite_stages)
+                    .vertex_input_state(&vertex_input)
+                    .input_assembly_state(&tri)
+                    .viewport_state(&viewport_state)
+                    .rasterization_state(&raster)
+                    .multisample_state(&multisample)
+                    .depth_stencil_state(&no_depth)
+                    .color_blend_state(&color_blend_additive)
+                    .dynamic_state(&dynamic)
+                    .layout(blur_layout)
+                    .push_next(&mut backdrop_composite_rendering),
+            ],
             None,
         )
-        .map_err(|(_, e)| GpuError::from(e))?[0];
+        .map_err(|(_, e)| GpuError::from(e))?;
+    let backdrop_erase = backdrop_pipelines[0];
+    let backdrop = backdrop_pipelines[1];
 
     Ok(GraphicsPipelineSet {
         uber_normal,
         uber_additive,
         uber_alpha_erase,
         opaque_core,
+        backdrop_erase,
         backdrop,
     })
 }
@@ -1609,6 +1683,8 @@ mod tests {
             .expect("rgba8 srgb variant");
         assert_ne!(rgba_first.uber_normal, vk::Pipeline::null());
         assert_ne!(rgba_first.uber_normal, pipelines.uber_normal);
+        assert_ne!(pipelines.backdrop_erase, vk::Pipeline::null());
+        assert_ne!(rgba_first.backdrop_erase, vk::Pipeline::null());
         assert_ne!(rgba_first.backdrop, vk::Pipeline::null());
         assert_eq!(pipelines.cached_format_variant_count(), 1);
 

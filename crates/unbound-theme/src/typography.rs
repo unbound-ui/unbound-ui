@@ -63,8 +63,13 @@ pub mod geometry {
 
     /// 导航项高度。
     pub const NAV_ITEM_HEIGHT: f32 = 34.0;
-    /// 导航项矢量图标边长。
+    /// 导航项矢量图标边长（WinUI 3 `NavigationView` 单色图标基准，严守 `16px` Parity）。
     pub const NAV_ICON_SIZE: f32 = 16.0;
+    /// 设置页侧边导航栏 L1 彩色分类图标边长（`20px`）。
+    ///
+    /// 独立于通用 [`NAV_ICON_SIZE`]（`16px`），仅用于设置侧栏导航项，避免破坏
+    /// `NavigationView` 基准对齐门禁。
+    pub const SETTINGS_NAV_ICON_SIZE: f32 = 20.0;
     /// 导航项图标与文本之间的留白。
     pub const NAV_ICON_GAP: f32 = 12.0;
     /// 导航窗格左内边距。
@@ -247,6 +252,9 @@ mod tests {
         assert!((font_size::BODY_STRONG - 14.0).abs() < f32::EPSILON);
         assert!((font_size::BODY - 14.0).abs() < f32::EPSILON);
         assert!((font_size::CAPTION - 12.0).abs() < f32::EPSILON);
+        // 导航与设置侧栏图标隔离不变量（NavigationView 16px vs 设置侧栏 20px）
+        assert!((geometry::NAV_ICON_SIZE - 16.0).abs() < f32::EPSILON);
+        assert!((geometry::SETTINGS_NAV_ICON_SIZE - 20.0).abs() < f32::EPSILON);
         // Phase 1 实测 Win11 设置几何常量契约
         assert!((geometry::SETTINGS_CARD_STACK_GAP - 3.0).abs() < f32::EPSILON);
         assert!((geometry::SETTINGS_CARD_VISUAL_GAP - 5.0).abs() < f32::EPSILON);

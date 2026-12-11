@@ -2061,7 +2061,7 @@ impl Renderer {
                     self.record_backdrop_for_tier(
                         cmd,
                         scene,
-                        active_graphics.backdrop,
+                        (active_graphics.backdrop_erase, active_graphics.backdrop),
                         frame_slot,
                         tier_z,
                         is_last_tier,
@@ -2100,7 +2100,7 @@ impl Renderer {
                     self.record_backdrop_for_tier(
                         cmd,
                         scene,
-                        active_graphics.backdrop,
+                        (active_graphics.backdrop_erase, active_graphics.backdrop),
                         frame_slot,
                         0,
                         false,
@@ -2131,10 +2131,20 @@ impl Renderer {
                     ui_start,
                 );
                 self.end_rendering(cmd);
-                self.record_backdrop(cmd, scene, active_graphics.backdrop, frame_slot)?;
+                self.record_backdrop(
+                    cmd,
+                    scene,
+                    (active_graphics.backdrop_erase, active_graphics.backdrop),
+                    frame_slot,
+                )?;
             }
         } else if !scene.backdrops.is_empty() {
-            self.record_backdrop(cmd, scene, active_graphics.backdrop, frame_slot)?;
+            self.record_backdrop(
+                cmd,
+                scene,
+                (active_graphics.backdrop_erase, active_graphics.backdrop),
+                frame_slot,
+            )?;
         }
 
         if self.backdrop_blur.is_using_scratch() {
@@ -2212,12 +2222,12 @@ impl Renderer {
         self.backdrop_blur.last_frame_kawase_pyramid_count()
     }
 
-    /// 为每个请求执行背景虚化链：采样、模糊、合成。
+    /// 为每个请求执行背景虚化链：采样、模糊、两 Pass 精确预乘合成。
     fn record_backdrop(
         &mut self,
         cmd: vk::CommandBuffer,
         scene: &SceneUpload<'_>,
-        backdrop_pipeline: vk::Pipeline,
+        backdrop_pipelines: (vk::Pipeline, vk::Pipeline),
         frame_slot: usize,
     ) -> Result<(), GpuError> {
         let fallback_target = match self.external_color {
@@ -2242,21 +2252,21 @@ impl Renderer {
             scene.backdrops,
             fallback_target,
             target_layout,
-            backdrop_pipeline,
+            backdrop_pipelines,
             frame_slot,
             self.frame_index,
             self.frames.len() as u32,
         )
     }
 
-    /// 仅为匹配指定 `tier_z` 分段的背板请求执行模糊与合成；
+    /// 仅为匹配指定 `tier_z` 分段的背板请求执行模糊与两 Pass 合成；
     /// 当 `include_above_tier` 为 true 时，一并收纳超出 [`MAX_BACKDROP_TIERS`] 上限的更高 `split_z` 请求。
     #[allow(clippy::too_many_arguments)]
     fn record_backdrop_for_tier(
         &mut self,
         cmd: vk::CommandBuffer,
         scene: &SceneUpload<'_>,
-        backdrop_pipeline: vk::Pipeline,
+        backdrop_pipelines: (vk::Pipeline, vk::Pipeline),
         frame_slot: usize,
         tier_z: u16,
         include_above_tier: bool,
@@ -2283,7 +2293,7 @@ impl Renderer {
             scene.backdrops,
             fallback_target,
             target_layout,
-            backdrop_pipeline,
+            backdrop_pipelines,
             frame_slot,
             self.frame_index,
             self.frames.len() as u32,
