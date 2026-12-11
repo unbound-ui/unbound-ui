@@ -107,3 +107,22 @@
    - 严禁在控件层、组件页或临时辅助函数内局部实例化私有 `IconAtlas` 并在帧末丢弃；所有运行时路径均复用每窗唯一 `IconAtlas` 与统一上传通道，保障跨控件缓存命中率与显存预算可控。
 4. **旧 `ShellIcon` 与平行 `IconId` 体系彻底清退**：
    - 彻底删除 `shell.rs` 中约 2,575 行旧 `ShellIcon` 及 `emit_shell_icon_primitives` / `emit_widget_icon_primitives` / `emit_duotone_preset_primitives`，将 `WidgetIcon` 严格收敛为两态单槽位 `WidgetIcon::{None, Source(IconSource)}`；同步删除 `image.rs` 中平行的 `IconId` / `IconPack` / `IconDesc` / `emit_icon` 及 `button.rs` / `menu.rs` 旧 `Option<IconDesc>` 字段，实现单一权威图标体系。
+
+## Phase 2 多色图标库与双色预设全栈扩展（2026-12-11 补充，关联 #1151–#1157）
+
+面向桌面设置侧边栏、文件/工作区导航、命令栏与媒体查看器场景，在不新增 GLSL 着色器与零私有图集不变式下，完成以下六项架构升级：
+
+1. **44 项内置多色渐变图标（`IconSource::FluentColor(FluentColorIcon)`）**：
+   - 新增 `FluentColorIcon` 枚举（共 44 项，覆盖 `Settings` 21 项与 `FilesAndWorkspace` 23 项，100% 原创精简 MIT 几何渐变 SVG + `linearGradient`），光栅化至 `u_atlas_rgba[40..48]` 并沿用直通 RGBA8 反预乘与 1-Pass Alpha Bleeding；每项均显式映射确定性 `fallback_fluent() -> FluentIcon`。
+   - 配套新增 `DuotonePreset` 命令栏（20 项）与查看器/媒体（18 项）预设，连同原有窗格预设（8 项）合计 **46 项** 2 层 R8 语义双色预设，默认消费 `Token::ICON_PRIMARY` / `Token::ICON_ACCENT`。
+2. **专用图标语义令牌与高对比度单色回退（`IconEmitContext::with_high_contrast`）**：
+   - 在 `unbound-theme` 确立 4 个图标专用语义令牌：`Token::ICON_PRIMARY`、`Token::ICON_SECONDARY`、`Token::ICON_ACCENT`、`Token::ICON_ACCENT_SOFT`，明暗与高对比度主题均自动解析。
+   - 宿主将 `ThemeKind::HighContrast` 透传至 `IconEmitContext::with_high_contrast(bool)`：开启时，所有 `FluentColor` / 多色 `Svg` / `Layered` / `DuotonePreset` 图标确定性降级为单色 `u_atlas_r8` `PRIM_GLYPH`（使用 `Token::ICON_PRIMARY` 或禁用态令牌），保障无障碍可读性。
+3. **三槽位节点级 SVG 语义拆层（`SvgColorMode::SemanticTokens`）**：
+   - 升级 `SemanticTokens` 拆层算法，从旧版粗粒度文本替换演进为基于节点属性解析的三语义槽拆层：识别 `currentColor`（主层）、`var(--secondary-color)` / `var(--icon-secondary)`（辅助层）与 `var(--accent-color)` / `var(--icon-accent)`（强调层），分别光栅化为独立 `u_atlas_r8` 掩码层，切换明暗主题与强调色保持严格 `0 µs` CPU 重光栅化。
+4. **自适应纹理过滤模式（`IconFilterMode::Auto`）**：
+   - 在 `IconRenderOptions` 中引入 `IconFilterMode::{Auto, Nearest, Bilinear}`（默认 `Auto`）：静止且按 1:1 物理像素对齐时自动选 `Nearest` 保证边缘锐利；存在非整数缩放或旋转动画时自动切 `Bilinear`（配合 1-Pass Alpha Bleeding 消除暗边）。
+5. **`direct_color` 分层保护与分级禁用态透明衰减**：
+   - 确立三层禁用态视觉保护：单色 R8 掩码切换至 `Token::TEXT_DISABLED`；`Layered` / `DuotonePreset` 强制将各层色彩回退至禁用态语义令牌并乘以分层衰减系数（`0.38`）；全彩 RGBA8 图标（`FluentColor` / 多色 `Svg` / `Image` / `System`）不篡改色相，保持 `direct_color` 原彩通道并统一乘以 `0.38` 透明度。
+6. **全控件 `WidgetIcon` 增量接入与 Showcase 交互展区**：
+   - 为 `ToolbarItem`、`AppBarButtonDesc`、`AppBarToggleButtonDesc`、`SplitButtonDesc`、`ToggleButtonDesc`、`DropDownButtonDesc`、`Breadcrumb::Crumb`、`AlertDesc`、`ToastEntry` 与 `SettingsModuleDescriptor` 统一补齐 `WidgetIcon` 槽位与 `.with_icon(impl Into<WidgetIcon>)` 零破坏构建器，保持 24 态 `Stable Shape` 图元数恒定；Showcase `PageId::Icons` 同步新增 44 项 `FluentColorIcon` 与 46 项 `DuotonePreset` 实时高对比度/禁用态交互展区。

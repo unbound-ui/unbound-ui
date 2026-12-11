@@ -59,3 +59,15 @@
    - **`SettingsPage` / `SettingsSection` / `SettingsCardGroup`**（及 `ViewBuilder::settings_page` / `settings_section` / `settings_card_group`）：由框架内部全权托管 `1000px` 限宽、`32px` 跨节间距、`8px` 节头间距与 `3px` 卡片间距，下游页面无需手写任何像素 gap；
    - **增强 `SettingsExpander`（`SettingsExpanderBody`）**：支持在展开体内挂载任意声明式子控件行（开关、下拉框、滑块、按钮、属性行与自定义行），自动插入全宽 `1px` 分隔线、对齐 `59px / 45px` 左右基线、衔接 `[4,4,0,0]` / `[0,0,4,4]` 圆角并驱动 180ms 展开动画，彻底消除下游手拼“展开”按钮的需求；
    - **显式图标槽位策略枚举（`SettingsIconSlot` / `SettingsCardIconPolicy`）**：提供 `Standard(WidgetIcon)`、`StatusBadge { base, badge_color }` 与 `ExplicitlyIconless` 三态策略，对齐 Win11 设置四层图标边界。
+
+## Phase 2 侧边栏 L1 彩色分类图标与正文边界红线（2026-12-11 补充，关联 #1151 / #1156 / #1157）
+
+对接 ADR-0078 Phase 2 多色图标体系，正式固化 Win11 设置系统侧边栏与正文的四层图标分级规范：
+
+1. **设置侧边栏 L1 彩色分类图标默认启用**：
+   - `SettingsModuleDescriptor.icon` 由单一 `FluentIcon` 升级为统一 `WidgetIcon` 槽位（兼容 `FluentIcon`、`FluentColorIcon`、`DuotonePreset` 与自定义 `IconSource` 的 `Into<WidgetIcon>` 零破坏转换）。
+   - `SettingsRegistry::with_default_modules()` 全部 5 大内置模块（`Appearance`、`Background`、`Display`、`Language`、`Motion`）默认装配对应 `FluentColorIcon` 彩色分类图标（`Appearance` / `Personalization` / `Display` / `Language` / `Motion`），下游自定义模块（如 Showcase 的 `showcase_custom`）亦推荐传入 `FluentColorIcon` 以保持 L1 侧边栏视觉统一。
+   - 高对比度主题下，宿主经 `IconEmitContext::with_high_contrast(true)` 自动将侧边栏 L1 彩色图标无损回退为单色 `FluentIcon` 字形。
+2. **正文卡片严守 L3 / L2 / L4 红线（禁止 L1 全彩污染）**：
+   - 设置正文区域（`SettingsCard`、`SettingsExpander` 及其子行）严格遵守 **L3 单色线性（`FluentIcon`）**、**L2 双色语义状态徽章（`SettingsIconSlot::StatusBadge` / `DuotonePreset`）** 与 **L4 显式无图标（`ExplicitlyIconless`）** 三态边界；
+   - **严禁**在设置正文卡片、折叠子行或行内开关中使用 L1 全彩渐变图标（`FluentColorIcon`），防止正文视觉噪点喧宾夺主。

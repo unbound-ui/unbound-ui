@@ -1017,8 +1017,14 @@ fn builtin_modules_default_to_l1_fluent_color_icons_and_support_widget_icon_ergo
 
     let registry = SettingsRegistry::with_default_modules();
     let expected = [
-        (BuiltinSettingsModule::Appearance, FluentColorIcon::Appearance),
-        (BuiltinSettingsModule::Background, FluentColorIcon::Background),
+        (
+            BuiltinSettingsModule::Appearance,
+            FluentColorIcon::Appearance,
+        ),
+        (
+            BuiltinSettingsModule::Background,
+            FluentColorIcon::Background,
+        ),
         (BuiltinSettingsModule::Display, FluentColorIcon::Display),
         (BuiltinSettingsModule::Language, FluentColorIcon::Language),
         (BuiltinSettingsModule::Motion, FluentColorIcon::Motion),

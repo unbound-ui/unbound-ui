@@ -1823,9 +1823,17 @@ impl ExampleDef {
                 "7. 平台运行时系统图标 (SystemIcon)",
                 "Windows 运行时调用 SHGetStockIconInfo/SHGetFileInfoW 提取原生图标，非 Windows 自动矢量回退。",
             ),
-            DemoKind::Icons { .. } => (
+            DemoKind::Icons { section: 7 } => (
                 "8. 动态与状态图标 (AnimatedIcon / Refresh)",
                 "展示状态驱动动画图标与修复后的清晰 Refresh 刷新图标，彻底消除糊状重叠。",
+            ),
+            DemoKind::Icons { section: 8 } => (
+                "9. Fluent Color 彩色图标库（44 项全展示）",
+                "44 个 MIT 许可的渐变彩色图标（Settings 21 项 / Files & Workspace 23 项），支持高对比度自动单色回退与禁用态实时预览。",
+            ),
+            DemoKind::Icons { .. } => (
+                "10. 命令栏与查看器双色预设（46 项全展示）",
+                "46 个双层 R8 语义双色预设（含真实 AppBarButton 命令栏交互预览），支持强调色、高对比度与禁用态实时切换。",
             ),
             DemoKind::Buttons { icons: false } => (
                 "按钮变体 (Button Variants)",

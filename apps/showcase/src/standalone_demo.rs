@@ -1163,7 +1163,8 @@ impl StandaloneDemoApp {
             view.ctx.pressed,
             self.effective_scale,
             true,
-        );
+        )
+        .with_high_contrast(view.ctx.theme == unbound_theme::ThemeKind::HighContrast);
 
         let full = Rect::new(0.0, 0.0, viewport.0, viewport.1);
         let bg_fill = if self.kind == StandaloneDemoKind::WindowChrome

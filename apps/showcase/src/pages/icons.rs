@@ -4,13 +4,15 @@
 use std::sync::Arc;
 
 use unbound_icons::{
-    AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, DuotonePreset, FluentIcon,
-    FluentIconCategory, FontIconSource, IconImageData, IconLayerColor, IconObjectFit,
-    IconRenderOptions, IconSource, IconVariant, ImageIconSource, PathIconSource, PathPaint,
-    StockIconId, SvgIconSource, Symbol, SymbolIconSource, SystemIconSource,
+    AnimatedIconPreset, AnimatedIconSource, BitmapIconSource, DuotonePreset, DuotonePresetCategory,
+    FluentColorCategory, FluentColorIcon, FluentIcon, FluentIconCategory, FontIconSource,
+    IconImageData, IconLayerColor, IconObjectFit, IconRenderOptions, IconSource, IconVariant,
+    ImageIconSource, PathIconSource, PathPaint, StockIconId, SvgIconSource, Symbol,
+    SymbolIconSource, SystemIconSource,
 };
-use unbound_math::Rect;
+use unbound_math::{Rect, Vec2};
 use unbound_theme::Token;
+use unbound_widgets::{AppBarButtonDesc, emit_app_bar_button};
 
 use super::{DemoCtx, DemoKind, ExampleDef, KnobSpec, PageInfo};
 use crate::canvas::{AlignX, AlignY};
@@ -183,6 +185,60 @@ let opts = IconRenderOptions::new(Token::ACCENT)
         DemoKind::Icons { section: 7 },
     )
     .with_height(250.0),
+    // 9. Fluent Color 彩色图标库（44 项全展示，按 Settings / Files & Workspace 分类）
+    ExampleDef::new(
+        "9. Fluent Color Icon Library (44 Multicolor Icons)",
+        "44 MIT multicolor gradient icons across Settings (21) and Files & Workspace (23). Rasterized into RGBA8 atlas layers with alpha bleeding; switches deterministically to monochrome R8 FluentIcon glyphs under High Contrast.",
+        &["unbound-icons", "unbound-widgets"],
+        r#"let src = IconSource::fluent_color(FluentColorIcon::Appearance);
+let opts = IconRenderOptions::new(Token::ICON_PRIMARY)
+    .with_size(24.0)
+    .with_disabled(disabled);
+// Host passes ThemeKind::HighContrast via IconEmitContext::with_high_contrast
+canvas.icon(rect, &src, opts);"#,
+        "Full 44-icon Fluent Color gallery with category filter, size selector, live High Contrast monochrome fallback, and Disabled opacity preview.",
+        &[
+            KnobSpec::segmented(
+                "Category",
+                &["All (44)", "Settings (21)", "Files & Workspace (23)"],
+                0,
+            ),
+            KnobSpec::segmented("Size", &["16px", "20px", "24px", "32px"], 2),
+            KnobSpec::toggle("High Contrast", false),
+            KnobSpec::toggle("Disabled", false),
+        ],
+        DemoKind::Icons { section: 8 },
+    )
+    .with_height(640.0),
+    // 10. 命令栏与查看器双色预设全集（46 项全展示 + 真实命令栏控件预览）
+    ExampleDef::new(
+        "10. Command Bar & Viewer Duotone Presets (46 Dual-Layer R8)",
+        "Complete 46-preset dual-layer R8 duotone library spanning Layout & Panes (8), Command Bar (20), and Viewer & Media (18), paired with live AppBarButton controls. Accent/theme switches trigger 0 CPU re-rasterizations.",
+        &["unbound-icons", "unbound-widgets"],
+        r#"let btn = AppBarButtonDesc::new(rect, "New Folder")
+    .with_icon(DuotonePreset::NewFolder)
+    .disabled(disabled);
+let out = emit_app_bar_button(node, &btn, state, &mut glyphs);
+canvas.control_output(node, &out);"#,
+        "Interactive 46-item DuotonePreset gallery with live AppBarButton command bar preview, category filter, accent switcher, High Contrast fallback, and Disabled state.",
+        &[
+            KnobSpec::segmented(
+                "Category",
+                &[
+                    "All (46)",
+                    "Layout & Panes (8)",
+                    "Command Bar (20)",
+                    "Viewer & Media (18)",
+                ],
+                0,
+            ),
+            KnobSpec::segmented("Accent", &["Icon Accent", "Success", "Warning", "Danger"], 0),
+            KnobSpec::toggle("High Contrast", false),
+            KnobSpec::toggle("Disabled", false),
+        ],
+        DemoKind::Icons { section: 9 },
+    )
+    .with_height(740.0),
 ];
 
 const SVG_DEMO_MONO: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.8 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/></svg>"#;
@@ -232,7 +288,7 @@ fn sample_badge_rgba() -> (u32, u32, Arc<[u8]>) {
     (w, h, Arc::from(px))
 }
 
-/// 渲染 `PageId::Icons` 全部 8 个交互式专题卡片。
+/// 渲染 `PageId::Icons` 全部 10 个交互式专题卡片。
 pub fn draw_icons(ctx: &mut DemoCtx<'_, '_>, section: u8) {
     ctx.canvas.labels.begin_icon_frame();
     match section {
@@ -243,7 +299,9 @@ pub fn draw_icons(ctx: &mut DemoCtx<'_, '_>, section: u8) {
         4 => draw_section_bitmap_image(ctx),
         5 => draw_section_duotone(ctx),
         6 => draw_section_system(ctx),
-        _ => draw_section_animated(ctx),
+        7 => draw_section_animated(ctx),
+        8 => draw_section_fluent_color(ctx),
+        _ => draw_section_duotone_catalog(ctx),
     }
 }
 
@@ -798,7 +856,12 @@ fn draw_section_duotone(ctx: &mut DemoCtx<'_, '_>) {
     let gap = 10.0;
     let cell_w = ((right_w - gap * (cols as f32 - 1.0)) / cols as f32).max(60.0);
     let cell_h = 114.0;
-    for (idx, &preset) in DuotonePreset::ALL.iter().enumerate() {
+    for (idx, preset) in DuotonePreset::ALL
+        .iter()
+        .copied()
+        .filter(|preset| preset.category() == DuotonePresetCategory::LayoutAndPanes)
+        .enumerate()
+    {
         let col = idx % cols;
         let row = idx / cols;
         let cx = right_x + col as f32 * (cell_w + gap);
@@ -997,4 +1060,353 @@ fn draw_section_animated(ctx: &mut DemoCtx<'_, '_>) {
         AlignX::Start,
         AlignY::Center,
     );
+}
+
+fn draw_section_fluent_color(ctx: &mut DemoCtx<'_, '_>) {
+    let cat_idx = ctx.knob(0).round() as usize;
+    let size_idx = ctx.knob(1).round() as usize;
+    let size = [16.0_f32, 20.0, 24.0, 32.0][size_idx.min(3)];
+    let high_contrast_knob = ctx.knob(2) > 0.5;
+    let disabled = ctx.knob(3) > 0.5;
+
+    let icons: Vec<FluentColorIcon> = FluentColorIcon::ALL
+        .iter()
+        .copied()
+        .filter(|icon| match cat_idx {
+            1 => icon.category() == FluentColorCategory::Settings,
+            2 => icon.category() == FluentColorCategory::FilesAndWorkspace,
+            _ => true,
+        })
+        .collect();
+
+    let prev_hc = ctx.canvas.high_contrast();
+    let effective_hc = prev_hc || high_contrast_knob;
+    ctx.canvas.set_high_contrast(effective_hc);
+
+    let area = ctx.rect;
+    let cols = 8usize;
+    let gap = 8.0;
+    let cell_w = ((area.width() - gap * (cols as f32 - 1.0)) / cols as f32).max(64.0);
+    let cell_h = 84.0;
+    let opts = IconRenderOptions::new(Token::ICON_PRIMARY)
+        .with_size(size)
+        .with_disabled(disabled);
+
+    for (idx, icon) in icons.iter().copied().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let x = area.origin.x + col as f32 * (cell_w + gap);
+        let y = area.origin.y + 4.0 + row as f32 * (cell_h + gap);
+        let tile = Rect::new(x, y, cell_w, cell_h);
+        ctx.canvas.rect(
+            tile,
+            7.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
+        ctx.canvas.stroke(tile, 7.0, ctx.canvas.palette.border, 1.0);
+        ctx.canvas.icon(
+            Rect::new(x, y + 8.0, cell_w, 42.0),
+            &IconSource::fluent_color(icon),
+            opts,
+        );
+        ctx.canvas.text(
+            icon.name(),
+            Rect::new(x + 3.0, y + 54.0, cell_w - 6.0, 24.0),
+            10.0,
+            if disabled {
+                ctx.canvas.palette.text_muted
+            } else {
+                ctx.canvas.palette.text
+            },
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    ctx.canvas.set_high_contrast(prev_hc);
+
+    let mode_text = if effective_hc {
+        "HighContrast ON -> monochrome R8 FluentIcon fallback"
+    } else {
+        "HighContrast OFF -> full-color RGBA8 gradient atlas"
+    };
+    let footer = format!(
+        "Showing {}/{} FluentColorIcon items | {} | Disabled: {}",
+        icons.len(),
+        FluentColorIcon::ALL.len(),
+        mode_text,
+        if disabled { "ON (0.38 opacity)" } else { "OFF" }
+    );
+    ctx.canvas.text(
+        &footer,
+        Rect::new(area.origin.x, area.max().y - 26.0, area.width(), 22.0),
+        11.5,
+        ctx.canvas.palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+}
+
+fn draw_section_duotone_catalog(ctx: &mut DemoCtx<'_, '_>) {
+    let cat_idx = ctx.knob(0).round() as usize;
+    let accent_idx = ctx.knob(1).round() as usize;
+    let accent = match accent_idx {
+        1 => Token::SUCCESS,
+        2 => Token::WARNING,
+        3 => Token::ERROR,
+        _ => Token::ICON_ACCENT,
+    };
+    let high_contrast_knob = ctx.knob(2) > 0.5;
+    let disabled = ctx.knob(3) > 0.5;
+
+    let presets: Vec<DuotonePreset> = DuotonePreset::ALL
+        .iter()
+        .copied()
+        .filter(|preset| match cat_idx {
+            1 => preset.category() == DuotonePresetCategory::LayoutAndPanes,
+            2 => preset.category() == DuotonePresetCategory::CommandBar,
+            3 => preset.category() == DuotonePresetCategory::ViewerAndMedia,
+            _ => true,
+        })
+        .collect();
+
+    let prev_hc = ctx.canvas.high_contrast();
+    let effective_hc = prev_hc || high_contrast_knob;
+    ctx.canvas.set_high_contrast(effective_hc);
+
+    let area = ctx.rect;
+
+    // 顶部真实命令栏预览条：直接使用 AppBarButtonDesc::with_icon(DuotonePreset::...) 发射真实控件。
+    let bar_rect = Rect::new(area.origin.x, area.origin.y + 4.0, area.width(), 44.0);
+    ctx.canvas.rect(
+        bar_rect,
+        8.0,
+        ctx.canvas.palette.surface,
+        ctx.canvas.palette.border,
+        1.0,
+        0.0,
+    );
+    ctx.canvas
+        .stroke(bar_rect, 8.0, ctx.canvas.palette.border, 1.0);
+
+    let live_buttons: [(DuotonePreset, &str); 6] = [
+        (DuotonePreset::NewAdd, "New"),
+        (DuotonePreset::NewFolder, "Folder"),
+        (DuotonePreset::Copy, "Copy"),
+        (DuotonePreset::Paste, "Paste"),
+        (DuotonePreset::Delete, "Delete"),
+        (DuotonePreset::Refresh, "Refresh"),
+    ];
+    let btn_gap = 8.0;
+    let btn_w = ((bar_rect.width() - 16.0 - btn_gap * (live_buttons.len() as f32 - 1.0))
+        / live_buttons.len() as f32)
+        .max(82.0);
+    for (idx, (preset, label)) in live_buttons.iter().copied().enumerate() {
+        let bx = bar_rect.origin.x + 8.0 + idx as f32 * (btn_w + btn_gap);
+        let by = bar_rect.origin.y + 5.0;
+        let btn_r = Rect::new(bx, by, btn_w, 34.0);
+        let node = ctx.part(900 + idx as u16);
+        let desc = AppBarButtonDesc::new(btn_r, label)
+            .with_icon(preset)
+            .disabled(disabled);
+        let ctrl_state = ctx.canvas.control_state(node, disabled, false);
+        let mut glyphs = ctx.canvas.shape(
+            label,
+            Vec2::new(btn_r.origin.x + 30.0, btn_r.origin.y + 21.0),
+            12.0,
+        );
+        let out = emit_app_bar_button(node, &desc, ctrl_state, &mut glyphs);
+        ctx.canvas.control_output(node, &out);
+    }
+
+    // 下方完整双色预设网格（全选时展示全部 46 项）。
+    let grid_top = bar_rect.max().y + 12.0;
+    let cols = 8usize;
+    let gap = 8.0;
+    let cell_w = ((area.width() - gap * (cols as f32 - 1.0)) / cols as f32).max(64.0);
+    let cell_h = 84.0;
+    let opts = IconRenderOptions::new(Token::ICON_PRIMARY)
+        .with_accent(accent)
+        .with_size(22.0)
+        .with_disabled(disabled);
+
+    for (idx, preset) in presets.iter().copied().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let x = area.origin.x + col as f32 * (cell_w + gap);
+        let y = grid_top + row as f32 * (cell_h + gap);
+        let tile = Rect::new(x, y, cell_w, cell_h);
+        ctx.canvas.rect(
+            tile,
+            7.0,
+            ctx.canvas.palette.surface,
+            ctx.canvas.palette.border,
+            1.0,
+            0.0,
+        );
+        ctx.canvas.stroke(tile, 7.0, ctx.canvas.palette.border, 1.0);
+        ctx.canvas.icon(
+            Rect::new(x, y + 8.0, cell_w, 42.0),
+            &IconSource::duotone(preset),
+            opts,
+        );
+        ctx.canvas.text(
+            preset.name(),
+            Rect::new(x + 3.0, y + 54.0, cell_w - 6.0, 24.0),
+            10.0,
+            if disabled {
+                ctx.canvas.palette.text_muted
+            } else {
+                ctx.canvas.palette.text
+            },
+            AlignX::Center,
+            AlignY::Center,
+        );
+    }
+
+    ctx.canvas.set_high_contrast(prev_hc);
+
+    let stats = ctx.canvas.icon_atlas_stats();
+    let footer = format!(
+        "Showing {}/{} DuotonePreset items + 6 live AppBarButtons | HighContrast: {} | R8 rasterizations: {} (hits: {})",
+        presets.len(),
+        DuotonePreset::ALL.len(),
+        if effective_hc {
+            "ON (monochrome)"
+        } else {
+            "OFF"
+        },
+        stats.rasterizations,
+        stats.cache_hits
+    );
+    ctx.canvas.text(
+        &footer,
+        Rect::new(area.origin.x, area.max().y - 26.0, area.width(), 22.0),
+        11.5,
+        ctx.canvas.palette.text_muted,
+        AlignX::Start,
+        AlignY::Center,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::Canvas;
+    use crate::gallery::{Gallery, Labels, palette};
+    use crate::pages::PageId;
+    use crate::state::GalleryState;
+    use unbound_gpu::PrimType;
+
+    fn render_icons_section(
+        section: u8,
+        knobs: &[f32],
+        host_high_contrast: bool,
+    ) -> (Gallery, usize, usize) {
+        let mut scene = Gallery::new();
+        let mut labels = Labels::default();
+        let pal = palette();
+        let state = GalleryState::default();
+        let mut canvas = Canvas::new(
+            &mut scene,
+            &mut labels,
+            &pal,
+            (960.0, 760.0),
+            None,
+            None,
+            None,
+            1.0,
+            true,
+        )
+        .with_high_contrast(host_high_contrast);
+        {
+            let mut ctx = DemoCtx {
+                canvas: &mut canvas,
+                state: &state,
+                page: PageId::Icons,
+                card: section as usize,
+                rect: Rect::new(0.0, 0.0, 920.0, 720.0),
+                knobs,
+            };
+            draw_icons(&mut ctx, section);
+        }
+        let image_prims = scene
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Image)
+            .count();
+        let glyph_prims = scene
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph)
+            .count();
+        (scene, image_prims, glyph_prims)
+    }
+
+    #[test]
+    fn fluent_color_gallery_covers_all_44_and_high_contrast_falls_back() {
+        assert_eq!(FluentColorIcon::ALL.len(), 44);
+        let settings_count = FluentColorIcon::ALL
+            .iter()
+            .filter(|i| i.category() == FluentColorCategory::Settings)
+            .count();
+        let files_count = FluentColorIcon::ALL
+            .iter()
+            .filter(|i| i.category() == FluentColorCategory::FilesAndWorkspace)
+            .count();
+        assert_eq!(settings_count, 21);
+        assert_eq!(files_count, 23);
+
+        // 正常模式：44 项彩色图标均发射 RGBA8 Image 图元。
+        let (_scene_normal, images_normal, _glyphs_normal) =
+            render_icons_section(8, &[0.0, 2.0, 0.0, 0.0], false);
+        assert_eq!(
+            images_normal, 44,
+            "all 44 FluentColorIcon items should emit RGBA8 Image primitives in normal mode"
+        );
+
+        // 展区旋钮开启高对比度：自动回退单色 R8 Glyph，RGBA8 Image 图元归零。
+        let (_scene_hc_knob, images_hc_knob, glyphs_hc_knob) =
+            render_icons_section(8, &[0.0, 2.0, 1.0, 0.0], false);
+        assert_eq!(
+            images_hc_knob, 0,
+            "High Contrast toggle must suppress RGBA8 Image primitives"
+        );
+        assert!(
+            glyphs_hc_knob >= 44,
+            "High Contrast toggle must emit monochrome R8 Glyph fallbacks"
+        );
+
+        // 宿主 ThemeKind::HighContrast 透传同样生效。
+        let (_scene_hc_host, images_hc_host, glyphs_hc_host) =
+            render_icons_section(8, &[0.0, 2.0, 0.0, 0.0], true);
+        assert_eq!(
+            images_hc_host, 0,
+            "host ThemeKind::HighContrast must propagate into IconEmitContext"
+        );
+        assert!(glyphs_hc_host >= 44);
+    }
+
+    #[test]
+    fn duotone_catalog_covers_all_46_and_live_command_bar_controls() {
+        assert_eq!(DuotonePreset::ALL.len(), 46);
+        let (scene_normal, _images, glyphs_normal) =
+            render_icons_section(9, &[0.0, 0.0, 0.0, 0.0], false);
+        assert!(
+            glyphs_normal >= 46 * 2,
+            "all 46 dual-layer DuotonePreset items plus live AppBarButtons should emit R8 glyphs"
+        );
+        assert!(
+            !scene_normal.primitives.is_empty(),
+            "section 9 should emit live command bar and duotone grid primitives"
+        );
+
+        // 禁用态 + 高对比度组合可确定性渲染且不崩溃。
+        let (_scene_hc_disabled, _images_hc, glyphs_hc_disabled) =
+            render_icons_section(9, &[0.0, 0.0, 1.0, 1.0], false);
+        assert!(glyphs_hc_disabled >= 46);
+    }
 }

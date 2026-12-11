@@ -1804,6 +1804,8 @@ impl GalleryApp {
             .cache
             .apply_settings(&state.text_render.settings, None);
         state.text_render.report = labels.cache.report();
+        let high_contrast = state.settings_state.effective_theme_kind(state.system_dark)
+            == unbound_theme::ThemeKind::HighContrast;
         let mut canvas = Canvas::new(
             scene,
             labels,
@@ -1814,7 +1816,8 @@ impl GalleryApp {
             pressed,
             scale,
             pixel_snap,
-        );
+        )
+        .with_high_contrast(high_contrast);
         let nav_output = {
             let mut text_ctx = canvas.text_ctx(atlas_clock);
             emit_navigation_view(
