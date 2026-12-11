@@ -2,7 +2,7 @@
 //!
 //! 演示内容：
 //! - 通过 [`OverlayManager`] 管理视口覆盖层。
-//! - 居中模态框与基于 [`PopconfirmDesc`] 的确认气泡。
+//! - 居中模态框、基于 [`ViewBuilder::flyout_simple`] 的统一浮层与 [`PopconfirmDesc`] 确认气泡。
 //! - 面包屑导航路径与渐进式信息披露。
 
 use unbound_app::prelude::*;
@@ -12,12 +12,15 @@ use unbound_math::Vec2;
 const BTN_OPEN_MODAL: u64 = 501;
 const BTN_CLOSE_MODAL: u64 = 502;
 const BTN_POPCONFIRM: u64 = 503;
+const BTN_TOGGLE_FLYOUT: u64 = 504;
+const DEMO_FLYOUT_KEY: u64 = 505;
 
 #[derive(Default)]
 pub struct OverlaysApp;
 
 pub struct OverlaysState {
     pub modal_open: bool,
+    pub flyout_open: bool,
     pub confirmed_count: u32,
 }
 
@@ -27,6 +30,7 @@ impl Application for OverlaysApp {
     fn init(&mut self, _ctx: &mut AppContext) -> Self::State {
         OverlaysState {
             modal_open: false,
+            flyout_open: false,
             confirmed_count: 0,
         }
     }
@@ -44,6 +48,14 @@ impl Application for OverlaysApp {
             }
             AppEvent::Click { node, .. } if node == BTN_CLOSE_MODAL => {
                 state.modal_open = false;
+                EventOutcome::new(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
+            }
+            AppEvent::Click { node, .. } if node == BTN_TOGGLE_FLYOUT => {
+                state.flyout_open = !state.flyout_open;
+                EventOutcome::new(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
+            }
+            AppEvent::OverlayDismissed { node } if node == DEMO_FLYOUT_KEY => {
+                state.flyout_open = false;
                 EventOutcome::new(DirtyFlags::PAINT | DirtyFlags::LAYOUT)
             }
             AppEvent::Click { node, .. } if node == BTN_POPCONFIRM => {
@@ -71,6 +83,10 @@ impl Application for OverlaysApp {
                         ButtonDesc::label("Open Modal Dialog").variant(ButtonVariant::Primary),
                     );
                     row.button(
+                        BTN_TOGGLE_FLYOUT,
+                        ButtonDesc::label("Toggle Flyout").variant(ButtonVariant::Secondary),
+                    );
+                    row.button(
                         BTN_POPCONFIRM,
                         ButtonDesc::label("Confirm Dangerous Action")
                             .variant(ButtonVariant::Secondary),
@@ -90,6 +106,27 @@ impl Application for OverlaysApp {
                     BadgeDesc::label(format!("Confirmed Actions: {}", state.confirmed_count)),
                 );
             });
+
+            if state.flyout_open {
+                col.flyout_simple(
+                    DEMO_FLYOUT_KEY,
+                    FlyoutDesc::anchored(BTN_TOGGLE_FLYOUT, Placement::BottomStart),
+                    |flyout| {
+                        flyout.text_primary(
+                            ui_key!("flyout_title"),
+                            "Unified SurfaceChrome Flyout",
+                            14.0,
+                            600,
+                        );
+                        flyout.text_primary(
+                            ui_key!("flyout_hint"),
+                            "Auto-sized and theme-aware overlay surface.",
+                            12.0,
+                            400,
+                        );
+                    },
+                );
+            }
 
             if state.modal_open {
                 col.card(ui_key!("modal_dialog"), CardDesc::default(), |modal| {

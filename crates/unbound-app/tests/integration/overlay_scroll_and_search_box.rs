@@ -2,16 +2,15 @@
 
 use unbound_abi::{Dim, Edges, NodeFlags, RawNodeDesc};
 use unbound_app::{
-    AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    AppContext, AppEvent, AppRuntime, Application, DirtyFlags, EventOutcome, FlyoutDesc,
+    FlyoutPadding, ViewBuilder,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
-use unbound_theme::AcrylicPreset;
-use unbound_widgets::{OverlayEntry, SearchBoxDesc, SearchBoxMode};
+use unbound_widgets::{SearchBoxDesc, SearchBoxMode};
 
 const STAGE_KEY: u64 = 0x9130_0001;
 const STAGE_SCROLL_KEY: u64 = 0x9130_0002;
-const OVERLAY_KEY: u64 = 0x9130_0010;
 const PANEL_KEY: u64 = 0x9130_0011;
 const SEARCH_KEY: u64 = 0x9130_0012;
 const LIST_BOX_KEY: u64 = 0x9130_0013;
@@ -79,49 +78,46 @@ impl Application for OverlayPanelApp {
             },
         );
 
-        // 顶层浮层：overlay_layer + floating_acrylic_column + search_box + ScrollView（纯文本列表项）。
+        // 顶层浮层：统一 Flyout + search_box + ScrollView（纯文本列表项）。
         let panel_rect = Rect::new(40.0, 32.0, 320.0, 300.0);
-        let entry = OverlayEntry::popover(OVERLAY_KEY, STAGE_KEY, panel_rect);
-        view.overlay_layer(OVERLAY_KEY, entry, |host| {
-            host.floating_acrylic_column(
-                PANEL_KEY,
-                Rect::new(0.0, 0.0, panel_rect.width(), panel_rect.height()),
-                Edges::all(12.0),
-                8.0,
-                AcrylicPreset::Transient,
-                |col| {
-                    col.search_box(
-                        SEARCH_KEY,
-                        SearchBoxDesc::new(Rect::new(0.0, 0.0, 296.0, 32.0))
-                            .with_placeholder("Filter items...")
-                            .with_mode(SearchBoxMode::InlineFilter),
-                    );
-                    col.bind_text(SEARCH_KEY, |st: &mut OverlayPanelState, txt| {
-                        st.query = txt.to_owned();
-                    });
-                    col.container(
-                        LIST_BOX_KEY,
-                        RawNodeDesc::container()
-                            .column()
-                            .width(Dim::px(296.0))
-                            .height(Dim::px(200.0)),
-                        |list_wrap| {
-                            list_wrap.scroll_view(LIST_SCROLL_KEY, true, |sc| {
-                                for idx in 0..24u64 {
-                                    // 纯文本列表项（无独立交互热区），用于复现父容器背景热区遮挡滚轮的场景。
-                                    sc.text_primary(
-                                        ROW_KEY_BASE + idx,
-                                        format!("Plain text item #{idx}"),
-                                        13.0,
-                                        400,
-                                    );
-                                }
-                            });
-                        },
-                    );
-                },
-            );
-        });
+        view.flyout_simple(
+            PANEL_KEY,
+            FlyoutDesc::floating(panel_rect)
+                .with_lifecycle_anchor(Some(STAGE_KEY))
+                .with_padding(FlyoutPadding::Custom(Edges::all(12.0)))
+                .with_gap(8.0),
+            |col| {
+                col.search_box(
+                    SEARCH_KEY,
+                    SearchBoxDesc::new(Rect::new(0.0, 0.0, 296.0, 32.0))
+                        .with_placeholder("Filter items...")
+                        .with_mode(SearchBoxMode::InlineFilter),
+                );
+                col.bind_text(SEARCH_KEY, |st: &mut OverlayPanelState, txt| {
+                    st.query = txt.to_owned();
+                });
+                col.container(
+                    LIST_BOX_KEY,
+                    RawNodeDesc::container()
+                        .column()
+                        .width(Dim::px(296.0))
+                        .height(Dim::px(200.0)),
+                    |list_wrap| {
+                        list_wrap.scroll_view(LIST_SCROLL_KEY, true, |sc| {
+                            for idx in 0..24u64 {
+                                // 纯文本列表项（无独立交互热区），用于复现父容器背景热区遮挡滚轮的场景。
+                                sc.text_primary(
+                                    ROW_KEY_BASE + idx,
+                                    format!("Plain text item #{idx}"),
+                                    13.0,
+                                    400,
+                                );
+                            }
+                        });
+                    },
+                );
+            },
+        );
     }
 }
 
@@ -148,7 +144,7 @@ fn floating_acrylic_overlay_scroll_view_scrolls_over_plain_text_without_leaking_
 
     assert!(
         rt.context().scroll_offset(LIST_SCROLL_KEY).y > 0.0,
-        "ScrollView inside overlay_layer + floating_acrylic_column must scroll on wheel"
+        "ScrollView inside Flyout must scroll on wheel"
     );
     assert_eq!(
         rt.context().scroll_offset(STAGE_SCROLL_KEY),

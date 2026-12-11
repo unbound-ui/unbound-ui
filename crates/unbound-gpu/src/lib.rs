@@ -94,8 +94,10 @@ pub use device::{
     try_headless_gpu,
 };
 pub use frame::{
-    Camera, FrameStats, GpuMemoryLedger, GpuMemoryWatermark, ManagedExternalTextureDesc, Renderer,
-    SceneUpload, TextureReadbackJob,
+    BackdropBlurPyramidKey, BackdropBlurStats, BackdropPyramidGroup, BackdropRequest, Camera,
+    FrameStats, GpuMemoryLedger, GpuMemoryWatermark, MAX_BACKDROP_TIERS,
+    ManagedExternalTextureDesc, Renderer, SceneUpload, TextureReadbackJob, TierBackdropPyramidPlan,
+    plan_frame_backdrop_stats, plan_tier_backdrop_pyramids,
 };
 pub use mesh_viewport::{
     MeshShadingMode, MeshVertex3D, MeshViewportParams, build_wireframe_edge_indices,

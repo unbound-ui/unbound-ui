@@ -1505,7 +1505,7 @@ impl<'a> ViewBuilder<'a> {
         };
 
         self.open_modal_scrim_layer(spec, |overlay| {
-            let mut card_desc = RawNodeDesc::container()
+            let card_desc = RawNodeDesc::container()
                 .column()
                 .width(Dim::px(card_rect.width()))
                 .height(Dim::px(card_rect.height()))
@@ -1513,10 +1513,10 @@ impl<'a> ViewBuilder<'a> {
                 .gap(14.0)
                 .radius(DIALOG_RADIUS)
                 .flags(NodeFlags::CLIP)
-                .cursor_icon(NodeCursorIcon::Default)
-                .fill_token(u32::from(Token::OVERLAY_BG.raw()))
-                .border(u32::from(Token::CARD_BORDER.raw()), DIALOG_BORDER_WIDTH);
-            card_desc.shadow_blur = DIALOG_SHADOW;
+                .cursor_icon(NodeCursorIcon::Default);
+            let surface_insert_idx = overlay.pending.len();
+            let card_z = overlay.z_base;
+            let effective_card_key = overlay.scoped_key(card_key);
 
             let card_node = overlay.container(card_key, card_desc, |card| {
                 // 头部：严重级别图标 + 自动折行标题。
@@ -1645,6 +1645,21 @@ impl<'a> ViewBuilder<'a> {
                 });
             });
 
+            let dialog_chrome = unbound_widgets::SurfaceChrome::overlay(Rect::ZERO, card_z)
+                .with_node(effective_card_key)
+                .with_radius(DIALOG_RADIUS)
+                .with_shadow(DIALOG_SHADOW)
+                .with_border_width(DIALOG_BORDER_WIDTH);
+            overlay.pending.insert(
+                surface_insert_idx,
+                crate::PendingWidget {
+                    key: effective_card_key,
+                    node: card_node,
+                    spec: crate::WidgetSpec::SurfaceChrome(dialog_chrome),
+                    z_base: card_z,
+                },
+            );
+
             // 为卡片补充 AlertDialog 无障碍语义标注。
             let scoped_card = overlay.scoped_key(card_key);
             let mut a11y = A11yNode::new(Role::AlertDialog, dialog.title.clone(), card_rect);
@@ -1707,9 +1722,7 @@ impl<'a> ViewBuilder<'a> {
                 .gap(0.0)
                 .radius(modal.radius)
                 .flags(NodeFlags::CLIP)
-                .cursor_icon(NodeCursorIcon::Default)
-                .fill_token(u32::from(Token::OVERLAY_BG.raw()))
-                .border(u32::from(Token::CARD_BORDER.raw()), MODAL_BORDER_WIDTH);
+                .cursor_icon(NodeCursorIcon::Default);
             if is_centered {
                 card_desc = card_desc
                     .width(Dim::px(card_rect.width()))
@@ -1723,9 +1736,11 @@ impl<'a> ViewBuilder<'a> {
                     card_rect.height(),
                 );
             }
-            card_desc.shadow_blur = MODAL_SHADOW;
+            let surface_insert_idx = overlay.pending.len();
+            let card_z = overlay.z_base;
+            let effective_card_key = overlay.scoped_key(card_key);
 
-            overlay.container(card_key, card_desc, |card| {
+            let card_node = overlay.container(card_key, card_desc, |card| {
                 if show_header {
                     let mut header_desc = RawNodeDesc::container()
                         .row()
@@ -1780,6 +1795,21 @@ impl<'a> ViewBuilder<'a> {
                 body_desc.min_height = Dim::px(0.0);
                 card.container(mix_key(modal.key, 6), body_desc, build);
             });
+
+            let modal_chrome = unbound_widgets::SurfaceChrome::overlay(Rect::ZERO, card_z)
+                .with_node(effective_card_key)
+                .with_radius(modal.radius)
+                .with_shadow(MODAL_SHADOW)
+                .with_border_width(MODAL_BORDER_WIDTH);
+            overlay.pending.insert(
+                surface_insert_idx,
+                crate::PendingWidget {
+                    key: effective_card_key,
+                    node: card_node,
+                    spec: crate::WidgetSpec::SurfaceChrome(modal_chrome),
+                    z_base: card_z,
+                },
+            );
 
             // 补充标准 Dialog 无障碍语义节点。
             let scoped_card = overlay.scoped_key(card_key);

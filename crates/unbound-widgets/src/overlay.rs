@@ -8,6 +8,7 @@
 //!    在按下 `Escape` 或点击外部时关闭顶层，并在同一帧内清除锚点已消失的条目——
 //!    弹窗绝不能比其触发器存活更久而留下幽灵命中区。
 
+use serde::{Deserialize, Serialize};
 use unbound_gpu::data::PassLayer;
 use unbound_input::ScopeId;
 use unbound_math::{Rect, Vec2};
@@ -1006,10 +1007,30 @@ impl FixedRowVirtualWindow {
     }
 
     /// 向浮层 [`crate::WidgetOutput`] 注册贴靠外框右缘的门户层瞬态纵向滚动区域（ADR-0062）。
+    ///
+    /// 默认采用 [`unbound_abi::ZBand::POPUP_BASE`] 作为基准浮层深度；多层叠开或模态内弹层
+    /// 应优先调用 [`Self::register_popup_ephemeral_scroll_with_z`] 传入动态 `overlay_z`。
     pub fn register_popup_ephemeral_scroll(
         &self,
         scroll_node: u64,
         popup_rect: Rect,
+        out: &mut crate::WidgetOutput,
+    ) {
+        self.register_popup_ephemeral_scroll_with_z(
+            scroll_node,
+            popup_rect,
+            unbound_abi::ZBand::POPUP_BASE,
+            out,
+        );
+    }
+
+    /// 向浮层 [`crate::WidgetOutput`] 注册贴靠外框右缘的门户层瞬态纵向滚动区域，
+    /// 并动态继承所属浮层的基准深度 `overlay_z`（避免多层浮层或模态内弹层滚动条被自身底板遮挡）。
+    pub fn register_popup_ephemeral_scroll_with_z(
+        &self,
+        scroll_node: u64,
+        popup_rect: Rect,
+        overlay_z: u16,
         out: &mut crate::WidgetOutput,
     ) {
         out.scroll_areas.push(
@@ -1021,7 +1042,7 @@ impl FixedRowVirtualWindow {
             )
             .with_scrollbar_host_rect(popup_rect)
             .with_layer(unbound_input::PORTAL_LAYER)
-            .with_z(unbound_abi::ZBand::POPUP_BASE + 100),
+            .with_z(overlay_z.saturating_add(100)),
         );
     }
 
@@ -1092,13 +1113,32 @@ impl OverlayKind {
     }
 }
 
+/// 瞬态弹层互斥组标识。
+///
+/// 归属同一 [`OverlayGroupId`] 的瞬态浮层在浮层栈中互斥，打开同组新浮层时可自动关闭同组旧浮层，
+/// 防止同区域瞬态弹层相互叠压。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct OverlayGroupId(pub u64);
+
+impl OverlayGroupId {
+    /// 构造互斥组标识。
+    #[must_use]
+    pub const fn new(id: u64) -> Self {
+        Self(id)
+    }
+}
+
 /// 浮层栈中的单个条目。
 #[derive(Clone, Debug, PartialEq)]
 pub struct OverlayEntry {
     /// 弹窗自身的节点 ID。
     pub node: u64,
-    /// 所锚定的触发器（若有）。
-    pub anchor: Option<u64>,
+    /// 几何定位锚点节点 ID（用于相对锚点定位与翻转，不直接触发卸载裁剪）。
+    pub geometry_anchor: Option<u64>,
+    /// 生命周期锚点节点 ID（触发器从场景卸载时由 `prune_anchors` 自动裁剪该浮层）。
+    pub lifecycle_anchor: Option<u64>,
+    /// 可选瞬态弹层互斥组标识（同组内仅保留最新打开的浮层）。
+    pub exclusive_group: Option<OverlayGroupId>,
     /// 类型，决定渲染层与关闭策略。
     pub kind: OverlayKind,
     /// 窗口空间下的弹窗边界。
@@ -1117,12 +1157,14 @@ pub struct OverlayEntry {
 }
 
 impl OverlayEntry {
-    /// 创建锚定到触发器的气泡框条目。
+    /// 创建锚定到触发器的气泡框条目（默认同时绑定几何锚点与生命周期锚点）。
     #[must_use]
     pub fn popover(node: u64, anchor: u64, bounds: Rect) -> Self {
         Self {
             node,
-            anchor: Some(anchor),
+            geometry_anchor: Some(anchor),
+            lifecycle_anchor: Some(anchor),
+            exclusive_group: None,
             kind: OverlayKind::Popover,
             bounds,
             focus_scope: Some(ScopeId::from_raw(node)),
@@ -1133,12 +1175,14 @@ impl OverlayEntry {
         }
     }
 
-    /// 创建锚定到触发器的菜单条目。
+    /// 创建锚定到触发器的菜单条目（默认同时绑定几何锚点与生命周期锚点）。
     #[must_use]
     pub fn menu(node: u64, anchor: u64, bounds: Rect) -> Self {
         Self {
             node,
-            anchor: Some(anchor),
+            geometry_anchor: Some(anchor),
+            lifecycle_anchor: Some(anchor),
+            exclusive_group: None,
             kind: OverlayKind::Menu,
             bounds,
             focus_scope: Some(ScopeId::from_raw(node)),
@@ -1149,12 +1193,14 @@ impl OverlayEntry {
         }
     }
 
-    /// 创建锚定到触发器的工具提示条目。
+    /// 创建锚定到触发器的工具提示条目（默认同时绑定几何锚点与生命周期锚点）。
     #[must_use]
     pub fn tooltip(node: u64, anchor: u64, bounds: Rect) -> Self {
         Self {
             node,
-            anchor: Some(anchor),
+            geometry_anchor: Some(anchor),
+            lifecycle_anchor: Some(anchor),
+            exclusive_group: None,
             kind: OverlayKind::Tooltip,
             bounds,
             focus_scope: None,
@@ -1170,7 +1216,9 @@ impl OverlayEntry {
     pub fn window_overlay(node: u64, bounds: Rect) -> Self {
         Self {
             node,
-            anchor: None,
+            geometry_anchor: None,
+            lifecycle_anchor: None,
+            exclusive_group: None,
             kind: OverlayKind::WindowOverlay,
             bounds,
             focus_scope: None,
@@ -1186,7 +1234,9 @@ impl OverlayEntry {
     pub fn modal(node: u64, bounds: Rect, focus_scope: ScopeId) -> Self {
         Self {
             node,
-            anchor: None,
+            geometry_anchor: None,
+            lifecycle_anchor: None,
+            exclusive_group: None,
             kind: OverlayKind::Modal,
             bounds,
             focus_scope: Some(focus_scope),
@@ -1195,6 +1245,27 @@ impl OverlayEntry {
             prefer_native_popup: false,
             parent_overlay: None,
         }
+    }
+
+    /// 设置几何定位锚点节点 ID（`None` 表示无几何附着锚点）。
+    #[must_use]
+    pub const fn with_geometry_anchor(mut self, anchor: Option<u64>) -> Self {
+        self.geometry_anchor = anchor;
+        self
+    }
+
+    /// 设置生命周期裁剪锚点节点 ID（`None` 表示不随触发器卸载自动裁剪）。
+    #[must_use]
+    pub const fn with_lifecycle_anchor(mut self, anchor: Option<u64>) -> Self {
+        self.lifecycle_anchor = anchor;
+        self
+    }
+
+    /// 绑定瞬态弹层互斥组标识。
+    #[must_use]
+    pub const fn with_exclusive_group(mut self, group: OverlayGroupId) -> Self {
+        self.exclusive_group = Some(group);
+        self
     }
 
     /// 显式覆写该浮层关联的 [`ScopeId`]。
@@ -1291,6 +1362,17 @@ impl OverlayStack {
         for entry in &mut self.entries {
             if entry.node == node {
                 entry.anchor_clipped = clipped;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 更新已入栈浮层条目的窗口空间边界（用于单帧自适应测量落位后回写命中与越界检测矩形）。
+    pub fn set_bounds(&mut self, node: u64, bounds: Rect) -> bool {
+        for entry in &mut self.entries {
+            if entry.node == node {
+                entry.bounds = bounds;
                 return true;
             }
         }
@@ -1409,7 +1491,7 @@ impl OverlayStack {
         let before = self.entries.len();
         let mut idx = 0usize;
         while idx < self.entries.len() {
-            let keep = match self.entries[idx].anchor {
+            let keep = match self.entries[idx].lifecycle_anchor {
                 Some(anchor) => valid(anchor),
                 None => true,
             };
@@ -2711,7 +2793,9 @@ mod tests {
         let bounds = Rect::new(10.0, 10.0, 240.0, 36.0);
         let entry = OverlayEntry::window_overlay(42, bounds);
         assert_eq!(entry.node, 42);
-        assert_eq!(entry.anchor, None);
+        assert_eq!(entry.geometry_anchor, None);
+        assert_eq!(entry.lifecycle_anchor, None);
+        assert_eq!(entry.exclusive_group, None);
         assert_eq!(entry.kind, OverlayKind::WindowOverlay);
         assert_eq!(entry.bounds, bounds);
         assert!(!entry.kind.light_dismiss());
@@ -3113,5 +3197,48 @@ mod tests {
                 "{kind}: custom recipe must emit SURFACE_SUNKEN with opacity 0.91"
             );
         }
+    }
+
+    #[test]
+    fn overlay_entry_decoupled_anchors_and_exclusive_group_builders() {
+        let bounds = Rect::new(40.0, 50.0, 220.0, 140.0);
+        let group = OverlayGroupId::new(7);
+        let entry = OverlayEntry::popover(100, 10, bounds)
+            .with_geometry_anchor(Some(20))
+            .with_lifecycle_anchor(None)
+            .with_exclusive_group(group);
+
+        assert_eq!(entry.geometry_anchor, Some(20));
+        assert_eq!(entry.lifecycle_anchor, None);
+        assert_eq!(entry.exclusive_group, Some(group));
+
+        // 仅生命周期锚点参与 prune_anchors 裁剪：解耦后几何锚点消失也不会误裁浮层。
+        let mut stack = OverlayStack::new();
+        stack.push(entry);
+        stack.push(OverlayEntry::popover(101, 10, bounds));
+        let pruned = stack.prune_anchors(|id| id != 10 && id != 20);
+        assert_eq!(pruned, 1);
+        assert!(stack.contains(100));
+        assert!(!stack.contains(101));
+    }
+
+    #[test]
+    fn fixed_row_virtual_window_ephemeral_scroll_inherits_dynamic_overlay_z() {
+        let viewport = Rect::new(10.0, 40.0, 260.0, 180.0);
+        let popup_rect = Rect::new(0.0, 0.0, 280.0, 240.0);
+        let window = FixedRowVirtualWindow::new(viewport, 32.0, 20, 0.0);
+
+        let mut out_default = crate::WidgetOutput::default();
+        window.register_popup_ephemeral_scroll(1, popup_rect, &mut out_default);
+        assert_eq!(out_default.scroll_areas.len(), 1);
+        assert_eq!(
+            out_default.scroll_areas[0].z,
+            unbound_abi::ZBand::POPUP_BASE + 100
+        );
+
+        let mut out_nested = crate::WidgetOutput::default();
+        window.register_popup_ephemeral_scroll_with_z(2, popup_rect, 3000, &mut out_nested);
+        assert_eq!(out_nested.scroll_areas.len(), 1);
+        assert_eq!(out_nested.scroll_areas[0].z, 3100);
     }
 }

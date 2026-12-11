@@ -164,8 +164,8 @@ pub use unbound_widgets::marquee::{
     rects_strictly_intersect,
 };
 pub use unbound_widgets::overlay::{
-    OverlayEntry, OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind, OverlayLayerKind,
-    OverlayStack,
+    OverlayEntry, OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayHubEntry, OverlayKind,
+    OverlayLayerKind, OverlayStack,
 };
 pub use unbound_widgets::virtual_masonry::MasonryItem;
 pub use unbound_widgets::{
@@ -277,9 +277,10 @@ pub use unbound_text::{SpanColor, TextSpan};
 pub use crate::persistence::{PersistedScrollEntry, PersistedUiStateSnapshot, ScrollRestoreTicket};
 pub use unbound_widgets::{
     AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
-    AvoidanceOffsetAnimator, AvoidanceRole, AvoidanceSolution, AvoidanceSolvedItem,
-    DEFAULT_AVOIDANCE_ANIMATION_SPEED, DEFAULT_AVOIDANCE_DIRECTIONS, DEFAULT_AVOIDANCE_GAP,
-    LayeredAvoidanceSolver,
+    AvoidanceOverflowPolicy, AvoidancePlacementState, AvoidanceRectAnimator, AvoidanceRole,
+    AvoidanceShrinkAxes, AvoidanceSolution, AvoidanceSolvedItem, DEFAULT_AVOIDANCE_ANIMATION_SPEED,
+    DEFAULT_AVOIDANCE_DIRECTIONS, DEFAULT_AVOIDANCE_GAP, ExclusionZone, LayeredAvoidanceSolver,
+    MAX_DEGRADED_VARIANTS, axis_separated_detour_move, axis_separated_slide_move,
 };
 pub use unbound_widgets::{PersistKey, ScrollPersistence};
 
@@ -329,6 +330,15 @@ pub use crate::{
 };
 pub use unbound_widgets::{NavigationTransitionInfo, PageTransitionState, PageTransitionTransform};
 
+pub use crate::avoidance_session::{
+    AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
+    DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP,
+};
+pub use crate::flyout::{
+    DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
+    FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
+    FlyoutTierAssignment, MAX_FLYOUT_BACKDROP_TIERS, assign_non_overlapping_flyout_tiers,
+};
 pub use crate::rasterize_drag_snapshot_composite;
 pub use unbound_gpu::{SharedSnapshotTexture, SnapshotFeather, compute_snapshot_physical_size};
 pub use unbound_widgets::{

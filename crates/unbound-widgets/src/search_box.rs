@@ -30,12 +30,13 @@ use crate::input_dropdown::{
 };
 use crate::kbd::{KbdDesc, KbdSize, emit_kbd};
 use crate::overlay::{
-    ACRYLIC_OVERLAY_SHADOW, AcrylicPreset, BackdropRequest, NestedHoverPopoverState, PlacedPopup,
-    Placement, TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives, place_adaptive_popup,
+    ACRYLIC_OVERLAY_SHADOW, NestedHoverPopoverState, PlacedPopup, Placement,
+    TOOLTIP_VIEWPORT_MARGIN, place_adaptive_popup,
 };
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::rich_text_line::{ColoredGlyphQuad, RichTextLineDesc, SpanDecoration};
 use crate::scroll::{ScrollPersistence, ScrollableArea};
+use crate::surface_chrome::SurfaceChrome;
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
     TextEditState, TextInputDesc, TextInputEvent, TextInputOutcome, TextInputVisual,
@@ -2034,18 +2035,12 @@ fn emit_dropdown_overlay<F>(
     let popup_rect = placed.rect;
 
     let overlay_key = search_box_overlay_key(node);
-    let mut overlay = OverlaySurface::popover(overlay_key, popup_rect);
-    overlay.backdrop = BackdropRequest::acrylic(overlay_key, popup_rect, AcrylicPreset::Transient)
-        .map(|req| req.with_corner_radius(SEARCH_BOX_POPUP_RADIUS));
-
-    // 复用 Win11 Fluent 2 亚克力浮层底板与 1px 高光描边（圆角 8.0）。
-    overlay.primitives.extend(acrylic_surface_primitives(
-        popup_rect,
-        SEARCH_BOX_POPUP_RADIUS,
-        0,
-        AcrylicPreset::Transient,
-        ACRYLIC_OVERLAY_SHADOW,
-    ));
+    // 统一经 `SurfaceChrome::overlay` 响应全局 `SurfaceStyle`（含 Acrylic / Solid / Translucent / Flat）。
+    let chrome = SurfaceChrome::overlay(popup_rect, 0)
+        .with_node(overlay_key)
+        .with_radius(SEARCH_BOX_POPUP_RADIUS)
+        .with_shadow(ACRYLIC_OVERLAY_SHADOW);
+    let mut overlay = OverlaySurface::popover(overlay_key, popup_rect).with_surface_chrome(chrome);
 
     let list_viewport = Rect::new(
         popup_rect.origin.x + SEARCH_BOX_POPUP_PADDING,

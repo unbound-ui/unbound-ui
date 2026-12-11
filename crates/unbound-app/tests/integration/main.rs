@@ -27,6 +27,7 @@ mod devtools_vram_suite;
 mod edge_vertical_tabs_and_workspaces;
 mod event_bubbling;
 mod external_texture_tiling_clamp;
+mod flyout_runtime;
 mod focus_architecture_e2e;
 mod form_binding;
 mod form_validation;

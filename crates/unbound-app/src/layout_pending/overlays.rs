@@ -11,7 +11,6 @@ use crate::PendingWidget;
 use crate::WidgetSpec;
 use crate::context_menu_quick_action_phases;
 use crate::context_menu_row_phases;
-use crate::emit_popover_widget_spec;
 use crate::mix_key;
 use crate::push_resolved_widget_output;
 use crate::push_resolved_widget_output_with_owner;
@@ -23,35 +22,6 @@ use unbound_math::Rect;
 use unbound_math::Vec2;
 
 impl<A: Application> AppRuntime<A> {
-    /// 发射锚定气泡浮层外壳。
-    #[inline(never)]
-    pub(super) fn emit_popover(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::Popover { anchor_key, desc } = &entry.spec else {
-            return;
-        };
-        let state = ctx.state;
-        let raster_scale = ctx.raster_scale;
-        let mut text_ctx = unbound_widgets::TextCtx {
-            engine: &mut self.text_engine,
-            cache: &mut self.glyph_cache,
-            atlas_clock: self.frame_count,
-            raster_scale,
-            caret_blink_visible: true,
-        };
-        emit_popover_widget_spec(
-            &mut self.collector,
-            &mut self.icon_atlas,
-            &mut text_ctx,
-            raster_scale,
-            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-            entry.key,
-            entry.z_base,
-            *anchor_key,
-            desc,
-            state,
-        );
-    }
-
     /// 发射纯展示富内容或托管快捷键工具提示浮层外壳。
     #[inline(never)]
     pub(super) fn emit_tooltip_shell(&mut self, entry: &PendingWidget, ctx: EmitCtx) {

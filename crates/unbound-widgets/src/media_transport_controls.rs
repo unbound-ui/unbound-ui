@@ -1666,17 +1666,16 @@ impl MediaTransportControlsDesc {
     /// 构造用于分层避让求解器的 [`AvoidanceItem`] 描述。
     #[must_use]
     pub const fn avoidance_item(&self, id: u64, rect: Rect, hidden: bool) -> AvoidanceItem {
-        AvoidanceItem {
-            id,
-            layer: self.avoidance_layer,
-            priority: self.avoidance_priority,
-            role: self.avoidance_role,
-            desired_rect: rect,
-            preferred_directions: crate::avoidance::DEFAULT_AVOIDANCE_DIRECTIONS,
-            min_gap: None,
-            hidden,
-            keeps_footprint_when_hidden: self.keeps_footprint_when_hidden,
-        }
+        let base = match self.avoidance_role {
+            AvoidanceRole::Fixed => {
+                AvoidanceItem::fixed(id, self.avoidance_layer, self.avoidance_priority, rect)
+            }
+            AvoidanceRole::Movable => {
+                AvoidanceItem::movable(id, self.avoidance_layer, self.avoidance_priority, rect)
+            }
+        };
+        base.with_hidden(hidden)
+            .with_keeps_footprint_when_hidden(self.keeps_footprint_when_hidden)
     }
 
     /// 根据当前布局形态与可见槽位配置计算所有子部件的几何矩形。
