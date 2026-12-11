@@ -1062,7 +1062,7 @@ fn adaptive_popup_height_expands_without_hard_cap_and_anchors_acrylic_flush_scro
     let tall_out = emit_default(&desc, &mut state);
     assert_eq!(tall_out.overlays.len(), 1);
     let tall_overlay = &tall_out.overlays[0];
-    assert!(tall_overlay.backdrop.is_some());
+    assert!(tall_overlay.surface_chrome.is_some());
     assert!(tall_overlay.bounds.height() > 500.0);
     assert_eq!(tall_out.scroll_areas.len(), 1);
     assert_eq!(
