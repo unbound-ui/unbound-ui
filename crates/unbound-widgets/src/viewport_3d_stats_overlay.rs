@@ -39,7 +39,8 @@ pub const VIEWPORT_3D_STATS_BG_SUB_OFFSET: u64 = 200;
 const CARD_RADIUS: f32 = 8.0;
 const BADGE_RADIUS: f32 = 6.0;
 const CARD_WIDTH: f32 = 176.0;
-const CARD_HEIGHT: f32 = 108.0;
+const BASE_ROW_COUNT: usize = 5;
+const CARD_HEADER_AND_PADDING: f32 = 33.0;
 const BADGE_WIDTH: f32 = 68.0;
 const BADGE_HEIGHT: f32 = 24.0;
 const CARD_PADDING: f32 = 8.0;
@@ -172,6 +173,8 @@ pub struct Viewport3DStatsOverlayDesc<'a> {
     pub interactive: bool,
     /// Customizable English/localized labels.
     pub labels: Viewport3DStatsOverlayLabels<'a>,
+    /// Optional extra `(label, value)` telemetry rows appended below the 5 built-in rows.
+    pub extra_rows: &'a [(&'a str, &'a str)],
     /// Accessibility label for the stats overlay.
     pub alt: &'a str,
 }
@@ -196,6 +199,7 @@ impl<'a> Viewport3DStatsOverlayDesc<'a> {
             hovered_toggle: false,
             interactive: true,
             labels: Viewport3DStatsOverlayLabels::default(),
+            extra_rows: &[],
             alt: "3D Viewport Statistics",
         }
     }
@@ -264,6 +268,19 @@ impl<'a> Viewport3DStatsOverlayDesc<'a> {
         self
     }
 
+    /// Appends extra `(label, value)` telemetry rows below the 5 built-in rows.
+    #[must_use]
+    pub const fn with_extra_rows(mut self, extra_rows: &'a [(&'a str, &'a str)]) -> Self {
+        self.extra_rows = extra_rows;
+        self
+    }
+
+    /// Computes the expanded card height for `5 + extra_rows.len()` rows.
+    #[must_use]
+    pub fn card_height(&self) -> f32 {
+        CARD_HEADER_AND_PADDING + (BASE_ROW_COUNT + self.extra_rows.len()) as f32 * ROW_HEIGHT
+    }
+
     /// Sets the accessibility label.
     #[must_use]
     pub const fn with_alt(mut self, alt: &'a str) -> Self {
@@ -301,7 +318,7 @@ impl<'a> Viewport3DStatsOverlayDesc<'a> {
         let size = if self.is_expanded(host_rect) {
             Vec2::new(
                 CARD_WIDTH.min((host_rect.width() - margin * 2.0).max(BADGE_WIDTH)),
-                CARD_HEIGHT,
+                self.card_height(),
             )
         } else {
             Vec2::new(BADGE_WIDTH, BADGE_HEIGHT)
@@ -359,6 +376,18 @@ impl<'a> Viewport3DStatsOverlayDesc<'a> {
             format!("{}: {scale:.2}x", self.labels.scale),
             format!("{}: {proj}", self.labels.projection),
         ]
+    }
+
+    /// Formats the 5 built-in telemetry lines followed by any [`Self::extra_rows`].
+    #[must_use]
+    pub fn all_formatted_lines(&self) -> Vec<String> {
+        let base = self.formatted_lines();
+        let mut lines = Vec::with_capacity(base.len() + self.extra_rows.len());
+        lines.extend(base);
+        for &(label, value) in self.extra_rows {
+            lines.push(format!("{label}: {value}"));
+        }
+        lines
     }
 }
 
@@ -455,7 +484,7 @@ where
             &mut payloads,
         );
 
-        let lines = desc.formatted_lines();
+        let lines = desc.all_formatted_lines();
         for (idx, line) in lines.iter().enumerate() {
             let y = outer_rect.origin.y + 26.0 + idx as f32 * ROW_HEIGHT;
             let quads = shape(line, Vec2::new(outer_rect.origin.x + CARD_PADDING, y), 10.5);

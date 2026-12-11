@@ -718,6 +718,15 @@ impl<A: Application> AppRuntime<A> {
                     alt: t.alt.as_str(),
                 }
             });
+            let stats_extra_rows: Vec<(&str, &str)> = stats_overlay
+                .as_ref()
+                .map(|s| {
+                    s.extra_rows
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect()
+                })
+                .unwrap_or_default();
             let resolved_stats = stats_overlay.as_ref().map(|s| {
                 let auto_hovered = self
                     .viewport_3d_stats_hovered
@@ -735,6 +744,7 @@ impl<A: Application> AppRuntime<A> {
                     hovered_toggle: s.hovered_toggle || auto_hovered,
                     interactive: s.interactive,
                     labels: unbound_widgets::Viewport3DStatsOverlayLabels::default(),
+                    extra_rows: &stats_extra_rows,
                     alt: s.alt.as_str(),
                 }
             });

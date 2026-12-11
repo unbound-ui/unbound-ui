@@ -17,7 +17,8 @@ use unbound_gpu::data::PassLayer;
 use unbound_gpu::device::{gpu_test_guard, test_device};
 use unbound_gpu::frame::{Camera, ManagedExternalTextureDesc, Renderer, SceneUpload};
 use unbound_gpu::mesh_viewport::{
-    MeshShadingMode, MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams,
+    MeshAlphaMode, MeshShadingMode, MeshSubmesh, MeshSurfaceTextureSlot, MeshVertex3D,
+    MeshViewportParams,
 };
 use unbound_math::Vec2;
 
@@ -227,7 +228,7 @@ fn mesh_viewport_solid_vs_wireframe_and_orbit_pixel_diff() {
 
     let (vertices, indices) = cube_mesh();
     renderer
-        .upload_viewport_mesh(id, &vertices, Some(&indices))
+        .upload_viewport_mesh(id, &vertices, Some(&indices), &[])
         .expect("upload cube mesh");
     assert!(renderer.viewport_mesh_vram_bytes() > 0);
 
@@ -325,7 +326,7 @@ fn mesh_viewport_solid_vs_wireframe_and_orbit_pixel_diff() {
     }
 
     renderer
-        .upload_viewport_mesh(id, &vertices[..12], Some(&indices[..18]))
+        .upload_viewport_mesh(id, &vertices[..12], Some(&indices[..18]), &[])
         .expect("reuse capacity upload");
     renderer.clear_viewport_mesh(id).expect("clear mesh");
     renderer
@@ -365,7 +366,7 @@ fn mesh_viewport_ubo_ggx_lighting_gradient_and_wireframe_opacity_produce_pixel_d
         .expect("register");
     let (verts, indices) = sphere_mesh(16, 24, 1.0);
     renderer
-        .upload_viewport_mesh(id, &verts, Some(&indices))
+        .upload_viewport_mesh(id, &verts, Some(&indices), &[])
         .expect("upload sphere");
     renderer
         .sync_viewport_target(id, desc, Some((96, 96)))
@@ -515,7 +516,7 @@ fn mesh_viewport_single_slot_albedo_and_matcap_textures_sample_bindless_slot() {
         .expect("register");
     let (verts, indices) = sphere_mesh(16, 24, 1.0);
     renderer
-        .upload_viewport_mesh(id, &verts, Some(&indices))
+        .upload_viewport_mesh(id, &verts, Some(&indices), &[])
         .expect("upload sphere");
     renderer
         .sync_viewport_target(id, desc, Some((96, 96)))
@@ -628,7 +629,7 @@ fn mesh_viewport_adaptive_grid_up_axis_and_ortho_scale_consistency() {
     // 2. Verify Perspective vs Orthographic visual scale consistency for a centered cube.
     let (verts, indices) = cube_mesh();
     renderer
-        .upload_viewport_mesh(id, &verts, Some(&indices))
+        .upload_viewport_mesh(id, &verts, Some(&indices), &[])
         .expect("upload cube");
 
     let mut scale_cam = ViewportCamera3D {
@@ -669,5 +670,114 @@ fn mesh_viewport_adaptive_grid_up_axis_and_ortho_scale_consistency() {
     );
 
     renderer.unregister_viewport_pass(id).expect("unregister");
+    renderer.destroy();
+}
+
+#[test]
+fn mesh_viewport_submeshes_alpha_modes_and_vbo_ring_hot_update() {
+    let _guard = gpu_test_guard();
+    let Some(gpu) = test_device() else {
+        return;
+    };
+
+    let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
+    let id = ViewportId::new(11749);
+
+    let mut cam = ViewportCamera3D::default();
+    cam.focus_bounds([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]);
+
+    let mut desc = ViewportRenderPassDesc::new(id);
+    desc.sample_count = ViewportMsaa::X4;
+    desc.depth_mode = ViewportDepthMode::ReverseZ;
+    desc.clear_color = [0.04, 0.05, 0.07, 1.0];
+    desc.camera = cam;
+
+    let params = MeshViewportParams::default()
+        .with_shading_mode(MeshShadingMode::SolidLit)
+        .with_grid(false)
+        .with_aabb(false);
+
+    let _slot = renderer
+        .register_mesh_viewport(id, desc, params)
+        .expect("register mesh viewport");
+
+    let (mut vertices, indices) = cube_mesh();
+    // 6 faces * 6 indices = 36 indices: split into 3 submeshes (Opaque, Mask, Blend).
+    let submeshes = [
+        MeshSubmesh::new(0, 12)
+            .with_base_color([0.9, 0.25, 0.2, 1.0])
+            .with_roughness(0.35)
+            .with_metallic(0.1)
+            .with_alpha_mode(MeshAlphaMode::Opaque)
+            .with_double_sided(false),
+        MeshSubmesh::new(12, 12)
+            .with_base_color([0.2, 0.85, 0.35, 0.8])
+            .with_roughness(0.5)
+            .with_alpha_mode(MeshAlphaMode::Mask { cutoff: 0.5 })
+            .with_double_sided(true),
+        MeshSubmesh::new(24, 12)
+            .with_base_color([0.25, 0.45, 0.95, 0.45])
+            .with_roughness(0.2)
+            .with_alpha_mode(MeshAlphaMode::Blend)
+            .with_double_sided(true),
+    ];
+
+    renderer
+        .upload_viewport_mesh(id, &vertices, Some(&indices), &submeshes)
+        .expect("upload multi-submesh cube");
+    let static_vram = renderer.viewport_mesh_vram_bytes();
+    assert!(static_vram > 0);
+
+    renderer
+        .sync_viewport_target(id, desc, Some((96, 96)))
+        .expect("sync viewport target");
+    renderer
+        .render(&empty_scene(1))
+        .expect("render initial multi-submesh");
+    let rb_initial = renderer
+        .readback_viewport_rgba8(id)
+        .expect("readback initial multi-submesh");
+    let bg_approx = [10, 13, 18];
+    assert!(
+        count_non_bg_pixels(&rb_initial.rgba8, bg_approx, 8) > 300,
+        "multi-submesh cube must cover substantial pixels"
+    );
+
+    // Warm up the VBO ring across several frames using update_viewport_mesh_vertices.
+    let mut warmed_vram = 0u64;
+    for step in 0..6u32 {
+        let offset = 0.08 * (step as f32 + 1.0);
+        for v in &mut vertices {
+            v.position[1] += offset * 0.15;
+        }
+        renderer
+            .update_viewport_mesh_vertices(id, &vertices, step % 2 == 0)
+            .expect("hot update vertices");
+        renderer
+            .render(&empty_scene(2 + u64::from(step)))
+            .expect("render animated frame");
+        let cur_vram = renderer.viewport_mesh_vram_bytes();
+        if step == 2 {
+            warmed_vram = cur_vram;
+        } else if step > 2 {
+            assert_eq!(
+                cur_vram, warmed_vram,
+                "vbo_ring must reuse buffers in place without growing VRAM after warmup"
+            );
+        }
+    }
+
+    let rb_animated = renderer
+        .readback_viewport_rgba8(id)
+        .expect("readback animated frame");
+    let diff = count_diff_pixels(&rb_initial.rgba8, &rb_animated.rgba8, 8);
+    assert!(
+        diff > 40,
+        "animated vertex hot update must produce visible pixel difference, got {diff}"
+    );
+
+    renderer
+        .unregister_viewport_pass(id)
+        .expect("unregister viewport");
     renderer.destroy();
 }

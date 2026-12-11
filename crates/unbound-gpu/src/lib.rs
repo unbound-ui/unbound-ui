@@ -112,8 +112,8 @@ pub use frame::{
     plan_frame_backdrop_stats, plan_tier_backdrop_pyramids,
 };
 pub use mesh_viewport::{
-    MeshShadingMode, MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams,
-    build_wireframe_edge_indices, compute_mesh_aabb,
+    MeshAlphaMode, MeshShadingMode, MeshSubmesh, MeshSurfaceTextureSlot, MeshVertex3D,
+    MeshViewportParams, build_wireframe_edge_indices, compute_mesh_aabb,
 };
 pub use pool::{PersistentPool, PoolHandle, PoolStats, ScatterPatch};
 pub use quarantine::{EpochQuarantine, QuarantinedBlock};
