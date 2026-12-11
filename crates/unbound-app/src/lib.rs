@@ -1618,6 +1618,10 @@ pub struct AppContext {
     window_outer_bounds: unbound_platform::ScreenRect,
     /// 宿主窗口在非最大化普通状态下的外框矩形（供最大化退出后持久化恢复）。
     window_normal_bounds: Option<unbound_platform::ScreenRect>,
+    /// 原生顶层窗口句柄（仅 Windows 下同步填入 `HWND`，非 Windows 为 `None`）。
+    native_hwnd: Option<isize>,
+    /// 当前窗口所在显示器句柄标识（仅 Windows 下同步填入 `HMONITOR`，非 Windows 为 `None`）。
+    monitor_id: Option<u64>,
     ime_preedit_active: bool,
     /// Snapshot of physical screen geometries for all registered windows in this process.
     all_window_geometries: Arc<Vec<WindowGeometry>>,
@@ -1639,6 +1643,8 @@ pub struct AppContext {
     overlay_rects: Rc<RefCell<Vec<Rect>>>,
     /// 当前帧已挂载的内置交互控件及其子热区归属键快照（供 `is_mounted_widget` 只读查询）。
     mounted_widget_keys: Rc<RefCell<FxHashSet<u64>>>,
+    /// 上一帧布局树具名节点父键映射快照（含子热区归属，跨 `PORTAL` 截断，供 `is_hovered_in_subtree` O(depth) 回溯）。
+    layout_parent_keys: Rc<RefCell<FxHashMap<u64, u64>>>,
     /// 当前快捷键作用域是否为 `"TextInput"`（由 `AppRuntime::set_key_context` 同步）。
     text_input_key_context: bool,
     /// 当前正在分发的事件是否已被框架内置挂载控件消费（仅在 `reduce` 回调期间有效）。
@@ -1805,6 +1811,8 @@ impl AppContext {
                 viewport.y.round().max(1.0) as u32,
             ),
             window_normal_bounds: None,
+            native_hwnd: None,
+            monitor_id: None,
             ime_preedit_active: false,
             all_window_geometries: Arc::new(Vec::new()),
             cross_window_drag_target: None,
@@ -1816,6 +1824,7 @@ impl AppContext {
             overlay_nodes: Rc::new(RefCell::new(FxHashSet::default())),
             overlay_rects: Rc::new(RefCell::new(Vec::new())),
             mounted_widget_keys: Rc::new(RefCell::new(FxHashSet::default())),
+            layout_parent_keys: Rc::new(RefCell::new(FxHashMap::default())),
             text_input_key_context: false,
             widget_consumed: false,
             viewport_3d_slots: FxHashMap::default(),
@@ -1916,11 +1925,56 @@ impl AppContext {
             .map_or(Vec2::ZERO, |area| area.to_scroll_view_desc().max_offset())
     }
 
-    /// 判断指定滚动区域的垂直或水平滚动条轨道/滑块当前是否被指针悬停。
+    /// 返回当前窗口的只读原生句柄（Windows 下为 `HWND`，非 Windows 或无头模式为 `None`）。
+    #[must_use]
+    pub const fn native_hwnd(&self) -> Option<isize> {
+        self.native_hwnd
+    }
+
+    /// 返回当前窗口所在显示器的只读标识（Windows 下为 `HMONITOR`，非 Windows 或无头模式为 `None`）。
+    #[must_use]
+    pub const fn monitor_id(&self) -> Option<u64> {
+        self.monitor_id
+    }
+
     /// 判断 `key` 当前是否处于悬停态（直接命中或通过同层祖先悬停冒泡点亮）。
     #[must_use]
     pub fn is_hovered(&self, key: u64) -> bool {
         self.hovered == Some(key) || self.hovered_ancestors.contains(&key)
+    }
+
+    /// 沿上一帧布局父链 O(depth) 回溯，判定当前顶层 `hovered` 节点是否严格落在 `root_key` 子树内。
+    ///
+    /// - `root_key == 0` 或 `hovered == None` 时返回 `false`；
+    /// - `hovered == Some(root_key)` 视为命中子树自身，返回 `true`；
+    /// - 跨越 `PORTAL` 边界的独立浮层节点不归属底层布局子树，返回 `false`。
+    #[must_use]
+    pub fn is_hovered_in_subtree(&self, root_key: u64) -> bool {
+        if root_key == 0 {
+            return false;
+        }
+        let Some(mut cur) = self.hovered else {
+            return false;
+        };
+        if cur == root_key {
+            return true;
+        }
+        let parents = self.layout_parent_keys.borrow();
+        let mut steps = 0usize;
+        while steps < 256 {
+            let Some(&parent) = parents.get(&cur) else {
+                return false;
+            };
+            if parent == root_key {
+                return true;
+            }
+            if parent == cur {
+                return false;
+            }
+            cur = parent;
+            steps += 1;
+        }
+        false
     }
 
     #[must_use]
@@ -5824,6 +5878,73 @@ impl<'a> ViewBuilder<'a> {
                 }
             }
             rect.origin -= scroll_offset;
+        }
+        Some(rect)
+    }
+
+    /// 查询上一帧控件经全部祖先 `SCROLL` / `CLIP` 视口逐级裁剪后的可见屏幕矩形。
+    ///
+    /// - 保持 [`Self::widget_rect`] 原有未裁剪逻辑坐标语义不变；
+    /// - 沿祖先链自底向上累加滚动偏移并与每个 `SCROLL` / `CLIP` 祖先视口矩形求交；
+    /// - 当节点尚未布局、自身矩形为空或完全滚出/被裁剪出视口时返回 `None`。
+    #[must_use]
+    pub fn widget_clipped_rect(&self, key: u64) -> Option<Rect> {
+        let effective_key = if !self.key_scope.is_root() && key != 0 {
+            self.key_scope.key(key)
+        } else {
+            key
+        };
+        let Some(node_id) = self.node_keys.get(&effective_key).copied() else {
+            return self
+                .sub_widget_rects
+                .get(&effective_key)
+                .or_else(|| self.sub_widget_rects.get(&key))
+                .copied()
+                .filter(|r| !r.is_empty());
+        };
+        let node = self.world.get(node_id)?;
+        let mut rect = node.world_rect;
+        if rect.is_empty() {
+            return None;
+        }
+        if !node.state.contains(unbound_world::NodeState::PORTAL) {
+            let store = self.widget_state.borrow();
+            let mut cur = node.parent;
+            if cur != node_id {
+                while let Some(anc) = self.world.get(cur) {
+                    let is_scroll =
+                        anc.desc.has(NodeFlags::SCROLL_X) || anc.desc.has(NodeFlags::SCROLL_Y);
+                    if is_scroll {
+                        let scroll_key = self
+                            .pending
+                            .iter()
+                            .find_map(|entry| match entry.spec {
+                                WidgetSpec::ScrollScopeBegin { scroll_key, .. }
+                                    if entry.node == cur =>
+                                {
+                                    Some(scroll_key)
+                                }
+                                _ => None,
+                            })
+                            .or_else(|| (anc.desc.key != 0).then_some(anc.desc.key));
+                        if let Some(scroll_key) = scroll_key
+                            && let Some(st) = store.get::<unbound_widgets::ScrollState>(scroll_key)
+                        {
+                            rect.origin -= st.offset();
+                        }
+                    }
+                    if is_scroll || anc.desc.has(NodeFlags::CLIP) {
+                        rect = rect.intersect(&anc.world_rect);
+                        if rect.is_empty() {
+                            return None;
+                        }
+                    }
+                    if anc.state.contains(unbound_world::NodeState::PORTAL) || anc.parent == cur {
+                        break;
+                    }
+                    cur = anc.parent;
+                }
+            }
         }
         Some(rect)
     }
@@ -10540,7 +10661,7 @@ impl<'a> ViewBuilder<'a> {
     /// - 静息态全透明，悬停态 `Token::NAV_HOVER`，按下态 `Token::PRESSED`，选中态 `Token::NAV_SELECTED`；
     /// - 选中态在左侧绘制 `3px × 16px` 圆角 `Token::PRIMARY` 垂直指示条，未选中态以等宽透明槽占位，
     ///   确保图标与文本在切换选中时零水平跳动；
-    /// - 内部承载可选 16px 图标与 14px 单行自动省略标题，点击通过 `AppEvent::Click { node, .. }` 命中 `key`。
+    /// - 内部承载可选 20px 设置侧栏图标（`SETTINGS_NAV_ICON_SIZE`）与 14px 单行自动省略标题，点击通过 `AppEvent::Click { node, .. }` 命中 `key`。
     pub fn win11_nav_sidebar_item(
         &mut self,
         key: impl KeyDiscriminator,
@@ -10621,7 +10742,7 @@ impl<'a> ViewBuilder<'a> {
                         mix_key(raw_key, 0x51de_1c01),
                         NavSidebarIconWidget {
                             icon: icon.clone(),
-                            size: unbound_theme::typography::geometry::NAV_ICON_SIZE,
+                            size: unbound_theme::typography::geometry::SETTINGS_NAV_ICON_SIZE,
                             color: unbound_theme::Token::TEXT_PRIMARY,
                             z: 690,
                         },
@@ -19545,6 +19666,7 @@ impl<A: Application> AppRuntime<A> {
         self.sync_focus_context();
         self.sync_overlay_context();
         self.sync_mounted_widgets_context();
+        self.sync_layout_parents_context();
 
         // 仅图元*索引指向*的表决定切片修补（slice patch）能否修复图元池。
         // 负载变更（字形、渐变）通过 `aux_changed` 单独上传，因此在文本字段中
@@ -20246,6 +20368,16 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.window_normal_bounds = bounds;
     }
 
+    /// 同步当前原生顶层窗口句柄至只读 [`AppContext::native_hwnd`]（非 Windows 传入 `None`）。
+    pub fn set_native_hwnd(&mut self, hwnd: Option<isize>) {
+        self.ctx.native_hwnd = hwnd.filter(|&h| h != 0);
+    }
+
+    /// 同步当前窗口所在显示器标识至只读 [`AppContext::monitor_id`]（非 Windows 传入 `None`）。
+    pub fn set_monitor_id(&mut self, monitor_id: Option<u64>) {
+        self.ctx.monitor_id = monitor_id.filter(|&id| id != 0);
+    }
+
     /// 返回宿主窗口在非最大化普通状态下的外框矩形。
     #[must_use]
     pub const fn normal_bounds(&self) -> Option<unbound_platform::ScreenRect> {
@@ -20557,8 +20689,9 @@ impl<A: Application> AppRuntime<A> {
         flags
     }
 
-    /// 响应窗口跨屏移动事件：派发 [`AppEvent::MonitorChanged`]。
+    /// 响应窗口跨屏移动事件：同步 [`AppContext::monitor_id`] 并派发 [`AppEvent::MonitorChanged`]。
     pub fn notify_monitor_changed(&mut self, monitor_id: isize) -> DirtyFlags {
+        self.ctx.monitor_id = normalize_monitor_id(monitor_id);
         let flags = self
             .dispatch(AppEvent::MonitorChanged { monitor_id })
             .merge(DirtyFlags::PAINT);
@@ -23810,6 +23943,96 @@ impl<A: Application> AppRuntime<A> {
                 keys.insert(sub_key);
             }
         }
+    }
+
+    /// 同步上一帧布局树具名节点的父键映射（含子热区归属，跨 `PORTAL` 截断）至 `self.ctx`。
+    fn sync_layout_parents_context(&mut self) {
+        let mut parents = self.ctx.layout_parent_keys.borrow_mut();
+        parents.clear();
+        for (&key, &node_id) in &self.node_keys {
+            if key == 0 {
+                continue;
+            }
+            let Some(node) = self.world.get(node_id) else {
+                continue;
+            };
+            if node.state.contains(unbound_world::NodeState::PORTAL) {
+                continue;
+            }
+            let mut cur = node.parent;
+            let mut prev = node_id;
+            let mut steps = 0usize;
+            while cur != prev && steps < 256 {
+                let Some(anc) = self.world.get(cur) else {
+                    break;
+                };
+                if anc.desc.key != 0 && anc.desc.key != key {
+                    parents.insert(key, anc.desc.key);
+                    break;
+                }
+                if anc.state.contains(unbound_world::NodeState::PORTAL) {
+                    break;
+                }
+                prev = cur;
+                cur = anc.parent;
+                steps += 1;
+            }
+        }
+        for (&sub_key, &owner_key) in &self.hit_owners {
+            if sub_key != 0 && owner_key != 0 && sub_key != owner_key {
+                parents.entry(sub_key).or_insert(owner_key);
+            }
+        }
+    }
+}
+
+/// 将平台 `HMONITOR` 有符号句柄归一化为无符号显示器标识（`0` 视为无有效显示器）。
+#[inline]
+const fn normalize_monitor_id(monitor_id: isize) -> Option<u64> {
+    if monitor_id == 0 {
+        None
+    } else {
+        Some(monitor_id as usize as u64)
+    }
+}
+
+/// 在 Windows 上根据有效 `HWND` 只读查询所在显示器句柄 `HMONITOR`。
+#[cfg(windows)]
+fn query_win32_monitor_id(hwnd: isize) -> Option<u64> {
+    if hwnd == 0 {
+        return None;
+    }
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MonitorFromWindow(hwnd: isize, dw_flags: u32) -> isize;
+    }
+    // SAFETY: `hwnd` 来自有效 Win32 窗口句柄，`MonitorFromWindow` 为只读句柄查询。
+    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    normalize_monitor_id(hmon)
+}
+
+/// 从平台原生窗口提取 Windows `HWND` 与所在显示器 `HMONITOR` 标识（非 Windows 恒为 `(None, None)`）。
+#[must_use]
+pub(crate) fn extract_platform_window_handles(
+    window: &unbound_platform::NativeWindow,
+) -> (Option<isize>, Option<u64>) {
+    #[cfg(windows)]
+    {
+        if let Some(raw_window_handle::RawWindowHandle::Win32(handle)) =
+            unbound_platform::backend::raw_window_handle(window)
+        {
+            let hwnd = handle.hwnd.get();
+            if hwnd != 0 {
+                return (Some(hwnd), query_win32_monitor_id(hwnd));
+            }
+        }
+        (None, None)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        (None, None)
     }
 }
 

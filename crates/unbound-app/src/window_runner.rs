@@ -903,6 +903,11 @@ impl<A: Application> WindowedRunner<A> {
             .set_window_screen_origin(self.main_screen_origin, id);
         self.runtime.set_window_outer_bounds(self.outer_bounds);
         self.runtime.set_window_normal_bounds(self.normal_bounds);
+        let (native_hwnd, monitor_id) = crate::extract_platform_window_handles(window);
+        self.runtime.set_native_hwnd(native_hwnd);
+        if monitor_id.is_some() {
+            self.runtime.set_monitor_id(monitor_id);
+        }
         self.sync_geometry_snapshot_to_runtime();
     }
 
