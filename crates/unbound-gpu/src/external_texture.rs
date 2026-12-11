@@ -23,6 +23,9 @@ pub enum ExternalTextureFormat {
     /// 8 位无符号归一化 RGBA（每像素 4 字节，对应 `VK_FORMAT_R8G8B8A8_UNORM`）。
     #[default]
     Rgba8Unorm,
+    /// 8 位无符号归一化 BGRA（每像素 4 字节，对应 `VK_FORMAT_B8G8R8A8_UNORM`，
+    /// 直接承接 Windows WGC / D3D11 默认 BGRA 纹理而无需额外通道重排）。
+    Bgra8Unorm,
     /// 16 位半精度浮点 HDR RGBA（每像素 8 字节，对应 `VK_FORMAT_R16G16B16A16_SFLOAT`）。
     Rgba16Float,
     /// 32 位单精度浮点单通道（每像素 4 字节，对应 `VK_FORMAT_R32_SFLOAT`）。
@@ -30,11 +33,11 @@ pub enum ExternalTextureFormat {
 }
 
 impl ExternalTextureFormat {
-    /// 返回单个像素占用的字节数（`Rgba8Unorm` = 4、`Rgba16Float` = 8、`R32Float` = 4）。
+    /// 返回单个像素占用的字节数（`Rgba8Unorm`/`Bgra8Unorm`/`R32Float` = 4、`Rgba16Float` = 8）。
     #[must_use]
     pub const fn bytes_per_pixel(self) -> usize {
         match self {
-            Self::Rgba8Unorm | Self::R32Float => 4,
+            Self::Rgba8Unorm | Self::Bgra8Unorm | Self::R32Float => 4,
             Self::Rgba16Float => 8,
         }
     }
@@ -44,15 +47,28 @@ impl ExternalTextureFormat {
     pub const fn vk_format(self) -> vk::Format {
         match self {
             Self::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
+            Self::Bgra8Unorm => vk::Format::B8G8R8A8_UNORM,
             Self::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
             Self::R32Float => vk::Format::R32_SFLOAT,
+        }
+    }
+
+    /// 从 Vulkan `VkFormat` 反向映射为受支持的 [`ExternalTextureFormat`]。
+    #[must_use]
+    pub const fn from_vk_format(format: vk::Format) -> Option<Self> {
+        match format {
+            vk::Format::R8G8B8A8_UNORM => Some(Self::Rgba8Unorm),
+            vk::Format::B8G8R8A8_UNORM => Some(Self::Bgra8Unorm),
+            vk::Format::R16G16B16A16_SFLOAT => Some(Self::Rgba16Float),
+            vk::Format::R32_SFLOAT => Some(Self::R32Float),
+            _ => None,
         }
     }
 
     /// 该格式是否天然处于线性色彩/数值空间（无需 `srgb_to_linear` 解码）。
     #[must_use]
     pub const fn is_linear(self) -> bool {
-        !matches!(self, Self::Rgba8Unorm)
+        !matches!(self, Self::Rgba8Unorm | Self::Bgra8Unorm)
     }
 }
 
@@ -84,6 +100,20 @@ impl ManagedExternalTextureDesc {
             height,
             srgb,
             format: ExternalTextureFormat::Rgba8Unorm,
+            mip_levels: 1,
+            filter: ExternalTextureFilter::Linear,
+            address_mode: TextureAddressMode::ClampToEdge,
+        }
+    }
+
+    /// 构造外部 BGRA8 纹理描述（默认线性过滤、边缘钳制、单 Mip，适配 Windows WGC / D3D11）。
+    #[must_use]
+    pub const fn new_bgra8(width: u32, height: u32, srgb: bool) -> Self {
+        Self {
+            width,
+            height,
+            srgb,
+            format: ExternalTextureFormat::Bgra8Unorm,
             mip_levels: 1,
             filter: ExternalTextureFilter::Linear,
             address_mode: TextureAddressMode::ClampToEdge,
@@ -239,6 +269,20 @@ impl ManagedExternalTextureDesc {
             )));
         }
         self.validate_bytes(rgba)
+    }
+
+    /// 校验 BGRA8 像素切片长度与纹理描述是否严格匹配。
+    ///
+    /// # Errors
+    /// 当格式非 `Bgra8Unorm`、尺寸非法或字节数不匹配时返回 [`GpuError::InvalidArgument`]。
+    pub fn validate_bgra(self, bgra: &[u8]) -> Result<usize, GpuError> {
+        if self.format != ExternalTextureFormat::Bgra8Unorm {
+            return Err(GpuError::InvalidArgument(format!(
+                "validate_bgra requires Bgra8Unorm format, got {:?}",
+                self.format
+            )));
+        }
+        self.validate_bytes(bgra)
     }
 
     /// 将多级 Mipmap 切片组校验并打包为紧凑缓冲区。
@@ -763,6 +807,19 @@ impl ExternalTextureManager {
         self.upload_texture(gpu, pipelines, external_slots, desc, rgba)
     }
 
+    /// 上传 BGRA8 像素并由管理器全权托管该外部 Bindless 纹理槽。
+    pub(crate) fn upload_bgra8(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &Pipelines,
+        external_slots: &mut ExternalTextureSlots,
+        desc: ManagedExternalTextureDesc,
+        bgra: &[u8],
+    ) -> Result<u32, GpuError> {
+        desc.validate_bgra(bgra)?;
+        self.upload_texture(gpu, pipelines, external_slots, desc, bgra)
+    }
+
     /// 动态切换已托管外部纹理槽的采样过滤与 UV 寻址模式（零像素重传）。
     pub(crate) fn set_sampler(
         &mut self,
@@ -857,6 +914,22 @@ impl ExternalTextureManager {
         };
         texture.desc.validate_rgba(rgba)?;
         self.update_texture(gpu, slot, rgba)
+    }
+
+    /// 对已托管外部 BGRA8 纹理槽执行同尺寸原地像素覆写。
+    pub(crate) fn update_bgra8(&self, gpu: &Gpu, slot: u32, bgra: &[u8]) -> Result<(), GpuError> {
+        if !ExternalTextureSlots::owns(slot) {
+            return Err(GpuError::InvalidArgument(format!(
+                "bindless slot {slot} is not an external texture slot ({EXTERNAL_TEXTURE_BASE}..{MAX_RGBA_BINDLESS_SLOTS})"
+            )));
+        }
+        let Some(texture) = self.managed.get(&slot) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "bindless slot {slot} is not a managed external texture"
+            )));
+        };
+        texture.desc.validate_bgra(bgra)?;
+        self.update_texture(gpu, slot, bgra)
     }
 
     /// 立即解除托管外部纹理槽的描述符绑定并归还槽位，底层 Vulkan 对象推入延迟销毁队列。
@@ -1099,5 +1172,37 @@ mod tests {
 
         let default_manager = ExternalTextureManager::default();
         assert_eq!(default_manager.pending_destroys(), 0);
+    }
+
+    #[test]
+    fn managed_external_desc_supports_bgra8_unorm() {
+        assert_eq!(
+            ExternalTextureFormat::Bgra8Unorm.vk_format(),
+            vk::Format::B8G8R8A8_UNORM
+        );
+        assert_eq!(ExternalTextureFormat::Bgra8Unorm.bytes_per_pixel(), 4);
+        assert!(!ExternalTextureFormat::Bgra8Unorm.is_linear());
+        assert_eq!(
+            ExternalTextureFormat::from_vk_format(vk::Format::B8G8R8A8_UNORM),
+            Some(ExternalTextureFormat::Bgra8Unorm)
+        );
+        assert_eq!(
+            ExternalTextureFormat::from_vk_format(vk::Format::UNDEFINED),
+            None
+        );
+
+        let bgra = ManagedExternalTextureDesc::new_bgra8(4, 3, true);
+        assert_eq!(bgra.format, ExternalTextureFormat::Bgra8Unorm);
+        assert_eq!(bgra.vk_format(), vk::Format::B8G8R8A8_UNORM);
+        assert_eq!(bgra.expected_byte_len().unwrap(), 48);
+        assert_eq!(bgra.validate_bgra(&[0u8; 48]).unwrap(), 48);
+        assert!(matches!(
+            bgra.validate_bgra(&[0u8; 44]),
+            Err(GpuError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            bgra.validate_rgba(&[0u8; 48]),
+            Err(GpuError::InvalidArgument(_))
+        ));
     }
 }

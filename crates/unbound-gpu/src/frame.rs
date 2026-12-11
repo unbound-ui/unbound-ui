@@ -2409,6 +2409,37 @@ impl Renderer {
         )
     }
 
+    /// 上传 BGRA8 像素（直接承接 Windows WGC / D3D11 默认格式）并由渲染器全权托管该外部 Bindless 纹理槽。
+    ///
+    /// # Errors
+    /// 当格式非 `Bgra8Unorm`、尺寸为 0、字节长度不匹配或外部槽位已满时返回 [`GpuError::InvalidArgument`]；
+    /// 底层 Vulkan 分配或上传失败时透传对应 [`GpuError`]。
+    pub fn upload_external_bgra8(
+        &mut self,
+        desc: ManagedExternalTextureDesc,
+        bgra: &[u8],
+    ) -> Result<u32, GpuError> {
+        self.external_textures.upload_bgra8(
+            &self.gpu,
+            &self.pipelines,
+            &mut self.external_slots,
+            desc,
+            bgra,
+        )
+    }
+
+    /// 返回当前物理设备的 Windows DXGI `deviceLUID`（非 Windows 或驱动不支持时返回 `None`）。
+    #[must_use]
+    pub fn device_luid(&self) -> Option<crate::device::PhysicalDeviceLuid> {
+        self.gpu.device_luid()
+    }
+
+    /// 返回当前设备协商后的 Win32 外部显存与跨 API 同步扩展能力快照。
+    #[must_use]
+    pub fn win32_external_sync_capabilities(&self) -> crate::device::Win32ExternalSyncCapabilities {
+        self.gpu.win32_external_sync_capabilities()
+    }
+
     /// 动态切换已托管外部 RGBA8 纹理槽的采样过滤与 UV 寻址模式（零像素重传）。
     ///
     /// # Errors
@@ -2533,6 +2564,95 @@ impl Renderer {
         ]))
     }
 
+    /// 通过 `VK_KHR_external_memory_win32` 与指定的跨 API 同步扩展
+    /// （`VK_KHR_win32_keyed_mutex` 或 `VK_KHR_external_semaphore_win32`）零拷贝导入外部共享 Win32 纹理并绑定至 Bindless 槽位。
+    ///
+    /// 支持 `Bgra8Unorm`（`VK_FORMAT_B8G8R8A8_UNORM`）等受支持采样格式；缺失所需扩展时返回结构化
+    /// [`GpuError::UnsupportedFeatures`] 以便上层平滑降级。
+    ///
+    /// # Errors
+    /// 非 Windows 平台或缺失外部显存/同步扩展时返回 [`GpuError::UnsupportedFeatures`]；
+    /// 描述符或同步参数非法时返回 [`GpuError::InvalidArgument`]；底层导入失败时透传对应 [`GpuError`]。
+    #[cfg(windows)]
+    pub fn import_external_image_win32_synced(
+        &mut self,
+        desc: crate::inspector::ExternalImageDesc,
+        sync: crate::inspector::Win32ExternalSyncBinding,
+    ) -> Result<crate::inspector::ImportedExternalTexture, GpuError> {
+        let (image, memory, view) =
+            crate::inspector::ExternalMemoryImporter::import_win32_sampled_image_synced(
+                &self.gpu,
+                &desc,
+                Some(sync),
+            )?;
+        let sampler = self.pipelines.sampler_for(
+            crate::pipeline::ExternalTextureFilter::Linear,
+            crate::pipeline::TextureAddressMode::ClampToEdge,
+        );
+        let slot = match self.register_external_texture(view, sampler) {
+            Ok(slot) => slot,
+            Err(err) => {
+                // SAFETY: 尚未绑定至任何命令缓冲区，失败时立即销毁刚导入的句柄。
+                unsafe {
+                    self.gpu.device.destroy_image_view(view, None);
+                    self.gpu.device.destroy_image(image, None);
+                    self.gpu.device.free_memory(memory, None);
+                }
+                return Err(err);
+            }
+        };
+        let imported = crate::inspector::ImportedExternalTexture {
+            bindless_slot: slot,
+            image,
+            memory,
+            view,
+            extent: (desc.width, desc.height),
+        };
+        self.external_textures.register_imported(imported);
+        Ok(imported)
+    }
+
+    /// 非 Windows 平台不支持 Win32 同步外部纹理导入，返回包含缺失扩展名的结构化不支持错误。
+    ///
+    /// # Errors
+    /// 恒返回 [`GpuError::UnsupportedFeatures`]。
+    #[cfg(not(windows))]
+    pub fn import_external_image_win32_synced(
+        &mut self,
+        _desc: crate::inspector::ExternalImageDesc,
+        sync: crate::inspector::Win32ExternalSyncBinding,
+    ) -> Result<crate::inspector::ImportedExternalTexture, GpuError> {
+        Err(GpuError::UnsupportedFeatures(vec![
+            "VK_KHR_external_memory_win32",
+            sync.required_extension_name(),
+        ]))
+    }
+
+    /// 通过 `VK_KHR_external_semaphore_win32` 导入外部 Win32 信号量句柄。
+    ///
+    /// # Errors
+    /// 非 Windows 平台或设备未启用 `VK_KHR_external_semaphore_win32` 时返回 [`GpuError::UnsupportedFeatures`]。
+    pub fn import_external_semaphore_win32(
+        &self,
+        desc: crate::inspector::ExternalSemaphoreDesc,
+    ) -> Result<crate::inspector::ImportedExternalSemaphore, GpuError> {
+        crate::inspector::ExternalMemoryImporter::import_win32_semaphore(&self.gpu, &desc)
+    }
+
+    /// 销毁通过 [`Self::import_external_semaphore_win32`] 导入的外部信号量句柄。
+    ///
+    /// # Safety
+    /// 调用方须确保已无在飞队列提交等待或触发该信号量。
+    pub unsafe fn destroy_external_semaphore(
+        &self,
+        imported: crate::inspector::ImportedExternalSemaphore,
+    ) {
+        // SAFETY: 调用方保证已无在飞命令引用该信号量。
+        unsafe {
+            self.gpu.device.destroy_semaphore(imported.semaphore, None);
+        }
+    }
+
     /// 释放通过 [`Self::import_external_image_win32`] 导入的外部共享纹理并延迟回收其底层句柄。
     ///
     /// # Errors
@@ -2551,6 +2671,15 @@ impl Renderer {
     /// [`GpuError::InvalidArgument`]；底层传输失败时透传对应 [`GpuError`]。
     pub fn update_external_rgba8(&mut self, slot: u32, rgba: &[u8]) -> Result<(), GpuError> {
         self.external_textures.update_rgba8(&self.gpu, slot, rgba)
+    }
+
+    /// 对已托管外部 BGRA8 纹理槽执行同尺寸原地像素覆写。
+    ///
+    /// # Errors
+    /// 当 `slot` 非托管外部槽位、格式非 `Bgra8Unorm` 或 `bgra.len()` 与既有尺寸不匹配时返回
+    /// [`GpuError::InvalidArgument`]；底层传输失败时透传对应 [`GpuError`]。
+    pub fn update_external_bgra8(&mut self, slot: u32, bgra: &[u8]) -> Result<(), GpuError> {
+        self.external_textures.update_bgra8(&self.gpu, slot, bgra)
     }
 
     /// 立即解除托管外部纹理槽的描述符绑定并归还槽位，底层 Vulkan 对象推入延迟销毁队列。
