@@ -167,6 +167,7 @@ pub(crate) fn capture_runtime_offscreen_rgba<A: Application>(
         &[],
         true,
     );
+    crate::sync_scene_inspector_params(renderer, scene_data);
     renderer.set_clear_alpha(clear_alpha);
     renderer
         .render(&scene)

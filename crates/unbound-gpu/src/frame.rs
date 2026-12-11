@@ -4515,7 +4515,7 @@ impl Renderer {
                 &[],
             );
             let bda_base = job.uniform_buffer.address;
-            let pc = FramePushConstants {
+            let frame_pc = FramePushConstants {
                 primitives_bda: bda_base,
                 transforms_bda: bda_base + 64,
                 clips_bda: 0,
@@ -4527,10 +4527,11 @@ impl Renderer {
                 viewport_size: [req.width as f32, req.height as f32],
                 theme_lut_bda: bda_base + 144,
             };
+            let pc = PushConstants::from_frame_with_inspector(frame_pc, 0);
             device.cmd_push_constants(
                 cmd,
                 self.pipelines.graphics_layout,
-                vk::ShaderStageFlags::ALL_GRAPHICS,
+                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                 0,
                 bytemuck::bytes_of(&pc),
             );

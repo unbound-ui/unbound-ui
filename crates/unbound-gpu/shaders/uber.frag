@@ -177,7 +177,9 @@ vec4 sample_image_filtered(
     float mip_level,
     bool linear_input
 ) {
-    float lod = max(mip_level, 0.0);
+    int levels = max(textureQueryLevels(u_atlas_rgba[nonuniformEXT(layer)]), 1);
+    float max_lod = float(levels - 1);
+    float lod = clamp(mip_level, 0.0, max_lod);
     bool is_edge_clamped = !halo_uv && address_mode == IMAGE_ADDRESS_CLAMP_TO_EDGE;
     if ((filter_mode == IMAGE_FILTER_BILINEAR || filter_mode == IMAGE_FILTER_TRILINEAR)
         && !subrect_tile
@@ -187,20 +189,17 @@ vec4 sample_image_filtered(
         }
         return texture(u_atlas_rgba[nonuniformEXT(layer)], uv);
     }
-    int mip_i = explicit_mip ? int(floor(lod + 0.5)) : 0;
+    int mip_i = explicit_mip ? clamp(int(floor(lod + 0.5)), 0, levels - 1) : 0;
     float sample_lod = explicit_mip ? lod : 0.0;
-    if (!explicit_mip && subrect_tile && address_mode != IMAGE_ADDRESS_CLAMP_TO_EDGE) {
-        int levels = textureQueryLevels(u_atlas_rgba[nonuniformEXT(layer)]);
-        if (levels > 1) {
-            vec2 base_size = vec2(max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], 0), ivec2(1)));
-            vec2 uv_span = (uv_hi - uv_lo) * base_size;
-            vec2 dx = tile_grid_dx * uv_span;
-            vec2 dy = tile_grid_dy * uv_span;
-            float rho_sq = max(dot(dx, dx), dot(dy, dy));
-            float implicit_lod = clamp(0.5 * log2(max(rho_sq, 1e-12)), 0.0, float(levels - 1));
-            mip_i = int(floor(implicit_lod + 0.5));
-            sample_lod = float(mip_i);
-        }
+    if (!explicit_mip && subrect_tile && address_mode != IMAGE_ADDRESS_CLAMP_TO_EDGE && levels > 1) {
+        vec2 base_size = vec2(max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], 0), ivec2(1)));
+        vec2 uv_span = (uv_hi - uv_lo) * base_size;
+        vec2 dx = tile_grid_dx * uv_span;
+        vec2 dy = tile_grid_dy * uv_span;
+        float rho_sq = max(dot(dx, dx), dot(dy, dy));
+        float implicit_lod = clamp(0.5 * log2(max(rho_sq, 1e-12)), 0.0, max_lod);
+        mip_i = clamp(int(floor(implicit_lod + 0.5)), 0, levels - 1);
+        sample_lod = float(mip_i);
     }
     ivec2 tex_dim = max(textureSize(u_atlas_rgba[nonuniformEXT(layer)], mip_i), ivec2(1));
     vec2 tex_size = vec2(tex_dim);
@@ -349,7 +348,7 @@ vec4 sample_image_raw_texel(
     vec2 tex_size = vec2(tex_dim);
     ivec2 sub_min = ivec2(0);
     ivec2 sub_dim = tex_dim;
-    if (subrect_tile) {
+    if (subrect_tile || any(greaterThan(uv_lo, vec2(0.0))) || any(lessThan(uv_hi, vec2(1.0)))) {
         sub_min = clamp(ivec2(floor(uv_lo * tex_size + 0.5)), ivec2(0), tex_dim - ivec2(1));
         ivec2 sub_max = clamp(ivec2(floor(uv_hi * tex_size + 0.5)), sub_min + ivec2(1), tex_dim);
         sub_dim = max(sub_max - sub_min, ivec2(1));
@@ -599,7 +598,7 @@ vec4 evaluate_extended_inspector(vec4 sampled, vec4 raw_texel, InspectorParams e
         rgb = rgb * 0.5 + vec3(0.5);
     }
 
-    // 6. Range Control [range_min, range_max] -> [0, 1]。
+    // 6. 值域映射（Range Control）[range_min, range_max] -> [0, 1]。
     if ((ext.flags & INSPECTOR_FLAG_RANGE_ENABLED) != 0u) {
         float span = ext.range_max - ext.range_min;
         if (!isnan(span) && !isinf(span) && abs(span) > 1.0e-7) {

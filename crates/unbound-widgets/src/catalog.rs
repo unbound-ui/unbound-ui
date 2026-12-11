@@ -153,6 +153,26 @@ fn merge_output(dst: &mut WidgetOutput, mut src: WidgetOutput) {
             }
         }
     }
+    if !src.inspector_params.is_empty() {
+        let inspector_base = u32::try_from(dst.inspector_params.len()).unwrap_or(u32::MAX);
+        if inspector_base != 0 {
+            for payload in &mut src.payloads {
+                if let Some(idx) = payload.image_extended_inspector_idx() {
+                    *payload =
+                        payload.with_extended_inspector_idx(idx.saturating_add(inspector_base));
+                }
+            }
+            for overlay in &mut src.overlays {
+                for payload in &mut overlay.payloads {
+                    if let Some(idx) = payload.image_extended_inspector_idx() {
+                        *payload =
+                            payload.with_extended_inspector_idx(idx.saturating_add(inspector_base));
+                    }
+                }
+            }
+        }
+        dst.inspector_params.extend(src.inspector_params);
+    }
     dst.primitives.extend(src.primitives);
     dst.payloads.extend(src.payloads);
     dst.clips.extend(src.clips);

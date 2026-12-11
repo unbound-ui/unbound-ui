@@ -862,7 +862,7 @@ impl HdrInspectorParams {
             ];
         }
 
-        // 6. Range Control [range_min, range_max] -> [0, 1]。
+        // 6. 值域映射（Range Control）[range_min, range_max] -> [0, 1]。
         if self.range_enabled {
             let span = self.range_max - self.range_min;
             if span.is_finite() && span.abs() > 1.0e-7 {

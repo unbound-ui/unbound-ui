@@ -2407,6 +2407,26 @@ impl WidgetOutput {
                 }
             }
         }
+        if !other.inspector_params.is_empty() {
+            let inspector_base = u32::try_from(self.inspector_params.len()).unwrap_or(u32::MAX);
+            if inspector_base != 0 {
+                for payload in &mut other.payloads {
+                    if let Some(idx) = payload.image_extended_inspector_idx() {
+                        *payload =
+                            payload.with_extended_inspector_idx(idx.saturating_add(inspector_base));
+                    }
+                }
+                for overlay in &mut other.overlays {
+                    for payload in &mut overlay.payloads {
+                        if let Some(idx) = payload.image_extended_inspector_idx() {
+                            *payload = payload
+                                .with_extended_inspector_idx(idx.saturating_add(inspector_base));
+                        }
+                    }
+                }
+            }
+            self.inspector_params.extend(other.inspector_params);
+        }
         self.primitives.extend(other.primitives);
         self.payloads.extend(other.payloads);
         self.clips.extend(other.clips);
@@ -2497,9 +2517,21 @@ impl WidgetOutput {
         }
     }
 
-    /// 合并子控件输出的图元、载荷、局部裁剪节点、表面材质与延迟图标指令，并在拼接前自动重定位索引。
-    pub fn append_child_primitives(&mut self, child: WidgetOutput) {
+    /// 合并子控件输出的图元、载荷、局部裁剪节点、扩展检视参数、表面材质与延迟图标指令，并在拼接前自动重定位索引。
+    pub fn append_child_primitives(&mut self, mut child: WidgetOutput) {
         let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
+        if !child.inspector_params.is_empty() {
+            let inspector_base = u32::try_from(self.inspector_params.len()).unwrap_or(u32::MAX);
+            if inspector_base != 0 {
+                for payload in &mut child.payloads {
+                    if let Some(idx) = payload.image_extended_inspector_idx() {
+                        *payload =
+                            payload.with_extended_inspector_idx(idx.saturating_add(inspector_base));
+                    }
+                }
+            }
+            self.inspector_params.extend(child.inspector_params);
+        }
         relocate_and_append_primitives(
             &mut self.primitives,
             &mut self.payloads,
@@ -4406,5 +4438,56 @@ mod tests {
 
         collector.reset(1);
         assert!(collector.inspector_params.is_empty());
+    }
+
+    #[test]
+    fn widget_output_extend_and_append_child_rebase_inspector_params() {
+        let hdr_a = HdrInspectorParams {
+            exposure_ev: 0.75,
+            source_srgb: false,
+            ..HdrInspectorParams::default()
+        };
+        let hdr_b = HdrInspectorParams {
+            exposure_ev: -1.25,
+            source_srgb: true,
+            ..HdrInspectorParams::default()
+        };
+        let hdr_c = HdrInspectorParams {
+            exposure_ev: 2.0,
+            source_srgb: false,
+            ..HdrInspectorParams::default()
+        };
+
+        let desc_a = ImageDesc::new(Rect::new(0.0, 0.0, 32.0, 32.0), Vec2::new(32.0, 32.0), 1)
+            .with_hdr_inspector(hdr_a);
+        let desc_b = ImageDesc::new(Rect::new(40.0, 0.0, 32.0, 32.0), Vec2::new(32.0, 32.0), 2)
+            .with_hdr_inspector(hdr_b);
+        let desc_c = ImageDesc::new(Rect::new(80.0, 0.0, 32.0, 32.0), Vec2::new(32.0, 32.0), 3)
+            .with_hdr_inspector(hdr_c);
+
+        let mut base = emit_image(20, &desc_a, ControlState::default());
+        let mut ext = emit_image(21, &desc_b, ControlState::default());
+        let mut overlay = OverlaySurface::popover(22, Rect::new(0.0, 0.0, 64.0, 64.0));
+        overlay
+            .payloads
+            .push(GpuPayload::image([0.0, 0.0], [1.0, 1.0]).with_extended_inspector_idx(0));
+        ext.overlays.push(overlay);
+
+        base.extend(ext);
+        assert_eq!(base.inspector_params.len(), 2);
+        assert_eq!(base.inspector_params[0], hdr_a.to_gpu_params());
+        assert_eq!(base.inspector_params[1], hdr_b.to_gpu_params());
+        assert_eq!(base.payloads[0].image_extended_inspector_idx(), Some(0));
+        assert_eq!(base.payloads[1].image_extended_inspector_idx(), Some(1));
+        assert_eq!(
+            base.overlays[0].payloads[0].image_extended_inspector_idx(),
+            Some(1)
+        );
+
+        let child = emit_image(23, &desc_c, ControlState::default());
+        base.append_child_primitives(child);
+        assert_eq!(base.inspector_params.len(), 3);
+        assert_eq!(base.inspector_params[2], hdr_c.to_gpu_params());
+        assert_eq!(base.payloads[2].image_extended_inspector_idx(), Some(2));
     }
 }
