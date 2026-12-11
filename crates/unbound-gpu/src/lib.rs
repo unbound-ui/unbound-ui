@@ -107,7 +107,7 @@ pub use device::{
 };
 pub use frame::{
     BackdropBlurPyramidKey, BackdropBlurStats, BackdropPyramidGroup, BackdropRequest, Camera,
-    FrameStats, GpuMemoryLedger, GpuMemoryWatermark, MAX_BACKDROP_TIERS,
+    ExternalTextureFormat, FrameStats, GpuMemoryLedger, GpuMemoryWatermark, MAX_BACKDROP_TIERS,
     ManagedExternalTextureDesc, Renderer, SceneUpload, TextureReadbackJob, TierBackdropPyramidPlan,
     plan_frame_backdrop_stats, plan_tier_backdrop_pyramids,
 };
@@ -146,6 +146,7 @@ pub use inspector::{
     HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode,
     HdrToneMapOp, ImportedExternalTexture, TextureInspectorParams,
 };
+pub use pipeline::TextureAddressMode as ExternalTextureAddressMode;
 pub use pipeline::{
     EXTERNAL_TEXTURE_BASE, EXTERNAL_TEXTURE_SLOTS, ExternalTextureFilter, MAX_ATLAS_LAYERS,
     MAX_RGBA_BINDLESS_SLOTS, TextureAddressMode,

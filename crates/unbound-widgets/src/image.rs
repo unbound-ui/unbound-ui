@@ -7,7 +7,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_asset::AssetId;
-pub use unbound_gpu::{TextureAddressMode, TextureBlurParams};
+pub use unbound_gpu::{HdrInspectorParams, TextureAddressMode, TextureBlurParams};
 pub use unbound_gpu::data::{ExternalTextureFilter, ImageChannelMask};
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
 use unbound_input::{HitRegion, Shape};
@@ -243,6 +243,8 @@ pub struct ImageDesc {
     pub tile_rect: Option<Rect>,
     /// 零拷贝 GPU 高斯模糊与暗化层参数（默认 [`TextureBlurParams::NONE`] 直通）。
     pub blur: TextureBlurParams,
+    /// 可选 64B 扩展 HDR 检视参数（曝光、色调映射、通道隔离、法线重建与异常诊断，默认 `None`）。
+    pub hdr_inspector: Option<HdrInspectorParams>,
 }
 
 impl ImageDesc {
@@ -280,6 +282,7 @@ impl ImageDesc {
             tiling_viewport: None,
             tile_rect: None,
             blur: TextureBlurParams::NONE,
+            hdr_inspector: None,
         }
     }
 
@@ -481,6 +484,20 @@ impl ImageDesc {
         self.blur.darken_color = color;
         self
     }
+
+    /// 设置 64B 扩展 HDR 检视参数。
+    #[must_use]
+    pub const fn with_hdr_inspector(mut self, params: HdrInspectorParams) -> Self {
+        self.hdr_inspector = Some(params);
+        self
+    }
+
+    /// 设置可选 64B 扩展 HDR 检视参数（传入 `None` 关闭扩展检视）。
+    #[must_use]
+    pub const fn hdr_inspector(mut self, params: Option<HdrInspectorParams>) -> Self {
+        self.hdr_inspector = params;
+        self
+    }
 }
 
 /// 绑定了身份标识的图像。
@@ -547,6 +564,7 @@ fn emit_image_inner(
 
     let mut primitives = Vec::with_capacity(2);
     let mut payloads = Vec::with_capacity(1);
+    let mut inspector_params = Vec::new();
     let bounds = match resolved {
         Some(image) => {
             let rotate_ccw90 = image.rotate_ccw90 || desc.pre_rotated_cw90;
@@ -606,17 +624,23 @@ fn emit_image_inner(
             primitive.border_token_or_tex = image.layer;
             primitive.z_and_opacity = GpuPrimitiveInstance::pack_z_opacity(desc.z, opacity);
             primitives.push(primitive);
-            payloads.push(
-                GpuPayload::image_sampled(
-                    [u0, v0],
-                    [u1, v1],
-                    desc.channel_mask,
-                    desc.enable_alpha,
-                    desc.filter,
-                    false,
-                )
-                .with_image_rotate_ccw90(rotate_ccw90),
-            );
+            let mut payload = GpuPayload::image_sampled(
+                [u0, v0],
+                [u1, v1],
+                desc.channel_mask,
+                desc.enable_alpha,
+                desc.filter,
+                false,
+            )
+            .with_image_rotate_ccw90(rotate_ccw90);
+            if let Some(hdr) = desc.hdr_inspector {
+                let idx = u32::try_from(inspector_params.len()).unwrap_or(u32::MAX);
+                inspector_params.push(hdr.to_gpu_params());
+                payload = payload
+                    .with_image_linear_input(!hdr.source_srgb)
+                    .with_extended_inspector_idx(idx);
+            }
+            payloads.push(payload);
             fit.rect
         }
         None => {
@@ -697,6 +721,7 @@ fn emit_image_inner(
     WidgetOutput {
         primitives,
         payloads,
+        inspector_params,
         hit,
         a11y: Some(a11y),
         focusable: false,
@@ -1123,5 +1148,30 @@ mod tests {
         assert_eq!(via_chain.blur.darken_color, [8, 10, 12, 200]);
         assert!(!via_chain.blur.is_passthrough());
         assert!(via_chain.blur.has_darken());
+    }
+
+    #[test]
+    fn image_hdr_inspector_emits_params_and_flag_without_breaking_default() {
+        let plain = ImageDesc::new(box_rect(), Vec2::new(100.0, 100.0), 4);
+        assert!(plain.hdr_inspector.is_none());
+        let plain_out = emit_image(12, &plain, ControlState::default());
+        assert!(plain_out.inspector_params.is_empty());
+        assert!(!plain_out.payloads[0].image_has_extended_inspector());
+
+        let hdr = HdrInspectorParams {
+            exposure_ev: 1.5,
+            source_srgb: false,
+            ..HdrInspectorParams::default()
+        };
+        let desc = ImageDesc::new(box_rect(), Vec2::new(100.0, 100.0), 4).with_hdr_inspector(hdr);
+        assert_eq!(desc.hdr_inspector, Some(hdr));
+        let out = emit_image(13, &desc, ControlState::default());
+        assert_eq!(out.inspector_params.len(), 1);
+        assert_eq!(out.inspector_params[0], hdr.to_gpu_params());
+        assert_eq!(out.payloads[0].image_extended_inspector_idx(), Some(0));
+        assert!(out.payloads[0].image_linear_input());
+
+        let cleared = desc.hdr_inspector(None);
+        assert!(cleared.hdr_inspector.is_none());
     }
 }

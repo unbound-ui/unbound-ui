@@ -1435,6 +1435,7 @@ pub fn emit_markdown_text_block_colored(
         overlays: smallvec::SmallVec::new(),
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),
+        inspector_params: Vec::new(),
     };
 
     // 5. 注册链接独立命中区域与无障碍节点。

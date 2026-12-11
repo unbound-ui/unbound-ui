@@ -1154,6 +1154,24 @@ impl AssetHub {
         self.external_textures.get(&handle).map(|r| r.state)
     }
 
+    /// 查询外部纹理逻辑句柄对应的像素格式（未找到返回 `None`）。
+    #[must_use]
+    pub fn external_texture_format(
+        &self,
+        handle: ExternalTextureHandle,
+    ) -> Option<ExternalTextureFormat> {
+        self.external_textures.get(&handle).map(|r| r.format)
+    }
+
+    /// 判断外部纹理是否为线性浮点格式（`Rgba16Float` 或 `R32Float`）。
+    #[must_use]
+    pub fn external_texture_is_linear_float(&self, handle: ExternalTextureHandle) -> bool {
+        matches!(
+            self.external_texture_format(handle),
+            Some(ExternalTextureFormat::Rgba16Float | ExternalTextureFormat::R32Float)
+        )
+    }
+
     /// 取出并清空本帧待由窗口运行器执行的外部纹理 GPU 操作队列。
     pub fn take_external_texture_ops(&mut self) -> Vec<ExternalTextureOp> {
         core::mem::take(&mut self.external_ops)

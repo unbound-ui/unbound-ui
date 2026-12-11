@@ -188,6 +188,10 @@ pub use tiling::{
     MAX_TILING_INSTANCES, TiledImageDesc, TilingBasis, TilingMode, TilingRange,
     compute_tiling_range, emit_tiled_image,
 };
+pub use unbound_gpu::{
+    HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams, HdrNormalMode,
+    HdrToneMapOp,
+};
 pub use title_bar::{
     TITLE_BAR_CAPTION_WIDTH, TITLE_BAR_CLOSE_ID, TITLE_BAR_DRAG_ID, TITLE_BAR_FUSED_HEIGHT,
     TITLE_BAR_HEIGHT, TITLE_BAR_MAXIMIZE_ID, TITLE_BAR_MIN_DRAG_WIDTH, TITLE_BAR_MINIMIZE_ID,
@@ -2206,6 +2210,8 @@ pub struct WidgetOutput {
     pub icons: Vec<IconDrawCommand>,
     /// 控件声明的表面材质原语列表（ADR-0085，收集时按当前 [`SurfaceContext`] 统一解析）。
     pub surfaces: smallvec::SmallVec<[SurfaceChrome; 1]>,
+    /// 控件引用的 64B 扩展 HDR 检视参数表（合入 [`SceneCollector`] 时自动重定位索引）。
+    pub inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
 }
 
 impl Default for WidgetOutput {
@@ -2227,6 +2233,7 @@ impl Default for WidgetOutput {
             overlays: smallvec::SmallVec::new(),
             icons: Vec::new(),
             surfaces: smallvec::SmallVec::new(),
+            inspector_params: Vec::new(),
         }
     }
 }
@@ -2244,6 +2251,14 @@ impl WidgetOutput {
     pub fn with_surface(mut self, chrome: SurfaceChrome) -> Self {
         self.surfaces.push(chrome);
         self
+    }
+
+    /// 向控件输出追加一条 64B 扩展 HDR 检视参数并返回其局部索引。
+    #[must_use]
+    pub fn push_inspector_params(&mut self, params: unbound_gpu::GpuInspectorParams) -> u32 {
+        let idx = u32::try_from(self.inspector_params.len()).unwrap_or(u32::MAX);
+        self.inspector_params.push(params);
+        idx
     }
     /// 注册带独立键、命中区域、无障碍节点与键盘可聚焦性的子控件（例如行内确认按钮或关闭按钮）。
     pub fn with_sub_control(
@@ -2636,6 +2651,8 @@ pub struct SceneCollector {
     pub clips: Vec<GpuClipNode>,
     /// 图元引用的载荷数据。
     pub payloads: Vec<GpuPayload>,
+    /// 当前帧全部 64B 扩展 HDR 检视参数表（索引与 `GpuPayload::_reserved[1]` 一一对应）。
+    pub inspector_params: Vec<unbound_gpu::GpuInspectorParams>,
     /// 可拾取表面列表。
     pub regions: Vec<HitRegion>,
     /// 命中区域键 → 所属控件节点键。
@@ -2772,6 +2789,7 @@ impl SceneCollector {
         self.transforms.clear();
         self.clips.clear();
         self.payloads.clear();
+        self.inspector_params.clear();
         self.regions.clear();
         self.hit_owners.clear();
         self.focus_tree.clear();
@@ -3327,6 +3345,27 @@ impl SceneCollector {
             self.primitives.extend(output.primitives);
             let end = u32::try_from(self.primitives.len()).unwrap_or(u32::MAX);
             self.node_spans.insert(span_key, (start, end));
+        }
+        if !output.inspector_params.is_empty() {
+            let inspector_base =
+                u32::try_from(self.inspector_params.len()).unwrap_or(u32::MAX);
+            if inspector_base != 0 {
+                for payload in &mut output.payloads {
+                    if let Some(idx) = payload.image_extended_inspector_idx() {
+                        *payload =
+                            payload.with_extended_inspector_idx(idx.saturating_add(inspector_base));
+                    }
+                }
+                for overlay in &mut output.overlays {
+                    for payload in &mut overlay.payloads {
+                        if let Some(idx) = payload.image_extended_inspector_idx() {
+                            *payload = payload
+                                .with_extended_inspector_idx(idx.saturating_add(inspector_base));
+                        }
+                    }
+                }
+            }
+            self.inspector_params.extend(output.inspector_params);
         }
         self.payloads.extend(output.payloads);
         if let Some(hit) = output.hit {
@@ -4336,5 +4375,36 @@ mod tests {
             surface.focus_emits.as_slice(),
             &[FocusEmit::Node(FocusNode::new(FocusId::new(0x302)))]
         );
+    }
+
+    #[test]
+    fn scene_collector_rebases_extended_inspector_indices_across_outputs() {
+        let mut collector = SceneCollector::new(1);
+        let hdr_a = HdrInspectorParams {
+            exposure_ev: 1.0,
+            source_srgb: false,
+            ..HdrInspectorParams::default()
+        };
+        let hdr_b = HdrInspectorParams {
+            exposure_ev: -1.5,
+            source_srgb: true,
+            ..HdrInspectorParams::default()
+        };
+        let desc_a = ImageDesc::new(Rect::new(0.0, 0.0, 64.0, 64.0), Vec2::new(64.0, 64.0), 1)
+            .with_hdr_inspector(hdr_a);
+        let desc_b = ImageDesc::new(Rect::new(80.0, 0.0, 64.0, 64.0), Vec2::new(64.0, 64.0), 2)
+            .with_hdr_inspector(hdr_b);
+
+        collector.push(10, emit_image(10, &desc_a, ControlState::default()));
+        collector.push(11, emit_image(11, &desc_b, ControlState::default()));
+
+        assert_eq!(collector.inspector_params.len(), 2);
+        assert_eq!(collector.inspector_params[0], hdr_a.to_gpu_params());
+        assert_eq!(collector.inspector_params[1], hdr_b.to_gpu_params());
+        assert_eq!(collector.payloads[0].image_extended_inspector_idx(), Some(0));
+        assert_eq!(collector.payloads[1].image_extended_inspector_idx(), Some(1));
+
+        collector.reset();
+        assert!(collector.inspector_params.is_empty());
     }
 }

@@ -48,7 +48,10 @@ use unbound_gpu::data::{GpuClipNode, GpuPayload, GpuPrimitiveInstance, GpuTransf
 use unbound_gpu::frame::ManagedExternalTextureDesc;
 use unbound_gpu::surface::{AcquireOutcome, PresentOutcome};
 use unbound_gpu::swapchain::{CompositeAlphaMode, PresentConfig};
-use unbound_gpu::{Camera, Gpu, GpuConfig, PassLayer, Renderer, SceneUpload, Surface, Swapchain};
+use unbound_gpu::{
+    Camera, Gpu, GpuConfig, GpuInspectorParams, PassLayer, Renderer, SceneUpload, Surface,
+    Swapchain,
+};
 use unbound_icons::{IconAtlas, IconAtlasFormat};
 use unbound_math::{Rect, Vec2};
 use unbound_platform::backend::{Flow, PlatformApp, PlatformWindow};
@@ -1304,6 +1307,7 @@ struct BuiltFrameScene {
     transforms: Vec<GpuTransform>,
     clips: Vec<GpuClipNode>,
     payloads: Vec<GpuPayload>,
+    inspector_params: Vec<GpuInspectorParams>,
     backdrops: Vec<BackdropRequest>,
 }
 
@@ -1751,6 +1755,7 @@ impl<A: UnboundApp> RunnerHost<A> {
             transforms: canvas.transforms,
             clips: canvas.clips,
             payloads: canvas.payloads,
+            inspector_params: canvas.inspector_params,
             backdrops: canvas.backdrops,
         }
     }
@@ -2366,6 +2371,11 @@ impl<A: UnboundApp> RunnerHost<A> {
                 canvas_camera: None,
                 canvas_primitive_count: 0,
             };
+            if scene_data.inspector_params.is_empty() {
+                renderer.clear_inspector_params();
+            } else {
+                renderer.write_inspector_params(&scene_data.inspector_params);
+            }
             renderer
                 .render(&upload)
                 .map_err(|err| format!("offscreen render failed: {err}"))?;
@@ -3275,6 +3285,7 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             transforms,
             clips,
             payloads,
+            inspector_params,
             backdrops,
         } = self.build_frame_scene(now, window.is_maximized());
         if self.title_bar.enabled {
@@ -3345,6 +3356,11 @@ impl<A: UnboundApp> PlatformApp for RunnerHost<A> {
             canvas_primitive_count: 0,
         };
 
+        if inspector_params.is_empty() {
+            renderer.clear_inspector_params();
+        } else {
+            renderer.write_inspector_params(&inspector_params);
+        }
         if let Err(err) = renderer.render_into_swapchain(&upload, &image, width, height) {
             eprintln!("warning: render_into_swapchain failed: {err}");
             self.swapchain_dirty = true;

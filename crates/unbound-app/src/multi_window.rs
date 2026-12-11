@@ -6943,6 +6943,11 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                     scene_data.canvas_primitive_count
                                 },
                             };
+                            if showing_only {
+                                renderer.clear_inspector_params();
+                            } else {
+                                crate::sync_scene_inspector_params(renderer, scene_data);
+                            }
                             let _ = renderer
                                 .set_timing_enabled(ctx.runtime.is_performance_monitor_active());
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());
@@ -6962,6 +6967,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                                 dirty_ranges,
                                 report.aux_changed,
                             );
+                            crate::sync_scene_inspector_params(renderer, scene_data);
                             let _ = renderer
                                 .set_timing_enabled(ctx.runtime.is_performance_monitor_active());
                             renderer.set_clear_alpha(ctx.appearance.applied_clear_alpha());

@@ -108,11 +108,12 @@ pub use unbound_abi::{
 };
 pub use unbound_canvas::{Handle, HandleDrag, SnapGuide};
 pub use unbound_gpu::{
-    CameraPresetTransition, CustomViewportPass, ExternalTextureFilter, ImageChannelMask,
-    MeshShadingMode, MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams, ProjectionMode,
-    TextureAddressMode, ViewPreset, ViewportCamera3D, ViewportCameraConstraints, ViewportDepthMode,
-    ViewportId, ViewportMsaa, ViewportPassContext, ViewportReadback, ViewportRenderPassDesc,
-    ViewportUpAxis,
+    CameraPresetTransition, CustomViewportPass, ExternalTextureAddressMode, ExternalTextureFilter,
+    ExternalTextureFormat, HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams,
+    HdrNormalMode, HdrToneMapOp, ImageChannelMask, ManagedExternalTextureDesc, MeshShadingMode,
+    MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams, ProjectionMode, TextureAddressMode,
+    ViewPreset, ViewportCamera3D, ViewportCameraConstraints, ViewportDepthMode, ViewportId,
+    ViewportMsaa, ViewportPassContext, ViewportReadback, ViewportRenderPassDesc, ViewportUpAxis,
 };
 pub use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource, IconVariant};
 pub use unbound_input::{

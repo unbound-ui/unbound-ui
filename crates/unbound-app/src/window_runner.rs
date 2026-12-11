@@ -415,6 +415,7 @@ impl TrayMenuWindowSurface {
                     canvas_camera: None,
                     canvas_primitive_count: 0,
                 };
+                self.renderer.clear_inspector_params();
                 self.renderer.set_clear_alpha(0.0);
                 if let Err(err) = self
                     .renderer
@@ -3141,6 +3142,7 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
                         // 按需同步 GPU 时间戳采集开关：监测关闭时零 GPU query 开销（ADR-0071）。
                         let _ = renderer
                             .set_timing_enabled(self.runtime.is_performance_monitor_active());
+                        crate::sync_scene_inspector_params(renderer, scene_data);
                         let clear_alpha = self.appearance.applied_clear_alpha();
                         renderer.set_clear_alpha(clear_alpha);
                         let render_started = Instant::now();
