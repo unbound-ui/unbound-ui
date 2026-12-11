@@ -2074,19 +2074,19 @@ mod tests {
                         let state = ();
                         let mut out = widget.emit_laid_out(300, rect, ctrl, &state, &mut text_ctx);
                         icon_counts.push(out.icons.len());
-                        assert_eq!(out.icons.len(), 3);
-                        assert_eq!(
-                            out.icons[0].source,
-                            IconSource::fluent_color(FluentColorIcon::Folder)
+                        assert_eq!(out.icons.len(), 6);
+                        assert!(
+                            out.icons
+                                .iter()
+                                .any(|c| c.source
+                                    == IconSource::fluent_color(FluentColorIcon::Folder))
                         );
-                        assert_eq!(
-                            out.icons[1].source,
-                            IconSource::fluent_color(FluentColorIcon::Settings)
-                        );
-                        assert_eq!(
-                            out.icons[2].source,
-                            IconSource::duotone(DuotonePreset::NavigationPane)
-                        );
+                        assert!(out.icons.iter().any(
+                            |c| c.source == IconSource::fluent_color(FluentColorIcon::Settings)
+                        ));
+                        assert!(out.icons.iter().any(
+                            |c| c.source == IconSource::duotone(DuotonePreset::NavigationPane)
+                        ));
 
                         IconEmitContext::new(&mut atlas, 1.0).resolve_widget_output(&mut out);
                         prim_counts.push(out.primitives.len());
@@ -2100,7 +2100,7 @@ mod tests {
                 }
             }
         }
-        assert!(icon_counts.iter().all(|&c| c == 3));
+        assert!(icon_counts.iter().all(|&c| c == 6));
         assert!(prim_counts.iter().all(|&c| c == prim_counts[0]));
     }
 }

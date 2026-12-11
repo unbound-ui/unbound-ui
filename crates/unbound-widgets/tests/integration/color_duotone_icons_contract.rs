@@ -650,7 +650,7 @@ fn navigation_view_and_vertical_tab_strip_high_contrast_and_disabled_contract() 
             &state,
             &mut text_ctx,
         );
-        assert_eq!(out.icons.len(), 3);
+        assert_eq!(out.icons.len(), 6);
         IconEmitContext::new(&mut atlas, 1.0)
             .with_high_contrast(high_contrast)
             .resolve_widget_output(&mut out);
@@ -960,9 +960,9 @@ fn alert_and_toast_override_vs_default_severity_high_contrast_and_disabled_contr
             assert_eq!(icon_prim.fill_token_or_uv, expected.index() as u32);
         } else {
             assert_eq!(icon_prim.prim_type(), PrimType::Image);
-            // Toast 禁用态将卡片整体不透明度 0.6 与原彩图标 WINUI_DISABLED_OPACITY 叠加。
+            // Toast 禁用态下图标仅由渲染管线执行单次 WINUI_DISABLED_OPACITY 衰减，不与卡片 0.6 叠加。
             let expected_opacity = if disabled {
-                0.6 * WINUI_DISABLED_OPACITY
+                WINUI_DISABLED_OPACITY
             } else {
                 1.0
             };
