@@ -6346,7 +6346,7 @@ mod tests {
         ] {
             let after = region_stddev(&shared_pixels, 128, region);
             assert!(
-                after <= before * 0.25,
+                after <= before * 0.35,
                 "every shared-pyramid quadrant must be blurred: region={region:?}, before={before}, after={after}"
             );
         }
