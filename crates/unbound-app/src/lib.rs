@@ -31941,6 +31941,75 @@ mod tests {
     }
 
     #[test]
+    fn replay_mesh_viewports_after_device_lost_preserves_ubo_shading_up_axis_and_texture_slot() {
+        struct UboReplayApp;
+        impl Application for UboReplayApp {
+            type State = ();
+            fn init(&mut self, _ctx: &mut AppContext) {}
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, _ui: &mut ViewBuilder<'_>) {}
+        }
+
+        let mut rt = AppRuntime::new(UboReplayApp, Vec2::new(320.0, 200.0));
+        let _ = rt.frame(0.0);
+
+        let id = unbound_gpu::ViewportId::new(404);
+        let desc = unbound_gpu::ViewportRenderPassDesc::new(id);
+        let init_params = unbound_gpu::MeshViewportParams::default();
+        let rich_params = unbound_gpu::MeshViewportParams::default()
+            .with_shading_mode(unbound_gpu::MeshShadingMode::SolidWithWireframe)
+            .with_roughness(0.18)
+            .with_metallic(0.92)
+            .with_key_light([-0.4, 0.85, 0.3], 1.6, [0.95, 0.92, 1.0])
+            .with_background_gradient([0.12, 0.16, 0.24, 1.0], [0.03, 0.04, 0.06, 1.0])
+            .with_wireframe_color([0.95, 0.35, 0.15, 1.0])
+            .with_wireframe_opacity(0.6)
+            .with_grid_highlight_axes(false)
+            .with_up_axis(unbound_gpu::ViewportUpAxis::ZUp)
+            .with_surface_texture(unbound_gpu::MeshSurfaceTextureSlot::MatCap(55));
+        let cam =
+            unbound_gpu::ViewportCamera3D::default().with_up_axis(unbound_gpu::ViewportUpAxis::ZUp);
+
+        rt.register_mesh_viewport(id, desc, init_params);
+        rt.update_viewport_camera(id, cam);
+        rt.update_viewport_mesh_params(id, rich_params);
+        rt.set_viewport_render_scale(id, 0.5);
+        assert_eq!(rt.drain_mesh_viewport_ops().len(), 3);
+
+        rt.viewport_3d_scale_dirty = false;
+        rt.replay_mesh_viewports_after_device_lost();
+
+        assert!(rt.viewport_3d_scale_dirty);
+        assert_eq!(
+            rt.viewport_3d_render_scale_overrides.get(&id).copied(),
+            Some(0.5)
+        );
+        let replayed = rt.drain_mesh_viewport_ops();
+        assert_eq!(
+            replayed,
+            vec![
+                MeshViewportOp::Register {
+                    id,
+                    desc,
+                    params: init_params,
+                },
+                MeshViewportOp::UpdateCamera { id, camera: cam },
+                MeshViewportOp::UpdateParams {
+                    id,
+                    params: rich_params,
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn event_sender_cloned_in_init_wakes_late_bound_and_rebound_waker() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 

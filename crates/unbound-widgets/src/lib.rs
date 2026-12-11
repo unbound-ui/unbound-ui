@@ -1607,7 +1607,7 @@ pub use viewport_3d::{
     CameraPresetTransition, ProjectionMode, VIEWPORT_3D_DEFAULT_Z, VIEWPORT_3D_RADIUS, ViewPreset,
     Viewport3DDesc, Viewport3DDragMode, Viewport3DGesture, Viewport3DGestureEvent,
     Viewport3DPointerTracker, ViewportCamera3D, ViewportCameraConstraints, ViewportId,
-    clamp_render_scale, compute_viewport_physical_extent, emit_viewport_3d,
+    ViewportUpAxis, clamp_render_scale, compute_viewport_physical_extent, emit_viewport_3d,
 };
 
 // ---------------------------------------------------------------------------

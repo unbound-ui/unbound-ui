@@ -1,19 +1,24 @@
-//! 内置持久化 VBO/IBO 三维网格渲染管线像素差分集成测试。
+//! Built-in persistent VBO/IBO 3D mesh viewport rendering pipeline integration tests.
 //!
-//! 在 `UNBOUND_TEST_GPU=cpu`（Mesa Lavapipe）或本机 Vulkan 1.3 设备下验证：
-//! - 真实网格 VBO/IBO 上传、4x MSAA + `D32_SFLOAT` Dynamic Rendering 与 `readback_viewport_rgba8`；
-//! - `SolidLit` 与 `Wireframe` 着色模式之间的显著像素差分；
-//! - `Orbit` 旋转相机后的像素差分；
-//! - `Faceted`、`Normals`、`SolidWithWireframe`、`PointCloud`、地面参考网格、AABB 线框与正交投影。
+//! Verified under `UNBOUND_TEST_GPU=cpu` (Mesa Lavapipe) or native Vulkan 1.3 devices:
+//! - Persistent VBO/IBO upload, 4x MSAA + `D32_SFLOAT` Dynamic Rendering, and RGBA8 readback;
+//! - `SolidLit` vs `Wireframe` and `Orbit` rotation pixel differences;
+//! - Uniform Buffer GGX `roughness`, `metallic`, key light direction/intensity, vertical
+//!   gradient background, and wireframe color/opacity visual differences;
+//! - Single-slot `MeshSurfaceTextureSlot::{Albedo, MatCap}` Bindless texture sampling;
+//! - Adaptive 10x ground grid and `ViewportUpAxis::{YUp, ZUp}` consistency;
+//! - Orthographic vs Perspective visual scale consistency without near-plane clipping.
 
 use unbound_gpu::custom_pass::{
-    ProjectionMode, ViewportCamera3D, ViewportDepthMode, ViewportId, ViewportMsaa,
-    ViewportRenderPassDesc,
+    ProjectionMode, ViewPreset, ViewportCamera3D, ViewportDepthMode, ViewportId, ViewportMsaa,
+    ViewportRenderPassDesc, ViewportUpAxis,
 };
 use unbound_gpu::data::PassLayer;
 use unbound_gpu::device::{gpu_test_guard, test_device};
-use unbound_gpu::frame::{Camera, Renderer, SceneUpload};
-use unbound_gpu::mesh_viewport::{MeshShadingMode, MeshVertex3D, MeshViewportParams};
+use unbound_gpu::frame::{Camera, ManagedExternalTextureDesc, Renderer, SceneUpload};
+use unbound_gpu::mesh_viewport::{
+    MeshShadingMode, MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams,
+};
 use unbound_math::Vec2;
 
 fn empty_scene(generation: u64) -> SceneUpload<'static> {
@@ -33,7 +38,7 @@ fn empty_scene(generation: u64) -> SceneUpload<'static> {
     }
 }
 
-/// 构造带法线与顶点色的 3D 立方体（24 顶点、36 索引）。
+/// Builds a 3D cube with per-face normals, colors, and UVs (24 vertices, 36 indices).
 fn cube_mesh() -> (Vec<MeshVertex3D>, Vec<u32>) {
     type CubeFaceDesc = ([f32; 3], [[f32; 3]; 4], [f32; 4]);
     let faces: [CubeFaceDesc; 6] = [
@@ -122,6 +127,39 @@ fn cube_mesh() -> (Vec<MeshVertex3D>, Vec<u32>) {
     (vertices, indices)
 }
 
+/// Builds a white UV-mapped sphere for smooth GGX specular and MatCap verification.
+fn sphere_mesh(rings: u32, sectors: u32, radius: f32) -> (Vec<MeshVertex3D>, Vec<u32>) {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for r in 0..=rings {
+        let v = r as f32 / rings as f32;
+        let phi = v * core::f32::consts::PI;
+        for s in 0..=sectors {
+            let u = s as f32 / sectors as f32;
+            let theta = u * core::f32::consts::TAU;
+            let nx = phi.sin() * theta.cos();
+            let ny = phi.cos();
+            let nz = phi.sin() * theta.sin();
+            vertices.push(
+                MeshVertex3D::new([nx * radius, ny * radius, nz * radius], [nx, ny, nz])
+                    .with_color([0.85, 0.85, 0.85, 1.0])
+                    .with_uv([u, v]),
+            );
+        }
+    }
+    let stride = sectors + 1;
+    for r in 0..rings {
+        for s in 0..sectors {
+            let a = r * stride + s;
+            let b = a + 1;
+            let c = (r + 1) * stride + s;
+            let d = c + 1;
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    (vertices, indices)
+}
+
 fn count_diff_pixels(a: &[u8], b: &[u8], threshold: u8) -> usize {
     a.chunks_exact(4)
         .zip(b.chunks_exact(4))
@@ -141,6 +179,21 @@ fn count_non_bg_pixels(rgba: &[u8], bg: [u8; 3], threshold: u8) -> usize {
                 || p[2].abs_diff(bg[2]) > threshold
         })
         .count()
+}
+
+fn mean_rgb(rgba: &[u8]) -> [f32; 3] {
+    let mut sum = [0.0_f64; 3];
+    let count = (rgba.len() / 4).max(1) as f64;
+    for p in rgba.chunks_exact(4) {
+        sum[0] += f64::from(p[0]);
+        sum[1] += f64::from(p[1]);
+        sum[2] += f64::from(p[2]);
+    }
+    [
+        (sum[0] / count) as f32,
+        (sum[1] / count) as f32,
+        (sum[2] / count) as f32,
+    ]
 }
 
 #[test]
@@ -194,7 +247,6 @@ fn mesh_viewport_solid_vs_wireframe_and_orbit_pixel_diff() {
         "SolidLit cube must cover substantial viewport pixels, got {solid_fg}"
     );
 
-    // 切换为纯线框模式并校验与 SolidLit 存在显著像素差异。
     let params_wire = params_solid.with_shading_mode(MeshShadingMode::Wireframe);
     renderer
         .update_viewport_mesh_params(id, params_wire)
@@ -219,7 +271,6 @@ fn mesh_viewport_solid_vs_wireframe_and_orbit_pixel_diff() {
         "SolidLit vs Wireframe pixel diff too small: {diff_solid_wire}"
     );
 
-    // 恢复 SolidLit 并执行 Orbit 旋转，校验旋转前后像素差异。
     renderer
         .update_viewport_mesh_params(id, params_solid)
         .expect("restore solid");
@@ -238,7 +289,6 @@ fn mesh_viewport_solid_vs_wireframe_and_orbit_pixel_diff() {
         "Orbit rotation must produce visible pixel difference, got {diff_orbit}"
     );
 
-    // 验证其余着色模式、地面网格、AABB 线框与正交投影均可无错录制与回读。
     for (idx, mode) in [
         MeshShadingMode::Faceted,
         MeshShadingMode::Normals,
@@ -274,7 +324,6 @@ fn mesh_viewport_solid_vs_wireframe_and_orbit_pixel_diff() {
         assert!(count_non_bg_pixels(&rb.rgba8, bg_approx, 8) > 20);
     }
 
-    // 复传更小网格应复用容量，清空与注销后清理资源。
     renderer
         .upload_viewport_mesh(id, &vertices[..12], Some(&indices[..18]))
         .expect("reuse capacity upload");
@@ -282,5 +331,343 @@ fn mesh_viewport_solid_vs_wireframe_and_orbit_pixel_diff() {
     renderer
         .unregister_viewport_pass(id)
         .expect("unregister mesh viewport");
+    renderer.destroy();
+}
+
+#[test]
+fn mesh_viewport_ubo_ggx_lighting_gradient_and_wireframe_opacity_produce_pixel_diffs() {
+    let _guard = gpu_test_guard();
+    let Some(gpu) = test_device() else {
+        return;
+    };
+
+    let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
+    let id = ViewportId::new(11741);
+
+    let mut cam = ViewportCamera3D::default();
+    cam.focus_bounds([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]);
+
+    let mut desc = ViewportRenderPassDesc::new(id);
+    desc.sample_count = ViewportMsaa::X1;
+    desc.depth_mode = ViewportDepthMode::Standard;
+    desc.clear_color = [0.04, 0.05, 0.07, 1.0];
+    desc.camera = cam;
+
+    let base_params = MeshViewportParams::default()
+        .with_shading_mode(MeshShadingMode::SolidLit)
+        .with_grid(false)
+        .with_aabb(false)
+        .with_roughness(0.25)
+        .with_metallic(0.65);
+
+    renderer
+        .register_mesh_viewport(id, desc, base_params)
+        .expect("register");
+    let (verts, indices) = sphere_mesh(16, 24, 1.0);
+    renderer
+        .upload_viewport_mesh(id, &verts, Some(&indices))
+        .expect("upload sphere");
+    renderer
+        .sync_viewport_target(id, desc, Some((96, 96)))
+        .expect("sync");
+
+    // 1. Low roughness vs high roughness.
+    renderer.render(&empty_scene(1)).expect("render smooth");
+    let rb_smooth = renderer.readback_viewport_rgba8(id).expect("rb smooth");
+
+    renderer
+        .update_viewport_mesh_params(id, base_params.with_roughness(0.92))
+        .expect("set rough");
+    renderer.render(&empty_scene(2)).expect("render rough");
+    let rb_rough = renderer.readback_viewport_rgba8(id).expect("rb rough");
+    let diff_rough = count_diff_pixels(&rb_smooth.rgba8, &rb_rough.rgba8, 6);
+    assert!(
+        diff_rough > 50,
+        "GGX roughness change must produce visible pixel diff, got {diff_rough}"
+    );
+
+    // 2. Dielectric vs metallic.
+    renderer
+        .update_viewport_mesh_params(id, base_params.with_metallic(0.0))
+        .expect("set metallic");
+    renderer.render(&empty_scene(3)).expect("render metallic");
+    let rb_metal = renderer.readback_viewport_rgba8(id).expect("rb metallic");
+    let diff_metal = count_diff_pixels(&rb_smooth.rgba8, &rb_metal.rgba8, 8);
+    assert!(
+        diff_metal > 100,
+        "GGX metallic change must produce visible pixel diff, got {diff_metal}"
+    );
+
+    // 3. Key light direction & intensity change.
+    renderer
+        .update_viewport_mesh_params(
+            id,
+            base_params.with_key_light([-0.8, -0.5, -0.3], 2.0, [1.0, 0.7, 0.5]),
+        )
+        .expect("set key light");
+    renderer.render(&empty_scene(4)).expect("render light");
+    let rb_light = renderer.readback_viewport_rgba8(id).expect("rb light");
+    let diff_light = count_diff_pixels(&rb_smooth.rgba8, &rb_light.rgba8, 10);
+    assert!(
+        diff_light > 200,
+        "Key light direction/intensity change must produce visible pixel diff, got {diff_light}"
+    );
+
+    // 4. Vertical gradient background: top row should be noticeably bluer/brighter than bottom row.
+    renderer
+        .update_viewport_mesh_params(
+            id,
+            base_params.with_background_gradient([0.15, 0.35, 0.85, 1.0], [0.02, 0.03, 0.05, 1.0]),
+        )
+        .expect("set gradient");
+    renderer.render(&empty_scene(5)).expect("render gradient");
+    let rb_grad = renderer.readback_viewport_rgba8(id).expect("rb gradient");
+    let row_bytes = (rb_grad.width as usize) * 4;
+    let top_row = mean_rgb(&rb_grad.rgba8[..row_bytes]);
+    let bot_row = mean_rgb(&rb_grad.rgba8[rb_grad.rgba8.len() - row_bytes..]);
+    assert!(
+        top_row[2] > bot_row[2] + 80.0,
+        "Gradient top blue ({}) must exceed bottom blue ({})",
+        top_row[2],
+        bot_row[2]
+    );
+
+    // 5. Wireframe opacity & color.
+    let wire_hi = base_params
+        .with_shading_mode(MeshShadingMode::Wireframe)
+        .with_wireframe_color([0.95, 0.20, 0.20, 1.0])
+        .with_wireframe_opacity(1.0);
+    renderer
+        .update_viewport_mesh_params(id, wire_hi)
+        .expect("set wire hi");
+    renderer.render(&empty_scene(6)).expect("render wire hi");
+    let rb_wire_hi = renderer.readback_viewport_rgba8(id).expect("rb wire hi");
+
+    renderer
+        .update_viewport_mesh_params(id, wire_hi.with_wireframe_opacity(0.2))
+        .expect("set wire lo");
+    renderer.render(&empty_scene(7)).expect("render wire lo");
+    let rb_wire_lo = renderer.readback_viewport_rgba8(id).expect("rb wire lo");
+    let diff_wire = count_diff_pixels(&rb_wire_hi.rgba8, &rb_wire_lo.rgba8, 10);
+    assert!(
+        diff_wire > 40,
+        "Wireframe opacity change must produce visible pixel diff, got {diff_wire}"
+    );
+
+    renderer.unregister_viewport_pass(id).expect("unregister");
+    renderer.destroy();
+}
+
+#[test]
+fn mesh_viewport_single_slot_albedo_and_matcap_textures_sample_bindless_slot() {
+    let _guard = gpu_test_guard();
+    let Some(gpu) = test_device() else {
+        return;
+    };
+
+    let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
+    let id = ViewportId::new(11742);
+
+    // Upload a bright cyan-magenta checkerboard external texture for Albedo, and a bright gold sphere texture for MatCap.
+    let mut albedo_rgba = vec![0u8; 16 * 16 * 4];
+    for y in 0..16 {
+        for x in 0..16 {
+            let i = (y * 16 + x) * 4;
+            let checker = ((x / 4) + (y / 4)) % 2 == 0;
+            if checker {
+                albedo_rgba[i..i + 4].copy_from_slice(&[20, 240, 220, 255]);
+            } else {
+                albedo_rgba[i..i + 4].copy_from_slice(&[240, 30, 180, 255]);
+            }
+        }
+    }
+    let albedo_slot = renderer
+        .upload_external_texture(ManagedExternalTextureDesc::new(16, 16, false), &albedo_rgba)
+        .expect("upload albedo texture");
+
+    let mut matcap_rgba = vec![0u8; 16 * 16 * 4];
+    for y in 0..16 {
+        for x in 0..16 {
+            let i = (y * 16 + x) * 4;
+            let r = (180 + x * 4).min(255) as u8;
+            let g = (140 + y * 5).min(255) as u8;
+            matcap_rgba[i..i + 4].copy_from_slice(&[r, g, 40, 255]);
+        }
+    }
+    let matcap_slot = renderer
+        .upload_external_texture(ManagedExternalTextureDesc::new(16, 16, false), &matcap_rgba)
+        .expect("upload matcap texture");
+
+    let mut cam = ViewportCamera3D::default();
+    cam.focus_bounds([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]);
+    let mut desc = ViewportRenderPassDesc::new(id);
+    desc.sample_count = ViewportMsaa::X1;
+    desc.clear_color = [0.02, 0.02, 0.03, 1.0];
+    desc.camera = cam;
+
+    let base = MeshViewportParams::default()
+        .with_shading_mode(MeshShadingMode::SolidLit)
+        .with_grid(false)
+        .with_surface_texture(MeshSurfaceTextureSlot::None);
+
+    renderer
+        .register_mesh_viewport(id, desc, base)
+        .expect("register");
+    let (verts, indices) = sphere_mesh(16, 24, 1.0);
+    renderer
+        .upload_viewport_mesh(id, &verts, Some(&indices))
+        .expect("upload sphere");
+    renderer
+        .sync_viewport_target(id, desc, Some((96, 96)))
+        .expect("sync");
+
+    renderer.render(&empty_scene(1)).expect("render untextured");
+    let rb_none = renderer.readback_viewport_rgba8(id).expect("rb none");
+
+    renderer
+        .update_viewport_mesh_params(
+            id,
+            base.with_surface_texture(MeshSurfaceTextureSlot::Albedo(albedo_slot)),
+        )
+        .expect("set albedo");
+    renderer.render(&empty_scene(2)).expect("render albedo");
+    let rb_albedo = renderer.readback_viewport_rgba8(id).expect("rb albedo");
+    let diff_albedo = count_diff_pixels(&rb_none.rgba8, &rb_albedo.rgba8, 12);
+    assert!(
+        diff_albedo > 200,
+        "Albedo texture slot must visibly modulate mesh surface, got {diff_albedo}"
+    );
+
+    renderer
+        .update_viewport_mesh_params(
+            id,
+            base.with_surface_texture(MeshSurfaceTextureSlot::MatCap(matcap_slot)),
+        )
+        .expect("set matcap");
+    renderer.render(&empty_scene(3)).expect("render matcap");
+    let rb_matcap = renderer.readback_viewport_rgba8(id).expect("rb matcap");
+    let diff_matcap = count_diff_pixels(&rb_none.rgba8, &rb_matcap.rgba8, 12);
+    assert!(
+        diff_matcap > 200,
+        "MatCap texture slot must visibly shade mesh via view-space normal, got {diff_matcap}"
+    );
+    let diff_albedo_matcap = count_diff_pixels(&rb_albedo.rgba8, &rb_matcap.rgba8, 12);
+    assert!(
+        diff_albedo_matcap > 200,
+        "Albedo and MatCap modes must produce distinct outputs, got {diff_albedo_matcap}"
+    );
+
+    renderer
+        .destroy_external_texture(albedo_slot)
+        .expect("destroy albedo");
+    renderer
+        .destroy_external_texture(matcap_slot)
+        .expect("destroy matcap");
+    renderer.unregister_viewport_pass(id).expect("unregister");
+    renderer.destroy();
+}
+
+#[test]
+fn mesh_viewport_adaptive_grid_up_axis_and_ortho_scale_consistency() {
+    let _guard = gpu_test_guard();
+    let Some(gpu) = test_device() else {
+        return;
+    };
+
+    let mut renderer = Renderer::new(gpu, 128, 128).expect("renderer");
+    let id = ViewportId::new(11743);
+
+    // 1. Verify adaptive grid renders in both YUp and ZUp when camera looks down at the ground plane.
+    let mut cam_yup = ViewportCamera3D::default().with_up_axis(ViewportUpAxis::YUp);
+    cam_yup.distance = 5.0;
+    cam_yup.orbit_yaw = 0.4;
+    cam_yup.orbit_pitch = 0.5;
+
+    let mut desc = ViewportRenderPassDesc::new(id);
+    desc.sample_count = ViewportMsaa::X1;
+    desc.clear_color = [0.02, 0.02, 0.03, 1.0];
+    desc.camera = cam_yup;
+
+    let grid_yup = MeshViewportParams::default()
+        .with_grid(true)
+        .with_up_axis(ViewportUpAxis::YUp)
+        .with_grid_highlight_axes(true);
+
+    renderer
+        .register_mesh_viewport(id, desc, grid_yup)
+        .expect("register");
+    renderer
+        .sync_viewport_target(id, desc, Some((96, 96)))
+        .expect("sync");
+    renderer.render(&empty_scene(1)).expect("render grid yup");
+    let rb_grid_yup = renderer.readback_viewport_rgba8(id).expect("rb grid yup");
+    let bg = [5, 5, 8];
+    let yup_pixels = count_non_bg_pixels(&rb_grid_yup.rgba8, bg, 6);
+    assert!(
+        yup_pixels > 80,
+        "YUp adaptive grid must draw visible lines, got {yup_pixels}"
+    );
+
+    // Switch both camera and grid to ZUp: grid should render on Z=0 with green Y axis instead of blue Z axis.
+    let mut cam_zup = cam_yup.with_up_axis(ViewportUpAxis::ZUp);
+    cam_zup.snap_to_preset(ViewPreset::Top);
+    renderer
+        .update_viewport_camera(id, cam_zup)
+        .expect("set zup cam");
+    renderer
+        .update_viewport_mesh_params(id, grid_yup.with_up_axis(ViewportUpAxis::ZUp))
+        .expect("set zup grid");
+    renderer.render(&empty_scene(2)).expect("render grid zup");
+    let rb_grid_zup = renderer.readback_viewport_rgba8(id).expect("rb grid zup");
+    let zup_pixels = count_non_bg_pixels(&rb_grid_zup.rgba8, bg, 6);
+    assert!(
+        zup_pixels > 80,
+        "ZUp adaptive grid must draw visible lines on Z=0, got {zup_pixels}"
+    );
+
+    // 2. Verify Perspective vs Orthographic visual scale consistency for a centered cube.
+    let (verts, indices) = cube_mesh();
+    renderer
+        .upload_viewport_mesh(id, &verts, Some(&indices))
+        .expect("upload cube");
+
+    let mut scale_cam = ViewportCamera3D {
+        orbit_yaw: 0.0,
+        orbit_pitch: 0.0,
+        distance: 4.0,
+        target: [0.0, 0.0, 0.0],
+        ..ViewportCamera3D::default()
+    };
+    scale_cam.set_projection(ProjectionMode::Perspective);
+
+    let solid_no_grid = MeshViewportParams::default()
+        .with_shading_mode(MeshShadingMode::SolidLit)
+        .with_grid(false);
+    renderer
+        .update_viewport_mesh_params(id, solid_no_grid)
+        .expect("set solid");
+    renderer
+        .update_viewport_camera(id, scale_cam)
+        .expect("set persp cam");
+    renderer.render(&empty_scene(3)).expect("render persp");
+    let rb_persp = renderer.readback_viewport_rgba8(id).expect("rb persp");
+    let persp_cov = count_non_bg_pixels(&rb_persp.rgba8, bg, 8);
+
+    scale_cam.set_projection(ProjectionMode::Orthographic);
+    renderer
+        .update_viewport_camera(id, scale_cam)
+        .expect("set ortho cam");
+    renderer.render(&empty_scene(4)).expect("render ortho");
+    let rb_ortho = renderer.readback_viewport_rgba8(id).expect("rb ortho");
+    let ortho_cov = count_non_bg_pixels(&rb_ortho.rgba8, bg, 8);
+
+    assert!(persp_cov > 400 && ortho_cov > 400);
+    let ratio = ortho_cov as f32 / persp_cov as f32;
+    assert!(
+        (0.55..=1.45).contains(&ratio),
+        "Orthographic coverage ({ortho_cov}) should closely match Perspective ({persp_cov}), ratio={ratio:.2}"
+    );
+
+    renderer.unregister_viewport_pass(id).expect("unregister");
     renderer.destroy();
 }

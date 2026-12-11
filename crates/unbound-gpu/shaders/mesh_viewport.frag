@@ -1,70 +1,117 @@
-#version 450
+#version 460
+#extension GL_EXT_nonuniform_qualifier : require
 
 layout(location = 0) in vec3 v_world_pos;
 layout(location = 1) in vec3 v_normal;
 layout(location = 2) in vec4 v_color;
 layout(location = 3) in vec2 v_uv;
 
-layout(push_constant) uniform MeshPushConstants {
+layout(set = 0, binding = 0, std140) uniform MeshViewportUniform {
     mat4 view_proj;
+    mat4 view_matrix;
     vec4 color;
     vec4 aabb_min_mode;
     vec4 aabb_max_param;
-    vec4 eye_pos;
-} pc;
+    vec4 eye_pos_dist;
+    vec4 light_dir_intensity;
+    vec4 light_color_rough;
+    vec4 material_params;
+    uvec4 flags;
+    vec4 bg_top;
+    vec4 bg_bottom;
+} ubo;
+
+layout(set = 1, binding = 1) uniform sampler2D u_atlas_rgba[560];
 
 layout(location = 0) out vec4 out_color;
+
+const float PI = 3.14159265359;
 
 vec3 safe_normalize(vec3 v, vec3 fallback) {
     float len = length(v);
     return (len > 1e-5) ? (v / len) : fallback;
 }
 
-void main() {
-    int mode = int(pc.aabb_min_mode.w + 0.5);
+float grid_line_factor(vec2 coord, float step_size) {
+    vec2 scaled = coord / max(step_size, 1e-5);
+    vec2 deriv = max(fwidth(scaled), vec2(1e-4));
+    vec2 g = abs(fract(scaled - 0.5) - 0.5) / deriv;
+    return 1.0 - min(min(g.x, g.y), 1.0);
+}
 
-    if (mode == 3 || mode == 6) {
-        // 纯线框或 AABB 包围盒线框。
-        out_color = pc.color;
+void main() {
+    int mode = int(ubo.aabb_min_mode.w + 0.5);
+
+    if (mode == 7) {
+        // Vertical background gradient from top (v_uv.y == 0) to bottom (v_uv.y == 1).
+        float t = clamp(v_uv.y, 0.0, 1.0);
+        out_color = mix(ubo.bg_top, ubo.bg_bottom, t);
+        return;
+    }
+
+    if (mode == 3) {
+        // Wireframe line rendering with configurable opacity.
+        float opacity = clamp(ubo.material_params.y, 0.0, 1.0);
+        out_color = vec4(ubo.color.rgb, ubo.color.a * opacity);
+        return;
+    }
+
+    if (mode == 6) {
+        // AABB wireframe box.
+        out_color = ubo.color;
         return;
     }
 
     if (mode == 4) {
-        // 点云着色。
-        out_color = v_color * pc.color;
+        // Point cloud shading.
+        out_color = v_color * ubo.color;
         return;
     }
 
+    uint up_axis = ubo.flags.z;
+
     if (mode == 5) {
-        // 解析抗锯齿 3D 地面参考网格。
-        vec2 coord = v_world_pos.xz;
-        vec2 deriv = max(fwidth(coord), vec2(1e-4));
-        vec2 grid1 = abs(fract(coord - 0.5) - 0.5) / deriv;
-        float minor_line = 1.0 - min(min(grid1.x, grid1.y), 1.0);
+        // Adaptive 10x major/minor ground reference grid on Y=0 (YUp) or Z=0 (ZUp).
+        vec2 coord = (up_axis == 1u) ? v_world_pos.xy : v_world_pos.xz;
+        float cam_dist = max(ubo.eye_pos_dist.w, 0.01);
+        float log_dist = log(max(cam_dist * 0.25, 1e-4)) / log(10.0);
+        float level = floor(log_dist);
+        float frac_level = fract(log_dist);
 
-        vec2 coord5 = coord * 0.2;
-        vec2 deriv5 = max(fwidth(coord5), vec2(1e-4));
-        vec2 grid5 = abs(fract(coord5 - 0.5) - 0.5) / deriv5;
-        float major_line = 1.0 - min(min(grid5.x, grid5.y), 1.0);
+        float step0 = pow(10.0, level);
+        float step1 = step0 * 10.0;
+        float step2 = step1 * 10.0;
 
-        float axis_x = 1.0 - min(abs(coord.y) / deriv.y, 1.0);
-        float axis_z = 1.0 - min(abs(coord.x) / deriv.x, 1.0);
+        float line0 = grid_line_factor(coord, step0);
+        float line1 = grid_line_factor(coord, step1);
+        float line2 = grid_line_factor(coord, step2);
 
-        float extent = max(pc.aabb_max_param.w, 1.0);
+        float minor_alpha = line0 * (1.0 - frac_level) * 0.28 + line1 * 0.34;
+        float major_alpha = max(line1 * (1.0 - frac_level * 0.45) * 0.55, line2 * frac_level * 0.60);
+        float alpha = max(minor_alpha, major_alpha);
+        vec3 col = mix(vec3(0.32, 0.35, 0.40), vec3(0.52, 0.56, 0.64), clamp(major_alpha * 1.5, 0.0, 1.0));
+
+        if (ubo.flags.w != 0u) {
+            vec2 deriv_axis = max(fwidth(coord), vec2(1e-4));
+            float axis_x = 1.0 - min(abs(coord.y) / deriv_axis.y, 1.0);
+            float axis_second = 1.0 - min(abs(coord.x) / deriv_axis.x, 1.0);
+            vec3 second_axis_col = (up_axis == 1u)
+                ? vec3(0.28, 0.80, 0.40)  // +Y green in ZUp
+                : vec3(0.28, 0.52, 0.90); // +Z blue in YUp
+
+            if (axis_x > 0.01) {
+                col = mix(col, vec3(0.86, 0.28, 0.28), axis_x);
+                alpha = max(alpha, axis_x * 0.85);
+            }
+            if (axis_second > 0.01) {
+                col = mix(col, second_axis_col, axis_second);
+                alpha = max(alpha, axis_second * 0.85);
+            }
+        }
+
+        float extent = max(ubo.aabb_max_param.w, 1.0);
         float fade = clamp(1.0 - length(coord) / extent, 0.0, 1.0);
         fade = fade * fade;
-
-        vec3 col = mix(vec3(0.32, 0.35, 0.40), vec3(0.50, 0.54, 0.62), major_line);
-        float alpha = max(minor_line * 0.30, major_line * 0.55);
-
-        if (axis_x > 0.01) {
-            col = mix(col, vec3(0.86, 0.28, 0.28), axis_x);
-            alpha = max(alpha, axis_x * 0.85);
-        }
-        if (axis_z > 0.01) {
-            col = mix(col, vec3(0.28, 0.52, 0.90), axis_z);
-            alpha = max(alpha, axis_z * 0.85);
-        }
         alpha *= fade;
         if (alpha <= 0.002) {
             discard;
@@ -73,46 +120,101 @@ void main() {
         return;
     }
 
-    // 计算表面法线（模式 1 使用屏幕导数刻面法线，模式 0/2 使用插值法线）。
+    // Surface normal: screen-space derivative flat normal for Faceted (mode 1), interpolated otherwise.
+    vec3 fallback_up = (up_axis == 1u) ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
     vec3 n;
     if (mode == 1) {
         vec3 dx = dFdx(v_world_pos);
         vec3 dy = dFdy(v_world_pos);
-        n = safe_normalize(cross(dx, dy), vec3(0.0, 1.0, 0.0));
+        n = safe_normalize(cross(dx, dy), fallback_up);
     } else {
-        n = safe_normalize(v_normal, vec3(0.0, 1.0, 0.0));
+        n = safe_normalize(v_normal, fallback_up);
     }
     if (!gl_FrontFacing) {
         n = -n;
     }
 
     if (mode == 2) {
-        // 法线可视化。
+        // World-space normal visualization.
         out_color = vec4(n * 0.5 + 0.5, 1.0);
         return;
     }
 
-    // 三点布光（主光 + 补光 + 轮廓光）与半球环境光。
-    vec3 albedo = v_color.rgb * pc.color.rgb;
-    float alpha = v_color.a * pc.color.a;
+    uint tex_mode = ubo.flags.x;
+    uint tex_slot = ubo.flags.y;
 
-    vec3 l_key = normalize(vec3(0.55, 0.80, 0.45));
-    vec3 l_fill = normalize(vec3(-0.70, 0.30, -0.35));
-    vec3 l_rim = normalize(vec3(0.0, -0.45, -0.85));
+    // Single-slot MatCap mode: transform world normal to view space and sample sphere map.
+    if (tex_mode == 2u && tex_slot < 560u) {
+        vec3 view_n = safe_normalize(mat3(ubo.view_matrix) * n, vec3(0.0, 0.0, 1.0));
+        vec2 matcap_uv = vec2(view_n.x * 0.5 + 0.5, 0.5 - view_n.y * 0.5);
+        vec4 mc = texture(u_atlas_rgba[nonuniformEXT(tex_slot)], matcap_uv);
+        out_color = vec4(mc.rgb * ubo.color.rgb, v_color.a * ubo.color.a);
+        return;
+    }
 
-    float diff_key = max(dot(n, l_key), 0.0);
-    float diff_fill = max(dot(n, l_fill), 0.0);
-    float diff_rim = max(dot(n, l_rim), 0.0);
+    vec3 albedo = v_color.rgb * ubo.color.rgb;
+    float alpha = v_color.a * ubo.color.a;
 
-    vec3 hemi = mix(vec3(0.16, 0.17, 0.20), vec3(0.28, 0.31, 0.36), n.y * 0.5 + 0.5);
-    vec3 diffuse = hemi
-        + vec3(1.00, 0.98, 0.94) * (0.85 * diff_key)
-        + vec3(0.65, 0.78, 0.95) * (0.40 * diff_fill)
-        + vec3(0.80, 0.85, 0.95) * (0.30 * diff_rim);
+    // Single-slot Albedo mode: multiply vertex/base color by sampled texture at v_uv.
+    if (tex_mode == 1u && tex_slot < 560u) {
+        vec4 tex_albedo = texture(u_atlas_rgba[nonuniformEXT(tex_slot)], v_uv);
+        albedo *= tex_albedo.rgb;
+        alpha *= tex_albedo.a;
+    }
 
-    vec3 view_dir = safe_normalize(pc.eye_pos.xyz - v_world_pos, vec3(0.0, 0.0, 1.0));
-    vec3 half_vec = safe_normalize(l_key + view_dir, l_key);
-    float spec = pow(max(dot(n, half_vec), 0.0), 32.0) * 0.18;
+    // Lightweight GGX direct lighting + hemisphere ambient.
+    float roughness = clamp(ubo.light_color_rough.w, 0.04, 1.0);
+    float metallic = clamp(ubo.material_params.x, 0.0, 1.0);
 
-    out_color = vec4(albedo * diffuse + vec3(spec), alpha);
+    vec3 l_key = safe_normalize(ubo.light_dir_intensity.xyz, vec3(0.55, 0.78, 0.55));
+    float l_intensity = max(ubo.light_dir_intensity.w, 0.0);
+    vec3 l_color = max(ubo.light_color_rough.rgb, vec3(0.0));
+
+    vec3 v = safe_normalize(ubo.eye_pos_dist.xyz - v_world_pos, vec3(0.0, 0.0, 1.0));
+    vec3 h = safe_normalize(l_key + v, l_key);
+
+    float ndotl = max(dot(n, l_key), 0.0);
+    float ndotv = max(dot(n, v), 1e-4);
+    float ndoth = max(dot(n, h), 0.0);
+    float vdoth = max(dot(v, h), 0.0);
+
+    // Trowbridge-Reitz GGX normal distribution function.
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float denom_d = ndoth * ndoth * (a2 - 1.0) + 1.0;
+    float d_ggx = a2 / max(PI * denom_d * denom_d, 1e-5);
+
+    // Schlick-GGX geometry term.
+    float k = roughness + 1.0;
+    k = (k * k) * 0.125;
+    float g_v = ndotv / (ndotv * (1.0 - k) + k);
+    float g_l = ndotl / (ndotl * (1.0 - k) + k);
+    float g_vis = g_v * g_l;
+
+    // Fresnel-Schlick approximation.
+    vec3 f0 = mix(vec3(0.04), albedo, metallic);
+    vec3 f = f0 + (vec3(1.0) - f0) * pow(clamp(1.0 - vdoth, 0.0, 1.0), 5.0);
+
+    vec3 specular = (d_ggx * g_vis * f) / max(4.0 * ndotv * ndotl, 1e-4);
+    vec3 kd = (vec3(1.0) - f) * (1.0 - metallic);
+    vec3 diffuse = kd * albedo / PI;
+    vec3 direct = (diffuse + specular) * l_color * (l_intensity * 2.2) * ndotl;
+
+    // Hemisphere ambient aligned with the active world up axis.
+    float up_dot = (up_axis == 1u) ? n.z : n.y;
+    vec3 sky_col = vec3(0.22, 0.25, 0.30);
+    vec3 ground_col = vec3(0.09, 0.10, 0.12);
+    vec3 hemi = mix(ground_col, sky_col, up_dot * 0.5 + 0.5);
+    vec3 ambient_diff = hemi * albedo * (1.0 - metallic * 0.85);
+    vec3 ambient_spec = hemi * f0 * (1.0 - roughness * 0.70) * 0.75;
+
+    // Subtle opposite fill bounce to preserve silhouette readability on shadowed faces.
+    vec3 fill_dir = safe_normalize(
+        vec3(-l_key.x, max(l_key.y * 0.35, 0.2), -l_key.z),
+        vec3(-0.6, 0.3, -0.5)
+    );
+    float fill_ndotl = max(dot(n, fill_dir), 0.0);
+    vec3 fill = albedo * (1.0 - metallic * 0.7) * vec3(0.14, 0.17, 0.22) * fill_ndotl;
+
+    out_color = vec4(direct + ambient_diff + ambient_spec + fill, alpha);
 }
