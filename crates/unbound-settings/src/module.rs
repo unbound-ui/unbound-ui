@@ -6,7 +6,8 @@
 //! 注册自定义业务模块、重排导航顺序或向内置模块追加可搜索行插槽的 [`SettingsRegistry`]。
 
 use serde::{Deserialize, Serialize};
-use unbound_icons::FluentIcon;
+use unbound_icons::{FluentColorIcon, FluentIcon};
+use unbound_widgets::WidgetIcon;
 
 use unbound_app::i18n::Locale;
 
@@ -68,6 +69,20 @@ impl BuiltinSettingsModule {
             Self::Motion => FluentIcon::Sparkles,
             Self::Network => FluentIcon::Cloud,
             Self::Updates => FluentIcon::Sync,
+        }
+    }
+
+    /// 返回该内置模块在 L1 左侧导航栏默认使用的多色图标。
+    #[must_use]
+    pub const fn color_icon(self) -> FluentColorIcon {
+        match self {
+            Self::Appearance => FluentColorIcon::Appearance,
+            Self::Background => FluentColorIcon::Background,
+            Self::Display => FluentColorIcon::Display,
+            Self::Language => FluentColorIcon::Language,
+            Self::Motion => FluentColorIcon::Motion,
+            Self::Network => FluentColorIcon::Network,
+            Self::Updates => FluentColorIcon::Updates,
         }
     }
 
@@ -237,7 +252,7 @@ impl SettingsItemMeta {
 }
 
 /// 单个设置模块的完整注册描述符。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SettingsModuleDescriptor {
     /// 模块唯一标识。
     pub id: SettingsModuleId,
@@ -249,13 +264,47 @@ pub struct SettingsModuleDescriptor {
     pub description_en: String,
     /// 简体中文模块简介。
     pub description_zh: String,
-    /// 模块侧边栏矢量图标。
-    pub icon: FluentIcon,
+    /// 模块侧边栏图标单槽（支持 `FluentColorIcon`、`DuotonePreset`、`FluentIcon` 等）。
+    pub icon: WidgetIcon,
     /// 该模块下可供全局搜索索引的设置项清单。
     pub items: Vec<SettingsItemMeta>,
 }
 
 impl SettingsModuleDescriptor {
+    /// 构造设置模块描述符（`icon` 支持 `FluentColorIcon`、`DuotonePreset`、`FluentIcon` 或 `WidgetIcon`）。
+    #[must_use]
+    pub fn new(
+        id: impl Into<SettingsModuleId>,
+        title_en: impl Into<String>,
+        title_zh: impl Into<String>,
+        description_en: impl Into<String>,
+        description_zh: impl Into<String>,
+        icon: impl Into<WidgetIcon>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title_en: title_en.into(),
+            title_zh: title_zh.into(),
+            description_en: description_en.into(),
+            description_zh: description_zh.into(),
+            icon: icon.into(),
+            items: Vec::new(),
+        }
+    }
+
+    /// 链式替换模块侧边栏图标。
+    #[must_use]
+    pub fn with_icon(mut self, icon: impl Into<WidgetIcon>) -> Self {
+        self.icon = icon.into();
+        self
+    }
+
+    /// 链式附加模块内可搜索设置项清单。
+    #[must_use]
+    pub fn with_items(mut self, items: Vec<SettingsItemMeta>) -> Self {
+        self.items = items;
+        self
+    }
     /// 按当前界面语言返回对应模块标题。
     #[must_use]
     pub fn title_for(&self, locale: Locale) -> &str {
@@ -270,7 +319,7 @@ impl SettingsModuleDescriptor {
 }
 
 /// 模块化设置系统核心注册表与统筹管理器。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SettingsRegistry {
     modules: Vec<SettingsModuleDescriptor>,
     locales: Vec<LocaleOption>,
@@ -432,7 +481,7 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
             title_zh: zh.appearance_title.to_owned(),
             description_en: en.appearance_description.to_owned(),
             description_zh: zh.appearance_description.to_owned(),
-            icon: module.icon(),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
             items: vec![
                 builtin_item(
                     module,
@@ -541,7 +590,7 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
             title_zh: zh.background_title.to_owned(),
             description_en: en.background_description.to_owned(),
             description_zh: zh.background_description.to_owned(),
-            icon: module.icon(),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
             items: vec![
                 builtin_item(
                     module,
@@ -639,7 +688,7 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
             title_zh: zh.display_title.to_owned(),
             description_en: en.display_description.to_owned(),
             description_zh: zh.display_description.to_owned(),
-            icon: module.icon(),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
             items: vec![
                 builtin_item(
                     module,
@@ -694,7 +743,7 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
             title_zh: zh.language_title.to_owned(),
             description_en: en.language_description.to_owned(),
             description_zh: zh.language_description.to_owned(),
-            icon: module.icon(),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
             items: vec![builtin_item(
                 module,
                 "language.locale",
@@ -723,7 +772,7 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
             title_zh: zh.motion_title.to_owned(),
             description_en: en.motion_description.to_owned(),
             description_zh: zh.motion_description.to_owned(),
-            icon: module.icon(),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
             items: vec![
                 builtin_item(
                     module,
@@ -768,7 +817,7 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
             title_zh: zh.network_title.to_owned(),
             description_en: en.network_description.to_owned(),
             description_zh: zh.network_description.to_owned(),
-            icon: module.icon(),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
             items: vec![
                 builtin_item(
                     module,
@@ -845,7 +894,7 @@ fn builtin_module_descriptor(module: BuiltinSettingsModule) -> SettingsModuleDes
             title_zh: zh.updates_title.to_owned(),
             description_en: en.updates_description.to_owned(),
             description_zh: zh.updates_description.to_owned(),
-            icon: module.icon(),
+            icon: WidgetIcon::fluent_color(module.color_icon()),
             items: vec![
                 builtin_item(
                     module,

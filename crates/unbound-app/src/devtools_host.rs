@@ -2781,6 +2781,7 @@ impl<A: Application> AppRuntime<A> {
             icon_atlas,
             &mut text_ctx,
             safe_scale,
+            false,
         );
 
         let mut clips = Vec::new();

@@ -114,6 +114,7 @@ impl<A: Application> AppRuntime<A> {
             texture_blurs: &mut self.last_texture_blurs,
             blur_targets: &mut self.last_blur_primitive_targets,
             raster_scale,
+            high_contrast: self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         };
         emit_non_tiled_image_widget(&mut emit_ctx, entry.key, &desc, state);
     }
@@ -274,6 +275,7 @@ impl<A: Application> AppRuntime<A> {
             &mut self.icon_atlas,
             &mut text_ctx,
             raster_scale,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
         if !ext.blur.is_passthrough() {
             if let Some((src_slot, _, _)) = resolved_slot {
@@ -371,6 +373,7 @@ impl<A: Application> AppRuntime<A> {
             &mut self.icon_atlas,
             &mut text_ctx,
             ctx.raster_scale,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
     }
 
@@ -581,6 +584,7 @@ impl<A: Application> AppRuntime<A> {
             &mut self.icon_atlas,
             &mut text_ctx,
             raster_scale,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
         );
         if !desc.blur.is_passthrough() {
             if let Some((src_slot, _, _)) = self.asset_hub.video_surface_slot(desc.handle) {
@@ -688,6 +692,7 @@ impl<A: Application> AppRuntime<A> {
                 &mut self.icon_atlas,
                 &mut text_ctx,
                 raster_scale,
+            self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
             );
             self.viewport_3d_nodes
                 .insert(entry.key, (*viewport_id, *interactive));

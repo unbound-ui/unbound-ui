@@ -113,7 +113,7 @@ pub fn build_showcase_settings_registry() -> SettingsRegistry {
                 .to_owned(),
         description_zh: "通过 SettingsRegistry 零样板注册的自定义业务模块示例，支持全局搜索直达。"
             .to_owned(),
-        icon: FluentIcon::Grid,
+        icon: FluentIcon::Grid.into(),
         items: vec![
             SettingsItemMeta {
                 item_id: "showcase_custom.telemetry_opt_in".to_owned(),
