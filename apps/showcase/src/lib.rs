@@ -22,6 +22,8 @@ pub mod gallery;
 pub mod keys;
 /// 外壳的布局树：`LayoutEngine` 求解的节点树。
 pub mod layout_tree;
+/// 3D 视口内置的程序化几何体预设（环形结、经纬球体、倒角立方体）。
+pub mod mesh_presets;
 /// 页面目录与实时示例渲染器。
 pub mod pages;
 /// 像素一致性基准：按参考截图边界渲染单个试点控件。

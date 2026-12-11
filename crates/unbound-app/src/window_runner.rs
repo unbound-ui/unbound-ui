@@ -1709,12 +1709,13 @@ impl<A: Application> WindowedRunner<A> {
     }
 
     /// 同步本帧活跃的 3D 视口离屏渲染目标、暂停未挂载/零尺寸视口，并回写 Bindless 槽位及派发计数。
+    /// 返回 `true` 表示同步过程中捕获到 `DeviceLost`，调用方应立即短路并触发设备恢复。
     fn sync_viewports_3d(
         &mut self,
         entries: &[crate::Viewport3DFrameEntry],
         window: &NativeWindow,
-    ) {
-        self.gpu_ops_context().sync_viewports_3d(entries, window);
+    ) -> bool {
+        self.gpu_ops_context().sync_viewports_3d(entries, window)
     }
 
     fn process_bc7_ops(&mut self, ops: Vec<Bc7GpuOp>, window: &NativeWindow) {
@@ -1805,6 +1806,7 @@ impl<A: Application> WindowedRunner<A> {
             .invalidate_all_external_textures();
         self.runtime.asset_hub_mut().invalidate_all_video_surfaces();
         self.runtime.invalidate_all_viewport_3d_slots();
+        self.runtime.replay_mesh_viewports_after_device_lost();
         self.runtime.asset_hub_mut().invalidate_all_bc7_pages();
         self.runtime.asset_hub_mut().invalidate_all_tile_atlas();
         self.runtime.asset_hub_mut().invalidate_all_rgba_atlas();
@@ -1942,6 +1944,7 @@ impl<A: Application> WindowedRunner<A> {
                 self.surface = Some(surface);
                 self.atlases = Some(atlases);
                 self.register_all_viewport_passes();
+                self.runtime.replay_mesh_viewports_after_device_lost();
                 self.runtime.set_premultiplied_surface(premultiplied);
                 self.swapchain_dirty = true;
                 self.frame_dropped = true;
@@ -3033,7 +3036,11 @@ impl<A: Application> PlatformApp for WindowedRunner<A> {
         self.process_managed_external_texture_ops(report.managed_external_texture_ops, window);
         self.process_video_surface_ops(report.video_surface_ops, window);
         let blur_backfilled = self.process_texture_blurs(&report.texture_blurs, window);
-        self.sync_viewports_3d(&report.viewports_3d, window);
+        if self.sync_viewports_3d(&report.viewports_3d, window) {
+            self.frame_dropped = true;
+            let _ = self.finish_deferred_reveal(state, window, true);
+            return self.recover_gpu_or_trip_breaker(window, "sync_viewports_3d: DeviceLost");
+        }
         self.process_bc7_ops(report.bc7_ops, window);
         self.process_tile_atlas_ops(report.tile_atlas_ops, window);
 

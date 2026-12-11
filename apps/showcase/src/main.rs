@@ -1604,7 +1604,125 @@ impl Showcase {
     }
 }
 
-/// 离屏渲染展厅并写入 PNG。
+/// 同步离线截图帧中的内置 3D 网格视口命令、离屏目标尺寸与 Bindless 槽位回执。
+fn sync_shot_viewports_3d(
+    runtime: &mut AppRuntime<GalleryRuntime>,
+    renderer: &mut Renderer,
+    entries: &[unbound_app::Viewport3DFrameEntry],
+) -> Result<bool, String> {
+    let mesh_ops = runtime.drain_mesh_viewport_ops();
+    let mut slot_changed = false;
+    for op in mesh_ops {
+        match op {
+            unbound_app::MeshViewportOp::Register { id, desc, params } => {
+                renderer
+                    .register_mesh_viewport(id, desc, params)
+                    .map_err(|e| e.to_string())?;
+            }
+            unbound_app::MeshViewportOp::UploadMesh {
+                id,
+                vertices,
+                indices,
+            } => {
+                renderer
+                    .upload_viewport_mesh(id, &vertices, indices.as_deref())
+                    .map_err(|e| e.to_string())?;
+            }
+            unbound_app::MeshViewportOp::UpdateCamera { id, camera } => {
+                renderer
+                    .update_viewport_camera(id, camera)
+                    .map_err(|e| e.to_string())?;
+            }
+            unbound_app::MeshViewportOp::UpdateParams { id, params } => {
+                renderer
+                    .update_viewport_mesh_params(id, params)
+                    .map_err(|e| e.to_string())?;
+            }
+            unbound_app::MeshViewportOp::ClearMesh { id } => {
+                renderer
+                    .clear_viewport_mesh(id)
+                    .map_err(|e| e.to_string())?;
+            }
+            unbound_app::MeshViewportOp::Unregister { id } => {
+                if runtime.viewport_3d_slot(id).is_some() {
+                    slot_changed = true;
+                }
+                runtime.commit_viewport_3d_slot(id, None);
+                renderer
+                    .unregister_viewport_pass(id)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    let mut active_ids = FxHashSet::default();
+    for entry in entries {
+        active_ids.insert(entry.viewport_id);
+        renderer
+            .sync_viewport_layout(
+                entry.viewport_id,
+                entry.logical_rect,
+                entry.render_scale,
+                entry.physical_size,
+            )
+            .map_err(|e| e.to_string())?;
+        let committed = renderer.viewport_bindless_slot(entry.viewport_id);
+        if runtime.viewport_3d_slot(entry.viewport_id) != committed {
+            slot_changed = true;
+        }
+        runtime.commit_viewport_3d_slot(entry.viewport_id, committed);
+    }
+    for id in renderer.viewport_ids() {
+        if !active_ids.contains(&id) {
+            renderer
+                .sync_viewport_layout(id, unbound_math::Rect::ZERO, 1.0, None)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(slot_changed)
+}
+
+/// 将当前 `AppRuntime` 场景与本帧背板提交给离屏渲染器执行一次完整绘制。
+fn render_shot_scene(
+    runtime: &AppRuntime<GalleryRuntime>,
+    renderer: &mut Renderer,
+    report: &unbound_app::FrameReport,
+    width: u32,
+    height: u32,
+    zoom: f32,
+    generation: u64,
+) -> Result<(), String> {
+    let camera = Camera::ui((width as f32, height as f32), zoom);
+    let active_theme = runtime.context().theme;
+    let active_palette = runtime.active_palette();
+    let gpu_backdrops = unbound_app::collect_backdrops_for_theme(
+        &report.backdrops,
+        zoom,
+        active_theme,
+        &active_palette,
+        true,
+    );
+    let runtime_scene = runtime.scene();
+    let scene = SceneUpload {
+        primitives: &runtime_scene.primitives,
+        transforms: &runtime_scene.transforms,
+        clips: &runtime_scene.clips,
+        payloads: &runtime_scene.payloads,
+        generation,
+        camera,
+        key_prefix: (PassLayer::Ui as u64) << 56,
+        dirty_ranges: &[],
+        aux_changed: true,
+        backdrops: &gpu_backdrops,
+        canvas_camera: runtime.resolved_canvas_gpu_camera(),
+        canvas_primitive_count: 0,
+    };
+    renderer
+        .render(&scene)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// 离屏渲染展厅并写入 PNG（经由 `AppRuntime` 完整同步字形图集与 3D 视口离屏渲染）。
 fn render_to_png(
     path: &str,
     width: u32,
@@ -1631,23 +1749,39 @@ fn render_to_png(
     app.state.show_hud = show_hud;
     if let Some(name) = page {
         let wanted = name.to_ascii_lowercase();
-        let selected = showcase::pages::PageId::ALL
+        if let Some(selected) = showcase::pages::PageId::ALL
             .into_iter()
             .find(|candidate| format!("{candidate:?}").to_ascii_lowercase() == wanted)
-            .ok_or_else(|| format!("unknown page: {name}"))?;
-        app.state.active_page = selected;
+        {
+            app.state.active_page = selected;
+        } else if let Some(&component) = unbound_widgets::WidgetCatalogId::ALL
+            .iter()
+            .find(|candidate| format!("{candidate:?}").to_ascii_lowercase() == wanted)
+        {
+            app.state.navigate_to_component(component);
+        } else {
+            return Err(format!("unknown page: {name}"));
+        }
     }
     let zoom = app.state.zoom();
     app.set_effective_scale(zoom);
-    let logical = (width as f32 / zoom, height as f32 / zoom);
-    app.rebuild(logical, showcase::shell::Interaction::default());
-    app.scene.camera = Camera::ui((width as f32, height as f32), zoom);
+    let logical = Vec2::new(width as f32 / zoom, height as f32 / zoom);
+    let mut runtime = AppRuntime::new(app, logical);
+    runtime.sync_physical_viewport(Vec2::new(width as f32, height as f32), zoom);
+    runtime.context_mut().theme = theme::kind(dark);
+
+    let mut report = runtime.frame(0.0);
+    if !report.atlas_uploads.is_empty() {
+        atlases
+            .upload_batch(&renderer.gpu, &report.atlas_uploads)
+            .map_err(|e| e.to_string())?;
+    }
     if page.is_some() {
         // 资源页与对照报告页的截图在后台线程解码；单帧截图若停在占位符上
         // 毫无验证价值，因此等待飞行中的解码任务清零后再取最终帧。
         for _ in 0..400 {
-            upload_pending_textures(&mut app, &renderer, &atlases)?;
-            let pending = app
+            let pending = runtime
+                .app()
                 .state
                 .demo
                 .asset_hub
@@ -1657,61 +1791,65 @@ fn render_to_png(
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
-            app.rebuild(logical, showcase::shell::Interaction::default());
-            app.scene.camera = Camera::ui((width as f32, height as f32), zoom);
+            runtime.invalidate();
+            report = runtime.frame(0.0);
+            if !report.atlas_uploads.is_empty() {
+                atlases
+                    .upload_batch(&renderer.gpu, &report.atlas_uploads)
+                    .map_err(|e| e.to_string())?;
+            }
         }
-        app.rebuild(logical, showcase::shell::Interaction::default());
-        app.scene.camera = Camera::ui((width as f32, height as f32), zoom);
     }
 
-    upload_pending_textures(&mut app, &renderer, &atlases)?;
     renderer
         .write_theme_lut(&theme::lut(dark))
         .map_err(|e| e.to_string())?;
-    renderer
-        .render(&app.scene.upload(1, &[]))
-        .map_err(|e| e.to_string())?;
+
+    let mut slot_changed =
+        sync_shot_viewports_3d(&mut runtime, &mut renderer, &report.viewports_3d)?;
+    let mut generation = 1u64;
+    render_shot_scene(
+        &runtime,
+        &mut renderer,
+        &report,
+        width,
+        height,
+        zoom,
+        generation,
+    )?;
+
+    // 首帧离屏 3D 渲染完成后，检查新分配的 Bindless 槽位并回写运行时，再重绘一帧以合成真实 3D 纹理。
+    for entry in &report.viewports_3d {
+        let committed = renderer.viewport_bindless_slot(entry.viewport_id);
+        if runtime.viewport_3d_slot(entry.viewport_id) != committed {
+            slot_changed = true;
+        }
+        runtime.commit_viewport_3d_slot(entry.viewport_id, committed);
+    }
+    if slot_changed {
+        runtime.invalidate();
+        let follow = runtime.frame(0.0);
+        if !follow.atlas_uploads.is_empty() {
+            atlases
+                .upload_batch(&renderer.gpu, &follow.atlas_uploads)
+                .map_err(|e| e.to_string())?;
+        }
+        let _ = sync_shot_viewports_3d(&mut runtime, &mut renderer, &follow.viewports_3d)?;
+        generation = generation.saturating_add(1);
+        render_shot_scene(
+            &runtime,
+            &mut renderer,
+            &follow,
+            width,
+            height,
+            zoom,
+            generation,
+        )?;
+    }
+
     let pixels = renderer.read_pixels().map_err(|e| e.to_string())?;
     renderer.destroy();
     write_png(path, width, height, &pixels)
-}
-
-/// 上传本帧字形与演示资产中心解码完成的纹理。
-///
-/// `--shot` 与 `--parity-run` 都走离线渲染器，没有窗口宿主代为排空上传队列，
-/// 因此截图路径必须自己把字形与图像纹理送进图集。
-fn upload_pending_textures(
-    app: &mut GalleryApp,
-    renderer: &Renderer,
-    atlases: &AtlasSet,
-) -> Result<(), String> {
-    let uploads = app.state.demo.take_asset_uploads();
-    if !uploads.is_empty() {
-        atlases
-            .upload_batch(&renderer.gpu, &uploads)
-            .map_err(|error| error.to_string())?;
-    }
-    for update in app.labels.cache.take_updates() {
-        let kind = match update.target {
-            unbound_text::AtlasTarget::Coverage => AtlasKind::R8,
-            unbound_text::AtlasTarget::Color => AtlasKind::Rgba8,
-        };
-        atlases
-            .upload(
-                &renderer.gpu,
-                &AtlasUpload {
-                    kind,
-                    layer: update.layer,
-                    x: update.x,
-                    y: update.y,
-                    width: update.width,
-                    height: update.height,
-                    data: update.data,
-                },
-            )
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
 }
 
 /// 将渲染器回读的 BGRA 像素写入 PNG 文件，必要时创建父目录。

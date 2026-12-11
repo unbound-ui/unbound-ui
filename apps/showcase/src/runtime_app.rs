@@ -149,6 +149,113 @@ impl GalleryApp {
     pub fn shell_mut(&mut self) -> &mut Self {
         self
     }
+
+    /// 便捷切换至 `Viewport3D` 组件详情页（供无头截图与离屏渲染测试使用）。
+    pub fn open_viewport_3d_page(&mut self) {
+        self.state
+            .navigate_to_component(unbound_widgets::WidgetCatalogId::Viewport3D);
+    }
+
+    /// 便捷设置 `Viewport3D` 组件详情页的指定旋钮值（供无头截图与离屏渲染测试使用）。
+    pub fn set_viewport_3d_knob(&mut self, knob_index: usize, value: f32) {
+        let card = crate::pages::components::component_card_index(
+            unbound_widgets::WidgetCatalogId::Viewport3D,
+        );
+        self.state
+            .set_knob(PageId::Components, card, knob_index, value);
+    }
+
+    /// 将当前 3D 视口沙盒状态同步为 `AppContext` 的 `MeshViewportOp` 与渲染倍率更新指令。
+    ///
+    /// - 处于 `Viewport3D` 详情页时，按需执行注册/重注册、网格上传、相机更新、参数更新与渲染倍率同步；
+    /// - 离开 `Viewport3D` 详情页时，自动注销已注册视口并重置本地缓存，避免显存泄漏。
+    pub fn sync_viewport_3d_ops(&mut self, ctx: &mut AppContext) {
+        let vp_id = self.state.viewport_3d.viewport_id;
+        if !self.is_viewport_3d_active() {
+            if self.state.viewport_3d.registered {
+                ctx.unregister_mesh_viewport(vp_id);
+                self.state.viewport_3d.reset_gpu_sync();
+            }
+            return;
+        }
+
+        let knobs = self.state.viewport_3d_knobs();
+        let is_dark = self.state.theme.is_dark();
+        let desired_config = (knobs.msaa, knobs.transparent_bg, is_dark);
+        let params = knobs.mesh_params();
+
+        if self.state.viewport_3d.camera.projection != knobs.projection {
+            self.state
+                .viewport_3d
+                .camera
+                .set_projection(knobs.projection);
+            self.state.viewport_3d.camera_dirty = true;
+        }
+
+        if !self.state.viewport_3d.registered
+            || self.state.viewport_3d.registered_config != Some(desired_config)
+        {
+            let mut pass_desc = unbound_gpu::ViewportRenderPassDesc::new(vp_id);
+            pass_desc.sample_count = knobs.msaa;
+            pass_desc.clear_color = if knobs.transparent_bg {
+                [0.0, 0.0, 0.0, 0.0]
+            } else if is_dark {
+                [0.09, 0.11, 0.15, 1.0]
+            } else {
+                [0.91, 0.93, 0.96, 1.0]
+            };
+            pass_desc.render_scale = knobs.render_scale;
+            pass_desc.bounds = self
+                .state
+                .viewport_3d
+                .last_viewport_rect
+                .get()
+                .unwrap_or_else(|| unbound_math::Rect::new(0.0, 0.0, 640.0, 340.0));
+            pass_desc.camera = self.state.viewport_3d.camera;
+            pass_desc.show_grid = knobs.show_grid;
+
+            ctx.register_mesh_viewport(vp_id, pass_desc, params);
+            self.state.viewport_3d.registered = true;
+            self.state.viewport_3d.registered_config = Some(desired_config);
+            self.state.viewport_3d.uploaded_mesh = None;
+            self.state.viewport_3d.last_synced_params = Some(params);
+            self.state.viewport_3d.last_synced_render_scale = Some(knobs.render_scale);
+            self.state.viewport_3d.camera_dirty = false;
+            self.state.viewport_3d.params_dirty = false;
+            self.state.viewport_3d.render_scale_dirty = false;
+        }
+
+        if self.state.viewport_3d.uploaded_mesh != Some(knobs.mesh_preset) {
+            let mesh = crate::mesh_presets::build_preset_mesh(knobs.mesh_preset);
+            ctx.upload_viewport_mesh(vp_id, mesh.vertices, Some(mesh.indices));
+            self.state.viewport_3d.uploaded_mesh = Some(knobs.mesh_preset);
+        }
+
+        if self.state.viewport_3d.camera_dirty {
+            ctx.update_viewport_camera(vp_id, self.state.viewport_3d.camera);
+            self.state.viewport_3d.camera_dirty = false;
+        }
+
+        if self.state.viewport_3d.params_dirty
+            || self.state.viewport_3d.last_synced_params != Some(params)
+        {
+            ctx.update_viewport_mesh_params(vp_id, params);
+            self.state.viewport_3d.last_synced_params = Some(params);
+            self.state.viewport_3d.params_dirty = false;
+        }
+
+        if self.state.viewport_3d.render_scale_dirty
+            || self
+                .state
+                .viewport_3d
+                .last_synced_render_scale
+                .is_none_or(|prev| (prev - knobs.render_scale).abs() > 1e-4)
+        {
+            ctx.set_viewport_render_scale(vp_id, knobs.render_scale);
+            self.state.viewport_3d.last_synced_render_scale = Some(knobs.render_scale);
+            self.state.viewport_3d.render_scale_dirty = false;
+        }
+    }
 }
 
 impl Application for GalleryApp {
@@ -160,6 +267,9 @@ impl Application for GalleryApp {
         ctx.theme = crate::theme::kind(self.state.theme == ThemeMode::Dark);
         ctx.set_locale_enum(self.state.locale);
         self.mount_default_tray(ctx);
+        // 若启动时即停留在 `Viewport3D` 组件页（例如 `--shot` 或 L3 离屏测试），
+        // 在初始化阶段同步入队 `Register + UploadMesh`，确保首帧即完成离屏 3D 渲染。
+        self.sync_viewport_3d_ops(ctx);
     }
 
     fn reduce(
@@ -169,7 +279,11 @@ impl Application for GalleryApp {
         ctx: &mut AppContext,
     ) -> EventOutcome {
         self.set_effective_scale(ctx.effective_scale());
+        self.shift_held = ctx.modifiers.shift;
         let prev_revision = self.state.revision;
+        let mut is_tick_event = false;
+        let mut tick_moved = false;
+        let mut tick_needs_layout = false;
         let prev_content = self.state.content_scroll;
         let prev_nav = self.nav_view.scroll_offset;
         let prev_lists = self.state.demo.list_scroll;
@@ -230,7 +344,10 @@ impl Application for GalleryApp {
                 }
             }
             AppEvent::ContextMenu { node, pos } => {
-                if let Some(target) = target::decode(node) {
+                // 3D 视口内右键用于平移（Pan）手势，绝不弹出文本编辑器上下文菜单。
+                if !self.is_viewport_3d_hit(pos)
+                    && let Some(target) = target::decode(node)
+                {
                     let clipboard_has_text = ctx.clipboard_get().is_some();
                     self.open_editor_menu(target, pos, clipboard_has_text);
                 }
@@ -242,11 +359,15 @@ impl Application for GalleryApp {
             AppEvent::Wheel { pos, delta, .. } => {
                 let menu_was_open = self.editor_menu_open();
                 self.pointer_move(pos);
-                self.wheel(delta.y);
-                // 菜单打开时滚轮只关闭菜单，不得再滚动其下方的页面。
-                //
-                if !menu_was_open {
+                if !menu_was_open && self.wheel_viewport_3d(pos, delta.y) {
+                    // 3D 视口滚轮缩放已消费本次增量，阻断外层 `CONTENT_SCROLL_AREA_ID` 滚动。
                     ctx.consume_scroll(delta);
+                } else {
+                    self.wheel(delta.y);
+                    // 菜单打开时滚轮只关闭菜单，不得再滚动其下方的页面。
+                    if !menu_was_open {
+                        ctx.consume_scroll(delta);
+                    }
                 }
             }
             AppEvent::ScrollChanged { .. } => {}
@@ -290,7 +411,10 @@ impl Application for GalleryApp {
                 value,
             } => self.apply_a11y(target, action, value),
             AppEvent::Tick { dt } => {
-                self.tick(dt);
+                is_tick_event = true;
+                let (moved, needs_layout) = self.tick_with_flags(dt);
+                tick_moved = moved;
+                tick_needs_layout = needs_layout;
             }
             AppEvent::UiScaleChanged { scale } => {
                 // 缩放档位由 AppContext 统一吸附并激活 OSD 提示，随后强制重建场景。
@@ -328,14 +452,13 @@ impl Application for GalleryApp {
             | AppEvent::NodePointerMove { .. }
             | AppEvent::NodePointerLeave { .. }
             | AppEvent::DragEnd { .. }
-            | AppEvent::PointerCancel { .. }
             | AppEvent::Moved { .. }
             | AppEvent::CloseRequested
             | AppEvent::Occluded(_)
             | AppEvent::WindowOccluded(_)
             | AppEvent::WindowMinimized(_)
             | AppEvent::WindowVisibilityChanged(_)
-            | AppEvent::WindowFocused(_)
+            | AppEvent::WindowFocused(true)
             | AppEvent::SystemAccentChanged { .. }
             | AppEvent::SystemTransparencyChanged { .. }
             | AppEvent::SystemWallpaperChanged
@@ -344,6 +467,9 @@ impl Application for GalleryApp {
             | AppEvent::VirtualDesktopChanged
             | AppEvent::Custom { .. }
             | AppEvent::Command { .. } => {}
+            AppEvent::PointerCancel { .. } | AppEvent::WindowFocused(false) => {
+                self.cancel_interactions();
+            }
             AppEvent::Tray(tray_event) => {
                 self.handle_tray_event(tray_event, ctx);
             }
@@ -428,8 +554,16 @@ impl Application for GalleryApp {
         if ctx.theme != theme_kind {
             ctx.theme = theme_kind;
         }
+        // 同步 3D 视口注册、网格上传、相机、着色参数、渲染缩放与离页注销指令。
+        self.sync_viewport_3d_ops(ctx);
+        // 仅推进 3D 相机/过渡等非布局动画的 `Tick` 返回 `PAINT`（空闲时返回 `NONE`），避免无谓重排。
+        if is_tick_event && !tick_needs_layout {
+            if tick_moved || self.state.revision != prev_revision {
+                return EventOutcome::new(DirtyFlags::PAINT);
+            }
+            return EventOutcome::new(DirtyFlags::NONE);
+        }
         // 外壳会绘制被请求的每一帧；`view` 根据交互快照决定是否需要重建场景。
-        //
         EventOutcome::new(DirtyFlags::LAYOUT)
     }
 
@@ -547,6 +681,49 @@ impl Application for GalleryApp {
                 view,
                 self.layout.content,
                 &mut self.state,
+            );
+        }
+
+        // 在 `Viewport3D` 组件页声明式挂载真实离屏 3D 视口表面（GPU 操作已在 `init`/`reduce` 同步）。
+        if self.is_viewport_3d_active()
+            && let Some(vp_rect) = self
+                .state
+                .viewport_3d
+                .last_viewport_rect
+                .get()
+                .filter(|r| r.size.x > 0.0 && r.size.y > 0.0)
+        {
+            let knobs = self.state.viewport_3d_knobs();
+            let mut host_desc = unbound_abi::RawNodeDesc::container()
+                .width(unbound_abi::Dim::px(vp_rect.size.x))
+                .height(unbound_abi::Dim::px(vp_rect.size.y));
+            host_desc.position = unbound_abi::Position::Absolute as u8;
+            host_desc.inset = unbound_abi::Edges {
+                left: vp_rect.origin.x,
+                top: vp_rect.origin.y,
+                right: 0.0,
+                bottom: 0.0,
+            };
+            let placeholder_tok = if knobs.transparent_bg {
+                unbound_theme::Token::NONE
+            } else {
+                unbound_theme::Token::SURFACE_SUNKEN
+            };
+            let vp_desc = unbound_widgets::viewport_3d::Viewport3DDesc::new(
+                self.state.viewport_3d.viewport_id,
+            )
+            .with_size(vp_rect.size)
+            .with_opacity(knobs.opacity)
+            .with_render_scale(knobs.render_scale)
+            .with_border(knobs.border_width, unbound_theme::Token::OUTLINE)
+            .with_placeholder_color(placeholder_tok)
+            .with_interactive(knobs.interactive && !knobs.disabled)
+            .with_z(unbound_widgets::viewport_3d::VIEWPORT_3D_DEFAULT_Z.saturating_add(1))
+            .with_alt("Interactive 3D mesh viewport");
+            let _ = view.viewport_3d_with_layout(
+                unbound_app::ui_key!("showcase_viewport_3d"),
+                host_desc,
+                vp_desc,
             );
         }
 
