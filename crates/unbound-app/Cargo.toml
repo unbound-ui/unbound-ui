@@ -57,6 +57,11 @@ unbound-icons.workspace = true
 unbound-vector.workspace = true
 app-guest = { path = "../app-guest" }
 png.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "flyout_bench"
+harness = false
 
 [lints]
 workspace = true
