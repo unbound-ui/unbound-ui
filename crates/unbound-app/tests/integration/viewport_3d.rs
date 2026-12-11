@@ -1282,3 +1282,214 @@ fn unified_viewport_3d_gizmo_six_axis_clicks_drive_state_under_y_up_and_z_up() {
         }
     }
 }
+
+#[test]
+fn unified_viewport_3d_builtin_hud_toolbar_stats_and_scale_bar_e2e() {
+    use unbound_app::{MultiWindowCoordinator, Viewport3DState};
+    use unbound_gpu::{MeshShadingMode, ProjectionMode};
+    use unbound_platform::{WindowConfig, WindowId};
+    use unbound_widgets::{
+        Viewport3DHudAnchor, Viewport3DScaleBarDesc, Viewport3DStatsData,
+        Viewport3DStatsOverlayDesc, Viewport3DToolbarAction, Viewport3DToolbarDesc,
+    };
+
+    struct HudE2eApp {
+        vp_id: ViewportId,
+    }
+
+    struct HudE2eState {
+        viewport: Viewport3DState,
+        width: f32,
+    }
+
+    impl Application for HudE2eApp {
+        type State = HudE2eState;
+
+        fn init(&mut self, ctx: &mut AppContext) -> Self::State {
+            ctx.set_reduced_motion(true);
+            HudE2eState {
+                viewport: Viewport3DState::new(self.vp_id),
+                width: 640.0,
+            }
+        }
+
+        fn reduce(
+            &mut self,
+            state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if state.viewport.managed_update(&event, ctx) {
+                EventOutcome::new(DirtyFlags::PAINT)
+            } else {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+        }
+
+        fn view(&mut self, state: &Self::State, view: &mut ViewBuilder) {
+            let toolbar = Viewport3DToolbarDesc::new()
+                .with_shading_mode(state.viewport.params.shading_mode)
+                .with_projection(state.viewport.camera.projection)
+                .with_show_grid(state.viewport.params.show_grid)
+                .with_show_aabb(state.viewport.params.show_aabb)
+                .with_turntable_enabled(state.viewport.turntable_enabled)
+                .with_anchor(Viewport3DHudAnchor::TopLeft);
+            let stats = Viewport3DStatsOverlayDesc::new(
+                Viewport3DStatsData::new()
+                    .with_counts(1024, 512)
+                    .with_bounds_size([2.0, 2.0, 2.0])
+                    .with_render_scale(state.viewport.active_render_scale)
+                    .with_projection(state.viewport.camera.projection),
+            )
+            .with_anchor(Viewport3DHudAnchor::BottomLeft);
+            let scale_bar = Viewport3DScaleBarDesc::new(state.viewport.camera)
+                .with_anchor(Viewport3DHudAnchor::BottomRight);
+
+            view.viewport_3d_with_layout(
+                VP_KEY_1,
+                RawNodeDesc::container().size(state.width, 480.0),
+                Viewport3DDesc::new(self.vp_id)
+                    .with_size(Vec2::new(state.width, 480.0))
+                    .with_toolbar(toolbar)
+                    .with_stats_overlay(stats)
+                    .with_scale_bar(scale_bar),
+            );
+        }
+    }
+
+    let vp_id = ViewportId::new(91);
+    let cfg = WindowConfig::default().with_title("HudE2e");
+    let mut coord =
+        MultiWindowCoordinator::new(cfg.clone(), move |_: WindowId, _: &WindowConfig| {
+            HudE2eApp { vp_id }
+        });
+    coord.register_headless_window(WindowId(1), cfg);
+    let (_, r0) = coord
+        .step_headless_frame(WindowId(1), 0.0)
+        .expect("initial frame");
+    let vp_rect = r0.viewports_3d[0].logical_rect;
+
+    // 1. Click every toolbar button and verify Viewport3DState updates with zero orbit leak.
+    let toolbar_desc = Viewport3DToolbarDesc::new().with_anchor(Viewport3DHudAnchor::TopLeft);
+    let btn_rects = toolbar_desc.button_rects(vp_rect);
+    for (idx, action) in Viewport3DToolbarAction::ALL.iter().enumerate() {
+        let pos = btn_rects[idx].center();
+        {
+            let rt = &mut coord
+                .registry_mut()
+                .get_mut(WindowId(1))
+                .expect("window 1")
+                .runtime;
+            let _ = rt.pointer_down(pos, PointerButton::Left);
+            let _ = rt.pointer_up(pos, PointerButton::Left);
+        }
+        let (_, r) = coord
+            .step_headless_frame(WindowId(1), 0.0)
+            .expect("toolbar click frame");
+        assert!(
+            r.viewport_gesture_events.is_empty(),
+            "clicking toolbar action {action:?} must not emit orbit gestures"
+        );
+        let st = &coord
+            .registry()
+            .get(WindowId(1))
+            .expect("window 1")
+            .runtime
+            .state()
+            .viewport;
+        match action {
+            Viewport3DToolbarAction::CycleShading => {
+                assert_eq!(st.params.shading_mode, MeshShadingMode::SolidWithWireframe);
+            }
+            Viewport3DToolbarAction::ToggleProjection => {
+                assert_eq!(st.camera.projection, ProjectionMode::Orthographic);
+            }
+            Viewport3DToolbarAction::ToggleGrid => {
+                assert!(!st.params.show_grid);
+            }
+            Viewport3DToolbarAction::ToggleAabb => {
+                assert!(st.params.show_aabb);
+            }
+            Viewport3DToolbarAction::ToggleTurntable => {
+                assert!(st.turntable_enabled);
+            }
+            Viewport3DToolbarAction::ResetCamera => {
+                assert_eq!(st.camera.projection, ProjectionMode::Perspective);
+            }
+            Viewport3DToolbarAction::FocusBounds => {}
+        }
+    }
+
+    let st = &coord
+        .registry()
+        .get(WindowId(1))
+        .expect("window 1")
+        .runtime
+        .state()
+        .viewport;
+    assert_eq!(st.params.shading_mode, MeshShadingMode::SolidWithWireframe);
+    assert!(!st.params.show_grid);
+    assert!(st.params.show_aabb);
+    assert!(st.turntable_enabled);
+
+    // 2. Click and drag on ScaleBar must not leak orbit/pan gestures.
+    let sb_desc =
+        Viewport3DScaleBarDesc::new(st.camera).with_anchor(Viewport3DHudAnchor::BottomRight);
+    let sb_pos = sb_desc.scale_bar_rect(vp_rect).center();
+    {
+        let rt = &mut coord
+            .registry_mut()
+            .get_mut(WindowId(1))
+            .expect("window 1")
+            .runtime;
+        let _ = rt.pointer_down(sb_pos, PointerButton::Left);
+        let _ = rt.pointer_move(Vec2::new(sb_pos.x + 10.0, sb_pos.y + 4.0));
+        let _ = rt.pointer_up(
+            Vec2::new(sb_pos.x + 10.0, sb_pos.y + 4.0),
+            PointerButton::Left,
+        );
+    }
+    let (_, r_sb) = coord
+        .step_headless_frame(WindowId(1), 0.0)
+        .expect("scale bar click frame");
+    assert!(
+        r_sb.viewport_gesture_events.is_empty() && r_sb.viewport_3d_events.is_empty(),
+        "scale bar must block 3D viewport gestures"
+    );
+
+    // 3. Narrow viewport auto-collapses stats overlay; clicking badge toggles it open without orbit leak.
+    {
+        let rt = &mut coord
+            .registry_mut()
+            .get_mut(WindowId(1))
+            .expect("window 1")
+            .runtime;
+        rt.state_mut().width = 360.0;
+        rt.invalidate();
+    }
+    let (_, r_narrow) = coord
+        .step_headless_frame(WindowId(1), 0.0)
+        .expect("narrow frame");
+    let narrow_rect = r_narrow.viewports_3d[0].logical_rect;
+    let stats_desc = Viewport3DStatsOverlayDesc::new(Viewport3DStatsData::default())
+        .with_anchor(Viewport3DHudAnchor::BottomLeft);
+    assert!(!stats_desc.is_expanded(narrow_rect));
+    let badge_center = stats_desc.toggle_rect(narrow_rect).center();
+
+    {
+        let rt = &mut coord
+            .registry_mut()
+            .get_mut(WindowId(1))
+            .expect("window 1")
+            .runtime;
+        let _ = rt.pointer_down(badge_center, PointerButton::Left);
+        let _ = rt.pointer_up(badge_center, PointerButton::Left);
+    }
+    let (_, r_stats) = coord
+        .step_headless_frame(WindowId(1), 0.0)
+        .expect("stats toggle frame");
+    assert!(
+        r_stats.viewport_gesture_events.is_empty(),
+        "stats badge click must not emit orbit gestures"
+    );
+}

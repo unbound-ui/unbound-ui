@@ -5079,6 +5079,47 @@ pub struct Viewport3DGizmoSpec {
     pub z: u16,
 }
 
+#[derive(Clone, Debug)]
+pub struct Viewport3DToolbarSpec {
+    pub shading_mode: unbound_gpu::MeshShadingMode,
+    pub projection: unbound_gpu::ProjectionMode,
+    pub show_grid: bool,
+    pub show_aabb: bool,
+    pub turntable_enabled: bool,
+    pub anchor: unbound_widgets::Viewport3DHudAnchor,
+    pub margin: f32,
+    pub z: u16,
+    pub hovered_action: Option<unbound_widgets::Viewport3DToolbarAction>,
+    pub active_action: Option<unbound_widgets::Viewport3DToolbarAction>,
+    pub interactive: bool,
+    pub alt: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Viewport3DStatsOverlaySpec {
+    pub stats: unbound_widgets::Viewport3DStatsData,
+    pub collapse_width: f32,
+    pub expanded_override: Option<bool>,
+    pub anchor: unbound_widgets::Viewport3DHudAnchor,
+    pub margin: f32,
+    pub z: u16,
+    pub hovered_toggle: bool,
+    pub interactive: bool,
+    pub alt: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Viewport3DScaleBarSpec {
+    pub camera: unbound_gpu::ViewportCamera3D,
+    pub target_width_px: f32,
+    pub unit_label: String,
+    pub anchor: unbound_widgets::Viewport3DHudAnchor,
+    pub margin: f32,
+    pub z: u16,
+    pub interactive: bool,
+    pub alt: String,
+}
+
 fn build_viewport_3d_spec(desc: &unbound_widgets::Viewport3DDesc<'_>) -> WidgetSpec {
     WidgetSpec::Viewport3D {
         viewport_id: desc.viewport_id,
@@ -5104,6 +5145,44 @@ fn build_viewport_3d_spec(desc: &unbound_widgets::Viewport3DDesc<'_>) -> WidgetS
             interactive: g.interactive,
             alt: g.alt.to_owned(),
             z: g.z,
+        }),
+        toolbar: desc.toolbar.as_ref().map(|t| Viewport3DToolbarSpec {
+            shading_mode: t.shading_mode,
+            projection: t.projection,
+            show_grid: t.show_grid,
+            show_aabb: t.show_aabb,
+            turntable_enabled: t.turntable_enabled,
+            anchor: t.anchor,
+            margin: t.margin,
+            z: t.z,
+            hovered_action: t.hovered_action,
+            active_action: t.active_action,
+            interactive: t.interactive,
+            alt: t.alt.to_owned(),
+        }),
+        stats_overlay: desc
+            .stats_overlay
+            .as_ref()
+            .map(|s| Viewport3DStatsOverlaySpec {
+                stats: s.stats,
+                collapse_width: s.collapse_width,
+                expanded_override: s.expanded_override,
+                anchor: s.anchor,
+                margin: s.margin,
+                z: s.z,
+                hovered_toggle: s.hovered_toggle,
+                interactive: s.interactive,
+                alt: s.alt.to_owned(),
+            }),
+        scale_bar: desc.scale_bar.as_ref().map(|sb| Viewport3DScaleBarSpec {
+            camera: sb.camera,
+            target_width_px: sb.target_width_px,
+            unit_label: sb.unit_label.to_owned(),
+            anchor: sb.anchor,
+            margin: sb.margin,
+            z: sb.z,
+            interactive: sb.interactive,
+            alt: sb.alt.to_owned(),
         }),
         hud: desc.hud,
     }
@@ -5298,6 +5377,12 @@ pub enum WidgetSpec {
         z: u16,
         /// Optional built-in 6-axis orientation gizmo configuration.
         gizmo: Option<Viewport3DGizmoSpec>,
+        /// Optional built-in floating toolbar configuration.
+        toolbar: Option<Viewport3DToolbarSpec>,
+        /// Optional built-in statistics overlay configuration.
+        stats_overlay: Option<Viewport3DStatsOverlaySpec>,
+        /// Optional built-in scale bar configuration.
+        scale_bar: Option<Viewport3DScaleBarSpec>,
         /// Declarative built-in HUD slot anchors and visibility configuration.
         hud: unbound_widgets::Viewport3DHudConfig,
     },
@@ -13050,6 +13135,24 @@ pub struct AppRuntime<A: Application> {
     >,
     /// Auto-tracked hovered gizmo axis per mounted 3D viewport container node key.
     viewport_3d_gizmo_hovered: FxHashMap<u64, unbound_widgets::GizmoAxis>,
+    /// Active built-in toolbar sub-hit mapping: `sub_hit_node -> (viewport_node_key, viewport_id, action, current_shading)`.
+    viewport_3d_toolbar_nodes: FxHashMap<
+        u64,
+        (
+            u64,
+            unbound_gpu::ViewportId,
+            unbound_widgets::Viewport3DToolbarAction,
+            unbound_gpu::MeshShadingMode,
+        ),
+    >,
+    /// Auto-tracked hovered toolbar action per mounted 3D viewport container node key.
+    viewport_3d_toolbar_hovered: FxHashMap<u64, unbound_widgets::Viewport3DToolbarAction>,
+    /// Active built-in stats overlay toggle sub-hit mapping: `sub_hit_node -> (viewport_node_key, viewport_id, currently_expanded)`.
+    viewport_3d_stats_toggle_nodes: FxHashMap<u64, (u64, unbound_gpu::ViewportId, bool)>,
+    /// Persisted user expand/collapse toggle state per mounted 3D viewport container node key.
+    viewport_3d_stats_expanded: FxHashMap<u64, bool>,
+    /// Auto-tracked hovered stats toggle badge per mounted 3D viewport container node key.
+    viewport_3d_stats_hovered: FxHashMap<u64, bool>,
     /// 3D 视口多按键拖拽与滚轮手势跟踪器。
     viewport_3d_tracker: unbound_widgets::Viewport3DPointerTracker,
     /// 本帧待输出的 3D 视口手势事件队列。
@@ -13255,6 +13358,11 @@ impl<A: Application> AppRuntime<A> {
             viewport_3d_nodes: FxHashMap::default(),
             viewport_3d_gizmo_nodes: FxHashMap::default(),
             viewport_3d_gizmo_hovered: FxHashMap::default(),
+            viewport_3d_toolbar_nodes: FxHashMap::default(),
+            viewport_3d_toolbar_hovered: FxHashMap::default(),
+            viewport_3d_stats_toggle_nodes: FxHashMap::default(),
+            viewport_3d_stats_expanded: FxHashMap::default(),
+            viewport_3d_stats_hovered: FxHashMap::default(),
             viewport_3d_tracker: unbound_widgets::Viewport3DPointerTracker::new(),
             viewport_3d_pending_gestures: Vec::new(),
             viewport_3d_pending_events: Vec::new(),
@@ -16164,6 +16272,48 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
         }
+        let next_toolbar_hover = self
+            .router
+            .hover()
+            .and_then(|hovered| self.viewport_3d_toolbar_nodes.get(&hovered).copied());
+        match next_toolbar_hover {
+            Some((vp_node, _, action, _)) => {
+                if self.viewport_3d_toolbar_hovered.len() != 1
+                    || self.viewport_3d_toolbar_hovered.get(&vp_node).copied() != Some(action)
+                {
+                    self.viewport_3d_toolbar_hovered.clear();
+                    self.viewport_3d_toolbar_hovered.insert(vp_node, action);
+                    gizmo_hover_changed = true;
+                }
+            }
+            None => {
+                if !self.viewport_3d_toolbar_hovered.is_empty() {
+                    self.viewport_3d_toolbar_hovered.clear();
+                    gizmo_hover_changed = true;
+                }
+            }
+        }
+        let next_stats_hover = self
+            .router
+            .hover()
+            .and_then(|hovered| self.viewport_3d_stats_toggle_nodes.get(&hovered).copied());
+        match next_stats_hover {
+            Some((vp_node, _, _)) => {
+                if self.viewport_3d_stats_hovered.len() != 1
+                    || self.viewport_3d_stats_hovered.get(&vp_node).copied() != Some(true)
+                {
+                    self.viewport_3d_stats_hovered.clear();
+                    self.viewport_3d_stats_hovered.insert(vp_node, true);
+                    gizmo_hover_changed = true;
+                }
+            }
+            None => {
+                if !self.viewport_3d_stats_hovered.is_empty() {
+                    self.viewport_3d_stats_hovered.clear();
+                    gizmo_hover_changed = true;
+                }
+            }
+        }
         if gizmo_hover_changed {
             self.force_rebuild = true;
             flags = flags.merge(DirtyFlags::PAINT);
@@ -16711,8 +16861,13 @@ impl<A: Application> AppRuntime<A> {
             self.viewport_3d_pending_events
                 .push((viewport_id, unbound_widgets::Viewport3DEvent::DragEnd));
         }
-        if !self.viewport_3d_gizmo_hovered.is_empty() {
+        if !self.viewport_3d_gizmo_hovered.is_empty()
+            || !self.viewport_3d_toolbar_hovered.is_empty()
+            || !self.viewport_3d_stats_hovered.is_empty()
+        {
             self.viewport_3d_gizmo_hovered.clear();
+            self.viewport_3d_toolbar_hovered.clear();
+            self.viewport_3d_stats_hovered.clear();
             self.force_rebuild = true;
         }
         let cancelled = self.router.cancel();
@@ -18538,6 +18693,8 @@ impl<A: Application> AppRuntime<A> {
             );
             let layout_started = Instant::now();
             self.viewport_3d_gizmo_nodes.clear();
+            self.viewport_3d_toolbar_nodes.clear();
+            self.viewport_3d_stats_toggle_nodes.clear();
             self.layout_pending(pass_dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
             layout_elapsed_ms += layout_started.elapsed().as_secs_f32() * 1000.0;
             if convergence_pass == 0 {
@@ -21502,6 +21659,23 @@ impl<A: Application> AppRuntime<A> {
                         ),
                     ));
                 }
+                if let Some(&(_, viewport_id, action, current_shading)) =
+                    self.viewport_3d_toolbar_nodes.get(&target)
+                {
+                    self.viewport_3d_pending_events.push((
+                        viewport_id,
+                        unbound_widgets::toolbar_action_to_event(action, current_shading),
+                    ));
+                }
+                let mut stats_toggle_dirty = DirtyFlags::NONE;
+                if let Some(&(vp_node, _, currently_expanded)) =
+                    self.viewport_3d_stats_toggle_nodes.get(&target)
+                {
+                    self.viewport_3d_stats_expanded
+                        .insert(vp_node, !currently_expanded);
+                    self.force_rebuild = true;
+                    stats_toggle_dirty = DirtyFlags::PAINT;
+                }
                 let (dirty, stopped_at) =
                     self.dispatch_bubbling_inner("Click", target, |ancestor| AppEvent::Click {
                         node: ancestor,
@@ -21509,7 +21683,7 @@ impl<A: Application> AppRuntime<A> {
                         count,
                     });
                 self.last_click_consumed_target = stopped_at;
-                dirty
+                dirty.merge(stats_toggle_dirty)
             }
             PointerEvent::DoubleClick { target, position } => {
                 let suppressed = core::mem::take(&mut self.suppress_scrollbar_double_click)

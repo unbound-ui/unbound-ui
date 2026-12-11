@@ -46,6 +46,9 @@ pub mod title_bar;
 pub mod tree_search_filter;
 pub mod vertical_tab_strip;
 pub mod viewport_3d_camera_inspector;
+pub mod viewport_3d_scale_bar;
+pub mod viewport_3d_stats_overlay;
+pub mod viewport_3d_toolbar;
 pub mod workspace_chrome;
 pub mod workspace_spaces_flyout;
 
@@ -1621,6 +1624,7 @@ pub use viewport_3d::{
     Viewport3DHudConfig, Viewport3DNavigationConfig, Viewport3DNavigationPreset,
     Viewport3DPointerTracker, ViewportCamera3D, ViewportCameraConstraints, ViewportId,
     ViewportUpAxis, clamp_render_scale, compute_viewport_physical_extent, emit_viewport_3d,
+    emit_viewport_3d_with_shaper,
 };
 pub use viewport_3d_camera_inspector::{
     CAMERA_INSPECTOR_DEFAULT_TARGET_RANGE, CAMERA_INSPECTOR_DEFAULT_WIDTH,
@@ -1630,6 +1634,26 @@ pub use viewport_3d_camera_inspector::{
     camera_inspector_drag_event_with_target_range, camera_inspector_event_for_hit,
     compute_camera_inspector_layout, emit_viewport_3d_camera_inspector,
     emit_viewport_3d_camera_inspector_with_shaper,
+};
+pub use viewport_3d_scale_bar::{
+    VIEWPORT_3D_SCALE_BAR_BG_SUB_OFFSET, VIEWPORT_3D_SCALE_BAR_DEFAULT_MARGIN,
+    VIEWPORT_3D_SCALE_BAR_DEFAULT_WIDTH_PX, VIEWPORT_3D_SCALE_BAR_DEFAULT_Z,
+    Viewport3DScaleBarDesc, Viewport3DScaleBarMetrics, compute_world_scale_bar,
+    compute_world_scale_bar_with_unit, emit_viewport_3d_scale_bar,
+    emit_viewport_3d_scale_bar_with_shaper,
+};
+pub use viewport_3d_stats_overlay::{
+    VIEWPORT_3D_STATS_BG_SUB_OFFSET, VIEWPORT_3D_STATS_DEFAULT_COLLAPSE_WIDTH,
+    VIEWPORT_3D_STATS_DEFAULT_MARGIN, VIEWPORT_3D_STATS_DEFAULT_Z,
+    VIEWPORT_3D_STATS_TOGGLE_SUB_OFFSET, Viewport3DStatsData, Viewport3DStatsOverlayDesc,
+    Viewport3DStatsOverlayLabels, emit_viewport_3d_stats_overlay,
+    emit_viewport_3d_stats_overlay_with_shaper,
+};
+pub use viewport_3d_toolbar::{
+    VIEWPORT_3D_TOOLBAR_BG_SUB_OFFSET, VIEWPORT_3D_TOOLBAR_DEFAULT_MARGIN,
+    VIEWPORT_3D_TOOLBAR_DEFAULT_Z, Viewport3DToolbarAction, Viewport3DToolbarDesc,
+    Viewport3DToolbarLabels, cycle_shading_mode, emit_viewport_3d_toolbar,
+    emit_viewport_3d_toolbar_with_shaper, toolbar_action_to_event,
 };
 
 // ---------------------------------------------------------------------------

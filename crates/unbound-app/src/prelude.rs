@@ -187,6 +187,26 @@ pub use unbound_widgets::viewport_3d_camera_inspector::{
     compute_camera_inspector_layout, emit_viewport_3d_camera_inspector,
     emit_viewport_3d_camera_inspector_with_shaper,
 };
+pub use unbound_widgets::viewport_3d_scale_bar::{
+    VIEWPORT_3D_SCALE_BAR_BG_SUB_OFFSET, VIEWPORT_3D_SCALE_BAR_DEFAULT_MARGIN,
+    VIEWPORT_3D_SCALE_BAR_DEFAULT_WIDTH_PX, VIEWPORT_3D_SCALE_BAR_DEFAULT_Z,
+    Viewport3DScaleBarDesc, Viewport3DScaleBarMetrics, compute_world_scale_bar,
+    compute_world_scale_bar_with_unit, emit_viewport_3d_scale_bar,
+    emit_viewport_3d_scale_bar_with_shaper,
+};
+pub use unbound_widgets::viewport_3d_stats_overlay::{
+    VIEWPORT_3D_STATS_BG_SUB_OFFSET, VIEWPORT_3D_STATS_DEFAULT_COLLAPSE_WIDTH,
+    VIEWPORT_3D_STATS_DEFAULT_MARGIN, VIEWPORT_3D_STATS_DEFAULT_Z,
+    VIEWPORT_3D_STATS_TOGGLE_SUB_OFFSET, Viewport3DStatsData, Viewport3DStatsOverlayDesc,
+    Viewport3DStatsOverlayLabels, emit_viewport_3d_stats_overlay,
+    emit_viewport_3d_stats_overlay_with_shaper,
+};
+pub use unbound_widgets::viewport_3d_toolbar::{
+    VIEWPORT_3D_TOOLBAR_BG_SUB_OFFSET, VIEWPORT_3D_TOOLBAR_DEFAULT_MARGIN,
+    VIEWPORT_3D_TOOLBAR_DEFAULT_Z, Viewport3DToolbarAction, Viewport3DToolbarDesc,
+    Viewport3DToolbarLabels, cycle_shading_mode, emit_viewport_3d_toolbar,
+    emit_viewport_3d_toolbar_with_shaper, toolbar_action_to_event,
+};
 pub use unbound_widgets::virtual_masonry::MasonryItem;
 pub use unbound_widgets::{
     ADDRESS_BAR_FONT_SIZE, ADDRESS_BAR_HEIGHT, AddressBarDesc, AddressBarDropdownLayout,

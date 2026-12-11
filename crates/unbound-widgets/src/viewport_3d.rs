@@ -17,9 +17,19 @@ pub use unbound_gpu::{
 };
 use unbound_input::{CursorKind, HitRegion, PointerButton, Shape};
 use unbound_math::{f16, Rect, Vec2};
+use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::orientation_gizmo_3d::{OrientationGizmo3DDesc, emit_orientation_gizmo_3d};
+use crate::viewport_3d_scale_bar::{
+    Viewport3DScaleBarDesc, emit_viewport_3d_scale_bar_with_shaper,
+};
+use crate::viewport_3d_stats_overlay::{
+    Viewport3DStatsOverlayDesc, emit_viewport_3d_stats_overlay_with_shaper,
+};
+use crate::viewport_3d_toolbar::{
+    Viewport3DToolbarDesc, emit_viewport_3d_toolbar_with_shaper,
+};
 use crate::primitive::{focus_ring, instance};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -490,6 +500,38 @@ pub enum Viewport3DHudAnchor {
     BottomRight,
 }
 
+/// Computes an anchored HUD rectangle inside `host_rect` with uniform inset `margin`.
+#[must_use]
+pub(crate) fn anchor_hud_rect(
+    host_rect: Rect,
+    size: Vec2,
+    anchor: Viewport3DHudAnchor,
+    margin: f32,
+) -> Rect {
+    let w = size.x.max(0.0).min((host_rect.width() - margin * 2.0).max(0.0));
+    let h = size.y.max(0.0).min((host_rect.height() - margin * 2.0).max(0.0));
+    let x = match anchor {
+        Viewport3DHudAnchor::TopLeft | Viewport3DHudAnchor::BottomLeft => {
+            host_rect.origin.x + margin
+        }
+        Viewport3DHudAnchor::TopCenter | Viewport3DHudAnchor::BottomCenter => {
+            host_rect.origin.x + (host_rect.width() - w) * 0.5
+        }
+        Viewport3DHudAnchor::TopRight | Viewport3DHudAnchor::BottomRight => {
+            host_rect.max().x - margin - w
+        }
+    };
+    let y = match anchor {
+        Viewport3DHudAnchor::TopLeft
+        | Viewport3DHudAnchor::TopCenter
+        | Viewport3DHudAnchor::TopRight => host_rect.origin.y + margin,
+        Viewport3DHudAnchor::BottomLeft
+        | Viewport3DHudAnchor::BottomCenter
+        | Viewport3DHudAnchor::BottomRight => host_rect.max().y - margin - h,
+    };
+    Rect::new(x, y, w, h)
+}
+
 /// Declarative slot configuration for built-in HUD decorations hosted on a single `Viewport3D`.
 ///
 /// Reserves corner and edge anchors for companion HUD widgets (`Viewport3DToolbar`,
@@ -596,6 +638,12 @@ pub struct Viewport3DDesc<'a> {
     pub z: u16,
     /// Optional built-in 6-axis orientation gizmo rendered on the same container above the 3D surface.
     pub gizmo: Option<OrientationGizmo3DDesc<'a>>,
+    /// Optional built-in floating toolbar HUD slot rendered above the 3D surface.
+    pub toolbar: Option<Viewport3DToolbarDesc<'a>>,
+    /// Optional built-in corner statistics overlay HUD slot rendered above the 3D surface.
+    pub stats_overlay: Option<Viewport3DStatsOverlayDesc<'a>>,
+    /// Optional built-in world-space scale bar HUD slot rendered above the 3D surface.
+    pub scale_bar: Option<Viewport3DScaleBarDesc<'a>>,
     /// Declarative built-in HUD slot anchors and visibility flags.
     pub hud: Viewport3DHudConfig,
 }
@@ -626,6 +674,9 @@ impl<'a> Viewport3DDesc<'a> {
             alt: "",
             z: VIEWPORT_3D_DEFAULT_Z,
             gizmo: None,
+            toolbar: None,
+            stats_overlay: None,
+            scale_bar: None,
             hud: Viewport3DHudConfig::default(),
         }
     }
@@ -740,6 +791,57 @@ impl<'a> Viewport3DDesc<'a> {
         self
     }
 
+    /// Attaches a built-in [`Viewport3DToolbarDesc`] to this viewport.
+    #[must_use]
+    pub fn with_toolbar(mut self, toolbar: Viewport3DToolbarDesc<'a>) -> Self {
+        self.hud.show_toolbar = true;
+        self.hud.toolbar_anchor = toolbar.anchor;
+        self.toolbar = Some(toolbar);
+        self
+    }
+
+    /// Detaches any built-in floating toolbar from this viewport.
+    #[must_use]
+    pub fn without_toolbar(mut self) -> Self {
+        self.hud.show_toolbar = false;
+        self.toolbar = None;
+        self
+    }
+
+    /// Attaches a built-in [`Viewport3DStatsOverlayDesc`] to this viewport.
+    #[must_use]
+    pub fn with_stats_overlay(mut self, stats: Viewport3DStatsOverlayDesc<'a>) -> Self {
+        self.hud.show_stats = true;
+        self.hud.stats_anchor = stats.anchor;
+        self.stats_overlay = Some(stats);
+        self
+    }
+
+    /// Detaches any built-in statistics overlay from this viewport.
+    #[must_use]
+    pub fn without_stats_overlay(mut self) -> Self {
+        self.hud.show_stats = false;
+        self.stats_overlay = None;
+        self
+    }
+
+    /// Attaches a built-in [`Viewport3DScaleBarDesc`] to this viewport.
+    #[must_use]
+    pub fn with_scale_bar(mut self, scale_bar: Viewport3DScaleBarDesc<'a>) -> Self {
+        self.hud.show_scale_bar = true;
+        self.hud.scale_bar_anchor = scale_bar.anchor;
+        self.scale_bar = Some(scale_bar);
+        self
+    }
+
+    /// Detaches any built-in scale bar from this viewport.
+    #[must_use]
+    pub fn without_scale_bar(mut self) -> Self {
+        self.hud.show_scale_bar = false;
+        self.scale_bar = None;
+        self
+    }
+
     /// Configures built-in HUD slot placement and visibility flags.
     #[must_use]
     pub const fn with_hud(mut self, hud: Viewport3DHudConfig) -> Self {
@@ -762,6 +864,41 @@ pub fn emit_viewport_3d(
     desc: &Viewport3DDesc<'_>,
     state: ControlState,
 ) -> WidgetOutput {
+    emit_viewport_3d_with_shaper(node, rect, desc, state, |_, _, _| Vec::new())
+}
+
+fn merge_hud_output(
+    primitives: &mut Vec<GpuPrimitiveInstance>,
+    payloads: &mut Vec<GpuPayload>,
+    sub_hits: &mut Vec<HitRegion>,
+    hud_out: WidgetOutput,
+) {
+    let payload_offset = payloads.len() as u32;
+    for mut prim in hud_out.primitives {
+        if matches!(
+            prim.prim_type(),
+            PrimType::Curve | PrimType::Image | PrimType::Glyph | PrimType::GlyphColor
+        ) {
+            prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_offset);
+        }
+        primitives.push(prim);
+    }
+    payloads.extend(hud_out.payloads);
+    sub_hits.extend(hud_out.sub_hits);
+}
+
+/// Emits the 3D viewport container and any attached built-in HUD slots using `shape` for HUD text.
+#[must_use]
+pub fn emit_viewport_3d_with_shaper<F>(
+    node: u64,
+    rect: Rect,
+    desc: &Viewport3DDesc<'_>,
+    state: ControlState,
+    mut shape: F,
+) -> WidgetOutput
+where
+    F: FnMut(&str, Vec2, f32) -> Vec<GlyphQuad>,
+{
     let valid_rect = rect.origin.x.is_finite()
         && rect.origin.y.is_finite()
         && rect.size.x.is_finite()
@@ -880,25 +1017,56 @@ pub fn emit_viewport_3d(
     });
 
     let mut sub_hits = Vec::new();
+    let min_hud_z = desc.z.saturating_add(10);
     if let Some(gizmo) = &desc.gizmo {
         let mut gizmo_desc = gizmo.clone();
-        let min_gizmo_z = desc.z.saturating_add(10);
-        if gizmo_desc.z < min_gizmo_z {
-            gizmo_desc.z = min_gizmo_z;
+        if gizmo_desc.z < min_hud_z {
+            gizmo_desc.z = min_hud_z;
         }
         let gizmo_out = emit_orientation_gizmo_3d(node, rect, &gizmo_desc, state);
-        let payload_offset = payloads.len() as u32;
-        for mut prim in gizmo_out.primitives {
-            if matches!(
-                prim.prim_type(),
-                PrimType::Curve | PrimType::Image | PrimType::Glyph
-            ) {
-                prim.extra_payload_idx = prim.extra_payload_idx.saturating_add(payload_offset);
-            }
-            primitives.push(prim);
+        merge_hud_output(&mut primitives, &mut payloads, &mut sub_hits, gizmo_out);
+    }
+    if let Some(toolbar) = &desc.toolbar {
+        let mut toolbar_desc = *toolbar;
+        if toolbar_desc.z < min_hud_z {
+            toolbar_desc.z = min_hud_z;
         }
-        payloads.extend(gizmo_out.payloads);
-        sub_hits.extend(gizmo_out.sub_hits);
+        let toolbar_out = emit_viewport_3d_toolbar_with_shaper(
+            node,
+            rect,
+            &toolbar_desc,
+            state,
+            &mut shape,
+        );
+        merge_hud_output(&mut primitives, &mut payloads, &mut sub_hits, toolbar_out);
+    }
+    if let Some(stats) = &desc.stats_overlay {
+        let mut stats_desc = *stats;
+        if stats_desc.z < min_hud_z {
+            stats_desc.z = min_hud_z;
+        }
+        let stats_out = emit_viewport_3d_stats_overlay_with_shaper(
+            node,
+            rect,
+            &stats_desc,
+            state,
+            &mut shape,
+        );
+        merge_hud_output(&mut primitives, &mut payloads, &mut sub_hits, stats_out);
+    }
+    if let Some(scale_bar) = &desc.scale_bar {
+        let mut scale_desc = *scale_bar;
+        if scale_desc.z < min_hud_z {
+            scale_desc.z = min_hud_z;
+        }
+        let scale_out = emit_viewport_3d_scale_bar_with_shaper(
+            node,
+            rect,
+            &scale_desc,
+            state,
+            &mut shape,
+        );
+        merge_hud_output(&mut primitives, &mut payloads, &mut sub_hits, scale_out);
     }
 
     let mut a11y = A11yNode::new(Role::Image, desc.alt.to_owned(), rect).disabled(state.disabled);

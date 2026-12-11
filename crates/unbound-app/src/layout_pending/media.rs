@@ -621,6 +621,9 @@ impl<A: Application> AppRuntime<A> {
             alt,
             z,
             gizmo,
+            toolbar,
+            stats_overlay,
+            scale_bar,
             hud,
         } = &entry.spec
         else {
@@ -675,6 +678,57 @@ impl<A: Application> AppRuntime<A> {
                     z: entry.z_base.saturating_add(g.z),
                 }
             });
+            let resolved_toolbar = toolbar.as_ref().map(|t| {
+                let auto_hovered = self.viewport_3d_toolbar_hovered.get(&entry.key).copied();
+                unbound_widgets::Viewport3DToolbarDesc {
+                    shading_mode: t.shading_mode,
+                    projection: t.projection,
+                    show_grid: t.show_grid,
+                    show_aabb: t.show_aabb,
+                    turntable_enabled: t.turntable_enabled,
+                    anchor: t.anchor,
+                    margin: t.margin,
+                    z: entry.z_base.saturating_add(t.z),
+                    hovered_action: t.hovered_action.or(auto_hovered),
+                    active_action: t.active_action,
+                    interactive: t.interactive,
+                    labels: unbound_widgets::Viewport3DToolbarLabels::default(),
+                    alt: t.alt.as_str(),
+                }
+            });
+            let resolved_stats = stats_overlay.as_ref().map(|s| {
+                let auto_hovered = self
+                    .viewport_3d_stats_hovered
+                    .get(&entry.key)
+                    .copied()
+                    .unwrap_or(false);
+                let user_expanded = self.viewport_3d_stats_expanded.get(&entry.key).copied();
+                unbound_widgets::Viewport3DStatsOverlayDesc {
+                    stats: s.stats,
+                    collapse_width: s.collapse_width,
+                    expanded_override: s.expanded_override.or(user_expanded),
+                    anchor: s.anchor,
+                    margin: s.margin,
+                    z: entry.z_base.saturating_add(s.z),
+                    hovered_toggle: s.hovered_toggle || auto_hovered,
+                    interactive: s.interactive,
+                    labels: unbound_widgets::Viewport3DStatsOverlayLabels::default(),
+                    alt: s.alt.as_str(),
+                }
+            });
+            let resolved_scale_bar =
+                scale_bar
+                    .as_ref()
+                    .map(|sb| unbound_widgets::Viewport3DScaleBarDesc {
+                        camera: sb.camera,
+                        target_width_px: sb.target_width_px,
+                        unit_label: sb.unit_label.as_str(),
+                        anchor: sb.anchor,
+                        margin: sb.margin,
+                        z: entry.z_base.saturating_add(sb.z),
+                        interactive: sb.interactive,
+                        alt: sb.alt.as_str(),
+                    });
             let resolved_desc = unbound_widgets::Viewport3DDesc {
                 viewport_id: *viewport_id,
                 size: *size,
@@ -691,9 +745,27 @@ impl<A: Application> AppRuntime<A> {
                 alt: alt.as_str(),
                 z: entry.z_base.saturating_add(*z),
                 gizmo: resolved_gizmo,
+                toolbar: resolved_toolbar,
+                stats_overlay: resolved_stats,
+                scale_bar: resolved_scale_bar,
                 hud: *hud,
             };
-            let mut out = unbound_widgets::emit_viewport_3d(entry.key, rect, &resolved_desc, state);
+            let mut out = unbound_widgets::emit_viewport_3d_with_shaper(
+                entry.key,
+                rect,
+                &resolved_desc,
+                state,
+                |text, origin, font_size| {
+                    text_ctx.shape_line(
+                        text,
+                        Rect::new(origin.x, origin.y, 400.0, font_size * 1.4),
+                        font_size,
+                        400,
+                        unbound_widgets::AlignX::Left,
+                        unbound_widgets::AlignY::Top,
+                    )
+                },
+            );
             if i32::from(entry.z_base) >= PORTAL_Z_BASE {
                 if let Some(hit) = out.hit.as_mut() {
                     hit.layer = unbound_input::PORTAL_LAYER;
@@ -721,6 +793,24 @@ impl<A: Application> AppRuntime<A> {
                             (entry.key, *viewport_id, axis, g.camera.up_axis),
                         );
                     }
+                }
+            }
+            if let Some(t) = toolbar.as_ref() {
+                if t.interactive && !state.disabled {
+                    for action in unbound_widgets::Viewport3DToolbarAction::ALL {
+                        self.viewport_3d_toolbar_nodes.insert(
+                            action.hit_node(entry.key),
+                            (entry.key, *viewport_id, action, t.shading_mode),
+                        );
+                    }
+                }
+            }
+            if let Some(s) = resolved_stats.as_ref() {
+                if s.interactive && !state.disabled {
+                    self.viewport_3d_stats_toggle_nodes.insert(
+                        unbound_widgets::Viewport3DStatsOverlayDesc::toggle_hit_node(entry.key),
+                        (entry.key, *viewport_id, s.is_expanded(rect)),
+                    );
                 }
             }
             self.viewport_3d_last_entries.push(Viewport3DFrameEntry {
