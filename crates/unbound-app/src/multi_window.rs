@@ -1163,6 +1163,8 @@ pub struct MultiWindowCoordinator<A: Application> {
     active_drag_hud: Option<unbound_widgets::DragFeedbackHudSpec>,
     /// Composite visual payload (`SharedSnapshotTexture` + HUD + count badge) for `DragProxy`.
     active_drag_composite: Option<DragProxyCompositePayload>,
+    /// 应用层通过 `WindowCommand::SyncDragProxyComposite` 同步的透明代理窗复合渲染内容。
+    active_drag_proxy_content: Option<crate::DragProxyContent>,
     /// 当前驱动 `GhostPurpose::TearOutPreview` 幽灵窗贴图的真实帧 RGBA8 快照（若有）。
     active_tear_out_snapshot: Option<crate::TearOutFrameSnapshot>,
     /// Count of cross-window hover wakes issued to target windows.
@@ -1297,6 +1299,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
             drag_arbitrator: unbound_workspace::DragSessionArbitrator::new(),
             active_drag_hud: None,
             active_drag_composite: None,
+            active_drag_proxy_content: None,
             active_tear_out_snapshot: None,
             cross_drag_wake_count: 0,
             window_opacities: FxHashMap::default(),
@@ -1848,6 +1851,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     bound_ctx.config.floating_policy.ghost_purpose = Some(proxy.purpose);
                     bound_ctx.set_screen_origin((proxy.outer_rect.x, proxy.outer_rect.y));
                     bound_ctx.set_outer_bounds(proxy.outer_rect);
+                }
+                if proxy.purpose == GhostPurpose::DragProxy {
+                    self.push_drag_proxy_content_to_window(id);
                 }
             }
         }
@@ -3075,6 +3081,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
             placed.size.x.round().max(1.0) as u32,
             placed.size.y.round().max(1.0) as u32,
         );
+        let content = crate::DragProxyContent::hud_only(spec.clone());
+        self.active_drag_hud = Some(spec);
+        self.active_drag_proxy_content = Some(content);
         self.sync_drag_proxy_ghost_state_with_purpose(
             source_window,
             &layout.primary_label,
@@ -3082,8 +3091,47 @@ impl<A: Application> MultiWindowCoordinator<A> {
             true,
             GhostPurpose::DragProxy,
         );
-        self.active_drag_hud = Some(spec);
+        if let Some(proxy_id) = self.floating_host.drag_proxy().and_then(|p| p.window_id) {
+            self.push_drag_proxy_content_to_window(proxy_id);
+        }
         layout
+    }
+
+    /// 同步透明拖拽代理窗（`GhostPurpose::DragProxy`）的位置、可见性与复合渲染内容，
+    /// 并立即将内容注入已绑定的代理窗运行时以走标准 `UiWidget` + `TextCtx` 完整塑形。
+    pub fn sync_drag_proxy_composite_state(
+        &mut self,
+        source_window: WindowId,
+        title: &str,
+        desired_rect: ScreenRect,
+        visible: bool,
+        content: crate::DragProxyContent,
+    ) {
+        self.active_drag_hud = Some(content.hud_spec.clone());
+        self.active_drag_proxy_content = Some(content);
+        self.sync_drag_proxy_ghost_state_with_purpose(
+            source_window,
+            title,
+            desired_rect,
+            visible,
+            GhostPurpose::DragProxy,
+        );
+        if let Some(proxy_id) = self.floating_host.drag_proxy().and_then(|p| p.window_id) {
+            self.push_drag_proxy_content_to_window(proxy_id);
+        }
+    }
+
+    /// 将当前活跃的 `active_drag_proxy_content` 推送至指定 `DragProxy` 窗口运行时并请求重绘。
+    fn push_drag_proxy_content_to_window(&mut self, proxy_id: WindowId) {
+        let content = self.active_drag_proxy_content.clone().or_else(|| {
+            self.active_drag_hud
+                .clone()
+                .map(crate::DragProxyContent::hud_only)
+        });
+        if let Some(ctx) = self.registry.get_mut(proxy_id) {
+            ctx.runtime.set_drag_proxy_content(content);
+            ctx.pacer.request_immediate(Instant::now());
+        }
     }
 
     /// 清除当前拖拽反馈胶囊、真实帧快照并关闭关联的拖拽幽灵窗。
@@ -3321,11 +3369,13 @@ impl<A: Application> MultiWindowCoordinator<A> {
         }
         self.active_drag_hud = None;
         self.active_drag_composite = None;
+        self.active_drag_proxy_content = None;
         if let Some(pooled_id) = self.floating_host.hide_pooled_drag_proxy() {
             self.registry.set_visible(pooled_id, false);
             if let Some(ctx) = self.registry.get_mut(pooled_id) {
                 ctx.config.visible = false;
                 ctx.runtime.set_cross_window_drag_target(None);
+                ctx.runtime.set_drag_proxy_content(None);
                 ctx.pacer.set_visible(false);
             }
             let sync = self
@@ -4304,6 +4354,20 @@ impl<A: Application> MultiWindowCoordinator<A> {
                 } => {
                     self.sync_drag_proxy_ghost_state(source_id, &title, screen_rect, visible);
                 }
+                WindowCommand::SyncDragProxyComposite {
+                    title,
+                    screen_rect,
+                    visible,
+                    content,
+                } => {
+                    self.sync_drag_proxy_composite_state(
+                        source_id,
+                        &title,
+                        screen_rect,
+                        visible,
+                        content,
+                    );
+                }
                 WindowCommand::CloseDragProxyGhost => {
                     self.close_drag_proxy_ghost_window();
                 }
@@ -4783,6 +4847,9 @@ impl<A: Application> MultiWindowCoordinator<A> {
                         bound_ctx.set_screen_origin((initial_rect.x, initial_rect.y));
                         bound_ctx.set_outer_bounds(initial_rect);
                     }
+                    if proxy.purpose == GhostPurpose::DragProxy {
+                        self.push_drag_proxy_content_to_window(id);
+                    }
                 }
             }
             window.set_always_on_top(eff.always_on_top);
@@ -5029,6 +5096,7 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     other @ (WindowCommand::BeginCrossWindowDrag { .. }
                     | WindowCommand::EndCrossWindowDrag { .. }
                     | WindowCommand::SyncDragProxyGhost { .. }
+                    | WindowCommand::SyncDragProxyComposite { .. }
                     | WindowCommand::CloseDragProxyGhost
                     | WindowCommand::SetTargetOuterPosition { .. }
                     | WindowCommand::SetTargetVisible { .. }
@@ -5187,6 +5255,14 @@ impl<A: Application> MultiWindowCoordinator<A> {
                     visible,
                 } => {
                     self.sync_drag_proxy_ghost_state(id, &title, screen_rect, visible);
+                }
+                WindowCommand::SyncDragProxyComposite {
+                    title,
+                    screen_rect,
+                    visible,
+                    content,
+                } => {
+                    self.sync_drag_proxy_composite_state(id, &title, screen_rect, visible, content);
                 }
                 WindowCommand::CloseDragProxyGhost => {
                     self.close_drag_proxy_ghost_window();
@@ -5949,7 +6025,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                             .wheel(owner_ctx.pointer, Vec2::new(delta_x as f32, delta_y as f32));
                     }
                     PlatformEvent::CaptureLost => {
-                        let _ = owner_ctx.runtime.cancel_pointer();
+                        if !owner_ctx.runtime.is_outbound_drag_active() {
+                            let _ = owner_ctx.runtime.cancel_pointer();
+                        }
                         owner_ctx.pacer.note_activity(Instant::now());
                     }
                     PlatformEvent::CloseRequested => {
@@ -6231,7 +6309,9 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
                 }
             }
             PlatformEvent::CaptureLost => {
-                let _ = ctx.runtime.cancel_pointer();
+                if !ctx.runtime.is_outbound_drag_active() {
+                    let _ = ctx.runtime.cancel_pointer();
+                }
                 ctx.pacer.note_activity(Instant::now());
             }
             PlatformEvent::Minimized(minimized) => {
@@ -7386,29 +7466,39 @@ where
         Option<Box<dyn FnMut(ExternalDragFeedback)>>,
     ) -> Result<OutboundFileDragOutcome, PlatformError>,
 {
-    struct ScopedModalGuard {
+    struct ScopedModalGuard<A: Application> {
         active: std::rc::Rc<std::cell::Cell<bool>>,
+        runtime_addr: usize,
+        _marker: std::marker::PhantomData<*mut AppRuntime<A>>,
     }
-    impl Drop for ScopedModalGuard {
+    impl<A: Application> Drop for ScopedModalGuard<A> {
         fn drop(&mut self) {
             self.active.set(false);
+            // SAFETY: 守卫严格存活在调用者栈帧 `ctx` 生命周期内且位于同一 UI 线程。
+            unsafe {
+                let runtime = &mut *(self.runtime_addr as *mut AppRuntime<A>);
+                runtime.finish_outbound_drag_handoff();
+            }
         }
     }
 
-    let _ = ctx.runtime.cancel_pointer();
+    // 仅清理底层指针按压态并标记外拖接管，绝不向应用派发误杀内部拖拽会话的 `PointerCancel`。
+    let _ = ctx.runtime.handoff_pointer_to_outbound_drag();
     let active = std::rc::Rc::new(std::cell::Cell::new(true));
-    let _guard = ScopedModalGuard {
-        active: std::rc::Rc::clone(&active),
-    };
     let runtime_ptr = std::ptr::NonNull::from(&mut ctx.runtime);
     let pacer_ptr = std::ptr::NonNull::from(&mut ctx.pacer);
+    let runtime_addr = runtime_ptr.as_ptr() as usize;
+    let pacer_addr = pacer_ptr.as_ptr() as usize;
+    let _guard = ScopedModalGuard::<A> {
+        active: std::rc::Rc::clone(&active),
+        runtime_addr,
+        _marker: std::marker::PhantomData,
+    };
     let redraw_ref: &mut dyn FnMut() = &mut on_redraw;
     let redraw_raw: *mut dyn FnMut() = std::ptr::from_mut(redraw_ref);
     // Erase the stack lifetime behind raw parts guarded by `ScopedModalGuard`.
     // SAFETY: `*mut dyn FnMut()` is a two-word fat pointer `(data, vtable)` on all Rust targets.
     let redraw_parts: [usize; 2] = unsafe { std::mem::transmute(redraw_raw) };
-    let runtime_addr = runtime_ptr.as_ptr() as usize;
-    let pacer_addr = pacer_ptr.as_ptr() as usize;
 
     let cb_active = std::rc::Rc::clone(&active);
     let callback: Box<dyn FnMut(ExternalDragFeedback)> = Box::new(move |fb| {
@@ -10886,5 +10976,173 @@ mod tests {
             ]
         );
         assert!(redraw_count >= 2);
+    }
+
+    #[test]
+    fn outbound_drag_realtime_preserves_app_drag_session_without_pointer_cancel() {
+        let pointer_cancels = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+        let drag_session_alive = std::rc::Rc::new(std::cell::Cell::new(true));
+        let feedback_while_alive = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+
+        struct DragSessionApp {
+            pointer_cancels: std::rc::Rc<std::cell::Cell<usize>>,
+            drag_session_alive: std::rc::Rc<std::cell::Cell<bool>>,
+            feedback_while_alive: std::rc::Rc<std::cell::Cell<usize>>,
+        }
+        impl Application for DragSessionApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) {}
+            fn reduce(&mut self, _: &mut (), event: AppEvent, _: &mut AppContext) -> EventOutcome {
+                match event {
+                    AppEvent::PointerCancel { .. } => {
+                        self.pointer_cancels.set(self.pointer_cancels.get() + 1);
+                        self.drag_session_alive.set(false);
+                    }
+                    AppEvent::ExternalDragFeedback(_) if self.drag_session_alive.get() => {
+                        self.feedback_while_alive
+                            .set(self.feedback_while_alive.get() + 1);
+                    }
+                    _ => {}
+                }
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _: &(), v: &mut ViewBuilder<'_>) {
+                v.text_primary(1, "DragSource", 14.0, 400);
+            }
+        }
+
+        let cfg = WindowConfig::default().with_title("OutboundNoCancel");
+        let mut ctx = WindowContext::new(
+            DragSessionApp {
+                pointer_cancels: std::rc::Rc::clone(&pointer_cancels),
+                drag_session_alive: std::rc::Rc::clone(&drag_session_alive),
+                feedback_while_alive: std::rc::Rc::clone(&feedback_while_alive),
+            },
+            &cfg,
+        );
+        // 模拟应用层已按下并进入内部拖拽。
+        let _ = ctx.runtime.frame(0.0);
+        let _ = ctx
+            .runtime
+            .pointer_down(Vec2::new(60.0, 60.0), crate::PointerButton::Left);
+
+        let req = OutboundDragRequest {
+            payload: PlatformDragPayload::from_files(vec![std::path::PathBuf::from("photo.png")]),
+            allow_copy: true,
+            allow_move: true,
+            allow_link: false,
+            excluded_hwnds: Vec::new(),
+        };
+        let driver = OutboundDragModalDriver::default();
+        assert!(driver.disable_drag_source_helper);
+
+        let outcome = run_outbound_drag_realtime(
+            &mut ctx,
+            &req,
+            driver,
+            || {},
+            |_req, _drv, cb| {
+                let mut cb = cb.expect("realtime feedback callback");
+                cb(ExternalDragFeedback {
+                    target_hwnd: Some(0xCAFE),
+                    target_process_id: None,
+                    target_process_name: Some("explorer.exe".to_owned()),
+                    target_integrity: unbound_platform::ProcessIntegrityLevel::Medium,
+                    cursor_is_no_drop: false,
+                    negotiated_effect: unbound_platform::FileDragEffect::Copy,
+                    reject_reason: None,
+                });
+                Ok(OutboundFileDragOutcome::Cancelled)
+            },
+        );
+
+        assert_eq!(outcome, OutboundFileDragOutcome::Cancelled);
+        assert_eq!(
+            pointer_cancels.get(),
+            0,
+            "run_outbound_drag_realtime must NOT emit PointerCancel before DoDragDrop"
+        );
+        assert!(
+            drag_session_alive.get(),
+            "internal drag session must survive outbound drag handoff for return-to-window drop"
+        );
+        assert_eq!(feedback_while_alive.get(), 1);
+        assert!(
+            !ctx.runtime.is_outbound_drag_active(),
+            "outbound_drag_active must reset after modal loop returns"
+        );
+    }
+
+    #[test]
+    fn sync_drag_proxy_composite_drives_transparent_proxy_text_shaping() {
+        let primary_cfg = WindowConfig::default().with_title("Primary");
+        let mut coord =
+            MultiWindowCoordinator::new(primary_cfg.clone(), |id: WindowId, _: &WindowConfig| {
+                TaggedApp {
+                    window_id: id,
+                    events: Vec::new(),
+                }
+            });
+        let primary_id = WindowId(1);
+        coord.register_headless_window(primary_id, primary_cfg);
+
+        let hud_spec = unbound_widgets::DragFeedbackHudSpec::InAppFileDrag {
+            effect: unbound_workspace::DropEffect::Copy,
+            item_count: 6,
+            target_label: Some("Favorites".to_owned()),
+            hold_progress: None,
+            reject_reason: None,
+        };
+        let content = crate::DragProxyContent::hud_only(hud_spec).with_total_count(6);
+        let screen_rect = ScreenRect::new(120, 140, 320, 120);
+
+        // 1. 应用层通过 AppRuntime::sync_drag_proxy_composite 下发命令并由协调器路由。
+        coord
+            .registry_mut()
+            .get_mut(primary_id)
+            .unwrap()
+            .runtime
+            .sync_drag_proxy_composite("Copy 6 items", screen_rect, true, content);
+        assert!(coord.route_window_commands(primary_id).is_empty());
+
+        // 2. 取出待建 DragProxy 幽灵窗并完成注册绑定，验证内容自动注入且渲染出真实字形图元。
+        let ghost_cfg = coord
+            .take_window_request()
+            .expect("SyncDragProxyComposite must spawn DragProxy ghost window");
+        assert_eq!(ghost_cfg.ghost_purpose, Some(GhostPurpose::DragProxy));
+        let proxy_id = WindowId(2);
+        coord.register_headless_window(proxy_id, ghost_cfg);
+
+        let proxy_ctx = coord.registry_mut().get_mut(proxy_id).unwrap();
+        assert!(
+            proxy_ctx.runtime.drag_proxy_content().is_some(),
+            "DragProxy window must receive composite content upon binding"
+        );
+        proxy_ctx
+            .runtime
+            .sync_physical_viewport(Vec2::new(320.0, 120.0), 1.0);
+        let _report = proxy_ctx.runtime.frame(0.0);
+        let glyph_count = proxy_ctx
+            .runtime
+            .host_primitives()
+            .iter()
+            .filter(|p| p.prim_type() == unbound_gpu::PrimType::Glyph)
+            .count();
+        assert!(
+            glyph_count > 0,
+            "DragProxy transparent window must shape HUD and count badge text via UiWidget TextCtx"
+        );
+
+        // 3. 关闭代理窗后彻底清理渲染载荷，防止残留双影。
+        coord.close_drag_proxy_ghost_window();
+        assert!(
+            coord
+                .registry()
+                .get(proxy_id)
+                .unwrap()
+                .runtime
+                .drag_proxy_content()
+                .is_none()
+        );
     }
 }

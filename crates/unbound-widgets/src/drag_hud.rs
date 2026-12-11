@@ -20,7 +20,9 @@ use unbound_workspace::DropEffect;
 
 use crate::primitive::{glyphs, instance, outlined, surface};
 use crate::snapshot::DragSnapshotComposite;
-use crate::{AlignX, AlignY, TextCtx, WidgetOutput};
+use std::sync::Arc;
+
+use crate::{AlignX, AlignY, ControlState, TextCtx, UiWidget, WidgetOutput};
 
 /// 反馈胶囊相对光标热点的默认避让偏移（逻辑/物理同坐标系）。
 pub const DRAG_HUD_CURSOR_OFFSET: Vec2 = Vec2::new(16.0, 18.0);
@@ -942,6 +944,8 @@ pub enum DragHudPlacement {
     BelowPreview,
     /// Flipped placement directly above the drag preview body near the bottom of `work_area`.
     AbovePreview,
+    /// Fallback side placement beside the drag preview body when vertical work area is constrained.
+    BesidePreview,
 }
 
 /// Active screen quadrant of [`DragCompositeLayout`] relative to the cursor hotspot.
@@ -1138,11 +1142,12 @@ impl DragCompositeLayout {
             }
         };
 
-        // Ensure vertical clearance above/below preview clears both `preview_h` and `badge_h`.
+        // 确保垂直净空同时越过 `preview_h` 与 `badge_h`。
         let body_span_h = preview_h.max(badge_dims.map_or(0.0, |(_, bh)| bh));
         let total_v_span = body_span_h + hud_gap + hud_h;
 
-        let (preview_y, hud_y, hud_placement, flipped_y) = if !has_work_area {
+        let mut vertical_constrained = false;
+        let (preview_y, mut hud_y, mut hud_placement, flipped_y) = if !has_work_area {
             let py = cursor.y + oy;
             (
                 py,
@@ -1161,7 +1166,7 @@ impl DragCompositeLayout {
                     false,
                 )
             } else {
-                // Flip vertically above cursor with HUD flipped above preview.
+                // 底部空间不足时翻转至光标上方，HUD 同步翻转到预览卡片上方。
                 let top_candidate_py = cursor.y - oy - body_span_h;
                 let top_candidate_hy = top_candidate_py - hud_gap - hud_h;
                 if top_candidate_hy >= work_area.origin.y {
@@ -1172,20 +1177,25 @@ impl DragCompositeLayout {
                         true,
                     )
                 } else {
-                    // Constrained height fallback: clamp composite inside `work_area` while keeping zero overlap.
+                    // 工作区高度足以容纳垂直组合但上下常规候选均越界：夹紧在工作区内并保持上方零重叠。
                     let min_py = work_area.origin.y + hud_h + hud_gap;
-                    let max_py = (work_area.max().y - body_span_h).max(min_py);
-                    if min_py <= work_area.max().y - body_span_h {
+                    let max_py = work_area.max().y - body_span_h;
+                    if min_py <= max_py {
                         let py = top_candidate_py.clamp(min_py, max_py);
-                        let hy = (py - hud_gap - hud_h).max(work_area.origin.y);
+                        let hy = py - hud_gap - hud_h;
                         (py, hy, DragHudPlacement::AbovePreview, true)
                     } else {
-                        let py = work_area.origin.y;
-                        let hy = (py + body_span_h + hud_gap)
-                            .min((work_area.max().y - hud_h).max(work_area.origin.y));
+                        // 垂直视口极端受限（`work_area.size.y < total_v_span`）：
+                        // 严禁把 `hud_y` 反推回 `preview_rect` 内部，后续优先尝试水平侧方放置，
+                        // 若水平亦不足则保持上下安全间距绝不重叠。
+                        vertical_constrained = true;
+                        let clamped_py = (cursor.y - body_span_h * 0.5).clamp(
+                            work_area.origin.y,
+                            (work_area.max().y - body_span_h).max(work_area.origin.y),
+                        );
                         (
-                            py,
-                            hy,
+                            clamped_py,
+                            clamped_py + body_span_h + hud_gap,
                             DragHudPlacement::BelowPreview,
                             total_v_span > work_area.size.y,
                         )
@@ -1196,17 +1206,21 @@ impl DragCompositeLayout {
 
         let mut preview_rect = Rect::new(preview_x, preview_y, preview_w, preview_h);
 
-        let count_badge = badge_label.zip(badge_dims).map(|(label, (bw, bh))| {
+        let mut count_badge = badge_label.zip(badge_dims).map(|(label, (bw, bh))| {
             let mut bx = preview_rect.max().x + badge_gap;
             if has_work_area && bx + bw > work_area.max().x {
-                // Shift preview left if needed so badge stays strictly outside `preview_rect` and inside `work_area`.
+                // 优先将预览主体左移，使多选角标严格位于 `preview_rect` 外侧且留在 `work_area` 内。
                 let max_bx = (work_area.max().x - bw).max(work_area.origin.x);
                 let shift_left = (bx - max_bx).max(0.0);
                 if preview_rect.origin.x - shift_left >= work_area.origin.x {
                     preview_rect.origin.x -= shift_left;
                     bx = preview_rect.max().x + badge_gap;
+                } else if preview_rect.origin.x - badge_gap - bw >= work_area.origin.x {
+                    // 右侧无法容纳时翻转至预览左侧安全间距处，绝不压入 `preview_rect` 内部。
+                    bx = preview_rect.origin.x - badge_gap - bw;
                 } else {
-                    bx = max_bx;
+                    // 极窄视口也保持 `badge_gap` 分离，禁止几何重叠。
+                    bx = preview_rect.max().x + badge_gap;
                 }
             }
             let by = if has_work_area {
@@ -1224,13 +1238,64 @@ impl DragCompositeLayout {
             }
         });
 
-        // Center HUD horizontally on `preview_rect`, then clamp within `work_area`.
-        let ideal_hud_x = preview_rect.origin.x + (preview_rect.size.x - hud_w) * 0.5;
-        let hud_x = if has_work_area {
-            let max_hx = (work_area.max().x - hud_w).max(work_area.origin.x);
-            ideal_hud_x.clamp(work_area.origin.x, max_hx)
+        let hud_x = if vertical_constrained && has_work_area {
+            let body_min_x = count_badge.as_ref().map_or(preview_rect.origin.x, |b| {
+                preview_rect.origin.x.min(b.rect.origin.x)
+            });
+            let body_max_x = count_badge.as_ref().map_or(preview_rect.max().x, |b| {
+                preview_rect.max().x.max(b.rect.max().x)
+            });
+            let body_span_w = body_max_x - body_min_x;
+            let side_hud_y = (preview_rect.origin.y + (body_span_h - hud_h) * 0.5).clamp(
+                work_area.origin.y,
+                (work_area.max().y - hud_h).max(work_area.origin.y),
+            );
+
+            if body_max_x + hud_gap + hud_w <= work_area.max().x {
+                // 优先放置在预览/角标右侧安全间距处。
+                hud_y = side_hud_y;
+                hud_placement = DragHudPlacement::BesidePreview;
+                body_max_x + hud_gap
+            } else if body_min_x - hud_gap - hud_w >= work_area.origin.x {
+                // 右侧空间不足时翻转至预览/角标左侧安全间距处。
+                hud_y = side_hud_y;
+                hud_placement = DragHudPlacement::BesidePreview;
+                body_min_x - hud_gap - hud_w
+            } else if body_span_w + hud_gap + hud_w <= work_area.size.x {
+                // 整体左移至 `work_area` 左边界，为右侧 HUD 腾出完整水平空间。
+                let shift = body_min_x - work_area.origin.x;
+                preview_rect.origin.x -= shift;
+                if let Some(badge) = count_badge.as_mut() {
+                    badge.rect.origin.x -= shift;
+                }
+                let shifted_body_max_x = body_max_x - shift;
+                hud_y = side_hud_y;
+                hud_placement = DragHudPlacement::BesidePreview;
+                shifted_body_max_x + hud_gap
+            } else {
+                // 极窄且极矮视口：保持与预览主体垂直分离（选择可用余量更大的一侧），绝不反推重叠。
+                let space_above = preview_rect.origin.y - work_area.origin.y;
+                let space_below = work_area.max().y - (preview_rect.origin.y + body_span_h);
+                if space_above > space_below {
+                    hud_y = preview_rect.origin.y - hud_gap - hud_h;
+                    hud_placement = DragHudPlacement::AbovePreview;
+                } else {
+                    hud_y = preview_rect.origin.y + body_span_h + hud_gap;
+                    hud_placement = DragHudPlacement::BelowPreview;
+                }
+                let ideal_hud_x = preview_rect.origin.x + (preview_rect.size.x - hud_w) * 0.5;
+                let max_hx = (work_area.max().x - hud_w).max(work_area.origin.x);
+                ideal_hud_x.clamp(work_area.origin.x, max_hx)
+            }
         } else {
-            ideal_hud_x
+            // 水平居中对齐 `preview_rect`，再夹紧于 `work_area` 内。
+            let ideal_hud_x = preview_rect.origin.x + (preview_rect.size.x - hud_w) * 0.5;
+            if has_work_area {
+                let max_hx = (work_area.max().x - hud_w).max(work_area.origin.x);
+                ideal_hud_x.clamp(work_area.origin.x, max_hx)
+            } else {
+                ideal_hud_x
+            }
         };
         let hud_rect = Rect::new(hud_x, hud_y, hud_w, hud_h);
 
@@ -1490,6 +1555,234 @@ pub fn emit_drag_composite(
         a11y: None,
         focusable: false,
         ..Default::default()
+    }
+}
+
+/// Owned visual source for [`DragCompositeWidget`] so transparent `DragProxy` windows and
+/// in-window overlays can render through standard [`UiWidget`] with full [`TextCtx`] shaping.
+#[derive(Clone, Debug)]
+pub enum DragCompositePreview {
+    /// No preview body (renders optional multi-selection count badge + `DragFeedbackHud` only).
+    None,
+    /// External GPU texture slot registered on the active renderer.
+    Texture {
+        /// External texture bindless slot returned by `register_external_texture`.
+        tex_slot: u32,
+        /// Normalized UV rectangle `[u0, v0, u1, v1]`.
+        uv_rect: [f32; 4],
+        /// Corner radius in logical dp.
+        corner_radius: f32,
+        /// Preview opacity multiplier in `0.0..=1.0`.
+        opacity: f32,
+    },
+    /// Shared inline primitive snapshot replayed verbatim in the drag proxy surface.
+    Snapshot(Arc<DragSnapshotComposite>),
+}
+
+/// Standard [`UiWidget`] carrier for a standalone `DragFeedbackHud` capsule with full [`TextCtx`] shaping.
+#[derive(Clone, Debug)]
+pub struct DragFeedbackHudWidget {
+    /// Unified drag feedback specification.
+    pub spec: DragFeedbackHudSpec,
+    /// Theme tokens used to color the capsule.
+    pub tokens: DragHudTokens,
+    /// Base Z-order for emitted primitives.
+    pub z: u16,
+}
+
+impl DragFeedbackHudWidget {
+    /// Creates a `DragFeedbackHudWidget` with standard tokens.
+    #[must_use]
+    pub fn new(spec: DragFeedbackHudSpec, z: u16) -> Self {
+        Self {
+            spec,
+            tokens: DragHudTokens::standard(),
+            z,
+        }
+    }
+}
+
+impl UiWidget for DragFeedbackHudWidget {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        build_drag_hud_layout(&self.spec).preferred_size
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        rect: Rect,
+        _control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        emit_drag_feedback_hud_with_text(
+            &self.spec,
+            rect,
+            self.tokens,
+            &[],
+            &[],
+            Some(text_ctx),
+            self.z,
+        )
+    }
+}
+
+/// Standard [`UiWidget`] carrier for the full drag composite (preview + count badge + `DragFeedbackHud`).
+///
+/// 通过标准 [`UiWidget::emit_laid_out`] 注入真实 [`TextCtx`]，确保透明代理窗（`DragProxy`）内的
+/// 主/副文案、按键提示与多选角标数字均完整塑形，杜绝空白反馈胶囊。
+#[derive(Clone, Debug)]
+pub struct DragCompositeWidget {
+    /// Owned preview source (texture slot, inline primitive snapshot, or `None`).
+    pub preview: DragCompositePreview,
+    /// Unified `DragFeedbackHud` specification.
+    pub hud_spec: DragFeedbackHudSpec,
+    /// Pre-solved non-overlapping composite layout.
+    pub layout: DragCompositeLayout,
+    /// Theme tokens for badge and HUD rendering.
+    pub tokens: DragHudTokens,
+}
+
+impl DragCompositeWidget {
+    /// Creates a composite widget using [`DragHudTokens::standard`].
+    #[must_use]
+    pub fn new(
+        preview: DragCompositePreview,
+        hud_spec: DragFeedbackHudSpec,
+        layout: DragCompositeLayout,
+    ) -> Self {
+        Self {
+            preview,
+            hud_spec,
+            layout,
+            tokens: DragHudTokens::standard(),
+        }
+    }
+
+    /// 将布局整体平移至当前控件的局部渲染坐标系，保证透明代理窗内零裁切。
+    fn shifted_layout(&self, rect: Rect) -> DragCompositeLayout {
+        let delta = rect.origin - self.layout.window_bounds.origin;
+        let shift_rect = |r: Rect| {
+            Rect::new(
+                r.origin.x + delta.x,
+                r.origin.y + delta.y,
+                r.size.x,
+                r.size.y,
+            )
+        };
+        let mut shifted = self.layout.clone();
+        shifted.preview_rect = shift_rect(self.layout.preview_rect);
+        shifted.hud_rect = shift_rect(self.layout.hud_rect);
+        shifted.envelope_rect = shift_rect(self.layout.envelope_rect);
+        shifted.window_bounds = shift_rect(self.layout.window_bounds);
+        if let Some(badge) = shifted.count_badge.as_mut() {
+            badge.rect = shift_rect(badge.rect);
+        }
+        shifted
+    }
+}
+
+impl UiWidget for DragCompositeWidget {
+    type State = ();
+
+    fn intrinsic_size(&self, _text_ctx: &mut TextCtx<'_>) -> Vec2 {
+        self.layout.window_bounds.size
+    }
+
+    fn emit_laid_out(
+        &self,
+        _node: u64,
+        rect: Rect,
+        _control: ControlState,
+        _state: &Self::State,
+        text_ctx: &mut TextCtx<'_>,
+    ) -> WidgetOutput {
+        let local_layout = self.shifted_layout(rect);
+        match &self.preview {
+            DragCompositePreview::Texture {
+                tex_slot,
+                uv_rect,
+                corner_radius,
+                opacity,
+            } => emit_drag_composite(
+                DragPreviewSource::Texture {
+                    tex_slot: *tex_slot,
+                    uv_rect: *uv_rect,
+                    corner_radius: *corner_radius,
+                    opacity: *opacity,
+                },
+                &self.hud_spec,
+                &local_layout,
+                self.tokens,
+                Some(text_ctx),
+            ),
+            DragCompositePreview::Snapshot(composite) => emit_drag_composite(
+                DragPreviewSource::Snapshot(composite.as_ref()),
+                &self.hud_spec,
+                &local_layout,
+                self.tokens,
+                Some(text_ctx),
+            ),
+            DragCompositePreview::None => {
+                let mut primitives = Vec::new();
+                let mut payloads = Vec::new();
+                if let Some(badge) = &local_layout.count_badge {
+                    let radius = badge.rect.size.y * 0.5;
+                    primitives.push(outlined(
+                        badge.rect,
+                        radius,
+                        self.tokens.badge_bg,
+                        self.tokens.bg,
+                        1.5,
+                        4.0,
+                        local_layout.badge_z,
+                    ));
+                    let shaped = text_ctx.shape_line_ellipsized(
+                        &badge.label,
+                        badge.rect,
+                        11.0,
+                        600,
+                        AlignX::Center,
+                        AlignY::Middle,
+                    );
+                    glyphs(
+                        &shaped,
+                        self.tokens.badge_text,
+                        local_layout.badge_z,
+                        &mut primitives,
+                        &mut payloads,
+                    );
+                }
+                let hud_out = emit_drag_feedback_hud_with_text(
+                    &self.hud_spec,
+                    local_layout.hud_rect,
+                    self.tokens,
+                    &[],
+                    &[],
+                    Some(text_ctx),
+                    local_layout.hud_z,
+                );
+                let hud_payload_base = u32::try_from(payloads.len()).unwrap_or(u32::MAX);
+                payloads.extend_from_slice(&hud_out.payloads);
+                for mut prim in hud_out.primitives {
+                    if WidgetOutput::primitive_uses_payload(&prim) {
+                        prim.extra_payload_idx =
+                            prim.extra_payload_idx.saturating_add(hud_payload_base);
+                    }
+                    primitives.push(prim);
+                }
+                WidgetOutput {
+                    primitives,
+                    payloads,
+                    hit: None,
+                    a11y: None,
+                    focusable: false,
+                    ..Default::default()
+                }
+            }
+        }
     }
 }
 
@@ -2020,5 +2313,147 @@ mod tests {
             .max()
             .expect("replayed snapshot primitives");
         assert!(snap_layout.hud_z > max_preview_z);
+    }
+
+    #[test]
+    fn drag_composite_layout_constrained_height_never_overlaps_preview_or_badge() {
+        let cfg = DragCompositeLayoutConfig::default();
+        let hud_spec = DragFeedbackHudSpec::TabDrag {
+            intent_label: "Move to Folder".to_owned(),
+            hierarchy_breadcrumb: vec!["Library".to_owned(), "Projects".to_owned()],
+            duplicate_copy: false,
+            nest_mode: false,
+            blocked: false,
+            reject_reason: None,
+            key_hints: vec!["Ctrl Copy".to_owned(), "Esc Cancel".to_owned()],
+        };
+        let preview_size = Vec2::new(160.0, 120.0);
+
+        // 1. 矮视口（高度 150dp < preview 120 + gap 8 + hud 66）但宽度充裕：HUD 必须翻转至侧方安全间距处。
+        let short_wide_area = Rect::new(0.0, 0.0, 900.0, 150.0);
+        let layout_side = DragCompositeLayout::solve(
+            Vec2::new(200.0, 130.0),
+            short_wide_area,
+            preview_size,
+            7,
+            &hud_spec,
+            &cfg,
+            800,
+        );
+        assert_eq!(layout_side.hud_placement, DragHudPlacement::BesidePreview);
+        assert!(
+            !layout_side.preview_rect.touches(&layout_side.hud_rect),
+            "HUD must never overlap preview in constrained height viewport"
+        );
+        let badge_side = layout_side.count_badge.as_ref().expect("count badge");
+        assert!(
+            !layout_side.preview_rect.touches(&badge_side.rect),
+            "badge must not overlap preview"
+        );
+        assert!(
+            !badge_side.rect.touches(&layout_side.hud_rect),
+            "HUD must not overlap count badge"
+        );
+        assert!(short_wide_area.contains_rect(&layout_side.envelope_rect));
+
+        // 2. 极窄极矮视口（宽高均无法并排）：严禁将 hud_y 反推回 preview_rect 内部，必须保持严格不重叠。
+        let tiny_area = Rect::new(0.0, 0.0, 200.0, 140.0);
+        let layout_tiny = DragCompositeLayout::solve(
+            Vec2::new(100.0, 120.0),
+            tiny_area,
+            preview_size,
+            3,
+            &hud_spec,
+            &cfg,
+            800,
+        );
+        assert!(
+            !layout_tiny.preview_rect.touches(&layout_tiny.hud_rect),
+            "HUD must never be pushed back into preview_rect in tiny viewport"
+        );
+        let badge_tiny = layout_tiny.count_badge.as_ref().expect("count badge");
+        assert!(!layout_tiny.preview_rect.touches(&badge_tiny.rect));
+        assert!(!badge_tiny.rect.touches(&layout_tiny.hud_rect));
+    }
+
+    #[test]
+    fn drag_composite_widget_shapes_hud_and_badge_text_via_text_ctx() {
+        let mut engine = unbound_text::TextEngine::new();
+        let mut cache = unbound_text::GlyphCache::new();
+        let mut text_ctx = TextCtx {
+            engine: &mut engine,
+            cache: &mut cache,
+            atlas_clock: 1,
+            raster_scale: 1.0,
+            caret_blink_visible: true,
+        };
+
+        let hud_spec = DragFeedbackHudSpec::TabDrag {
+            intent_label: "Copy 4 items".to_owned(),
+            hierarchy_breadcrumb: vec!["Assets".to_owned(), "Textures".to_owned()],
+            duplicate_copy: true,
+            nest_mode: false,
+            blocked: false,
+            reject_reason: None,
+            key_hints: vec!["Ctrl Copy".to_owned(), "Esc Cancel".to_owned()],
+        };
+        let layout = DragCompositeLayout::solve(
+            Vec2::new(120.0, 120.0),
+            Rect::new(0.0, 0.0, 1280.0, 720.0),
+            Vec2::new(140.0, 96.0),
+            4,
+            &hud_spec,
+            &DragCompositeLayoutConfig::default(),
+            850,
+        );
+        let widget = DragCompositeWidget::new(
+            DragCompositePreview::Texture {
+                tex_slot: 19,
+                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                corner_radius: 8.0,
+                opacity: 0.92,
+            },
+            hud_spec,
+            layout.clone(),
+        );
+        let out = widget.emit_laid_out(
+            1,
+            Rect::new(
+                0.0,
+                0.0,
+                layout.window_bounds.size.x,
+                layout.window_bounds.size.y,
+            ),
+            ControlState::default(),
+            &(),
+            &mut text_ctx,
+        );
+        assert!(out.hit.is_none());
+        assert!(out.a11y.is_none());
+        assert!(!out.focusable);
+        assert!(
+            out.primitives
+                .iter()
+                .any(|p| p.prim_type() == PrimType::Image && p.border_token_or_tex == 19),
+            "composite widget must emit preview texture primitive"
+        );
+        let badge_glyphs = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph && p.depth_u16() == layout.badge_z)
+            .count();
+        let hud_glyphs = out
+            .primitives
+            .iter()
+            .filter(|p| p.prim_type() == PrimType::Glyph && p.depth_u16() >= layout.hud_z)
+            .count();
+        assert!(
+            badge_glyphs > 0,
+            "multi-select count badge digits must be shaped into glyph primitives"
+        );
+        assert!(
+            hud_glyphs > 0,
+            "HUD primary/secondary/key-hint text must be shaped into glyph primitives"
+        );
     }
 }
