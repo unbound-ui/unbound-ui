@@ -238,7 +238,7 @@ pub enum CoordinatorPhase {
         /// 是否需要 UAC 提权。
         requires_elevation: bool,
         /// 已落盘的待应用更新事务。
-        handoff: PendingUpdateHandoff,
+        handoff: Box<PendingUpdateHandoff>,
     },
     /// 更新失败（保留诊断摘要与是否网络故障标志）。
     Failed {
@@ -480,7 +480,7 @@ impl UpdateCoordinator {
                 None
             };
             if let CoordinatorPhase::ReadyToRestart { ref handoff, .. } = next_phase {
-                guard.pending_handoff = Some(handoff.clone());
+                guard.pending_handoff = Some(handoff.as_ref().clone());
             }
             // 若外部已先一步 cancel_active 置为 Cancelled，则保持 Cancelled 不被覆盖
             if guard.phase != CoordinatorPhase::Cancelled {
@@ -648,7 +648,7 @@ impl UpdateCoordinator {
                 let next_phase = CoordinatorPhase::ReadyToRestart {
                     target_version: report.target_version.clone(),
                     requires_elevation: report.handoff.requires_elevation,
-                    handoff: report.handoff.clone(),
+                    handoff: Box::new(report.handoff.clone()),
                 };
                 self.reporter.report(UpdateProgressSnapshot::new(
                     job_id,

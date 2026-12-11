@@ -6737,7 +6737,7 @@ fn draw_navigation_view_pane(
     for emit in &nav_output.focus_emits {
         if let unbound_widgets::FocusEmit::Node(focus_node) = emit {
             if let Some(&(item_id, _)) = row_map.get(&focus_node.id.raw()) {
-                let mut cloned = focus_node.clone();
+                let mut cloned = *focus_node;
                 cloned.id = unbound_input::FocusId::new(item_id);
                 remapped_focus.push(unbound_widgets::FocusEmit::Node(cloned));
             }
