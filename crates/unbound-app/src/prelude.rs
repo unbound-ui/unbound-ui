@@ -58,7 +58,7 @@ pub use crate::tray::{
     compute_tray_menu_popup_rect,
 };
 pub use crate::viewport_3d_state::{
-    DEFAULT_TURNTABLE_SPEED_RAD_PER_SEC, MeshSurfaceTexture, Viewport3DState,
+    DEFAULT_TURNTABLE_SPEED_RAD_PER_SEC, MeshSubmeshMaterial, MeshSurfaceTexture, Viewport3DState,
 };
 pub use crate::window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 pub use crate::window_runner::{
@@ -112,10 +112,11 @@ pub use unbound_canvas::{Handle, HandleDrag, SnapGuide};
 pub use unbound_gpu::{
     CameraPresetTransition, CustomViewportPass, ExternalTextureAddressMode, ExternalTextureFilter,
     ExternalTextureFormat, HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams,
-    HdrNormalMode, HdrToneMapOp, ImageChannelMask, ManagedExternalTextureDesc, MeshShadingMode,
-    MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams, ProjectionMode, TextureAddressMode,
-    ViewPreset, ViewportCamera3D, ViewportCameraConstraints, ViewportDepthMode, ViewportId,
-    ViewportMsaa, ViewportPassContext, ViewportReadback, ViewportRenderPassDesc, ViewportUpAxis,
+    HdrNormalMode, HdrToneMapOp, ImageChannelMask, ManagedExternalTextureDesc, MeshAlphaMode,
+    MeshShadingMode, MeshSubmesh, MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams,
+    ProjectionMode, TextureAddressMode, ViewPreset, ViewportCamera3D, ViewportCameraConstraints,
+    ViewportDepthMode, ViewportId, ViewportMsaa, ViewportPassContext, ViewportReadback,
+    ViewportRenderPassDesc, ViewportUpAxis,
 };
 pub use unbound_icons::{DuotonePreset, FluentIcon, IconRenderOptions, IconSource, IconVariant};
 pub use unbound_input::{

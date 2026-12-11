@@ -37,7 +37,7 @@ use crate::data::{
 use crate::deferred_destroy::DeferredDestroyQueue;
 use crate::device::{Buffer, CompressedTextureCapabilities, FrameSync, Gpu, GpuError, MemoryKind};
 use crate::external_texture::ExternalTextureManager;
-use crate::mesh_viewport::{MeshVertex3D, MeshViewportParams};
+use crate::mesh_viewport::{MeshSubmesh, MeshVertex3D, MeshViewportParams};
 use crate::pipeline::{
     COLOR_FORMAT, DEPTH_FORMAT, ExternalTextureSlots, GraphicsPipelineSet, Pipelines,
 };
@@ -2983,7 +2983,7 @@ impl Renderer {
         )
     }
 
-    /// 上传或更新指定 3D 视口的持久化顶点与索引缓冲（支持容量复用与边线索引自动构建）。
+    /// 上传或更新指定 3D 视口的持久化顶点、索引缓冲与可选多材质子网格列表（支持容量复用与边线索引自动构建）。
     ///
     /// # Errors
     /// 当 `id` 未注册或 GPU 缓冲区分配失败时返回 [`GpuError`]。
@@ -2992,6 +2992,7 @@ impl Renderer {
         id: ViewportId,
         vertices: &[MeshVertex3D],
         indices: Option<&[u32]>,
+        submeshes: &[MeshSubmesh],
     ) -> Result<(), GpuError> {
         self.viewport_3d.upload_mesh(
             &self.gpu,
@@ -3000,6 +3001,31 @@ impl Renderer {
             id,
             vertices,
             indices,
+            submeshes,
+        )
+    }
+
+    /// 动画顶点零分配热更新：等待当前帧槽位前序围栏后原地覆写对应 VBO 环槽位，不重建索引缓冲。
+    ///
+    /// # Errors
+    /// 当 `id` 未注册、尚未上传基础网格或 GPU 缓冲区分配失败时返回 [`GpuError`]。
+    pub fn update_viewport_mesh_vertices(
+        &mut self,
+        id: ViewportId,
+        vertices: &[MeshVertex3D],
+        recompute_aabb: bool,
+    ) -> Result<(), GpuError> {
+        let frame_count = self.frames.len().max(1) as u32;
+        let frame_slot = (self.frame_index % u64::from(frame_count)) as usize;
+        self.wait_for_previous_frame()?;
+        self.viewport_3d.update_mesh_vertices(
+            &self.gpu,
+            self.pipelines.set_layout,
+            self.frame_index,
+            frame_slot,
+            id,
+            vertices,
+            recompute_aabb,
         )
     }
 

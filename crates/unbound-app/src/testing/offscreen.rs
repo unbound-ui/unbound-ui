@@ -1028,8 +1028,21 @@ impl<A: Application> OffscreenTestHarness<A> {
                     id,
                     vertices,
                     indices,
+                    submeshes,
                 } => {
-                    let _ = renderer.upload_viewport_mesh(id, &vertices, indices.as_deref());
+                    let _ = renderer.upload_viewport_mesh(
+                        id,
+                        &vertices,
+                        indices.as_deref(),
+                        &submeshes,
+                    );
+                }
+                crate::MeshViewportOp::UpdateVertices {
+                    id,
+                    vertices,
+                    recompute_aabb,
+                } => {
+                    let _ = renderer.update_viewport_mesh_vertices(id, &vertices, recompute_aabb);
                 }
                 crate::MeshViewportOp::UpdateCamera { id, camera } => {
                     let _ = renderer.update_viewport_camera(id, camera);

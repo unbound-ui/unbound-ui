@@ -38,3 +38,15 @@
 - `unbound-ui` 在 `apps/showcase` 与独立集成测试中完成全套 3D 视口套件验收后，下游仓（`dunting`、`chahu-render-debugger`）可以独立 Spec 逐步收敛，删除自研拖拽状态机、双节点叠放 hack、粗糙度灰度模拟与重复工具栏。
 - `MeshViewportRenderer` 着色器参数演进不再受 128B Push Constants 硬上限束缚，但任何新增纹理槽若突破“单槽 `Albedo | MatCap`”边界须另行发起 ADR 评审。
 - 关联架构基线：承接 ADR-0041。
+
+## 修订说明（Issue #1240）
+
+在不突破“单槽 `Albedo | MatCap` 轻量着色、不内置 3D 场景图与骨骼解算器”边界的前提下，为支撑下游多材质静态模型与骨骼蒙皮动画预览（`dunting-3d` / FBX / glTF 资产），补充以下三项轻量扩展：
+
+1. **多材质子网格切片与透明/剔除管线（`MeshSubmesh` / `MeshAlphaMode`）**：
+   - 在 `unbound-gpu` 新增 `MeshAlphaMode`（`Opaque` / `Mask { cutoff }` / `Blend`）与 `MeshSubmesh`，为实体三角形补齐背面剔除与半透明混合管线变体（`depth_write = false, blend_enable = true`），并在 `mesh_viewport.frag` 通过 `ubo.material_params.z` 支持 `Mask` 阈值丢弃；`record_viewport` 按“先 `Opaque`/`Mask`、后 `Blend`”两阶段复用现有 512 槽动态 UBO 环逐切片绘制，`submeshes` 为空时完全保持原单 draw 行为。
+   - 在 `unbound-app` 配套提供 `MeshSubmeshMaterial`（承载逻辑 `MeshSurfaceTexture` 句柄），在同步至 GPU 及 `DeviceLost` 恢复重放时自动解析为 Bindless 槽位。
+2. **动画顶点零分配热更新（`vbo_ring` + `UpdateVertices`）**：
+   - `MeshGpuSlot` 引入按在飞帧数惰性分配的 `vbo_ring`，静态网格仍仅占用 1 份 VBO；新增 `MeshViewportRenderer::update_vertices`、`MeshViewportOp::UpdateVertices` 与 `AppContext::update_viewport_mesh_vertices`，在等待当帧槽位围栏退役后原地 `memcpy` 覆写对应环形 VBO 槽位，不重建 `ibo` 与 `edge_ibo`，并支持按需跳过 AABB 重算；`MeshViewportShadow` 同步记录最新顶点与子网格列表以保障 `DeviceLost` 完整恢复。
+3. **统计卡片通用扩展行（`Viewport3DStatsOverlayDesc::extra_rows`）**：
+   - 为 `Viewport3DStatsOverlayDesc` 新增默认空切片的 `extra_rows: &'a [(&'a str, &'a str)]`，按 `5 + extra_rows.len()` 动态计算展开高度并渲染自定义指标行（如材质数、动画帧率等），免去下游二次叠放自定义卡片。

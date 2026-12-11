@@ -127,10 +127,11 @@ pub use unbound_widgets::{
 pub use unbound_app::{
     DEFAULT_TURNTABLE_SPEED_RAD_PER_SEC, ExternalTextureAddressMode, ExternalTextureFilter,
     ExternalTextureFormat, HdrAlphaMode, HdrChannelMode, HdrDiagnosticsConfig, HdrInspectorParams,
-    HdrNormalMode, HdrToneMapOp, ManagedExternalTextureDesc, MeshShadingMode, MeshSurfaceTexture,
-    MeshSurfaceTextureSlot, MeshVertex3D, MeshViewportParams, ProjectionMode, TextureAddressMode,
-    ViewPreset, Viewport3DDragMode, Viewport3DEvent, Viewport3DNavigationConfig,
-    Viewport3DNavigationPreset, Viewport3DState, ViewportCamera3D, ViewportId, ViewportUpAxis,
+    HdrNormalMode, HdrToneMapOp, ManagedExternalTextureDesc, MeshAlphaMode, MeshShadingMode,
+    MeshSubmesh, MeshSubmeshMaterial, MeshSurfaceTexture, MeshSurfaceTextureSlot, MeshVertex3D,
+    MeshViewportParams, ProjectionMode, TextureAddressMode, ViewPreset, Viewport3DDragMode,
+    Viewport3DEvent, Viewport3DNavigationConfig, Viewport3DNavigationPreset, Viewport3DState,
+    ViewportCamera3D, ViewportId, ViewportUpAxis,
 };
 pub use unbound_devtools::{
     ConsoleLevel, ConsoleSource, ConsoleSourceFilter, DevToolsConsoleEntry, DevToolsConsoleStats,

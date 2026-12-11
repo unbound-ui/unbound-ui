@@ -108,6 +108,116 @@ pub enum MeshSurfaceTextureSlot {
     MatCap(u32),
 }
 
+/// 子网格片元透明裁剪与混合模式（默认 `Opaque`）。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum MeshAlphaMode {
+    /// 完全不透明：写入深度并关闭颜色混合。
+    #[default]
+    Opaque,
+    /// Alpha 裁剪：当片元 `alpha < cutoff` 时丢弃，写入深度并关闭颜色混合。
+    Mask {
+        /// 裁剪阈值，通常位于 `[0.0, 1.0]`。
+        cutoff: f32,
+    },
+    /// 半透明混合：关闭深度写入、启用标准源 Alpha 混合，并排在不透明/裁剪子网格之后绘制。
+    Blend,
+}
+
+/// 网格多材质子切片描述符（对应单次 `cmd_draw_indexed` 调用）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MeshSubmesh {
+    /// 起始索引偏移（`first_index`）。
+    pub index_offset: u32,
+    /// 本子网格绘制的索引数量（`index_count`）。
+    pub index_count: u32,
+    /// 表面基础色乘子（线性 RGBA）。
+    pub base_color: [f32; 4],
+    /// GGX 粗糙度（`[0.04, 1.0]`）。
+    pub roughness: f32,
+    /// GGX 金属度（`[0.0, 1.0]`）。
+    pub metallic: f32,
+    /// 单槽 Bindless 表面纹理（`None` / `Albedo(slot)` / `MatCap(slot)`）。
+    pub surface_texture: MeshSurfaceTextureSlot,
+    /// Alpha 裁剪或混合模式（默认 `Opaque`）。
+    pub alpha_mode: MeshAlphaMode,
+    /// 是否双面渲染（`false` 时启用背面剔除）。
+    pub double_sided: bool,
+}
+
+impl Default for MeshSubmesh {
+    fn default() -> Self {
+        Self {
+            index_offset: 0,
+            index_count: 0,
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            roughness: 0.45,
+            metallic: 0.0,
+            surface_texture: MeshSurfaceTextureSlot::None,
+            alpha_mode: MeshAlphaMode::Opaque,
+            double_sided: true,
+        }
+    }
+}
+
+impl MeshSubmesh {
+    /// 创建指定索引区间且使用默认材质参数的子网格描述符。
+    #[must_use]
+    pub const fn new(index_offset: u32, index_count: u32) -> Self {
+        Self {
+            index_offset,
+            index_count,
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            roughness: 0.45,
+            metallic: 0.0,
+            surface_texture: MeshSurfaceTextureSlot::None,
+            alpha_mode: MeshAlphaMode::Opaque,
+            double_sided: true,
+        }
+    }
+
+    /// 设置基础色乘子（线性 RGBA）。
+    #[must_use]
+    pub const fn with_base_color(mut self, base_color: [f32; 4]) -> Self {
+        self.base_color = base_color;
+        self
+    }
+
+    /// 设置 GGX 粗糙度。
+    #[must_use]
+    pub const fn with_roughness(mut self, roughness: f32) -> Self {
+        self.roughness = roughness;
+        self
+    }
+
+    /// 设置 GGX 金属度。
+    #[must_use]
+    pub const fn with_metallic(mut self, metallic: f32) -> Self {
+        self.metallic = metallic;
+        self
+    }
+
+    /// 设置单槽 Bindless 表面纹理。
+    #[must_use]
+    pub const fn with_surface_texture(mut self, surface_texture: MeshSurfaceTextureSlot) -> Self {
+        self.surface_texture = surface_texture;
+        self
+    }
+
+    /// 设置 Alpha 裁剪或混合模式。
+    #[must_use]
+    pub const fn with_alpha_mode(mut self, alpha_mode: MeshAlphaMode) -> Self {
+        self.alpha_mode = alpha_mode;
+        self
+    }
+
+    /// 设置是否双面渲染（`false` 为背面剔除）。
+    #[must_use]
+    pub const fn with_double_sided(mut self, double_sided: bool) -> Self {
+        self.double_sided = double_sided;
+        self
+    }
+}
+
 /// Rendering parameters for a single 3D mesh viewport.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeshViewportParams {
@@ -297,6 +407,7 @@ impl MeshViewportUniform {
         eye: [f32; 3],
         camera_distance: f32,
         params: &MeshViewportParams,
+        alpha_cutoff: f32,
     ) -> Self {
         let roughness = if params.roughness.is_finite() {
             params.roughness.clamp(0.04, 1.0)
@@ -355,7 +466,16 @@ impl MeshViewportUniform {
                 params.key_light_color[2],
                 roughness,
             ],
-            material_params: [metallic, wire_opacity, 0.0, 0.0],
+            material_params: [
+                metallic,
+                wire_opacity,
+                if alpha_cutoff.is_finite() {
+                    alpha_cutoff.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
+                0.0,
+            ],
             flags: [tex_mode, tex_slot, up_axis_flag, highlight_axes_flag],
             bg_top: params.background_top.unwrap_or([0.0; 4]),
             bg_bottom: params.background_bottom.unwrap_or([0.0; 4]),
@@ -388,16 +508,35 @@ struct MeshPipelineKey {
 enum MeshPipelineKind {
     Background,
     Triangle,
+    TriangleCullBack,
+    TriangleAlphaBlend,
+    TriangleAlphaBlendCullBack,
     Line,
     Point,
     Grid,
 }
 
+impl MeshPipelineKind {
+    /// 根据子网格的透明模式与双面标记选择对应的三角形管线变体。
+    const fn for_submesh(alpha_mode: MeshAlphaMode, double_sided: bool) -> Self {
+        match (alpha_mode, double_sided) {
+            (MeshAlphaMode::Blend, true) => Self::TriangleAlphaBlend,
+            (MeshAlphaMode::Blend, false) => Self::TriangleAlphaBlendCullBack,
+            (MeshAlphaMode::Opaque | MeshAlphaMode::Mask { .. }, true) => Self::Triangle,
+            (MeshAlphaMode::Opaque | MeshAlphaMode::Mask { .. }, false) => Self::TriangleCullBack,
+        }
+    }
+}
+
 /// Persistent GPU VBO/IBO slot owned per [`ViewportId`].
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct MeshGpuSlot {
-    vbo: Option<Buffer>,
-    vbo_capacity_bytes: u64,
+    /// 按在飞帧槽位惰性分配的顶点缓冲环（静态网格仅占 1 份 VBO）。
+    vbo_ring: Vec<Option<Buffer>>,
+    /// 每个环形槽位对应的 VBO 容量（字节）。
+    vbo_capacities: Vec<u64>,
+    /// 当前最新有效顶点数据所在的环形槽位索引。
+    active_vbo_slot: usize,
     vertex_count: u32,
     ibo: Option<Buffer>,
     ibo_capacity_bytes: u64,
@@ -405,35 +544,35 @@ struct MeshGpuSlot {
     edge_ibo: Option<Buffer>,
     edge_ibo_capacity_bytes: u64,
     edge_index_count: u32,
+    /// 可选多材质子网格列表（为空时回退单 draw 行为）。
+    submeshes: Vec<MeshSubmesh>,
     aabb_min: [f32; 3],
     aabb_max: [f32; 3],
     last_rendered_frame: Option<u64>,
 }
 
-impl Default for MeshGpuSlot {
-    fn default() -> Self {
-        Self {
-            vbo: None,
-            vbo_capacity_bytes: 0,
-            vertex_count: 0,
-            ibo: None,
-            ibo_capacity_bytes: 0,
-            index_count: 0,
-            edge_ibo: None,
-            edge_ibo_capacity_bytes: 0,
-            edge_index_count: 0,
-            aabb_min: [0.0; 3],
-            aabb_max: [0.0; 3],
-            last_rendered_frame: None,
-        }
-    }
-}
-
 impl MeshGpuSlot {
+    /// 返回当前最新有效顶点所在的持久化 VBO。
+    fn active_vbo(&self) -> Option<&Buffer> {
+        self.vbo_ring
+            .get(self.active_vbo_slot)
+            .and_then(|slot| slot.as_ref())
+            .or_else(|| self.vbo_ring.first().and_then(|slot| slot.as_ref()))
+    }
+
     fn allocation_bytes(&self) -> u64 {
-        self.vbo
-            .as_ref()
-            .map_or(0, |_| self.vbo_capacity_bytes)
+        let vbo_bytes =
+            self.vbo_ring
+                .iter()
+                .zip(self.vbo_capacities.iter())
+                .fold(0u64, |acc, (buf, &cap)| {
+                    if buf.is_some() {
+                        acc.saturating_add(cap)
+                    } else {
+                        acc
+                    }
+                });
+        vbo_bytes
             .saturating_add(self.ibo.as_ref().map_or(0, |_| self.ibo_capacity_bytes))
             .saturating_add(
                 self.edge_ibo
@@ -868,9 +1007,12 @@ impl MeshViewportRenderer {
             .vertex_attribute_descriptions(&attr_descs);
 
         let topology = match key.kind {
-            MeshPipelineKind::Background | MeshPipelineKind::Triangle | MeshPipelineKind::Grid => {
-                vk::PrimitiveTopology::TRIANGLE_LIST
-            }
+            MeshPipelineKind::Background
+            | MeshPipelineKind::Triangle
+            | MeshPipelineKind::TriangleCullBack
+            | MeshPipelineKind::TriangleAlphaBlend
+            | MeshPipelineKind::TriangleAlphaBlendCullBack
+            | MeshPipelineKind::Grid => vk::PrimitiveTopology::TRIANGLE_LIST,
             MeshPipelineKind::Line => vk::PrimitiveTopology::LINE_LIST,
             MeshPipelineKind::Point => vk::PrimitiveTopology::POINT_LIST,
         };
@@ -880,9 +1022,15 @@ impl MeshViewportRenderer {
             .viewport_count(1)
             .scissor_count(1);
 
+        let cull_mode = match key.kind {
+            MeshPipelineKind::TriangleCullBack | MeshPipelineKind::TriangleAlphaBlendCullBack => {
+                vk::CullModeFlags::BACK
+            }
+            _ => vk::CullModeFlags::NONE,
+        };
         let rasterization = vk::PipelineRasterizationStateCreateInfo::default()
             .polygon_mode(vk::PolygonMode::FILL)
-            .cull_mode(vk::CullModeFlags::NONE)
+            .cull_mode(cull_mode)
             .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
             .line_width(1.0);
 
@@ -896,14 +1044,23 @@ impl MeshViewportRenderer {
         let depth_test = !matches!(key.kind, MeshPipelineKind::Background);
         let depth_write = !matches!(
             key.kind,
-            MeshPipelineKind::Background | MeshPipelineKind::Grid
+            MeshPipelineKind::Background
+                | MeshPipelineKind::Grid
+                | MeshPipelineKind::TriangleAlphaBlend
+                | MeshPipelineKind::TriangleAlphaBlendCullBack
         );
         let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(depth_test)
             .depth_write_enable(depth_write)
             .depth_compare_op(depth_compare);
 
-        let blend_enable = matches!(key.kind, MeshPipelineKind::Line | MeshPipelineKind::Grid);
+        let blend_enable = matches!(
+            key.kind,
+            MeshPipelineKind::Line
+                | MeshPipelineKind::Grid
+                | MeshPipelineKind::TriangleAlphaBlend
+                | MeshPipelineKind::TriangleAlphaBlendCullBack
+        );
         let color_blend_attachments = [vk::PipelineColorBlendAttachmentState::default()
             .blend_enable(blend_enable)
             .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
@@ -949,7 +1106,11 @@ impl MeshViewportRenderer {
         Ok(pipeline)
     }
 
-    /// Uploads or updates persistent VBO/IBO data for a viewport (reusing capacity when safe).
+    /// Uploads or updates persistent VBO/IBO data and optional submeshes for a viewport.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal persistent mesh upload entry point with submesh slice"
+    )]
     pub(crate) fn upload_mesh(
         &mut self,
         gpu: &Gpu,
@@ -958,11 +1119,25 @@ impl MeshViewportRenderer {
         id: ViewportId,
         vertices: &[MeshVertex3D],
         indices: Option<&[u32]>,
+        submeshes: &[MeshSubmesh],
     ) -> Result<(), GpuError> {
         let slot = self.slots.entry(id).or_default();
         let (aabb_min, aabb_max) = compute_mesh_aabb(vertices);
         slot.aabb_min = aabb_min;
         slot.aabb_max = aabb_max;
+
+        // 静态全量上传仅保留槽位 0 的 VBO，多余的动画环形槽位推入延迟销毁队列。
+        if slot.vbo_ring.len() > 1 {
+            for extra_vbo in slot.vbo_ring.drain(1..).flatten() {
+                self.deferred_buffers
+                    .defer(frame_index, gpu.frames_in_flight(), extra_vbo);
+            }
+            slot.vbo_capacities.truncate(1);
+        }
+        if slot.vbo_ring.is_empty() {
+            slot.vbo_ring.push(None);
+            slot.vbo_capacities.push(0);
+        }
 
         let mut upload_ctx = BufferUploadContext {
             gpu,
@@ -975,12 +1150,13 @@ impl MeshViewportRenderer {
         let vertex_bytes: &[u8] = bytemuck::cast_slice(vertices);
         upload_or_reuse_buffer(
             &mut upload_ctx,
-            &mut slot.vbo,
-            &mut slot.vbo_capacity_bytes,
+            &mut slot.vbo_ring[0],
+            &mut slot.vbo_capacities[0],
             vk::BufferUsageFlags::VERTEX_BUFFER,
             "mesh-viewport-vbo",
             vertex_bytes,
         )?;
+        slot.active_vbo_slot = 0;
         slot.vertex_count = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
 
         if let Some(idx) = indices {
@@ -1014,13 +1190,114 @@ impl MeshViewportRenderer {
             slot.edge_index_count = u32::try_from(edge_indices.len()).unwrap_or(u32::MAX);
         }
 
+        slot.submeshes.clear();
+        slot.submeshes.extend_from_slice(submeshes);
+
+        Ok(())
+    }
+
+    /// 动画顶点零分配热更新：原地 `memcpy` 到 `vbo_ring[frame_slot]`，不重建 `ibo` 与 `edge_ibo`。
+    pub(crate) fn update_vertices(
+        &mut self,
+        gpu: &Gpu,
+        frame_index: u64,
+        frame_slot: usize,
+        id: ViewportId,
+        vertices: &[MeshVertex3D],
+        recompute_aabb: bool,
+    ) -> Result<(), GpuError> {
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return Err(GpuError::InvalidArgument(format!(
+                "mesh viewport slot {} has no uploaded mesh",
+                id.raw()
+            )));
+        };
+
+        let ring_len = (gpu.frames_in_flight() as usize).max(1);
+        let target_slot = frame_slot % ring_len;
+        if slot.vbo_ring.len() < ring_len {
+            slot.vbo_ring.resize_with(ring_len, || None);
+            slot.vbo_capacities.resize(ring_len, 0);
+        }
+
+        if vertices.is_empty() {
+            slot.vertex_count = 0;
+            if recompute_aabb {
+                slot.aabb_min = [0.0; 3];
+                slot.aabb_max = [0.0; 3];
+            }
+            return Ok(());
+        }
+
+        let vertex_bytes: &[u8] = bytemuck::cast_slice(vertices);
+        let required = vertex_bytes.len() as u64;
+
+        let reused_in_place = if slot.vbo_capacities[target_slot] >= required {
+            if let Some(buf) = slot.vbo_ring[target_slot].as_ref() {
+                if let Some(ptr) = buf.host_ptr(0) {
+                    // SAFETY: 调用方已等待 `frame_slot` 前序帧围栏退役，且缓冲区容量不小于 `vertex_bytes.len()`。
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(
+                            vertex_bytes.as_ptr(),
+                            ptr,
+                            vertex_bytes.len(),
+                        );
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+
+        if !reused_in_place {
+            let alloc_bytes = required
+                .max(slot.vbo_capacities[target_slot])
+                .next_power_of_two()
+                .max(256);
+            let new_buf = gpu.create_buffer(
+                alloc_bytes,
+                vk::BufferUsageFlags::VERTEX_BUFFER,
+                MemoryKind::HostVisible,
+                "mesh-viewport-vbo-ring",
+            )?;
+            let Some(ptr) = new_buf.host_ptr(0) else {
+                // SAFETY: 新分配缓冲区未映射，立即销毁避免泄漏。
+                unsafe { gpu.destroy_buffer(&new_buf) };
+                return Err(GpuError::Allocation(
+                    "mesh-viewport-vbo-ring: host-visible buffer is not mapped".into(),
+                ));
+            };
+            // SAFETY: `alloc_bytes >= vertex_bytes.len()` 且新缓冲区尚未暴露给任何命令缓冲区。
+            unsafe {
+                core::ptr::copy_nonoverlapping(vertex_bytes.as_ptr(), ptr, vertex_bytes.len());
+            }
+            if let Some(old_buf) = slot.vbo_ring[target_slot].replace(new_buf) {
+                self.deferred_buffers
+                    .defer(frame_index, gpu.frames_in_flight(), old_buf);
+            }
+            slot.vbo_capacities[target_slot] = alloc_bytes;
+        }
+
+        slot.active_vbo_slot = target_slot;
+        slot.vertex_count = u32::try_from(vertices.len()).unwrap_or(u32::MAX);
+        if recompute_aabb {
+            let (aabb_min, aabb_max) = compute_mesh_aabb(vertices);
+            slot.aabb_min = aabb_min;
+            slot.aabb_max = aabb_max;
+        }
+
         Ok(())
     }
 
     /// Removes a viewport's mesh slot and defers destruction of its underlying buffers.
     pub(crate) fn remove_slot(&mut self, gpu: &Gpu, frame_index: u64, id: ViewportId) {
         if let Some(slot) = self.slots.remove(&id) {
-            if let Some(vbo) = slot.vbo {
+            for vbo in slot.vbo_ring.into_iter().flatten() {
                 self.deferred_buffers
                     .defer(frame_index, gpu.frames_in_flight(), vbo);
             }
@@ -1079,7 +1356,7 @@ impl MeshViewportRenderer {
 
         let slot_snapshot = self.slots.get(&id).map(|s| {
             (
-                s.vbo.as_ref().map(|b| b.raw),
+                s.active_vbo().map(|b| b.raw),
                 s.vertex_count,
                 s.ibo.as_ref().map(|b| b.raw),
                 s.index_count,
@@ -1087,6 +1364,7 @@ impl MeshViewportRenderer {
                 s.edge_index_count,
                 s.aabb_min,
                 s.aabb_max,
+                s.submeshes.clone(),
             )
         });
 
@@ -1113,6 +1391,7 @@ impl MeshViewportRenderer {
                 eye,
                 camera_distance,
                 params,
+                0.0,
             );
             let (ubo_set, dyn_offset) = self.write_ubo(frame_index, frame_slot, &uniform)?;
             // SAFETY: command buffer is inside a Dynamic Rendering pass; dummy_vbo has >= 3 vertices.
@@ -1141,6 +1420,7 @@ impl MeshViewportRenderer {
             edge_index_count,
             aabb_min,
             aabb_max,
+            submeshes,
         )) = slot_snapshot
         {
             if vertex_count > 0 {
@@ -1158,50 +1438,150 @@ impl MeshViewportRenderer {
                     && desc.wireframe_overlay);
 
                 if draw_solid {
-                    let tri_pipe = self.get_or_create_pipeline(
-                        gpu,
-                        MeshPipelineKey {
-                            samples,
-                            depth_mode,
-                            kind: MeshPipelineKind::Triangle,
-                        },
-                    )?;
                     let mode_id = match params.shading_mode {
                         MeshShadingMode::Faceted => 1.0_f32,
                         MeshShadingMode::Normals => 2.0_f32,
                         _ => 0.0_f32,
                     };
-                    let uniform = MeshViewportUniform::from_state(
-                        view_proj,
-                        view_matrix,
-                        params.base_color,
-                        aabb_min,
-                        aabb_max,
-                        mode_id,
-                        0.0,
-                        eye,
-                        camera_distance,
-                        params,
-                    );
-                    let (ubo_set, dyn_offset) =
-                        self.write_ubo(frame_index, frame_slot, &uniform)?;
-                    // SAFETY: command buffer is inside Dynamic Rendering; VBO/IBO and descriptors are valid.
-                    unsafe {
-                        device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, tri_pipe);
-                        device.cmd_bind_descriptor_sets(
-                            cmd,
-                            vk::PipelineBindPoint::GRAPHICS,
-                            self.pipeline_layout,
-                            0,
-                            &[ubo_set, bindless_set],
-                            &[dyn_offset],
+                    if submeshes.is_empty() {
+                        let tri_pipe = self.get_or_create_pipeline(
+                            gpu,
+                            MeshPipelineKey {
+                                samples,
+                                depth_mode,
+                                kind: MeshPipelineKind::Triangle,
+                            },
+                        )?;
+                        let uniform = MeshViewportUniform::from_state(
+                            view_proj,
+                            view_matrix,
+                            params.base_color,
+                            aabb_min,
+                            aabb_max,
+                            mode_id,
+                            0.0,
+                            eye,
+                            camera_distance,
+                            params,
+                            0.0,
                         );
-                        device.cmd_bind_vertex_buffers(cmd, 0, &[vbo_raw], &[0]);
-                        if let Some(ibo) = ibo_raw.filter(|_| index_count > 0) {
-                            device.cmd_bind_index_buffer(cmd, ibo, 0, vk::IndexType::UINT32);
-                            device.cmd_draw_indexed(cmd, index_count, 1, 0, 0, 0);
-                        } else {
-                            device.cmd_draw(cmd, vertex_count, 1, 0, 0);
+                        let (ubo_set, dyn_offset) =
+                            self.write_ubo(frame_index, frame_slot, &uniform)?;
+                        // SAFETY: command buffer is inside Dynamic Rendering; VBO/IBO and descriptors are valid.
+                        unsafe {
+                            device.cmd_bind_pipeline(
+                                cmd,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                tri_pipe,
+                            );
+                            device.cmd_bind_descriptor_sets(
+                                cmd,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                self.pipeline_layout,
+                                0,
+                                &[ubo_set, bindless_set],
+                                &[dyn_offset],
+                            );
+                            device.cmd_bind_vertex_buffers(cmd, 0, &[vbo_raw], &[0]);
+                            if let Some(ibo) = ibo_raw.filter(|_| index_count > 0) {
+                                device.cmd_bind_index_buffer(cmd, ibo, 0, vk::IndexType::UINT32);
+                                device.cmd_draw_indexed(cmd, index_count, 1, 0, 0, 0);
+                            } else {
+                                device.cmd_draw(cmd, vertex_count, 1, 0, 0);
+                            }
+                        }
+                    } else {
+                        // 多材质子网格两阶段排序：先绘制 Opaque 与 Mask，最后绘制 Blend。
+                        for draw_blend in [false, true] {
+                            for sub in &submeshes {
+                                if matches!(sub.alpha_mode, MeshAlphaMode::Blend) != draw_blend {
+                                    continue;
+                                }
+                                if sub.index_count == 0 {
+                                    continue;
+                                }
+                                let kind =
+                                    MeshPipelineKind::for_submesh(sub.alpha_mode, sub.double_sided);
+                                let tri_pipe = self.get_or_create_pipeline(
+                                    gpu,
+                                    MeshPipelineKey {
+                                        samples,
+                                        depth_mode,
+                                        kind,
+                                    },
+                                )?;
+                                let mut sub_params = *params;
+                                sub_params.base_color = sub.base_color;
+                                sub_params.roughness = sub.roughness;
+                                sub_params.metallic = sub.metallic;
+                                sub_params.surface_texture = sub.surface_texture;
+                                let alpha_cutoff = match sub.alpha_mode {
+                                    MeshAlphaMode::Mask { cutoff } => cutoff,
+                                    MeshAlphaMode::Opaque | MeshAlphaMode::Blend => 0.0,
+                                };
+                                let uniform = MeshViewportUniform::from_state(
+                                    view_proj,
+                                    view_matrix,
+                                    sub.base_color,
+                                    aabb_min,
+                                    aabb_max,
+                                    mode_id,
+                                    0.0,
+                                    eye,
+                                    camera_distance,
+                                    &sub_params,
+                                    alpha_cutoff,
+                                );
+                                let (ubo_set, dyn_offset) =
+                                    self.write_ubo(frame_index, frame_slot, &uniform)?;
+                                // SAFETY: command buffer is inside Dynamic Rendering; VBO/IBO, submesh bounds, and descriptors are valid.
+                                unsafe {
+                                    device.cmd_bind_pipeline(
+                                        cmd,
+                                        vk::PipelineBindPoint::GRAPHICS,
+                                        tri_pipe,
+                                    );
+                                    device.cmd_bind_descriptor_sets(
+                                        cmd,
+                                        vk::PipelineBindPoint::GRAPHICS,
+                                        self.pipeline_layout,
+                                        0,
+                                        &[ubo_set, bindless_set],
+                                        &[dyn_offset],
+                                    );
+                                    device.cmd_bind_vertex_buffers(cmd, 0, &[vbo_raw], &[0]);
+                                    if let Some(ibo) = ibo_raw.filter(|_| index_count > 0) {
+                                        if sub.index_offset.saturating_add(sub.index_count)
+                                            <= index_count
+                                        {
+                                            device.cmd_bind_index_buffer(
+                                                cmd,
+                                                ibo,
+                                                0,
+                                                vk::IndexType::UINT32,
+                                            );
+                                            device.cmd_draw_indexed(
+                                                cmd,
+                                                sub.index_count,
+                                                1,
+                                                sub.index_offset,
+                                                0,
+                                                0,
+                                            );
+                                        }
+                                    } else if sub.index_offset.saturating_add(sub.index_count)
+                                        <= vertex_count
+                                    {
+                                        device.cmd_draw(
+                                            cmd,
+                                            sub.index_count,
+                                            1,
+                                            sub.index_offset,
+                                            0,
+                                        );
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1227,6 +1607,7 @@ impl MeshViewportRenderer {
                             eye,
                             camera_distance,
                             params,
+                            0.0,
                         );
                         let (ubo_set, dyn_offset) =
                             self.write_ubo(frame_index, frame_slot, &uniform)?;
@@ -1272,6 +1653,7 @@ impl MeshViewportRenderer {
                         eye,
                         camera_distance,
                         params,
+                        0.0,
                     );
                     let (ubo_set, dyn_offset) =
                         self.write_ubo(frame_index, frame_slot, &uniform)?;
@@ -1311,6 +1693,7 @@ impl MeshViewportRenderer {
                         eye,
                         camera_distance,
                         params,
+                        0.0,
                     );
                     let (ubo_set, dyn_offset) =
                         self.write_ubo(frame_index, frame_slot, &uniform)?;
@@ -1362,6 +1745,7 @@ impl MeshViewportRenderer {
                 eye,
                 camera_distance,
                 params,
+                0.0,
             );
             let (ubo_set, dyn_offset) = self.write_ubo(frame_index, frame_slot, &uniform)?;
             // SAFETY: `dummy_vbo` has >= 6 vertices for procedural ground quad drawing.
@@ -1390,7 +1774,7 @@ impl MeshViewportRenderer {
     pub(crate) unsafe fn destroy(&mut self, gpu: &Gpu) {
         let device = &gpu.device;
         for (_, slot) in self.slots.drain() {
-            if let Some(vbo) = slot.vbo {
+            for vbo in slot.vbo_ring.into_iter().flatten() {
                 // SAFETY: device is idle.
                 unsafe { gpu.destroy_buffer(&vbo) };
             }
@@ -1497,5 +1881,84 @@ mod tests {
 
         let edges_unindexed = build_wireframe_edge_indices(3, None);
         assert_eq!(edges_unindexed, vec![0, 1, 1, 2, 2, 0]);
+    }
+
+    #[test]
+    fn mesh_submesh_alpha_mode_and_pipeline_selection_preserve_defaults() {
+        assert_eq!(MeshAlphaMode::default(), MeshAlphaMode::Opaque);
+        let default_sub = MeshSubmesh::default();
+        assert_eq!(default_sub.index_offset, 0);
+        assert_eq!(default_sub.index_count, 0);
+        assert_eq!(default_sub.base_color, [1.0, 1.0, 1.0, 1.0]);
+        assert!((default_sub.roughness - 0.45).abs() < 1e-6);
+        assert!(default_sub.metallic.abs() < 1e-6);
+        assert_eq!(default_sub.surface_texture, MeshSurfaceTextureSlot::None);
+        assert_eq!(default_sub.alpha_mode, MeshAlphaMode::Opaque);
+        assert!(default_sub.double_sided);
+
+        let masked = MeshSubmesh::new(12, 36)
+            .with_base_color([0.8, 0.4, 0.2, 1.0])
+            .with_roughness(0.25)
+            .with_metallic(0.75)
+            .with_surface_texture(MeshSurfaceTextureSlot::Albedo(50))
+            .with_alpha_mode(MeshAlphaMode::Mask { cutoff: 0.42 })
+            .with_double_sided(false);
+        assert_eq!(masked.index_offset, 12);
+        assert_eq!(masked.index_count, 36);
+        assert_eq!(masked.surface_texture, MeshSurfaceTextureSlot::Albedo(50));
+        assert_eq!(masked.alpha_mode, MeshAlphaMode::Mask { cutoff: 0.42 });
+        assert!(!masked.double_sided);
+
+        assert_eq!(
+            MeshPipelineKind::for_submesh(MeshAlphaMode::Opaque, true),
+            MeshPipelineKind::Triangle
+        );
+        assert_eq!(
+            MeshPipelineKind::for_submesh(MeshAlphaMode::Opaque, false),
+            MeshPipelineKind::TriangleCullBack
+        );
+        assert_eq!(
+            MeshPipelineKind::for_submesh(MeshAlphaMode::Mask { cutoff: 0.5 }, false),
+            MeshPipelineKind::TriangleCullBack
+        );
+        assert_eq!(
+            MeshPipelineKind::for_submesh(MeshAlphaMode::Blend, true),
+            MeshPipelineKind::TriangleAlphaBlend
+        );
+        assert_eq!(
+            MeshPipelineKind::for_submesh(MeshAlphaMode::Blend, false),
+            MeshPipelineKind::TriangleAlphaBlendCullBack
+        );
+
+        let params = MeshViewportParams::default();
+        let ubo_mask = MeshViewportUniform::from_state(
+            [[0.0; 4]; 4],
+            [[0.0; 4]; 4],
+            [1.0; 4],
+            [0.0; 3],
+            [0.0; 3],
+            0.0,
+            0.0,
+            [0.0, 0.0, 2.0],
+            2.0,
+            &params,
+            0.55,
+        );
+        assert!((ubo_mask.material_params[2] - 0.55).abs() < 1e-6);
+
+        let ubo_nan = MeshViewportUniform::from_state(
+            [[0.0; 4]; 4],
+            [[0.0; 4]; 4],
+            [1.0; 4],
+            [0.0; 3],
+            [0.0; 3],
+            0.0,
+            0.0,
+            [0.0, 0.0, 2.0],
+            2.0,
+            &params,
+            f32::NAN,
+        );
+        assert!(ubo_nan.material_params[2].abs() < 1e-6);
     }
 }

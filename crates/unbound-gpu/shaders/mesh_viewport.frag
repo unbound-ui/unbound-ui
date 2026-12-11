@@ -143,12 +143,18 @@ void main() {
     uint tex_mode = ubo.flags.x;
     uint tex_slot = ubo.flags.y;
 
+    float alpha_cutoff = ubo.material_params.z;
+
     // Single-slot MatCap mode: transform world normal to view space and sample sphere map.
     if (tex_mode == 2u && tex_slot < 560u) {
+        float mc_alpha = v_color.a * ubo.color.a;
+        if (alpha_cutoff > 0.0 && mc_alpha < alpha_cutoff) {
+            discard;
+        }
         vec3 view_n = safe_normalize(mat3(ubo.view_matrix) * n, vec3(0.0, 0.0, 1.0));
         vec2 matcap_uv = vec2(view_n.x * 0.5 + 0.5, 0.5 - view_n.y * 0.5);
         vec4 mc = texture(u_atlas_rgba[nonuniformEXT(tex_slot)], matcap_uv);
-        out_color = vec4(mc.rgb * ubo.color.rgb, v_color.a * ubo.color.a);
+        out_color = vec4(mc.rgb * ubo.color.rgb, mc_alpha);
         return;
     }
 
@@ -160,6 +166,11 @@ void main() {
         vec4 tex_albedo = texture(u_atlas_rgba[nonuniformEXT(tex_slot)], v_uv);
         albedo *= tex_albedo.rgb;
         alpha *= tex_albedo.a;
+    }
+
+    // Alpha mask cutoff discard (ubo.material_params.z > 0.0 enables Mask mode).
+    if (alpha_cutoff > 0.0 && alpha < alpha_cutoff) {
+        discard;
     }
 
     // Lightweight GGX direct lighting + hemisphere ambient.
