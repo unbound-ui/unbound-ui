@@ -1,10 +1,10 @@
-//! OverlayManager（S5.2）与 FocusGroup 漫游 tabindex（S5.1）集成测试。
+//! OverlayManager（S5.2）与 FocusScope 漫游 tabindex（S5.1）集成测试。
 
 use unbound_app::{
-    AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, FocusGroup,
-    FocusGroupMode, Modifiers, RovingOrientation,
+    AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, FocusScope, Modifiers,
+    RovingPolicy, ScopeId,
 };
-use unbound_input::PointerButton;
+use unbound_input::{PointerButton, RovingOrientation};
 use unbound_math::{Rect, Vec2};
 use unbound_widgets::ButtonDesc;
 use unbound_widgets::button::emit_button;
@@ -41,28 +41,38 @@ impl Application for OverlayApp {
     }
 
     fn view(&mut self, state: &Self::State, view: &mut unbound_app::ViewBuilder) {
-        for (idx, id) in [TRIGGER, TAB_A, TAB_B, TAB_C].into_iter().enumerate() {
-            let desc = ButtonDesc::new(
-                Rect::new(20.0 + idx as f32 * 100.0, 20.0, 90.0, 32.0),
-                "Item",
-            );
-            let ctrl = view.ctx.control_state(id, false, false);
-            view.push(id, emit_button(id, &desc, ctrl, &mut []));
-        }
-        view.register_focus_group(FocusGroup::new(
-            500,
-            FocusGroupMode::Linear(RovingOrientation::Horizontal),
-            vec![TAB_A, TAB_B, TAB_C],
-        ));
+        let trigger_desc = ButtonDesc::new(Rect::new(20.0, 20.0, 90.0, 32.0), "Item");
+        let trigger_ctrl = view.ctx.control_state(TRIGGER, false, false);
+        view.push(
+            TRIGGER,
+            emit_button(TRIGGER, &trigger_desc, trigger_ctrl, &mut []),
+        );
+
+        view.focus_scope(
+            FocusScope::new(ScopeId::from_raw(500))
+                .with_roving(RovingPolicy::linear(RovingOrientation::Horizontal, true)),
+            |scope| {
+                for (idx, id) in [TAB_A, TAB_B, TAB_C].into_iter().enumerate() {
+                    let desc = ButtonDesc::new(
+                        Rect::new(120.0 + idx as f32 * 100.0, 20.0, 90.0, 32.0),
+                        "Item",
+                    );
+                    let ctrl = scope.ctx.control_state(id, false, false);
+                    scope.push(id, emit_button(id, &desc, ctrl, &mut []));
+                }
+            },
+        );
         if *state {
-            for (idx, id) in [MODAL_OK, MODAL_CANCEL].into_iter().enumerate() {
-                let desc = ButtonDesc::new(
-                    Rect::new(200.0 + idx as f32 * 100.0, 200.0, 80.0, 32.0),
-                    "ModalBtn",
-                );
-                let ctrl = view.ctx.control_state(id, false, false);
-                view.push(id, emit_button(id, &desc, ctrl, &mut []));
-            }
+            view.focus_scope(FocusScope::new(ScopeId::from_raw(MODAL_NODE)), |modal| {
+                for (idx, id) in [MODAL_OK, MODAL_CANCEL].into_iter().enumerate() {
+                    let desc = ButtonDesc::new(
+                        Rect::new(200.0 + idx as f32 * 100.0, 200.0, 80.0, 32.0),
+                        "ModalBtn",
+                    );
+                    let ctrl = modal.ctx.control_state(id, false, false);
+                    modal.push(id, emit_button(id, &desc, ctrl, &mut []));
+                }
+            });
         }
     }
 }
@@ -74,7 +84,7 @@ fn modal_traps_focus_and_escape_restores_trigger_focus() {
 
     // Tab 切换至 TRIGGER
     rt.key(AppKey::Tab, true, Modifiers::default());
-    assert_eq!(rt.context().focused, Some(TRIGGER));
+    assert_eq!(rt.context().focused_raw(), Some(TRIGGER));
 
     // 打开模态框，将焦点限制在 [MODAL_OK, MODAL_CANCEL]
     *rt.state_mut() = true;
@@ -82,21 +92,21 @@ fn modal_traps_focus_and_escape_restores_trigger_focus() {
     rt.open_overlay(OverlayEntry::modal(
         MODAL_NODE,
         Rect::new(180.0, 160.0, 300.0, 200.0),
-        vec![MODAL_OK, MODAL_CANCEL],
+        ScopeId::from_raw(MODAL_NODE),
     ));
     assert!(rt.overlays().is_modal_active());
-    assert_eq!(rt.context().focused, Some(MODAL_OK));
+    assert_eq!(rt.context().focused_raw(), Some(MODAL_OK));
 
     // Tab 保持在模态框焦点陷阱内部
     rt.key(AppKey::Tab, true, Modifiers::default());
-    assert_eq!(rt.context().focused, Some(MODAL_CANCEL));
+    assert_eq!(rt.context().focused_raw(), Some(MODAL_CANCEL));
     rt.key(AppKey::Tab, true, Modifiers::default());
-    assert_eq!(rt.context().focused, Some(MODAL_OK));
+    assert_eq!(rt.context().focused_raw(), Some(MODAL_OK));
 
     // 按 Escape 关闭模态框并将焦点恢复至 TRIGGER
     rt.key(AppKey::Escape, true, Modifiers::default());
     assert!(!rt.overlays().is_modal_active());
-    assert_eq!(rt.context().focused, Some(TRIGGER));
+    assert_eq!(rt.context().focused_raw(), Some(TRIGGER));
 }
 
 #[test]
@@ -107,13 +117,13 @@ fn outside_click_dismisses_anchored_overlay_and_roving_arrows_navigate_group() {
     // 按两次 Tab -> TAB_A，再按右箭头 -> TAB_B -> TAB_C -> End/Home
     rt.key(AppKey::Tab, true, Modifiers::default());
     rt.key(AppKey::Tab, true, Modifiers::default());
-    assert_eq!(rt.context().focused, Some(TAB_A));
+    assert_eq!(rt.context().focused_raw(), Some(TAB_A));
     rt.key(AppKey::Right, true, Modifiers::default());
-    assert_eq!(rt.context().focused, Some(TAB_B));
+    assert_eq!(rt.context().focused_raw(), Some(TAB_B));
     rt.key(AppKey::End, true, Modifiers::default());
-    assert_eq!(rt.context().focused, Some(TAB_C));
+    assert_eq!(rt.context().focused_raw(), Some(TAB_C));
     rt.key(AppKey::Home, true, Modifiers::default());
-    assert_eq!(rt.context().focused, Some(TAB_A));
+    assert_eq!(rt.context().focused_raw(), Some(TAB_A));
 
     // 打开锚定弹出框并点击外部以轻关闭
     rt.open_overlay(OverlayEntry::popover(
@@ -167,7 +177,7 @@ fn escape_and_outside_click_dispatch_overlay_dismissed_receipt() {
     rt.open_overlay(OverlayEntry::modal(
         MODAL_NODE,
         Rect::new(180.0, 160.0, 300.0, 200.0),
-        vec![],
+        ScopeId::from_raw(MODAL_NODE),
     ));
     rt.key(AppKey::Escape, true, Modifiers::default());
     assert!(!rt.overlays().stack().contains(MODAL_NODE));

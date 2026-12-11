@@ -35,8 +35,10 @@ pub use cursor::{
 };
 pub use dnd::{DragOver, DragPayload, PayloadArena};
 pub use focus::{
-    FocusCause, FocusConfig, FocusGroup, FocusGroupMode, FocusKey, FocusManager, RovingKey,
-    RovingOrientation, RovingRegistry,
+    DEFAULT_LAST_FOCUSED_CAPACITY, F6Result, FocusCause, FocusChanged, FocusConfig, FocusId,
+    FocusKey, FocusManager, FocusNode, FocusScope, FocusTrapEntry, FocusTrapLevel, FocusTree,
+    FocusVisualPolicy, FocusVisualState, ReturnFocusEntry, RovingKey, RovingOrientation,
+    RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
 };
 pub use hit::{
     ClipRect, DEBUG_LAYER, HitRegion, PORTAL_LAYER, ResizeEdge, Shape, UI_LAYER, pick, pick_index,

@@ -238,11 +238,29 @@ pub fn style_for(world: &UiWorld, id: NodeId) -> Style {
             Position::Relative => taffy::Position::Relative,
             Position::Absolute => taffy::Position::Absolute,
         },
+        // `RawNodeDesc.inset` 默认四边为 `0.0`（右/下为 `0.0` 表示未显式锚定对边）；
+        // 当绝对定位节点的宽或高为 `Dim::AUTO` 且对边 inset 为 `0.0` 时，必须映射为
+        // `LengthPercentageAuto::auto()`，否则 Taffy 会将 `top: 0; bottom: 0; height: auto`
+        // 拉伸至整个父容器高度，破坏自适应 `Flyout` 的固有内容测量。
         inset: taffy::Rect {
             left: inset(Dim::px(d.inset.left)),
             top: inset(Dim::px(d.inset.top)),
-            right: inset(Dim::px(d.inset.right)),
-            bottom: inset(Dim::px(d.inset.bottom)),
+            right: if d.position_kind() == Position::Absolute
+                && d.width.kind() == DimUnit::Auto
+                && d.inset.right == 0.0
+            {
+                LengthPercentageAuto::auto()
+            } else {
+                inset(Dim::px(d.inset.right))
+            },
+            bottom: if d.position_kind() == Position::Absolute
+                && d.height.kind() == DimUnit::Auto
+                && d.inset.bottom == 0.0
+            {
+                LengthPercentageAuto::auto()
+            } else {
+                inset(Dim::px(d.inset.bottom))
+            },
         },
         overflow: taffy::Point {
             x: if clips_x {

@@ -2,19 +2,21 @@
 //!
 //! 基于 `pengj-updater` 增量清单协议（Schema v1）与纯 Rust 二进制差分引擎（`pengj-delta-v1`）实现：
 //! - **严格单槽互斥**：任何时刻最多存在 1 个在途更新任务，重复请求直接返回
-//!   [`UpdaterError::AlreadyInProgress`]；取消或结束时通过 RAII 守卫与终结回调可靠释放槽位，零僵尸残留；
+//!   [`UpdaterError::AlreadyInProgress`]；暂停、取消或结束时通过终结回调可靠释放槽位，零僵尸残留；
 //! - **四级确定性增量下载链**：
 //!   1. 拉取平台增量清单 `update-manifest-<target>.json` 并执行 SHA-256 + 可选 Ed25519 验签；
 //!   2. 哈希一致的 `immutable` 组件与未变更文件 100% 走 `Skip`；
 //!   3. 变更文件优先 `ApplyDelta`（`.pjdelta`），差分失败或校验不通过自动回退单文件归档（`.pjlz` / raw）；
 //!   4. 增量清单不可用时兜底整包下载解压，并显式排除 `.portable` 标记文件；
-//! - **隔离暂存与延迟重启交接**：所有产物写入 `updates/staging/<version>/`，校验完成后仅原子落盘
-//!   `updates/pending-update.json` 并转入 [`CoordinatorPhase::ReadyToRestart`]，绝不提前拉起外部更新器。
+//! - **缓存与暂存分离 + 断点续传**：所有下载制品持久化写入 `updates/downloads/<version>/`（含 `.part`
+//!   与 `.part.meta.json`），暂停或失败重试时绝不清空该缓存目录；校验通过后写入隔离暂存目录
+//!   `updates/staging/<version>/`，仅原子落盘 `updates/pending-update.json` 并转入
+//!   [`CoordinatorPhase::ReadyToRestart`]，绝不提前拉起外部更新器。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -31,8 +33,17 @@ use crate::handoff::{
     ProcessLauncher, STAGED_MANIFEST_FILE_NAME, StagedReplacementEntry, StagedTransactionManifest,
     commit_and_launch_updater, current_unix_secs, detect_install_capability, run_exit_handoff,
 };
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::local_package::{
+    LocalPackageStageReport, LocalPackageStageRequest, inspect_and_verify_local_package,
+};
+use crate::network::mirror::{MirrorHealthTracker, build_rewrite_candidates_with_health};
+use crate::network::profile::SharedNetworkProfile;
 use crate::network::transport::{
-    DownloadChunkCallback, HttpDownloadResponse, MirrorHttpClient, MirrorRequestOptions,
+    DownloadChunkCallback, FileDownloadResponse, HttpDownloadResponse, MirrorHttpClient,
+    MirrorRequestOptions, ResumableDownloadRequest, RetryPolicy,
 };
 use crate::progress::{ThrottledProgressReporter, UpdateProgressPhase, UpdateProgressSnapshot};
 
@@ -45,9 +56,103 @@ pub trait ArtifactFetcher: Send + Sync {
         cancel_flag: Option<Arc<AtomicBool>>,
         on_chunk: Option<DownloadChunkCallback<'_>>,
     ) -> UpdaterResult<HttpDownloadResponse>;
+
+    /// 将公开只读更新制品流式落盘至指定路径（支持 HTTP `Range` 磁盘断点续传与缓存复用）。
+    ///
+    /// 默认实现兼容仅实现 `fetch_bytes` 的轻量测试桩；生产环境 [`MirrorArtifactFetcher`]
+    /// 直接委托给 [`MirrorHttpClient::download_to_file_resumable`]。
+    fn download_to_file_resumable(
+        &self,
+        url: &str,
+        req: &ResumableDownloadRequest,
+        mut on_chunk: Option<DownloadChunkCallback<'_>>,
+    ) -> UpdaterResult<FileDownloadResponse> {
+        if req
+            .options
+            .cancel_flag
+            .as_deref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
+        {
+            return Err(UpdaterError::Cancelled);
+        }
+        if req
+            .options
+            .pause_flag
+            .as_deref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
+        {
+            return Err(UpdaterError::Paused);
+        }
+
+        if let Some(parent) = req.dest_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        // 若目标缓存文件已存在且哈希一致，直接复用
+        if req.dest_path.is_file()
+            && let Some(ref expected) = req.expected_sha256
+            && let Ok(existing) = fs::read(&req.dest_path)
+        {
+            let actual = sha256_hex(&existing);
+            if actual.eq_ignore_ascii_case(expected.trim()) {
+                let len = existing.len() as u64;
+                if let Some(cb) = on_chunk.as_mut() {
+                    cb(len, Some(len), None);
+                }
+                return Ok(FileDownloadResponse {
+                    dest_path: req.dest_path.clone(),
+                    total_bytes: len,
+                    sha256: actual,
+                    status_code: 200,
+                    final_url: url.to_string(),
+                    active_mirror_name: None,
+                    resumed_from_part: false,
+                    retry_count: 0,
+                });
+            }
+        }
+
+        let resp = self.fetch_bytes(url, req.options.cancel_flag.clone(), on_chunk)?;
+        if req
+            .options
+            .pause_flag
+            .as_deref()
+            .is_some_and(|f| f.load(Ordering::Relaxed))
+        {
+            return Err(UpdaterError::Paused);
+        }
+        if let Some(ref expected) = req.expected_sha256 {
+            verify_sha256(url, &resp.bytes, expected)?;
+        }
+        let actual_sha = sha256_hex(&resp.bytes);
+        let len = resp.bytes.len() as u64;
+        fs::write(&req.dest_path, &resp.bytes)?;
+        Ok(FileDownloadResponse {
+            dest_path: req.dest_path.clone(),
+            total_bytes: len,
+            sha256: actual_sha,
+            status_code: resp.status_code,
+            final_url: resp.final_url,
+            active_mirror_name: resp.active_mirror_name,
+            resumed_from_part: false,
+            retry_count: 0,
+        })
+    }
+
+    /// 返回当前生效的共享网络档案与会话镜像健康跟踪器（供推导手动下载镜像直链）。
+    ///
+    /// 默认返回 `None`；[`MirrorArtifactFetcher`] 会返回底层 [`MirrorHttpClient`] 持有的上下文。
+    fn mirror_routing_context(
+        &self,
+    ) -> Option<(
+        &SharedNetworkProfile,
+        Option<Arc<Mutex<MirrorHealthTracker>>>,
+    )> {
+        None
+    }
 }
 
-/// 基于 [`MirrorHttpClient`] 的生产级制品下载适配器（默认开启公开只读镜像重写）。
+/// 基于 [`MirrorHttpClient`] 的生产级制品下载适配器（默认开启公开只读镜像重写与磁盘断点续传）。
 #[derive(Debug, Clone)]
 pub struct MirrorArtifactFetcher {
     client: MirrorHttpClient,
@@ -58,6 +163,12 @@ impl MirrorArtifactFetcher {
     #[must_use]
     pub fn new(client: MirrorHttpClient) -> Self {
         Self { client }
+    }
+
+    /// 返回底层共享网络传输客户端引用。
+    #[must_use]
+    pub fn client(&self) -> &MirrorHttpClient {
+        &self.client
     }
 }
 
@@ -72,6 +183,38 @@ impl ArtifactFetcher for MirrorArtifactFetcher {
         opts.cancel_flag = cancel_flag;
         self.client.get_bytes(url, &opts, on_chunk)
     }
+
+    fn download_to_file_resumable(
+        &self,
+        url: &str,
+        req: &ResumableDownloadRequest,
+        on_chunk: Option<DownloadChunkCallback<'_>>,
+    ) -> UpdaterResult<FileDownloadResponse> {
+        self.client.download_to_file_resumable(url, req, on_chunk)
+    }
+
+    fn mirror_routing_context(
+        &self,
+    ) -> Option<(
+        &SharedNetworkProfile,
+        Option<Arc<Mutex<MirrorHealthTracker>>>,
+    )> {
+        Some((self.client.profile(), Some(self.client.health_tracker())))
+    }
+}
+
+/// 返回指定版本的持久化下载缓存目录（`updates/downloads/<version>/`）。
+///
+/// 暂停或失败重试时绝不清空该目录，确保 `.part` 断点与已校验完成的增量制品可跨次续传。
+#[must_use]
+pub fn version_downloads_dir(updates_dir: &Path, version: &str) -> PathBuf {
+    updates_dir.join("downloads").join(version)
+}
+
+/// 返回指定版本的隔离暂存目录（`updates/staging/<version>/`）。
+#[must_use]
+pub fn version_staging_dir(updates_dir: &Path, version: &str) -> PathBuf {
+    updates_dir.join("staging").join(version)
 }
 
 /// 增量下载体积与节省流量统计（供 UI 展示）。
@@ -145,7 +288,7 @@ pub struct IncrementalUpdateRequest {
     pub current_version: String,
     /// 应用当前安装根目录（扫描本地文件哈希基线与最终更新目标目录）。
     pub app_dir: PathBuf,
-    /// 更新工作目录（保存 `staging/`、`pending-update.json` 与 `updater.log`）。
+    /// 更新工作目录（保存 `downloads/`、`staging/`、`pending-update.json` 与 `updater.log`）。
     pub updates_dir: PathBuf,
     /// 外部更新器可执行文件路径。
     pub updater_binary: PathBuf,
@@ -192,6 +335,8 @@ impl IncrementalUpdateRequest {
 pub enum JobTerminalState {
     /// 任务成功完成并转入下一状态。
     Completed,
+    /// 任务被主动暂停并保留断点缓存。
+    Paused,
     /// 任务被显式取消。
     Cancelled,
     /// 任务因错误终止。
@@ -217,6 +362,17 @@ pub enum CoordinatorPhase {
         /// 目标版本号。
         target_version: String,
     },
+    /// 下载已暂停（保留 `.part` 与版本下载缓存目录，支持从断点恢复继续）。
+    Paused {
+        /// 目标版本号。
+        target_version: String,
+        /// 已下载字节数。
+        downloaded_bytes: u64,
+        /// 预期总字节数（未知时为 `None`）。
+        total_bytes: Option<u64>,
+        /// 暂停前命中的镜像规则名称（直连原站时为 `None`）。
+        active_mirror_name: Option<String>,
+    },
     /// 正在校验哈希与签名。
     Verifying {
         /// 当前在途任务 ID。
@@ -238,16 +394,22 @@ pub enum CoordinatorPhase {
         /// 是否需要 UAC 提权。
         requires_elevation: bool,
         /// 已落盘的待应用更新事务。
-        handoff: PendingUpdateHandoff,
+        handoff: Box<PendingUpdateHandoff>,
     },
-    /// 更新失败（保留诊断摘要与是否网络故障标志）。
+    /// 更新失败（保留诊断摘要、网络故障标志与可续传上下文）。
     Failed {
         /// 失败摘要。
         summary: String,
         /// 是否属于网络故障。
         is_network_related: bool,
+        /// 是否存在可续传上下文（已进入下载阶段并保留版本下载缓存目录）。
+        can_resume: bool,
+        /// 本次任务累计执行的重试次数。
+        retry_count: u32,
+        /// 失败前命中的镜像规则名称（直连原站时为 `None`）。
+        active_mirror_name: Option<String>,
     },
-    /// 更新已被取消。
+    /// 更新已被显式取消（放弃在途任务并释放单槽互斥锁）。
     Cancelled,
 }
 
@@ -265,7 +427,104 @@ impl CoordinatorPhase {
     }
 }
 
-/// 增量更新预检报告（不写入磁盘，供 UI 展示增量体积与节省流量）。
+/// 手动下载链接集合（供设置页提供镜像直链、官方原站直链与 Release 页面入口）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateDownloadLinks {
+    /// 当前生效的镜像直链（仅在共享网络档案存在匹配且启用的镜像规则时填充）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_url: Option<String>,
+    /// 官方原站整包直链（例如 GitHub Release 资产 URL）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_url: Option<String>,
+    /// 对应的 Release 详情页面 URL。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_page_url: Option<String>,
+}
+
+impl UpdateDownloadLinks {
+    /// 是否至少包含一条可展示或打开的手动下载链接。
+    #[must_use]
+    pub fn has_any(&self) -> bool {
+        self.mirror_url.is_some() || self.direct_url.is_some() || self.release_page_url.is_some()
+    }
+
+    /// 根据官方直链、共享网络档案与会话镜像健康状态推导三联手动下载链接。
+    ///
+    /// 若档案中无启用且匹配的镜像规则，`mirror_url` 严格保持为 `None`（绝不伪造镜像链接）。
+    #[must_use]
+    pub fn from_direct_url(
+        direct_url: Option<&str>,
+        profile: Option<&SharedNetworkProfile>,
+        health: Option<&MirrorHealthTracker>,
+        release_page_url: Option<&str>,
+    ) -> Self {
+        let normalized_direct = direct_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
+        let mirror_url = normalized_direct.as_deref().and_then(|direct| {
+            let prof = profile?;
+            let parsed = Url::parse(direct).ok()?;
+            let attempted = HashSet::new();
+            let candidates = build_rewrite_candidates_with_health(
+                &prof.mirror_rules,
+                &parsed,
+                &attempted,
+                health,
+            );
+            candidates
+                .into_iter()
+                .next()
+                .map(|cand| cand.rewritten_url.to_string())
+        });
+
+        let resolved_release_page = release_page_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                normalized_direct
+                    .as_deref()
+                    .and_then(derive_github_release_page_url)
+            });
+
+        Self {
+            mirror_url,
+            direct_url: normalized_direct,
+            release_page_url: resolved_release_page,
+        }
+    }
+}
+
+/// 从 GitHub Release 资产直链自动推导对应的 Release 详情页 URL。
+///
+/// 例如将 `https://github.com/org/repo/releases/download/v2.0.0/app.zip`
+/// 推导为 `https://github.com/org/repo/releases/tag/v2.0.0`；非 GitHub Release 链接返回 `None`。
+#[must_use]
+pub fn derive_github_release_page_url(asset_url: &str) -> Option<String> {
+    let parsed = Url::parse(asset_url.trim()).ok()?;
+    let host = parsed.host_str()?;
+    if !host.eq_ignore_ascii_case("github.com") {
+        return None;
+    }
+    let segments: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
+    if segments.len() >= 5 && segments[2] == "releases" && segments[3] == "download" {
+        return Some(format!(
+            "https://github.com/{}/{}/releases/tag/{}",
+            segments[0], segments[1], segments[4]
+        ));
+    }
+    if segments.len() >= 5 && segments[2] == "releases" && segments[3] == "tag" {
+        return Some(format!(
+            "https://github.com/{}/{}/releases/tag/{}",
+            segments[0], segments[1], segments[4]
+        ));
+    }
+    None
+}
+
+/// 增量更新预检报告（不写入磁盘，供 UI 展示增量体积、节省流量与手动下载链接）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateCheckSummary {
     /// 目标版本号。
@@ -278,6 +537,8 @@ pub struct UpdateCheckSummary {
     pub delta: UpdateDeltaMetrics,
     /// 当前安装目录权限形态。
     pub install_capability: InstallCapability,
+    /// 手动下载链接集合（镜像直链 / 原站直链 / Release 页面）。
+    pub download_links: UpdateDownloadLinks,
 }
 
 /// 隔离暂存与延迟重启就绪报告。
@@ -301,12 +562,14 @@ pub struct StagedUpdateReport {
     pub handoff: PendingUpdateHandoff,
 }
 
-/// 单槽在途任务句柄（供调用方取消或查询在途任务 ID）。
+/// 单槽在途任务句柄（供调用方暂停、取消或查询在途任务 ID）。
 #[derive(Debug, Clone)]
 pub struct ActiveJobHandle {
     /// 唯一任务 ID。
     pub job_id: u64,
     cancel_flag: Arc<AtomicBool>,
+    pause_flag: Arc<AtomicBool>,
+    retry_counter: Arc<AtomicU32>,
 }
 
 impl ActiveJobHandle {
@@ -320,13 +583,42 @@ impl ActiveJobHandle {
     pub fn is_cancelled(&self) -> bool {
         self.cancel_flag.load(Ordering::SeqCst)
     }
+
+    /// 请求暂停当前任务（保留 `.part` 与版本下载缓存以支持断点继续）。
+    pub fn pause(&self) {
+        self.pause_flag.store(true, Ordering::SeqCst);
+    }
+
+    /// 检查是否已收到暂停请求。
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.pause_flag.load(Ordering::SeqCst)
+    }
+
+    /// 返回当前任务已累计执行的重试次数。
+    #[must_use]
+    pub fn retry_count(&self) -> u32 {
+        self.retry_counter.load(Ordering::Relaxed)
+    }
 }
 
 type FinalizeCallback = Box<dyn FnOnce(u64, JobTerminalState) + Send>;
 
+#[derive(Debug, Clone, Default)]
+struct JobProgressContext {
+    target_version: String,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    active_mirror_name: Option<String>,
+    can_resume: bool,
+}
+
 struct ActiveJobSlot {
     job_id: u64,
     cancel_flag: Arc<AtomicBool>,
+    pause_flag: Arc<AtomicBool>,
+    retry_counter: Arc<AtomicU32>,
+    progress_ctx: JobProgressContext,
     on_finalize: Option<FinalizeCallback>,
 }
 
@@ -419,16 +711,59 @@ impl UpdateCoordinator {
         }
         let job_id = self.next_job_id.fetch_add(1, Ordering::SeqCst);
         let cancel_flag = Arc::new(AtomicBool::new(false));
+        let pause_flag = Arc::new(AtomicBool::new(false));
+        let retry_counter = Arc::new(AtomicU32::new(0));
         guard.phase = initial_phase_builder(job_id);
         guard.active_job = Some(ActiveJobSlot {
             job_id,
             cancel_flag: Arc::clone(&cancel_flag),
+            pause_flag: Arc::clone(&pause_flag),
+            retry_counter: Arc::clone(&retry_counter),
+            progress_ctx: JobProgressContext::default(),
             on_finalize,
         });
         Ok(ActiveJobHandle {
             job_id,
             cancel_flag,
+            pause_flag,
+            retry_counter,
         })
+    }
+
+    /// 主动暂停当前在途任务，保留 `.part` 与版本下载缓存目录，并释放单槽互斥锁以便后续继续下载。
+    ///
+    /// 返回被暂停的任务 ID（若当前无在途任务则返回 `None`）。
+    pub fn pause_active(&self) -> Option<u64> {
+        let (paused_id, ctx, callback) = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut slot = guard.active_job.take()?;
+            slot.pause_flag.store(true, Ordering::SeqCst);
+            let ctx = slot.progress_ctx.clone();
+            guard.phase = CoordinatorPhase::Paused {
+                target_version: ctx.target_version.clone(),
+                downloaded_bytes: ctx.downloaded_bytes,
+                total_bytes: ctx.total_bytes,
+                active_mirror_name: ctx.active_mirror_name.clone(),
+            };
+            (slot.job_id, ctx, slot.on_finalize.take())
+        };
+
+        if let Some(cb) = callback {
+            cb(paused_id, JobTerminalState::Paused);
+        }
+        self.reporter.report(UpdateProgressSnapshot::new(
+            paused_id,
+            UpdateProgressPhase::Paused,
+            ctx.downloaded_bytes,
+            ctx.total_bytes,
+            0,
+            "update paused",
+            ctx.active_mirror_name,
+        ));
+        Some(paused_id)
     }
 
     /// 取消当前在途任务，并立即对旧 `job_id` 触发终结回调、释放单槽互斥锁。
@@ -461,17 +796,67 @@ impl UpdateCoordinator {
         Some(cancelled_id)
     }
 
+    fn update_job_context(
+        &self,
+        job_id: u64,
+        target_version: Option<&str>,
+        downloaded_bytes: Option<u64>,
+        total_bytes: Option<Option<u64>>,
+        active_mirror_name: Option<Option<String>>,
+        can_resume: Option<bool>,
+    ) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(ref mut slot) = guard.active_job
+            && slot.job_id == job_id
+        {
+            if let Some(ver) = target_version {
+                slot.progress_ctx.target_version = ver.to_string();
+            }
+            if let Some(done) = downloaded_bytes {
+                slot.progress_ctx.downloaded_bytes = done;
+            }
+            if let Some(total) = total_bytes {
+                slot.progress_ctx.total_bytes = total;
+            }
+            if let Some(mirror) = active_mirror_name {
+                slot.progress_ctx.active_mirror_name = mirror;
+            }
+            if let Some(resumable) = can_resume {
+                slot.progress_ctx.can_resume = resumable;
+            }
+        }
+    }
+
+    fn snapshot_job_context(&self, job_id: u64) -> (JobProgressContext, u32) {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(ref slot) = guard.active_job
+            && slot.job_id == job_id
+        {
+            return (
+                slot.progress_ctx.clone(),
+                slot.retry_counter.load(Ordering::Relaxed),
+            );
+        }
+        (JobProgressContext::default(), 0)
+    }
+
     fn release_slot(&self, job_id: u64, next_phase: CoordinatorPhase, terminal: JobTerminalState) {
         let callback = {
             let mut guard = self
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let cb = if guard
+            let matched = guard
                 .active_job
                 .as_ref()
-                .is_some_and(|slot| slot.job_id == job_id)
-            {
+                .is_some_and(|slot| slot.job_id == job_id);
+            let cb = if matched {
                 guard
                     .active_job
                     .take()
@@ -480,10 +865,15 @@ impl UpdateCoordinator {
                 None
             };
             if let CoordinatorPhase::ReadyToRestart { ref handoff, .. } = next_phase {
-                guard.pending_handoff = Some(handoff.clone());
+                guard.pending_handoff = Some(handoff.as_ref().clone());
             }
-            // 若外部已先一步 cancel_active 置为 Cancelled，则保持 Cancelled 不被覆盖
-            if guard.phase != CoordinatorPhase::Cancelled {
+            // 若外部已先一步 cancel_active / pause_active 释放槽位并切换阶段，则保持外部状态不被覆盖
+            if matched
+                && !matches!(
+                    guard.phase,
+                    CoordinatorPhase::Cancelled | CoordinatorPhase::Paused { .. }
+                )
+            {
                 guard.phase = next_phase;
             }
             cb
@@ -529,9 +919,9 @@ impl UpdateCoordinator {
         ));
 
         let result = (|| -> UpdaterResult<UpdateCheckSummary> {
-            ensure_not_cancelled(&handle)?;
+            ensure_not_paused_or_cancelled(&handle)?;
             let manifest = fetch_and_verify_manifest(fetcher, req, &handle)?;
-            ensure_not_cancelled(&handle)?;
+            ensure_not_paused_or_cancelled(&handle)?;
 
             let plan = plan_update(&req.app_dir, &manifest, Some(&req.current_version))?;
             let delta = UpdateDeltaMetrics::from_plan(&plan, &manifest);
@@ -541,12 +931,36 @@ impl UpdateCoordinator {
                 || plan.summary.download_full_count > 0
                 || plan.summary.remove_count > 0;
 
+            let direct_pkg_url = manifest
+                .full_package
+                .as_ref()
+                .map(|pkg| pkg.url.as_str())
+                .or_else(|| req.full_package_fallback.as_ref().map(|f| f.url.as_str()));
+            let download_links = match fetcher.mirror_routing_context() {
+                Some((profile, Some(health_arc))) => {
+                    let health_guard = health_arc
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    UpdateDownloadLinks::from_direct_url(
+                        direct_pkg_url,
+                        Some(profile),
+                        Some(&health_guard),
+                        None,
+                    )
+                }
+                Some((profile, None)) => {
+                    UpdateDownloadLinks::from_direct_url(direct_pkg_url, Some(profile), None, None)
+                }
+                None => UpdateDownloadLinks::from_direct_url(direct_pkg_url, None, None, None),
+            };
+
             Ok(UpdateCheckSummary {
                 target_version: manifest.version,
                 published_at: manifest.published_at,
                 update_available,
                 delta,
                 install_capability,
+                download_links,
             })
         })();
 
@@ -572,7 +986,7 @@ impl UpdateCoordinator {
                 Ok(summary)
             }
             Err(err) => {
-                self.finish_with_error(job_id, &err);
+                self.finish_with_error(&handle, &err);
                 Err(err)
             }
         }
@@ -625,11 +1039,13 @@ impl UpdateCoordinator {
         ));
 
         let result = (|| -> UpdaterResult<StagedUpdateReport> {
-            ensure_not_cancelled(&handle)?;
+            ensure_not_paused_or_cancelled(&handle)?;
             match fetch_and_verify_manifest(fetcher, req, &handle) {
                 Ok(manifest) => {
                     self.stage_from_manifest(fetcher, req, &manifest, capability, &handle)
                 }
+                Err(UpdaterError::Cancelled) => Err(UpdaterError::Cancelled),
+                Err(UpdaterError::Paused) => Err(UpdaterError::Paused),
                 Err(manifest_err) => {
                     // 仅当增量清单不可用且配置了整包兜底时才回退整包
                     if let Some(ref fallback) = req.full_package_fallback {
@@ -648,7 +1064,7 @@ impl UpdateCoordinator {
                 let next_phase = CoordinatorPhase::ReadyToRestart {
                     target_version: report.target_version.clone(),
                     requires_elevation: report.handoff.requires_elevation,
-                    handoff: report.handoff.clone(),
+                    handoff: Box::new(report.handoff.clone()),
                 };
                 self.reporter.report(UpdateProgressSnapshot::new(
                     job_id,
@@ -663,7 +1079,7 @@ impl UpdateCoordinator {
                 Ok(report)
             }
             Err(err) => {
-                self.finish_with_error(job_id, &err);
+                self.finish_with_error(&handle, &err);
                 Err(err)
             }
         }
@@ -680,7 +1096,20 @@ impl UpdateCoordinator {
         let job_id = handle.job_id;
         let plan = plan_update(&req.app_dir, manifest, Some(&req.current_version))?;
         let mut metrics = UpdateDeltaMetrics::from_plan(&plan, manifest);
+        let total_expected = plan.summary.download_bytes;
 
+        // 持久化下载缓存目录按版本隔离，绝不在开始、暂停或失败时清空
+        let downloads_dir = version_downloads_dir(&req.updates_dir, &manifest.version);
+        fs::create_dir_all(&downloads_dir)?;
+
+        self.update_job_context(
+            job_id,
+            Some(&manifest.version),
+            Some(0),
+            Some(Some(total_expected)),
+            None,
+            Some(true),
+        );
         self.set_phase_if_active(
             job_id,
             CoordinatorPhase::Downloading {
@@ -689,18 +1118,11 @@ impl UpdateCoordinator {
             },
         );
 
-        let staging_dir = req.updates_dir.join("staging").join(&manifest.version);
-        if staging_dir.exists() {
-            fs::remove_dir_all(&staging_dir)?;
-        }
-        fs::create_dir_all(&staging_dir)?;
-
-        let total_expected = plan.summary.download_bytes;
         let started_at = Instant::now();
         let mut completed_bytes: u64 = 0;
         let mut actual_downloaded_bytes: u64 = 0;
 
-        let mut staged_entries = Vec::new();
+        let mut prepared_files: Vec<(String, Vec<u8>, String, bool)> = Vec::new();
         let mut removed_files = Vec::new();
         let mut delta_applied_paths = Vec::new();
         let mut fallback_single_file_paths = Vec::new();
@@ -720,7 +1142,7 @@ impl UpdateCoordinator {
             .collect();
 
         for action in &plan.actions {
-            ensure_not_cancelled(handle)?;
+            ensure_not_paused_or_cancelled(handle)?;
             match action {
                 PlanAction::Skip { path, .. } => {
                     skipped_count += 1;
@@ -736,10 +1158,30 @@ impl UpdateCoordinator {
                     delta,
                     fallback_full,
                 } => {
+                    let delta_cache_path = cache_artifact_path(
+                        &downloads_dir,
+                        &delta.patch_sha256,
+                        &format!("{path}.pjdelta"),
+                    );
+                    let dl_req = build_resumable_request(
+                        delta_cache_path,
+                        Some(delta.patch_sha256.clone()),
+                        Some(delta.patch_size),
+                        &manifest.version,
+                        handle,
+                    );
                     let mut chunk_cb =
                         |chunk_done: u64, _item_total: Option<u64>, mirror: Option<&str>| {
                             let agg = completed_bytes.saturating_add(chunk_done);
                             let speed = compute_speed(agg, started_at);
+                            self.update_job_context(
+                                job_id,
+                                None,
+                                Some(agg),
+                                Some(Some(total_expected.max(agg))),
+                                Some(mirror.map(ToOwned::to_owned)),
+                                None,
+                            );
                             self.reporter.report(UpdateProgressSnapshot::new(
                                 job_id,
                                 UpdateProgressPhase::Downloading,
@@ -752,18 +1194,18 @@ impl UpdateCoordinator {
                         };
 
                     let delta_attempt = (|| -> UpdaterResult<(Vec<u8>, u64)> {
-                        let resp = fetcher.fetch_bytes(
+                        let resp = fetcher.download_to_file_resumable(
                             &delta.patch_url,
-                            Some(Arc::clone(&handle.cancel_flag)),
+                            &dl_req,
                             Some(&mut chunk_cb),
                         )?;
-                        let patch_len = resp.bytes.len() as u64;
-                        verify_sha256(&delta.patch_url, &resp.bytes, &delta.patch_sha256)?;
+                        let patch_bytes = fs::read(&resp.dest_path)?;
+                        verify_sha256(&delta.patch_url, &patch_bytes, &delta.patch_sha256)?;
                         let local_path = req.app_dir.join(path);
                         let old_bytes = fs::read(&local_path)?;
-                        let reconstructed = apply_delta(&old_bytes, &resp.bytes)?;
+                        let reconstructed = apply_delta(&old_bytes, &patch_bytes)?;
                         verify_sha256(path, &reconstructed, &delta.target_sha256)?;
-                        Ok((reconstructed, patch_len))
+                        Ok((reconstructed, resp.total_bytes))
                     })();
 
                     match delta_attempt {
@@ -771,22 +1213,23 @@ impl UpdateCoordinator {
                             completed_bytes = completed_bytes.saturating_add(delta.patch_size);
                             actual_downloaded_bytes =
                                 actual_downloaded_bytes.saturating_add(patch_len);
-                            let entry = write_staged_file(
-                                &staging_dir,
-                                path,
-                                &reconstructed,
-                                &fallback_full.sha256,
+                            prepared_files.push((
+                                path.clone(),
+                                reconstructed,
+                                fallback_full.sha256.clone(),
                                 fallback_full.executable,
-                            )?;
-                            staged_entries.push(entry);
+                            ));
                             delta_applied_paths.push(path.clone());
                         }
                         Err(UpdaterError::Cancelled) => return Err(UpdaterError::Cancelled),
+                        Err(UpdaterError::Paused) => return Err(UpdaterError::Paused),
                         Err(_) => {
-                            // 差分失败自动降级单文件归档下载
+                            // 差分失败自动降级单文件归档下载（仍走持久化缓存与断点续传）
                             let (bytes, dl_len) = self.download_single_file_archive(
                                 fetcher,
                                 fallback_full,
+                                &downloads_dir,
+                                &manifest.version,
                                 handle,
                                 completed_bytes,
                                 total_expected,
@@ -796,14 +1239,12 @@ impl UpdateCoordinator {
                                 completed_bytes.saturating_add(fallback_full.archive_size);
                             actual_downloaded_bytes =
                                 actual_downloaded_bytes.saturating_add(dl_len);
-                            let entry = write_staged_file(
-                                &staging_dir,
-                                path,
-                                &bytes,
-                                &fallback_full.sha256,
+                            prepared_files.push((
+                                path.clone(),
+                                bytes,
+                                fallback_full.sha256.clone(),
                                 fallback_full.executable,
-                            )?;
-                            staged_entries.push(entry);
+                            ));
                             fallback_single_file_paths.push(path.clone());
                         }
                     }
@@ -812,6 +1253,8 @@ impl UpdateCoordinator {
                     let (bytes, dl_len) = self.download_single_file_archive(
                         fetcher,
                         file,
+                        &downloads_dir,
+                        &manifest.version,
                         handle,
                         completed_bytes,
                         total_expected,
@@ -819,20 +1262,18 @@ impl UpdateCoordinator {
                     )?;
                     completed_bytes = completed_bytes.saturating_add(file.archive_size);
                     actual_downloaded_bytes = actual_downloaded_bytes.saturating_add(dl_len);
-                    let entry = write_staged_file(
-                        &staging_dir,
-                        &file.path,
-                        &bytes,
-                        &file.sha256,
+                    prepared_files.push((
+                        file.path.clone(),
+                        bytes,
+                        file.sha256.clone(),
                         file.executable,
-                    )?;
-                    staged_entries.push(entry);
+                    ));
                     full_file_downloaded_paths.push(file.path.clone());
                 }
             }
         }
 
-        ensure_not_cancelled(handle)?;
+        ensure_not_paused_or_cancelled(handle)?;
         self.set_phase_if_active(
             job_id,
             CoordinatorPhase::Staging {
@@ -849,6 +1290,20 @@ impl UpdateCoordinator {
             "writing staged transaction manifest",
             None,
         ));
+
+        // 仅在全部下载校验完成后重建隔离暂存目录（绝不影响 updates/downloads/<version>/）
+        let staging_dir = version_staging_dir(&req.updates_dir, &manifest.version);
+        if staging_dir.exists() {
+            fs::remove_dir_all(&staging_dir)?;
+        }
+        fs::create_dir_all(&staging_dir)?;
+
+        let mut staged_entries = Vec::with_capacity(prepared_files.len());
+        for (path, content, expected_sha, executable) in prepared_files {
+            let entry =
+                write_staged_file(&staging_dir, &path, &content, &expected_sha, executable)?;
+            staged_entries.push(entry);
+        }
 
         metrics.download_bytes = actual_downloaded_bytes;
         metrics.saved_bytes = metrics
@@ -889,10 +1344,13 @@ impl UpdateCoordinator {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn download_single_file_archive(
         &self,
         fetcher: &dyn ArtifactFetcher,
         file: &pengj_updater::ManifestFile,
+        downloads_dir: &Path,
+        version: &str,
         handle: &ActiveJobHandle,
         base_completed: u64,
         total_expected: u64,
@@ -900,9 +1358,26 @@ impl UpdateCoordinator {
     ) -> UpdaterResult<(Vec<u8>, u64)> {
         let job_id = handle.job_id;
         let path_label = file.path.clone();
+        let cache_path = cache_artifact_path(downloads_dir, &file.archive_sha256, &file.path);
+        let dl_req = build_resumable_request(
+            cache_path,
+            Some(file.archive_sha256.clone()),
+            Some(file.archive_size),
+            version,
+            handle,
+        );
+
         let mut chunk_cb = |chunk_done: u64, _item_total: Option<u64>, mirror: Option<&str>| {
             let agg = base_completed.saturating_add(chunk_done);
             let speed = compute_speed(agg, started_at);
+            self.update_job_context(
+                job_id,
+                None,
+                Some(agg),
+                Some(Some(total_expected.max(agg))),
+                Some(mirror.map(ToOwned::to_owned)),
+                None,
+            );
             self.reporter.report(UpdateProgressSnapshot::new(
                 job_id,
                 UpdateProgressPhase::Downloading,
@@ -914,17 +1389,14 @@ impl UpdateCoordinator {
             ));
         };
 
-        let resp = fetcher.fetch_bytes(
-            &file.archive_url,
-            Some(Arc::clone(&handle.cancel_flag)),
-            Some(&mut chunk_cb),
-        )?;
-        let dl_len = resp.bytes.len() as u64;
-        verify_sha256(&file.archive_url, &resp.bytes, &file.archive_sha256)?;
+        let resp =
+            fetcher.download_to_file_resumable(&file.archive_url, &dl_req, Some(&mut chunk_cb))?;
+        let raw_bytes = fs::read(&resp.dest_path)?;
+        verify_sha256(&file.archive_url, &raw_bytes, &file.archive_sha256)?;
 
         let decoded = match file.compression.as_str() {
-            "none" | "" => resp.bytes,
-            "lz" => decompress_bytes(&resp.bytes, DEFAULT_MAX_OUTPUT_BYTES)?,
+            "none" | "" => raw_bytes,
+            "lz" => decompress_bytes(&raw_bytes, DEFAULT_MAX_OUTPUT_BYTES)?,
             other => {
                 return Err(UpdaterError::CoreUpdate(UpdateError::Extract(format!(
                     "unsupported single-file archive compression `{other}`"
@@ -932,7 +1404,7 @@ impl UpdateCoordinator {
             }
         };
         verify_sha256(&file.path, &decoded, &file.sha256)?;
-        Ok((decoded, dl_len))
+        Ok((decoded, resp.total_bytes))
     }
 
     fn stage_from_full_package(
@@ -945,6 +1417,17 @@ impl UpdateCoordinator {
         handle: &ActiveJobHandle,
     ) -> UpdaterResult<StagedUpdateReport> {
         let job_id = handle.job_id;
+        let downloads_dir = version_downloads_dir(&req.updates_dir, &fallback.target_version);
+        fs::create_dir_all(&downloads_dir)?;
+
+        self.update_job_context(
+            job_id,
+            Some(&fallback.target_version),
+            Some(0),
+            Some(Some(fallback.size)),
+            None,
+            Some(true),
+        );
         self.set_phase_if_active(
             job_id,
             CoordinatorPhase::Downloading {
@@ -953,26 +1436,47 @@ impl UpdateCoordinator {
             },
         );
 
+        let archive_name = fallback
+            .url
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("full-package.tar.gz");
+        let cached_archive_path = downloads_dir.join(archive_name);
+        let dl_req = build_resumable_request(
+            cached_archive_path.clone(),
+            Some(fallback.expected_sha256.clone()),
+            Some(fallback.size),
+            &fallback.target_version,
+            handle,
+        );
+
         let started_at = Instant::now();
         let mut chunk_cb = |done: u64, total: Option<u64>, mirror: Option<&str>| {
             let speed = compute_speed(done, started_at);
+            let eff_total = total.or(Some(fallback.size));
+            self.update_job_context(
+                job_id,
+                None,
+                Some(done),
+                Some(eff_total),
+                Some(mirror.map(ToOwned::to_owned)),
+                None,
+            );
             self.reporter.report(UpdateProgressSnapshot::new(
                 job_id,
                 UpdateProgressPhase::Downloading,
                 done,
-                total.or(Some(fallback.size)),
+                eff_total,
                 speed,
                 "downloading full fallback package",
                 mirror.map(ToOwned::to_owned),
             ));
         };
 
-        let resp = fetcher.fetch_bytes(
-            &fallback.url,
-            Some(Arc::clone(&handle.cancel_flag)),
-            Some(&mut chunk_cb),
-        )?;
-        ensure_not_cancelled(handle)?;
+        let resp =
+            fetcher.download_to_file_resumable(&fallback.url, &dl_req, Some(&mut chunk_cb))?;
+        ensure_not_paused_or_cancelled(handle)?;
 
         self.set_phase_if_active(
             job_id,
@@ -981,7 +1485,8 @@ impl UpdateCoordinator {
                 target_version: fallback.target_version.clone(),
             },
         );
-        verify_sha256(&fallback.url, &resp.bytes, &fallback.expected_sha256)?;
+        let archive_bytes = fs::read(&resp.dest_path)?;
+        verify_sha256(&fallback.url, &archive_bytes, &fallback.expected_sha256)?;
 
         self.set_phase_if_active(
             job_id,
@@ -991,24 +1496,14 @@ impl UpdateCoordinator {
             },
         );
 
-        let staging_dir = req
-            .updates_dir
-            .join("staging")
-            .join(&fallback.target_version);
+        let staging_dir = version_staging_dir(&req.updates_dir, &fallback.target_version);
         if staging_dir.exists() {
             fs::remove_dir_all(&staging_dir)?;
         }
         let extract_dir = staging_dir.join("extracted");
         fs::create_dir_all(&extract_dir)?;
 
-        let archive_name = fallback
-            .url
-            .rsplit('/')
-            .next()
-            .unwrap_or("full-package.tar.gz");
-        let archive_path = staging_dir.join(archive_name);
-        fs::write(&archive_path, &resp.bytes)?;
-        extractor.extract(&archive_path, &extract_dir)?;
+        extractor.extract(&resp.dest_path, &extract_dir)?;
 
         // 收集解压后的所有文件，并显式排除 `.portable` 标记文件
         let mut entries = Vec::new();
@@ -1037,7 +1532,7 @@ impl UpdateCoordinator {
             capability,
         )?;
 
-        let dl_bytes = resp.bytes.len() as u64;
+        let dl_bytes = resp.total_bytes;
         let metrics = UpdateDeltaMetrics {
             download_bytes: dl_bytes,
             full_package_bytes: dl_bytes,
@@ -1057,6 +1552,173 @@ impl UpdateCoordinator {
             staging_dir,
             handoff,
         })
+    }
+
+    /// 校验并暂存本地离线安装包（`.zip` / `.tar.gz` / `.tgz`），原子落盘 `pending-update.json`
+    /// 进入 `ReadyToRestart`。
+    ///
+    /// **安全契约**：
+    /// - 严格占用单槽互斥锁，校验路径防穿越、剥离单层顶层目录、排除 `.portable` 并检查预期主程序存在；
+    /// - 按三级安全策略（`SignedManifest` / `HashVerified` / `LocalUnverified`）完成校验；
+    /// - 绝不提前拉起外部更新器进程，也绝不清空 `updates/downloads/` 持久化下载缓存目录。
+    pub fn stage_local_package(
+        &self,
+        req: &LocalPackageStageRequest,
+        on_finalize: Option<FinalizeCallback>,
+    ) -> UpdaterResult<LocalPackageStageReport> {
+        let capability = detect_install_capability(&req.app_dir);
+        if !capability.allows_in_place_update() {
+            return Err(UpdaterError::ManagedReadOnlyInstall {
+                target_dir: req.app_dir.to_string_lossy().into_owned(),
+            });
+        }
+
+        let initial_version = req
+            .target_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("local")
+            .to_string();
+
+        let handle = self.try_acquire_slot(
+            |job_id| CoordinatorPhase::Verifying {
+                job_id,
+                target_version: initial_version.clone(),
+            },
+            on_finalize,
+        )?;
+        let job_id = handle.job_id;
+        self.update_job_context(
+            job_id,
+            Some(&initial_version),
+            None,
+            None,
+            None,
+            Some(false),
+        );
+        self.reporter.report(UpdateProgressSnapshot::new(
+            job_id,
+            UpdateProgressPhase::Verifying,
+            0,
+            None,
+            0,
+            "inspecting and verifying local update package",
+            None,
+        ));
+
+        let result = (|| -> UpdaterResult<LocalPackageStageReport> {
+            ensure_not_paused_or_cancelled(&handle)?;
+            let verified = inspect_and_verify_local_package(req)?;
+            ensure_not_paused_or_cancelled(&handle)?;
+
+            self.update_job_context(
+                job_id,
+                Some(&verified.target_version),
+                None,
+                None,
+                None,
+                Some(false),
+            );
+            self.set_phase_if_active(
+                job_id,
+                CoordinatorPhase::Staging {
+                    job_id,
+                    target_version: verified.target_version.clone(),
+                },
+            );
+            self.reporter.report(UpdateProgressSnapshot::new(
+                job_id,
+                UpdateProgressPhase::Staging,
+                0,
+                Some(verified.files.len() as u64),
+                0,
+                "staging verified local update package",
+                None,
+            ));
+
+            let staging_dir = version_staging_dir(&req.updates_dir, &verified.target_version);
+            if staging_dir.exists() {
+                fs::remove_dir_all(&staging_dir)?;
+            }
+            fs::create_dir_all(&staging_dir)?;
+
+            let mut staged_entries = Vec::with_capacity(verified.files.len());
+            let mut staged_paths = Vec::with_capacity(verified.files.len());
+            for file in &verified.files {
+                ensure_not_paused_or_cancelled(&handle)?;
+                let entry = write_staged_file(
+                    &staging_dir,
+                    &file.relative_path,
+                    &file.bytes,
+                    &file.sha256,
+                    file.executable,
+                )?;
+                staged_paths.push(file.relative_path.clone());
+                staged_entries.push(entry);
+            }
+
+            let staged_manifest_path = staging_dir.join(STAGED_MANIFEST_FILE_NAME);
+            let staged_manifest = StagedTransactionManifest {
+                schema_version: HANDOFF_SCHEMA_VERSION,
+                target_version: verified.target_version.clone(),
+                entries: staged_entries,
+                removed_files: Vec::new(),
+            };
+            staged_manifest.write_to_path(&staged_manifest_path)?;
+
+            let now = current_unix_secs();
+            let handoff = PendingUpdateHandoff {
+                schema_version: HANDOFF_SCHEMA_VERSION,
+                target_version: verified.target_version.clone(),
+                staging_dir: staging_dir.clone(),
+                staged_manifest_path,
+                target_dir: req.app_dir.clone(),
+                relaunch_exe: req.relaunch_exe.clone(),
+                updater_binary: req.updater_binary.clone(),
+                log_file: req.updates_dir.join(DEFAULT_UPDATER_LOG_FILE_NAME),
+                created_at_unix_secs: now,
+                expires_at_unix_secs: now.saturating_add(DEFAULT_HANDOFF_TTL_SECS),
+                requires_elevation: capability.requires_elevation(),
+            };
+            let _ = handoff.persist_atomic(&req.updates_dir)?;
+
+            Ok(LocalPackageStageReport {
+                target_version: verified.target_version,
+                archive_format: verified.archive_format,
+                archive_sha256: verified.archive_sha256,
+                verification_level: verified.verification_level,
+                stripped_top_level_dir: verified.stripped_top_level_dir,
+                staged_paths,
+                staging_dir,
+                handoff,
+            })
+        })();
+
+        match result {
+            Ok(report) => {
+                let next_phase = CoordinatorPhase::ReadyToRestart {
+                    target_version: report.target_version.clone(),
+                    requires_elevation: report.handoff.requires_elevation,
+                    handoff: Box::new(report.handoff.clone()),
+                };
+                self.reporter.report(UpdateProgressSnapshot::new(
+                    job_id,
+                    UpdateProgressPhase::ReadyToRestart,
+                    report.staged_paths.len() as u64,
+                    Some(report.staged_paths.len() as u64),
+                    0,
+                    "local package staged and ready to restart",
+                    None,
+                ));
+                self.release_slot(job_id, next_phase, JobTerminalState::Completed);
+                Ok(report)
+            }
+            Err(err) => {
+                self.finish_with_error(&handle, &err);
+                Err(err)
+            }
+        }
     }
 
     /// 显式提交并拉起外部更新器进程（仅当处于 `ReadyToRestart` 时允许调用）。
@@ -1082,39 +1744,110 @@ impl UpdateCoordinator {
         run_exit_handoff(updates_dir, launcher)
     }
 
-    fn finish_with_error(&self, job_id: u64, err: &UpdaterError) {
-        if matches!(err, UpdaterError::Cancelled) {
-            self.release_slot(
-                job_id,
-                CoordinatorPhase::Cancelled,
-                JobTerminalState::Cancelled,
-            );
-            self.reporter.report(UpdateProgressSnapshot::new(
-                job_id,
-                UpdateProgressPhase::Cancelled,
-                0,
-                None,
-                0,
-                "update cancelled",
-                None,
-            ));
-        } else {
-            let phase = CoordinatorPhase::Failed {
-                summary: err.to_string(),
-                is_network_related: err.is_network_related(),
-            };
-            self.release_slot(job_id, phase, JobTerminalState::Failed);
-            self.reporter.report(UpdateProgressSnapshot::new(
-                job_id,
-                UpdateProgressPhase::Failed,
-                0,
-                None,
-                0,
-                err.to_string(),
-                None,
-            ));
+    fn finish_with_error(&self, handle: &ActiveJobHandle, err: &UpdaterError) {
+        let job_id = handle.job_id;
+        let (ctx, retry_count) = self.snapshot_job_context(job_id);
+        match err {
+            UpdaterError::Cancelled => {
+                self.release_slot(
+                    job_id,
+                    CoordinatorPhase::Cancelled,
+                    JobTerminalState::Cancelled,
+                );
+                self.reporter.report(UpdateProgressSnapshot::new(
+                    job_id,
+                    UpdateProgressPhase::Cancelled,
+                    0,
+                    None,
+                    0,
+                    "update cancelled",
+                    None,
+                ));
+            }
+            UpdaterError::Paused => {
+                let phase = CoordinatorPhase::Paused {
+                    target_version: ctx.target_version,
+                    downloaded_bytes: ctx.downloaded_bytes,
+                    total_bytes: ctx.total_bytes,
+                    active_mirror_name: ctx.active_mirror_name.clone(),
+                };
+                self.release_slot(job_id, phase, JobTerminalState::Paused);
+                self.reporter.report(UpdateProgressSnapshot::new(
+                    job_id,
+                    UpdateProgressPhase::Paused,
+                    ctx.downloaded_bytes,
+                    ctx.total_bytes,
+                    0,
+                    "update paused",
+                    ctx.active_mirror_name,
+                ));
+            }
+            other => {
+                let phase = CoordinatorPhase::Failed {
+                    summary: other.to_string(),
+                    is_network_related: other.is_network_related(),
+                    can_resume: ctx.can_resume,
+                    retry_count: retry_count.max(handle.retry_count()),
+                    active_mirror_name: ctx.active_mirror_name.clone(),
+                };
+                self.release_slot(job_id, phase, JobTerminalState::Failed);
+                self.reporter.report(UpdateProgressSnapshot::new(
+                    job_id,
+                    UpdateProgressPhase::Failed,
+                    ctx.downloaded_bytes,
+                    ctx.total_bytes,
+                    0,
+                    other.to_string(),
+                    ctx.active_mirror_name,
+                ));
+            }
         }
     }
+}
+
+fn build_resumable_request(
+    dest_path: PathBuf,
+    expected_sha256: Option<String>,
+    expected_total_bytes: Option<u64>,
+    version: &str,
+    handle: &ActiveJobHandle,
+) -> ResumableDownloadRequest {
+    let mut opts = MirrorRequestOptions::public_read_only();
+    opts.cancel_flag = Some(Arc::clone(&handle.cancel_flag));
+    opts.pause_flag = Some(Arc::clone(&handle.pause_flag));
+    opts.retry_counter = Some(Arc::clone(&handle.retry_counter));
+    ResumableDownloadRequest {
+        dest_path,
+        expected_sha256,
+        expected_total_bytes,
+        version: Some(version.to_string()),
+        options: opts,
+        retry_policy: RetryPolicy::default(),
+    }
+}
+
+fn cache_artifact_path(downloads_dir: &Path, expected_sha256: &str, logical_name: &str) -> PathBuf {
+    let prefix: String = expected_sha256
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(12)
+        .collect();
+    let sanitized: String = logical_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let file_name = if prefix.is_empty() {
+        sanitized
+    } else {
+        format!("{prefix}-{sanitized}")
+    };
+    downloads_dir.join(file_name)
 }
 
 fn fetch_and_verify_manifest(
@@ -1124,6 +1857,7 @@ fn fetch_and_verify_manifest(
 ) -> UpdaterResult<UpdateManifest> {
     let url = req.manifest_url();
     let resp = fetcher.fetch_bytes(&url, Some(Arc::clone(&handle.cancel_flag)), None)?;
+    ensure_not_paused_or_cancelled(handle)?;
     let raw_json = String::from_utf8(resp.bytes).map_err(|err| {
         UpdaterError::CoreUpdate(UpdateError::InvalidManifest(format!(
             "manifest response is not valid UTF-8: {err}"
@@ -1227,12 +1961,14 @@ fn build_and_persist_handoff(
     Ok(handoff)
 }
 
-fn ensure_not_cancelled(handle: &ActiveJobHandle) -> UpdaterResult<()> {
+fn ensure_not_paused_or_cancelled(handle: &ActiveJobHandle) -> UpdaterResult<()> {
     if handle.is_cancelled() {
-        Err(UpdaterError::Cancelled)
-    } else {
-        Ok(())
+        return Err(UpdaterError::Cancelled);
     }
+    if handle.is_paused() {
+        return Err(UpdaterError::Paused);
+    }
+    Ok(())
 }
 
 fn compute_speed(bytes: u64, started_at: Instant) -> u64 {
@@ -1247,6 +1983,7 @@ fn compute_speed(bytes: u64, started_at: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::network::transport::part_file_path;
     use pengj_updater::{
         ComponentSpec, DELTA_ALGORITHM_V1, DeltaPatch, FullPackage, MANIFEST_SCHEMA_VERSION,
         ManifestFile, MemoryArchiveExtractor, compress_bytes, generate_delta,
@@ -1321,6 +2058,88 @@ mod tests {
         }
     }
 
+    /// 可控暂停/失败测试桩：首次下载写入半截 `.part` 后触发暂停或失败，第二次从 `.part` 续传完成。
+    struct ScriptedResumableFetcher {
+        payload: Vec<u8>,
+        mode: AtomicU32, // 0 = pause halfway, 1 = fail after retries, 2 = resume & complete
+        mirror_name: String,
+    }
+
+    impl ArtifactFetcher for ScriptedResumableFetcher {
+        fn fetch_bytes(
+            &self,
+            _url: &str,
+            _cancel_flag: Option<Arc<AtomicBool>>,
+            _on_chunk: Option<DownloadChunkCallback<'_>>,
+        ) -> UpdaterResult<HttpDownloadResponse> {
+            Err(UpdaterError::network("manifest unavailable", Some(404)))
+        }
+
+        fn download_to_file_resumable(
+            &self,
+            url: &str,
+            req: &ResumableDownloadRequest,
+            mut on_chunk: Option<DownloadChunkCallback<'_>>,
+        ) -> UpdaterResult<FileDownloadResponse> {
+            let part = part_file_path(&req.dest_path);
+            let half = self.payload.len() / 2;
+            match self.mode.load(Ordering::SeqCst) {
+                0 => {
+                    fs::write(&part, &self.payload[..half])?;
+                    if let Some(cb) = on_chunk.as_mut() {
+                        cb(
+                            half as u64,
+                            Some(self.payload.len() as u64),
+                            Some(&self.mirror_name),
+                        );
+                    }
+                    if let Some(ref pause_flag) = req.options.pause_flag {
+                        pause_flag.store(true, Ordering::SeqCst);
+                    }
+                    Err(UpdaterError::Paused)
+                }
+                1 => {
+                    fs::write(&part, &self.payload[..half])?;
+                    if let Some(cb) = on_chunk.as_mut() {
+                        cb(
+                            half as u64,
+                            Some(self.payload.len() as u64),
+                            Some(&self.mirror_name),
+                        );
+                    }
+                    if let Some(ref counter) = req.options.retry_counter {
+                        counter.fetch_add(2, Ordering::Relaxed);
+                    }
+                    Err(UpdaterError::network("simulated upstream 503", Some(503)))
+                }
+                _ => {
+                    // 验证此前写入的 `.part` 仍完整保留在持久化下载缓存目录中
+                    let existing = fs::read(&part)?;
+                    assert_eq!(existing, self.payload[..half]);
+                    fs::write(&req.dest_path, &self.payload)?;
+                    let _ = fs::remove_file(&part);
+                    if let Some(cb) = on_chunk.as_mut() {
+                        cb(
+                            self.payload.len() as u64,
+                            Some(self.payload.len() as u64),
+                            Some(&self.mirror_name),
+                        );
+                    }
+                    Ok(FileDownloadResponse {
+                        dest_path: req.dest_path.clone(),
+                        total_bytes: self.payload.len() as u64,
+                        sha256: sha256_hex(&self.payload),
+                        status_code: 206,
+                        final_url: url.to_string(),
+                        active_mirror_name: Some(self.mirror_name.clone()),
+                        resumed_from_part: true,
+                        retry_count: 0,
+                    })
+                }
+            }
+        }
+    }
+
     #[test]
     fn single_slot_mutex_rejects_reentrancy_and_cancel_finalizes_old_job() {
         let coordinator = UpdateCoordinator::default();
@@ -1362,6 +2181,163 @@ mod tests {
             .unwrap();
         assert_ne!(next.job_id, handle.job_id);
         let _ = coordinator.cancel_active();
+    }
+
+    #[test]
+    fn pause_during_download_preserves_cache_and_resumes_to_ready_to_restart_without_spawning() {
+        let root = unique_dir("pause-resume");
+        let app_dir = root.join("app");
+        let updates_dir = root.join("updates");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&updates_dir).unwrap();
+
+        let updater_bin = root.join("pengj-updater");
+        fs::write(&updater_bin, b"updater").unwrap();
+
+        let pkg_bytes = b"0123456789abcdefghij".to_vec();
+        let fetcher = ScriptedResumableFetcher {
+            payload: pkg_bytes.clone(),
+            mode: AtomicU32::new(0),
+            mirror_name: String::from("Mirror Alpha"),
+        };
+        let extractor = MemoryArchiveExtractor::new().with_file("app.bin", b"v2-bin".to_vec());
+        let req = IncrementalUpdateRequest {
+            target_platform: String::from("linux-x64"),
+            asset_base_url: String::from("https://releases.example.org/v2.0.0"),
+            manifest_url_override: None,
+            current_version: String::from("1.0.0"),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin,
+            relaunch_exe: app_dir.join("app.bin"),
+            signature_verifier: None,
+            full_package_fallback: Some(FullPackageFallback {
+                target_version: String::from("2.0.0"),
+                url: String::from("https://releases.example.org/v2.0.0/app-2.0.0.tar.gz"),
+                expected_sha256: sha256_hex(&pkg_bytes),
+                size: pkg_bytes.len() as u64,
+            }),
+        };
+
+        let finalized = Arc::new(Mutex::new(Vec::<(u64, JobTerminalState)>::new()));
+        let fin_clone = Arc::clone(&finalized);
+        let coordinator = UpdateCoordinator::default();
+
+        // 1. 首次下载中途暂停
+        let err = coordinator
+            .stage_incremental_update_with_extractor(
+                &fetcher,
+                &extractor,
+                &req,
+                Some(Box::new(move |id, state| {
+                    fin_clone.lock().unwrap().push((id, state));
+                })),
+            )
+            .unwrap_err();
+        assert!(matches!(err, UpdaterError::Paused));
+        assert!(!coordinator.is_busy());
+        assert_eq!(
+            coordinator.phase(),
+            CoordinatorPhase::Paused {
+                target_version: String::from("2.0.0"),
+                downloaded_bytes: 10,
+                total_bytes: Some(20),
+                active_mirror_name: Some(String::from("Mirror Alpha")),
+            }
+        );
+        assert_eq!(finalized.lock().unwrap()[0].1, JobTerminalState::Paused);
+        // 暂停绝不清空版本下载缓存目录，且不提前生成 pending-update.json
+        let part_in_cache =
+            part_file_path(&version_downloads_dir(&updates_dir, "2.0.0").join("app-2.0.0.tar.gz"));
+        assert!(part_in_cache.is_file());
+        assert!(!PendingUpdateHandoff::file_path(&updates_dir).exists());
+
+        // 2. 恢复继续下载至 ReadyToRestart
+        fetcher.mode.store(2, Ordering::SeqCst);
+        let report = coordinator
+            .stage_incremental_update_with_extractor(&fetcher, &extractor, &req, None)
+            .unwrap();
+        assert_eq!(report.target_version, "2.0.0");
+        assert!(matches!(
+            coordinator.phase(),
+            CoordinatorPhase::ReadyToRestart { .. }
+        ));
+        assert!(PendingUpdateHandoff::file_path(&updates_dir).is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_download_retains_resumable_context_retry_count_mirror_and_cache() {
+        let root = unique_dir("failed-resumable");
+        let app_dir = root.join("app");
+        let updates_dir = root.join("updates");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&updates_dir).unwrap();
+
+        let updater_bin = root.join("pengj-updater");
+        fs::write(&updater_bin, b"updater").unwrap();
+
+        let pkg_bytes = b"0123456789abcdefghij".to_vec();
+        let fetcher = ScriptedResumableFetcher {
+            payload: pkg_bytes.clone(),
+            mode: AtomicU32::new(1),
+            mirror_name: String::from("Mirror Beta"),
+        };
+        let extractor = MemoryArchiveExtractor::new().with_file("app.bin", b"v2-bin".to_vec());
+        let req = IncrementalUpdateRequest {
+            target_platform: String::from("linux-x64"),
+            asset_base_url: String::from("https://releases.example.org/v2.0.0"),
+            manifest_url_override: None,
+            current_version: String::from("1.0.0"),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin,
+            relaunch_exe: app_dir.join("app.bin"),
+            signature_verifier: None,
+            full_package_fallback: Some(FullPackageFallback {
+                target_version: String::from("2.0.0"),
+                url: String::from("https://releases.example.org/v2.0.0/app-2.0.0.tar.gz"),
+                expected_sha256: sha256_hex(&pkg_bytes),
+                size: pkg_bytes.len() as u64,
+            }),
+        };
+
+        let coordinator = UpdateCoordinator::default();
+        let err = coordinator
+            .stage_incremental_update_with_extractor(&fetcher, &extractor, &req, None)
+            .unwrap_err();
+        assert!(err.is_network_related());
+        assert!(!coordinator.is_busy());
+
+        match coordinator.phase() {
+            CoordinatorPhase::Failed {
+                is_network_related,
+                can_resume,
+                retry_count,
+                active_mirror_name,
+                ..
+            } => {
+                assert!(is_network_related);
+                assert!(can_resume);
+                assert_eq!(retry_count, 2);
+                assert_eq!(active_mirror_name.as_deref(), Some("Mirror Beta"));
+            }
+            other => panic!("expected Failed phase with resumable context, got {other:?}"),
+        }
+
+        // 失败同样绝不清空版本下载缓存目录，可直接从断点重试完成
+        let part_in_cache =
+            part_file_path(&version_downloads_dir(&updates_dir, "2.0.0").join("app-2.0.0.tar.gz"));
+        assert!(part_in_cache.is_file());
+
+        fetcher.mode.store(2, Ordering::SeqCst);
+        let report = coordinator
+            .stage_incremental_update_with_extractor(&fetcher, &extractor, &req, None)
+            .unwrap();
+        assert_eq!(report.target_version, "2.0.0");
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1520,6 +2496,8 @@ mod tests {
             fs::read(report.staging_dir.join("files/app.exe")).unwrap(),
             new_exe
         );
+        // 持久化下载缓存目录已按版本独立落盘
+        assert!(version_downloads_dir(&updates_dir, "2.0.0").is_dir());
         // 状态转入 ReadyToRestart 且尚未拉起任何外部更新器
         assert!(matches!(
             coordinator.phase(),
@@ -1592,6 +2570,446 @@ mod tests {
                 .join(PORTABLE_MARKER_FILE_NAME)
                 .exists()
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn build_test_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in entries {
+            let name_bytes = name.as_bytes();
+            let offset = out.len() as u32;
+            let crc = crc32_test(data);
+            // Local file header
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // store
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(data);
+
+            // Central directory header
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        out.extend_from_slice(&central);
+        // EOCD
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn crc32_test(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn build_test_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write;
+
+        let mut tar = Vec::new();
+        for (name, data) in entries {
+            let mut header = [0u8; 512];
+            let nb = name.as_bytes();
+            header[..nb.len()].copy_from_slice(nb);
+            header[100..108].copy_from_slice(b"0000755\0");
+            header[108..116].copy_from_slice(b"0000000\0");
+            header[116..124].copy_from_slice(b"0000000\0");
+            let size_octal = format!("{:011o}\0", data.len());
+            header[124..136].copy_from_slice(size_octal.as_bytes());
+            header[136..148].copy_from_slice(b"00000000000\0");
+            header[148..156].fill(b' ');
+            header[156] = b'0';
+            header[257..263].copy_from_slice(b"ustar\0");
+            header[263..265].copy_from_slice(b"00");
+            let cksum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+            let cksum_str = format!("{cksum:06o}\0 ");
+            header[148..156].copy_from_slice(cksum_str.as_bytes());
+            tar.extend_from_slice(&header);
+            tar.extend_from_slice(data);
+            let rem = data.len() % 512;
+            if rem != 0 {
+                tar.resize(tar.len() + (512 - rem), 0);
+            }
+        }
+        tar.resize(tar.len() + 1024, 0);
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&tar).unwrap();
+        gz.finish().unwrap()
+    }
+
+    struct StaticSignatureVerifier {
+        expected_sig: String,
+    }
+
+    impl ManifestSignatureVerifier for StaticSignatureVerifier {
+        fn verify(&self, _payload: &[u8], signature_hex: &str) -> Result<(), UpdateError> {
+            if signature_hex == self.expected_sig {
+                Ok(())
+            } else {
+                Err(UpdateError::Signature(String::from("signature mismatch")))
+            }
+        }
+    }
+
+    #[test]
+    fn download_links_derive_mirror_direct_and_release_page_with_health_demotion() {
+        let direct =
+            "https://github.com/example-org/sample-app/releases/download/v2.1.0/sample-app.zip";
+        let mut profile = SharedNetworkProfile::default();
+        assert!(!profile.mirror_rules.is_empty());
+
+        // 启用内置镜像时应推导出首个健康镜像直链、原站直链与 Release 页面
+        let links = UpdateDownloadLinks::from_direct_url(Some(direct), Some(&profile), None, None);
+        assert!(links.has_any());
+        assert_eq!(links.direct_url.as_deref(), Some(direct));
+        assert_eq!(
+            links.release_page_url.as_deref(),
+            Some("https://github.com/example-org/sample-app/releases/tag/v2.1.0")
+        );
+        let first_mirror = links.mirror_url.clone().expect("mirror_url should exist");
+        assert!(first_mirror.ends_with(direct));
+
+        // 若首个内置镜像在会话内连续失败被降权，应自动切换至下一条健康镜像
+        let mut tracker = MirrorHealthTracker::default();
+        let first_id = profile.mirror_rules[0].id.clone();
+        tracker.record_failure(&first_id);
+        tracker.record_failure(&first_id);
+        let demoted_links = UpdateDownloadLinks::from_direct_url(
+            Some(direct),
+            Some(&profile),
+            Some(&tracker),
+            None,
+        );
+        assert_ne!(demoted_links.mirror_url, links.mirror_url);
+        assert!(demoted_links.mirror_url.is_some());
+
+        // 关闭全部镜像规则后 mirror_url 必须为 None，仅保留直链与 Release 页
+        for rule in &mut profile.mirror_rules {
+            rule.enabled = false;
+        }
+        let disabled_links =
+            UpdateDownloadLinks::from_direct_url(Some(direct), Some(&profile), None, None);
+        assert!(disabled_links.mirror_url.is_none());
+        assert_eq!(disabled_links.direct_url.as_deref(), Some(direct));
+        assert_eq!(
+            disabled_links.release_page_url.as_deref(),
+            Some("https://github.com/example-org/sample-app/releases/tag/v2.1.0")
+        );
+    }
+
+    #[test]
+    fn stage_local_package_zip_and_tar_gz_strip_wrapper_exclude_portable_and_stage_unverified() {
+        use crate::local_package::{LocalPackageArchiveFormat, LocalPackageVerificationLevel};
+
+        let root = unique_dir("local-pkg-unverified");
+        let app_dir = root.join("app");
+        let updates_dir = root.join("updates");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&updates_dir).unwrap();
+        let updater_bin = root.join("pengj-updater");
+        fs::write(&updater_bin, b"updater").unwrap();
+
+        // 1. `.zip` 带单层顶层包装目录与 `.portable` 标记
+        let zip_path = root.join("release-v2.2.0.zip");
+        let zip_bytes = build_test_zip(&[
+            ("sample-v2.2.0/app.bin", b"new-zip-binary"),
+            ("sample-v2.2.0/assets/theme.json", br#"{"dark":true}"#),
+            ("sample-v2.2.0/.portable", b"portable-flag"),
+        ]);
+        fs::write(&zip_path, &zip_bytes).unwrap();
+
+        let coordinator = UpdateCoordinator::default();
+        let req = LocalPackageStageRequest {
+            archive_path: zip_path,
+            expected_executable_name: String::from("app.bin"),
+            target_version: Some(String::from("2.2.0")),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin.clone(),
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: None,
+            signature_verifier: None,
+        };
+        let report = coordinator.stage_local_package(&req, None).unwrap();
+        assert_eq!(report.archive_format, LocalPackageArchiveFormat::Zip);
+        assert_eq!(
+            report.verification_level,
+            LocalPackageVerificationLevel::LocalUnverified
+        );
+        assert_eq!(
+            report.stripped_top_level_dir.as_deref(),
+            Some("sample-v2.2.0")
+        );
+        assert!(report.staged_paths.contains(&String::from("app.bin")));
+        assert!(
+            report
+                .staged_paths
+                .contains(&String::from("assets/theme.json"))
+        );
+        assert!(
+            !report
+                .staged_paths
+                .iter()
+                .any(|p| p.ends_with(PORTABLE_MARKER_FILE_NAME))
+        );
+        assert!(matches!(
+            coordinator.phase(),
+            CoordinatorPhase::ReadyToRestart { .. }
+        ));
+        assert!(PendingUpdateHandoff::file_path(&updates_dir).is_file());
+
+        // 2. `.tar.gz` 离线导入 + 参考 SHA-256 命中 HashVerified
+        let tgz_path = root.join("release-v2.3.0.tar.gz");
+        let tgz_bytes = build_test_tar_gz(&[
+            ("pkg-v2.3.0/app.bin", b"new-tgz-binary"),
+            ("pkg-v2.3.0/.portable", b"ignored"),
+        ]);
+        let tgz_sha = sha256_hex(&tgz_bytes);
+        fs::write(&tgz_path, &tgz_bytes).unwrap();
+
+        let req_tgz = LocalPackageStageRequest {
+            archive_path: tgz_path,
+            expected_executable_name: String::from("app.bin"),
+            target_version: Some(String::from("2.3.0")),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin,
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: Some(tgz_sha),
+            signature_verifier: None,
+        };
+        let report_tgz = coordinator.stage_local_package(&req_tgz, None).unwrap();
+        assert_eq!(report_tgz.archive_format, LocalPackageArchiveFormat::TarGz);
+        assert_eq!(
+            report_tgz.verification_level,
+            LocalPackageVerificationLevel::HashVerified
+        );
+        assert_eq!(report_tgz.staged_paths, vec!["app.bin"]);
+        assert_eq!(
+            fs::read(report_tgz.staging_dir.join("files/app.bin")).unwrap(),
+            b"new-tgz-binary"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stage_local_package_rejects_zip_slip_hash_mismatch_and_missing_executable() {
+        let root = unique_dir("local-pkg-guards");
+        let app_dir = root.join("app");
+        let updates_dir = root.join("updates");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&updates_dir).unwrap();
+        let updater_bin = root.join("pengj-updater");
+        fs::write(&updater_bin, b"updater").unwrap();
+
+        let coordinator = UpdateCoordinator::default();
+
+        // 1. 路径穿越 zip-slip 必须被拦截且不落盘任何文件
+        let evil_zip = root.join("evil.zip");
+        fs::write(
+            &evil_zip,
+            build_test_zip(&[("../escape.txt", b"boom"), ("app.bin", b"ok")]),
+        )
+        .unwrap();
+        let req_evil = LocalPackageStageRequest {
+            archive_path: evil_zip,
+            expected_executable_name: String::from("app.bin"),
+            target_version: Some(String::from("2.4.0")),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin.clone(),
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: None,
+            signature_verifier: None,
+        };
+        let err = coordinator
+            .stage_local_package(&req_evil, None)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            UpdaterError::CoreUpdate(UpdateError::UnsafePath(_))
+        ));
+        assert!(!PendingUpdateHandoff::file_path(&updates_dir).exists());
+
+        // 2. 缺少预期主程序必须拒绝
+        let missing_exe_zip = root.join("missing-exe.zip");
+        fs::write(
+            &missing_exe_zip,
+            build_test_zip(&[("readme.txt", b"hello")]),
+        )
+        .unwrap();
+        let req_missing = LocalPackageStageRequest {
+            archive_path: missing_exe_zip,
+            expected_executable_name: String::from("app.bin"),
+            target_version: Some(String::from("2.4.0")),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin.clone(),
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: None,
+            signature_verifier: None,
+        };
+        assert!(matches!(
+            coordinator.stage_local_package(&req_missing, None),
+            Err(UpdaterError::InvalidConfig(_))
+        ));
+
+        // 3. 提供了 expected_sha256 但不匹配必须拒绝
+        let ok_zip = root.join("ok.zip");
+        fs::write(&ok_zip, build_test_zip(&[("app.bin", b"good")])).unwrap();
+        let req_bad_hash = LocalPackageStageRequest {
+            archive_path: ok_zip,
+            expected_executable_name: String::from("app.bin"),
+            target_version: Some(String::from("2.4.0")),
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin,
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: Some("0".repeat(64)),
+            signature_verifier: None,
+        };
+        assert!(matches!(
+            coordinator.stage_local_package(&req_bad_hash, None),
+            Err(UpdaterError::CoreUpdate(
+                UpdateError::ChecksumMismatch { .. }
+            ))
+        ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stage_local_package_enforces_signed_manifest_tier_when_present() {
+        use crate::local_package::LocalPackageVerificationLevel;
+
+        let root = unique_dir("local-pkg-signed");
+        let app_dir = root.join("app");
+        let updates_dir = root.join("updates");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&updates_dir).unwrap();
+        let updater_bin = root.join("pengj-updater");
+        fs::write(&updater_bin, b"updater").unwrap();
+
+        let bin_bytes = b"signed-app-binary-v3".to_vec();
+        let manifest = UpdateManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            version: String::from("3.0.0"),
+            channel: String::from("stable"),
+            platform: String::from("linux-x64"),
+            published_at: String::from("2026-12-10T00:00:00Z"),
+            full_package: None,
+            components: vec![ComponentSpec {
+                id: String::from("app"),
+                immutable: false,
+            }],
+            files: vec![ManifestFile {
+                path: String::from("app.bin"),
+                sha256: sha256_hex(&bin_bytes),
+                size: bin_bytes.len() as u64,
+                executable: true,
+                component: String::from("app"),
+                archive_url: String::from("https://releases.example.org/v3.0.0/app.bin"),
+                archive_sha256: sha256_hex(&bin_bytes),
+                archive_size: bin_bytes.len() as u64,
+                compression: String::from("none"),
+            }],
+            deltas: Vec::new(),
+            removed_files: Vec::new(),
+            signature_ed25519_hex: Some("a".repeat(128)),
+        };
+        let manifest_bytes = manifest.to_json_pretty().into_bytes();
+
+        let signed_zip = root.join("signed-v3.zip");
+        fs::write(
+            &signed_zip,
+            build_test_zip(&[("manifest.json", &manifest_bytes), ("app.bin", &bin_bytes)]),
+        )
+        .unwrap();
+
+        let coordinator = UpdateCoordinator::default();
+        let good_verifier = Arc::new(StaticSignatureVerifier {
+            expected_sig: "a".repeat(128),
+        });
+        let req = LocalPackageStageRequest {
+            archive_path: signed_zip.clone(),
+            expected_executable_name: String::from("app.bin"),
+            target_version: None,
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin.clone(),
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: None,
+            signature_verifier: Some(good_verifier),
+        };
+        let report = coordinator.stage_local_package(&req, None).unwrap();
+        assert_eq!(report.target_version, "3.0.0");
+        assert_eq!(
+            report.verification_level,
+            LocalPackageVerificationLevel::SignedManifest
+        );
+
+        // 验签失败必须直接拒绝
+        let bad_verifier = Arc::new(StaticSignatureVerifier {
+            expected_sig: "b".repeat(128),
+        });
+        let req_bad_sig = LocalPackageStageRequest {
+            archive_path: signed_zip,
+            expected_executable_name: String::from("app.bin"),
+            target_version: None,
+            app_dir: app_dir.clone(),
+            updates_dir: updates_dir.clone(),
+            updater_binary: updater_bin,
+            relaunch_exe: app_dir.join("app.bin"),
+            expected_sha256: None,
+            signature_verifier: Some(bad_verifier),
+        };
+        assert!(matches!(
+            coordinator.stage_local_package(&req_bad_sig, None),
+            Err(UpdaterError::CoreUpdate(UpdateError::Signature(_)))
+        ));
 
         let _ = fs::remove_dir_all(&root);
     }

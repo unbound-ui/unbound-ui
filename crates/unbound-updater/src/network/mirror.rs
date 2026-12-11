@@ -1,16 +1,36 @@
-//! URL 镜像重写规则（[`UrlMirrorRule`]）与防环路重写引擎。
+//! URL 镜像重写规则（[`UrlMirrorRule`]）、受控内置 GitHub 镜像预设与会话降权防环路路由引擎。
 //!
-//! 严守零硬编码第三方镜像域名原则：
-//! - 默认规则列表为空；
-//! - [`UrlMirrorRule::common_source_skeletons`] 仅预填常见开源托管源匹配模式，
-//!   `target` 严格留空且默认禁用，由用户按需自行填入镜像地址；
+//! 安全与行为约束：
+//! - [`UrlMirrorRule::builtin_github_mirrors`] 提供 3 条受控内置公开 HTTPS GitHub 镜像预设，
+//!   严格限定主机白名单与 HTTPS-only，且仅对显式声明 `allow_mirror = true` 的公开只读请求生效；
+//! - 发生镜像重写或跨域重定向时强制剥离敏感认证头，下载制品终态强制执行 SHA-256 校验；
+//! - [`UrlMirrorRule::common_source_skeletons`] 仍保留空白骨架，供用户按需配置其他自定义镜像源；
 //! - `PrefixWrap` 与 `HostReplace` 双模式均完整保留原始 `path` 与 `query`（含临时签名参数）；
-//! - 每次请求维护已尝试规则 ID 集合，防止 302 重定向链引发重写环路。
+//! - 每次请求维护已尝试规则 ID 集合，防止 302 重定向链引发重写环路，并结合 [`MirrorHealthTracker`]
+//!   实现会话内失败降权与临时熔断自动回退。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use url::Url;
+
+/// 内置 GitHub 公开镜像规则 ID 统一前缀。
+pub const BUILTIN_GITHUB_MIRROR_ID_PREFIX: &str = "builtin-github-";
+
+/// 内置 GitHub 公开镜像严格允许匹配的主机白名单。
+pub const BUILTIN_GITHUB_MATCH_HOSTS: &[&str] = &[
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "raw.githubusercontent.com",
+];
+
+/// 会话内触发临时熔断的默认连续失败阈值。
+pub const DEFAULT_MIRROR_FAILURE_THRESHOLD: u32 = 2;
+
+/// 会话内临时熔断默认冷却时长（秒）。
+pub const DEFAULT_MIRROR_COOLDOWN_SECS: u64 = 300;
 
 /// 镜像 URL 重写模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -46,7 +66,7 @@ pub struct UrlMirrorRule {
     /// 源域名或 URL 前缀匹配列表（支持精确主机、`*.domain` 通配或完整 `https://...` 前缀）。
     #[serde(default)]
     pub match_patterns: Vec<String>,
-    /// 镜像目标前缀或目标域名（默认留空，严禁硬编码第三方镜像域名）。
+    /// 镜像目标前缀或目标域名。
     #[serde(default)]
     pub target: String,
     /// 优先级（数值越小越优先）。
@@ -61,6 +81,9 @@ pub struct UrlMirrorRule {
     /// 最近一次手动探针测速延迟（毫秒；未测速或失败时为 `None`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_latency_ms: Option<u64>,
+    /// 是否为框架内置公开镜像预设（默认 `false`）。
+    #[serde(default)]
+    pub builtin: bool,
 }
 
 const fn default_true() -> bool {
@@ -68,7 +91,68 @@ const fn default_true() -> bool {
 }
 
 impl UrlMirrorRule {
-    /// 生成零硬编码第三方域名的常见开源托管源空白骨架。
+    /// 生成内置的 3 条通用公开 HTTPS GitHub 镜像预设。
+    ///
+    /// 所有内置规则均固定为 `PrefixWrap`、`enabled = true`、`bypass_proxy = true`、
+    /// `fallback_to_origin = true`、`builtin = true`，并严格限定匹配
+    /// [`BUILTIN_GITHUB_MATCH_HOSTS`] 与 HTTPS-only。
+    #[must_use]
+    pub fn builtin_github_mirrors() -> Vec<Self> {
+        let match_patterns: Vec<String> = BUILTIN_GITHUB_MATCH_HOSTS
+            .iter()
+            .map(|host| String::from(*host))
+            .collect();
+
+        vec![
+            Self {
+                id: format!("{BUILTIN_GITHUB_MIRROR_ID_PREFIX}gh-proxy"),
+                name: String::from("GitHub Mirror (gh-proxy.com)"),
+                enabled: true,
+                mode: MirrorRuleMode::PrefixWrap,
+                match_patterns: match_patterns.clone(),
+                target: String::from("https://gh-proxy.com/"),
+                priority: 10,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: true,
+            },
+            Self {
+                id: format!("{BUILTIN_GITHUB_MIRROR_ID_PREFIX}ghfast"),
+                name: String::from("GitHub Mirror (ghfast.top)"),
+                enabled: true,
+                mode: MirrorRuleMode::PrefixWrap,
+                match_patterns: match_patterns.clone(),
+                target: String::from("https://ghfast.top/"),
+                priority: 20,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: true,
+            },
+            Self {
+                id: format!("{BUILTIN_GITHUB_MIRROR_ID_PREFIX}ghproxy-net"),
+                name: String::from("GitHub Mirror (ghproxy.net)"),
+                enabled: true,
+                mode: MirrorRuleMode::PrefixWrap,
+                match_patterns,
+                target: String::from("https://ghproxy.net/"),
+                priority: 30,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: None,
+                builtin: true,
+            },
+        ]
+    }
+
+    /// 判断当前规则是否为内置 GitHub 镜像预设。
+    #[must_use]
+    pub fn is_builtin_github_mirror(&self) -> bool {
+        self.builtin || self.id.starts_with(BUILTIN_GITHUB_MIRROR_ID_PREFIX)
+    }
+
+    /// 生成常见开源托管源空白骨架（不含第三方目标地址）。
     ///
     /// 所有骨架的 `target` 均为 `""` 且 `enabled = false`，由用户按需填入自己的镜像地址后启用。
     #[must_use]
@@ -89,6 +173,7 @@ impl UrlMirrorRule {
                 bypass_proxy: true,
                 fallback_to_origin: true,
                 last_latency_ms: None,
+                builtin: false,
             },
             Self {
                 id: String::from("skeleton-github-raw"),
@@ -101,6 +186,7 @@ impl UrlMirrorRule {
                 bypass_proxy: true,
                 fallback_to_origin: true,
                 last_latency_ms: None,
+                builtin: false,
             },
             Self {
                 id: String::from("skeleton-generic-https"),
@@ -113,19 +199,38 @@ impl UrlMirrorRule {
                 bypass_proxy: true,
                 fallback_to_origin: true,
                 last_latency_ms: None,
+                builtin: false,
             },
         ]
     }
 
-    /// 规则是否处于可执行状态（已启用且目标地址非空）。
+    /// 规则是否处于可执行状态（已启用、目标地址非空且满足内置 HTTPS-only 约束）。
     #[must_use]
     pub fn is_active(&self) -> bool {
-        self.enabled && !self.target.trim().is_empty() && !self.match_patterns.is_empty()
+        let target = self.target.trim();
+        if !self.enabled || target.is_empty() || self.match_patterns.is_empty() {
+            return false;
+        }
+        if self.is_builtin_github_mirror() {
+            let Ok(target_url) = Url::parse(target) else {
+                return false;
+            };
+            if !target_url.scheme().eq_ignore_ascii_case("https") {
+                return false;
+            }
+        }
+        true
     }
 
     /// 判断给定原始 URL 是否匹配当前规则的任意源模式。
+    ///
+    /// 内置 GitHub 镜像预设额外强制 `origin` 必须使用 `https` 协议。
     #[must_use]
     pub fn matches_url(&self, origin: &Url) -> bool {
+        if self.is_builtin_github_mirror() && !origin.scheme().eq_ignore_ascii_case("https") {
+            return false;
+        }
+
         let raw_url = origin.as_str();
         let host = origin.host_str().unwrap_or_default().to_ascii_lowercase();
 
@@ -155,11 +260,22 @@ impl UrlMirrorRule {
 
     /// 对原始 URL 执行镜像重写，完整保留原始 `path` 与 `query`。
     ///
-    /// 若目标地址为空、目标 URL 非法或与原始 URL 相同，则返回 `None`。
+    /// 若目标地址为空、目标 URL 非法、违反内置 HTTPS-only 约束或与原始 URL 相同，则返回 `None`。
     #[must_use]
     pub fn rewrite_url(&self, origin: &Url) -> Option<Url> {
         let target_raw = self.target.trim();
         if target_raw.is_empty() {
+            return None;
+        }
+
+        let target_url = Url::parse(target_raw).ok()?;
+        if self.is_builtin_github_mirror() {
+            if !origin.scheme().eq_ignore_ascii_case("https")
+                || !target_url.scheme().eq_ignore_ascii_case("https")
+            {
+                return None;
+            }
+        } else if !matches!(target_url.scheme(), "http" | "https") {
             return None;
         }
 
@@ -182,10 +298,6 @@ impl UrlMirrorRule {
                 Url::parse(&format!("{prefix}{}", origin.as_str())).ok()?
             }
             MirrorRuleMode::HostReplace => {
-                let target_url = Url::parse(target_raw).ok()?;
-                if !matches!(target_url.scheme(), "http" | "https") {
-                    return None;
-                }
                 let mut next = target_url.clone();
                 let base_path = target_url.path().trim_end_matches('/');
                 let origin_path = origin.path();
@@ -296,9 +408,174 @@ pub struct MirrorProbeResult {
     pub error: Option<String>,
 }
 
+/// 镜像规则在当前会话中的健康分级。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MirrorHealthTier {
+    /// 健康（无近期失败，或熔断冷却期已满并自动恢复参与路由）。
+    Healthy = 0,
+    /// 已降权（存在未达熔断阈值的近期失败，排在健康镜像之后）。
+    Demoted = 1,
+    /// 临时熔断中（冷却期内暂时跳过，待冷却期满后自动恢复）。
+    CircuitOpen = 2,
+}
+
+/// 单条镜像规则的会话内健康度记录。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MirrorHealthRecord {
+    /// 当前连续失败次数（成功或冷却期满后重置/失效）。
+    pub consecutive_failures: u32,
+    /// 会话内累计失败次数。
+    pub total_failures: u32,
+    /// 最近一次失败时刻。
+    pub last_failure_at: Option<Instant>,
+    /// 临时熔断冷却截止时刻（若处于熔断期）。
+    pub cooldown_until: Option<Instant>,
+    /// 最近一次成功时刻。
+    pub last_success_at: Option<Instant>,
+}
+
+/// 会话内镜像健康度追踪器（支持失败降权与临时熔断冷却自动恢复）。
+///
+/// 仅在当前进程会话内存活，不持久化到磁盘，也不引入任何后台静默轮询。
+#[derive(Debug, Clone)]
+pub struct MirrorHealthTracker {
+    records: HashMap<String, MirrorHealthRecord>,
+    failure_threshold: u32,
+    cooldown_duration: Duration,
+}
+
+impl Default for MirrorHealthTracker {
+    fn default() -> Self {
+        Self::new(
+            DEFAULT_MIRROR_FAILURE_THRESHOLD,
+            Duration::from_secs(DEFAULT_MIRROR_COOLDOWN_SECS),
+        )
+    }
+}
+
+impl MirrorHealthTracker {
+    /// 构造指定连续失败阈值与临时熔断冷却时长的会话健康度追踪器。
+    #[must_use]
+    pub fn new(failure_threshold: u32, cooldown_duration: Duration) -> Self {
+        Self {
+            records: HashMap::new(),
+            failure_threshold: failure_threshold.max(1),
+            cooldown_duration,
+        }
+    }
+
+    /// 返回触发临时熔断的连续失败阈值。
+    #[must_use]
+    pub const fn failure_threshold(&self) -> u32 {
+        self.failure_threshold
+    }
+
+    /// 返回临时熔断冷却时长。
+    #[must_use]
+    pub const fn cooldown_duration(&self) -> Duration {
+        self.cooldown_duration
+    }
+
+    /// 记录指定镜像规则本次请求成功，清除其降权与熔断状态。
+    pub fn record_success(&mut self, rule_id: &str) {
+        self.record_success_at(rule_id, Instant::now());
+    }
+
+    /// 在指定时刻记录镜像规则成功（便于离线确定性单测注入时钟）。
+    pub fn record_success_at(&mut self, rule_id: &str, now: Instant) {
+        let entry = self.records.entry(rule_id.to_string()).or_default();
+        entry.consecutive_failures = 0;
+        entry.cooldown_until = None;
+        entry.last_success_at = Some(now);
+    }
+
+    /// 记录指定镜像规则本次请求失败；达到阈值时触发临时熔断。
+    pub fn record_failure(&mut self, rule_id: &str) {
+        self.record_failure_at(rule_id, Instant::now());
+    }
+
+    /// 在指定时刻记录镜像规则失败（便于离线确定性单测注入时钟）。
+    pub fn record_failure_at(&mut self, rule_id: &str, now: Instant) {
+        let entry = self.records.entry(rule_id.to_string()).or_default();
+        // 若此前处于熔断且冷却期已过，重新从 1 次失败起计，避免一次试探失败立即永久锁死
+        if entry.cooldown_until.is_some_and(|until| now >= until) {
+            entry.consecutive_failures = 0;
+            entry.cooldown_until = None;
+        }
+        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        entry.total_failures = entry.total_failures.saturating_add(1);
+        entry.last_failure_at = Some(now);
+        if entry.consecutive_failures >= self.failure_threshold {
+            entry.cooldown_until = Some(now.checked_add(self.cooldown_duration).unwrap_or(now));
+        }
+    }
+
+    /// 查询指定镜像规则在当前时刻的健康分级。
+    #[must_use]
+    pub fn health_tier(&self, rule_id: &str) -> MirrorHealthTier {
+        self.health_tier_at(rule_id, Instant::now())
+    }
+
+    /// 查询指定镜像规则在给定时刻的健康分级。
+    #[must_use]
+    pub fn health_tier_at(&self, rule_id: &str, now: Instant) -> MirrorHealthTier {
+        let Some(rec) = self.records.get(rule_id) else {
+            return MirrorHealthTier::Healthy;
+        };
+        if let Some(until) = rec.cooldown_until {
+            if now < until {
+                return MirrorHealthTier::CircuitOpen;
+            }
+            // 冷却期已过，自动恢复为健康态参与路由
+            return MirrorHealthTier::Healthy;
+        }
+        if rec.consecutive_failures > 0 {
+            MirrorHealthTier::Demoted
+        } else {
+            MirrorHealthTier::Healthy
+        }
+    }
+
+    /// 查询指定镜像规则当前是否处于临时熔断冷却期。
+    #[must_use]
+    pub fn is_circuit_open(&self, rule_id: &str) -> bool {
+        self.is_circuit_open_at(rule_id, Instant::now())
+    }
+
+    /// 查询指定镜像规则在给定时刻是否处于临时熔断冷却期。
+    #[must_use]
+    pub fn is_circuit_open_at(&self, rule_id: &str, now: Instant) -> bool {
+        self.health_tier_at(rule_id, now) == MirrorHealthTier::CircuitOpen
+    }
+
+    /// 查询指定镜像规则在给定时刻的有效连续失败次数（冷却期已过视为 0）。
+    #[must_use]
+    pub fn effective_consecutive_failures_at(&self, rule_id: &str, now: Instant) -> u32 {
+        let Some(rec) = self.records.get(rule_id) else {
+            return 0;
+        };
+        if rec.cooldown_until.is_some_and(|until| now >= until) {
+            0
+        } else {
+            rec.consecutive_failures
+        }
+    }
+
+    /// 读取指定镜像规则的健康记录快照（若存在）。
+    #[must_use]
+    pub fn record(&self, rule_id: &str) -> Option<&MirrorHealthRecord> {
+        self.records.get(rule_id)
+    }
+
+    /// 清空全部会话健康记录。
+    pub fn clear(&mut self) {
+        self.records.clear();
+    }
+}
+
 /// 无状态 URL 镜像重写候选生成器。
 ///
-/// 按 `priority` 升序筛选匹配且未在 `attempted_rule_ids` 中出现过的启用规则，
+/// 按 `priority` 与已有测速延迟升序筛选匹配且未在 `attempted_rule_ids` 中出现过的启用规则，
 /// 保证初始请求与 302 重定向链均不会重复命中同一规则造成环路。
 #[must_use]
 pub fn build_rewrite_candidates(
@@ -306,14 +583,73 @@ pub fn build_rewrite_candidates(
     origin: &Url,
     attempted_rule_ids: &HashSet<String>,
 ) -> Vec<RewrittenCandidate> {
-    let mut active: Vec<&UrlMirrorRule> = rules
+    build_rewrite_candidates_with_health(rules, origin, attempted_rule_ids, None)
+}
+
+/// 结合会话内健康度追踪器的 URL 镜像重写候选生成器。
+///
+/// 排序规则（确定性）：
+/// 1. 处于临时熔断冷却期（[`MirrorHealthTier::CircuitOpen`]）的镜像暂时跳过；
+/// 2. 健康镜像（[`MirrorHealthTier::Healthy`]）优先于降权镜像（[`MirrorHealthTier::Demoted`]）；
+/// 3. 同健康分级内按有效连续失败次数、规则 `priority`、已有 `last_latency_ms`（有延迟优于未测速）
+///    及规则 `id` 升序排列。
+#[must_use]
+pub fn build_rewrite_candidates_with_health(
+    rules: &[UrlMirrorRule],
+    origin: &Url,
+    attempted_rule_ids: &HashSet<String>,
+    health: Option<&MirrorHealthTracker>,
+) -> Vec<RewrittenCandidate> {
+    build_rewrite_candidates_with_health_at(
+        rules,
+        origin,
+        attempted_rule_ids,
+        health,
+        Instant::now(),
+    )
+}
+
+/// 在指定时刻构建结合会话健康度的 URL 镜像重写候选列表（便于离线确定性单测）。
+#[must_use]
+pub fn build_rewrite_candidates_with_health_at(
+    rules: &[UrlMirrorRule],
+    origin: &Url,
+    attempted_rule_ids: &HashSet<String>,
+    health: Option<&MirrorHealthTracker>,
+    now: Instant,
+) -> Vec<RewrittenCandidate> {
+    let mut active: Vec<(&UrlMirrorRule, MirrorHealthTier, u32)> = rules
         .iter()
         .filter(|rule| rule.is_active() && !attempted_rule_ids.contains(&rule.id))
+        .filter_map(|rule| {
+            let (tier, failures) = match health {
+                Some(tracker) => (
+                    tracker.health_tier_at(&rule.id, now),
+                    tracker.effective_consecutive_failures_at(&rule.id, now),
+                ),
+                None => (MirrorHealthTier::Healthy, 0),
+            };
+            if tier == MirrorHealthTier::CircuitOpen {
+                None
+            } else {
+                Some((rule, tier, failures))
+            }
+        })
         .collect();
-    active.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id)));
+
+    active.sort_by(|(a, tier_a, fail_a), (b, tier_b, fail_b)| {
+        let lat_a = a.last_latency_ms.unwrap_or(u64::MAX);
+        let lat_b = b.last_latency_ms.unwrap_or(u64::MAX);
+        tier_a
+            .cmp(tier_b)
+            .then_with(|| fail_a.cmp(fail_b))
+            .then_with(|| a.priority.cmp(&b.priority))
+            .then_with(|| lat_a.cmp(&lat_b))
+            .then_with(|| a.id.cmp(&b.id))
+    });
 
     let mut out = Vec::new();
-    for rule in active {
+    for (rule, _, _) in active {
         if !rule.matches_url(origin) {
             continue;
         }
@@ -358,6 +694,78 @@ mod tests {
     use super::*;
 
     #[test]
+    fn builtin_github_mirrors_are_https_only_and_strictly_host_whitelisted() {
+        let builtins = UrlMirrorRule::builtin_github_mirrors();
+        assert_eq!(builtins.len(), 3);
+
+        let expected_targets = [
+            "https://gh-proxy.com/",
+            "https://ghfast.top/",
+            "https://ghproxy.net/",
+        ];
+        for (rule, expected_target) in builtins.iter().zip(expected_targets) {
+            assert!(rule.builtin);
+            assert!(rule.is_builtin_github_mirror());
+            assert!(rule.id.starts_with(BUILTIN_GITHUB_MIRROR_ID_PREFIX));
+            assert!(rule.enabled);
+            assert!(rule.is_active());
+            assert_eq!(rule.mode, MirrorRuleMode::PrefixWrap);
+            assert!(rule.bypass_proxy);
+            assert!(rule.fallback_to_origin);
+            assert_eq!(rule.target, expected_target);
+            assert_eq!(
+                rule.match_patterns,
+                BUILTIN_GITHUB_MATCH_HOSTS
+                    .iter()
+                    .map(|h| String::from(*h))
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        // 所有白名单主机在 HTTPS 下均应命中并完整保留 path 与 query
+        let allowed_urls = [
+            "https://github.com/org/repo/releases/download/v1.0.0/app.zip?sig=1",
+            "https://objects.githubusercontent.com/github-production-release-asset/123?X-Amz-Signature=abc",
+            "https://release-assets.githubusercontent.com/assets/456?token=xyz",
+            "https://raw.githubusercontent.com/org/repo/main/manifest.json",
+        ];
+        let attempted = HashSet::new();
+        for raw in allowed_urls {
+            let origin = Url::parse(raw).unwrap();
+            let candidates = build_rewrite_candidates(&builtins, &origin, &attempted);
+            assert_eq!(candidates.len(), 3, "expected 3 candidates for {raw}");
+            assert_eq!(
+                candidates[0].rewritten_url.as_str(),
+                format!("https://gh-proxy.com/{raw}")
+            );
+        }
+
+        // 非白名单域名与非 HTTPS 原始链接严禁命中内置镜像
+        let rejected_urls = [
+            "http://github.com/org/repo/releases/download/v1.0.0/app.zip",
+            "https://api.github.com/repos/org/repo/releases/latest",
+            "https://evil-github.com/org/repo/app.zip",
+            "https://github.com.evil.example/org/repo/app.zip",
+            "https://example.com/app.zip",
+        ];
+        for raw in rejected_urls {
+            let origin = Url::parse(raw).unwrap();
+            let candidates = build_rewrite_candidates(&builtins, &origin, &attempted);
+            assert!(
+                candidates.is_empty(),
+                "builtin mirrors must not match {raw}"
+            );
+        }
+
+        // 若内置规则目标被篡改为非 HTTPS，应自动失活且拒绝重写
+        let mut tampered = builtins[0].clone();
+        tampered.target = String::from("http://gh-proxy.com/");
+        assert!(!tampered.is_active());
+        let origin = Url::parse("https://github.com/org/repo/releases/latest").unwrap();
+        assert!(tampered.rewrite_url(&origin).is_none());
+    }
+
+    #[test]
     fn skeletons_have_empty_targets_and_are_disabled() {
         let skeletons = UrlMirrorRule::common_source_skeletons();
         assert!(!skeletons.is_empty());
@@ -365,6 +773,7 @@ mod tests {
             assert!(rule.target.is_empty());
             assert!(!rule.enabled);
             assert!(!rule.is_active());
+            assert!(!rule.builtin);
             assert!(rule.bypass_proxy);
             assert!(rule.fallback_to_origin);
         }
@@ -383,6 +792,7 @@ mod tests {
             bypass_proxy: true,
             fallback_to_origin: true,
             last_latency_ms: None,
+            builtin: false,
         };
         let origin = Url::parse(
             "https://origin.example.org/org/repo/releases/download/v1.0.0/app.zip?X-Amz-Signature=abc123&expires=999",
@@ -409,6 +819,7 @@ mod tests {
             bypass_proxy: true,
             fallback_to_origin: true,
             last_latency_ms: None,
+            builtin: false,
         };
         let origin =
             Url::parse("https://assets.example.org/v2/file.pjdelta?token=xyz&part=1").unwrap();
@@ -433,6 +844,7 @@ mod tests {
             bypass_proxy: true,
             fallback_to_origin: true,
             last_latency_ms: None,
+            builtin: false,
         };
         let origin = Url::parse("https://a.example/item").unwrap();
         let mut attempted = HashSet::new();
@@ -442,6 +854,132 @@ mod tests {
 
         let second = build_rewrite_candidates(&[rule], &first[0].rewritten_url, &attempted);
         assert!(second.is_empty());
+    }
+
+    #[test]
+    fn health_tracker_demotes_failures_opens_circuit_and_recovers_after_cooldown() {
+        let rules = vec![
+            UrlMirrorRule {
+                id: String::from("m-a"),
+                name: String::from("Mirror A"),
+                enabled: true,
+                mode: MirrorRuleMode::PrefixWrap,
+                match_patterns: vec![String::from("github.com")],
+                target: String::from("https://mirror-a.example/"),
+                priority: 10,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: Some(200),
+                builtin: false,
+            },
+            UrlMirrorRule {
+                id: String::from("m-b"),
+                name: String::from("Mirror B"),
+                enabled: true,
+                mode: MirrorRuleMode::PrefixWrap,
+                match_patterns: vec![String::from("github.com")],
+                target: String::from("https://mirror-b.example/"),
+                priority: 20,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: Some(180),
+                builtin: false,
+            },
+            UrlMirrorRule {
+                id: String::from("m-c"),
+                name: String::from("Mirror C"),
+                enabled: true,
+                mode: MirrorRuleMode::PrefixWrap,
+                match_patterns: vec![String::from("github.com")],
+                target: String::from("https://mirror-c.example/"),
+                priority: 20,
+                bypass_proxy: true,
+                fallback_to_origin: true,
+                last_latency_ms: Some(60),
+                builtin: false,
+            },
+        ];
+
+        let origin =
+            Url::parse("https://github.com/org/repo/releases/download/v1/app.zip").unwrap();
+        let attempted = HashSet::new();
+        let t0 = Instant::now();
+        let mut tracker = MirrorHealthTracker::new(2, Duration::from_secs(60));
+
+        // 初始全部健康：按 priority 升序，同 priority 按 last_latency_ms 升序 -> m-a, m-c, m-b
+        let initial: Vec<String> = build_rewrite_candidates_with_health_at(
+            &rules,
+            &origin,
+            &attempted,
+            Some(&tracker),
+            t0,
+        )
+        .into_iter()
+        .map(|c| c.rule_id)
+        .collect();
+        assert_eq!(initial, vec!["m-a", "m-c", "m-b"]);
+
+        // m-a 失败 1 次（未达熔断阈值 2）：降权排到健康镜像之后 -> m-c, m-b, m-a
+        tracker.record_failure_at("m-a", t0);
+        assert_eq!(tracker.health_tier_at("m-a", t0), MirrorHealthTier::Demoted);
+        let after_one_fail: Vec<String> = build_rewrite_candidates_with_health_at(
+            &rules,
+            &origin,
+            &attempted,
+            Some(&tracker),
+            t0,
+        )
+        .into_iter()
+        .map(|c| c.rule_id)
+        .collect();
+        assert_eq!(after_one_fail, vec!["m-c", "m-b", "m-a"]);
+
+        // m-a 连续失败 2 次：触发临时熔断，冷却期内跳过 -> m-c, m-b
+        let t1 = t0 + Duration::from_secs(5);
+        tracker.record_failure_at("m-a", t1);
+        assert!(tracker.is_circuit_open_at("m-a", t1));
+        let during_cooldown: Vec<String> = build_rewrite_candidates_with_health_at(
+            &rules,
+            &origin,
+            &attempted,
+            Some(&tracker),
+            t1,
+        )
+        .into_iter()
+        .map(|c| c.rule_id)
+        .collect();
+        assert_eq!(during_cooldown, vec!["m-c", "m-b"]);
+
+        // 冷却期满后（t1 + 60s）：自动恢复参与路由 -> m-a, m-c, m-b
+        let t_recovered = t1 + Duration::from_secs(60);
+        assert!(!tracker.is_circuit_open_at("m-a", t_recovered));
+        assert_eq!(
+            tracker.health_tier_at("m-a", t_recovered),
+            MirrorHealthTier::Healthy
+        );
+        let after_cooldown: Vec<String> = build_rewrite_candidates_with_health_at(
+            &rules,
+            &origin,
+            &attempted,
+            Some(&tracker),
+            t_recovered,
+        )
+        .into_iter()
+        .map(|c| c.rule_id)
+        .collect();
+        assert_eq!(after_cooldown, vec!["m-a", "m-c", "m-b"]);
+
+        // 降权后一次成功即可立刻恢复健康
+        tracker.record_failure_at("m-c", t_recovered);
+        assert_eq!(
+            tracker.health_tier_at("m-c", t_recovered),
+            MirrorHealthTier::Demoted
+        );
+        tracker.record_success_at("m-c", t_recovered + Duration::from_secs(1));
+        assert_eq!(
+            tracker.health_tier_at("m-c", t_recovered + Duration::from_secs(1)),
+            MirrorHealthTier::Healthy
+        );
     }
 
     #[test]
@@ -458,6 +996,7 @@ mod tests {
                 bypass_proxy: true,
                 fallback_to_origin: true,
                 last_latency_ms: Some(1200),
+                builtin: false,
             },
             UrlMirrorRule {
                 id: String::from("unprobed"),
@@ -470,6 +1009,7 @@ mod tests {
                 bypass_proxy: true,
                 fallback_to_origin: true,
                 last_latency_ms: None,
+                builtin: false,
             },
             UrlMirrorRule {
                 id: String::from("fast"),
@@ -482,6 +1022,7 @@ mod tests {
                 bypass_proxy: true,
                 fallback_to_origin: true,
                 last_latency_ms: Some(85),
+                builtin: false,
             },
         ];
 

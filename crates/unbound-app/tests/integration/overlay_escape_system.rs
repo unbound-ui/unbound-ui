@@ -15,7 +15,8 @@
 use unbound_abi::{Dim, RawNodeDesc};
 use unbound_app::Modifiers;
 use unbound_app::{
-    AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, ViewBuilder,
+    AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, FlyoutDesc,
+    FlyoutSizing, ViewBuilder,
 };
 use unbound_input::PointerButton;
 use unbound_math::{Rect, Vec2};
@@ -26,7 +27,7 @@ use unbound_widgets::address_bar::{
 use unbound_widgets::context_menu::ContextClose;
 use unbound_widgets::overlay::OverlayLayerKind;
 use unbound_widgets::{
-    ButtonDesc, ContextMenuState, MenuDesc, MenuItem, PopoverDesc, SelectDesc, TextInputDesc,
+    ButtonDesc, ContextMenuState, MenuDesc, MenuItem, Placement, SelectDesc, TextInputDesc,
 };
 
 #[test]
@@ -104,14 +105,10 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
                 ui.context_menu(MENU_KEY, menu_desc, &self.menu);
             }
             if self.popover_open {
-                ui.popover(
+                ui.flyout_simple(
                     POPOVER_KEY,
-                    ANCHOR_KEY,
-                    PopoverDesc::new(
-                        Rect::new(20.0, 60.0, 100.0, 32.0),
-                        ui.viewport_rect(),
-                        Vec2::new(180.0, 100.0),
-                    ),
+                    FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart)
+                        .with_sizing(FlyoutSizing::fixed(180.0, 100.0)),
                     |pop| {
                         pop.spacer(POPOVER_BODY_KEY);
                     },
@@ -135,7 +132,7 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
     rt.focus_node(Some(INPUT_KEY));
     let _ = rt.text("hello");
     let _ = rt.frame(0.016);
-    assert_eq!(rt.context().focused, Some(INPUT_KEY));
+    assert_eq!(rt.context().focused_raw(), Some(INPUT_KEY));
     assert_eq!(rt.text_input_value(INPUT_KEY).as_deref(), Some("hello"));
 
     // 1. 底层输入框保持聚焦时打开右键菜单，按 Esc 必须仅关闭菜单，不透传给输入框。
@@ -145,7 +142,7 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
     rt.invalidate();
     let _ = rt.frame(0.032);
     assert!(rt.overlays().stack().contains(MENU_KEY));
-    assert_eq!(rt.context().focused, Some(INPUT_KEY));
+    assert_eq!(rt.context().focused_raw(), Some(INPUT_KEY));
 
     let (_, consumed) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
@@ -162,7 +159,7 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
         "Escape must not leak to app.reduce or focused TextInput"
     );
     assert_eq!(
-        rt.context().focused,
+        rt.context().focused_raw(),
         Some(INPUT_KEY),
         "underlying TextInput must retain focus after dismissing ContextMenu"
     );
@@ -177,7 +174,7 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
     rt.invalidate();
     let _ = rt.frame(0.064);
     assert!(rt.overlays().stack().contains(POPOVER_KEY));
-    assert_eq!(rt.context().focused, Some(INPUT_KEY));
+    assert_eq!(rt.context().focused_raw(), Some(INPUT_KEY));
 
     let (_, consumed) =
         rt.key_with_repeat_consumed(AppKey::Escape, true, Modifiers::default(), false);
@@ -193,7 +190,7 @@ fn focused_text_input_under_context_menu_and_popover_dismisses_overlay_without_l
         0,
         "Escape must not leak to app.reduce after dismissing Popover"
     );
-    assert_eq!(rt.context().focused, Some(INPUT_KEY));
+    assert_eq!(rt.context().focused_raw(), Some(INPUT_KEY));
     assert_eq!(rt.text_input_value(INPUT_KEY).as_deref(), Some("hello"));
 }
 
@@ -269,14 +266,10 @@ fn unfocused_overlays_close_on_escape_without_leaking_key_to_app_reduce() {
                 ui.context_menu(MENU_KEY, menu_desc, &self.menu);
             }
             if self.popover_open {
-                ui.popover(
+                ui.flyout_simple(
                     POPOVER_KEY,
-                    ANCHOR_KEY,
-                    PopoverDesc::new(
-                        Rect::new(20.0, 20.0, 100.0, 32.0),
-                        ui.viewport_rect(),
-                        Vec2::new(160.0, 80.0),
-                    ),
+                    FlyoutDesc::anchored(ANCHOR_KEY, Placement::BottomStart)
+                        .with_sizing(FlyoutSizing::fixed(160.0, 80.0)),
                     |pop| {
                         pop.spacer(POPOVER_BODY_KEY);
                     },
@@ -307,7 +300,7 @@ fn unfocused_overlays_close_on_escape_without_leaking_key_to_app_reduce() {
         Vec2::new(800.0, 600.0),
     );
     let _ = rt.frame(0.0);
-    assert_eq!(rt.context().focused, None);
+    assert_eq!(rt.context().focused_raw(), None);
 
     // 1. 无焦点 ContextMenu。
     rt.application_mut()
@@ -574,14 +567,10 @@ fn nested_modal_popover_context_menu_dismiss_in_strict_lifo_order() {
                 });
             }
             if self.popover_open {
-                ui.popover(
+                ui.flyout_simple(
                     POPOVER_KEY,
-                    MODAL_ANCHOR_KEY,
-                    PopoverDesc::new(
-                        Rect::new(220.0, 180.0, 120.0, 32.0),
-                        ui.viewport_rect(),
-                        Vec2::new(180.0, 100.0),
-                    ),
+                    FlyoutDesc::anchored(MODAL_ANCHOR_KEY, Placement::BottomStart)
+                        .with_sizing(FlyoutSizing::fixed(180.0, 100.0)),
                     |pop| {
                         pop.button(
                             POPOVER_ANCHOR_KEY,

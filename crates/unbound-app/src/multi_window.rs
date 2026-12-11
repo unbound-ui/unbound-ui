@@ -7210,7 +7210,7 @@ impl<A: Application> PlatformApp for MultiWindowCoordinator<A> {
         }
         // 每帧渲染后同步 IME 门控与聚焦文本控件光标区域：仅在状态或物理像素区域变化时调用平台层。
         if let Some(ctx) = self.registry.get_mut(id) {
-            let ime_needed = crate::window_runner::is_text_input_focused(&ctx.runtime);
+            let ime_needed = ctx.runtime.context().is_ime_allowed();
             if ctx.ime_allowed != Some(ime_needed) {
                 ctx.ime_allowed = Some(ime_needed);
                 window.set_ime_allowed(ime_needed);

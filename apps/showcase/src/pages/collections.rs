@@ -285,13 +285,6 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
         0.0,
         0.0,
     );
-    ctx.control(
-        200,
-        Rect::new(track.origin.x - 4.0, track.origin.y, 14.0, track.size.y),
-        Role::ScrollBar,
-        locale.pick("Scroll list", "列表滚动条"),
-        false,
-    );
     let zone_tag = if ctx.card == 0 { 1 } else { 5 };
     ctx.canvas.scroll_zone(viewport, zone_tag);
 
@@ -382,6 +375,14 @@ pub fn virtual_list(ctx: &mut DemoCtx<'_, '_>, metrics: bool) {
         );
         registered += 1;
     }
+    // 滚动条视觉与交互均覆盖在列表行右侧之上，需在行控件之后注册命中区。
+    ctx.control(
+        200,
+        Rect::new(track.origin.x - 4.0, track.origin.y, 14.0, track.size.y),
+        Role::ScrollBar,
+        locale.pick("Scroll list", "列表滚动条"),
+        false,
+    );
 }
 
 fn format_count(value: usize) -> String {

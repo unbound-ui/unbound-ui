@@ -76,6 +76,11 @@ pub struct DevToolsWindowSurface {
     swapchain_dirty: bool,
     /// 当前独立窗口预留槽位所绑定的宿主纹理目标与代次（用于防 UAF 同步解绑）。
     bound_preview_target: Option<VramPreviewTargetKey>,
+    /// 独立 DevTools 窗口专属的焦点树与焦点管理器（与主窗严格隔离）。
+    focus_tree: unbound_input::FocusTree,
+    focus: unbound_input::FocusManager,
+    /// 最近一次同步至独立 DevTools 窗口的平台 IME 开关状态。
+    ime_allowed: Option<bool>,
     /// 是否需要重绘独立 DevTools 窗口。
     pub dirty: bool,
 }
@@ -167,6 +172,13 @@ impl DevToolsWindowSurface {
             scene_generation: 0,
             swapchain_dirty: false,
             bound_preview_target: None,
+            focus_tree: {
+                let mut tree = unbound_input::FocusTree::new();
+                crate::devtools_host::populate_devtools_focus_tree(&mut tree);
+                tree
+            },
+            focus: unbound_input::FocusManager::default(),
+            ime_allowed: None,
             dirty: true,
         })
     }
@@ -228,6 +240,32 @@ impl DevToolsWindowSurface {
     /// 标记独立 DevTools 窗口需要重绘。
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
+    }
+
+    /// 同步独立 DevTools 窗口的激活态（保留逻辑焦点，绝不 `blur()`）。
+    pub fn set_window_focused(&mut self, focused: bool) {
+        let _ = self.focus.set_window_active(focused);
+        self.dirty = true;
+    }
+
+    /// 只读访问独立 DevTools 窗口的焦点树。
+    #[must_use]
+    pub const fn focus_tree(&self) -> &unbound_input::FocusTree {
+        &self.focus_tree
+    }
+
+    /// 只读访问独立 DevTools 窗口的焦点管理器。
+    #[must_use]
+    pub const fn focus(&self) -> &unbound_input::FocusManager {
+        &self.focus
+    }
+
+    /// 同步独立 DevTools 窗口的平台 IME 开关状态（仅在变化时调用平台层）。
+    pub fn sync_ime(&mut self, window: &NativeWindow, ime_needed: bool) {
+        if self.ime_allowed != Some(ime_needed) {
+            self.ime_allowed = Some(ime_needed);
+            window.set_ime_allowed(ime_needed);
+        }
     }
 
     /// 标记交换链需要重建并触发重绘。

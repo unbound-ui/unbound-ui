@@ -118,9 +118,11 @@ pub use unbound_math::RectAnchor;
 
 pub use avoidance::{
     AvoidanceDirection, AvoidanceItem, AvoidanceLayerId, AvoidanceLayoutConfig,
-    AvoidanceOffsetAnimator, AvoidanceRole, AvoidanceSolution, AvoidanceSolvedItem,
-    DEFAULT_AVOIDANCE_ANIMATION_SPEED, DEFAULT_AVOIDANCE_DIRECTIONS, DEFAULT_AVOIDANCE_GAP,
-    LayeredAvoidanceSolver,
+    AvoidancePlacementState, AvoidanceRectAnimator, AvoidanceRole, AvoidanceShrinkAxes,
+    AvoidanceSolution, AvoidanceSolvedItem, DEFAULT_AVOIDANCE_ANIMATION_SPEED,
+    DEFAULT_AVOIDANCE_DIRECTIONS, DEFAULT_AVOIDANCE_GAP, ExclusionZone, LayeredAvoidanceSolver,
+    MAX_DEGRADED_VARIANTS, OverflowPolicy as AvoidanceOverflowPolicy, axis_separated_detour_move,
+    axis_separated_slide_move,
 };
 pub use avoidance::{
     DEFAULT_EDGE_SNAP_THRESHOLD, DRAGGING_AVOIDANCE_PRIORITY, DrawerExpandSide, EdgeAnchor,
@@ -788,7 +790,10 @@ use unbound_gpu::data::{
     TRANSFORM_ANIMATED_BIT, TRANSFORM_INDEX_MASK,
 };
 use unbound_headless::driver::{ClickReport, TestApp};
-use unbound_input::{ClipRect, HitRegion, PointerEvent, Router};
+use unbound_input::{
+    ClipRect, FocusId, FocusNode, FocusScope, FocusTree, HitRegion, PointerEvent, Router, ScopeId,
+    TabNavigationMode, TextInputMode,
+};
 use unbound_math::{Rect, Vec2, f16_to_f32, f32_to_f16, project_rounded_radii};
 use unbound_text::GlyphQuad;
 use unbound_world::{NodeId, UiWorld};
@@ -1282,10 +1287,10 @@ pub use overlay::{
     ANCHORED_FLYOUT_DEFAULT_BLUR, ANCHORED_FLYOUT_DEFAULT_SURFACE_OPACITY, AcrylicPreset,
     AnchoredFlyoutFrame, AnchoredFlyoutStyle, BackdropRequest, DEFAULT_NESTED_HOVER_GRACE_MS,
     FixedRowVirtualWindow, NESTED_HOVER_BRIDGE_TOLERANCE, NestedHoverPopoverState, OverlayEntry,
-    OverlayEscapeFilter, OverlayHub, OverlayHubEntry, OverlayKind, OverlayLayerKind, OverlayStack,
-    PlacedPopup, Placement, PopupPlacement, TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives,
-    nested_hover_bridge_rect, place_adaptive_popup, place_anchored_popup, place_combo_popup,
-    place_tooltip_in_window,
+    OverlayEscapeFilter, OverlayGroupId, OverlayHub, OverlayHubEntry, OverlayKind,
+    OverlayLayerKind, OverlayStack, PlacedPopup, Placement, PopupPlacement,
+    TOOLTIP_VIEWPORT_MARGIN, acrylic_surface_primitives, nested_hover_bridge_rect,
+    place_adaptive_popup, place_anchored_popup, place_combo_popup, place_tooltip_in_window,
 };
 pub use pagination::{
     PAGINATION_MAX_PAGE_SLOTS, PAGINATION_SLOT_GAP, PAGINATION_SLOT_PAD, PAGINATION_TOTAL_SLOTS,
@@ -1839,10 +1844,20 @@ impl ControlState {
     }
 }
 
-/// 单个控件在单帧内发射的输出。
+/// 控件输出缓冲中的声明式焦点树发射指令。
 ///
-/// 三部分刻意保持独立：纯装饰控件不发射命中区域，不在屏幕内的控件不发射图元，
-/// 辅助技术不可达的控件不发射语义节点。
+/// 由 [`WidgetOutput`] 与 [`OverlaySurface`] 携带，并在 [`SceneCollector`] 收集阶段
+/// 按声明顺序回放写入 [`unbound_input::FocusTree`]。
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum FocusEmit {
+    /// 打开一个子 [`unbound_input::FocusScope`]。
+    BeginScope(FocusScope),
+    /// 关闭当前栈顶 [`unbound_input::FocusScope`]。
+    EndScope,
+    /// 追加一个 [`unbound_input::FocusNode`]。
+    Node(FocusNode),
+}
+
 /// 控件通过独立浮层通道（Overlay Channel）产出的弹出层表面（ADR-0060）。
 ///
 /// 控件内部所有图元与热区仅使用从 `0` 起算的局部相对深度（例如 `0 = 背景`、
@@ -1874,8 +1889,8 @@ pub struct OverlaySurface {
     pub hits: smallvec::SmallVec<[HitRegion; 8]>,
     /// 浮层内子语义节点 `(child_key, A11yNode)`。
     pub a11y: smallvec::SmallVec<[(u64, A11yNode); 4]>,
-    /// 浮层内子焦点顺序。
-    pub focus_order: smallvec::SmallVec<[u64; 4]>,
+    /// 浮层内声明式焦点树发射指令。
+    pub focus_emits: smallvec::SmallVec<[FocusEmit; 4]>,
     /// 可选毛玻璃背板请求（收集时自动将其 `z` 同步为最终分配的 `overlay_z`）。
     pub backdrop: Option<crate::overlay::BackdropRequest>,
     /// 可选声明式表面材质原语（ADR-0085，收集时由 [`SceneCollector`] 统一解析底板图元与背板模糊）。
@@ -1898,7 +1913,7 @@ impl Default for OverlaySurface {
             icons: Vec::new(),
             hits: smallvec::SmallVec::new(),
             a11y: smallvec::SmallVec::new(),
-            focus_order: smallvec::SmallVec::new(),
+            focus_emits: smallvec::SmallVec::new(),
             backdrop: None,
             surface_chrome: None,
             clip_to_bounds: true,
@@ -2014,7 +2029,8 @@ impl OverlaySurface {
             a11y,
             sub_a11y,
             focusable,
-            sub_focus_order,
+            text_input_mode,
+            focus_emits,
             ..
         } = child;
         let clip_base = u32::try_from(self.clips.len()).unwrap_or(CLIP_NONE - 1);
@@ -2035,10 +2051,17 @@ impl OverlaySurface {
             self.a11y.push((child_key, node));
         }
         self.a11y.extend(sub_a11y);
-        if focusable {
-            self.focus_order.push(child_key);
+        let root_emitted = focus_emits.iter().any(|emit| match emit {
+            FocusEmit::BeginScope(scope) => scope.id == ScopeId::from_raw(child_key),
+            FocusEmit::Node(node) => node.id == FocusId::new(child_key),
+            FocusEmit::EndScope => false,
+        });
+        if focusable && !root_emitted {
+            self.focus_emits.push(FocusEmit::Node(
+                FocusNode::new(FocusId::new(child_key)).with_text_input(text_input_mode),
+            ));
         }
-        self.focus_order.extend(sub_focus_order);
+        self.focus_emits.extend(focus_emits);
     }
 
     /// 将任意子控件产出的 [`WidgetOutput`] 归一化为从 `0` 起算局部相对深度的 [`OverlaySurface`]。
@@ -2083,11 +2106,18 @@ impl OverlaySurface {
             a11y.push((key, node));
         }
         a11y.extend(output.sub_a11y);
-        let mut focus_order = smallvec::SmallVec::new();
-        if output.focusable {
-            focus_order.push(key);
+        let mut focus_emits = smallvec::SmallVec::new();
+        let root_emitted = output.focus_emits.iter().any(|emit| match emit {
+            FocusEmit::BeginScope(scope) => scope.id == ScopeId::from_raw(key),
+            FocusEmit::Node(node) => node.id == FocusId::new(key),
+            FocusEmit::EndScope => false,
+        });
+        if output.focusable && !root_emitted {
+            focus_emits.push(FocusEmit::Node(
+                FocusNode::new(FocusId::new(key)).with_text_input(output.text_input_mode),
+            ));
         }
-        focus_order.extend(output.sub_focus_order);
+        focus_emits.extend(output.focus_emits);
         Self {
             key,
             kind,
@@ -2098,7 +2128,7 @@ impl OverlaySurface {
             icons: output.icons,
             hits,
             a11y,
-            focus_order,
+            focus_emits,
             backdrop: None,
             surface_chrome: None,
             clip_to_bounds: true,
@@ -2117,8 +2147,27 @@ impl OverlaySurface {
         self.hits.push(hit);
         self.a11y.push((sub_key, a11y));
         if focusable {
-            self.focus_order.push(sub_key);
+            self.focus_emits
+                .push(FocusEmit::Node(FocusNode::new(FocusId::new(sub_key))));
         }
+        self
+    }
+
+    /// 向浮层焦点流追加一个 [`FocusNode`]。
+    pub fn push_focus_node(&mut self, node: FocusNode) -> &mut Self {
+        self.focus_emits.push(FocusEmit::Node(node));
+        self
+    }
+
+    /// 在浮层焦点流中打开一个 [`FocusScope`]。
+    pub fn begin_focus_scope(&mut self, scope: FocusScope) -> &mut Self {
+        self.focus_emits.push(FocusEmit::BeginScope(scope));
+        self
+    }
+
+    /// 在浮层焦点流中关闭当前 [`FocusScope`]。
+    pub fn end_focus_scope(&mut self) -> &mut Self {
+        self.focus_emits.push(FocusEmit::EndScope);
         self
     }
 }
@@ -2147,8 +2196,10 @@ pub struct WidgetOutput {
     pub sub_a11y: smallvec::SmallVec<[(u64, A11yNode); 4]>,
     /// 控件是否参与键盘 Tab 顺序。
     pub focusable: bool,
-    /// 多部件控件的内部焦点顺序。
-    pub sub_focus_order: smallvec::SmallVec<[u64; 4]>,
+    /// 控件根节点聚焦时的文本输入与 IME 模式（默认 [`TextInputMode::None`]）。
+    pub text_input_mode: TextInputMode,
+    /// 声明式焦点树发射指令（作用域与子节点，由 [`SceneCollector`] 收集并写入 [`FocusTree`]）。
+    pub focus_emits: smallvec::SmallVec<[FocusEmit; 4]>,
     /// 控件通过独立浮层通道产出的弹出层表面（ADR-0060，收集时统一执行裁剪逃逸与 Z 域抬升）。
     pub overlays: smallvec::SmallVec<[OverlaySurface; 1]>,
     /// 控件发射的延迟图标绘制指令（ADR-0078，收集时由宿主经共享 [`IconAtlas`] 统一解析）。
@@ -2171,7 +2222,8 @@ impl Default for WidgetOutput {
             a11y: None,
             sub_a11y: smallvec::SmallVec::new(),
             focusable: false,
-            sub_focus_order: smallvec::SmallVec::new(),
+            text_input_mode: TextInputMode::None,
+            focus_emits: smallvec::SmallVec::new(),
             overlays: smallvec::SmallVec::new(),
             icons: Vec::new(),
             surfaces: smallvec::SmallVec::new(),
@@ -2204,8 +2256,45 @@ impl WidgetOutput {
         self.sub_hits.push(hit);
         self.sub_a11y.push((sub_key, a11y));
         if focusable {
-            self.sub_focus_order.push(sub_key);
+            self.focus_emits
+                .push(FocusEmit::Node(FocusNode::new(FocusId::new(sub_key))));
         }
+        self
+    }
+
+    /// 设置控件根节点的文本输入与 IME 模式。
+    #[must_use]
+    pub const fn with_text_input_mode(mut self, mode: TextInputMode) -> Self {
+        self.text_input_mode = mode;
+        self
+    }
+
+    /// 向声明式焦点流追加一个 [`FocusNode`]。
+    pub fn push_focus_node(&mut self, node: FocusNode) -> &mut Self {
+        self.focus_emits.push(FocusEmit::Node(node));
+        self
+    }
+
+    /// 在声明式焦点流中打开一个 [`FocusScope`]。
+    pub fn begin_focus_scope(&mut self, scope: FocusScope) -> &mut Self {
+        self.focus_emits.push(FocusEmit::BeginScope(scope));
+        self
+    }
+
+    /// 在声明式焦点流中关闭当前 [`FocusScope`]。
+    pub fn end_focus_scope(&mut self) -> &mut Self {
+        self.focus_emits.push(FocusEmit::EndScope);
+        self
+    }
+
+    /// 在闭合的 [`FocusScope`] 块内发射子焦点节点或嵌套作用域。
+    pub fn with_focus_scope<F>(&mut self, scope: FocusScope, build: F) -> &mut Self
+    where
+        F: FnOnce(&mut Self),
+    {
+        self.begin_focus_scope(scope);
+        build(self);
+        self.end_focus_scope();
         self
     }
 
@@ -2328,8 +2417,11 @@ impl WidgetOutput {
             self.sub_a11y.push((sub_key, node));
         }
         self.sub_a11y.extend(other.sub_a11y);
+        if !self.text_input_mode.is_active() && other.text_input_mode.is_active() {
+            self.text_input_mode = other.text_input_mode;
+        }
         self.focusable |= other.focusable;
-        self.sub_focus_order.extend(other.sub_focus_order);
+        self.focus_emits.extend(other.focus_emits);
         self.scroll_areas.extend(other.scroll_areas);
         self.overlays.extend(other.overlays);
         relocate_and_append_icons(&mut self.icons, other.icons, clip_base, transform_base);
@@ -2561,8 +2653,8 @@ pub struct SceneCollector {
     ///
     /// 登记时排除语义根，因此这里只含有真实控件的键。
     semantic_nodes: FxHashSet<u64>,
-    /// 键盘 Tab 顺序。
-    pub focus_order: Vec<u64>,
+    /// 本帧采集构建的声明式焦点拓扑树（供帧末交由 [`unbound_input::FocusManager::reconcile`] 调和）。
+    focus_tree: FocusTree,
     /// 本帧收集到的全部可滚动区域（按绘制顺序排列，涵盖控件输出与壳层显式注册）。
     pub scroll_areas: Vec<ScrollableArea>,
     /// 按控件标识索引的各自图元区间。
@@ -2622,6 +2714,58 @@ impl SceneCollector {
         self.surface_context
     }
 
+    /// 获取本帧采集构建的 [`FocusTree`] 只读引用，供帧末执行 `FocusManager::reconcile`。
+    #[must_use]
+    pub const fn focus_tree(&self) -> &FocusTree {
+        &self.focus_tree
+    }
+
+    /// 获取本帧 [`FocusTree`] 可变引用。
+    #[must_use]
+    pub fn focus_tree_mut(&mut self) -> &mut FocusTree {
+        &mut self.focus_tree
+    }
+
+    /// 在焦点拓扑树中打开一个子 [`FocusScope`]。
+    pub fn begin_focus_scope(&mut self, scope: FocusScope) {
+        self.focus_tree.begin_scope(scope);
+    }
+
+    /// 在焦点拓扑树中关闭当前栈顶 [`FocusScope`]。
+    pub fn end_focus_scope(&mut self) {
+        self.focus_tree.end_scope();
+    }
+
+    /// 向当前栈顶作用域追加一个 [`FocusNode`]。
+    pub fn push_focus_node(&mut self, node: FocusNode) {
+        self.focus_tree.push_node(node);
+    }
+
+    /// 回放一组声明式 [`FocusEmit`] 指令，并自动兜底闭合未配对的局部作用域以防止污染后续兄弟节点。
+    fn replay_focus_emits(&mut self, emits: impl IntoIterator<Item = FocusEmit>) {
+        let mut open_depth: usize = 0;
+        for emit in emits {
+            match emit {
+                FocusEmit::BeginScope(scope) => {
+                    self.focus_tree.begin_scope(scope);
+                    open_depth = open_depth.saturating_add(1);
+                }
+                FocusEmit::EndScope => {
+                    if open_depth > 0 {
+                        self.focus_tree.end_scope();
+                        open_depth -= 1;
+                    }
+                }
+                FocusEmit::Node(node) => {
+                    self.focus_tree.push_node(node);
+                }
+            }
+        }
+        for _ in 0..open_depth {
+            self.focus_tree.end_scope();
+        }
+    }
+
     /// 为新的一帧重置收集器，复用既有内存分配。
     pub fn reset(&mut self, root: u64) {
         self.primitives.clear();
@@ -2630,7 +2774,7 @@ impl SceneCollector {
         self.payloads.clear();
         self.regions.clear();
         self.hit_owners.clear();
-        self.focus_order.clear();
+        self.focus_tree.clear();
         self.scroll_areas.clear();
         self.node_spans.clear();
         self.backdrops.clear();
@@ -3202,12 +3346,17 @@ impl SceneCollector {
             self.upsert_semantic(sub_key, sub_node);
             self.semantics.reparent(sub_key, span_key);
         }
-        if output.focusable {
-            self.focus_order.push(span_key);
+        let root_emitted = output.focus_emits.iter().any(|emit| match emit {
+            FocusEmit::BeginScope(scope) => scope.id == ScopeId::from_raw(span_key),
+            FocusEmit::Node(node) => node.id == FocusId::new(span_key),
+            FocusEmit::EndScope => false,
+        });
+        if output.focusable && !root_emitted {
+            self.focus_tree.push_node(
+                FocusNode::new(FocusId::new(span_key)).with_text_input(output.text_input_mode),
+            );
         }
-        for sub_focus in output.sub_focus_order {
-            self.focus_order.push(sub_focus);
-        }
+        self.replay_focus_emits(output.focus_emits);
         let mut last_overlay_z = None;
         for overlay in output.overlays {
             let oz =
@@ -3483,8 +3632,27 @@ impl SceneCollector {
             self.upsert_semantic(sub_key, sub_node);
             self.semantics.reparent(sub_key, owner_key);
         }
-        for sub_focus in overlay.focus_order {
-            self.focus_order.push(sub_focus);
+        let has_explicit_overlay_scope = overlay.key != 0
+            && overlay.focus_emits.iter().any(|emit| {
+                matches!(
+                    emit,
+                    FocusEmit::BeginScope(scope) if scope.id == ScopeId::from_raw(overlay.key)
+                )
+            });
+        let wrap_overlay_scope = overlay.key != 0
+            && !has_explicit_overlay_scope
+            && (!overlay.focus_emits.is_empty()
+                || overlay.kind == crate::overlay::OverlayKind::Modal);
+        if wrap_overlay_scope {
+            let mut scope = FocusScope::new(ScopeId::from_raw(overlay.key));
+            if overlay.kind == crate::overlay::OverlayKind::Modal {
+                scope = scope.with_navigation(TabNavigationMode::Cycle);
+            }
+            self.focus_tree.begin_scope(scope);
+        }
+        self.replay_focus_emits(overlay.focus_emits);
+        if wrap_overlay_scope {
+            self.focus_tree.end_scope();
         }
         overlay_z
     }
@@ -3787,7 +3955,8 @@ mod tests {
             ..WidgetOutput::default()
         };
         collector.push(10, output);
-        assert_eq!(collector.focus_order, vec![10]);
+        assert!(collector.focus_tree().is_focusable(FocusId::new(10)));
+        assert_eq!(collector.focus_tree().node_count(), 1);
     }
 
     /// 构造带圆角半径的裁剪节点，采用着色器圆角槽位使用的 `(centre, half-extent)` 形式。
@@ -4121,7 +4290,7 @@ mod tests {
             A11yNode::new(accesskit::Role::Button, "Clear", sub_rect),
         ));
         child.focusable = true;
-        child.sub_focus_order.push(sub_focus_key);
+        child.push_focus_node(FocusNode::new(FocusId::new(sub_focus_key)));
 
         surface.append_child_output(child_key, child);
 
@@ -4143,7 +4312,13 @@ mod tests {
         assert_eq!(surface.a11y[0].0, child_key);
         assert_eq!(surface.a11y[1].0, sub_a11y_key);
 
-        assert_eq!(surface.focus_order.as_slice(), &[child_key, sub_focus_key]);
+        assert_eq!(
+            surface.focus_emits.as_slice(),
+            &[
+                FocusEmit::Node(FocusNode::new(FocusId::new(child_key))),
+                FocusEmit::Node(FocusNode::new(FocusId::new(sub_focus_key))),
+            ]
+        );
     }
 
     #[test]
@@ -4153,10 +4328,13 @@ mod tests {
             focusable: false,
             ..Default::default()
         };
-        child.sub_focus_order.push(0x302);
+        child.push_focus_node(FocusNode::new(FocusId::new(0x302)));
 
         surface.append_child_output(0x301, child);
 
-        assert_eq!(surface.focus_order.as_slice(), &[0x302]);
+        assert_eq!(
+            surface.focus_emits.as_slice(),
+            &[FocusEmit::Node(FocusNode::new(FocusId::new(0x302)))]
+        );
     }
 }

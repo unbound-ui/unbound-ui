@@ -3205,6 +3205,11 @@ pub fn emit_navigation_view(
     root_a11y.focusable = !disabled;
     out.a11y = Some(root_a11y);
     out.focusable = !disabled;
+    out.text_input_mode = if !disabled && state.search_focused {
+        unbound_input::TextInputMode::active(true)
+    } else {
+        unbound_input::TextInputMode::None
+    };
 
     NavigationViewOutput {
         output: out,

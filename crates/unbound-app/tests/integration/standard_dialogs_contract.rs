@@ -364,7 +364,7 @@ fn alert_dialog_destructive_enter_triggers_safe_cancel_and_tab_traps_focus() {
 
     // 先把焦点放到弹窗外的背景按钮。
     rt.focus_node(Some(BG_BUTTON_KEY));
-    assert_eq!(rt.focus().focused(), Some(BG_BUTTON_KEY));
+    assert_eq!(rt.context().focused_raw(), Some(BG_BUTTON_KEY));
 
     // 打开高危 3 按钮 + 勾选框弹窗。
     {
@@ -379,7 +379,7 @@ fn alert_dialog_destructive_enter_triggers_safe_cancel_and_tab_traps_focus() {
     let _ = rt.frame(1.0 / 60.0);
 
     // 初始焦点必须严格落于安全取消按钮，绝不落于危险确认按钮。
-    assert_eq!(rt.focus().focused(), Some(ALERT_CANCEL_KEY));
+    assert_eq!(rt.context().focused_raw(), Some(ALERT_CANCEL_KEY));
 
     // 3 个按钮与勾选框均完成布局，且彼此互不重叠。
     let sec_rect = rt
@@ -419,7 +419,7 @@ fn alert_dialog_destructive_enter_triggers_safe_cancel_and_tab_traps_focus() {
         let _ = rt.key(AppKey::Tab, true, Modifiers::default());
         let _ = rt.key(AppKey::Tab, false, Modifiers::default());
         let _ = rt.frame(1.0 / 60.0);
-        let focused = rt.focus().focused();
+        let focused = rt.context().focused_raw();
         assert!(
             focused.is_some_and(|id| allowed_scope.contains(&id)),
             "focus {focused:?} escaped modal trap scope {allowed_scope:?}"
@@ -695,13 +695,17 @@ fn alert_dialog_renders_and_blocks_hits_above_floating_acrylic_island() {
         }
 
         fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
-            // 1. 底层悬浮亚克力浮岛（位于 FLOATING_ACRYLIC_Z_BASE = 960，内含按钮与文本）。
-            ui.floating_acrylic_column(
+            // 1. 底层悬浮亚克力浮岛（位于 WindowOverlay 层，严格低于 POPUP_BASE 与 MODAL_BASE）。
+            ui.flyout_simple(
                 ISLAND_KEY,
-                unbound_math::Rect::new(40.0, 40.0, 620.0, 400.0),
-                unbound_abi::Edges::all(20.0),
-                12.0,
-                unbound_theme::AcrylicPreset::Pane,
+                unbound_app::FlyoutDesc::floating(unbound_math::Rect::new(
+                    40.0, 40.0, 620.0, 400.0,
+                ))
+                .with_kind(unbound_widgets::overlay::OverlayKind::WindowOverlay)
+                .with_padding(unbound_app::FlyoutPadding::Custom(unbound_abi::Edges::all(
+                    20.0,
+                )))
+                .with_gap(12.0),
                 |island| {
                     island.text_primary(ISLAND_TEXT_KEY, "Floating Acrylic Island", 16.0, 600);
                     island.button(

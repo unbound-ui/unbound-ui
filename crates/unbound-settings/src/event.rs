@@ -83,16 +83,39 @@ pub enum SettingsEvent {
     },
     /// 切换变更日志折叠卡展开态。
     UpdateReleaseNotesToggled(bool),
+    /// 切换手动下载引导折叠卡展开态。
+    UpdateManualDownloadToggled(bool),
+    /// 更新本地离线安装包路径文本。
+    UpdateLocalPackagePathChanged(String),
+    /// 更新本地离线安装包可选 SHA-256 校验和文本。
+    UpdateLocalPackageSha256Changed(String),
 
     // ── 更新模块：异步操作意图变体 ──
     /// 请求检查新版本更新。
     UpdateCheckRequested,
     /// 请求下载并暂存当前可用更新。
     UpdateDownloadRequested,
+    /// 请求暂停当前下载任务（保留磁盘断点与上下文）。
+    UpdatePauseRequested,
+    /// 请求从磁盘断点恢复或重试下载任务。
+    UpdateResumeRequested,
     /// 请求取消当前在途更新检查或下载任务。
     UpdateCancelRequested,
     /// 请求立即重启并交接外部更新器应用已暂存更新。
     UpdateRestartNowRequested,
+    /// 请求将指定手动下载链接复制到系统剪贴板。
+    UpdateCopyDownloadLinkRequested(String),
+    /// 请求使用系统默认浏览器打开指定手动下载链接。
+    UpdateOpenDownloadLinkRequested(String),
+    /// 请求宿主异步弹出系统文件选择框以选择本地离线安装包（零阻塞 I/O 契约）。
+    UpdateBrowseLocalPackageRequested,
+    /// 请求宿主在后台线程校验并暂存指定本地离线安装包（零阻塞 I/O 契约）。
+    UpdateInstallLocalPackageRequested {
+        /// 本地归档包路径（`.zip` / `.tar.gz` / `.tgz`）。
+        path: String,
+        /// 可选参考 SHA-256 校验和（空字符串归一化为 `None`）。
+        expected_sha256: Option<String>,
+    },
 
     // ── 网络模块：纯内存归约变体 ──
     /// 切换网络档案来源模式（共享档案 / 本应用独立覆盖）。
@@ -128,6 +151,8 @@ pub enum SettingsEvent {
     NetworkExportProfileRequested,
     /// 请求从用户自填 URL 导入镜像规则集。
     NetworkImportRulesFromUrlRequested(String),
+    /// 请求恢复内置公开 HTTPS GitHub 镜像预设。
+    NetworkRestoreBuiltinMirrorsRequested,
 
     /// 导航切换至指定模块与可选子页面。
     ModuleNavigated {
@@ -163,6 +188,10 @@ pub struct SettingsViewState {
     pub proxy_port_input: String,
     /// 代理绕过列表输入框缓冲文本（逗号分隔）。
     pub proxy_bypass_input: String,
+    /// 本地离线安装包路径输入框缓冲文本。
+    pub local_package_path_input: String,
+    /// 本地离线安装包可选 SHA-256 输入框缓冲文本。
+    pub local_package_sha256_input: String,
     /// 左侧模块导航列表滚动区（显式声明 ADR-0062 持久化键）。
     pub nav_scroll: ScrollableArea,
     /// 右侧设置内容面板滚动区（显式声明 ADR-0062 持久化键）。
@@ -200,6 +229,8 @@ impl Default for SettingsViewState {
             proxy_host_input: String::new(),
             proxy_port_input: String::new(),
             proxy_bypass_input: String::new(),
+            local_package_path_input: String::new(),
+            local_package_sha256_input: String::new(),
             nav_scroll,
             content_scroll,
             nav_drawer_open: false,
@@ -307,8 +338,14 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         | SettingsEvent::BrowseVideoRequested
         | SettingsEvent::UpdateCheckRequested
         | SettingsEvent::UpdateDownloadRequested
+        | SettingsEvent::UpdatePauseRequested
+        | SettingsEvent::UpdateResumeRequested
         | SettingsEvent::UpdateCancelRequested
         | SettingsEvent::UpdateRestartNowRequested
+        | SettingsEvent::UpdateCopyDownloadLinkRequested(_)
+        | SettingsEvent::UpdateOpenDownloadLinkRequested(_)
+        | SettingsEvent::UpdateBrowseLocalPackageRequested
+        | SettingsEvent::UpdateInstallLocalPackageRequested { .. }
         | SettingsEvent::NetworkSaveRequested
         | SettingsEvent::NetworkDiscardDraftRequested
         | SettingsEvent::NetworkDetectSystemProxyRequested
@@ -318,6 +355,7 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         | SettingsEvent::NetworkImportProfileRequested
         | SettingsEvent::NetworkExportProfileRequested
         | SettingsEvent::NetworkImportRulesFromUrlRequested(_)
+        | SettingsEvent::NetworkRestoreBuiltinMirrorsRequested
         | SettingsEvent::ModuleNavigated { .. } => {}
         SettingsEvent::UiScaleChanged(scale) => {
             state.display.ui_scale = if scale.is_finite() {
@@ -349,6 +387,15 @@ pub fn apply_event(state: &mut SettingsState, event: &SettingsEvent) {
         }
         SettingsEvent::UpdateReleaseNotesToggled(expanded) => {
             state.updates.release_notes_expanded = *expanded;
+        }
+        SettingsEvent::UpdateManualDownloadToggled(expanded) => {
+            state.updates.manual_download_expanded = Some(*expanded);
+        }
+        SettingsEvent::UpdateLocalPackagePathChanged(path) => {
+            state.updates.local_package_path = path.clone();
+        }
+        SettingsEvent::UpdateLocalPackageSha256Changed(sha256) => {
+            state.updates.local_package_sha256 = sha256.clone();
         }
         SettingsEvent::NetworkProfileModeChanged(mode) => {
             state.network.profile_mode = *mode;

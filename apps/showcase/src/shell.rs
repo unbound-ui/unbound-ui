@@ -5970,9 +5970,11 @@ fn draw_editor_menu(canvas: &mut Canvas<'_>, paint: Option<&EditorMenuPaint>) {
             a11y.selected = active;
         }
     }
-    for focus_id in &mut output.sub_focus_order {
-        if let Some(&(target_node, _)) = key_map.get(focus_id) {
-            *focus_id = target_node;
+    for emit in &mut output.focus_emits {
+        if let unbound_widgets::FocusEmit::Node(focus_node) = emit {
+            if let Some(&(target_node, _)) = key_map.get(&focus_node.id.raw()) {
+                focus_node.id = unbound_input::FocusId::new(target_node);
+            }
         }
     }
     // 禁用菜单项同样保留被动热区与禁用无障碍节点，使测试与无障碍朗读均可感知其状态。
@@ -6880,10 +6882,14 @@ fn draw_navigation_view_pane(
         }
     }
 
-    let mut remapped_focus = Vec::with_capacity(nav_output.sub_focus_order.len());
-    for sub_key in &nav_output.sub_focus_order {
-        if let Some(&(item_id, _)) = row_map.get(sub_key) {
-            remapped_focus.push(item_id);
+    let mut remapped_focus = Vec::with_capacity(nav_output.focus_emits.len());
+    for emit in &nav_output.focus_emits {
+        if let unbound_widgets::FocusEmit::Node(focus_node) = emit {
+            if let Some(&(item_id, _)) = row_map.get(&focus_node.id.raw()) {
+                let mut cloned = *focus_node;
+                cloned.id = unbound_input::FocusId::new(item_id);
+                remapped_focus.push(unbound_widgets::FocusEmit::Node(cloned));
+            }
         }
     }
 
@@ -6896,7 +6902,7 @@ fn draw_navigation_view_pane(
         focusable: false,
         sub_hits: remapped_hits.into(),
         sub_a11y: remapped_a11y.into(),
-        sub_focus_order: remapped_focus.into(),
+        focus_emits: remapped_focus.into(),
         scroll_areas: Default::default(),
         overlays: nav_output.overlays.clone(),
         icons: nav_output.icons.clone(),
@@ -8225,7 +8231,8 @@ fn emit_showcase_search_overlay(
         a11y: None,
         sub_a11y: overlay.a11y.into_iter().collect(),
         focusable: false,
-        sub_focus_order: overlay.focus_order.into_iter().collect(),
+        focus_emits: overlay.focus_emits.into_iter().collect(),
+        text_input_mode: unbound_input::TextInputMode::None,
         overlays: Default::default(),
         transforms: Vec::new(),
         pass_layer: Default::default(),

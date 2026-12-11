@@ -70,7 +70,11 @@ fn tour_leaves_target_hole_unblocked_and_registers_buttons() {
     assert!(scene.regions.iter().any(|r| r.node == prev_id));
     assert!(scene.regions.iter().any(|r| r.node == next_id));
     assert!(scene.regions.iter().any(|r| r.node == skip_id));
-    assert!(scene.focus_order.contains(&next_id));
+    assert!(
+        scene
+            .focus_tree()
+            .is_focusable(unbound_input::FocusId::new(next_id))
+    );
 }
 
 #[test]

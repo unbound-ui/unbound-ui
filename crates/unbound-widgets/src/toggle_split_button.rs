@@ -715,8 +715,14 @@ pub fn render_toggle_split_button_with_part_states(
             .disabled(disabled)
             .expanded(state.menu_open),
     ));
-    out.sub_focus_order.push(main_node);
-    out.sub_focus_order.push(arrow_node);
+    out.push_focus_node(
+        unbound_input::FocusNode::new(unbound_input::FocusId::new(main_node))
+            .with_enabled(!disabled),
+    );
+    out.push_focus_node(
+        unbound_input::FocusNode::new(unbound_input::FocusId::new(arrow_node))
+            .with_enabled(!disabled),
+    );
     out.focusable = !disabled;
     out
 }
@@ -840,7 +846,7 @@ mod tests {
         assert!(out.sub_hits[0].bounds.max().x <= out.sub_hits[1].bounds.origin.x + 0.5);
         assert_eq!(out.sub_hits[0].node, toggle_split_main_node(1));
         assert_eq!(out.sub_hits[1].node, toggle_split_dropdown_node(1));
-        assert_eq!(out.sub_focus_order.len(), 2);
+        assert_eq!(out.focus_emits.len(), 2);
     }
 
     #[test]

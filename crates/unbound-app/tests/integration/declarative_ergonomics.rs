@@ -791,7 +791,7 @@ fn ime_commit_notifies_unbound_app_so_sync_text_updates_immediately() {
 }
 
 #[test]
-fn app_context_is_focused_text_editable_covers_all_editable_controls_and_ime() {
+fn app_context_is_text_input_active_covers_all_editable_controls_and_ime() {
     use unbound_widgets::{
         AddressBarDesc, AddressBarState, NavigationViewDesc, NavigationViewState, PasswordBoxDesc,
         TextAreaState,
@@ -853,60 +853,68 @@ fn app_context_is_focused_text_editable_covers_all_editable_controls_and_ime() {
     let _ = rt.frame(0.0);
 
     // 无焦点与普通按钮均不可编辑。
-    assert!(!rt.context().is_focused_text_editable());
+    assert!(!rt.context().is_text_input_active());
     rt.focus_node(Some(BTN_K));
-    assert!(!rt.context().is_focused_text_editable());
+    assert!(!rt.context().is_text_input_active());
 
     // 可编辑 TextInput / PasswordBox / TextArea 均返回 true；只读 TextInput 返回 false。
     rt.focus_node(Some(EDIT_K));
-    assert!(rt.context().is_focused_text_editable());
+    assert!(rt.context().is_text_input_active());
 
     rt.focus_node(Some(RO_K));
-    assert!(!rt.context().is_focused_text_editable());
+    assert!(!rt.context().is_text_input_active());
 
     rt.focus_node(Some(PWD_K));
-    assert!(rt.context().is_focused_text_editable());
+    assert!(rt.context().is_text_input_active());
 
     let _ = rt
         .context()
         .state_store_mut()
         .entry::<TextAreaState>(AREA_K);
+    rt.invalidate();
+    let _ = rt.frame(0.016);
     rt.focus_node(Some(AREA_K));
-    assert!(rt.context().is_focused_text_editable());
+    assert!(rt.context().is_text_input_active());
 
-    // AddressBar 仅在编辑态或内联搜索聚焦态返回 true。
+    // AddressBar 仅在编辑态或内联搜索聚焦态返回 true（状态切换后跑一帧刷新 FocusTree）。
     rt.focus_node(Some(ADDR_K));
-    assert!(!rt.context().is_focused_text_editable());
+    assert!(!rt.context().is_text_input_active());
     rt.context()
         .state_store_mut()
         .entry::<AddressBarState>(ADDR_K)
         .editing = true;
-    assert!(rt.context().is_focused_text_editable());
+    rt.invalidate();
+    let _ = rt.frame(0.032);
+    assert!(rt.context().is_text_input_active());
     {
         let mut store = rt.context().state_store_mut();
         let st = store.entry::<AddressBarState>(ADDR_K);
         st.editing = false;
         st.search_focused = true;
     }
-    assert!(rt.context().is_focused_text_editable());
+    rt.invalidate();
+    let _ = rt.frame(0.048);
+    assert!(rt.context().is_text_input_active());
 
     // NavigationView 仅在搜索框聚焦态返回 true。
     rt.focus_node(Some(NAV_K));
-    assert!(!rt.context().is_focused_text_editable());
+    assert!(!rt.context().is_text_input_active());
     rt.context()
         .state_store_mut()
         .entry::<NavigationViewState>(NAV_K)
         .search_focused = true;
-    assert!(rt.context().is_focused_text_editable());
+    rt.invalidate();
+    let _ = rt.frame(0.064);
+    assert!(rt.context().is_text_input_active());
 
     // TextInput 作用域或 IME 预编辑活跃时，即便无焦点也返回 true。
     rt.focus_node(None);
-    assert!(!rt.context().is_focused_text_editable());
+    assert!(!rt.context().is_text_input_active());
 
     rt.set_key_context(Some("TextInput"));
-    assert!(rt.context().is_focused_text_editable());
+    assert!(rt.context().is_text_input_active());
     rt.set_key_context(None);
-    assert!(!rt.context().is_focused_text_editable());
+    assert!(!rt.context().is_text_input_active());
 
     let _ = rt.ime(ImeUpdate {
         enabled: true,
@@ -915,7 +923,8 @@ fn app_context_is_focused_text_editable_covers_all_editable_controls_and_ime() {
         commit: None,
         cancelled: false,
     });
-    assert!(rt.context().is_focused_text_editable());
+    assert!(rt.context().is_ime_composing());
+    assert!(rt.context().is_text_input_active());
 }
 
 #[test]

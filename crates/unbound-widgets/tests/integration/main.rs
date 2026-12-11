@@ -12,6 +12,7 @@ mod code_editor_and_hex_view;
 mod color_duotone_icons_contract;
 mod console_and_codeblock;
 mod fluent_conformance;
+mod focus_architecture_widgets;
 mod health;
 mod hit_routing_and_atlas_contract;
 mod image_fit_and_radius;

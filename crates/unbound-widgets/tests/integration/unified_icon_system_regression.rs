@@ -447,8 +447,11 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
         assert!(out.icons.is_empty());
         let curves = out.primitives[start..].to_vec();
         assert!(
-            !curves.is_empty() && curves.iter().all(|p| p.prim_type() == PrimType::Curve),
-            "AnimatedIcon({preset:?}) must resolve to analytic PrimType::Curve primitives"
+            !curves.is_empty()
+                && curves
+                    .iter()
+                    .all(|p| matches!(p.prim_type(), PrimType::Curve | PrimType::Arc)),
+            "AnimatedIcon({preset:?}) must resolve to analytic PrimType::Curve / PrimType::Arc primitives"
         );
         (curves, out.payloads[payload_start..].to_vec())
     };
@@ -459,13 +462,25 @@ fn six_winui3_icon_controls_render_real_data_sources_and_fallbacks() {
     let (spin_red, spin_red_p) =
         resolve_anim(&mut atlas, AnimatedIconPreset::RefreshSpin, 0.5, true);
     assert_eq!(
-        spin_red_p.iter().map(|p| (p.p0, p.p1)).collect::<Vec<_>>(),
-        spin_0_p.iter().map(|p| (p.p0, p.p1)).collect::<Vec<_>>(),
+        spin_red_p
+            .iter()
+            .map(|p| (p.p0, p.p1, p.p2))
+            .collect::<Vec<_>>(),
+        spin_0_p
+            .iter()
+            .map(|p| (p.p0, p.p1, p.p2))
+            .collect::<Vec<_>>(),
         "RefreshSpin with reduced_motion=true must snap to progress=0.0 keyframe"
     );
     assert_ne!(
-        spin_mid_p.iter().map(|p| (p.p0, p.p1)).collect::<Vec<_>>(),
-        spin_0_p.iter().map(|p| (p.p0, p.p1)).collect::<Vec<_>>(),
+        spin_mid_p
+            .iter()
+            .map(|p| (p.p0, p.p1, p.p2))
+            .collect::<Vec<_>>(),
+        spin_0_p
+            .iter()
+            .map(|p| (p.p0, p.p1, p.p2))
+            .collect::<Vec<_>>(),
         "RefreshSpin with reduced_motion=false at progress=0.5 must rotate away from 0.0"
     );
     assert_eq!(spin_0.len(), spin_mid.len());

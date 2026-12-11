@@ -11,7 +11,6 @@ use unbound_gpu::data::GpuPrimitiveInstance;
 use unbound_gpu::data::PrimType;
 use unbound_gpu::data::SubElement;
 use unbound_input::CursorKind;
-use unbound_theme::ThemeKind;
 use unbound_widgets::WidgetOutput;
 
 impl<A: Application> AppRuntime<A> {
@@ -412,87 +411,6 @@ impl<A: Application> AppRuntime<A> {
         );
     }
 
-    /// 发射应用内亚克力浮层背板并提交 GPU 模糊请求。
-    #[inline(never)]
-    pub(super) fn emit_acrylic_backdrop(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
-        let WidgetSpec::AcrylicBackdrop { preset, radius } = &entry.spec else {
-            return;
-        };
-        let rect = ctx.rect;
-        let raster_scale = ctx.raster_scale;
-        let mut text_ctx = unbound_widgets::TextCtx {
-            engine: &mut self.text_engine,
-            cache: &mut self.glyph_cache,
-            atlas_clock: self.frame_count,
-            raster_scale,
-            caret_blink_visible: true,
-        };
-        if !rect.is_empty() {
-            // 在浮岛基准深度 `entry.z_base` 发射不透明命中区（严格高于底层舞台且低于浮岛子控件），
-            // 阻止留白/内边距区域的悬停光标与点击事件穿透到底层内容。
-            let hit = Some(
-                if i32::from(entry.z_base) >= PORTAL_Z_BASE {
-                    unbound_input::HitRegion::new(
-                        entry.key,
-                        unbound_input::PORTAL_LAYER,
-                        u32::from(entry.z_base),
-                        rect,
-                    )
-                } else {
-                    unbound_input::HitRegion::ui(entry.key, u32::from(entry.z_base), rect)
-                }
-                .with_shape(unbound_input::Shape::Rounded {
-                    radii: [*radius; 4],
-                })
-                .with_cursor(CursorKind::Default)
-                .with_block_ancestor_hover(true),
-            );
-            if matches!(self.ctx.theme, ThemeKind::HighContrast)
-                || matches!(preset, unbound_theme::AcrylicPreset::Solid)
-            {
-                let fallback = unbound_widgets::primitive::surface(
-                    rect,
-                    *radius,
-                    unbound_theme::Token::ACRYLIC_FALLBACK,
-                    entry.z_base,
-                );
-                push_resolved_widget_output(
-                    &mut self.collector,
-                    entry.key,
-                    unbound_widgets::WidgetOutput {
-                        primitives: vec![fallback],
-                        hit,
-                        ..Default::default()
-                    },
-                    &mut self.icon_atlas,
-                    &mut text_ctx,
-                    raster_scale,
-                    self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-                );
-            } else {
-                if let Some(bd) =
-                    unbound_widgets::BackdropRequest::acrylic(entry.key, rect, *preset)
-                {
-                    self.collector
-                        .backdrops
-                        .push(bd.with_corner_radius(*radius).with_z(entry.z_base));
-                }
-                push_resolved_widget_output(
-                    &mut self.collector,
-                    entry.key,
-                    unbound_widgets::WidgetOutput {
-                        hit,
-                        ..Default::default()
-                    },
-                    &mut self.icon_atlas,
-                    &mut text_ctx,
-                    raster_scale,
-                    self.ctx.theme == unbound_theme::ThemeKind::HighContrast,
-                );
-            }
-        }
-    }
-
     pub(super) fn emit_surface_chrome(&mut self, entry: &PendingWidget, ctx: EmitCtx) {
         let WidgetSpec::SurfaceChrome(template) = &entry.spec else {
             return;
@@ -507,9 +425,24 @@ impl<A: Application> AppRuntime<A> {
         if chrome.node == 0 {
             chrome.node = entry.key;
         }
-        self.collector.push(
-            entry.key,
-            unbound_widgets::WidgetOutput::default().with_surface(chrome),
-        );
+        let mut out = unbound_widgets::WidgetOutput::default().with_surface(chrome);
+        if chrome.role == unbound_widgets::SurfaceRole::Overlay
+            && i32::from(entry.z_base) >= PORTAL_Z_BASE
+        {
+            out.hit = Some(
+                unbound_input::HitRegion::new(
+                    entry.key,
+                    unbound_input::PORTAL_LAYER,
+                    u32::from(entry.z_base.saturating_add(1)),
+                    rect,
+                )
+                .with_shape(unbound_input::Shape::Rounded {
+                    radii: chrome.corner_radii,
+                })
+                .with_cursor(CursorKind::Default)
+                .with_block_ancestor_hover(true),
+            );
+        }
+        self.collector.push(entry.key, out);
     }
 }

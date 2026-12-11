@@ -1,6 +1,6 @@
 //! `unbound-updater` 统一错误定义模块。
 //!
-//! 覆盖共享网络档案读写、代理配置解析、URL 镜像重写与重定向防环、HTTP 传输、
+//! 覆盖共享网络档案读写、代理配置解析、URL 镜像重写与重定向防环、HTTP 传输与断点续传、
 //! 增量更新协调器单槽互斥、校验验签与外部更新器延迟重启交接全链路错误。
 
 use std::fmt;
@@ -34,6 +34,8 @@ pub enum UpdaterError {
         /// 当前活跃任务标识。
         active_job_id: u64,
     },
+    /// 任务被调用方主动暂停（保留 `.part` 与版本下载缓存以支持断点继续）。
+    Paused,
     /// 任务被调用方显式取消。
     Cancelled,
     /// 当前安装目录为只读受管形态（如系统包管理器目录），禁止原地更新。
@@ -96,6 +98,7 @@ impl fmt::Display for UpdaterError {
                     "another update job ({active_job_id}) is already in progress"
                 )
             }
+            Self::Paused => write!(f, "update operation was paused"),
             Self::Cancelled => write!(f, "update operation was cancelled"),
             Self::ManagedReadOnlyInstall { target_dir } => {
                 write!(

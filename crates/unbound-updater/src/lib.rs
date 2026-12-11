@@ -1,26 +1,32 @@
 //! `unbound-updater` —— `unbound-ui` Layer 2 可选增量更新与共享网络/镜像传输层。
 //!
 //! 本 crate 通过 `unbound-ui` 的可选 `feature = "updater"`（默认关闭）暴露，
-//! 严守 `unbound-app` 零磁盘/网络 I/O 边界，并向宿主应用统一提供三大能力：
-//! 1. [`network`]：跨应用共享网络档案（[`SharedNetworkProfile`]）、代理配置（[`NetworkProxyConfig`]）、
-//!    零硬编码第三方域名的 URL 镜像重写引擎（[`UrlMirrorRule`]）及出站 `reqwest` 传输客户端工厂
-//!    （[`MirrorHttpClient`]）；
+//! 严守 `unbound-app` 零磁盘/网络 I/O 边界，并向宿主应用统一提供四大能力：
+//! 1. [`network`]：跨应用共享网络档案（[`SharedNetworkProfile`]，v2 一次性播种不覆写用户配置）、
+//!    代理配置（[`NetworkProxyConfig`]）、受控内置公开 HTTPS GitHub 镜像预设与会话降权防环路
+//!    URL 镜像重写引擎（[`UrlMirrorRule`]、[`MirrorHealthTracker`]，强制认证头剥离与终态 SHA-256 校验）
+//!    及支持单流 HTTP `Range` 磁盘断点续传与指数退避重试的出站传输客户端（[`MirrorHttpClient`]）；
 //! 2. [`engine`]：基于 `pengj-updater` 的严格单槽防重入增量更新协调器（[`UpdateCoordinator`]），
-//!    支持 `immutable` 组件跳过、`.pjdelta` 差分还原、单文件归档回退、整包兜底（排除 `.portable`）、
+//!    支持手动下载链接推导（[`UpdateDownloadLinks`]）、持久化下载缓存分离、暂停/恢复状态机、
+//!    `immutable` 组件跳过、`.pjdelta` 差分还原、单文件归档回退、整包兜底（排除 `.portable`）、
 //!    SHA-256 与可选 Ed25519 验签及隔离暂存；
-//! 3. [`handoff`]：延迟重启交接协议（[`PendingUpdateHandoff`]）、三类安装目录权限边界判定
+//! 3. [`local_package`]：本地离线安装包（`.zip` / `.tar.gz` / `.tgz`）防路径穿越解包、单层包装目录剥离、
+//!    `.portable` 排除与三级安全校验暂存（[`LocalPackageVerificationLevel`]）；
+//! 4. [`handoff`]：延迟重启交接协议（[`PendingUpdateHandoff`]）、三类安装目录权限边界判定
 //!    （[`InstallCapability`]）与退出临界区外部更新器拉起器（Windows 受保护目录走 UAC 提权）。
 
 pub mod engine;
 pub mod error;
 pub mod handoff;
+pub mod local_package;
 pub mod network;
 pub mod progress;
 
 pub use engine::{
     ActiveJobHandle, ArtifactFetcher, CoordinatorPhase, FullPackageFallback,
     IncrementalUpdateRequest, JobTerminalState, MirrorArtifactFetcher, StagedUpdateReport,
-    UpdateCheckSummary, UpdateCoordinator, UpdateDeltaMetrics,
+    UpdateCheckSummary, UpdateCoordinator, UpdateDeltaMetrics, UpdateDownloadLinks,
+    derive_github_release_page_url, version_downloads_dir, version_staging_dir,
 };
 pub use error::{UpdaterError, UpdaterResult};
 pub use handoff::{
@@ -32,16 +38,27 @@ pub use handoff::{
     current_unix_secs, detect_install_capability, format_windows_command_line,
     prepare_external_updater_launch, run_exit_handoff,
 };
+pub use local_package::{
+    LocalPackageArchiveFormat, LocalPackageStageReport, LocalPackageStageRequest,
+    LocalPackageVerificationLevel,
+};
 pub use network::{
-    DEFAULT_MAX_REDIRECTS, DEFAULT_NETWORK_NAMESPACE, DEFAULT_TIMEOUT_SECS, DetectedSystemProxy,
-    DownloadChunkCallback, ENV_NETWORK_NAMESPACE, ENV_NETWORK_PROFILE_PATH,
-    FORCED_LOOPBACK_NO_PROXY, HttpDownloadResponse, MAX_TIMEOUT_SECS, MIN_TIMEOUT_SECS,
-    ManualProxyEndpoint, MirrorHttpClient, MirrorLatencyBand, MirrorProbeResult,
-    MirrorRequestOptions, MirrorRuleMode, NETWORK_PROFILE_FILE_NAME,
-    NETWORK_PROFILE_SCHEMA_VERSION, NetworkProfileMode, NetworkProfileStore, NetworkProxyConfig,
-    ProxyAuth, ProxyMode, ProxyProtocol, RewrittenCandidate, SharedNetworkProfile, UrlMirrorRule,
-    build_reqwest_client, build_rewrite_candidates, detect_system_proxy, is_loopback_host,
-    is_same_origin, redact_proxy_url, resolve_shared_profile_path, sort_rules_by_latency,
+    BUILTIN_GITHUB_MATCH_HOSTS, BUILTIN_GITHUB_MIRROR_ID_PREFIX, BackoffSleeper,
+    DEFAULT_CANDIDATE_MAX_RETRIES, DEFAULT_MAX_REDIRECTS, DEFAULT_MIRROR_COOLDOWN_SECS,
+    DEFAULT_MIRROR_FAILURE_THRESHOLD, DEFAULT_NETWORK_NAMESPACE, DEFAULT_RETRY_BASE_DELAY_MS,
+    DEFAULT_RETRY_MAX_DELAY_MS, DEFAULT_TIMEOUT_SECS, DetectedSystemProxy, DownloadChunkCallback,
+    ENV_NETWORK_NAMESPACE, ENV_NETWORK_PROFILE_PATH, FORCED_LOOPBACK_NO_PROXY,
+    FileDownloadResponse, HttpDownloadResponse, MAX_TIMEOUT_SECS, MIN_TIMEOUT_SECS,
+    ManualProxyEndpoint, MirrorHealthRecord, MirrorHealthTier, MirrorHealthTracker,
+    MirrorHttpClient, MirrorLatencyBand, MirrorProbeResult, MirrorRequestOptions, MirrorRuleMode,
+    NETWORK_PROFILE_FILE_NAME, NETWORK_PROFILE_SCHEMA_VERSION, NETWORK_PROFILE_SCHEMA_VERSION_V1,
+    NetworkProfileMode, NetworkProfileStore, NetworkProxyConfig, ParsedContentRange, ProxyAuth,
+    ProxyMode, ProxyProtocol, ResumableDownloadRequest, ResumablePartMeta, RetryPolicy,
+    RewrittenCandidate, SharedNetworkProfile, UrlMirrorRule, build_reqwest_client,
+    build_rewrite_candidates, build_rewrite_candidates_with_health,
+    build_rewrite_candidates_with_health_at, detect_system_proxy, is_loopback_host, is_same_origin,
+    parse_content_range, parse_retry_after_header, part_file_path, part_meta_path,
+    redact_proxy_url, resolve_shared_profile_path, sort_rules_by_latency,
     strip_sensitive_auth_headers, write_file_atomic_private,
 };
 pub use progress::{

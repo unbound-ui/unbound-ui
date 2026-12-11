@@ -468,9 +468,13 @@ pub(crate) mod style_bits {
     pub const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
     pub const WS_OVERLAPPEDWINDOW: u32 =
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+    #[cfg(test)]
     pub const CS_VREDRAW: u32 = 0x0001;
+    #[cfg(test)]
     pub const CS_HREDRAW: u32 = 0x0002;
+    #[cfg(test)]
     pub const CS_OWNDC: u32 = 0x0020;
+    #[cfg(test)]
     pub const CS_CLASSDC: u32 = 0x0040;
 
     /// Returns `true` when the window should use the dedicated Win32 ghost class without `CS_OWNDC`
@@ -484,6 +488,7 @@ pub(crate) mod style_bits {
     }
 
     /// Computes Win32 `WNDCLASSEXW::style` bits for either the standard or layered ghost window class.
+    #[cfg(test)]
     #[must_use]
     pub const fn window_class_style_bits(use_ghost_class: bool) -> u32 {
         if use_ghost_class {

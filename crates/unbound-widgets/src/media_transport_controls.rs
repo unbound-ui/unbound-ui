@@ -1049,7 +1049,8 @@ pub fn emit_media_progress_bar(
         a11y: Some(a11y),
         sub_a11y: smallvec::SmallVec::new(),
         focusable: !control.disabled,
-        sub_focus_order: smallvec::SmallVec::new(),
+        text_input_mode: unbound_input::TextInputMode::None,
+        focus_emits: smallvec::SmallVec::new(),
         overlays: smallvec::SmallVec::new(),
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),
@@ -1140,11 +1141,7 @@ impl MediaTransportControlsState {
     /// 返回当前有效音量（静音时返回 `0.0`）。
     #[must_use]
     pub const fn effective_volume(&self) -> f32 {
-        if self.muted {
-            0.0
-        } else {
-            self.volume
-        }
+        if self.muted { 0.0 } else { self.volume }
     }
 
     /// 返回音量设置值（`0.0..=1.0`）。
@@ -1669,17 +1666,16 @@ impl MediaTransportControlsDesc {
     /// 构造用于分层避让求解器的 [`AvoidanceItem`] 描述。
     #[must_use]
     pub const fn avoidance_item(&self, id: u64, rect: Rect, hidden: bool) -> AvoidanceItem {
-        AvoidanceItem {
-            id,
-            layer: self.avoidance_layer,
-            priority: self.avoidance_priority,
-            role: self.avoidance_role,
-            desired_rect: rect,
-            preferred_directions: crate::avoidance::DEFAULT_AVOIDANCE_DIRECTIONS,
-            min_gap: None,
-            hidden,
-            keeps_footprint_when_hidden: self.keeps_footprint_when_hidden,
-        }
+        let base = match self.avoidance_role {
+            AvoidanceRole::Fixed => {
+                AvoidanceItem::fixed(id, self.avoidance_layer, self.avoidance_priority, rect)
+            }
+            AvoidanceRole::Movable => {
+                AvoidanceItem::movable(id, self.avoidance_layer, self.avoidance_priority, rect)
+            }
+        };
+        base.with_hidden(hidden)
+            .with_keeps_footprint_when_hidden(self.keeps_footprint_when_hidden)
     }
 
     /// 根据当前布局形态与可见槽位配置计算所有子部件的几何矩形。
@@ -1888,7 +1884,8 @@ pub fn emit_media_transport_controls(
         ),
         sub_a11y: smallvec::SmallVec::new(),
         focusable: !control.disabled,
-        sub_focus_order: smallvec::SmallVec::new(),
+        text_input_mode: unbound_input::TextInputMode::None,
+        focus_emits: smallvec::SmallVec::new(),
         overlays: smallvec::SmallVec::new(),
         icons: Vec::new(),
         surfaces: smallvec::SmallVec::new(),

@@ -24,6 +24,8 @@ impl<A: Application> AppRuntime<A> {
             scrollbar_style,
             persistence,
             viewport_depth_z,
+            scrollbar_host_rect,
+            scrollbar_host_node,
         } = &entry.spec
         else {
             return;
@@ -35,12 +37,21 @@ impl<A: Application> AppRuntime<A> {
             .get(*content_node)
             .map(|n| n.world_rect.size)
             .unwrap_or(rect.size);
+        let effective_host_rect = scrollbar_host_rect
+            .or_else(|| {
+                scrollbar_host_node
+                    .and_then(|node_id| self.world.get(node_id))
+                    .map(|n| n.world_rect)
+                    .filter(|r| !r.is_empty())
+            })
+            .unwrap_or(rect);
         let mut scroll_desc = unbound_widgets::ScrollViewDesc::new(rect, content_size);
         scroll_desc.axis = *axis;
         scroll_desc.z = entry.z_base.saturating_add(740);
         scroll_desc.scrollbar_visibility = *scrollbar_visibility;
         scroll_desc.scrollbar_style = *scrollbar_style;
         scroll_desc.scrollbar_width = scrollbar_style.hit_width.max(1.0);
+        scroll_desc.scrollbar_host_rect = Some(effective_host_rect);
         let scroll_state = {
             let mut store = self.widget_state.borrow_mut();
             let st = store.use_state_or_init::<unbound_widgets::ScrollState>(
@@ -81,7 +92,7 @@ impl<A: Application> AppRuntime<A> {
         }
         .with_visibility(*scrollbar_visibility)
         .with_scrollbar_style(*scrollbar_style)
-        .with_scrollbar_host_rect(rect)
+        .with_scrollbar_host_rect(effective_host_rect)
         .with_z(scroll_desc.z.saturating_add(1))
         .with_layer(sv_layer)
         .with_synthesize_scrollbar(false);
@@ -134,7 +145,7 @@ impl<A: Application> AppRuntime<A> {
         // 注册 `sv_area`，此处移除 `emit_scroll_view` 默认生成的 Ephemeral 区域，避免覆盖持久化策略。
         sv_out.output.scroll_areas.clear();
         // 视口命中热区按树深度对齐至 `entry.z_base + viewport_depth_z`（80..=480），
-        // 严格高于外层有表面容器（如 `floating_acrylic_column`）的背景拦截热区，
+        // 严格高于外层有表面容器（如 `Flyout`）的背景拦截热区，
         // 同时严格低于内部子容器、按钮/输入框（+700..720）与滚动条（+740）。
         let viewport_hit_z = u32::from(entry.z_base.saturating_add(*viewport_depth_z));
         if let Some(hit) = sv_out.output.hit.as_mut() {

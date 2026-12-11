@@ -10,7 +10,7 @@
 use accesskit::Role;
 use unbound_a11y::A11yNode;
 use unbound_gpu::data::{GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER};
+use unbound_input::{CursorKind, HitRegion, PORTAL_LAYER, ScopeId};
 use unbound_math::Rect;
 use unbound_text::GlyphQuad;
 use unbound_theme::Token;
@@ -478,7 +478,7 @@ pub fn emit_alert_dialog(
         output,
         scrim,
         actions,
-        entry: OverlayEntry::modal(node, desc.rect, Vec::new()),
+        entry: OverlayEntry::modal(node, desc.rect, ScopeId::from_raw(node)),
         // 背板模糊请求由 `overlay.surface_chrome` 随运行时 `SurfaceContext` 统一解析产出。
         backdrop: None,
         layout,
@@ -580,9 +580,7 @@ mod tests {
             ControlState::default(),
         );
         let confirm = output.layout.confirm;
-        let primitive = output
-            .output
-            .overlays[0]
+        let primitive = output.output.overlays[0]
             .primitives
             .iter()
             .find(|primitive| {

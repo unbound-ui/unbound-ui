@@ -4,13 +4,15 @@
 //!
 //! * 覆盖全视口的**遮罩层（scrim）**命中区域，吞掉所有指向底层 UI 的指针事件，
 //! * 接收正常输入的**卡片**及其子控件，
-//! * **焦点作用域**，由调用方安装到 [`unbound_input::FocusManager::set_trap`]，防止 `Tab` 键逃逸到背景。
+//! * **焦点作用域**，由调用方安装到 [`unbound_input::FocusManager::push_trap`]，防止 `Tab` 键逃逸到背景。
 //!
 //! 将三者置于同一发射器中使其绝不会彼此脱节：没有遮罩层或没有焦点作用域的模态框在此无法构造。
 
 use accesskit::Role;
 use unbound_gpu::data::{GpuPayload, GpuPrimitiveInstance, PrimType, SubElement};
-use unbound_input::{FocusCause, FocusManager, HitRegion, PORTAL_LAYER};
+use unbound_input::{
+    FocusId, FocusManager, FocusTrapLevel, FocusTree, HitRegion, PORTAL_LAYER, ScopeId,
+};
 use unbound_math::Rect;
 use unbound_theme::Token;
 
@@ -212,7 +214,7 @@ impl ModalDesc {
 /// 因此从另一个对话框打开“确定要继续吗？”对话框后关闭时，键盘焦点会回到第一个对话框。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModalFocus {
-    saved: Vec<Option<u64>>,
+    scopes: Vec<ScopeId>,
 }
 
 impl ModalFocus {
@@ -221,40 +223,33 @@ impl ModalFocus {
         Self::default()
     }
 
-    /// 安装焦点陷阱并记录当前焦点。
-    pub fn open(&mut self, focus: &mut FocusManager, scope: &[u64]) {
-        self.saved.push(focus.focused());
-        focus.set_trap(scope.iter().copied());
+    /// 安装作用域级模态焦点陷阱并向恢复栈压入当前焦点。
+    pub fn open(&mut self, focus: &mut FocusManager, scope: ScopeId) {
+        self.scopes.push(scope);
+        focus.push_return_focus_for(scope);
+        focus.push_trap(scope, FocusTrapLevel::Modal);
     }
 
-    /// 移除陷阱并恢复 [`Self::open`] 保存的焦点。
+    /// 移除栈顶模态陷阱并从恢复栈还原先前焦点。
     ///
-    /// 返回恢复的节点（若存在）。
-    pub fn close(&mut self, focus: &mut FocusManager) -> Option<u64> {
-        focus.clear_trap();
-        match self.saved.pop() {
-            Some(Some(key)) => {
-                focus.focus(key, FocusCause::Programmatic);
-                Some(key)
-            }
-            Some(None) => {
-                focus.blur();
-                None
-            }
-            None => None,
-        }
+    /// 返回恢复后的聚焦节点（若存在）。
+    pub fn close(&mut self, focus: &mut FocusManager, tree: &FocusTree) -> Option<FocusId> {
+        let scope = self.scopes.pop()?;
+        focus.pop_trap(scope);
+        focus.restore_return_focus(tree, scope, false);
+        focus.focused()
     }
 
-    /// 已保存的焦点槽位，最外层在前。
+    /// 当前活跃的模态作用域栈，最外层在前。
     #[must_use]
-    pub fn saved(&self) -> &[Option<u64>] {
-        &self.saved
+    pub fn scopes(&self) -> &[ScopeId] {
+        &self.scopes
     }
 
     /// 当前打开的模态框数量。
     #[must_use]
     pub fn depth(&self) -> usize {
-        self.saved.len()
+        self.scopes.len()
     }
 }
 
@@ -267,8 +262,8 @@ pub struct ModalWidget {
     pub viewport: Rect,
     /// 模态框描述符。
     pub desc: ModalDesc,
-    /// 对话框内部的可聚焦节点列表。
-    pub focus_scope: Vec<u64>,
+    /// 对话框对应的声明式焦点作用域标识。
+    pub focus_scope: ScopeId,
 }
 
 impl WidgetDesc for ModalWidget {
@@ -285,7 +280,7 @@ impl WidgetDesc for ModalWidget {
             self.node,
             self.viewport,
             &self.desc,
-            &self.focus_scope,
+            self.focus_scope,
             state,
         )
         .output
@@ -311,7 +306,7 @@ pub fn emit_modal(
     node: u64,
     viewport: Rect,
     desc: &ModalDesc,
-    focus_scope: &[u64],
+    focus_scope: ScopeId,
     state: ControlState,
 ) -> ModalOutput {
     let rect = desc.rect;
@@ -335,8 +330,7 @@ pub fn emit_modal(
         let c = (button.max().x - inset, button.origin.y + inset);
         let d = (button.origin.x + inset, button.max().y - inset);
         for (from, to) in [(a, b), (c, d)] {
-            let (mut primitive, payload) =
-                close_stroke(from, to, Token::TEXT_SECONDARY, content_z);
+            let (mut primitive, payload) = close_stroke(from, to, Token::TEXT_SECONDARY, content_z);
             primitive.extra_payload_idx = payloads.len() as u32;
             primitives.push(primitive);
             payloads.push(payload);
@@ -347,7 +341,7 @@ pub fn emit_modal(
     let scrim = HitRegion::new(node ^ (1 << 63), PORTAL_LAYER, 0, viewport);
     let a11y = unbound_a11y::A11yNode::new(Role::Dialog, desc.label.clone(), rect)
         .disabled(state.disabled);
-    let entry = OverlayEntry::modal(node, rect, focus_scope.to_vec());
+    let entry = OverlayEntry::modal(node, rect, focus_scope);
     let backdrop = BackdropRequest::new(node, viewport, desc.backdrop_blur);
 
     ModalOutput {
@@ -461,13 +455,19 @@ mod tests {
     #[test]
     fn a_modal_paints_a_scrim_card_and_border() {
         let desc = ModalDesc::new(Rect::new(340.0, 160.0, 600.0, 400.0)).with_label("Settings");
-        let output = emit_modal(5, viewport(), &desc, &[10, 11], ControlState::default());
+        let output = emit_modal(
+            5,
+            viewport(),
+            &desc,
+            ScopeId::from_raw(5),
+            ControlState::default(),
+        );
         assert_eq!(output.output.primitives.len(), 1);
         assert_eq!(output.output.surfaces.len(), 1);
         assert_eq!(output.scrim.bounds, viewport());
         assert_eq!(output.scrim.layer, PORTAL_LAYER);
         assert_eq!(output.output.hit.as_ref().unwrap().layer, MODAL_LAYER);
-        assert_eq!(output.entry.focus_scope, vec![10, 11]);
+        assert_eq!(output.entry.focus_scope, Some(ScopeId::from_raw(5)));
         assert_eq!(
             output.output.a11y.as_ref().map(|node| node.role),
             Some(Role::Dialog)
@@ -482,15 +482,27 @@ mod tests {
     fn a_blur_request_is_only_emitted_when_asked_for() {
         let desc = ModalDesc::new(Rect::new(0.0, 0.0, 100.0, 100.0));
         assert!(
-            emit_modal(1, viewport(), &desc, &[], ControlState::default())
-                .backdrop
-                .is_none()
+            emit_modal(
+                1,
+                viewport(),
+                &desc,
+                ScopeId::from_raw(1),
+                ControlState::default(),
+            )
+            .backdrop
+            .is_none()
         );
         let blurred = ModalDesc {
             backdrop_blur: 12.0,
             ..desc
         };
-        let output = emit_modal(1, viewport(), &blurred, &[], ControlState::default());
+        let output = emit_modal(
+            1,
+            viewport(),
+            &blurred,
+            ScopeId::from_raw(1),
+            ControlState::default(),
+        );
         assert_eq!(output.backdrop.map(|request| request.blur), Some(12.0));
     }
 }

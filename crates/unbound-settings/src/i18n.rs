@@ -263,6 +263,10 @@ pub struct SettingsStrings {
     pub network_mirror_move_down: &'static str,
     /// 删除规则按钮。
     pub network_mirror_remove: &'static str,
+    /// 恢复内置镜像预设按钮。
+    pub network_mirrors_restore_builtin: &'static str,
+    /// 内置镜像规则徽标文案。
+    pub network_mirror_builtin_badge: &'static str,
 
     // ── 更新模块选项标签 ──
     /// 更新状态：初始空闲。
@@ -331,6 +335,66 @@ pub struct SettingsStrings {
     pub updates_auto_check_label: &'static str,
     /// 退出时自动应用更新开关标题。
     pub updates_apply_on_exit_label: &'static str,
+    /// 更新状态：下载已暂停。
+    pub updates_status_paused: &'static str,
+    /// 更新状态：下载暂停说明。
+    pub updates_status_paused_hint: &'static str,
+    /// 主按钮：暂停下载。
+    pub updates_btn_pause: &'static str,
+    /// 主按钮：继续下载。
+    pub updates_btn_resume: &'static str,
+    /// 主按钮：继续/重试下载（可续传失败态）。
+    pub updates_btn_retry_download: &'static str,
+    /// 按钮：重试检查。
+    pub updates_btn_retry_check: &'static str,
+    /// 独立下载进度卡标题（下载中）。
+    pub updates_progress_title: &'static str,
+    /// 独立下载进度卡标题（已暂停）。
+    pub updates_progress_paused_title: &'static str,
+    /// 进度卡指标：实时速率。
+    pub updates_metric_speed: &'static str,
+    /// 进度卡指标：预计剩余时间。
+    pub updates_metric_eta: &'static str,
+    /// 进度卡/诊断指标：当前生效镜像。
+    pub updates_metric_mirror: &'static str,
+    /// 直连原站徽标文案。
+    pub updates_mirror_direct: &'static str,
+    /// 失败态诊断：已重试次数标签。
+    pub updates_failed_retry_count: &'static str,
+    /// 失败态诊断：可从断点续传提示。
+    pub updates_failed_can_resume_hint: &'static str,
+    /// 手动下载引导折叠卡标题。
+    pub updates_manual_download_title: &'static str,
+    /// 手动下载引导折叠卡副标题。
+    pub updates_manual_download_subtitle: &'static str,
+    /// 暂无手动下载链接时的提示文案。
+    pub updates_manual_download_empty: &'static str,
+    /// 手动下载行标签：镜像直链。
+    pub updates_link_mirror_label: &'static str,
+    /// 手动下载行标签：原始直链。
+    pub updates_link_direct_label: &'static str,
+    /// 手动下载行标签：发布页链接。
+    pub updates_link_release_page_label: &'static str,
+    /// 手动下载行按钮：复制链接。
+    pub updates_btn_copy_link: &'static str,
+    /// 手动下载行按钮：浏览器打开。
+    pub updates_btn_open_link: &'static str,
+    /// 从本地安装包更新卡片标题。
+    pub updates_local_package_title: &'static str,
+    /// 从本地安装包更新卡片副标题。
+    pub updates_local_package_subtitle: &'static str,
+    /// 本地安装包路径选择器占位文本。
+    pub updates_local_package_path_placeholder: &'static str,
+    /// 本地安装包浏览按钮提示文案。
+    pub updates_local_package_browse_tooltip: &'static str,
+    /// 本地安装包可选 SHA-256 输入框占位文本。
+    pub updates_local_package_sha256_placeholder: &'static str,
+    /// 本地安装包主按钮：校验并安装。
+    pub updates_btn_verify_install: &'static str,
+    /// 本地手动导入未校验远端哈希提示标题。
+    pub updates_local_unverified_title: &'static str,
+    /// 本地手动导入未校验远端哈希提示正文。
+    pub updates_local_unverified_desc: &'static str,
 }
 
 impl SettingsStrings {
@@ -463,6 +527,8 @@ impl SettingsStrings {
         network_mirror_move_up: "Up",
         network_mirror_move_down: "Down",
         network_mirror_remove: "Remove",
+        network_mirrors_restore_builtin: "Restore built-in presets",
+        network_mirror_builtin_badge: "Built-in",
 
         updates_status_idle: "Ready to check for updates",
         updates_status_checking: "Checking for updates...",
@@ -497,6 +563,36 @@ impl SettingsStrings {
         updates_channel_nightly: "Nightly",
         updates_auto_check_label: "Automatically check for updates",
         updates_apply_on_exit_label: "Apply staged update when closing app",
+        updates_status_paused: "Download paused",
+        updates_status_paused_hint: "Partial download is saved on disk and ready to resume",
+        updates_btn_pause: "Pause",
+        updates_btn_resume: "Resume download",
+        updates_btn_retry_download: "Resume / Retry download",
+        updates_btn_retry_check: "Retry check",
+        updates_progress_title: "Downloading update",
+        updates_progress_paused_title: "Update download paused",
+        updates_metric_speed: "Speed",
+        updates_metric_eta: "Remaining",
+        updates_metric_mirror: "Mirror",
+        updates_mirror_direct: "Direct",
+        updates_failed_retry_count: "Retries",
+        updates_failed_can_resume_hint: "Partial download preserved for resume",
+        updates_manual_download_title: "Manual download",
+        updates_manual_download_subtitle: "Copy or open direct download links and release page in your browser",
+        updates_manual_download_empty: "Check for updates first to populate download links.",
+        updates_link_mirror_label: "Mirror direct link",
+        updates_link_direct_label: "Original direct link",
+        updates_link_release_page_label: "Release page",
+        updates_btn_copy_link: "Copy link",
+        updates_btn_open_link: "Open in browser",
+        updates_local_package_title: "Update from local package",
+        updates_local_package_subtitle: "Import a .zip or .tar.gz / .tgz archive to verify and stage offline",
+        updates_local_package_path_placeholder: "Select or paste path to .zip / .tar.gz / .tgz package...",
+        updates_local_package_browse_tooltip: "Browse local package...",
+        updates_local_package_sha256_placeholder: "Optional SHA-256 checksum",
+        updates_btn_verify_install: "Verify & install",
+        updates_local_unverified_title: "Local manual import (remote hash not verified)",
+        updates_local_unverified_desc: "Archive structure passed safety checks, but no remote or manual SHA-256 reference was provided.",
     };
 
     /// 简体中文（`zh-CN`）静态文案表。
@@ -628,6 +724,8 @@ impl SettingsStrings {
         network_mirror_move_up: "上移",
         network_mirror_move_down: "下移",
         network_mirror_remove: "删除",
+        network_mirrors_restore_builtin: "恢复内置镜像预设",
+        network_mirror_builtin_badge: "内置",
 
         updates_status_idle: "准备检查更新",
         updates_status_checking: "正在检查更新...",
@@ -662,6 +760,36 @@ impl SettingsStrings {
         updates_channel_nightly: "每日构建 (Nightly)",
         updates_auto_check_label: "自动检查更新",
         updates_apply_on_exit_label: "退出应用时自动应用已就绪更新",
+        updates_status_paused: "下载已暂停",
+        updates_status_paused_hint: "已保留磁盘断点，可随时恢复继续下载",
+        updates_btn_pause: "暂停",
+        updates_btn_resume: "继续下载",
+        updates_btn_retry_download: "继续/重试下载",
+        updates_btn_retry_check: "重试检查",
+        updates_progress_title: "正在下载更新",
+        updates_progress_paused_title: "更新下载已暂停",
+        updates_metric_speed: "速率",
+        updates_metric_eta: "预计剩余",
+        updates_metric_mirror: "镜像",
+        updates_mirror_direct: "直连原站",
+        updates_failed_retry_count: "重试次数",
+        updates_failed_can_resume_hint: "已保留断点文件，可直接继续下载",
+        updates_manual_download_title: "手动下载引导",
+        updates_manual_download_subtitle: "复制或用浏览器打开镜像直链、原始直链与发布页链接",
+        updates_manual_download_empty: "请先检查更新以获取可用下载链接。",
+        updates_link_mirror_label: "镜像直链",
+        updates_link_direct_label: "原始直链",
+        updates_link_release_page_label: "发布页链接",
+        updates_btn_copy_link: "复制链接",
+        updates_btn_open_link: "浏览器打开",
+        updates_local_package_title: "从本地安装包更新",
+        updates_local_package_subtitle: "选择本地 .zip 或 .tar.gz / .tgz 归档包进行离线校验并暂存",
+        updates_local_package_path_placeholder: "选择或粘贴本地 .zip / .tar.gz / .tgz 安装包路径...",
+        updates_local_package_browse_tooltip: "浏览本地安装包...",
+        updates_local_package_sha256_placeholder: "可选 SHA-256 校验和",
+        updates_btn_verify_install: "校验并安装",
+        updates_local_unverified_title: "本地手动导入（未校验远端哈希）",
+        updates_local_unverified_desc: "归档结构已通过安全检查，但未提供远端或手动 SHA-256 参考哈希，请确认来源可信后再重启更新。",
     };
 
     /// 按当前 [`Locale`] 返回对应的静态文案表。

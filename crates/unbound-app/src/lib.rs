@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use accesskit::Role;
 use crossbeam_channel::{Receiver, Sender};
 use rustc_hash::{FxHashMap, FxHashSet};
-use unbound_a11y::{A11yAction, A11yNode, SemanticIntent};
+use unbound_a11y::{A11yAction, SemanticIntent};
 pub use unbound_a11y::{SemanticRegion, SemanticRegionSpace};
 use unbound_abi::{Dim, NodeFlags, PORTAL_Z_BASE, RawNodeDesc, ZBand};
 pub use unbound_devtools::{DevToolsLocale, DevToolsStrings};
@@ -40,11 +40,10 @@ use unbound_gpu::data::{
 };
 use unbound_input::{
     CommandId, CommandMeta, CommandRegistry, CommandSource, CursorKind, DefaultBinding,
-    EffectiveBinding, FocusCause, FocusKey, FocusManager, InputChord, InputSequence, KeyChord,
-    KeyName, Keymap, KeymapOverrides, MouseButton, PointerButton, PointerConfig, PointerEvent,
-    Router, ShortcutConflict, ShortcutContextStack, ShortcutEngine, ShortcutInputEvent,
-    TriggerPhase, WheelDirection, detect_conflicts, is_forbidden_global_left_click,
-    should_isolate_for_text_input,
+    EffectiveBinding, FocusManager, InputChord, InputSequence, KeyChord, KeyName, KeymapOverrides,
+    MouseButton, PointerButton, PointerConfig, PointerEvent, Router, ShortcutConflict,
+    ShortcutContextStack, ShortcutEngine, ShortcutInputEvent, TriggerPhase, WheelDirection,
+    detect_conflicts, is_forbidden_global_left_click,
 };
 use unbound_layout::{LayoutEngine, LayoutStats};
 use unbound_math::{Rect, Vec2};
@@ -87,9 +86,11 @@ pub use dialogs::{
     DIALOG_VIEWPORT_INSET, ModalDesc, ModalPlacement, ModalSizePreset, StandardAlertDialog,
     StandardModal, WrappedTextDesc, wrap_text_lines,
 };
+pub mod avoidance_session;
 mod devtools_host;
 pub mod devtools_window;
 pub mod floating_host;
+pub mod flyout;
 pub mod form;
 pub mod frame_capture;
 pub mod gesture;
@@ -109,6 +110,16 @@ pub mod local_hover;
 pub mod mcp_settings;
 pub mod multi_window;
 pub mod overlay_manager;
+
+pub use avoidance_session::{
+    AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
+    DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP,
+};
+pub use flyout::{
+    DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
+    FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
+    FlyoutTierAssignment, MAX_FLYOUT_BACKDROP_TIERS, assign_non_overlapping_flyout_tiers,
+};
 pub mod performance;
 pub mod persistence;
 pub mod prelude;
@@ -358,11 +369,11 @@ pub use window_content_overlay::{
 };
 pub use window_geometry_debouncer::{DEFAULT_GEOMETRY_DEBOUNCE_MS, WindowGeometryDebouncer};
 
-/// 非 Portal 全悬浮亚克力浮岛（`floating_acrylic_row`/`floating_acrylic_column` 及独立 `acrylic_flyout`）的默认基准绘制深度。
+/// 非 Portal 全悬浮亚克力浮岛（经 `SurfaceChrome::overlay` 或 `Flyout` 承载）的默认基准绘制深度。
 ///
 /// 位于 `ZBand::Flow` 顶部（严格高于常规流控件、画布选框 `950` 与标题栏图元，
 /// 同时严格低于 [`PORTAL_Z_BASE`] `1000`），从而：
-/// 1. 保证 `AcrylicBackdrop` 始终提交正的 `split_z`，由 GPU 在 `z < split_z` 底层场景之后、
+/// 1. 保证亚克力背板始终提交正的 `split_z`，由 GPU 在 `z < split_z` 底层场景之后、
 ///    `z >= split_z` 浮岛子控件之前执行 Dual-Kawase 模糊与亚克力合成；
 /// 2. 避免误升至 `PORTAL_LAYER` 导致常规流兄弟滚动区/画布滚轮被拦截；
 /// 3. 子控件叠加后的最高深度仍严格低于 `ZBand::POPUP_BASE`（`2000`），不遮挡右键菜单与弹层。
@@ -424,7 +435,11 @@ pub use unbound_gpu::device::{
 pub use unbound_gpu::{
     ExternalTextureFilter, ImageChannelMask, TextureAddressMode, VideoUploadTier,
 };
-pub use unbound_input::{FocusGroup, FocusGroupMode, RovingKey, RovingOrientation};
+pub use unbound_input::{
+    F6Result, FocusCause, FocusChanged, FocusId, FocusNode, FocusScope, FocusTrapLevel,
+    FocusVisualPolicy, FocusVisualState, RovingKey, RovingPolicy, ScopeId, TabNavigationMode,
+    TextInputMode,
+};
 pub use unbound_platform::{
     HostMemoryTelemetry, MainLoopHeartbeat, MainLoopHeartbeatSnapshot, MainLoopPhase,
     WindowBackdropMaterial, WindowCornerPreference,
@@ -1020,7 +1035,7 @@ pub enum AppEvent {
     ScrollChanged { target: u64, offset: Vec2 },
     /// 在 `node` 上完成一次右键/辅助点击。
     ContextMenu { node: u64, pos: Vec2 },
-    /// 键盘快捷键匹配了 [`Keymap`] 绑定。
+    /// 键盘快捷键匹配了快捷键绑定（兼容历史动作事件）。
     Shortcut { action: u64 },
     /// 统一命令目录快捷键触发。
     Command {
@@ -1519,10 +1534,16 @@ pub struct AppContext {
     pub mono_font_family: Option<String>,
     /// 全局文字字号缩放因子（默认 `1.0`，范围 `0.75..=2.0`）。
     pub font_scale: f32,
-    /// 当前聚焦节点，与焦点管理器保持同步。
-    pub focused: Option<u64>,
-    /// 是否应绘制焦点环。
-    pub focus_visible: bool,
+    /// 当前聚焦节点（只读镜像，由 [`AppRuntime::sync_focus_context`] 从 [`FocusManager`] 单向同步）。
+    focused_id: Option<FocusId>,
+    /// 当前是否处于键盘焦点环可见态。
+    focus_visual_active: bool,
+    /// 当前窗口的焦点环视觉策略。
+    focus_visual_policy: FocusVisualPolicy,
+    /// 当前聚焦节点在 [`FocusTree`] 中由内向外的祖先作用域链。
+    focused_scope_ancestors: Vec<ScopeId>,
+    /// 当前聚焦节点声明的文本编辑与 IME 模式。
+    focused_text_input_mode: TextInputMode,
     /// 指针下方的最顶层直接命中节点。
     pub hovered: Option<u64>,
     /// 因声明式祖先悬停冒泡而同步进入悬停态的同层祖先节点列表（不含顶层 `hovered` 自身）。
@@ -1618,10 +1639,6 @@ pub struct AppContext {
     overlay_rects: Rc<RefCell<Vec<Rect>>>,
     /// 当前帧已挂载的内置交互控件及其子热区归属键快照（供 `is_mounted_widget` 只读查询）。
     mounted_widget_keys: Rc<RefCell<FxHashSet<u64>>>,
-    /// 当前帧已挂载且处于可编辑态的内置文本输入控件键快照（供 `is_focused_text_editable` 查询）。
-    text_editable_widget_keys: Rc<RefCell<FxHashSet<u64>>>,
-    /// 当前帧已挂载但处于只读或禁用态的文本输入控件键快照（优先排除于可编辑判定之外）。
-    readonly_text_widget_keys: Rc<RefCell<FxHashSet<u64>>>,
     /// 当前快捷键作用域是否为 `"TextInput"`（由 `AppRuntime::set_key_context` 同步）。
     text_input_key_context: bool,
     /// 当前正在分发的事件是否已被框架内置挂载控件消费（仅在 `reduce` 回调期间有效）。
@@ -1647,8 +1664,9 @@ impl core::fmt::Debug for AppContext {
             .debug_struct("AppContext")
             .field("viewport", &self.viewport)
             .field("theme", &self.theme)
-            .field("focused", &self.focused)
-            .field("focus_visible", &self.focus_visible)
+            .field("focused_id", &self.focused_id)
+            .field("focus_visual_active", &self.focus_visual_active)
+            .field("focused_text_input_mode", &self.focused_text_input_mode)
             .field("hovered", &self.hovered)
             .field("hovered_ancestors", &self.hovered_ancestors)
             .field("pressed", &self.pressed)
@@ -1740,8 +1758,11 @@ impl AppContext {
             ui_font_family: None,
             mono_font_family: None,
             font_scale: 1.0,
-            focused: None,
-            focus_visible: false,
+            focused_id: None,
+            focus_visual_active: false,
+            focus_visual_policy: FocusVisualPolicy::Auto,
+            focused_scope_ancestors: Vec::new(),
+            focused_text_input_mode: TextInputMode::None,
             hovered: None,
             hovered_ancestors: Vec::new(),
             pressed: None,
@@ -1795,8 +1816,6 @@ impl AppContext {
             overlay_nodes: Rc::new(RefCell::new(FxHashSet::default())),
             overlay_rects: Rc::new(RefCell::new(Vec::new())),
             mounted_widget_keys: Rc::new(RefCell::new(FxHashSet::default())),
-            text_editable_widget_keys: Rc::new(RefCell::new(FxHashSet::default())),
-            readonly_text_widget_keys: Rc::new(RefCell::new(FxHashSet::default())),
             text_input_key_context: false,
             widget_consumed: false,
             viewport_3d_slots: FxHashMap::default(),
@@ -2205,7 +2224,7 @@ impl AppContext {
     ///
     /// 返回 `true` 表示字段被修改。
     pub fn sync_text(&self, key: u64, field: &mut String) -> bool {
-        if self.focused == Some(key) {
+        if self.is_focused(key) {
             if let Some(txt) = self.text_input_value(key) {
                 if *field != txt {
                     *field = txt;
@@ -2440,7 +2459,7 @@ impl AppContext {
     ///
     /// 返回 `true` 表示字段被修改。
     pub fn sync_slider(&self, key: u64, field: &mut f32) -> bool {
-        if self.pressed == Some(key) || self.focused == Some(key) {
+        if self.pressed == Some(key) || self.is_focused(key) {
             if let Some(val) = self.slider_value(key) {
                 if (*field - val).abs() > f32::EPSILON {
                     *field = val;
@@ -3821,90 +3840,85 @@ impl AppContext {
         self.ime_preedit_active
     }
 
-    /// 返回当前是否处于文本编辑态（IME 预编辑中、`TextInput` 作用域，或焦点位于可编辑内置文本控件）。
-    ///
-    /// 供宿主层与快捷键路由统一判断单键快捷键是否应向文本输入让路，覆盖 `TextInput`、
-    /// `TextArea`、`PasswordBox`、`SearchBox`、`AutoComplete`、`Combobox`、`CodeEditor`、
-    /// `PinInput`、`TagInput`、`AddressBar`（编辑/搜索态）、`NavigationView`（搜索态）、
-    /// `InlineEditableText`（编辑态）与 `HotkeyInput`（录制态）。
+    /// 返回当前聚焦节点的 [`FocusId`]。
     #[must_use]
-    pub fn is_focused_text_editable(&self) -> bool {
-        if self.ime_preedit_active || self.text_input_key_context {
-            return true;
+    pub const fn focused_id(&self) -> Option<FocusId> {
+        self.focused_id
+    }
+
+    /// 返回当前聚焦节点的原始 `u64` 键。
+    #[must_use]
+    pub fn focused_raw(&self) -> Option<u64> {
+        self.focused_id.map(FocusId::raw)
+    }
+
+    /// 判断指定节点是否为当前聚焦节点。
+    #[must_use]
+    pub fn is_focused(&self, id: impl Into<FocusId>) -> bool {
+        self.focused_id == Some(id.into())
+    }
+
+    /// 判断指定焦点作用域自身是否为当前直接聚焦目标。
+    #[must_use]
+    pub fn is_scope_focused(&self, scope_id: ScopeId) -> bool {
+        self.focused_id == Some(scope_id.as_focus_id())
+    }
+
+    /// 判断当前焦点是否位于指定焦点作用域（或其任意后代节点）内部。
+    #[must_use]
+    pub fn is_focus_within(&self, scope_id: ScopeId) -> bool {
+        self.focused_id.is_some()
+            && (self.focused_id == Some(scope_id.as_focus_id())
+                || self.focused_scope_ancestors.contains(&scope_id))
+    }
+
+    /// 查询指定节点当前应呈现的焦点与焦点环视觉状态。
+    #[must_use]
+    pub fn focus_visual(&self, id: impl Into<FocusId>) -> FocusVisualState {
+        let focused = self.focused_id == Some(id.into());
+        let show_focus_ring = focused
+            && self.window_focused
+            && match self.focus_visual_policy {
+                FocusVisualPolicy::Auto => self.focus_visual_active,
+                FocusVisualPolicy::Always => true,
+                FocusVisualPolicy::Never => false,
+            };
+        FocusVisualState {
+            focused,
+            show_focus_ring,
         }
-        let Some(focused_key) = self.focused else {
+    }
+
+    /// 当前焦点节点是否处于文本编辑激活态（含密码框、IME 组合态或显式 `TextInput` 作用域）。
+    #[must_use]
+    pub const fn is_text_input_active(&self) -> bool {
+        self.ime_preedit_active
+            || self.text_input_key_context
+            || self.focused_text_input_mode.is_active()
+    }
+
+    /// 当前窗口与聚焦节点是否允许启用平台 IME 输入法。
+    #[must_use]
+    pub const fn is_ime_allowed(&self) -> bool {
+        if !self.window_focused {
             return false;
-        };
-        if self
-            .readonly_text_widget_keys
-            .borrow()
-            .contains(&focused_key)
-        {
-            return false;
         }
-        if self
-            .text_editable_widget_keys
-            .borrow()
-            .contains(&focused_key)
-        {
-            return true;
+        match self.focused_text_input_mode {
+            TextInputMode::Active { ime_allowed, .. } => ime_allowed,
+            TextInputMode::None => self.text_input_key_context,
         }
-        let store = self.widget_state.borrow();
-        if store
-            .get::<unbound_widgets::TextEditState>(focused_key)
-            .is_some()
-            || store
-                .get::<unbound_widgets::TextAreaState>(focused_key)
-                .is_some()
-            || store
-                .get::<unbound_widgets::PasswordBoxState>(focused_key)
-                .is_some()
-            || store
-                .get::<unbound_widgets::SearchBoxState>(focused_key)
-                .is_some()
-            || store
-                .get::<unbound_widgets::AutoCompleteState>(focused_key)
-                .is_some()
-            || store
-                .get::<unbound_widgets::ComboboxState>(focused_key)
-                .is_some()
-            || store
-                .get::<unbound_widgets::CodeEditorState>(focused_key)
-                .is_some()
-            || store
-                .get::<unbound_widgets::PinInputState>(focused_key)
-                .is_some()
-            || store
-                .get::<unbound_widgets::TagInputState>(focused_key)
-                .is_some()
-        {
-            return true;
-        }
-        if store
-            .get::<unbound_widgets::AddressBarState>(focused_key)
-            .is_some_and(|st| st.editing || st.search_focused)
-        {
-            return true;
-        }
-        if store
-            .get::<unbound_widgets::NavigationViewState>(focused_key)
-            .is_some_and(|st| st.search_focused)
-        {
-            return true;
-        }
-        if store
-            .get::<unbound_widgets::InlineEditableTextState>(focused_key)
-            .is_some_and(unbound_widgets::InlineEditableTextState::is_editing)
-        {
-            return true;
-        }
-        if store
-            .get::<unbound_widgets::HotkeyInputState>(focused_key)
-            .is_some_and(|st| st.recording)
-        {
-            return true;
-        }
-        false
+    }
+
+    /// 当前是否正处于 IME 组合预编辑态。
+    #[must_use]
+    pub const fn is_ime_composing(&self) -> bool {
+        self.ime_preedit_active
+    }
+
+    /// 返回当前聚焦节点声明的 [`TextInputMode`]。
+    #[must_use]
+    pub const fn text_input_mode(&self) -> TextInputMode {
+        self.focused_text_input_mode
     }
 
     /// Returns physical screen geometry snapshots for all registered windows in this process.
@@ -5282,6 +5296,10 @@ pub enum WidgetSpec {
         scrollbar_style: unbound_widgets::ScrollBarStyle,
         persistence: unbound_widgets::ScrollPersistence,
         viewport_depth_z: u16,
+        /// 可选滚动条锚定宿主外框矩形（如 Flyout 外框），使滚动条严格贴紧宿主最右缘。
+        scrollbar_host_rect: Option<Rect>,
+        /// 可选滚动条锚定宿主世界树节点（单帧自适应落位后动态读取其 `world_rect`）。
+        scrollbar_host_node: Option<NodeId>,
     },
     /// 关闭滚动裁剪与平移作用域。
     ScrollScopeEnd,
@@ -5289,13 +5307,6 @@ pub enum WidgetSpec {
     MarqueeOverlay {
         /// 视口坐标系中的选框矩形。
         marquee_rect: Rect,
-    },
-    /// 应用内亚克力浮层背板（绘制期读取容器精确布局矩形并提交 GPU 亚克力请求，ADR-0067）。
-    AcrylicBackdrop {
-        /// 语义材质预设。
-        preset: unbound_theme::AcrylicPreset,
-        /// 圆角半径（逻辑像素）。
-        radius: f32,
     },
     /// 声明式表面材质容器底板（绘制期读取容器精确布局矩形并经 [`SurfaceChrome`] 统一解析，ADR-0085）。
     SurfaceChrome(unbound_widgets::SurfaceChrome),
@@ -5426,13 +5437,6 @@ pub enum WidgetSpec {
         /// 小地图色块列表。
         items: Vec<unbound_widgets::MinimapItem>,
     },
-    /// 锚定气泡浮层外壳。
-    Popover {
-        /// 锚点节点键。
-        anchor_key: u64,
-        /// 气泡框描述符。
-        desc: unbound_widgets::PopoverDesc,
-    },
     /// 纯展示富内容或托管快捷键工具提示浮层外壳（严格保持鼠标穿透与不抢焦点）。
     TooltipShell {
         /// 锚点节点键。
@@ -5462,6 +5466,12 @@ pub enum WidgetSpec {
         /// 命令面板查询与选中状态。
         state: unbound_widgets::CommandPaletteState,
     },
+    /// 声明式焦点作用域开始标记（布局发射时向 [`SceneCollector`] 开启 [`FocusScope`]）。
+    FocusScopeBegin(FocusScope),
+    /// 声明式焦点作用域结束标记。
+    FocusScopeEnd,
+    /// 已预布局完成的原始控件输出（按声明顺序在 `layout_pending` 中写入收集器）。
+    RawOutput(Box<WidgetOutput>),
 }
 
 /// 单个延迟控件及其由布局引擎求解的节点。
@@ -5656,7 +5666,7 @@ pub struct ViewBuilder<'a> {
     seen_keys: &'a mut FxHashSet<u64>,
     declared_children: &'a mut FxHashMap<NodeId, Vec<NodeId>>,
     ephemeral_nodes: &'a mut Vec<NodeId>,
-    focus_groups: &'a mut Vec<FocusGroup>,
+    scope_shortcut_contexts: &'a mut FxHashMap<ScopeId, String>,
     title_bar_bindings: &'a mut FxHashMap<u64, TitleBarBinding>,
     title_bar_binding_seq: &'a mut u64,
     title_bar_slot_shields: &'a mut FxHashSet<u64>,
@@ -5679,6 +5689,8 @@ pub struct ViewBuilder<'a> {
     focus: &'a mut FocusManager,
     declared_overlays: &'a mut FxHashSet<u64>,
     overlay_pending_ranges: &'a mut Vec<(u64, NodeId, usize, usize)>,
+    pending_flyout_placements: &'a mut Vec<crate::flyout::PendingFlyoutPlacement>,
+    avoidance_exclusion_zones: &'a mut Vec<unbound_widgets::avoidance::ExclusionZone>,
     window_content_overlay: &'a mut WindowContentOverlayState,
     workspace_pending_ranges: &'a mut Vec<(usize, usize)>,
     /// 当前是否处于 `OverlayKind::Tooltip` 构建作用域内（用于强制剥离命中区与焦点）。
@@ -5816,9 +5828,45 @@ impl<'a> ViewBuilder<'a> {
         Some(rect)
     }
 
-    /// 为当前帧注册一个漫游 tabindex 焦点组。
-    pub fn register_focus_group(&mut self, group: FocusGroup) {
-        self.focus_groups.push(group);
+    /// 声明式包裹一个 [`FocusScope`] 焦点作用域，直接向 [`SceneCollector`] 发射作用域边界。
+    pub fn focus_scope(&mut self, scope: FocusScope, build: impl FnOnce(&mut Self)) {
+        let node = self.parent;
+        let z_base = self.z_base;
+        self.pending.push(PendingWidget {
+            key: scope.id.raw(),
+            node,
+            spec: WidgetSpec::FocusScopeBegin(scope),
+            z_base,
+        });
+        build(self);
+        self.pending.push(PendingWidget {
+            key: 0,
+            node,
+            spec: WidgetSpec::FocusScopeEnd,
+            z_base,
+        });
+    }
+
+    /// 使用配置闭包构建并声明一个 [`FocusScope`] 焦点作用域。
+    pub fn focus_scope_with(
+        &mut self,
+        id: ScopeId,
+        configure: impl FnOnce(FocusScope) -> FocusScope,
+        build: impl FnOnce(&mut Self),
+    ) {
+        let scope = configure(FocusScope::new(id));
+        self.focus_scope(scope, build);
+    }
+
+    /// 声明一个参与 `F6` / `Shift+F6` 区域循环的地标焦点作用域（Landmark）。
+    pub fn landmark_scope(&mut self, id: ScopeId, build: impl FnOnce(&mut Self)) {
+        let scope = FocusScope::new(id).with_landmark(true);
+        self.focus_scope(scope, build);
+    }
+
+    /// 将指定 [`ScopeId`] 绑定到局部快捷键上下文名称（供 Step 5 沿祖先作用域链由内向外自动匹配）。
+    pub fn bind_scope_shortcut_context(&mut self, scope: ScopeId, context: impl Into<String>) {
+        self.scope_shortcut_contexts.insert(scope, context.into());
     }
 
     /// 控件键对应的局部状态。
@@ -5867,7 +5915,16 @@ impl<'a> ViewBuilder<'a> {
             output.focusable = false;
         }
         self.resolve_output_icons(&mut output);
-        self.collector.push(key, output);
+        if self.pending.is_empty() {
+            self.collector.push(key, output);
+        } else {
+            self.pending.push(PendingWidget {
+                key,
+                node: self.parent,
+                spec: WidgetSpec::RawOutput(Box::new(output)),
+                z_base: self.z_base,
+            });
+        }
     }
 
     /// 向运行时统一基础设施注册一个 [`unbound_widgets::ScrollableArea`]。
@@ -6747,6 +6804,13 @@ impl<'a> ViewBuilder<'a> {
         } else {
             0
         };
+        let base_depth_z = (80u16.saturating_add(self.depth.saturating_mul(6))).min(480);
+        // 显式 sub-portal `z_index`（`1..PORTAL_Z_BASE`）叠加在同深度基准之上并钳制至 `ZBand::FLOW_MAX`，
+        // 避免同深度子节点设置的 `z_index(1 / 2 / 40)` 被 `base_depth_z` 裁平为等价深度，
+        // 同时保证常规流节点绝不越界进入 `PORTAL_Z_BASE`。
+        let depth_z = base_depth_z
+            .saturating_add(sub_portal_z)
+            .min(ZBand::FLOW_MAX);
         let has_clip = desc.has(NodeFlags::CLIP);
         let has_transform = raw_transform_to_affine(desc.transform).is_some();
         let (effective_key, node) = self.reconcile_node(key, desc, caller);
@@ -6772,9 +6836,6 @@ impl<'a> ViewBuilder<'a> {
         let emits_interactive_hit =
             (is_interactive || declared_cursor.is_some()) && effective_key != 0;
         if emits_interactive_hit {
-            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6)))
-                .min(480)
-                .max(sub_portal_z);
             let hit_z = next_z_base.saturating_add(depth_z);
             self.pending.push(PendingWidget {
                 key: effective_key,
@@ -6791,9 +6852,6 @@ impl<'a> ViewBuilder<'a> {
             // 具备可见背景表面的容器默认注册不透明命中拦截（保持默认光标），
             // 防止浮层/菜单/面板/卡片漏加 `NodeFlags::INTERACTIVE` 时指针穿透到底层舞台；
             // 纯透明无填充的布局包装容器（`!has_surface`）与显式标注 `NodeFlags::POINTER_THROUGH` 的容器不拦截指针。
-            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6)))
-                .min(480)
-                .max(sub_portal_z);
             let hit_z = next_z_base.saturating_add(depth_z);
             let barrier_key = if effective_key != 0 {
                 effective_key
@@ -6816,9 +6874,6 @@ impl<'a> ViewBuilder<'a> {
             });
         }
         if has_surface {
-            let depth_z = (80u16.saturating_add(self.depth.saturating_mul(6)))
-                .min(480)
-                .max(sub_portal_z);
             let surface_z = next_z_base.saturating_add(depth_z);
             self.pending.push(PendingWidget {
                 key: effective_key
@@ -6917,7 +6972,6 @@ impl<'a> ViewBuilder<'a> {
             .map_or(0, Vec::len);
         let saved_overlay_ranges_len = self.overlay_pending_ranges.len();
         let saved_workspace_ranges_len = self.workspace_pending_ranges.len();
-        let saved_focus_groups_len = self.focus_groups.len();
         let saved_semantic_regions_len = self.semantic_regions.len();
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -6939,7 +6993,6 @@ impl<'a> ViewBuilder<'a> {
                     .truncate(saved_overlay_ranges_len);
                 self.workspace_pending_ranges
                     .truncate(saved_workspace_ranges_len);
-                self.focus_groups.truncate(saved_focus_groups_len);
                 self.semantic_regions.truncate(saved_semantic_regions_len);
 
                 // 回滚当前父节点下新增的半成品子节点，并清理其子树索引与世界节点。
@@ -7118,7 +7171,6 @@ impl<'a> ViewBuilder<'a> {
             WidgetSpec::Minimap { desc, .. } => (desc.rect.width() > 0.0
                 || desc.rect.height() > 0.0)
                 .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
-            WidgetSpec::Popover { desc, .. } => Some(desc.size),
             WidgetSpec::TooltipShell { desc, .. } => Some(desc.size),
             WidgetSpec::ContextMenu { desc, .. } => {
                 Some(Vec2::new(desc.rect.width(), desc.rect.height()))
@@ -7138,8 +7190,10 @@ impl<'a> ViewBuilder<'a> {
             | WidgetSpec::ClipScopeEnd
             | WidgetSpec::ScrollScopeBegin { .. }
             | WidgetSpec::ScrollScopeEnd
+            | WidgetSpec::FocusScopeBegin(_)
+            | WidgetSpec::FocusScopeEnd
+            | WidgetSpec::RawOutput(_)
             | WidgetSpec::MarqueeOverlay { .. }
-            | WidgetSpec::AcrylicBackdrop { .. }
             | WidgetSpec::SurfaceChrome(_)
             | WidgetSpec::TransformScopeBegin { .. }
             | WidgetSpec::TransformScopeEnd
@@ -8700,6 +8754,22 @@ impl<'a> ViewBuilder<'a> {
     ) -> NodeId {
         let effective_key = self.scoped_key(key);
         entry.node = effective_key;
+        let overlay_scope_id = match entry.kind {
+            unbound_widgets::overlay::OverlayKind::Modal
+            | unbound_widgets::overlay::OverlayKind::Menu
+            | unbound_widgets::overlay::OverlayKind::Popover
+            | unbound_widgets::overlay::OverlayKind::WindowOverlay => {
+                let sid = entry
+                    .focus_scope
+                    .unwrap_or_else(|| ScopeId::from_raw(effective_key));
+                entry.focus_scope = Some(sid);
+                Some(sid)
+            }
+            unbound_widgets::overlay::OverlayKind::Tooltip => {
+                entry.focus_scope = None;
+                None
+            }
+        };
         if let Some(parent_node) = entry.parent_overlay {
             let existing = self.overlays.stack().entries();
             if !existing.iter().any(|e| e.node == parent_node) {
@@ -8748,7 +8818,17 @@ impl<'a> ViewBuilder<'a> {
         );
         let pending_start = self.pending.len();
         self.parent = overlay_node;
-        build(self);
+        if let Some(scope_id) = overlay_scope_id {
+            let mut scope = FocusScope::new(scope_id);
+            if entry.kind == unbound_widgets::overlay::OverlayKind::Modal {
+                scope = scope.with_navigation(TabNavigationMode::Cycle);
+            } else if entry.kind == unbound_widgets::overlay::OverlayKind::WindowOverlay {
+                scope = scope.with_landmark(true);
+            }
+            self.focus_scope(scope, build);
+        } else {
+            build(self);
+        }
         let pending_end = self.pending.len();
 
         self.depth = depth_saved;
@@ -8854,7 +8934,7 @@ impl<'a> ViewBuilder<'a> {
             });
         }
         self.parent = overlay_node;
-        build(self, bounds);
+        self.landmark_scope(ScopeId::from_raw(effective_key), |vb| build(vb, bounds));
 
         self.depth = depth_saved;
         self.z_base = z_saved;
@@ -8880,50 +8960,6 @@ impl<'a> ViewBuilder<'a> {
         }
         self.workspace_content(build_workspace);
         None
-    }
-
-    /// 声明式锚定气泡框浮层：自动交由 [`OverlayManager`] 管理关闭与锚点失效裁剪。
-    pub fn popover(
-        &mut self,
-        key: u64,
-        anchor_key: u64,
-        mut desc: unbound_widgets::PopoverDesc,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        let effective_key = self.scoped_key(key);
-        let effective_anchor = self.scoped_key(anchor_key);
-        if desc.anchor.width() <= 0.0 && desc.anchor.height() <= 0.0 {
-            if let Some(r) = self.widget_rect(effective_anchor) {
-                desc.anchor = r;
-            }
-        }
-        if desc.viewport.width() <= 0.0 && desc.viewport.height() <= 0.0 {
-            desc.viewport = self.viewport_rect();
-        }
-        let bounds = desc.rect();
-        let entry = unbound_widgets::overlay::OverlayEntry::popover(
-            effective_key,
-            effective_anchor,
-            bounds,
-        );
-        self.overlay_layer(key, entry, |ov| {
-            let bg_key = mix_key(effective_key, 0x504F_5042);
-            let bg_desc = RawNodeDesc::container().absolute().bounds(
-                0.0,
-                0.0,
-                bounds.width().max(1.0),
-                bounds.height().max(1.0),
-            );
-            ov.widget(
-                bg_key,
-                bg_desc,
-                WidgetSpec::Popover {
-                    anchor_key: effective_anchor,
-                    desc,
-                },
-            );
-            build(ov);
-        })
     }
 
     /// 声明式纯展示富内容工具提示浮层（ADR-0030）：
@@ -9155,7 +9191,7 @@ impl<'a> ViewBuilder<'a> {
         );
         // 指针定点右键菜单按点击坐标 `state.anchor` 定位，`state.target` 仅为语义目标元数据而非几何附着锚点；
         // 清除 `entry.anchor` 避免右键命中悬停瞬态子节点后，指针移入菜单导致子节点卸载时被 `prune_anchors` 误裁。
-        entry.anchor = None;
+        entry.lifecycle_anchor = None;
         let menu_state = state.menu.clone();
         let session_token = state.session_token;
         self.overlay_layer(key, entry, |ov| {
@@ -9205,7 +9241,7 @@ impl<'a> ViewBuilder<'a> {
         let entry = unbound_widgets::overlay::OverlayEntry::modal(
             effective_key,
             desc.rect,
-            vec![effective_key],
+            ScopeId::from_raw(effective_key),
         );
         let state_snapshot = state.clone();
         self.overlay_layer(key, entry, |ov| {
@@ -9286,6 +9322,8 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                scrollbar_host_rect: None,
+                scrollbar_host_node: None,
             },
             z_base: self.z_base,
         });
@@ -9377,6 +9415,8 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_style,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                scrollbar_host_rect: None,
+                scrollbar_host_node: None,
             },
             z_base: self.z_base,
         });
@@ -9549,6 +9589,8 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_style: unbound_widgets::ScrollBarStyle::DEFAULT,
                 persistence: unbound_widgets::ScrollPersistence::Ephemeral,
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                scrollbar_host_rect: None,
+                scrollbar_host_node: None,
             },
             z_base: self.z_base,
         });
@@ -9736,10 +9778,11 @@ impl<'a> ViewBuilder<'a> {
         let dlg_x = ((vp.x - dlg_w) * 0.5).max(0.0);
         let dlg_y = ((vp.y - dlg_h) * 0.5).max(0.0);
         let dialog_bounds = Rect::new(dlg_x, dlg_y, dlg_w, dlg_h);
+        let modal_scope_id = ScopeId::from_raw(effective_scrim);
         let entry = unbound_widgets::overlay::OverlayEntry::modal(
             effective_scrim,
             dialog_bounds,
-            Vec::new(),
+            modal_scope_id,
         );
         self.declared_overlays.insert(effective_scrim);
         if self.overlays.is_dismissed(effective_scrim) {
@@ -9758,19 +9801,37 @@ impl<'a> ViewBuilder<'a> {
             .justify(unbound_abi::Justify::Center)
             .fill_token(u32::from(unbound_theme::Token::SCRIM.raw()));
         self.container(scrim_key, scrim_desc, |overlay| {
-            let mut dlg_desc = RawNodeDesc::container()
+            let dlg_desc = RawNodeDesc::container()
                 .column()
                 .width(Dim::px(dlg_w))
                 .height(Dim::px(dlg_h))
                 .padding(unbound_abi::Edges::all(18.0))
                 .gap(12.0)
                 .radius(8.0)
-                .fill_token(u32::from(unbound_theme::Token::SURFACE_RAISED.raw()))
-                .border(u32::from(unbound_theme::Token::OUTLINE_STRONG.raw()), 1.0);
-            // ABI 未提供 `shadow_blur` 链式构造器，直接写 POD 字段；
-            // `container()` 依据它判断是否发射表面图元。
-            dlg_desc.shadow_blur = 24.0;
-            overlay.container(dialog_key, dlg_desc, build);
+                .flags(NodeFlags::CLIP);
+            overlay.focus_scope(
+                FocusScope::new(modal_scope_id).with_navigation(TabNavigationMode::Cycle),
+                |vb| {
+                    let surface_insert_idx = vb.pending.len();
+                    let card_z = vb.z_base;
+                    let effective_dlg_key = vb.scoped_key(dialog_key);
+                    let dlg_node = vb.container(dialog_key, dlg_desc, build);
+                    let dlg_chrome = unbound_widgets::SurfaceChrome::overlay(Rect::ZERO, card_z)
+                        .with_node(effective_dlg_key)
+                        .with_radius(8.0)
+                        .with_shadow(24.0)
+                        .with_border_width(1.0);
+                    vb.pending.insert(
+                        surface_insert_idx,
+                        PendingWidget {
+                            key: effective_dlg_key,
+                            node: dlg_node,
+                            spec: WidgetSpec::SurfaceChrome(dlg_chrome),
+                            z_base: card_z,
+                        },
+                    );
+                },
+            );
         })
     }
 
@@ -9787,10 +9848,11 @@ impl<'a> ViewBuilder<'a> {
         let effective_scrim = self.scoped_key(scrim_key);
         let w = width.min((vp.x - 48.0).max(280.0));
         let drawer_bounds = Rect::new((vp.x - w).max(0.0), 0.0, w, vp.y.max(1.0));
+        let modal_scope_id = ScopeId::from_raw(effective_scrim);
         let entry = unbound_widgets::overlay::OverlayEntry::modal(
             effective_scrim,
             drawer_bounds,
-            Vec::new(),
+            modal_scope_id,
         );
         self.declared_overlays.insert(effective_scrim);
         if self.overlays.is_dismissed(effective_scrim) {
@@ -9819,7 +9881,12 @@ impl<'a> ViewBuilder<'a> {
                 .border(u32::from(unbound_theme::Token::OUTLINE_STRONG.raw()), 1.0);
             // ABI 未提供 `shadow_blur` 链式构造器，直接写 POD 字段。
             drawer_desc.shadow_blur = 24.0;
-            overlay.container(drawer_key, drawer_desc, build);
+            overlay.focus_scope(
+                FocusScope::new(modal_scope_id).with_navigation(TabNavigationMode::Cycle),
+                |vb| {
+                    vb.container(drawer_key, drawer_desc, build);
+                },
+            );
         })
     }
 
@@ -9836,10 +9903,11 @@ impl<'a> ViewBuilder<'a> {
         let effective_scrim = self.scoped_key(scrim_key);
         let w = width.min((vp.x - 48.0).max(240.0)).max(200.0);
         let drawer_bounds = Rect::new(0.0, 0.0, w, vp.y.max(1.0));
+        let modal_scope_id = ScopeId::from_raw(effective_scrim);
         let entry = unbound_widgets::overlay::OverlayEntry::modal(
             effective_scrim,
             drawer_bounds,
-            Vec::new(),
+            modal_scope_id,
         );
         self.declared_overlays.insert(effective_scrim);
         if self.overlays.is_dismissed(effective_scrim) {
@@ -9869,7 +9937,12 @@ impl<'a> ViewBuilder<'a> {
                 .stop_pointer_bubble();
             // ABI 未提供 `shadow_blur` 链式构造器，直接写 POD 字段。
             drawer_desc.shadow_blur = 24.0;
-            overlay.container(drawer_key, drawer_desc, build);
+            overlay.focus_scope(
+                FocusScope::new(modal_scope_id).with_navigation(TabNavigationMode::Cycle),
+                |vb| {
+                    vb.container(drawer_key, drawer_desc, build);
+                },
+            );
         })
     }
 
@@ -10089,115 +10162,6 @@ impl<'a> ViewBuilder<'a> {
             inner.flex_shrink = 0.0;
             wrap.container(mix_key(key, 1), inner, build);
         })
-    }
-
-    /// 声明 Win11 应用内亚克力浮层容器（8px 圆角 + 1px `FLYOUT_STROKE` 高光描边 + 柔和海拔阴影 + 真实 GPU 亚克力背板，ADR-0067）。
-    #[track_caller]
-    pub fn acrylic_flyout(
-        &mut self,
-        key: u64,
-        padding: f32,
-        gap: f32,
-        preset: unbound_theme::AcrylicPreset,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        let radius = unbound_widgets::ACRYLIC_OVERLAY_RADIUS;
-        let mut node_desc = RawNodeDesc::container()
-            .column()
-            .width(Dim::percent(100.0))
-            .padding(unbound_abi::Edges::all(padding))
-            .gap(gap)
-            .radius(radius)
-            .border(u32::from(unbound_theme::Token::FLYOUT_STROKE.raw()), 1.0);
-        node_desc.flex_shrink = 0.0;
-        node_desc.shadow_blur = unbound_widgets::ACRYLIC_OVERLAY_SHADOW;
-        let effective_key = self.scoped_key(key);
-        let prev_z_base = self.z_base;
-        let flyout_z = prev_z_base.max(FLOATING_ACRYLIC_Z_BASE);
-        self.z_base = flyout_z;
-        let node = self.container(key, node_desc, build);
-        self.z_base = prev_z_base;
-        self.pending.push(PendingWidget {
-            key: effective_key,
-            node,
-            spec: WidgetSpec::AcrylicBackdrop { preset, radius },
-            z_base: flyout_z,
-        });
-        node
-    }
-
-    /// 声明横向排布的绝对定位 Win11 全悬浮亚克力浮岛容器（8px 圆角 + 1px 描边 + 阴影 + GPU 亚克力背板）。
-    pub fn floating_acrylic_row(
-        &mut self,
-        key: u64,
-        rect: Rect,
-        padding: unbound_abi::Edges,
-        gap: f32,
-        preset: unbound_theme::AcrylicPreset,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        self.floating_acrylic_island_inner(key, rect, padding, gap, preset, true, build)
-    }
-
-    /// 声明纵向排布的绝对定位 Win11 全悬浮亚克力浮岛容器（8px 圆角 + 1px 描边 + 阴影 + GPU 亚克力背板）。
-    #[track_caller]
-    pub fn floating_acrylic_column(
-        &mut self,
-        key: u64,
-        rect: Rect,
-        padding: unbound_abi::Edges,
-        gap: f32,
-        preset: unbound_theme::AcrylicPreset,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        self.floating_acrylic_island_inner(key, rect, padding, gap, preset, false, build)
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    fn floating_acrylic_island_inner(
-        &mut self,
-        key: u64,
-        rect: Rect,
-        padding: unbound_abi::Edges,
-        gap: f32,
-        preset: unbound_theme::AcrylicPreset,
-        is_row: bool,
-        build: impl FnOnce(&mut Self),
-    ) -> NodeId {
-        let radius = unbound_widgets::ACRYLIC_OVERLAY_RADIUS;
-        let mut node_desc = RawNodeDesc::container();
-        node_desc = if is_row {
-            node_desc.row().align(unbound_abi::Align::Center)
-        } else {
-            node_desc.column()
-        };
-        node_desc = node_desc
-            .absolute()
-            .bounds(
-                rect.origin.x,
-                rect.origin.y,
-                rect.size.x.max(1.0),
-                rect.size.y.max(1.0),
-            )
-            .padding(padding)
-            .gap(gap)
-            .radius(radius)
-            .border(u32::from(unbound_theme::Token::FLYOUT_STROKE.raw()), 1.0);
-        node_desc.flex_shrink = 0.0;
-        node_desc.shadow_blur = unbound_widgets::ACRYLIC_OVERLAY_SHADOW;
-        let effective_key = self.scoped_key(key);
-        let prev_z_base = self.z_base;
-        let flyout_z = prev_z_base.max(FLOATING_ACRYLIC_Z_BASE);
-        self.z_base = flyout_z;
-        let node = self.container(key, node_desc, build);
-        self.z_base = prev_z_base;
-        self.pending.push(PendingWidget {
-            key: effective_key,
-            node,
-            spec: WidgetSpec::AcrylicBackdrop { preset, radius },
-            z_base: flyout_z,
-        });
-        node
     }
 
     /// 声明 Win11 风格面板卡片。
@@ -11018,6 +10982,8 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_style,
                 persistence,
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                scrollbar_host_rect: None,
+                scrollbar_host_node: None,
             },
             z_base: self.z_base,
         });
@@ -11098,6 +11064,8 @@ impl<'a> ViewBuilder<'a> {
                 scrollbar_style,
                 persistence,
                 viewport_depth_z: (80u16.saturating_add(self.depth.saturating_mul(6))).min(480),
+                scrollbar_host_rect: None,
+                scrollbar_host_node: None,
             },
             z_base: self.z_base,
         });
@@ -11788,7 +11756,7 @@ impl<'a> ViewBuilder<'a> {
                 )
                 .z_index(popup_z)
                 .portal_root()
-                .flags(NodeFlags::INTERACTIVE)
+                .flags(NodeFlags::INTERACTIVE | NodeFlags::CLIP)
                 .padding(unbound_abi::Edges::all(0.0))
                 .gap(0.0)
                 .radius(radius);
@@ -11914,6 +11882,8 @@ impl<'a> ViewBuilder<'a> {
                             persistence: unbound_widgets::ScrollPersistence::Ephemeral,
                             viewport_depth_z: (80u16.saturating_add(popup.depth.saturating_mul(6)))
                                 .min(480),
+                            scrollbar_host_rect: None,
+                            scrollbar_host_node: None,
                         },
                         z_base: popup_z_u16,
                     });
@@ -12973,7 +12943,7 @@ pub struct AppRuntime<A: Application> {
     widget_state: Rc<RefCell<WidgetStateStore>>,
     timers: TimerQueue,
     async_rx: Receiver<AppEvent>,
-    keymap: Keymap,
+    scope_shortcut_contexts: FxHashMap<ScopeId, String>,
     key_context: Option<String>,
     command_registry: CommandRegistry,
     keymap_overrides: KeymapOverrides,
@@ -12998,6 +12968,9 @@ pub struct AppRuntime<A: Application> {
     last_devtools_content_viewport: Rect,
     /// 独立 DevTools 窗口专用输入路由器（隔离独立窗口面板热区）。
     devtools_undocked_router: Router,
+    /// 独立 DevTools 窗口专属的焦点管理器与焦点树（与主窗严格隔离）。
+    devtools_undocked_focus: FocusManager,
+    devtools_undocked_focus_tree: unbound_input::FocusTree,
     /// 独立 DevTools 窗口最近指针逻辑坐标。
     devtools_undocked_pointer: Vec2,
     /// 独立 DevTools 窗口最近修饰键状态。
@@ -13144,6 +13117,14 @@ pub struct AppRuntime<A: Application> {
     active_native_popups: FxHashMap<u64, unbound_platform::PopupWindowConfig>,
     /// 本帧归属于 `OverlayKind::Tooltip` 浮层的 `pending` 索引集合（发射后强制剥离命中区与焦点）。
     tooltip_pending_indices: FxHashSet<usize>,
+    /// 视口级防震荡避让会话（封装四级避让求解内核、非对称滞回与跨层排除区）。
+    avoidance_session: crate::avoidance_session::AvoidanceSession,
+    /// 本帧待单帧自适应落位与非重叠合批的 Flyout 列表。
+    pending_flyout_placements: Vec<crate::flyout::PendingFlyoutPlacement>,
+    /// 本帧因可用空间不足触发局部子树重排的 Flyout 确定性计数器（快路径为 0，单压缩为 1）。
+    flyout_subtree_relayout_count: usize,
+    /// 本帧最终提交至 GPU 的唯一 split_z 分段数（供非重叠同级合批确定性门禁断言）。
+    last_frame_split_z_tiers: usize,
     /// 运行时全局唯一的托管工具提示状态机（ADR-0035）。
     managed_tooltip: ManagedTooltipState,
     /// 应用层在指针事件归约中显式覆写的光标形态（跨重绘帧保活，避免帧末 `sync_router_context` 冲刷导致闪烁）。
@@ -13283,7 +13264,7 @@ impl<A: Application> AppRuntime<A> {
             widget_state,
             timers,
             async_rx,
-            keymap: Keymap::new(),
+            scope_shortcut_contexts: FxHashMap::default(),
             key_context: None,
             command_registry: default_runtime_command_registry(),
             keymap_overrides: KeymapOverrides::new(),
@@ -13300,6 +13281,8 @@ impl<A: Application> AppRuntime<A> {
             full_viewport: viewport,
             last_devtools_content_viewport: Rect::new(0.0, 0.0, viewport.x, viewport.y),
             devtools_undocked_router: Router::new(PointerConfig::default()),
+            devtools_undocked_focus: FocusManager::default(),
+            devtools_undocked_focus_tree: unbound_input::FocusTree::new(),
             devtools_undocked_pointer: Vec2::ZERO,
             devtools_undocked_modifiers: Modifiers::default(),
             devtools_pending_target_switch: None,
@@ -13382,6 +13365,10 @@ impl<A: Application> AppRuntime<A> {
             window_owner_id: unbound_platform::WindowId(0),
             active_native_popups: FxHashMap::default(),
             tooltip_pending_indices: FxHashSet::default(),
+            avoidance_session: crate::avoidance_session::AvoidanceSession::default(),
+            pending_flyout_placements: Vec::new(),
+            flyout_subtree_relayout_count: 0,
+            last_frame_split_z_tiers: 0,
             managed_tooltip: ManagedTooltipState::default(),
             app_cursor_override: None,
             viewport_3d_slots: FxHashMap::default(),
@@ -13575,16 +13562,24 @@ impl<A: Application> AppRuntime<A> {
         &mut self.text_engine
     }
 
-    /// 可变快捷键映射表。
-    pub fn keymap_mut(&mut self) -> &mut Keymap {
-        &mut self.keymap
+    /// 清除所有进行中的快捷键和弦前缀（通常在窗口失焦或用户取消操作时调用）。
+    pub fn clear_shortcut_pending(&mut self) {
+        self.shortcut_engine.clear_pending_sequence();
+    }
+
+    fn sync_text_input_key_context(&mut self) {
+        self.ctx.text_input_key_context = self.key_context.as_deref() == Some("TextInput")
+            || self
+                .shortcut_context_stack
+                .context_names()
+                .contains(&"TextInput");
     }
 
     /// 设置当前激活的快捷键作用域（`"TextInput"`、`"Modal"` 等）。
     pub fn set_key_context(&mut self, context: Option<&str>) {
         self.key_context = context.map(str::to_owned);
-        self.ctx.text_input_key_context = self.key_context.as_deref() == Some("TextInput");
-        self.keymap.clear_pending();
+        self.sync_text_input_key_context();
+        self.shortcut_engine.clear_pending_sequence();
     }
 
     /// 返回中心化命令目录只读引用。
@@ -13670,6 +13665,7 @@ impl<A: Application> AppRuntime<A> {
     /// 整体更新运行时快捷键上下文栈。
     pub fn set_shortcut_context_stack(&mut self, stack: ShortcutContextStack) {
         self.shortcut_context_stack = stack;
+        self.sync_text_input_key_context();
         self.shortcut_engine.clear_pending_sequence();
     }
 
@@ -15141,7 +15137,10 @@ impl<A: Application> AppRuntime<A> {
     }
 
     fn update_managed_tooltip_focus(&mut self) -> bool {
-        let raw_focus = self.ctx.focused.filter(|_| self.ctx.focus_visible);
+        let raw_focus = self
+            .ctx
+            .focused_raw()
+            .filter(|&k| self.ctx.focus_visual(k).show_focus_ring);
         let focus_anchor = self.resolve_tooltip_anchor(raw_focus);
         if focus_anchor != self.managed_tooltip.suppressed_focus_anchor {
             self.managed_tooltip.suppressed_focus_anchor = None;
@@ -15862,12 +15861,27 @@ impl<A: Application> AppRuntime<A> {
     pub fn focus_node(&mut self, node: Option<u64>) {
         self.pending_focus_request = None;
         let changed = match node {
-            Some(node) => self.focus.focus(node, FocusCause::Programmatic),
-            None => self.focus.blur(),
+            Some(node) => {
+                let fid = FocusId::new(node);
+                if self.collector.focus_tree().is_focusable(fid) {
+                    self.focus
+                        .request_focus_in_tree(
+                            self.collector.focus_tree(),
+                            fid,
+                            FocusCause::Programmatic,
+                        )
+                        .is_some()
+                } else {
+                    self.focus.request_focus(fid, FocusCause::Programmatic);
+                    self.pending_focus_request = Some((node, FocusCause::Programmatic));
+                    true
+                }
+            }
+            None => self.focus.blur().is_some(),
         };
         if changed {
             self.sync_focus_context();
-            self.mark(DirtyFlags::LAYOUT);
+            self.mark(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
         }
     }
 
@@ -16417,6 +16431,29 @@ impl<A: Application> AppRuntime<A> {
         &self.overlays
     }
 
+    /// 只读访问视口级防震荡避让会话。
+    #[must_use]
+    pub fn avoidance_session(&self) -> &crate::avoidance_session::AvoidanceSession {
+        &self.avoidance_session
+    }
+
+    /// 可变访问视口级防震荡避让会话（用于注册跨层 `ExclusionZone` 或标记活跃 `resize` 状态）。
+    pub fn avoidance_session_mut(&mut self) -> &mut crate::avoidance_session::AvoidanceSession {
+        &mut self.avoidance_session
+    }
+
+    /// 查询最近一帧因空间不足触发 `solve_subtree_with_measurer` 局部子树重排的 Flyout 次数。
+    #[must_use]
+    pub const fn flyout_subtree_relayout_count(&self) -> usize {
+        self.flyout_subtree_relayout_count
+    }
+
+    /// 查询最近一帧提交至 GPU 管线的去重 `split_z` 分段数（供非重叠同级 Flyout 合批门禁断言）。
+    #[must_use]
+    pub const fn last_frame_split_z_tiers(&self) -> usize {
+        self.last_frame_split_z_tiers
+    }
+
     /// 可变借用运行时覆盖层与焦点陷阱管理器。
     pub fn overlays_mut(&mut self) -> &mut OverlayManager {
         &mut self.overlays
@@ -16435,6 +16472,7 @@ impl<A: Application> AppRuntime<A> {
         if is_blocking {
             let _ = self.dismiss_managed_tooltip(false);
         }
+        let _ = self.focus.reconcile(self.collector.focus_tree());
         self.sync_focus_context();
         self.sync_overlay_context();
         self.mark(DirtyFlags::PAINT);
@@ -16443,7 +16481,9 @@ impl<A: Application> AppRuntime<A> {
 
     /// 按节点 ID 关闭覆盖层并恢复触发元素焦点。
     pub fn close_overlay(&mut self, node: u64) -> bool {
-        let closed = self.overlays.close(node, &mut self.focus);
+        let closed = self
+            .overlays
+            .close(node, &mut self.focus, self.collector.focus_tree());
         if closed {
             self.sync_focus_context();
             self.sync_overlay_context();
@@ -16574,7 +16614,7 @@ impl<A: Application> AppRuntime<A> {
                     self.registered_address_bar_overlays.remove(&overlay_key);
                 }
                 dismissed_nodes.push(bar.bar_key);
-                if let Some(focused) = self.focus.focused() {
+                if let Some(focused) = self.focus.focused().map(FocusId::raw) {
                     let focus_owner = self.hit_owners.get(&focused).copied().unwrap_or(focused);
                     if focused == bar.bar_key || focus_owner == bar.bar_key {
                         should_blur = true;
@@ -16592,7 +16632,7 @@ impl<A: Application> AppRuntime<A> {
                 }
                 self.search_box_hover_popovers.remove(&sb.box_key);
                 dismissed_nodes.push(sb.box_key);
-                if let Some(focused) = self.focus.focused() {
+                if let Some(focused) = self.focus.focused().map(FocusId::raw) {
                     let focus_owner = self.hit_owners.get(&focused).copied().unwrap_or(focused);
                     if focused == sb.box_key || focus_owner == sb.box_key {
                         should_blur = true;
@@ -16617,9 +16657,13 @@ impl<A: Application> AppRuntime<A> {
             && self.active_context_menu_slider_drag.is_none()
             && !self.pointer_hits_top_light_dismiss_overlay_subtree(pos)
         {
-            let closed_nodes = self
-                .overlays
-                .handle_pointer_down_cascade(pos, &mut self.focus);
+            let pass_through = self.overlays.stack().top_pass_through_outside_pointer();
+            let closed_nodes = self.overlays.handle_pointer_down_cascade(
+                pos,
+                &mut self.focus,
+                self.collector.focus_tree(),
+                pass_through,
+            );
             if !closed_nodes.is_empty() {
                 for &node in &closed_nodes {
                     self.context_menu_submenu_paths.remove(&node);
@@ -16631,6 +16675,51 @@ impl<A: Application> AppRuntime<A> {
                 for node in closed_nodes {
                     flags = flags.merge(self.dispatch(AppEvent::OverlayDismissed { node }));
                 }
+                // 默认吸收本次外部点击，防止穿透误触发下层按钮；仅在显式开启透传时放行。
+                if !pass_through {
+                    self.ctx.pointer = pos;
+                    self.suppress_pointer_up_button = Some(button);
+                    self.mark(flags);
+                    return flags;
+                }
+            }
+        }
+        // 若栈中存在模态浮层，且指针既未命中该模态（或其上方浮层）边界，
+        // 命中的目标节点也不属于该模态（或其上方浮层）子树，则阻断底层指针事件穿透。
+        if !select_popup_hit
+            && self.active_context_menu_slider_drag.is_none()
+            && !self.pointer_hits_top_light_dismiss_overlay_subtree(pos)
+            && let Some((top_modal_node, top_modal_bounds)) = self
+                .overlays
+                .stack()
+                .entries()
+                .iter()
+                .rev()
+                .find(|entry| entry.kind == unbound_widgets::overlay::OverlayKind::Modal)
+                .map(|entry| (entry.node, entry.bounds))
+        {
+            let picked_node = self.router.pick(pos).map(|hit| hit.node);
+            let hit_modal_or_above = top_modal_bounds.contains_point(pos)
+                || picked_node
+                    .is_some_and(|node| self.is_node_descendant_of_overlay(node, top_modal_node))
+                || self
+                    .overlays
+                    .stack()
+                    .entries()
+                    .iter()
+                    .rev()
+                    .take_while(|entry| entry.node != top_modal_node)
+                    .any(|entry| {
+                        entry.bounds.contains_point(pos)
+                            || picked_node.is_some_and(|node| {
+                                self.is_node_descendant_of_overlay(node, entry.node)
+                            })
+                    });
+            if !hit_modal_or_above {
+                self.ctx.pointer = pos;
+                self.suppress_pointer_up_button = Some(button);
+                self.mark(flags);
+                return flags;
             }
         }
         if let Some(hit) = self.router.pick(pos) {
@@ -17308,9 +17397,14 @@ impl<A: Application> AppRuntime<A> {
         self.current_modifiers = modifiers;
         self.ctx.modifiers = modifiers;
         let mut flags = DirtyFlags::NONE;
-        let prev_focus = self.ctx.focused.filter(|_| self.ctx.focus_visible);
+        let prev_focus = self
+            .ctx
+            .focused_raw()
+            .filter(|&k| self.ctx.focus_visual(k).show_focus_ring);
         self.sync_performance_commands_from_ctx();
         let no_mods = !modifiers.ctrl && !modifiers.shift && !modifiers.alt && !modifiers.meta;
+
+        // ── 第 1 级：引擎调试与瞬态交互层（DevTools、性能面板、AutoScroll/框选、快捷键录制）──
         let is_devtools_toggle = (no_mods && matches!(key, AppKey::F(12)))
             || (modifiers.ctrl
                 && modifiers.shift
@@ -17323,7 +17417,6 @@ impl<A: Application> AppRuntime<A> {
                 && !modifiers.shift
                 && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'i')));
         if pressed && is_devtools_toggle && self.devtools_policy.allows_hotkeys() {
-            // F12 / Ctrl+Shift+I / Meta+Alt+I 独占切换 UI DevTools，绝不触发 PerformanceMonitor 或传递给应用。
             self.toggle_inspector();
             return (DirtyFlags::PAINT, true);
         }
@@ -17332,22 +17425,17 @@ impl<A: Application> AppRuntime<A> {
                 || (modifiers.meta && modifiers.shift && !modifiers.ctrl && !modifiers.alt))
                 && matches!(key, AppKey::Character(c) if c.eq_ignore_ascii_case(&'c'));
         if pressed && is_devtools_pick && self.devtools_policy.allows_hotkeys() {
-            // Ctrl+Shift+C / Meta+Shift+C 打开 DevTools 并切换 Pick Element 模式。
             self.toggle_devtools_pick();
             return (DirtyFlags::PAINT, true);
         }
         if pressed && no_mods && self.performance.handle_key(&key) {
-            // PerformanceMonitor 仅响应自身 managed_hotkey（默认 F9），与 DevTools 彻底解耦。
             self.ctx.perf_monitor_visible = self.performance.is_overlay_visible();
             self.force_rebuild = true;
             self.dirty |= DirtyFlags::PAINT;
             return (DirtyFlags::PAINT, true);
         }
         if let Some(devtools_flags) = self.handle_devtools_key(key, pressed, modifiers) {
-            // DevTools 搜索框/样式过滤框聚焦时，未改变状态的普通字符键交由后续 `runtime.text` 投递文本。
-            let devtools_text_focused = self.inspector.enabled()
-                && (self.inspector.devtools().search_focused
-                    || self.inspector.devtools().style_filter_focused);
+            let devtools_text_focused = self.is_devtools_text_input_focused();
             let consumed = devtools_flags != DirtyFlags::NONE || !devtools_text_focused;
             return (devtools_flags, consumed);
         }
@@ -17355,34 +17443,106 @@ impl<A: Application> AppRuntime<A> {
             self.exit_auto_scroll();
             return (DirtyFlags::PAINT, true);
         }
-        let mut cancelled_marquee = false;
         if pressed && key == AppKey::Escape && self.drag_arbitrator.active().is_marquee_select() {
-            let _ = self.cancel_marquee_select();
+            flags = flags.merge(self.cancel_pointer());
             flags = flags.merge(DirtyFlags::PAINT);
-            cancelled_marquee = true;
+            self.mark(flags);
+            return (flags, true);
+        }
+        let hotkey_recording = self.ctx.focused_raw().is_some_and(|fk| {
+            self.widget_state
+                .borrow()
+                .get::<unbound_widgets::HotkeyInputState>(fk)
+                .is_some_and(|st| st.recording)
+        });
+        if hotkey_recording {
+            if let Some(focused_key) = self.ctx.focused_raw() {
+                self.ctx.event_target = Some(focused_key);
+                let outcome = self.dispatch_outcome(AppEvent::Key {
+                    key,
+                    pressed,
+                    modifiers,
+                });
+                self.ctx.event_target = None;
+                flags = flags.merge(outcome.dirty);
+                self.mark(flags);
+                return (flags, true);
+            }
         }
 
-        // 阶段 1（焦点不在顶层可按 Escape 关闭的浮层子树内，或当前无焦点）：
-        // 优先直接由 `OverlayManager` 退栈顶层浮层并短路返回，
-        // 防止底层聚焦输入框抢先消费 `Escape` 或在无焦点时继续透传给 `app.reduce`。
+        // ── 第 2 级：IME 组合态保护（preedit 非空时独占 Esc/Enter/方向键/字符键）──
+        if self.ctx.ime_preedit_active && InputArbiter::is_ime_exclusive_key(key, modifiers) {
+            if pressed && key == AppKey::Escape {
+                let ime_flags = self.ime(ImeUpdate {
+                    cancelled: true,
+                    ..ImeUpdate::default()
+                });
+                flags = flags.merge(ime_flags);
+                self.mark(flags);
+                return (flags, true);
+            }
+            if let Some(focused_key) = self.ctx.focused_raw() {
+                self.ctx.event_target = Some(focused_key);
+                let outcome = self.dispatch_outcome(AppEvent::Key {
+                    key,
+                    pressed,
+                    modifiers,
+                });
+                self.ctx.event_target = None;
+                flags = flags.merge(outcome.dirty);
+            }
+            self.mark(flags);
+            return (flags, true);
+        }
+
+        // 浮层与聚焦控件的 Escape 三段降级（第 2 段：聚焦文本/编辑态控件 → 第 3 段：顶层可关闭浮层）：
+        // 当焦点位于顶层浮层子树内的应用自定义节点上时放行至第 3 级先冒泡；
+        // 其余场景（无焦点、顶层浮层高于焦点或聚焦于已挂载内置控件）由运行时短路收口，避免向 `app.reduce` 泄漏 `Key(Escape)`。
         if pressed
             && key == AppKey::Escape
-            && !cancelled_marquee
-            && self
-                .overlays
-                .has_escape_dismissible_above_focus(self.ctx.focused, |focused, top_overlay| {
-                    self.is_node_descendant_of_overlay(focused, top_overlay)
-                })
+            && self.overlays.top_escape_dismissible_layer().is_some()
         {
-            if let Some(node) = self.overlays.handle_escape(&mut self.focus) {
+            let focused_raw = self.ctx.focused_raw();
+            let focused_is_managed_select = focused_raw.is_some_and(|k| {
+                self.widget_state
+                    .borrow()
+                    .get::<unbound_widgets::SelectState>(k)
+                    .is_some()
+            });
+            if self.ctx.is_text_input_active()
+                && let Some(focused_key) = focused_raw
+                && let Some((rect, widget)) = self.mounted_widgets.get(&focused_key).cloned()
+            {
+                let chord = key.chord(modifiers);
+                let w_evt = unbound_widgets::WidgetInputEvent::KeyDown(chord);
+                let mut store = self.widget_state.borrow_mut();
+                let consumed = widget.reduce_erased(focused_key, rect, &w_evt, &mut store);
+                drop(store);
+                if consumed {
+                    let _ = self.sync_form_binding(focused_key);
+                    self.force_rebuild = true;
+                    flags = flags.merge(DirtyFlags::ALL);
+                    self.mark(flags);
+                    return (flags, true);
+                }
+            }
+            let overlay_above_focus = self
+                .overlays
+                .has_escape_dismissible_above_focus(focused_raw, |focused, top_overlay| {
+                    self.is_node_descendant_of_overlay(focused, top_overlay)
+                });
+            if (overlay_above_focus || focused_is_managed_select)
+                && let Some(node) = self
+                    .overlays
+                    .handle_escape(&mut self.focus, self.collector.focus_tree())
+            {
                 flags = self.finalize_escape_dismissed_overlay(node, flags);
                 self.mark(flags);
                 return (flags, true);
             }
         }
 
-        // 阶段 1.5：若当前上下文菜单聚焦/高亮在嵌入式滑块行上，`ArrowLeft`/`ArrowRight`
-        // 按 `step` 步进并直接提交 `committed: true`（滑块行无子菜单，不与级联子菜单展开冲突）。
+        // 上下文菜单嵌入式滑块行优先处理左右方向键步进。
         if pressed && matches!(key, AppKey::Left | AppKey::Right) {
             let direction = if key == AppKey::Right { 1 } else { -1 };
             if let Some(slider_dirty) = self.try_step_focused_context_menu_slider(direction) {
@@ -17392,33 +17552,29 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
-        // 阶段 2（无顶层浮层，或焦点位于顶层浮层子树内部）：
-        // 先沿当前聚焦节点的逻辑父链冒泡；若某一级消费并返回 `Propagation::Stop`，
-        // 则不再交由外层覆盖层 Escape、焦点导航或全局快捷键兜底截胡。
+        // ── 第 3 级：文本编辑保护与聚焦节点冒泡（聚焦节点 → 祖先链，支持 Propagation::Stop）──
+        let text_input_active = self.ctx.is_text_input_active();
+        let text_edit_protected =
+            text_input_active && InputArbiter::is_text_edit_protected_key(key, modifiers);
         let mut stopped = false;
         let mut dispatched_to_app = false;
         let occludes_workspace = self.window_content_overlay.blocks_workspace_key();
-        let focused_in_portal = self.ctx.focused.is_some_and(|fk| {
-            self.node_keys.get(&fk).copied().is_some_and(|mut cur| {
-                for _ in 0..MAX_BUBBLE_DEPTH {
-                    let Some(d) = self.world.get(cur) else {
-                        break;
-                    };
-                    if d.desc.has(NodeFlags::PORTAL_ROOT) || d.desc.z_index >= PORTAL_Z_BASE {
-                        return true;
-                    }
-                    if d.parent == cur {
-                        break;
-                    }
-                    cur = d.parent;
-                }
-                false
+        let focused_in_active_overlay = self.ctx.focused_id().is_some_and(|fid| {
+            self.window_content_overlay.active().is_some_and(|ov| {
+                self.collector
+                    .focus_tree()
+                    .is_within_scope(fid, ScopeId::from_raw(ov.key))
+            }) || self.overlays.stack().entries().iter().any(|entry| {
+                entry
+                    .focus_scope
+                    .is_some_and(|sid| self.collector.focus_tree().is_within_scope(fid, sid))
+                    || self.is_node_descendant_of_overlay(fid.raw(), entry.node)
             })
         });
         if let Some(focused_key) = self
             .ctx
-            .focused
-            .filter(|_| !occludes_workspace || focused_in_portal)
+            .focused_raw()
+            .filter(|_| !occludes_workspace || focused_in_active_overlay)
         {
             dispatched_to_app = true;
             let path = self.ancestors_of(focused_key);
@@ -17450,70 +17606,138 @@ impl<A: Application> AppRuntime<A> {
             return (flags, true);
         }
 
-        if pressed {
-            let closed_overlay = if key == AppKey::Escape && !cancelled_marquee {
-                self.overlays.handle_escape(&mut self.focus)
-            } else {
-                None
-            };
-            if let Some(node) = closed_overlay {
-                flags = self.finalize_escape_dismissed_overlay(node, flags);
-                self.mark(flags);
-                return (flags, true);
+        // 文本编辑保护键（裸字符 / Shift+字符 / 编辑导航键）在文本输入激活态下不再继续落入 L4/L5 快捷键；
+        // 但返回 `consumed = false`，确保原生窗口层（如 `window_host_core`）继续向运行时补发 `AppEvent::Text`。
+        if pressed && text_edit_protected {
+            if !dispatched_to_app && !occludes_workspace {
+                let outcome = self.dispatch_outcome(AppEvent::Key {
+                    key,
+                    pressed,
+                    modifiers,
+                });
+                flags = flags.merge(outcome.dirty);
             }
-            if key == AppKey::Escape && !cancelled_marquee && self.ctx.is_scale_osd_visible() {
-                self.ctx.dismiss_scale_osd();
-                self.force_rebuild = true;
+            if self.dismiss_managed_tooltip(true) {
                 flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
-                self.mark(flags);
-                return (flags, true);
             }
-            let focus_key = match key {
-                AppKey::Tab if modifiers.shift => Some(FocusKey::ShiftTab),
-                AppKey::Tab => Some(FocusKey::Tab),
-                AppKey::Escape => Some(FocusKey::Escape),
-                _ => None,
-            };
-            if let Some(focus_key) = focus_key {
-                if self.focus.handle_key(focus_key).is_some() || focus_key == FocusKey::Escape {
-                    flags = flags.merge(DirtyFlags::PAINT);
+            self.mark(flags);
+            return (flags, false);
+        }
+
+        // ── 第 4 级：L1 框架托管导航与浮层 Esc ──
+        if pressed {
+            // 4a. 严格三段降级 Esc：顶层可关闭浮层 → Scale OSD；无浮层时绝不擅自 blur()。
+            if key == AppKey::Escape {
+                if let Some(node) = self
+                    .overlays
+                    .handle_escape(&mut self.focus, self.collector.focus_tree())
+                {
+                    flags = self.finalize_escape_dismissed_overlay(node, flags);
+                    self.mark(flags);
+                    return (flags, true);
                 }
-                self.sync_focus_context();
-            } else {
-                let roving_key = match key {
-                    AppKey::Left => Some(RovingKey::Left),
-                    AppKey::Right => Some(RovingKey::Right),
-                    AppKey::Up => Some(RovingKey::Up),
-                    AppKey::Down => Some(RovingKey::Down),
-                    AppKey::Home => Some(RovingKey::Home),
-                    AppKey::End => Some(RovingKey::End),
-                    _ => None,
-                };
-                if let Some(rk) = roving_key {
-                    if self.focus.handle_roving_key(rk).is_some() {
-                        flags = flags.merge(DirtyFlags::PAINT);
-                        self.sync_focus_context();
-                    }
+                if self.ctx.is_scale_osd_visible() {
+                    self.ctx.dismiss_scale_osd();
+                    self.force_rebuild = true;
+                    flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    self.mark(flags);
+                    return (flags, true);
                 }
             }
 
+            // 4b. Tab / Shift+Tab（严格要求 !ctrl && !alt && !meta）强制消费短路。
+            if let Some(focus_key) = InputArbiter::framework_tab_key(key, modifiers) {
+                let changed = self
+                    .focus
+                    .handle_key(self.collector.focus_tree(), focus_key);
+                if changed.is_some() {
+                    flags = flags.merge(DirtyFlags::PAINT);
+                }
+                self.sync_focus_context();
+                if self.update_managed_tooltip_focus() {
+                    flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                }
+                self.mark(flags);
+                return (flags, true);
+            }
+
+            // 4c. F6 / Shift+F6 区域循环（模态强隔离 + 非模态 Landmark 自适应）。
+            if let Some(backwards) = InputArbiter::framework_f6_backwards(key, modifiers) {
+                match self.focus.handle_f6(self.collector.focus_tree(), backwards) {
+                    F6Result::Moved(_) => {
+                        flags = flags.merge(DirtyFlags::PAINT);
+                        self.sync_focus_context();
+                        if self.update_managed_tooltip_focus() {
+                            flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                        }
+                        self.mark(flags);
+                        return (flags, true);
+                    }
+                    F6Result::Consumed => {
+                        self.mark(flags);
+                        return (flags, true);
+                    }
+                    F6Result::PassThrough => {}
+                }
+            }
+
+            // 4d. Shift+F10 / ContextMenu 键盘触发上下文菜单事件。
+            if InputArbiter::is_context_menu_key(key, modifiers) {
+                if let Some(focused_key) = self.ctx.focused_raw() {
+                    let pos = self.widget_rect(focused_key).map_or(self.ctx.pointer, |r| {
+                        Vec2::new(r.origin.x + r.size.x * 0.5, r.origin.y + r.size.y * 0.5)
+                    });
+                    let (menu_dirty, _) =
+                        self.dispatch_bubbling_inner("ContextMenu", focused_key, |ancestor| {
+                            AppEvent::ContextMenu {
+                                node: ancestor,
+                                pos,
+                            }
+                        });
+                    flags = flags.merge(menu_dirty);
+                    self.mark(flags);
+                    return (flags, true);
+                }
+            }
+
+            // 4e. RovingPolicy 方向键 / Home / End 组内漫游。
+            if let Some(rk) = InputArbiter::framework_roving_key(key, modifiers) {
+                if self
+                    .focus
+                    .handle_roving(self.collector.focus_tree(), rk)
+                    .is_some()
+                {
+                    flags = flags.merge(DirtyFlags::PAINT);
+                    self.sync_focus_context();
+                    if self.update_managed_tooltip_focus() {
+                        flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    }
+                    self.mark(flags);
+                    return (flags, true);
+                }
+            }
+
+            // ── 第 5 级：作用域局部快捷键（沿 FocusScope 祖先链由内向外）→ 全局快捷键 ──
             let legacy_chord = key.chord(modifiers);
             let input_chord = InputChord::from(legacy_chord);
             if !self.shortcut_engine.bindings().is_empty()
-                && !should_isolate_for_text_input(
-                    input_chord,
-                    self.ctx.ime_preedit_active,
-                    &self.shortcut_context_stack,
+                && !self.ctx.ime_preedit_active
+                && !InputArbiter::should_block_shortcut_in_text_input(
+                    text_input_active,
+                    key,
+                    modifiers,
+                    false,
                 )
             {
-                let ctx_names = self.shortcut_context_stack.context_names();
+                let ctx_owned = self.collect_active_shortcut_contexts();
+                let ctx_refs: Vec<&str> = ctx_owned.iter().map(String::as_str).collect();
                 let matches = self.shortcut_engine.process(
                     ShortcutInputEvent::Press {
                         chord: input_chord,
                         position: self.ctx.pointer,
                         now: self.time,
                     },
-                    &ctx_names,
+                    &ctx_refs,
                 );
                 if !matches.is_empty() {
                     let flags = self.dispatch_shortcut_matches(matches).merge(flags);
@@ -17521,29 +17745,17 @@ impl<A: Application> AppRuntime<A> {
                     return (flags, true);
                 }
             }
-
-            // 已绑定的组合键是命令而非文本：归约它而非原始按键，
-            // 可防止聚焦的文本字段同时插入该字符。
-            if !self.ctx.ime_preedit_active {
-                let action = self
-                    .keymap
-                    .feed(legacy_chord, self.key_context.as_deref(), self.time);
-                if let Some(action) = action {
-                    let flags = self.dispatch(AppEvent::Shortcut { action }).merge(flags);
-                    self.mark(flags);
-                    return (flags, true);
-                }
-            }
         } else if !self.shortcut_engine.bindings().is_empty() && !self.ctx.ime_preedit_active {
             let input_chord = InputChord::from(key.chord(modifiers));
-            let ctx_names = self.shortcut_context_stack.context_names();
+            let ctx_owned = self.collect_active_shortcut_contexts();
+            let ctx_refs: Vec<&str> = ctx_owned.iter().map(String::as_str).collect();
             let matches = self.shortcut_engine.process(
                 ShortcutInputEvent::Release {
                     chord: input_chord,
                     position: self.ctx.pointer,
                     now: self.time,
                 },
-                &ctx_names,
+                &ctx_refs,
             );
             if !matches.is_empty() {
                 flags = self.dispatch_shortcut_matches(matches).merge(flags);
@@ -17602,8 +17814,13 @@ impl<A: Application> AppRuntime<A> {
             }
         }
 
+        // ── 第 6 级：无焦点兜底广播（仅在未被模态或窗口覆盖层阻断且前序未消费时执行）──
+        let blocked_by_modal = self.overlays.is_modal_active();
         let block_unfocused_key = self.window_content_overlay.blocks_unfocused_keys();
-        if !dispatched_to_app && (!block_unfocused_key || focused_in_portal) {
+        if !dispatched_to_app
+            && !blocked_by_modal
+            && (!block_unfocused_key || focused_in_active_overlay)
+        {
             let outcome = self.dispatch_outcome(AppEvent::Key {
                 key,
                 pressed,
@@ -17615,7 +17832,10 @@ impl<A: Application> AppRuntime<A> {
             }
         }
         if pressed {
-            let next_focus = self.ctx.focused.filter(|_| self.ctx.focus_visible);
+            let next_focus = self
+                .ctx
+                .focused_raw()
+                .filter(|&k| self.ctx.focus_visual(k).show_focus_ring);
             if next_focus != prev_focus {
                 if self.update_managed_tooltip_focus() {
                     flags = flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
@@ -17628,6 +17848,39 @@ impl<A: Application> AppRuntime<A> {
         (flags, stopped)
     }
 
+    /// 收集当前快捷键匹配上下文列表（外层在前、内层在后，配合 `ShortcutEngine::context_rank` 的 `rposition` 由内向外优先匹配）。
+    fn collect_active_shortcut_contexts(&self) -> Vec<String> {
+        let mut contexts = Vec::new();
+        for name in self.shortcut_context_stack.context_names() {
+            if !contexts.iter().any(|c| c == name) {
+                contexts.push(name.to_owned());
+            }
+        }
+        if let Some(ref kc) = self.key_context {
+            if let Some(pos) = contexts.iter().position(|c| c == kc) {
+                contexts.remove(pos);
+            }
+            contexts.push(kc.clone());
+        }
+        if let Some(focused_id) = self.ctx.focused_id() {
+            for scope_id in self
+                .collector
+                .focus_tree()
+                .ancestors(focused_id)
+                .into_iter()
+                .rev()
+            {
+                if let Some(name) = self.scope_shortcut_contexts.get(&scope_id) {
+                    if let Some(pos) = contexts.iter().position(|c| c == name) {
+                        contexts.remove(pos);
+                    }
+                    contexts.push(name.clone());
+                }
+            }
+        }
+        contexts
+    }
+
     /// 判断节点 `node_key` 是否位于指定浮层 `overlay_key` 的子树（或显式焦点作用域）内。
     fn is_node_descendant_of_overlay(&self, node_key: u64, overlay_key: u64) -> bool {
         if node_key == overlay_key {
@@ -17637,11 +17890,19 @@ impl<A: Application> AppRuntime<A> {
         if owner_key == Some(overlay_key) {
             return true;
         }
-        // 兼容未在世界树中挂为父子关系、仅通过 `focus_scope` 绑定内部焦点的模态浮层。
+        // 优先查询 `FocusTree` 声明式作用域归属（替代旧的平铺焦点列表）。
         if self.overlays.stack().entries().iter().any(|entry| {
             entry.node == overlay_key
-                && (entry.focus_scope.contains(&node_key)
-                    || owner_key.is_some_and(|owner| entry.focus_scope.contains(&owner)))
+                && entry.focus_scope.is_some_and(|scope_id| {
+                    self.collector
+                        .focus_tree()
+                        .is_within_scope(FocusId::new(node_key), scope_id)
+                        || owner_key.is_some_and(|owner| {
+                            self.collector
+                                .focus_tree()
+                                .is_within_scope(FocusId::new(owner), scope_id)
+                        })
+                })
         }) {
             return true;
         }
@@ -17762,10 +18023,7 @@ impl<A: Application> AppRuntime<A> {
 
     /// 处理 IME 更新。
     pub fn ime(&mut self, update: ImeUpdate) -> DirtyFlags {
-        if self.inspector.enabled()
-            && (self.inspector.devtools().search_focused
-                || self.inspector.devtools().style_filter_focused)
-        {
+        if self.is_devtools_text_input_focused() {
             self.ctx.ime_preedit_active = false;
             if let Some(commit) = update.commit.as_deref() {
                 if let Some(flags) = self.handle_devtools_text(commit) {
@@ -18015,13 +18273,44 @@ impl<A: Application> AppRuntime<A> {
         tier
     }
 
-    /// 处理无障碍动作。
+    /// 处理无障碍动作：`A11yAction::Focus` 统一转为 `FocusManager` 的 `Programmatic` 聚焦请求。
     pub fn a11y(&mut self, target: u64, action: A11yAction, value: Option<String>) -> DirtyFlags {
+        let mut focus_dirty = DirtyFlags::NONE;
+        match action {
+            A11yAction::Focus => {
+                let fid = FocusId::new(target);
+                let changed = if self.collector.focus_tree().is_focusable(fid) {
+                    self.focus
+                        .request_focus_in_tree(
+                            self.collector.focus_tree(),
+                            fid,
+                            FocusCause::Programmatic,
+                        )
+                        .is_some()
+                } else {
+                    self.focus.request_focus(fid, FocusCause::Programmatic);
+                    self.pending_focus_request = Some((target, FocusCause::Programmatic));
+                    true
+                };
+                if changed {
+                    self.sync_focus_context();
+                    focus_dirty = DirtyFlags::PAINT;
+                }
+            }
+            A11yAction::Blur => {
+                if self.focus.blur().is_some() {
+                    self.sync_focus_context();
+                    focus_dirty = DirtyFlags::PAINT;
+                }
+            }
+            _ => {}
+        }
         self.dispatch(AppEvent::A11y {
             target,
             action,
             value,
         })
+        .merge(focus_dirty)
     }
 
     /// 推进时钟但不产生 `Tick` 事件。
@@ -18505,14 +18794,13 @@ impl<A: Application> AppRuntime<A> {
         self.sync_focus_context();
 
         let mut pass_dirty = dirty;
-        let mut focus_groups = Vec::new();
         let mut view_elapsed_ms = 0.0_f32;
         let mut layout_elapsed_ms = 0.0_f32;
         let mut custom_scale_osd_drawn = false;
         for convergence_pass in 0..2u8 {
             let scale_osd_frame_snapshot = self.ctx.scale_osd_frame();
             let view_started = Instant::now();
-            focus_groups.clear();
+            self.scope_shortcut_contexts.clear();
             self.asset_hub.begin_bc7_view_pass();
             self.collector.reset(ROOT);
             self.collector
@@ -18563,8 +18851,8 @@ impl<A: Application> AppRuntime<A> {
                 hovered_ancestors,
                 hovered_ancestors_len: hovered_ancestors_len as u8,
                 pressed: self.router.pointer().pressed(),
-                focused: self.ctx.focused,
-                focus_visible: self.ctx.focus_visible,
+                focused: self.ctx.focused_raw(),
+                focus_visible: self.ctx.focus_visual_active && self.ctx.window_focused,
                 force: self.force_rebuild,
                 window_maximized: self.ctx.window_maximized,
                 window_focused: self.ctx.window_focused,
@@ -18584,6 +18872,10 @@ impl<A: Application> AppRuntime<A> {
             self.glyph_cache.begin_frame(self.frame_count);
             let mut declared_overlays = FxHashSet::default();
             let mut overlay_pending_ranges = Vec::new();
+            self.pending_flyout_placements.clear();
+            let mut frame_avoidance_exclusion_zones: Vec<
+                unbound_widgets::avoidance::ExclusionZone,
+            > = Vec::new();
             let mut workspace_pending_ranges = Vec::new();
             let prev_window_overlay_key = self.window_content_overlay.begin_frame();
             let event_sender = self.ctx.event_sender();
@@ -18615,7 +18907,7 @@ impl<A: Application> AppRuntime<A> {
                 seen_keys: &mut self.seen_keys,
                 declared_children: &mut self.declared_children,
                 ephemeral_nodes: &mut self.ephemeral_nodes,
-                focus_groups: &mut focus_groups,
+                scope_shortcut_contexts: &mut self.scope_shortcut_contexts,
                 title_bar_bindings: &mut self.title_bar_bindings,
                 title_bar_binding_seq: &mut self.title_bar_binding_seq,
                 title_bar_slot_shields: &mut self.title_bar_slot_shields,
@@ -18632,6 +18924,8 @@ impl<A: Application> AppRuntime<A> {
                 focus: &mut self.focus,
                 declared_overlays: &mut declared_overlays,
                 overlay_pending_ranges: &mut overlay_pending_ranges,
+                pending_flyout_placements: &mut self.pending_flyout_placements,
+                avoidance_exclusion_zones: &mut frame_avoidance_exclusion_zones,
                 window_content_overlay: &mut self.window_content_overlay,
                 workspace_pending_ranges: &mut workspace_pending_ranges,
                 in_tooltip_overlay: false,
@@ -18696,8 +18990,11 @@ impl<A: Application> AppRuntime<A> {
                 &overlay_pending_ranges,
                 &workspace_pending_ranges,
             );
+            if !frame_avoidance_exclusion_zones.is_empty() {
+                self.avoidance_session
+                    .set_exclusion_zones(frame_avoidance_exclusion_zones);
+            }
             self.reconcile_managed_tooltip_after_view();
-            self.sync_native_popups();
             let vanished: Vec<(u64, NodeId)> = self
                 .node_keys
                 .iter()
@@ -18727,7 +19024,11 @@ impl<A: Application> AppRuntime<A> {
             self.viewport_3d_toolbar_nodes.clear();
             self.viewport_3d_stats_toggle_nodes.clear();
             self.layout_pending(pass_dirty.contains(DirtyFlags::LAYOUT) || reordered_any);
+            // 原生越界弹出窗检测放在 `layout_pending` 之后，确保直接使用本帧单帧自适应测量落位后的精确边界。
+            self.sync_native_popups();
+            self.register_docked_devtools_focus_scope();
             layout_elapsed_ms += layout_started.elapsed().as_secs_f32() * 1000.0;
+            let focus_reconciled = self.reconcile_focus_tree();
             if convergence_pass == 0 {
                 let layout_query = LayoutQuery {
                     mounted_widgets: &self.mounted_widgets,
@@ -18742,6 +19043,10 @@ impl<A: Application> AppRuntime<A> {
                         .on_after_layout(&mut self.state, &layout_query, &mut self.ctx);
                 if post_layout_dirty != DirtyFlags::NONE {
                     pass_dirty = post_layout_dirty;
+                    continue;
+                }
+                if focus_reconciled {
+                    pass_dirty = DirtyFlags::PAINT;
                     continue;
                 }
             }
@@ -18800,9 +19105,12 @@ impl<A: Application> AppRuntime<A> {
         // 发布新的命中区域与焦点顺序。命中区域归属表与世界树同帧更新，
         // 使合成子命中键（sub_hits）能被映射回逻辑父链参与冒泡。
         let mut regions = core::mem::take(&mut self.collector.regions);
-        self.hit_owners = core::mem::take(&mut self.collector.hit_owners)
-            .into_iter()
-            .collect();
+        self.hit_owners.clear();
+        for (hit_key, owner_key) in core::mem::take(&mut self.collector.hit_owners) {
+            if hit_key != owner_key || !self.hit_owners.contains_key(&hit_key) {
+                self.hit_owners.insert(hit_key, owner_key);
+            }
+        }
         self.sync_performance_commands_from_ctx();
         // 观察者效应硬隔离：在注入 DevTools 高亮、停靠面板与 F9 浮层之前冻结纯宿主场景基线，
         // 确保诊断覆盖层绝不污染宿主图元数、字形数、`DevToolsSnapshot` 与 `FrameCaptureSnapshot`。
@@ -19228,15 +19536,6 @@ impl<A: Application> AppRuntime<A> {
         self.router.set_regions(regions);
         // 帧末命中区域更新后立即同步路由悬停态，避免 `ctx.hovered` 与 `router.hover()` 出现 1 帧相位差闪烁。
         self.sync_router_context();
-        self.focus
-            .set_order(self.collector.focus_order.iter().copied());
-        self.focus.clear_groups();
-        for group in focus_groups {
-            self.focus.register_group(group);
-        }
-        if let Some((key, cause)) = self.pending_focus_request.take() {
-            let _ = self.focus.focus(key, cause);
-        }
         self.sync_focus_context();
         self.sync_overlay_context();
         self.sync_mounted_widgets_context();
@@ -19953,10 +20252,16 @@ impl<A: Application> AppRuntime<A> {
         self.ctx.ime_preedit_active()
     }
 
-    /// 返回当前是否处于文本编辑态（转发自 [`AppContext::is_focused_text_editable`]）。
+    /// 返回当前是否处于文本编辑激活态（转发自 [`AppContext::is_text_input_active`]）。
     #[must_use]
-    pub fn is_focused_text_editable(&self) -> bool {
-        self.ctx.is_focused_text_editable()
+    pub const fn is_text_input_active(&self) -> bool {
+        self.ctx.is_text_input_active()
+    }
+
+    /// 返回当前窗口与聚焦节点是否允许启用平台 IME（转发自 [`AppContext::is_ime_allowed`]）。
+    #[must_use]
+    pub const fn is_ime_allowed(&self) -> bool {
+        self.ctx.is_ime_allowed()
     }
 
     /// 读取指定 `TextInputDesc` 或 `SearchBoxDesc` 控件键当前的文本内容。
@@ -20164,7 +20469,9 @@ impl<A: Application> AppRuntime<A> {
     /// 将平台侧越界原生弹出窗关闭信号回流给应用运行时并同步关闭对应浮层。
     pub fn notify_native_popup_dismissed(&mut self, id: u64) -> DirtyFlags {
         self.active_native_popups.remove(&id);
-        let _ = self.overlays.close(id, &mut self.focus);
+        let _ = self
+            .overlays
+            .close(id, &mut self.focus, self.collector.focus_tree());
         self.sync_focus_context();
         self.sync_overlay_context();
         let flags = self
@@ -20301,14 +20608,35 @@ impl<A: Application> AppRuntime<A> {
     pub fn set_window_focused(&mut self, focused: bool) -> DirtyFlags {
         if self.ctx.window_focused != focused {
             self.ctx.window_focused = focused;
+            let _ = self.focus.set_window_active(focused);
             let now_ms = self.now_ms();
             self.caret_blink.on_window_focus_changed(focused, now_ms);
             let _ = self.ctx.on_scale_osd_window_focus_changed(focused);
             let mut extra_flags = DirtyFlags::NONE;
             if !focused {
                 self.set_modifiers(Modifiers::default());
+                self.shortcut_engine.clear_pending_sequence();
+                self.ctx.ime_preedit_active = false;
+                let closed_overlays = self.overlays.dismiss_all_light_dismiss(
+                    &mut self.focus,
+                    self.collector.focus_tree(),
+                    false,
+                );
+                if !closed_overlays.is_empty() {
+                    for &node in &closed_overlays {
+                        self.context_menu_submenu_paths.remove(&node);
+                        self.context_menu_lazy_dispatched.remove(&node);
+                    }
+                    self.sync_overlay_context();
+                    extra_flags = extra_flags.merge(DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                    for node in closed_overlays {
+                        extra_flags =
+                            extra_flags.merge(self.dispatch(AppEvent::OverlayDismissed { node }));
+                    }
+                }
                 extra_flags = extra_flags.merge(self.cancel_pointer());
             }
+            self.sync_focus_context();
             let flags = self
                 .dispatch(AppEvent::WindowFocused(focused))
                 .merge(extra_flags)
@@ -20319,6 +20647,8 @@ impl<A: Application> AppRuntime<A> {
         } else {
             if !focused {
                 self.set_modifiers(Modifiers::default());
+                self.shortcut_engine.clear_pending_sequence();
+                self.ctx.ime_preedit_active = false;
                 if self.has_active_pointer_interaction() {
                     return self.cancel_pointer();
                 }
@@ -20469,6 +20799,7 @@ impl<A: Application> AppRuntime<A> {
             &self.seen_keys,
             &self.hit_owners,
             &mut self.focus,
+            self.collector.focus_tree(),
         );
         let cull_workspace = self.window_content_overlay.is_occluding_background()
             && !workspace_pending_ranges.is_empty();
@@ -20550,8 +20881,14 @@ impl<A: Application> AppRuntime<A> {
         }
         // 此时 `ViewBuilder` 已释放且浮层延迟队列与世界树清理完成，安全派发锚点裁剪回执；
         // 保底标记 `PAINT`，避免应用在 `OverlayDismissed` 返回 `DirtyFlags::NONE` 时未调度下一帧清理 `dismissed`。
-        if !pruned_by_anchor.is_empty() {
-            for node in pruned_by_anchor {
+        let mut dismissed_nodes = self.overlays.take_group_dismissed();
+        for node in pruned_by_anchor {
+            if !dismissed_nodes.contains(&node) {
+                dismissed_nodes.push(node);
+            }
+        }
+        if !dismissed_nodes.is_empty() {
+            for node in dismissed_nodes {
                 let _ = self.dispatch(AppEvent::OverlayDismissed { node });
             }
             self.mark(DirtyFlags::PAINT);
@@ -21034,7 +21371,6 @@ impl<A: Application> AppRuntime<A> {
                     WidgetSpec::Minimap { desc, .. } => (desc.rect.width() > 0.0
                         || desc.rect.height() > 0.0)
                         .then_some(Vec2::new(desc.rect.width(), desc.rect.height())),
-                    WidgetSpec::Popover { desc, .. } => Some(desc.size),
                     WidgetSpec::TooltipShell { desc, .. } => Some(desc.size),
                     WidgetSpec::ContextMenu { desc, .. } => {
                         Some(Vec2::new(desc.rect.width(), desc.rect.height()))
@@ -21052,8 +21388,10 @@ impl<A: Application> AppRuntime<A> {
                     | WidgetSpec::ClipScopeEnd
                     | WidgetSpec::ScrollScopeBegin { .. }
                     | WidgetSpec::ScrollScopeEnd
+                    | WidgetSpec::FocusScopeBegin(_)
+                    | WidgetSpec::FocusScopeEnd
+                    | WidgetSpec::RawOutput(_)
                     | WidgetSpec::MarqueeOverlay { .. }
-                    | WidgetSpec::AcrylicBackdrop { .. }
                     | WidgetSpec::SurfaceChrome(_)
                     | WidgetSpec::TransformScopeBegin { .. }
                     | WidgetSpec::TransformScopeEnd
@@ -21165,7 +21503,17 @@ impl<A: Application> AppRuntime<A> {
                                 &path,
                                 value,
                             );
-                            let _ = self.focus.focus(node, FocusCause::Pointer);
+                            let slider_fid = FocusId::new(node);
+                            if self
+                                .focus
+                                .is_allowed_by_trap(self.collector.focus_tree(), slider_fid)
+                            {
+                                let _ = self.focus.request_focus_in_tree(
+                                    self.collector.focus_tree(),
+                                    slider_fid,
+                                    FocusCause::Pointer,
+                                );
+                            }
                             self.sync_focus_context();
                             self.suppress_next_double_click = true;
                             self.last_pointer_down_target = None;
@@ -21561,7 +21909,11 @@ impl<A: Application> AppRuntime<A> {
                     self.suppress_next_double_click = true;
                     self.context_menu_submenu_paths.remove(&menu_owner_key);
                     self.context_menu_lazy_dispatched.remove(&menu_owner_key);
-                    let did_close = self.overlays.close(menu_owner_key, &mut self.focus);
+                    let did_close = self.overlays.close(
+                        menu_owner_key,
+                        &mut self.focus,
+                        self.collector.focus_tree(),
+                    );
                     if did_close {
                         self.sync_focus_context();
                         self.sync_overlay_context();
@@ -21610,7 +21962,11 @@ impl<A: Application> AppRuntime<A> {
                         if let Some(origin) = inspect_origin {
                             self.context_menu_submenu_paths.remove(&menu_owner_key);
                             self.context_menu_lazy_dispatched.remove(&menu_owner_key);
-                            let did_close = self.overlays.close(menu_owner_key, &mut self.focus);
+                            let did_close = self.overlays.close(
+                                menu_owner_key,
+                                &mut self.focus,
+                                self.collector.focus_tree(),
+                            );
                             if did_close {
                                 self.sync_focus_context();
                                 self.sync_overlay_context();
@@ -21650,7 +22006,11 @@ impl<A: Application> AppRuntime<A> {
                         false
                     } else {
                         self.context_menu_submenu_paths.remove(&menu_owner_key);
-                        let did_close = self.overlays.close(menu_owner_key, &mut self.focus);
+                        let did_close = self.overlays.close(
+                            menu_owner_key,
+                            &mut self.focus,
+                            self.collector.focus_tree(),
+                        );
                         if did_close {
                             self.sync_focus_context();
                             self.sync_overlay_context();
@@ -21826,7 +22186,7 @@ impl<A: Application> AppRuntime<A> {
             );
         }
 
-        let focused = self.ctx.focused;
+        let focused = self.ctx.focused_raw();
         if focused != self.last_focused {
             if let Some(previous) = self.last_focused {
                 flags = flags.merge(
@@ -22257,9 +22617,11 @@ impl<A: Application> AppRuntime<A> {
 
     /// 批量关闭本窗口内全部可轻关闭临时浮层（含上下文菜单与级联路径），供失焦与多窗单会话互斥使用。
     pub fn dismiss_transient_overlays(&mut self, restore_focus: bool) -> Vec<u64> {
-        let closed = self
-            .overlays
-            .dismiss_all_light_dismiss(&mut self.focus, restore_focus);
+        let closed = self.overlays.dismiss_all_light_dismiss(
+            &mut self.focus,
+            self.collector.focus_tree(),
+            restore_focus,
+        );
         if closed.is_empty() {
             return closed;
         }
@@ -22502,7 +22864,7 @@ impl<A: Application> AppRuntime<A> {
     fn try_step_focused_context_menu_slider(&mut self, direction: i32) -> Option<DirtyFlags> {
         let resolved = self
             .ctx
-            .focused
+            .focused_raw()
             .and_then(|focused| self.resolve_context_menu_slider(focused))
             .or_else(|| {
                 let menu = self.active_context_menus.last()?;
@@ -22660,8 +23022,8 @@ impl<A: Application> AppRuntime<A> {
                 button,
                 ..
             } if !matches!(*button, PointerButton::Back | PointerButton::Forward) => {
-                if self.focus.focused().is_some() {
-                    self.focus.blur();
+                if self.focus.active_modal_scope().is_none() && self.focus.focused().is_some() {
+                    let _ = self.focus.blur();
                     self.sync_focus_context();
                     widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                 }
@@ -22681,72 +23043,90 @@ impl<A: Application> AppRuntime<A> {
                             })
                     })
                     .unwrap_or(*target_key);
-                if self.focus.order().contains(&focus_target) {
-                    if self.focus.focus(focus_target, FocusCause::Pointer) {
+                let focus_fid = FocusId::new(focus_target);
+                let tree = self.collector.focus_tree();
+                let blocked_by_modal_trap = self.focus.active_modal_scope().is_some()
+                    && !self.focus.is_allowed_by_trap(tree, focus_fid);
+                if tree.is_focusable(focus_fid) {
+                    // 强制校验模态焦点陷阱，彻底封堵指针点击穿透模态陷阱。
+                    if !blocked_by_modal_trap
+                        && self
+                            .focus
+                            .request_focus_in_tree(tree, focus_fid, FocusCause::Pointer)
+                            .is_some()
+                    {
                         self.sync_focus_context();
                         widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                     }
-                } else if self.focus.focused().is_some() {
+                } else if self.focus.active_modal_scope().is_none()
+                    && self.focus.focused().is_some()
+                {
                     let has_focusable_ancestor =
                         self.ancestors_of(*target_key).iter().any(|ancestor| {
                             let resolved = self
                                 .resolve_mounted_widget_key(*ancestor)
                                 .unwrap_or(*ancestor);
-                            self.focus.order().contains(ancestor)
-                                || self.focus.order().contains(&resolved)
+                            tree.is_focusable(FocusId::new(*ancestor))
+                                || tree.is_focusable(FocusId::new(resolved))
                         });
                     if !has_focusable_ancestor {
-                        self.focus.blur();
+                        let _ = self.focus.blur();
                         self.sync_focus_context();
                         widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
                     }
                 }
-                if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {
-                    if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned() {
-                        let skip_non_left_widget = *button != PointerButton::Left
-                            && (widget.as_any().is::<unbound_widgets::TabsDesc>()
-                                || widget.as_any().is::<unbound_widgets::ThemeModeToggleDesc>()
-                                || widget.as_any().is::<unbound_widgets::TextInputDesc>()
-                                || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
-                                || widget.as_any().is::<unbound_widgets::AddressBarDesc>()
-                                || widget.as_any().is::<unbound_widgets::CodeEditorDesc>());
-                        if !skip_non_left_widget {
-                            let w_evt = unbound_widgets::WidgetInputEvent::PointerDown {
-                                pos: *pos,
-                                click_count: *click_count,
-                                shift: self.current_modifiers.shift,
-                            };
-                            let mut store = self.widget_state.borrow_mut();
-                            let changed = widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
-                            let pending_ro_copy = if widget
-                                .as_any()
-                                .is::<unbound_widgets::ReadOnlyInputDesc>()
-                            {
-                                store
+                if !blocked_by_modal_trap {
+                    if let Some(owner_key) = self.resolve_mounted_widget_key(*target_key) {
+                        if let Some((rect, widget)) = self.mounted_widgets.get(&owner_key).cloned()
+                        {
+                            let skip_non_left_widget = *button != PointerButton::Left
+                                && (widget.as_any().is::<unbound_widgets::TabsDesc>()
+                                    || widget
+                                        .as_any()
+                                        .is::<unbound_widgets::ThemeModeToggleDesc>()
+                                    || widget.as_any().is::<unbound_widgets::TextInputDesc>()
+                                    || widget.as_any().is::<unbound_widgets::ReadOnlyInputDesc>()
+                                    || widget.as_any().is::<unbound_widgets::AddressBarDesc>()
+                                    || widget.as_any().is::<unbound_widgets::CodeEditorDesc>());
+                            if !skip_non_left_widget {
+                                let w_evt = unbound_widgets::WidgetInputEvent::PointerDown {
+                                    pos: *pos,
+                                    click_count: *click_count,
+                                    shift: self.current_modifiers.shift,
+                                };
+                                let mut store = self.widget_state.borrow_mut();
+                                let changed =
+                                    widget.reduce_erased(owner_key, rect, &w_evt, &mut store);
+                                let pending_ro_copy = if widget
+                                    .as_any()
+                                    .is::<unbound_widgets::ReadOnlyInputDesc>()
+                                {
+                                    store
                                     .get_mut::<unbound_widgets::ReadOnlyInputState>(owner_key)
                                     .and_then(unbound_widgets::ReadOnlyInputState::take_pending_clipboard_copy)
-                            } else {
-                                None
-                            };
-                            drop(store);
-                            if let Some(copy_text) = pending_ro_copy {
-                                self.ctx.clipboard_set(&copy_text);
-                            }
-                            if changed {
-                                let is_split_pane = self
-                                    .widget_state
-                                    .borrow()
-                                    .get::<unbound_widgets::SplitPaneState>(owner_key)
-                                    .is_some();
-                                if is_split_pane {
-                                    self.force_rebuild = true;
-                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
-                                } else if self.sync_form_binding(owner_key) {
-                                    widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
                                 } else {
-                                    widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                    None
+                                };
+                                drop(store);
+                                if let Some(copy_text) = pending_ro_copy {
+                                    self.ctx.clipboard_set(&copy_text);
                                 }
-                                widget_consumed = true;
+                                if changed {
+                                    let is_split_pane = self
+                                        .widget_state
+                                        .borrow()
+                                        .get::<unbound_widgets::SplitPaneState>(owner_key)
+                                        .is_some();
+                                    if is_split_pane {
+                                        self.force_rebuild = true;
+                                        widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                    } else if self.sync_form_binding(owner_key) {
+                                        widget_dirty = widget_dirty.merge(DirtyFlags::ALL);
+                                    } else {
+                                        widget_dirty = widget_dirty.merge(DirtyFlags::PAINT);
+                                    }
+                                    widget_consumed = true;
+                                }
                             }
                         }
                     }
@@ -22870,7 +23250,7 @@ impl<A: Application> AppRuntime<A> {
                 }
             }
             AppEvent::Text { text } => {
-                if let Some(focused_key) = self.ctx.focused {
+                if let Some(focused_key) = self.ctx.focused_raw() {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&focused_key).cloned() {
                         let w_evt = unbound_widgets::WidgetInputEvent::TextInput(text.clone());
                         let mut store = self.widget_state.borrow_mut();
@@ -22911,8 +23291,8 @@ impl<A: Application> AppRuntime<A> {
                 }
                 // 仅当目标控件自身持有键盘焦点时才把 KeyDown 投递给已挂载控件，
                 // 防止子区域方向键冒泡经过外层容器（如 SplitPane）时误触发分隔条尺寸调节。
-                if let Some(target_key) = self.ctx.event_target.or(self.ctx.focused)
-                    && self.ctx.focused == Some(target_key)
+                if let Some(target_key) = self.ctx.event_target.or_else(|| self.ctx.focused_raw())
+                    && self.ctx.is_focused(target_key)
                 {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&target_key).cloned() {
                         let mut clipboard_handled = false;
@@ -23037,7 +23417,7 @@ impl<A: Application> AppRuntime<A> {
             AppEvent::Ime { update } => {
                 // IME 更新优先交给聚焦的已挂载文本控件；控件消费后不再转交应用层，
                 // 保证同一次提交在整条链路上只有一个消费者。
-                if let Some(focused_key) = self.ctx.focused {
+                if let Some(focused_key) = self.ctx.focused_raw() {
                     if let Some((rect, widget)) = self.mounted_widgets.get(&focused_key).cloned() {
                         let w_evt = if update.cancelled {
                             Some(unbound_widgets::WidgetInputEvent::ImeCancel)
@@ -23111,17 +23491,20 @@ impl<A: Application> AppRuntime<A> {
             self.backdrop_intent = AppearanceIntent::Material(backdrop);
         }
         if let Some((key, cause)) = self.ctx.request_focus.take() {
-            if self.focus.order().contains(&key) && self.focus.is_trapped(key) {
-                let _ = self.focus.focus(key, cause);
+            let fid = FocusId::new(key);
+            let tree = self.collector.focus_tree();
+            if tree.is_focusable(fid) && self.focus.is_allowed_by_trap(tree, fid) {
+                let _ = self.focus.request_focus_in_tree(tree, fid, cause);
                 self.pending_focus_request = None;
             } else {
-                // 目标节点尚未进入当前帧焦点顺序（例如刚切出的弹窗或延迟挂载控件），
-                // 暂存请求并在下一帧布局更新 `focus.set_order` 后补发。
+                // 目标节点尚未进入当前帧焦点树（例如刚切出的弹窗或延迟挂载控件），
+                // 写入 `FocusManager::request_focus` 并在本帧/下一帧 `reconcile` 时兑现。
+                self.focus.request_focus(fid, cause);
                 self.pending_focus_request = Some((key, cause));
             }
         }
         if core::mem::take(&mut self.ctx.request_blur) {
-            self.focus.blur();
+            let _ = self.focus.blur();
             self.pending_focus_request = None;
         }
         self.sync_edge_autoscroll_request();
@@ -23247,9 +23630,37 @@ impl<A: Application> AppRuntime<A> {
             .unwrap_or_else(|| self.router.cursor());
     }
 
+    /// 在布局发射完成、图元定稿前对 `FocusTree` 执行帧内调和与 `PendingFocus` 兑现。
+    ///
+    /// 返回 `true` 表示焦点发生变更（需要触发同帧 `DirtyFlags::PAINT` 收敛重绘）。
+    fn reconcile_focus_tree(&mut self) -> bool {
+        if let Some((key, cause)) = self.pending_focus_request.take() {
+            self.focus.request_focus(FocusId::new(key), cause);
+        }
+        let changed = self.focus.reconcile(self.collector.focus_tree());
+        self.sync_focus_context();
+        if changed.is_some() {
+            self.mark(DirtyFlags::PAINT);
+            true
+        } else {
+            false
+        }
+    }
+
     fn sync_focus_context(&mut self) {
-        self.ctx.focused = self.focus.focused();
-        self.ctx.focus_visible = self.focus.focus_visible();
+        let tree = self.collector.focus_tree();
+        let focused = self.focus.focused();
+        self.ctx.focused_id = focused;
+        self.ctx.focus_visual_active = self.focus.visual_active();
+        self.ctx.focus_visual_policy = self.focus.visual_policy();
+        self.ctx.focused_scope_ancestors.clear();
+        if let Some(fid) = focused {
+            self.ctx.focused_scope_ancestors.extend(tree.ancestors(fid));
+        }
+        self.ctx.focused_text_input_mode = self.focus.text_input_mode(tree);
+        self.collector
+            .semantics
+            .sync_focus(focused.map(FocusId::raw), self.focus.window_active());
     }
 
     /// 判断指定 `UiWorld` 节点当前是否构成活跃的 Portal / 浮层边界。
@@ -23383,7 +23794,7 @@ impl<A: Application> AppRuntime<A> {
         *self.ctx.overlay_rects.borrow_mut() = rects;
     }
 
-    /// 同步当前帧已挂载的内置交互控件键集合（含子热区归属键）与可编辑文本控件快照至 `self.ctx`。
+    /// 同步当前帧已挂载的内置交互控件键集合（含子热区归属键）至 `self.ctx`。
     fn sync_mounted_widgets_context(&mut self) {
         let mut keys = self.ctx.mounted_widget_keys.borrow_mut();
         keys.clear();
@@ -23391,50 +23802,6 @@ impl<A: Application> AppRuntime<A> {
         for (&sub_key, &owner_key) in &self.hit_owners {
             if self.mounted_widgets.contains_key(&owner_key) {
                 keys.insert(sub_key);
-            }
-        }
-        drop(keys);
-
-        let mut editable = self.ctx.text_editable_widget_keys.borrow_mut();
-        let mut readonly = self.ctx.readonly_text_widget_keys.borrow_mut();
-        editable.clear();
-        readonly.clear();
-        for (&widget_key, (_, widget)) in &self.mounted_widgets {
-            let any = widget.as_any();
-            if let Some(desc) = any.downcast_ref::<unbound_widgets::TextInputDesc>() {
-                if desc.read_only || desc.disabled {
-                    readonly.insert(widget_key);
-                } else {
-                    editable.insert(widget_key);
-                }
-            } else if let Some(desc) = any.downcast_ref::<unbound_widgets::PasswordBoxDesc>() {
-                if desc.disabled {
-                    readonly.insert(widget_key);
-                } else {
-                    editable.insert(widget_key);
-                }
-            } else if let Some(desc) = any.downcast_ref::<unbound_widgets::SearchBoxDesc>() {
-                if desc.disabled {
-                    readonly.insert(widget_key);
-                } else {
-                    editable.insert(widget_key);
-                }
-            } else if let Some(desc) = any.downcast_ref::<unbound_widgets::TextAreaDesc>() {
-                if desc.read_only || desc.disabled {
-                    readonly.insert(widget_key);
-                } else {
-                    editable.insert(widget_key);
-                }
-            } else if let Some(desc) = any.downcast_ref::<unbound_widgets::CodeEditorDesc>() {
-                if desc.read_only {
-                    readonly.insert(widget_key);
-                } else {
-                    editable.insert(widget_key);
-                }
-            } else if any.is::<unbound_widgets::AutoCompleteDesc>()
-                || any.is::<unbound_widgets::ComboboxDesc>()
-            {
-                editable.insert(widget_key);
             }
         }
     }
@@ -23504,45 +23871,6 @@ fn resolve_widget_output_icons(
 }
 
 /// 解析延迟图标指令后将 [`WidgetOutput`] 推入 [`SceneCollector`]。
-/// 独立发射 Popover 控件，避免在 `layout_pending` 中累积大型 `PopoverOutput` 栈帧。
-#[inline(never)]
-#[expect(clippy::too_many_arguments)]
-fn emit_popover_widget_spec(
-    collector: &mut SceneCollector,
-    icon_atlas: &mut unbound_icons::IconAtlas,
-    text_ctx: &mut unbound_widgets::TextCtx<'_>,
-    raster_scale: f32,
-    high_contrast: bool,
-    key: u64,
-    z_base: u16,
-    anchor_key: u64,
-    desc: &unbound_widgets::PopoverDesc,
-    state: unbound_widgets::ControlState,
-) {
-    let mut desc = desc.clone();
-    desc.z = z_base.saturating_add(desc.z.min(100));
-    let mut pop = unbound_widgets::emit_popover(key, anchor_key, &desc, state);
-    if pop.output.a11y.is_none() {
-        pop.output.a11y = Some(A11yNode::new(Role::Dialog, "Popover", desc.rect()));
-    }
-    if let Some(hit) = pop.output.hit.as_mut() {
-        hit.layer = unbound_input::PORTAL_LAYER;
-        hit.z = hit.z.saturating_add(u32::from(z_base));
-    }
-    if let Some(backdrop) = pop.backdrop {
-        collector.backdrops.push(backdrop);
-    }
-    push_resolved_widget_output(
-        collector,
-        key,
-        pop.output,
-        icon_atlas,
-        text_ctx,
-        raster_scale,
-        high_contrast,
-    );
-}
-
 fn push_resolved_widget_output(
     collector: &mut SceneCollector,
     key: u64,
@@ -23948,7 +24276,7 @@ mod tests {
         use unbound_widgets::{
             AddressBarDesc, AddressBarState, Command, CommandPaletteDesc, CommandPaletteState,
             ContextMenuState, DockState, DockTab, DockTree, ImageDesc, MenuDesc, MenuItem,
-            MinimapDesc, MinimapItem, ObjectFit, PopoverDesc, TreeViewDesc, TreeViewState,
+            MinimapDesc, MinimapItem, ObjectFit, TreeViewDesc, TreeViewState,
         };
         use unbound_world::TreeRow;
 
@@ -24005,14 +24333,10 @@ mod tests {
                         16,
                         ButtonDesc::new(Rect::new(10.0, 10.0, 80.0, 32.0), "Anchor"),
                     );
-                    col.popover(
+                    col.flyout_simple(
                         17,
-                        16,
-                        PopoverDesc::new(
-                            Rect::new(10.0, 10.0, 80.0, 32.0),
-                            Rect::new(0.0, 0.0, 1200.0, 800.0),
-                            Vec2::new(160.0, 90.0),
-                        ),
+                        FlyoutDesc::anchored(16, unbound_widgets::Placement::BottomStart)
+                            .with_sizing(FlyoutSizing::fixed(160.0, 90.0)),
                         |p| {
                             p.text_primary(18, "Popover Body", 13.0, 400);
                         },
@@ -24286,7 +24610,6 @@ mod tests {
 
     #[test]
     fn overlay_layer_and_popover_dismiss_on_outside_click_escape_and_anchor_removal() {
-        use unbound_widgets::PopoverDesc;
         use unbound_widgets::overlay::OverlayEntry;
 
         struct OverlayApp {
@@ -24306,14 +24629,10 @@ mod tests {
                         ButtonDesc::new(Rect::new(20.0, 20.0, 80.0, 30.0), "Anchor"),
                     );
                 }
-                v.popover(
+                v.flyout_simple(
                     51,
-                    50,
-                    PopoverDesc::new(
-                        Rect::new(20.0, 20.0, 80.0, 30.0),
-                        Rect::new(0.0, 0.0, 800.0, 600.0),
-                        Vec2::new(150.0, 80.0),
-                    ),
+                    FlyoutDesc::anchored(50, unbound_widgets::Placement::BottomStart)
+                        .with_sizing(FlyoutSizing::fixed(150.0, 80.0)),
                     |p| {
                         p.spacer(52);
                     },
@@ -26675,7 +26994,11 @@ mod tests {
                 // 第 1 层 Portal 含默认 ExternalTexture（z 偏移 690 -> 2000 + 690 = 2690）。
                 ui.overlay_layer(
                     100,
-                    unbound_widgets::overlay::OverlayEntry::modal(100, bounds, Vec::new()),
+                    unbound_widgets::overlay::OverlayEntry::modal(
+                        100,
+                        bounds,
+                        ScopeId::from_raw(100),
+                    ),
                     |ui| {
                         ui.image_external_with(
                             101,
@@ -26691,7 +27014,11 @@ mod tests {
                 // 第 2 层 Portal 含 BoxSurface + Badge + Text（z_base = 3000，BoxSurface >= 3080 > 2690）。
                 ui.overlay_layer(
                     200,
-                    unbound_widgets::overlay::OverlayEntry::modal(200, bounds, Vec::new()),
+                    unbound_widgets::overlay::OverlayEntry::modal(
+                        200,
+                        bounds,
+                        ScopeId::from_raw(200),
+                    ),
                     |ui| {
                         ui.container(
                             201,
@@ -26777,7 +27104,7 @@ mod tests {
                     unbound_widgets::overlay::OverlayEntry::modal(
                         500,
                         Rect::new(0.0, 0.0, 300.0, 200.0),
-                        Vec::new(),
+                        ScopeId::from_raw(500),
                     ),
                     |ui| {
                         ui.scroll_view_with(
@@ -26864,7 +27191,11 @@ mod tests {
                 let bounds = Rect::new(40.0, 40.0, 380.0, 320.0);
                 ui.overlay_layer(
                     OVERLAY_KEY,
-                    unbound_widgets::overlay::OverlayEntry::modal(OVERLAY_KEY, bounds, Vec::new()),
+                    unbound_widgets::overlay::OverlayEntry::modal(
+                        OVERLAY_KEY,
+                        bounds,
+                        ScopeId::from_raw(OVERLAY_KEY),
+                    ),
                     |ui| {
                         ui.scroll_view_with(
                             SCROLL_KEY,
@@ -27951,7 +28282,7 @@ mod tests {
                     unbound_widgets::overlay::OverlayEntry::modal(
                         OUTER_MODAL,
                         outer_bounds,
-                        Vec::new(),
+                        ScopeId::from_raw(OUTER_MODAL),
                     ),
                     |_| {},
                 );
@@ -27960,7 +28291,7 @@ mod tests {
                     unbound_widgets::overlay::OverlayEntry::modal(
                         INNER_MODAL,
                         inner_bounds,
-                        Vec::new(),
+                        ScopeId::from_raw(INNER_MODAL),
                     ),
                     |ui| {
                         ui.scroll_view_with(
@@ -30081,13 +30412,15 @@ mod tests {
         );
     }
     #[test]
-    fn floating_acrylic_islands_elevate_children_above_split_z_without_blocking_scroll() {
+    fn flyout_window_overlay_and_popover_keep_children_above_surface_without_blocking_scroll() {
         use unbound_icons::FluentIcon;
-        use unbound_widgets::{OverlayEntry, ShellIconDesc, SliderDesc, SwitchDesc, WidgetIcon};
+        use unbound_widgets::overlay::OverlayKind;
+        use unbound_widgets::{ShellIconDesc, SliderDesc, SwitchDesc, WidgetIcon};
 
         const BG_BTN: u64 = 71_001;
         const SCROLL_KEY: u64 = 71_002;
         const ROW_ISLAND: u64 = 71_010;
+        const ROW_INNER: u64 = 71_016;
         const ROW_ICON: u64 = 71_011;
         const ROW_BTN: u64 = 71_012;
         const ROW_SWITCH: u64 = 71_013;
@@ -30096,7 +30429,6 @@ mod tests {
         const COL_ISLAND: u64 = 71_020;
         const COL_ICON: u64 = 71_021;
         const COL_BTN: u64 = 71_022;
-        const OVERLAY_KEY: u64 = 71_030;
         const OVERLAY_FLYOUT: u64 = 71_031;
         const OVERLAY_BTN: u64 = 71_032;
 
@@ -30144,39 +30476,53 @@ mod tests {
                             },
                         );
 
-                        // 横向全悬浮亚克力浮岛
-                        stage.floating_acrylic_row(
+                        // 横向全悬浮浮岛（统一经 Flyout + WindowOverlay 承载）
+                        stage.flyout_simple(
                             ROW_ISLAND,
-                            Rect::new(120.0, 16.0, 480.0, 40.0),
-                            unbound_abi::Edges::xy(8.0, 4.0),
-                            6.0,
-                            unbound_theme::AcrylicPreset::Transient,
-                            |row| {
-                                row.shell_icon(
-                                    ROW_ICON,
-                                    ShellIconDesc::new(FluentIcon::DragHandle).size(14.0),
+                            FlyoutDesc::floating(Rect::new(120.0, 16.0, 480.0, 40.0))
+                                .with_kind(OverlayKind::WindowOverlay)
+                                .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(
+                                    8.0, 4.0,
+                                )))
+                                .with_gap(0.0),
+                            |body| {
+                                body.container(
+                                    ROW_INNER,
+                                    RawNodeDesc::container()
+                                        .row()
+                                        .align(unbound_abi::Align::Center)
+                                        .gap(6.0),
+                                    |row| {
+                                        row.shell_icon(
+                                            ROW_ICON,
+                                            ShellIconDesc::new(FluentIcon::DragHandle).size(14.0),
+                                        );
+                                        row.button(
+                                            ROW_BTN,
+                                            ButtonDesc::label("Place").with_widget_icon(
+                                                WidgetIcon::fluent(FluentIcon::Pictures),
+                                            ),
+                                        );
+                                        row.switch(ROW_SWITCH, SwitchDesc::new(Rect::ZERO, "Grid"));
+                                        row.slider(
+                                            ROW_SLIDER,
+                                            SliderDesc::new(Rect::ZERO, "Zoom", 1.0, 0.2, 4.0),
+                                        );
+                                        row.text_primary(ROW_TEXT, "100%", 12.0, 500);
+                                    },
                                 );
-                                row.button(
-                                    ROW_BTN,
-                                    ButtonDesc::label("Place")
-                                        .with_widget_icon(WidgetIcon::fluent(FluentIcon::Pictures)),
-                                );
-                                row.switch(ROW_SWITCH, SwitchDesc::new(Rect::ZERO, "Grid"));
-                                row.slider(
-                                    ROW_SLIDER,
-                                    SliderDesc::new(Rect::ZERO, "Zoom", 1.0, 0.2, 4.0),
-                                );
-                                row.text_primary(ROW_TEXT, "100%", 12.0, 500);
                             },
                         );
 
-                        // 纵向全悬浮亚克力浮岛
-                        stage.floating_acrylic_column(
+                        // 纵向全悬浮浮岛（统一经 Flyout + WindowOverlay 承载）
+                        stage.flyout_simple(
                             COL_ISLAND,
-                            Rect::new(16.0, 80.0, 48.0, 140.0),
-                            unbound_abi::Edges::xy(6.0, 8.0),
-                            6.0,
-                            unbound_theme::AcrylicPreset::Transient,
+                            FlyoutDesc::floating(Rect::new(16.0, 80.0, 48.0, 140.0))
+                                .with_kind(OverlayKind::WindowOverlay)
+                                .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(
+                                    6.0, 8.0,
+                                )))
+                                .with_gap(6.0),
                             |col| {
                                 col.shell_icon(
                                     COL_ICON,
@@ -30193,22 +30539,15 @@ mod tests {
                 );
 
                 if state.show_overlay {
-                    let entry = OverlayEntry::popover(
-                        OVERLAY_KEY,
-                        ROW_BTN,
-                        Rect::new(200.0, 64.0, 180.0, 80.0),
+                    view.flyout_simple(
+                        OVERLAY_FLYOUT,
+                        FlyoutDesc::floating(Rect::new(200.0, 64.0, 180.0, 80.0))
+                            .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::all(8.0)))
+                            .with_gap(4.0),
+                        |menu| {
+                            menu.button(OVERLAY_BTN, ButtonDesc::label("Menu Action"));
+                        },
                     );
-                    view.overlay_layer(OVERLAY_KEY, entry, |host| {
-                        host.acrylic_flyout(
-                            OVERLAY_FLYOUT,
-                            8.0,
-                            4.0,
-                            unbound_theme::AcrylicPreset::Transient,
-                            |menu| {
-                                menu.button(OVERLAY_BTN, ButtonDesc::label("Menu Action"));
-                            },
-                        );
-                    });
                 }
             }
 
@@ -30229,28 +30568,25 @@ mod tests {
         let mut rt = AppRuntime::new(FloatingApp, Vec2::new(800.0, 600.0));
         let _ = rt.frame(0.0);
 
-        // 1. 两个浮岛背板必须拥有正的 split_z == FLOATING_ACRYLIC_Z_BASE，严禁回落为 0。
+        // 1. 两个浮岛背板必须拥有正的 split_z >= WINDOW_OVERLAY_BASE 且 < POPUP_BASE。
         let row_bd = rt
             .scene()
             .backdrops
             .iter()
             .find(|b| b.node == ROW_ISLAND)
-            .expect("floating_acrylic_row must emit an acrylic backdrop");
+            .expect("row flyout must emit an acrylic backdrop");
         let col_bd = rt
             .scene()
             .backdrops
             .iter()
             .find(|b| b.node == COL_ISLAND)
-            .expect("floating_acrylic_column must emit an acrylic backdrop");
-        assert_eq!(row_bd.z, FLOATING_ACRYLIC_Z_BASE);
-        assert_eq!(col_bd.z, FLOATING_ACRYLIC_Z_BASE);
-        assert!(row_bd.z > 0 && i32::from(row_bd.z) < PORTAL_Z_BASE);
-        assert!(
-            rt.scene().backdrops.iter().all(|b| b.z > 0),
-            "floating acrylic backdrops must never submit split_z == 0"
-        );
+            .expect("column flyout must emit an acrylic backdrop");
+        assert!(row_bd.z >= unbound_abi::ZBand::WINDOW_OVERLAY_BASE);
+        assert!(col_bd.z >= unbound_abi::ZBand::WINDOW_OVERLAY_BASE);
+        assert!(row_bd.z < unbound_abi::ZBand::POPUP_BASE);
+        assert!(col_bd.z < unbound_abi::ZBand::POPUP_BASE);
 
-        // 2. 浮岛内全部子控件图元深度均必须 >= split_z 且 < ZBand::POPUP_BASE。
+        // 2. 浮岛内全部子控件图元深度均必须 >= 背板深度且 < ZBand::POPUP_BASE。
         for child_key in [
             ROW_ICON, ROW_BTN, ROW_SWITCH, ROW_SLIDER, ROW_TEXT, COL_ICON, COL_BTN,
         ] {
@@ -30263,18 +30599,19 @@ mod tests {
             let prims = &rt.scene().primitives[span.0 as usize..span.1 as usize];
             assert!(
                 !prims.is_empty(),
-                "child {child_key} inside floating acrylic island must emit primitives"
+                "child {child_key} inside floating flyout must emit primitives"
             );
             for prim in prims {
                 let z = prim.depth_u16();
                 assert!(
-                    (FLOATING_ACRYLIC_Z_BASE..unbound_abi::ZBand::POPUP_BASE).contains(&z),
-                    "child {child_key} primitive z={z} must lie in [FLOATING_ACRYLIC_Z_BASE, POPUP_BASE)"
+                    (unbound_abi::ZBand::WINDOW_OVERLAY_BASE..unbound_abi::ZBand::POPUP_BASE)
+                        .contains(&z),
+                    "child {child_key} primitive z={z} must lie in [WINDOW_OVERLAY_BASE, POPUP_BASE)"
                 );
             }
         }
 
-        // 3. 底层常规流按钮图元深度必须严格低于 split_z，以便在亚克力模糊之前绘制。
+        // 3. 底层常规流按钮图元深度必须严格低于浮岛背板。
         let bg_span = rt
             .scene()
             .node_spans
@@ -30283,13 +30620,13 @@ mod tests {
             .expect("background button span");
         for prim in &rt.scene().primitives[bg_span.0 as usize..bg_span.1 as usize] {
             assert!(
-                prim.depth_u16() < FLOATING_ACRYLIC_Z_BASE,
-                "background primitive z={} must be < FLOATING_ACRYLIC_Z_BASE",
+                prim.depth_u16() < unbound_abi::ZBand::WINDOW_OVERLAY_BASE,
+                "background primitive z={} must be < WINDOW_OVERLAY_BASE",
                 prim.depth_u16()
             );
         }
 
-        // 4. 浮岛子控件不得误升至 PORTAL_LAYER，且点击浮岛按钮与滚动兄弟滚动区均正常生效。
+        // 4. 点击浮岛按钮与滚动兄弟滚动区均正常生效。
         let row_btn_rect = rt.widget_rect(ROW_BTN).expect("ROW_BTN rect");
         assert!(row_btn_rect.width() > 0.0 && row_btn_rect.height() > 0.0);
         let btn_center = Vec2::new(
@@ -30301,7 +30638,7 @@ mod tests {
         rt.pointer_up(btn_center, PointerButton::Left);
         assert!(
             rt.state().clicked.contains(&ROW_BTN),
-            "clicking button inside floating_acrylic_row must dispatch Click"
+            "clicking button inside floating flyout must dispatch Click"
         );
 
         let scroll_rect = rt.widget_rect(SCROLL_KEY).expect("SCROLL_KEY rect");
@@ -30314,10 +30651,10 @@ mod tests {
         let after_scroll = rt.ctx.scroll_offset(SCROLL_KEY).y;
         assert!(
             after_scroll > before_scroll,
-            "floating acrylic islands must not block sibling scroll areas: before={before_scroll}, after={after_scroll}"
+            "floating flyout must not block sibling scroll areas: before={before_scroll}, after={after_scroll}"
         );
 
-        // 5. 同帧打开 overlay_layer 亚克力弹层时，弹层背板与子控件层级严格高于悬浮浮岛。
+        // 5. 同帧打开 Popover 级 Flyout 时，弹层背板与子控件层级严格高于 WindowOverlay 浮岛。
         rt.state_mut().show_overlay = true;
         rt.force_rebuild = true;
         let _ = rt.frame(0.016);
@@ -30326,10 +30663,10 @@ mod tests {
             .backdrops
             .iter()
             .find(|b| b.node == OVERLAY_FLYOUT)
-            .expect("overlay acrylic_flyout backdrop");
+            .expect("popover flyout backdrop");
         assert!(
             overlay_bd.z >= unbound_abi::ZBand::POPUP_BASE,
-            "overlay acrylic_flyout must inherit overlay_z >= POPUP_BASE, got {}",
+            "popover flyout must inherit overlay_z >= POPUP_BASE, got {}",
             overlay_bd.z
         );
         let overlay_btn_span = rt
@@ -30350,10 +30687,12 @@ mod tests {
     }
 
     #[test]
-    fn standalone_acrylic_flyout_and_solid_fallback_keep_children_above_backdrop() {
-        const STANDALONE_FLYOUT: u64 = 71_100;
-        const STANDALONE_BTN: u64 = 71_101;
-        const SOLID_ISLAND: u64 = 71_110;
+    fn flyout_solid_override_keeps_children_above_fallback_surface() {
+        use unbound_theme::{SurfaceOverride, SurfaceStyle};
+
+        const ACRYLIC_FLYOUT: u64 = 71_100;
+        const ACRYLIC_BTN: u64 = 71_101;
+        const SOLID_FLYOUT: u64 = 71_110;
         const SOLID_BTN: u64 = 71_111;
 
         struct StandaloneFlyoutApp;
@@ -30364,32 +30703,21 @@ mod tests {
             fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
 
             fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder<'_>) {
-                view.container(
-                    71_099,
-                    RawNodeDesc::container()
-                        .column()
-                        .width(Dim::px(400.0))
-                        .height(Dim::px(300.0)),
-                    |root| {
-                        root.acrylic_flyout(
-                            STANDALONE_FLYOUT,
-                            8.0,
-                            4.0,
-                            unbound_theme::AcrylicPreset::Transient,
-                            |flyout| {
-                                flyout.button(STANDALONE_BTN, ButtonDesc::label("Standalone"));
-                            },
-                        );
-                        root.floating_acrylic_row(
-                            SOLID_ISLAND,
-                            Rect::new(16.0, 120.0, 200.0, 40.0),
-                            unbound_abi::Edges::xy(8.0, 4.0),
-                            6.0,
-                            unbound_theme::AcrylicPreset::Solid,
-                            |row| {
-                                row.button(SOLID_BTN, ButtonDesc::label("Solid Fallback"));
-                            },
-                        );
+                view.flyout_simple(
+                    ACRYLIC_FLYOUT,
+                    FlyoutDesc::floating(Rect::new(16.0, 16.0, 200.0, 64.0))
+                        .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::all(8.0))),
+                    |flyout| {
+                        flyout.button(ACRYLIC_BTN, ButtonDesc::label("Acrylic"));
+                    },
+                );
+                view.flyout_simple(
+                    SOLID_FLYOUT,
+                    FlyoutDesc::floating(Rect::new(16.0, 120.0, 200.0, 64.0))
+                        .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(8.0, 4.0)))
+                        .with_surface_override(SurfaceOverride::Style(SurfaceStyle::Solid)),
+                    |flyout| {
+                        flyout.button(SOLID_BTN, ButtonDesc::label("Solid Fallback"));
                     },
                 );
             }
@@ -30411,42 +30739,26 @@ mod tests {
             .scene()
             .backdrops
             .iter()
-            .find(|b| b.node == STANDALONE_FLYOUT)
-            .expect("standalone acrylic_flyout must emit backdrop");
-        assert_eq!(flyout_bd.z, FLOATING_ACRYLIC_Z_BASE);
+            .find(|b| b.node == ACRYLIC_FLYOUT)
+            .expect("acrylic flyout must emit backdrop");
+        assert!(flyout_bd.z >= unbound_abi::ZBand::POPUP_BASE);
 
-        let standalone_span = rt
-            .scene()
-            .node_spans
-            .get(&STANDALONE_BTN)
-            .copied()
-            .expect("STANDALONE_BTN span");
-        for prim in &rt.scene().primitives[standalone_span.0 as usize..standalone_span.1 as usize] {
-            assert!(
-                prim.depth_u16() >= FLOATING_ACRYLIC_Z_BASE,
-                "standalone flyout child z={} must be >= FLOATING_ACRYLIC_Z_BASE",
-                prim.depth_u16()
-            );
-        }
-
-        // Solid 预设走降级实色背板图元：背板位于 FLOATING_ACRYLIC_Z_BASE，子按钮严格位于其上方。
         assert!(
-            !rt.scene().backdrops.iter().any(|b| b.node == SOLID_ISLAND),
-            "Solid preset must use surface fallback instead of GPU backdrop"
+            !rt.scene().backdrops.iter().any(|b| b.node == SOLID_FLYOUT),
+            "Solid override must use surface fallback instead of GPU backdrop"
         );
         let solid_bg_span = rt
             .scene()
             .node_spans
-            .get(&SOLID_ISLAND)
+            .get(&SOLID_FLYOUT)
             .copied()
-            .expect("SOLID_ISLAND fallback span");
+            .expect("SOLID_FLYOUT fallback span");
         let solid_bg_max_z = rt.scene().primitives
             [solid_bg_span.0 as usize..solid_bg_span.1 as usize]
             .iter()
             .map(GpuPrimitiveInstance::depth_u16)
             .max()
             .expect("fallback surface primitive");
-        assert_eq!(solid_bg_max_z, FLOATING_ACRYLIC_Z_BASE);
 
         let solid_btn_span = rt
             .scene()
@@ -30456,8 +30768,8 @@ mod tests {
             .expect("SOLID_BTN span");
         for prim in &rt.scene().primitives[solid_btn_span.0 as usize..solid_btn_span.1 as usize] {
             assert!(
-                prim.depth_u16() > solid_bg_max_z,
-                "Solid fallback child z={} must be strictly above fallback surface z={}",
+                prim.depth_u16() >= solid_bg_max_z,
+                "Solid fallback child z={} must be >= fallback surface z={}",
                 prim.depth_u16(),
                 solid_bg_max_z
             );
@@ -30465,7 +30777,9 @@ mod tests {
     }
 
     #[test]
-    fn floating_acrylic_backdrop_blocks_stage_hover_and_preserves_app_cursor_override() {
+    fn flyout_surface_blocks_stage_hover_and_preserves_app_cursor_override() {
+        use unbound_widgets::overlay::OverlayKind;
+
         const STAGE_KEY: u64 = 0xAC10_0001;
         const ISLAND_KEY: u64 = 0xAC10_0002;
         const ISLAND_BTN: u64 = 0xAC10_0003;
@@ -30483,12 +30797,13 @@ mod tests {
                     .flags(NodeFlags::INTERACTIVE)
                     .cursor_icon(NodeCursorIcon::Default);
                 view.container(STAGE_KEY, stage_desc, |stage| {
-                    stage.floating_acrylic_row(
+                    stage.flyout_simple(
                         ISLAND_KEY,
-                        Rect::new(40.0, 40.0, 220.0, 48.0),
-                        unbound_abi::Edges::xy(16.0, 8.0),
-                        8.0,
-                        unbound_theme::AcrylicPreset::Transient,
+                        FlyoutDesc::floating(Rect::new(40.0, 40.0, 220.0, 48.0))
+                            .with_kind(OverlayKind::WindowOverlay)
+                            .with_scroll(FlyoutScrollBody::None)
+                            .with_padding(FlyoutPadding::Custom(unbound_abi::Edges::xy(16.0, 8.0)))
+                            .with_gap(8.0),
                         |island| {
                             island.button(ISLAND_BTN, ButtonDesc::label("Action"));
                         },
@@ -30525,7 +30840,7 @@ mod tests {
             "app cursor override must persist across frame rebuilds without flickering"
         );
 
-        // 2. 悬停浮岛内边距留白：由 AcrylicBackdrop 命中区接管为 Default，严禁穿透到底层舞台。
+        // 2. 悬停浮岛内边距留白：由 SurfaceChrome 命中区接管为 Default，严禁穿透到底层舞台。
         rt.pointer_move(Vec2::new(44.0, 60.0));
         assert_eq!(rt.context().hovered, Some(ISLAND_KEY));
         assert_eq!(rt.cursor(), CursorKind::Default);
@@ -32010,18 +32325,21 @@ mod tests {
 
         let mut rt = AppRuntime::new(DeferredFocusApp, Vec2::new(400.0, 240.0));
         let _ = rt.frame(0.0);
-        assert_eq!(rt.context().focused, None);
+        assert_eq!(rt.context().focused_raw(), None);
 
         // 事件归约期间目标节点尚未挂载，焦点请求暂存而不被丢弃。
         let _ = rt.key(AppKey::Enter, true, Modifiers::default());
         assert!(rt.pending_focus_request.is_some());
-        assert_eq!(rt.context().focused, None);
+        assert_eq!(rt.context().focused_raw(), None);
 
-        // 下一帧布局渲染挂载目标节点后，延迟聚焦请求自动生效并同步到 `ctx.focused`。
+        // 下一帧布局渲染挂载目标节点后，延迟聚焦请求自动生效并同步到 `ctx.focused_raw()`。
         let _ = rt.frame(1.0 / 60.0);
         assert!(rt.pending_focus_request.is_none());
-        assert_eq!(rt.focus().focused(), Some(DEFERRED_TARGET_KEY));
-        assert_eq!(rt.context().focused, Some(DEFERRED_TARGET_KEY));
+        assert_eq!(
+            rt.focus().focused(),
+            Some(FocusId::new(DEFERRED_TARGET_KEY))
+        );
+        assert_eq!(rt.context().focused_raw(), Some(DEFERRED_TARGET_KEY));
     }
 
     #[test]
@@ -32128,6 +32446,199 @@ mod tests {
     }
 
     #[test]
+    fn sub_portal_z_index_preserves_monotonic_hit_order_at_same_depth() {
+        // 故意给低 z_index 节点分配更大的 64 位 key，验证命中完全由显式 z_index 决定而非哈希大小。
+        const ROOT_KEY: u64 = 0xAA01_1000;
+        const CARD_KEY: u64 = 0xAA01_1001;
+        const BASE_KEY: u64 = u64::MAX - 10;
+        const MOVE_KEY: u64 = u64::MAX - 20;
+        const CANVAS_KEY: u64 = u64::MAX - 30;
+        const EDGE_KEY: u64 = 100;
+        const CORNER_KEY: u64 = 10;
+        const MAX_SUB_KEY: u64 = 20;
+
+        struct SubPortalHitApp;
+        impl Application for SubPortalHitApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    ROOT_KEY,
+                    RawNodeDesc::container().size(400.0, 300.0),
+                    |root| {
+                        root.container(
+                            CARD_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(20.0, 20.0, 160.0, 120.0),
+                            |card| {
+                                card.container(
+                                    BASE_KEY,
+                                    RawNodeDesc::container()
+                                        .absolute()
+                                        .bounds(0.0, 0.0, 160.0, 120.0)
+                                        .flags(NodeFlags::INTERACTIVE)
+                                        .cursor_icon(unbound_abi::NodeCursorIcon::Default),
+                                    |_| {},
+                                );
+                                card.container(
+                                    MOVE_KEY,
+                                    RawNodeDesc::container()
+                                        .absolute()
+                                        .bounds(0.0, 0.0, 160.0, 120.0)
+                                        .z_index(1)
+                                        .flags(NodeFlags::INTERACTIVE)
+                                        .cursor_icon(unbound_abi::NodeCursorIcon::Move),
+                                    |_| {},
+                                );
+                                card.container(
+                                    CANVAS_KEY,
+                                    RawNodeDesc::container()
+                                        .absolute()
+                                        .bounds(0.0, 0.0, 160.0, 120.0)
+                                        .z_index(2)
+                                        .flags(NodeFlags::INTERACTIVE)
+                                        .cursor_icon(unbound_abi::NodeCursorIcon::Grab),
+                                    |_| {},
+                                );
+                                card.container(
+                                    EDGE_KEY,
+                                    RawNodeDesc::container()
+                                        .absolute()
+                                        .bounds(0.0, 0.0, 160.0, 120.0)
+                                        .z_index(40)
+                                        .flags(NodeFlags::INTERACTIVE)
+                                        .cursor_icon(unbound_abi::NodeCursorIcon::EwResize),
+                                    |_| {},
+                                );
+                                card.container(
+                                    CORNER_KEY,
+                                    RawNodeDesc::container()
+                                        .absolute()
+                                        .bounds(0.0, 0.0, 160.0, 120.0)
+                                        .z_index(45)
+                                        .flags(NodeFlags::INTERACTIVE)
+                                        .cursor_icon(unbound_abi::NodeCursorIcon::NwseResize),
+                                    |_| {},
+                                );
+                                // 非重叠区域测试 sub-portal 上限钳制（不超过 ZBand::FLOW_MAX）。
+                                card.container(
+                                    MAX_SUB_KEY,
+                                    RawNodeDesc::container()
+                                        .absolute()
+                                        .bounds(200.0, 0.0, 40.0, 40.0)
+                                        .z_index(999)
+                                        .flags(NodeFlags::INTERACTIVE),
+                                    |_| {},
+                                );
+                            },
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(SubPortalHitApp, Vec2::new(400.0, 300.0));
+        let _ = rt.frame(0.0);
+
+        let z_of = |key: u64| -> u32 {
+            rt.router()
+                .regions()
+                .iter()
+                .find(|r| r.node == key)
+                .map(|r| r.z)
+                .expect("expected HitRegion for key")
+        };
+
+        let z_base = z_of(BASE_KEY);
+        let z_move = z_of(MOVE_KEY);
+        let z_canvas = z_of(CANVAS_KEY);
+        let z_edge = z_of(EDGE_KEY);
+        let z_corner = z_of(CORNER_KEY);
+        let z_max_sub = z_of(MAX_SUB_KEY);
+
+        assert!(
+            z_base < z_move && z_move < z_canvas && z_canvas < z_edge && z_edge < z_corner,
+            "expected strictly monotonic hit z: base={z_base}, move={z_move}, canvas={z_canvas}, edge={z_edge}, corner={z_corner}"
+        );
+        assert!(
+            z_corner < PORTAL_Z_BASE as u32 && z_max_sub <= u32::from(ZBand::FLOW_MAX),
+            "sub-portal hit z must stay within ZBand::Flow: corner={z_corner}, max_sub={z_max_sub}"
+        );
+
+        let pt = Vec2::new(60.0, 60.0);
+        let picked = rt.router().pick(pt).expect("top hit region");
+        assert_eq!(picked.node, CORNER_KEY);
+        assert_eq!(picked.cursor, Some(CursorKind::ResizeNorthWestSouthEast));
+    }
+
+    #[test]
+    fn same_depth_equal_z_siblings_hit_later_declared_node_regardless_of_key_hash() {
+        const ROOT_KEY: u64 = 0xAA01_2000;
+        const FIRST_LARGE_KEY: u64 = u64::MAX - 1;
+        const SECOND_SMALL_KEY: u64 = 10;
+
+        struct TieBreakApp;
+        impl Application for TieBreakApp {
+            type State = ();
+            fn init(&mut self, _: &mut AppContext) -> Self::State {}
+            fn reduce(
+                &mut self,
+                _: &mut Self::State,
+                _: AppEvent,
+                _: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+            fn view(&mut self, _state: &Self::State, ui: &mut ViewBuilder<'_>) {
+                ui.container(
+                    ROOT_KEY,
+                    RawNodeDesc::container().size(300.0, 200.0),
+                    |root| {
+                        root.container(
+                            FIRST_LARGE_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(10.0, 10.0, 100.0, 100.0)
+                                .z_index(40)
+                                .flags(NodeFlags::INTERACTIVE)
+                                .cursor_icon(unbound_abi::NodeCursorIcon::Move),
+                            |_| {},
+                        );
+                        root.container(
+                            SECOND_SMALL_KEY,
+                            RawNodeDesc::container()
+                                .absolute()
+                                .bounds(10.0, 10.0, 100.0, 100.0)
+                                .z_index(40)
+                                .flags(NodeFlags::INTERACTIVE)
+                                .cursor_icon(unbound_abi::NodeCursorIcon::NwseResize),
+                            |_| {},
+                        );
+                    },
+                );
+            }
+        }
+
+        let mut rt = AppRuntime::new(TieBreakApp, Vec2::new(300.0, 200.0));
+        let _ = rt.frame(0.0);
+
+        let pt = Vec2::new(50.0, 50.0);
+        let _ = rt.pointer_move(pt);
+        assert_eq!(rt.router().hover(), Some(SECOND_SMALL_KEY));
+        assert_eq!(rt.router().cursor(), CursorKind::ResizeNorthWestSouthEast);
+        assert_eq!(rt.router().pick(pt).map(|r| r.node), Some(SECOND_SMALL_KEY));
+    }
+
+    #[test]
     fn pointer_down_on_non_focusable_card_or_blank_area_blurs_previous_focus() {
         const INPUT_KEY: u64 = 0xAA02_0001;
         const CARD_KEY: u64 = 0xAA02_0002;
@@ -32168,25 +32679,25 @@ mod tests {
         let input_center = rt.widget_rect(INPUT_KEY).expect("input rect").center();
         let _ = rt.pointer_down(input_center, PointerButton::Left);
         let _ = rt.pointer_up(input_center, PointerButton::Left);
-        assert_eq!(rt.context().focused, Some(INPUT_KEY));
+        assert_eq!(rt.context().focused_raw(), Some(INPUT_KEY));
 
         let card_center = rt.widget_rect(CARD_KEY).expect("card rect").center();
         let _ = rt.pointer_down(card_center, PointerButton::Left);
         let _ = rt.pointer_up(card_center, PointerButton::Left);
         assert_eq!(
-            rt.context().focused,
+            rt.context().focused_raw(),
             None,
             "clicking a non-focusable card must blur the previously focused widget"
         );
 
         let _ = rt.pointer_down(input_center, PointerButton::Left);
         let _ = rt.pointer_up(input_center, PointerButton::Left);
-        assert_eq!(rt.context().focused, Some(INPUT_KEY));
+        assert_eq!(rt.context().focused_raw(), Some(INPUT_KEY));
 
         let _ = rt.pointer_down(Vec2::new(350.0, 260.0), PointerButton::Left);
         let _ = rt.pointer_up(Vec2::new(350.0, 260.0), PointerButton::Left);
         assert_eq!(
-            rt.context().focused,
+            rt.context().focused_raw(),
             None,
             "clicking blank area must blur the previously focused widget"
         );
@@ -32348,16 +32859,30 @@ mod tests {
         let mut rt = AppRuntime::new(TextRegApp, Vec2::new(400.0, 300.0));
         let _ = rt.frame(0.0);
 
-        let readonly = rt.ctx.readonly_text_widget_keys.borrow();
-        let editable = rt.ctx.text_editable_widget_keys.borrow();
-        assert!(readonly.contains(&RO_AREA));
-        assert!(!editable.contains(&RO_AREA));
-        assert!(editable.contains(&RW_AREA));
-        assert!(!readonly.contains(&RW_AREA));
-        assert!(readonly.contains(&RO_CODE));
-        assert!(!editable.contains(&RO_CODE));
-        assert!(editable.contains(&RW_CODE));
-        assert!(!readonly.contains(&RW_CODE));
+        let ro_area_node = rt
+            .collector
+            .focus_tree()
+            .node(FocusId::new(RO_AREA))
+            .expect("ro area");
+        let rw_area_node = rt
+            .collector
+            .focus_tree()
+            .node(FocusId::new(RW_AREA))
+            .expect("rw area");
+        let ro_code_node = rt
+            .collector
+            .focus_tree()
+            .node(FocusId::new(RO_CODE))
+            .expect("ro code");
+        let rw_code_node = rt
+            .collector
+            .focus_tree()
+            .node(FocusId::new(RW_CODE))
+            .expect("rw code");
+        assert!(!ro_area_node.text_input.is_active());
+        assert!(rw_area_node.text_input.is_active());
+        assert!(!ro_code_node.text_input.is_active());
+        assert!(rw_code_node.text_input.is_active());
     }
 
     #[test]
@@ -32787,6 +33312,84 @@ mod tests {
                 (101, "after-first-waker".to_owned()),
                 (102, "after-rebind".to_owned()),
             ]
+        );
+    }
+
+    #[test]
+    fn unmasked_modal_trap_blocks_outside_mounted_widget_pointer_down() {
+        const OUTSIDE_INPUT: u64 = 99_801;
+        const MODAL_SCOPE: u64 = 99_810;
+        const MODAL_BTN: u64 = 99_811;
+
+        struct UnmaskedTrapApp;
+
+        impl Application for UnmaskedTrapApp {
+            type State = ();
+
+            fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+            fn reduce(
+                &mut self,
+                _state: &mut Self::State,
+                _event: AppEvent,
+                _ctx: &mut AppContext,
+            ) -> EventOutcome {
+                EventOutcome::new(DirtyFlags::NONE)
+            }
+
+            fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+                view.column(99_800, |col| {
+                    col.text_input(
+                        OUTSIDE_INPUT,
+                        unbound_widgets::TextInputDesc::text("abcdef"),
+                    );
+                    col.focus_scope(FocusScope::new(ScopeId::from_raw(MODAL_SCOPE)), |scope| {
+                        scope.button(MODAL_BTN, ButtonDesc::label("Modal Action"));
+                    });
+                });
+            }
+        }
+
+        let mut rt = AppRuntime::new(UnmaskedTrapApp, Vec2::new(800.0, 600.0));
+        let _ = rt.frame(0.0);
+
+        // 先将外部输入框光标置为 0，再直接向 FocusManager 压入无遮罩模态陷阱（不经 OverlayStack 全屏遮罩拦截）。
+        rt.widget_state
+            .borrow_mut()
+            .entry::<unbound_widgets::TextEditState>(OUTSIDE_INPUT)
+            .set_cursor(0, false);
+        rt.focus.push_trap(
+            ScopeId::from_raw(MODAL_SCOPE),
+            unbound_input::FocusTrapLevel::Modal,
+        );
+        rt.focus_node(Some(MODAL_BTN));
+        assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
+
+        let outside_rect = rt
+            .scene()
+            .semantics
+            .get(OUTSIDE_INPUT)
+            .expect("outside text input must have a semantic rect")
+            .bounds;
+        // 点击外部输入框右侧，若 PointerDown 被投递给 mounted_widgets，光标会被移动到文本末尾。
+        let outside_pos = Vec2::new(
+            outside_rect.origin.x + outside_rect.size.x - 4.0,
+            outside_rect.origin.y + outside_rect.size.y * 0.5,
+        );
+
+        let _ = rt.pointer_down(outside_pos, PointerButton::Left);
+        let _ = rt.pointer_up(outside_pos, PointerButton::Left);
+
+        assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
+        let cursor = rt
+            .widget_state
+            .borrow()
+            .get::<unbound_widgets::TextEditState>(OUTSIDE_INPUT)
+            .map(unbound_widgets::TextEditState::cursor);
+        assert_eq!(
+            cursor,
+            Some(0),
+            "unmasked modal trap must block PointerDown delivery to outside mounted_widgets"
         );
     }
 

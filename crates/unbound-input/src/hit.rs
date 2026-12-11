@@ -10,8 +10,8 @@
 //!
 //! 命中区域是纯值类型而非 trait 对象：调用方可从 Taffy 树、画布四叉树
 //! 或 Portal 浮层构建它们，而本 crate 无需感知这些上层结构。排序键为
-//! `(layer, z, node)`，使拾取结果与插入顺序无关——这一特性保证了热重载后
-//! 输入行为的确定性。
+//! `(layer, z, order, index)`：同 `(layer, z)` 下按显式 `order` 与注册/绘制先后
+//! 决定胜负（后注册/后绘制者优先），绝不以 64 位哈希 `node` ID 抽签。
 //!
 
 #![forbid(unsafe_op_in_unsafe_fn)]
@@ -156,12 +156,14 @@ impl Shape {
 /// 单个可拾取表面区域。
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitRegion {
-    /// 节点唯一标识，用作最终排序的平局决胜键。
+    /// 节点唯一标识。
     pub node: u64,
     /// 覆盖层级：`0` 画布、`1` UI、`2..=254` Portal、`255` 调试层。
     pub layer: u8,
     /// 层内拓扑顺序；数值越大越靠上。
     pub z: u32,
+    /// 同 `(layer, z)` 下的显式注册/绘制次序；数值越大越靠上（默认 `0`，相等时按切片注册先后决定，后者优先）。
+    pub order: u32,
     pub bounds: Rect,
     pub shape: Shape,
     /// 从祖先继承的裁剪框，由调用方预先求交。
@@ -190,6 +192,7 @@ impl HitRegion {
             node,
             layer,
             z,
+            order: 0,
             bounds,
             shape: Shape::Rect,
             clip: None,
@@ -207,6 +210,13 @@ impl HitRegion {
     #[must_use]
     pub fn ui(node: u64, z: u32, bounds: Rect) -> Self {
         Self::new(node, UI_LAYER, z, bounds)
+    }
+
+    /// 设置同 `(layer, z)` 下的显式绘制/注册次序（数值越大越靠上）。
+    #[must_use]
+    pub fn with_order(mut self, order: u32) -> Self {
+        self.order = order;
+        self
     }
 
     /// 设置指针悬停在该区域上时请求的光标。
@@ -289,9 +299,10 @@ impl HitRegion {
         self.shape.contains(self.bounds, point)
     }
 
-    /// 排序键：数值越大越优先。节点 ID 确保全序唯一。
-    fn rank(&self) -> (u8, u32, u64) {
-        (self.layer, self.z, self.node)
+    /// 排序键：数值越大越优先。同 `(layer, z)` 下按显式 `order` 与切片注册次序 `index` 后发先至，
+    /// 绝不比较 64 位哈希 `node` ID。
+    fn rank(&self, index: usize) -> (u8, u32, u32, usize) {
+        (self.layer, self.z, self.order, index)
     }
 }
 
@@ -393,8 +404,10 @@ pub fn point_in_polygon(points: &[Vec2], point: Vec2) -> bool {
 pub fn pick(regions: &[HitRegion], point: Vec2) -> Option<&HitRegion> {
     regions
         .iter()
-        .filter(|region| region.hit(point))
-        .max_by_key(|region| region.rank())
+        .enumerate()
+        .filter(|(_, region)| region.hit(point))
+        .max_by_key(|&(index, region)| region.rank(index))
+        .map(|(_, region)| region)
 }
 
 /// 返回 `point` 下方最顶层命中区域的索引。
@@ -404,7 +417,7 @@ pub fn pick_index(regions: &[HitRegion], point: Vec2) -> Option<usize> {
         .iter()
         .enumerate()
         .filter(|(_, region)| region.hit(point))
-        .max_by_key(|(_, region)| region.rank())
+        .max_by_key(|&(index, region)| region.rank(index))
         .map(|(index, _)| index)
 }
 
@@ -415,9 +428,13 @@ pub fn pick_index(regions: &[HitRegion], point: Vec2) -> Option<usize> {
 ///
 #[must_use]
 pub fn pick_stack(regions: &[HitRegion], point: Vec2) -> Vec<&HitRegion> {
-    let mut hits: Vec<&HitRegion> = regions.iter().filter(|r| r.hit(point)).collect();
-    hits.sort_by_key(|r| core::cmp::Reverse(r.rank()));
-    hits
+    let mut hits: Vec<(usize, &HitRegion)> = regions
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.hit(point))
+        .collect();
+    hits.sort_by_key(|&(index, r)| core::cmp::Reverse(r.rank(index)));
+    hits.into_iter().map(|(_, r)| r).collect()
 }
 
 /// 触发原生窗口缩放拖拽的窗口边缘或角点。
@@ -580,15 +597,37 @@ mod tests {
     }
 
     #[test]
-    fn pick_is_independent_of_the_input_order() {
-        let a = HitRegion::new(7, 1, 5, rect(0.0, 0.0, 10.0, 10.0));
-        let b = HitRegion::new(9, 1, 5, rect(0.0, 0.0, 10.0, 10.0));
-        let forward = vec![a.clone(), b.clone()];
-        let backward = vec![b, a];
+    fn equal_layer_and_z_prefers_later_registration_over_node_hash() {
+        let high_hash = HitRegion::new(u64::MAX - 1, 1, 5, rect(0.0, 0.0, 10.0, 10.0));
+        let low_hash = HitRegion::new(1, 1, 5, rect(0.0, 0.0, 10.0, 10.0));
+
+        let forward = vec![high_hash.clone(), low_hash.clone()];
+        assert_eq!(pick(&forward, Vec2::new(1.0, 1.0)).unwrap().node, 1);
+        assert_eq!(pick_index(&forward, Vec2::new(1.0, 1.0)), Some(1));
         assert_eq!(
-            pick(&forward, Vec2::new(1.0, 1.0)).unwrap().node,
-            pick(&backward, Vec2::new(1.0, 1.0)).unwrap().node
+            pick_stack(&forward, Vec2::new(1.0, 1.0))
+                .iter()
+                .map(|r| r.node)
+                .collect::<Vec<_>>(),
+            vec![1, u64::MAX - 1]
         );
+
+        let backward = vec![low_hash, high_hash];
+        assert_eq!(
+            pick(&backward, Vec2::new(1.0, 1.0)).unwrap().node,
+            u64::MAX - 1
+        );
+    }
+
+    #[test]
+    fn explicit_order_overrides_registration_position_within_same_layer_and_z() {
+        let higher_order = HitRegion::new(1, 1, 5, rect(0.0, 0.0, 10.0, 10.0)).with_order(20);
+        let lower_order = HitRegion::new(u64::MAX, 1, 5, rect(0.0, 0.0, 10.0, 10.0)).with_order(10);
+
+        let forward = vec![higher_order.clone(), lower_order.clone()];
+        let backward = vec![lower_order, higher_order];
+        assert_eq!(pick(&forward, Vec2::new(1.0, 1.0)).unwrap().node, 1);
+        assert_eq!(pick(&backward, Vec2::new(1.0, 1.0)).unwrap().node, 1);
     }
 
     #[test]

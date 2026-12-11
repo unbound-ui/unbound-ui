@@ -15,12 +15,10 @@ use unbound_text::{GlyphQuad, SpanColor};
 use unbound_theme::Token;
 
 use crate::code_block::{
-    CODE_LINE_HEIGHT, CodeLanguage, CodeSpan, SyntaxToken,
-    highlight_line_for_language, highlight_line_with_state, prescan_block_comments,
+    CODE_LINE_HEIGHT, CodeLanguage, CodeSpan, SyntaxToken, highlight_line_for_language,
+    highlight_line_with_state, prescan_block_comments,
 };
-use crate::primitive::{
-    focus_ring, glyphs, glyphs_colored, outlined, surface, surface_colored,
-};
+use crate::primitive::{focus_ring, glyphs, glyphs_colored, outlined, surface, surface_colored};
 use crate::rich_text_line::{ColoredGlyphQuad, SpanDecoration};
 use crate::switch::CONTROL_LAYER;
 use crate::{ControlState, PointerPhase, WidgetOutput};
@@ -2150,12 +2148,27 @@ fn render_code_editor_chrome<'a>(
         a11y.value = bounded_value;
     }
 
+    let text_input_mode = if !state.disabled && !desc.read_only {
+        unbound_input::TextInputMode::active_with_cursor_area(
+            true,
+            [
+                desc.rect.origin.x,
+                desc.rect.origin.y,
+                desc.rect.size.x,
+                desc.rect.size.y,
+            ],
+        )
+    } else {
+        unbound_input::TextInputMode::None
+    };
+
     WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
         focusable: !state.disabled,
+        text_input_mode,
         ..Default::default()
     }
 }
@@ -2338,8 +2351,8 @@ mod tests {
 
     #[test]
     fn emit_code_editor_colored_preserves_stable_shape() {
-        let desc = CodeEditorDesc::new(Rect::new(0.0, 0.0, 420.0, 180.0), 4, 1)
-            .with_language_tag("wgsl");
+        let desc =
+            CodeEditorDesc::new(Rect::new(0.0, 0.0, 420.0, 180.0), 4, 1).with_language_tag("wgsl");
         assert_eq!(desc.language, SyntaxLanguage::Wgsl);
 
         let sample_glyphs = [ColoredGlyphQuad {

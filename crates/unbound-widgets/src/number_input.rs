@@ -20,7 +20,7 @@ use unbound_theme::Token;
 use crate::primitive::{curve_stroke, focus_ring, glyphs as emit_glyphs, outlined, surface};
 use crate::switch::CONTROL_LAYER;
 use crate::text_input::{
-    focus_underline, reduce_text_input, TextEditState, TextInputDesc, TextInputEvent,
+    TextEditState, TextInputDesc, TextInputEvent, focus_underline, reduce_text_input,
 };
 use crate::{ControlState, WidgetOutput};
 
@@ -617,12 +617,22 @@ pub fn emit_number_input(
     a11y.actions.insert(A11yAction::Decrement);
     a11y.actions.insert(A11yAction::SetValue);
 
+    let text_input_mode = if !control.disabled {
+        unbound_input::TextInputMode::active_with_cursor_area(
+            true,
+            [rect.origin.x, rect.origin.y, rect.size.x, rect.size.y],
+        )
+    } else {
+        unbound_input::TextInputMode::None
+    };
+
     WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
         focusable: !control.disabled,
+        text_input_mode,
         ..Default::default()
     }
 }

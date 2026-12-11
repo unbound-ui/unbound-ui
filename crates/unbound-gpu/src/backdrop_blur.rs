@@ -142,6 +142,206 @@ pub(crate) fn backdrop_overlay_split_z(backdrops: &[BackdropRequest]) -> Option<
     (count > 0).then_some(tiers[0])
 }
 
+/// 单 `tier_z` 内用于复用全屏 Dual-Kawase 模糊金字塔的确定性参数分组键。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BackdropBlurPyramidKey {
+    /// Dual-Kawase 金字塔降采样/升采样级数（`1..=MAX_BACKDROP_BLUR_LEVELS`）。
+    pub levels: usize,
+    /// 每级纹素偏移倍率 `f32::to_bits` 的规范化位表示。
+    pub offset_bits: u32,
+}
+
+impl BackdropBlurPyramidKey {
+    /// 由 `(levels, offset)` 构造规范化分组键（将 `-0.0` 归并到 `+0.0`）。
+    #[must_use]
+    pub fn from_plan(levels: usize, offset: f32) -> Self {
+        let normalized = if offset == 0.0 { 0.0_f32 } else { offset };
+        Self {
+            levels,
+            offset_bits: normalized.to_bits(),
+        }
+    }
+
+    /// 还原用于 Dual-Kawase Push Constant 的每级纹素偏移倍率。
+    #[must_use]
+    pub const fn offset(self) -> f32 {
+        f32::from_bits(self.offset_bits)
+    }
+}
+
+/// 同 `tier_z` 内共享同一全屏 Dual-Kawase 金字塔的背板请求分组。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackdropPyramidGroup {
+    /// 该分组共享的模糊金字塔参数键。
+    pub key: BackdropBlurPyramidKey,
+    /// 复用该金字塔输出纹理的请求在原始切片中的索引（保持提交顺序）。
+    pub request_indices: Vec<usize>,
+}
+
+/// 单 `tier_z` 的全屏 Dual-Kawase 模糊金字塔复用规划结果。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TierBackdropPyramidPlan {
+    /// 按首次出现顺序去重后的金字塔计算分组。
+    pub groups: Vec<BackdropPyramidGroup>,
+    /// 按原始请求提交顺序排列的 `(request_index, group_index)` 合成列表。
+    pub ordered_composites: Vec<(usize, usize)>,
+}
+
+impl TierBackdropPyramidPlan {
+    /// 当前分段是否存在需要合成的背板请求。
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ordered_composites.is_empty()
+    }
+
+    /// 当前分段需要计算的全屏 Dual-Kawase 金字塔次数。
+    #[must_use]
+    pub fn pyramid_count(&self) -> usize {
+        self.groups.len()
+    }
+
+    /// 当前分段需要执行的轻量裁剪区合成（`composite_backdrop`）次数。
+    #[must_use]
+    pub fn composite_count(&self) -> usize {
+        self.ordered_composites.len()
+    }
+}
+
+/// 单帧应用内亚克力背景模糊的确定性录制统计，供上层观测与 CI 性能门禁断言。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct BackdropBlurStats {
+    /// 本帧实际录制了亚克力背板模糊的分段数（`<= MAX_BACKDROP_TIERS + 1`）。
+    pub tier_count: u32,
+    /// 本帧实际执行的全屏 Dual-Kawase 模糊金字塔总次数（同 `tier_z` 同参数复用计 1 次）。
+    pub kawase_pyramid_count: u32,
+    /// 本帧执行的背板裁剪区合成绘制（`composite_backdrop`）总次数。
+    pub composite_count: u32,
+}
+
+/// 判断背板请求是否命中指定的 `tier_z` 分段规则。
+#[inline]
+const fn backdrop_matches_tier(
+    request: &BackdropRequest,
+    tier_z: u16,
+    include_above_tier: bool,
+) -> bool {
+    if tier_z == 0 {
+        request.split_z == 0
+    } else if include_above_tier {
+        request.split_z >= tier_z
+    } else {
+        request.split_z == tier_z
+    }
+}
+
+fn plan_backdrop_pyramids_filtered(
+    backdrops: &[BackdropRequest],
+    width: u32,
+    height: u32,
+    mut predicate: impl FnMut(&BackdropRequest) -> bool,
+) -> TierBackdropPyramidPlan {
+    if backdrops.is_empty() || width == 0 || height == 0 {
+        return TierBackdropPyramidPlan::default();
+    }
+    let mut plan = TierBackdropPyramidPlan::default();
+    for (req_idx, request) in backdrops.iter().enumerate() {
+        if !predicate(request) {
+            continue;
+        }
+        let (levels, offset) = backdrop_blur_plan(request.radius, width, height);
+        let key = BackdropBlurPyramidKey::from_plan(levels, offset);
+        let group_idx = if let Some(idx) = plan.groups.iter().position(|g| g.key == key) {
+            plan.groups[idx].request_indices.push(req_idx);
+            idx
+        } else {
+            let idx = plan.groups.len();
+            plan.groups.push(BackdropPyramidGroup {
+                key,
+                request_indices: vec![req_idx],
+            });
+            idx
+        };
+        plan.ordered_composites.push((req_idx, group_idx));
+    }
+    plan
+}
+
+/// 为单个 `tier_z` 分段规划全屏 Dual-Kawase 模糊金字塔复用方案。
+///
+/// 同 `tier_z` 内具有相同 `(levels, offset_bits)` 的请求归并到同一分组，仅计算 1 次全屏金字塔，
+/// 并按原始提交顺序各自执行轻量 `composite_backdrop` 裁剪合成，确保零视觉差异。
+#[must_use]
+pub fn plan_tier_backdrop_pyramids(
+    backdrops: &[BackdropRequest],
+    width: u32,
+    height: u32,
+    tier_z: u16,
+    include_above_tier: bool,
+) -> TierBackdropPyramidPlan {
+    plan_backdrop_pyramids_filtered(backdrops, width, height, |request| {
+        backdrop_matches_tier(request, tier_z, include_above_tier)
+    })
+}
+
+/// 将输入切片的全部背板请求作为单一分段规划全屏 Dual-Kawase 金字塔复用方案（供无切分全场景路径使用）。
+#[must_use]
+pub(crate) fn plan_all_backdrop_pyramids(
+    backdrops: &[BackdropRequest],
+    width: u32,
+    height: u32,
+) -> TierBackdropPyramidPlan {
+    plan_backdrop_pyramids_filtered(backdrops, width, height, |_| true)
+}
+
+/// 纯函数推演整帧在给定渲染目标尺寸下的确定性亚克力模糊统计（与 GPU 录制路径完全一致）。
+#[must_use]
+pub fn plan_frame_backdrop_stats(
+    backdrops: &[BackdropRequest],
+    width: u32,
+    height: u32,
+) -> BackdropBlurStats {
+    if backdrops.is_empty() || width == 0 || height == 0 {
+        return BackdropBlurStats::default();
+    }
+    let mut stats = BackdropBlurStats::default();
+    let (tiers, tier_count) = backdrop_overlay_split_tiers(backdrops);
+    if tier_count > 0 {
+        for (idx, &tier_z) in tiers[..tier_count].iter().enumerate() {
+            let is_last_tier = idx + 1 == tier_count;
+            let plan = plan_tier_backdrop_pyramids(backdrops, width, height, tier_z, is_last_tier);
+            if !plan.is_empty() {
+                stats.tier_count = stats.tier_count.saturating_add(1);
+                stats.kawase_pyramid_count = stats
+                    .kawase_pyramid_count
+                    .saturating_add(plan.pyramid_count() as u32);
+                stats.composite_count = stats
+                    .composite_count
+                    .saturating_add(plan.composite_count() as u32);
+            }
+        }
+        if backdrops.iter().any(|b| b.split_z == 0) {
+            let plan = plan_tier_backdrop_pyramids(backdrops, width, height, 0, false);
+            if !plan.is_empty() {
+                stats.tier_count = stats.tier_count.saturating_add(1);
+                stats.kawase_pyramid_count = stats
+                    .kawase_pyramid_count
+                    .saturating_add(plan.pyramid_count() as u32);
+                stats.composite_count = stats
+                    .composite_count
+                    .saturating_add(plan.composite_count() as u32);
+            }
+        }
+    } else {
+        let plan = plan_all_backdrop_pyramids(backdrops, width, height);
+        if !plan.is_empty() {
+            stats.tier_count = 1;
+            stats.kawase_pyramid_count = plan.pyramid_count() as u32;
+            stats.composite_count = plan.composite_count() as u32;
+        }
+    }
+    stats
+}
+
 /// 按长边 `<= MAX_BLUR_OUTPUT_EXTENT` 保持宽高比计算模糊输出尺寸。
 #[must_use]
 pub(crate) fn capped_blur_output_extent(width: u32, height: u32) -> (u32, u32) {
@@ -408,6 +608,8 @@ pub(crate) struct BackdropBlurPipeline {
     deferred_scratch_destroys: DeferredDestroyQueue<BackdropScratch>,
     /// 本帧是否通过 `backdrop_scratch` 渲染并在末尾拷贝回 `external_color`。
     using_backdrop_scratch: bool,
+    /// 最近一帧录制的确定性亚克力背景模糊统计（金字塔次数、合成次数与分段数）。
+    last_frame_stats: BackdropBlurStats,
 }
 
 impl core::fmt::Debug for BackdropBlurPipeline {
@@ -416,6 +618,7 @@ impl core::fmt::Debug for BackdropBlurPipeline {
             .field("pool_creations", &self.blur.pool.creation_count())
             .field("pending_texture_blurs", &self.pending_texture_blurs.len())
             .field("using_backdrop_scratch", &self.using_backdrop_scratch)
+            .field("last_frame_stats", &self.last_frame_stats)
             .field(
                 "deferred_scratch_destroys",
                 &self.deferred_scratch_destroys.len(),
@@ -440,6 +643,7 @@ impl BackdropBlurPipeline {
             backdrop_scratch: None,
             deferred_scratch_destroys: DeferredDestroyQueue::new(),
             using_backdrop_scratch: false,
+            last_frame_stats: BackdropBlurStats::default(),
         }
     }
 
@@ -447,6 +651,18 @@ impl BackdropBlurPipeline {
     #[must_use]
     pub(crate) fn pool_creation_count(&self) -> u64 {
         self.blur.pool.creation_count()
+    }
+
+    /// 最近一帧录制的确定性亚克力背景模糊统计（分段数、金字塔次数与合成次数）。
+    #[must_use]
+    pub(crate) const fn last_frame_stats(&self) -> BackdropBlurStats {
+        self.last_frame_stats
+    }
+
+    /// 最近一帧实际执行的全屏 Dual-Kawase 金字塔计算次数。
+    #[must_use]
+    pub(crate) const fn last_frame_kawase_pyramid_count(&self) -> u32 {
+        self.last_frame_stats.kawase_pyramid_count
     }
 
     /// 当前背景虚化池、中转颜色附件与延迟销毁队列占用的显存总字节数。
@@ -535,6 +751,7 @@ impl BackdropBlurPipeline {
     ) -> Result<(), GpuError> {
         self.blur.set_cursor = 0;
         self.using_backdrop_scratch = false;
+        self.last_frame_stats = BackdropBlurStats::default();
         if let Some((_, _, ext_w, ext_h)) = external_color
             && has_backdrops
             && ext_w > 0
@@ -929,7 +1146,7 @@ impl BackdropBlurPipeline {
         Ok(())
     }
 
-    /// 为每个请求执行背景虚化链：采样、模糊、合成。
+    /// 为全部背板请求按单一分段执行金字塔复用模糊与裁剪合成。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_backdrop(
         &mut self,
@@ -939,7 +1156,7 @@ impl BackdropBlurPipeline {
         cmd: vk::CommandBuffer,
         backdrops: &[BackdropRequest],
         fallback_target: (u32, u32, vk::Image, vk::ImageView),
-        mut internal_target_layout: Option<&mut vk::ImageLayout>,
+        internal_target_layout: Option<&mut vk::ImageLayout>,
         backdrop_pipeline: vk::Pipeline,
         frame_slot: usize,
         frame_index: u64,
@@ -948,38 +1165,36 @@ impl BackdropBlurPipeline {
         if backdrops.is_empty() {
             return Ok(());
         }
-        debug_assert!(
-            !self.blur.graph.passes.is_empty(),
-            "the backdrop render graph must compile"
-        );
         let Some((width, height, color_image, color_view)) =
             self.resolve_backdrop_target(fallback_target)
         else {
             return Ok(());
         };
-        for request in backdrops {
-            self.record_one_backdrop(
-                gpu,
-                pipelines,
-                stats,
-                cmd,
-                request,
-                width,
-                height,
-                color_image,
-                color_view,
-                internal_target_layout.as_deref_mut(),
-                backdrop_pipeline,
-                frame_slot,
-                frame_index,
-                frames_in_flight,
-            )?;
-        }
-        Ok(())
+        let plan = plan_all_backdrop_pyramids(backdrops, width, height);
+        self.record_planned_tier_backdrops(
+            gpu,
+            pipelines,
+            stats,
+            cmd,
+            backdrops,
+            &plan,
+            width,
+            height,
+            color_image,
+            color_view,
+            internal_target_layout,
+            backdrop_pipeline,
+            frame_slot,
+            frame_index,
+            frames_in_flight,
+        )
     }
 
     /// 仅为匹配指定 `tier_z` 分段的背板请求执行模糊与合成；
     /// 当 `include_above_tier` 为 true 时，一并收纳超出 [`MAX_BACKDROP_TIERS`] 上限的更高 `split_z` 请求。
+    ///
+    /// 同 `tier_z` 内按 `(levels, offset_bits)` 复用全屏 Dual-Kawase 金字塔，
+    /// 每个唯一参数分组仅计算 1 次全屏模糊，随后各请求按原始顺序执行轻量 `composite_backdrop`。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_backdrop_for_tier(
         &mut self,
@@ -989,7 +1204,7 @@ impl BackdropBlurPipeline {
         cmd: vk::CommandBuffer,
         backdrops: &[BackdropRequest],
         fallback_target: (u32, u32, vk::Image, vk::ImageView),
-        mut internal_target_layout: Option<&mut vk::ImageLayout>,
+        internal_target_layout: Option<&mut vk::ImageLayout>,
         backdrop_pipeline: vk::Pipeline,
         frame_slot: usize,
         frame_index: u64,
@@ -1005,34 +1220,25 @@ impl BackdropBlurPipeline {
         else {
             return Ok(());
         };
-        for request in backdrops {
-            let matches = if tier_z == 0 {
-                request.split_z == 0
-            } else if include_above_tier {
-                request.split_z >= tier_z
-            } else {
-                request.split_z == tier_z
-            };
-            if matches {
-                self.record_one_backdrop(
-                    gpu,
-                    pipelines,
-                    stats,
-                    cmd,
-                    request,
-                    width,
-                    height,
-                    color_image,
-                    color_view,
-                    internal_target_layout.as_deref_mut(),
-                    backdrop_pipeline,
-                    frame_slot,
-                    frame_index,
-                    frames_in_flight,
-                )?;
-            }
-        }
-        Ok(())
+        let plan =
+            plan_tier_backdrop_pyramids(backdrops, width, height, tier_z, include_above_tier);
+        self.record_planned_tier_backdrops(
+            gpu,
+            pipelines,
+            stats,
+            cmd,
+            backdrops,
+            &plan,
+            width,
+            height,
+            color_image,
+            color_view,
+            internal_target_layout,
+            backdrop_pipeline,
+            frame_slot,
+            frame_index,
+            frames_in_flight,
+        )
     }
 
     /// 回收已完成在飞帧引用的旧模糊纹理与中转颜色附件。
@@ -1111,14 +1317,16 @@ impl BackdropBlurPipeline {
         Some((width, height, color_image, color_view))
     }
 
+    /// 按规划好的金字塔分组执行单段全屏 Dual-Kawase 计算与轻量裁剪区合成。
     #[allow(clippy::too_many_arguments)]
-    fn record_one_backdrop(
+    fn record_planned_tier_backdrops(
         &mut self,
         gpu: &Gpu,
         pipelines: &mut Pipelines,
         stats: &mut FrameStats,
         cmd: vk::CommandBuffer,
-        request: &BackdropRequest,
+        backdrops: &[BackdropRequest],
+        plan: &TierBackdropPyramidPlan,
         width: u32,
         height: u32,
         color_image: vk::Image,
@@ -1129,11 +1337,16 @@ impl BackdropBlurPipeline {
         frame_index: u64,
         frames_in_flight: u32,
     ) -> Result<(), GpuError> {
-        use unbound_graph::TextureFormat;
+        if plan.is_empty() {
+            return Ok(());
+        }
+        debug_assert!(
+            !self.blur.graph.passes.is_empty(),
+            "the backdrop render graph must compile"
+        );
 
-        let (levels, offset) = backdrop_blur_plan(request.radius, width, height);
-
-        // 场景颜色附件转换为着色器只读采样源。
+        // 1. 将当前分段的底层场景颜色附件一次性转换为着色器只读采样源，
+        //    使同分段内所有唯一金字塔分组共享同一份未修改的底层场景快照。
         let to_sample = [image_barrier(
             color_image,
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
@@ -1158,6 +1371,78 @@ impl BackdropBlurPipeline {
         } else if let Some(layout) = internal_target_layout.as_deref_mut() {
             *layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         }
+
+        // 2. 每个 `(levels, offset_bits)` 分组仅执行 1 次全屏 Dual-Kawase 降采样/升采样金字塔。
+        let mut group_descriptor_sets = Vec::with_capacity(plan.groups.len());
+        for group in &plan.groups {
+            let comp_ds = self.record_kawase_pyramid(
+                gpu,
+                pipelines,
+                stats,
+                cmd,
+                group.key,
+                width,
+                height,
+                color_view,
+                frame_slot,
+                frame_index,
+                frames_in_flight,
+            )?;
+            group_descriptor_sets.push(comp_ds);
+        }
+
+        // 3. 将颜色附件一次性切回 `COLOR_ATTACHMENT_OPTIMAL`，在单次动态渲染 Pass 内
+        //    按原始请求顺序为每个背板执行轻量 `composite_backdrop` 裁剪合成。
+        self.composite_tier_backdrops(
+            gpu,
+            pipelines,
+            stats,
+            cmd,
+            backdrops,
+            &plan.ordered_composites,
+            &group_descriptor_sets,
+            width,
+            height,
+            color_image,
+            color_view,
+            internal_target_layout,
+            backdrop_pipeline,
+        );
+
+        self.last_frame_stats.tier_count = self.last_frame_stats.tier_count.saturating_add(1);
+        self.last_frame_stats.kawase_pyramid_count = self
+            .last_frame_stats
+            .kawase_pyramid_count
+            .saturating_add(plan.pyramid_count() as u32);
+        self.last_frame_stats.composite_count = self
+            .last_frame_stats
+            .composite_count
+            .saturating_add(plan.composite_count() as u32);
+
+        Ok(())
+    }
+
+    /// 按给定的 `(levels, offset)` 参数执行 1 轮全屏 Dual-Kawase 降采样/升采样金字塔，
+    /// 并返回绑定该全分辨率模糊输出 `full_view` 的合成描述符集。
+    #[allow(clippy::too_many_arguments)]
+    fn record_kawase_pyramid(
+        &mut self,
+        gpu: &Gpu,
+        pipelines: &mut Pipelines,
+        stats: &mut FrameStats,
+        cmd: vk::CommandBuffer,
+        key: BackdropBlurPyramidKey,
+        width: u32,
+        height: u32,
+        color_view: vk::ImageView,
+        frame_slot: usize,
+        frame_index: u64,
+        frames_in_flight: u32,
+    ) -> Result<vk::DescriptorSet, GpuError> {
+        use unbound_graph::TextureFormat;
+
+        let levels = key.levels;
+        let offset = key.offset();
 
         // 为单轮 Dual-Kawase 金字塔按 256px 桶对齐分配 `R16G16B16A16_SFLOAT` 中间纹理：
         // 拖拽缩放窗口时，只要仍在同一 256px 桶内即可直接复用底层纹理，消除逐像素重建与延后销毁抖动；
@@ -1275,26 +1560,12 @@ impl BackdropBlurPipeline {
             vk::ImageLayout::GENERAL,
             full_view,
         )?;
-        self.composite_backdrop(
-            gpu,
-            pipelines,
-            stats,
-            cmd,
-            request,
-            width,
-            height,
-            color_image,
-            color_view,
-            internal_target_layout,
-            comp_ds,
-            backdrop_pipeline,
-        );
 
         for handle in mip_handles {
             self.blur.pending_releases.push(handle);
         }
         self.blur.pending_releases.push(full);
-        Ok(())
+        Ok(comp_ds)
     }
 
     /// 将新建模糊图像转换到计算着色器可读写的 `GENERAL` 布局。
@@ -1436,41 +1707,29 @@ impl BackdropBlurPipeline {
         Ok(())
     }
 
-    /// 将模糊后的全分辨率纹理合成回目标矩形区域。
+    /// 在单次动态渲染 Pass 内，将本分段规划好的全部背板按原始提交顺序合成回目标颜色附件。
     #[allow(clippy::too_many_arguments)]
-    fn composite_backdrop(
+    fn composite_tier_backdrops(
         &mut self,
         gpu: &Gpu,
         pipelines: &Pipelines,
         stats: &mut FrameStats,
         cmd: vk::CommandBuffer,
-        request: &BackdropRequest,
+        backdrops: &[BackdropRequest],
+        ordered_composites: &[(usize, usize)],
+        group_descriptor_sets: &[vk::DescriptorSet],
         width: u32,
         height: u32,
         color_image: vk::Image,
         color_view: vk::ImageView,
         internal_target_layout: Option<&mut vk::ImageLayout>,
-        descriptor_set: vk::DescriptorSet,
         backdrop_pipeline: vk::Pipeline,
     ) {
-        // `request.radius` 表示 Dual-Kawase 模糊半径，`request.corner_radii` 才是四角圆角半径；
-        // 不再将全零圆角误回退为模糊半径，避免直角或小圆角背板被错误裁切。
-        let push = BackdropCompositePush {
-            rect: request.rect,
-            radii: request.corner_radii,
-            tint_color: request.tint_color,
-            params: [
-                request.luminosity_opacity,
-                request.noise_opacity,
-                request.saturation,
-                0.0,
-            ],
-        };
         let to_attachment = [image_barrier(
             color_image,
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-            vk::PipelineStageFlags2::FRAGMENT_SHADER,
+            vk::PipelineStageFlags2::COMPUTE_SHADER | vk::PipelineStageFlags2::FRAGMENT_SHADER,
             vk::AccessFlags2::SHADER_READ,
             vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
             vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
@@ -1500,23 +1759,6 @@ impl BackdropBlurPipeline {
                     .color_attachments(&color_attachment),
             );
             device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, backdrop_pipeline);
-            device.cmd_bind_descriptor_sets(
-                cmd,
-                vk::PipelineBindPoint::GRAPHICS,
-                pipelines.blur_layout,
-                0,
-                &[descriptor_set],
-                &[],
-            );
-            device.cmd_push_constants(
-                cmd,
-                pipelines.blur_layout,
-                vk::ShaderStageFlags::COMPUTE
-                    | vk::ShaderStageFlags::VERTEX
-                    | vk::ShaderStageFlags::FRAGMENT,
-                0,
-                bytemuck::bytes_of(&push),
-            );
             let viewport = vk::Viewport {
                 x: 0.0,
                 y: 0.0,
@@ -1527,11 +1769,53 @@ impl BackdropBlurPipeline {
             };
             device.cmd_set_viewport(cmd, 0, &[viewport]);
             device.cmd_set_scissor(cmd, 0, &[area]);
-            device.cmd_draw(cmd, 3, 1, 0, 0);
+
+            let mut bound_group: Option<usize> = None;
+            for &(req_idx, group_idx) in ordered_composites {
+                let (Some(request), Some(&descriptor_set)) =
+                    (backdrops.get(req_idx), group_descriptor_sets.get(group_idx))
+                else {
+                    continue;
+                };
+                if bound_group != Some(group_idx) {
+                    device.cmd_bind_descriptor_sets(
+                        cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        pipelines.blur_layout,
+                        0,
+                        &[descriptor_set],
+                        &[],
+                    );
+                    bound_group = Some(group_idx);
+                }
+                // `request.radius` 表示 Dual-Kawase 模糊半径，`request.corner_radii` 才是四角圆角半径；
+                // 不再将全零圆角误回退为模糊半径，避免直角或小圆角背板被错误裁切。
+                let push = BackdropCompositePush {
+                    rect: request.rect,
+                    radii: request.corner_radii,
+                    tint_color: request.tint_color,
+                    params: [
+                        request.luminosity_opacity,
+                        request.noise_opacity,
+                        request.saturation,
+                        0.0,
+                    ],
+                };
+                device.cmd_push_constants(
+                    cmd,
+                    pipelines.blur_layout,
+                    vk::ShaderStageFlags::COMPUTE
+                        | vk::ShaderStageFlags::VERTEX
+                        | vk::ShaderStageFlags::FRAGMENT,
+                    0,
+                    bytemuck::bytes_of(&push),
+                );
+                device.cmd_draw(cmd, 3, 1, 0, 0);
+                stats.draw_calls += 1;
+                stats.recorded_draw_calls += 1;
+            }
             device.cmd_end_rendering(cmd);
         }
-        stats.draw_calls += 1;
-        stats.recorded_draw_calls += 1;
         if self.using_backdrop_scratch {
             if let Some(scratch) = &mut self.backdrop_scratch {
                 scratch.layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
@@ -1565,9 +1849,10 @@ pub(crate) struct BackdropScratchInfo {
 #[cfg(test)]
 mod tests {
     use super::{
-        BackdropBlurPipeline, BackdropRequest, BlurTargets, MAX_BACKDROP_TIERS, backdrop_blur_plan,
-        backdrop_overlay_split_tiers, backdrop_overlay_split_z, blur_bucket_dim, blur_uv_rect,
-        capped_blur_output_extent,
+        BackdropBlurPipeline, BackdropBlurPyramidKey, BackdropBlurStats, BackdropRequest,
+        BlurTargets, MAX_BACKDROP_TIERS, backdrop_blur_plan, backdrop_overlay_split_tiers,
+        backdrop_overlay_split_z, blur_bucket_dim, blur_uv_rect, capped_blur_output_extent,
+        plan_frame_backdrop_stats, plan_tier_backdrop_pyramids,
     };
     use crate::texture_blur::{TextureBlurParams, TextureBlurPlan};
 
@@ -1715,5 +2000,214 @@ mod tests {
         assert_eq!(second.source_slot, 52);
         assert_eq!(second.source_uv_rect, TextureBlurSourceKey::FULL_UV_RECT);
         assert!(!second.dst_newly_created);
+    }
+
+    #[test]
+    fn plan_tier_backdrop_pyramids_reuses_single_pyramid_for_four_same_radius_requests() {
+        let reqs: Vec<BackdropRequest> = (0..4)
+            .map(|i| BackdropRequest {
+                rect: [i as f32 * 120.0, 24.0, 100.0, 80.0],
+                radius: 20.0,
+                split_z: 1100,
+                ..Default::default()
+            })
+            .collect();
+
+        let plan = plan_tier_backdrop_pyramids(&reqs, 1920, 1080, 1100, false);
+        assert_eq!(plan.pyramid_count(), 1);
+        assert_eq!(plan.composite_count(), 4);
+        assert_eq!(plan.groups[0].request_indices, vec![0, 1, 2, 3]);
+        assert_eq!(
+            plan.ordered_composites,
+            vec![(0, 0), (1, 0), (2, 0), (3, 0)]
+        );
+
+        let frame_stats = plan_frame_backdrop_stats(&reqs, 1920, 1080);
+        assert_eq!(
+            frame_stats,
+            BackdropBlurStats {
+                tier_count: 1,
+                kawase_pyramid_count: 1,
+                composite_count: 4,
+            }
+        );
+    }
+
+    #[test]
+    fn plan_tier_backdrop_pyramids_splits_distinct_radii_and_preserves_composite_order() {
+        let reqs = [
+            BackdropRequest {
+                rect: [0.0, 0.0, 100.0, 80.0],
+                radius: 20.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                rect: [120.0, 0.0, 100.0, 80.0],
+                radius: 30.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                rect: [240.0, 0.0, 100.0, 80.0],
+                radius: 20.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                rect: [360.0, 0.0, 100.0, 80.0],
+                radius: 30.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+        ];
+
+        let plan = plan_tier_backdrop_pyramids(&reqs, 1920, 1080, 1100, false);
+        assert_eq!(plan.pyramid_count(), 2);
+        assert_eq!(plan.composite_count(), 4);
+
+        let (lvl20, off20) = backdrop_blur_plan(20.0, 1920, 1080);
+        let (lvl30, off30) = backdrop_blur_plan(30.0, 1920, 1080);
+        assert_eq!(
+            plan.groups[0].key,
+            BackdropBlurPyramidKey::from_plan(lvl20, off20)
+        );
+        assert_eq!(plan.groups[0].request_indices, vec![0, 2]);
+        assert_eq!(
+            plan.groups[1].key,
+            BackdropBlurPyramidKey::from_plan(lvl30, off30)
+        );
+        assert_eq!(plan.groups[1].request_indices, vec![1, 3]);
+        // 原始交错提交顺序必须严格保留，确保零视觉差异。
+        assert_eq!(
+            plan.ordered_composites,
+            vec![(0, 0), (1, 1), (2, 0), (3, 1)]
+        );
+
+        let frame_stats = plan_frame_backdrop_stats(&reqs, 1920, 1080);
+        assert_eq!(
+            frame_stats,
+            BackdropBlurStats {
+                tier_count: 1,
+                kawase_pyramid_count: 2,
+                composite_count: 4,
+            }
+        );
+    }
+
+    #[test]
+    fn plan_tier_backdrop_pyramids_keeps_distinct_tiers_independent_and_handles_overflow() {
+        // 跨 tier_z 同半径请求各自独立计算金字塔（每层采样不同的场景快照）。
+        let two_tiers = [
+            BackdropRequest {
+                radius: 20.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                radius: 20.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                radius: 20.0,
+                split_z: 1200,
+                ..Default::default()
+            },
+            BackdropRequest {
+                radius: 20.0,
+                split_z: 1200,
+                ..Default::default()
+            },
+        ];
+        let plan_a = plan_tier_backdrop_pyramids(&two_tiers, 1920, 1080, 1100, false);
+        let plan_b = plan_tier_backdrop_pyramids(&two_tiers, 1920, 1080, 1200, false);
+        assert_eq!(plan_a.pyramid_count(), 1);
+        assert_eq!(plan_a.composite_count(), 2);
+        assert_eq!(plan_b.pyramid_count(), 1);
+        assert_eq!(plan_b.composite_count(), 2);
+
+        let frame_stats = plan_frame_backdrop_stats(&two_tiers, 1920, 1080);
+        assert_eq!(
+            frame_stats,
+            BackdropBlurStats {
+                tier_count: 2,
+                kawase_pyramid_count: 2,
+                composite_count: 4,
+            }
+        );
+
+        // 超出 MAX_BACKDROP_TIERS 的第 5 层被末段 `include_above_tier = true` 吸收，
+        // 若与第 4 层同半径则在末段共享同一金字塔。
+        let overflow_tiers = [
+            BackdropRequest {
+                radius: 20.0,
+                split_z: 1000,
+                ..Default::default()
+            },
+            BackdropRequest {
+                radius: 20.0,
+                split_z: 1100,
+                ..Default::default()
+            },
+            BackdropRequest {
+                radius: 20.0,
+                split_z: 1200,
+                ..Default::default()
+            },
+            BackdropRequest {
+                radius: 20.0,
+                split_z: 1300,
+                ..Default::default()
+            },
+            BackdropRequest {
+                radius: 20.0,
+                split_z: 1400,
+                ..Default::default()
+            },
+        ];
+        let last_tier_plan = plan_tier_backdrop_pyramids(&overflow_tiers, 1920, 1080, 1300, true);
+        assert_eq!(last_tier_plan.pyramid_count(), 1);
+        assert_eq!(last_tier_plan.composite_count(), 2);
+        assert_eq!(last_tier_plan.groups[0].request_indices, vec![3, 4]);
+
+        let overflow_stats = plan_frame_backdrop_stats(&overflow_tiers, 1920, 1080);
+        assert_eq!(
+            overflow_stats,
+            BackdropBlurStats {
+                tier_count: MAX_BACKDROP_TIERS as u32,
+                kawase_pyramid_count: MAX_BACKDROP_TIERS as u32,
+                composite_count: 5,
+            }
+        );
+    }
+
+    #[test]
+    fn plan_tier_backdrop_pyramids_handles_empty_requests_and_zero_extent() {
+        let empty: [BackdropRequest; 0] = [];
+        let plan = plan_tier_backdrop_pyramids(&empty, 1920, 1080, 1100, false);
+        assert!(plan.is_empty());
+        assert_eq!(plan.pyramid_count(), 0);
+        assert_eq!(plan.composite_count(), 0);
+        assert_eq!(
+            plan_frame_backdrop_stats(&empty, 1920, 1080),
+            BackdropBlurStats::default()
+        );
+
+        let single = [BackdropRequest {
+            radius: 20.0,
+            split_z: 1100,
+            ..Default::default()
+        }];
+        assert!(plan_tier_backdrop_pyramids(&single, 0, 1080, 1100, false).is_empty());
+        assert!(plan_tier_backdrop_pyramids(&single, 1920, 0, 1100, false).is_empty());
+        assert_eq!(
+            plan_frame_backdrop_stats(&single, 0, 1080),
+            BackdropBlurStats::default()
+        );
+
+        let pipeline = BackdropBlurPipeline::new();
+        assert_eq!(pipeline.last_frame_stats(), BackdropBlurStats::default());
+        assert_eq!(pipeline.last_frame_kawase_pyramid_count(), 0);
     }
 }

@@ -71,11 +71,13 @@ pub use unbound_widgets as widgets;
 pub use unbound_widgets::ergonomics::UiWidget;
 
 pub use unbound_app::{
-    ActiveLeaseInfo, ByteBudgetLru, IdleReclaimCallback, InterruptCallback, LaunchMode,
-    LaunchOptions, OperationSilenceGuard, ResourceKey, ResourceLease, ResourceOwnerPriority,
-    ResourceOwnerSpec, ResourceRegistry, ResourceTelemetrySnapshot, SemanticRegion,
-    SemanticRegionSpace, TextOverflow, app_args, is_headless_requested, launch_options,
-    strip_framework_args,
+    ActiveLeaseInfo, ByteBudgetLru, F6Result, FocusCause, FocusChanged, FocusId, FocusNode,
+    FocusScope, FocusTrapLevel, FocusVisualPolicy, FocusVisualState, IdleReclaimCallback,
+    InterruptCallback, LaunchMode, LaunchOptions, OperationSilenceGuard, ResourceKey,
+    ResourceLease, ResourceOwnerPriority, ResourceOwnerSpec, ResourceRegistry,
+    ResourceTelemetrySnapshot, RovingPolicy, ScopeId, SemanticRegion, SemanticRegionSpace,
+    TabNavigationMode, TextInputMode, TextOverflow, app_args, is_headless_requested,
+    launch_options, strip_framework_args,
 };
 pub use unbound_headless::{Frame, FrameBuilder, Harness, NodeKind, Report};
 pub use unbound_icons::{
@@ -170,6 +172,16 @@ pub use unbound_world::NodeDebugMeta;
 
 #[cfg(feature = "updater")]
 pub use unbound_updater;
+
+pub use unbound_app::avoidance_session::{
+    AvoidanceSession, AvoidanceSessionConfig, AvoidanceSessionOutput, DEFAULT_SIDE_STICKINESS_DP,
+    DEFAULT_UPGRADE_COOLDOWN_MS, DEFAULT_UPGRADE_MARGIN_DP,
+};
+pub use unbound_app::flyout::{
+    DEFAULT_FLYOUT_SAFE_MARGIN, FlyoutAvoidanceConfig, FlyoutBatchInput, FlyoutDesc, FlyoutExtent,
+    FlyoutPadding, FlyoutPlacement, FlyoutScrollBody, FlyoutSizing, FlyoutSlot, FlyoutSlots,
+    FlyoutTierAssignment, MAX_FLYOUT_BACKDROP_TIERS, assign_non_overlapping_flyout_tiers,
+};
 
 #[cfg(test)]
 mod reexport_tests {

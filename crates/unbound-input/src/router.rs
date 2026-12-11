@@ -325,21 +325,25 @@ impl Router {
     /// 3. 显式 `block_ancestor_hover` 屏障立即截断，防止同层浮岛背板或遮罩穿透。
     fn resolve_hover_at(&mut self, position: Vec2) {
         self.hovered_ancestors.clear();
-        let mut stack: SmallVec<[&HitRegion; 8]> =
-            self.regions.iter().filter(|r| r.hit(position)).collect();
+        let mut stack: SmallVec<[(usize, &HitRegion); 8]> = self
+            .regions
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.hit(position))
+            .collect();
         if stack.is_empty() {
             self.hover = None;
             return;
         }
-        stack.sort_by_key(|r| core::cmp::Reverse((r.layer, r.z, r.node)));
-        let top = stack[0];
+        stack.sort_by_key(|&(idx, r)| core::cmp::Reverse((r.layer, r.z, r.order, idx)));
+        let (_, top) = stack[0];
         self.hover = Some(top.node);
         if top.block_ancestor_hover {
             return;
         }
         let top_layer = top.layer;
         let top_band = ZBand::classify(u16::try_from(top.z).unwrap_or(u16::MAX));
-        for region in &stack[1..] {
+        for &(_, region) in &stack[1..] {
             if region.layer != top_layer {
                 break;
             }
@@ -407,17 +411,17 @@ impl Router {
             top_layer = Some(top_layer.map_or(region.layer, |cur| cur.max(region.layer)));
         }
 
-        // 第二遍：仅在最高 `layer` 内按 `(z, node)` 挑选声明了 `cursor.is_some()` 的最顶层区域；
+        // 第二遍：仅在最高 `layer` 内按 `(z, order, index)` 挑选声明了 `cursor.is_some()` 的最顶层区域；
         // 若最高层覆盖了 `position` 但没有任何区域显式声明光标，则解析为 `CursorKind::Default`，
         // 绝不穿透到低层宿主控件的 `Pointer` / `Text` 光标。
         if let Some(layer) = top_layer {
-            let mut best: Option<((u32, u64), CursorKind)> = None;
-            for region in &self.regions {
+            let mut best: Option<((u32, u32, usize), CursorKind)> = None;
+            for (idx, region) in self.regions.iter().enumerate() {
                 if region.layer != layer || !region.hit(position) {
                     continue;
                 }
                 let Some(kind) = region.cursor else { continue };
-                let rank = (region.z, region.node);
+                let rank = (region.z, region.order, idx);
                 if best.is_none_or(|(current, _)| rank > current) {
                     best = Some((rank, kind));
                 }
@@ -1095,5 +1099,57 @@ mod tests {
         assert_eq!(r.hover(), Some(302));
         assert!(r.hovered_ancestors().is_empty());
         assert!(!r.is_hovered(100));
+    }
+
+    #[test]
+    fn equal_layer_and_z_tiebreak_follows_registration_order_not_node_hash() {
+        let mut r = router();
+        let earlier_large_hash = HitRegion::new(
+            u64::MAX - 1,
+            crate::hit::UI_LAYER,
+            120,
+            rect(0.0, 0.0, 100.0, 100.0),
+        )
+        .with_cursor(CursorKind::Move);
+        let later_small_hash =
+            HitRegion::new(1, crate::hit::UI_LAYER, 120, rect(0.0, 0.0, 100.0, 100.0))
+                .with_cursor(CursorKind::ResizeNorthWestSouthEast);
+        r.set_regions(vec![earlier_large_hash, later_small_hash]);
+
+        r.pointer_move(Vec2::new(50.0, 50.0));
+        assert_eq!(r.hover(), Some(1));
+        assert_eq!(r.cursor(), CursorKind::ResizeNorthWestSouthEast);
+
+        let down = r.pointer_down(Vec2::new(50.0, 50.0), 0.1).unwrap();
+        assert_eq!(down.target(), Some(1));
+        assert_eq!(
+            r.pick_all(Vec2::new(50.0, 50.0))
+                .iter()
+                .map(|region| region.node)
+                .collect::<Vec<_>>(),
+            vec![1, u64::MAX - 1]
+        );
+    }
+
+    #[test]
+    fn explicit_order_wins_hover_and_cursor_tiebreak_regardless_of_slice_order() {
+        let mut r = router();
+        let higher_order =
+            HitRegion::new(7, crate::hit::UI_LAYER, 120, rect(0.0, 0.0, 100.0, 100.0))
+                .with_order(50)
+                .with_cursor(CursorKind::ResizeEastWest);
+        let lower_order = HitRegion::new(
+            u64::MAX,
+            crate::hit::UI_LAYER,
+            120,
+            rect(0.0, 0.0, 100.0, 100.0),
+        )
+        .with_order(10)
+        .with_cursor(CursorKind::Move);
+        r.set_regions(vec![higher_order, lower_order]);
+
+        r.pointer_move(Vec2::new(25.0, 25.0));
+        assert_eq!(r.hover(), Some(7));
+        assert_eq!(r.cursor(), CursorKind::ResizeEastWest);
     }
 }

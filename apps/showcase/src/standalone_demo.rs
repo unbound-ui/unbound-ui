@@ -2508,7 +2508,11 @@ impl Application for StandaloneDemoApp {
             &self.scene.payloads,
         );
         collector.regions.extend_from_slice(&self.regions);
-        collector.focus_order.extend_from_slice(&self.focus_order);
+        for &focus_id in &self.focus_order {
+            collector.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
+                focus_id,
+            )));
+        }
         collector
             .node_spans
             .extend(self.node_spans.iter().map(|(k, v)| (*k, *v)));

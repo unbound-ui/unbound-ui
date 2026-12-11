@@ -14,7 +14,7 @@ use unbound_text::GlyphQuad;
 use unbound_theme::Token;
 
 use crate::primitive::{focus_ring, glyphs as emit_glyphs, instance, outlined, surface};
-use crate::text_input::{focus_underline, TEXT_INPUT_LAYER};
+use crate::text_input::{TEXT_INPUT_LAYER, focus_underline};
 use crate::{
     AlignX, AlignY, ControlState, PointerPhase, TextCtx, UiWidget, WidgetInputEvent, WidgetOutput,
 };
@@ -471,12 +471,22 @@ pub fn emit_password_box(
     a11y.actions.insert(A11yAction::SetValue);
     a11y.actions.insert(A11yAction::Focus);
 
+    let text_input_mode = if !disabled {
+        unbound_input::TextInputMode::active_with_cursor_area(
+            false,
+            [rect.origin.x, rect.origin.y, rect.size.x, rect.size.y],
+        )
+    } else {
+        unbound_input::TextInputMode::None
+    };
+
     let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
         focusable: !disabled,
+        text_input_mode,
         ..Default::default()
     };
 
@@ -543,7 +553,7 @@ mod tests {
         assert!(out.sub_hits[0].bounds.max().x <= desc().rect.max().x);
         assert_eq!(out.sub_a11y.len(), 1);
         assert_eq!(out.sub_a11y[0].1.role, Role::Button);
-        assert!(out.sub_focus_order.contains(&reveal_button_node(7)));
+        assert!(out.focus_emits.iter().any(|e| matches!(e, crate::FocusEmit::Node(n) if n.id == unbound_input::FocusId::new(reveal_button_node(7)))));
         let node = out.a11y.expect("reachable");
         assert_eq!(node.role, Role::TextInput);
         assert_eq!(node.value, MASK_CHAR.to_string().repeat(3));

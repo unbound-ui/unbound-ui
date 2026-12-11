@@ -1,0 +1,540 @@
+//! 工单 #1132 声明式焦点树、TextInputMode、Roving 与 OverlayStack 契约测试。
+
+use unbound_input::{
+    FocusCause, FocusId, FocusKey, FocusManager, FocusNode, FocusScope, RovingKey,
+    RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
+};
+use unbound_math::Rect;
+use unbound_widgets::address_bar::{
+    AddressBarDesc, AddressBarHitKind, AddressBarState, address_bar_sub_node, emit_address_bar,
+};
+use unbound_widgets::combobox::{
+    ComboItem, ComboboxDesc, ComboboxState, combobox_input_node, emit_combobox_trigger,
+};
+use unbound_widgets::data_grid::{DataGridDesc, emit_data_grid};
+use unbound_widgets::hotkey_input::{HotkeyInputDesc, emit_hotkey_input};
+use unbound_widgets::inline_editable_text::{InlineEditableTextDesc, emit_inline_editable_text};
+use unbound_widgets::number_input::{NumberInputDesc, NumberInputState, emit_number_input};
+use unbound_widgets::overlay::{OverlayEntry, OverlayStack};
+use unbound_widgets::password_box::{PasswordBoxDesc, PasswordBoxState, emit_password_box};
+use unbound_widgets::radio::RadioGroupDesc;
+use unbound_widgets::radio_buttons::{
+    RadioButtonsDesc, emit_radio_buttons, radio_button_item_node,
+};
+use unbound_widgets::search_box::{
+    SearchBoxDesc, SearchBoxState, SearchBoxVisual, emit_search_box, search_box_input_node,
+};
+use unbound_widgets::segmented::{SegmentedDesc, emit_segmented, segmented_item_node};
+use unbound_widgets::tabs::{TabsDesc, TabsState, tabs_focus_scope};
+use unbound_widgets::text_area::{TextAreaDesc, TextAreaState, TextAreaVisual, emit_text_area};
+use unbound_widgets::text_input::{TextEditState, TextInputDesc, TextInputVisual, emit_text_input};
+use unbound_widgets::toolbar::toolbar_focus_scope;
+use unbound_widgets::tree_view::{
+    TreeViewDesc, TreeViewRow, TreeViewState, TreeViewTokens, emit_tree_background_with_state,
+    emit_tree_row,
+};
+use unbound_widgets::{ControlState, SceneCollector};
+use unbound_world::virtualize::TreeRow;
+
+#[test]
+fn scene_collector_builds_focus_tree_and_reuses_capacity_on_reset() {
+    let mut collector = SceneCollector::new(1);
+    let scope_id = ScopeId::from_raw(100);
+    collector.begin_focus_scope(
+        FocusScope::new(scope_id)
+            .with_navigation(TabNavigationMode::Once)
+            .with_roving(RovingPolicy::linear(RovingOrientation::Horizontal, true)),
+    );
+    collector.push_focus_node(FocusNode::new(FocusId::new(101)));
+    collector.push_focus_node(FocusNode::new(FocusId::new(102)));
+    collector.end_focus_scope();
+
+    let tree = collector.focus_tree();
+    assert!(tree.scope(scope_id).is_some());
+    assert!(tree.is_focusable(FocusId::new(101)));
+    assert!(tree.is_focusable(FocusId::new(102)));
+
+    let cap_before = tree.node_capacity();
+    collector.reset(1);
+    assert_eq!(collector.focus_tree().node_count(), 0);
+    assert!(collector.focus_tree().node_capacity() >= cap_before);
+}
+
+#[test]
+fn pure_text_inputs_declare_text_input_mode_and_respect_readonly_disabled_and_password() {
+    let rect = Rect::new(10.0, 10.0, 220.0, 32.0);
+    let edit = TextEditState::new();
+    let visual = TextInputVisual {
+        caret: Rect::new(20.0, 14.0, 1.0, 18.0),
+        ..TextInputVisual::default()
+    };
+
+    // 1. TextInput：常规可编辑、只读、禁用、密码模式。
+    let mut collector = SceneCollector::new(1);
+    let normal_desc = TextInputDesc::new(rect);
+    let mut ro_desc = TextInputDesc::new(rect);
+    ro_desc.read_only = true;
+    let mut pwd_desc = TextInputDesc::new(rect);
+    pwd_desc.password = true;
+
+    collector.push(
+        10,
+        emit_text_input(
+            10,
+            &normal_desc,
+            ControlState::default(),
+            &edit,
+            &visual,
+            &mut [],
+        ),
+    );
+    collector.push(
+        11,
+        emit_text_input(
+            11,
+            &ro_desc,
+            ControlState::default(),
+            &edit,
+            &visual,
+            &mut [],
+        ),
+    );
+    collector.push(
+        12,
+        emit_text_input(
+            12,
+            &normal_desc,
+            ControlState {
+                disabled: true,
+                ..ControlState::default()
+            },
+            &edit,
+            &visual,
+            &mut [],
+        ),
+    );
+    collector.push(
+        13,
+        emit_text_input(
+            13,
+            &pwd_desc,
+            ControlState::default(),
+            &edit,
+            &visual,
+            &mut [],
+        ),
+    );
+
+    let tree = collector.focus_tree();
+    assert!(tree.text_input_mode(FocusId::new(10)).is_active());
+    assert!(tree.text_input_mode(FocusId::new(10)).is_ime_allowed());
+    assert_eq!(
+        tree.text_input_mode(FocusId::new(10)).cursor_area(),
+        Some([20.0, 14.0, 1.0, 18.0])
+    );
+    assert_eq!(tree.text_input_mode(FocusId::new(11)), TextInputMode::None);
+    assert_eq!(tree.text_input_mode(FocusId::new(12)), TextInputMode::None);
+    assert!(tree.text_input_mode(FocusId::new(13)).is_active());
+    assert!(!tree.text_input_mode(FocusId::new(13)).is_ime_allowed());
+
+    // 2. TextArea：常规与只读。
+    let mut area_collector = SceneCollector::new(1);
+    let ta_state = TextAreaState::new();
+    let ta_visual = TextAreaVisual {
+        caret: Rect::new(16.0, 18.0, 1.0, 16.0),
+        ..TextAreaVisual::default()
+    };
+    let ta_normal = TextAreaDesc::new(Rect::new(0.0, 0.0, 300.0, 120.0));
+    let mut ta_ro = ta_normal.clone();
+    ta_ro.read_only = true;
+    area_collector.push(
+        20,
+        emit_text_area(
+            20,
+            &ta_normal,
+            &ta_state,
+            ControlState::default(),
+            &ta_visual,
+            &mut [],
+        ),
+    );
+    area_collector.push(
+        21,
+        emit_text_area(
+            21,
+            &ta_ro,
+            &ta_state,
+            ControlState::default(),
+            &ta_visual,
+            &mut [],
+        ),
+    );
+    assert!(
+        area_collector
+            .focus_tree()
+            .text_input_mode(FocusId::new(20))
+            .is_ime_allowed()
+    );
+    assert_eq!(
+        area_collector
+            .focus_tree()
+            .text_input_mode(FocusId::new(21)),
+        TextInputMode::None
+    );
+
+    // 3. PasswordBox：强制 ime_allowed == false，仅开启文本编辑保护。
+    let mut pb_collector = SceneCollector::new(1);
+    let pb_desc = PasswordBoxDesc::new(rect);
+    let pb_state = PasswordBoxState::new();
+    pb_collector.push(
+        30,
+        emit_password_box(30, &pb_desc, &pb_state, ControlState::default(), &mut []),
+    );
+    let pb_mode = pb_collector.focus_tree().text_input_mode(FocusId::new(30));
+    assert!(pb_mode.is_active());
+    assert!(!pb_mode.is_ime_allowed());
+
+    // 4. NumberInput / HotkeyInput / InlineEditableText。
+    let mut misc = SceneCollector::new(1);
+    let num_desc = NumberInputDesc::new(rect, 0.0, 100.0);
+    let num_state = NumberInputState::new(10.0);
+    misc.push(
+        40,
+        emit_number_input(40, &num_desc, &num_state, ControlState::default(), &mut []),
+    );
+    let mut hk_desc = HotkeyInputDesc::new(rect, "Ctrl+K");
+    hk_desc.recording = true;
+    misc.push(
+        41,
+        emit_hotkey_input(41, &hk_desc, ControlState::default(), &[]),
+    );
+    let hk_idle = HotkeyInputDesc::new(rect, "Ctrl+K");
+    misc.push(
+        42,
+        emit_hotkey_input(42, &hk_idle, ControlState::default(), &[]),
+    );
+    let ie_view = InlineEditableTextDesc::new(rect, "Title");
+    let mut ie_edit = InlineEditableTextDesc::new(rect, "Title");
+    ie_edit.editing = true;
+    misc.push(
+        43,
+        emit_inline_editable_text(43, &ie_view, ControlState::default(), &[]),
+    );
+    misc.push(
+        44,
+        emit_inline_editable_text(44, &ie_edit, ControlState::default(), &[]),
+    );
+
+    let mt = misc.focus_tree();
+    assert!(mt.text_input_mode(FocusId::new(40)).is_ime_allowed());
+    assert!(mt.text_input_mode(FocusId::new(41)).is_active());
+    assert!(!mt.text_input_mode(FocusId::new(41)).is_ime_allowed());
+    assert_eq!(mt.text_input_mode(FocusId::new(42)), TextInputMode::None);
+    assert_eq!(mt.text_input_mode(FocusId::new(43)), TextInputMode::None);
+    assert!(mt.text_input_mode(FocusId::new(44)).is_ime_allowed());
+}
+
+#[test]
+fn segmented_and_radio_buttons_emit_once_roving_scopes_and_support_arrow_navigation() {
+    let mut collector = SceneCollector::new(1);
+
+    let seg_desc = SegmentedDesc::new(Rect::new(0.0, 0.0, 240.0, 32.0), &["A", "B", "C"])
+        .with_disabled(1, true);
+    collector.push(50, emit_segmented(50, &seg_desc, ControlState::default()));
+
+    let rb_desc = RadioButtonsDesc::default_parity(Rect::new(0.0, 40.0, 220.0, 120.0));
+    collector.push(
+        60,
+        emit_radio_buttons(60, &rb_desc, ControlState::default()),
+    );
+
+    let tree = collector.focus_tree();
+    let seg_scope = tree.scope(ScopeId::from_raw(50)).expect("segmented scope");
+    assert_eq!(seg_scope.navigation, TabNavigationMode::Once);
+    assert_eq!(
+        seg_scope.roving,
+        Some(RovingPolicy::linear(RovingOrientation::Horizontal, true))
+    );
+
+    let rb_scope = tree
+        .scope(ScopeId::from_raw(60))
+        .expect("radio buttons scope");
+    assert_eq!(rb_scope.navigation, TabNavigationMode::Once);
+    assert_eq!(
+        rb_scope.roving,
+        Some(RovingPolicy::linear(RovingOrientation::Both, true))
+    );
+
+    // Tab 整域折叠为单个停点，方向键漫游自动跳过禁用项 1。
+    let mut focus = FocusManager::default();
+    focus.reconcile(tree);
+    let first = focus
+        .handle_key(tree, FocusKey::Tab)
+        .expect("tab into segmented");
+    assert_eq!(first.to, Some(FocusId::new(segmented_item_node(50, 0))));
+
+    let roved = focus
+        .handle_roving(tree, RovingKey::Right)
+        .expect("roving right skips disabled index 1");
+    assert_eq!(roved.to, Some(FocusId::new(segmented_item_node(50, 2))));
+
+    // 再次 Tab 直接离开 Segmented 进入 RadioButtons。
+    let next = focus
+        .handle_key(tree, FocusKey::Tab)
+        .expect("tab to radio buttons");
+    assert_eq!(next.to, Some(FocusId::new(radio_button_item_node(60, 0))));
+
+    let rb_roved = focus
+        .handle_roving(tree, RovingKey::Down)
+        .expect("radio buttons roving down");
+    assert_eq!(
+        rb_roved.to,
+        Some(FocusId::new(radio_button_item_node(60, 1)))
+    );
+
+    // 辅助作用域构造函数契约。
+    assert_eq!(tabs_focus_scope(70).navigation, TabNavigationMode::Once);
+    assert_eq!(toolbar_focus_scope(71).navigation, TabNavigationMode::Once);
+    assert_eq!(
+        RadioGroupDesc::focus_scope(72, true).navigation,
+        TabNavigationMode::Once
+    );
+    let _tabs_smoke = TabsDesc::new(Rect::new(0.0, 0.0, 300.0, 36.0), &["One", "Two"]);
+    let _tabs_state = TabsState::new(1);
+}
+
+#[test]
+fn hybrid_composite_controls_emit_self_focusable_scope_and_conditional_text_input() {
+    let rect = Rect::new(0.0, 0.0, 480.0, 36.0);
+    let viewport = Rect::new(0.0, 0.0, 1280.0, 720.0);
+
+    // 1. AddressBar：面包屑态 EditTrigger 为 TextInputMode::None，编辑态切为 Active。
+    let ab_desc = AddressBarDesc::new(rect, vec![]);
+    let mut ab_state = AddressBarState::new();
+    let mut c1 = SceneCollector::new(1);
+    c1.push(
+        80,
+        emit_address_bar(80, &ab_desc, &ab_state, ControlState::default(), &[]),
+    );
+    let edit_sub = FocusId::new(address_bar_sub_node(80, AddressBarHitKind::EditTrigger));
+    assert!(
+        c1.focus_tree()
+            .scope(ScopeId::from_raw(80))
+            .is_some_and(|s| s.self_focusable)
+    );
+    assert_eq!(
+        c1.focus_tree().text_input_mode(edit_sub),
+        TextInputMode::None
+    );
+
+    ab_state.editing = true;
+    let mut c2 = SceneCollector::new(1);
+    c2.push(
+        80,
+        emit_address_bar(80, &ab_desc, &ab_state, ControlState::default(), &[]),
+    );
+    assert!(c2.focus_tree().text_input_mode(edit_sub).is_ime_allowed());
+
+    // 2. SearchBox：窄宽折叠图标态为 None，展开态挂载内部文本编辑节点为 Active。
+    let mut sb_state = SearchBoxState::new();
+    let sb_visual = SearchBoxVisual::default();
+    let sb_collapsed_desc = SearchBoxDesc::new(Rect::new(0.0, 0.0, 32.0, 32.0));
+    let mut c3 = SceneCollector::new(1);
+    c3.push(
+        90,
+        emit_search_box(
+            90,
+            &sb_collapsed_desc,
+            &mut sb_state,
+            ControlState::default(),
+            viewport,
+            &sb_visual,
+        ),
+    );
+    assert!(
+        c3.focus_tree()
+            .scope(ScopeId::from_raw(90))
+            .is_some_and(|s| s.self_focusable)
+    );
+    assert_eq!(
+        c3.focus_tree()
+            .text_input_mode(FocusId::new(search_box_input_node(90))),
+        TextInputMode::None
+    );
+
+    let sb_expanded_desc = SearchBoxDesc::new(Rect::new(0.0, 0.0, 220.0, 32.0));
+    let mut c4 = SceneCollector::new(1);
+    c4.push(
+        90,
+        emit_search_box(
+            90,
+            &sb_expanded_desc,
+            &mut sb_state,
+            ControlState::default(),
+            viewport,
+            &sb_visual,
+        ),
+    );
+    assert!(
+        c4.focus_tree()
+            .text_input_mode(FocusId::new(search_box_input_node(90)))
+            .is_ime_allowed()
+    );
+
+    // 3. Combobox：关闭态不激活文本编辑，展开态挂载内部过滤编辑节点为 Active。
+    let cb_desc = ComboboxDesc::new(
+        Rect::new(0.0, 0.0, 200.0, 32.0),
+        vec![ComboItem::new("1", "Alpha"), ComboItem::new("2", "Beta")],
+    );
+    let mut cb_state = ComboboxState::new(&cb_desc);
+    let mut c5 = SceneCollector::new(1);
+    c5.push(
+        95,
+        emit_combobox_trigger(95, &cb_desc, &cb_state, ControlState::default(), &mut []),
+    );
+    assert!(
+        c5.focus_tree()
+            .scope(ScopeId::from_raw(95))
+            .is_some_and(|s| s.self_focusable)
+    );
+    assert!(
+        !c5.focus_tree()
+            .contains(FocusId::new(combobox_input_node(95)))
+    );
+
+    cb_state.set_open(true);
+    let mut c6 = SceneCollector::new(1);
+    c6.push(
+        95,
+        emit_combobox_trigger(95, &cb_desc, &cb_state, ControlState::default(), &mut []),
+    );
+    assert!(
+        c6.focus_tree()
+            .text_input_mode(FocusId::new(combobox_input_node(95)))
+            .is_ime_allowed()
+    );
+}
+
+#[test]
+fn virtualized_tree_view_and_data_grid_keep_single_container_focus_node() {
+    let rect = Rect::new(0.0, 0.0, 320.0, 400.0);
+    let desc = TreeViewDesc::new(rect);
+    let mut state = TreeViewState::new(24.0);
+    let roots: Vec<TreeRow> = (1..=20).map(|id| TreeRow::new(id, 0, false)).collect();
+    state.rebuild(&roots, |_| Vec::new());
+
+    let mut collector = SceneCollector::new(1);
+    collector.push(
+        200,
+        emit_tree_background_with_state(200, &desc, &state, TreeViewTokens::standard(), false),
+    );
+    for idx in 0..20 {
+        let id = (idx + 1) as u64;
+        let row = TreeViewRow {
+            row: TreeRow {
+                id,
+                logical_id: id,
+                depth: 0,
+                has_children: false,
+                expanded: false,
+                is_loaded: true,
+                is_loading: false,
+            },
+            item: idx,
+            rect: Rect::new(0.0, idx as f32 * 24.0, 320.0, 24.0),
+        };
+        collector.push(
+            id,
+            emit_tree_row(
+                &desc,
+                &row,
+                false,
+                ControlState::default(),
+                &[],
+                TreeViewTokens::standard(),
+            ),
+        );
+    }
+    // 20 个可见行仅在 FocusTree 中产生 1 个容器级 FocusNode。
+    assert_eq!(collector.focus_tree().node_count(), 1);
+    assert!(collector.focus_tree().is_focusable(FocusId::new(200)));
+    assert_eq!(
+        collector.focus_tree().text_input_mode(FocusId::new(200)),
+        TextInputMode::None
+    );
+
+    // 进入行内重命名态后，容器级 FocusNode 切换为 TextInputMode::Active。
+    assert!(state.begin_rename(1, "Node 0"));
+    let mut renaming = SceneCollector::new(1);
+    renaming.push(
+        200,
+        emit_tree_background_with_state(200, &desc, &state, TreeViewTokens::standard(), false),
+    );
+    assert!(
+        renaming
+            .focus_tree()
+            .text_input_mode(FocusId::new(200))
+            .is_ime_allowed()
+    );
+
+    // DataGrid：单容器 FocusNode，仅 editing == true 时声明 TextInputMode::Active。
+    let mut dg_collector = SceneCollector::new(1);
+    let dg_idle = DataGridDesc::new(rect, (0, 0), false);
+    let dg_edit = DataGridDesc::new(rect, (0, 0), true);
+    dg_collector.push(
+        210,
+        emit_data_grid(210, &dg_idle, ControlState::default(), &[]),
+    );
+    dg_collector.push(
+        211,
+        emit_data_grid(211, &dg_edit, ControlState::default(), &[]),
+    );
+    assert_eq!(dg_collector.focus_tree().node_count(), 2);
+    assert_eq!(
+        dg_collector.focus_tree().text_input_mode(FocusId::new(210)),
+        TextInputMode::None
+    );
+    assert!(
+        dg_collector
+            .focus_tree()
+            .text_input_mode(FocusId::new(211))
+            .is_ime_allowed()
+    );
+}
+
+#[test]
+fn overlay_stack_uses_scope_id_and_pass_through_outside_pointer_policy() {
+    let mut stack = OverlayStack::new();
+    let pop = OverlayEntry::popover(10, 1, Rect::new(0.0, 0.0, 120.0, 80.0));
+    assert_eq!(pop.focus_scope, Some(ScopeId::from_raw(10)));
+    assert!(!pop.pass_through_outside_pointer);
+    stack.push(pop);
+    assert!(!stack.top_pass_through_outside_pointer());
+
+    let pass_pop = OverlayEntry::popover(11, 1, Rect::new(0.0, 0.0, 120.0, 80.0))
+        .with_pass_through_outside_pointer(true);
+    stack.push(pass_pop);
+    assert!(stack.top_pass_through_outside_pointer());
+
+    let modal_scope = ScopeId::from_raw(999);
+    stack.push(OverlayEntry::modal(
+        20,
+        Rect::new(0.0, 0.0, 400.0, 300.0),
+        modal_scope,
+    ));
+    assert_eq!(stack.focus_scope(), Some(modal_scope));
+    assert!(!stack.top_pass_through_outside_pointer());
+
+    let mut focus = FocusManager::default();
+    let mut collector = SceneCollector::new(1);
+    collector
+        .begin_focus_scope(FocusScope::new(modal_scope).with_navigation(TabNavigationMode::Cycle));
+    collector.push_focus_node(FocusNode::new(FocusId::new(21)));
+    collector.end_focus_scope();
+    focus.request_focus_in_tree(
+        collector.focus_tree(),
+        FocusId::new(21),
+        FocusCause::Programmatic,
+    );
+    assert_eq!(focus.focused(), Some(FocusId::new(21)));
+}

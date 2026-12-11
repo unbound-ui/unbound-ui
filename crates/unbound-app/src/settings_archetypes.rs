@@ -406,7 +406,7 @@ impl<'a> ViewBuilder<'a> {
                 ((self.ctx.elapsed_secs.rem_euclid(1.2)) / 1.2) as f32
             };
             SettingsIconSlot::animated(unbound_icons::AnimatedIconSource::new(
-                unbound_icons::AnimatedIconPreset::RefreshSpin,
+                unbound_icons::AnimatedIconPreset::SyncSpin,
                 progress,
             ))
         } else {

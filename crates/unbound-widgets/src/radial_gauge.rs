@@ -234,6 +234,7 @@ pub fn emit_radial_gauge(
     let tick_opacity = if disabled { 0.25 } else { 0.55 };
     let tick_step = RadialGaugeDesc::sweep_angle() * 0.15;
     for index in 0..INNER_TICKS {
+        // dot-stamp-ok: 径向直线刻度而非圆弧折线逼近
         let angle = RadialGaugeDesc::start_angle() + index as f32 * tick_step;
         let start = [
             center.x + angle.cos() * tick_r0,

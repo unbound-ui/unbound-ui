@@ -553,12 +553,33 @@ pub fn emit_text_area(
     a11y.description = desc.placeholder.clone();
     a11y.actions.insert(A11yAction::SetValue);
 
+    let effective_disabled = control.disabled || desc.disabled;
+    let caret_rect = if visual.caret.size.y > 0.0 {
+        visual.caret
+    } else {
+        rect
+    };
+    let text_input_mode = if !effective_disabled && !desc.read_only {
+        unbound_input::TextInputMode::active_with_cursor_area(
+            true,
+            [
+                caret_rect.origin.x,
+                caret_rect.origin.y,
+                caret_rect.size.x,
+                caret_rect.size.y,
+            ],
+        )
+    } else {
+        unbound_input::TextInputMode::None
+    };
+
     let mut out = WidgetOutput {
         primitives,
         payloads,
         hit,
         a11y: Some(a11y),
-        focusable: !control.disabled,
+        focusable: !effective_disabled,
+        text_input_mode,
         ..Default::default()
     };
     out.scroll_areas

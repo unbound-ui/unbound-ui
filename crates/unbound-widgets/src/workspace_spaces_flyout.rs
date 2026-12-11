@@ -665,7 +665,9 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                     row_main_r,
                 ),
             ));
-            overlay.focus_order.push(item_node);
+            overlay.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
+                item_node,
+            )));
         }
         window.apply_viewport_clip(&mut overlay, list_prim_start, list_clip_idx);
         if let Some(icon_slice) = overlay.icons.get_mut(list_icon_start..) {
@@ -909,7 +911,9 @@ impl UiWidget for WorkspaceSpacesFlyoutWidget {
                 geom.new_space_rect,
             ),
         ));
-        overlay.focus_order.push(new_btn_node);
+        overlay.push_focus_node(unbound_input::FocusNode::new(unbound_input::FocusId::new(
+            new_btn_node,
+        )));
 
         out.overlays.push(overlay);
         out

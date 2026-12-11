@@ -1,0 +1,1290 @@
+//! 桌面级焦点架构端到端回归测试矩阵（#1134）。
+//!
+//! 覆盖以下 7 项核心架构不变量：
+//! 1. `Tab`/`Shift+Tab` 严格过滤修饰键（`Ctrl+Tab` 不被误吞）与 Step 4 强制消费短路；
+//! 2. `F6`/`Shift+F6` 模态内强隔离与非模态 Landmark 自适应（`>= 2` 环切消费，`<= 1` 放行 Step 5）；
+//! 3. `FocusScope` `Once` + `RovingPolicy` 方向键漫游与 4 级失焦回退（含 `FocusCause::Fallback` 焦点环继承）；
+//! 4. 纯文本控件、密码框（`ime_allowed: false` 但保持单键快捷键保护）与复合控件编辑态下的 `TextInputMode`、
+//!    `InputArbiter` 6 级优先级、`FocusScope` 祖先链局部快捷键自动匹配与 `Esc` 三段逐层降级；
+//! 5. 模态外部指针点击防穿透、轻关闭浮层外部指针默认吸收与 `pass_through_outside_pointer: true` 透传、
+//!    声明式卸载与锚点裁剪自动恢复焦点与焦点环；
+//! 6. `set_window_focused(false)` 失活保留逻辑焦点、隐藏焦点环、暂停 IME 与关闭轻关闭浮层，
+//!    重激活恢复而不伪造 `FocusCause::Keyboard`；
+//! 7. DevTools 停靠/独立窗焦点互斥（无双焦点）与 `unbound-a11y::Semantics` 单向只读同步（不自主回退 `root`）。
+
+use accesskit::Role;
+use unbound_a11y::{A11yNode, Semantics};
+use unbound_app::{
+    AppContext, AppEvent, AppKey, AppRuntime, Application, DirtyFlags, EventOutcome, ImeUpdate,
+    InputArbiter, InputArbiterSnapshot, KeyArbitrationDecision, Modifiers, ViewBuilder,
+};
+use unbound_devtools::DevToolsDockSide;
+use unbound_input::{
+    CommandMeta, DefaultBinding, FocusCause, FocusId, FocusScope, InputChord, PointerButton,
+    RovingOrientation, RovingPolicy, ScopeId, TabNavigationMode, TextInputMode,
+};
+use unbound_math::{Rect, Vec2};
+use unbound_widgets::overlay::OverlayEntry;
+use unbound_widgets::{
+    AddressBarDesc, AddressBarState, ButtonDesc, PasswordBoxDesc, TextInputDesc,
+};
+
+// ============================================================================
+// 1. Tab / Shift+Tab 修饰键严格过滤与 Step 4 强制消费短路
+// ============================================================================
+
+#[test]
+fn tab_filters_modifiers_and_short_circuits_step_4() {
+    const BTN_A: u64 = 10_101;
+    const BTN_B: u64 = 10_102;
+    const CMD_CTRL_TAB: &str = "e2e.ctrl_tab";
+    const CMD_BARE_TAB: &str = "e2e.bare_tab";
+
+    #[derive(Default)]
+    struct TabApp {
+        commands: Vec<String>,
+        unfocused_keys: Vec<AppKey>,
+    }
+
+    impl Application for TabApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Command { id, .. } => {
+                    self.commands.push(id.as_str().to_owned());
+                }
+                AppEvent::Key {
+                    key, pressed: true, ..
+                } => {
+                    self.unfocused_keys.push(key);
+                }
+                _ => {}
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_100, |col| {
+                col.button(BTN_A, ButtonDesc::label("First"));
+                col.button(BTN_B, ButtonDesc::label("Second"));
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(TabApp::default(), Vec2::new(800.0, 600.0));
+    rt.register_command(
+        CommandMeta::new(CMD_CTRL_TAB, "Switch Tab", "Navigation")
+            .with_default_binding(DefaultBinding::press(InputChord::named("Tab").with_ctrl())),
+    );
+    rt.register_command(
+        CommandMeta::new(CMD_BARE_TAB, "Bare Tab Shadow", "Navigation")
+            .with_default_binding(DefaultBinding::press(InputChord::named("Tab"))),
+    );
+    let _ = rt.frame(0.0);
+
+    // 裸 Tab 由 Step 4 焦点导航消费并强制短路，绝不落入 Step 5 同键快捷键或 Step 6 兜底广播。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(BTN_A));
+    assert!(rt.focus().focus_visual(FocusId::new(BTN_A)).show_focus_ring);
+    assert!(rt.application().commands.is_empty());
+
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(BTN_B));
+    assert!(rt.application().commands.is_empty());
+
+    // Shift+Tab 反向导航回 BTN_A。
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let _ = rt.key(AppKey::Tab, true, shift);
+    assert_eq!(rt.context().focused_raw(), Some(BTN_A));
+
+    // Ctrl+Tab 必须严格跳过 Step 4，交由 Step 5 快捷键系统命中，不改变当前焦点。
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    let _ = rt.key(AppKey::Tab, true, ctrl);
+    assert_eq!(rt.context().focused_raw(), Some(BTN_A));
+    assert_eq!(rt.application().commands, vec![CMD_CTRL_TAB.to_owned()]);
+}
+
+// ============================================================================
+// 2. F6 / Shift+F6 非模态 Landmark 自适应与模态内强隔离
+// ============================================================================
+
+#[test]
+fn f6_cycles_landmarks_when_at_least_two_and_passes_through_when_at_most_one() {
+    const LANDMARK_A: u64 = 10_201;
+    const LANDMARK_B: u64 = 10_202;
+    const BTN_A: u64 = 10_211;
+    const BTN_B: u64 = 10_212;
+    const CMD_F6: &str = "e2e.f6_fallback";
+
+    struct LandmarkApp {
+        show_second_landmark: bool,
+        commands: Vec<String>,
+    }
+
+    impl Application for LandmarkApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Command { id, .. } = event {
+                self.commands.push(id.as_str().to_owned());
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_200, |col| {
+                col.landmark_scope(ScopeId::from_raw(LANDMARK_A), |scope| {
+                    scope.button(BTN_A, ButtonDesc::label("Sidebar"));
+                });
+                if self.show_second_landmark {
+                    col.landmark_scope(ScopeId::from_raw(LANDMARK_B), |scope| {
+                        scope.button(BTN_B, ButtonDesc::label("Main"));
+                    });
+                }
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        LandmarkApp {
+            show_second_landmark: true,
+            commands: Vec::new(),
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    rt.register_command(
+        CommandMeta::new(CMD_F6, "F6 Shortcut", "Navigation")
+            .with_default_binding(DefaultBinding::press(InputChord::function(6))),
+    );
+    let _ = rt.frame(0.0);
+
+    // 存在 >= 2 个 Landmark 时，F6 / Shift+F6 环切并消费，绝不触发 Step 5 快捷键。
+    rt.focus_node(Some(BTN_A));
+    let _ = rt.key(AppKey::F(6), true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(BTN_B));
+    assert!(rt.application().commands.is_empty());
+
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let _ = rt.key(AppKey::F(6), true, shift);
+    assert_eq!(rt.context().focused_raw(), Some(BTN_A));
+    assert!(rt.application().commands.is_empty());
+
+    // 仅剩 <= 1 个 Landmark 时，F6 放行至 Step 5 快捷键。
+    rt.application_mut().show_second_landmark = false;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    let _ = rt.key(AppKey::F(6), true, Modifiers::default());
+    assert_eq!(rt.application().commands, vec![CMD_F6.to_owned()]);
+}
+
+#[test]
+fn f6_is_strictly_isolated_inside_active_modal_trap() {
+    const BG_LANDMARK_A: u64 = 10_251;
+    const BG_LANDMARK_B: u64 = 10_252;
+    const BG_BTN_A: u64 = 10_261;
+    const BG_BTN_B: u64 = 10_262;
+    const MODAL_ROOT: u64 = 10_270;
+    const MODAL_BTN: u64 = 10_271;
+
+    struct ModalF6App;
+
+    impl Application for ModalF6App {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_250, |col| {
+                col.landmark_scope(ScopeId::from_raw(BG_LANDMARK_A), |scope| {
+                    scope.button(BG_BTN_A, ButtonDesc::label("Bg A"));
+                });
+                col.landmark_scope(ScopeId::from_raw(BG_LANDMARK_B), |scope| {
+                    scope.button(BG_BTN_B, ButtonDesc::label("Bg B"));
+                });
+                col.focus_scope(FocusScope::new(ScopeId::from_raw(MODAL_ROOT)), |scope| {
+                    scope.button(MODAL_BTN, ButtonDesc::label("Modal Action"));
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ModalF6App, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+    rt.focus_node(Some(BG_BTN_A));
+
+    let modal_bounds = Rect::new(200.0, 150.0, 400.0, 260.0);
+    rt.open_overlay(OverlayEntry::modal(
+        MODAL_ROOT,
+        modal_bounds,
+        ScopeId::from_raw(MODAL_ROOT),
+    ));
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
+
+    // 模态激活时按 F6 / Shift+F6 绝不能穿透到背景 Landmark。
+    let _ = rt.key(AppKey::F(6), true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let _ = rt.key(AppKey::F(6), true, shift);
+    assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
+}
+
+// ============================================================================
+// 3. FocusScope Once + RovingPolicy 方向键漫游与 4 级失焦回退
+// ============================================================================
+
+#[test]
+fn roving_once_scope_arrow_navigation_and_four_level_fallback() {
+    const OUTSIDE_BEFORE: u64 = 10_301;
+    const TOOLBAR_SCOPE: u64 = 10_310;
+    const TOOL_A: u64 = 10_311;
+    const TOOL_B: u64 = 10_312;
+    const TOOL_C: u64 = 10_313;
+    const OUTSIDE_AFTER: u64 = 10_320;
+
+    struct RovingFallbackApp {
+        show_a: bool,
+        show_b: bool,
+        show_c: bool,
+    }
+
+    impl Application for RovingFallbackApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_300, |col| {
+                col.button(OUTSIDE_BEFORE, ButtonDesc::label("Before"));
+                col.focus_scope(
+                    FocusScope::new(ScopeId::from_raw(TOOLBAR_SCOPE))
+                        .with_navigation(TabNavigationMode::Once)
+                        .with_roving(RovingPolicy::linear(RovingOrientation::Horizontal, true)),
+                    |scope| {
+                        if self.show_a {
+                            scope.button(TOOL_A, ButtonDesc::label("Tool A"));
+                        }
+                        if self.show_b {
+                            scope.button(TOOL_B, ButtonDesc::label("Tool B"));
+                        }
+                        if self.show_c {
+                            scope.button(TOOL_C, ButtonDesc::label("Tool C"));
+                        }
+                    },
+                );
+                col.button(OUTSIDE_AFTER, ButtonDesc::label("After"));
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        RovingFallbackApp {
+            show_a: true,
+            show_b: true,
+            show_c: true,
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+
+    // 键盘 Tab 进入 OUTSIDE_BEFORE，再 Tab 一次进入 Once 工具栏首项 TOOL_A。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(OUTSIDE_BEFORE));
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(TOOL_A));
+    assert!(
+        rt.focus()
+            .focus_visual(FocusId::new(TOOL_A))
+            .show_focus_ring
+    );
+
+    // 右方向键漫游到 TOOL_B；此时 Tab 应一次性离开整个 Once 域落到 OUTSIDE_AFTER。
+    let _ = rt.key(AppKey::Right, true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(TOOL_B));
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(OUTSIDE_AFTER));
+
+    // Shift+Tab 返回 Once 域时应记住上次聚焦项 TOOL_B。
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let _ = rt.key(AppKey::Tab, true, shift);
+    assert_eq!(rt.context().focused_raw(), Some(TOOL_B));
+
+    // 卸载当前聚焦节点 TOOL_B → 1 级回退至同域后兄弟 TOOL_C，且继承键盘焦点环可见性。
+    rt.application_mut().show_b = false;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(TOOL_C));
+    assert!(
+        rt.focus()
+            .focus_visual(FocusId::new(TOOL_C))
+            .show_focus_ring
+    );
+
+    // 卸载 TOOL_C → 1 级回退至同域前兄弟 TOOL_A。
+    rt.application_mut().show_c = false;
+    rt.invalidate();
+    let _ = rt.frame(0.032);
+    assert_eq!(rt.context().focused_raw(), Some(TOOL_A));
+    assert!(
+        rt.focus()
+            .focus_visual(FocusId::new(TOOL_A))
+            .show_focus_ring
+    );
+
+    // 卸载工具栏内最后一个节点 TOOL_A → 3 级沿祖先链回退到根作用域存活节点并继承焦点环。
+    rt.application_mut().show_a = false;
+    rt.invalidate();
+    let _ = rt.frame(0.048);
+    let fallback_id = rt
+        .context()
+        .focused_raw()
+        .expect("removing last toolbar item must fall back to an ancestor scope node");
+    assert!(fallback_id == OUTSIDE_BEFORE || fallback_id == OUTSIDE_AFTER);
+    assert!(
+        rt.focus()
+            .focus_visual(FocusId::new(fallback_id))
+            .show_focus_ring
+    );
+}
+
+// ============================================================================
+// 4. TextInputMode、PasswordBox、6 级 InputArbiter、作用域局部快捷键与 Esc 三段降级
+// ============================================================================
+
+#[test]
+fn text_input_password_box_and_composite_edit_mode_protection() {
+    const TEXT_K: u64 = 10_401;
+    const PWD_K: u64 = 10_402;
+    const ADDR_K: u64 = 10_403;
+    const CMD_SINGLE_KEY: &str = "e2e.single_k";
+
+    #[derive(Default)]
+    struct TextProtectionApp {
+        commands: Vec<String>,
+    }
+
+    impl Application for TextProtectionApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Command { id, .. } = event {
+                self.commands.push(id.as_str().to_owned());
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_400, |col| {
+                col.text_input(TEXT_K, TextInputDesc::text(""));
+                col.add(
+                    PWD_K,
+                    PasswordBoxDesc::new(Rect::new(0.0, 0.0, 220.0, 32.0)),
+                );
+                col.add(
+                    ADDR_K,
+                    AddressBarDesc::new(Rect::new(0.0, 0.0, 420.0, 34.0), vec!["Home".to_owned()]),
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(TextProtectionApp::default(), Vec2::new(800.0, 600.0));
+    rt.register_command(
+        CommandMeta::new(CMD_SINGLE_KEY, "Single Key Shortcut", "Editing")
+            .with_default_binding(DefaultBinding::press(InputChord::character('k'))),
+    );
+    let _ = rt.frame(0.0);
+
+    // 纯文本输入框：TextInputMode::Active { ime_allowed: true }，阻止裸单键快捷键。
+    rt.focus_node(Some(TEXT_K));
+    assert!(matches!(
+        rt.scene()
+            .focus_tree()
+            .text_input_mode(FocusId::new(TEXT_K)),
+        TextInputMode::Active {
+            ime_allowed: true,
+            ..
+        }
+    ));
+    assert!(rt.context().is_text_input_active());
+    assert!(rt.focus().is_ime_allowed(rt.scene().focus_tree()));
+    let _ = rt.key(AppKey::Character('k'), true, Modifiers::default());
+    assert!(rt.application().commands.is_empty());
+
+    // 密码框：TextInputMode::Active { ime_allowed: false }，禁用 IME 但仍保护裸单键快捷键。
+    rt.focus_node(Some(PWD_K));
+    assert!(matches!(
+        rt.scene().focus_tree().text_input_mode(FocusId::new(PWD_K)),
+        TextInputMode::Active {
+            ime_allowed: false,
+            ..
+        }
+    ));
+    assert!(rt.context().is_text_input_active());
+    assert!(!rt.focus().is_ime_allowed(rt.scene().focus_tree()));
+    let _ = rt.key(AppKey::Character('k'), true, Modifiers::default());
+    assert!(rt.application().commands.is_empty());
+
+    // 复合控件 AddressBar：非编辑态允许单键快捷键，切入编辑态后受 TextInputMode 保护。
+    rt.focus_node(Some(ADDR_K));
+    assert!(!rt.context().is_text_input_active());
+    let _ = rt.key(AppKey::Character('k'), true, Modifiers::default());
+    assert_eq!(rt.application().commands, vec![CMD_SINGLE_KEY.to_owned()]);
+
+    rt.context()
+        .state_store_mut()
+        .entry::<AddressBarState>(ADDR_K)
+        .editing = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert!(rt.context().is_text_input_active());
+    let _ = rt.key(AppKey::Character('k'), true, Modifiers::default());
+    assert_eq!(rt.application().commands.len(), 1);
+
+    // 验证 InputArbiter 6 级优先级确定性全序（IME > 文本冒泡 > L1 导航 > 快捷键 > 兜底广播）。
+    let ime_snap = InputArbiterSnapshot {
+        ime_preedit_active: true,
+        text_input_active: true,
+        has_focused_node: true,
+        escape_dismissible_overlay: true,
+        shortcuts_active: true,
+        ..InputArbiterSnapshot::default()
+    };
+    assert_eq!(
+        InputArbiter::resolve_key(&ime_snap, AppKey::Escape, Modifiers::default()),
+        KeyArbitrationDecision::ImeComposition
+    );
+    assert!(
+        KeyArbitrationDecision::EngineDebugAndTransient.priority_rank()
+            < KeyArbitrationDecision::ImeComposition.priority_rank()
+    );
+    assert!(
+        KeyArbitrationDecision::ImeComposition.priority_rank()
+            < KeyArbitrationDecision::TextEditAndFocusedBubble.priority_rank()
+    );
+    assert!(
+        KeyArbitrationDecision::TextEditAndFocusedBubble.priority_rank()
+            < KeyArbitrationDecision::FrameworkNavAndOverlayEscape.priority_rank()
+    );
+    assert!(
+        KeyArbitrationDecision::FrameworkNavAndOverlayEscape.priority_rank()
+            < KeyArbitrationDecision::ScopedAndGlobalShortcuts.priority_rank()
+    );
+    assert!(
+        KeyArbitrationDecision::ScopedAndGlobalShortcuts.priority_rank()
+            < KeyArbitrationDecision::UnfocusedFallbackBroadcast.priority_rank()
+    );
+}
+
+#[test]
+fn scoped_shortcut_matches_focus_scope_ancestors_inner_to_outer() {
+    const OUTER_SCOPE: u64 = 10_420;
+    const INNER_SCOPE: u64 = 10_421;
+    const OUTER_BTN: u64 = 10_422;
+    const INNER_BTN: u64 = 10_423;
+    const CMD_OUTER: &str = "e2e.outer_save";
+    const CMD_INNER: &str = "e2e.inner_save";
+
+    #[derive(Default)]
+    struct ScopedShortcutApp {
+        commands: Vec<String>,
+    }
+
+    impl Application for ScopedShortcutApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Command { id, .. } = event {
+                self.commands.push(id.as_str().to_owned());
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            let outer = ScopeId::from_raw(OUTER_SCOPE);
+            let inner = ScopeId::from_raw(INNER_SCOPE);
+            view.bind_scope_shortcut_context(outer, "workspace");
+            view.bind_scope_shortcut_context(inner, "editor");
+            view.column(10_419, |col| {
+                col.focus_scope(FocusScope::new(outer), |os| {
+                    os.button(OUTER_BTN, ButtonDesc::label("Outer"));
+                    os.focus_scope(FocusScope::new(inner), |is| {
+                        is.button(INNER_BTN, ButtonDesc::label("Inner"));
+                    });
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(ScopedShortcutApp::default(), Vec2::new(800.0, 600.0));
+    let ctrl_s = DefaultBinding::press(InputChord::character('s').with_ctrl());
+    rt.register_command(
+        CommandMeta::new(CMD_OUTER, "Outer Save", "File")
+            .with_default_binding(ctrl_s.clone())
+            .with_context("workspace"),
+    );
+    rt.register_command(
+        CommandMeta::new(CMD_INNER, "Inner Save", "File")
+            .with_default_binding(ctrl_s)
+            .with_context("editor"),
+    );
+    let _ = rt.frame(0.0);
+
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+
+    // 聚焦内层节点时，祖先链由内向外优先命中 editor 上下文。
+    rt.focus_node(Some(INNER_BTN));
+    let _ = rt.key(AppKey::Character('s'), true, ctrl);
+    assert_eq!(rt.application().commands, vec![CMD_INNER.to_owned()]);
+
+    // 聚焦外层节点时，命中 workspace 上下文。
+    rt.focus_node(Some(OUTER_BTN));
+    let _ = rt.key(AppKey::Character('s'), true, ctrl);
+    assert_eq!(
+        rt.application().commands,
+        vec![CMD_INNER.to_owned(), CMD_OUTER.to_owned()]
+    );
+}
+
+#[test]
+fn escape_three_stage_downgrade_ime_then_edit_then_overlay() {
+    const POPOVER_NODE: u64 = 10_450;
+    const ANCHOR_BTN: u64 = 10_451;
+    const ADDR_K: u64 = 10_452;
+
+    #[derive(Default)]
+    struct EscDowngradeApp {
+        dismissed: Vec<u64>,
+    }
+
+    impl Application for EscDowngradeApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            ctx: &mut AppContext,
+        ) -> EventOutcome {
+            match event {
+                AppEvent::Key {
+                    key: AppKey::Escape,
+                    pressed: true,
+                    ..
+                } if ctx.focused_raw() == Some(ADDR_K) => {
+                    let mut store = ctx.state_store_mut();
+                    let st = store.entry::<AddressBarState>(ADDR_K);
+                    if st.editing {
+                        st.editing = false;
+                        return EventOutcome::stopping(DirtyFlags::PAINT);
+                    }
+                }
+                AppEvent::OverlayDismissed { node } => {
+                    self.dismissed.push(node);
+                }
+                _ => {}
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_449, |col| {
+                col.button(ANCHOR_BTN, ButtonDesc::label("Anchor"));
+                col.add(
+                    ADDR_K,
+                    AddressBarDesc::new(Rect::new(0.0, 0.0, 420.0, 34.0), vec!["Path".to_owned()]),
+                );
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(EscDowngradeApp::default(), Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    // 打开一个可 Esc 关闭的轻关闭浮层，并让 AddressBar 处于编辑态 + IME preedit 态。
+    rt.open_overlay(OverlayEntry::popover(
+        POPOVER_NODE,
+        ANCHOR_BTN,
+        Rect::new(40.0, 80.0, 320.0, 160.0),
+    ));
+    rt.focus_node(Some(ADDR_K));
+    rt.context()
+        .state_store_mut()
+        .entry::<AddressBarState>(ADDR_K)
+        .editing = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    let _ = rt.ime(ImeUpdate {
+        enabled: true,
+        preedit: "zhong".into(),
+        cursor_range: None,
+        commit: None,
+        cancelled: false,
+    });
+    assert!(rt.context().is_ime_composing());
+    assert!(rt.overlays().stack().contains(POPOVER_NODE));
+
+    // 第 1 段 Esc：仅取消 IME preedit，不退出编辑态，也不关闭浮层。
+    let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+    assert!(!rt.context().is_ime_composing());
+    assert!(
+        rt.context()
+            .state_store_mut()
+            .entry::<AddressBarState>(ADDR_K)
+            .editing
+    );
+    assert!(rt.overlays().stack().contains(POPOVER_NODE));
+
+    // 第 2 段 Esc：由聚焦控件退出编辑态并消费，仍不关闭浮层。
+    let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+    assert!(
+        !rt.context()
+            .state_store_mut()
+            .entry::<AddressBarState>(ADDR_K)
+            .editing
+    );
+    assert!(rt.overlays().stack().contains(POPOVER_NODE));
+
+    // 第 3 段 Esc：浮层未被前两层截获，最终关闭轻关闭浮层。
+    let _ = rt.key(AppKey::Escape, true, Modifiers::default());
+    assert!(!rt.overlays().stack().contains(POPOVER_NODE));
+    assert_eq!(rt.application().dismissed, vec![POPOVER_NODE]);
+}
+
+// ============================================================================
+// 5. 模态外部指针防穿透、轻关闭外部指针吸收/透传、声明式卸载与锚点裁剪恢复
+// ============================================================================
+
+#[test]
+fn modal_blocks_outside_pointer_and_light_dismiss_absorbs_or_passes_through() {
+    const BG_BTN: u64 = 10_501;
+    const MODAL_NODE: u64 = 10_510;
+    const MODAL_BTN: u64 = 10_511;
+    const POPOVER_ABSORB: u64 = 10_520;
+    const POPOVER_PASS: u64 = 10_521;
+
+    #[derive(Default)]
+    struct PointerOverlayApp {
+        clicks: Vec<u64>,
+    }
+
+    impl Application for PointerOverlayApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Click { node, .. } = event {
+                self.clicks.push(node);
+                return EventOutcome::stopping(DirtyFlags::NONE);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_500, |col| {
+                col.button(BG_BTN, ButtonDesc::label("Background"));
+                col.focus_scope(FocusScope::new(ScopeId::from_raw(MODAL_NODE)), |scope| {
+                    scope.button(MODAL_BTN, ButtonDesc::label("Modal"));
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(PointerOverlayApp::default(), Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    // 定位背景按钮中心坐标用于点击测试。
+    let bg_rect = rt
+        .scene()
+        .semantics
+        .get(BG_BTN)
+        .expect("background button must have a semantic rect")
+        .bounds;
+    let bg_center = Vec2::new(
+        bg_rect.origin.x + bg_rect.size.x * 0.5,
+        bg_rect.origin.y + bg_rect.size.y * 0.5,
+    );
+    let overlay_rect = Rect::new(500.0, 400.0, 200.0, 120.0);
+
+    // 5a. 模态浮层外部点击防穿透：不关闭模态且背景按钮不触发点击。
+    rt.open_overlay(OverlayEntry::modal(
+        MODAL_NODE,
+        overlay_rect,
+        ScopeId::from_raw(MODAL_NODE),
+    ));
+    let _ = rt.pointer_down(bg_center, PointerButton::Left);
+    let _ = rt.pointer_up(bg_center, PointerButton::Left);
+    assert!(rt.overlays().stack().contains(MODAL_NODE));
+    assert!(rt.application().clicks.is_empty());
+    assert!(rt.close_overlay(MODAL_NODE));
+
+    // 5b. 轻关闭浮层默认吸收外部点击（pass_through_outside_pointer: false）。
+    rt.open_overlay(OverlayEntry::popover(POPOVER_ABSORB, BG_BTN, overlay_rect));
+    let _ = rt.pointer_down(bg_center, PointerButton::Left);
+    let _ = rt.pointer_up(bg_center, PointerButton::Left);
+    assert!(!rt.overlays().stack().contains(POPOVER_ABSORB));
+    assert!(rt.application().clicks.is_empty());
+
+    // 5c. 显式开启 pass_through_outside_pointer: true 时，外部点击关闭浮层并透传触发背景按钮。
+    let mut pass_entry = OverlayEntry::popover(POPOVER_PASS, BG_BTN, overlay_rect);
+    pass_entry.pass_through_outside_pointer = true;
+    rt.open_overlay(pass_entry);
+    let _ = rt.pointer_down(bg_center, PointerButton::Left);
+    let _ = rt.pointer_up(bg_center, PointerButton::Left);
+    assert!(!rt.overlays().stack().contains(POPOVER_PASS));
+    assert_eq!(rt.application().clicks, vec![BG_BTN]);
+}
+
+#[test]
+fn declarative_overlay_unmount_and_anchor_clip_restore_focus_and_ring() {
+    const TRIGGER_BTN: u64 = 10_551;
+    const MODAL_NODE: u64 = 10_560;
+    const MODAL_BTN: u64 = 10_561;
+    const POPOVER_NODE: u64 = 10_570;
+
+    struct RestoreApp {
+        show_modal: bool,
+        show_popover: bool,
+        anchor_clipped: bool,
+    }
+
+    impl Application for RestoreApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_550, |col| {
+                col.button(TRIGGER_BTN, ButtonDesc::label("Trigger"));
+                if self.show_modal {
+                    col.overlay_layer(
+                        MODAL_NODE,
+                        OverlayEntry::modal(
+                            MODAL_NODE,
+                            Rect::new(180.0, 120.0, 360.0, 220.0),
+                            ScopeId::from_raw(MODAL_NODE),
+                        ),
+                        |host| {
+                            host.button(MODAL_BTN, ButtonDesc::label("Dialog Ok"));
+                        },
+                    );
+                }
+                if self.show_popover {
+                    let mut popover = OverlayEntry::popover(
+                        POPOVER_NODE,
+                        TRIGGER_BTN,
+                        Rect::new(40.0, 80.0, 220.0, 100.0),
+                    );
+                    popover.anchor_clipped = self.anchor_clipped;
+                    col.overlay_layer(POPOVER_NODE, popover, |_host| {});
+                }
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(
+        RestoreApp {
+            show_modal: false,
+            show_popover: false,
+            anchor_clipped: false,
+        },
+        Vec2::new(800.0, 600.0),
+    );
+    let _ = rt.frame(0.0);
+
+    // 键盘聚焦 TRIGGER_BTN，使焦点环可见。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    assert_eq!(rt.context().focused_raw(), Some(TRIGGER_BTN));
+    assert!(
+        rt.focus()
+            .focus_visual(FocusId::new(TRIGGER_BTN))
+            .show_focus_ring
+    );
+
+    // 声明式挂载模态：焦点进入 MODAL_BTN。
+    rt.application_mut().show_modal = true;
+    rt.invalidate();
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
+
+    // 声明式卸载模态：自动恢复原焦点 TRIGGER_BTN 与原焦点环可见性。
+    rt.application_mut().show_modal = false;
+    rt.invalidate();
+    let _ = rt.frame(0.032);
+    assert_eq!(rt.context().focused_raw(), Some(TRIGGER_BTN));
+    assert!(
+        rt.focus()
+            .focus_visual(FocusId::new(TRIGGER_BTN))
+            .show_focus_ring
+    );
+
+    // 声明式挂载带锚点轻关闭浮层，随后将锚点标记为裁剪（anchor_clipped: true），应自动收敛并维持焦点与焦点环。
+    rt.application_mut().show_popover = true;
+    rt.invalidate();
+    let _ = rt.frame(0.048);
+    assert!(rt.overlays().stack().contains(POPOVER_NODE));
+
+    rt.application_mut().anchor_clipped = true;
+    rt.invalidate();
+    let _ = rt.frame(0.064);
+    assert!(!rt.overlays().stack().contains(POPOVER_NODE));
+    assert_eq!(rt.context().focused_raw(), Some(TRIGGER_BTN));
+    assert!(
+        rt.focus()
+            .focus_visual(FocusId::new(TRIGGER_BTN))
+            .show_focus_ring
+    );
+}
+
+// ============================================================================
+// 6. 窗口失活保留逻辑焦点、隐藏焦点环、暂停 IME、关闭轻关闭浮层，重激活恢复
+// ============================================================================
+
+#[test]
+fn window_deactivation_preserves_focus_hides_ring_pauses_ime_and_dismisses_light_overlay() {
+    const INPUT_K: u64 = 10_601;
+    const POPOVER_K: u64 = 10_610;
+
+    #[derive(Default)]
+    struct WindowFocusApp {
+        dismissed: Vec<u64>,
+    }
+
+    impl Application for WindowFocusApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::OverlayDismissed { node } = event {
+                self.dismissed.push(node);
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_600, |col| {
+                col.text_input(INPUT_K, TextInputDesc::text("hello"));
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(WindowFocusApp::default(), Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    // 先以非键盘焦点（Programmatic，焦点环不可见）聚焦输入框并开启 IME preedit 与轻关闭浮层。
+    rt.focus_node(Some(INPUT_K));
+    assert!(
+        !rt.focus()
+            .focus_visual(FocusId::new(INPUT_K))
+            .show_focus_ring
+    );
+    let _ = rt.ime(ImeUpdate {
+        enabled: true,
+        preedit: "ni".into(),
+        cursor_range: None,
+        commit: None,
+        cancelled: false,
+    });
+    rt.open_overlay(OverlayEntry::popover(
+        POPOVER_K,
+        INPUT_K,
+        Rect::new(20.0, 60.0, 200.0, 80.0),
+    ));
+    assert!(rt.context().is_ime_composing());
+    assert!(rt.overlays().stack().contains(POPOVER_K));
+
+    // 窗口失活：保留逻辑焦点、暂停 IME preedit、隐藏焦点环、关闭轻关闭浮层。
+    let _ = rt.set_window_focused(false);
+    assert_eq!(rt.context().focused_raw(), Some(INPUT_K));
+    assert!(!rt.focus().window_active());
+    assert!(
+        !rt.focus()
+            .focus_visual(FocusId::new(INPUT_K))
+            .show_focus_ring
+    );
+    assert!(!rt.context().is_ime_composing());
+    assert!(!rt.overlays().stack().contains(POPOVER_K));
+    assert_eq!(rt.application().dismissed, vec![POPOVER_K]);
+
+    // 窗口重激活：恢复窗口激活态与逻辑焦点，但绝不伪造 FocusCause::Keyboard 强行亮起焦点环。
+    let _ = rt.set_window_focused(true);
+    assert_eq!(rt.context().focused_raw(), Some(INPUT_K));
+    assert!(rt.focus().window_active());
+    assert!(
+        !rt.focus()
+            .focus_visual(FocusId::new(INPUT_K))
+            .show_focus_ring
+    );
+
+    // 若失活前是由键盘导航激活的焦点环，失活时隐藏，重激活后按原状态恢复。
+    let _ = rt.key(AppKey::Tab, true, Modifiers::default());
+    assert!(
+        rt.focus()
+            .focus_visual(FocusId::new(INPUT_K))
+            .show_focus_ring
+    );
+    let _ = rt.set_window_focused(false);
+    assert!(
+        !rt.focus()
+            .focus_visual(FocusId::new(INPUT_K))
+            .show_focus_ring
+    );
+    let _ = rt.set_window_focused(true);
+    assert!(
+        rt.focus()
+            .focus_visual(FocusId::new(INPUT_K))
+            .show_focus_ring
+    );
+}
+
+// ============================================================================
+// 7. DevTools 停靠/独立窗焦点互斥与 unbound-a11y::Semantics 单向只读同步
+// ============================================================================
+
+#[test]
+fn devtools_docked_and_undocked_focus_mutual_exclusion() {
+    const HOST_BTN: u64 = 10_701;
+
+    struct DevToolsFocusApp;
+
+    impl Application for DevToolsFocusApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_700, |col| {
+                col.button(HOST_BTN, ButtonDesc::label("Host Button"));
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(DevToolsFocusApp, Vec2::new(1280.0, 800.0));
+    let _ = rt.frame(0.0);
+    rt.focus_node(Some(HOST_BTN));
+    assert_eq!(rt.context().focused_raw(), Some(HOST_BTN));
+
+    // 开启停靠模式 DevTools，并在刷新帧后点击停靠面板区域：DevTools 与宿主共享单一 FocusManager，绝无双焦点。
+    let opened = rt.toggle_devtools();
+    assert!(opened);
+    assert!(rt.inspector().devtools().dock.is_docked());
+    let _ = rt.frame(0.016);
+
+    // 点击停靠在右侧的 DevTools 面板（宽 1280 的右边缘内侧），触发停靠面板夺焦。
+    let docked_pos = Vec2::new(1220.0, 120.0);
+    let _ = rt.pointer_down(docked_pos, PointerButton::Left);
+    let _ = rt.pointer_up(docked_pos, PointerButton::Left);
+    assert!(rt.inspector().devtools().panel_has_focus);
+    assert_ne!(
+        rt.context().focused_raw(),
+        Some(HOST_BTN),
+        "docked DevTools focus must mutually exclude the host button"
+    );
+
+    // 切换至独立窗模式：宿主窗与独立 DevTools 窗各自维护独立 FocusManager 与窗口激活态。
+    rt.devtools_state_mut().dock = DevToolsDockSide::Undocked;
+    rt.invalidate();
+    let _ = rt.frame(0.032);
+    rt.focus_node(Some(HOST_BTN));
+    assert_eq!(rt.context().focused_raw(), Some(HOST_BTN));
+
+    // 独立 DevTools 窗口失活不影响宿主窗口激活态与逻辑焦点。
+    rt.set_devtools_undocked_window_focused(false);
+    assert!(!rt.is_devtools_undocked_ime_allowed());
+    assert!(rt.focus().window_active());
+    assert_eq!(rt.context().focused_raw(), Some(HOST_BTN));
+}
+
+#[test]
+fn a11y_semantics_syncs_unidirectionally_without_autonomous_root_fallback() {
+    const ROOT: u64 = 1;
+    const CHILD_A: u64 = 2;
+    const CHILD_B: u64 = 3;
+
+    let mut semantics = Semantics::new(ROOT);
+    semantics.upsert(
+        ROOT,
+        A11yNode::new(Role::Window, "Main", Rect::new(0.0, 0.0, 800.0, 600.0)),
+    );
+    semantics.upsert(
+        CHILD_A,
+        A11yNode::new(Role::Button, "A", Rect::new(10.0, 10.0, 80.0, 32.0)),
+    );
+    semantics.upsert(
+        CHILD_B,
+        A11yNode::new(Role::Button, "B", Rect::new(100.0, 10.0, 80.0, 32.0)),
+    );
+    semantics.set_children(ROOT, &[CHILD_A, CHILD_B]);
+
+    // 同步当前逻辑焦点到 CHILD_A。
+    semantics.sync_focus(Some(CHILD_A), true);
+    assert_eq!(semantics.focus(), CHILD_A);
+
+    // 移除 CHILD_A 时 Semantics 绝不自主回退到 ROOT，等待 FocusManager 单向同步。
+    semantics.remove(CHILD_A);
+    assert_eq!(
+        semantics.focus(),
+        CHILD_A,
+        "Semantics::remove must not autonomously fall back focus to root"
+    );
+
+    // FocusManager 经 4 级回退选出 CHILD_B 后，单向同步至 Semantics。
+    semantics.sync_focus(Some(CHILD_B), true);
+    assert_eq!(semantics.focus(), CHILD_B);
+
+    // 窗口失活时语义焦点同步回落至 ROOT；窗口重激活时恢复至 CHILD_B。
+    semantics.sync_focus(Some(CHILD_B), false);
+    assert_eq!(semantics.focus(), ROOT);
+    semantics.sync_focus(Some(CHILD_B), true);
+    assert_eq!(semantics.focus(), CHILD_B);
+}
+
+#[test]
+fn focus_cause_variants_cover_keyboard_pointer_programmatic_restoration_and_fallback() {
+    // 端到端守卫：确认核心焦点原因变体均对外稳定导出，且不再存在旧 TextEntry 变体。
+    let causes = [
+        FocusCause::Keyboard,
+        FocusCause::Pointer,
+        FocusCause::Programmatic,
+        FocusCause::Restoration {
+            inherit_visible: true,
+        },
+        FocusCause::Fallback,
+    ];
+    assert_eq!(causes.len(), 5);
+}
+
+#[test]
+fn text_edit_protected_key_returns_unconsumed_so_host_emits_text_without_triggering_shortcut() {
+    const SCOPE_K: u64 = 10_800;
+    const INPUT_K: u64 = 10_801;
+    const CMD_GLOBAL_A: &str = "e2e.global_a";
+    const CMD_SCOPED_SPACE: &str = "e2e.scoped_space";
+
+    #[derive(Default)]
+    struct TextConsumedApp {
+        commands: Vec<String>,
+    }
+
+    impl Application for TextConsumedApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            if let AppEvent::Command { id, .. } = event {
+                self.commands.push(id.as_str().to_owned());
+            }
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            let scope = ScopeId::from_raw(SCOPE_K);
+            view.bind_scope_shortcut_context(scope, "editor_canvas");
+            view.column(10_799, |col| {
+                col.focus_scope(FocusScope::new(scope), |sc| {
+                    sc.text_input(INPUT_K, TextInputDesc::text(""));
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(TextConsumedApp::default(), Vec2::new(800.0, 600.0));
+    rt.register_command(
+        CommandMeta::new(CMD_GLOBAL_A, "Global A", "Editing")
+            .with_default_binding(DefaultBinding::press(InputChord::character('a'))),
+    );
+    rt.register_command(
+        CommandMeta::new(CMD_SCOPED_SPACE, "Scoped Space", "Editing")
+            .with_default_binding(DefaultBinding::press(InputChord::named("Space")))
+            .with_context("editor_canvas"),
+    );
+    let _ = rt.frame(0.0);
+
+    rt.focus_node(Some(INPUT_K));
+    assert!(rt.context().is_text_input_active());
+
+    // 文本编辑态按普通可打印字符 'a' 与空格：必须返回 consumed == false 以放行原生窗口补发 AppEvent::Text，
+    // 同时严格阻断同键全局与作用域快捷键。
+    let (_flags_a, consumed_a) =
+        rt.key_with_repeat_consumed(AppKey::Character('a'), true, Modifiers::default(), false);
+    assert!(
+        !consumed_a,
+        "printable key in active text input must not be marked consumed so host can emit AppEvent::Text"
+    );
+    let (_flags_space, consumed_space) =
+        rt.key_with_repeat_consumed(AppKey::Space, true, Modifiers::default(), false);
+    assert!(
+        !consumed_space,
+        "space key in active text input must not be marked consumed so host can emit AppEvent::Text"
+    );
+    assert!(rt.application().commands.is_empty());
+
+    // 模拟平台层紧随其后补发文本输入，验证文本完整写入。
+    let _ = rt.text("a ");
+    assert_eq!(rt.text_input_value(INPUT_K).as_deref(), Some("a "));
+}
+
+#[test]
+fn unmasked_modal_trap_blocks_outside_pointer_down_to_mounted_widgets() {
+    const OUTSIDE_INPUT: u64 = 10_851;
+    const MODAL_SCOPE: u64 = 10_860;
+    const MODAL_BTN: u64 = 10_861;
+
+    struct UnmaskedModalApp;
+
+    impl Application for UnmaskedModalApp {
+        type State = ();
+
+        fn init(&mut self, _ctx: &mut AppContext) -> Self::State {}
+
+        fn reduce(
+            &mut self,
+            _state: &mut Self::State,
+            _event: AppEvent,
+            _ctx: &mut AppContext,
+        ) -> EventOutcome {
+            EventOutcome::new(DirtyFlags::NONE)
+        }
+
+        fn view(&mut self, _state: &Self::State, view: &mut ViewBuilder) {
+            view.column(10_850, |col| {
+                col.text_input(OUTSIDE_INPUT, TextInputDesc::text("initial"));
+                col.focus_scope(FocusScope::new(ScopeId::from_raw(MODAL_SCOPE)), |scope| {
+                    scope.button(MODAL_BTN, ButtonDesc::label("Modal Action"));
+                });
+            });
+        }
+    }
+
+    let mut rt = AppRuntime::new(UnmaskedModalApp, Vec2::new(800.0, 600.0));
+    let _ = rt.frame(0.0);
+
+    // 仅压入模态陷阱（不通过 OverlayStack 全屏遮罩拦截），聚焦模态内按钮。
+    rt.focus_node(Some(MODAL_BTN));
+    rt.open_overlay(OverlayEntry::modal(
+        MODAL_SCOPE,
+        Rect::new(500.0, 400.0, 200.0, 100.0),
+        ScopeId::from_raw(MODAL_SCOPE),
+    ));
+    let _ = rt.frame(0.016);
+    assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
+
+    let outside_rect = rt
+        .scene()
+        .semantics
+        .get(OUTSIDE_INPUT)
+        .expect("outside text input must have a semantic rect")
+        .bounds;
+    let outside_pos = Vec2::new(
+        outside_rect.origin.x + outside_rect.size.x * 0.5,
+        outside_rect.origin.y + outside_rect.size.y * 0.5,
+    );
+
+    // 即使跳过遮罩直接点击模态外输入框，模态陷阱仍阻止焦点切换与 mounted_widgets 的 PointerDown 投递。
+    let _ = rt.pointer_down(outside_pos, PointerButton::Left);
+    let _ = rt.pointer_up(outside_pos, PointerButton::Left);
+    assert_eq!(rt.context().focused_raw(), Some(MODAL_BTN));
+}
